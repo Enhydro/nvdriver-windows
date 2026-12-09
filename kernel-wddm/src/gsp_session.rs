@@ -185,6 +185,8 @@ pub struct GspRuntimeSession {
     /// Ampere only: patched FWSEC-FRTS image and Booter Load payload (HS falcon sources).
     pub hs_fwsec_dma: Option<DmaAllocation>,
     pub hs_booter_dma: Option<DmaAllocation>,
+    /// Ampere display core-channel push buffer (host-coherent sysmem page).
+    pub disp_pb_dma: Option<DmaAllocation>,
     pub ucodes_radix3_dma: Option<DmaAllocation>,
     pub ucodes_runs: [Option<DmaAllocation>; MAX_UCODES_RUNS],
     pub ucodes_run_count: usize,
@@ -828,6 +830,9 @@ impl GspRuntimeSession {
             d.free();
         }
         if let Some(mut d) = self.hs_fwsec_dma.take() {
+            d.free();
+        }
+        if let Some(mut d) = self.disp_pb_dma.take() {
             d.free();
         }
         if let Some(mut d) = self.hs_booter_dma.take() {

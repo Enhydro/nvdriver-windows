@@ -1326,6 +1326,74 @@ impl GspRuntimeSession {
         ]))
     }
 
+    /// Core display channel (`GA102_DISP_CORE_CHANNEL_DMA` 0xc67d): register a host-coherent 4 KiB push buffer with
+    /// GSP-RM (`INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER`, nouveau `r570_disp_chan_set_pushbuf`), then allocate the channel
+    /// (`r570_dmac_alloc`). Verified by RM status only.
+    #[inline(never)]
+    fn ampere_core_channel(
+        &mut self,
+        bar0: &mut MappedBar0,
+        client: u32,
+        _disp: u32,
+        ic: u32,
+        isub: u32,
+    ) {
+        const CLASS: u32 = 0xc67d;
+        if self.disp_pb_dma.is_none() {
+            self.disp_pb_dma = alloc(0x1000);
+        }
+        let Some(pa) = self.disp_pb_dma.as_ref().map(|d| d.phys_addr()) else {
+            klog::record(b"AmpDspPb", 0xdead, 0, 0, 0);
+            return;
+        };
+        let mut pb = [0u8; 56];
+        pb[0..4].copy_from_slice(&1u32.to_le_bytes()); // addressSpace = ADDR_SYSMEM
+        pb[8..16].copy_from_slice(&pa.to_le_bytes());
+        pb[16..24].copy_from_slice(&0xfffu64.to_le_bytes()); // limit
+        pb[24..28].copy_from_slice(&1u32.to_le_bytes()); // cacheSnoop
+        pb[28..32].copy_from_slice(&CLASS.to_le_bytes());
+        pb[32..36].copy_from_slice(&0u32.to_le_bytes()); // channelInstance
+        pb[36] = 1; // valid
+        pb[40..44].copy_from_slice(&2u32.to_le_bytes()); // PHYS_PCI_COHERENT
+        pb[48..52].copy_from_slice(&1u32.to_le_bytes()); // subDeviceId = BIT(0)
+        let r = self.ampere_rm_ctrl_r570(bar0, ic, isub, 0x2080_0a58, &mut pb);
+        klog::record(
+            b"AmpDspPb",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            pa,
+            0,
+            0,
+        );
+        if r != Ok(0) {
+            return;
+        }
+        // NV50VAIO_CHANNELDMA_ALLOCATION_PARAMETERS (r570): inst, hBuf, hNotify, offset, pControl, flags, pbSize, subDev.
+        let mut cp = [0u8; 40];
+        cp[32..36].copy_from_slice(&1u32.to_le_bytes());
+        // The channel parent is the per-class root display object (GA102_DISP 0xc670) under the device
+        // (nouveau r535_disp_init), not NV04_DISPLAY_COMMON.
+        const ROOT: u32 = 0xc670_0000;
+        let r = self.ampere_rm_alloc_r570(bar0, [client, 0xde1d_0000, ROOT, 0xc670], &[]);
+        klog::record(
+            b"AmpDspRoot",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            0,
+            0,
+            0,
+        );
+        if r != Ok(0) {
+            return;
+        }
+        let r = self.ampere_rm_alloc_r570(bar0, [client, ROOT, CLASS << 16, CLASS], &cp);
+        klog::record(
+            b"AmpDspCore",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            0,
+            0,
+            0,
+        );
+    }
+
     /// Reads the EDID of display `bit` (`NV0073_CTRL_CMD_SPECIFIC_GET_EDID_V2`, 2064-byte params built in place in
     /// `wire_buf`, reply read from `scratch`) and logs size, vendor/product, first detailed timing and 128 raw bytes.
     #[inline(never)]
@@ -1515,6 +1583,7 @@ impl GspRuntimeSession {
             bit += 1;
         }
         klog::record(b"AmpDspAll", u64::from(connected), 0, 0, 0);
+        self.ampere_core_channel(bar0, CLIENT, DISP, ic, isub);
     }
 
     /// Driver unload for a running R570 GSP-RM: `UNLOADING_GUEST_DRIVER` (nouveau `r535_gsp_fini`, non-suspend), then
