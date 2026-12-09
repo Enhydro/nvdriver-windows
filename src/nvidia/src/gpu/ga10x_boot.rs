@@ -117,6 +117,41 @@ pub fn run_frts<M: MmioAccess>(
     gfw::check_frts_result(m, frts_offset).map_err(BootError::Frts)
 }
 
+/// FWSEC-SB (nouveau `nvkm_gsp_fwsec_sb`): reset the GSP falcon, run the SB-patched FWSEC image, then require the
+/// FWSEC error code (`0x1400 + 0x15*4 = 0x1454`, low 16 bits) to be zero.
+pub fn run_fwsec_sb<M: MmioAccess>(
+    m: &mut M,
+    fwsec: &StagedUcode,
+    limit: u32,
+) -> Result<(), BootError> {
+    ctl::reset(m, GSP, limit)?;
+    run_hs(m, GSP, fwsec, Some(0), None, limit)?;
+    let err = m.read32(0x0000_1454) & 0xffff;
+    if err != 0 {
+        return Err(BootError::BooterFailed(err));
+    }
+    Ok(())
+}
+
+/// Booter Unload on SEC2 (`tu102_gsp_booter_unload`): skipped when WPR2 is already down; mailboxes carry `0xff`;
+/// WPR2 must be down afterwards.
+pub fn booter_unload<M: MmioAccess>(
+    m: &mut M,
+    booter: &StagedUcode,
+    limit: u32,
+) -> Result<(), BootError> {
+    const WPR2_HI: u32 = 0x001f_a828;
+    if m.read32(WPR2_HI) == 0 {
+        return Ok(());
+    }
+    ctl::reset(m, SEC2, limit)?;
+    run_hs(m, SEC2, booter, Some(0xff), Some(0xff), limit)?;
+    if m.read32(WPR2_HI) != 0 {
+        return Err(BootError::BooterFailed(0xffff_fff0));
+    }
+    Ok(())
+}
+
 /// Normal-boot stage one. Returns `Ok(())` once the GSP RISC-V core is active (or suspended waiting for the host).
 pub fn bootstrap<M: MmioAccess>(m: &mut M, p: &BootPlan) -> Result<(), BootError> {
     let limit = p.poll_limit;

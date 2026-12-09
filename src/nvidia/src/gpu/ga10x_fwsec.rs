@@ -382,6 +382,19 @@ pub fn stage_frts_image(
     frts_offset: u64,
     out: &mut [u8],
 ) -> Result<usize, FwsecError> {
+    stage_fwsec_image(rom, fw, raw_fuse, CMD_FRTS, frts_offset, out)
+}
+
+/// Like [`stage_frts_image`] for either FWSEC command. `CMD_SB` carries only the READ_VBIOS descriptor
+/// (nouveau `nvkm_gsp_fwsec_patch`: the FRTS region descriptor is written for `CMD_FRTS` only).
+pub fn stage_fwsec_image(
+    rom: &[u8],
+    fw: &FwsecUcode,
+    raw_fuse: u32,
+    cmd_id: u32,
+    frts_offset: u64,
+    out: &mut [u8],
+) -> Result<usize, FwsecError> {
     let size = fw.size as usize;
     let imem = fw.hs.imem_size as usize;
     let dmem = fw.hs.dmem_size as usize;
@@ -406,8 +419,13 @@ pub fn stage_frts_image(
         .copy_from_slice(sig);
 
     // FRTS command into the DMEM mapper.
-    let cmd = build_frts_cmd(frts_offset)?;
-    patch_dmem_interface(dmem_img, fw.interface_offset, CMD_FRTS, &cmd)?;
+    let cmd = build_frts_cmd(if cmd_id == CMD_SB { 1 } else { frts_offset })?;
+    let cmd = if cmd_id == CMD_SB {
+        &cmd[..24]
+    } else {
+        &cmd[..]
+    };
+    patch_dmem_interface(dmem_img, fw.interface_offset, cmd_id, cmd)?;
     Ok(size)
 }
 

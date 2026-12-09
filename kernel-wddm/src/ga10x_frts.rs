@@ -10,7 +10,8 @@ use crate::klog;
 use crate::sync::SpinLock;
 use nv_win_core::gpu::ga10x_boot::{run_frts, StagedUcode};
 use nv_win_core::gpu::ga10x_fwsec::{
-    expansion_rom_offset, find_bit_header, parse_fwsec, stage_frts_image, FUSE_GSP_UCODE1_VERSION,
+    expansion_rom_offset, find_bit_header, parse_fwsec, stage_fwsec_image, CMD_FRTS,
+    FUSE_GSP_UCODE1_VERSION,
 };
 use nv_win_core::gpu::ga10x_gfw::{gfw_boot_complete, wpr2_up};
 use nv_win_core::gpu::ga10x_wpr_meta::{frts_offset, read_hw_fb_inputs, WPR_ALIGNMENT};
@@ -34,6 +35,7 @@ const TAG: &[u8] = b"FrtsPrb";
 pub unsafe fn stage_fwsec<M: MmioAccess>(
     m: &mut M,
     off: u64,
+    cmd_id: u32,
 ) -> Result<(DmaAllocation, StagedUcode), u64> {
     // 4: read the VBIOS ROM into contiguous memory.
     let Some(mut rom_dma) = (unsafe { DmaAllocation::alloc_coherent(ROM_LIMIT, 0xffff_ffff) })
@@ -102,7 +104,11 @@ pub unsafe fn stage_fwsec<M: MmioAccess>(
     };
     let fuse_reg = FUSE_GSP_UCODE1_VERSION + 4 * fw.hs.ucode_id.saturating_sub(1);
     let raw_fuse = m.read32(fuse_reg);
-    if stage_frts_image(rom, &fw, raw_fuse, off, unsafe { img_dma.as_bytes_mut() }).is_err() {
+    if stage_fwsec_image(rom, &fw, raw_fuse, cmd_id, off, unsafe {
+        img_dma.as_bytes_mut()
+    })
+    .is_err()
+    {
         klog::record(TAG, 6, 2, u64::from(raw_fuse), 0);
         return Err(0);
     }
@@ -165,7 +171,7 @@ pub unsafe fn probe_frts<M: MmioAccess>(m: &mut M) {
     };
     klog::record_u64x2(b"FrtsOff", off, inputs.fb_size);
 
-    let (_img_dma, staged) = match unsafe { stage_fwsec(m, off) } {
+    let (_img_dma, staged) = match unsafe { stage_fwsec(m, off, CMD_FRTS) } {
         Ok(v) => v,
         Err(_) => return,
     };

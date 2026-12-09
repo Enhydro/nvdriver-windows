@@ -333,7 +333,13 @@ impl GspRuntimeSession {
         let booter_pa = self.ampere_stage_booter(bar0, &booter, booter_blob)?;
 
         // 7: FWSEC-FRTS image from the VBIOS (reads the ROM through the PROM window).
-        let (fwsec_dma, fwsec) = match unsafe { stage_fwsec(bar0, meta.frts_offset) } {
+        let (fwsec_dma, fwsec) = match unsafe {
+            stage_fwsec(
+                bar0,
+                meta.frts_offset,
+                nv_win_core::gpu::ga10x_fwsec::CMD_FRTS,
+            )
+        } {
             Ok(v) => v,
             Err(_) => return Err(fail(7, 1)),
         };
@@ -1287,10 +1293,80 @@ impl GspRuntimeSession {
             u64::from(bar0.read32(NV_PFB_PRI_MMU_WPR2_ADDR_LO)),
             u64::from(bar0.read32(NV_PFB_PRI_MMU_WPR2_ADDR_HI)),
         );
-        if mb0 == 0x8000_0000 {
-            // GSP-RM parked itself; leave the memory pinned until Booter Unload is implemented (host-side safe).
-            klog::record(b"AmpUnlOk", 1, 0, 0, 0);
+        if mb0 != 0x8000_0000 {
+            return; // GSP still running: keep every buffer pinned.
         }
+        klog::record(b"AmpUnlOk", 1, 0, 0, 0);
+        // tu102_gsp_fini: FWSEC-SB on the GSP falcon, then Booter Unload on SEC2 (drops WPR2).
+        let ok = self.ampere_wpr_teardown(bar0);
+        klog::record(
+            b"AmpUnlWpr",
+            u64::from(ok),
+            u64::from(bar0.read32(NV_PFB_PRI_MMU_WPR2_ADDR_LO)),
+            u64::from(bar0.read32(NV_PFB_PRI_MMU_WPR2_ADDR_HI)),
+            0,
+        );
+        if ok {
+            // GSP is reset and WPR2 is gone: nothing reads the staged buffers any more.
+            self.release_dma();
+        }
+    }
+
+    #[inline(never)]
+    fn ampere_wpr_teardown(&mut self, bar0: &mut MappedBar0) -> bool {
+        use nv_win_core::gpu::ga10x_boot::{booter_unload, run_fwsec_sb};
+        let Ok((sb_dma, sb)) =
+            (unsafe { stage_fwsec(bar0, 0, nv_win_core::gpu::ga10x_fwsec::CMD_SB) })
+        else {
+            klog::record(b"AmpUnlSb", 1, 0, 0, 0);
+            return false;
+        };
+        let r = run_fwsec_sb(bar0, &sb, POLL_LIMIT);
+        klog::record(
+            b"AmpUnlSb",
+            0,
+            r.err().map_or(0, |e| boot_err_code(&e)),
+            0,
+            0,
+        );
+        drop(sb_dma);
+        if r.is_err() {
+            return false;
+        }
+        let Ok(buf) = (unsafe { load_driver_store_named(b"booter_unload_ga10x.bin") }) else {
+            klog::record(b"AmpUnlBu", 1, 0, 0, 0);
+            return false;
+        };
+        let Ok(booter) = ga10x_booter::parse(buf.as_slice()) else {
+            klog::record(b"AmpUnlBu", 2, 0, 0, 0);
+            return false;
+        };
+        if let Some(mut d) = self.hs_booter_dma.take() {
+            d.free();
+        }
+        if self
+            .ampere_stage_booter(bar0, &booter, buf.as_slice())
+            .is_err()
+        {
+            klog::record(b"AmpUnlBu", 3, 0, 0, 0);
+            return false;
+        }
+        let Some(pa) = self.hs_booter_dma.as_ref().map(|d| d.phys_addr()) else {
+            return false;
+        };
+        let staged = StagedUcode {
+            ucode: booter.hs_ucode(),
+            phys: pa,
+        };
+        let r = booter_unload(bar0, &staged, POLL_LIMIT);
+        klog::record(
+            b"AmpUnlBu",
+            0,
+            r.err().map_or(0, |e| boot_err_code(&e)),
+            0,
+            0,
+        );
+        r.is_ok()
     }
 
     /// Sends one R570 RPC (`payload_len` bytes already in `wire_buf`), rings the doorbell and waits for the reply with
