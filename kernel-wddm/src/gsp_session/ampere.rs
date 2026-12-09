@@ -22,6 +22,9 @@ use nv_win_core::gpu::ga10x_wpr_meta::{
 use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
 use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 
+const FN_GET_GSP_STATIC_INFO: u32 = 65;
+/// `sizeof(GspStaticConfigInfo)` in the r570 headers (measured with gcc).
+const STATIC_INFO_BYTES: usize = 1656;
 const TAG: &[u8] = b"AmpBoot";
 const POLL_LIMIT: u32 = 4_000_000;
 const MIB: u64 = 1 << 20;
@@ -1197,6 +1200,9 @@ impl GspRuntimeSession {
             }
             let plen = (h.rpc_len as usize).saturating_sub(r::RPC_HDR_BYTES);
             let pstart = r::ELEM_HDR_BYTES + r::RPC_HDR_BYTES;
+            if h.function == 0x100c && nmsg <= 8 {
+                self.ampere_dump_scratch(b"AmpPrn", pstart, plen.min(0x40));
+            }
             if h.function == 0x1020 && nmsg <= 3 {
                 self.ampere_dump_scratch(b"AmpNoc", pstart, plen.min(0x200));
             }
@@ -1238,7 +1244,127 @@ impl GspRuntimeSession {
             return Err(NvStatus::TIMEOUT);
         }
         klog::record(b"AmpReady570", u64::from(nmsg), 0, 0, 0);
+        // nouveau `nvkm_gsp_rpc_rd(fn, sizeof(reply))` sends a zeroed payload as large as the reply struct.
+        self.wire_buf[..STATIC_INFO_BYTES].fill(0);
+        match self.ampere_rpc_r570(bar0, FN_GET_GSP_STATIC_INFO, STATIC_INFO_BYTES, 5_000_000) {
+            Ok(plen) => self.ampere_log_static_info(plen),
+            Err(st) => klog::record(b"AmpStatErr", u64::from(st.0), 0, 0, 0),
+        }
         Ok(())
+    }
+
+    /// Sends one R570 RPC (`payload_len` bytes already in `wire_buf`), rings the doorbell and waits for the reply with
+    /// the same function id (other messages are consumed and dropped). The reply payload is left at
+    /// `scratch[ELEM_HDR_BYTES + RPC_HDR_BYTES..]`; returns its length.
+    #[inline(never)]
+    fn ampere_rpc_r570(
+        &mut self,
+        bar0: &mut MappedBar0,
+        function: u32,
+        payload_len: usize,
+        timeout_us: u64,
+    ) -> Result<usize, NvStatus> {
+        use nv_win_core::gpu::ga10x_r570 as r;
+        self.ampere_push_r570(function, payload_len)
+            .map_err(|_| NvStatus::INSUFFICIENT_RESOURCES)?;
+        bar0.write32(NV_PGSP_QUEUE_HEAD_0, 0);
+        let deadline = now_us().saturating_add(timeout_us);
+        let cnt = self.queues.count;
+        while now_us() < deadline {
+            let Some(shm) = self.shm_dma.as_ref() else {
+                return Err(NvStatus::INSUFFICIENT_RESOURCES);
+            };
+            let wptr = unsafe {
+                ptr::read_volatile(
+                    shm.as_ptr()
+                        .add(self.queues.msgq as usize + 0x10)
+                        .cast::<u32>(),
+                )
+            };
+            let rptr = self.msgq_read_ptr;
+            if wptr >= cnt || rptr == wptr {
+                sleep_us(500);
+                continue;
+            }
+            let mut i = 0usize;
+            let base = self.queues.msgq as usize + r::PAGE + rptr as usize * r::PAGE;
+            let src = unsafe { shm.as_ptr().add(base) };
+            while i < r::PAGE {
+                self.scratch[i] = unsafe { ptr::read_volatile(src.add(i)) };
+                i += 1;
+            }
+            let Some(h) = r::parse_msg_element(&self.scratch[..r::PAGE]) else {
+                self.msgq_read_ptr = wptr;
+                continue;
+            };
+            let pages = h.elem_count.max(1).min(cnt);
+            let mut p = 1u32;
+            while p < pages && ((p as usize) + 1) * r::PAGE <= self.scratch.len() {
+                let o = self.queues.msgq as usize + r::PAGE + ((rptr + p) % cnt) as usize * r::PAGE;
+                let s = unsafe { shm.as_ptr().add(o) };
+                let mut j = 0usize;
+                while j < r::PAGE {
+                    self.scratch[p as usize * r::PAGE + j] =
+                        unsafe { ptr::read_volatile(s.add(j)) };
+                    j += 1;
+                }
+                p += 1;
+            }
+            let next = (rptr + pages) % cnt;
+            self.msgq_read_ptr = next;
+            let rp_off = self.queues.cmdq + 0x20;
+            self.shm_wr32(rp_off, next);
+            if h.function == function {
+                klog::record(
+                    b"AmpRpcRsp",
+                    u64::from(h.function),
+                    u64::from(h.rpc_result),
+                    u64::from(h.rpc_len),
+                    0,
+                );
+                if h.rpc_result != 0 {
+                    return Err(NvStatus(h.rpc_result));
+                }
+                return Ok((h.rpc_len as usize).saturating_sub(r::RPC_HDR_BYTES));
+            }
+        }
+        Err(NvStatus::TIMEOUT)
+    }
+
+    /// Logs the identity fields of the `GspStaticConfigInfo` reply (nouveau r570 layout, offsets measured with gcc).
+    #[inline(never)]
+    fn ampere_log_static_info(&self, plen: usize) {
+        use nv_win_core::gpu::ga10x_r570 as r;
+        let o = r::ELEM_HDR_BYTES + r::RPC_HDR_BYTES;
+        let rd32 = |off: usize| -> u64 {
+            let a = o + off;
+            if a + 4 > self.scratch.len() {
+                return 0;
+            }
+            u64::from(u32::from_le_bytes([
+                self.scratch[a],
+                self.scratch[a + 1],
+                self.scratch[a + 2],
+                self.scratch[a + 3],
+            ]))
+        };
+        klog::record(b"AmpStLen", plen as u64, 1656, 0, 0);
+        klog::record(b"AmpStHnd", rd32(1600), rd32(1604), rd32(1608), 0);
+        klog::record(
+            b"AmpStBar",
+            rd32(1536) | rd32(1540) << 32,
+            rd32(1544) | rd32(1548) << 32,
+            0,
+            0,
+        );
+        klog::record(b"AmpStFb", rd32(1224) | rd32(1228) << 32, 0, 0, 0);
+        klog::record(
+            b"AmpStName",
+            rd32(1260) | rd32(1264) << 32,
+            rd32(1268) | rd32(1272) << 32,
+            rd32(1276) | rd32(1280) << 32,
+            0,
+        );
     }
     /// Diagnostic: logs `len` bytes of `scratch[off..]` as 16-byte klog records (little-endian u64 pairs).
     #[inline(never)]
