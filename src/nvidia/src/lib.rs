@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod channels;
+pub mod fence_tracker;
 pub mod fifo;
 pub mod gpu;
 pub mod hardware;

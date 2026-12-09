@@ -232,6 +232,27 @@ fn chip_specs(identity: Option<ProbedIdentity>) -> ChipSpecs {
                 uses_gsp: true,
             }
         }
+        ArchFamily::Ampere if identity.is_some_and(|id| id.boot_id.implementation == 4) => {
+            // GA104, represented by the GeForce RTX 3070 (PCI 10de:2484): 8 GiB GDDR6, 256-bit,
+            // 46 SMs, cc 8.6, PCIe 4.0 x16. Values are NVIDIA's public RTX 3070 specification and
+            // CUDA compute-capability 8.6 table (1536 threads/SM) - not stock-driver REA. Other
+            // GA104 SKUs (3070 Ti, 3060 Ti, RTX A4000) differ in SM count/VRAM; `ProbedIdentity`
+            // carries no PCI device id yet, so this arm is only exact for the RTX 3070.
+            ChipSpecs {
+                name: b"NVIDIA GeForce RTX 3070\0",
+                short_name: b"GA104\0",
+                pci_device_id: 0x2484,
+                vram_mb: 8 * 1024,
+                bus_width_bits: 256,
+                sm_count: 46,
+                max_threads_per_sm: 1536,
+                cc_major: 8,
+                cc_minor: 6,
+                pcie_gen: 4,
+                pcie_lanes: 16,
+                uses_gsp: true,
+            }
+        }
         ArchFamily::Ampere => ChipSpecs {
             name: b"NVIDIA GeForce RTX 3090\0",
             short_name: b"GA102\0",
@@ -1311,5 +1332,45 @@ pub fn dispatch_rm_control_with_gpu_id(
             }
         }
         _ => NvStatus::NOT_SUPPORTED,
+    }
+}
+
+#[cfg(test)]
+mod chip_specs_tests {
+    use super::*;
+    use crate::gpu::chip_arch::BootId;
+    use crate::gpu::gsp_rpc::GspAbiVersion;
+
+    fn ampere(boot42: u32) -> Option<ProbedIdentity> {
+        Some(ProbedIdentity {
+            boot0: 0,
+            boot42,
+            boot_id: BootId::decode(0, boot42),
+            arch_family: ArchFamily::Ampere,
+            gsp_abi: GspAbiVersion::R620,
+            gsp_firmware: Some("gsp_ga10x.bin"),
+        })
+    }
+
+    #[test]
+    fn ga104_is_not_reported_as_ga102_rtx_3090() {
+        // PMC_BOOT_42 read from a live RTX 3070 (GA104 rev A1) in a VFIO VM: 0x174a1000.
+        let s = chip_specs(ampere(0x174a_1000));
+        assert_eq!(s.short_name, b"GA104\0");
+        assert_eq!(s.name, b"NVIDIA GeForce RTX 3070\0");
+        assert_eq!(s.pci_device_id, 0x2484);
+        assert_eq!(
+            (s.vram_mb, s.bus_width_bits, s.sm_count),
+            (8 * 1024, 256, 46)
+        );
+        assert_eq!((s.cc_major, s.cc_minor), (8, 6));
+    }
+
+    #[test]
+    fn ga102_and_ga100_keep_their_specs() {
+        let ga102 = chip_specs(ampere(0x172a_1000)); // arch 0x17, impl 2
+        assert_eq!(ga102.short_name, b"GA102\0");
+        let ga100 = chip_specs(ampere(0x170a_1000)); // arch 0x17, impl 0
+        assert_eq!(ga100.short_name, b"GA100\0");
     }
 }

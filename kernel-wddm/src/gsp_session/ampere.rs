@@ -1,0 +1,1257 @@
+//! Ampere (GA10x, e.g. GA104) stage-one GSP boot: FWSEC-FRTS -> GSP falcon reset into RISC-V -> Booter Load on SEC2 ->
+//! GSP RISC-V start (`kgspBootstrap_TU102`, composed in `nv_win_core::gpu::ga10x_boot::bootstrap`).
+//!
+//! Evidence: every building block is offline-tested in `src/nvidia`; FWSEC-FRTS alone ran on the RTX 3070 in the VFIO VM
+//! (HANDOFF run #8). Booter Load, the GSP RISC-V start and everything staged here have NOT run on hardware yet.
+//! Not covered: status queue link and the `GSP_INIT` RPC (stage two), sysmem flush page programming.
+//!
+//! Firmware files read from `\SystemRoot\System32\drivers\` at PASSIVE_LEVEL (supplied from the user's own system):
+//! `gsp_ga10x.bin` (R620 GSP-RM ELF), `booter_load_ga10x.bin` and `bootloader_ga10x.bin` (bin-header images, see
+//! `analysis/ampere-ga10x-gsp-boot.md` 5n).
+
+use super::*;
+use crate::firmware::load_driver_store_named;
+use crate::ga10x_frts::{boot_err_code, stage_fwsec};
+use nv_win_core::gpu::ga10x_boot::{bootstrap, BootPlan, StagedUcode};
+use nv_win_core::gpu::ga10x_falcon_ctl::{self as fctl, GSP as FGSP};
+use nv_win_core::gpu::ga10x_gfw::{gfw_boot_complete, wpr2_up};
+use nv_win_core::gpu::ga10x_wpr_meta::{
+    self as wm, clamp_heap_to_prescrubbed, compute_layout, fw_heap_size, fw_heap_size_r570,
+    read_hw_fb_inputs, LayoutInputs, WprMetaV1,
+};
+use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
+use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
+
+const TAG: &[u8] = b"AmpBoot";
+const POLL_LIMIT: u32 = 4_000_000;
+const MIB: u64 = 1 << 20;
+/// `kgspGetNonWprHeapSize` for GA10x: align_up(1 MiB GSP portion + 0 PMU reserved, 64 KiB).
+const NON_WPR_HEAP: u64 = MIB;
+
+/// Why [`GspRuntimeSession::try_start_ampere`] did not start GSP-RM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AmpereBootError {
+    /// A firmware file is missing; no hardware was touched.
+    NoFirmware,
+    /// Anything else, before any hardware could read the staged memory (details in klog tag `AmpBoot`).
+    Failed,
+    /// The HS falcons / GSP were started: staged memory must stay allocated (it may still be read by the hardware).
+    HardwareStarted,
+}
+
+fn alloc(len: usize) -> Option<DmaAllocation> {
+    let n = align_up(len as u64, GSP_PAGE) as usize;
+    unsafe {
+        DmaAllocation::alloc_coherent(n, 0xffff_ffff)
+            .or_else(|| DmaAllocation::alloc_coherent(n, DEFAULT_DMA_MAX_PHYS))
+    }
+}
+
+fn alloc_with(bytes: &[u8]) -> Option<DmaAllocation> {
+    let mut d = alloc(bytes.len())?;
+    unsafe { copy_to_dma(d.as_mut_ptr(), bytes) };
+    Some(d)
+}
+
+fn fail(stage: u64, a: u64) -> AmpereBootError {
+    klog::record(TAG, stage, 0xf, a, 0);
+    AmpereBootError::Failed
+}
+
+fn ctl_err_code(e: &fctl::CtlError) -> u64 {
+    match *e {
+        fctl::CtlError::ScrubTimeout => 1,
+        fctl::CtlError::HaltTimeout => 2,
+        fctl::CtlError::SwitchTimeout => 3,
+    }
+}
+
+/// Ampere (nouveau `r535_gsp_msg_run_cpu_sequencer`) sequencer host: implements the core-control opcodes on the GSP
+/// falcon and SEC2 (`CORE_RESET/START/WAIT_FOR_HALT/RESUME`), which the Blackwell host leaves as a no-op.
+struct AmpSeqHost<'a> {
+    bar0: &'a mut MappedBar0,
+    saved: [u32; REG_SAVE_AREA_LEN],
+    libos_pa: u64,
+    app_ver: u32,
+}
+
+impl MmioAccess for AmpSeqHost<'_> {
+    fn read32(&self, offset: u32) -> u32 {
+        self.bar0.read32(offset)
+    }
+    fn write32(&mut self, offset: u32, value: u32) {
+        self.bar0.write32(offset, value);
+    }
+}
+
+impl AmpSeqHost<'_> {
+    fn falcon_start(&mut self, base: u32) {
+        if self.bar0.read32(base + 0x100) & 0x40 != 0 {
+            self.bar0.write32(base + 0x130, 2);
+        } else {
+            self.bar0.write32(base + 0x100, 2);
+        }
+    }
+
+    #[inline(never)]
+    fn core_resume(&mut self) -> Result<(), NvStatus> {
+        const SEC2_BASE: u32 = 0x84_0000;
+        fctl::reset_into_riscv(self, FGSP, 2_000_000).map_err(|_| NvStatus::TIMEOUT)?;
+        self.bar0.write32(FGSP.base + 0x40, self.libos_pa as u32);
+        self.bar0
+            .write32(FGSP.base + 0x44, (self.libos_pa >> 32) as u32);
+        self.falcon_start(SEC2_BASE);
+        let mut ok = false;
+        let mut i = 0u32;
+        while i < 2000 {
+            if self.bar0.read32(0x11_80f8) & 0x0400_0000 != 0 {
+                ok = true;
+                break;
+            }
+            sleep_us(1000);
+            i += 1;
+        }
+        let mbox0 = self.bar0.read32(SEC2_BASE + 0x40);
+        klog::record(
+            b"AmpResume",
+            u64::from(ok),
+            u64::from(mbox0),
+            u64::from(i),
+            0,
+        );
+        if !ok {
+            return Err(NvStatus::TIMEOUT);
+        }
+        if mbox0 != 0 {
+            return Err(NvStatus(mbox0));
+        }
+        self.bar0.write32(FGSP.base + 0x80, self.app_ver);
+        let active = fctl::riscv_active(self, FGSP);
+        klog::record(
+            b"AmpResume2",
+            u64::from(active),
+            u64::from(self.app_ver),
+            0,
+            0,
+        );
+        if active {
+            Ok(())
+        } else {
+            Err(NvStatus::INVALID_DATA)
+        }
+    }
+}
+
+impl SequencerHost for AmpSeqHost<'_> {
+    fn tolerate_poll_timeout(&self) -> bool {
+        true
+    }
+    fn delay_us(&mut self, us: u32) {
+        sleep_us(u64::from(us.min(10_000)));
+    }
+    fn store_reg(&mut self, index: u32, value: u32) -> Result<(), NvStatus> {
+        if (index as usize) >= self.saved.len() {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        }
+        self.saved[index as usize] = value;
+        Ok(())
+    }
+    fn core_op(&mut self, op: u32) -> Result<(), NvStatus> {
+        klog::record(b"AmpSeqOp", u64::from(op), 0, 0, 0);
+        match op {
+            seqop::CORE_RESET => {
+                // Linux oracle trace: the RISC-V core is selected and running, which priv-locks the falcon
+                // registers; select the falcon core (BCR_CTRL = 0) and clear MAILBOX0 before the engine reset.
+                self.bar0.write32(FGSP.base + 0x40, 0);
+                self.bar0.write32(FGSP.base + 0x668 + 0x1000, 0);
+                let mut i = 0u32;
+                while i < 1000 && self.bar0.read32(FGSP.base + 0x1668) & 1 == 0 {
+                    sleep_us(100);
+                    i += 1;
+                }
+                klog::record(
+                    b"AmpRstBcr",
+                    u64::from(i),
+                    u64::from(self.bar0.read32(FGSP.base + 0x1668)),
+                    0,
+                    0,
+                );
+                if let Err(e) = fctl::reset(self, FGSP, 2_000_000) {
+                    klog::record(b"AmpRstErr", ctl_err_code(&e), 0, 0, 0);
+                    return Err(NvStatus::TIMEOUT);
+                }
+                let v = self.bar0.read32(FGSP.base + 0x624);
+                self.bar0.write32(FGSP.base + 0x624, v | 0x80);
+                self.bar0.write32(FGSP.base + 0x10c, 0);
+                Ok(())
+            }
+            seqop::CORE_START => {
+                self.falcon_start(FGSP.base);
+                Ok(())
+            }
+            seqop::CORE_WAIT_FOR_HALT => {
+                let mut i = 0u32;
+                while i < 2000 {
+                    if self.bar0.read32(FGSP.base + 0x100) & 0x10 != 0 {
+                        break;
+                    }
+                    sleep_us(1000);
+                    i += 1;
+                }
+                Ok(())
+            }
+            seqop::CORE_RESUME => self.core_resume(),
+            _ => Err(NvStatus::INVALID_ARGUMENT),
+        }
+    }
+}
+
+impl GspRuntimeSession {
+    /// Runs the Ampere stage-one boot. On success the GSP RISC-V core is active (or suspended waiting for the host);
+    /// all staged memory stays owned by the session. On failure everything staged is released.
+    ///
+    /// # Safety
+    /// PASSIVE_LEVEL; `bar0` must be the live mapping of an Ampere adapter.
+    #[inline(never)]
+    pub unsafe fn try_start_ampere(
+        &mut self,
+        bar0: &mut MappedBar0,
+        bar0_info: PciResourceBar,
+        bar1_info: PciResourceBar,
+        bar2_info: PciResourceBar,
+        pci_bus: u32,
+    ) -> Result<(), AmpereBootError> {
+        self.release_dma();
+        if crate::sync::SpinLock::at_or_above_dpc() {
+            return Err(AmpereBootError::Failed);
+        }
+        if wpr2_up(bar0) {
+            klog::record(TAG, 1, 1, 0, 0);
+            return Err(AmpereBootError::Failed);
+        }
+        if let Err(e) = gfw_boot_complete(bar0, POLL_LIMIT) {
+            klog::record(TAG, 1, 2, crate::ga10x_frts::e_code(&e), 0);
+            return Err(AmpereBootError::Failed);
+        }
+
+        // 2: firmware files.
+        let Ok(fw_buf) = (unsafe { load_driver_store_gsp(ArchFamily::Ampere) }) else {
+            klog::record(TAG, 2, 1, 0, 0);
+            return Err(AmpereBootError::NoFirmware);
+        };
+        let Ok(booter_buf) = (unsafe { load_driver_store_named(b"booter_load_ga10x.bin") }) else {
+            klog::record(TAG, 2, 2, 0, 0);
+            return Err(AmpereBootError::NoFirmware);
+        };
+        let Ok(bl_buf) = (unsafe { load_driver_store_named(b"bootloader_ga10x.bin") }) else {
+            klog::record(TAG, 2, 3, 0, 0);
+            return Err(AmpereBootError::NoFirmware);
+        };
+        let res = self.ampere_boot_with(
+            bar0,
+            fw_buf.as_slice(),
+            booter_buf.as_slice(),
+            bl_buf.as_slice(),
+            (bar0_info, bar1_info, bar2_info, pci_bus),
+        );
+        match res {
+            // Failed before the GSP RISC-V core was started: nothing is reading the staged memory, free it.
+            Err(AmpereBootError::HardwareStarted) => Err(AmpereBootError::HardwareStarted),
+            Err(e) => {
+                self.release_dma();
+                Err(e)
+            }
+            Ok(()) => {
+                // GSP-RM is running and reads the staged memory: never free it on a later failure.
+                match self.ampere_pump_ready(bar0) {
+                    Ok(()) => Ok(()),
+                    Err(st) => {
+                        klog::record(TAG, 12, 0xf, u64::from(st.0), 0);
+                        Err(AmpereBootError::HardwareStarted)
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn ampere_boot_with(
+        &mut self,
+        bar0: &mut MappedBar0,
+        fw: &[u8],
+        booter_blob: &[u8],
+        bl_blob: &[u8],
+        bars: (PciResourceBar, PciResourceBar, PciResourceBar, u32),
+    ) -> Result<(), AmpereBootError> {
+        // 3: parse (small copies only; the images stay in the firmware buffers).
+        let img = GspElfImage::parse(fw, ArchFamily::Ampere, false).map_err(|_| fail(3, 1))?;
+        let booter = ga10x_booter::parse(booter_blob).map_err(|_| fail(3, 2))?;
+        let bl = ga10x_bootloader::parse(bl_blob).map_err(|_| fail(3, 3))?;
+        klog::record(
+            TAG,
+            3,
+            0,
+            img.fw_image.len() as u64,
+            img.signature.len() as u64,
+        );
+        let r570 = img.fw_version.starts_with(b"570.");
+        self.ampere_r570 = r570;
+        self.ampere_app_ver = bl.desc.app_version;
+        klog::record(
+            b"AmpFwVer",
+            u64::from(r570),
+            img.fw_version.len() as u64,
+            0,
+            0,
+        );
+        let mut meta = Self::ampere_layout(bar0, img.fw_image.len() as u64, bl.payload_size, r570)?;
+        let radix3_pa = self.ampere_stage_gsp_image(img.fw_image)?;
+        self.signature_dma = alloc_with(img.signature);
+        self.bootloader_dma = alloc_with(bl.payload(bl_blob));
+        let (Some(sig_pa), Some(bl_pa)) = (
+            self.signature_dma.as_ref().map(|d| d.phys_addr()),
+            self.bootloader_dma.as_ref().map(|d| d.phys_addr()),
+        ) else {
+            return Err(fail(5, 5));
+        };
+        meta.sysmem_addr_of_radix3_elf = radix3_pa;
+        meta.sysmem_addr_of_bootloader = bl_pa;
+        meta.bootloader_code_offset = u64::from(bl.desc.monitor_code_offset);
+        meta.bootloader_data_offset = u64::from(bl.desc.monitor_data_offset);
+        meta.bootloader_manifest_offset = u64::from(bl.desc.manifest_offset);
+        meta.sysmem_addr_of_signature = sig_pa;
+        meta.size_of_signature = img.signature.len() as u64;
+        // R620: bBootGspRmWithBoostClocks. R570 (nouveau `tu102_gsp_wpr_meta_init`) leaves `flags` at 0.
+        meta.flags = if r570 { 0 } else { wm::FLAG_CLOCK_BOOST };
+        meta.paging_config = 0;
+        klog::record(TAG, 5, 0, radix3_pa, bl_pa);
+
+        let booter_pa = self.ampere_stage_booter(bar0, &booter, booter_blob)?;
+
+        // 7: FWSEC-FRTS image from the VBIOS (reads the ROM through the PROM window).
+        let (fwsec_dma, fwsec) = match unsafe { stage_fwsec(bar0, meta.frts_offset) } {
+            Ok(v) => v,
+            Err(_) => return Err(fail(7, 1)),
+        };
+        self.hs_fwsec_dma = Some(fwsec_dma);
+
+        // 8: LibOS logs, shared queues, RMARGS, LibOS args, crash report page.
+        let (libos_pa, crash_pa) = if r570 {
+            self.ampere_stage_libos_r570()?
+        } else {
+            let (ucodes_radix3_addr, ucodes_size) = self.stage_ucodes_radix3();
+            self.ampere_stage_libos(ucodes_radix3_addr, ucodes_size)?
+        };
+        meta.sysmem_addr_of_crash_report_queue = crash_pa;
+        meta.size_of_crash_report_queue = GSP_PAGE as u32;
+
+        // 9: WPR metadata page.
+        let wpr_meta_pa = self.ampere_stage_meta(&meta)?;
+        klog::record(TAG, 9, 0, wpr_meta_pa, libos_pa);
+
+        // 9a: sysmem flush page (`kmemsysProgramSysmemFlushBuffer_GA100`: NV_PFB_NISO_FLUSH_SYSMEM_ADDR{,_HI}).
+        self.ampere_program_flush_page(bar0)?;
+
+        // 9b: pre-queue `GMCAPI_CMD_GSP_INIT` into the command queue (published after the GSP starts).
+        if r570 {
+            self.ampere_queue_init_r570(bar0, bars.0, bars.1, bars.2, bars.3)?;
+        } else {
+            self.ampere_queue_gsp_init(bar0, bars.0, bars.1, bars.2, bars.3)?;
+        }
+
+        // 10: stage-one bootstrap.
+        let r = self.ampere_bootstrap(
+            bar0,
+            &BootPlan {
+                fwsec: Some(StagedUcode {
+                    ucode: fwsec.ucode,
+                    phys: fwsec.phys,
+                }),
+                frts_offset: meta.frts_offset,
+                frts_size: MIB,
+                booter_load: StagedUcode {
+                    ucode: booter.hs_ucode(),
+                    phys: booter_pa,
+                },
+                wpr_meta_phys: wpr_meta_pa,
+                libos_args_phys: libos_pa,
+                riscv_app_version: bl.desc.app_version,
+                poll_limit: POLL_LIMIT,
+            },
+        );
+        r
+    }
+
+    /// Layout from the hardware inputs (GA10x: no MMU-lock bound; heap per `kgspGetFwHeapSize`).
+    #[inline(never)]
+    fn ampere_layout(
+        bar0: &MappedBar0,
+        elf_size: u64,
+        boot_bin_size: u32,
+        r570: bool,
+    ) -> Result<WprMetaV1, AmpereBootError> {
+        let hw = read_hw_fb_inputs(bar0, false).map_err(|_| fail(4, 1))?;
+        let mut li = LayoutInputs {
+            fb_size: hw.fb_size,
+            vga_workspace_base: hw.vga_workspace_base,
+            pramin_size: wm::PRAMIN_SIZE,
+            mmu_lock_lo: None,
+            elf_size,
+            boot_bin_size: u64::from(boot_bin_size),
+            frts_size: MIB,
+            wpr_end_margin: 0,
+            non_wpr_heap_size: NON_WPR_HEAP,
+            wpr_heap_size: 0,
+        };
+        let gsp_fw_offset = compute_layout(&li).map_err(|_| fail(4, 2))?.gsp_fw_offset;
+        li.wpr_heap_size = clamp_heap_to_prescrubbed(
+            if r570 {
+                fw_heap_size_r570(hw.fb_size)
+            } else {
+                fw_heap_size(hw.fb_size)
+            },
+            wm::align_up(wm::WPR_META_SIZE as u64, MIB) + wm::align_up(NON_WPR_HEAP, MIB),
+            wm::align_up(hw.fb_size - gsp_fw_offset, MIB),
+        );
+        let meta = compute_layout(&li).map_err(|_| fail(4, 3))?;
+        klog::record_u64x2(b"AmpLay1", meta.frts_offset, meta.gsp_fw_offset);
+        klog::record_u64x2(b"AmpLay2", meta.gsp_fw_wpr_start, meta.non_wpr_heap_offset);
+        klog::record_u64x2(b"AmpLay3", meta.gsp_fw_heap_offset, meta.gsp_fw_heap_size);
+        Ok(meta)
+    }
+
+    /// Stages the GSP-RM image in 1 MiB runs and builds its radix3 tables; returns the radix3 physical address.
+    #[inline(never)]
+    fn ampere_stage_gsp_image(&mut self, image: &[u8]) -> Result<u64, AmpereBootError> {
+        let runs = image.len().div_ceil(IMAGE_RUN_BYTES);
+        if runs == 0 || runs > MAX_IMAGE_RUNS {
+            return Err(fail(5, 1));
+        }
+        for run in 0..runs {
+            let off = run * IMAGE_RUN_BYTES;
+            let raw = (image.len() - off).min(IMAGE_RUN_BYTES);
+            let Some(d) = alloc_with(&image[off..off + raw]) else {
+                return Err(fail(5, 2));
+            };
+            self.page_runs[run] = PageRun::new(d.phys_addr(), align_up(raw as u64, GSP_PAGE));
+            self.image_runs[run] = Some(d);
+            self.image_run_count = run + 1;
+        }
+        let radix3 = GspRadix3Layout::compute(image.len() as u64).ok_or_else(|| fail(5, 3))?;
+        self.radix3_dma = alloc(radix3.pt_bytes as usize);
+        self.radix3_dma
+            .as_mut()
+            .and_then(|d| {
+                let pa = d.phys_addr();
+                radix3
+                    .build_page_tables(
+                        unsafe { d.as_bytes_mut() },
+                        pa,
+                        &self.page_runs[..self.image_run_count],
+                    )
+                    .map(|()| pa)
+            })
+            .ok_or_else(|| fail(5, 4))
+    }
+
+    /// Stages the Booter Load payload with the signature that matches this device's fuse version.
+    #[inline(never)]
+    fn ampere_stage_booter(
+        &mut self,
+        bar0: &MappedBar0,
+        booter: &ga10x_booter::BooterImage,
+        blob: &[u8],
+    ) -> Result<u64, AmpereBootError> {
+        let fuse =
+            ga10x_booter::fuse_reg(booter.engine_id, booter.ucode_id).map_err(|_| fail(6, 1))?;
+        let raw_fuse = bar0.read32(fuse);
+        let Ok(idx) = ga10x_booter::select_signature(raw_fuse, booter.fuse_ver, booter.sig_count)
+        else {
+            klog::record(TAG, 6, 0xe, u64::from(raw_fuse), u64::from(booter.fuse_ver));
+            return Err(AmpereBootError::Failed);
+        };
+        let pstart = booter.payload_file_offset as usize;
+        let Some(payload) = blob.get(pstart..pstart + booter.payload_size as usize) else {
+            return Err(fail(6, 2));
+        };
+        self.hs_booter_dma = alloc_with(payload);
+        let pa = self
+            .hs_booter_dma
+            .as_mut()
+            .and_then(|d| {
+                booter
+                    .patch_signature(blob, unsafe { d.as_bytes_mut() }, idx)
+                    .ok()
+                    .map(|()| d.phys_addr())
+            })
+            .ok_or_else(|| fail(6, 3))?;
+        klog::record(TAG, 6, 0, u64::from(raw_fuse) << 8 | u64::from(idx), pa);
+        Ok(pa)
+    }
+
+    #[inline(never)]
+    fn ampere_stage_meta(&mut self, meta: &WprMetaV1) -> Result<u64, AmpereBootError> {
+        self.wpr_meta_dma = alloc(GSP_PAGE as usize);
+        let d = self.wpr_meta_dma.as_mut().ok_or_else(|| fail(9, 1))?;
+        let bytes = meta.to_bytes();
+        unsafe { copy_to_dma(d.as_mut_ptr(), &bytes) };
+        Ok(d.phys_addr())
+    }
+
+    #[inline(never)]
+    fn ampere_bootstrap(
+        &self,
+        bar0: &mut MappedBar0,
+        plan: &BootPlan,
+    ) -> Result<(), AmpereBootError> {
+        match bootstrap(bar0, plan) {
+            Ok(()) => {
+                klog::record(TAG, 10, 0, u64::from(plan.riscv_app_version), 0);
+                Ok(())
+            }
+            Err(e) => {
+                klog::record(TAG, 10, 1, boot_err_code(&e), 0);
+                self.ampere_log_regs(bar0);
+                Err(AmpereBootError::HardwareStarted)
+            }
+        }
+    }
+
+    /// Allocates a zeroed 4 KiB flush page and programs `NV_PFB_NISO_FLUSH_SYSMEM_ADDR` (`0x100c10`, bits 39:8) and
+    /// `_HI` (`0x100c40`, bits 63:40) the way RM does before any GSP/FB flush (`kern_mem_sys_ga100.c`).
+    #[inline(never)]
+    fn ampere_program_flush_page(&mut self, bar0: &mut MappedBar0) -> Result<(), AmpereBootError> {
+        const LO: u32 = 0x0010_0c10;
+        const HI: u32 = 0x0010_0c40;
+        let (old_lo, old_hi) = (bar0.read32(LO), bar0.read32(HI));
+        self.sysmem_flush_dma = alloc(GSP_PAGE as usize);
+        let pa = self
+            .sysmem_flush_dma
+            .as_ref()
+            .map(|d| d.phys_addr())
+            .ok_or_else(|| fail(9, 2))?;
+        let v = pa >> 8;
+        bar0.write32(HI, ((v >> 32) as u32) & 0x00ff_ffff);
+        bar0.write32(LO, v as u32);
+        klog::record(
+            b"AmpFlush",
+            u64::from(old_lo),
+            u64::from(old_hi),
+            pa,
+            u64::from(bar0.read32(LO)),
+        );
+        Ok(())
+    }
+
+    /// Builds the R620 `GspSystemInfo` for this Ampere adapter (PCI ids from the BAR0 config mirror `0x88000`, the
+    /// pre-Hopper mirror base) and queues `GMCAPI_CMD_GSP_INIT` (`kgspSendInitRpcs`, `kernel_gsp.c:6396`).
+    #[inline(never)]
+    fn ampere_queue_gsp_init(
+        &mut self,
+        bar0: &MappedBar0,
+        bar0_info: PciResourceBar,
+        bar1_info: PciResourceBar,
+        bar2_info: PciResourceBar,
+        pci_bus: u32,
+    ) -> Result<(), AmpereBootError> {
+        const PCFG: u32 = 0x0008_8000;
+        let id = bar0.read32(PCFG);
+        let sub = bar0.read32(PCFG + 0x2c);
+        let rev = bar0.read32(PCFG + 0x08) & 0xff;
+        klog::record(b"AmpPcfg", u64::from(id), u64::from(sub), u64::from(rev), 0);
+        if id & 0xffff != 0x10de {
+            return Err(fail(11, 1));
+        }
+        self.rpc_seq = 0;
+        let sys_info = GspSystemInfo {
+            gpu_phys_addr: bar0_info.physical_address,
+            gpu_phys_fb_addr: bar1_info.physical_address,
+            gpu_phys_inst_addr: bar2_info.physical_address,
+            gpu_phys_io_addr: 0,
+            nv_domain_bus_device_func: u64::from((pci_bus & 0xff) << 8),
+            max_user_va: 0x0000_7fff_ffff_0000,
+            pci_config_mirror_base: PCFG,
+            pci_config_mirror_size: 0x1000,
+            pci_vendor_device_id: id,
+            pci_sub_id: sub,
+            pci_rev_id: rev,
+            cl_pdb_properties: 1,
+            behind_bridge: true,
+            flr_supported: true,
+            bar0_64b: bar0_info.physical_address > 0xffff_ffff,
+            is_passthru: true,
+            link_cap: 0,
+            host_page_size: 0x1000,
+        };
+        let tlv_len = sys_info
+            .encode_r620_gsp_init_tlv(&mut self.wire_buf)
+            .map_err(|_| fail(11, 2))?;
+        self.push_wire_gmcapi(None, gmcapi_cmd::GSP_INIT, tlv_len, 0xc000)
+            .map_err(|_| fail(11, 3))?;
+        self.phase = BootPhase::RegistrySent;
+        klog::record(TAG, 11, 0, tlv_len as u64, 0);
+        Ok(())
+    }
+
+    /// Publishes the queued `GSP_INIT` and pumps messages until its response (static config) arrives, handling
+    /// `GSP_RUN_CPU_SEQUENCER`; `Ready` is set only after a valid response (copy of the shared tail of
+    /// `execute_fsp_and_gsp_handshake`, left untouched for the Blackwell path).
+    #[inline(never)]
+    fn ampere_pump_ready(&mut self, bar0: &mut MappedBar0) -> Result<(), NvStatus> {
+        if self.ampere_r570 {
+            return self.ampere_pump_ready_r570(bar0);
+        }
+        bar0.write32(NV_PGSP_MSGQ_TAIL_0, self.msgq_read_ptr);
+        bar0.write32(NV_PGSP_QUEUE_HEAD_0, self.cmdq_write_ptr);
+        let t0 = now_us();
+        let deadline = t0.saturating_add(45_000_000);
+        let mut nocat: u64 = 0;
+        let mut done = false;
+        let mut log_seen = false;
+        while now_us() < deadline && !done {
+            if !log_seen {
+                let put = self.log_init_dma.as_ref().map_or(0u64, |d| unsafe {
+                    ptr::read_volatile(d.as_ptr().cast::<u64>())
+                });
+                if put != 0 {
+                    log_seen = true;
+                    klog::record(b"AmpLogUp", put, now_us().saturating_sub(t0) / 1000, 0, 0);
+                }
+            }
+            let left = deadline.saturating_sub(now_us());
+            match self.recv_msg_620(bar0, left.min(250_000))? {
+                None => {}
+                Some(Msg620::Rpc(rpc, plen)) => {
+                    if rpc.function == event::GSP_POST_NOCAT_RECORD {
+                        nocat = nocat.saturating_add(1);
+                    } else if rpc.function == event::GSP_RUN_CPU_SEQUENCER {
+                        let pstart = MSG_ELEM_HDR_620_NO_ENC + RPC_HEADER_BYTES;
+                        let mut host = LiveSequencerHost {
+                            bar0,
+                            saved: [0; REG_SAVE_AREA_LEN],
+                        };
+                        let r = gsp_sequencer::execute_rpc_sequencer(
+                            &mut host,
+                            &self.scratch[pstart..pstart + plen],
+                        );
+                        klog::record(
+                            b"AmpSeqDn",
+                            r.as_ref().copied().unwrap_or(0) as u64,
+                            r.err().map_or(0, |e| u64::from(e.0)),
+                            0,
+                            0,
+                        );
+                    } else if rpc.function == event::GSP_INIT_DONE {
+                        klog::record(b"AmpInitDn", u64::from(rpc.rpc_result), 0, 0, 0);
+                        if rpc.rpc_result != 0 {
+                            return Err(NvStatus(rpc.rpc_result));
+                        }
+                    }
+                }
+                Some(Msg620::GmcApi(hdr, plen)) => {
+                    klog::record(
+                        b"AmpGmcRx",
+                        u64::from(hdr.command),
+                        u64::from(hdr.param),
+                        plen as u64,
+                        nocat,
+                    );
+                    if hdr.is_response() && hdr.command_id() == gmcapi_cmd::GSP_INIT {
+                        if hdr.param != 0 {
+                            return Err(NvStatus(hdr.param));
+                        }
+                        let pstart = MSG_ELEM_HDR_620_NO_ENC + GMCAPI_HEADER_BYTES;
+                        let info = (pstart + plen <= self.scratch.len())
+                            .then(|| {
+                                GspStaticConfigInfo::decode_r620_gsp_init_tlv(
+                                    &self.scratch[pstart..pstart + plen],
+                                )
+                                .ok()
+                            })
+                            .flatten()
+                            .ok_or(NvStatus::INVALID_DATA)?;
+                        self.static_info = info;
+                        klog::record_u64x2(
+                            b"AmpStat0",
+                            self.static_info.fb_length,
+                            self.static_info.bar1_pde_base,
+                        );
+                        klog::record_u64x2(
+                            b"AmpStat1",
+                            self.static_info.bar2_pde_base,
+                            (u64::from(self.static_info.internal_client) << 32)
+                                | u64::from(self.static_info.internal_device),
+                        );
+                        self.release_ucodes_dma();
+                        self.internal_subdevice = self.static_info.internal_subdevice;
+                        self.phase = BootPhase::Ready;
+                        self.ready = true;
+                        done = true;
+                    }
+                }
+            }
+        }
+        if !done {
+            self.ampere_log_regs(bar0);
+            Self::ampere_log_riscv_trace(bar0);
+            self.ampere_peek_fb(bar0);
+            self.log_hw_state(b"AmpInitTo", bar0);
+            return Err(NvStatus::TIMEOUT);
+        }
+        klog::record(
+            b"AmpReady",
+            self.static_info.fb_length,
+            u64::from(self.static_info.internal_client),
+            u64::from(self.static_info.internal_device),
+            u64::from(self.internal_subdevice),
+        );
+        Ok(())
+    }
+
+    /// SEC2 / GSP state after a failed or finished bootstrap (diagnostic, 64-bit safe).
+    #[inline(never)]
+    fn ampere_log_regs(&self, bar0: &MappedBar0) {
+        let rd = |o: u32| u64::from(bar0.read32(o));
+        // SEC2: MAILBOX0:MAILBOX1, CPUCTL:HWCFG2; GSP: MAILBOX0:MAILBOX1, RISCV_CPUCTL:FALCON_OS.
+        klog::record_u64x2(
+            b"AmpSec2A",
+            rd(0x84_0040) << 32 | rd(0x84_0044),
+            rd(0x84_0100) << 32 | rd(0x84_00f4),
+        );
+        klog::record_u64x2(
+            b"AmpGspA",
+            rd(0x11_0040) << 32 | rd(0x11_0044),
+            rd(0x11_1388) << 32 | rd(0x11_0080),
+        );
+        klog::record_u64x2(b"AmpWpr2", rd(0x1f_a824), rd(0x1f_a828));
+    }
+
+    /// Reads 8 bytes of VRAM through the BAR0 window (`NV_PBUS_BAR0_WINDOW` 0x1700, PRAMIN 0x700000), restoring the window.
+    fn fb_peek(bar0: &mut MappedBar0, addr: u64) -> u64 {
+        let old = bar0.read32(0x1700);
+        bar0.write32(0x1700, (addr >> 16) as u32 & 0x00ff_ffff);
+        let o = 0x70_0000 + (addr & 0xfff8) as u32;
+        let v = (u64::from(bar0.read32(o + 4)) << 32) | u64::from(bar0.read32(o));
+        bar0.write32(0x1700, old);
+        v
+    }
+
+    /// Reads back what the Booter left in VRAM (WPR2 meta copy incl. `verified` flag, GSP ELF header, boot binary,
+    /// non-WPR heap) through PRAMIN, to see how far the secure boot chain got. Diagnostic only.
+    #[inline(never)]
+    fn ampere_peek_fb(&self, bar0: &mut MappedBar0) {
+        let Some(wm) = self.wpr_meta_dma.as_ref() else {
+            return;
+        };
+        let p = wm.as_ptr();
+        let rd = |o: usize| unsafe { ptr::read_volatile(p.add(o).cast::<u64>()) };
+        let (wpr, fw, boot, nonwpr, heap) = (rd(0x70), rd(0x88), rd(0x90), rd(0x60), rd(0x78));
+        klog::record_u64x2(
+            b"AmpPk0",
+            Self::fb_peek(bar0, wpr),
+            Self::fb_peek(bar0, wpr + 8),
+        );
+        klog::record_u64x2(
+            b"AmpPk1",
+            Self::fb_peek(bar0, wpr + 0xf8),
+            Self::fb_peek(bar0, wpr + 0x70),
+        );
+        klog::record_u64x2(
+            b"AmpPk2",
+            Self::fb_peek(bar0, fw),
+            Self::fb_peek(bar0, fw + 8),
+        );
+        klog::record_u64x2(
+            b"AmpPk3",
+            Self::fb_peek(bar0, boot),
+            Self::fb_peek(bar0, boot + 8),
+        );
+        klog::record_u64x2(
+            b"AmpPk4",
+            Self::fb_peek(bar0, nonwpr),
+            Self::fb_peek(bar0, nonwpr + 8),
+        );
+        klog::record_u64x2(
+            b"AmpPk5",
+            Self::fb_peek(bar0, heap),
+            Self::fb_peek(bar0, heap + 8),
+        );
+    }
+
+    /// One GSP RISC-V in-circuit-debugger read command; returns `0xdead_0000_0000_000x` on busy timeout (1) / error (2).
+    #[inline(never)]
+    fn ampere_icd(bar0: &mut MappedBar0, cmd: u32) -> u64 {
+        const B: u32 = 0x11_1000;
+        const ICD_CMD: u32 = B + 0x3d0;
+        let wait_idle = |bar0: &MappedBar0| -> bool {
+            let dl = now_us().saturating_add(125_000);
+            while bar0.read32(ICD_CMD) & 0x8000 != 0 {
+                if now_us() >= dl {
+                    return false;
+                }
+            }
+            true
+        };
+        if !wait_idle(bar0) {
+            return 0xdead_0000_0000_0001;
+        }
+        bar0.write32(ICD_CMD, cmd);
+        if !wait_idle(bar0) {
+            return 0xdead_0000_0000_0001;
+        }
+        if bar0.read32(ICD_CMD) & 0x4000 != 0 {
+            return 0xdead_0000_0000_0002;
+        }
+        (u64::from(bar0.read32(B + 0x3e8)) << 32) | u64::from(bar0.read32(B + 0x3e4))
+    }
+
+    /// GSP RISC-V trace buffer (`NV_PRISCV_RISCV_TRACE*`, GSP RISC-V base `0x111000`): shows where the core is
+    /// executing. Read-only except for selecting the read index.
+    #[inline(never)]
+    fn ampere_log_riscv_trace(bar0: &mut MappedBar0) {
+        const B: u32 = 0x11_1000;
+        let wt = bar0.read32(B + 0x408) >> 24;
+        let max = (bar0.read32(B + 0x404) >> 16) & 0xff;
+        klog::record(
+            b"AmpTrc",
+            u64::from(bar0.read32(B + 0x400)),
+            u64::from(wt),
+            u64::from(max),
+            u64::from(bar0.read32(B + 0x388)),
+        );
+        // Bootrom return code, RISCV_RPC, PRIV_ERR_{STAT,INFO,ADDR}, HUB_ERR_STAT, IRQMASK/IRQDEST, falcon IRQSTAT/DEBUGINFO.
+        klog::record(
+            b"AmpDbg0",
+            u64::from(bar0.read32(B + 0x65c)),
+            u64::from(bar0.read32(B + 0x3ec)),
+            u64::from(bar0.read32(B + 0x510)),
+            u64::from(bar0.read32(B + 0x500)),
+        );
+        klog::record(
+            b"AmpDbg1",
+            u64::from(bar0.read32(B + 0x504)),
+            u64::from(bar0.read32(B + 0x508)),
+            u64::from(bar0.read32(B + 0x528)),
+            u64::from(bar0.read32(B + 0x52c)),
+        );
+        klog::record(
+            b"AmpDbg2",
+            u64::from(bar0.read32(0x11_0008)),
+            u64::from(bar0.read32(0x11_0094)),
+            u64::from(bar0.read32(0x11_0080)),
+            u64::from(bar0.read32(0x11_1668)),
+        );
+        // ICD reads (`kflcnRiscvIcd*_TU102/GA102`): PC, RSTAT, then mepc/mcause/mtval and sepc/scause.
+        let pc = Self::ampere_icd(bar0, 0x12);
+        let rstat = Self::ampere_icd(bar0, 0x0e);
+        klog::record_u64x2(b"AmpIcd0", pc, rstat);
+        let mepc = Self::ampere_icd(bar0, 0x10 | (0x341 << 16));
+        let mcause = Self::ampere_icd(bar0, 0x10 | (0x342 << 16));
+        klog::record_u64x2(b"AmpIcd1", mepc, mcause);
+        let mtval = Self::ampere_icd(bar0, 0x10 | (0x343 << 16));
+        let sepc = Self::ampere_icd(bar0, 0x10 | (0x141 << 16));
+        klog::record_u64x2(b"AmpIcd2", mtval, sepc);
+    }
+
+    /// Allocates and fills the LibOS logs, shared queues, RMARGS, LibOS init args and crash page. Copy of the
+    /// allocation/fill half of `stage_libos_and_wpr_meta` (left untouched for the Blackwell path); returns
+    /// `(libos_args_pa, crash_report_pa)`.
+    #[inline(never)]
+    fn ampere_stage_libos(
+        &mut self,
+        ucodes_radix3_addr: u64,
+        ucodes_size: u64,
+    ) -> Result<(u64, u64), AmpereBootError> {
+        let max = DEFAULT_DMA_MAX_PHYS;
+        let log = LIBOS_LOG_BYTES as usize;
+        self.log_init_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        self.log_intr_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        self.log_rm_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        self.log_mnoc_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        self.log_dbg_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        self.log_root_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+        self.log_rmon_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+        self.log_krnl_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        self.queues = Queues::new(GSP_QUEUE_BYTES);
+        self.shm_dma =
+            unsafe { DmaAllocation::alloc_coherent(self.queues.total_bytes() as usize, max) };
+        self.rmargs_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+        self.rmargs_shared_page_dma =
+            unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+        self.libos_args_dma = unsafe { DmaAllocation::alloc_uncached(GSP_PAGE as usize, max) };
+        self.oom_report_dma = unsafe { DmaAllocation::alloc_coherent(0x4000, max) };
+        self.crash_report_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+
+        let (
+            Some(log_init),
+            Some(log_intr),
+            Some(log_rm),
+            Some(log_mnoc),
+            Some(log_dbg),
+            Some(log_root),
+            Some(log_rmon),
+            Some(log_krnl),
+        ) = (
+            self.log_init_dma.as_ref(),
+            self.log_intr_dma.as_ref(),
+            self.log_rm_dma.as_ref(),
+            self.log_mnoc_dma.as_ref(),
+            self.log_dbg_dma.as_ref(),
+            self.log_root_dma.as_ref(),
+            self.log_rmon_dma.as_ref(),
+            self.log_krnl_dma.as_ref(),
+        )
+        else {
+            klog::record(TAG, 8, 1, 0, 0);
+            return Err(AmpereBootError::Failed);
+        };
+        let (
+            Some(shm),
+            Some(rmargs),
+            Some(rmargs_shared_page),
+            Some(libos_args),
+            Some(oom_report),
+            Some(crash_report),
+        ) = (
+            self.shm_dma.as_mut(),
+            self.rmargs_dma.as_mut(),
+            self.rmargs_shared_page_dma.as_ref(),
+            self.libos_args_dma.as_mut(),
+            self.oom_report_dma.as_ref(),
+            self.crash_report_dma.as_ref(),
+        )
+        else {
+            klog::record(TAG, 8, 2, 0, 0);
+            return Err(AmpereBootError::Failed);
+        };
+        let shm_pa = shm.phys_addr();
+        let rmargs_pa = rmargs.phys_addr();
+        let rmargs_shared_pa = rmargs_shared_page.phys_addr();
+        let libos_pa = libos_args.phys_addr();
+        let crash_pa = crash_report.phys_addr();
+        let args = LibosR620InitArgs {
+            log_init_pa: log_init.phys_addr(),
+            log_intr_pa: log_intr.phys_addr(),
+            log_rm_pa: log_rm.phys_addr(),
+            log_mnoc_pa: log_mnoc.phys_addr(),
+            log_dbg_pa: log_dbg.phys_addr(),
+            log_root_pa: log_root.phys_addr(),
+            log_rmon_pa: log_rmon.phys_addr(),
+            log_krnl_pa: log_krnl.phys_addr(),
+            rmargs_pa,
+            oom_report_pa: oom_report.phys_addr(),
+            log_size: LIBOS_LOG_BYTES,
+            small_log_size: GSP_PAGE,
+            oom_report_size: 0x4000,
+        };
+        if self
+            .queues
+            .write_headers_r620(unsafe { shm.as_bytes_mut() }, shm_pa)
+            .is_err()
+            || self
+                .queues
+                .write_rm_args_r620_ext(
+                    unsafe { rmargs.as_bytes_mut() },
+                    shm_pa,
+                    rmargs_shared_pa,
+                    GSP_PAGE,
+                    ucodes_radix3_addr,
+                    ucodes_size,
+                )
+                .is_err()
+            || write_libos3_rmargs_r620_full(unsafe { libos_args.as_bytes_mut() }, &args).is_err()
+        {
+            klog::record(TAG, 8, 3, 0, 0);
+            return Err(AmpereBootError::Failed);
+        }
+        Ok((libos_pa, crash_pa))
+    }
+    /// R570: LOGINIT/LOGINTR/LOGRM (64 KiB, put ptr + own PTE array), shared queues, 72-byte RMARGS and the 4-entry
+    /// LibOS init table, exactly as `r535_gsp_libos_init` / `r535_gsp_shared_init` / `r535_gsp_set_rmargs`.
+    #[inline(never)]
+    fn ampere_stage_libos_r570(&mut self) -> Result<(u64, u64), AmpereBootError> {
+        use nv_win_core::gpu::ga10x_r570 as r;
+        let max = DEFAULT_DMA_MAX_PHYS;
+        let log = LIBOS_LOG_BYTES as usize;
+        self.log_init_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        self.log_intr_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        self.log_rm_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        self.queues = Queues::new(GSP_QUEUE_BYTES);
+        self.shm_dma =
+            unsafe { DmaAllocation::alloc_coherent(self.queues.total_bytes() as usize, max) };
+        self.rmargs_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+        self.libos_args_dma = unsafe { DmaAllocation::alloc_uncached(GSP_PAGE as usize, max) };
+        self.crash_report_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+        let (Some(li), Some(lt), Some(lr), Some(shm), Some(rma), Some(la), Some(cr)) = (
+            self.log_init_dma.as_mut(),
+            self.log_intr_dma.as_mut(),
+            self.log_rm_dma.as_mut(),
+            self.shm_dma.as_mut(),
+            self.rmargs_dma.as_mut(),
+            self.libos_args_dma.as_mut(),
+            self.crash_report_dma.as_ref(),
+        ) else {
+            klog::record(TAG, 8, 1, 0, 0);
+            return Err(AmpereBootError::Failed);
+        };
+        let (li_pa, lt_pa, lr_pa) = (li.phys_addr(), lt.phys_addr(), lr.phys_addr());
+        r::init_log_buffer(unsafe { li.as_bytes_mut() }, li_pa);
+        r::init_log_buffer(unsafe { lt.as_bytes_mut() }, lt_pa);
+        r::init_log_buffer(unsafe { lr.as_bytes_mut() }, lr_pa);
+        let shm_pa = shm.phys_addr();
+        let Some((cmdq, msgq, nr)) = r::init_shm(
+            unsafe { shm.as_bytes_mut() },
+            shm_pa,
+            GSP_QUEUE_BYTES as usize,
+        ) else {
+            klog::record(TAG, 8, 3, 0, 0);
+            return Err(AmpereBootError::Failed);
+        };
+        let rma_pa = rma.phys_addr();
+        let ok = r::write_rmargs(
+            unsafe { rma.as_bytes_mut() },
+            shm_pa,
+            nr as u32,
+            cmdq as u64,
+            msgq as u64,
+        )
+        .is_some();
+        let t = unsafe { la.as_bytes_mut() };
+        let ok = ok
+            && r::write_libos_entry(t, 0, b"LOGINIT", li_pa, LIBOS_LOG_BYTES).is_some()
+            && r::write_libos_entry(t, 1, b"LOGINTR", lt_pa, LIBOS_LOG_BYTES).is_some()
+            && r::write_libos_entry(t, 2, b"LOGRM", lr_pa, LIBOS_LOG_BYTES).is_some()
+            && r::write_libos_entry(t, 3, b"RMARGS", rma_pa, GSP_PAGE).is_some();
+        if !ok {
+            klog::record(TAG, 8, 4, 0, 0);
+            return Err(AmpereBootError::Failed);
+        }
+        klog::record_u64x2(b"AmpR570Q", cmdq as u64, msgq as u64);
+        klog::record_u64x2(b"AmpR570L", li_pa, lt_pa);
+        klog::record_u64x2(b"AmpR570M", lr_pa, shm_pa);
+        Ok((la.phys_addr(), cr.phys_addr()))
+    }
+
+    /// R570: queues `GSP_SET_SYSTEM_INFO` then `SET_REGISTRY` (empty table) before the boot (`r535_gsp_oneinit`).
+    #[inline(never)]
+    fn ampere_queue_init_r570(
+        &mut self,
+        bar0: &MappedBar0,
+        bar0_info: PciResourceBar,
+        bar1_info: PciResourceBar,
+        bar2_info: PciResourceBar,
+        pci_bus: u32,
+    ) -> Result<(), AmpereBootError> {
+        use nv_win_core::gpu::ga10x_r570 as r;
+        const PCFG: u32 = 0x0008_8000;
+        let id = bar0.read32(PCFG);
+        let sub = bar0.read32(PCFG + 0x2c);
+        let rev = bar0.read32(PCFG + 0x08) & 0xff;
+        klog::record(b"AmpPcfg", u64::from(id), u64::from(sub), u64::from(rev), 0);
+        if id & 0xffff != 0x10de {
+            return Err(fail(11, 1));
+        }
+        self.rpc_seq = 0;
+        self.cmdq_write_ptr = 0;
+        self.msgq_read_ptr = 0;
+        let n = r::encode_system_info(
+            &mut self.wire_buf,
+            &r::SysInfo {
+                bar0: bar0_info.physical_address,
+                bar1: bar1_info.physical_address,
+                bar2: bar2_info.physical_address,
+                bus_dev_func: u64::from((pci_bus & 0xff) << 8),
+                max_user_va: 0x0000_7fff_ffff_0000,
+                cfg_mirror_base: PCFG,
+                cfg_mirror_size: 0x1000,
+                pci_device_id: id,
+                pci_sub_device_id: sub,
+                pci_revision_id: rev,
+            },
+        )
+        .ok_or_else(|| fail(11, 2))?;
+        self.ampere_push_r570(r::FN_GSP_SET_SYSTEM_INFO, n)?;
+        let n = r::nouveau_registry(&mut self.wire_buf).ok_or_else(|| fail(11, 4))?;
+        self.ampere_push_r570(r::FN_SET_REGISTRY, n)?;
+        klog::record(TAG, 11, 0, u64::from(self.cmdq_write_ptr), 0);
+        Ok(())
+    }
+
+    /// Copies one element built from `wire_buf[..payload_len]` into the next free `cmdq` slots and publishes `writePtr`.
+    #[inline(never)]
+    fn ampere_push_r570(
+        &mut self,
+        function: u32,
+        payload_len: usize,
+    ) -> Result<(), AmpereBootError> {
+        use nv_win_core::gpu::ga10x_r570 as r;
+        let n = r::encode_cmd_element(
+            &mut self.scratch,
+            self.rpc_seq,
+            function,
+            &self.wire_buf[..payload_len],
+        )
+        .ok_or_else(|| fail(11, 5))?;
+        let pages = (n / r::PAGE) as u32;
+        let cnt = self.queues.count;
+        let wptr = self.cmdq_write_ptr;
+        if wptr + pages > cnt {
+            return Err(fail(11, 6));
+        }
+        let base = self.queues.cmdq as usize + r::PAGE + wptr as usize * r::PAGE;
+        let Some(shm) = self.shm_dma.as_mut() else {
+            return Err(fail(11, 7));
+        };
+        let dst = unsafe { shm.as_mut_ptr().add(base) };
+        let mut i = 0usize;
+        while i < n {
+            unsafe { ptr::write_volatile(dst.add(i), self.scratch[i]) };
+            i += 1;
+        }
+        self.cmdq_write_ptr = wptr + pages;
+        self.rpc_seq = self.rpc_seq.wrapping_add(1);
+        let wp_off = self.queues.cmdq + 0x10;
+        let wp = self.cmdq_write_ptr;
+        self.shm_wr32(wp_off, wp);
+        Ok(())
+    }
+
+    /// R570 status-queue pump: rings the doorbell, logs every message, handles `GSP_RUN_CPU_SEQUENCER`, returns on
+    /// `GSP_INIT_DONE` (static info is not fetched yet).
+    #[inline(never)]
+    fn ampere_pump_ready_r570(&mut self, bar0: &mut MappedBar0) -> Result<(), NvStatus> {
+        use nv_win_core::gpu::ga10x_r570 as r;
+        bar0.write32(NV_PGSP_QUEUE_HEAD_0, 0);
+        let t0 = now_us();
+        let deadline = t0.saturating_add(45_000_000);
+        let mut log_seen = false;
+        let mut nmsg = 0u32;
+        let mut done = false;
+        while now_us() < deadline && !done {
+            if !log_seen {
+                let put = self.log_init_dma.as_ref().map_or(0u64, |d| unsafe {
+                    ptr::read_volatile(d.as_ptr().cast::<u64>())
+                });
+                if put != 0 {
+                    log_seen = true;
+                    klog::record(b"AmpLogUp", put, now_us().saturating_sub(t0) / 1000, 0, 0);
+                }
+            }
+            let cnt = self.queues.count;
+            let wptr = {
+                let Some(shm) = self.shm_dma.as_ref() else {
+                    return Err(NvStatus::INSUFFICIENT_RESOURCES);
+                };
+                unsafe {
+                    ptr::read_volatile(
+                        shm.as_ptr()
+                            .add(self.queues.msgq as usize + 0x10)
+                            .cast::<u32>(),
+                    )
+                }
+            };
+            let rptr = self.msgq_read_ptr;
+            if wptr >= cnt || rptr == wptr {
+                sleep_us(1000);
+                continue;
+            }
+            let hdr_off = self.queues.msgq as usize + r::PAGE + rptr as usize * r::PAGE;
+            let Some(shm) = self.shm_dma.as_ref() else {
+                return Err(NvStatus::INSUFFICIENT_RESOURCES);
+            };
+            let src = unsafe { shm.as_ptr().add(hdr_off) };
+            let mut i = 0usize;
+            while i < r::PAGE {
+                self.scratch[i] = unsafe { ptr::read_volatile(src.add(i)) };
+                i += 1;
+            }
+            let Some(h) = r::parse_msg_element(&self.scratch[..r::PAGE]) else {
+                klog::record(b"AmpMsgBad", u64::from(rptr), u64::from(wptr), 0, 0);
+                self.msgq_read_ptr = wptr;
+                continue;
+            };
+            let pages = h.elem_count.max(1).min(cnt);
+            // Continuation pages (non-wrapping copy, bounded by the scratch size).
+            let mut p = 1u32;
+            while p < pages && ((p as usize) + 1) * r::PAGE <= self.scratch.len() {
+                let slot = (rptr + p) % cnt;
+                let o = self.queues.msgq as usize + r::PAGE + slot as usize * r::PAGE;
+                let s = unsafe { shm.as_ptr().add(o) };
+                let mut j = 0usize;
+                while j < r::PAGE {
+                    self.scratch[p as usize * r::PAGE + j] =
+                        unsafe { ptr::read_volatile(s.add(j)) };
+                    j += 1;
+                }
+                p += 1;
+            }
+            nmsg = nmsg.saturating_add(1);
+            if nmsg <= 24 {
+                klog::record(
+                    b"AmpMsg",
+                    u64::from(h.function),
+                    u64::from(h.rpc_result),
+                    u64::from(h.rpc_len),
+                    u64::from(rptr) << 32 | u64::from(wptr),
+                );
+            }
+            let plen = (h.rpc_len as usize).saturating_sub(r::RPC_HDR_BYTES);
+            let pstart = r::ELEM_HDR_BYTES + r::RPC_HDR_BYTES;
+            if h.function == 0x1020 && nmsg <= 3 {
+                self.ampere_dump_scratch(b"AmpNoc", pstart, plen.min(0x200));
+            }
+            if h.function == r::EVENT_GSP_RUN_CPU_SEQUENCER && pstart + plen <= self.scratch.len() {
+                let libos_pa = self.libos_args_dma.as_ref().map_or(0, |d| d.phys_addr());
+                let mut host = AmpSeqHost {
+                    bar0,
+                    saved: [0; REG_SAVE_AREA_LEN],
+                    libos_pa,
+                    app_ver: self.ampere_app_ver,
+                };
+                let res = gsp_sequencer::execute_rpc_sequencer(
+                    &mut host,
+                    &self.scratch[pstart..pstart + plen],
+                );
+                klog::record(
+                    b"AmpSeqDn",
+                    res.as_ref().copied().unwrap_or(0) as u64,
+                    res.err().map_or(0, |e| u64::from(e.0)),
+                    0,
+                    0,
+                );
+            } else if h.function == r::EVENT_GSP_INIT_DONE {
+                klog::record(b"AmpInitDn", u64::from(h.rpc_result), u64::from(nmsg), 0, 0);
+                done = h.rpc_result == 0;
+                if !done {
+                    return Err(NvStatus(h.rpc_result));
+                }
+            }
+            let next = (rptr + pages) % cnt;
+            self.msgq_read_ptr = next;
+            let rp_off = self.queues.cmdq + 0x20;
+            self.shm_wr32(rp_off, next);
+        }
+        if !done {
+            self.ampere_log_regs(bar0);
+            Self::ampere_log_riscv_trace(bar0);
+            self.log_hw_state(b"AmpInitTo", bar0);
+            return Err(NvStatus::TIMEOUT);
+        }
+        klog::record(b"AmpReady570", u64::from(nmsg), 0, 0, 0);
+        Ok(())
+    }
+    /// Diagnostic: logs `len` bytes of `scratch[off..]` as 16-byte klog records (little-endian u64 pairs).
+    #[inline(never)]
+    fn ampere_dump_scratch(&self, tag: &[u8], off: usize, len: usize) {
+        let mut o = off;
+        let end = (off + len).min(self.scratch.len().saturating_sub(16));
+        while o < end {
+            let mut a = [0u8; 8];
+            let mut b = [0u8; 8];
+            a.copy_from_slice(&self.scratch[o..o + 8]);
+            b.copy_from_slice(&self.scratch[o + 8..o + 16]);
+            klog::record_u64x2(tag, u64::from_le_bytes(a), u64::from_le_bytes(b));
+            o += 16;
+        }
+    }
+}

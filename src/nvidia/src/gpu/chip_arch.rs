@@ -113,11 +113,32 @@ impl ArchFamily {
             Self::Hopper | Self::Blackwell1 | Self::Blackwell2 | Self::Rubin
         )
     }
+
+    /// Whether the miniport may enter its live GSP-RM boot sequence (and the PCIe FLR/retry
+    /// that follows a failed attempt) for this architecture.
+    ///
+    /// Only Blackwell 2 (`GB202`) has a live boot path (`[H]`-verified on RTX 5090). Every other
+    /// family must stay passive on first contact: identify the chip and return, with no reset and
+    /// no arch-specific MMIO. Widen this only together with REA evidence for the new boot path.
+    pub const fn live_gsp_boot_supported(self) -> bool {
+        matches!(self, Self::Blackwell2)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_gsp_boot_only_enabled_for_blackwell2() {
+        use ArchFamily::*;
+        for a in [
+            Maxwell1, Maxwell2, Pascal, Volta, Turing, Ampere, Hopper, Ada, Blackwell1, Rubin,
+        ] {
+            assert!(!a.live_gsp_boot_supported(), "{a:?} has no live boot path");
+        }
+        assert!(Blackwell2.live_gsp_boot_supported());
+    }
 
     #[test]
     fn decodes_gb202_rtx_5090_and_gv100() {

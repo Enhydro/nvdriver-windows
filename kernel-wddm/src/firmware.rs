@@ -133,6 +133,24 @@ pub unsafe fn load_firmware_file(nt_path: &mut UnicodeString) -> Result<Firmware
     })
 }
 
+/// Loads `\SystemRoot\System32\drivers\<name>` (ASCII, at most 64 bytes) into a pool buffer. PASSIVE_LEVEL.
+#[inline(never)]
+pub unsafe fn load_driver_store_named(name: &[u8]) -> Result<FirmwareBuffer, NtStatus> {
+    const PREFIX: &[u8] = b"\\SystemRoot\\System32\\drivers\\";
+    let mut path = [0u16; 128];
+    if PREFIX.len() + name.len() + 1 > path.len() || name.len() > 64 {
+        return Err(NtStatus::NOT_SUPPORTED);
+    }
+    let mut n = 0usize;
+    for &b in PREFIX.iter().chain(name.iter()) {
+        path[n] = u16::from(b);
+        n += 1;
+    }
+    let mut us = UnicodeString::empty();
+    unsafe { RtlInitUnicodeString(&mut us, path.as_ptr()) };
+    unsafe { load_firmware_file(&mut us) }
+}
+
 /// Loads the DriverStore GSP firmware image (`gsp_ga10x.bin` or `gsp_tu10x.bin`) for `family`
 /// from `\SystemRoot\System32\drivers\<filename>`. Returns `Err(STATUS_NOT_SUPPORTED)` for
 /// Pre-GSP GPUs (`Maxwell..Volta`).

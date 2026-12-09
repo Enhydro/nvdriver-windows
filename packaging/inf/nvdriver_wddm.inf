@@ -37,6 +37,7 @@ nvdriver_wddm.sys = 1
 ; Ampere (GA100 / GA102) & Turing (TU102 / TU104)
 %NV_A100_DESC%      = NvDriver_WDDM_Install, PCI\VEN_10DE&DEV_20B0
 %NV_RTX3090_DESC%   = NvDriver_WDDM_Install, PCI\VEN_10DE&DEV_2204
+%NV_RTX3070_DESC%   = NvDriver_WDDM_Install, PCI\VEN_10DE&DEV_2484
 %NV_T4_DESC%        = NvDriver_WDDM_Install, PCI\VEN_10DE&DEV_1EB8
 %NV_RTX2080TI_DESC% = NvDriver_WDDM_Install, PCI\VEN_10DE&DEV_1E04
 ; Pre-GSP: Volta (GV100), Pascal (GP100 / GP102), Maxwell 2 (GM200)
@@ -102,6 +103,7 @@ NV_H100_DESC      = "NVIDIA H100 (nvdriver-windows)"
 NV_RTX4090_DESC   = "NVIDIA GeForce RTX 4090 (nvdriver-windows)"
 NV_A100_DESC      = "NVIDIA A100 (nvdriver-windows)"
 NV_RTX3090_DESC   = "NVIDIA GeForce RTX 3090 (nvdriver-windows)"
+NV_RTX3070_DESC   = "NVIDIA GeForce RTX 3070 (nvdriver-windows)"
 NV_T4_DESC        = "NVIDIA Tesla T4 (nvdriver-windows)"
 NV_RTX2080TI_DESC = "NVIDIA GeForce RTX 2080 Ti (nvdriver-windows)"
 NV_V100_32GB_DESC = "NVIDIA Tesla V100-SXM2-32GB (nvdriver-windows)"

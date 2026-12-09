@@ -238,4 +238,23 @@ mod tests {
         let gr100 = GspElfImage::parse(&bytes, ArchFamily::Rubin, false).unwrap();
         assert_eq!(gr100.signature.len(), 0x1000);
     }
+
+    /// Real R620 Ampere firmware extracted on a Linux dev host (`~/nvdriver-ref/stock-windows/621.47/...`); skipped if absent.
+    #[test]
+    fn parses_real_621_47_gsp_ga10x_for_ampere_when_present_on_linux_host() {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let p = Path::new(&home)
+            .join("nvdriver-ref/stock-windows/621.47/extracted/Display.Driver/gsp_ga10x.bin");
+        if !p.is_file() {
+            return;
+        }
+        let bytes = std::fs::read(&p).unwrap();
+        let ga = GspElfImage::parse(&bytes, ArchFamily::Ampere, false).unwrap();
+        assert_eq!(ga.fw_version, FW_VERSION_WINDOWS_621_47.as_bytes());
+        // Observed on the real file (static read, `[A]`): 4 KiB ga10x signature section, ~18.3 MB image.
+        assert_eq!(ga.signature.len(), 0x1000);
+        assert_eq!(ga.fw_image.len(), 0x0116_6000);
+    }
 }

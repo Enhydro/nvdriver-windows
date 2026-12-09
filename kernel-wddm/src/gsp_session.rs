@@ -42,10 +42,13 @@ use nv_win_core::gpu::gsp_sequencer::{self, SequencerHost, REG_SAVE_AREA_LEN};
 use nv_win_core::gpu::{MmioAccess, ProbedIdentity};
 use nv_win_core::rmapi::{dispatch_escape_with_gsp, RmServer};
 
+mod ampere;
+pub use ampere::AmpereBootError;
+
 /// Per-queue shared memory size (`256 KiB` = 1 header page + 63 ring pages of 4 KiB).
 const GSP_QUEUE_BYTES: u64 = 0x4_0000;
 /// Maximum coherent DMA chunks for `.fwimage` (`24 * 1 MiB = 24 MiB` > 18 MiB `gsp_ga10x.bin`).
-const MAX_IMAGE_RUNS: usize = 24;
+const MAX_IMAGE_RUNS: usize = 64;
 /// Maximum coherent DMA chunks for `ucodes_ga10x.bin` (`64 * 1 MiB = 64 MiB` > 53.5 MiB).
 const MAX_UCODES_RUNS: usize = 64;
 const IMAGE_RUN_BYTES: usize = 0x10_0000;
@@ -147,6 +150,10 @@ pub struct GspRuntimeSession {
     /// Monotonic R620 V2 `msgq` read pointer mirrored to `BAR0[NV_PGSP_MSGQ_TAIL_0]` (`0x110c84`).
     pub msgq_read_ptr: u32,
     pub rpc_seq: u32,
+    /// Ampere boot uses the R570 (Linux `570.x`) plain-element queue protocol instead of R620 MCTP/NVDM.
+    pub ampere_r570: bool,
+    /// Bootloader `appVersion` programmed into GSP `FALCON_OS` by the sequencer `CORE_RESUME` (Ampere, R570).
+    pub ampere_app_ver: u32,
     pub log_cursor: LibosLogCursor,
     pub cc_state: ConfidentialComputeState,
     pub static_info: GspStaticConfigInfo,
@@ -173,6 +180,9 @@ pub struct GspRuntimeSession {
     pub oom_report_dma: Option<DmaAllocation>,
     pub crash_report_dma: Option<DmaAllocation>,
     pub frts_sysmem_dma: Option<DmaAllocation>,
+    /// Ampere only: patched FWSEC-FRTS image and Booter Load payload (HS falcon sources).
+    pub hs_fwsec_dma: Option<DmaAllocation>,
+    pub hs_booter_dma: Option<DmaAllocation>,
     pub ucodes_radix3_dma: Option<DmaAllocation>,
     pub ucodes_runs: [Option<DmaAllocation>; MAX_UCODES_RUNS],
     pub ucodes_run_count: usize,
@@ -808,6 +818,12 @@ impl GspRuntimeSession {
             d.free();
         }
         if let Some(mut d) = self.frts_sysmem_dma.take() {
+            d.free();
+        }
+        if let Some(mut d) = self.hs_fwsec_dma.take() {
+            d.free();
+        }
+        if let Some(mut d) = self.hs_booter_dma.take() {
             d.free();
         }
     }

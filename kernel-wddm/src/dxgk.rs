@@ -52,12 +52,13 @@ use crate::sync::SpinLock;
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
 use nv_win_abi::wddm::{
-    is_supported_dxgk_interface_version, QueryAdapterInfoType,
+    is_supported_dxgk_interface_version, PciResourceBar, QueryAdapterInfoType,
     DRIVER_INITIALIZATION_DATA_SIZE_WDDM3_3, DXGKDDI_INTERFACE_VERSION_WDDM2_0,
     IOCTL_DXGK_INITIALIZE_V1, IOCTL_DXGK_INITIALIZE_V2, UMDRIVERPRIVATE_COMPACT_SIZE,
     UMDRIVERPRIVATE_SIZE_582, UMDRIVERPRIVATE_SIZE_621,
 };
 use nv_win_abi::NtStatus;
+use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};
 use nv_win_core::gpu::chip_arch::ArchFamily;
 use nv_win_core::gpu::display::{DisplayEngine, DisplayMode};
 use nv_win_core::gpu::GpuAdapter;
@@ -257,6 +258,8 @@ pub struct WddmAdapterContext {
     pub poller_stop: AtomicU32,
     pub gsp_lock: AtomicU32,
     pub last_completed_fence: [AtomicU32; 8],
+    /// Per-adapter DMA fence bookkeeping (was process-global, shared across adapters).
+    pub fences: NodeFences,
     pub adapter: GpuAdapter,
     pub rm_server: RmServer,
     pub wddm_state: WddmState,
@@ -1649,12 +1652,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
         ctx.adapter_luid =
             (u64::from(si.adapter_luid_high as u32) << 32) | u64::from(si.adapter_luid_low);
     }
-    for f in &LAST_NOTIFIED_NODE_FENCE {
-        f.store(0, Ordering::Release);
-    }
-    for f in &LAST_SUBMITTED_NODE_FENCE {
-        f.store(0, Ordering::Release);
-    }
+    ctx.fences.reset();
     for f in &ctx.last_completed_fence {
         f.store(0, Ordering::Release);
     }
@@ -1763,7 +1761,28 @@ unsafe extern "system" fn dxgk_ddi_start_device(
 
     // Attempt live DriverStore GSP-RM boot (coherent DMA + FSP CoT + WPR2 + LibOS3 + R620 MCTP).
     // Pre-GSP GPUs or unstaged environments cleanly fall back to local RmServer mode.
-    if !ctx.gsp_session.is_null() {
+    // Diagnostic, one-shot VBIOS ROM dump to \SystemRoot\Temp (PASSIVE_LEVEL), for every architecture
+    // (not gated by the live-GSP check below). Remove once the VBIOS reader is part of the real boot path.
+    unsafe { crate::vbios_dump::dump_vbios(&mut ctx.bar0_map, identity.boot42) };
+
+    // Ampere FWSEC-FRTS-only silicon probe (VFIO VM only; see HANDOFF). Skips itself when WPR2 is already up.
+    if identity.arch_family == nv_win_core::gpu::chip_arch::ArchFamily::Ampere {
+        let pci_bus = if !dev_info.translated_resource_list.is_null() {
+            let rl = unsafe { &*dev_info.translated_resource_list };
+            if rl.count > 0 {
+                rl.list[0].bus_number
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        unsafe { ampere_boot_or_probe(ctx, (bar0, bar1, bar2), pci_bus) };
+    }
+
+    // Only architectures with a live boot path may enter the GSP boot + FLR/retry block. Others
+    // (e.g. Ampere GA104) stay passive after the identity probe: no reset, no arch-specific MMIO.
+    if !ctx.gsp_session.is_null() && identity.arch_family.live_gsp_boot_supported() {
         let mut sbr_restart_pending = false;
         if identity.arch_family == nv_win_core::gpu::chip_arch::ArchFamily::Blackwell2 {
             // Wait up to 6 seconds for FSP GFW/ROM boot to finish (`THERM_FSP_BOOT_COMPLETE == 0xff`).
@@ -1987,7 +2006,7 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
     clear_active_adapter_ctx(ctx_ptr);
     let ctx = unsafe { &mut *ctx_ptr };
     unsafe { stop_hw_completion_poller(ctx) };
-    // Leave LAST_NOTIFIED_NODE_FENCE intact until StartDevice resets it.
+    // Leave ctx.fences intact until StartDevice resets it.
     for f in &ctx.last_completed_fence {
         f.store(0, Ordering::Release);
     }
@@ -2374,13 +2393,12 @@ unsafe extern "system" fn dxgk_ddi_reset_engine(
                     }
                 }
                 if (node as usize) < 8 {
-                    let sub_max = LAST_SUBMITTED_NODE_FENCE[node as usize].load(Ordering::Acquire);
+                    let sub_max = ctx.fences.last_submitted(node as usize);
                     if sub_max > last_fence {
                         last_fence = sub_max;
                     }
                     if last_fence > 0 {
-                        LAST_NOTIFIED_NODE_FENCE[node as usize]
-                            .fetch_max(last_fence, Ordering::AcqRel);
+                        ctx.fences.raise_notified(node as usize, last_fence);
                     }
                 }
             }
@@ -3135,6 +3153,8 @@ unsafe extern "system" fn dxgk_ddi_get_root_page_table_size(
 
 #[repr(C)]
 struct SyncNotifyCtx {
+    /// Fence state of the adapter this notification belongs to.
+    fences: *const NodeFences,
     dxgk_interface: *const DxgkInterface,
     data: DxgkArgCbNotifyInterruptData,
 }
@@ -3147,16 +3167,9 @@ unsafe extern "system" fn sync_notify_dma_completed(context: Pvoid) -> u8 {
     if s.data.interrupt_type == 1 {
         let node = s.data.node_ordinal as usize;
         let fence = s.data.submission_fence_id;
-        if node < 8 {
-            let prev = LAST_NOTIFIED_NODE_FENCE[node].load(Ordering::Acquire);
-            if fence <= prev && prev.wrapping_sub(fence) < 0x8000_0000 {
-                return 0;
-            }
-            let sub_max = LAST_SUBMITTED_NODE_FENCE[node].load(Ordering::Acquire);
-            if sub_max != 0 && fence > sub_max && fence.wrapping_sub(sub_max) < 0x8000_0000 {
-                return 0;
-            }
-            LAST_NOTIFIED_NODE_FENCE[node].store(fence, Ordering::Release);
+        let fences = unsafe { &*s.fences };
+        if !fences.accept_completion(node, fence) {
+            return 0;
         }
     } else if s.data.interrupt_type == 2 {
         // DXGK_INTERRUPT_DMA_PREEMPTED:
@@ -3164,9 +3177,8 @@ unsafe extern "system" fn sync_notify_dma_completed(context: Pvoid) -> u8 {
         // +0x0c node_ordinal        = LastCompletedFenceId
         // +0x10 engine_ordinal      = NodeOrdinal
         let node = s.data.engine_ordinal as usize;
-        if node < 8 {
-            let prev = LAST_NOTIFIED_NODE_FENCE[node].load(Ordering::Acquire);
-            s.data.node_ordinal = prev;
+        if node < FENCE_NODES {
+            s.data.node_ordinal = unsafe { &*s.fences }.last_notified(node);
         }
     }
     let iface = unsafe { &*s.dxgk_interface };
@@ -3181,28 +3193,6 @@ unsafe extern "system" fn sync_notify_dma_completed(context: Pvoid) -> u8 {
 
 /// Safely reports `DXGK_INTERRUPT_DMA_COMPLETED` + queues DPC at device DIRQL via
 /// `DxgkCbSynchronizeExecution`. Must NOT hold `ctx.state_lock`.
-static LAST_NOTIFIED_NODE_FENCE: [AtomicU32; 8] = [
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-];
-
-static LAST_SUBMITTED_NODE_FENCE: [AtomicU32; 8] = [
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-];
-
 #[inline(never)]
 unsafe fn notify_dma_completed_sync(
     ctx: &WddmAdapterContext,
@@ -3210,11 +3200,11 @@ unsafe fn notify_dma_completed_sync(
     node_ordinal: u32,
     engine_ordinal: u32,
 ) {
-    if (node_ordinal as usize) < 8 {
-        let prev = LAST_NOTIFIED_NODE_FENCE[node_ordinal as usize].load(Ordering::Acquire);
-        if fence_id <= prev && prev.wrapping_sub(fence_id) < 0x8000_0000 {
-            return;
-        }
+    if ctx
+        .fences
+        .is_stale_completion(node_ordinal as usize, fence_id)
+    {
+        return;
     }
     if (node_ordinal as usize) < ctx.last_completed_fence.len() {
         ctx.last_completed_fence[node_ordinal as usize].fetch_max(fence_id, Ordering::Release);
@@ -3223,6 +3213,7 @@ unsafe fn notify_dma_completed_sync(
         return;
     };
     let mut payload = SyncNotifyCtx {
+        fences: &ctx.fences,
         dxgk_interface: &ctx.dxgk_interface,
         data: DxgkArgCbNotifyInterruptData {
             interrupt_type: 1, // DXGK_INTERRUPT_DMA_COMPLETED
@@ -3405,10 +3396,9 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
             if poll_now_us.saturating_sub(item.enqueued_us) < 100 {
                 break;
             }
-            let already_aborted = (item.node_ord as usize) < 8 && {
-                let prev = LAST_NOTIFIED_NODE_FENCE[item.node_ord as usize].load(Ordering::Acquire);
-                item.fence_id <= prev && prev.wrapping_sub(item.fence_id) < 0x8000_0000
-            };
+            let already_aborted = ctx
+                .fences
+                .is_stale_completion(item.node_ord as usize, item.fence_id);
             if !already_aborted {
                 let hw = unsafe { &mut *ctx.hw_exec };
                 let done_now = if let Some(ch_idx) = hw.find_channel(item.ch) {
@@ -4000,9 +3990,7 @@ unsafe extern "system" fn dxgk_ddi_submit_command(
     let fence_id = arg.submission_fence_id;
     let node_ord = arg.node_ordinal;
     let eng_ord = arg.engine_ordinal;
-    if (node_ord as usize) < 8 {
-        LAST_SUBMITTED_NODE_FENCE[node_ord as usize].fetch_max(fence_id, Ordering::AcqRel);
-    }
+    ctx.fences.note_submitted(node_ord as usize, fence_id);
     klog::record(
         b"Submit",
         u64::from(fence_id),
@@ -4037,9 +4025,7 @@ unsafe extern "system" fn dxgk_ddi_submit_command_virtual(
     let fence_id = arg.submission_fence_id;
     let node_ord = arg.node_ordinal;
     let eng_ord = arg.engine_ordinal;
-    if (node_ord as usize) < 8 {
-        LAST_SUBMITTED_NODE_FENCE[node_ord as usize].fetch_max(fence_id, Ordering::AcqRel);
-    }
+    ctx.fences.note_submitted(node_ord as usize, fence_id);
 
     // Decode pre-encoded 64-bit Blackwell GPFIFO entries from nvcuda64.dll's NVDA private data.
     // CRITICAL: use `dma_buffer_umd_private_data_size` (actual UMD payload copied by dxgkrnl),
@@ -4214,6 +4200,7 @@ unsafe fn notify_dma_preempted_sync(
         return;
     };
     let mut payload = SyncNotifyCtx {
+        fences: &ctx.fences,
         dxgk_interface: &ctx.dxgk_interface,
         data: DxgkArgCbNotifyInterruptData {
             interrupt_type: 2, // DXGK_INTERRUPT_DMA_PREEMPTED
@@ -4257,11 +4244,7 @@ unsafe extern "system" fn dxgk_ddi_preempt_command(
         u64::from(eng_ord),
         u64::from(arg.flags),
     );
-    let last_done = if (node_ord as usize) < 8 {
-        LAST_NOTIFIED_NODE_FENCE[node_ord as usize].load(Ordering::Acquire)
-    } else {
-        0
-    };
+    let last_done = ctx.fences.last_notified(node_ord as usize);
     let st = {
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         ctx.wddm_state.preempt_command(fence)
@@ -4616,7 +4599,7 @@ unsafe extern "system" fn dxgk_ddi_interrupt_routine(
 ) -> u8 {
     // All DMA_COMPLETED notifications are serialized at DIRQL through
     // `notify_dma_completed_sync` (`DxgkCbSynchronizeExecution`) with monotonic
-    // `LAST_NOTIFIED_NODE_FENCE` tracking. Do not pop `wddm_state`'s synthetic
+    // `ctx.fences` tracking. Do not pop `wddm_state`'s synthetic
     // queue here -- doing so at DIRQL races with `state_lock` (DISPATCH_LEVEL)
     // and can report a fence already notified via `notify_dma_completed_sync`,
     // triggering BUGCHECK 0x119 (Arg1=1, Arg2==Arg3).
@@ -4993,3 +4976,22 @@ unsafe extern "system" fn dxgk_ddi_calibrate_gpu_clock(
 }
 
 unsafe extern "system" fn dxgk_ddi_set_stable_power_state(_adapter: Pvoid, _args: Pvoid) {}
+
+/// Ampere stage-one boot (FWSEC-FRTS + Booter Load + GSP RISC-V start) when the three firmware files are staged;
+/// otherwise (no hardware touched) the FRTS-only probe. Separate non-inlined function to keep `DriverEntry`'s frame small.
+#[inline(never)]
+unsafe fn ampere_boot_or_probe(
+    ctx: &mut WddmAdapterContext,
+    bars: (PciResourceBar, PciResourceBar, PciResourceBar),
+    pci_bus: u32,
+) {
+    let mut frts_only = ctx.gsp_session.is_null();
+    if !frts_only {
+        let gsp = unsafe { &mut *ctx.gsp_session };
+        let r = unsafe { gsp.try_start_ampere(&mut ctx.bar0_map, bars.0, bars.1, bars.2, pci_bus) };
+        frts_only = r == Err(crate::gsp_session::AmpereBootError::NoFirmware);
+    }
+    if frts_only {
+        unsafe { crate::ga10x_frts::probe_frts(&mut ctx.bar0_map) };
+    }
+}

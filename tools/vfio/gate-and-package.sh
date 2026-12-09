@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# gate-and-package.sh
+#
+# Host-side driver for the debugger VM validation gate:
+#   1. Sync src/nvidia and kernel-wddm sources to the debugger VM (tar over ssh).
+#   2. Run tools\validate_all.ps1 remotely; on GATE_EXIT=0 also run
+#      tools\package_driver.ps1 -Sign and list target\package with SHA-256.
+#   3. Log everything to ~/VMs/logs/gate-<HHMMSS>.log and print a summary.
+#
+# Gotcha: tar preserves the host mtimes, which can be older than the last
+# build, so cargo would think nothing changed. The remote script therefore
+# touches LastWriteTime on every synced file. Watch for the
+# "Compiling nvdriver-wddm" WARNING in the summary.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SSH_CONFIG="$HOME/VMs/ssh/config"
+SSH_HOST="vm-debugger"
+REMOTE_REPO='C:\src\nvdriver-windows'
+LOG_DIR="$HOME/VMs/logs"
+mkdir -p "$LOG_DIR"
+LOG="$LOG_DIR/gate-$(date +%H%M%S).log"
+
+ssh_debugger() {
+    ssh -F "$SSH_CONFIG" "$SSH_HOST" "$@"
+}
+
+# Remote PowerShell script, fed over stdin (no quoting on the ssh command line).
+PS_SCRIPT=$(cat <<'PS'
+$ErrorActionPreference = 'Continue'
+$env:Path = 'C:\Users\Makin\AppData\Local\Programs\Python\Python312;C:\Program Files\LLVM\bin;' + "$env:USERPROFILE\.cargo\bin;" + $env:Path
+Set-Location C:\src\nvdriver-windows
+
+# tar keeps the host mtimes; force "now" so cargo rebuilds the synced sources.
+$now = Get-Date
+foreach ($root in @('src\nvidia\src', 'kernel-wddm\src')) {
+    Get-ChildItem -Path $root -Recurse -File | ForEach-Object { $_.LastWriteTime = $now }
+}
+
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\validate_all.ps1
+$gate = $LASTEXITCODE
+Write-Output "GATE_EXIT=$gate"
+
+$pkg = 0
+if ($gate -eq 0) {
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_driver.ps1 -Sign
+    $pkg = $LASTEXITCODE
+    Write-Output "PACKAGE_EXIT=$pkg"
+    Get-ChildItem -Path target\package -File | ForEach-Object {
+        $h = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLower()
+        Write-Output ("PKG {0} {1} {2}" -f $_.Name, $_.Length, $h)
+    }
+}
+
+if ($gate -ne 0) { exit $gate }
+exit $pkg
+PS
+)
+
+run_all() {
+    cd "$REPO"
+
+    echo "== sync src/nvidia"
+    tar -cf - -C src/nvidia src | ssh_debugger "tar -xf - -C C:\\src\\nvdriver-windows\\src\\nvidia" \
+        || { echo "ERROR: sync src/nvidia failed"; return 1; }
+
+    echo "== sync kernel-wddm"
+    tar -cf - -C kernel-wddm src | ssh_debugger "tar -xf - -C C:\\src\\nvdriver-windows\\kernel-wddm" \
+        || { echo "ERROR: sync kernel-wddm failed"; return 1; }
+
+    echo "== remote gate + package"
+    printf '%s\n' "$PS_SCRIPT" | ssh_debugger 'powershell -NoProfile -Command -'
+}
+
+set +e
+run_all >"$LOG" 2>&1
+RC=$?
+set -e
+
+echo "Log: $LOG"
+echo "---- summary ----"
+grep -E 'GATE_EXIT=|PACKAGE_EXIT=|^ERROR:' "$LOG" || true
+grep -E 'test result:' "$LOG" || echo "(no 'test result:' lines)"
+if grep -q 'Compiling nvdriver-wddm' "$LOG"; then
+    echo "Compiling nvdriver-wddm: present"
+else
+    echo "WARNING: 'Compiling nvdriver-wddm' did NOT appear. Nothing was rebuilt; check the mtime fix and the sync."
+fi
+grep -E 'largest_stack' "$LOG" || echo "(no largest_stack line)"
+grep -E '^PKG ' "$LOG" || echo "(no PKG lines)"
+
+if [ "$RC" -ne 0 ]; then
+    echo "FAILED: exit $RC (see $LOG)"
+    exit "$RC"
+fi
+
+GATE=$(grep -E '^GATE_EXIT=' "$LOG" | tail -n1 | cut -d= -f2 | tr -d '\r ' || true)
+if [ "${GATE:-}" != "0" ]; then
+    echo "GATE FAILED: GATE_EXIT=${GATE:-missing} (see $LOG)"
+    exit 1
+fi
+echo "GATE PASSED"

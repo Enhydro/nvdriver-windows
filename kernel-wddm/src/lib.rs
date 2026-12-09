@@ -7,6 +7,7 @@ pub mod admin;
 pub mod dma;
 pub mod dxgk;
 pub mod firmware;
+pub mod ga10x_frts;
 pub mod gsp_session;
 pub mod hw_exec;
 mod intrinsics;
@@ -14,6 +15,7 @@ pub mod klog;
 pub mod nt;
 pub mod pci;
 pub mod sync;
+pub mod vbios_dump;
 
 use core::panic::PanicInfo;
 use dxgk::initialize_miniport_driver;

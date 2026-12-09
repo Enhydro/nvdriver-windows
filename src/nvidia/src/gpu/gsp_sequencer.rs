@@ -122,6 +122,11 @@ pub trait SequencerHost: MmioAccess {
     fn delay_us(&mut self, us: u32);
     fn store_reg(&mut self, index: u32, value: u32) -> Result<(), NvStatus>;
     fn core_op(&mut self, op: u32) -> Result<(), NvStatus>;
+    /// nouveau (`r535_gsp_msg_run_cpu_sequencer`, `GSP_SEQ_BUF_OPCODE_REG_POLL`) ignores a poll timeout; hosts that
+    /// follow it return `true` so a timed-out poll is not an error.
+    fn tolerate_poll_timeout(&self) -> bool {
+        false
+    }
 }
 
 /// Executes one decoded sequencer command matching `_nv041260rm` (`kgspRunCpuSequencer`).
@@ -156,7 +161,7 @@ fn execute_command(host: &mut impl SequencerHost, cmd: Command) -> Result<(), Nv
                 }
                 host.delay_us(1);
             }
-            if !matched {
+            if !matched && !host.tolerate_poll_timeout() {
                 return Err(NvStatus::TIMEOUT);
             }
         }
