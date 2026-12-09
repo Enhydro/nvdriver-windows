@@ -1330,6 +1330,32 @@ impl GspRuntimeSession {
     /// `NV04_DISPLAY_COMMON`, then supported-display mask, head count and per-display connect state.
     #[inline(never)]
     fn ampere_display_probe(&mut self, bar0: &mut MappedBar0) {
+        // nouveau r535_disp_oneinit: display instance memory (VRAM, host-managed region well below the GSP heap),
+        // then display static info, through the GSP-internal client/subdevice from GET_GSP_STATIC_INFO.
+        const INST_VRAM: u64 = 0x0200_0000;
+        let (ic, isub) = (self.static_info.internal_client, self.internal_subdevice);
+        let mut wi = [0u8; 24];
+        wi[0..8].copy_from_slice(&INST_VRAM.to_le_bytes());
+        wi[8..16].copy_from_slice(&0x1_0000u64.to_le_bytes());
+        wi[16..20].copy_from_slice(&2u32.to_le_bytes()); // ADDR_FBMEM
+        wi[20..24].copy_from_slice(&2u32.to_le_bytes()); // NV_MEMORY_WRITECOMBINED
+        let r = self.ampere_rm_ctrl_r570(bar0, ic, isub, 0x2080_0a49, &mut wi);
+        klog::record(
+            b"AmpDspIns",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            0,
+            0,
+            0,
+        );
+        let mut si = [0u8; 32];
+        let r = self.ampere_rm_ctrl_r570(bar0, ic, isub, 0x2080_0a01, &mut si);
+        klog::record(
+            b"AmpDspSti",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            u64::from(u32::from_le_bytes([si[4], si[5], si[6], si[7]])),
+            u64::from(u32::from_le_bytes([si[12], si[13], si[14], si[15]])),
+            0,
+        );
         const CLIENT: u32 = 0xc1d0_0001;
         const DEVICE: u32 = 0xde1d_0000;
         const SUBDEV: u32 = 0x5d1d_0000;
@@ -1383,6 +1409,24 @@ impl GspRuntimeSession {
         if r != Ok(0) {
             return;
         }
+        let mut mp = [0u8; 4];
+        let r = self.ampere_rm_ctrl_r570(bar0, CLIENT, DISP, 0x731365, &mut mp);
+        klog::record(
+            b"AmpDspDp",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            0,
+            0,
+            0,
+        );
+        let mut hm = [0u8; 8];
+        let r = self.ampere_rm_ctrl_r570(bar0, CLIENT, DISP, 0x730287, &mut hm);
+        klog::record(
+            b"AmpDspHm",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            u64::from(u32::from_le_bytes([hm[4], hm[5], hm[6], hm[7]])),
+            0,
+            0,
+        );
         // GET_SUPPORTED {subDeviceInstance, displayMask, displayMaskDDC}
         let mut sp = [0u8; 12];
         let r = self.ampere_rm_ctrl_r570(bar0, CLIENT, DISP, 0x730107, &mut sp);
@@ -1614,7 +1658,7 @@ impl GspRuntimeSession {
 
     /// Logs the identity fields of the `GspStaticConfigInfo` reply (nouveau r570 layout, offsets measured with gcc).
     #[inline(never)]
-    fn ampere_log_static_info(&self, plen: usize) {
+    fn ampere_log_static_info(&mut self, plen: usize) {
         use nv_win_core::gpu::ga10x_r570 as r;
         let o = r::ELEM_HDR_BYTES + r::RPC_HDR_BYTES;
         let rd32 = |off: usize| -> u64 {
@@ -1629,6 +1673,10 @@ impl GspRuntimeSession {
                 self.scratch[a + 3],
             ]))
         };
+        let (ic, id, isub) = (rd32(1600) as u32, rd32(1604) as u32, rd32(1608) as u32);
+        self.static_info.internal_client = ic;
+        self.static_info.internal_device = id;
+        self.internal_subdevice = isub;
         klog::record(b"AmpStLen", plen as u64, 1656, 0, 0);
         klog::record(b"AmpStHnd", rd32(1600), rd32(1604), rd32(1608), 0);
         klog::record(
