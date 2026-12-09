@@ -1326,6 +1326,50 @@ impl GspRuntimeSession {
         ]))
     }
 
+    /// Reads the EDID of display `bit` (`NV0073_CTRL_CMD_SPECIFIC_GET_EDID_V2`, 2064-byte params built in place in
+    /// `wire_buf`, reply read from `scratch`) and logs size, vendor/product, first detailed timing and 128 raw bytes.
+    #[inline(never)]
+    fn ampere_log_edid(&mut self, bar0: &mut MappedBar0, client: u32, disp: u32, bit: u32) {
+        const PARAMS: usize = 16 + 2048;
+        self.wire_buf[..0x18 + PARAMS].fill(0);
+        self.wire_buf[0..4].copy_from_slice(&client.to_le_bytes());
+        self.wire_buf[4..8].copy_from_slice(&disp.to_le_bytes());
+        self.wire_buf[8..12].copy_from_slice(&0x73_0245u32.to_le_bytes());
+        self.wire_buf[16..20].copy_from_slice(&(PARAMS as u32).to_le_bytes());
+        self.wire_buf[0x18 + 4..0x18 + 8].copy_from_slice(&(1u32 << bit).to_le_bytes());
+        let r = self.ampere_rpc_r570(bar0, FN_GSP_RM_CONTROL, 0x18 + PARAMS, 3_000_000);
+        let o = nv_win_core::gpu::ga10x_r570::ELEM_HDR_BYTES
+            + nv_win_core::gpu::ga10x_r570::RPC_HDR_BYTES;
+        let st = u32::from_le_bytes(self.scratch[o + 12..o + 16].try_into().unwrap_or([0; 4]));
+        let sz = u32::from_le_bytes(
+            self.scratch[o + 0x18 + 8..o + 0x18 + 12]
+                .try_into()
+                .unwrap_or([0; 4]),
+        );
+        klog::record(
+            b"AmpEdid",
+            u64::from(bit),
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            u64::from(st),
+            u64::from(sz),
+        );
+        if r.is_err() || st != 0 || sz < 128 {
+            return;
+        }
+        let e = o + 0x18 + 16;
+        let mut i = 0usize;
+        while i < 128 {
+            let a = u64::from_le_bytes(self.scratch[e + i..e + i + 8].try_into().unwrap_or([0; 8]));
+            let b = u64::from_le_bytes(
+                self.scratch[e + i + 8..e + i + 16]
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
+            klog::record_u64x2(b"AmpEdRaw", a, b);
+            i += 16;
+        }
+    }
+
     /// First display look through GSP-RM (nouveau `r535_disp_oneinit` order): client / device / subdevice /
     /// `NV04_DISPLAY_COMMON`, then supported-display mask, head count and per-display connect state.
     #[inline(never)]
@@ -1347,7 +1391,7 @@ impl GspRuntimeSession {
             0,
             0,
         );
-        let mut si = [0u8; 32];
+        let mut si = [0u8; 28];
         let r = self.ampere_rm_ctrl_r570(bar0, ic, isub, 0x2080_0a01, &mut si);
         klog::record(
             b"AmpDspSti",
@@ -1464,6 +1508,9 @@ impl GspRuntimeSession {
                     0,
                 );
                 connected |= out;
+                if out != 0 {
+                    self.ampere_log_edid(bar0, CLIENT, DISP, bit);
+                }
             }
             bit += 1;
         }
