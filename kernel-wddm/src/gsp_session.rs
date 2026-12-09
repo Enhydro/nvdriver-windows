@@ -154,6 +154,8 @@ pub struct GspRuntimeSession {
     pub ampere_r570: bool,
     /// Bootloader `appVersion` programmed into GSP `FALCON_OS` by the sequencer `CORE_RESUME` (Ampere, R570).
     pub ampere_app_ver: u32,
+    /// Ampere R570 GSP-RM finished init and is running (needs the unload handshake before teardown).
+    pub ampere_live: bool,
     pub log_cursor: LibosLogCursor,
     pub cc_state: ConfidentialComputeState,
     pub static_info: GspStaticConfigInfo,
@@ -636,6 +638,11 @@ impl GspRuntimeSession {
     /// and frees DMA only once GSP RISC-V is confirmed halted (preventing DMA-after-free).
     #[inline(never)]
     pub unsafe fn stop_live(&mut self, bar0: &mut MappedBar0) {
+        if self.ampere_live {
+            self.ampere_live = false;
+            self.ampere_unload_r570(bar0);
+            return;
+        }
         if !self.fsp_sent && !self.ready {
             self.release_dma();
             return;

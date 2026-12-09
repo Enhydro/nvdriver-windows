@@ -23,6 +23,7 @@ use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
 use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 
 const FN_GET_GSP_STATIC_INFO: u32 = 65;
+const FN_UNLOADING_GUEST_DRIVER: u32 = 47;
 /// `sizeof(GspStaticConfigInfo)` in the r570 headers (measured with gcc).
 const STATIC_INFO_BYTES: usize = 1656;
 const TAG: &[u8] = b"AmpBoot";
@@ -1244,6 +1245,7 @@ impl GspRuntimeSession {
             return Err(NvStatus::TIMEOUT);
         }
         klog::record(b"AmpReady570", u64::from(nmsg), 0, 0, 0);
+        self.ampere_live = true;
         // nouveau `nvkm_gsp_rpc_rd(fn, sizeof(reply))` sends a zeroed payload as large as the reply struct.
         self.wire_buf[..STATIC_INFO_BYTES].fill(0);
         match self.ampere_rpc_r570(bar0, FN_GET_GSP_STATIC_INFO, STATIC_INFO_BYTES, 5_000_000) {
@@ -1251,6 +1253,44 @@ impl GspRuntimeSession {
             Err(st) => klog::record(b"AmpStatErr", u64::from(st.0), 0, 0, 0),
         }
         Ok(())
+    }
+
+    /// Driver unload for a running R570 GSP-RM: `UNLOADING_GUEST_DRIVER` (nouveau `r535_gsp_fini`, non-suspend), then
+    /// wait for GSP MAILBOX0 == 0x8000_0000 (2 s). DMA stays pinned unless the GSP confirmed it stopped using it.
+    /// Booter Unload / FWSEC-SB (WPR2 teardown) are not done yet; WPR2 state is logged.
+    #[inline(never)]
+    pub(crate) fn ampere_unload_r570(&mut self, bar0: &mut MappedBar0) {
+        if bar0.read32(0) == u32::MAX {
+            klog::record(b"AmpUnlDead", 0, 0, 0, 0);
+            return;
+        }
+        // rpc_unloading_guest_driver_v1F_07 {bInPMTransition=0, bGc6Entering=0, newLevel=0}.
+        self.wire_buf[..8].fill(0);
+        let rc = self.ampere_rpc_r570(bar0, FN_UNLOADING_GUEST_DRIVER, 8, 3_000_000);
+        klog::record(
+            b"AmpUnlRpc",
+            rc.as_ref().copied().unwrap_or(0) as u64,
+            rc.err().map_or(0, |e| u64::from(e.0)),
+            0,
+            0,
+        );
+        let dl = now_us().saturating_add(2_000_000);
+        let mut mb0 = bar0.read32(0x110040);
+        while mb0 != 0x8000_0000 && now_us() < dl {
+            sleep_us(1_000);
+            mb0 = bar0.read32(0x110040);
+        }
+        klog::record(
+            b"AmpUnlMb",
+            u64::from(mb0),
+            u64::from(bar0.read32(NV_PGSP_RISCV_CPUCTL)),
+            u64::from(bar0.read32(NV_PFB_PRI_MMU_WPR2_ADDR_LO)),
+            u64::from(bar0.read32(NV_PFB_PRI_MMU_WPR2_ADDR_HI)),
+        );
+        if mb0 == 0x8000_0000 {
+            // GSP-RM parked itself; leave the memory pinned until Booter Unload is implemented (host-side safe).
+            klog::record(b"AmpUnlOk", 1, 0, 0, 0);
+        }
     }
 
     /// Sends one R570 RPC (`payload_len` bytes already in `wire_buf`), rings the doorbell and waits for the reply with
