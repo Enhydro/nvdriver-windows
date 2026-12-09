@@ -24,6 +24,8 @@ use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 
 const FN_GET_GSP_STATIC_INFO: u32 = 65;
 const FN_UNLOADING_GUEST_DRIVER: u32 = 47;
+const FN_GSP_RM_CONTROL: u32 = 76;
+const FN_GSP_RM_ALLOC: u32 = 103;
 /// `sizeof(GspStaticConfigInfo)` in the r570 headers (measured with gcc).
 const STATIC_INFO_BYTES: usize = 1656;
 const TAG: &[u8] = b"AmpBoot";
@@ -1258,7 +1260,170 @@ impl GspRuntimeSession {
             Ok(plen) => self.ampere_log_static_info(plen),
             Err(st) => klog::record(b"AmpStatErr", u64::from(st.0), 0, 0, 0),
         }
+        self.ampere_display_probe(bar0);
         Ok(())
+    }
+
+    /// `rpc_gsp_rm_alloc_v03_00` (0x28-byte header + params) over the R570 transport; returns the RM status.
+    #[inline(never)]
+    fn ampere_rm_alloc_r570(
+        &mut self,
+        bar0: &mut MappedBar0,
+        h: [u32; 4],
+        params: &[u8],
+    ) -> Result<u32, NvStatus> {
+        let n = 0x28 + params.len();
+        if n > self.wire_buf.len() {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        }
+        self.wire_buf[..n].fill(0);
+        for (i, v) in h.iter().enumerate() {
+            self.wire_buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        self.wire_buf[0x14..0x18].copy_from_slice(&(params.len() as u32).to_le_bytes());
+        self.wire_buf[0x28..n].copy_from_slice(params);
+        let o = nv_win_core::gpu::ga10x_r570::ELEM_HDR_BYTES
+            + nv_win_core::gpu::ga10x_r570::RPC_HDR_BYTES;
+        self.ampere_rpc_r570(bar0, FN_GSP_RM_ALLOC, n, 3_000_000)?;
+        Ok(u32::from_le_bytes([
+            self.scratch[o + 16],
+            self.scratch[o + 17],
+            self.scratch[o + 18],
+            self.scratch[o + 19],
+        ]))
+    }
+
+    /// `rpc_gsp_rm_control_v03_00` (0x18-byte header + params); the reply params are copied back into `params`.
+    #[inline(never)]
+    fn ampere_rm_ctrl_r570(
+        &mut self,
+        bar0: &mut MappedBar0,
+        client: u32,
+        object: u32,
+        cmd: u32,
+        params: &mut [u8],
+    ) -> Result<u32, NvStatus> {
+        let n = 0x18 + params.len();
+        if n > self.wire_buf.len() {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        }
+        self.wire_buf[..n].fill(0);
+        self.wire_buf[0..4].copy_from_slice(&client.to_le_bytes());
+        self.wire_buf[4..8].copy_from_slice(&object.to_le_bytes());
+        self.wire_buf[8..12].copy_from_slice(&cmd.to_le_bytes());
+        self.wire_buf[16..20].copy_from_slice(&(params.len() as u32).to_le_bytes());
+        self.wire_buf[0x18..n].copy_from_slice(params);
+        let plen = self.ampere_rpc_r570(bar0, FN_GSP_RM_CONTROL, n, 3_000_000)?;
+        let o = nv_win_core::gpu::ga10x_r570::ELEM_HDR_BYTES
+            + nv_win_core::gpu::ga10x_r570::RPC_HDR_BYTES;
+        let take = plen.saturating_sub(0x18).min(params.len());
+        params[..take].copy_from_slice(&self.scratch[o + 0x18..o + 0x18 + take]);
+        Ok(u32::from_le_bytes([
+            self.scratch[o + 12],
+            self.scratch[o + 13],
+            self.scratch[o + 14],
+            self.scratch[o + 15],
+        ]))
+    }
+
+    /// First display look through GSP-RM (nouveau `r535_disp_oneinit` order): client / device / subdevice /
+    /// `NV04_DISPLAY_COMMON`, then supported-display mask, head count and per-display connect state.
+    #[inline(never)]
+    fn ampere_display_probe(&mut self, bar0: &mut MappedBar0) {
+        const CLIENT: u32 = 0xc1d0_0001;
+        const DEVICE: u32 = 0xde1d_0000;
+        const SUBDEV: u32 = 0x5d1d_0000;
+        const DISP: u32 = 0x0073_0000;
+        let mut cp = [0u8; 104];
+        cp[0..4].copy_from_slice(&CLIENT.to_le_bytes());
+        cp[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        let r = self.ampere_rm_alloc_r570(bar0, [CLIENT, CLIENT, CLIENT, 0x0], &cp);
+        klog::record(
+            b"AmpDspCli",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            0,
+            0,
+            0,
+        );
+        if r != Ok(0) {
+            return;
+        }
+        let mut dp = [0u8; 56];
+        dp[4..8].copy_from_slice(&CLIENT.to_le_bytes()); // hClientShare
+        let r = self.ampere_rm_alloc_r570(bar0, [CLIENT, CLIENT, DEVICE, 0x80], &dp);
+        klog::record(
+            b"AmpDspDev",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            0,
+            0,
+            0,
+        );
+        if r != Ok(0) {
+            return;
+        }
+        let r = self.ampere_rm_alloc_r570(bar0, [CLIENT, DEVICE, SUBDEV, 0x2080], &[0u8; 4]);
+        klog::record(
+            b"AmpDspSub",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            0,
+            0,
+            0,
+        );
+        if r != Ok(0) {
+            return;
+        }
+        let r = self.ampere_rm_alloc_r570(bar0, [CLIENT, DEVICE, DISP, 0x73], &[]);
+        klog::record(
+            b"AmpDspObj",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            0,
+            0,
+            0,
+        );
+        if r != Ok(0) {
+            return;
+        }
+        // GET_SUPPORTED {subDeviceInstance, displayMask, displayMaskDDC}
+        let mut sp = [0u8; 12];
+        let r = self.ampere_rm_ctrl_r570(bar0, CLIENT, DISP, 0x730107, &mut sp);
+        let mask = u32::from_le_bytes([sp[4], sp[5], sp[6], sp[7]]);
+        klog::record(
+            b"AmpDspSup",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            u64::from(mask),
+            u64::from(u32::from_le_bytes([sp[8], sp[9], sp[10], sp[11]])),
+            0,
+        );
+        let mut hp = [0u8; 12];
+        let r = self.ampere_rm_ctrl_r570(bar0, CLIENT, DISP, 0x730102, &mut hp);
+        klog::record(
+            b"AmpDspHds",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            u64::from(u32::from_le_bytes([hp[8], hp[9], hp[10], hp[11]])),
+            0,
+            0,
+        );
+        // GET_CONNECT_STATE {subDeviceInstance, flags, displayMask, retryTimeMs}, one display at a time.
+        let mut bit = 0u32;
+        let mut connected = 0u32;
+        while bit < 32 {
+            if mask & (1 << bit) != 0 {
+                let mut cs = [0u8; 16];
+                cs[8..12].copy_from_slice(&(1u32 << bit).to_le_bytes());
+                let r = self.ampere_rm_ctrl_r570(bar0, CLIENT, DISP, 0x730108, &mut cs);
+                let out = u32::from_le_bytes([cs[8], cs[9], cs[10], cs[11]]);
+                klog::record(
+                    b"AmpDspCon",
+                    u64::from(bit),
+                    r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+                    u64::from(out),
+                    0,
+                );
+                connected |= out;
+            }
+            bit += 1;
+        }
+        klog::record(b"AmpDspAll", u64::from(connected), 0, 0, 0);
     }
 
     /// Driver unload for a running R570 GSP-RM: `UNLOADING_GUEST_DRIVER` (nouveau `r535_gsp_fini`, non-suspend), then
