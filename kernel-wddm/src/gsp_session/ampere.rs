@@ -1394,6 +1394,79 @@ impl GspRuntimeSession {
         );
     }
 
+    /// Experiment (run #48): the dense scan found the firmware (OVMF GOP) image data in VRAM MiB 0..3. If the live head
+    /// scans out from VRAM offset 0 as 32-bit XRGB, painting the first 8 MiB red through PRAMIN turns the monitor red.
+    /// Writes only VRAM below 8 MiB (the scan showed nothing but the GOP image there).
+    #[inline(never)]
+    fn ampere_fb_scan(&mut self, bar0: &mut MappedBar0) {
+        let old = bar0.read32(0x1700);
+        let mut mib = 0u32;
+        while mib < 8 {
+            bar0.write32(0x1700, mib << 4);
+            let mut o = 0u32;
+            while o < 0x10_0000 {
+                bar0.write32(0x70_0000 + o, 0x00ff_0000);
+                o += 4;
+            }
+            mib += 1;
+        }
+        bar0.write32(0x1700, old);
+        klog::record(b"AmpFbPaint", 8, 0x00ff_0000, 0, 0);
+    }
+
+    /// Output topology of a connected display (nouveau r535 outp new / inherit / acquire): DFP info (signal type),
+    /// connector data, active display per head, and the SOR RM would assign (`DFP_ASSIGN_SOR`).
+    #[inline(never)]
+    fn ampere_log_output(&mut self, bar0: &mut MappedBar0, client: u32, disp: u32, bit: u32) {
+        let rd = |b: &[u8], o: usize| {
+            u64::from(u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]))
+        };
+        let mut di = [0u8; 16];
+        di[4..8].copy_from_slice(&(1u32 << bit).to_le_bytes());
+        let r = self.ampere_rm_ctrl_r570(bar0, client, disp, 0x73_1140, &mut di);
+        klog::record(
+            b"AmpOutDfp",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            rd(&di, 8),
+            rd(&di, 12),
+            0,
+        );
+        let mut cd = [0u8; 72];
+        cd[4..8].copy_from_slice(&(1u32 << bit).to_le_bytes());
+        let r = self.ampere_rm_ctrl_r570(bar0, client, disp, 0x73_0250, &mut cd);
+        klog::record(
+            b"AmpOutCon",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            rd(&cd, 16),
+            rd(&cd, 20) << 32 | rd(&cd, 24),
+            rd(&cd, 28),
+        );
+        let mut head = 0u32;
+        while head < 4 {
+            let mut ga = [0u8; 16];
+            ga[4..8].copy_from_slice(&head.to_le_bytes());
+            let r = self.ampere_rm_ctrl_r570(bar0, client, disp, 0x73_010c, &mut ga);
+            klog::record(
+                b"AmpOutAct",
+                u64::from(head),
+                r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+                rd(&ga, 12),
+                0,
+            );
+            head += 1;
+        }
+        let mut sa = [0u8; 80];
+        sa[4..8].copy_from_slice(&(1u32 << bit).to_le_bytes());
+        let r = self.ampere_rm_ctrl_r570(bar0, client, disp, 0x73_1152, &mut sa);
+        klog::record(
+            b"AmpOutSor",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            rd(&sa, 40) << 32 | rd(&sa, 44),
+            rd(&sa, 48) << 32 | rd(&sa, 52),
+            rd(&sa, 56) << 32 | rd(&sa, 60),
+        );
+    }
+
     /// Reads the EDID of display `bit` (`NV0073_CTRL_CMD_SPECIFIC_GET_EDID_V2`, 2064-byte params built in place in
     /// `wire_buf`, reply read from `scratch`) and logs size, vendor/product, first detailed timing and 128 raw bytes.
     #[inline(never)]
@@ -1578,12 +1651,14 @@ impl GspRuntimeSession {
                 connected |= out;
                 if out != 0 {
                     self.ampere_log_edid(bar0, CLIENT, DISP, bit);
+                    self.ampere_log_output(bar0, CLIENT, DISP, bit);
                 }
             }
             bit += 1;
         }
         klog::record(b"AmpDspAll", u64::from(connected), 0, 0, 0);
         self.ampere_core_channel(bar0, CLIENT, DISP, ic, isub);
+        self.ampere_fb_scan(bar0);
     }
 
     /// Driver unload for a running R570 GSP-RM: `UNLOADING_GUEST_DRIVER` (nouveau `r535_gsp_fini`, non-suspend), then
