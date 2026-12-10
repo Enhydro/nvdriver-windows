@@ -30,6 +30,7 @@ PS_SCRIPT=$(cat <<'PS'
 $ErrorActionPreference = 'Continue'
 $env:Path = 'C:\Users\Makin\AppData\Local\Programs\Python\Python312;C:\Program Files\LLVM\bin;' + "$env:USERPROFILE\.cargo\bin;" + $env:Path
 Set-Location C:\src\nvdriver-windows
+if ('__NV_FULL_WDDM__' -eq '1') { $env:NV_FULL_WDDM = '1' }
 
 # tar keeps the host mtimes; force "now" so cargo rebuilds the synced sources.
 $now = Get-Date
@@ -56,6 +57,7 @@ if ($gate -ne 0) { exit $gate }
 exit $pkg
 PS
 )
+PS_SCRIPT="${PS_SCRIPT//__NV_FULL_WDDM__/${NV_FULL_WDDM:-0}}"
 
 run_all() {
     cd "$REPO"

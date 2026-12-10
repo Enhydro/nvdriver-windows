@@ -13,6 +13,22 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a56. Full WDDM baseline RESULT (2026-12-09)
+
+- `[VM]` full-WDDM build (`560e226a...`, no `display-only`) loaded in place on the 3070: no bugcheck/hang, device `OK / CM_PROB_NONE`, `Win32_VideoController` lists "NVIDIA GeForce RTX 3070 (nvdriver-windows)" (AdapterRAM empty, driver 20.0.16.2171), no KMDOD `KdInit` record in the new session (full path taken). `GPU Engine` / `GPU Adapter Memory` perf counters exist for exactly ONE adapter LUID (0x95A2, engines eng_0..eng_8 all 3D): most likely the Basic Display adapter (QEMU VGA), so our adapter probably still exposes no WDDM nodes/segments to dxgkrnl -> no GPU in Task Manager. Not yet proven which LUID is ours.
+- The full path logs almost nothing about what dxgkrnl asks (`dxgk_ddi_query_adapter_info` has no klog). Next: add a DDI trace in `dxgk.rs` (QueryAdapterInfo type/size/status, CreateDevice/CreateContext/BuildPagingBuffer/SubmitCommand/QueryEngineStatus calls and their status) so the loaded full-WDDM driver shows what dxgkrnl requests and where we answer NOT_SUPPORTED, then fill DriverCaps/QuerySegment4/NodeMetaData/engine status step by step (REA of nvlddmkm for each reply). This is a multi-session project; display via the full path also needs VidPn/present or HW scanout, which the KMDOD path currently provides.
+- Tool change: `NV_FULL_WDDM=1` switch in `tools/build_sys.ps1` and `tools/vfio/gate-and-package.sh`.
+
+---
+
+## 0a55. Full WDDM miniport start (2026-12-09)
+
+- User chose the full WDDM miniport (Task Manager GPU engine/memory, hardware acceleration, proper mode support) over hand-programming the display engine. Build switch: `NV_FULL_WDDM=1 tools/vfio/gate-and-package.sh` builds `kernel-wddm` with `--no-default-features` (no `display-only` KMDOD; `tools/build_sys.ps1` passes it, the gate script substitutes `__NV_FULL_WDDM__`). Existing full path in `dxgk.rs` (DriverCaps v3.x, QuerySegment4 etc.) predates the KMDOD pivot and was last seen loading with adapter status OK on the 3070 (run #32) without producing any display or engine nodes.
+- Step 1 (baseline): load the unmodified full-WDDM build and record what dxgkrnl asks/does (kd + klog): StartDevice result, QueryAdapterInfo types, VidPn/VidMm callbacks, any StopDevice/bugcheck. `nvdriver_wddm.sys` SHA-256 560e226a9b79dae30d289022d869030b38c8e07cfd37c2256c5d83228e6b9e12 (full WDDM build, gate passed incl. clippy on default features; release build shows dead-code warnings for the unused KMDOD table consts). In-place reload, kd attached. Expect: no picture from our driver (QEMU VGA stays the display).
+- Stop rule: bugcheck/hang/two identical failures -> stop and report.
+
+---
+
 ## 0a54. #85 RESULT (2026-12-09)
 
 - #85 `[VM]` (after in-place reload and a QEMU `system_reset`): GSP cold boot with the channel experiments off (`AmpDspOff`), head 0 still active on display 0x800, display-only adapter started and presenting (`KdPres`, `KdVsCtl`). User observation: the monitor was black right after boot, then "now it shows something" (picture content not described yet). Confirms the black screen came from the channel experiments (RM core channel alloc / our core UPDATE), not from the display-only driver path; a VM reset (OVMF GOP re-init) recovers the head.
