@@ -146,6 +146,41 @@ class SyntheticFixtureTests(unittest.TestCase):
             result["errors"],
         )
 
+    def test_own_umd_dll_passes_clean_room(self):
+        # P4-9: nvdriver_umd64.dll is this project's own clean-room UMD
+        # and is allowlisted alongside nvdriver_wddm.sys.
+        text = VALID_INF.replace(
+            "nvdriver_wddm.sys = 1\n",
+            "nvdriver_wddm.sys = 1\nnvdriver_umd64.dll = 1\n",
+        )
+        self.assertIn("nvdriver_umd64.dll = 1", text)
+        result = validate_text(text, source="synthetic-own-umd.inf")
+        self.assertTrue(result["ok"], result["errors"])
+        self.assertNotIn("clean_room", failing_checks(result))
+
+    def test_proprietary_and_arbitrary_nv_dlls_fail_clean_room(self):
+        for dll_name in (
+            "nvwgf2umx.dll",
+            "nvoglv64.dll",
+            "nvldumdx.dll",
+            "nvfoo.dll",
+        ):
+            with self.subTest(dll_name=dll_name):
+                text = VALID_INF.replace(
+                    "nvdriver_wddm.sys = 1\n",
+                    f"nvdriver_wddm.sys = 1\n{dll_name} = 1\n",
+                )
+                result = validate_text(text, source=f"synthetic-{dll_name}.inf")
+                self.assertFalse(result["ok"])
+                self.assertIn("clean_room", failing_checks(result))
+                self.assertTrue(
+                    any(
+                        dll_name in e
+                        for e in result["errors_by_check"]["clean_room"]
+                    ),
+                    result["errors"],
+                )
+
     def test_undeclared_copyfiles_entry_fails(self):
         text = VALID_INF.replace(
             "[CopyDest]\nnvdriver_wddm.sys\n",

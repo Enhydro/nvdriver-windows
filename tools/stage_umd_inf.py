@@ -11,16 +11,14 @@ this on the tracked template in ``packaging/inf/``):
   with ``"<umd-name>",...`` (4-slot multi-sz form), where the stem is
   the UMD file name without its extension.
 
-The rewritten file is then validated with
+The rewritten file is then validated with the raw
 ``check_inf_hygiene.validate_inf``. Exit is 0 only when every hygiene
-check passes. One scoped exception is documented and explicit: the
-hygiene gate's clean-room rule forbids ``nv*.dll`` basenames (stock
-NVIDIA payloads), which mechanically also matches this project's own
-``nvdriver_umd64.dll``. Clean-room errors that reference *only* the
-exact configured UMD name are therefore reported separately as
-UMD-allowlisted and do not fail the staged validation; any other
-clean-room error still fails it. Missing required sections/keys fail
-before anything is written.
+check passes exactly as reported: the hygiene gate allowlists this
+project's own ``nvdriver_umd64.dll`` (alongside
+``nvdriver_wddm.sys``), so the default UMD name passes clean-room
+directly, while any disallowed ``nv*.dll``/``nv*.sys`` name still
+fails. Missing required sections/keys fail before anything is
+written.
 
 Usage:
     python3 tools/stage_umd_inf.py <inf_path> [--umd-name nvdriver_umd64.dll] [--json]
@@ -180,28 +178,15 @@ def rewrite_staged_inf(path, umd_name: str = DEFAULT_UMD_NAME) -> Dict[str, obje
     inf_path.write_text(staged, encoding="utf-8")
     report["umd_name"] = name
 
+    # Raw validation, exactly as `check_inf_hygiene` reports it: the
+    # gate allowlists `nvdriver_umd64.dll` itself, so the default name
+    # passes cleanly with zero filtering here, and any disallowed
+    # nv*.dll/nv*.sys name fails strictly.
     raw = validate_inf(inf_path)
-    by_check = raw.get("errors_by_check", {})
-    clean_errors = list(by_check.get("clean_room", []))
-    allowlisted = [e for e in clean_errors if name.lower() in e.lower()]
-    other_clean = [e for e in clean_errors if name.lower() not in e.lower()]
-    adjusted_checks = dict(raw.get("checks", {}))
-    adjusted_checks["clean_room"] = not other_clean
-    ok = all(adjusted_checks.values()) and not other_clean
-    report["ok"] = bool(ok)
-    report["umd_allowlisted_clean_room_errors"] = allowlisted
-    report["hygiene"] = {
-        "ok": bool(raw.get("ok")),
-        "ok_with_umd_allowlist": bool(ok),
-        "checks": adjusted_checks,
-        "raw_checks": raw.get("checks", {}),
-        "errors": raw.get("errors", []),
-        "errors_by_check": by_check,
-    }
-    if not ok:
-        report["errors"] = [
-            e for e in raw.get("errors", []) if e not in allowlisted
-        ] or list(raw.get("errors", []))
+    report["ok"] = bool(raw.get("ok"))
+    report["hygiene"] = raw
+    if not report["ok"]:
+        report["errors"] = list(raw.get("errors", []))
     return report
 
 

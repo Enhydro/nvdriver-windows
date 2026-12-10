@@ -61,23 +61,25 @@ class StageUmdInfTests(unittest.TestCase):
     def test_rewrite_real_inf_copy_passes_hygiene(self):
         report = rewrite_staged_inf(self.staged)
         self.assertTrue(report["ok"], report["errors"])
+        # P4-9: check_inf_hygiene allowlists nvdriver_umd64.dll itself,
+        # so the staged INF passes raw validate_inf() directly with
+        # zero clean_room errors — no stager-side filtering involved.
         hygiene = report["hygiene"]
-        self.assertTrue(hygiene["ok_with_umd_allowlist"])
-        for check in ("required_sections", "driverver", "pci_ids", "copyfiles"):
+        self.assertTrue(hygiene["ok"], hygiene)
+        for check in (
+            "clean_room",
+            "required_sections",
+            "driverver",
+            "pci_ids",
+            "copyfiles",
+        ):
             self.assertTrue(hygiene["checks"][check], hygiene["checks"])
-        # Raw clean_room flags only the project's own UMD file name
-        # (nv*.dll pattern); stager allowlists exactly that name.
-        raw_clean = hygiene["errors_by_check"]["clean_room"]
-        self.assertTrue(
-            all("nvdriver_umd64.dll" in e for e in raw_clean), raw_clean
-        )
-        self.assertEqual(len(report["umd_allowlisted_clean_room_errors"]), len(raw_clean))
+        self.assertEqual(report["umd_allowlisted_clean_room_errors"], [])
 
         # Independent re-validation of the staged file on disk.
         raw = validate_inf(self.staged)
-        self.assertEqual(raw["checks"]["required_sections"], True)
-        self.assertEqual(raw["checks"]["pci_ids"], True)
-        self.assertEqual(raw["checks"]["copyfiles"], True)
+        self.assertTrue(raw["ok"], raw["errors"])
+        self.assertEqual(raw["errors_by_check"]["clean_room"], [])
 
         text = self.read_staged()
         self.assertEqual(text.count("nvdriver_umd64.dll = 1"), 1)
@@ -108,6 +110,17 @@ class StageUmdInfTests(unittest.TestCase):
         self.assertTrue(second["ok"], second["errors"])
         self.assertEqual(self.read_staged(), text_once)
         self.assertEqual(text_once.count("nvdriver_umd64.dll = 1"), 1)
+
+    def test_disallowed_umd_name_fails_clean_room(self):
+        # Any nv*.dll other than the allowlisted nvdriver_umd64.dll
+        # must still fail raw hygiene validation strictly.
+        report = rewrite_staged_inf(self.staged, umd_name="nvfoo.dll")
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["hygiene"]["checks"]["clean_room"])
+        self.assertTrue(
+            any("nvfoo.dll" in e for e in report["hygiene"]["errors"]),
+            report["hygiene"]["errors"],
+        )
 
     def test_custom_umd_name(self):
         report = rewrite_staged_inf(self.staged, umd_name="custom_umd.dll")

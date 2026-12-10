@@ -5,9 +5,9 @@ Verifies, using only the Python 3 standard library:
 
 - Clean-room compliance: no proprietary NVIDIA binaries or firmware
   blobs are referenced as files to be installed (``nvlddmkm.sys``,
-  ``nv*.sys``/``nv*.dll`` other than this driver's own
-  ``nvdriver_wddm.sys``, ``gsp_*.bin``, ``nvcubins.bin``, and any
-  ``.exe`` / ``.fw`` / ``.bin`` file).
+  ``nv*.sys``/``nv*.dll`` other than this project's own
+  ``nvdriver_wddm.sys`` / ``nvdriver_umd64.dll``, ``gsp_*.bin``,
+  ``nvcubins.bin``, and any ``.exe`` / ``.fw`` / ``.bin`` file).
 - Required WDDM INF sections are present: ``[Version]``,
   ``[Manufacturer]``, ``[SourceDisksNames]``, ``[SourceDisksFiles]``
   and ``[DestinationDirs]``.
@@ -68,8 +68,10 @@ FORBIDDEN_BASENAMES = {
 # Firmware / user-mode executable payloads are never part of this
 # clean-room kernel miniport package, regardless of name.
 FORBIDDEN_EXTENSIONS = {".exe", ".fw", ".bin"}
-# The one driver binary this package is allowed to reference.
-ALLOWED_BASENAMES = {"nvdriver_wddm.sys"}
+# The clean-room binaries this package itself produces and may
+# reference: the WDDM kernel miniport and the D3D11 UMD. Every other
+# nv*.sys / nv*.dll basename remains forbidden below.
+ALLOWED_BASENAMES = {"nvdriver_wddm.sys", "nvdriver_umd64.dll"}
 # Any other NVIDIA-style nv*.sys / nv*.dll basename is a proprietary
 # stock payload (e.g. a renamed nvlddmkm.sys).
 NVIDIA_BINARY_RE = re.compile(r"nv[a-z0-9_]+\.(?:sys|dll)\Z")
