@@ -35,6 +35,13 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a128. #143 result / #144 PLAN (2026-12-10)  `[VM]`
+
+- #143 `[VM]`: loaded, no bugcheck, no `StdAlBad`; Extend returned rc=0 (first time; was 31). The 3070 monitor still shows the TianoCore screen and blinks black. kd (idle, triage bps): no dxgkrnl triage events while idle; klog shows dxgkrnl cycling EnumCofn/IsSupportedVidPn/SetTimings continuously. CDD allocations are created/opened OK, but nothing is submitted/presented (full WDDM has no present/scanout path yet; the display-only KMDOD path copies frames into the firmware scanout surface in VRAM, pitch 8192).
+- #144: log-only: `SetSrcAd`, `SetSrcMpo`, `SetVis` to see which source-address/visibility DDIs dxgkrnl uses and with what values (decides how the stopgap software scanout locates the primary). `nvdriver_wddm.sys` 236,968 B SHA-256 a8681fe044a0f4b342784610c1703c0521f3373578a0dd40220077fcc035eb90, gate passed. User chose to keep building full WDDM (stopgap software scanout planned next).
+
+---
+
 ## 0a127. #143 PLAN (2026-12-10)  `[VM]`
 
 - `[VM]` kd: `DdiOpenAllocation` and `OpenAllocations` return 0 for CDD's allocations; later `DxgkCddDestroyAllocation` -> `TerminateAllocations` tears them down, i.e. CDD itself gives up (its `CreateCddAllocations` fails). `CreateStandardAllocation` returns 0xC000000D on some calls, but our klog shows only kind 1 reaching our DDI success path, so a rejected `GetStandardAllocationDriverData` call (kind outside 1..4 or null data) is suspected.

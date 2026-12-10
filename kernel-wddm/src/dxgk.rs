@@ -2277,6 +2277,13 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     let arg = unsafe { &*args };
+    klog::record(
+        b"SetSrcAd",
+        u64::from(arg.vid_pn_source_id),
+        u64::from(arg.primary_segment),
+        arg.primary_address as u64,
+        0,
+    );
     NtStatus::from_nv_status(ctx.display.flip_primary(
         arg.vid_pn_source_id,
         arg.primary_segment,
@@ -2296,6 +2303,13 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address_mpo3(
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     let arg = unsafe { &*args };
+    klog::record(
+        b"SetSrcMpo",
+        u64::from(arg.vid_pn_source_id),
+        u64::from(arg.input_flags),
+        u64::from(arg.plane_count),
+        0,
+    );
     NtStatus::from_nv_status(ctx.display.flip_primary(
         arg.vid_pn_source_id,
         2,
@@ -2315,6 +2329,13 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     let arg = unsafe { &*args };
+    klog::record(
+        b"SetVis",
+        u64::from(arg.vid_pn_source_id),
+        u64::from(arg.visible),
+        0,
+        0,
+    );
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     NtStatus::from_nv_status(
         ctx.display
