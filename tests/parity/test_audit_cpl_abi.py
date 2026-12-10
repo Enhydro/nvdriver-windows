@@ -90,44 +90,54 @@ def by_id(report):
 
 class RealRepoScanTests(unittest.TestCase):
     def test_real_scan_counts_and_highlighted_gaps(self):
+        # Monotonic non-regression bounds: upcoming P1-6/P3-3 work may
+        # only improve coverage (more invokes/covered/codecs), so exact
+        # snapshot counts and gap lists must not be asserted here.
+        # Exact assertions live in SyntheticFixtureTests.
         report = build_report()
         summary = report["summary"]
-        self.assertEqual(summary["total"], 41)
-        self.assertEqual(summary["cpl_invokes"], 4)
-        self.assertEqual(summary["fully_covered"], 4)
-        self.assertEqual(summary["kernel_handled"], 41)
+        self.assertGreaterEqual(summary["total"], 41)
+        self.assertGreaterEqual(summary["cpl_invokes"], 4)
+        self.assertGreaterEqual(summary["fully_covered"], 4)
+        self.assertEqual(summary["kernel_handled"], summary["total"])
 
         records = by_id(report)
         covered = {name for name, r in records.items() if r["covered"]}
-        self.assertEqual(
-            covered,
+        self.assertTrue(
             {
                 "KMD_ADAPTER_INFO",
                 "KMD_GET_VRAM_MEMORY_INFO",
                 "KMD_NVML_GET_TELEMETRY",
                 "KMD_NVML_GET_UTILIZATION",
-            },
+            }
+            <= covered,
+            covered,
         )
 
+        highlighted_ids = {
+            "KMD_GET_PCI_LOCATION",
+            "KMD_QUERY_NVENC_CAPS",
+            "KMD_CUDA_GET_P2P_CAPS",
+        }
+        self.assertTrue(highlighted_ids <= set(records), set(records))
         highlighted = {r["escape_id"]: r for r in report["highlighted"]}
-        self.assertEqual(
-            set(highlighted),
-            {"KMD_GET_PCI_LOCATION", "KMD_QUERY_NVENC_CAPS", "KMD_CUDA_GET_P2P_CAPS"},
+        allowed_gaps = {
+            "codec_missing",
+            "kernel_missing",
+            "cpl_missing",
+            "cpl_reference_only",
+        }
+        for escape_id in highlighted_ids:
+            rec = records[escape_id]
+            self.assertTrue(set(rec["gaps"]) <= allowed_gaps, rec["gaps"])
+            # Kernel handling must not regress for the highlighted IDs.
+            self.assertTrue(rec["kernel"]["handled"], escape_id)
+            if escape_id in highlighted:
+                self.assertTrue(set(highlighted[escape_id]["gaps"]) <= allowed_gaps)
+        # P2P codec must not regress away.
+        self.assertIn(
+            "KmdCudaP2pCaps", records["KMD_CUDA_GET_P2P_CAPS"]["codec"]["structs"]
         )
-        self.assertEqual(
-            highlighted["KMD_GET_PCI_LOCATION"]["gaps"],
-            ["codec_missing", "cpl_missing"],
-        )
-        self.assertEqual(
-            highlighted["KMD_QUERY_NVENC_CAPS"]["gaps"],
-            ["codec_missing", "cpl_missing"],
-        )
-        p2p = highlighted["KMD_CUDA_GET_P2P_CAPS"]
-        self.assertEqual(p2p["gaps"], ["cpl_missing"])
-        self.assertIn("KmdCudaP2pCaps", p2p["codec"]["structs"])
-        # All three highlighted IDs are kernel-handled (rmapi side).
-        for rec in highlighted.values():
-            self.assertTrue(rec["kernel"]["rmapi_refs"], rec["escape_id"])
 
 
 class SyntheticFixtureTests(unittest.TestCase):

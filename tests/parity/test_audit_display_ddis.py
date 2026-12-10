@@ -97,17 +97,24 @@ class RealRepoScanTests(unittest.TestCase):
         self.assertTrue(by_name["dxgk_ddi_get_scan_line"]["flags"]["uses_display_engine"])
         self.assertTrue(by_name["dxgk_ddi_present"]["wired"])
 
+        # Monotonic non-regression bounds: upcoming display/VSync work
+        # may only add callback sites / caps terms, so exact counts
+        # must not be asserted here. Exact assertions live in the
+        # synthetic fixture tests.
         callbacks = report["vsync_callbacks"]
-        self.assertEqual(callbacks["notify_interrupt_call_count"], 1)
-        self.assertEqual(callbacks["notify_dpc_call_count"], 1)
+        self.assertGreaterEqual(callbacks["notify_interrupt_call_count"], 1)
+        self.assertGreaterEqual(callbacks["notify_dpc_call_count"], 1)
         self.assertGreaterEqual(callbacks["vsync_timer_fallback_count"], 1)
 
         counts = report["occurrence_counts"]
         self.assertGreaterEqual(counts["DxgkCbNotifyInterrupt"]["total"], 1)
         self.assertGreaterEqual(counts["MaxQueuedFlipOnVSync"]["rmapi"], 1)
         self.assertGreaterEqual(counts["WDDMVersion"]["total"], 1)
-        self.assertEqual(counts["PresentationCaps"]["total"], 0)
-        self.assertEqual(counts["SupportPerEngineTdr"]["total"], 0)
+        # Caps terms are tracked even while absent; future work may
+        # legitimately start reporting them (no `== 0` snapshot).
+        self.assertIn("PresentationCaps", counts)
+        self.assertIn("SupportPerEngineTdr", counts)
+        self.assertIn("FlipCaps", counts)
 
 
 class SyntheticSlotTests(unittest.TestCase):
