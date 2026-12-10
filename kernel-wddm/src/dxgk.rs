@@ -3894,13 +3894,16 @@ unsafe extern "system" fn dxgk_ddi_create_context(
                 pdata[0x0db0..0x0db4].copy_from_slice(&0x4000u32.to_le_bytes());
             }
         }
+        // dxgkrnl's DXGCONTEXT::Initialize (non-hwsch path) calls VidMm to create the context's DMA buffer
+        // resources and returns NO_MEMORY when it gets NULL (observed with kd: GdiContext|bit2 CDD context,
+        // is_va-style zero sizes). Give every context the legacy values: DMA buffer in segment 2 (the
+        // cache-coherent system aperture), allocation list, no patch list.
+        let _ = is_va;
         arg.context_info = DxgkContextInfo {
-            dma_buffer_size: if is_va { 0 } else { 0x10000 },
-            // Legacy (non-VA) contexts need a segment for their DMA buffer: bit (id-1) -> segment 2, the
-            // cache-coherent system-memory aperture. 0 made dxgkrnl fail CDD CreateContext with NO_MEMORY.
-            dma_buffer_segment_set: if is_va { 0 } else { 0x2 },
+            dma_buffer_size: 0x10000,
+            dma_buffer_segment_set: 0x2,
             dma_buffer_private_data_size: 0x4000,
-            allocation_list_size: if is_va { 0 } else { 0x200 },
+            allocation_list_size: 0x200,
             patch_location_list_size: 0,
             reserved: 0,
             caps: 1, // NoPatchingRequired

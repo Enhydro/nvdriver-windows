@@ -35,6 +35,13 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a113. #136 PLAN (2026-12-10)  `[VM]` + `[A]`
+
+- Finding (kd, Settings > Display > Extend; `[VM]`): `Functionalize`/`FunctionalizeWorker` return 0 (topology is supplied, no BTL constructor runs); `ApplyTopologyOnAdapter` #1 = 0, #2 = 0xC0000017: `SESSION_ADAPTER::CreateCddDevice` -> `DXGDEVICE::CreateContext` -> `DXGCONTEXT::Initialize` returns NO_MEMORY after our `DdiCreateContext` succeeded (klog `CreateCtx` flags=6, then `DestrCtx`). `[A]` disassembly of `Initialize`: non-hwsch path (+0x10b5/+0x1173) -> `VIDMM_EXPORT::*` (symbol name is ICF-mislabelled, takes the context) returns NULL at +0x11d5 -> NO_MEMORY. No other failure site was hit. Our CreateContext gave `DmaBufferSize=0`, `DmaBufferSegmentSet=0` because `arg.flags & 4` was treated as "VA context".
+- #136: return the legacy `DXGK_CONTEXTINFO` values for every context (DMA buffer 0x10000 in segment 2, alloc list 0x200). `nvdriver_wddm.sys` 233,896 B SHA-256 c1a1a8ca01682001e9eba11485885b72bd36bdbfca0165b1867e4252d6e47e35, gate passed (GATE_EXIT=0, largest stack 952 B). In-place load on the target VM only, kd attached; stop on bugcheck/hang.
+
+---
+
 ## 0a112. #135 result / status (2026-12-10)  `[VM]`
 
 - Fixed so far (all `[VM]`, kd attached, no bugcheck): missing `DxgkDdiUpdateMonitorLinkInfo` (+0x368) -> real monitor `VG27VQ3B` created, target 0x100 `avail=1`; `DmaBufferSegmentSet=0x2` -> CDD `DXGDEVICE::CreateContext` returns 0, `ApplyTopologyOnAdapter` 0, `DmmSetTimingsOnAdapter` 0.
