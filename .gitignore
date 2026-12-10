@@ -2,6 +2,8 @@
 /target/
 /kernel-wddm/target/
 /tools/live_wire_probe/target/
+/apps/nvdriver-cpl/target/
+/umd/nvdriver-umd/target/
 **/*.rs.bk
 
 # Windows Driver Kit (WDK) / PE-COFF build outputs

@@ -18,6 +18,8 @@ Runs the local, offline-only parity scorecard:
   manifest/export/ABI/warp-delegate contract, zero violations)
 - ``tools/audit_unlock_parity.py --json`` (``"ok": true`` enforced:
   required unlock constants/modules/tests, zero lock anti-patterns)
+- ``tools/audit_arch_matrix.py --json`` (``"ok": true`` enforced:
+  11 arch families mapped, PCI parity, parity-doc arch codes)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
@@ -349,6 +351,28 @@ def _check_unlock_parity_audit(root: Path) -> Dict[str, object]:
     )
 
 
+def _arch_matrix_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed architecture-matrix audit report."""
+    violations = report.get("violations", []) if isinstance(report, dict) else []
+    ok = exit_code == 0 and report.get("ok") is True
+    return _entry(
+        "arch_matrix_audit", ok,
+        f"arch_count={report.get('arch_count')} "
+        f"pci_matched={report.get('pci_matched')} violations={len(violations)}",
+        exit_code,
+        arch_count=report.get("arch_count"),
+        pci_matched=report.get("pci_matched"),
+        violation_count=len(violations),
+    )
+
+
+def _check_arch_matrix_audit(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "arch_matrix_audit",
+        "tools/audit_arch_matrix.py", _arch_matrix_check_entry,
+    )
+
+
 def _unittest_detail(proc: subprocess.CompletedProcess) -> str:
     output = (proc.stderr or "") + (proc.stdout or "")
     match = UNITTEST_RAN_RE.search(output)
@@ -423,6 +447,7 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_pure_rust_invariants(repo),
         _check_umd_abi_audit(repo),
         _check_unlock_parity_audit(repo),
+        _check_arch_matrix_audit(repo),
         _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
         # Recursion guard: the parity suite contains this runner's own
         # CLI test; the env guard makes it skip itself in nested runs.

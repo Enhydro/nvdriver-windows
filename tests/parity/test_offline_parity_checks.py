@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from run_offline_parity_checks import (  # noqa: E402
     PARITY_RUNNER_ENV,
+    _arch_matrix_check_entry,
     _display_audit_check_entry,
     _provenance_check_entry,
     _pure_rust_invariants_check_entry,
@@ -197,6 +198,25 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertEqual(entry["violation_count"], 1)
         self.assertFalse(_unlock_parity_check_entry(passing, 1)["ok"])
 
+    def test_arch_matrix_entry_pass_and_fail(self):
+        passing = {"ok": True, "arch_count": 11, "pci_matched": 95, "violations": []}
+        entry = _arch_matrix_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "arch_matrix_audit")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["arch_count"], 11)
+        self.assertEqual(entry["pci_matched"], 95)
+
+        failing = {
+            "ok": False,
+            "arch_count": 10,
+            "pci_matched": 94,
+            "violations": ["pci_ids_match_inf: missing_from_inf=['DEV_3000']"],
+        }
+        entry = _arch_matrix_check_entry(failing, 1)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["violation_count"], 1)
+        self.assertFalse(_arch_matrix_check_entry(passing, 1)["ok"])
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -231,6 +251,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "pure_rust_invariants",
                 "umd_abi_audit",
                 "unlock_parity_audit",
+                "arch_matrix_audit",
                 "pe_gate_tests",
                 "parity_tests",
                 "clean_room_tracked_files",
