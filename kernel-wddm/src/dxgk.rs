@@ -3125,7 +3125,15 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
             info.supported_read_segment_set = 2; // bit 1 = Segment 2
             info.supported_write_segment_set = 2;
             info.eviction_segment_set = 0;
-            info.flags = if existing_sysmem { 0x14 } else { 0x05 }; // Cached | ExistingSysMem vs CpuVisible | Cached
+            // Standard surfaces: CpuVisible only (`[VM]` #142: VidMm `CreateOneAllocation` rejected CpuVisible|Cached
+            // with line 0xBB5 for the CDD primary).
+            info.flags = if std_geom.is_some() {
+                0x01
+            } else if existing_sysmem {
+                0x14
+            } else {
+                0x05
+            }; // Cached | ExistingSysMem vs CpuVisible | Cached
         } else {
             // Segment 1 = local BAR1 VRAM (`CpuVisible | LocalBudgetGroup`).
             info.preferred_segment = 1;

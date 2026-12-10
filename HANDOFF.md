@@ -35,6 +35,13 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a130. #145 PLAN (2026-12-10)  `[VM]` `[A]`
+
+- `[VM]` kd (debugger VM was relaunched after it closed; kd reattached, target healthy): the failing `CreateAllocation` device is OUR adapter (segment mask 7, set=2, VidMm flags 0x40000005). Chain: `DXGDEVICE::CreateAllocation` -> `CreateVidMmAllocations` -> `VIDMM_GLOBAL::CreateAllocation` -> `CreateOneAllocation`, which logs LN 0xBB5 and returns 0xC000000D. `VerifySupportedSegmentSetAndAdjustFlags` passes (al=1 on all 1651 calls); the failing check is the flag-combination test at `CreateOneAllocation+0xda5..0xdc0` (reached when `(flags & r11mask) != 0`, then `r12d`, `[adapter+0x1BC]` bits 8/0x10, ecx/edx/r8d). Allocation flags 0x1 (CpuVisible) in VRAM (#141) passed it; 0x5 (CpuVisible|Cached) in sysmem (#142-#144) fails.
+- #145: standard surfaces use flags 0x01 (CpuVisible) in segment 2. `nvdriver_wddm.sys` 236,968 B SHA-256 be8d566a9217eca7540bf373ed59aa6fc280067120636c6b6bceb81cfb6c4d28, gate passed. If VidMm still rejects, next variants: 0x03 (PermanentSysMem) then decode the check fully. In-place load, kd attached.
+
+---
+
 ## 0a129. #144 result: where the Extend loop really fails (2026-12-10)  `[VM]` `[A]`
 
 - `[VM]` #144 loaded (SHA-256 a8681fe0..eb90), no bugcheck. dxgkrnl never calls `SetVidPnSourceAddress`/`Mpo3`/`SetVisibility`/`CommitVidPn` on our adapter (klog has none), so no scanout/commit step is ever reached. Extend rc=31 again (the rc=0 of #143 was a one-off).
