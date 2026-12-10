@@ -14,6 +14,8 @@ Runs the local, offline-only parity scorecard:
   enforced: zero external Cargo dependencies)
 - ``tools/check_pure_rust_invariants.py --json`` (``"ok": true``
   enforced: zero C/C++ files, crate-root attributes, panic=abort)
+- ``tools/audit_umd_abi.py --json`` (``"ok": true`` enforced: UMD
+  manifest/export/ABI/warp-delegate contract, zero violations)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
@@ -305,6 +307,27 @@ def _check_pure_rust_invariants(root: Path) -> Dict[str, object]:
     )
 
 
+def _umd_abi_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed UMD ABI audit report."""
+    violations = report.get("violations", []) if isinstance(report, dict) else []
+    ok = exit_code == 0 and report.get("ok") is True
+    return _entry(
+        "umd_abi_audit", ok,
+        f"device_func_slots={report.get('device_func_slots')} "
+        f"violations={len(violations)}",
+        exit_code,
+        device_func_slots=report.get("device_func_slots"),
+        violation_count=len(violations),
+    )
+
+
+def _check_umd_abi_audit(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "umd_abi_audit",
+        "tools/audit_umd_abi.py", _umd_abi_check_entry,
+    )
+
+
 def _unittest_detail(proc: subprocess.CompletedProcess) -> str:
     output = (proc.stderr or "") + (proc.stdout or "")
     match = UNITTEST_RAN_RE.search(output)
@@ -377,6 +400,7 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_display_ddi_audit(repo),
         _check_zero_external_deps(repo),
         _check_pure_rust_invariants(repo),
+        _check_umd_abi_audit(repo),
         _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
         # Recursion guard: the parity suite contains this runner's own
         # CLI test; the env guard makes it skip itself in nested runs.
