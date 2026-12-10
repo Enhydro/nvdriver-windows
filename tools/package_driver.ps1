@@ -13,6 +13,7 @@ param(
     [string]$OutDir = "",
     [switch]$Sign,
     [switch]$StageHostUmdData,
+    [switch]$IncludeCpl,
     [string]$CertSubject = "CN=nvdriver-windows Test Signing"
 )
 
@@ -35,6 +36,16 @@ if (-not (Test-Path $InfPath)) {
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Copy-Item -Force $SysPath (Join-Path $OutDir "nvdriver_wddm.sys")
 Copy-Item -Force $InfPath (Join-Path $OutDir "nvdriver_wddm.inf")
+
+if ($IncludeCpl) {
+    $CplPath = Join-Path $RepoRoot "target\cpl\release\nvdriver-cpl.exe"
+    if (-not (Test-Path $CplPath)) {
+        throw "Missing $CplPath. Run tools\build_cpl.ps1 first."
+    }
+    Copy-Item -Force $CplPath (Join-Path $OutDir "nvdriver-cpl.exe")
+    $CplHash = (Get-FileHash (Join-Path $OutDir "nvdriver-cpl.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Host "Staged control panel in $OutDir (SHA-256: $CplHash)"
+}
 
 if ($StageHostUmdData) {
     $hostCubins = Get-ChildItem "C:\Windows\System32\DriverStore\FileRepository\nv_dispi.inf_*\nvcubins.bin" -ErrorAction SilentlyContinue |
@@ -100,6 +111,7 @@ if ($Sign) {
     $Targets = @((Join-Path $OutDir "nvdriver_wddm.sys"))
     $CatPath = Join-Path $OutDir "nvdriver_wddm.cat"
     if (Test-Path $CatPath) { $Targets += $CatPath }
+    if ($IncludeCpl) { $Targets += (Join-Path $OutDir "nvdriver-cpl.exe") }
     foreach ($t in $Targets) {
         Write-Host "Test-signing $t"
         & $SignTool sign /v /fd SHA256 $SignStoreArg /s My /sha1 $Cert.Thumbprint $t

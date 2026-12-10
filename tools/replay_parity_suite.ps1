@@ -43,4 +43,23 @@ $Scorecard = [ordered]@{
 $ScorecardPath = Join-Path $OutDir "parity_scorecard.json"
 $Scorecard | ConvertTo-Json -Depth 4 | Set-Content $ScorecardPath
 Write-Host "Wave 15 parity scorecard written to $ScorecardPath"
+
+# Structured stock-vs-nvdriver capture diff (tools\diff_parity_capture.py) when
+# python or python3 is available. Read-only: writes only inside $OutDir.
+$Python = @("python3", "python") |
+    Where-Object { Get-Command $_ -ErrorAction SilentlyContinue } |
+    Select-Object -First 1
+if ($Python) {
+    $DiffJsonPath = Join-Path $OutDir "parity_diff.json"
+    $DiffMdPath = Join-Path $OutDir "parity_diff.md"
+    & $Python (Join-Path $PSScriptRoot "diff_parity_capture.py") $StockBaselineDir $OutDir --json --markdown $DiffMdPath |
+        Set-Content $DiffJsonPath
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "diff_parity_capture.py reported regressions (exit $LASTEXITCODE); see $DiffJsonPath"
+    } else {
+        Write-Host "Parity diff written to $DiffJsonPath and $DiffMdPath"
+    }
+} else {
+    Write-Warning "python/python3 not found; skipping diff_parity_capture.py (parity_diff.json/parity_diff.md not generated)."
+}
 Get-Content $ScorecardPath
