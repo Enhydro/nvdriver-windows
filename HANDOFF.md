@@ -35,6 +35,15 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a117. #137 blinking diagnosis (2026-12-10)  `[VM]` + user report
+
+- User: second display works but "constantly blinking black", "like the adapter is constantly resetting". Target froze once because I sent two kd break-ins (second halts the target; a kd restart resumes it).
+- `[VM]` kd: the loop is `DxgkApplyPathsModality` (user-mode driven, win32k/CCD) -> `ApplyTopology` -> `ApplyTopologyOnAdapter`, returning 0 every time, repeated; each pass toggles `ADAPTER_DISPLAY::DdiSetVidPnSourceVisibility` (4x per 2 applies). No `SetVidPnSourceAddress`, `CommitVidPn`, `SetTimingsFromVidPn` or `MarkPathsApplyFailure` in the loop, and `SetDisplayConfig` itself reports 31. klog: `CtrlInt2 a=3 b=0/1/2` (DxgkDdiControlInterrupt) repeatedly, and still no interrupts/DPC/Submit delivered.
+- Working hypothesis `[A]`/unverified: dxgkrnl waits for a CRTC VSYNC (needed for visibility changes/flips) that our miniport never delivers (we never call `DxgkCbNotifyInterrupt`), so the apply/visibility sequence is retried. Next step (REA first): decode `ControlInterrupt` types, then deliver a software-timed VSYNC (and later real display/GPU interrupts + fence/DMA completion) via `DxgkCbNotifyInterrupt` + `DxgkCbQueueDpc`; confirm IRQL rules from WDK before coding.
+- kd lesson: my `.if (@$t1 > 60) {bc *}` self-clearing did not stop the hits (84 > 72 > 60), so I killed kd twice with bps possibly armed; no bugcheck happened this time but do not repeat. Use only `bp /1` one-shots, or keep kd running.
+
+---
+
 ## 0a116. #137 result (2026-12-10)  `[VM]`
 
 - #137 (SHA e14a7fab...f96a5, verified on the target) loaded in place, no bugcheck, kd attached with no bps. `SetDisplayConfig(extend)` now returns 31 (ERROR_GEN_FAILURE) but path1 (target 0x100) reads back `flags=1` = ACTIVE for the first time. The user reported the target console "still frozen" during/after the earlier halted-kd period; SSH to the target works after the kd restart (the freeze was the second Ctrl+Break halt I caused; a kd restart resumes it).
