@@ -74,6 +74,15 @@ pub fn topology(topology: &DisplayTopology) -> String {
     format!("{{\"command\":\"display\",\"ok\":true,\"topology\":{{\"sources\":[{}],\"targets\":[{}],\"paths\":[{}]}}}}\n",sources,target_ids,paths)
 }
 
+pub fn display_apply(
+    plan: crate::display::DisplayModePlan,
+    confirmed: bool,
+    mock: bool,
+    message: &str,
+) -> String {
+    format!("{{\"command\":\"display\",\"ok\":true,\"action\":\"apply\",\"confirmed\":{},\"mock\":{},\"writes_enabled\":{},\"mode_plan\":{{\"width\":{},\"height\":{},\"refresh_num\":{},\"refresh_den\":{},\"hdr10\":{},\"wide_color\":{},\"vrr\":{}}},\"message\":{}}}\n",confirmed,mock,confirmed,plan.mode.width,plan.mode.height,plan.mode.refresh_num,plan.mode.refresh_den,plan.hdr10,plan.wide_color,plan.vrr,quote(message))
+}
+
 pub fn profiles(profile: &ProfileSet, action: &str, other: Option<&ProfileSet>) -> String {
     let schema = if action == "schema" {
         format!(
@@ -96,6 +105,84 @@ pub fn profiles(profile: &ProfileSet, action: &str, other: Option<&ProfileSet>) 
         |other| profile_diff_json(other, profile),
     );
     format!("{{\"command\":\"profiles\",\"ok\":true,\"action\":{},\"global\":{},\"applications\":{},\"schema\":{},\"diffs\":{}}}\n", quote(action), settings(&profile.global), apps(&profile.applications), schema, diffs)
+}
+
+pub fn effective_profile(
+    app: &str,
+    values: &BTreeMap<String, crate::profiles::ResolvedSetting>,
+) -> String {
+    let entries = values
+        .iter()
+        .map(|(key, setting)| {
+            format!(
+                "{}:{{\"value\":{},\"origin\":{}}}",
+                quote(key),
+                quote(&setting.value),
+                quote(match setting.origin {
+                    crate::profiles::SettingOrigin::Global => "global",
+                    crate::profiles::SettingOrigin::Application => "application_override",
+                })
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{\"command\":\"profiles\",\"ok\":true,\"action\":\"effective\",\"application\":{},\"settings\":{{{}}}}}\n",quote(app),entries)
+}
+
+pub fn profile_apps(applications: &[&str]) -> String {
+    format!(
+        "{{\"command\":\"profiles\",\"ok\":true,\"action\":\"list-apps\",\"applications\":[{}]}}\n",
+        applications
+            .iter()
+            .map(|app| quote(app))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+pub fn diagnostic_bundle(
+    adapters: &[AdapterInfo],
+    telemetry: &[(u32, Option<Telemetry>)],
+    topology: Option<&DisplayTopology>,
+    profiles: &ProfileSet,
+    errors: &[String],
+) -> String {
+    let telemetry_json = telemetry
+        .iter()
+        .map(|(id, value)| {
+            format!(
+                "{{\"adapter_id\":{},\"readings\":{}}}",
+                id,
+                value.map_or_else(|| "null".to_owned(), telemetry_object)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let topology_json = topology.map_or_else(|| "null".to_owned(), topology_object);
+    let errors_json = errors
+        .iter()
+        .map(|e| quote(e))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{\"command\":\"diag\",\"ok\":true,\"schema_version\":1,\"adapters\":{},\"telemetry\":[{}],\"display_topology\":{},\"profiles\":{{\"global\":{},\"applications\":{}}},\"errors\":[{}]}}\n",adapters_json(adapters),telemetry_json,topology_json,settings(&profiles.global),apps(&profiles.applications),errors_json)
+}
+
+fn telemetry_object(t: Telemetry) -> String {
+    format!("{{\"temp_c\":{},\"power_mw\":{},\"power_limit_mw\":{},\"fan_pct\":{},\"sm_clock_mhz\":{},\"mem_clock_mhz\":{},\"vram_used_mb\":{},\"vram_total_mb\":{},\"pstate\":{},\"gpu_util_pct\":{},\"mem_util_pct\":{},\"enc_util_pct\":{},\"dec_util_pct\":{},\"nvenc_sessions_max\":{}}}",number(t.temp_c),number(t.power_mw),number(t.power_limit_mw),number(t.fan_pct),number(t.sm_clock_mhz),number(t.mem_clock_mhz),number(t.vram_used_mb),number(t.vram_total_mb),number(t.pstate),number(t.gpu_util_pct),number(t.mem_util_pct),number(t.enc_util_pct),number(t.dec_util_pct),number(t.nvenc_sessions_max))
+}
+
+fn adapters_json(values: &[AdapterInfo]) -> String {
+    let items = values.iter().map(|v| format!("{{\"adapter_id\":{},\"name\":{},\"driver_version\":{},\"branch\":{},\"vram_total_mb\":{},\"vram_free_mb\":{},\"pci_location\":{},\"rebar_state\":{},\"tcc_mode_state\":{},\"power_state\":{},\"nvenc_sessions_max\":{},\"feature_mask\":{},\"wddm_caps_mask\":{},\"cuda_api_version\":{},\"p2p_caps_mask\":{}}}",v.adapter_id,quote(&v.name),v.driver_version,quote(&v.branch),number(v.vram_total_mb),number(v.vram_free_mb),v.pci_location.map_or_else(||"null".to_owned(),|p|format!("{{\"domain\":{},\"bus\":{},\"device\":{}}}",p.domain,p.bus,p.device)),number(v.rebar_state),number(v.tcc_mode_state.map(u32::from)),number(v.power_state.map(u32::from)),number(v.nvenc_sessions_max),number(v.feature_mask),number(v.wddm_caps_mask),number(v.cuda_api_version),number(v.p2p_caps_mask))).collect::<Vec<_>>().join(",");
+    format!("[{}]", items)
+}
+
+fn topology_object(value: &DisplayTopology) -> String {
+    let full = topology(value);
+    full.trim()
+        .strip_prefix("{\"command\":\"display\",\"ok\":true,\"topology\":")
+        .and_then(|value| value.strip_suffix('}'))
+        .unwrap_or("null")
+        .to_owned()
 }
 
 fn profile_diff_json(before: &ProfileSet, after: &ProfileSet) -> String {

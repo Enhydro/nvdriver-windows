@@ -90,6 +90,9 @@ impl std::fmt::Display for BackendError {
 impl std::error::Error for BackendError {}
 
 pub trait GpuControlBackend {
+    fn is_mock(&self) -> bool {
+        false
+    }
     fn enumerate_adapters(&mut self) -> Result<Vec<AdapterInfo>, BackendError>;
     fn telemetry(&mut self, adapter_id: u32) -> Result<Telemetry, BackendError>;
     fn tuning_state(&mut self, adapter_id: u32) -> Result<TuningState, BackendError>;
@@ -166,6 +169,9 @@ impl Default for MockBackend {
 }
 
 impl GpuControlBackend for MockBackend {
+    fn is_mock(&self) -> bool {
+        true
+    }
     fn enumerate_adapters(&mut self) -> Result<Vec<AdapterInfo>, BackendError> {
         Ok(self.adapters.clone())
     }

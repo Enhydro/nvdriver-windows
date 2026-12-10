@@ -49,6 +49,7 @@ pub struct GuiState {
     pub selected_profile_setting: usize,
     pub profile_file: Option<PathBuf>,
     pub auto_refresh: bool,
+    pub selected_profile_app: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +152,60 @@ impl GuiState {
         Ok(())
     }
 
+    pub fn select_profile_app(&mut self, executable: &str) -> Result<(), String> {
+        let (normalized, _) = self
+            .profiles
+            .resolve_effective(executable)
+            .map_err(|error| error.to_string())?;
+        self.selected_profile_app = Some(normalized);
+        Ok(())
+    }
+
+    pub fn cycle_profile_app(&mut self) -> Result<(), String> {
+        let apps = self.profiles.application_names();
+        if apps.is_empty() {
+            return Err("no per-application profiles are available".to_owned());
+        }
+        let index = self
+            .selected_profile_app
+            .as_deref()
+            .and_then(|app| apps.iter().position(|candidate| *candidate == app))
+            .map_or(0, |i| (i + 1) % apps.len());
+        self.selected_profile_app = Some(apps[index].to_owned());
+        Ok(())
+    }
+
+    pub fn effective_selected_profile(
+        &self,
+    ) -> Result<
+        (
+            String,
+            std::collections::BTreeMap<String, crate::profiles::ResolvedSetting>,
+        ),
+        String,
+    > {
+        let app = self
+            .selected_profile_app
+            .as_deref()
+            .ok_or("no application is selected")?;
+        self.profiles
+            .resolve_effective(app)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn export_diagnostics<B: GpuControlBackend>(
+        &self,
+        backend: &mut B,
+        path: Option<&std::path::Path>,
+    ) -> Result<PathBuf, String> {
+        let default = PathBuf::from("nvdriver-cpl-diagnostics.json");
+        let path = path.unwrap_or(&default);
+        let bundle = crate::diagnostics::collect(backend, &self.profiles)?;
+        std::fs::write(path, bundle)
+            .map_err(|error| format!("write {}: {error}", path.display()))?;
+        Ok(path.to_path_buf())
+    }
+
     pub fn save_profile_file(&self, path: Option<&std::path::Path>) -> Result<(), String> {
         let default = PathBuf::from(".nvdriver-cpl-profiles.ini");
         let path = path.or(self.profile_file.as_deref()).unwrap_or(&default);
@@ -227,6 +282,10 @@ impl GuiState {
                 .unwrap_or_else(|| vec!["Windows CCD display query unavailable".to_owned()]),
             NavPage::Profiles => {
                 let mut lines = render_profiles(&self.profiles);
+                if let Ok((app, values)) = self.effective_selected_profile() {
+                    lines.push(format!("Effective profile for {app}:"));
+                    lines.extend(values.into_iter().map(|(key, setting)| format!("  {key}={} [{}]", setting.value, match setting.origin { crate::profiles::SettingOrigin::Global => "global", crate::profiles::SettingOrigin::Application => "application override" })));
+                }
                 if let Some((key, rules)) = crate::profiles::SETTING_SCHEMA.get(self.selected_profile_setting) {
                     lines.push(format!("Selected setting: {key} ({rules})"));
                     lines.push(format!("Selected adapter: {}", self.selected_adapter_id.map_or_else(|| "unavailable".to_owned(), |id| format!("{id:#x}"))));
@@ -432,7 +491,7 @@ mod win32 {
                 100,
                 100,
                 940,
-                620,
+                690,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,
@@ -465,6 +524,26 @@ mod win32 {
                     x,
                     565,
                     124,
+                    30,
+                    hwnd,
+                    id as *mut c_void,
+                    instance,
+                    ptr::null_mut(),
+                );
+            }
+        }
+        for (id, label, x) in [(114usize, "Next App", 18), (115, "Export Diagnostics", 150)] {
+            let class: Vec<u16> = "BUTTON\0".encode_utf16().collect();
+            let text: Vec<u16> = format!("{label}\0").encode_utf16().collect();
+            unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    text.as_ptr(),
+                    0x5000_0000,
+                    x,
+                    602,
+                    132,
                     30,
                     hwnd,
                     id as *mut c_void,
@@ -560,6 +639,25 @@ mod win32 {
                     113 => match state.reload_profile_file(None) {
                         Ok(()) => state.status = "Profile reloaded locally".to_owned(),
                         Err(error) => state.status = error,
+                    },
+                    114 => match state.cycle_profile_app() {
+                        Ok(()) => {
+                            state.status = format!(
+                                "Selected application profile {}",
+                                state.selected_profile_app.as_deref().unwrap_or("")
+                            )
+                        }
+                        Err(error) => state.status = error,
+                    },
+                    115 => match crate::backend::WinBackend::connect().and_then(|mut backend| {
+                        state
+                            .export_diagnostics(&mut backend, None)
+                            .map_err(crate::backend::BackendError)
+                    }) {
+                        Ok(path) => {
+                            state.status = format!("Diagnostic bundle saved to {}", path.display())
+                        }
+                        Err(error) => state.status = error.to_string(),
                     },
                     _ => {}
                 }
@@ -810,6 +908,45 @@ mod tests {
         state.profiles.global.clear();
         state.reload_profile_file(Some(&path)).unwrap();
         assert!(state.profiles.global.contains_key("low_latency_mode"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn per_app_profile_and_diagnostics_actions_are_testable() {
+        let mut state = GuiState::default();
+        let mut backend = MockBackend::default();
+        state.set_global_profile("vertical_sync", "on").unwrap();
+        state
+            .set_app_profile(r"C:\\Games\\Game.exe", "low_latency_mode", "ultra")
+            .unwrap();
+        state
+            .select_profile_app(r"D:\\Elsewhere\\GAME.EXE")
+            .unwrap();
+        let (_, effective) = state.effective_selected_profile().unwrap();
+        assert_eq!(
+            effective["vertical_sync"].origin,
+            crate::profiles::SettingOrigin::Global
+        );
+        assert_eq!(effective["low_latency_mode"].value, "ultra");
+        assert_eq!(
+            effective["low_latency_mode"].origin,
+            crate::profiles::SettingOrigin::Application
+        );
+        state.page = NavPage::Profiles;
+        assert!(state
+            .render_page()
+            .lines
+            .iter()
+            .any(|line| line.contains("application override")));
+
+        let path =
+            std::env::temp_dir().join(format!("nvdriver-cpl-gui-diag-{}.json", std::process::id()));
+        assert_eq!(
+            state.export_diagnostics(&mut backend, Some(&path)).unwrap(),
+            path
+        );
+        let bundle = std::fs::read_to_string(&path).unwrap();
+        assert!(bundle.contains("\"command\":\"diag\""));
         let _ = std::fs::remove_file(path);
     }
 }

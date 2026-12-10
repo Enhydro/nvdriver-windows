@@ -10,6 +10,7 @@ const PROFILE_FILE: &str = ".nvdriver-cpl-profiles.ini";
 pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<String, String> {
     let mut filtered = Vec::with_capacity(args.len());
     let mut profile_file = None;
+    let mut out_path = None;
     let mut json = false;
     let mut index = 0;
     while index < args.len() {
@@ -22,6 +23,12 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
             };
             profile_file = Some(PathBuf::from(path));
             index += 2;
+        } else if args[index] == "--out" {
+            let Some(path) = args.get(index + 1) else {
+                return Err("--out requires a path".to_owned());
+            };
+            out_path = Some(PathBuf::from(path));
+            index += 2;
         } else {
             filtered.push(args[index].clone());
             index += 1;
@@ -29,7 +36,13 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
     }
     let command = filtered.first().map(String::as_str).unwrap_or("help");
     if json {
-        return typed_json(command, &filtered[1..], backend, profile_file.as_deref());
+        return typed_json(
+            command,
+            &filtered[1..],
+            backend,
+            profile_file.as_deref(),
+            out_path.as_deref(),
+        );
     }
     let result = match command {
         "help" | "--help" | "-h" => Ok(help()),
@@ -39,6 +52,7 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         "profiles" => profiles(&filtered[1..], profile_file.as_deref()),
         "unlocks" => unlocks(backend, filtered.get(1)),
         "tuning" => tuning(backend, filtered.get(1), &filtered[2..]),
+        "diag" => diagnostic(backend, profile_file.as_deref(), out_path.as_deref()),
         other => Err(format!("unknown command {other:?}\n\n{}", help())),
     }?;
     Ok(result)
@@ -49,6 +63,7 @@ fn typed_json(
     args: &[String],
     backend: &mut dyn GpuControlBackend,
     profile_path: Option<&std::path::Path>,
+    out_path: Option<&std::path::Path>,
 ) -> Result<String, String> {
     match command {
         "info" => {
@@ -66,6 +81,10 @@ fn typed_json(
             ))
         }
         "display" => {
+            if args.first().is_some_and(|a| a == "apply") {
+                let (message, plan, confirmed, mock) = perform_display_apply(args, backend)?;
+                return Ok(crate::json::display_apply(plan, confirmed, mock, &message));
+            }
             if args.first().is_some_and(|a| a == "check") {
                 let plan = parse_display_plan(args)?;
                 let body = format!("{{\"command\":\"display\",\"ok\":true,\"writes_enabled\":false,\"mode_plan\":{{\"width\":{},\"height\":{},\"refresh_hz\":{},\"format\":{},\"hdr10\":{},\"wide_color\":{},\"vrr\":{}", plan.mode.width,plan.mode.height,plan.mode.refresh_num,crate::json::quote(match plan.mode.format { crate::display::PixelFormat::Rgb8=>"Rgb8",crate::display::PixelFormat::Rgb10=>"Rgb10",crate::display::PixelFormat::ScRgb16Float=>"ScRgb16Float",crate::display::PixelFormat::Other(_)=>"Other"}),plan.hdr10,plan.wide_color,plan.vrr);
@@ -77,6 +96,24 @@ fn typed_json(
         }
         "profiles" => {
             let action = args.first().map(String::as_str).unwrap_or("list");
+            if action == "effective" {
+                let executable = args.get(1).ok_or("usage: profiles effective APP.exe")?;
+                let path = profile_path
+                    .map(PathBuf::from)
+                    .unwrap_or_else(profile_path_default);
+                let profile = load_profiles(&path)?;
+                let (application, values) = profile
+                    .resolve_effective(executable)
+                    .map_err(|error| error.to_string())?;
+                return Ok(crate::json::effective_profile(&application, &values));
+            }
+            if action == "list-apps" {
+                let path = profile_path
+                    .map(PathBuf::from)
+                    .unwrap_or_else(profile_path_default);
+                let profile = load_profiles(&path)?;
+                return Ok(crate::json::profile_apps(&profile.application_names()));
+            }
             profiles(args, profile_path)?;
             let path = profile_path
                 .map(PathBuf::from)
@@ -93,6 +130,7 @@ fn typed_json(
             };
             Ok(crate::json::profiles(&profile, action, other.as_ref()))
         }
+        "diag" => diagnostic_json(backend, profile_path, out_path),
         "unlocks" => {
             let id = resolve_adapter(backend, args.first())?;
             let adapter = backend
@@ -128,6 +166,41 @@ fn profile_path_default() -> PathBuf {
         .join(PROFILE_FILE)
 }
 
+fn diagnostic(
+    backend: &mut dyn GpuControlBackend,
+    selected_profiles: Option<&std::path::Path>,
+    out: Option<&std::path::Path>,
+) -> Result<String, String> {
+    let profile_path = selected_profiles
+        .map(PathBuf::from)
+        .unwrap_or_else(profile_path_default);
+    let profiles = load_profiles(&profile_path)?;
+    let bundle = crate::diagnostics::collect(backend, &profiles)?;
+    if let Some(path) = out {
+        std::fs::write(path, &bundle)
+            .map_err(|error| format!("write {}: {error}", path.display()))?;
+        return Ok(format!("Diagnostic bundle saved to {}.\n", path.display()));
+    }
+    Ok(bundle)
+}
+
+fn diagnostic_json(
+    backend: &mut dyn GpuControlBackend,
+    selected_profiles: Option<&std::path::Path>,
+    out: Option<&std::path::Path>,
+) -> Result<String, String> {
+    let profile_path = selected_profiles
+        .map(PathBuf::from)
+        .unwrap_or_else(profile_path_default);
+    let profiles = load_profiles(&profile_path)?;
+    let bundle = crate::diagnostics::collect(backend, &profiles)?;
+    if let Some(path) = out {
+        std::fs::write(path, &bundle)
+            .map_err(|error| format!("write {}: {error}", path.display()))?;
+    }
+    Ok(bundle)
+}
+
 fn help() -> String {
     [
         "nvdriver-cpl [--mock] [--json] <command> [--json]",
@@ -139,6 +212,7 @@ fn help() -> String {
         "  profiles set app EXE KEY VALUE",
         "  --profile-file PATH           select local profile persistence file",
         "  unlocks [ADAPTER_ID]          show supported-query and unavailable controls",
+        "  diag [--out PATH] [--json]    export adapter, telemetry, display, and profile diagnostics",
         "  tuning [show|check KEY=VALUE] inspect tuning state or validate a request",
         "  --mock                        select the deterministic offline mock backend",
         "",
@@ -234,6 +308,10 @@ fn format_telemetry(adapter_id: u32, value: Telemetry) -> String {
 }
 
 fn display(backend: &mut dyn GpuControlBackend, args: &[String]) -> Result<String, String> {
+    if args.first().is_some_and(|value| value == "apply") {
+        let (message, _, _, _) = perform_display_apply(args, backend)?;
+        return Ok(message);
+    }
     if args.first().is_some_and(|value| value == "check") {
         let plan = parse_display_plan(args)?;
         return Ok(format!(
@@ -258,15 +336,78 @@ fn display(backend: &mut dyn GpuControlBackend, args: &[String]) -> Result<Strin
 }
 
 fn parse_display_plan(args: &[String]) -> Result<crate::display::DisplayModePlan, String> {
+    let args = args
+        .iter()
+        .filter(|arg| arg.as_str() != "--confirm")
+        .collect::<Vec<_>>();
     if args.len() < 2 || args.len() > 4 {
-        return Err("usage: display check WIDTHxHEIGHT@HZ [sdr|hdr10|wcg] [vrr=on|off]".to_owned());
+        return Err(
+            "usage: display check|apply WIDTHxHEIGHT@HZ [sdr|hdr10|wcg] [vrr=on|off] [--confirm]"
+                .to_owned(),
+        );
     }
     let color = args
         .get(2)
         .filter(|value| !value.starts_with("vrr="))
-        .map(String::as_str);
+        .map(|value| value.as_str());
     let vrr = args.iter().find_map(|value| value.strip_prefix("vrr="));
-    crate::display::parse_mode_plan(&args[1], color, vrr).map_err(|error| error.to_string())
+    crate::display::parse_mode_plan(args[1], color, vrr).map_err(|error| error.to_string())
+}
+
+fn perform_display_apply(
+    args: &[String],
+    backend: &mut dyn GpuControlBackend,
+) -> Result<(String, crate::display::DisplayModePlan, bool, bool), String> {
+    let plan = parse_display_plan(args)?;
+    let confirmed = args.iter().any(|arg| arg == "--confirm");
+    let is_mock = backend.is_mock();
+    #[cfg(windows)]
+    let mut applier = if is_mock {
+        DisplayApplier::Mock(crate::display::MockCcdApplier::default())
+    } else {
+        DisplayApplier::Windows(crate::win_ccd::WinCcdApplier::default())
+    };
+    #[cfg(not(windows))]
+    let mut applier = DisplayApplier::Mock(crate::display::MockCcdApplier::default());
+    let result = match &mut applier {
+        DisplayApplier::Mock(value) => {
+            if confirmed {
+                crate::display::DisplayApplyGuard::begin(value, plan)?.commit();
+                Ok(())
+            } else {
+                crate::display::DisplayApplyGuard::validate_only(value, plan)
+            }
+        }
+        #[cfg(windows)]
+        DisplayApplier::Windows(value) => {
+            if confirmed {
+                crate::display::DisplayApplyGuard::begin(value, plan)?.commit();
+                Ok(())
+            } else {
+                crate::display::DisplayApplyGuard::validate_only(value, plan)
+            }
+        }
+    };
+    result?;
+    let message = if confirmed {
+        format!(
+            "Display mode {} was applied{}.",
+            format_mode(plan.mode),
+            if is_mock { " to the mock backend" } else { "" }
+        )
+    } else {
+        format!(
+            "Display mode plan {} validated only. Add --confirm to request the guarded apply path.",
+            format_mode(plan.mode)
+        )
+    };
+    Ok((message, plan, confirmed, is_mock))
+}
+
+enum DisplayApplier {
+    Mock(crate::display::MockCcdApplier),
+    #[cfg(windows)]
+    Windows(crate::win_ccd::WinCcdApplier),
 }
 
 fn render_topology(topology: &DisplayTopology, validate: bool) -> Result<String, String> {
@@ -312,6 +453,30 @@ fn profiles(args: &[String], selected_path: Option<&std::path::Path>) -> Result<
     let mut profile = load_profiles(&path)?;
     match args.first().map(String::as_str).unwrap_or("list") {
         "list" => Ok(render_profiles(&profile)),
+        "list-apps" => {
+            if profile.applications.is_empty() {
+                return Ok("No per-application profiles saved.\n".to_owned());
+            }
+            Ok(profile
+                .applications
+                .iter()
+                .map(|(app, values)| format!("{app} ({} setting(s))\n", values.len()))
+                .collect())
+        }
+        "effective" if args.len() == 2 => {
+            let (application, values) = profile
+                .resolve_effective(&args[1])
+                .map_err(|error| error.to_string())?;
+            let mut output = format!("Effective profile for {application}:\n");
+            for (key, setting) in values {
+                let origin = match setting.origin {
+                    crate::profiles::SettingOrigin::Global => "global",
+                    crate::profiles::SettingOrigin::Application => "application override",
+                };
+                output.push_str(&format!("  {key}={} [{origin}]\n", setting.value));
+            }
+            Ok(output)
+        }
         "validate" => {
             let parsed =
                 ProfileSet::parse(&profile.serialize()).map_err(|error| error.to_string())?;
@@ -805,5 +970,143 @@ mod tests {
         let tuning = call(&["tuning", "--json"], &mut backend);
         assert!(tuning.contains("\"writes_enabled\":false"));
         assert!(tuning.contains("\"state\":{\"power_limit_mw\":220000"));
+    }
+
+    #[test]
+    fn effective_profiles_resolve_case_insensitive_executable_overrides() {
+        let mut backend = MockBackend::default();
+        let path =
+            std::env::temp_dir().join(format!("nvdriver-cpl-effective-{}.ini", std::process::id()));
+        let profile_arg = path.to_string_lossy().into_owned();
+        run(
+            &[
+                "profiles".to_owned(),
+                "set".to_owned(),
+                "global".to_owned(),
+                "low_latency_mode".to_owned(),
+                "off".to_owned(),
+                "--profile-file".to_owned(),
+                profile_arg.clone(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        run(
+            &[
+                "profiles".to_owned(),
+                "set".to_owned(),
+                "global".to_owned(),
+                "vertical_sync".to_owned(),
+                "on".to_owned(),
+                "--profile-file".to_owned(),
+                profile_arg.clone(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        run(
+            &[
+                "profiles".to_owned(),
+                "set".to_owned(),
+                "app".to_owned(),
+                r"C:\Games\Game.EXE".to_owned(),
+                "low_latency_mode".to_owned(),
+                "ultra".to_owned(),
+                "--profile-file".to_owned(),
+                profile_arg.clone(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        let effective = run(
+            &[
+                "profiles".to_owned(),
+                "effective".to_owned(),
+                r"D:\Other\GAME.exe".to_owned(),
+                "--profile-file".to_owned(),
+                profile_arg.clone(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(effective.contains("game.exe"));
+        assert!(effective.contains("low_latency_mode=ultra [application override]"));
+        let apps = run(
+            &[
+                "profiles".to_owned(),
+                "list-apps".to_owned(),
+                "--profile-file".to_owned(),
+                profile_arg.clone(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert_eq!(apps, "game.exe (1 setting(s))\n");
+        let json = run(
+            &[
+                "profiles".to_owned(),
+                "effective".to_owned(),
+                "GAME.exe".to_owned(),
+                "--profile-file".to_owned(),
+                profile_arg.clone(),
+                "--json".to_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(json.contains("\"origin\":\"application_override\""));
+        assert!(json.contains("\"vertical_sync\":{\"value\":\"on\",\"origin\":\"global\"}"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn diagnostic_bundle_contains_read_only_sections_and_can_export() {
+        let mut backend = MockBackend::default();
+        let path =
+            std::env::temp_dir().join(format!("nvdriver-cpl-diag-{}.json", std::process::id()));
+        let output = run(
+            &[
+                "diag".to_owned(),
+                "--out".to_owned(),
+                path.to_string_lossy().into_owned(),
+                "--json".to_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(output.contains("\"command\":\"diag\""));
+        assert!(output.contains("\"adapters\":["));
+        assert!(output.contains("\"telemetry\":["));
+        assert!(output.contains("\"display_topology\":{"));
+        assert!(output.contains("\"profiles\":{"));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(saved, output);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn display_apply_is_dry_run_without_confirm_and_guarded_when_confirmed() {
+        let mut backend = MockBackend::default();
+        let dry = run(
+            &[
+                "display".to_owned(),
+                "apply".to_owned(),
+                "2560x1440@144".to_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(dry.contains("validated only"));
+        let confirmed = run(
+            &[
+                "display".to_owned(),
+                "apply".to_owned(),
+                "2560x1440@144".to_owned(),
+                "--confirm".to_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(confirmed.contains("applied to the mock backend"));
     }
 }

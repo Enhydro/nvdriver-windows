@@ -183,6 +183,46 @@ pub fn query_topology() -> Result<DisplayTopology, String> {
 }
 
 #[cfg(windows)]
+#[derive(Default)]
+pub struct WinCcdApplier {
+    snapshot: Option<win32::CcdConfiguration>,
+}
+
+#[cfg(windows)]
+impl crate::display::CcdApplier for WinCcdApplier {
+    fn capture_current(&mut self) -> Result<(), String> {
+        self.snapshot = Some(win32::query_configuration()?);
+        Ok(())
+    }
+
+    fn validate_plan(&mut self, plan: crate::display::DisplayModePlan) -> Result<(), String> {
+        let config = win32::query_configuration()?;
+        win32::ensure_requested_mode_is_current(&config, plan)?;
+        win32::set_configuration(&config, true)
+    }
+
+    fn apply_plan(&mut self, plan: crate::display::DisplayModePlan) -> Result<(), String> {
+        let config = self
+            .snapshot
+            .as_ref()
+            .ok_or("display config snapshot missing")?;
+        win32::ensure_requested_mode_is_current(config, plan)?;
+        win32::set_configuration(config, false)
+    }
+
+    fn rollback(&mut self) -> Result<(), String> {
+        if let Some(config) = self.snapshot.take() {
+            win32::set_configuration(&config, false)?;
+        }
+        Ok(())
+    }
+
+    fn discard_snapshot(&mut self) {
+        self.snapshot = None;
+    }
+}
+
+#[cfg(windows)]
 fn wide_to_string(value: &[u16]) -> String {
     let end = value
         .iter()
@@ -286,6 +326,107 @@ mod win32 {
         pub target: PathTarget,
         pub flags: u32,
     }
+
+    #[derive(Clone)]
+    pub struct CcdConfiguration {
+        pub paths: Vec<PathInfo>,
+        pub modes: Vec<ModeInfo>,
+    }
+
+    pub fn query_configuration() -> Result<CcdConfiguration, String> {
+        const QDC_ONLY_ACTIVE_PATHS: u32 = 0x2;
+        const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+        for _ in 0..3 {
+            let (mut path_count, mut mode_count) = (0, 0);
+            let status = unsafe {
+                GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+            };
+            if status != 0 {
+                return Err(format!("GetDisplayConfigBufferSizes failed ({status})"));
+            }
+            let mut paths = vec![PathInfo::default(); path_count as usize];
+            let mut modes = vec![ModeInfo::default(); mode_count as usize];
+            let status = unsafe {
+                QueryDisplayConfig(
+                    QDC_ONLY_ACTIVE_PATHS,
+                    &mut path_count,
+                    paths.as_mut_ptr(),
+                    &mut mode_count,
+                    modes.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if status == ERROR_INSUFFICIENT_BUFFER {
+                continue;
+            }
+            if status != 0 {
+                return Err(format!("QueryDisplayConfig failed ({status})"));
+            }
+            paths.truncate(path_count as usize);
+            modes.truncate(mode_count as usize);
+            return Ok(CcdConfiguration { paths, modes });
+        }
+        Err("display topology changed repeatedly during query".to_owned())
+    }
+
+    pub fn ensure_requested_mode_is_current(
+        config: &CcdConfiguration,
+        plan: crate::display::DisplayModePlan,
+    ) -> Result<(), String> {
+        if plan.hdr10 || plan.wide_color || plan.vrr || plan.mode.format != PixelFormat::Rgb8 {
+            return Err("confirmed Windows apply is limited to an already-active SDR/32-bpp mode; HDR/WCG/VRR mode construction is not wired".to_owned());
+        }
+        for path in &config.paths {
+            if path.flags & 1 == 0 {
+                continue;
+            }
+            let source_idx = path.source.mode_info_idx as usize;
+            let target_idx = path.target.mode_info_idx as usize;
+            let (Some(source), Some(target)) =
+                (config.modes.get(source_idx), config.modes.get(target_idx))
+            else {
+                continue;
+            };
+            if source.info_type != 1 || target.info_type != 2 {
+                continue;
+            }
+            let source_mode = unsafe { source.mode.source };
+            let target_mode = unsafe { target.mode.target.signal };
+            if source_mode.width == plan.mode.width
+                && source_mode.height == plan.mode.height
+                && source_mode.pixel_format == 4
+                && target_mode.v_sync.num == plan.mode.refresh_num
+                && target_mode.v_sync.den == plan.mode.refresh_den
+            {
+                return Ok(());
+            }
+        }
+        Err("requested mode is not the currently active 32-bpp SDR mode; CCD-supported mode selection is not wired, so no apply was attempted".to_owned())
+    }
+
+    pub fn set_configuration(config: &CcdConfiguration, validate: bool) -> Result<(), String> {
+        const SDC_VALIDATE: u32 = 0x40;
+        const SDC_APPLY: u32 = 0x80;
+        const SDC_USE_SUPPLIED_DISPLAY_CONFIG: u32 = 0x20;
+        let flags =
+            (if validate { SDC_VALIDATE } else { SDC_APPLY }) | SDC_USE_SUPPLIED_DISPLAY_CONFIG;
+        let status = unsafe {
+            SetDisplayConfig(
+                config.paths.len() as u32,
+                config.paths.as_ptr(),
+                config.modes.len() as u32,
+                config.modes.as_ptr(),
+                flags,
+            )
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "SetDisplayConfig(flags={flags:#x}) failed ({status})"
+            ))
+        }
+    }
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
     pub struct DeviceInfoHeader {
@@ -359,6 +500,13 @@ mod win32 {
             topology_id: *mut u32,
         ) -> i32;
         pub fn DisplayConfigGetDeviceInfo(header: *mut DeviceInfoHeader) -> i32;
+        pub fn SetDisplayConfig(
+            path_count: u32,
+            paths: *const PathInfo,
+            mode_count: u32,
+            modes: *const ModeInfo,
+            flags: u32,
+        ) -> i32;
     }
     const _: () = assert!(std::mem::size_of::<PathInfo>() == 0x48);
     const _: () = assert!(std::mem::size_of::<ModeInfo>() == 0x40);

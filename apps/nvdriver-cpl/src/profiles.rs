@@ -164,6 +164,30 @@ pub struct ProfileSet {
     pub applications: BTreeMap<String, BTreeMap<String, String>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingOrigin {
+    Global,
+    Application,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedSetting {
+    pub value: String,
+    pub origin: SettingOrigin,
+}
+
+pub fn normalize_application_key(executable: &str) -> Result<String, ProfileError> {
+    validate_application(executable)?;
+    let normalized_path = executable.replace('\\', "/");
+    let name = normalized_path.rsplit('/').next().unwrap_or_default();
+    if name.is_empty() || name == "." || name == ".." {
+        return Err(ProfileError(
+            "application path must end in an .exe name".to_owned(),
+        ));
+    }
+    Ok(name.to_ascii_lowercase())
+}
+
 impl ProfileSet {
     pub fn parse(input: &str) -> Result<Self, ProfileError> {
         let mut lines = input.lines();
@@ -243,15 +267,58 @@ impl ProfileSet {
         key: &str,
         value: &str,
     ) -> Result<(), ProfileError> {
-        validate_application(executable)?;
+        let executable = normalize_application_key(executable)?;
         validate_key(key)?;
         validate_value(value)?;
         validate_setting(key, value)?;
         self.applications
-            .entry(executable.to_ascii_lowercase())
+            .entry(executable)
             .or_default()
             .insert(key.to_owned(), value.to_owned());
         Ok(())
+    }
+
+    pub fn application_names(&self) -> Vec<&str> {
+        self.applications.keys().map(String::as_str).collect()
+    }
+
+    pub fn resolve_effective(
+        &self,
+        executable: &str,
+    ) -> Result<(String, BTreeMap<String, ResolvedSetting>), ProfileError> {
+        let app = normalize_application_key(executable)?;
+        let overrides = self.applications.get(&app);
+        let mut resolved = BTreeMap::new();
+        for (key, value) in &self.global {
+            if let Some(override_value) = overrides.and_then(|settings| settings.get(key)) {
+                resolved.insert(
+                    key.clone(),
+                    ResolvedSetting {
+                        value: override_value.clone(),
+                        origin: SettingOrigin::Application,
+                    },
+                );
+            } else {
+                resolved.insert(
+                    key.clone(),
+                    ResolvedSetting {
+                        value: value.clone(),
+                        origin: SettingOrigin::Global,
+                    },
+                );
+            }
+        }
+        if let Some(overrides) = overrides {
+            for (key, value) in overrides {
+                resolved
+                    .entry(key.clone())
+                    .or_insert_with(|| ResolvedSetting {
+                        value: value.clone(),
+                        origin: SettingOrigin::Application,
+                    });
+            }
+        }
+        Ok((app, resolved))
     }
 }
 
@@ -278,7 +345,9 @@ fn parse_section(value: &str, line_number: usize) -> Result<Section, ProfileErro
         let application = unescape(application, line_number)?;
         validate_application(&application)
             .map_err(|message| ProfileError(format!("line {line_number}: {message}")))?;
-        Ok(Section::Application(application.to_ascii_lowercase()))
+        Ok(Section::Application(normalize_application_key(
+            &application,
+        )?))
     } else {
         Err(ProfileError(format!("line {line_number}: unknown section")))
     }
@@ -378,7 +447,14 @@ fn validate_application(executable: &str) -> Result<(), ProfileError> {
             "application name must contain 1 to 260 non-NUL bytes".to_owned(),
         ));
     }
-    if !executable.to_ascii_lowercase().ends_with(".exe") {
+    if !executable
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .ends_with(".exe")
+    {
         return Err(ProfileError(
             "per-application profile must name an .exe".to_owned(),
         ));
@@ -577,5 +653,42 @@ mod tests {
             Some("ultra")
         );
         assert!(apply_preset(&mut profile, "turbo").is_err());
+    }
+
+    #[test]
+    fn application_key_normalization_and_effective_origin_resolution_are_stable() {
+        let mut profile = ProfileSet::default();
+        profile.set_global("low_latency_mode", "off").unwrap();
+        profile.set_global("vertical_sync", "on").unwrap();
+        profile
+            .set_application(r"C:\Games\Example.EXE", "low_latency_mode", "ultra")
+            .unwrap();
+        profile
+            .set_application("D:/Apps/Other.exe", "max_frame_rate", "120")
+            .unwrap();
+        assert_eq!(
+            normalize_application_key(r"c:\games\EXAMPLE.exe").unwrap(),
+            "example.exe"
+        );
+        let (app, settings) = profile
+            .resolve_effective("C:/Different/EXAMPLE.EXE")
+            .unwrap();
+        assert_eq!(app, "example.exe");
+        assert_eq!(settings["low_latency_mode"].value, "ultra");
+        assert_eq!(
+            settings["low_latency_mode"].origin,
+            SettingOrigin::Application
+        );
+        assert_eq!(settings["vertical_sync"].value, "on");
+        assert_eq!(settings["vertical_sync"].origin, SettingOrigin::Global);
+        let (_, other) = profile.resolve_effective("other.exe").unwrap();
+        assert_eq!(other["max_frame_rate"].origin, SettingOrigin::Application);
+        assert_eq!(
+            profile.application_names(),
+            vec!["example.exe", "other.exe"]
+        );
+        let parsed = ProfileSet::parse(&profile.serialize()).unwrap();
+        assert_eq!(parsed, profile);
+        assert!(profile.resolve_effective("not-an-executable.txt").is_err());
     }
 }

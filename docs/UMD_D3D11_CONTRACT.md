@@ -348,3 +348,17 @@ callbacks, so a delegating shim is *plausible*, but a live test needs these KMD 
 
 `[VM]` Not yet run: whether `D3D11CreateDevice` on our adapter returns `S_OK` with the shim, and how
 `CreateDevice`'s `MSCB_Escape` is answered by our KMD. These two results decide whether the shim is viable.
+
+## 10. DCH DriverStore UMD Registration Contract
+
+- **[documented]** Microsoft defines DirID `13` as the driver package directory in the Driver Store. `DefaultDestDir = 13` therefore stages copied package files in that directory; the canonical full reference to the UMD is `%13%\nvdriver_umd64.dll`. See [Using Dirids](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/using-dirids) and [Run From Driver Store](https://learn.microsoft.com/en-us/windows-hardware/drivers/develop/run-from-driver-store).
+- **[documented]** The display software registry distinguishes a primary UMD path from the installed display-driver list: `UserModeDriverName` identifies the user-mode DLL path (the Microsoft example uses `%13%\<name>.dll`), while `InstalledDisplayDrivers` is a `REG_MULTI_SZ` list of module names without the `.dll` suffix. See [Adding Software Registry Settings](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/adding-software-registry-settings) and [Adding User-Mode Display Driver Names to the Registry](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/adding-user-mode-display-driver-names-to-the-registry).
+- **[verified from repo]** [`packaging/inf/nvdriver_wddm.inf`](../packaging/inf/nvdriver_wddm.inf) sets `DefaultDestDir = 13`, but its current KMD copy section contains only `nvdriver_wddm.sys`; it does not yet stage `nvdriver_umd64.dll`. The current registry placeholders still name NVIDIA UMD modules.
+- **[verified from repo]** [`tools/stage_umd_inf.py`](../tools/stage_umd_inf.py) is the staging transformation that adds the UMD to source/copy sections and rewrites the display registry values. Its generated `UserModeDriverName` is presently the bare filename `nvdriver_umd64.dll`, while `InstalledDisplayDrivers` uses the bare module stem. The former differs from the documented DriverStore-qualified path form above; the staging output must be aligned to `%13%\nvdriver_umd64.dll` before relying on DCH registration. This document records the discrepancy; the owned staging tool and INF were not changed here.
+- **[unverified]** Windows installation and DWM loading of a staged `nvdriver_umd64.dll` have not been verified by this documentation change.
+
+### Registration invariants
+
+1. The INF must list the UMD in `SourceDisksFiles` and copy it to DirID 13 without renaming it; the runtime path must resolve inside the package Driver Store directory.
+2. `UserModeDriverName` must resolve to the DLL path, including `%13%\` for this DCH package. `InstalledDisplayDrivers` contains module stems (for example `nvdriver_umd64`) without `.dll`; it is not a substitute for the path value.
+3. Keep the registry value types and architecture-specific multi-string slots consistent with the WDK INF contract and the staging transformation. Do not interpret a bare filename as proof that the loader will search the package directory.
