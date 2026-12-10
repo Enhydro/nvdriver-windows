@@ -3270,11 +3270,33 @@ unsafe extern "system" fn dxgk_ddi_render(h_context: Pvoid, args: Pvoid) -> NtSt
     NtStatus::SUCCESS.raw()
 }
 
+/// Emits a 16-byte NOP command into the DMA buffer of a `DXGKARG_PRESENT` / `DXGKARG_RENDER` and advances
+/// `pDmaBuffer` (+0x00 of `DXGKARG_PRESENT`). `[VM]` kd #145: `DXGCONTEXT::SubmitPresentWithDmaBuffer` fails the CDD
+/// present ("G" triage event, line 0x24F6) unless the driver advanced `pDmaBuffer` past its start.
+unsafe fn advance_dma_nop(args: Pvoid, dma_size_off: usize) {
+    let a = args.cast::<u8>();
+    let dma = unsafe { a.cast::<*mut u8>().read_unaligned() };
+    let size = unsafe { a.add(dma_size_off).cast::<u32>().read_unaligned() };
+    if !dma.is_null() && size >= 16 {
+        unsafe {
+            core::ptr::write_bytes(dma, 0, 16);
+            a.cast::<*mut u8>().write_unaligned(dma.add(16));
+        }
+    }
+}
+
 unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtStatusRaw {
-    klog::record(b"DdiPresent", 0, 0, 0, 0);
     if h_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    static PRES_LOG: AtomicU32 = AtomicU32::new(0);
+    if PRES_LOG.fetch_add(1, Ordering::Relaxed) < 6 {
+        let q = |o: usize| unsafe { args.cast::<u8>().add(o).cast::<u64>().read_unaligned() };
+        klog::record(b"DdiPres0", q(0x00), q(0x08), q(0x10), q(0x18));
+        klog::record(b"DdiPres1", q(0x20), q(0x28), q(0x30), q(0x38));
+        klog::record(b"DdiPres2", q(0x40), q(0x48), q(0x50), q(0x58));
+    }
+    unsafe { advance_dma_nop(args, 0x10) };
     NtStatus::SUCCESS.raw()
 }
 

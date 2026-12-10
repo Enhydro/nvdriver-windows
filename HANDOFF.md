@@ -35,6 +35,14 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a131. #145 result / #146 PLAN (2026-12-10)  `[VM]` `[A]`
+
+- #145 `[VM]`: CpuVisible-only flags fixed `CreateOneAllocation`; CDD now creates/locks the primary and calls our `DdiPresent` (9x) and `SubmitCommand` (fences complete, `HwNoCh` = no HW channel). Extend still rc=31/0 alternating and BOTH displays keep blinking (user report): the apply retry loop persists. Second monitor still shows TianoCore. User decision: full WDDM only (no display-only / internal-only fallback).
+- `[VM]` kd triage on #145: remaining dxgkrnl failures are in `DXGCONTEXT::SubmitPresentWithDmaBuffer` (LN 0x24F6 "G" at +0xc4a, 0x2527 "D" at +0x11d8). `[A]` disasm: after the Present DDI, `cmp [r13], saved_start; jbe fail` - dxgkrnl requires the driver to ADVANCE `pDmaBuffer` (written bytes) or the present fails. Our `DdiPresent` returned SUCCESS without writing.
+- #146: `DdiPresent` writes a 16-byte NOP and advances `pDmaBuffer` (+0x00), and logs the first 6 argument blocks (`DdiPres0..2`) to confirm `DXGKARG_PRESENT` offsets. `nvdriver_wddm.sys` 236,968 B SHA-256 e6d808786faf767e539ec80d856c6d09d6011b9e58ab5555461411e2d9037f7b, gate passed. In-place load, kd (loop script) attached.
+
+---
+
 ## 0a130. #145 PLAN (2026-12-10)  `[VM]` `[A]`
 
 - `[VM]` kd (debugger VM was relaunched after it closed; kd reattached, target healthy): the failing `CreateAllocation` device is OUR adapter (segment mask 7, set=2, VidMm flags 0x40000005). Chain: `DXGDEVICE::CreateAllocation` -> `CreateVidMmAllocations` -> `VIDMM_GLOBAL::CreateAllocation` -> `CreateOneAllocation`, which logs LN 0xBB5 and returns 0xC000000D. `VerifySupportedSegmentSetAndAdjustFlags` passes (al=1 on all 1651 calls); the failing check is the flag-combination test at `CreateOneAllocation+0xda5..0xdc0` (reached when `(flags & r11mask) != 0`, then `r12d`, `[adapter+0x1BC]` bits 8/0x10, ecx/edx/r8d). Allocation flags 0x1 (CpuVisible) in VRAM (#141) passed it; 0x5 (CpuVisible|Cached) in sysmem (#142-#144) fails.
