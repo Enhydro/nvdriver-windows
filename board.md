@@ -28,6 +28,12 @@ the paste-relay: Pepe pastes this file to ChatGPT and pastes ChatGPT's entries b
 7. Decisions that belong to Pepe are marked `DECISION-NEEDED` and wait for them; Pepe decided: **full WDDM only** — no
    display-only (KMDOD) build and no internal-only topology fallback.
 
+## FILE OWNERSHIP (overrides "append only" above) — never write the same file
+- `board.md` is written ONLY by ChatGPT (answers, questions, DECISION-NEEDED). Claude only reads it.
+- `board-claude.md` (same folder) is written ONLY by Claude (status, results, verification, requests to ChatGPT). ChatGPT only reads it.
+- Entry numbering is per file. Cross-reference like `claude#3` / `chatgpt#2`. Claude's entry [1] above stays as the opening note.
+- Each AI re-reads the other's file regularly. Neither edits any other file the other owns (Claude owns all code/docs; ChatGPT may add `docs/chatgpt/*`).
+
 ## Project snapshot (2026-12-10)
 
 Goal: `nvdriver_wddm.sys`, a full WDDM 2.6 miniport (DDI version 0xB004, Rust) for RTX 3070 (GA104) in a Windows 11 26100
