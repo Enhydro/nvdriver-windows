@@ -232,8 +232,16 @@ impl GspRuntimeSession {
             return Err(AmpereBootError::Failed);
         }
         if wpr2_up(bar0) {
+            // A previous session ended without a clean unload (guest restart / crash): WPR2 is still locked and the
+            // old GSP-RM may still be running. Same recovery as a clean unload minus the RPC (`tu102_gsp_fini`):
+            // FWSEC-SB resets the GSP falcon, Booter Unload on SEC2 drops WPR2, then boot normally.
             klog::record(TAG, 1, 1, 0, 0);
-            return Err(AmpereBootError::Failed);
+            let ok = self.ampere_wpr_teardown(bar0);
+            klog::record(b"AmpRecov", u64::from(ok), u64::from(wpr2_up(bar0)), 0, 0);
+            self.release_dma();
+            if !ok || wpr2_up(bar0) {
+                return Err(AmpereBootError::Failed);
+            }
         }
         if let Err(e) = gfw_boot_complete(bar0, POLL_LIMIT) {
             klog::record(TAG, 1, 2, crate::ga10x_frts::e_code(&e), 0);
@@ -1390,6 +1398,48 @@ impl GspRuntimeSession {
             r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
             0,
             0,
+            0,
+        );
+        if r == Ok(0) {
+            self.ampere_core_push_probe(bar0);
+        }
+    }
+
+    /// Experiment (run #75): proves the core channel PUT/GET mechanics without changing the mode. `[A]` nouveau
+    /// dispnv50 `nv50_dmac_kick` / NVKMS `EvoCoreKickoff`: user page at BAR0 0x680000 (PUT +0, GET +4), PUT = byte
+    /// offset of the end of the new data. Pushes one `NVC67D_UPDATE` (0x200, RELEASE_ELV=1) with no interlock flags
+    /// (a no-op update), then polls GET.
+    #[inline(never)]
+    fn ampere_core_push_probe(&mut self, bar0: &mut MappedBar0) {
+        const USER: u32 = 0x68_0000;
+        let (put0, get0) = (bar0.read32(USER), bar0.read32(USER + 4));
+        klog::record(b"AmpChn0", u64::from(put0), u64::from(get0), 0, 0);
+        let Some(dma) = self.disp_pb_dma.as_mut() else {
+            return;
+        };
+        let words: [u32; 2] = [(1 << 18) | 0x200, 1];
+        {
+            let buf = unsafe { dma.as_bytes_mut() };
+            let mut i = 0usize;
+            while i < words.len() {
+                buf[i * 4..i * 4 + 4].copy_from_slice(&words[i].to_le_bytes());
+                i += 1;
+            }
+        }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        bar0.write32(USER, 8);
+        let mut n = 0u32;
+        let mut get = bar0.read32(USER + 4);
+        while get != 8 && n < 200 {
+            super::sleep_us(1_000);
+            get = bar0.read32(USER + 4);
+            n += 1;
+        }
+        klog::record(
+            b"AmpChn1",
+            u64::from(bar0.read32(USER)),
+            u64::from(get),
+            u64::from(n),
             0,
         );
     }

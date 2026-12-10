@@ -13,6 +13,59 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a36. #76 RESULT part 2 (2026-12-09)
+
+- After restoring the firmware files: recovery ran FWSEC-SB (`AmpUnlSb` err 0) and Booter Unload (`AmpUnlBu` a=0 b=0xfffffff0 = booter returned an error/timeout), `AmpRecov ok=0 wpr2_up=1`. So **stale-session recovery without the UNLOADING_GUEST_DRIVER handshake does not drop WPR2** (the same FWSEC-SB + Booter Unload worked in run #38 only after a clean handshake). The driver continues display-only with the firmware-inherited scanout (display still works). The GSP falcon was reset by FWSEC-SB; WPR2 still locked. Core-channel probe not reached. Not retried (new failure, stop rule). Open: what Booter Unload needs when the GSP never saw the unload RPC (maybe GSP must be running or a fresh boot first); until then a stale WPR2 needs a host-side GPU reset or cold power cycle (user decision, rules forbid me doing it).
+
+---
+
+## 0a35. #76 RESULT part 1 / firmware restore (2026-12-09)
+
+- #76 `[VM]`: recovery path ran (`AmpUnlSb` ok, FWSEC-SB err 0) but `AmpUnlBu a=1` = `booter_unload_ga10x.bin` missing: the guest (restored from baseline-2 earlier) has no ga10x firmware files in `System32\drivers`. Restored from the host (own system, outside the repo): `gsp_ga10x.bin` = Linux ga102 gsp-570.144 (63,571,696 B), `booter_load_ga10x.bin`/`bootloader_ga10x.bin` = Linux 570.144, `booter_unload_ga10x.bin` = Linux 570.144 booter_unload. Next: reload the driver in place (same SHA 1d8a72c2...) and read `AmpRecov`/`AmpChn*`. GPU state: GSP falcon was reset by FWSEC-SB, WPR2 still up.
+
+---
+
+## 0a34. #75 RESULT (no probe) / #76 PLAN: stale-WPR2 recovery (2026-12-09)
+
+- #75 `[VM]`: QEMU relaunch does not reset the GPU; StartDevice saw WPR2 still up from the last session (ended by a guest restart, never unloaded) and took the "WPR2 up" early return (`FrtsPrb 1/1`), so the Ampere GSP boot, display probe and core-channel probe never ran. Clean unload itself was already verified in run #38 (`AmpUnl*`), it just never runs for a session that was killed by a restart.
+- #76: `try_start_ampere` now recovers when WPR2 is already up: `ampere_wpr_teardown` (FWSEC-SB + Booter Unload, as `tu102_gsp_fini` without the RPC), log `AmpRecov` (ok, wpr2 still up), then continues to the normal cold boot and the #75 core PUT/GET probe. `nvdriver_wddm.sys` SHA-256 1d8a72c2865b266e597801cd0661919f1ab7ec055a6f844cbce3f54573839edc (gate passed). In-place reload; kd attached. Risk: display may blank/blink while the GSP is reset; the old GSP may still hold DMA mappings into pre-restart guest memory until FWSEC-SB resets it.
+
+---
+
+## 0a33. #75 PLAN: core channel PUT/GET probe (2026-12-09)
+
+- New `ampere_core_push_probe` after the core channel alloc (cold GSP boot path only): logs PUT/GET at BAR0 0x680000/0x680004 (`AmpChn0`), writes one `NVC67D_UPDATE` (0x200, data 1, no interlock = no-op update) into the registered 4 KiB push buffer, kicks PUT=8 (byte offset), polls GET up to 200 ms, logs `AmpChn1` (put, get, ms). No mode change, no window channel.
+- `nvdriver_wddm.sys` SHA-256 c7daf6391f8ea11c48b3e05f6fc5affe2d9d1d21b6bcfef5e89e8d40fb831d06 (gate passed). Needs a cold GSP boot: whole-VM restart (QEMU relaunch, user-run polkit prompt) after installing the package in the guest; kd attached.
+- Expected on success: `AmpChn1` get == 8. If GET never moves or the screen blanks: record and stop (no second blind attempt).
+
+---
+
+## 0a32. Display channel mechanics research (2026-12-09) `[A]` only, nothing run
+
+Haiku research of nouveau (nvkm r535/r570 disp, dispnv50) and open-gpu-kernel-modules (nvkms); not verified on hardware.
+
+- Channel user pages (BAR0): core 0x680000, window i 0x690000+i*0x1000, cursor 0x6d8000. PUT at +0x0, GET at +0x4. Kick = write the **byte offset** (dword index*4) to PUT after a store fence; the clc67d.h field says 9:0, cl507c says 11:2 -> UNVERIFIED which the GSP-RM path wants, follow nouveau/NVKMS (byte offset, 4-aligned). pControl in the RM alloc params stays 0 (nouveau/NVKMS), BAR0 is mapped by us.
+- Push header: opcode 31:29 (0 METHOD, 1 JUMP, 2 NONINC), count 27:18, method byte offset 13:2; JUMP offset 11:2; ring max 0x3FF dwords, wrap = JUMP(0), keep 5 dwords from GET, never PUT==GET after a write. Fresh channel PUT=GET=0; nouveau sends no NOP first, its first push is core init (SET_CONTEXT_DMA_NOTIFIER, 8x WINDOW_SET_WINDOW_FORMAT/USAGE_BOUNDS) then a kick.
+- Window channel NVC67E: same pushbuffer registration (0x20800a58) + RM alloc; channelInstance = window index; owner via core WINDOW_SET_CONTROL(i)=0x1000+i*0x80 OWNER=head (nouveau fixed: windows 0,1 -> head 0). Owner changes need a core update not interlocked with windows.
+- Commit: core UPDATE (0x200) preceded by SET_INTERLOCK_FLAGS/SET_WINDOW_INTERLOCK_FLAGS, RELEASE_ELV=1; window UPDATE with INTERLOCK_WITH_WIN_IMM.
+- **Neither nouveau nor NVKMS does a window-only/viewport-only update over firmware-set head state: both do a full modeset first. Whether a window-size-only change works on r570 head 0 is UNVERIFIED. DISPCLK/OR clock handling not researched.**
+- Repo note: `ampere_display_probe` (core channel alloc) runs only on the cold GSP boot path; the warm path (GPU keeps GSP state across a guest reboot / driver reload) skips it, so a channel experiment needs the cold path or a separate attach step.
+
+Proposed next experiment (lowest risk, no mode change): push the core init sequence + a no-op update and read GET back to prove the PUT/GET mechanics; only after that window alloc + a 1080p surface.
+
+---
+
+## 0a31. Modeset research (2026-12-09) `[A]` only, nothing run
+
+Haiku research of open-gpu-kernel-modules (nvkms-evo3.c, clc67d.h/clc67e.h, ctrl0073*.h); not cross-checked against nouveau or stock `nvlddmkm` yet.
+
+- Core channel head methods (stride 0x400/head, offsets from clc67d.h): PIXEL_CLOCK_FREQUENCY 0x200C (Hz 30:0), PIXEL_CLOCK_CONFIGURATION 0x201C, RASTER_SIZE 0x2064, SYNC_END 0x2068, BLANK_END 0x206C, BLANK_START 0x2070 (X 14:0, Y 30:16), CONTROL 0x2008, CONTROL_OUTPUT_RESOURCE 0x2004, PROCAMP 0x2000, CONTROL_OUTPUT_SCALER 0x2014, VIEWPORT_POINT_IN 0x2048, SIZE_IN 0x204C, SIZE_OUT 0x2058; commit = SET_INTERLOCK_FLAGS 0x218, SET_WINDOW_INTERLOCK_FLAGS 0x21C, UPDATE 0x200.
+- Window bind: NVC67D WINDOW_SET_CONTROL(w) 0x1000+w*0x80 (OWNER 3:0). Window surface: SET_SIZE 0x224, SET_STORAGE 0x228, SET_PARAMS 0x22C, SET_PLANAR_STORAGE 0x230 (pitch pitch-linear = bytes>>6), SET_CONTEXT_DMA_ISO 0x240, SET_OFFSET 0x260 (bytes>>10, 1 KiB aligned), SET_SIZE_IN 0x298, SET_SIZE_OUT 0x2A4. Layout bit lives in clc37e SET_STORAGE bit 4 (MEMORY_LAYOUT); not in clc67e.h.
+- SOR via core SOR_SET_CONTROL 0x300+o*0x20 (PROTOCOL 11:8). Link training / stream via RM 0073 controls: DFP_ASSIGN_SOR 0x731152, DP2X_LINK_TRAINING_CTRL 0x731383, DP_CONFIG_STREAM 0x731362, CALCULATE_DP_IMP. Whether GSP-RM on GA102/GA104 accepts them directly is unverified.
+- Unverified: DP_CONFIG_STREAM ordering vs UPDATE; stock-driver sequence. Next: confirm against nouveau dispnv50 and stock REA, then try the smallest change (resize the head viewport/scaler, keep the link) before any link/clock change.
+
+---
+
 ## 0a30. #74 RESULT (2026-12-09)
 
 - #74 `[VM]` cleanup build: user confirms the desktop still displays on the 3070 after the in-place reload (SHA 819b4822...). Committed locally.
