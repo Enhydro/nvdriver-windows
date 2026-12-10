@@ -2,7 +2,7 @@
 
 ## Design Alignment with `nvdriver`
 
-`nvdriver-windows` mirrors [`nvdriver`](../../nvdriver) so developers familiar with the Linux driver immediately know where every layer lives:
+`nvdriver-windows` mirrors [`nvdriver`](https://github.com/nvdriver/nvdriver) so developers familiar with the Linux driver immediately know where every layer lives:
 
 | Layer | `nvdriver` (Linux) | `nvdriver-windows` (Windows) | Unsafe Policy |
 |---|---|---|---|

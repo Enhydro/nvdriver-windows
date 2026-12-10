@@ -170,9 +170,12 @@ class RealRepoTests(unittest.TestCase):
         self.assertGreater(report["files_scanned"], 0)
         self.assertGreater(report["links_checked"], 0)
         self.assertEqual(report["broken_count"], len(report["broken_links"]))
-        self.assertEqual(report["ok"], report["broken_count"] == 0)
         for entry in report["broken_links"]:
             self.assertEqual(set(entry), {"file", "line", "target", "resolved"})
+        # P4-19: the one pre-existing broken sibling link was fixed to
+        # the canonical GitHub URL, so the real repo is now fully green.
+        self.assertEqual(report["broken_count"], 0)
+        self.assertTrue(report["ok"])
 
     def test_cli_json_real_repo_schema(self):
         proc = subprocess.run(
@@ -182,13 +185,14 @@ class RealRepoTests(unittest.TestCase):
             text=True,
             check=False,
         )
-        self.assertIn(proc.returncode, (0, 1), proc.stdout + proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         report = json.loads(proc.stdout)
         self.assertEqual(
             set(report),
             {"ok", "files_scanned", "links_checked", "broken_count", "broken_links"},
         )
-        self.assertEqual(proc.returncode == 0, bool(report["ok"]))
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["broken_count"], 0)
 
 
 if __name__ == "__main__":

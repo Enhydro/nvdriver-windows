@@ -17,6 +17,7 @@ Aggregates the fast in-process offline auditors from ``tools/``
 - ``check_pure_rust_invariants`` + ``check_zero_external_deps`` —
   Pure-Rust & Zero-External-Deps
 - ``check_provenance_and_scripts`` — Provenance & Host Safety
+- ``check_docs_links`` — Docs Links
 
 Usage:
     python3 tools/generate_parity_dashboard.py [--root <dir>] [--json]
@@ -45,6 +46,7 @@ import audit_display_ddis  # noqa: E402
 import audit_umd_abi  # noqa: E402
 import audit_unlock_parity  # noqa: E402
 import audit_wddm_stubs  # noqa: E402
+import check_docs_links  # noqa: E402
 import check_inf_hygiene  # noqa: E402
 import check_provenance_and_scripts  # noqa: E402
 import check_pure_rust_invariants  # noqa: E402
@@ -61,6 +63,7 @@ SECTION_NAMES = [
     "Unlock Parity",
     "Pure-Rust & Zero-External-Deps",
     "Provenance & Host Safety",
+    "Docs Links",
 ]
 
 DISCLAIMER = (
@@ -257,6 +260,23 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
             data={"checks_passed": passed, "checks_total": len(checks)},
         )
 
+    def docs_section() -> Dict[str, object]:
+        report = check_docs_links.check_docs_links(scan_root)
+        broken = report.get("broken_links", [])
+        return make_section(
+            "Docs Links", bool(report.get("ok")),
+            f"files={report.get('files_scanned')} checked={report.get('links_checked')} "
+            f"broken={report.get('broken_count')}",
+            details=[
+                f"{b['file']}:{b['line']}: {b['target']}" for b in broken
+            ],
+            data={
+                "files_scanned": report.get("files_scanned"),
+                "links_checked": report.get("links_checked"),
+                "broken_count": report.get("broken_count"),
+            },
+        )
+
     collectors = [
         ("INF Hygiene", inf_section),
         ("Architecture & PCI Matrix", arch_section),
@@ -266,6 +286,7 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
         ("Unlock Parity", unlock_section),
         ("Pure-Rust & Zero-External-Deps", pure_section),
         ("Provenance & Host Safety", provenance_section),
+        ("Docs Links", docs_section),
     ]
     return [_safe_section(name, fn) for name, fn in collectors]
 

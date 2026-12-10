@@ -2,7 +2,7 @@
 
 Aggregated offline audit status. Evidence tags: `[A]` static mechanical audits, `[V]` offline test verification. Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
 
-Overall: **PASS** (8/8 sections passing)
+Overall: **PASS** (9/9 sections passing)
 
 | Section | Status | Summary |
 |---|---|---|
@@ -10,10 +10,11 @@ Overall: **PASS** (8/8 sections passing)
 | Architecture & PCI Matrix | PASS | arch_count=11 pci_matched=95 |
 | WDDM DDI & Display Coverage | PASS | display slots wired=35/35 null=0 |
 | Clean-Room UMD ABI | PASS | device_func_slots=150 violations=0 |
-| Control Panel ABI Coverage | PASS | covered=9/41 codecs=12 cpl_invokes=9 |
+| Control Panel ABI Coverage | PASS | covered=11/41 codecs=13 cpl_invokes=13 |
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
+| Docs Links | PASS | files=23 checked=28 broken=0 |
 
 ## INF Hygiene
 
@@ -44,10 +45,10 @@ Status: **PASS** — device_func_slots=150 violations=0
 
 ## Control Panel ABI Coverage
 
-Status: **PASS** — covered=9/41 codecs=12 cpl_invokes=9
+Status: **PASS** — covered=11/41 codecs=13 cpl_invokes=13
 - kernel_handled=41
-- gap_counts={'codec_missing': 29, 'cpl_missing': 32}
-- highlighted: KMD_GET_PCI_LOCATION gaps=none, KMD_QUERY_NVENC_CAPS gaps=none, KMD_CUDA_GET_P2P_CAPS gaps=['cpl_missing']
+- gap_counts={'codec_missing': 28, 'cpl_missing': 28}
+- highlighted: KMD_GET_PCI_LOCATION gaps=none, KMD_QUERY_NVENC_CAPS gaps=none, KMD_CUDA_GET_P2P_CAPS gaps=none
 
 ## Unlock Parity
 
@@ -61,5 +62,9 @@ Status: **PASS** — c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0
 ## Provenance & Host Safety
 
 Status: **PASS** — 6/6 provenance/script checks passed
+
+## Docs Links
+
+Status: **PASS** — files=23 checked=28 broken=0
 
 Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.

@@ -20,6 +20,8 @@ Runs the local, offline-only parity scorecard:
   required unlock constants/modules/tests, zero lock anti-patterns)
 - ``tools/audit_arch_matrix.py --json`` (``"ok": true`` enforced:
   11 arch families mapped, PCI parity, parity-doc arch codes)
+- ``tools/check_docs_links.py --root <root> --json`` (``"ok": true``
+  enforced: zero broken relative Markdown links)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
@@ -373,6 +375,39 @@ def _check_arch_matrix_audit(root: Path) -> Dict[str, object]:
     )
 
 
+def _docs_links_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed docs-links report."""
+    broken = report.get("broken_links", []) if isinstance(report, dict) else []
+    ok = exit_code == 0 and report.get("ok") is True
+    return _entry(
+        "docs_links", ok,
+        f"files={report.get('files_scanned')} "
+        f"checked={report.get('links_checked')} broken={report.get('broken_count')}",
+        exit_code,
+        files_scanned=report.get("files_scanned"),
+        links_checked=report.get("links_checked"),
+        broken_count=report.get("broken_count"),
+    )
+
+
+def _check_docs_links(root: Path) -> Dict[str, object]:
+    try:
+        proc = _run(
+            [sys.executable, str(root / "tools" / "check_docs_links.py"),
+             "--root", str(root), "--json"],
+            root,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _entry("docs_links", False, f"invocation failed: {exc}")
+    try:
+        report = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        return _entry("docs_links", False, f"unparseable JSON output: {_tail(proc.stdout or proc.stderr)}", proc.returncode)
+    if not isinstance(report, dict):
+        return _entry("docs_links", False, "JSON output is not an object", proc.returncode)
+    return _docs_links_check_entry(report, proc.returncode)
+
+
 def _unittest_detail(proc: subprocess.CompletedProcess) -> str:
     output = (proc.stderr or "") + (proc.stdout or "")
     match = UNITTEST_RAN_RE.search(output)
@@ -448,6 +483,7 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_umd_abi_audit(repo),
         _check_unlock_parity_audit(repo),
         _check_arch_matrix_audit(repo),
+        _check_docs_links(repo),
         _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
         # Recursion guard: the parity suite contains this runner's own
         # CLI test; the env guard makes it skip itself in nested runs.
