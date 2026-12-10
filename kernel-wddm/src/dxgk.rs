@@ -2154,6 +2154,7 @@ unsafe extern "system" fn dxgk_ddi_query_child_status(
     child_status: *mut DxgkChildStatus,
     _non_destructive_only: u8,
 ) -> NtStatusRaw {
+    ddi_count(4);
     if miniport_device_context.is_null() || child_status.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
@@ -2200,10 +2201,7 @@ unsafe extern "system" fn dxgk_ddi_recommend_functional_vid_pn(
     args: Pvoid,
 ) -> NtStatusRaw {
     klog::record(b"RecVidPn", 0, 0, 0, 0);
-    if miniport_device_context.is_null() || args.is_null() {
-        return NtStatus::INVALID_PARAMETER.raw();
-    }
-    NtStatus::SUCCESS.raw()
+    unsafe { kmdod::vidpn::recommend_functional_vidpn(miniport_device_context, args) }
 }
 
 unsafe extern "system" fn dxgk_ddi_is_supported_vid_pn(
@@ -2211,31 +2209,24 @@ unsafe extern "system" fn dxgk_ddi_is_supported_vid_pn(
     args: *mut DxgkArgIsSupportedVidPn,
 ) -> NtStatusRaw {
     klog::record(b"IsSupVPn", 0, 0, 0, 0);
-    if miniport_device_context.is_null() || args.is_null() {
-        return NtStatus::INVALID_PARAMETER.raw();
-    }
-    unsafe { (*args).is_vid_pn_supported = 1 };
-    NtStatus::SUCCESS.raw()
+    unsafe { kmdod::vidpn::is_supported_vidpn(miniport_device_context, args.cast()) }
 }
 
 unsafe extern "system" fn dxgk_ddi_recommend_monitor_modes(
     miniport_device_context: Pvoid,
     args: Pvoid,
 ) -> NtStatusRaw {
-    if miniport_device_context.is_null() || args.is_null() {
-        return NtStatus::INVALID_PARAMETER.raw();
-    }
-    NtStatus::SUCCESS.raw()
+    klog::record(b"RecMonM", 0, 0, 0, 0);
+    unsafe { kmdod::vidpn::recommend_monitor_modes(miniport_device_context, args) }
 }
 
 unsafe extern "system" fn dxgk_ddi_enum_vid_pn_cofunc_modality(
     miniport_device_context: Pvoid,
     args: Pvoid,
 ) -> NtStatusRaw {
-    if miniport_device_context.is_null() || args.is_null() {
-        return NtStatus::INVALID_PARAMETER.raw();
-    }
-    NtStatus::SUCCESS.raw()
+    ddi_count(5);
+    klog::record(b"EnumCofn", 0, 0, 0, 0);
+    unsafe { kmdod::vidpn::enum_vidpn_cofunc_modality(miniport_device_context, args) }
 }
 
 unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
@@ -2297,12 +2288,8 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
     miniport_device_context: Pvoid,
     args: Pvoid,
 ) -> NtStatusRaw {
-    if miniport_device_context.is_null() || args.is_null() {
-        return NtStatus::INVALID_PARAMETER.raw();
-    }
-    let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
-    let _gsp_guard = GspLockGuard::acquire(&ctx.gsp_lock);
-    NtStatus::from_nv_status(ctx.display.commit_mode(0, DisplayMode::UHD_4K_60)).raw()
+    klog::record(b"CommitVP", 0, 0, 0, 0);
+    unsafe { kmdod::vidpn::commit_vidpn(miniport_device_context, args) }
 }
 
 unsafe extern "system" fn dxgk_ddi_update_active_vid_pn_present_path(
@@ -2410,6 +2397,7 @@ unsafe extern "system" fn dxgk_ddi_query_engine_status(
     _miniport_device_context: Pvoid,
     p_args: Pvoid,
 ) -> NtStatusRaw {
+    ddi_count(9);
     klog::record(b"DdiQEng", 0, 0, 0, 0);
     if !p_args.is_null() {
         // DXGKARG_QUERYENGINESTATUS: +0x00 NodeOrdinal, +0x04 EngineOrdinal, +0x08 EngineStatus (bit 0 = Responsive)
@@ -2792,7 +2780,41 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
         }
         _ => NtStatus::NOT_SUPPORTED.raw(),
     };
-    {
+    if q.r#type == 24 || q.r#type == 25 {
+        static POLLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let n = POLLS.fetch_add(1, Ordering::Relaxed);
+        if n == 3 {
+            // One-shot: tell dxgkrnl the DisplayPort child (uid 0x100) is connected so it queries child
+            // status and builds the VidPn (PASSIVE_LEVEL, `DxgkCbIndicateChildStatus`).
+            let f = ctx.dxgk_interface.dxgk_cb_indicate_child_status;
+            if !f.is_null() {
+                let f: unsafe extern "system" fn(Handle, *mut DxgkChildStatus) -> NtStatusRaw =
+                    unsafe { core::mem::transmute(f) };
+                let mut st = DxgkChildStatus {
+                    r#type: 1,
+                    child_uid: 0x100,
+                    value: 1,
+                    _pad: [0; 7],
+                };
+                let r = unsafe { f(ctx.dxgk_interface.device_handle, &mut st) };
+                klog::record(b"IndChild", 0x100, u64::from(r as u32), 0, 0);
+                unsafe { klog::flush_to_file() };
+            }
+        }
+        if n % 25 == 5 && n < 400 {
+            let c = |i: usize| u64::from(DDI_COUNT[i].load(Ordering::Relaxed));
+            klog::record(b"DdiCnt1", c(0), c(1), c(2), c(3));
+            klog::record(b"DdiCnt2", c(4), c(5), c(6), c(7));
+            klog::record(b"DdiCnt3", c(8), c(9), u64::from(n), 0);
+            let p = |i: usize| u64::from(PAGING_OPS[i].load(Ordering::Relaxed));
+            klog::record(b"PgOps1", p(0), p(1), p(2), p(3));
+            klog::record(b"PgOps2", p(4), p(5), p(6), p(7));
+            klog::record(b"PgOps3", p(8), p(9), p(10), p(11));
+            klog::record(b"PgOps4", p(12), p(13), p(14), p(15));
+            unsafe { klog::flush_to_file() };
+        }
+    }
+    if q.r#type != 24 && q.r#type != 25 {
         klog::record(
             b"QAI",
             u64::from(q.r#type),
@@ -2800,8 +2822,8 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             u64::from(q.output_data_size),
             u64::from(status as u32),
         );
+        unsafe { klog::flush_to_file() };
     }
-    unsafe { klog::flush_to_file() };
     unsafe {
         DbgPrintEx(
             DPFLTR_IHVVIDEO_ID,
@@ -2821,6 +2843,7 @@ unsafe extern "system" fn dxgk_ddi_create_device(
     miniport_device_context: Pvoid,
     args: *mut DxgkArgCreateDevice,
 ) -> NtStatusRaw {
+    ddi_count(2);
     klog::record(b"DdiCrDev", 0, 0, 0, 0);
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
@@ -2870,6 +2893,7 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
     miniport_device_context: Pvoid,
     args: Pvoid,
 ) -> NtStatusRaw {
+    ddi_count(8);
     klog::record(b"DdiCrAlloc", 0, 0, 0, 0);
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
@@ -3777,6 +3801,7 @@ unsafe extern "system" fn dxgk_ddi_create_context(
     h_device: Pvoid,
     args: *mut DxgkArgCreateContext,
 ) -> NtStatusRaw {
+    ddi_count(3);
     klog::record(b"DdiCrCtx", 0, 0, 0, 0);
     if h_device.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
@@ -3882,16 +3907,27 @@ unsafe extern "system" fn dxgk_ddi_destroy_context(h_context: Pvoid) -> NtStatus
     NtStatus::SUCCESS.raw()
 }
 
+/// Per-DDI call counters (bring-up trace): 0 paging, 1 submit, 2 create_device, 3 create_context,
+/// 4 query_child_status, 5 enum_cofunc, 6 interrupt, 7 dpc, 8 create_allocation, 9 query_engine_status.
+static DDI_COUNT: [core::sync::atomic::AtomicU32; 10] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 10];
+static PAGING_OPS: [core::sync::atomic::AtomicU32; 16] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 16];
+fn ddi_count(i: usize) {
+    DDI_COUNT[i].fetch_add(1, Ordering::Relaxed);
+}
+
 unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
     miniport_device_context: Pvoid,
     args: Pvoid,
 ) -> NtStatusRaw {
-    klog::record(b"DdiPaging", 0, 0, 0, 0);
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     let arg = unsafe { &*args.cast::<DxgkArgBuildPagingBuffer>() };
+    ddi_count(0);
+    PAGING_OPS[(arg.operation as usize) & 15].fetch_add(1, Ordering::Relaxed);
     match arg.operation {
         11 => {
             // DXGK_OPERATION_UPDATE_PAGE_TABLE: write native Blackwell Ver3 PDEs/dual-PDE0s/PTEs.
@@ -4044,6 +4080,7 @@ unsafe extern "system" fn dxgk_ddi_submit_command(
     miniport_device_context: Pvoid,
     args: *const DxgkArgSubmitCommand,
 ) -> NtStatusRaw {
+    ddi_count(1);
     klog::record(b"DdiSubmit", 0, 0, 0, 0);
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
@@ -4661,6 +4698,7 @@ unsafe extern "system" fn dxgk_ddi_interrupt_routine(
     _miniport_device_context: Pvoid,
     _message_number: u32,
 ) -> u8 {
+    ddi_count(6);
     // All DMA_COMPLETED notifications are serialized at DIRQL through
     // `notify_dma_completed_sync` (`DxgkCbSynchronizeExecution`) with monotonic
     // `ctx.fences` tracking. Do not pop `wddm_state`'s synthetic
@@ -4671,6 +4709,7 @@ unsafe extern "system" fn dxgk_ddi_interrupt_routine(
 }
 
 unsafe extern "system" fn dxgk_ddi_dpc_routine(miniport_device_context: Pvoid) {
+    ddi_count(7);
     if miniport_device_context.is_null() {
         return;
     }

@@ -13,6 +13,50 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a63. #89 result / #90 (2026-12-09)
+
+- #89 `[VM]`: loaded, device OK, no bugcheck; klog ring was flooded by `DdiPaging` (186) and `QAI` (85, mostly the type 24 poll), so no VidPn record survived -> inconclusive on whether dxgkrnl called the VidPn DDIs.
+- #90: drop the `DdiPaging` record and the klog/flush for the type 24/25 poll; same VidPn wiring. `nvdriver_wddm.sys` 232,360 B SHA-256 9e5100b78b6d9f3e375298d3dc768033f1ea6db0d9198307c966d75d5ab0310b, gate passed. In-place reload, kd attached.
+- User note: `gpu_unlocker` option is "not yet, keep in mind if possible" (0a62 stays a later item).
+
+---
+
+## 0a64. #90 result / #91 (2026-12-09)
+
+- #90 `[VM]`: loaded OK, no bugcheck. klog shows QAI 29, 1, 15, 47(NS), 13, 14x4, 26, 27, NodeMeta x4, QuerySegment3 (11) x2, 10(NS), 16 then nothing else: NO `ChildStat`, NO `RecVidPn/IsSupVPn/RecMonM/EnumCofn/CommitVP`, no CreateDevice/CreateContext/Submit records. So dxgkrnl never reaches the VidPn/child-status stage for our adapter in the full path (the KMDOD path did). Paging buffers are built (200+ calls) but no submits seen.
+- #91: per-DDI call counters + paging-operation histogram dumped into klog (`DdiCnt1..3`, `PgOps1..4`, every 25th type-24 poll) to see where dxgkrnl is stuck (likely VidMm waiting on a paging DMA completion). `nvdriver_wddm.sys` 232,872 B SHA-256 9f3c714bb5622461df414caa95d54ce6746c4dfe6b28e9626de8370e44694efb, gate passed. In-place reload, kd attached.
+
+---
+
+## 0a65. #91 result / #92 (2026-12-09)
+
+- #91 `[VM]`: counters: BuildPagingBuffer 1029 calls, ALL operation 11 (UPDATE_PAGE_TABLE), count stable (finished); CreateDevice 2, CreateContext 1; Submit 0, interrupts 0, DPC 0, QueryChildStatus 0, EnumCofunc 0. dxdiag: our adapter "WDDM 2.6", Dedicated 8192 MB + Shared 4092 MB, no monitor, current mode unknown. So dxgkrnl fully registers the adapter (segments, nodes, GPUVA) but never starts display discovery.
+- #92: one-shot `DxgkCbIndicateChildStatus(type=1 connection, uid 0x100, connected)` at PASSIVE from the 4th type-24 poll (klog `IndChild uid status`) to trigger QueryChildStatus + VidPn. `nvdriver_wddm.sys` 232,872 B SHA-256 b8f342654f23b61cb3c1c7941513336dab3c94ec2f67707f83d67344935c689e, gate passed. In-place reload, kd attached. Risk: re-entrancy deadlock inside a DDI; stop rule applies.
+
+---
+
+## 0a66. #92 result (2026-12-09)
+
+- `[VM]` #92: `DxgkCbIndicateChildStatus(connected, uid 0x100)` returned 0 and woke the display stack: PnP created a monitor child `DISPLAY\NVD5090\...UID256` ("Generic Monitor", status Unknown, EDID from our DCB read), and dxgkrnl called `IsSupportedVidPn` once (our answer: supported). It did NOT yet call `QueryChildStatus`, `RecommendFunctionalVidPn`, `EnumVidPnCofuncModality` or `CommitVidPn`, because the monitor is not part of the active display topology (desktop still only the QEMU VGA, 1024x768).
+- Applying `SetDisplayConfig(extend)` from SSH fails (error 5 access denied: no desktop access from the SSH/service session; a scheduled task as the console user did not run). Needs the interactive session: Win+P -> Extend, or Settings -> Display on the guest console. Then the VidPn DDIs (KMDOD code) should run against our adapter.
+- Still missing in the full path after that: scanout/present for the 3070 (CommitVidPn is a no-op; no flip/present into the firmware surface), real GPU submit/interrupt path.
+
+---
+
+## 0a62. Requirement: `gpu_unlocker` driver option -- later, "keep in mind" (user, 2026-12-09)
+
+- User pointed at https://github.com/zagitta/gpu-unlock (`[O]` from a web read of its README only; recipes/firmware/licence files NOT read). It is a Linux GPL-2.0 kernel module that removes the half-rate FP16/BF16/TF32 (FP32-accumulate) tensor cap on GeForce: Ampere RTX 30 (incl. our 3070) "stable", Ada/Turing experimental, Blackwell unsupported. Mechanism per README: before the NVIDIA driver binds it writes speed selectors (SS0=0x88888888, SS1=0x8) via a PLM/V67 technique using firmware derived from NVIDIA's, then does an FLR; opt-in via a kernel cmdline target list.
+- This matches the repo's existing `src/nvidia/src/gpu/ada_tensor_unlock.rs` item in `docs/PARITY_AND_UNLOCKS.md`. Plan for later: expose it as an opt-in driver option (registry `...\Services\nvdriver_wddm\Parameters\GpuUnlocker`, DWORD, default 0, per-adapter).
+- Constraints to resolve BEFORE any work: (1) clean-room boundary -- we may not copy its GPL code or NVIDIA-derived firmware buffers into this repo; any recipe must come from our own REA; (2) it relies on an FLR/PCI reset, which AGENTS.md section 2 forbids on a shared/bound GPU without explicit approval (acceptable only inside the disposable VFIO VM with user sign-off); (3) licence compatibility. Not started.
+
+---
+
+## 0a61. #89: full WDDM VidPn DDIs wired to the verified KMDOD VidPn code (2026-12-09)
+
+- `[A]` In the full path `RecommendMonitorModes`, `EnumVidPnCofuncModality`, `CommitVidPn` were empty stubs (no modes -> dxgkrnl has nothing to display, matches "wddm doesnt show both displays"). #89 routes `IsSupportedVidPn`, `RecommendFunctionalVidPn`, `RecommendMonitorModes`, `EnumVidPnCofuncModality`, `CommitVidPn` to `kmdod::vidpn::*` (same single 1280x800@60 mode set that already produced a desktop in display-only), with klog `RecVidPn/IsSupVPn/RecMonM/EnumCofn/CommitVP`. No scanout/present path yet (CommitVidPn is a no-op like KMDOD), so expected: Windows now lists monitor(s) on the 3070 adapter and calls SetVidPnSourceAddress/Present; no pixels yet. `nvdriver_wddm.sys` (full WDDM) 232,360 B SHA-256 f47cab40b7ea3da0c5e716535e86e8b66372a82b193fa8f73b88f57af5b4acef, gate passed. In-place reload, kd attached (busparams set). Stop rule applies.
+
+---
+
 ## 0a60. #88 RESULT: real full WDDM registers an adapter with engines + memory (2026-12-09)
 
 - `[VM]` #88 (`84ff7fe8...`, kd attached): `DxgkInitialize(ver=0x5023)` OK, StartDevice OK, device `CM_PROB_NONE`, no bugcheck. dxgkrnl created a second DXG adapter (LUID 0x3527B2, besides Basic Display 0x68C0): `GPU Engine` counters list 4 engines (eng_0 3D, eng_1/2 SceneAssembly, eng_3 LegacyOverlay), `GPU Adapter Memory` Shared/Dedicated and `GPU Local Adapter Memory` counters exist for it -> Task Manager can list this GPU. Utilization 0% (nothing submitted).
