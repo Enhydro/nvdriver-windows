@@ -1,9 +1,9 @@
 #[cfg(windows)]
 use nv_win_abi::wddm::{
-    esc_id, KmdAdapterInfo, KmdNvmlTelemetry, KmdNvmlUtilization, KmdVramMemoryInfo,
-    NvAdminEnumAdapters, NvAdminIoctlHeader, NvlEscapeHeader, IOCTL_NV_ADMIN_ENUM_ADAPTERS,
-    IOCTL_NV_ADMIN_ESCAPE, NVL_ESC_CLIENT_SIGNATURE, NVL_ESC_SIGNATURE, NVL_ESC_STATUS_SUCCESS,
-    NVL_ESC_VERSION_1_2,
+    esc_id, KmdAdapterInfo, KmdNvencCaps, KmdNvmlPowerState, KmdNvmlTelemetry, KmdNvmlUtilization,
+    KmdPciLocation, KmdRebarState, KmdTccMode, KmdVramMemoryInfo, NvAdminEnumAdapters,
+    NvAdminIoctlHeader, NvlEscapeHeader, IOCTL_NV_ADMIN_ENUM_ADAPTERS, IOCTL_NV_ADMIN_ESCAPE,
+    NVL_ESC_CLIENT_SIGNATURE, NVL_ESC_SIGNATURE, NVL_ESC_STATUS_SUCCESS, NVL_ESC_VERSION_1_2,
 };
 #[cfg(windows)]
 use nv_win_abi::Wire;
@@ -16,6 +16,18 @@ pub struct AdapterInfo {
     pub driver_version: u32,
     pub vram_total_mb: Option<u32>,
     pub vram_free_mb: Option<u32>,
+    pub pci_location: Option<PciLocation>,
+    pub rebar_state: Option<u32>,
+    pub tcc_mode_state: Option<u8>,
+    pub power_state: Option<u8>,
+    pub nvenc_sessions_max: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PciLocation {
+    pub domain: u32,
+    pub bus: u32,
+    pub device: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,6 +113,15 @@ impl Default for MockBackend {
                 driver_version: 62147,
                 vram_total_mb: Some(8192),
                 vram_free_mb: Some(7420),
+                pci_location: Some(PciLocation {
+                    domain: 0,
+                    bus: 6,
+                    device: 0,
+                }),
+                rebar_state: Some(1),
+                tcc_mode_state: Some(1),
+                power_state: Some(1),
+                nvenc_sessions_max: Some(u16::MAX as u32),
             }],
             telemetry: Telemetry {
                 temp_c: Some(42),
@@ -173,8 +194,9 @@ impl GpuControlBackend for MockBackend {
         self.ensure_adapter(adapter_id)?;
         Ok(vec![
             "P2P: mock capability data only".to_owned(),
-            "Resizable BAR: query codec not available".to_owned(),
-            "TCC: read-only query not wired".to_owned(),
+            "Resizable BAR: mock raw query state 1".to_owned(),
+            "TCC: mock raw query state 1".to_owned(),
+            "NVENC: mock queried session limit 65535".to_owned(),
             "Fan/power/clock setters: mock backend only".to_owned(),
         ])
     }
@@ -352,6 +374,62 @@ impl GpuControlBackend for WinBackend {
                         .map_err(|error| BackendError(format!("decode VRAM info: {error:?}")))
                 })
                 .ok();
+            let pci_location = self
+                .query_escape(
+                    adapter_id,
+                    esc_id::KMD_GET_PCI_LOCATION,
+                    KmdPciLocation::SIZE,
+                )
+                .and_then(|payload| {
+                    KmdPciLocation::decode(&payload)
+                        .map_err(|error| BackendError(format!("decode PCI location: {error:?}")))
+                })
+                .ok()
+                .map(|value| PciLocation {
+                    domain: value.domain,
+                    bus: value.bus,
+                    device: value.device,
+                });
+            let rebar_state = self
+                .query_escape(
+                    adapter_id,
+                    esc_id::KMD_QUERY_REBAR_STATE,
+                    KmdRebarState::SIZE,
+                )
+                .and_then(|payload| {
+                    KmdRebarState::decode(&payload)
+                        .map_err(|error| BackendError(format!("decode REBAR state: {error:?}")))
+                })
+                .ok()
+                .map(|value| value.state);
+            let tcc_mode_state = self
+                .query_escape(adapter_id, esc_id::KMD_QUERY_TCC_MODE, KmdTccMode::SIZE)
+                .and_then(|payload| {
+                    KmdTccMode::decode(&payload)
+                        .map_err(|error| BackendError(format!("decode TCC mode: {error:?}")))
+                })
+                .ok()
+                .map(|value| value.mode_state);
+            let power_state = self
+                .query_escape(
+                    adapter_id,
+                    esc_id::KMD_NVML_QUERY_POWER_STATE,
+                    KmdNvmlPowerState::SIZE,
+                )
+                .and_then(|payload| {
+                    KmdNvmlPowerState::decode(&payload)
+                        .map_err(|error| BackendError(format!("decode power state: {error:?}")))
+                })
+                .ok()
+                .map(|value| value.power_state);
+            let nvenc_sessions_max = self
+                .query_escape(adapter_id, esc_id::KMD_QUERY_NVENC_CAPS, KmdNvencCaps::SIZE)
+                .and_then(|payload| {
+                    KmdNvencCaps::decode(&payload)
+                        .map_err(|error| BackendError(format!("decode NVENC caps: {error:?}")))
+                })
+                .ok()
+                .map(|value| value.sessions_max);
             adapters.push(AdapterInfo {
                 adapter_id,
                 name: c_string(&info.adapter_name),
@@ -359,6 +437,11 @@ impl GpuControlBackend for WinBackend {
                 driver_version: info.driver_version_num,
                 vram_total_mb: vram.map(|value| value.total_vram_kb / 1024),
                 vram_free_mb: vram.map(|value| value.free_vram_kb / 1024),
+                pci_location,
+                rebar_state,
+                tcc_mode_state,
+                power_state,
+                nvenc_sessions_max,
             });
         }
         Ok(adapters)
@@ -383,6 +466,13 @@ impl GpuControlBackend for WinBackend {
                     .map_err(|error| BackendError(format!("decode utilization: {error:?}")))
             })
             .ok();
+        let nvenc = self
+            .query_escape(adapter_id, esc_id::KMD_QUERY_NVENC_CAPS, KmdNvencCaps::SIZE)
+            .and_then(|payload| {
+                KmdNvencCaps::decode(&payload)
+                    .map_err(|error| BackendError(format!("decode NVENC caps: {error:?}")))
+            })
+            .ok();
         Ok(Telemetry {
             temp_c: Some(snapshot.temp_c),
             power_mw: Some(snapshot.power_mw),
@@ -397,7 +487,9 @@ impl GpuControlBackend for WinBackend {
             mem_util_pct: utilization.map(|value| value.mem_pct),
             enc_util_pct: utilization.map(|value| value.enc_pct),
             dec_util_pct: utilization.map(|value| value.dec_pct),
-            nvenc_sessions_max: utilization.map(|value| value.nvenc_sessions_max),
+            nvenc_sessions_max: nvenc
+                .map(|value| value.sessions_max)
+                .or_else(|| utilization.map(|value| value.nvenc_sessions_max)),
         })
     }
 
@@ -427,17 +519,54 @@ impl GpuControlBackend for WinBackend {
         crate::win_ccd::query_topology().map_err(BackendError)
     }
 
-    fn unlock_status(&mut self, _adapter_id: u32) -> Result<Vec<String>, BackendError> {
+    fn unlock_status(&mut self, adapter_id: u32) -> Result<Vec<String>, BackendError> {
+        let adapter = self
+            .enumerate_adapters()?
+            .into_iter()
+            .find(|value| value.adapter_id == adapter_id)
+            .ok_or_else(|| BackendError(format!("unknown adapter id {adapter_id:#x}")))?;
+        let pci = adapter.pci_location.map_or_else(
+            || "unavailable".to_owned(),
+            |value| {
+                format!(
+                    "{:04x}:{:02x}:{:02x}",
+                    value.domain, value.bus, value.device
+                )
+            },
+        );
         Ok(vec![
             "P2P: codec exists, but peer-id request semantics are not verified; no query sent"
                 .to_owned(),
-            "PCI location and NVENC caps: escape IDs exist, but typed payload codecs are absent"
-                .to_owned(),
-            "Resizable BAR: escape id exists, payload codec/state query not wired".to_owned(),
-            "TCC: query id exists; mode switching is not implemented".to_owned(),
+            format!("PCI location: {pci}"),
+            format!(
+                "NVENC queried maximum sessions: {}",
+                optional_u32(adapter.nvenc_sessions_max)
+            ),
+            format!(
+                "Resizable BAR raw query state: {}",
+                optional_u32(adapter.rebar_state)
+            ),
+            format!(
+                "TCC raw query state: {} (read-only)",
+                optional_u8(adapter.tcc_mode_state)
+            ),
+            format!(
+                "Power raw query state: {} (read-only)",
+                optional_u8(adapter.power_state)
+            ),
             "Fan/power/clock writes: disabled pending verified setter contracts".to_owned(),
         ])
     }
+}
+
+#[cfg(windows)]
+fn optional_u32(value: Option<u32>) -> String {
+    value.map_or_else(|| "unavailable".to_owned(), |value| value.to_string())
+}
+
+#[cfg(windows)]
+fn optional_u8(value: Option<u8>) -> String {
+    value.map_or_else(|| "unavailable".to_owned(), |value| value.to_string())
 }
 
 #[cfg(windows)]
@@ -496,6 +625,11 @@ mod tests {
         let adapters = backend.enumerate_adapters().unwrap();
         assert_eq!(adapters.len(), 1);
         assert_eq!(adapters[0].adapter_id, 0x0600);
+        assert_eq!(adapters[0].pci_location.unwrap().bus, 6);
+        assert_eq!(adapters[0].rebar_state, Some(1));
+        assert_eq!(adapters[0].tcc_mode_state, Some(1));
+        assert_eq!(adapters[0].power_state, Some(1));
+        assert_eq!(adapters[0].nvenc_sessions_max, Some(u16::MAX as u32));
         assert_eq!(backend.telemetry(0x0600).unwrap().temp_c, Some(42));
         assert!(backend.telemetry(9).is_err());
     }

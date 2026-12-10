@@ -1355,6 +1355,19 @@ mod tests {
         assert_eq!(offset_of!(NvAdminEnumAdapters, adapter_count), 0x04);
         assert_eq!(offset_of!(NvAdminEnumAdapters, adapter_ids), 0x08);
 
+        assert_eq!(size_of::<KmdPciLocation>(), 0x24);
+        assert_eq!(offset_of!(KmdPciLocation, domain), 0x0c);
+        assert_eq!(offset_of!(KmdPciLocation, bus), 0x10);
+        assert_eq!(offset_of!(KmdPciLocation, device), 0x14);
+        assert_eq!(size_of::<KmdRebarState>(), 0x04);
+        assert_eq!(offset_of!(KmdRebarState, state), 0x00);
+        assert_eq!(size_of::<KmdNvencCaps>(), 0x04);
+        assert_eq!(offset_of!(KmdNvencCaps, sessions_max), 0x00);
+        assert_eq!(size_of::<KmdTccMode>(), 0x06);
+        assert_eq!(offset_of!(KmdTccMode, mode_state), 0x00);
+        assert_eq!(size_of::<KmdNvmlPowerState>(), 0x06);
+        assert_eq!(offset_of!(KmdNvmlPowerState, power_state), 0x00);
+
         assert_eq!(size_of::<RmConfigGet>(), 20);
         assert_eq!(offset_of!(RmConfigGet, value), 0x0c);
         assert_eq!(offset_of!(RmConfigGet, status), 0x10);
@@ -1433,6 +1446,49 @@ mod tests {
     }
 
     #[test]
+    fn wave15_read_only_query_payload_layouts_roundtrip_raw_reserved_bytes() {
+        let pci = KmdPciLocation {
+            reserved_before_location: [0xa5; 0x0c],
+            domain: 2,
+            bus: 6,
+            device: 3,
+            reserved_after_location: [0x5a; 0x0c],
+        };
+        let mut raw_pci = [0; KmdPciLocation::SIZE];
+        pci.encode(&mut raw_pci).unwrap();
+        assert_eq!(&raw_pci[0x0c..0x18], &[2, 0, 0, 0, 6, 0, 0, 0, 3, 0, 0, 0]);
+        assert_eq!(KmdPciLocation::decode(&raw_pci).unwrap(), pci);
+
+        let rebar = KmdRebarState { state: 1 };
+        let mut raw_rebar = [0; KmdRebarState::SIZE];
+        rebar.encode(&mut raw_rebar).unwrap();
+        assert_eq!(KmdRebarState::decode(&raw_rebar).unwrap(), rebar);
+
+        let nvenc = KmdNvencCaps {
+            sessions_max: u32::MAX,
+        };
+        let mut raw_nvenc = [0; KmdNvencCaps::SIZE];
+        nvenc.encode(&mut raw_nvenc).unwrap();
+        assert_eq!(KmdNvencCaps::decode(&raw_nvenc).unwrap(), nvenc);
+
+        let tcc = KmdTccMode {
+            mode_state: 1,
+            reserved: [0x11, 0x22, 0x33, 0x44, 0x55],
+        };
+        let mut raw_tcc = [0; KmdTccMode::SIZE];
+        tcc.encode(&mut raw_tcc).unwrap();
+        assert_eq!(KmdTccMode::decode(&raw_tcc).unwrap(), tcc);
+
+        let power = KmdNvmlPowerState {
+            power_state: 1,
+            reserved: [0xaa, 0xbb, 0xcc, 0xdd, 0xee],
+        };
+        let mut raw_power = [0; KmdNvmlPowerState::SIZE];
+        power.encode(&mut raw_power).unwrap();
+        assert_eq!(KmdNvmlPowerState::decode(&raw_power).unwrap(), power);
+    }
+
+    #[test]
     fn wave10_kmd_and_common_escape_layouts_and_roundtrips() {
         assert_eq!(size_of::<KmdDriverVersion>(), 0x24);
         assert_eq!(offset_of!(KmdDriverVersion, branch_major), 0x00);
@@ -1488,6 +1544,15 @@ mod tests {
 
         assert_eq!(size_of::<KmdCudaSyncObj>(), 0x18);
         assert_eq!(size_of::<KmdCudaP2pCaps>(), 0x08);
+        assert_eq!(offset_of!(KmdCudaP2pCaps, peer_gpu_id), 0x00);
+        assert_eq!(offset_of!(KmdCudaP2pCaps, p2p_caps_mask), 0x04);
+        let p2p = KmdCudaP2pCaps {
+            peer_gpu_id: 0x1234,
+            p2p_caps_mask: 0x5678,
+        };
+        let mut raw_p2p = [0; KmdCudaP2pCaps::SIZE];
+        p2p.encode(&mut raw_p2p).unwrap();
+        assert_eq!(KmdCudaP2pCaps::decode(&raw_p2p).unwrap(), p2p);
         assert_eq!(size_of::<CommonProcessAdapterInfo>(), 0xac);
     }
 
@@ -1711,6 +1776,144 @@ impl Wire for KmdDriverVersion {
     }
 }
 
+/// `0x0100002b` (`KMD_GET_PCI_LOCATION`, `0x54` total = `0x30` header + `0x24` payload).
+/// The RM handler writes domain/bus/device at payload offsets `0x0c/0x10/0x14`; other bytes
+/// remain raw because their meanings are not established by the handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct KmdPciLocation {
+    pub reserved_before_location: [u8; 0x0c],
+    pub domain: u32,
+    pub bus: u32,
+    pub device: u32,
+    pub reserved_after_location: [u8; 0x0c],
+}
+
+impl Wire for KmdPciLocation {
+    const SIZE: usize = 0x24;
+
+    fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+        check(bytes, Self::SIZE)?;
+        let mut before = [0; 0x0c];
+        before.copy_from_slice(&bytes[..0x0c]);
+        let mut after = [0; 0x0c];
+        after.copy_from_slice(&bytes[0x18..0x24]);
+        Ok(Self {
+            reserved_before_location: before,
+            domain: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
+            bus: u32::from_le_bytes(bytes[0x10..0x14].try_into().unwrap()),
+            device: u32::from_le_bytes(bytes[0x14..0x18].try_into().unwrap()),
+            reserved_after_location: after,
+        })
+    }
+
+    fn encode(&self, bytes: &mut [u8]) -> Result<(), WireError> {
+        check(bytes, Self::SIZE)?;
+        bytes[..0x0c].copy_from_slice(&self.reserved_before_location);
+        bytes[0x0c..0x10].copy_from_slice(&self.domain.to_le_bytes());
+        bytes[0x10..0x14].copy_from_slice(&self.bus.to_le_bytes());
+        bytes[0x14..0x18].copy_from_slice(&self.device.to_le_bytes());
+        bytes[0x18..0x24].copy_from_slice(&self.reserved_after_location);
+        Ok(())
+    }
+}
+
+/// `0x01000080` (`KMD_QUERY_REBAR_STATE`, `0x34` total = `0x30` header + `0x04` payload).
+/// `state` preserves the raw handler value; the meaning of values beyond the observed `1` is unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct KmdRebarState {
+    pub state: u32,
+}
+
+impl Wire for KmdRebarState {
+    const SIZE: usize = 0x04;
+
+    fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+        check(bytes, Self::SIZE)?;
+        Ok(Self {
+            state: u32::from_le_bytes(bytes[..4].try_into().unwrap()),
+        })
+    }
+
+    fn encode(&self, bytes: &mut [u8]) -> Result<(), WireError> {
+        check(bytes, Self::SIZE)?;
+        bytes[..4].copy_from_slice(&self.state.to_le_bytes());
+        Ok(())
+    }
+}
+
+/// `0x0100010e` (`KMD_QUERY_NVENC_CAPS`, `0x34` total = `0x30` header + `0x04` payload).
+/// The RM handler returns its raw NVENC session-limit value in the first dword.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct KmdNvencCaps {
+    pub sessions_max: u32,
+}
+
+impl Wire for KmdNvencCaps {
+    const SIZE: usize = 0x04;
+
+    fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+        check(bytes, Self::SIZE)?;
+        Ok(Self {
+            sessions_max: u32::from_le_bytes(bytes[..4].try_into().unwrap()),
+        })
+    }
+
+    fn encode(&self, bytes: &mut [u8]) -> Result<(), WireError> {
+        check(bytes, Self::SIZE)?;
+        bytes[..4].copy_from_slice(&self.sessions_max.to_le_bytes());
+        Ok(())
+    }
+}
+
+/// `0x01000140` (`KMD_QUERY_TCC_MODE`, `0x36` total = `0x30` header + `0x06` payload).
+/// Only byte 0 is interpreted by the RM handler; the remaining five bytes are preserved raw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct KmdTccMode {
+    pub mode_state: u8,
+    pub reserved: [u8; 5],
+}
+
+/// `0x01000176` (`KMD_NVML_QUERY_POWER_STATE`, `0x36` total = `0x30` header + `0x06` payload).
+/// Only byte 0 is interpreted by the RM handler; the remaining five bytes are preserved raw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct KmdNvmlPowerState {
+    pub power_state: u8,
+    pub reserved: [u8; 5],
+}
+
+macro_rules! impl_one_byte_state_wire {
+    ($type:ty, $field:ident) => {
+        impl Wire for $type {
+            const SIZE: usize = 0x06;
+
+            fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+                check(bytes, Self::SIZE)?;
+                let mut reserved = [0; 5];
+                reserved.copy_from_slice(&bytes[1..6]);
+                Ok(Self {
+                    $field: bytes[0],
+                    reserved,
+                })
+            }
+
+            fn encode(&self, bytes: &mut [u8]) -> Result<(), WireError> {
+                check(bytes, Self::SIZE)?;
+                bytes[0] = self.$field;
+                bytes[1..6].copy_from_slice(&self.reserved);
+                Ok(())
+            }
+        }
+    };
+}
+
+impl_one_byte_state_wire!(KmdTccMode, mode_state);
+impl_one_byte_state_wire!(KmdNvmlPowerState, power_state);
+
 /// `0x01000146` (`KMD_CUDA_ALLOC_SYNC_OBJ`, `0x48` total = `0x30` hdr + `0x18` payload).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
@@ -1745,6 +1948,8 @@ impl Wire for KmdCudaSyncObj {
 }
 
 /// `0x0100016b` (`KMD_CUDA_GET_P2P_CAPS`, `0x38` total = `0x30` hdr + `0x08` payload).
+/// Request dword at `+0x00` is passed through as `peer_gpu_id`; response dword at `+0x04`
+/// contains the returned capability mask. The peer-ID interpretation remains unverified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct KmdCudaP2pCaps {

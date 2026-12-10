@@ -82,6 +82,29 @@ fn write_adapter(output: &mut String, adapter: &AdapterInfo) {
         display_optional(adapter.vram_total_mb),
         display_optional(adapter.vram_free_mb),
     ));
+    let pci = adapter.pci_location.map_or_else(
+        || "unavailable".to_owned(),
+        |value| {
+            format!(
+                "{:04x}:{:02x}:{:02x}",
+                value.domain, value.bus, value.device
+            )
+        },
+    );
+    output.push_str(&format!(
+        "  PCI: {pci}  REBAR raw state: {}  TCC raw state: {}  power state: {}\n",
+        display_optional(adapter.rebar_state),
+        adapter
+            .tcc_mode_state
+            .map_or_else(|| "unavailable".to_owned(), |v| v.to_string()),
+        adapter
+            .power_state
+            .map_or_else(|| "unavailable".to_owned(), |v| v.to_string()),
+    ));
+    output.push_str(&format!(
+        "  NVENC queried session limit: {}\n",
+        display_optional(adapter.nvenc_sessions_max),
+    ));
 }
 
 fn telemetry(
@@ -369,9 +392,11 @@ mod tests {
     fn help_and_read_commands_work_with_mock() {
         let mut backend = MockBackend::default();
         assert!(run(&[], &mut backend).unwrap().contains("nvdriver-cpl"));
-        assert!(run(&["info".to_owned()], &mut backend)
-            .unwrap()
-            .contains("RTX 3070"));
+        let info = run(&["info".to_owned()], &mut backend).unwrap();
+        assert!(info.contains("RTX 3070"));
+        assert!(info.contains("PCI: 0000:06:00"));
+        assert!(info.contains("REBAR raw state: 1"));
+        assert!(info.contains("NVENC queried session limit: 65535"));
         assert!(run(&["telemetry".to_owned()], &mut backend)
             .unwrap()
             .contains("Temperature: 42 C"));

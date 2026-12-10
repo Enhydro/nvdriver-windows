@@ -91,8 +91,8 @@ impl GuiState {
             NavPage::SystemInfo => self
                 .adapters
                 .iter()
-                .map(|adapter| {
-                    format!(
+                .flat_map(|adapter| {
+                    let mut lines = vec![format!(
                         "{}  |  adapter {:#x}  |  {}  |  {} MiB VRAM",
                         adapter.name,
                         adapter.adapter_id,
@@ -100,7 +100,26 @@ impl GuiState {
                         adapter
                             .vram_total_mb
                             .map_or_else(|| "unavailable".to_owned(), |v| v.to_string())
-                    )
+                    )];
+                    lines.push(format!(
+                        "PCI: {}  |  REBAR raw state: {}  |  TCC raw state: {}  |  power state: {}",
+                        adapter.pci_location.map_or_else(
+                            || "unavailable".to_owned(),
+                            |pci| format!("{:04x}:{:02x}:{:02x}", pci.domain, pci.bus, pci.device),
+                        ),
+                        optional(adapter.rebar_state),
+                        adapter
+                            .tcc_mode_state
+                            .map_or_else(|| "unavailable".to_owned(), |v| v.to_string()),
+                        adapter
+                            .power_state
+                            .map_or_else(|| "unavailable".to_owned(), |v| v.to_string()),
+                    ));
+                    lines.push(format!(
+                        "NVENC queried session limit: {}",
+                        optional(adapter.nvenc_sessions_max),
+                    ));
+                    lines
                 })
                 .collect(),
             NavPage::Telemetry => self
@@ -498,6 +517,30 @@ mod tests {
             assert_eq!(view.title, page.title());
             assert!(!view.lines.is_empty());
         }
+    }
+
+    #[test]
+    fn system_info_view_shows_read_only_escape_queries() {
+        let mut state = GuiState::default();
+        let mut backend = MockBackend::default();
+        state.refresh(&mut backend);
+        let view = state.render_page();
+        assert!(view
+            .lines
+            .iter()
+            .any(|line| line.contains("PCI: 0000:06:00")));
+        assert!(view
+            .lines
+            .iter()
+            .any(|line| line.contains("REBAR raw state: 1")));
+        assert!(view
+            .lines
+            .iter()
+            .any(|line| line.contains("TCC raw state: 1")));
+        assert!(view
+            .lines
+            .iter()
+            .any(|line| line.contains("NVENC queried session limit: 65535")));
     }
 
     #[test]
