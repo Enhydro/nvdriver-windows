@@ -35,6 +35,15 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a132. #146 result / #147 PLAN (2026-12-10)  `[VM]` `[A]`
+
+- Target VM froze under a kd single-step trace of `win32kbase!NtUserSetDisplayConfig` (kd waits to reconnect); user approved stop+relaunch; target relaunched with `run-vm.sh gpu 0000:08:00.0` (script needs the full PCI address).
+- #146 `[VM]` (before the freeze): Extend still `rc=31`; kernel apply calls (`DxgkApplyPathsModality`, `DxgkUpdateGdiInfo` -> `UpdateGdiInfoForVidPnSource`) return 0; the rejection happens inside win32kbase after `ApplyPathsModality` -> `SetDisplayConfigGetActualPathsModality`. `UpdateGdiInfoForVidPnSource` triage "F" (LN 0x742) follows `MonitorGetDpiInfoFromDescriptor` (returns 0).
+- ChatGPT board answers (board.md [2]-[6], `documented` unless noted): `DXGKARG_PRESENT` DmaSize is at +0x08 (our #146 read +0x10 = wrong field, harmless); primaries must be CpuVisible only (matches #145); `DXGK_SEGMENTDESCRIPTOR4` offsets as in R2.
+- #147: `DdiPresent` reads `DmaSize` at +0x08; log non-UPDATE_PAGE_TABLE `BuildPagingBuffer` ops (first 40) to see whether MAP_APERTURE_SEGMENT arrives. `nvdriver_wddm.sys` 236,968 B SHA-256 d2bbb9ad4de8b43622c0a62b1da593506fe25ca127b08610fc0427fb3a825609, gate passed. In-place load, kd (loop) attached.
+
+---
+
 ## 0a131. #145 result / #146 PLAN (2026-12-10)  `[VM]` `[A]`
 
 - #145 `[VM]`: CpuVisible-only flags fixed `CreateOneAllocation`; CDD now creates/locks the primary and calls our `DdiPresent` (9x) and `SubmitCommand` (fences complete, `HwNoCh` = no HW channel). Extend still rc=31/0 alternating and BOTH displays keep blinking (user report): the apply retry loop persists. Second monitor still shows TianoCore. User decision: full WDDM only (no display-only / internal-only fallback).

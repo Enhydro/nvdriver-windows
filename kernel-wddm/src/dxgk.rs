@@ -3296,7 +3296,7 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         klog::record(b"DdiPres1", q(0x20), q(0x28), q(0x30), q(0x38));
         klog::record(b"DdiPres2", q(0x40), q(0x48), q(0x50), q(0x58));
     }
-    unsafe { advance_dma_nop(args, 0x10) };
+    unsafe { advance_dma_nop(args, 0x08) };
     NtStatus::SUCCESS.raw()
 }
 
@@ -4289,13 +4289,16 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
             );
         }
         _ => {
-            let _ = (
-                b"BuildPg",
-                u64::from(arg.operation),
-                u64::from(arg.dma_size),
-                0,
-                0,
-            );
+            static PG_LOG: AtomicU32 = AtomicU32::new(0);
+            if PG_LOG.fetch_add(1, Ordering::Relaxed) < 40 {
+                klog::record(
+                    b"BuildPg",
+                    u64::from(arg.operation),
+                    u64::from(arg.dma_size),
+                    0,
+                    0,
+                );
+            }
         }
     }
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
