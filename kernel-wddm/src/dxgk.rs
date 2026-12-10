@@ -3295,6 +3295,7 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         klog::record(b"DdiPres0", q(0x00), q(0x08), q(0x10), q(0x18));
         klog::record(b"DdiPres1", q(0x20), q(0x28), q(0x30), q(0x38));
         klog::record(b"DdiPres2", q(0x40), q(0x48), q(0x50), q(0x58));
+        klog::record(b"DdiPres3", q(0x60), q(0x68), q(0x70), q(0x78));
     }
     unsafe { advance_dma_nop(args, 0x08) };
     NtStatus::SUCCESS.raw()
@@ -5245,6 +5246,8 @@ unsafe extern "system" fn dxgk_ddi_set_timings_from_vid_pn(
     args: Pvoid,
 ) -> NtStatusRaw {
     static CHANGE_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0x100);
+    static TARGET_CHANGE_ID: [core::sync::atomic::AtomicU64; 16] =
+        [const { core::sync::atomic::AtomicU64::new(0) }; 16];
     if args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
@@ -5263,7 +5266,14 @@ unsafe extern "system" fn dxgk_ddi_set_timings_from_vid_pn(
             if i == 0 {
                 first_target = target;
             }
-            let id = CHANGE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            // Stable per-target ConnectionChangeId: dxgkrnl treats a new id as a new connector change, so an
+            // unchanged target must repeat its previously reported id (docs: DXGK_SET_TIMING_PATH_INFO.TargetState).
+            let slot = &TARGET_CHANGE_ID[(target as usize) & 15];
+            let mut id = slot.load(core::sync::atomic::Ordering::Relaxed);
+            if id == 0 {
+                id = CHANGE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                slot.store(id, core::sync::atomic::Ordering::Relaxed);
+            }
             unsafe {
                 p.add(0x10).cast::<u32>().write_unaligned(0); // OutputFlags
                 p.add(0x18).cast::<u64>().write_unaligned(id); // TargetState.ConnectionChangeId

@@ -35,6 +35,13 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a135. #149 result / #150 PLAN (2026-12-10)  `[VM]` `[A]`
+
+- #149 `[VM]`: DdiPresent args confirm R1 layout (DmaSize 0x10000 @+0x08, priv size 0x4000 @+0x18); CDD presents are Blt-style with real DMA buffers; `SetVidPnSourceAddressMpo3` + `SetVisibility(src0,visible)` called once each; no non-op-11 paging ops. Both CCD paths already active (Basic Display 0:8E52 + ours 0:8CBC18 tgt256). **dwm.exe** (not my probe) calls `NtUserSetDisplayConfig` repeatedly with flags 0x380A0; kernel returns 0 each time = the blink loop.
+- `[A]` cause candidate (ChatGPT board [10]/[13]): our `SetTimingsFromVidPn` generated a NEW `ConnectionChangeId` per call per path; dxgkrnl reads that as a new connector change (docs: unchanged target must repeat its previous state/id). #150: stable per-target id. Also logs DdiPres3 (Flags/FlipInterval/rects). `nvdriver_wddm.sys` 237,992 B SHA-256 c1bcf02ec66f5b22156a5ec849a588b5ef192db6be6348e23be0d66df7057d5a, gate passed. In-place load, kd (loop) attached.
+
+---
+
 ## 0a134. #148 result / #149 PLAN (2026-12-10)  `[VM]`
 
 - #148 `[VM]`: Extend rc=31; klog now dominated by display-apply tags (`IsSupVPn`/`KdEnum`/`CtrlInt2`...), present/paging records still not visible. #149: `klog::record` caps those 7 noisy tags at 10 each. `nvdriver_wddm.sys` 237,992 B SHA-256 e0e6e6f42ee7c020df074d93cb51822b1ad2cc2297ecab9683b19bb90364ce47, gate passed.
