@@ -4498,13 +4498,16 @@ unsafe extern "system" fn dxgk_ddi_submit_command_virtual(
                 };
             }
         } else {
-            klog::record(
-                b"HwNoCh",
-                u64::from(ch),
-                u64::from(node_ord),
-                u64::from(fence_id),
-                0,
-            );
+            static NOCH_LOG: AtomicU32 = AtomicU32::new(0);
+            if NOCH_LOG.fetch_add(1, Ordering::Relaxed) < 6 {
+                klog::record(
+                    b"HwNoCh",
+                    u64::from(ch),
+                    u64::from(node_ord),
+                    u64::from(fence_id),
+                    0,
+                );
+            }
         }
     }
 
