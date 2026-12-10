@@ -35,6 +35,16 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a129. #144 result: where the Extend loop really fails (2026-12-10)  `[VM]` `[A]`
+
+- `[VM]` #144 loaded (SHA-256 a8681fe0..eb90), no bugcheck. dxgkrnl never calls `SetVidPnSourceAddress`/`Mpo3`/`SetVisibility`/`CommitVidPn` on our adapter (klog has none), so no scanout/commit step is ever reached. Extend rc=31 again (the rc=0 of #143 was a one-off).
+- `[VM]` kd return traces (log-and-go, self-clearing): every kernel-side apply call returns 0 (`DxgkApplyPathsModality`, `CCD_TOPOLOGY::ApplyTopology/Worker/OnAdapter` x2 adapters, `DmmSetTimingsOnAdapter`, `VIDPN_MGR::SetTimingsFromVidPn`; `MarkPathsApplyFailure` never hit). `DxgkApplyPathsModality` is called again and again (user-mode retry loop = the blinking), the failure is therefore after the kernel apply.
+- `[VM]` `DXGDEVICE::CreateStandardAllocation` is called for TWO devices/adapters per apply: device B (`...022c010`, adapter `...6c15560`) always returns 0 and its `CreateAllocation` reaches our DDI (klog `StdAlloc`:`StdCrAl` is exactly 2:1, so B = our adapter); device A (`...32c9820`, adapter `...950f4d0`, presumably Microsoft Basic Display) always returns 0xC000000D from `DXGDEVICE::CreateAllocation` before any literal-0xC000000D site in it (13 bps never hit), i.e. from a callee. `DelayCreateCddAllocations` then logs its failure and CDD destroys the allocations (`DxgkCddDestroyAllocation` -> `TerminateAllocations`).
+- Hypothesis (unverified): with a render-capable full-WDDM adapter present, dxgkrnl tries to create the GDI/CDD primary for the display-only Basic adapter through the cross-adapter path (`ReplicateGdiContent`, `GetNumDifferentPhysicalAdapters` appear in `CreateStandardAllocation`), which fails, so the whole apply is retried. Needs: identify adapter A (LUID / `DXGADAPTER` driver name), then the exact callee returning 0xC000000D. Note `kd` `wt` is not supported over KDNET.
+- Decision for the user pending: keep full WDDM (needs the render/present/scanout path plus this multi-adapter issue) vs. use the display-only build for the 3070 meanwhile.
+
+---
+
 ## 0a128. #143 result / #144 PLAN (2026-12-10)  `[VM]`
 
 - #143 `[VM]`: loaded, no bugcheck, no `StdAlBad`; Extend returned rc=0 (first time; was 31). The 3070 monitor still shows the TianoCore screen and blinks black. kd (idle, triage bps): no dxgkrnl triage events while idle; klog shows dxgkrnl cycling EnumCofn/IsSupportedVidPn/SetTimings continuously. CDD allocations are created/opened OK, but nothing is submitted/presented (full WDDM has no present/scanout path yet; the display-only KMDOD path copies frames into the firmware scanout surface in VRAM, pitch 8192).
