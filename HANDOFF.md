@@ -35,6 +35,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a134. #148 result / #149 PLAN (2026-12-10)  `[VM]`
+
+- #148 `[VM]`: Extend rc=31; klog now dominated by display-apply tags (`IsSupVPn`/`KdEnum`/`CtrlInt2`...), present/paging records still not visible. #149: `klog::record` caps those 7 noisy tags at 10 each. `nvdriver_wddm.sys` 237,992 B SHA-256 e0e6e6f42ee7c020df074d93cb51822b1ad2cc2297ecab9683b19bb90364ce47, gate passed.
+
+---
+
 ## 0a133. #147 result / #148 PLAN (2026-12-10)  `[VM]`
 
 - #147 `[VM]`: loaded (SHA d2bbb9ad...), Extend rc=31 again; klog ring flooded by `HwNoCh` so `DdiPres0..2`/`BuildPg` records not visible. ChatGPT R6/R7 (board.md [8],[9]): KMD gets only PFNs from UPDATE_PAGE_TABLE; SetVidPnSourceAddress needs a committed VidPn.

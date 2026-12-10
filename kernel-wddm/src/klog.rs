@@ -64,6 +64,28 @@ fn push_hex_u64_locked(buf: &mut KlogBuf, val: u64, digits: usize) {
 /// Appends one tagged event line: `<tag> a=0x... b=0x... c=0x... d=0x...\n`.
 #[inline(never)]
 pub fn record(tag: &[u8], a: u64, b: u64, c: u64, d: u64) {
+    // High-frequency display-apply tags are capped so rare records (present, paging ops) survive the small ring.
+    const NOISY: [&[u8]; 7] = [
+        b"CtrlInt2",
+        b"KdVsCtl",
+        b"KdIsSup",
+        b"IsSupVPn",
+        b"KdEnum",
+        b"EnumCofn",
+        b"KdSet",
+    ];
+    static NOISY_CNT: [core::sync::atomic::AtomicU32; 7] =
+        [const { core::sync::atomic::AtomicU32::new(0) }; 7];
+    let mut i = 0;
+    while i < NOISY.len() {
+        if tag == NOISY[i] {
+            if NOISY_CNT[i].fetch_add(1, core::sync::atomic::Ordering::Relaxed) >= 10 {
+                return;
+            }
+            break;
+        }
+        i += 1;
+    }
     let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(KLOG) };
     push_bytes_locked(buf, tag);
