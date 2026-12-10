@@ -35,6 +35,21 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a124. #141 result (bugcheck 0x7E) / #142 PLAN (2026-12-10)  `[VM]` `[A]`
+
+- #141 `[VM]`: loaded, then the target bugchecked 0x7E (AV, NULL read) in `dxgmms2!VIDMM_GLOBAL::Rotate+0x35` <- `MapInCpuVisibleSegment+0x10a` <- `VidMmBeginCPUAccess` <- `DXGDEVICE::Lock` <- `DxgkCddPresentOnScreen` <- `cdd!CddPresentBlt`. Progress: `GetStandardAllocationDriverData` + `CreateAllocation` now succeed and CDD reaches its first present/lock.
+- `[A]` disasm: `Rotate` calls a method on the object at `[alloc+0xF0]` (vtable slot +0x30); that pointer is NULL for our CpuVisible VRAM primary. It is VidMm-internal state we do not set up (cause not yet understood; the CpuTranslatedAddress/segment descriptor layout at +0x28 is unverified).
+- #142: standard surfaces (primary/shadow/staging/GDI) are placed in the system-memory segment (segment 2, CpuVisible|Cached flags 0x05) so CPU lock avoids the CpuVisible-VRAM path. Scanout/present copy still unimplemented. `nvdriver_wddm.sys` 236,968 B SHA-256 99cc5729233ed0c8ecaa19f30f2b7f6d22b340d73120e52f65501103290c7966, gate passed. Needs a target relaunch (awaiting user approval).
+
+---
+
+## 0a123. #140 result / #141 PLAN (2026-12-10)  `[VM]`
+
+- #140 `[VM]`: loaded, no bugcheck. `StdAlloc` shows dxgkrnl asks for type 1 (shared primary) 1280x800 format 21 on our adapter, but `CreateStandardAllocation` still failed (sizes read as zero). kd at `CreateStandardAllocation+0x220` dumped the args after `DdiGetStandardAllocationDriverData`: ours had 0x20 at +0x10 and 0 at +0x18; the inbox Basic Display driver had 0x60 at +0x18. So the layout is pointer/size PAIRS: pAllocPrivate +0x10, AllocSize +0x18, pResPrivate +0x20, ResSize +0x28 (my first-guess offsets were wrong and even clobbered the +0x10 pointer).
+- #141: fix the offsets. `nvdriver_wddm.sys` 236,968 B SHA-256 5f4203148cca15039443fa2c8393534964f43c699fe0a3b944842bd5a28008a1, gate passed (largest stack 952 B). kd restarted with the normal loop script (all breakpoints cleared via the self-clearing script first). In-place load on the target VM only; stop on bugcheck/hang.
+
+---
+
 ## 0a122. #140 PLAN (2026-12-10)  `[A]` + `[VM]`  (user chose: keep building full WDDM)
 
 - `[VM]` kd via a self-clearing script (`bp DxgkLogInternalTriageEvent`, then `g; bc *; g` so a second break-in clears it; no stale bps): the failure chain is `DxgkCddPresentOnScreen` -> `ADAPTER_DISPLAY::DelayCreateCddAllocations` -> `CreateCddAllocations` -> `DXGDEVICE::CreateStandardAllocation` fails. `[A]` disasm: after `ADAPTER_RENDER::DdiGetStandardAllocationDriverData` succeeds, it fails when BOTH returned private-data sizes (alloc/resource) are zero. Our DDI was a stub returning SUCCESS without writing sizes, so `DxgkDdiCreateAllocation` (counter 0) was never called for the CDD primary and the apply is retried forever (the blinking).

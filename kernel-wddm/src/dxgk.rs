@@ -3037,8 +3037,11 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
         //   0x01 / 0x03 = local VRAM (pSystemMem == NULL)
         //   0x02 / 0x40 = SysMem; NVDX with seg_pref==2 uses VidMm-backed SysMem (pSystemMem==NULL),
         //                 while CUDA / 0x40 uses ExistingSysMem (pSystemMem!=NULL).
-        let sysmem_only = seg_pref == 2 || (seg_pref & 0x40) != 0;
-        let existing_sysmem = !is_nvdx && sysmem_only;
+        // Standard surfaces (primary/shadow/staging/GDI) go to the system-memory segment: `[VM]` #141 showed VidMm's
+        // CPU lock of a CpuVisible VRAM allocation (`MapInCpuVisibleSegment` -> `VIDMM_GLOBAL::Rotate`) dereferences
+        // a NULL per-allocation object we do not provide (bugcheck 0x7E). No scanout/GPU access of these yet.
+        let sysmem_only = std_geom.is_some() || seg_pref == 2 || (seg_pref & 0x40) != 0;
+        let existing_sysmem = !is_nvdx && std_geom.is_none() && sysmem_only;
         let handle = {
             let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
             match ctx.wddm_state.create_allocation(&WddmAllocationDesc {
@@ -3897,8 +3900,10 @@ fn std_alloc_bytes_per_pixel(format: u32) -> u32 {
 }
 
 /// `DxgkDdiGetStandardAllocationDriverData` (`DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA`: StandardAllocation +0x00,
-/// create-data pointer +0x08, AllocationPrivateDriverDataSize +0x10, pAllocationPrivateDriverData +0x18,
-/// ResourcePrivateDriverDataSize +0x20, pResourcePrivateDriverData +0x28). `[A]` kd (run #140):
+/// create-data pointer +0x08, pAllocationPrivateDriverData +0x10, AllocationPrivateDriverDataSize +0x18,
+/// pResourcePrivateDriverData +0x20, ResourcePrivateDriverDataSize +0x28 - pointer/size PAIRS; `[VM]` kd #140: the
+/// inbox Basic Display driver wrote its 0x60 at +0x18 while our first guess wrote +0x10 and clobbered the pointer).
+/// `[A]` kd (run #140):
 /// `DXGDEVICE::CreateStandardAllocation` fails the CDD primary-surface creation when BOTH returned sizes are zero
 /// (our old stub), so `DxgkDdiCreateAllocation` was never reached and CDD never presented.
 unsafe extern "system" fn dxgk_ddi_get_standard_allocation_driver_data(
@@ -3911,7 +3916,7 @@ unsafe extern "system" fn dxgk_ddi_get_standard_allocation_driver_data(
     let a = args.cast::<u8>();
     let kind = unsafe { a.cast::<u32>().read_unaligned() };
     let data = unsafe { a.add(0x08).cast::<*mut u32>().read_unaligned() };
-    let pdata = unsafe { a.add(0x18).cast::<*mut u32>().read_unaligned() };
+    let pdata = unsafe { a.add(0x10).cast::<*mut u32>().read_unaligned() };
     if !(1..=4).contains(&kind) || data.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
@@ -3925,10 +3930,10 @@ unsafe extern "system" fn dxgk_ddi_get_standard_allocation_driver_data(
     let bpp = std_alloc_bytes_per_pixel(format);
     let pitch = (width.saturating_mul(bpp) + 0xff) & !0xff;
     unsafe {
-        a.add(0x10)
+        a.add(0x18)
             .cast::<u32>()
             .write_unaligned(STD_ALLOC_PRIV_SIZE);
-        a.add(0x20).cast::<u32>().write_unaligned(0);
+        a.add(0x28).cast::<u32>().write_unaligned(0);
     }
     if !pdata.is_null() {
         let src = if kind == 1 {
