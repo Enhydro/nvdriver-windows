@@ -127,3 +127,30 @@ present-path stubs.
       only with explicit REA evidence in the inventory.
 - [ ] `tools/audit_wddm_stubs.py` regenerated inventory shows the
       non-implemented total trending 34 -> 0 with counts by class.
+
+## Phase 1 UMD & Phase 3 Control Panel Readiness
+
+Status tags are `[A]` (static audit) / `[V]` (offline tests) only;
+nothing here claims a live UMD build or VM display verification.
+
+- **CPL ABI coverage `[A]`** (`docs/CPL_ABI_COVERAGE.md`): 9/41 `KMD_*`
+  escapes fully covered (codec + kernel + CPL invoke), 12/41 with codec
+  evidence, 41/41 kernel-handled. `KMD_GET_PCI_LOCATION` and
+  `KMD_QUERY_NVENC_CAPS` reached full coverage in P3-3
+  (`KmdPciLocation` / `KmdNvencCaps` codecs + CPL queries);
+  `KMD_CUDA_GET_P2P_CAPS` still awaits its CPL query
+  (`codec_missing=29`, `cpl_missing=32` mechanically).
+- **UMD tooling `[V]`**: `tools/build_umd.ps1` (remote Windows build of
+  `umd/nvdriver-umd` → `nvdriver_umd64.dll`),
+  `tools/check_umd_module.py` (PE32+ DLL gate: `OpenAdapter10_2`
+  export, ASLR/NX hardening, zero proprietary imports),
+  `tools/stage_umd_inf.py` + `package_driver.ps1 -IncludeUmd`
+  (staged-INF rewrite passes `check_inf_hygiene.py` 5/5 with the UMD
+  allowlisted), and `tools/vfio/build-umd-and-cpl.sh`
+  (sync + remote build on `vm-debugger` only) are in place and covered
+  by the offline parity suite.
+- **Pending, honestly**: a live `nvdriver_umd64.dll` build on
+  `vm-debugger` and any VM-run verification (DWM/`D3D11CreateDevice`
+  outcome, present/scanout behavior) have **not** happened yet —
+  tooling readiness is not runtime evidence. The 34-stub DDI
+  burn-down above remains the KMD-side prerequisite list.
