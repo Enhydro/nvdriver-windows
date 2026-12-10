@@ -1,5 +1,10 @@
 //! Minimal dependency-free JSON encoding helpers for CLI responses.
 
+use crate::backend::{AdapterInfo, Telemetry, TuningLimits, TuningState};
+use crate::display::{DisplayTopology, PixelFormat};
+use crate::profiles::{ProfileSet, SETTING_SCHEMA};
+use std::collections::BTreeMap;
+
 pub fn quote(value: &str) -> String {
     let mut output = String::with_capacity(value.len() + 2);
     output.push('"');
@@ -25,6 +30,175 @@ pub fn command_result(command: &str, output: &str) -> String {
         quote(command),
         quote(output),
         lines
+    )
+}
+
+pub fn adapters(values: &[AdapterInfo]) -> String {
+    let items = values.iter().map(|v| format!(
+        "{{\"adapter_id\":{},\"name\":{},\"driver_version\":{},\"branch\":{},\"vram_total_mb\":{},\"vram_free_mb\":{},\"pci_location\":{},\"rebar_state\":{},\"tcc_mode_state\":{},\"power_state\":{},\"nvenc_sessions_max\":{}}}",
+        v.adapter_id, quote(&v.name), v.driver_version, quote(&v.branch), number(v.vram_total_mb), number(v.vram_free_mb),
+        v.pci_location.map_or_else(|| "null".to_owned(), |p| format!("{{\"domain\":{},\"bus\":{},\"device\":{}}}", p.domain,p.bus,p.device)),
+        number(v.rebar_state), number(v.tcc_mode_state.map(u32::from)), number(v.power_state.map(u32::from)), number(v.nvenc_sessions_max)
+    )).collect::<Vec<_>>().join(",");
+    format!("[{}]", items)
+}
+
+pub fn telemetry(adapter_id: u32, t: Telemetry) -> String {
+    format!("{{\"command\":\"telemetry\",\"ok\":true,\"adapter_id\":{},\"telemetry\":{{\"temp_c\":{},\"power_mw\":{},\"power_limit_mw\":{},\"fan_pct\":{},\"sm_clock_mhz\":{},\"mem_clock_mhz\":{},\"vram_used_mb\":{},\"vram_total_mb\":{},\"pstate\":{},\"gpu_util_pct\":{},\"mem_util_pct\":{},\"enc_util_pct\":{},\"dec_util_pct\":{},\"nvenc_sessions_max\":{}}}}}\n",
+        adapter_id, number(t.temp_c), number(t.power_mw), number(t.power_limit_mw), number(t.fan_pct), number(t.sm_clock_mhz), number(t.mem_clock_mhz), number(t.vram_used_mb), number(t.vram_total_mb), number(t.pstate), number(t.gpu_util_pct), number(t.mem_util_pct), number(t.enc_util_pct), number(t.dec_util_pct), number(t.nvenc_sessions_max))
+}
+
+pub fn topology(topology: &DisplayTopology) -> String {
+    let sources = topology.sources.iter().map(|s| format!("{{\"source_id\":{},\"target_id\":{},\"name\":{},\"active\":{},\"width\":{},\"height\":{},\"refresh_num\":{},\"refresh_den\":{},\"format\":{},\"hdr_enabled\":{},\"vrr_enabled\":{},\"advanced_color_supported\":{},\"advanced_color_enabled\":{},\"wide_color_enforced\":{},\"bits_per_color_channel\":{}}}",
+        s.source_id,s.target_id,quote(&s.name),s.active,s.mode.width,s.mode.height,s.mode.refresh_num,s.mode.refresh_den,quote(match s.mode.format {PixelFormat::Rgb8=>"Rgb8",PixelFormat::Rgb10=>"Rgb10",PixelFormat::ScRgb16Float=>"ScRgb16Float",PixelFormat::Other(_)=>"Other"}),s.hdr_enabled,s.vrr_enabled,bool_opt(s.advanced_color_supported),bool_opt(s.advanced_color_enabled),bool_opt(s.wide_color_enforced),number(s.bits_per_color_channel))).collect::<Vec<_>>().join(",");
+    let target_ids = topology
+        .sources
+        .iter()
+        .map(|s| s.target_id)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let paths = topology
+        .sources
+        .iter()
+        .map(|s| {
+            format!(
+                "{{\"source_id\":{},\"target_id\":{},\"active\":{}}}",
+                s.source_id, s.target_id, s.active
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{\"command\":\"display\",\"ok\":true,\"topology\":{{\"sources\":[{}],\"targets\":[{}],\"paths\":[{}]}}}}\n",sources,target_ids,paths)
+}
+
+pub fn profiles(profile: &ProfileSet, action: &str, other: Option<&ProfileSet>) -> String {
+    let schema = if action == "schema" {
+        format!(
+            "[{}]",
+            SETTING_SCHEMA
+                .iter()
+                .map(|(key, rules)| format!(
+                    "{{\"key\":{},\"rules\":{}}}",
+                    quote(key),
+                    quote(rules)
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    } else {
+        "[]".to_owned()
+    };
+    let diffs = other.map_or_else(
+        || "[]".to_owned(),
+        |other| profile_diff_json(other, profile),
+    );
+    format!("{{\"command\":\"profiles\",\"ok\":true,\"action\":{},\"global\":{},\"applications\":{},\"schema\":{},\"diffs\":{}}}\n", quote(action), settings(&profile.global), apps(&profile.applications), schema, diffs)
+}
+
+fn profile_diff_json(before: &ProfileSet, after: &ProfileSet) -> String {
+    let mut entries = Vec::new();
+    diff_scope(&mut entries, "global", &before.global, &after.global);
+    let applications = before
+        .applications
+        .keys()
+        .chain(after.applications.keys())
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    for exe in applications {
+        let empty = BTreeMap::new();
+        diff_scope(
+            &mut entries,
+            &exe,
+            before.applications.get(&exe).unwrap_or(&empty),
+            after.applications.get(&exe).unwrap_or(&empty),
+        );
+    }
+    format!("[{}]", entries.join(","))
+}
+
+fn diff_scope(
+    entries: &mut Vec<String>,
+    scope: &str,
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+) {
+    let keys = before
+        .keys()
+        .chain(after.keys())
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    for key in keys {
+        if before.get(&key) != after.get(&key) {
+            let prior = before
+                .get(&key)
+                .map_or_else(|| "null".to_owned(), |v| quote(v));
+            let next = after
+                .get(&key)
+                .map_or_else(|| "null".to_owned(), |v| quote(v));
+            entries.push(format!(
+                "{{\"scope\":{},\"key\":{},\"before\":{},\"after\":{}}}",
+                quote(scope),
+                quote(&key),
+                prior,
+                next
+            ));
+        }
+    }
+}
+
+pub fn unlocks(adapter_id: u32, values: &[String]) -> String {
+    format!(
+        "{{\"command\":\"unlocks\",\"ok\":true,\"adapter_id\":{},\"controls\":[{}]}}\n",
+        adapter_id,
+        values
+            .iter()
+            .map(|v| quote(v))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+pub fn tuning(state: Option<TuningState>, limits: Option<TuningLimits>, message: &str) -> String {
+    let state = state.map_or_else(
+        || "null".to_owned(),
+        |s| {
+            format!(
+                "{{\"power_limit_mw\":{},\"fan_pct\":{},\"sm_clock_mhz\":{},\"mem_clock_mhz\":{}}}",
+                s.power_limit_mw, s.fan_pct, s.sm_clock_mhz, s.mem_clock_mhz
+            )
+        },
+    );
+    let limits = limits.map_or_else(||"null".to_owned(),|v|format!("{{\"min_power_mw\":{},\"max_power_mw\":{},\"max_fan_pct\":{},\"max_sm_clock_mhz\":{},\"max_mem_clock_mhz\":{}}}",v.min_power_mw,v.max_power_mw,v.max_fan_pct,v.max_sm_clock_mhz,v.max_mem_clock_mhz));
+    format!("{{\"command\":\"tuning\",\"ok\":true,\"writes_enabled\":false,\"state\":{},\"limits\":{},\"message\":{}}}\n",state,limits,quote(message))
+}
+
+fn number(value: Option<u32>) -> String {
+    value.map_or_else(|| "null".to_owned(), |v| v.to_string())
+}
+fn bool_opt(value: Option<bool>) -> String {
+    value.map_or_else(|| "null".to_owned(), |v| v.to_string())
+}
+fn settings(values: &BTreeMap<String, String>) -> String {
+    format!(
+        "{{{}}}",
+        values
+            .iter()
+            .map(|(k, v)| format!("{}:{}", quote(k), quote(v)))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+fn apps(values: &BTreeMap<String, BTreeMap<String, String>>) -> String {
+    format!(
+        "{{{}}}",
+        values
+            .iter()
+            .map(|(k, v)| format!("{}:{}", quote(k), settings(v)))
+            .collect::<Vec<_>>()
+            .join(",")
     )
 }
 

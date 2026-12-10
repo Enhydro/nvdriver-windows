@@ -117,6 +117,47 @@ pub fn validate_setting(key: &str, value: &str) -> Result<(), ProfileError> {
     Ok(())
 }
 
+pub fn apply_preset(profile: &mut ProfileSet, name: &str) -> Result<(), ProfileError> {
+    let values: &[(&str, &str)] = match name {
+        "balanced" => &[
+            ("power_management_mode", "optimal_power"),
+            ("low_latency_mode", "off"),
+            ("texture_filtering_quality", "quality"),
+            ("threaded_optimization", "auto"),
+            ("vertical_sync", "application_controlled"),
+        ],
+        "performance" => &[
+            ("power_management_mode", "prefer_maximum_performance"),
+            ("low_latency_mode", "off"),
+            ("texture_filtering_quality", "performance"),
+            ("threaded_optimization", "auto"),
+            ("vertical_sync", "off"),
+        ],
+        "quality" => &[
+            ("power_management_mode", "optimal_power"),
+            ("low_latency_mode", "off"),
+            ("texture_filtering_quality", "high_quality"),
+            ("anisotropic_filtering", "16x"),
+            ("vertical_sync", "application_controlled"),
+        ],
+        "low_latency" => &[
+            ("power_management_mode", "prefer_maximum_performance"),
+            ("low_latency_mode", "ultra"),
+            ("texture_filtering_quality", "quality"),
+            ("vertical_sync", "off"),
+        ],
+        _ => {
+            return Err(ProfileError(
+                "preset must be balanced, performance, quality, or low_latency".to_owned(),
+            ))
+        }
+    };
+    for (key, value) in values {
+        profile.set_global(key, value)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProfileSet {
     pub global: BTreeMap<String, String>,
@@ -525,5 +566,16 @@ mod tests {
         assert!(profile.set_global("low_latency_mode", "sometimes").is_err());
         assert!(profile.set_global("vr_pre_rendered_frames", "0").is_err());
         assert_eq!(ProfileSet::parse(&profile.serialize()).unwrap(), profile);
+    }
+
+    #[test]
+    fn named_presets_apply_only_validated_local_settings() {
+        let mut profile = ProfileSet::default();
+        apply_preset(&mut profile, "low_latency").unwrap();
+        assert_eq!(
+            profile.global.get("low_latency_mode").map(String::as_str),
+            Some("ultra")
+        );
+        assert!(apply_preset(&mut profile, "turbo").is_err());
     }
 }

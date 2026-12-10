@@ -28,21 +28,98 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         }
     }
     let command = filtered.first().map(String::as_str).unwrap_or("help");
+    if json {
+        return typed_json(command, &filtered[1..], backend, profile_file.as_deref());
+    }
     let result = match command {
         "help" | "--help" | "-h" => Ok(help()),
         "info" => info(backend),
         "telemetry" => telemetry(backend, filtered.get(1)),
-        "display" => display(backend, filtered.get(1)),
+        "display" => display(backend, &filtered[1..]),
         "profiles" => profiles(&filtered[1..], profile_file.as_deref()),
         "unlocks" => unlocks(backend, filtered.get(1)),
         "tuning" => tuning(backend, filtered.get(1), &filtered[2..]),
         other => Err(format!("unknown command {other:?}\n\n{}", help())),
     }?;
-    if json {
-        Ok(crate::json::command_result(command, &result))
-    } else {
-        Ok(result)
+    Ok(result)
+}
+
+fn typed_json(
+    command: &str,
+    args: &[String],
+    backend: &mut dyn GpuControlBackend,
+    profile_path: Option<&std::path::Path>,
+) -> Result<String, String> {
+    match command {
+        "info" => {
+            let values = backend.enumerate_adapters().map_err(display_error)?;
+            Ok(format!(
+                "{{\"command\":\"info\",\"ok\":true,\"adapters\":{}}}\n",
+                crate::json::adapters(&values)
+            ))
+        }
+        "telemetry" => {
+            let id = resolve_adapter(backend, args.first())?;
+            Ok(crate::json::telemetry(
+                id,
+                backend.telemetry(id).map_err(display_error)?,
+            ))
+        }
+        "display" => {
+            if args.first().is_some_and(|a| a == "check") {
+                let plan = parse_display_plan(args)?;
+                let body = format!("{{\"command\":\"display\",\"ok\":true,\"writes_enabled\":false,\"mode_plan\":{{\"width\":{},\"height\":{},\"refresh_hz\":{},\"format\":{},\"hdr10\":{},\"wide_color\":{},\"vrr\":{}", plan.mode.width,plan.mode.height,plan.mode.refresh_num,crate::json::quote(match plan.mode.format { crate::display::PixelFormat::Rgb8=>"Rgb8",crate::display::PixelFormat::Rgb10=>"Rgb10",crate::display::PixelFormat::ScRgb16Float=>"ScRgb16Float",crate::display::PixelFormat::Other(_)=>"Other"}),plan.hdr10,plan.wide_color,plan.vrr);
+                return Ok(format!("{body}}}}}\n"));
+            }
+            let topology = backend.display_topology().map_err(display_error)?;
+            topology.validate().map_err(|e| e.to_string())?;
+            Ok(crate::json::topology(&topology))
+        }
+        "profiles" => {
+            let action = args.first().map(String::as_str).unwrap_or("list");
+            profiles(args, profile_path)?;
+            let path = profile_path
+                .map(PathBuf::from)
+                .unwrap_or_else(profile_path_default);
+            let profile = load_profiles(&path)?;
+            let other = if action == "diff" {
+                Some(if let Some(other_path) = args.get(1) {
+                    load_profiles(std::path::Path::new(other_path))?
+                } else {
+                    ProfileSet::default()
+                })
+            } else {
+                None
+            };
+            Ok(crate::json::profiles(&profile, action, other.as_ref()))
+        }
+        "unlocks" => {
+            let id = resolve_adapter(backend, args.first())?;
+            let values = backend.unlock_status(id).map_err(display_error)?;
+            Ok(crate::json::unlocks(id, &values))
+        }
+        "tuning" => {
+            let id = resolve_adapter(backend, None)?;
+            let state = backend.tuning_state(id).ok();
+            let limits = backend.tuning_limits(id).ok();
+            let message = if args.first().is_some_and(|a| a == "check") {
+                let request = parse_tuning_request(&args[1..])?;
+                let limits = limits.ok_or("tuning limits unavailable")?;
+                crate::profiles::validate_tuning(request, limits).map_err(|e| e.to_string())?;
+                "request passes range validation; no setting was applied"
+            } else {
+                "read-only tuning snapshot; writes are disabled"
+            };
+            Ok(crate::json::tuning(state, limits, message))
+        }
+        other => Err(format!("unknown command {other:?}")),
     }
+}
+
+fn profile_path_default() -> PathBuf {
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(PROFILE_FILE)
 }
 
 fn help() -> String {
@@ -50,8 +127,8 @@ fn help() -> String {
         "nvdriver-cpl [--mock] [--json] <command> [--json]",
         "  info                          list NVIDIA adapters and driver details",
         "  telemetry [ADAPTER_ID]        read telemetry snapshot",
-        "  display [validate]            show CCD topology or validate the mock model",
-        "  profiles [list|validate|schema|reset|export|import|diff] inspect local profiles",
+        "  display [validate|check MODE] show CCD topology or validate a read-only mode plan",
+        "  profiles [list|schema|preset|reset|export|import|diff] inspect local profiles",
         "  profiles set global KEY VALUE",
         "  profiles set app EXE KEY VALUE",
         "  --profile-file PATH           select local profile persistence file",
@@ -143,7 +220,14 @@ fn format_telemetry(adapter_id: u32, value: Telemetry) -> String {
     )
 }
 
-fn display(backend: &mut dyn GpuControlBackend, action: Option<&String>) -> Result<String, String> {
+fn display(backend: &mut dyn GpuControlBackend, args: &[String]) -> Result<String, String> {
+    if args.first().is_some_and(|value| value == "check") {
+        let plan = parse_display_plan(args)?;
+        return Ok(format!(
+            "Mode plan valid: {}. This is validation only; no display configuration was changed.\n",
+            format_mode(plan.mode)
+        ));
+    }
     let topology = match backend.display_topology() {
         Ok(topology) => topology,
         Err(error) => {
@@ -154,7 +238,22 @@ fn display(backend: &mut dyn GpuControlBackend, action: Option<&String>) -> Resu
             ))
         }
     };
-    render_topology(&topology, action.is_some_and(|value| value == "validate"))
+    render_topology(
+        &topology,
+        args.first().is_some_and(|value| value == "validate"),
+    )
+}
+
+fn parse_display_plan(args: &[String]) -> Result<crate::display::DisplayModePlan, String> {
+    if args.len() < 2 || args.len() > 4 {
+        return Err("usage: display check WIDTHxHEIGHT@HZ [sdr|hdr10|wcg] [vrr=on|off]".to_owned());
+    }
+    let color = args
+        .get(2)
+        .filter(|value| !value.starts_with("vrr="))
+        .map(String::as_str);
+    let vrr = args.iter().find_map(|value| value.strip_prefix("vrr="));
+    crate::display::parse_mode_plan(&args[1], color, vrr).map_err(|error| error.to_string())
 }
 
 fn render_topology(topology: &DisplayTopology, validate: bool) -> Result<String, String> {
@@ -213,6 +312,12 @@ fn profiles(args: &[String], selected_path: Option<&std::path::Path>) -> Result<
             .iter()
             .map(|(key, rules)| format!("{key}: {rules}\n"))
             .collect()),
+        "preset" if args.len() == 2 => {
+            crate::profiles::apply_preset(&mut profile, &args[1])
+                .map_err(|error| error.to_string())?;
+            save_profiles(&path, &profile)?;
+            Ok(format!("Applied the {} profile preset to local profile {}. Nothing was applied to a live driver.\n", args[1], path.display()))
+        }
         "reset" => {
             match args.get(1).map(String::as_str) {
                 Some("global") if args.len() == 2 => profile.global.clear(),
@@ -551,8 +656,9 @@ mod tests {
                 &mut backend,
             )
             .unwrap();
-            assert!(result.starts_with("{\"command\":\"info\",\"output\":"));
-            assert!(result.contains("RTX 3070"));
+            assert!(result.starts_with("{\"command\":\"info\",\"ok\":true,\"adapters\":["));
+            assert!(result.contains("\"name\":\"NVIDIA GeForce RTX 3070 (mock)\""));
+            assert!(result.contains("\"vram_total_mb\":8192"));
         }
     }
 
@@ -613,5 +719,70 @@ mod tests {
             .contains("low_latency_mode"));
         let _ = std::fs::remove_file(active);
         let _ = std::fs::remove_file(exported);
+    }
+
+    #[test]
+    fn display_check_is_read_only_and_json_is_typed() {
+        let mut backend = MockBackend::default();
+        let plan = run(
+            &[
+                "display".to_owned(),
+                "check".to_owned(),
+                "3840x2160@120".to_owned(),
+                "hdr10".to_owned(),
+                "vrr=on".to_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(plan.contains("Mode plan valid"));
+        let json = run(
+            &[
+                "display".to_owned(),
+                "check".to_owned(),
+                "3840x2160@120".to_owned(),
+                "hdr10".to_owned(),
+                "vrr=on".to_owned(),
+                "--json".to_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(json.contains("\"mode_plan\":{\"width\":3840,\"height\":2160,\"refresh_hz\":120"));
+        assert!(json.contains("\"writes_enabled\":false"));
+        assert!(run(
+            &[
+                "display".to_owned(),
+                "check".to_owned(),
+                "100x100@0".to_owned()
+            ],
+            &mut backend
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn each_read_only_command_has_typed_json_domain_fields() {
+        let mut backend = MockBackend::default();
+        let call = |args: &[&str], backend: &mut MockBackend| {
+            run(
+                &args
+                    .iter()
+                    .map(|value| (*value).to_owned())
+                    .collect::<Vec<_>>(),
+                backend,
+            )
+            .unwrap()
+        };
+        assert!(
+            call(&["telemetry", "--json"], &mut backend).contains("\"telemetry\":{\"temp_c\":42")
+        );
+        assert!(call(&["display", "--json"], &mut backend).contains("\"topology\":{\"sources\":["));
+        assert!(call(&["profiles", "schema", "--json"], &mut backend)
+            .contains("\"schema\":[{\"key\":\"power_management_mode\""));
+        assert!(call(&["unlocks", "--json"], &mut backend).contains("\"controls\":["));
+        let tuning = call(&["tuning", "--json"], &mut backend);
+        assert!(tuning.contains("\"writes_enabled\":false"));
+        assert!(tuning.contains("\"state\":{\"power_limit_mw\":220000"));
     }
 }

@@ -73,20 +73,30 @@ Parity claim rule: **a UI control, a public constant, and an unlocked policy sta
 
 ## 6. CLI JSON, profile schema, and GUI state (Cycle 6)
 
-- **[V]** `--json` is accepted before or after a command. The dependency-free encoder emits a JSON object with `command`, an escaped `output` string, and a `lines` array for every supported command (`info`, `telemetry`, `display`, `profiles`, `unlocks`, `tuning`). Individual domain fields are currently represented as text lines and may be promoted to typed JSON fields in a later schema version.
+- **[V]** `--json` is accepted before or after a command. Cycle 7 replaces the prior text envelope with typed domain objects for adapter information, telemetry, display topology, profile data/schema/diffs, unlock controls, and tuning state/limits. Tuning and display plans explicitly report `writes_enabled: false` where applicable.
 - **[A]** The profile catalog is a clean-room UI schema, not a claim about NVAPI numeric enums or registry encodings. It validates the named enum/range settings listed in `profiles schema`; unknown custom keys remain supported under the existing key/value syntax rules.
 - **[V]** Profile version 1 INI serialization remains unchanged. `profiles reset global`, `profiles reset app EXE`, `profiles export PATH`, `profiles import PATH`, and `profiles diff [PATH]` operate on local files only. `diff` compares the selected profile against an optional file; without a path it compares against an empty profile.
 - **[V]** The GUI view model provides selected-adapter telemetry, profile setting selection/cycling, and profile-file save/reload helpers. A sixth Tuning page states that live writes are disabled. Windows code requests a 1000 ms `WM_TIMER` and refreshes read-only backend data; Windows-target compilation/runtime behavior remains unverified here.
 - **[A]** The timer currently reconnects through `WinBackend` on each tick; mock GUI mode is useful for initial/offline rendering but the timer refresh path is intended for the real Windows backend.
 
+## 7. Presets, display mode plans, and interactive controls (Cycle 7)
+
+- **[V]** `profiles preset balanced|performance|quality|low_latency` validates and stores clean-room profile strings in the existing INI file. Presets are local recommendations and do not assert matching NVIDIA driver registry values or activate settings in a live driver.
+- **[V]** `display check WIDTHxHEIGHT@HZ [sdr|hdr10|wcg] [vrr=on|off]` checks dimensions, refresh, pixel format, and HDR10 consistency in the model. It never calls `SetDisplayConfig` or changes a mode.
+- **[A]** GUI buttons provide adapter cycling, immediate read-only refresh, a 1 s auto-refresh toggle, profile setting selection/value cycling, and local save/reload. The controls use the same `GuiState` methods covered by host tests. Native Windows button behavior remains pending a Windows-target build/runtime check.
+- **[A]** Integer-Hz mode-plan input is intentionally limited to a conservative model validator; it does not enumerate monitor-supported modes or prove a requested mode is available.
+
 ```text
 nvdriver-cpl [--mock] [--profile-file PATH] info
 nvdriver-cpl [--mock] [--profile-file PATH] telemetry [ADAPTER_ID]
 nvdriver-cpl [--mock] [--profile-file PATH] display [validate]
-nvdriver-cpl [--mock] [--profile-file PATH] profiles [list|validate|set ...]
+nvdriver-cpl [--mock] [--profile-file PATH] display check 3840x2160@120 hdr10 vrr=on
+nvdriver-cpl [--mock] [--profile-file PATH] profiles [list|schema|preset NAME|reset|export|import|diff|set ...]
 nvdriver-cpl [--mock] [--profile-file PATH] unlocks [ADAPTER_ID]
 nvdriver-cpl [--mock] [--profile-file PATH] tuning [show|check ...]
 nvdriver-cpl gui
+nvdriver-cpl --json info
+nvdriver-cpl telemetry --json
 ```
 
 ## 6. Cycle 1 CLI behavior

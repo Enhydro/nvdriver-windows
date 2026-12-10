@@ -37,6 +37,81 @@ pub struct DisplayTopology {
     pub sources: Vec<DisplaySource>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayModePlan {
+    pub mode: DisplayMode,
+    pub hdr10: bool,
+    pub wide_color: bool,
+    pub vrr: bool,
+}
+
+impl DisplayModePlan {
+    pub fn validate(self) -> Result<(), DisplayValidationError> {
+        validate_mode(self.mode)?;
+        if self.hdr10 && self.mode.format != PixelFormat::Rgb10 {
+            return Err(DisplayValidationError(
+                "HDR10 plans require an RGB10 mode".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn parse_mode_plan(
+    spec: &str,
+    color: Option<&str>,
+    vrr: Option<&str>,
+) -> Result<DisplayModePlan, DisplayValidationError> {
+    let (resolution, hz) = spec
+        .split_once('@')
+        .ok_or_else(|| DisplayValidationError("expected WIDTHxHEIGHT@HZ".to_owned()))?;
+    let (width, height) = resolution
+        .split_once('x')
+        .ok_or_else(|| DisplayValidationError("expected WIDTHxHEIGHT@HZ".to_owned()))?;
+    let width = width
+        .parse::<u32>()
+        .map_err(|_| DisplayValidationError("invalid mode width".to_owned()))?;
+    let height = height
+        .parse::<u32>()
+        .map_err(|_| DisplayValidationError("invalid mode height".to_owned()))?;
+    let refresh = hz
+        .parse::<u32>()
+        .map_err(|_| DisplayValidationError("refresh must be an integer Hz value".to_owned()))?;
+    let (format, hdr10, wide_color) = match color.unwrap_or("sdr") {
+        "sdr" => (PixelFormat::Rgb8, false, false),
+        "hdr10" => (PixelFormat::Rgb10, true, true),
+        "wcg" => (PixelFormat::ScRgb16Float, false, true),
+        _ => {
+            return Err(DisplayValidationError(
+                "color must be sdr, hdr10, or wcg".to_owned(),
+            ))
+        }
+    };
+    let vrr = match vrr.unwrap_or("off") {
+        "on" | "vrr=on" => true,
+        "off" | "vrr=off" => false,
+        _ => {
+            return Err(DisplayValidationError(
+                "VRR option must be vrr=on or vrr=off".to_owned(),
+            ))
+        }
+    };
+    let plan = DisplayModePlan {
+        mode: DisplayMode {
+            width,
+            height,
+            refresh_num: refresh,
+            refresh_den: 1,
+            format,
+        },
+        hdr10,
+        wide_color,
+        vrr,
+    };
+    plan.validate()?;
+    Ok(plan)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayValidationError(pub String);
 
@@ -193,5 +268,14 @@ mod tests {
         second.target_id = 257;
         topology.sources.push(second);
         assert!(topology.validate().is_ok());
+    }
+
+    #[test]
+    fn validates_mode_plans_without_applying_them() {
+        let plan = parse_mode_plan("3840x2160@120", Some("hdr10"), Some("vrr=on")).unwrap();
+        assert!(plan.hdr10 && plan.vrr);
+        assert!(parse_mode_plan("1920x1080@60", Some("sdr"), Some("vrr=off")).is_ok());
+        assert!(parse_mode_plan("1920x1080@60", Some("hdr10"), Some("vrr=maybe")).is_err());
+        assert!(parse_mode_plan("10x10@60", None, None).is_err());
     }
 }

@@ -48,6 +48,7 @@ pub struct GuiState {
     pub selected_adapter_id: Option<u32>,
     pub selected_profile_setting: usize,
     pub profile_file: Option<PathBuf>,
+    pub auto_refresh: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,17 +152,15 @@ impl GuiState {
     }
 
     pub fn save_profile_file(&self, path: Option<&std::path::Path>) -> Result<(), String> {
-        let path = path
-            .or(self.profile_file.as_deref())
-            .ok_or("profile file path is not configured")?;
+        let default = PathBuf::from(".nvdriver-cpl-profiles.ini");
+        let path = path.or(self.profile_file.as_deref()).unwrap_or(&default);
         std::fs::write(path, self.profiles.serialize())
             .map_err(|error| format!("write {}: {error}", path.display()))
     }
 
     pub fn reload_profile_file(&mut self, path: Option<&std::path::Path>) -> Result<(), String> {
-        let path = path
-            .or(self.profile_file.as_deref())
-            .ok_or("profile file path is not configured")?;
+        let default = PathBuf::from(".nvdriver-cpl-profiles.ini");
+        let path = path.or(self.profile_file.as_deref()).unwrap_or(&default);
         let content = std::fs::read_to_string(path)
             .map_err(|error| format!("read {}: {error}", path.display()))?;
         self.profiles = ProfileSet::parse(&content).map_err(|error| error.to_string())?;
@@ -225,7 +224,15 @@ impl GuiState {
                 .as_ref()
                 .map(render_display)
                 .unwrap_or_else(|| vec!["Windows CCD display query unavailable".to_owned()]),
-            NavPage::Profiles => render_profiles(&self.profiles),
+            NavPage::Profiles => {
+                let mut lines = render_profiles(&self.profiles);
+                if let Some((key, rules)) = crate::profiles::SETTING_SCHEMA.get(self.selected_profile_setting) {
+                    lines.push(format!("Selected setting: {key} ({rules})"));
+                    lines.push(format!("Selected adapter: {}", self.selected_adapter_id.map_or_else(|| "unavailable".to_owned(), |id| format!("{id:#x}"))));
+                    lines.push("Cycle Value edits the local Global profile; Save/Reload use the profile file.".to_owned());
+                }
+                lines
+            }
             NavPage::VideoAndUnlocks => self.unlocks.clone(),
             NavPage::Tuning => vec!["Live fan, power, and clock writes are disabled until verified KMD write escapes exist.".to_owned()],
         };
@@ -342,6 +349,7 @@ mod win32 {
     type Lparam = isize;
     const WM_DESTROY: u32 = 2;
     const WM_PAINT: u32 = 0x000f;
+    const WM_COMMAND: u32 = 0x0111;
     const WM_LBUTTONDOWN: u32 = 0x0201;
     const WM_TIMER: u32 = 0x0113;
     const GWLP_USERDATA: i32 = -21;
@@ -436,10 +444,40 @@ mod win32 {
             }
             return Err("CreateWindowExW failed".to_owned());
         }
+        for (id, label, x) in [
+            (100usize, "Next Adapter", 18),
+            (101, "Refresh Now", 150),
+            (102, "Auto-Refresh (1s)", 282),
+            (110, "Next Setting", 445),
+            (111, "Cycle Value", 577),
+            (112, "Save", 709),
+            (113, "Reload", 797),
+        ] {
+            let class: Vec<u16> = "BUTTON\0".encode_utf16().collect();
+            let text: Vec<u16> = format!("{label}\0").encode_utf16().collect();
+            unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    text.as_ptr(),
+                    0x5000_0000,
+                    x,
+                    565,
+                    124,
+                    30,
+                    hwnd,
+                    id as *mut c_void,
+                    instance,
+                    ptr::null_mut(),
+                );
+            }
+        }
         unsafe {
             ShowWindow(hwnd, 1);
             UpdateWindow(hwnd);
-            SetTimer(hwnd, 1, 1000, None);
+            if state.auto_refresh {
+                SetTimer(hwnd, 1, 1000, None);
+            }
         }
         let mut message = Msg::default();
         while unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } > 0 {
@@ -465,7 +503,71 @@ mod win32 {
         }
         let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut GuiState };
         match message {
-            WM_TIMER if !state_ptr.is_null() => {
+            WM_COMMAND if !state_ptr.is_null() => {
+                let state = unsafe { &mut *state_ptr };
+                match wparam & 0xffff {
+                    100 => {
+                        if !state.adapters.is_empty() {
+                            let next = state
+                                .selected_adapter_id
+                                .and_then(|id| {
+                                    state.adapters.iter().position(|a| a.adapter_id == id)
+                                })
+                                .map_or(0, |i| (i + 1) % state.adapters.len());
+                            if let Ok(mut backend) = crate::backend::WinBackend::connect() {
+                                let _ = state
+                                    .select_adapter(state.adapters[next].adapter_id, &mut backend);
+                            }
+                        }
+                    }
+                    101 => {
+                        if let Ok(mut backend) = crate::backend::WinBackend::connect() {
+                            state.refresh(&mut backend);
+                        }
+                    }
+                    102 => {
+                        state.auto_refresh = !state.auto_refresh;
+                        unsafe {
+                            if state.auto_refresh {
+                                SetTimer(hwnd, 1, 1000, None);
+                            } else {
+                                KillTimer(hwnd, 1);
+                            }
+                        }
+                        state.status = format!(
+                            "Auto-refresh {}",
+                            if state.auto_refresh {
+                                "enabled"
+                            } else {
+                                "disabled"
+                            }
+                        );
+                    }
+                    110 => {
+                        let next = (state.selected_profile_setting + 1)
+                            % crate::profiles::SETTING_SCHEMA.len();
+                        let _ = state.select_profile_setting(next);
+                    }
+                    111 => match state.cycle_profile_setting() {
+                        Ok(()) => state.status = "Profile value cycled locally".to_owned(),
+                        Err(error) => state.status = error,
+                    },
+                    112 => match state.save_profile_file(None) {
+                        Ok(()) => state.status = "Profile saved locally".to_owned(),
+                        Err(error) => state.status = error,
+                    },
+                    113 => match state.reload_profile_file(None) {
+                        Ok(()) => state.status = "Profile reloaded locally".to_owned(),
+                        Err(error) => state.status = error,
+                    },
+                    _ => {}
+                }
+                unsafe {
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                }
+                0
+            }
+            WM_TIMER if !state_ptr.is_null() && unsafe { (*state_ptr).auto_refresh } => {
                 if let Ok(mut backend) = crate::backend::WinBackend::connect() {
                     unsafe {
                         (*state_ptr).refresh(&mut backend);
