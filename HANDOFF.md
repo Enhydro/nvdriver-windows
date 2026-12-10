@@ -35,6 +35,14 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a139. P1-5 REA result (2026-12-10)  `[VM]` `[A]`
+
+- `[VM]` inner HRESULT of the failing `D3D11CreateDevice(our adapter, D3D_DRIVER_TYPE_UNKNOWN)` is `0x887A0004` (DXGI_ERROR_UNSUPPORTED), read from the dump (`C:\dwm.dmp` on vm-debugger). `[A]` `CreateD3D11Device` has no WARP fallback; vendor id picks the fail-fast code (0x10DE -> 0x889800B3).
+- `[A]` WDK 10.0.26100.0 search: no Full-WDDM capability routes DWM to WARP; only the display-only (KMDOD) model does, which is excluded. => Branch B: a D3D11 UMD is required. Contract and x64 ABI notes: `docs/UMD_D3D11_CONTRACT.md`. KMD review items recorded there: `WddmDeviceCaps` 0x2400 vs `WDDMVersion` 0x2600, zero `PresentationCaps`, no VSync `DxgkCbNotifyInterrupt`.
+- Target cleanup done: `C:\dumps` and the `LocalDumps\dwm.exe` key removed; `C:\dwm.dmp` kept on vm-debugger. No driver load this cycle (target still runs #152 SHA be16f918...; refined decode build c696a762... is gated but not loaded).
+
+---
+
 ## 0a138. ROOT CAUSE of the blink (2026-12-10)  `[VM]` `[A]`
 
 - `[VM]` dwm.exe is in a crash loop (one crash every ~2-4 s, all identical): `dwmcore.dll+0x236dc6`, exception 0x889800B3, `Dwminit` exit 0x889800b3. cdb on a full dwm dump (WER LocalDumps enabled on the target: `C:\dumps`, `DumpType=2`) gives: `KERNELBASE!RaiseFailFastException <- dwmcore!MilFailFastForHR <- CFailFastError::~CFailFastError <- dwmcore!CD3DDevice::CreateD3D11Device+0x1b6 <- CD3DDevice::Create <- CDeviceManager::CreateNewDevice/GetDevice <- CLegacyRenderTarget::EnsureSwapChain <- CheckOcclusionState <- CComposition::PreRender`. `!error 889800b3` = "DWM failed to create an nVidia graphics device". Each respawn re-submits `NtUserSetDisplayConfig(0x380A0)`, which is the blink. It is NOT a VidPn/ConnectionChangeId/QueryConnectionChange problem (#150/#151 changed nothing).
