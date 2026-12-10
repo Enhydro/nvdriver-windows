@@ -2371,10 +2371,26 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt2(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
-    let enable = arg.interrupt_state != 0;
-    let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-    let _ = ctx.display.control_vsync(0, enable);
-    NtStatus::from_nv_status(ctx.wddm_state.control_interrupt(arg.interrupt_type, enable)).raw()
+    // `[A]` WDK: DXGK_INTERRUPT_STATE / DXGK_CRTC_VSYNC_STATE both use 0 = ENABLE (1 = disable keep phase,
+    // 2 = disable no phase); the old code read nonzero as enable.
+    let enable = arg.interrupt_state == 0;
+    let st = {
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        let _ = ctx.display.control_vsync(0, enable);
+        ctx.wddm_state.control_interrupt(arg.interrupt_type, enable)
+    };
+    if arg.interrupt_type == kmdod::vsync::INTERRUPT_CRTC_VSYNC {
+        // No display interrupt wired up yet: a 60 Hz timer stands in for the scan-out vblank (same technique as
+        // the display-only path; panel refresh is inherited from the firmware modeset). PASSIVE_LEVEL here.
+        unsafe {
+            kmdod::vsync::control_type(
+                miniport_device_context.cast(),
+                enable,
+                kmdod::vsync::INTERRUPT_CRTC_VSYNC,
+            )
+        };
+    }
+    NtStatus::from_nv_status(st).raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_control_interrupt3(

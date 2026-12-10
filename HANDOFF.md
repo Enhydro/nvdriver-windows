@@ -35,6 +35,22 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a119. #138 result: BUGCHECK 0x119 / #139 prepared (2026-12-10)  `[VM]` + `[A]`
+
+- #138 `[VM]`: loaded in place; the target bugchecked `VIDEO_SCHEDULER_INTERNAL_ERROR` 0x119, params (6, ffff808a80fe3000, 0, 0). WDK: param1 0x6 = DRIVER_INVALID_ADAPTER_MASK ("NULL PhysicalAdapterMask for interrupt raised on multi-adapter GPU"). The user saw a black screen (the crash).
+- Likely cause `[A]` (not yet verified): the notify buffer I passed to `DxgkCbNotifyInterrupt` was the 0x40-byte `DxgkArgCbNotifyInterruptData`, but the real `DXGKARGCB_NOTIFY_INTERRUPT_DATA` is longer and `Flags` (ValidPhysicalAdapterMask) sits after the union, so dxgkrnl read stack garbage as flags with a zero mask. The display-only VSync (type 5) never hit it because that arm and flags were fine by luck.
+- #139 (gated, NOT loaded): zeroed 0x100-byte buffer for the VSync notify. `nvdriver_wddm.sys` 235,944 B SHA-256 35658dc2f9c83248ba044df8dedc92466c54db5b800e8777079c4430b72c5c6f, gate passed (largest stack 952 B). Needs a target restart first (bugchecked VM, user approval required for QEMU stop + relaunch). Other callers of `DxgkArgCbNotifyInterruptData` (DMA completed/preempted notify) have the same truncated-buffer risk and should be audited.
+
+---
+
+## 0a118. #138 PLAN (2026-12-10)  `[A]` + `[VM]`
+
+- `[A]` WDK docs (haiku web-fetch): `DXGK_INTERRUPT_TYPE` CRTC_VSYNC = 3; `DXGKARG_CONTROLINTERRUPT2` = {type, union{DXGK_INTERRUPT_STATE | DXGK_CRTC_VSYNC_STATE}} where 0 = ENABLE, 1 = disable keep phase, 2 = disable no phase. The observed `CtrlInt2 a=3 b=0/1/2` is therefore enable/disable of CRTC vsync, and our `dxgk_ddi_control_interrupt2` read it inverted (nonzero = enable). `CrtcVsync` notify data: VidPnTargetId +0x08, PhysicalAddress +0x10 (must be non-NULL), PhysicalAdapterMask +0x18; ISR/`DxgkCbSynchronizeExecution` DIRQL notify + `DxgkCbQueueDpc`, DPC calls `DxgkCbNotifyDpc` (already done in `dxgk_ddi_dpc_routine`).
+- #138: fix the enable decode (`state == 0`), and drive the existing 60 Hz software VSync timer (`kmdod/vsync.rs`, now parameterised by interrupt type) with `DXGK_INTERRUPT_CRTC_VSYNC` for the full miniport target 0x100 (PhysicalAddress 0x1000 placeholder). Timer start/stop happens at PASSIVE outside the state lock. Hypothesis: dxgkrnl's apply/visibility sequence waits for vsync, hence the black blinking; unverified until run.
+- `nvdriver_wddm.sys` 235,944 B SHA-256 a826d0106ad08d67b9c048f805001d10c69e2c480aed1de30897243ee24b7cb2, gate passed (GATE_EXIT=0, largest stack 952 B). In-place load on the target VM only, kd attached with no breakpoints armed and no break-in sent; stop on bugcheck/hang.
+
+---
+
 ## 0a117. #137 blinking diagnosis (2026-12-10)  `[VM]` + user report
 
 - User: second display works but "constantly blinking black", "like the adapter is constantly resetting". Target froze once because I sent two kd break-ins (second halts the target; a kd restart resumes it).

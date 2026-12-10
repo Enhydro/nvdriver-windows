@@ -19,6 +19,10 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 /// `DXGK_INTERRUPT_DISPLAYONLY_VSYNC`.
 pub const INTERRUPT_DISPLAYONLY_VSYNC: u32 = 5;
+/// `DXGK_INTERRUPT_CRTC_VSYNC` (full WDDM miniport).
+pub const INTERRUPT_CRTC_VSYNC: u32 = 3;
+/// Interrupt type delivered by the timer (3 for the full miniport, 5 for display-only).
+static ITYPE: AtomicU32 = AtomicU32::new(INTERRUPT_DISPLAYONLY_VSYNC);
 /// VidPn target id reported by `ChildRelations` (see `KdEnum` dump: target `0x100`).
 const TARGET_ID: u32 = 0x100;
 const TIMER_OFF: usize = 0;
@@ -37,17 +41,21 @@ unsafe extern "system" fn sync_notify(_context: Pvoid) -> u8 {
         return 0;
     }
     let ctx = unsafe { &*ctx };
-    let mut data = DxgkArgCbNotifyInterruptData {
-        interrupt_type: INTERRUPT_DISPLAYONLY_VSYNC,
-        _pad0: 0,
-        submission_fence_id: TARGET_ID, // union arm +0x08: DisplayOnlyVsync.VidPnTargetId
-        node_ordinal: 0,
-        engine_ordinal: 0,
-        _pad1: 0,
-        payload_tail: [0; 5],
-    };
+    let itype = ITYPE.load(Ordering::Acquire);
+    // `DXGKARGCB_NOTIFY_INTERRUPT_DATA` is much larger than the 0x40 bytes of `DxgkArgCbNotifyInterruptData`
+    // (the union has many arms and `Flags` follows it), and dxgkrnl reads `Flags` (ValidPhysicalAdapterMask).
+    // A truncated stack copy let it read garbage: bugcheck 0x119 param1=6 (NULL PhysicalAdapterMask) in #138.
+    // Use a zeroed 0x100-byte buffer. Union arm +0x08: DisplayOnlyVsync/CrtcVsync.VidPnTargetId; CrtcVsync also has
+    // PhysicalAddress at +0x10 (dxgkrnl expects non-NULL) and PhysicalAdapterMask at +0x18 (0).
+    let mut buf = [0u64; 32];
+    buf[0] = u64::from(itype);
+    buf[1] = u64::from(TARGET_ID);
+    if itype == INTERRUPT_CRTC_VSYNC {
+        buf[2] = 0x1000;
+    }
+    let data = buf.as_mut_ptr().cast::<DxgkArgCbNotifyInterruptData>();
     if let Some(notify) = ctx.dxgk_interface.dxgk_cb_notify_interrupt {
-        unsafe { notify(ctx.dxgk_interface.device_handle, &mut data) };
+        unsafe { notify(ctx.dxgk_interface.device_handle, data) };
     }
     if let Some(queue) = ctx.dxgk_interface.dxgk_cb_queue_dpc {
         unsafe { queue(ctx.dxgk_interface.device_handle) };
@@ -83,9 +91,18 @@ unsafe extern "system" fn timer_dpc(_dpc: Pvoid, _ctx: Pvoid, _a1: Pvoid, _a2: P
     }
 }
 
-/// Starts (`enable`) or stops the 60 Hz VSync timer for `ctx`.
+/// Starts (`enable`) or stops the 60 Hz display-only VSync timer for `ctx`.
 pub unsafe fn control(ctx: *mut WddmAdapterContext, enable: bool) {
-    klog::record(b"KdVsCtl", u64::from(enable), 0, 0, 0);
+    unsafe { control_type(ctx, enable, INTERRUPT_DISPLAYONLY_VSYNC) }
+}
+
+/// Starts or stops the 60 Hz software VSync timer delivering interrupt type `itype`.
+/// Must be called at PASSIVE_LEVEL (stop flushes queued DPCs).
+pub unsafe fn control_type(ctx: *mut WddmAdapterContext, enable: bool, itype: u32) {
+    klog::record(b"KdVsCtl", u64::from(enable), u64::from(itype), 0, 0);
+    if enable {
+        ITYPE.store(itype, Ordering::Release);
+    }
     if enable {
         if RUNNING.load(Ordering::Acquire) {
             return;
