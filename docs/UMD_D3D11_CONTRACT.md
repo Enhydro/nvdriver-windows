@@ -64,8 +64,8 @@ adapter needs a D3D11-capable UMD (Branch B).** (A negative search is not a proo
 
 ## 3. UMD entry-point ABI (WDK 10.0.26100.0, x64)
 
-`[A]` Offsets below are computed from the declared field order of `d3d10umddi.h` / `dxgiddi.h`; they have not been
-compiled against a header (no layout test yet). Pointers are 8 B, `UINT` 4 B, natural alignment.
+`[A]` The offsets in this section were first computed by hand; section 6 supersedes them with sizes/offsets
+measured by clang's record-layout dump of the real WDK 10.0.26100.0 headers (`[VM]` tool run, see section 6). Pointers are 8 B, `UINT` 4 B, natural alignment.
 
 Exports of the reference `d3d10warp.dll` 10.0.26100.9278 `[VM]`: `OpenAdapter`, `OpenAdapter10_2`, `OpenAdapter12`,
 `OpenDisplayAdapter1`. `d3d11.dll` calls `OpenAdapter10_2` in the vendor UMD (`D3D11_UMD_MODE_NATIVE11`). Minimum
@@ -110,8 +110,8 @@ DXGI base table the UMD fills via `DXGI_DDI_BASE_ARGS` (`dxgiddi.h`), `DXGI_DDI_
 `DXGI_DDI_BASE_ARGS.pDXGIBaseCallbacks` is an input pointer to record; the function-table union
 (`pDXGIDDIBaseFunctions6_1` / `5` / `4` ... by `D3D_UMD_INTERFACE_VERSION`) is output.
 
-Device function tables: `D3D11DDI_DEVICEFUNCS` has 152 function pointers and `D3DWDDM2_0DDI_DEVICEFUNCS` 153
-(`[A]` counted in the header). Even a "minimal" DWM-capable UMD must populate resource creation, views, shaders,
+Device function tables: `D3D11DDI_DEVICEFUNCS` has **150** function pointers (1200 B, measured in section 6; an earlier
+text count of 152 was wrong because it counted typedef lines). Even a "minimal" DWM-capable UMD must populate resource creation, views, shaders,
 state objects, `Draw*`, `Map/Unmap`, `Flush`, query/predicate, `CheckFormatSupport`, `CheckMultisampleQualityLevels`
 and the DXGI present path, and must report D3D feature-level >= 10_0 caps through `pfnGetCaps`
 (`D3D11DDICAPS_*` enum in `d3d10umddi.h`). This is a large piece of work; there is no shortcut in the DDI.
@@ -148,3 +148,141 @@ through `D3DDDICB_QUERYADAPTERINFO` (our `DxgkDdiQueryAdapterInfo` `KMTQAITYPE_U
    re-submission must stop. Rendering correctness comes afterwards.
 3. Register it in the INF via `UserModeDriverName`/`InstalledDisplayDrivers` (already referenced as `nvwgf2umx.dll`;
    rename or provide that file name) and verify `D3DKMTQueryAdapterInfo(UMDRIVERNAME)` returns it.
+
+## 6. Measured WDK 10.0.26100.0 x64 layouts (`[VM]` probe on `vm-debugger`)
+
+Method: a throw-away C++ translation unit (kept outside this repo, in the session scratchpad) that only includes
+`windows.h`, `winternl.h`, `d3d10umddi.h`, `dxgiddi.h` and declares one variable of each type was compiled with
+`clang-cl` (LLVM 23.1.7, target x86_64-pc-windows-msvc, `D3D11DDI_MINOR_HEADER_VERSION = 25` and
+`D3D10DDI_MINOR_HEADER_VERSION = 2`, the header defaults) using `-Xclang -fdump-record-layouts-complete`. Nothing was
+linked or run, and no header text is copied here: only the computed sizes/offsets. These are layout facts, not proof
+that a UMD built from them works (`[V]` layout tests do not exist yet).
+
+| Type | sizeof | Offsets |
+|---|---|---|
+| `D3D10DDIARG_OPENADAPTER` | 0x28 | hRTAdapter 0x00, hAdapter 0x08, Interface 0x10, Version 0x14, pAdapterCallbacks 0x18, pAdapterFuncs / pAdapterFuncs_2 0x20 |
+| `D3D10_2DDI_ADAPTERFUNCS` | 0x28 | CalcPrivateDeviceSize 0x00, CreateDevice 0x08, CloseAdapter 0x10, GetSupportedVersions 0x18, GetCaps 0x20 |
+| `D3D10DDIARG_CALCPRIVATEDEVICESIZE` | 0x0C | Interface 0x00, Version 0x04, Flags 0x08 |
+| `D3D10DDIARG_CREATEDEVICE` | 0x58 | hRTDevice 0x00, Interface 0x08, Version 0x0C, pKTCallbacks 0x10, device-funcs union 0x18 (`pDeviceFuncs`, `p10_1`, `p11` when Interface = D3D11_0, `p11_1`, WDDM1_3, WDDM2_0, 2_1, 2_2, 2_6 variants), hDrvDevice 0x20, DXGIBaseDDI (`DXGI_DDI_BASE_ARGS`) 0x28 (pDXGIBaseCallbacks 0x28, function-table union 0x30), hRTCoreLayer 0x38, UM-callbacks union 0x40 (`pUMCallbacks`, `p11UMCallbacks`, WDDM2_0/2_2/2_6 variants), Flags 0x48, ppfnRetrieveSubObject 0x50 |
+| `D3D10_2DDIARG_GETCAPS` | 0x20 | Type 0x00, pInfo 0x08, pData 0x10, DataSize 0x18 |
+| `DXGI_DDI_BASE_ARGS` | 0x10 | pDXGIBaseCallbacks 0x00, function-table union 0x08 (`pDXGIDDIBaseFunctions` ... `Functions6_1`, chosen by `D3D_UMD_INTERFACE_VERSION`) |
+| `DXGI_DDI_BASE_CALLBACKS` | 0x28 | pfnPresentCb 0x00, PresentMultiplaneOverlayCb 0x08, PresentMultiplaneOverlay1Cb 0x10, SubmitPresentBltToHwQueueCb 0x18, SubmitPresentToHwQueueCb 0x20 |
+| `DXGI_DDI_BASE_FUNCTIONS` | 0x38 | Present 0x00, GetGammaCaps 0x08, SetDisplayMode 0x10, SetResourcePriority 0x18, QueryResourceResidency 0x20, RotateResourceIdentities 0x28, Blt 0x30 |
+| `DXGI1_3_DDI_BASE_FUNCTIONS` | 0x90 | 18 slots: the 7 above, then ResolveSharedResource, Blt1, OfferResources, ReclaimResources, GetMultiplaneOverlayCaps, GetMultiplaneOverlayGroupCaps, Reserved1, PresentMultiplaneOverlay, Reserved2, Present1, CheckPresentDurationSupport (last at 0x88) |
+| `D3DDDI_ADAPTERCALLBACKS` | 0x18 | pfnQueryAdapterInfoCb 0x00, pfnGetMultisampleMethodListCb 0x08, pfnQueryAdapterInfoCb2 0x10 |
+| `D3DDDI_DEVICECALLBACKS` | 0x208 | 65 pointers, slot i at `8*i` (first pfnAllocateCb 0x00, pfnPresentCb 0x28, pfnRenderCb 0x30, pfnLockCb 0x38, pfnUnlockCb 0x40, pfnEscapeCb 0x48, pfnCreateContextCb 0x78, last pfnSubmitHistorySequenceCb 0x200) |
+| `D3D11DDI_DEVICEFUNCS` | 0x4B0 (1200) | 150 pointers, slot i at `8*i`, full list below |
+| `DXGK_DRIVERCAPS` (KMD) | 0x250 (592) | PresentationCaps 0x34, MaxQueuedFlipOnVSync 0x38, FlipCaps 0x3C, SchedulingCaps 0x40, MemoryManagementCaps 0x44, WDDMVersion 0x150, SupportDirectFlip 0x21B |
+
+`D3D10_2DDICAPS_TYPE` values used for `GetCaps` (`[A]`, header): `D3D11DDICAPS_THREADING = 128`, `SHADER = 129`,
+`3DPIPELINESUPPORT = 130`, `D3D11_1DDICAPS_D3D11_OPTIONS = 131`, `ARCHITECTURE_INFO = 132`,
+`SHADER_MIN_PRECISION_SUPPORT = 134`, `D3DWDDM1_3DDICAPS_D3D11_OPTIONS1 = 136`, `MARKER = 137`,
+`D3DWDDM2_0DDICAPS_D3D11_OPTIONS2 = 143`, `MEMORY_ARCHITECTURE = 145`, `TEXTURE_LAYOUT = 149`,
+`SWIZZLE_PATTERN = 150`, `D3D11_OPTIONS3 = 152`, `GPUVA_CAPS = 153`, `TEXTURE_LAYOUT1 = 154`,
+`D3DWDDM2_2DDICAPS_SHADERCACHE = 155`, `D3DWDDM2_2DDICAPS_TEXTURE_LAYOUT = 156`, `SWIZZLE_PATTERN = 157`,
+`D3DWDDM3_2DDICAPS_D3D11_OPTIONS6 = 158`, `D3D12_DOWNLEVEL_DDICAPS_UMDFILENAME = 200`.
+Payloads for the three mandatory ones are a single `UINT Caps`: threading (`FREETHREADED 0x1`, `COMMANDLISTS 0x2`,
+`COMMANDLISTS_BUILD_2 0x4`), shader (`DOUBLES 0x1`, compute+raw/structured in SM4.x `0x2`, `DEBUGGABLE 0x4`, plus
+`0x8..0x40` for WDDM1.3+/2.0 features) and 3D pipeline support (bit `1 << level`, levels `10_0 = 0`, `10_1 = 1`,
+`11_0 = 2`, `11_1 = 3`, `9_1..9_3 = 4..6`, `12_0 = 7`, `12_1 = 8`). Interface versions: `D3D11_0 = 0x000B000A`,
+`D3D10_1 = 0x000A0002`, `D3D10_0 = 0x000A0001`.
+
+`D3D11DDI_DEVICEFUNCS` slot table (`+offset` name, three columns in slot order; names are the public API member
+names minus the `pfn` prefix):
+
+| a | b | c |
+|---|---|---|
+| `+0x0` DefaultConstantBufferUpdateSubresourceUP | `+0x190` ResourceCopy | `+0x320` SetTextFilterSize |
+| `+0x8` VsSetConstantBuffers | `+0x198` ResourceResolveSubresource | `+0x328` ResourceConvert |
+| `+0x10` PsSetShaderResources | `+0x1a0` ResourceMap | `+0x330` ResourceConvertRegion |
+| `+0x18` PsSetShader | `+0x1a8` ResourceUnmap | `+0x338` DrawIndexedInstancedIndirect |
+| `+0x20` PsSetSamplers | `+0x1b0` ResourceIsStagingBusy | `+0x340` DrawInstancedIndirect |
+| `+0x28` VsSetShader | `+0x1b8` RelocateDeviceFuncs | `+0x348` CommandListExecute |
+| `+0x30` DrawIndexed | `+0x1c0` CalcPrivateResourceSize | `+0x350` HsSetShaderResources |
+| `+0x38` Draw | `+0x1c8` CalcPrivateOpenedResourceSize | `+0x358` HsSetShader |
+| `+0x40` DynamicIABufferMapNoOverwrite | `+0x1d0` CreateResource | `+0x360` HsSetSamplers |
+| `+0x48` DynamicIABufferUnmap | `+0x1d8` OpenResource | `+0x368` HsSetConstantBuffers |
+| `+0x50` DynamicConstantBufferMapDiscard | `+0x1e0` DestroyResource | `+0x370` DsSetShaderResources |
+| `+0x58` DynamicIABufferMapDiscard | `+0x1e8` CalcPrivateShaderResourceViewSize | `+0x378` DsSetShader |
+| `+0x60` DynamicConstantBufferUnmap | `+0x1f0` CreateShaderResourceView | `+0x380` DsSetSamplers |
+| `+0x68` PsSetConstantBuffers | `+0x1f8` DestroyShaderResourceView | `+0x388` DsSetConstantBuffers |
+| `+0x70` IaSetInputLayout | `+0x200` CalcPrivateRenderTargetViewSize | `+0x390` CreateHullShader |
+| `+0x78` IaSetVertexBuffers | `+0x208` CreateRenderTargetView | `+0x398` CreateDomainShader |
+| `+0x80` IaSetIndexBuffer | `+0x210` DestroyRenderTargetView | `+0x3a0` CheckDeferredContextHandleSizes |
+| `+0x88` DrawIndexedInstanced | `+0x218` CalcPrivateDepthStencilViewSize | `+0x3a8` CalcDeferredContextHandleSize |
+| `+0x90` DrawInstanced | `+0x220` CreateDepthStencilView | `+0x3b0` CalcPrivateDeferredContextSize |
+| `+0x98` DynamicResourceMapDiscard | `+0x228` DestroyDepthStencilView | `+0x3b8` CreateDeferredContext |
+| `+0xa0` DynamicResourceUnmap | `+0x230` CalcPrivateElementLayoutSize | `+0x3c0` AbandonCommandList |
+| `+0xa8` GsSetConstantBuffers | `+0x238` CreateElementLayout | `+0x3c8` CalcPrivateCommandListSize |
+| `+0xb0` GsSetShader | `+0x240` DestroyElementLayout | `+0x3d0` CreateCommandList |
+| `+0xb8` IaSetTopology | `+0x248` CalcPrivateBlendStateSize | `+0x3d8` DestroyCommandList |
+| `+0xc0` StagingResourceMap | `+0x250` CreateBlendState | `+0x3e0` CalcPrivateTessellationShaderSize |
+| `+0xc8` StagingResourceUnmap | `+0x258` DestroyBlendState | `+0x3e8` PsSetShaderWithIfaces |
+| `+0xd0` VsSetShaderResources | `+0x260` CalcPrivateDepthStencilStateSize | `+0x3f0` VsSetShaderWithIfaces |
+| `+0xd8` VsSetSamplers | `+0x268` CreateDepthStencilState | `+0x3f8` GsSetShaderWithIfaces |
+| `+0xe0` GsSetShaderResources | `+0x270` DestroyDepthStencilState | `+0x400` HsSetShaderWithIfaces |
+| `+0xe8` GsSetSamplers | `+0x278` CalcPrivateRasterizerStateSize | `+0x408` DsSetShaderWithIfaces |
+| `+0xf0` SetRenderTargets | `+0x280` CreateRasterizerState | `+0x410` CsSetShaderWithIfaces |
+| `+0xf8` ShaderResourceViewReadAfterWriteHazard | `+0x288` DestroyRasterizerState | `+0x418` CreateComputeShader |
+| `+0x100` ResourceReadAfterWriteHazard | `+0x290` CalcPrivateShaderSize | `+0x420` CsSetShader |
+| `+0x108` SetBlendState | `+0x298` CreateVertexShader | `+0x428` CsSetShaderResources |
+| `+0x110` SetDepthStencilState | `+0x2a0` CreateGeometryShader | `+0x430` CsSetSamplers |
+| `+0x118` SetRasterizerState | `+0x2a8` CreatePixelShader | `+0x438` CsSetConstantBuffers |
+| `+0x120` QueryEnd | `+0x2b0` CalcPrivateGeometryShaderWithStreamOutput | `+0x440` CalcPrivateUnorderedAccessViewSize |
+| `+0x128` QueryBegin | `+0x2b8` CreateGeometryShaderWithStreamOutput | `+0x448` CreateUnorderedAccessView |
+| `+0x130` ResourceCopyRegion | `+0x2c0` DestroyShader | `+0x450` DestroyUnorderedAccessView |
+| `+0x138` ResourceUpdateSubresourceUP | `+0x2c8` CalcPrivateSamplerSize | `+0x458` ClearUnorderedAccessViewUint |
+| `+0x140` SoSetTargets | `+0x2d0` CreateSampler | `+0x460` ClearUnorderedAccessViewFloat |
+| `+0x148` DrawAuto | `+0x2d8` DestroySampler | `+0x468` CsSetUnorderedAccessViews |
+| `+0x150` SetViewports | `+0x2e0` CalcPrivateQuerySize | `+0x470` Dispatch |
+| `+0x158` SetScissorRects | `+0x2e8` CreateQuery | `+0x478` DispatchIndirect |
+| `+0x160` ClearRenderTargetView | `+0x2f0` DestroyQuery | `+0x480` SetResourceMinLOD |
+| `+0x168` ClearDepthStencilView | `+0x2f8` CheckFormatSupport | `+0x488` CopyStructureCount |
+| `+0x170` SetPredication | `+0x300` CheckMultisampleQualityLevels | `+0x490` RecycleCommandList |
+| `+0x178` QueryGetData | `+0x308` CheckCounterInfo | `+0x498` RecycleCreateCommandList |
+| `+0x180` Flush | `+0x310` CheckCounter | `+0x4a0` RecycleCreateDeferredContext |
+| `+0x188` GenMips | `+0x318` DestroyDevice | `+0x4a8` RecycleDestroyCommandList |
+
+## 7. `d3d10warp.dll!OpenAdapter10_2` feasibility (`[A]` from the `dwm` dump, WARP 10.0.26100.9278)
+
+Disassembly (`uf` in `cdb` on `vm-debugger`, symbols from the Microsoft symbol server):
+
+1. `OpenAdapter10_2` -> `InitDLL()`; takes a global DDI critical section; if a WARP config flag is set it forces
+   MXCSR `0x1F80`; calls `OpenAdapterInternal<D3D10DDIARG_OPENADAPTER>(pArg)`.
+2. `OpenAdapterInternal` allocates a 0x90-byte `UMAdapter`, constructs it and calls `UMAdapter::Open` ->
+   `UMAdapter::OpenCommon`.
+3. `OpenCommon` stores `hRTAdapter` and the runtime callbacks, then calls the runtime's
+   **`pAdapterCallbacks->pfnQueryAdapterInfoCb`** (offset 0x00 of `D3DDDI_ADAPTERCALLBACKS`, via the saved pointer at
+   `UMAdapter+0x18`) with a **0x0C-byte** private-data buffer inside the adapter object; if that call fails it retries
+   with an **8-byte** buffer. **Both paths then return success** (the failure is ignored).
+
+Conclusions `[A]`:
+- `OpenAdapter10_2` itself uses only the standard `D3D10DDIARG_OPENADAPTER` fields and the standard first adapter
+  callback; it calls no WARP-private runtime hook at open time and does not fail if the KMD rejects the 12/8-byte
+  private-data query. Our KMD currently answers `DXGKQAITYPE_UMDRIVERPRIVATE` only for sizes
+  `UMDRIVERPRIVATE_SIZE_621`, `_582` and `COMPACT (0x40D)` and returns `STATUS_INVALID_PARAMETER` otherwise, which `d3d10warp`
+  tolerates.
+- **Not established:** `pfnCreateDevice` / resource creation / present in `d3d10warp` were not disassembled. WARP is a
+  software renderer that draws into allocations obtained through `pfnAllocateCb` and CPU-maps them with
+  `pfnLockCb`; against our adapter that means our KMD must create CPU-visible system allocations from WARP-supplied
+  private data and implement `DxgkDdiLock`/`Unlock` and a real Blt for `DxgkDdiPresent`. Whether WARP also requires
+  Basic-Render-Driver-private escapes or allocation private data is unknown.
+- Therefore a **delegating shim (`nvdriver_umd64.dll` forwarding `OpenAdapter10_2` to the inbox `d3d10warp.dll`) is a
+  cheap, falsifiable experiment** (stage 1: does `D3D11CreateDevice(our adapter)` return `S_OK` and does `dwm.exe` stop
+  crashing?), but it is NOT proven feasible, and a full 150-slot pure-Rust implementation remains the fallback.
+  The shim would also need a way to be named by `UserModeDriverName` while still loading `d3d10warp.dll` from
+  System32; not verified.
+
+## 8. KMD checks done for build #153 (`[A]`/`[VM]`)
+
+- `DXGK_QUERYADAPTERINFOTYPE` in the KMD DDI is a different enum from `D3DKMT_QUERYADAPTERINFOTYPE`:
+  `DXGKQAITYPE_UMDRIVERPRIVATE = 0`, `DXGKQAITYPE_DRIVERCAPS = 1`, `QUERYSEGMENT = 2`. `KMTQAITYPE_UMDRIVERNAME = 1`
+  is a **user-mode D3DKMT** query that dxgkrnl answers itself from the adapter's registry (`UserModeDriverName`
+  written by the INF); it is not a miniport callback. So there is no KMD handler to add for the UMD file name: the
+  INF is what makes `d3d11` find `nvdriver_umd64.dll` (or whatever name we ship), and the file must be in System32.
+- `WddmDeviceCaps` answer changed `0x2400` -> `0x2600` to match `DXGK_DRIVERCAPS.WDDMVersion` (`0x2600`).
+- `FlipCaps` (`DXGK_DRIVERCAPS +0x3C`): `[VM]` build #153 with `FlipCaps = 0` made dxgkrnl fail the adapter start
+  (`CM_PROB_FAILED_POST_START`, no bugcheck). Build #154 with `FlipCaps = 0x2` and `WddmDeviceCaps = 0x2600` started
+  normally (`OK / CM_PROB_NONE`). **Conclusion: a full WDDM adapter must advertise a flip capability; `FlipCaps` stays
+  `0x2` until a real DIRQL flip + null-DMA present exists.** `PresentationCaps` (`+0x34`) stays 0. Offsets confirmed
+  against the measured `DXGK_DRIVERCAPS` layout above.

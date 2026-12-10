@@ -1747,7 +1747,11 @@ pub fn fill_driver_caps_baseline(out: &mut [u8]) -> Result<(), NvStatus> {
     out[0x018..0x01C].copy_from_slice(&64u32.to_le_bytes());
     out[0x01C..0x020].copy_from_slice(&64u32.to_le_bytes());
     out[0x020..0x024].copy_from_slice(&0x3u32.to_le_bytes());
-    // +0x038: MaxQueuedFlipOnVSync = 1, +0x03c: FlipCaps (FlipOnVSyncMmIo bit 1 = 0x2)
+    // +0x034: PresentationCaps stays 0 (no `No*Blt`/CDD-DWM-interop/kernel-mode-command-buffer claims; `[A]` offset
+    // from d3dkmddi.h 10.0.26100.0 layout). +0x038: MaxQueuedFlipOnVSync = 1, +0x03c: FlipCaps = 0: FlipOnVSyncMmIo
+    // (0x2) must stay advertised: `[VM]` #153 with FlipCaps = 0 made dxgkrnl fail the adapter start
+    // (CM_PROB_FAILED_POST_START); a Full-WDDM adapter apparently needs a flip capability. Revisit only together with a
+    // real DIRQL flip + null-DMA present (docs/DISPLAY_SCANOUT_CONTRACT.md section 3).
     out[0x038..0x03C].copy_from_slice(&1u32.to_le_bytes());
     out[0x03C..0x040].copy_from_slice(&0x2u32.to_le_bytes());
     // +0x040: SchedulingCaps (MultiEngineAware|PreemptionAware|NoDmaPatching|CancelCommandAware = 0x1d)

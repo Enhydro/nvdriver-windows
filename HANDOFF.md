@@ -35,6 +35,17 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a140. #153 KMD caps alignment + UMD layout/WARP REA (2026-12-10)  `[A]` `[V]` `[VM]`
+
+- `[VM]` WDK 10.0.26100.0 record layouts measured with clang-cl `-fdump-record-layouts-complete` on vm-debugger (probe kept outside the repo); results in `docs/UMD_D3D11_CONTRACT.md` sections 6-8 (e.g. `D3D10DDIARG_CREATEDEVICE` 0x58, `D3D11DDI_DEVICEFUNCS` 0x4B0 = 150 slots, `D3DDDI_DEVICECALLBACKS` 0x208 = 65 slots, `DXGK_DRIVERCAPS` 0x250 with PresentationCaps 0x34 / FlipCaps 0x3C / WDDMVersion 0x150).
+- `[A]` `d3d10warp!OpenAdapter10_2` -> `OpenAdapterInternal` -> `UMAdapter::OpenCommon` calls only `pAdapterCallbacks->pfnQueryAdapterInfoCb` (12-byte then 8-byte private buffer) and ignores failure: open path uses no WARP-private hook. CreateDevice/resource/present NOT analysed, so a forwarding shim is an experiment, not a proven path.
+- `[A]` `KMTQAITYPE_UMDRIVERNAME (1)` is a D3DKMT query answered by dxgkrnl from the INF registry values, not a miniport DDI (`DXGKQAITYPE` 0 = UMDRIVERPRIVATE, 1 = DRIVERCAPS). No KMD handler to add.
+- #153 change: `WddmDeviceCaps` 0x2400 -> 0x2600 (`kernel-wddm/src/dxgk.rs`), `FlipCaps` 0x2 -> 0 (`src/nvidia/src/rmapi/mod.rs::fill_driver_caps_baseline`, comment only elsewhere; no KMD_* handler touched). The refined decode logging (`PgUpd` filter, `PresAs/PresAd`) is included. `nvdriver_wddm.sys` 239,528 B SHA-256 ab9f083e76604ce61e54c2aaf0dda06c46b0311310262a1c04f2ed9425633181, gate passed, `largest_stack` 952. In-place load, kd `bu` counter attached. Risk: dxgkrnl could reject `FlipCaps = 0` (stop rule: device not OK / bugcheck -> revert FlipCaps).
+- #153 `[VM]` RESULT: deploy-inplace reported FALLBACK_NEEDED; device `Error / CM_PROB_FAILED_POST_START`, no bugcheck, Basic Display still OK. Two variables changed at once (WDDMVersion 0x2600 in WddmDeviceCaps, FlipCaps 0). #154 restores `FlipCaps = 0x2` and keeps `WddmDeviceCaps = 0x2600` to separate them. `nvdriver_wddm.sys` #154 239,528 B SHA-256 a5551a57d7afaaafea26e0643546c21f71bf32ba54d7c2554d77d5bbd7b6c36f, gate passed (largest_stack 952); in-place load, kd attached.
+- #154 `[VM]` RESULT: loaded, `RTX 3070 = OK / CM_PROB_NONE`, no bugcheck. So `WddmDeviceCaps = 0x2600` is accepted and **`FlipCaps = 0` is what makes dxgkrnl fail the start** (`CM_PROB_FAILED_POST_START`); keep `FlipCaps = 0x2` (flip capability required for a full WDDM adapter).
+
+---
+
 ## 0a139. P1-5 REA result (2026-12-10)  `[VM]` `[A]`
 
 - `[VM]` inner HRESULT of the failing `D3D11CreateDevice(our adapter, D3D_DRIVER_TYPE_UNKNOWN)` is `0x887A0004` (DXGI_ERROR_UNSUPPORTED), read from the dump (`C:\dwm.dmp` on vm-debugger). `[A]` `CreateD3D11Device` has no WARP fallback; vendor id picks the fail-fast code (0x10DE -> 0x889800B3).

@@ -2849,8 +2849,9 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             if q.output_data.is_null() || q.output_data_size < 4 {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
-                // Match DXGK_DRIVERCAPS.WDDMVersion (DXGKDDI_WDDMv2_4 = 0x2400).
-                unsafe { *q.output_data.cast::<u32>() = 0x2400 };
+                // Must equal DXGK_DRIVERCAPS.WDDMVersion (+0x150) written by `fill_driver_caps_baseline`:
+                // DXGKDDI_WDDMv2_6 = 0x2600 (`[A]` d3dkmddi.h 10.0.26100.0; was 0x2400, a mismatch).
+                unsafe { *q.output_data.cast::<u32>() = 0x2600 };
                 NtStatus::SUCCESS.raw()
             }
         }
