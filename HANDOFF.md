@@ -13,6 +13,21 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a54. #85 RESULT (2026-12-09)
+
+- #85 `[VM]` (after in-place reload and a QEMU `system_reset`): GSP cold boot with the channel experiments off (`AmpDspOff`), head 0 still active on display 0x800, display-only adapter started and presenting (`KdPres`, `KdVsCtl`). User observation: the monitor was black right after boot, then "now it shows something" (picture content not described yet). Confirms the black screen came from the channel experiments (RM core channel alloc / our core UPDATE), not from the display-only driver path; a VM reset (OVMF GOP re-init) recovers the head.
+- State: `ENABLE_DISPLAY_CHANNELS = false` is the default; to resume the window/core experiments, flip it knowingly and expect a black head until the VM is reset. Open problems: (1) window channel alloc times out (NV_ERR_TIMEOUT 0x65 after 4 s), (2) core UPDATE commits default state (head dark), (3) real modeset needs the full state programmed through core+window channels or the full WDDM miniport.
+
+---
+
+## 0a53. Black screen after the channel probe; #85 build (2026-12-09)
+
+- User: the 3070 monitor shows black ("like its not loaded") after #84; Task Manager shows no GPU (expected for a display-only KMDOD: engine nodes/statistics need the full WDDM miniport).
+- Analysis `[A]`: in runs #44-#74 the core channel was allocated (cold path) without pushing anything and the picture stayed; since the probe (#75+/#81-#84) we also push a core `UPDATE`. The first UPDATE after the RM channel alloc commits the channel's default (all-disabled) assembly state, which is consistent with window 0 reading reset values (0xe9, size 0) in `AmpWinSt` and with the black screen. Unverified: RM channel init alone vs our UPDATE.
+- #85: `ENABLE_DISPLAY_CHANNELS = false` (probe code kept, `AmpDspOff`); the RM display client/objects are still created and freed on unload. `nvdriver_wddm.sys` SHA-256 2e29a28217bb11d0e3f298447666c00a141b33f42f550c8d5b480018d416c779 (gate passed). In-place reload; the black head needs OVMF's GOP re-init (VM `system_reset`, user to approve) to get the firmware picture back.
+
+---
+
 ## 0a52. #84 RESULT (2026-12-09)
 
 - #84 `[VM]` in-place reload (the previous session unloaded with the new display-client free): **core channel alloc succeeded on the first attempt (4 ms, `AmpDspMs 4 attempt 0 result 0`)**, core PUT/GET probe 0 -> 8 (`AmpChn1`) again. So after a session that freed its display client the next boot's alloc works, which is consistent with "stale display-engine channel state blocks the next alloc" (the host reboot did not clear it: a warm reboot likely does not power-cycle the GPU) -- still not proven, since #83's own boot-time alloc failed on state left by earlier sessions.

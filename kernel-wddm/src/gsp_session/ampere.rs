@@ -25,6 +25,9 @@ use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 const FN_GET_GSP_STATIC_INFO: u32 = 65;
 const FN_UNLOADING_GUEST_DRIVER: u32 = 47;
 const FN_FREE: u32 = 10;
+/// Display channel experiments (core/window channel alloc). Off by default: allocating the RM core channel resets the
+/// firmware's window 0 (run #84: monitor went black), and we cannot re-program the window yet (window alloc times out).
+const ENABLE_DISPLAY_CHANNELS: bool = false;
 const FN_GSP_RM_CONTROL: u32 = 76;
 const FN_GSP_RM_ALLOC: u32 = 103;
 /// `sizeof(GspStaticConfigInfo)` in the r570 headers (measured with gcc).
@@ -1368,6 +1371,10 @@ impl GspRuntimeSession {
         ic: u32,
         isub: u32,
     ) {
+        if !ENABLE_DISPLAY_CHANNELS {
+            klog::record(b"AmpDspOff", 1, 0, 0, 0);
+            return;
+        }
         const CLASS: u32 = 0xc67d;
         if self.disp_pb_dma.is_none() {
             self.disp_pb_dma = alloc(0x1000);
