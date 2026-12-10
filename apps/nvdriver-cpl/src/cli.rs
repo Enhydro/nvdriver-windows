@@ -1,0 +1,373 @@
+use std::path::PathBuf;
+
+use crate::backend::{AdapterInfo, BackendError, GpuControlBackend, Telemetry, TuningRequest};
+use crate::display::{format_mode, DisplayTopology};
+use crate::profiles::{ProfileSet, TuningRollback};
+use nv_win_abi::wddm::{IOCTL_NV_ADMIN_ENUM_ADAPTERS, IOCTL_NV_ADMIN_ESCAPE, NVL_ESC_HEADER_BYTES};
+
+const PROFILE_FILE: &str = ".nvdriver-cpl-profiles.ini";
+
+pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<String, String> {
+    let Some(command) = args.first().map(String::as_str) else {
+        return Ok(help());
+    };
+    match command {
+        "help" | "--help" | "-h" => Ok(help()),
+        "info" => info(backend),
+        "telemetry" => telemetry(backend, args.get(1)),
+        "display" => display(backend, args.get(1)),
+        "profiles" => profiles(&args[1..]),
+        "unlocks" => unlocks(backend, args.get(1)),
+        "tuning" => tuning(backend, args.get(1), &args[2..]),
+        other => Err(format!("unknown command {other:?}\n\n{}", help())),
+    }
+}
+
+fn help() -> String {
+    [
+        "nvdriver-cpl [--mock] <command>",
+        "  info                          list NVIDIA adapters and driver details",
+        "  telemetry [ADAPTER_ID]        read telemetry snapshot",
+        "  display [validate]            show CCD topology or validate the mock model",
+        "  profiles [list|validate]      inspect local Global/Per-App settings",
+        "  profiles set global KEY VALUE",
+        "  profiles set app EXE KEY VALUE",
+        "  unlocks [ADAPTER_ID]          show supported-query and unavailable controls",
+        "  tuning [show|check KEY=VALUE] inspect tuning state or validate a request",
+        "  --mock                        select the deterministic offline mock backend",
+        "",
+        "Live tuning writes, raw RM commands, guessed escapes and display mode changes are disabled.",
+    ].join("\n")
+}
+
+fn info(backend: &mut dyn GpuControlBackend) -> Result<String, String> {
+    let adapters = backend.enumerate_adapters().map_err(display_error)?;
+    if adapters.is_empty() {
+        return Ok("No NVIDIA adapters were returned by the selected backend.".to_owned());
+    }
+    let mut output = String::new();
+    for adapter in adapters {
+        write_adapter(&mut output, &adapter);
+    }
+    Ok(output)
+}
+
+fn write_adapter(output: &mut String, adapter: &AdapterInfo) {
+    output.push_str(&format!(
+        "Adapter {:#06x}: {}\n",
+        adapter.adapter_id, adapter.name
+    ));
+    output.push_str(&format!(
+        "  Driver version: {}  Branch: {}\n",
+        adapter.driver_version, adapter.branch
+    ));
+    output.push_str(&format!(
+        "  VRAM: {} MiB total, {} MiB free\n",
+        display_optional(adapter.vram_total_mb),
+        display_optional(adapter.vram_free_mb),
+    ));
+}
+
+fn telemetry(
+    backend: &mut dyn GpuControlBackend,
+    adapter_arg: Option<&String>,
+) -> Result<String, String> {
+    let adapter_id = resolve_adapter(backend, adapter_arg)?;
+    let value = backend.telemetry(adapter_id).map_err(display_error)?;
+    Ok(format_telemetry(adapter_id, value))
+}
+
+fn format_telemetry(adapter_id: u32, value: Telemetry) -> String {
+    format!(
+        "Adapter {adapter_id:#06x}\n  Temperature: {} C\n  Power: {} mW / {} mW\n  Fan: {}%\n  Clocks: SM {} MHz, memory {} MHz\n  VRAM: {} / {} MiB\n  P-state: {}\n  Utilization: GPU {}%, memory {}%, encoder {}%, decoder {}%\n  NVENC reported session limit: {}\n",
+        display_optional(value.temp_c),
+        display_optional(value.power_mw),
+        display_optional(value.power_limit_mw),
+        display_optional(value.fan_pct),
+        display_optional(value.sm_clock_mhz),
+        display_optional(value.mem_clock_mhz),
+        display_optional(value.vram_used_mb),
+        display_optional(value.vram_total_mb),
+        display_optional(value.pstate),
+        display_optional(value.gpu_util_pct),
+        display_optional(value.mem_util_pct),
+        display_optional(value.enc_util_pct),
+        display_optional(value.dec_util_pct),
+        display_optional(value.nvenc_sessions_max),
+    )
+}
+
+fn display(backend: &mut dyn GpuControlBackend, action: Option<&String>) -> Result<String, String> {
+    let topology = match backend.display_topology() {
+        Ok(topology) => topology,
+        Err(error) => {
+            return Ok(format!(
+                "{}\n{}\n",
+                backend.display_backend_status(),
+                display_error(error)
+            ))
+        }
+    };
+    render_topology(&topology, action.is_some_and(|value| value == "validate"))
+}
+
+fn render_topology(topology: &DisplayTopology, validate: bool) -> Result<String, String> {
+    topology.validate().map_err(|error| error.to_string())?;
+    if topology.sources.is_empty() {
+        return Ok("No display paths in the current topology.\n".to_owned());
+    }
+    let mut output = String::new();
+    for source in &topology.sources {
+        output.push_str(&format!(
+            "Source {} -> target {} [{}] {}{}{}\n",
+            source.source_id,
+            source.target_id,
+            if source.active { "active" } else { "inactive" },
+            format_mode(source.mode),
+            if source.hdr_enabled { " HDR" } else { "" },
+            if source.vrr_enabled { " VRR" } else { "" },
+        ));
+        if !source.name.is_empty() {
+            output.push_str(&format!("  Monitor: {}\n", source.name));
+        }
+    }
+    if validate {
+        output.push_str("Topology validation: OK (model validation only; no mode was applied).\n");
+    }
+    Ok(output)
+}
+
+fn profiles(args: &[String]) -> Result<String, String> {
+    let path = profile_path();
+    let mut profile = load_profiles(&path)?;
+    match args.first().map(String::as_str).unwrap_or("list") {
+        "list" => Ok(render_profiles(&profile)),
+        "validate" => {
+            let parsed =
+                ProfileSet::parse(&profile.serialize()).map_err(|error| error.to_string())?;
+            Ok(format!(
+                "Profile schema valid: {} global setting(s), {} app profile(s).\n",
+                parsed.global.len(),
+                parsed.applications.len()
+            ))
+        }
+        "set" => {
+            match args.get(1).map(String::as_str) {
+                Some("global") if args.len() == 4 => profile
+                    .set_global(&args[2], &args[3])
+                    .map_err(|error| error.to_string())?,
+                Some("app") if args.len() == 5 => profile
+                    .set_application(&args[2], &args[3], &args[4])
+                    .map_err(|error| error.to_string())?,
+                _ => {
+                    return Err(
+                        "usage: profiles set global KEY VALUE | profiles set app EXE KEY VALUE"
+                            .to_owned(),
+                    )
+                }
+            }
+            save_profiles(&path, &profile)?;
+            Ok(format!(
+                "Saved local profile file {}. These settings are not applied to a live driver.\n",
+                path.display()
+            ))
+        }
+        other => Err(format!("unknown profiles action {other:?}")),
+    }
+}
+
+fn render_profiles(profiles: &ProfileSet) -> String {
+    let mut output = format!("Global profile: {} setting(s)\n", profiles.global.len());
+    for (key, value) in &profiles.global {
+        output.push_str(&format!("  {key}={value}\n"));
+    }
+    for (application, settings) in &profiles.applications {
+        output.push_str(&format!(
+            "App {application}: {} setting(s)\n",
+            settings.len()
+        ));
+        for (key, value) in settings {
+            output.push_str(&format!("  {key}={value}\n"));
+        }
+    }
+    if profiles.global.is_empty() && profiles.applications.is_empty() {
+        output.push_str("No local profiles saved.\n");
+    }
+    output
+}
+
+fn unlocks(
+    backend: &mut dyn GpuControlBackend,
+    adapter_arg: Option<&String>,
+) -> Result<String, String> {
+    let adapter_id = resolve_adapter(backend, adapter_arg)?;
+    let statuses = backend.unlock_status(adapter_id).map_err(display_error)?;
+    let mut output = format!("Adapter {adapter_id:#06x} controls:\n");
+    for status in statuses {
+        output.push_str("  ");
+        output.push_str(&status);
+        output.push('\n');
+    }
+    output.push_str(&format!(
+        "  Wire: NvAdmin enumerate {IOCTL_NV_ADMIN_ENUM_ADAPTERS:#010x}, escape {IOCTL_NV_ADMIN_ESCAPE:#010x}, escape header {NVL_ESC_HEADER_BYTES} bytes\n"
+    ));
+    output.push_str("No control is changed by this command. Reported hardware support is not a promise that a feature is active.\n");
+    Ok(output)
+}
+
+fn tuning(
+    backend: &mut dyn GpuControlBackend,
+    action: Option<&String>,
+    parameters: &[String],
+) -> Result<String, String> {
+    let adapter_id = resolve_adapter(backend, None)?;
+    match action.map(String::as_str).unwrap_or("show") {
+        "show" => match (backend.tuning_state(adapter_id), backend.tuning_limits(adapter_id)) {
+            (Ok(state), Ok(limits)) => Ok(format!(
+                "Adapter {adapter_id:#06x} tuning (read-only)\n  Power: {} mW ({}..{} mW)\n  Fan: {}% (0..{}%)\n  SM clock: {} MHz (max {})\n  Memory clock: {} MHz (max {})\n",
+                state.power_limit_mw, limits.min_power_mw, limits.max_power_mw,
+                state.fan_pct, limits.max_fan_pct,
+                state.sm_clock_mhz, limits.max_sm_clock_mhz,
+                state.mem_clock_mhz, limits.max_mem_clock_mhz,
+            )),
+            (Err(error), _) | (_, Err(error)) => Ok(format!("Tuning data unavailable: {}\nNo live value was changed.\n", display_error(error))),
+        },
+        "check" => {
+            let request = parse_tuning_request(parameters)?;
+            let limits = backend.tuning_limits(adapter_id).map_err(display_error)?;
+            crate::profiles::validate_tuning(request, limits).map_err(|error| error.to_string())?;
+            Ok("Tuning request passes backend range checks. No setting was applied.\n".to_owned())
+        }
+        "demo-rollback" => {
+            let request = parse_tuning_request(parameters)?;
+            let _rollback = TuningRollback::apply(backend, adapter_id, request).map_err(display_error)?;
+            Ok("Mock-only scoped tuning request applied; it will be restored as this command exits.\n".to_owned())
+        }
+        other => Err(format!("unknown tuning action {other:?}; use show, check, or demo-rollback")),
+    }
+}
+
+fn parse_tuning_request(parameters: &[String]) -> Result<TuningRequest, String> {
+    let mut request = TuningRequest::default();
+    for parameter in parameters {
+        let Some((key, value)) = parameter.split_once('=') else {
+            return Err(format!("expected KEY=VALUE, got {parameter:?}"));
+        };
+        match key {
+            "power_mw" => request.power_limit_mw = Some(parse_u32(value)?),
+            "fan_pct" => {
+                request.fan_pct = Some(
+                    value
+                        .parse()
+                        .map_err(|_| format!("invalid fan percentage {value:?}"))?,
+                )
+            }
+            "sm_clock_mhz" => request.sm_clock_mhz = Some(parse_u32(value)?),
+            "mem_clock_mhz" => request.mem_clock_mhz = Some(parse_u32(value)?),
+            _ => return Err(format!("unknown tuning field {key:?}")),
+        }
+    }
+    if parameters.is_empty() {
+        return Err("tuning check requires at least one KEY=VALUE".to_owned());
+    }
+    Ok(request)
+}
+
+fn resolve_adapter(
+    backend: &mut dyn GpuControlBackend,
+    adapter_arg: Option<&String>,
+) -> Result<u32, String> {
+    if let Some(value) = adapter_arg {
+        return parse_adapter_id(value);
+    }
+    backend
+        .enumerate_adapters()
+        .map_err(display_error)?
+        .first()
+        .map(|adapter| adapter.adapter_id)
+        .ok_or_else(|| "no adapter available".to_owned())
+}
+
+fn parse_adapter_id(value: &str) -> Result<u32, String> {
+    let parsed = value.strip_prefix("0x").map_or_else(
+        || value.parse::<u32>(),
+        |digits| u32::from_str_radix(digits, 16),
+    );
+    parsed.map_err(|_| format!("invalid adapter id {value:?}; use decimal or 0x-prefixed hex"))
+}
+
+fn parse_u32(value: &str) -> Result<u32, String> {
+    value
+        .parse::<u32>()
+        .map_err(|_| format!("invalid unsigned integer {value:?}"))
+}
+
+fn display_optional(value: Option<u32>) -> String {
+    value.map_or_else(|| "unavailable".to_owned(), |value| value.to_string())
+}
+
+fn display_error(error: BackendError) -> String {
+    error.to_string()
+}
+
+fn profile_path() -> PathBuf {
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(PROFILE_FILE)
+}
+
+fn load_profiles(path: &std::path::Path) -> Result<ProfileSet, String> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => ProfileSet::parse(&contents).map_err(|error| error.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ProfileSet::default()),
+        Err(error) => Err(format!("read {}: {error}", path.display())),
+    }
+}
+
+fn save_profiles(path: &std::path::Path, profiles: &ProfileSet) -> Result<(), String> {
+    let temporary = path.with_extension(format!("ini.tmp-{}", std::process::id()));
+    std::fs::write(&temporary, profiles.serialize())
+        .map_err(|error| format!("write {}: {error}", temporary.display()))?;
+    std::fs::rename(&temporary, path)
+        .map_err(|error| format!("replace {}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::MockBackend;
+
+    #[test]
+    fn help_and_read_commands_work_with_mock() {
+        let mut backend = MockBackend::default();
+        assert!(run(&[], &mut backend).unwrap().contains("nvdriver-cpl"));
+        assert!(run(&["info".to_owned()], &mut backend)
+            .unwrap()
+            .contains("RTX 3070"));
+        assert!(run(&["telemetry".to_owned()], &mut backend)
+            .unwrap()
+            .contains("Temperature: 42 C"));
+        assert!(
+            run(&["display".to_owned(), "validate".to_owned()], &mut backend)
+                .unwrap()
+                .contains("validation: OK")
+        );
+    }
+
+    #[test]
+    fn tuning_check_validates_without_write() {
+        let mut backend = MockBackend::default();
+        let before = backend.tuning_state(0x0600).unwrap();
+        let result = run(
+            &[
+                "tuning".to_owned(),
+                "check".to_owned(),
+                "fan_pct=42".to_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(result.contains("No setting was applied"));
+        assert_eq!(backend.tuning_state(0x0600).unwrap(), before);
+    }
+}
