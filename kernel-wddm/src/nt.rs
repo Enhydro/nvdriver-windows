@@ -68,6 +68,8 @@ pub const DPFLTR_IHVVIDEO_ID: u32 = 101;
 pub const DPFLTR_ERROR_LEVEL: u32 = 0;
 
 /// `nvdriver-windows` pool allocation tag (`'NVWN'`).
+pub const DEVICE_PROPERTY_BUS_NUMBER: u32 = 0xe;
+pub const DEVICE_PROPERTY_ADDRESS: u32 = 0x10;
 pub const NVWIN_POOL_TAG: u32 = u32::from_le_bytes(*b"NVWN");
 
 /// `nvdriver-windows` bugcheck code for unrecoverable Rust panic in kernel mode.
@@ -333,6 +335,16 @@ unsafe extern "system" {
 
     pub fn MmMapIoSpaceEx(physical_address: u64, number_of_bytes: usize, protect: u32) -> Pvoid;
     pub fn MmUnmapIoSpace(base_address: Pvoid, number_of_bytes: usize);
+
+    /// `IoGetDeviceProperty` (`wdm.h`, PASSIVE_LEVEL): `DEVICE_REGISTRY_PROPERTY` values `[A]` verified in WDK
+    /// 10.0.26100 `wdm.h`: `DevicePropertyBusNumber = 0xe`, `DevicePropertyAddress = 0x10` (`(device << 16) | function`).
+    pub fn IoGetDeviceProperty(
+        device_object: *mut DeviceObject,
+        device_property: u32,
+        buffer_length: u32,
+        property_buffer: Pvoid,
+        result_length: *mut u32,
+    ) -> NtStatusRaw;
 
     pub fn MmAllocateContiguousMemorySpecifyCache(
         number_of_bytes: usize,

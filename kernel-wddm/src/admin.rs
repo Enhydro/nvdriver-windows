@@ -474,7 +474,16 @@ unsafe fn handle_admin_rm_control_nvos54(
             } else if req.cmd == 0x0000_0202 && psize >= 0x28 {
                 let p_name = u64::from_le_bytes(slice[0x10..0x18].try_into().unwrap());
                 if p_name != 0 {
-                    let _ = unsafe { copy_to_user(p_name, b"NVIDIA GeForce RTX 5090\0") };
+                    let _ = unsafe {
+                        copy_to_user(
+                            p_name,
+                            nv_win_core::rmapi::adapter_product_name(if ctx_ptr.is_null() {
+                                None
+                            } else {
+                                (*ctx_ptr).adapter.identity
+                            }),
+                        )
+                    };
                 }
             } else if req.cmd == 0x2080_1002 && psize >= 16 {
                 // NV2080_CTRL_CMD_CLK_GET_INFO: +0x00 flags, +0x04 listSize, +0x08 NvP64 list

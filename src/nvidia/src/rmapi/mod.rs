@@ -89,6 +89,52 @@ impl RmObjectEntry {
     }
 }
 
+/// NUL-terminated product name reported for the probed GPU (`KMD_ADAPTER_INFO`, `NV0000` GPU name).
+///
+/// `[A]` Ampere GA104 (`boot_id.implementation == 4`) is the GeForce RTX 3070 (`10de:2484`, the only GA104 SKU in
+/// the VFIO bring-up rig); other Ampere parts report the GA102 representative. `ProbedIdentity` carries no PCI
+/// device id yet, so other GA104 SKUs (3070 Ti, 3060 Ti, A4000) are reported as the 3070.
+pub fn adapter_product_name(identity: Option<ProbedIdentity>) -> &'static [u8] {
+    use crate::gpu::chip_arch::ArchFamily;
+    match identity {
+        Some(id) => match id.arch_family {
+            ArchFamily::Volta => b"NVIDIA Tesla V100-SXM2-32GB\0",
+            ArchFamily::Hopper => b"NVIDIA H100\0",
+            ArchFamily::Ada => b"NVIDIA GeForce RTX 4090\0",
+            ArchFamily::Ampere if id.boot_id.implementation == 4 => b"NVIDIA GeForce RTX 3070\0",
+            ArchFamily::Ampere => b"NVIDIA GeForce RTX 3090\0",
+            _ => b"NVIDIA GeForce RTX 5090\0",
+        },
+        None => b"NVIDIA GeForce RTX 5090\0",
+    }
+}
+
+/// Default local VRAM bytes for architectures whose BAR0 probe is unavailable: `Some(8 GiB)` for GA104 (RTX 3070).
+pub fn default_probed_vram_bytes(identity: Option<ProbedIdentity>) -> Option<u64> {
+    match identity {
+        Some(id)
+            if id.arch_family == crate::gpu::chip_arch::ArchFamily::Ampere
+                && id.boot_id.implementation == 4 =>
+        {
+            Some(8u64 << 30)
+        }
+        _ => None,
+    }
+}
+
+/// `[A]` nouveau `ga102_fb_vidmem_size`: BAR0 `0x1183a4` holds the FB size in MiB on the GA102 family (incl. GA104).
+pub const GA102_FB_SIZE_MIB_REG: u32 = 0x0011_83a4;
+
+/// Converts the raw `GA102_FB_SIZE_MIB_REG` value to bytes, rejecting dead/garbage reads (`0`, `0xffff_ffff`,
+/// `0xbadf....`, anything above 256 GiB).
+pub fn ga102_fb_size_bytes(raw_mib: u32) -> Option<u64> {
+    if raw_mib == 0 || raw_mib > 262_144 {
+        None
+    } else {
+        Some(u64::from(raw_mib) << 20)
+    }
+}
+
 /// Stateful `#![no_std]` RM client/object/DMA handle server for Windows escape dispatch.
 pub struct RmServer {
     next_client_handle: u32,
@@ -96,6 +142,9 @@ pub struct RmServer {
     vram_total: u64,
     vram_used: u64,
     gpu_id: u32,
+    pci_device: u32,
+    pci_function: u32,
+    vram_probed: bool,
     clients: [u32; MAX_CLIENTS],
     objects: [RmObjectEntry; MAX_OBJECTS],
     dma_mappings: [DmaMappingEntry; MAX_DMA_MAPPINGS],
@@ -109,6 +158,9 @@ impl RmServer {
             vram_total: DEFAULT_VRAM_BYTES,
             vram_used: 0,
             gpu_id: 0x0100,
+            pci_device: 0,
+            pci_function: 0,
+            vram_probed: false,
             clients: [0; MAX_CLIENTS],
             objects: [RmObjectEntry::empty(); MAX_OBJECTS],
             dma_mappings: [DmaMappingEntry::empty(); MAX_DMA_MAPPINGS],
@@ -122,6 +174,9 @@ impl RmServer {
         self.vram_total = DEFAULT_VRAM_BYTES;
         self.vram_used = 0;
         self.gpu_id = 0x0100;
+        self.pci_device = 0;
+        self.pci_function = 0;
+        self.vram_probed = false;
     }
 
     /// Updates the reported adapter/GPU ID (e.g. `(pci_bus << 8)` = `0x0600` on Bus 6).
@@ -133,6 +188,40 @@ impl RmServer {
 
     pub const fn gpu_id(&self) -> u32 {
         self.gpu_id
+    }
+
+    /// Records the real PCI location (`IoGetDeviceProperty` bus / device / function) reported by
+    /// `KMD_GET_PCI_LOCATION` and used for `gpu_id = bus << 8`. A zero bus keeps the previous `gpu_id`.
+    pub fn set_pci_location(&mut self, bus: u32, device: u32, function: u32) {
+        self.set_gpu_id((bus & 0xff) << 8);
+        self.pci_device = device & 0x1f;
+        self.pci_function = function & 0x7;
+    }
+
+    pub const fn pci_device(&self) -> u32 {
+        self.pci_device
+    }
+
+    pub const fn pci_function(&self) -> u32 {
+        self.pci_function
+    }
+
+    /// Records a VRAM total obtained from the hardware (BAR0 FB-size register or live GSP-RM) so
+    /// `fill_umdriver_private_vram` can report it instead of the per-architecture default.
+    pub fn set_probed_vram(&mut self, bytes: u64) {
+        if bytes != 0 {
+            self.vram_total = bytes;
+            self.vram_probed = true;
+        }
+    }
+
+    /// `Some(bytes)` once a hardware/GSP VRAM size has been recorded.
+    pub const fn probed_vram(&self) -> Option<u64> {
+        if self.vram_probed {
+            Some(self.vram_total)
+        } else {
+            None
+        }
     }
 
     /// Updates total usable VRAM reported by live GSP-RM `GspStaticConfigInfo::fb_length`.
@@ -319,12 +408,7 @@ impl RmServer {
         payload[0x00..0x04].copy_from_slice(&62147u32.to_le_bytes());
         const BRANCH: &[u8] = b"r620_97-3\0";
         payload[0x10..0x10 + BRANCH.len()].copy_from_slice(BRANCH);
-        let name: &[u8] = match identity.map(|id| id.arch_family) {
-            Some(crate::gpu::chip_arch::ArchFamily::Volta) => b"NVIDIA Tesla V100-SXM2-32GB\0",
-            Some(crate::gpu::chip_arch::ArchFamily::Hopper) => b"NVIDIA H100\0",
-            Some(crate::gpu::chip_arch::ArchFamily::Ada) => b"NVIDIA GeForce RTX 4090\0",
-            _ => b"NVIDIA GeForce RTX 5090\0",
-        };
+        let name = adapter_product_name(identity);
         let n = name.len().min(64);
         payload[0x50..0x50 + n].copy_from_slice(&name[..n]);
         Ok(())
@@ -819,7 +903,7 @@ impl RmServer {
                 let pci_bus = (self.gpu_id >> 8) & 0xff;
                 payload[0x0c..0x10].copy_from_slice(&0u32.to_le_bytes()); // domain = 0
                 payload[0x10..0x14].copy_from_slice(&pci_bus.to_le_bytes()); // bus = 6
-                payload[0x14..0x18].copy_from_slice(&0u32.to_le_bytes()); // device = 0
+                payload[0x14..0x18].copy_from_slice(&self.pci_device.to_le_bytes()); // device (real, default 0)
                 Ok(())
             }
             esc_id::KMD_GET_DEVICE_CONTEXT_HANDLE => {
@@ -1236,6 +1320,17 @@ pub fn fill_umdriver_private(
     gpu_id: u32,
     out: &mut [u8],
 ) -> Result<(), NvStatus> {
+    fill_umdriver_private_vram(identity, adapter_id, gpu_id, None, out)
+}
+
+/// [`fill_umdriver_private`] with an optional hardware-probed local-VRAM byte count (`RmServer::probed_vram`).
+pub fn fill_umdriver_private_vram(
+    identity: Option<ProbedIdentity>,
+    adapter_id: u32,
+    gpu_id: u32,
+    vram_override: Option<u64>,
+    out: &mut [u8],
+) -> Result<(), NvStatus> {
     let valid_size = matches!(
         out.len(),
         UMDRIVERPRIVATE_SIZE_621 | UMDRIVERPRIVATE_SIZE_582 | UMDRIVERPRIVATE_COMPACT_SIZE
@@ -1514,6 +1609,7 @@ pub fn fill_umdriver_private(
     if out.len() >= UMDRIVERPRIVATE_SIZE_621 {
         // Total local VRAM in bytes at `+0xb968` (`nvdxgdmal64.dll` `0x180004095` -> `cuDeviceTotalMem_v2`).
         let vram_bytes: u64 = match identity.map(|id| id.arch_family) {
+            _ if vram_override.is_some() => vram_override.unwrap_or(0),
             Some(crate::gpu::chip_arch::ArchFamily::Ada) => 24u64 * 1024 * 1024 * 1024,
             Some(crate::gpu::chip_arch::ArchFamily::Hopper) => 80u64 * 1024 * 1024 * 1024,
             Some(crate::gpu::chip_arch::ArchFamily::Volta) => 32u64 * 1024 * 1024 * 1024,
@@ -2091,6 +2187,60 @@ mod tests {
     use crate::gpu::gsp_boot::GspAbiVersion;
     use nv_win_abi::wddm::NVL_ESC_VERSION_1_2;
     use std::vec;
+
+    fn ga104_identity() -> ProbedIdentity {
+        // PMC_BOOT_42 read from a live RTX 3070 (GA104 rev A1) in a VFIO VM: 0x174a1000.
+        let boot42 = 0x174a_1000;
+        ProbedIdentity {
+            boot0: 0,
+            boot42,
+            boot_id: BootId::decode(0, boot42),
+            arch_family: ArchFamily::Ampere,
+            gsp_abi: GspAbiVersion::R620,
+            gsp_firmware: Some("gsp_ga10x.bin"),
+        }
+    }
+
+    #[test]
+    fn ga104_reports_rtx_3070_identity_vram_and_pci_location() {
+        let id = ga104_identity();
+        assert_eq!(adapter_product_name(Some(id)), b"NVIDIA GeForce RTX 3070\0");
+        assert_eq!(adapter_product_name(None), b"NVIDIA GeForce RTX 5090\0");
+
+        let mut srv = RmServer::new();
+        let mut info = [0u8; KmdAdapterInfo::SIZE];
+        srv.handle_kmd_adapter_info(Some(id), &mut info).unwrap();
+        assert!(info[0x50..].starts_with(b"NVIDIA GeForce RTX 3070\0"));
+
+        // BAR0 0x1183a4 = FB MiB on GA102-family (nouveau ga102_fb_vidmem_size).
+        assert_eq!(ga102_fb_size_bytes(8192), Some(8u64 << 30));
+        assert_eq!(ga102_fb_size_bytes(0), None);
+        assert_eq!(ga102_fb_size_bytes(0xffff_ffff), None);
+        assert_eq!(ga102_fb_size_bytes(0xbadf_5040), None);
+        assert_eq!(default_probed_vram_bytes(Some(id)), Some(8u64 << 30));
+        assert_eq!(default_probed_vram_bytes(None), None);
+
+        assert_eq!(srv.probed_vram(), None);
+        srv.set_probed_vram(8u64 << 30);
+        assert_eq!(srv.probed_vram(), Some(8u64 << 30));
+
+        let mut buf = vec![0u8; UMDRIVERPRIVATE_SIZE_621];
+        fill_umdriver_private_vram(Some(id), 1, 0x0100, srv.probed_vram(), &mut buf).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(buf[0xb968..0xb970].try_into().unwrap()),
+            8u64 << 30
+        );
+        assert_eq!(
+            u64::from_le_bytes(buf[0xb970..0xb978].try_into().unwrap()),
+            8u64 << 30
+        );
+
+        // Real PCI location: bus 0x08 device 0x01 function 0 -> gpu_id bus<<8, device reported.
+        srv.set_pci_location(0x08, 0x01, 0);
+        assert_eq!(srv.gpu_id(), 0x0800);
+        assert_eq!(srv.pci_device(), 1);
+        assert_eq!(srv.pci_function(), 0);
+    }
 
     #[test]
     fn rm_server_alloc_dup_control_free_over_admin_ioctl() {

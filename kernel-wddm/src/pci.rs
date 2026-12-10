@@ -3,10 +3,11 @@
 use crate::klog;
 use crate::nt::{
     CmResourceList, DeviceBusSpecificResetInfo, DeviceObject, DeviceResetInterfaceStandardV2,
-    FunctionLevelDeviceResetParameters, IoAllocateIrp, IoFreeIrp, IoStackLocationQueryInterface,
-    IofCallDriver, Irp, KEvent, KeInitializeEvent, KeSetEvent, KeWaitForSingleObject,
-    MmMapIoSpaceEx, MmUnmapIoSpace, NtStatusRaw, Pvoid, CM_RESOURCE_TYPE_MEMORY,
-    CM_RESOURCE_TYPE_MEMORY_LARGE, GUID_DEVICE_RESET_INTERFACE_STANDARD, IRP_MJ_PNP,
+    FunctionLevelDeviceResetParameters, IoAllocateIrp, IoFreeIrp, IoGetDeviceProperty,
+    IoStackLocationQueryInterface, IofCallDriver, Irp, KEvent, KeInitializeEvent, KeSetEvent,
+    KeWaitForSingleObject, MmMapIoSpaceEx, MmUnmapIoSpace, NtStatusRaw, Pvoid,
+    CM_RESOURCE_TYPE_MEMORY, CM_RESOURCE_TYPE_MEMORY_LARGE, DEVICE_PROPERTY_ADDRESS,
+    DEVICE_PROPERTY_BUS_NUMBER, GUID_DEVICE_RESET_INTERFACE_STANDARD, IRP_MJ_PNP,
     IRP_MN_QUERY_INTERFACE, PAGE_NOCACHE, PAGE_READWRITE, SL_INVOKE_ON_CANCEL, SL_INVOKE_ON_ERROR,
     SL_INVOKE_ON_SUCCESS, STATUS_MORE_PROCESSING_REQUIRED, STATUS_NOT_SUPPORTED_RAW,
     STATUS_PENDING,
@@ -401,4 +402,49 @@ pub unsafe fn extract_bars_from_cm_resource_list(
 ) -> (PciResourceBar, PciResourceBar) {
     let (bar0, bar1, _bar2) = unsafe { extract_all_bars_from_cm_resource_list(list) };
     (bar0, bar1)
+}
+
+/// Reads the real PCI location `(bus, device, function)` of `pdo` via `IoGetDeviceProperty`
+/// (`DevicePropertyBusNumber` / `DevicePropertyAddress`).
+///
+/// # Safety
+/// `pdo` must be the miniport's PhysicalDeviceObject; caller must be at `PASSIVE_LEVEL`.
+#[inline(never)]
+pub unsafe fn query_pci_location(pdo: *mut DeviceObject) -> Option<(u32, u32, u32)> {
+    if pdo.is_null() {
+        return None;
+    }
+    let mut bus: u32 = 0;
+    let mut addr: u32 = 0;
+    let mut len: u32 = 0;
+    let st_bus = unsafe {
+        IoGetDeviceProperty(
+            pdo,
+            DEVICE_PROPERTY_BUS_NUMBER,
+            4,
+            core::ptr::addr_of_mut!(bus).cast(),
+            &mut len,
+        )
+    };
+    let st_addr = unsafe {
+        IoGetDeviceProperty(
+            pdo,
+            DEVICE_PROPERTY_ADDRESS,
+            4,
+            core::ptr::addr_of_mut!(addr).cast(),
+            &mut len,
+        )
+    };
+    klog::record(
+        b"PciLoc",
+        u64::from(bus),
+        u64::from(addr),
+        st_bus as u32 as u64,
+        st_addr as u32 as u64,
+    );
+    if st_bus < 0 || st_addr < 0 {
+        return None;
+    }
+    // DevicePropertyAddress for PCI: HIWORD = device number, LOWORD = function number.
+    Some((bus, (addr >> 16) & 0xffff, addr & 0xffff))
 }

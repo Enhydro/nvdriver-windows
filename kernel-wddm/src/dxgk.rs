@@ -70,7 +70,7 @@ use nv_win_core::mmu::{
 use nv_win_core::rmapi::{
     dispatch_escape, fill_driver_caps_baseline, fill_gpu_mmu_caps, fill_node_metadata,
     fill_page_table_level_desc, fill_query_segment4_header, fill_segment_descriptor4,
-    fill_umdriver_private, RmServer,
+    fill_umdriver_private_vram, RmServer,
 };
 use nv_win_core::wddm_state::{WddmAllocationDesc, WddmState};
 
@@ -1825,6 +1825,27 @@ unsafe extern "system" fn dxgk_ddi_start_device(
     // (not gated by the live-GSP check below). Remove once the VBIOS reader is part of the real boot path.
     unsafe { crate::vbios_dump::dump_vbios(&mut ctx.bar0_map, identity.boot42) };
 
+    // Real PCI location (IoGetDeviceProperty) and hardware VRAM size, for RM/UMD/CPL identity reporting only
+    // (the GSP boot below keeps using the CM resource-list bus number, unchanged).
+    match unsafe { crate::pci::query_pci_location(ctx.physical_device_object) } {
+        Some((bus, dev, func)) => ctx.rm_server.set_pci_location(bus, dev, func),
+        None => {}
+    }
+    if identity.arch_family == nv_win_core::gpu::chip_arch::ArchFamily::Ampere {
+        use nv_win_core::rmapi::{
+            default_probed_vram_bytes, ga102_fb_size_bytes, GA102_FB_SIZE_MIB_REG,
+        };
+        let raw = ctx.bar0_map.read32(GA102_FB_SIZE_MIB_REG);
+        let (bytes, src) = match ga102_fb_size_bytes(raw) {
+            Some(b) => (Some(b), 1u64),
+            None => (default_probed_vram_bytes(Some(identity)), 2u64),
+        };
+        klog::record(b"FbSize", u64::from(raw), bytes.unwrap_or(0), src, 0);
+        if let Some(b) = bytes {
+            ctx.rm_server.set_probed_vram(b);
+        }
+    }
+
     // Ampere FWSEC-FRTS-only silicon probe (VFIO VM only; see HANDOFF). Skips itself when WPR2 is already up.
     if identity.arch_family == nv_win_core::gpu::chip_arch::ArchFamily::Ampere {
         let pci_bus = if !dev_info.translated_resource_list.is_null() {
@@ -1983,7 +2004,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
                 }
             }
             if gsp.ready && gsp.static_info.fb_length != 0 {
-                ctx.rm_server.set_vram_total(gsp.static_info.fb_length);
+                ctx.rm_server.set_probed_vram(gsp.static_info.fb_length);
             }
             // Ensure GB202 BAR1 is in PHYSICAL VID_MEM mode (base 0) so CPU BAR1 writes
             // (D3DKMTLock2 on Segment 1) land 1:1 at the exact VRAM offset mapped by GPU PTEs.
@@ -2569,7 +2590,13 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                         unsafe { core::slice::from_raw_parts(q.input_data.cast::<u8>(), 0x10) };
                     out[..0x10].copy_from_slice(inp);
                 }
-                match fill_umdriver_private(ctx.adapter.identity, 1, ctx.rm_server.gpu_id(), out) {
+                match fill_umdriver_private_vram(
+                    ctx.adapter.identity,
+                    1,
+                    ctx.rm_server.gpu_id(),
+                    ctx.rm_server.probed_vram(),
+                    out,
+                ) {
                     Ok(()) => {
                         if out.len() >= 0xccb4 && ctx.adapter_luid != 0 {
                             out[0xccac..0xccb4].copy_from_slice(&ctx.adapter_luid.to_le_bytes());
@@ -3062,8 +3089,41 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
         // Standard surfaces (primary/shadow/staging/GDI) go to the system-memory segment: `[VM]` #141 showed VidMm's
         // CPU lock of a CpuVisible VRAM allocation (`MapInCpuVisibleSegment` -> `VIDMM_GLOBAL::Rotate`) dereferences
         // a NULL per-allocation object we do not provide (bugcheck 0x7E). No scanout/GPU access of these yet.
-        let sysmem_only = std_geom.is_some() || seg_pref == 2 || (seg_pref & 0x40) != 0;
-        let existing_sysmem = !is_nvdx && std_geom.is_none() && sysmem_only;
+        // Foreign (non-NVIDIA) allocation private data, e.g. WARP/d3d10warp (`PRAK` present block): the layout is not
+        // decoded (`docs/UMD_D3D11_CONTRACT.md` §9), so never interpret it. Place it CPU-visible in the system segment
+        // (VRAM CpuVisible hit the VidMm NULL-object bugcheck, see above), size from dxgkrnl's incoming value.
+        let foreign_priv = std_geom.is_none()
+            && !info.p_private_driver_data.is_null()
+            && info.private_driver_data_size >= 4
+            && unsafe { core::ptr::read_unaligned(info.p_private_driver_data.cast::<u32>()) }
+                != nv_win_abi::wddm::NVL_ESC_SIGNATURE;
+        if foreign_priv {
+            let pw = info.p_private_driver_data.cast::<u32>();
+            let (d0, d1) = unsafe {
+                let n = (info.private_driver_data_size as usize) / 4;
+                (
+                    core::ptr::read_unaligned(pw),
+                    if n >= 2 {
+                        core::ptr::read_unaligned(pw.add(1))
+                    } else {
+                        0
+                    },
+                )
+            };
+            if info.size != 0 {
+                alloc_size = ((info.size as u64) + 0xfff) & !0xfff;
+            }
+            klog::record(
+                b"ForeignAl",
+                u64::from(info.private_driver_data_size),
+                u64::from(d0) | (u64::from(d1) << 32),
+                info.size as u64,
+                alloc_size,
+            );
+        }
+        let sysmem_only =
+            std_geom.is_some() || foreign_priv || seg_pref == 2 || (seg_pref & 0x40) != 0;
+        let existing_sysmem = !is_nvdx && std_geom.is_none() && !foreign_priv && sysmem_only;
         let handle = {
             let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
             match ctx.wddm_state.create_allocation(&WddmAllocationDesc {
@@ -3128,7 +3188,7 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
             info.eviction_segment_set = 0;
             // Standard surfaces: CpuVisible only (`[VM]` #142: VidMm `CreateOneAllocation` rejected CpuVisible|Cached
             // with line 0xBB5 for the CDD primary).
-            info.flags = if std_geom.is_some() {
+            info.flags = if std_geom.is_some() || foreign_priv {
                 0x01
             } else if existing_sysmem {
                 0x14
@@ -3339,6 +3399,8 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         // CDD Blt presents show NumSrc = NumDst = 0). Read only entries 1 and 2 (bytes 24..72) of the dxgkrnl-owned list.
         if !list.is_null() && (d(0x6C) & 1) != 0 {
             let e = |idx: usize, f: usize| unsafe { list.add(idx * 3 + f).read_unaligned() };
+            // Entry 0 too (P1-9): confirms whether the CDD Blt destination VA (0x30000?) is entry 0 or entry 2.
+            klog::record(b"PresAd0", e(0, 0), e(0, 1), e(0, 2), 0);
             klog::record(b"PresAs", e(1, 0), e(1, 1), e(1, 2), 0);
             klog::record(b"PresAd", e(2, 0), e(2, 1), e(2, 2), 0);
         }
@@ -4716,9 +4778,32 @@ unsafe extern "system" fn dxgk_ddi_escape(
             esc.private_driver_data_size as usize,
         )
     };
+    // Foreign (non-NVIDIA) escapes, e.g. WARP `MSCB_Escape` during d3d10warp `CreateDevice`
+    // (`docs/UMD_D3D11_CONTRACT.md` §9): never interpret the payload; log size + first two dwords (rate-limited)
+    // and return a defined NTSTATUS (STATUS_NOT_SUPPORTED) without touching RM/GSP state.
+    let sig0 = if buf.len() >= 4 {
+        u32::from_le_bytes(buf[0..4].try_into().unwrap())
+    } else {
+        0
+    };
+    if sig0 != nv_win_abi::wddm::NVL_ESC_SIGNATURE && sig0 != nv_win_abi::wddm::NVWIN_ESCAPE_MAGIC {
+        let d1 = if buf.len() >= 8 {
+            u32::from_le_bytes(buf[4..8].try_into().unwrap())
+        } else {
+            0
+        };
+        klog::record(
+            b"ForeignEs",
+            buf.len() as u64,
+            u64::from(sig0),
+            u64::from(d1),
+            0,
+        );
+        return NtStatus::NOT_SUPPORTED.raw();
+    }
     // Handle pointer-bearing `NV2080_CTRL_CMD_GR_GET_INFO` (`0x2080_1201`) at PASSIVE_LEVEL
     // before raising to DISPATCH_LEVEL (for both RM_CONTROL 0x0500_0024 and RM_CONTROL_INLINE 0x0500_002b).
-    if buf.len() >= 0x50 {
+    if sig0 == nv_win_abi::wddm::NVL_ESC_SIGNATURE && buf.len() >= 0x50 {
         let eid = u32::from_le_bytes(buf[0x10..0x14].try_into().unwrap());
         let (gr_cnt, gr_uptr, status_off) = if eid == 0x0500_002b && buf.len() >= 0x54 {
             let cmd = u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap());
