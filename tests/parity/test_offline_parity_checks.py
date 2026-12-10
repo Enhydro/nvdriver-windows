@@ -22,6 +22,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from run_offline_parity_checks import (  # noqa: E402
     PARITY_RUNNER_ENV,
+    _display_audit_check_entry,
+    _provenance_check_entry,
     build_scorecard,
     find_forbidden_tracked_files,
     summarize_checks,
@@ -93,6 +95,45 @@ class ScorecardAggregationTests(unittest.TestCase):
         self.assertTrue(summarize_checks(checks)["ok"])
 
 
+class NewScorecardCheckEntryTests(unittest.TestCase):
+    """Pass/fail enforcement for the provenance + display-audit entries."""
+
+    def test_provenance_entry_passes_when_ok_true(self):
+        report = {"ok": True, "checks": [{"ok": True}, {"ok": True}]}
+        entry = _provenance_check_entry(report, 0)
+        self.assertEqual(entry["name"], "provenance_and_scripts")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["checks_passed"], 2)
+
+    def test_provenance_entry_fails_when_ok_false_or_nonzero_exit(self):
+        report = {"ok": False, "checks": [{"ok": True}, {"ok": False}]}
+        self.assertFalse(_provenance_check_entry(report, 0)["ok"])
+        self.assertFalse(_provenance_check_entry(report, 1)["ok"])
+        passing = {"ok": True, "checks": [{"ok": True}]}
+        self.assertFalse(_provenance_check_entry(passing, 1)["ok"])
+
+    def test_display_entry_passes_when_all_wired(self):
+        report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
+        entry = _display_audit_check_entry(report, 0)
+        self.assertEqual(entry["name"], "display_ddi_audit")
+        self.assertTrue(entry["ok"], entry)
+        self.assertTrue(entry["all_wired"])
+        self.assertEqual(entry["null_slots"], 0)
+
+    def test_display_entry_fails_on_null_slot(self):
+        report = {"slot_summary": {"total": 35, "wired": 34, "null": 1}}
+        entry = _display_audit_check_entry(report, 0)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["null_slots"], 1)
+        self.assertIn("null=1", entry["detail"])
+
+    def test_display_entry_fails_when_wired_mismatches_total(self):
+        report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
+        self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
+        empty = {"slot_summary": {"total": 0, "wired": 0, "null": 0}}
+        self.assertFalse(_display_audit_check_entry(empty, 0)["ok"])
+
+
 class RealCliInvocationTests(unittest.TestCase):
     def test_cli_skip_cargo_json_exits_zero_without_recursion(self):
         if os.environ.get(PARITY_RUNNER_ENV) == "1":
@@ -114,6 +155,8 @@ class RealCliInvocationTests(unittest.TestCase):
             {
                 "inf_hygiene",
                 "wddm_stub_audit_pci_parity",
+                "provenance_and_scripts",
+                "display_ddi_audit",
                 "pe_gate_tests",
                 "parity_tests",
                 "clean_room_tracked_files",

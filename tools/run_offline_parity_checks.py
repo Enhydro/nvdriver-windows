@@ -6,6 +6,10 @@ Runs the local, offline-only parity scorecard:
 - ``tools/check_inf_hygiene.py --json`` (INF hygiene; ``ok`` required)
 - ``tools/audit_wddm_stubs.py --json`` (PCI parity enforced:
   ``in_src_not_in_inf == 0`` and ``in_inf_not_in_src == 0``)
+- ``tools/check_provenance_and_scripts.py --json`` (``"ok": true``
+  enforced)
+- ``tools/audit_display_ddis.py --json`` (zero null display slots:
+  ``slot_summary.null == 0`` and ``wired == total``)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
@@ -194,6 +198,65 @@ def _check_wddm_audit(root: Path) -> Dict[str, object]:
     )
 
 
+def _provenance_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed provenance-validator report."""
+    checks = report.get("checks", []) if isinstance(report, dict) else []
+    passed = sum(1 for c in checks if isinstance(c, dict) and c.get("ok"))
+    ok = exit_code == 0 and report.get("ok") is True
+    return _entry(
+        "provenance_and_scripts", ok,
+        f"{passed}/{len(checks)} provenance/script checks passed",
+        exit_code, checks_passed=passed, checks_total=len(checks),
+    )
+
+
+def _display_audit_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed display-audit report.
+
+    Enforces zero null display DDI slots (``null == 0`` and every
+    declared slot wired: ``wired == total`` with ``total > 0``).
+    """
+    summary = report.get("slot_summary", {}) if isinstance(report, dict) else {}
+    total = summary.get("total", 0)
+    wired = summary.get("wired", 0)
+    null_slots = summary.get("null", 0)
+    ok = exit_code == 0 and total > 0 and null_slots == 0 and wired == total
+    return _entry(
+        "display_ddi_audit", ok,
+        f"slots={total} wired={wired} null={null_slots}",
+        exit_code, slot_count=total, wired_count=wired, null_slots=null_slots,
+        all_wired=(null_slots == 0 and wired == total),
+    )
+
+
+def _run_json_tool_check(root: Path, name: str, relative_path: str, builder) -> Dict[str, object]:
+    try:
+        proc = _run([sys.executable, str(root / relative_path), "--json"], root)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _entry(name, False, f"invocation failed: {exc}")
+    try:
+        report = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        return _entry(name, False, f"unparseable JSON output: {_tail(proc.stdout or proc.stderr)}", proc.returncode)
+    if not isinstance(report, dict):
+        return _entry(name, False, "JSON output is not an object", proc.returncode)
+    return builder(report, proc.returncode)
+
+
+def _check_provenance_and_scripts(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "provenance_and_scripts",
+        "tools/check_provenance_and_scripts.py", _provenance_check_entry,
+    )
+
+
+def _check_display_ddi_audit(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "display_ddi_audit",
+        "tools/audit_display_ddis.py", _display_audit_check_entry,
+    )
+
+
 def _unittest_detail(proc: subprocess.CompletedProcess) -> str:
     output = (proc.stderr or "") + (proc.stdout or "")
     match = UNITTEST_RAN_RE.search(output)
@@ -262,6 +325,8 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
     checks = [
         _check_inf_hygiene(repo),
         _check_wddm_audit(repo),
+        _check_provenance_and_scripts(repo),
+        _check_display_ddi_audit(repo),
         _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
         # Recursion guard: the parity suite contains this runner's own
         # CLI test; the env guard makes it skip itself in nested runs.
