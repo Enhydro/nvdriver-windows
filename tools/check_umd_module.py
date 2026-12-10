@@ -15,6 +15,10 @@ adds JSON text mode:
   case-insensitive: ``nvwgf2umx.dll``, ``nvwgf2um.dll``,
   ``nvoglv64.dll``, ``nvldumdx.dll``, ``nvlddmkm.sys``,
   ``nvcuda.dll``, ``nvcuda64.dll``.
+- `no_dynamic_vcruntime`: no dynamic MSVC CRT imports matching
+  ``vcruntime*.dll`` / ``msvcp*.dll`` (case-insensitive) — a UMD
+  linked that way fails with STATUS_DLL_NOT_FOUND on clean Windows
+  installs without a VC++ runtime; build with ``+crt-static``.
 
 Usage:
     python3 tools/check_umd_module.py <path/to/driver.dll> [--json]
@@ -27,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import struct
 import sys
 from pathlib import Path
@@ -54,6 +59,7 @@ REQUIRED_DLL_CHARACTERISTICS = {
     "NX_COMPAT": DLL_CHAR_NX_COMPAT,
 }
 REQUIRED_EXPORT = "OpenAdapter10_2"
+DYNAMIC_CRT_RE = re.compile(r"^(?:vcruntime|msvcp)[^.]*\.dll$", re.IGNORECASE)
 FORBIDDEN_IMPORT_DLLS = {
     "nvwgf2umx.dll",
     "nvwgf2um.dll",
@@ -154,6 +160,15 @@ def audit_umd_image(
             f"forbidden proprietary NVIDIA import DLL(s): {', '.join(forbidden)}"
         )
 
+    dynamic_crt = sorted(
+        {name for name in img.imports if DYNAMIC_CRT_RE.match(name)}
+    )
+    if dynamic_crt:
+        errors.append(
+            "dynamic MSVC CRT import(s) (link with -C target-feature=+crt-static): "
+            + ", ".join(dynamic_crt)
+        )
+
     return {
         "path": str(img.path),
         "passed": len(errors) == 0,
@@ -168,6 +183,8 @@ def audit_umd_image(
         "has_required_export": export_ok,
         "import_dlls": {k: len(v) for k, v in img.imports.items()},
         "forbidden_imports": forbidden,
+        "no_dynamic_vcruntime": not dynamic_crt,
+        "dynamic_crt_imports": dynamic_crt,
     }
 
 
@@ -184,6 +201,8 @@ def audit_umd_file(path) -> Dict[str, object]:
             "exports": [],
             "has_required_export": False,
             "forbidden_imports": [],
+            "no_dynamic_vcruntime": False,
+            "dynamic_crt_imports": [],
             "import_dlls": {},
             "missing_dll_characteristics": [],
         }
@@ -228,6 +247,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             "exports": [],
             "has_required_export": False,
             "forbidden_imports": [],
+            "no_dynamic_vcruntime": False,
+            "dynamic_crt_imports": [],
             "import_dlls": {},
             "missing_dll_characteristics": [],
         }

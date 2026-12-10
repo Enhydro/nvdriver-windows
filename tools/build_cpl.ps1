@@ -20,6 +20,16 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 # Isolate control-panel artifacts from the kernel-driver build output.
 $env:CARGO_TARGET_DIR = $OutDir
 
+# Statically link the MSVC CRT so this exe runs on clean Windows installs
+# without a separately installed VC++ runtime (avoids STATUS_DLL_NOT_FOUND).
+if ([string]::IsNullOrWhiteSpace($env:RUSTFLAGS) -or $env:RUSTFLAGS -notmatch [regex]::Escape("-C target-feature=+crt-static")) {
+    if ([string]::IsNullOrWhiteSpace($env:RUSTFLAGS)) {
+        $env:RUSTFLAGS = "-C target-feature=+crt-static"
+    } else {
+        $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static"
+    }
+}
+
 Push-Location $CplDir
 try {
     cargo fmt --manifest-path $CplManifest --check

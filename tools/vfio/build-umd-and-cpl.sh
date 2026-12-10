@@ -37,9 +37,9 @@ Flags:
   --umd            Build umd\nvdriver-umd via tools\build_umd.ps1 on
                    vm-debugger, then gate target\umd\nvdriver_umd64.dll
                    with tools\check_umd_module.py.
-  --warp-delegate  With --umd: build nvdriver-umd with the
-                   `warp-delegate` cargo feature instead of plain
-                   build_umd.ps1 (still gated by check_umd_module.py).
+  --warp-delegate  With --umd: build via tools\build_umd.ps1
+                   -WarpDelegate (the `warp-delegate` cargo feature,
+                   still gated by check_umd_module.py).
   --cpl            Build apps/nvdriver-cpl via tools\build_cpl.ps1 on
                    vm-debugger.
   --package-umd    Run tools\package_driver.ps1 -IncludeUmd -Sign on
@@ -107,35 +107,8 @@ $fail = 0
 
 if ('__BUILD_UMD__' -eq '1') {
     if ('__WARP_DELEGATE__' -eq '1') {
-        $env:CARGO_TARGET_DIR = 'C:\src\nvdriver-windows\target\umd'
-        Push-Location umd\nvdriver-umd
-        try {
-            cargo fmt --check
-            if ($LASTEXITCODE -ne 0) { $fail = $LASTEXITCODE }
-            if ($fail -eq 0) {
-                cargo clippy --target x86_64-pc-windows-msvc --features warp-delegate --all-targets -- -D warnings
-                if ($LASTEXITCODE -ne 0) { $fail = $LASTEXITCODE }
-            }
-            if ($fail -eq 0) {
-                cargo test --target x86_64-pc-windows-msvc --features warp-delegate
-                if ($LASTEXITCODE -ne 0) { $fail = $LASTEXITCODE }
-            }
-            if ($fail -eq 0) {
-                cargo build --target x86_64-pc-windows-msvc --release --features warp-delegate
-                if ($LASTEXITCODE -ne 0) { $fail = $LASTEXITCODE }
-            }
-        } finally {
-            Pop-Location
-        }
-        if ($fail -eq 0) {
-            $builtWarpDll = 'target\umd\x86_64-pc-windows-msvc\release\nvdriver_umd64.dll'
-            if (Test-Path $builtWarpDll) {
-                Copy-Item -Force $builtWarpDll 'target\umd\nvdriver_umd64.dll'
-            } else {
-                Write-Output "UMD build did not produce $builtWarpDll"
-                $fail = 1
-            }
-        }
+        powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_umd.ps1 -WarpDelegate
+        if ($LASTEXITCODE -ne 0) { $fail = $LASTEXITCODE }
     } else {
         powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_umd.ps1
         if ($LASTEXITCODE -ne 0) { $fail = $LASTEXITCODE }

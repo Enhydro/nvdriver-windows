@@ -184,6 +184,35 @@ class UmdModuleGateTests(unittest.TestCase):
                 )
                 self.assertIn(dll_name, report["forbidden_imports"])
 
+    def test_dynamic_vcruntime_imports_fail(self):
+        for dll_name in ("VCRUNTIME140.dll", "vcruntime140_1.dll", "msvcp140.dll"):
+            with self.subTest(dll_name=dll_name):
+                path = self.write_dll(
+                    "dyn_crt.dll",
+                    imports={dll_name: ["some_func"], "KERNEL32.dll": ["CreateFileA"]},
+                )
+                report = audit_umd_file(path)
+                self.assertFalse(report["passed"])
+                self.assertFalse(report["no_dynamic_vcruntime"])
+                self.assertIn(dll_name, report["dynamic_crt_imports"])
+                self.assertTrue(
+                    any("+crt-static" in e for e in report["errors"]),
+                    report["errors"],
+                )
+
+    def test_benign_system_imports_pass_no_dynamic_vcruntime(self):
+        path = self.write_dll(
+            "benign.dll",
+            imports={
+                "kernel32.dll": ["CreateFileA"],
+                "ntdll.dll": ["NtQuerySystemInformation"],
+            },
+        )
+        report = audit_umd_file(path)
+        self.assertTrue(report["passed"], report["errors"])
+        self.assertTrue(report["no_dynamic_vcruntime"])
+        self.assertEqual(report["dynamic_crt_imports"], [])
+
     def test_cli_json_output(self):
         good = self.write_dll("good.dll")
         proc = subprocess.run(

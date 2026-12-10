@@ -74,6 +74,23 @@ class BuildUmdAndCplScriptTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
 
+    def test_crt_static_in_both_build_scripts(self):
+        for rel in ("tools/build_cpl.ps1", "tools/build_umd.ps1"):
+            with self.subTest(script=rel):
+                text = (ROOT / rel).read_text(encoding="utf-8")
+                self.assertIn("-C target-feature=+crt-static", text)
+                # Existing $env:RUSTFLAGS must be preserved, not clobbered.
+                self.assertIn(
+                    '$env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static"',
+                    text,
+                )
+
+    def test_warp_delegate_wiring(self):
+        umd_ps1 = (ROOT / "tools" / "build_umd.ps1").read_text(encoding="utf-8")
+        self.assertIn("[switch]$WarpDelegate", umd_ps1)
+        self.assertIn('"--features", "warp-delegate"', umd_ps1)
+        self.assertIn("tools\\build_umd.ps1 -WarpDelegate", script_text())
+
     def test_zero_forbidden_host_mutation_tokens(self):
         text = script_text().lower()
         for token in FORBIDDEN_TOKENS:

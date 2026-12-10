@@ -4,7 +4,8 @@
 # registry/system state, and never changes boot configuration.
 param(
     [switch]$Release = $true,
-    [string]$TargetDir = ""
+    [string]$TargetDir = "",
+    [switch]$WarpDelegate
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,22 +28,36 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 # Isolate UMD artifacts from the kernel-driver and control-panel build output.
 $env:CARGO_TARGET_DIR = $OutDir
 
+# Statically link the MSVC CRT so dwm.exe can load this DLL on clean Windows
+# installs without a separately installed VC++ runtime (avoids STATUS_DLL_NOT_FOUND).
+if ([string]::IsNullOrWhiteSpace($env:RUSTFLAGS) -or $env:RUSTFLAGS -notmatch [regex]::Escape("-C target-feature=+crt-static")) {
+    if ([string]::IsNullOrWhiteSpace($env:RUSTFLAGS)) {
+        $env:RUSTFLAGS = "-C target-feature=+crt-static"
+    } else {
+        $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static"
+    }
+}
+
+$FeatureArgs = @()
+if ($WarpDelegate) { $FeatureArgs = @("--features", "warp-delegate") }
+
 Push-Location $UmdDir
 try {
     cargo fmt --manifest-path $UmdManifest --check
     if ($LASTEXITCODE -ne 0) {
         throw "cargo fmt --check for nvdriver-umd failed with exit code $LASTEXITCODE"
     }
-    cargo clippy --manifest-path $UmdManifest --target x86_64-pc-windows-msvc --all-targets -- -D warnings
+    cargo clippy --manifest-path $UmdManifest --target x86_64-pc-windows-msvc @FeatureArgs --all-targets -- -D warnings
     if ($LASTEXITCODE -ne 0) {
         throw "cargo clippy for nvdriver-umd failed with exit code $LASTEXITCODE"
     }
-    cargo test --manifest-path $UmdManifest --target x86_64-pc-windows-msvc
+    cargo test --manifest-path $UmdManifest --target x86_64-pc-windows-msvc @FeatureArgs
     if ($LASTEXITCODE -ne 0) {
         throw "cargo test for nvdriver-umd failed with exit code $LASTEXITCODE"
     }
     $BuildArgs = @("build", "--manifest-path", $UmdManifest, "--target", "x86_64-pc-windows-msvc")
     if ($Release) { $BuildArgs += "--release" }
+    $BuildArgs += $FeatureArgs
     cargo @BuildArgs
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build for nvdriver-umd failed with exit code $LASTEXITCODE"
