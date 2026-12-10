@@ -13,6 +13,19 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a45. #81 RESULT (2026-12-09)
+
+- #81 `[VM]`: moving the core channel alloc to right after `AmpDspObj` changes nothing: `AmpDspCore b=0x65` again after 4004 ms (`AmpDspMs 0xfa4`), i.e. GSP-RM replies NV_ERR_TIMEOUT itself. Third identical failure => stop, no more blind variants. Note for reading klogs after an in-place reload: the old instance flushes its ring into the freshly renamed file at unload, so the file mixes sessions; read in order and take the last occurrence.
+- Next (needs user go): bisect. Run #44 (commit 0e8b102, `AmpDspCore` status 0) vs now. Build commit 0e8b102's tree and test it on the current GPU/VM state: if it also times out the cause is environmental (fresh host boot / GOP state); if it succeeds, bisect the commits between (e5cc336 .. HEAD) for the regression.
+
+---
+
+## 0a44. #81 PLAN: core channel alloc moved before the display queries (2026-12-09)
+
+- Core channel alloc is now issued right after `AmpDspObj` (NV04_DISPLAY_COMMON), before DP/HM/SUPPORTED/CONNECT_STATE/EDID/output queries (run #44 order). `nvdriver_wddm.sys` SHA-256 0ff9bc8d14121d77b5ff35fe1a0917894a84b9454893fb28037cd1c438218c93 (gate passed). In-place reload, kd attached. Expect `AmpDspCore` status and, if 0, `AmpChn0/1`.
+
+---
+
 ## 0a43. #80 RESULT (2026-12-09)
 
 - #80 `[VM]`: with a 20 s alloc timeout the core channel alloc still fails with 0x65 (NV_ERR_TIMEOUT) after only **4005 ms** (`AmpDspMs 0xfa5`): so GSP-RM itself replied with a timeout status after ~4 s (the host wait did not expire) -- GSP-RM's own wait during display channel init timed out. In run #44 (older boot, OVMF logo on screen, no Windows display driver activity) the same alloc returned 0. Two identical failures => stop; the PUT/GET probe is unreachable until the alloc succeeds.

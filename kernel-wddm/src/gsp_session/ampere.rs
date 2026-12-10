@@ -1648,6 +1648,9 @@ impl GspRuntimeSession {
         if r != Ok(0) {
             return;
         }
+        // Run #81: allocate the core channel right after the display common object, as in run #44 (before the
+        // DP/connect/EDID/output queries below, which may change what GSP-RM display init waits on).
+        self.ampere_core_channel(bar0, CLIENT, DISP, ic, isub);
         let mut mp = [0u8; 4];
         let r = self.ampere_rm_ctrl_r570(bar0, CLIENT, DISP, 0x731365, &mut mp);
         klog::record(
@@ -1711,7 +1714,6 @@ impl GspRuntimeSession {
             bit += 1;
         }
         klog::record(b"AmpDspAll", u64::from(connected), 0, 0, 0);
-        self.ampere_core_channel(bar0, CLIENT, DISP, ic, isub);
     }
 
     /// Driver unload for a running R570 GSP-RM: `UNLOADING_GUEST_DRIVER` (nouveau `r535_gsp_fini`, non-suspend), then
