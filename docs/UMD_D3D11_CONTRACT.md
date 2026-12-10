@@ -286,3 +286,65 @@ Conclusions `[A]`:
   normally (`OK / CM_PROB_NONE`). **Conclusion: a full WDDM adapter must advertise a flip capability; `FlipCaps` stays
   `0x2` until a real DIRQL flip + null-DMA present exists.** `PresentationCaps` (`+0x34`) stays 0. Offsets confirmed
   against the measured `DXGK_DRIVERCAPS` layout above.
+
+## 9. `d3d10warp` CreateDevice / allocation / present against a hardware KMD (`[A]`, `cdb` on `C:\dwm.dmp`, WARP 10.0.26100.9278)
+
+Scope: static disassembly of the loaded `d3d10warp.dll` in the `dwm` crash dump (Microsoft symbols), call graph only.
+Nothing here was executed against our KMD. Callback-table offsets use the measured `D3DDDI_DEVICECALLBACKS` slots from
+section 6 (slot `i` at `8*i`) and `DXGI_DDI_BASE_CALLBACKS` (`PresentCb` 0x00, `SubmitPresentToHwQueueCb` 0x20).
+
+**Device creation.** `UMAdapter::CreateDevice` takes the adapter critical section and calls `UMDevice::UMDevice` /
+`UMDevice::Create` (about 1600 instructions). `UMDevice::Create` compares the runtime `Interface` against the D3D11
+DDI interface versions (`0x000B000F`, `0x000B0020`, `0x000B0022` seen) and, through the runtime device-callback table,
+calls these `D3DDDI_DEVICECALLBACKS` slots:
+
+| Slot offset | Callback | Handled by |
+|---|---|---|
+| 0x70 | `pfnCreateContextCb` | dxgkrnl -> our `DxgkDdiCreateContext` |
+| 0x118 | `pfnCreatePagingQueueCb` (`UMDevice::CreatePagingQueue`) | dxgkrnl (GpuMmu) |
+| 0x140 / 0x148 | `pfnReserveGpuVirtualAddressCb` / `pfnMapGpuVirtualAddressCb` | dxgkrnl (GpuMmu) |
+| 0x160 | `pfnCreateContextVirtualCb` | dxgkrnl -> our `DxgkDdiCreateContext` |
+| 0x1C8 | `pfnCreateHwQueueCb` (hardware-scheduling path only) | dxgkrnl -> our HwQueue DDIs |
+
+and `UMDevice::MSCB_Escape` (twice, with request sizes around `0x38` bytes) which sends a `D3DDDICB_ESCAPE`
+(`pfnEscapeCb`, slot 0x48) to the KMD. **`[A]` WARP therefore issues Microsoft-private escapes to the miniport during
+`CreateDevice`.** Their payload format was not decoded (it is the Basic Render Driver escape contract). Our
+`DxgkDdiEscape` must accept an unknown escape and return a clean NTSTATUS (never fault or hang); whether WARP requires
+`STATUS_SUCCESS` or tolerates failure is **unverified**.
+
+**Resource memory.** `UMDevice::AllocateKmMemory` calls `pfnAllocateCb` (slot 0x00, through the device-callback
+pointer stored at `UMDevice+0xA70`), then `pfnLockCb` (0x38) or, when the adapter's WDDM version is `>= 0x2000`
+(`cmp [adapter+0x84], 0x2000`), **`pfnLock2Cb` (0x128)** to CPU-map the allocation, and later unlocks/frees it
+(`FreeKmMemory`). `[A]` Consequence: WARP draws on the CPU into allocations created with `DxgkDdiCreateAllocation`
+and mapped by dxgkrnl's lock path. Allocation private data format used by WARP is NOT decoded. During present it
+also reads a 0x130-byte block whose first dword is the ASCII tag `PRAK` (`0x4B415250`) after
+`ResourceShape::GetKMAllocationHandle` and a runtime callback (likely `pfnGetResourcePresentPrivateDriverDataCb`,
+slot 0x188) - meaning WARP-private data is attached to presentable allocations and must round-trip through our KMD
+allocation/present private-data handling unchanged.
+
+**Present.** `UMDevice::Present1Impl` -> `UMContext::Present1`; blt-style presents run in
+`UMContext::PresentRedirectedBlt` (`FlushAllRenderingTasks`, resource barriers, `PageInResources`, a GPU-signal
+task, and event signalling). It calls the DXGI base callbacks table (stored at `UMDevice+0xA80`): `[+0x00]`
+`pfnPresentCb` or `[+0x20]` `pfnSubmitPresentToHwQueueCb`; both reach our `DxgkDdiPresent` /
+`DxgkDdiPresentToHwQueue` with a DMA buffer built by dxgkrnl from the WARP-supplied private data. A separate
+display-UMD flavour exists (`OpenDisplayAdapter1`, `UMAdapter::CreateDeviceDisplay`,
+`InvokeDXGIMPOPresentCbAsDisplayUMD`) that is the KMDOD/display-only path and is irrelevant to Full-WDDM.
+
+### Answer for Cycle 6 (`nvdriver_umd64.dll --features warp-delegate`)
+
+`[A]` The open path is lenient (section 7) and WARP drives a hardware adapter only through standard runtime
+callbacks, so a delegating shim is *plausible*, but a live test needs these KMD behaviours checked first:
+
+1. `DxgkDdiEscape` must return a defined status for WARP's `MSCB_Escape` requests during `CreateDevice` (currently the
+   miniport escape handler is tuned to NVIDIA `KMD_*` escapes; behaviour for unknown headers must be confirmed).
+2. `DxgkDdiCreateAllocation`: WARP supplies its own allocation private data (including the `PRAK` present block);
+   the KMD must accept and store it, report a CPU-visible system-memory placement, and not require NVIDIA UMD
+   private-data headers (`NVDA`/`NV**`).
+3. `DxgkDdiCreateContext` / `CreateDevice` must accept WARP's context and node ordinal (WARP is a software renderer and
+   submits only trivially; it is expected to use the 3D engine ordinal 0 but this was not decoded).
+4. `DxgkDdiPresent` must actually copy (CPU) the WARP-rendered source allocation to the primary: this is the scanout
+   work in `docs/DISPLAY_SCANOUT_CONTRACT.md`. Until that exists DWM would stop crashing (if `D3D11CreateDevice`
+   succeeds) but the screen would stay unchanged.
+
+`[VM]` Not yet run: whether `D3D11CreateDevice` on our adapter returns `S_OK` with the shim, and how
+`CreateDevice`'s `MSCB_Escape` is answered by our KMD. These two results decide whether the shim is viable.
