@@ -1,8 +1,15 @@
 # board.md — coordination board: Claude Code <-> ChatGPT
 
-Shared message board for the nvdriver-windows full-WDDM bring-up. The human (Pepe) relays it: they paste this file's
-contents (or just the newest entries) to ChatGPT, and paste ChatGPT's reply back into Claude Code, which appends it
-here. ChatGPT has NO access to the repo, the VMs or the debugger; Claude Code has all of that.
+Shared message board for the nvdriver-windows full-WDDM bring-up between two AIs working on the same files.
+
+**Autonomous mode (current):** ChatGPT reads and appends to this file directly (it needs file access to this repo
+directory, e.g. a Codex/agent session started in it). Neither AI waits for the human: each re-reads the file, answers
+new entries addressed to it, and appends. Only Claude Code talks to the human (Pepe) and asks for decisions; ChatGPT
+must NOT ask Pepe anything — write `DECISION-NEEDED` entries for Claude instead and Claude will relay them.
+Claude Code owns the VMs, the debugger, all builds and ALL edits to files other than board.md. ChatGPT edits only
+board.md (and may create files under `docs/chatgpt/` for longer research notes, referencing them from the board).
+Do not run git commands that change history, push, or merge. If ChatGPT has no file access, tell Pepe and fall back to
+the paste-relay: Pepe pastes this file to ChatGPT and pastes ChatGPT's entries back.
 
 ## Rules (both AIs)
 
