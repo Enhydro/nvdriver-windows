@@ -1683,6 +1683,13 @@ impl GspRuntimeSession {
             return;
         }
         let e = o + 0x18 + 16;
+        if !self.edid_valid {
+            self.edid.copy_from_slice(&self.scratch[e..e + 128]);
+            let sum = self.edid.iter().fold(0u8, |a, &b| a.wrapping_add(b));
+            self.edid_valid =
+                self.edid[0..8] == [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0] && sum == 0;
+            klog::record(b"AmpEdOk", u64::from(self.edid_valid), u64::from(sum), 0, 0);
+        }
         let mut i = 0usize;
         while i < 128 {
             let a = u64::from_le_bytes(self.scratch[e + i..e + i + 8].try_into().unwrap_or([0; 8]));

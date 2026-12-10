@@ -510,6 +510,9 @@ unsafe extern "system" {
 #[link(name = "ntoskrnl")]
 unsafe extern "C" {
     pub fn DbgPrintEx(component_id: u32, level: u32, format: *const u8, ...) -> NtStatusRaw;
+    /// Returns nonzero when no kernel debugger is attached (re-checks the connection).
+    pub fn KdRefreshDebuggerNotPresent() -> u8;
+    pub fn DbgBreakPoint();
 }
 
 const USER_VA_MIN: u64 = 0x0000_0000_0001_0000;

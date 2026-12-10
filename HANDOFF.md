@@ -35,6 +35,185 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a91. #116 result (2026-12-10)  `[VM]` (kd attached, no bugcheck)
+
+- **Second display target now available**: CCD path1 `tgtId=256 tech=10 avail=1` (was `avail=0` in #88-#115). Root cause fixed = missing `DxgkDdiUpdateMonitorLinkInfo` (+0x368). dxgkrnl now calls `IsSupportedVidPn` / `EnumVidPnCofuncModality` repeatedly.
+- `SetDisplayConfig(extend)` now returns 1610 (ERROR_BAD_CONFIGURATION) instead of 31 (target unavailable). Next: read the VidPn DDI call sequence/status and fix whatever makes the proposed extend topology invalid (our reused KMDOD VidPn code supports only one 1280x800 mode on source 0 / target 0; target 0x100 and the second source need handling).
+
+---
+
+## 0a90. #115 result / #116 (2026-12-10)
+
+- #115 `[A]`/`[VM]`: dxgkrnl's internal DDI table is ordered differently from `DRIVER_INITIALIZATION_DATA`, so offsets were NOT calibrated from the dump. Instead the struct position comes from the WDK member list (learn.microsoft.com `ns-dispmprt-_driver_initialization_data`; subagent-fetched, first 39 entries verbatim): counting from `DxgkDdiSetPowerComponentFState`@`+0x238`, `DxgkDdiUpdateMonitorLinkInfo` is entry 39 -> `+0x368` (cross-checks: entry 35 `...MPO3` = `+0x348`, entry 40 `CreateHwContext` = `+0x370`, both already match our struct). It sat inside `_reserved_350_370`.
+- Root cause chain `[VM]`+`[A]`: `_CreatePhysicalMonitor` -> `_InitializeMonitorWithDriver` -> `_UpdateLinkInfo` -> `KernelDriver::GetIntegratedDisplayLinkInfo` (fails, no integrated link info) -> fallback `UpdateMonitorLinkInfo` -> miniport DDI absent -> stub 0xC00000BB -> monitor never created -> `targetAvailable=0`.
+- #116: add `DxgkDdiUpdateMonitorLinkInfo` (+0x368) returning SUCCESS, klog `UpdMonLI uid`. `nvdriver_wddm.sys` 233,384 B SHA-256 a0a674b1d26a75044376990c39abb7a8f0c8499b2b4481a8d84e006a1299ef81, gate passed. In-place reload, kd attached with the original script. `[V]` gate only until the VM result is recorded.
+
+---
+
+## 0a89. #114 result / #115 (2026-12-10)
+
+- #114 `[A]`: `ADAPTER_DISPLAY::DdiUpdateMonitorLinkInfo` calls the miniport DDI stored at `DXGADAPTER+0x440` with `(miniport ctx = adapter+0x120, arg)`; STATUS_NOT_SUPPORTED/0xC0000017 are only logged. Our `DRIVER_INITIALIZATION_DATA` has no `DxgkDdiUpdateMonitorLinkInfo` (grep: none), so dxgkrnl's stub returns 0xC00000BB, which `_InitializeMonitorWithDriver` propagates and so **monitor creation fails**. Needs: implement that DDI returning success.
+- #115: same binary; kd dumps dxgkrnl's DDI table copy (`dps adapter+0x300 L120`) at the first `DdiUpdateMonitorLinkInfo` call so our known entries calibrate the struct offset of this slot (no guessing of the layout). `[VM]`/`[A]`.
+
+---
+
+## 0a88. #113 result / #114 (2026-12-10)
+
+- #113 `[A]`: `KernelDriver::GetIntegratedDisplayLinkInfo` looks up the child descriptor (`DpiFdoGetChildDescriptor`) and needs its `+0x68` link-info object (set only for integrated/internal outputs), else returns an error. Fallback `KernelDriver::UpdateMonitorLinkInfo` -> `ADAPTER_DISPLAY::DdiUpdateMonitorLinkInfo`, a wrapper over the optional miniport DDI `DxgkDdiUpdateMonitorLinkInfo`.
+- #114: same binary; kd disassembles `DdiUpdateMonitorLinkInfo` and the tail of `_UpdateLinkInfo` (+0x348) to see whether NOT_SUPPORTED is treated as success there and what the DDI must return. `[A]`.
+
+---
+
+## 0a87. #112 result / #113 (2026-12-10)
+
+- #112 `[VM]`: `_UpdateLinkInfo` calls `[monitor+0xC0]` vtbl[+0x38] = `KernelDriver::GetIntegratedDisplayLinkInfo`, then fallback vtbl[+0x68] = `KernelDriver::UpdateMonitorLinkInfo`; both fail -> 0xC00000BB (these are wrappers over optional miniport DDIs, which our full-WDDM DDI table does not provide).
+- #113: same binary; kd disassembles both wrappers to find the DDI table slot they require (and what the miniport must return). `[A]`.
+
+---
+
+## 0a86. #111 result / #112 (2026-12-10)
+
+- #111 `[VM]`: route 1 ruled out (`eax=0xB004` at ULI+0x70). Route 2 confirmed: `_UpdateLinkInfo` exits via +0x348 with r14=0xC00000BB after the fallback call (`[monitor+0xC0]` vtbl[+0x68]) also fails. (My ULI+0xb0 bp used the wrong address, so no `ln` output.)
+- #112: same binary; corrected bp at ULI+0x70 (`0x301d8150`) prints `ln` of the object and vtbl[+0x38]/[+0x68] targets. `[VM]`/`[A]`.
+
+---
+
+## 0a85. #110 result / #111 (2026-12-10)
+
+- #110 `[A]`: `_UpdateLinkInfo(monitor, flag)` has three routes to 0xC00000BB: (1) interface-version query `[monitor+0xA8]->vtbl[+0x10]` < 0x7000 (our registered DDI version is 0xB004, so unlikely); (2) the monitor driver-interface object `[monitor+0xC0]` vtbl[+0x38] fails, then fallback vtbl[+0x68] also returns 0xC00000BB (no logging, jumps to exit +0x348); (3) later code (not yet read).
+- #111: same binary; kd log-and-go bps at ULI+0x65 (route 1), +0x70, +0xb0 (prints symbol names of vtbl+0x38/+0x68 targets via `ln`), +0xd1, +0x348 (route 2 exit). `[VM]`/`[A]`.
+
+---
+
+## 0a84. #109 result / #110 (2026-12-10)
+
+- #109 `[VM]`: every callee in `_InitializeMonitorWithDriver` returns 0 (`OnInitializePhysicalMonitor`, `OnDescriptorUpdated`, `_PrepareMonitorCCDName`, ...; `_RetrieveMonitorConfigurationFromMonitorStore` 0xC0000034 = benign "no stored config") except **`DXGMONITOR::_UpdateLinkInfo` -> 0xC00000BB**, called right after `MonitorDisplayPortState::OnInitialized`. That is the first real culprit.
+- #110: same binary, redeploy; kd disassembles `_UpdateLinkInfo`. `[A]`.
+
+---
+
+## 0a83. #108 result / #109 (2026-12-10)
+
+- #108 `[VM]`: `AmpEdOk=1` (real EDID, checksum valid) served via `QueryDeviceDescriptor` (3 calls, last returns 0xC0262507). `_CreatePhysicalMonitor` still fails (target 0x100 `avail=0`, extend rc 31). So EDID content/length is NOT the cause.
+- #109: same binary (b31f238b..., no driver change), redeploy; kd logs return values of every callee in `DXGMONITOR::_InitializeMonitorWithDriver` (`OnInitializePhysicalMonitor`, `OnDescriptorUpdated`, `CreateDefaultMonitorProfile`, `_CopyMonitorInformation`, `_PrepareMonitorCCDName`, `_RetrieveMonitorConfigurationFromMonitorStore`, `MonitorDisplayPortState::OnInitialized`, `_UpdateLinkInfo`, ...). `[VM]`/`[A]`.
+
+---
+
+## 0a82. #107 result / #108 (2026-12-10)
+
+- #107 `[VM]`: dxgkrnl asks `QueryDeviceDescriptor` three times: (offset 0, len 0x100), (0, 0x80), (0x80, 0x80 -> we now return 0xC0262507). Still `_CreatePhysicalMonitor` fails and CCD target 0x100 `targetAvailable=0`, `SetDisplayConfig(extend)` rc 31. Issues spotted: the first request is 256 B but we copied only 128 B and left the rest uninitialised; and the EDID served is the synthetic 4K "NVD5090" block (no name/range descriptors, zero standard timings).
+- #108: serve the REAL EDID read by the GSP-RM display probe (`GspRuntimeSession.edid`, checksum-validated, klog `AmpEdOk`) and zero-fill the unused part of the request buffer. `nvdriver_wddm.sys` 233,384 B SHA-256 b31f238bfcaed3863012097f542835fbb78dbaf39c9bf2d97200e68f927dc0b0, gate passed. In-place reload, kd attached.
+
+---
+
+## 0a81. #106 result / #107 (2026-12-10)
+
+- #106 `[VM]`: `CreateMonitorDriverInterface` ok, `_InitializeMonitorNoDriver` 0, **`DXGMONITOR::_InitializeMonitorWithDriver` returns 0xC00000BB**. It calls `MonitorDescriptorState::OnInitializePhysicalMonitor` (descriptor/EDID parsing), `_CheckPortraitFirstMonitorFromEDID`, `CreateDefaultMonitorProfile`, `_CopyMonitorInformation`, `_PrepareMonitorCCDName`, etc. The EDID we hand over comes via `DxgkDdiQueryDeviceDescriptor`.
+- `[A]` Our descriptor DDI returned INVALID_PARAMETER for offsets >= 128 instead of the documented `STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA` (0xC0262507, value from memory of ntstatus.h, unverified) and logged only the uid.
+- #107: `QueryDeviceDescriptor` now returns 0xC0262507 for offset >= 128 and logs `QDevDesc uid offset length status`. kd script restored to the original loop (`kdcmds.orig.txt`). `nvdriver_wddm.sys` 232,872 B SHA-256 45bd90e091f97fe4e1f4e1dd4b445e164878009ed61ad57243dcdb12aebdee9a, gate passed. In-place reload.
+
+---
+
+## 0a80. #105 result / #106 (2026-12-10)
+
+- #105 `[A]`: `_CreatePhysicalMonitor` creates the DXGMONITOR, then `CreateMonitorDriverInterface`, `DXGMONITOR::_InitializeMonitorNoDriver`, `_InsertMonitorToList`, and `DXGMONITOR::_InitializeMonitorWithDriver` (the last runs after list insertion and is the likely source of the final status; it parses the monitor descriptor, i.e. our EDID).
+- #106: same binary, redeploy; kd disassembles `_InitializeMonitorWithDriver` and logs returns of `_InitializeMonitorNoDriver`, `_InitializeMonitorWithDriver`, `CreateMonitorDriverInterface`. `[A]`/`[VM]`.
+
+---
+
+## 0a79. #104 result / #105 (2026-12-10)
+
+- #104 `[VM]` return values: `_IssueMonitorEvent` 0, `_GetEmergencySimulatedMonitor` 0xC0000225 (not found), `_GetMonitorInstance` 0xC0000225, `_InsertMonitorToList` 0, then **`MONITOR_MGR::_CreatePhysicalMonitor` returns 0xC00000BB**; so the NOT_SUPPORTED originates inside `_CreatePhysicalMonitor` (after list insertion), not in the Step2/attach helpers.
+- #105: same binary, redeploy; kd disassembles `MONITOR_MGR::_CreatePhysicalMonitor` to find which check / callee returns NOT_SUPPORTED. `[A]`.
+
+---
+
+## 0a78. #103 result / #104 (2026-12-10)
+
+- #103 `[VM]`: `MONITOR_MGR::_HandleCreatePhysicalMonitor(uid=0x100)` itself returns `0xC00000BB`. Its callees: `_CreatePhysicalMonitor`, `_HandleCreateMonitorStep2`, `_GetMonitorInstance`, `_InsertMonitorToList`, `_EnterMonitorPendingState`, `DXGMONITOR::_SetAttachedPhysicalMonitor`, `DmmGetSourceConnectedToTargetInClientVidPn`, `_GetEmergencySimulatedMonitor`.
+- #104: same binary, redeploy; kd script logs return values of those callees via one-shot bps on the return address to find the one that yields NOT_SUPPORTED. `[VM]`/`[A]`.
+
+---
+
+## 0a77. #102 result / #103 (2026-12-10)
+
+- #102 `[VM]`: **`MonitorCreatePhysicalMonitor` returns `0xC00000BB` (STATUS_NOT_SUPPORTED)** (from `MONITOR_MGR::_HandleCreatePhysicalMonitor`). That is why `MonitorNotifyDeviceNodeReady`/`HandleMonitorArrival` never run, no monitor object exists for target 0x100, and CCD reports `targetAvailable=0`.
+- #103: same binary, redeploy; disassemble `MONITOR_MGR::_HandleCreatePhysicalMonitor` and capture its return to find which check yields NOT_SUPPORTED (suspect: EDID / monitor descriptor handling, since our descriptor is the synthetic 4K "NVD5090" EDID). `[A]`/`[VM]`.
+
+---
+
+## 0a76. #101 result / #102 (2026-12-10)
+
+- #101 `[VM]` kd: `DpiPdoHandleChildConnectionChange(uid=0x100, tech=0xa DP, connected=1)` runs; it calls `DpiFdoGetChildDescriptor` then `MonitorCreatePhysicalMonitor`; `MonitorNotifyDeviceNodeReady`/`DpiPdoSetMonitorDriverInterfaceState`/`HandleMonitorArrival` are NOT reached afterwards, so `MonitorCreatePhysicalMonitor` most likely returns a failure status (return value not captured yet: `gu` inside a bp command was skipped).
+- #102: same binary, redeploy; kd script disassembles `MonitorCreatePhysicalMonitor` and captures its return value via a one-shot bp on `@$ra`. `[A]`/`[VM]`.
+
+---
+
+## 0a75. #100 result / #101 (2026-12-10)
+
+- #100 `[A]`: `MonitorGetMonitorInformationForTargets` -> `MONITOR_MGR::_GetMonitorInformationForTargets` only iterates existing monitor objects (callback just ORs flags), so a target has no monitor info unless dxgkrnl created a physical monitor. `DpiPdoHandleChildConnectionChange` (disassembled) is the creator: for a connected change it calls `DpiFdoGetChildDescriptor` -> `MonitorCreatePhysicalMonitor` -> `MonitorNotifyDeviceNodeReady` -> `DpiPdoSetMonitorDriverInterfaceState`; it skips all of that when the new connected flag equals the stored one (`[childdesc+0x42]`). `HandleMonitorArrival` was never hit.
+- #101: same binary, redeploy; kd script logs (with args/returns) `DpiPdoHandleChildConnectionChange`, `MonitorCreatePhysicalMonitor`, `MonitorNotifyDeviceNodeReady`, `DpiPdoSetMonitorDriverInterfaceState`, `HandleMonitorArrival`, `DpiFdoGetChildDescriptor`. `[A]`/`[VM]`.
+
+---
+
+## 0a74. #99 result / #100 (2026-12-10)
+
+- #99 `[A]` (kd disassembly, public PDB): `CCD_TOPOLOGY::_FillTargetInfoAdaptersCallback` fills each CCD path's target info by calling `MonitorGetMonitorInformationForTargets(adapter, topology)` (under shared core-adapter access); `_FillTargetInfoMonitorsCallback` only ORs monitor flag bits into the path descriptor. So `targetAvailable` comes from the monitor manager, not from the VidPn DDIs.
+- #100: same binary, redeploy; disassemble `MonitorGetMonitorInformationForTargets` to find the condition. `[A]`.
+
+---
+
+## 0a73. #98 result / #99 (2026-12-10)
+
+- #98 `[VM]`: `HandleMonitorArrival` is NEVER hit (monitor PDO `NVD5090` stays Unknown); `DpiPdoHandleChildConnectionChange` hit once, `DpiFdoQueueConnectionChangePackage` twice. Candidate dxgkrnl code that fills CCD target info: `CCD_TOPOLOGY::_FillTargetInfoMonitorsCallback` / `_FillTargetInfoAdaptersCallback`.
+- #99: same binary, redeploy; kd script disassembles those two callbacks and `DpiPdoHandleChildConnectionChange` to find the condition behind `targetAvailable`. `[A]`.
+
+---
+
+## 0a72. #97 result / #98 (2026-12-10)
+
+- #97 `[VM]` kd on public dxgkrnl symbols: `DxgkCbIndicateChildStatus` is handled (`DpIndicateChildStatus` hit 3x, one `DpiPdoHandleChildConnectionChange`; it queues a connection-change package), but our adapter's CCD target 256 still reports `targetAvailable=0` and `SetDisplayConfig(extend)` fails with rc=31 (GEN_FAILURE); only `IsSupportedVidPn` is called afterwards. `QueryChildStatus` is not needed for an indicated change.
+- `[A]` Found: the EDID returned by our `QueryDeviceDescriptor` is the synthetic `build_default_4k_edid` ("NVD" product 0x5090, 3840x2160 preferred), NOT the real monitor EDID the Ampere probe read (`AmpEdRaw`); that explains the `MONITOR\NVD5090` PnP id. The KMDOD monitor-mode set (1280x800) therefore does not match the monitor's preferred 4K timing.
+- #98: same binary; the kd script searches dxgkrnl symbols for the code that computes target availability and logs `HandleMonitorArrival`, `DpiPdoHandleChildConnectionChange` (with a short stack) and `DpiFdoQueueConnectionChangePackage` hits. `[A]`/`[VM]` analysis only.
+
+---
+
+## 0a71. #96 result / #97 (2026-12-10)
+
+- #96 `[VM]` symbol search (public dxgkrnl PDB): `DpIndicateChildStatus`, `DpiFdoInvalidateChildStatus`, `DpiDxgkDdiQueryChildStatus`, `DpiPdoIsChildConnected`, `DpiPdoHandleChildConnectionChange`, `HandleMonitorArrival` exist; no `TargetAvailable`/`HpdAware` named symbols.
+- #97: same binary (5bb33ef1...), redeployed so the one-shot break-in runs a kd script that disassembles `DpIndicateChildStatus`/`DpiPdoIsChildConnected`/`DpiFdoInvalidateChildStatus` and sets log-and-go breakpoints on those functions + `DpiDxgkDdiQueryChildStatus`, to see which one dxgkrnl reaches when we call `DxgkCbIndicateChildStatus` (poll 20, 60, ...) and why `QueryChildStatus` never follows. `[A]` analysis only; no driver change.
+
+---
+
+## 0a70. #95 result / #96 (2026-12-10)
+
+- #95 `[VM]`: three `DxgkCbIndicateChildStatus` calls returned 0, `QueryChildStatus` still never called, target `256` of our adapter still `targetAvailable=0`.
+- #96: re-enable the one-shot `DbgBreakPoint` (only with kd attached) so kd runs `x dxgkrnl!*ChildStatus*` etc. (symbol search for the dxgkrnl code that decides target availability), then resumes. Same driver otherwise. `nvdriver_wddm.sys` SHA-256 5bb33ef1cae61382b9a109c701afb476c4542ad0ca90e0e408dd38b01a02f078 (gate passed). In-place reload; kd attached; guest pauses briefly.
+
+---
+
+## 0a69. #94 result / #95 (2026-12-10)
+
+- #94 `[VM]` (AlwaysConnected child): dxgkrnl now calls `RecommendMonitorModes` once (our KMDOD code added the 1280x800@60 preferred mode, status 0) and then QAI 20 (NS) / 19, but still no `QueryChildStatus`/`EnumCofunc`/`RecommendFunctionalVidPn`; Display settings still shows no second display (user, after Extend/Detect).
+- New tool: an interactive-session runner works via a scheduled task whose principal is group `S-1-5-4` (INTERACTIVE) (`C:\Windows\Temp\nvq.xml`, run with `schtasks /Run /TN nvq`); this gives desktop access to the guest from SSH (SetDisplayConfig/QueryDisplayConfig).
+- `[VM]` `QueryDisplayConfig(ALL_PATHS)` from that runner: path0 = QEMU VGA (adapter 0x67EE, target 0, available, active); path1 = OUR adapter (0x66FD46) target id 256 (0x100), tech 10 (DisplayPort external), **targetAvailable = 0**, inactive. So dxgkrnl has a target for our adapter but marks it unavailable (not connected).
+- #95: `QueryChildStatus` now always answers connected for uid 0x100 (Ampere heads are not modelled in `ctx.display`, so the old answer was false), and the connect indication is repeated every 40th poll (first at poll 3). `nvdriver_wddm.sys` 232,872 B SHA-256 5c75cce3b3d0dd968057b143b07090a70af4384ce8aa864447138bd5ea344295, gate passed. In-place reload, kd attached.
+
+---
+
+## 0a68. #93 result / #94 (2026-12-09)
+
+- #93 `[VM]` kd `!stacks 2 dxgkrnl` / `!stacks 2 nvdriver_wddm`: no thread is blocked in or waiting on our driver; the only dxgkrnl threads are idle workers (power arbiter, blt queue, token manager). So dxgkrnl is NOT stalled on us; it simply never builds a display topology for our adapter (no QueryChildStatus, no EnumCofunc), and Display settings shows no second display (user-confirmed after Win+P/Extend).
+- Hypothesis for #94: child is declared `HpdAwarenessPolled (3)`; in the full path dxgkrnl never polls. Declare `HpdAwarenessAlwaysConnected (1)` so it treats the DP child as connected without `QueryChildStatus`. Break-in disabled again (`if false`). `nvdriver_wddm.sys` SHA-256 350b6dde679570f114d872b923cb4b1c02af927418a6b83ca325161836b24b68 (gate passed); in-place reload, kd attached.
+
+---
+
+## 0a67. #93: one-shot kd break-in to dump dxgkrnl stacks (2026-12-09)
+
+- User: Display settings shows no second display after Win+P/Extend. Counters still show QueryChildStatus/EnumCofunc = 0, so dxgkrnl is not building a topology for our monitor. To see where dxgkrnl waits, #93 does a one-shot `DbgBreakPoint()` (only when `KdRefreshDebuggerNotPresent()==0`, i.e. kd attached) at the 13th type-24 poll; the kd script (`C:\kdcmds.txt` on the debugger VM, prior copy `kdcmds.orig.txt`) runs `!stacks 2 dxgkrnl`/`!stacks 2 nvdriver_wddm` then resumes. `nvdriver_wddm.sys` SHA-256 0f07aa9c54b9af2920e82bd21a879eafa0ca8db6a08e4194f8294fea9a9565f5 (gate passed). Guest pauses during the dump. Stop rule applies.
+
+---
+
 ## 0a66. #92 result (2026-12-09)
 
 - `[VM]` #92: `DxgkCbIndicateChildStatus(connected, uid 0x100)` returned 0 and woke the display stack: PnP created a monitor child `DISPLAY\NVD5090\...UID256` ("Generic Monitor", status Unknown, EDID from our DCB read), and dxgkrnl called `IsSupportedVidPn` once (our answer: supported). It did NOT yet call `QueryChildStatus`, `RecommendFunctionalVidPn`, `EnumVidPnCofuncModality` or `CommitVidPn`, because the monitor is not part of the active display topology (desktop still only the QEMU VGA, 1024x768).

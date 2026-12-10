@@ -1079,8 +1079,13 @@ pub struct DriverInitializationData {
     pub dxgk_ddi_set_vid_pn_source_address_mpo3: Option<
         unsafe extern "system" fn(Pvoid, *mut DxgkArgSetVidPnSourceAddressMpo3) -> NtStatusRaw,
     >,
-    /// `+0x350..+0x368`: WDDM 2.1 slots (4 slots)
-    pub _reserved_350_370: [Pvoid; 4],
+    /// `+0x350..+0x360`: `PostMultiPlaneOverlayPresent`, `ValidateUpdateAllocationProperty`, `ControlModeBehavior` (3 slots)
+    pub _reserved_350_368: [Pvoid; 3],
+    /// `+0x368` (entry 39 of the WDK `DRIVER_INITIALIZATION_DATA` list after `SetPowerComponentFState`@`+0x238`):
+    /// `DxgkDdiUpdateMonitorLinkInfo`. dxgkrnl's `_UpdateLinkInfo` fails monitor creation with `STATUS_NOT_SUPPORTED`
+    /// when this DDI is absent (its stub returns `0xC00000BB`).
+    pub dxgk_ddi_update_monitor_link_info:
+        Option<unsafe extern "system" fn(Pvoid, Pvoid) -> NtStatusRaw>,
     /// `+0x370` (slot 110): `DxgkDdiCreateHwContext`
     pub dxgk_ddi_create_hw_context: Option<unsafe extern "system" fn(Pvoid, Pvoid) -> NtStatusRaw>,
     /// `+0x378` (slot 111): `DxgkDdiDestroyHwContext`
@@ -1399,6 +1404,7 @@ impl DriverInitializationData {
             table.dxgk_ddi_set_stable_power_state = Some(dxgk_ddi_set_stable_power_state);
             table.dxgk_ddi_set_vid_pn_source_address_mpo3 =
                 Some(dxgk_ddi_set_vid_pn_source_address_mpo3);
+            table.dxgk_ddi_update_monitor_link_info = Some(dxgk_ddi_update_monitor_link_info);
             table.dxgk_ddi_create_hw_context = Some(dxgk_ddi_create_hw_context);
             table.dxgk_ddi_destroy_hw_context = Some(dxgk_ddi_destroy_hw_context);
             table.dxgk_ddi_create_hw_queue = Some(dxgk_ddi_create_hw_queue);
@@ -2142,7 +2148,7 @@ unsafe extern "system" fn dxgk_ddi_query_child_relations(
     buf[0x04..0x08].copy_from_slice(&10u32.to_le_bytes()); // InterfaceTechnology = DisplayPortExternal
     buf[0x08..0x0c].copy_from_slice(&1u32.to_le_bytes()); // MonitorOrientationAwareness = D3DKMDT_MOA_NONE
     buf[0x0c] = 0; // SupportsSdtvModes = FALSE
-    buf[0x10..0x14].copy_from_slice(&3u32.to_le_bytes()); // HpdAwareness = HpdAwarenessPolled
+    buf[0x10..0x14].copy_from_slice(&1u32.to_le_bytes()); // HpdAwareness = HpdAwarenessAlwaysConnected (1): dxgkrnl never polls child status
     buf[0x14..0x18].copy_from_slice(&0u32.to_le_bytes()); // AcpiUid = 0
     buf[0x18..0x1c].copy_from_slice(&0x100u32.to_le_bytes()); // ChildUid = 0x100
     klog::record(b"ChildRel", u64::from(child_relations_size), 0, 0, 0);
@@ -2160,11 +2166,14 @@ unsafe extern "system" fn dxgk_ddi_query_child_status(
     }
     let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
     let uid = unsafe { (*child_status).child_uid };
-    let connected = ctx
-        .display
-        .heads
-        .iter()
-        .any(|h| h.target_uid == uid && h.connected);
+    // The single DisplayPort child (uid 0x100) is reported connected (Ampere heads are not modelled in
+    // `ctx.display`; the GSP-RM display probe found the output connected).
+    let connected = uid == 0x100
+        || ctx
+            .display
+            .heads
+            .iter()
+            .any(|h| h.target_uid == uid && h.connected);
     unsafe { (*child_status).value = u8::from(connected) };
     klog::record(b"ChildStat", u64::from(uid), u64::from(connected), 0, 0);
     NtStatus::SUCCESS.raw()
@@ -2175,7 +2184,9 @@ unsafe extern "system" fn dxgk_ddi_query_device_descriptor(
     _child_uid: u32,
     descriptor: *mut DxgkDeviceDescriptor,
 ) -> NtStatusRaw {
-    klog::record(b"QDevDesc", u64::from(_child_uid), 0, 0, 0);
+    // `STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA`: tells dxgkrnl the EDID has no block at this offset (it asks
+    // for extension blocks after block 0 and treats any other failure as an unusable monitor).
+    const STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA: NtStatusRaw = 0xC026_2507_u32 as NtStatusRaw;
     if miniport_device_context.is_null() || descriptor.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
@@ -2190,10 +2201,33 @@ unsafe extern "system" fn dxgk_ddi_query_device_descriptor(
             desc.descriptor_length as usize,
         )
     };
-    match ctx.display.read_edid(desc.descriptor_offset as usize, out) {
-        Ok(_) => NtStatus::SUCCESS.raw(),
-        Err(e) => NtStatus::from_nv_status(e).raw(),
-    }
+    let status = if desc.descriptor_offset as usize >= ctx.display.edid_block0.len() {
+        STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA
+    } else {
+        out.fill(0);
+        let off = desc.descriptor_offset as usize;
+        let gsp = ctx.gsp_session;
+        if !gsp.is_null() && unsafe { (*gsp).edid_valid } {
+            // Real monitor EDID from the GSP-RM display probe.
+            let src = unsafe { &(*gsp).edid };
+            let n = out.len().min(src.len() - off);
+            out[..n].copy_from_slice(&src[off..off + n]);
+            NtStatus::SUCCESS.raw()
+        } else {
+            match ctx.display.read_edid(off, out) {
+                Ok(_) => NtStatus::SUCCESS.raw(),
+                Err(e) => NtStatus::from_nv_status(e).raw(),
+            }
+        }
+    };
+    klog::record(
+        b"QDevDesc",
+        u64::from(_child_uid),
+        u64::from(desc.descriptor_offset),
+        u64::from(desc.descriptor_length),
+        u64::from(status as u32),
+    );
+    status
 }
 
 unsafe extern "system" fn dxgk_ddi_recommend_functional_vid_pn(
@@ -2783,8 +2817,12 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
     if q.r#type == 24 || q.r#type == 25 {
         static POLLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
         let n = POLLS.fetch_add(1, Ordering::Relaxed);
-        if n == 3 {
-            // One-shot: tell dxgkrnl the DisplayPort child (uid 0x100) is connected so it queries child
+        if n == 12 && unsafe { crate::nt::KdRefreshDebuggerNotPresent() } == 0 {
+            // One-shot break-in so the attached kd runs its stack-dump script (bring-up diagnostics).
+            unsafe { crate::nt::DbgBreakPoint() };
+        }
+        if n == 3 || (n % 40 == 20 && n < 400) {
+            // Repeated (first at poll 3): : tell dxgkrnl the DisplayPort child (uid 0x100) is connected so it queries child
             // status and builds the VidPn (PASSIVE_LEVEL, `DxgkCbIndicateChildStatus`).
             let f = ctx.dxgk_interface.dxgk_cb_indicate_child_status;
             if !f.is_null() {
@@ -5079,6 +5117,22 @@ unsafe extern "system" fn dxgk_ddi_calibrate_gpu_clock(
 }
 
 unsafe extern "system" fn dxgk_ddi_set_stable_power_state(_adapter: Pvoid, _args: Pvoid) {}
+
+/// `DxgkDdiUpdateMonitorLinkInfo` (PASSIVE_LEVEL). dxgkrnl passes a small input-only argument (first dword = the
+/// child/target uid, 0x100 observed). The link carries no negotiated DP training state we need to publish yet, so
+/// report success; returning NOT_SUPPORTED makes dxgkrnl abort monitor creation.
+unsafe extern "system" fn dxgk_ddi_update_monitor_link_info(
+    _adapter: Pvoid,
+    args: Pvoid,
+) -> NtStatusRaw {
+    let uid = if args.is_null() {
+        0
+    } else {
+        unsafe { core::ptr::read_unaligned(args.cast::<u32>()) }
+    };
+    klog::record(b"UpdMonLI", u64::from(uid), 0, 0, 0);
+    NtStatus::SUCCESS.raw()
+}
 
 /// Ampere stage-one boot (FWSEC-FRTS + Booter Load + GSP RISC-V start) when the three firmware files are staged;
 /// otherwise (no hardware touched) the FRTS-only probe. Separate non-inlined function to keep `DriverEntry`'s frame small.
