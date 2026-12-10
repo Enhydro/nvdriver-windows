@@ -35,6 +35,15 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a114. #136 result / STOPPED on bugcheck (2026-12-10)  `[VM]`
+
+- #136 loaded in place OK. `[VM]` kd: `DXGCONTEXT::Initialize` no longer fails; both `ApplyTopologyOnAdapter` calls return 0 and `DmmSetTimingsOnAdapter` returns 0. But `CCD_TOPOLOGY::MarkPathsApplyFailure` is still called with status r9 = 0xC0000183 for path1 (target 0x100); `SetDisplayConfig(extend)` now rc=0 (was 1610/0) yet path1 stays `flags=0`; miniport still never sees CommitVidPn/SetVidPnSourceAddress.
+- STOP: while a kd log-and-go script (ApplyTopologyOnAdapter, DmmSetTimingsOnAdapter, MarkPathsApplyFailure, DmmLogCommitVidPnFailedPacket bps) was armed, the target bugchecked 0x109 CRITICAL_STRUCTURE_CORRUPTION (args A39FC2E59488D4F1, B3B6CF6BE70A9786, FFFFF8025C34DD90 (in dxgkrnl), 1 = code modification). Most likely cause: int3 breakpoints planted in dxgkrnl by earlier kd sessions that I killed/restarted (stale bps left in target memory without a debugger owning them), not the driver. Not confirmed. Target VM needs a restart (user decision).
+- Method note: break-in without a driver DbgBreakPoint works by attaching to kd's console and sending CTRL_BREAK (`C:\q124.ps1` run as an interactive task `kdbrk` on the debugger VM). Do not kill/restart kd while bps are armed; clear them (`bc *`) first.
+- Next: restart target (user), reload #136, then find what produces 0xC0000183 for path1 (look at `DmmSetTimingsOnAdapter` result struct / commit path), with at most one kd session and `bc *` before detaching.
+
+---
+
 ## 0a113. #136 PLAN (2026-12-10)  `[VM]` + `[A]`
 
 - Finding (kd, Settings > Display > Extend; `[VM]`): `Functionalize`/`FunctionalizeWorker` return 0 (topology is supplied, no BTL constructor runs); `ApplyTopologyOnAdapter` #1 = 0, #2 = 0xC0000017: `SESSION_ADAPTER::CreateCddDevice` -> `DXGDEVICE::CreateContext` -> `DXGCONTEXT::Initialize` returns NO_MEMORY after our `DdiCreateContext` succeeded (klog `CreateCtx` flags=6, then `DestrCtx`). `[A]` disassembly of `Initialize`: non-hwsch path (+0x10b5/+0x1173) -> `VIDMM_EXPORT::*` (symbol name is ICF-mislabelled, takes the context) returns NULL at +0x11d5 -> NO_MEMORY. No other failure site was hit. Our CreateContext gave `DmaBufferSize=0`, `DmaBufferSegmentSet=0` because `arg.flags & 4` was treated as "VA context".
