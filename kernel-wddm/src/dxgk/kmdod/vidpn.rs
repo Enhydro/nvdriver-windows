@@ -502,7 +502,12 @@ pub unsafe extern "system" fn present_display_only(ctx: Pvoid, args: Pvoid) -> S
     SHADOW_VALID.store(!SHADOW.load(Ordering::Acquire).is_null(), Ordering::Release);
     let t1 = unsafe { crate::nt::KeQueryPerformanceCounter(&mut freq) };
     let us = (t1 - t0).max(0) as u64 * 1_000_000 / (freq.max(1) as u64);
-    klog::record(b"KdPres", u64::from(n_moves), u64::from(n_dirty), us, words);
+    // Only the first presents are logged: the klog ring is small and every later present would overwrite the
+    // start-up records.
+    static PRES_LOGGED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    if PRES_LOGGED.fetch_add(1, Ordering::Relaxed) < 8 {
+        klog::record(b"KdPres", u64::from(n_moves), u64::from(n_dirty), us, words);
+    }
     unsafe { complete_present(ctx, a) }
 }
 

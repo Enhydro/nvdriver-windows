@@ -13,6 +13,40 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a43. #80 RESULT (2026-12-09)
+
+- #80 `[VM]`: with a 20 s alloc timeout the core channel alloc still fails with 0x65 (NV_ERR_TIMEOUT) after only **4005 ms** (`AmpDspMs 0xfa5`): so GSP-RM itself replied with a timeout status after ~4 s (the host wait did not expire) -- GSP-RM's own wait during display channel init timed out. In run #44 (older boot, OVMF logo on screen, no Windows display driver activity) the same alloc returned 0. Two identical failures => stop; the PUT/GET probe is unreachable until the alloc succeeds.
+- Candidates (not tested): (a) head/SOR state differs from #44 (this boot: GOP/OVMF state after a host cold boot, vs a later firmware-inherited state) so the channel init waits on something; (b) something added to the display probe after #44 (EDID/output/SOR RPCs) leaves GSP-RM display in a state that makes the channel alloc wait; (c) the push buffer registration (sysmem PCI-coherent) needs the GPU to reach guest memory the IOMMU path differently now. Next: capture the `AmpRpcRsp` line for the alloc (rpc_result/len) and compare with the #44 sequence order; try allocating the core channel BEFORE the EDID/output queries.
+
+---
+
+## 0a42. #79 RESULT / #80 PLAN (2026-12-09)
+
+- #79 `[VM]`: `AmpDspCore a=0xe0000000 b=0x65 (NV_ERR_TIMEOUT) c=0 d=0x22`: the core channel alloc got no GSP reply within 3 s (run #44 got status 0 within 3 s). No PUT/GET probe yet.
+- #80: hypothesis (first channel alloc triggers GSP-RM display init that can take longer): alloc timeout 20 s for this one call, new `AmpDspMs` (elapsed ms). `nvdriver_wddm.sys` SHA-256 ee66a4604d87d535eef13073a650d55ad4d4c73cdd9447b7029885cb2103a4b5 (gate passed). In-place reload (clean unload -> cold boot), kd attached. If it still times out: stop and read kd/RISC-V state instead of retrying.
+
+---
+
+## 0a41. #78 RESULT / #79 PLAN (2026-12-09)
+
+- #78 `[VM]` (cold boot + in-place reload): clean unload of the old session works again (`AmpUnlRpc/Mb/Ok`, FWSEC-SB 0, Booter Unload 0, WPR2_HI 0) and the new driver cold-booted GSP-RM and enumerated the display. But `AmpDspRoot` ok and **`AmpDspCore a=0xe0000000`**: the core channel alloc returned an Err with no `AmpRpcRsp` line for it (response never matched: queue/timeout), so the PUT/GET probe was never reached. In run #44 the same alloc returned status 0. Error code not logged.
+- #79: `AmpDspCore` now logs the Err code, GSP queue head and our msgq read pointer. `nvdriver_wddm.sys` SHA-256 7cec9e09ff5d4160024664d3d046b25439fe63d570f1dd38cafdfab92ab593d5 (gate passed). In-place reload (clean unload -> cold boot), kd attached.
+
+---
+
+## 0a40. #77 probe result lost; #78 final build (2026-12-09)
+
+- The cold boot's start-up klog records (AmpChn*/AmpDsp*) were overwritten by per-present `KdPres` lines (small ring). #78 additionally logs only the first 8 presents. `nvdriver_wddm.sys` SHA-256 941719ada15e79bf6342f050589a9f8794cb02c454a85a8acbeebd542f22be70 (gate passed; also removes `ampere_fb_scan`). Loaded in place: old session StopDevice (clean unload, expected `AmpUnl*` ok) -> new driver cold boots -> core channel probe `AmpChn0/1`. kd attached (task `kdrun` running on debugger).
+
+---
+
+## 0a39. Host cold boot, #77 driver on a fresh GPU; #78 build (2026-12-09)
+
+- User rebooted the host (fresh GPU state); VMs relaunched (debugger first, kd task `kdrun` started on it, then target with `gpu 0000:08:00.0`). The installed driver is still #77 (`4f5978808ee8...`, includes the #75 core channel PUT/GET probe and the old `ampere_fb_scan` sweep, which runs ~70 s of test patterns during every cold boot -- user: "its always running the test patterns").
+- #78 build removes `ampere_fb_scan` (and its layout helper): `nvdriver_wddm.sys` SHA-256 ec438cd97818d303a141e38d574dfdf16a795d24be9c9e21aecd3e6aa55ea748 (gate passed). To be loaded in place AFTER reading the #77 probe result from this cold boot (in-place reload goes through StopDevice -> clean unload, which keeps the GPU cold-bootable).
+
+---
+
 ## 0a38. #77 RESULT (2026-12-09)
 
 - #77 `[VM]`: `AmpRecRst ok=1 CPUCTL=0x10` (GSP RISC-V was already halted, so the reset hypothesis is falsified), FWSEC-SB err 0, Booter Unload ran, WPR2_HI still set (`AmpUnlBu b=0xfffffff0`), `AmpRecov ok=0`. Two stale-recovery attempts with the same outcome => stop. WPR2 can only be dropped after a clean `UNLOADING_GUEST_DRIVER` handshake with the same session (run #38) or by a GPU reset. Display still works through the firmware-inherited scanout. Next needs a host-side GPU reset/cold power cycle (user decision) to get a cold boot for the channel probe; separate follow-up: make sure no session ends without the unload (guest shutdown/restart path, driver unload on `Shutdown` power IRP).
