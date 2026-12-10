@@ -10,9 +10,13 @@ const PROFILE_FILE: &str = ".nvdriver-cpl-profiles.ini";
 pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<String, String> {
     let mut filtered = Vec::with_capacity(args.len());
     let mut profile_file = None;
+    let mut json = false;
     let mut index = 0;
     while index < args.len() {
-        if args[index] == "--profile-file" {
+        if args[index] == "--json" {
+            json = true;
+            index += 1;
+        } else if args[index] == "--profile-file" {
             let Some(path) = args.get(index + 1) else {
                 return Err("--profile-file requires a path".to_owned());
             };
@@ -23,10 +27,8 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
             index += 1;
         }
     }
-    let Some(command) = filtered.first().map(String::as_str) else {
-        return Ok(help());
-    };
-    match command {
+    let command = filtered.first().map(String::as_str).unwrap_or("help");
+    let result = match command {
         "help" | "--help" | "-h" => Ok(help()),
         "info" => info(backend),
         "telemetry" => telemetry(backend, filtered.get(1)),
@@ -35,16 +37,21 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         "unlocks" => unlocks(backend, filtered.get(1)),
         "tuning" => tuning(backend, filtered.get(1), &filtered[2..]),
         other => Err(format!("unknown command {other:?}\n\n{}", help())),
+    }?;
+    if json {
+        Ok(crate::json::command_result(command, &result))
+    } else {
+        Ok(result)
     }
 }
 
 fn help() -> String {
     [
-        "nvdriver-cpl [--mock] <command>",
+        "nvdriver-cpl [--mock] [--json] <command> [--json]",
         "  info                          list NVIDIA adapters and driver details",
         "  telemetry [ADAPTER_ID]        read telemetry snapshot",
         "  display [validate]            show CCD topology or validate the mock model",
-        "  profiles [list|validate]      inspect local Global/Per-App settings",
+        "  profiles [list|validate|schema|reset|export|import|diff] inspect local profiles",
         "  profiles set global KEY VALUE",
         "  profiles set app EXE KEY VALUE",
         "  --profile-file PATH           select local profile persistence file",
@@ -202,6 +209,49 @@ fn profiles(args: &[String], selected_path: Option<&std::path::Path>) -> Result<
                 parsed.applications.len()
             ))
         }
+        "schema" => Ok(crate::profiles::SETTING_SCHEMA
+            .iter()
+            .map(|(key, rules)| format!("{key}: {rules}\n"))
+            .collect()),
+        "reset" => {
+            match args.get(1).map(String::as_str) {
+                Some("global") if args.len() == 2 => profile.global.clear(),
+                Some("app") if args.len() == 3 => {
+                    profile.applications.remove(&args[2].to_ascii_lowercase());
+                }
+                _ => return Err("usage: profiles reset global | profiles reset app EXE".to_owned()),
+            }
+            save_profiles(&path, &profile)?;
+            Ok(format!(
+                "Saved reset profile to {}. No live setting was applied.\n",
+                path.display()
+            ))
+        }
+        "export" if args.len() == 2 => {
+            let destination = PathBuf::from(&args[1]);
+            save_profiles(&destination, &profile)?;
+            Ok(format!("Exported profile to {}.\n", destination.display()))
+        }
+        "import" if args.len() == 2 => {
+            let source = PathBuf::from(&args[1]);
+            let contents = std::fs::read_to_string(&source)
+                .map_err(|error| format!("read {}: {error}", source.display()))?;
+            profile = ProfileSet::parse(&contents).map_err(|error| error.to_string())?;
+            save_profiles(&path, &profile)?;
+            Ok(format!(
+                "Imported {} into {}. No live setting was applied.\n",
+                source.display(),
+                path.display()
+            ))
+        }
+        "diff" if args.len() <= 2 => {
+            let other = if let Some(other_path) = args.get(1) {
+                load_profiles(std::path::Path::new(other_path))?
+            } else {
+                ProfileSet::default()
+            };
+            Ok(render_profile_diff(&other, &profile))
+        }
         "set" => {
             match args.get(1).map(String::as_str) {
                 Some("global") if args.len() == 4 => profile
@@ -224,6 +274,48 @@ fn profiles(args: &[String], selected_path: Option<&std::path::Path>) -> Result<
             ))
         }
         other => Err(format!("unknown profiles action {other:?}")),
+    }
+}
+
+fn render_profile_diff(left: &ProfileSet, right: &ProfileSet) -> String {
+    let mut output = String::new();
+    append_settings_diff(&mut output, "global", &left.global, &right.global);
+    let applications = left
+        .applications
+        .keys()
+        .chain(right.applications.keys())
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    for exe in applications {
+        let empty = std::collections::BTreeMap::new();
+        let a = left.applications.get(&exe).unwrap_or(&empty);
+        let b = right.applications.get(&exe).unwrap_or(&empty);
+        append_settings_diff(&mut output, &exe, a, b);
+    }
+    if output.is_empty() {
+        output.push_str("Profiles are identical.\n");
+    }
+    output
+}
+
+fn append_settings_diff(
+    output: &mut String,
+    scope: &str,
+    a: &std::collections::BTreeMap<String, String>,
+    b: &std::collections::BTreeMap<String, String>,
+) {
+    for key in a
+        .keys()
+        .chain(b.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        if a.get(key) != b.get(key) {
+            output.push_str(&format!(
+                "{scope}.{key}: {:?} -> {:?}\n",
+                a.get(key),
+                b.get(key)
+            ));
+        }
     }
 }
 
@@ -448,5 +540,78 @@ mod tests {
         let contents = std::fs::read_to_string(&path).unwrap();
         assert!(contents.contains("low_latency=on"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn json_flag_is_accepted_before_or_after_command() {
+        let mut backend = MockBackend::default();
+        for args in [vec!["--json", "info"], vec!["info", "--json"]] {
+            let result = run(
+                &args.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                &mut backend,
+            )
+            .unwrap();
+            assert!(result.starts_with("{\"command\":\"info\",\"output\":"));
+            assert!(result.contains("RTX 3070"));
+        }
+    }
+
+    #[test]
+    fn profile_reset_export_import_and_diff_work() {
+        let mut backend = MockBackend::default();
+        let dir = std::env::temp_dir().join(format!("nvdriver-cpl-ops-{}", std::process::id()));
+        let active = dir.with_extension("ini");
+        let exported = dir.with_extension("export.ini");
+        let _ = std::fs::remove_file(&active);
+        let _ = std::fs::remove_file(&exported);
+        let base = vec![
+            "profiles".to_owned(),
+            "set".to_owned(),
+            "global".to_owned(),
+            "low_latency_mode".to_owned(),
+            "on".to_owned(),
+            "--profile-file".to_owned(),
+            active.to_string_lossy().into_owned(),
+        ];
+        run(&base, &mut backend).unwrap();
+        run(
+            &[
+                "profiles".to_owned(),
+                "export".to_owned(),
+                exported.to_string_lossy().into_owned(),
+                "--profile-file".to_owned(),
+                active.to_string_lossy().into_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(run(
+            &[
+                "profiles".to_owned(),
+                "diff".to_owned(),
+                exported.to_string_lossy().into_owned(),
+                "--profile-file".to_owned(),
+                active.to_string_lossy().into_owned()
+            ],
+            &mut backend
+        )
+        .unwrap()
+        .contains("identical"));
+        run(
+            &[
+                "profiles".to_owned(),
+                "reset".to_owned(),
+                "global".to_owned(),
+                "--profile-file".to_owned(),
+                active.to_string_lossy().into_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(!std::fs::read_to_string(&active)
+            .unwrap()
+            .contains("low_latency_mode"));
+        let _ = std::fs::remove_file(active);
+        let _ = std::fs::remove_file(exported);
     }
 }

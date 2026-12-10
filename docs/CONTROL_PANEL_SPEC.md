@@ -69,7 +69,15 @@ Parity claim rule: **a UI control, a public constant, and an unlocked policy sta
 - **[V]** `nvdriver-cpl gui` has OS-neutral view models for System Info, Live Telemetry, Display/Color/HDR/VRR, Global/Per-App Profiles, and Video/Unlocked Features. Page rendering, refresh, and profile-edit actions are unit-tested on Linux.
 - **[A]** the Windows UI is implemented with direct `user32.dll` and `gdi32.dll` FFI, with no UI framework dependency. It loads read-only backend data on launch and has no live tuning or display-mode setter.
 - **[A]** only `x86_64-unknown-linux-gnu` is installed here. The Windows-only GUI and CCD FFI have not been compiled for a Windows target or run on Windows; Windows FFI validation remains required.
-- Profile edits remain local. The GUI view-model profile actions are not yet wired to persistent GUI controls; CLI persistence is available through `--profile-file PATH`.
+- Profile edits remain local. The GUI has testable profile view-model actions; CLI persistence is available through `--profile-file PATH`.
+
+## 6. CLI JSON, profile schema, and GUI state (Cycle 6)
+
+- **[V]** `--json` is accepted before or after a command. The dependency-free encoder emits a JSON object with `command`, an escaped `output` string, and a `lines` array for every supported command (`info`, `telemetry`, `display`, `profiles`, `unlocks`, `tuning`). Individual domain fields are currently represented as text lines and may be promoted to typed JSON fields in a later schema version.
+- **[A]** The profile catalog is a clean-room UI schema, not a claim about NVAPI numeric enums or registry encodings. It validates the named enum/range settings listed in `profiles schema`; unknown custom keys remain supported under the existing key/value syntax rules.
+- **[V]** Profile version 1 INI serialization remains unchanged. `profiles reset global`, `profiles reset app EXE`, `profiles export PATH`, `profiles import PATH`, and `profiles diff [PATH]` operate on local files only. `diff` compares the selected profile against an optional file; without a path it compares against an empty profile.
+- **[V]** The GUI view model provides selected-adapter telemetry, profile setting selection/cycling, and profile-file save/reload helpers. A sixth Tuning page states that live writes are disabled. Windows code requests a 1000 ms `WM_TIMER` and refreshes read-only backend data; Windows-target compilation/runtime behavior remains unverified here.
+- **[A]** The timer currently reconnects through `WinBackend` on each tick; mock GUI mode is useful for initial/offline rendering but the timer refresh path is intended for the real Windows backend.
 
 ```text
 nvdriver-cpl [--mock] [--profile-file PATH] info

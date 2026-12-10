@@ -4,6 +4,119 @@ use crate::backend::{BackendError, GpuControlBackend, TuningLimits, TuningReques
 
 const HEADER: &str = "NVDRIVER-CPL\t1";
 
+/// Clean-room user-facing settings catalog; values are profile data only and are not NVAPI IDs.
+pub const SETTING_SCHEMA: &[(&str, &str)] = &[
+    (
+        "power_management_mode",
+        "enum: application_controlled, optimal_power, adaptive, prefer_maximum_performance",
+    ),
+    ("low_latency_mode", "enum: off, on, ultra"),
+    ("max_frame_rate", "integer: 0..1000 (0 disables the limit)"),
+    (
+        "vertical_sync",
+        "enum: application_controlled, off, on, adaptive, adaptive_half_refresh_rate, fast",
+    ),
+    (
+        "texture_filtering_quality",
+        "enum: high_performance, performance, quality, high_quality",
+    ),
+    (
+        "anisotropic_filtering",
+        "enum: application_controlled, off, 2x, 4x, 8x, 16x",
+    ),
+    ("threaded_optimization", "enum: auto, off, on"),
+    (
+        "shader_cache_size",
+        "enum: driver_default, disabled, unlimited, 128_mb, 256_mb, 512_mb, 1_gb, 5_gb, 10_gb",
+    ),
+    (
+        "cuda_gpus",
+        "all, none, or comma-separated non-negative adapter IDs",
+    ),
+    (
+        "vulkan_opengl_present_method",
+        "enum: auto, prefer_native, prefer_layered",
+    ),
+    ("triple_buffering", "enum: off, on"),
+    ("vr_pre_rendered_frames", "integer: 1..4"),
+];
+
+pub fn validate_setting(key: &str, value: &str) -> Result<(), ProfileError> {
+    let allowed: Option<&[&str]> = match key {
+        "power_management_mode" => Some(&[
+            "application_controlled",
+            "optimal_power",
+            "adaptive",
+            "prefer_maximum_performance",
+        ]),
+        "low_latency_mode" => Some(&["off", "on", "ultra"]),
+        "vertical_sync" => Some(&[
+            "application_controlled",
+            "off",
+            "on",
+            "adaptive",
+            "adaptive_half_refresh_rate",
+            "fast",
+        ]),
+        "texture_filtering_quality" => {
+            Some(&["high_performance", "performance", "quality", "high_quality"])
+        }
+        "anisotropic_filtering" => {
+            Some(&["application_controlled", "off", "2x", "4x", "8x", "16x"])
+        }
+        "threaded_optimization" => Some(&["auto", "off", "on"]),
+        "shader_cache_size" => Some(&[
+            "driver_default",
+            "disabled",
+            "unlimited",
+            "128_mb",
+            "256_mb",
+            "512_mb",
+            "1_gb",
+            "5_gb",
+            "10_gb",
+        ]),
+        "vulkan_opengl_present_method" => Some(&["auto", "prefer_native", "prefer_layered"]),
+        "triple_buffering" => Some(&["off", "on"]),
+        _ => None,
+    };
+    if let Some(values) = allowed {
+        if !values.contains(&value) {
+            return Err(ProfileError(format!(
+                "invalid value for {key}; allowed: {}",
+                values.join(", ")
+            )));
+        }
+    } else if key == "max_frame_rate" {
+        let value = value.parse::<u32>().map_err(|_| {
+            ProfileError("max_frame_rate must be an integer from 0 to 1000".to_owned())
+        })?;
+        if value > 1000 {
+            return Err(ProfileError(
+                "max_frame_rate must be from 0 to 1000".to_owned(),
+            ));
+        }
+    } else if key == "vr_pre_rendered_frames" {
+        let value = value.parse::<u8>().map_err(|_| {
+            ProfileError("vr_pre_rendered_frames must be an integer from 1 to 4".to_owned())
+        })?;
+        if !(1..=4).contains(&value) {
+            return Err(ProfileError(
+                "vr_pre_rendered_frames must be from 1 to 4".to_owned(),
+            ));
+        }
+    } else if key == "cuda_gpus"
+        && value != "all"
+        && value != "none"
+        && (value.is_empty() || value.split(',').any(|id| id.trim().parse::<u32>().is_err()))
+    {
+        return Err(ProfileError(
+            "cuda_gpus must be all, none, or comma-separated unsigned IDs".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProfileSet {
     pub global: BTreeMap<String, String>,
@@ -47,6 +160,8 @@ impl ProfileSet {
             let (key, value) = split_setting(line, line_number)?;
             validate_key(key)
                 .map_err(|message| ProfileError(format!("line {line_number}: {message}")))?;
+            validate_setting(key, &value)
+                .map_err(|error| ProfileError(format!("line {line_number}: {}", error.0)))?;
             let settings = match section {
                 Section::Global => &mut result.global,
                 Section::Application(name) => result.applications.entry(name.clone()).or_default(),
@@ -76,6 +191,7 @@ impl ProfileSet {
     pub fn set_global(&mut self, key: &str, value: &str) -> Result<(), ProfileError> {
         validate_key(key)?;
         validate_value(value)?;
+        validate_setting(key, value)?;
         self.global.insert(key.to_owned(), value.to_owned());
         Ok(())
     }
@@ -89,6 +205,7 @@ impl ProfileSet {
         validate_application(executable)?;
         validate_key(key)?;
         validate_value(value)?;
+        validate_setting(key, value)?;
         self.applications
             .entry(executable.to_ascii_lowercase())
             .or_default()
@@ -397,5 +514,16 @@ mod tests {
             limits
         )
         .is_err());
+    }
+
+    #[test]
+    fn known_settings_use_typed_validation_and_custom_keys_remain_supported() {
+        let mut profile = ProfileSet::default();
+        profile.set_global("low_latency_mode", "ultra").unwrap();
+        profile.set_global("max_frame_rate", "240").unwrap();
+        profile.set_global("custom_vendor_note", "kept").unwrap();
+        assert!(profile.set_global("low_latency_mode", "sometimes").is_err());
+        assert!(profile.set_global("vr_pre_rendered_frames", "0").is_err());
+        assert_eq!(ProfileSet::parse(&profile.serialize()).unwrap(), profile);
     }
 }

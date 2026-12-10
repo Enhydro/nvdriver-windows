@@ -1,6 +1,7 @@
 use crate::backend::{AdapterInfo, GpuControlBackend, Telemetry};
 use crate::display::{format_mode, DisplayTopology};
 use crate::profiles::ProfileSet;
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NavPage {
@@ -10,15 +11,17 @@ pub enum NavPage {
     Display,
     Profiles,
     VideoAndUnlocks,
+    Tuning,
 }
 
 impl NavPage {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::SystemInfo,
         Self::Telemetry,
         Self::Display,
         Self::Profiles,
         Self::VideoAndUnlocks,
+        Self::Tuning,
     ];
 
     pub fn title(self) -> &'static str {
@@ -28,6 +31,7 @@ impl NavPage {
             Self::Display => "Display / Color / HDR / VRR",
             Self::Profiles => "Manage 3D Settings",
             Self::VideoAndUnlocks => "Video & Unlocked Features",
+            Self::Tuning => "Tuning (read-only)",
         }
     }
 }
@@ -41,6 +45,9 @@ pub struct GuiState {
     pub profiles: ProfileSet,
     pub unlocks: Vec<String>,
     pub status: String,
+    pub selected_adapter_id: Option<u32>,
+    pub selected_profile_setting: usize,
+    pub profile_file: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,7 +61,18 @@ impl GuiState {
         match backend.enumerate_adapters() {
             Ok(adapters) => {
                 self.adapters = adapters;
-                if let Some(adapter) = self.adapters.first() {
+                if self
+                    .selected_adapter_id
+                    .is_none_or(|id| !self.adapters.iter().any(|adapter| adapter.adapter_id == id))
+                {
+                    self.selected_adapter_id =
+                        self.adapters.first().map(|adapter| adapter.adapter_id);
+                }
+                if let Some(adapter) = self
+                    .adapters
+                    .iter()
+                    .find(|adapter| Some(adapter.adapter_id) == self.selected_adapter_id)
+                {
                     self.telemetry = backend.telemetry(adapter.adapter_id).ok();
                     self.unlocks = backend
                         .unlock_status(adapter.adapter_id)
@@ -72,6 +90,82 @@ impl GuiState {
             }
             Err(error) => self.status = error.to_string(),
         }
+    }
+
+    pub fn select_adapter<B: GpuControlBackend + ?Sized>(
+        &mut self,
+        adapter_id: u32,
+        backend: &mut B,
+    ) -> Result<(), String> {
+        if !self
+            .adapters
+            .iter()
+            .any(|adapter| adapter.adapter_id == adapter_id)
+        {
+            return Err("adapter is not in the current enumeration".to_owned());
+        }
+        self.selected_adapter_id = Some(adapter_id);
+        self.telemetry = backend.telemetry(adapter_id).ok();
+        self.unlocks = backend.unlock_status(adapter_id).unwrap_or_default();
+        self.status = format!("Selected adapter {adapter_id:#x}");
+        Ok(())
+    }
+
+    pub fn cycle_profile_setting(&mut self) -> Result<(), String> {
+        let (key, rules) = crate::profiles::SETTING_SCHEMA
+            .get(self.selected_profile_setting % crate::profiles::SETTING_SCHEMA.len())
+            .ok_or("empty settings schema")?;
+        let values = rules
+            .strip_prefix("enum: ")
+            .map(|values| values.split(", ").collect::<Vec<_>>())
+            .unwrap_or_default();
+        if values.is_empty() {
+            return Err(format!(
+                "{key} is range validated; enter its numeric value explicitly"
+            ));
+        }
+        let current = self
+            .profiles
+            .global
+            .get(*key)
+            .map(String::as_str)
+            .unwrap_or(values[0]);
+        let next = values
+            .iter()
+            .position(|value| *value == current)
+            .unwrap_or(0)
+            .wrapping_add(1)
+            % values.len();
+        self.profiles
+            .set_global(key, values[next])
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    pub fn select_profile_setting(&mut self, index: usize) -> Result<(), String> {
+        if index >= crate::profiles::SETTING_SCHEMA.len() {
+            return Err("profile setting index is out of range".to_owned());
+        }
+        self.selected_profile_setting = index;
+        Ok(())
+    }
+
+    pub fn save_profile_file(&self, path: Option<&std::path::Path>) -> Result<(), String> {
+        let path = path
+            .or(self.profile_file.as_deref())
+            .ok_or("profile file path is not configured")?;
+        std::fs::write(path, self.profiles.serialize())
+            .map_err(|error| format!("write {}: {error}", path.display()))
+    }
+
+    pub fn reload_profile_file(&mut self, path: Option<&std::path::Path>) -> Result<(), String> {
+        let path = path
+            .or(self.profile_file.as_deref())
+            .ok_or("profile file path is not configured")?;
+        let content = std::fs::read_to_string(path)
+            .map_err(|error| format!("read {}: {error}", path.display()))?;
+        self.profiles = ProfileSet::parse(&content).map_err(|error| error.to_string())?;
+        Ok(())
     }
 
     pub fn set_global_profile(&mut self, key: &str, value: &str) -> Result<(), String> {
@@ -133,6 +227,7 @@ impl GuiState {
                 .unwrap_or_else(|| vec!["Windows CCD display query unavailable".to_owned()]),
             NavPage::Profiles => render_profiles(&self.profiles),
             NavPage::VideoAndUnlocks => self.unlocks.clone(),
+            NavPage::Tuning => vec!["Live fan, power, and clock writes are disabled until verified KMD write escapes exist.".to_owned()],
         };
         PageView {
             title: self.page.title().to_owned(),
@@ -248,6 +343,7 @@ mod win32 {
     const WM_DESTROY: u32 = 2;
     const WM_PAINT: u32 = 0x000f;
     const WM_LBUTTONDOWN: u32 = 0x0201;
+    const WM_TIMER: u32 = 0x0113;
     const GWLP_USERDATA: i32 = -21;
 
     #[repr(C)]
@@ -343,6 +439,7 @@ mod win32 {
         unsafe {
             ShowWindow(hwnd, 1);
             UpdateWindow(hwnd);
+            SetTimer(hwnd, 1, 1000, None);
         }
         let mut message = Msg::default();
         while unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) } > 0 {
@@ -368,6 +465,17 @@ mod win32 {
         }
         let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut GuiState };
         match message {
+            WM_TIMER if !state_ptr.is_null() => {
+                if let Ok(mut backend) = crate::backend::WinBackend::connect() {
+                    unsafe {
+                        (*state_ptr).refresh(&mut backend);
+                    }
+                }
+                unsafe {
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                }
+                0
+            }
             WM_LBUTTONDOWN if !state_ptr.is_null() => {
                 let y = ((lparam >> 16) as u16) as i32;
                 let index = ((y - 30).max(0) / 52) as usize;
@@ -407,6 +515,7 @@ mod win32 {
             }
             WM_DESTROY => {
                 unsafe {
+                    KillTimer(hwnd, 1);
                     PostQuitMessage(0);
                 }
                 0
@@ -486,6 +595,13 @@ mod win32 {
         fn BeginPaint(hwnd: Hwnd, paint: *mut PaintStruct) -> *mut c_void;
         fn EndPaint(hwnd: Hwnd, paint: *const PaintStruct) -> i32;
         fn InvalidateRect(hwnd: Hwnd, rect: *const Rect, erase: i32) -> i32;
+        fn SetTimer(
+            hwnd: Hwnd,
+            id: usize,
+            elapse: u32,
+            callback: Option<unsafe extern "system" fn(Hwnd, u32, usize, u32)>,
+        ) -> usize;
+        fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
         fn PostQuitMessage(exit_code: i32);
         fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
         fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
@@ -558,5 +674,34 @@ mod tests {
             .any(|line| line.contains("low_latency = on")));
         assert!(view.lines.iter().any(|line| line.contains("game.exe")));
         assert!(state.set_global_profile("bad key", "x").is_err());
+    }
+
+    #[test]
+    fn adapter_and_profile_editor_actions_are_testable() {
+        let mut state = GuiState::default();
+        let mut backend = MockBackend::default();
+        state.refresh(&mut backend);
+        state.select_adapter(0x0600, &mut backend).unwrap();
+        assert_eq!(state.selected_adapter_id, Some(0x0600));
+        assert!(state.select_adapter(0xdead, &mut backend).is_err());
+        state.select_profile_setting(1).unwrap();
+        assert!(state.select_profile_setting(usize::MAX).is_err());
+        state.cycle_profile_setting().unwrap();
+        assert_eq!(
+            state
+                .profiles
+                .global
+                .get("low_latency_mode")
+                .map(String::as_str),
+            Some("on")
+        );
+
+        let path =
+            std::env::temp_dir().join(format!("nvdriver-cpl-gui-{}.ini", std::process::id()));
+        state.save_profile_file(Some(&path)).unwrap();
+        state.profiles.global.clear();
+        state.reload_profile_file(Some(&path)).unwrap();
+        assert!(state.profiles.global.contains_key("low_latency_mode"));
+        let _ = std::fs::remove_file(path);
     }
 }
