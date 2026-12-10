@@ -14,6 +14,7 @@ param(
     [switch]$Sign,
     [switch]$StageHostUmdData,
     [switch]$IncludeCpl,
+    [switch]$IncludeUmd,
     [string]$CertSubject = "CN=nvdriver-windows Test Signing"
 )
 
@@ -21,6 +22,10 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $RepoRoot "target\package"
+}
+
+if ($IncludeUmd -and $StageHostUmdData) {
+    throw "-IncludeUmd and -StageHostUmdData are mutually exclusive: stage either the clean-room UMD or host UMD data, not both."
 }
 
 $SysPath = Join-Path $RepoRoot "target\wddm\nvdriver_wddm.sys"
@@ -45,6 +50,20 @@ if ($IncludeCpl) {
     Copy-Item -Force $CplPath (Join-Path $OutDir "nvdriver-cpl.exe")
     $CplHash = (Get-FileHash (Join-Path $OutDir "nvdriver-cpl.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
     Write-Host "Staged control panel in $OutDir (SHA-256: $CplHash)"
+}
+
+if ($IncludeUmd) {
+    $UmdPath = Join-Path $RepoRoot "target\umd\nvdriver_umd64.dll"
+    if (-not (Test-Path $UmdPath)) {
+        throw "Missing $UmdPath. Run tools\build_umd.ps1 first."
+    }
+    python (Join-Path $PSScriptRoot "check_umd_module.py") $UmdPath
+    if ($LASTEXITCODE -ne 0) { throw "UMD hygiene gate failed for $UmdPath ($LASTEXITCODE)" }
+    Copy-Item -Force $UmdPath (Join-Path $OutDir "nvdriver_umd64.dll")
+    $UmdHash = (Get-FileHash (Join-Path $OutDir "nvdriver_umd64.dll") -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Host "Staged UMD DLL in $OutDir (SHA-256: $UmdHash)"
+    python (Join-Path $PSScriptRoot "stage_umd_inf.py") (Join-Path $OutDir "nvdriver_wddm.inf") --umd-name nvdriver_umd64.dll
+    if ($LASTEXITCODE -ne 0) { throw "stage_umd_inf.py failed on the staged INF ($LASTEXITCODE)" }
 }
 
 if ($StageHostUmdData) {
@@ -112,6 +131,7 @@ if ($Sign) {
     $CatPath = Join-Path $OutDir "nvdriver_wddm.cat"
     if (Test-Path $CatPath) { $Targets += $CatPath }
     if ($IncludeCpl) { $Targets += (Join-Path $OutDir "nvdriver-cpl.exe") }
+    if ($IncludeUmd) { $Targets += (Join-Path $OutDir "nvdriver_umd64.dll") }
     foreach ($t in $Targets) {
         Write-Host "Test-signing $t"
         & $SignTool sign /v /fd SHA256 $SignStoreArg /s My /sha1 $Cert.Thumbprint $t
