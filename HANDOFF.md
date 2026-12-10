@@ -35,6 +35,15 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a136. #150 `[VM]` result / #151 PLAN (2026-12-10)  `[VM]` `[A]` `[V]`
+
+- #150 `[VM]` (target relaunched after a QEMU `nmi` I sent to break into kd put it in the NMI bugcheck-0x80 break; user approved stop+relaunch; do NOT use `nmi` again, use `bu` at kd start): win32kbase!NtUserSetDisplayConfig log-and-continue count (kd `bu`, flags 0x380a0 = dwm.exe): 3 hits in the first 12 s after boot/logon (16:50:04-16:50:16), 1 at 16:51:08, then none to 16:52+. Previously (#149) >=10 in 60 s. No sustained loop observed.
+- `[A]` WDK `ntstatus.h` 10.0.26100.0: `STATUS_ALREADY_COMPLETE = 0x000000FF` (also `STATUS_GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET = 0x401E034C`).
+- #151 `[VM]` RESULT (in-place load, same kd counter): dwm `NtUserSetDisplayConfig` hits per minute (guest 16:xx): #150 post-boot 16:50=3, 16:51=1, 16:52=3; #151 after in-place reload 16:53=23, 16:54=29, 16:55>=12 (+two new dwm.exe PIDs at 16:55:14). `QryConnC` logged ONCE only (DDI is not called per apply) -> QueryConnectionChange is not what drives dwm. NOT a clean A/B: #150 was sampled after a cold boot, #151 after an in-place reload (a reload itself makes dwm re-apply). Need #151 after a cold boot to compare.
+- #151: `dxgk_ddi_query_connection_change` returns `STATUS_ALREADY_COMPLETE` without touching the output buffer (no queued change) + capped `QryConnC` klog (cap 10 in `klog.rs`). `nvdriver_wddm.sys` 238,504 B SHA-256 063d3fcd3ebf3b39dcdbbba94add4ac8ac3b66513030a4e81cb3cfbd535462df, gate passed (`largest_stack` 952). In-place load, kd (`bu` counter, cap 400) attached.
+
+---
+
 ## 0a135. #149 result / #150 PLAN (2026-12-10)  `[VM]` `[A]`
 
 - #149 `[VM]`: DdiPresent args confirm R1 layout (DmaSize 0x10000 @+0x08, priv size 0x4000 @+0x18); CDD presents are Blt-style with real DMA buffers; `SetVidPnSourceAddressMpo3` + `SetVisibility(src0,visible)` called once each; no non-op-11 paging ops. Both CCD paths already active (Basic Display 0:8E52 + ours 0:8CBC18 tgt256). **dwm.exe** (not my probe) calls `NtUserSetDisplayConfig` repeatedly with flags 0x380A0; kernel returns 0 each time = the blink loop.

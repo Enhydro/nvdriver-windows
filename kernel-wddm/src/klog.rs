@@ -65,7 +65,7 @@ fn push_hex_u64_locked(buf: &mut KlogBuf, val: u64, digits: usize) {
 #[inline(never)]
 pub fn record(tag: &[u8], a: u64, b: u64, c: u64, d: u64) {
     // High-frequency display-apply tags are capped so rare records (present, paging ops) survive the small ring.
-    const NOISY: [&[u8]; 7] = [
+    const NOISY: [&[u8]; 8] = [
         b"CtrlInt2",
         b"KdVsCtl",
         b"KdIsSup",
@@ -73,9 +73,10 @@ pub fn record(tag: &[u8], a: u64, b: u64, c: u64, d: u64) {
         b"KdEnum",
         b"EnumCofn",
         b"KdSet",
+        b"QryConnC",
     ];
-    static NOISY_CNT: [core::sync::atomic::AtomicU32; 7] =
-        [const { core::sync::atomic::AtomicU32::new(0) }; 7];
+    static NOISY_CNT: [core::sync::atomic::AtomicU32; 8] =
+        [const { core::sync::atomic::AtomicU32::new(0) }; 8];
     let mut i = 0;
     while i < NOISY.len() {
         if tag == NOISY[i] {

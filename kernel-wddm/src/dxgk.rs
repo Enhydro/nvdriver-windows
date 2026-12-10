@@ -5328,11 +5328,12 @@ unsafe extern "system" fn dxgk_ddi_query_connection_change(
     _adapter: Pvoid,
     args: Pvoid,
 ) -> NtStatusRaw {
-    if !args.is_null() {
-        let out = unsafe { core::slice::from_raw_parts_mut(args.cast::<u8>(), 24) };
-        out.fill(0);
-    }
-    NtStatus::SUCCESS.raw()
+    // `[A]` WDK ntstatus.h (10.0.26100.0): STATUS_ALREADY_COMPLETE = 0x000000FF. No connection change is queued, so
+    // report "nothing pending" and leave the output untouched instead of returning a zeroed (valid-looking) change.
+    // IRQL: PASSIVE_LEVEL.
+    const STATUS_ALREADY_COMPLETE: NtStatusRaw = 0x0000_00FF;
+    klog::record(b"QryConnC", args as usize as u64, 0, 0, 0);
+    STATUS_ALREADY_COMPLETE
 }
 
 unsafe extern "system" fn dxgk_ddi_exchange_pre_start_info(
