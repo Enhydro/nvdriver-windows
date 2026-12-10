@@ -35,6 +35,24 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a138. ROOT CAUSE of the blink (2026-12-10)  `[VM]` `[A]`
+
+- `[VM]` dwm.exe is in a crash loop (one crash every ~2-4 s, all identical): `dwmcore.dll+0x236dc6`, exception 0x889800B3, `Dwminit` exit 0x889800b3. cdb on a full dwm dump (WER LocalDumps enabled on the target: `C:\dumps`, `DumpType=2`) gives: `KERNELBASE!RaiseFailFastException <- dwmcore!MilFailFastForHR <- CFailFastError::~CFailFastError <- dwmcore!CD3DDevice::CreateD3D11Device+0x1b6 <- CD3DDevice::Create <- CDeviceManager::CreateNewDevice/GetDevice <- CLegacyRenderTarget::EnsureSwapChain <- CheckOcclusionState <- CComposition::PreRender`. `!error 889800b3` = "DWM failed to create an nVidia graphics device". Each respawn re-submits `NtUserSetDisplayConfig(0x380A0)`, which is the blink. It is NOT a VidPn/ConnectionChangeId/QueryConnectionChange problem (#150/#151 changed nothing).
+- `[VM]` No user-mode driver exists: INF names `nvwgf2umx.dll` / `nvoglv64.dll`, none of `nvwgf2umx.dll`, `nvoglv64.dll`, `nvldumdx.dll`, `nvwgf2um.dll` is present on the target (System32 / DriverStore). dwm loads only `dxgi.dll`, `d3d11.dll`, `d3d10warp.dll`; D3D11 device creation on our (NVIDIA vendor id) adapter fails fatally in DWM.
+- `[VM]` VSync: `ControlInterrupt2` type 3 enable/disable toggles are seen (`KdVsCtl`/`CtrlInt2`), but no VSync `DxgkCbNotifyInterrupt` is ever delivered (interrupt counter 0). Secondary issue, not the crash cause.
+- #152 decode `[VM]`: Blt presents, Flags=1, FlipInterval 0, SubRectCnt 1, Dst/Src rect = full 1280 wide primary, `NumSrc = NumDst = 0` (allocation list not populated through those fields); the `UPDATE_PAGE_TABLE` records captured so far are only paging-process-init updates (hAllocation null, zero PTEs, VA 0x200000+); the 4 op-12 calls are FLUSH_TLB. Refined decode (`PgUpd` only with non-null hAllocation, `PresAs`/`PresAd` from allocation-list entries 1/2) is built (gate passed, `nvdriver_wddm.sys` 239,528 B SHA-256 c696a762d11cb3b34c85c97e5319f878f166414e4d36381761cdd8c75edd466d) but NOT loaded (loaded build is #152, SHA be16f918...).
+- Consequence: a scanout copy into VRAM cannot make the desktop appear while DWM cannot create a device on this adapter. Decision needed from Pepe/orchestrator: provide a minimal user-mode D3D11 driver for the adapter (the planned "open UMD" layer), vs. a documented way to make DWM render on the Basic Render Driver and only present to us. AGENTS/user rule "full WDDM only" excludes a display-only (KMDOD) fallback.
+
+---
+
+## 0a137. #151 cold-boot A/B + #152 PLAN (2026-12-10)  `[VM]` `[A]` `[V]`
+
+- #151 cold boot `[VM]` (target relaunched via run-vm.sh, kd `bu` counter, dwm flags 0x380A0): hits/min 17:06=13 (dwm started 17:06:16), 17:07=6, 17:08=5, then **dwm.exe crashed 17:09:03** (APPCRASH in dwmcore.dll, Dwminit exit 0x889800b3, restart count 2, primary display device = Basic Display Adapter), after which only ~1 more hit and quiet for >1 min (n=26 at 17:10:01 .. 17:11:04). #150 cold-boot: 16:50=3, 16:51=1, 16:52=3. So #151 is NOT better than #150 (QueryConnectionChange is called once and is not the driver of the loop).
+- `[A]` WDK 10.0.26100.0 d3dkmddi.h/d3dukmdt.h: DXGK_OPERATION 12 = FLUSH_TLB (the 4 op-12 calls are TLB flushes, not an unknown op); DXGK_PTE.PageAddress = "High 52 bits of 64 bit physical address. Low 12 bits are zero" (an address with low bits zero, flags Segment = bits 5..9); DXGKARG_PRESENT x64 offsets: MultipassOffset 0x34, Color 0x38, DstRect 0x3C, SrcRect 0x4C, SubRectCnt 0x5C, pDstSubRects 0x60, FlipInterval 0x68, Flags 0x6C (Blt=1 ColorFill=2 Flip=4), DmaBufferSegmentId 0x70, DmaBufferPhysicalAddress 0x78, DmaBufferGpuVirtualAddress 0x88, NumSrc 0x90, NumDst 0x94, PrivateDriverDataSize 0x98, pPrivateDriverData 0xA0, size 0xA8. DXGK_ALLOCATIONLIST = {hDeviceSpecificAllocation, flags/SegmentId, PhysicalAddress|VirtualAddress} 24 B.
+- #152 = decode-only (no scanout yet; see report): klog `PgUpd0/1` (hAllocation, alloc offset, count, mode|flags; PTE0 flags/address, first PTE VA, hProcess), `PgFlush`, `PresFl/PresRc/PresAl0/1` (flags, interval, NumSrc/Dst, rects, allocation-list head). `nvdriver_wddm.sys` 239,016 B SHA-256 be16f918e95be8b51c20e4556749ac25678a1879e88a832736605af01d23bcd1, gate passed (largest_stack 952). In-place load, kd (`bu` counter) attached.
+
+---
+
 ## 0a136. #150 `[VM]` result / #151 PLAN (2026-12-10)  `[VM]` `[A]` `[V]`
 
 - #150 `[VM]` (target relaunched after a QEMU `nmi` I sent to break into kd put it in the NMI bugcheck-0x80 break; user approved stop+relaunch; do NOT use `nmi` again, use `bu` at kd start): win32kbase!NtUserSetDisplayConfig log-and-continue count (kd `bu`, flags 0x380a0 = dwm.exe): 3 hits in the first 12 s after boot/logon (16:50:04-16:50:16), 1 at 16:51:08, then none to 16:52+. Previously (#149) >=10 in 60 s. No sustained loop observed.

@@ -3296,6 +3296,51 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         klog::record(b"DdiPres1", q(0x20), q(0x28), q(0x30), q(0x38));
         klog::record(b"DdiPres2", q(0x40), q(0x48), q(0x50), q(0x58));
         klog::record(b"DdiPres3", q(0x60), q(0x68), q(0x70), q(0x78));
+        // `[A]` d3dkmddi.h 10.0.26100.0 DXGKARG_PRESENT (x64, WDDM2_6): MultipassOffset +0x34, Color +0x38,
+        // DstRect +0x3C, SrcRect +0x4C, SubRectCnt +0x5C, pDstSubRects +0x60, FlipInterval +0x68, Flags +0x6C,
+        // DmaBufferSegmentId +0x70, NumSrcAllocations +0x90, NumDstAllocations +0x94 (size 0xA8).
+        let d = |o: usize| unsafe { args.cast::<u8>().add(o).cast::<u32>().read_unaligned() };
+        let pk = |lo: u32, hi: u32| u64::from(lo) | (u64::from(hi) << 32);
+        let n_src = d(0x90);
+        let n_dst = d(0x94);
+        klog::record(
+            b"PresFl",
+            u64::from(d(0x6C)),
+            u64::from(d(0x68)),
+            pk(n_src, n_dst),
+            pk(d(0x5C), d(0x34)),
+        );
+        klog::record(
+            b"PresRc",
+            pk(d(0x3C), d(0x40)),
+            pk(d(0x44), d(0x48)),
+            pk(d(0x4C), d(0x50)),
+            pk(d(0x54), d(0x58)),
+        );
+        // The allocation-list array is dxgkrnl-owned and holds NumSrc+NumDst entries (24 or 32 B per entry depending
+        // on the union member in use), so read at most 4 qwords for one entry and 6 for two.
+        let list = unsafe {
+            args.cast::<u8>()
+                .add(0x20)
+                .cast::<*const u64>()
+                .read_unaligned()
+        };
+        let total = n_src.saturating_add(n_dst);
+        if !list.is_null() && total >= 1 && total <= 8 {
+            let l = |i: usize| unsafe { list.add(i).read_unaligned() };
+            klog::record(b"PresAl0", l(0), l(1), l(2), l(3));
+            if total >= 2 {
+                klog::record(b"PresAl1", l(4), l(5), 0, 0);
+            }
+        }
+        // `[A]` WDK d3dkmddi.h: DXGK_PRESENT_SOURCE_INDEX = 1, DXGK_PRESENT_DESTINATION_INDEX = 2 index the
+        // DXGK_ALLOCATIONLIST (24 B/entry in WDDM2_0+) for a Blt present even when NumSrc/NumDst read 0 (`[VM]` #152:
+        // CDD Blt presents show NumSrc = NumDst = 0). Read only entries 1 and 2 (bytes 24..72) of the dxgkrnl-owned list.
+        if !list.is_null() && (d(0x6C) & 1) != 0 {
+            let e = |idx: usize, f: usize| unsafe { list.add(idx * 3 + f).read_unaligned() };
+            klog::record(b"PresAs", e(1, 0), e(1, 1), e(1, 2), 0);
+            klog::record(b"PresAd", e(2, 0), e(2, 1), e(2, 2), 0);
+        }
     }
     unsafe { advance_dma_nop(args, 0x08) };
     NtStatus::SUCCESS.raw()
@@ -4169,6 +4214,31 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
             };
             let pt_cpu = upd.page_table_address_lo as *mut u8;
             let repeat = (upd.flags & 1) != 0;
+            // `[A]` d3dkmddi.h 10.0.26100.0 / d3dukmdt.h DXGK_PTE: PageAddress = high 52 bits of the 64-bit physical
+            // address (low 12 bits zero); Segment = flags[5..10]. Decode-only trace (no behaviour change), PASSIVE.
+            static UPD_LOG: AtomicU32 = AtomicU32::new(0);
+            if upd.page_table_level == 0
+                && !upd.h_allocation.is_null()
+                && !upd.p_page_table_entries.is_null()
+                && upd.num_page_table_entries > 0
+                && UPD_LOG.fetch_add(1, Ordering::Relaxed) < 12
+            {
+                let s0 = unsafe { *upd.p_page_table_entries };
+                klog::record(
+                    b"PgUpd0",
+                    upd.h_allocation as usize as u64,
+                    upd.allocation_offset_in_bytes,
+                    u64::from(upd.num_page_table_entries),
+                    u64::from(upd.update_mode) | (u64::from(upd.flags) << 8),
+                );
+                klog::record(
+                    b"PgUpd1",
+                    s0.flags,
+                    s0.page_address,
+                    upd.first_pte_virtual_address,
+                    upd.h_process as usize as u64,
+                );
+            }
             if upd.update_mode == 0 && !pt_cpu.is_null() && !upd.p_page_table_entries.is_null() {
                 let count = upd.num_page_table_entries as usize;
                 let start = upd.start_index as usize;
@@ -4262,6 +4332,19 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
         }
         12 => {
             // DXGK_OPERATION_FLUSH_TLB: synchronous Blackwell GB202 MMU TLB + L2 sysmem flush.
+            // `[A]` d3dkmddi.h DXGK_BUILDPAGINGBUFFER_FLUSHTLB: RootPageTableAddress, hProcess, Start/EndVirtualAddress.
+            static FLUSH_LOG: AtomicU32 = AtomicU32::new(0);
+            if FLUSH_LOG.fetch_add(1, Ordering::Relaxed) < 4 {
+                let ft = unsafe { &*(arg.payload.as_ptr().cast::<DxgkBuildPagingFlushTlb>()) };
+                klog::record(
+                    b"PgFlush",
+                    (u64::from(ft.root_segment_id) << 56)
+                        | (ft.root_segment_offset & 0x00FF_FFFF_FFFF_FFFF),
+                    ft.h_process as usize as u64,
+                    ft.start_virtual_address,
+                    ft.end_virtual_address,
+                );
+            }
             crate::hw_exec::flush_tlb_gb202(&mut ctx.bar0_map);
         }
         9 => {
