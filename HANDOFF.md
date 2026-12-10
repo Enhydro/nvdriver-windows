@@ -13,6 +13,34 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a60. #88 RESULT: real full WDDM registers an adapter with engines + memory (2026-12-09)
+
+- `[VM]` #88 (`84ff7fe8...`, kd attached): `DxgkInitialize(ver=0x5023)` OK, StartDevice OK, device `CM_PROB_NONE`, no bugcheck. dxgkrnl created a second DXG adapter (LUID 0x3527B2, besides Basic Display 0x68C0): `GPU Engine` counters list 4 engines (eng_0 3D, eng_1/2 SceneAssembly, eng_3 LegacyOverlay), `GPU Adapter Memory` Shared/Dedicated and `GPU Local Adapter Memory` counters exist for it -> Task Manager can list this GPU. Utilization 0% (nothing submitted).
+- QAI order seen: 29, 1(584 B), 15, 47(NOT_SUPPORTED 0xc00000bb), 13, 14 x4, 11, 16, 27, 25, 26, 10(NOT_SUPPORTED), then type 24 (in 4 B, out 0x2c) polled continuously (>240 calls, steady growth = telemetry polling, not an error) and `DdiPaging` (BuildPagingBuffer) 128+ calls with zero args.
+- Known gap (user report: "wddm doesnt show both displays"): this build has no display scanout path. The 3070 monitor shows nothing from us; the KMDOD present path (`display-only`) is not compiled in. Display in the full path needs VidPn/present (HW scanout via the display channels) -- next work item, alongside real VidMm segments / paging / submission.
+
+---
+
+## 0a59. CORRECTION: #86/#87 were display-only builds; real full-WDDM build #88 (2026-12-09)
+
+- Root cause: `tools/vfio/gate-and-package.sh` synced only `src/` and `kernel-wddm/`, so the debugger VM kept the OLD `tools/build_sys.ps1` without the `NV_FULL_WDDM` switch. Every "full WDDM" build (560e226a, 04e769c2, fac33e11) was in fact the display-only KMDOD driver (proof: the packaged .sys contains `KdQai`, no `DxgkInit`/`DdiCrDev`; klog full of `Kd*` records). So the 0a56 conclusions ("full path loads without bugcheck, no engine counters") are INVALID; ignore them. The gate script now also syncs `tools/build_sys.ps1`.
+- #88 (real full WDDM, `--no-default-features`): `nvdriver_wddm.sys` 229,288 B, SHA-256 84ff7fe82f0b71253dfe46ae29ba90ab00bb0fdf0425816f301886f863b77f6b, gate passed (contains `DxgkInit`, `DdiCrDev`, `QAI`). Target guest was restarted once (Windows Update ran; wuauserv/UsoSvc disabled again), kd now attached (`busparams 0.4.0`). Plan: in-place deploy, read klog `QAI`/`Ddi*` + kd prints. Expect no picture from our driver (QEMU VGA stays primary; Ampere KMDOD present path is not in this build). Stop rule: bugcheck/hang/two identical failures.
+
+---
+
+## 0a58. #86 result (no QAI records) / #87 build (2026-12-09)
+
+- #86 `[VM]`: full-WDDM build loaded; after a StopDevice flush the klog holds NO `QAI`/`Ddi*` records (only the GSP boot spam fills the small ring), and kd.log has no `[nvdriver_wddm]` lines: **kd was not connected** (target `bcdedit {dbgsettings}` lacked `busparams`; now set to `0.4.0` inside the guest, effective at the next target boot -- standing rule "kd on every run" is not met for #86/#87 until then).
+- #87: flush the klog to file after each QueryAdapterInfo trace (PASSIVE) so the records survive the ring spam. `nvdriver_wddm.sys` SHA-256 fac33e11ec0819fb7319fb4fa275d0066b40d4d0fb3166817b632caf8b684751 (full WDDM, gate passed). In-place reload.
+
+---
+
+## 0a57. Full WDDM DDI trace build (#86) (2026-12-09)
+
+- Loop iteration 1: re-enabled the QueryAdapterInfo klog (it was a discarded tuple) as `QAI type in out status` for all types, and added entry records (`DdiCrDev`, `DdiCrProc`, `DdiCrCtx`, `DdiCrAlloc`, `DdiPaging`, `DdiSubmit`, `DdiQEng`, `DdiQDEG`, `DdiPower`, `DdiEscape`, `DdiOpenAl`, `DdiPresent`, `DdiRender`) in the full-WDDM path of `dxgk.rs`. `nvdriver_wddm.sys` (full WDDM, `NV_FULL_WDDM=1`) SHA-256 04e769c2de52828edee1d08911215cbe6531397fffe2049c18be8e4c24d37cbb, gate passed. In-place reload, kd attached; read klog for what dxgkrnl asks. Stop rule applies.
+
+---
+
 ## 0a56. Full WDDM baseline RESULT (2026-12-09)
 
 - `[VM]` full-WDDM build (`560e226a...`, no `display-only`) loaded in place on the 3070: no bugcheck/hang, device `OK / CM_PROB_NONE`, `Win32_VideoController` lists "NVIDIA GeForce RTX 3070 (nvdriver-windows)" (AdapterRAM empty, driver 20.0.16.2171), no KMDOD `KdInit` record in the new session (full path taken). `GPU Engine` / `GPU Adapter Memory` perf counters exist for exactly ONE adapter LUID (0x95A2, engines eng_0..eng_8 all 3D): most likely the Basic Display adapter (QEMU VGA), so our adapter probably still exposes no WDDM nodes/segments to dxgkrnl -> no GPU in Task Manager. Not yet proven which LUID is ours.

@@ -70,6 +70,10 @@ run_all() {
     tar -cf - -C kernel-wddm src Cargo.toml | ssh_debugger "tar -xf - -C C:\\src\\nvdriver-windows\\kernel-wddm" \
         || { echo "ERROR: sync kernel-wddm failed"; return 1; }
 
+    echo "== sync tools/build_sys.ps1"
+    tar -cf - -C tools build_sys.ps1 | ssh_debugger "tar -xf - -C C:\\src\\nvdriver-windows\\tools" \
+        || { echo "ERROR: sync tools failed"; return 1; }
+
     echo "== touch synced sources (tar keeps host mtimes; cargo must see them as changed)"
     printf '%s\n' 'Get-ChildItem -Recurse -File C:\src\nvdriver-windows\kernel-wddm\src,C:\src\nvdriver-windows\src | ForEach-Object { $_.LastWriteTime = Get-Date }' \
         | ssh_debugger 'powershell -NoProfile -Command -'
