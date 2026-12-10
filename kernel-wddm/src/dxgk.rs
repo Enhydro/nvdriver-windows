@@ -3918,6 +3918,7 @@ unsafe extern "system" fn dxgk_ddi_get_standard_allocation_driver_data(
     let data = unsafe { a.add(0x08).cast::<*mut u32>().read_unaligned() };
     let pdata = unsafe { a.add(0x10).cast::<*mut u32>().read_unaligned() };
     if !(1..=4).contains(&kind) || data.is_null() {
+        klog::record(b"StdAlBad", u64::from(kind), data as u64, 0, 0);
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let (width, height) = unsafe { (data.read_unaligned(), data.add(1).read_unaligned()) };

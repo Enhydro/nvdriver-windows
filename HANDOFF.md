@@ -35,6 +35,13 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a127. #143 PLAN (2026-12-10)  `[VM]`
+
+- `[VM]` kd: `DdiOpenAllocation` and `OpenAllocations` return 0 for CDD's allocations; later `DxgkCddDestroyAllocation` -> `TerminateAllocations` tears them down, i.e. CDD itself gives up (its `CreateCddAllocations` fails). `CreateStandardAllocation` returns 0xC000000D on some calls, but our klog shows only kind 1 reaching our DDI success path, so a rejected `GetStandardAllocationDriverData` call (kind outside 1..4 or null data) is suspected.
+- #143: log rejected `GetStandardAllocationDriverData` calls (`StdAlBad`: kind, data ptr). `nvdriver_wddm.sys` 236,968 B SHA-256 5a4256bdd70aede7e05b12cb8fd0a6c577045d4fad009d65e5547cb34f189bcf, gate passed. In-place load, kd attached (no bps).
+
+---
+
 ## 0a126. #142 result (2026-12-10)  `[VM]` `[A]`
 
 - #142 `[VM]`: loaded on the relaunched target, no bugcheck. 3070 OK. Extend still returns 31 and the second display still does not show a picture.
