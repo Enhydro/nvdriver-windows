@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Unified offline parity runner for nvdriver-windows.
+
+Runs the local, offline-only parity scorecard:
+
+- ``tools/check_inf_hygiene.py --json`` (INF hygiene; ``ok`` required)
+- ``tools/audit_wddm_stubs.py --json`` (PCI parity enforced:
+  ``in_src_not_in_inf == 0`` and ``in_inf_not_in_src == 0``)
+- ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
+- ``tests/parity/`` unittest suite — always invoked with the
+  ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
+  runner's own parity test skips itself inside the nested run and
+  ``--skip-cargo --json`` never recurses.
+- Clean-room tracked-files check via read-only ``git ls-files -z``:
+  zero tracked ``.sys`` / ``.exe`` / ``.dll`` / ``.bin`` / ``.fw`` /
+  ``.cat`` / ``.pfx`` / ``.pvk`` files.
+- Optional ``cargo test --workspace`` (skipped with ``--skip-cargo``;
+  also skipped if the workspace were to include ``apps/nvdriver-cpl``,
+  which must never be cargo-built by this runner).
+
+Usage:
+    python3 tools/run_offline_parity_checks.py [--skip-cargo] [--json]
+
+Exit code is 0 iff every non-skipped check passed. Standard library
+only; no network access.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PARITY_RUNNER_ENV = "NVDRIVER_OFFLINE_PARITY_RUNNER"
+
+FORBIDDEN_TRACKED_EXTENSIONS = {
+    ".sys",
+    ".exe",
+    ".dll",
+    ".bin",
+    ".fw",
+    ".cat",
+    ".pfx",
+    ".pvk",
+}
+
+UNITTEST_RAN_RE = re.compile(r"Ran (\d+) tests?")
+# `cargo test --workspace` must never build the control-panel app in
+# this cycle; the workspace is guarded against it explicitly.
+CARGO_GUARDED_MEMBER = "nvdriver-cpl"
+
+
+# ---------------------------------------------------------------------------
+# Clean-room tracked-files checker (pure; unit-testable)
+# ---------------------------------------------------------------------------
+
+def find_forbidden_tracked_files(paths: Iterable[str]) -> List[str]:
+    """Tracked paths whose extension is a forbidden binary/cert type."""
+    violations: List[str] = []
+    for raw in paths:
+        path = str(raw).strip()
+        if not path:
+            continue
+        suffix = Path(path).suffix.lower()
+        if suffix in FORBIDDEN_TRACKED_EXTENSIONS:
+            violations.append(path)
+    return violations
+
+
+def list_tracked_files(root: Path) -> List[str]:
+    """Read-only `git ls-files -z` listing (no other git commands)."""
+    proc = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"git ls-files failed ({proc.returncode}): {proc.stderr.strip()}")
+    return [p for p in proc.stdout.split("\0") if p]
+
+
+# ---------------------------------------------------------------------------
+# Scorecard aggregation (pure; unit-testable)
+# ---------------------------------------------------------------------------
+
+def summarize_checks(checks: List[Dict[str, object]]) -> Dict[str, object]:
+    """Aggregate check entries into {ok, summary}; skipped never fails."""
+    passed = sum(1 for c in checks if not c.get("skipped") and c.get("ok"))
+    failed = sum(1 for c in checks if not c.get("skipped") and not c.get("ok"))
+    skipped = sum(1 for c in checks if c.get("skipped"))
+    return {
+        "ok": failed == 0,
+        "summary": {
+            "total": len(checks),
+            "passed": passed,
+            "failed": failed,
+            "skipped": skipped,
+        },
+    }
+
+
+def build_scorecard(checks: List[Dict[str, object]]) -> Dict[str, object]:
+    aggregate = summarize_checks(checks)
+    return {"ok": aggregate["ok"], "checks": checks, "summary": aggregate["summary"]}
+
+
+# ---------------------------------------------------------------------------
+# Subprocess check helpers
+# ---------------------------------------------------------------------------
+
+def _entry(name: str, ok: bool, detail: str, exit_code: Optional[int] = None,
+           skipped: bool = False, **extra: object) -> Dict[str, object]:
+    entry: Dict[str, object] = {
+        "name": name,
+        "ok": True if skipped else bool(ok),
+        "skipped": bool(skipped),
+        "detail": detail,
+        "exit_code": exit_code,
+    }
+    entry.update(extra)
+    return entry
+
+
+def _run(argv: List[str], root: Path, env_extra: Optional[Dict[str, str]] = None,
+         timeout: int = 300) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    if env_extra:
+        env.update(env_extra)
+    return subprocess.run(
+        argv,
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
+        env=env,
+    )
+
+
+def _tail(text: str, limit: int = 500) -> str:
+    stripped = (text or "").strip()
+    return stripped[-limit:] if len(stripped) > limit else stripped
+
+
+def _check_inf_hygiene(root: Path) -> Dict[str, object]:
+    name = "inf_hygiene"
+    try:
+        proc = _run([sys.executable, str(root / "tools" / "check_inf_hygiene.py"), "--json"], root)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _entry(name, False, f"invocation failed: {exc}")
+    try:
+        report = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        return _entry(name, False, f"unparseable JSON output: {_tail(proc.stdout or proc.stderr)}", proc.returncode)
+    ok = proc.returncode == 0 and bool(report.get("ok"))
+    passed_checks = sum(1 for v in report.get("checks", {}).values() if v)
+    total_checks = len(report.get("checks", {}))
+    return _entry(
+        name, ok, f"{passed_checks}/{total_checks} hygiene checks passed",
+        proc.returncode, checks_passed=passed_checks, checks_total=total_checks,
+    )
+
+
+def _check_wddm_audit(root: Path) -> Dict[str, object]:
+    name = "wddm_stub_audit_pci_parity"
+    try:
+        proc = _run([sys.executable, str(root / "tools" / "audit_wddm_stubs.py"), "--json"], root)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _entry(name, False, f"invocation failed: {exc}")
+    try:
+        report = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        return _entry(name, False, f"unparseable JSON output: {_tail(proc.stdout or proc.stderr)}", proc.returncode)
+    pci = report.get("pci", {})
+    missing = pci.get("in_src_not_in_inf", [])
+    extra = pci.get("in_inf_not_in_src", [])
+    ok = proc.returncode == 0 and missing == [] and extra == []
+    return _entry(
+        name, ok,
+        f"matched={pci.get('matched_count')} missing={len(missing)} extra={len(extra)} "
+        f"ddi_total={report.get('ddi', {}).get('total')}",
+        proc.returncode,
+        inf_count=pci.get("inf_count"), src_count=pci.get("src_count"),
+        matched_count=pci.get("matched_count"),
+        missing_count=len(missing), extra_count=len(extra),
+    )
+
+
+def _unittest_detail(proc: subprocess.CompletedProcess) -> str:
+    output = (proc.stderr or "") + (proc.stdout or "")
+    match = UNITTEST_RAN_RE.search(output)
+    ran = match.group(1) if match else "?"
+    verdict = "OK" if proc.returncode == 0 else "FAILED"
+    return f"Ran {ran} tests: {verdict}"
+
+
+def _check_unittest_suite(root: Path, name: str, start_dir: str,
+                          env_extra: Optional[Dict[str, str]] = None) -> Dict[str, object]:
+    try:
+        proc = _run(
+            [sys.executable, "-m", "unittest", "discover", "-s", start_dir],
+            root, env_extra=env_extra,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _entry(name, False, f"invocation failed: {exc}")
+    return _entry(name, proc.returncode == 0, _unittest_detail(proc), proc.returncode)
+
+
+def _check_clean_room_tracked(root: Path) -> Dict[str, object]:
+    name = "clean_room_tracked_files"
+    try:
+        tracked = list_tracked_files(root)
+    except (OSError, RuntimeError) as exc:
+        return _entry(name, False, f"invocation failed: {exc}")
+    violations = find_forbidden_tracked_files(tracked)
+    detail = (
+        f"{len(violations)} forbidden tracked file(s): {', '.join(violations[:5])}"
+        if violations
+        else f"0 forbidden tracked files among {len(tracked)} tracked files"
+    )
+    return _entry(name, not violations, detail, 0, tracked_count=len(tracked),
+                  violations=violations)
+
+
+def _cargo_workspace_includes_guarded_member(root: Path) -> bool:
+    cargo_toml = root / "Cargo.toml"
+    try:
+        return CARGO_GUARDED_MEMBER in cargo_toml.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
+def _check_cargo(root: Path, skip_cargo: bool) -> Dict[str, object]:
+    name = "cargo_test_workspace"
+    if skip_cargo:
+        return _entry(name, True, "skipped (--skip-cargo)", None, skipped=True)
+    if _cargo_workspace_includes_guarded_member(root):
+        return _entry(
+            name, True,
+            "skipped: workspace includes apps/nvdriver-cpl (never cargo-built by this runner)",
+            None, skipped=True,
+        )
+    try:
+        proc = _run(["cargo", "test", "--workspace"], root, timeout=1800)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _entry(name, False, f"invocation failed: {exc}")
+    detail = "cargo test --workspace passed" if proc.returncode == 0 else _tail(proc.stderr or proc.stdout)
+    return _entry(name, proc.returncode == 0, detail, proc.returncode)
+
+
+def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dict[str, object]:
+    """Execute every offline check and return the scorecard dict."""
+    repo = Path(root) if root is not None else REPO_ROOT
+    checks = [
+        _check_inf_hygiene(repo),
+        _check_wddm_audit(repo),
+        _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
+        # Recursion guard: the parity suite contains this runner's own
+        # CLI test; the env guard makes it skip itself in nested runs.
+        _check_unittest_suite(
+            repo, "parity_tests", "tests/parity",
+            env_extra={PARITY_RUNNER_ENV: "1"},
+        ),
+        _check_clean_room_tracked(repo),
+        _check_cargo(repo, skip_cargo),
+    ]
+    return build_scorecard(checks)
+
+
+def _print_text_report(scorecard: Dict[str, object]) -> None:
+    print("Offline parity scorecard")
+    for entry in scorecard["checks"]:
+        if entry.get("skipped"):
+            status = "SKIP"
+        elif entry.get("ok"):
+            status = "PASS"
+        else:
+            status = "FAIL"
+        print(f"[{status}] {entry['name']}: {entry['detail']}")
+    summary = scorecard["summary"]
+    verdict = "PASSED" if scorecard["ok"] else "FAILED"
+    print(
+        f"Scorecard {verdict} "
+        f"(passed={summary['passed']} failed={summary['failed']} "
+        f"skipped={summary['skipped']} total={summary['total']})"
+    )
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Unified offline parity runner (INF hygiene, WDDM audit, "
+                    "PE-gate + parity tests, clean-room tracked-file check, "
+                    "optional cargo tests)."
+    )
+    parser.add_argument("--json", action="store_true", help="print JSON scorecard")
+    parser.add_argument(
+        "--skip-cargo", action="store_true",
+        help="skip `cargo test --workspace`",
+    )
+    args = parser.parse_args(argv)
+
+    scorecard = run_all_checks(skip_cargo=args.skip_cargo)
+    if args.json:
+        print(json.dumps(scorecard, indent=2))
+    else:
+        _print_text_report(scorecard)
+    return 0 if scorecard["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
