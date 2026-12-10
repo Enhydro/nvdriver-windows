@@ -119,7 +119,16 @@ class RealRepoScanTests(unittest.TestCase):
         # Every INF device ID is currently declared in src/nvidia.
         self.assertEqual(pci["in_inf_not_in_src"], [])
         self.assertEqual(pci["matched_count"], pci["inf_count"])
-        self.assertGreater(len(pci["in_src_not_in_inf"]), 0)
+        self.assertEqual(pci["in_src_not_in_inf"], [])
+
+    def test_real_pci_parity_is_exact(self):
+        # Regression (P4-2): the INF must cover exactly the device IDs
+        # declared in src/nvidia/src/ — no missing, no extra.
+        pci = build_report()["pci"]
+        self.assertEqual(pci["in_src_not_in_inf"], [])
+        self.assertEqual(pci["in_inf_not_in_src"], [])
+        self.assertEqual(pci["matched_count"], pci["inf_count"])
+        self.assertEqual(pci["matched_count"], pci["src_count"])
 
     def test_real_scan_known_classifications(self):
         by_name = {h["name"]: h for h in build_report()["ddi"]["handlers"]}
