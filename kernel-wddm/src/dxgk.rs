@@ -295,6 +295,11 @@ struct WddmAllocationWrapper {
     handle: u32,
     _pad: u32,
     size: u64,
+    /// Standard-allocation geometry (0 for UMD-private allocations); used by `DxgkDdiDescribeAllocation`.
+    width: u32,
+    height: u32,
+    format: u32,
+    pitch: u32,
 }
 
 /// NonPagedPool wrapper handed back to `dxgkrnl` as `hHwQueue` from `DxgkDdiCreateHwQueue`.
@@ -2966,6 +2971,18 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
         let mut alloc_size: u64 = 0x1000;
         let mut seg_pref: u32 = 1; // 1=VRAM, 2=SysMem, 3=VRAM|SysMem
         let mut is_nvdx = false;
+        // dxgkrnl-created standard allocation (primary / shadow / staging / GDI): see `STD_ALLOC_MAGIC`.
+        let mut std_geom: Option<(u32, u32, u32, u32, u32)> = None; // (kind, width, height, format, pitch)
+        if !info.p_private_driver_data.is_null()
+            && info.private_driver_data_size == STD_ALLOC_PRIV_SIZE
+        {
+            let w =
+                unsafe { core::slice::from_raw_parts(info.p_private_driver_data.cast::<u32>(), 8) };
+            if w[0] == STD_ALLOC_MAGIC {
+                std_geom = Some((w[1], w[2], w[3], w[4], w[5]));
+                alloc_size = ((u64::from(w[5]) * u64::from(w[3])).max(0x1000) + 0xfff) & !0xfff;
+            }
+        }
         if !info.p_private_driver_data.is_null() && info.private_driver_data_size >= 0x120 {
             let pdata = unsafe {
                 core::slice::from_raw_parts_mut(
@@ -3057,6 +3074,20 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
             (*w).handle = handle;
             (*w)._pad = 0;
             (*w).size = alloc_size;
+            let (_, gw, gh, gf, gp) = std_geom.unwrap_or((0, 0, 0, 0, 0));
+            (*w).width = gw;
+            (*w).height = gh;
+            (*w).format = gf;
+            (*w).pitch = gp;
+        }
+        if let Some((kind, gw, gh, _, gp)) = std_geom {
+            klog::record(
+                b"StdCrAl",
+                u64::from(kind),
+                u64::from(gw),
+                u64::from(gh),
+                u64::from(gp),
+            );
         }
         info.alignment = 0x1000;
         info.size = alloc_size as usize;
@@ -3133,6 +3164,15 @@ unsafe extern "system" fn dxgk_ddi_describe_allocation(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let arg = unsafe { &mut *args.cast::<DxgkArgDescribeAllocation>() };
+    if !arg.h_allocation.is_null() {
+        let w = unsafe { &*arg.h_allocation.cast::<WddmAllocationWrapper>() };
+        if w.width != 0 {
+            arg.width = w.width;
+            arg.height = w.height;
+            arg.format = w.format;
+            arg.refresh_rate = [60, 1];
+        }
+    }
     if arg.width == 0 {
         arg.width = 1;
         arg.height = 1;
@@ -3841,13 +3881,86 @@ unsafe extern "system" fn dxgk_ddi_signal_monitored_fence(
     NtStatus::SUCCESS.raw()
 }
 
+/// Private-data blob this driver attaches to dxgkrnl-created standard allocations (primary, shadow, staging,
+/// GDI surface). Layout (little-endian u32): magic, standard type, width, height, format, pitch, source id, 0.
+const STD_ALLOC_MAGIC: u32 = 0x4153_564e; // "NVSA"
+const STD_ALLOC_PRIV_SIZE: u32 = 0x20;
+
+fn std_alloc_bytes_per_pixel(format: u32) -> u32 {
+    // D3DDDIFORMAT: 23 R5G6B5, 24 X1R5G5B5, 25 A1R5G5B5 (2 B); 113 A16B16G16R16F (8 B); 116 A32B32G32R32F (16 B).
+    match format {
+        23..=25 => 2,
+        113 => 8,
+        116 => 16,
+        _ => 4,
+    }
+}
+
+/// `DxgkDdiGetStandardAllocationDriverData` (`DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA`: StandardAllocation +0x00,
+/// create-data pointer +0x08, AllocationPrivateDriverDataSize +0x10, pAllocationPrivateDriverData +0x18,
+/// ResourcePrivateDriverDataSize +0x20, pResourcePrivateDriverData +0x28). `[A]` kd (run #140):
+/// `DXGDEVICE::CreateStandardAllocation` fails the CDD primary-surface creation when BOTH returned sizes are zero
+/// (our old stub), so `DxgkDdiCreateAllocation` was never reached and CDD never presented.
 unsafe extern "system" fn dxgk_ddi_get_standard_allocation_driver_data(
     miniport_device_context: Pvoid,
-    _args: Pvoid,
+    args: Pvoid,
 ) -> NtStatusRaw {
-    if miniport_device_context.is_null() {
+    if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    let a = args.cast::<u8>();
+    let kind = unsafe { a.cast::<u32>().read_unaligned() };
+    let data = unsafe { a.add(0x08).cast::<*mut u32>().read_unaligned() };
+    let pdata = unsafe { a.add(0x18).cast::<*mut u32>().read_unaligned() };
+    if !(1..=4).contains(&kind) || data.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    let (width, height) = unsafe { (data.read_unaligned(), data.add(1).read_unaligned()) };
+    // Format sits at +8 for shared primary / shadow / GDI surfaces; staging surfaces have none (4 B/px).
+    let format = if kind == 3 {
+        22
+    } else {
+        unsafe { data.add(2).read_unaligned() }
+    };
+    let bpp = std_alloc_bytes_per_pixel(format);
+    let pitch = (width.saturating_mul(bpp) + 0xff) & !0xff;
+    unsafe {
+        a.add(0x10)
+            .cast::<u32>()
+            .write_unaligned(STD_ALLOC_PRIV_SIZE);
+        a.add(0x20).cast::<u32>().write_unaligned(0);
+    }
+    if !pdata.is_null() {
+        let src = if kind == 1 {
+            unsafe { data.add(5).read_unaligned() } // SHAREDPRIMARYSURFACE: VidPnSourceId after RefreshRate
+        } else {
+            0
+        };
+        unsafe {
+            pdata.write_unaligned(STD_ALLOC_MAGIC);
+            pdata.add(1).write_unaligned(kind);
+            pdata.add(2).write_unaligned(width);
+            pdata.add(3).write_unaligned(height);
+            pdata.add(4).write_unaligned(format);
+            pdata.add(5).write_unaligned(pitch);
+            pdata.add(6).write_unaligned(src);
+            pdata.add(7).write_unaligned(0);
+            // Pitch is an output of the shadow (+0x0c), staging (+0x08) and GDI surface (+0x14) data.
+            match kind {
+                2 => data.add(3).write_unaligned(pitch),
+                3 => data.add(2).write_unaligned(pitch),
+                4 => data.add(5).write_unaligned(pitch),
+                _ => {}
+            }
+        }
+    }
+    klog::record(
+        b"StdAlloc",
+        u64::from(kind),
+        u64::from(width),
+        u64::from(height),
+        u64::from(format),
+    );
     NtStatus::SUCCESS.raw()
 }
 

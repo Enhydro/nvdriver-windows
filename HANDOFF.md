@@ -35,6 +35,14 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a122. #140 PLAN (2026-12-10)  `[A]` + `[VM]`  (user chose: keep building full WDDM)
+
+- `[VM]` kd via a self-clearing script (`bp DxgkLogInternalTriageEvent`, then `g; bc *; g` so a second break-in clears it; no stale bps): the failure chain is `DxgkCddPresentOnScreen` -> `ADAPTER_DISPLAY::DelayCreateCddAllocations` -> `CreateCddAllocations` -> `DXGDEVICE::CreateStandardAllocation` fails. `[A]` disasm: after `ADAPTER_RENDER::DdiGetStandardAllocationDriverData` succeeds, it fails when BOTH returned private-data sizes (alloc/resource) are zero. Our DDI was a stub returning SUCCESS without writing sizes, so `DxgkDdiCreateAllocation` (counter 0) was never called for the CDD primary and the apply is retried forever (the blinking).
+- #140: implement `DxgkDdiGetStandardAllocationDriverData` (alloc private size 0x20, blob magic "NVSA": type/width/height/format/pitch/source, pitch output for shadow/staging/GDI), parse it in `DxgkDdiCreateAllocation` (size = pitch*height, geometry stored in the allocation wrapper), and return it from `DxgkDdiDescribeAllocation` (+refresh 60/1). Struct layouts from WDK (`DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA`, `D3DKMDT_*SURFACEDATA`) recalled from the headers and UNVERIFIED against docs; checked by behaviour on the VM. Still no scanout programming and no command submission.
+- `nvdriver_wddm.sys` 236,968 B SHA-256 36ee6f2d475e3ee85452ea698483a4aa19bfc809f90a0dcabbce0a32e58dcf13, gate passed (largest stack 952 B). In-place load on the target VM only, kd attached (no bps armed); stop on bugcheck/hang.
+
+---
+
 ## 0a121. #139 result (2026-12-10)  `[VM]`
 
 - #139 (SHA 35658dc2...c6f verified on target) loaded in place after the relaunch: NO bugcheck. The 0x119 fix (zeroed full-size notify buffer) held; CRTC VSync is delivered (DPC counter 0x1d9) and `ControlInterrupt2` decode is now correct (0=enable).
