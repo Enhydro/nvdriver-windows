@@ -35,6 +35,13 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a133. #147 result / #148 PLAN (2026-12-10)  `[VM]`
+
+- #147 `[VM]`: loaded (SHA d2bbb9ad...), Extend rc=31 again; klog ring flooded by `HwNoCh` so `DdiPres0..2`/`BuildPg` records not visible. ChatGPT R6/R7 (board.md [8],[9]): KMD gets only PFNs from UPDATE_PAGE_TABLE; SetVidPnSourceAddress needs a committed VidPn.
+- #148: `HwNoCh` klog capped at 6. `nvdriver_wddm.sys` 237,480 B SHA-256 cf8af1842039bbac966a4eb22aac9ab5e68bc8c1a5dc65eba42295c8d17a2748, gate passed. In-place load, kd (loop) attached.
+
+---
+
 ## 0a132. #146 result / #147 PLAN (2026-12-10)  `[VM]` `[A]`
 
 - Target VM froze under a kd single-step trace of `win32kbase!NtUserSetDisplayConfig` (kd waits to reconnect); user approved stop+relaunch; target relaunched with `run-vm.sh gpu 0000:08:00.0` (script needs the full PCI address).
