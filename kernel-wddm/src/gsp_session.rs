@@ -187,6 +187,10 @@ pub struct GspRuntimeSession {
     pub hs_booter_dma: Option<DmaAllocation>,
     /// Ampere display core-channel push buffer (host-coherent sysmem page).
     pub disp_pb_dma: Option<DmaAllocation>,
+    /// RM client handle that owns the display channels (0 = none); freed on unload so the display engine is released.
+    pub disp_client: u32,
+    /// Window channel (NVC67E) push buffer.
+    pub disp_win_pb_dma: Option<DmaAllocation>,
     pub ucodes_radix3_dma: Option<DmaAllocation>,
     pub ucodes_runs: [Option<DmaAllocation>; MAX_UCODES_RUNS],
     pub ucodes_run_count: usize,
@@ -833,6 +837,9 @@ impl GspRuntimeSession {
             d.free();
         }
         if let Some(mut d) = self.disp_pb_dma.take() {
+            d.free();
+        }
+        if let Some(mut d) = self.disp_win_pb_dma.take() {
             d.free();
         }
         if let Some(mut d) = self.hs_booter_dma.take() {

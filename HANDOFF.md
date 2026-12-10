@@ -13,6 +13,21 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a49. #82 RESULT + root-cause hypothesis for the 0x65 timeouts; #83 build (2026-12-09)
+
+- #82 `[VM]` (reload of the #81 session): `AmpDspCore` 0x65 again (Basic Display Adapter ENABLED, so the "disabled VGA" hypothesis from 0a47 is falsified); window channel code not reached.
+- Pattern across all runs `[A]`: the only success (#81 on the restored guest) was the first GSP boot after a GPU state in which NO display channel had ever been successfully allocated; every failure was a later GSP boot after a session that HAD allocated the core channel (the host-reboot boot #77, then reloads #78-#82). Hypothesis: the display engine keeps the core channel across a GSP restart (we never free it), so the next session's alloc waits ~4 s for it and GSP-RM returns NV_ERR_TIMEOUT. Not verified.
+- #83 build: `ampere_free_display_client` frees the display RM client (RPC FREE=10, `{hRoot=client, hParent=0, hObject=client}`, nouveau `r535_gsp_rpc_rm_free`) at the start of the unload, before UNLOADING_GUEST_DRIVER (`AmpFreeCli` result). `nvdriver_wddm.sys` SHA-256 454ec0282f0b5059a035548284f02b0f24ab773c17bf44f215cdaaa46a800dd6 (gate passed). NOT loaded yet: the GPU currently still holds a channel from the #81 session that no session can free, so testing needs a cold GPU (host reset/power cycle, user decision). Test plan then: boot #83 (alloc OK, window channel probe runs), reload in place (expect `AmpFreeCli` ok and the second boot's `AmpDspCore` = 0).
+
+---
+
+## 0a48. #82 PLAN: window channel alloc + no-op window update (2026-12-09)
+
+- After the core probe, `ampere_window_channel`: log window 0 latched state (`AmpWinSt` tag 0: SET_STORAGE/PARAMS, SIZE_IN/OUT, SET_SIZE), register a second 4 KiB push buffer (0x20800a58, class 0xc67e, instance 0 -> `AmpWinPb`), RM alloc NVC67E under the 0xc670 root (`AmpWinAl` status, err, ms), log state again (tag 1, did the allocation disturb the firmware window?), push a no-op window `UPDATE` (0x200 = 1, no interlock) through BAR0 0x690000 (`AmpWin0/1` PUT/GET), log state (tag 2). No size change. Risk: the monitor may blank if channel alloc resets window 0; the VM/GPU stay recoverable (clean reload).
+- `nvdriver_wddm.sys` SHA-256 cbd41cbef94de5fe26ebe4e19deafac6e9aa4ba034ad3013774538b54bfaee6d (gate passed). In-place reload (clean unload -> cold boot), kd attached. Guest: restored baseline-2, Basic Display Adapter enabled.
+
+---
+
 ## 0a47. #81 RESULT on the restored guest: core channel PUT/GET works (2026-12-09)
 
 - `[VM]` fresh `baseline-2` guest + #81 driver on a cold-booted GPU: `AmpDspCore` status **0 in 4 ms** (`AmpDspMs 4`), then the probe: `AmpChn0` PUT=0 GET=0, **`AmpChn1` PUT=8 GET=8 after 1 ms** => a no-op core `UPDATE` pushed through the registered push buffer is consumed by the display engine: the PUT/GET mechanics (BAR0 0x680000 user page, byte-offset PUT, header encoding `(count<<18)|offset`) are confirmed on silicon. Screen/mode unchanged. Evidence: klog only (no photo analysed).

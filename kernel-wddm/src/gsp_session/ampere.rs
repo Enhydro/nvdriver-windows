@@ -24,6 +24,7 @@ use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 
 const FN_GET_GSP_STATIC_INFO: u32 = 65;
 const FN_UNLOADING_GUEST_DRIVER: u32 = 47;
+const FN_FREE: u32 = 10;
 const FN_GSP_RM_CONTROL: u32 = 76;
 const FN_GSP_RM_ALLOC: u32 = 103;
 /// `sizeof(GspStaticConfigInfo)` in the r570 headers (measured with gcc).
@@ -1426,7 +1427,110 @@ impl GspRuntimeSession {
         );
         if r == Ok(0) {
             self.ampere_core_push_probe(bar0);
+            self.ampere_window_channel(bar0, client, ic, isub, ROOT);
         }
+    }
+
+    /// Experiment (run #82): window channel `GA102_DISP_WINDOW_CHANNEL_DMA` (0xc67e) instance 0 through GSP-RM (same
+    /// push buffer registration + CHANNELDMA alloc as the core channel, nouveau `r535_dmac_alloc`/`r570_disp_chan_set_pushbuf`,
+    /// instance = window index), then one no-op window `UPDATE` through its user page (BAR0 0x690000 + window*0x1000).
+    /// Logs window 0 latched state before/after (`AmpWinSt`) to see whether the allocation disturbs the firmware's window.
+    #[inline(never)]
+    fn ampere_window_channel(
+        &mut self,
+        bar0: &mut MappedBar0,
+        client: u32,
+        ic: u32,
+        isub: u32,
+        root: u32,
+    ) {
+        const CLASS: u32 = 0xc67e;
+        const USER: u32 = 0x69_0000;
+        self.ampere_log_window_state(bar0, 0);
+        if self.disp_win_pb_dma.is_none() {
+            self.disp_win_pb_dma = alloc(0x1000);
+        }
+        let Some(pa) = self.disp_win_pb_dma.as_ref().map(|d| d.phys_addr()) else {
+            klog::record(b"AmpWinPb", 0xdead, 0, 0, 0);
+            return;
+        };
+        let mut pb = [0u8; 56];
+        pb[0..4].copy_from_slice(&1u32.to_le_bytes());
+        pb[8..16].copy_from_slice(&pa.to_le_bytes());
+        pb[16..24].copy_from_slice(&0xfffu64.to_le_bytes());
+        pb[24..28].copy_from_slice(&1u32.to_le_bytes());
+        pb[28..32].copy_from_slice(&CLASS.to_le_bytes());
+        pb[32..36].copy_from_slice(&0u32.to_le_bytes()); // channelInstance = window 0
+        pb[36] = 1;
+        pb[40..44].copy_from_slice(&2u32.to_le_bytes());
+        pb[48..52].copy_from_slice(&1u32.to_le_bytes());
+        let r = self.ampere_rm_ctrl_r570(bar0, ic, isub, 0x2080_0a58, &mut pb);
+        klog::record(
+            b"AmpWinPb",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            pa,
+            0,
+            0,
+        );
+        if r != Ok(0) {
+            return;
+        }
+        let mut cp = [0u8; 40];
+        cp[0..4].copy_from_slice(&0u32.to_le_bytes()); // channelInstance
+        cp[32..36].copy_from_slice(&1u32.to_le_bytes()); // subDeviceId
+        let t0 = now_us();
+        let r =
+            self.ampere_rm_alloc_r570_to(bar0, [client, root, CLASS << 16, CLASS], &cp, 10_000_000);
+        klog::record(
+            b"AmpWinAl",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            r.as_ref().err().map_or(0, |e| u64::from(e.0)),
+            now_us().saturating_sub(t0) / 1000,
+            0,
+        );
+        if r != Ok(0) {
+            return;
+        }
+        self.ampere_log_window_state(bar0, 1);
+        let (put0, get0) = (bar0.read32(USER), bar0.read32(USER + 4));
+        klog::record(b"AmpWin0", u64::from(put0), u64::from(get0), 0, 0);
+        let Some(dma) = self.disp_win_pb_dma.as_mut() else {
+            return;
+        };
+        {
+            let buf = unsafe { dma.as_bytes_mut() };
+            buf[0..4].copy_from_slice(&((1u32 << 18) | 0x200).to_le_bytes());
+            buf[4..8].copy_from_slice(&1u32.to_le_bytes());
+        }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        bar0.write32(USER, 8);
+        let mut n = 0u32;
+        let mut get = bar0.read32(USER + 4);
+        while get != 8 && n < 200 {
+            sleep_us(1_000);
+            get = bar0.read32(USER + 4);
+            n += 1;
+        }
+        klog::record(
+            b"AmpWin1",
+            u64::from(bar0.read32(USER)),
+            u64::from(get),
+            u64::from(n),
+            0,
+        );
+        self.ampere_log_window_state(bar0, 2);
+    }
+
+    /// Logs window 0's latched channel state (`AmpWinSt`): SET_STORAGE, SET_PARAMS, SET_SIZE_IN, SET_SIZE_OUT, tagged.
+    fn ampere_log_window_state(&self, bar0: &mut MappedBar0, tag: u32) {
+        const W0: u32 = 0x69_0000;
+        klog::record(
+            b"AmpWinSt",
+            u64::from(tag),
+            u64::from(bar0.read32(W0 + 0x228)) << 32 | u64::from(bar0.read32(W0 + 0x22c)),
+            u64::from(bar0.read32(W0 + 0x298)) << 32 | u64::from(bar0.read32(W0 + 0x2a4)),
+            u64::from(bar0.read32(W0 + 0x224)),
+        );
     }
 
     /// Experiment (run #75): proves the core channel PUT/GET mechanics without changing the mode. `[A]` nouveau
@@ -1613,6 +1717,7 @@ impl GspRuntimeSession {
         if r != Ok(0) {
             return;
         }
+        self.disp_client = CLIENT;
         let mut dp = [0u8; 56];
         dp[4..8].copy_from_slice(&CLIENT.to_le_bytes()); // hClientShare
         let r = self.ampere_rm_alloc_r570(bar0, [CLIENT, CLIENT, DEVICE, 0x80], &dp);
@@ -1716,6 +1821,30 @@ impl GspRuntimeSession {
         klog::record(b"AmpDspAll", u64::from(connected), 0, 0, 0);
     }
 
+    /// Frees the display RM client (`RPC FREE`, `rpc_free_v03_00 {hRoot, hObjectParent=0, hObjectOld, status}`, nouveau
+    /// `r535_gsp_rpc_rm_free`): RM tears down every object under it, including the core/window display channels. Without
+    /// this the display engine keeps the channels across a GSP restart and the next boot's core channel alloc times out
+    /// (NV_ERR_TIMEOUT 0x65 after ~4 s, runs #78-#82).
+    #[inline(never)]
+    fn ampere_free_display_client(&mut self, bar0: &mut MappedBar0) {
+        let c = self.disp_client;
+        if c == 0 {
+            return;
+        }
+        self.disp_client = 0;
+        self.wire_buf[..16].fill(0);
+        self.wire_buf[0..4].copy_from_slice(&c.to_le_bytes());
+        self.wire_buf[8..12].copy_from_slice(&c.to_le_bytes());
+        let r = self.ampere_rpc_r570(bar0, FN_FREE, 16, 3_000_000);
+        klog::record(
+            b"AmpFreeCli",
+            r.as_ref().copied().unwrap_or(0) as u64,
+            r.err().map_or(0, |e| u64::from(e.0)),
+            0,
+            0,
+        );
+    }
+
     /// Driver unload for a running R570 GSP-RM: `UNLOADING_GUEST_DRIVER` (nouveau `r535_gsp_fini`, non-suspend), then
     /// wait for GSP MAILBOX0 == 0x8000_0000 (2 s). DMA stays pinned unless the GSP confirmed it stopped using it.
     /// Booter Unload / FWSEC-SB (WPR2 teardown) are not done yet; WPR2 state is logged.
@@ -1725,6 +1854,7 @@ impl GspRuntimeSession {
             klog::record(b"AmpUnlDead", 0, 0, 0, 0);
             return;
         }
+        self.ampere_free_display_client(bar0);
         // rpc_unloading_guest_driver_v1F_07 {bInPMTransition=0, bGc6Entering=0, newLevel=0}.
         self.wire_buf[..8].fill(0);
         let rc = self.ampere_rpc_r570(bar0, FN_UNLOADING_GUEST_DRIVER, 8, 3_000_000);
