@@ -35,6 +35,21 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a116. #137 result (2026-12-10)  `[VM]`
+
+- #137 (SHA e14a7fab...f96a5, verified on the target) loaded in place, no bugcheck, kd attached with no bps. `SetDisplayConfig(extend)` now returns 31 (ERROR_GEN_FAILURE) but path1 (target 0x100) reads back `flags=1` = ACTIVE for the first time. The user reported the target console "still frozen" during/after the earlier halted-kd period; SSH to the target works after the kd restart (the freeze was the second Ctrl+Break halt I caused; a kd restart resumes it).
+- Next: see what dxgkrnl asks after SetTimings (SetVidPnSourceAddress/Visibility/presents) and what returns 31; real scanout/modeset for non-1280x800 modes is still unimplemented.
+
+---
+
+## 0a115. #137 PLAN (2026-12-10)  `[VM]` + `[A]`
+
+- Target restarted (user-approved, QEMU quit + run-vm.sh) after the 0x109. `[VM]` kd (single armed `bp /1` on MarkPathsApplyFailure): the failure is raised in `ApplyTopologyOnAdapter+0x833`, status 0xC0000183 (STATUS_DRIVER_INTERNAL_ERROR) read from the per-source result array filled in `VIDPN_MGR::SetTimingsFromVidPn`. `[A]` disasm: dxgkrnl uses the `DxgkDdiSetTimingsFromVidPn` flow (driver registers it), and `CheckDdiSetTimingsViolationOnPathInfo` flags a violation when the driver leaves `TargetState` zero (ConnectionChangeId 0 / ConnectionStatus not 0xC..0xE). Our DDI was an empty stub returning SUCCESS.
+- #137: implement `dxgk_ddi_set_timings_from_vid_pn` filling per-path OutputFlags/TargetState (monotonic ConnectionChangeId, status 0xE, LinkTargetType 10), zero results; klog `SetTimng count target`. Layouts from WDK docs (`DXGKARG_SETTIMINGSFROMVIDPN`, `DXGK_SET_TIMING_PATH_INFO`, `DXGK_CONNECTION_CHANGE`) + the disassembled checks; the accepted status values 0xC..0xE differ from the documented enum numbering, so this is `[A]`-derived and unverified until run. No scanout programming yet.
+- `nvdriver_wddm.sys` 234,920 B SHA-256 e14a7fabebb5a8fc78f8786278fcf87c44f677fe5375e4e421e4e85e885f96a5, gate passed (GATE_EXIT=0, largest stack 952 B). In-place load on the target VM only, kd attached with NO breakpoints armed; stop on bugcheck/hang.
+
+---
+
 ## 0a114. #136 result / STOPPED on bugcheck (2026-12-10)  `[VM]`
 
 - #136 loaded in place OK. `[VM]` kd: `DXGCONTEXT::Initialize` no longer fails; both `ApplyTopologyOnAdapter` calls return 0 and `DmmSetTimingsOnAdapter` returns 0. But `CCD_TOPOLOGY::MarkPathsApplyFailure` is still called with status r9 = 0xC0000183 for path1 (target 0x100); `SetDisplayConfig(extend)` now rc=0 (was 1610/0) yet path1 stays `flags=0`; miniport still never sees CommitVidPn/SetVidPnSourceAddress.

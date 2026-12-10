@@ -5040,10 +5040,52 @@ unsafe extern "system" fn dxgk_ddi_reset_hw_engine(adapter: Pvoid, args: Pvoid) 
     NtStatus::SUCCESS.raw()
 }
 
+/// `DxgkDdiSetTimingsFromVidPn` (PASSIVE_LEVEL). `DXGKARG_SETTIMINGSFROMVIDPN`: hFunctionalVidPn +0x00, SetFlags
+/// +0x08, pResultsFlags +0x10, PathCount +0x18, pSetTimingPathInfo +0x20 (array of 0x38-byte
+/// `DXGK_SET_TIMING_PATH_INFO`). `[A]` dxgkrnl's `VIDPN_MGR::CheckDdiSetTimingsViolationOnPathInfo` (kd disasm)
+/// requires, per path on output: the first 0x10 bytes unchanged, OutputFlags (+0x10) < 2, the glitch byte (+0x33)
+/// zero, `TargetState` (+0x18, `DXGK_CONNECTION_CHANGE`) with a non-zero `ConnectionChangeId` and a
+/// `ConnectionStatus` (bits 24..27 of the dword at +0x20) of 0xC/0xD/0xE (0xE = link configuration succeeded;
+/// mandatory when the input `VidPnPathUpdates` == 3). A zeroed TargetState made dxgkrnl flag a driver violation
+/// (0xC0000183 per source) and drop the path. No scanout programming yet: the existing firmware/1280x800 path stays.
 unsafe extern "system" fn dxgk_ddi_set_timings_from_vid_pn(
     _adapter: Pvoid,
-    _args: Pvoid,
+    args: Pvoid,
 ) -> NtStatusRaw {
+    static CHANGE_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0x100);
+    if args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    let a = args.cast::<u8>();
+    let results = unsafe { a.add(0x10).cast::<*mut u32>().read_unaligned() };
+    let count = unsafe { a.add(0x18).cast::<u32>().read_unaligned() };
+    let infos = unsafe { a.add(0x20).cast::<*mut u8>().read_unaligned() };
+    if !results.is_null() {
+        unsafe { results.write_unaligned(0) };
+    }
+    let mut first_target = 0u32;
+    if !infos.is_null() && count <= 16 {
+        for i in 0..count as usize {
+            let p = unsafe { infos.add(i * 0x38) };
+            let target = unsafe { p.cast::<u32>().read_unaligned() };
+            if i == 0 {
+                first_target = target;
+            }
+            let id = CHANGE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            unsafe {
+                p.add(0x10).cast::<u32>().write_unaligned(0); // OutputFlags
+                p.add(0x18).cast::<u64>().write_unaligned(id); // TargetState.ConnectionChangeId
+                p.add(0x20)
+                    .cast::<u32>()
+                    .write_unaligned((target & 0x00ff_ffff) | (0xE << 24)); // LinkConfigurationSucceeded
+                p.add(0x24).cast::<u32>().write_unaligned(10); // LinkTargetType (DisplayPort external)
+                p.add(0x28).cast::<u32>().write_unaligned(0); // MonitorConnectFlags
+                p.add(0x2c).cast::<u32>().write_unaligned(0);
+                p.add(0x30).cast::<u32>().write_unaligned(0); // glitch info
+            }
+        }
+    }
+    klog::record(b"SetTimng", u64::from(count), u64::from(first_target), 0, 0);
     NtStatus::SUCCESS.raw()
 }
 
