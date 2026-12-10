@@ -13,6 +13,21 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a47. #81 RESULT on the restored guest: core channel PUT/GET works (2026-12-09)
+
+- `[VM]` fresh `baseline-2` guest + #81 driver on a cold-booted GPU: `AmpDspCore` status **0 in 4 ms** (`AmpDspMs 4`), then the probe: `AmpChn0` PUT=0 GET=0, **`AmpChn1` PUT=8 GET=8 after 1 ms** => a no-op core `UPDATE` pushed through the registered push buffer is consumed by the display engine: the PUT/GET mechanics (BAR0 0x680000 user page, byte-offset PUT, header encoding `(count<<18)|offset`) are confirmed on silicon. Screen/mode unchanged. Evidence: klog only (no photo analysed).
+- The earlier 0x65 timeouts happened on the previous guest, where I had disabled the QEMU "Microsoft Basic Display Adapter" (to make the 3070 monitor primary) before the cold boot. Unverified hypothesis: GSP-RM display init/channel alloc waits on something tied to the head state when that device is disabled/absent. Not tested; do not disable the Basic Display Adapter before the channel probe until checked.
+- Next: allocate window channel NVC67E (instance 0), push core WINDOW_SET_CONTROL / head methods, then a surface resize to 1920x1080 on window 0 (still unverified whether a window-only update works over firmware head state).
+
+---
+
+## 0a46. #81 driver on a restored guest (2026-12-09)
+
+- User asked to restore the old `baseline-2-ssh-ready` snapshot (target VM powered off via ACPI after a clean driver unload; disk + OVMF_VARS + tpm restored; Windows Update disabled again incl. `wuauserv` via sc/reg; test cert in Root+TrustedPublisher; ga10x firmware files copied from the host's own Linux firmware (gsp-570.144, booter_load/unload, bootloader)). No new snapshot taken.
+- Test: install the #81 driver (SHA-256 0ff9bc8d14121d77b5ff35fe1a0917894a84b9454893fb28037cd1c438218c93) on this fresh guest. If `AmpDspCore` now succeeds the 0x65 timeout is a guest-state effect, not a code regression; if it still times out, bisect (0e8b102 vs HEAD). kd attached on the debugger VM (task `kdrun`).
+
+---
+
 ## 0a45. #81 RESULT (2026-12-09)
 
 - #81 `[VM]`: moving the core channel alloc to right after `AmpDspObj` changes nothing: `AmpDspCore b=0x65` again after 4004 ms (`AmpDspMs 0xfa4`), i.e. GSP-RM replies NV_ERR_TIMEOUT itself. Third identical failure => stop, no more blind variants. Note for reading klogs after an in-place reload: the old instance flushes its ring into the freshly renamed file at unload, so the file mixes sessions; read in order and take the last occurrence.
