@@ -24,6 +24,7 @@ from run_offline_parity_checks import (  # noqa: E402
     PARITY_RUNNER_ENV,
     _display_audit_check_entry,
     _provenance_check_entry,
+    _zero_external_deps_check_entry,
     build_scorecard,
     find_forbidden_tracked_files,
     summarize_checks,
@@ -127,6 +128,25 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertEqual(entry["null_slots"], 1)
         self.assertIn("null=1", entry["detail"])
 
+    def test_zero_external_deps_entry_pass_and_fail(self):
+        passing = {
+            "ok": True,
+            "cargo_toml_count": 7,
+            "cargo_lock_count": 5,
+            "violations": [],
+        }
+        entry = _zero_external_deps_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "zero_external_deps")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["violation_count"], 0)
+
+        failing = dict(passing, ok=False, violations=["x: serde is external"])
+        entry = _zero_external_deps_check_entry(failing, 1)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["violation_count"], 1)
+        # exit_code must be 0 even when the report claims ok.
+        self.assertFalse(_zero_external_deps_check_entry(passing, 1)["ok"])
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -157,6 +177,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "wddm_stub_audit_pci_parity",
                 "provenance_and_scripts",
                 "display_ddi_audit",
+                "zero_external_deps",
                 "pe_gate_tests",
                 "parity_tests",
                 "clean_room_tracked_files",
