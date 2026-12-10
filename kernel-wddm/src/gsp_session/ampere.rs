@@ -236,6 +236,16 @@ impl GspRuntimeSession {
             // old GSP-RM may still be running. Same recovery as a clean unload minus the RPC (`tu102_gsp_fini`):
             // FWSEC-SB resets the GSP falcon, Booter Unload on SEC2 drops WPR2, then boot normally.
             klog::record(TAG, 1, 1, 0, 0);
+            // nouveau `tu102_gsp_fini`: `nvkm_falcon_reset(&gsp->falcon)` before FWSEC-SB (the old GSP RISC-V may
+            // still be active; a clean unload leaves it halted, the stale session does not).
+            let rst = fctl::reset(bar0, FGSP, POLL_LIMIT);
+            klog::record(
+                b"AmpRecRst",
+                u64::from(rst.is_ok()),
+                u64::from(bar0.read32(NV_PGSP_RISCV_CPUCTL)),
+                0,
+                0,
+            );
             let ok = self.ampere_wpr_teardown(bar0);
             klog::record(b"AmpRecov", u64::from(ok), u64::from(wpr2_up(bar0)), 0, 0);
             self.release_dma();

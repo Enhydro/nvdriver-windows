@@ -13,6 +13,19 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a38. #77 RESULT (2026-12-09)
+
+- #77 `[VM]`: `AmpRecRst ok=1 CPUCTL=0x10` (GSP RISC-V was already halted, so the reset hypothesis is falsified), FWSEC-SB err 0, Booter Unload ran, WPR2_HI still set (`AmpUnlBu b=0xfffffff0`), `AmpRecov ok=0`. Two stale-recovery attempts with the same outcome => stop. WPR2 can only be dropped after a clean `UNLOADING_GUEST_DRIVER` handshake with the same session (run #38) or by a GPU reset. Display still works through the firmware-inherited scanout. Next needs a host-side GPU reset/cold power cycle (user decision) to get a cold boot for the channel probe; separate follow-up: make sure no session ends without the unload (guest shutdown/restart path, driver unload on `Shutdown` power IRP).
+
+---
+
+## 0a37. #77 PLAN: GSP falcon reset before FWSEC-SB in stale recovery (2026-12-09)
+
+- Analysis `[A]`: our Booter Unload ran and returned (no mailbox error) but WPR2_HI stayed set (`b=0xfffffff0` is our own post-check). Our sequence matches nouveau `tu102_gsp_fini` (FWSEC-SB, Booter Unload mbox 0xff/0xff) except nouveau does `nvkm_falcon_reset(&gsp->falcon)` first. In a stale session the old GSP RISC-V may still be active, which a clean unload would have halted via the RPC. #77 adds `fctl::reset(GSP)` before the teardown in the recovery path only (log `AmpRecRst` ok, RISCV CPUCTL).
+- `nvdriver_wddm.sys` SHA-256 4f5978808ee880da00c2e835b34f4e36a54fcc7d8b1ffbc682021d165eeea19c (gate passed). In-place reload, kd attached. Different hypothesis from #76, not a blind repeat; if WPR2 still stays up, stop and ask for a host-side GPU reset.
+
+---
+
 ## 0a36. #76 RESULT part 2 (2026-12-09)
 
 - After restoring the firmware files: recovery ran FWSEC-SB (`AmpUnlSb` err 0) and Booter Unload (`AmpUnlBu` a=0 b=0xfffffff0 = booter returned an error/timeout), `AmpRecov ok=0 wpr2_up=1`. So **stale-session recovery without the UNLOADING_GUEST_DRIVER handshake does not drop WPR2** (the same FWSEC-SB + Booter Unload worked in run #38 only after a clean handshake). The driver continues display-only with the firmware-inherited scanout (display still works). The GSP falcon was reset by FWSEC-SB; WPR2 still locked. Core-channel probe not reached. Not retried (new failure, stop rule). Open: what Booter Unload needs when the GSP never saw the unload RPC (maybe GSP must be running or a fresh boot first); until then a stale WPR2 needs a host-side GPU reset or cold power cycle (user decision, rules forbid me doing it).
