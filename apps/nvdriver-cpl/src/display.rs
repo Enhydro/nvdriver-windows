@@ -26,6 +26,10 @@ pub struct DisplaySource {
     pub mode: DisplayMode,
     pub hdr_enabled: bool,
     pub vrr_enabled: bool,
+    pub advanced_color_supported: Option<bool>,
+    pub advanced_color_enabled: Option<bool>,
+    pub wide_color_enforced: Option<bool>,
+    pub bits_per_color_channel: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -46,13 +50,13 @@ impl std::error::Error for DisplayValidationError {}
 
 impl DisplayTopology {
     pub fn validate(&self) -> Result<(), DisplayValidationError> {
-        let mut source_ids = std::collections::BTreeSet::new();
+        let mut paths = std::collections::BTreeSet::new();
         let mut active_targets = std::collections::BTreeSet::new();
         for source in &self.sources {
-            if !source_ids.insert(source.source_id) {
+            if !paths.insert((source.source_id, source.target_id)) {
                 return Err(DisplayValidationError(format!(
-                    "duplicate source id {}",
-                    source.source_id
+                    "duplicate source/target path {} -> {}",
+                    source.source_id, source.target_id
                 )));
             }
             if source.active && !active_targets.insert(source.target_id) {
@@ -123,6 +127,10 @@ pub fn sample_topology() -> DisplayTopology {
             },
             hdr_enabled: false,
             vrr_enabled: false,
+            advanced_color_supported: None,
+            advanced_color_enabled: None,
+            wide_color_enforced: None,
+            bits_per_color_channel: None,
         }],
     }
 }
@@ -176,5 +184,14 @@ mod tests {
         second.source_id = 1;
         topology.sources.push(second);
         assert!(topology.validate().is_err());
+    }
+
+    #[test]
+    fn permits_clone_paths_that_share_a_source() {
+        let mut topology = sample_topology();
+        let mut second = topology.sources[0].clone();
+        second.target_id = 257;
+        topology.sources.push(second);
+        assert!(topology.validate().is_ok());
     }
 }

@@ -420,18 +420,18 @@ impl GpuControlBackend for WinBackend {
     }
 
     fn display_backend_status(&self) -> &'static str {
-        "Windows CCD integration not implemented; no display configuration was changed"
+        "Windows CCD query is read-only; no display configuration is changed"
     }
 
     fn display_topology(&mut self) -> Result<crate::display::DisplayTopology, BackendError> {
-        Err(crate::display::unavailable_ccd_error(
-            self.display_backend_status(),
-        ))
+        crate::win_ccd::query_topology().map_err(BackendError)
     }
 
     fn unlock_status(&mut self, _adapter_id: u32) -> Result<Vec<String>, BackendError> {
         Ok(vec![
-            "P2P: typed capability query exists; live result not queried by this scaffold"
+            "P2P: codec exists, but peer-id request semantics are not verified; no query sent"
+                .to_owned(),
+            "PCI location and NVENC caps: escape IDs exist, but typed payload codecs are absent"
                 .to_owned(),
             "Resizable BAR: escape id exists, payload codec/state query not wired".to_owned(),
             "TCC: query id exists; mode switching is not implemented".to_owned(),

@@ -8,17 +8,32 @@ use nv_win_abi::wddm::{IOCTL_NV_ADMIN_ENUM_ADAPTERS, IOCTL_NV_ADMIN_ESCAPE, NVL_
 const PROFILE_FILE: &str = ".nvdriver-cpl-profiles.ini";
 
 pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<String, String> {
-    let Some(command) = args.first().map(String::as_str) else {
+    let mut filtered = Vec::with_capacity(args.len());
+    let mut profile_file = None;
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == "--profile-file" {
+            let Some(path) = args.get(index + 1) else {
+                return Err("--profile-file requires a path".to_owned());
+            };
+            profile_file = Some(PathBuf::from(path));
+            index += 2;
+        } else {
+            filtered.push(args[index].clone());
+            index += 1;
+        }
+    }
+    let Some(command) = filtered.first().map(String::as_str) else {
         return Ok(help());
     };
     match command {
         "help" | "--help" | "-h" => Ok(help()),
         "info" => info(backend),
-        "telemetry" => telemetry(backend, args.get(1)),
-        "display" => display(backend, args.get(1)),
-        "profiles" => profiles(&args[1..]),
-        "unlocks" => unlocks(backend, args.get(1)),
-        "tuning" => tuning(backend, args.get(1), &args[2..]),
+        "telemetry" => telemetry(backend, filtered.get(1)),
+        "display" => display(backend, filtered.get(1)),
+        "profiles" => profiles(&filtered[1..], profile_file.as_deref()),
+        "unlocks" => unlocks(backend, filtered.get(1)),
+        "tuning" => tuning(backend, filtered.get(1), &filtered[2..]),
         other => Err(format!("unknown command {other:?}\n\n{}", help())),
     }
 }
@@ -32,6 +47,7 @@ fn help() -> String {
         "  profiles [list|validate]      inspect local Global/Per-App settings",
         "  profiles set global KEY VALUE",
         "  profiles set app EXE KEY VALUE",
+        "  --profile-file PATH           select local profile persistence file",
         "  unlocks [ADAPTER_ID]          show supported-query and unavailable controls",
         "  tuning [show|check KEY=VALUE] inspect tuning state or validate a request",
         "  --mock                        select the deterministic offline mock backend",
@@ -130,6 +146,16 @@ fn render_topology(topology: &DisplayTopology, validate: bool) -> Result<String,
         if !source.name.is_empty() {
             output.push_str(&format!("  Monitor: {}\n", source.name));
         }
+        if let (Some(supported), Some(enabled)) = (
+            source.advanced_color_supported,
+            source.advanced_color_enabled,
+        ) {
+            output.push_str(&format!(
+                "  Advanced color: supported={supported}, enabled={enabled}, WCG enforced={}, {} bits/channel\n",
+                source.wide_color_enforced.map_or_else(|| "unavailable".to_owned(), |value| value.to_string()),
+                display_optional(source.bits_per_color_channel),
+            ));
+        }
     }
     if validate {
         output.push_str("Topology validation: OK (model validation only; no mode was applied).\n");
@@ -137,8 +163,10 @@ fn render_topology(topology: &DisplayTopology, validate: bool) -> Result<String,
     Ok(output)
 }
 
-fn profiles(args: &[String]) -> Result<String, String> {
-    let path = profile_path();
+fn profiles(args: &[String], selected_path: Option<&std::path::Path>) -> Result<String, String> {
+    let path = selected_path
+        .map(PathBuf::from)
+        .unwrap_or_else(profile_path);
     let mut profile = load_profiles(&path)?;
     match args.first().map(String::as_str).unwrap_or("list") {
         "list" => Ok(render_profiles(&profile)),
@@ -369,5 +397,31 @@ mod tests {
         .unwrap();
         assert!(result.contains("No setting was applied"));
         assert_eq!(backend.tuning_state(0x0600).unwrap(), before);
+    }
+
+    #[test]
+    fn profile_file_flag_selects_local_persistence_path() {
+        let mut backend = MockBackend::default();
+        let path =
+            std::env::temp_dir().join(format!("nvdriver-cpl-test-{}.ini", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let path_arg = path.to_string_lossy().into_owned();
+        let result = run(
+            &[
+                "profiles".to_owned(),
+                "set".to_owned(),
+                "global".to_owned(),
+                "low_latency".to_owned(),
+                "on".to_owned(),
+                "--profile-file".to_owned(),
+                path_arg.clone(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(result.contains(&path_arg));
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(contents.contains("low_latency=on"));
+        let _ = std::fs::remove_file(path);
     }
 }
