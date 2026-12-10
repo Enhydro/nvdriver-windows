@@ -35,6 +35,20 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a121. #139 result (2026-12-10)  `[VM]`
+
+- #139 (SHA 35658dc2...c6f verified on target) loaded in place after the relaunch: NO bugcheck. The 0x119 fix (zeroed full-size notify buffer) held; CRTC VSync is delivered (DPC counter 0x1d9) and `ControlInterrupt2` decode is now correct (0=enable).
+- User: second display still blinking black and shows nothing. `SetDisplayConfig` extend AND internal-only both return 31 with path1 `flags=1`; DDI counters: BuildPagingBuffer 0x40e, CreateDevice 3, CreateContext 2, **CreateAllocation 0, SubmitCommand 0**, QueryEngineStatus 0x69; unsupported QAI types 10, 20, 47. So CDD/win32k never creates a primary allocation or submits anything, and the apply is retried forever.
+- Conclusion: with the full WDDM miniport, GDI/DWM compose through CDD on the GPU (allocations, paging, DMA submission, fences, present). That whole render path is still unimplemented, so the second display cannot show anything yet. Decision needed from the user between continuing the full render path vs a display-only (KMDOD) build for working displays first.
+
+---
+
+## 0a120. #139 LOAD (2026-12-10)  `[VM]`
+
+- Target restarted (user approved relaunch) after the 0x119. kd restarted with the normal script, no breakpoints. Loading #139 in place: `nvdriver_wddm.sys` 235,944 B SHA-256 35658dc2f9c83248ba044df8dedc92466c54db5b800e8777079c4430b72c5c6f (gate passed). Expect: VSync delivered with a full-size zeroed notify buffer; stop on bugcheck/hang.
+
+---
+
 ## 0a119. #138 result: BUGCHECK 0x119 / #139 prepared (2026-12-10)  `[VM]` + `[A]`
 
 - #138 `[VM]`: loaded in place; the target bugchecked `VIDEO_SCHEDULER_INTERNAL_ERROR` 0x119, params (6, ffff808a80fe3000, 0, 0). WDK: param1 0x6 = DRIVER_INVALID_ADAPTER_MASK ("NULL PhysicalAdapterMask for interrupt raised on multi-adapter GPU"). The user saw a black screen (the crash).
