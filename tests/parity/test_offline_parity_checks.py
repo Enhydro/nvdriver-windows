@@ -26,6 +26,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _provenance_check_entry,
     _pure_rust_invariants_check_entry,
     _umd_abi_check_entry,
+    _unlock_parity_check_entry,
     _zero_external_deps_check_entry,
     build_scorecard,
     find_forbidden_tracked_files,
@@ -183,6 +184,19 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertEqual(entry["violation_count"], 1)
         self.assertFalse(_umd_abi_check_entry(passing, 1)["ok"])
 
+    def test_unlock_parity_entry_pass_and_fail(self):
+        passing = {"ok": True, "violations": []}
+        entry = _unlock_parity_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "unlock_parity_audit")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["violation_count"], 0)
+
+        failing = {"ok": False, "violations": ["no_lock_antipatterns: bIsGeForce@x:1"]}
+        entry = _unlock_parity_check_entry(failing, 1)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["violation_count"], 1)
+        self.assertFalse(_unlock_parity_check_entry(passing, 1)["ok"])
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -216,6 +230,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "zero_external_deps",
                 "pure_rust_invariants",
                 "umd_abi_audit",
+                "unlock_parity_audit",
                 "pe_gate_tests",
                 "parity_tests",
                 "clean_room_tracked_files",
