@@ -79,6 +79,7 @@ unsafe fn add_monitor_target_modes(
     tgt: u32,
     h_set: Pvoid,
     new_if: Pvoid,
+    source: bool,
 ) -> u32 {
     let q = ctx.dxgk_interface.dxgk_cb_query_monitor_interface;
     if q.is_null() {
@@ -103,9 +104,11 @@ unsafe fn add_monitor_target_modes(
     let new_mode: NewModeFn = unsafe { slot(new_if, 5) };
     let add_mode: AddModeFn = unsafe { slot(new_if, 6) };
     let mut added = 0u32;
+    // Source sets get one mode per distinct resolution (at most 24 tracked).
+    let mut seen = [(0u32, 0u32); 24];
     let mut cur: *const u8 = ptr::null();
     let mut st = unsafe { first(h_mon, &mut cur) };
-    while st >= 0 && !cur.is_null() && added < 16 {
+    while st >= 0 && !cur.is_null() && added < 24 {
         let (cx, cy, pref) = unsafe {
             (
                 ptr::read_unaligned(cur.add(8 + 0xc).cast::<u32>()),
@@ -113,15 +116,23 @@ unsafe fn add_monitor_target_modes(
                 ptr::read_unaligned(cur.add(0x58).cast::<u32>()),
             )
         };
-        if cx == WIDTH && cy == HEIGHT {
+        // Scanout pitch is 8192 B (<= 2048 px at 4 B/px); keep to modes the blit window can hold.
+        let in_range = (640..=1920).contains(&cx) && (400..=1200).contains(&cy);
+        let dup = source && seen[..added as usize].contains(&(cx, cy));
+        if in_range && !dup {
             let mut m: *mut u8 = ptr::null_mut();
             if unsafe { new_mode(h_set, &mut m) } >= 0 && !m.is_null() {
-                unsafe {
-                    w32(m, 0, added + 1);
-                    ptr::copy_nonoverlapping(cur.add(8), m.add(8), 0x38);
-                    w32(m, 0x40, if pref == 1 { 1 } else { 2 });
+                if source {
+                    unsafe { fill_source_mode_wh(m, added + 1, cx, cy) };
+                } else {
+                    unsafe {
+                        w32(m, 0, added + 1);
+                        ptr::copy_nonoverlapping(cur.add(8), m.add(8), 0x38);
+                        w32(m, 0x40, if pref == 1 { 1 } else { 2 });
+                    }
                 }
                 if unsafe { add_mode(h_set, m) } >= 0 {
+                    seen[added as usize] = (cx, cy);
                     added += 1;
                 }
             }
@@ -204,14 +215,18 @@ pub unsafe extern "system" fn recommend_monitor_modes(_ctx: Pvoid, args: Pvoid) 
 }
 
 unsafe fn fill_source_mode(m: *mut u8) {
+    unsafe { fill_source_mode_wh(m, 1, WIDTH, HEIGHT) }
+}
+
+unsafe fn fill_source_mode_wh(m: *mut u8, id: u32, w: u32, h: u32) {
     unsafe {
-        w32(m, 0, 1);
+        w32(m, 0, id);
         w32(m, 4, 1); // D3DKMDT_RMT_GRAPHICS
-        w32(m, 8, WIDTH);
-        w32(m, 0xc, HEIGHT);
-        w32(m, 0x10, WIDTH);
-        w32(m, 0x14, HEIGHT);
-        w32(m, 0x18, PITCH);
+        w32(m, 8, w);
+        w32(m, 0xc, h);
+        w32(m, 0x10, w);
+        w32(m, 0x14, h);
+        w32(m, 0x18, w * 4);
         w32(m, 0x1c, 22); // D3DDDIFMT_X8R8G8B8
         w32(m, 0x20, 2); // D3DKMDT_CB_SRGB
         w32(m, 0x24, 1); // D3DKMDT_PVAM_DIRECT
@@ -265,7 +280,10 @@ unsafe fn populate_set(
     }
     let new_mode: NewModeFn = unsafe { slot(new_if, 5) };
     let add_mode: AddModeFn = unsafe { slot(new_if, 6) };
-    let from_monitor = target && unsafe { add_monitor_target_modes(ctx, id, h_new, new_if) } > 0;
+    // The only child/target is uid 0x100; source sets mirror the monitor's resolutions.
+    let mon_tgt = if target { id } else { 0x100 };
+    let n_mon = unsafe { add_monitor_target_modes(ctx, mon_tgt, h_new, new_if, !target) };
+    let from_monitor = n_mon > 0;
     if !from_monitor {
         let mut m: *mut u8 = ptr::null_mut();
         let st = unsafe { new_mode(h_new, &mut m) };
@@ -291,7 +309,7 @@ unsafe fn populate_set(
         u64::from(id),
         u64::from(target),
         u64::from(from_monitor),
-        0,
+        u64::from(n_mon),
     );
     unsafe { assign(h_vidpn, id, h_new) }
 }

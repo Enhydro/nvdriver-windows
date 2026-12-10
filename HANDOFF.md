@@ -35,6 +35,155 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a112. #135 result / status (2026-12-10)  `[VM]`
+
+- Fixed so far (all `[VM]`, kd attached, no bugcheck): missing `DxgkDdiUpdateMonitorLinkInfo` (+0x368) -> real monitor `VG27VQ3B` created, target 0x100 `avail=1`; `DmaBufferSegmentSet=0x2` -> CDD `DXGDEVICE::CreateContext` returns 0, `ApplyTopologyOnAdapter` 0, `DmmSetTimingsOnAdapter` 0.
+- Still open: `SetDisplayConfig(extend)` rc 1610 and path1 inactive; with kd on 7 commit-path wrappers (`DdiCommitVidPn`, `...SourceAddressWithMultiPlaneOverlay`, `...SourceVisibility`, `...UpdateActiveVidPnPresentPath`, `...SetTimingsFromVidPn`, `...RecommendFunctionalVidPn`, `DdiPresentDisplayOnly`) none except `PresentDisplayOnly` (noise from the other adapter) are called, i.e. the miniport is never asked to commit. My scripted `SDC_TOPOLOGY_SUPPLIED` test returns 87 (script/flags problem, inconclusive).
+- Next: user tries Settings > Display > Extend (real UI path) and reports; then trace the CCD topology functionalize/validate step that drops path1 (`BTL_TOPOLOGY_CONSTRUCTOR` / `CCD_TOPOLOGY::Functionalize*`).
+
+---
+
+## 0a111. #134 result / #135 (2026-12-10)
+
+- #134 `[A]`: `ADAPTER_DISPLAY::Ddi*` wrappers include `DdiCommitVidPn`, `DdiSetVidPnSourceAddressWithMultiPlaneOverlay`, `DdiSetVidPnSourceVisibility`, `DdiUpdateActiveVidPnPresentPath`, `DdiSetTimingsFromVidPn`, `DdiRecommendFunctionalVidPn`, `DdiPresentDisplayOnly`, ...
+- #135: same binary; kd log-and-go on only those 7 (call + return) during extend. `[VM]`.
+
+---
+
+## 0a110. #133 aborted / #134 (2026-12-10)
+
+- #133: `bm ADAPTER_DISPLAY::Ddi*` set 46 log-and-go breakpoints; user reported kd debugging does not work with that many. Stopped; kd back on the normal script. Lesson: keep kd log-and-go breakpoints to <= ~10.
+- #134: same binary; kd only lists the `ADAPTER_DISPLAY::Ddi*` symbol names (no breakpoints) so a handful can be chosen. `[A]`.
+
+---
+
+## 0a109. #132 result / #133 (2026-12-10)  `[VM]`
+
+- #132: with the #129 binary `ApplyTopologyOnAdapter` now returns 0 and `DmmSetTimingsOnAdapter` returns 0 (CDD device + context creation succeed), but `SetDisplayConfig(extend)` is still rc 1610 and path1 stays inactive; the klog ring is flooded by VidPn spam so any `CommitVidPn` record is overwritten.
+- #133: same binary; kd `bm ADAPTER_DISPLAY::Ddi*` prints every display DDI wrapper dxgkrnl calls during extend, plus `MarkPathsApplyFailure`/`ApplyTopology` return. `[VM]`.
+
+---
+
+## 0a108. #131 result / #132 (2026-12-10)  `[VM]`
+
+- #131: with #129 binary, **`DXGDEVICE::CreateContext` now returns 0** (4/4 calls; `DXGCONTEXT::Initialize` 0, our `DdiCreateContext` reached) - the `DmaBufferSegmentSet=0x2` fix worked for that step. Extend still rc 1610 and no `CommitVidPn`; `DXGCONTEXT::CreateHwQueue` / `VidSchCreateHwQueue` follow in `CreateCddDevice`.
+- #132: same binary; kd logs returns of `CreateCddDevice`, `GetCddDeviceAndContext...`, `CreateHwQueue`, `DdiQueryAdapterInfo`, `ApplyTopologyOnAdapter`, `DmmSetTimingsOnAdapter` during extend. `[VM]`.
+
+---
+
+## 0a107. #130 result / #131 (2026-12-10)  `[A]`
+
+- #130: `DXGDEVICE::CreateContext` = quota `operator new` + `DXGCONTEXT::DXGCONTEXT` + `DXGCONTEXT::Initialize` (which reaches our `DdiCreateContext`), with `DestroyContext` on failure.
+- #131: same binary; kd logs `CreateContext`/`Initialize` returns and ctor hits during extend; disassembles `DXGCONTEXT::Initialize`. `[A]`/`[VM]`.
+
+---
+
+## 0a106. #129 result / #130 (2026-12-10)  `[VM]`
+
+- #129 (`DmaBufferSegmentSet=0x2` for non-VA contexts) loaded after the restart (user logged in): extend still rc 1610, path1 inactive, no `CreateCtx` success in klog -> `DXGDEVICE::CreateContext` still fails for the CDD context. The segment-set hypothesis did not fix it (or is not the only cause).
+- #130: same binary; kd disassembles `DXGDEVICE::CreateContext` and (next) bp-logs its callees to find the exact NO_MEMORY source. `[A]`.
+
+---
+
+## 0a105. Target VM restart (2026-12-10)  `[VM]`
+
+- During the #129 in-place reload the target guest stopped answering SSH. At the user's request: ACPI `system_powerdown` (ignored), then QEMU `system_reset` -> guest hung in Windows Boot Manager (black screen, TianoCore logo); user then approved stopping/relaunching the target QEMU via `tools/vfio/run-vm.sh`; guest booted, 3070 shows `OK` with `nvdriver_wddm` running. No host reboot, no host bcdedit, debugger VM untouched. A hard reset of a passthrough GPU can leave it unresettable; this time it recovered.
+- Next: redeploy #129 (SHA-256 12e1dff0..., plan in 0a104).
+
+---
+
+## 0a104. #128 result / #129 (2026-12-10)  `[VM]`
+
+- #128: **`DXGDEVICE::CreateContext` (inside `SESSION_ADAPTER::CreateCddDevice`) returns 0xC0000017**; `CreateDevice`, `ReplicateGdiContent`, `NodeSupportsGpuVa`(=1) succeed; `CreateHwQueue`/`DdiQueryAdapterInfo` are not reached. Our `DdiCreateContext` returned `DXGK_CONTEXTINFO.DmaBufferSegmentSet = 0`: a non-VA (legacy CDD) context then has no segment to place its DMA buffer in -> NO_MEMORY (`[A]`, hypothesis).
+- #129: `DmaBufferSegmentSet = 0x2` (segment 2 = shared-system-memory aperture, bit id-1) for non-VA contexts; VA contexts keep 0. `nvdriver_wddm.sys` 233,896 B SHA-256 12e1dff06fe6b8ad9445ea267d4bc7c148f81ff724a310a97f6586dc43bcfbd2, gate passed (`[V]`). In-place reload, kd attached (normal script), then extend retest.
+
+---
+
+## 0a103. #127 result / #128 (2026-12-10)  `[VM]`
+
+- #127: **`SESSION_ADAPTER::CreateCddDevice` returns 0xC0000017**. It runs `ADAPTER_RENDER::CreateDevice`, `ReplicateGdiContent`, `PagedPoolZeroedArray<DXGHWQUEUE*,2>::AllocateElements`, `DXGADAPTER::DdiQueryAdapterInfo`, `NodeSupportsContextScheduling/GpuVa`, `DXGDEVICE::CreateContext`, `DXGCONTEXT::CreateHwQueue`, then tears down on failure.
+- #128: same binary; kd logs return values of each of these during extend. `[VM]`.
+
+---
+
+## 0a102. #126 result / #127 (2026-12-10)  `[VM]`/`[A]`
+
+- #126: `GetSessionAdapterFromLuid` finds the 3070's session adapter (non-null); `SESSION_ADAPTER::GetCddDeviceAndContext` then calls **`SESSION_ADAPTER::CreateCddDevice`** and, on failure, `DestroyCddDeviceAndContext`, returning its status (NO_MEMORY).
+- #127: same binary; disassemble `SESSION_ADAPTER::CreateCddDevice` and bp-log its return. `[A]`/`[VM]`.
+
+---
+
+## 0a101. #125 result / #126 (2026-12-10)  `[A]`
+
+- #125: `DxgkGetCddDeviceAndContextForCurrentSession` = `DXGSESSIONDATA::GetSessionAdapterFromLuid` + `SESSION_ADAPTER::GetCddDeviceAndContext`; the status comes from the latter (or from a missing session adapter record).
+- #126: same binary; disassemble `SESSION_ADAPTER::GetCddDeviceAndContext` and log returns of both functions during extend. `[A]`/`[VM]`.
+
+---
+
+## 0a100. #124 result / #125 (2026-12-10)  `[VM]`
+
+- #124: the NO_MEMORY originates in **`DxgkGetCddDeviceAndContextForCurrentSession` -> 0xC0000017** (called at the start of `ApplyTopologyOnAdapter` for the 3070; its other callees all return 0). This is dxgkrnl creating the per-session CDD (canonical display driver) device+context on our adapter; our `DdiCreateDevice/Context` return 0 / INSUFFICIENT_RESOURCES (0xC000009A), not 0xC0000017, and `DdiCrAlloc` is never reached.
+- #125: same binary; kd disassembles `DxgkGetCddDeviceAndContextForCurrentSession` to find its failing callee. `[A]`.
+
+---
+
+## 0a99. #123 result / #124 (2026-12-10)  `[VM]`
+
+- #123: `CCD_TOPOLOGY::ApplyTopologyOnAdapter` returns **0xC0000017 (STATUS_NO_MEMORY)** for the 3070 (0 for the QEMU VGA adapter). That is what makes `ApplyTopologyWorker` call `MarkPathsApplyFailure`; `CommitVidPn` is never reached. Our klog shows `DdiCrProc/CrDev/CrCtx` entries (the CDD device/context creation) but no `DdiCrAlloc`, and entry-only records do not show our return statuses.
+- #124: same binary; kd bp-logs returns of dxgkrnl's CDD-device getter, `DmmSetTimingsOnAdapter`, `SetCurrentVirtualMode`, `ProcessModeChange`, `GetDisplayModeInfo`, etc. inside `ApplyTopologyOnAdapter` to find the NO_MEMORY source. `[VM]`.
+
+---
+
+## 0a98. #122 result / #123 (2026-12-10)  `[A]`
+
+- #122: `CCD_TOPOLOGY::ApplyTopologyWorker` calls `ApplyTopologyOnAdapter` per adapter, then `MarkPathsApplyFailure` for failed paths.
+- #123: same binary; kd disassembles `ApplyTopologyOnAdapter` and bp-logs its return; extend re-run. `[A]`/`[VM]`.
+
+---
+
+## 0a97. #121 result / #122 (2026-12-10)  `[VM]`
+
+- #121: `CDS_JOURNAL::_ExtendTopology`/`_ConstructExtend*` are NOT hit (extend is resolved elsewhere). `Functionalize(Worker)` returns 0 every time, then `CCD_TOPOLOGY::ApplyTopology` -> `ApplyTopologyWorker` calls `MarkPathsApplyFailure` (path marked failed) and the worker still returns 0 (hence `SetDisplayConfig` rc 0 with nothing active). The miniport is never asked to `CommitVidPn`.
+- #122: same binary; kd disassembles `ApplyTopologyWorker` for its callees (to bp-log the failing one). `[A]`.
+
+---
+
+## 0a96. #120 result / #121 (2026-12-10)
+
+- #120 `[A]` dxgkrnl extend path: `CDS_JOURNAL::_ExtendTopology` -> `BTL_TOPOLOGY_CONSTRUCTOR::_ConstructExtend/_ConstructExtendSecondPath`, then `CCD_TOPOLOGY::Functionalize(Worker)` / `ApplyTopology(Worker)` / `MarkPathsApplyFailure`.
+- #121: same binary (3ab957e1...), kd bp-logs call/return values of those during `SetDisplayConfig(extend)`. `[VM]`.
+
+---
+
+## 0a95. #119 result / #120 (2026-12-10)  `[VM]`
+
+- #119: driver now offers 24 monitor-derived target modes and 13 source resolutions (`KdSet d=0x18/0x0d`), extend still rc 0 with path1 inactive and no `CommitVidPn`. So mode-set intersection is not what blocks activation.
+- #120 (no driver change): kd symbol search of dxgkrnl CCD/extend topology routines to bp-log which one drops target 0x100. `[A]`.
+
+---
+
+## 0a94. #118 result / #119 (2026-12-10)
+
+- #118 `[VM]` kd: all VidPn callbacks succeed (`IsSupportedVidPn` 0, source/target `AddMode` 0, `Assign*ModeSet` 0, monitor `AddMode` 0), but `SetDisplayConfig(extend)` now returns 0 with path1 still inactive and no `CommitVidPn`/`RecommendFunctionalVidPn`. WMI `WmiMonitorListedSupportedSourceModes` for `AUS2756` lists 23 modes (incl. 1920x1080@60/75, 1280x800@60, 1280x1024, 1440x900, 1680x1050), so the EDID is parsed; our VidPn offers only 1280x800.
+- Hypothesis `[A]`: CCD needs the monitor's preferred/common modes in the target/source mode sets. #119: offer every monitor mode with 640..1920 x 400..1200 as target modes (signal copied from the monitor) and one source mode per distinct resolution (pitch w*4 <= 8192 scanout pitch). **Hardware modeset for those modes is NOT implemented**; scanout is still the firmware/1280x800 path, so this only tests whether Windows lists/activates the output. `nvdriver_wddm.sys` 233,896 B SHA-256 3ab957e1b5fb9c39e8046f253e71f6106a453fd8a117635e3f9a683548b3dcf1, gate passed (`[V]`). In-place reload, kd attached.
+
+---
+
+## 0a93. #117 result / #118 (2026-12-10)
+
+- #117 `[A]`: dxgkrnl entry points found: `ADAPTER_DISPLAY::DdiEnumVidPnCofuncModality`, `VIDPN_MGR::_EnumVidPnCofuncModality`, `DXGK_VIDPN*MODESET_INTERFACE_V1_IMPL::AddMode/PinMode`, `DXGK_VIDPN_INTERFACE_V1_IMPL::Assign*ModeSet`, `DXGK_MONITORSOURCEMODESET_INTERFACE_V1_IMPL::AddMode`.
+- #118: same binary (a0a674b1...); kd bp-logs call/return values of those during `SetDisplayConfig(extend)` to see which callback our VidPn code gets rejected by (e.g. AddMode of a non-matching mode, or Assign*ModeSet failing). `[VM]`.
+
+---
+
+## 0a92. #116 follow-up / #117 (2026-12-10)
+
+- `[VM]` PnP now shows `Generic Monitor (VG27VQ3B)` (`DISPLAY\AUS2756\...UID256`, status OK) on the 3070's target 0x100, plus a stale `NVD5090` entry (not present). User report: Settings shows the second display but it has **no resolution list**.
+- `SetDisplayConfig` results `[VM]`: extend 0x84 -> 1610 (bad configuration), clone 0x82 -> 31, external 0x88 -> rc 0 but path1 stays inactive, no `CommitVidPn`/`RecommendFunctionalVidPn` ever called; our `IsSupportedVidPn`=true and `EnumCofunc` (source 0: 1280x800 X8R8G8B8; target 0x100: monitor-derived 1280x800 modes) return 0. So dxgkrnl itself finds no usable mode/VidPn for target 0x100 before asking us to commit.
+- #117 (no driver change): kd symbol search for dxgkrnl Dmm/CCD functions around VidPn validation / mode-set intersection to bp-log their return codes. `[A]`/`[VM]`.
+
+---
+
 ## 0a91. #116 result (2026-12-10)  `[VM]` (kd attached, no bugcheck)
 
 - **Second display target now available**: CCD path1 `tgtId=256 tech=10 avail=1` (was `avail=0` in #88-#115). Root cause fixed = missing `DxgkDdiUpdateMonitorLinkInfo` (+0x368). dxgkrnl now calls `IsSupportedVidPn` / `EnumVidPnCofuncModality` repeatedly.
