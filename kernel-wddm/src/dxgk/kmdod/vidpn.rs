@@ -1,0 +1,518 @@
+//! VidPn + present DDIs of the display-only miniport (single 1920x1080 XRGB path, source 0 -> target 0).
+//!
+//! `[A]` Struct offsets measured with clang-cl against WDK 10.0.26100.0 headers (probe on the debugger VM):
+//! source mode (`Id@0 Type@4 PrimSurfSize@8 VisibleRegionSize@0x10 Stride@0x18 PixelFormat@0x1c ColorBasis@0x20
+//! PixelValueAccessMode@0x24`, size 0x30), signal info (`VideoStandard@0 TotalSize@4 ActiveSize@0xc VSync@0x14
+//! HSync@0x1c PixelRate@0x28 ScanLineOrdering@0x30`, size 0x38), target mode (`Id@0 Signal@8 Preference@0x40`, 0x48),
+//! monitor mode (`Id@0 Signal@8 ColorBasis@0x40 CoeffRanges@0x44 Origin@0x54 Preference@0x58`, 0x60), path
+//! (`SourceId@0 TargetId@4`), `DXGKARG_PRESENT_DISPLAYONLY` (`pSource@8 Bpp@0x10 Pitch@0x14 NumMoves@0x1c pMoves@0x20
+//! NumDirty@0x28 pDirty@0x30`). Interface vtables are the member order of `d3dkmddi.h`.
+//! IRQL: every DDI here runs at `PASSIVE_LEVEL`.
+
+use super::super::WddmAdapterContext;
+use crate::klog;
+use crate::nt::Pvoid;
+use crate::nt::{ExAllocatePool2, NVWIN_POOL_TAG, POOL_FLAG_NON_PAGED};
+use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use nv_win_abi::NtStatus;
+use nv_win_core::gpu::MmioAccess;
+
+pub const WIDTH: u32 = 1280;
+pub const HEIGHT: u32 = 800;
+pub const PITCH: u32 = WIDTH * 4;
+
+const STATUS_NO_RECOMMENDED_FUNCTIONAL_VIDPN: i32 = 0xC01E_0323_u32 as i32;
+const STATUS_NO_MEMORY: i32 = 0xC000_0017_u32 as i32;
+
+type Status = i32;
+type QueryVidPnIf = unsafe extern "system" fn(Pvoid, u32, *mut Pvoid) -> Status;
+type GetTopologyFn = unsafe extern "system" fn(Pvoid, *mut Pvoid, *mut Pvoid) -> Status;
+type AcqSetFn = unsafe extern "system" fn(Pvoid, u32, *mut Pvoid, *mut Pvoid) -> Status;
+type RelSetFn = unsafe extern "system" fn(Pvoid, Pvoid) -> Status;
+type AssignSetFn = unsafe extern "system" fn(Pvoid, u32, Pvoid) -> Status;
+type FirstPathFn = unsafe extern "system" fn(Pvoid, *mut *const u8) -> Status;
+type NextPathFn = unsafe extern "system" fn(Pvoid, *const u8, *mut *const u8) -> Status;
+type RelPathFn = unsafe extern "system" fn(Pvoid, *const u8) -> Status;
+type PinnedFn = unsafe extern "system" fn(Pvoid, *mut *const u8) -> Status;
+type RelModeFn = unsafe extern "system" fn(Pvoid, *const u8) -> Status;
+type NewModeFn = unsafe extern "system" fn(Pvoid, *mut *mut u8) -> Status;
+type AddModeFn = unsafe extern "system" fn(Pvoid, *const u8) -> Status;
+
+/// Reads vtable slot `idx` (pointer-sized entries, slot 0 at the struct start) of an interface table.
+unsafe fn slot<T: Copy>(iface: Pvoid, idx: usize) -> T {
+    unsafe { core::mem::transmute_copy(&*iface.cast::<usize>().add(idx)) }
+}
+
+unsafe fn w32(p: *mut u8, off: usize, v: u32) {
+    unsafe { ptr::write_unaligned(p.add(off).cast::<u32>(), v) };
+}
+
+/// Fills a `D3DKMDT_VIDEO_SIGNAL_INFO` with CEA-861 1920x1080p60 (VIC 16). `[A]` The EDID of the target monitor
+/// (run #55 dump) has exactly this detailed timing (148.5 MHz). `D3DKMDT_FREQUENCY_NOTSPECIFIED` is rejected by
+/// dxgkrnl with `STATUS_GRAPHICS_INVALID_FREQUENCY` (run #60).
+unsafe fn fill_signal(p: *mut u8) {
+    unsafe {
+        w32(p, 0, 255); // D3DKMDT_VSS_OTHER
+        w32(p, 4, 1440); // total 1440x823 (CVT reduced blanking 1280x800@60)
+        w32(p, 8, 823);
+        w32(p, 0xc, WIDTH);
+        w32(p, 0x10, HEIGHT);
+        w32(p, 0x14, 60);
+        w32(p, 0x18, 1);
+        w32(p, 0x1c, 49_380); // 60 * 823
+        w32(p, 0x20, 1);
+        ptr::write_unaligned(p.add(0x28).cast::<u64>(), 71_107_200); // 49380 * 1440
+        w32(p, 0x30, 1); // D3DDDI_VSSLO_PROGRESSIVE
+    }
+}
+
+type QueryMonIf = unsafe extern "system" fn(Pvoid, u32, *mut Pvoid) -> Status;
+type AcqMonFn = unsafe extern "system" fn(Pvoid, u32, *mut Pvoid, *mut Pvoid) -> Status;
+type MonFirstFn = unsafe extern "system" fn(Pvoid, *mut *const u8) -> Status;
+type MonNextFn = unsafe extern "system" fn(Pvoid, *const u8, *mut *const u8) -> Status;
+
+/// Adds one target mode per 1920x1080 mode of the monitor's own (EDID-derived) mode set, copying its signal info so
+/// dxgkrnl's monitor/target cofunctionality check matches exactly. Returns the number of modes added.
+unsafe fn add_monitor_target_modes(
+    ctx: &WddmAdapterContext,
+    tgt: u32,
+    h_set: Pvoid,
+    new_if: Pvoid,
+) -> u32 {
+    let q = ctx.dxgk_interface.dxgk_cb_query_monitor_interface;
+    if q.is_null() {
+        return 0;
+    }
+    let q: QueryMonIf = unsafe { core::mem::transmute_copy(&q) };
+    let mut mon_if: Pvoid = ptr::null_mut();
+    if unsafe { q(ctx.dxgk_interface.device_handle, 1, &mut mon_if) } < 0 || mon_if.is_null() {
+        return 0;
+    }
+    let acquire: AcqMonFn = unsafe { slot(mon_if, 1) };
+    let release: RelSetFn = unsafe { slot(mon_if, 2) };
+    let mut h_mon: Pvoid = ptr::null_mut();
+    let mut ms_if: Pvoid = ptr::null_mut();
+    let dev = ctx.dxgk_interface.device_handle;
+    if unsafe { acquire(dev, tgt, &mut h_mon, &mut ms_if) } < 0 || h_mon.is_null() {
+        return 0;
+    }
+    let first: MonFirstFn = unsafe { slot(ms_if, 2) };
+    let next: MonNextFn = unsafe { slot(ms_if, 3) };
+    let relmode: RelModeFn = unsafe { slot(ms_if, 6) };
+    let new_mode: NewModeFn = unsafe { slot(new_if, 5) };
+    let add_mode: AddModeFn = unsafe { slot(new_if, 6) };
+    let mut added = 0u32;
+    let mut cur: *const u8 = ptr::null();
+    let mut st = unsafe { first(h_mon, &mut cur) };
+    while st >= 0 && !cur.is_null() && added < 16 {
+        let (cx, cy, pref) = unsafe {
+            (
+                ptr::read_unaligned(cur.add(8 + 0xc).cast::<u32>()),
+                ptr::read_unaligned(cur.add(8 + 0x10).cast::<u32>()),
+                ptr::read_unaligned(cur.add(0x58).cast::<u32>()),
+            )
+        };
+        if cx == WIDTH && cy == HEIGHT {
+            let mut m: *mut u8 = ptr::null_mut();
+            if unsafe { new_mode(h_set, &mut m) } >= 0 && !m.is_null() {
+                unsafe {
+                    w32(m, 0, added + 1);
+                    ptr::copy_nonoverlapping(cur.add(8), m.add(8), 0x38);
+                    w32(m, 0x40, if pref == 1 { 1 } else { 2 });
+                }
+                if unsafe { add_mode(h_set, m) } >= 0 {
+                    added += 1;
+                }
+            }
+        }
+        let mut nx: *const u8 = ptr::null();
+        st = unsafe { next(h_mon, cur, &mut nx) };
+        unsafe { relmode(h_mon, cur) };
+        cur = nx;
+    }
+    unsafe { release(dev, h_mon) };
+    added
+}
+
+unsafe fn vidpn_interface(ctx: &WddmAdapterContext, h_vidpn: Pvoid) -> Result<Pvoid, Status> {
+    let q = ctx.dxgk_interface.dxgk_cb_query_vid_pn_interface;
+    if q.is_null() {
+        return Err(NtStatus::INVALID_PARAMETER.raw());
+    }
+    let q: QueryVidPnIf = unsafe { core::mem::transmute_copy(&q) };
+    let mut iface: Pvoid = ptr::null_mut();
+    let st = unsafe { q(h_vidpn, 1, &mut iface) };
+    if st < 0 || iface.is_null() {
+        return Err(if st < 0 {
+            st
+        } else {
+            NtStatus::INVALID_PARAMETER.raw()
+        });
+    }
+    Ok(iface)
+}
+
+/// `DxgkDdiIsSupportedVidPn`: the only supported configuration is what we offer, so accept.
+pub unsafe extern "system" fn is_supported_vidpn(_ctx: Pvoid, args: Pvoid) -> Status {
+    if args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    unsafe { *args.cast::<u8>().add(8) = 1 };
+    klog::record(b"KdIsSup", 1, 0, 0, 0);
+    NtStatus::SUCCESS.raw()
+}
+
+/// `DxgkDdiRecommendFunctionalVidPn`: let dxgkrnl build the topology and ask `EnumVidPnCofuncModality`.
+pub unsafe extern "system" fn recommend_functional_vidpn(_ctx: Pvoid, _args: Pvoid) -> Status {
+    klog::record(b"KdRecFn", 0, 0, 0, 0);
+    STATUS_NO_RECOMMENDED_FUNCTIONAL_VIDPN
+}
+
+/// `DxgkDdiRecommendMonitorModes`: offers 1920x1080@60 as the preferred (driver-originated) monitor mode.
+pub unsafe extern "system" fn recommend_monitor_modes(_ctx: Pvoid, args: Pvoid) -> Status {
+    if args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    let h_set = unsafe { *args.cast::<u8>().add(8).cast::<Pvoid>() };
+    let iface = unsafe { *args.cast::<u8>().add(0x10).cast::<Pvoid>() };
+    if h_set.is_null() || iface.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    let create: NewModeFn = unsafe { slot(iface, 4) };
+    let add: AddModeFn = unsafe { slot(iface, 5) };
+    let mut m: *mut u8 = ptr::null_mut();
+    let st = unsafe { create(h_set, &mut m) };
+    if st < 0 || m.is_null() {
+        return if st < 0 { st } else { STATUS_NO_MEMORY };
+    }
+    unsafe {
+        w32(m, 0, 0);
+        fill_signal(m.add(8));
+        w32(m, 0x40, 2); // D3DKMDT_CB_SRGB
+        let mut o = 0x44;
+        while o < 0x54 {
+            w32(m, o, 8);
+            o += 4;
+        }
+        w32(m, 0x54, 5); // D3DKMDT_MCO_DRIVER
+        w32(m, 0x58, 1); // D3DKMDT_MP_PREFERRED
+    }
+    let st = unsafe { add(h_set, m) };
+    klog::record(b"KdMonMd", st as u32 as u64, 0, 0, 0);
+    st
+}
+
+unsafe fn fill_source_mode(m: *mut u8) {
+    unsafe {
+        w32(m, 0, 1);
+        w32(m, 4, 1); // D3DKMDT_RMT_GRAPHICS
+        w32(m, 8, WIDTH);
+        w32(m, 0xc, HEIGHT);
+        w32(m, 0x10, WIDTH);
+        w32(m, 0x14, HEIGHT);
+        w32(m, 0x18, PITCH);
+        w32(m, 0x1c, 22); // D3DDDIFMT_X8R8G8B8
+        w32(m, 0x20, 2); // D3DKMDT_CB_SRGB
+        w32(m, 0x24, 1); // D3DKMDT_PVAM_DIRECT
+    }
+}
+
+unsafe fn fill_target_mode(m: *mut u8) {
+    unsafe {
+        w32(m, 0, 1);
+        fill_signal(m.add(8));
+        w32(m, 0x40, 1); // D3DKMDT_MP_PREFERRED
+    }
+}
+
+/// Replaces the (unpinned) mode set of a source or target with one holding our single mode.
+unsafe fn populate_set(
+    ctx: &WddmAdapterContext,
+    h_vidpn: Pvoid,
+    vp_if: Pvoid,
+    id: u32,
+    target: bool,
+) -> Status {
+    // VidPn interface slots: 3 ReleaseSource, 4 CreateNewSource, 5 AssignSource, 2 AcquireSource;
+    // 8 ReleaseTarget, 9 CreateNewTarget, 10 AssignTarget, 7 AcquireTarget.
+    let (acq, rel, new, asg) = if target { (7, 8, 9, 10) } else { (2, 3, 4, 5) };
+    let acquire: AcqSetFn = unsafe { slot(vp_if, acq) };
+    let release: RelSetFn = unsafe { slot(vp_if, rel) };
+    let mut h_set: Pvoid = ptr::null_mut();
+    let mut set_if: Pvoid = ptr::null_mut();
+    if unsafe { acquire(h_vidpn, id, &mut h_set, &mut set_if) } >= 0 && !h_set.is_null() {
+        let pinned: PinnedFn = unsafe { slot(set_if, 3) };
+        let relmode: RelModeFn = unsafe { slot(set_if, 4) };
+        let mut p: *const u8 = ptr::null();
+        let has_pin = unsafe { pinned(h_set, &mut p) } >= 0 && !p.is_null();
+        if has_pin {
+            unsafe {
+                relmode(h_set, p);
+                release(h_vidpn, h_set);
+            }
+            return NtStatus::SUCCESS.raw();
+        }
+        unsafe { release(h_vidpn, h_set) };
+    }
+    let create: AcqSetFn = unsafe { slot(vp_if, new) };
+    let assign: AssignSetFn = unsafe { slot(vp_if, asg) };
+    let mut h_new: Pvoid = ptr::null_mut();
+    let mut new_if: Pvoid = ptr::null_mut();
+    let st = unsafe { create(h_vidpn, id, &mut h_new, &mut new_if) };
+    if st < 0 || h_new.is_null() || new_if.is_null() {
+        return if st < 0 { st } else { STATUS_NO_MEMORY };
+    }
+    let new_mode: NewModeFn = unsafe { slot(new_if, 5) };
+    let add_mode: AddModeFn = unsafe { slot(new_if, 6) };
+    let from_monitor = target && unsafe { add_monitor_target_modes(ctx, id, h_new, new_if) } > 0;
+    if !from_monitor {
+        let mut m: *mut u8 = ptr::null_mut();
+        let st = unsafe { new_mode(h_new, &mut m) };
+        if st < 0 || m.is_null() {
+            unsafe { release(h_vidpn, h_new) };
+            return if st < 0 { st } else { STATUS_NO_MEMORY };
+        }
+        unsafe {
+            if target {
+                fill_target_mode(m);
+            } else {
+                fill_source_mode(m);
+            }
+        }
+        let st = unsafe { add_mode(h_new, m) };
+        if st < 0 {
+            unsafe { release(h_vidpn, h_new) };
+            return st;
+        }
+    }
+    klog::record(
+        b"KdSet",
+        u64::from(id),
+        u64::from(target),
+        u64::from(from_monitor),
+        0,
+    );
+    unsafe { assign(h_vidpn, id, h_new) }
+}
+
+/// `DxgkDdiEnumVidPnCofuncModality`: gives every path's source and target a single-mode set unless a mode is pinned.
+pub unsafe extern "system" fn enum_vidpn_cofunc_modality(ctx: Pvoid, args: Pvoid) -> Status {
+    if ctx.is_null() || args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    let ctx = unsafe { &*ctx.cast::<WddmAdapterContext>() };
+    let h_vidpn = unsafe { *args.cast::<Pvoid>() };
+    let vp_if = match unsafe { vidpn_interface(ctx, h_vidpn) } {
+        Ok(i) => i,
+        Err(e) => return e,
+    };
+    let get_topology: GetTopologyFn = unsafe { slot(vp_if, 1) };
+    let mut h_topo: Pvoid = ptr::null_mut();
+    let mut topo_if: Pvoid = ptr::null_mut();
+    let st = unsafe { get_topology(h_vidpn, &mut h_topo, &mut topo_if) };
+    if st < 0 || topo_if.is_null() {
+        return st;
+    }
+    let first: FirstPathFn = unsafe { slot(topo_if, 5) };
+    let next: NextPathFn = unsafe { slot(topo_if, 6) };
+    let release: RelPathFn = unsafe { slot(topo_if, 8) };
+    let mut path: *const u8 = ptr::null();
+    let mut st = unsafe { first(h_topo, &mut path) };
+    let mut n = 0u64;
+    while st >= 0 && !path.is_null() {
+        let (src, tgt) = unsafe {
+            (
+                ptr::read_unaligned(path.cast::<u32>()),
+                ptr::read_unaligned(path.add(4).cast::<u32>()),
+            )
+        };
+        let s = unsafe { populate_set(ctx, h_vidpn, vp_if, src, false) };
+        let t = unsafe { populate_set(ctx, h_vidpn, vp_if, tgt, true) };
+        klog::record(
+            b"KdEnum",
+            u64::from(src),
+            u64::from(tgt),
+            s as u32 as u64,
+            t as u32 as u64,
+        );
+        n += 1;
+        let mut nx: *const u8 = ptr::null();
+        st = unsafe { next(h_topo, path, &mut nx) };
+        unsafe { release(h_topo, path) };
+        path = nx;
+    }
+    unsafe { klog::flush_to_file() };
+    let _ = n;
+    NtStatus::SUCCESS.raw()
+}
+
+/// `DxgkDdiCommitVidPn`: single fixed mode, nothing to program (the firmware modeset is inherited).
+pub unsafe extern "system" fn commit_vidpn(_ctx: Pvoid, args: Pvoid) -> Status {
+    let src = if args.is_null() {
+        0
+    } else {
+        u64::from(unsafe { ptr::read_unaligned(args.cast::<u8>().add(8).cast::<u32>()) })
+    };
+    klog::record(b"KdCommit", src, 0, 0, 0);
+    unsafe { klog::flush_to_file() };
+    NtStatus::SUCCESS.raw()
+}
+
+/// `SetVidPnSourceVisibility` / `UpdateActiveVidPnPresentPath`: accepted without hardware action.
+pub unsafe extern "system" fn vidpn_accept(_ctx: Pvoid, _args: Pvoid) -> Status {
+    NtStatus::SUCCESS.raw()
+}
+
+/// Row stride of the firmware scanout surface in VRAM. `[V]` run #72 address-map photo: x maps linearly to address
+/// (one 512 B GOB = 128 px column) and the 8192 B colour period repeats down the screen => pitch-linear with a stride
+/// that is a multiple of 8192 B (8192 B = 2048 px assumed; the alternating green line marker says odd multiple).
+const SCAN_PITCH: u32 = 8192;
+
+/// VRAM byte offset of pixel `(x, y)` (4 bytes/pixel) in the firmware scanout surface (pitch-linear, `SCAN_PITCH`).
+fn bl_offset(x: u32, y: u32) -> u32 {
+    y * SCAN_PITCH + x * 4
+}
+
+/// Last frame written to VRAM (8 MiB, non-paged), so unchanged 64-bit words are skipped: `[A]` hypothesis for runs #59-#63:
+/// a full-frame copy of 2M uncached dword writes exceeds the dxgkrnl display-only present timeout, whose expiry
+/// ends in `DXGDODPRESENT::TriggerDisplayOnlyTdr` -> `DxgkInvalidateDeviceState` (kd disassembly, sym2.txt).
+static SHADOW: AtomicPtr<u8> = AtomicPtr::new(ptr::null_mut());
+static SHADOW_VALID: AtomicBool = AtomicBool::new(false);
+
+fn shadow() -> *mut u8 {
+    let p = SHADOW.load(Ordering::Acquire);
+    if !p.is_null() {
+        return p;
+    }
+    let n = unsafe {
+        ExAllocatePool2(
+            POOL_FLAG_NON_PAGED,
+            (PITCH * HEIGHT) as usize,
+            NVWIN_POOL_TAG,
+        )
+    };
+    SHADOW.store(n.cast(), Ordering::Release);
+    n.cast()
+}
+
+/// Copies `rect` (pixels, clamped to the surface) of the 32 bpp bitmap `src` (pitch bytes) into VRAM offset 0 through
+/// the BAR0 PRAMIN window (`NV_PBUS_BAR0_WINDOW` 0x1700, 1 MiB at 0x70_0000) using 64-bit stores, skipping words that
+/// equal the shadow copy (when valid). Returns the number of 64-bit words written.
+unsafe fn blit_rect(
+    ctx: &mut WddmAdapterContext,
+    src: *const u8,
+    pitch: i32,
+    rect: [i32; 4],
+    win: &mut u32,
+) -> u64 {
+    let l = (rect[0].clamp(0, WIDTH as i32) as u32) & !1;
+    let r = ((rect[2].clamp(0, WIDTH as i32) as u32) + 1) & !1;
+    let t = rect[1].clamp(0, HEIGHT as i32) as u32;
+    let b = rect[3].clamp(0, HEIGHT as i32) as u32;
+    let sh = shadow();
+    let use_shadow = !sh.is_null() && SHADOW_VALID.load(Ordering::Acquire);
+    let mut written = 0u64;
+    let mut y = t;
+    while y < b {
+        let row = unsafe { src.offset(y as isize * pitch as isize) };
+        let mut x = l;
+        while x < r {
+            let addr = y * PITCH + x * 4;
+            let vaddr = bl_offset(x, y);
+            let px = unsafe { ptr::read_unaligned(row.add(x as usize * 4).cast::<u64>()) };
+            if !sh.is_null() {
+                let sp = unsafe { sh.add(addr as usize).cast::<u64>() };
+                if use_shadow && unsafe { ptr::read_unaligned(sp) } == px {
+                    x += 2;
+                    continue;
+                }
+                unsafe { ptr::write_unaligned(sp, px) };
+            }
+            if vaddr >> 20 != *win {
+                *win = vaddr >> 20;
+                ctx.bar0_map.write32(0x1700, *win << 4);
+            }
+            let o = 0x70_0000 + (vaddr & 0xf_ffff);
+            ctx.bar0_map.write32(o, px as u32);
+            ctx.bar0_map.write32(o + 4, (px >> 32) as u32);
+            written += 1;
+            x += 2;
+        }
+        y += 1;
+    }
+    written
+}
+
+/// `DxgkDdiPresentDisplayOnly`: copies moved/dirty regions (or the whole frame) of `pSource` into the scanout surface.
+pub unsafe extern "system" fn present_display_only(ctx: Pvoid, args: Pvoid) -> Status {
+    if ctx.is_null() || args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    let ctx = unsafe { &mut *ctx.cast::<WddmAdapterContext>() };
+    let a = args.cast::<u8>();
+    let (src, bpp, pitch, n_moves, moves, n_dirty, dirty) = unsafe {
+        (
+            ptr::read_unaligned(a.add(8).cast::<*const u8>()),
+            ptr::read_unaligned(a.add(0x10).cast::<u32>()),
+            ptr::read_unaligned(a.add(0x14).cast::<i32>()),
+            ptr::read_unaligned(a.add(0x1c).cast::<u32>()),
+            ptr::read_unaligned(a.add(0x20).cast::<*const i32>()),
+            ptr::read_unaligned(a.add(0x28).cast::<u32>()),
+            ptr::read_unaligned(a.add(0x30).cast::<*const i32>()),
+        )
+    };
+    if src.is_null() || bpp != 4 {
+        klog::record(b"KdPresBad", src as u64, u64::from(bpp), 0, 0);
+        return NtStatus::SUCCESS.raw();
+    }
+    let mut freq = 0i64;
+    let t0 = unsafe { crate::nt::KeQueryPerformanceCounter(&mut freq) };
+    let old = ctx.bar0_map.read32(0x1700);
+    let mut win = u32::MAX;
+    let mut words = 0u64;
+    if (n_moves == 0 && n_dirty == 0) || !SHADOW_VALID.load(Ordering::Acquire) {
+        words += unsafe {
+            blit_rect(
+                ctx,
+                src,
+                pitch,
+                [0, 0, WIDTH as i32, HEIGHT as i32],
+                &mut win,
+            )
+        };
+    } else {
+        let mut i = 0usize;
+        while i < n_moves as usize && !moves.is_null() {
+            // D3DKMT_MOVE_RECT: SourcePoint(2 LONG), DestRect(4 LONG) = 24 bytes; DestRect starts at +8.
+            let d = unsafe { moves.add(i * 6 + 2) };
+            let (l, t, r, b) = unsafe { (*d, *d.add(1), *d.add(2), *d.add(3)) };
+            words += unsafe { blit_rect(ctx, src, pitch, [l, t, r, b], &mut win) };
+            i += 1;
+        }
+        let mut i = 0usize;
+        while i < n_dirty as usize && !dirty.is_null() {
+            let d = unsafe { dirty.add(i * 4) };
+            let (l, t, r, b) = unsafe { (*d, *d.add(1), *d.add(2), *d.add(3)) };
+            words += unsafe { blit_rect(ctx, src, pitch, [l, t, r, b], &mut win) };
+            i += 1;
+        }
+    }
+    ctx.bar0_map.write32(0x1700, old);
+    SHADOW_VALID.store(!SHADOW.load(Ordering::Acquire).is_null(), Ordering::Release);
+    let t1 = unsafe { crate::nt::KeQueryPerformanceCounter(&mut freq) };
+    let us = (t1 - t0).max(0) as u64 * 1_000_000 / (freq.max(1) as u64);
+    klog::record(b"KdPres", u64::from(n_moves), u64::from(n_dirty), us, words);
+    unsafe { complete_present(ctx, a) }
+}
+
+/// DXGKCB_PRESENT_DISPLAYONLY_PROGRESS(hAdapter, {VidPnSourceId, ProgressId = COMPLETE}); returns SUCCESS.
+unsafe fn complete_present(ctx: &mut WddmAdapterContext, a: *const u8) -> Status {
+    let cb = unsafe { ptr::read_unaligned(a.add(0x38).cast::<usize>()) };
+    if cb != 0 {
+        let cb: unsafe extern "system" fn(Pvoid, *const u32) = unsafe { core::mem::transmute(cb) };
+        let prog = [unsafe { ptr::read_unaligned(a.cast::<u32>()) }, 0u32];
+        unsafe { cb(ctx.dxgk_interface.device_handle, prog.as_ptr()) };
+    }
+    NtStatus::SUCCESS.raw()
+}

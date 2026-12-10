@@ -13,6 +13,11 @@ crate-type = ["cdylib"]
 nv-win-abi = { path = "../src/common/abi" }
 nv-win-core = { path = "../src/nvidia" }
 
+[features]
+# Register as a display-only (KMDOD) miniport: Windows renders in software and we copy frames to the scanout.
+default = ["display-only"]
+display-only = []
+
 [profile.release]
 panic = "abort"
 codegen-units = 1

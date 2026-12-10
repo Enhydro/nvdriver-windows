@@ -1422,6 +1422,8 @@ impl DriverInitializationData {
     }
 }
 
+mod kmdod;
+
 /// Sends an internal IOCTL to `\Device\DxgKrnl` requesting the 8-byte `pfnDxgkInitialize` pointer.
 unsafe fn query_dxgkrnl_init_fn(
     dev_obj: *mut DeviceObject,
@@ -1472,6 +1474,49 @@ unsafe fn query_dxgkrnl_init_fn(
         return Err(NtStatus::UNSUCCESSFUL);
     }
     Ok(unsafe { core::mem::transmute::<usize, DxgkInitializeFn>(pfn_raw) })
+}
+
+/// Opens `\Device\DxgKrnl`, asks it (internal IOCTL `ioctl`) for its init entry point and calls it with
+/// `(driver_object, registry_path, init_data)`. Used by the display-only path.
+unsafe fn dxgk_initialize_raw(
+    driver_object: *mut DriverObject,
+    registry_path: *const UnicodeString,
+    init_data: Pvoid,
+    ioctl: u32,
+) -> NtStatus {
+    const DXGKRNL_NAME: [u16; 16] = [
+        b'\\' as u16,
+        b'D' as u16,
+        b'e' as u16,
+        b'v' as u16,
+        b'i' as u16,
+        b'c' as u16,
+        b'e' as u16,
+        b'\\' as u16,
+        b'D' as u16,
+        b'x' as u16,
+        b'g' as u16,
+        b'K' as u16,
+        b'r' as u16,
+        b'n' as u16,
+        b'l' as u16,
+        0,
+    ];
+    let mut dev_name = UnicodeString::empty();
+    unsafe { RtlInitUnicodeString(&mut dev_name, DXGKRNL_NAME.as_ptr()) };
+    let mut file_obj: *mut FileObject = core::ptr::null_mut();
+    let mut dev_obj: *mut DeviceObject = core::ptr::null_mut();
+    let st =
+        unsafe { IoGetDeviceObjectPointer(&dev_name, 0xC000_0000, &mut file_obj, &mut dev_obj) };
+    if st < 0 || dev_obj.is_null() {
+        return NtStatus(st);
+    }
+    let pfn_res = unsafe { query_dxgkrnl_init_fn(dev_obj, ioctl) };
+    unsafe { ObfDereferenceObject(file_obj.cast()) };
+    match pfn_res {
+        Ok(pfn) => NtStatus(unsafe { pfn(driver_object, registry_path, init_data.cast()) }),
+        Err(err) => err,
+    }
 }
 
 /// Exact REA-verified `displib!DxgkInitialize` sequence (`0x1400e2b1c`).
@@ -1545,6 +1590,10 @@ pub unsafe fn initialize_miniport_driver(
     driver_object: *mut DriverObject,
     registry_path: *const UnicodeString,
 ) -> NtStatus {
+    // Ampere bring-up registers as a display-only (KMDOD) miniport; build without `display-only` for the full WDDM path.
+    if cfg!(feature = "display-only") {
+        return unsafe { kmdod::initialize_display_only_driver(driver_object, registry_path) };
+    }
     unsafe { klog::init() };
     let raw = unsafe {
         ExAllocatePool2(
@@ -1999,6 +2048,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
 
 unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -> NtStatusRaw {
     klog::record(b"StopDevice", 0, 0, 0, 0);
+    kmdod::vsync::stop();
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }

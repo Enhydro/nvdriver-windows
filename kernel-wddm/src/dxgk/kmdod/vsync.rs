@@ -1,0 +1,144 @@
+//! Software VSync source for the display-only miniport.
+//!
+//! `[A]` kd (run #64): dxgkrnl's `BLTQUEUE` enables VSync via `DxgkDdiControlInterrupt(DXGK_INTERRUPT_DISPLAYONLY_VSYNC=5)`
+//! and arms a watchdog (`BLTQUEUE::ProcessVSyncTdrWorker` -> `DXGDODPRESENT::TriggerDisplayOnlyTdr` after
+//! `g_TdrConfig+0xC` seconds); without VSync notifications the adapter is torn down by
+//! `DXGADAPTER::PresentDisplayOnlyRecoveryWorker` (`CM_PROB_FAILED_POST_START`). The panel refresh is inherited from
+//! the firmware modeset (1080p60), so a 60 Hz timer stands in for the display interrupt: timer DPC ->
+//! `DxgkCbSynchronizeExecution` (DIRQL) -> `DxgkCbNotifyInterrupt{DISPLAYONLY_VSYNC, VidPnTargetId}` + `DxgkCbQueueDpc`.
+//! IRQL: `ControlInterrupt` runs at PASSIVE..DIRQL as called by dxgkrnl; the timer DPC at DISPATCH_LEVEL.
+
+use super::super::{DxgkArgCbNotifyInterruptData, WddmAdapterContext};
+use crate::klog;
+use crate::nt::{
+    ExAllocatePool2, ExFreePoolWithTag, KeCancelTimer, KeFlushQueuedDpcs, KeInitializeDpc,
+    KeInitializeTimerEx, KeSetCoalescableTimer, Pvoid, NVWIN_POOL_TAG, POOL_FLAG_NON_PAGED,
+};
+use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+
+/// `DXGK_INTERRUPT_DISPLAYONLY_VSYNC`.
+pub const INTERRUPT_DISPLAYONLY_VSYNC: u32 = 5;
+/// VidPn target id reported by `ChildRelations` (see `KdEnum` dump: target `0x100`).
+const TARGET_ID: u32 = 0x100;
+const TIMER_OFF: usize = 0;
+const DPC_OFF: usize = 0x40;
+const BLOCK_SIZE: usize = 0x100;
+
+static BLOCK: AtomicPtr<u8> = AtomicPtr::new(ptr::null_mut());
+static CTX: AtomicPtr<WddmAdapterContext> = AtomicPtr::new(ptr::null_mut());
+static RUNNING: AtomicBool = AtomicBool::new(false);
+static TICKS: AtomicU32 = AtomicU32::new(0);
+
+/// Runs at DIRQL via `DxgkCbSynchronizeExecution`.
+unsafe extern "system" fn sync_notify(_context: Pvoid) -> u8 {
+    let ctx = CTX.load(Ordering::Acquire);
+    if ctx.is_null() {
+        return 0;
+    }
+    let ctx = unsafe { &*ctx };
+    let mut data = DxgkArgCbNotifyInterruptData {
+        interrupt_type: INTERRUPT_DISPLAYONLY_VSYNC,
+        _pad0: 0,
+        submission_fence_id: TARGET_ID, // union arm +0x08: DisplayOnlyVsync.VidPnTargetId
+        node_ordinal: 0,
+        engine_ordinal: 0,
+        _pad1: 0,
+        payload_tail: [0; 5],
+    };
+    if let Some(notify) = ctx.dxgk_interface.dxgk_cb_notify_interrupt {
+        unsafe { notify(ctx.dxgk_interface.device_handle, &mut data) };
+    }
+    if let Some(queue) = ctx.dxgk_interface.dxgk_cb_queue_dpc {
+        unsafe { queue(ctx.dxgk_interface.device_handle) };
+    }
+    1
+}
+
+/// Timer DPC (DISPATCH_LEVEL).
+unsafe extern "system" fn timer_dpc(_dpc: Pvoid, _ctx: Pvoid, _a1: Pvoid, _a2: Pvoid) {
+    if !RUNNING.load(Ordering::Acquire) {
+        return;
+    }
+    let ctx = CTX.load(Ordering::Acquire);
+    if ctx.is_null() {
+        return;
+    }
+    let ctx = unsafe { &*ctx };
+    if let Some(sync) = ctx.dxgk_interface.dxgk_cb_synchronize_execution {
+        let mut ret = 0u8;
+        unsafe {
+            sync(
+                ctx.dxgk_interface.device_handle,
+                sync_notify,
+                ptr::null_mut(),
+                0,
+                &mut ret,
+            )
+        };
+        let n = TICKS.fetch_add(1, Ordering::Relaxed);
+        if n < 3 || n % 600 == 0 {
+            klog::record(b"KdVsync", u64::from(n), u64::from(ret), 0, 0);
+        }
+    }
+}
+
+/// Starts (`enable`) or stops the 60 Hz VSync timer for `ctx`.
+pub unsafe fn control(ctx: *mut WddmAdapterContext, enable: bool) {
+    klog::record(b"KdVsCtl", u64::from(enable), 0, 0, 0);
+    if enable {
+        if RUNNING.load(Ordering::Acquire) {
+            return;
+        }
+        let mut blk = BLOCK.load(Ordering::Acquire);
+        if blk.is_null() {
+            blk =
+                unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, BLOCK_SIZE, NVWIN_POOL_TAG) }.cast();
+            if blk.is_null() {
+                return;
+            }
+            unsafe {
+                KeInitializeTimerEx(blk.add(TIMER_OFF).cast(), 0);
+                KeInitializeDpc(blk.add(DPC_OFF).cast(), timer_dpc, ptr::null_mut());
+            }
+            BLOCK.store(blk, Ordering::Release);
+        }
+        CTX.store(ctx, Ordering::Release);
+        RUNNING.store(true, Ordering::Release);
+        // Relative due time (negative, 100 ns units) 16 ms, period 16 ms (~62 Hz), 1 ms tolerance.
+        unsafe {
+            KeSetCoalescableTimer(
+                blk.add(TIMER_OFF).cast(),
+                -160_000,
+                16,
+                1,
+                blk.add(DPC_OFF).cast(),
+            )
+        };
+    } else {
+        stop();
+    }
+}
+
+/// Cancels the timer and waits for a running DPC (called from `StopDevice`).
+pub fn stop() {
+    RUNNING.store(false, Ordering::Release);
+    let blk = BLOCK.load(Ordering::Acquire);
+    if !blk.is_null() {
+        unsafe {
+            KeCancelTimer(blk.add(TIMER_OFF).cast());
+            KeFlushQueuedDpcs();
+        }
+    }
+    CTX.store(ptr::null_mut(), Ordering::Release);
+}
+
+/// Frees the timer block (unload path; not used while the driver stays loaded).
+#[allow(dead_code)]
+pub fn free() {
+    stop();
+    let blk = BLOCK.swap(ptr::null_mut(), Ordering::AcqRel);
+    if !blk.is_null() {
+        unsafe { ExFreePoolWithTag(blk.cast(), NVWIN_POOL_TAG) };
+    }
+}

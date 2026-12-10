@@ -587,6 +587,28 @@ pub unsafe fn copy_to_user(user_va: u64, src: &[u8]) -> bool {
     st >= 0 && copied == src.len()
 }
 
+#[link(name = "ntoskrnl")]
+unsafe extern "system" {
+    /// `KeInitializeTimerEx(PKTIMER, TIMER_TYPE)` (0 = NotificationTimer, 1 = SynchronizationTimer).
+    pub fn KeInitializeTimerEx(timer: Pvoid, timer_type: u32);
+    /// `KeInitializeDpc(PKDPC, PKDEFERRED_ROUTINE, PVOID)`.
+    pub fn KeInitializeDpc(
+        dpc: Pvoid,
+        routine: unsafe extern "system" fn(Pvoid, Pvoid, Pvoid, Pvoid),
+        context: Pvoid,
+    );
+    /// `KeSetCoalescableTimer(PKTIMER, LARGE_INTEGER DueTime, ULONG PeriodMs, ULONG Tolerable, PKDPC)`.
+    pub fn KeSetCoalescableTimer(
+        timer: Pvoid,
+        due_time: i64,
+        period_ms: u32,
+        tolerable_delay_ms: u32,
+        dpc: Pvoid,
+    ) -> u8;
+    pub fn KeCancelTimer(timer: Pvoid) -> u8;
+    pub fn KeFlushQueuedDpcs();
+}
+
 #[link(name = "hal")]
 unsafe extern "system" {
     pub fn KeStallExecutionProcessor(microseconds: u32);

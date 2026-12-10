@@ -1394,24 +1394,76 @@ impl GspRuntimeSession {
         );
     }
 
-    /// Experiment (run #48): the dense scan found the firmware (OVMF GOP) image data in VRAM MiB 0..3. If the live head
-    /// scans out from VRAM offset 0 as 32-bit XRGB, painting the first 8 MiB red through PRAMIN turns the monitor red.
-    /// Writes only VRAM below 8 MiB (the scan showed nothing but the GOP image there).
+    /// Calibration (run #69): the firmware scanout surface is 1280x800 A8R8G8B8 (window 0 `KdWin`) but the memory layout
+    /// is unconfirmed (run #68: block-linear/1-GOB guess gave stripes and a black half). Paints a colour-bar test
+    /// picture (8 vertical bars over the top 3/4, grey ramp below, white 8 px frame) in 7 candidate layouts in turn,
+    /// 10 s each: block-linear with block height 1/2/4/8/16/32 GOBs, then pitch-linear. The user reports which round
+    /// (1..7, klog `AmpFbVar`) looks clean.
     #[inline(never)]
     fn ampere_fb_scan(&mut self, bar0: &mut MappedBar0) {
+        const W: u32 = 1280;
+        const H: u32 = 800;
         let old = bar0.read32(0x1700);
-        let mut mib = 0u32;
-        while mib < 8 {
-            bar0.write32(0x1700, mib << 4);
-            let mut o = 0u32;
-            while o < 0x10_0000 {
-                bar0.write32(0x70_0000 + o, 0x00ff_0000);
-                o += 4;
+        let mut var = 0u32;
+        while var < 7 {
+            let mut win = u32::MAX;
+            let mut y = 0u32;
+            while y < H {
+                let mut x = 0u32;
+                while x < W {
+                    let c: u32 = if x < 8 || y < 8 || x >= W - 8 || y >= H - 8 {
+                        0x00ff_ffff
+                    } else if y < H * 3 / 4 {
+                        const BARS: [u32; 8] = [
+                            0x00ff_ffff,
+                            0x00ff_ff00,
+                            0x0000_ffff,
+                            0x0000_ff00,
+                            0x00ff_00ff,
+                            0x00ff_0000,
+                            0x0000_00ff,
+                            0x0000_0000,
+                        ];
+                        BARS[(x * 8 / W) as usize]
+                    } else {
+                        let g = (x * 255 / W) & 0xff;
+                        g << 16 | g << 8 | g
+                    };
+                    let addr = Self::fb_layout_offset(var, W, x, y);
+                    if addr >> 20 != win {
+                        win = addr >> 20;
+                        bar0.write32(0x1700, win << 4);
+                    }
+                    bar0.write32(0x70_0000 + (addr & 0xf_ffff), c);
+                    x += 1;
+                }
+                y += 1;
             }
-            mib += 1;
+            klog::record(b"AmpFbVar", u64::from(var + 1), 0, 0, 0);
+            unsafe { klog::flush_to_file() };
+            super::sleep_us(10_000_000);
+            var += 1;
         }
         bar0.write32(0x1700, old);
-        klog::record(b"AmpFbPaint", 8, 0x00ff_0000, 0, 0);
+    }
+
+    /// VRAM offset of pixel `(x, y)` (4 B/pixel, width `w`) for calibration variant `var` (0..=5: block-linear, block
+    /// height `1 << var` GOBs of 64 B x 8 rows; 6: pitch-linear).
+    fn fb_layout_offset(var: u32, w: u32, x: u32, y: u32) -> u32 {
+        if var >= 6 {
+            return y * w * 4 + x * 4;
+        }
+        let bh = 1u32 << var;
+        let xb = x * 4;
+        let gobs_per_row = (w * 4).div_ceil(64);
+        let block_row = y / (8 * bh);
+        let gob_in_block = (y / 8) % bh;
+        let gobx = xb / 64;
+        let xi = xb % 64;
+        let yi = y % 8;
+        let inner =
+            (xi % 16) + (yi % 2) * 16 + ((xi / 16) % 2) * 32 + (yi / 2) * 64 + (xi / 32) * 256;
+        ((block_row * gobs_per_row + gobx) * bh + gob_in_block) * 512 + inner
     }
 
     /// Output topology of a connected display (nouveau r535 outp new / inherit / acquire): DFP info (signal type),

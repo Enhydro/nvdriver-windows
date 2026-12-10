@@ -4,6 +4,215 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a. Run #50 PLAN (2026-12-09) - display-only (KMDOD) registration, phase 1
+
+- Change: `kernel-wddm/src/dxgk/kmdod.rs` + feature `display-only` (default). DriverEntry registers via displib IOCTL 0x230043 with a `KMDDOD_INITIALIZATION_DATA` (WDDM2_6 version, 41 slots). QueryAdapterInfo answers DRIVERCAPS only (WDDMVersion v1); VidPn/Present DDIs are logging stubs (no modes yet, no pixels). `[A]` layouts from WDK headers compiled with clang-cl.
+- Goal of this run: learn whether dxgkrnl accepts the registration and which DDIs it calls (klog KdInit/KdQai/KdVidPn). Expect NO present yet.
+- Evidence: `[V]` gate passed, largest stack 952 B. `nvdriver_wddm.sys` SHA-256 ba67df6500f58ba92aa3f5787af2983e4219d465728e702cb77cbc23d3e340f3 (first attempt 2959153a... was built WITHOUT the feature because gate did not sync Cargo.toml; fixed; run #49 user observation: gray screen with black and green bars).
+- Load: disposable VFIO target VM only, via tools/vfio/deploy-target.sh. Stop on bugcheck/hang.
+
+---
+
+## 0a30. #74 RESULT (2026-12-09)
+
+- #74 `[VM]` cleanup build: user confirms the desktop still displays on the 3070 after the in-place reload (SHA 819b4822...). Committed locally.
+
+---
+
+## 0a29. #74 PLAN: cleanup build (2026-12-09)
+
+- #73 klog: 183 presents after reload (screen updates flow). #74 removes the address-map test, window-register dump, readback diagnostic and unused `write64`; behaviour otherwise identical to #73 (pitch-linear, `SCAN_PITCH` 8192). `nvdriver_wddm.sys` SHA-256 819b48226e3ddc8b35837733022271f82b371a8e538ee968bfb4462f038704d8 (gate passed). In-place deploy, kd attached; user to confirm the desktop still displays.
+
+---
+
+## 0a28. Run #73 RESULT (2026-12-09)
+
+- #73 `[VM]` (in-place reload, no guest reboot; pitch-linear, `SCAN_PITCH` 8192 B): user reports "it displays" -- the Windows desktop is shown correctly on the 3070 monitor through `nvdriver_wddm.sys` display-only present. Evidence is the user's observation only (no photo analysed yet); not yet checked for update/animation behaviour, other resolutions, or stability over time. Remaining diagnostics (KdWin/KdRb/KdMap, address-map code, `variant_offset`) still to remove.
+
+---
+
+## 0a27. Run #72 RESULT / #73 PLAN (2026-12-09)
+
+- #72 `[VM]` address-map photo: ~10 vertical columns of ~128 px each (= 512 B GOB at 4 B/px), colour constant down each column with fine alternating lines => display reads **pitch-linear** (x -> address linear) with a row stride that is a multiple of 8192 B (odd multiple per the alternating green marker). The earlier "round 5 best" was coincidence.
+- #73: present writes pitch-linear with `SCAN_PITCH = 8192` B (2048 px, assumed), source mode still 1280x800/5120. `nvdriver_wddm.sys` SHA-256 046c7d69196866960ecdaff5b6ec9b03d860571dbd15d37170568bc06fea07f2 (gate passed). In-place deploy, kd attached.
+
+---
+
+## 0a26. Run #71 RESULT / #72 PLAN (2026-12-09)
+
+- #71 `[VM]` (block-linear 16-GOB present): Windows blue wallpaper recognisable in the top ~2/3, smeared into fine horizontal lines; bottom third shows stale white/grey from the #70 calibration (VRAM keeps content across driver loads). No bugcheck in kd.log; the guest restart seen was deploy-target.sh's own `shutdown /r`. User photo of calibration round 5 (block-linear, 16 GOB): the 8 vertical colour bars appear as 5 repeats of full-width horizontal colour bands => display walks VRAM in a different order than assumed (x maps onto screen y).
+- #72: address-map test. `kmdod/vidpn.rs::calibrate_layouts` (first DRIVERCAPS query) writes VRAM [0,1280*800*4) linearly, colour = f(own byte address): blue = (off%512)/2, red = (GOB idx %16)*16, green = 255 when (off/8192) odd; then `MAP_HOLD` makes presents no-ops so it stays visible. `nvdriver_wddm.sys` SHA-256 1359d83456d6291936408914f03114b6eae83e077c5e2a4501450acc048dfb42 (gate passed). Deploy: new `tools/vfio/deploy-inplace.sh` (no guest reboot; falls back to FALLBACK_NEEDED). VFIO target, kd attached.
+
+---
+
+## 0a25. Run #70 RESULT / #71 PLAN (2026-12-09)
+
+- #70 `[VM]` user observation: calibration round 5 (block-linear, block height 16 GOBs) looks clean, but "still half the screen" (which part: asked). 
+- #71: present path uses block height 16 (`bl_offset` = `variant_offset(4, ..)`), calibration sweep disabled. `nvdriver_wddm.sys` SHA-256 3221031354ccfe0739cd4623f033fd1ccaa326dae891ef339235274652979144 (gate passed). VFIO target, kd attached.
+
+---
+
+## 0a24. Run #69 RESULT / #70 PLAN (2026-12-09)
+
+- #69 `[VM]`: no `AmpFbVar` in klog: after a guest reboot the GPU keeps the previous GSP/WPR2 state, so the driver takes the already-booted path (FrtsPrb then ChildRel directly) and `ampere_fb_scan` (full-boot path only) never ran; the screen kept showing the #68 picture.
+- #70: the calibration moved to `kmdod/vidpn.rs::calibrate_layouts`, run once from the first DRIVERCAPS `QueryAdapterInfo` (always executed after StartDevice, PASSIVE_LEVEL, before any modeset), klog `KdVar 1..7`. `nvdriver_wddm.sys` SHA-256 5e555f19a7a6a8f3d7e91060f732038d083a166bb326f0a82739b386cec7d191 (gate passed). VFIO target, kd attached.
+
+---
+
+## 0a23. Run #68 RESULT / #69 PLAN (2026-12-09)
+
+- #68 `[VM]`: Windows now runs 1280x800 on the 3070 (KdSet from monitor modes ok, presents flow), user photo description: "stripy and half the screen is black" => the block-linear/1-GOB layout guess is wrong (surface size 1280x800 is right).
+- #69: calibration instead of guessing: StartDevice paints a colour-bar test picture in 7 candidate layouts (block-linear block height 1,2,4,8,16,32 GOBs, then pitch-linear), 10 s each, klog `AmpFbVar 1..7`; user reports which round looks clean. `nvdriver_wddm.sys` SHA-256 9ed913baf123df18e112915c391ac957630b932b412df9c3df827e76c2f7e587 (gate passed). VFIO target, kd attached; device restart (Disable/Enable-PnpDevice in the guest) re-runs the sequence on demand.
+
+---
+
+## 0a22. Run #67 RESULT / #68 PLAN (2026-12-09)
+
+- #67 `[VM]` KdWin (window 0 assembly state, `[A]` offsets from clc67e.h): SET_STORAGE=0 (block-linear, BLOCK_HEIGHT one GOB), SET_PARAMS FORMAT=0xCF (A8R8G8B8), SET_OFFSET=0, SET_SIZE_IN=0x03200500 => **1280x800** (not 1920x1080); windows 1-7 idle (reset value 0xe9). The firmware scanout surface is 1280x800 block-linear at VRAM 0; the head scales it to the 1080p panel.
+- #68: advertise 1280x800 source/target (+monitor) modes (CVT-RB timing 1440x823, 71.1072 MHz, 60 Hz) and write pixels in block-linear GOB order (`bl_offset`: GOB 64Bx8 rows, 80 GOBs per 8-row stripe). `nvdriver_wddm.sys` SHA-256 854f28ee524ec68a55b479b54d36a88623617013c1cf4e95c768d03e29750372 (gate passed). VFIO target, kd attached.
+
+---
+
+## 0a21. Run #66 RESULT / #67 PLAN (2026-12-09)
+
+- #66 `[VM]`: KdRb readback: VRAM at offset 0 (pitch 7680) equals the source pixels (ff000000 / ff141414) -> our copy is correct; 47 presents so far. User photo: the Windows wallpaper is recognisable but smeared into fine horizontal stripes with moire ("almost tiling") => the scanout surface is **block-linear**, not pitch-linear (consistent with the earlier #49 test-pattern photo).
+- #67 `[A]` reads the window channel assembly state `NV_UDISP_FE_CHN_ASSY_BASEADR_WIN(i)` (BAR0 0x690000+i*0x1000: SET_STORAGE 0x228 block height, SET_PARAMS 0x22C format, SET_PLANAR_STORAGE 0x230, SET_OFFSET 0x260, SET_SIZE_IN 0x298; clc67e.h / dev_disp.h from open-gpu-kernel-modules) once at the first present, klog `KdWin`. `nvdriver_wddm.sys` SHA-256 38c010295e699f6262df79a32757ecf8cc5d37b06013f182de55c40fd52c1d8e (gate passed). VFIO target, kd attached.
+
+---
+
+## 0a20. Run #65 RESULT / #66 PLAN (2026-12-09)
+
+- #65 `[VM]`: **adapter stays alive**: KdCtlInt(5,enable) -> KdVsync ticks, no StopDevice, Win32_VideoController = RTX 3070 (nvdriver-windows) 1920x1080, 4 presents (first full frame 0x3d1f9 us). User: screen shows Windows but **garbled**.
+- #66: suspect the 64-bit PRAMIN stores; back to two 32-bit stores per word, plus `KdRb` readback of 3 pixels (src vs VRAM) after each large present. Gate script now touches synced sources (a stale-build bug made the first #66 build identical to #65). `nvdriver_wddm.sys` SHA-256 941b80e3591fc78d8edd29c0424c887a4c1fb26ae1812b16c570312150e26e0d (gate passed). VFIO target, kd attached.
+
+---
+
+## 0a19. Run #64 RESULT / #65 PLAN (2026-12-09)
+
+- #64 `[VM]`: presents are fast (first full frame 203 ms, 1,036,800 words written; next present 0.27 ms) yet the adapter was still removed => the present-time hypothesis is falsified. kd bp `[A]`: `DXGDODPRESENT::TriggerDisplayOnlyTdr` is called from `BLTQUEUE::ProcessVSyncTdrWorker` <- `BLTQUEUE::BltQueueWorker` (reason 8, g_TdrConfig = 3,2,2,2,5,1,5,60). `ProcessVSyncTdrWorker` = VSync watchdog (DisableHwVSyncWorker, DisableHwVSyncForAllVidPnSources, then TriggerDisplayOnlyTdr with timeout g_TdrConfig+0xC): dxgkrnl enables HW VSync through `DxgkDdiControlInterrupt(DXGK_INTERRUPT_DISPLAYONLY_VSYNC=5)` and needs `DxgkCbNotifyInterrupt(DISPLAYONLY_VSYNC, VidPnTargetId)` events.
+- #65: new `dxgk/kmdod/vsync.rs`: ControlInterrupt(5, enable) starts/stops a 16 ms timer; timer DPC -> `DxgkCbSynchronizeExecution` -> `DxgkCbNotifyInterrupt{5, target 0x100}` + `DxgkCbQueueDpc`; StopDevice cancels the timer. `nvdriver_wddm.sys` SHA-256 f3bd190cb91e7ac206d6108838265c9760dcf68a63d4fed6580e63de3f98db80 (gate passed). VFIO target with kd attached (looping `g`).
+
+---
+
+## 0a18. kd REA of dxgkrnl display-only present / #64 PLAN (2026-12-09)
+
+- `[A]` kd+symbols (dxgkrnl 26100): `BLTQUEUE::PresentDisplayOnly` clears an event, calls `ADAPTER_DISPLAY::DdiPresentDisplayOnly` (status 0 / 0xC0000017 / 0x103 accepted; non-pending status sets the event), then waits with the TDR timeout (`g_TdrConfig+8`); on expiry -> `DXGDODPRESENT::TriggerDisplayOnlyTdr` -> TDR recovery thread -> `DXGADAPTER::PresentDisplayOnlyRecoveryWorker` -> `DxgkInvalidateDeviceState` (our CM_PROB_FAILED_POST_START). `DxgPresentDisplayOnlyProgressCB(hAdapter,{src,progress})` only sets that event (FAILED sets a flag).
+- #63 `[VM]`: per-present time for dirty-rect presents was ~50 ms (klog KdPres c=us), but the guest stalled at ~100% CPU and recovery followed => a (full-frame) present exceeded the timeout: 2M uncached dword writes through PRAMIN.
+- #64: PRAMIN copy with 64-bit stores + non-paged shadow of the last frame (skip unchanged words; first present always full frame). klog KdPres d=words written. `nvdriver_wddm.sys` SHA-256 52fc84cbf64fffd95f8fd653ee82f35090da84abd8b8f3266db95ec8334cd624 (gate passed). VFIO target; kd detached before load.
+
+---
+
+## 0a17. #63 hung the target; restored baseline-2 (2026-12-09)
+
+- #63 `[VM]`: target became unresponsive (qemu ~170% CPU, ssh banner timeouts, screen frozen); user force-closed it. Target disk/OVMF/TPM restored to `baseline-2-ssh-ready`, relaunched (VM_TIMEOUT=10h). Guest-side tweaks lost (QEMU VGA disable, KDNET busparams, test-cert install state unknown).
+- Re-deploy of #63 (same SHA 53a89caa3834b297a25679d283704940f99cae88d70a530547e70af1044c46aa) to read the KdPres timings; expectation: slow full-frame PRAMIN copies. If it hangs again: stop, redesign copy path (BAR1/GMMU) instead of retrying.
+
+---
+
+## 0a16. Run #62 RESULT / #63 PLAN (2026-12-09)
+
+- #62 `[VM]`: target modes from the monitor mode set work (KdSet c=1); KdCommit then ~30 KdPres succeed; yet dxgkrnl stops the adapter. kd (bp nt!IoInvalidateDeviceState) `[A]`: caller is `dxgkrnl!DXGADAPTER::PresentDisplayOnlyRecoveryWorker` -> `DxgkInvalidateDeviceState`: dxgkrnl's display-only present watchdog declares our present stuck/failed.
+- Hypothesis: full-frame PRAMIN copy (2M MMIO dword writes) is too slow and no progress callback is sent. #63: time each present (klog KdPres d=microseconds) and call `pfnPresentDisplayOnlyProgress(COMPLETE)`. `nvdriver_wddm.sys` SHA-256 53a89caa3834b297a25679d283704940f99cae88d70a530547e70af1044c46aa (gate passed). VFIO target only, no kd.
+
+---
+
+## 0a15. Run #61 RESULT / #62 PLAN (2026-12-09)
+
+- #61 `[VM]`: NOTSPECIFIED frequencies rejected: target mode set creation returns 0xC01E030A (STATUS_GRAPHICS_INVALID_FREQUENCY); adapter started OK (CM_PROB_NONE) but enumeration loops. The monitor EDID (run #55 dump) has the CEA 1080p60 detailed timing (148.5 MHz).
+- #62: target modes are built from the monitor's own mode set (DxgkCbQueryMonitorInterface -> AcquireMonitorSourceModeSet, copy VideoSignalInfo of every 1920x1080 mode, preferred flag kept); fallback = exact CEA timing. klog `KdSet`. `nvdriver_wddm.sys` SHA-256 6681bcba2a27aabeabc056ec64b1d7b8f5414aea56a5855fae078a1c8f08cb86 (gate passed). VFIO target only.
+
+---
+
+## 0a14. Run #60 RESULT / #61 PLAN (2026-12-09)
+
+- #60 `[VM]` kd: StopDevice is dxgkrnl-initiated (`DpiFdoHandleSurpriseRemoval` from PnP device event) after ~15 repeated IsSupportedVidPn/EnumVidPnCofuncModality rounds (no CommitVidPn in the failing boot). Hypothesis: our exact CEA-861 target/monitor timing does not match the EDID timing, so cofunctionality never converges.
+- #61: signal info like the WDK sample (OTHER, total=active, freq/pixel-rate NOTSPECIFIED, progressive). DbgBreakPoint removed. `nvdriver_wddm.sys` SHA-256 43a448d60f292670b956687e216c954813646f8d04fda493df23740f6d2df2d3 (gate passed). VFIO target only.
+
+---
+
+## 0a13. Run #59 RESULT / #60 PLAN (2026-12-09)
+
+- #59 `[VM]`: VidPn path works: KdIsSup/KdEnum (src 0 -> tgt 0x100, both sets OK), KdCommit, ~35 KdPres (full-frame, pitch 7680) executed - frames were sent to VRAM. Then dxgkrnl re-enumerated and stopped the adapter anyway: CM_PROB_FAILED_POST_START (0x2b, ProblemStatus 0).
+- #60: same driver + DbgBreakPoint in StopDevice (diagnostic) with kd looping `k 24` + `WdLogGlobalForLineNumber` to find who stops us. `nvdriver_wddm.sys` SHA-256 7e28d12b84cc9d5e2c6be4bb154d42db0b5062ba517e10323f0252e367058082 (gate passed). VFIO target, kd attached.
+
+---
+
+## 0a12. Run #58 RESULT / #59 PLAN (2026-12-09)
+
+- #58 `[VM]`: dxgkrnl calls QAI(1,0x2f), then the VidPn DDIs (7 stub calls) after StartDevice; no further DDIs (no modes offered).
+- #59 `[A]` implements real display-only path (new `dxgk/kmdod/vidpn.rs`): IsSupportedVidPn=TRUE, RecommendFunctionalVidPn=NO_RECOMMENDED (OS builds topology), RecommendMonitorModes (1920x1080@60 CEA, preferred), EnumVidPnCofuncModality (single source/target mode set, 1080p XRGB pitch 7680), CommitVidPn/visibility/UpdateActivePath accept, PresentDisplayOnly copies moves/dirty rects (or full frame) into VRAM offset 0 via BAR0 PRAMIN window. DbgBreakPoint removed from StopDevice. `nvdriver_wddm.sys` SHA-256 1030064ddb1ffcd4ea08d1d84e149a86345ddc36c6b561c5a313dab0e339e577 (gate passed). VFIO target only.
+
+---
+
+## 0a11. Run #57 RESULT / #58 PLAN (2026-12-09)
+
+- #57 `[VM]`: **our driver now starts**: `NVIDIA GeForce RTX 3070 (nvdriver-windows)` Status OK, `CM_PROB_NONE` (display-only/KMDOD registration accepted by dxgkrnl) with SetPalette/SetPointerPosition/SetPointerShape provided. No mode yet (VidPn DDIs are stubs); klog after StartDevice was not flushed.
+- #58: flush klog from QAI/VidPn stubs to see which DDIs dxgkrnl calls. `nvdriver_wddm.sys` SHA-256 c84c0b2a7b09626e158cc0804140b59b0ee68dbd0615048c679114c45b4c32cb (gate passed). VFIO target, kd attached.
+
+---
+
+## 0a10. Run #56 RESULT / #57 PLAN (2026-12-09)
+
+- #56 `[VM]`/`[A]` decode: dxgkrnl's internal table = full DRIVER_INITIALIZATION_DATA offsets + 0x140 (Escape 0x110->0x250, IsSupportedVidPn 0x128->0x268 ...). The null entries +0x228/0x230/0x238 are SetPalette/SetPointerPosition/SetPointerShape (full 0xe8/0xf0/0xf8) which I had left null; CreateDisplayCore then rejects us (REVISION_MISMATCH). MSBDD provides all three.
+- #57: provide SetPalette + SetPointerPosition (SUCCESS) and SetPointerShape (NOT_SUPPORTED). `nvdriver_wddm.sys` SHA-256 bac6788d1e428d7be9fbef49c504568526e2a5bb531502b21a990ed815b27964 (gate passed). VFIO target, kd attached; DbgBreakPoint in StopDevice stays (only fires if still failing).
+
+---
+
+## 0a9. Run #55 RESULT / #56 PLAN (2026-12-09)
+
+- #55 `[VM]` (VGA disabled too, still failing) kd: the 0xC0000059 comes from `dxgkrnl!ADAPTER_DISPLAY::CreateDisplayCore` (+0x6cf): the adapter's internal DDI table (at DXGADAPTER+0x220..0x2b8) has [0x230],[0x238] NULL while [0x268..0x2a0] hold our `ddi_not_supported`, so dxgkrnl takes the "no display core" branch which forbids those. Need the mapping from KMDDOD slots to the internal table: #56 logs our function addresses (klog KdFn1/KdFn2) to decode the dump taken in the same boot.
+- #56 `nvdriver_wddm.sys` SHA-256 da44bdbaf21ce4d73111adbeb4cfb115d902a630a32a43bc13b6e7e615f71fcd (gate passed). VFIO target only, kd attached.
+
+---
+
+## 0a8. Run #55 RESULT / experiment (2026-12-09)
+
+- #55 `[VM]` kd: failing status comes from `dxgkrnl!DXGADAPTER::Initialize` (called by DxgkAddAdapter -> DXGGLOBAL::CreateAdapter), one of four REVISION_MISMATCH sites. `[A]` Site +0x22f5 (line 0x2??): display-only/BDD-fallback adapter while `DXGGLOBAL+0x3D8` (an existing BDD adapter) is non-null. In the guest the QEMU VGA runs Microsoft Basic Display (display-only) -> hypothesis: only one display-only adapter allowed.
+- Experiment: disable the QEMU VGA PnP device (`PCI\VEN_1234&DEV_1111...`) in the disposable target guest, reboot, re-test the same #55 driver. Not a host change.
+
+---
+
+## 0a7. Run #54 RESULT / #55 PLAN (2026-12-09)
+
+- #54 `[VM]` (Version 0x300e, klog KdInit a=0x300e): same failure. kd: `DpiFdoStartAdapter` r14=0xC0000059 is set after StartDevice succeeded (StartDevice wrapper `DpiDxgkDdiStartDevice` just returns our DDI result); candidate sites are post-start version/DDI checks (line numbers 0x3DDF/0x3DF0/0x3E02 in `dxgkrnl!WdLogGlobalForLineNumber`).
+- #55: DbgBreakPoint back in StopDevice; kd loop prints `WdLogGlobalForLineNumber` at each stop. `nvdriver_wddm.sys` SHA-256 5ab399dab1a4f6f5ebd010967f4eab960b9c93b405fd8c46f7a5a659768cc7de (gate passed). VFIO target only, kd attached.
+
+---
+
+## 0a6. Run #54 (re)PLAN (2026-12-09)
+
+- The earlier #54 deploy hung (target halted at DbgBreakPoint with kd detached) so #53 stayed installed (klog KdInit a=0xb004). DbgBreakPoint diagnostic removed. #54 = KMDDOD Version 0x300e, no breakpoint. `nvdriver_wddm.sys` SHA-256 329c00a62f8bc2ee44cd9467c290ea185db2a88b1c33fcb6c3aa836de2da6567 (gate passed). kd stays attached (script just `g`). VFIO target only.
+
+---
+
+## 0a5. Run #53 RESULT / #54 PLAN (2026-12-09)
+
+- #53 `[VM]` kd stack: `dxgkrnl!DpiFdoStartAdapter+0x1bc9` itself calls `DpiDxgkDdiStopDevice` (our StopDevice is a consequence, not the cause); r14=0xC0000059 (STATUS_REVISION_MISMATCH) at that point. Hypothesis: init Version 0xB004 vs DRIVERCAPS.WDDMVersion v1.
+- #54: KMDDOD Version 0x300e (WIN8, in displib's accepted list). SHA-256 f1e72361d06a9b8e54d9b030d271c8884556dba23daed36f0b9b54e4277bfa6b (gate passed). Diagnostic DbgBreakPoint in StopDevice stays; kd script continues. VFIO target only.
+
+---
+
+## 0a4. Run #53 PLAN (2026-12-09)
+
+- #52 `[VM]` same failure (problem 43). Debug link fixed: target KDNET was bound to the user-net NIC; `bcdedit /set {dbgsettings} busparams 0.4.0` moved it to the private NIC, kd (scheduled task `kdrun`, log `C:\kd.log` on debugger VM) now connects. dxgkrnl prints nothing for the rejection.
+- #53: add `DbgBreakPoint()` in StopDevice (display-only feature, diagnostic) so kd shows the dxgkrnl stack that stops us. `nvdriver_wddm.sys` SHA-256 18c90262d2e5655991e003976696e9c1679c31fae5b7730054e594941212beaf (gate passed). VFIO target VM only, kd attached; if kd detaches the VM may hang at the breakpoint (disposable).
+
+---
+
+## 0a3. Run #52 PLAN (2026-12-09)
+
+- #51 `[VM]` result: identical failure (problem 43 after StartDevice started OK; Kernel-PnP gives no status). New hypothesis (weak, cheap): NOT_SUPPORTED for QAI type 0x2f makes dxgkrnl fail start; #52 answers unknown QAI types with zeroed output + SUCCESS. `nvdriver_wddm.sys` SHA-256 34484c403c4c60c648d71933adc69eab99720345c71e9770026073f5e10f8d97 (gate passed). VFIO target VM only.
+
+---
+
+## 0a2. Run #50 RESULT / #51 PLAN (2026-12-09)
+
+- #50 `[VM]`: dxgkrnl accepted the KMDOD registration (KdInit status 0, AddDevice, StartDevice incl. GSP boot + display probe, ChildRel, QAI DRIVERCAPS size 0x248, QAI type 0x2f=64BITONLYCAPS NOT_SUPPORTED), then StopDevice: device `CM_PROB_FAILED_POST_START`. Cause unknown; hypothesis: DRIVERCAPS all-zero (MSBDD sets slot id 16, pointer 64x64, PointerCaps 3, NbAsymetricProcessingNodes 1; offsets measured with clang-cl).
+- #49 user observation (photo): gray screen with regular straight horizontal white lines -> scanout geometry/pitch 7680 plausible.
+- #51 plan: same build + those DRIVERCAPS fields. `nvdriver_wddm.sys` SHA-256 b60929850b563f4633c5bb304de20389eaca55450251d994f06f6a6ad3f5ac9c (gate passed, stack 952 B). VFIO target VM only.
+
+---
+
 ## 0b. Latest Status (2026-12-09 - RTX 3070 (GA104) first identity-only load in a VFIO Windows VM; no GSP boot)
 
 Evidence tags: `[V]` offline tests/PE gate. The first-load result below is **disposable VFIO Windows VM execution on real GA104 silicon** (not bare-metal `[H]`). Nothing beyond the identity probe is verified.
@@ -411,3 +620,4 @@ All final live-silicon parity gaps have been closed and verified end-to-end on V
 - RESULT run #47 [VM]: dense PRAMIN scan of VRAM 0..40 MiB: non-zero data only in MiB 0 (0x2670 dwords, up to byte 0x4b190, values 0x00989898), MiB 2 (0x9cd dwords, 0x00ffffff) and MiB 3 (0x21ed dwords, 0x00ffffff); everything else zero. That matches an OVMF GOP framebuffer (black background, white/grey logo+text) living at VRAM offset 0.
 - Run #48 PLAN [VM] experiment: paint VRAM 0..8 MiB with 0x00ff0000 (XRGB red) through PRAMIN at driver start. If the live head scans out from VRAM offset 0 the monitor on the 3070 turns red = first visible pixels written by our driver. Writes only the first 8 MiB of VRAM (scan showed only the GOP image there); VM only. nvdriver_wddm.sys SHA-256 31670312320F79FD86404CD4AA53E2E240B39B62DB95ED28D0A2719F9B3ECBF1. Gate PASSED, stack 952 B.
 - RESULT run #48 [VM+observed on a real monitor] **FIRST VISIBLE OUTPUT: the monitor on the RTX 3070 turned solid red** (user report "i see a red screen") after the driver painted VRAM 0..8 MiB with 0x00ff0000 through PRAMIN. Confirms: the live head scans out a 32-bit XRGB surface at VRAM offset 0 (firmware GOP state, inherited), and our driver can change what the monitor shows. No bugcheck/hang. This is a diagnostic paint at init, not yet a display path.
+- Run #49 PLAN [VM]: calibrate the inherited surface: paint a 1920x1080 XRGB pitch-7680 test pattern at VRAM 0 (dark grey, white line every 60 rows, 64x64 corner squares TL red / TR green / BL blue / BR white). User describes the monitor. nvdriver_wddm.sys SHA-256 83C74595D03BAA5003552626BA86528DBF262552BA9A899D53A76F3DA842C574. Gate PASSED, stack 952 B.
