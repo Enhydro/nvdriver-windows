@@ -12,6 +12,8 @@ Runs the local, offline-only parity scorecard:
   ``slot_summary.null == 0`` and ``wired == total``)
 - ``tools/check_zero_external_deps.py --json`` (``"ok": true``
   enforced: zero external Cargo dependencies)
+- ``tools/check_pure_rust_invariants.py --json`` (``"ok": true``
+  enforced: zero C/C++ files, crate-root attributes, panic=abort)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
@@ -282,6 +284,27 @@ def _check_zero_external_deps(root: Path) -> Dict[str, object]:
     )
 
 
+def _pure_rust_invariants_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed pure-Rust invariants report."""
+    violations = report.get("violations", []) if isinstance(report, dict) else []
+    c_cpp_files = report.get("c_cpp_files", []) if isinstance(report, dict) else []
+    ok = exit_code == 0 and report.get("ok") is True
+    return _entry(
+        "pure_rust_invariants", ok,
+        f"c_cpp_files={len(c_cpp_files)} violations={len(violations)}",
+        exit_code,
+        c_cpp_file_count=len(c_cpp_files),
+        violation_count=len(violations),
+    )
+
+
+def _check_pure_rust_invariants(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "pure_rust_invariants",
+        "tools/check_pure_rust_invariants.py", _pure_rust_invariants_check_entry,
+    )
+
+
 def _unittest_detail(proc: subprocess.CompletedProcess) -> str:
     output = (proc.stderr or "") + (proc.stdout or "")
     match = UNITTEST_RAN_RE.search(output)
@@ -353,6 +376,7 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_provenance_and_scripts(repo),
         _check_display_ddi_audit(repo),
         _check_zero_external_deps(repo),
+        _check_pure_rust_invariants(repo),
         _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
         # Recursion guard: the parity suite contains this runner's own
         # CLI test; the env guard makes it skip itself in nested runs.

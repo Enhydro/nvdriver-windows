@@ -24,6 +24,7 @@ from run_offline_parity_checks import (  # noqa: E402
     PARITY_RUNNER_ENV,
     _display_audit_check_entry,
     _provenance_check_entry,
+    _pure_rust_invariants_check_entry,
     _zero_external_deps_check_entry,
     build_scorecard,
     find_forbidden_tracked_files,
@@ -147,6 +148,23 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         # exit_code must be 0 even when the report claims ok.
         self.assertFalse(_zero_external_deps_check_entry(passing, 1)["ok"])
 
+    def test_pure_rust_invariants_entry_pass_and_fail(self):
+        passing = {"ok": True, "c_cpp_files": [], "violations": []}
+        entry = _pure_rust_invariants_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "pure_rust_invariants")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["c_cpp_file_count"], 0)
+
+        failing = {
+            "ok": False,
+            "c_cpp_files": ["kernel-wddm/src/bad.c"],
+            "violations": ["c_cpp_file: kernel-wddm/src/bad.c"],
+        }
+        entry = _pure_rust_invariants_check_entry(failing, 1)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["c_cpp_file_count"], 1)
+        self.assertFalse(_pure_rust_invariants_check_entry(passing, 1)["ok"])
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -178,6 +196,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "provenance_and_scripts",
                 "display_ddi_audit",
                 "zero_external_deps",
+                "pure_rust_invariants",
                 "pe_gate_tests",
                 "parity_tests",
                 "clean_room_tracked_files",
