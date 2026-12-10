@@ -35,6 +35,20 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a126. #142 result (2026-12-10)  `[VM]` `[A]`
+
+- #142 `[VM]`: loaded on the relaunched target, no bugcheck. 3070 OK. Extend still returns 31 and the second display still does not show a picture.
+- `[VM]` klog: `StdAlloc`/`StdCrAl`/`DdiCrAlloc` x8 (1280x800 fmt 21 pitch 0x1400), paging ops start, then dxgkrnl destroys the allocations and retries. kd return traces: `DXGDEVICE::CreateStandardAllocation` and `DXGDEVICE::CreateAllocation` return 0xC000000D (INVALID_PARAMETER) on a subset of calls (others return 0); `DdiDescribeAllocation` is never reached. The 13 literal `mov rdi/rsi, C000000D` sites in `CreateAllocation` (`kd.uf7.log`) did not hit, so the status comes from another path (callee or a differently encoded site). Next: trace which callee of `CreateAllocation` returns 0xC000000D after our DDI returns SUCCESS (e.g. validation of the returned DXGK_ALLOCATIONINFO: segment sets, size/pitch, flags).
+- Not known yet whether those failing calls are CDD's primary on our adapter or on the Basic Display adapter.
+
+---
+
+## 0a125. #142 load (2026-12-10)  `[VM]`
+
+- User approved stop/relaunch of the target QEMU; relaunched with `tools/vfio/run-vm.sh gpu 0000:08:00.0`. kd restarted with the normal loop script (no bps). Loading #142 (SHA-256 99cc5729233ed0c8ecaa19f30f2b7f6d22b340d73120e52f65501103290c7966) in place; stop on bugcheck/hang.
+
+---
+
 ## 0a124. #141 result (bugcheck 0x7E) / #142 PLAN (2026-12-10)  `[VM]` `[A]`
 
 - #141 `[VM]`: loaded, then the target bugchecked 0x7E (AV, NULL read) in `dxgmms2!VIDMM_GLOBAL::Rotate+0x35` <- `MapInCpuVisibleSegment+0x10a` <- `VidMmBeginCPUAccess` <- `DXGDEVICE::Lock` <- `DxgkCddPresentOnScreen` <- `cdd!CddPresentBlt`. Progress: `GetStandardAllocationDriverData` + `CreateAllocation` now succeed and CDD reaches its first present/lock.
