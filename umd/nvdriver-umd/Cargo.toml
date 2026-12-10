@@ -1,0 +1,22 @@
+[package]
+name = "nvdriver-umd"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "nvdriver_umd64"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+warp-delegate = []
+
+[workspace]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1

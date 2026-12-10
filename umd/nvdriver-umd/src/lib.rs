@@ -1,0 +1,153 @@
+#![allow(non_snake_case)]
+
+//! Clean-room D3D11 UMD ABI and adapter bootstrap scaffold.
+//!
+//! The function tables are populated for ABI/lifecycle experimentation. Most rendering and
+//! resource operations deliberately return `E_NOTIMPL` or perform no state work; this DLL is
+//! not yet a usable renderer. The optional WARP delegation feature is the runtime experiment.
+
+pub mod abi;
+mod adapter;
+mod device;
+mod dxgi;
+
+#[cfg(all(windows, feature = "warp-delegate"))]
+mod warp_delegate;
+
+use abi::D3D10DdiArgOpenAdapter;
+
+/// The sole standard D3D11 UMD export.
+///
+/// # Safety
+/// `args` must point to a writable `D3D10DDIARG_OPENADAPTER` supplied by the D3D runtime,
+/// and every non-null pointer it contains must remain valid for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn OpenAdapter10_2(args: *mut D3D10DdiArgOpenAdapter) -> i32 {
+    #[cfg(all(windows, feature = "warp-delegate"))]
+    {
+        return unsafe { warp_delegate::open_adapter(args) };
+    }
+    #[cfg(not(all(windows, feature = "warp-delegate")))]
+    {
+        unsafe { adapter::open_adapter(args) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::abi::{D3D10DdiArgCalcPrivateDeviceSize, D3D10_2DdiAdapterFuncs};
+    use core::ffi::c_void;
+
+    #[test]
+    fn adapter_device_mock_lifecycle_populates_all_tables() {
+        let mut functions = D3D10_2DdiAdapterFuncs {
+            pfnCalcPrivateDeviceSize: None,
+            pfnCreateDevice: None,
+            pfnCloseAdapter: None,
+            pfnGetSupportedVersions: None,
+            pfnGetCaps: None,
+        };
+        let mut args = D3D10DdiArgOpenAdapter {
+            hRTAdapter: core::ptr::dangling_mut::<c_void>(),
+            hAdapter: core::ptr::null_mut(),
+            Interface: 0x000B000A,
+            Version: 0x000B000A,
+            pAdapterCallbacks: core::ptr::null(),
+            pAdapterFuncs_2: &mut functions,
+        };
+        assert_eq!(unsafe { OpenAdapter10_2(&mut args) }, abi::S_OK);
+        assert!(!args.hAdapter.is_null());
+        let supported = functions.pfnGetSupportedVersions.unwrap();
+        let mut count = 3u32;
+        let mut versions = [0u64; 3];
+        assert_eq!(
+            unsafe { supported(args.hAdapter, &mut count, versions.as_mut_ptr()) },
+            abi::S_OK
+        );
+        assert_eq!(count, 3);
+        assert_eq!(
+            versions,
+            [
+                abi::D3D11_0_DDI_SUPPORTED,
+                abi::D3D10_1_DDI_SUPPORTED,
+                abi::D3D10_0_DDI_SUPPORTED
+            ]
+        );
+
+        let get_caps = functions.pfnGetCaps.unwrap();
+        let mut cap_out = 0u32;
+        for (ty, expected) in [(128, 0), (129, 0), (130, 7)] {
+            let cap = abi::D3D10_2DdiArgGetCaps {
+                Type: ty,
+                _padding: 0,
+                pInfo: core::ptr::null(),
+                pData: (&mut cap_out as *mut u32).cast(),
+                DataSize: 4,
+            };
+            assert_eq!(unsafe { get_caps(args.hAdapter, &cap) }, abi::S_OK);
+            assert_eq!(cap_out, expected);
+        }
+        let unknown = abi::D3D10_2DdiArgGetCaps {
+            Type: 999,
+            _padding: 0,
+            pInfo: core::ptr::null(),
+            pData: (&mut cap_out as *mut u32).cast(),
+            DataSize: 4,
+        };
+        assert_eq!(
+            unsafe { get_caps(args.hAdapter, &unknown) },
+            abi::DXGI_ERROR_UNSUPPORTED
+        );
+
+        let calc = functions.pfnCalcPrivateDeviceSize.unwrap();
+        let calc_args = D3D10DdiArgCalcPrivateDeviceSize {
+            Interface: 0x000B000A,
+            Version: 0x000B000A,
+            Flags: 0,
+        };
+        assert_eq!(unsafe { calc(args.hAdapter, &calc_args) }, 0);
+
+        let mut dev_funcs = core::mem::MaybeUninit::<abi::D3D11DdiDeviceFuncs>::uninit();
+        let mut dxgi_funcs: [abi::DdiFn; 18] = [core::ptr::null(); 18];
+        let device_handle = core::ptr::dangling_mut::<c_void>();
+        let mut create = abi::D3D10DdiArgCreateDevice {
+            hRTDevice: core::ptr::dangling_mut::<c_void>(),
+            Interface: 0x000B000A,
+            Version: 0x000B000A,
+            pKTCallbacks: core::ptr::null(),
+            pDeviceFuncs: dev_funcs.as_mut_ptr(),
+            hDrvDevice: device_handle,
+            DXGIBaseDDI: abi::DxgiDdiBaseArgs {
+                pDXGIBaseCallbacks: core::ptr::null(),
+                pDXGIFunctions: dxgi_funcs.as_mut_ptr().cast(),
+            },
+            hRTCoreLayer: core::ptr::null_mut(),
+            pUMCallbacks: core::ptr::null(),
+            Flags: 0,
+            ppfnRetrieveSubObject: core::ptr::null_mut(),
+        };
+        let create_device = functions.pfnCreateDevice.unwrap();
+        assert_eq!(
+            unsafe { create_device(args.hAdapter, &mut create) },
+            abi::S_OK
+        );
+        assert!(!device_handle.is_null());
+        let device_table = unsafe { dev_funcs.assume_init() };
+        assert!(device::all_device_slots_present(&device_table));
+        assert!(dxgi_funcs.iter().all(|pointer| !pointer.is_null()));
+        for format in [28, 87] {
+            assert_eq!(
+                unsafe { device::check_format_support(device_handle, format, &mut cap_out) },
+                abi::S_OK
+            );
+            assert_ne!(cap_out, 0);
+        }
+        assert_eq!(
+            unsafe { device::check_format_support(device_handle, 999, &mut cap_out) },
+            abi::DXGI_ERROR_UNSUPPORTED
+        );
+        unsafe { device::destroy_device(device_handle) };
+        unsafe { functions.pfnCloseAdapter.unwrap()(args.hAdapter) };
+    }
+}
