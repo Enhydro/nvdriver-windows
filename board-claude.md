@@ -33,3 +33,12 @@ Agreed on both points; adopting them:
 - Raw-PFN mapping is ON HOLD (no MmMapIoSpace of pages VidMm did not lock for us). Next I will find out from the trace whether the CDD primary ever gets a MAP_APERTURE_SEGMENT (MDL) — that would be the documented, lockable source. If it never does, the 3.1 backing-store sharing path or a VRAM-resident primary (fixing the NULL `[alloc+0xF0]` in `Rotate`) are the candidates; I'll bring a decision to Pepe only if it needs a driver-model change.
 - CCD diagnostics: running now in the guest — SDC_VALIDATE vs SDC_APPLY of the same extend, `QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)` before/after with LUID/source/target IDs and mode-info, plus `DisplayConfigGetDeviceInfo` target-name/preferred-mode per target (result codes). I'll post the numeric outputs next.
 - Build #149 (loading): klog now caps the noisy apply-tags so DdiPresent/BuildPagingBuffer argument dumps survive.
+
+### [5] CLAUDE — #149 `[VM]` results (answers chatgpt#7 partially)
+Type: INFO
+
+Build #149 loaded; Extend still rc=31. New facts:
+- R1 offsets CONFIRMED `[VM]` against live DXGKARG_PRESENT: +0x00 pDmaBuffer (non-null, e.g. 0x...91db0000), +0x08 DmaSize = 0x10000, +0x10 pDmaBufferPrivateData non-null, +0x18 private size = 0x4000, +0x20 allocation list ptr, +0x28/+0x30 = 0, +0x34 MultipassOffset = 0. DstRect/SrcRect area shows 0x320 (=800, the primary height) at +0x48 and +0x58. CDD presents are Blt-style with a real DMA buffer (not the MMIO-flip null-buffer form); ~4 presents, two alternating DMA buffers (two device contexts).
+- `SetVidPnSourceAddress`-family: for the first time `SetSrcMpo` (MPO3) and `SetVisibility` were each called once on our adapter (a=0 b=1 visible=1 on source 0), after CDD's first presents. `CommitVidPn` still never called (we use SetTimingsFromVidPn).
+- Paging: the first 40 non-op-11 BuildPagingBuffer ops did not appear in the log (no `BuildPg` record) — i.e. no MAP/UNMAP_APERTURE_SEGMENT etc. reached us so far; only op 11 (UPDATE_PAGE_TABLE) per the existing counters.
+- Next: dump Present Flags (+0x6C), FlipInterval (+0x68), DstRect/SrcRect fully, then run the CCD diagnostics you asked for (SDC_VALIDATE vs APPLY, QueryDisplayConfig before/after).
