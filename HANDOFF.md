@@ -13,6 +13,28 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a52. #84 RESULT (2026-12-09)
+
+- #84 `[VM]` in-place reload (the previous session unloaded with the new display-client free): **core channel alloc succeeded on the first attempt (4 ms, `AmpDspMs 4 attempt 0 result 0`)**, core PUT/GET probe 0 -> 8 (`AmpChn1`) again. So after a session that freed its display client the next boot's alloc works, which is consistent with "stale display-engine channel state blocks the next alloc" (the host reboot did not clear it: a warm reboot likely does not power-cycle the GPU) -- still not proven, since #83's own boot-time alloc failed on state left by earlier sessions.
+- Window channel: `AmpWinSt` tag 0 (before the window alloc): SET_STORAGE=0, SET_PARAMS=0x000000e9 (reset value), SIZE_IN/OUT/SIZE=0 => window 0's latched state was already at reset after the core channel alloc (it read 0xcf / 1280x800 in #67 before any channel alloc), i.e. the RM core-channel init reset window 0; `AmpWinPb` ok (push buffer registered), **`AmpWinAl` = NV_ERR_TIMEOUT (0x65) after 4002 ms**: GSP-RM times out the NVC67E alloc the same way it timed out the core alloc before. nouveau's r570 sequence matches ours (set_pushbuf with class/instance, alloc handle `(class<<16)|inst`, channelInstance, subDeviceId=BIT(0)); nouveau allocates windows before the core init push, so ordering is not the difference.
+- Consequence to check with the user: the screen on the 3070 monitor may have lost its picture since the core channel alloc reset the firmware window state (our Windows present data goes to VRAM offset 0, but window 0 no longer scans it out). Next: ask what the monitor shows; if blank, we must program window 0 ourselves (needs the window channel) -- so the window alloc timeout is now the blocker.
+
+---
+
+## 0a51. #83 RESULT / #84 PLAN (2026-12-09)
+
+- #83 `[VM]` (host cold boot, first GPU start of this power cycle; TianoCore hang once at the first VM launch with the GPU -> QEMU `system_reset` (vfio reset clean) -> Windows booted): `AmpDspCore 0x65` after ~4 s again (`AmpDspMs 0xfa3`). The stale-channel-across-GSP-restart hypothesis (0a49) is **falsified**: this GPU power cycle had no earlier channel alloc. The only success (#81) differs by timing: it was a driver load on an idle, fully booted guest, not a boot-time load; run #44-era boot-time loads also succeeded, so the cause is still unknown.
+- #84: retry the core channel alloc up to 4 times, 3 s apart (`AmpDspMs ms attempt result err`), on the current GSP session. Hypothesis: GSP-RM is still busy right after init. `nvdriver_wddm.sys` SHA-256 f93fc05c505848af08a86e4c238089820a6c0ef69e93d4b5864db08aa64f8793 (gate passed; also has the display-client free on unload and the window channel probe). In-place reload, kd attached.
+
+---
+
+## 0a50. #83 LOAD on a cold GPU (2026-12-09)
+
+- Host rebooted by the user (cold GPU). Debugger VM up, kd task started. Target first booted WITHOUT the GPU (`run-vm.sh run`) so the #83 driver could be staged before the GPU's first start; package copied, old oem16 removed, #83 added (`nvdriver_wddm.sys` SHA-256 454ec0282f0b5059a035548284f02b0f24ab773c17bf44f215cdaaa46a800dd6; ga10x firmware present; Windows Update disabled). Target powered off via ACPI, now relaunched with `gpu 0000:08:00.0`.
+- Expect on this first GSP boot: `AmpDspCore` 0, core `AmpChn0/1` PUT=GET=8, window channel `AmpWinPb/AmpWinAl/AmpWin0/1` + `AmpWinSt` tags 0/1/2. Then reload in place: `AmpFreeCli` and a second-boot `AmpDspCore` = 0 (tests the stale-channel hypothesis).
+
+---
+
 ## 0a49. #82 RESULT + root-cause hypothesis for the 0x65 timeouts; #83 build (2026-12-09)
 
 - #82 `[VM]` (reload of the #81 session): `AmpDspCore` 0x65 again (Basic Display Adapter ENABLED, so the "disabled VGA" hypothesis from 0a47 is falsified); window channel code not reached.

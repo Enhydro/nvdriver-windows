@@ -1414,10 +1414,30 @@ impl GspRuntimeSession {
         if r != Ok(0) {
             return;
         }
-        let t0 = now_us();
-        let r =
-            self.ampere_rm_alloc_r570_to(bar0, [client, ROOT, CLASS << 16, CLASS], &cp, 20_000_000);
-        klog::record(b"AmpDspMs", now_us().saturating_sub(t0) / 1000, 0, 0, 0);
+        // Run #84: retry on NV_ERR_TIMEOUT (0x65): GSP-RM may still be busy with its own display init right after boot
+        // (the only success so far came well after the guest was idle).
+        let mut attempt = 0u32;
+        let r = loop {
+            let t0 = now_us();
+            let r = self.ampere_rm_alloc_r570_to(
+                bar0,
+                [client, ROOT, CLASS << 16, CLASS],
+                &cp,
+                20_000_000,
+            );
+            klog::record(
+                b"AmpDspMs",
+                now_us().saturating_sub(t0) / 1000,
+                u64::from(attempt),
+                r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+                r.as_ref().err().map_or(0, |e| u64::from(e.0)),
+            );
+            attempt += 1;
+            if r == Ok(0) || attempt >= 4 {
+                break r;
+            }
+            sleep_us(3_000_000);
+        };
         klog::record(
             b"AmpDspCore",
             r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
