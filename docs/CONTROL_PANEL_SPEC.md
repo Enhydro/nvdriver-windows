@@ -86,6 +86,16 @@ Parity claim rule: **a UI control, a public constant, and an unlocked policy sta
 - **[A]** GUI buttons provide adapter cycling, immediate read-only refresh, a 1 s auto-refresh toggle, profile setting selection/value cycling, and local save/reload. The controls use the same `GuiState` methods covered by host tests. Native Windows button behavior remains pending a Windows-target build/runtime check.
 - **[A]** Integer-Hz mode-plan input is intentionally limited to a conservative model validator; it does not enumerate monitor-supported modes or prove a requested mode is available.
 
+## 8. Additional read-only escape coverage (P3-6)
+
+- **[A]** `KMD_QUERY_FEATURE_MASK` (`0x0100_0046`) uses the fixed 12-byte payload size (`0x3c` escape total less the 48-byte NVL header). `KmdFeatureMask` identifies the first dword as the mask because the RM handler writes only payload `[0..4]`; the remaining two dwords are retained as raw reserved bytes. Layout and round-trip proofs are in `src/common/abi/src/wddm.rs`.
+- **[A]** `KMD_QUERY_WDDM_CAPS` (`0x0100_013e`) and `KMD_CUDA_GET_API_VERSION` (`0x0100_0150`) each have a fixed four-byte result payload. Their codecs preserve the raw returned dword (`caps_mask` and `api_version`); the RM handlers return `1` and `12080` respectively.
+- **[A]** `KMD_CUDA_GET_P2P_CAPS` (`0x0100_016b`) already had a proven eight-byte wire codec with request dword at payload `+0x00` and returned mask at `+0x04`. CPL sends a zero request dword and reports the mask. The request dword's peer-ID meaning remains unverified, so no peer-specific interpretation is made.
+- **[A]** `KMD_CUDA_QUERY_ENGINE_CAPS` has a `0xcc8`-byte escape size, but its RM handler only writes a success dword and leaves the remaining payload opaque. The CPL does not issue it, and no codec or capability claim is added for that opaque buffer.
+- **[A]** Other coverage-table capability payloads such as `KMD_CUDA_GET_STATIC_TOPOLOGY` (`0x404d` bytes) and `KMD_CUDA_QUERY_GPU_VA_CAPS` are not included in CPL queries: their layouts are absent or opaque in the available ABI source. The existing NVML telemetry/utilization, PCI, NVENC, REBAR, TCC, and power-state codecs remain the paths used for their established fields.
+- **[V]** Windows adapter enumeration now queries Feature Mask, WDDM Caps, CUDA API Version, and the raw P2P capability mask when available. System Info, Unlocks, and typed `info --json` expose these results as nullable raw numeric fields. MockBackend supplies deterministic values for offline view-model/CLI checks.
+- **[V]** The scalar codec size/offset assertions and encode/decode round trips are covered by the `nv-win-abi` tests. The CPL has Linux unit coverage for mock parity and typed JSON; the Windows FFI queries have not been compiled or run on a Windows target in this environment.
+
 ```text
 nvdriver-cpl [--mock] [--profile-file PATH] info
 nvdriver-cpl [--mock] [--profile-file PATH] telemetry [ADAPTER_ID]

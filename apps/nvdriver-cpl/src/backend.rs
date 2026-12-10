@@ -1,9 +1,10 @@
 #[cfg(windows)]
 use nv_win_abi::wddm::{
-    esc_id, KmdAdapterInfo, KmdNvencCaps, KmdNvmlPowerState, KmdNvmlTelemetry, KmdNvmlUtilization,
-    KmdPciLocation, KmdRebarState, KmdTccMode, KmdVramMemoryInfo, NvAdminEnumAdapters,
-    NvAdminIoctlHeader, NvlEscapeHeader, IOCTL_NV_ADMIN_ENUM_ADAPTERS, IOCTL_NV_ADMIN_ESCAPE,
-    NVL_ESC_CLIENT_SIGNATURE, NVL_ESC_SIGNATURE, NVL_ESC_STATUS_SUCCESS, NVL_ESC_VERSION_1_2,
+    esc_id, KmdAdapterInfo, KmdCudaApiVersion, KmdCudaP2pCaps, KmdFeatureMask, KmdNvencCaps,
+    KmdNvmlPowerState, KmdNvmlTelemetry, KmdNvmlUtilization, KmdPciLocation, KmdRebarState,
+    KmdTccMode, KmdVramMemoryInfo, KmdWddmCaps, NvAdminEnumAdapters, NvAdminIoctlHeader,
+    NvlEscapeHeader, IOCTL_NV_ADMIN_ENUM_ADAPTERS, IOCTL_NV_ADMIN_ESCAPE, NVL_ESC_CLIENT_SIGNATURE,
+    NVL_ESC_SIGNATURE, NVL_ESC_STATUS_SUCCESS, NVL_ESC_VERSION_1_2,
 };
 #[cfg(windows)]
 use nv_win_abi::Wire;
@@ -21,6 +22,10 @@ pub struct AdapterInfo {
     pub tcc_mode_state: Option<u8>,
     pub power_state: Option<u8>,
     pub nvenc_sessions_max: Option<u32>,
+    pub feature_mask: Option<u32>,
+    pub wddm_caps_mask: Option<u32>,
+    pub cuda_api_version: Option<u32>,
+    pub p2p_caps_mask: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +127,10 @@ impl Default for MockBackend {
                 tcc_mode_state: Some(1),
                 power_state: Some(1),
                 nvenc_sessions_max: Some(u16::MAX as u32),
+                feature_mask: Some(0x0f),
+                wddm_caps_mask: Some(1),
+                cuda_api_version: Some(12_080),
+                p2p_caps_mask: Some(0x33),
             }],
             telemetry: Telemetry {
                 temp_c: Some(42),
@@ -192,8 +201,28 @@ impl GpuControlBackend for MockBackend {
 
     fn unlock_status(&mut self, adapter_id: u32) -> Result<Vec<String>, BackendError> {
         self.ensure_adapter(adapter_id)?;
+        let adapter = self
+            .adapters
+            .iter()
+            .find(|adapter| adapter.adapter_id == adapter_id)
+            .expect("ensure_adapter checked membership");
         Ok(vec![
-            "P2P: mock capability data only".to_owned(),
+            format!(
+                "P2P raw capability mask: {:#x} (mock; request semantics unverified)",
+                adapter.p2p_caps_mask.unwrap_or_default()
+            ),
+            format!(
+                "System feature mask: {:#x} (mock raw query model)",
+                adapter.feature_mask.unwrap_or_default()
+            ),
+            format!(
+                "WDDM capability mask: {:#x} (mock raw query model)",
+                adapter.wddm_caps_mask.unwrap_or_default()
+            ),
+            format!(
+                "CUDA API version: {} (mock raw integer)",
+                adapter.cuda_api_version.unwrap_or_default()
+            ),
             "Resizable BAR: mock raw query state 1".to_owned(),
             "TCC: mock raw query state 1".to_owned(),
             "NVENC: mock queried session limit 65535".to_owned(),
@@ -287,6 +316,16 @@ impl WinBackend {
         escape_id: u32,
         payload_size: usize,
     ) -> Result<Vec<u8>, BackendError> {
+        self.query_escape_seeded(adapter_id, escape_id, &vec![0; payload_size])
+    }
+
+    fn query_escape_seeded(
+        &mut self,
+        adapter_id: u32,
+        escape_id: u32,
+        initial_payload: &[u8],
+    ) -> Result<Vec<u8>, BackendError> {
+        let payload_size = initial_payload.len();
         let escape_size = NvlEscapeHeader::SIZE
             .checked_add(payload_size)
             .ok_or_else(|| BackendError("escape size overflow".to_owned()))?;
@@ -316,6 +355,8 @@ impl WinBackend {
                     [NvAdminIoctlHeader::SIZE..NvAdminIoctlHeader::SIZE + NvlEscapeHeader::SIZE],
             )
             .map_err(|error| BackendError(format!("encode escape header: {error:?}")))?;
+        let payload_start = NvAdminIoctlHeader::SIZE + NvlEscapeHeader::SIZE;
+        packet[payload_start..payload_start + payload_size].copy_from_slice(initial_payload);
         self.ioctl(IOCTL_NV_ADMIN_ESCAPE, &mut packet)?;
         let status_offset = NvAdminIoctlHeader::SIZE + 0x2c;
         let status = u32::from_le_bytes(
@@ -430,6 +471,56 @@ impl GpuControlBackend for WinBackend {
                 })
                 .ok()
                 .map(|value| value.sessions_max);
+            let feature_mask = self
+                .query_escape(
+                    adapter_id,
+                    esc_id::KMD_QUERY_FEATURE_MASK,
+                    KmdFeatureMask::SIZE,
+                )
+                .and_then(|payload| {
+                    KmdFeatureMask::decode(&payload)
+                        .map_err(|error| BackendError(format!("decode feature mask: {error:?}")))
+                })
+                .ok()
+                .map(|value| value.mask);
+            let wddm_caps_mask = self
+                .query_escape(adapter_id, esc_id::KMD_QUERY_WDDM_CAPS, KmdWddmCaps::SIZE)
+                .and_then(|payload| {
+                    KmdWddmCaps::decode(&payload)
+                        .map_err(|error| BackendError(format!("decode WDDM caps: {error:?}")))
+                })
+                .ok()
+                .map(|value| value.caps_mask);
+            let cuda_api_version = self
+                .query_escape(
+                    adapter_id,
+                    esc_id::KMD_CUDA_GET_API_VERSION,
+                    KmdCudaApiVersion::SIZE,
+                )
+                .and_then(|payload| {
+                    KmdCudaApiVersion::decode(&payload).map_err(|error| {
+                        BackendError(format!("decode CUDA API version: {error:?}"))
+                    })
+                })
+                .ok()
+                .map(|value| value.api_version);
+            // The first P2P request dword is preserved by the handler; its peer-ID semantics are
+            // unverified, so the Control Panel sends zero and reports only the raw returned mask.
+            let mut p2p_request = [0u8; KmdCudaP2pCaps::SIZE];
+            KmdCudaP2pCaps {
+                peer_gpu_id: 0,
+                p2p_caps_mask: 0,
+            }
+            .encode(&mut p2p_request)
+            .map_err(|error| BackendError(format!("encode P2P caps query: {error:?}")))?;
+            let p2p_caps_mask = self
+                .query_escape_seeded(adapter_id, esc_id::KMD_CUDA_GET_P2P_CAPS, &p2p_request)
+                .and_then(|payload| {
+                    KmdCudaP2pCaps::decode(&payload)
+                        .map_err(|error| BackendError(format!("decode P2P caps: {error:?}")))
+                })
+                .ok()
+                .map(|value| value.p2p_caps_mask);
             adapters.push(AdapterInfo {
                 adapter_id,
                 name: c_string(&info.adapter_name),
@@ -442,6 +533,10 @@ impl GpuControlBackend for WinBackend {
                 tcc_mode_state,
                 power_state,
                 nvenc_sessions_max,
+                feature_mask,
+                wddm_caps_mask,
+                cuda_api_version,
+                p2p_caps_mask,
             });
         }
         Ok(adapters)
@@ -535,8 +630,10 @@ impl GpuControlBackend for WinBackend {
             },
         );
         Ok(vec![
-            "P2P: codec exists, but peer-id request semantics are not verified; no query sent"
-                .to_owned(),
+            format!("P2P raw capability mask: {} (query request word is zero; peer-ID semantics unverified)", optional_u32(adapter.p2p_caps_mask)),
+            format!("System feature mask: {} (raw)", optional_u32(adapter.feature_mask)),
+            format!("WDDM capability mask: {} (raw)", optional_u32(adapter.wddm_caps_mask)),
+            format!("CUDA API version: {} (raw integer)", optional_u32(adapter.cuda_api_version)),
             format!("PCI location: {pci}"),
             format!(
                 "NVENC queried maximum sessions: {}",
@@ -630,8 +727,19 @@ mod tests {
         assert_eq!(adapters[0].tcc_mode_state, Some(1));
         assert_eq!(adapters[0].power_state, Some(1));
         assert_eq!(adapters[0].nvenc_sessions_max, Some(u16::MAX as u32));
+        assert_eq!(adapters[0].feature_mask, Some(0x0f));
+        assert_eq!(adapters[0].wddm_caps_mask, Some(1));
+        assert_eq!(adapters[0].cuda_api_version, Some(12_080));
+        assert_eq!(adapters[0].p2p_caps_mask, Some(0x33));
         assert_eq!(backend.telemetry(0x0600).unwrap().temp_c, Some(42));
         assert!(backend.telemetry(9).is_err());
+        let unlocks = backend.unlock_status(0x0600).unwrap();
+        assert!(unlocks
+            .iter()
+            .any(|line| line.contains("P2P raw capability mask")));
+        assert!(unlocks
+            .iter()
+            .any(|line| line.contains("CUDA API version: 12080")));
     }
 
     #[test]

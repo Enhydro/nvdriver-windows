@@ -95,8 +95,14 @@ fn typed_json(
         }
         "unlocks" => {
             let id = resolve_adapter(backend, args.first())?;
+            let adapter = backend
+                .enumerate_adapters()
+                .map_err(display_error)?
+                .into_iter()
+                .find(|adapter| adapter.adapter_id == id)
+                .ok_or_else(|| format!("unknown adapter id {id:#x}"))?;
             let values = backend.unlock_status(id).map_err(display_error)?;
-            Ok(crate::json::unlocks(id, &values))
+            Ok(crate::json::unlocks(&adapter, &values))
         }
         "tuning" => {
             let id = resolve_adapter(backend, None)?;
@@ -188,6 +194,13 @@ fn write_adapter(output: &mut String, adapter: &AdapterInfo) {
     output.push_str(&format!(
         "  NVENC queried session limit: {}\n",
         display_optional(adapter.nvenc_sessions_max),
+    ));
+    output.push_str(&format!(
+        "  Feature mask: {}  WDDM caps mask: {}  CUDA API: {}  P2P caps mask: {}\n",
+        display_optional(adapter.feature_mask),
+        display_optional(adapter.wddm_caps_mask),
+        display_optional(adapter.cuda_api_version),
+        display_optional(adapter.p2p_caps_mask)
     ));
 }
 
@@ -659,6 +672,10 @@ mod tests {
             assert!(result.starts_with("{\"command\":\"info\",\"ok\":true,\"adapters\":["));
             assert!(result.contains("\"name\":\"NVIDIA GeForce RTX 3070 (mock)\""));
             assert!(result.contains("\"vram_total_mb\":8192"));
+            assert!(result.contains("\"feature_mask\":15"));
+            assert!(result.contains("\"wddm_caps_mask\":1"));
+            assert!(result.contains("\"cuda_api_version\":12080"));
+            assert!(result.contains("\"p2p_caps_mask\":51"));
         }
     }
 
@@ -780,7 +797,11 @@ mod tests {
         assert!(call(&["display", "--json"], &mut backend).contains("\"topology\":{\"sources\":["));
         assert!(call(&["profiles", "schema", "--json"], &mut backend)
             .contains("\"schema\":[{\"key\":\"power_management_mode\""));
-        assert!(call(&["unlocks", "--json"], &mut backend).contains("\"controls\":["));
+        let unlocks = call(&["unlocks", "--json"], &mut backend);
+        assert!(unlocks.contains("\"controls\":["));
+        assert!(unlocks.contains("\"nvml_power_state\":1"));
+        assert!(unlocks.contains("\"feature_mask\":15"));
+        assert!(unlocks.contains("\"p2p_caps_mask\":51"));
         let tuning = call(&["tuning", "--json"], &mut backend);
         assert!(tuning.contains("\"writes_enabled\":false"));
         assert!(tuning.contains("\"state\":{\"power_limit_mw\":220000"));

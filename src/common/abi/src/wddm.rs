@@ -1361,6 +1361,13 @@ mod tests {
         assert_eq!(offset_of!(KmdPciLocation, device), 0x14);
         assert_eq!(size_of::<KmdRebarState>(), 0x04);
         assert_eq!(offset_of!(KmdRebarState, state), 0x00);
+        assert_eq!(size_of::<KmdFeatureMask>(), 0x0c);
+        assert_eq!(offset_of!(KmdFeatureMask, mask), 0x00);
+        assert_eq!(offset_of!(KmdFeatureMask, reserved), 0x04);
+        assert_eq!(size_of::<KmdWddmCaps>(), 0x04);
+        assert_eq!(offset_of!(KmdWddmCaps, caps_mask), 0x00);
+        assert_eq!(size_of::<KmdCudaApiVersion>(), 0x04);
+        assert_eq!(offset_of!(KmdCudaApiVersion, api_version), 0x00);
         assert_eq!(size_of::<KmdNvencCaps>(), 0x04);
         assert_eq!(offset_of!(KmdNvencCaps, sessions_max), 0x00);
         assert_eq!(size_of::<KmdTccMode>(), 0x06);
@@ -1463,6 +1470,29 @@ mod tests {
         let mut raw_rebar = [0; KmdRebarState::SIZE];
         rebar.encode(&mut raw_rebar).unwrap();
         assert_eq!(KmdRebarState::decode(&raw_rebar).unwrap(), rebar);
+
+        let feature_mask = KmdFeatureMask {
+            mask: 0x1234_5678,
+            reserved: [0xaabb_ccdd, 0x1122_3344],
+        };
+        let mut raw_feature = [0; KmdFeatureMask::SIZE];
+        feature_mask.encode(&mut raw_feature).unwrap();
+        assert_eq!(KmdFeatureMask::decode(&raw_feature).unwrap(), feature_mask);
+        assert_eq!(
+            u32::from_le_bytes(raw_feature[0..4].try_into().unwrap()),
+            feature_mask.mask
+        );
+
+        let wddm = KmdWddmCaps { caps_mask: 1 };
+        let mut raw_wddm = [0; KmdWddmCaps::SIZE];
+        wddm.encode(&mut raw_wddm).unwrap();
+        assert_eq!(KmdWddmCaps::decode(&raw_wddm).unwrap(), wddm);
+        let api = KmdCudaApiVersion {
+            api_version: 12_080,
+        };
+        let mut raw_api = [0; KmdCudaApiVersion::SIZE];
+        api.encode(&mut raw_api).unwrap();
+        assert_eq!(KmdCudaApiVersion::decode(&raw_api).unwrap(), api);
 
         let nvenc = KmdNvencCaps {
             sessions_max: u32::MAX,
@@ -1825,6 +1855,60 @@ impl Wire for KmdPciLocation {
 pub struct KmdRebarState {
     pub state: u32,
 }
+
+/// `0x01000046` (`KMD_QUERY_FEATURE_MASK`, 0x3c-byte escape payload is 0x0c bytes).
+/// The RM handler reads/writes only the first dword as a feature mask; remaining bytes are raw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct KmdFeatureMask {
+    pub mask: u32,
+    pub reserved: [u32; 2],
+}
+
+impl Wire for KmdFeatureMask {
+    const SIZE: usize = 0x0c;
+    fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+        check(bytes, Self::SIZE)?;
+        Ok(Self {
+            mask: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
+            reserved: [
+                u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+                u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+            ],
+        })
+    }
+    fn encode(&self, bytes: &mut [u8]) -> Result<(), WireError> {
+        check(bytes, Self::SIZE)?;
+        bytes[0..4].copy_from_slice(&self.mask.to_le_bytes());
+        bytes[4..8].copy_from_slice(&self.reserved[0].to_le_bytes());
+        bytes[8..12].copy_from_slice(&self.reserved[1].to_le_bytes());
+        Ok(())
+    }
+}
+
+macro_rules! one_dword_query_wire {
+    ($name:ident, $field:ident, $escape:literal) => {
+        #[doc = concat!("`", $escape, "` one-dword query result payload; remaining escape behavior is documented at the handler.")]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[repr(C)]
+        pub struct $name { pub $field: u32 }
+        impl Wire for $name {
+            const SIZE: usize = 4;
+            fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+                check(bytes, Self::SIZE)?;
+                Ok(Self { $field: u32::from_le_bytes(bytes[..4].try_into().unwrap()) })
+            }
+            fn encode(&self, bytes: &mut [u8]) -> Result<(), WireError> {
+                check(bytes, Self::SIZE)?;
+                bytes[..4].copy_from_slice(&self.$field.to_le_bytes());
+                Ok(())
+            }
+        }
+    };
+}
+
+one_dword_query_wire!(KmdWddmCaps, caps_mask, "KMD_QUERY_WDDM_CAPS");
+one_dword_query_wire!(KmdCudaApiVersion, api_version, "KMD_CUDA_GET_API_VERSION");
 
 impl Wire for KmdRebarState {
     const SIZE: usize = 0x04;

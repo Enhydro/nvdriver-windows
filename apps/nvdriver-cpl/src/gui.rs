@@ -212,6 +212,7 @@ impl GuiState {
                         "NVENC queried session limit: {}",
                         optional(adapter.nvenc_sessions_max),
                     ));
+                    lines.push(format!("Feature mask: {}  WDDM caps: {}  CUDA API: {}  P2P caps: {}", optional(adapter.feature_mask), optional(adapter.wddm_caps_mask), optional(adapter.cuda_api_version), optional(adapter.p2p_caps_mask)));
                     lines
                 })
                 .collect(),
@@ -759,6 +760,11 @@ mod tests {
             .lines
             .iter()
             .any(|line| line.contains("NVENC queried session limit: 65535")));
+        assert!(view
+            .lines
+            .iter()
+            .any(|line| line.contains("Feature mask: 15")));
+        assert!(view.lines.iter().any(|line| line.contains("P2P caps: 51")));
     }
 
     #[test]

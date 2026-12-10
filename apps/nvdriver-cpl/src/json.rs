@@ -35,10 +35,10 @@ pub fn command_result(command: &str, output: &str) -> String {
 
 pub fn adapters(values: &[AdapterInfo]) -> String {
     let items = values.iter().map(|v| format!(
-        "{{\"adapter_id\":{},\"name\":{},\"driver_version\":{},\"branch\":{},\"vram_total_mb\":{},\"vram_free_mb\":{},\"pci_location\":{},\"rebar_state\":{},\"tcc_mode_state\":{},\"power_state\":{},\"nvenc_sessions_max\":{}}}",
+        "{{\"adapter_id\":{},\"name\":{},\"driver_version\":{},\"branch\":{},\"vram_total_mb\":{},\"vram_free_mb\":{},\"pci_location\":{},\"rebar_state\":{},\"tcc_mode_state\":{},\"power_state\":{},\"nvenc_sessions_max\":{},\"feature_mask\":{},\"wddm_caps_mask\":{},\"cuda_api_version\":{},\"p2p_caps_mask\":{}}}",
         v.adapter_id, quote(&v.name), v.driver_version, quote(&v.branch), number(v.vram_total_mb), number(v.vram_free_mb),
         v.pci_location.map_or_else(|| "null".to_owned(), |p| format!("{{\"domain\":{},\"bus\":{},\"device\":{}}}", p.domain,p.bus,p.device)),
-        number(v.rebar_state), number(v.tcc_mode_state.map(u32::from)), number(v.power_state.map(u32::from)), number(v.nvenc_sessions_max)
+        number(v.rebar_state), number(v.tcc_mode_state.map(u32::from)), number(v.power_state.map(u32::from)), number(v.nvenc_sessions_max), number(v.feature_mask), number(v.wddm_caps_mask), number(v.cuda_api_version), number(v.p2p_caps_mask)
     )).collect::<Vec<_>>().join(",");
     format!("[{}]", items)
 }
@@ -149,15 +149,21 @@ fn diff_scope(
     }
 }
 
-pub fn unlocks(adapter_id: u32, values: &[String]) -> String {
+pub fn unlocks(adapter: &AdapterInfo, values: &[String]) -> String {
+    let pci = adapter.pci_location.map_or_else(
+        || "null".to_owned(),
+        |p| {
+            format!(
+                "{{\"domain\":{},\"bus\":{},\"device\":{}}}",
+                p.domain, p.bus, p.device
+            )
+        },
+    );
     format!(
-        "{{\"command\":\"unlocks\",\"ok\":true,\"adapter_id\":{},\"controls\":[{}]}}\n",
-        adapter_id,
-        values
-            .iter()
-            .map(|v| quote(v))
-            .collect::<Vec<_>>()
-            .join(",")
+        "{{\"command\":\"unlocks\",\"ok\":true,\"adapter_id\":{},\"caps\":{{\"nvml_power_state\":{},\"feature_mask\":{},\"wddm_caps_mask\":{},\"cuda_api_version\":{},\"p2p_caps_mask\":{},\"nvenc_sessions_max\":{},\"rebar_state\":{},\"tcc_mode_state\":{},\"pci_location\":{}}},\"controls\":[{}]}}\n",
+        adapter.adapter_id,
+        number(adapter.power_state.map(u32::from)), number(adapter.feature_mask), number(adapter.wddm_caps_mask), number(adapter.cuda_api_version), number(adapter.p2p_caps_mask), number(adapter.nvenc_sessions_max), number(adapter.rebar_state), number(adapter.tcc_mode_state.map(u32::from)), pci,
+        values.iter().map(|v| quote(v)).collect::<Vec<_>>().join(",")
     )
 }
 
