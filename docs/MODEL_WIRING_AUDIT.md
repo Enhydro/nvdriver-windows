@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 43 models — WIRED 1, PARTIAL 17, UNWIRED 25.
+Totals: 44 models — WIRED 1, PARTIAL 17, UNWIRED 26.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -21,6 +21,7 @@ Totals: 43 models — WIRED 1, PARTIAL 17, UNWIRED 25.
 | `color_cursor_model` | `gpu::display::color_cursor_model` | PARTIAL | 49 | 8% | 9 |
 | `dma_sg_iommu_model` | `gpu::dma_sg_iommu_model` | UNWIRED | 34 | 0% | 0 |
 | `dp_link_model` | `gpu::display::dp_link_model` | PARTIAL | 70 | 3% | 3 |
+| `dwm_session_model` | `gpu::display::dwm_session_model` | UNWIRED | 30 | 0% | 0 |
 | `edid` | `gpu::display::edid` | PARTIAL | 25 | 8% | 2 |
 | `engine_push_model` | `gpu::engine_push_model` | UNWIRED | 88 | 0% | 0 |
 | `evo_bringup` | `gpu::display::evo_bringup` | UNWIRED | 30 | 0% | 0 |
@@ -122,6 +123,13 @@ Totals: 43 models — WIRED 1, PARTIAL 17, UNWIRED 25.
   - `kernel-wddm/src/dxgk.rs:2510` [call] `HpdEvent`: `nv_win_core::gpu::display::dp_link_model::HpdEvent::LongPulse`
   - `kernel-wddm/src/dxgk.rs:2512` [call] `HpdEvent`: `nv_win_core::gpu::display::dp_link_model::HpdEvent::ShortPulse { irq_vector: 0 }`
   - `kernel-wddm/src/dxgk.rs:2514` [call] `handle_hpd`: `let hpd_action = nv_win_core::gpu::display::dp_link_model::handle_hpd(hpd_event, false);`
+
+## `dwm_session_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/dwm_session_model.rs` (`gpu::display::dwm_session_model`)
+- Public surface: 30 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
 
 ## `edid` — PARTIAL
 
