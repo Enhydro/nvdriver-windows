@@ -158,3 +158,20 @@ fn byte_fuzz_never_panics_and_matches_bits() {
         i += 1;
     }
 }
+
+#[test]
+fn adjust_max_bit_positions_are_not_fields() {
+    // [A] Hardening: even with every bit set, only the 2+2 VS/PE fields
+    // decode (upper nibble bits are not VS/PE; there are no MAX flags in
+    // the adjust bytes per dpcd.h/nouveau dp.h — rail is detected by the
+    // driver, not read here).
+    let req = decode_adjust_request(&[0xff, 0xff]);
+    assert_eq!(req.vs, [3, 3, 3, 3]);
+    assert_eq!(req.pe, [3, 3, 3, 3]);
+    // Bits at VESA-style MAX positions decode as ordinary VS/PE bits
+    // under the open-header 2+2 layout (0x04: lane0 PE bit0 set;
+    // 0x20: lane3 VS bit1 set) — never as MAX flags.
+    let req2 = decode_adjust_request(&[0x04, 0x20]);
+    assert_eq!(req2.vs, [0, 0, 0, 2]);
+    assert_eq!(req2.pe, [1, 0, 0, 0]);
+}

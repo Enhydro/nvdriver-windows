@@ -18,9 +18,13 @@
 //!   `0x100`/`0x101` link config, `0x102` training pattern,
 //!   `0x103-0x106` lane set, `0x202-0x205` lane/link status,
 //!   `0x206/0x207` adjust request, `0x200` sink count, `0x600` power).
-//! - Lane-status nibble packing (CR bit 0, EQ bit 1, lock bit 2) and
+//! - Lane-status nibble packing (CR bit 0, EQ bit 1, lock bit 2),
 //!   lane-set byte packing (VS bits 1:0, MAX_SW bit 2, PE bits 4:3,
-//!   MAX_PE bit 5) follow the public VESA DP link-training description.
+//!   MAX_PE bit 5 per `dpcd.h:434-438`), and adjust-request packing
+//!   (VS bits 1:0/5:4, PE bits 3:2/7:6, NO max flags per
+//!   `dpcd.h:694-697` and nouveau `dp.h` `LS06_*`) follow the open
+//!   headers. Rail/max detection is the driver's job (request-at-rail
+//!   or unchanged-request counting), never a sink max bit.
 //! - I2C-over-AUX packing used here (slave in `addr`, offset in
 //!   `data[0]`) is a documented convention, UNVERIFIED against RM.
 //! - The eDP panel power discipline mirrors `nouveau_dp.c:217-294`
@@ -255,18 +259,6 @@ impl SimDpSink {
         }
     }
 
-    fn max_vs(&self) -> bool {
-        // Sink asserts max-VS once the source has pushed swing to the top
-        // without completing CR (or immediately for stuck profiles).
-        match self.profile {
-            SinkProfile::CrStuck => self.cr_reads >= 3,
-            SinkProfile::MarginalCable => {
-                self.rate_of() == Some(LinkRate::Hbr3) && self.cr_reads >= 2
-            }
-            _ => self.lane_vs.iter().all(|&v| v >= 3) && !self.cr_done,
-        }
-    }
-
     fn status_nibble(&self, lane: usize) -> u8 {
         let on = match lane {
             0..=3 => lane < self.active_lanes() as usize,
@@ -285,6 +277,11 @@ impl SimDpSink {
         n
     }
 
+    /// Plain 2+2 VS/PE nibble per `dpcd.h:694-697` and nouveau `dp.h`
+    /// `LS06_*`: the adjust bytes carry no MAX flags, so rail detection
+    /// lives with the driver (request-at-rail or unchanged-request
+    /// counting). (The lane-SET byte `0x103` keeps echo bits — those
+    /// exist per `dpcd.h:434-438` — but no driver decision reads them.)
     fn adjust_nibble(&self, lane: usize) -> u8 {
         let vs = match self.lane_vs.get(lane) {
             Some(&v) => v & 0x03,
@@ -294,16 +291,7 @@ impl SimDpSink {
             Some(&v) => v & 0x03,
             None => 0,
         };
-        let mut n = vs | (pe << 2);
-        if self.max_vs() {
-            n |= 0x04;
-        }
-        // PE max flag mirrors VS max for the scripted profiles.
-        if self.lane_pe.iter().all(|&v| v >= 3) {
-            n |= 0x20;
-        }
-        let _ = pe;
-        n
+        vs | (pe << 2)
     }
 
     fn maybe_inject(&mut self) -> Option<AuxError> {

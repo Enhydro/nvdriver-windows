@@ -669,3 +669,151 @@ fn gate5a_only_failures_roll_back_clean_to_deny() {
     assert_eq!(rep.completed_mask, 0);
     assert!(rep.gate_deny_after);
 }
+
+#[test]
+fn gate5_interleave_against_sim_sink_converges_with_eval() {
+    // [V] G5-3 interleave shape against the byte-level scripted sink:
+    // walk an AUX training plan over the real AUXCH wire format, run
+    // `dp_sink_eval` on every live status/adjust readback, and require
+    // trained-link agreement at the end. No `ScriptedSink` booleans: CR,
+    // EQ, lock, and align all come out of DPCD bytes.
+    use crate::gpu::display::dp_aux_train::{dp_aux_train_sequence, AuxTrainInputs, AuxTrainStep};
+    use crate::gpu::display::dp_sink_eval::{
+        decode_adjust_request, decode_lane_status, eval_cr_done, eval_eq_done, next_drive_levels,
+    };
+    use crate::gpu::display::dp_train_sequence::{dpcd_rate_code, LinkCaps};
+    use crate::gpu::display::sim_dp_sink::{SimDpSink, SinkProfile};
+    use nv_win_abi::rm_display_ctrl::{
+        DpAuxchCtrl, NV0073_CTRL_DP_AUXCH_CMD_REQ_READ, NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX,
+        NV0073_CTRL_DP_AUXCH_REPLY_ACK,
+    };
+    use nv_win_abi::Wire;
+
+    fn aux_read(sink: &mut SimDpSink, addr: u32, len: u8) -> [u8; 16] {
+        let req = DpAuxchCtrl {
+            subdevice: 0,
+            display_id: 0x800,
+            addr_only: false,
+            cmd: NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX | NV0073_CTRL_DP_AUXCH_CMD_REQ_READ,
+            addr,
+            data: [0u8; 16],
+            size: (len - 1) as u32,
+            reply: 0,
+            retry_ms: 0,
+        };
+        let mut rq = [0u8; 48];
+        req.encode(&mut rq).unwrap();
+        let mut rp = [0u8; 48];
+        sink.aux_transact(&rq, &mut rp).unwrap();
+        let rep = DpAuxchCtrl::decode(&rp).unwrap();
+        assert_eq!(rep.reply, NV0073_CTRL_DP_AUXCH_REPLY_ACK);
+        rep.data
+    }
+    fn aux_write(sink: &mut SimDpSink, addr: u32, bytes: &[u8]) {
+        let mut data = [0u8; 16];
+        let mut i = 0;
+        while i < bytes.len() && i < 16 {
+            data[i] = bytes[i];
+            i += 1;
+        }
+        let req = DpAuxchCtrl {
+            subdevice: 0,
+            display_id: 0x800,
+            addr_only: false,
+            cmd: NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX,
+            addr,
+            data,
+            size: (bytes.len() - 1) as u32,
+            reply: 0,
+            retry_ms: 0,
+        };
+        let mut rq = [0u8; 48];
+        req.encode(&mut rq).unwrap();
+        let mut rp = [0u8; 48];
+        sink.aux_transact(&rq, &mut rp).unwrap();
+    }
+
+    let plan = dp_aux_train_sequence(&AuxTrainInputs {
+        pixel_clock_khz: 148_500,
+        bpp: 24,
+        caps: LinkCaps {
+            max_rate: LinkRate::Hbr3,
+            max_lanes: 4,
+            fec: false,
+        },
+    })
+    .unwrap();
+    let mut sink = SimDpSink::new(SinkProfile::CleanHbr3x4);
+    let mut vs = [0u8; 4];
+    let mut pe = [0u8; 4];
+    let mut lanes = 0u8;
+    let mut cr_seen = false;
+    let mut eq_seen = false;
+    let mut eval_calls = 0u32;
+    let mut trained_ok = false;
+    let mut i = 0;
+    let mut visits = 0u32;
+    while i < plan.len && visits < 1000 {
+        visits += 1;
+        match plan.steps.get(i) {
+            Some(Some(step)) => match step {
+                AuxTrainStep::ReadCaps => {
+                    aux_read(&mut sink, 0x000, 16);
+                }
+                AuxTrainStep::WritePowerD0 => {
+                    aux_write(&mut sink, 0x600, &[0x01]);
+                }
+                AuxTrainStep::WriteLinkBw { rate } => {
+                    aux_write(&mut sink, 0x100, &[dpcd_rate_code(*rate)]);
+                }
+                AuxTrainStep::WriteLaneCount { lanes: l } => {
+                    lanes = *l;
+                    aux_write(&mut sink, 0x101, &[*l]);
+                }
+                AuxTrainStep::WritePattern { tps } => {
+                    aux_write(&mut sink, 0x102, &[*tps]);
+                }
+                AuxTrainStep::WriteLaneSetAll { vs: v, pe: p } => {
+                    let b = *v | (*p << 2);
+                    aux_write(&mut sink, 0x103, &[b, b, b, b]);
+                    vs = [*v; 4];
+                    pe = [*p; 4];
+                }
+                AuxTrainStep::ReadStatus { .. } => {
+                    let b = aux_read(&mut sink, 0x202, 3);
+                    let st = decode_lane_status(&[b[0], b[1], b[2]]);
+                    eval_calls += 1;
+                    if eval_cr_done(&st, lanes) {
+                        cr_seen = true;
+                    }
+                    if eval_eq_done(&st, lanes) {
+                        eq_seen = true;
+                    }
+                }
+                AuxTrainStep::ReadAdjust { .. } => {
+                    let b = aux_read(&mut sink, 0x206, 2);
+                    let req = decode_adjust_request(&[b[0], b[1]]);
+                    let _next = next_drive_levels(&req, lanes, vs, pe);
+                    eval_calls += 1;
+                }
+                AuxTrainStep::ExpectTrained { rate, lanes: l } => {
+                    assert_eq!(sink.trained_link(), Some((*rate, *l)));
+                    trained_ok = true;
+                    break;
+                }
+                AuxTrainStep::Fallback { .. } => {
+                    panic!("clean first-try must not fall back")
+                }
+                AuxTrainStep::Abort => {
+                    panic!("clean link must not abort")
+                }
+            },
+            _ => panic!("gap in plan at {}", i),
+        }
+        i += 1;
+    }
+    assert!(trained_ok, "plan walk must reach ExpectTrained");
+    assert!(cr_seen, "eval must observe CR during training");
+    assert!(eq_seen, "eval must observe EQ during training");
+    assert!(eval_calls >= 4);
+}
