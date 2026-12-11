@@ -4504,65 +4504,75 @@ fn fuzz_color_cursor_lut_csc_and_planes() {
 // panel_edp_psr_model deterministic fuzz (public APIs, fixed seeds).
 // ---------------------------------------------------------------------------
 
+fn wl_assert_rolled_back(
+    outcome: &nv_win_core::gpu::first_workload_model::WorkloadOutcome,
+    stage: nv_win_core::gpu::first_workload_model::WorkloadStage,
+) {
+    use nv_win_core::gpu::first_workload_model::{WorkloadOutcome, WorkloadStage};
+    match outcome {
+        WorkloadOutcome::FaultRolledBack {
+            stage: got,
+            rollback,
+        } => {
+            assert_eq!(*got, stage);
+            let k = stage.index();
+            assert_eq!(rollback.undone_len, k, "fault at {stage:?}");
+            for (i, undone) in rollback.undone_slice().iter().copied().enumerate() {
+                assert_eq!(undone, WorkloadStage::ORDER[k - 1 - i]);
+            }
+            // Rollback-to-zero invariant: nothing live survives.
+            assert_eq!(rollback.gsp_handles_left, 0);
+            assert_eq!(rollback.hw_queues_left, 0);
+            assert!(!rollback.vidmm_alloc_live);
+        }
+        other => panic!("expected FaultRolledBack at {stage:?}, got {other:?}"),
+    }
+}
+
+fn wl_assert_completed(outcome: &nv_win_core::gpu::first_workload_model::WorkloadOutcome) {
+    use nv_win_core::gpu::first_workload_model::{RollbackReport, WorkloadOutcome, FENCE_ID};
+    match outcome {
+        WorkloadOutcome::Completed(rep) => {
+            assert_eq!(
+                rep.stage_count,
+                nv_win_core::gpu::first_workload_model::WorkloadStage::ORDER.len()
+            );
+            assert_eq!(rep.bytes_copied, 4096);
+            assert!(rep.fill_verified);
+            assert_eq!(rep.fence_id, FENCE_ID);
+            assert_eq!(rep.irq_dpc_events, 1);
+            assert_eq!(rep.rollback, RollbackReport::empty());
+        }
+        other => panic!("expected Completed, got {other:?}"),
+    }
+}
+
 #[test]
-fn fuzz_first_workload_fault_and_tdr_sequences() {
-    use nv_win_core::gpu::first_workload_model::{
-        run_tdr_path, run_workload, RollbackReport, WorkloadBuffers, WorkloadError,
-        WorkloadOutcome, WorkloadStage, FENCE_ID,
-    };
-
-    fn assert_rolled_back(outcome: &WorkloadOutcome, stage: WorkloadStage) {
-        match outcome {
-            WorkloadOutcome::FaultRolledBack {
-                stage: got,
-                rollback,
-            } => {
-                assert_eq!(*got, stage);
-                let k = stage.index();
-                assert_eq!(rollback.undone_len, k, "fault at {stage:?}");
-                for (i, undone) in rollback.undone_slice().iter().copied().enumerate() {
-                    assert_eq!(undone, WorkloadStage::ORDER[k - 1 - i]);
-                }
-                // Rollback-to-zero invariant: nothing live survives.
-                assert_eq!(rollback.gsp_handles_left, 0);
-                assert_eq!(rollback.hw_queues_left, 0);
-                assert!(!rollback.vidmm_alloc_live);
-            }
-            other => panic!("expected FaultRolledBack at {stage:?}, got {other:?}"),
-        }
-    }
-
-    fn assert_completed(outcome: &WorkloadOutcome) {
-        match outcome {
-            WorkloadOutcome::Completed(rep) => {
-                assert_eq!(rep.stage_count, WorkloadStage::ORDER.len());
-                assert_eq!(rep.bytes_copied, 4096);
-                assert!(rep.fill_verified);
-                assert_eq!(rep.fence_id, FENCE_ID);
-                assert_eq!(rep.irq_dpc_events, 1);
-                assert_eq!(rep.rollback, RollbackReport::empty());
-            }
-            other => panic!("expected Completed, got {other:?}"),
-        }
-    }
-
+fn fuzz_first_workload_fault_at_every_stage() {
+    use nv_win_core::gpu::first_workload_model::{run_workload, WorkloadBuffers, WorkloadStage};
     // Every fault stage on fresh buffers, plus the no-fault run.
+    // (One buffer per test fn: WorkloadBuffers is 528 KiB, and a debug
+    // test frame accumulating several by-value/temporary instances
+    // overflows the 2 MiB test-thread stack — P-Muse-19. Buffers are
+    // heap-boxed here as in `first_workload.rs`.)
     for stage in WorkloadStage::ORDER {
-        let mut buf = WorkloadBuffers::new();
+        let mut buf = Box::new(WorkloadBuffers::new());
         let outcome = run_workload(&mut buf, Some(stage)).expect("fault run must not Err");
-        assert_rolled_back(&outcome, stage);
+        wl_assert_rolled_back(&outcome, stage);
     }
-    {
-        let mut buf = WorkloadBuffers::new();
-        let outcome = run_workload(&mut buf, None).expect("clean run");
-        assert_completed(&outcome);
-    }
+    let mut buf = Box::new(WorkloadBuffers::new());
+    let outcome = run_workload(&mut buf, None).expect("clean run");
+    wl_assert_completed(&outcome);
+}
 
+#[test]
+fn fuzz_first_workload_reused_buffer_sequences() {
+    use nv_win_core::gpu::first_workload_model::{run_workload, WorkloadBuffers, WorkloadStage};
     // Seeded random fault sequence over REUSED buffers (tick-like replay):
     // a completed or rolled-back run must leave buffers reusable, and every
     // rolled-back run must still reach exactly zero live handles.
     let mut rng = XorShift::new(0xD0_0015);
-    let mut buf = WorkloadBuffers::new();
+    let mut buf = Box::new(WorkloadBuffers::new());
     for _ in 0..48 {
         let pick = rng.below(11);
         let fault = if pick == 10 {
@@ -4572,29 +4582,66 @@ fn fuzz_first_workload_fault_and_tdr_sequences() {
         };
         let outcome = run_workload(&mut buf, fault).expect("reused-buffer run must not Err");
         match fault {
-            None => assert_completed(&outcome),
-            Some(stage) => assert_rolled_back(&outcome, stage),
+            None => wl_assert_completed(&outcome),
+            Some(stage) => wl_assert_rolled_back(&outcome, stage),
         }
     }
+}
 
-    // Determinism: identical fault on two fresh buffer sets -> identical
-    // outcome; TDR path on a dirty buffer still recovers deterministically.
+#[test]
+fn fuzz_first_workload_determinism() {
+    use nv_win_core::gpu::first_workload_model::{run_workload, WorkloadBuffers, WorkloadStage};
+    // Identical fault on two fresh buffer sets -> identical outcome.
     for stage in WorkloadStage::ORDER {
-        let mut a = WorkloadBuffers::new();
-        let mut b = WorkloadBuffers::new();
+        let mut a = Box::new(WorkloadBuffers::new());
+        let mut b = Box::new(WorkloadBuffers::new());
         let ra = run_workload(&mut a, Some(stage)).expect("run a");
         let rb = run_workload(&mut b, Some(stage)).expect("run b");
         assert_eq!(ra, rb, "fault at {stage:?} must replay identically");
     }
-    let _ = WorkloadError::ByteMismatch; // error surface stays nameable
+}
+
+#[test]
+fn fuzz_first_workload_tdr_path() {
+    use nv_win_core::gpu::first_workload_model::{run_tdr_path, run_workload, WorkloadBuffers};
+    // TDR path on a dirty (previously run) buffer converges to the
+    // same recovered report as on a fresh buffer.
+    let mut buf = Box::new(WorkloadBuffers::new());
+    let _ = run_workload(&mut buf, None).expect("dirtying run");
     let rep1 = run_tdr_path(&mut buf).expect("tdr on dirty buffers");
-    let mut fresh = WorkloadBuffers::new();
+    let mut fresh = Box::new(WorkloadBuffers::new());
     let rep2 = run_tdr_path(&mut fresh).expect("tdr on fresh buffers");
     assert_eq!(rep1, rep2);
     assert!(rep1.hung_detected);
     assert!(rep1.tdr_steps >= 8);
     assert_eq!(rep1.recovered_fence, 0x2002);
     assert!(rep1.lifecycle_roundtrip);
+}
+
+#[test]
+fn fuzz_first_workload_small_stack_regression() {
+    use nv_win_core::gpu::first_workload_model::{run_tdr_path, run_workload, WorkloadBuffers};
+    // Regression (P-Muse-19) the whole workload + TDR path must run
+    // comfortably on a 384 KiB stack thread — the owned Run state
+    // lives in caller scratch (`WorkloadBuffers.run_owned`), not in a
+    // by-value stack frame, and the buffer is heap-boxed outside the
+    // thread and moved in (no 528 KiB temporary on the small stack).
+    // Measured debug call depth is 128-192 KiB; before the fix a
+    // by-value Run frame plus co-live stack buffers overflowed even
+    // the default 2 MiB test-thread stack.
+    let mut buf = Box::new(WorkloadBuffers::new());
+    let small_stack = std::thread::Builder::new()
+        .stack_size(384 * 1024)
+        .spawn(move || {
+            let done = run_workload(&mut buf, None).expect("clean run on small stack");
+            wl_assert_completed(&done);
+            let rep = run_tdr_path(&mut buf).expect("tdr on small stack");
+            assert!(rep.hung_detected && rep.lifecycle_roundtrip);
+        })
+        .expect("spawn small-stack thread");
+    small_stack
+        .join()
+        .expect("small-stack workload must not overflow");
 }
 
 #[test]

@@ -230,6 +230,12 @@ pub struct WorkloadBuffers {
     pub pt_arena: [u64; 4096],
     pub staging_pt: [u64; 4096],
     pub v1_pt_arena: [u64; V1_MIN_ARENA_WORDS],
+    /// Scratch for the run's owned (lifetime-free) state, fully
+    /// (re)initialized by every `run_*` call. Keeping it here —
+    /// instead of as a by-value `Run` local — keeps `run_with_path`'s
+    /// stack frame small; none of `RunOwned`'s fields implement
+    /// `Drop`, so overwriting the scratch needs no teardown.
+    run_owned: core::mem::MaybeUninit<RunOwned>,
 }
 
 impl WorkloadBuffers {
@@ -240,6 +246,7 @@ impl WorkloadBuffers {
             pt_arena: [0; 4096],
             staging_pt: [0; 4096],
             v1_pt_arena: [0; V1_MIN_ARENA_WORDS],
+            run_owned: core::mem::MaybeUninit::uninit(),
         }
     }
 }
@@ -512,13 +519,17 @@ fn check_fault(fault_at: Option<WorkloadStage>, stage: WorkloadStage) -> Result<
 
 /// Internal per-run state: every model instance plus the handles needed to
 /// tear each stage back down in reverse order.
-struct Run<'x> {
+/// Lifetime-free owned portion of [`Run`]: everything that does not
+/// borrow the caller's arena buffers. Lives in
+/// `WorkloadBuffers::run_owned` scratch so no stack frame carries it
+/// by value (the aggregate is tens of KiB). None of these field types
+/// implement `Drop`, so scratch reuse by overwrite is sound.
+struct RunOwned {
     phys: PhysicalMemory,
     phys_handle: Option<super::vram_vaspace_model::AllocationHandle>,
     vidmm: VidMmModel,
     vidmm_alloc: bool,
     upload_offset: u64,
-    sim: SimGpuDevice<'x>,
     gsp: FakeGspRm,
     bringup: ChannelBringupPlan,
     channel_live: bool,
@@ -534,12 +545,34 @@ struct Run<'x> {
     chid: u16,
     use_gsp: bool,
     pre_gsp_profile: Option<PreGspProfile>,
-    v1: Gm107PageTableBuilder<'x>,
     v1_mapped: bool,
-    staging: PageTableBuilder<'x>,
     staging_spans: [CoalescedSpan; MAX_COALESCED_SPANS],
     staging_span_count: usize,
     staging_mapped: bool,
+}
+
+/// One workload execution: the three arena-borrowing builders/sim
+/// (small, ~1.3 KiB total) plus a mutable borrow of the caller-owned
+/// [`RunOwned`] scratch. Field access to owned state goes through
+/// `DerefMut`, keeping the stage code unchanged.
+struct Run<'x> {
+    sim: SimGpuDevice<'x>,
+    v1: Gm107PageTableBuilder<'x>,
+    staging: PageTableBuilder<'x>,
+    owned: &'x mut RunOwned,
+}
+
+impl core::ops::Deref for Run<'_> {
+    type Target = RunOwned;
+    fn deref(&self) -> &RunOwned {
+        self.owned
+    }
+}
+
+impl core::ops::DerefMut for Run<'_> {
+    fn deref_mut(&mut self) -> &mut RunOwned {
+        self.owned
+    }
 }
 
 impl<'x> Run<'x> {
@@ -561,8 +594,9 @@ impl<'x> Run<'x> {
                             value: 0,
                         }; 64];
                         let spans = self
+                            .owned
                             .staging_spans
-                            .get(..self.staging_span_count)
+                            .get(..self.owned.staging_span_count)
                             .unwrap_or(&[]);
                         let _ = unmap_sg_spans(&mut self.staging, STAGE_VA, spans, &mut w);
                         self.staging_mapped = false;
@@ -570,8 +604,9 @@ impl<'x> Run<'x> {
                 }
                 WorkloadStage::HwQueueSignal => {
                     if self.hw_live {
-                        let _ = self.hw.destroy_queue(self.hw_queue);
-                        let _ = self.hw.destroy_context(self.hw_context);
+                        let (q, c) = (self.hw_queue, self.hw_context);
+                        let _ = self.hw.destroy_queue(q);
+                        let _ = self.hw.destroy_context(c);
                         self.hw_live = false;
                     }
                 }
@@ -701,21 +736,30 @@ fn run_with_path(
         }
     }
 
-    let mut run = Run {
+    // Arena-borrowing components first (disjoint field borrows), then
+    // the owned state is written into caller-owned scratch so this
+    // frame never carries the full Run by value.
+    let sim = SimGpuDevice::new(
+        &mut buf.vram,
+        VRAM_BASE_PA,
+        &mut buf.sysmem,
+        SYSMEM_BASE_PA,
+        &mut buf.pt_arena,
+        PT_ARENA_BASE_PA,
+        PdeAperture::SystemCoherent,
+    )?;
+    let v1 = Gm107PageTableBuilder::new(&mut buf.v1_pt_arena, V1_PT_PA)?;
+    let staging = PageTableBuilder::new(
+        &mut buf.staging_pt,
+        STAGING_PT_PA,
+        PdeAperture::SystemCoherent,
+    )?;
+    let owned = buf.run_owned.write(RunOwned {
         phys: PhysicalMemory::new(0, 65536, 16384, SYSMEM_BASE_PA, 65536)?,
         phys_handle: None,
         vidmm: VidMmModel::empty(),
         vidmm_alloc: false,
         upload_offset: 0,
-        sim: SimGpuDevice::new(
-            &mut buf.vram,
-            VRAM_BASE_PA,
-            &mut buf.sysmem,
-            SYSMEM_BASE_PA,
-            &mut buf.pt_arena,
-            PT_ARENA_BASE_PA,
-            PdeAperture::SystemCoherent,
-        )?,
         gsp: FakeGspRm::new(),
         bringup: ChannelBringupPlan::empty(),
         channel_live: false,
@@ -731,16 +775,16 @@ fn run_with_path(
         chid: 0,
         use_gsp: true,
         pre_gsp_profile: None,
-        v1: Gm107PageTableBuilder::new(&mut buf.v1_pt_arena, V1_PT_PA)?,
         v1_mapped: false,
-        staging: PageTableBuilder::new(
-            &mut buf.staging_pt,
-            STAGING_PT_PA,
-            PdeAperture::SystemCoherent,
-        )?,
         staging_spans: [CoalescedSpan::new(0, PAGE_SIZE_4K, PageSize::K4); MAX_COALESCED_SPANS],
         staging_span_count: 0,
         staging_mapped: false,
+    });
+    let mut run = Run {
+        sim,
+        v1,
+        staging,
+        owned,
     };
 
     run.use_gsp = path.is_gsp();
@@ -905,7 +949,7 @@ fn run_workload_inner(
             let facts = make_facts();
             let req = make_channel_req();
             run.bringup.build(&facts, &req)?;
-            let replies: ChannelReplyState = run.gsp.execute_bringup(&run.bringup)?;
+            let replies: ChannelReplyState = run.owned.gsp.execute_bringup(&run.owned.bringup)?;
             let cfg = run.bringup.to_ring_config(&replies)?;
             run.sim.register_channel(&cfg)?;
             run.ring.init(cfg)?;
@@ -1281,9 +1325,12 @@ fn run_workload_inner(
         }
         report.gp_entries_executed = step_report.gp_entries_executed;
         let mut notifies = NotificationList::empty();
-        let (observed, retired) =
-            run.sim
-                .poll_and_retire_channel(chid, &mut run.sched, &mut run.ring, &mut notifies)?;
+        let (observed, retired) = run.sim.poll_and_retire_channel(
+            chid,
+            &mut run.owned.sched,
+            &mut run.owned.ring,
+            &mut notifies,
+        )?;
         if observed != FENCE_ID || retired == 0 {
             return Err(WorkloadError::ByteMismatch);
         }
@@ -1439,8 +1486,9 @@ fn run_workload_inner(
         while run.irq.dequeue_dpc().is_some() {}
         // Hardware queue + context.
         if run.hw_live {
-            run.hw.destroy_queue(run.hw_queue)?;
-            run.hw.destroy_context(run.hw_context)?;
+            let (q, c) = (run.hw_queue, run.hw_context);
+            run.hw.destroy_queue(q)?;
+            run.hw.destroy_context(c)?;
             run.hw_live = false;
         }
         // RM channel teardown (GSP path only; the pre-GSP plan is pure
@@ -1459,8 +1507,9 @@ fn run_workload_inner(
                 value: 0,
             }; 64];
             let spans = run
+                .owned
                 .staging_spans
-                .get(..run.staging_span_count)
+                .get(..run.owned.staging_span_count)
                 .ok_or(WorkloadError::ByteMismatch)?;
             unmap_sg_spans(&mut run.staging, STAGE_VA, spans, &mut w)?;
             run.staging_mapped = false;
