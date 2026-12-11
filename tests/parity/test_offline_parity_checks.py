@@ -767,6 +767,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "synthetic_events_audit",
                 "gate_isolation_audit",
                 "pci_bus_touch_audit",
+                "debug_break_audit",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")
@@ -828,6 +829,11 @@ class RealCliInvocationTests(unittest.TestCase):
         )
         self.assertTrue(pci_touch["ok"], pci_touch)
         self.assertEqual(pci_touch["new_count"], 0)
+        dbg_break = next(
+            c for c in scorecard["checks"] if c["name"] == "debug_break_audit"
+        )
+        self.assertTrue(dbg_break["ok"], dbg_break)
+        self.assertEqual(dbg_break["new_count"], 0)
 
 
 class SyntheticEventsAndGateIsolationEntryTests(unittest.TestCase):
@@ -864,6 +870,19 @@ class SyntheticEventsAndGateIsolationEntryTests(unittest.TestCase):
         bad = dict(good, new_violations=[{"x": 1}])
         self.assertFalse(runner._pci_bus_touch_check_entry(bad, 1)["ok"])
         self.assertFalse(runner._pci_bus_touch_check_entry(dict(good, ok=False), 0)["ok"])
+
+    def test_debug_break_entry_ok_and_fail(self):
+        good = {"ok": True, "baseline_present": True,
+                "totals": {"sites": 10, "violations": 1,
+                           "baselined_violations": 1, "new_violations": 0},
+                "new_violations": []}
+        e = runner._debug_break_check_entry(good, 0)
+        self.assertEqual(e["name"], "debug_break_audit")
+        self.assertTrue(e["ok"])
+        self.assertEqual(e["violation_count"], 1)
+        bad = dict(good, new_violations=[{"x": 1}])
+        self.assertFalse(runner._debug_break_check_entry(bad, 1)["ok"])
+        self.assertFalse(runner._debug_break_check_entry(dict(good, ok=False), 0)["ok"])
 
 
 if __name__ == "__main__":

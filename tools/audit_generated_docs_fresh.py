@@ -114,6 +114,11 @@ GENERATED_DOCS: List[Dict[str, object]] = [
         "mode": "file",
     },
     {
+        "doc": "docs/DEBUG_BREAK_AUDIT.md",
+        "argv": ["tools/audit_debug_break_sites.py", "--markdown", "{out}"],
+        "mode": "file",
+    },
+    {
         "doc": "docs/KMD_WIRING_READINESS.md",
         "argv": ["tools/audit_kmd_readiness.py", "--markdown", "{out}"],
         "mode": "file",
