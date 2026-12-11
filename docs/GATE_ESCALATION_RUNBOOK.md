@@ -792,7 +792,12 @@ programmed offset in HANDOFF either way.
 ### Gate 6 umbrella — 6a–6d (proposed tokens `3`–`6`, fail closed today)
 
 **[A] Stages 6a–6d extend the exact-token stage file; every 6x
-token must fail closed on current builds.** Proposed tokens in
+token must fail closed on current builds.** (Core model
+namespace, distinct from file tokens: `Gate6Stage` codes 1–4 in
+`hw_gate.rs` — StaticScanout/FlipChain/CursorGammaModeset/
+Lifecycle — with `evaluate_gate6` exact-stage+epoch deny-by-
+default and KMD `consult_gate6` in PresentGate; no file-token
+mapping exists in the KMD yet.) Proposed tokens in
 the same `nvwin_g5_stage.txt`: `3` = 6a static scanout, `4` =
 6b flip chain + hardware vblank, `5` = 6c cursor/gamma/mode
 change, `6` = 6d lifecycle. Today `gate5_selector()` maps only

@@ -28,7 +28,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List
 
 # Gate-1-shaped discovery readbacks with the legacy selector off
 # (EvoGate a=0). Values mirror the documented vm_evidence excerpt
@@ -52,6 +52,39 @@ _TEMPLATE: Dict[str, str] = {
 }
 
 
+def generate_recorded_shape_0a186() -> str:
+    """Recorded-shape fixture from HANDOFF 0a186 (stage-1 run).
+
+    The retained ring (16,386 B, SHA-256 in HANDOFF 0a186)
+    contained ordinary DDI churn and **no** `G5Deny`/`EvoAlloc`/
+    `EvoKick` records (ring churn: absence is inconclusive for
+    those DDIs, but confirms heavy escape/context churn). Tag
+    counts are the HANDOFF-recorded census; field values are
+    zero except the recorded `SetRootPT` status-looking `a`
+    values. This is a shape pin, not verbatim recorded bytes.
+    """
+    lines: List[str] = []
+
+    def emit(tag: str, count: int, a: int = 0) -> None:
+        for _ in range(count):
+            lines.append(
+                f"{tag} a=0x{a:08x} b=0x00000000 c=0x00000000 d=0x00000000")
+
+    emit("DdiEscape", 44)
+    emit("WarpEsc", 44)
+    emit("CreateProc", 11)
+    emit("CreateDev", 11)
+    emit("CreateCtx", 11)
+    emit("DestrCtx", 10)
+    emit("KdAllocD", 22)
+    emit("KdPageOp", 20)
+    emit("CtrlInt2", 3)
+    emit("HwNoCh", 2)
+    for i in range(6):
+        emit("SetRootPT", 1, a=0xC000000C if i % 2 == 0 else 0xC000000E)
+    return "\n".join(lines) + "\n"
+
+
 def generate_deny_boot_klog(stage: int = 1, reason_code: int = 1) -> str:
     """Deterministic synthetic deny-only boot klog text."""
     if stage not in (1, 2):
@@ -73,9 +106,15 @@ def main(argv: "list[str] | None" = None) -> int:
                         help="G5Deny b= hw_gate reason (default: 1 NoOptIn)")
     parser.add_argument("--out", default=None,
                         help="write fixture to PATH (default: stdout)")
+    parser.add_argument("--recorded-0a186", action="store_true",
+                        help="emit the recorded-shape 0a186 fixture "
+                             "instead of the synthetic deny template")
     args = parser.parse_args(argv)
     try:
-        text = generate_deny_boot_klog(args.stage, args.reason_code)
+        text = (generate_recorded_shape_0a186()
+                if args.recorded_0a186
+                else generate_deny_boot_klog(args.stage,
+                                              args.reason_code))
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

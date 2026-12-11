@@ -59,10 +59,13 @@ Runs the local, offline-only parity scorecard:
   ``tools/pci_bus_touch_baseline.json``; WARN-only while the
   baseline file is absent)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
-- ``tests/parity/`` unittest suite — always invoked with the
-  ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
-  runner's own parity test skips itself inside the nested run and
-  ``--skip-cargo --json`` never recurses. Its timeout defaults to
+- ``tests/parity/`` unittest suite — invoked with
+  ``NVDRIVER_PARITY_RUN_CASCADE=1`` so cascade tests that spawn a
+  nested full parity/dashboard run execute on the scorecard path;
+  default discover skips them (G6-6 timing split, DS-W2 J4:
+  dashboard trio 697 s of an 1139 s loaded-host suite). Nested
+  cascades pop the opt-in and set ``NVDRIVER_OFFLINE_PARITY_RUNNER=1``
+  so ``--skip-cargo --json`` never recurses. Its timeout defaults to
   300 s and can be raised via ``NVDRIVER_PARITY_TIMEOUT_S`` (e.g.
   ``NVDRIVER_PARITY_TIMEOUT_S=1200`` under heavy host load); unset,
   unparsable, or non-positive values fall back to 300. No other
@@ -117,6 +120,13 @@ from typing import Dict, Iterable, List, Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PARITY_RUNNER_ENV = "NVDRIVER_OFFLINE_PARITY_RUNNER"
+# Opt-in for cascade tests that spawn a full nested parity/dashboard
+# run inside unittest discover (G6-6 timing split, DS-W2 J4 numbers:
+# dashboard trio alone 697 s of an 1139 s loaded-host suite). Default
+# discover skips them; the parity_tests check below sets this to "1"
+# so the scorecard path still runs them. Nested runs pop it and set
+# PARITY_RUNNER_ENV=1 as the recursion marker.
+CASCADE_ENV = "NVDRIVER_PARITY_RUN_CASCADE"
 # Env override for the nested parity_tests suite timeout (seconds);
 # see _parity_timeout_s. Default stays 300.
 PARITY_TIMEOUT_ENV = "NVDRIVER_PARITY_TIMEOUT_S"
@@ -1449,11 +1459,13 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_evo_constants_audit(repo),
         _check_inf_pci_ids(repo),
         _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
-        # Recursion guard: the parity suite contains this runner's own
-        # CLI test; the env guard makes it skip itself in nested runs.
+        # Cascade opt-in (G6-6): nested-parity/dashboard cascade tests
+        # skip in default discover; the scorecard path enables them
+        # here. Nested cascades pop this env and set the recursion
+        # guard instead, bounding depth at one nested scorecard.
         _check_unittest_suite(
             repo, "parity_tests", "tests/parity",
-            env_extra={PARITY_RUNNER_ENV: "1"},
+            env_extra={CASCADE_ENV: "1"},
             timeout=_parity_timeout_s(),
         ),
         _check_clean_room_tracked(repo),
