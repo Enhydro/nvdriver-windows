@@ -58,7 +58,11 @@ Runs the local, offline-only parity scorecard:
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
   runner's own parity test skips itself inside the nested run and
-  ``--skip-cargo --json`` never recurses.
+  ``--skip-cargo --json`` never recurses. Its timeout defaults to
+  300 s and can be raised via ``NVDRIVER_PARITY_TIMEOUT_S`` (e.g.
+  ``NVDRIVER_PARITY_TIMEOUT_S=1200`` under heavy host load); unset,
+  unparsable, or non-positive values fall back to 300. No other
+  check's timeout is affected.
 - Clean-room tracked-files check via read-only ``git ls-files -z``:
   zero tracked ``.sys`` / ``.exe`` / ``.dll`` / ``.bin`` / ``.fw`` /
   ``.cat`` / ``.pfx`` / ``.pvk`` files.
@@ -109,6 +113,10 @@ from typing import Dict, Iterable, List, Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PARITY_RUNNER_ENV = "NVDRIVER_OFFLINE_PARITY_RUNNER"
+# Env override for the nested parity_tests suite timeout (seconds);
+# see _parity_timeout_s. Default stays 300.
+PARITY_TIMEOUT_ENV = "NVDRIVER_PARITY_TIMEOUT_S"
+DEFAULT_PARITY_TIMEOUT_S = 300
 
 FORBIDDEN_TRACKED_EXTENSIONS = {
     ".sys",
@@ -1005,12 +1013,34 @@ def _unittest_detail(proc: subprocess.CompletedProcess) -> str:
     return f"Ran {ran} tests: {verdict}"
 
 
-def _check_unittest_suite(root: Path, name: str, start_dir: str,
-                          env_extra: Optional[Dict[str, str]] = None) -> Dict[str, object]:
+def _parity_timeout_s(env: Optional[Dict[str, str]] = None) -> int:
+    """Timeout (seconds) for the nested ``parity_tests`` suite.
+
+    Reads ``NVDRIVER_PARITY_TIMEOUT_S`` from ``env`` (default:
+    ``os.environ``); unset, unparsable, or non-positive values fall
+    back to ``DEFAULT_PARITY_TIMEOUT_S`` (300). Only the
+    ``parity_tests`` check uses this override; every other check
+    keeps its own timeout.
+    """
+    source = os.environ if env is None else env
+    raw = source.get(PARITY_TIMEOUT_ENV)
+    if raw is None:
+        return DEFAULT_PARITY_TIMEOUT_S
     try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_PARITY_TIMEOUT_S
+    return value if value > 0 else DEFAULT_PARITY_TIMEOUT_S
+
+
+def _check_unittest_suite(root: Path, name: str, start_dir: str,
+                          env_extra: Optional[Dict[str, str]] = None,
+                          timeout: Optional[int] = None) -> Dict[str, object]:
+    try:
+        kwargs = {} if timeout is None else {"timeout": timeout}
         proc = _run(
             [sys.executable, "-m", "unittest", "discover", "-s", start_dir],
-            root, env_extra=env_extra,
+            root, env_extra=env_extra, **kwargs,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return _entry(name, False, f"invocation failed: {exc}")
@@ -1389,6 +1419,7 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_unittest_suite(
             repo, "parity_tests", "tests/parity",
             env_extra={PARITY_RUNNER_ENV: "1"},
+            timeout=_parity_timeout_s(),
         ),
         _check_clean_room_tracked(repo),
         # Parity check 18 (WARN-only for now; see _handoff_structure_check_entry).
