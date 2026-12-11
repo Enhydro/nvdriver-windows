@@ -4,6 +4,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod le;
 pub mod wddm;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +27,22 @@ pub(crate) fn check(bytes: &[u8], expected: usize) -> Result<(), WireError> {
             actual: bytes.len(),
         })
     }
+}
+
+/// Map a bounds-checked [`le`] read miss to the decoder's length error.
+///
+/// Decoders call [`check`] first, so a miss is an internal invariant break;
+/// it reports the same `WireError::Length` payload as a size mismatch and
+/// never panics (`panic = "abort"` in the kernel).
+pub(crate) fn checked_read<T>(
+    value: Option<T>,
+    bytes: &[u8],
+    expected: usize,
+) -> Result<T, WireError> {
+    value.ok_or(WireError::Length {
+        expected,
+        actual: bytes.len(),
+    })
 }
 
 /// NVIDIA RM status codes (aligned 1:1 with `nv-rs-abi::NvStatus`).
@@ -110,12 +127,12 @@ impl Wire for PciInfo {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            domain: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
+            domain: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
             bus: bytes[4],
             slot: bytes[5],
             function: bytes[6],
-            vendor_id: u16::from_le_bytes(bytes[8..10].try_into().unwrap()),
-            device_id: u16::from_le_bytes(bytes[10..12].try_into().unwrap()),
+            vendor_id: checked_read(le::u16_at(bytes, 8), bytes, Self::SIZE)?,
+            device_id: checked_read(le::u16_at(bytes, 10), bytes, Self::SIZE)?,
         })
     }
 
@@ -151,13 +168,13 @@ impl Wire for RmControl {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_client: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-            h_object: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-            cmd: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-            flags: u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
-            params: u64::from_le_bytes(bytes[16..24].try_into().unwrap()),
-            params_size: u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[28..32].try_into().unwrap()),
+            h_client: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
+            h_object: checked_read(le::u32_at(bytes, 4), bytes, Self::SIZE)?,
+            cmd: checked_read(le::u32_at(bytes, 8), bytes, Self::SIZE)?,
+            flags: checked_read(le::u32_at(bytes, 12), bytes, Self::SIZE)?,
+            params: checked_read(le::u64_at(bytes, 16), bytes, Self::SIZE)?,
+            params_size: checked_read(le::u32_at(bytes, 24), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 28), bytes, Self::SIZE)?,
         })
     }
 
@@ -196,15 +213,15 @@ impl Wire for RmAlloc {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_root: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-            h_parent: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-            h_new: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-            class: u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
-            params: u64::from_le_bytes(bytes[16..24].try_into().unwrap()),
-            rights: u64::from_le_bytes(bytes[24..32].try_into().unwrap()),
-            params_size: u32::from_le_bytes(bytes[32..36].try_into().unwrap()),
-            flags: u32::from_le_bytes(bytes[36..40].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[40..44].try_into().unwrap()),
+            h_root: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
+            h_parent: checked_read(le::u32_at(bytes, 4), bytes, Self::SIZE)?,
+            h_new: checked_read(le::u32_at(bytes, 8), bytes, Self::SIZE)?,
+            class: checked_read(le::u32_at(bytes, 12), bytes, Self::SIZE)?,
+            params: checked_read(le::u64_at(bytes, 16), bytes, Self::SIZE)?,
+            rights: checked_read(le::u64_at(bytes, 24), bytes, Self::SIZE)?,
+            params_size: checked_read(le::u32_at(bytes, 32), bytes, Self::SIZE)?,
+            flags: checked_read(le::u32_at(bytes, 36), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 40), bytes, Self::SIZE)?,
         })
     }
 
@@ -240,10 +257,10 @@ impl Wire for RmFree {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_root: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-            h_parent: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-            h_object: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
+            h_root: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
+            h_parent: checked_read(le::u32_at(bytes, 4), bytes, Self::SIZE)?,
+            h_object: checked_read(le::u32_at(bytes, 8), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 12), bytes, Self::SIZE)?,
         })
     }
 

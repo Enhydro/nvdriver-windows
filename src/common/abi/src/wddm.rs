@@ -6,7 +6,7 @@
 //! - `NvlEscapeHeader` (`0x30` bytes) and `NvAdminIoctlHeader` (`0x0c` bytes, `0x08DE0008`)
 //!   verified from `621.47` `nvlddmkm.sys` (`0x140e4d0f0`) and `nvcuda64.dll` (`0x180283f40`, `0x18028511b`, `0x18041260c`).
 
-use crate::{check, Wire, WireError};
+use crate::{check, checked_read, le, Wire, WireError};
 
 /// REA-verified `DXGKDDI_INTERFACE_VERSION_*` constants accepted by `displib!DxgkInitialize`.
 pub const DXGKDDI_INTERFACE_VERSION_WDDM2_0: u32 = 0x5023;
@@ -123,10 +123,10 @@ impl Wire for PciResourceBar {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            bar_index: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-            flags: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-            physical_address: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
-            size: u64::from_le_bytes(bytes[16..24].try_into().unwrap()),
+            bar_index: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
+            flags: checked_read(le::u32_at(bytes, 4), bytes, Self::SIZE)?,
+            physical_address: checked_read(le::u64_at(bytes, 8), bytes, Self::SIZE)?,
+            size: checked_read(le::u64_at(bytes, 16), bytes, Self::SIZE)?,
         })
     }
 
@@ -330,13 +330,13 @@ impl Wire for RmAlloc21 {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_root: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-            h_parent: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-            h_new: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-            class: u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
-            params: u64::from_le_bytes(bytes[16..24].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
-            _pad: u32::from_le_bytes(bytes[28..32].try_into().unwrap()),
+            h_root: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
+            h_parent: checked_read(le::u32_at(bytes, 4), bytes, Self::SIZE)?,
+            h_new: checked_read(le::u32_at(bytes, 8), bytes, Self::SIZE)?,
+            class: checked_read(le::u32_at(bytes, 12), bytes, Self::SIZE)?,
+            params: checked_read(le::u64_at(bytes, 16), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 24), bytes, Self::SIZE)?,
+            _pad: checked_read(le::u32_at(bytes, 28), bytes, Self::SIZE)?,
         })
     }
 
@@ -373,13 +373,13 @@ impl Wire for RmDupObject {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_client: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-            h_parent: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-            h_object: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-            h_client_src: u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
-            h_object_src: u32::from_le_bytes(bytes[16..20].try_into().unwrap()),
-            flags: u32::from_le_bytes(bytes[20..24].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
+            h_client: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
+            h_parent: checked_read(le::u32_at(bytes, 4), bytes, Self::SIZE)?,
+            h_object: checked_read(le::u32_at(bytes, 8), bytes, Self::SIZE)?,
+            h_client_src: checked_read(le::u32_at(bytes, 12), bytes, Self::SIZE)?,
+            h_object_src: checked_read(le::u32_at(bytes, 16), bytes, Self::SIZE)?,
+            flags: checked_read(le::u32_at(bytes, 20), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 24), bytes, Self::SIZE)?,
         })
     }
 
@@ -414,11 +414,11 @@ impl Wire for RmShare {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_client: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-            h_object: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-            share_policy: u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[16..20].try_into().unwrap()),
-            _pad: u32::from_le_bytes(bytes[20..24].try_into().unwrap()),
+            h_client: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
+            h_object: checked_read(le::u32_at(bytes, 4), bytes, Self::SIZE)?,
+            share_policy: checked_read(le::u64_at(bytes, 8), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 16), bytes, Self::SIZE)?,
+            _pad: checked_read(le::u32_at(bytes, 20), bytes, Self::SIZE)?,
         })
     }
 
@@ -458,11 +458,11 @@ impl Wire for KmdAdapterInfo {
         let mut adapter_name = [0u8; 64];
         adapter_name.copy_from_slice(&bytes[0x50..0x90]);
         Ok(Self {
-            driver_version_num: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
+            driver_version_num: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
             reserved0: [
-                u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-                u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-                u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
+                checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+                checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+                checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
             ],
             branch_name,
             adapter_name,
@@ -506,14 +506,14 @@ impl Wire for KmdVramMemoryInfo {
 
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
-        let rd = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let rd = |o: usize| checked_read(le::u32_at(bytes, o), bytes, Self::SIZE);
         Ok(Self {
-            total_vram_kb: rd(0x00),
-            usable_vram_kb: rd(0x04),
-            free_vram_kb: rd(0x08),
-            reserved0: rd(0x0c),
-            shared_sysmem_kb: rd(0x10),
-            reserved1: [rd(0x14), rd(0x18), rd(0x1c), rd(0x20)],
+            total_vram_kb: rd(0x00)?,
+            usable_vram_kb: rd(0x04)?,
+            free_vram_kb: rd(0x08)?,
+            reserved0: rd(0x0c)?,
+            shared_sysmem_kb: rd(0x10)?,
+            reserved1: [rd(0x14)?, rd(0x18)?, rd(0x1c)?, rd(0x20)?],
         })
     }
 
@@ -551,14 +551,14 @@ impl Wire for NvAdminEnumAdapters {
 
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
-        let rd = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let rd = |o: usize| checked_read(le::u32_at(bytes, o), bytes, Self::SIZE);
         let mut adapter_ids = [0u32; 32];
         for (i, slot) in adapter_ids.iter_mut().enumerate() {
-            *slot = rd(0x08 + i * 4);
+            *slot = rd(0x08 + i * 4)?;
         }
         Ok(Self {
-            mode: rd(0x00),
-            adapter_count: rd(0x04),
+            mode: rd(0x00)?,
+            adapter_count: rd(0x04)?,
             adapter_ids,
         })
     }
@@ -593,11 +593,11 @@ impl Wire for RmConfigGet {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_client: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-            h_device: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-            index: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-            value: u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[16..20].try_into().unwrap()),
+            h_client: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
+            h_device: checked_read(le::u32_at(bytes, 4), bytes, Self::SIZE)?,
+            index: checked_read(le::u32_at(bytes, 8), bytes, Self::SIZE)?,
+            value: checked_read(le::u32_at(bytes, 12), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 16), bytes, Self::SIZE)?,
         })
     }
 
@@ -636,15 +636,15 @@ impl Wire for RmVidHeapControl {
         let mut data = [0u8; 144];
         data.copy_from_slice(&bytes[0x28..0xb8]);
         Ok(Self {
-            h_root: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            h_object_parent: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            function: u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-            h_vaspace: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
-            ivc_heap_number: u16::from_le_bytes(bytes[0x10..0x12].try_into().unwrap()),
-            _pad0: u16::from_le_bytes(bytes[0x12..0x14].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[0x14..0x18].try_into().unwrap()),
-            total: u64::from_le_bytes(bytes[0x18..0x20].try_into().unwrap()),
-            free: u64::from_le_bytes(bytes[0x20..0x28].try_into().unwrap()),
+            h_root: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            h_object_parent: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            function: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+            h_vaspace: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
+            ivc_heap_number: checked_read(le::u16_at(bytes, 0x10), bytes, Self::SIZE)?,
+            _pad0: checked_read(le::u16_at(bytes, 0x12), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 0x14), bytes, Self::SIZE)?,
+            total: checked_read(le::u64_at(bytes, 0x18), bytes, Self::SIZE)?,
+            free: checked_read(le::u64_at(bytes, 0x20), bytes, Self::SIZE)?,
             data,
         })
     }
@@ -684,13 +684,13 @@ impl Wire for RmI2cAccess {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_client: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            h_device: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            param_size: u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-            _pad0: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
-            param_struct_ptr: u64::from_le_bytes(bytes[0x10..0x18].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[0x18..0x1c].try_into().unwrap()),
-            _pad1: u32::from_le_bytes(bytes[0x1c..0x20].try_into().unwrap()),
+            h_client: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            h_device: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            param_size: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+            _pad0: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
+            param_struct_ptr: checked_read(le::u64_at(bytes, 0x10), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 0x18), bytes, Self::SIZE)?,
+            _pad1: checked_read(le::u32_at(bytes, 0x1c), bytes, Self::SIZE)?,
         })
     }
 
@@ -730,17 +730,17 @@ impl Wire for RmMapMemory {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_client: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            h_device: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            h_memory: u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-            h_memory_ctx: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
-            offset: u64::from_le_bytes(bytes[0x10..0x18].try_into().unwrap()),
-            length: u64::from_le_bytes(bytes[0x18..0x20].try_into().unwrap()),
-            linear_address: u64::from_le_bytes(bytes[0x20..0x28].try_into().unwrap()),
-            flags: u32::from_le_bytes(bytes[0x28..0x2c].try_into().unwrap()),
-            reserved: u32::from_le_bytes(bytes[0x2c..0x30].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[0x30..0x34].try_into().unwrap()),
-            _pad: u32::from_le_bytes(bytes[0x34..0x38].try_into().unwrap()),
+            h_client: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            h_device: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            h_memory: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+            h_memory_ctx: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
+            offset: checked_read(le::u64_at(bytes, 0x10), bytes, Self::SIZE)?,
+            length: checked_read(le::u64_at(bytes, 0x18), bytes, Self::SIZE)?,
+            linear_address: checked_read(le::u64_at(bytes, 0x20), bytes, Self::SIZE)?,
+            flags: checked_read(le::u32_at(bytes, 0x28), bytes, Self::SIZE)?,
+            reserved: checked_read(le::u32_at(bytes, 0x2c), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 0x30), bytes, Self::SIZE)?,
+            _pad: checked_read(le::u32_at(bytes, 0x34), bytes, Self::SIZE)?,
         })
     }
 
@@ -782,15 +782,15 @@ impl Wire for RmMapMemoryDma {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_client: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            h_device: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            h_dma: u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-            h_memory: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
-            offset: u64::from_le_bytes(bytes[0x10..0x18].try_into().unwrap()),
-            length: u64::from_le_bytes(bytes[0x18..0x20].try_into().unwrap()),
-            dma_offset: u64::from_le_bytes(bytes[0x20..0x28].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[0x28..0x2c].try_into().unwrap()),
-            flags: u32::from_le_bytes(bytes[0x2c..0x30].try_into().unwrap()),
+            h_client: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            h_device: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            h_dma: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+            h_memory: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
+            offset: checked_read(le::u64_at(bytes, 0x10), bytes, Self::SIZE)?,
+            length: checked_read(le::u64_at(bytes, 0x18), bytes, Self::SIZE)?,
+            dma_offset: checked_read(le::u64_at(bytes, 0x20), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 0x28), bytes, Self::SIZE)?,
+            flags: checked_read(le::u32_at(bytes, 0x2c), bytes, Self::SIZE)?,
         })
     }
 
@@ -828,13 +828,13 @@ impl Wire for RmUnmapMemoryDma {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_client: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            h_device: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            h_dma: u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-            h_memory: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
-            dma_offset: u64::from_le_bytes(bytes[0x10..0x18].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[0x18..0x1c].try_into().unwrap()),
-            flags: u32::from_le_bytes(bytes[0x1c..0x20].try_into().unwrap()),
+            h_client: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            h_device: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            h_dma: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+            h_memory: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
+            dma_offset: checked_read(le::u64_at(bytes, 0x10), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 0x18), bytes, Self::SIZE)?,
+            flags: checked_read(le::u32_at(bytes, 0x1c), bytes, Self::SIZE)?,
         })
     }
 
@@ -875,18 +875,18 @@ impl Wire for RmAllocContextDma2 {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_object_parent: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            h_sub_device: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            h_object_new: u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-            h_class: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
-            flags: u32::from_le_bytes(bytes[0x10..0x14].try_into().unwrap()),
-            selector: u32::from_le_bytes(bytes[0x14..0x18].try_into().unwrap()),
-            h_memory: u32::from_le_bytes(bytes[0x18..0x1c].try_into().unwrap()),
-            _pad0: u32::from_le_bytes(bytes[0x1c..0x20].try_into().unwrap()),
-            offset: u64::from_le_bytes(bytes[0x20..0x28].try_into().unwrap()),
-            limit: u64::from_le_bytes(bytes[0x28..0x30].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[0x30..0x34].try_into().unwrap()),
-            _pad1: u32::from_le_bytes(bytes[0x34..0x38].try_into().unwrap()),
+            h_object_parent: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            h_sub_device: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            h_object_new: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+            h_class: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
+            flags: checked_read(le::u32_at(bytes, 0x10), bytes, Self::SIZE)?,
+            selector: checked_read(le::u32_at(bytes, 0x14), bytes, Self::SIZE)?,
+            h_memory: checked_read(le::u32_at(bytes, 0x18), bytes, Self::SIZE)?,
+            _pad0: checked_read(le::u32_at(bytes, 0x1c), bytes, Self::SIZE)?,
+            offset: checked_read(le::u64_at(bytes, 0x20), bytes, Self::SIZE)?,
+            limit: checked_read(le::u64_at(bytes, 0x28), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 0x30), bytes, Self::SIZE)?,
+            _pad1: checked_read(le::u32_at(bytes, 0x34), bytes, Self::SIZE)?,
         })
     }
 
@@ -924,10 +924,10 @@ impl Wire for RmBindContextDma {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_client: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            h_channel: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            h_ctx_dma: u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
+            h_client: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            h_channel: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            h_ctx_dma: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
         })
     }
 
@@ -965,18 +965,18 @@ impl Wire for RmAllocMemory64 {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_root: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            h_object_parent: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            h_object_new: u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-            h_class: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
-            flags: u32::from_le_bytes(bytes[0x10..0x14].try_into().unwrap()),
-            _pad0: u32::from_le_bytes(bytes[0x14..0x18].try_into().unwrap()),
-            p_memory: u64::from_le_bytes(bytes[0x18..0x20].try_into().unwrap()),
-            limit: u64::from_le_bytes(bytes[0x20..0x28].try_into().unwrap()),
-            reserved0: u64::from_le_bytes(bytes[0x28..0x30].try_into().unwrap()),
-            reserved1: u64::from_le_bytes(bytes[0x30..0x38].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[0x38..0x3c].try_into().unwrap()),
-            _pad1: u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()),
+            h_root: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            h_object_parent: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            h_object_new: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+            h_class: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
+            flags: checked_read(le::u32_at(bytes, 0x10), bytes, Self::SIZE)?,
+            _pad0: checked_read(le::u32_at(bytes, 0x14), bytes, Self::SIZE)?,
+            p_memory: checked_read(le::u64_at(bytes, 0x18), bytes, Self::SIZE)?,
+            limit: checked_read(le::u64_at(bytes, 0x20), bytes, Self::SIZE)?,
+            reserved0: checked_read(le::u64_at(bytes, 0x28), bytes, Self::SIZE)?,
+            reserved1: checked_read(le::u64_at(bytes, 0x30), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 0x38), bytes, Self::SIZE)?,
+            _pad1: checked_read(le::u32_at(bytes, 0x3c), bytes, Self::SIZE)?,
         })
     }
 
@@ -1016,12 +1016,12 @@ impl Wire for RmAllocInlineHeader {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_root: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            h_parent: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            h_new: u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-            class: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
-            params_size: u32::from_le_bytes(bytes[0x10..0x14].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[0x14..0x18].try_into().unwrap()),
+            h_root: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            h_parent: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            h_new: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+            class: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
+            params_size: checked_read(le::u32_at(bytes, 0x10), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 0x14), bytes, Self::SIZE)?,
         })
     }
 
@@ -1054,11 +1054,11 @@ impl Wire for RmControlInlineHeader {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            h_client: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            h_object: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            cmd: u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-            params_size: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[0x10..0x14].try_into().unwrap()),
+            h_client: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            h_object: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            cmd: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+            params_size: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 0x10), bytes, Self::SIZE)?,
         })
     }
 
@@ -1137,21 +1137,21 @@ impl Wire for NvlEscapeHeader {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            signature: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            version: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            size: u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-            client_signature: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
-            escape_id: u32::from_le_bytes(bytes[0x10..0x14].try_into().unwrap()),
+            signature: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            version: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            size: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+            client_signature: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
+            escape_id: checked_read(le::u32_at(bytes, 0x10), bytes, Self::SIZE)?,
             reserved0: [
-                u32::from_le_bytes(bytes[0x14..0x18].try_into().unwrap()),
-                u32::from_le_bytes(bytes[0x18..0x1c].try_into().unwrap()),
-                u32::from_le_bytes(bytes[0x1c..0x20].try_into().unwrap()),
+                checked_read(le::u32_at(bytes, 0x14), bytes, Self::SIZE)?,
+                checked_read(le::u32_at(bytes, 0x18), bytes, Self::SIZE)?,
+                checked_read(le::u32_at(bytes, 0x1c), bytes, Self::SIZE)?,
             ],
-            context_id: u32::from_le_bytes(bytes[0x20..0x24].try_into().unwrap()),
+            context_id: checked_read(le::u32_at(bytes, 0x20), bytes, Self::SIZE)?,
             reserved1: [
-                u32::from_le_bytes(bytes[0x24..0x28].try_into().unwrap()),
-                u32::from_le_bytes(bytes[0x28..0x2c].try_into().unwrap()),
-                u32::from_le_bytes(bytes[0x2c..0x30].try_into().unwrap()),
+                checked_read(le::u32_at(bytes, 0x24), bytes, Self::SIZE)?,
+                checked_read(le::u32_at(bytes, 0x28), bytes, Self::SIZE)?,
+                checked_read(le::u32_at(bytes, 0x2c), bytes, Self::SIZE)?,
             ],
         })
     }
@@ -1191,9 +1191,9 @@ impl Wire for NvAdminIoctlHeader {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            adapter_id: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-            flags: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-            escape_size: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+            adapter_id: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
+            flags: checked_read(le::u32_at(bytes, 4), bytes, Self::SIZE)?,
+            escape_size: checked_read(le::u32_at(bytes, 8), bytes, Self::SIZE)?,
         })
     }
 
@@ -1252,10 +1252,10 @@ impl Wire for EscapeHeader {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            magic: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
-            op: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-            payload_size: u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-            status: u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
+            magic: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
+            op: checked_read(le::u32_at(bytes, 4), bytes, Self::SIZE)?,
+            payload_size: checked_read(le::u32_at(bytes, 8), bytes, Self::SIZE)?,
+            status: checked_read(le::u32_at(bytes, 12), bytes, Self::SIZE)?,
         })
     }
 
@@ -1688,17 +1688,17 @@ impl Wire for UmdPrivateAllocData {
 
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
-        let rd = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let rd = |o: usize| checked_read(le::u32_at(bytes, o), bytes, Self::SIZE);
         Ok(Self {
-            magic: rd(0x00),
-            umd_kind: rd(0x04),
-            size_bytes: u64::from_le_bytes(bytes[0x08..0x10].try_into().unwrap()),
-            width: rd(0x10),
-            height: rd(0x14),
-            pitch: rd(0x18),
-            format: rd(0x1c),
-            flags: rd(0x20),
-            prefer_vram: rd(0x24),
+            magic: rd(0x00)?,
+            umd_kind: rd(0x04)?,
+            size_bytes: checked_read(le::u64_at(bytes, 0x08), bytes, Self::SIZE)?,
+            width: rd(0x10)?,
+            height: rd(0x14)?,
+            pitch: rd(0x18)?,
+            format: rd(0x1c)?,
+            flags: rd(0x20)?,
+            prefer_vram: rd(0x24)?,
         })
     }
 
@@ -1740,14 +1740,14 @@ impl Wire for QueryGpuMmuCaps {
 
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
-        let rd = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let rd = |o: usize| checked_read(le::u32_at(bytes, o), bytes, Self::SIZE);
         Ok(Self {
-            flags: rd(0x00),
-            page_table_update_mode: rd(0x04),
-            va_bit_count: rd(0x08),
-            leaf_page_table_size_64k: rd(0x0c),
-            page_table_level_count: rd(0x10),
-            legacy_behaviors: rd(0x14),
+            flags: rd(0x00)?,
+            page_table_update_mode: rd(0x04)?,
+            va_bit_count: rd(0x08)?,
+            leaf_page_table_size_64k: rd(0x0c)?,
+            page_table_level_count: rd(0x10)?,
+            legacy_behaviors: rd(0x14)?,
         })
     }
 
@@ -1789,10 +1789,10 @@ impl Wire for KmdDriverVersion {
         let mut s = [0u8; 20];
         s.copy_from_slice(&bytes[0x10..0x24]);
         Ok(Self {
-            branch_major: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            branch_minor: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            wddm_version: u32::from_le_bytes(bytes[0x08..0x0c].try_into().unwrap()),
-            flags: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
+            branch_major: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            branch_minor: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            wddm_version: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
+            flags: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
             driver_string: s,
         })
     }
@@ -1832,9 +1832,9 @@ impl Wire for KmdPciLocation {
         after.copy_from_slice(&bytes[0x18..0x24]);
         Ok(Self {
             reserved_before_location: before,
-            domain: u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()),
-            bus: u32::from_le_bytes(bytes[0x10..0x14].try_into().unwrap()),
-            device: u32::from_le_bytes(bytes[0x14..0x18].try_into().unwrap()),
+            domain: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
+            bus: checked_read(le::u32_at(bytes, 0x10), bytes, Self::SIZE)?,
+            device: checked_read(le::u32_at(bytes, 0x14), bytes, Self::SIZE)?,
             reserved_after_location: after,
         })
     }
@@ -1872,10 +1872,10 @@ impl Wire for KmdFeatureMask {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            mask: u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
+            mask: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
             reserved: [
-                u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-                u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+                checked_read(le::u32_at(bytes, 4), bytes, Self::SIZE)?,
+                checked_read(le::u32_at(bytes, 8), bytes, Self::SIZE)?,
             ],
         })
     }
@@ -1898,7 +1898,7 @@ macro_rules! one_dword_query_wire {
             const SIZE: usize = 4;
             fn decode(bytes: &[u8]) -> Result<Self, WireError> {
                 check(bytes, Self::SIZE)?;
-                Ok(Self { $field: u32::from_le_bytes(bytes[..4].try_into().unwrap()) })
+                Ok(Self { $field: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)? })
             }
             fn encode(&self, bytes: &mut [u8]) -> Result<(), WireError> {
                 check(bytes, Self::SIZE)?;
@@ -1941,9 +1941,9 @@ impl Wire for KmdCudaUvaRange {
         check(bytes, Self::SIZE)?;
         Ok(Self {
             valid: bytes[0],
-            reserved: bytes[1..5].try_into().unwrap(),
-            va_start_le: bytes[5..13].try_into().unwrap(),
-            va_end_le: bytes[13..21].try_into().unwrap(),
+            reserved: checked_read(le::bytes_at::<4>(bytes, 1), bytes, Self::SIZE)?,
+            va_start_le: checked_read(le::bytes_at::<8>(bytes, 5), bytes, Self::SIZE)?,
+            va_end_le: checked_read(le::bytes_at::<8>(bytes, 13), bytes, Self::SIZE)?,
         })
     }
 
@@ -1991,7 +1991,7 @@ impl Wire for KmdRebarState {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            state: u32::from_le_bytes(bytes[..4].try_into().unwrap()),
+            state: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
         })
     }
 
@@ -2016,7 +2016,7 @@ impl Wire for KmdNvencCaps {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            sessions_max: u32::from_le_bytes(bytes[..4].try_into().unwrap()),
+            sessions_max: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
         })
     }
 
@@ -2089,10 +2089,10 @@ impl Wire for KmdCudaSyncObj {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            sync_handle: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            flags: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
-            fence_gpu_va: u64::from_le_bytes(bytes[0x08..0x10].try_into().unwrap()),
-            initial_value: u64::from_le_bytes(bytes[0x10..0x18].try_into().unwrap()),
+            sync_handle: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            flags: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
+            fence_gpu_va: checked_read(le::u64_at(bytes, 0x08), bytes, Self::SIZE)?,
+            initial_value: checked_read(le::u64_at(bytes, 0x10), bytes, Self::SIZE)?,
         })
     }
 
@@ -2122,8 +2122,8 @@ impl Wire for KmdCudaP2pCaps {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            peer_gpu_id: u32::from_le_bytes(bytes[0x00..0x04].try_into().unwrap()),
-            p2p_caps_mask: u32::from_le_bytes(bytes[0x04..0x08].try_into().unwrap()),
+            peer_gpu_id: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
+            p2p_caps_mask: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
         })
     }
 
@@ -2159,21 +2159,28 @@ impl Wire for KmdNvmlTelemetry {
 
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
-        let rd = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let rd = |o: usize| checked_read(le::u32_at(bytes, o), bytes, Self::SIZE);
         Ok(Self {
-            temp_c: rd(0x00),
-            power_mw: rd(0x04),
-            fan_pct: rd(0x08),
-            sm_clock_mhz: rd(0x0c),
-            mem_clock_mhz: rd(0x10),
-            power_limit_mw: rd(0x14),
-            pcie_gen: rd(0x18),
-            pcie_width: rd(0x1c),
-            vram_used_mb: rd(0x20),
-            vram_total_mb: rd(0x24),
-            pstate: rd(0x28),
-            ecc_errors: rd(0x2c),
-            reserved: [rd(0x30), rd(0x34), rd(0x38), rd(0x3c), rd(0x40), rd(0x44)],
+            temp_c: rd(0x00)?,
+            power_mw: rd(0x04)?,
+            fan_pct: rd(0x08)?,
+            sm_clock_mhz: rd(0x0c)?,
+            mem_clock_mhz: rd(0x10)?,
+            power_limit_mw: rd(0x14)?,
+            pcie_gen: rd(0x18)?,
+            pcie_width: rd(0x1c)?,
+            vram_used_mb: rd(0x20)?,
+            vram_total_mb: rd(0x24)?,
+            pstate: rd(0x28)?,
+            ecc_errors: rd(0x2c)?,
+            reserved: [
+                rd(0x30)?,
+                rd(0x34)?,
+                rd(0x38)?,
+                rd(0x3c)?,
+                rd(0x40)?,
+                rd(0x44)?,
+            ],
         })
     }
 
@@ -2224,15 +2231,15 @@ impl Wire for KmdNvmlUtilization {
 
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
-        let rd = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let rd = |o: usize| checked_read(le::u32_at(bytes, o), bytes, Self::SIZE);
         Ok(Self {
-            gpu_pct: rd(0x00),
-            mem_pct: rd(0x04),
-            enc_pct: rd(0x08),
-            dec_pct: rd(0x0c),
-            nvenc_sessions_max: rd(0x10),
-            status: rd(0x14),
-            reserved: [rd(0x18), rd(0x1c)],
+            gpu_pct: rd(0x00)?,
+            mem_pct: rd(0x04)?,
+            enc_pct: rd(0x08)?,
+            dec_pct: rd(0x0c)?,
+            nvenc_sessions_max: rd(0x10)?,
+            status: rd(0x14)?,
+            reserved: [rd(0x18)?, rd(0x1c)?],
         })
     }
 
@@ -2272,17 +2279,17 @@ impl Wire for CommonProcessAdapterInfo {
 
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
-        let rd = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+        let rd = |o: usize| checked_read(le::u32_at(bytes, o), bytes, Self::SIZE);
         let mut reserved = [0u32; 38];
         for (i, slot) in reserved.iter_mut().enumerate() {
-            *slot = rd(0x14 + i * 4);
+            *slot = rd(0x14 + i * 4)?;
         }
         Ok(Self {
-            adapter_id: rd(0x00),
-            gpu_id: rd(0x04),
-            chip_id: rd(0x08),
-            wddm_version: rd(0x0c),
-            flags: rd(0x10),
+            adapter_id: rd(0x00)?,
+            gpu_id: rd(0x04)?,
+            chip_id: rd(0x08)?,
+            wddm_version: rd(0x0c)?,
+            flags: rd(0x10)?,
             reserved,
         })
     }
