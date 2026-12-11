@@ -335,3 +335,45 @@ fn tdr_restart_recovers_same_chain() {
     assert_eq!(rep.flips_completed, 1); // only token 2 flipped
     assert_eq!(rep.rollback_terminal, Some(Terminal::Clean));
 }
+
+#[test]
+fn stop_drain_is_terminal_fresh_chain_required() {
+    // G5-5 hardening gate (75e564b): after DrainReason::Stop, further
+    // drains and restart_after_tdr refuse WrongState; only a fresh
+    // FlipChain::new (reset_fresh) re-arms. TDR drain stays restartable.
+    use crate::gpu::display::flip_chain_model::{DrainReason, FlipChainError};
+    let mut a = adapter();
+    let backing = crate::gpu::display::scanout_backing::ScanoutBacking {
+        alloc_id: 1,
+        gpu_va: 0x1_0000_0000,
+        pa: 0x10_0000,
+        size_bytes: 8294400,
+        pitch_bytes: 7680,
+    };
+    a.register_buffer(0, backing).unwrap();
+    a.note_resident(0, true).unwrap();
+    let token = a.submit_flip(0, 0x1_0000_0000, 7680).unwrap();
+    assert_eq!(a.drain(100, DrainReason::Stop), Ok(0)); // notify ops; token cancelled
+    assert_eq!(a.poll_completed(), Some((token, false)));
+    // Terminal: second drain and TDR-restart both refuse.
+    assert_eq!(
+        a.drain(200, DrainReason::Stop),
+        Err(FlipChainError::WrongState)
+    );
+    assert_eq!(
+        a.drain(200, DrainReason::TdrReset),
+        Err(FlipChainError::WrongState)
+    );
+    assert_eq!(a.restart_after_tdr(), Err(FlipChainError::WrongState));
+    assert_eq!(
+        a.submit_flip(0, 0x1_0000_0000, 7680),
+        Err(FlipChainError::Stopped)
+    );
+    // Fresh chain re-arms (D3/D0 re-entry shape).
+    a.reset_fresh().unwrap();
+    a.register_buffer(0, backing).unwrap();
+    a.note_resident(0, true).unwrap();
+    let token2 = a.submit_flip(0, 0x1_0000_0000, 7680).unwrap();
+    assert_eq!(a.on_hardware_vblank(300), Ok(1));
+    assert_eq!(a.poll_completed(), Some((token2, true)));
+}
