@@ -7,6 +7,7 @@ pub mod dp_aux;
 pub mod evo_core;
 pub mod evo_window;
 pub mod hdcp;
+pub mod scanout_plan;
 pub mod vrr_gsync;
 
 use crate::gpu::MmioAccess;

@@ -50,3 +50,12 @@ pub mod evo_window;
 ```
 
 No shared helper is needed. If the crate root later re-exports them, use the same module names. The temporary test crate used `#[path = "..."]` declarations and local imports; it did not require changes to the root workspace or crate dependencies.
+
+## Scanout plan
+
+**[A]** The encoders and the new `scanout_plan` module are now public submodules of `gpu::display`. The crate root supplies `no_std`, and each encoder and the planner forbid unsafe Rust. `plan_scanout` emits one Core modeset, then one Window update into separate caller buffers. It returns their populated dword counts. Fixed staging arrays keep both outputs intact on error and preserve their unused tails on success. The staging sizes come from the encoder packet lengths and are annotated in the source. [Planner](../src/nvidia/src/gpu/display/scanout_plan.rs).
+
+- **[A]** `ModeTiming` includes the existing `CoreModeset` and explicit Window control and update payloads. The caller chooses the route and supplies those values. The architecture must match the Core generation. The planner accepts pitch-linear XRGB8888 only, with nonzero surface dimensions equal to the active timing and totals at least as large as the active area. The Window encoder checks 64-byte pitch alignment, minimum bytes per row, and the encoded pitch limit.
+- **[A]** Ampere takes a nonzero ISO context DMA handle and its base. Checked subtraction of that base from the supplied display-accessible address produces the byte offset. The Window encoder requires a 256-byte-aligned offset that fits in the 32-bit shifted field. Offset zero is valid at a nonzero base. Blackwell passes the resolved 64-bit address to the C9+ encoder, which checks 16-byte alignment and the aperture bits. A zero surface address is rejected on either path. Binding or translating an arbitrary WDDM GPU VA into one of these forms remains the caller's responsibility.
+- **[V]** The scratch crate includes the modules beneath a `#![no_std]` root. It checks both 1080p60 packet streams dword-for-dword against the existing golden method order and surface payloads, using the 1080p60 raster coordinates for Core. Negative cases cover planner errors, reachable encoder validation errors, short buffers and unchanged outputs on failure.
+- **[A] NOT implemented:** channel allocation, method submission, or completion. Allocation range and residency, link setup, and hardware synchronization are outside this packet planner.
