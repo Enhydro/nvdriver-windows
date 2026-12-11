@@ -15,11 +15,11 @@ ControlInterrupt, QueryAdapterInfo polling, interrupt/DPC/vsync paths)
 and unguarded sites inside unbounded loops are violations (`hot_unguarded`,
 `loop_unguarded`), diffed against the reviewed baseline.
 
-Totals: 21 files scanned, 471 sites, 66 violations (66 baselined, 0 new, 0 stale baseline entries).
+Totals: 21 files scanned, 475 sites, 66 violations (66 baselined, 0 new, 0 stale baseline entries).
 
 | Cadence | Sites | Unguarded |
 |---|---:|---:|
-| helper | 209 | 198 |
+| helper | 213 | 202 |
 | init-once | 62 | 61 |
 | loop-body | 58 | 49 |
 | per-DDI-call | 125 | 58 |
@@ -90,10 +90,10 @@ Violation kinds: hot_unguarded=17, loop_unguarded=49. NOISY intrinsic caps parse
 | `kernel-wddm/src/gsp_session/ampere.rs` | 2046 | `ampere_evo_head_readback` | loop_unguarded | EvoHead | loop-body | `klog::record(b"EvoHead", id_tag, 0, u64::from(sor) << 32, st);` |
 | `kernel-wddm/src/gsp_session/ampere.rs` | 2074 | `ampere_evo_head_readback` | loop_unguarded | EvoHead | loop-body | `klog::record(` |
 | `kernel-wddm/src/gsp_session/ampere.rs` | 2134 | `ampere_evo_head_readback` | loop_unguarded | EvoHeadLk | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 2431 | `ampere_log_output` | loop_unguarded | AmpOutAct | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 2488 | `ampere_log_edid` | loop_unguarded | AmpEdRaw | loop-body | `klog::record_u64x2(b"AmpEdRaw", a, b);` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 2693 | `ampere_display_probe` | loop_unguarded | AmpDspCon | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 2944 | `ampere_rpc_r570` | loop_unguarded | AmpRpcRsp | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 3009 | `ampere_dump_scratch` | loop_unguarded | - | loop-body | `klog::record_u64x2(tag, u64::from_le_bytes(a), u64::from_le_bytes(b));` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 2520 | `ampere_log_output` | loop_unguarded | AmpOutAct | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 2577 | `ampere_log_edid` | loop_unguarded | AmpEdRaw | loop-body | `klog::record_u64x2(b"AmpEdRaw", a, b);` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 2782 | `ampere_display_probe` | loop_unguarded | AmpDspCon | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 3033 | `ampere_rpc_r570` | loop_unguarded | AmpRpcRsp | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 3098 | `ampere_dump_scratch` | loop_unguarded | - | loop-body | `klog::record_u64x2(tag, u64::from_le_bytes(a), u64::from_le_bytes(b));` |
 | `kernel-wddm/src/hw_exec.rs` | 624 | `ensure_gr_global_ctx` | loop_unguarded | GrOom | loop-body | `klog::record(b"GrOom", g as u64, gsz[g] as u64, 0, 0);` |
 | `kernel-wddm/src/hw_exec.rs` | 2025 | `submit_and_wait` | loop_unguarded | CePb | loop-body | `klog::record(` |
