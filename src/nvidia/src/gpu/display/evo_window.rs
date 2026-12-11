@@ -1,0 +1,313 @@
+#![forbid(unsafe_code)]
+
+//! Bounded EVO Window-channel XRGB8888 pitch-surface packet encoders.
+//!
+//! REA evidence is from the sibling nvdriver method encoder. This is packet encoding only;
+//! it does not allocate RM objects, map a WDDM allocation, submit a channel, or prove scanout.
+
+/// Errors are returned before any packet is written when input or output bounds are invalid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncodeError {
+    BufferTooSmall,
+    InvalidDimensions,
+    InvalidPitch,
+    InvalidAddress,
+    InvalidAperture,
+}
+
+/// XRGB surface geometry and already-resolved hardware ownership/control values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct XrgbSurface {
+    pub width: u16,
+    pub height: u16,
+    pub crop_width: u16,
+    pub crop_height: u16,
+    pub output_width: u16,
+    pub output_height: u16,
+    /// Byte pitch. Must be 64-byte aligned and fit the reference method field.
+    pub pitch_bytes: u32,
+    /// Payload for `WINDOW_SET_CONTROL`; caller must provide a REA-validated value.
+    pub control: u32,
+    /// Payload for Window `UPDATE`; caller must provide a REA-validated value.
+    pub update_flags: u32,
+}
+
+// source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:inc_method_hdr
+const fn method_header(method_byte_offset: u32) -> u32 {
+    (1 << 18) | (method_byte_offset & 0xfffc)
+}
+
+// source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:WIN_SET_CONTROL, WIN_SET_SIZE, WIN_SET_CROPPED_SIZE_IN, WIN_SET_SIZE_OUT, WIN_SET_STORAGE, WIN_SET_PARAMS, WIN_SET_PLANAR_STORAGE_0, WIN_UPDATE
+const WIN_SET_CONTROL: u32 = 0x0308;
+const WIN_SET_SIZE: u32 = 0x0224;
+const WIN_SET_CROPPED_SIZE_IN: u32 = 0x0298;
+const WIN_SET_SIZE_OUT: u32 = 0x02a4;
+const WIN_SET_STORAGE: u32 = 0x0228;
+const WIN_SET_PARAMS: u32 = 0x022c;
+const WIN_SET_PLANAR_STORAGE_0: u32 = 0x0230;
+const WIN_SET_CTX_DMA_ISO_0: u32 = 0x0240;
+const WIN_SET_OFFSET_ISO_0: u32 = 0x0260;
+const WIN_SET_SURFACE_ADDR_HI_ISO_0: u32 = 0x0658;
+const WIN_SET_SURFACE_ADDR_LO_ISO_0: u32 = 0x0670;
+const WIN_UPDATE: u32 = 0x0200;
+
+// source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:DRM_FORMAT_XRGB8888, drm_fourcc_to_nvdisp_format
+const XRGB8888_NV_FORMAT: u32 = 0xe6;
+// source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:pack_win_storage (C6+ pitch mode)
+const PITCH_STORAGE_C6_PLUS: u32 = 0;
+// source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:pack_win_planar_storage
+const PLANAR_PITCH_SHIFT: u32 = 6;
+const PLANAR_PITCH_MAX: u32 = 0x1fff;
+// source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:pack_c9_surface_addr
+const C9_ADDR_VALID: u32 = 1;
+const C9_ADDR_LO_MASK: u32 = !0xf;
+const C9_APERTURE_MASK: u32 = 0xc;
+
+fn validate(surface: &XrgbSurface, out_words: usize, need: usize) -> Result<(), EncodeError> {
+    if out_words < need {
+        return Err(EncodeError::BufferTooSmall);
+    }
+    if surface.width == 0
+        || surface.height == 0
+        || surface.crop_width == 0
+        || surface.crop_height == 0
+        || surface.output_width == 0
+        || surface.output_height == 0
+        || surface.crop_width > 0x7fff
+        || surface.crop_height > 0x7fff
+        || surface.output_width > 0x7fff
+        || surface.output_height > 0x7fff
+    {
+        return Err(EncodeError::InvalidDimensions);
+    }
+    let pitch_units = surface.pitch_bytes >> PLANAR_PITCH_SHIFT;
+    if surface.pitch_bytes & 0x3f != 0 || pitch_units == 0 || pitch_units > PLANAR_PITCH_MAX {
+        return Err(EncodeError::InvalidPitch);
+    }
+    if surface.pitch_bytes < (surface.width as u32) * 4 {
+        return Err(EncodeError::InvalidPitch);
+    }
+    Ok(())
+}
+
+fn put(out: &mut [u32], cursor: &mut usize, method: u32, value: u32) {
+    out[*cursor] = method_header(method);
+    out[*cursor + 1] = value;
+    *cursor += 2;
+}
+
+/// Encodes an Ampere/C6+ NvDisplay Window flip using context-DMA plus `address >> 8`.
+///
+/// This function intentionally names the supported generation narrowly: the pitch-storage
+/// payload differs on older C3/C5 classes. The C6+ value is [A]-corroborated by the oracle.
+pub fn encode_window_flip_pre_blackwell(
+    out: &mut [u32],
+    surface: &XrgbSurface,
+    context_dma_iso: u32,
+    surface_address: u64,
+) -> Result<usize, EncodeError> {
+    const WORDS: usize = 20;
+    validate(surface, out.len(), WORDS)?;
+    if surface_address & 0xff != 0 || surface_address >> 40 != 0 {
+        return Err(EncodeError::InvalidAddress);
+    }
+    let pitch_units = surface.pitch_bytes >> PLANAR_PITCH_SHIFT;
+    let mut n = 0;
+    put(out, &mut n, WIN_SET_CONTROL, surface.control);
+    put(
+        out,
+        &mut n,
+        WIN_SET_SIZE,
+        ((surface.height as u32) << 16) | surface.width as u32,
+    );
+    put(
+        out,
+        &mut n,
+        WIN_SET_CROPPED_SIZE_IN,
+        ((surface.crop_height as u32) << 16) | surface.crop_width as u32,
+    );
+    put(
+        out,
+        &mut n,
+        WIN_SET_SIZE_OUT,
+        ((surface.output_height as u32) << 16) | surface.output_width as u32,
+    );
+    put(out, &mut n, WIN_SET_STORAGE, PITCH_STORAGE_C6_PLUS);
+    put(out, &mut n, WIN_SET_PARAMS, XRGB8888_NV_FORMAT);
+    put(out, &mut n, WIN_SET_PLANAR_STORAGE_0, pitch_units);
+    put(out, &mut n, WIN_SET_CTX_DMA_ISO_0, context_dma_iso);
+    put(
+        out,
+        &mut n,
+        WIN_SET_OFFSET_ISO_0,
+        (surface_address >> 8) as u32,
+    );
+    put(out, &mut n, WIN_UPDATE, surface.update_flags);
+    Ok(n)
+}
+
+/// Encodes a Blackwell C9+ Window flip using a 64-bit surface address and aperture flags.
+///
+/// `aperture` must be one of the oracle's documented aperture encodings: VRAM `0x4`,
+/// coherent sysmem `0xc`, or noncoherent sysmem `0x0`. Other values fail closed.
+pub fn encode_window_flip_blackwell(
+    out: &mut [u32],
+    surface: &XrgbSurface,
+    surface_address: u64,
+    aperture: u32,
+) -> Result<usize, EncodeError> {
+    const WORDS: usize = 20;
+    validate(surface, out.len(), WORDS)?;
+    if surface_address == 0 || surface_address & 0xf != 0 {
+        return Err(EncodeError::InvalidAddress);
+    }
+    if !matches!(aperture, 0x0 | 0x4 | 0xc) {
+        return Err(EncodeError::InvalidAperture);
+    }
+    let pitch_units = surface.pitch_bytes >> PLANAR_PITCH_SHIFT;
+    let mut n = 0;
+    put(out, &mut n, WIN_SET_CONTROL, surface.control);
+    put(
+        out,
+        &mut n,
+        WIN_SET_SIZE,
+        ((surface.height as u32) << 16) | surface.width as u32,
+    );
+    put(
+        out,
+        &mut n,
+        WIN_SET_CROPPED_SIZE_IN,
+        ((surface.crop_height as u32) << 16) | surface.crop_width as u32,
+    );
+    put(
+        out,
+        &mut n,
+        WIN_SET_SIZE_OUT,
+        ((surface.output_height as u32) << 16) | surface.output_width as u32,
+    );
+    put(out, &mut n, WIN_SET_STORAGE, PITCH_STORAGE_C6_PLUS);
+    put(out, &mut n, WIN_SET_PARAMS, XRGB8888_NV_FORMAT);
+    put(out, &mut n, WIN_SET_PLANAR_STORAGE_0, pitch_units);
+    put(
+        out,
+        &mut n,
+        WIN_SET_SURFACE_ADDR_HI_ISO_0,
+        (surface_address >> 32) as u32,
+    );
+    put(
+        out,
+        &mut n,
+        WIN_SET_SURFACE_ADDR_LO_ISO_0,
+        (surface_address as u32 & C9_ADDR_LO_MASK) | (aperture & C9_APERTURE_MASK) | C9_ADDR_VALID,
+    );
+    put(out, &mut n, WIN_UPDATE, surface.update_flags);
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> XrgbSurface {
+        XrgbSurface {
+            width: 1920,
+            height: 1080,
+            crop_width: 1920,
+            crop_height: 1080,
+            output_width: 1920,
+            output_height: 1080,
+            pitch_bytes: 7680,
+            control: 0,
+            update_flags: 1,
+        }
+    }
+
+    fn hdr(method: u32) -> u32 {
+        (1 << 18) | (method & 0xfffc)
+    }
+
+    #[test]
+    fn ampere_packet_matches_oracle_method_order() {
+        let mut out = [0; 20];
+        let n = encode_window_flip_pre_blackwell(&mut out, &sample(), 0xbeef_0001, 0x2_1234_5600)
+            .unwrap();
+        assert_eq!(n, 20);
+        assert_eq!(
+            out,
+            [
+                hdr(0x0308),
+                0,
+                hdr(0x0224),
+                0x0438_0780,
+                hdr(0x0298),
+                0x0438_0780,
+                hdr(0x02a4),
+                0x0438_0780,
+                hdr(0x0228),
+                0,
+                hdr(0x022c),
+                0xe6,
+                hdr(0x0230),
+                120,
+                hdr(0x0240),
+                0xbeef_0001,
+                hdr(0x0260),
+                0x0212_3456,
+                hdr(0x0200),
+                1,
+            ]
+        );
+    }
+
+    #[test]
+    fn blackwell_packet_matches_oracle_method_order() {
+        let mut out = [0; 20];
+        let n = encode_window_flip_blackwell(&mut out, &sample(), 0x2_1234_5600, 0x4).unwrap();
+        assert_eq!(n, 20);
+        assert_eq!(
+            out,
+            [
+                hdr(0x0308),
+                0,
+                hdr(0x0224),
+                0x0438_0780,
+                hdr(0x0298),
+                0x0438_0780,
+                hdr(0x02a4),
+                0x0438_0780,
+                hdr(0x0228),
+                0,
+                hdr(0x022c),
+                0xe6,
+                hdr(0x0230),
+                120,
+                hdr(0x0658),
+                2,
+                hdr(0x0670),
+                0x1234_5605,
+                hdr(0x0200),
+                1,
+            ]
+        );
+    }
+
+    #[test]
+    fn errors_are_bounds_checked_and_do_not_write() {
+        let mut tiny = [0xdead_beef; 19];
+        assert_eq!(
+            encode_window_flip_pre_blackwell(&mut tiny, &sample(), 1, 0x100),
+            Err(EncodeError::BufferTooSmall)
+        );
+        assert!(tiny.iter().all(|x| *x == 0xdead_beef));
+        let mut out = [0xdead_beef; 20];
+        assert_eq!(
+            encode_window_flip_blackwell(&mut out, &sample(), 0x100, 0x8),
+            Err(EncodeError::InvalidAperture)
+        );
+        assert!(out.iter().all(|x| *x == 0xdead_beef));
+        assert_eq!(
+            encode_window_flip_pre_blackwell(&mut out, &sample(), 1, 0x101),
+            Err(EncodeError::InvalidAddress)
+        );
+    }
+}
