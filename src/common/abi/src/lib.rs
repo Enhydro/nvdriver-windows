@@ -6,6 +6,7 @@
 
 pub mod le;
 pub mod wddm;
+pub mod wddm_args;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WireError {

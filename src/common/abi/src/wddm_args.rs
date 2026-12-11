@@ -1,0 +1,272 @@
+//! Public-documentation argument layouts for display DDIs whose
+//! `DXGKARG_*` shapes were previously UNVERIFIED in this repo.
+//!
+//! Every field order/size below is taken from the cited Microsoft
+//! Learn reference page (evidence `[D]` public documentation); no
+//! numeric value is guessed. Where the pages do not pin a question
+//! (AdapterPerfData packing, MPO query types), the item is listed
+//! OPEN in `docs/WDDM_ARG_LAYOUTS.md` instead of being invented here.
+//!
+//! x64 layout assumed throughout (pointer = 8 bytes, `UINT`/`LONG` =
+//! 4 bytes, natural alignment, no packing pragmas documented on the
+//! cited pages except where noted). Pointer-shaped fields are opaque
+//! `u64` integers per crate convention.
+
+/// `DXGKARG_SETPALETTE` (d3dkmdt.h) — fields: VidPnSourceId, FirstEntry,
+/// NumEntries, pLookupTable (array of `D3DKMDT_PALETTEDATA` entries).
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmdt/ns-d3dkmdt-_dxgkarg_setpalette
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgSetPalette {
+    pub vid_pn_source_id: u32,
+    pub first_entry: u32,
+    pub num_entries: u32,
+    pub _pad0: u32,
+    pub lookup_table: u64,
+}
+
+/// `DXGKARG_SETPOINTERPOSITION` (d3dkmddi.h) — VidPnSourceId, X, Y, Flags.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_setpointerposition
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgSetPointerPosition {
+    pub vid_pn_source_id: u32,
+    pub x: i32,
+    pub y: i32,
+    pub flags: u32,
+}
+
+/// `DXGK_SETPOINTERPOSITIONFLAGS` bits (d3dkmddi.h): Visible=bit0,
+/// Procedural=bit1, Reserved rest zero.
+pub const SETPOINTERPOSITION_FLAG_VISIBLE: u32 = 1 << 0;
+pub const SETPOINTERPOSITION_FLAG_PROCEDURAL: u32 = 1 << 1;
+
+/// `DXGKARG_SETPOINTERSHAPE` (d3dkmddi.h) — Flags, Width, Height, Pitch,
+/// VidPnSourceId, pPixels, XHot, YHot.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_setpointershape
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgSetPointerShape {
+    pub flags: u32,
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub vid_pn_source_id: u32,
+    pub _pad0: u32,
+    pub pixels: u64,
+    pub x_hot: u32,
+    pub y_hot: u32,
+}
+
+/// `DXGK_POINTERFLAGS` bits (d3dkmddi.h): Monochrome=bit0, Color=bit1,
+/// MaskedColor=bit2, Reserved rest zero.
+pub const POINTER_FLAG_MONOCHROME: u32 = 1 << 0;
+pub const POINTER_FLAG_COLOR: u32 = 1 << 1;
+pub const POINTER_FLAG_MASKED_COLOR: u32 = 1 << 2;
+
+/// `DXGKARG_QUERYVIDPNHWCAPABILITY` (d3dkmddi.h) — hFunctionalVidPn,
+/// SourceId, TargetId, VidPnHWCaps (`D3DKMDT_VIDPN_HW_CAPABILITY`).
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_queryvidpnhwcapability
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgQueryVidPnHwCapability {
+    pub functional_vid_pn: u64,
+    pub source_id: u32,
+    pub target_id: u32,
+    pub vid_pn_hw_caps: u32,
+}
+
+/// `D3DKMDT_VIDPN_HW_CAPABILITY` bitfield bits (d3dkmdt.h): DriverRotation
+/// bit0, DriverScaling bit1, DriverCloning bit2, DriverColorConvert bit3,
+/// DriverLinkedAdapaterOutput bit4, DriverRemoteDisplay bit5. Bit set
+/// means the driver uses software/graphics-engine emulation; clear means
+/// display-pipeline hardware does it directly.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmdt/ns-d3dkmdt-_d3dkmdt_vidpn_hw_capability
+pub const VIDPN_HW_CAP_DRIVER_ROTATION: u32 = 1 << 0;
+pub const VIDPN_HW_CAP_DRIVER_SCALING: u32 = 1 << 1;
+pub const VIDPN_HW_CAP_DRIVER_CLONING: u32 = 1 << 2;
+pub const VIDPN_HW_CAP_DRIVER_COLOR_CONVERT: u32 = 1 << 3;
+pub const VIDPN_HW_CAP_DRIVER_LINKED_ADAPTER_OUTPUT: u32 = 1 << 4;
+pub const VIDPN_HW_CAP_DRIVER_REMOTE_DISPLAY: u32 = 1 << 5;
+
+/// `DXGKARG_RECOMMENDFUNCTIONALVIDPN` (d3dkmddi.h) — NumberOfVidPnTargets,
+/// pVidPnTargetPrioritizationVector, hRecommendedFunctionalVidPn,
+/// RequestReason, pPrivateDriverData, PrivateDriverDataSize.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_recommendfunctionalvidpn
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgRecommendFunctionalVidPn {
+    pub number_of_targets: u32,
+    pub _pad0: u32,
+    pub target_prioritization_vector: u64,
+    pub recommended_vid_pn: u64,
+    pub request_reason: u32,
+    pub _pad1: u32,
+    pub private_driver_data: u64,
+    pub private_data_size: u32,
+    pub _pad2: u32,
+}
+
+/// `DXGK_RECOMMENDFUNCTIONALVIDPN_REASON` values (d3dkmddi.h), in order:
+/// UNINITIALIZED=0, HOTKEY=1, USERMODE=2, FIRMWARE=3.
+pub const RECOMMEND_REASON_UNINITIALIZED: u32 = 0;
+pub const RECOMMEND_REASON_HOTKEY: u32 = 1;
+pub const RECOMMEND_REASON_USERMODE: u32 = 2;
+pub const RECOMMEND_REASON_FIRMWARE: u32 = 3;
+
+/// `DXGKARG_COMMITVIDPN` (d3dkmddi.h) — hFunctionalVidPn,
+/// AffectedVidPnSourceId, MonitorConnectivityChecks, hPrimaryAllocation,
+/// Flags (`DXGKARG_COMMITVIDPN_FLAGS`).
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_commitvidpn
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgCommitVidPn {
+    pub functional_vid_pn: u64,
+    pub affected_vid_pn_source_id: u32,
+    pub monitor_connectivity_checks: u32,
+    pub primary_allocation: u64,
+    pub flags: u32,
+    pub _pad0: u32,
+}
+
+/// `DXGKARG_COMMITVIDPN_FLAGS` bits (d3dkmddi.h): PathPowerTransition
+/// bit0, PathPoweredOff bit1, Reserved rest zero.
+pub const COMMITVIDPN_FLAG_PATH_POWER_TRANSITION: u32 = 1 << 0;
+pub const COMMITVIDPN_FLAG_PATH_POWERED_OFF: u32 = 1 << 1;
+
+/// `DXGK_CHILD_STATUS` (dispmprt.h) — Type, ChildUid, union at +0x08
+/// (HotPlug.Connected BOOLEAN / Rotation.Angle UCHAR /
+/// Miracast.Connected BOOLEAN + MiracastMonitorType). Mirrored as a
+/// `u32` value word: every union member starts at offset 8.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/ns-dispmprt-_dxgk_child_status
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkChildStatus {
+    pub r#type: u32,
+    pub child_uid: u32,
+    pub value: u32,
+}
+
+/// `DXGK_CHILD_STATUS_TYPE` values (dispmprt.h), in enum order:
+/// StatusUninitialized=0, StatusConnection=1, StatusRotation=2,
+/// StatusMiracastConnection=3.
+pub const CHILD_STATUS_UNINITIALIZED: u32 = 0;
+pub const CHILD_STATUS_CONNECTION: u32 = 1;
+pub const CHILD_STATUS_ROTATION: u32 = 2;
+pub const CHILD_STATUS_MIRACAST_CONNECTION: u32 = 3;
+
+/// `DXGK_ADAPTER_PERFDATA` (d3dkmdt.h) fields in documented order:
+/// MemoryFrequency, MaxMemoryFrequency, MaxMemoryFrequencyOC,
+/// MemoryBandwidth, PCIEBandwidth (all `ULONGLONG`), FanRPM, Power,
+/// Temperature (`ULONG`), PowerStateOverride (`UCHAR`).
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmdt/ns-d3dkmdt-_dxgk_adapter_perfdata
+///
+/// OPEN: the page shows no packing pragma or total size. Natural
+/// alignment gives size 0x38 here; the repo's earlier WDK-header
+/// measurement claimed `#pragma pack(1)` (0x35). Field offsets are
+/// identical under both; total size is listed OPEN in
+/// `docs/WDDM_ARG_LAYOUTS.md` and this struct asserts the natural
+/// layout only.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkAdapterPerfData {
+    pub memory_frequency: u64,
+    pub max_memory_frequency: u64,
+    pub max_memory_frequency_oc: u64,
+    pub memory_bandwidth: u64,
+    pub pcie_bandwidth: u64,
+    pub fan_rpm: u32,
+    pub power: u32,
+    pub temperature: u32,
+    pub power_state_override: u8,
+    pub _pad: [u8; 3],
+}
+
+// Compile-time layout proofs (x64, natural alignment).
+const _: () = assert!(core::mem::size_of::<DxgkArgSetPalette>() == 24);
+const _: () = assert!(core::mem::offset_of!(DxgkArgSetPalette, lookup_table) == 16);
+const _: () = assert!(core::mem::size_of::<DxgkArgSetPointerPosition>() == 16);
+const _: () = assert!(core::mem::offset_of!(DxgkArgSetPointerPosition, flags) == 12);
+const _: () = assert!(core::mem::size_of::<DxgkArgSetPointerShape>() == 40);
+const _: () = assert!(core::mem::offset_of!(DxgkArgSetPointerShape, pixels) == 24);
+const _: () = assert!(core::mem::offset_of!(DxgkArgSetPointerShape, y_hot) == 36);
+const _: () = assert!(core::mem::size_of::<DxgkArgQueryVidPnHwCapability>() == 24);
+const _: () = assert!(core::mem::offset_of!(DxgkArgQueryVidPnHwCapability, vid_pn_hw_caps) == 16);
+const _: () = assert!(core::mem::size_of::<DxgkArgRecommendFunctionalVidPn>() == 48);
+const _: () = assert!(core::mem::offset_of!(DxgkArgRecommendFunctionalVidPn, request_reason) == 24);
+const _: () = assert!(core::mem::size_of::<DxgkArgCommitVidPn>() == 32);
+const _: () = assert!(core::mem::offset_of!(DxgkArgCommitVidPn, flags) == 24);
+const _: () = assert!(core::mem::size_of::<DxgkChildStatus>() == 12);
+const _: () = assert!(core::mem::size_of::<DxgkAdapterPerfData>() == 0x38);
+const _: () = assert!(core::mem::offset_of!(DxgkAdapterPerfData, fan_rpm) == 0x28);
+const _: () = assert!(core::mem::offset_of!(DxgkAdapterPerfData, power_state_override) == 0x34);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::mem::{offset_of, size_of};
+
+    #[test]
+    fn documented_arg_layouts() {
+        // [D]/[V] Sizes and offsets exactly as documented on the cited pages.
+        assert_eq!(size_of::<DxgkArgSetPalette>(), 24);
+        assert_eq!(offset_of!(DxgkArgSetPalette, first_entry), 4);
+        assert_eq!(offset_of!(DxgkArgSetPalette, num_entries), 8);
+        assert_eq!(offset_of!(DxgkArgSetPalette, lookup_table), 16);
+
+        assert_eq!(size_of::<DxgkArgSetPointerPosition>(), 16);
+        assert_eq!(offset_of!(DxgkArgSetPointerPosition, x), 4);
+        assert_eq!(offset_of!(DxgkArgSetPointerPosition, y), 8);
+        assert_eq!(offset_of!(DxgkArgSetPointerPosition, flags), 12);
+
+        assert_eq!(size_of::<DxgkArgSetPointerShape>(), 40);
+        assert_eq!(offset_of!(DxgkArgSetPointerShape, width), 4);
+        assert_eq!(offset_of!(DxgkArgSetPointerShape, vid_pn_source_id), 16);
+        assert_eq!(offset_of!(DxgkArgSetPointerShape, x_hot), 32);
+
+        assert_eq!(size_of::<DxgkArgQueryVidPnHwCapability>(), 24);
+        assert_eq!(offset_of!(DxgkArgQueryVidPnHwCapability, source_id), 8);
+        assert_eq!(offset_of!(DxgkArgQueryVidPnHwCapability, target_id), 12);
+
+        assert_eq!(size_of::<DxgkArgRecommendFunctionalVidPn>(), 48);
+        assert_eq!(
+            offset_of!(DxgkArgRecommendFunctionalVidPn, recommended_vid_pn),
+            16
+        );
+        assert_eq!(
+            offset_of!(DxgkArgRecommendFunctionalVidPn, private_data_size),
+            40
+        );
+
+        assert_eq!(size_of::<DxgkArgCommitVidPn>(), 32);
+        assert_eq!(offset_of!(DxgkArgCommitVidPn, affected_vid_pn_source_id), 8);
+        assert_eq!(
+            offset_of!(DxgkArgCommitVidPn, monitor_connectivity_checks),
+            12
+        );
+        assert_eq!(offset_of!(DxgkArgCommitVidPn, primary_allocation), 16);
+
+        assert_eq!(size_of::<DxgkChildStatus>(), 12);
+        assert_eq!(offset_of!(DxgkChildStatus, value), 8);
+
+        assert_eq!(size_of::<DxgkAdapterPerfData>(), 0x38);
+        assert_eq!(offset_of!(DxgkAdapterPerfData, power), 0x2c);
+        assert_eq!(offset_of!(DxgkAdapterPerfData, temperature), 0x30);
+    }
+
+    #[test]
+    fn documented_flag_and_enum_values() {
+        // [D] Bit positions and enum ordinals as documented.
+        assert_eq!(SETPOINTERPOSITION_FLAG_VISIBLE, 0x1);
+        assert_eq!(SETPOINTERPOSITION_FLAG_PROCEDURAL, 0x2);
+        assert_eq!(POINTER_FLAG_MONOCHROME, 0x1);
+        assert_eq!(POINTER_FLAG_COLOR, 0x2);
+        assert_eq!(POINTER_FLAG_MASKED_COLOR, 0x4);
+        assert_eq!(VIDPN_HW_CAP_DRIVER_ROTATION, 1 << 0);
+        assert_eq!(VIDPN_HW_CAP_DRIVER_REMOTE_DISPLAY, 1 << 5);
+        assert_eq!(RECOMMEND_REASON_FIRMWARE, 3);
+        assert_eq!(COMMITVIDPN_FLAG_PATH_POWERED_OFF, 0x2);
+        assert_eq!(CHILD_STATUS_CONNECTION, 1);
+        assert_eq!(CHILD_STATUS_MIRACAST_CONNECTION, 3);
+    }
+}

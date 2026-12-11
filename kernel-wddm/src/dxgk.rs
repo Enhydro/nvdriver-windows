@@ -2266,7 +2266,25 @@ unsafe extern "system" fn dxgk_ddi_query_child_status(
         hpd_action as u64,
         0,
     );
-    unsafe { (*child_status).value = u8::from(connected) };
+    // Union member selected by Type (dispmprt.h DXGK_CHILD_STATUS):
+    // Connection -> HotPlug.Connected; Rotation -> Angle (0 = identity,
+    // this KMD never rotates); Miracast -> Connected = FALSE (no session).
+    // Other types leave the union untouched.
+    let status_type = unsafe { (*child_status).r#type };
+    match status_type {
+        nv_win_abi::wddm_args::CHILD_STATUS_CONNECTION => {
+            unsafe { (*child_status).value = u8::from(connected) };
+        }
+        // Rotation.Angle = 0 (identity; this KMD never rotates).
+        nv_win_abi::wddm_args::CHILD_STATUS_ROTATION => {
+            unsafe { (*child_status).value = 0 };
+        }
+        // Miracast.Connected = FALSE (no wireless session exists).
+        nv_win_abi::wddm_args::CHILD_STATUS_MIRACAST_CONNECTION => {
+            unsafe { (*child_status).value = 0 };
+        }
+        _ => {}
+    }
     klog::record(b"ChildStat", u64::from(uid), u64::from(connected), 0, 0);
     NtStatus::SUCCESS.raw()
 }
@@ -5578,28 +5596,157 @@ unsafe extern "system" fn dxgk_ddi_patch(_adapter: Pvoid, _args: Pvoid) -> NtSta
     NtStatus::SUCCESS.raw()
 }
 
-unsafe extern "system" fn dxgk_ddi_set_palette(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
-    // UNVERIFIED arg layout (no palette struct in repo sources): the
-    // handler stays an unwired no-op. No model call is made with
-    // invented inputs (see P-GLM-10 rework): color_cursor_model
-    // wiring waits for a measured palette-arg layout.
+unsafe extern "system" fn dxgk_ddi_set_palette(_adapter: Pvoid, args: Pvoid) -> NtStatusRaw {
+    // Layout now pinned [D] (see nv_win_abi::wddm_args::DxgkArgSetPalette):
+    // real args are bounds-checked and logged change-only; nothing is
+    // programmed (no palettized scanout path exists). Palette entries
+    // are arbitrary colors, so the monotonic gamma-ramp validator in
+    // color_cursor_model does not apply here and is not called.
+    if args.is_null() {
+        return NtStatus::SUCCESS.raw();
+    }
+    let parsed = unsafe {
+        core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgSetPalette>())
+    };
+    let end_ok = parsed
+        .first_entry
+        .checked_add(parsed.num_entries)
+        .is_some_and(|end| end <= 256);
+    let table_ok = parsed.num_entries == 0 || parsed.lookup_table != 0;
+    let code: u64 = if end_ok && table_ok {
+        1
+    } else if !end_ok {
+        2
+    } else {
+        3
+    };
+    static PALETTE_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let key = u64::from(parsed.vid_pn_source_id)
+        | ((parsed.first_entry as u64) << 32)
+        | ((parsed.num_entries as u64) << 40)
+        | (code << 56);
+    record_if_changed(
+        &PALETTE_LAST,
+        b"KdPalette",
+        key,
+        u64::from(parsed.vid_pn_source_id),
+        u64::from(parsed.first_entry),
+        u64::from(parsed.num_entries),
+        code,
+    );
     NtStatus::SUCCESS.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_set_pointer_position(
-    _adapter: Pvoid,
-    _args: Pvoid,
+    adapter: Pvoid,
+    args: Pvoid,
 ) -> NtStatusRaw {
-    // UNVERIFIED arg layout (no pointer-position struct in repo
-    // sources): unwired no-op, no scanout cursor path. No model call
-    // is made with invented inputs (see P-GLM-10 rework).
+    // Layout pinned [D] (nv_win_abi::wddm_args::DxgkArgSetPointerPosition):
+    // real X/Y/source/flags are classified by
+    // color_cursor_model::clip_cursor against the head-0 mode and
+    // logged change-only. Nothing is programmed (no scanout cursor
+    // path). Clip size uses the 64px model size as the classification
+    // assumption (the position args carry no size).
+    if args.is_null() || adapter.is_null() {
+        return NtStatus::SUCCESS.raw();
+    }
+    let parsed = unsafe {
+        core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgSetPointerPosition>())
+    };
+    let ctx = unsafe { &*adapter.cast::<WddmAdapterContext>() };
+    let mode = ctx.display.heads.first().map(|head| head.mode).unwrap_or(
+        nv_win_core::gpu::display::DisplayMode {
+            width: 1280,
+            height: 800,
+            refresh_hz: 60,
+            bits_per_pixel: 32,
+        },
+    );
+    let timing = nv_win_core::gpu::display::mpo_model::DisplayTiming {
+        width: mode.width,
+        height: mode.height,
+        refresh_millihz: mode.refresh_hz.saturating_mul(1000),
+        pixel_clock_khz: 0,
+    };
+    let (visibility, _clip) =
+        nv_win_core::gpu::display::color_cursor_model::clip_cursor(&timing, 64, parsed.x, parsed.y);
+    let vis_code = visibility as u64;
+    static PTRPOS_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let key = u64::from(parsed.vid_pn_source_id)
+        | ((parsed.x as u32 as u64) << 16)
+        | ((parsed.y as u32 as u64) << 48)
+        | ((parsed.flags as u64) << 8);
+    record_if_changed(
+        &PTRPOS_LAST,
+        b"KdPtrPos",
+        key ^ vis_code,
+        vis_code,
+        parsed.x as i64 as u64,
+        parsed.y as i64 as u64,
+        u64::from(parsed.vid_pn_source_id),
+    );
     NtStatus::SUCCESS.raw()
 }
 
-unsafe extern "system" fn dxgk_ddi_set_pointer_shape(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
-    // UNVERIFIED arg layout (no pointer-shape struct in repo sources):
-    // unwired no-op, no cursor surface can be bound. No model call is
-    // made with invented inputs (see P-GLM-10 rework).
+unsafe extern "system" fn dxgk_ddi_set_pointer_shape(_adapter: Pvoid, args: Pvoid) -> NtStatusRaw {
+    // Layout pinned [D] (nv_win_abi::wddm_args::DxgkArgSetPointerShape):
+    // real size/hotspot/format flags are validated by
+    // color_cursor_model::validate_pointer (surface = pPixels as the
+    // opaque nonzero id) and logged change-only. Nothing is programmed.
+    if args.is_null() {
+        return NtStatus::SUCCESS.raw();
+    }
+    let parsed = unsafe {
+        core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgSetPointerShape>())
+    };
+    let format = if parsed.flags & nv_win_abi::wddm_args::POINTER_FLAG_MONOCHROME != 0 {
+        nv_win_core::gpu::display::color_cursor_model::CursorFormat::XorMask
+    } else if parsed.flags & nv_win_abi::wddm_args::POINTER_FLAG_MASKED_COLOR != 0 {
+        nv_win_core::gpu::display::color_cursor_model::CursorFormat::PremulArgb8888
+    } else {
+        nv_win_core::gpu::display::color_cursor_model::CursorFormat::Argb8888
+    };
+    let width_u16 = match (u16::try_from(parsed.width), u16::try_from(parsed.x_hot)) {
+        (Ok(w), Ok(_x))
+            if u16::try_from(parsed.height).is_ok() && u16::try_from(parsed.y_hot).is_ok() =>
+        {
+            Some(w)
+        }
+        _ => None,
+    };
+    let code: u64 = match width_u16 {
+        None => 1, // BadSize (width/height/hotspot beyond u16 range)
+        Some(width) => {
+            let decision = nv_win_core::gpu::display::color_cursor_model::validate_pointer(
+                width,
+                format,
+                parsed.x_hot as u16,
+                parsed.y_hot as u16,
+                parsed.pixels,
+            );
+            match decision {
+                Ok(_) => 0,
+                Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadSize) => 1,
+                Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,
+                Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,
+                Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,
+            }
+        }
+    };
+    static PTRSHAPE_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let key = u64::from(parsed.vid_pn_source_id)
+        | ((parsed.flags as u64) << 8)
+        | ((parsed.width as u64) << 16)
+        | ((parsed.height as u64) << 40);
+    record_if_changed(
+        &PTRSHAPE_LAST,
+        b"KdPtrShp",
+        key ^ (code << 56),
+        code,
+        u64::from(parsed.width),
+        u64::from(parsed.height),
+        u64::from(parsed.vid_pn_source_id),
+    );
     NtStatus::SUCCESS.raw()
 }
 
@@ -5630,12 +5777,47 @@ unsafe extern "system" fn dxgk_ddi_close_allocation(_device: Pvoid, _args: Pvoid
 
 unsafe extern "system" fn dxgk_ddi_query_vid_pn_hw_capability(
     _adapter: Pvoid,
-    _args: Pvoid,
+    args: Pvoid,
 ) -> NtStatusRaw {
-    // Flip-capability answers decided by `present_model::query_hw_caps`.
-    // UNVERIFIED: the `DXGKARG_QUERYVIDPNHWCAPABILITY` argument layout is
-    // not measured in the permitted offline sources, so no capability
-    // fields are written yet; the model values are logged for the VM run.
+    // Layout pinned [D] (nv_win_abi::wddm_args::DxgkArgQueryVidPnHwCapability):
+    // real SourceId/TargetId are read and logged change-only, and the
+    // VidPnHWCaps word is explicitly written 0 (no driver-emulation
+    // claims: rotation/scaling/cloning/color-convert bits all clear,
+    // matching the present_model caps logged below). `mpo_model` stays
+    // unwired here: no MPO planes exist to validate (see P-GLM-10
+    // rework); calling it with constants would only pad the audit.
+    let caps_word: u32 = 0;
+    if !args.is_null() {
+        let parsed = unsafe {
+            core::ptr::read_unaligned(
+                args.cast::<nv_win_abi::wddm_args::DxgkArgQueryVidPnHwCapability>(),
+            )
+        };
+        unsafe {
+            core::ptr::write_unaligned(
+                args.cast::<u8>()
+                    .add(core::mem::offset_of!(
+                        nv_win_abi::wddm_args::DxgkArgQueryVidPnHwCapability,
+                        vid_pn_hw_caps
+                    ))
+                    .cast::<u32>(),
+                caps_word,
+            );
+        }
+        static HWCAP_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        let key = u64::from(parsed.source_id)
+            | ((parsed.target_id as u64) << 32)
+            | ((parsed.functional_vid_pn != 0) as u64) << 40;
+        record_if_changed(
+            &HWCAP_LAST,
+            b"KdHwCap",
+            key,
+            u64::from(parsed.source_id),
+            u64::from(parsed.target_id),
+            u64::from(caps_word),
+            u64::from(parsed.functional_vid_pn != 0),
+        );
+    }
     let caps = nv_win_core::gpu::display::present_model::query_hw_caps();
     klog::record(
         b"VidPnHW",
@@ -5644,9 +5826,6 @@ unsafe extern "system" fn dxgk_ddi_query_vid_pn_hw_capability(
         u64::from(caps.max_queued_flips),
         u64::from(caps.supports_overlay),
     );
-    // `mpo_model` stays unwired here: the MPO plane/caps inputs are not
-    // available (no scanout path, args layout UNVERIFIED), and calling it
-    // with constants would only pad the wiring audit.
     NtStatus::SUCCESS.raw()
 }
 

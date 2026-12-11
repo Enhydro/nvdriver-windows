@@ -14,7 +14,7 @@ use crate::klog;
 use crate::nt::Pvoid;
 use crate::nt::{ExAllocatePool2, NVWIN_POOL_TAG, POOL_FLAG_NON_PAGED};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use nv_win_abi::NtStatus;
 use nv_win_core::gpu::MmioAccess;
 
@@ -186,7 +186,41 @@ pub unsafe extern "system" fn is_supported_vidpn(_ctx: Pvoid, args: Pvoid) -> St
 /// the returned status is unchanged because the
 /// `DXGKARG_RECOMMENDFUNCTIONALVIDPN` handle layout is UNVERIFIED in
 /// the permitted offline sources, so no handle is written here.
-pub unsafe extern "system" fn recommend_functional_vidpn(ctx: Pvoid, _args: Pvoid) -> Status {
+pub unsafe extern "system" fn recommend_functional_vidpn(ctx: Pvoid, args: Pvoid) -> Status {
+    // Real args via the pinned layout (nv_win_abi::wddm_args): target
+    // count, request reason, private-data size and whether a
+    // recommended-VidPn handle was supplied, logged change-only.
+    // No handle is written (creating/pinning paths is execution this
+    // ticket does not do); status semantics are unchanged.
+    let (num_targets, reason, private_size, rec_nonnull) = if args.is_null() {
+        (0u32, 0u32, 0u32, false)
+    } else {
+        let parsed = unsafe {
+            core::ptr::read_unaligned(
+                args.cast::<nv_win_abi::wddm_args::DxgkArgRecommendFunctionalVidPn>(),
+            )
+        };
+        (
+            parsed.number_of_targets,
+            parsed.request_reason,
+            parsed.private_data_size,
+            parsed.recommended_vid_pn != 0,
+        )
+    };
+    static RECARG_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let rec_key = u64::from(num_targets)
+        | ((reason as u64) << 16)
+        | ((private_size as u64) << 24)
+        | ((rec_nonnull as u64) << 56);
+    super::super::record_if_changed(
+        &RECARG_LAST,
+        b"KdRecArg",
+        rec_key,
+        u64::from(num_targets),
+        u64::from(reason),
+        u64::from(private_size),
+        u64::from(rec_nonnull),
+    );
     let interface_present = if ctx.is_null() {
         false
     } else {
@@ -454,10 +488,31 @@ pub unsafe extern "system" fn enum_vidpn_cofunc_modality(ctx: Pvoid, args: Pvoid
 
 /// `DxgkDdiCommitVidPn`: single fixed mode, nothing to program (the firmware modeset is inherited).
 pub unsafe extern "system" fn commit_vidpn(_ctx: Pvoid, args: Pvoid) -> Status {
+    // Real args via the pinned layout
+    // (nv_win_abi::wddm_args::DxgkArgCommitVidPn): affected source,
+    // monitor-connectivity checks and flags are logged change-only.
+    // Nothing is programmed (no display-engine kicks this ticket).
     let src = if args.is_null() {
         0
     } else {
-        u64::from(unsafe { ptr::read_unaligned(args.cast::<u8>().add(8).cast::<u32>()) })
+        let parsed = unsafe {
+            core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgCommitVidPn>())
+        };
+        static COMMITF_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        let commit_key = u64::from(parsed.affected_vid_pn_source_id)
+            | ((parsed.flags as u64) << 32)
+            | ((parsed.monitor_connectivity_checks as u64) << 40)
+            | ((parsed.functional_vid_pn != 0) as u64) << 56;
+        super::super::record_if_changed(
+            &COMMITF_LAST,
+            b"KdCommitF",
+            commit_key,
+            u64::from(parsed.affected_vid_pn_source_id),
+            u64::from(parsed.flags),
+            u64::from(parsed.monitor_connectivity_checks),
+            u64::from(parsed.functional_vid_pn != 0),
+        );
+        u64::from(parsed.affected_vid_pn_source_id)
     };
     klog::record(b"KdCommit", src, 0, 0, 0);
     unsafe { klog::flush_to_file() };

@@ -1,0 +1,36 @@
+# WDDM DDI Argument Layouts (public Microsoft Learn documentation) [D]
+
+**[D]** Every layout in [`wddm_args.rs`](../src/common/abi/src/wddm_args.rs) is transcribed from the cited Microsoft Learn reference page for that structure (public documentation only; no proprietary material of any kind was used). x64 sizes assume pointer = 8 bytes and natural alignment. Anything the pages do not pin down is listed under OPEN below and is never guessed in code. **[D]**
+
+## Pinned layouts
+
+**[D]** Each row names the struct mirrored in `wddm_args.rs`, its field order from the Learn syntax block, and the resulting x64 size with the offsets asserted by compile-time layout proofs in that module. **[D]**
+
+| Struct | Source page | Fields in order | x64 size | Evidence |
+|---|---|---|---|---|
+| `DXGKARG_SETPALETTE` | d3dkmdt `ns-d3dkmdt-_dxgkarg_setpalette` | VidPnSourceId, FirstEntry, NumEntries, pLookupTable | 24 | [D] |
+| `DXGKARG_SETPOINTERPOSITION` | d3dkmddi `ns-d3dkmddi-_dxgkarg_setpointerposition` | VidPnSourceId, X, Y, Flags | 16 | [D] |
+| `DXGKARG_SETPOINTERSHAPE` | d3dkmddi `ns-d3dkmddi-_dxgkarg_setpointershape` | Flags, Width, Height, Pitch, VidPnSourceId, pPixels, XHot, YHot | 40 | [D] |
+| `DXGKARG_QUERYVIDPNHWCAPABILITY` | d3dkmddi `ns-d3dkmddi-_dxgkarg_queryvidpnhwcapability` | hFunctionalVidPn, SourceId, TargetId, VidPnHWCaps | 24 | [D] |
+| `D3DKMDT_VIDPN_HW_CAPABILITY` | d3dkmdt `ns-d3dkmdt-_d3dkmdt_vidpn_hw_capability` | bitfield word: DriverRotation, DriverScaling, DriverCloning, DriverColorConvert, DriverLinkedAdapaterOutput, DriverRemoteDisplay, Reserved | 4 | [D] |
+| `DXGKARG_RECOMMENDFUNCTIONALVIDPN` | d3dkmddi `ns-d3dkmddi-_dxgkarg_recommendfunctionalvidpn` | NumberOfVidPnTargets, pVidPnTargetPrioritizationVector, hRecommendedFunctionalVidPn, RequestReason, pPrivateDriverData, PrivateDriverDataSize | 48 | [D] |
+| `DXGKARG_COMMITVIDPN` | d3dkmddi `ns-d3dkmddi-_dxgkarg_commitvidpn` | hFunctionalVidPn, AffectedVidPnSourceId, MonitorConnectivityChecks, hPrimaryAllocation, Flags | 32 | [D] |
+| `DXGK_CHILD_STATUS` | dispmprt `ns-dispmprt-_dxgk_child_status` | Type, ChildUid, union{HotPlug.Connected, Rotation.Angle, Miracast.Connected+MiracastMonitorType} at +8 | 12 | [D] |
+| `DXGK_ADAPTER_PERFDATA` | d3dkmdt `ns-d3dkmdt-_dxgk_adapter_perfdata` | MemoryFrequency, MaxMemoryFrequency, MaxMemoryFrequencyOC, MemoryBandwidth, PCIEBandwidth, FanRPM, Power, Temperature, PowerStateOverride | 56 natural (see OPEN) | [D] |
+
+**[D]** Flag and enum values pinned by their pages: `DXGK_SETPOINTERPOSITIONFLAGS` Visible=bit0, Procedural=bit1; `DXGK_POINTERFLAGS` Monochrome=bit0, Color=bit1, MaskedColor=bit2; `D3DKMDT_VIDPN_HW_CAPABILITY` bits 0..5 in member order (bit set = driver-software emulation, clear = hardware direct); `DXGK_RECOMMENDFUNCTIONALVIDPN_REASON` UNINITIALIZED=0, HOTKEY=1, USERMODE=2, FIRMWARE=3; `DXGKARG_COMMITVIDPN_FLAGS` PathPowerTransition=bit0, PathPoweredOff=bit1; `DXGK_CHILD_STATUS_TYPE` StatusUninitialized=0, StatusConnection=1, StatusRotation=2, StatusMiracastConnection=3. **[D]**
+
+**[D]** `DXGK_QUERYADAPTERINFOTYPE` (d3dkmddi `ne-d3dkmddi-_dxgk_queryadapterinfotype`) enumerates values 0..48 with no MPO-specific member: the closest documented entries are `DXGKQAITYPE_SCANOUT_CAPS=33` and the perf-data family (NODEPERFDATA=24, ADAPTERPERFDATA=25, ADAPTERPERFDATA_CAPS=26). MPO capability answers therefore stay on the `QueryVidPnHWCapability` path (present_model caps), not on a QueryAdapterInfo type. **[D]**
+
+## Kernel wiring enabled by these layouts
+
+**[A]** Only handlers whose layouts are pinned above read real arguments now: `SetPalette` (bounds-checks FirstEntry+NumEntries ≤ 256 and a non-null table, logs change-only), `SetPointerPosition` (real X/Y/source classified by `color_cursor_model::clip_cursor`, change-only; clip size assumption documented in code), `SetPointerShape` (real size/hotspot/flags/pixels validated by `color_cursor_model::validate_pointer`, change-only), `QueryVidPnHWCapability` (real SourceId/TargetId logged change-only; caps word explicitly written 0), `RecommendFunctionalVidPn` (real target-count/reason/private-size logged change-only; no handle written), `CommitVidPn` (real affected-source/flags/connectivity-checks logged change-only), and `QueryChildStatus` (union member written per pinned Type). Nothing is programmed to hardware by any of these paths. **[A]**
+
+## OPEN
+
+- `DXGK_ADAPTER_PERFDATA` total size: the Learn page lists fields without a packing pragma or total size. Natural x64 layout is 0x38 (asserted in `wddm_args.rs`); the repo handler's earlier WDK-header measurement claimed `#pragma pack(1)` (0x35, gate `< 0x35`). Field offsets through PowerStateOverride at 0x34 are identical under both; the tail-padding question is OPEN and the handler's existing `< 0x35` gate is unchanged. OPEN.
+- MPO `DXGK_QUERYADAPTERINFOTYPE` values: none exist in the documented enumeration (0..48 checked). Any future MPO caps query type would need a documented value first. OPEN.
+- `D3DKMDT_MONITOR_CONNECTIVITY_CHECKS` numeric values (IGNORE/ENFORCE ordinals): the commit struct carries the field as `u32`; exact enum ordinals were not fetched for this slice. OPEN.
+- `DXGK_POINTERFLAGS` semantics beyond the three documented bits, and `DXGK_SETPOINTERPOSITIONFLAGS` Reserved-bit behavior: documented as must-be-zero; nothing further pinned. OPEN.
+- Whether dxgkrnl zero-initializes the `VidPnHWCaps` word before `QueryVidPnHWCapability`: not stated on the pages read; the handler now writes 0 explicitly so the result no longer depends on it. OPEN (behavioral).
+- Live execution of any wired handler on Windows (`[VM]`/`[H]`) remains UNVERIFIED. UNVERIFIED.
