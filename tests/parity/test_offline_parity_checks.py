@@ -30,6 +30,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _handoff_structure_check_entry,
     _inf_pci_ids_check_entry,
     _klog_tags_check_entry,
+    _model_wiring_check_entry,
     _panic_sites_baseline_check_entry,
     _provenance_check_entry,
     _pure_rust_invariants_check_entry,
@@ -395,6 +396,43 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertEqual(entry["violation_count"], 2)
         self.assertFalse(_panic_sites_baseline_check_entry(passing, 1)["ok"])
 
+    def test_model_wiring_entry_passes_with_unwired_models(self):
+        # Check #20: UNWIRED pure models are expected offline (models
+        # land before KMD wiring) and must not fail the scorecard.
+        passing = {
+            "ok": True,
+            "totals": {"WIRED": 0, "PARTIAL": 3, "UNWIRED": 21, "models": 24},
+            "models": [],
+        }
+        entry = _model_wiring_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "model_wiring_audit")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["total_models"], 24)
+        self.assertEqual(entry["wired_count"], 0)
+        self.assertEqual(entry["partial_count"], 3)
+        self.assertEqual(entry["unwired_count"], 21)
+        self.assertIn("unwired=21", entry["detail"])
+        self.assertTrue(summarize_checks([entry])["ok"])
+
+        too_few = dict(passing, totals={"WIRED": 0, "PARTIAL": 0, "UNWIRED": 5, "models": 5})
+        self.assertFalse(_model_wiring_check_entry(too_few, 0)["ok"])
+        self.assertFalse(_model_wiring_check_entry(passing, 1)["ok"])
+        self.assertFalse(_model_wiring_check_entry(dict(passing, ok=False), 0)["ok"])
+
+    def test_model_wiring_entry_derives_counts_from_models_list(self):
+        report = {
+            "ok": True,
+            "models": [
+                {"name": "a_model", "status": "WIRED"},
+                {"name": "b_model", "status": "PARTIAL"},
+                *[{"name": f"m{i}", "status": "UNWIRED"} for i in range(18)],
+            ],
+        }
+        entry = _model_wiring_check_entry(report, 0)
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["total_models"], 20)
+        self.assertEqual(entry["unwired_count"], 18)
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -441,10 +479,14 @@ class RealCliInvocationTests(unittest.TestCase):
                 "handoff_structure",
                 "cargo_test_workspace",
                 "panic_sites_baseline",
+                "model_wiring_audit",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")
         self.assertTrue(cargo["skipped"])
+        wiring = next(c for c in scorecard["checks"] if c["name"] == "model_wiring_audit")
+        self.assertTrue(wiring["ok"], wiring)
+        self.assertGreaterEqual(wiring["total_models"], 20)
 
 
 if __name__ == "__main__":

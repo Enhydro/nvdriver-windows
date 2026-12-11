@@ -47,6 +47,9 @@ Runs the local, offline-only parity scorecard:
   which must never be cargo-built by this runner).
 - ``tools/audit_panic_sites.py --baseline tools/panic_sites_baseline.json``
   (``"ok": true`` enforced: zero new panic/indexing sites vs baseline).
+- ``tools/audit_model_wiring.py --root <root> --json`` (valid JSON,
+  ``ok``, and ``total_models >= 20`` enforced; UNWIRED pure models do
+  not fail — offline models land before KMD wiring).
 
 Usage:
     python3 tools/run_offline_parity_checks.py [--skip-cargo] [--json]
@@ -650,6 +653,45 @@ def _check_panic_sites_baseline(root: Path) -> Dict[str, object]:
     )
 
 
+def _model_wiring_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed model-wiring audit report.
+
+    Pass condition (check #20): valid JSON with ``ok`` and at least
+    20 scanned models, zero tool errors. The WIRED/PARTIAL/UNWIRED
+    distribution is reported only: offline pure models routinely land
+    before their KMD wiring, so UNWIRED models must not fail the
+    scorecard.
+    """
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    models = report.get("models", []) if isinstance(report, dict) else []
+    if not isinstance(totals, dict):
+        totals = {}
+    if not isinstance(models, list):
+        models = []
+    total_models = totals.get("models", len(models))
+    wired = totals.get("WIRED", sum(1 for m in models if isinstance(m, dict) and m.get("status") == "WIRED"))
+    partial = totals.get("PARTIAL", sum(1 for m in models if isinstance(m, dict) and m.get("status") == "PARTIAL"))
+    unwired = totals.get("UNWIRED", sum(1 for m in models if isinstance(m, dict) and m.get("status") == "UNWIRED"))
+    ok = exit_code == 0 and report.get("ok") is True and isinstance(total_models, int) and total_models >= 20
+    return _entry(
+        "model_wiring_audit", ok,
+        f"models={total_models} wired={wired} partial={partial} unwired={unwired}",
+        exit_code,
+        total_models=total_models,
+        wired_count=wired,
+        partial_count=partial,
+        unwired_count=unwired,
+    )
+
+
+def _check_model_wiring(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "model_wiring_audit",
+        "tools/audit_model_wiring.py", _model_wiring_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+
+
 def _check_cargo(root: Path, skip_cargo: bool) -> Dict[str, object]:
     name = "cargo_test_workspace"
     if skip_cargo:
@@ -700,6 +742,9 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         # Check #19 (next free at authoring time; renumber at merge if
         # a concurrent check took this slot first).
         _check_panic_sites_baseline(repo),
+        # Check #20: model-to-KMD wiring coverage (distribution is
+        # informational; see _model_wiring_check_entry).
+        _check_model_wiring(repo),
     ]
     return build_scorecard(checks)
 

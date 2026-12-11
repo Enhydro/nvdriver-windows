@@ -73,6 +73,11 @@ GENERATED_DOCS: List[Dict[str, object]] = [
         "argv": ["tools/audit_klog_tags.py", "--markdown", "{out}"],
         "mode": "file",
     },
+    {
+        "doc": "docs/MODEL_WIRING_AUDIT.md",
+        "argv": ["tools/audit_model_wiring.py", "--markdown", "{out}"],
+        "mode": "file",
+    },
 ]
 
 UNCHECKABLE_DOCS = [

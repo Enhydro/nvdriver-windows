@@ -22,6 +22,10 @@ Aggregates the fast in-process offline auditors from ``tools/``
 - ``audit_generated_docs_fresh`` — Generated Docs Freshness
   (``docs/PARITY_STATUS.md`` itself is excluded there as
   self-referential)
+- ``audit_model_wiring`` — Model-to-KMD Wiring (informational:
+  the section passes when the scan completes over the full model
+  set; WIRED/PARTIAL/UNWIRED counts are reported monotonically,
+  since offline models land before KMD wiring)
 
 Usage:
     python3 tools/generate_parity_dashboard.py [--root <dir>] [--json]
@@ -49,6 +53,7 @@ import audit_cpl_abi  # noqa: E402
 import audit_display_ddis  # noqa: E402
 import audit_generated_docs_fresh  # noqa: E402
 import audit_klog_tags  # noqa: E402
+import audit_model_wiring  # noqa: E402
 import audit_umd_abi  # noqa: E402
 import audit_unlock_parity  # noqa: E402
 import audit_wddm_stubs  # noqa: E402
@@ -72,6 +77,7 @@ SECTION_NAMES = [
     "Docs Links",
     "Klog Tags",
     "Generated Docs Freshness",
+    "Model-to-KMD Wiring",
 ]
 
 DISCLAIMER = (
@@ -325,6 +331,36 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
             },
         )
 
+    def model_wiring_section() -> Dict[str, object]:
+        report = audit_model_wiring.audit_model_wiring(scan_root)
+        totals = report.get("totals", {})
+        models = report.get("models", [])
+        active = [
+            m for m in models
+            if isinstance(m, dict) and m.get("status") in ("WIRED", "PARTIAL")
+        ]
+        ok = bool(report.get("ok")) and totals.get("models", 0) >= 20
+        return make_section(
+            "Model-to-KMD Wiring", ok,
+            f"models={totals.get('models')} wired={totals.get('WIRED')} "
+            f"partial={totals.get('PARTIAL')} unwired={totals.get('UNWIRED')}",
+            details=[
+                f"{m['name']}: {m['status']} coverage={m['coverage']:.0%} "
+                f"call_sites={m['call_sites']}"
+                for m in active
+            ] + [
+                "UNWIRED models are offline-only by design until wired "
+                "into kernel-wddm; counts are informational, not a failure."
+            ],
+            data={
+                "total_models": totals.get("models"),
+                "wired_count": totals.get("WIRED"),
+                "partial_count": totals.get("PARTIAL"),
+                "unwired_count": totals.get("UNWIRED"),
+                "active_models": [m["name"] for m in active],
+            },
+        )
+
     collectors = [
         ("INF Hygiene", inf_section),
         ("Architecture & PCI Matrix", arch_section),
@@ -337,6 +373,7 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
         ("Docs Links", docs_section),
         ("Klog Tags", klog_section),
         ("Generated Docs Freshness", freshness_section),
+        ("Model-to-KMD Wiring", model_wiring_section),
     ]
     return [_safe_section(name, fn) for name, fn in collectors]
 

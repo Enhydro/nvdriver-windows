@@ -22,6 +22,7 @@ klog tag churn noted below, and docs-link growth from new docs.
 | `docs/KLOG_TAGS.md` | `python3 tools/audit_klog_tags.py --markdown docs/KLOG_TAGS.md` | Unique tags 311 → 310; sites 369 → 368; long (>8B) tags 69 → 67; 8B collisions 5 → 5; check violations 0 → 0 | Yes — tags `ForeignFl`/`ForeignPd` removed, `CtrlInt3` added (net −1 unique / −1 site) |
 | `docs/HANDOFF_STRUCTURE_AUDIT.md` | `python3 tools/audit_handoff_structure.py --markdown` (stdout redirected to file) | New: FAIL ordering (entries=157, duplicates=0, out_of_order=3, unnumbered=3), unresolved refs 22/26, unknown tags=1, `[VM]`/`[H]` violations=67, weak claims=41 | New file |
 | `docs/PARITY_STATUS.md` | `python3 tools/generate_parity_dashboard.py --write docs/PARITY_STATUS.md` | Overall PASS 10/10 → PASS 10/10; Docs Links files 26 checked 35 → files 30 checked 95, broken 0 → 0; Klog Tags unique 309 sites 367 → 310 / 368; other 8 section summaries unchanged | Yes — regenerated last, reflects all rows above |
+| `docs/MODEL_WIRING_AUDIT.md` | `python3 tools/audit_model_wiring.py --markdown docs/MODEL_WIRING_AUDIT.md` | New in D6 (22 models: WIRED 0, PARTIAL 3, UNWIRED 19); refreshed at `b830832` (24 models: WIRED 0, PARTIAL 3, UNWIRED 21); registered in the freshness gate in D7 | Fresh at registration — regeneration byte-identical |
 
 Notes:
 

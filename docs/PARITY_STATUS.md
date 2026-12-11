@@ -2,7 +2,7 @@
 
 Aggregated offline audit status. Evidence tags: `[A]` static mechanical audits, `[V]` offline test verification. Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
 
-Overall: **PASS** (10/10 sections passing)
+Overall: **PASS** (12/12 sections passing)
 
 | Section | Status | Summary |
 |---|---|---|
@@ -14,8 +14,10 @@ Overall: **PASS** (10/10 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=31 checked=101 broken=0 |
-| Klog Tags | PASS | unique=310 sites=368 violations=0 |
+| Docs Links | PASS | files=58 checked=255 broken=0 |
+| Klog Tags | PASS | unique=319 sites=399 violations=0 |
+| Generated Docs Freshness | PASS | checked=8 stale=0 |
+| Model-to-KMD Wiring | PASS | models=24 wired=0 partial=3 unwired=21 |
 
 ## INF Hygiene
 
@@ -66,13 +68,27 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=31 checked=101 broken=0
+Status: **PASS** — files=58 checked=255 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=310 sites=368 violations=0
-- long_tags (>8 bytes, warnings): 67
+Status: **PASS** — unique=319 sites=399 violations=0
+- long_tags (>8 bytes, warnings): 68
 - 8-byte-prefix collisions (warnings): 5
 - unresolved param-tag calls: 2
+
+## Generated Docs Freshness
+
+Status: **PASS** — checked=8 stale=0
+- uncheckable: docs/PARITY_STATUS.md
+- uncheckable: docs/HANDOFF_STRUCTURE_AUDIT.md
+
+## Model-to-KMD Wiring
+
+Status: **PASS** — models=24 wired=0 partial=3 unwired=21
+- evo_ring: PARTIAL coverage=15% call_sites=2
+- fence_tracker: PARTIAL coverage=18% call_sites=3
+- head_readback: PARTIAL coverage=26% call_sites=18
+- UNWIRED models are offline-only by design until wired into kernel-wddm; counts are informational, not a failure.
 
 Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.

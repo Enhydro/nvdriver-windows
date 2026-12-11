@@ -88,7 +88,7 @@ class RealRepoCliTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr)
         report = json.loads(proc.stdout)
         self.assertTrue(report["overall_ok"])
-        self.assertEqual(len(report["sections"]), 11)
+        self.assertEqual(len(report["sections"]), len(SECTION_NAMES))
         self.assertEqual(
             {s["name"] for s in report["sections"]}, set(SECTION_NAMES)
         )
@@ -96,6 +96,16 @@ class RealRepoCliTests(unittest.TestCase):
         by_name = {s["name"]: s for s in report["sections"]}
         self.assertGreaterEqual(by_name["Architecture & PCI Matrix"]["data"]["arch_count"], 11)
         self.assertGreaterEqual(by_name["Architecture & PCI Matrix"]["data"]["pci_matched"], 95)
+        wiring = by_name["Model-to-KMD Wiring"]
+        self.assertTrue(wiring["ok"], wiring)
+        self.assertGreaterEqual(wiring["data"]["total_models"], 20)
+        self.assertEqual(
+            wiring["data"]["wired_count"]
+            + wiring["data"]["partial_count"]
+            + wiring["data"]["unwired_count"],
+            wiring["data"]["total_models"],
+        )
+        self.assertIn("head_readback", wiring["data"]["active_models"])
 
     def test_cli_markdown_real_repo(self):
         proc = self.run_cli("--markdown")
