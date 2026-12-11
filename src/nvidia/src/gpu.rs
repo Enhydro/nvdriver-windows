@@ -44,6 +44,7 @@ pub mod vbios_rom;
 pub mod video_engine_model;
 pub mod video_falcon;
 pub mod vidmm_model;
+pub mod vram_vaspace_model;
 
 use crate::hardware;
 use chip_arch::{ArchFamily, BootId, NV_PMC_BOOT_0, NV_PMC_BOOT_42};
