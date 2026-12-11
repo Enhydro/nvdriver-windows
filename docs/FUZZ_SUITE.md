@@ -36,7 +36,8 @@ multi-byte corruptions.
 
 `src/common/abi/tests/escape_diff.rs` (P-Muse-16) — differential
 tests for the pure decoders extracted from the kernel admin/hw_exec
-paths into `nv_win_abi::{escape_params, rpc_reply, user_range}`:
+paths into `nv_win_abi::{escape_params, rpc_reply, user_range}`
+(plus the `wddm_args` documented-layout differential, P-Muse-17):
 each extracted function is compared byte-for-byte against a
 transcription of the former inline kernel implementation (oracle)
 over structured grids (counts, lengths, entry tables, status
@@ -73,6 +74,20 @@ return `INVALID_ARGUMENT`.
   `ga10x_gsp::find_vbios_bit_offset` / `parse_riscv_bootloader`,
   `ga10x_fwsec::parse_fwsec`, `dcb::parse_dcb4x`, `fsp::parse_fmc`,
   `ga10x_booter::parse`, `ga10x_bootloader::parse`,
+- `vbios_rom` (P-Muse-17): PROM window `open`/`read_dword`/`finish`
+  against a sparse fake MMIO — scripted visible/shadowed/IFR v1+v3/
+  bad-directory/bad-offset windows plus 256 random sparse windows
+  (Ok offsets asserted in-window at a `0xAA55` signature);
+  `read_dword` window arithmetic oracle over hostile `Prom` values;
+- `display/dp_aux` (P-Muse-17): `DpcdCaps::parse` oracle,
+  `is_link_trained` rule oracle over lane/align grids,
+  `dp_aux_read`/`dp_aux_write` validation fail-closed oracle (no
+  MMIO touched) plus scripted-fake happy paths (ADDR/CTRL/DATA word
+  sequences, NACK/timeout surfaces);
+- `gsp_transport` ring pages + `rmapi::controls` fill (P-Muse-17):
+  `write_ring_pages`/`read_ring_pages` differential oracles over
+  wrap-around page math incl. round-trips; `fill_gr_info_entries`
+  index-preservation/determinism/spec-constant arms;
   `ga10x_r570::parse_msg_element`, `GspElfImage::parse` (four
   architectures, both cc modes);
 - `gsp_sequencer::Command::decode` (random input plus every opcode
@@ -295,6 +310,21 @@ software reference executor:
   `PageTableBuilder`, plus misaligned/zero-length spans, misaligned
   and VA-window-overflow bases, and tiny write buffers. One known
   panic is recorded below (`DmaMask::covers(0, 0)`).
+- `fence_tracker` (P-Muse-17): `is_stale` wrap-rule oracle (grid +
+  1024 random pairs); seeded submit/raise/accept/reset sequences
+  against an independent oracle state machine, incl. out-of-range
+  nodes (untracked = always accepted, never stored);
+- `fifo` (P-Muse-17): `ccsr_binding` / `runlist_command` /
+  `userd_words` / `single_channel_runlist` encoder oracles over
+  random instance/address/aperture/field grids (alignment, range and
+  field-bound refusals); `ring_channel_doorbell` token recording;
+- `hardware` (P-Muse-17): `admit_pci_device` / `pci_admitted`
+  oracle restatements over random vendor/device/class sweeps plus
+  full-table admission agreement;
+- `gsp_pointer_controls` (P-Muse-17): `forwards_flat` ==
+  `!holds_user_pointer` complementarity, `POINTER_CONTROLS`
+  membership, `escape_forwards_flat` oracle over RM_CONTROL-family
+  ids and short payloads;
 - `panel_edp_psr_model` (P-Muse-15): `validate_timings` oracle over
   256 random timing sets (sanity cap + T12 floor) with
   `PanelSequencer` `BadTimings` agreement; full legal power walk

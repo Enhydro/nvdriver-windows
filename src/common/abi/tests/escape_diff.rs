@@ -775,3 +775,122 @@ fn fuzz_extracted_decoders_never_panic() {
         assert_eq!(got, oracle_nvos54(&corrupted), "bit={bit}");
     }
 }
+
+/// P-Muse-17 gap closing: `wddm_args` layout differential. The kernel
+/// reads these `#[repr(C)]` structs through raw pointers, so the
+/// documented field offsets (Microsoft Learn layouts transcribed in
+/// `wddm_args.rs`) are pinned here against `offset_of!`/`size_of` —
+/// any drift breaks this test instead of silently corrupting reads.
+#[test]
+fn fuzz_wddm_args_layout_differential() {
+    use core::mem::{offset_of, size_of};
+    use nv_win_abi::wddm_args::{
+        DxgkAdapterPerfData, DxgkArgCommitVidPn, DxgkArgQueryVidPnHwCapability,
+        DxgkArgRecommendFunctionalVidPn, DxgkArgSetPalette, DxgkArgSetPointerPosition,
+        DxgkArgSetPointerShape, DxgkChildStatus,
+    };
+
+    assert_eq!(size_of::<DxgkArgSetPalette>(), 24);
+    assert_eq!(offset_of!(DxgkArgSetPalette, vid_pn_source_id), 0);
+    assert_eq!(offset_of!(DxgkArgSetPalette, first_entry), 4);
+    assert_eq!(offset_of!(DxgkArgSetPalette, num_entries), 8);
+    assert_eq!(offset_of!(DxgkArgSetPalette, lookup_table), 16);
+
+    assert_eq!(size_of::<DxgkArgSetPointerPosition>(), 16);
+    assert_eq!(offset_of!(DxgkArgSetPointerPosition, vid_pn_source_id), 0);
+    assert_eq!(offset_of!(DxgkArgSetPointerPosition, x), 4);
+    assert_eq!(offset_of!(DxgkArgSetPointerPosition, y), 8);
+    assert_eq!(offset_of!(DxgkArgSetPointerPosition, flags), 12);
+
+    assert_eq!(size_of::<DxgkArgSetPointerShape>(), 40);
+    assert_eq!(offset_of!(DxgkArgSetPointerShape, flags), 0);
+    assert_eq!(offset_of!(DxgkArgSetPointerShape, width), 4);
+    assert_eq!(offset_of!(DxgkArgSetPointerShape, height), 8);
+    assert_eq!(offset_of!(DxgkArgSetPointerShape, pitch), 12);
+    assert_eq!(offset_of!(DxgkArgSetPointerShape, vid_pn_source_id), 16);
+    assert_eq!(offset_of!(DxgkArgSetPointerShape, pixels), 24);
+    assert_eq!(offset_of!(DxgkArgSetPointerShape, x_hot), 32);
+    assert_eq!(offset_of!(DxgkArgSetPointerShape, y_hot), 36);
+
+    assert_eq!(size_of::<DxgkArgQueryVidPnHwCapability>(), 24);
+    assert_eq!(
+        offset_of!(DxgkArgQueryVidPnHwCapability, functional_vid_pn),
+        0
+    );
+    assert_eq!(offset_of!(DxgkArgQueryVidPnHwCapability, source_id), 8);
+    assert_eq!(offset_of!(DxgkArgQueryVidPnHwCapability, target_id), 12);
+    assert_eq!(
+        offset_of!(DxgkArgQueryVidPnHwCapability, vid_pn_hw_caps),
+        16
+    );
+
+    assert_eq!(size_of::<DxgkArgRecommendFunctionalVidPn>(), 48);
+    assert_eq!(
+        offset_of!(DxgkArgRecommendFunctionalVidPn, number_of_targets),
+        0
+    );
+    assert_eq!(
+        offset_of!(
+            DxgkArgRecommendFunctionalVidPn,
+            target_prioritization_vector
+        ),
+        8
+    );
+    assert_eq!(
+        offset_of!(DxgkArgRecommendFunctionalVidPn, recommended_vid_pn),
+        16
+    );
+    assert_eq!(
+        offset_of!(DxgkArgRecommendFunctionalVidPn, request_reason),
+        24
+    );
+    assert_eq!(
+        offset_of!(DxgkArgRecommendFunctionalVidPn, private_driver_data),
+        32
+    );
+    assert_eq!(
+        offset_of!(DxgkArgRecommendFunctionalVidPn, private_data_size),
+        40
+    );
+
+    assert_eq!(size_of::<DxgkArgCommitVidPn>(), 32);
+    assert_eq!(offset_of!(DxgkArgCommitVidPn, functional_vid_pn), 0);
+    assert_eq!(offset_of!(DxgkArgCommitVidPn, affected_vid_pn_source_id), 8);
+    assert_eq!(
+        offset_of!(DxgkArgCommitVidPn, monitor_connectivity_checks),
+        12
+    );
+    assert_eq!(offset_of!(DxgkArgCommitVidPn, primary_allocation), 16);
+    assert_eq!(offset_of!(DxgkArgCommitVidPn, flags), 24);
+
+    assert_eq!(size_of::<DxgkChildStatus>(), 12);
+    assert_eq!(offset_of!(DxgkChildStatus, r#type), 0);
+    assert_eq!(offset_of!(DxgkChildStatus, child_uid), 4);
+    assert_eq!(offset_of!(DxgkChildStatus, value), 8);
+
+    assert_eq!(size_of::<DxgkAdapterPerfData>(), 0x38);
+    assert_eq!(offset_of!(DxgkAdapterPerfData, memory_frequency), 0);
+    assert_eq!(offset_of!(DxgkAdapterPerfData, max_memory_frequency), 8);
+    assert_eq!(offset_of!(DxgkAdapterPerfData, max_memory_frequency_oc), 16);
+    assert_eq!(offset_of!(DxgkAdapterPerfData, memory_bandwidth), 24);
+    assert_eq!(offset_of!(DxgkAdapterPerfData, pcie_bandwidth), 32);
+    assert_eq!(offset_of!(DxgkAdapterPerfData, fan_rpm), 0x28);
+    assert_eq!(offset_of!(DxgkAdapterPerfData, power), 0x2c);
+    assert_eq!(offset_of!(DxgkAdapterPerfData, temperature), 0x30);
+    assert_eq!(offset_of!(DxgkAdapterPerfData, power_state_override), 0x34);
+
+    // Sentinel construction sanity: every field round-trips by name.
+    let shape = DxgkArgSetPointerShape {
+        flags: 0x1111_1111,
+        width: 0x2222_2222,
+        height: 0x3333_3333,
+        pitch: 0x4444_4444,
+        vid_pn_source_id: 0x5555_5555,
+        _pad0: 0x6666_6666,
+        pixels: 0x7777_7777_8888_8888,
+        x_hot: 0x9999_9999,
+        y_hot: 0xAAAA_AAAA,
+    };
+    assert_eq!(shape.pixels, 0x7777_7777_8888_8888);
+    assert_eq!(shape.y_hot, 0xAAAA_AAAA);
+}
