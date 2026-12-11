@@ -84,7 +84,7 @@ against `ScanoutSession` latch order/addresses. `[V]`
 
 ## Presenter facade seam (G6-13)
 
-**[A]** [`scanout_presenter.rs`](../src/nvidia/src/gpu/display/scanout_presenter.rs)
+**[A]** `scanout_presenter.rs` (G6-13 facade, lands separately; no link until then)
 sits exactly where `dxgk.rs` calls `present_gate` today, owning one
 `FlipChain` + one `ScanoutSession` per source. It is pure and heap-free;
 the KMD wires it at these existing consult sites (line numbers in the
