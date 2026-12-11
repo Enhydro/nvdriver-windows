@@ -179,3 +179,27 @@ fn guest_edid_replay() {
         }
     );
 }
+
+#[test]
+fn gate_ladder_happy_path_and_fail_closed_training() {
+    use nv_win_core::gpu::display::first_modeset_model::{
+        run_gate_ladder, LadderOutcome, TraceAction as TA,
+    };
+    let rep = run_gate_ladder(&ModesetConfig::panel_opted_in(), &ScriptedSink::success());
+    assert_eq!(rep.outcome, LadderOutcome::Complete);
+    assert_eq!(rep.vsync_before_head_ops, 0);
+    assert_eq!(rep.vsync_after_head_ops, 1);
+    assert!(rep.gate4a_display_untouched);
+    assert!(rep.trace.contains(TA::Gate4aTrained));
+    assert!(rep.trace.contains(TA::HardwareVblankNotify));
+
+    // Failed AUX training: gate 5 never runs, display untouched.
+    let rep = run_gate_ladder(
+        &ModesetConfig::panel_opted_in(),
+        &ScriptedSink::never_trains(),
+    );
+    assert!(matches!(rep.outcome, LadderOutcome::Gate4aFailed { .. }));
+    assert_eq!(rep.gate5, None);
+    assert_eq!(rep.vsync_after_head_ops, 0);
+    assert!(!rep.gate4a.trace.contains(TA::EvoPublishCoreInterlocked));
+}

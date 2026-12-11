@@ -387,3 +387,60 @@ fn differential_trained_matches_planner_oracle() {
         }
     }
 }
+
+#[test]
+fn fuzz_gate_ladder_invariants() {
+    use nv_win_core::gpu::display::first_modeset_model::{
+        run_gate_ladder, LadderOutcome, TraceAction,
+    };
+    let mut rng = XorShift::new(0x1ADD_4A04);
+    let mut completed = 0u32;
+    let mut failed4a = 0u32;
+    for _ in 0..2000 {
+        let mut cfg = ModesetConfig::panel_default();
+        cfg.opt_in_present = rng.boolean();
+        cfg.boot_kicks = rng.below(3) as u32;
+        cfg.prev_boot_abrupt = rng.boolean();
+        cfg.ack_crash = rng.boolean();
+        cfg.fault = FAULTS[rng.below(FAULTS.len())];
+        cfg.bpp = [24, 24, 30][rng.below(3)];
+        let sink = sink_for(&mut rng);
+
+        let rep = run_gate_ladder(&cfg, &sink);
+        let rep2 = run_gate_ladder(&cfg, &sink);
+        assert_eq!(rep, rep2, "ladder non-deterministic for {cfg:?} {sink:?}");
+
+        // Deny-by-default holds for both ladder slots on every run.
+        assert!(rep.gate4a_default_deny && rep.gate5_default_deny);
+        // No vsync is ever reported before the head is armed/running.
+        assert_eq!(rep.vsync_before_head_ops, 0);
+        // Gate 4a never emits EVO (training-only stop).
+        assert!(rep.gate4a_display_untouched);
+        assert_eq!(rep.gate4a.core_dwords, 0);
+        assert!(!rep.gate4a.trace.contains(TraceAction::EvoPlanScanout));
+        assert!(!rep
+            .gate4a
+            .trace
+            .contains(TraceAction::EvoPublishCoreInterlocked));
+
+        match rep.outcome {
+            LadderOutcome::Complete => {
+                completed += 1;
+                assert_eq!(rep.vsync_after_head_ops, 1);
+                assert!(rep.gate5.is_some());
+            }
+            LadderOutcome::Gate4aFailed { .. } => {
+                failed4a += 1;
+                assert_eq!(rep.gate5, None);
+                assert_eq!(rep.vsync_after_head_ops, 0);
+                assert!(!rep.trace.contains(TraceAction::HeadArm));
+            }
+            LadderOutcome::Gate5Failed { .. } => {
+                assert_eq!(rep.vsync_after_head_ops, 0);
+                assert!(!rep.trace.contains(TraceAction::HeadArm));
+            }
+        }
+    }
+    assert!(completed > 0, "ladder fuzz never completed");
+    assert!(failed4a > 0, "ladder fuzz never failed gate 4a");
+}

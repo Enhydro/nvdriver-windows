@@ -31,6 +31,18 @@
 
 **[V]** The happy path completes in 25 trace steps with trace digest `17862967898218945134` (FNV-1a over the encoded trace), trained link HBR2 x1 (the planner's minimal sufficient config for this mode), 40 Core dwords, 20 Window dwords, and one latched vblank; two runs are byte-identical. **[V]**
 
+## Gate Ladder: 4a (Training Only) -> 5 (EVO + Hardware Vsync) (`[A]`)
+
+**[A]** `run_gate_ladder` makes the two gates explicit. Gate 4a is DP AUX link training only (`run_gate4a_training_only`: the identical pipeline stopped right after the payload gate): it bypasses channel allocation entirely and cannot emit EVO — its report carries `stopped_after_training=true`, zero Core/Window dwords, and no EVO trace action. Gate 5 runs only when gate 4a read back trained+aligned with payload fit. **[A]**
+
+**[A]** Every `hw_gate` transition is deny-by-default: with no opt-in supplied, `evaluate_gate` denies all 256 requested gates at every boot-kick count (`gate_default_denies`, proven exhaustively in tests), for both the 4a and 5 slots recorded in the ladder trace. **[A]**
+
+**[A]** A failed AUX training (NACK, timeout, EQ exhaustion, never-trains, or a lying link-config readback) fails gate 4a closed: gate 5 never runs, the gate-4a trace contains no EVO action (`gate4a_display_untouched`), and rollback is limited to the AUX writes that actually happened. **[A]**
+
+**[A]** CRTC_VSYNC after the first real head event comes only from Spark's `vblank_notify_model` hardware chain: an unarmed chain ignores software ticks (counters frozen, `software_tick` takes `&self`) and fails `hardware_vblank` closed with `NoVblankSource`, so zero notify ops are emitted before the head is armed. Only a completed gate 5 arms the head; the first `hardware_vblank` then emits exactly one `NotifyInterrupt` (plus flip completion) — no software timer can become a vsync source through this path. **[A]**
+
+**[V]** Tests pin the happy ladder (4a trained HBR2x1, gate 5 digest unchanged at `17862967898218945134`, `vsync_before_head_ops=0`, `vsync_after_head_ops=1`), every fail-closed sink at gate 4a with gate 5 absent, gate-5 denial leaving zero vsync, exhaustive default-deny, determinism, and a 2000-case seeded fuzz asserting the same invariants on random configs. **[V]**
+
 ## Verification (`[V]`)
 
 **[V]** Unit tests in `src/nvidia/src/gpu/display/first_modeset_model/tests.rs` pin the EDID fixture (including `FirstDpMode` 2200x1125 totals), the happy-path digest and step count, gate-before-publish ordering, every fault stage, every sink scenario, reverse-order rollback after EVO, corrupt guest-EDID replay, and the bad-OR-protocol denial. **[V]**

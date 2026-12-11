@@ -31,6 +31,7 @@ use super::{
     mode_list::{self, Mode},
     present_model::{FlipRequest, InterruptKind, PresentFormat, Presenter},
     scanout_plan::{self, ModeTiming, ScanoutArch, SurfaceDesc, SurfaceFormat},
+    vblank_notify_model::{NotifyOp, VblankNotifyChain},
 };
 use crate::hw_gate::{self, GateDecision, GateInputs};
 use nv_win_abi::rm_display_ctrl;
@@ -47,6 +48,8 @@ pub const TARGET_REFRESH_HZ: u32 = 60;
 pub const MAX_TRACE_STEPS: usize = 128;
 /// Requested `hw_gate` slot for the first display-engine kick.
 pub const GATE_SLOT: u8 = 0;
+/// Ladder slot for gate 4a (AUX training only; requested before gate 5).
+pub const GATE4A_SLOT: u8 = 4;
 
 /// Pipeline stage of a trace step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +61,8 @@ pub enum Stage {
     HwGate,
     Present,
     Rollback,
+    /// Explicit gate-ladder rows (gate 4a -> gate 5 -> hardware vsync).
+    GateLadder,
 }
 
 impl Stage {
@@ -70,6 +75,7 @@ impl Stage {
             Self::HwGate => 4,
             Self::Present => 5,
             Self::Rollback => 6,
+            Self::GateLadder => 7,
         }
     }
 }
@@ -128,6 +134,12 @@ pub enum TraceAction {
     RollbackEvoTeardown,
     RollbackAuxPowerD3,
     RollbackClearLinkConfig,
+    Gate4aBegin,
+    Gate4aTrained,
+    Gate5Begin,
+    HeadArm,
+    HardwareVblankNotify,
+    SoftwareTickIgnored,
 }
 
 impl TraceAction {
@@ -163,6 +175,12 @@ impl TraceAction {
             Self::RollbackEvoTeardown => 27,
             Self::RollbackAuxPowerD3 => 28,
             Self::RollbackClearLinkConfig => 29,
+            Self::Gate4aBegin => 30,
+            Self::Gate4aTrained => 31,
+            Self::Gate5Begin => 32,
+            Self::HeadArm => 33,
+            Self::HardwareVblankNotify => 34,
+            Self::SoftwareTickIgnored => 35,
         }
     }
 }
@@ -734,6 +752,8 @@ pub struct ModesetReport {
     pub window_dwords: usize,
     pub vblank: u32,
     pub rollback_len: usize,
+    /// True only for the gate-4a training-only stop (no EVO emitted).
+    pub stopped_after_training: bool,
 }
 
 impl ModesetReport {
@@ -907,6 +927,7 @@ struct Run<'a> {
     evo_ran: bool,
     powered: bool,
     configured: bool,
+    stopped_after_training: bool,
 }
 
 impl<'a> Run<'a> {
@@ -924,6 +945,7 @@ impl<'a> Run<'a> {
             evo_ran: false,
             powered: false,
             configured: false,
+            stopped_after_training: false,
         }
     }
 
@@ -941,6 +963,7 @@ impl<'a> Run<'a> {
             window_dwords: self.window_dwords,
             vblank: self.vblank,
             rollback_len: rb,
+            stopped_after_training: self.stopped_after_training,
         }
     }
 
@@ -962,6 +985,7 @@ impl<'a> Run<'a> {
             window_dwords: self.window_dwords,
             vblank: self.vblank,
             rollback_len: rb,
+            stopped_after_training: self.stopped_after_training,
         }
     }
 }
@@ -990,6 +1014,26 @@ pub fn run_modeset_with_edid(
     cfg: &ModesetConfig,
     sink: &ScriptedSink,
     edid_bytes: &[u8],
+) -> ModesetReport {
+    run_inner(cfg, sink, edid_bytes, false)
+}
+
+/// Training-only (gate 4a) rehearsal: identical pipeline stopped right
+/// after the payload gate — channel allocation and every EVO step are
+/// bypassed, so a gate-4a run cannot emit an EVO UPDATE by construction.
+pub fn run_gate4a_training_only(
+    cfg: &ModesetConfig,
+    sink: &ScriptedSink,
+    edid_bytes: &[u8],
+) -> ModesetReport {
+    run_inner(cfg, sink, edid_bytes, true)
+}
+
+fn run_inner(
+    cfg: &ModesetConfig,
+    sink: &ScriptedSink,
+    edid_bytes: &[u8],
+    stop_after_training: bool,
 ) -> ModesetReport {
     let mut run = Run::new(cfg);
     let fault = cfg.fault;
@@ -1559,6 +1603,12 @@ pub fn run_modeset_with_edid(
         );
         return run.abort(Stage::LinkTraining, AbortReason::InsufficientPayload);
     }
+    if stop_after_training {
+        // Gate 4a ends here: trained + payload-fit proven, display state
+        // beyond AUX link training untouched (no allocs, no EVO).
+        run.stopped_after_training = true;
+        return run.finish(Outcome::Complete);
+    }
 
     // ---- Stage 4a: EVO allocation prefix (no UPDATE submitted) --------
     run.evo_ran = true;
@@ -1816,6 +1866,254 @@ const fn lane_mask(lanes: u8) -> u8 {
         2 => 0x03,
         _ => 0x01,
     }
+}
+
+/// Deny-by-default proof for one gate slot: with no opt-in supplied,
+/// `hw_gate::evaluate_gate` denies every requested gate and kick count
+/// (the KMD opt-in flag is the only way out, and it is absent here).
+pub const fn gate_default_denies(requested_gate: u8, boot_kicks: u32) -> bool {
+    let result = hw_gate::evaluate_gate(&GateInputs {
+        opt_in_present: false,
+        boot_kicks,
+        prev_boot_abrupt: false,
+        ack_crash: false,
+        requested_gate,
+    });
+    matches!(result.decision, GateDecision::Deny(_))
+}
+
+/// Terminal gate-ladder outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LadderOutcome {
+    Complete,
+    Gate4aFailed { reason: AbortReason },
+    Gate5Failed { stage: Stage, reason: AbortReason },
+}
+
+/// Explicit gate-ladder report: gate 4a (AUX training only) then gate 5
+/// (full EVO modeset), plus the hardware-vsync source proof. `trace`
+/// holds only ladder rows; each gate's own report carries its trace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GateLadderReport {
+    pub outcome: LadderOutcome,
+    pub trace: Trace,
+    pub gate4a_default_deny: bool,
+    pub gate5_default_deny: bool,
+    pub gate4a: ModesetReport,
+    pub gate5: Option<ModesetReport>,
+    pub trained: Option<TrainConfig>,
+    /// True when the gate-4a trace contains no EVO action at all
+    /// (display state untouched by a training-only run).
+    pub gate4a_display_untouched: bool,
+    /// NotifyInterrupt ops emitted before any head was armed (must be 0:
+    /// the hardware chain is the only CRTC_VSYNC source after gate 5).
+    pub vsync_before_head_ops: usize,
+    /// NotifyInterrupt ops from the first hardware vblank after arming.
+    pub vsync_after_head_ops: usize,
+}
+
+fn trace_has_evo(trace: &Trace) -> bool {
+    let evo_actions = [
+        TraceAction::EvoValidateClasses,
+        TraceAction::EvoAllocRootCaps,
+        TraceAction::EvoRegisterPushBuffers,
+        TraceAction::EvoAllocChannels,
+        TraceAction::EvoArmNotifiers,
+        TraceAction::EvoPlanScanout,
+        TraceAction::EvoPublishCoreInterlocked,
+        TraceAction::EvoPublishWindowInterlocked,
+    ];
+    let mut found = false;
+    let mut i = 0;
+    while i < evo_actions.len() {
+        if let Some(a) = evo_actions.get(i) {
+            if trace.contains(*a) {
+                found = true;
+            }
+        }
+        i += 1;
+    }
+    found
+}
+
+/// Run the explicit ladder: deny-by-default gate proofs, gate 4a
+/// training-only (fails closed, display untouched, zero EVO), then —
+/// only when training read back trained+aligned with payload fit —
+/// gate 5, then the hardware-vblank notify chain proof (software ticks
+/// ignored, no notify before the head is armed).
+pub fn run_gate_ladder(cfg: &ModesetConfig, sink: &ScriptedSink) -> GateLadderReport {
+    let mut edid = [0u8; 128];
+    canonical_panel_edid(&mut edid);
+    run_gate_ladder_with_edid(cfg, sink, &edid)
+}
+
+/// Gate ladder against a caller-supplied EDID buffer.
+pub fn run_gate_ladder_with_edid(
+    cfg: &ModesetConfig,
+    sink: &ScriptedSink,
+    edid_bytes: &[u8],
+) -> GateLadderReport {
+    let mut trace = Trace::empty();
+    let gate4a_default_deny = gate_default_denies(GATE4A_SLOT, cfg.boot_kicks);
+    let gate5_default_deny = gate_default_denies(GATE_SLOT, cfg.boot_kicks);
+    step(
+        &mut trace,
+        Stage::GateLadder,
+        TraceAction::HwGateEvaluate,
+        StepTag::Decision,
+        u32::from(GATE4A_SLOT),
+        u32::from(gate4a_default_deny),
+    );
+    step(
+        &mut trace,
+        Stage::GateLadder,
+        TraceAction::HwGateEvaluate,
+        StepTag::Decision,
+        u32::from(GATE_SLOT),
+        u32::from(gate5_default_deny),
+    );
+    step(
+        &mut trace,
+        Stage::GateLadder,
+        TraceAction::Gate4aBegin,
+        StepTag::Decision,
+        u32::from(GATE4A_SLOT),
+        0,
+    );
+
+    // Hardware-vsync chain, unarmed: a software tick is frozen and a
+    // hardware vblank fails closed — zero notifies before the head runs.
+    let head8 = u8::try_from(cfg.head).unwrap_or(0);
+    let mut chain = VblankNotifyChain::new(cfg.display_id, 2200, 1125, 1080);
+    let frozen = chain.software_tick();
+    step(
+        &mut trace,
+        Stage::GateLadder,
+        TraceAction::SoftwareTickIgnored,
+        StepTag::ReadOnly,
+        frozen.0,
+        0,
+    );
+    let vsync_before_head_ops = match chain.hardware_vblank(head8) {
+        Ok(plan) => count_notify_ops(&plan),
+        Err(_) => 0,
+    };
+
+    let gate4a = run_inner(cfg, sink, edid_bytes, true);
+    let untouched = !trace_has_evo(&gate4a.trace);
+    let trained_ok = gate4a.complete() && gate4a.stopped_after_training && gate4a.trained.is_some();
+    if !trained_ok {
+        let reason = match gate4a.outcome {
+            Outcome::Aborted { reason, .. } => reason,
+            Outcome::Complete => AbortReason::TrainingExhausted,
+        };
+        return GateLadderReport {
+            outcome: LadderOutcome::Gate4aFailed { reason },
+            trace,
+            gate4a_default_deny,
+            gate5_default_deny,
+            gate4a,
+            gate5: None,
+            trained: None,
+            gate4a_display_untouched: untouched,
+            vsync_before_head_ops,
+            vsync_after_head_ops: 0,
+        };
+    }
+    let trained = gate4a.trained;
+    step(
+        &mut trace,
+        Stage::GateLadder,
+        TraceAction::Gate4aTrained,
+        StepTag::Decision,
+        match trained {
+            Some(c) => (rate_code(c.rate) << 8) | u32::from(c.lanes),
+            None => 0,
+        },
+        1,
+    );
+    step(
+        &mut trace,
+        Stage::GateLadder,
+        TraceAction::Gate5Begin,
+        StepTag::Decision,
+        u32::from(GATE_SLOT),
+        0,
+    );
+    let gate5 = run_inner(cfg, sink, edid_bytes, false);
+
+    // Only a completed gate 5 arms the head; the first real hardware
+    // vblank is then the sole CRTC_VSYNC source.
+    let mut vsync_after_head_ops = 0usize;
+    if gate5.complete() && chain.arm_head(head8).is_ok() {
+        step(
+            &mut trace,
+            Stage::GateLadder,
+            TraceAction::HeadArm,
+            StepTag::Mutating,
+            u32::from(head8),
+            1,
+        );
+        chain.control_interrupt(InterruptKind::CrtcVsync, true);
+        let queued = chain
+            .queue_flip(FlipRequest {
+                present_id: cfg.present_id,
+                address: cfg.surface_gpu_va,
+                segment: 0,
+                pitch_bytes: cfg.surface_pitch_bytes,
+                format: PresentFormat::X8R8G8B8,
+            })
+            .is_ok();
+        if queued {
+            if let Ok(plan) = chain.hardware_vblank(head8) {
+                vsync_after_head_ops = count_notify_ops(&plan);
+                step(
+                    &mut trace,
+                    Stage::GateLadder,
+                    TraceAction::HardwareVblankNotify,
+                    StepTag::Mutating,
+                    vsync_after_head_ops as u32,
+                    1,
+                );
+            }
+        }
+    }
+
+    let outcome = if gate5.complete() {
+        LadderOutcome::Complete
+    } else {
+        match gate5.outcome {
+            Outcome::Aborted { stage, reason } => LadderOutcome::Gate5Failed { stage, reason },
+            Outcome::Complete => LadderOutcome::Gate5Failed {
+                stage: Stage::GateLadder,
+                reason: AbortReason::TrainingExhausted,
+            },
+        }
+    };
+    GateLadderReport {
+        outcome,
+        trace,
+        gate4a_default_deny,
+        gate5_default_deny,
+        gate4a,
+        gate5: Some(gate5),
+        trained,
+        gate4a_display_untouched: untouched,
+        vsync_before_head_ops,
+        vsync_after_head_ops,
+    }
+}
+
+fn count_notify_ops(plan: &super::vblank_notify_model::NotifyPlan) -> usize {
+    let mut n = 0usize;
+    let mut i = 0;
+    while i < plan.len {
+        if let Some(Some(NotifyOp::NotifyInterrupt { .. })) = plan.ops.get(i) {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
 }
 
 #[cfg(test)]

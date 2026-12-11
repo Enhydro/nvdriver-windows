@@ -320,3 +320,123 @@ fn bad_or_protocol_aborts_at_readback() {
         }
     );
 }
+
+#[test]
+fn ladder_happy_path_gate4a_then_gate5_then_hw_vblank() {
+    let rep = run_gate_ladder(&happy_cfg(), &ScriptedSink::success());
+    assert_eq!(rep.outcome, LadderOutcome::Complete);
+    assert!(rep.gate4a_default_deny && rep.gate5_default_deny);
+    assert!(rep.gate4a.stopped_after_training);
+    assert!(rep.gate4a_display_untouched);
+    assert!(!rep.gate4a.trace.contains(TraceAction::EvoPlanScanout));
+    assert!(!rep
+        .gate4a
+        .trace
+        .contains(TraceAction::EvoPublishCoreInterlocked));
+    assert_eq!(rep.gate4a.core_dwords, 0);
+    let trained = rep.trained.unwrap();
+    assert_eq!((trained.rate, trained.lanes), (LinkRate::Hbr2, 1));
+    let gate5 = rep.gate5.unwrap();
+    assert_eq!(gate5.outcome, Outcome::Complete);
+    assert_eq!(gate5.trace_digest, HAPPY_DIGEST);
+    // No vsync before the head runs; exactly one after the first hw vblank.
+    assert_eq!(rep.vsync_before_head_ops, 0);
+    assert_eq!(rep.vsync_after_head_ops, 1);
+    assert!(rep.trace.contains(TraceAction::Gate4aBegin));
+    assert!(rep.trace.contains(TraceAction::Gate4aTrained));
+    assert!(rep.trace.contains(TraceAction::Gate5Begin));
+    assert!(rep.trace.contains(TraceAction::HeadArm));
+    assert!(rep.trace.contains(TraceAction::HardwareVblankNotify));
+    assert!(rep.trace.contains(TraceAction::SoftwareTickIgnored));
+}
+
+#[test]
+fn ladder_failed_training_fails_closed_and_never_reaches_gate5() {
+    for sink in [
+        ScriptedSink::aux_nack(),
+        ScriptedSink::aux_timeout(),
+        ScriptedSink::eq_fail(),
+        ScriptedSink::never_trains(),
+        ScriptedSink::lying_link_config(),
+    ] {
+        let rep = run_gate_ladder(&happy_cfg(), &sink);
+        assert!(
+            matches!(rep.outcome, LadderOutcome::Gate4aFailed { .. }),
+            "sink {sink:?}"
+        );
+        assert_eq!(rep.gate5, None, "sink {sink:?}");
+        assert!(rep.gate4a_display_untouched, "sink {sink:?}");
+        assert_eq!(rep.vsync_before_head_ops, 0, "sink {sink:?}");
+        assert_eq!(rep.vsync_after_head_ops, 0, "sink {sink:?}");
+        assert!(!rep.gate4a.trace.contains(TraceAction::EvoPlanScanout));
+        assert_eq!(rep.gate4a.core_dwords, 0);
+    }
+}
+
+#[test]
+fn ladder_gate5_failure_still_leaves_no_vsync() {
+    // Training succeeds (4a passes) but the gate-5 hw_gate denies:
+    // head never arms, so no hardware vsync notify either.
+    let rep = run_gate_ladder(&ModesetConfig::panel_default(), &ScriptedSink::success());
+    assert_eq!(
+        rep.outcome,
+        LadderOutcome::Gate5Failed {
+            stage: Stage::HwGate,
+            reason: AbortReason::HwGateDenied
+        }
+    );
+    assert!(rep.gate4a.stopped_after_training);
+    assert_eq!(rep.vsync_before_head_ops, 0);
+    assert_eq!(rep.vsync_after_head_ops, 0);
+    assert!(!rep.trace.contains(TraceAction::HeadArm));
+}
+
+#[test]
+fn gate_default_denies_every_transition() {
+    // Exhaustive over requested gate; representative kick counters.
+    let kicks = [0u32, 1, 2, 7, 255, u32::MAX];
+    let mut gate: u16 = 0;
+    while gate <= 255 {
+        let mut k = 0;
+        while k < kicks.len() {
+            if let Some(&boot) = kicks.get(k) {
+                assert!(
+                    gate_default_denies(gate as u8, boot),
+                    "gate {gate} kicks {boot}"
+                );
+            }
+            k += 1;
+        }
+        gate += 1;
+    }
+    // Abrupt-boot / unacked variants also deny without opt-in (the
+    // evaluate_gate NoOptIn branch fires before any other rule).
+    let r = hw_gate::evaluate_gate(&hw_gate::GateInputs {
+        opt_in_present: false,
+        boot_kicks: 5,
+        prev_boot_abrupt: true,
+        ack_crash: false,
+        requested_gate: GATE4A_SLOT,
+    });
+    assert_eq!(r.decision, GateDecision::Deny(DenyReason::NoOptIn));
+}
+
+#[test]
+fn ladder_determinism_two_runs_identical() {
+    let a = run_gate_ladder(&happy_cfg(), &ScriptedSink::success());
+    let b = run_gate_ladder(&happy_cfg(), &ScriptedSink::success());
+    assert_eq!(a, b);
+}
+
+#[test]
+fn gate4a_training_only_bypasses_channels_and_evo() {
+    let mut e = [0u8; 128];
+    canonical_panel_edid(&mut e);
+    let rep = run_gate4a_training_only(&happy_cfg(), &ScriptedSink::success(), &e);
+    assert_eq!(rep.outcome, Outcome::Complete);
+    assert!(rep.stopped_after_training);
+    assert_eq!(rep.core_dwords, 0);
+    assert_eq!(rep.window_dwords, 0);
+    assert_eq!(rep.vblank, 0);
+    assert!(!rep.trace.contains(TraceAction::PresentVblankLatch));
+}
