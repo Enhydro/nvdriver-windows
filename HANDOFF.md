@@ -35,6 +35,32 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a151. P1-13 VidPn evidence (no new build) (2026-12-10)  `[VM]`
+
+- `[VM]` Saved klogs run155..#163 (ring ~275 lines): `RecVidPn`/`KdRecFn` count = 0 in ALL of them, i.e. dxgkrnl never calls `DxgkDdiRecommendFunctionalVidPn` on this adapter. What it does call: `IsSupVPn`/`KdIsSup` (6-10x), `EnumCofn`/`KdEnum` src0->tgt0x100 (6-7x), `CtrlInt2`/`KdVsCtl` (type 3 enable then 1,2 disable). `CommitVP`/`KdCommit` = 0: no CommitVidPn is ever delivered.
+- `[VM]` run155/run160 (dwm crash-loop era) did show `DdiPres0` x6 (Blt 1280x800 from WARP alloc to primary), `SetSrcMpo` x1 and `SetVis visible=TRUE` x1, then nothing. Current ring (#162/#163) has none of them, only `SetVisN` (>= 234*32 calls, 0 TRUE; `SetVisN` floods the ring and evicts start-up records).
+- `[VM]` dwm's event text says `Primary display device ID: Microsoft Basic Display Adapter`; `Win32_VideoController` lists both our RTX 3070 and the Basic Display Adapter at 1280x800. Hypothesis `[A]`: our adapter's target is never committed into the active topology (nothing sends CommitVidPn) so the desktop is composed only for the Basic adapter. Unverified: whether the CCD config has our monitor active (EnumDisplayDevices from session 0 returns nothing; needs the interactive session).
+- Implication: the `RecommendFunctionalVidPn` experiment cannot change anything until dxgkrnl calls it; route ChatGPT to why dxgkrnl skips Recommend/Commit (or test `DisplaySwitch /extend` in the interactive session). Current deployed build is #163 (sys 5c97a4e4...73d5).
+
+## 0a150. P1-13 step 3: Build #163 PLAN: one-shot IndChild + ControlInterrupt3 enum (2026-12-10)  `[A]` `[VM]`
+
+- `[VM]` #162 result (see 0a149): shell stable. Remaining: `SetVis` ~28/s always visible=FALSE, 0 TRUE; no `DdiPres` in the ring.
+- `[A]` WDK `d3dkmddi.h:4526` (10.0.26100): `DXGK_INTERRUPT_ENABLE = 0`, `DXGK_INTERRUPT_DISABLE = 1` (header read directly, equivalent to the clang-cl probe). `DxgkDdiControlInterrupt2` already used `== 0`; `ControlInterrupt3` used `!= 0` (inverted) and logged nothing. Fixed to `== 0` + new `CtrlInt3` klog (no `CtrlInt3` was ever logged in #159-#162, so DDI 3 is probably not selected; change is unexercised).
+- Experiment (ChatGPT #1): periodic synthetic `DxgkCbIndicateChildStatus` re-injection (`n % 40 == 20`) removed in the type-24/25 poll path; only the one-shot at poll 3 remains. Report `SetVisN`/TRUE counts, `IndChild` count, `CommitVP`, `DdiPres` after deploy.
+
+- `[V]` Step 4 (`tools/vfio/gate-and-package.sh`): the remote package step now passes `-IncludeUmd` automatically when `target\umd\nvdriver_umd64.dll` exists (prints `PACKAGE_UMD=1`), `NV_NO_UMD=1` opts out. Verified: gate PASSED, INF 17912 B = same SHA as the `build-umd-and-cpl.sh --package-umd` INF (`d3dc6a46...26ef7`). `build-umd-and-cpl.sh --umd --warp-delegate` is still needed once to (re)build the UMD DLL itself.
+
+## 0a149. P1-13 steps 1-2: real crash stack + WARP allocation private-data decode; Build #162 PLAN (2026-12-10)  `[VM]` `[O]` `[A]`
+
+- `[VM]` Step 1 (stack): WER LocalDumps (user profile `C:\Users\Makin\AppData\Local\CrashDumps`, mini+heap, ~10 MB; the `C:\dumps2` registry config did not take effect, default location did) for `explorer.exe` and `StartMenuExperienceHost.exe`, analyzed with cdb on vm-debugger. Both identical: `ucrtbase!memset+0x1b5/0x134` AV **write** at a page-aligned address (`0xb850000` / `0x1a577f60000`) <- `Windows_UI_Xaml!CBandVectorBuffer::RasterizeBand+0x1c9` <- `CFrameVectorBuffer::RasterizeFrame` <- `BaseContentRenderer::MaskRasterizeSoftware` <- `HWWalk::Render...` (XAML software mask rasterization). rcx is 0x20 bytes below the faulting page boundary: the buffer ends exactly at a page boundary.
+- `[A]` Interpretation: XAML software-rasterizes the mask into CPU memory of a D3D surface that WARP locked through dxgkrnl; dxgkrnl only mapped our chosen allocation size (4 KiB, `ForeignAl d=0x1000`), WARP wrote the real surface size. Consistent with an undersized allocation; not proven by a size comparison in the dump (dump has no heap region data for the buffer).
+- `[O]` Step 2 (decode): cdb on a probe process (`bu win32u!NtGdiDdDDICreateAllocation`, dump `pAllocationInfo[0].pPrivateDriverData` 0x60 B) while creating D3D11 resources on our adapter (WARP delegate):
+  - Texture2D (`d0 = 3`): `d1=width d2=height d3=1 d4=DXGI_FORMAT d5=row pitch d6=BYTE SIZE d7=ArraySize d8=MipLevels d9=D3D11_USAGE d10=8 d11=1 d12.. = 0, d22=0x00200080`. Samples: 256x64 BGRA default -> d5=0x400, d6=0x10000; 640x480 RGBA8 -> d5=0xa00, d6=0x12c000; 512x512 R8 dynamic -> d5=0x200, d6=0x40000, d9=2; 300x200 BGRA staging -> d5=0x4b0, d6=0x3a980, d9=3; 128x128 BGRA full mips (8) -> d6=0x15560, d8=8; 64x64 x4 array -> d6=0x10000, d7=4.
+  - Buffer (`d0 = 1`): `d1=bytes d5=bytes d6=bytes` (64 KiB buffer: all 0x10000); WARP's first allocation (command/dma memory) `d0=1 d1=d5=d6=0x1000`.
+  - `Map` of the dynamic/staging textures returned RowPitch 512/1200 (= d5), DepthPitch = d6.
+  - Conclusion: allocation byte size = dword index 6 (offset 0x18) of the 0x60 B private data; dxgkrnl passes `info.size == 0`. The dwm-side `ForeignAl d0=3 d1=0` records are therefore a different shape (width 0) but d6 is still the size field.
+- Build #162: `dxgk_ddi_create_allocation` foreign path now sizes the allocation from private data dword 6 (page-aligned, 1 GiB sanity cap, `info.size` still wins when non-zero); the P1-10 `ForeignFl/ForeignPd` diag is removed. One change in this build. Expected `[VM]`: explorer/StartMenu/Search stop respawning (new PIDs stay), `ForeignAl d` shows real sizes.
+
 ## 0a148. P1-10 #159 RESULT + Build #160 PLAN: flicker with stable dwm (2026-12-10)  `[VM]` `[A]`
 
 - `[VM]` #159 (sys SHA 7024cfec...c3cad4, System32 `nvdriver_umd64.dll` refreshed by hand): `D3D11CreateDevice(our adapter)` returns S_OK, FL 11_0 (WARP delegate). dwm.exe stable: PID 10900 since 6:52:04 PM, no APPCRASH after 6:51:47 PM, no bugcheck events, RTX 3070 OK / CM_PROB_NONE, `NtUserSetDisplayConfig` kd hits 0.

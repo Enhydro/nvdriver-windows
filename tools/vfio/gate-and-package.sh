@@ -4,7 +4,7 @@
 # Host-side driver for the debugger VM validation gate:
 #   1. Sync src/nvidia and kernel-wddm sources to the debugger VM (tar over ssh).
 #   2. Run tools\validate_all.ps1 remotely; on GATE_EXIT=0 also run
-#      tools\package_driver.ps1 -Sign and list target\package with SHA-256.
+#      tools\package_driver.ps1 -Sign (adds -IncludeUmd when target\umd\nvdriver_umd64.dll exists; NV_NO_UMD=1 disables) and list target\package with SHA-256.
 #   3. Log everything to ~/VMs/logs/gate-<HHMMSS>.log and print a summary.
 #
 # Gotcha: tar preserves the host mtimes, which can be older than the last
@@ -44,7 +44,17 @@ Write-Output "GATE_EXIT=$gate"
 
 $pkg = 0
 if ($gate -eq 0) {
-    powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_driver.ps1 -Sign
+    # Keep the clean-room UMD INF entries (UserModeDriverName=nvdriver_umd64.dll) whenever a built UMD exists
+    # (build-umd-and-cpl.sh --umd); a plain package would revert the registry to nvwgf2umx.dll and dwm would
+    # crash-loop on the next deploy. Set NV_NO_UMD=1 to package without it.
+    $pkgArgs = @('-Sign')
+    if ('__NV_NO_UMD__' -ne '1' -and (Test-Path target\umd\nvdriver_umd64.dll)) {
+        $pkgArgs = @('-IncludeUmd', '-Sign')
+        Write-Output 'PACKAGE_UMD=1 (target\umd\nvdriver_umd64.dll present)'
+    } else {
+        Write-Output 'PACKAGE_UMD=0'
+    }
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_driver.ps1 @pkgArgs
     $pkg = $LASTEXITCODE
     Write-Output "PACKAGE_EXIT=$pkg"
     Get-ChildItem -Path target\package -File | ForEach-Object {
@@ -58,6 +68,7 @@ exit $pkg
 PS
 )
 PS_SCRIPT="${PS_SCRIPT//__NV_FULL_WDDM__/${NV_FULL_WDDM:-0}}"
+PS_SCRIPT="${PS_SCRIPT//__NV_NO_UMD__/${NV_NO_UMD:-0}}"
 
 run_all() {
     cd "$REPO"
@@ -89,7 +100,7 @@ set -e
 
 echo "Log: $LOG"
 echo "---- summary ----"
-grep -E 'GATE_EXIT=|PACKAGE_EXIT=|^ERROR:' "$LOG" || true
+grep -E 'GATE_EXIT=|PACKAGE_EXIT=|PACKAGE_UMD=|^ERROR:' "$LOG" || true
 grep -E 'test result:' "$LOG" || echo "(no 'test result:' lines)"
 if grep -q 'Compiling nvdriver-wddm' "$LOG"; then
     echo "Compiling nvdriver-wddm: present"

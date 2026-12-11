@@ -2465,7 +2465,15 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt3(
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     let arg = unsafe { &*args };
-    let enable = arg.interrupt_state != 0;
+    klog::record(
+        b"CtrlInt3",
+        arg.interrupt_type as u64,
+        arg.interrupt_state as u64,
+        u64::from(arg.vid_pn_source_id),
+        0,
+    );
+    // `[A]` d3dkmddi.h (10.0.26100): DXGK_INTERRUPT_ENABLE = 0, DXGK_INTERRUPT_DISABLE = 1 (was inverted, `!= 0`).
+    let enable = arg.interrupt_state == 0;
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     let _ = ctx.display.control_vsync(arg.vid_pn_source_id, enable);
     NtStatus::from_nv_status(ctx.wddm_state.control_interrupt(arg.interrupt_type, enable)).raw()
@@ -2920,8 +2928,8 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             // One-shot break-in so the attached kd runs its stack-dump script (bring-up diagnostics).
             unsafe { crate::nt::DbgBreakPoint() };
         }
-        if n == 3 || (n % 40 == 20 && n < 400) {
-            // Repeated (first at poll 3): : tell dxgkrnl the DisplayPort child (uid 0x100) is connected so it queries child
+        if n == 3 {
+            // One-shot (P1-13 step 3: the periodic re-injection every 40 polls was removed): tell dxgkrnl the DisplayPort child (uid 0x100) is connected so it queries child
             // status and builds the VidPn (PASSIVE_LEVEL, `DxgkCbIndicateChildStatus`).
             let f = ctx.dxgk_interface.dxgk_cb_indicate_child_status;
             if !f.is_null() {
@@ -3025,6 +3033,12 @@ unsafe extern "system" fn dxgk_ddi_destroy_device(h_device: Pvoid) -> NtStatusRa
     unsafe { ExFreePoolWithTag(h_device, NVWIN_POOL_TAG) };
     NtStatus::SUCCESS.raw()
 }
+
+/// d3d10warp allocation private data is 0x60 bytes; the byte size is dword index 6 (offset 0x18). `[O]` see HANDOFF 0a149.
+const WARP_ALLOC_PRIV_MIN: u32 = 0x1c;
+const WARP_ALLOC_PRIV_SIZE_DWORD: usize = 6;
+/// Sanity cap for a WARP surface (1 GiB); larger values are ignored and fall back to one page.
+const WARP_ALLOC_MAX_BYTES: u32 = 0x4000_0000;
 
 unsafe extern "system" fn dxgk_ddi_create_allocation(
     miniport_device_context: Pvoid,
@@ -3141,6 +3155,15 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
             };
             if info.size != 0 {
                 alloc_size = ((info.size as u64) + 0xfff) & !0xfff;
+            } else if info.private_driver_data_size >= WARP_ALLOC_PRIV_MIN {
+                // [O] d3d10warp `UMDevice::AllocateKmMemory` private data (0x60 B, cdb on NtGdiDdDDICreateAllocation,
+                // `docs/UMD_D3D11_CONTRACT.md` 9a): dword +0x18 is the allocation byte size (texture incl. mip chain /
+                // array slices, or buffer bytes); +0x14 is the row pitch. dxgkrnl passes `info.size == 0`.
+                let bytes =
+                    unsafe { core::ptr::read_unaligned(pw.add(WARP_ALLOC_PRIV_SIZE_DWORD)) };
+                if bytes != 0 && bytes <= WARP_ALLOC_MAX_BYTES {
+                    alloc_size = (u64::from(bytes) + 0xfff) & !0xfff;
+                }
             }
             klog::record(
                 b"ForeignAl",
@@ -3149,37 +3172,6 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
                 info.size as u64,
                 alloc_size,
             );
-            // [VM] diagnostic (P1-10): decode WARP's private data once; bounded to the first 3
-            // foreign allocations so the klog ring is not flooded.
-            static FOREIGN_DUMPED: AtomicU32 = AtomicU32::new(0);
-            if FOREIGN_DUMPED.fetch_add(1, Ordering::Relaxed) < 3 {
-                klog::record(
-                    b"ForeignFl",
-                    u64::from(info.flags),
-                    u64::from(info.flags2),
-                    info.pitch_aligned_size as u64,
-                    u64::from(info.alignment),
-                );
-                let n = ((info.private_driver_data_size as usize) / 4).min(24);
-                let mut i = 2usize;
-                while i < n {
-                    let rd = |k: usize| -> u64 {
-                        if k < n {
-                            u64::from(unsafe { core::ptr::read_unaligned(pw.add(k)) })
-                        } else {
-                            0
-                        }
-                    };
-                    klog::record(
-                        b"ForeignPd",
-                        rd(i) | (rd(i + 1) << 32),
-                        rd(i + 2) | (rd(i + 3) << 32),
-                        rd(i + 4) | (rd(i + 5) << 32),
-                        i as u64,
-                    );
-                    i += 6;
-                }
-            }
         }
         let sysmem_only =
             std_geom.is_some() || foreign_priv || seg_pref == 2 || (seg_pref & 0x40) != 0;
