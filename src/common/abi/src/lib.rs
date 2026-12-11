@@ -4,7 +4,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod escape_params;
 pub mod le;
+pub mod rpc_reply;
+pub mod user_range;
 pub mod wddm;
 pub mod wddm_args;
 

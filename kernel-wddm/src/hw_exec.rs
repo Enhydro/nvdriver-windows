@@ -19,7 +19,7 @@ use crate::pci::MappedBar0;
 use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
-use nv_win_abi::le::u32_at;
+use nv_win_abi::rpc_reply::GR_GLOBAL_COUNT as ABI_GR_GLOBAL_COUNT;
 use nv_win_abi::NvStatus;
 use nv_win_core::channels::{GpEntry, HostFormat};
 use nv_win_core::fifo::{NV_VIRTUAL_FUNCTION_DOORBELL_BAR0, USERD_GP_GET, USERD_GP_PUT};
@@ -56,9 +56,12 @@ const KMD_PD1_INDEX: usize = 511;
 const KMD_PD0_INDEX: usize = 255;
 
 /// Number of GPU-wide global GR context buffers managed for `GB202` `PROMOTE_CTX`.
-const GR_GLOBAL_COUNT: usize = 7;
-/// `NV_LITTER_NUM_SUBCTX` on Blackwell `GB202`: 64 x 4 KiB per-VEID subcontext headers appended to `MAIN`.
-const GB202_SUBCTX_HEADER_BYTES: usize = 64 * 0x1000;
+/// Canonical value lives in `nv_win_abi::rpc_reply` (P-Muse-16); this
+/// alias keeps the kernel struct fields/layouts unchanged.
+const GR_GLOBAL_COUNT: usize = ABI_GR_GLOBAL_COUNT;
+// `GB202_SUBCTX_HEADER_BYTES` (64 x 4 KiB per-VEID subcontext headers) now
+// lives in `nv_win_abi::rpc_reply` and is applied by
+// `parse_gr_global_ctx_sizes` (P-Muse-16).
 
 /// Per-channel GPFIFO ring size: `64 KiB` (`8,192` x `8 B` entries = `16` x `4 KiB` pages).
 const GPFIFO_RING_BYTES: usize = 0x1_0000;
@@ -590,34 +593,12 @@ impl HwExecManager {
             klog::record(b"GrBufErr", u64::from(st), u64::from(subdev), 0, 0);
             return false;
         }
-        let rd_sz = |buf: &[u8], idx: usize| -> usize {
-            let off = idx * 8;
-            u32_at(buf, off).unwrap_or(0) as usize
-        };
-        let main_raw = rd_sz(&self.rpc_buf, 0x00);
-        let patch_raw = rd_sz(&self.rpc_buf, 0x10);
-        let global_indices: [usize; GR_GLOBAL_COUNT] = [0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x18];
-        let mut gsz = [0usize; GR_GLOBAL_COUNT];
-        let mut i = 0usize;
-        while i < GR_GLOBAL_COUNT {
-            let s = rd_sz(&self.rpc_buf, global_indices[i]);
-            gsz[i] = if s > 0 { (s + 0xfff) & !0xfff } else { 0 };
-            i += 1;
-        }
-        // Only allocate GFXP_CTRL_BLK ([5]) if GFXP_POOL ([4]) is also non-zero.
-        if gsz[4] == 0 {
-            gsz[5] = 0;
-        }
-        self.gr_global.main_size = if main_raw > 0 {
-            ((main_raw + 0xfff) & !0xfff) + GB202_SUBCTX_HEADER_BYTES
-        } else {
-            0
-        };
-        self.gr_global.patch_size = if patch_raw > 0 {
-            (patch_raw + 0xfff) & !0xfff
-        } else {
-            0
-        };
+        // Pure reply-size decoding lives in `nv_win_abi::rpc_reply` (P-Muse-16);
+        // the DMA allocation loop and klog below stay kernel-side.
+        let parsed_sizes = nv_win_abi::rpc_reply::parse_gr_global_ctx_sizes(&self.rpc_buf);
+        let gsz = parsed_sizes.sizes;
+        self.gr_global.main_size = parsed_sizes.main_size;
+        self.gr_global.patch_size = parsed_sizes.patch_size;
         self.gr_global.sizes = gsz;
         klog::record(
             b"GrBuf0",
@@ -1111,11 +1092,10 @@ impl HwExecManager {
                 CTRL_CHAN_GET_WORK_SUBMIT_TOKEN,
                 &mut self.rpc_buf[..4],
             );
-            let tok = u32_at(&self.rpc_buf, 0).unwrap_or(0);
+            let tok = nv_win_abi::rpc_reply::parse_work_submit_token(&self.rpc_buf);
             let sib = &mut self.channels[ch_idx].siblings[s];
             sib.work_submit_token = tok;
-            sib.ready = tok != 0
-                && (matches!(r_tok, Ok(NvStatus::OK)) || matches!(r_tok, Ok(NvStatus(0x40))));
+            sib.ready = nv_win_abi::rpc_reply::work_submit_ready(tok, r_tok);
             if sib.ready {
                 let mut init_gp = 0u64;
                 if let Some(ref mut fpb) = sib.fence_pb_dma {
@@ -1546,7 +1526,7 @@ impl HwExecManager {
             Ok(s) => s.0,
             Err(e) => e.0,
         };
-        let cid = u32_at(&self.rpc_buf, 0x8c).unwrap_or(0);
+        let cid = nv_win_abi::rpc_reply::parse_channel_create_id(&self.rpc_buf);
         klog::record(
             b"HwCh",
             u64::from(context_handle),
@@ -1730,7 +1710,7 @@ impl HwExecManager {
             Ok(s) => s.0,
             Err(e) => e.0,
         };
-        let work_submit_token = u32_at(&self.rpc_buf, 0).unwrap_or(0);
+        let work_submit_token = nv_win_abi::rpc_reply::parse_work_submit_token(&self.rpc_buf);
         klog::record(
             b"HwSch",
             u64::from(s_stsg),

@@ -523,19 +523,11 @@ unsafe extern "C" {
     pub fn DbgBreakPoint();
 }
 
-const USER_VA_MIN: u64 = 0x0000_0000_0001_0000;
-const USER_VA_MAX: u64 = 0x0000_7FFF_FFFF_0000;
-
 /// Checks whether `[user_va, user_va + len)` lies strictly inside canonical x64 user space.
+/// Thin wrapper over the pure predicate in `nv_win_abi::user_range` (P-Muse-16).
 #[inline]
 pub fn is_valid_user_range(user_va: u64, len: usize) -> bool {
-    if len == 0 || user_va < USER_VA_MIN {
-        return false;
-    }
-    match user_va.checked_add(len as u64) {
-        Some(end) => end <= USER_VA_MAX,
-        None => false,
-    }
+    nv_win_abi::user_range::is_valid_user_range(user_va, len)
 }
 
 /// Safely copies `dst.len()` bytes from the current process's user-mode address `user_va` into

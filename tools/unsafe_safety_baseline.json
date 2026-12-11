@@ -298,6 +298,66 @@
     {
       "file": "kernel-wddm/src/dxgk.rs",
       "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard2 = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
       "text": "let _state_guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
     },
     {
@@ -549,6 +609,11 @@
       "file": "kernel-wddm/src/dxgk.rs",
       "kind": "block",
       "text": "let ctx = unsafe { &mut *dev.adapter };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
     },
     {
       "file": "kernel-wddm/src/dxgk.rs",
@@ -2818,12 +2883,22 @@
     {
       "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
       "kind": "block",
-      "text": "let ctx = unsafe { &*ctx };"
+      "text": "let _guard = unsafe { ctxm.state_lock.lock_at_dpc() };"
     },
     {
       "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
       "kind": "block",
       "text": "let ctx = unsafe { &*ctx };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &*ctx_raw };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "let ctxm = unsafe { &mut *ctx_raw };"
     },
     {
       "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
@@ -3902,7 +3977,7 @@
     }
   ],
   "totals": {
-    "block": 735,
+    "block": 750,
     "fn": 45,
     "impl": 0
   },

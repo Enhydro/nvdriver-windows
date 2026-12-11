@@ -2,8 +2,8 @@
 
 Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanical audit. klog.rs record/record_u64x2/record_str take tag: &[u8] and write the whole slice; no 8-byte limit or truncation exists in the writer or readback paths, so >8-byte tags and 8-byte-prefix collisions are warnings unless --strict-length is given.
 
-- Unique tags: 340
-- Call sites resolved: 433
+- Unique tags: 339
+- Call sites resolved: 432
 - Unresolved calls (parameter tags): 3
 - Tags longer than 8 bytes: 68
 - 8-byte-prefix collisions: 5
@@ -97,10 +97,10 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | Tag | Location | Kind | Doc comment above |
 |---|---|---|---|
 | `AddDevice` | `kernel-wddm/src/dxgk.rs:1715` | record |  |
-| `AdmBad` | `kernel-wddm/src/admin.rs:612` | record |  |
-| `AdmBig` | `kernel-wddm/src/admin.rs:224` | record |  |
-| `AdmErr` | `kernel-wddm/src/admin.rs:695` | record |  |
-| `AdmUn` | `kernel-wddm/src/admin.rs:587` | record |  |
+| `AdmBad` | `kernel-wddm/src/admin.rs:558` | record |  |
+| `AdmBig` | `kernel-wddm/src/admin.rs:212` | record |  |
+| `AdmErr` | `kernel-wddm/src/admin.rs:635` | record |  |
+| `AdmUn` | `kernel-wddm/src/admin.rs:533` | record |  |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:133` | record |  |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:308` | record | // FWSEC-SB resets the GSP falcon, Booter Unload on SEC2 drops WPR2, then boot normally. |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:327` | record |  |
@@ -123,33 +123,33 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:1107` | record |  |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:1126` | record |  |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:1176` | record |  |
-| `AmpChn0` | `kernel-wddm/src/gsp_session/ampere.rs:2404` | record |  |
-| `AmpChn1` | `kernel-wddm/src/gsp_session/ampere.rs:2426` | record |  |
+| `AmpChn0` | `kernel-wddm/src/gsp_session/ampere.rs:2388` | record |  |
+| `AmpChn1` | `kernel-wddm/src/gsp_session/ampere.rs:2410` | record |  |
 | `AmpDbg0` | `kernel-wddm/src/gsp_session/ampere.rs:923` | record | // Bootrom return code, RISCV_RPC, PRIV_ERR_{STAT,INFO,ADDR}, HUB_ERR_STAT, IRQMASK/IRQDEST, falcon IRQSTAT/DEBUGINFO. |
 | `AmpDbg1` | `kernel-wddm/src/gsp_session/ampere.rs:930` | record |  |
 | `AmpDbg2` | `kernel-wddm/src/gsp_session/ampere.rs:937` | record |  |
-| `AmpDspAll` | `kernel-wddm/src/gsp_session/ampere.rs:2705` | record |  |
-| `AmpDspCli` | `kernel-wddm/src/gsp_session/ampere.rs:2580` | record |  |
-| `AmpDspCon` | `kernel-wddm/src/gsp_session/ampere.rs:2690` | record |  |
-| `AmpDspCore` | `kernel-wddm/src/gsp_session/ampere.rs:2281` | record |  |
-| `AmpDspDev` | `kernel-wddm/src/gsp_session/ampere.rs:2594` | record |  |
-| `AmpDspDp` | `kernel-wddm/src/gsp_session/ampere.rs:2645` | record |  |
-| `AmpDspHds` | `kernel-wddm/src/gsp_session/ampere.rs:2674` | record |  |
-| `AmpDspHm` | `kernel-wddm/src/gsp_session/ampere.rs:2654` | record |  |
-| `AmpDspIns` | `kernel-wddm/src/gsp_session/ampere.rs:2553` | record |  |
-| `AmpDspMs` | `kernel-wddm/src/gsp_session/ampere.rs:2268` | record |  |
-| `AmpDspObj` | `kernel-wddm/src/gsp_session/ampere.rs:2616` | record |  |
-| `AmpDspPb` | `kernel-wddm/src/gsp_session/ampere.rs:2216` | record |  |
-| `AmpDspPb` | `kernel-wddm/src/gsp_session/ampere.rs:2230` | record |  |
-| `AmpDspRoot` | `kernel-wddm/src/gsp_session/ampere.rs:2247` | record |  |
-| `AmpDspSti` | `kernel-wddm/src/gsp_session/ampere.rs:2565` | record |  |
-| `AmpDspSub` | `kernel-wddm/src/gsp_session/ampere.rs:2605` | record |  |
-| `AmpDspSup` | `kernel-wddm/src/gsp_session/ampere.rs:2665` | record |  |
-| `AmpEdOk` | `kernel-wddm/src/gsp_session/ampere.rs:2524` | record |  |
-| `AmpEdRaw` | `kernel-wddm/src/gsp_session/ampere.rs:2534` | record_u64x2 |  |
-| `AmpEdid` | `kernel-wddm/src/gsp_session/ampere.rs:2508` | record |  |
+| `AmpDspAll` | `kernel-wddm/src/gsp_session/ampere.rs:2689` | record |  |
+| `AmpDspCli` | `kernel-wddm/src/gsp_session/ampere.rs:2564` | record |  |
+| `AmpDspCon` | `kernel-wddm/src/gsp_session/ampere.rs:2674` | record |  |
+| `AmpDspCore` | `kernel-wddm/src/gsp_session/ampere.rs:2265` | record |  |
+| `AmpDspDev` | `kernel-wddm/src/gsp_session/ampere.rs:2578` | record |  |
+| `AmpDspDp` | `kernel-wddm/src/gsp_session/ampere.rs:2629` | record |  |
+| `AmpDspHds` | `kernel-wddm/src/gsp_session/ampere.rs:2658` | record |  |
+| `AmpDspHm` | `kernel-wddm/src/gsp_session/ampere.rs:2638` | record |  |
+| `AmpDspIns` | `kernel-wddm/src/gsp_session/ampere.rs:2537` | record |  |
+| `AmpDspMs` | `kernel-wddm/src/gsp_session/ampere.rs:2252` | record |  |
+| `AmpDspObj` | `kernel-wddm/src/gsp_session/ampere.rs:2600` | record |  |
+| `AmpDspPb` | `kernel-wddm/src/gsp_session/ampere.rs:2200` | record |  |
+| `AmpDspPb` | `kernel-wddm/src/gsp_session/ampere.rs:2214` | record |  |
+| `AmpDspRoot` | `kernel-wddm/src/gsp_session/ampere.rs:2231` | record |  |
+| `AmpDspSti` | `kernel-wddm/src/gsp_session/ampere.rs:2549` | record |  |
+| `AmpDspSub` | `kernel-wddm/src/gsp_session/ampere.rs:2589` | record |  |
+| `AmpDspSup` | `kernel-wddm/src/gsp_session/ampere.rs:2649` | record |  |
+| `AmpEdOk` | `kernel-wddm/src/gsp_session/ampere.rs:2508` | record |  |
+| `AmpEdRaw` | `kernel-wddm/src/gsp_session/ampere.rs:2518` | record_u64x2 |  |
+| `AmpEdid` | `kernel-wddm/src/gsp_session/ampere.rs:2492` | record |  |
 | `AmpFlush` | `kernel-wddm/src/gsp_session/ampere.rs:636` | record |  |
-| `AmpFreeCli` | `kernel-wddm/src/gsp_session/ampere.rs:2723` | record |  |
+| `AmpFreeCli` | `kernel-wddm/src/gsp_session/ampere.rs:2707` | record |  |
 | `AmpFwVer` | `kernel-wddm/src/gsp_session/ampere.rs:394` | record |  |
 | `AmpGmcRx` | `kernel-wddm/src/gsp_session/ampere.rs:752` | record |  |
 | `AmpGspA` | `kernel-wddm/src/gsp_session/ampere.rs:821` | record_u64x2 |  |
@@ -165,10 +165,10 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `AmpLogUp` | `kernel-wddm/src/gsp_session/ampere.rs:1237` | record |  |
 | `AmpMsg` | `kernel-wddm/src/gsp_session/ampere.rs:1290` | record |  |
 | `AmpMsgBad` | `kernel-wddm/src/gsp_session/ampere.rs:1269` | record |  |
-| `AmpOutAct` | `kernel-wddm/src/gsp_session/ampere.rs:2467` | record |  |
-| `AmpOutCon` | `kernel-wddm/src/gsp_session/ampere.rs:2455` | record |  |
-| `AmpOutDfp` | `kernel-wddm/src/gsp_session/ampere.rs:2445` | record |  |
-| `AmpOutSor` | `kernel-wddm/src/gsp_session/ampere.rs:2479` | record |  |
+| `AmpOutAct` | `kernel-wddm/src/gsp_session/ampere.rs:2451` | record |  |
+| `AmpOutCon` | `kernel-wddm/src/gsp_session/ampere.rs:2439` | record |  |
+| `AmpOutDfp` | `kernel-wddm/src/gsp_session/ampere.rs:2429` | record |  |
+| `AmpOutSor` | `kernel-wddm/src/gsp_session/ampere.rs:2463` | record |  |
 | `AmpPcfg` | `kernel-wddm/src/gsp_session/ampere.rs:661` | record |  |
 | `AmpPcfg` | `kernel-wddm/src/gsp_session/ampere.rs:1150` | record |  |
 | `AmpPk0` | `kernel-wddm/src/gsp_session/ampere.rs:849` | record_u64x2 |  |
@@ -186,44 +186,44 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `AmpRecov` | `kernel-wddm/src/gsp_session/ampere.rs:320` | record |  |
 | `AmpResume` | `kernel-wddm/src/gsp_session/ampere.rs:191` | record |  |
 | `AmpResume2` | `kernel-wddm/src/gsp_session/ampere.rs:206` | record |  |
-| `AmpRpcRsp` | `kernel-wddm/src/gsp_session/ampere.rs:2903` | record |  |
+| `AmpRpcRsp` | `kernel-wddm/src/gsp_session/ampere.rs:2887` | record |  |
 | `AmpRstBcr` | `kernel-wddm/src/gsp_session/ampere.rs:248` | record |  |
 | `AmpRstErr` | `kernel-wddm/src/gsp_session/ampere.rs:256` | record |  |
 | `AmpSec2A` | `kernel-wddm/src/gsp_session/ampere.rs:816` | record_u64x2 | // SEC2: MAILBOX0:MAILBOX1, CPUCTL:HWCFG2; GSP: MAILBOX0:MAILBOX1, RISCV_CPUCTL:FALCON_OS. |
 | `AmpSeqDn` | `kernel-wddm/src/gsp_session/ampere.rs:737` | record |  |
 | `AmpSeqDn` | `kernel-wddm/src/gsp_session/ampere.rs:1318` | record |  |
 | `AmpSeqOp` | `kernel-wddm/src/gsp_session/ampere.rs:236` | record |  |
-| `AmpStBar` | `kernel-wddm/src/gsp_session/ampere.rs:2942` | record |  |
-| `AmpStFb` | `kernel-wddm/src/gsp_session/ampere.rs:2949` | record |  |
-| `AmpStHnd` | `kernel-wddm/src/gsp_session/ampere.rs:2941` | record |  |
-| `AmpStLen` | `kernel-wddm/src/gsp_session/ampere.rs:2940` | record |  |
-| `AmpStName` | `kernel-wddm/src/gsp_session/ampere.rs:2950` | record |  |
+| `AmpStBar` | `kernel-wddm/src/gsp_session/ampere.rs:2926` | record |  |
+| `AmpStFb` | `kernel-wddm/src/gsp_session/ampere.rs:2933` | record |  |
+| `AmpStHnd` | `kernel-wddm/src/gsp_session/ampere.rs:2925` | record |  |
+| `AmpStLen` | `kernel-wddm/src/gsp_session/ampere.rs:2924` | record |  |
+| `AmpStName` | `kernel-wddm/src/gsp_session/ampere.rs:2934` | record |  |
 | `AmpStat0` | `kernel-wddm/src/gsp_session/ampere.rs:774` | record_u64x2 |  |
 | `AmpStat1` | `kernel-wddm/src/gsp_session/ampere.rs:779` | record_u64x2 |  |
 | `AmpStatErr` | `kernel-wddm/src/gsp_session/ampere.rs:1349` | record |  |
 | `AmpTrc` | `kernel-wddm/src/gsp_session/ampere.rs:915` | record |  |
-| `AmpUnlBu` | `kernel-wddm/src/gsp_session/ampere.rs:2806` | record |  |
-| `AmpUnlBu` | `kernel-wddm/src/gsp_session/ampere.rs:2810` | record |  |
-| `AmpUnlBu` | `kernel-wddm/src/gsp_session/ampere.rs:2820` | record |  |
-| `AmpUnlBu` | `kernel-wddm/src/gsp_session/ampere.rs:2831` | record |  |
-| `AmpUnlDead` | `kernel-wddm/src/gsp_session/ampere.rs:2738` | record |  |
-| `AmpUnlMb` | `kernel-wddm/src/gsp_session/ampere.rs:2758` | record |  |
-| `AmpUnlOk` | `kernel-wddm/src/gsp_session/ampere.rs:2768` | record |  |
-| `AmpUnlRpc` | `kernel-wddm/src/gsp_session/ampere.rs:2745` | record |  |
-| `AmpUnlSb` | `kernel-wddm/src/gsp_session/ampere.rs:2790` | record |  |
-| `AmpUnlSb` | `kernel-wddm/src/gsp_session/ampere.rs:2794` | record |  |
-| `AmpUnlWpr` | `kernel-wddm/src/gsp_session/ampere.rs:2771` | record |  |
-| `AmpWin0` | `kernel-wddm/src/gsp_session/ampere.rs:2356` | record |  |
-| `AmpWin1` | `kernel-wddm/src/gsp_session/ampere.rs:2374` | record |  |
-| `AmpWinAl` | `kernel-wddm/src/gsp_session/ampere.rs:2344` | record |  |
-| `AmpWinPb` | `kernel-wddm/src/gsp_session/ampere.rs:2314` | record |  |
-| `AmpWinPb` | `kernel-wddm/src/gsp_session/ampere.rs:2328` | record |  |
-| `AmpWinSt` | `kernel-wddm/src/gsp_session/ampere.rs:2387` | record |  |
+| `AmpUnlBu` | `kernel-wddm/src/gsp_session/ampere.rs:2790` | record |  |
+| `AmpUnlBu` | `kernel-wddm/src/gsp_session/ampere.rs:2794` | record |  |
+| `AmpUnlBu` | `kernel-wddm/src/gsp_session/ampere.rs:2804` | record |  |
+| `AmpUnlBu` | `kernel-wddm/src/gsp_session/ampere.rs:2815` | record |  |
+| `AmpUnlDead` | `kernel-wddm/src/gsp_session/ampere.rs:2722` | record |  |
+| `AmpUnlMb` | `kernel-wddm/src/gsp_session/ampere.rs:2742` | record |  |
+| `AmpUnlOk` | `kernel-wddm/src/gsp_session/ampere.rs:2752` | record |  |
+| `AmpUnlRpc` | `kernel-wddm/src/gsp_session/ampere.rs:2729` | record |  |
+| `AmpUnlSb` | `kernel-wddm/src/gsp_session/ampere.rs:2774` | record |  |
+| `AmpUnlSb` | `kernel-wddm/src/gsp_session/ampere.rs:2778` | record |  |
+| `AmpUnlWpr` | `kernel-wddm/src/gsp_session/ampere.rs:2755` | record |  |
+| `AmpWin0` | `kernel-wddm/src/gsp_session/ampere.rs:2340` | record |  |
+| `AmpWin1` | `kernel-wddm/src/gsp_session/ampere.rs:2358` | record |  |
+| `AmpWinAl` | `kernel-wddm/src/gsp_session/ampere.rs:2328` | record |  |
+| `AmpWinPb` | `kernel-wddm/src/gsp_session/ampere.rs:2298` | record |  |
+| `AmpWinPb` | `kernel-wddm/src/gsp_session/ampere.rs:2312` | record |  |
+| `AmpWinSt` | `kernel-wddm/src/gsp_session/ampere.rs:2371` | record |  |
 | `AmpWpr2` | `kernel-wddm/src/gsp_session/ampere.rs:826` | record_u64x2 |  |
-| `Bar1Blk` | `kernel-wddm/src/hw_exec.rs:1759` | record |  |
+| `Bar1Blk` | `kernel-wddm/src/hw_exec.rs:1739` | record |  |
 | `Bar1Cfg` | `kernel-wddm/src/dxgk.rs:2062` | record |  |
 | `BuildPg` | `kernel-wddm/src/dxgk.rs:4912` | record |  |
-| `CePb` | `kernel-wddm/src/hw_exec.rs:2045` | record |  |
+| `CePb` | `kernel-wddm/src/hw_exec.rs:2025` | record |  |
 | `ChildRel` | `kernel-wddm/src/dxgk.rs:2222` | record |  |
 | `ChildStat` | `kernel-wddm/src/dxgk.rs:2308` | record |  |
 | `CommitVP` | `kernel-wddm/src/dxgk.rs:2665` | record |  |
@@ -259,7 +259,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `DgkEsErr` | `kernel-wddm/src/dxgk.rs:5617` | record |  |
 | `DxgkInit` | `kernel-wddm/src/dxgk.rs:1645` | record |  |
 | `EnumCofn` | `kernel-wddm/src/dxgk.rs:2526` | record |  |
-| `EvoAct` | `kernel-wddm/src/gsp_session/ampere.rs:1863` | record |  |
+| `EvoAct` | `kernel-wddm/src/gsp_session/ampere.rs:1858` | record |  |
 | `EvoAlloc` | `kernel-wddm/src/gsp_session/ampere.rs:1592` | record |  |
 | `EvoAlloc` | `kernel-wddm/src/gsp_session/ampere.rs:1596` | record |  |
 | `EvoAlloc` | `kernel-wddm/src/gsp_session/ampere.rs:1619` | record |  |
@@ -272,16 +272,15 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `EvoCaps` | `kernel-wddm/src/gsp_session/ampere.rs:1543` | record |  |
 | `EvoClasses` | `kernel-wddm/src/gsp_session/ampere.rs:1487` | record |  |
 | `EvoClasses` | `kernel-wddm/src/gsp_session/ampere.rs:1509` | record |  |
-| `EvoDfp` | `kernel-wddm/src/gsp_session/ampere.rs:2122` | record |  |
-| `EvoDfp` | `kernel-wddm/src/gsp_session/ampere.rs:2129` | record |  |
-| `EvoDfp` | `kernel-wddm/src/gsp_session/ampere.rs:2131` | record |  |
-| `EvoGate` | `kernel-wddm/src/gsp_session/ampere.rs:2631` | record |  |
-| `EvoHead` | `kernel-wddm/src/gsp_session/ampere.rs:1871` | record |  |
-| `EvoHead` | `kernel-wddm/src/gsp_session/ampere.rs:1899` | record |  |
-| `EvoHeadLk` | `kernel-wddm/src/gsp_session/ampere.rs:1959` | record |  |
-| `EvoHot` | `kernel-wddm/src/gsp_session/ampere.rs:2020` | record |  |
-| `EvoHot` | `kernel-wddm/src/gsp_session/ampere.rs:2028` | record |  |
-| `EvoIdx` | `kernel-wddm/src/gsp_session/ampere.rs:2095` | record |  |
+| `EvoDfp` | `kernel-wddm/src/gsp_session/ampere.rs:2106` | record |  |
+| `EvoDfp` | `kernel-wddm/src/gsp_session/ampere.rs:2113` | record |  |
+| `EvoDfp` | `kernel-wddm/src/gsp_session/ampere.rs:2115` | record |  |
+| `EvoGate` | `kernel-wddm/src/gsp_session/ampere.rs:2615` | record |  |
+| `EvoHead` | `kernel-wddm/src/gsp_session/ampere.rs:1866` | record |  |
+| `EvoHead` | `kernel-wddm/src/gsp_session/ampere.rs:1894` | record |  |
+| `EvoHeadLk` | `kernel-wddm/src/gsp_session/ampere.rs:1954` | record |  |
+| `EvoHot` | `kernel-wddm/src/gsp_session/ampere.rs:2015` | record |  |
+| `EvoHot` | `kernel-wddm/src/gsp_session/ampere.rs:2023` | record |  |
 | `EvoKick` | `kernel-wddm/src/gsp_session/ampere.rs:1749` | record |  |
 | `EvoKick` | `kernel-wddm/src/gsp_session/ampere.rs:1753` | record |  |
 | `EvoKick` | `kernel-wddm/src/gsp_session/ampere.rs:1760` | record |  |
@@ -289,9 +288,9 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `EvoKick` | `kernel-wddm/src/gsp_session/ampere.rs:1774` | record |  |
 | `EvoKick` | `kernel-wddm/src/gsp_session/ampere.rs:1782` | record |  |
 | `EvoKick` | `kernel-wddm/src/gsp_session/ampere.rs:1796` | record |  |
-| `EvoOr` | `kernel-wddm/src/gsp_session/ampere.rs:2088` | record | // SOR index gets its own record instead of the high half of `EvoOr` c. |
-| `EvoOr` | `kernel-wddm/src/gsp_session/ampere.rs:2103` | record |  |
-| `EvoOr` | `kernel-wddm/src/gsp_session/ampere.rs:2105` | record |  |
+| `EvoOr` | `kernel-wddm/src/gsp_session/ampere.rs:2080` | record |  |
+| `EvoOr` | `kernel-wddm/src/gsp_session/ampere.rs:2087` | record |  |
+| `EvoOr` | `kernel-wddm/src/gsp_session/ampere.rs:2089` | record |  |
 | `EvoRoot` | `kernel-wddm/src/gsp_session/ampere.rs:1520` | record |  |
 | `EvoSafe` | `kernel-wddm/src/gsp_session/ampere.rs:72` | record |  |
 | `EvoSafe` | `kernel-wddm/src/gsp_session/ampere.rs:76` | record |  |
@@ -299,11 +298,11 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `EvoSafe` | `kernel-wddm/src/gsp_session/ampere.rs:84` | record |  |
 | `EvoSafe` | `kernel-wddm/src/gsp_session/ampere.rs:87` | record |  |
 | `EvoSafe` | `kernel-wddm/src/gsp_session/ampere.rs:95` | record |  |
-| `EvoSafe` | `kernel-wddm/src/gsp_session/ampere.rs:2167` | record |  |
-| `EvoSup` | `kernel-wddm/src/gsp_session/ampere.rs:1994` | record |  |
-| `EvoSup` | `kernel-wddm/src/gsp_session/ampere.rs:2002` | record |  |
-| `EvoTyp` | `kernel-wddm/src/gsp_session/ampere.rs:2066` | record |  |
-| `EvoTyp` | `kernel-wddm/src/gsp_session/ampere.rs:2068` | record |  |
+| `EvoSafe` | `kernel-wddm/src/gsp_session/ampere.rs:2151` | record |  |
+| `EvoSup` | `kernel-wddm/src/gsp_session/ampere.rs:1989` | record |  |
+| `EvoSup` | `kernel-wddm/src/gsp_session/ampere.rs:1997` | record |  |
+| `EvoTyp` | `kernel-wddm/src/gsp_session/ampere.rs:2061` | record |  |
+| `EvoTyp` | `kernel-wddm/src/gsp_session/ampere.rs:2063` | record |  |
 | `EvoWinDg` | `kernel-wddm/src/gsp_session/ampere.rs:1713` | record | // Failure diagnostics: Core and this Window's control pages and the NvDisplay window mask/count registers. |
 | `FbSize` | `kernel-wddm/src/dxgk.rs:1865` | record |  |
 | `FlipVis` | `kernel-wddm/src/dxgk.rs:2651` | record |  |
@@ -346,12 +345,12 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `GateKick` | `kernel-wddm/src/dxgk.rs:2562` | record |  |
 | `GateKick` | `kernel-wddm/src/dxgk.rs:2597` | record |  |
 | `GetDevInf` | `kernel-wddm/src/dxgk.rs:1761` | record |  |
-| `GrBuf0` | `kernel-wddm/src/hw_exec.rs:622` | record |  |
-| `GrBuf1` | `kernel-wddm/src/hw_exec.rs:629` | record |  |
-| `GrBufErr` | `kernel-wddm/src/hw_exec.rs:590` | record |  |
-| `GrOom` | `kernel-wddm/src/hw_exec.rs:643` | record |  |
-| `GrOom` | `kernel-wddm/src/hw_exec.rs:675` | record |  |
-| `GrProm` | `kernel-wddm/src/hw_exec.rs:822` | record |  |
+| `GrBuf0` | `kernel-wddm/src/hw_exec.rs:603` | record |  |
+| `GrBuf1` | `kernel-wddm/src/hw_exec.rs:610` | record |  |
+| `GrBufErr` | `kernel-wddm/src/hw_exec.rs:593` | record |  |
+| `GrOom` | `kernel-wddm/src/hw_exec.rs:624` | record |  |
+| `GrOom` | `kernel-wddm/src/hw_exec.rs:656` | record |  |
+| `GrProm` | `kernel-wddm/src/hw_exec.rs:803` | record |  |
 | `GspBadMsg` | `kernel-wddm/src/gsp_session.rs:396` | record |  |
 | `GspBcrErr` | `kernel-wddm/src/gsp_session.rs:1627` | record |  |
 | `GspBlOff` | `kernel-wddm/src/gsp_session.rs:1302` | record |  |
@@ -419,23 +418,23 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `GspWprUp` | `kernel-wddm/src/gsp_session.rs:887` | record |  |
 | `HookMJ` | `kernel-wddm/src/dxgk.rs:1666` | record |  |
 | `HookMJ` | `kernel-wddm/src/dxgk/kmdod.rs:266` | record |  |
-| `HwCh` | `kernel-wddm/src/hw_exec.rs:1550` | record |  |
-| `HwEng` | `kernel-wddm/src/hw_exec.rs:1644` | record | // sending SET_OBJECT(subch 4, 0xcab5) on GR0 runlist causes Xid 32! |
-| `HwEng` | `kernel-wddm/src/hw_exec.rs:1687` | record |  |
+| `HwCh` | `kernel-wddm/src/hw_exec.rs:1530` | record |  |
+| `HwEng` | `kernel-wddm/src/hw_exec.rs:1624` | record | // sending SET_OBJECT(subch 4, 0xcab5) on GR0 runlist causes Xid 32! |
+| `HwEng` | `kernel-wddm/src/hw_exec.rs:1667` | record |  |
 | `HwHgp0` | `kernel-wddm/src/dxgk.rs:4129` | record_u64x2 |  |
 | `HwHgp1` | `kernel-wddm/src/dxgk.rs:4134` | record_u64x2 |  |
 | `HwHsib` | `kernel-wddm/src/dxgk.rs:4154` | record |  |
 | `HwHung` | `kernel-wddm/src/dxgk.rs:4117` | record |  |
-| `HwInst` | `kernel-wddm/src/hw_exec.rs:1752` | record |  |
+| `HwInst` | `kernel-wddm/src/hw_exec.rs:1732` | record |  |
 | `HwNoCh` | `kernel-wddm/src/dxgk.rs:5121` | record |  |
-| `HwSch` | `kernel-wddm/src/hw_exec.rs:1734` | record |  |
-| `HwSelf` | `kernel-wddm/src/hw_exec.rs:1860` | record |  |
+| `HwSch` | `kernel-wddm/src/hw_exec.rs:1714` | record |  |
+| `HwSelf` | `kernel-wddm/src/hw_exec.rs:1840` | record |  |
 | `HwSgp` | `kernel-wddm/src/dxgk.rs:4124` | record_u64x2 |  |
-| `HwSibs` | `kernel-wddm/src/hw_exec.rs:1181` | record |  |
-| `HwTout` | `kernel-wddm/src/hw_exec.rs:2019` | record |  |
-| `HwTsg` | `kernel-wddm/src/hw_exec.rs:1512` | record |  |
-| `HwVaAl` | `kernel-wddm/src/hw_exec.rs:1360` | record |  |
-| `HwVaPd` | `kernel-wddm/src/hw_exec.rs:1398` | record |  |
+| `HwSibs` | `kernel-wddm/src/hw_exec.rs:1161` | record |  |
+| `HwTout` | `kernel-wddm/src/hw_exec.rs:1999` | record |  |
+| `HwTsg` | `kernel-wddm/src/hw_exec.rs:1492` | record |  |
+| `HwVaAl` | `kernel-wddm/src/hw_exec.rs:1340` | record |  |
+| `HwVaPd` | `kernel-wddm/src/hw_exec.rs:1378` | record |  |
 | `IndChild` | `kernel-wddm/src/dxgk.rs:3356` | record |  |
 | `IsSupVPn` | `kernel-wddm/src/dxgk.rs:2429` | record |  |
 | `KdAdpCap` | `kernel-wddm/src/dxgk.rs:3286` | record |  |

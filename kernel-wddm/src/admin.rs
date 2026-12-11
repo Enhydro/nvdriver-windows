@@ -20,10 +20,10 @@ use crate::nt::{
 use crate::sync::SpinLock;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
-use nv_win_abi::le::{u32_at, u64_at};
+use nv_win_abi::le::u32_at;
 use nv_win_abi::wddm::{
-    esc_id, NvAdminIoctlHeader, NvlEscapeHeader, IOCTL_NV_ADMIN_ENUM_ADAPTERS,
-    IOCTL_NV_ADMIN_ESCAPE, NVL_ESC_HEADER_BYTES, NVL_ESC_STATUS_SUCCESS,
+    esc_id, NvAdminIoctlHeader, IOCTL_NV_ADMIN_ENUM_ADAPTERS, IOCTL_NV_ADMIN_ESCAPE,
+    NVL_ESC_HEADER_BYTES, NVL_ESC_STATUS_SUCCESS,
 };
 use nv_win_abi::{NtStatus, NvStatus, RmControl, Wire};
 use nv_win_core::rmapi::{rm_class, RmServer};
@@ -199,25 +199,13 @@ unsafe fn handle_admin_rm_control_nvos54(
     ctx_ptr: *mut WddmAdapterContext,
     buf: &mut [u8],
 ) -> Result<usize, NvStatus> {
-    let prefix = NvAdminIoctlHeader::decode(&buf[..NvAdminIoctlHeader::SIZE])
-        .map_err(|_| NvStatus::INVALID_ARGUMENT)?;
-    let esc_len = prefix.escape_size as usize;
-    let total = NvAdminIoctlHeader::SIZE
-        .checked_add(esc_len)
-        .ok_or(NvStatus::INVALID_ARGUMENT)?;
-    if esc_len < NVL_ESC_HEADER_BYTES + RmControl::SIZE || total > buf.len() {
-        return Err(NvStatus::INVALID_ARGUMENT);
-    }
-    let hdr = NvlEscapeHeader::decode(
-        &buf[NvAdminIoctlHeader::SIZE..NvAdminIoctlHeader::SIZE + NVL_ESC_HEADER_BYTES],
-    )
-    .map_err(|_| NvStatus::INVALID_ARGUMENT)?;
-    if !hdr.is_valid_signature() {
-        return Err(NvStatus::INVALID_ARGUMENT);
-    }
+    // Pure validation/decode lives in `nv_win_abi::escape_params` (P-Muse-16);
+    // this wrapper keeps the bounce-buffer alloc/copy and status write-back.
+    let parsed = nv_win_abi::escape_params::parse_nvos54_request(buf)?;
+    let total = parsed.total;
+    let hdr = parsed.hdr;
     let payload_off = NvAdminIoctlHeader::SIZE + NVL_ESC_HEADER_BYTES;
-    let mut req = RmControl::decode(&buf[payload_off..payload_off + RmControl::SIZE])
-        .map_err(|_| NvStatus::INVALID_ARGUMENT)?;
+    let mut req = parsed.req;
 
     let psize = req.params_size as usize;
     if psize > 130_000 {
@@ -274,8 +262,6 @@ unsafe fn handle_admin_rm_control_nvos54(
     if req.cmd == 0x2080_1201 && !bounce_raw.is_null() && psize >= 16 {
         // SAFETY: pointer/length come from the validated allocation above (non-null check and exact size precede this slice construction)
         let bslice = unsafe { core::slice::from_raw_parts(bounce_raw.cast::<u8>(), psize) };
-        let cnt = u32_at(bslice, 0x00).unwrap_or(0) as usize;
-        let ptr = u64_at(bslice, 0x08).unwrap_or(0);
         let identity = if !ctx_ptr.is_null() {
             // SAFETY: pointer was null-checked at handler entry and the object stays valid under the lock held here
             unsafe { (*ctx_ptr).adapter.identity }
@@ -283,18 +269,18 @@ unsafe fn handle_admin_rm_control_nvos54(
             None
         };
         let mut st_gr = NvStatus::INVALID_ARGUMENT;
-        if cnt > 0 && cnt <= 64 && ptr != 0 {
-            let bytes = cnt * 8;
+        if let Some(list) = nv_win_abi::escape_params::parse_gr_get_info_params(bslice) {
+            let bytes = list.count * 8;
             // SAFETY: allocation size was validated above; the returned pointer is null-checked immediately below before any use
             let ep = unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, bytes, NVWIN_POOL_TAG) };
             if !ep.is_null() {
                 // SAFETY: pointer/length come from the validated allocation above (non-null check and exact size precede this slice construction)
                 let eslice = unsafe { core::slice::from_raw_parts_mut(ep.cast::<u8>(), bytes) };
                 // SAFETY: user pointer/length are the request fields validated above; the nt copy wrapper reports failure instead of faulting
-                if unsafe { copy_from_user(ptr, eslice) } {
+                if unsafe { copy_from_user(list.ptr, eslice) } {
                     nv_win_core::rmapi::fill_gr_info_entries(identity, eslice);
                     // SAFETY: user pointer/length are the request fields validated above; the nt copy wrapper reports failure instead of faulting
-                    if unsafe { copy_to_user(ptr, eslice) } {
+                    if unsafe { copy_to_user(list.ptr, eslice) } {
                         st_gr = NvStatus::OK;
                     }
                 }
@@ -312,13 +298,11 @@ unsafe fn handle_admin_rm_control_nvos54(
     if req.cmd == 0x2080_1802 && !bounce_raw.is_null() && psize >= 16 {
         // SAFETY: pointer/length come from the validated allocation above (non-null check and exact size precede this slice construction)
         let bslice = unsafe { core::slice::from_raw_parts(bounce_raw.cast::<u8>(), psize) };
-        let cnt = u32_at(bslice, 0x00).unwrap_or(0) as usize;
-        let ptr = u64_at(bslice, 0x08).unwrap_or(0);
-        if cnt > 0 && cnt <= 52 && ptr != 0 {
+        if let Some(list) = nv_win_abi::escape_params::parse_bus_get_info_params(bslice) {
             // Verified in `621.01` `nvlddmkm.sys` (`0x14015eaf7`): `NV2080_CTRL_BUS_GET_INFO_V2_PARAMS`
             // is 0x1a4 = 420 bytes (4B listSize + 52 * 8B entries).
-            const BUS_GET_INFO_V2_SIZE: usize = 4 + 52 * 8; // 420 bytes (0x1a4)
-                                                            // SAFETY: entered only after handle_admin_rm_control_nvos54 validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
+            const BUS_GET_INFO_V2_SIZE: usize = nv_win_abi::escape_params::BUS_GET_INFO_V2_SIZE;
+            // SAFETY: entered only after handle_admin_rm_control_nvos54 validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             let vp = unsafe {
                 ExAllocatePool2(POOL_FLAG_NON_PAGED, BUS_GET_INFO_V2_SIZE, NVWIN_POOL_TAG)
             };
@@ -327,12 +311,11 @@ unsafe fn handle_admin_rm_control_nvos54(
                 let vslice = unsafe {
                     core::slice::from_raw_parts_mut(vp.cast::<u8>(), BUS_GET_INFO_V2_SIZE)
                 };
-                vslice.fill(0);
-                vslice[0..4].copy_from_slice(&(cnt as u32).to_le_bytes());
+                let _ = nv_win_abi::escape_params::build_bus_get_info_v2(vslice, list.count as u32);
                 // SAFETY: user pointer/length are the request fields validated above; the nt copy wrapper reports failure instead of faulting
-                if unsafe { copy_from_user(ptr, &mut vslice[4..4 + cnt * 8]) } {
-                    bus_info_user_ptr = ptr;
-                    bus_info_count = cnt;
+                if unsafe { copy_from_user(list.ptr, &mut vslice[4..4 + list.count * 8]) } {
+                    bus_info_user_ptr = list.ptr;
+                    bus_info_count = list.count;
                     bus_v2_raw = vp;
                     bus_v2_len = BUS_GET_INFO_V2_SIZE;
                 } else {
@@ -367,23 +350,8 @@ unsafe fn handle_admin_rm_control_nvos54(
             match gsp.forward_rm_control_live(&mut ctx.bar0_map, 0x2080_1823, vslice) {
                 Ok(s) => {
                     if s == NvStatus::OK && vslice.len() >= 12 {
-                        let cnt = u32_at(vslice, 0).unwrap_or(0) as usize;
-                        let max_items = (vslice.len() - 4) / 8;
-                        for i in 0..cnt.min(max_items) {
-                            let base = 4 + i * 8;
-                            let (Some(idx), Some(val)) =
-                                (u32_at(vslice, base), u32_at(vslice, base + 4))
-                            else {
-                                continue;
-                            };
-                            if idx == 0x0d && val == 0 {
-                                vslice[base + 4..base + 8]
-                                    .copy_from_slice(&0x0001_0000u32.to_le_bytes());
-                            } else if idx == 0x0f && val == 0 {
-                                let pci_bus = (ctx.rm_server.gpu_id() >> 8) & 0xff;
-                                vslice[base + 4..base + 8].copy_from_slice(&pci_bus.to_le_bytes());
-                            }
-                        }
+                        let pci_bus = (ctx.rm_server.gpu_id() >> 8) & 0xff;
+                        nv_win_abi::escape_params::patch_bus_get_info_v2(vslice, pci_bus);
                     }
                     s
                 }
@@ -394,10 +362,10 @@ unsafe fn handle_admin_rm_control_nvos54(
             // `NV0080`/`NV2080` telemetry & hardware controls while preserving CPU-local controls
             // (`0x2080_0406` timer correlation, `0x2080_0142` GPU ID, `0x2080_014a` RUSD probe)
             // and explicit `nvdriver` unlock controls (`0x0080_0289` virtualization mode).
-            let keep_local_first = matches!(req.cmd, 0x2080_0406 | 0x0080_0289 | 0x2080_0142);
+            let keep_local_first = nv_win_abi::escape_params::is_local_first_cmd(req.cmd);
             let can_gsp = !keep_local_first
                 && !ctx.gsp_session.is_null()
-                && matches!(req.cmd >> 16, 0x0080 | 0x2080)
+                && nv_win_abi::escape_params::cmd_family_gsp_eligible(req.cmd)
                 && nv_win_core::gpu::gsp_pointer_controls::forwards_flat(
                     nv_win_core::gpu::gsp_rpc::GspAbiVersion::R620,
                     req.cmd,
@@ -412,25 +380,11 @@ unsafe fn handle_admin_rm_control_nvos54(
                                 && gsp_st == NvStatus::OK
                                 && params_slice.len() >= 12
                             {
-                                let cnt = u32_at(params_slice, 0).unwrap_or(0) as usize;
-                                let max_items = (params_slice.len() - 4) / 8;
-                                for i in 0..cnt.min(max_items) {
-                                    let base = 4 + i * 8;
-                                    let (Some(idx), Some(val)) = (
-                                        u32_at(params_slice, base),
-                                        u32_at(params_slice, base + 4),
-                                    ) else {
-                                        continue;
-                                    };
-                                    if idx == 0x0d && val == 0 {
-                                        params_slice[base + 4..base + 8]
-                                            .copy_from_slice(&0x0001_0000u32.to_le_bytes());
-                                    } else if idx == 0x0f && val == 0 {
-                                        let pci_bus = (ctx.rm_server.gpu_id() >> 8) & 0xff;
-                                        params_slice[base + 4..base + 8]
-                                            .copy_from_slice(&pci_bus.to_le_bytes());
-                                    }
-                                }
+                                let pci_bus = (ctx.rm_server.gpu_id() >> 8) & 0xff;
+                                nv_win_abi::escape_params::patch_bus_get_info_v2(
+                                    params_slice,
+                                    pci_bus,
+                                );
                             }
                             gsp_st
                         }
@@ -494,9 +448,10 @@ unsafe fn handle_admin_rm_control_nvos54(
             // Populate nested user-mode output string buffers for pointer-bearing NV0000 controls
             // at PASSIVE_LEVEL (safely via `MmCopyVirtualMemory`).
             if req.cmd == 0x0000_0101 && psize >= 0x20 {
-                let p_drv = u64_at(slice, 0x08).unwrap_or(0);
-                let p_ver = u64_at(slice, 0x10).unwrap_or(0);
-                let p_tit = u64_at(slice, 0x18).unwrap_or(0);
+                let ptrs = nv_win_abi::escape_params::parse_nv0000_string_ptrs(slice);
+                let p_drv = ptrs.driver;
+                let p_ver = ptrs.version;
+                let p_tit = ptrs.title;
                 if p_drv != 0 {
                     // SAFETY: user pointer/length are the request fields validated above; the nt copy wrapper reports failure instead of faulting
                     let _ = unsafe { copy_to_user(p_drv, b"621.47\0") };
@@ -510,7 +465,7 @@ unsafe fn handle_admin_rm_control_nvos54(
                     let _ = unsafe { copy_to_user(p_tit, b"nvdriver-windows\0") };
                 }
             } else if req.cmd == 0x0000_0202 && psize >= 0x28 {
-                let p_name = u64_at(slice, 0x10).unwrap_or(0);
+                let p_name = nv_win_abi::escape_params::parse_nv0000_name_ptr(slice);
                 if p_name != 0 {
                     // SAFETY: entered only after handle_admin_rm_control_nvos54 validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                     let _ = unsafe {
@@ -527,22 +482,15 @@ unsafe fn handle_admin_rm_control_nvos54(
             } else if req.cmd == 0x2080_1002 && psize >= 16 {
                 // NV2080_CTRL_CMD_CLK_GET_INFO: +0x00 flags, +0x04 listSize, +0x08 NvP64 list
                 // Each NV2080_CTRL_CLK_INFO entry is 28 bytes (+0x04 domain, +0x08 actualFreq, +0x0c targetFreq).
-                let cnt = u32_at(slice, 0x04).unwrap_or(0) as usize;
-                let uptr = u64_at(slice, 0x08).unwrap_or(0);
-                if cnt > 0 && cnt <= 32 && uptr != 0 {
+                if let Some(list) = nv_win_abi::escape_params::parse_clk_get_info_params(slice) {
                     let mut entry = [0u8; 28];
-                    for i in 0..cnt {
-                        let ea = uptr.wrapping_add((i * 28) as u64);
+                    for i in 0..list.count {
+                        let ea = list.ptr.wrapping_add((i * 28) as u64);
                         // SAFETY: user pointer/length are the request fields validated above; the nt copy wrapper reports failure instead of faulting
                         if unsafe { copy_from_user(ea, &mut entry) } {
                             let dom = u32_at(&entry, 0x04).unwrap_or(0);
-                            let freq_khz: u32 = match dom {
-                                0x0000_0020 | 0x0000_0040 => 14_000_000, // MCLK (GDDR7)
-                                0x0000_0001 | 0x0000_0080 | 0x0001_0000 => 2_407_000, // GPC/SYS
-                                _ => 1_500_000,
-                            };
-                            entry[0x08..0x0c].copy_from_slice(&freq_khz.to_le_bytes());
-                            entry[0x0c..0x10].copy_from_slice(&freq_khz.to_le_bytes());
+                            let freq_khz = nv_win_abi::escape_params::clk_freq_khz_for_domain(dom);
+                            nv_win_abi::escape_params::write_clk_entry_freqs(&mut entry, freq_khz);
                             // SAFETY: user pointer/length are the request fields validated above; the nt copy wrapper reports failure instead of faulting
                             let _ = unsafe { copy_to_user(ea, &entry) };
                         }
@@ -579,10 +527,8 @@ unsafe fn handle_admin_device_control(irp: *mut Irp) -> NtStatusRaw {
     // SAFETY: pointer was null-checked at handler entry and the object stays valid under the lock held here
     let out_len = unsafe { (*stack).output_buffer_length } as usize;
     // Enforce METHOD_BUFFERED (low 2 bits == 0) matching nvlddmkm.sys 0x141997f28.
-    let supported_ioctl = ioctl == IOCTL_NV_ADMIN_ESCAPE
-        || ioctl == IOCTL_NV_ADMIN_ENUM_ADAPTERS
-        || ioctl == IOCTL_NV_ADMIN_READ_KLOG
-        || ioctl == IOCTL_NV_ADMIN_CLEAR_KLOG;
+    // Supported-set classification lives in `nv_win_abi::escape_params` (P-Muse-16).
+    let supported_ioctl = nv_win_abi::escape_params::classify_admin_ioctl(ioctl).is_some();
     if (ioctl & 0x3) != 0 || !supported_ioctl {
         klog::record(b"AdmUn", u64::from(ioctl), in_len as u64, out_len as u64, 0);
         // SAFETY: irp is the live IRP owned by this dispatch and is completed exactly once here
@@ -623,18 +569,11 @@ unsafe fn handle_admin_device_control(irp: *mut Irp) -> NtStatusRaw {
     // SAFETY: pointer/length come from the validated allocation above (non-null check and exact size precede this slice construction)
     let buf = unsafe { core::slice::from_raw_parts_mut(sys_buf.cast::<u8>(), buf_len) };
     let ctx_ptr = ACTIVE_ADAPTER_CTX.load(Ordering::Acquire);
-    let (esc_id, esc_sub) = if ioctl == IOCTL_NV_ADMIN_ESCAPE && buf.len() >= 0x3c {
+    let (esc_id, esc_sub) = if ioctl == IOCTL_NV_ADMIN_ESCAPE {
         // NvAdminIoctlHeader is 12 bytes (0x00..0x0c); NvlEscapeHeader starts at +0x0c:
-        // +0x0c: sig, +0x10: ver, +0x14: size, +0x18: client_sig, +0x1c: escape_id, +0x3c: payload
-        let eid = u32_at(buf, 0x1c).unwrap_or(0);
-        let sub = match eid {
-            0x0500_002b | 0x0500_0024 if buf.len() >= 0x48 => u32_at(buf, 0x44).unwrap_or(0),
-            0x0500_0003 | 0x0500_0021 | 0x0500_002a if buf.len() >= 0x4c => {
-                u32_at(buf, 0x48).unwrap_or(0)
-            }
-            _ => u32_at(buf, 0x0c).unwrap_or(0),
-        };
-        (eid, sub)
+        // +0x0c: sig, +0x10: ver, +0x14: size, +0x18: client_sig, +0x1c: escape_id, +0x3c: payload.
+        // Offset/sub-dispatch extraction lives in `nv_win_abi::escape_params` (P-Muse-16).
+        nv_win_abi::escape_params::parse_admin_escape_id_sub(buf)
     } else {
         (0, 0)
     };
@@ -677,9 +616,10 @@ unsafe fn handle_admin_device_control(irp: *mut Irp) -> NtStatusRaw {
         && (esc_id == esc_id::RM_ALLOC_NVOS21 || esc_id == esc_id::RM_ALLOC_WITH_RIGHTS)
         && buf.len() >= 0x5c
     {
-        let class_id = u32_at(buf, 0x48).unwrap_or(0);
-        let h_new = u32_at(buf, 0x44).unwrap_or(0);
-        let p_alloc = u64_at(buf, 0x4c).unwrap_or(0);
+        let targets = nv_win_abi::escape_params::parse_alloc_reply_targets(buf);
+        let class_id = targets.class_id;
+        let h_new = targets.h_new;
+        let p_alloc = targets.p_alloc;
         if matches!(
             class_id,
             rm_class::NV01_ROOT | rm_class::NV01_ROOT_NON_PRIV | rm_class::NV01_ROOT_CLIENT

@@ -12,7 +12,7 @@ errors instead of panicking — in kernel builds a panic is
 tools/run_fuzz_suite.sh
 # equivalent to (single 600 s bound over both commands):
 timeout 600 bash -c '
-  cargo test --release -p nv-win-abi --test fuzz_wire \
+  cargo test --release -p nv-win-abi --test fuzz_wire --test escape_diff \
     -p nv-win-core --test fuzz_decoders --test fuzz_models && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream'
 ```
@@ -33,6 +33,19 @@ length `0..=512`, boundary lengths `SIZE-1/SIZE/SIZE+1`,
 round-trip stability (`decode(encode(decode(x))) == decode(x)`),
 every single-bit corruption of a valid encoding, and random
 multi-byte corruptions.
+
+`src/common/abi/tests/escape_diff.rs` (P-Muse-16) — differential
+tests for the pure decoders extracted from the kernel admin/hw_exec
+paths into `nv_win_abi::{escape_params, rpc_reply, user_range}`:
+each extracted function is compared byte-for-byte against a
+transcription of the former inline kernel implementation (oracle)
+over structured grids (counts, lengths, entry tables, status
+grids), seeded random buffers, every truncation and every
+single-bit corruption of a valid NVOS54 escape, and arbitrary
+buffers of every length `0..=512` (never panic, fail closed). The
+one documented divergence: escape buffers shorter than the 12-byte
+ioctl header previously hit panicking kernel slicing and now
+return `INVALID_ARGUMENT`.
 
 `src/nvidia/tests/fuzz_decoders.rs` — public core decoders:
 
