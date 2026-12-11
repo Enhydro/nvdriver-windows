@@ -11,17 +11,17 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 38 models — WIRED 0, PARTIAL 3, UNWIRED 35.
+Totals: 38 models — WIRED 0, PARTIAL 7, UNWIRED 31.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
 | `bar_engine_init_model` | `gpu::bar_engine_init_model` | UNWIRED | 43 | 0% | 0 |
 | `channel_alloc_model` | `gpu::channel_alloc_model` | UNWIRED | 181 | 0% | 0 |
-| `child_model` | `gpu::display::child_model` | UNWIRED | 20 | 0% | 0 |
+| `child_model` | `gpu::display::child_model` | PARTIAL | 20 | 25% | 7 |
 | `color_cursor_model` | `gpu::display::color_cursor_model` | UNWIRED | 49 | 0% | 0 |
 | `dma_sg_iommu_model` | `gpu::dma_sg_iommu_model` | UNWIRED | 34 | 0% | 0 |
 | `dp_link_model` | `gpu::display::dp_link_model` | UNWIRED | 70 | 0% | 0 |
-| `edid` | `gpu::display::edid` | UNWIRED | 25 | 0% | 0 |
+| `edid` | `gpu::display::edid` | PARTIAL | 25 | 8% | 2 |
 | `engine_push_model` | `gpu::engine_push_model` | UNWIRED | 58 | 0% | 0 |
 | `evo_bringup` | `gpu::display::evo_bringup` | UNWIRED | 30 | 0% | 0 |
 | `evo_core` | `gpu::display::evo_core` | UNWIRED | 15 | 0% | 0 |
@@ -42,7 +42,7 @@ Totals: 38 models — WIRED 0, PARTIAL 3, UNWIRED 35.
 | `panel_edp_psr_model` | `gpu::display::panel_edp_psr_model` | UNWIRED | 41 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | UNWIRED | 19 | 0% | 0 |
 | `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
-| `present_model` | `gpu::display::present_model` | UNWIRED | 25 | 0% | 0 |
+| `present_model` | `gpu::display::present_model` | PARTIAL | 25 | 4% | 1 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
@@ -51,7 +51,7 @@ Totals: 38 models — WIRED 0, PARTIAL 3, UNWIRED 35.
 | `telemetry` | `gpu::telemetry` | UNWIRED | 35 | 0% | 0 |
 | `video_engine_model` | `gpu::video_engine_model` | UNWIRED | 36 | 0% | 0 |
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
-| `vidpn_model` | `gpu::display::vidpn_model` | UNWIRED | 24 | 0% | 0 |
+| `vidpn_model` | `gpu::display::vidpn_model` | PARTIAL | 24 | 21% | 9 |
 | `vram_vaspace_model` | `gpu::vram_vaspace_model` | UNWIRED | 39 | 0% | 0 |
 
 ## `bar_engine_init_model` — UNWIRED
@@ -68,12 +68,20 @@ Totals: 38 models — WIRED 0, PARTIAL 3, UNWIRED 35.
 - KMD sites (0):
   - none
 
-## `child_model` — UNWIRED
+## `child_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/child_model.rs` (`gpu::display::child_model`)
-- Public surface: 20 symbols; referenced: 0 (0%)
-- KMD sites (0):
-  - none
+- Public surface: 20 symbols; referenced: 5 (25%)
+- Referenced symbols: `ChildError`, `ConnectAnswer`, `answer_status`, `child_uid`, `query_descriptor`
+- KMD sites (7):
+
+  - `kernel-wddm/src/dxgk.rs:2176` [call] `child_uid`: `let child_uid = nv_win_core::gpu::display::child_model::child_uid(0);`
+  - `kernel-wddm/src/dxgk.rs:2204` [call] `child_uid`: `let present = uid == nv_win_core::gpu::display::child_model::child_uid(0)`
+  - `kernel-wddm/src/dxgk.rs:2210` [call] `answer_status`: `let answer = nv_win_core::gpu::display::child_model::answer_status(true, present);`
+  - `kernel-wddm/src/dxgk.rs:2211` [call] `ConnectAnswer`: `let connected = answer == nv_win_core::gpu::display::child_model::ConnectAnswer::Connected;`
+  - `kernel-wddm/src/dxgk.rs:2264` [call] `child_uid`: `let connected = _child_uid == nv_win_core::gpu::display::child_model::child_uid(0)`
+  - `kernel-wddm/src/dxgk.rs:2270` [call] `query_descriptor`: `let status = match nv_win_core::gpu::display::child_model::query_descriptor(`
+  - `kernel-wddm/src/dxgk.rs:2289` [call] `ChildError`: `Err(nv_win_core::gpu::display::child_model::ChildError::DescriptorExhausted) => {`
 
 ## `color_cursor_model` — UNWIRED
 
@@ -96,12 +104,15 @@ Totals: 38 models — WIRED 0, PARTIAL 3, UNWIRED 35.
 - KMD sites (0):
   - none
 
-## `edid` — UNWIRED
+## `edid` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/edid.rs` (`gpu::display::edid`)
-- Public surface: 25 symbols; referenced: 0 (0%)
-- KMD sites (0):
-  - none
+- Public surface: 25 symbols; referenced: 2 (8%)
+- Referenced symbols: `parse_base_block`, `preferred_dtd`
+- KMD sites (2):
+
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:237` [call] `parse_base_block`: `let base = nv_win_core::gpu::display::edid::parse_base_block(&session.edid).ok()?;`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:238` [call] `preferred_dtd`: `let dtd = nv_win_core::gpu::display::edid::preferred_dtd(&base)?;`
 
 ## `engine_push_model` — UNWIRED
 
@@ -160,8 +171,8 @@ Totals: 38 models — WIRED 0, PARTIAL 3, UNWIRED 35.
   - `kernel-wddm/src/dxgk.rs:61` [import] `NODES`: `use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};`
   - `kernel-wddm/src/dxgk.rs:61` [import] `NodeFences`: `use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};`
   - `kernel-wddm/src/dxgk.rs:262` [reference] `NodeFences`: `pub fences: NodeFences,`
-  - `kernel-wddm/src/dxgk.rs:3558` [reference] `NodeFences`: `fences: *const NodeFences,`
-  - `kernel-wddm/src/dxgk.rs:3581` [reference] `NODES`: `if node < FENCE_NODES {`
+  - `kernel-wddm/src/dxgk.rs:3701` [reference] `NodeFences`: `fences: *const NodeFences,`
+  - `kernel-wddm/src/dxgk.rs:3724` [reference] `NODES`: `if node < FENCE_NODES {`
 
 ## `gmmu_ga10x` — UNWIRED
 
@@ -274,12 +285,14 @@ Totals: 38 models — WIRED 0, PARTIAL 3, UNWIRED 35.
 - KMD sites (0):
   - none
 
-## `present_model` — UNWIRED
+## `present_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/present_model.rs` (`gpu::display::present_model`)
-- Public surface: 25 symbols; referenced: 0 (0%)
-- KMD sites (0):
-  - none
+- Public surface: 25 symbols; referenced: 1 (4%)
+- Referenced symbols: `query_hw_caps`
+- KMD sites (1):
+
+  - `kernel-wddm/src/dxgk.rs:5491` [call] `query_hw_caps`: `let caps = nv_win_core::gpu::display::present_model::query_hw_caps();`
 
 ## `rtd3_pm` — UNWIRED
 
@@ -337,12 +350,22 @@ Totals: 38 models — WIRED 0, PARTIAL 3, UNWIRED 35.
 - KMD sites (0):
   - none
 
-## `vidpn_model` — UNWIRED
+## `vidpn_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/vidpn_model.rs` (`gpu::display::vidpn_model`)
-- Public surface: 24 symbols; referenced: 0 (0%)
-- KMD sites (0):
-  - none
+- Public surface: 24 symbols; referenced: 5 (21%)
+- Referenced symbols: `SOURCE_ID_0`, `TARGET_ID_0`, `TopologyVerdict`, `child_policy_always_connected`, `topology_support`
+- KMD sites (9):
+
+  - `kernel-wddm/src/dxgk.rs:2185` [call] `child_policy_always_connected`: `let _policy = nv_win_core::gpu::display::vidpn_model::child_policy_always_connected();`
+  - `kernel-wddm/src/dxgk.rs:2385` [call] `topology_support`: `nv_win_core::gpu::display::vidpn_model::topology_support(true, path_count, src, tgt);`
+  - `kernel-wddm/src/dxgk.rs:2388` [call] `TopologyVerdict`: `Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::Supported)`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:199` [call] `child_policy_always_connected`: `let always_connected = nv_win_core::gpu::display::vidpn_model::child_policy_always_connected();`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:200` [call] `topology_support`: `let verdict = nv_win_core::gpu::display::vidpn_model::topology_support(`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:203` [reference] `SOURCE_ID_0`: `nv_win_core::gpu::display::vidpn_model::SOURCE_ID_0,`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:204` [reference] `TARGET_ID_0`: `nv_win_core::gpu::display::vidpn_model::TARGET_ID_0,`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:207` [call] `TopologyVerdict`: `Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::Supported) => 1,`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:208` [call] `TopologyVerdict`: `Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::InvalidTopology) => 2,`
 
 ## `vram_vaspace_model` — UNWIRED
 

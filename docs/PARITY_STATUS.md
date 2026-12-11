@@ -15,9 +15,9 @@ Overall: **PASS** (13/13 sections passing)
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
 | Docs Links | PASS | files=74 checked=331 broken=0 |
-| Klog Tags | PASS | unique=319 sites=399 violations=0 |
+| Klog Tags | PASS | unique=323 sites=404 violations=0 |
 | Generated Docs Freshness | PASS | checked=9 stale=0 |
-| Model-to-KMD Wiring | PASS | models=38 wired=0 partial=3 unwired=35 |
+| Model-to-KMD Wiring | PASS | models=38 wired=0 partial=7 unwired=31 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
@@ -73,7 +73,7 @@ Status: **PASS** — files=74 checked=331 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=319 sites=399 violations=0
+Status: **PASS** — unique=323 sites=404 violations=0
 - long_tags (>8 bytes, warnings): 68
 - 8-byte-prefix collisions (warnings): 5
 - unresolved param-tag calls: 2
@@ -86,10 +86,14 @@ Status: **PASS** — checked=9 stale=0
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** — models=38 wired=0 partial=3 unwired=35
+Status: **PASS** — models=38 wired=0 partial=7 unwired=31
+- child_model: PARTIAL coverage=25% call_sites=7
+- edid: PARTIAL coverage=8% call_sites=2
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=18% call_sites=3
 - head_readback: PARTIAL coverage=26% call_sites=18
+- present_model: PARTIAL coverage=4% call_sites=1
+- vidpn_model: PARTIAL coverage=21% call_sites=9
 - UNWIRED models are offline-only by design until wired into kernel-wddm; counts are informational, not a failure.
 
 ## KMD Wiring Readiness
