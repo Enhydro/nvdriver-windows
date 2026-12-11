@@ -5,7 +5,14 @@ Rewrites a *staged copy* of ``nvdriver_wddm.inf`` in place (never call
 this on the tracked template in ``packaging/inf/``):
 
 - Adds ``<umd-name> = 1`` under ``[SourceDisksFiles]`` (idempotent).
-- Adds ``<umd-name>`` under ``[NvDriver_KMD_CopyFiles]`` (idempotent).
+- Adds ``<umd-name>`` under a new ``[NvDriver_UMD_CopyFiles]`` section
+  with ``NvDriver_UMD_CopyFiles = 11`` (DIRID 11 = System32) in
+  ``[DestinationDirs]``, so the loader's bare-name
+  ``LoadLibraryExW("<umd-name>")`` finds the UMD in System32 — not
+  only in DriverStore (DIRID 13, kept for the KMD). The install
+  section's ``CopyFiles`` then references both copy sections, and
+  the UMD basename never appears in ``[NvDriver_KMD_CopyFiles]``
+  (a UMD entry left there by the previous stager is migrated out).
 - Replaces the ``InstalledDisplayDrivers`` registry value with
   ``"<stem>","<stem>","<stem>","<stem>"`` and ``UserModeDriverName``
   with ``"<umd-name>",...`` (4-slot multi-sz form), where the stem is
@@ -40,6 +47,10 @@ from check_inf_hygiene import validate_inf  # noqa: E402
 DEFAULT_UMD_NAME = "nvdriver_umd64.dll"
 SOURCE_DISKS_SECTION = "sourcedisksfiles"
 COPYFILES_SECTION = "nvdriver_kmd_copyfiles"
+UMD_COPYFILES_DISPLAY = "NvDriver_UMD_CopyFiles"
+UMD_COPYFILES_SECTION = "nvdriver_umd_copyfiles"
+DESTINATION_DIRS_SECTION = "destinationdirs"
+COPYFILES_DIRECTIVE_RE = re.compile(r"^(\s*CopyFiles\s*=\s*)(.*)$", re.IGNORECASE)
 REGISTRY_REPLACEMENTS = {
     "InstalledDisplayDrivers": "stem",
     "UserModeDriverName": "name",
@@ -112,9 +123,15 @@ def stage_umd_inf_text(text: str, umd_name: str = DEFAULT_UMD_NAME) -> str:
     ranges = _section_ranges(lines)
 
     errors: List[str] = []
-    for section in (SOURCE_DISKS_SECTION, COPYFILES_SECTION):
+    for section in (SOURCE_DISKS_SECTION, COPYFILES_SECTION, DESTINATION_DIRS_SECTION):
         if section not in ranges:
             errors.append(f"missing required section [{section}]")
+    if not any(
+        COPYFILES_DIRECTIVE_RE.match(line)
+        for line in lines
+        if not line.strip().startswith(";")
+    ):
+        errors.append("missing required CopyFiles directive in install section")
     registry_found = {key: 0 for key in REGISTRY_REPLACEMENTS}
     for line in lines:
         match = REGISTRY_LINE_RE.match(line)
@@ -129,15 +146,89 @@ def stage_umd_inf_text(text: str, umd_name: str = DEFAULT_UMD_NAME) -> str:
         raise StageInfError(errors)
 
     lowered = name.lower()
+
+    def section_has_entry(section: str) -> bool:
+        s, e = _section_ranges(lines)[section]
+        return any(
+            _entry_basename(l) == lowered
+            for l in lines[s + 1 : e]
+            if l.strip() and not l.strip().startswith(";")
+        )
+
     # [SourceDisksFiles]: `<name> = 1`
     start, end = ranges[SOURCE_DISKS_SECTION]
     if not any(_entry_basename(l) == lowered for l in lines[start + 1 : end] if l.strip() and not l.strip().startswith(";")):
         lines.insert(_insertion_index(lines, start, end), f"{name} = 1")
-    # [NvDriver_KMD_CopyFiles]: bare `<name>` (recompute ranges after insert).
+
+    # [NvDriver_KMD_CopyFiles]: the UMD must NOT live here (it would
+    # land in DriverStore via DefaultDestDir=13, invisible to the
+    # loader's bare-name System32 search). Drop any UMD entry left
+    # by the previous stager; the KMD entries stay untouched.
     ranges = _section_ranges(lines)
     start, end = ranges[COPYFILES_SECTION]
-    if not any(_entry_basename(l) == lowered for l in lines[start + 1 : end] if l.strip() and not l.strip().startswith(";")):
+    lines = [
+        line
+        for idx, line in enumerate(lines)
+        if not (
+            start < idx < end
+            and line.strip()
+            and not line.strip().startswith(";")
+            and _entry_basename(line) == lowered
+        )
+    ]
+
+    # [NvDriver_UMD_CopyFiles]: create right after the KMD section
+    # (or add the bare entry when the section already exists).
+    ranges = _section_ranges(lines)
+    if UMD_COPYFILES_SECTION not in ranges:
+        k_start, k_end = ranges[COPYFILES_SECTION]
+        insert_at = _insertion_index(lines, k_start, k_end)
+        lines[insert_at:insert_at] = ["", f"[{UMD_COPYFILES_DISPLAY}]", name]
+    elif not section_has_entry(UMD_COPYFILES_SECTION):
+        start, end = _section_ranges(lines)[UMD_COPYFILES_SECTION]
         lines.insert(_insertion_index(lines, start, end), name)
+
+    # [DestinationDirs]: `NvDriver_UMD_CopyFiles = 11` (DIRID 11 =
+    # System32); DefaultDestDir stays 13 for the KMD.
+    ranges = _section_ranges(lines)
+    start, end = ranges[DESTINATION_DIRS_SECTION]
+    dest_idx = None
+    for idx in range(start + 1, end):
+        stripped = lines[idx].strip()
+        if stripped and not stripped.startswith(";") and "=" in stripped:
+            if stripped.split("=", 1)[0].strip().lower() == UMD_COPYFILES_SECTION:
+                dest_idx = idx
+                break
+    if dest_idx is None:
+        lines.insert(
+            _insertion_index(lines, start, end),
+            f"{UMD_COPYFILES_DISPLAY} = 11",
+        )
+    elif lines[dest_idx].strip().lower() != "nvdriver_umd_copyfiles = 11":
+        lines[dest_idx] = f"{UMD_COPYFILES_DISPLAY} = 11"
+
+    # Install-section CopyFiles directive: reference both copy
+    # sections exactly once (KMD first, UMD second).
+    for idx, line in enumerate(lines):
+        if line.strip().startswith(";"):
+            continue
+        directive = COPYFILES_DIRECTIVE_RE.match(line)
+        if not directive:
+            continue
+        tokens: List[str] = []
+        seen = set()
+        for token in (t.strip() for t in directive.group(2).split(",")):
+            if token and token.lower() not in seen:
+                seen.add(token.lower())
+                tokens.append(token)
+        kmd_display = "NvDriver_KMD_CopyFiles"
+        if kmd_display.lower() not in seen:
+            tokens.insert(0, kmd_display)
+            seen.add(kmd_display.lower())
+        if UMD_COPYFILES_SECTION not in seen:
+            tokens.append(UMD_COPYFILES_DISPLAY)
+        lines[idx] = directive.group(1) + ", ".join(tokens)
+        break
 
     # Registry multi-sz replacements (idempotent: same result on re-run).
     mode_by_lower = {k.lower(): v for k, v in REGISTRY_REPLACEMENTS.items()}

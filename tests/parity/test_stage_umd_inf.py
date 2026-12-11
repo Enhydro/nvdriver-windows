@@ -83,12 +83,31 @@ class StageUmdInfTests(unittest.TestCase):
 
         text = self.read_staged()
         self.assertEqual(text.count("nvdriver_umd64.dll = 1"), 1)
-        copy_lines = [
+        # P4-14: UMD lives ONLY in its own DIRID-11 copy section; the
+        # KMD copy section is unchanged (DefaultDestDir=13 DriverStore).
+        kmd_lines = [
             l.strip()
             for l in section_lines(text.splitlines(), "NvDriver_KMD_CopyFiles")
             if l.strip()
         ]
-        self.assertEqual(copy_lines.count("nvdriver_umd64.dll"), 1)
+        self.assertEqual(kmd_lines, ["nvdriver_wddm.sys"])
+        umd_lines = [
+            l.strip()
+            for l in section_lines(text.splitlines(), "NvDriver_UMD_CopyFiles")
+            if l.strip()
+        ]
+        self.assertEqual(umd_lines, ["nvdriver_umd64.dll"])
+        dest_lines = [
+            l.strip()
+            for l in section_lines(text.splitlines(), "DestinationDirs")
+            if l.strip()
+        ]
+        self.assertIn("DefaultDestDir = 13", dest_lines)
+        self.assertIn("NvDriver_UMD_CopyFiles = 11", dest_lines)
+        self.assertIn(
+            "CopyFiles    = NvDriver_KMD_CopyFiles, NvDriver_UMD_CopyFiles",
+            text.splitlines(),
+        )
 
     def test_registry_values_replaced_clean_room(self):
         report = rewrite_staged_inf(self.staged)
@@ -110,6 +129,55 @@ class StageUmdInfTests(unittest.TestCase):
         self.assertTrue(second["ok"], second["errors"])
         self.assertEqual(self.read_staged(), text_once)
         self.assertEqual(text_once.count("nvdriver_umd64.dll = 1"), 1)
+        self.assertEqual(text_once.count("NvDriver_UMD_CopyFiles = 11"), 1)
+        self.assertEqual(text_once.count("[NvDriver_UMD_CopyFiles]"), 1)
+
+    def test_old_staged_kmd_umd_entry_migrated_to_umd_section(self):
+        # A file staged by the previous stager has the UMD inside the
+        # KMD copy section; re-staging must migrate it out.
+        text = self.read_staged().replace(
+            "[NvDriver_KMD_CopyFiles]\nnvdriver_wddm.sys\n",
+            "[NvDriver_KMD_CopyFiles]\nnvdriver_wddm.sys\nnvdriver_umd64.dll\n",
+        )
+        self.staged.write_text(text, encoding="utf-8")
+        report = rewrite_staged_inf(self.staged)
+        self.assertTrue(report["ok"], report["errors"])
+        staged = self.read_staged()
+        kmd_lines = [
+            l.strip()
+            for l in section_lines(staged.splitlines(), "NvDriver_KMD_CopyFiles")
+            if l.strip()
+        ]
+        self.assertEqual(kmd_lines, ["nvdriver_wddm.sys"])
+        umd_lines = [
+            l.strip()
+            for l in section_lines(staged.splitlines(), "NvDriver_UMD_CopyFiles")
+            if l.strip()
+        ]
+        self.assertEqual(umd_lines, ["nvdriver_umd64.dll"])
+
+    def test_missing_destinationdirs_section_fails_without_writing(self):
+        lines = self.read_staged().splitlines()
+        kept = []
+        skipping = False
+        for line in lines:
+            if line.strip() == "[DestinationDirs]":
+                skipping = True
+                continue
+            if skipping and line.startswith("["):
+                skipping = False
+            if not skipping:
+                kept.append(line)
+        broken = self.dir / "broken_destdirs.inf"
+        broken.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        before = broken.read_bytes()
+        report = rewrite_staged_inf(broken)
+        self.assertFalse(report["ok"])
+        self.assertTrue(
+            any("destinationdirs" in e.lower() for e in report["errors"]),
+            report["errors"],
+        )
+        self.assertEqual(broken.read_bytes(), before)
 
     def test_disallowed_umd_name_fails_clean_room(self):
         # Any nv*.dll other than the allowlisted nvdriver_umd64.dll
@@ -129,6 +197,12 @@ class StageUmdInfTests(unittest.TestCase):
         self.assertIn("custom_umd.dll = 1", text)
         self.assertIn('"custom_umd"', text)
         self.assertIn('"custom_umd.dll"', text)
+        umd_lines = [
+            l.strip()
+            for l in section_lines(text.splitlines(), "NvDriver_UMD_CopyFiles")
+            if l.strip()
+        ]
+        self.assertEqual(umd_lines, ["custom_umd.dll"])
 
     def test_missing_copyfiles_section_fails_without_writing(self):
         lines = self.read_staged().splitlines()

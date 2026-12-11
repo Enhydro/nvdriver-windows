@@ -181,6 +181,60 @@ class SyntheticFixtureTests(unittest.TestCase):
                     result["errors"],
                 )
 
+    def test_umd_copyfiles_section_dirid11_passes(self):
+        # P4-14 staged shape: UMD in its own CopyFiles section with a
+        # DestinationDirs DIRID 11 (System32) entry, install CopyFiles
+        # referencing both sections, UMD declared in SourceDisksFiles.
+        text = (
+            VALID_INF.replace(
+                "DefaultDestDir = 13\n",
+                "DefaultDestDir = 13\nUmdCopyDest = 11\n",
+            )
+            .replace(
+                "nvdriver_wddm.sys = 1\n",
+                "nvdriver_wddm.sys = 1\nnvdriver_umd64.dll = 1\n",
+            )
+            .replace(
+                "CopyFiles = CopyDest\n",
+                "CopyFiles = CopyDest, UmdCopyDest\n",
+            )
+            .replace(
+                "[Strings]",
+                "[UmdCopyDest]\nnvdriver_umd64.dll\n\n[Strings]",
+            )
+        )
+        result = validate_text(text, source="synthetic-umd-dirid11.inf")
+        self.assertTrue(result["ok"], result["errors"])
+
+    def test_umd_copy_section_undeclared_file_fails_copyfiles(self):
+        # Same staged shape but the UMD file is listed in its copy
+        # section without a [SourceDisksFiles] declaration: the
+        # copyfiles closure check must reject it.
+        text = (
+            VALID_INF.replace(
+                "DefaultDestDir = 13\n",
+                "DefaultDestDir = 13\nUmdCopyDest = 11\n",
+            )
+            .replace(
+                "CopyFiles = CopyDest\n",
+                "CopyFiles = CopyDest, UmdCopyDest\n",
+            )
+            .replace(
+                "[Strings]",
+                "[UmdCopyDest]\nnvdriver_umd64.dll\n\n[Strings]",
+            )
+        )
+        result = validate_text(text, source="synthetic-umd-undeclared.inf")
+        self.assertFalse(result["ok"])
+        self.assertIn("copyfiles", failing_checks(result))
+        self.assertTrue(
+            any(
+                "nvdriver_umd64.dll" in e
+                for e in result["errors_by_check"]["copyfiles"]
+            ),
+            result["errors"],
+        )
+
     def test_undeclared_copyfiles_entry_fails(self):
         text = VALID_INF.replace(
             "[CopyDest]\nnvdriver_wddm.sys\n",
