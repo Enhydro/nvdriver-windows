@@ -833,3 +833,86 @@ fn transition_denied_issues_nothing() {
     assert!(sink.ledger.is_empty() && sink.train_ledger.is_empty());
     assert_eq!(sink.current, ModeTag::Previous);
 }
+
+// ---------------------------------------------------------------------------
+// G6-12 follow-up: G5-6 rollback composition. The seam's rollback *plan*
+// (gate5_rm_sequence kinds) hands off to gate5_rollback_model's
+// simulate_rollback over the ForwardStep completion mask: undo journal
+// ids 16..31, Terminal Clean/LeakedSafe/Held per RollbackFault config.
+// A fault injected INSIDE rollback must yield LeakedSafe+SealedLeaked —
+// never a retry loop, never a Clean claim.
+// ---------------------------------------------------------------------------
+
+use nv_win_core::gpu::display::gate5_rollback_model::{
+    simulate_rollback, ForwardFailure, RollbackConfig, RollbackFault, StepOutcome, Terminal,
+    UndoStep,
+};
+
+fn retrain_disconnect_mask() -> u16 {
+    // Seam run state at disconnect: gate taken, root caps pre-exist,
+    // sink power D0 issued, train attempted but NOT completed.
+    ForwardStep::HwGateAllow.bit()
+        | ForwardStep::AllocRootCaps.bit()
+        | ForwardStep::SinkPowerD0.bit()
+}
+
+#[test]
+fn rollback_composition_clean_terminal_and_undo_journal() {
+    let mask = retrain_disconnect_mask();
+    let report = simulate_rollback(
+        mask,
+        Some(ForwardFailure::FailedAt(ForwardStep::DpCtrlTrain)),
+        &RollbackConfig::clean(),
+    );
+    assert_eq!(report.terminal, Terminal::Clean);
+    assert_eq!(report.journal.sealed(), Some(JournalStatus::SealedClean));
+    assert!(report.gate_returns_deny);
+    // Undo journal ids live in 16..31 and were actually written.
+    let undo_entries = (0..report.journal.len())
+        .filter_map(|i| report.journal.get(i))
+        .filter(|e| (16..=31).contains(&e.step_id))
+        .count();
+    assert!(undo_entries >= 2, "undo steps journaled: {undo_entries}");
+    // Seal is the last word: terminal status matches the report.
+    assert_eq!(
+        report.journal.sealed(),
+        Some(report.terminal.journal_status())
+    );
+}
+
+#[test]
+fn rollback_fault_inside_rollback_leaks_never_clean() {
+    let mask = retrain_disconnect_mask();
+    let mut cfg = RollbackConfig::clean();
+    cfg.fault = RollbackFault::FailStep(UndoStep::AuxPowerD3);
+    let report = simulate_rollback(
+        mask,
+        Some(ForwardFailure::FailedAt(ForwardStep::DpCtrlTrain)),
+        &cfg,
+    );
+    // Fault landed inside rollback: LeakedSafe, never Clean, sealed leaked.
+    assert_eq!(report.terminal, Terminal::LeakedSafe);
+    assert_ne!(report.terminal, Terminal::Clean);
+    assert_eq!(report.journal.sealed(), Some(JournalStatus::SealedLeaked));
+    let rec = report
+        .record_for(UndoStep::AuxPowerD3)
+        .expect("failed undo step is recorded");
+    assert_eq!(rec.outcome, StepOutcome::Failed);
+    // Single pass: bounded records, journal sealed exactly once.
+    assert!(report.records_len <= nv_win_core::gpu::display::gate5_rollback_model::MAX_UNDO_STEPS);
+    assert!(report.journal.total_written() > 0);
+}
+
+#[test]
+fn rollback_quiesce_never_proves_holds() {
+    // Later-stage mask (core published) + quiesce fault -> Held.
+    let mask = retrain_disconnect_mask()
+        | ForwardStep::PublishCore.bit()
+        | ForwardStep::AllocChannels.bit();
+    let mut cfg = RollbackConfig::clean();
+    cfg.fault = RollbackFault::QuiesceNeverProves;
+    let report = simulate_rollback(mask, Some(ForwardFailure::PutUnconfirmed), &cfg);
+    assert_eq!(report.terminal, Terminal::Held);
+    assert_eq!(report.journal.sealed(), Some(JournalStatus::SealedHeld));
+    assert_ne!(report.terminal, Terminal::Clean);
+}
