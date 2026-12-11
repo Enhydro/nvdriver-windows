@@ -28,7 +28,7 @@ Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
 | `evo_channel_model` | `gpu::display::evo_channel_model` | UNWIRED | 80 | 0% | 0 |
 | `evo_core` | `gpu::display::evo_core` | UNWIRED | 17 | 0% | 0 |
 | `evo_ctxdma_model` | `gpu::display::evo_ctxdma_model` | UNWIRED | 60 | 0% | 0 |
-| `evo_gate_model` | `gpu::display::evo_gate_model` | WIRED | 2 | 100% | 15 |
+| `evo_gate_model` | `gpu::display::evo_gate_model` | WIRED | 4 | 50% | 15 |
 | `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 9 | 0% | 0 |
 | `evo_ring` | `gpu::display::evo_ring` | PARTIAL | 13 | 15% | 2 |
 | `evo_window` | `gpu::display::evo_window` | UNWIRED | 12 | 0% | 0 |
@@ -187,7 +187,7 @@ Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
 ## `evo_gate_model` — WIRED
 
 - Source: `src/nvidia/src/gpu/display/evo_gate_model.rs` (`gpu::display::evo_gate_model`)
-- Public surface: 2 symbols; referenced: 2 (100%)
+- Public surface: 4 symbols; referenced: 2 (50%)
 - Referenced symbols: `EvoGateAction`, `action_for_gate`
 - KMD sites (17):
 

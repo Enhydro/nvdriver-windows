@@ -18,6 +18,32 @@ pub enum EvoGateAction {
     Unsupported,
 }
 
+/// Exact-token parse of the legacy `nvwin_evo_gate.txt` contents
+/// (pure mirror of the KMD `evo_gate()` byte logic, extracted for
+/// host-side audit/testing in P-Muse-20; the KMD does not call this
+/// yet): the file must be exactly one ASCII digit byte, anything
+/// else (empty, whitespace/newline padding, BOM, multi-digit,
+/// oversized) fails closed to gate 0.
+pub fn parse_evo_gate_token(bytes: &[u8]) -> u8 {
+    match bytes {
+        [b] if b.is_ascii_digit() => b - b'0',
+        _ => 0,
+    }
+}
+
+/// Exact-token parse of the G5 stage selector file contents (pure
+/// mirror of the KMD `gate5_selector()` byte logic): `[b'1']` ->
+/// RmOnly (1), `[b'2']` -> FullModeset (2), everything else ->
+/// Disabled (0). Returns the stage code the KMD maps to its
+/// `Gate5Selector` enum.
+pub fn parse_gate5_stage_token(bytes: &[u8]) -> u8 {
+    match bytes {
+        [b'1'] => 1,
+        [b'2'] => 2,
+        _ => 0,
+    }
+}
+
 /// Map the file selector to one explicit action. Unknown values fail closed.
 pub const fn action_for_gate(gate: u8) -> EvoGateAction {
     match gate {
