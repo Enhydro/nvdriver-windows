@@ -313,7 +313,8 @@ fn d9_hw_gate_denies_before_selector_mutations() {
     assert!(denied_return < alloc);
     assert!(denied_return < gated_calls);
     assert!(AMPERE_RS.contains("opt_in_present: false"));
-    assert!(AMPERE_RS.contains("nv_win_core::hw_gate::{evaluate_gate, GateDecision, GateInputs}"));
+    assert!(AMPERE_RS.contains("evaluate_gate(&GateInputs"));
+    assert!(AMPERE_RS.contains("evaluate_gate5(&Gate5Inputs"));
 }
 
 /// X6. Gate 4 remains the legacy selector; future G5 uses its own exact-token
@@ -329,6 +330,41 @@ fn x6_gate5_selector_is_a_distinct_deny_only_namespace() {
     assert!(AMPERE_RS.contains("struct G5MutationPermit"));
     assert!(AMPERE_RS.contains("fn gate5_deny_dispatch()"));
     assert!(!AMPERE_RS.contains("ampere_gate5_dispatch"));
+}
+
+/// G5-7d Z1. G5 stage 1/2 progress is a separate state machine; the
+/// legacy `boot_kicks` counter cannot make stage 1 appear out of order.
+#[test]
+fn z1_gate5_permit_uses_independent_stage_progress() {
+    use nv_win_core::hw_gate::{evaluate_gate5, Gate5Inputs, Gate5Stage};
+
+    let rm = Gate5Inputs {
+        opt_in_present: true,
+        lock_clear: true,
+        previous_boot_abrupt: false,
+        crash_acknowledged: false,
+        completed_stage: 0,
+        attempted_this_load: false,
+        requested_stage: Gate5Stage::RmOnly,
+    };
+    assert_eq!(evaluate_gate5(&rm), GateDecision::Allow);
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            requested_stage: Gate5Stage::FullModeset,
+            ..rm
+        }),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            completed_stage: 1,
+            requested_stage: Gate5Stage::FullModeset,
+            ..rm
+        }),
+        GateDecision::Allow
+    );
+    assert!(AMPERE_RS.contains("evaluate_gate5(&Gate5Inputs"));
+    assert!(!AMPERE_RS.contains("decision: hw_gate_decision(requested_gate)"));
 }
 
 /// D3. The gate-4a slot is deny-by-default, yet `run_gate_ladder` only records

@@ -92,6 +92,67 @@ pub const fn evaluate_gate(inputs: &GateInputs) -> GateResult {
     }
 }
 
+/// Gate-5 stages are a separate sequence from the legacy display-kick
+/// counter.  The selector values 1 (RM-only) and 2 (full modeset) are stage
+/// identifiers; they must never be passed to [`evaluate_gate`], whose
+/// `boot_kicks` value counts legacy NOP/UPDATE kicks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate5Stage {
+    RmOnly,
+    FullModeset,
+}
+
+impl Gate5Stage {
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::RmOnly => 1,
+            Self::FullModeset => 2,
+        }
+    }
+}
+
+/// Inputs for the independent, write-ahead gate-5 stage policy.  Persistence
+/// remains the KMD's responsibility; absent or malformed state maps to
+/// `opt_in_present=false`, `lock_clear=false`, and `completed_stage=0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gate5Inputs {
+    pub opt_in_present: bool,
+    pub lock_clear: bool,
+    pub previous_boot_abrupt: bool,
+    pub crash_acknowledged: bool,
+    /// Last successfully completed gate-5 stage (0, 1, or 2), independent
+    /// of `GateInputs::boot_kicks`.
+    pub completed_stage: u8,
+    /// Once-per-driver-load attempt latch; set before the first mutation.
+    pub attempted_this_load: bool,
+    pub requested_stage: Gate5Stage,
+}
+
+/// Evaluate one gate-5 stage without consulting or advancing legacy kick
+/// progress.  Only 5a may follow progress 0, and 5b may follow successful 5a.
+pub const fn evaluate_gate5(inputs: &Gate5Inputs) -> GateDecision {
+    if !inputs.opt_in_present {
+        return GateDecision::Deny(DenyReason::NoOptIn);
+    }
+    if !inputs.lock_clear {
+        return GateDecision::Deny(DenyReason::NeedAckCrash);
+    }
+    if inputs.previous_boot_abrupt && !inputs.crash_acknowledged {
+        return GateDecision::Deny(DenyReason::NeedAckCrash);
+    }
+    if inputs.attempted_this_load {
+        return GateDecision::Deny(DenyReason::OutOfOrder);
+    }
+    let expected = match inputs.completed_stage.checked_add(1) {
+        Some(stage) => stage,
+        None => return GateDecision::Deny(DenyReason::CounterSaturated),
+    };
+    if expected != inputs.requested_stage.code() {
+        return GateDecision::Deny(DenyReason::OutOfOrder);
+    }
+    GateDecision::Allow
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +267,78 @@ mod tests {
         // No wrap on increment.
         let r = evaluate_gate(&inputs(true, 41, false, false, 41));
         assert_eq!(r.new_counter, 42);
+    }
+
+    #[test]
+    fn gate5_stages_advance_independently_of_legacy_kick_counter() {
+        let base = Gate5Inputs {
+            opt_in_present: true,
+            lock_clear: true,
+            previous_boot_abrupt: false,
+            crash_acknowledged: false,
+            completed_stage: 0,
+            attempted_this_load: false,
+            requested_stage: Gate5Stage::RmOnly,
+        };
+        assert_eq!(evaluate_gate5(&base), GateDecision::Allow);
+        let full_before_rm = Gate5Inputs {
+            requested_stage: Gate5Stage::FullModeset,
+            ..base
+        };
+        assert_eq!(
+            evaluate_gate5(&full_before_rm),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+        let full_after_rm = Gate5Inputs {
+            completed_stage: 1,
+            requested_stage: Gate5Stage::FullModeset,
+            ..base
+        };
+        assert_eq!(evaluate_gate5(&full_after_rm), GateDecision::Allow);
+        // This policy has no legacy boot_kicks input: stage one cannot become
+        // OutOfOrder merely because the independent legacy counter is zero.
+        assert_eq!(Gate5Stage::RmOnly.code(), 1);
+        assert_eq!(Gate5Stage::FullModeset.code(), 2);
+    }
+
+    #[test]
+    fn gate5_requires_opt_in_clear_lock_and_once_per_load() {
+        let base = Gate5Inputs {
+            opt_in_present: true,
+            lock_clear: true,
+            previous_boot_abrupt: false,
+            crash_acknowledged: false,
+            completed_stage: 0,
+            attempted_this_load: false,
+            requested_stage: Gate5Stage::RmOnly,
+        };
+        assert_eq!(
+            evaluate_gate5(&Gate5Inputs {
+                opt_in_present: false,
+                ..base
+            }),
+            GateDecision::Deny(DenyReason::NoOptIn)
+        );
+        assert_eq!(
+            evaluate_gate5(&Gate5Inputs {
+                lock_clear: false,
+                ..base
+            }),
+            GateDecision::Deny(DenyReason::NeedAckCrash)
+        );
+        assert_eq!(
+            evaluate_gate5(&Gate5Inputs {
+                previous_boot_abrupt: true,
+                ..base
+            }),
+            GateDecision::Deny(DenyReason::NeedAckCrash)
+        );
+        assert_eq!(
+            evaluate_gate5(&Gate5Inputs {
+                attempted_this_load: true,
+                ..base
+            }),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
     }
 }

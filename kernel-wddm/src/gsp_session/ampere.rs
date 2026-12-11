@@ -20,7 +20,10 @@ use nv_win_core::gpu::ga10x_wpr_meta::{
     read_hw_fb_inputs, LayoutInputs, WprMetaV1,
 };
 use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
-use nv_win_core::hw_gate::{evaluate_gate, GateDecision, GateInputs};
+use nv_win_core::hw_gate::{
+    evaluate_gate, evaluate_gate5, Gate5Inputs, Gate5Stage as HwGate5Stage, GateDecision,
+    GateInputs,
+};
 use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
 use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 
@@ -100,15 +103,29 @@ struct G5MutationPermit {
 
 impl G5MutationPermit {
     fn consult(stage: Gate5Selector) -> Self {
-        let requested_gate = match stage {
-            Gate5Selector::Disabled => 0,
-            Gate5Selector::RmOnly => 1,
-            Gate5Selector::FullModeset => 2,
+        let requested_stage = match stage {
+            Gate5Selector::Disabled => return Self {
+                decision: GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder),
+            },
+            Gate5Selector::RmOnly => HwGate5Stage::RmOnly,
+            Gate5Selector::FullModeset => HwGate5Stage::FullModeset,
         };
         Self {
-            decision: hw_gate_decision(requested_gate),
+            // Persistent opt-in/progress and the busy lock are not wired;
+            // these explicit defaults make every stage deny before writes.
+            // Gate-5 stage order is independent from legacy boot_kicks.
+            decision: evaluate_gate5(&Gate5Inputs {
+                opt_in_present: false,
+                lock_clear: false,
+                previous_boot_abrupt: false,
+                crash_acknowledged: false,
+                completed_stage: 0,
+                attempted_this_load: false,
+                requested_stage,
+            }),
         }
     }
+
 }
 
 /// Exact-token G5 selector dispatch. This has no executor by design: every
