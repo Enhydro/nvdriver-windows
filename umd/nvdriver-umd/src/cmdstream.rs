@@ -7,6 +7,7 @@
 use crate::state::{IndexBind, PipelineTracker, Scissor, VertexBind, Viewport};
 
 pub const VERSION: u16 = 1;
+pub const VERSION_V2: u16 = 2;
 pub const HEADER_LEN: usize = 12;
 pub const REC_TOPOLOGY: u16 = 1;
 pub const REC_VIEWPORTS: u16 = 2;
@@ -20,6 +21,12 @@ pub const REC_INDEX_BUFFER: u16 = 9;
 pub const REC_DRAW: u16 = 10;
 pub const REC_DRAW_INDEXED: u16 = 11;
 pub const REC_PRESENT: u16 = 12;
+/// Version-2 records. A version-1 decoder rejects these.
+pub const REC_CLEAR_RTV: u16 = 13;
+pub const REC_CLEAR_DSV: u16 = 14;
+pub const REC_COPY_SUBRESOURCE: u16 = 15;
+pub const REC_UPDATE_SUBRESOURCE: u16 = 16;
+pub const REC_FF_VERTICES: u16 = 17;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamError {
@@ -27,6 +34,8 @@ pub enum StreamError {
     Truncated,
     Corrupt,
     BadVersion,
+    /// A version-2 record appeared in a version-1 stream, or a v1 decoder saw one.
+    Unsupported,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +123,9 @@ impl<const N: usize> CmdStream<N> {
         let at = self.reserve(kind, payload.len())?;
         self.write_at(at, payload)?;
         self.commit(at + payload.len());
+        if kind >= REC_CLEAR_RTV {
+            self.buf[4..6].copy_from_slice(&VERSION_V2.to_le_bytes());
+        }
         Ok(())
     }
 }
@@ -152,8 +164,18 @@ fn read_f32(bytes: &[u8], at: usize) -> Result<f32, StreamError> {
     Ok(f32::from_le_bytes(read_u32(bytes, at)?.to_le_bytes()))
 }
 
-/// Replay records onto a tracker. GPU submission is not performed.
+/// Replay with a version-2 decoder. Version-1 streams still replay.
+/// GPU submission is not performed.
 pub fn replay(bytes: &[u8], tracker: &mut PipelineTracker) -> Result<Summary, StreamError> {
+    replay_limited(bytes, tracker, VERSION_V2)
+}
+
+/// `max_version` 1 rejects a version-2 header and any version-2 record type.
+pub fn replay_limited(
+    bytes: &[u8],
+    tracker: &mut PipelineTracker,
+    max_version: u16,
+) -> Result<Summary, StreamError> {
     if bytes.is_empty() {
         return Ok(Summary {
             viewports: tracker.viewport_count(),
@@ -171,7 +193,8 @@ pub fn replay(bytes: &[u8], tracker: &mut PipelineTracker) -> Result<Summary, St
     if &bytes[0..4] != b"NVCS" {
         return Err(StreamError::Corrupt);
     }
-    if read_u16(bytes, 4)? != VERSION {
+    let header_version = read_u16(bytes, 4)?;
+    if header_version == 0 || header_version > VERSION_V2 || header_version > max_version {
         return Err(StreamError::BadVersion);
     }
     if read_u16(bytes, 6)? as usize != HEADER_LEN {
@@ -202,7 +225,15 @@ pub fn replay(bytes: &[u8], tracker: &mut PipelineTracker) -> Result<Summary, St
         if next > total {
             return Err(StreamError::Truncated);
         }
-        apply_record(bytes, body, kind, payload, tracker, &mut summary)?;
+        apply_record(
+            bytes,
+            body,
+            kind,
+            payload,
+            header_version,
+            tracker,
+            &mut summary,
+        )?;
         cursor = next;
     }
     if cursor != total {
@@ -220,6 +251,7 @@ fn apply_record(
     body: usize,
     kind: u16,
     payload: usize,
+    header_version: u16,
     tracker: &mut PipelineTracker,
     summary: &mut Summary,
 ) -> Result<(), StreamError> {
@@ -287,6 +319,30 @@ fn apply_record(
                 return Err(StreamError::Corrupt);
             }
             summary.presents = summary.presents.saturating_add(1);
+        }
+        REC_CLEAR_RTV | REC_UPDATE_SUBRESOURCE | REC_COPY_SUBRESOURCE => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 24 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_CLEAR_DSV => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 20 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_FF_VERTICES => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if !ff_vertex_payload_ok(payload) {
+                return Err(StreamError::Corrupt);
+            }
         }
         _ => return Err(StreamError::Corrupt),
     }
@@ -381,6 +437,64 @@ fn apply_vertex_buffers(
     Ok(())
 }
 
+fn ff_vertex_payload_ok(payload: usize) -> bool {
+    if payload < 6 {
+        return false;
+    }
+    let count = (payload - 6) / 8;
+    (payload - 6).is_multiple_of(8) && count <= 6 && count.is_multiple_of(3)
+}
+
+/// Visit each record. `max_version` 1 rejects a version-2 header and version-2 types.
+pub fn for_each(
+    bytes: &[u8],
+    max_version: u16,
+    mut visit: impl FnMut(u16, &[u8]) -> Result<(), StreamError>,
+) -> Result<u16, StreamError> {
+    if bytes.is_empty() {
+        return Ok(0);
+    }
+    if bytes.len() < HEADER_LEN {
+        return Err(StreamError::Truncated);
+    }
+    if &bytes[0..4] != b"NVCS" {
+        return Err(StreamError::Corrupt);
+    }
+    let header_version = read_u16(bytes, 4)?;
+    if header_version == 0 || header_version > VERSION_V2 || header_version > max_version {
+        return Err(StreamError::BadVersion);
+    }
+    if read_u16(bytes, 6)? as usize != HEADER_LEN {
+        return Err(StreamError::Corrupt);
+    }
+    let total = read_u32(bytes, 8)? as usize;
+    if total < HEADER_LEN || total > bytes.len() {
+        return Err(StreamError::Truncated);
+    }
+    let mut cursor = HEADER_LEN;
+    while cursor < total {
+        if cursor + 4 > total {
+            return Err(StreamError::Truncated);
+        }
+        let kind = read_u16(bytes, cursor)?;
+        let payload_len = read_u16(bytes, cursor + 2)? as usize;
+        let body = cursor + 4;
+        let next = body.checked_add(payload_len).ok_or(StreamError::Corrupt)?;
+        if next > total {
+            return Err(StreamError::Truncated);
+        }
+        if kind >= REC_CLEAR_RTV && header_version < VERSION_V2 {
+            return Err(StreamError::Unsupported);
+        }
+        visit(kind, &bytes[body..next])?;
+        cursor = next;
+    }
+    if cursor != total {
+        return Err(StreamError::Corrupt);
+    }
+    Ok(header_version)
+}
+
 trait StatusToStream {
     fn stream(self) -> Result<(), StreamError>;
 }
@@ -460,7 +574,7 @@ mod tests {
         );
         let mut bad_ver = [0u8; 16];
         bad_ver[..4].copy_from_slice(b"NVCS");
-        bad_ver[4..6].copy_from_slice(&2u16.to_le_bytes());
+        bad_ver[4..6].copy_from_slice(&99u16.to_le_bytes());
         bad_ver[6..8].copy_from_slice(&12u16.to_le_bytes());
         bad_ver[8..12].copy_from_slice(&12u32.to_le_bytes());
         assert_eq!(
