@@ -7150,3 +7150,329 @@ fn fuzz_sink_eval_decode_and_drive_round_trip() {
     let second = run_once(0x51A8_170D);
     assert_eq!(first, second, "sink-eval replay must be deterministic");
 }
+
+// ---------------------------------------------------------------------------
+// P-Muse-18 follow-up (G5 hardening): scanout_plan::plan_scanout fuzz.
+// Error precedence and buffer-intactness restated as oracles from the
+// documented contract; sub-encoders called directly as references.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fuzz_scanout_plan_random_configs() {
+    use nv_win_core::gpu::display::evo_core::{
+        encode_core_modeset, CoreModeset, Generation, RasterTiming,
+    };
+    use nv_win_core::gpu::display::evo_window::{
+        encode_window_flip_blackwell, encode_window_flip_pre_blackwell, BlockLinear, XrgbSurface,
+    };
+    use nv_win_core::gpu::display::scanout_plan::{
+        plan_scanout, ModeTiming, ScanoutArch, ScanoutPlanError, SurfaceDesc, SurfaceFormat,
+    };
+
+    fn base_core(generation: Generation) -> CoreModeset {
+        CoreModeset {
+            generation,
+            head: 0,
+            sor: 0,
+            sor_protocol: 8,
+            display_id: 0x0001_0000,
+            window: 0,
+            window_format_usage_bounds: 0,
+            window_usage_bounds: 0,
+            control_or: 0,
+            head_control: 0,
+            output_scaler: 0x44,
+            output_adjust_x: 0,
+            output_adjust_y: 0,
+            update_flags: 0,
+            timing: RasterTiming {
+                active_width: 1920,
+                active_height: 1080,
+                total_width: 2200,
+                total_height: 1125,
+                h_sync_end: 2000,
+                v_sync_end: 1084,
+                h_blank_end: 2200,
+                v_blank_end: 1125,
+                h_blank_start: 1928,
+                v_blank_start: 1088,
+                pixel_clock_khz: 148_500,
+            },
+        }
+    }
+
+    let mut rng = XorShift::new(0xD0_0020);
+    let protocols = [0u8, 1, 2, 5, 8, 9, 0xc, 3, 255];
+
+    for _ in 0..512 {
+        let blackwell_arch = rng.boolean();
+        let arch = if blackwell_arch {
+            ScanoutArch::Blackwell {
+                aperture: [
+                    0u32,
+                    0x0000_0000,
+                    0x0000_1000,
+                    0x0000_2000,
+                    0x0000_3000,
+                    0xFFFF_FFFF,
+                ][rng.below(6)],
+            }
+        } else {
+            ScanoutArch::Ampere {
+                context_dma_iso: [0u32, 1, 0xBEEF_0001, u32::MAX][rng.below(4)],
+                context_dma_base: [0u64, 0x1000_0000, 0xFFFF_FFFF_F000][rng.below(3)],
+            }
+        };
+        let mut core = base_core(match rng.below(2) {
+            0 => Generation::Ampere,
+            _ => Generation::Blackwell,
+        });
+        // Random field mutations (valid baseline mutated per-field).
+        if rng.below(3) == 0 {
+            core.head = [0, 7, 8, 255][rng.below(4)];
+        }
+        if rng.below(3) == 0 {
+            core.window = [0, 31, 32, 255][rng.below(4)];
+        }
+        if rng.below(3) == 0 {
+            core.sor_protocol = protocols[rng.below(protocols.len())];
+        }
+        if rng.below(3) == 0 {
+            core.output_scaler = rng.u32v();
+        }
+        if rng.below(3) == 0 {
+            core.timing.active_width = [0, 1920, 640][rng.below(3)];
+        }
+        if rng.below(3) == 0 {
+            core.timing.total_width = [0, 100, 2200][rng.below(3)];
+        }
+        if rng.below(4) == 0 {
+            core.timing.total_height = [0, 10, 1125][rng.below(3)];
+        }
+        let mode = ModeTiming {
+            core,
+            window_control: rng.u32v(),
+            window_update_flags: rng.u32v(),
+        };
+        let timing = mode.core.timing;
+        let mut surface = SurfaceDesc {
+            gpu_va: [
+                0u64,
+                0x1000_2000,
+                0x1000_0000,
+                0xFFFF_FFFF_F000,
+                0x1234_5678_9000,
+            ][rng.below(5)],
+            pitch_bytes: [0u32, 7680, 4096, 64, u32::MAX][rng.below(5)],
+            width: [0, timing.active_width, 640, u16::MAX][rng.below(4)],
+            height: [0, timing.active_height, 480][rng.below(3)],
+            format: match rng.below(3) {
+                0 => SurfaceFormat::Xrgb8888,
+                1 => SurfaceFormat::Xrgb8888BlockLinear(BlockLinear {
+                    log2_gob_height: [0u8, 5, 255][rng.below(3)],
+                    pitch_blocks: [0u16, 8, u16::MAX][rng.below(3)],
+                }),
+                _ => SurfaceFormat::Other(rng.u32v()),
+            },
+        };
+        if rng.below(4) == 0 {
+            surface.width = timing.active_width;
+            surface.height = timing.active_height;
+        }
+
+        let core_cap = rng.below(48);
+        let win_cap = rng.below(24);
+        let mut out_core = vec![0xDEAD_BEEFu32; core_cap];
+        let mut out_window = vec![0xDEAD_BEEFu32; win_cap];
+        let core_before = out_core.clone();
+        let win_before = out_window.clone();
+        let got = plan_scanout(arch, &mode, &surface, &mut out_core, &mut out_window);
+        let got2 = {
+            let mut a = core_before.clone();
+            let mut b = win_before.clone();
+            let r = plan_scanout(arch, &mode, &surface, &mut a, &mut b);
+            assert_eq!(a, out_core, "replay core buffer must match");
+            assert_eq!(b, out_window, "replay window buffer must match");
+            r
+        };
+        assert_eq!(got, got2, "plan_scanout must be deterministic");
+
+        // Oracle: restate the documented check order.
+        let arch_gen = match arch {
+            ScanoutArch::Ampere { .. } => Generation::Ampere,
+            ScanoutArch::Blackwell { .. } => Generation::Blackwell,
+        };
+        let mut scratch_core = [0u32; 44];
+        let core_enc = encode_core_modeset(&mut scratch_core, &mode.core);
+        let window_surface = XrgbSurface {
+            width: surface.width,
+            height: surface.height,
+            crop_width: surface.width,
+            crop_height: surface.height,
+            output_width: timing.active_width,
+            output_height: timing.active_height,
+            pitch_bytes: surface.pitch_bytes,
+            control: mode.window_control,
+            update_flags: mode.window_update_flags,
+        };
+        let mut scratch_win = [0u32; 20];
+        let window_enc = match arch {
+            ScanoutArch::Ampere {
+                context_dma_iso,
+                context_dma_base,
+            } => {
+                let off = surface.gpu_va.checked_sub(context_dma_base);
+                match (context_dma_iso == 0, off) {
+                    (true, _) => Err(ScanoutPlanError::InvalidContextDma),
+                    (false, None) => Err(ScanoutPlanError::InvalidAddress),
+                    (false, Some(o)) => encode_window_flip_pre_blackwell(
+                        &mut scratch_win,
+                        &window_surface,
+                        context_dma_iso,
+                        o,
+                    )
+                    .map_err(ScanoutPlanError::WindowEncode)
+                    .map(|n| (n, o))
+                    .map(|(n, _)| n),
+                }
+            }
+            ScanoutArch::Blackwell { aperture } => {
+                // Public encoder covers the pitch-linear (block=None) path.
+                // Block-linear: restate encode_ca_window's early checks
+                // (validate + address + aperture + block pitch) in order;
+                // a valid block-linear encode writes exactly 20 words.
+                match surface.format {
+                    SurfaceFormat::Xrgb8888 => encode_window_flip_blackwell(
+                        &mut scratch_win,
+                        &window_surface,
+                        surface.gpu_va,
+                        aperture,
+                    )
+                    .map_err(ScanoutPlanError::WindowEncode),
+                    SurfaceFormat::Xrgb8888BlockLinear(block) => {
+                        use nv_win_core::gpu::display::evo_window::EncodeError as WEnc;
+                        let pitch_units = surface.pitch_bytes >> 6;
+                        let early_err = if surface.width == 0
+                            || surface.height == 0
+                            || surface.width > 0x7fff
+                            || surface.height > 0x7fff
+                            || timing.active_width > 0x7fff
+                            || timing.active_height > 0x7fff
+                        {
+                            Some(ScanoutPlanError::WindowEncode(WEnc::InvalidDimensions))
+                        } else if surface.pitch_bytes & 0x3f != 0
+                            || pitch_units == 0
+                            || pitch_units > 0x1fff
+                            || surface.pitch_bytes < u32::from(surface.width) * 4
+                        {
+                            Some(ScanoutPlanError::WindowEncode(WEnc::InvalidPitch))
+                        } else if surface.gpu_va & 0xf != 0 {
+                            Some(ScanoutPlanError::WindowEncode(WEnc::InvalidAddress))
+                        } else if !matches!(aperture, 0x0 | 0x4 | 0x8 | 0xc) {
+                            Some(ScanoutPlanError::WindowEncode(WEnc::InvalidAperture))
+                        } else if block.log2_gob_height > 5
+                            || !(1..=0x1fff).contains(&u32::from(block.pitch_blocks))
+                        {
+                            Some(ScanoutPlanError::WindowEncode(WEnc::InvalidPitch))
+                        } else {
+                            None
+                        };
+                        match early_err {
+                            Some(e) => Err(e),
+                            None => Ok(20),
+                        }
+                    }
+                    _ => Ok(usize::MAX),
+                }
+            }
+        };
+
+        let dims_bad = surface.width == 0
+            || surface.height == 0
+            || surface.width != timing.active_width
+            || surface.height != timing.active_height
+            || timing.total_width < timing.active_width
+            || timing.total_height < timing.active_height;
+        let format_bad = match surface.format {
+            SurfaceFormat::Xrgb8888 => false,
+            SurfaceFormat::Xrgb8888BlockLinear(_) if arch_gen == Generation::Blackwell => false,
+            _ => true,
+        };
+
+        let want: Result<(usize, usize), ScanoutPlanError> = if mode.core.generation != arch_gen {
+            Err(ScanoutPlanError::GenerationMismatch)
+        } else if dims_bad {
+            Err(ScanoutPlanError::InvalidDimensions)
+        } else if surface.gpu_va == 0 {
+            Err(ScanoutPlanError::InvalidAddress)
+        } else {
+            match core_enc {
+                Err(e) => Err(ScanoutPlanError::CoreEncode(e)),
+                Ok(core_n) => {
+                    if format_bad && matches!(arch, ScanoutArch::Blackwell { .. }) {
+                        // plan_window checks format before encoding.
+                        Err(ScanoutPlanError::UnsupportedFormat)
+                    } else if format_bad {
+                        // Ampere + block-linear/other: format check is
+                        // inside plan_window after generation/dims/address.
+                        Err(ScanoutPlanError::UnsupportedFormat)
+                    } else {
+                        match window_enc {
+                            Err(e) => Err(e),
+                            Ok(win_n) => {
+                                if core_cap < core_n {
+                                    Err(ScanoutPlanError::CoreBufferTooSmall)
+                                } else if win_cap < win_n {
+                                    Err(ScanoutPlanError::WindowBufferTooSmall)
+                                } else {
+                                    Ok((core_n, win_n))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        match (got, want) {
+            (Ok(plan), Ok((core_n, win_n))) => {
+                assert_eq!(plan.core_dwords, core_n);
+                if win_n != usize::MAX {
+                    assert_eq!(plan.window_dwords, win_n);
+                    assert_eq!(&out_core[..core_n], &scratch_core[..core_n]);
+                    if !matches!(surface.format, SurfaceFormat::Xrgb8888BlockLinear(_)) {
+                        assert_eq!(&out_window[..win_n], &scratch_win[..win_n]);
+                    }
+                } else {
+                    // Block-linear Blackwell: bounds + untouched tail only.
+                    assert!(plan.window_dwords <= 20);
+                    assert_eq!(&out_core[..core_n], &scratch_core[..core_n]);
+                }
+                assert!(plan.core_dwords <= 44 && plan.window_dwords <= 20);
+                // Untouched tails beyond the written prefix.
+                assert!(out_core[plan.core_dwords..]
+                    .iter()
+                    .all(|w| *w == 0xDEAD_BEEF));
+                assert!(out_window[plan.window_dwords..]
+                    .iter()
+                    .all(|w| *w == 0xDEAD_BEEF));
+            }
+            (Ok(plan), Err(w)) => {
+                panic!("expected Err {w:?}, got Ok {plan:?} arch={arch:?} mode={mode:?} surface={surface:?}")
+            }
+            (Err(g), Ok(w)) => {
+                panic!("expected Ok {w:?}, got Err {g:?} arch={arch:?} mode={mode:?} surface={surface:?}")
+            }
+            (Err(g), Err(w)) => {
+                assert_eq!(g, w, "arch={arch:?} surface={surface:?}");
+                // Buffers intact on every error.
+                assert_eq!(out_core, core_before, "core buffer must stay intact on Err");
+                assert_eq!(
+                    out_window, win_before,
+                    "window buffer must stay intact on Err"
+                );
+            }
+        }
+        let _ = surface;
+    }
+}
