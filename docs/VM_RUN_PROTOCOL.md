@@ -126,3 +126,42 @@ report instead of assuming failure. Slow shutdown is normal.
 On any stop signal: preserve the kd log and klog dump paths in
 HANDOFF, state the risk before any further VM action, and wait
 for explicit user direction.
+
+## Hang evidence collection (explorer/DWM hang)
+
+When the guest desktop is visible but `explorer.exe`/`dwm.exe`
+hang (mouse works, Application Hang 1002, no bugcheck/TDR), do
+not improvise guest commands ad hoc. Collect one timestamped
+evidence bundle read-only instead:
+
+```bash
+python3 tools/vmrun/collect_hang_evidence.py \
+    --host vm-target --out-dir ~/VMs/logs/hang-<run-label>
+python3 tools/vmrun/collect_hang_evidence.py --json   # summary only
+```
+
+The bundle (`summary.json` + `raw/*.txt` under the output dir)
+contains, all via read-only queries: guest boot time; Application
+Hang 1002/1001, Display, dxgkrnl, Kernel-PnP, WER LiveKernelEvent,
+and Dwm-Core event extracts; `explorer,dwm,csrss,winlogon`
+process state (Responding/CPU/StartTime/threads); `Win32_VideoController`
+adapters (ours present, OK-status primary candidates — WMI exposes
+no definitive primary flag, so none is guessed); `driverquery`
+rows for our driver; kd.log tail plus Kd*/Evo* tag grep; deployed
+package hashes; gate/kick file presence (`nvwin_evo_gate.txt`,
+`nvwin_evo_kick_ok.txt` under `\SystemRoot\System32\drivers`);
+the on-guest klog file `C:\Windows\Temp\nvwin_klog.txt` copied out
+over ssh and SHA-256-verified against the guest-side hash (so ring
+overwrites cannot lose it); WATCHDOG dump metadata (names, sizes,
+times only — dumps are never analyzed by this tool); and host-side
+`journalctl -k -b` vfio/AER/reset lines, sysfs AER counters, and
+the per-boot launch counter.
+
+Classification is mechanical: `explorer_hung` when an explorer
+row reports `Responding=False`, otherwise `not`. The collector
+never dumps processes, breaks into the guest, restarts services,
+writes the registry, or changes VM/driver state — its only writes
+are the evidence files under `--out-dir`. Feed the bundle's
+`guest.klog_capture` copy into `tools/klog_summary.py` /
+`tools/analyze_vm_run.py` for tag-level analysis, and record the
+out-dir path in the HANDOFF result entry.
