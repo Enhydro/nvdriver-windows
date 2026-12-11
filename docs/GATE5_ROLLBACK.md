@@ -34,7 +34,7 @@
 | 3 | `BlankHead` (iff step 10 ran) | 25 ms | bounded | visible |
 | 4 | `ProveQuiesce` (iff step 10 ran) | 250 ms | quiesce gate | — |
 | 5 | `TeardownEvoChannels` | 750 ms | bounded | channels, notifiers armed, both published bits |
-| 6 | `UnregisterPushBuffers` | 400 ms | bounded | pushbuffers |
+| 6 | `ReleasePushBuffers` (id 21; no RM control is sent — X9) | 400 ms | bounded | pushbuffers |
 | 7 | `FreeSurfacePin` | 100 ms | bounded | surface pin |
 | 8 | `FreeNotifierDma` | 100 ms | bounded | notifier DMA |
 | 9 | `FreeIsoCtxdma` | 100 ms | bounded | ISO ctxdma |
@@ -56,7 +56,7 @@
 
 - **Forward failure at step k** (`FailedAt`): step k never applied; rollback unwinds the completed prefix only. With no injected rollback fault this always ends `Clean` — resources fully unwound, gate (if taken) back to DENY. This is proven for all 14 prefix lengths (0..13 plus the completed run) in the property test. **[V]**
 - **Unconfirmed PUT** (`PutUnconfirmed` at step 10): the plan gains `BlankHead` + `ProveQuiesce` before teardown. If quiescence never proves, the terminal is `Held`: channels, pushbuffers, surface, notifier, ctxdma, and root stay pinned (nothing a live engine may touch is freed), the gate still returns to DENY, and release happens only via `release_after_confirmed_reset` after the platform proves engine/firmware reset destroyed the objects — the same contract as `evo_bringup`'s Held state. **[A]**
-- **Rollback-step failure**: `BlankHead` / `ProveQuiesce` / `TeardownEvoChannels` / `UnregisterPushBuffers` failures (including unverified pushbuffer retirement, the `ResetRequired` case) freeze every remaining holding as `Held`. Failures in the free/link tail leak only their own resource (`LeakedSafe`): the OS reclaims it at unload, and stop/remove + device-stack restart recovers the VM with no guest restart. Budget expiry behaves like the `StopBudget` phases it reuses: bounded steps skip (`SkippedBudget`, first skip recorded), local steps always run. **[A]**
+- **Rollback-step failure**: `BlankHead` / `ProveQuiesce` / `TeardownEvoChannels` / `ReleasePushBuffers` failures (including unverified pushbuffer retirement, the `ResetRequired` case) freeze every remaining holding as `Held`. Failures in the free/link tail leak only their own resource (`LeakedSafe`): the OS reclaims it at unload, and stop/remove + device-stack restart recovers the VM with no guest restart. Budget expiry behaves like the `StopBudget` phases it reuses: bounded steps skip (`SkippedBudget`, first skip recorded), local steps always run. **[A]**
 
 **[V]** The 4000-case seeded sweep asserts, for random prefixes/faults/budgets: journal seals to the terminal status, `vblank_at_seal == 0` (no stale notify after rollback, including with a flip queued at `ArmHead`), gate returns to DENY iff the latch was taken, held/leaked masks are disjoint subsets of the initial holdings, local steps are always `Ok`, and the no-fault/full-budget path always ends `Clean`. **[V]**
 
@@ -108,7 +108,7 @@
 
 **[A]** Forward sequence (step ids 0..13): for every step, J-intent(step) before, J-outcome(step, Ok/Failed) after. Additionally T-intent/T-outcome (`G5Jnl`, status Intent/Ok) around the four checkpoints only: step 0 `HwGateAllow` (intent before the gate latch is taken, outcome before any publish is planned), step 10 `PublishCore` (intent **before the PUT**, outcome after interlock readback), step 12 `ArmHead` (intent before enabling the VSYNC interrupt, outcome after the flip is queued), step 13 `SetVisible` (intent before visibility write, outcome after). On any forward failure: J-outcome(Failed) for the step, then enter rollback below. **[A]**
 
-**[A]** Rollback sequence (undo ids 16..31): for every undo step in plan order, J-intent(id) before, J-outcome(id, Ok/Failed/Skipped*/Held) after, plus T-outcome (`G5Rb`, or `G5Fail` when Failed/Held) after each. Flush-before-mutating highlights: J-intent(30 `SealJournal`) is itself local; the load-bearing ones are J-intent(20 `TeardownEvoChannels`) before the first channel-free RPC, J-intent(21 `UnregisterPushBuffers`) before unregister, J-intent(26 `SorDpPowerDown`) before SOR power-down, J-intent(31 `ClearDpConfigStream`) before clearing the stream config. The disarm (16) and mask (17) intents must precede their MMIO writes so a hang there still bisects. Seal writes J(30, Sealed*) + T(`G5Jnl` seal) and then triggers the dump-file flush. **[A]**
+**[A]** Rollback sequence (undo ids 16..31): for every undo step in plan order, J-intent(id) before, J-outcome(id, Ok/Failed/Skipped*/Held) after, plus T-outcome (`G5Rb`, or `G5Fail` when Failed/Held) after each. Flush-before-mutating highlights: J-intent(30 `SealJournal`) is itself local; the load-bearing ones are J-intent(20 `TeardownEvoChannels`) before the first channel-free RPC, J-intent(21 `ReleasePushBuffers`) before the retirement proof + DMA release (no RM control is sent — X9), J-intent(26 `SorDpPowerDown`) before SOR power-down, J-intent(31 `ClearDpConfigStream`) before clearing the stream config. The disarm (16) and mask (17) intents must precede their MMIO writes so a hang there still bisects. Seal writes J(30, Sealed*) + T(`G5Jnl` seal) and then triggers the dump-file flush. **[A]**
 
 **[A]** Bisect from a captured text ring alone: last `G5Jnl` seal present => attempt finished (status in `a`); absent + `g5_unclosed_step_id` set => hung at that checkpoint step; absent + no unclosed checkpoint => hung inside a non-checkpoint step or rollback leg — the highest `G5Rb`/checkpoint outcome bounds it above, and the binary dump (or KDNET read of the ring) names it exactly. **[A]**
 
@@ -133,7 +133,7 @@
 2. Emit the change-only text records (`G5Rb`/`G5Jnl`/`G5Fail`) per the wiring recipe above via `klog_fields`: undo outcomes + seal always; forward checkpoints (steps 0/10/12/13) intent+outcome. Intents for non-checkpoint steps stay binary-only.
 3. Order the existing teardown paths to the pinned plan: disarm chain + mask interrupts before blank/teardown/frees in `StopDevice`, TDR reset, and D3 entry; prove quiescence (bounded notifier poll) before channel teardown after any PUT.
 4. Wire `plan_for_event` subsets into `DxgkDdiResetFromTimeout`/`RestartFromTimeout`, `StopDevice`/`RemoveDevice`, and `SetPowerState` D3/resume (resume with invalid saved head state = full rollback).
-5. Source `verified_pushbuffer_retirement` from the existing PB-retirement proof before unregistering; otherwise take the Held path.
+5. Source `verified_pushbuffer_retirement` from the existing PB-retirement proof before releasing pushbuffer DMA; otherwise take the Held path.
 6. Flush the binary journal (existing dump-file mechanism, new `nvwin_g5_journal.bin`) on `StopDevice` and on seal, so a hang survives without KDNET.
 
 ## Verification (`[V]`)

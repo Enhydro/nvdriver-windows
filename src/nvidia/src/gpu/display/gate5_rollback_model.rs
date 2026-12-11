@@ -230,7 +230,11 @@ pub enum UndoStep {
     BlankHead,
     ProveQuiesce,
     TeardownEvoChannels,
-    UnregisterPushBuffers,
+    /// Verify pushbuffer retirement proof, then release the pushbuffer
+    /// DMA. Sends NO RM control: X9 proved no open source ever sends a
+    /// pushbuffer unregister (formerly misnamed `UnregisterPushBuffers`;
+    /// id 21 kept stable for journal/klog continuity).
+    ReleasePushBuffers,
     FreeSurfacePin,
     FreeNotifierDma,
     FreeIsoCtxdma,
@@ -253,7 +257,7 @@ impl UndoStep {
             Self::BlankHead => 18,
             Self::ProveQuiesce => 19,
             Self::TeardownEvoChannels => 20,
-            Self::UnregisterPushBuffers => 21,
+            Self::ReleasePushBuffers => 21,
             Self::FreeSurfacePin => 22,
             Self::FreeNotifierDma => 23,
             Self::FreeIsoCtxdma => 24,
@@ -277,7 +281,7 @@ impl UndoStep {
             Self::BlankHead => 25,
             Self::ProveQuiesce => 250,
             Self::TeardownEvoChannels => 750,
-            Self::UnregisterPushBuffers => 400,
+            Self::ReleasePushBuffers => 400,
             Self::FreeSurfacePin => 100,
             Self::FreeNotifierDma => 100,
             Self::FreeIsoCtxdma => 100,
@@ -324,7 +328,7 @@ impl UndoStep {
                     | Resource::CorePublished.bit()
                     | Resource::WindowPublished.bit()
             }
-            Self::UnregisterPushBuffers => Resource::PushBuffers.bit(),
+            Self::ReleasePushBuffers => Resource::PushBuffers.bit(),
             Self::FreeSurfacePin => Resource::SurfacePin.bit(),
             Self::FreeNotifierDma => Resource::NotifierDma.bit(),
             Self::FreeIsoCtxdma => Resource::IsoCtxdma.bit(),
@@ -424,7 +428,8 @@ impl UndoPlan {
 /// `ProveQuiesce` iff `PublishCore` ran (a PUT was attempted, so
 /// `evo_bringup::teardown` demands scanout quiescence). Then the
 /// release tiers in dependency order — channel teardown, pushbuffer
-/// unregister, ISO frees (surface pin, notifier DMA, ISO ctxdma),
+/// release (proof + DMA free, no RM control per X9), ISO frees
+/// (surface pin, notifier DMA, ISO ctxdma),
 /// root caps, then the link tail (SOR/DP power-down, link-config
 /// clear, AUX D3) — then `ReturnGateDeny` iff the gate latch was
 /// taken, then `SealJournal`. Tiers are reverse-forward except the
@@ -453,7 +458,7 @@ pub fn plan_undo(completed: u16) -> UndoPlan {
         plan.push_new(UndoStep::TeardownEvoChannels);
     }
     if done(completed, ForwardStep::RegisterPushBuffers) {
-        plan.push_new(UndoStep::UnregisterPushBuffers);
+        plan.push_new(UndoStep::ReleasePushBuffers);
     }
     if done(completed, ForwardStep::AllocIsoResources) {
         plan.push_new(UndoStep::FreeSurfacePin);
@@ -577,7 +582,7 @@ pub struct RollbackConfig {
     /// Total budget in ms (`ROLLBACK_BUDGET_MS` by default).
     pub budget_ms: u64,
     /// `evo_bringup` verified-retirement proof for pushbuffers.
-    /// When false and pushbuffers are registered, unregistering is
+    /// When false and pushbuffers are registered, release is
     /// `ResetRequired` (Held) — mirrors `evo_bringup::unwind`.
     pub verified_pushbuffer_retirement: bool,
     pub fault: RollbackFault,
@@ -701,7 +706,7 @@ fn terminal_for(held: u32, leaked: u32) -> Terminal {
 fn depends_on_channels_freed(step: UndoStep) -> bool {
     matches!(
         step,
-        UndoStep::UnregisterPushBuffers
+        UndoStep::ReleasePushBuffers
             | UndoStep::FreeSurfacePin
             | UndoStep::FreeNotifierDma
             | UndoStep::FreeIsoCtxdma
@@ -833,7 +838,7 @@ pub fn simulate_rollback(
         } else if budget_decision == StopDecision::SkipTeardown {
             StepOutcome::SkippedBudget
         } else if (step == UndoStep::ProveQuiesce && cfg.fault == RollbackFault::QuiesceNeverProves)
-            || (step == UndoStep::UnregisterPushBuffers
+            || (step == UndoStep::ReleasePushBuffers
                 && !cfg.verified_pushbuffer_retirement
                 && done(mask, ForwardStep::RegisterPushBuffers))
             || cfg.fault == RollbackFault::FailStep(step)
@@ -852,7 +857,7 @@ pub fn simulate_rollback(
         let journal_status = match outcome {
             StepOutcome::Ok => JournalStatus::Ok,
             StepOutcome::Failed => {
-                if step == UndoStep::ProveQuiesce || step == UndoStep::UnregisterPushBuffers {
+                if step == UndoStep::ProveQuiesce || step == UndoStep::ReleasePushBuffers {
                     JournalStatus::Held
                 } else {
                     JournalStatus::Failed
@@ -897,7 +902,7 @@ pub fn simulate_rollback(
                     UndoStep::BlankHead
                     | UndoStep::ProveQuiesce
                     | UndoStep::TeardownEvoChannels
-                    | UndoStep::UnregisterPushBuffers => {
+                    | UndoStep::ReleasePushBuffers => {
                         if step == UndoStep::BlankHead || step == UndoStep::ProveQuiesce {
                             quiesced = false;
                         }

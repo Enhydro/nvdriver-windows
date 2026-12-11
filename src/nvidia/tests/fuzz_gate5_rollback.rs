@@ -27,7 +27,7 @@ const UNDO_STEPS: [UndoStep; 11] = [
     UndoStep::BlankHead,
     UndoStep::ProveQuiesce,
     UndoStep::TeardownEvoChannels,
-    UndoStep::UnregisterPushBuffers,
+    UndoStep::ReleasePushBuffers,
     UndoStep::FreeSurfacePin,
     UndoStep::FreeNotifierDma,
     UndoStep::FreeIsoCtxdma,

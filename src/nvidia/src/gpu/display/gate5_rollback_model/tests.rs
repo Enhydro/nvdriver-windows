@@ -19,7 +19,7 @@ fn full_plan_is_exactly_the_pinned_16_step_order() {
         UndoStep::BlankHead,
         UndoStep::ProveQuiesce,
         UndoStep::TeardownEvoChannels,
-        UndoStep::UnregisterPushBuffers,
+        UndoStep::ReleasePushBuffers,
         UndoStep::FreeSurfacePin,
         UndoStep::FreeNotifierDma,
         UndoStep::FreeIsoCtxdma,
@@ -115,7 +115,7 @@ fn property_every_undo_step_failure_never_frees_under_live_engine() {
         UndoStep::BlankHead,
         UndoStep::ProveQuiesce,
         UndoStep::TeardownEvoChannels,
-        UndoStep::UnregisterPushBuffers,
+        UndoStep::ReleasePushBuffers,
         UndoStep::FreeSurfacePin,
         UndoStep::FreeNotifierDma,
         UndoStep::FreeIsoCtxdma,
@@ -154,7 +154,7 @@ fn property_every_undo_step_failure_never_frees_under_live_engine() {
             UndoStep::BlankHead
             | UndoStep::ProveQuiesce
             | UndoStep::TeardownEvoChannels
-            | UndoStep::UnregisterPushBuffers => {
+            | UndoStep::ReleasePushBuffers => {
                 assert_eq!(rep.terminal, Terminal::Held, "{step:?}");
                 assert_ne!(rep.held_mask, 0, "{step:?}");
                 assert_eq!(rep.leaked_mask, 0, "{step:?}");
@@ -215,7 +215,7 @@ fn unverified_pushbuffer_retirement_holds() {
     assert_eq!(rep.terminal, Terminal::Held);
     assert_ne!(rep.held_mask & Resource::PushBuffers.bit(), 0);
     assert_eq!(
-        rep.record_for(UndoStep::UnregisterPushBuffers)
+        rep.record_for(UndoStep::ReleasePushBuffers)
             .map(|r| r.outcome),
         Some(StepOutcome::Failed)
     );
@@ -230,10 +230,7 @@ fn budget_expiry_skips_bounded_but_local_steps_still_run() {
     };
     let rep = simulate_rollback(full(), None, &cfg);
     assert_eq!(rep.terminal, Terminal::LeakedSafe);
-    assert_eq!(
-        rep.first_skipped_step,
-        Some(UndoStep::UnregisterPushBuffers)
-    );
+    assert_eq!(rep.first_skipped_step, Some(UndoStep::ReleasePushBuffers));
     // Local tail always runs: gate returns to DENY, journal seals.
     assert!(rep.gate_returns_deny);
     assert_eq!(rep.journal.sealed(), Some(JournalStatus::SealedLeaked));
