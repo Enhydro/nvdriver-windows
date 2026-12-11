@@ -136,6 +136,15 @@ time is monotonic ns `ts_ns` where time is recorded at all).
   board-lane monotonicity + payload re-proof; exhaustive lane nibble;
   AUX plan coverage + random-reply eval; flaky/timeout sink drives.
   Registered in `tools/run_fuzz_suite.sh`; see `docs/FUZZ_SUITE.md`.
+- Probe harness (`src/nvidia/tests/gate5a_probe_harness.rs`, 6): gate-5a
+  read-only probe end-to-end on the `SimGpuPlatform` oracle
+  (`SimGpuDevice` + `FakeGspRm`): exact RM call list asserted, every
+  call cross-checked read-only against the gate-1 audit's `MUTATING_IDS`
+  (parsed live via `include_str!`; AUXCH reads proven by the logged
+  `cmd` word, `REQ_READ`+`TYPE_AUX`), failure paths (DEFER storm, AUX
+  timeout, short EDID, board<sink lanes, EDID without native mode)
+  leave zero mutating calls, oracle VRAM checksum + handle count
+  unchanged.
 
 ## 8. KMD wiring (design-only; no kernel edits in this ticket)
 
