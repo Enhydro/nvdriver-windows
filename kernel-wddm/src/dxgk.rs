@@ -6567,10 +6567,10 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
     // nv_win_abi::wddm_args::DxgkArgQueryCurrentFence layout tests.
     let arg = unsafe { &mut *args.cast::<nv_win_abi::wddm_args::DxgkArgQueryCurrentFence>() };
     let node = arg.node_ordinal as usize;
-    let Some(fence) = ctx.last_completed_fence.get(node) else {
-        return NtStatus::INVALID_PARAMETER.raw();
-    };
-    let completed = fence.load(Ordering::Acquire);
+    let completed = ctx
+        .last_completed_fence
+        .get(node)
+        .map_or(0, |fence| fence.load(Ordering::Acquire));
     let notified = ctx.fences.last_notified(node);
     if completed != 0 && !nv_win_core::fence_tracker::is_stale(notified, completed) {
         // WDK requires a completed fence that has not yet been reported to
