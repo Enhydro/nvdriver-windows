@@ -33,6 +33,17 @@ use super::{
     scanout_plan::{self, ModeTiming, ScanoutArch, SurfaceDesc, SurfaceFormat},
     vblank_notify_model::{NotifyOp, VblankNotifyChain},
 };
+use super::{
+    evo_method_stream::{
+        self, DpProtocol, FirstModeset as StreamFirstModeset, LinearXrgb,
+        NotifierSlot as StreamNotifier, Route, WindowOwnership,
+    },
+    gate5_rm_sequence_model::{self, Gate as RmGate, SequenceInputs, SupervisorMode},
+    gate5_rollback_model::{self, ForwardFailure, ForwardStep, RollbackConfig},
+};
+use crate::gpu::vram_vaspace_model::{
+    AllocationHandle, PhysicalSegmentKind, ScanoutAlloc, ScanoutGeometry, ScanoutLayout,
+};
 use crate::hw_gate::{self, GateDecision, GateInputs};
 use nv_win_abi::rm_display_ctrl;
 use nv_win_abi::rm_display_ctrl::{DpAuxchCtrl, DpCtrl, DpGetLinkConfig};
@@ -2118,6 +2129,587 @@ fn count_notify_ops(plan: &super::vblank_notify_model::NotifyPlan) -> usize {
         i += 1;
     }
     n
+}
+
+/// E2E stage that failed (failure-injection points for the full ladder).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum E2eStage {
+    Aux,
+    RmTrain,
+    MethodEncode,
+    ScanoutBind,
+    HwVblank,
+    FlipLatch,
+}
+
+/// Terminal full-ladder outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum E2eOutcome {
+    Complete,
+    Failed { stage: E2eStage },
+}
+
+/// Full-ladder e2e report on the REAL G5 builders: AUX probe -> RM
+/// source-side training sequence (G5-3) -> EVO method stream (G5-2) ->
+/// scanout bind/session (G5-5) -> hardware vblank flip (G5-4), with
+/// G5-6 rollback on any failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FullLadderReport {
+    pub outcome: E2eOutcome,
+    pub aux_probe_ok: bool,
+    pub rm_plan_len: usize,
+    pub rm_train_step_idx: Option<usize>,
+    pub trained: Option<TrainConfig>,
+    pub owner_dwords: usize,
+    pub core_dwords: usize,
+    pub window_dwords: usize,
+    pub updates_finished: Option<bool>,
+    pub notify_ops: usize,
+    pub flip_completed: bool,
+    pub rollback: Option<gate5_rollback_model::RollbackReport>,
+    /// hw_gate is deny again after the run (never opened, or G5-6
+    /// rollback ran ReturnGateDeny).
+    pub gate_deny_after: bool,
+}
+
+fn prefix_with(mask: u16, step: ForwardStep) -> u16 {
+    mask | step.bit()
+}
+
+struct E2ePartial {
+    aux_ok: bool,
+    rm_plan_len: usize,
+    rm_idx: Option<usize>,
+    trained: Option<TrainConfig>,
+    owner: usize,
+    core: usize,
+    window: usize,
+    finished: Option<bool>,
+}
+
+fn e2e_fail(
+    stage: E2eStage,
+    failed_step: ForwardStep,
+    prefix: u16,
+    partial: E2ePartial,
+) -> FullLadderReport {
+    let E2ePartial {
+        aux_ok,
+        rm_plan_len,
+        rm_idx,
+        trained,
+        owner,
+        core,
+        window,
+        finished,
+    } = partial;
+    let rollback = gate5_rollback_model::simulate_rollback(
+        prefix,
+        Some(ForwardFailure::FailedAt(failed_step)),
+        &RollbackConfig::clean(),
+    );
+    let gate_deny_after = if prefix & ForwardStep::HwGateAllow.bit() != 0 {
+        rollback.gate_returns_deny
+    } else {
+        true // gate was never opened this run: still deny-by-default
+    };
+    FullLadderReport {
+        outcome: E2eOutcome::Failed { stage },
+        aux_probe_ok: aux_ok,
+        rm_plan_len,
+        rm_train_step_idx: rm_idx,
+        trained,
+        owner_dwords: owner,
+        core_dwords: core,
+        window_dwords: window,
+        updates_finished: finished,
+        notify_ops: 0,
+        flip_completed: false,
+        rollback: Some(rollback),
+        gate_deny_after,
+    }
+}
+
+fn arch_for_bind(generation: Generation) -> crate::gpu::vram_vaspace_model::ScanoutArch {
+    match generation {
+        Generation::Ampere => crate::gpu::vram_vaspace_model::ScanoutArch::Ampere,
+        Generation::Blackwell => crate::gpu::vram_vaspace_model::ScanoutArch::Blackwell,
+    }
+}
+
+/// Full ladder e2e on the merged G5 builders. `fail_at` injects one
+/// deterministic failure; natural sink/config failures surface at the
+/// same stages. Gate 4a here is AUX-only and deny-only: AUX sink writes
+/// cannot train the source transmitter — true training is the RM
+/// `DpCtrlTrain` step inside gate 5 (G5-3), gated at `RmGate::Gate5`.
+pub fn run_full_ladder_e2e(
+    cfg: &ModesetConfig,
+    sink: &ScriptedSink,
+    fail_at: Option<E2eStage>,
+) -> FullLadderReport {
+    let mut edid = [0u8; 128];
+    canonical_panel_edid(&mut edid);
+    run_full_ladder_e2e_with_edid(cfg, sink, &edid, fail_at)
+}
+
+/// Full ladder e2e against a caller-supplied EDID buffer.
+pub fn run_full_ladder_e2e_with_edid(
+    cfg: &ModesetConfig,
+    sink: &ScriptedSink,
+    edid_bytes: &[u8],
+    fail_at: Option<E2eStage>,
+) -> FullLadderReport {
+    let read_fails = sink.read_fails() || cfg.fault == FaultPoint::AuxTimeout;
+    let write_fails = sink.write_fails()
+        || cfg.fault == FaultPoint::AuxTimeout
+        || cfg.fault == FaultPoint::AuxNack;
+    let mut prefix: u16 = 0;
+
+    // ---- Stage Aux (gate 4a, deny-only): sink-side probe only.
+    if read_fails || fail_at == Some(E2eStage::Aux) {
+        return e2e_fail(
+            E2eStage::Aux,
+            ForwardStep::AuxPowerD0,
+            prefix,
+            E2ePartial {
+                aux_ok: false,
+                rm_plan_len: 0,
+                rm_idx: None,
+                trained: None,
+                owner: 0,
+                core: 0,
+                window: 0,
+                finished: None,
+            },
+        );
+    }
+    prefix = prefix_with(prefix, ForwardStep::AuxPowerD0);
+    if write_fails {
+        return e2e_fail(
+            E2eStage::Aux,
+            ForwardStep::WriteLinkConfig,
+            prefix,
+            E2ePartial {
+                aux_ok: false,
+                rm_plan_len: 0,
+                rm_idx: None,
+                trained: None,
+                owner: 0,
+                core: 0,
+                window: 0,
+                finished: None,
+            },
+        );
+    }
+    prefix = prefix_with(prefix, ForwardStep::WriteLinkConfig);
+
+    // Trained config: first planner-ladder config (in plan order) the
+    // sink trains at with payload fit. AUX alone never produces this —
+    // the RM DpCtrlTrain step below is what trains the transmitter.
+    let trained = {
+        let inputs = TrainInputs {
+            subdevice: cfg.subdevice,
+            display_id: cfg.display_id,
+            pixel_clock_khz: 148_500,
+            bpp: cfg.bpp,
+            caps: cfg.caps,
+        };
+        let mut found: Option<TrainConfig> = None;
+        if let Ok(plan) = dp_train_sequence::dp_train_sequence(&inputs) {
+            let mut i = 0;
+            while i < plan.len {
+                if let Some(Some(TrainStep::DpCtrlSetLink { rate, lanes, fec })) = plan.steps.get(i)
+                {
+                    let cand = TrainConfig {
+                        rate: *rate,
+                        lanes: *lanes,
+                        fec: *fec,
+                    };
+                    if sink.cr_done(cand.rate)
+                        && sink.eq_done(cand.rate)
+                        && sink.link_config_readback(cand) == cand
+                        && dp_train_sequence::effective_available(cand.rate, cand.lanes, cand.fec)
+                            >= dp_link_model::required_mbps(148_500, cfg.bpp)
+                    {
+                        found = Some(cand);
+                        break;
+                    }
+                }
+                i += 1;
+            }
+        }
+        found
+    };
+    let trained = match trained {
+        Some(c) => c,
+        None => {
+            return e2e_fail(
+                E2eStage::RmTrain,
+                ForwardStep::TrainLink,
+                prefix,
+                E2ePartial {
+                    aux_ok: true,
+                    rm_plan_len: 0,
+                    rm_idx: None,
+                    trained: None,
+                    owner: 0,
+                    core: 0,
+                    window: 0,
+                    finished: None,
+                },
+            );
+        }
+    };
+
+    // ---- Stage RmTrain (gate 5, G5-3): source-side RM sequence.
+    let seq_inputs = SequenceInputs {
+        display_id: cfg.display_id,
+        supported_mask: cfg.display_id,
+        dfp_signal: gate5_rm_sequence_model::DFP_SIGNAL_DP,
+        num_heads: 4,
+        num_sors: 4,
+        lane_count: u32::from(trained.lanes),
+        link_bw: rate_code(trained.rate),
+        head_idx: 0,
+        head_active: false,
+        sor_number: 0,
+        gcp_packet: [0; gate5_rm_sequence_model::MAX_OD_PACKET],
+        avi_packet: [0; gate5_rm_sequence_model::MAX_OD_PACKET],
+        supervisor: SupervisorMode::FullRmInternal,
+    };
+    let rm_plan = match gate5_rm_sequence_model::plan_sequence(&seq_inputs) {
+        Ok(p) => p,
+        Err(_) => {
+            return e2e_fail(
+                E2eStage::RmTrain,
+                ForwardStep::TrainLink,
+                prefix,
+                E2ePartial {
+                    aux_ok: true,
+                    rm_plan_len: 0,
+                    rm_idx: None,
+                    trained: Some(trained),
+                    owner: 0,
+                    core: 0,
+                    window: 0,
+                    finished: None,
+                },
+            );
+        }
+    };
+    prefix = prefix_with(prefix, ForwardStep::AllocRootCaps);
+    prefix = prefix_with(prefix, ForwardStep::RegisterPushBuffers);
+    prefix = prefix_with(prefix, ForwardStep::AllocChannels);
+    let rm_idx = rm_plan.index_of(gate5_rm_sequence_model::StepKind::DpCtrlTrain);
+    let train_at_gate5 = match rm_idx {
+        Some(i) => match rm_plan.steps.get(i) {
+            Some(s) => {
+                s.min_gate() == RmGate::Gate5
+                    && !gate5_rm_sequence_model::can_issue_at(s.kind, RmGate::Gate4a)
+            }
+            None => false,
+        },
+        None => false,
+    };
+    let rm_trained = train_at_gate5
+        && sink.cr_done(trained.rate)
+        && sink.eq_done(trained.rate)
+        && sink.link_config_readback(trained) == trained
+        && gate5_rm_sequence_model::dp_ctrl_err_clean(0);
+    if !rm_trained || fail_at == Some(E2eStage::RmTrain) {
+        return e2e_fail(
+            E2eStage::RmTrain,
+            ForwardStep::TrainLink,
+            prefix,
+            E2ePartial {
+                aux_ok: true,
+                rm_plan_len: rm_plan.len,
+                rm_idx,
+                trained: Some(trained),
+                owner: 0,
+                core: 0,
+                window: 0,
+                finished: None,
+            },
+        );
+    }
+    prefix = prefix_with(prefix, ForwardStep::TrainLink);
+
+    // ---- Stage ScanoutBind (G5-5): geometry + placement + session.
+    let geometry = ScanoutGeometry {
+        width: TARGET_WIDTH,
+        height: TARGET_HEIGHT,
+        bytes_per_pixel: 4,
+        pitch_bytes: cfg.surface_pitch_bytes,
+        layout: ScanoutLayout::Pitch,
+    };
+    let handle = AllocationHandle {
+        id: 1,
+        kind: PhysicalSegmentKind::VramVisible,
+        base: cfg.surface_gpu_va,
+        size: u64::from(cfg.surface_pitch_bytes) * u64::from(TARGET_HEIGHT),
+        pinned: true,
+        evictable: false,
+    };
+    let bind_ok = ScanoutAlloc::bind(arch_for_bind(cfg.generation), &handle, geometry).is_ok();
+    let mut session = super::present_model::ScanoutSession::new(cfg.display_id, 2200, 1125, 1080);
+    let session_ok = bind_ok
+        && session.commit(0).is_ok()
+        && session.note_resident(0, true).is_ok()
+        && session.set_address(0, 0, cfg.surface_gpu_va).is_ok();
+    if !session_ok || fail_at == Some(E2eStage::ScanoutBind) {
+        return e2e_fail(
+            E2eStage::ScanoutBind,
+            ForwardStep::AllocIsoResources,
+            prefix,
+            E2ePartial {
+                aux_ok: true,
+                rm_plan_len: rm_plan.len,
+                rm_idx,
+                trained: Some(trained),
+                owner: 0,
+                core: 0,
+                window: 0,
+                finished: None,
+            },
+        );
+    }
+    prefix = prefix_with(prefix, ForwardStep::AllocIsoResources);
+
+    // ---- Stage MethodEncode (G5-2): real EVO method streams.
+    let stream_rate = match trained.rate {
+        LinkRate::Rbr => Some(DpRate::Rbr),
+        LinkRate::Hbr2 => Some(DpRate::Hbr2),
+        _ => None,
+    };
+    let mut owner_words = [0u32; evo_method_stream::OWNER_DWORDS];
+    let mut core_words = [0u32; evo_method_stream::CORE_DWORDS];
+    let mut window_words = [0u32; evo_method_stream::WINDOW_DWORDS];
+    let encoded = match stream_rate {
+        Some(rate) => {
+            let stream_cfg = StreamFirstModeset {
+                route: Route {
+                    display_id: cfg.display_id,
+                    head: u8::try_from(cfg.head).unwrap_or(0),
+                    sor: cfg.sor,
+                    window: cfg.window,
+                    protocol: DpProtocol::A,
+                    window_ownership: WindowOwnership::Unassigned,
+                },
+                trained_link: TrainedDpLink {
+                    rate,
+                    lanes: trained.lanes,
+                },
+                surface: LinearXrgb {
+                    context_dma: cfg.context_dma_iso,
+                    byte_offset: cfg.surface_gpu_va.saturating_sub(cfg.context_dma_base),
+                    pitch_bytes: cfg.surface_pitch_bytes,
+                },
+                core_notifier: StreamNotifier {
+                    context_dma: 0x1000,
+                    record_index: 0,
+                },
+                window_notifier: StreamNotifier {
+                    context_dma: 0x2000,
+                    record_index: 0,
+                },
+            };
+            evo_method_stream::encode_1080p60(
+                &stream_cfg,
+                edid_bytes,
+                &mut owner_words,
+                &mut core_words,
+                &mut window_words,
+            )
+        }
+        None => Err(evo_method_stream::BuildError::InvalidRoute),
+    };
+    let owner_len = match encoded {
+        Ok(n) => n,
+        Err(_) => {
+            return e2e_fail(
+                E2eStage::MethodEncode,
+                ForwardStep::ArmNotifiers,
+                prefix,
+                E2ePartial {
+                    aux_ok: true,
+                    rm_plan_len: rm_plan.len,
+                    rm_idx,
+                    trained: Some(trained),
+                    owner: 0,
+                    core: 0,
+                    window: 0,
+                    finished: None,
+                },
+            );
+        }
+    };
+    if fail_at == Some(E2eStage::MethodEncode) {
+        return e2e_fail(
+            E2eStage::MethodEncode,
+            ForwardStep::ArmNotifiers,
+            prefix,
+            E2ePartial {
+                aux_ok: true,
+                rm_plan_len: rm_plan.len,
+                rm_idx,
+                trained: Some(trained),
+                owner: owner_len,
+                core: evo_method_stream::CORE_DWORDS,
+                window: evo_method_stream::WINDOW_DWORDS,
+                finished: None,
+            },
+        );
+    }
+    prefix = prefix_with(prefix, ForwardStep::ArmNotifiers);
+    let finished = evo_method_stream::updates_finished(&core_words, &window_words).ok();
+
+    // ---- hw_gate (gate 5 slot): deny leaves everything unearned.
+    let gate = hw_gate::evaluate_gate(&GateInputs {
+        opt_in_present: cfg.opt_in_present && cfg.fault != FaultPoint::HwGateDeny,
+        boot_kicks: cfg.boot_kicks,
+        prev_boot_abrupt: cfg.prev_boot_abrupt,
+        ack_crash: cfg.ack_crash,
+        requested_gate: GATE_SLOT,
+    });
+    if !matches!(gate.decision, GateDecision::Allow) {
+        return e2e_fail(
+            E2eStage::MethodEncode,
+            ForwardStep::HwGateAllow,
+            prefix,
+            E2ePartial {
+                aux_ok: true,
+                rm_plan_len: rm_plan.len,
+                rm_idx,
+                trained: Some(trained),
+                owner: owner_len,
+                core: evo_method_stream::CORE_DWORDS,
+                window: evo_method_stream::WINDOW_DWORDS,
+                finished,
+            },
+        );
+    }
+    prefix = prefix_with(prefix, ForwardStep::HwGateAllow);
+    prefix = prefix_with(prefix, ForwardStep::PublishCore);
+    prefix = prefix_with(prefix, ForwardStep::PublishWindow);
+
+    // ---- Stage HwVblank+FlipLatch (G5-4): armed head is the only source.
+    let head8 = u8::try_from(cfg.head).unwrap_or(0);
+    let mut chain = VblankNotifyChain::new(cfg.display_id, 2200, 1125, 1080);
+    if fail_at == Some(E2eStage::HwVblank) {
+        return e2e_fail(
+            E2eStage::HwVblank,
+            ForwardStep::ArmHead,
+            prefix,
+            E2ePartial {
+                aux_ok: true,
+                rm_plan_len: rm_plan.len,
+                rm_idx,
+                trained: Some(trained),
+                owner: owner_len,
+                core: evo_method_stream::CORE_DWORDS,
+                window: evo_method_stream::WINDOW_DWORDS,
+                finished,
+            },
+        );
+    }
+    // Arm, then mark running from the latched CORE head state (the ISR
+    // observes AWAKE only after the EVO UPDATE above actually publishes).
+    let armed = chain.arm_head(head8).is_ok() && chain.set_head_running(head8, true).is_ok();
+    if armed {
+        prefix = prefix_with(prefix, ForwardStep::ArmHead);
+    }
+    chain.control_interrupt(InterruptKind::CrtcVsync, true);
+    let queued = chain
+        .queue_flip(FlipRequest {
+            present_id: cfg.present_id,
+            address: cfg.surface_gpu_va,
+            segment: 0,
+            pitch_bytes: cfg.surface_pitch_bytes,
+            format: PresentFormat::X8R8G8B8,
+        })
+        .is_ok();
+    // G5-4 fast path: ISR-latched address must match before any counter
+    // advances. FlipLatch injection corrupts the latch address.
+    let hw_addr = if fail_at == Some(E2eStage::FlipLatch) {
+        cfg.surface_gpu_va ^ 0x1000
+    } else {
+        cfg.surface_gpu_va
+    };
+    let plan = if armed && queued {
+        chain.hardware_vblank_latched(head8, hw_addr)
+    } else {
+        Err(super::vblank_notify_model::ChainError::NoVblankSource)
+    };
+    let (notify_ops, flip_done) = match &plan {
+        Ok(pl) => {
+            let mut done = false;
+            let mut i = 0;
+            while i < pl.len {
+                if let Some(Some(NotifyOp::CompleteFlip { .. })) = pl.ops.get(i) {
+                    done = true;
+                }
+                i += 1;
+            }
+            (count_notify_ops(pl), done)
+        }
+        Err(_) => (0, false),
+    };
+    if !flip_done || fail_at == Some(E2eStage::FlipLatch) {
+        return e2e_fail(
+            E2eStage::FlipLatch,
+            ForwardStep::SetVisible,
+            prefix,
+            E2ePartial {
+                aux_ok: true,
+                rm_plan_len: rm_plan.len,
+                rm_idx,
+                trained: Some(trained),
+                owner: owner_len,
+                core: evo_method_stream::CORE_DWORDS,
+                window: evo_method_stream::WINDOW_DWORDS,
+                finished,
+            },
+        );
+    }
+    // Latch mismatch probe: the hw-latched address must equal programmed.
+    let latch_ok = chain.report_hw_latch(cfg.surface_gpu_va).is_ok();
+    let visible_ok = latch_ok && session.set_visibility(0, true).is_ok();
+    if !visible_ok {
+        return e2e_fail(
+            E2eStage::FlipLatch,
+            ForwardStep::SetVisible,
+            prefix,
+            E2ePartial {
+                aux_ok: true,
+                rm_plan_len: rm_plan.len,
+                rm_idx,
+                trained: Some(trained),
+                owner: owner_len,
+                core: evo_method_stream::CORE_DWORDS,
+                window: evo_method_stream::WINDOW_DWORDS,
+                finished,
+            },
+        );
+    }
+    // SetVisible completes the forward prefix; nothing follows it.
+    let _ = prefix_with(prefix, ForwardStep::SetVisible);
+
+    FullLadderReport {
+        outcome: E2eOutcome::Complete,
+        aux_probe_ok: true,
+        rm_plan_len: rm_plan.len,
+        rm_train_step_idx: rm_idx,
+        trained: Some(trained),
+        owner_dwords: owner_len,
+        core_dwords: evo_method_stream::CORE_DWORDS,
+        window_dwords: evo_method_stream::WINDOW_DWORDS,
+        updates_finished: finished,
+        notify_ops,
+        flip_completed: true,
+        rollback: None,
+        gate_deny_after: false,
+    }
 }
 
 #[cfg(test)]
