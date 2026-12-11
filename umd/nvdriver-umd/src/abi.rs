@@ -50,6 +50,11 @@ pub const E_OUTOFMEMORY: i32 = 0x8007000Eu32 as i32;
 pub const E_NOTIMPL: i32 = 0x80004001u32 as i32;
 pub const DXGI_ERROR_UNSUPPORTED: i32 = 0x887A0004u32 as i32;
 pub const S_OK: i32 = 0;
+/// `S_FALSE` (1): async query data not yet available; the caller polls
+/// again instead of blocking (D3D11 `GetData` contract). This is the
+/// retryable, never-block status this UMD returns wherever the D3D11
+/// contract allows it, instead of hanging on GPU work that never runs.
+pub const S_FALSE: i32 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

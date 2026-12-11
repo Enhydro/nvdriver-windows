@@ -351,6 +351,9 @@ struct Record {
     live: bool,
     kind: u32,
     hash: u64,
+    /// Async-query completion latch. Set by `query_end`, cleared by
+    /// `query_begin` and `alloc`. Only `KIND_QUERY` records use it.
+    ready: bool,
 }
 
 pub struct ObjectStore {
@@ -364,6 +367,7 @@ impl ObjectStore {
                 live: false,
                 kind: 0,
                 hash: 0,
+                ready: false,
             }; STORE_CAP],
         }
     }
@@ -379,6 +383,7 @@ impl ObjectStore {
             live: true,
             kind,
             hash,
+            ready: false,
         };
         let id = (index as u32) + 1;
         private[0..4].copy_from_slice(&id.to_le_bytes());
@@ -410,7 +415,73 @@ impl ObjectStore {
             record.live = false;
             record.kind = 0;
             record.hash = 0;
+            record.ready = false;
         }
+    }
+
+    /// Query latch transitions. `private` is the 16-byte blob written by
+    /// `alloc`; only live `KIND_QUERY` records whose stored hash still
+    /// matches may change state. Everything else fails closed.
+    fn query_record(&mut self, private: &[u8]) -> Result<&mut Record, i32> {
+        if private.len() != 16 {
+            return Err(E_INVALIDARG);
+        }
+        let id = u32::from_le_bytes(private[0..4].try_into().unwrap_or([0; 4]));
+        let stored_kind = u32::from_le_bytes(private[4..8].try_into().unwrap_or([0; 4]));
+        if id == 0 || stored_kind != KIND_QUERY || id as usize > STORE_CAP {
+            return Err(E_INVALIDARG);
+        }
+        let blob = u64::from_le_bytes(private[8..16].try_into().unwrap_or([0; 8]));
+        let record = &mut self.records[(id as usize) - 1];
+        if !record.live || record.kind != KIND_QUERY || blob != record.hash {
+            return Err(E_INVALIDARG);
+        }
+        Ok(record)
+    }
+
+    /// Arms a query: data becomes unavailable until `query_end`.
+    pub fn query_begin(&mut self, private: &[u8]) -> i32 {
+        match self.query_record(private) {
+            Ok(record) => {
+                record.ready = false;
+                S_OK
+            }
+            Err(status) => status,
+        }
+    }
+
+    /// Completes a query: `query_poll` reports ready afterwards.
+    pub fn query_end(&mut self, private: &[u8]) -> i32 {
+        match self.query_record(private) {
+            Ok(record) => {
+                record.ready = true;
+                S_OK
+            }
+            Err(status) => status,
+        }
+    }
+
+    /// Latch read for `GetData`. Returns `None` for unknown, freed, or
+    /// hash-mismatched blobs (fail closed); otherwise the ready bit.
+    pub fn query_ready(&self, private: &[u8]) -> Option<bool> {
+        if private.len() != 16 {
+            return None;
+        }
+        let id = u32::from_le_bytes(private[0..4].try_into().ok()?);
+        if id == 0 || id as usize > STORE_CAP {
+            return None;
+        }
+        let stored_kind = u32::from_le_bytes(private[4..8].try_into().ok()?);
+        let blob = u64::from_le_bytes(private[8..16].try_into().ok()?);
+        let record = self.records[(id as usize) - 1];
+        if !record.live
+            || record.kind != KIND_QUERY
+            || stored_kind != KIND_QUERY
+            || blob != record.hash
+        {
+            return None;
+        }
+        Some(record.ready)
     }
 
     pub fn hash_of(&self, private: &[u8]) -> Option<u64> {

@@ -2323,6 +2323,12 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
 // IRQL: PASSIVE_LEVEL (public WDK DxgkDdiRemoveDevice contract).
 unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid) -> NtStatusRaw {
     klog::record(b"RemoveDevice", 0, 0, 0, 0);
+    // Display-only vsync timer: stop it here too (was only stopped in
+    // StopDevice). On the remove-without-stop path the timer DPC would
+    // otherwise dereference the adapter context freed below (CTX atomic
+    // still points at it). Idempotent no-op when never started / already
+    // stopped. See docs/STOP_DEVICE_LATENCY.md (B5 race audit R-D).
+    kmdod::vsync::stop();
     unsafe { klog::flush_to_file() };
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
@@ -2330,8 +2336,8 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
     let ctx_ptr = miniport_device_context.cast::<WddmAdapterContext>();
     clear_active_adapter_ctx(ctx_ptr);
     let ctx = unsafe { &mut *ctx_ptr };
-    // Bounded stop budget, same phases as StopDevice (no vsync phase here:
-    // RemoveDevice never stopped the vsync timer — pre-existing behavior).
+    // Bounded stop budget, same phases as StopDevice (the vsync timer is
+    // stopped above, before the budget begins, like StopDevice phase 0).
     let mut stop_budget = stop_trace::begin();
     // SAFETY: ctx is the null-checked live adapter context; the callee's # Safety contract (bounded join, no free on timeout) is upheld by the caller-side skip logic below
     let poller_stopped = unsafe { stop_hw_completion_poller(ctx) };
@@ -3345,6 +3351,9 @@ unsafe extern "system" fn dxgk_ddi_reset_engine(
 
 unsafe extern "system" fn dxgk_ddi_unload() {
     klog::record(b"Unload", 0, 0, 0, 0);
+    // Defensive: no timer DPC may outlive the driver image (no-op when
+    // already stopped at Stop/Remove). See RemoveDevice note above.
+    kmdod::vsync::stop();
     unsafe { klog::flush_to_file() };
     unsafe { destroy_admin_device() };
 }
@@ -6780,8 +6789,10 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
         .last_completed_fence
         .get(node)
         .map_or(0, |fence| fence.load(Ordering::Acquire));
-    let notified = ctx.fences.last_notified(node);
-    if completed != 0 && !nv_win_core::fence_tracker::is_stale(notified, completed) {
+    // Flag-aware staleness (P-Ember-B4): `last_notified == 0` can mean
+    // "nothing notified yet" or a real post-wrap fence 0; the direct
+    // serial `is_stale(0, completed)` cannot tell those apart.
+    if completed != 0 && !ctx.fences.is_stale_completion(node, completed) {
         // WDK requires a completed fence that has not yet been reported to
         // dxgkrnl to be notified before QueryCurrentFence returns. The normal
         // path reports synchronously; this closes the publication window.

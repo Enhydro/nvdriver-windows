@@ -6,7 +6,7 @@
 //! Draw and Present record a command and return `S_OK` when the stream accepts
 //! it. Nothing is submitted to a GPU.
 
-use crate::abi::{DxgiDdiArgPresent, HDevice, E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, S_OK};
+use crate::abi::{DxgiDdiArgPresent, HDevice, E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, S_FALSE, S_OK};
 use crate::cmdstream::{
     CmdStream, StreamError, REC_CONSTANT_BUFFERS, REC_DRAW, REC_DRAW_INDEXED, REC_INDEX_BUFFER,
     REC_PRESENT, REC_RENDER_TARGETS, REC_SAMPLERS, REC_SCISSORS, REC_SHADER_RESOURCES,
@@ -182,6 +182,97 @@ pub(crate) unsafe extern "system" fn destroy_query_state(
     handle: *mut core::ffi::c_void,
 ) -> i32 {
     destroy_handle(device, handle, destroy_query)
+}
+
+fn query_blob(query: *mut core::ffi::c_void, out: &mut [u8; 16]) -> i32 {
+    if query.is_null() {
+        return E_INVALIDARG;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(query.cast::<u8>(), out.as_mut_ptr(), 16);
+    }
+    S_OK
+}
+
+/// Arms an async query: data reads as unavailable until `query_end`.
+/// Never blocks; unknown or freed blobs fail closed.
+pub(crate) unsafe extern "system" fn query_begin(
+    device: HDevice,
+    query: *mut core::ffi::c_void,
+) -> i32 {
+    let mut blob = [0u8; 16];
+    if query_blob(query, &mut blob) != S_OK {
+        return E_INVALIDARG;
+    }
+    match with_runtime(device, |runtime| runtime.objects.query_begin(&blob)) {
+        Ok(status) => status,
+        Err(status) => status,
+    }
+}
+
+/// Completes an async query: `query_get_data` reports data afterwards.
+/// Never blocks; unknown or freed blobs fail closed.
+pub(crate) unsafe extern "system" fn query_end(
+    device: HDevice,
+    query: *mut core::ffi::c_void,
+) -> i32 {
+    let mut blob = [0u8; 16];
+    if query_blob(query, &mut blob) != S_OK {
+        return E_INVALIDARG;
+    }
+    match with_runtime(device, |runtime| runtime.objects.query_end(&blob)) {
+        Ok(status) => status,
+        Err(status) => status,
+    }
+}
+
+/// Polls an async query without ever blocking. Pending data returns
+/// `S_FALSE` (D3D11 `GetData` contract: poll again); completed data is
+/// zeroed into the caller buffer and returns `S_OK`. Unknown, freed, or
+/// hash-mismatched blobs fail closed with `E_INVALIDARG`, as do unknown
+/// flags: only `0` and `D3D11_ASYNC_GETDATA_DONOTFLUSH` (`0x1`, value
+/// UNVERIFIED against the WDK header) are accepted.
+pub(crate) unsafe extern "system" fn query_get_data(
+    device: HDevice,
+    query: *mut core::ffi::c_void,
+    data: *mut u8,
+    data_size: u32,
+    flags: u32,
+) -> i32 {
+    if flags > 1 {
+        return E_INVALIDARG;
+    }
+    if data_size > 0 && data.is_null() {
+        return E_INVALIDARG;
+    }
+    let mut blob = [0u8; 16];
+    if query_blob(query, &mut blob) != S_OK {
+        return E_INVALIDARG;
+    }
+    match with_runtime(device, |runtime| match runtime.objects.query_ready(&blob) {
+        None => E_INVALIDARG,
+        Some(false) => S_FALSE,
+        Some(true) => {
+            if data_size > 0 {
+                unsafe { core::ptr::write_bytes(data, 0, data_size as usize) };
+            }
+            S_OK
+        }
+    }) {
+        Ok(status) => status,
+        Err(status) => status,
+    }
+}
+
+/// Staging is never busy: no GPU work is ever outstanding, so nothing can
+/// be in flight. Returns BOOL FALSE (0) unconditionally; the return channel
+/// is a `BOOL`, so even a null handle reports not-busy rather than a
+/// nonzero error code that a waiter would read as busy-forever.
+pub(crate) unsafe extern "system" fn resource_is_staging_busy(
+    _device: HDevice,
+    _resource: *mut core::ffi::c_void,
+) -> i32 {
+    0
 }
 
 pub(crate) unsafe extern "system" fn set_topology(device: HDevice, topology: u32) -> i32 {
@@ -697,7 +788,7 @@ pub(crate) fn copy_stream(device: HDevice, out: &mut [u8]) -> Result<usize, i32>
 mod tests {
     use super::*;
     use crate::cmdstream::replay;
-    use crate::state::PipelineTracker;
+    use crate::state::{create_query, PipelineTracker, QueryDesc};
 
     #[test]
     fn set_and_draw_round_trip_without_gpu_submit() {
@@ -773,6 +864,166 @@ mod tests {
         let mut fresh = PipelineTracker::new();
         let summary = replay(&raw[..len], &mut fresh).unwrap();
         assert!(summary.presents >= 1);
+        unregister(device);
+    }
+
+    fn live_query(device: HDevice) -> [u8; 16] {
+        let mut blob = [0u8; 16];
+        let status = with_runtime(device, |runtime| {
+            create_query(
+                &mut runtime.objects,
+                &QueryDesc {
+                    query: 0,
+                    misc_flags: 1,
+                },
+                &mut blob,
+            )
+        });
+        assert_eq!(status, Ok(S_OK));
+        assert_ne!(&blob[..4], &[0u8; 4]);
+        blob
+    }
+
+    #[test]
+    fn query_latch_never_blocks_and_fails_closed() {
+        let mut memory = [0u8; 16];
+        let device = memory.as_mut_ptr().cast();
+        assert_eq!(register(device), S_OK);
+        let blob = live_query(device);
+        let handle = blob.as_ptr() as *mut core::ffi::c_void;
+
+        // A fresh query has no data: poll, don't block.
+        let mut out = [0xFFu8; 8];
+        assert_eq!(
+            unsafe { query_get_data(device, handle, out.as_mut_ptr(), 8, 0) },
+            S_FALSE
+        );
+        assert_eq!(out, [0xFFu8; 8]);
+
+        // Begin arms it (still pending), End completes it.
+        assert_eq!(unsafe { query_begin(device, handle) }, S_OK);
+        assert_eq!(
+            unsafe { query_get_data(device, handle, out.as_mut_ptr(), 8, 0) },
+            S_FALSE
+        );
+        assert_eq!(
+            unsafe { query_get_data(device, handle, out.as_mut_ptr(), 8, 1) },
+            S_FALSE
+        );
+        assert_eq!(unsafe { query_end(device, handle) }, S_OK);
+        assert_eq!(
+            unsafe { query_get_data(device, handle, out.as_mut_ptr(), 8, 0) },
+            S_OK
+        );
+        assert_eq!(out, [0u8; 8]);
+        // Re-arming makes data unavailable again.
+        assert_eq!(unsafe { query_begin(device, handle) }, S_OK);
+        assert_eq!(
+            unsafe { query_get_data(device, handle, out.as_mut_ptr(), 8, 0) },
+            S_FALSE
+        );
+
+        // Fail-closed inputs, none of which may block or panic.
+        assert_eq!(
+            unsafe { query_get_data(device, handle, out.as_mut_ptr(), 8, 2) },
+            E_INVALIDARG
+        );
+        assert_eq!(
+            unsafe { query_get_data(device, handle, core::ptr::null_mut(), 8, 0) },
+            E_INVALIDARG
+        );
+        assert_eq!(
+            unsafe { query_get_data(device, handle, out.as_mut_ptr(), 0, 0) },
+            S_FALSE
+        );
+        assert_eq!(
+            unsafe { query_get_data(core::ptr::null_mut(), handle, out.as_mut_ptr(), 8, 0) },
+            E_INVALIDARG
+        );
+        assert_eq!(
+            unsafe { query_begin(core::ptr::null_mut(), handle) },
+            E_INVALIDARG
+        );
+        assert_eq!(
+            unsafe { query_end(device, core::ptr::null_mut()) },
+            E_INVALIDARG
+        );
+        let mut bad = blob;
+        bad[0] ^= 0x01;
+        let bad_handle = bad.as_ptr() as *mut core::ffi::c_void;
+        assert_eq!(unsafe { query_begin(device, bad_handle) }, E_INVALIDARG);
+        assert_eq!(unsafe { query_end(device, bad_handle) }, E_INVALIDARG);
+        assert_eq!(
+            unsafe { query_get_data(device, bad_handle, out.as_mut_ptr(), 8, 0) },
+            E_INVALIDARG
+        );
+
+        // Freed queries stay failed-closed.
+        assert_eq!(unsafe { destroy_query_state(device, handle) }, S_OK);
+        assert_eq!(
+            unsafe { query_get_data(device, handle, out.as_mut_ptr(), 8, 0) },
+            E_INVALIDARG
+        );
+
+        // Staging is never busy: BOOL FALSE even for null handles, since a
+        // nonzero code would read as busy-forever to a waiter.
+        assert_eq!(unsafe { resource_is_staging_busy(device, handle) }, 0);
+        assert_eq!(
+            unsafe { resource_is_staging_busy(device, core::ptr::null_mut()) },
+            0
+        );
+        unregister(device);
+    }
+
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn new(seed: u64) -> Self {
+            Self(seed | 1)
+        }
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn below(&mut self, bound: usize) -> usize {
+            (self.next() % bound as u64) as usize
+        }
+    }
+
+    #[test]
+    fn fuzz_query_paths_never_panic_or_block() {
+        let mut memory = [0u8; 16];
+        let device = memory.as_mut_ptr().cast();
+        assert_eq!(register(device), S_OK);
+        let blob = live_query(device);
+        let handle = blob.as_ptr() as *mut core::ffi::c_void;
+        let mut rng = XorShift::new(0x517e_2109);
+        let mut out = [0u8; 64];
+        for _ in 0..4000 {
+            // Random blobs (valid, tampered, truncated reads via offset).
+            let mut probe = blob;
+            for slot in probe.iter_mut().take(rng.below(17)) {
+                *slot = rng.next() as u8;
+            }
+            let probe_handle = probe.as_ptr() as *mut core::ffi::c_void;
+            // Keep every write strictly inside `out`.
+            let off = rng.below(65);
+            let size = rng.below(64 - off + 1) as u32;
+            let flags = rng.below(4) as u32;
+            let _ = unsafe { query_begin(device, probe_handle) };
+            let _ = unsafe { query_end(device, probe_handle) };
+            let ptr = unsafe { out.as_mut_ptr().add(off) };
+            let _ = unsafe { query_get_data(device, probe_handle, ptr, size, flags) };
+            // Unknown devices fail closed without touching state.
+            let _ =
+                unsafe { query_get_data(core::ptr::null_mut(), probe_handle, ptr, size, flags) };
+        }
+        // The validator still works after hostile input.
+        assert_eq!(unsafe { query_end(device, handle) }, S_OK);
         unregister(device);
     }
 }

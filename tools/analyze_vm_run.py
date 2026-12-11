@@ -60,6 +60,7 @@ REFRESH_RE = re.compile(r"Refreshing KD connection", re.IGNORECASE)
 TRANSPORT_RE = re.compile(r"Transport link disconnected", re.IGNORECASE)
 DRIVER_LINE_RE = re.compile(r"nvdriver_wddm", re.IGNORECASE)
 TDR_CODES = {"0x116", "0x117", "0x00000116", "0x00000117"}
+KLOG_FIELD_RE = re.compile(r"\b([a-d])=0x([0-9a-fA-F]+)")
 
 
 def analyze_kdlog(text: str) -> Dict[str, object]:
@@ -139,12 +140,86 @@ def analyze_klog(text: str) -> Dict[str, object]:
         }
         for entry in summary["tags"]
     ]
+    tag_counts = {str(entry["tag"]): int(entry["count"]) for entry in tags}
+    counter_tags = (
+        "ScanC", "QcfC", "PresHwQ", "SetVis", "SetVisN", "SetVisC",
+        "SetVisD", "SetVisE", "SetVisI",
+    )
+    decoded_records: Dict[str, List[Dict[str, object]]] = {tag: [] for tag in counter_tags}
+    for record in records:
+        tag = str(record["tag"])
+        if tag not in counter_tags:
+            continue
+        parsed = klog_summary.parse_klog_line(str(record["text"]))
+        if parsed is None or parsed["kind"] != "record":
+            continue
+        rest = str(record["text"]).split(None, 1)[1]
+        fields = {key: int(value, 16) for key, value in KLOG_FIELD_RE.findall(rest)}
+        decoded_records[tag].append({"line": record["line"], "fields": fields})
+
+    def latest(tag: str) -> Optional[Dict[str, object]]:
+        return decoded_records[tag][-1] if decoded_records[tag] else None
+
+    setvis_total = latest("SetVisN")
+    setvis_source = latest("SetVisC")
+    setvis_detail = latest("SetVisD")
+    setvis_gap = latest("SetVisI")
+    vis_false_src0 = int(setvis_source["fields"].get("a", 0)) if setvis_source else None
+    vis_true_src0 = int(setvis_detail["fields"].get("b", 0)) if setvis_detail else None
+    setvis_verdict = "INCONCLUSIVE"
+    if vis_false_src0 is not None and vis_true_src0 is not None:
+        setvis_verdict = "WARN_FALSE_ONLY" if vis_false_src0 > 0 and vis_true_src0 == 0 else "OBSERVED_TRUE"
+    # Full-WDDM builds must not synthesize CRTC_VSYNC from the display-only timer.
+    # KdVsync remains in the source for the isolated display-only path; absence is expected here.
+    kd_vsync_count = tag_counts.get("KdVsync", 0)
+    scan_sample = latest("ScanC")
+    qcf_sample = latest("QcfC")
+    pres_hwq_sample = latest("PresHwQ")
+    observability = {
+        "mode": "full_wddm_no_software_vsync",
+        "kd_vsync": {
+            "count": kd_vsync_count,
+            "expectation": "0",
+            "verdict": "EXPECTED_ABSENT" if kd_vsync_count == 0 else "UNEXPECTED_PRESENT",
+            "note": "A KdVsync record comes from the display-only timer path; do not treat its absence as missing full-WDDM hardware VSync evidence.",
+        },
+        "ScanC": {
+            "record_count": tag_counts.get("ScanC", 0),
+            "latest": scan_sample,
+            "absence": "INCONCLUSIVE_THROTTLED_EVERY_1024_CALLS",
+        },
+        "QcfC": {
+            "record_count": tag_counts.get("QcfC", 0),
+            "latest": qcf_sample,
+            "absence": "INCONCLUSIVE_THROTTLED_EVERY_1024_CALLS",
+        },
+        "PresHwQ": {
+            "record_count": tag_counts.get("PresHwQ", 0),
+            "latest": pres_hwq_sample,
+            "absence": "INCONCLUSIVE_LOGS_FIRST_SIX_VALID_CALLS_ONLY",
+        },
+        "SetVis": {
+            "record_count": tag_counts.get("SetVis", 0),
+            "sampled_total": setvis_total,
+            "snapshot_records": {
+                tag: latest(tag) for tag in ("SetVisC", "SetVisD", "SetVisE", "SetVisI")
+            },
+            "source0_false_count": vis_false_src0,
+            "source0_true_count": vis_true_src0,
+            "verdict": setvis_verdict,
+            "absence": "INCONCLUSIVE_CAPPED_OR_RING_OVERWRITTEN",
+            "counter_semantics": "SetVisN logs every 32 calls; SetVisC/D/E/I are cumulative snapshots every 1024 calls; SetVis records may be capped.",
+            "gap_buckets_ms": (setvis_gap["fields"] if setvis_gap else None),
+        },
+        "completion_interpretation": "Counters describe DDI activity only. They do not prove a present completed or a hardware interrupt occurred.",
+    }
     return {
         "total_lines": summary["total_lines"],
         "parsed_lines": summary["parsed_lines"],
         "unparsed_count": summary["unparsed_count"],
         "tags": tags,
         "last30": records[-30:],
+        "display_observability": observability,
     }
 
 
@@ -291,6 +366,27 @@ def render_markdown(report: Dict[str, object]) -> str:
         for record in klog["last30"]:
             lines.append(str(record["text"]))
         lines.append("```")
+        lines.append("")
+        obs = klog["display_observability"]
+        lines.append("### Full-WDDM Display Counters")
+        lines.append("")
+        lines.append(
+            f"- KdVsync: {obs['kd_vsync']['count']} records; "
+            f"`{obs['kd_vsync']['verdict']}` (expected zero for this full-WDDM evidence mode)."
+        )
+        for tag in ("ScanC", "QcfC", "PresHwQ"):
+            item = obs[tag]
+            lines.append(
+                f"- {tag}: {item['record_count']} records; missing samples are "
+                f"inconclusive ({item['absence']})."
+            )
+        vis = obs["SetVis"]
+        lines.append(
+            f"- SetVis: {vis['record_count']} sampled records; snapshot verdict "
+            f"`{vis['verdict']}`, source 0 false={vis['source0_false_count']}, "
+            f"true={vis['source0_true_count']}."
+        )
+        lines.append(f"- {obs['completion_interpretation']}")
         lines.append("")
 
     expect = report.get("expect")

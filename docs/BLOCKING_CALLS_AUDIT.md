@@ -20,20 +20,20 @@ Totals: 114 handlers, 18 findings (18 baselined, 0 new, 0 stale baseline entries
 
 | Rank | Handler | File:line | Score | Worst case | Findings |
 |---|---|---|---:|---|---:|
-| 1 | `dxgk_ddi_enum_vid_pn_cofunc_modality` | `kernel-wddm/src/dxgk.rs:2786` | 1000 | unbounded | 1 |
-| 2 | `dxgk_ddi_set_root_page_table` | `kernel-wddm/src/dxgk.rs:4846` | 1000 | unbounded | 1 |
+| 1 | `dxgk_ddi_enum_vid_pn_cofunc_modality` | `kernel-wddm/src/dxgk.rs:2792` | 1000 | unbounded | 1 |
+| 2 | `dxgk_ddi_set_root_page_table` | `kernel-wddm/src/dxgk.rs:4855` | 1000 | unbounded | 1 |
 | 3 | `enum_vidpn_cofunc_modality` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:487` | 1000 | unbounded | 1 |
 | 4 | `timer_dpc` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:62` | 1000 | unbounded | 1 |
 | 5 | `DriverEntry` | `kernel-wddm/src/lib.rs:26` | 900 | unbounded | 1 |
-| 6 | `dxgk_ddi_release_swizzling_range` | `kernel-wddm/src/dxgk.rs:6543` | 200 | 0 us | 1 |
-| 7 | `dxgk_ddi_patch` | `kernel-wddm/src/dxgk.rs:6550` | 200 | 0 us | 1 |
-| 8 | `dxgk_ddi_close_allocation` | `kernel-wddm/src/dxgk.rs:6850` | 200 | 0 us | 1 |
-| 9 | `dxgk_ddi_set_target_gamma` | `kernel-wddm/src/dxgk.rs:7214` | 200 | 0 us | 1 |
-| 10 | `dxgk_ddi_set_target_content_type` | `kernel-wddm/src/dxgk.rs:7218` | 200 | 0 us | 1 |
-| 11 | `dxgk_ddi_set_target_analog_copy_protection` | `kernel-wddm/src/dxgk.rs:7225` | 200 | 0 us | 1 |
-| 12 | `dxgk_ddi_set_target_adjusted_colorimetry` | `kernel-wddm/src/dxgk.rs:7232` | 200 | 0 us | 1 |
-| 13 | `dxgk_ddi_display_detect_control` | `kernel-wddm/src/dxgk.rs:7240` | 200 | 0 us | 1 |
-| 14 | `dxgk_ddi_exchange_pre_start_info` | `kernel-wddm/src/dxgk.rs:7259` | 200 | 0 us | 1 |
+| 6 | `dxgk_ddi_release_swizzling_range` | `kernel-wddm/src/dxgk.rs:6552` | 200 | 0 us | 1 |
+| 7 | `dxgk_ddi_patch` | `kernel-wddm/src/dxgk.rs:6559` | 200 | 0 us | 1 |
+| 8 | `dxgk_ddi_close_allocation` | `kernel-wddm/src/dxgk.rs:6861` | 200 | 0 us | 1 |
+| 9 | `dxgk_ddi_set_target_gamma` | `kernel-wddm/src/dxgk.rs:7225` | 200 | 0 us | 1 |
+| 10 | `dxgk_ddi_set_target_content_type` | `kernel-wddm/src/dxgk.rs:7229` | 200 | 0 us | 1 |
+| 11 | `dxgk_ddi_set_target_analog_copy_protection` | `kernel-wddm/src/dxgk.rs:7236` | 200 | 0 us | 1 |
+| 12 | `dxgk_ddi_set_target_adjusted_colorimetry` | `kernel-wddm/src/dxgk.rs:7243` | 200 | 0 us | 1 |
+| 13 | `dxgk_ddi_display_detect_control` | `kernel-wddm/src/dxgk.rs:7251` | 200 | 0 us | 1 |
+| 14 | `dxgk_ddi_exchange_pre_start_info` | `kernel-wddm/src/dxgk.rs:7270` | 200 | 0 us | 1 |
 | 15 | `kmdod_noop_success` | `kernel-wddm/src/dxgk/kmdod.rs:156` | 200 | 0 us | 1 |
 | 16 | `vidpn_accept` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:664` | 200 | 0 us | 1 |
 | 17 | `dxgk_ddi_start_device` | `kernel-wddm/src/dxgk.rs:1767` | 100 | 15650010 us | 2 |
@@ -41,29 +41,29 @@ Totals: 114 handlers, 18 findings (18 baselined, 0 new, 0 stale baseline entries
 | 19 | `dxgk_ddi_add_device` | `kernel-wddm/src/dxgk.rs:1714` | 0 | 0 us | 0 |
 | 20 | `dxgk_ddi_stop_device` | `kernel-wddm/src/dxgk.rs:2189` | 0 | 120 us | 0 |
 | 21 | `dxgk_ddi_remove_device` | `kernel-wddm/src/dxgk.rs:2324` | 0 | 120 us | 0 |
-| 22 | `dxgk_ddi_dispatch_io_request` | `kernel-wddm/src/dxgk.rs:2416` | 0 | 0 us | 0 |
-| 23 | `dxgk_ddi_query_child_relations` | `kernel-wddm/src/dxgk.rs:2424` | 0 | 0 us | 0 |
-| 24 | `dxgk_ddi_query_child_status` | `kernel-wddm/src/dxgk.rs:2483` | 0 | 0 us | 0 |
-| 25 | `dxgk_ddi_query_device_descriptor` | `kernel-wddm/src/dxgk.rs:2577` | 0 | 0 us | 0 |
+| 22 | `dxgk_ddi_dispatch_io_request` | `kernel-wddm/src/dxgk.rs:2422` | 0 | 0 us | 0 |
+| 23 | `dxgk_ddi_query_child_relations` | `kernel-wddm/src/dxgk.rs:2430` | 0 | 0 us | 0 |
+| 24 | `dxgk_ddi_query_child_status` | `kernel-wddm/src/dxgk.rs:2489` | 0 | 0 us | 0 |
+| 25 | `dxgk_ddi_query_device_descriptor` | `kernel-wddm/src/dxgk.rs:2583` | 0 | 0 us | 0 |
 
 ## Findings
 
 | Handler (file:line) | Kind | Via | Detail (call site) | Worst (us) |
 |---|---|---|---|---|
-| `dxgk_ddi_enum_vid_pn_cofunc_modality` (kernel-wddm/src/dxgk.rs:2786) | unbounded_loop | `enum_vidpn_cofunc_modality` | while loop in enum_vidpn_cofunc_modality at `kernel-wddm/src/dxgk/kmdod/vidpn.rs:523` | unbounded |
-| `dxgk_ddi_set_root_page_table` (kernel-wddm/src/dxgk.rs:4846) | unbounded_loop | `schedule_and_init_gr0_siblings` | while loop in schedule_and_init_gr0_siblings at `kernel-wddm/src/hw_exec.rs:1138` | unbounded |
+| `dxgk_ddi_enum_vid_pn_cofunc_modality` (kernel-wddm/src/dxgk.rs:2792) | unbounded_loop | `enum_vidpn_cofunc_modality` | while loop in enum_vidpn_cofunc_modality at `kernel-wddm/src/dxgk/kmdod/vidpn.rs:523` | unbounded |
+| `dxgk_ddi_set_root_page_table` (kernel-wddm/src/dxgk.rs:4855) | unbounded_loop | `schedule_and_init_gr0_siblings` | while loop in schedule_and_init_gr0_siblings at `kernel-wddm/src/hw_exec.rs:1138` | unbounded |
 | `enum_vidpn_cofunc_modality` (kernel-wddm/src/dxgk/kmdod/vidpn.rs:487) | unbounded_loop | `enum_vidpn_cofunc_modality` | while loop in enum_vidpn_cofunc_modality at `kernel-wddm/src/dxgk/kmdod/vidpn.rs:523` | unbounded |
 | `timer_dpc` (kernel-wddm/src/dxgk/kmdod/vsync.rs:62) | unbounded_loop | `tick_vblank` | while loop in tick_vblank at `kernel-wddm/src/dxgk/kmdod/present_gate.rs:203` | unbounded |
 | `DriverEntry` (kernel-wddm/src/lib.rs:26) | infinite_wait | `query_dxgkrnl_init_fn` | KeWaitForSingleObject NULL timeout at `kernel-wddm/src/dxgk.rs:1501` | unbounded |
-| `dxgk_ddi_release_swizzling_range` (kernel-wddm/src/dxgk.rs:6543) | stub_success_no_signal | `dxgk_ddi_release_swizzling_range` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:6543` | 0 |
-| `dxgk_ddi_patch` (kernel-wddm/src/dxgk.rs:6550) | stub_success_no_signal | `dxgk_ddi_patch` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:6550` | 0 |
-| `dxgk_ddi_close_allocation` (kernel-wddm/src/dxgk.rs:6850) | stub_success_no_signal | `dxgk_ddi_close_allocation` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:6850` | 0 |
-| `dxgk_ddi_set_target_gamma` (kernel-wddm/src/dxgk.rs:7214) | stub_success_no_signal | `dxgk_ddi_set_target_gamma` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7214` | 0 |
-| `dxgk_ddi_set_target_content_type` (kernel-wddm/src/dxgk.rs:7218) | stub_success_no_signal | `dxgk_ddi_set_target_content_type` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7218` | 0 |
-| `dxgk_ddi_set_target_analog_copy_protection` (kernel-wddm/src/dxgk.rs:7225) | stub_success_no_signal | `dxgk_ddi_set_target_analog_copy_protection` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7225` | 0 |
-| `dxgk_ddi_set_target_adjusted_colorimetry` (kernel-wddm/src/dxgk.rs:7232) | stub_success_no_signal | `dxgk_ddi_set_target_adjusted_colorimetry` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7232` | 0 |
-| `dxgk_ddi_display_detect_control` (kernel-wddm/src/dxgk.rs:7240) | stub_success_no_signal | `dxgk_ddi_display_detect_control` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7240` | 0 |
-| `dxgk_ddi_exchange_pre_start_info` (kernel-wddm/src/dxgk.rs:7259) | stub_success_no_signal | `dxgk_ddi_exchange_pre_start_info` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7259` | 0 |
+| `dxgk_ddi_release_swizzling_range` (kernel-wddm/src/dxgk.rs:6552) | stub_success_no_signal | `dxgk_ddi_release_swizzling_range` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:6552` | 0 |
+| `dxgk_ddi_patch` (kernel-wddm/src/dxgk.rs:6559) | stub_success_no_signal | `dxgk_ddi_patch` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:6559` | 0 |
+| `dxgk_ddi_close_allocation` (kernel-wddm/src/dxgk.rs:6861) | stub_success_no_signal | `dxgk_ddi_close_allocation` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:6861` | 0 |
+| `dxgk_ddi_set_target_gamma` (kernel-wddm/src/dxgk.rs:7225) | stub_success_no_signal | `dxgk_ddi_set_target_gamma` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7225` | 0 |
+| `dxgk_ddi_set_target_content_type` (kernel-wddm/src/dxgk.rs:7229) | stub_success_no_signal | `dxgk_ddi_set_target_content_type` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7229` | 0 |
+| `dxgk_ddi_set_target_analog_copy_protection` (kernel-wddm/src/dxgk.rs:7236) | stub_success_no_signal | `dxgk_ddi_set_target_analog_copy_protection` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7236` | 0 |
+| `dxgk_ddi_set_target_adjusted_colorimetry` (kernel-wddm/src/dxgk.rs:7243) | stub_success_no_signal | `dxgk_ddi_set_target_adjusted_colorimetry` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7243` | 0 |
+| `dxgk_ddi_display_detect_control` (kernel-wddm/src/dxgk.rs:7251) | stub_success_no_signal | `dxgk_ddi_display_detect_control` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7251` | 0 |
+| `dxgk_ddi_exchange_pre_start_info` (kernel-wddm/src/dxgk.rs:7270) | stub_success_no_signal | `dxgk_ddi_exchange_pre_start_info` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7270` | 0 |
 | `kmdod_noop_success` (kernel-wddm/src/dxgk/kmdod.rs:156) | stub_success_no_signal | `kmdod_noop_success` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk/kmdod.rs:156` | 0 |
 | `vidpn_accept` (kernel-wddm/src/dxgk/kmdod/vidpn.rs:664) | stub_success_no_signal | `vidpn_accept` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk/kmdod/vidpn.rs:664` | 0 |
 | `dxgk_ddi_start_device` (kernel-wddm/src/dxgk.rs:1767) | large_delay | `dxgk_ddi_start_device` | KeDelayExecutionThread 250000us at `kernel-wddm/src/dxgk.rs:1996` | 250000 |

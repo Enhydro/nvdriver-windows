@@ -1,0 +1,525 @@
+# Staged Hardware-Escalation Runbook (Gates 1 → 2 → 3 → 4a → 5)
+
+**[A]** Protocol specification only (2026-12-11, ticket G5-8). No VM
+was launched, no guest was touched, and no gate below was run to
+write this document. Every command is paste-ready for the operator
+and the user; every expected value is cited to its source in this
+repository. Companion documents:
+[HOST_SAFETY_PREFLIGHT.md](HOST_SAFETY_PREFLIGHT.md),
+[GATE1_RM_CONTROL_AUDIT.md](GATE1_RM_CONTROL_AUDIT.md),
+[GATE_ISOLATION_AUDIT.md](GATE_ISOLATION_AUDIT.md),
+[FIRST_MODESET_MODEL.md](FIRST_MODESET_MODEL.md),
+[EVO_KLOG_ANALYZER.md](EVO_KLOG_ANALYZER.md),
+[KLOG_TAGS.md](KLOG_TAGS.md),
+[GPU_BRINGUP_GUIDE.md](GPU_BRINGUP_GUIDE.md), and the unmerged
+`wt/vmproto` VM-run protocol / hang-evidence collector (host-side
+tooling named `tools/vmrun/collect_hang_evidence.py` there; this
+tree adds `tools/vmrun/gate_escalation.py`, see §7).
+
+**[A]** Evidence tags in this runbook follow `AGENTS.md` §1: `[A]`
+static/offline analysis, `[V]` offline test verification, `[O]`/`[T]`
+observed stock behavior, `[VM]` observed on a disposable VM, `[H]`
+bare-metal silicon. A gate result may only be booked at the tag its
+evidence actually supports (§8); this document itself claims `[A]`
+only.
+
+## 0. What the gates are, and are not, on the current tree
+
+**[A]** The KMD selector is the single first byte
+(`'0'..='9'`) of `C:\Windows\System32\drivers\nvwin_evo_gate.txt`,
+read once per GSP boot in `evo_gate()`
+(`kernel-wddm/src/gsp_session/ampere.rs:28`), so **changing the gate
+digit takes effect only at the next guest boot**, and that restart
+is always the user's action (§2.3). Digit meanings on this tree:
+
+| Digit | Meaning on this tree `[A]` | Ladder step |
+|---|---|---|
+| absent/0 | EVO gates off (AmpDspIns only) | — |
+| 1 | class list + display root + root caps + head/display readback | Gate 1 |
+| 2 | Gate 1 + Core and one Window pushbuffer/channel allocation, no submission | Gate 2 |
+| 3 | Gate 2 + one NOP dword kicked Core-first, then Window if consumed | Gate 3 |
+| 4 | Gate 2 + NOP **and bare UPDATE** (`gate >= 4` in `ampere_evo_gates`) | legacy — never 4a/5 |
+| 5–8 | **also the `gate >= 4` bare-UPDATE path on this tree** | legacy — do not use |
+| 9 | legacy run #75/#82 bare Core/Window UPDATE probes | legacy — do not use |
+
+**[A]** Two consequences the operator must not miss:
+
+1. **[A] Digit `5` is not gate 5, and on this tree it is not even
+   4a.** The deny-only 4a selector (digit 5 → `DpTrainingDenied`,
+   `Evo4a a=1`, no allocation reachable) exists only on the
+   unmerged `wt/vmproto`-adjacent commits (`19d8da9`, `ea86d71`).
+   Before any 4a run, the deployed `.sys` provenance SHA recorded
+   in HANDOFF (§2.2) must be a tree containing
+   `src/nvidia/src/gpu/display/evo_gate_model.rs`; on any other
+   build, digit 5 submits the bare UPDATE path. Gate 5 (EVO
+   modeset) has **no KMD executor and no assigned digit** on either
+   tree: it exists today only as the pure offline rehearsal in
+   `first_modeset_model` ([FIRST_MODESET_MODEL.md](FIRST_MODESET_MODEL.md)).
+2. **[A] Gate 2 allocation resets firmware window 0 and the
+   monitor went black in run #84** (comment at
+   `ampere.rs:30`). Gates 2+ boots must be run with the §2.4
+   Basic-Display fallback already understood by the user, because
+   the guest desktop may be unreachable on the NVIDIA target while
+   SSH and KD still work.
+
+**[A]** The ladder is strict: a step may start only after the
+previous step's verdict (§7 decoder + §8 bookkeeping) is recorded
+in HANDOFF. Gate 4a requires gate 3 recorded; gate 5 requires a
+recorded gate-4a **training** PASS (§6), which no current build can
+produce — the deny-only selector proves isolation, not training.
+
+## 1. Selector files (exact contents and locations)
+
+**[A]** All three files live in `\SystemRoot\System32\drivers\`,
+are read by first byte only (`load_driver_store_named`), and are
+written by the operator over SSH **before** the user restarts the
+guest. Write exactly one byte, no newline assumptions, no BOM.
+
+| Guest file | Content for the step | Read by |
+|---|---|---|
+| `C:\Windows\System32\drivers\nvwin_evo_gate.txt` | `1` / `2` / `3` per step; absent means 0 (off) | `evo_gate()` at GSP boot |
+| `C:\Windows\System32\drivers\nvwin_evo_kick_ok.txt` | `1` required for gate 3; **absent for gates 1, 2, 4a** | `evo_kick_begin()` gate ≥ 3 only |
+| `C:\Windows\System32\drivers\nvwin_evo_lock.txt` | absent or `D` before a kick; driver writes `B` before / `D` after | `evo_kick_begin()` / `evo_kick_end()` |
+
+**[A]** Kick interlock deny reasons (`EvoSafe a=<reason>` in klog):
+1 = kick file absent or not `'1'`; 2 = lock already `'B'`;
+3 = second kick in the same driver load; 4 = lock write failed;
+5 = no active head (`heads_before == 0`). After a hang, bugcheck,
+or host crash mid-kick the lock stays `'B'` and every later boot
+refuses until a **human** deletes or rewrites that file (code
+comment, `ampere.rs:55`). Agents must never clear a `'B'` lock as
+part of a retry.
+
+## 2. Universal preconditions (every step, in order)
+
+### 2.1 Host preflight and offline gate
+
+**[A]** Nothing below starts until both pass. Print the scorecard;
+exit 2 from preflight is a stop, not a retry prompt.
+
+```bash
+tools/vfio/preflight_host_safety.sh
+# Only if the scorecard shows the post-abrupt-boot launch counter
+# and a human has reviewed that abrupt boot (see
+# HOST_SAFETY_PREFLIGHT.md), re-run once after human review:
+#   tools/vfio/preflight_host_safety.sh --acknowledge-crash
+NV_FULL_WDDM=1 timeout 1800s tools/vfio/gate-and-package.sh
+```
+
+**[A]** Required observations before proceeding: preflight PASS
+(AER counters readable on both functions `0000:08:00.0` / `.1` —
+record the three values as the run baseline, IOMMU group and
+`vfio-pci` binding as shown); gate log ends `GATE_EXIT=0` and
+`PACKAGE_EXIT=0` with `PKG nvdriver_wddm.sys <bytes> <sha256>`
+printed (per `tools/vfio/README-gate.md`; if the log lacks the
+`Compiling nvdriver-wddm` line, the build was stale and the run is
+void). The `timeout 1800s` bound is the outer guard only; the
+script's own gate is authoritative.
+
+### 2.2 HANDOFF entry (before any guest change)
+
+**[A]** Append the entry to `HANDOFF.md` **before** deploying or
+writing any selector file, with exactly these fields (harmonized
+with the `wt/vmproto` run protocol):
+
+```text
+## <run-id> — gate <step> <one-line purpose>
+
+- Source SHA: <git rev-parse HEAD of the tree that was built>
+- .sys SHA-256: <hash printed by gate-and-package.sh>
+- Gate/kick/lock before: <first bytes or "absent" for each file>
+- Host AER baseline (correctable/nonfatal/fatal, .0/.1): <values>
+- Guest LastBootUpTime before: <value or "guest down">
+- KD state before: <attached + g issued | not attached>
+- Plan: deploy-inplace (label <run-id>), write gate=<digit>
+  kick=<absent|1>, USER restarts guest, collect <= 8 min after
+  boot marker, decode with tools/vmrun/gate_escalation.py
+- Abort: bugcheck/TDR/new AER/vfio error/hang > 10 min → stop,
+  preserve kd.log + klogs + hashes, no reset, no retry
+```
+
+**[A]** Update the same entry with the result (§8) before any
+follow-on step. Committing HANDOFF is the orchestrator's/user's
+act; this runbook does not authorize agents to push anything.
+
+### 2.3 VM launch, KD attach, and the restart rule
+
+```bash
+# Debugger first, then target (each run-vm.sh run is bounded by
+# VM_TIMEOUT, default 4 h; never raise it for a gate step):
+ROLE=debugger tools/vfio/run-vm.sh run
+ROLE=target   tools/vfio/run-vm.sh gpu 0000:08:00.0
+# Attach KD on the debugger guest (established kdrun flow):
+ssh -F ~/VMs/ssh/config vm-debugger 'schtasks /run /tn kdrun'
+```
+
+**[A]** KD is considered attached only when the debugger's
+`C:\kd.log` shows the target `DbgBreakPoint` stop **and** a later
+`g` (the queued command flow issues it; verify the `g` line in the
+log, do not assume it), followed by normal target traffic. If KD
+has not issued `g`, the target is frozen at the breakpoint and
+every timeout below will mislead.
+
+**[A] Restart rule (hard): agents never restart the guest, never
+issue `system_reset`, guest `shutdown`, or host power actions.**
+Deploy with `timeout 300s tools/vfio/deploy-inplace.sh <run-id>`
+(no guest restart inside). When the gate digit changes, the agent
+stops and gives the user this paste-ready block, then waits:
+
+```text
+USER STEPS for gate <step> run <run-id>:
+1. Confirm SSH to vm-target works and the desktop/logon state is
+   as expected. Note the wall-clock time.
+2. Restart the guest yourself (Start menu > Restart, or in an
+   elevated guest shell: shutdown /r /t 5). Do not use a QEMU
+   reset/power-cycle.
+3. Wait for sign-in reachable over SSH. Slow shutdown is normal
+   (the recorded slow stop path took ~9 min once); note t+N min
+   checkpoints instead of forcing anything.
+4. Reply "restarted t+<N>min" (or describe what you see). If it
+   looks hung past 10 min, say so with the elapsed time — do not
+   force-reset; a forced cycle can wedge the passed-through GPU.
+```
+
+**[A]** Do **not** use `tools/vfio/deploy-target.sh` for gate runs:
+its final step restarts the guest from inside, which is exactly
+what this protocol forbids for agents. `deploy-inplace.sh` is the
+only deploy path here.
+
+### 2.4 Rollback without a guest restart (Basic Display fallback)
+
+**[A]** First resort for any bad gate boot, while the guest is
+still SSH-reachable: disable the NVIDIA device in the guest. The
+Microsoft Basic Display / QEMU VGA path takes the desktop with
+**no guest restart** (recorded precedent: `pnputil /disable-device`
+on the 3070 immediately restored the VGA logon/desktop, and a
+later hot `/enable-device` kept that desktop). Paste-ready in the
+guest (elevated PowerShell):
+
+```powershell
+$id = (Get-PnpDevice -Class Display |
+  Where-Object FriendlyName -match 'nvdriver-windows').InstanceId
+pnputil /disable-device "$id"
+Get-PnpDevice -Class Display | Format-Table FriendlyName, Status
+```
+
+**[A]** Companion rollback actions that never need a restart:
+delete the kick file (stops any later kick this boot is already
+prevented by the once-per-load interlock, but protects the next
+boot), and copy out all selector files + both klogs + `kd.log`
+with hashes before changing anything. Deleting the gate file only
+takes effect at the next boot — it does not un-ring a gate that
+already ran.
+
+## 5. Gate 2 — allocation (digit `2`) and Gate 3 — NOP kick (digit `3`)
+
+**[A]** Gate 2 purpose: gate 1 plus retain/register the Core push
+buffer, allocate Core and one Window channel, and read back
+PUT/GET — nothing submitted. Files: gate `2`, kick **absent**.
+Because allocation resets firmware window 0 (§0), warn the user
+the NVIDIA-target desktop may go black at this boot; KD/SSH are
+the observation path, and §2.4 fallback must be ready **before**
+the user restarts.
+
+**[A]** Gate 2 expected klog (on top of gate 1; `EvoGate a=0x2`):
+
+| `EvoAlloc a=` | Meaning | Expected |
+|---|---|---|
+| `0x1` | Core PB registration | `b=0x0` status |
+| `0x2` | Core channel alloc (retries logged; final decides) | `b=0x0` |
+| `0x3` | Core PUT/GET readback | `b == c` |
+| `0x20\|inst` | Window PB | `b=0x0` |
+| `0x30\|inst` | Window channel alloc | `b=0x0` |
+| `0x40\|inst` | Window PUT/GET readback | `b == c` |
+| `EvoWinDg` | window diagnostics | absent (present ⇒ failure path) |
+
+**[A]** PASS (decoder `--expect 2`): full Core mask (stages
+1/2/3) **and** one complete Window tuple, gate 1 PASS, no hard
+stop — again mirroring `vm_evidence::derive_gates` gate 2. Any
+stage failure is FAIL. Rollback: §2.4 disable-device (no restart
+needed to regain Basic Display); the allocation itself dies with
+the driver load, so no device-state cleanup exists to undo.
+
+**[A]** Gate 3 purpose: gate 2 plus exactly one NOP dword through
+the Core channel, then — only if Core consumed its stream — the
+Window channel. Files: gate `3`, kick file content `1`, lock
+absent or `D` (a `'B'` lock is a §3 hard stop before the run even
+starts). Guest writes additionally:
+
+```powershell
+Set-Content -NoNewline -Path C:\Windows\System32\drivers\nvwin_evo_kick_ok.txt -Value '1'
+```
+
+**[A]** Gate 3 expected klog (`EvoGate a=0x3`; fields are the low
+8 hex digits only — high halves are discarded by the klog format):
+
+| Tag | Expected |
+|---|---|
+| `EvoSafe` | `a=0x0` (interlock granted), later `a=0x10 b=0x1` (lock written `D`) |
+| `EvoKick` Core | `a=0x1` (stage 1 = Core NOP), `d` = poll count, bits 16.. = 0 (no ring error) |
+| `EvoKick` Window | `a=0x10\|inst` only after a consumed Core kick |
+| `EvoSafe a=1..5` | absent (any occurrence is a denial — see §1 table) |
+| lock file after | `D` |
+
+**[A]** Verdict cap: the decoder reports **WARN at best** for
+gate 3, mirroring `vm_evidence` (kick attempts are *reported, not
+proven*: PUT/GET high halves and the `done << 32` bit are lost in
+truncation, so a refusal record `d=1<<63` and a success can both
+surface as small `d`). "Consistent" (WARN + sub-checks: EvoSafe
+0 → kick → EvoSafe `0x10`, no ring-error codes `0x7d/0x7e/0x7f`
+in bits 16.., kick file `1`, lock `D`) plus a human `[VM]`
+observation that the device stayed `OK` with no bugcheck/TDR is
+the strongest gate-3 claim allowed (§8). FAIL: any `EvoSafe`
+denial, any ring-error code, lock `B`, or hard stop. Rollback:
+§2.4; additionally remove the kick file so no later boot can kick,
+and never clear a `B` lock without a HANDOFF-recorded human
+decision.
+
+## 6. Gate 4a — AUX link training only, then Gate 5 — EVO modeset
+
+### Gate 4a (selector digit `5`, deny-only builds only)
+
+**[A] STOP — read §0 rule 1 first.** On a build whose provenance
+SHA contains `evo_gate_model.rs`, digit `5` selects
+`DpTrainingDenied`: the KMD records `Evo4a a=0x1` after the
+gate-1 readback and reaches **no** allocation, kick, or UPDATE
+(`tools/audit_gate_isolation.py` proves this dominance offline;
+[GATE_ISOLATION_AUDIT.md](GATE_ISOLATION_AUDIT.md)). On every
+other build digit 5 is the legacy bare-UPDATE path and must not
+be written. Files for a deny-confirmation run: gate `5`, kick
+**absent**.
+
+**[A]** Expected (decoder `--expect 4a`): `EvoGate a=0x5`,
+`Evo4a a=0x1`, zero `EvoAlloc`/`EvoKick` records ⇒ WARN
+("deny-only confirmed; training NOT run"). Any `EvoAlloc` or
+`EvoKick` in a digit-5 log is an isolation-breach FAIL: stop,
+preserve, and treat the build as not-4a-safe. Digit `4` in a log
+presented as 4a is likewise FAIL (legacy UPDATE path, never
+relabeled).
+
+**[A]** When an AUX-only training executor later lands (its own
+audited commit, its own gate digit decision recorded here by
+amendment — not before), its PASS bar is fixed now from
+[FIRST_MODESET_MODEL.md](FIRST_MODESET_MODEL.md): trained **and**
+aligned readback on every active lane at the expected config,
+payload covering 1920×1080@60 at 24 bpp (3564 Mbps required),
+and **zero** EVO allocation/kick/UPDATE records in the same
+boot. Rollback for training is exactly the model's reverse
+prefix: AUX power D3 (`0x600`), then link-config clear (`0x100`);
+nothing display-side exists to undo. Until that executor exists,
+no 4a PASS may be claimed by anyone, in any tag.
+
+### Gate 5 — EVO modeset (1920×1080@60, displayId `0x800`)
+
+**[A] Gate 5 is not runnable on any current build.** There is no
+KMD modeset executor and no assigned selector digit; the pure
+model (`run_gate_ladder`, digest-pinned offline at
+`17862967898218945134` for its fixture) is a rehearsal, not a
+driver path. The protocol below is the pre-committed bar its
+future executor must meet; do not improvise a digit (in
+particular, digit `5` on a deny-only build only denies, and on
+this tree submits bare UPDATE).
+
+**[A]** Preconditions, all mandatory: (a) gate-4a **training**
+PASS booked `[VM]` per the bar above; (b) the executor commit
+passes the offline gate (§2.1) and its selector semantics are
+amended into §0/§1 of this runbook first; (c) the hardware
+vblank chain is hardware-sourced — today's `KdVsync` records
+come from the display-only 60 Hz **software timer**
+(`kmdod/vsync.rs`, the one allowlisted synthetic source in
+`docs/SYNTHETIC_EVENTS_AUDIT.md`) and must never be counted as
+real vblank; (d) §2.4 fallback rehearsed with the user, because
+a modeset boot can blank the target desktop.
+
+**[A]** Expected evidence when it becomes runnable: gate 1–4a
+records chain in one boot (readback → training trained+aligned →
+alloc → kick), display `0x800` records with status 0, flip/
+present records from the real head, and vblank notifications
+from the hardware chain. The decoder (`--expect 5`) caps gate 5
+at **WARN** forever — klog cannot prove pixels
+(`vm_evidence` gate 5 policy) — and flags `KdVsync` with
+`KdVsCtl` present as synthetic display-only. Gate 5 PASS exists
+only as the conjunction in §8: decoder not-FAIL + no hard stop +
+**human `[VM]` observation** that the DP-A panel shows
+1920×1080@60. Rollback: §2.4 first (Basic Display, no restart);
+if the panel path wedges the guest, the §2.4 user block. Any
+bugcheck/TDR/AER/hang is §3.
+
+## 7. Offline decoder (`tools/vmrun/gate_escalation.py`)
+
+**[A]** One decoder per step, stdlib-only, reading only copied-out
+files (§2.5). It reuses `tools/klog_summary.py` (line grammar),
+`tools/analyze_evo_klog.py` (gate 1/2 status verdicts) and
+`tools/analyze_vm_run.py` (kdlog bugcheck/TDR extraction), and
+mirrors `src/nvidia/src/gpu/vm_evidence.rs` (`derive_gates` caps,
+hang signature, DDI tag set) for steps 3/4a/5. One upstream
+divergence is recorded, not hidden: the Rust decoder's
+`vsync_event_records` can never increment (`KdVsync` is absent
+from its `is_ddi_tag` list, so the counting branch is
+unreachable); the Python decoder counts the `KdVsync` census
+directly. Synthetic-fixture tests:
+`tests/parity/test_vmrun_gate_escalation.py` (`[V]`).
+
+```bash
+python3 tools/vmrun/gate_escalation.py --klog ./nvwin_evo_klog.txt \
+  --kdlog ./kd.log --expect 3 --gate-file ./gate.txt \
+  --kick-file ./kick.txt --lock-file ./lock.txt        # Markdown
+python3 tools/vmrun/gate_escalation.py --klog ./nvwin_evo_klog.txt \
+  --expect 1 --json                                   # JSON verdict
+```
+
+**[A]** Exit codes: 0 = analysis completed (verdict is data),
+2 = unreadable input, `--strict` = 1 unless overall PASS.
+Overall FAIL = any hard stop (§3) or step FAIL; PASS is reachable
+only for gates 1/2 from logs alone (§8).
+
+## 8. Evidence-tag bookkeeping (what may be claimed afterwards)
+
+**[A]** Book exactly this much, in the HANDOFF result entry, with
+artifact paths and SHA-256 hashes attached. Anything stronger is
+overclaiming and must be corrected in the entry, not in a later
+summary.
+
+| Result | May be claimed | Must not be claimed |
+|---|---|---|
+| Gate 1 PASS | `[VM]` read-only RM readback on GA104 (controls enumerated) | `[H]`; any display programming |
+| Gate 2 PASS | `[VM]` Core+Window allocation consumed without submission | scanout, pixels, or present |
+| Gate 3 WARN "consistent" | `[VM]` NOP kick attempted and consistent; lock `D`; device stayed OK (human-observed) | proven GET consumption from klog alone; `[H]` |
+| Gate 4a deny WARN | `[VM]` deny-only isolation on that exact build | training, link lock, or `[H]` |
+| Gate 4a training PASS (future) | `[VM]` AUX training trained+aligned at recorded config/payload | EVO/scanout/vblank |
+| Gate 5 (future) | `[VM]` only with human-observed 1920×1080@60 panel **and** hardware-sourced vblank evidence | PASS from klog, `KdVsync` timer records, or model digest alone; `[H]` reserved for bare metal |
+
+**[A]** The offline model digest
+(`first_modeset_model`, `[V]`) and this runbook (`[A]`) never
+upgrade any row above. A `[VM]` row also requires the §2.1/§2.2
+provenance (source SHA, `.sys` SHA-256, preflight PASS, KD `g`
+verified) recorded in the same entry; without it the row drops
+to `[A]`-at-best for the log contents.
+
+## UNVERIFIED
+
+- **[A]** Real AUX timing, sink retry behavior, and link margins
+  for gate 4a training are UNVERIFIED; no executor exists yet.
+- **[A]** Gate 5 executor, its selector digit, and its klog tags
+  are UNVERIFIED/TBD by design (§6); the expected-evidence list
+  there is a bar to meet, not a description of running code.
+- **[A]** The `wt/vmproto` collector/protocol are referenced by
+  name only; their merge state at run time must be rechecked
+  (`git log --all -- tools/vmrun`) before relying on their
+  absence/presence.
+- **[V]** The decoder's verdict caps are test-pinned on synthetic
+  fixtures; no recorded real boot dump has been through it yet.
+
+**[A]** Restart-unavoidable rollback (guest unreachable, device
+not OK, or lock `'B'` must be cleared by a human): the agent
+stops, preserves whatever artifacts exist, and gives the user
+this block; the user performs every step:
+
+```text
+USER ROLLBACK for run <run-id>:
+1. If the guest desktop is black but SSH works, first try the
+   disable-device commands above (no restart) and confirm the
+   Basic Display desktop appears. Stop there if it does.
+2. Otherwise note the time, then restart the guest yourself
+   (Start > Restart or shutdown /r /t 5 in an elevated shell).
+   Never use a QEMU reset/power-cycle.
+3. After sign-in on Basic Display, confirm the 3070 is disabled
+   or absent from Display devices, and tell the agent the
+   elapsed time and what the screen showed.
+4. Do not re-enable the 3070, delete nvwin_evo_lock.txt, or
+   re-run any gate until the agent records the failure in
+   HANDOFF and the orchestrator/user explicitly authorizes it.
+```
+
+### 2.5 Collection (read-only, bounded)
+
+**[A]** Start the clock at the user's restart. Poll SSH/boot
+marker read-only; collect within **8 minutes of the new boot
+marker**; a guest still unresponsive at **10 minutes is a hard
+stop** (§3), not a reason to extend silently — record t+N
+checkpoints and surface them.
+
+```bash
+ssh -F ~/VMs/ssh/config vm-target \
+  '(Get-CimInstance Win32_OperatingSystem).LastBootUpTime'
+scp -F ~/VMs/ssh/config vm-target:'C:\Windows\System32\drivers\nvwin_evo_gate.txt' ./gate.txt
+scp -F ~/VMs/ssh/config vm-target:'C:\Windows\System32\drivers\nvwin_evo_kick_ok.txt' ./kick.txt
+scp -F ~/VMs/ssh/config vm-target:'C:\Windows\System32\drivers\nvwin_evo_lock.txt' ./lock.txt
+scp -F ~/VMs/ssh/config vm-target:'C:\Windows\Temp\nvwin_evo_klog.txt' ./nvwin_evo_klog.txt
+scp -F ~/VMs/ssh/config vm-target:'C:\Windows\Temp\nvwin_klog.txt' ./nvwin_klog.txt
+scp -F ~/VMs/ssh/config vm-debugger:'C:\kd.log' ./kd.log
+sha256sum nvwin_evo_klog.txt nvwin_klog.txt kd.log
+python3 tools/vmrun/gate_escalation.py --klog ./nvwin_evo_klog.txt \
+  --kdlog ./kd.log --expect <1|2|3|4a|5> \
+  --gate-file ./gate.txt --kick-file ./kick.txt --lock-file ./lock.txt \
+  --json > verdict-g<step>.json
+```
+
+**[A]** A missing selector file copy is data (record "absent");
+`scp` failing on it must not abort collection of the klogs.
+Prefer `nvwin_evo_klog.txt` (per-gate flush survives ring
+overwrite); fall back to `nvwin_klog.txt` and discount saturation
+(see the decoder's `truncated` / ring notes).
+
+## 3. Hard-stop signals (all steps, immediate, no retry)
+
+**[A]** Stop the step, preserve artifacts and hashes, write the
+HANDOFF result entry, and wait for explicit user/orchestrator
+direction on any of:
+
+- Bugcheck in `kd.log` (`*** Fatal System Error`, any stop code)
+  or TDR (`VIDEO_TDR_FAILURE`, `0x116`/`0x117`).
+- New AER errors: correctable/nonfatal/fatal counters on either
+  function increased versus the §2.2 baseline, or vfio/AER error
+  lines in the host journal during the run.
+- vfio error (reset failure, IOMMU fault, AER-forwarding failure)
+  in the host journal.
+- Guest hang: no boot-marker change / no SSH / no user-visible
+  progress past the user restart for **> 10 minutes**, or the
+  vm_evidence hang signature in the collected klog (decoder
+  `hard_stops` names it).
+- Kick lock reads `'B'` after a gate ≥ 3 boot.
+- Any nonzero RM/NV_STATUS the step did not predict (§4–§6).
+
+**[A]** On a hard stop: capture `!analyze -v` output from the
+existing KD session if it is still attached (read-only), copy any
+crash dump **path/size** (do not analyze dumps here), and never
+rebind the GPU to a stock driver or force a PCI reset to
+"recover" — that decision is the user's, with the state recorded.
+
+## 4. Gate 1 — read-only readback (digit `1`)
+
+**[A]** Purpose: prove GSP-RM display discovery and the read-only
+control set (`docs/GATE1_RM_CONTROL_AUDIT.md`: root/caps, active/
+supported/hotplug masks, per-display type/OR/DFP info for
+displayId `0x800`) with no channel allocation and no kick. Files:
+gate `1`, kick **absent**, lock irrelevant (no kick path).
+
+**[A]** Guest writes (after §2.1–§2.3, before the user restart):
+
+```powershell
+Set-Content -NoNewline -Path C:\Windows\System32\drivers\nvwin_evo_gate.txt -Value '1'
+Remove-Item C:\Windows\System32\drivers\nvwin_evo_kick_ok.txt -ErrorAction SilentlyContinue
+```
+
+**[A]** Expected klog (`EvoGate a=gate b=windowPresentMask
+c=numHeads d=numDispChannels`; statuses are NV_STATUS, `0` = OK):
+
+| Tag | Expected |
+|---|---|
+| `ProbeOK` | `c=0x174` (GA104 chip id) `[A]` |
+| `EvoGate` | `a=0x1` |
+| `EvoRoot` | `a=0x0 b=0x0` |
+| `EvoCaps` | `a=0x0` |
+| `EvoAct`/`EvoSup`/`EvoHot` | masks recorded; `EvoHot b` includes `0x800` when the DP-A sink is connected `[A]` |
+| `EvoTyp`/`EvoOr`/`EvoIdx`/`EvoDfp` | one `a=0x800` record per tag, `b=0x0` status |
+| absent | no `EvoAlloc`, no `EvoKick` |
+
+**[A]** PASS (decoder `--expect 1`): `EvoRoot`+`EvoCaps` present
+with status 0 and no hard stop — this mirrors
+`vm_evidence::derive_gates` gate 1 exactly. FAIL: any nonzero
+root/caps status. WARN/inconclusive: missing tags without a
+recorded failure (saturated ring first suspect — re-collect the
+evo flush before concluding anything). Rollback: §2.4; gate 1 is
+read-only, so a failure here is a GSP-RM/control-contract finding,
+not a display-state change to undo.

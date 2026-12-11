@@ -24,6 +24,11 @@
 //! swing requests or max-VS, EQ after `MAX_EQ_LOOPS` loops, and the ladder
 //! has at most `MAX_ATTEMPTS` configs ending in `Abort`.
 //!
+//! This is not an AUX-only gate-4a executor: it emits `DpCtrlSetLink` and
+//! DPCD link-configuration writes, and it does not model the source PHY's
+//! training-pattern/drive operations. Do not wire it to gate 4a or claim
+//! end-to-end link training from its sink-side steps alone.
+//!
 //! Evidence: every row `[A]` static analysis only. No VM/HW execution.
 
 use super::dp_link_model::{available_mbps, choose_link, LinkRate};

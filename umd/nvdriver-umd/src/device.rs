@@ -256,6 +256,11 @@ fn make_device_functions() -> D3D11DdiDeviceFuncs {
     functions.pfnDestroyElementLayout =
         crate::ddi_state::destroy_element_layout as *const () as DdiFn;
     functions.pfnDestroyQuery = crate::ddi_state::destroy_query_state as *const () as DdiFn;
+    functions.pfnQueryEnd = crate::ddi_state::query_end as *const () as DdiFn;
+    functions.pfnQueryBegin = crate::ddi_state::query_begin as *const () as DdiFn;
+    functions.pfnQueryGetData = crate::ddi_state::query_get_data as *const () as DdiFn;
+    functions.pfnResourceIsStagingBusy =
+        crate::ddi_state::resource_is_staging_busy as *const () as DdiFn;
     for handler in [
         &mut functions.pfnResourceMap,
         &mut functions.pfnOpenResource,

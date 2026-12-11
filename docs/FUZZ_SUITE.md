@@ -14,7 +14,7 @@ tools/run_fuzz_suite.sh
 timeout 600 bash -c '
   cargo test --release -p nv-win-abi --test fuzz_wire --test escape_diff \
     -p nv-win-core --test fuzz_decoders --test fuzz_models \
-    --test fuzz_coverage_closers && \
+    --test fuzz_coverage_closers --test fuzz_stop_budget --test fuzz_evo_gate_model && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream'
 ```
 
@@ -32,7 +32,11 @@ types in `src/common/abi/src/wddm.rs` including the macro-generated
 one-dword/one-byte-state types, the 6 UMD-submit wire types, and the
 8 `rm_display_ctrl` NV0073 types added in P-Ember-B1), plus the
 offset-based `ConnectorEntry`/`DscCaps` codecs (random offsets incl.
-`usize::MAX`, truncations, round-trip, single-bit corruptions).
+`usize::MAX`, truncations, round-trip, single-bit corruptions), and
+(P-Ember-B4) a `wddm_args` layout differential: hand-computed
+size/align/every-field-offset tables for all 17 mirrors from the
+documented field orders, including `DxgkArgQueryCurrentFence`
+(12 B; CurrentFence@0, NodeOrdinal@4, EngineOrdinal@8).
 Per type: random buffers of every
 length `0..=512`, boundary lengths `SIZE-1/SIZE/SIZE+1`,
 round-trip stability (`decode(encode(decode(x))) == decode(x)`),
@@ -403,6 +407,14 @@ software reference executor:
 random + oracle-differential coverage for the modules that had no
 fuzz/differential suite (baseline `tools/test_coverage_baseline.json`
 shrunk 29 -> 2; only the two crate-root `lib.rs` aggregators remain):
+P-Ember-B4 additions in the same file: `fence_tracker` differential
+vs an independent RFC1982 serial-number reference (found and fixed
+plain-compare wrap bugs in `is_stale`/`fetch_max` accumulation and
+the `submitted == 0` sentinel), and a `vblank_notify_model`
+sequencing shadow (no `CRTC_VSYNC` before a head is armed, software
+ticks frozen, one latched flip per hardware vblank). `fuzz_stop_budget.rs`
+(now registered in `tools/run_fuzz_suite.sh`) gained a u128 shadow
+differential for elapsed/remaining/deadline/expiry/timeout math.
 `dp_train_sequence` (random caps/timings, `validate_plan` shape,
 strictly-advancing fallback edges, scalar-code oracles),
 `gmmu_v1_model` (PTE/dual-PDE codec round-trips + single-bit

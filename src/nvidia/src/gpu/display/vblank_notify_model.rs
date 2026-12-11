@@ -1,12 +1,20 @@
 //! Hardware-sourced vblank notify chain (pure, heap-free, no WDK types).
 //!
-//! Encodes the honest interim from `docs/PRESENT_HANG_AUDIT.md` as code:
-//! a `NotifyInterrupt` is produced ONLY by a `HardwareVblank` event from an
-//! armed head. `SoftwareTick` is explicitly ignored (counters stay frozen),
-//! so a software timer can never become a fake-vblank source through this
+//! Encodes the honest interim from `docs/PRESENT_HANG_AUDIT.md` as code,
+//! extended with the hardware-sourced ISR->DPC chain from
+//! `docs/VBLANK_HW_PATH.md`: a `NotifyInterrupt` is produced ONLY by a
+//! real retrace from an armed AND running head (`arm_head` +
+//! `set_head_running` from the latched `FE_CORE_HEAD_STATE` word).
+//! `SoftwareTick` is explicitly ignored (counters stay frozen), so a
+//! software timer can never become a fake-vblank source through this
 //! module. Flip completion pairs ONLY when the hardware-latched address
-//! matches the model's programmed address (`report_hw_latch` rejects a
-//! mismatch instead of completing).
+//! matches (`hardware_vblank_latched` rejects a mismatch BEFORE any
+//! counter advances; `report_hw_latch` is the post-hoc form). A storm
+//! guard sheds whole retraces once `STORM_LIMIT` notifies await the
+//! DPC (`note_dpc_drained` resets it; `storm_dropped` stays sticky),
+//! so a stalled DPC freezes counters instead of spamming the OS.
+//! Head-to-source-to-target mapping is the single `head -> 0 -> 0x100`
+//! path (`head_to_vidpn_source`, `target_for_source`).
 //!
 //! The KMD keeps every WDK callback, BAR/MMIO access, and ISR/DPC hookup
 //! (gate 5); this module decides the ordered notify operations. It composes
@@ -14,13 +22,33 @@
 //! adds the source gate in front of it. WDK numeric interrupt values live
 //! only in `present_model::InterruptKind::wdk_type`, reused here.
 
-use super::present_model::{FlipRequest, InterruptKind, PresentError, PresentOp, Presenter};
+use super::present_model::{
+    FlipRequest, InterruptKind, PresentError, PresentOp, PresentPlan, Presenter,
+};
 
 /// Ops per `NotifyPlan` (small fixed array, no heap).
 pub const MAX_NOTIFY_OPS: usize = 8;
 /// EVO heads addressable by `arm_head` (head 0..3 recorded; the presenter
 /// source stays 0 — single-source miniport, mapping documented, not probed).
 pub const MAX_VBLANK_HEADS: u8 = 4;
+/// VidPn target id for source 0 (`kernel-wddm/src/dxgk/kmdod/vsync.rs`
+/// `TARGET_ID`, from the `KdEnum` ChildRelations dump: the single
+/// `0 -> 0x100` path in `dxgk_ddi_is_supported_vid_pn`).
+pub const VIDPN_TARGET_ID_SOURCE0: u32 = 0x100;
+/// Undrained notifies tolerated before the storm guard sheds whole
+/// retraces (see `note_dpc_drained`). A healthy DPC drains every
+/// vblank, so this only trips when the DPC side is stalled.
+pub const STORM_LIMIT: u32 = 8;
+
+/// VidPn target id for a source. Only source 0 exists on this
+/// single-source miniport (`0 -> 0x100`); anything else is `None`
+/// (fail-closed: no invented target ids).
+pub const fn target_for_source(source: u32) -> Option<u32> {
+    match source {
+        0 => Some(VIDPN_TARGET_ID_SOURCE0),
+        _ => None,
+    }
+}
 
 /// Where vblank may originate. `None` is the power-on state: every
 /// `hardware_vblank` fails closed until a head is armed.
@@ -80,6 +108,7 @@ impl NotifyPlan {
 pub enum ChainError {
     BadHead,
     NoVblankSource,
+    HeadNotRunning,
     AddressMismatch,
     Present(PresentError),
 }
@@ -91,6 +120,18 @@ pub struct VblankNotifyChain {
     source: VblankSource,
     /// `presenter.vblank` at the last emitted `NotifyInterrupt`.
     notified_vblank: u32,
+    /// Per-head running flag: the KMD sets it from the latched
+    /// `FE_CORE_HEAD_STATE` word (`OPERATING_MODE == AWAKE`, see
+    /// `irq_demux_model::head_state_is_awake`). A vblank from a head
+    /// that is not running fails closed (`HeadNotRunning`) even when
+    /// that head is armed: `CRTC_VSYNC` is emitted ONLY after the
+    /// head is running.
+    head_running: [bool; MAX_VBLANK_HEADS as usize],
+    /// Notifies emitted since the last `note_dpc_drained`.
+    pending_notifies: u32,
+    /// Retraces shed by the storm guard (sticky; never cleared by
+    /// `note_dpc_drained`, only by constructing a new chain).
+    storm_dropped: u64,
 }
 
 impl VblankNotifyChain {
@@ -99,26 +140,76 @@ impl VblankNotifyChain {
             presenter: Presenter::new(target_id, htotal, vtotal, vactive),
             source: VblankSource::None,
             notified_vblank: 0,
+            head_running: [false; MAX_VBLANK_HEADS as usize],
+            pending_notifies: 0,
+            storm_dropped: 0,
         }
     }
 
     /// Arm a hardware head as the vblank source. Rejects heads the
-    /// hardware has no routing for; does not enable interrupts (that is
+    /// hardware has no routing for; the head starts NOT running (the
+    /// KMD must observe `AWAKE` via `set_head_running` before any
+    /// vblank notifies). Does not enable interrupts (that is
     /// `control_interrupt`, tracked separately like the OS drives it).
     pub fn arm_head(&mut self, head: u8) -> Result<(), ChainError> {
         if head >= MAX_VBLANK_HEADS {
             return Err(ChainError::BadHead);
         }
         self.source = VblankSource::HardwareHead { head };
+        if let Some(slot) = self.head_running.get_mut(head as usize) {
+            *slot = false;
+        }
         Ok(())
     }
 
     pub fn disarm(&mut self) {
         self.source = VblankSource::None;
+        self.head_running = [false; MAX_VBLANK_HEADS as usize];
+        self.pending_notifies = 0;
     }
 
     pub fn source(&self) -> VblankSource {
         self.source
+    }
+
+    /// Record the head's running state from the latched CORE state
+    /// word. The KMD calls this from the ISR/DPC path with
+    /// `irq_demux_model::head_state_is_awake` of the head's
+    /// `FE_CORE_HEAD_STATE` latch; a head that stops driving (mode
+    /// tear-down, head sleep) must be marked not running so its
+    /// vblanks fail closed instead of notifying.
+    pub fn set_head_running(&mut self, head: u8, running: bool) -> Result<(), ChainError> {
+        if head >= MAX_VBLANK_HEADS {
+            return Err(ChainError::BadHead);
+        }
+        match self.head_running.get_mut(head as usize) {
+            Some(slot) => {
+                *slot = running;
+                Ok(())
+            }
+            None => Err(ChainError::BadHead),
+        }
+    }
+
+    pub fn head_running(&self, head: u8) -> bool {
+        match self.head_running.get(head as usize) {
+            Some(running) => *running,
+            None => false,
+        }
+    }
+
+    /// VidPn source id driven by a head on this single-source
+    /// miniport: the armed head drives source 0, every other head
+    /// maps to nothing (fail-closed until a multi-source miniport
+    /// exists). Combined with `target_for_source`, this is the full
+    /// `head -> VidPnSourceId -> VidPnTargetId` mapping for the
+    /// `CRTC_VSYNC` notify (`DxgkCbNotifyInterrupt` takes the target
+    /// id; the source id selects the presenter queue).
+    pub fn head_to_vidpn_source(&self, head: u8) -> Option<u32> {
+        match self.source {
+            VblankSource::HardwareHead { head: armed } if armed == head => Some(0),
+            _ => None,
+        }
     }
 
     /// Mirror of the OS `ControlInterrupt` enable (single plane, one
@@ -149,6 +240,19 @@ impl VblankNotifyChain {
         }
     }
 
+    /// Address the next `on_vblank` would latch: the head of the
+    /// pending queue when one waits, else the programmed address.
+    fn expected_latch_address(&self) -> u64 {
+        match self.presenter.sources.first() {
+            Some(s) if s.pending_len > 0 => match s.pending.first() {
+                Some(Some(req)) => req.address,
+                _ => s.programmed_address,
+            },
+            Some(s) => s.programmed_address,
+            None => 0,
+        }
+    }
+
     /// Gate-5 ISR hook, pure half: the KMD passes the address its ISR
     /// latched from hardware. A mismatch is a stale/torn latch — reject it
     /// instead of completing a flip against the wrong frame.
@@ -159,18 +263,26 @@ impl VblankNotifyChain {
         Ok(())
     }
 
-    /// One real retrace from the armed head. Advances the monotonic vblank
-    /// counter and latches at most one flip (presenter rules); emits
-    /// `NotifyInterrupt` + `NotifyDpc` exactly when interrupts are enabled,
-    /// and `CompleteFlip` for the latched flip with the latched address.
-    /// Fails closed when disarmed or when the head does not match.
-    pub fn hardware_vblank(&mut self, head: u8) -> Result<NotifyPlan, ChainError> {
+    /// Shared source/running gates for both vblank entry points.
+    fn check_head(&self, head: u8) -> Result<(), ChainError> {
         match self.source {
             VblankSource::HardwareHead { head: armed } if armed == head => {}
             _ => return Err(ChainError::NoVblankSource),
         }
-        let plan = self.presenter.on_vblank(0).map_err(ChainError::Present)?;
+        if !self.head_running(head) {
+            return Err(ChainError::HeadNotRunning);
+        }
+        Ok(())
+    }
+
+    /// Map one presenter plan to chain ops. `NotifyInterrupt` carries
+    /// the latched address (post-latch programmed address, which the
+    /// latched entry point has already proven equal to the hardware
+    /// latch). Returns whether a `NotifyInterrupt` was emitted so the
+    /// storm guard can count it.
+    fn map_plan(&mut self, plan: &PresentPlan) -> Result<(NotifyPlan, bool), ChainError> {
         let mut out = NotifyPlan::empty();
+        let mut notified = false;
         let address = self.programmed_address();
         let mut i = 0;
         while i < plan.len {
@@ -185,6 +297,7 @@ impl VblankNotifyChain {
                         address,
                     })?;
                     self.notified_vblank = self.presenter.vblank;
+                    notified = true;
                 }
                 Some(Some(PresentOp::NotifyDpc)) => {
                     out.push(NotifyOp::NotifyDpc)?;
@@ -202,7 +315,88 @@ impl VblankNotifyChain {
             }
             i += 1;
         }
+        Ok((out, notified))
+    }
+
+    /// Storm-guard shed decision: when interrupts are enabled and
+    /// `STORM_LIMIT` notifies are already awaiting the DPC, this
+    /// retrace is shed whole (counters frozen, `storm_dropped`
+    /// incremented, empty plan). Shedding freezes nothing but this
+    /// chain's counters — the hardware keeps running and the ISR
+    /// keeps acking — and pending flips wait intact for the next
+    /// drained vblank instead of completing against a torn state.
+    fn shed_storm(&mut self) -> bool {
+        if self.presenter.vsync_enabled && self.pending_notifies >= STORM_LIMIT {
+            self.storm_dropped = self.storm_dropped.saturating_add(1);
+            return true;
+        }
+        false
+    }
+
+    /// One real retrace from the armed head. Advances the monotonic vblank
+    /// counter and latches at most one flip (presenter rules); emits
+    /// `NotifyInterrupt` + `NotifyDpc` exactly when interrupts are enabled,
+    /// and `CompleteFlip` for the latched flip with the latched address.
+    /// Fails closed when disarmed, when the head does not match, or when
+    /// the head is not running. Uses the model's latch (offline
+    /// rehearsal); the KMD fast path uses `hardware_vblank_latched`
+    /// with the ISR-latched address instead.
+    pub fn hardware_vblank(&mut self, head: u8) -> Result<NotifyPlan, ChainError> {
+        self.check_head(head)?;
+        if self.shed_storm() {
+            return Ok(NotifyPlan::empty());
+        }
+        let plan = self.presenter.on_vblank(0).map_err(ChainError::Present)?;
+        let (out, notified) = self.map_plan(&plan)?;
+        if notified {
+            self.pending_notifies = self.pending_notifies.saturating_add(1);
+        }
         Ok(out)
+    }
+
+    /// Gate-5 KMD fast path: one real retrace with the ISR-latched
+    /// scanout address. The `CRTC_VSYNC` PhysicalAddress contract is
+    /// enforced up front — the hardware latch must equal the address
+    /// this retrace would program — so a stale/torn latch rejects
+    /// with `AddressMismatch` BEFORE any counter advances, any flip
+    /// is consumed, or any notify is emitted. On success the emitted
+    /// `NotifyInterrupt`/`CompleteFlip` addresses are the proven
+    /// hardware address (equal to the post-latch programmed address
+    /// by the check above).
+    pub fn hardware_vblank_latched(
+        &mut self,
+        head: u8,
+        hw_address: u64,
+    ) -> Result<NotifyPlan, ChainError> {
+        self.check_head(head)?;
+        if hw_address != self.expected_latch_address() {
+            return Err(ChainError::AddressMismatch);
+        }
+        if self.shed_storm() {
+            return Ok(NotifyPlan::empty());
+        }
+        let plan = self.presenter.on_vblank(0).map_err(ChainError::Present)?;
+        let (out, notified) = self.map_plan(&plan)?;
+        if notified {
+            self.pending_notifies = self.pending_notifies.saturating_add(1);
+        }
+        Ok(out)
+    }
+
+    /// DPC-side drain marker: the KMD calls this after its DPC has
+    /// drained the completions and queued the OS notify for the last
+    /// emitted plan. Resets the storm-guard counter; the sticky
+    /// `storm_dropped` is deliberately NOT cleared.
+    pub fn note_dpc_drained(&mut self) {
+        self.pending_notifies = 0;
+    }
+
+    pub fn pending_notifies(&self) -> u32 {
+        self.pending_notifies
+    }
+
+    pub fn storm_dropped(&self) -> u64 {
+        self.storm_dropped
     }
 
     /// A software timer tick. Deliberately a no-op returning the frozen
