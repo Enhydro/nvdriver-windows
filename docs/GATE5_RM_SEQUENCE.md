@@ -1,6 +1,6 @@
 # Gate-5 RM sequence around a first modeset (excluding the EVO pushbuffer)
 
-**[A]** Static REA from open-gpu-kernel-modules 620.85 headers and `nvidia-modeset` call sites only; **[V]** offline tests in `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs`. No VM or hardware execution. This sequence is the GSP-RM control envelope around a first modeset on displayId `0x800` (DP-A); the EVO Core/Window pushbuffer kick itself is owned by `evo_bringup`/`scanout_plan` and is deliberately not duplicated here. AUX-channel training at gate 4a is owned by `dp_train_sequence` and is not repeated here.
+**[A]** Static REA from open-gpu-kernel-modules 620.85 headers and `nvidia-modeset` call sites only; **[V]** offline tests in `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs`. No VM or hardware execution. This sequence is the GSP-RM control envelope around a first modeset on displayId `0x800` (DP-A); the EVO Core/Window pushbuffer kick itself is owned by `evo_bringup`/`scanout_plan` and is deliberately not duplicated here. AUX/DPCD-only steps are owned by `dp_aux_train` (gate 4a, deny-only for training — see the source-side section below) and are not repeated here.
 
 ## Negative evidence (controls that do not exist)
 
@@ -36,7 +36,7 @@ Head/SOR counts feeding the NVC670 params come from read-only queries: `SYSTEM_G
 | 12 | SorFlushEnter (retrain only) | `0x50700457` | 20 B: sor@4 enable@8 headMask@12 | Mut / 5 | active head → flushed (`nvkms-evo.c:9443`) |
 | 13 | MainLinkPowerDown | `0x731356` | 12 B: ctrl@8 (=0) | Mut / 5 | link → down (known state) |
 | 14 | OdPacketGcpAvMuteEnable | `0x730288` | 60 B: transmit@8 size@12 (=10) packet@21 | Mut / 5 | before modeset start (`ctrl0073specific.h:1680`) |
-| 15 | DpCtrlTrain | `0x731343` | 28 B (abi codec): cmd@8=data lane/bw + EF, MST bit clear | Mut / 5 | → trained; `err@16` must be clean; retry bounded |
+| 15 | DpCtrlTrain | `0x731343` | 28 B (abi codec): cmd@8=data lane/bw + EF, MST bit clear | Mut / 5 | RM trains source; bracketed by NOTIFY_LT (steps 14b/15b, conditional AUX D0 before) — see source-side section |
 | 16 | SorFlushExit (retrain only) | `0x50700457` | enable=0 | Mut / 5 | flushed → out of flush |
 | 17 | MainLinkPowerUp | `0x731356` | ctrl@8 (=1) | Mut / 5 | down → up |
 | 18 | VerifyLinkConfig | `0x731360` | 24 B | RO / 1* | readback == requested lane/BW |
@@ -47,11 +47,31 @@ Head/SOR counts feeding the NVC670 params come from read-only queries: `SYSTEM_G
 
 *Step 18's control is read-only, but it only has meaning inside the gate-5 envelope after training.
 
-Status handling **[A]**: all controls return `NV_OK` / `NV_ERR_INVALID_ARGUMENT` / `NV_ERR_INVALID_PARAM_STRUCT` (+ `NV_ERR_NOT_SUPPORTED` where documented). DP_CTRL additionally returns `NVOS_STATUS_ERROR_RETRY` with `retryTimeMs@20` (`ctrl0073dp.h:430-439`) and the `err@16` bitfield (error bits 0,1,2,4,5,6,7,29,30,31; `ctrl0073dp.h:545-575`). The model retries at most `MAX_DP_CTRL_ATTEMPTS (3)` times, never on invalid-parameter (bit 30), and never falls back to fake training — unlike open nvkms, which forces `FAKE_LINK_TRAINING` after a failure (`nvkms-evo.c:9492-9500`, OQ-7).
+Status handling **[A]**: all controls return `NV_OK` / `NV_ERR_INVALID_ARGUMENT` / `NV_ERR_INVALID_PARAM_STRUCT` (+ `NV_ERR_NOT_SUPPORTED` where documented). DP_CTRL additionally returns `NVOS_STATUS_ERROR_RETRY` with `retryTimeMs@20` (`ctrl0073dp.h:430-439`) and the `err@16` bitfield (error bits 0,1,2,4,5,6,7,29,30,31; `ctrl0073dp.h:545-575`). DPLib retries the same config while `retryTimeMs > 0`, at most 3 calls per config, sleeping `retryTimeMs` between (`dp_evoadapter.cpp:1510-1560`) — the model's `MAX_DP_CTRL_ATTEMPTS (3)` is exactly that cap. Success is judged by control status only; a non-zero `err` on success is diagnostic, except the FEC bit which clears FEC in the returned config (`dp_evoadapter.cpp:1689-1699`, modeled by `classify_train_outcome`). The serializer path in nvkms instead forces `FAKE_LINK_TRAINING` after a failure (`nvkms-evo.c:9492-9500`, OQ-7).
 
 Enhanced framing / MST **[A]**: first modeset is SST-only — DP_CTRL `cmd` bit 4 (FORMAT_MODE) stays 0 (single-stream), bit 7 (SET_ENHANCED_FRAMING) set with data bit 18 set, mirroring `nvkms-evo.c:9458-9476` with `isMST=false`. MST enable would additionally require the DPCD MSTM_CTRL write (`nvkms-evo.c:9427-9440`), out of scope here.
 
 SOR assignment details **[A]**: `DFP_ASSIGN_SOR (0x731152)` params (`ctrl0073dfp.h:608-619`, 80 B gcc-verified): subDeviceInstance@0, displayId@4, sorExcludeMask@8 (u8), slaveDisplayId@12, forceSublinkConfig@16, bIs2Head1Or@20 (NvBool), sorAssignList@24 (4×u32 out), sorAssignListWithTag@40 (4×8 B out), reservedSorMask@72 (u8), flags@76. Failure statuses: `NV_ERR_INVALID_ARGUMENT`, `NV_ERR_NOT_SUPPORTED` (`ctrl0073dfp.h:595-598`). The model uses `flags=_AUDIO_DEFAULT (0)` because audio is disabled; `_AUDIO_OPTIMAL (1)` fails when no audio-capable SOR exists. Post-condition: `covers_display()` over `sorAssignList`.
+
+## Source-side link training (DPLib → GSP-RM), gate 5
+
+**[A]** Host DPLib (`src/common/displayport`, compiled into `nvidia-modeset` per `src/nvidia-modeset/srcs.mk:98+`) never trains the source itself; it sequences RM controls and RM/GSP performs the training (sink DPCD writes, training-pattern emission, CR/EQ loops all inside RM). Host AUX (`DP_AUXCH_CTRL 0x731341`, `EvoAuxBus::transaction`, `dp_evoadapter.cpp:1038-1110`) only reads sink status/caps and writes sink config (SET_POWER, MST mode). This matches the KMD-lead finding: AUX-only DPCD writes cannot make the transmitter emit training patterns (nouveau likewise drives the source via the separate `nvif_outp_dp_drive` op, `dp_aux_train.rs` header). Gate 4a therefore stays deny-only for training.
+
+Exact DPLib order (`ConnectorImpl::train` → `EvoMainLink::train`, `dp_connectorimpl.cpp:7221+`, `dp_evoadapter.cpp:1356+`), and where each step sits in this model's sequence:
+
+| Sub-step | Control | When / notes |
+| --- | --- | --- |
+| Sink power D0 (conditional) | AUX write DPCD `0x600=1` (D3=2) via `DP_AUXCH_CTRL` | Only when `powerOnMonitorBeforeLt()` (`dp_connectorimpl.cpp:7257-7264`); model step `AuxSinkPowerD0`, before training |
+| MST sink mode (conditional) | AUX write DPCD `0x111` MSTM_CTRL | SST profile: skipped (MST off); format flip first trains lanes=0 (`dp_connectorimpl.cpp:7282-7295`) |
+| `NOTIFY_LT` start | `NV0073_CTRL_CMD_DP_NOTIFY_LT (0x73138f)`, 12 B, `bLTInProgress@8=1` | Only when lanes != 0 (`dp_evoadapter.cpp:1446-1450`); bracket around the DP_CTRL loop |
+| `DP_CTRL` attempts | `0x731343`, SET_LANE_COUNT|SET_LINK_BW (+EF/FEC/FAST/NO per flags, FALLBACK bit on retries) | RM trains the source; sink target=0 for SST (`dp_evoadapter.cpp:1385-1410`) |
+| `NOTIFY_LT` end | same, `=0` | Always after the loop if start succeeded, failure included (`dp_evoadapter.cpp:1679-1682`) |
+| Post-LT adjustment (conditional) | AUX read/write loop (`DP_AUXCH_CTRL`) | Only if sink supports it (`dp_connectorimpl.cpp:7338-7341,6950+`); model step `AuxPostLtAdjust` |
+| FEC enable (conditional) | `NV0073_CTRL_CMD_DP_CONFIGURE_FEC (0x73137a)`, 12 B | GPU-side FEC after LT + latency sleep, only when FEC trained and not 128b/132b (`dp_connectorimpl.cpp:7346-7360`); sink FEC-ready was set by RM during DP_CTRL (`ctrl0073dp.h:356-359`) |
+
+Retry/fallback loop **[A]** (modeled by `TrainState`/`advance_train`): same-config retry while `retryTimeMs>0` (≤3 calls, sleep between) → fallback with `FALLBACK_CONFIG` bit: CR failure lowers rate first (`lowerConfig(false)`: rate, else lanes/2; `dp_linkconfig.cpp:36-73`), except at RBR where lanes come from the `CR_DONE_LANE` err field (valid-count floor, else half lanes) at the original rate for ≤3 rounds (`NV_DP_RBR_FALLBACK_MAX_TRIES`, `displayport.h:870`); EQ failure lowers lanes (`lowerConfig(true)`, 1-lane wraps to 4 at lower rate) unless zero lanes passed CR, then rate; disconnected (err bit 29) or no-fallback policy stops immediately; FLT/NLT failure retries as NORMAL (`dp_connectorimpl.cpp:7296-7298`). Relative to EVO: nvkms runs DPLib pre-setmode before the EVO update (`nvkms-modeset.c:2464` before `nvDoIMPUpdateEvo`), i.e. training precedes the pushbuffer kick, consistent with this sequence.
+
+Rollback additions: `NOTIFY_LT` end is re-issued if start completed without end; sink power D3 (`0x600=2`) undoes AUX D0; `CONFIGURE_FEC` off undoes FEC enable. All gate-5 mutating.
 
 ## Supervisor interrupts SV1/SV2/SV3
 
@@ -68,10 +88,13 @@ Reverse order over exactly the completed mutating prefix (`rollback_plan`): DP_C
 ## Open questions (never guess)
 
 - **OQ-1 (supervisor host duty):** what, if anything, must the host do on SV1/SV2/SV3 under GSP-RM (notifier ack? stall-lock release timing vs EVO kick)? Open nvkms shows no host handler; the GSP firmware side is not in the open tree. UNVERIFIED.
-- **OQ-2 (main-link power ordering):** is POWERDOWN→train→POWERUP the required order, or does DP_CTRL power the link itself (DP-lib path `nvDPDeviceSetPowerState`, `nvkms-rm.c:2699`)? Model order is inferred; verify against a trace.
+- **OQ-2 (main-link power ordering):** is POWERDOWN→train→POWERUP the required order, or does DP_CTRL power the link itself? DPLib calls `MAIN_LINK_CTRL` power-up only for eDP at modeset begin (`dp_connectorimpl.cpp:4479`) and on panel-power paths (`dp_deviceimpl.cpp:1347-1357`); no non-eDP power-up call was found in DPLib. Model order is inferred; verify against a trace.
 - **OQ-3 (monitor power placement):** `SET_MONITOR_POWER ON` position vs the EVO pushbuffer kick is unspecified in open code (DPMS path is separate from modeset). Model places it after link verify, before AVI.
 - **OQ-4 (assign vs core-channel alloc):** fresh-boot order of ASSIGN_SOR vs core-channel allocation (`nvkms-evo.c:5562` resume-hang comment). Model: allocs → queries → assign; confirm no boot display is lit (GET_ACTIVE stale bit) before assigning.
 - **OQ-5 (NVC670 counts on GA104 GSP-RM):** exact `numHeads/numSors/numDsis` source values (GET_NUM_HEADS client-flag semantics vs chip caps) and whether GSP-RM expects them at all.
 - **OQ-6 (OD packet HDR bytes):** header fixes sizes (GCP HDR+7, AVI HDR+14, audio HDR+11) but not the numeric HDR type/version bytes; the "audio infoframes before a GCP AVMute Enable" sentence (`ctrl0073specific.h:1685`) also reads ambiguously against "AVMute Enable before modeset". Audio packets are excluded (audio disabled).
-- **OQ-7 (retry vs fake training):** open nvkms retries once then forces fake link training (`nvkms-evo.c:9486-9500`). The model instead bounds retries (3) then rolls back; the stock-Windows behavior is unknown. UNVERIFIED.
+- **OQ-7 (retry vs fake training):** DPLib bounds same-config retries at 3 then falls back (`dp_evoadapter.cpp:1510-1560`); the nvkms serializer path instead forces fake link training after one failure (`nvkms-evo.c:9486-9500`). Which the GSP-RM firmware expects from a Windows KMD client (and the `force` flag source) is unknown. UNVERIFIED.
+- **OQ-9 (downspread + post-LT adjust):** DPLib forces `USE_DOWNSPREAD_SETTING|DISABLE_DOWNSPREAD` when downspread is unsupported/disabled (`dp_evoadapter.cpp:1422-1427`); the model leaves downspread at default. Post-LT adjustment loop bounds/retry counts are in `dp_connectorimpl.cpp:6950+` and only modeled as one conditional step.
+- **OQ-10 (DP2 rate ladder):** `lowerConfig` uses the DPLib policy rate list including 128b/132b codes (`dp_linkconfig.cpp:36-73`, header `0x731360` DP2 codes); the model's ladder is DP1-only ([0x1e,0x14,0x0a,0x06]) and stops (Failed) on DP2 codes.
+- **OQ-11 (pre/postLinkTraining hooks):** the open provider defaults are no-ops (`dp_evoadapter.h:71-80`); the comment says derived (Windows) classes use them for flush mode + audio. Whether the Windows KMD must enter SOR flush / mute audio inside the NOTIFY_LT bracket (vs this model's separate flush/audio steps) is UNVERIFIED in open sources.
 - **OQ-8 (DP_CTRL at gate 4a):** `dp_train_sequence` emits DP_CTRL set-link steps in its ladder; this model forbids DP_CTRL below gate 5. Reconcile the ladder owner before wiring either into the KMD.

@@ -194,6 +194,202 @@ pub const MC_ENGINE_IDX_DISP_GSP: u16 = 169;
 /// MC engine index of the low-latency display interrupt line.
 pub const MC_ENGINE_IDX_DISP_LOW: u16 = 181;
 
+// ---------------------------------------------------------------------------
+// Display-IRQ ownership: host-direct PDISP vs GSP-RM-event fallback
+// ---------------------------------------------------------------------------
+//
+// Clean-room provenance (open sources only):
+// - GSP-RM leaves head-timing to the host: nouveau
+//   `nvkm/engine/disp/tu102.c` ("leaves head-timing (vblank)
+//   interrupts and their enables to us"), `.gsp.intr` / `.gsp.head`
+//   bindings in `tu102.c:307-322` (Turing), `ga102.c:147-165`
+//   (GA102..GA107, GH100, AD102..AD107 via `ga102_disp_new` in
+//   `nvkm/engine/device/base.c`), and `gb202.c:173-190` (Blackwell,
+//   low-latency instance 1).
+// - RM-event fallback shape: `class/clc370_notification.h:35-36`
+//   (`NVC370_NOTIFIERS_RG_SEM_NOTIFICATION = BEGIN + 0`,
+//   `WIN_SEM = RG_SEM + 1`, with `NV5070_NOTIFIERS_MAXCOUNT = 1`
+//   from `class/cl5070_notification.h:33`, so the values are 1/2),
+//   `ctrl/ctrlc370/ctrlc370event.h:43-100`
+//   (`NVC370_RG_SEM_NOTIFICATION_PARAMS { headId, rgSemId }`,
+//   `NVC370_CTRL_CMD_EVENT_SET_NOTIFICATION = 0xc3700901`, params
+//   inherited from `NV0073_CTRL_CMD_EVENT_SET_NOTIFICATION =
+//   0x730301` in `ctrl/ctrl0073/ctrl0073event.h:96-110` with
+//   `DISABLE/SINGLE/REPEAT = 0/1/2`), `class/cl2080_notification.h`
+//   (`NV2080_NOTIFIERS_HOTPLUG = 1`, `DP_IRQ = 7`).
+// - Fallback consumption: nvkms `nvRmRegisterRgInterruptCallback`
+//   + `RgVBlankCallback`/`RgVBlankDeferredWork` in
+//   `nvidia-modeset/src/nvkms-rm.c` (cross-head event, keep only
+//   `rgSemId == NVKMS_VBLANK_INTR_SEMAPHORE_INDEX`, route hwHead
+//   to apiHead, read the timestamp from RG semaphore memory).
+//
+// Honest decision for GA104 under GSP-RM: `HostDirectPdisp`. The
+// GSP-RM-event path is modeled (decodable, testable) but NOT
+// selected for any shipped chip: no open source shows the GSP
+// message-queue event delivery a third-party KMD would need
+// (OQ-1 in `docs/VBLANK_HW_PATH.md`). Selecting it requires both
+// new open evidence and a proved queue decode.
+
+/// `NVC370_NOTIFIERS_RG_SEM_NOTIFICATION` (BEGIN + 0 = 1).
+pub const NVC370_NOTIFIERS_RG_SEM_NOTIFICATION: u32 = 1;
+/// `NVC370_NOTIFIERS_WIN_SEM_NOTIFICATION` (RG_SEM + 1 = 2).
+pub const NVC370_NOTIFIERS_WIN_SEM_NOTIFICATION: u32 = 2;
+/// `NVC370_CTRL_CMD_EVENT_SET_NOTIFICATION`.
+pub const NVC370_CTRL_CMD_EVENT_SET_NOTIFICATION: u32 = 0xc370_0901;
+/// `NV0073_CTRL_CMD_EVENT_SET_NOTIFICATION` (generic base).
+pub const NV0073_CTRL_CMD_EVENT_SET_NOTIFICATION: u32 = 0x0073_0301;
+/// Event-notification actions (`*_DISABLE/SINGLE/REPEAT`).
+pub const RM_EVENT_ACTION_DISABLE: u32 = 0;
+pub const RM_EVENT_ACTION_SINGLE: u32 = 1;
+pub const RM_EVENT_ACTION_REPEAT: u32 = 2;
+/// `NV2080_NOTIFIERS_HOTPLUG` (RM device event, nouveau `r535_disp`).
+pub const NV2080_NOTIFIERS_HOTPLUG: u32 = 1;
+/// `NV2080_NOTIFIERS_DP_IRQ` (RM device event, nouveau `r535_disp`).
+pub const NV2080_NOTIFIERS_DP_IRQ: u32 = 7;
+
+/// Who services the display head-timing interrupt on this chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIrqOwnership {
+    /// Power-on state: no notify path is admissible until ownership
+    /// is resolved (fail-closed).
+    Unknown,
+    /// The host ISR owns the PDISP head-timing words (latch
+    /// DISPATCH/STAT, ack EVT, enable EN) even when GSP-RM owns the
+    /// rest of display. This is the GA104 verdict.
+    HostDirectPdisp,
+    /// The firmware owns the head-timing interrupt; the host learns
+    /// of vblank only through RM event notifications drained from
+    /// the GSP message queue. Modeled but not selected for any
+    /// shipped chip (see OQ-1).
+    GspRmEvents,
+}
+
+/// Honest per-architecture ownership from open code. Turing,
+/// Ampere, Ada, and Blackwell resolve to `HostDirectPdisp` via the
+/// nouveau GSP head-timing bindings above; Maxwell..Volta predate
+/// GSP-RM, so the host trivially owns the interrupt. Hopper and
+/// Rubin resolve to `Unknown`: no open display-ownership evidence
+/// was surveyed for them, and guessing would invent a notify path.
+pub const fn resolve_ownership(arch: ArchFamily) -> DisplayIrqOwnership {
+    match arch {
+        ArchFamily::Maxwell1
+        | ArchFamily::Maxwell2
+        | ArchFamily::Pascal
+        | ArchFamily::Volta
+        | ArchFamily::Turing
+        | ArchFamily::Ampere
+        | ArchFamily::Ada
+        | ArchFamily::Blackwell1
+        | ArchFamily::Blackwell2 => DisplayIrqOwnership::HostDirectPdisp,
+        ArchFamily::Hopper | ArchFamily::Rubin => DisplayIrqOwnership::Unknown,
+    }
+}
+
+/// One drained `NVC370_NOTIFIERS_RG_SEM_NOTIFICATION` event payload
+/// (`NVC370_RG_SEM_NOTIFICATION_PARAMS { headId, rgSemId }`). The
+/// KMD obtains these by draining the GSP message queue after its
+/// doorbell MSI-X; this struct is only the decoded payload, never
+/// the queue format (OQ-1: UNVERIFIED).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RmVblankEvent {
+    pub head_id: u32,
+    pub rg_sem_id: u32,
+}
+
+impl RmVblankEvent {
+    pub const fn new(head_id: u32, rg_sem_id: u32) -> Self {
+        Self { head_id, rg_sem_id }
+    }
+}
+
+/// Fallback decode: an RM vblank event names a head vblank only
+/// when its semaphore index is the dedicated vblank-interrupt
+/// semaphore (`rgSemId == VBLANK_INTR_SEMAPHORE_INDEX`, mirroring
+/// nvkms `RgVBlankDeferredWork`) and its head id addresses the
+/// DISPATCH word. Any other event (window semaphores, other RG
+/// semaphores, out-of-range heads) maps to `None`: it is real
+/// firmware traffic, but not a vblank.
+pub const fn classify_rm_vblank_event(event: RmVblankEvent) -> Option<u8> {
+    if event.rg_sem_id != VBLANK_INTR_SEMAPHORE_INDEX as u32 {
+        return None;
+    }
+    if event.head_id >= MAX_DISP_TIMING_HEADS as u32 {
+        return None;
+    }
+    Some(event.head_id as u8)
+}
+
+/// Ownership-gated event router: the single choke point between the
+/// two interrupt sources and the ISR ring. A source whose ownership
+/// does not match the resolved ownership is shed and counted
+/// (sticky), never notified: under `HostDirectPdisp` (GA104) RM
+/// events can never become vblanks, and under `GspRmEvents`
+/// host-latched PDISP words can never become vblanks. `Unknown`
+/// sheds both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayIrqRouter {
+    ownership: DisplayIrqOwnership,
+    dropped_host_events: u64,
+    dropped_rm_events: u64,
+}
+
+impl DisplayIrqRouter {
+    pub const fn new(ownership: DisplayIrqOwnership) -> Self {
+        Self {
+            ownership,
+            dropped_host_events: 0,
+            dropped_rm_events: 0,
+        }
+    }
+
+    pub const fn for_arch(arch: ArchFamily) -> Self {
+        Self::new(resolve_ownership(arch))
+    }
+
+    pub const fn ownership(&self) -> DisplayIrqOwnership {
+        self.ownership
+    }
+
+    pub const fn dropped_host_events(&self) -> u64 {
+        self.dropped_host_events
+    }
+
+    pub const fn dropped_rm_events(&self) -> u64 {
+        self.dropped_rm_events
+    }
+
+    /// Route one host-decoded head-timing head. Admissible only
+    /// under `HostDirectPdisp`.
+    pub fn route_host_timing(&mut self, head: u8) -> Option<IrqWorkEvent> {
+        if self.ownership != DisplayIrqOwnership::HostDirectPdisp {
+            self.dropped_host_events = self.dropped_host_events.saturating_add(1);
+            return None;
+        }
+        if (head as usize) >= MAX_DISP_TIMING_HEADS {
+            self.dropped_host_events = self.dropped_host_events.saturating_add(1);
+            return None;
+        }
+        Some(IrqWorkEvent::DisplayHeadVblank { head })
+    }
+
+    /// Route one drained RM vblank event. Admissible only under
+    /// `GspRmEvents`, and only when the event decodes as a vblank
+    /// (see `classify_rm_vblank_event`).
+    pub fn route_rm_event(&mut self, event: RmVblankEvent) -> Option<IrqWorkEvent> {
+        if self.ownership != DisplayIrqOwnership::GspRmEvents {
+            self.dropped_rm_events = self.dropped_rm_events.saturating_add(1);
+            return None;
+        }
+        match classify_rm_vblank_event(event) {
+            Some(head) => Some(IrqWorkEvent::DisplayHeadVblank { head }),
+            None => {
+                self.dropped_rm_events = self.dropped_rm_events.saturating_add(1);
+                None
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct IrqSnapshot {
     /// Latched `NV_PMC_INTR_0` (legacy) / top pending word.

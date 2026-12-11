@@ -14,6 +14,18 @@
 //! NV50 display handle, and panel power is
 //! `NV0073_CTRL_CMD_SPECIFIC_SET_MONITOR_POWER`.
 //!
+//! Source-side training (extension, G5-3 follow-up): **[A]** the host
+//! DPLib in `nvidia-modeset` (`src/common/displayport`, built into the
+//! modeset driver per `srcs.mk:98+`) drives training only through RM
+//! controls — `DP_NOTIFY_LT` bracket, `DP_CTRL` (RM/GSP then performs the
+//! actual source training: DPCD link-config writes, training patterns,
+//! CR/EQ adjustment loops), and `DP_CONFIGURE_FEC` after training.
+//! Host AUX writes (`DP_AUXCH_CTRL`) only configure the sink (power
+//! D0/D3 at DPCD 0x600, MST mode) and read status; they cannot make the
+//! transmitter emit training patterns. Gate 4a therefore stays
+//! deny-only for training. The exact DPLib retry/fallback loop is
+//! modeled by [`TrainState`]/[`advance_train`].
+//!
 //! Supervisor interrupts (SV1/SV2/SV3): **[A]** no SV constants and no
 //! host-side SV handler exist in open `nvidia-modeset` (searched
 //! `src/nvidia-modeset/src/*.c`); the only host-visible supervisor surface
@@ -67,6 +79,26 @@ pub const CMD_SYSTEM_ARM_LIGHTWEIGHT_SUPERVISOR: u32 = 0x73012f;
 /// `NV5070_CTRL_CMD_SET_SOR_FLUSH_MODE` (`ctrl/ctrl5070/ctrl5070or.h:427`);
 /// 20 B, issued on the NV50 display handle, not NV04_DISPLAY_COMMON.
 pub const CMD_SET_SOR_FLUSH_MODE: u32 = 0x50700457;
+/// `NV0073_CTRL_CMD_DP_NOTIFY_LT` (`ctrl0073dp.h:3689`); 12 B. Issued by
+/// DPLib (`dp_evoadapter.cpp:1448,1680`) to bracket RM link training.
+pub const CMD_DP_NOTIFY_LT: u32 = 0x73138f;
+/// `NV0073_CTRL_CMD_DP_CONFIGURE_FEC` (`ctrl0073dp.h:2296`); 12 B. GPU-side
+/// FEC enable after LT (`ctrl0073dp.h:356-359`); sink FEC-ready is set by
+/// RM during DP_CTRL when cmd ENABLE_FEC is set.
+pub const CMD_DP_CONFIGURE_FEC: u32 = 0x73137a;
+/// `NV0073_CTRL_CMD_DP_AUXCH_CTRL` (`ctrl0073dp.h:151`); 48 B (abi codec
+/// `DpAuxchCtrl`). Host sink configuration/status only — never trains.
+pub const CMD_DP_AUXCH_CTRL: u32 = 0x731341;
+
+/// DPCD `SET_POWER` register (`dpcd.h:993`); D0_NORMAL=1, D3_PWRDWN=2
+/// (`dpcd.h:996-997`). Written via AUX by DPLib `setPowerState`
+/// (`dp_configcaps.cpp:1998`) before LT for sleepy panels.
+pub const DPCD_SET_POWER_ADDR: u32 = 0x600;
+pub const DPCD_SET_POWER_D0: u8 = 0x01;
+pub const DPCD_SET_POWER_D3: u8 = 0x02;
+/// Max CR-failure RBR fallback rounds (`NV_DP_RBR_FALLBACK_MAX_TRIES`,
+/// `src/common/inc/displayport/displayport.h:870`).
+pub const MAX_RBR_FALLBACK_TRIES: u32 = 3;
 
 /// Max SORs (`NV0073_CTRL_CMD_DFP_ASSIGN_SOR_MAX_SORS`, `ctrl0073dfp.h:604`).
 pub const MAX_SORS: usize = 4;
@@ -128,11 +160,16 @@ pub enum StepKind {
     DfpAudioDisable,
     AssignSor,
     SorFlushEnter,
+    AuxSinkPowerD0,
+    NotifyLtStart,
     MainLinkPowerDown,
     OdPacketGcpAvMuteEnable,
     DpCtrlTrain,
+    NotifyLtEnd,
+    AuxPostLtAdjust,
     SorFlushExit,
     MainLinkPowerUp,
+    ConfigureFec,
     VerifyLinkConfig,
     MonitorPowerOn,
     OdPacketAviEnable,
@@ -144,6 +181,18 @@ pub enum StepKind {
     RbMainLinkPowerDown,
     RbDpCtrlDisableLinkConfig,
     RbSorFlushExit,
+    RbAuxSinkPowerD3,
+}
+
+/// DP_CTRL training-type flag selection (`dp_evoadapter.cpp:1400-1404`;
+/// FAST/NO only when the sink supports no-handshake/no training and the
+/// regkey enables it — `dp_connectorimpl.cpp:7266-7277`). Normal is the
+/// first-modeset default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrainType {
+    Normal,
+    Fast,
+    NoTraining,
 }
 
 /// Supervisor expectation for the modeset. A first full modeset uses
@@ -229,6 +278,11 @@ pub const fn step_cmd(kind: StepKind) -> u32 {
         StepKind::DpCtrlTrain | StepKind::RbDpCtrlDisableLinkConfig => CMD_DP_CTRL,
         StepKind::MonitorPowerOn | StepKind::RbMonitorPowerOff => CMD_SPECIFIC_SET_MONITOR_POWER,
         StepKind::DisarmLightweightSupervisor => CMD_SYSTEM_ARM_LIGHTWEIGHT_SUPERVISOR,
+        StepKind::NotifyLtStart | StepKind::NotifyLtEnd => CMD_DP_NOTIFY_LT,
+        StepKind::ConfigureFec => CMD_DP_CONFIGURE_FEC,
+        StepKind::AuxSinkPowerD0 | StepKind::AuxPostLtAdjust | StepKind::RbAuxSinkPowerD3 => {
+            CMD_DP_AUXCH_CTRL
+        }
     }
 }
 
@@ -294,6 +348,28 @@ pub const DP_CMD_SET_ENHANCED_FRAMING: u32 = 1 << 7;
 /// DP_CTRL `cmd` bit 4 `SET_FORMAT_MODE` (`ctrl0073dp.h:462`); 0 = single
 /// stream (MST off), 1 = multi-stream. First modeset is SST-only.
 pub const DP_CMD_SET_FORMAT_MODE_MST: u32 = 1 << 4;
+/// DP_CTRL `cmd` bit 5 `FAST_LINK_TRAINING` (`ctrl0073dp.h:463`).
+pub const DP_CMD_FAST_LINK_TRAINING: u32 = 1 << 5;
+/// DP_CTRL `cmd` bit 6 `NO_LINK_TRAINING` (`ctrl0073dp.h:466`).
+pub const DP_CMD_NO_LINK_TRAINING: u32 = 1 << 6;
+/// DP_CTRL `cmd` bit 9 `SKIP_HW_PROGRAMMING` (`ctrl0073dp.h:484`); DPLib
+/// `bSkipLt` (e.g. after flush shutdown, `dp_connectorimpl.cpp:7504-7507`).
+pub const DP_CMD_SKIP_HW_PROGRAMMING: u32 = 1 << 9;
+/// DP_CTRL `cmd` bit 14 `FALLBACK_CONFIG` (`ctrl0073dp.h:505`); set on every
+/// attempt after the first failure (`dp_evoadapter.cpp:1593`).
+pub const DP_CMD_FALLBACK_CONFIG: u32 = 1 << 14;
+/// DP_CTRL `cmd` bit 15 `ENABLE_FEC` (`ctrl0073dp.h:508`).
+pub const DP_CMD_ENABLE_FEC: u32 = 1 << 15;
+/// DP_CTRL `err` bit 4 `CLOCK_RECOVERY` (`ctrl0073dp.h:554`).
+pub const DP_ERR_CLOCK_RECOVERY: u32 = 1 << 4;
+/// DP_CTRL `err` bit 5 `CHANNEL_EQUALIZATION` (`ctrl0073dp.h:557`).
+pub const DP_ERR_CHANNEL_EQUALIZATION: u32 = 1 << 5;
+/// DP_CTRL `err` bit 7 `ENABLE_FEC` (`ctrl0073dp.h:563`).
+pub const DP_ERR_ENABLE_FEC: u32 = 1 << 7;
+/// DP_CTRL `err` bit 29 `LINK_STATUS_DISCONNECTED` (`ctrl0073dp.h:569`).
+pub const DP_ERR_DISCONNECTED: u32 = 1 << 29;
+/// DP_CTRL `err` bits 11:8 `CR_DONE_LANE` (`ctrl0073dp.h:566`).
+pub const DP_ERR_CR_DONE_LANE_SHIFT: u32 = 8;
 /// DP_CTRL `data` bit 18 `SET_ENHANCED_FRAMING_YES` (`ctrl0073dp.h:531`).
 pub const DP_DATA_ENHANCED_FRAMING: u32 = 1 << 18;
 /// OD_PACKET `transmitControl` ENABLE bit 0 (`ctrl0073specific.h:1782`).
@@ -551,6 +627,67 @@ impl SetSorFlushModeParams {
     }
 }
 
+/// `NV0073_CTRL_DP_NOTIFY_LT_PARAMS` (`ctrl0073dp.h:3683-3687`), 12 B:
+/// sub 0, displayId 4, bLTInProgress 8 (NvBool). Mutating: informs RM that
+/// training is in progress (RM may e.g. enable audio/flush handling).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DpNotifyLtParams {
+    pub subdevice: u32,
+    pub display_id: u32,
+    pub lt_in_progress: bool,
+}
+impl DpNotifyLtParams {
+    pub const SIZE: usize = 12;
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out.fill(0);
+        put_u32(out, 0, self.subdevice);
+        put_u32(out, 4, self.display_id);
+        put_u8(out, 8, u8::from(self.lt_in_progress));
+    }
+}
+
+/// `NV0073_CTRL_CMD_DP_CONFIGURE_FEC_PARAMS` (`ctrl0073dp.h:2300-2304`),
+/// 12 B: sub 0, displayId 4, bEnableFec 8 (NvBool). GPU-side FEC switch after
+/// LT; called by DPLib `configureFec` (`dp_evoadapter.cpp:2357`) following
+/// the LT-to-FEC latency sleep when FEC was trained (`dp_connectorimpl.cpp:7358`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfigureFecParams {
+    pub subdevice: u32,
+    pub display_id: u32,
+    pub enable: bool,
+}
+impl ConfigureFecParams {
+    pub const SIZE: usize = 12;
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out.fill(0);
+        put_u32(out, 0, self.subdevice);
+        put_u32(out, 4, self.display_id);
+        put_u8(out, 8, u8::from(self.enable));
+    }
+}
+
+/// Encode one native-AUX write of a single byte (DPCD sink power), via the
+/// abi `DpAuxchCtrl` codec: cmd = AUX-read/write bits, size 0-based
+/// (`dp_evoadapter.cpp:1038-1110` — size = requested-1).
+pub fn encode_aux_write_u8(display_id: u32, addr: u32, value: u8, out: &mut [u8; 48]) {
+    use nv_win_abi::Wire as _;
+    let mut data = [0u8; nv_win_abi::rm_display_ctrl::NV0073_CTRL_DP_AUXCH_MAX_DATA_SIZE];
+    data[0] = value;
+    let c = nv_win_abi::rm_display_ctrl::DpAuxchCtrl {
+        subdevice: 0,
+        display_id,
+        addr_only: false,
+        cmd: nv_win_abi::rm_display_ctrl::NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX
+            | nv_win_abi::rm_display_ctrl::NV0073_CTRL_DP_AUXCH_CMD_REQ_WRITE,
+        addr: addr & nv_win_abi::rm_display_ctrl::NV0073_CTRL_DP_AUXCH_ADDR_MASK,
+        data,
+        size: 0,
+        reply: 0,
+        retry_ms: 0,
+    };
+    let _ = c.encode(out);
+}
+
 /// Build the DP_CTRL `cmd`/`data` words for SST training, mirroring
 /// `nvkms-evo.c:9458-9476`: SET_LANE_COUNT | SET_LINK_BW |
 /// SET_ENHANCED_FRAMING, FORMAT_MODE single-stream (MST bit clear),
@@ -570,6 +707,32 @@ pub fn dp_ctrl_train_words(lane_count: u32, link_bw: u32) -> Result<(u32, u32), 
         | nv_win_abi::rm_display_ctrl::NV0073_CTRL_DP_CMD_SET_LINK_BW
         | DP_CMD_SET_ENHANCED_FRAMING;
     let data = (link_bw << 8) | lane_count | DP_DATA_ENHANCED_FRAMING;
+    Ok((cmd, data))
+}
+
+/// Full DP_CTRL words mirroring `EvoMainLink::train` cmd assembly
+/// (`dp_evoadapter.cpp:1385-1410`): base SST words plus FAST/NO flag,
+/// FEC enable bit, and FALLBACK bit on fallback attempts. Downspread
+/// force bits are leave-default here (sink/GPU support-dependent, OQ-9).
+pub fn dp_ctrl_words_full(
+    lane_count: u32,
+    link_bw: u32,
+    train_type: TrainType,
+    fec_requested: bool,
+    is_fallback: bool,
+) -> Result<(u32, u32), PlanError> {
+    let (mut cmd, data) = dp_ctrl_train_words(lane_count, link_bw)?;
+    match train_type {
+        TrainType::Normal => {}
+        TrainType::Fast => cmd |= DP_CMD_FAST_LINK_TRAINING,
+        TrainType::NoTraining => cmd |= DP_CMD_NO_LINK_TRAINING,
+    }
+    if fec_requested {
+        cmd |= DP_CMD_ENABLE_FEC;
+    }
+    if is_fallback {
+        cmd |= DP_CMD_FALLBACK_CONFIG;
+    }
     Ok((cmd, data))
 }
 
@@ -597,6 +760,15 @@ pub struct SequenceInputs {
     /// AVI infoframe bytes (HDR+14).
     pub avi_packet: [u8; MAX_OD_PACKET],
     pub supervisor: SupervisorMode,
+    /// Sink needs explicit DPCD SET_POWER=D0 before LT
+    /// (`powerOnMonitorBeforeLt`, `dp_connectorimpl.cpp:7257-7264`).
+    pub sink_power_on_before_lt: bool,
+    /// FEC required for the mode (DSC): DP_CTRL ENABLE_FEC + CONFIGURE_FEC.
+    pub fec_requested: bool,
+    /// Sink reports post-LT adjustment support: AUX adjust loop after LT
+    /// (`postLTAdjustment`, `dp_connectorimpl.cpp:6950,7338-7341`).
+    pub post_lt_adjust_supported: bool,
+    pub train_type: TrainType,
 }
 
 /// One planned step: kind + the exact control word(s) the KMD sends.
@@ -708,7 +880,13 @@ pub fn plan_sequence(inp: &SequenceInputs) -> Result<Plan, PlanError> {
     if inp.supervisor == SupervisorMode::Lightweight {
         return Err(PlanError::LightweightSupervisorForFullModeset);
     }
-    let (dp_cmd, dp_data) = dp_ctrl_train_words(inp.lane_count, inp.link_bw)?;
+    let (dp_cmd, dp_data) = dp_ctrl_words_full(
+        inp.lane_count,
+        inp.link_bw,
+        inp.train_type,
+        inp.fec_requested,
+        false,
+    )?;
     let mut p = Plan::empty();
     // Allocations + read-only preconditions (gate 1 eligible).
     p.push(StepKind::AllocDisplayCommon, NV04_DISPLAY_COMMON, 0)?;
@@ -730,6 +908,14 @@ pub fn plan_sequence(inp: &SequenceInputs) -> Result<Plan, PlanError> {
     if inp.head_active {
         p.push(StepKind::SorFlushEnter, inp.sor_number, 1 << inp.head_idx)?;
     }
+    if inp.sink_power_on_before_lt {
+        p.push(
+            StepKind::AuxSinkPowerD0,
+            DPCD_SET_POWER_ADDR,
+            DPCD_SET_POWER_D0 as u32,
+        )?;
+    }
+    p.push(StepKind::NotifyLtStart, 1, 0)?;
     p.push(StepKind::MainLinkPowerDown, MAIN_LINK_POWER_DOWN, 0)?;
     p.push(
         StepKind::OdPacketGcpAvMuteEnable,
@@ -737,10 +923,17 @@ pub fn plan_sequence(inp: &SequenceInputs) -> Result<Plan, PlanError> {
         inp.head_idx,
     )?;
     p.push(StepKind::DpCtrlTrain, dp_cmd, dp_data)?;
+    p.push(StepKind::NotifyLtEnd, 0, 0)?;
+    if inp.post_lt_adjust_supported {
+        p.push(StepKind::AuxPostLtAdjust, 0, 0)?;
+    }
     if inp.head_active {
         p.push(StepKind::SorFlushExit, inp.sor_number, 1 << inp.head_idx)?;
     }
     p.push(StepKind::MainLinkPowerUp, MAIN_LINK_POWER_UP, 0)?;
+    if inp.fec_requested {
+        p.push(StepKind::ConfigureFec, 1, 0)?;
+    }
     p.push(StepKind::VerifyLinkConfig, inp.display_id, inp.lane_count)?;
     p.push(StepKind::MonitorPowerOn, MONITOR_POWER_ON, inp.head_idx)?;
     p.push(
@@ -806,12 +999,22 @@ pub fn rollback_plan(happy: &Plan, completed: &[bool; MAX_STEPS]) -> Plan {
                 0,
             )),
             StepKind::SorFlushEnter => Some((StepKind::RbSorFlushExit, s.arg, s.arg2)),
+            StepKind::NotifyLtStart => Some((StepKind::NotifyLtEnd, 0, 0)),
+            StepKind::AuxSinkPowerD0 => Some((
+                StepKind::RbAuxSinkPowerD3,
+                DPCD_SET_POWER_ADDR,
+                DPCD_SET_POWER_D3 as u32,
+            )),
+            StepKind::ConfigureFec => Some((StepKind::ConfigureFec, 0, 0)),
+            StepKind::AuxPostLtAdjust => None,
             StepKind::SorFlushExit
             | StepKind::RbOdPacketDisable
             | StepKind::RbMonitorPowerOff
             | StepKind::RbMainLinkPowerDown
             | StepKind::RbDpCtrlDisableLinkConfig
-            | StepKind::RbSorFlushExit => None,
+            | StepKind::RbSorFlushExit
+            | StepKind::RbAuxSinkPowerD3
+            | StepKind::NotifyLtEnd => None,
         };
         if let Some((k, a, a2)) = mapped {
             if rb.push(k, a, a2).is_err() {
@@ -842,6 +1045,205 @@ pub const fn dp_ctrl_should_retry(err: u32, attempt: u32) -> bool {
     attempt + 1 < MAX_DP_CTRL_ATTEMPTS
 }
 
+/// Final outcome of a training loop. Mirrors the DPLib rule **[A]**
+/// (`dp_evoadapter.cpp:1689-1699`): success is the control-call *status*,
+/// not the `err` word — `err != 0` on success is diagnostic only, except
+/// the FEC error bit, which clears `bEnableFEC` in the returned config.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrainOutcome {
+    Trained,
+    TrainedFecDisabled,
+    Failed,
+}
+
+/// Classify one DP_CTRL attempt result the DPLib way.
+pub const fn classify_train_outcome(
+    status_success: bool,
+    err: u32,
+    fec_requested: bool,
+) -> TrainOutcome {
+    if !status_success {
+        return TrainOutcome::Failed;
+    }
+    if fec_requested && err & DP_ERR_ENABLE_FEC != 0 {
+        return TrainOutcome::TrainedFecDisabled;
+    }
+    TrainOutcome::Trained
+}
+
+/// What the trainer does next after an attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrainNext {
+    /// Same config again after `delay_ms` (RM `retryTimeMs`; KMD sleeps).
+    RetrySame {
+        delay_ms: u32,
+    },
+    /// Next attempt uses the fallback config (FALLBACK_CONFIG bit set).
+    FallbackAttempt,
+    Done(TrainOutcome),
+}
+
+/// DPLib `EvoMainLink::train` loop state (`dp_evoadapter.cpp:1356-1675`).
+/// `link_bw`/`lanes` mutate only via [`advance_train`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrainState {
+    pub lanes: u32,
+    pub link_bw: u32,
+    pub orig_link_bw: u32,
+    pub train_type: TrainType,
+    pub fec_requested: bool,
+    /// Total attempts issued (fallback attempts included).
+    pub attempt: u32,
+    /// Calls made for the current config (reset on fallback; cap 3).
+    pub retries: u32,
+    pub cr_rbr_fallback_count: u32,
+}
+
+impl TrainState {
+    pub const fn new(lanes: u32, link_bw: u32, train_type: TrainType, fec_requested: bool) -> Self {
+        Self {
+            lanes,
+            link_bw,
+            orig_link_bw: link_bw,
+            train_type,
+            fec_requested,
+            attempt: 0,
+            retries: 0,
+            cr_rbr_fallback_count: 0,
+        }
+    }
+    /// (cmd, data) for the current attempt; FALLBACK bit set after attempt 0.
+    pub fn attempt_words(&self) -> Result<(u32, u32), PlanError> {
+        dp_ctrl_words_full(
+            self.lanes,
+            self.link_bw,
+            self.train_type,
+            self.fec_requested,
+            self.attempt > 0,
+        )
+    }
+    pub const fn lane_count(&self) -> u32 {
+        self.lanes
+    }
+    pub const fn link_bw_code(&self) -> u32 {
+        self.link_bw
+    }
+}
+
+const fn lower_rate_code(link_bw: u32) -> Option<u32> {
+    // DP1 DPCD ladder descending (`ctrl0073dp.h:519-524`); DP2 128b/132b
+    // codes are outside this ladder (OQ-10).
+    match link_bw {
+        0x1e => Some(0x14),
+        0x14 => Some(0x0a),
+        0x0a => Some(0x06),
+        _ => None,
+    }
+}
+
+const fn valid_lane_floor(mut lanes: u32) -> u32 {
+    // DPLib: decrement until valid lane count (`dp_evoadapter.cpp:1622-1625`).
+    while lanes != 0 && lanes != 1 && lanes != 2 && lanes != 4 && lanes != 8 {
+        lanes -= 1;
+    }
+    lanes
+}
+
+/// `lowerConfig(false)`: rate down if possible, else lanes/2; false at 0
+/// (`dp_linkconfig.cpp:36-73`).
+fn lower_config_rate_first(st: &mut TrainState) -> bool {
+    if let Some(r) = lower_rate_code(st.link_bw) {
+        st.link_bw = r;
+    } else {
+        st.lanes /= 2;
+    }
+    st.lanes != 0
+}
+
+/// `lowerConfig(true)`: lanes/2 (1 lane wraps to 4 at the lower rate);
+/// false when lanes reach 0.
+fn lower_config_lanes_first(st: &mut TrainState) -> bool {
+    if st.lanes == 1 {
+        if let Some(r) = lower_rate_code(st.link_bw) {
+            st.lanes = 4;
+            st.link_bw = r;
+        } else {
+            st.lanes = 0;
+        }
+    } else {
+        st.lanes /= 2;
+    }
+    st.lanes != 0
+}
+
+/// Advance the training loop after one DP_CTRL attempt, exactly per
+/// `dp_evoadapter.cpp:1510-1675`: success ends (status rules); failure
+/// retries the same config while RM asks (`retryTimeMs > 0`, < 3 calls),
+/// then falls back — CR failure lowers rate (at RBR, lanes from
+/// CR_DONE_LANE at the original rate, ≤3 rounds), EQ failure lowers
+/// lanes (rate instead when no lane passed CR); disconnected or
+/// no-fallback policy stops immediately.
+pub fn advance_train(
+    st: &mut TrainState,
+    status_success: bool,
+    retry_ms: u32,
+    err: u32,
+    allow_fallback: bool,
+) -> TrainNext {
+    st.attempt = st.attempt.saturating_add(1);
+    st.retries = st.retries.saturating_add(1);
+    if status_success {
+        let o = classify_train_outcome(true, err, st.fec_requested);
+        if o == TrainOutcome::TrainedFecDisabled {
+            st.fec_requested = false;
+        }
+        return TrainNext::Done(o);
+    }
+    if retry_ms > 0 && st.retries < MAX_DP_CTRL_ATTEMPTS {
+        return TrainNext::RetrySame { delay_ms: retry_ms };
+    }
+    if !allow_fallback || err & DP_ERR_DISCONNECTED != 0 {
+        return TrainNext::Done(TrainOutcome::Failed);
+    }
+    let cr_done = (err >> DP_ERR_CR_DONE_LANE_SHIFT) & 0xf;
+    let mut fell_back = false;
+    if err & DP_ERR_CLOCK_RECOVERY != 0 {
+        if st.link_bw != 0x06 {
+            fell_back = lower_config_rate_first(st);
+        } else {
+            // At RBR: lanes = CR_DONE_LANE↓, else half the lanes, rate restored.
+            let mut lanes = valid_lane_floor(cr_done);
+            if lanes == 0 {
+                lanes = valid_lane_floor(st.lanes / 2);
+            }
+            if lanes == 0 {
+                return TrainNext::Done(TrainOutcome::Failed);
+            }
+            st.lanes = lanes;
+            st.link_bw = st.orig_link_bw;
+            st.cr_rbr_fallback_count = st.cr_rbr_fallback_count.saturating_add(1);
+            fell_back = st.cr_rbr_fallback_count < MAX_RBR_FALLBACK_TRIES;
+            if !fell_back {
+                return TrainNext::Done(TrainOutcome::Failed);
+            }
+        }
+    }
+    if err & DP_ERR_CHANNEL_EQUALIZATION != 0 {
+        if cr_done == 0 {
+            fell_back = st.link_bw != 0x06 && lower_config_rate_first(st);
+        } else {
+            fell_back = lower_config_lanes_first(st);
+        }
+    }
+    if !fell_back {
+        return TrainNext::Done(TrainOutcome::Failed);
+    }
+    // FLT/NLT failure retries as NORMAL training (`dp_connectorimpl.cpp:7296`).
+    st.train_type = TrainType::Normal;
+    st.retries = 0;
+    TrainNext::FallbackAttempt
+}
+
 /// Packet-size guard for OD_PACKET steps (header or explicit size).
 pub const fn od_packet_size_ok(packet_size: u32) -> bool {
     packet_size != 0 && packet_size as usize <= MAX_OD_PACKET
@@ -867,6 +1269,10 @@ mod tests {
             gcp_packet: [0xA5; MAX_OD_PACKET],
             avi_packet: [0x5A; MAX_OD_PACKET],
             supervisor: SupervisorMode::FullRmInternal,
+            sink_power_on_before_lt: false,
+            fec_requested: false,
+            post_lt_adjust_supported: false,
+            train_type: TrainType::Normal,
         }
     }
 
@@ -898,6 +1304,9 @@ mod tests {
         assert_eq!(CMD_SPECIFIC_SET_OD_PACKET_CTRL, 0x730289);
         assert_eq!(CMD_SYSTEM_ARM_LIGHTWEIGHT_SUPERVISOR, 0x73012f);
         assert_eq!(CMD_SET_SOR_FLUSH_MODE, 0x50700457);
+        assert_eq!(CMD_DP_NOTIFY_LT, 0x73138f);
+        assert_eq!(CMD_DP_CONFIGURE_FEC, 0x73137a);
+        assert_eq!(CMD_DP_AUXCH_CTRL, 0x731341);
         assert_eq!(NV04_DISPLAY_COMMON, 0x73);
         assert_eq!(NVC670_DISPLAY, 0xc670);
     }
@@ -1024,7 +1433,7 @@ mod tests {
         assert_eq!(u32b(&fl, 12), 0x5);
     }
 
-    const ALL_KINDS: [StepKind; 27] = [
+    const ALL_KINDS: [StepKind; 33] = [
         StepKind::AllocDisplayCommon,
         StepKind::AllocNvc670Display,
         StepKind::GetNumHeads,
@@ -1037,11 +1446,16 @@ mod tests {
         StepKind::DfpAudioDisable,
         StepKind::AssignSor,
         StepKind::SorFlushEnter,
+        StepKind::AuxSinkPowerD0,
+        StepKind::NotifyLtStart,
         StepKind::MainLinkPowerDown,
         StepKind::OdPacketGcpAvMuteEnable,
         StepKind::DpCtrlTrain,
+        StepKind::NotifyLtEnd,
+        StepKind::AuxPostLtAdjust,
         StepKind::SorFlushExit,
         StepKind::MainLinkPowerUp,
+        StepKind::ConfigureFec,
         StepKind::VerifyLinkConfig,
         StepKind::MonitorPowerOn,
         StepKind::OdPacketAviEnable,
@@ -1052,6 +1466,7 @@ mod tests {
         StepKind::RbMainLinkPowerDown,
         StepKind::RbDpCtrlDisableLinkConfig,
         StepKind::RbSorFlushExit,
+        StepKind::RbAuxSinkPowerD3,
     ];
 
     #[test]
@@ -1120,6 +1535,11 @@ mod tests {
         let aud = p.index_of(StepKind::DfpAudioDisable).unwrap();
         assert!(mute < aud && aud < a && a < dc, "audio < assign < train");
         assert!(gcp_on < dc && dc < avi && avi < gcp_off, "GCP/AVI window");
+        let ns = p.index_of(StepKind::NotifyLtStart).unwrap();
+        let ne = p.index_of(StepKind::NotifyLtEnd).unwrap();
+        assert!(ns < dc && dc < ne, "NOTIFY_LT brackets training");
+        assert!(p.index_of(StepKind::AuxSinkPowerD0).is_none());
+        assert!(p.index_of(StepKind::ConfigureFec).is_none());
         // Allocs + RO queries precede every mutating step.
         let first_mut = p
             .kinds()
@@ -1196,10 +1616,11 @@ mod tests {
         let rb = rollback_plan(&p, &done);
         // Reverse: DP_CTRL disable-link, GCP disable, main-link down.
         // (Audio/assign intentionally have no rollback step.)
-        assert_eq!(rb.len, 3);
+        assert_eq!(rb.len, 4);
         assert_eq!(rb.steps[0].kind, StepKind::RbDpCtrlDisableLinkConfig);
         assert_eq!(rb.steps[1].kind, StepKind::RbOdPacketDisable);
         assert_eq!(rb.steps[2].kind, StepKind::RbMainLinkPowerDown);
+        assert_eq!(rb.steps[3].kind, StepKind::NotifyLtEnd);
         assert_eq!(rb.steps[0].arg, DP_CMD_DISABLE_LINK_CONFIG);
         // Nothing completed -> empty rollback.
         assert_eq!(rollback_plan(&p, &[false; MAX_STEPS]).len, 0);
@@ -1214,6 +1635,143 @@ mod tests {
         assert!(!dp_ctrl_should_retry(1 << 31, MAX_DP_CTRL_ATTEMPTS - 1));
         assert!(!dp_ctrl_should_retry(1 << 30, 0), "invalid-param: no retry");
         assert!(!dp_ctrl_should_retry(0, 0));
+    }
+
+    #[test]
+    fn notify_and_fec_layouts_and_aux_write() {
+        let mut n = [0u8; DpNotifyLtParams::SIZE];
+        DpNotifyLtParams {
+            subdevice: 0,
+            display_id: 0x800,
+            lt_in_progress: true,
+        }
+        .encode(&mut n);
+        assert_eq!(u32b(&n, 4), 0x800);
+        assert_eq!(n[8], 1);
+        let mut f = [0u8; ConfigureFecParams::SIZE];
+        ConfigureFecParams {
+            subdevice: 0,
+            display_id: 0x800,
+            enable: true,
+        }
+        .encode(&mut f);
+        assert_eq!(f[8], 1);
+        // AUX write: cmd=AUX|WRITE @12, addr=0x600 @16, data[0]=D0 @20, size0 @36.
+        let mut a = [0u8; 48];
+        encode_aux_write_u8(0x800, DPCD_SET_POWER_ADDR, DPCD_SET_POWER_D0, &mut a);
+        assert_eq!(u32b(&a, 4), 0x800);
+        assert_eq!(u32b(&a, 12), 1 << 3);
+        assert_eq!(u32b(&a, 16), 0x600);
+        assert_eq!(a[20], 1);
+        assert_eq!(u32b(&a, 36), 0);
+    }
+
+    #[test]
+    fn conditional_steps_follow_inputs() {
+        let mut inp = good_inputs();
+        inp.sink_power_on_before_lt = true;
+        inp.fec_requested = true;
+        inp.post_lt_adjust_supported = true;
+        let p = plan_sequence(&inp).unwrap();
+        let aux = p.index_of(StepKind::AuxSinkPowerD0).unwrap();
+        let ns = p.index_of(StepKind::NotifyLtStart).unwrap();
+        let dc = p.index_of(StepKind::DpCtrlTrain).unwrap();
+        let ne = p.index_of(StepKind::NotifyLtEnd).unwrap();
+        let post = p.index_of(StepKind::AuxPostLtAdjust).unwrap();
+        let fec = p.index_of(StepKind::ConfigureFec).unwrap();
+        let ver = p.index_of(StepKind::VerifyLinkConfig).unwrap();
+        assert!(aux < ns && ns < dc && dc < ne && ne < post && post < fec && fec < ver);
+        assert_eq!(p.steps[aux].arg2, DPCD_SET_POWER_D0 as u32);
+        assert_eq!(p.steps[aux].cmd(), CMD_DP_AUXCH_CTRL);
+        assert_eq!(p.steps[dc].arg & DP_CMD_ENABLE_FEC, DP_CMD_ENABLE_FEC);
+        // FAST / NO_TRAINING flag selection.
+        let mut inp2 = good_inputs();
+        inp2.train_type = TrainType::Fast;
+        let p2 = plan_sequence(&inp2).unwrap();
+        let dc2 = p2.index_of(StepKind::DpCtrlTrain).unwrap();
+        assert_ne!(p2.steps[dc2].arg & DP_CMD_FAST_LINK_TRAINING, 0);
+    }
+
+    #[test]
+    fn train_state_machine_mirrors_dplib() {
+        // Success judged by status only: err!=0 still Trained.
+        let mut st = TrainState::new(4, 0x1e, TrainType::Normal, false);
+        assert_eq!(
+            advance_train(&mut st, true, 0, 1 << 5, true),
+            TrainNext::Done(TrainOutcome::Trained)
+        );
+        // FEC err on success clears FEC.
+        let mut st = TrainState::new(4, 0x1e, TrainType::Normal, true);
+        assert_eq!(
+            advance_train(&mut st, true, 0, DP_ERR_ENABLE_FEC, true),
+            TrainNext::Done(TrainOutcome::TrainedFecDisabled)
+        );
+        assert!(!st.fec_requested);
+        // RetrySame while retryTimeMs>0, max 3 calls per config, then fallback.
+        let mut st = TrainState::new(4, 0x1e, TrainType::Normal, false);
+        assert_eq!(
+            advance_train(&mut st, false, 7, DP_ERR_CLOCK_RECOVERY, true),
+            TrainNext::RetrySame { delay_ms: 7 }
+        );
+        assert_eq!(
+            advance_train(&mut st, false, 7, DP_ERR_CLOCK_RECOVERY, true),
+            TrainNext::RetrySame { delay_ms: 7 }
+        );
+        assert_eq!(
+            advance_train(&mut st, false, 7, DP_ERR_CLOCK_RECOVERY, true),
+            TrainNext::FallbackAttempt
+        );
+        assert_eq!(st.link_bw_code(), 0x14, "CR fail lowers rate first");
+        let (cmd, _) = st.attempt_words().unwrap();
+        assert_ne!(cmd & DP_CMD_FALLBACK_CONFIG, 0);
+        // Disconnected: no fallback.
+        let mut st = TrainState::new(4, 0x1e, TrainType::Normal, false);
+        assert_eq!(
+            advance_train(&mut st, false, 0, DP_ERR_DISCONNECTED, true),
+            TrainNext::Done(TrainOutcome::Failed)
+        );
+        // No-fallback policy stops.
+        let mut st = TrainState::new(4, 0x1e, TrainType::Normal, false);
+        assert_eq!(
+            advance_train(&mut st, false, 0, DP_ERR_CLOCK_RECOVERY, false),
+            TrainNext::Done(TrainOutcome::Failed)
+        );
+        // EQ fail with CR-done lanes lowers lanes only.
+        let mut st = TrainState::new(4, 0x1e, TrainType::Normal, false);
+        let eq = DP_ERR_CHANNEL_EQUALIZATION | (4 << DP_ERR_CR_DONE_LANE_SHIFT);
+        assert_eq!(
+            advance_train(&mut st, false, 0, eq, true),
+            TrainNext::FallbackAttempt
+        );
+        assert_eq!((st.lane_count(), st.link_bw_code()), (2, 0x1e));
+        // EQ fail, zero CR lanes: lowers rate.
+        let mut st = TrainState::new(4, 0x1e, TrainType::Normal, false);
+        assert_eq!(
+            advance_train(&mut st, false, 0, DP_ERR_CHANNEL_EQUALIZATION, true),
+            TrainNext::FallbackAttempt
+        );
+        assert_eq!((st.lane_count(), st.link_bw_code()), (4, 0x14));
+        // CR fail at RBR: lanes from CR_DONE_LANE at original rate.
+        let mut st = TrainState::new(4, 0x06, TrainType::Normal, false);
+        let cr = DP_ERR_CLOCK_RECOVERY | (2 << DP_ERR_CR_DONE_LANE_SHIFT);
+        assert_eq!(
+            advance_train(&mut st, false, 0, cr, true),
+            TrainNext::FallbackAttempt
+        );
+        assert_eq!((st.lane_count(), st.link_bw_code()), (2, 0x06));
+        // Rate ladder exhausts: 8.10->5.40->2.70->1.62 then lanes 4->2->1->fail.
+        let mut st = TrainState::new(4, 0x1e, TrainType::Normal, false);
+        for want in [0x14u32, 0x0a, 0x06] {
+            assert_eq!(
+                advance_train(&mut st, false, 0, DP_ERR_CLOCK_RECOVERY, true),
+                TrainNext::FallbackAttempt
+            );
+            assert_eq!(st.link_bw_code(), want);
+        }
+        // FAST failure falls back as NORMAL.
+        let mut st = TrainState::new(4, 0x1e, TrainType::Fast, false);
+        let _ = advance_train(&mut st, false, 0, DP_ERR_CLOCK_RECOVERY, true);
+        assert_eq!(st.train_type, TrainType::Normal);
     }
 
     #[test]

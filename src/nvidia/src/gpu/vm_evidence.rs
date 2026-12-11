@@ -12,6 +12,19 @@ pub const MAX_DIAGNOSTIC_TAGS: usize = 10;
 pub const MAX_DDI_TAGS: usize = 32;
 pub const MAX_KD_DDI_NAMES: usize = 9;
 
+/// Gate-5 journal summary from the binary dump format
+/// (`display::gate5_journal::decode_journal`): the write-ahead ring
+/// the KMD flushes on seal/stop. Re-exported here so evidence
+/// tooling has one entry point for both ring shapes.
+pub use super::display::gate5_journal::JournalDecode;
+
+/// Decode a gate-5 binary journal dump (chronological 16-byte
+/// entries). `hung_step_id()` on the result names the step an
+/// unclosed write-ahead intent belongs to.
+pub fn decode_gate5_journal(bytes: &[u8]) -> JournalDecode {
+    super::display::gate5_journal::decode_journal(bytes)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KdDdiCount {
     pub name: &'static str,
@@ -302,6 +315,17 @@ pub struct VmEvidenceReport {
     pub latest_visibility_true: Option<u32>,
     pub estimated_lost_visibility_records: Option<u32>,
     pub hang_signature: bool,
+    /// Gate-5 journal text records (`G5Rb`/`G5Jnl`/`G5Fail`) seen in
+    /// the ring; see `update_gate5` for the field packing.
+    pub g5_records: u32,
+    pub g5_failures: u32,
+    pub g5_last_step_id: Option<u32>,
+    pub g5_last_status: Option<u32>,
+    pub g5_last_elapsed_ms: Option<u32>,
+    pub g5_sealed_status: Option<u32>,
+    /// Step whose checkpoint intent has no matching outcome yet:
+    /// the text-ring bisect answer when the binary dump is absent.
+    pub g5_unclosed_step_id: Option<u32>,
     pub tags: [TagCount; MAX_TAGS],
     pub tag_len: usize,
     pub diagnostic_tags: [DiagnosticTag; MAX_DIAGNOSTIC_TAGS],
@@ -373,6 +397,13 @@ impl VmEvidenceReport {
         latest_visibility_true: None,
         estimated_lost_visibility_records: None,
         hang_signature: false,
+        g5_records: 0,
+        g5_failures: 0,
+        g5_last_step_id: None,
+        g5_last_status: None,
+        g5_last_elapsed_ms: None,
+        g5_sealed_status: None,
+        g5_unclosed_step_id: None,
         tags: [TagCount::EMPTY; MAX_TAGS],
         tag_len: 0,
         diagnostic_tags: [DiagnosticTag::EMPTY; MAX_DIAGNOSTIC_TAGS],
@@ -675,6 +706,41 @@ fn display_mut(report: &mut VmEvidenceReport, id: u32) -> Option<&mut DisplayEvi
     Some(entry)
 }
 
+/// Fold one gate-5 journal text record into the report. Packing
+/// (`gate5_rollback_model::klog_fields`): `a = step_id |
+/// status_code << 16`, `b = elapsed_ms`, `c = completed_mask`,
+/// `d = budget_remaining_ms`. Tags: `G5Rb` undo outcomes, `G5Jnl`
+/// checkpoints (intent+outcome) and seal, `G5Fail` failures/holds.
+/// An intent (status 0) opens `g5_unclosed_step_id`; the matching
+/// step's outcome closes it — the text-only hang bisect.
+fn update_gate5(report: &mut VmEvidenceReport, tag: &[u8], a: Option<u32>, b: Option<u32>) {
+    if !matches!(tag, b"G5Rb" | b"G5Jnl" | b"G5Fail") {
+        return;
+    }
+    report.g5_records = report.g5_records.saturating_add(1);
+    if tag == b"G5Fail" {
+        report.g5_failures = report.g5_failures.saturating_add(1);
+    }
+    let Some(a) = a else {
+        return;
+    };
+    let step_id = a & 0xffff;
+    let status = (a >> 16) & 0xffff;
+    report.g5_last_step_id = Some(step_id);
+    report.g5_last_status = Some(status);
+    report.g5_last_elapsed_ms = b;
+    if status == 0 {
+        report.g5_unclosed_step_id = Some(step_id);
+    } else {
+        if report.g5_unclosed_step_id == Some(step_id) {
+            report.g5_unclosed_step_id = None;
+        }
+        if (6..=8).contains(&status) {
+            report.g5_sealed_status = Some(status);
+        }
+    }
+}
+
 fn nonzero_status(report: &mut VmEvidenceReport, status: Option<u32>) {
     if status.is_some_and(|value| value != 0) {
         report.nonzero_status_records = report.nonzero_status_records.saturating_add(1);
@@ -720,6 +786,7 @@ pub fn decode(bytes: &[u8]) -> VmEvidenceReport {
         let d = field(record, 3);
         update_ddi(&mut report, record, [a, b, c, d]);
         update_diagnostic_tag(&mut report, record, [a, b, c, d]);
+        update_gate5(&mut report, record.tag, a, b);
         match record.tag {
             b"DdiCnt1" => {
                 set_ddi_counter_sample(&mut report, 0, [a, b, c, d]);
@@ -1141,5 +1208,40 @@ mod tests {
             Some(0x780)
         );
         assert_eq!(report.nonzero_status_records, 1);
+    }
+
+    #[test]
+    fn gate5_text_records_bisect_hang_and_seal() {
+        // a = step | status<<16. Checkpoint intent for PublishCore
+        // (forward 9) with no outcome => unclosed = 9.
+        let hung = decode(
+            b"G5Jnl a=0x10009 b=0x2a c=0x1ff d=0x1388\nG5Jnl a=0x9 b=0x2a c=0x1ff d=0x1388\n",
+        );
+        assert_eq!(hung.g5_records, 2);
+        assert_eq!(hung.g5_last_step_id, Some(9));
+        assert_eq!(hung.g5_last_status, Some(0));
+        assert_eq!(hung.g5_last_elapsed_ms, Some(0x2a));
+        assert_eq!(hung.g5_unclosed_step_id, Some(9));
+        assert_eq!(hung.g5_sealed_status, None);
+        // Outcome closes it; seal + failure fold in.
+        let done = decode(
+            b"G5Jnl a=0x9 b=0x2a c=0x1ff d=0x1388\nG5Jnl a=0x10009 b=0x40 c=0x3ff d=0x1388\nG5Fail a=0x50015 b=0x50 c=0x3ff d=0x1000\nG5Jnl a=0x6001e b=0x60 c=0x3ff d=0x1000\n",
+        );
+        assert_eq!(done.g5_records, 4);
+        assert_eq!(done.g5_failures, 1);
+        assert_eq!(done.g5_unclosed_step_id, None);
+        assert_eq!(done.g5_sealed_status, Some(6)); // SealedClean
+        assert_eq!(done.g5_last_step_id, Some(30));
+        // No G5 records: fields stay at defaults.
+        let plain = decode(b"ProbeOK a=0x1 b=0x2 c=0x3 d=0x4\n");
+        assert_eq!(plain.g5_records, 0);
+        assert_eq!(plain.g5_unclosed_step_id, None);
+    }
+
+    #[test]
+    fn gate5_binary_dump_delegation_decodes() {
+        let d = decode_gate5_journal(&[]);
+        assert_eq!(d.valid_entries, 0);
+        assert_eq!(d.hung_step_id(), None);
     }
 }

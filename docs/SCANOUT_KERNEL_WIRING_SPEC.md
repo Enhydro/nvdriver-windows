@@ -1,0 +1,280 @@
+# Scanout kernel wiring spec (G5-5 follow-up)
+
+**[A]** Static analysis and clean-room specification only; no VM execution
+(`[VM]`), no hardware execution (`[H]`), and no kernel edits in this
+ticket. This document maps the pure `ScanoutSession` /
+`ScanoutAlloc` / `IsoProgram` model ([`SCANOUT_SURFACE_MODEL.md`](SCANOUT_SURFACE_MODEL.md))
+onto the existing `kernel-wddm` DDI handlers, states exactly which
+NTSTATUS terminates the observed 29,920-call visible-FALSE retry loop and
+why, and reconciles the surface address/pitch/format fields with the G5-1
+ISO context-DMA descriptors and the G5-2 window-channel method batches.
+All handler behavior below is read from the merged tree (`ebf32a1`); line
+numbers are `file:line` in that tree. **[A]**
+
+## Wiring principle: DDIs succeed, hardware waits
+
+**[A]** dxgkrnl requires the VidPn DDIs to confirm state transitions; the
+session's residency gate must therefore never surface as a DDI failure.
+The rule for every handler below is: return the confirming SUCCESS and
+defer the *programming* (latch/kick/light-up) until the session reports
+ready. `ScanoutError::NotResident` means "hold, do not fail the DDI".
+Only null contexts/arguments and truly unowned source ids fail with
+`STATUS_INVALID_PARAMETER` (`0xC000000D`). `STATUS_SUCCESS` is
+`0x00000000` ([`lib.rs`](../src/common/abi/src/lib.rs:80)). **[A]**
+
+## Per-DDI wiring
+
+### `DxgkDdiCommitVidPn` — always SUCCESS, record only
+
+**[A]** Today `dxgk_ddi_commit_vid_pn`
+([`dxgk.rs`](../kernel-wddm/src/dxgk.rs:3048)) delegates to
+`kmdod::vidpn::commit_vidpn`
+([`vidpn.rs`](../kernel-wddm/src/dxgk/kmdod/vidpn.rs:588)), which logs
+`KdCommitF`/`KdCommitR` and unconditionally returns SUCCESS. Proposed
+wiring: call `session.commit(affected_vid_pn_source_id)` under
+`state_lock` (PASSIVE_LEVEL, existing pattern) and keep returning SUCCESS
+regardless — the commit validates topology, never an address [D], and
+gating it would deadlock a clean boot. `D3DDDI_ID_ALL` already folds to
+source 0 in both `commit_ready` and `session.resolve`. No other change. **[A]**
+
+### `DxgkDdiSetVidPnSourceAddress` — accept, latch iff resident, kick iff latched
+
+**[A]** Today [`dxgk.rs:2801`](../kernel-wddm/src/dxgk.rs:2801) records
+`flip_primary` metadata, consults `present_gate.consult_kick()`
+(deny-by-default proof), and latches `note_address` on success (`KdAddrGt`
+change-only). Proposed wiring, in order: (1) parse the existing
+`DxgkArgSetVidPnSourceAddress` as today; (2) `session.set_address(id,
+segment, address)` — `Ok` keeps the current latch path; `NotResident`
+holds the address as unlatched-pending and still returns SUCCESS (the
+latch is re-driven when VidMm reports residency, then programs at the
+next vblank); `BadSource` returns `INVALID_PARAMETER`; (3) the EVO kick
+(gate 5, behind `hw_gate` Allow plus the Core/Window interlock) runs only
+for a latched, resident source, translating the latched address through
+the reconciliation map below; (4) keep the `consult_kick` proof. The KMD
+lead wires `note_resident` into the VidMm create/paging/eviction hooks. **[A]**
+
+### `DxgkDdiSetVidPnSourceAddressMpo3` — one plane only, placeholder out
+
+**[A]** Today [`dxgk.rs:2866`](../kernel-wddm/src/dxgk.rs:2866) calls
+`flip_primary(id, 2, 0, plane_count, ...)` — segment 2, address 0 is a
+placeholder that cannot describe a surface. Proposed: `plane_count == 1`
+follows the base-address path above (the single plane's address/pitch
+parse once the argument layout past the current 4-dword header subset is
+verified against the WDK — UNVERIFIED today); `plane_count > 1` fails
+closed with `INVALID_PARAMETER` as defense in depth (`query_hw_caps`
+already advertises `max_planes = 1`, so `CheckMultiPlaneOverlaySupport3`
+is the primary reject point and this DDI should never receive more). **[A]**
+
+### `DxgkDdiSetVidPnSourceVisibility` — FALSE always succeeds, TRUE defers
+
+**[A]** Today [`dxgk.rs:2901`](../kernel-wddm/src/dxgk.rs:2901) returns
+`NtStatus::from_nv_status(display.set_visibility(...))`: ids 0-3 yield
+SUCCESS, id ≥ 4 (including `D3DDDI_ID_ALL` = `0xFFFFFFFF`) yields
+`INVALID_PARAMETER` today. The argument struct carries only
+`vid_pn_source_id` + `visible` ([`dxgk.rs:526-530`](../kernel-wddm/src/dxgk.rs:526)).
+Proposed: fold `D3DDDI_ID_ALL` to source 0, then
+`session.set_visibility`. FALSE always returns SUCCESS (idempotent sink;
+repeats are no-ops). TRUE returns SUCCESS when latched+resident, and
+SUCCESS-with-deferred-light-up otherwise (the source lights at the first
+latched resident vblank) — there is no documented retry status for
+visibility, so failing TRUE cannot be the correct transient behavior
+(KMD-lead decision recorded here). Keep the `SetVisC/D/E/I`, `QcsC`,
+`FlipVis` counters; they discriminate the loop hypotheses below. **[A]**
+
+### `DxgkDdiPresent` / `DxgkDdiPresentToHwQueue` — SUCCESS, no fake flips
+
+**[A]** Today `dxgk_ddi_present` ([`dxgk.rs:4329`](../kernel-wddm/src/dxgk.rs:4329))
+logs the argument words and advances the DMA cursor with a NOP, and
+`dxgk_ddi_present_to_hw_queue` ([`dxgk.rs:4392`](../kernel-wddm/src/dxgk.rs:4392))
+logs and returns SUCCESS. Proposed: keep SUCCESS; feed
+`session.queue_flip` only after (a) Present's first argument is proven to
+be the adapter context (`present_gate::note_present` is explicitly NOT
+YET CALLED for this reason — dereferencing it today risks UB), and (b)
+the allocation-list to address/pitch/format decode is verified against
+the target WDK header. Until both hold, no flip is submitted from this
+path. **[A]**
+
+### `DxgkDdiControlInterrupt` v1/v2/v3 + VSYNC — close the starvation loop
+
+**[A]** The v1 handler ([`dxgk.rs:5960`](../kernel-wddm/src/dxgk.rs:5960))
+and v2 handler ([`dxgk.rs:3134`](../kernel-wddm/src/dxgk.rs:3134)) both
+mirror enables through `present_gate.note_control`, but only the
+display-only path (`kmdod_control_interrupt`,
+[`kmdod.rs:166-174`](../kernel-wddm/src/dxgk/kmdod.rs:166)) starts the 60 Hz
+vsync timer ([`vsync.rs`](../kernel-wddm/src/dxgk/kmdod/vsync.rs:104)); a
+CRTC_VSYNC enable arriving through v1 never starts any tick (hypothesis H2
+in [`SETVIS_LOOP_ANALYSIS.md`](SETVIS_LOOP_ANALYSIS.md)). Proposed: v1
+type-3 enables start the same timer; at gate 5 the timer is replaced by
+the real head ISR driving `session.vblank` through the
+`vblank_notify_model` hardware chain, and each flip latch emits the
+CRTC_VSYNC completion (`DxgkCbNotifyInterrupt` + DPC) the MMIO-flip
+contract requires. VSYNC must keep generating while invisible [D]. **[A]**
+
+### `DxgkDdiQueryCurrentFence` — progress dependency (H3)
+
+**[A]** The handler ([`dxgk.rs:6774`](../kernel-wddm/src/dxgk.rs:6774))
+reports `last_completed_fence` per node. DWM cannot retire presents
+against a never-advancing fence, which recycles the blank/commit loop
+independently of any visibility status. Proposed wiring: advance
+`last_completed_fence` as DMA/flips genuinely retire (scheduler lead);
+no session change — the session only guarantees that a retired completion
+implies a hardware latch of a resident surface. **[A]**
+
+### TDR reset/restart and stop/remove — session follows the rollback order
+
+**[A]** `DxgkDdiResetFromTimeout` runs `session.tdr_reset` for every owned
+source (pending queue + completions discarded and counted, latched
+address/visibility/commit/residency preserved so the head keeps scanning)
+plus the existing `present_gate.note_tdr(true)` lifecycle step, inside the
+[`GATE5_ROLLBACK.md`](GATE5_ROLLBACK.md) order (disarm vblank chain, mask
+interrupts, blank, prove quiescence, tear down channels, then free ISO
+ctxdma/notifier/surface — the session never frees).
+`DxgkDdiRestartFromTimeout` re-runs the forward sequence from scratch; the
+session is re-driven by the fresh DDI stream. Stop/remove runs
+`session.teardown` per source before the existing `reset_for_restart`. **[A]**
+
+## Which status terminates the 29,920× FALSE loop, and why
+
+**[A]** Guest evidence (orchestrator-supplied): `SetVisN` total 0x74e0,
+every call `visible=FALSE`, 133 `FlipVis` rows all `req=0`, explorer
+Application Hang, no TDR/bugcheck. The terminating return for the
+visibility DDI itself is `STATUS_SUCCESS` (`0x00000000`) for every id the
+miniport owns (sources 0-3 and `D3DDDI_ID_ALL` folded to 0);
+`STATUS_INVALID_PARAMETER` (`0xC000000D`) is reserved for null
+context/args and truly unowned ids. Whether that single change ends the
+storm depends on which hypothesis holds — the status, the mechanism, and
+the discriminator for each: **[A]**
+
+- **H1 (ID_ALL blanks rejected): terminating status is the fix.** Today an
+  `ID_ALL` blank returns `0xC000000D`, so dxgkrnl never observes its blank
+  request confirmed and re-issues it — the retry loop is the unconfirmed
+  blank itself. After the fold, every blank returns `0x0`, the blank is
+  confirmed, and dxgkrnl's VidPn state machine advances past "blank
+  source" instead of re-issuing. (The re-issue-until-confirmed mechanism
+  is inferred [A] from the loop structure plus the fact that only failure
+  statuses are actionable to dxgkrnl on this DDI; dxgkrnl's exact retry
+  policy is private and OPEN.) Discriminator: `SetVisC` FAll bucket
+  growing while F0/F1 stay flat. Whether dxgkrnl sends `ID_ALL` here at
+  all is UNVERIFIED until that bucket is observed. **[A]**
+- **H2 (VSYNC starvation): no status fixes it; progress does.** The loop
+  persists with every DDI already returning SUCCESS because no vsync tick
+  or flip completion ever retires. It terminates when the ControlInterrupt
+  wiring above generates VSYNC (timer from the v1 path now, head ISR at
+  gate 5) and flip latches complete. Discriminator: v1 type-3 enables with
+  no v2 counterpart, `SetVisI` gaps at timeout/vsync cadence. **[A]**
+- **H3 (fence stall): terminates when the fence advances.** Same
+  SUCCESS-everywhere shape; the unblock is `QueryCurrentFence` progress,
+  not a visibility status. Discriminator: present-call counts vs frozen
+  fence in the same run. **[A]**
+
+**[A]** Net: land the `ID_ALL`→SUCCESS fold (it is correct under every
+hypothesis — an owned-id blank must confirm), then read the
+`SetVisC/D/E/I` + `QcsC` + `KdAddrGt`/`KdCommitR` buckets from one guest
+run to see whether H2/H3 progress work is additionally required. A status
+change alone terminates only the H1 variant; claiming otherwise would be
+a guess about dxgkrnl internals. **[A]**
+
+## Field reconciliation: G5-5 ↔ G5-1 ctxdma ↔ G5-2 window methods
+
+**[A]** Three models meet at the first flip. G5-1 (branch
+`wt/g5-1-evo-alloc`, `evo_channel_model.rs:662-685`, ISO ctxdma
+descriptors) binds one whole-VRAM context DMA per framebuffer kind:
+`IsoCtxDma { handle, target: VRAM, access: RDWR, start: 0, limit:
+ram_bytes - 1 }`, programmed via `SET_CONTEXT_DMA_ISO(0)` + `SET_OFFSET(0)
+= addr >> 8`, with RM requiring 4 KiB-aligned ISO/NISO ctxdmas. G5-2 (on
+main, [`evo_method_stream.rs`](../src/nvidia/src/gpu/display/evo_method_stream.rs))
+takes `LinearXrgb { context_dma, byte_offset, pitch_bytes }` (struct at
+line 121) and emits
+the C67E batch (`0x240` handle, `0x260` `byte_offset >> 8`, `0x230`
+`pitch >> 6`, `0x22c` format `0xe6`). The G5-5 row of the map: **[A]**
+
+| G5-5 field | G5-1 (ctxdma) | G5-2 (method batch) | C67E method |
+|---|---|---|---|
+| `ScanoutAlloc.base` (FB addr, ≥1024-aligned) | `start = 0` ⇒ `byte_offset = base - 0` | `byte_offset` | `SET_OFFSET(0)` `0x260` = `byte_offset >> 8` |
+| RM handle (KMD-owned) | `IsoCtxDma.handle` (KMD-chosen, nouveau-style) | `context_dma` | `SET_CONTEXT_DMA_ISO(0)` `0x240` |
+| `pitch_bytes` (7680) | — (kind object carries VRAM/RDWR) | `pitch_bytes` | `SET_PLANAR_STORAGE(0)` `0x230` = `pitch >> 6` |
+| `nv_params_format` (5 formats) | framebuffer-kind selection | X8R8G8B8-only (`0xe6`) | `SET_PARAMS` `0x22c` |
+| `is_programmable` → `note_resident` | channel/ctxdma lifetime (sequencer) | "ready and resident" precondition | latch gate (program only while resident) |
+
+**[A]** `IsoProgram { ctx_dma, offset_units, pitch_units, format }` is the
+pure seam between the rows: `context_dma = ctx_dma`, `byte_offset =
+offset_units << 8`, `pitch_bytes = pitch_units << 6`, format word direct.
+Agreed everywhere: pitch 7680 (120 × 64 B), units ≤ `0x1fff`, pitch ≥
+width × 4, offset < 2^40, ctxdma 0 = disable. Deltas requiring a
+decision: **[A]**
+
+1. **Offset alignment: 1024 B (G5-5) vs 256 B (G5-2 builder,
+   `evo_window`) vs 4 KiB ctxdma (G5-1/RM).** The 1024 B rule is the open
+   nvkms assert before the shared `>> 8` conversion; the 256 B checks
+   accept strictly more. Rule for the KMD: supply ≥ 1024-byte-aligned
+   offsets (4 KiB FB allocations satisfy all three consumers).
+   Follow-up: tighten the two 256 B checks to 1024 B. **[A]**
+2. **Format coverage: 5-entry table (G5-5) vs X-only builder (G5-2).**
+   dxgkrnl primaries are typically B8G8R8A8 (the `0xCF` row of the G5-5
+   table), but the G5-2 first-modeset vector programs X8R8G8B8 (`0xE6`)
+   only. Integration decision: extend the builder to the requested
+   primary format or convert the primary; on-screen correctness of every
+   row is UNVERIFIED until a VM run either way. **[A]**
+3. **Residency/lifetime seam.** `ScanoutAlloc.is_programmable` feeds
+   `session.note_resident`; the G5-6 forward plan holds the same
+   resources as step-6 `AllocIsoResources` (ISO ctxdma, notifier DMA,
+   pinned surface), and rollback frees surface pin (step 7) and ISO
+   ctxdma (step 9) only after channel teardown (step 5) — matching the
+   session rule that TDR/teardown never free. **[A]**
+4. **Window instance.** Session source 0, G5-2 `Route.window`, and the G5-1
+   channel instance must name the same window; instances come from the RM
+   `windowPresentMask` static-info query, never hardcoded — live values
+   UNVERIFIED until the RM route runs. **[A]**
+5. **G5-1 D1 (`pbTargetAperture` 2→3)** is the pushbuffer-registration
+   path and orthogonal to the scanout surface, but the gate-5 kick
+   depends on that fix for coherent rings. No field interaction. **[A]**
+
+## Locking, IRQL, and stack notes
+
+**[A]** Every session consult is pure (no locks, no blocking, scalar
+locals plus fixed structs) with a trivial stack footprint, so the
+PASSIVE_LEVEL pattern stays: consult under `state_lock` via
+`lock_raise_to_dpc` exactly like the existing `present_gate` calls. The
+miniport advertises `FlipOnVSyncMmIo`, so `SetVidPnSourceAddress` may run
+at DIRQL for flips: the DIRQL path must use a DIRQL-safe consult (no
+pageable locks, no paged-pool touch) — the KMD lead owns that pattern;
+this spec only notes that the model side already satisfies it. No new
+klog tags are proposed; the existing change-only records (`KdAddrGt`,
+`KdCommitR`, `SetVisC/D/E/I`, `QcsC`, `FlipVis`, `GateKick`) carry the
+needed discrimination. **[A]**
+
+## Open questions (wiring-specific; never guess)
+
+1. dxgkrnl's exact blank-retry policy (which failure re-issues
+   `SetVisibility(FALSE)`, at what cadence): private scheduler behavior,
+   inferred from guest counters only. OPEN.
+2. Whether dxgkrnl ever sends `D3DDDI_ID_ALL` to visibility/address DDIs:
+   UNVERIFIED until the `SetVisC` FAll bucket is observed on a guest.
+3. TRUE-visibility while unlatched/non-resident: this spec proposes
+   SUCCESS-with-deferred-light-up; failing it has no documented retry
+   status. KMD-lead decision. UNVERIFIED.
+4. `SetVidPnSourceAddressMpo3` layout past the 4-dword header subset:
+   UNVERIFIED; single-plane address parse waits on the WDK proof.
+5. `DxgkDdiPresent` first-argument identity (adapter context?):
+   UNVERIFIED in-repo; queue feeding waits on the proof. No fake flips.
+6. DIRQL-safe session consult pattern for MMIO flips: model side ready,
+   KMD lock pattern owned by the KMD lead. OPEN.
+7. Live window instance, ctxdma handles, and RM route values: UNVERIFIED
+   until the GSP-RM path runs on the target VM.
+8. B8G8R8A8 primary support in the method builder: integration decision
+   (item 2 above). UNVERIFIED on hardware either way.
+9. Live `[VM]`/`[H]` execution of any wired path: none performed;
+   offline `[A]`/`[V]` only. UNVERIFIED.
+
+## See also
+
+- [`SCANOUT_SURFACE_MODEL.md`](SCANOUT_SURFACE_MODEL.md) — the session,
+  placement, and ISO model this spec wires. **[A]**
+- [`SETVIS_LOOP_ANALYSIS.md`](SETVIS_LOOP_ANALYSIS.md) — H1-H5 hypotheses
+  and guest-bucket decision table. **[A]**
+- [`EVO_METHOD_STREAM.md`](EVO_METHOD_STREAM.md) — G5-2 C67D/C67E method
+  batches and open questions. **[A]**
+- [`GATE5_ROLLBACK.md`](GATE5_ROLLBACK.md) — TDR/stop undo order the
+  session reset plugs into. **[A]**
+- [`DISPLAY_SCANOUT_CONTRACT.md`](DISPLAY_SCANOUT_CONTRACT.md) — WDK
+  paging/present/flip-cap contract. **[A]**

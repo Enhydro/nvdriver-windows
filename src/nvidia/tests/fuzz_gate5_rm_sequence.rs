@@ -9,9 +9,10 @@
 //! never panic; every encoder writes exactly its pinned size.
 
 use nv_win_core::gpu::display::gate5_rm_sequence_model::{
-    can_issue_at_code, dp_ctrl_err_clean, dp_ctrl_should_retry, min_gate, plan_sequence,
-    rollback_plan, DfpAssignSorParams, Gate, PlanError, SequenceInputs, SetOdPacketParams,
-    StepClass, StepKind, SupervisorMode, MAX_OD_PACKET, MAX_STEPS,
+    advance_train, can_issue_at_code, classify_train_outcome, dp_ctrl_err_clean,
+    dp_ctrl_should_retry, min_gate, plan_sequence, rollback_plan, DfpAssignSorParams, Gate,
+    PlanError, SequenceInputs, SetOdPacketParams, StepClass, StepKind, SupervisorMode, TrainNext,
+    TrainOutcome, TrainState, TrainType, MAX_OD_PACKET, MAX_STEPS,
 };
 
 struct XorShift(u64);
@@ -33,7 +34,7 @@ impl XorShift {
     }
 }
 
-const ALL_KINDS: [StepKind; 27] = [
+const ALL_KINDS: [StepKind; 33] = [
     StepKind::AllocDisplayCommon,
     StepKind::AllocNvc670Display,
     StepKind::GetNumHeads,
@@ -61,6 +62,12 @@ const ALL_KINDS: [StepKind; 27] = [
     StepKind::RbMainLinkPowerDown,
     StepKind::RbDpCtrlDisableLinkConfig,
     StepKind::RbSorFlushExit,
+    StepKind::AuxSinkPowerD0,
+    StepKind::NotifyLtStart,
+    StepKind::NotifyLtEnd,
+    StepKind::AuxPostLtAdjust,
+    StepKind::ConfigureFec,
+    StepKind::RbAuxSinkPowerD3,
 ];
 
 fn random_inputs(rng: &mut XorShift) -> SequenceInputs {
@@ -82,6 +89,11 @@ fn random_inputs(rng: &mut XorShift) -> SequenceInputs {
         } else {
             SupervisorMode::FullRmInternal
         },
+        sink_power_on_before_lt: rng.next_u64() & 1 == 1,
+        fec_requested: rng.next_u64() & 1 == 1,
+        post_lt_adjust_supported: rng.next_u64() & 1 == 1,
+        train_type: [TrainType::Normal, TrainType::Fast, TrainType::NoTraining]
+            [rng.below(3) as usize],
     }
 }
 
@@ -127,6 +139,18 @@ fn fuzz_planner_invariants() {
         assert!(plan
             .index_of(StepKind::DisarmLightweightSupervisor)
             .is_some());
+        let ns = plan.index_of(StepKind::NotifyLtStart).unwrap();
+        let dc2 = plan.index_of(StepKind::DpCtrlTrain).unwrap();
+        let ne2 = plan.index_of(StepKind::NotifyLtEnd).unwrap();
+        assert!(ns < dc2 && dc2 < ne2, "NOTIFY_LT must bracket training");
+        assert_eq!(
+            plan.index_of(StepKind::ConfigureFec).is_some(),
+            inp.fec_requested
+        );
+        assert_eq!(
+            plan.index_of(StepKind::AuxSinkPowerD0).is_some(),
+            inp.sink_power_on_before_lt
+        );
         // Rollback of any prefix: kinds are rollback kinds, gate-5 only.
         let cut = (rng.below(plan.len as u64 + 1)) as usize;
         let mut done = [false; MAX_STEPS];
@@ -143,6 +167,9 @@ fn fuzz_planner_invariants() {
                     | StepKind::RbMainLinkPowerDown
                     | StepKind::RbDpCtrlDisableLinkConfig
                     | StepKind::RbSorFlushExit
+                    | StepKind::RbAuxSinkPowerD3
+                    | StepKind::NotifyLtEnd
+                    | StepKind::ConfigureFec
             ));
             assert_eq!(min_gate(s.kind), Gate::Gate5);
         }
@@ -206,6 +233,49 @@ fn fuzz_rejections_are_typed() {
             // Unknown gate codes issue nothing at all.
             assert!(!can_issue_at_code(k, 0));
             assert!(!can_issue_at_code(k, 6));
+        }
+    }
+}
+
+#[test]
+fn fuzz_train_state_machine_terminates() {
+    let mut rng = XorShift::new(0x7157_4d41);
+    for _ in 0..2000 {
+        let lanes = [1u32, 2, 4, 8][rng.below(4) as usize];
+        let bw = [0x06u32, 0x0a, 0x14, 0x1e][rng.below(4) as usize];
+        let mut st = TrainState::new(
+            lanes,
+            bw,
+            [TrainType::Normal, TrainType::Fast, TrainType::NoTraining][rng.below(3) as usize],
+            rng.next_u64() & 1 == 1,
+        );
+        // Random outcome stream must terminate (bounded attempts) and
+        // never panic; words must stay well-formed.
+        for _ in 0..64 {
+            let _ = st.attempt_words();
+            let status_ok = rng.next_u64() & 1 == 1;
+            let retry_ms = if rng.next_u64() & 1 == 1 {
+                0
+            } else {
+                rng.below(50) as u32
+            };
+            let err = rng.next_u64() as u32;
+            let allow = rng.next_u64() & 1 == 1;
+            match advance_train(&mut st, status_ok, retry_ms, err, allow) {
+                TrainNext::Done(o) => {
+                    assert_eq!(
+                        o,
+                        classify_train_outcome(
+                            status_ok,
+                            err,
+                            st.fec_requested || o == TrainOutcome::TrainedFecDisabled
+                        )
+                    );
+                    break;
+                }
+                TrainNext::RetrySame { .. } | TrainNext::FallbackAttempt => {}
+            }
+            assert!(st.lanes == 0 || matches!(st.lanes, 1 | 2 | 4 | 8));
         }
     }
 }
