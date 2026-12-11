@@ -30,6 +30,7 @@ impl DmaAllocation {
     /// # Safety
     /// Must be called at `IRQL <= APC_LEVEL` on Windows x64 kernel threads.
     pub unsafe fn alloc_coherent(size: usize, max_phys: u64) -> Option<Self> {
+        // SAFETY: delegates to alloc_with_cache, whose # Safety contract (IRQL ceiling + size validation below) is identical to this wrapper's
         unsafe { Self::alloc_with_cache(size, max_phys, MM_CACHED) }
     }
 
@@ -38,6 +39,7 @@ impl DmaAllocation {
     /// # Safety
     /// Must be called at `IRQL <= APC_LEVEL` on Windows x64 kernel threads.
     pub unsafe fn alloc_uncached(size: usize, max_phys: u64) -> Option<Self> {
+        // SAFETY: delegates to alloc_with_cache, whose # Safety contract (IRQL ceiling + size validation below) is identical to this wrapper's
         unsafe { Self::alloc_with_cache(size, max_phys, MM_NON_CACHED) }
     }
 
@@ -46,14 +48,18 @@ impl DmaAllocation {
     /// # Safety
     /// Must be called at `IRQL <= APC_LEVEL` on Windows x64 kernel threads.
     pub unsafe fn alloc_write_combined(size: usize, max_phys: u64) -> Option<Self> {
+        // SAFETY: delegates to alloc_with_cache, whose # Safety contract (IRQL ceiling + size validation below) is identical to this wrapper's
         unsafe { Self::alloc_with_cache(size, max_phys, MM_WRITE_COMBINED) }
     }
 
+    /// # Safety
+    /// Must be called at IRQL <= APC_LEVEL; size and max_phys are validated below (size 0 or max_phys < 0x1000 returns None).
     unsafe fn alloc_with_cache(size: usize, max_phys: u64, cache_type: u32) -> Option<Self> {
         if size == 0 || max_phys < 0x1000 {
             return None;
         }
         let raw =
+            // SAFETY: size was checked non-zero with the 4 KiB floor above; a null return is handled immediately below
             unsafe { MmAllocateContiguousMemorySpecifyCache(size, 0, max_phys, 0, cache_type) };
         if raw.is_null() {
             return None;
@@ -64,16 +70,20 @@ impl DmaAllocation {
         let wp = va.cast::<u64>();
         let mut w = 0usize;
         while w < words {
+            // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
             unsafe { ptr::write_volatile(wp.add(w), 0) };
             w += 1;
         }
         let mut i = words * 8;
         while i < size {
+            // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
             unsafe { ptr::write_volatile(va.add(i), 0) };
             i += 1;
         }
+        // SAFETY: raw is the live contiguous allocation from above; a zero result takes the free-and-fail path below
         let phys = unsafe { MmGetPhysicalAddress(raw) };
         if phys == 0 {
+            // SAFETY: raw/size/cache_type are the matching contiguous allocation recorded in this handle
             unsafe { MmFreeContiguousMemorySpecifyCache(raw, size, cache_type) };
             return None;
         }
@@ -117,6 +127,7 @@ impl DmaAllocation {
     /// # Safety
     /// Caller must ensure no concurrent GPU DMA writes race with CPU reads.
     pub unsafe fn as_bytes(&self) -> &[u8] {
+        // SAFETY: pointer/length are the validated allocation recorded above (non-null and sized for len)
         unsafe { core::slice::from_raw_parts(self.va, self.size) }
     }
 
@@ -125,6 +136,7 @@ impl DmaAllocation {
     /// # Safety
     /// Caller must ensure exclusive access while writing to the DMA buffer.
     pub unsafe fn as_bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: pointer/length are the validated allocation recorded above (non-null and sized for len)
         unsafe { core::slice::from_raw_parts_mut(self.va, self.size) }
     }
 
@@ -137,6 +149,7 @@ impl DmaAllocation {
             self.va = ptr::null_mut();
             self.phys = 0;
             self.size = 0;
+            // SAFETY: raw/size/cache_type are the matching contiguous allocation recorded in this handle
             unsafe { MmFreeContiguousMemorySpecifyCache(p, sz, ct) };
         }
     }

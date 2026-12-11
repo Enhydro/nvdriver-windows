@@ -253,6 +253,48 @@ software reference executor:
   negative/huge positions (visibility/clip consistency, bounds),
   and the cursor plan state machine (set/show/hide/move sequences,
   visible-implies-programmed invariant, deterministic replay).
+- `first_workload_model` (P-Muse-15): fault injection at every one of the
+  10 `WorkloadStage`s on fresh buffers plus a seeded random 48-run
+  fault sequence over reused buffers (rollback-to-zero invariant:
+  undone prefix exactly the reversed completed stages,
+  `gsp_handles_left == 0`, `hw_queues_left == 0`, no live vidmm alloc;
+  completed runs assert the full report digests); byte-identical
+  outcomes across fresh buffer pairs per stage; `run_tdr_path` on
+  dirty and fresh buffers converging to the same recovered report.
+- `irq_demux_model` (P-Muse-15): `IrqTreeMode::for_arch` totality
+  oracle over all 11 `ArchFamily`s; `classify` over 512 random
+  snapshots (full/huge/small/empty mask words) against an independent
+  event-family oracle (claim/count consistency, adapter seam
+  totality `to_submit_notify`/`to_hw_notification`/
+  `to_present_interrupt`); `ack_and_rearm_steps` determinism, step
+  bounds, zero steps when `NotOurs`, register-offset oracle;
+  `IrqRing` enqueue/dequeue accounting over 200 snapshots under
+  overflow (classified == dequeued + queued + dropped at every step).
+- `dma_sg_iommu_model` (P-Muse-15): `DmaMask::from_bits` domain
+  (0..70) and `covers` oracle over overflow-edge base/len pairs;
+  `max_phys_bits_for_arch_aperture` over every family x aperture;
+  `SgExtent::new` zero/misaligned/overflow oracle; hostile
+  `ScatterGatherList::push` sequences (capacity 64, DMA-mask and
+  GPU-limit refusals never grow the list); `coalesce_sg_runs` exact
+  coverage with page-aligned sorted disjoint spans, fail-closed
+  `CapacityExceeded` on outputs 0..5, deterministic replay;
+  `map_sg_into_gmmu` round-trip (lookup + unmap) against a real
+  `PageTableBuilder`, plus misaligned/zero-length spans, misaligned
+  and VA-window-overflow bases, and tiny write buffers. One known
+  panic is recorded below (`DmaMask::covers(0, 0)`).
+- `panel_edp_psr_model` (P-Muse-15): `validate_timings` oracle over
+  256 random timing sets (sanity cap + T12 floor) with
+  `PanelSequencer` `BadTimings` agreement; full legal power walk
+  incl. the T12 cooldown gate; random panel/PSR event sequences
+  (seeded replay equality of encoded op logs and end state, retry
+  budget and plan-length bounds, hostile `Rect` extremes incl.
+  negative origins); PSR caps gating for PSR1/PSR2 `Enable`, PSR2
+  selective-update payload exactness, zero-area dirty-rect no-op;
+  brightness domain/nits saturation and `plan_brightness_ramp`
+  monotonicity + exact landing + `PlanFull`/`ZeroStep`/
+  `OutOfRange` paths; plan encoders against hand-built absurd
+  lengths (`usize::MAX`) at output sizes 0..64; `stream_pbn_edp`
+  positivity over hostile clock/bpp/rate/lanes/FEC inputs.
 - `dxbc` (P-Muse-9): `parse_container` / `decode_container` /
   `decode_shader` over random buffers (lengths `0..=2048` sampled,
   corrupt DXBC headers/totals/counts, tiny output buffers), plus
@@ -314,7 +356,13 @@ reproducers now run as ordinary tests in `fuzz_decoders.rs`:
 Any future decoder panic should be added the same way: first as an
 `#[ignore = "known panic: ..."]` reproducer, then un-ignored with the fix.
 
-No open known-panic reproducers remain in the fuzz suites.
+One open known-panic reproducer remains (P-Muse-15, routed to the
+`dma_sg_iommu_model` owner; not fixed here because model sources are
+outside this ticket's ownership):
+
+| Site | Minimal input | Failure | Test |
+|---|---|---|---|
+| `dma_sg_iommu_model::DmaMask::covers` | `DmaMask::default_pci().covers(0, 0)` | `attempt to subtract with overflow` at `dma_sg_iommu_model.rs:114` (`end == 0`, so `end - 1` underflows; release builds wrap to `u64::MAX`) | `dma_mask_covers_zero_zero_probe` (`#[ignore]`) |
 
 ## Design notes
 

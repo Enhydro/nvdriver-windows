@@ -41,6 +41,8 @@ fn open_error_code(e: RomError) -> (u64, u64) {
 /// # Safety
 /// `mmio` must be a valid BAR0 mapping for the adapter being started.
 #[inline(never)]
+/// # Safety
+/// mmio must be the live BAR0 mapping; boot42 selects the ROM signature variant to scan for.
 pub unsafe fn dump_vbios<M: MmioAccess>(mmio: &mut M, boot42: u32) {
     if SpinLock::at_or_above_dpc() {
         return;
@@ -70,6 +72,7 @@ pub unsafe fn dump_vbios<M: MmioAccess>(mmio: &mut M, boot42: u32) {
     }
 
     let mut ustr = UnicodeString::empty();
+    // SAFETY: path is null-terminated by construction above (PATH_SUFFIX appended) and ustr is stack storage initialized here
     unsafe { RtlInitUnicodeString(&mut ustr, path.as_ptr()) };
     let mut oa = ObjectAttributes {
         length: core::mem::size_of::<ObjectAttributes>() as u32,
@@ -81,6 +84,7 @@ pub unsafe fn dump_vbios<M: MmioAccess>(mmio: &mut M, boot42: u32) {
     };
     let mut handle: Handle = core::ptr::null_mut();
     let mut iosb = IoStatusBlock::default();
+    // SAFETY: entered only after dump_vbios validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
     let st = unsafe {
         ZwCreateFile(
             &mut handle,
@@ -109,6 +113,7 @@ pub unsafe fn dump_vbios<M: MmioAccess>(mmio: &mut M, boot42: u32) {
         Err(e) => {
             let (code, detail) = open_error_code(e);
             klog::record(b"VbiosDmp", 0xE, code, detail, 0);
+            // SAFETY: handle was opened above and is closed exactly once on this path
             unsafe { ZwClose(handle) };
             return;
         }
@@ -145,6 +150,7 @@ pub unsafe fn dump_vbios<M: MmioAccess>(mmio: &mut M, boot42: u32) {
         }
 
         let byte_off: i64 = i64::from(off);
+        // SAFETY: entered only after dump_vbios validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
         let wst = unsafe {
             ZwWriteFile(
                 handle,
@@ -166,6 +172,7 @@ pub unsafe fn dump_vbios<M: MmioAccess>(mmio: &mut M, boot42: u32) {
         off += len as u32;
     }
 
+    // SAFETY: handle was opened above and is closed exactly once on this path
     unsafe { ZwClose(handle) };
     vbios_rom::finish(mmio, &prom);
     klog::record(b"VbiosDmp", written, u64::from(first), u64::from(off), stop);

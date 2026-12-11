@@ -27,11 +27,13 @@ extern "system" fn DriverEntry(
     driver_object: *mut DriverObject,
     registry_path: *const UnicodeString,
 ) -> NtStatusRaw {
+    // SAFETY: the OS loader passes valid DriverObject/registry pointers at DriverEntry; see the entry-point contract
     unsafe { initialize_miniport_driver(driver_object, registry_path) }.raw()
 }
 
 #[panic_handler]
 fn kernel_panic(info: &PanicInfo<'_>) -> ! {
     let line = info.location().map_or(0usize, |l| l.line() as usize);
+    // SAFETY: bugcheck is the terminal panic action; arguments are compile-time constants except the panic line number
     unsafe { KeBugCheckEx(NVWIN_PANIC_BUGCHECK, line, 0, 0, 0) }
 }

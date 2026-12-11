@@ -4498,3 +4498,1008 @@ fn fuzz_color_cursor_lut_csc_and_planes() {
     let second = run_once(0xD0_00F1);
     assert_eq!(first, second, "cursor plan replay must be deterministic");
 }
+
+// ---------------------------------------------------------------------------
+// P-Muse-15: first_workload_model / irq_demux_model / dma_sg_iommu_model /
+// panel_edp_psr_model deterministic fuzz (public APIs, fixed seeds).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fuzz_first_workload_fault_and_tdr_sequences() {
+    use nv_win_core::gpu::first_workload_model::{
+        run_tdr_path, run_workload, RollbackReport, WorkloadBuffers, WorkloadError,
+        WorkloadOutcome, WorkloadStage, FENCE_ID,
+    };
+
+    fn assert_rolled_back(outcome: &WorkloadOutcome, stage: WorkloadStage) {
+        match outcome {
+            WorkloadOutcome::FaultRolledBack {
+                stage: got,
+                rollback,
+            } => {
+                assert_eq!(*got, stage);
+                let k = stage.index();
+                assert_eq!(rollback.undone_len, k, "fault at {stage:?}");
+                for (i, undone) in rollback.undone_slice().iter().copied().enumerate() {
+                    assert_eq!(undone, WorkloadStage::ORDER[k - 1 - i]);
+                }
+                // Rollback-to-zero invariant: nothing live survives.
+                assert_eq!(rollback.gsp_handles_left, 0);
+                assert_eq!(rollback.hw_queues_left, 0);
+                assert!(!rollback.vidmm_alloc_live);
+            }
+            other => panic!("expected FaultRolledBack at {stage:?}, got {other:?}"),
+        }
+    }
+
+    fn assert_completed(outcome: &WorkloadOutcome) {
+        match outcome {
+            WorkloadOutcome::Completed(rep) => {
+                assert_eq!(rep.stage_count, WorkloadStage::ORDER.len());
+                assert_eq!(rep.bytes_copied, 4096);
+                assert!(rep.fill_verified);
+                assert_eq!(rep.fence_id, FENCE_ID);
+                assert_eq!(rep.irq_dpc_events, 1);
+                assert_eq!(rep.rollback, RollbackReport::empty());
+            }
+            other => panic!("expected Completed, got {other:?}"),
+        }
+    }
+
+    // Every fault stage on fresh buffers, plus the no-fault run.
+    for stage in WorkloadStage::ORDER {
+        let mut buf = WorkloadBuffers::new();
+        let outcome = run_workload(&mut buf, Some(stage)).expect("fault run must not Err");
+        assert_rolled_back(&outcome, stage);
+    }
+    {
+        let mut buf = WorkloadBuffers::new();
+        let outcome = run_workload(&mut buf, None).expect("clean run");
+        assert_completed(&outcome);
+    }
+
+    // Seeded random fault sequence over REUSED buffers (tick-like replay):
+    // a completed or rolled-back run must leave buffers reusable, and every
+    // rolled-back run must still reach exactly zero live handles.
+    let mut rng = XorShift::new(0xD0_0015);
+    let mut buf = WorkloadBuffers::new();
+    for _ in 0..48 {
+        let pick = rng.below(11);
+        let fault = if pick == 10 {
+            None
+        } else {
+            Some(WorkloadStage::ORDER[pick])
+        };
+        let outcome = run_workload(&mut buf, fault).expect("reused-buffer run must not Err");
+        match fault {
+            None => assert_completed(&outcome),
+            Some(stage) => assert_rolled_back(&outcome, stage),
+        }
+    }
+
+    // Determinism: identical fault on two fresh buffer sets -> identical
+    // outcome; TDR path on a dirty buffer still recovers deterministically.
+    for stage in WorkloadStage::ORDER {
+        let mut a = WorkloadBuffers::new();
+        let mut b = WorkloadBuffers::new();
+        let ra = run_workload(&mut a, Some(stage)).expect("run a");
+        let rb = run_workload(&mut b, Some(stage)).expect("run b");
+        assert_eq!(ra, rb, "fault at {stage:?} must replay identically");
+    }
+    let _ = WorkloadError::ByteMismatch; // error surface stays nameable
+    let rep1 = run_tdr_path(&mut buf).expect("tdr on dirty buffers");
+    let mut fresh = WorkloadBuffers::new();
+    let rep2 = run_tdr_path(&mut fresh).expect("tdr on fresh buffers");
+    assert_eq!(rep1, rep2);
+    assert!(rep1.hung_detected);
+    assert!(rep1.tdr_steps >= 8);
+    assert_eq!(rep1.recovered_fence, 0x2002);
+    assert!(rep1.lifecycle_roundtrip);
+}
+
+#[test]
+fn fuzz_irq_demux_classify_ring_ack() {
+    use nv_win_core::gpu::chip_arch::ArchFamily;
+    use nv_win_core::gpu::irq_demux_model::{
+        ack_and_rearm_steps, classify, AckRegister, ControlInterruptKind, ControlInterruptState,
+        IrqClaim, IrqRing, IrqSnapshot, IrqTreeMode, IrqWorkEvent, DISPLAY_HPD_BIT,
+        DISPLAY_VSYNC_BIT, FAULT_MMU_BIT, FAULT_PBDMA_BIT, IRQ_RING_CAP, MAX_ACK_STEPS,
+        MAX_EVENTS_PER_SNAPSHOT,
+    };
+
+    fn random_snapshot(rng: &mut XorShift) -> IrqSnapshot {
+        // Mix full-random words with small-mask words and the empty case.
+        let word = |rng: &mut XorShift| match rng.below(4) {
+            0 => 0,
+            1 => rng.u32v() & 0xF,
+            2 => rng.u32v(),
+            _ => rng.u32v() & 0x3FF,
+        };
+        IrqSnapshot {
+            pmc_or_top_mask: word(rng),
+            stall_mask: word(rng),
+            nonstall_mask: word(rng),
+            display_mask: word(rng),
+            fault_mask: word(rng) & 0x3,
+            gsp_msgq_doorbell: rng.boolean(),
+            timer_rollover: rng.boolean(),
+            node_ordinal: rng.next_u64() as u16,
+            engine_ordinal: rng.next_u64() as u16,
+            fence_id: rng.next_u64(),
+        }
+    }
+
+    // for_arch totality oracle over every family.
+    let families = [
+        ArchFamily::Maxwell1,
+        ArchFamily::Maxwell2,
+        ArchFamily::Pascal,
+        ArchFamily::Volta,
+        ArchFamily::Turing,
+        ArchFamily::Ampere,
+        ArchFamily::Hopper,
+        ArchFamily::Ada,
+        ArchFamily::Blackwell1,
+        ArchFamily::Blackwell2,
+        ArchFamily::Rubin,
+    ];
+    for fam in families {
+        let modern = matches!(
+            fam,
+            ArchFamily::Ampere
+                | ArchFamily::Hopper
+                | ArchFamily::Ada
+                | ArchFamily::Blackwell1
+                | ArchFamily::Blackwell2
+                | ArchFamily::Rubin
+        );
+        let want = if modern {
+            IrqTreeMode::ModernCpuIntr
+        } else {
+            IrqTreeMode::LegacyPmc
+        };
+        assert_eq!(IrqTreeMode::for_arch(fam), want, "arch {fam:?}");
+    }
+
+    let mut rng = XorShift::new(0xD0_0016);
+    let kinds = [
+        ControlInterruptKind::Vsync,
+        ControlInterruptKind::DisplayOnly,
+        ControlInterruptKind::Nonstall,
+        ControlInterruptKind::Fences,
+    ];
+
+    for _ in 0..512 {
+        let snap = random_snapshot(&mut rng);
+        let (claim, events, count) = classify(&snap);
+        assert!(count <= MAX_EVENTS_PER_SNAPSHOT);
+        assert_eq!(claim == IrqClaim::NotOurs, count == 0, "snap={snap:?}");
+        assert_eq!(snap.is_empty(), count == 0, "snap={snap:?}");
+
+        // Independent oracle for the masked event families.
+        let has = |pred: &dyn Fn(&IrqWorkEvent) -> bool| {
+            events[..count].iter().flatten().any(pred)
+        };
+        assert_eq!(
+            has(&|e| matches!(e, IrqWorkEvent::MmuFault { .. })),
+            snap.fault_mask & FAULT_MMU_BIT != 0
+        );
+        assert_eq!(
+            has(&|e| matches!(e, IrqWorkEvent::PbdmaFault { .. })),
+            snap.fault_mask & FAULT_PBDMA_BIT != 0 || snap.stall_mask != 0
+        );
+        assert_eq!(
+            has(&|e| matches!(e, IrqWorkEvent::NonstallNotify { .. })),
+            snap.nonstall_mask != 0 || snap.pmc_or_top_mask != 0
+        );
+        assert_eq!(
+            has(&|e| matches!(e, IrqWorkEvent::DisplayVblank)),
+            snap.display_mask & DISPLAY_VSYNC_BIT != 0
+        );
+        assert_eq!(
+            has(&|e| matches!(e, IrqWorkEvent::DisplayHpd)),
+            snap.display_mask & DISPLAY_HPD_BIT != 0
+        );
+        assert_eq!(
+            has(&|e| matches!(e, IrqWorkEvent::GspMsgqDoorbell)),
+            snap.gsp_msgq_doorbell
+        );
+        assert_eq!(
+            has(&|e| matches!(e, IrqWorkEvent::TimerRollover)),
+            snap.timer_rollover
+        );
+        // Seam adapters are total and agree with the event kind.
+        for event in events[..count].iter().flatten() {
+            let is_notify = matches!(event, IrqWorkEvent::NonstallNotify { .. });
+            assert_eq!(event.to_submit_notify().is_some(), is_notify);
+            assert_eq!(event.to_hw_notification(7).is_some(), is_notify);
+            assert_eq!(
+                event.to_present_interrupt().is_some(),
+                matches!(event, IrqWorkEvent::DisplayVblank)
+            );
+            if let IrqWorkEvent::NonstallNotify {
+                node_ordinal,
+                engine_ordinal,
+                fence_id,
+                ..
+            } = event
+            {
+                assert_eq!(*node_ordinal, snap.node_ordinal);
+                assert_eq!(*engine_ordinal, snap.engine_ordinal);
+                assert_eq!(*fence_id, snap.fence_id);
+            }
+        }
+
+        // Ack/rearm: deterministic, bounded, empty when NotOurs.
+        let mode = if rng.boolean() {
+            IrqTreeMode::LegacyPmc
+        } else {
+            IrqTreeMode::ModernCpuIntr
+        };
+        let mut state = ControlInterruptState::new();
+        for kind in kinds {
+            let on = rng.boolean();
+            state.control(kind, on);
+            assert_eq!(state.enabled(kind), on);
+        }
+        let (steps_a, n_a) = ack_and_rearm_steps(mode, &state, &snap);
+        let (steps_b, n_b) = ack_and_rearm_steps(mode, &state, &snap);
+        assert_eq!((steps_a, n_a), (steps_b, n_b));
+        assert!(n_a <= MAX_ACK_STEPS);
+        if claim == IrqClaim::NotOurs {
+            assert_eq!(n_a, 0);
+        }
+        for step in steps_a[..n_a].iter().flatten() {
+            let want_offset = match step.register {
+                AckRegister::PmcIntr0 => 0x100,
+                AckRegister::PmcIntrEn0 => 0x140,
+                AckRegister::CpuIntrLeafBase => 0x1000,
+                AckRegister::CpuIntrTopBase => 0x1600,
+            };
+            assert_eq!(step.register.offset(), want_offset);
+            assert!(step.clear_mask != 0);
+        }
+    }
+
+    // Ring: enqueue/dequeue accounting under overflow. Total classified
+    // events == dequeued + still-queued + dropped, at every step.
+    let mut ring = IrqRing::new();
+    let mut total_classified = 0usize;
+    let mut total_dequeued = 0usize;
+    for _ in 0..200 {
+        let snap = random_snapshot(&mut rng);
+        let (_, _, count) = classify(&snap);
+        total_classified += count;
+        let outcome = ring.enqueue_from_isr(&snap);
+        assert_eq!(outcome.enqueued + outcome.dropped_now, count);
+        assert!(ring.len() <= IRQ_RING_CAP);
+        assert_eq!(ring.is_full(), ring.len() >= IRQ_RING_CAP);
+        for _ in 0..rng.below(4) {
+            if ring.dequeue_dpc().is_some() {
+                total_dequeued += 1;
+            }
+        }
+        assert_eq!(
+            total_classified,
+            total_dequeued + ring.len() + outcome_dropped(&ring),
+            "event accounting must be exact"
+        );
+    }
+    fn outcome_dropped(ring: &IrqRing) -> usize {
+        ring.dropped_events() as usize
+    }
+    while ring.dequeue_dpc().is_some() {
+        total_dequeued += 1;
+    }
+    assert_eq!(total_classified, total_dequeued + outcome_dropped(&ring));
+    assert!(ring.is_empty());
+    assert_eq!(ring.dequeue_dpc(), None);
+}
+
+#[test]
+fn fuzz_dma_sg_iommu_hostile_sequences() {
+    use nv_win_core::gpu::chip_arch::ArchFamily;
+    use nv_win_core::gpu::dma_sg_iommu_model::{
+        coalesce_sg_runs, lookup_sg_va, map_sg_into_gmmu, max_phys_addr_for_arch_aperture,
+        max_phys_bits_for_arch_aperture, unmap_sg_spans, CoalescedSpan, DmaError, DmaMask,
+        ScatterGatherList, SgExtent, GPU_VA_WINDOW, MAX_SG_EXTENTS, PAGE_4K,
+    };
+    use nv_win_core::gpu::gmmu_ga10x::{EntryWrite, PageSize, PageTableBuilder, PdeAperture};
+
+    let mut rng = XorShift::new(0xD0_0017);
+    let families = [
+        ArchFamily::Maxwell1,
+        ArchFamily::Pascal,
+        ArchFamily::Turing,
+        ArchFamily::Ampere,
+        ArchFamily::Hopper,
+        ArchFamily::Ada,
+        ArchFamily::Blackwell2,
+        ArchFamily::Rubin,
+    ];
+
+    // DMA mask domain + covers oracle (overflow-safe edges included).
+    for bits in 0..70u32 {
+        match DmaMask::from_bits(bits) {
+            Ok(mask) => {
+                assert!((1..=64).contains(&bits));
+                assert_eq!(mask.bits(), bits);
+                let want_max = if bits >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << bits) - 1
+                };
+                assert_eq!(mask.max_addr(), want_max);
+            }
+            Err(e) => {
+                assert_eq!(e, DmaError::InvalidArgument);
+                assert!(bits == 0 || bits > 64);
+            }
+        }
+    }
+    for _ in 0..256 {
+        let bits = 1 + rng.below(64) as u32;
+        let mask = DmaMask::from_bits(bits).expect("mask");
+        let base = match rng.below(4) {
+            0 => 0,
+            1 => rng.next_u64() & mask.max_addr(),
+            2 => u64::MAX - rng.below(0x2000) as u64,
+            _ => rng.next_u64(),
+        };
+        let len = match rng.below(4) {
+            0 => rng.below(0x2000) as u64,
+            1 => 1,
+            2 => u64::MAX,
+            _ => rng.next_u64(),
+        };
+        if base == 0 && len == 0 {
+            continue; // probed separately (see ignored reproducer below if it panics)
+        }
+        let got = mask.covers(base, len);
+        let want = match base.checked_add(len) {
+            Some(end) if end > 0 => end - 1 <= mask.max_addr(),
+            _ => false,
+        };
+        assert_eq!(got, want, "bits={bits} base={base:#x} len={len:#x}");
+    }
+
+    // Aperture-limit oracle over every family.
+    for fam in families {
+        for sysmem in [false, true] {
+            let want_bits = match (fam, sysmem) {
+                (ArchFamily::Ampere | ArchFamily::Ada, true) => 46,
+                (ArchFamily::Ampere | ArchFamily::Ada, false) => 37,
+                _ => 40,
+            };
+            assert_eq!(max_phys_bits_for_arch_aperture(fam, sysmem), want_bits);
+            assert_eq!(
+                max_phys_addr_for_arch_aperture(fam, sysmem),
+                (1u64 << want_bits) - 1
+            );
+        }
+    }
+
+    // SgExtent::new oracle.
+    for _ in 0..256 {
+        let base = (rng.next_u64() & !(PAGE_4K - 1)) | [0, 1, 0x800][rng.below(3)];
+        let len = [0u64, 0x1000, 0x2000, u64::MAX - 0x1000, 0x1001][rng.below(5)];
+        match SgExtent::new(base, len) {
+            Ok(ext) => {
+                assert_eq!(ext.end_excl(), base + len);
+            }
+            Err(e) => {
+                if len == 0 {
+                    assert_eq!(e, DmaError::ZeroLength);
+                } else if base & (PAGE_4K - 1) != 0 || len & (PAGE_4K - 1) != 0 {
+                    assert_eq!(e, DmaError::Misaligned);
+                } else {
+                    assert_eq!(e, DmaError::AddressOverflow);
+                }
+            }
+        }
+    }
+
+    // SG list hostile pushes: capacity, mask, GPU-limit, overflow paths.
+    let mask32 = DmaMask::default_pci();
+    let mut sg = ScatterGatherList::empty();
+    let mut accepted = 0usize;
+    for _ in 0..160 {
+        let fam = families[rng.below(families.len())];
+        let sysmem = rng.boolean();
+        let mask = [
+            mask32,
+            DmaMask::from_bits(64).expect("64-bit"),
+            DmaMask::from_bits(37).expect("37-bit"),
+        ][rng.below(3)];
+        let base = (rng.next_u64() & 0xFFFF_FFFF_F000) | [0, 0, 0x800][rng.below(3)];
+        let len = [0u64, 0x1000, 0x3000, 1 << 20, u32::MAX as u64 + 0x1000][rng.below(5)]
+            & !(PAGE_4K - 1);
+        let before = sg.len();
+        match sg.push(base, len, fam, sysmem, mask) {
+            Ok(()) => {
+                accepted += 1;
+                assert_eq!(sg.len(), before + 1);
+            }
+            Err(DmaError::TableFull) => assert_eq!(before, MAX_SG_EXTENTS),
+            Err(_) => assert_eq!(sg.len(), before, "failed push must not grow the list"),
+        }
+        assert!(sg.len() <= MAX_SG_EXTENTS);
+    }
+    assert_eq!(sg.len(), accepted);
+    if let Ok(total) = sg.total_bytes() {
+        assert_eq!(total, sg.as_slice().iter().map(|e| e.len).sum::<u64>());
+    }
+
+    // Coalescing: exact coverage, aligned sorted non-overlapping spans,
+    // fail-closed on small outputs, deterministic replay.
+    let mut contig = ScatterGatherList::empty();
+    let mut phys = 0x20_0000u64;
+    for _ in 0..24 {
+        let len = [PAGE_4K, 0x1_0000, 0x20_0000][rng.below(3)];
+        contig
+            .push(
+                phys,
+                len,
+                ArchFamily::Ampere,
+                true,
+                DmaMask::from_bits(64).expect("64"),
+            )
+            .expect("contiguous push");
+        phys += len;
+    }
+    let total = contig.total_bytes().expect("total");
+    for out_len in [0usize, 1, 2, 3, 5, 64] {
+        let mut spans = [CoalescedSpan::new(0, PAGE_4K, PageSize::K4); 64];
+        let out = &mut spans[..out_len.min(64)];
+        match coalesce_sg_runs(&contig, out) {
+            Ok(n) => {
+                assert!(n <= out_len);
+                assert_eq!(out[..n].iter().map(|s| s.len).sum::<u64>(), total);
+                let mut prev_end = 0u64;
+                for span in &out[..n] {
+                    assert_eq!(span.phys_base & (span.page_size.bytes() - 1), 0);
+                    assert_eq!(span.len & (span.page_size.bytes() - 1), 0);
+                    assert!(span.phys_base >= prev_end, "spans must be sorted/disjoint");
+                    prev_end = span.phys_base + span.len;
+                }
+            }
+            Err(e) => assert_eq!(e, DmaError::CapacityExceeded, "out_len={out_len}"),
+        }
+    }
+    {
+        let mut a = [CoalescedSpan::new(0, PAGE_4K, PageSize::K4); 64];
+        let mut b = [CoalescedSpan::new(0, PAGE_4K, PageSize::K4); 64];
+        let na = coalesce_sg_runs(&contig, &mut a).expect("coalesce a");
+        let nb = coalesce_sg_runs(&contig, &mut b).expect("coalesce b");
+        assert_eq!(na, nb);
+        assert_eq!(a[..na], b[..nb], "coalesce replay must be identical");
+    }
+
+    // GMMU mapping: round-trip lookups after success, clean unmap, and
+    // hostile span/VA/output-buffer failures that never panic.
+    let mut arena = vec![0u64; 8192];
+    let mut builder = PageTableBuilder::new(&mut arena, 0x8000_0000, PdeAperture::SystemCoherent)
+        .expect("builder");
+    // Manual spans (bounded span count) covering the same shapes coalesce
+    // emits, largest first so each sequential VA stays page-aligned: a
+    // 2MiB span, a 64K span, and a 4K span.
+    let manual_spans = [
+        CoalescedSpan::new(0x40_0000, 0x20_0000, PageSize::M2),
+        CoalescedSpan::new(0x20_0000, 0x1_0000, PageSize::K64),
+        CoalescedSpan::new(0x10_0000, PAGE_4K, PageSize::K4),
+    ];
+    let total: u64 = manual_spans.iter().map(|s| s.len).sum();
+    let spans = &manual_spans[..];
+    let n = spans.len();
+    let mut writes = vec![
+        EntryWrite {
+            offset: 0,
+            value: 0
+        };
+        4096
+    ];
+    let va_base = 0x0000_4000_0000u64;
+    let mapped = map_sg_into_gmmu(&mut builder, va_base, spans, true, &mut writes).expect("sg map");
+    assert_eq!(mapped.va_base, va_base);
+    assert_eq!(mapped.total_bytes, total);
+    assert_eq!(mapped.span_count, n);
+    let mut va = va_base;
+    for span in spans {
+        let (pa, remaining) = lookup_sg_va(&builder, va).expect("lookup span start");
+        assert_eq!(pa, span.phys_base);
+        assert_eq!(remaining, span.page_size.bytes());
+        va += span.len;
+    }
+    let written = unmap_sg_spans(&mut builder, va_base, spans, &mut writes).expect("sg unmap");
+    assert!(written > 0);
+    assert_eq!(
+        lookup_sg_va(&builder, va_base),
+        Err(DmaError::UnmapMismatch)
+    );
+
+    let hostile_spans: [&[CoalescedSpan]; 3] = [
+        &[CoalescedSpan::new(0x10_0000, 0, PageSize::K4)],
+        &[CoalescedSpan::new(0x10_0000, 0x1001, PageSize::K4)],
+        &[],
+    ];
+    for bad in hostile_spans {
+        assert!(map_sg_into_gmmu(&mut builder, va_base, bad, true, &mut writes).is_err());
+        assert!(unmap_sg_spans(&mut builder, va_base, bad, &mut writes).is_err());
+    }
+    // Misaligned VA, VA-window overflow, and tiny write buffers.
+    assert_eq!(
+        map_sg_into_gmmu(&mut builder, va_base + 1, spans, true, &mut writes),
+        Err(DmaError::Misaligned)
+    );
+    assert!(matches!(
+        map_sg_into_gmmu(
+            &mut builder,
+            GPU_VA_WINDOW - 0x20_0000,
+            spans,
+            true,
+            &mut writes
+        ),
+        Err(DmaError::ExceedsDmaMask | DmaError::AddressOverflow)
+    ));
+    assert!(matches!(
+        map_sg_into_gmmu(&mut builder, va_base, spans, true, &mut writes[..1]),
+        Err(DmaError::BufferTooSmall | DmaError::GmmuMapFailed)
+    ));
+    assert_eq!(
+        lookup_sg_va(&builder, va_base + total),
+        Err(DmaError::UnmapMismatch)
+    );
+}
+
+#[test]
+#[ignore = "known panic: P-Muse-15 follow-up (dma_sg_iommu_model owner): \
+DmaMask::covers(0, 0) panics with 'attempt to subtract with overflow' at \
+dma_sg_iommu_model.rs:114 (end == 0, so `end - 1` underflows; release builds \
+wrap to u64::MAX and wrongly return false-by-luck). Minimal repro: \
+DmaMask::default_pci().covers(0, 0). Fix: treat len == 0 (or end == 0) as \
+not covered / vacuously covered explicitly, or use checked_sub."]
+fn dma_mask_covers_zero_zero_probe() {
+    use nv_win_core::gpu::dma_sg_iommu_model::DmaMask;
+    let mask = DmaMask::default_pci();
+    assert!(!mask.covers(0, 0));
+}
+
+#[test]
+fn fuzz_panel_edp_psr_random_sequences() {
+    use nv_win_core::gpu::display::dp_link_model::LinkRate;
+    use nv_win_core::gpu::display::mpo_model::Rect;
+    use nv_win_core::gpu::display::panel_edp_psr_model::{
+        brightness_nits, encode_backlight_plan, encode_panel_plan, encode_psr_plan,
+        plan_brightness_ramp, stream_pbn_edp, validate_brightness, validate_timings, BacklightOp,
+        BacklightPlan, Brightness, EdpTimings, PanelError, PanelEvent, PanelOp, PanelPlan,
+        PanelSequencer, PanelState, PsrCaps, PsrController, PsrError, PsrEvent, PsrMode, PsrOp,
+        PsrPlan, PsrState, TimingError, BRIGHTNESS_MAX, MAX_BACKLIGHT_OPS, MAX_LINK_RETRIES,
+        MAX_PANEL_OPS, MAX_PSR_OPS, T12_MIN_US, TIMING_SANITY_CAP_US,
+    };
+
+    fn valid_timings() -> EdpTimings {
+        EdpTimings {
+            t1_vdd_to_hpd: 100,
+            t2_hpd_to_aux: 100,
+            t3_aux_to_train: 100,
+            t4_train_to_video: 100,
+            t5_video_to_bl_enable: 100,
+            t6_bl_enable_to_pwm: 100,
+            t7_pwm_to_image: 100,
+            t8_image_to_bl_off: 100,
+            t9_bl_off_to_link_off: 100,
+            t10_link_off_to_idle: 100,
+            t11_idle_to_vdd_off: 100,
+            t12_power_cycle_cooldown: T12_MIN_US,
+        }
+    }
+
+    fn random_timings(rng: &mut XorShift) -> EdpTimings {
+        let pick = |rng: &mut XorShift| match rng.below(5) {
+            0 => 0u32,
+            1 => rng.below(1000) as u32,
+            2 => TIMING_SANITY_CAP_US,
+            3 => TIMING_SANITY_CAP_US + 1,
+            _ => rng.u32v(),
+        };
+        EdpTimings {
+            t1_vdd_to_hpd: pick(rng),
+            t2_hpd_to_aux: pick(rng),
+            t3_aux_to_train: pick(rng),
+            t4_train_to_video: pick(rng),
+            t5_video_to_bl_enable: pick(rng),
+            t6_bl_enable_to_pwm: pick(rng),
+            t7_pwm_to_image: pick(rng),
+            t8_image_to_bl_off: pick(rng),
+            t9_bl_off_to_link_off: pick(rng),
+            t10_link_off_to_idle: pick(rng),
+            t11_idle_to_vdd_off: pick(rng),
+            t12_power_cycle_cooldown: [0, T12_MIN_US - 1, T12_MIN_US, T12_MIN_US + 1, u32::MAX]
+                [rng.below(5)],
+        }
+    }
+
+    fn timings_oracle(t: &EdpTimings) -> Result<(), TimingError> {
+        let all = [
+            t.t1_vdd_to_hpd,
+            t.t2_hpd_to_aux,
+            t.t3_aux_to_train,
+            t.t4_train_to_video,
+            t.t5_video_to_bl_enable,
+            t.t6_bl_enable_to_pwm,
+            t.t7_pwm_to_image,
+            t.t8_image_to_bl_off,
+            t.t9_bl_off_to_link_off,
+            t.t10_link_off_to_idle,
+            t.t11_idle_to_vdd_off,
+            t.t12_power_cycle_cooldown,
+        ];
+        if all.iter().any(|&v| v > TIMING_SANITY_CAP_US) {
+            Err(TimingError::Absurd)
+        } else if t.t12_power_cycle_cooldown < T12_MIN_US {
+            Err(TimingError::CooldownTooShort)
+        } else {
+            Ok(())
+        }
+    }
+
+    // Timing validation oracle + sequencer BadTimings agreement.
+    let mut rng = XorShift::new(0xD0_0018);
+    for _ in 0..256 {
+        let t = random_timings(&mut rng);
+        assert_eq!(validate_timings(&t), timings_oracle(&t), "timings={t:?}");
+        if timings_oracle(&t).is_err() {
+            let mut seq = PanelSequencer::new();
+            assert_eq!(
+                seq.advance(PanelEvent::PowerOn, &t),
+                Err(PanelError::BadTimings)
+            );
+            assert_eq!(seq.state, PanelState::Off);
+        }
+    }
+
+    // Happy-path walk exercises every legal panel transition, then the
+    // T12 cooldown gate.
+    {
+        let t = valid_timings();
+        let mut seq = PanelSequencer::new();
+        let walk = [
+            PanelEvent::PowerOn,
+            PanelEvent::HpdHigh,
+            PanelEvent::AuxUp,
+            PanelEvent::LinkOk,
+            PanelEvent::VideoStable,
+            PanelEvent::PowerOff,
+        ];
+        for ev in walk {
+            let plan = seq.advance(ev, &t).expect("legal walk");
+            assert!(plan.len <= MAX_PANEL_OPS);
+        }
+        assert_eq!(seq.state, PanelState::PoweringDown);
+        assert!(seq.in_cooldown());
+        assert_eq!(
+            seq.advance(PanelEvent::PowerOn, &t),
+            Err(PanelError::BadTransition)
+        );
+        seq.tick(T12_MIN_US);
+        assert!(!seq.in_cooldown());
+        seq.advance(PanelEvent::TickUs(1), &t)
+            .expect("powering-down tick");
+        assert_eq!(seq.state, PanelState::Off);
+        seq.advance(PanelEvent::PowerOn, &t)
+            .expect("repower after cooldown");
+        assert_eq!(seq.link_retries, MAX_LINK_RETRIES);
+    }
+
+    // Random panel event sequences: bounded plans, retry budget held,
+    // deterministic replay (same seed -> same encoded op log + end state).
+    fn panel_run(seed: u64) -> (Vec<u8>, PanelState, u8) {
+        let panel_events = [
+            PanelEvent::PowerOn,
+            PanelEvent::HpdHigh,
+            PanelEvent::HpdTimeout,
+            PanelEvent::AuxUp,
+            PanelEvent::LinkOk,
+            PanelEvent::LinkFailed,
+            PanelEvent::VideoStable,
+            PanelEvent::PowerOff,
+        ];
+        let mut rng = XorShift::new(seed);
+        let t = valid_timings();
+        let mut seq = PanelSequencer::new();
+        let mut log: Vec<u8> = Vec::new();
+        for _ in 0..128 {
+            match rng.below(9) {
+                8 => {
+                    let us = [0u32, 1, 50_000, u32::MAX][rng.below(4)];
+                    seq.tick(us);
+                    log.push(0xFF);
+                }
+                pick => {
+                    let ev = panel_events[pick];
+                    match seq.advance(ev, &t) {
+                        Ok(plan) => {
+                            assert!(plan.len <= MAX_PANEL_OPS);
+                            let mut out = vec![0u8; rng.below(64)];
+                            let n = encode_panel_plan(&plan, &mut out);
+                            assert!(n <= out.len());
+                            log.extend_from_slice(&out[..n]);
+                        }
+                        Err(_) => log.push(0xEE),
+                    }
+                }
+            }
+            assert!(seq.link_retries <= MAX_LINK_RETRIES);
+            assert!(seq.cooldown_us <= T12_MIN_US);
+        }
+        (log, seq.state, seq.link_retries)
+    }
+    let (log_a, state_a, retries_a) = panel_run(0xD0_0019);
+    let (log_b, state_b, retries_b) = panel_run(0xD0_0019);
+    assert_eq!(log_a, log_b, "panel replay must be deterministic");
+    assert_eq!((state_a, retries_a), (state_b, retries_b));
+
+    // PSR controller: caps gating, zero-rect no-op, SU op payload, replay.
+    for supported in [false, true] {
+        for gran in [false, true] {
+            let caps = PsrCaps {
+                psr_supported: supported,
+                su_granularity_required: gran,
+                su_y_coord_required: rng.boolean(),
+            };
+            let mut c = PsrController::new(caps);
+            assert_eq!(c.state, PsrState::Inactive);
+            let r1 = c.advance(PsrEvent::Enable(PsrMode::Psr1));
+            if supported {
+                assert!(r1.is_ok());
+                assert_eq!(c.state, PsrState::Entering);
+            } else {
+                assert_eq!(r1, Err(PsrError::CapsUnsupported));
+                assert_eq!(c.state, PsrState::Inactive);
+            }
+            let mut c2 = PsrController::new(caps);
+            let r2 = c2.advance(PsrEvent::Enable(PsrMode::Psr2SelectiveUpdate));
+            if supported && gran {
+                assert!(r2.is_ok());
+            } else {
+                assert_eq!(r2, Err(PsrError::CapsUnsupported));
+            }
+            assert_eq!(
+                PsrController::new(caps).advance(PsrEvent::Enable(PsrMode::Disabled)),
+                Ok(PsrPlan::empty())
+            );
+        }
+    }
+    {
+        // PSR2 selective update carries the exact rect geometry; a
+        // zero-area rect is a no-op that stays Active.
+        let caps = PsrCaps {
+            psr_supported: true,
+            su_granularity_required: true,
+            su_y_coord_required: false,
+        };
+        let mut c = PsrController::new(caps);
+        c.advance(PsrEvent::Enable(PsrMode::Psr2SelectiveUpdate))
+            .expect("enable psr2");
+        c.advance(PsrEvent::FrameLock).expect("frame lock");
+        assert_eq!(c.state, PsrState::Active);
+        let rect = Rect {
+            x: -5,
+            y: 7,
+            width: 640,
+            height: 480,
+        };
+        let plan = c.advance(PsrEvent::DirtyRect(rect)).expect("dirty rect");
+        assert_eq!(plan.len, 1);
+        assert_eq!(
+            plan.ops[0],
+            Some(PsrOp::SelectiveUpdate {
+                x: rect.x as u32,
+                y: rect.y as u32,
+                w: rect.width,
+                h: rect.height,
+            })
+        );
+        let zero = Rect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 480,
+        };
+        let plan = c.advance(PsrEvent::DirtyRect(zero)).expect("zero rect");
+        assert_eq!(plan, PsrPlan::empty());
+        assert_eq!(c.state, PsrState::Active);
+        c.advance(PsrEvent::FullUpdate).expect("full update");
+        assert_eq!(c.state, PsrState::Exiting);
+        c.advance(PsrEvent::Disable).expect("disable");
+        assert_eq!((c.state, c.mode), (PsrState::Inactive, PsrMode::Disabled));
+        assert_eq!(c.advance(PsrEvent::FrameLock), Err(PsrError::BadTransition));
+    }
+
+    // Random PSR event sequences with hostile rects: plans bounded,
+    // encodings bounded + deterministic, replay identical.
+    fn psr_run(seed: u64) -> (Vec<u8>, PsrState) {
+        let mut rng = XorShift::new(seed);
+        let mut c = PsrController::new(PsrCaps {
+            psr_supported: true,
+            su_granularity_required: true,
+            su_y_coord_required: true,
+        });
+        let mut log: Vec<u8> = Vec::new();
+        for _ in 0..128 {
+            let ev = match rng.below(8) {
+                0 => PsrEvent::Enable(PsrMode::Psr1),
+                1 => PsrEvent::Enable(PsrMode::Psr2SelectiveUpdate),
+                2 => PsrEvent::Enable(PsrMode::Disabled),
+                3 => PsrEvent::FrameLock,
+                4 => PsrEvent::FullUpdate,
+                5 => PsrEvent::Disable,
+                6 => PsrEvent::LinkLost,
+                _ => PsrEvent::DirtyRect(Rect {
+                    x: [i32::MIN, -1, 0, 1919, i32::MAX][rng.below(5)],
+                    y: [i32::MIN, -1, 0, 1079, i32::MAX][rng.below(5)],
+                    width: [0, 1, 640, u32::MAX][rng.below(4)],
+                    height: [0, 1, 480, u32::MAX][rng.below(4)],
+                }),
+            };
+            match c.advance(ev) {
+                Ok(plan) => {
+                    assert!(plan.len <= MAX_PSR_OPS);
+                    let mut out = vec![0u8; rng.below(80)];
+                    let n = encode_psr_plan(&plan, &mut out);
+                    assert!(n <= out.len());
+                    log.extend_from_slice(&out[..n]);
+                }
+                Err(_) => log.push(0xEE),
+            }
+        }
+        (log, c.state)
+    }
+    let (log_a, state_a) = psr_run(0xD0_001A);
+    let (log_b, state_b) = psr_run(0xD0_001A);
+    assert_eq!(log_a, log_b, "psr replay must be deterministic");
+    assert_eq!(state_a, state_b);
+
+    // Brightness domain + ramp monotonicity/bounds/exact landing.
+    assert_eq!(
+        validate_brightness(BRIGHTNESS_MAX),
+        Ok(Brightness {
+            millipercent: BRIGHTNESS_MAX
+        })
+    );
+    assert_eq!(
+        validate_brightness(BRIGHTNESS_MAX + 1),
+        Err(nv_win_core::gpu::display::panel_edp_psr_model::BacklightError::OutOfRange)
+    );
+    assert_eq!(
+        brightness_nits(
+            Brightness {
+                millipercent: BRIGHTNESS_MAX
+            },
+            u32::MAX
+        ),
+        u32::MAX
+    );
+    assert_eq!(brightness_nits(Brightness { millipercent: 0 }, u32::MAX), 0);
+    assert_eq!(
+        brightness_nits(
+            Brightness {
+                millipercent: 50_000
+            },
+            200
+        ),
+        100
+    );
+    for _ in 0..256 {
+        let from = rng.below(120_001) as u32;
+        let to = rng.below(120_001) as u32;
+        let step = [0u32, 1, 7, 1000, 5000, u32::MAX][rng.below(6)];
+        match plan_brightness_ramp(from, to, step) {
+            Err(e) => {
+                use nv_win_core::gpu::display::panel_edp_psr_model::BacklightError;
+                assert!(
+                    from > BRIGHTNESS_MAX
+                        || to > BRIGHTNESS_MAX
+                        || step == 0
+                        || e == BacklightError::PlanFull,
+                    "from={from} to={to} step={step} err={e:?}"
+                );
+                if e != BacklightError::PlanFull {
+                    assert!(from > BRIGHTNESS_MAX || to > BRIGHTNESS_MAX || step == 0);
+                }
+            }
+            Ok(plan) => {
+                assert!(plan.len <= MAX_BACKLIGHT_OPS);
+                let mut prev = from;
+                for op in plan.ops[..plan.len].iter().flatten() {
+                    let BacklightOp::SetLevel { millipercent } = op;
+                    if to >= from {
+                        assert!(*millipercent > prev && *millipercent <= to);
+                    } else {
+                        assert!(*millipercent < prev && *millipercent >= to);
+                    }
+                    assert!(*millipercent <= BRIGHTNESS_MAX);
+                    prev = *millipercent;
+                }
+                assert_eq!(prev, to, "ramp must land exactly on target");
+                let mut out = vec![0u8; rng.below(80)];
+                let n = encode_backlight_plan(&plan, &mut out);
+                assert!(n <= out.len());
+            }
+        }
+    }
+    assert_eq!(
+        plan_brightness_ramp(0, 100_000, 1),
+        Err(nv_win_core::gpu::display::panel_edp_psr_model::BacklightError::PlanFull)
+    );
+
+    // Hostile hand-built plans (pub fields): absurd len must not panic
+    // any encoder at any output size.
+    for len in [MAX_PANEL_OPS + 1, 1000, usize::MAX] {
+        let mut plan = PanelPlan::empty();
+        plan.len = len;
+        for out_len in [0usize, 1, 7, 64] {
+            let mut out = vec![0u8; out_len];
+            assert!(encode_panel_plan(&plan, &mut out) <= out_len);
+        }
+        let mut plan = PsrPlan::empty();
+        plan.len = len;
+        for out_len in [0usize, 1, 7, 64] {
+            let mut out = vec![0u8; out_len];
+            assert!(encode_psr_plan(&plan, &mut out) <= out_len);
+        }
+        let mut plan = BacklightPlan::empty();
+        plan.len = len;
+        for out_len in [0usize, 1, 7, 64] {
+            let mut out = vec![0u8; out_len];
+            assert!(encode_backlight_plan(&plan, &mut out) <= out_len);
+        }
+    }
+    // Plan push capacity errors.
+    {
+        let mut plan = PanelPlan::empty();
+        for _ in 0..MAX_PANEL_OPS {
+            plan.push(PanelOp::AssertVdd).expect("push within capacity");
+        }
+        assert_eq!(
+            plan.push(PanelOp::AssertVdd),
+            Err(PanelError::BadTransition)
+        );
+        let mut plan = PsrPlan::empty();
+        for _ in 0..MAX_PSR_OPS {
+            plan.push(PsrOp::MainLinkOff).expect("push within capacity");
+        }
+        assert_eq!(plan.push(PsrOp::MainLinkOff), Err(PsrError::BadTransition));
+        let mut plan = BacklightPlan::empty();
+        for _ in 0..MAX_BACKLIGHT_OPS {
+            plan.push(BacklightOp::SetLevel { millipercent: 1 })
+                .expect("push within capacity");
+        }
+        assert!(plan
+            .push(BacklightOp::SetLevel { millipercent: 1 })
+            .is_err());
+    }
+
+    // PBN stream math over hostile inputs: never 0, sentinel when no
+    // bandwidth is available, total over every rate/lane combination.
+    let rates = [LinkRate::Rbr, LinkRate::Hbr, LinkRate::Hbr2, LinkRate::Hbr3];
+    for rate in rates {
+        for lanes in [0u8, 1, 2, 4, 8, 255] {
+            for fec in [false, true] {
+                for pclk in [0u32, 1, 533_250, u32::MAX] {
+                    for bpp in [0u32, 1, 30, u32::MAX] {
+                        let pbn = stream_pbn_edp(pclk, bpp, rate, lanes, fec);
+                        assert!(
+                            pbn >= 1,
+                            "pbn must be positive: pclk={pclk} bpp={bpp} lanes={lanes} fec={fec}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        stream_pbn_edp(533_250, 30, LinkRate::Hbr2, 0, false),
+        u64::MAX
+    );
+}

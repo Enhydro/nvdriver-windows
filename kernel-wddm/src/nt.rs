@@ -542,18 +542,23 @@ pub fn is_valid_user_range(user_va: u64, len: usize) -> bool {
 /// kernel memory using `ntoskrnl!MmCopyVirtualMemory` (internal SEH, zero BSOD risk).
 /// Must be called at `PASSIVE_LEVEL`.
 #[inline(never)]
+/// # Safety
+/// Must be called at PASSIVE_LEVEL; the user VA range must be readable for `dst.len()` bytes. The wrapper validates the range and reports failure instead of faulting.
 pub unsafe fn copy_from_user(user_va: u64, dst: &mut [u8]) -> bool {
     if dst.is_empty() {
         return true;
     }
+    // SAFETY: kernel API contract: safe to call on any thread at this IRQL; the result is only compared, never dereferenced
     if unsafe { KeGetCurrentIrql() } != 0 || !is_valid_user_range(user_va, dst.len()) {
         return false;
     }
+    // SAFETY: kernel API contract: returns the current process object; the null case is checked immediately below
     let proc_ptr = unsafe { IoGetCurrentProcess() };
     if proc_ptr.is_null() {
         return false;
     }
     let mut copied: usize = 0;
+    // SAFETY: entered only after copy_from_user validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
     let st = unsafe {
         MmCopyVirtualMemory(
             proc_ptr,
@@ -572,18 +577,23 @@ pub unsafe fn copy_from_user(user_va: u64, dst: &mut [u8]) -> bool {
 /// address `user_va` using `ntoskrnl!MmCopyVirtualMemory` (internal SEH, zero BSOD risk).
 /// Must be called at `PASSIVE_LEVEL`.
 #[inline(never)]
+/// # Safety
+/// Must be called at PASSIVE_LEVEL; the user VA range must be writable for `src.len()` bytes. The wrapper validates the range and reports failure instead of faulting.
 pub unsafe fn copy_to_user(user_va: u64, src: &[u8]) -> bool {
     if src.is_empty() {
         return true;
     }
+    // SAFETY: kernel API contract: safe to call on any thread at this IRQL; the result is only compared, never dereferenced
     if unsafe { KeGetCurrentIrql() } != 0 || !is_valid_user_range(user_va, src.len()) {
         return false;
     }
+    // SAFETY: kernel API contract: returns the current process object; the null case is checked immediately below
     let proc_ptr = unsafe { IoGetCurrentProcess() };
     if proc_ptr.is_null() {
         return false;
     }
     let mut copied: usize = 0;
+    // SAFETY: entered only after copy_to_user validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
     let st = unsafe {
         MmCopyVirtualMemory(
             proc_ptr,

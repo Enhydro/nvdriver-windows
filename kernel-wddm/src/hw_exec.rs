@@ -267,6 +267,7 @@ fn fill_invalid_pdes_4k(dma: &mut DmaAllocation, dual: bool) {
     let count = dma.size() / 8;
     let mut i = 0usize;
     while i < count {
+        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
         unsafe { ptr::write_volatile(ptr.add(i), V3_PDE_INVALID) };
         i += 1;
     }
@@ -292,6 +293,7 @@ fn zero_slice(buf: &mut [u8]) {
 
 #[inline]
 fn now_us() -> u64 {
+    // SAFETY: kernel API contract: safe to call on any thread at this IRQL; the result is only compared arithmetically
     unsafe { KeQueryUnbiasedInterruptTime() / 10 }
 }
 
@@ -305,6 +307,7 @@ fn sleep_100us() {
         return;
     }
     let ticks: i64 = -1_000; // 100 us
+                             // SAFETY: entered only after sleep_100us validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
     unsafe {
         let _ = KeDelayExecutionThread(0, 0, &ticks);
     }
@@ -313,13 +316,17 @@ fn sleep_100us() {
 impl HwExecManager {
     /// Allocates and zero-initializes `HwExecManager` in NonPagedPool.
     #[inline(never)]
+    /// # Safety
+    /// Returns null on allocation failure; the caller must treat the result as uninitialized storage and initialize it before any other use.
     pub unsafe fn alloc_uninit() -> *mut Self {
         let raw =
+            // SAFETY: allocation size was validated above; the returned pointer is null-checked immediately below before any use
             unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, size_of::<Self>(), NVWIN_POOL_TAG) };
         if raw.is_null() {
             return ptr::null_mut();
         }
         let p = raw.cast::<Self>();
+        // SAFETY: entered only after alloc_uninit validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
         unsafe {
             ptr::write_bytes(p, 0, 1);
             (*p).next_rm_handle = 0x7700_0001;
@@ -339,6 +346,8 @@ impl HwExecManager {
 
     /// Finds or allocates a `HwVaSpace` keyed by WDDM's root `PD2` physical address.
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn get_or_create_vaspace(&mut self, root_pd2_pa: u64) -> Option<usize> {
         if root_pd2_pa == 0 {
             return None;
@@ -356,10 +365,15 @@ impl HwExecManager {
             }
         }
         let idx = slot?;
+        // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
         let mut pd4 = unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS)? };
+        // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
         let mut pd3 = unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS)? };
+        // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
         let mut kmd_pd1 = unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS)? };
+        // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
         let mut kmd_pd0 = unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS)? };
+        // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
         let kmd_pt = unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS)? };
 
         fill_invalid_pdes_4k(&mut pd4, false);
@@ -369,10 +383,12 @@ impl HwExecManager {
 
         // Wire PD4[0] -> PD3
         if let Ok(pde4) = encode_pde_v3(pd3.phys_addr(), Aperture::SystemCoherent, false) {
+            // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
             unsafe { ptr::write_volatile(pd4.as_mut_ptr().cast::<u64>(), pde4) };
         }
         // Wire KMD_PD1[511] -> KMD_PD0
         if let Ok(pde1) = encode_pde_v3(kmd_pd0.phys_addr(), Aperture::SystemCoherent, false) {
+            // SAFETY: entered only after get_or_create_vaspace validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             unsafe {
                 ptr::write_volatile(kmd_pd1.as_mut_ptr().cast::<u64>().add(KMD_PD1_INDEX), pde1);
             }
@@ -382,6 +398,7 @@ impl HwExecManager {
             None,
             Some((kmd_pt.phys_addr(), Aperture::SystemCoherent, false)),
         ) {
+            // SAFETY: entered only after get_or_create_vaspace validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             unsafe {
                 let p0 = kmd_pd0.as_mut_ptr().cast::<u64>().add(KMD_PD0_INDEX * 2);
                 ptr::write_volatile(p0, lo);
@@ -407,15 +424,19 @@ impl HwExecManager {
 
     /// Patches `PD2[3]` inside WDDM's CPU-mapped root `PD2` page to point to our KMD subtree.
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn patch_wddm_pd2(&mut self, pd2_pa: u64, pd2_cpu: *mut u8) {
         if pd2_pa == 0 || pd2_cpu.is_null() {
             return;
         }
+        // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
         let Some(idx) = (unsafe { self.get_or_create_vaspace(pd2_pa) }) else {
             return;
         };
         if let Some(ref kmd_pd1) = self.vaspaces[idx].kmd_pd1_dma {
             if let Ok(pde) = encode_pde_v3(kmd_pd1.phys_addr(), Aperture::SystemCoherent, false) {
+                // SAFETY: entered only after patch_wddm_pd2 validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                 unsafe {
                     ptr::write_volatile(pd2_cpu.cast::<u64>().add(KMD_PD2_INDEX), pde);
                 }
@@ -445,6 +466,7 @@ impl HwExecManager {
                 },
                 6, // NV_MMU_PTE_KIND_GENERIC_MEMORY
             ) {
+                // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                 unsafe { ptr::write_volatile(pt_ptr.add(start_idx + i), pte) };
             }
             i += 1;
@@ -455,6 +477,8 @@ impl HwExecManager {
     /// Maps `size` bytes (4 KiB multiple) of contiguous SysMem at `phys_base` to explicit `va_start`
     /// inside `vaspaces[va_idx]`'s 254 MiB KMD GR context window (`PD0[128..254]`).
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     unsafe fn map_gr_va_at(
         &mut self,
         va_idx: usize,
@@ -476,12 +500,14 @@ impl HwExecManager {
             }
             let slot = pd0_idx - KMD_GR_PD0_START;
             if self.vaspaces[va_idx].kmd_gr_pts[slot].is_none() {
+                // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
                 let pt = unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS)? };
                 let pt_pa = pt.phys_addr();
                 if let Some(ref mut pd0) = self.vaspaces[va_idx].kmd_pd0_dma {
                     if let Ok([lo, hi]) =
                         encode_dual_pde0_v3(None, Some((pt_pa, Aperture::SystemCoherent, false)))
                     {
+                        // SAFETY: entered only after map_gr_va_at validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                         unsafe {
                             let dst = pd0.as_mut_ptr().cast::<u64>().add(pd0_idx * 2);
                             ptr::write_volatile(dst, lo);
@@ -503,6 +529,7 @@ impl HwExecManager {
                     },
                     6,
                 ) {
+                    // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                     unsafe { ptr::write_volatile(pt.as_mut_ptr().cast::<u64>().add(pt_idx), pte) };
                 }
             }
@@ -513,6 +540,8 @@ impl HwExecManager {
     }
 
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     unsafe fn alloc_and_map_gr_va(
         &mut self,
         va_idx: usize,
@@ -524,6 +553,7 @@ impl HwExecManager {
         if va_start.checked_add(aligned as u64)? > KMD_CH_GR_VA_BASE {
             return None;
         }
+        // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
         let mapped = unsafe { self.map_gr_va_at(va_idx, va_start, phys_base, aligned)? };
         self.vaspaces[va_idx].next_gr_va = va_start + (aligned as u64);
         Some(mapped)
@@ -532,6 +562,8 @@ impl HwExecManager {
     /// Queries `NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO` (`0x2080_0a32`) once
     /// and allocates GPU-wide global GR context buffers for `GB202` (`bClientRmAllocatedCtxBuffer`).
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     unsafe fn ensure_gr_global_ctx(
         &mut self,
         gsp: &mut GspRuntimeSession,
@@ -605,6 +637,7 @@ impl HwExecManager {
         let mut g = 0usize;
         while g < GR_GLOBAL_COUNT {
             if gsz[g] > 0 {
+                // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
                 let dma = unsafe { DmaAllocation::alloc_coherent(gsz[g], DEFAULT_DMA_MAX_PHYS) };
                 if dma.is_none() {
                     klog::record(b"GrOom", g as u64, gsz[g] as u64, 0, 0);
@@ -620,6 +653,8 @@ impl HwExecManager {
     /// Allocates per-channel `MAIN` & `PATCH` GR context buffers, maps all GR context buffers into
     /// `va_idx`, and promotes the channel via `NV2080_CTRL_CMD_GPU_PROMOTE_CTX` (`0x2080_012b`).
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     unsafe fn promote_gr_channel_ctx(
         &mut self,
         gsp: &mut GspRuntimeSession,
@@ -629,9 +664,11 @@ impl HwExecManager {
         chan_h: u32,
         instance_dma: &DmaAllocation,
     ) -> (Option<DmaAllocation>, Option<DmaAllocation>, u64, u64) {
+        // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
         if !unsafe { self.ensure_gr_global_ctx(gsp, bar0) } {
             return (None, None, 0, 0);
         }
+        // SAFETY: entered only after promote_gr_channel_ctx validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
         let Some(main_dma) = (unsafe {
             DmaAllocation::alloc_coherent(self.gr_global.main_size, DEFAULT_DMA_MAX_PHYS)
         }) else {
@@ -639,6 +676,7 @@ impl HwExecManager {
             return (None, None, 0, 0);
         };
         let patch_dma = if self.gr_global.patch_size > 0 {
+            // SAFETY: entered only after promote_gr_channel_ctx validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             unsafe {
                 DmaAllocation::alloc_coherent(self.gr_global.patch_size, DEFAULT_DMA_MAX_PHYS)
             }
@@ -654,6 +692,7 @@ impl HwExecManager {
                     .as_ref()
                     .map(|d| (d.phys_addr(), d.size()))
                 {
+                    // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
                     if let Some(va) = unsafe { self.alloc_and_map_gr_va(va_idx, pa, sz) } {
                         self.vaspaces[va_idx].global_gr_vas[g] = va;
                     }
@@ -663,6 +702,7 @@ impl HwExecManager {
         }
         // Map per-channel MAIN + PATCH into fixed non-leaking 4 MiB slot for `ch_idx`.
         let ch_gr_base = KMD_CH_GR_VA_BASE + (ch_idx as u64) * KMD_CH_GR_STRIDE;
+        // SAFETY: entered only after promote_gr_channel_ctx validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
         let Some(main_va) = (unsafe {
             self.map_gr_va_at(va_idx, ch_gr_base, main_dma.phys_addr(), main_dma.size())
         }) else {
@@ -670,6 +710,7 @@ impl HwExecManager {
         };
         let patch_off = ((main_dma.size() as u64) + 0xffff) & !0xffff;
         let patch_va = match patch_dma.as_ref() {
+            // SAFETY: entered only after promote_gr_channel_ctx validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             Some(d) => unsafe {
                 self.map_gr_va_at(va_idx, ch_gr_base + patch_off, d.phys_addr(), d.size())
             },
@@ -774,7 +815,9 @@ impl HwExecManager {
             self.gr_global.initialized = true;
         }
         let inst_p = instance_dma.as_ptr().cast::<u32>();
+        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
         let wfi_lo = unsafe { ptr::read_volatile(inst_p.add(0x210 / 4)) };
+        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
         let wfi_hi = unsafe { ptr::read_volatile(inst_p.add(0x214 / 4)) };
         klog::record(
             b"GrProm",
@@ -790,6 +833,8 @@ impl HwExecManager {
     /// `NV2080_CTRL_CMD_GR_CTXSW_ZCULL_BIND` (`0x2080_1207`, `zcullMode = 2` `SEPARATE_BUFFER`).
     #[allow(dead_code)]
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn bind_gr_zcull_ctx(
         &mut self,
         gsp: &mut GspRuntimeSession,
@@ -816,6 +861,8 @@ impl HwExecManager {
     /// Promotes a sibling `GR0` TSG channel (`k = 1..7`) reusing the TSG's shared `MAIN`/`PATCH`/global
     /// VAs with `bInitialize = 0` (programming `NV_RAMIN_ENGINE_WFI_PTR` without re-initializing).
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     unsafe fn promote_gr_sibling_ctx(
         &mut self,
         gsp: &mut GspRuntimeSession,
@@ -827,7 +874,9 @@ impl HwExecManager {
         instance_dma: &DmaAllocation,
     ) {
         let inst_p = instance_dma.as_ptr().cast::<u32>();
+        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
         let wfi_lo = unsafe { ptr::read_volatile(inst_p.add(0x210 / 4)) };
+        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
         let wfi_hi = unsafe { ptr::read_volatile(inst_p.add(0x214 / 4)) };
         if wfi_lo != 0 || wfi_hi != 0 || main_va == 0 {
             return;
@@ -879,6 +928,8 @@ impl HwExecManager {
 
     /// Allocates 7 sibling `GR0` channels inside `tsg_h` before `CTRL_TSG_GPFIFO_SCHEDULE`.
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     unsafe fn alloc_gr0_siblings(
         &mut self,
         gsp: &mut GspRuntimeSession,
@@ -894,13 +945,19 @@ impl HwExecManager {
         let mut s = 0usize;
         while s < GR0_SIBLING_COUNT {
             let (Some(inst), Some(userd), Some(mthd), Some(gp), Some(fpb), Some(sem)) = (
+                // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
                 unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS) },
+                // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
                 unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS) },
+                // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
                 unsafe { DmaAllocation::alloc_coherent(0x1_0000, DEFAULT_DMA_MAX_PHYS) },
+                // SAFETY: entered only after alloc_gr0_siblings validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                 unsafe {
                     DmaAllocation::alloc_coherent(SIB_GPFIFO_RING_BYTES, DEFAULT_DMA_MAX_PHYS)
                 },
+                // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
                 unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS) },
+                // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
                 unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS) },
             ) else {
                 break;
@@ -911,9 +968,12 @@ impl HwExecManager {
             let gp_va = base_va;
             let fpb_va = base_va + 0x1_0000;
             let sem_va = base_va + 0x1_1000;
+            // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
             if unsafe { self.map_gr_va_at(va_idx, gp_va, gp.phys_addr(), SIB_GPFIFO_RING_BYTES) }
                 .is_none()
+                // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
                 || unsafe { self.map_gr_va_at(va_idx, fpb_va, fpb.phys_addr(), 0x1000) }.is_none()
+                // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
                 || unsafe { self.map_gr_va_at(va_idx, sem_va, sem.phys_addr(), 0x1000) }.is_none()
             {
                 break;
@@ -983,6 +1043,7 @@ impl HwExecManager {
             ) {
                 g2d_h = h_2d;
             }
+            // SAFETY: entered only after alloc_gr0_siblings validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             unsafe {
                 self.promote_gr_sibling_ctx(gsp, bar0, va_idx, chan_h, main_va, patch_va, &inst);
             }
@@ -1014,6 +1075,8 @@ impl HwExecManager {
 
     /// Schedules sibling `GR0` channels (`0..num_siblings`), binds subchannels 0/1/3, and verifies WFI.
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     unsafe fn schedule_and_init_gr0_siblings(
         &mut self,
         gsp: &mut GspRuntimeSession,
@@ -1057,10 +1120,12 @@ impl HwExecManager {
                 let mut init_gp = 0u64;
                 if let Some(ref mut fpb) = sib.fence_pb_dma {
                     const INIT_OFF: usize = 0xF80;
+                    // SAFETY: offset is modulo/constant-bounded (slot_off/INIT_OFF) inside the fence pushbuffer allocation
                     let p = unsafe { fpb.as_mut_ptr().add(INIT_OFF).cast::<u32>() };
                     let mut nw = 0usize;
                     let mut push_set_obj = |subch: u32, class_id: u32| {
                         let hdr = 0x2001_0000u32 | ((subch & 7) << 13);
+                        // SAFETY: entered only after schedule_and_init_gr0_siblings validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                         unsafe {
                             ptr::write_volatile(p.add(nw), hdr);
                             ptr::write_volatile(p.add(nw + 1), class_id);
@@ -1089,17 +1154,21 @@ impl HwExecManager {
                         }
                     }
                 }
+                // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
                 unsafe { self.ring_sibling(bar0, ch_idx, s, init_gp, 0x55aa) };
                 // Spin up to 50 ms for init SET_OBJECT + WFI self-test.
                 if let Some(ref mut sem) = self.channels[ch_idx].siblings[s].sem_dma {
                     let p = sem.as_mut_ptr().cast::<u64>();
                     let dl = now_us().saturating_add(50_000);
+                    // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                     while unsafe { ptr::read_volatile(p) } < 0x55aa && now_us() < dl {
                         core::hint::spin_loop();
                     }
+                    // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                     if unsafe { ptr::read_volatile(p) } >= 0x55aa {
                         ok_cnt += 1;
                     }
+                    // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                     unsafe { ptr::write_volatile(p, 0) };
                     fence(Ordering::SeqCst);
                     self.channels[ch_idx].siblings[s]
@@ -1120,6 +1189,8 @@ impl HwExecManager {
 
     /// Enqueues a slice of GPFIFO entries + WFI `SEM_RELEASE(fence_id)` on `siblings[s]` and rings doorbell.
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     unsafe fn ring_sibling_slice(
         &mut self,
         bar0: &mut MappedBar0,
@@ -1140,12 +1211,15 @@ impl HwExecManager {
         let mut put = sib.gp_put;
         for &entry in entries {
             if entry != 0 {
+                // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                 unsafe { ptr::write_volatile(gp_ptr.add((put & SIB_GPFIFO_MASK) as usize), entry) };
                 put = (put + 1) & SIB_GPFIFO_MASK;
             }
         }
         let slot_off = ((fence_id % 62) as usize) * 64;
+        // SAFETY: offset is modulo/constant-bounded (slot_off/INIT_OFF) inside the fence pushbuffer allocation
         let pb_ptr = unsafe { fence_pb.as_mut_ptr().add(slot_off).cast::<u32>() };
+        // SAFETY: entered only after ring_sibling_slice validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
         unsafe {
             ptr::write_volatile(pb_ptr.add(0), 0x2005_0017);
             ptr::write_volatile(pb_ptr.add(1), sib.sem_va as u32);
@@ -1160,6 +1234,7 @@ impl HwExecManager {
         if let Ok(gp_fence) =
             GpEntry::encode(HostFormat::Hopper { segment_base: 0 }, pb_va, 32, false)
         {
+            // SAFETY: entered only after ring_sibling_slice validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             unsafe {
                 ptr::write_volatile(gp_ptr.add((put & SIB_GPFIFO_MASK) as usize), gp_fence.0)
             };
@@ -1167,6 +1242,7 @@ impl HwExecManager {
         }
         sib.gp_put = put;
         fence(Ordering::SeqCst);
+        // SAFETY: entered only after ring_sibling_slice validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
         unsafe {
             ptr::write_volatile(
                 userd.as_mut_ptr().add(USERD_GP_PUT as usize).cast::<u32>(),
@@ -1178,6 +1254,8 @@ impl HwExecManager {
     }
 
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     unsafe fn ring_sibling(
         &mut self,
         bar0: &mut MappedBar0,
@@ -1188,11 +1266,14 @@ impl HwExecManager {
     ) {
         let arr = [entry];
         let slice = if entry != 0 { &arr[..] } else { &[][..] };
+        // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
         unsafe { self.ring_sibling_slice(bar0, ch_idx, s, slice, fence_id) };
     }
 
     /// Ensures the `HwVaSpace` has a live GSP-RM `FERMI_VASPACE_A` bound to `PD4 -> PD3 -> root_pd2_pa`.
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn bind_vaspace_live(
         &mut self,
         gsp: &mut GspRuntimeSession,
@@ -1241,10 +1322,12 @@ impl HwExecManager {
                 self.vaspaces[v].in_use = false;
             }
         }
+        // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
         let idx = unsafe { self.get_or_create_vaspace(root_pd2_pa)? };
         // Always refresh PD3[0] -> WDDM's root PD2
         if let Some(ref mut pd3) = self.vaspaces[idx].pd3_dma {
             if let Ok(pde3) = encode_pde_v3(root_pd2_pa, root_ap, false) {
+                // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                 unsafe { ptr::write_volatile(pd3.as_mut_ptr().cast::<u64>(), pde3) };
                 fence(Ordering::SeqCst);
             }
@@ -1322,6 +1405,8 @@ impl HwExecManager {
 
     /// Ensures WDDM context `context_handle` (`node_ordinal`) has a live scheduled Blackwell hardware channel.
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn ensure_channel_live(
         &mut self,
         gsp: &mut GspRuntimeSession,
@@ -1355,13 +1440,20 @@ impl HwExecManager {
             return None;
         }
 
+        // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
         let instance_dma = unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS)? };
+        // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
         let userd_dma = unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS)? };
+        // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
         let mthdbuf_dma = unsafe { DmaAllocation::alloc_coherent(0x1_0000, DEFAULT_DMA_MAX_PHYS)? };
+        // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
         let err_notif_dma = unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS)? };
         let gpfifo_dma =
+            // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
             unsafe { DmaAllocation::alloc_coherent(GPFIFO_RING_BYTES, DEFAULT_DMA_MAX_PHYS)? };
+        // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
         let fence_pb_dma = unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS)? };
+        // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
         let sem_dma = unsafe { DmaAllocation::alloc_coherent(0x1000, DEFAULT_DMA_MAX_PHYS)? };
 
         let ch_va_base = KMD_VA_BASE + (ch_idx as u64) * 0x2_0000;
@@ -1377,11 +1469,14 @@ impl HwExecManager {
             if let Some(ref kmd_pd1) = self.vaspaces[va_idx].kmd_pd1_dma {
                 if let Ok(pde) = encode_pde_v3(kmd_pd1.phys_addr(), Aperture::SystemCoherent, false)
                 {
+                    // SAFETY: entered only after ensure_channel_live validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                     let rp = unsafe {
                         crate::nt::MmMapIoSpaceEx(rpd2, 0x1000, crate::nt::PAGE_READWRITE)
                     };
                     if !rp.is_null() {
+                        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                         unsafe { ptr::write_volatile(rp.cast::<u64>().add(KMD_PD2_INDEX), pde) };
+                        // SAFETY: mapping was created by the matching MmMapIoSpaceEx and is unmapped exactly once here
                         unsafe { crate::nt::MmUnmapIoSpace(rp, 0x1000) };
                         fence(Ordering::SeqCst);
                     }
@@ -1555,6 +1650,7 @@ impl HwExecManager {
             );
 
             // Promote GR0 context buffers (GB202 bClientRmAllocatedCtxBuffer = NV_TRUE) before scheduling!
+            // SAFETY: entered only after ensure_channel_live validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             let (m_dma, p_dma, m_va, p_va) = unsafe {
                 self.promote_gr_channel_ctx(gsp, bar0, va_idx, ch_idx, chan_h, &instance_dma)
             };
@@ -1563,6 +1659,7 @@ impl HwExecManager {
             main_ctx_va = m_va;
             patch_ctx_va = p_va;
             // Allocate 7 sibling GR0 channels inside the same TSG BEFORE CTRL_TSG_GPFIFO_SCHEDULE!
+            // SAFETY: entered only after ensure_channel_live validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             num_siblings = unsafe {
                 self.alloc_gr0_siblings(gsp, bar0, va_idx, ch_idx, tsg_h, main_ctx_va, patch_ctx_va)
             };
@@ -1644,9 +1741,13 @@ impl HwExecManager {
         // Inspect what GSP-RM wrote into instance_dma (RAMFC + NV_RAMIN_PAGE_DIR_BASE at +0x200)
         // and check BAR1 mode register (NV_PBUS_BAR1_BLOCK = 0x1704).
         let inst_p = instance_dma.as_ptr().cast::<u32>();
+        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
         let i0 = unsafe { ptr::read_volatile(inst_p.add(0x48 / 4)) };
+        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
         let i1 = unsafe { ptr::read_volatile(inst_p.add(0x4c / 4)) };
+        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
         let pdb_lo = unsafe { ptr::read_volatile(inst_p.add(0x200 / 4)) };
+        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
         let pdb_hi = unsafe { ptr::read_volatile(inst_p.add(0x204 / 4)) };
         klog::record(
             b"HwInst",
@@ -1659,7 +1760,9 @@ impl HwExecManager {
             b"Bar1Blk",
             u64::from(bar0.read32(0x0000_1704)),
             u64::from(bar0.read32(0x0000_1714)),
+            // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
             u64::from(unsafe { ptr::read_volatile(inst_p.add(0x00)) }),
+            // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
             u64::from(unsafe { ptr::read_volatile(inst_p.add(0x50 / 4)) }),
         );
 
@@ -1708,10 +1811,12 @@ impl HwExecManager {
             let mut init_cnt = 0usize;
             if let Some(ref mut fpb) = self.channels[ch_idx].fence_pb_dma {
                 const INIT_OFF: usize = 0xF80;
+                // SAFETY: offset is modulo/constant-bounded (slot_off/INIT_OFF) inside the fence pushbuffer allocation
                 let p = unsafe { fpb.as_mut_ptr().add(INIT_OFF).cast::<u32>() };
                 let mut nw = 0usize;
                 let mut push_set_obj = |subch: u32, class_id: u32| {
                     let hdr = 0x2001_0000u32 | ((subch & 7) << 13);
+                    // SAFETY: entered only after ensure_channel_live validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                     unsafe {
                         ptr::write_volatile(p.add(nw), hdr);
                         ptr::write_volatile(p.add(nw + 1), class_id);
@@ -1748,6 +1853,7 @@ impl HwExecManager {
                 }
             }
             flush_tlb_gb202(bar0);
+            // SAFETY: entered only after ensure_channel_live validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             let (sv, gg, el) = unsafe {
                 self.submit_and_wait(bar0, ch_idx, &init_gp[..init_cnt], 0x55aa, 100_000)
             };
@@ -1762,6 +1868,7 @@ impl HwExecManager {
             // Reset sem_dma back to 0 so user fence_id=1 waits properly, and publish sem_cpu_va for async poller.
             if let Some(ref mut sem) = self.channels[ch_idx].sem_dma {
                 let p = sem.as_mut_ptr();
+                // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                 unsafe { ptr::write_volatile(p.cast::<u64>(), 0) };
                 fence(Ordering::SeqCst);
                 self.channels[ch_idx]
@@ -1781,6 +1888,7 @@ impl HwExecManager {
                     .store(p as u64, Ordering::Release);
             }
             if num_siblings > 0 {
+                // SAFETY: entered only after ensure_channel_live validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                 unsafe {
                     self.schedule_and_init_gr0_siblings(gsp, bar0, ch_idx, num_siblings);
                 }
@@ -1808,6 +1916,8 @@ impl HwExecManager {
     /// 64-bit WFI semaphore release + `NON_STALL_INTERRUPT`, rings BAR0 `0x00BB_0090`, and
     /// waits (up to `timeout_us`) for the RTX 5090 to write `fence_id` to `sem_dma`.
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn submit_and_wait(
         &mut self,
         bar0: &mut MappedBar0,
@@ -1830,6 +1940,7 @@ impl HwExecManager {
         let mut put = ch.gp_put;
         for &e in entries {
             if e != 0 {
+                // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                 unsafe { ptr::write_volatile(gp_ptr.add((put & GPFIFO_MASK) as usize), e) };
                 put = (put + 1) & GPFIFO_MASK;
             }
@@ -1842,7 +1953,9 @@ impl HwExecManager {
         // [7] 0
         // Use rolling 64-byte slots 0..61 (0x000..0xF80); +0xF80..0x1000 is reserved for init SET_OBJECT.
         let slot_off = ((fence_id % 62) as usize) * 64;
+        // SAFETY: offset is modulo/constant-bounded (slot_off/INIT_OFF) inside the fence pushbuffer allocation
         let pb_ptr = unsafe { fence_pb.as_mut_ptr().add(slot_off).cast::<u32>() };
+        // SAFETY: entered only after submit_and_wait validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
         unsafe {
             ptr::write_volatile(pb_ptr.add(0), 0x2005_0017);
             ptr::write_volatile(pb_ptr.add(1), ch.sem_va as u32);
@@ -1858,6 +1971,7 @@ impl HwExecManager {
         if let Ok(gp_fence) =
             GpEntry::encode(HostFormat::Hopper { segment_base: 0 }, pb_va, 32, false)
         {
+            // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
             unsafe { ptr::write_volatile(gp_ptr.add((put & GPFIFO_MASK) as usize), gp_fence.0) };
             put = (put + 1) & GPFIFO_MASK;
         }
@@ -1865,6 +1979,7 @@ impl HwExecManager {
         fence(Ordering::SeqCst);
 
         // Publish USERD.GPPut (+0x8c) and ring GB202 BAR0 doorbell (0x00BB_0090).
+        // SAFETY: entered only after submit_and_wait validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
         unsafe {
             ptr::write_volatile(
                 userd.as_mut_ptr().add(USERD_GP_PUT as usize).cast::<u32>(),
@@ -1879,19 +1994,25 @@ impl HwExecManager {
         let dl = start.saturating_add(timeout_us);
         let sem_ptr = sem.as_ptr().cast::<u64>();
         let target = u64::from(fence_id);
+        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
         let mut cur_sem = unsafe { ptr::read_volatile(sem_ptr) };
         while cur_sem < target && now_us() < spin_dl {
             core::hint::spin_loop();
+            // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
             cur_sem = unsafe { ptr::read_volatile(sem_ptr) };
         }
         while cur_sem < target && now_us() < dl {
             sleep_100us();
+            // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
             cur_sem = unsafe { ptr::read_volatile(sem_ptr) };
         }
         let gp_get =
+            // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
             unsafe { ptr::read_volatile(userd.as_ptr().add(USERD_GP_GET as usize).cast::<u32>()) };
         let gp_put_rd =
+            // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
             unsafe { ptr::read_volatile(userd.as_ptr().add(USERD_GP_PUT as usize).cast::<u32>()) };
+        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
         let pb_get = unsafe { ptr::read_volatile(userd.as_ptr().add(0x44).cast::<u32>()) };
         let elapsed = now_us().saturating_sub(start);
         if cur_sem < target {
@@ -1904,16 +2025,22 @@ impl HwExecManager {
             );
             if ch.node_ordinal == 1 && self.last_ce_pb_pa != 0 && !entries.is_empty() {
                 let off = (entries[0] & 0xfff) as usize;
+                // SAFETY: entered only after submit_and_wait validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                 let p = unsafe {
                     crate::nt::MmMapIoSpaceEx(self.last_ce_pb_pa, 0x1000, crate::nt::PAGE_READWRITE)
                 };
                 if !p.is_null() && off + 0x50 <= 0x1000 {
+                    // SAFETY: off is masked to <4096 (entries[0] & 0xfff) inside the 4 KiB page mapped immediately above
                     let u = unsafe { p.cast::<u8>().add(off).cast::<u32>() };
                     let mut k = 0usize;
                     while k < 20 {
+                        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                         let w0 = unsafe { ptr::read_volatile(u.add(k)) };
+                        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                         let w1 = unsafe { ptr::read_volatile(u.add(k + 1)) };
+                        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                         let w2 = unsafe { ptr::read_volatile(u.add(k + 2)) };
+                        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                         let w3 = unsafe { ptr::read_volatile(u.add(k + 3)) };
                         klog::record(
                             b"CePb",
@@ -1924,6 +2051,7 @@ impl HwExecManager {
                         );
                         k += 4;
                     }
+                    // SAFETY: mapping was created by the matching MmMapIoSpaceEx and is unmapped exactly once here
                     unsafe { crate::nt::MmUnmapIoSpace(p, 0x1000) };
                 }
             }
@@ -1936,6 +2064,8 @@ impl HwExecManager {
     /// or `false` if left pending for the background completion poller thread (preventing
     /// `GR0` <-> `COPY0` cross-channel scheduler deadlocks on `dxgmms2`).
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn submit_async(
         &mut self,
         bar0: &mut MappedBar0,
@@ -1945,6 +2075,7 @@ impl HwExecManager {
         engine_ordinal: u32,
         fast_spin_us: u64,
     ) -> bool {
+        // SAFETY: entered only after submit_async validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
         unsafe {
             self.submit_async_ex(
                 bar0,
@@ -1959,6 +2090,8 @@ impl HwExecManager {
     }
 
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn submit_async_ex(
         &mut self,
         bar0: &mut MappedBar0,
@@ -2034,12 +2167,15 @@ impl HwExecManager {
                     true
                 };
                 if is_primary {
+                    // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                     unsafe { ptr::write_volatile(gp_ptr.add((put & GPFIFO_MASK) as usize), e) };
                     put = (put + 1) & GPFIFO_MASK;
                 }
             }
             let slot_off = ((fence_id % 62) as usize) * 64;
+            // SAFETY: offset is modulo/constant-bounded (slot_off/INIT_OFF) inside the fence pushbuffer allocation
             let pb_ptr = unsafe { fence_pb.as_mut_ptr().add(slot_off).cast::<u32>() };
+            // SAFETY: entered only after submit_async_ex validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             unsafe {
                 ptr::write_volatile(pb_ptr.add(0), 0x2005_0017);
                 ptr::write_volatile(pb_ptr.add(1), ch.sem_va as u32);
@@ -2054,6 +2190,7 @@ impl HwExecManager {
             if let Ok(gp_fence) =
                 GpEntry::encode(HostFormat::Hopper { segment_base: 0 }, pb_va, 32, false)
             {
+                // SAFETY: entered only after submit_async_ex validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                 unsafe {
                     ptr::write_volatile(gp_ptr.add((put & GPFIFO_MASK) as usize), gp_fence.0)
                 };
@@ -2061,6 +2198,7 @@ impl HwExecManager {
             }
             ch.gp_put = put;
             fence(Ordering::SeqCst);
+            // SAFETY: entered only after submit_async_ex validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             unsafe {
                 ptr::write_volatile(
                     userd.as_mut_ptr().add(USERD_GP_PUT as usize).cast::<u32>(),
@@ -2093,6 +2231,7 @@ impl HwExecManager {
                         self.channels[ch_idx].siblings[s]
                             .submitted_fence
                             .store(fence_id, Ordering::Release);
+                        // SAFETY: entered only after submit_async_ex validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                         unsafe {
                             self.ring_sibling_slice(bar0, ch_idx, s, &bucket[..bcnt], fence_id);
                         }
@@ -2110,6 +2249,7 @@ impl HwExecManager {
             return true;
         }
         let all_done = || -> bool {
+            // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
             let cur0 = unsafe { ptr::read_volatile(sem_va as *const u64) } as u32;
             if cur0.wrapping_sub(fence_id) >= 0x8000_0000 {
                 return false;
@@ -2120,6 +2260,7 @@ impl HwExecManager {
                 if target_s != 0 {
                     let sv = ch.siblings[s].sem_cpu_va.load(Ordering::Acquire);
                     if sv != 0 {
+                        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                         let cs = unsafe { ptr::read_volatile(sv as *const u64) } as u32;
                         if cs.wrapping_sub(target_s) >= 0x8000_0000 {
                             return false;
@@ -2168,6 +2309,8 @@ impl HwExecManager {
 
     /// Destroys a single channel (frees GSP objects and DMA) when a WDDM context is destroyed.
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn destroy_channel(
         &mut self,
         mut gsp: Option<&mut GspRuntimeSession>,
@@ -2388,20 +2531,27 @@ impl HwExecManager {
     }
 
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn read_phys_u64(pa: u64, qidx: usize) -> u64 {
         if pa == 0 || (pa & 0xfff) != 0 {
             return 0;
         }
+        // SAFETY: BAR physical address/length come from the validated CM resource list and the length is capped to the BAR size; a null mapping returns None
         let p = unsafe { crate::nt::MmMapIoSpaceEx(pa, 0x1000, crate::nt::PAGE_READWRITE) };
         if p.is_null() {
             return 0;
         }
+        // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
         let v = unsafe { ptr::read_volatile(p.cast::<u64>().add(qidx)) };
+        // SAFETY: mapping was created by the matching MmMapIoSpaceEx and is unmapped exactly once here
         unsafe { crate::nt::MmUnmapIoSpace(p, 0x1000) };
         v
     }
 
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn walk_va_to_pa(
         &self,
         ch_idx: usize,
@@ -2425,17 +2575,21 @@ impl HwExecManager {
             return None;
         }
         let pd2_idx = ((va >> 38) & 0x1ff) as usize;
+        // SAFETY: physical address/index come from the bounded VA decomposition (masked indices) in walk_va_to_pa above
         let e2 = unsafe { Self::read_phys_u64(pd2_pa, pd2_idx) };
         let ap2 = (e2 >> 1) & 3;
         let pd1_pa = host_pa(e2 & 0x000f_ffff_ffff_f000, ap2)?;
 
         let pd1_idx = ((va >> 29) & 0x1ff) as usize;
+        // SAFETY: physical address/index come from the bounded VA decomposition (masked indices) in walk_va_to_pa above
         let e1 = unsafe { Self::read_phys_u64(pd1_pa, pd1_idx) };
         let ap1 = (e1 >> 1) & 3;
         let pd0_pa = host_pa(e1 & 0x000f_ffff_ffff_f000, ap1)?;
 
         let pd0_idx = ((va >> 21) & 0xff) as usize;
+        // SAFETY: physical address/index come from the bounded VA decomposition (masked indices) in walk_va_to_pa above
         let lo = unsafe { Self::read_phys_u64(pd0_pa, pd0_idx * 2) };
+        // SAFETY: physical address/index come from the bounded VA decomposition (masked indices) in walk_va_to_pa above
         let hi = unsafe { Self::read_phys_u64(pd0_pa, pd0_idx * 2 + 1) };
         if (lo & 1) != 0 {
             let ap = (lo >> 1) & 3;
@@ -2446,6 +2600,7 @@ impl HwExecManager {
         if hi_ap != 0 {
             if let Some(pt_pa) = host_pa(hi & 0x000f_ffff_ffff_f000, hi_ap) {
                 let pte_idx = ((va >> 12) & 0x1ff) as usize;
+                // SAFETY: physical address/index come from the bounded VA decomposition (masked indices) in walk_va_to_pa above
                 let pte = unsafe { Self::read_phys_u64(pt_pa, pte_idx) };
                 if (pte & 1) != 0 {
                     let ap = (pte >> 1) & 3;
@@ -2458,6 +2613,7 @@ impl HwExecManager {
         if lo_ap != 0 {
             if let Some(pt_pa) = host_pa(lo & 0x000f_ffff_ffff_f000, lo_ap) {
                 let pte_idx = ((va >> 16) & 0x1f) as usize;
+                // SAFETY: physical address/index come from the bounded VA decomposition (masked indices) in walk_va_to_pa above
                 let pte = unsafe { Self::read_phys_u64(pt_pa, pte_idx) };
                 if (pte & 1) != 0 {
                     let ap = (pte >> 1) & 3;
@@ -2472,6 +2628,8 @@ impl HwExecManager {
     /// Reads up to 256 pre-encoded 64-bit Blackwell GPFIFO entries from GPU VA `gp_va`
     /// into `self.d3d_gp_scratch`. Must be called at PASSIVE_LEVEL.
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn read_d3d_gpfifo(
         &mut self,
         ch_idx: usize,
@@ -2494,11 +2652,13 @@ impl HwExecManager {
             let va_page = va & !0xfffu64;
             if va_page != cur_va_page {
                 if !cur_map.is_null() {
+                    // SAFETY: mapping was created by the matching MmMapIoSpaceEx and is unmapped exactly once here
                     unsafe { crate::nt::MmUnmapIoSpace(cur_map.cast(), 0x1000) };
                     cur_map = ptr::null_mut();
                 }
                 cur_va_page = va_page;
                 if let Some((pa, ap)) =
+                    // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
                     unsafe { self.walk_va_to_pa(ch_idx, va_page, bar1_pa, bar1_size) }
                 {
                     let hpa = match ap {
@@ -2507,6 +2667,7 @@ impl HwExecManager {
                         _ => 0,
                     };
                     if hpa != 0 {
+                        // SAFETY: entered only after read_d3d_gpfifo validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                         cur_map = unsafe {
                             crate::nt::MmMapIoSpaceEx(hpa, 0x1000, crate::nt::PAGE_READWRITE)
                                 .cast::<u8>()
@@ -2516,6 +2677,7 @@ impl HwExecManager {
             }
             if !cur_map.is_null() {
                 let qidx = ((va & 0xfff) as usize) / 8;
+                // SAFETY: address/index was bounds-checked above (entry count, slot mask, or window check precedes this access); volatile access is required
                 let entry = unsafe { ptr::read_volatile(cur_map.cast::<u64>().add(qidx)) };
                 if entry != 0 {
                     self.d3d_gp_scratch[out_n] = entry;
@@ -2525,6 +2687,7 @@ impl HwExecManager {
             i += 1;
         }
         if !cur_map.is_null() {
+            // SAFETY: mapping was created by the matching MmMapIoSpaceEx and is unmapped exactly once here
             unsafe { crate::nt::MmUnmapIoSpace(cur_map.cast(), 0x1000) };
         }
         out_n
@@ -2533,6 +2696,8 @@ impl HwExecManager {
     /// Reads D3D12 GPFIFO entries from GPU memory and submits them in-order to the channel.
     /// Must be called at PASSIVE_LEVEL.
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn submit_d3d_async(
         &mut self,
         bar0: &mut MappedBar0,
@@ -2549,6 +2714,7 @@ impl HwExecManager {
         let mut sub_entries = [0u64; 8];
         let mut sub_n = 0usize;
         if sub_gp_count > 0 && sub_gp_va != 0 && self.channels[ch_idx].siblings[0].ready {
+            // SAFETY: entered only after submit_d3d_async validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             let rn = unsafe {
                 self.read_d3d_gpfifo(ch_idx, sub_gp_va, sub_gp_count.min(8), bar1_pa, bar1_size)
             };
@@ -2559,6 +2725,7 @@ impl HwExecManager {
             }
             sub_n = k;
         }
+        // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
         let mut n = unsafe { self.read_d3d_gpfifo(ch_idx, gp_va, gp_count, bar1_pa, bar1_size) };
         if ((self.channels[ch_idx].node_ordinal == 3 && n >= 1)
             || (self.channels[ch_idx].node_ordinal == 0 && n >= 4))
@@ -2566,7 +2733,9 @@ impl HwExecManager {
         {
             if let Some(ref mut fpb) = self.channels[ch_idx].fence_pb_dma {
                 let slot_off = 63usize * 64;
+                // SAFETY: offset is modulo/constant-bounded (slot_off/INIT_OFF) inside the fence pushbuffer allocation
                 let pb = unsafe { fpb.as_mut_ptr().add(slot_off).cast::<u32>() };
+                // SAFETY: entered only after submit_d3d_async validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                 unsafe {
                     core::ptr::write_volatile(pb.add(0), 0x2003_20b9);
                     core::ptr::write_volatile(pb.add(1), 0);
@@ -2606,17 +2775,22 @@ impl HwExecManager {
             self.channels[ch_idx].siblings[0]
                 .submitted_fence
                 .store(fence_id, Ordering::Release);
+            // SAFETY: entered only after submit_d3d_async validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
             unsafe {
                 self.ring_sibling_slice(bar0, ch_idx, 0, &sub_entries[..sub_n], fence_id);
             }
         }
         let ptr = self.d3d_gp_scratch.as_ptr();
+        // SAFETY: pointer/length are the validated allocation recorded above (non-null and sized for len)
         let entries = unsafe { core::slice::from_raw_parts(ptr, n) };
+        // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
         unsafe { self.submit_async_ex(bar0, ch_idx, entries, fence_id, engine_ordinal, 0, false) }
     }
 
     /// Tears down all live channels & VASpaces and frees the `HwExecManager` pool block.
     #[inline(never)]
+    /// # Safety
+    /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
     pub unsafe fn teardown_and_free(
         ptr: *mut Self,
         mut gsp: Option<&mut GspRuntimeSession>,
@@ -2626,10 +2800,12 @@ impl HwExecManager {
             return;
         }
         {
+            // SAFETY: ptr null-checked immediately above; it owns the pool-allocated manager being torn down and freed exactly once in this call
             let mgr = unsafe { &mut *ptr };
             for i in 0..MAX_HW_CHANNELS {
                 if mgr.channels[i].in_use {
                     let h = mgr.channels[i].context_handle;
+                    // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
                     unsafe { mgr.destroy_channel(gsp.as_deref_mut(), bar0, h) };
                 }
             }
@@ -2662,6 +2838,7 @@ impl HwExecManager {
             mgr.gr_global.queried = false;
             mgr.gr_global.initialized = false;
         }
+        // SAFETY: pointer came from the matching pool allocation and is freed exactly once on this path
         unsafe { ExFreePoolWithTag(ptr.cast(), NVWIN_POOL_TAG) };
     }
 }

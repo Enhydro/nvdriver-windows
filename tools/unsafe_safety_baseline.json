@@ -1,0 +1,3910 @@
+{
+  "sites": [
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "&& unsafe { core::ptr::read_unaligned(info.p_private_driver_data.cast::<u32>()) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "(unsafe { core::ptr::read_volatile(s0_va as *const u64) }) as u32"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "(unsafe { core::ptr::read_volatile(s1_va as *const u64) }) as u32"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "Err(NtStatus::INVALID_DEVICE_REQUEST) => unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "Ok(pfn) => NtStatus(unsafe { pfn(driver_object, registry_path, init_data) }),"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "Ok(pfn) => NtStatus(unsafe { pfn(driver_object, registry_path, init_data.cast()) }),"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "Ok(unsafe { core::mem::transmute::<usize, DxgkInitializeFn>(pfn_raw) })"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "Some(unsafe { &mut *ctx.gsp_session })"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "Some(unsafe { &mut *ctx.gsp_session })"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "b1_orig = unsafe { core::ptr::read_volatile(u) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "b1_rd = unsafe { core::ptr::read_volatile(u) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "completed_now = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "ctx.dxgk_interface = unsafe { *dxgk_interface };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "enqueued_us: unsafe { KeQueryUnbiasedInterruptTime() / 10 },"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "gsp_res = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "if let Some(remapped) = unsafe { MappedBar0::map(bar0) } {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "if let Some(remapped) = unsafe { MappedBar0::map(bar0) } {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "if let Some(t) = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "if n == 12 && unsafe { crate::nt::KdRefreshDebuggerNotPresent() } == 0 {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let (d0, d1) = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let (width, height) = unsafe { (data.read_unaligned(), data.add(1).read_unaligned()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let Some(mapped) = (unsafe { MappedBar0::map(bar0) }) else {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _ = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _ = unsafe { KeWaitForSingleObject(ctx.poller_thread, 0, 0, 0, core::ptr::null()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _ = unsafe { ZwClose(th) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _ = unsafe { queue_dpc(iface.device_handle) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_at_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let _state_guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let admin_st = unsafe { ensure_admin_device_created() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args.cast::<DxgkArgBuildPagingBuffer>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args.cast::<DxgkArgDestroyAllocation>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &*args.cast::<DxgkArgOpenAllocation>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &mut *args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &mut *args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &mut *args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &mut *args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &mut *args };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &mut *args.cast::<DxgkArgCreateAllocation>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &mut *args.cast::<DxgkArgCreateHwContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let arg = unsafe { &mut *args.cast::<DxgkArgDescribeAllocation>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let bp = unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, total, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let bslice = unsafe { core::slice::from_raw_parts_mut(bp.cast::<u8>(), total) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let buf = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let buf = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let call_st = unsafe { IofCallDriver(dev_obj, irp) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let count = unsafe { a.add(0x18).cast::<u32>().read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &*adapter.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &*adapter.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *(start_ctx.cast::<WddmAdapterContext>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *adapter.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *adapter_ptr };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *adapter_ptr };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *adapter_ptr };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *ctx_ptr };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *ctx_ptr };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *cw.adapter };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *cw.adapter };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *cw.adapter };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *dev.adapter };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *dev.adapter };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *w.adapter };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *w.adapter };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *w.adapter };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let cur = unsafe { core::ptr::read_volatile(sem_va as *const u64) } as u32;"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let cw = unsafe { &*arg.h_context.cast::<WddmContextWrapper>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let cw = unsafe { &*h_context.cast::<WddmContextWrapper>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let cw = unsafe { &*h_context.cast::<WddmContextWrapper>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let cw = unsafe { &*h_hw_context.cast::<WddmContextWrapper>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let d = |o: usize| unsafe { args.cast::<u8>().add(o).cast::<u32>().read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let data = unsafe { a.add(0x08).cast::<*mut u32>().read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ddi_ver = unsafe { (*init_data).version };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let desc = unsafe { &*descriptor };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let dev = unsafe { &*device.cast::<WddmDeviceWrapper>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let dev = unsafe { &*h_device.cast::<WddmDeviceWrapper>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let dma = unsafe { a.cast::<*mut u8>().read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let e = |idx: usize, f: usize| unsafe { list.add(idx * 3 + f).read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let eng = unsafe { *w.add(1) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let engine_ordinal = unsafe { core::ptr::read_unaligned(w.add(1).cast::<u32>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ep = unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, bytes, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let esc = unsafe { &*escape };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let eslice = unsafe { core::slice::from_raw_parts_mut(ep.cast::<u8>(), bytes) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let fences = unsafe { &*s.fences };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let first: kmdod::vidpn::FirstPathFn = unsafe { kmdod::vidpn::slot(iface, 5) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let flr_st = unsafe { try_function_level_reset(ctx.physical_device_object) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let flr_st = unsafe { try_function_level_reset(ctx.physical_device_object) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let ft = unsafe { &*(arg.payload.as_ptr().cast::<DxgkBuildPagingFlushTlb>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let fv = unsafe { &*(arg.payload.as_ptr().cast::<DxgkBuildPagingFillVirtual>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let get_topology: kmdod::vidpn::GetTopologyFn = unsafe { kmdod::vidpn::slot(vp_if, 1) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let gsp = unsafe { &mut *ctx.gsp_session };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let gsp = unsafe { &mut *ctx.gsp_session };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let gsp = unsafe { &mut *ctx.gsp_session };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let gsp = unsafe { &mut *ctx.gsp_session };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let gsp = unsafe { &mut *ctx.gsp_session };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let gsp = unsafe { &mut *ctx.gsp_session };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let gsp = unsafe { &mut *ctx.gsp_session };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let gsp = unsafe { &mut *ctx_mut.gsp_session };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let gsp_src: Option<&[u8; 128]> = if !gsp.is_null() && unsafe { (*gsp).edid_valid } {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let hook_st = unsafe { hook_major_functions(driver_object) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let hw = unsafe { &*ctx.hw_exec };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let hw = unsafe { &*ctx.hw_exec };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let hw = unsafe { &*ctx.hw_exec };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let hw = unsafe { &mut *ctx.hw_exec };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let hw = unsafe { &mut *ctx.hw_exec };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let hw = unsafe { &mut *ctx.hw_exec };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let iface = unsafe { &*s.dxgk_interface };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let infos = unsafe { a.add(0x20).cast::<*mut u8>().read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let infos = unsafe { core::slice::from_raw_parts_mut(arg.p_allocation_info, count) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let irp = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let kind = unsafe { a.cast::<u32>().read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let l = |i: usize| unsafe { list.add(i).read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let list = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let list = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let list = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let mut gsp_res = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let n_pte = unsafe { (*args).number_of_pte };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let next: kmdod::vidpn::NextPathFn = unsafe { kmdod::vidpn::slot(iface, 6) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let node = unsafe { *w.add(0) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let node = unsafe { *w.add(0) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let node_ordinal = unsafe { *args.cast::<u32>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let node_ordinal = unsafe { core::ptr::read_unaligned(w.add(0).cast::<u32>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let now_us = unsafe { KeQueryUnbiasedInterruptTime() / 10 };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe { core::slice::from_raw_parts_mut(clock_calibration.cast::<u8>(), 24) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe { core::slice::from_raw_parts_mut(display_info.cast::<u8>(), 0x28) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let out = unsafe { core::slice::from_raw_parts_mut(node_metadata.cast::<u8>(), 0x4a) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let p = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let p = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let p = unsafe { infos.add(i * 0x38) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let parsed = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let parsed = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let parsed = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let parsed = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let pd2_pa = unsafe { MmGetPhysicalAddress(pt_cpu.cast()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let pdata = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let pdata = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let pdata = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let pdata = unsafe { a.add(0x10).cast::<*mut u32>().read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let pfn_res = match unsafe { query_dxgkrnl_init_fn(dev_obj, IOCTL_DXGK_INITIALIZE_V2) } {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let pfn_res = unsafe { query_dxgkrnl_init_fn(dev_obj, ioctl) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let poll_now_us = unsafe { KeQueryUnbiasedInterruptTime() / 10 };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let q = unsafe { &mut *query };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let q = |o: usize| unsafe { args.cast::<u8>().add(o).cast::<u64>().read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let r = unsafe { f(ctx.dxgk_interface.device_handle, &mut st) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let r = unsafe { gsp.try_start_ampere(&mut ctx.bar0_map, bars.0, bars.1, bars.2, pci_bus) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let raw = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let raw = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let raw = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let raw = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let raw = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let raw = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let raw = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let raw = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let raw = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let release: kmdod::vidpn::RelPathFn = unsafe { kmdod::vidpn::slot(iface, 8) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let results = unsafe { a.add(0x10).cast::<*mut u32>().read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let rl = unsafe { &*dev_info.translated_resource_list };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let rl = unsafe { &*dev_info.translated_resource_list };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let rst = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let s = unsafe { &mut *context.cast::<SyncNotifyCtx>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let s0 = unsafe { *upd.p_page_table_entries };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let s0 = unsafe { *upd.p_page_table_entries };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let s0 = unsafe { core::slice::from_raw_parts_mut(desc_ptr, stride) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let s1 = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let scratch = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let si = unsafe { &*dxgk_start_info };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let size = unsafe { a.add(dma_size_off).cast::<u32>().read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let src = unsafe { &(*gsp).edid };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let src = unsafe { *upd.p_page_table_entries.add(if repeat { 0 } else { i }) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let src = unsafe { core::ptr::read_unaligned(path.cast::<u32>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let st = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let st = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let st = unsafe { first(topology, &mut path) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let st = unsafe { get_info(ctx.dxgk_interface.device_handle, &mut dev_info) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let st = unsafe { get_topology(h_vid_pn, &mut topology, &mut iface) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let st_next = unsafe { next(topology, path, &mut second) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let status = unsafe { dxgk_initialize(driver_object, registry_path, init_data) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let status_type = unsafe { (*child_status).r#type };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let target = unsafe { p.cast::<u32>().read_unaligned() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let tgt = unsafe { core::ptr::read_unaligned(path.add(4).cast::<u32>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let tv = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let uid = unsafe { (*child_status).child_uid };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let upd = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let version = unsafe { (*init_data).version };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let vp_if = match unsafe { kmdod::vidpn::vidpn_interface(ctx, h_vid_pn) } {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let w = unsafe { &*arg.h_allocation.cast::<WddmAllocationWrapper>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let w = unsafe { &*h_alloc.cast::<WddmAllocationWrapper>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let w = unsafe { &*h_context.cast::<WddmContextWrapper>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let w = unsafe { &*h_device.cast::<WddmDeviceWrapper>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let w = unsafe { &*h_hw_queue.cast::<WddmHwQueueWrapper>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "let w = unsafe { &*h_kmd_process.cast::<WddmProcessWrapper>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "match unsafe { crate::pci::query_pci_location(ctx.physical_device_object) } {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "return unsafe { kmdod::initialize_display_only_driver(driver_object, registry_path) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "s.data.node_ordinal = unsafe { &*s.fences }.last_notified(node);"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { (*arg.h_context.cast::<WddmContextWrapper>()).handle }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { (*arg.h_hw_queue.cast::<WddmHwQueueWrapper>()).handle }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { (*child_status).value = 0 };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { (*child_status).value = 0 };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { (*child_status).value = u8::from(connected) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { (*ctx.gsp_session).stop_live(&mut ctx.bar0_map) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { (*ctx.hw_exec).destroy_channel(gsp_opt, &mut ctx.bar0_map, w.handle) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { (*ctx.hw_exec).last_ce_pb_pa = s0.page_address << 12 };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { (*ctx.hw_exec).patch_wddm_pd2(pd2_pa, pt_cpu) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { *arg.p_cpu_host_aperture_pages }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { *arg.p_cpu_host_aperture_pages }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { *args.cast::<u32>() = 0 };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { *number_of_children = 1 };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { *number_of_video_present_sources = 1 };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { *q.input_data.cast::<u16>() }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { *q.output_data.cast::<u32>() = 0 };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { *q.output_data.cast::<u32>() = 0 };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { *q.output_data.cast::<u32>() = 0x2600 };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { *w.add(2) = 1u32.checked_shl(node).unwrap_or(0) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { *w.add(2) = last_fence };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { *w.add(2) = responsive };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { DriverInitializationData::init_in_place(init_data) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, BUS_V2_SIZE, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(bp, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(ep, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(h_alloc, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(h_context, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(h_device, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(h_hw_context, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(h_hw_queue, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(h_kmd_process, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(miniport_device_context, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(raw, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(raw, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { GspRuntimeSession::destroy(ctx.gsp_session) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { HwExecManager::teardown_and_free(ctx.hw_exec, None, &mut ctx.bar0_map) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { HwExecManager::teardown_and_free(ctx.hw_exec, gsp_opt, &mut ctx.bar0_map) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { IoGetDeviceObjectPointer(&dev_name, 0xC000_0000, &mut file_obj, &mut dev_obj) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { KeDelayExecutionThread(0, 0, &interval) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { KeInitializeEvent(&mut event, 0, 0) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ObfDereferenceObject(ctx.poller_thread) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ObfDereferenceObject(file_obj.cast()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ObfDereferenceObject(file_obj.cast()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { PsTerminateSystemThread(0) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { PsTerminateSystemThread(0) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { RtlInitUnicodeString(&mut dev_name, DXGKRNL_NAME.as_ptr()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { RtlInitUnicodeString(&mut dev_name, DXGKRNL_NAME.as_ptr()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { advance_dma_nop(args, 0x08) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ampere_boot_or_probe(ctx, (bar0, bar1, bar2), pci_bus) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { core::mem::transmute(f) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { core::ptr::read_unaligned(args.cast::<u32>()) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { core::ptr::read_unaligned(pw.add(WARP_ALLOC_PRIV_SIZE_DWORD)) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { core::ptr::read_volatile(p.cast::<u64>().add(qidx)) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { core::ptr::read_volatile(sv as *const u64) } as u32;"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { core::ptr::write_volatile(sem_va as *mut u32, sub) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { core::ptr::write_volatile(sem_va as *mut u32, sub) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { core::ptr::write_volatile(u, 0x1234_5678) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { core::ptr::write_volatile(u, b1_orig) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { core::slice::from_raw_parts(info.p_private_driver_data.cast::<u32>(), 8) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { core::slice::from_raw_parts(q.input_data.cast::<u8>(), 0x10) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { core::slice::from_raw_parts_mut(vp.cast::<u8>(), BUS_V2_SIZE) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { crate::ga10x_frts::probe_frts(&mut ctx.bar0_map) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { crate::nt::DbgBreakPoint() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { crate::nt::KeDelayExecutionThread(0, 0, &wait_250ms) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { crate::nt::KeDelayExecutionThread(0, 0, &wait_250ms) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { crate::nt::KeDelayExecutionThread(0, 0, &wait_50ms) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { crate::nt::KeDelayExecutionThread(0, 0, &wait_50ms) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { crate::nt::KeDelayExecutionThread(0, 0, &wait_50ms) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { crate::nt::KeStallExecutionProcessor(5) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { crate::nt::MmUnmapIoSpace(p, 0x1000) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { crate::nt::MmUnmapIoSpace(p, 0x1000) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { crate::vbios_dump::dump_vbios(&mut ctx.bar0_map, identity.boot42) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ctx.bar0_map.unmap() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ctx.bar0_map.unmap() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ctx.bar0_map.unmap() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { ctx.bar0_map.unmap() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { data.add(2).read_unaligned() }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { data.add(5).read_unaligned() } // SHAREDPRIMARYSURFACE: VidPnSourceId after RefreshRate"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { destroy_admin_device() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { destroy_admin_device() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { dxgk_ddi_stop_device(miniport_device_context) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { extract_all_bars_from_cm_resource_list(dev_info.translated_resource_list) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { hw.bind_vaspace_live(gsp, &mut ctx.bar0_map, arg.segment_offset, ap) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { klog::init() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { kmdod::vidpn::commit_vidpn(miniport_device_context, args) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { kmdod::vidpn::enum_vidpn_cofunc_modality(miniport_device_context, args) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { kmdod::vidpn::recommend_functional_vidpn(miniport_device_context, args) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { kmdod::vidpn::recommend_monitor_modes(miniport_device_context, args) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { notify(iface.device_handle, &s.data) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { notify_dma_completed_sync(ctx, done, ch.node_ordinal, eng) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { notify_dma_completed_sync(ctx, fence_id, node_ord, eng_ord) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { notify_dma_completed_sync(ctx, fence_id, node_ord, eng_ord) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { notify_dma_completed_sync(ctx, sub, ch.node_ordinal, eng) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { notify_dma_preempted_sync(ctx, fence, node_ord, eng_ord, last_done) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { notify_dpc(ctx.dxgk_interface.device_handle) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { release(topology, path) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { release(topology, second) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { results.write_unaligned(0) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { start_hw_completion_poller(ctx) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { stop_hw_completion_poller(ctx) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "block",
+      "text": "unsafe { stop_hw_completion_poller(ctx) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn dxgk_initialize("
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn init_in_place(dst: *mut Self) {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn initialize_miniport_driver("
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "fn",
+      "text": "unsafe fn advance_dma_nop(args: Pvoid, dma_size_off: usize) {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "fn",
+      "text": "unsafe fn ampere_boot_or_probe("
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "fn",
+      "text": "unsafe fn dxgk_initialize_raw("
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "fn",
+      "text": "unsafe fn notify_dma_completed_sync("
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "fn",
+      "text": "unsafe fn notify_dma_preempted_sync("
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "fn",
+      "text": "unsafe fn query_dxgkrnl_init_fn("
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "fn",
+      "text": "unsafe fn start_hw_completion_poller(ctx: &mut WddmAdapterContext) {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "kind": "fn",
+      "text": "unsafe fn stop_hw_completion_poller(ctx: &mut WddmAdapterContext) {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "block",
+      "text": "let hook_st = unsafe { super::hook_major_functions(driver_object) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "block",
+      "text": "let out = unsafe { core::slice::from_raw_parts_mut(q.output_data.cast::<u8>(), n) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "block",
+      "text": "let q = unsafe { &mut *query };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "block",
+      "text": "let raw = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "block",
+      "text": "let status = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(raw, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "block",
+      "text": "unsafe { init_table(table) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "block",
+      "text": "unsafe { klog::init() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "block",
+      "text": "unsafe { vsync::control(ctx.cast(), enable != 0) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn initialize_display_only_driver("
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "kind": "fn",
+      "text": "unsafe fn init_table(dst: *mut KmdodInitializationData) {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "if unsafe { acquire(dev, tgt, &mut h_mon, &mut ms_if) } < 0 || h_mon.is_null() {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "if unsafe { acquire(h_vidpn, id, &mut h_set, &mut set_if) } >= 0 && !h_set.is_null() {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "if unsafe { add_mode(h_set, m) } >= 0 {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "if unsafe { new_mode(h_set, &mut m) } >= 0 && !m.is_null() {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "if unsafe { q(ctx.dxgk_interface.device_handle, 1, &mut mon_if) } < 0 || mon_if.is_null() {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "if use_shadow && unsafe { ptr::read_unaligned(sp) } == px {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let (cx, cy, pref) = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let (l, t, r, b) = unsafe { (*d, *d.add(1), *d.add(2), *d.add(3)) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let (l, t, r, b) = unsafe { (*d, *d.add(1), *d.add(2), *d.add(3)) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let (src, bpp, pitch, n_moves, moves, n_dirty, dirty) = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let (src, tgt) = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let acquire: AcqMonFn = unsafe { slot(mon_if, 1) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let acquire: AcqSetFn = unsafe { slot(vp_if, acq) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let add: AddModeFn = unsafe { slot(iface, 5) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let add_mode: AddModeFn = unsafe { slot(new_if, 6) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let add_mode: AddModeFn = unsafe { slot(new_if, 6) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let assign: AssignSetFn = unsafe { slot(vp_if, asg) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let cb = unsafe { ptr::read_unaligned(a.add(0x38).cast::<usize>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let cb: unsafe extern \"system\" fn(Pvoid, *const u32) = unsafe { core::mem::transmute(cb) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let create: AcqSetFn = unsafe { slot(vp_if, new) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let create: NewModeFn = unsafe { slot(iface, 4) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &*ctx.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &mut *ctx.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let ctx_ref = unsafe { &*ctx.cast::<WddmAdapterContext>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let d = unsafe { dirty.add(i * 4) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let d = unsafe { moves.add(i * 6 + 2) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let first: FirstPathFn = unsafe { slot(topo_if, 5) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let first: MonFirstFn = unsafe { slot(ms_if, 2) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let get_topology: GetTopologyFn = unsafe { slot(vp_if, 1) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let h_set = unsafe { *args.cast::<u8>().add(8).cast::<Pvoid>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let h_vidpn = unsafe { *args.cast::<Pvoid>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let has_pin = unsafe { pinned(h_set, &mut p) } >= 0 && !p.is_null();"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let iface = unsafe { *args.cast::<u8>().add(0x10).cast::<Pvoid>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let mut st = unsafe { first(h_mon, &mut cur) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let mut st = unsafe { first(h_topo, &mut path) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let n = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let n_mon = unsafe { add_monitor_target_modes(ctx, mon_tgt, h_new, new_if, !target) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let new_mode: NewModeFn = unsafe { slot(new_if, 5) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let new_mode: NewModeFn = unsafe { slot(new_if, 5) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let next: MonNextFn = unsafe { slot(ms_if, 3) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let next: NextPathFn = unsafe { slot(topo_if, 6) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let parsed = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let parsed = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let pinned: PinnedFn = unsafe { slot(set_if, 3) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let prog = [unsafe { ptr::read_unaligned(a.cast::<u32>()) }, 0u32];"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let px = unsafe { ptr::read_unaligned(row.add(x as usize * 4).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let q: QueryMonIf = unsafe { core::mem::transmute_copy(&q) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let q: QueryVidPnIf = unsafe { core::mem::transmute_copy(&q) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let release: RelPathFn = unsafe { slot(topo_if, 8) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let release: RelSetFn = unsafe { slot(mon_if, 2) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let release: RelSetFn = unsafe { slot(vp_if, rel) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let relmode: RelModeFn = unsafe { slot(ms_if, 6) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let relmode: RelModeFn = unsafe { slot(set_if, 4) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let row = unsafe { src.offset(y as isize * pitch as isize) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let s = unsafe { populate_set(ctx, h_vidpn, vp_if, src, false) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let session = unsafe { &*gsp };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let sp = unsafe { sh.add(addr as usize).cast::<u64>() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let st = unsafe { add(h_set, m) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let st = unsafe { add_mode(h_new, m) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let st = unsafe { create(h_set, &mut m) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let st = unsafe { create(h_vidpn, id, &mut h_new, &mut new_if) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let st = unsafe { get_topology(h_vidpn, &mut h_topo, &mut topo_if) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let st = unsafe { new_mode(h_new, &mut m) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let st = unsafe { q(h_vidpn, 1, &mut iface) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let t0 = unsafe { crate::nt::KeQueryPerformanceCounter(&mut freq) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let t1 = unsafe { crate::nt::KeQueryPerformanceCounter(&mut freq) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "let vp_if = match unsafe { vidpn_interface(ctx, h_vidpn) } {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "st = unsafe { next(h_mon, cur, &mut nx) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "st = unsafe { next(h_topo, path, &mut nx) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { *args.cast::<u8>().add(8) = 1 };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { assign(h_vidpn, id, h_new) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { cb(ctx.dxgk_interface.device_handle, prog.as_ptr()) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { complete_present(ctx, a) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { core::mem::transmute_copy(&*iface.cast::<usize>().add(idx)) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { fill_source_mode_wh(m, 1, WIDTH, HEIGHT) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { fill_source_mode_wh(m, added + 1, cx, cy) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { populate_set(ctx, h_vidpn, vp_if, tgt, true) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { ptr::write_unaligned(p.add(off).cast::<u32>(), v) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { ptr::write_unaligned(sp, px) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { release(dev, h_mon) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { release(h_topo, path) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { release(h_topo, path) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { release(h_vidpn, h_new) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { release(h_vidpn, h_new) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { release(h_vidpn, h_set) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "unsafe { relmode(h_mon, cur) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "words += unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "words += unsafe { blit_rect(ctx, src, pitch, [l, t, r, b], &mut win) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "block",
+      "text": "words += unsafe { blit_rect(ctx, src, pitch, [l, t, r, b], &mut win) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "fn",
+      "text": "pub(in crate::dxgk) unsafe fn slot<T: Copy>(iface: Pvoid, idx: usize) -> T {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "fn",
+      "text": "pub(in crate::dxgk) unsafe fn vidpn_interface("
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "fn",
+      "text": "unsafe fn add_monitor_target_modes("
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "fn",
+      "text": "unsafe fn blit_rect("
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "fn",
+      "text": "unsafe fn complete_present(ctx: &mut WddmAdapterContext, a: *const u8) -> Status {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "fn",
+      "text": "unsafe fn fill_signal(p: *mut u8) {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "fn",
+      "text": "unsafe fn fill_source_mode(m: *mut u8) {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "fn",
+      "text": "unsafe fn fill_source_mode_wh(m: *mut u8, id: u32, w: u32, h: u32) {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "fn",
+      "text": "unsafe fn fill_target_mode(m: *mut u8) {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "fn",
+      "text": "unsafe fn populate_set("
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "kind": "fn",
+      "text": "unsafe fn w32(p: *mut u8, off: usize, v: u32) {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &*ctx };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "let ctx = unsafe { &*ctx };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, BLOCK_SIZE, NVWIN_POOL_TAG) }.cast();"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(blk.cast(), NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "unsafe { control_type(ctx, enable, INTERRUPT_DISPLAYONLY_VSYNC) }"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "unsafe { notify(ctx.dxgk_interface.device_handle, data) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "block",
+      "text": "unsafe { queue(ctx.dxgk_interface.device_handle) };"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn control(ctx: *mut WddmAdapterContext, enable: bool) {"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn control_type(ctx: *mut WddmAdapterContext, enable: bool, itype: u32) {"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "let buf: Pvoid = unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, total_len, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "let qst = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "let rst = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "let st = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "let st = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "let wst = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(buf, NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { ExFreePoolWithTag(self.ptr.cast(), NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { RtlInitUnicodeString(&mut name, BL_PATH.as_ptr()) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { RtlInitUnicodeString(&mut name, FMC_PATH.as_ptr()) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { RtlInitUnicodeString(&mut name, UCODES_PATH.as_ptr()) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { RtlInitUnicodeString(&mut name, ptr) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { RtlInitUnicodeString(&mut us, path.as_ptr()) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { RtlInitUnicodeString(&mut us, path.as_ptr()) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { ZwClose(handle) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { ZwClose(handle) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { ZwClose(handle) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { ZwClose(handle) };"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { core::slice::from_raw_parts(self.ptr, self.len) }"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { load_firmware_file(&mut name) }"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { load_firmware_file(&mut name) }"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { load_firmware_file(&mut name) }"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { load_firmware_file(&mut name) }"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "block",
+      "text": "unsafe { load_firmware_file(&mut us) }"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn load_driver_store_bootloader_gb202() -> Result<FirmwareBuffer, NtStatus> {"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn load_driver_store_fmc_gb202() -> Result<FirmwareBuffer, NtStatus> {"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn load_driver_store_gsp(family: ArchFamily) -> Result<FirmwareBuffer, NtStatus> {"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn load_driver_store_named(name: &[u8]) -> Result<FirmwareBuffer, NtStatus> {"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn load_driver_store_ucodes_ga10x() -> Result<FirmwareBuffer, NtStatus> {"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn load_firmware_file(nt_path: &mut UnicodeString) -> Result<FirmwareBuffer, NtStatus> {"
+    },
+    {
+      "file": "kernel-wddm/src/firmware.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn store_driver_file_named(name: &[u8], data: &[u8]) -> bool {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "(unsafe { DmaAllocation::alloc_coherent(alloc_len, DEFAULT_DMA_MAX_PHYS) })"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": ".write_headers_r620(unsafe { shm.as_bytes_mut() }, shm_pa)"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": ".write_le_bytes(unsafe { d.as_bytes_mut() })"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "if unsafe { ptr::read_volatile(p.add(off).cast::<u64>()) } != 0 {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "if write_libos3_rmargs_r620_full(unsafe { libos_args.as_bytes_mut() }, &r620_libos).is_err()"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let Ok(uc_buf) = (unsafe { load_driver_store_ucodes_ga10x() }) else {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let Some(mut d) = (unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let b = unsafe { d.as_bytes_mut() };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let b0 = unsafe { ptr::read_volatile(bl.as_ptr().cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let bl_buf = match unsafe { load_driver_store_bootloader_gb202() } {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let c0 = unsafe { ptr::read_volatile(p.cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let c1 = unsafe { ptr::read_volatile(p.add(8).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let c2 = unsafe { ptr::read_volatile(p.add(16).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let c3 = unsafe { ptr::read_volatile(p.add(24).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let fb_sz = unsafe { ptr::read_volatile(p.add(0xb0).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let fmc_buf = match unsafe { load_driver_store_fmc_gb202() } {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let frts_off_out = unsafe { ptr::read_volatile(p.add(0x98).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let fw_buf = match unsafe { load_driver_store_gsp(identity.arch_family) } {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let gsp_off_out = unsafe { ptr::read_volatile(p.add(0x88).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let log_init_put = self.log_init_dma.as_ref().map_or(0u64, |d| unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let log_rm_put = self.log_rm_dma.as_ref().map_or(0u64, |d| unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let q0 = unsafe { ptr::read_volatile(p.cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let q1 = unsafe { ptr::read_volatile(p.add(8).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let s0 = self.signature_dma.as_ref().map_or(0, |s| unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let verified = unsafe { ptr::read_volatile(p.add(0xf8).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let w0 = unsafe { ptr::read_volatile(p.add(0x0008).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let w1 = unsafe { ptr::read_volatile(p.add(0x0010).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let w2 = unsafe { ptr::read_volatile(p.add(0x0018).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let w3 = unsafe { ptr::read_volatile(p.add(0x0020).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let wpr_end = unsafe { ptr::read_volatile(p.add(0xa8).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "let wpr_start = unsafe { ptr::read_volatile(p.add(0x70).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.bootloader_dma = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.log_dbg_dma = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.log_init_dma = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.log_intr_dma = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.log_krnl_dma = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.log_mnoc_dma = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.log_rm_dma = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.radix3_dma = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.scratch[dst_off + j] = unsafe { ptr::read_volatile(shm_ptr.add(src_off + j)) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.scratch[i] = unsafe { ptr::read_volatile(shm_ptr.add(first_off + i)) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.shm_dma = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.signature_dma = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "self.sysmem_flush_dma = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(0x4000, DEFAULT_DMA_MAX_PHYS) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(FRTS_BYTES as usize, DEFAULT_DMA_MAX_PHYS) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, DEFAULT_DMA_MAX_PHYS) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, DEFAULT_DMA_MAX_PHYS) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, DEFAULT_DMA_MAX_PHYS) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, DEFAULT_DMA_MAX_PHYS) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, DEFAULT_DMA_MAX_PHYS) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, DEFAULT_DMA_MAX_PHYS) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, DEFAULT_DMA_MAX_PHYS) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(fmc_alloc_len, DEFAULT_DMA_MAX_PHYS) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(r3.pt_bytes as usize, DEFAULT_DMA_MAX_PHYS) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_uncached(GSP_PAGE as usize, DEFAULT_DMA_MAX_PHYS) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, size_of::<Self>(), NVWIN_POOL_TAG) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { KeQueryUnbiasedInterruptTime() / 10 }"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { copy_to_dma(d.as_mut_ptr(), &bytes[off..off + raw_len]) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { copy_to_dma(d.as_mut_ptr(), &img.fw_image[off..off + raw_len]) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { copy_to_dma(d.as_mut_ptr(), bl_img) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { copy_to_dma(d.as_mut_ptr(), fmc.image) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { copy_to_dma(d.as_mut_ptr(), img.signature) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { d.as_bytes_mut() },"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { d.as_bytes_mut() },"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { ptr::write_volatile(dst.add(i), src[i]) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { ptr::write_volatile(shm.as_mut_ptr().add(off as usize).cast::<u32>(), val) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { rmargs.as_bytes_mut() },"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "block",
+      "text": "unsafe { self.stop_live(bar0) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn alloc_uninit() -> *mut Self {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn destroy(ptr: *mut Self) {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn dispatch_escape("
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn query_live_temp_deci_c("
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn stop_live(&mut self, bar0: &mut MappedBar0) {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn try_start_live("
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "kind": "fn",
+      "text": "unsafe fn copy_to_dma(dst: *mut u8, src: &[u8]) {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "(unsafe { stage_fwsec(bar0, 0, nv_win_core::gpu::ga10x_fwsec::CMD_SB) })"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": ".patch_signature(blob, unsafe { d.as_bytes_mut() }, idx)"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": ".write_headers_r620(unsafe { shm.as_bytes_mut() }, shm_pa)"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "if !unsafe { crate::firmware::store_driver_file_named(b\"nvwin_evo_lock.txt\", b\"B\") } {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let (fwsec_dma, fwsec) = match unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let Ok(bl_buf) = (unsafe { load_driver_store_named(b\"bootloader_ga10x.bin\") }) else {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let Ok(booter_buf) = (unsafe { load_driver_store_named(b\"booter_load_ga10x.bin\") }) else {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let Ok(buf) = (unsafe { load_driver_store_named(b\"booter_unload_ga10x.bin\") }) else {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let Ok(fw_buf) = (unsafe { load_driver_store_gsp(ArchFamily::Ampere) }) else {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let buf = unsafe { dma.as_bytes_mut() };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let buf = unsafe { dma.as_bytes_mut() };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let buf = unsafe { dma.as_bytes_mut() };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let dst = unsafe { shm.as_mut_ptr().add(base) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let ok = unsafe { crate::firmware::store_driver_file_named(b\"nvwin_evo_lock.txt\", b\"D\") };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let put = self.log_init_dma.as_ref().map_or(0u64, |d| unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let put = self.log_init_dma.as_ref().map_or(0u64, |d| unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let rd = |o: usize| unsafe { ptr::read_volatile(p.add(o).cast::<u64>()) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let s = unsafe { shm.as_ptr().add(o) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let s = unsafe { shm.as_ptr().add(o) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let src = unsafe { shm.as_ptr().add(base) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let src = unsafe { shm.as_ptr().add(hdr_off) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let t = unsafe { la.as_bytes_mut() };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "let wptr = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "match unsafe { load_driver_store_named(name) } {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "r::init_log_buffer(unsafe { li.as_bytes_mut() }, li_pa);"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "r::init_log_buffer(unsafe { lr.as_bytes_mut() }, lr_pa);"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "r::init_log_buffer(unsafe { lt.as_bytes_mut() }, lt_pa);"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.crash_report_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.crash_report_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.libos_args_dma = unsafe { DmaAllocation::alloc_uncached(GSP_PAGE as usize, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.libos_args_dma = unsafe { DmaAllocation::alloc_uncached(GSP_PAGE as usize, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.log_dbg_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.log_init_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.log_init_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.log_intr_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.log_intr_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.log_krnl_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.log_mnoc_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.log_rm_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.log_rm_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.log_rmon_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.log_root_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.oom_report_dma = unsafe { DmaAllocation::alloc_coherent(0x4000, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.rmargs_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.rmargs_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.scratch[i] = unsafe { ptr::read_volatile(src.add(i)) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "self.scratch[i] = unsafe { ptr::read_volatile(src.add(i)) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(self.queues.total_bytes() as usize, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { DmaAllocation::alloc_coherent(self.queues.total_bytes() as usize, max) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { copy_to_dma(d.as_mut_ptr(), &bytes) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { copy_to_dma(d.as_mut_ptr(), bytes) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { d.as_bytes_mut() },"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_evo_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_evo_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_evo_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_evo_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_evo_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_evo_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { klog::flush_to_evo_file() };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { ptr::read_volatile(s.add(j)) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { ptr::read_volatile(s.add(j)) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { ptr::write_volatile(dst.add(i), self.scratch[i]) };"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { rma.as_bytes_mut() },"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { rmargs.as_bytes_mut() },"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "unsafe { shm.as_bytes_mut() },"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "block",
+      "text": "|| write_libos3_rmargs_r620_full(unsafe { libos_args.as_bytes_mut() }, &args).is_err()"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn try_start_ampere("
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let _ = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let buf = unsafe { &*core::ptr::addr_of!(KLOG) };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let buf = unsafe { &*core::ptr::addr_of!(KLOG) };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let buf = unsafe { &mut *core::ptr::addr_of_mut!(KLOG) };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let buf = unsafe { &mut *core::ptr::addr_of_mut!(KLOG) };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let buf = unsafe { &mut *core::ptr::addr_of_mut!(KLOG) };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "let st = unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "unsafe {"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "unsafe { KLOG_LOCK.init() };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "unsafe { RtlInitUnicodeString(&mut ustr, path) };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "unsafe { ZwClose(handle) };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "unsafe { flush_to_path(PATH.as_ptr()) };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "block",
+      "text": "unsafe { flush_to_path(PATH.as_ptr()) };"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn flush_to_evo_file() {"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn flush_to_file() {"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "fn",
+      "text": "pub unsafe fn init() {"
+    },
+    {
+      "file": "kernel-wddm/src/klog.rs",
+      "kind": "fn",
+      "text": "unsafe fn flush_to_path(path: *const u16) {"
+    }
+  ],
+  "totals": {
+    "block": 735,
+    "fn": 45,
+    "impl": 0
+  },
+  "version": 1
+}

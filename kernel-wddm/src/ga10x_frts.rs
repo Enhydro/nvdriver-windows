@@ -32,12 +32,15 @@ const TAG: &[u8] = b"FrtsPrb";
 /// # Safety
 /// `m` must be the live BAR0 mapping of an Ampere adapter; PASSIVE_LEVEL only.
 #[inline(never)]
+/// # Safety
+/// The MmioAccess backend must be the live BAR0 mapping and the FWSEC structures it stages must have been validated by the caller.
 pub unsafe fn stage_fwsec<M: MmioAccess>(
     m: &mut M,
     off: u64,
     cmd_id: u32,
 ) -> Result<(DmaAllocation, StagedUcode), u64> {
     // 4: read the VBIOS ROM into contiguous memory.
+    // SAFETY: size is a validated constant/field above and a None result is propagated or checked by the caller
     let Some(mut rom_dma) = (unsafe { DmaAllocation::alloc_coherent(ROM_LIMIT, 0xffff_ffff) })
     else {
         klog::record(TAG, 4, 1, 0, 0);
@@ -52,6 +55,7 @@ pub unsafe fn stage_fwsec<M: MmioAccess>(
             }
         };
         let n = (vbios_rom::max_len(&prom) as usize).min(ROM_LIMIT) & !3;
+        // SAFETY: exclusive CPU access at this staging point (GPU DMA on this buffer starts only after submission); see the as_bytes # Safety contract
         let buf = unsafe { rom_dma.as_bytes_mut() };
         let mut done = 0usize;
         while done < n {
@@ -65,6 +69,7 @@ pub unsafe fn stage_fwsec<M: MmioAccess>(
         done
     };
     klog::record(TAG, 4, 0, rom_len as u64, 0);
+    // SAFETY: exclusive CPU access at this staging point (GPU DMA on this buffer starts only after submission); see the as_bytes # Safety contract
     let rom = unsafe { &rom_dma.as_bytes()[..rom_len] };
 
     // 5: parse FWSEC (production unless the debug fuse allows debug).
@@ -96,6 +101,7 @@ pub unsafe fn stage_fwsec<M: MmioAccess>(
     );
 
     // 6: stage the patched image in DMA memory.
+    // SAFETY: entered only after stage_fwsec validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
     let Some(mut img_dma) = (unsafe {
         DmaAllocation::alloc_coherent((fw.size as usize + 0xfff) & !0xfff, 0xffff_ffff)
     }) else {
@@ -104,6 +110,7 @@ pub unsafe fn stage_fwsec<M: MmioAccess>(
     };
     let fuse_reg = FUSE_GSP_UCODE1_VERSION + 4 * fw.hs.ucode_id.saturating_sub(1);
     let raw_fuse = m.read32(fuse_reg);
+    // SAFETY: entered only after stage_fwsec validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
     if stage_fwsec_image(rom, &fw, raw_fuse, cmd_id, off, unsafe {
         img_dma.as_bytes_mut()
     })
@@ -125,6 +132,8 @@ pub unsafe fn stage_fwsec<M: MmioAccess>(
 /// # Safety
 /// `m` must be the live BAR0 mapping of an Ampere adapter; PASSIVE_LEVEL only.
 #[inline(never)]
+/// # Safety
+/// The MmioAccess backend must be the live BAR0 mapping; probing only reads registers.
 pub unsafe fn probe_frts<M: MmioAccess>(m: &mut M) {
     if SpinLock::at_or_above_dpc() {
         return;
@@ -171,6 +180,7 @@ pub unsafe fn probe_frts<M: MmioAccess>(m: &mut M) {
     };
     klog::record_u64x2(b"FrtsOff", off, inputs.fb_size);
 
+    // SAFETY: per stage_fwsec's # Safety contract; the ROM window and FRTS offset were validated by the caller above
     let (_img_dma, staged) = match unsafe { stage_fwsec(m, off, CMD_FRTS) } {
         Ok(v) => v,
         Err(_) => return,

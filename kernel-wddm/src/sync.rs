@@ -17,6 +17,7 @@ pub struct SpinLock {
     raw: UnsafeCell<KSpinLock>,
 }
 
+// SAFETY: SpinLock only hands out access under the acquired KSPIN_LOCK; all raw access goes through the unsafe lock_* functions whose contracts require init-before-use.
 unsafe impl Sync for SpinLock {}
 
 impl SpinLock {
@@ -27,13 +28,19 @@ impl SpinLock {
     }
 
     /// Initializes the underlying `KSPIN_LOCK` via `KeInitializeSpinLock`.
+    /// # Safety
+    /// init must be called exactly once before any lock_* use and before the SpinLock is shared with other processors.
     pub unsafe fn init(&self) {
+        // SAFETY: called exactly once on the uninitialized lock storage before any sharing or acquisition
         unsafe { KeInitializeSpinLock(self.raw.get()) };
     }
 
     /// Acquires the spinlock, raising IRQL to `DISPATCH_LEVEL` (`IRQL <= DISPATCH_LEVEL`).
     #[inline]
+    /// # Safety
+    /// The lock must have been initialized with init() before first use; acquisition raises IRQL to DISPATCH_LEVEL.
     pub unsafe fn lock_raise_to_dpc(&self) -> SpinLockGuard<'_> {
+        // SAFETY: per this method's # Safety contract; the lock was initialized by init() before first use
         let old_irql = unsafe { KeAcquireSpinLockRaiseToDpc(self.raw.get()) };
         SpinLockGuard {
             lock: self,
@@ -43,7 +50,10 @@ impl SpinLock {
 
     /// Acquires the spinlock when already executing at `DISPATCH_LEVEL` (e.g., inside `DxgkDdiDpcRoutine`).
     #[inline]
+    /// # Safety
+    /// The lock must have been initialized with init() before first use, and the caller must already be at DISPATCH_LEVEL.
     pub unsafe fn lock_at_dpc(&self) -> SpinLockDpcGuard<'_> {
+        // SAFETY: per this method's # Safety contract; the caller is already at DISPATCH_LEVEL and the lock was initialized by init()
         unsafe { KeAcquireSpinLockAtDpcLevel(self.raw.get()) };
         SpinLockDpcGuard { lock: self }
     }
@@ -51,6 +61,7 @@ impl SpinLock {
     /// Returns the current processor IRQL (`KeGetCurrentIrql`).
     #[inline]
     pub fn current_irql() -> Kirql {
+        // SAFETY: kernel API contract: safe to call on any thread at this IRQL; the result is only compared, never dereferenced
         unsafe { KeGetCurrentIrql() }
     }
 
@@ -69,6 +80,7 @@ pub struct SpinLockGuard<'a> {
 impl Drop for SpinLockGuard<'_> {
     #[inline]
     fn drop(&mut self) {
+        // SAFETY: this guard owns the lock from its matching lock_* acquisition and releases it exactly once
         unsafe { KeReleaseSpinLock(self.lock.raw.get(), self.old_irql) };
     }
 }
@@ -80,6 +92,7 @@ pub struct SpinLockDpcGuard<'a> {
 impl Drop for SpinLockDpcGuard<'_> {
     #[inline]
     fn drop(&mut self) {
+        // SAFETY: this guard owns the lock from its matching lock_* acquisition and releases it exactly once
         unsafe { KeReleaseSpinLockFromDpcLevel(self.lock.raw.get()) };
     }
 }
