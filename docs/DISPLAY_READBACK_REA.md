@@ -302,6 +302,17 @@ additionally logs the KMD-programmed surface address/pitch/format it
 submitted (not an RM readback). The KMD lead owns the BAR0/EVO latch
 wording; this doc only defines the 12 RM-observed fields. **[A]**
 
+## Gate-5 input provenance (pure-core seam)
+
+Readbacks 1–13 above feed `build_sequence_inputs`
+(`src/nvidia/src/gpu/display/gate5_inputs.rs`): `DP_GET_CAPS` source
+caps, `DFP_GET_INFO` board lane flags, DPCD sink caps (fetched with the
+bounded `gate5_aux_read` `DP_AUXCH_CTRL` reader), EDID preferred timing
+via `decode_native_mode`, and the min(source, sink) ladder start.
+Provenance table, exact encodings, READ-ONLY verdicts, klog proposal
+(`EvoDfp`/`EvoAux`/`EvoEd`/`EvoG5i`), and UNVERIFIED list:
+[docs/GATE5_INPUT_READBACKS.md](GATE5_INPUT_READBACKS.md).
+
 ## Items not verified
 
 - Full HTotal/VTotal/active/blank/pixel-clock programming values are not

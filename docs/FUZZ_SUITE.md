@@ -484,6 +484,19 @@ sequences, counter monotonicity, replay equality), and
 `first_modeset_model` (random config/sink/EDID runs, trace bounds,
 rollback accounting, `hw_gate` differential at the gate stage).
 
+`src/nvidia/tests/fuzz_gate5_inputs.rs` (gate-5 readback provenance,
+registered in `tools/run_fuzz_suite.sh`) — seeded fuzz for
+`gate5_inputs` + `gate5_aux_read`: garbage/truncated readback bytes
+never panic (wrong-length replies map to the typed `Short` errors;
+`build_sequence_inputs` without a trained readback can only fail with
+a provenance variant), `select_link` lane monotonicity in the board
+cap plus payload-carrying re-proof (`available_mbps >= required_mbps`),
+exhaustive `source_lane_limit` lane-field nibble, AUX plan chunking
+bounds/coverage, reply-eval failure ordering over random bytes, and
+`drive_aux_reads` against scripted sinks (`CleanHbr3x4` caps block,
+`PostLtAdjustOnce` post-LT bit, `FlakyAux` defer-retry convergence and
+`DeferExhausted`/nack/timeout fail-closed).
+
 ## Panics found and fixed
 
 The first run found two public decoders that panicked on near-`usize::MAX`

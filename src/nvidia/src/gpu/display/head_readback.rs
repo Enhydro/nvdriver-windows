@@ -54,6 +54,9 @@ pub const NV0073_CTRL_SPECIFIC_GET_EDID_MAX_EDID_BYTES: usize = 2048;
 
 pub const SYSTEM_GET_ACTIVE_SIZE: usize = 20;
 pub const SYSTEM_GET_SUPPORTED_SIZE: usize = 12;
+/// `NV0073_CTRL_SYSTEM_GET_NUM_HEADS_PARAMS` (`ctrl0073system.h:137-141`):
+/// 12 B = subDeviceInstance + flags + numHeads.
+pub const SYSTEM_GET_NUM_HEADS_SIZE: usize = 12;
 pub const SYSTEM_GET_CONNECT_STATE_SIZE: usize = 16;
 pub const SYSTEM_GET_SCANLINE_SIZE: usize = 20;
 pub const SYSTEM_GET_VBLANK_COUNTER_SIZE: usize = 16;
@@ -192,6 +195,16 @@ pub fn encode_system_get_supported(subdevice: u32, out: &mut [u8]) -> Option<usi
         return None;
     }
     Some(SYSTEM_GET_SUPPORTED_SIZE)
+}
+
+/// `SYSTEM_GET_NUM_HEADS` reply: usable head count (`numHeads`@8,
+/// `ctrl0073system.h:100-141`; gcc-verified offset in
+/// `docs/GATE5_INPUT_READBACKS.md` §3).
+pub fn decode_num_heads_reply(buf: &[u8]) -> Option<u32> {
+    if buf.len() < SYSTEM_GET_NUM_HEADS_SIZE {
+        return None;
+    }
+    u32_at(buf, 8)
 }
 
 pub fn decode_system_get_supported_reply(buf: &[u8]) -> Option<SystemGetSupportedReply> {
@@ -782,6 +795,14 @@ fn encode_u64_into(out: &mut [u8], off: usize, v: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn num_heads_reply_decodes_count() {
+        let mut buf = [0u8; SYSTEM_GET_NUM_HEADS_SIZE];
+        write_u32_le(&mut buf, 8, 4);
+        assert_eq!(decode_num_heads_reply(&buf), Some(4));
+        assert_eq!(decode_num_heads_reply(&buf[..11]), None);
+    }
 
     #[test]
     fn system_get_active_round_trip() {
