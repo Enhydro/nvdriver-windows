@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 24 models — WIRED 0, PARTIAL 3, UNWIRED 21.
+Totals: 25 models — WIRED 0, PARTIAL 3, UNWIRED 22.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -30,6 +30,7 @@ Totals: 24 models — WIRED 0, PARTIAL 3, UNWIRED 21.
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 69 | 26% | 18 |
 | `hw_gate` | `hw_gate` | UNWIRED | 5 | 0% | 0 |
 | `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
+| `mpo_model` | `gpu::display::mpo_model` | UNWIRED | 34 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | UNWIRED | 19 | 0% | 0 |
 | `present_model` | `gpu::display::present_model` | UNWIRED | 25 | 0% | 0 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
@@ -173,6 +174,13 @@ Totals: 24 models — WIRED 0, PARTIAL 3, UNWIRED 21.
 
 - Source: `src/nvidia/src/gpu/display/mode_list.rs` (`gpu::display::mode_list`)
 - Public surface: 14 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `mpo_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/mpo_model.rs` (`gpu::display::mpo_model`)
+- Public surface: 34 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
