@@ -1,5 +1,6 @@
 //! Offline unit tests for `gate6_rehearsal` (evidence `[V]`).
 use super::*;
+use crate::gpu::display::flip_chain_model::FlipTiming;
 use crate::gpu::vidmm_model::{SegmentConfig, SegmentKind};
 
 struct FakePlatform {
@@ -52,16 +53,31 @@ fn segments() -> [SegmentConfig; 3] {
     ]
 }
 
-fn boot() -> Gate6Rehearsal<FakePlatform, LocalFlipChainAdapter> {
+fn timing_1080p60() -> FlipTiming {
+    FlipTiming {
+        active_width: 1920,
+        active_height: 1080,
+        htotal: 2200,
+        vtotal: 1125,
+        vactive: 1080,
+        pixel_clock_khz: 148_500,
+    }
+}
+
+fn adapter() -> FlipChainAdapter {
+    FlipChainAdapter::new(0, PANEL_DISPLAY_ID, 2, timing_1080p60(), 0xbeef_0001).unwrap()
+}
+
+fn boot() -> Gate6Rehearsal<FakePlatform, FlipChainAdapter> {
     Gate6Rehearsal::boot(
         FakePlatform {
             channels: 0,
             mapped: false,
         },
-        LocalFlipChainAdapter::new(PANEL_DISPLAY_ID, 0, 2200, 1125, 1080),
+        adapter(),
         segments(),
         0x1_0000_0000,
-        0,
+        0x1_0000_0000,
         7680,
         1920,
         1080,
@@ -74,10 +90,10 @@ fn boot() -> Gate6Rehearsal<FakePlatform, LocalFlipChainAdapter> {
 fn happy_flips_complete_exactly_once_each() {
     let mut r = boot();
     let rep = r.run_script(&[
-        ScriptStep::Present { present_id: 1 },
+        ScriptStep::Present { token: 1 },
         ScriptStep::Vblank,
         ScriptStep::WaitToken,
-        ScriptStep::Present { present_id: 2 },
+        ScriptStep::Present { token: 2 },
         ScriptStep::Vblank,
         ScriptStep::WaitToken,
         ScriptStep::Vblank,
@@ -85,11 +101,12 @@ fn happy_flips_complete_exactly_once_each() {
     ]);
     assert_eq!(rep.outcome, RehearsalOutcome::Complete);
     assert_eq!(rep.flips_submitted, 2);
-    assert_eq!(rep.flips_completed, 2); // third vblank completes nothing twice
-    assert_eq!(rep.notify_ops, 3); // one per vblank while enabled (incl. idle tick)
+    assert_eq!(rep.flips_completed, 2); // idle vblank completes nothing twice
+    assert_eq!(rep.notify_ops, 3); // one per vblank while enabled
     assert_eq!(rep.vblank_ticks, 3);
     assert_eq!(rep.virtual_time_us, 3 * VBLANK_PERIOD_US);
     assert_eq!(rep.outstanding_token, None);
+    assert_eq!(rep.programmed_dwords, 20); // G6-2 window flip stream words
     assert!(!rep.backing_held);
     assert_eq!(rep.channels_live_end, 0);
     assert!(!rep.vram_alloc_live_end);
@@ -98,12 +115,11 @@ fn happy_flips_complete_exactly_once_each() {
 #[test]
 fn no_vblank_reproduces_hang_then_vblank_recovers() {
     let mut r = boot();
-    let rep = r.run_script(&[ScriptStep::Present { present_id: 7 }, ScriptStep::WaitToken]);
-    assert_eq!(rep.outcome, RehearsalOutcome::Hang { token: 7 });
-    assert_eq!(rep.outstanding_token, Some(7));
+    let rep = r.run_script(&[ScriptStep::Present { token: 7 }, ScriptStep::WaitToken]);
+    assert_eq!(rep.outcome, RehearsalOutcome::Hang { token: 1 }); // chain token 1
+    assert_eq!(rep.outstanding_token, Some(1));
     assert_eq!(rep.flips_completed, 0);
-    assert!(rep.backing_held); // hang leaves state held, reported honestly
-                               // Inject the missing vblank: the same token now completes.
+    assert!(rep.backing_held);
     let rep2 = r.run_script(&[
         ScriptStep::Vblank,
         ScriptStep::WaitToken,
@@ -115,46 +131,69 @@ fn no_vblank_reproduces_hang_then_vblank_recovers() {
 }
 
 #[test]
-fn disable_suppresses_notify_enable_restores() {
+fn isr_latch_vblank_completes_and_stale_snapshot_rejected() {
     let mut r = boot();
+    // Wrong-head ISR latch: rejected, token stays blocked (no completion).
     let rep = r.run_script(&[
-        ScriptStep::Present { present_id: 1 },
-        ScriptStep::Disable,
-        ScriptStep::Vblank,
-        ScriptStep::Enable,
+        ScriptStep::Present { token: 1 },
+        ScriptStep::VblankFromIsr { head: 1 },
+        ScriptStep::WaitToken,
+    ]);
+    assert_eq!(rep.outcome, RehearsalOutcome::Hang { token: 1 });
+    assert_eq!(rep.flips_completed, 0);
+    assert!(rep.invalid_events >= 1);
+    // Correct-head latch unblocks within the same frame.
+    let rep2 = r.run_script(&[
+        ScriptStep::VblankFromIsr { head: 0 },
         ScriptStep::WaitToken,
         ScriptStep::Teardown,
     ]);
-    // Flip latches at vblank regardless of notify enable; notify ops
-    // appear only for the post-enable retrace. One flip, one completion.
+    assert_eq!(rep2.outcome, RehearsalOutcome::Complete);
+    assert_eq!(rep2.flips_completed, 1);
+    assert_eq!(rep2.notify_ops, 1);
+}
+
+#[test]
+fn disable_withholds_vblank_enable_restores() {
+    let mut r = boot();
+    let rep = r.run_script(&[
+        ScriptStep::Present { token: 1 },
+        ScriptStep::Disable,
+        ScriptStep::Vblank,
+        ScriptStep::Enable,
+        ScriptStep::Vblank,
+        ScriptStep::WaitToken,
+        ScriptStep::Teardown,
+    ]);
+    assert_eq!(rep.outcome, RehearsalOutcome::Complete);
     assert_eq!(rep.flips_completed, 1);
-    assert_eq!(rep.notify_ops, 0);
+    assert_eq!(rep.notify_ops, 1); // only the post-enable retrace notifies
 }
 
 #[test]
 fn mode_change_mid_stream_requires_no_outstanding_flip() {
+    let t720 = FlipTiming {
+        active_width: 1280,
+        active_height: 720,
+        htotal: 1650,
+        vtotal: 750,
+        vactive: 720,
+        pixel_clock_khz: 74_250,
+    };
     let mut r = boot();
     let rep = r.run_script(&[
-        ScriptStep::Present { present_id: 1 },
-        ScriptStep::ModeChange {
-            htotal: 1650,
-            vtotal: 750,
-            vactive: 720,
-        },
+        ScriptStep::Present { token: 1 },
+        ScriptStep::ModeChange { timing: t720 },
         ScriptStep::Teardown,
     ]);
     assert!(matches!(rep.outcome, RehearsalOutcome::Failed { .. }));
     let mut r = boot();
     let rep = r.run_script(&[
-        ScriptStep::Present { present_id: 1 },
+        ScriptStep::Present { token: 1 },
         ScriptStep::Vblank,
         ScriptStep::WaitToken,
-        ScriptStep::ModeChange {
-            htotal: 1650,
-            vtotal: 750,
-            vactive: 720,
-        },
-        ScriptStep::Present { present_id: 2 },
+        ScriptStep::ModeChange { timing: t720 },
+        ScriptStep::Present { token: 2 },
         ScriptStep::Vblank,
         ScriptStep::WaitToken,
         ScriptStep::Teardown,
@@ -164,10 +203,14 @@ fn mode_change_mid_stream_requires_no_outstanding_flip() {
 }
 
 #[test]
-fn stop_and_tdr_mid_flip_roll_back_clean() {
+fn stop_and_tdr_mid_flip_with_pending_cursor_roll_back_clean() {
     for step in [ScriptStep::Stop, ScriptStep::Tdr] {
         let mut r = boot();
-        let rep = r.run_script(&[ScriptStep::Present { present_id: 9 }, step]);
+        let rep = r.run_script(&[
+            ScriptStep::Present { token: 9 },
+            ScriptStep::CursorMove { x: 100, y: 50 },
+            step,
+        ]);
         assert_eq!(rep.outcome, RehearsalOutcome::Failed { step });
         assert_eq!(
             rep.rollback_terminal,
@@ -175,14 +218,32 @@ fn stop_and_tdr_mid_flip_roll_back_clean() {
             "step {step:?}"
         );
         assert!(rep.gate_deny_after, "step {step:?}");
-        assert_eq!(rep.outstanding_token, Some(9));
+        assert_eq!(
+            rep.cursor_dropped, 1,
+            "pending cursor must drop on {step:?}"
+        );
+        assert_eq!(rep.cursor_applied, 0);
+        assert_eq!(rep.outstanding_token, None); // drained as cancelled
+        assert_eq!(rep.flips_completed, 0); // cancelled != flipped
     }
+}
+
+#[test]
+fn cursor_applies_at_next_vblank() {
+    let mut r = boot();
+    let rep = r.run_script(&[
+        ScriptStep::CursorMove { x: 10, y: 10 },
+        ScriptStep::Vblank,
+        ScriptStep::Teardown,
+    ]);
+    assert_eq!(rep.cursor_applied, 1);
+    assert_eq!(rep.cursor_dropped, 0);
 }
 
 #[test]
 fn determinism_two_runs_identical() {
     let script = [
-        ScriptStep::Present { present_id: 1 },
+        ScriptStep::Present { token: 1 },
         ScriptStep::Vblank,
         ScriptStep::WaitToken,
         ScriptStep::Teardown,

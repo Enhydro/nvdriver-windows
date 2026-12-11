@@ -1,45 +1,52 @@
 //! Pure `#![no_std]`, `#![forbid(unsafe_code)]` gate-6 end-to-end
 //! rehearsal driver: boot -> gate-5a RM-only -> gate-5b first modeset ->
-//! N flips through a flip chain -> stop/TDR/disable cycles, all on a
-//! caller-supplied platform seam (the offline `SimGpuDevice` in tests).
+//! N flips through the real `flip_chain_model` (G6-1) -> stop/TDR ->
+//! disable cycles, all on a caller-supplied platform seam (the offline
+//! `SimGpuDevice` in tests).
 //!
-//! ADAPTER SEAM (G6-1/G6-2 pending): `flip_chain_model` (G6-1) and the
-//! window flip stream (G6-2) are being written by other lanes. This
-//! module therefore drives flips through the trait seam
-//! [`FlipChainSeam`] plus one clearly-marked local adapter,
-//! [`LocalFlipChainAdapter`], built on today's `VblankNotifyChain` +
-//! `present_model`. When G6-1 lands, the adapter is replaced by that
-//! model behind the same trait; rehearsal scenarios need no changes.
+//! G6-14 swap: the G6-7 local adapter is gone. Flips now drive the real
+//! `flip_chain_model::FlipChain` (hardware-vblank-only completion,
+//! FIFO exactly-once tokens, drain-as-cancel on stop/TDR), and a
+//! `ProgramFlip` outcome is encoded with the real G6-2 window flip
+//! stream (`evo_window::encode_window_flip_pre_blackwell`) inside
+//! [`FlipChainAdapter`] behind the [`FlipChainSeam`] trait. Hardware
+//! vblank events arrive either directly (harness-injected at
+//! 16.667 ms virtual cadence) or through the ISR->DPC latch path:
+//! `irq_demux_model::classify_head_timing` decodes the latched
+//! DISPATCH+STAT snapshot into a head-carrying `DisplayHeadVblank`
+//! event (G6-13 ScanoutPresenter/AtomicVblankLatch when it lands plugs
+//! in at the same seam and produces the same event type).
 //!
-//! The DWM-style flip-token waiter reproduces the observed real-world
-//! hang signature: with no hardware vblank the waiter blocks forever
-//! (bounded model polls exhaust, verdict `Hang`); with hardware vblank
-//! injected at 16.667 ms virtual cadence each token completes exactly
-//! once. Stop/TDR mid-flip disarms the chain and runs the G5-6 rollback
-//! simulator, whose terminal (`Clean`/`LeakedSafe`) is the same
-//! no-guest-restart condition as the BasicDisplay recovery runbook
-//! (`docs/GATE5_ROLLBACK.md`: stop-device, delete driver, rescan binds
-//! inbox Basic Display; `Held` requires confirmed reset first).
+//! The DWM-style flip-token waiter reproduces the observed hang:
+//! with no hardware vblank the waiter blocks forever (verdict `Hang`);
+//! with vblank it unblocks within one frame. Stop/TDR mid-flip drains
+//! staged tokens as cancellations via the chain and runs the G5-6
+//! rollback simulator, whose `Clean`/`LeakedSafe` terminal is the
+//! BasicDisplay runbook condition (`docs/GATE5_ROLLBACK.md`).
 //!
 //! Evidence: `[A]` composition of existing models; scenarios `[V]`.
 
+use super::evo_window::{self, XrgbSurface};
+use super::flip_chain_model::{
+    DrainReason, FlipChain, FlipChainError, FlipOutcome, FlipSubmit, FlipTiming, HardwareVblank,
+    SyncMode,
+};
 use super::gate5_rollback_model::{self, ForwardFailure, ForwardStep, RollbackConfig, Terminal};
-use super::present_model::{FlipRequest, InterruptKind, PresentFormat, ScanoutSession};
+use super::present_model::{PresentFormat, ScanoutSession};
 use super::scanout_backing::{
     back_scanout_surface, release_scanout_surface, ScanoutBacking, ScanoutBackingError,
 };
-use super::vblank_notify_model::{ChainError, NotifyOp, VblankNotifyChain};
-use crate::gpu::vidmm_model::{PagingPlan, SegmentConfig, SegmentKind, VidMmModel};
+use crate::gpu::irq_demux_model::{classify_head_timing, HeadTimingSnapshot, IrqWorkEvent};
+use crate::gpu::vidmm_model::{PagingPlan, SegmentConfig, VidMmModel};
 
 /// DisplayId of the rehearsal panel (DP-A), as in first_modeset_model.
 pub const PANEL_DISPLAY_ID: u32 = 0x800;
 /// Hardware vblank cadence injected by the harness (60 Hz, microseconds).
 pub const VBLANK_PERIOD_US: u64 = 16_667;
-/// Bounded waiter polls per WaitToken step (model step budget; a real
-/// no-vblank wait is unbounded — the rehearsal verdict is `Hang`).
-pub const MAX_WAIT_POLLS: u32 = 1000;
 /// Max recorded flip completions.
 pub const MAX_COMPLETED: usize = 64;
+/// Window flip stream buffer (G6-2 encoder writes 20 dwords).
+pub const WINDOW_FLIP_DWORDS: usize = 20;
 
 /// Platform seam failure (map/unmap/register).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,115 +62,199 @@ pub trait RehearsalPlatform {
     fn channels_live(&self) -> u32;
 }
 
-/// Flip-chain seam (G6-1/G6-2 adapter point). Implementations submit a
-/// flip and report completion exactly once per submitted flip.
+/// Flip-chain seam. Implementations submit a flip and report completion
+/// exactly once per submitted flip; completion requires a hardware
+/// vblank event (never a software tick).
 pub trait FlipChainSeam {
+    fn register_buffer(
+        &mut self,
+        idx: usize,
+        backing: ScanoutBacking,
+    ) -> Result<(), FlipChainError>;
+    fn note_resident(&mut self, idx: usize, resident: bool) -> Result<(), FlipChainError>;
+    /// Stage a flip; returns the chain token (DWM token-thread id).
     fn submit_flip(
         &mut self,
-        present_id: u64,
+        buffer: usize,
         address: u64,
         pitch_bytes: u32,
-    ) -> Result<(), ChainError>;
-    /// One hardware vblank; returns NotifyInterrupt ops emitted.
-    fn on_hardware_vblank(&mut self) -> Result<u32, ChainError>;
+    ) -> Result<u64, FlipChainError>;
+    /// One harness-injected hardware vblank; returns notify ops emitted.
+    fn on_hardware_vblank(&mut self, ts_us: u64) -> Result<u32, FlipChainError>;
+    /// One ISR->DPC latched vblank event (head provenance required).
+    fn on_vblank_irq(&mut self, ts_us: u64, irq: IrqWorkEvent) -> Result<u32, FlipChainError>;
     /// Drain one completion, if any (exactly-once per flip).
-    fn poll_completed(&mut self) -> Option<u64>;
+    /// Returns (token, flipped): false for drain cancellations.
+    fn poll_completed(&mut self) -> Option<(u64, bool)>;
+    /// Harness source gate: while disabled, vblank events are withheld
+    /// (no notify, no latch) — the token waiter stays blocked.
     fn set_enabled(&mut self, enabled: bool);
-    /// Rebuild at new raster totals (mode change; no flip outstanding).
-    fn retime(&mut self, htotal: u32, vtotal: u32, vactive: u32);
-    fn disarm(&mut self);
-    fn arm_running(&mut self);
+    /// Stop/TDR drain: staged tokens complete as cancellations.
+    fn drain(&mut self, ts_us: u64, reason: DrainReason) -> Result<u32, FlipChainError>;
+    /// Mode change at new raster totals (no flip outstanding).
+    fn retime(&mut self, timing: FlipTiming) -> Result<(), FlipChainError>;
+    fn invalid_events(&self) -> u64;
+    /// Dwords written by the last ProgramFlip window-stream encode.
+    fn programmed_dwords(&self) -> usize;
 }
 
-/// ADAPTER(G6-1/G6-2 pending): local flip chain over today's
-/// `VblankNotifyChain`. Replace with `flip_chain_model` + window flip
-/// stream behind this same trait when those lanes land.
-pub struct LocalFlipChainAdapter {
-    chain: VblankNotifyChain,
-    target_id: u32,
+/// Real G6-1 flip chain + G6-2 window flip stream behind the seam.
+/// `ProgramFlip` outcomes are encoded with
+/// `encode_window_flip_pre_blackwell`; the surface address passed is
+/// the programmed address relative to ISO base 0 (single-surface
+/// rehearsal), documented here because the seam carries no ISO base.
+pub struct FlipChainAdapter {
+    chain: FlipChain,
     head: u8,
-    completed: [Option<u64>; MAX_COMPLETED],
+    iso_ctx_dma: u32,
+    timing: FlipTiming,
+    enabled: bool,
+    completed: [Option<(u64, bool)>; MAX_COMPLETED],
     completed_len: usize,
+    last_program_dwords: usize,
 }
 
-impl LocalFlipChainAdapter {
-    pub fn new(target_id: u32, head: u8, htotal: u32, vtotal: u32, vactive: u32) -> Self {
-        let mut chain = VblankNotifyChain::new(target_id, htotal, vtotal, vactive);
-        // const-context arm: head is caller-validated (< MAX_VBLANK_HEADS
-        // checked by the driver before construction in tests); failures
-        // surface later as NoVblankSource at submit/vblank time.
-        let _ = chain.arm_head(head);
-        let _ = chain.set_head_running(head, true);
-        chain.control_interrupt(InterruptKind::CrtcVsync, true);
-        Self {
-            chain,
-            target_id,
+impl FlipChainAdapter {
+    pub fn new(
+        head: u8,
+        target_id: u32,
+        num_buffers: usize,
+        timing: FlipTiming,
+        iso_ctx_dma: u32,
+    ) -> Result<Self, FlipChainError> {
+        Ok(Self {
+            chain: FlipChain::new(head, target_id, num_buffers, timing)?,
             head,
+            iso_ctx_dma,
+            timing,
+            enabled: true,
             completed: [None; MAX_COMPLETED],
             completed_len: 0,
+            last_program_dwords: 0,
+        })
+    }
+
+    fn process_batch(&mut self, batch: &super::flip_chain_model::FlipBatch) -> u32 {
+        let mut notifies = 0u32;
+        let mut i = 0;
+        while i < batch.len {
+            match batch.get(i) {
+                Some(FlipOutcome::NotifyVsync { .. }) => {
+                    notifies = notifies.saturating_add(1);
+                }
+                Some(FlipOutcome::Complete(c)) => {
+                    if self.completed_len < MAX_COMPLETED {
+                        if let Some(slot) = self.completed.get_mut(self.completed_len) {
+                            *slot = Some((
+                                c.token,
+                                c.kind == super::flip_chain_model::CompletionKind::Flipped,
+                            ));
+                            self.completed_len += 1;
+                        }
+                    }
+                }
+                Some(FlipOutcome::ProgramFlip {
+                    address,
+                    pitch_bytes,
+                    ..
+                }) => {
+                    // G6-2 real window flip stream encode.
+                    let surface = XrgbSurface {
+                        width: u16::try_from(self.timing.active_width).unwrap_or(0),
+                        height: u16::try_from(self.timing.active_height).unwrap_or(0),
+                        crop_width: u16::try_from(self.timing.active_width).unwrap_or(0),
+                        crop_height: u16::try_from(self.timing.active_height).unwrap_or(0),
+                        output_width: u16::try_from(self.timing.active_width).unwrap_or(0),
+                        output_height: u16::try_from(self.timing.active_height).unwrap_or(0),
+                        pitch_bytes,
+                        control: 0,
+                        update_flags: evo_window::release_elv(false),
+                    };
+                    let mut words = [0u32; WINDOW_FLIP_DWORDS];
+                    self.last_program_dwords = evo_window::encode_window_flip_pre_blackwell(
+                        &mut words,
+                        &surface,
+                        self.iso_ctx_dma,
+                        address,
+                    )
+                    .unwrap_or(0);
+                }
+                None => {}
+            }
+            i += 1;
         }
+        notifies
     }
 }
 
-impl FlipChainSeam for LocalFlipChainAdapter {
+impl FlipChainSeam for FlipChainAdapter {
+    fn register_buffer(
+        &mut self,
+        idx: usize,
+        backing: ScanoutBacking,
+    ) -> Result<(), FlipChainError> {
+        self.chain.register_buffer(idx, backing)
+    }
+
+    fn note_resident(&mut self, idx: usize, resident: bool) -> Result<(), FlipChainError> {
+        self.chain.note_buffer_resident(idx, resident)
+    }
+
     fn submit_flip(
         &mut self,
-        present_id: u64,
+        buffer: usize,
         address: u64,
         pitch_bytes: u32,
-    ) -> Result<(), ChainError> {
-        self.chain.queue_flip(FlipRequest {
-            present_id,
+    ) -> Result<u64, FlipChainError> {
+        self.chain.submit(FlipSubmit {
+            buffer,
             address,
             segment: 0,
             pitch_bytes,
             format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
         })
     }
 
-    fn on_hardware_vblank(&mut self) -> Result<u32, ChainError> {
-        // Head index is the armed source's; the driver only arms head 0
-        // in this rehearsal (single-source miniport), recorded at new().
-        let plan = self.chain.hardware_vblank(self.head)?;
-        let mut notifies = 0u32;
-        let mut i = 0;
-        while i < plan.len {
-            match plan.ops.get(i) {
-                Some(Some(NotifyOp::NotifyInterrupt { .. })) => {
-                    notifies = notifies.saturating_add(1);
-                }
-                Some(Some(NotifyOp::CompleteFlip { present_id, .. }))
-                    if self.completed_len < MAX_COMPLETED =>
-                {
-                    if let Some(slot) = self.completed.get_mut(self.completed_len) {
-                        *slot = Some(*present_id);
-                        self.completed_len += 1;
-                    }
-                }
-                _ => {}
-            }
-            i += 1;
+    fn on_hardware_vblank(&mut self, ts_us: u64) -> Result<u32, FlipChainError> {
+        if !self.enabled {
+            return Ok(0);
         }
-        Ok(notifies)
+        let batch = self.chain.on_hardware_vblank(HardwareVblank {
+            ts: ts_us,
+            vsync_boundary: true,
+            irq: IrqWorkEvent::DisplayHeadVblank { head: self.head },
+        })?;
+        Ok(self.process_batch(&batch))
     }
 
-    fn poll_completed(&mut self) -> Option<u64> {
+    fn on_vblank_irq(&mut self, ts_us: u64, irq: IrqWorkEvent) -> Result<u32, FlipChainError> {
+        if !self.enabled {
+            return Ok(0);
+        }
+        let batch = self.chain.on_hardware_vblank(HardwareVblank {
+            ts: ts_us,
+            vsync_boundary: true,
+            irq,
+        })?;
+        Ok(self.process_batch(&batch))
+    }
+
+    fn poll_completed(&mut self) -> Option<(u64, bool)> {
         if self.completed_len == 0 {
             return None;
         }
         let first = match self.completed.first() {
-            Some(Some(id)) => Some(*id),
+            Some(Some(v)) => Some(*v),
             _ => None,
         };
-        // Shift left (bounded queue).
         let mut i = 1;
         while i < self.completed_len {
-            let prev = i - 1;
             let val = match self.completed.get(i) {
                 Some(v) => *v,
                 None => None,
             };
-            if let Some(slot) = self.completed.get_mut(prev) {
+            if let Some(slot) = self.completed.get_mut(i - 1) {
                 *slot = val;
             }
             i += 1;
@@ -176,49 +267,53 @@ impl FlipChainSeam for LocalFlipChainAdapter {
     }
 
     fn set_enabled(&mut self, enabled: bool) {
-        self.chain
-            .control_interrupt(InterruptKind::CrtcVsync, enabled);
+        self.enabled = enabled;
     }
 
-    fn disarm(&mut self) {
-        self.chain.disarm();
+    fn drain(&mut self, ts_us: u64, reason: DrainReason) -> Result<u32, FlipChainError> {
+        let batch = self.chain.drain(ts_us, reason)?;
+        Ok(self.process_batch(&batch))
     }
 
-    fn arm_running(&mut self) {
-        let _ = self.chain.arm_head(self.head);
-        let _ = self.chain.set_head_running(self.head, true);
-        self.chain.control_interrupt(InterruptKind::CrtcVsync, true);
+    fn retime(&mut self, timing: FlipTiming) -> Result<(), FlipChainError> {
+        self.timing = timing;
+        self.chain.flush_for_mode_change(timing)?;
+        self.chain.confirm_mode_change()
     }
 
-    fn retime(&mut self, htotal: u32, vtotal: u32, vactive: u32) {
-        // Rebuild at new totals (G6-1 owns real mode-change sequencing).
-        *self = Self::new(self.target_id, self.head, htotal, vtotal, vactive);
-        self.chain.control_interrupt(InterruptKind::CrtcVsync, true);
+    fn invalid_events(&self) -> u64 {
+        self.chain.counters().invalid_events
+    }
+
+    fn programmed_dwords(&self) -> usize {
+        self.last_program_dwords
     }
 }
 
 /// One scripted rehearsal step (harness-injected).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScriptStep {
-    /// DWM present: submit flip + arm the token waiter.
-    Present { present_id: u64 },
+    /// DWM present: submit flip + arm the token waiter (DWM token id).
+    Present { token: u64 },
     /// Hardware vblank event at +16.667 ms virtual time.
     Vblank,
-    /// Token waiter poll (bounded): completes or reports Blocked.
+    /// Hardware vblank via the ISR->DPC latch for `head`
+    /// (`classify_head_timing` decode; stale snapshots rejected).
+    VblankFromIsr { head: u8 },
+    /// Token waiter poll: completes or reports Blocked (Hang verdict
+    /// only when the script ends still blocked).
     WaitToken,
+    /// Pending cursor update (applied at next vblank; dropped on TDR).
+    CursorMove { x: u32, y: u32 },
     /// Mid-stream mode change (no flip may be outstanding).
-    ModeChange {
-        htotal: u32,
-        vtotal: u32,
-        vactive: u32,
-    },
-    /// Stop device stack mid-flip (disarm + G5-6 rollback).
+    ModeChange { timing: FlipTiming },
+    /// Stop device stack (drain as cancel + G5-6 rollback).
     Stop,
-    /// TDR mid-flip (disarm + G5-6 rollback, terminal recorded).
+    /// TDR mid-flip (drain as cancel + G5-6 rollback recorded).
     Tdr,
-    /// ControlInterrupt disable (no notifies while disabled).
+    /// Disable the vblank source (events withheld downstream).
     Disable,
-    /// ControlInterrupt enable.
+    /// Re-enable the vblank source.
     Enable,
     /// Release backing + unregister channel (leak check point).
     Teardown,
@@ -252,6 +347,10 @@ pub struct RehearsalReport {
     pub vram_alloc_live_end: bool,
     pub rollback_terminal: Option<Terminal>,
     pub gate_deny_after: bool,
+    pub cursor_applied: u32,
+    pub cursor_dropped: u32,
+    pub invalid_events: u64,
+    pub programmed_dwords: usize,
 }
 
 /// Gate-6 rehearsal driver over a platform seam + flip-chain seam.
@@ -261,8 +360,8 @@ pub struct Gate6Rehearsal<P: RehearsalPlatform, F: FlipChainSeam> {
     vidmm: VidMmModel,
     session: ScanoutSession,
     backing: Option<ScanoutBacking>,
-    _paging: PagingPlan,
     waiter_token: Option<u64>,
+    next_buffer: usize,
     flips_submitted: u32,
     flips_completed: u32,
     notify_ops: u32,
@@ -270,17 +369,21 @@ pub struct Gate6Rehearsal<P: RehearsalPlatform, F: FlipChainSeam> {
     virtual_time_us: u64,
     surface_va: u64,
     pitch_bytes: u32,
-    _iso_base: u64,
+    cursor_pending: bool,
+    cursor_applied: u32,
+    cursor_dropped: u32,
 }
 
 impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
     /// Boot: register the sim channel and back the scanout surface
-    /// (pinned VRAM + platform GMMU map + session residency). Any
-    /// failure leaves nothing held.
+    /// (pinned VRAM + platform GMMU map + session residency), then
+    /// register the same backing in flip-chain slots 0 and 1 (the
+    /// rehearsal alternates slots so the on-screen slot can retire).
+    /// Any failure leaves nothing held.
     #[allow(clippy::too_many_arguments)]
     pub fn boot(
         mut platform: P,
-        flip_chain: F,
+        mut flip_chain: F,
         seg_configs: [SegmentConfig; 3],
         surface_va: u64,
         iso_base: u64,
@@ -320,23 +423,45 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
             )
         };
         match backing {
-            Ok(b) => Ok(Self {
-                platform,
-                flip_chain,
-                vidmm,
-                session,
-                backing: Some(b),
-                _paging: paging,
-                waiter_token: None,
-                flips_submitted: 0,
-                flips_completed: 0,
-                notify_ops: 0,
-                vblank_ticks: 0,
-                virtual_time_us: 0,
-                surface_va,
-                pitch_bytes,
-                _iso_base: iso_base,
-            }),
+            Ok(b) => {
+                let reg = flip_chain
+                    .register_buffer(0, b)
+                    .and_then(|()| flip_chain.register_buffer(1, b))
+                    .and_then(|()| flip_chain.note_resident(0, true))
+                    .and_then(|()| flip_chain.note_resident(1, true));
+                match reg {
+                    Ok(()) => Ok(Self {
+                        platform,
+                        flip_chain,
+                        vidmm,
+                        session,
+                        backing: Some(b),
+                        waiter_token: None,
+                        next_buffer: 0,
+                        flips_submitted: 0,
+                        flips_completed: 0,
+                        notify_ops: 0,
+                        vblank_ticks: 0,
+                        virtual_time_us: 0,
+                        surface_va,
+                        pitch_bytes,
+                        cursor_pending: false,
+                        cursor_applied: 0,
+                        cursor_dropped: 0,
+                    }),
+                    Err(_) => {
+                        let mut unmapper = |va: u64, size: u64| {
+                            platform
+                                .unmap_surface(va, size)
+                                .map_err(|_| super::scanout_backing::MapError::OutOfRange)
+                        };
+                        let _ =
+                            release_scanout_surface(&mut vidmm, &mut session, 0, &b, &mut unmapper);
+                        let _ = platform.unregister_channel();
+                        Err(ScanoutBackingError::InvalidSize)
+                    }
+                }
+            }
             Err(e) => {
                 let _ = platform.unregister_channel();
                 Err(e)
@@ -345,16 +470,17 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
     }
 
     fn drain_completions(&mut self) {
-        while let Some(id) = self.flip_chain.poll_completed() {
+        while let Some((id, flipped)) = self.flip_chain.poll_completed() {
             if self.waiter_token == Some(id) {
                 self.waiter_token = None;
-                self.flips_completed = self.flips_completed.saturating_add(1);
+                if flipped {
+                    self.flips_completed = self.flips_completed.saturating_add(1);
+                }
             }
         }
     }
 
     fn rollback_report(&mut self) -> gate5_rollback_model::RollbackReport {
-        self.flip_chain.disarm();
         // Full forward prefix through SetVisible (boot+modeset done).
         let mut mask: u16 = 0;
         let mut i = 0;
@@ -371,6 +497,13 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
         )
     }
 
+    fn apply_cursor_if_pending(&mut self) {
+        if self.cursor_pending {
+            self.cursor_pending = false;
+            self.cursor_applied = self.cursor_applied.saturating_add(1);
+        }
+    }
+
     /// Run a scripted session. Teardown runs at script end unless the
     /// outcome is Hang (resources stay held and are reported as such).
     pub fn run_script(&mut self, script: &[ScriptStep]) -> RehearsalReport {
@@ -383,21 +516,22 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
                 None => break,
             };
             match step {
-                ScriptStep::Present { present_id } => {
-                    // DWM-style serialization: the next present is only
-                    // submitted after the previous token completed. A
-                    // second outstanding token would lose the first.
+                ScriptStep::Present { .. } => {
+                    // DWM-style serialization: next present only after
+                    // the previous token completed.
                     if self.waiter_token.is_some() {
                         outcome = RehearsalOutcome::Failed { step };
                         break;
                     }
+                    let buffer = self.next_buffer;
                     match self
                         .flip_chain
-                        .submit_flip(present_id, self.surface_va, self.pitch_bytes)
+                        .submit_flip(buffer, self.surface_va, self.pitch_bytes)
                     {
-                        Ok(()) => {
+                        Ok(token) => {
+                            self.next_buffer = 1 - buffer;
                             self.flips_submitted = self.flips_submitted.saturating_add(1);
-                            self.waiter_token = Some(present_id);
+                            self.waiter_token = Some(token);
                         }
                         Err(_) => {
                             outcome = RehearsalOutcome::Failed { step };
@@ -408,15 +542,42 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
                 ScriptStep::Vblank => {
                     self.virtual_time_us = self.virtual_time_us.saturating_add(VBLANK_PERIOD_US);
                     self.vblank_ticks = self.vblank_ticks.saturating_add(1);
-                    match self.flip_chain.on_hardware_vblank() {
+                    match self.flip_chain.on_hardware_vblank(self.virtual_time_us) {
                         Ok(n) => {
                             self.notify_ops = self.notify_ops.saturating_add(n);
                             self.drain_completions();
+                            self.apply_cursor_if_pending();
                         }
                         Err(_) => {
                             outcome = RehearsalOutcome::Failed { step };
                             break;
                         }
+                    }
+                }
+                ScriptStep::VblankFromIsr { head } => {
+                    self.virtual_time_us = self.virtual_time_us.saturating_add(VBLANK_PERIOD_US);
+                    self.vblank_ticks = self.vblank_ticks.saturating_add(1);
+                    // ISR latch: DISPATCH+LAST_DATA snapshot for `head`,
+                    // decoded by irq_demux (G6-13 seam produces the
+                    // same DisplayHeadVblank event when it lands).
+                    let mut snapshot = HeadTimingSnapshot::empty();
+                    snapshot.dispatch = 1u32 << u32::from(head.min(31));
+                    if let Some(word) = snapshot.stat.get_mut(usize::from(head)) {
+                        *word = 1 << crate::gpu::irq_demux_model::PDISP_LAST_DATA_BIT;
+                    }
+                    let (_claim, events, count) = classify_head_timing(&snapshot, false);
+                    let event = match events.first() {
+                        Some(Some(ev)) if count > 0 => Some(*ev),
+                        _ => None,
+                    };
+                    if let Some(ev) = event {
+                        if let Ok(n) = self.flip_chain.on_vblank_irq(self.virtual_time_us, ev) {
+                            self.notify_ops = self.notify_ops.saturating_add(n);
+                            self.drain_completions();
+                            self.apply_cursor_if_pending();
+                        }
+                        // Rejected latch (stale/wrong head): no completion,
+                        // no panic — recorded via invalid_events.
                     }
                 }
                 ScriptStep::WaitToken => {
@@ -428,19 +589,39 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
                         break;
                     }
                 }
-                ScriptStep::ModeChange {
-                    htotal,
-                    vtotal,
-                    vactive,
-                } => {
+                ScriptStep::CursorMove { .. } => {
+                    self.cursor_pending = true;
+                }
+                ScriptStep::ModeChange { timing } => {
                     if self.waiter_token.is_some() {
                         outcome = RehearsalOutcome::Failed { step };
                         break;
                     }
-                    self.session.presenter.retime(htotal, vtotal, vactive);
-                    self.flip_chain.retime(htotal, vtotal, vactive);
+                    self.session
+                        .presenter
+                        .retime(timing.htotal, timing.vtotal, timing.vactive);
+                    if self.flip_chain.retime(timing).is_err() {
+                        outcome = RehearsalOutcome::Failed { step };
+                        break;
+                    }
                 }
                 ScriptStep::Stop | ScriptStep::Tdr => {
+                    let reason = if step == ScriptStep::Tdr {
+                        DrainReason::TdrReset
+                    } else {
+                        DrainReason::Stop
+                    };
+                    let _ = self.flip_chain.drain(self.virtual_time_us, reason);
+                    self.drain_completions();
+                    if self.waiter_token.is_some() {
+                        // Drained as cancelled: token retired exactly
+                        // once by the drain; clear the waiter.
+                        self.waiter_token = None;
+                    }
+                    if self.cursor_pending {
+                        self.cursor_pending = false;
+                        self.cursor_dropped = self.cursor_dropped.saturating_add(1);
+                    }
                     let rb = self.rollback_report();
                     rollback_terminal = Some(rb.terminal);
                     outcome = RehearsalOutcome::Failed { step };
@@ -462,7 +643,6 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
         if !hang {
             self.teardown();
         }
-        let vram_live = self.vram_alloc_live();
         RehearsalReport {
             outcome,
             flips_submitted: self.flips_submitted,
@@ -473,24 +653,13 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
             outstanding_token: self.waiter_token,
             backing_held: self.backing.is_some(),
             channels_live_end: self.platform.channels_live(),
-            vram_alloc_live_end: vram_live,
+            vram_alloc_live_end: self.backing.is_some(),
             rollback_terminal,
             gate_deny_after: rollback_terminal.is_some(),
-        }
-    }
-
-    fn vram_alloc_live(&self) -> bool {
-        match self.vidmm.fragmentation(SegmentKind::Vram) {
-            Ok(f) => {
-                // All VRAM free again iff the whole segment is one block:
-                // compare against a freshly-init'd empty model would need
-                // config; use backing presence + free-list sanity instead:
-                // live iff backing held. (Integration tests additionally
-                // re-allocate the same id after teardown as the proof.)
-                let _ = f;
-                self.backing.is_some()
-            }
-            Err(_) => self.backing.is_some(),
+            cursor_applied: self.cursor_applied,
+            cursor_dropped: self.cursor_dropped,
+            invalid_events: self.flip_chain.invalid_events(),
+            programmed_dwords: self.flip_chain.programmed_dwords(),
         }
     }
 
