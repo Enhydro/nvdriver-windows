@@ -13,19 +13,22 @@
 //!   fix. Run them with
 //!   `cargo test -p nv-win-core --test gate5_cross_model -- --ignored`.
 
+use nv_win_core::gpu::display::evo_channel_model::{
+    IsoCtxDma, NotifierCtxDma, DMA_ACCESS_RDWR, DMA_TARGET_VRAM,
+};
 use nv_win_core::gpu::display::evo_core::{DpRate, TrainedDpLink};
 use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
 use nv_win_core::gpu::display::evo_method_stream::{
-    encode_1080p60, DpProtocol, FirstModeset, LinearXrgb, NotifierSlot, Route, WindowOwnership,
-    CORE_DWORDS, WINDOW_DWORDS,
+    encode_1080p60, DpProtocol, FirstModeset, NotifierSlot, Route, WindowOwnership, CORE_DWORDS,
+    WINDOW_DWORDS,
 };
 use nv_win_core::gpu::display::gate5_rm_sequence_model::{
     can_issue_at_code, plan_sequence, step_class, Gate, SequenceInputs, StepClass, StepKind,
-    SupervisorMode, DFP_SIGNAL_DP, MAX_OD_PACKET,
+    SupervisorMode, TrainType, DFP_SIGNAL_DP, MAX_OD_PACKET,
 };
 use nv_win_core::gpu::display::gate5_rollback_model::ForwardStep;
 use nv_win_core::gpu::display::present_model::{
-    nv_params_format, program_iso_params, PresentFormat,
+    nv_params_format, program_iso_params, IsoProgram, PresentFormat,
 };
 use nv_win_core::gpu::vram_vaspace_model::SCANOUT_OFFSET_ALIGN;
 use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
@@ -47,17 +50,37 @@ const CONFIG: FirstModeset = FirstModeset {
         rate: DpRate::Hbr3,
         lanes: 4,
     },
-    surface: LinearXrgb {
-        context_dma: 0x1234,
-        byte_offset: 0x20_0000,
-        pitch_bytes: 7680,
+    surface: IsoProgram {
+        ctx_dma: 0x1234,
+        offset_units: 0x20_0000 >> 8,
+        pitch_units: 7680 >> 6,
+        format: 0xe6,
+    },
+    surface_dma: IsoCtxDma {
+        handle: 0x1234,
+        target: DMA_TARGET_VRAM,
+        access: DMA_ACCESS_RDWR,
+        start: 0,
+        limit: 0xffff_ffff,
     },
     core_notifier: NotifierSlot {
-        context_dma: 0x2345,
+        dma: NotifierCtxDma {
+            handle: 0x2345,
+            target: DMA_TARGET_VRAM,
+            access: DMA_ACCESS_RDWR,
+            start: 0x4000,
+            limit: 0x4fff,
+        },
         record_index: 2,
     },
     window_notifier: NotifierSlot {
-        context_dma: 0x3456,
+        dma: NotifierCtxDma {
+            handle: 0x3456,
+            target: DMA_TARGET_VRAM,
+            access: DMA_ACCESS_RDWR,
+            start: 0x5000,
+            limit: 0x5fff,
+        },
         record_index: 3,
     },
 };
@@ -107,6 +130,10 @@ fn rm_inputs() -> SequenceInputs {
         gcp_packet: [0xA5; MAX_OD_PACKET],
         avi_packet: [0x5A; MAX_OD_PACKET],
         supervisor: SupervisorMode::FullRmInternal,
+        sink_power_on_before_lt: false,
+        fec_requested: false,
+        post_lt_adjust_supported: false,
+        train_type: TrainType::Normal,
     }
 }
 
@@ -151,7 +178,7 @@ fn guard_g52_route_protocol_reaches_sor_control_word() {
 #[test]
 fn guard_g52_and_g55_agree_on_surface_words() {
     let mut config = CONFIG;
-    config.surface.byte_offset = 0x40_0000;
+    config.surface.offset_units = 0x40_0000 >> 8;
     let (_, window) = encode(&config).unwrap();
     let iso = program_iso_params(0x1234, 0x40_0000, 7680, 1920, PresentFormat::X8R8G8B8).unwrap();
     assert_eq!(value_of(&window, 0x240), Some(iso.ctx_dma));
@@ -322,14 +349,14 @@ fn x5_g52_and_g55_agree_on_scanout_offset_alignment() {
     assert_eq!(SCANOUT_OFFSET_ALIGN, 1024);
     for offset in [0x100u64, 0x200, 0x300] {
         let mut config = CONFIG;
-        config.surface.byte_offset = offset;
+        config.surface.offset_units = (offset >> 8) as u32;
         assert!(
             encode(&config).is_err(),
             "G5-2 accepted offset {offset:#x}, which G5-5 rejects (1024 B rule)"
         );
     }
     let mut ok = CONFIG;
-    ok.surface.byte_offset = 0x400;
+    ok.surface.offset_units = 0x400 >> 8;
     assert!(encode(&ok).is_ok());
 }
 
