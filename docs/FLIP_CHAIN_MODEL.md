@@ -64,8 +64,10 @@ next proven event), blanks the programmed surface, retimes, and
 refuses submits until `confirm_mode_change`. TDR/stop `drain(ts_ns)`
 retires every staged token exactly once — as `Cancelled`/`Superseded`,
 never `Flipped` — stamped with the drain event; TDR drain then allows
-`restart_after_tdr` with monotonically continuing token ids, stop drain
-is terminal. `last_emitted_token()` is the flip-chain fence space
+`restart_after_tdr` with monotonically continuing token ids. Stop
+drain is TERMINAL (hardening ruling): any further drain or
+`restart_after_tdr` refuses `WrongState` with no counters moved and
+no outputs; only a fresh `FlipChain::new` re-arms. `last_emitted_token()` is the flip-chain fence space
 (distinct from the chain's present-id space, M4), advancing only at
 proven/drain events. `estimated_scanline_ns(now_ts_ns)` estimates the
 raster from the last proven anchor (wrapping by frame period). **[A]**
@@ -94,9 +96,9 @@ merged tree; no kernel edits in this ticket): **[A]**
 |---|---|---|
 | `DxgkDdiSetVidPnSourceAddress` | `dxgk.rs:2847`, `consult_kick:2880`, `note_address:2894` | `consult_gate()` then `set_primary_address(segment, address)` |
 | `DxgkDdiPresentDisplayOnly` (flip path) | `kmdod/vidpn.rs:756` `present_display_only` | `submit_present(address, pitch, format)` → `Programmed` payloads (or `Denied`/`Rejected`, nothing staged) |
-| `DxgkDdiGetScanLine` | `dxgk.rs:3164`, `present_gate.scanline:3186` | `get_scanline(now_ts)` |
+| `DxgkDdiGetScanLine` | `dxgk.rs:3164`, `present_gate.scanline:3186` | `get_scanline(now_ts_ns)` |
 | `DxgkDdiQueryCurrentFence` | `dxgk.rs:7040` | `current_fence()` |
-| Vblank DPC | `present_gate::tick_vblank` (`present_gate.rs:201`), called from `kmdod/vsync.rs:99` | `drain_latch(latch)` (replaces the software-timer tick on the hardware path) |
+| Vblank DPC | `present_gate::tick_vblank` (`present_gate.rs:201`), called from `kmdod/vsync.rs:99` | `drain_latch(latch, proven_address)` after the kernel chain's `hardware_vblank_proven` accepts (replaces the software-timer tick on the hardware path) |
 
 **[A]** Lock-rule contract: the ISR at DIRQL calls only
 `AtomicVblankLatch::set` (single-writer, lock-free, no allocation, no
@@ -106,9 +108,11 @@ the facade under the same lock at PASSIVE_LEVEL. Gate rule mirrors
 `present_gate::consult_kick` deny-by-default: with the gate closed,
 submits stage nothing and hardware events are dropped by the facade —
 behavior is exactly today's honest no-vblank state, zero completions.
-The single latch/event type remains `flip_chain_model::HardwareVblank`
-(G5-4's `vblank_notify_model` chain is consumed inside the flip chain);
-the latch snapshot is converted to that type at `drain_latch`. **[A]**
+The single latch/event type remains `flip_chain_model::HardwareVblank{ts_ns, vsync_boundary, proven_address}`
+(M1/R-G61: built only from an accepted `hardware_vblank_proven`
+event; G5-4's kernel `vblank_chain` is the sole chain owner, M2);
+the latch snapshot + caller-supplied proven address are converted
+to that type at `drain_latch`. **[A]**
 
 **[V]** Property tests (`scanout_presenter/tests.rs`): gate-closed =
 zero completions with frozen counters; all 12 ISR/DPC interleavings of
