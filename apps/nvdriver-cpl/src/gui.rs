@@ -14,10 +14,19 @@ pub enum NavPage {
     Profiles,
     VideoAndUnlocks,
     Tuning,
+    TaskManager,
+    AboutDiagnostics,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProfileScope {
+    #[default]
+    Global,
+    Application,
 }
 
 impl NavPage {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::SystemInfo,
         Self::Telemetry,
         Self::GpuStatus,
@@ -26,6 +35,8 @@ impl NavPage {
         Self::Profiles,
         Self::VideoAndUnlocks,
         Self::Tuning,
+        Self::TaskManager,
+        Self::AboutDiagnostics,
     ];
 
     pub fn title(self) -> &'static str {
@@ -38,6 +49,8 @@ impl NavPage {
             Self::Profiles => "Manage 3D Settings",
             Self::VideoAndUnlocks => "Video & Unlocked Features",
             Self::Tuning => "Tuning (read-only)",
+            Self::TaskManager => "Task Manager (WDDM)",
+            Self::AboutDiagnostics => "About & Diagnostics",
         }
     }
 }
@@ -45,8 +58,11 @@ impl NavPage {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuiState {
     pub page: NavPage,
+    pub worker_slot: GuiWorkerSlot,
     pub adapters: Vec<AdapterInfo>,
     pub telemetry: Option<Telemetry>,
+    pub vm_evidence: Option<nv_win_core::gpu::vm_evidence::VmEvidenceReport>,
+    pub klog_excerpt: Vec<String>,
     pub topology: Option<DisplayTopology>,
     pub display_audio: Option<DisplayAudioSummary>,
     pub scanout: Option<crate::diagnostics::ScanoutReport>,
@@ -63,6 +79,7 @@ pub struct GuiState {
     pub status: String,
     pub selected_adapter_id: Option<u32>,
     pub selected_profile_setting: usize,
+    pub profile_scope: ProfileScope,
     pub profile_file: Option<PathBuf>,
     pub auto_refresh: bool,
     pub selected_profile_app: Option<String>,
@@ -75,7 +92,186 @@ pub struct PageView {
     pub lines: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct GuiRefreshData {
+    adapters: Vec<AdapterInfo>,
+    telemetry: Option<Telemetry>,
+    vm_evidence: Option<nv_win_core::gpu::vm_evidence::VmEvidenceReport>,
+    klog_excerpt: Vec<String>,
+    topology: Option<DisplayTopology>,
+    display_audio: Option<DisplayAudioSummary>,
+    scanout: Option<crate::diagnostics::ScanoutReport>,
+    display_status: Option<crate::diagnostics::DisplayStatusReport>,
+    unlocks: Vec<String>,
+    status: String,
+    selected_adapter_id: Option<u32>,
+    mock_backend: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl GuiRefreshData {
+    fn from_state(state: &GuiState) -> Self {
+        Self {
+            adapters: state.adapters.clone(),
+            telemetry: state.telemetry,
+            vm_evidence: state.vm_evidence,
+            klog_excerpt: state.klog_excerpt.clone(),
+            topology: state.topology.clone(),
+            display_audio: state.display_audio.clone(),
+            scanout: state.scanout.clone(),
+            display_status: state.display_status.clone(),
+            unlocks: state.unlocks.clone(),
+            status: state.status.clone(),
+            selected_adapter_id: state.selected_adapter_id,
+            mock_backend: state.mock_backend,
+        }
+    }
+
+    fn apply(self, state: &mut GuiState) -> bool {
+        let retry_for_new_adapter = state.selected_adapter_id != self.selected_adapter_id;
+        state.adapters = self.adapters;
+        state.telemetry = if retry_for_new_adapter {
+            None
+        } else {
+            self.telemetry
+        };
+        state.vm_evidence = self.vm_evidence;
+        state.klog_excerpt = self.klog_excerpt;
+        state.topology = self.topology;
+        state.display_audio = self.display_audio;
+        state.scanout = self.scanout;
+        state.display_status = self.display_status;
+        state.unlocks = self.unlocks;
+        state.status = if retry_for_new_adapter {
+            "Adapter selection changed during query; refreshing selected adapter".to_owned()
+        } else {
+            self.status
+        };
+        state.mock_backend = self.mock_backend;
+        if state.selected_adapter_id.is_none_or(|id| {
+            !state
+                .adapters
+                .iter()
+                .any(|adapter| adapter.adapter_id == id)
+        }) {
+            state.selected_adapter_id = state.adapters.first().map(|adapter| adapter.adapter_id);
+        }
+        retry_for_new_adapter
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum GuiWorkerResult {
+    Refresh(Box<GuiRefreshData>),
+    Export(Result<PathBuf, String>),
+    Failure(String),
+}
+
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct GuiWorkerState {
+    generation: u64,
+    pending: bool,
+    started: Option<std::time::Instant>,
+    result: Option<GuiWorkerResult>,
+}
+
+#[derive(Clone, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct GuiWorkerSlot(std::sync::Arc<std::sync::Mutex<GuiWorkerState>>);
+
+impl std::fmt::Debug for GuiWorkerSlot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GuiWorkerSlot")
+            .field("pending", &self.pending())
+            .finish()
+    }
+}
+
+impl PartialEq for GuiWorkerSlot {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for GuiWorkerSlot {}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl GuiWorkerSlot {
+    fn begin(&self) -> Option<u64> {
+        let mut slot = self.0.lock().ok()?;
+        if slot.pending {
+            return None;
+        }
+        slot.generation = slot.generation.saturating_add(1);
+        slot.pending = true;
+        slot.started = Some(std::time::Instant::now());
+        slot.result = None;
+        Some(slot.generation)
+    }
+
+    fn complete(&self, generation: u64, result: GuiWorkerResult) -> bool {
+        let Ok(mut slot) = self.0.lock() else {
+            return false;
+        };
+        if !slot.pending || slot.generation != generation {
+            return false;
+        }
+        slot.pending = false;
+        slot.started = None;
+        slot.result = Some(result);
+        true
+    }
+
+    fn take(&self) -> Option<GuiWorkerResult> {
+        self.0.lock().ok().and_then(|mut slot| slot.result.take())
+    }
+
+    fn pending(&self) -> bool {
+        self.0.lock().map(|slot| slot.pending).unwrap_or(false)
+    }
+
+    fn expire_after(&self, timeout: std::time::Duration) -> bool {
+        let Ok(mut slot) = self.0.lock() else {
+            return false;
+        };
+        let expired = slot
+            .started
+            .is_some_and(|started| started.elapsed() >= timeout);
+        if expired && slot.pending {
+            slot.pending = false;
+            slot.started = None;
+            slot.generation = slot.generation.saturating_add(1);
+            slot.result = Some(GuiWorkerResult::Failure(
+                "read-only query exceeded its UI wait limit".to_owned(),
+            ));
+            true
+        } else {
+            false
+        }
+    }
+}
+
 impl GuiState {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn apply_worker_result(&mut self) -> bool {
+        match self.worker_slot.take() {
+            Some(GuiWorkerResult::Refresh(data)) => (*data).apply(self),
+            Some(GuiWorkerResult::Export(Ok(path))) => {
+                self.status = format!("Diagnostic bundle saved to {}", path.display());
+                false
+            }
+            Some(GuiWorkerResult::Export(Err(error))) | Some(GuiWorkerResult::Failure(error)) => {
+                self.status = error;
+                false
+            }
+            None => false,
+        }
+    }
+
     pub fn refresh<B: GpuControlBackend + ?Sized>(&mut self, backend: &mut B) {
         self.mock_backend = backend.is_mock();
         let mut errors = Vec::new();
@@ -90,6 +286,16 @@ impl GuiState {
             self.selected_adapter_id = self.adapters.first().map(|adapter| adapter.adapter_id);
         }
         errors.extend(self.refresh_adapter(backend));
+        match backend.read_klog() {
+            Ok(bytes) => {
+                self.vm_evidence = Some(nv_win_core::gpu::vm_evidence::decode(&bytes));
+                self.klog_excerpt = klog_excerpt(&bytes);
+            }
+            Err(_) => {
+                self.vm_evidence = None;
+                self.klog_excerpt.clear();
+            }
+        }
         self.topology = backend
             .display_topology()
             .map_err(|error| {
@@ -132,7 +338,7 @@ impl GuiState {
                     errors: status_errors,
                 },
                 self.topology.clone(),
-                None,
+                self.vm_evidence,
                 None,
                 None,
             ))
@@ -200,12 +406,17 @@ impl GuiState {
                 "{key} is range validated; enter its numeric value explicitly"
             ));
         }
-        let current = self
-            .profiles
-            .global
-            .get(*key)
-            .map(String::as_str)
-            .unwrap_or(values[0]);
+        let current = match self.profile_scope {
+            ProfileScope::Global => self.profiles.global.get(*key).map(String::as_str),
+            ProfileScope::Application => self
+                .selected_profile_app
+                .as_ref()
+                .and_then(|app| self.profiles.applications.get(app))
+                .and_then(|settings| settings.get(*key))
+                .map(String::as_str)
+                .or_else(|| self.profiles.global.get(*key).map(String::as_str)),
+        }
+        .unwrap_or_else(|| profile_default(key));
         let next = values
             .iter()
             .position(|value| *value == current)
@@ -216,10 +427,42 @@ impl GuiState {
             .get(next)
             .copied()
             .ok_or_else(|| "profile value index out of range".to_owned())?;
-        self.profiles
-            .set_global(key, next_value)
-            .map_err(|error| error.to_string())?;
+        match self.profile_scope {
+            ProfileScope::Global => self.profiles.set_global(key, next_value),
+            ProfileScope::Application => self.profiles.set_application(
+                self.selected_profile_app
+                    .as_deref()
+                    .ok_or("select an application profile before editing Application scope")?,
+                key,
+                next_value,
+            ),
+        }
+        .map_err(|error| error.to_string())?;
         Ok(())
+    }
+
+    pub fn toggle_profile_scope(&mut self) {
+        self.profile_scope = match self.profile_scope {
+            ProfileScope::Global => ProfileScope::Application,
+            ProfileScope::Application => ProfileScope::Global,
+        };
+    }
+
+    pub fn set_selected_profile_value(&mut self, value: &str) -> Result<(), String> {
+        let (key, _) = crate::profiles::SETTING_SCHEMA
+            .get(self.selected_profile_setting)
+            .ok_or("profile setting index is out of range")?;
+        match self.profile_scope {
+            ProfileScope::Global => self.profiles.set_global(key, value),
+            ProfileScope::Application => self.profiles.set_application(
+                self.selected_profile_app
+                    .as_deref()
+                    .ok_or("select an application profile before editing Application scope")?,
+                key,
+                value,
+            ),
+        }
+        .map_err(|error| error.to_string())
     }
 
     pub fn select_profile_setting(&mut self, index: usize) -> Result<(), String> {
@@ -393,7 +636,19 @@ impl GuiState {
     ) -> Result<PathBuf, String> {
         let default = PathBuf::from("nvdriver-cpl-diagnostics.json");
         let path = path.unwrap_or(&default);
-        let bundle = crate::diagnostics::collect(backend, &self.profiles);
+        let mut bundle = crate::diagnostics::collect(backend, &self.profiles);
+        let excerpt = self
+            .klog_excerpt
+            .iter()
+            .map(|line| crate::json::quote(line))
+            .collect::<Vec<_>>()
+            .join(",");
+        if let Some(position) = bundle.rfind('}') {
+            bundle.insert_str(
+                position,
+                &format!(",\"klog_excerpt\":[{excerpt}],\"klog_excerpt_source\":\"KMD read-only ring query; may be overwritten\""),
+            );
+        }
         std::fs::write(path, bundle)
             .map_err(|error| format!("write {}: {error}", path.display()))?;
         Ok(path.to_path_buf())
@@ -525,6 +780,41 @@ impl GuiState {
                 .unwrap_or_else(|| vec!["CCD path snapshot unavailable".to_owned()]),
             NavPage::Profiles => {
                 let mut lines = render_profiles(&self.profiles);
+                lines.push(format!(
+                    "Editing scope: {}",
+                    match self.profile_scope {
+                        ProfileScope::Global => "Global",
+                        ProfileScope::Application => self
+                            .selected_profile_app
+                            .as_deref()
+                            .unwrap_or("Application (select an app)"),
+                    }
+                ));
+                lines.push("Driver apply status: NOT SUPPORTED — no verified 3D profile consumer in this build".to_owned());
+                for (key, _) in crate::profiles::SETTING_SCHEMA {
+                    let app_value = self
+                        .selected_profile_app
+                        .as_ref()
+                        .and_then(|app| self.profiles.applications.get(app))
+                        .and_then(|settings| settings.get(*key));
+                    let global_value = self.profiles.global.get(*key);
+                    let (value, storage) = match self.profile_scope {
+                        ProfileScope::Global => global_value.map_or_else(
+                            || (profile_default(key), "DEFAULT"),
+                            |value| (value.as_str(), "SAVED GLOBAL"),
+                        ),
+                        ProfileScope::Application => app_value.map_or_else(
+                            || {
+                                global_value.map_or_else(
+                                    || (profile_default(key), "DEFAULT / INHERITED"),
+                                    |value| (value.as_str(), "INHERITED GLOBAL"),
+                                )
+                            },
+                            |value| (value.as_str(), "SAVED APP OVERRIDE"),
+                        ),
+                    };
+                    lines.push(format!("{key}: {value} [{storage}; NOT AVAILABLE IN DRIVER BUILD — saved locally only]"));
+                }
                 if let Ok((app, values)) = self.effective_selected_profile() {
                     lines.push(format!("Effective profile for {app}:"));
                     lines.extend(values.into_iter().map(|(key, setting)| format!("  {key}={} [{}]", setting.value, match setting.origin { crate::profiles::SettingOrigin::Global => "global", crate::profiles::SettingOrigin::Application => "application override" })));
@@ -532,12 +822,21 @@ impl GuiState {
                 if let Some((key, rules)) = crate::profiles::SETTING_SCHEMA.get(self.selected_profile_setting) {
                     lines.push(format!("Selected setting: {key} ({rules})"));
                     lines.push(format!("Selected adapter: {}", self.selected_adapter_id.map_or_else(|| "unavailable".to_owned(), |id| format!("{id:#x}"))));
-                    lines.push("Cycle Value edits the local Global profile; Save/Reload use the profile file.".to_owned());
+                lines.push("Cycle Value or Set Value edits only the selected local profile scope; Save/Reload use the validated profile file. No listed setting is consumed by this driver build.".to_owned());
                 }
                 lines
             }
             NavPage::VideoAndUnlocks => self.unlocks.clone(),
             NavPage::Tuning => vec!["Live fan, power, and clock writes are disabled until verified KMD write escapes exist.".to_owned()],
+            NavPage::TaskManager => render_task_manager(
+                self.selected_adapter_id.and_then(|id| self.adapters.iter().find(|adapter| adapter.adapter_id == id)),
+                self.telemetry,
+            ),
+            NavPage::AboutDiagnostics => render_about_diagnostics(
+                self.selected_adapter_id.and_then(|id| self.adapters.iter().find(|adapter| adapter.adapter_id == id)),
+                &self.klog_excerpt,
+                self.vm_evidence.as_ref(),
+            ),
         };
         PageView {
             title: self.page.title().to_owned(),
@@ -588,6 +887,101 @@ fn render_telemetry(value: Telemetry) -> Vec<String> {
             optional(value.dec_util_pct)
         ),
     ]
+}
+
+fn render_task_manager(adapter: Option<&AdapterInfo>, telemetry: Option<Telemetry>) -> Vec<String> {
+    let model = crate::gpu_status::task_manager_diagnostics();
+    let mut lines = vec![
+        format!("Selected adapter: {}", adapter.map_or("UNKNOWN".to_owned(), |value| format!("{} ({:#x})", value.name, value.adapter_id))),
+        format!("Task Manager WDDM model source: {}; hardware detected: false", model.source),
+        format!("Dedicated segment capacity model: {} bytes; usage/budget: N/A", model.local_segment_capacity_bytes),
+        format!("Invisible VRAM segment model: {} bytes; usage/budget: N/A", model.local_invisible_capacity_bytes),
+        format!("Shared segment capacity model: {} bytes; usage/budget: N/A", model.shared_segment_capacity_bytes),
+        format!("WDDM node count model: {}; per-engine utilization: N/A until real submissions complete", model.advertised_node_count_model),
+    ];
+    lines.push("DXGK_ADAPTER_PERFDATA: MemoryFrequency=N/A, MaxMemoryFrequency=N/A, MemoryBandwidth=N/A, PCIEBandwidth=N/A, FanRPM=N/A, Power=N/A, Temperature=N/A, PowerStateOverride=N/A".to_owned());
+    lines.extend(
+        model
+            .node_names
+            .iter()
+            .map(|name| format!("  Engine candidate: {name} — utilization N/A")),
+    );
+    let telemetry = telemetry.unwrap_or_default();
+    lines.push(format!(
+        "Backend telemetry (separate from VidSch counters): GPU {}%, memory {}%, encode {}%, decode {}%",
+        optional(telemetry.gpu_util_pct),
+        optional(telemetry.mem_util_pct),
+        optional(telemetry.enc_util_pct),
+        optional(telemetry.dec_util_pct),
+    ));
+    lines.push("GPU %, process GPU usage, per-engine %, and VidMm segment usage are UNKNOWN unless the Windows backend supplies those counters.".to_owned());
+    lines
+}
+
+fn render_about_diagnostics(
+    adapter: Option<&AdapterInfo>,
+    excerpt: &[String],
+    evidence: Option<&nv_win_core::gpu::vm_evidence::VmEvidenceReport>,
+) -> Vec<String> {
+    let mut lines = vec![format!(
+        "Adapter: {}",
+        adapter.map_or("UNKNOWN / Basic Display only".to_owned(), |value| value
+            .name
+            .clone())
+    )];
+    if let Some(adapter) = adapter {
+        lines.push(format!(
+            "Driver branch: {}  version: {}",
+            adapter.branch, adapter.driver_version
+        ));
+        lines.push(format!(
+            "PCI location: {}",
+            adapter.pci_location.map_or_else(
+                || "UNKNOWN".to_owned(),
+                |pci| format!("{:04x}:{:02x}:{:02x}", pci.domain, pci.bus, pci.device)
+            )
+        ));
+    } else {
+        lines.push("Driver version: UNKNOWN".to_owned());
+    }
+    if let Some(report) = evidence {
+        lines.push(format!(
+            "Klog decode: {} parsed / {} malformed; ring saturated: {}",
+            report.parsed_records, report.malformed_records, report.ring_saturated
+        ));
+        let vblank = report
+            .heads
+            .iter()
+            .find(|head| head.display_id == Some(0x800))
+            .and_then(|head| head.vblank_counter)
+            .map_or_else(|| "UNKNOWN".to_owned(), |value| value.to_string());
+        lines.push(format!(
+            "Display 0x800 gate: {}; hardware vblank: {vblank}",
+            report
+                .gate_reached
+                .map_or_else(|| "UNKNOWN".to_owned(), |gate| gate.to_string())
+        ));
+    } else {
+        lines.push("Klog decode: UNKNOWN (read-only klog query unavailable)".to_owned());
+    }
+    lines.push(
+        "Use Export Diagnostics to write the current read-only snapshot and retained klog excerpt."
+            .to_owned(),
+    );
+    lines.extend(excerpt.iter().map(|line| format!("klog: {line}")));
+    lines
+}
+
+fn klog_excerpt(bytes: &[u8]) -> Vec<String> {
+    let mut lines = String::from_utf8_lossy(bytes)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .rev()
+        .take(8)
+        .map(|line| line.chars().take(240).collect::<String>())
+        .collect::<Vec<_>>();
+    lines.reverse();
+    lines
 }
 
 fn os_mode_choices(
@@ -705,6 +1099,13 @@ fn render_profiles(profiles: &ProfileSet) -> Vec<String> {
     lines
 }
 
+fn profile_default(key: &str) -> &'static str {
+    crate::profiles::SETTING_DEFAULTS
+        .iter()
+        .find_map(|(candidate, value)| (*candidate == key).then_some(*value))
+        .unwrap_or("NO DEFAULT")
+}
+
 fn optional(value: Option<u32>) -> String {
     value.map_or_else(|| "unavailable".to_owned(), |v| v.to_string())
 }
@@ -721,7 +1122,7 @@ pub fn run_native(_state: GuiState) -> Result<(), String> {
 
 #[cfg(windows)]
 mod win32 {
-    use super::{GuiState, NavPage};
+    use super::{GuiRefreshData, GuiState, GuiWorkerResult, NavPage};
     use crate::backend::{GpuControlBackend, MockBackend, WinBackend};
 
     fn with_backend<T>(mock: bool, action: impl FnOnce(&mut dyn GpuControlBackend) -> T) -> T {
@@ -729,6 +1130,80 @@ mod win32 {
             action(&mut MockBackend::default())
         } else {
             action(&mut WinBackend::for_diagnostics())
+        }
+    }
+
+    fn start_gui_refresh(hwnd: Hwnd, state: &mut GuiState) {
+        let Some(generation) = state.worker_slot.begin() else {
+            return;
+        };
+        let slot = state.worker_slot.clone();
+        let mut working = state.clone();
+        let mock = state.mock_backend;
+        let hwnd_value = hwnd as usize;
+        let spawn = std::thread::Builder::new()
+            .name("nvdriver-cpl-readonly-refresh".to_owned())
+            .spawn(move || {
+                with_backend(mock, |backend| working.refresh(backend));
+                let data = GuiRefreshData::from_state(&working);
+                if slot.complete(generation, GuiWorkerResult::Refresh(Box::new(data))) {
+                    // SAFETY: the window is represented as an integer across the worker boundary;
+                    // no pointer is sent in the message.
+                    unsafe { PostMessageW(hwnd_value as Hwnd, WM_GUI_JOB_COMPLETE, 0, 0) };
+                }
+            });
+        if let Err(error) = spawn {
+            state.worker_slot.complete(
+                generation,
+                GuiWorkerResult::Failure(format!("start read-only query worker: {error}")),
+            );
+            unsafe { PostMessageW(hwnd, WM_GUI_JOB_COMPLETE, 0, 0) };
+        }
+    }
+
+    fn start_diagnostic_export(hwnd: Hwnd, state: &mut GuiState) {
+        let Some(generation) = state.worker_slot.begin() else {
+            state.status = "A read-only query is already running".to_owned();
+            return;
+        };
+        let slot = state.worker_slot.clone();
+        let mock = state.mock_backend;
+        let profiles = state.profiles.clone();
+        let excerpt = state.klog_excerpt.clone();
+        let path = std::path::PathBuf::from("nvdriver-cpl-diagnostics.json");
+        let hwnd_value = hwnd as usize;
+        let spawn = std::thread::Builder::new()
+            .name("nvdriver-cpl-diagnostic-export".to_owned())
+            .spawn(move || {
+                let result = with_backend(mock, |backend| {
+                    let mut bundle = crate::diagnostics::collect(backend, &profiles);
+                    let encoded = excerpt
+                        .iter()
+                        .map(|line| crate::json::quote(line))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    if let Some(position) = bundle.rfind('}') {
+                        bundle.insert_str(
+                            position,
+                            &format!(",\"klog_excerpt\":[{encoded}],\"klog_excerpt_source\":\"KMD read-only ring query; may be overwritten\""),
+                        );
+                    }
+                    std::fs::write(&path, bundle)
+                        .map_err(|error| format!("write {}: {error}", path.display()))?;
+                    Ok(path)
+                });
+                if slot.complete(generation, GuiWorkerResult::Export(result)) {
+                    // SAFETY: the window is represented as an integer across the worker boundary;
+                    // no pointer is sent in the message.
+                    unsafe { PostMessageW(hwnd_value as Hwnd, WM_GUI_JOB_COMPLETE, 0, 0) };
+                }
+            });
+        if let Err(error) = spawn {
+            state.worker_slot.complete(
+                generation,
+                GuiWorkerResult::Failure(format!("start diagnostic export worker: {error}")),
+            );
+            unsafe { PostMessageW(hwnd, WM_GUI_JOB_COMPLETE, 0, 0) };
         }
     }
     use std::ffi::c_void;
@@ -750,6 +1225,7 @@ mod win32 {
     const WM_SETTINGCHANGE: u32 = 0x001a;
     const WM_THEMECHANGED: u32 = 0x031a;
     const WM_DISPLAY_MODE_COMPLETE: u32 = crate::display_modes::WM_DISPLAY_MODE_COMPLETE;
+    const WM_GUI_JOB_COMPLETE: u32 = 0x8000 + 42;
     const GWLP_USERDATA: i32 = -21;
 
     #[repr(C)]
@@ -829,7 +1305,7 @@ mod win32 {
                 100,
                 100,
                 940,
-                690,
+                750,
                 ptr::null_mut(),
                 ptr::null_mut(),
                 instance,
@@ -846,6 +1322,7 @@ mod win32 {
         if let Err(error) = state_window.display_mode_query.start(hwnd as usize) {
             state_window.status = error;
         }
+        start_gui_refresh(hwnd, state_window);
         for (id, label, x) in [
             (100usize, "Next Adapter", 18),
             (101, "Refresh Now", 150),
@@ -873,6 +1350,132 @@ mod win32 {
                     ptr::null_mut(),
                 );
             }
+        }
+        for (label, x, width) in [("Profile scope", 18, 124), ("Profile value", 150, 300)] {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let text: Vec<u16> = format!("{label}\0").encode_utf16().collect();
+            unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    text.as_ptr(),
+                    0x5000_0000,
+                    x,
+                    618,
+                    width,
+                    18,
+                    hwnd,
+                    ptr::null_mut(),
+                    instance,
+                    ptr::null_mut(),
+                );
+            }
+        }
+        let edit_class: Vec<u16> = "EDIT\0".encode_utf16().collect();
+        unsafe {
+            CreateWindowExW(
+                0x0000_0008,
+                edit_class.as_ptr(),
+                ptr::null(),
+                0x5001_0000,
+                150,
+                638,
+                300,
+                27,
+                hwnd,
+                123usize as *mut c_void,
+                instance,
+                ptr::null_mut(),
+            );
+        }
+        let button_class: Vec<u16> = "BUTTON\0".encode_utf16().collect();
+        let set_value_label: Vec<u16> = "Set Value\0".encode_utf16().collect();
+        unsafe {
+            CreateWindowExW(
+                0,
+                button_class.as_ptr(),
+                set_value_label.as_ptr(),
+                0x5000_0000,
+                460,
+                638,
+                112,
+                30,
+                hwnd,
+                124usize as *mut c_void,
+                instance,
+                ptr::null_mut(),
+            );
+        }
+        let scope_label: Vec<u16> = "Switch Scope\0".encode_utf16().collect();
+        unsafe {
+            CreateWindowExW(
+                0,
+                button_class.as_ptr(),
+                scope_label.as_ptr(),
+                0x5000_0000,
+                18,
+                638,
+                124,
+                30,
+                hwnd,
+                122usize as *mut c_void,
+                instance,
+                ptr::null_mut(),
+            );
+        }
+        let app_label: Vec<u16> = "Per-app executable (for example game.exe)\0"
+            .encode_utf16()
+            .collect();
+        let static_class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        unsafe {
+            CreateWindowExW(
+                0,
+                static_class.as_ptr(),
+                app_label.as_ptr(),
+                0x5000_0000,
+                150,
+                672,
+                300,
+                18,
+                hwnd,
+                ptr::null_mut(),
+                instance,
+                ptr::null_mut(),
+            );
+        }
+        let app_edit_class: Vec<u16> = "EDIT\0".encode_utf16().collect();
+        unsafe {
+            CreateWindowExW(
+                0x0000_0008,
+                app_edit_class.as_ptr(),
+                ptr::null(),
+                0x5001_0000,
+                150,
+                692,
+                300,
+                27,
+                hwnd,
+                125usize as *mut c_void,
+                instance,
+                ptr::null_mut(),
+            );
+        }
+        let app_button_label: Vec<u16> = "Select App\0".encode_utf16().collect();
+        unsafe {
+            CreateWindowExW(
+                0,
+                button_class.as_ptr(),
+                app_button_label.as_ptr(),
+                0x5000_0000,
+                460,
+                692,
+                112,
+                30,
+                hwnd,
+                126usize as *mut c_void,
+                instance,
+                ptr::null_mut(),
+            );
         }
         for (id, label, x) in [(114usize, "Next App", 18), (115, "Export Diagnostics", 150)] {
             let class: Vec<u16> = "BUTTON\0".encode_utf16().collect();
@@ -965,6 +1568,7 @@ mod win32 {
             SetFocus(hwnd);
             SetTimer(hwnd, 2, 1000, None);
             SetTimer(hwnd, 3, 1000, None);
+            SetTimer(hwnd, 4, 1000, None);
             if state.auto_refresh {
                 SetTimer(hwnd, 1, 1000, None);
             }
@@ -1006,14 +1610,15 @@ mod win32 {
                                 .map_or(0, |i| (i + 1) % state.adapters.len());
                             if let Some(adapter) = state.adapters.get(next) {
                                 let adapter_id = adapter.adapter_id;
-                                with_backend(state.mock_backend, |backend| {
-                                    let _ = state.select_adapter(adapter_id, backend);
-                                });
+                                state.selected_adapter_id = Some(adapter_id);
+                                state.status =
+                                    format!("Selected adapter {adapter_id:#x}; querying in worker");
+                                start_gui_refresh(hwnd, state);
                             }
                         }
                     }
                     101 => {
-                        with_backend(state.mock_backend, |backend| state.refresh(backend));
+                        start_gui_refresh(hwnd, state);
                         if let Err(error) = state.display_mode_query.start(hwnd as usize) {
                             state.status = error;
                         }
@@ -1062,14 +1667,7 @@ mod win32 {
                         }
                         Err(error) => state.status = error,
                     },
-                    115 => match with_backend(state.mock_backend, |backend| {
-                        state.export_diagnostics(backend, None)
-                    }) {
-                        Ok(path) => {
-                            state.status = format!("Diagnostic bundle saved to {}", path.display())
-                        }
-                        Err(error) => state.status = error.to_string(),
-                    },
+                    115 => start_diagnostic_export(hwnd, state),
                     116 => match state.cycle_os_display_mode() {
                         Ok(()) => refresh_display_controls(hwnd, state),
                         Err(error) => state.status = error,
@@ -1145,6 +1743,47 @@ mod win32 {
                             refresh_display_controls(hwnd, state);
                         }
                     }
+                    122 => {
+                        state.toggle_profile_scope();
+                        state.status = format!("Profile scope: {:?}", state.profile_scope);
+                    }
+                    124 => {
+                        let edit = unsafe { GetDlgItem(hwnd, 123) };
+                        let length = unsafe { GetWindowTextLengthW(edit) }.clamp(0, 1024);
+                        let mut buffer = vec![0u16; length as usize + 1];
+                        let written = unsafe {
+                            GetWindowTextW(edit, buffer.as_mut_ptr(), buffer.len() as i32)
+                        };
+                        let value = String::from_utf16_lossy(
+                            buffer.get(..written.max(0) as usize).unwrap_or_default(),
+                        );
+                        match state.set_selected_profile_value(&value) {
+                            Ok(()) => {
+                                state.status = "Profile value validated and saved in memory; driver apply is NOT SUPPORTED".to_owned();
+                            }
+                            Err(error) => state.status = error,
+                        }
+                    }
+                    126 => {
+                        let edit = unsafe { GetDlgItem(hwnd, 125) };
+                        let length = unsafe { GetWindowTextLengthW(edit) }.clamp(0, 1024);
+                        let mut buffer = vec![0u16; length as usize + 1];
+                        let written = unsafe {
+                            GetWindowTextW(edit, buffer.as_mut_ptr(), buffer.len() as i32)
+                        };
+                        let executable = String::from_utf16_lossy(
+                            buffer.get(..written.max(0) as usize).unwrap_or_default(),
+                        );
+                        match state.select_profile_app(&executable) {
+                            Ok(()) => {
+                                state.status = format!(
+                                    "Selected app profile {}",
+                                    state.selected_profile_app.as_deref().unwrap_or("")
+                                );
+                            }
+                            Err(error) => state.status = error,
+                        }
+                    }
                     _ => {}
                 }
                 unsafe {
@@ -1158,6 +1797,15 @@ mod win32 {
                     refresh_display_controls(hwnd, state);
                     unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
                 }
+                0
+            }
+            WM_GUI_JOB_COMPLETE if !state_ptr.is_null() => {
+                let state = unsafe { &mut *state_ptr };
+                let retry = state.apply_worker_result();
+                if retry {
+                    start_gui_refresh(hwnd, state);
+                }
+                unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
                 0
             }
             WM_TIMER if !state_ptr.is_null() && wparam == 2 => {
@@ -1175,7 +1823,7 @@ mod win32 {
                 if !state_ptr.is_null() && wparam == 1 && unsafe { (*state_ptr).auto_refresh } =>
             {
                 let state = unsafe { &mut *state_ptr };
-                with_backend(state.mock_backend, |backend| state.refresh(backend));
+                start_gui_refresh(hwnd, state);
                 unsafe {
                     InvalidateRect(hwnd, ptr::null(), 0);
                 }
@@ -1193,6 +1841,17 @@ mod win32 {
                 unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
                 0
             }
+            WM_TIMER if !state_ptr.is_null() && wparam == 4 => {
+                let state = unsafe { &mut *state_ptr };
+                if state
+                    .worker_slot
+                    .expire_after(std::time::Duration::from_secs(15))
+                {
+                    let _ = state.apply_worker_result();
+                    unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+                }
+                0
+            }
             WM_LBUTTONDOWN if !state_ptr.is_null() => {
                 let x = i32::from(lparam as i16);
                 let y = i32::from((lparam >> 16) as i16);
@@ -1202,9 +1861,7 @@ mod win32 {
                         let state = unsafe { &mut *state_ptr };
                         state.page = *page;
                         state.scroll_offset = 0;
-                        if *page == NavPage::ScanoutStatus {
-                            with_backend(state.mock_backend, |backend| state.refresh(backend));
-                        }
+                        start_gui_refresh(hwnd, state);
                         unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
                     }
                 }
@@ -1247,6 +1904,7 @@ mod win32 {
                     if let Some(page) = NavPage::ALL.get(index) {
                         state.page = *page;
                         state.scroll_offset = 0;
+                        start_gui_refresh(hwnd, state);
                         unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
                     }
                 }
@@ -1321,6 +1979,7 @@ mod win32 {
                     KillTimer(hwnd, 1);
                     KillTimer(hwnd, 2);
                     KillTimer(hwnd, 3);
+                    KillTimer(hwnd, 4);
                     PostQuitMessage(0);
                 }
                 0
@@ -1464,6 +2123,9 @@ mod win32 {
         fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, kind: u32) -> i32;
         fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
         fn SendMessageW(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> Lresult;
+        fn PostMessageW(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> i32;
+        fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
+        fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max_count: i32) -> i32;
         fn GetSysColor(index: i32) -> u32;
         fn GetMessageW(message: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
         fn TranslateMessage(message: *const Msg) -> i32;
@@ -1511,6 +2173,52 @@ mod tests {
             assert_eq!(view.title, page.title());
             assert!(!view.lines.is_empty());
         }
+    }
+
+    #[test]
+    fn task_manager_and_about_pages_label_unsourced_runtime_fields_unknown() {
+        let mut state = GuiState {
+            page: NavPage::TaskManager,
+            ..GuiState::default()
+        };
+        let taskmgr = state.render_page();
+        assert!(taskmgr
+            .lines
+            .iter()
+            .any(|line| line.contains("hardware detected: false")));
+        assert!(taskmgr
+            .lines
+            .iter()
+            .any(|line| line.contains("usage/budget: N/A")));
+        assert!(taskmgr
+            .lines
+            .iter()
+            .any(|line| line.contains("utilization: N/A")));
+
+        state.page = NavPage::AboutDiagnostics;
+        let about = state.render_page();
+        assert!(about.lines.iter().any(|line| line.contains("UNKNOWN")));
+    }
+
+    #[test]
+    fn timed_out_gui_worker_rejects_late_results() {
+        let slot = GuiWorkerSlot::default();
+        assert!(slot.begin().is_some());
+        let generation = slot
+            .0
+            .lock()
+            .map(|state| state.generation)
+            .unwrap_or_default();
+        if let Ok(mut state) = slot.0.lock() {
+            state.started = Some(std::time::Instant::now() - std::time::Duration::from_secs(16));
+        }
+        assert!(slot.expire_after(std::time::Duration::from_secs(15)));
+        assert!(!slot.complete(
+            generation,
+            GuiWorkerResult::Failure("late worker result".to_owned())
+        ));
+        assert!(!slot.pending());
+        assert!(matches!(slot.take(), Some(GuiWorkerResult::Failure(_))));
     }
 
     #[test]
@@ -1643,6 +2351,41 @@ mod tests {
             .any(|line| line.contains("low_latency = on")));
         assert!(view.lines.iter().any(|line| line.contains("game.exe")));
         assert!(state.set_global_profile("bad key", "x").is_err());
+    }
+
+    #[test]
+    fn profile_scope_edits_are_validated_and_never_claim_live_application() {
+        let mut state = GuiState::default();
+        state
+            .set_global_profile("power_management_mode", "optimal_power")
+            .unwrap();
+        state.set_global_profile("vertical_sync", "on").unwrap();
+        state.select_profile_app("C:/Games/Game.exe").unwrap();
+        state.toggle_profile_scope();
+        state
+            .set_selected_profile_value("prefer_maximum_performance")
+            .unwrap();
+        let app = state.selected_profile_app.as_deref().unwrap();
+        assert_eq!(
+            state
+                .profiles
+                .applications
+                .get(app)
+                .and_then(|values| values.get("power_management_mode"))
+                .map(String::as_str),
+            Some("prefer_maximum_performance")
+        );
+        assert!(state
+            .set_selected_profile_value("unsupported-mode")
+            .is_err());
+        state.page = NavPage::Profiles;
+        let lines = state.render_page().lines;
+        assert!(lines.iter().any(|line| line.contains("SAVED APP OVERRIDE")));
+        assert!(lines.iter().any(|line| line.contains("INHERITED GLOBAL")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("NOT AVAILABLE IN DRIVER BUILD")));
+        assert!(!lines.iter().any(|line| line.contains("[APPLIED]")));
     }
 
     #[test]

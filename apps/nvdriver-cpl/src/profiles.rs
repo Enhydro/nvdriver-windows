@@ -41,6 +41,22 @@ pub const SETTING_SCHEMA: &[(&str, &str)] = &[
     ("vr_pre_rendered_frames", "integer: 1..4"),
 ];
 
+/// Local profile defaults; these do not claim parity with a vendor driver's defaults.
+pub const SETTING_DEFAULTS: &[(&str, &str)] = &[
+    ("power_management_mode", "application_controlled"),
+    ("low_latency_mode", "off"),
+    ("max_frame_rate", "0"),
+    ("vertical_sync", "application_controlled"),
+    ("texture_filtering_quality", "quality"),
+    ("anisotropic_filtering", "application_controlled"),
+    ("threaded_optimization", "auto"),
+    ("shader_cache_size", "driver_default"),
+    ("cuda_gpus", "all"),
+    ("vulkan_opengl_present_method", "auto"),
+    ("triple_buffering", "off"),
+    ("vr_pre_rendered_frames", "1"),
+];
+
 pub fn validate_setting(key: &str, value: &str) -> Result<(), ProfileError> {
     let allowed: Option<&[&str]> = match key {
         "power_management_mode" => Some(&[
@@ -670,6 +686,17 @@ mod tests {
             Some("ultra")
         );
         assert!(apply_preset(&mut profile, "turbo").is_err());
+    }
+
+    #[test]
+    fn gui_profile_defaults_validate_against_the_documented_schema() {
+        for (key, value) in SETTING_DEFAULTS {
+            assert!(
+                validate_setting(key, value).is_ok(),
+                "invalid default for {key}"
+            );
+        }
+        assert_eq!(SETTING_DEFAULTS.len(), SETTING_SCHEMA.len());
     }
 
     #[test]
