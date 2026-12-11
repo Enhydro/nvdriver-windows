@@ -39,6 +39,7 @@ pub mod submit_model;
 pub mod sync_timeline;
 pub mod telemetry;
 pub mod vbios_rom;
+pub mod video_engine_model;
 pub mod video_falcon;
 pub mod vidmm_model;
 

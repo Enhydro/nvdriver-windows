@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 27 models — WIRED 0, PARTIAL 3, UNWIRED 24.
+Totals: 28 models — WIRED 0, PARTIAL 3, UNWIRED 25.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -40,6 +40,7 @@ Totals: 27 models — WIRED 0, PARTIAL 3, UNWIRED 24.
 | `submit_model` | `gpu::submit_model` | UNWIRED | 132 | 0% | 0 |
 | `sync_timeline` | `gpu::sync_timeline` | UNWIRED | 6 | 0% | 0 |
 | `telemetry` | `gpu::telemetry` | UNWIRED | 35 | 0% | 0 |
+| `video_engine_model` | `gpu::video_engine_model` | UNWIRED | 36 | 0% | 0 |
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
 | `vidpn_model` | `gpu::display::vidpn_model` | UNWIRED | 24 | 0% | 0 |
 
@@ -246,6 +247,13 @@ Totals: 27 models — WIRED 0, PARTIAL 3, UNWIRED 24.
 
 - Source: `src/nvidia/src/gpu/telemetry.rs` (`gpu::telemetry`)
 - Public surface: 35 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `video_engine_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/video_engine_model.rs` (`gpu::video_engine_model`)
+- Public surface: 36 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
