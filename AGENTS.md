@@ -38,6 +38,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/DP_LINK_MODEL.md](docs/DP_LINK_MODEL.md) — pure DP link-training, bandwidth, and HPD model.
 - [docs/CHILD_MODEL.md](docs/CHILD_MODEL.md) — pure child/discovery decision model with hotplug rules.
 - [docs/VIDMM_MODEL.md](docs/VIDMM_MODEL.md) — pure GA10x GMMU v2 page-table builder and WDDM VidMm paging model.
+- [docs/SUBMIT_MODEL.md](docs/SUBMIT_MODEL.md) — pure Ampere GPFIFO submission, interrupt, TDR, and node-metadata model.
 - [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md) — deterministic decoder fuzz/robustness suites (`tools/run_fuzz_suite.sh`).
 
 ---
