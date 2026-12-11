@@ -15,6 +15,7 @@ pub mod evo_window;
 pub mod hdcp;
 pub mod head_readback;
 pub mod mode_list;
+pub mod mpo_model;
 pub mod present_model;
 pub mod scanout_plan;
 pub mod vidpn_model;
