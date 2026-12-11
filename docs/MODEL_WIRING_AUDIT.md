@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 50 models — WIRED 2, PARTIAL 17, UNWIRED 31.
+Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
