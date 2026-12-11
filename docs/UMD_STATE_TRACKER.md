@@ -1,0 +1,37 @@
+# UMD state tracker (P1-27)
+
+`[V]` Host-only. `umd/nvdriver-umd/src/state.rs` validates state-object descriptors and tracks bound pipeline slots. It does not draw, present, or touch a GPU. The DDI `Create*` / `Set*` entry points still return `E_NOTIMPL` or 0: their argument structs are not measured yet (`tools/umd_probe/state_objects_probe.c` is waiting for a vm-debugger run).
+
+Enum numbers below are the published API values. They were not printed by a WDK probe, so the numeric mapping is **UNVERIFIED** against `d3d10umddi.h`.
+
+## Private memory
+
+`CalcPrivate*State` / element-layout / query sizes are 16 bytes (`logic.rs`). That blob holds only an id, a kind, and a FNV-1a hash of the canonical descriptor. The full descriptor stays in an in-driver table of 32 slots. Two equal descriptors hash equal and get different ids. A full table returns `E_OUTOFMEMORY`. Destroy of an unknown or already-freed id returns `E_INVALIDARG`.
+
+## Validation
+
+| Object | HRESULT | Rule | Source |
+|---|---|---|---|
+| Blend | `E_INVALIDARG` | Blend factor outside 1..=19, blend op outside 1..=5, write mask outside 0xF. Independent blend checks all 8 RTs; otherwise only RT 0. | [CreateBlendState](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11device-createblendstate) |
+| Depth-stencil | `E_INVALIDARG` | Depth write mask not 0 or 1. Comparison not 1..=8. Stencil op not 1..=8. | [CreateDepthStencilState](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11device-createdepthstencilstate) |
+| Rasterizer | `E_INVALIDARG` | Fill not wireframe/solid (2..=3). Cull not 1..=3. Non-finite bias floats. | [CreateRasterizerState](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11device-createrasterizerstate) |
+| Sampler | `E_INVALIDARG` | Address mode not 1..=5. Anisotropic filter with MaxAnisotropy outside 1..=16. MinLOD > MaxLOD. Non-finite LOD bias. | [CreateSamplerState](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11device-createsamplerstate) |
+| Element layout | `E_INVALIDARG` | More than 32 elements, input slot >= 32, empty semantic, per-vertex step rate not 0, slot class not 0 or 1. `0xFFFF_FFFF` is an allowed aligned offset. Zero elements is allowed. | [CreateInputLayout](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11device-createinputlayout) |
+| Query | `E_INVALIDARG` | Query type above 13, or misc flags other than 0 or `0x1`. | [CreateQuery](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11device-createquery) |
+
+## Bound-slot limits (feature level 11_0)
+
+From [Resource Limits](https://learn.microsoft.com/en-us/windows/win32/direct3d11/overviews-direct3d-11-resources-limits). A start+count that passes the last legal slot returns `E_INVALIDARG`. The last legal slot itself succeeds.
+
+| Binding | Count | Boundary that succeeds | Boundary that fails |
+|---|---|---|---|
+| Constant buffers, each of VS/HS/DS/GS/PS/CS | 14 | start 13, count 1 | start 13, count 2 |
+| Shader resource views, each stage | 128 | start 127, count 1 | start 0, count 129 |
+| Samplers, each stage | 16 | start 15, count 1 | start 15, count 2 |
+| Render targets | 8 | 8 slots | 9 slots |
+| Viewports and scissors | 16 | 16 | 17 |
+| Vertex buffer slots | 32 | start 31, count 1 | start 31, count 2 |
+
+Viewports must be finite, width and height >= 0, `x + width` and `y + height` <= 32767, and depth in 0..=1 with min <= max. That bound is `D3D11_VIEWPORT_BOUNDS_MAX`. A vertex-buffer stride must be 1..=2048. An index buffer format must be `R16_UINT` (57) or `R32_UINT` (42). Topology values outside the published list return `E_INVALIDARG`.
+
+Draw, dispatch, present, and resource creation stay unimplemented. WARP still owns rendering.
