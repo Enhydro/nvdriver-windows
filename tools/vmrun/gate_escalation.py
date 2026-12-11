@@ -42,7 +42,13 @@ Inputs (all optional except the klog):
   folded into the report as ``g5_journal`` evidence (hung step
   bisect). Absent is fine: the G5 text records already in the
   klog are folded from the text alone. Never a hard stop.
-- ``--expect {1,2,3,4a,5,5a,5b}``: ladder step to verdict.
+- ``--guest-events PATH``: guest event-log excerpt (text);
+  explorer/DWM Application Hang (1002) lines are counted for
+  gate-6 verdicts (absent input = AppHang unknown, never PASS).
+- ``--panel-observed-minutes N``: operator-attested minutes the
+  panel was human-observed (recorded-not-judged, like the
+  stability attestation); required leg for gate-6 PASS.
+- ``--expect {1,2,3,4a,5,5a,5b,6a,6b,6c,6d}``: ladder step to verdict.
   Default: infer from the first ``EvoGate a=`` record (digit 5
   infers 4a on the deny-only selector design; digit 4 is the
   legacy bare-UPDATE path and is reported as its own warning,
@@ -483,6 +489,170 @@ def _gate5_verdict(events, census: Dict[str, int],
             "training_sub_evidence": _training_sub_evidence(events, census, g5_summary)}
 
 
+def _apphang_count(guest_events_text: Optional[str]) -> Optional[int]:
+    """Explorer/DWM Application Hang (1002) count, or None if unknown."""
+    if guest_events_text is None:
+        return None
+    count = 0
+    for line in guest_events_text.splitlines():
+        low = line.lower()
+        if "1002" in line and ("explorer" in low or "dwm" in low):
+            count += 1
+    return count
+
+
+def _stage6_sub_evidence(
+    events: List[Dict[str, object]],
+    census: Dict[str, int],
+    guest_events_text: Optional[str],
+) -> Dict[str, object]:
+    """Gate-6 sub-evidence from documented + proposed records.
+
+    Real today: `ScanC` (a=callcount/1024, c=scanline, d=in_vblank),
+    `KdVsync`+`KdVsCtl` (display-only synthetic timer), `G5Deny`,
+    journal tags. Proposed (future executor must emit, runbook §6):
+    `HwVblank a=<counter> b=<ts_ms> c=<head>` hardware-sourced
+    vblank and `FlipTok a=<seq> b=<0 issued|1 retired> c=<flip_id>`.
+    """
+    hw = [e for e in events if e["tag"] == "HwVblank"]
+    a_vals = [_field(e, "a") for e in hw]
+    b_vals = [_field(e, "b") for e in hw]
+    def _mono(vals, strict):
+        pairs = [(x, y) for x, y in zip(vals, vals[1:])
+                 if x is not None and y is not None]
+        if strict:
+            return all(y > x for x, y in pairs)
+        return all(y >= x for x, y in pairs)
+    flips = [e for e in events if e["tag"] == "FlipTok"]
+    issued = {_field(e, "c") for e in flips if _field(e, "b") == 0}
+    retired = {_field(e, "c") for e in flips if _field(e, "b") == 1}
+    issued.discard(None)
+    retired.discard(None)
+    scan = [e for e in events if e["tag"] == "ScanC"]
+    scan_values = {_field(e, "c") for e in scan}
+    scan_values.discard(None)
+    setvisn = [e for e in events if e["tag"] == "SetVisN"]
+    latest_visible = _field(setvisn[-1], "b") if setvisn else None
+    return {
+        "hw_vblank": {
+            "count": len(hw),
+            "counter_monotonic": _mono(a_vals, True) if len(hw) >= 2 else False,
+            "ts_monotonic": _mono(b_vals, False) if len(hw) >= 2 else False,
+        },
+        "flip_tokens": {
+            "records": len(flips),
+            "issued": len(issued),
+            "retired": len(retired),
+            "paired": len(issued & retired),
+        },
+        "scanline": {
+            "scanc_records": len(scan),
+            "distinct_scanlines": len(scan_values),
+            "getscanl_calls": census.get("GetScanL", 0),
+        },
+        "synthetic_vblank_only": bool(
+            census.get("KdVsync", 0) > 0
+            and census.get("KdVsCtl", 0) > 0
+            and not hw),
+        "latest_visibility_true": latest_visible,
+        "apphang_explorer_dwm": _apphang_count(guest_events_text),
+        "proposed_6c_records": sum(
+            census.get(t, 0) for t in ("CursorSet", "GammaSet", "ModeTok")),
+        "kdstop_records": census.get("KdStopP", 0),
+    }
+
+
+def _gate6_verdict(
+    step: str,
+    events: List[Dict[str, object]],
+    census: Dict[str, int],
+    guest_events_text: Optional[str],
+    panel_observed_minutes: Optional[float],
+) -> Dict[str, object]:
+    """Gate-6 stage verdicts. WARN here reads as INCONCLUSIVE
+    (missing evidence, no recorded failure); FAIL is a recorded
+    wrong-source/contrary signal. PASS legs are in the runbook §6.
+    """
+    sub = _stage6_sub_evidence(events, census, guest_events_text)
+    reasons: List[str] = []
+    failed = False
+    legs: List[Tuple[str, bool]] = []
+
+    apphang = sub["apphang_explorer_dwm"]
+    if apphang is None:
+        legs.append(("guest-events input absent (AppHang unknown)", False))
+    elif apphang > 0:
+        failed = True
+        reasons.append(
+            f"explorer/DWM AppHang count={apphang} in guest events")
+        legs.append(("zero explorer/DWM AppHang", False))
+    else:
+        legs.append(("zero explorer/DWM AppHang", True))
+
+    def panel_leg(minutes_needed: float) -> None:
+        if panel_observed_minutes is None:
+            legs.append((f"panel observation >= {minutes_needed:g} min "
+                         "attested", False))
+        else:
+            legs.append((f"panel observation >= {minutes_needed:g} min "
+                         "attested", panel_observed_minutes >= minutes_needed))
+
+    if step == "6a":
+        visible = sub["latest_visibility_true"]
+        if visible is None:
+            legs.append(("SetVisN visibility-true record", False))
+        elif visible:
+            legs.append(("SetVisN visibility-true record", True))
+        else:
+            failed = True
+            reasons.append(
+                "latest SetVisN visibility is FALSE and no scanout "
+                "visible-true evidence (static scanout never lit)")
+            legs.append(("SetVisN visibility-true record", False))
+        panel_leg(1.0)
+    elif step == "6b":
+        hw = sub["hw_vblank"]
+        if sub["synthetic_vblank_only"]:
+            failed = True
+            reasons.append(
+                "vblank is synthetic-only (KdVsync display-only "
+                "timer, no HwVblank): hardware vblank required")
+        legs.append(("HwVblank records >= 2 monotonic counter+ts",
+                     hw["count"] >= 2 and hw["counter_monotonic"]
+                     and hw["ts_monotonic"]))
+        ft = sub["flip_tokens"]
+        if ft["issued"] > 0 and ft["paired"] == 0:
+            failed = True
+            reasons.append(
+                "flip tokens issued but never retired (DWM token "
+                "wait shape): paired=0")
+        legs.append(("FlipTok issued and paired retired >= 1",
+                     ft["paired"] >= 1))
+        legs.append(("ScanC progression (distinct scanlines >= 2)",
+                     sub["scanline"]["distinct_scanlines"] >= 2))
+        panel_leg(10.0)
+    elif step == "6c":
+        legs.append(("CursorSet/GammaSet/ModeTok records (proposed; "
+                     "no KMD emitter today)",
+                     sub["proposed_6c_records"] > 0))
+        panel_leg(1.0)
+    else:  # 6d
+        legs.append(("KdStopP lifecycle records present",
+                     sub["kdstop_records"] > 0))
+        panel_leg(1.0)
+
+    for name, ok in legs:
+        reasons.append(f"{'PASS' if ok else 'MISSING'}: {name}")
+    if failed:
+        verdict = "FAIL"
+    elif all(ok for _, ok in legs):
+        verdict = "PASS"
+    else:
+        verdict = "WARN"
+    return {"step": step, "verdict": verdict, "reasons": reasons,
+            "stage6_sub_evidence": sub}
+
+
 def _gate5b_verdict(
     events: List[Dict[str, object]], census: Dict[str, int],
     g5_summary: Optional[Dict[str, object]] = None,
@@ -516,6 +686,8 @@ def decode_gate_evidence(
     stability_attestation_present: bool = False,
     selector_audit_json_text: Optional[str] = None,
     g5_journal_bytes: Optional[bytes] = None,
+    guest_events_text: Optional[str] = None,
+    panel_observed_minutes: Optional[float] = None,
 ) -> Dict[str, object]:
     """Build the ladder verdict report from raw input texts."""
     evo_report = analyze_evo_klog.analyze_evo_klog(klog_text, root=root)
@@ -595,6 +767,10 @@ def decode_gate_evidence(
         result = _gate5a_verdict(events, census, g5_summary)
     elif expect == "5b":
         result = _gate5b_verdict(events, census, g5_summary)
+    elif expect in ("6a", "6b", "6c", "6d"):
+        result = _gate6_verdict(
+            expect, events, census, guest_events_text,
+            panel_observed_minutes)
     else:
         result = _gate5_verdict(events, census, g5_summary)
 
@@ -620,6 +796,8 @@ def decode_gate_evidence(
         "unparsed_count": len(evo_report["unparsed"]),  # type: ignore[arg-type]
         "census": census,
         "g5_journal": g5_summary,
+        "guest_events_present": guest_events_text is not None,
+        "panel_observed_minutes": panel_observed_minutes,
         "kdlog_health": (
             {k: health[k] for k in ("bugcheck_count", "tdr_detected",
                                     "transport_drop_count",
@@ -715,8 +893,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="captured selector_audit --json artifact")
     parser.add_argument("--g5-journal", default=None,
                         help="binary nvwin_g5_journal.bin dump path")
+    parser.add_argument("--guest-events", default=None,
+                        help="guest event-log excerpt (AppHang counts)")
+    parser.add_argument("--panel-observed-minutes", type=float,
+                        default=None,
+                        help="operator-attested panel observation "
+                             "minutes (recorded-not-judged)")
     parser.add_argument("--expect", default=None,
-                        choices=["1", "2", "3", "4a", "5", "5a", "5b"],
+                        choices=["1", "2", "3", "4a", "5", "5a", "5b",
+                                 "6a", "6b", "6c", "6d"],
                         help="ladder step (default: infer from EvoGate)")
     parser.add_argument("--json", action="store_true",
                         help="print JSON report")
@@ -738,6 +923,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                           if args.preflight_json else None)
         selector_text = (_read_text(args.selector_audit_json)
                          if args.selector_audit_json else None)
+        guest_events = (_read_text(args.guest_events)
+                        if args.guest_events else None)
         qemu_texts = ([_read_text(p) for p in args.qemu_img_check]
                       if args.qemu_img_check else None)
         attestation_present = False
@@ -760,6 +947,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             selector_audit_json_text=selector_text,
             g5_journal_bytes=(Path(args.g5_journal).read_bytes()
                               if args.g5_journal else None),
+            guest_events_text=guest_events,
+            panel_observed_minutes=args.panel_observed_minutes,
         )
     except (OSError, _InputError) as exc:
         print(f"error: {exc}", file=sys.stderr)

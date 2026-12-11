@@ -243,6 +243,26 @@ fn hw_gate_decision(gate: u8) -> GateDecision {
         self.assertFalse(report["ok"])
         self.assertIn("STAGE_PERMIT_GRANTED", finding_ids(report))
 
+    def test_stage6_token_granted_is_no_go(self):
+        stage = STAGE_GOOD.replace(
+            "        _ => Gate5Selector::Disabled,",
+            "        [b'3'] => Gate5Selector::StaticScanout,\n"
+            "        _ => Gate5Selector::Disabled,")
+        report = self.audit(
+            model_text(GOOD_MAPPING),
+            ampere_text(INTERLOCKED9_ARM, stage=stage))
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["stage6_denied"])
+        self.assertIn("STAGE6_TOKEN_GRANTED", finding_ids(report))
+
+    def test_stage6_denied_on_good_tree(self):
+        report = self.audit(
+            model_text(GOOD_MAPPING),
+            ampere_text(INTERLOCKED9_ARM))
+        self.assertTrue(report["ok"], report["findings"])
+        self.assertTrue(report["stage6_denied"])
+        self.assertIn("STAGE6_DENIED", finding_ids(report))
+
     def test_real_tree_schema_only(self):
         report = audit_source(ROOT)
         for key in ("ok", "d2_clear", "digit_semantics", "findings",

@@ -1,4 +1,4 @@
-# Staged Hardware-Escalation Runbook (Gates 1 → 2 → 3 → 4a deny-only → 5a/5b (true, deny-only today))
+# Staged Hardware-Escalation Runbook (Gates 1 → 2 → 3 → 4a deny-only → 5a/5b (true, deny-only today) → 6a–6d (proposed tokens, fail closed))
 
 **[A]** Protocol specification only (2026-12-11, ticket G5-8;
 updated after the host-crash follow-up: 4a deny-only is final,
@@ -133,7 +133,7 @@ guest. Write exactly one byte, no newline assumptions, no BOM.
 | Guest file | Content for the step | Read by |
 |---|---|---|
 | `C:\Windows\System32\drivers\nvwin_evo_gate.txt` | `1` / `2` / `3` per step, `5` for gate 4a on deny-only builds only; absent means 0 (off) — never `4` or `9` | `evo_gate()` at GSP boot |
-| `C:\Windows\System32\drivers\nvwin_g5_stage.txt` | exact single token `1` = 5a (RM-only), `2` = 5b (full modeset); absent/anything else (incl. extra bytes) = Disabled; deny-only today | `gate5_selector()` at GSP boot |
+| `C:\Windows\System32\drivers\nvwin_g5_stage.txt` | exact single token `1` = 5a (RM-only), `2` = 5b (full modeset); proposed `3`=6a, `4`=6b, `5`=6c, `6`=6d (§6, fail closed today); absent/anything else (incl. extra bytes) = Disabled; deny-only today | `gate5_selector()` at GSP boot |
 | `C:\Windows\System32\drivers\nvwin_evo_kick_ok.txt` | `1` required for gate 3; **absent for gates 1, 2, 4a** | `evo_kick_begin()` gate ≥ 3 only |
 | `C:\Windows\System32\drivers\nvwin_evo_lock.txt` | absent or `D` before a kick; driver writes `B` before / `D` after | `evo_kick_begin()` / `evo_kick_end()` |
 
@@ -666,8 +666,9 @@ record and **zero** training/EVO evidence. All §2 preconditions
 apply first (preflight + §2.1a stability confirmation recorded,
 selector audit `ok=true` on the build tree, HANDOFF entry with
 source `.sys` SHA-256 written **before** touching the VM, KD
-attached with `g` verified, legacy gate/kick files absent,
-bounded waits, §3 stop signals).
+attached with `g` only — never break in, never QEMU-monitor NMI
+(ban, HANDOFF 0a187), legacy gate/kick files absent, bounded
+waits, §3 stop signals).
 
 ```text
 FIRST DENY-ONLY STAGE RUN — stage 1 (5a deny proof):
@@ -788,6 +789,66 @@ caveat (G5-7 X5): scanout offset alignment is 256 B in G5-2 vs
 1024 B in G5-5 — UNVERIFIED which hardware requires; record the
 programmed offset in HANDOFF either way.
 
+### Gate 6 umbrella — 6a–6d (proposed tokens `3`–`6`, fail closed today)
+
+**[A] Stages 6a–6d extend the exact-token stage file; every 6x
+token must fail closed on current builds.** Proposed tokens in
+the same `nvwin_g5_stage.txt`: `3` = 6a static scanout, `4` =
+6b flip chain + hardware vblank, `5` = 6c cursor/gamma/mode
+change, `6` = 6d lifecycle. Today `gate5_selector()` maps only
+`[b'1']`/`[b'2']`; tokens `3`–`6` read Disabled (no `G5Deny`,
+no executor) — `selector_audit.py` proves this
+(`STAGE6_DENIED`, `stage6_denied=true` required for `ok=true`).
+Selecting a 6x token today therefore proves **nothing**; do not
+write one expecting evidence. The stage-file commands, bounded
+waits, collection, and rollback are exactly as for 5a/5b above
+(exact 1 byte, read-back verify, user restart only, remove the
+file to roll back, §2.4 Basic Display fallback). KD stays
+attached with `g` only — **never break in, never inject QEMU
+monitor NMI** (ban, HANDOFF 0a187: NMI bugchecks this guest).
+
+**[A]** Per-stage preconditions: all §2 preconditions plus the
+prior stage's verdict recorded (§8). 6a requires 5b evidence;
+6b requires 6a; 6c requires 6b; 6d requires 6c. Bounded
+timeouts: boot + collect ≤ 8 min as §2.5 for every stage; 6b
+adds a ≥ 10 min AppHang-free observation window **while the
+guest stays responsive** (the §3 hang > 10 min stop still
+applies to an unresponsive guest — the observation clock never
+extends a hang).
+
+**[A]** Evidence fields the decoder expects (existing tags are
+real; `HwVblank`/`FlipTok` formats are **proposed** — a future
+executor must emit exactly these fields or this table must be
+amended first):
+
+| Stage | Decoder evidence (klog/events inputs) | PASS rule (all legs) |
+|---|---|---|
+| 6a static scanout | latest `SetVisN` b=1 (visible-true); guest-events AppHang(explorer/dwm)=0; panel attested ≥ 1 min | all three; latest-visible FALSE ⇒ FAIL |
+| 6b flip + hw vblank | `HwVblank` ≥ 2 with a=counter strictly monotonic, b=ts non-decreasing; `FlipTok` issued (`b=0`) with ≥1 retired (`b=1`) same flip id (`c`); `ScanC` ≥2 distinct scanlines (`c`); AppHang=0; panel attested ≥ 10 min | all legs; synthetic-only vblank (`KdVsync`+`KdVsCtl`, no `HwVblank`), AppHang>0, or issued-never-retired tokens ⇒ FAIL |
+| 6c cursor/gamma/mode | proposed `CursorSet`/`GammaSet`/`ModeTok` records (no emitter today); AppHang=0; panel ≥ 1 min | INCONCLUSIVE (WARN) until an emitter exists |
+| 6d lifecycle | `KdStopP` records present; AppHang=0; panel ≥ 1 min | all legs; hard stops per §3 |
+
+Formatted proposed records: `HwVblank a=<vblank_counter>
+b=<ts_ms> c=<head> d=0`; `FlipTok a=<seq> b=<0 issued|1
+retired> c=<flip_id> d=0`. Existing real fields the decoder
+reads: `ScanC a=<calls/1024> b=<target> c=<scanline>
+d=<in_vblank>`, `SetVisN a=<total> b=<visible>`, `KdVsync`
+(display-only synthetic timer — never counts as hardware
+vblank), `G5Deny a=<stage> b=<reason>`, journal
+`G5Jnl`/`G5Rb`/`G5Fail`. Verdict vocabulary: decoder overall
+`PASS`/`WARN`/`FAIL`, where **WARN ≡ INCONCLUSIVE** (a leg is
+missing, nothing contrary recorded) and `FAIL` is a recorded
+contrary signal (synthetic-only vblank, AppHang>0, unpaired
+flip tokens, never-visible scanout, or any §3 hard stop).
+6b PASS additionally requires hardware-sourced vblank **and**
+zero explorer/DWM AppHang for ≥ 10 min **and** human-observed
+panel ≥ 10 min — never from model digests or klog alone
+(panel/AppHang legs are operator-attested inputs
+`--panel-observed-minutes` / `--guest-events`, recorded-not-judged
+like §2.1a). Hard stops per stage: the §3 list plus, for 6b,
+the FAIL legs above; for all 6x, a non-Disabled outcome on a
+build whose selector audit did not prove `stage6_denied`.
+
 ## 7. Offline decoder (`tools/vmrun/gate_escalation.py`)
 
 **[A]** One decoder per step, stdlib-only, reading only copied-out
@@ -804,7 +865,10 @@ reports gate 5 (true) training
 sub-evidence (`EvoHeadLk` + `G5Jnl`/`G5Rb`/`G5Fail` census +
 last `G5Deny` stage/reason codes) under `--expect 5|5a|5b`,
 capped below PASS in all cases (5a strictly without journal
-evidence). The deny path is regression-pinned against a
+evidence). Gate-6 stages (`--expect 6a|6b|6c|6d`, inputs
+`--guest-events` + `--panel-observed-minutes`) implement the
+§6 PASS/WARN(≡INCONCLUSIVE)/FAIL legs exactly as tabled there.
+The deny path is regression-pinned against a
 synthetic recorded-shape fixture from
 `tools/vmrun/gen_deny_boot_fixture.py` (gate-1 readbacks +
 `G5Deny`, no alloc/kick/journal — not a real boot). One upstream
@@ -847,6 +911,10 @@ summary.
 | 5a deny-only (today) | `[VM]` stage selected and denied (`G5Deny a=1 b=1`) on that exact build | training, link lock, or `[H]` |
 | 5a RM-only (future executor) | `[VM]` RM training trained+aligned at recorded config/payload with zero EVO alloc/kick/UPDATE in the same boot | a standalone gate-4a training claim of any tag; EVO/scanout/vblank |
 | 5b (future) | `[VM]` only with human-observed 1920×1080@60 panel **and** hardware-sourced vblank evidence, after 5a | PASS from klog, `KdVsync` timer records, or model digest alone; `[H]` reserved for bare metal |
+| 6a (future) | `[VM]` static scanout visible-true + zero explorer/DWM AppHang in window + panel attested ≥1 min, after 5b | any claim while token `3` denies (no executor) or from model digests |
+| 6b (future) | `[VM]` only with hardware-sourced vblank **and** paired flip tokens **and** ScanC progression **and** zero AppHang ≥10 min **and** human panel ≥10 min, after 6a | PASS from synthetic `KdVsync`, unpaired tokens, AppHang>0, or model digests |
+| 6c (future) | `[VM]` only with cursor/gamma/mode records from a real emitter; today INCONCLUSIVE max | any PASS claim today |
+| 6d (future) | `[VM]` lifecycle records (`KdStopP`) + zero AppHang + panel attested, after 6c | PASS from a single stop record alone without the other legs |
 
 **[A]** The offline model digest
 (`first_modeset_model`, `[V]`) and this runbook (`[A]`) never
