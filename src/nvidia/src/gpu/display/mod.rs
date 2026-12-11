@@ -18,6 +18,7 @@ pub mod evo_gate_model;
 pub mod evo_method_stream;
 pub mod evo_notifier;
 pub mod evo_ring;
+pub mod evo_update_sequence;
 pub mod evo_window;
 pub mod first_modeset_model;
 pub mod gate5_rm_sequence_model;

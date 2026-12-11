@@ -28,7 +28,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 | `evo_channel_model` | `gpu::display::evo_channel_model` | UNWIRED | 80 | 0% | 0 |
 | `evo_core` | `gpu::display::evo_core` | UNWIRED | 17 | 0% | 0 |
 | `evo_gate_model` | `gpu::display::evo_gate_model` | WIRED | 2 | 100% | 13 |
-| `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 7 | 0% | 0 |
+| `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 9 | 0% | 0 |
 | `evo_ring` | `gpu::display::evo_ring` | PARTIAL | 13 | 15% | 2 |
 | `evo_window` | `gpu::display::evo_window` | UNWIRED | 12 | 0% | 0 |
 | `fence_tracker` | `fence_tracker` | PARTIAL | 11 | 18% | 3 |
@@ -51,7 +51,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 | `panel_edp_psr_model` | `gpu::display::panel_edp_psr_model` | UNWIRED | 41 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | PARTIAL | 19 | 26% | 28 |
 | `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
-| `present_model` | `gpu::display::present_model` | PARTIAL | 43 | 12% | 14 |
+| `present_model` | `gpu::display::present_model` | PARTIAL | 45 | 11% | 14 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
@@ -201,7 +201,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 ## `evo_notifier` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/evo_notifier.rs` (`gpu::display::evo_notifier`)
-- Public surface: 7 symbols; referenced: 0 (0%)
+- Public surface: 9 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -480,7 +480,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 ## `present_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/present_model.rs` (`gpu::display::present_model`)
-- Public surface: 43 symbols; referenced: 5 (12%)
+- Public surface: 45 symbols; referenced: 5 (11%)
 - Referenced symbols: `InterruptKind`, `PresentError`, `Presenter`, `commit_ready`, `query_hw_caps`
 - KMD sites (17):
 

@@ -2,7 +2,7 @@
 """EVO/display constant cross-checker against the open reference headers.
 
 Scans ``src/nvidia/src/gpu/display/{evo_core,evo_method_stream,evo_window,scanout_plan,
-mod,dcb}.rs`` and ``kernel-wddm/src/gsp_session.rs`` +
+mod,dcb,present_model}.rs`` and ``kernel-wddm/src/gsp_session.rs`` +
 ``kernel-wddm/src/gsp_session/ampere.rs`` for constants to verify,
 resolves each against the read-only open headers under
 ``<ref-root>/class/cl{c67d,c67e,c67b,c67a,c37d,c57d,c97d,ca7d,ca7e,c670,ca70,
@@ -61,6 +61,7 @@ DEFAULT_REF_ROOT = (
 SCAN_FILES = [
     "src/nvidia/src/gpu/display/evo_core.rs",
     "src/nvidia/src/gpu/display/evo_method_stream.rs",
+    "src/nvidia/src/gpu/display/present_model.rs",
     "src/nvidia/src/gpu/display/evo_window.rs",
     "src/nvidia/src/gpu/display/evo_channel_model.rs",
     "src/nvidia/src/gpu/display/scanout_plan.rs",
