@@ -1,0 +1,254 @@
+//! Tests for `hdmi_audio_model` (`[A]` hand-built vectors, no VM/H).
+use super::*;
+
+fn avi_1080p() -> AviParams {
+    // [A] 1080p60: CTA VIC 16, RGB, 16:9, limited range, BT.709.
+    AviParams {
+        vic: 16,
+        ycbcr420: false,
+        colorspace: AviColorspace::Rgb,
+        aspect_16_9: true,
+        full_range: false,
+        colorimetry_709: true,
+        pixel_repeat: 0,
+    }
+}
+
+#[test]
+fn avi_vic16_bytes_and_checksum() {
+    let p = pack_infoframe(INFOFRAME_AVI, 2, &[0u8; 13]).unwrap();
+    assert_eq!(p.len, 17);
+    assert!(verify_infoframe(&p));
+    let a = encode_avi(&avi_1080p()).unwrap();
+    assert_eq!(a.len, 17);
+    // HB: type/version/length.
+    assert_eq!(a.bytes[0], INFOFRAME_AVI);
+    assert_eq!(a.bytes[1], 2);
+    assert_eq!(a.bytes[2], 13);
+    // DB3 (index 6) carries the VIC.
+    assert_eq!(a.bytes[6], 16);
+    assert!(verify_infoframe(&a));
+    // Corrupted payload fails verification, never panics.
+    let mut bad = a;
+    bad.bytes[6] = bad.bytes[6].wrapping_add(1);
+    assert!(!verify_infoframe(&bad));
+    assert!(verify_infoframe(&pack_infoframe(0x82, 2, &[]).unwrap()));
+    assert_eq!(
+        encode_avi(&AviParams {
+            vic: 0,
+            ..avi_1080p()
+        }),
+        Err(InfoFrameError::BadVic)
+    );
+}
+
+#[test]
+fn audio_2ch_pcm48() {
+    // [A] 2ch LPCM 48 kHz/16-bit, CA 0x00.
+    let p = AudioParams {
+        channels: 2,
+        coding: AudioCoding::Pcm,
+        sample_freq_code: 3,
+        sample_size_code: 1,
+        channel_allocation: 0x00,
+    };
+    let a = encode_audio(&p).unwrap();
+    assert_eq!(a.len, 14);
+    assert_eq!(a.bytes[4], (1 << 4) | 1);
+    assert_eq!(a.bytes[5], (3 << 2) | 1);
+    assert_eq!(a.bytes[7], 0x00);
+    assert!(verify_infoframe(&a));
+    assert_eq!(
+        encode_audio(&AudioParams { channels: 0, ..p }),
+        Err(InfoFrameError::BadPayload)
+    );
+    assert_eq!(
+        encode_audio(&AudioParams {
+            sample_freq_code: 9,
+            ..p
+        }),
+        Err(InfoFrameError::BadPayload)
+    );
+}
+
+#[test]
+fn vsif_and_drm() {
+    let v = encode_vsif(&VsifParams { hdmi_vic: 0 }).unwrap();
+    assert_eq!(&v.bytes[4..7], &HDMI_OUI);
+    assert!(verify_infoframe(&v));
+    let v2 = encode_vsif(&VsifParams { hdmi_vic: 16 }).unwrap();
+    assert_eq!(v2.bytes[8], 16);
+    assert!(verify_infoframe(&v2));
+    let d = encode_drm(&DrmParams {
+        eotf: 2,
+        metadata_type: 0,
+        primaries: [34000, 16000, 13250, 34500, 7500, 3000],
+        white_point: [15635, 16450],
+        max_luminance: 1000,
+        min_luminance: 1,
+    })
+    .unwrap();
+    assert_eq!(d.len, 30);
+    assert_eq!(d.bytes[4], 2);
+    assert!(verify_infoframe(&d));
+    let mut bad_prim = [60000, 0, 0, 0, 0, 0];
+    bad_prim[0] = 60000;
+    assert!(encode_drm(&DrmParams {
+        eotf: 0,
+        metadata_type: 0,
+        primaries: bad_prim,
+        white_point: [0, 0],
+        max_luminance: 0,
+        min_luminance: 0,
+    })
+    .is_err());
+    assert!(pack_infoframe(0x87, 1, &[0u8; 28]).is_err());
+}
+
+#[test]
+fn eld_round_trip() {
+    // [A] SADs from the CTA audio-block layout: LPCM 2ch + AC-3 6ch.
+    let payload = [0x09, 0x07, 0x01, 0x15, 0x07, 0x00];
+    let mut sads = [ShortAudioDesc {
+        format_code: 0,
+        max_channels: 0,
+        freq_bitmap: 0,
+        detail: 0,
+    }; ELD_MAX_SADS];
+    let n = parse_sads(&payload, &mut sads);
+    assert_eq!(n, 2);
+    assert_eq!(sads[0].format_code, 1);
+    assert_eq!(sads[0].max_channels, 2);
+    assert!(sads[0].is_lpcm());
+    assert_eq!(sads[1].format_code, 2);
+    assert_eq!(sads[1].max_channels, 6);
+    let inputs = EldInputs {
+        cea_edid_ver: 3,
+        connector: EldConnector::DisplayPort,
+        support_hdcp: true,
+        support_ai: false,
+        speaker_bitmap24: 0x00000f,
+        sad_count: n,
+    };
+    let mut eld = EldBuffer {
+        bytes: [0u8; ELD_BUFFER_SIZE],
+        len: 0,
+    };
+    let len = encode_eld(&inputs, &sads, b"TEST-MON", &mut eld).unwrap();
+    assert_eq!(len % 4, 0);
+    assert!(len <= ELD_BUFFER_SIZE);
+    let summary = decode_eld_summary(&eld.bytes[..len]).unwrap();
+    assert_eq!(summary.version, ELD_VERSION);
+    assert_eq!(summary.sad_count as usize, n);
+    assert_eq!(summary.speaker_bitmap24, 0x00000f);
+    assert_eq!(summary.name_len, 8);
+    // Truncated and over-count inputs fail closed.
+    assert!(decode_eld_summary(&eld.bytes[..10]).is_err());
+    assert_eq!(
+        encode_eld(
+            &EldInputs {
+                sad_count: 99,
+                ..inputs
+            },
+            &sads,
+            b"X",
+            &mut eld
+        ),
+        Err(InfoFrameError::BadPayload)
+    );
+    // Name longer than capacity truncates, never panics.
+    let long = [b'A'; 64];
+    assert!(encode_eld(&inputs, &sads, &long, &mut eld).is_ok());
+}
+
+#[test]
+fn eddc_two_block_happy_path() {
+    // [A] Two-block E-DDC read: segment write + 8x16B bursts per block.
+    let mut r = EddcReader::new(2);
+    let mut ops = 0u32;
+    let mut segments = 0u32;
+    let mut reads = 0u32;
+    while let Some(op) = r.next_op() {
+        match op {
+            AuxOp::WriteSegment { .. } => segments += 1,
+            AuxOp::ReadChunk { addr, len, .. } => {
+                assert_eq!(addr, AUX_I2C_ADDR_EDDC);
+                assert_eq!(len, AUX_BURST_LEN as u8);
+                reads += 1;
+            }
+        }
+        r.submit(op, AuxResult::Ack).unwrap();
+        ops += 1;
+        assert!(ops < 100);
+    }
+    assert!(r.done());
+    // Block 0: 1 segment write + 8 reads; block 1: same segment, 8 reads.
+    assert_eq!(segments, 1);
+    assert_eq!(reads, 16);
+    assert_eq!(ops, 17);
+}
+
+#[test]
+fn eddc_defer_then_nack() {
+    // DEFER retries the same op, then ACK continues.
+    let mut r = EddcReader::new(1);
+    let op = r.next_op().unwrap();
+    r.submit(op, AuxResult::Defer).unwrap();
+    r.submit(op, AuxResult::Defer).unwrap();
+    assert!(!r.failed);
+    // NACK fails the read permanently.
+    let op2 = r.next_op().unwrap();
+    assert_eq!(r.submit(op2, AuxResult::Nack), Err(EddcError::Nacked));
+    assert!(r.next_op().is_none());
+    // Retry exhaustion: 6 defers on one op.
+    let mut r2 = EddcReader::new(1);
+    let op = r2.next_op().unwrap();
+    let mut k = 0;
+    while k < 5 {
+        assert!(r2.submit(op, AuxResult::Defer).is_ok());
+        k += 1;
+    }
+    assert_eq!(
+        r2.submit(op, AuxResult::Defer),
+        Err(EddcError::DeferExhausted)
+    );
+    // Timeout fails too.
+    let mut r3 = EddcReader::new(1);
+    let op3 = r3.next_op().unwrap();
+    assert_eq!(r3.submit(op3, AuxResult::Timeout), Err(EddcError::TimedOut));
+}
+
+#[test]
+fn eddc_segments_and_determinism() {
+    // 4 blocks cross two segments (0,0,1,1): segment rewrites at blocks 2.
+    let mut r = EddcReader::new(4);
+    let mut seq = [0u8; 64];
+    let mut n = 0usize;
+    while let Some(op) = r.next_op() {
+        let code = match op {
+            AuxOp::WriteSegment { segment } => 0x80 | segment,
+            AuxOp::ReadChunk { offset, .. } => offset,
+        };
+        seq[n] = code;
+        n += 1;
+        r.submit(op, AuxResult::Ack).unwrap();
+    }
+    // 2 segment writes + 32 reads.
+    assert_eq!(n, 34);
+    assert_eq!(seq[0], 0x80);
+    // Deterministic: same results replay the same op codes.
+    let mut r2 = EddcReader::new(4);
+    let mut m = 0usize;
+    while let Some(op) = r2.next_op() {
+        let code = match op {
+            AuxOp::WriteSegment { segment } => 0x80 | segment,
+            AuxOp::ReadChunk { offset, .. } => offset,
+        };
+        assert_eq!(code, seq[m]);
+        m += 1;
+        r2.submit(op, AuxResult::Ack).unwrap();
+    }
+    assert_eq!(m, n);
+    // Zero-block read is immediately done with no ops.
+    assert!(EddcReader::new(0).next_op().is_none());
+}
