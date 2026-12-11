@@ -107,6 +107,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/GATE5_KERNEL_WIRING_DESIGN.md](docs/GATE5_KERNEL_WIRING_DESIGN.md) — offline kernel wiring design for gate 5 (design only, NO-GO pending listed blockers: legacy gate-9 bypass, permit/audit integration, RM sequence/rollback mismatches, ctxdma/RAMHT, scanout backing, hardware vblank vector/latch).
 - [docs/NOP_KICK_MODEL.md](docs/NOP_KICK_MODEL.md) — pure gate-2→gate-3 NOP-kick handoff model: exit checklist, dense-fence kick plan, rollback. Host-tested, not GPU-verified.
 - [docs/SCANOUT_BACKING_MODEL.md](docs/SCANOUT_BACKING_MODEL.md) — pure gate-5 scanout backing model: pinned VRAM + arch-GMMU video-aperture mapping with ScanoutSession residency. Host-tested, not GPU-verified.
+- [docs/PRESENT_BLIT_MODEL.md](docs/PRESENT_BLIT_MODEL.md) — pure gate-6 present-blit path model: WARP/desktop sysmem to VRAM scanout via BAR1 write-combine or CE DMA, dirty-rect coalescing, tiling math, fence-gated flip, fail-closed rollback. Host-tested, not GPU-verified.
 
 ---
 
