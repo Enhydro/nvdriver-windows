@@ -128,9 +128,9 @@ impl Wire for PciInfo {
         check(bytes, Self::SIZE)?;
         Ok(Self {
             domain: checked_read(le::u32_at(bytes, 0), bytes, Self::SIZE)?,
-            bus: bytes[4],
-            slot: bytes[5],
-            function: bytes[6],
+            bus: checked_read(le::u8_at(bytes, 4), bytes, Self::SIZE)?,
+            slot: checked_read(le::u8_at(bytes, 5), bytes, Self::SIZE)?,
+            function: checked_read(le::u8_at(bytes, 6), bytes, Self::SIZE)?,
             vendor_id: checked_read(le::u16_at(bytes, 8), bytes, Self::SIZE)?,
             device_id: checked_read(le::u16_at(bytes, 10), bytes, Self::SIZE)?,
         })

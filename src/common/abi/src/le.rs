@@ -7,6 +7,11 @@
 
 use core::convert::TryInto;
 
+/// Byte at `off`, or `None` when out of bounds.
+pub fn u8_at(buf: &[u8], off: usize) -> Option<u8> {
+    buf.get(off).copied()
+}
+
 /// Little-endian `u16` at `off`, or `None` when out of bounds.
 pub fn u16_at(buf: &[u8], off: usize) -> Option<u16> {
     Some(u16::from_le_bytes(bytes_at(buf, off)?))
@@ -41,6 +46,8 @@ mod tests {
 
     #[test]
     fn in_range_reads() {
+        assert_eq!(u8_at(&SAMPLE, 0), Some(0x01));
+        assert_eq!(u8_at(&SAMPLE, 7), Some(0x08));
         assert_eq!(u16_at(&SAMPLE, 0), Some(0x0201));
         assert_eq!(u16_at(&SAMPLE, 2), Some(0x0403));
         assert_eq!(u32_at(&SAMPLE, 4), Some(0x0807_0605));
@@ -61,6 +68,7 @@ mod tests {
 
     #[test]
     fn off_by_one_past_end_is_none() {
+        assert_eq!(u8_at(&SAMPLE, 8), None);
         assert_eq!(u16_at(&SAMPLE, 7), None);
         assert_eq!(u32_at(&SAMPLE, 5), None);
         assert_eq!(u64_at(&SAMPLE, 1), None);
@@ -71,6 +79,7 @@ mod tests {
 
     #[test]
     fn empty_buffer_is_none() {
+        assert_eq!(u8_at(&[], 0), None);
         assert_eq!(u16_at(&[], 0), None);
         assert_eq!(u32_at(&[], 0), None);
         assert_eq!(u64_at(&[], 0), None);
@@ -81,6 +90,7 @@ mod tests {
 
     #[test]
     fn overflowing_offset_is_none() {
+        assert_eq!(u8_at(&SAMPLE, usize::MAX), None);
         assert_eq!(u16_at(&SAMPLE, usize::MAX), None);
         assert_eq!(u32_at(&SAMPLE, usize::MAX), None);
         assert_eq!(u64_at(&SAMPLE, usize::MAX - 3), None);

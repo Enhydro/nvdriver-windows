@@ -453,10 +453,6 @@ impl Wire for KmdAdapterInfo {
 
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
-        let mut branch_name = [0u8; 64];
-        branch_name.copy_from_slice(&bytes[0x10..0x50]);
-        let mut adapter_name = [0u8; 64];
-        adapter_name.copy_from_slice(&bytes[0x50..0x90]);
         Ok(Self {
             driver_version_num: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
             reserved0: [
@@ -464,8 +460,8 @@ impl Wire for KmdAdapterInfo {
                 checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
                 checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
             ],
-            branch_name,
-            adapter_name,
+            branch_name: checked_read(le::bytes_at::<64>(bytes, 0x10), bytes, Self::SIZE)?,
+            adapter_name: checked_read(le::bytes_at::<64>(bytes, 0x50), bytes, Self::SIZE)?,
         })
     }
 
@@ -633,8 +629,6 @@ impl Wire for RmVidHeapControl {
 
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
-        let mut data = [0u8; 144];
-        data.copy_from_slice(&bytes[0x28..0xb8]);
         Ok(Self {
             h_root: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
             h_object_parent: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
@@ -645,7 +639,7 @@ impl Wire for RmVidHeapControl {
             status: checked_read(le::u32_at(bytes, 0x14), bytes, Self::SIZE)?,
             total: checked_read(le::u64_at(bytes, 0x18), bytes, Self::SIZE)?,
             free: checked_read(le::u64_at(bytes, 0x20), bytes, Self::SIZE)?,
-            data,
+            data: checked_read(le::bytes_at::<144>(bytes, 0x28), bytes, Self::SIZE)?,
         })
     }
 
@@ -1653,6 +1647,52 @@ mod tests {
             assert!(h.is_valid_signature());
         }
     }
+
+    #[test]
+    fn cuda_uva_range_layout_and_wire_roundtrip() {
+        assert_eq!(KmdCudaUvaRange::SIZE, 0x15);
+        assert_eq!(size_of::<KmdCudaUvaRange>(), 0x15);
+        assert_eq!(offset_of!(KmdCudaUvaRange, valid), 0);
+        assert_eq!(offset_of!(KmdCudaUvaRange, reserved), 1);
+        assert_eq!(offset_of!(KmdCudaUvaRange, va_start_le), 5);
+        assert_eq!(offset_of!(KmdCudaUvaRange, va_end_le), 13);
+
+        let bytes = [
+            1, 0, 0, 0, 0, // validity and reserved
+            0, 0, 0, 0, 0, 1, 0, 0, // start
+            0, 0, 0, 0, 0, 0x70, 0, 0, // end
+        ];
+        let reply = KmdCudaUvaRange::decode(&bytes).unwrap();
+        assert_eq!(reply.valid, 1);
+        assert_eq!(reply.va_start(), 0x0000_0100_0000_0000);
+        assert_eq!(reply.va_end(), 0x0000_7000_0000_0000);
+        let mut out = [0xff; KmdCudaUvaRange::SIZE];
+        reply.encode(&mut out).unwrap();
+        assert_eq!(out, bytes);
+        assert!(KmdCudaUvaRange::decode(&bytes[..20]).is_err());
+        assert!(reply.encode(&mut out[..20]).is_err());
+    }
+
+    #[test]
+    fn short_and_overlong_payloads_return_length_errors() {
+        use crate::{PciInfo, WireError};
+        assert_eq!(
+            PciInfo::decode(&[0u8; PciInfo::SIZE - 1]).unwrap_err(),
+            WireError::Length {
+                expected: PciInfo::SIZE,
+                actual: PciInfo::SIZE - 1,
+            }
+        );
+        assert!(PciInfo::decode(&[0u8; PciInfo::SIZE + 1]).is_err());
+        assert!(KmdAdapterInfo::decode(&[]).is_err());
+        assert!(KmdAdapterInfo::decode(&[0u8; KmdAdapterInfo::SIZE - 1]).is_err());
+        assert!(RmVidHeapControl::decode(&[0u8; RmVidHeapControl::SIZE - 1]).is_err());
+        assert!(KmdDriverVersion::decode(&[0u8; KmdDriverVersion::SIZE - 1]).is_err());
+        assert!(KmdPciLocation::decode(&[0u8; KmdPciLocation::SIZE - 1]).is_err());
+        assert!(KmdCudaUvaRange::decode(&[]).is_err());
+        assert!(KmdTccMode::decode(&[0u8; KmdTccMode::SIZE - 1]).is_err());
+        assert!(KmdNvmlPowerState::decode(&[0u8; KmdNvmlPowerState::SIZE + 1]).is_err());
+    }
 }
 
 /// User-mode driver client family tagging `CreateAllocation` / `CreateContext` private driver data.
@@ -1786,14 +1826,12 @@ impl Wire for KmdDriverVersion {
 
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
-        let mut s = [0u8; 20];
-        s.copy_from_slice(&bytes[0x10..0x24]);
         Ok(Self {
             branch_major: checked_read(le::u32_at(bytes, 0x00), bytes, Self::SIZE)?,
             branch_minor: checked_read(le::u32_at(bytes, 0x04), bytes, Self::SIZE)?,
             wddm_version: checked_read(le::u32_at(bytes, 0x08), bytes, Self::SIZE)?,
             flags: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
-            driver_string: s,
+            driver_string: checked_read(le::bytes_at::<20>(bytes, 0x10), bytes, Self::SIZE)?,
         })
     }
 
@@ -1826,16 +1864,20 @@ impl Wire for KmdPciLocation {
 
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
-        let mut before = [0; 0x0c];
-        before.copy_from_slice(&bytes[..0x0c]);
-        let mut after = [0; 0x0c];
-        after.copy_from_slice(&bytes[0x18..0x24]);
         Ok(Self {
-            reserved_before_location: before,
+            reserved_before_location: checked_read(
+                le::bytes_at::<12>(bytes, 0),
+                bytes,
+                Self::SIZE,
+            )?,
             domain: checked_read(le::u32_at(bytes, 0x0c), bytes, Self::SIZE)?,
             bus: checked_read(le::u32_at(bytes, 0x10), bytes, Self::SIZE)?,
             device: checked_read(le::u32_at(bytes, 0x14), bytes, Self::SIZE)?,
-            reserved_after_location: after,
+            reserved_after_location: checked_read(
+                le::bytes_at::<12>(bytes, 0x18),
+                bytes,
+                Self::SIZE,
+            )?,
         })
     }
 
@@ -1940,7 +1982,7 @@ impl Wire for KmdCudaUvaRange {
     fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         check(bytes, Self::SIZE)?;
         Ok(Self {
-            valid: bytes[0],
+            valid: checked_read(le::u8_at(bytes, 0), bytes, Self::SIZE)?,
             reserved: checked_read(le::bytes_at::<4>(bytes, 1), bytes, Self::SIZE)?,
             va_start_le: checked_read(le::bytes_at::<8>(bytes, 5), bytes, Self::SIZE)?,
             va_end_le: checked_read(le::bytes_at::<8>(bytes, 13), bytes, Self::SIZE)?,
@@ -1955,34 +1997,6 @@ impl Wire for KmdCudaUvaRange {
         bytes[13..21].copy_from_slice(&self.va_end_le);
         Ok(())
     }
-}
-
-#[cfg(test)]
-#[test]
-fn cuda_uva_range_layout_and_wire_roundtrip() {
-    use core::mem::{offset_of, size_of};
-
-    assert_eq!(KmdCudaUvaRange::SIZE, 0x15);
-    assert_eq!(size_of::<KmdCudaUvaRange>(), 0x15);
-    assert_eq!(offset_of!(KmdCudaUvaRange, valid), 0);
-    assert_eq!(offset_of!(KmdCudaUvaRange, reserved), 1);
-    assert_eq!(offset_of!(KmdCudaUvaRange, va_start_le), 5);
-    assert_eq!(offset_of!(KmdCudaUvaRange, va_end_le), 13);
-
-    let bytes = [
-        1, 0, 0, 0, 0, // validity and reserved
-        0, 0, 0, 0, 0, 1, 0, 0, // start
-        0, 0, 0, 0, 0, 0x70, 0, 0, // end
-    ];
-    let reply = KmdCudaUvaRange::decode(&bytes).unwrap();
-    assert_eq!(reply.valid, 1);
-    assert_eq!(reply.va_start(), 0x0000_0100_0000_0000);
-    assert_eq!(reply.va_end(), 0x0000_7000_0000_0000);
-    let mut out = [0xff; KmdCudaUvaRange::SIZE];
-    reply.encode(&mut out).unwrap();
-    assert_eq!(out, bytes);
-    assert!(KmdCudaUvaRange::decode(&bytes[..20]).is_err());
-    assert!(reply.encode(&mut out[..20]).is_err());
 }
 
 impl Wire for KmdRebarState {
@@ -2052,11 +2066,9 @@ macro_rules! impl_one_byte_state_wire {
 
             fn decode(bytes: &[u8]) -> Result<Self, WireError> {
                 check(bytes, Self::SIZE)?;
-                let mut reserved = [0; 5];
-                reserved.copy_from_slice(&bytes[1..6]);
                 Ok(Self {
-                    $field: bytes[0],
-                    reserved,
+                    $field: checked_read(le::u8_at(bytes, 0), bytes, Self::SIZE)?,
+                    reserved: checked_read(le::bytes_at::<5>(bytes, 1), bytes, Self::SIZE)?,
                 })
             }
 
