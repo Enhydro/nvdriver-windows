@@ -113,8 +113,8 @@ fn encode_pte_oracle(pte: V1Pte) -> Result<[u64; 2], V1Error> {
             if pfn >= (1u64 << 25) {
                 return Err(V1Error::AddressOverflow);
             }
-            // Peer address field bits 27:4; peer id bits 31:29.
-            ((pfn << 4) & 0x0fff_fff0, u64::from(id) << 29)
+            // Peer address field bits 28:4 (25-bit PFN); peer id bits 31:29.
+            ((pfn << 4) & 0x1fff_fff0, u64::from(id) << 29)
         }
         V1PteAperture::SystemCoherent | V1PteAperture::SystemNonCoherent => {
             if pfn >= (1u64 << 28) {
@@ -1167,7 +1167,6 @@ fn gmmu_v1_high_pgd_map_reproducer() {
 }
 
 #[test]
-#[ignore = "P-Pi-01 suspected bug: encode_pte_v1 Peer branch (gmmu_v1_model.rs:298-307) accepts PFN < 2^25 but masks the address field to bits 27:4, silently dropping PFN bit 24; decode_pte_v1 reads a 25-bit field. Repro: Peer(3) PTE at PA ((1<<24)|0x123)<<12 encodes Ok but decodes to a different address."]
 fn gmmu_v1_peer_pte_pfn_bit24_round_trip_reproducer() {
     let pte = V1Pte {
         valid: true,
