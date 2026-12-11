@@ -17,10 +17,14 @@ use nv_win_core::gpu::display::evo_channel_model::{
     IsoCtxDma, NotifierCtxDma, DMA_ACCESS_RDWR, DMA_TARGET_VRAM,
 };
 use nv_win_core::gpu::display::evo_core::{DpRate, TrainedDpLink};
+use nv_win_core::gpu::display::evo_ctxdma_model::{ramht_context, ramht_hash};
 use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
 use nv_win_core::gpu::display::evo_method_stream::{
     encode_1080p60, DpProtocol, FirstModeset, NotifierSlot, Route, WindowOwnership, CORE_DWORDS,
     WINDOW_DWORDS,
+};
+use nv_win_core::gpu::display::first_modeset_model::{
+    run_full_ladder_e2e, E2eOutcome, E2eStage, ModesetConfig, ScriptedSink,
 };
 use nv_win_core::gpu::display::gate5_rm_sequence_model::{
     can_issue_at_code, plan_sequence, route_sor_and_protocol, step_class, DfpAssignSorParams, Gate,
@@ -432,4 +436,220 @@ fn x8_assign_sor_readback_glues_to_route_sor_and_protocol() {
     assert_ne!(core, core_wrong);
     // Unassigned display refuses.
     assert!(route_sor_and_protocol(&rb, 0x100, &[1, 1, 2, 1]).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Review 3 (main 13c029e): the merged first-modeset full-ladder e2e, N1, wiring.
+// ---------------------------------------------------------------------------
+
+/// KMD source scanned by the tripwires (offline, read-only).
+const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/ampere.rs");
+
+/// Independent transcription of nouveau's RAMHT hash and bind context
+/// (`nvkm/core/ramht.c:30-41`, `r535/disp.c:150-155`, `addr = -9`) for the GA102
+/// table (`ramht_size = 0x2000` -> 1024 entries -> 10 bits, `ga102.c:135,150`).
+/// Valid for `chid < 16`, where nouveau's un-masked `chid << 6` stays inside the
+/// table (core 0 and the first windows; cursor chids 73+ are never bound on the
+/// GSP path). Guards the G5-1 `evo_ctxdma_model` mirror against drift.
+#[test]
+fn guard_ramht_hash_and_context_match_nouveau_reference() {
+    fn reference_hash(chid: u32, handle: u32) -> u32 {
+        let bits = 10;
+        let (mut hash, mut h) = (0u32, handle);
+        while h != 0 {
+            hash ^= h & ((1 << bits) - 1);
+            h >>= bits;
+        }
+        hash ^ (chid << (bits - 4))
+    }
+    for chid in [0u32, 1, 2, 3, 8, 9, 15] {
+        for handle in [
+            1u32,
+            0x1001,
+            0x1002,
+            0x1234,
+            0xbeef_0001,
+            0xc67d_0000,
+            u32::MAX,
+        ] {
+            assert_eq!(
+                ramht_hash(chid, handle),
+                reference_hash(chid, handle) as usize,
+                "chid {chid} handle {handle:#x}"
+            );
+        }
+        let client = 0xc1d0_1234u32;
+        assert_eq!(
+            ramht_context(chid, client, 0),
+            (chid << 25) | (client & 0x3fff),
+            "nouveau context word, chid {chid}"
+        );
+    }
+}
+
+/// Tripwire: `kernel-wddm` is byte-for-byte unchanged by G5-1..G5-9 (`git diff
+/// 86baf4a..13c029e -- kernel-wddm` is empty). Every KMD-side finding (D1, D2,
+/// K1-K4, N1's hard-coded `INST_VRAM`) is therefore still open and none of the
+/// merged models is wired. When the dispatcher from
+/// `docs/GATE5_KERNEL_WIRING_DESIGN.md` lands this test fails on purpose:
+/// re-run the G5-7 review against the wired code, then delete this test.
+#[test]
+fn tripwire_kmd_has_no_gate5_dispatcher_yet() {
+    assert!(
+        !AMPERE_RS.contains("ampere_gate5_dispatch"),
+        "a gate-5 dispatcher landed in ampere.rs: re-review (GATE5_READINESS_REVIEW.md) and delete this tripwire"
+    );
+}
+
+/// N1 (KMD half): the display instance memory handed to `WRITE_INST_MEM` is still
+/// a hard-coded VRAM block (`INST_VRAM = 0x0200_0000`) that nothing reserves
+/// and VidMm can allocate over. G5-1's `DisplayInstMem::reserve` exists but
+/// is not called from the KMD.
+#[test]
+#[ignore = "G5-7 N1: KMD still hard-codes INST_VRAM = 0x0200_0000 for WRITE_INST_MEM"]
+fn n1_kmd_display_inst_mem_is_a_reserved_block_not_a_constant() {
+    assert!(
+        !AMPERE_RS.contains("INST_VRAM: u64 = 0x0200_0000"),
+        "WRITE_INST_MEM base is a hard-coded constant"
+    );
+}
+
+/// Y1: the merged G5-6b forward order puts the `hw_gate` decision first (index
+/// 0), but the new first-modeset full-ladder e2e (`run_full_ladder_e2e`) still
+/// evaluates `hw_gate` AFTER the RM/EVO/scanout stages and records the mutating
+/// prefix (root alloc, SOR assign, sink power, DP train, push-buffer
+/// registration, channel alloc, ISO resources, notifier arm) before it. With
+/// no opt-in the model's own rollback report lists those eight steps as
+/// completed, i.e. the model rehearses "mutate, then discover the gate said
+/// no". This is D9 reproduced on the path that replaced the legacy rehearsal.
+#[test]
+#[ignore = "G5-7 Y1: e2e evaluates hw_gate after the mutating stages (D9 on the new path)"]
+fn y1_e2e_without_opt_in_completes_no_mutating_step() {
+    let cfg = ModesetConfig::panel_default();
+    assert!(!cfg.opt_in_present);
+    let rep = run_full_ladder_e2e(&cfg, &ScriptedSink::success(), None);
+    assert!(matches!(rep.outcome, E2eOutcome::Failed { .. }));
+    let mask = rep.rollback.as_ref().map_or(0, |r| r.completed_mask);
+    assert_eq!(
+        mask, 0,
+        "mutating prefix before the gate denied: {mask:#06x}"
+    );
+}
+
+/// Y2: for every injected stage, any non-empty completed prefix must contain
+/// `HwGateAllow` (bit 0, the G5-6b forward order). The e2e instead builds the
+/// prefix with the legacy `AuxPowerD0`/`WriteLinkConfig`/`TrainLink` aliases,
+/// which now name `SinkPowerD0`/`AssignSor`/`DpCtrlTrain`, so the AUX-only
+/// probe stage is recorded as RM sink-power and SOR-assignment steps and the
+/// resulting masks are not prefixes of the forward order (the gate bit is
+/// never set before the mutations).
+#[test]
+#[ignore = "G5-7 Y2: e2e failure prefixes are not prefixes of the G5-6b forward order (no gate bit; AUX stage marks RM steps)"]
+fn y2_e2e_failure_prefixes_follow_the_g56b_forward_order() {
+    for stage in [
+        E2eStage::RmTrain,
+        E2eStage::MethodEncode,
+        E2eStage::ScanoutBind,
+        E2eStage::HwVblank,
+        E2eStage::FlipLatch,
+    ] {
+        let rep = run_full_ladder_e2e(
+            &ModesetConfig::panel_opted_in(),
+            &ScriptedSink::success(),
+            Some(stage),
+        );
+        let mask = rep.rollback.as_ref().map_or(0, |r| r.completed_mask);
+        assert!(
+            mask == 0 || mask & ForwardStep::HwGateAllow.bit() != 0,
+            "stage {stage:?}: prefix {mask:#06x} lacks the gate bit"
+        );
+    }
+}
+
+/// Y3 (D6 on the new path): `head = 0x100` is silently retargeted to head 0 by
+/// `u8::try_from(cfg.head).unwrap_or(0)` in the e2e (twice), so the model
+/// completes a modeset for a head that does not exist.
+#[test]
+#[ignore = "G5-7 Y3: e2e maps an invalid head to head 0 and completes"]
+fn y3_e2e_invalid_head_fails_closed() {
+    let mut cfg = ModesetConfig::panel_opted_in();
+    cfg.head = 0x100;
+    let rep = run_full_ladder_e2e(&cfg, &ScriptedSink::success(), None);
+    assert!(matches!(rep.outcome, E2eOutcome::Failed { .. }));
+}
+
+/// Y4: `run_full_ladder_e2e` decodes the freshly ENCODED Core/Window method
+/// words with `evo_method_stream::updates_finished`, which is documented to take
+/// the NOTIFIER snapshots written by the final UPDATE slots. A method stream is
+/// not a notifier, so the happy path reports `updates_finished == Some(false)`
+/// ("a channel still has a pending update") and still completes the flip. The
+/// completion proof the design requires (notifier FINISHED before head arm)
+/// is therefore not exercised by the model.
+#[test]
+#[ignore = "G5-7 Y4: e2e feeds method words, not notifier memory, to updates_finished"]
+fn y4_e2e_complete_requires_updates_finished() {
+    let rep = run_full_ladder_e2e(
+        &ModesetConfig::panel_opted_in(),
+        &ScriptedSink::success(),
+        None,
+    );
+    assert_eq!(rep.outcome, E2eOutcome::Complete);
+    assert_eq!(rep.updates_finished, Some(true));
+}
+
+/// Y5: G5-3b provides `route_sor_and_protocol` (X8 glue: ASSIGN_SOR readback ->
+/// `route.sor` + DP protocol, nouveau `(link & 1) ? DP_A : DP_B`), but the
+/// e2e builds its `Route` from `cfg.sor` and a hard-coded `DpProtocol::A`, so
+/// the modelled route never depends on the RM assignment. A real assignment to
+/// another SOR or to link B would be encoded against the wrong OR.
+#[test]
+#[ignore = "G5-7 Y5: e2e route uses cfg.sor + hard-coded DpProtocol::A instead of route_sor_and_protocol"]
+fn y5_e2e_route_comes_from_assign_sor_readback() {
+    const FIRST_MODESET_RS: &str = include_str!("../src/gpu/display/first_modeset_model.rs");
+    let e2e = &FIRST_MODESET_RS[FIRST_MODESET_RS
+        .find("pub fn run_full_ladder_e2e_with_edid")
+        .expect("e2e present")..];
+    assert!(
+        e2e.contains("route_sor_and_protocol"),
+        "e2e never derives the route from the ASSIGN_SOR readback"
+    );
+}
+
+/// Y6: `DP_CONFIG_STREAM` carries `waterMark`, `hBlankSym` and `vBlankSym`, which
+/// the SST stream needs for a valid transfer-unit schedule. Nouveau computes
+/// them from the mode, link and bpp (`dispnv50/disp.c:1607-1700`,
+/// `nv50_sor_dp_watermark_sst` and the symbol math after it) and passes them to
+/// `r535_dp_sst`. G5-3's `DpConfigStreamParams::sst_default` leaves all three at
+/// 0 (its OQ-12 "caller timing values") and no function anywhere in
+/// `src/nvidia/src` computes them, so the planned `DpConfigStream` step cannot
+/// currently be issued with valid values: a zero watermark is the
+/// "no signal / underflow" failure the step exists to prevent.
+#[test]
+#[ignore = "G5-7 Y6: nothing computes DP_CONFIG_STREAM waterMark/hBlankSym/vBlankSym (left 0)"]
+fn y6_some_model_computes_dp_config_stream_watermark_and_symbols() {
+    fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, hits);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                for line in text.lines() {
+                    let l = line.to_ascii_lowercase();
+                    if l.contains("fn ") && (l.contains("watermark") || l.contains("blank_sym")) {
+                        hits.push(format!("{}: {}", path.display(), line.trim()));
+                    }
+                }
+            }
+        }
+    }
+    let mut hits = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut hits,
+    );
+    assert!(
+        !hits.is_empty(),
+        "no watermark/blank-symbol computation exists"
+    );
 }

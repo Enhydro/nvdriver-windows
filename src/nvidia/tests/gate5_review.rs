@@ -310,7 +310,7 @@ fn d2_gate9_legacy_kick_requires_interlock() {
 /// that decision and still runs the Mutating DP steps (DPCD 0x600 power,
 /// DPCD 0x100/0x101 writes, `DP_CTRL`) with no opt-in.
 #[test]
-#[ignore = "G5-7 D3: gate-4a mutating DP steps run while hw_gate denies"]
+#[ignore = "G5-7 D3 (legacy run_gate_ladder rehearsal, not the e2e path; see Y1): gate-4a mutating DP steps run while hw_gate denies"]
 fn d3_gate4a_training_requires_hw_gate_allow() {
     let cfg = ModesetConfig::panel_default();
     assert!(!cfg.opt_in_present);
@@ -333,7 +333,7 @@ fn d3_gate4a_training_requires_hw_gate_allow() {
 /// encoder never emits it; IMP/usage-bounds validation then runs against
 /// whatever the reset/previous state holds.
 #[test]
-#[ignore = "G5-7 D4: Core modeset omits HEAD_SET_HEAD_USAGE_BOUNDS"]
+#[ignore = "G5-7 D4 (legacy evo_core encoder; G5-2 encoder is correct, run_modeset unmigrated): Core modeset omits HEAD_SET_HEAD_USAGE_BOUNDS"]
 fn d4_core_modeset_emits_head_usage_bounds() {
     let mut out = [0u32; 44];
     let n = encode_core_modeset(&mut out, &ampere_core(0, 0, 0)).unwrap();
@@ -348,7 +348,7 @@ fn d4_core_modeset_emits_head_usage_bounds() {
 /// (nvkms-evo3.h:46-55, nvkms-evo3.c:2606-2637). FORMAT_USAGE_BOUNDS =
 /// u32::MAX sets reserved bits 31:17 (fields end at 16:16, clc67d.h:365-413).
 #[test]
-#[ignore = "G5-7 D5: window usage bounds fetch 0 px/line; format bounds set reserved bits"]
+#[ignore = "G5-7 D5 (legacy run_modeset literals; G5-2 encoder is correct): window usage bounds fetch 0 px/line; format bounds set reserved bits"]
 fn d5_model_window_usage_bounds_cover_active_width() {
     assert!(!FIRST_MODESET_RS.contains("window_usage_bounds: 0x0012_0000"));
     assert!(!FIRST_MODESET_RS.contains("window_format_usage_bounds: u32::MAX"));
@@ -357,7 +357,7 @@ fn d5_model_window_usage_bounds_cover_active_width() {
 /// D6. An out-of-range head must fail closed. `run_inner` maps it with
 /// `u8::try_from(cfg.head).unwrap_or(0)`, silently retargeting head 0.
 #[test]
-#[ignore = "G5-7 D6: invalid head silently becomes head 0"]
+#[ignore = "G5-7 D6 (legacy run_modeset; same bug in run_full_ladder_e2e, see Y3): invalid head silently becomes head 0"]
 fn d6_invalid_head_fails_closed() {
     let mut cfg = ModesetConfig::panel_opted_in();
     cfg.head = 0x100;
@@ -371,7 +371,7 @@ fn d6_invalid_head_fails_closed() {
 /// then `DP_CTRL`, then manual CR/EQ loops driven over AUX, i.e. a second
 /// training on top of RM's.
 #[test]
-#[ignore = "G5-7 D7: manual AUX CR/EQ mixed with RM DP_CTRL training"]
+#[ignore = "G5-7 D7 (dp_train_sequence still emits manual CR/EQ; e2e uses it only as a config ladder, G5-3b is RM-only): manual AUX CR/EQ mixed with RM DP_CTRL training"]
 fn d7_rm_dp_ctrl_training_not_mixed_with_manual_aux_training() {
     let plan = dp_train_sequence(&TrainInputs {
         subdevice: 0,
@@ -403,7 +403,7 @@ fn d7_rm_dp_ctrl_training_not_mixed_with_manual_aux_training() {
 /// `NV0073_CTRL_CMD_DP_CONFIG_STREAM` (0x731362, ctrl0073dp.h:1473; nouveau
 /// r535/disp.c:444-470). The rehearsal does neither and hardcodes `sor: 0`.
 #[test]
-#[ignore = "G5-7 D8: no DFP_ASSIGN_SOR / DP_CONFIG_STREAM in the gate-5 sequence"]
+#[ignore = "G5-7 D8 (legacy run_modeset trace; fixed in G5-3b plan, see X2/X8): no DFP_ASSIGN_SOR / DP_CONFIG_STREAM in the legacy rehearsal"]
 fn d8_modeset_assigns_sor_and_configures_sst_stream() {
     let rep = run_modeset(&ModesetConfig::panel_opted_in(), &ScriptedSink::success());
     assert!(rep.complete());
@@ -423,7 +423,7 @@ fn d8_modeset_assigns_sor_and_configures_sst_stream() {
 /// (push-buffer registration + Core/Window channel alloc, which on hardware
 /// reset the firmware window and blanked the monitor, ampere.rs:30-31 run #84).
 #[test]
-#[ignore = "G5-7 D9: mutating DP + EVO channel alloc run before the hw_gate decision"]
+#[ignore = "G5-7 D9 (legacy run_modeset; same inversion in run_full_ladder_e2e, see Y1): mutating DP + EVO channel alloc run before the hw_gate decision"]
 fn d9_no_mutating_step_before_gate_decision() {
     let rep = run_modeset(&ModesetConfig::panel_default(), &ScriptedSink::success());
     assert!(!rep.complete());
