@@ -104,6 +104,7 @@ unsafe extern "system" fn kmdod_query_adapter_info(
     if query.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: query is the dxgkrnl-owned DXGKARG_QUERYADAPTERINFO for this call, null-checked at handler entry
     let q = unsafe { &mut *query };
     klog::record(
         b"KdQai",
@@ -112,6 +113,7 @@ unsafe extern "system" fn kmdod_query_adapter_info(
         0,
         0,
     );
+    // SAFETY: called at StartDevice completion milestones; flushes the initialized klog ring to the dump file
     unsafe { klog::flush_to_file() };
     const DRIVERCAPS: u32 = 1;
     const CAPS_SIZE: usize = 592;
@@ -120,6 +122,7 @@ unsafe extern "system" fn kmdod_query_adapter_info(
     if q.r#type != DRIVERCAPS {
         // Experiment (#52): answer other types with zeroed output and SUCCESS instead of NOT_SUPPORTED.
         if !q.output_data.is_null() && q.output_data_size != 0 {
+            // SAFETY: output_data non-null with nonzero size checked immediately above; the zero-fill length is exactly output_data_size
             unsafe {
                 core::ptr::write_bytes(q.output_data.cast::<u8>(), 0, q.output_data_size as usize)
             };
@@ -130,6 +133,7 @@ unsafe extern "system" fn kmdod_query_adapter_info(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let n = (q.output_data_size as usize).min(CAPS_SIZE);
+    // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
     let out = unsafe { core::slice::from_raw_parts_mut(q.output_data.cast::<u8>(), n) };
     out.fill(0);
     out[0..8].copy_from_slice(&u64::MAX.to_le_bytes()); // HighestAcceptableAddress
@@ -163,13 +167,17 @@ unsafe extern "system" fn kmdod_set_pointer_shape(_ctx: Pvoid, _args: Pvoid) -> 
 unsafe extern "system" fn kmdod_control_interrupt(ctx: Pvoid, kind: u32, enable: u8) -> i32 {
     klog::record(b"KdCtlInt", u64::from(kind), u64::from(enable), 0, 0);
     if kind == vsync::INTERRUPT_DISPLAYONLY_VSYNC && !ctx.is_null() {
+        // SAFETY: per vsync::control's contract; ctx was null-checked immediately above and is this adapter's live context
         unsafe { vsync::control(ctx.cast(), enable != 0) };
     }
     NtStatus::SUCCESS.raw()
 }
 
 /// Builds the `KMDDOD_INITIALIZATION_DATA` table in place (zero stack footprint).
+/// # Safety
+/// dst must point to writable storage for one KmdodInitializationData (the caller's checked pool allocation); every slot is overwritten below.
 unsafe fn init_table(dst: *mut KmdodInitializationData) {
+    // SAFETY: pointer validated by the caller (non-null checked pool allocation); write_bytes zeroes exactly one struct, then every field is initialized below
     unsafe {
         core::ptr::write_bytes(dst, 0, 1);
         let t = &mut *dst;
@@ -214,11 +222,15 @@ unsafe fn init_table(dst: *mut KmdodInitializationData) {
 
 /// `DriverEntry` path of a display-only miniport: allocate + fill the table, ask `\Device\DxgKrnl` for
 /// `DxgkInitializeDisplayOnlyDriver` and call it.
+/// # Safety
+/// the OS loader passes valid DriverObject/registry pointers at DriverEntry.
 pub unsafe fn initialize_display_only_driver(
     driver_object: *mut DriverObject,
     registry_path: *const UnicodeString,
 ) -> NtStatus {
+    // SAFETY: called once at DriverEntry before any other klog use
     unsafe { klog::init() };
+    // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
     let raw = unsafe {
         ExAllocatePool2(
             POOL_FLAG_NON_PAGED,
@@ -230,6 +242,7 @@ pub unsafe fn initialize_display_only_driver(
         return NtStatus::INSUFFICIENT_RESOURCES;
     }
     let table = raw.cast::<KmdodInitializationData>();
+    // SAFETY: per init_table's # Safety contract; table is the non-null checked pool block immediately above
     unsafe { init_table(table) };
     klog::record(
         b"KdFn1",
@@ -245,6 +258,7 @@ pub unsafe fn initialize_display_only_driver(
         dxgk_ddi_unload as usize as u64,
         dxgk_ddi_query_child_status as usize as u64,
     );
+    // SAFETY: per dxgk_initialize_raw's contract; loader arguments forwarded and raw is the checked pool block
     let status = unsafe {
         super::dxgk_initialize_raw(
             driver_object,
@@ -260,8 +274,10 @@ pub unsafe fn initialize_display_only_driver(
         0,
         0,
     );
+    // SAFETY: raw is the matching ExAllocatePool2 block freed exactly once here
     unsafe { ExFreePoolWithTag(raw, NVWIN_POOL_TAG) };
     if status.is_success() {
+        // SAFETY: driver_object is the loader DriverObject; called once after successful DxgkInitialize
         let hook_st = unsafe { super::hook_major_functions(driver_object) };
         klog::record(b"HookMJ", u64::from(hook_st.raw() as u32), 0, 0, 0);
     }

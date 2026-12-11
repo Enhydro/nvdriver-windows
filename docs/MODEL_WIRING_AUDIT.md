@@ -98,15 +98,15 @@ Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
 - Referenced symbols: `CursorError`, `CursorFormat`, `clip_cursor`, `validate_pointer`
 - KMD sites (9):
 
-  - `kernel-wddm/src/dxgk.rs:6593` [call] `clip_cursor`: `nv_win_core::gpu::display::color_cursor_model::clip_cursor(&timing, 64, parsed.x, parsed.y);`
-  - `kernel-wddm/src/dxgk.rs:6626` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::XorMask`
-  - `kernel-wddm/src/dxgk.rs:6628` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::PremulArgb8888`
-  - `kernel-wddm/src/dxgk.rs:6630` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::Argb8888`
-  - `kernel-wddm/src/dxgk.rs:6643` [call] `validate_pointer`: `let decision = nv_win_core::gpu::display::color_cursor_model::validate_pointer(`
-  - `kernel-wddm/src/dxgk.rs:6652` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadSize) => 1,`
-  - `kernel-wddm/src/dxgk.rs:6653` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,`
-  - `kernel-wddm/src/dxgk.rs:6654` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,`
-  - `kernel-wddm/src/dxgk.rs:6655` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,`
+  - `kernel-wddm/src/dxgk.rs:6594` [call] `clip_cursor`: `nv_win_core::gpu::display::color_cursor_model::clip_cursor(&timing, 64, parsed.x, parsed.y);`
+  - `kernel-wddm/src/dxgk.rs:6627` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::XorMask`
+  - `kernel-wddm/src/dxgk.rs:6629` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::PremulArgb8888`
+  - `kernel-wddm/src/dxgk.rs:6631` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::Argb8888`
+  - `kernel-wddm/src/dxgk.rs:6644` [call] `validate_pointer`: `let decision = nv_win_core::gpu::display::color_cursor_model::validate_pointer(`
+  - `kernel-wddm/src/dxgk.rs:6653` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadSize) => 1,`
+  - `kernel-wddm/src/dxgk.rs:6654` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,`
+  - `kernel-wddm/src/dxgk.rs:6655` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,`
+  - `kernel-wddm/src/dxgk.rs:6656` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,`
 
 ## `dma_sg_iommu_model` — UNWIRED
 
@@ -140,8 +140,8 @@ Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
 - Referenced symbols: `parse_base_block`, `preferred_dtd`
 - KMD sites (2):
 
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:271` [call] `parse_base_block`: `let base = nv_win_core::gpu::display::edid::parse_base_block(&session.edid).ok()?;`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:272` [call] `preferred_dtd`: `let dtd = nv_win_core::gpu::display::edid::preferred_dtd(&base)?;`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:309` [call] `parse_base_block`: `let base = nv_win_core::gpu::display::edid::parse_base_block(&session.edid).ok()?;`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:310` [call] `preferred_dtd`: `let dtd = nv_win_core::gpu::display::edid::preferred_dtd(&base)?;`
 
 ## `engine_push_model` — UNWIRED
 
@@ -352,7 +352,7 @@ Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
 - Referenced symbols: `DisplayTiming`
 - KMD sites (1):
 
-  - `kernel-wddm/src/dxgk.rs:6586` [reference] `DisplayTiming`: `let timing = nv_win_core::gpu::display::mpo_model::DisplayTiming {`
+  - `kernel-wddm/src/dxgk.rs:6587` [reference] `DisplayTiming`: `let timing = nv_win_core::gpu::display::mpo_model::DisplayTiming {`
 
 ## `mst_topology_model` — PARTIAL
 
@@ -436,7 +436,7 @@ Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
 - Referenced symbols: `InterruptKind`, `PresentError`, `Presenter`, `commit_ready`, `query_hw_caps`
 - KMD sites (17):
 
-  - `kernel-wddm/src/dxgk.rs:6747` [call] `query_hw_caps`: `let caps = nv_win_core::gpu::display::present_model::query_hw_caps();`
+  - `kernel-wddm/src/dxgk.rs:6748` [call] `query_hw_caps`: `let caps = nv_win_core::gpu::display::present_model::query_hw_caps();`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `InterruptKind`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `PresentError`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `Presenter`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
@@ -529,9 +529,9 @@ Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
   - `kernel-wddm/src/dxgk.rs:3267` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16).is_some(),`
   - `kernel-wddm/src/dxgk.rs:5188` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(arg.node_ordinal as u16).is_some();`
   - `kernel-wddm/src/dxgk.rs:5602` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();`
-  - `kernel-wddm/src/dxgk.rs:5891` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();`
-  - `kernel-wddm/src/dxgk.rs:6837` [call] `lookup_ampere_node`: `let st = match nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16) {`
-  - `kernel-wddm/src/dxgk.rs:6839` [call] `encode_node_metadata_payload`: `match nv_win_core::gpu::submit_model::encode_node_metadata_payload(meta, out) {`
+  - `kernel-wddm/src/dxgk.rs:5892` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();`
+  - `kernel-wddm/src/dxgk.rs:6838` [call] `lookup_ampere_node`: `let st = match nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16) {`
+  - `kernel-wddm/src/dxgk.rs:6840` [call] `encode_node_metadata_payload`: `match nv_win_core::gpu::submit_model::encode_node_metadata_payload(meta, out) {`
 
 ## `sync_timeline` — UNWIRED
 
@@ -582,12 +582,12 @@ Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
   - `kernel-wddm/src/dxgk.rs:2462` [call] `child_policy_always_connected`: `let _policy = nv_win_core::gpu::display::vidpn_model::child_policy_always_connected();`
   - `kernel-wddm/src/dxgk.rs:2748` [call] `topology_support`: `nv_win_core::gpu::display::vidpn_model::topology_support(true, path_count, src, tgt);`
   - `kernel-wddm/src/dxgk.rs:2751` [call] `TopologyVerdict`: `Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::Supported)`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:233` [call] `child_policy_always_connected`: `let always_connected = nv_win_core::gpu::display::vidpn_model::child_policy_always_connected();`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:234` [call] `topology_support`: `let verdict = nv_win_core::gpu::display::vidpn_model::topology_support(`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:237` [reference] `SOURCE_ID_0`: `nv_win_core::gpu::display::vidpn_model::SOURCE_ID_0,`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:238` [reference] `TARGET_ID_0`: `nv_win_core::gpu::display::vidpn_model::TARGET_ID_0,`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:241` [call] `TopologyVerdict`: `Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::Supported) => 1,`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:242` [call] `TopologyVerdict`: `Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::InvalidTopology) => 2,`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:270` [call] `child_policy_always_connected`: `let always_connected = nv_win_core::gpu::display::vidpn_model::child_policy_always_connected();`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:271` [call] `topology_support`: `let verdict = nv_win_core::gpu::display::vidpn_model::topology_support(`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:274` [reference] `SOURCE_ID_0`: `nv_win_core::gpu::display::vidpn_model::SOURCE_ID_0,`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:275` [reference] `TARGET_ID_0`: `nv_win_core::gpu::display::vidpn_model::TARGET_ID_0,`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:278` [call] `TopologyVerdict`: `Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::Supported) => 1,`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:279` [call] `TopologyVerdict`: `Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::InvalidTopology) => 2,`
 
 ## `vram_vaspace_model` — PARTIAL
 

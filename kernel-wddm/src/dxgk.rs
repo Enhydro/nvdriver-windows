@@ -5827,6 +5827,7 @@ unsafe extern "system" fn dxgk_ddi_submit_command_virtual(
 #[inline(never)]
 /// # Safety
 /// ctx is this adapter's live context; the fence/channel state was validated by the caller sync-exec callback path.
+/// IRQL: DIRQL (called from the dxgkrnl synchronize-execution callback; must not sleep or take pageable locks).
 unsafe fn notify_dma_preempted_sync(
     ctx: &WddmAdapterContext,
     preemption_fence_id: u32,
