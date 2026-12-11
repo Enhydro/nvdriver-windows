@@ -76,6 +76,17 @@ pub struct DxgkArgQueryVidPnHwCapability {
     pub vid_pn_hw_caps: u32,
 }
 
+/// `DXGKARG_QUERYCURRENTFENCE` (d3dkmddi.h) — CurrentFence (out),
+/// NodeOrdinal (in), EngineOrdinal (in). Learn documents three `UINT`s.
+/// https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_querycurrentfence
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DxgkArgQueryCurrentFence {
+    pub current_fence: u32,
+    pub node_ordinal: u32,
+    pub engine_ordinal: u32,
+}
+
 /// `D3DKMDT_VIDPN_HW_CAPABILITY` bitfield bits (d3dkmdt.h): DriverRotation
 /// bit0, DriverScaling bit1, DriverCloning bit2, DriverColorConvert bit3,
 /// DriverLinkedAdapaterOutput bit4, DriverRemoteDisplay bit5. Bit set
@@ -405,6 +416,11 @@ mod tests {
         assert_eq!(size_of::<DxgkArgQueryVidPnHwCapability>(), 24);
         assert_eq!(offset_of!(DxgkArgQueryVidPnHwCapability, source_id), 8);
         assert_eq!(offset_of!(DxgkArgQueryVidPnHwCapability, target_id), 12);
+
+        assert_eq!(size_of::<DxgkArgQueryCurrentFence>(), 12);
+        assert_eq!(offset_of!(DxgkArgQueryCurrentFence, current_fence), 0);
+        assert_eq!(offset_of!(DxgkArgQueryCurrentFence, node_ordinal), 4);
+        assert_eq!(offset_of!(DxgkArgQueryCurrentFence, engine_ordinal), 8);
 
         assert_eq!(size_of::<DxgkArgRecommendFunctionalVidPn>(), 48);
         assert_eq!(
