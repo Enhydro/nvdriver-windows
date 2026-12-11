@@ -34,6 +34,7 @@ pub const REC_UV_VERTICES: u16 = 21;
 pub const REC_INDEX_DATA: u16 = 22;
 pub const REC_CULL_STATE: u16 = 23;
 pub const REC_PRIM_DEPTH: u16 = 24;
+pub const REC_BIND_SHADER: u16 = 25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamError {
@@ -380,6 +381,14 @@ fn apply_record(
                 return Err(StreamError::Unsupported);
             }
             if !index_payload_ok(bytes, body, payload) {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_BIND_SHADER => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 16 {
                 return Err(StreamError::Corrupt);
             }
         }

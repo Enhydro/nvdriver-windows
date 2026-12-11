@@ -9,8 +9,10 @@
 pub mod abi;
 pub mod cmdstream;
 mod ddi_state;
+pub mod dxbc;
 pub mod logic;
 pub mod refexec;
+pub mod shader_vm;
 pub mod state;
 pub mod surface;
 // With `warp-delegate` on Windows the baseline adapter/device tables are bypassed by `OpenAdapter10_2`

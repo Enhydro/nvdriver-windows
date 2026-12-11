@@ -6,9 +6,10 @@
 //! indexed draws. **NOT-GPU-VERIFIED.**
 
 use crate::cmdstream::{
-    for_each, replay, StreamError, REC_BIND_SRV, REC_BLEND_STATE, REC_CLEAR_DSV, REC_CLEAR_RTV,
-    REC_COPY_SUBRESOURCE, REC_CULL_STATE, REC_DEPTH_STATE, REC_DRAW, REC_DRAW_INDEXED,
-    REC_FF_VERTICES, REC_INDEX_DATA, REC_PRIM_DEPTH, REC_UPDATE_SUBRESOURCE, REC_UV_VERTICES,
+    for_each, replay, StreamError, REC_BIND_SHADER, REC_BIND_SRV, REC_BLEND_STATE, REC_CLEAR_DSV,
+    REC_CLEAR_RTV, REC_COPY_SUBRESOURCE, REC_CULL_STATE, REC_DEPTH_STATE, REC_DRAW,
+    REC_DRAW_INDEXED, REC_FF_VERTICES, REC_INDEX_DATA, REC_PRIM_DEPTH, REC_UPDATE_SUBRESOURCE,
+    REC_UV_VERTICES,
 };
 use crate::state::PipelineTracker;
 use crate::surface::{clear, copy_rect_same, Format, Rect, Surface, SurfaceDesc, SurfaceError};
@@ -19,6 +20,7 @@ pub enum ExecError {
     Surface(SurfaceError),
     ArenaTooSmall,
     UnsupportedFormat,
+    Shader,
 }
 
 pub fn checksum(bytes: &[u8]) -> u32 {
@@ -49,10 +51,50 @@ pub fn execute(
 pub fn execute_scene<'a>(
     bytes: &[u8],
     color: &mut Surface<'a>,
+    depth: Option<&mut [u8]>,
+    texture: Option<&Surface<'a>>,
+    scratch: &mut [f32],
+    indices: &mut [u32],
+) -> Result<u32, ExecError> {
+    execute_inner(bytes, color, depth, texture, scratch, indices, None)
+}
+
+/// Caller scratch for a bound DXBC vertex and pixel shader. **NOT-GPU-VERIFIED.**
+pub struct ShaderMem<'a> {
+    pub blob: &'a [u8],
+    pub code: &'a mut [crate::dxbc::Inst],
+    pub vs_out: &'a mut [[f32; 4]],
+    pub icb: &'a mut [[u32; 4]],
+}
+
+pub fn execute_shaders<'a>(
+    bytes: &[u8],
+    color: &mut Surface<'a>,
+    depth: Option<&mut [u8]>,
+    texture: Option<&Surface<'a>>,
+    scratch: &mut [f32],
+    indices: &mut [u32],
+    shaders: &mut ShaderMem<'a>,
+) -> Result<u32, ExecError> {
+    execute_inner(
+        bytes,
+        color,
+        depth,
+        texture,
+        scratch,
+        indices,
+        Some(shaders),
+    )
+}
+
+fn execute_inner<'a>(
+    bytes: &[u8],
+    color: &mut Surface<'a>,
     mut depth: Option<&mut [u8]>,
     texture: Option<&Surface<'a>>,
     scratch: &mut [f32],
     indices: &mut [u32],
+    mut shaders: Option<&mut ShaderMem<'a>>,
 ) -> Result<u32, ExecError> {
     let mut tracker = PipelineTracker::new();
     replay(bytes, &mut tracker).map_err(ExecError::Stream)?;
@@ -61,6 +103,8 @@ pub fn execute_scene<'a>(
     let mut rgba = [0u8, 0, 0, 255];
     let mut pipe = Pipe::default();
     let mut index_count = 0u16;
+    let mut vs_bind = StageBind::default();
+    let mut ps_bind = StageBind::default();
     let mut failed: Option<ExecError> = None;
     let walked = for_each(bytes, crate::cmdstream::VERSION_V2, |kind, payload| {
         let result = match kind {
@@ -87,7 +131,8 @@ pub fn execute_scene<'a>(
             REC_CULL_STATE => pipe.set_cull(payload),
             REC_PRIM_DEPTH => pipe.set_depth_value(payload),
             REC_INDEX_DATA => load_indices(payload, indices).map(|count| index_count = count),
-            REC_DRAW => raster(
+            REC_BIND_SHADER => bind_shader(payload, &mut vs_bind, &mut ps_bind),
+            REC_DRAW => dispatch_draw(
                 &tracker,
                 color,
                 depth.as_deref_mut(),
@@ -100,8 +145,11 @@ pub fn execute_scene<'a>(
                 rgba,
                 payload,
                 false,
+                &vs_bind,
+                &ps_bind,
+                shaders.as_deref_mut(),
             ),
-            REC_DRAW_INDEXED => raster(
+            REC_DRAW_INDEXED => dispatch_draw(
                 &tracker,
                 color,
                 depth.as_deref_mut(),
@@ -114,6 +162,9 @@ pub fn execute_scene<'a>(
                 rgba,
                 payload,
                 true,
+                &vs_bind,
+                &ps_bind,
+                shaders.as_deref_mut(),
             ),
             _ => Ok(()),
         };
@@ -129,6 +180,295 @@ pub fn execute_scene<'a>(
     }
     walked.map_err(ExecError::Stream)?;
     Ok(checksum(color.data))
+}
+
+#[derive(Clone, Copy, Default)]
+struct StageBind {
+    on: bool,
+    off: u32,
+    len: u32,
+    budget: u32,
+}
+
+fn bind_shader(payload: &[u8], vs: &mut StageBind, ps: &mut StageBind) -> Result<(), ExecError> {
+    if payload.len() != 16 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let budget = u32::from(u16::from_le_bytes([payload[2], payload[3]]));
+    let slot = StageBind {
+        on: true,
+        off: read_u32(payload, 4),
+        len: read_u32(payload, 8),
+        budget: if budget == 0 { 256 } else { budget },
+    };
+    match payload[0] {
+        0 => *vs = slot,
+        1 => *ps = slot,
+        _ => return Err(ExecError::Stream(StreamError::Corrupt)),
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_draw<'a>(
+    tracker: &PipelineTracker,
+    color: &mut Surface<'a>,
+    depth: Option<&mut [u8]>,
+    texture: Option<&Surface<'a>>,
+    scratch: &[f32],
+    indices: &[u32],
+    pipe: &Pipe,
+    vert_count: u16,
+    stride: u16,
+    rgba: [u8; 4],
+    payload: &[u8],
+    indexed: bool,
+    vs_bind: &StageBind,
+    ps_bind: &StageBind,
+    shaders: Option<&mut ShaderMem<'a>>,
+) -> Result<(), ExecError> {
+    if vs_bind.on || ps_bind.on {
+        let Some(mem) = shaders else {
+            return Err(ExecError::Shader);
+        };
+        let ps_n = link_shaders(mem, vs_bind, ps_bind, scratch, vert_count, stride)?;
+        let view = ShaderView {
+            ps: &mem.code[..ps_n],
+            vs_out: mem.vs_out,
+            icb: &[],
+            budget: ps_bind.budget.max(1),
+        };
+        return raster(
+            tracker,
+            color,
+            depth,
+            texture,
+            scratch,
+            indices,
+            pipe,
+            vert_count,
+            stride,
+            rgba,
+            payload,
+            indexed,
+            Some(&view),
+        );
+    }
+    raster(
+        tracker, color, depth, texture, scratch, indices, pipe, vert_count, stride, rgba, payload,
+        indexed, None,
+    )
+}
+
+fn link_shaders(
+    mem: &mut ShaderMem<'_>,
+    vs: &StageBind,
+    ps: &StageBind,
+    scratch: &[f32],
+    count: u16,
+    stride: u16,
+) -> Result<usize, ExecError> {
+    let need = (count as usize).saturating_mul(4);
+    if mem.vs_out.len() < need {
+        return Err(ExecError::ArenaTooSmall);
+    }
+    if vs.on {
+        let bytes = blob_slice(mem.blob, vs)?;
+        let info = crate::dxbc::decode_container(bytes, mem.code, mem.icb)
+            .map_err(|_| ExecError::Shader)?;
+        for slot in 0..count {
+            run_vs(
+                &mem.code[..info.instructions],
+                scratch,
+                stride,
+                slot,
+                mem.vs_out,
+                vs.budget,
+            )?;
+        }
+    } else {
+        for slot in 0..count {
+            store_attr(scratch, stride, slot, mem.vs_out);
+        }
+    }
+    if ps.on {
+        let bytes = blob_slice(mem.blob, ps)?;
+        let info = crate::dxbc::decode_container(bytes, mem.code, mem.icb)
+            .map_err(|_| ExecError::Shader)?;
+        Ok(info.instructions)
+    } else {
+        Ok(0)
+    }
+}
+
+fn blob_slice<'a>(blob: &'a [u8], bind: &StageBind) -> Result<&'a [u8], ExecError> {
+    let start = bind.off as usize;
+    let end = start
+        .checked_add(bind.len as usize)
+        .ok_or(ExecError::Shader)?;
+    blob.get(start..end).ok_or(ExecError::Shader)
+}
+
+fn store_attr(scratch: &[f32], stride: u16, slot: u16, vs_out: &mut [[f32; 4]]) {
+    let at = (slot as usize).saturating_mul(stride as usize);
+    let mut position = [0f32, 0.0, 0.0, 1.0];
+    position[0] = scratch.get(at).copied().unwrap_or(0.0);
+    position[1] = scratch.get(at.saturating_add(1)).copied().unwrap_or(0.0);
+    let mut uv = [0f32, 0.0, 0.0, 1.0];
+    if stride >= 4 {
+        uv[0] = scratch.get(at.saturating_add(2)).copied().unwrap_or(0.0);
+        uv[1] = scratch.get(at.saturating_add(3)).copied().unwrap_or(0.0);
+    }
+    let base = (slot as usize).saturating_mul(4);
+    if let Some(row) = vs_out.get_mut(base) {
+        *row = position;
+    }
+    if let Some(row) = vs_out.get_mut(base + 1) {
+        *row = uv;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_vs(
+    code: &[crate::dxbc::Inst],
+    scratch: &[f32],
+    stride: u16,
+    slot: u16,
+    vs_out: &mut [[f32; 4]],
+    budget: u32,
+) -> Result<(), ExecError> {
+    let mut v = [[0f32; 4]; 4];
+    let mut r = [[0f32; 4]; 8];
+    let mut o = [[0f32; 4]; 4];
+    let mut x = [[0f32; 4]; 4];
+    let at = (slot as usize).saturating_mul(stride as usize);
+    v[0][0] = scratch.get(at).copied().unwrap_or(0.0);
+    v[0][1] = scratch.get(at.saturating_add(1)).copied().unwrap_or(0.0);
+    v[0][3] = 1.0;
+    if stride >= 4 {
+        v[1][0] = scratch.get(at.saturating_add(2)).copied().unwrap_or(0.0);
+        v[1][1] = scratch.get(at.saturating_add(3)).copied().unwrap_or(0.0);
+        v[1][3] = 1.0;
+    }
+    let mut files = crate::shader_vm::Files {
+        r: &mut r,
+        v: &mut v,
+        o: &mut o,
+        cb0: &[],
+        icb: &[],
+        x: &mut x,
+    };
+    let bind = crate::shader_vm::SampleBind {
+        texture: None,
+        filter: 0,
+        address: 1,
+    };
+    crate::shader_vm::run(code, &mut files, &bind, budget).map_err(|_| ExecError::Shader)?;
+    let base = (slot as usize).saturating_mul(4);
+    for (reg, value) in o.iter().enumerate() {
+        if let Some(row) = vs_out.get_mut(base + reg) {
+            *row = *value;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_ps(
+    texture: Option<&Surface<'_>>,
+    filter: u8,
+    address: u8,
+    view: &ShaderView<'_>,
+    a: Vert,
+    b: Vert,
+    c: Vert,
+    px: f32,
+    py: f32,
+) -> Result<Option<[u8; 4]>, ExecError> {
+    let Some((w0, w1, w2)) = bary_w(a.xy, b.xy, c.xy, px, py) else {
+        return Ok(None);
+    };
+    let row = |slot: u32, reg: usize| {
+        view.vs_out
+            .get(slot as usize * 4 + reg)
+            .copied()
+            .unwrap_or([0.0; 4])
+    };
+    let aw = safe_inv(row(a.slot, 0)[3]);
+    let bw = safe_inv(row(b.slot, 0)[3]);
+    let cw = safe_inv(row(c.slot, 0)[3]);
+    let mut v = [[0f32; 4]; 4];
+    for (reg, dest) in v.iter_mut().enumerate() {
+        let ar = row(a.slot, reg);
+        let br = row(b.slot, reg);
+        let cr = row(c.slot, reg);
+        for (lane, component) in dest.iter_mut().enumerate() {
+            *component = persp([w0, w1, w2], [ar[lane], br[lane], cr[lane]], [aw, bw, cw]);
+        }
+    }
+    let mut r = [[0f32; 4]; 8];
+    let mut o = [[0f32; 4]; 4];
+    let mut x = [[0f32; 4]; 4];
+    let mut files = crate::shader_vm::Files {
+        r: &mut r,
+        v: &mut v,
+        o: &mut o,
+        cb0: &[],
+        icb: view.icb,
+        x: &mut x,
+    };
+    let sample_bind = crate::shader_vm::SampleBind {
+        texture,
+        filter,
+        address,
+    };
+    match crate::shader_vm::run(view.ps, &mut files, &sample_bind, view.budget) {
+        Ok(crate::shader_vm::Stop::Discard) => Ok(None),
+        Ok(crate::shader_vm::Stop::Return) => Ok(Some([
+            to_byte(o[0][0]),
+            to_byte(o[0][1]),
+            to_byte(o[0][2]),
+            to_byte(o[0][3]),
+        ])),
+        Err(_) => Err(ExecError::Shader),
+    }
+}
+
+fn safe_inv(w: f32) -> f32 {
+    if w.is_finite() && w.abs() > 1.0e-8 {
+        1.0 / w
+    } else {
+        1.0
+    }
+}
+
+fn persp(w: [f32; 3], sample: [f32; 3], inv: [f32; 3]) -> f32 {
+    let den = w[0] * inv[0] + w[1] * inv[1] + w[2] * inv[2];
+    if !den.is_finite() || den == 0.0 {
+        return 0.0;
+    }
+    (w[0] * inv[0] * sample[0] + w[1] * inv[1] * sample[1] + w[2] * inv[2] * sample[2]) / den
+}
+
+fn bary_w(
+    a: (f32, f32),
+    b: (f32, f32),
+    c: (f32, f32),
+    px: f32,
+    py: f32,
+) -> Option<(f32, f32, f32)> {
+    let area = edge(a, b, c.0, c.1);
+    if !area.is_finite() || area == 0.0 {
+        return None;
+    }
+    let w0 = edge(b, c, px, py) / area;
+    let w1 = edge(c, a, px, py) / area;
+    let w2 = edge(a, b, px, py) / area;
+    if w0.is_finite() && w1.is_finite() && w2.is_finite() {
+        Some((w0, w1, w2))
+    } else {
+        None
+    }
 }
 
 struct Pipe {
@@ -385,13 +725,22 @@ fn load_indices(payload: &[u8], dst: &mut [u32]) -> Result<u16, ExecError> {
     Ok(count)
 }
 
-struct Paint<'color, 'data, 'depth, 'tex, 'pipe> {
+#[derive(Clone, Copy)]
+struct ShaderView<'a> {
+    ps: &'a [crate::dxbc::Inst],
+    vs_out: &'a [[f32; 4]],
+    icb: &'a [[f32; 4]],
+    budget: u32,
+}
+
+struct Paint<'color, 'data, 'depth, 'tex, 'pipe, 'sh> {
     color: &'color mut Surface<'data>,
     depth: Option<&'depth mut [u8]>,
     texture: Option<&'tex Surface<'tex>>,
     pipe: &'pipe Pipe,
     scissor: Option<crate::state::Scissor>,
     rgba: [u8; 4],
+    shader: Option<&'sh ShaderView<'sh>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -408,6 +757,7 @@ fn raster(
     rgba: [u8; 4],
     payload: &[u8],
     indexed: bool,
+    shader: Option<&ShaderView<'_>>,
 ) -> Result<(), ExecError> {
     if !matches!(color.format, Format::B8G8R8A8 | Format::R8G8B8A8) {
         return Err(ExecError::UnsupportedFormat);
@@ -450,7 +800,9 @@ fn raster(
         pipe,
         scissor: tracker.scissor(0),
         rgba,
+        shader,
     };
+    let outs = shader.map(|view| view.vs_out);
     let topo = tracker.topology();
     match topo {
         2 => {
@@ -459,6 +811,7 @@ fn raster(
                 if let (Some(a), Some(b)) = (
                     placed(
                         scratch, indices, vert_count, stride, start, base, i, indexed, &viewport,
+                        outs,
                     ),
                     placed(
                         scratch,
@@ -470,6 +823,7 @@ fn raster(
                         i + 1,
                         indexed,
                         &viewport,
+                        outs,
                     ),
                 ) {
                     stroke(&mut paint, a.xy, b.xy);
@@ -482,8 +836,8 @@ fn raster(
                 for i in 0..count - 2 {
                     emit_tri(
                         &mut paint, scratch, indices, vert_count, stride, start, base, i, indexed,
-                        &viewport,
-                    );
+                        &viewport, outs,
+                    )?;
                 }
             }
         }
@@ -492,8 +846,8 @@ fn raster(
             while i + 2 < count {
                 emit_tri(
                     &mut paint, scratch, indices, vert_count, stride, start, base, i, indexed,
-                    &viewport,
-                );
+                    &viewport, outs,
+                )?;
                 i += 3;
             }
         }
@@ -505,6 +859,7 @@ fn raster(
 struct Vert {
     xy: (f32, f32),
     uv: (f32, f32),
+    slot: u32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -518,6 +873,7 @@ fn placed(
     slot: u32,
     indexed: bool,
     viewport: &crate::state::Viewport,
+    outs: Option<&[[f32; 4]]>,
 ) -> Option<Vert> {
     let index = if indexed {
         let raw = *indices.get((start as usize).saturating_add(slot as usize))?;
@@ -546,13 +902,23 @@ fn placed(
     } else {
         0.0
     };
-    let xy = screen(x, y, viewport)?;
-    Some(Vert { xy, uv: (u, v) })
+    let (sx, sy) = if let Some(table) = outs {
+        let row = table.get(index as usize * 4)?;
+        (row[0], row[1])
+    } else {
+        (x, y)
+    };
+    let xy = screen(sx, sy, viewport)?;
+    Some(Vert {
+        xy,
+        uv: (u, v),
+        slot: index,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn emit_tri(
-    paint: &mut Paint<'_, '_, '_, '_, '_>,
+    paint: &mut Paint<'_, '_, '_, '_, '_, '_>,
     scratch: &[f32],
     indices: &[u32],
     vert_count: u16,
@@ -562,11 +928,12 @@ fn emit_tri(
     slot: u32,
     indexed: bool,
     viewport: &crate::state::Viewport,
-) {
+    outs: Option<&[[f32; 4]]>,
+) -> Result<(), ExecError> {
     let Some(a) = placed(
-        scratch, indices, vert_count, stride, start, base, slot, indexed, viewport,
+        scratch, indices, vert_count, stride, start, base, slot, indexed, viewport, outs,
     ) else {
-        return;
+        return Ok(());
     };
     let Some(b) = placed(
         scratch,
@@ -578,8 +945,9 @@ fn emit_tri(
         slot + 1,
         indexed,
         viewport,
+        outs,
     ) else {
-        return;
+        return Ok(());
     };
     let Some(c) = placed(
         scratch,
@@ -591,13 +959,14 @@ fn emit_tri(
         slot + 2,
         indexed,
         viewport,
+        outs,
     ) else {
-        return;
+        return Ok(());
     };
     if !facing_ok(a.xy, b.xy, c.xy, paint.pipe) {
-        return;
+        return Ok(());
     }
-    fill_triangle(paint, a, b, c);
+    fill_triangle(paint, a, b, c)
 }
 
 fn screen(ndc_x: f32, ndc_y: f32, viewport: &crate::state::Viewport) -> Option<(f32, f32)> {
@@ -627,7 +996,12 @@ fn facing_ok(a: (f32, f32), b: (f32, f32), c: (f32, f32), pipe: &Pipe) -> bool {
     }
 }
 
-fn fill_triangle(paint: &mut Paint<'_, '_, '_, '_, '_>, a: Vert, b: Vert, c: Vert) {
+fn fill_triangle(
+    paint: &mut Paint<'_, '_, '_, '_, '_, '_>,
+    a: Vert,
+    b: Vert,
+    c: Vert,
+) -> Result<(), ExecError> {
     let width = paint.color.width;
     let height = paint.color.height;
     for y in 0..height {
@@ -646,12 +1020,27 @@ fn fill_triangle(paint: &mut Paint<'_, '_, '_, '_, '_>, a: Vert, b: Vert, c: Ver
                 continue;
             }
             let uv = bary_uv(a, b, c, px, py);
-            shade(paint, x, y, uv);
+            if let Some(view) = paint.shader {
+                if view.ps.is_empty() {
+                    shade(paint, x, y, uv);
+                    continue;
+                }
+                let texture = paint.texture;
+                let filter = paint.pipe.filter;
+                let address = paint.pipe.address;
+                match eval_ps(texture, filter, address, view, a, b, c, px, py)? {
+                    None => continue,
+                    Some(rgba) => shade_rgba(paint, x, y, rgba),
+                }
+            } else {
+                shade(paint, x, y, uv);
+            }
         }
     }
+    Ok(())
 }
 
-fn stroke(paint: &mut Paint<'_, '_, '_, '_, '_>, a: (f32, f32), b: (f32, f32)) {
+fn stroke(paint: &mut Paint<'_, '_, '_, '_, '_, '_>, a: (f32, f32), b: (f32, f32)) {
     if !a.0.is_finite() || !a.1.is_finite() || !b.0.is_finite() || !b.1.is_finite() {
         return;
     }
@@ -710,7 +1099,19 @@ fn rejected_by_scissor(scissor: Option<crate::state::Scissor>, x: u32, y: u32) -
         || (y as i32) >= rect.bottom
 }
 
-fn shade(paint: &mut Paint<'_, '_, '_, '_, '_>, x: u32, y: u32, uv: Option<(f32, f32)>) {
+fn shade(paint: &mut Paint<'_, '_, '_, '_, '_, '_>, x: u32, y: u32, uv: Option<(f32, f32)>) {
+    let src = if paint.pipe.textured {
+        match (paint.texture, uv) {
+            (Some(tex), Some((u, v))) => sample(tex, u, v, paint.pipe.filter, paint.pipe.address),
+            _ => [0, 0, 0, 0],
+        }
+    } else {
+        paint.rgba
+    };
+    shade_rgba(paint, x, y, src);
+}
+
+fn shade_rgba(paint: &mut Paint<'_, '_, '_, '_, '_, '_>, x: u32, y: u32, src: [u8; 4]) {
     if !depth_pass(
         paint.depth.as_deref_mut(),
         paint.color.width,
@@ -720,14 +1121,6 @@ fn shade(paint: &mut Paint<'_, '_, '_, '_, '_>, x: u32, y: u32, uv: Option<(f32,
     ) {
         return;
     }
-    let src = if paint.pipe.textured {
-        match (paint.texture, uv) {
-            (Some(tex), Some((u, v))) => sample(tex, u, v, paint.pipe.filter, paint.pipe.address),
-            _ => [0, 0, 0, 0],
-        }
-    } else {
-        paint.rgba
-    };
     let bpp = paint.color.format.bytes_per_pixel() as usize;
     let pitch = paint.color.pitch_bytes as usize;
     let offset = (y as usize) * pitch + (x as usize) * bpp;
@@ -964,7 +1357,7 @@ fn apply_mask(src: [u8; 4], dst: [u8; 4], mask: u8) -> [u8; 4] {
     out
 }
 
-fn sample(tex: &Surface<'_>, u: f32, v: f32, filter: u8, address: u8) -> [u8; 4] {
+pub(crate) fn sample(tex: &Surface<'_>, u: f32, v: f32, filter: u8, address: u8) -> [u8; 4] {
     if tex.width == 0 || tex.height == 0 || !u.is_finite() || !v.is_finite() {
         return [0, 0, 0, 0];
     }
@@ -1058,7 +1451,7 @@ fn mirror01(t: f32) -> f32 {
     }
 }
 
-fn fetch(tex: &Surface<'_>, x: u32, y: u32) -> [u8; 4] {
+pub(crate) fn fetch(tex: &Surface<'_>, x: u32, y: u32) -> [u8; 4] {
     let bpp = tex.format.bytes_per_pixel() as usize;
     let at = (y as usize) * (tex.pitch_bytes as usize) + (x as usize) * bpp;
     let mut raw = [0u8; 4];
@@ -1631,6 +2024,7 @@ mod tests {
                 pipe: &pipe,
                 scissor: None,
                 rgba: [9, 8, 7, 255],
+                shader: None,
             };
             let mut state = 0x1234_5678u32;
             for n in 0..10_000u32 {
@@ -1647,18 +2041,272 @@ mod tests {
                 let a = Vert {
                     xy: (next(&mut state), next(&mut state)),
                     uv: (0.0, 0.0),
+                    slot: 0,
                 };
                 let b = Vert {
                     xy: (next(&mut state), next(&mut state)),
                     uv: (0.0, 0.0),
+                    slot: 0,
                 };
                 let c = Vert {
                     xy: (next(&mut state), next(&mut state)),
                     uv: (0.0, 0.0),
+                    slot: 0,
                 };
-                fill_triangle(&mut paint, a, b, c);
+                let _ = fill_triangle(&mut paint, a, b, c);
             }
         }
         assert!(raw[64..].iter().all(|byte| *byte == 0xA5));
+    }
+
+    fn bind_shader(stream: &mut CmdStream<512>, stage: u8, budget: u16, off: u32, len: u32) {
+        let mut payload = [0u8; 16];
+        payload[0] = stage;
+        payload[2..4].copy_from_slice(&budget.to_le_bytes());
+        payload[4..8].copy_from_slice(&off.to_le_bytes());
+        payload[8..12].copy_from_slice(&len.to_le_bytes());
+        stream
+            .push(crate::cmdstream::REC_BIND_SHADER, &payload)
+            .unwrap();
+    }
+
+    fn shader_pair(vs: &mut crate::dxbc::asm::Prog, ps: &mut crate::dxbc::asm::Prog) -> [u8; 768] {
+        let mut blob = [0u8; 768];
+        let vs_n = vs.container(&mut blob);
+        let mut ps_buf = [0u8; 384];
+        let ps_n = ps.container(&mut ps_buf);
+        blob[vs_n..vs_n + ps_n].copy_from_slice(&ps_buf[..ps_n]);
+        blob
+    }
+
+    fn paint_shader(
+        stream: &CmdStream<512>,
+        blob: &[u8],
+        texture: Option<&crate::surface::Surface<'_>>,
+    ) -> Result<[u8; 16], ExecError> {
+        let mut raw = [0u8; 16];
+        let mut surface = bind(2, 2, 8, Format::R8G8B8A8, &mut raw).unwrap();
+        let mut code = [crate::dxbc::Inst::default(); 40];
+        let mut vs_out = [[0f32; 4]; 32];
+        let mut icb = [[0u32; 4]; 2];
+        let mut scratch = [0f32; 24];
+        let mut indices = [0u32; 4];
+        let mut mem = ShaderMem {
+            blob,
+            code: &mut code,
+            vs_out: &mut vs_out,
+            icb: &mut icb,
+        };
+        execute_shaders(
+            stream.bytes(),
+            &mut surface,
+            None,
+            texture,
+            &mut scratch,
+            &mut indices,
+            &mut mem,
+        )?;
+        Ok(raw)
+    }
+
+    #[test]
+    fn shaders_color_gradient_texture_discard_and_budget() {
+        use crate::dxbc::asm::Prog;
+        use crate::dxbc::{
+            KIND_INPUT, KIND_OUTPUT, KIND_RESOURCE, KIND_SAMPLER, KIND_TEMP, OP_ADD, OP_DISCARD,
+            OP_ENDLOOP, OP_IADD, OP_LOOP, OP_MOV, OP_MUL, OP_RET, OP_SAMPLE,
+        };
+        let mut vs = Prog::vs40();
+        vs.dcl_in(0);
+        vs.dcl_out(0);
+        let start = vs.begin(OP_MOV as u32);
+        vs.dst(KIND_OUTPUT as u32, 0);
+        vs.src(KIND_INPUT as u32, 0);
+        vs.end(start);
+        let start = vs.begin(OP_RET as u32);
+        vs.end(start);
+        let mut ps = Prog::ps40();
+        ps.dcl_out(0);
+        let start = ps.begin(OP_MOV as u32);
+        ps.dst(KIND_OUTPUT as u32, 0);
+        ps.imm_f([1.0, 0.0, 0.0, 1.0]);
+        ps.end(start);
+        let start = ps.begin(OP_RET as u32);
+        ps.end(start);
+        let blob = shader_pair(&mut vs, &mut ps);
+        let vs_n = {
+            let mut tmp = [0u8; 384];
+            vs.container(&mut tmp)
+        };
+        let mut stream = CmdStream::<512>::new();
+        push_clear(&mut stream, 1, [0, 0, 255, 255], 2, 2);
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        bind_shader(&mut stream, 0, 64, 0, vs_n as u32);
+        bind_shader(&mut stream, 1, 64, vs_n as u32, (blob.len() - vs_n) as u32);
+        draw_list(&mut stream, [0, 0, 0, 0], &fullscreen_pair());
+        let raw = paint_shader(&stream, &blob, None).unwrap();
+        assert_eq!(pixel(&raw, 0, 0, 8), [255, 0, 0, 255]);
+
+        let mut vs = Prog::vs40();
+        vs.dcl_in(0);
+        vs.dcl_out(0);
+        vs.dcl_out(1);
+        let start = vs.begin(OP_MOV as u32);
+        vs.dst(KIND_OUTPUT as u32, 0);
+        vs.src(KIND_INPUT as u32, 0);
+        vs.end(start);
+        let start = vs.begin(OP_MOV as u32);
+        vs.dst(KIND_OUTPUT as u32, 1);
+        vs.src(KIND_INPUT as u32, 0);
+        vs.end(start);
+        let start = vs.begin(OP_RET as u32);
+        vs.end(start);
+        let mut ps = Prog::ps40();
+        ps.dcl_temps(1);
+        ps.dcl_ps(1);
+        ps.dcl_out(0);
+        let start = ps.begin(OP_MUL as u32);
+        ps.dst(KIND_TEMP as u32, 0);
+        ps.src(KIND_INPUT as u32, 1);
+        ps.imm_f([0.5, 0.5, 0.5, 0.5]);
+        ps.end(start);
+        let start = ps.begin(OP_ADD as u32);
+        ps.dst(KIND_OUTPUT as u32, 0);
+        ps.src(KIND_TEMP as u32, 0);
+        ps.imm_f([0.5, 0.5, 0.5, 0.5]);
+        ps.end(start);
+        let start = ps.begin(OP_RET as u32);
+        ps.end(start);
+        let blob = shader_pair(&mut vs, &mut ps);
+        let vs_n = {
+            let mut tmp = [0u8; 384];
+            vs.container(&mut tmp)
+        };
+        let mut stream = CmdStream::<512>::new();
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        bind_shader(&mut stream, 0, 64, 0, vs_n as u32);
+        bind_shader(&mut stream, 1, 64, vs_n as u32, (blob.len() - vs_n) as u32);
+        draw_list(&mut stream, [0, 0, 0, 0], &fullscreen_pair());
+        let raw = paint_shader(&stream, &blob, None).unwrap();
+        assert_eq!(pixel(&raw, 0, 0, 8), [64, 191, 128, 255]);
+
+        let mut vs = Prog::vs40();
+        vs.dcl_in(0);
+        vs.dcl_in(1);
+        vs.dcl_out(0);
+        vs.dcl_out(1);
+        let start = vs.begin(OP_MOV as u32);
+        vs.dst(KIND_OUTPUT as u32, 0);
+        vs.src(KIND_INPUT as u32, 0);
+        vs.end(start);
+        let start = vs.begin(OP_MOV as u32);
+        vs.dst(KIND_OUTPUT as u32, 1);
+        vs.src(KIND_INPUT as u32, 1);
+        vs.end(start);
+        let start = vs.begin(OP_RET as u32);
+        vs.end(start);
+        let mut ps = Prog::ps40();
+        ps.dcl_tex();
+        ps.dcl_samp();
+        ps.dcl_ps(1);
+        ps.dcl_out(0);
+        let start = ps.begin(OP_SAMPLE as u32);
+        ps.dst(KIND_OUTPUT as u32, 0);
+        ps.src_swizzle(KIND_INPUT as u32, 1, 0x04);
+        ps.reg0(KIND_RESOURCE as u32, 0);
+        ps.reg0(KIND_SAMPLER as u32, 0);
+        ps.end(start);
+        let start = ps.begin(OP_RET as u32);
+        ps.end(start);
+        let blob = shader_pair(&mut vs, &mut ps);
+        let vs_n = {
+            let mut tmp = [0u8; 384];
+            vs.container(&mut tmp)
+        };
+        let mut texels = [0u8; 16];
+        texels[0..4].copy_from_slice(&[255, 0, 0, 255]);
+        texels[4..8].copy_from_slice(&[0, 255, 0, 255]);
+        texels[8..12].copy_from_slice(&[0, 0, 255, 255]);
+        texels[12..16].copy_from_slice(&[255, 255, 255, 255]);
+        let texture = bind(2, 2, 8, Format::R8G8B8A8, &mut texels).unwrap();
+        let xyuv = [
+            -1.0f32, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0,
+            1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 0.0, 1.0,
+        ];
+        let mut stream = CmdStream::<512>::new();
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        bind_shader(&mut stream, 0, 64, 0, vs_n as u32);
+        bind_shader(&mut stream, 1, 64, vs_n as u32, (blob.len() - vs_n) as u32);
+        let mut payload = [0u8; 6 + 96];
+        payload[3] = 255;
+        payload[4..6].copy_from_slice(&6u16.to_le_bytes());
+        for (index, value) in xyuv.iter().enumerate() {
+            let at = 6 + index * 4;
+            payload[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        stream.push(REC_UV_VERTICES, &payload[..6 + 96]).unwrap();
+        let mut draw = [0u8; 8];
+        draw[..4].copy_from_slice(&6u32.to_le_bytes());
+        stream.push(crate::cmdstream::REC_DRAW, &draw).unwrap();
+        let raw = paint_shader(&stream, &blob, Some(&texture)).unwrap();
+        assert_eq!(pixel(&raw, 0, 0, 8), [255, 0, 0, 255]);
+        assert_eq!(pixel(&raw, 1, 1, 8), [255, 255, 255, 255]);
+
+        let mut vs = Prog::vs40();
+        vs.dcl_in(0);
+        vs.dcl_out(0);
+        let start = vs.begin(OP_MOV as u32);
+        vs.dst(KIND_OUTPUT as u32, 0);
+        vs.src(KIND_INPUT as u32, 0);
+        vs.end(start);
+        let start = vs.begin(OP_RET as u32);
+        vs.end(start);
+        let mut ps = Prog::ps40();
+        ps.dcl_out(0);
+        let start = ps.begin_nz(OP_DISCARD as u32);
+        ps.imm_f([1.0, 0.0, 0.0, 1.0]);
+        ps.end(start);
+        let start = ps.begin(OP_MOV as u32);
+        ps.dst(KIND_OUTPUT as u32, 0);
+        ps.imm_f([1.0, 0.0, 0.0, 1.0]);
+        ps.end(start);
+        let start = ps.begin(OP_RET as u32);
+        ps.end(start);
+        let blob = shader_pair(&mut vs, &mut ps);
+        let vs_n = {
+            let mut tmp = [0u8; 384];
+            vs.container(&mut tmp)
+        };
+        let mut stream = CmdStream::<512>::new();
+        push_clear(&mut stream, 1, [0, 0, 255, 255], 2, 2);
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        bind_shader(&mut stream, 0, 64, 0, vs_n as u32);
+        bind_shader(&mut stream, 1, 64, vs_n as u32, (blob.len() - vs_n) as u32);
+        draw_list(&mut stream, [255, 0, 0, 255], &fullscreen_pair());
+        let raw = paint_shader(&stream, &blob, None).unwrap();
+        assert_eq!(pixel(&raw, 0, 0, 8), [0, 0, 255, 255]);
+
+        let mut ps = Prog::ps40();
+        ps.dcl_temps(1);
+        let start = ps.begin(OP_LOOP as u32);
+        ps.end(start);
+        let start = ps.begin(OP_IADD as u32);
+        ps.dst(KIND_TEMP as u32, 0);
+        ps.src(KIND_TEMP as u32, 0);
+        ps.imm_u([1, 0, 0, 0]);
+        ps.end(start);
+        let start = ps.begin(OP_ENDLOOP as u32);
+        ps.end(start);
+        let blob = shader_pair(&mut vs, &mut ps);
+        let vs_n = {
+            let mut tmp = [0u8; 384];
+            vs.container(&mut tmp)
+        };
+        let mut stream = CmdStream::<512>::new();
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        bind_shader(&mut stream, 0, 32, 0, vs_n as u32);
+        bind_shader(&mut stream, 1, 8, vs_n as u32, (blob.len() - vs_n) as u32);
+        draw_list(&mut stream, [0, 0, 0, 0], &fullscreen_pair());
+        assert_eq!(paint_shader(&stream, &blob, None), Err(ExecError::Shader));
     }
 }

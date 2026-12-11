@@ -1,0 +1,32 @@
+# UMD DXBC decoder and shader VM
+
+Hand-written. Not generated. Host tests decode containers and step a software interpreter. Nothing here was submitted to a GPU. **NOT-GPU-VERIFIED.**
+
+The numeric layout follows the public section names in the Windows SDK/WDK header `d3d11TokenizedProgramFormat.hpp`: Version Token, Opcode Format, Instruction Operand Format, Extended Instruction Operand Format, Custom-Data Block, Resource Declaration, and Temp Register Declaration. Opcode numbers were checked against that header's enumerator order and against the winapi binding of the same header (`ADD` is 0, `MOV` is 54, `SAMPLE` is 69, `DCL_TEMPS` is 104, `RCP` is 129). This note does not copy the header's tables. The index-field width is taken from the operand section's bit ranges; the header's mask macro names only two of the three bits, so representation value 4 is marked **UNVERIFIED** against that macro.
+
+## Container
+
+| Offset | Field |
+|---|---|
+| 0 | magic `DXBC` |
+| 4 | 16-byte digest, not checked. Public notes describe it as MD5 of the container with these bytes cleared |
+| 20 | `u32` container version word |
+| 24 | `u32` total size in bytes |
+| 28 | `u32` chunk count (this parser accepts at most 12) |
+| 32 | `u32` chunk offsets |
+
+Each chunk is a 4-byte tag, a `u32` payload size, then the payload. `SHDR` and `SHEX` hold the token stream. `ISGN`, `OSGN`, `OSG5`, `PCSG`, `RDEF`, `STAT`, and `SFI0` are bounds-checked and otherwise ignored. A truncated table, an offset that overflows, or a payload that runs past the container is an error. The parser does not allocate.
+
+## Token stream
+
+The first dword is the version token: minor in bits 0..3, major in bits 4..7, program type in bits 16..31 (`ps` 0, `vs` 1, `gs` 2, `hs` 3, `ds` 4, `cs` 5). Accepted models are 4.0, 4.1, and 5.0. The second dword is the dword length of the stream, including those two words.
+
+An opcode token stores the opcode in bits 0..10, saturate at bit 13, the zero/nonzero test at bit 18, the dword length in bits 24..30, and an extended-token chain at bit 31. Operands carry a component count, a mask, swizzle, or select-1 mode, a register kind, up to two immediate indexes, and an optional modifier dword (none, negate, absolute value, or both). A custom-data block whose class is the immediate constant buffer is copied into a caller array. Other custom-data classes are skipped after a bounds check.
+
+## Interpreter
+
+`shader_vm` runs the decoded instructions against caller-owned `r`, `v`, `o`, `cb0`, `icb`, and `x` files. The ALU subset is `mov`, `add`, `mul`, `div`, `rcp`, `mad`, `dp2`, `dp3`, `dp4`, `min`, `max`, `sqrt`, `rsq`, `frc`, the four `round` forms, `ftoi`, `ftou`, `itof`, `utof`, `iadd`, `imul`, `ishl`, `ishr`, `ushr`, `and`, `or`, `xor`, `not`, the float and integer compares, `movc`, `sample`, `sample_l`, `ld`, `discard`, `ret`, and `if` / `else` / `endif` / `loop` / `endloop` / `break` / `breakc`.
+
+Subnormal floating values are flushed to zero. Ordered float compares with NaN are false, and `ne` with NaN is true. `min` and `max` keep the non-NaN operand when only one side is NaN. Saturate clamps a floating result to 0..1 and turns NaN into 0. Integer ops use the raw 32-bit pattern. `sample` and `sample_l` read mip 0 through the reference executor's point/bilinear sampler. `ld` fetches an integer texel. A relative index or an unknown opcode is an error. Each executed instruction spends one unit of budget; when the budget is gone the call returns an error instead of looping.
+
+Record 25 in [UMD_CMDSTREAM.md](UMD_CMDSTREAM.md) binds a container range as a vertex or pixel shader. The vertex shader sees `v0` as NDC position and `v1` as UV. It writes clip position in `o0` and attributes in later `o#` registers. Those outputs are interpolated with perspective correction into the pixel shader's `v#` registers. `o0` of the pixel shader is the color. Create-shader entry points stay `E_NOTIMPL`.
