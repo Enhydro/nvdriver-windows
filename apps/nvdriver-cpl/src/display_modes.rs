@@ -5,11 +5,124 @@
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DisplayModeRecord {
+    /// Zero-based index returned by EnumDisplaySettingsExW for this device.
+    pub os_mode_index: u32,
     pub width: u32,
     pub height: u32,
     pub bits_per_pixel: u32,
     pub refresh_hz: u32,
     pub orientation: u32,
+}
+
+pub const DISPLAY_MODE_CONFIRM_SECONDS: u64 = 15;
+
+/// Platform seam for the guarded mode-change state machine. `snapshot` is an
+/// opaque platform-owned byte record; the pure state machine never interprets it.
+pub trait DisplayModeApplyBackend {
+    fn capture_current(&mut self, device_name: &str) -> Result<Vec<u8>, String>;
+    fn test_mode(&mut self, device_name: &str, mode: &DisplayModeRecord) -> Result<(), String>;
+    fn apply_mode(&mut self, device_name: &str, mode: &DisplayModeRecord) -> Result<(), String>;
+    fn restore(&mut self, device_name: &str, snapshot: &[u8]) -> Result<(), String>;
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DisplayModeApplySession {
+    device_name: Option<String>,
+    snapshot: Option<Vec<u8>>,
+    deadline_seconds: Option<u64>,
+    pub status: String,
+}
+
+impl DisplayModeApplySession {
+    pub fn begin<B: DisplayModeApplyBackend>(
+        &mut self,
+        catalog: &DisplayModeCatalog,
+        device_name: &str,
+        requested: &DisplayModeRecord,
+        now_seconds: u64,
+        backend: &mut B,
+    ) -> Result<(), String> {
+        if self.snapshot.is_some() {
+            return Err("a display change is already awaiting confirmation".to_owned());
+        }
+        let reported = catalog.adapters.iter().any(|adapter| {
+            adapter.device_name == device_name
+                && adapter.attached
+                && adapter.monitors.iter().any(|monitor| {
+                    monitor.attached && monitor.modes.iter().any(|mode| mode == requested)
+                })
+        });
+        if !reported {
+            return Err("requested mode is not in the current OS enumeration".to_owned());
+        }
+        let snapshot = backend.capture_current(device_name)?;
+        backend.test_mode(device_name, requested)?;
+        self.device_name = Some(device_name.to_owned());
+        self.snapshot = Some(snapshot);
+        self.deadline_seconds = Some(now_seconds.saturating_add(DISPLAY_MODE_CONFIRM_SECONDS));
+        if let Err(error) = backend.apply_mode(device_name, requested) {
+            return match self.revert(backend) {
+                Ok(()) => Err(error),
+                Err(restore) => Err(format!("{error}; immediate restore failed: {restore}")),
+            };
+        }
+        self.status = format!(
+            "Mode applied. Confirm within {DISPLAY_MODE_CONFIRM_SECONDS} seconds or it will be restored."
+        );
+        Ok(())
+    }
+
+    pub fn seconds_remaining(&self, now_seconds: u64) -> Option<u64> {
+        self.deadline_seconds
+            .map(|deadline| deadline.saturating_sub(now_seconds))
+    }
+
+    pub fn confirm(&mut self) -> Result<(), String> {
+        if self.snapshot.take().is_none() {
+            return Err("no display change is awaiting confirmation".to_owned());
+        }
+        self.device_name = None;
+        self.deadline_seconds = None;
+        self.status = "Display mode confirmed".to_owned();
+        Ok(())
+    }
+
+    pub fn revert<B: DisplayModeApplyBackend>(&mut self, backend: &mut B) -> Result<(), String> {
+        let (Some(snapshot), Some(device)) =
+            (self.snapshot.as_deref(), self.device_name.as_deref())
+        else {
+            return Err("display rollback state is incomplete".to_owned());
+        };
+        match backend.restore(device, snapshot) {
+            Ok(()) => {
+                self.snapshot = None;
+                self.device_name = None;
+                self.deadline_seconds = None;
+                self.status = "Previous display mode restored".to_owned();
+                Ok(())
+            }
+            Err(error) => {
+                self.status = format!("Display restore failed: {error}");
+                Err(error)
+            }
+        }
+    }
+
+    pub fn poll_timeout<B: DisplayModeApplyBackend>(
+        &mut self,
+        now_seconds: u64,
+        backend: &mut B,
+    ) -> Result<bool, String> {
+        if self
+            .deadline_seconds
+            .is_some_and(|deadline| now_seconds >= deadline)
+        {
+            self.revert(backend)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -232,6 +345,9 @@ pub fn query_windows_catalog() -> Result<DisplayModeCatalog, String> {
 }
 
 #[cfg(windows)]
+pub use win32::WindowsModeApplyBackend;
+
+#[cfg(windows)]
 mod win32 {
     use super::{
         DisplayAdapterRecord, DisplayModeCatalog, DisplayModeRecord, DisplayMonitorRecord,
@@ -390,6 +506,7 @@ mod win32 {
                 break;
             }
             modes.push(DisplayModeRecord {
+                os_mode_index: mode_index,
                 width: mode.pels_width,
                 height: mode.pels_height,
                 bits_per_pixel: mode.bits_per_pixel,
@@ -440,7 +557,9 @@ mod win32 {
                     device_name: wide_string(&raw_monitor.device_name),
                     description: wide_string(&raw_monitor.device_string),
                     attached: raw_monitor.state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP != 0,
-                    modes: display_modes(&raw_monitor.device_name),
+                    // EnumDisplaySettingsExW expects the display-device name
+                    // (for example \\.\DISPLAY1), not the monitor PnP path.
+                    modes: display_modes(&raw_adapter.device_name),
                 });
             }
             catalog.adapters.push(adapter);
@@ -465,6 +584,135 @@ mod win32 {
             dev_mode: *mut DevModeW,
             flags: u32,
         ) -> i32;
+        fn ChangeDisplaySettingsExW(
+            device_name: *const u16,
+            dev_mode: *mut DevModeW,
+            hwnd: *mut c_void,
+            flags: u32,
+            lparam: *const c_void,
+        ) -> i32;
+    }
+
+    pub struct WindowsModeApplyBackend;
+
+    impl super::DisplayModeApplyBackend for WindowsModeApplyBackend {
+        fn capture_current(&mut self, device_name: &str) -> Result<Vec<u8>, String> {
+            let name: Vec<u16> = device_name.encode_utf16().chain([0]).collect();
+            let mut mode = DevModeW::default();
+            mode.size = size_of::<DevModeW>() as u16;
+            // SAFETY: initialized DEVMODEW and a terminated device name.
+            if unsafe { EnumDisplaySettingsExW(name.as_ptr(), u32::MAX, &mut mode, 0) } == 0 {
+                return Err("EnumDisplaySettingsExW(current) failed".to_owned());
+            }
+            // SAFETY: DEVMODEW is a fully initialized fixed-size record; the bytes
+            // are immediately copied into owned memory for the rollback window.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    (&mode as *const DevModeW).cast::<u8>(),
+                    size_of::<DevModeW>(),
+                )
+            };
+            Ok(bytes.to_vec())
+        }
+
+        fn test_mode(
+            &mut self,
+            device_name: &str,
+            requested: &DisplayModeRecord,
+        ) -> Result<(), String> {
+            let (name, mut mode) = requested_devmode(device_name, requested)?;
+            // SAFETY: mode came from EnumDisplaySettingsExW for this device.
+            let status = unsafe {
+                ChangeDisplaySettingsExW(
+                    name.as_ptr(),
+                    &mut mode,
+                    ptr::null_mut(),
+                    0x2,
+                    ptr::null(),
+                )
+            };
+            check_change_status(status, "CDS_TEST")
+        }
+
+        fn apply_mode(
+            &mut self,
+            device_name: &str,
+            requested: &DisplayModeRecord,
+        ) -> Result<(), String> {
+            let (name, mut mode) = requested_devmode(device_name, requested)?;
+            // Called only after an explicit user action and successful CDS_TEST.
+            let status = unsafe {
+                ChangeDisplaySettingsExW(
+                    name.as_ptr(),
+                    &mut mode,
+                    ptr::null_mut(),
+                    0x1 | 0x4000_0000,
+                    ptr::null(),
+                )
+            };
+            check_change_status(status, "CDS_UPDATEREGISTRY|CDS_RESET")
+        }
+
+        fn restore(&mut self, device_name: &str, snapshot: &[u8]) -> Result<(), String> {
+            if snapshot.len() != size_of::<DevModeW>() {
+                return Err("saved DEVMODEW snapshot has an unexpected size".to_owned());
+            }
+            let name: Vec<u16> = device_name.encode_utf16().chain([0]).collect();
+            let mut mode = DevModeW::default();
+            // SAFETY: length matches the destination record exactly; the byte
+            // snapshot originated from a DEVMODEW copied by capture_current.
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    snapshot.as_ptr(),
+                    (&mut mode as *mut DevModeW).cast::<u8>(),
+                    snapshot.len(),
+                );
+            }
+            // SAFETY: mode was restored from a previously returned DEVMODEW.
+            let status = unsafe {
+                ChangeDisplaySettingsExW(
+                    name.as_ptr(),
+                    &mut mode,
+                    ptr::null_mut(),
+                    0x1 | 0x4000_0000,
+                    ptr::null(),
+                )
+            };
+            check_change_status(status, "restore previous mode")
+        }
+    }
+
+    fn requested_devmode(
+        device_name: &str,
+        requested: &DisplayModeRecord,
+    ) -> Result<(Vec<u16>, DevModeW), String> {
+        let name: Vec<u16> = device_name.encode_utf16().chain([0]).collect();
+        let mut mode = DevModeW::default();
+        mode.size = size_of::<DevModeW>() as u16;
+        // SAFETY: initialized record; index was returned by the OS mode query.
+        if unsafe { EnumDisplaySettingsExW(name.as_ptr(), requested.os_mode_index, &mut mode, 0) }
+            == 0
+        {
+            return Err("selected OS display mode is no longer available".to_owned());
+        }
+        if mode.pels_width != requested.width
+            || mode.pels_height != requested.height
+            || mode.bits_per_pixel != requested.bits_per_pixel
+            || mode.display_frequency != requested.refresh_hz
+        {
+            return Err("OS display mode changed since enumeration; refresh the list".to_owned());
+        }
+        Ok((name, mode))
+    }
+
+    fn check_change_status(status: i32, operation: &str) -> Result<(), String> {
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(format!(
+                "ChangeDisplaySettingsExW {operation} returned {status}"
+            ))
+        }
     }
 
     const _: [(); 220] = [(); size_of::<DevModeW>()];
@@ -486,6 +734,153 @@ mod win32 {
 mod tests {
     use super::*;
 
+    #[derive(Default)]
+    struct FakeApply {
+        calls: Vec<String>,
+        fail_test: bool,
+        fail_apply: bool,
+        fail_restore_once: bool,
+    }
+
+    impl DisplayModeApplyBackend for FakeApply {
+        fn capture_current(&mut self, device: &str) -> Result<Vec<u8>, String> {
+            self.calls.push(format!("capture:{device}"));
+            Ok(vec![1, 2, 3])
+        }
+        fn test_mode(&mut self, _device: &str, _mode: &DisplayModeRecord) -> Result<(), String> {
+            self.calls.push("test".to_owned());
+            if self.fail_test {
+                Err("mode rejected".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+        fn apply_mode(&mut self, _device: &str, _mode: &DisplayModeRecord) -> Result<(), String> {
+            self.calls.push("apply".to_owned());
+            if self.fail_apply {
+                Err("apply failed after partial change".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+        fn restore(&mut self, _device: &str, snapshot: &[u8]) -> Result<(), String> {
+            self.calls.push(format!("restore:{}", snapshot.len()));
+            if self.fail_restore_once {
+                self.fail_restore_once = false;
+                Err("restore temporarily failed".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn apply_fixture() -> (DisplayModeCatalog, DisplayModeRecord) {
+        let mode = DisplayModeRecord {
+            os_mode_index: 7,
+            width: 1920,
+            height: 1080,
+            bits_per_pixel: 32,
+            refresh_hz: 120,
+            orientation: 0,
+        };
+        let catalog = DisplayModeCatalog {
+            adapters: vec![DisplayAdapterRecord {
+                device_name: "DISPLAY1".to_owned(),
+                description: "OS display adapter".to_owned(),
+                attached: true,
+                primary: true,
+                monitors: vec![DisplayMonitorRecord {
+                    device_name: "MONITOR0".to_owned(),
+                    description: "OS monitor".to_owned(),
+                    attached: true,
+                    modes: vec![mode.clone()],
+                }],
+            }],
+            errors: Vec::new(),
+        };
+        (catalog, mode)
+    }
+
+    #[test]
+    fn guarded_mode_change_requires_os_enumeration_and_tests_before_apply() {
+        let (catalog, mode) = apply_fixture();
+        let mut session = DisplayModeApplySession::default();
+        let mut backend = FakeApply::default();
+        let mut other = mode.clone();
+        other.refresh_hz = 144;
+        assert!(session
+            .begin(&catalog, "DISPLAY1", &other, 10, &mut backend)
+            .is_err());
+        assert!(backend.calls.is_empty());
+        session
+            .begin(&catalog, "DISPLAY1", &mode, 10, &mut backend)
+            .unwrap();
+        assert_eq!(backend.calls, ["capture:DISPLAY1", "test", "apply"]);
+        assert_eq!(session.seconds_remaining(20), Some(5));
+        assert!(!session.poll_timeout(24, &mut backend).unwrap());
+        assert!(session.poll_timeout(25, &mut backend).unwrap());
+        assert_eq!(backend.calls.last().map(String::as_str), Some("restore:3"));
+    }
+
+    #[test]
+    fn test_failure_prevents_apply_and_confirmation_disarms_revert() {
+        let (catalog, mode) = apply_fixture();
+        let mut session = DisplayModeApplySession::default();
+        let mut backend = FakeApply {
+            fail_test: true,
+            ..FakeApply::default()
+        };
+        assert!(session
+            .begin(&catalog, "DISPLAY1", &mode, 10, &mut backend)
+            .is_err());
+        assert_eq!(backend.calls, ["capture:DISPLAY1", "test"]);
+        backend.fail_test = false;
+        session
+            .begin(&catalog, "DISPLAY1", &mode, 10, &mut backend)
+            .unwrap();
+        session.confirm().unwrap();
+        assert_eq!(session.seconds_remaining(11), None);
+        assert!(!session.poll_timeout(100, &mut backend).unwrap());
+        assert_ne!(backend.calls.last().map(String::as_str), Some("restore:3"));
+    }
+
+    #[test]
+    fn manual_revert_restores_the_captured_mode() {
+        let (catalog, mode) = apply_fixture();
+        let mut session = DisplayModeApplySession::default();
+        let mut backend = FakeApply::default();
+        session
+            .begin(&catalog, "DISPLAY1", &mode, 1, &mut backend)
+            .unwrap();
+        session.revert(&mut backend).unwrap();
+        assert_eq!(session.status, "Previous display mode restored");
+        assert_eq!(backend.calls.last().map(String::as_str), Some("restore:3"));
+    }
+
+    #[test]
+    fn failed_initial_restore_keeps_snapshot_for_timeout_retry() {
+        let (catalog, mode) = apply_fixture();
+        let mut session = DisplayModeApplySession::default();
+        let mut backend = FakeApply {
+            fail_apply: true,
+            fail_restore_once: true,
+            ..FakeApply::default()
+        };
+        assert!(session
+            .begin(&catalog, "DISPLAY1", &mode, 2, &mut backend)
+            .is_err());
+        assert_eq!(session.seconds_remaining(3), Some(14));
+        assert!(session.poll_timeout(17, &mut backend).unwrap());
+        assert_eq!(
+            backend
+                .calls
+                .iter()
+                .filter(|call| call.starts_with("restore:"))
+                .count(),
+            2
+        );
+    }
+
     #[test]
     fn display_mode_lines_preserve_os_reported_resolution_and_hz() {
         let catalog = DisplayModeCatalog {
@@ -499,6 +894,7 @@ mod tests {
                     description: "Panel".to_owned(),
                     attached: true,
                     modes: vec![DisplayModeRecord {
+                        os_mode_index: 0,
                         width: 1920,
                         height: 1080,
                         bits_per_pixel: 32,
@@ -539,6 +935,7 @@ mod tests {
                     description: "OS monitor".to_owned(),
                     attached: true,
                     modes: vec![DisplayModeRecord {
+                        os_mode_index: 0,
                         width: 1280,
                         height: 720,
                         bits_per_pixel: 32,
@@ -584,6 +981,7 @@ mod tests {
                         description: label,
                         attached: seed & 4 != 0,
                         modes: vec![DisplayModeRecord {
+                            os_mode_index: 0,
                             width: seed as u32,
                             height: (seed >> 32) as u32,
                             bits_per_pixel: seed.rotate_left(11) as u32,

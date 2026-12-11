@@ -53,6 +53,10 @@ pub struct GuiState {
     pub display_status: Option<crate::diagnostics::DisplayStatusReport>,
     pub os_display_modes: Option<crate::display_modes::DisplayModeCatalog>,
     pub display_mode_query: crate::display_modes::DisplayModeQuerySlot,
+    pub selected_display_mode_index: usize,
+    pub selected_display_resolution_index: usize,
+    pub selected_display_refresh_index: usize,
+    pub display_mode_apply: crate::display_modes::DisplayModeApplySession,
     pub mock_backend: bool,
     pub profiles: ProfileSet,
     pub unlocks: Vec<String>,
@@ -269,6 +273,119 @@ impl GuiState {
             .map_err(|error| error.to_string())
     }
 
+    pub fn cycle_os_display_mode(&mut self) -> Result<(), String> {
+        let count = self
+            .os_display_modes
+            .as_ref()
+            .map(os_mode_choices)
+            .unwrap_or_default()
+            .len();
+        if count == 0 {
+            return Err("Windows has not reported any selectable display modes".to_owned());
+        }
+        self.selected_display_mode_index = (self.selected_display_mode_index + 1) % count;
+        if let Some(catalog) = self.os_display_modes.clone() {
+            sync_mode_indices(self, &catalog);
+        }
+        self.status = format!(
+            "Selected OS mode {} of {count}",
+            self.selected_display_mode_index + 1
+        );
+        Ok(())
+    }
+
+    pub fn select_os_display_resolution(&mut self, index: usize) -> Result<(), String> {
+        let catalog = self
+            .os_display_modes
+            .as_ref()
+            .ok_or("Windows display mode list is unavailable")?;
+        let values = os_resolutions(catalog);
+        let (width, height) = *values
+            .get(index)
+            .ok_or("resolution selection is outside the OS-reported list")?;
+        let mode = os_mode_choices(catalog)
+            .into_iter()
+            .find(|(_, mode)| mode.width == width && mode.height == height)
+            .ok_or("resolution has no OS-reported modes")?;
+        self.selected_display_resolution_index = index;
+        self.selected_display_mode_index = os_mode_choices(catalog)
+            .iter()
+            .position(|choice| *choice == mode)
+            .ok_or("selected mode disappeared from the current catalog")?;
+        self.selected_display_refresh_index = 0;
+        Ok(())
+    }
+
+    pub fn select_os_display_refresh(&mut self, index: usize) -> Result<(), String> {
+        let catalog = self
+            .os_display_modes
+            .as_ref()
+            .ok_or("Windows display mode list is unavailable")?;
+        let Some((width, height)) = os_resolutions(catalog)
+            .get(self.selected_display_resolution_index)
+            .copied()
+        else {
+            return Err("selected resolution is unavailable".to_owned());
+        };
+        let choices = os_mode_choices(catalog);
+        let selected = choices
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, mode))| mode.width == width && mode.height == height)
+            .nth(index)
+            .map(|(full_index, _)| full_index)
+            .ok_or("refresh rate is outside the OS-reported list")?;
+        self.selected_display_mode_index = selected;
+        self.selected_display_refresh_index = index;
+        Ok(())
+    }
+
+    pub fn begin_os_display_mode_apply<B: crate::display_modes::DisplayModeApplyBackend>(
+        &mut self,
+        now_seconds: u64,
+        backend: &mut B,
+    ) -> Result<(), String> {
+        let catalog = self
+            .os_display_modes
+            .as_ref()
+            .ok_or("Windows display mode list is unavailable")?;
+        let (device, mode) = os_mode_choices(catalog)
+            .get(self.selected_display_mode_index)
+            .cloned()
+            .ok_or("selected OS display mode is unavailable")?;
+        self.display_mode_apply
+            .begin(catalog, &device, &mode, now_seconds, backend)?;
+        self.status = self.display_mode_apply.status.clone();
+        Ok(())
+    }
+
+    pub fn confirm_os_display_mode(&mut self) -> Result<(), String> {
+        self.display_mode_apply.confirm()?;
+        self.status = self.display_mode_apply.status.clone();
+        Ok(())
+    }
+
+    pub fn revert_os_display_mode<B: crate::display_modes::DisplayModeApplyBackend>(
+        &mut self,
+        backend: &mut B,
+    ) -> Result<(), String> {
+        self.display_mode_apply.revert(backend)?;
+        self.status = self.display_mode_apply.status.clone();
+        Ok(())
+    }
+
+    pub fn poll_os_display_revert<B: crate::display_modes::DisplayModeApplyBackend>(
+        &mut self,
+        now_seconds: u64,
+        backend: &mut B,
+    ) -> Result<bool, String> {
+        let reverted = self.display_mode_apply.poll_timeout(now_seconds, backend)?;
+        if reverted {
+            self.status = self.display_mode_apply.status.clone();
+        }
+        Ok(reverted)
+    }
+
     pub fn export_diagnostics(
         &self,
         backend: &mut dyn GpuControlBackend,
@@ -364,11 +481,20 @@ impl GuiState {
                     .unwrap_or_else(|| vec!["Windows CCD display query unavailable".to_owned()]);
                 if let Some(catalog) = &self.os_display_modes {
                     lines.push("OS-reported display modes (read-only; no modes synthesized):".to_owned());
+                    if let Some((device, mode)) = os_mode_choices(catalog).get(self.selected_display_mode_index) {
+                        lines.push(format!("Selected: {device} — {} x {} @ {} Hz, {} bpp", mode.width, mode.height, mode.refresh_hz, mode.bits_per_pixel));
+                    }
                     lines.extend(catalog.lines());
                 } else if self.display_mode_query.pending() {
                     lines.push("Enumerating Windows display devices and supported modes…".to_owned());
                 } else {
                     lines.push("Windows mode list unavailable; no resolutions or refresh rates are assumed.".to_owned());
+                }
+                if let Some(seconds) = self.display_mode_apply.seconds_remaining(monotonic_seconds()) {
+                    lines.push(format!("Confirm mode within {seconds} seconds or it will revert."));
+                }
+                if !self.display_mode_apply.status.is_empty() {
+                    lines.push(self.display_mode_apply.status.clone());
                 }
                 if let Some(topology) = &self.topology {
                     for source in topology.sources.iter().filter(|source| source.active) {
@@ -424,6 +550,9 @@ impl GuiState {
         match self.display_mode_query.take() {
             Some(Ok(catalog)) => {
                 self.os_display_modes = Some(catalog);
+                self.selected_display_mode_index = 0;
+                self.selected_display_resolution_index = 0;
+                self.selected_display_refresh_index = 0;
                 self.status = "OS display mode list refreshed".to_owned();
                 true
             }
@@ -459,6 +588,67 @@ fn render_telemetry(value: Telemetry) -> Vec<String> {
             optional(value.dec_util_pct)
         ),
     ]
+}
+
+fn os_mode_choices(
+    catalog: &crate::display_modes::DisplayModeCatalog,
+) -> Vec<(String, crate::display_modes::DisplayModeRecord)> {
+    catalog
+        .adapters
+        .iter()
+        .filter(|adapter| adapter.attached)
+        .flat_map(|adapter| {
+            adapter
+                .monitors
+                .iter()
+                .filter(|monitor| monitor.attached)
+                .flat_map(move |monitor| {
+                    monitor
+                        .modes
+                        .iter()
+                        .cloned()
+                        .map(move |mode| (adapter.device_name.clone(), mode))
+                })
+        })
+        .collect()
+}
+
+fn os_resolutions(catalog: &crate::display_modes::DisplayModeCatalog) -> Vec<(u32, u32)> {
+    let mut resolutions = Vec::new();
+    for (_, mode) in os_mode_choices(catalog) {
+        if !resolutions.contains(&(mode.width, mode.height)) {
+            resolutions.push((mode.width, mode.height));
+        }
+    }
+    resolutions
+}
+
+fn sync_mode_indices(state: &mut GuiState, catalog: &crate::display_modes::DisplayModeCatalog) {
+    let choices = os_mode_choices(catalog);
+    let Some((_, selected)) = choices.get(state.selected_display_mode_index) else {
+        return;
+    };
+    state.selected_display_resolution_index = os_resolutions(catalog)
+        .iter()
+        .position(|value| *value == (selected.width, selected.height))
+        .unwrap_or(0);
+    let resolutions = os_resolutions(catalog);
+    let Some(resolution) = resolutions.get(state.selected_display_resolution_index) else {
+        return;
+    };
+    state.selected_display_refresh_index = choices
+        .iter()
+        .filter(|(_, mode)| (mode.width, mode.height) == *resolution)
+        .position(|(_, mode)| mode == selected)
+        .unwrap_or(0);
+}
+
+fn monotonic_seconds() -> u64 {
+    static PROCESS_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    PROCESS_START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs()
 }
 
 fn render_display(topology: &DisplayTopology) -> Vec<String> {
@@ -704,11 +894,77 @@ mod win32 {
                 );
             }
         }
+        for (id, label, x) in [
+            (116usize, "Next OS Mode", 300),
+            (117, "Apply Mode", 430),
+            (118, "Keep Mode", 560),
+            (119, "Revert Mode", 690),
+        ] {
+            let class: Vec<u16> = "BUTTON\0".encode_utf16().collect();
+            let text: Vec<u16> = format!("{label}\0").encode_utf16().collect();
+            unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    text.as_ptr(),
+                    0x5000_0000,
+                    x,
+                    602,
+                    124,
+                    30,
+                    hwnd,
+                    id as *mut c_void,
+                    instance,
+                    ptr::null_mut(),
+                );
+            }
+        }
+        for (label, x) in [("Resolution", 245), ("Refresh rate (Hz)", 485)] {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let text: Vec<u16> = format!("{label}\0").encode_utf16().collect();
+            unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    text.as_ptr(),
+                    0x5000_0000,
+                    x,
+                    42,
+                    220,
+                    20,
+                    hwnd,
+                    ptr::null_mut(),
+                    instance,
+                    ptr::null_mut(),
+                );
+            }
+        }
+        for (id, x) in [(120usize, 245), (121, 485)] {
+            let class: Vec<u16> = "COMBOBOX\0".encode_utf16().collect();
+            unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    ptr::null(),
+                    0x5000_0003 | 0x0020_0000,
+                    x,
+                    64,
+                    220,
+                    180,
+                    hwnd,
+                    id as *mut c_void,
+                    instance,
+                    ptr::null_mut(),
+                );
+            }
+        }
+        refresh_display_controls(hwnd, state_window);
         unsafe {
             ShowWindow(hwnd, 1);
             UpdateWindow(hwnd);
             SetFocus(hwnd);
             SetTimer(hwnd, 2, 1000, None);
+            SetTimer(hwnd, 3, 1000, None);
             if state.auto_refresh {
                 SetTimer(hwnd, 1, 1000, None);
             }
@@ -756,7 +1012,12 @@ mod win32 {
                             }
                         }
                     }
-                    101 => with_backend(state.mock_backend, |backend| state.refresh(backend)),
+                    101 => {
+                        with_backend(state.mock_backend, |backend| state.refresh(backend));
+                        if let Err(error) = state.display_mode_query.start(hwnd as usize) {
+                            state.status = error;
+                        }
+                    }
                     102 => {
                         state.auto_refresh = !state.auto_refresh;
                         unsafe {
@@ -809,6 +1070,81 @@ mod win32 {
                         }
                         Err(error) => state.status = error.to_string(),
                     },
+                    116 => match state.cycle_os_display_mode() {
+                        Ok(()) => refresh_display_controls(hwnd, state),
+                        Err(error) => state.status = error,
+                    },
+                    117 => {
+                        #[cfg(windows)]
+                        match state.begin_os_display_mode_apply(
+                            super::monotonic_seconds(),
+                            &mut crate::display_modes::WindowsModeApplyBackend,
+                        ) {
+                            Ok(()) => {
+                                let prompt: Vec<u16> = "Keep this display mode? Select Yes within 15 seconds to keep it. Windows will restore the previous mode automatically when the timer expires.\0".encode_utf16().collect();
+                                let title: Vec<u16> =
+                                    "Confirm display mode\0".encode_utf16().collect();
+                                // SAFETY: window is valid during WM_COMMAND and strings are terminated.
+                                let answer = unsafe {
+                                    MessageBoxW(
+                                        hwnd,
+                                        prompt.as_ptr(),
+                                        title.as_ptr(),
+                                        0x0000_0024 | 0x0000_0100,
+                                    )
+                                };
+                                if answer == 6 {
+                                    if let Err(error) = state.confirm_os_display_mode() {
+                                        state.status = error;
+                                    }
+                                } else if let Err(error) = state.revert_os_display_mode(
+                                    &mut crate::display_modes::WindowsModeApplyBackend,
+                                ) {
+                                    state.status = error;
+                                }
+                            }
+                            Err(error) => state.status = error,
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            state.status = "Mode apply is only available on Windows".to_owned();
+                        }
+                    }
+                    118 => match state.confirm_os_display_mode() {
+                        Ok(()) => {}
+                        Err(error) => state.status = error,
+                    },
+                    119 => {
+                        #[cfg(windows)]
+                        match state.revert_os_display_mode(
+                            &mut crate::display_modes::WindowsModeApplyBackend,
+                        ) {
+                            Ok(()) => {}
+                            Err(error) => state.status = error,
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            state.status = "Mode revert is only available on Windows".to_owned();
+                        }
+                    }
+                    120 if ((wparam >> 16) & 0xffff) == 1 => {
+                        let index = unsafe { SendMessageW(GetDlgItem(hwnd, 120), 0x0147, 0, 0) };
+                        if index >= 0 {
+                            if let Err(error) = state.select_os_display_resolution(index as usize) {
+                                state.status = error;
+                            }
+                            refresh_display_controls(hwnd, state);
+                        }
+                    }
+                    121 if ((wparam >> 16) & 0xffff) == 1 => {
+                        let index = unsafe { SendMessageW(GetDlgItem(hwnd, 121), 0x0147, 0, 0) };
+                        if index >= 0 {
+                            if let Err(error) = state.select_os_display_refresh(index as usize) {
+                                state.status = error;
+                            }
+                            refresh_display_controls(hwnd, state);
+                        }
+                    }
                     _ => {}
                 }
                 unsafe {
@@ -819,6 +1155,7 @@ mod win32 {
             WM_DISPLAY_MODE_COMPLETE if !state_ptr.is_null() => {
                 let state = unsafe { &mut *state_ptr };
                 if state.poll_display_mode_query() {
+                    refresh_display_controls(hwnd, state);
                     unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
                 }
                 0
@@ -829,6 +1166,7 @@ mod win32 {
                     .display_mode_query
                     .expire_after(std::time::Duration::from_secs(10));
                 if state.poll_display_mode_query() {
+                    refresh_display_controls(hwnd, state);
                     unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
                 }
                 0
@@ -841,6 +1179,18 @@ mod win32 {
                 unsafe {
                     InvalidateRect(hwnd, ptr::null(), 0);
                 }
+                0
+            }
+            WM_TIMER if !state_ptr.is_null() && wparam == 3 => {
+                let state = unsafe { &mut *state_ptr };
+                #[cfg(windows)]
+                if let Err(error) = state.poll_os_display_revert(
+                    super::monotonic_seconds(),
+                    &mut crate::display_modes::WindowsModeApplyBackend,
+                ) {
+                    state.status = error;
+                }
+                unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
                 0
             }
             WM_LBUTTONDOWN if !state_ptr.is_null() => {
@@ -955,9 +1305,22 @@ mod win32 {
                 0
             }
             WM_DESTROY => {
+                #[cfg(windows)]
+                if unsafe {
+                    !state_ptr.is_null()
+                        && (*state_ptr)
+                            .display_mode_apply
+                            .seconds_remaining(super::monotonic_seconds())
+                            .is_some()
+                } {
+                    let state = unsafe { &mut *state_ptr };
+                    let _ = state
+                        .revert_os_display_mode(&mut crate::display_modes::WindowsModeApplyBackend);
+                }
                 unsafe {
                     KillTimer(hwnd, 1);
                     KillTimer(hwnd, 2);
+                    KillTimer(hwnd, 3);
                     PostQuitMessage(0);
                 }
                 0
@@ -981,6 +1344,70 @@ mod win32 {
             SetTextColor(dc, GetSysColor(8));
             SetBkMode(dc, 1);
             TextOutW(dc, x, y, wide.as_ptr(), wide.len() as i32);
+        }
+    }
+
+    fn refresh_display_controls(hwnd: Hwnd, state: &GuiState) {
+        let resolutions = state
+            .os_display_modes
+            .as_ref()
+            .map(super::os_resolutions)
+            .unwrap_or_default();
+        let resolution_labels = resolutions
+            .iter()
+            .map(|(width, height)| format!("{width} x {height}"))
+            .collect::<Vec<_>>();
+        set_combo_items(
+            hwnd,
+            120,
+            &resolution_labels,
+            state.selected_display_resolution_index,
+        );
+
+        let refresh_labels = state
+            .os_display_modes
+            .as_ref()
+            .and_then(|catalog| {
+                let resolution = resolutions.get(state.selected_display_resolution_index)?;
+                Some(
+                    super::os_mode_choices(catalog)
+                        .into_iter()
+                        .filter(|(_, mode)| (mode.width, mode.height) == *resolution)
+                        .map(|(_, mode)| {
+                            let rate = if mode.refresh_hz == 0 {
+                                "OS default/unspecified".to_owned()
+                            } else {
+                                format!("{} Hz", mode.refresh_hz)
+                            };
+                            format!(
+                                "{rate} — {} bpp, orientation {}",
+                                mode.bits_per_pixel, mode.orientation
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or_default();
+        set_combo_items(
+            hwnd,
+            121,
+            &refresh_labels,
+            state.selected_display_refresh_index,
+        );
+    }
+
+    fn set_combo_items(hwnd: Hwnd, id: usize, items: &[String], selected: usize) {
+        let combo = unsafe { GetDlgItem(hwnd, id as i32) };
+        if combo.is_null() {
+            return;
+        }
+        unsafe { SendMessageW(combo, 0x014b, 0, 0) };
+        for item in items {
+            let wide: Vec<u16> = item.encode_utf16().chain([0]).collect();
+            unsafe { SendMessageW(combo, 0x0143, 0, wide.as_ptr() as isize) };
+        }
+        if selected < items.len() {
+            unsafe { SendMessageW(combo, 0x014e, selected, 0) };
         }
     }
 
@@ -1034,6 +1461,9 @@ mod win32 {
         fn ShowWindow(hwnd: Hwnd, command: i32) -> i32;
         fn UpdateWindow(hwnd: Hwnd) -> i32;
         fn SetFocus(hwnd: Hwnd) -> Hwnd;
+        fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
+        fn SendMessageW(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> Lresult;
         fn GetSysColor(index: i32) -> u32;
         fn GetMessageW(message: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
         fn TranslateMessage(message: *const Msg) -> i32;
@@ -1112,7 +1542,7 @@ mod tests {
 
     #[test]
     fn display_page_renders_only_supplied_os_mode_records() {
-        let state = GuiState {
+        let mut state = GuiState {
             page: NavPage::Display,
             os_display_modes: Some(crate::display_modes::DisplayModeCatalog {
                 adapters: vec![crate::display_modes::DisplayAdapterRecord {
@@ -1124,13 +1554,24 @@ mod tests {
                         device_name: "MONITOR1".to_owned(),
                         description: "Attached panel".to_owned(),
                         attached: true,
-                        modes: vec![crate::display_modes::DisplayModeRecord {
-                            width: 1600,
-                            height: 900,
-                            bits_per_pixel: 32,
-                            refresh_hz: 60,
-                            orientation: 0,
-                        }],
+                        modes: vec![
+                            crate::display_modes::DisplayModeRecord {
+                                os_mode_index: 0,
+                                width: 1600,
+                                height: 900,
+                                bits_per_pixel: 32,
+                                refresh_hz: 60,
+                                orientation: 0,
+                            },
+                            crate::display_modes::DisplayModeRecord {
+                                os_mode_index: 1,
+                                width: 1600,
+                                height: 900,
+                                bits_per_pixel: 32,
+                                refresh_hz: 120,
+                                orientation: 0,
+                            },
+                        ],
                     }],
                 }],
                 errors: Vec::new(),
@@ -1145,6 +1586,12 @@ mod tests {
         assert!(lines
             .iter()
             .any(|line| line.contains("no modes synthesized")));
+        state.select_os_display_resolution(0).unwrap();
+        state.select_os_display_refresh(1).unwrap();
+        let selected = state.render_page().lines;
+        assert!(selected
+            .iter()
+            .any(|line| line.contains("Selected: DISPLAY1 — 1600 x 900 @ 120 Hz")));
     }
 
     #[test]
