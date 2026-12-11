@@ -168,6 +168,35 @@ fn determinism_byte_identical() {
 }
 
 #[test]
+fn latch_address_enables_visibility_and_commit_data() {
+    // [V] Fresh presenter: no latched address (commit data false) and
+    // TRUE visibility rejected (NullAddress). After latching a scanout
+    // address both pass; clearing the latch (address 0) closes the
+    // data again. This predicate is observability only (P-GLM-16);
+    // it must never gate the CommitVidPn NTSTATUS.
+    let mut p = Presenter::new(0x100, 2200, 1125, 1080);
+    assert!(!commit_ready(&p.sources, 0));
+    assert!(!commit_ready(&p.sources, D3DDDI_ID_ALL));
+    assert_eq!(p.set_visibility(0, true), Err(PresentError::NullAddress));
+
+    p.latch_address(0, 2, 0x1000_0000).unwrap();
+    assert!(commit_ready(&p.sources, 0));
+    assert!(commit_ready(&p.sources, D3DDDI_ID_ALL));
+    assert_eq!(p.set_visibility(0, true), Ok(()));
+    assert!(p.sources[0].visible);
+
+    p.latch_address(0, 2, 0).unwrap();
+    assert!(!commit_ready(&p.sources, 0));
+    assert_eq!(p.set_visibility(0, true), Err(PresentError::NullAddress));
+
+    // Out-of-table sources are never ready and latch fails closed.
+    assert!(!commit_ready(&p.sources, 7));
+    assert_eq!(p.latch_address(7, 0, 0x1000), Err(PresentError::BadSource));
+    // Hiding never requires an address.
+    assert_eq!(p.set_visibility(0, false), Ok(()));
+}
+
+#[test]
 fn mpo_caps_single_plane() {
     let caps = query_hw_caps();
     assert_eq!(caps.max_planes, 1);

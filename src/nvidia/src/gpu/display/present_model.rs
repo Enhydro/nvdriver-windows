@@ -111,6 +111,33 @@ pub struct MpoCaps {
     pub max_queued_flips: u8,
 }
 
+/// `D3DDDI_ID_ALL` sentinel for "all sources" in
+/// `DXGKARG_COMMITVIDPN.AffectedVidPnSourceId` (public D3DDDI ID
+/// convention: all-ones).
+pub const D3DDDI_ID_ALL: u32 = u32::MAX;
+
+/// Commit-time data for `DxgkDdiCommitVidPn`: whether the affected
+/// source already has a latched nonzero scanout address. OBSERVABILITY
+/// ONLY — per Microsoft Learn, `DxgkDdiCommitVidPn` validates the
+/// VidPN topology (monitor connectivity under `D3DKMDT_MCC_ENFORCE`),
+/// and `DxgkDdiSetVidPnSourceAddress` is only called afterwards with
+/// primaries that fit the committed topology, so address readiness
+/// must never gate the commit status. `D3DDDI_ID_ALL` resolves to
+/// source 0 (this model's single-source wiring). Sources beyond the
+/// table report false.
+pub const fn commit_ready(sources: &[SourceState; MAX_SOURCES], affected: u32) -> bool {
+    let id = if affected == D3DDDI_ID_ALL {
+        0
+    } else {
+        affected
+    };
+    match id {
+        0 => sources[0].programmed_address != 0,
+        1 => sources[1].programmed_address != 0,
+        _ => false,
+    }
+}
+
 pub const fn query_hw_caps() -> MpoCaps {
     MpoCaps {
         max_planes: 1,
@@ -209,6 +236,23 @@ impl Presenter {
             Some(s) => Ok(s),
             None => Err(PresentError::BadSource),
         }
+    }
+
+    /// Latch the scanout address handed over by
+    /// `DxgkDdiSetVidPnSourceAddress` bookkeeping. This is metadata
+    /// only (no hardware is programmed here); it is what makes a later
+    /// `set_visibility(true)` and `commit_ready` pass the blink rule.
+    /// Address 0 clears the latch (nothing programmed).
+    pub fn latch_address(
+        &mut self,
+        id: u32,
+        segment: u32,
+        address: u64,
+    ) -> Result<(), PresentError> {
+        let s = self.source_mut(id)?;
+        s.programmed_address = address;
+        s.programmed_segment = segment;
+        Ok(())
     }
 
     /// Blink rule 1 helper: visible requires a programmed nonzero address.
