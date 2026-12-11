@@ -5,6 +5,7 @@ pub mod ada_tensor_unlock;
 pub mod channel_alloc_model;
 pub mod chip_arch;
 pub mod display;
+pub mod engine_push_model;
 pub mod fan_cooler;
 pub mod fsp;
 pub mod ga10x_boot;
