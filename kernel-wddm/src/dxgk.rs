@@ -4378,10 +4378,9 @@ unsafe extern "system" fn dxgk_ddi_present_to_hw_queue(
     // shows whether DWM/WARP presents take this path at all.
     static PRES_HWQ_LOG: AtomicU32 = AtomicU32::new(0);
     if PRES_HWQ_LOG.fetch_add(1, Ordering::Relaxed) < 6 {
-        // SAFETY: `args` is non-null (checked above) and points at the
-        // dxgkrnl-owned DXGKARG_PRESENTTOHWQUEUE. Its exact layout is not
-        // mirrored in nv-win-abi, so these are best-effort unaligned u64
-        // reads of the first 0x20 bytes, used only for klog diagnostics.
+        // Layout of DXGKARG_PRESENTTOHWQUEUE is not mirrored in nv-win-abi;
+        // best-effort unaligned u64 reads of the first 0x20 bytes, diagnostics only.
+        // SAFETY: `args` is non-null (checked above) and dxgkrnl-owned.
         let q = |o: usize| unsafe { args.cast::<u8>().add(o).cast::<u64>().read_unaligned() };
         klog::record(b"PresHwQ", q(0x00), q(0x08), q(0x10), q(0x18));
     }
