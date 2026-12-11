@@ -826,11 +826,7 @@ fn fuzz_shader_vm_cb_mrt_and_transcendentals() {
         };
         let mut backing = vec![0x80u8; 8 * 8 * 4];
         let texture = bind(8, 8, 32, Format::B8G8R8A8, &mut backing).ok();
-        let bind = SampleBind {
-            texture: texture.as_ref(),
-            filter: rng.byte(),
-            address: rng.byte(),
-        };
+        let bind = SampleBind::legacy(texture.as_ref(), rng.byte(), rng.byte());
         let budget = [0u32, 1, 2, 100, u32::MAX][rng.below(5)];
         match run(&program, &mut files, &bind, budget) {
             Ok(Stop::Return) | Ok(Stop::Discard) => {}
@@ -875,11 +871,7 @@ fn fuzz_shader_vm_cb_mrt_and_transcendentals() {
             icb: &[],
             x: &mut x,
         };
-        let bind = SampleBind {
-            texture: None,
-            filter: 0,
-            address: 0,
-        };
+        let bind = SampleBind::legacy(None, 0, 0);
         let _ = run(&[inst], &mut files, &bind, 4);
         o[0]
     };

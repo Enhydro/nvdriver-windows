@@ -1,5 +1,8 @@
 # nvdriver-windows: agent rules
 
+> [!IMPORTANT]
+> **STRICT CLEAN-ROOM RULE (Zero Proprietary NVIDIA Code):** Agents must NEVER read, inspect, reference, decompile, or copy from proprietary NVIDIA code, proprietary SDK headers, closed-source binaries (`.sys`/`.dll`/`.exe`/`.bin`/`.fw`), `~/nvdriver-ref/stock-windows/`, `~/nvdriver-ref/ghidra-*`, `~/nvdriver-ref/vbios/`, `C:\Users\Eric\nvdriver-ref\`, or disassembled/decompiled output (`FUN_*`, `LAB_*`, `__int64`). Use ONLY open-source `open-gpu-kernel-modules` (MIT/GPLv2), `linux-nouveau`, `nvdriver`, public industry specifications, public Microsoft WDK / Windows Learn docs, and existing clean-room files in this repository.
+
 These rules apply to every agent and subagent working in this directory. Put them in every subagent brief that could touch hardware, the original NVIDIA Windows driver, or driver logic. They mirror [`nvdriver/nvdriver`](https://github.com/nvdriver/nvdriver) so `nvdriver` contributors can move seamlessly between Linux and Windows driver development.
 
 ## Repository Layout Map (Aligned 1:1 with `nvdriver`)
@@ -49,6 +52,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/SIM_GPU_MODEL.md](docs/SIM_GPU_MODEL.md) — pure deterministic offline fake-GPU / fake-GSP execution oracle (`SimGpuPlatform`).
 - [docs/PRE_GSP_EXEC_MODEL.md](docs/PRE_GSP_EXEC_MODEL.md) — pure Pre-GSP Maxwell..Turing channel, MMU, RAMFC, runlist, and unlock bring-up model.
 - [docs/VIDEO_ENGINE_MODEL.md](docs/VIDEO_ENGINE_MODEL.md) — pure NVENC/NVDEC/OFA capability matrix, session allocator, and unlock-parity model.
+- [docs/NVML_POLICY_MODEL.md](docs/NVML_POLICY_MODEL.md) — pure NVML/nvidia-smi policy, P-state, power/thermal limits, and ECC reporting model.
 - [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md) — deterministic decoder/model fuzz suites (`tools/run_fuzz_suite.sh`).
 - [docs/TASKMGR_GPU_TELEMETRY.md](docs/TASKMGR_GPU_TELEMETRY.md) — Task Manager GPU telemetry sources, WDDM contracts, and current KMD gaps.
 
