@@ -1607,86 +1607,6 @@
     },
     {
       "file": "src/common/abi/src/wddm.rs",
-      "kind": "assert",
-      "text": "assert!(KmdCudaUvaRange::decode(&bytes[..20]).is_err());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "assert",
-      "text": "assert!(reply.encode(&mut out[..20]).is_err());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "assert",
-      "text": "assert_eq!(KmdCudaUvaRange::SIZE, 0x15);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "assert",
-      "text": "assert_eq!(offset_of!(KmdCudaUvaRange, reserved), 1);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "assert",
-      "text": "assert_eq!(offset_of!(KmdCudaUvaRange, va_end_le), 13);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "assert",
-      "text": "assert_eq!(offset_of!(KmdCudaUvaRange, va_start_le), 5);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "assert",
-      "text": "assert_eq!(offset_of!(KmdCudaUvaRange, valid), 0);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "assert",
-      "text": "assert_eq!(out, bytes);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "assert",
-      "text": "assert_eq!(reply.va_end(), 0x0000_7000_0000_0000);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "assert",
-      "text": "assert_eq!(reply.va_start(), 0x0000_0100_0000_0000);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "assert",
-      "text": "assert_eq!(reply.valid, 1);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "assert",
-      "text": "assert_eq!(size_of::<KmdCudaUvaRange>(), 0x15);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "adapter_name.copy_from_slice(&bytes[0x50..0x90]);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "after.copy_from_slice(&bytes[0x18..0x24]);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "before.copy_from_slice(&bytes[..0x0c]);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "branch_name.copy_from_slice(&bytes[0x10..0x50]);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
       "kind": "copy_from_slice",
       "text": "bytes[..0x0c].copy_from_slice(&self.reserved_before_location);"
     },
@@ -1777,21 +1697,6 @@
     },
     {
       "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "data.copy_from_slice(&bytes[0x28..0xb8]);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "reserved.copy_from_slice(&bytes[1..6]);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "s.copy_from_slice(&bytes[0x10..0x24]);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
       "kind": "index_overflow",
       "text": "bytes[0x14 + i * 4..0x18 + i * 4].copy_from_slice(&v.to_le_bytes());"
     },
@@ -1829,16 +1734,6 @@
       "file": "src/common/abi/src/wddm.rs",
       "kind": "index_overflow",
       "text": "bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "unwrap",
-      "text": "let reply = KmdCudaUvaRange::decode(&bytes).unwrap();"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "unwrap",
-      "text": "reply.encode(&mut out).unwrap();"
     },
     {
       "file": "src/nvidia/src/fence_tracker.rs",
@@ -1926,6 +1821,56 @@
       "text": "word[j] = *src;"
     },
     {
+      "file": "src/nvidia/src/gpu/display/edid.rs",
+      "kind": "index",
+      "text": "cta.dtds[cta.dtd_count] = Some(d);"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/edid.rs",
+      "kind": "index",
+      "text": "cta.vics[cta.vic_count] = vic;"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/edid.rs",
+      "kind": "index",
+      "text": "descriptors[d] = parse_descriptor(buf, off)?;"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/edid.rs",
+      "kind": "index",
+      "text": "if b != EDID_HEADER_MAGIC[i] {"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/edid.rs",
+      "kind": "index",
+      "text": "if let Descriptor::Detailed(d) = base.descriptors[i] {"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/edid.rs",
+      "kind": "index",
+      "text": "if let Descriptor::MonitorName(n) = base.descriptors[i] {"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/edid.rs",
+      "kind": "index",
+      "text": "mask[word] |= 1u64 << shift;"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/edid.rs",
+      "kind": "index",
+      "text": "out[i] = byte_at(buf, src)?;"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/edid.rs",
+      "kind": "index",
+      "text": "standard[i] = decode_standard_timing(b0, b1);"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/evo_bringup.rs",
+      "kind": "index",
+      "text": "arm_slot(self.platform, slots[kind.index()].slot.dma, kind)?;"
+    },
+    {
       "file": "src/nvidia/src/gpu/display/evo_bringup.rs",
       "kind": "index",
       "text": "if let Some(dma) = self.resources.push[idx].take() {"
@@ -1958,7 +1903,7 @@
     {
       "file": "src/nvidia/src/gpu/display/evo_bringup.rs",
       "kind": "index",
-      "text": "let dma = slots[kind.index()].slot.dma;"
+      "text": "let dma = plan.slots[kind.index()].slot.dma;"
     },
     {
       "file": "src/nvidia/src/gpu/display/evo_bringup.rs",
@@ -2014,11 +1959,6 @@
       "file": "src/nvidia/src/gpu/display/evo_bringup.rs",
       "kind": "slice",
       "text": ".any(|(index, h)| *h == 0 || distinct[..index].contains(h))"
-    },
-    {
-      "file": "src/nvidia/src/gpu/display/evo_bringup.rs",
-      "kind": "slice",
-      "text": ".write_dwords(push, byte_offset, &notify.setup[..notify.setup_count])"
     },
     {
       "file": "src/nvidia/src/gpu/display/evo_core.rs",
@@ -2099,6 +2039,56 @@
       "file": "src/nvidia/src/gpu/display/mod.rs",
       "kind": "slice",
       "text": "out[..n].copy_from_slice(&self.edid_block0[offset..offset + n]);"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mode_list.rs",
+      "kind": "index",
+      "text": "buf[n] = b'0' + (v % 10) as u8;"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mode_list.rs",
+      "kind": "index",
+      "text": "if let Descriptor::Detailed(d) = &base.descriptors[i] {"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mode_list.rs",
+      "kind": "index",
+      "text": "if let Some(st) = base.standard[s] {"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mode_list.rs",
+      "kind": "index",
+      "text": "let bits = base.established[byte];"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mode_list.rs",
+      "kind": "index",
+      "text": "let m = match list.modes[i] {"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mode_list.rs",
+      "kind": "index",
+      "text": "match self.modes[i] {"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mode_list.rs",
+      "kind": "index",
+      "text": "match self.modes[i] {"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mode_list.rs",
+      "kind": "index",
+      "text": "self.modes[i] = Some(nm);"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mode_list.rs",
+      "kind": "index",
+      "text": "self.modes[idx]"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mode_list.rs",
+      "kind": "index",
+      "text": "self.modes[self.len] = Some(mode);"
     },
     {
       "file": "src/nvidia/src/gpu/display/scanout_plan.rs",
@@ -3087,17 +3077,17 @@
     }
   ],
   "totals": {
-    "assert": 211,
-    "copy_from_slice": 77,
+    "assert": 199,
+    "copy_from_slice": 70,
     "expect": 0,
-    "index": 70,
+    "index": 90,
     "index_overflow": 123,
     "panic": 0,
-    "slice": 32,
+    "slice": 31,
     "todo": 0,
     "unimplemented": 0,
     "unreachable": 0,
-    "unwrap": 104
+    "unwrap": 102
   },
   "version": 1
 }
