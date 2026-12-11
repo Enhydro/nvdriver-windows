@@ -129,6 +129,14 @@ reconciled to this same order before a kernel implementation starts.
 | 7. Arm real vblank and expose | `dxgk.rs` G5-4 + G5-5 | After successful update and verified active/awake head, enable the proven display stall vector/head timing bit, latch/ack in ISR, queue a fixed snapshot, then DPC maps head→source→target and calls `DxgkCbNotifyInterrupt(CRTC_VSYNC)` / `DxgkCbNotifyDpc`. Complete a flip only from hardware-correlated notifier/latch data. | Unknown MSI-X vector (OQ-2), no validated address/notifier latch source (OQ-3), no head AWAKE, wrong source/target mapping, or event storm. Keep the chain disarmed. |
 | 8. Commit/flip lifecycle | `dxgk.rs` + `ScanoutSession` | `CommitVidPn` records generation; residency and address DDIs update the session; visibility is idempotent and only lights a resident, latched source; present is accepted only when its allocation/adapter arguments are proven. Maintain truthful per-node fence completion. | Do not report synthetic scanout, vblank, flip, or fence completion. On a transient unready state, follow the WDK contract and defer hardware work; never invent a success event. |
 
+**Current readback limit [A].** The connector diagnostic now issues the
+read-only `DP_GET_CAPS` only after `SPECIFIC_OR_GET_INFO` succeeds and
+identifies a DP-A SOR. It records RM status, maximum link rate, DP versions,
+UHBR support, and FEC support. This does not establish the source lane-count
+limit, sink DPCD capabilities, or a selected EDID timing. Until those values
+are read and validated, the KMD must refuse G5-3 plan construction rather
+than supply fixture defaults or guessed `SequenceInputs`.
+
 ### Field invariants at the KMD seam
 
 - The `Route` handed to `evo_method_stream` is derived from successful
