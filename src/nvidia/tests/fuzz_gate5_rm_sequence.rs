@@ -34,7 +34,7 @@ impl XorShift {
     }
 }
 
-const ALL_KINDS: [StepKind; 33] = [
+const ALL_KINDS: [StepKind; 35] = [
     StepKind::AllocDisplayCommon,
     StepKind::AllocNvc670Display,
     StepKind::GetNumHeads,
@@ -67,7 +67,9 @@ const ALL_KINDS: [StepKind; 33] = [
     StepKind::NotifyLtEnd,
     StepKind::AuxPostLtAdjust,
     StepKind::ConfigureFec,
+    StepKind::DpConfigStream,
     StepKind::RbAuxSinkPowerD3,
+    StepKind::RbDpConfigStreamDisable,
 ];
 
 fn random_inputs(rng: &mut XorShift) -> SequenceInputs {
@@ -170,6 +172,7 @@ fn fuzz_planner_invariants() {
                     | StepKind::RbAuxSinkPowerD3
                     | StepKind::NotifyLtEnd
                     | StepKind::ConfigureFec
+                    | StepKind::RbDpConfigStreamDisable
             ));
             assert_eq!(min_gate(s.kind), Gate::Gate5);
         }

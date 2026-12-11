@@ -89,6 +89,10 @@ pub const CMD_DP_CONFIGURE_FEC: u32 = 0x73137a;
 /// `NV0073_CTRL_CMD_DP_AUXCH_CTRL` (`ctrl0073dp.h:151`); 48 B (abi codec
 /// `DpAuxchCtrl`). Host sink configuration/status only — never trains.
 pub const CMD_DP_AUXCH_CTRL: u32 = 0x731341;
+/// `NV0073_CTRL_CMD_DP_CONFIG_STREAM` (`ctrl0073dp.h:1473`); 84 B. SST
+/// stream params after training, before the core update (nouveau
+/// `nouveau_dp_train` then `nv50_sor_dp_watermark_sst`).
+pub const CMD_DP_CONFIG_STREAM: u32 = 0x731362;
 
 /// DPCD `SET_POWER` register (`dpcd.h:993`); D0_NORMAL=1, D3_PWRDWN=2
 /// (`dpcd.h:996-997`). Written via AUX by DPLib `setPowerState`
@@ -167,6 +171,7 @@ pub enum StepKind {
     DpCtrlTrain,
     NotifyLtEnd,
     AuxPostLtAdjust,
+    DpConfigStream,
     SorFlushExit,
     MainLinkPowerUp,
     ConfigureFec,
@@ -182,6 +187,7 @@ pub enum StepKind {
     RbDpCtrlDisableLinkConfig,
     RbSorFlushExit,
     RbAuxSinkPowerD3,
+    RbDpConfigStreamDisable,
 }
 
 /// DP_CTRL training-type flag selection (`dp_evoadapter.cpp:1400-1404`;
@@ -280,6 +286,7 @@ pub const fn step_cmd(kind: StepKind) -> u32 {
         StepKind::DisarmLightweightSupervisor => CMD_SYSTEM_ARM_LIGHTWEIGHT_SUPERVISOR,
         StepKind::NotifyLtStart | StepKind::NotifyLtEnd => CMD_DP_NOTIFY_LT,
         StepKind::ConfigureFec => CMD_DP_CONFIGURE_FEC,
+        StepKind::DpConfigStream | StepKind::RbDpConfigStreamDisable => CMD_DP_CONFIG_STREAM,
         StepKind::AuxSinkPowerD0 | StepKind::AuxPostLtAdjust | StepKind::RbAuxSinkPowerD3 => {
             CMD_DP_AUXCH_CTRL
         }
@@ -328,6 +335,8 @@ fn get_u32(b: &[u8], off: usize) -> u32 {
 pub const ASSIGN_SOR_AUDIO_DEFAULT: u32 = 0;
 /// `NV0073_CTRL_DFP_SOR_TYPE_SINGLE` (`ctrl0073dfp.h:535`).
 pub const SOR_TYPE_SINGLE: u32 = 1;
+/// `NV0073_CTRL_DFP_SOR_TYPE_2H1OR_PRIMARY` (`ctrl0073dfp.h:536`).
+pub const SOR_TYPE_PRIMARY: u32 = 2;
 /// `NV0073_CTRL_DFP_FLAGS_SIGNAL_DISPLAYPORT` (`ctrl0073dfp.h:140`).
 pub const DFP_SIGNAL_DP: u32 = 3;
 /// `NV0073_CTRL_DP_MAIN_LINK_CTRL_POWER_STATE_POWERDOWN` (`ctrl0073dp.h:1056`).
@@ -433,6 +442,19 @@ impl DfpAssignSorParams {
         }
         m
     }
+    /// Tagged readback `(displayMask, sorType)` per SOR index from
+    /// `sorAssignListWithTag` (offset 40, 8 B entries, `ctrl0073dfp.h:529-539`).
+    pub fn tagged_assignments(bytes: &[u8]) -> [(u32, u32); MAX_SORS] {
+        let mut out = [(0u32, 0u32); MAX_SORS];
+        let mut i = 0;
+        while i < MAX_SORS {
+            if let Some(slot) = out.get_mut(i) {
+                *slot = (get_u32(bytes, 40 + i * 8), get_u32(bytes, 40 + i * 8 + 4));
+            }
+            i += 1;
+        }
+        out
+    }
     /// True iff any assigned mask carries `display_id`'s bit.
     pub fn covers_display(bytes: &[u8], display_id: u32) -> bool {
         if display_id == 0 {
@@ -449,8 +471,86 @@ impl DfpAssignSorParams {
     }
 }
 
+/// Why ASSIGN_SOR readback could not be turned into a route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssignRouteError {
+    /// No tagged entry carries this displayId bit.
+    DisplayNotAssigned,
+    /// A matching entry exists but is neither SINGLE nor PRIMARY.
+    NoSingleOrPrimarySor,
+}
+
+/// SOR index assigned to `display_id` from the tagged ASSIGN_SOR readback
+/// (X8 glue). Prefers a SINGLE SOR, else the 2H1OR PRIMARY entry.
+pub fn assigned_sor_index(bytes: &[u8], display_id: u32) -> Result<u32, AssignRouteError> {
+    if display_id == 0 {
+        return Err(AssignRouteError::DisplayNotAssigned);
+    }
+    let tagged = DfpAssignSorParams::tagged_assignments(bytes);
+    let mut primary: Option<u32> = None;
+    for (i, &(mask, ty)) in tagged.iter().enumerate() {
+        if mask & display_id == 0 {
+            continue;
+        }
+        if ty == SOR_TYPE_SINGLE {
+            return Ok(i as u32);
+        }
+        if ty == SOR_TYPE_PRIMARY && primary.is_none() {
+            primary = Some(i as u32);
+        }
+    }
+    match primary {
+        Some(i) => Ok(i),
+        None => {
+            if tagged.iter().any(|&(m, _)| m & display_id != 0) {
+                Err(AssignRouteError::NoSingleOrPrimarySor)
+            } else {
+                Err(AssignRouteError::DisplayNotAssigned)
+            }
+        }
+    }
+}
+
+/// DP protocol for an assigned SOR's link, mirroring nouveau
+/// (`dispnv50/disp.c`: `(link & 1) ? DP_A : DP_B`, link in {1,2}):
+/// link 1 -> A, link 2 -> B.
+pub fn dp_protocol_from_sor_link(link: u32) -> super::evo_method_stream::DpProtocol {
+    use super::evo_method_stream::DpProtocol;
+    if link & 1 != 0 {
+        DpProtocol::A
+    } else {
+        DpProtocol::B
+    }
+}
+
+/// `dpLink` field (0=A, 1=B, `ctrl0073dp.h:1438`) for CONFIG_STREAM.
+pub const fn dp_link_b_from_sor_link(link: u32) -> bool {
+    link & 1 == 0
+}
+
+/// X8 glue: turn an ASSIGN_SOR readback into `(route.sor, route.protocol)`
+/// for `evo_method_stream::Route`. `sor_links[i]` is SOR i's DP link
+/// (1 or 2) from the caller's OR readback (DCB/OR_GET_INFO); the SOR
+/// index itself comes from the tagged readback.
+pub fn route_sor_and_protocol(
+    bytes: &[u8],
+    display_id: u32,
+    sor_links: &[u32; MAX_SORS],
+) -> Result<(u8, super::evo_method_stream::DpProtocol), AssignRouteError> {
+    let sor = assigned_sor_index(bytes, display_id)?;
+    let link = match sor_links.get(sor as usize) {
+        Some(l) => *l,
+        None => return Err(AssignRouteError::DisplayNotAssigned),
+    };
+    Ok((sor as u8, dp_protocol_from_sor_link(link)))
+}
+
 /// `NVC670_ALLOCATION_PARAMETERS` (`class/clc670.h:36-40`), 12 B:
-/// numHeads 0, numSors 4, numDsis 8.
+/// numHeads 0, numSors 4, numDsis 8. NOTE (X1): despite this struct
+/// existing, open RM clients allocate the NVC670 root with empty params
+/// (nouveau `nvkm_gsp_rm_alloc(..., 0, ...)`, `r535/disp.c:1428-1429`;
+/// this repo's KMD passes `&[]`). Kept for layout reference only; the
+/// planner emits `(0, 0)` for AllocNvc670Display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Nvc670AllocParams {
     pub num_heads: u32,
@@ -663,6 +763,100 @@ impl ConfigureFecParams {
         put_u32(out, 0, self.subdevice);
         put_u32(out, 4, self.display_id);
         put_u8(out, 8, u8::from(self.enable));
+    }
+}
+
+/// `NV0073_CTRL_CMD_DP_CONFIG_STREAM_PARAMS` (`ctrl0073dp.h:1477-1505`),
+/// 84 B (gcc-verified): sub@0 head@4 sorIndex@8 dpLink@12 (0=A, 1=B),
+/// bEnableOverride@16, bMST@17, singleHeadMultistreamMode@20,
+/// hBlankSym@24, vBlankSym@28, colorFormat@32, bEnableTwoHeadOneOr@36,
+/// MST block@40 (slotStart40 slotEnd44 PBN48 Timeslice52 sendACT56
+/// pipeline60 audioRight64), SST block@68 (enhancedFraming68 tuSize72
+/// waterMark76 audioRight80). With `bEnableOverride=0` no other field
+/// has effect (header doc) — the rollback undo encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DpConfigStreamParams {
+    pub subdevice: u32,
+    pub head: u32,
+    pub sor_index: u32,
+    pub dp_link_b: bool,
+    pub enable_override: bool,
+    pub multistream: bool,
+    pub single_head_multistream_mode: u32,
+    pub hblank_sym: u32,
+    pub vblank_sym: u32,
+    pub color_format: u32,
+    pub enable_two_head_one_or: bool,
+    // MST block (unused for SST).
+    pub slot_start: u32,
+    pub slot_end: u32,
+    pub pbn: u32,
+    pub timeslice: u32,
+    pub send_act: bool,
+    pub single_head_mst_pipeline: u32,
+    pub audio_over_right_panel_mst: bool,
+    // SST block.
+    pub enhanced_framing: bool,
+    pub tu_size: u32,
+    pub watermark: u32,
+    pub audio_over_right_panel_sst: bool,
+}
+
+impl DpConfigStreamParams {
+    pub const SIZE: usize = 84;
+    /// SST defaults mirroring nouveau `r535_dp_sst` (`r535/disp.c:444-470`):
+    /// override on, MST off, tuSize=64, audio-over-right off. Watermark/
+    /// blank symbols are caller timing values (0 = unset, OQ-12).
+    pub const fn sst_default(head: u32, sor_index: u32, dp_link_b: bool) -> Self {
+        Self {
+            subdevice: 0,
+            head,
+            sor_index,
+            dp_link_b,
+            enable_override: true,
+            multistream: false,
+            single_head_multistream_mode: 0,
+            hblank_sym: 0,
+            vblank_sym: 0,
+            color_format: 0,
+            enable_two_head_one_or: false,
+            slot_start: 0,
+            slot_end: 0,
+            pbn: 0,
+            timeslice: 0,
+            send_act: false,
+            single_head_mst_pipeline: 0,
+            audio_over_right_panel_mst: false,
+            enhanced_framing: true,
+            tu_size: 64,
+            watermark: 0,
+            audio_over_right_panel_sst: false,
+        }
+    }
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out.fill(0);
+        put_u32(out, 0, self.subdevice);
+        put_u32(out, 4, self.head);
+        put_u32(out, 8, self.sor_index);
+        put_u32(out, 12, u32::from(self.dp_link_b));
+        put_u8(out, 16, u8::from(self.enable_override));
+        put_u8(out, 17, u8::from(self.multistream));
+        put_u32(out, 20, self.single_head_multistream_mode);
+        put_u32(out, 24, self.hblank_sym);
+        put_u32(out, 28, self.vblank_sym);
+        put_u32(out, 32, self.color_format);
+        put_u8(out, 36, u8::from(self.enable_two_head_one_or));
+        put_u32(out, 40, self.slot_start);
+        put_u32(out, 44, self.slot_end);
+        put_u32(out, 48, self.pbn);
+        put_u32(out, 52, self.timeslice);
+        put_u8(out, 56, u8::from(self.send_act));
+        put_u32(out, 60, self.single_head_mst_pipeline);
+        put_u8(out, 64, u8::from(self.audio_over_right_panel_mst));
+        put_u8(out, 68, u8::from(self.enhanced_framing));
+        put_u32(out, 72, self.tu_size);
+        put_u32(out, 76, self.watermark);
+        put_u8(out, 80, u8::from(self.audio_over_right_panel_sst));
     }
 }
 
@@ -890,7 +1084,9 @@ pub fn plan_sequence(inp: &SequenceInputs) -> Result<Plan, PlanError> {
     let mut p = Plan::empty();
     // Allocations + read-only preconditions (gate 1 eligible).
     p.push(StepKind::AllocDisplayCommon, NV04_DISPLAY_COMMON, 0)?;
-    p.push(StepKind::AllocNvc670Display, inp.num_heads, inp.num_sors)?;
+    // X1: NVC670 root alloc carries NO params (nouveau argc=0,
+    // r535/disp.c:1428-1429; KMD ampere_rm_alloc_r570(.., &[])).
+    p.push(StepKind::AllocNvc670Display, 0, 0)?;
     p.push(StepKind::GetNumHeads, 0, 0)?;
     p.push(StepKind::GetSupported, 0, 0)?;
     p.push(StepKind::GetAllHeadMask, 0, 0)?;
@@ -927,6 +1123,9 @@ pub fn plan_sequence(inp: &SequenceInputs) -> Result<Plan, PlanError> {
     if inp.post_lt_adjust_supported {
         p.push(StepKind::AuxPostLtAdjust, 0, 0)?;
     }
+    // X2: SST stream config after training, before flush exit / core
+    // update (nouveau train then watermark_sst, dispnv50/disp.c:1823-1826).
+    p.push(StepKind::DpConfigStream, inp.head_idx, inp.sor_number)?;
     if inp.head_active {
         p.push(StepKind::SorFlushExit, inp.sor_number, 1 << inp.head_idx)?;
     }
@@ -1006,6 +1205,7 @@ pub fn rollback_plan(happy: &Plan, completed: &[bool; MAX_STEPS]) -> Plan {
                 DPCD_SET_POWER_D3 as u32,
             )),
             StepKind::ConfigureFec => Some((StepKind::ConfigureFec, 0, 0)),
+            StepKind::DpConfigStream => Some((StepKind::RbDpConfigStreamDisable, 0, s.arg)),
             StepKind::AuxPostLtAdjust => None,
             StepKind::SorFlushExit
             | StepKind::RbOdPacketDisable
@@ -1014,6 +1214,7 @@ pub fn rollback_plan(happy: &Plan, completed: &[bool; MAX_STEPS]) -> Plan {
             | StepKind::RbDpCtrlDisableLinkConfig
             | StepKind::RbSorFlushExit
             | StepKind::RbAuxSinkPowerD3
+            | StepKind::RbDpConfigStreamDisable
             | StepKind::NotifyLtEnd => None,
         };
         if let Some((k, a, a2)) = mapped {
@@ -1433,7 +1634,7 @@ mod tests {
         assert_eq!(u32b(&fl, 12), 0x5);
     }
 
-    const ALL_KINDS: [StepKind; 33] = [
+    const ALL_KINDS: [StepKind; 35] = [
         StepKind::AllocDisplayCommon,
         StepKind::AllocNvc670Display,
         StepKind::GetNumHeads,
@@ -1456,6 +1657,7 @@ mod tests {
         StepKind::SorFlushExit,
         StepKind::MainLinkPowerUp,
         StepKind::ConfigureFec,
+        StepKind::DpConfigStream,
         StepKind::VerifyLinkConfig,
         StepKind::MonitorPowerOn,
         StepKind::OdPacketAviEnable,
@@ -1467,6 +1669,7 @@ mod tests {
         StepKind::RbDpCtrlDisableLinkConfig,
         StepKind::RbSorFlushExit,
         StepKind::RbAuxSinkPowerD3,
+        StepKind::RbDpConfigStreamDisable,
     ];
 
     #[test]
@@ -1540,6 +1743,13 @@ mod tests {
         assert!(ns < dc && dc < ne, "NOTIFY_LT brackets training");
         assert!(p.index_of(StepKind::AuxSinkPowerD0).is_none());
         assert!(p.index_of(StepKind::ConfigureFec).is_none());
+        // X1: NVC670 root alloc carries empty params.
+        let alloc = p.steps[p.index_of(StepKind::AllocNvc670Display).unwrap()];
+        assert_eq!((alloc.arg, alloc.arg2), (0, 0));
+        // X2: CONFIG_STREAM after training, before flush exit / verify.
+        let cfg = p.index_of(StepKind::DpConfigStream).unwrap();
+        assert!(dc < cfg && cfg < p.index_of(StepKind::VerifyLinkConfig).unwrap());
+        assert_eq!(p.steps[cfg].cmd(), CMD_DP_CONFIG_STREAM);
         // Allocs + RO queries precede every mutating step.
         let first_mut = p
             .kinds()
@@ -1772,6 +1982,54 @@ mod tests {
         let mut st = TrainState::new(4, 0x1e, TrainType::Fast, false);
         let _ = advance_train(&mut st, false, 0, DP_ERR_CLOCK_RECOVERY, true);
         assert_eq!(st.train_type, TrainType::Normal);
+    }
+
+    #[test]
+    fn config_stream_layout_and_glue() {
+        use super::super::evo_method_stream::DpProtocol;
+        // 84 B; SST block @68, tuSize @72 = 64 by default.
+        let mut b = [0u8; DpConfigStreamParams::SIZE];
+        DpConfigStreamParams::sst_default(0, 2, true).encode(&mut b);
+        assert_eq!(u32b(&b, 4), 0);
+        assert_eq!(u32b(&b, 8), 2);
+        assert_eq!(u32b(&b, 12), 1, "dpLink B");
+        assert_eq!(b[16], 1, "bEnableOverride");
+        assert_eq!(b[17], 0, "SST");
+        assert_eq!(b[68], 1, "enhanced framing");
+        assert_eq!(u32b(&b, 72), 64);
+        // Undo encoding: override off, everything else inert.
+        let mut u = [0u8; DpConfigStreamParams::SIZE];
+        let mut off = DpConfigStreamParams::sst_default(0, 2, true);
+        off.enable_override = false;
+        off.encode(&mut u);
+        assert_eq!(u[16], 0);
+
+        // X8 glue: tagged readback SOR2 SINGLE for 0x800, link 2 -> B.
+        let mut rb = [0u8; DfpAssignSorParams::SIZE];
+        rb[40 + 16..40 + 20].copy_from_slice(&0x800u32.to_le_bytes());
+        rb[40 + 20..40 + 24].copy_from_slice(&SOR_TYPE_SINGLE.to_le_bytes());
+        assert_eq!(assigned_sor_index(&rb, 0x800), Ok(2));
+        assert_eq!(
+            route_sor_and_protocol(&rb, 0x800, &[1, 1, 2, 1]),
+            Ok((2, DpProtocol::B))
+        );
+        assert_eq!(dp_protocol_from_sor_link(1), DpProtocol::A);
+        assert!(dp_link_b_from_sor_link(2));
+        assert!(!dp_link_b_from_sor_link(1));
+        assert_eq!(
+            assigned_sor_index(&rb, 0x100),
+            Err(AssignRouteError::DisplayNotAssigned)
+        );
+        // Rollback of a completed CONFIG_STREAM emits its disable step.
+        let plan = plan_sequence(&good_inputs()).unwrap();
+        let at = plan.index_of(StepKind::DpConfigStream).unwrap();
+        let mut done = [false; MAX_STEPS];
+        for slot in done.iter_mut().take(at + 1) {
+            *slot = true;
+        }
+        let rbk = rollback_plan(&plan, &done);
+        assert_eq!(rbk.steps[0].kind, StepKind::RbDpConfigStreamDisable);
+        assert_eq!(rbk.steps[0].cmd(), CMD_DP_CONFIG_STREAM);
     }
 
     #[test]

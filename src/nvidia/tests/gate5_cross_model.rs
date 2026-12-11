@@ -23,8 +23,9 @@ use nv_win_core::gpu::display::evo_method_stream::{
     WINDOW_DWORDS,
 };
 use nv_win_core::gpu::display::gate5_rm_sequence_model::{
-    can_issue_at_code, plan_sequence, step_class, Gate, SequenceInputs, StepClass, StepKind,
-    SupervisorMode, TrainType, DFP_SIGNAL_DP, MAX_OD_PACKET,
+    can_issue_at_code, plan_sequence, route_sor_and_protocol, step_class, DfpAssignSorParams, Gate,
+    SequenceInputs, StepClass, StepKind, SupervisorMode, TrainType, DFP_SIGNAL_DP, MAX_OD_PACKET,
+    SOR_TYPE_SINGLE,
 };
 use nv_win_core::gpu::display::gate5_rollback_model::ForwardStep;
 use nv_win_core::gpu::display::present_model::{
@@ -246,7 +247,6 @@ fn guard_hw_gate_slot4_is_out_of_order_on_fresh_boot() {
 /// disagree on the very first RM alloc. (OQ-5 in GATE5_RM_SEQUENCE.md admits
 /// the uncertainty; the open-source evidence resolves it to "empty".)
 #[test]
-#[ignore = "G5-7 X1: G5-3 AllocNvc670Display carries 12 B params; open RM/nouveau/KMD alloc it empty"]
 fn x1_nvc670_root_alloc_has_empty_params() {
     let plan = plan_sequence(&rm_inputs()).expect("good inputs plan");
     let step = plan
@@ -269,7 +269,6 @@ fn x1_nvc670_root_alloc_has_empty_params() {
 /// rollback has nothing to undo it either. Same defect family as D8 (model
 /// trace) but now on the dedicated RM-sequence model.
 #[test]
-#[ignore = "G5-7 X2: G5-3 plan has no DP_CONFIG_STREAM (0x731362) step"]
 fn x2_g53_plan_issues_dp_config_stream_after_training() {
     let plan = plan_sequence(&rm_inputs()).expect("good inputs plan");
     let steps = &plan.steps[..plan.len];
@@ -404,4 +403,31 @@ fn x7_rollback_forward_steps_have_no_raw_aux_writes() {
             "forward step {idx} {name} is a raw AUX/DPCD write"
         );
     }
+}
+
+/// X8: ASSIGN_SOR readback glue turns the tagged readback into
+/// `Route.sor` / `Route.protocol` (nouveau: `(link & 1) ? DP_A : DP_B`).
+/// Fixed by G5-3b in `gate5_rm_sequence_model::route_sor_and_protocol`.
+#[test]
+fn x8_assign_sor_readback_glues_to_route_sor_and_protocol() {
+    // SOR2 assigned SINGLE to displayId 0x800; SOR2's DP link is 2 (B).
+    let mut rb = [0u8; DfpAssignSorParams::SIZE];
+    rb[40 + 16..40 + 20].copy_from_slice(&0x800u32.to_le_bytes());
+    rb[40 + 20..40 + 24].copy_from_slice(&SOR_TYPE_SINGLE.to_le_bytes());
+    let (sor, protocol) = route_sor_and_protocol(&rb, 0x800, &[1, 1, 2, 1])
+        .expect("glue derives the route from the readback");
+    assert_eq!(sor, 2);
+    assert_eq!(protocol, DpProtocol::B);
+    // Threaded into the G5-2 route, the encoder accepts it and the
+    // protocol choice changes the emitted SOR control word.
+    let mut derived = CONFIG;
+    derived.route.sor = sor;
+    derived.route.protocol = protocol;
+    let (core, _) = encode(&derived).expect("derived route encodes");
+    let mut wrong = derived;
+    wrong.route.protocol = DpProtocol::A;
+    let (core_wrong, _) = encode(&wrong).unwrap();
+    assert_ne!(core, core_wrong);
+    // Unassigned display refuses.
+    assert!(route_sor_and_protocol(&rb, 0x100, &[1, 1, 2, 1]).is_err());
 }
