@@ -113,6 +113,16 @@ GENERATED_DOCS: List[Dict[str, object]] = [
         "argv": ["tools/audit_irql_docs.py", "--markdown", "{out}"],
         "mode": "file",
     },
+    {
+        "doc": "docs/SYNTHETIC_EVENTS_AUDIT.md",
+        "argv": ["tools/audit_synthetic_events.py", "--markdown", "{out}"],
+        "mode": "file",
+    },
+    {
+        "doc": "docs/GATE_ISOLATION_AUDIT.md",
+        "argv": ["tools/audit_gate_isolation.py", "--markdown", "{out}"],
+        "mode": "file",
+    },
 ]
 
 UNCHECKABLE_DOCS = [

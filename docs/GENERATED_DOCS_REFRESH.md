@@ -39,6 +39,8 @@ klog tag churn noted below, and docs-link growth from new docs.
 | `docs/KLOG_BUDGET.md` | `python3 tools/audit_klog_budget.py --markdown docs/KLOG_BUDGET.md` | New in D15 (klog pressure audit vs `tools/klog_budget_baseline.json`, may only shrink); registered by the orchestrator | Fresh at registration — regeneration byte-identical |
 | `docs/TEST_COVERAGE_MATRIX.md` | `python3 tools/audit_test_coverage_matrix.py --markdown docs/TEST_COVERAGE_MATRIX.md` | New in P-Muse-17 (per-module test-coverage matrix vs `tools/test_coverage_baseline.json`, may only shrink); registered by the orchestrator | Fresh at registration — regeneration byte-identical |
 | `docs/UNSAFE_SAFETY_AUDIT.md` | `python3 tools/audit_unsafe_safety.py --markdown docs/UNSAFE_SAFETY_AUDIT.md` | New in P-Muse-15 (unsafe-site SAFETY coverage vs `tools/unsafe_safety_baseline.json`, may only shrink); registered in the freshness gate by the orchestrator | Fresh at registration — regeneration byte-identical |
+| `docs/SYNTHETIC_EVENTS_AUDIT.md` | `python3 tools/audit_synthetic_events.py --markdown docs/SYNTHETIC_EVENTS_AUDIT.md` | New in D17 (3 notify sites classified: 1 hardware-sourced DMA, 1 allowlisted display-only vsync, 1 DPC trace; 0 violations vs empty `tools/synthetic_events_baseline.json`) | Fresh at registration — regeneration byte-identical |
+| `docs/GATE_ISOLATION_AUDIT.md` | `python3 tools/audit_gate_isolation.py --markdown docs/GATE_ISOLATION_AUDIT.md` | New in D17 (gate dominance holds today; no 4a candidate present yet, check arms itself when 4a lands; 0 violations vs empty `tools/gate_isolation_baseline.json`) | Fresh at registration — regeneration byte-identical |
 
 Notes:
 

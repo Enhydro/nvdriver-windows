@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""Gate-4a isolation proof for the EVO gate selector (stdlib only).
+
+The EVO bring-up path in ``kernel-wddm/src/gsp_session/ampere.rs``
+is driven by a runtime gate byte (``nvwin_evo_gate.txt``):
+gate 1 = read-only diagnostics, gate 2 = channel allocation (no
+UPDATE submitted), gate 3 = NOP kick, gate 4 = NOP + bare UPDATE,
+gate 9 = legacy experiment. A future "gate 4a" selector value must
+never reach EVO UPDATE submission or channel allocation — it is a
+selector/diagnostic path, not a modeset path.
+
+This audit proves that statically, against the current
+``ampere_evo_gates`` structure, so it turns on automatically when
+4a lands:
+
+1. Dominance invariants in ``ampere_evo_gates``: the
+   ``gate < 2`` early return must precede every channel-alloc call,
+   and the ``gate < 3`` early return must precede every kick call.
+2. Candidate-selector isolation: any gate-value branch that is not
+   a known legacy value (``== N`` for N outside {0,1,2,3,4,9},
+   ``>= N`` for N > 4, or a ``4A``-named constant) is treated as a
+   4a-like selector. Its branch body plus same-file callees to
+   depth 4 must contain no channel-alloc call, no ``*_kick*`` call,
+   and no ``*update*`` call.
+
+Findings are keyed by (file, fn, kind, detail) and diffed against
+``tools/gate_isolation_baseline.json`` (shrink-only). When no
+candidate selector exists yet the report records
+``gate4a_present=false`` and passes on dominance alone — the check
+arms itself the moment a 4a branch appears.
+
+Usage:
+    python3 tools/audit_gate_isolation.py [--root <dir>] [--json]
+        [--markdown <path>] [--baseline <path>]
+        [--write-baseline] [--strict]
+
+``--markdown <path>`` writes the report backing
+``docs/GATE_ISOLATION_AUDIT.md``. Exit 0 when there are no new
+violations (or always when the baseline file is absent, for
+WARN-only runner registration); ``--strict`` exits 1 on any new
+violation or absent baseline.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional, Set, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import audit_model_wiring  # noqa: E402
+
+KMD_SRC = Path("kernel-wddm/src")
+DEFAULT_BASELINE = Path("tools/gate_isolation_baseline.json")
+GATES_FN = "ampere_evo_gates"
+KNOWN_GATE_VALUES = {0, 1, 2, 3, 4, 9}
+MAX_DEPTH = 4
+
+FN_RE = re.compile(
+    r"(?m)^[ \t]*(?:pub(?:\s*\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?"
+    r"(?:async\s+)?(?:extern\s+\"[^\"]*\"\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
+CALL_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+GATE_CMP_RE = re.compile(
+    r"\bgate\s*(==|>=)\s*([A-Za-z_][A-Za-z0-9_]*|[0-9][0-9_]*)"
+)
+ALLOC_CALL_RE = re.compile(r"\b(self\.)?(ampere_evo_\w*alloc\w*)\s*\(")
+KICK_CALL_RE = re.compile(r"\b(self\.)?(ampere_evo_kick)\s*\(")
+MAX_TEXT_CHARS = 140
+
+
+def _body_span(cleaned: str, sig_end: int) -> Tuple[int, int]:
+    open_brace = cleaned.find("{", sig_end)
+    semi = cleaned.find(";", sig_end)
+    if open_brace < 0 or (0 <= semi < open_brace):
+        return (-1, -1)
+    depth = 0
+    index = open_brace
+    while index < len(cleaned):
+        if cleaned[index] == "{":
+            depth += 1
+        elif cleaned[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return (open_brace, index + 1)
+        index += 1
+    return (open_brace, len(cleaned))
+
+
+def _brace_block(text: str, open_brace: int) -> int:
+    depth = 0
+    index = open_brace
+    while index < len(text):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return len(text)
+
+
+class GateFile:
+    def __init__(self, root: Path, rel: str, raw: str, cleaned: str):
+        self.rel = rel
+        self.raw_lines = raw.splitlines()
+        self.cleaned = cleaned
+        self.fns: Dict[str, Tuple[str, int]] = {}
+        for match in FN_RE.finditer(raw):
+            open_brace, body_end = _body_span(cleaned, match.end())
+            if open_brace < 0:
+                continue
+            line = cleaned.count("\n", 0, match.start()) + 1
+            self.fns[match.group(1)] = (cleaned[open_brace:body_end], line)
+
+
+def find_gate_file(root: Path) -> Optional[GateFile]:
+    """The kernel-wddm file defining ampere_evo_gates (sorted first)."""
+    kmd_root = root / KMD_SRC
+    if not kmd_root.is_dir():
+        return None
+    for path in sorted(kmd_root.rglob("*.rs")):
+        if path.name == "tests.rs":
+            continue
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        if GATES_FN not in raw:
+            continue
+        cleaned = audit_model_wiring.strip_comments_and_strings(raw)
+        gate = GateFile(root, path.relative_to(root).as_posix(), raw, cleaned)
+        if GATES_FN in gate.fns:
+            return gate
+    return None
+
+
+def _reachable_names(seed_text: str, gate: GateFile, depth: int = MAX_DEPTH) -> Set[str]:
+    """Call names reachable from seed_text through same-file fns."""
+    seen: Set[str] = set()
+    frontier_texts = [seed_text]
+    for _ in range(depth):
+        next_texts: List[str] = []
+        for text in frontier_texts:
+            for name in CALL_RE.findall(text):
+                if name in seen:
+                    continue
+                seen.add(name)
+                if name in gate.fns:
+                    next_texts.append(gate.fns[name][0])
+        frontier_texts = next_texts
+        if not frontier_texts:
+            break
+    return seen
+
+
+def _is_forbidden_call(name: str) -> bool:
+    lowered = name.lower()
+    return (
+        "alloc" in lowered
+        and "evo" in lowered
+        or name == "ampere_evo_kick"
+        or "kick" in lowered and "evo" in lowered
+        or "update" in lowered and "evo" in lowered
+    )
+
+
+def _guard_dominates(body: str, guard_literal: str, call_re: re.Pattern) -> Optional[bool]:
+    """True if a `guard_literal ... return` precedes the first call."""
+    guard = re.search(re.escape(guard_literal), body)
+    call = call_re.search(body)
+    if call is None:
+        return True
+    if guard is None:
+        return False
+    between = body[guard.start():call.start()]
+    return re.search(r"\breturn\b", between) is not None
+
+
+def _candidate_selectors(gate: GateFile) -> List[Dict[str, object]]:
+    """4a-like gate branches: unknown == values, >=5, or 4A-named."""
+    candidates: List[Dict[str, object]] = []
+    for match in GATE_CMP_RE.finditer(gate.cleaned):
+        op, token = match.group(1), match.group(2)
+        is_4a_named = "4A" in token.upper() or "FOUR_A" in token.upper()
+        numeric: Optional[int] = None
+        try:
+            numeric = int(token.replace("_", ""), 0)
+        except ValueError:
+            numeric = None
+        if is_4a_named:
+            candidate = True
+        elif numeric is not None:
+            candidate = (
+                (op == "==" and numeric not in KNOWN_GATE_VALUES)
+                or (op == ">=" and numeric > 4)
+            )
+        else:
+            candidate = False
+        if not candidate:
+            continue
+        brace = gate.cleaned.find("{", match.end())
+        if brace < 0:
+            continue
+        end = _brace_block(gate.cleaned, brace)
+        branch_text = gate.cleaned[brace:end]
+        line = gate.cleaned.count("\n", 0, match.start()) + 1
+        reachable = _reachable_names(branch_text, gate)
+        forbidden = sorted(n for n in reachable if _is_forbidden_call(n))
+        candidates.append(
+            {
+                "value": token,
+                "op": op,
+                "line": line,
+                "forbidden_reachable": forbidden,
+                "text": (
+                    gate.raw_lines[line - 1].strip()[:MAX_TEXT_CHARS]
+                    if 0 < line <= len(gate.raw_lines)
+                    else ""
+                ),
+            }
+        )
+    return candidates
+
+
+def gap_key(v: Dict[str, object]) -> str:
+    return "|".join(
+        [
+            str(v.get("file", "")),
+            str(v.get("fn", "")),
+            str(v.get("kind", "")),
+            str(v.get("detail", "")),
+        ]
+    )
+
+
+def load_baseline(path: Path) -> Set[str]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entries = data.get("gaps", []) if isinstance(data, dict) else []
+    return {gap_key(e) for e in entries if isinstance(e, dict)}
+
+
+def audit_gate_isolation(
+    root: Optional[Path] = None,
+    baseline_path: Optional[Path] = None,
+) -> Dict[str, object]:
+    """Prove gate dominance + 4a isolation under ``root``."""
+    base = (root or REPO_ROOT).resolve()
+    baseline_file = baseline_path or (base / DEFAULT_BASELINE)
+    baseline_present = baseline_file.is_file()
+    baseline_keys = load_baseline(baseline_file) if baseline_present else set()
+    gate = find_gate_file(base)
+    violations: List[Dict[str, object]] = []
+    candidates: List[Dict[str, object]] = []
+    alloc_dominated = kick_dominated = False
+    gate_file_rel = ""
+    if gate is None:
+        violations.append(
+            {
+                "file": "",
+                "line": 0,
+                "fn": GATES_FN,
+                "kind": "gates_fn_missing",
+                "detail": "ampere_evo_gates not found in kernel-wddm/src",
+                "text": "",
+            }
+        )
+    else:
+        gate_file_rel = gate.rel
+        body, gates_line = gate.fns[GATES_FN]
+        alloc_dominated = bool(
+            _guard_dominates(body, "gate < 2", ALLOC_CALL_RE)
+        )
+        kick_dominated = bool(
+            _guard_dominates(body, "gate < 3", KICK_CALL_RE)
+        )
+        if not alloc_dominated:
+            violations.append(
+                {
+                    "file": gate.rel,
+                    "line": gates_line,
+                    "fn": GATES_FN,
+                    "kind": "alloc_not_dominated",
+                    "detail": "channel alloc not preceded by gate<2 return",
+                    "text": GATES_FN,
+                }
+            )
+        if not kick_dominated:
+            violations.append(
+                {
+                    "file": gate.rel,
+                    "line": gates_line,
+                    "fn": GATES_FN,
+                    "kind": "kick_not_dominated",
+                    "detail": "evo kick not preceded by gate<3 return",
+                    "text": GATES_FN,
+                }
+            )
+        candidates = _candidate_selectors(gate)
+        for candidate in candidates:
+            for forbidden in candidate["forbidden_reachable"]:
+                violations.append(
+                    {
+                        "file": gate.rel,
+                        "line": int(candidate["line"]),
+                        "fn": GATES_FN,
+                        "kind": "gate4a_reaches_forbidden",
+                        "detail": forbidden,
+                        "text": str(candidate["text"]),
+                    }
+                )
+    violations.sort(
+        key=lambda v: (str(v["file"]), str(v["fn"]), str(v["kind"]), str(v["detail"]))
+    )
+    deduped: List[Dict[str, object]] = []
+    seen: Set[str] = set()
+    for violation in violations:
+        key = gap_key(violation)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(violation)
+    violations = deduped
+    new_violations = [v for v in violations if gap_key(v) not in baseline_keys]
+    baselined = [v for v in violations if gap_key(v) in baseline_keys]
+    stale = sorted(baseline_keys - {gap_key(v) for v in violations})
+    return {
+        "ok": not new_violations,
+        "root": str(base),
+        "baseline_present": baseline_present,
+        "baseline_file": baseline_file.relative_to(base).as_posix()
+        if baseline_present
+        else DEFAULT_BASELINE.as_posix(),
+        "gate_file": gate_file_rel,
+        "gate4a_present": bool(candidates),
+        "gate4a_candidates": candidates,
+        "dominance": {
+            "alloc_dominated_by_gate_lt_2": alloc_dominated,
+            "kick_dominated_by_gate_lt_3": kick_dominated,
+        },
+        "totals": {
+            "violations": len(violations),
+            "new_violations": len(new_violations),
+            "baselined_violations": len(baselined),
+            "baseline_stale": len(stale),
+            "candidates": len(candidates),
+        },
+        "violations": violations,
+        "new_violations": new_violations,
+        "baselined_violations": baselined,
+        "baseline_stale_keys": stale,
+    }
+
+
+def write_baseline(report: Dict[str, object], path: Path) -> int:
+    """Write current violations as the new baseline (sorted, deduped)."""
+    violations = report["violations"]
+    assert isinstance(violations, list)
+    by_key: Dict[str, Dict[str, object]] = {}
+    for v in violations:
+        entry = {
+            "file": v["file"],
+            "fn": v["fn"],
+            "kind": v["kind"],
+            "detail": v["detail"],
+        }
+        by_key[gap_key(entry)] = entry
+    entries = [by_key[k] for k in sorted(by_key)]
+    payload = {"version": 1, "gaps": entries}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return len(entries)
+
+
+def render_markdown(report: Dict[str, object]) -> str:
+    """Render the deterministic Markdown gate-isolation report."""
+    totals = report["totals"]
+    assert isinstance(totals, dict)
+    dominance = report.get("dominance", {})
+    lines = [
+        "<!-- generated by tools/audit_gate_isolation.py -->",
+        "",
+        "# Gate-4a isolation audit",
+        "",
+        "Generated by `tools/audit_gate_isolation.py` (read-only, stdlib only).",
+        "Regenerate with `python3 tools/audit_gate_isolation.py --markdown docs/GATE_ISOLATION_AUDIT.md`.",
+        "Baseline: `tools/gate_isolation_baseline.json` (shrink-only).",
+        "",
+        "Static proof over `ampere_evo_gates` in `kernel-wddm/src/gsp_session/ampere.rs`:",
+        "channel allocation is dominated by the `gate < 2` early return and ",
+        "EVO kicks by the `gate < 3` early return. Any future 4a-like selector",
+        "branch (unknown `gate ==` value, `gate >= 5`, or a `4A`-named constant)",
+        "must not reach channel-alloc, kick, or UPDATE call sites within",
+        "depth 4 — this check arms itself when such a branch lands.",
+        "",
+        f"Gate file: `{report['gate_file']}`. Gate-4a present: "
+        f"{str(report['gate4a_present']).lower()} "
+        f"({totals['candidates']} candidate selector(s)).",
+        f"Dominance: alloc-by-gate<2 = {str(dominance.get('alloc_dominated_by_gate_lt_2')).lower()}, "
+        f"kick-by-gate<3 = {str(dominance.get('kick_dominated_by_gate_lt_3')).lower()}.",
+        "",
+        f"Totals: {totals['violations']} violations ({totals['baselined_violations']} baselined, "
+        f"{totals['new_violations']} new, {totals['baseline_stale']} stale baseline entries).",
+        "",
+        "## Violations",
+        "",
+    ]
+    for violation in report["violations"]:
+        lines.append(
+            f"- `{violation['file']}:{violation['line']}` `{violation['fn']}` "
+            f"[{violation['kind']}] {violation['detail']}"
+        )
+    if not report["violations"]:
+        lines.append("- none")
+    lines += ["", "## Gate-4a candidates", ""]
+    for candidate in report["gate4a_candidates"]:
+        forbidden = ", ".join(candidate["forbidden_reachable"]) or "none"
+        lines.append(
+            f"- line {candidate['line']}: `gate {candidate['op']} {candidate['value']}` "
+            f"reaches forbidden: {forbidden} — `{candidate['text']}`"
+        )
+    if not report["gate4a_candidates"]:
+        lines.append("- none present in the current tree (check arms itself when 4a lands)")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", type=Path, default=REPO_ROOT)
+    parser.add_argument("--json", action="store_true", help="print the JSON report")
+    parser.add_argument("--markdown", type=Path, help="also write the Markdown report here")
+    parser.add_argument("--baseline", type=Path, help="baseline JSON path override")
+    parser.add_argument(
+        "--write-baseline",
+        action="store_true",
+        help="rewrite the baseline from the current tree (shrinking only by review)",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit 1 on any new violation (or when the baseline is absent)",
+    )
+    args = parser.parse_args(argv)
+    report = audit_gate_isolation(args.root, args.baseline)
+    if args.write_baseline:
+        target = args.baseline or (args.root.resolve() / DEFAULT_BASELINE)
+        count = write_baseline(report, target)
+        report = audit_gate_isolation(args.root, args.baseline)
+        print(f"wrote baseline {target} ({count} violations)")
+    if args.markdown:
+        target = args.markdown
+        if not target.is_absolute():
+            target = args.root.resolve() / target
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(render_markdown(report), encoding="utf-8")
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        totals = report["totals"]
+        verdict = "PASS" if report["ok"] else "FAIL"
+        print(
+            f"[{verdict}] gate isolation: gate4a_present={report['gate4a_present']} "
+            f"candidates={totals['candidates']} violations={totals['violations']} "
+            f"new={totals['new_violations']} stale_baseline={totals['baseline_stale']} "
+            f"baseline_present={report['baseline_present']}"
+        )
+        for violation in report["new_violations"]:
+            print(
+                f"  [NEW] {violation['file']}:{violation['line']} {violation['fn']} "
+                f"[{violation['kind']}] {violation['detail']}"
+            )
+    if args.strict and (report["new_violations"] or not report["baseline_present"]):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
