@@ -4,6 +4,15 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a178. OFFLINE CANDIDATE — remove synthetic full-WDDM VSync, return completed fence (2026-12-11 04:37 EST)
+
+- Source: `main` 670d81c, KMD commit `e11ab8e` plus documentation/audit refresh `edba99b`. No VM action was taken; gate/kick state was not changed and no driver was deployed.
+- Removed the `ControlInterrupt2` path that started the synthetic 60 Hz `CRTC_VSYNC` timer. The display-only `DISPLAYONLY_VSYNC` implementation remains isolated to its display-only DDI. Full-WDDM has no VSync notification until a real head-vblank/latch path exists. Spark's `vblank_notify_model` remains an offline design; it is not connected to an interrupt source.
+- Added the public-WDK `DXGKARG_QUERYCURRENTFENCE` 12-byte layout and field-offset checks. The DDI returns the tracked per-node completed fence and calls the existing completion-notify path if that completion is not yet recorded as notified. Invalid adapter/argument/node returns `INVALID_PARAMETER`. Added throttled `QcfC` and `ScanC` records (one per 1024 calls) for the next evidence run.
+- Full-WDDM build/package gate: `NV_FULL_WDDM=1 tools/vfio/gate-and-package.sh`, log `/home/pepe/VMs/logs/gate-043631.log`, `GATE_EXIT=0`, `PACKAGE_EXIT=0`, UMD included. ABI/core suites: 41 + 12 + 57 + 476 tests passed; largest stack 952 B. `nvdriver_wddm.sys` SHA-256: `4f1d211268aeddf74ccf7b49d4576bc89cc8a965dbf6546da91f1bd4ae86915b`.
+- Other checks: generated-doc freshness 15/15; klog, IRQL, blocking, panic, and unsafe audits show no new baseline entries. Direct `cargo check` in both feature configurations still stops only at the known stable-toolchain `no_std` unwinding error (no Rust type errors; existing unused `DisplayMode` warning). The parity runner was stopped after detecting another concurrent run of the same slow suite; the known `vm_evidence.rs` coverage gap remains outside this change.
+- Candidate is **not deployed**. Current target remains the previously deployed build; no guest restart, gate, kick, QEMU, or host action is authorized by this entry.
+
 ## 0a175. TARGET CHECK — SSH recovered, guest at LogonUI while display remains black (2026-12-11 03:50 EST)
 
 - `[VM]` After the user's report of a black/still-loading target display, target SSH became reachable without any guest command or restart. Guest reports `LastBootUpTime=2026-12-11 03:43:34`; both `NVIDIA GeForce RTX 3070 (nvdriver-windows)` and `Microsoft Basic Display Adapter` are PnP `OK`. `LogonUI`, `winlogon`, and DWM are responding; Explorer is not running. This indicates the guest is at/near the sign-in phase, but its visible output remains black per the user. No adapter problem code was reported.
