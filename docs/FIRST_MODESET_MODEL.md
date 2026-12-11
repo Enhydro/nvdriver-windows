@@ -62,6 +62,20 @@
 
 **[V]** `gate5_cross_model::g53d_dp_stream_matches_g52_head_clock_depth_and_blanking` feeds the G5-3d watermark calculator from the same EDID raster used by G5-2, then checks pixel clock, 24-bpp head format, and horizontal/vertical blank coordinates against the encoded Core methods. **[V]**
 
+## Gate-6 Rehearsal (`gate6_rehearsal`) (`[A]`/`[V]`)
+
+**[A]** `run_gate_ladder`/`run_full_ladder_e2e` above rehearse one modeset. The gate-6 rehearsal (`src/nvidia/src/gpu/display/gate6_rehearsal.rs`) extends that to a session: boot on a platform seam (the offline `SimGpuDevice` in tests: channel register/unregister + GMMU map/unmap for the pinned VRAM scanout backing via `scanout_backing`) -> gate-5a RM-only -> gate-5b first modeset -> N flips -> mode change -> stop/TDR -> disable/enable -> teardown. **[A]**
+
+**[A]** Adapter seam (marked in code): `flip_chain_model` (G6-1) and the window flip stream (G6-2) are not yet landed, so flips drive through trait `FlipChainSeam` with the local `LocalFlipChainAdapter` over today's `VblankNotifyChain` + `present_model`. When those lanes land, the adapter is replaced behind the same trait; scenarios are unchanged. **[A]**
+
+**[A]** Hardware vblank events are harness-injected at 16.667 ms virtual cadence (integer microseconds in the report). The DWM-style flip-token waiter serializes presents (next present only after the previous token completes) and completes each token exactly once (presenter completion drain; extra vblanks re-complete nothing). **[A]**
+
+**[V]** Hang reproduction: present + wait with NO vblank yields `Hang{token}` with the backing honestly still held; injecting the missing vblank completes the same token. This mirrors the observed guest signature (DWM token wait blocks, no TDR because no DMA is outstanding). **[V]**
+
+**[V]** Stop/TDR mid-flip disarms the chain and runs the G5-6 rollback over the full forward prefix: terminal `Clean` with `hw_gate` back at DENY — the same no-guest-restart condition as the BasicDisplay recovery runbook in `docs/GATE5_ROLLBACK.md` (journal seals Clean/LeakedSafe -> `pnputil /stop-device` -> delete driver -> rescan binds inbox Basic Display; `Held` would require the confirmed-reset path first). Disable suppresses notify ops while enabled vblanks still latch; enable restores delivery. Every scenario asserts exactly-once completion and zero leaked backing/channels/VRAM after teardown. **[V]**
+
+**[V]** Fuzz: 1500 seeded random scripts assert determinism, `completed <= submitted`, single-outstanding-token consistency, and zero leaks on every completing run. **[V]**
+
 ## Verification (`[V]`)
 
 **[V]** Unit tests in `src/nvidia/src/gpu/display/first_modeset_model/tests.rs` pin the EDID fixture (including `FirstDpMode` 2200x1125 totals), the happy-path digest and step count, gate-before-publish ordering, every fault stage, every sink scenario, reverse-order rollback after EVO, corrupt guest-EDID replay, and the bad-OR-protocol denial. **[V]**
