@@ -3887,11 +3887,12 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
     if q.r#type == 24 || q.r#type == 25 {
         static POLLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
         let n = POLLS.fetch_add(1, Ordering::Relaxed);
-        // SAFETY: kernel API contract: safe at this IRQL; the result only gates the one-shot bring-up breakpoint below
-        if n == 12 && unsafe { crate::nt::KdRefreshDebuggerNotPresent() } == 0 {
-            // One-shot break-in so the attached kd runs its stack-dump script (bring-up diagnostics).
-            // SAFETY: one-shot bring-up breakpoint, gated on the debugger-present check and poll count immediately above
-            unsafe { crate::nt::DbgBreakPoint() };
+        if n == 12 {
+            // One-shot diagnostic record. This was a bring-up breakpoint gated
+            // on debugger-present; removed: with KD attached (required on this rig,
+            // break-ins banned) the breakpoint halts the whole target (observed
+            // 2026-12-11 16:57). Fail-closed: log only, never break.
+            klog::record(b"QAI", 12, 1, 0, 0);
         }
         if n == 3 {
             // One-shot (P1-13 step 3: the periodic re-injection every 40 polls was removed): tell dxgkrnl the DisplayPort child (uid 0x100) is connected so it queries child
