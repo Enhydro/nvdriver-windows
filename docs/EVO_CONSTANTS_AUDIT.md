@@ -2,7 +2,7 @@
 
 Static cross-check by `tools/audit_evo_constants.py` against the open reference headers. Evidence tag: `[A]` static mechanical audit. Regenerate with: `python3 tools/audit_evo_constants.py --write-doc docs/EVO_CONSTANTS_AUDIT.md`.
 
-Result: **PASS** — checked=97 matches=93 mismatches=0 unresolved=4
+Result: **PASS** — checked=114 matches=110 mismatches=0 unresolved=4
 
 ## Mismatches
 
@@ -93,18 +93,35 @@ None — no real mismatches found.
 | `NVCA7E_SET_STORAGE_BLOCK_HEIGHT_NVD_BLOCK_HEIGHT_THIRTYTWO_GOBS` | `src/nvidia/src/gpu/display/evo_window.rs:125` | 5 | `class/clca7e.h:133` |
 | `NVCA7E_SET_SURFACE_ADDRESS_HI_ISO` | `src/nvidia/src/gpu/display/evo_window.rs:65` | 1624 | `class/clca7e.h:863` |
 | `NVCA7E_SET_SURFACE_ADDRESS_LO_ISO` | `src/nvidia/src/gpu/display/evo_window.rs:66` | 1648 | `class/clca7e.h:865` |
-| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:1572` | 3329228800 | `class/clc670.h:34` |
-| `NVC67D_CORE_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:1639` | 50813 | `class/clc67d.h:32` |
-| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:1640` | 3329228800 | `class/clc670.h:34` |
-| `NVC67E_WINDOW_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:1712` | 50814 | `class/clc67e.h:32` |
-| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:1713` | 3329228800 | `class/clc670.h:34` |
-| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:1871` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
-| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:2031` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
-| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:2108` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
-| `NVC67D_CORE_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:2273` | 50813 | `class/clc67d.h:32` |
-| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:2307` | 3329228800 | `class/clc670.h:34` |
-| `NVC67E_WINDOW_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:2369` | 50814 | `class/clc67e.h:32` |
-| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:2636` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
+| `NVC670_DISPLAY` | `src/nvidia/src/gpu/display/evo_channel_model.rs:81` | 50800 | `class/clc670.h:32` |
+| `NVC67D_CORE_CHANNEL_DMA` | `src/nvidia/src/gpu/display/evo_channel_model.rs:83` | 50813 | `class/clc67d.h:32` |
+| `NVC67E_WINDOW_CHANNEL_DMA` | `src/nvidia/src/gpu/display/evo_channel_model.rs:85` | 50814 | `class/clc67e.h:32` |
+| `NVC67B_WINDOW_IMM_CHANNEL_DMA` | `src/nvidia/src/gpu/display/evo_channel_model.rs:87` | 50811 | `class/clc67b.h:32` |
+| `NVC67A_CURSOR_IMM_CHANNEL_PIO` | `src/nvidia/src/gpu/display/evo_channel_model.rs:89` | 50810 | `class/clc67a.h:31` |
+| `NV04_DISPLAY_COMMON` | `src/nvidia/src/gpu/display/evo_channel_model.rs:92` | 115 | `class/cl0073.h:32` |
+| `NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER` | `src/nvidia/src/gpu/display/evo_channel_model.rs:95` | 545262168 | `ctrl/ctrl2080/ctrl2080internal.h:1399` |
+| `NVC67D_PUT` | `src/nvidia/src/gpu/display/evo_channel_model.rs:105` | 0 | `class/clc67d.h:76` |
+| `NVC67D_GET` | `src/nvidia/src/gpu/display/evo_channel_model.rs:107` | 4 | `class/clc67d.h:78` |
+| `NVC67E_PUT` | `src/nvidia/src/gpu/display/evo_channel_model.rs:109` | 0 | `class/clc67e.h:49` |
+| `NVC67E_GET` | `src/nvidia/src/gpu/display/evo_channel_model.rs:111` | 4 | `class/clc67e.h:51` |
+| `NVC67D_SET_CONTEXT_DMA_NOTIFIER` | `src/nvidia/src/gpu/display/evo_channel_model.rs:113` | 520 | `class/clc67d.h:126` |
+| `NVC67D_SET_NOTIFIER_CONTROL` | `src/nvidia/src/gpu/display/evo_channel_model.rs:115` | 524 | `class/clc67d.h:128` |
+| `NVC67E_SET_CONTEXT_DMA_NOTIFIER` | `src/nvidia/src/gpu/display/evo_channel_model.rs:117` | 540 | `class/clc67e.h:119` |
+| `NVC67E_SET_NOTIFIER_CONTROL` | `src/nvidia/src/gpu/display/evo_channel_model.rs:119` | 544 | `class/clc67e.h:121` |
+| `NVC67E_SET_CONTEXT_DMA_ISO` | `src/nvidia/src/gpu/display/evo_channel_model.rs:122` | 576 | `class/clc67e.h:179` |
+| `NVC67E_SET_OFFSET` | `src/nvidia/src/gpu/display/evo_channel_model.rs:125` | 608 | `class/clc67e.h:181` |
+| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:1573` | 3329228800 | `class/clc670.h:34` |
+| `NVC67D_CORE_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:1640` | 50813 | `class/clc67d.h:32` |
+| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:1641` | 3329228800 | `class/clc670.h:34` |
+| `NVC67E_WINDOW_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:1713` | 50814 | `class/clc67e.h:32` |
+| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:1714` | 3329228800 | `class/clc670.h:34` |
+| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:1872` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
+| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:2032` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
+| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:2109` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
+| `NVC67D_CORE_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:2274` | 50813 | `class/clc67d.h:32` |
+| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:2308` | 3329228800 | `class/clc670.h:34` |
+| `NVC67E_WINDOW_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:2370` | 50814 | `class/clc67e.h:32` |
+| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:2643` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
 
 ## Unresolved
 

@@ -47,6 +47,26 @@
 //!   `dispnv50/wndw.c` (ISO ctxdma lines 57-115),
 //!   `dispnv50/corec37d.c` (notifier arm/wait lines 82-101),
 //!   `include/nvhw/class/cl507c.h` (PUT/GET `11:2` lines 60-63)
+//!
+//! Seams with the sibling gate-5 models (main `86baf4a`, all `[A]`):
+//! - G5-2 `evo_method_stream::{NotifierSlot, LinearXrgb}` *reference* the
+//!   objects described here by handle: their `context_dma` is a
+//!   [`NotifierCtxDma::handle`] / [`IsoCtxDma::handle`], their
+//!   `record_index` selects the `slot * 16` byte offset of
+//!   [`NotifierCtxDma::for_slot`], and their `byte_offset` is programmed
+//!   as `SET_OFFSET(0) = addr >> 8`.
+//! - G5-3 `gate5_rm_sequence_model::Nvc670AllocParams` carries the same 12
+//!   bytes as [`DisplayRootAllocParams`]; the two definitions are pinned
+//!   byte-identical by `cross_root_params_agree_with_g5_3`. The GSP-RM
+//!   question it leaves open (GATE5_RM_SEQUENCE.md OQ-5, "whether GSP-RM
+//!   expects them at all") is answered here: the GSP path allocates the
+//!   root with zero params (`r535_disp_init`).
+//! - G5-5 `vram_vaspace_model::ScanoutAlloc` owns VRAM placement +
+//!   residency and deliberately excludes the ISO handle; [`IsoCtxDma`] is
+//!   the RM binding descriptor for that handle.
+//! - G5-6 `gate5_rollback_model` unwinds Window-then-Core, the same order
+//!   as [`EvoChannelSequencer::tear_down`]; this module is gate-agnostic
+//!   (the KMD applies `evo_gate_model` / `hw_gate` before executing).
 
 #[cfg(test)]
 mod tests;

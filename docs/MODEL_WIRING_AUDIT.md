@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 48 models — WIRED 2, PARTIAL 17, UNWIRED 29.
+Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -25,6 +25,7 @@ Totals: 48 models — WIRED 2, PARTIAL 17, UNWIRED 29.
 | `edid` | `gpu::display::edid` | PARTIAL | 25 | 8% | 2 |
 | `engine_push_model` | `gpu::engine_push_model` | UNWIRED | 88 | 0% | 0 |
 | `evo_bringup` | `gpu::display::evo_bringup` | UNWIRED | 30 | 0% | 0 |
+| `evo_channel_model` | `gpu::display::evo_channel_model` | UNWIRED | 80 | 0% | 0 |
 | `evo_core` | `gpu::display::evo_core` | UNWIRED | 17 | 0% | 0 |
 | `evo_gate_model` | `gpu::display::evo_gate_model` | WIRED | 2 | 100% | 13 |
 | `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 7 | 0% | 0 |
@@ -157,6 +158,13 @@ Totals: 48 models — WIRED 2, PARTIAL 17, UNWIRED 29.
 
 - Source: `src/nvidia/src/gpu/display/evo_bringup.rs` (`gpu::display::evo_bringup`)
 - Public surface: 30 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `evo_channel_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/evo_channel_model.rs` (`gpu::display::evo_channel_model`)
+- Public surface: 80 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

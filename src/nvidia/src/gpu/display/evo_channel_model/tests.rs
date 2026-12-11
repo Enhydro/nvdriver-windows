@@ -53,6 +53,43 @@ fn wire_layouts_match_open_headers() {
     assert_eq!(size_of::<DisplayRootAllocParams>(), 12);
 }
 
+#[test]
+fn cross_root_params_agree_with_g5_3() {
+    // G5-3's planner-side `Nvc670AllocParams` and this module's wire-layout
+    // witness `DisplayRootAllocParams` describe the same 12 header bytes;
+    // pin them byte-identical so the definitions cannot drift apart.
+    use crate::gpu::display::gate5_rm_sequence_model::Nvc670AllocParams;
+    let g5_3 = Nvc670AllocParams {
+        num_heads: 4,
+        num_sors: 3,
+        num_dsis: 2,
+    };
+    let mut bytes = [0u8; Nvc670AllocParams::SIZE];
+    g5_3.encode(&mut bytes);
+    assert_eq!(
+        bytes,
+        [4, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0],
+        "G5-3 encoding must match DisplayRootAllocParams field order 0/4/8"
+    );
+    let mine = DisplayRootAllocParams {
+        num_heads: 4,
+        num_sors: 3,
+        num_dsis: 2,
+    };
+    assert_eq!(
+        mine.num_heads,
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    );
+    assert_eq!(
+        mine.num_sors,
+        u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]])
+    );
+    assert_eq!(
+        mine.num_dsis,
+        u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]])
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Byte-exact encoder goldens
 // ---------------------------------------------------------------------------
