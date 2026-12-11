@@ -4,6 +4,7 @@
 
 pub mod dcb;
 pub mod dp_aux;
+pub mod dp_link_model;
 pub mod edid;
 pub mod evo_bringup;
 pub mod evo_core;
