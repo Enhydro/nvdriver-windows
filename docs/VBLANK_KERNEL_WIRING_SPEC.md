@@ -49,7 +49,7 @@ and reachable from ISR/DPC via `ctx.bar0_map.read32/write32`
 | Ack per decoded head | `FE_EVT_STAT_HEAD_TIMING(i)` | `0x611800 + 4*i` | W32 | `0x2` (`LAST_DATA RESET`, W1C — plain overwrite, never RMW) |
 | Enable (ControlInterrupt) | `FE_RM_INTR_EN_HEAD_TIMING(i)` | `0x611D80 + 4*i` | RMW32 | set/clear bit 1; write EVT `0x2` FIRST (RM + nouveau both do) |
 | Running check | `FE_CORE_HEAD_STATE(i)` | `0x612078 + 2048*i` | R32 | bits `9:8 == 2` (`AWAKE`) = driving |
-| MC top (claim path) | CPU-intr leaf/top or MSI-X pending | OQ-2 | R | display stall vector (Ampere leaf 6 per `intr_ga100.c`) |
+| MC top (claim path) | Fetched vector's leaf word | `0x1000 + 4*(v/32)` | R | bit `v%32`, where `v` = DISP `vectorStall` from `NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE (0x20800a5c)` (OQ-2 closed G5-4c; `find_stall_vector` + `vector_to_leaf`) |
 
 `i` ranges `0..8` (model rejects `>= 8` with `None`); only the
 armed head (0..3, `MAX_VBLANK_HEADS`) can notify (§5). Panel
@@ -118,16 +118,20 @@ while let Some(event) = ring.dequeue_dpc() {
 }
 ```
 
-`latch_scanout_address` is OQ-3: no surveyed open source names a
-DISP v04 head surface-address readback register. Until OQ-3
-closes, the DPC must NOT invent an address: `hardware_vblank_latched`
-cannot run, and the chain stays in the rehearsed state (unit-proof
-only). Candidate latch sources, in honesty order: (1) RG/WIN
-semaphore payload echo programmed by our own EVO push (we wrote
-the address, the RG release echoes it — still needs the exact
-payload-word proof); (2) EVO channel shadow readback (needs an
-open channel-state map). Both UNVERIFIED — do not wire either
-without that proof. **[D]**
+`latch_scanout_address` is OQ-3, CLOSED as a negative result
+(G5-4c): no surface-address readback exists in surveyed open code
+(see `docs/VBLANK_HW_PATH.md` OQ-3), and the RG semaphore payload
+echoes the release VALUE, never an address. The DPC therefore
+proves the latch with `hardware_vblank_proven(head, address,
+class, notifier_words)`: the address is the software-tracked
+program (same as nvkms/nouveau), proven applied by the EVO UPDATE
+completion-notifier snapshot decoding `Finished` plus this
+retrace's `LAST_DATA`. The DIRQL callback snapshots the armed
+notifier slot's 16-byte record (a real MMIO/coherent-memory read
+— the auditor's depth-0 evidence, §6) and passes the raw words;
+decode happens inside the chain. Any other status, torn
+snapshot, or mismatch sheds via `UpdateNotComplete` /
+`AddressMismatch` before anything advances. **[D]**
 
 ## 4. `ControlInterrupt{,2,3}` (PASSIVE..DIRQL as called)
 
@@ -213,9 +217,98 @@ via a depth-2 MMIO referencer despite `timer_sourced=yes`
    MUST be pinned from `dispmprt.h`/WDK before wiring (see the
    `0x119` lesson in `vsync.rs:41-45` — a truncated buffer is a
    bugcheck).
-2. The DIRQL callback performs the scanout-address latch with
-   `bar0.read32(..)` (or `core::ptr::read_volatile`) IN ITS OWN
-   BODY before notifying — depth 0, so no referencer-chain
-   reasoning is needed. (Depth counting matters: the ISR's MMIO
-   does NOT count, because the DPC does not name-calle
-...[truncated 3980 chars]
+2. The DIRQL callback snapshots the armed EVO completion-notifier
+   slot's 16-byte record with `bar0.read32(..)` (or
+   `core::ptr::read_volatile`) IN ITS OWN BODY before notifying —
+   depth 0, so no referencer-chain reasoning is needed. (Depth
+   counting matters: the ISR's MMIO does NOT count, because the
+   DPC does not name-call the ISR; a DPC-body read would count at
+   depth 1 via the `SynchronizeExecution` callback reference, but
+   depth 0 in the callback is airtight and also the honest latch
+   read per §3.)
+3. No other notify site is touched: the existing three sites keep
+   their classifications (`hardware_sourced` DMA, `dpc_trace`,
+   `allowlisted_display_only`). After wiring, the KMD lead
+   regenerates `docs/SYNTHETIC_EVENTS_AUDIT.md` with
+   `python3 tools/audit_synthetic_events.py --markdown
+   docs/SYNTHETIC_EVENTS_AUDIT.md` (generator only, never
+   hand-edit): the new site must read `hardware_sourced` with
+   types `[3]`. Any `synthetic_event` or `unknown_type` verdict
+   is a stop-ship wiring bug, not a baseline entry.
+4. Name the callback `dirql_notify_hw_vblank`, NOT `sync_notify*`:
+   the auditor's timer heuristic matches `sync_notify`,
+   `tick_vblank`, `vsync`, `timer_dpc` substrings, and while MMIO
+   wins over the heuristic (per the `sync_notify_dma_completed`
+   precedent), a clean `timer-sourced=no` row keeps the audit
+   self-evidently honest. Likewise the new file must NOT be
+   `kmdod/vsync.rs` (that path + type 5 is the only allowlist).
+
+## 7. Timer cutover (full-WDDM replaces software vsync)
+
+**[D]** Today the full-WDDM path starts no timer (already correct
+per §4) and notifies nothing; the display-only KMDOD path runs the
+60 Hz `vsync::control` timer. Cutover, in order:
+
+1. Land ISR (§2) + DPC (§3) + EN programming (§4) with NO head
+   armed: behavior is bit-identical to today (every decode sheds
+   at `head_to_vidpn_source`), so this step is zero-risk and
+   auditor-neutral (no new notify site until the callback file
+   lands).
+2. Land `hw_vblank.rs` + wire the DPC notify: still silent until
+   a head arms AND runs (both gates fail closed).
+3. Arm head 0 + observe `AWAKE` at the first gate-5 modeset:
+   `CRTC_VSYNC` notifies begin; `present_gate.tick_vblank` moves
+   off the timer onto the DPC item; `GetScanLine` and the
+   `ScanDiv` tripwire keep working unchanged.
+4. Rollback is `disarm()` (honest stall: enables recorded,
+   nothing emitted) — never re-arming the software timer on the
+   full-WDDM path.
+
+The display-only path is untouched throughout:
+`kmdod_control_interrupt` keeps serving type 5 via the timer,
+`vsync::stop` still runs from `StopDevice`, and the timer's
+`RUNNING`/`BLOCK`/`CTX` statics stay display-only (no shared
+state with the HW path, no cross-talk to audit). **[D]**
+
+## 8. GSP-RM-event fallback (dormant, tested)
+
+**[D]** `resolve_ownership` never selects `GspRmEvents` for any
+shipped chip (Hopper/Rubin stay `Unknown`), and
+`DisplayIrqRouter` sheds RM events with sticky counters on GA104 —
+so the fallback is model-proofed but unwirable today. Promotion
+checklist (all required, in order): close OQ-1 with open evidence
+of the GSP message-queue event format + doorbell vector;
+implement the queue drain after the existing `msgq_used` DPC
+call; register `NV0073`/`NVC370 EVENT_SET_NOTIFICATION` with
+`ACTION_REPEAT` for `RG_SEM_NOTIFICATION` via GSP RM ctrl;
+`classify_rm_vblank_event` each payload and route through the
+same chain. Note the RM event replaces ONLY the retrace timing
+source: the latch proof (`hardware_vblank_proven` notifier rule)
+still applies unchanged, since firmware delivery says nothing
+about which update latched. **[D]**
+
+## Open questions (wiring-level; hardware OQs live in `docs/VBLANK_HW_PATH.md`)
+
+- OQ-W1 (CRTC notify-arm layout): UNVERIFIED. Pin
+  VidPnTargetId/PhysicalAddress offsets from `dispmprt.h`/WDK
+  before wiring; see the `0x119` lesson (§6.1).
+- OQ-W2 (`message_number` routing), narrowed (G5-4c): nouveau
+  proves single-message MSI + ISR leaf scan (`pci_enable_msi`
+  singular + `msi_rearm`, `nvkm/core/intr.c` leaf-stat scan), so
+  the honest WDDM shape is ONE MSI-X message: log
+  `message_number`, scan TOP→leaf→PDISP unconditionally.
+  Residual UNVERIFIED: routing if dxgkrnl grants multiple
+  messages (no open source maps GPU vectors to MSI-X messages).
+
+## Verification (`[V]`)
+
+**[V]** This spec wires already-proven models: head-timing
+decode/ack/ring (`irq_demux_model` tests + `fuzz_irq_...`
+including OQ-2 table/leaf oracles), ownership/router
+fail-closed, notify chain gates + proven latch
+(`vblank_notify_model` tests + extended `fuzz_vblank_notify`
+with notifier-word ops and frozen-on-error assertions). The KMD
+lead's post-wiring proof is mechanical: `python3
+tools/audit_synthetic_events.py --strict` must report the new
+site `hardware_sourced` with types `[3]` and zero new
+violations; any other verdict fails the wiring, not the audit.

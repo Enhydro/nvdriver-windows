@@ -4855,10 +4855,12 @@ fn fuzz_irq_demux_classify_ring_ack() {
 fn fuzz_irq_head_timing_decode_properties() {
     use nv_win_core::gpu::display::present_model::InterruptKind;
     use nv_win_core::gpu::irq_demux_model::{
-        ack_head_timing, classify_head_timing, head_state_is_awake, pdisp_enable_offset,
-        pdisp_evt_offset, pdisp_head_state_offset, pdisp_stat_offset, HeadTimingSnapshot, IrqClaim,
-        IrqRing, IrqWorkEvent, MAX_DISP_TIMING_HEADS, NV_PDISP_FE_EVT_STAT_HEAD_TIMING_BASE,
-        PDISP_LAST_DATA_BIT, PDISP_VBLANK_BIT,
+        ack_head_timing, classify_head_timing, find_stall_vector, head_state_is_awake,
+        pdisp_enable_offset, pdisp_evt_offset, pdisp_head_state_offset, pdisp_stat_offset,
+        vector_to_leaf, vector_to_subtree, HeadTimingSnapshot, IntrTableEntry, IrqClaim, IrqRing,
+        IrqWorkEvent, MAX_DISP_TIMING_HEADS, MC_ENGINE_IDX_DISP, NV_INTR_VECTOR_INVALID,
+        NV_MAX_INTR_LEAVES, NV_PDISP_FE_EVT_STAT_HEAD_TIMING_BASE, PDISP_LAST_DATA_BIT,
+        PDISP_VBLANK_BIT,
     };
 
     let mut rng = XorShift::new(0xD0_005A);
@@ -4967,6 +4969,54 @@ fn fuzz_irq_head_timing_decode_properties() {
             total_dequeued + ring.len() + ring.dropped_events() as usize,
             "head-timing event accounting must be exact"
         );
+    }
+    // Vector-table lookup + leaf math (OQ-2): random tables and
+    // vectors against independent oracles.
+    for _ in 0..256 {
+        let len = rng.below(9);
+        let mut table = Vec::new();
+        for _ in 0..len {
+            let engine = [0u16, 2, 2, 9, 181, 169, 200][rng.below(7)];
+            let stall = match rng.below(4) {
+                0 => NV_INTR_VECTOR_INVALID,
+                1 => rng.u32v() % 512,
+                2 => rng.u32v(),
+                _ => (rng.below(16) * 32 + rng.below(32)) as u32,
+            };
+            table.push(IntrTableEntry::new(engine, rng.u32v(), stall, rng.u32v()));
+        }
+        for engine in [MC_ENGINE_IDX_DISP, 9u16, 181u16] {
+            // Oracle: collect valid grants in order.
+            let mut grants = Vec::new();
+            for entry in table.iter() {
+                if entry.engine_idx == engine && entry.vector_stall != NV_INTR_VECTOR_INVALID {
+                    grants.push(entry.vector_stall);
+                }
+            }
+            for n in 0..grants.len() + 2 {
+                assert_eq!(find_stall_vector(&table, engine, n), grants.get(n).copied());
+            }
+        }
+    }
+    for _ in 0..512 {
+        let vector = match rng.below(5) {
+            0 => NV_INTR_VECTOR_INVALID,
+            1 => rng.u32v() % 512,
+            2 => rng.u32v(),
+            3 => (rng.below(16) * 32) as u32,
+            _ => 0,
+        };
+        let want_leaf = if vector == NV_INTR_VECTOR_INVALID || vector / 32 >= 16 {
+            None
+        } else {
+            Some((vector / 32, vector % 32))
+        };
+        assert_eq!(vector_to_leaf(vector), want_leaf);
+        assert_eq!(vector_to_subtree(vector), want_leaf.map(|(r, _)| r / 2));
+        if let Some((reg, bit)) = want_leaf {
+            assert!(reg < NV_MAX_INTR_LEAVES as u32);
+            assert!(bit < 32);
+        }
     }
     while ring.dequeue_dpc().is_some() {
         total_dequeued += 1;
@@ -6555,6 +6605,7 @@ fn fuzz_first_modeset_random_configs() {
 
 #[test]
 fn fuzz_vblank_notify_random_op_sequences() {
+    use nv_win_core::gpu::display::evo_notifier::NotifierClass;
     use nv_win_core::gpu::display::present_model::{FlipRequest, InterruptKind, PresentFormat};
     use nv_win_core::gpu::display::vblank_notify_model::{
         encode_notify_plan, target_for_source, ChainError, NotifyOp, VblankNotifyChain,
@@ -6570,7 +6621,7 @@ fn fuzz_vblank_notify_random_op_sequences() {
         let mut last_storm = 0u64;
         let mut step = 0;
         while step < 512 {
-            match rng.below(10) {
+            match rng.below(11) {
                 0 => {
                     let head = rng.below(6) as u8;
                     let r = chain.arm_head(head);
@@ -6682,6 +6733,51 @@ fn fuzz_vblank_notify_random_op_sequences() {
                             ChainError::NoVblankSource
                             | ChainError::HeadNotRunning
                             | ChainError::AddressMismatch,
+                        ) => {
+                            assert_eq!((chain.vblank(), chain.notified_vblank()), before);
+                        }
+                        Err(_) => {}
+                    }
+                }
+                10 => {
+                    // Proven latch: unfinished/torn notifiers freeze
+                    // everything; Finished behaves like the latched path.
+                    let head = rng.below(3) as u8;
+                    let addr = if rng.boolean() {
+                        0x8000 + rng.u32v() as u64
+                    } else {
+                        rng.u32v() as u64
+                    };
+                    let class = [
+                        NotifierClass::C67dCore,
+                        NotifierClass::C67eWindow,
+                        NotifierClass::Ca7dCore,
+                        NotifierClass::Ca7eWindow,
+                    ][rng.below(4)];
+                    let words = match rng.below(5) {
+                        0 => vec![0x8000_0000u32, 0, 9, 2],
+                        1 => vec![0u32, 0, 1, 0],
+                        2 => vec![0x4000_0000u32, 0, 9, 2],
+                        3 => vec![rng.u32v(), rng.u32v()],
+                        _ => vec![rng.u32v(), rng.u32v(), rng.u32v(), rng.u32v()],
+                    };
+                    let before = (chain.vblank(), chain.notified_vblank());
+                    match chain.hardware_vblank_proven(head, addr, class, &words) {
+                        Ok(plan) => {
+                            assert!(plan.len <= MAX_NOTIFY_OPS);
+                            // Success proves a Finished decode: status
+                            // bits 31:30 of word 0 must be 2.
+                            assert_eq!(words[0] >> 30, 2);
+                            log.extend_from_slice(&plan.len.to_le_bytes());
+                            if rng.boolean() {
+                                chain.note_dpc_drained();
+                            }
+                        }
+                        Err(
+                            ChainError::NoVblankSource
+                            | ChainError::HeadNotRunning
+                            | ChainError::AddressMismatch
+                            | ChainError::UpdateNotComplete,
                         ) => {
                             assert_eq!((chain.vblank(), chain.notified_vblank()), before);
                         }

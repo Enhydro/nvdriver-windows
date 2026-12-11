@@ -43,7 +43,7 @@ Totals: 50 models — WIRED 2, PARTIAL 17, UNWIRED 31.
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 78 | 42% | 42 |
 | `hw_gate` | `hw_gate` | WIRED | 5 | 80% | 13 |
 | `hw_queue_model` | `gpu::hw_queue_model` | UNWIRED | 63 | 0% | 0 |
-| `irq_demux_model` | `gpu::irq_demux_model` | UNWIRED | 94 | 0% | 0 |
+| `irq_demux_model` | `gpu::irq_demux_model` | UNWIRED | 105 | 0% | 0 |
 | `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
 | `mpo_model` | `gpu::display::mpo_model` | PARTIAL | 34 | 3% | 1 |
 | `mst_topology_model` | `gpu::display::mst_topology_model` | PARTIAL | 49 | 6% | 3 |
@@ -60,7 +60,7 @@ Totals: 50 models — WIRED 2, PARTIAL 17, UNWIRED 31.
 | `submit_model` | `gpu::submit_model` | PARTIAL | 132 | 2% | 6 |
 | `sync_timeline` | `gpu::sync_timeline` | UNWIRED | 6 | 0% | 0 |
 | `telemetry` | `gpu::telemetry` | PARTIAL | 35 | 6% | 3 |
-| `vblank_notify_model` | `gpu::display::vblank_notify_model` | UNWIRED | 33 | 0% | 0 |
+| `vblank_notify_model` | `gpu::display::vblank_notify_model` | UNWIRED | 34 | 0% | 0 |
 | `video_engine_model` | `gpu::video_engine_model` | UNWIRED | 36 | 0% | 0 |
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
 | `vidpn_model` | `gpu::display::vidpn_model` | PARTIAL | 24 | 21% | 9 |
@@ -383,7 +383,7 @@ Totals: 50 models — WIRED 2, PARTIAL 17, UNWIRED 31.
 ## `irq_demux_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/irq_demux_model.rs` (`gpu::irq_demux_model`)
-- Public surface: 94 symbols; referenced: 0 (0%)
+- Public surface: 105 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -610,7 +610,7 @@ Totals: 50 models — WIRED 2, PARTIAL 17, UNWIRED 31.
 ## `vblank_notify_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/vblank_notify_model.rs` (`gpu::display::vblank_notify_model`)
-- Public surface: 33 symbols; referenced: 0 (0%)
+- Public surface: 34 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

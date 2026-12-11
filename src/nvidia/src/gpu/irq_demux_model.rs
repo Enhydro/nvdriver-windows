@@ -1005,3 +1005,132 @@ impl IrqWorkEvent {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Vector-table fetch and leaf math (OQ-2 resolution, G5-4c)
+// ---------------------------------------------------------------------------
+//
+// Clean-room provenance (open sources only):
+// - No static vector number exists in open code by design: host RM
+//   fetches `{engineIdx, pmcIntrMask, vectorStall, vectorNonStall}`
+//   per engine via `NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE
+//   (0x20800a5c)` (`nvidia/src/kernel/gpu/intr/intr.c:1107-1144`,
+//   entry struct + `MAX_TABLE_SIZE = 128` in
+//   `ctrl/ctrl2080/ctrl2080internal.h:1480-1498`); nouveau GSP
+//   clients do the same fetch (`nvkm/subdev/gsp/rm/r535/gsp.c:
+//   r535_gsp_intr_get_table`) and translate `engineIdx` to
+//   (subdev, inst), with `MC_ENGINE_IDX_DISP` -> disp inst 0 and a
+//   second DISP entry -> low-latency inst 1.
+// - `MC_ENGINE_IDX_DISP = 2` is stable across open RM
+//   (`nvidia/inc/kernel/gpu/intr/engine_idx.h:41`) and nouveau
+//   r535/r570 (`nvkm/subdev/gsp/rm/r*/nvrm/engine.h`).
+//   `DISP_LOW`/`DISP_GSP` skew by RM version (181/169 in open RM
+//   vs 176/165 in nouveau r570, 163 in r535); the host path looks
+//   up `DISP` only, so the skew is documented, not consumed.
+// - Leaf math: `NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_REG(i) = i / 32`,
+//   `..._BIT(i) = i % 32`, `..._SUBTREE(i) = (i / 32) / 2`,
+//   `NV_INTR_VECTOR_INVALID = u32::MAX`, `NV_MAX_INTR_LEAVES = 16`
+//   (`nvidia/arch/nvalloc/common/inc/dev_ctrl_defines.h:67-87`).
+// - GA102 VF tree (`published/ampere/ga102/dev_vm.h:26-60`): LEAF 8 words at
+//   `0x1000`, EN_SET at `0x1200`, EN_CLEAR at `0x1400`, TOP at
+//   `0x1600`, TOP_EN_SET/CLEAR at `0x1608`/`0x1610`, TRIGGER at
+//   `0x1640`, DOORBELL at `0x2200`. Ampere engine-stall tree is
+//   leaf 6, notification tree leaf 0
+//   (`nvidia/src/kernel/gpu/intr/arch/ampere/intr_ga100.c`).
+// - Single-message MSI + ISR leaf scan is the proven shape:
+//   nouveau enables singular MSI (`nvkm/subdev/pci/base.c:
+//   pci_enable_msi`) with `msi_rearm` and scans leaf stats in
+//   `nvkm_intr` (`nvkm/core/intr.c`). Multi-message MSI-X routing
+//   stays OQ-W2 (narrowed).
+
+/// `NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE`.
+pub const NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE: u32 = 0x2080_0a5c;
+/// `NV2080_CTRL_INTERNAL_INTR_MAX_TABLE_SIZE`.
+pub const NV2080_CTRL_INTERNAL_INTR_MAX_TABLE_SIZE: usize = 128;
+/// `NV_INTR_VECTOR_INVALID`: no vector granted for this engine.
+pub const NV_INTR_VECTOR_INVALID: u32 = u32::MAX;
+/// `NV_MAX_INTR_LEAVES`.
+pub const NV_MAX_INTR_LEAVES: usize = 16;
+/// GA102 VF leaf enable-clear base (`LEAF_EN_CLEAR`, 8 words).
+pub const NV_VF_CPU_INTR_LEAF_EN_CLEAR_BASE_GA102: u32 = 0x0000_1400;
+/// GA102 VF leaf software-trigger register (12-bit vector field).
+pub const NV_VF_CPU_INTR_LEAF_TRIGGER_GA102: u32 = 0x0000_1640;
+/// GA102 VF doorbell register.
+pub const NV_VF_CPU_INTR_DOORBELL_GA102: u32 = 0x0000_2200;
+
+/// One fetched kernel-table entry
+/// (`NV2080_CTRL_INTERNAL_INTR_GET_KERNEL_TABLE_ENTRY`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IntrTableEntry {
+    pub engine_idx: u16,
+    pub pmc_mask: u32,
+    pub vector_stall: u32,
+    pub vector_nonstall: u32,
+}
+
+impl IntrTableEntry {
+    pub const fn new(
+        engine_idx: u16,
+        pmc_mask: u32,
+        vector_stall: u32,
+        vector_nonstall: u32,
+    ) -> Self {
+        Self {
+            engine_idx,
+            pmc_mask,
+            vector_stall,
+            vector_nonstall,
+        }
+    }
+}
+
+/// Look up the nth stall vector granted for an engine index in a
+/// fetched table (`n = 0` = first, mirroring nouveau's
+/// `xlat_mc_engine_idx` inst mapping where a second DISP entry is
+/// the low-latency instance). Entries carrying
+/// `NV_INTR_VECTOR_INVALID` are skipped: no grant, no vector.
+/// `None` when fewer than `n + 1` valid entries exist (fail-closed:
+/// the KMD must not enable or claim a vector it was not granted).
+pub fn find_stall_vector(entries: &[IntrTableEntry], engine_idx: u16, n: usize) -> Option<u32> {
+    let mut seen = 0usize;
+    let mut i = 0usize;
+    while i < entries.len() {
+        match entries.get(i) {
+            Some(entry)
+                if entry.engine_idx == engine_idx
+                    && entry.vector_stall != NV_INTR_VECTOR_INVALID =>
+            {
+                if seen == n {
+                    return Some(entry.vector_stall);
+                }
+                seen += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Vector -> (leaf register, leaf bit), mirroring
+/// `NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_REG/BIT`. Returns `None` for
+/// `NV_INTR_VECTOR_INVALID` and for vectors past the leaf array.
+pub const fn vector_to_leaf(vector: u32) -> Option<(u32, u32)> {
+    if vector == NV_INTR_VECTOR_INVALID {
+        return None;
+    }
+    let reg = vector / 32;
+    if reg as usize >= NV_MAX_INTR_LEAVES {
+        return None;
+    }
+    Some((reg, vector % 32))
+}
+
+/// Vector -> subtree, mirroring
+/// `NV_CTRL_INTR_GPU_VECTOR_TO_SUBTREE`.
+pub const fn vector_to_subtree(vector: u32) -> Option<u32> {
+    match vector_to_leaf(vector) {
+        Some((reg, _)) => Some(reg / 2),
+        None => None,
+    }
+}

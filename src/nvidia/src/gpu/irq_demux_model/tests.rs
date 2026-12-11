@@ -520,3 +520,47 @@ fn router_sheds_foreign_source_and_counts_sticky() {
     assert_eq!(unknown.dropped_host_events(), 2);
     assert_eq!(unknown.dropped_rm_events(), 1);
 }
+
+#[test]
+fn vector_table_lookup_skips_invalid_grants() {
+    // [V] Mirrors the r535 table walk: nth valid grant per engine.
+    let table = [
+        IntrTableEntry::new(9, 0x1, 40, 8),
+        IntrTableEntry::new(MC_ENGINE_IDX_DISP, 0x2, NV_INTR_VECTOR_INVALID, 9),
+        IntrTableEntry::new(MC_ENGINE_IDX_DISP, 0x2, 193, 10),
+        IntrTableEntry::new(MC_ENGINE_IDX_DISP, 0x2, 201, 11),
+    ];
+    assert_eq!(find_stall_vector(&table, MC_ENGINE_IDX_DISP, 0), Some(193));
+    assert_eq!(find_stall_vector(&table, MC_ENGINE_IDX_DISP, 1), Some(201));
+    assert_eq!(find_stall_vector(&table, MC_ENGINE_IDX_DISP, 2), None);
+    assert_eq!(find_stall_vector(&table, 9, 0), Some(40));
+    assert_eq!(find_stall_vector(&table, 9, 1), None);
+    assert_eq!(find_stall_vector(&table, 77, 0), None);
+    assert_eq!(find_stall_vector(&[], MC_ENGINE_IDX_DISP, 0), None);
+    assert_eq!(NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE, 0x2080_0a5c);
+    assert_eq!(NV2080_CTRL_INTERNAL_INTR_MAX_TABLE_SIZE, 128);
+    assert_eq!(NV_INTR_VECTOR_INVALID, u32::MAX);
+}
+
+#[test]
+fn vector_leaf_subtree_math_matches_open_macros() {
+    // [V] reg = v/32, bit = v%32, subtree = reg/2; INVALID and
+    // past-the-array vectors fail closed.
+    assert_eq!(vector_to_leaf(0), Some((0, 0)));
+    assert_eq!(vector_to_leaf(31), Some((0, 31)));
+    assert_eq!(vector_to_leaf(32), Some((1, 0)));
+    assert_eq!(vector_to_leaf(193), Some((6, 1)));
+    assert_eq!(vector_to_leaf(511), Some((15, 31)));
+    assert_eq!(vector_to_leaf(512), None);
+    assert_eq!(vector_to_leaf(NV_INTR_VECTOR_INVALID), None);
+    assert_eq!(vector_to_subtree(0), Some(0));
+    assert_eq!(vector_to_subtree(63), Some(0));
+    assert_eq!(vector_to_subtree(64), Some(1));
+    assert_eq!(vector_to_subtree(193), Some(3));
+    assert_eq!(vector_to_subtree(NV_INTR_VECTOR_INVALID), None);
+    assert_eq!(vector_to_subtree(u32::MAX - 1), None);
+    assert_eq!(NV_MAX_INTR_LEAVES, 16);
+    assert_eq!(NV_VF_CPU_INTR_LEAF_EN_CLEAR_BASE_GA102, 0x1400);
+    assert_eq!(NV_VF_CPU_INTR_LEAF_TRIGGER_GA102, 0x1640);
+    assert_eq!(NV_VF_CPU_INTR_DOORBELL_GA102, 0x2200);
+}
