@@ -666,6 +666,39 @@ def _check_klog_budget(root: Path) -> Dict[str, object]:
     )
 
 
+def _blocking_calls_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the static blocking-calls audit (check #31)."""
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    handlers = totals.get("handlers", 0) if isinstance(totals, dict) else 0
+    new_findings = report.get("new_findings", []) if isinstance(report, dict) else []
+    new_count = len(new_findings) if isinstance(new_findings, list) else 0
+    ok = (
+        exit_code == 0 and report.get("ok") is True and new_count == 0
+        and isinstance(handlers, int) and handlers >= 90
+    )
+    return _entry(
+        "blocking_calls_audit", ok,
+        f"handlers={handlers} new={new_count}",
+        exit_code,
+        handlers=handlers,
+        gap_count=totals.get("findings") if isinstance(totals, dict) else None,
+        baselined_count=totals.get("baselined_findings") if isinstance(totals, dict) else None,
+        new_count=new_count,
+        baseline_present=report.get("baseline_present") if isinstance(report, dict) else None,
+    )
+
+
+def _check_blocking_calls(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "blocking_calls_audit",
+        "tools/audit_blocking_calls.py", _blocking_calls_check_entry,
+        extra_argv=[
+            "--baseline", "tools/blocking_baseline.json",
+            "--root", str(root),
+        ],
+    )
+
+
 def _docs_links_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
     """Scorecard entry for a parsed docs-links report."""
     broken = report.get("broken_links", []) if isinstance(report, dict) else []
@@ -1228,6 +1261,8 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_test_coverage_baseline(repo),
         # Check #30: klog pressure budget (hot/loop unguarded record sites; may only shrink).
         _check_klog_budget(repo),
+        # Check #31: static blocking-calls audit (unbounded loops/waits; may only shrink).
+        _check_blocking_calls(repo),
     ]
     return build_scorecard(checks)
 

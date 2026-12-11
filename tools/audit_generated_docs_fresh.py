@@ -84,6 +84,11 @@ GENERATED_DOCS: List[Dict[str, object]] = [
         "mode": "file",
     },
     {
+        "doc": "docs/BLOCKING_CALLS_AUDIT.md",
+        "argv": ["tools/audit_blocking_calls.py", "--markdown", "{out}"],
+        "mode": "file",
+    },
+    {
         "doc": "docs/KLOG_BUDGET.md",
         "argv": ["tools/audit_klog_budget.py", "--markdown", "{out}"],
         "mode": "file",

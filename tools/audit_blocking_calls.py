@@ -576,7 +576,9 @@ def audit_blocking_calls(
 ) -> Dict[str, object]:
     """Walk handlers under ``root`` and diff findings vs the baseline."""
     base = (root or REPO_ROOT).resolve()
-    baseline_file = baseline_path or (base / DEFAULT_BASELINE)
+    baseline_file = Path(baseline_path) if baseline_path else (base / DEFAULT_BASELINE)
+    if not baseline_file.is_absolute():
+        baseline_file = base / baseline_file
     baseline_present = baseline_file.is_file()
     baseline_keys = load_baseline(baseline_file) if baseline_present else set()
     by_name = collect_functions(base)

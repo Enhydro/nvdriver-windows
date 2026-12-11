@@ -32,6 +32,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _handoff_structure_check_entry,
     _inf_pci_ids_check_entry,
     _irql_docs_check_entry,
+    _blocking_calls_check_entry,
     _klog_budget_check_entry,
     _kernel_wddm_host_check_entry,
     _klog_tags_check_entry,
@@ -643,6 +644,18 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
             _rust_crate_hygiene_check_entry(dict(passing, ok=False), 0)["ok"]
         )
 
+    def test_blocking_calls_entry_pass_and_fail(self):
+        passing = {
+            "ok": True, "new_findings": [], "baseline_present": True,
+            "totals": {"handlers": 113, "findings": 21, "baselined_findings": 21},
+        }
+        entry = _blocking_calls_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "blocking_calls_audit")
+        self.assertTrue(entry["ok"], entry)
+        self.assertFalse(_blocking_calls_check_entry(dict(passing, new_findings=[{"k": 1}]), 0)["ok"])
+        self.assertFalse(_blocking_calls_check_entry(dict(passing, totals={"handlers": 5}), 0)["ok"])
+        self.assertFalse(_blocking_calls_check_entry(passing, 1)["ok"])
+
     def test_klog_budget_entry_pass_and_fail(self):
         passing = {
             "ok": True, "new_violations": [], "violations": 67,
@@ -749,6 +762,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "unsafe_safety_baseline",
                 "test_coverage_baseline",
                 "klog_budget_audit",
+                "blocking_calls_audit",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")
