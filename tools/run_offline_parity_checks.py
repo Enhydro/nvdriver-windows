@@ -54,6 +54,9 @@ Runs the local, offline-only parity scorecard:
   ``ok``, ``total >= 34``, zero unknown handlers and zero handlers
   missing from ``dxgk.rs`` enforced; READY/PROBE/GATE counts are
   informational).
+- ``tools/audit_docs_metadata.py --root <root> --json`` (``"ok":
+  true`` enforced: model docs carry evidence tags and UNVERIFIED
+  disclosures; zero clean-room/generated-header violations).
 
 Usage:
     python3 tools/run_offline_parity_checks.py [--skip-cargo] [--json]
@@ -746,6 +749,55 @@ def _check_kmd_readiness(root: Path) -> Dict[str, object]:
     )
 
 
+def _docs_metadata_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed docs-metadata audit report.
+
+    Pass condition (check #22): valid JSON with ``ok``, the full
+    model-doc set scanned (>= 14 docs), and zero untagged evidence
+    violations, missing UNVERIFIED disclosures, clean-room
+    violations or broken generated headers.
+    """
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    model_docs = totals.get("model_docs", 0)
+    untagged = totals.get("untagged_violations", 0)
+    no_disclosure = totals.get("docs_without_disclosure", 0)
+    cleanroom = totals.get("cleanroom_violations", 0)
+    broken = totals.get("broken_generated_headers", 0)
+    ok = (
+        exit_code == 0
+        and report.get("ok") is True
+        and isinstance(model_docs, int)
+        and model_docs >= 14
+        and untagged == 0
+        and no_disclosure == 0
+        and cleanroom == 0
+        and broken == 0
+    )
+    return _entry(
+        "docs_metadata_audit", ok,
+        f"model_docs={model_docs} untagged={untagged} "
+        f"no_disclosure={no_disclosure} cleanroom={cleanroom} "
+        f"broken_headers={broken} negated={totals.get('negated_disclosures')}",
+        exit_code,
+        model_docs=model_docs,
+        untagged_count=untagged,
+        no_disclosure_count=no_disclosure,
+        cleanroom_count=cleanroom,
+        broken_header_count=broken,
+        negated_count=totals.get("negated_disclosures"),
+    )
+
+
+def _check_docs_metadata(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "docs_metadata_audit",
+        "tools/audit_docs_metadata.py", _docs_metadata_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+
+
 def _check_cargo(root: Path, skip_cargo: bool) -> Dict[str, object]:
     name = "cargo_test_workspace"
     if skip_cargo:
@@ -802,6 +854,8 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         # Check #21: DDI-to-model readiness matrix (counts are
         # informational; see _kmd_readiness_check_entry).
         _check_kmd_readiness(repo),
+        # Check #22: docs evidence-tag/disclosure parity gate.
+        _check_docs_metadata(repo),
     ]
     return build_scorecard(checks)
 

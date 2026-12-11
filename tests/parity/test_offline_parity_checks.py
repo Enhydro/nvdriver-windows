@@ -25,6 +25,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _arch_matrix_check_entry,
     _display_audit_check_entry,
     _docs_links_check_entry,
+    _docs_metadata_check_entry,
     _evo_constants_check_entry,
     _generated_docs_freshness_check_entry,
     _handoff_structure_check_entry,
@@ -472,6 +473,50 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertFalse(_kmd_readiness_check_entry(passing, 1)["ok"])
         self.assertFalse(_kmd_readiness_check_entry(dict(passing, ok=False), 0)["ok"])
 
+    def test_docs_metadata_entry_pass_and_fail(self):
+        # Check #22: zero violations across all four docs gates.
+        passing = {
+            "ok": True,
+            "totals": {
+                "model_docs": 16,
+                "docs_scanned": 64,
+                "untagged_violations": 0,
+                "docs_without_disclosure": 0,
+                "negated_disclosures": 4,
+                "cleanroom_violations": 0,
+                "broken_generated_headers": 0,
+            },
+        }
+        entry = _docs_metadata_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "docs_metadata_audit")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["model_docs"], 16)
+        self.assertEqual(entry["negated_count"], 4)
+        self.assertIn("untagged=0", entry["detail"])
+
+        for key in (
+            "untagged_violations",
+            "docs_without_disclosure",
+            "cleanroom_violations",
+            "broken_generated_headers",
+        ):
+            bad = {
+                "ok": True,
+                "totals": dict(passing["totals"], **{key: 1}),
+            }
+            self.assertFalse(
+                _docs_metadata_check_entry(bad, 0)["ok"], key
+            )
+        too_few = {
+            "ok": True,
+            "totals": dict(passing["totals"], model_docs=3),
+        }
+        self.assertFalse(_docs_metadata_check_entry(too_few, 0)["ok"])
+        self.assertFalse(_docs_metadata_check_entry(passing, 1)["ok"])
+        self.assertFalse(
+            _docs_metadata_check_entry(dict(passing, ok=False), 0)["ok"]
+        )
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -520,6 +565,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "panic_sites_baseline",
                 "model_wiring_audit",
                 "kmd_readiness_audit",
+                "docs_metadata_audit",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")
@@ -534,6 +580,13 @@ class RealCliInvocationTests(unittest.TestCase):
         self.assertGreaterEqual(readiness["total"], 34)
         self.assertEqual(readiness["unknown_count"], 0)
         self.assertEqual(readiness["missing_count"], 0)
+        metadata = next(
+            c for c in scorecard["checks"] if c["name"] == "docs_metadata_audit"
+        )
+        self.assertTrue(metadata["ok"], metadata)
+        self.assertGreaterEqual(metadata["model_docs"], 14)
+        self.assertEqual(metadata["untagged_count"], 0)
+        self.assertEqual(metadata["no_disclosure_count"], 0)
 
 
 if __name__ == "__main__":
