@@ -20,7 +20,7 @@
 
 **[A]** `NV0073_CTRL_CMD_DP_AUXCH_CTRL (0x731341)`: 48 bytes; `bAddrOnly` (`NvBool`) at 8 with 3 pad bytes, `cmd` at 12 (bit 3 AUX, bit 2 MOT, bits 1:0 read/write/status), DPCD `addr` at 16 (mask `0x1FFFFF`), 16 data bytes at 20, `size` at 36 (0-indexed in, 1-indexed out), `replyType`/`retryTimeMs` outputs at 40/44 (`ctrl0073dp.h:151-193`). **[A]**
 
-**[A]** `NV0073_CTRL_CMD_DP_GET_CAPS (0x731369)`: 64 bytes — five `NvU32`, fourteen tight `NvBool`s, 2 pad bytes, then the 28-byte DSC block at offset 36 (`ctrl0073dp.h:1719-1746`, `ctrl0073common.h:62-70`); `maxLinkRate` enum 1 = HBR2, 2 = HBR, 3 = RBR. **[A]**
+**[A]** `NV0073_CTRL_CMD_DP_GET_CAPS (0x731369)`: 64 bytes — five `NvU32`, fourteen tight `NvBool`s, 2 pad bytes, then the 28-byte DSC block at offset 36 (`ctrl0073dp.h:1719-1746`, `ctrl0073common.h:62-70`); `maxLinkRate` values 1..4 represent 1.62, 2.70, 5.40 and 8.10 Gbps. **[A]**
 
 ## Training planner (`dp_train_sequence.rs`)
 
@@ -34,7 +34,7 @@
 
 ## GET_ACTIVE audit note (guest 0x1f)
 
-**[A]** The repo's `head_readback::encode_system_get_active` (20 bytes, offsets 0/4/8/12/16) matches the open header exactly, so the current REA path is correct. The live gate-1 transcript path is different code: `ampere_log_output` in `kernel-wddm/src/gsp_session/ampere.rs` builds a **16-byte** `ga` buffer for the same 20-byte struct and passes it as the RM params. A short params block explains RM returning `NV_ERR_INVALID_ARGUMENT (0x1f)` instead of `NV_ERR_INVALID_PARAM_STRUCT (0x3a)`. The fix (KMD lead, via orchestrator — this file is read-only for me): grow that buffer to 20 bytes. `[D]` the causal link from the short buffer to the guest's exact 0x1f is analysis, not observed RM internals. **[A]**
+**[A]** Both the REA path and the `ampere_log_output` diagnostic use `head_readback::encode_system_get_active` with a 20-byte buffer, matching the open header's offsets 0/4/8/12/16. The previous 16-byte diagnostic request was corrected. **[D]** The short buffer plausibly explains the earlier `NV_ERR_INVALID_ARGUMENT (0x1f)`; the causal link is analysis, not observed RM internals. **[A]**
 
 ## UNVERIFIED Items
 

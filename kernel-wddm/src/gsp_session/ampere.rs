@@ -2432,8 +2432,9 @@ impl GspRuntimeSession {
         );
     }
 
-    /// Output topology of a connected display (nouveau r535 outp new / inherit / acquire): DFP info (signal type),
-    /// connector data, active display per head, and the SOR RM would assign (`DFP_ASSIGN_SOR`).
+    /// Output topology of a connected display: DFP info, connector data, and active display per head.
+    /// SOR ownership is logged by the read-only `SPECIFIC_OR_GET_INFO` probe; do not call
+    /// `DFP_ASSIGN_SOR` from this diagnostic path because it changes RM output ownership.
     #[inline(never)]
     fn ampere_log_output(&mut self, bar0: &mut MappedBar0, client: u32, disp: u32, bit: u32) {
         let rd = |b: &[u8], o: usize| {
@@ -2459,11 +2460,27 @@ impl GspRuntimeSession {
             rd(&cd, 20) << 32 | rd(&cd, 24),
             rd(&cd, 28),
         );
+        use nv_win_core::gpu::display::head_readback as hr;
         let mut head = 0u32;
         while head < 4 {
-            let mut ga = [0u8; 16];
-            ga[4..8].copy_from_slice(&head.to_le_bytes());
-            let r = self.ampere_rm_ctrl_r570(bar0, client, disp, 0x73_010c, &mut ga);
+            let mut ga = [0u8; hr::SYSTEM_GET_ACTIVE_SIZE];
+            let req = hr::SystemGetActiveReq {
+                subdevice: 0,
+                head,
+                flags: 0,
+            };
+            let encoded = hr::encode_system_get_active(&req, &mut ga);
+            let r = if encoded == Some(hr::SYSTEM_GET_ACTIVE_SIZE) {
+                self.ampere_rm_ctrl_r570(
+                    bar0,
+                    client,
+                    disp,
+                    hr::NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE,
+                    &mut ga,
+                )
+            } else {
+                Err(nv_win_abi::NvStatus::INVALID_ARGUMENT)
+            };
             klog::record(
                 b"AmpOutAct",
                 u64::from(head),
@@ -2473,16 +2490,6 @@ impl GspRuntimeSession {
             );
             head += 1;
         }
-        let mut sa = [0u8; 80];
-        sa[4..8].copy_from_slice(&(1u32 << bit).to_le_bytes());
-        let r = self.ampere_rm_ctrl_r570(bar0, client, disp, 0x73_1152, &mut sa);
-        klog::record(
-            b"AmpOutSor",
-            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
-            rd(&sa, 40) << 32 | rd(&sa, 44),
-            rd(&sa, 48) << 32 | rd(&sa, 52),
-            rd(&sa, 56) << 32 | rd(&sa, 60),
-        );
     }
 
     /// Reads the EDID of display `bit` (`NV0073_CTRL_CMD_SPECIFIC_GET_EDID_V2`, 2064-byte params built in place in
@@ -2540,23 +2547,13 @@ impl GspRuntimeSession {
     /// `NV04_DISPLAY_COMMON`, then supported-display mask, head count and per-display connect state.
     #[inline(never)]
     fn ampere_display_probe(&mut self, bar0: &mut MappedBar0) {
-        // nouveau r535_disp_oneinit: display instance memory (VRAM, host-managed region well below the GSP heap),
-        // then display static info, through the GSP-internal client/subdevice from GET_GSP_STATIC_INFO.
-        const INST_VRAM: u64 = 0x0200_0000;
+        let gate = evo_gate();
         let (ic, isub) = (self.static_info.internal_client, self.internal_subdevice);
-        let mut wi = [0u8; 24];
-        wi[0..8].copy_from_slice(&INST_VRAM.to_le_bytes());
-        wi[8..16].copy_from_slice(&0x1_0000u64.to_le_bytes());
-        wi[16..20].copy_from_slice(&2u32.to_le_bytes()); // ADDR_FBMEM
-        wi[20..24].copy_from_slice(&2u32.to_le_bytes()); // NV_MEMORY_WRITECOMBINED
-        let r = self.ampere_rm_ctrl_r570(bar0, ic, isub, 0x2080_0a49, &mut wi);
-        klog::record(
-            b"AmpDspIns",
-            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
-            0,
-            0,
-            0,
-        );
+        if gate >= 2 {
+            self.ampere_display_instance_memory_setup(bar0, ic, isub);
+        } else {
+            klog::record(b"AmpDspIns", u64::MAX, 0, 0, 0);
+        }
         // R570 `NV2080_CTRL_INTERNAL_DISPLAY_GET_STATIC_INFO_PARAMS` (nouveau r570/nvrm/disp.h): feHwSysCap +0,
         // windowPresentMask +4, bFbRemapperEnabled +8, numHeads +12, i2cPort +16, internalDispActiveMask +20,
         // embeddedDisplayPortMask +24, bExternalMux +28, bInternalMux +29, numDispChannels +32 = 36 bytes.
@@ -2627,7 +2624,6 @@ impl GspRuntimeSession {
         // DP/connect/EDID/output queries below, which may change what GSP-RM display init waits on).
         let rd = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
         let (win_mask, nheads, nchan) = (rd(&si, 4), rd(&si, 12), rd(&si, 32));
-        let gate = evo_gate();
         klog::record(
             b"EvoGate",
             u64::from(gate),
@@ -2640,15 +2636,8 @@ impl GspRuntimeSession {
         } else if gate >= 1 {
             self.ampere_evo_gates(bar0, CLIENT, DEVICE, ic, isub, gate, win_mask, nheads);
         }
-        let mut mp = [0u8; 4];
-        let r = self.ampere_rm_ctrl_r570(bar0, CLIENT, DISP, 0x731365, &mut mp);
-        klog::record(
-            b"AmpDspDp",
-            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
-            0,
-            0,
-            0,
-        );
+        // DP capability lookup needs the SOR index returned by OR_GET_INFO. This path does not
+        // assign a SOR, so defer DP_GET_CAPS until the read-only OR result is wired through here.
         let mut hm = [0u8; 8];
         let r = self.ampere_rm_ctrl_r570(bar0, CLIENT, DISP, 0x730287, &mut hm);
         klog::record(
@@ -2684,6 +2673,12 @@ impl GspRuntimeSession {
         while bit < 32 {
             if mask & (1 << bit) != 0 {
                 let mut cs = [0u8; 16];
+                // METHOD_CACHED | DDC_DISABLE | LOAD_DISABLE: avoid DDC and connector load-detect
+                // activity in the gate-1 diagnostic path.
+                cs[4..8].copy_from_slice(
+                    &nv_win_core::gpu::display::head_readback::CONNECT_STATE_FLAGS_CACHED_NO_DDC
+                        .to_le_bytes(),
+                );
                 cs[8..12].copy_from_slice(&(1u32 << bit).to_le_bytes());
                 let r = self.ampere_rm_ctrl_r570(bar0, CLIENT, DISP, 0x730108, &mut cs);
                 let out = u32::from_le_bytes([cs[8], cs[9], cs[10], cs[11]]);
@@ -2703,6 +2698,31 @@ impl GspRuntimeSession {
             bit += 1;
         }
         klog::record(b"AmpDspAll", u64::from(connected), 0, 0, 0);
+    }
+
+    /// Stateful display initialization for gate 2 and above. Public `ctrl2080internal.h` documents
+    /// `0x20800a49` as writing instance-memory information to display hardware registers; gate 1 must not call it.
+    #[inline(never)]
+    fn ampere_display_instance_memory_setup(
+        &mut self,
+        bar0: &mut MappedBar0,
+        internal_client: u32,
+        internal_subdevice: u32,
+    ) {
+        const INST_VRAM: u64 = 0x0200_0000;
+        let mut wi = [0u8; 24];
+        wi[0..8].copy_from_slice(&INST_VRAM.to_le_bytes());
+        wi[8..16].copy_from_slice(&0x1_0000u64.to_le_bytes());
+        wi[16..20].copy_from_slice(&2u32.to_le_bytes()); // ADDR_FBMEM
+        wi[20..24].copy_from_slice(&2u32.to_le_bytes()); // NV_MEMORY_WRITECOMBINED
+        let r = self.ampere_rm_ctrl_r570(bar0, internal_client, internal_subdevice, 0x2080_0a49, &mut wi);
+        klog::record(
+            b"AmpDspIns",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            0,
+            0,
+            0,
+        );
     }
 
     /// Frees the display RM client (`RPC FREE`, `rpc_free_v03_00 {hRoot, hObjectParent=0, hObjectOld, status}`, nouveau
