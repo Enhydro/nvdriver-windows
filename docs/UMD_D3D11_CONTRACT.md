@@ -170,7 +170,7 @@ that a UMD built from them works (`[V]` layout tests do not exist yet).
 | `DXGI_DDI_BASE_FUNCTIONS` | 0x38 | Present 0x00, GetGammaCaps 0x08, SetDisplayMode 0x10, SetResourcePriority 0x18, QueryResourceResidency 0x20, RotateResourceIdentities 0x28, Blt 0x30 |
 | `DXGI1_3_DDI_BASE_FUNCTIONS` | 0x90 | 18 slots: the 7 above, then ResolveSharedResource, Blt1, OfferResources, ReclaimResources, GetMultiplaneOverlayCaps, GetMultiplaneOverlayGroupCaps, Reserved1, PresentMultiplaneOverlay, Reserved2, Present1, CheckPresentDurationSupport (last at 0x88) |
 | `D3DDDI_ADAPTERCALLBACKS` | 0x18 | pfnQueryAdapterInfoCb 0x00, pfnGetMultisampleMethodListCb 0x08, pfnQueryAdapterInfoCb2 0x10 |
-| `D3DDDI_DEVICECALLBACKS` | 0x208 | 65 pointers, slot i at `8*i` (first pfnAllocateCb 0x00, pfnPresentCb 0x28, pfnRenderCb 0x30, pfnLockCb 0x38, pfnUnlockCb 0x40, pfnEscapeCb 0x48, pfnCreateContextCb 0x78, last pfnSubmitHistorySequenceCb 0x200) |
+| `D3DDDI_DEVICECALLBACKS` | 0x208 | 65 pointers, slot i at `8*i` (first pfnAllocateCb 0x00, pfnPresentCb 0x28, pfnRenderCb 0x30, pfnLockCb 0x38, pfnUnlockCb 0x40, pfnEscapeCb 0x48, pfnCreateContextCb 0x70, last pfnSubmitHistorySequenceCb 0x200). Section 11 corrects an earlier 0x78 for `pfnCreateContextCb`. |
 | `D3D11DDI_DEVICEFUNCS` | 0x4B0 (1200) | 150 pointers, slot i at `8*i`, full list below |
 | `DXGK_DRIVERCAPS` (KMD) | 0x250 (592) | PresentationCaps 0x34, MaxQueuedFlipOnVSync 0x38, FlipCaps 0x3C, SchedulingCaps 0x40, MemoryManagementCaps 0x44, WDDMVersion 0x150, SupportDirectFlip 0x21B |
 
@@ -362,3 +362,30 @@ callbacks, so a delegating shim is *plausible*, but a live test needs these KMD 
 1. The INF must list the UMD in `SourceDisksFiles` and copy it to DirID 13 without renaming it; the runtime path must resolve inside the package Driver Store directory.
 2. `UserModeDriverName` must resolve to the DLL path, including `%13%\` for this DCH package. `InstalledDisplayDrivers` contains module stems (for example `nvdriver_umd64`) without `.dll`; it is not a substitute for the path value.
 3. Keep the registry value types and architecture-specific multi-string slots consistent with the WDK INF contract and the staging transformation. Do not interpret a bare filename as proof that the loader will search the package directory.
+
+## 11. Measured create/present layouts (`[VM]` probe on `vm-debugger`, ticket P1-26)
+
+`[VM]` `tools/umd_probe/create_resource_probe.c` was compiled and run on `vm-debugger` with clang-cl, WDK 10.0.26100.0, x64, header-default DDI minor versions (`D3D11DDI_MINOR_HEADER_VERSION` 25, `D3D10DDI_MINOR_HEADER_VERSION` 2). No GPU was involved. Raw stdout is `tools/umd_probe/create_resource_probe.measured.txt` (134 `STRUCT`/`FIELD` lines, build exit 0). The probe includes `winternl.h` immediately after `windows.h`; without it `d3dumddi.h` fails with `unknown type name 'NTSTATUS'`.
+
+`[V]` `umd/nvdriver-umd` layout tests lock `D3D11DDIARG_CREATERESOURCE` (0x50), `DXGI_SAMPLE_DESC` (8), and `D3DDDI_DEVICECALLBACKS.pfnCreateContextCb` at 0x70. Section 6 previously listed that callback at 0x78. This probe measures 0x70, which matches section 9.
+
+| Type | sizeof | Offsets |
+|---|---|---|
+| `D3D11DDIARG_CREATERESOURCE` | 0x50 | pMipInfoList 0x00, pInitialDataUP 0x08, ResourceDimension 0x10, Usage 0x14, BindFlags 0x18, MapFlags 0x1C, MiscFlags 0x20, Format 0x24, SampleDesc 0x28, MipLevels 0x30, ArraySize 0x34, pPrimaryDesc 0x38, ByteStride 0x40, DecoderBufferType 0x44, TextureLayout 0x48 |
+| `DXGI_SAMPLE_DESC` | 0x8 | Count 0x00, Quality 0x04 |
+| `D3D10DDIARG_BUFFER_SHADERRESOURCEVIEW` | 0x8 | FirstElement/ElementOffset 0x00, NumElements/ElementWidth 0x04 |
+| `D3D11DDIARG_CREATESHADERRESOURCEVIEW` | 0x20 | hDrvResource 0x00, Format 0x08, ResourceDimension 0x0C, union (Buffer/Tex1D/Tex2D/Tex3D/TexCube/BufferEx) 0x10 |
+| `D3D10DDIARG_CREATERENDERTARGETVIEW` | 0x20 | hDrvResource 0x00, Format 0x08, ResourceDimension 0x0C, union 0x10 |
+| `D3D11DDIARG_CREATEDEPTHSTENCILVIEW` | 0x20 | hDrvResource 0x00, Format 0x08, ResourceDimension 0x0C, Flags 0x10, Tex union 0x14 |
+| `D3D11DDIARG_CREATEUNORDEREDACCESSVIEW` | 0x20 | hDrvResource 0x00, Format 0x08, ResourceDimension 0x0C, union 0x10 |
+| `DXGI_DDI_ARG_PRESENT` | 0x38 | hDevice 0x00, hSurfaceToPresent 0x08, SrcSubResourceIndex 0x10, hDstResource 0x18, DstSubResourceIndex 0x20, pDXGIContext 0x28, Flags 0x30, FlipInterval 0x34 |
+| `DXGI_DDI_ARG_BLT` | 0x40 | hDevice 0x00, hDstResource 0x08, DstSubresource 0x10, DstLeft 0x14, DstTop 0x18, DstRight 0x1C, DstBottom 0x20, hSrcResource 0x28, SrcSubresource 0x30, Flags 0x34, Rotate 0x38 |
+| `DXGI_DDI_ARG_PRESENT1` | 0x50 | hDevice 0x00, phSurfacesToPresent 0x08, SurfacesToPresent 0x10, hDstResource 0x18, DstSubResourceIndex 0x20, pDXGIContext 0x28, Flags 0x30, FlipInterval 0x34, Reserved 0x38, pDirtyRects 0x40, DirtyRects 0x48, BackBufferMultiplicity 0x4C |
+| `D3D10DDI_MAPPED_SUBRESOURCE` | 0x10 | pData 0x00, RowPitch 0x08, DepthPitch 0x0C |
+| `D3DDDI_ALLOCATIONINFO` | 0x28 | hAllocation 0x00, pSystemMem 0x08, pPrivateDriverData 0x10, PrivateDriverDataSize 0x18, VidPnSourceId 0x1C, Flags 0x20 |
+| `D3DDDICB_ALLOCATE` | 0x28 | pPrivateDriverData 0x00, PrivateDriverDataSize 0x08, hResource 0x10, hKMResource 0x18, NumAllocations 0x1C, pAllocationInfo/pAllocationInfo2 0x20 |
+| `D3D10DDIARG_CREATEDEVICE` | 0x58 | matches section 6, including pDeviceFuncs/p11DeviceFuncs 0x18 and pUMCallbacks 0x40 |
+| `D3DDDI_DEVICECALLBACKS` | 0x208 | pfnAllocateCb 0x00, pfnDeallocateCb 0x08, pfnPresentCb 0x28, pfnRenderCb 0x30, pfnLockCb 0x38, pfnUnlockCb 0x40, pfnEscapeCb 0x48, pfnCreateContextCb 0x70 |
+| `DXGI_DDI_BASE_CALLBACKS` | 0x28 | pfnPresentCb 0x00, pfnSubmitPresentToHwQueueCb 0x20 |
+
+`D3D10DDI_MIPINFO` was not in this probe. `CreateResource` therefore validates only fields inside `D3D11DDIARG_CREATERESOURCE` and does not dereference `pMipInfoList`. A null mip-info pointer is `E_INVALIDARG`. A header that passes validation still returns `E_NOTIMPL` (no resource is created). `D3D10DDIRESOURCE_TYPE` and `D3D10_DDI_BIND_PRESENT = 0x80` are the published enum values and were not printed by the probe (**UNVERIFIED** numerics).

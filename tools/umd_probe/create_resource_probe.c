@@ -1,0 +1,223 @@
+/*
+ * Measurement-only layout probe. Not driver code. Not linked into nvdriver_umd64.
+ *
+ * Prints sizeof/offsetof for the D3D11/DXGI records the UMD still lacks.
+ * Field names are the public Microsoft Learn names (d3d10umddi.h / dxgiddi.h /
+ * d3dumddi.h). No header text is copied into this file. Nothing here is a
+ * measured layout until this program is compiled and run on a WDK machine.
+ *
+ * Matches docs/UMD_D3D11_CONTRACT.md section 6: WDK 10.0.26100.0, x64,
+ * clang-cl, and the header defaults D3D11DDI_MINOR_HEADER_VERSION = 25 and
+ * D3D10DDI_MINOR_HEADER_VERSION = 2. Do not -D those macros.
+ * Include winternl.h immediately after windows.h. d3dumddi.h uses NTSTATUS,
+ * and that is the include the section 6 probe used. Without it clang-cl
+ * reports `unknown type name 'NTSTATUS'`.
+ *
+ * The public header index names the buffer shader-resource view
+ * D3D10DDIARG_BUFFER_SHADERRESOURCEVIEW (union arm of
+ * D3D11DDIARG_CREATESHADERRESOURCEVIEW). There is no separate
+ * D3D11DDIARG_BUFFER_SHADERRESOURCEVIEW on that page.
+ * The documented map record is D3D10DDI_MAPPED_SUBRESOURCE. A distinct
+ * D3D11DDI_MAPPED_SUBRESOURCE type is not on the public index; this probe
+ * prints the D3D10 struct. The render-target view record on that index is
+ * D3D10DDIARG_CREATERENDERTARGETVIEW. The present record is DXGI_DDI_ARG_PRESENT
+ * (no D3D10DDIARG_PRESENT on the dxgiddi.h index).
+ *
+ * Build and run from a prompt where clang-cl and the Windows SDK are visible
+ * (vm-debugger). km is last on the include path so um headers win. Do not
+ * include ntddk.h. Output is one parseable line per fact:
+ *   STRUCT <name> sizeof=0x..
+ *   FIELD <name>.<member> offset=0x..
+ *
+ *   clang-cl /nologo /std:c17 /W3 /WX /DUNICODE /D_UNICODE ^
+ *     /I"C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\shared" ^
+ *     /I"C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\um" ^
+ *     /I"C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\km" ^
+ *     tools\umd_probe\create_resource_probe.c ^
+ *     /Fe:tools\umd_probe\create_resource_probe.exe ^
+ *     /link /SUBSYSTEM:CONSOLE ^
+ *       /LIBPATH:"C:\Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0\um\x64" ^
+ *       /LIBPATH:"C:\Program Files (x86)\Windows Kits\10\Lib\10.0.26100.0\ucrt\x64"
+ *   tools\umd_probe\create_resource_probe.exe
+ */
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <winternl.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <d3d10umddi.h>
+#include <d3dumddi.h>
+#include <dxgiddi.h>
+
+static void print_size(const char *name, unsigned long long size)
+{
+    printf("STRUCT %s sizeof=0x%llx\n", name, size);
+}
+
+static void print_field(const char *name, const char *field, unsigned long long offset)
+{
+    printf("FIELD %s.%s offset=0x%llx\n", name, field, offset);
+}
+
+#define SIZEOF(type) print_size(#type, (unsigned long long)sizeof(type))
+#define OFFSETOF(type, field) \
+    print_field(#type, #field, (unsigned long long)offsetof(type, field))
+
+int main(void)
+{
+    printf("PROBE create_resource wdk=10.0.26100.0 arch=x64\n");
+
+    SIZEOF(D3D11DDIARG_CREATERESOURCE);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, pMipInfoList);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, pInitialDataUP);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, ResourceDimension);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, Usage);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, BindFlags);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, MapFlags);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, MiscFlags);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, Format);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, SampleDesc);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, MipLevels);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, ArraySize);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, pPrimaryDesc);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, ByteStride);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, DecoderBufferType);
+    OFFSETOF(D3D11DDIARG_CREATERESOURCE, TextureLayout);
+
+    SIZEOF(DXGI_SAMPLE_DESC);
+    OFFSETOF(DXGI_SAMPLE_DESC, Count);
+    OFFSETOF(DXGI_SAMPLE_DESC, Quality);
+
+    SIZEOF(D3D10DDIARG_BUFFER_SHADERRESOURCEVIEW);
+    OFFSETOF(D3D10DDIARG_BUFFER_SHADERRESOURCEVIEW, FirstElement);
+    OFFSETOF(D3D10DDIARG_BUFFER_SHADERRESOURCEVIEW, ElementOffset);
+    OFFSETOF(D3D10DDIARG_BUFFER_SHADERRESOURCEVIEW, NumElements);
+    OFFSETOF(D3D10DDIARG_BUFFER_SHADERRESOURCEVIEW, ElementWidth);
+
+    SIZEOF(D3D11DDIARG_CREATESHADERRESOURCEVIEW);
+    OFFSETOF(D3D11DDIARG_CREATESHADERRESOURCEVIEW, hDrvResource);
+    OFFSETOF(D3D11DDIARG_CREATESHADERRESOURCEVIEW, Format);
+    OFFSETOF(D3D11DDIARG_CREATESHADERRESOURCEVIEW, ResourceDimension);
+    OFFSETOF(D3D11DDIARG_CREATESHADERRESOURCEVIEW, Buffer);
+    OFFSETOF(D3D11DDIARG_CREATESHADERRESOURCEVIEW, Tex1D);
+    OFFSETOF(D3D11DDIARG_CREATESHADERRESOURCEVIEW, Tex2D);
+    OFFSETOF(D3D11DDIARG_CREATESHADERRESOURCEVIEW, Tex3D);
+    OFFSETOF(D3D11DDIARG_CREATESHADERRESOURCEVIEW, TexCube);
+    OFFSETOF(D3D11DDIARG_CREATESHADERRESOURCEVIEW, BufferEx);
+
+    SIZEOF(D3D10DDIARG_CREATERENDERTARGETVIEW);
+    OFFSETOF(D3D10DDIARG_CREATERENDERTARGETVIEW, hDrvResource);
+    OFFSETOF(D3D10DDIARG_CREATERENDERTARGETVIEW, Format);
+    OFFSETOF(D3D10DDIARG_CREATERENDERTARGETVIEW, ResourceDimension);
+    OFFSETOF(D3D10DDIARG_CREATERENDERTARGETVIEW, Buffer);
+    OFFSETOF(D3D10DDIARG_CREATERENDERTARGETVIEW, Tex1D);
+    OFFSETOF(D3D10DDIARG_CREATERENDERTARGETVIEW, Tex2D);
+    OFFSETOF(D3D10DDIARG_CREATERENDERTARGETVIEW, Tex3D);
+    OFFSETOF(D3D10DDIARG_CREATERENDERTARGETVIEW, TexCube);
+
+    SIZEOF(D3D11DDIARG_CREATEDEPTHSTENCILVIEW);
+    OFFSETOF(D3D11DDIARG_CREATEDEPTHSTENCILVIEW, hDrvResource);
+    OFFSETOF(D3D11DDIARG_CREATEDEPTHSTENCILVIEW, Format);
+    OFFSETOF(D3D11DDIARG_CREATEDEPTHSTENCILVIEW, ResourceDimension);
+    OFFSETOF(D3D11DDIARG_CREATEDEPTHSTENCILVIEW, Flags);
+    OFFSETOF(D3D11DDIARG_CREATEDEPTHSTENCILVIEW, Tex1D);
+    OFFSETOF(D3D11DDIARG_CREATEDEPTHSTENCILVIEW, Tex2D);
+    OFFSETOF(D3D11DDIARG_CREATEDEPTHSTENCILVIEW, TexCube);
+
+    SIZEOF(D3D11DDIARG_CREATEUNORDEREDACCESSVIEW);
+    OFFSETOF(D3D11DDIARG_CREATEUNORDEREDACCESSVIEW, hDrvResource);
+    OFFSETOF(D3D11DDIARG_CREATEUNORDEREDACCESSVIEW, Format);
+    OFFSETOF(D3D11DDIARG_CREATEUNORDEREDACCESSVIEW, ResourceDimension);
+    OFFSETOF(D3D11DDIARG_CREATEUNORDEREDACCESSVIEW, Buffer);
+    OFFSETOF(D3D11DDIARG_CREATEUNORDEREDACCESSVIEW, Tex1D);
+    OFFSETOF(D3D11DDIARG_CREATEUNORDEREDACCESSVIEW, Tex2D);
+    OFFSETOF(D3D11DDIARG_CREATEUNORDEREDACCESSVIEW, Tex3D);
+
+    SIZEOF(DXGI_DDI_ARG_PRESENT);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT, hDevice);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT, hSurfaceToPresent);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT, SrcSubResourceIndex);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT, hDstResource);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT, DstSubResourceIndex);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT, pDXGIContext);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT, Flags);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT, FlipInterval);
+
+    SIZEOF(DXGI_DDI_ARG_BLT);
+    OFFSETOF(DXGI_DDI_ARG_BLT, hDevice);
+    OFFSETOF(DXGI_DDI_ARG_BLT, hDstResource);
+    OFFSETOF(DXGI_DDI_ARG_BLT, DstSubresource);
+    OFFSETOF(DXGI_DDI_ARG_BLT, DstLeft);
+    OFFSETOF(DXGI_DDI_ARG_BLT, DstTop);
+    OFFSETOF(DXGI_DDI_ARG_BLT, DstRight);
+    OFFSETOF(DXGI_DDI_ARG_BLT, DstBottom);
+    OFFSETOF(DXGI_DDI_ARG_BLT, hSrcResource);
+    OFFSETOF(DXGI_DDI_ARG_BLT, SrcSubresource);
+    OFFSETOF(DXGI_DDI_ARG_BLT, Flags);
+    OFFSETOF(DXGI_DDI_ARG_BLT, Rotate);
+
+    SIZEOF(DXGI_DDI_ARG_PRESENT1);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT1, hDevice);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT1, phSurfacesToPresent);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT1, SurfacesToPresent);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT1, hDstResource);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT1, DstSubResourceIndex);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT1, pDXGIContext);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT1, Flags);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT1, FlipInterval);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT1, Reserved);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT1, pDirtyRects);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT1, DirtyRects);
+    OFFSETOF(DXGI_DDI_ARG_PRESENT1, BackBufferMultiplicity);
+
+    SIZEOF(D3D10DDI_MAPPED_SUBRESOURCE);
+    OFFSETOF(D3D10DDI_MAPPED_SUBRESOURCE, pData);
+    OFFSETOF(D3D10DDI_MAPPED_SUBRESOURCE, RowPitch);
+    OFFSETOF(D3D10DDI_MAPPED_SUBRESOURCE, DepthPitch);
+
+    SIZEOF(D3DDDI_ALLOCATIONINFO);
+    OFFSETOF(D3DDDI_ALLOCATIONINFO, hAllocation);
+    OFFSETOF(D3DDDI_ALLOCATIONINFO, pSystemMem);
+    OFFSETOF(D3DDDI_ALLOCATIONINFO, pPrivateDriverData);
+    OFFSETOF(D3DDDI_ALLOCATIONINFO, PrivateDriverDataSize);
+    OFFSETOF(D3DDDI_ALLOCATIONINFO, VidPnSourceId);
+    OFFSETOF(D3DDDI_ALLOCATIONINFO, Flags);
+
+    SIZEOF(D3DDDICB_ALLOCATE);
+    OFFSETOF(D3DDDICB_ALLOCATE, pPrivateDriverData);
+    OFFSETOF(D3DDDICB_ALLOCATE, PrivateDriverDataSize);
+    OFFSETOF(D3DDDICB_ALLOCATE, hResource);
+    OFFSETOF(D3DDDICB_ALLOCATE, hKMResource);
+    OFFSETOF(D3DDDICB_ALLOCATE, NumAllocations);
+    OFFSETOF(D3DDDICB_ALLOCATE, pAllocationInfo);
+    OFFSETOF(D3DDDICB_ALLOCATE, pAllocationInfo2);
+
+    SIZEOF(D3D10DDIARG_CREATEDEVICE);
+    OFFSETOF(D3D10DDIARG_CREATEDEVICE, hRTDevice);
+    OFFSETOF(D3D10DDIARG_CREATEDEVICE, Interface);
+    OFFSETOF(D3D10DDIARG_CREATEDEVICE, Version);
+    OFFSETOF(D3D10DDIARG_CREATEDEVICE, pKTCallbacks);
+    OFFSETOF(D3D10DDIARG_CREATEDEVICE, pDeviceFuncs);
+    OFFSETOF(D3D10DDIARG_CREATEDEVICE, p11DeviceFuncs);
+    OFFSETOF(D3D10DDIARG_CREATEDEVICE, hDrvDevice);
+    OFFSETOF(D3D10DDIARG_CREATEDEVICE, DXGIBaseDDI);
+    OFFSETOF(D3D10DDIARG_CREATEDEVICE, pUMCallbacks);
+
+    SIZEOF(D3DDDI_DEVICECALLBACKS);
+    OFFSETOF(D3DDDI_DEVICECALLBACKS, pfnAllocateCb);
+    OFFSETOF(D3DDDI_DEVICECALLBACKS, pfnDeallocateCb);
+    OFFSETOF(D3DDDI_DEVICECALLBACKS, pfnPresentCb);
+    OFFSETOF(D3DDDI_DEVICECALLBACKS, pfnRenderCb);
+    OFFSETOF(D3DDDI_DEVICECALLBACKS, pfnLockCb);
+    OFFSETOF(D3DDDI_DEVICECALLBACKS, pfnUnlockCb);
+    OFFSETOF(D3DDDI_DEVICECALLBACKS, pfnEscapeCb);
+    OFFSETOF(D3DDDI_DEVICECALLBACKS, pfnCreateContextCb);
+
+    SIZEOF(DXGI_DDI_BASE_CALLBACKS);
+    OFFSETOF(DXGI_DDI_BASE_CALLBACKS, pfnPresentCb);
+    OFFSETOF(DXGI_DDI_BASE_CALLBACKS, pfnSubmitPresentToHwQueueCb);
+
+    fflush(stdout);
+    return 0;
+}

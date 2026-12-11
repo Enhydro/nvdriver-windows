@@ -172,9 +172,9 @@ pub struct D3DDDIDeviceCallbacks {
     pub pfnLockCb: DdiFn,
     pub pfnUnlockCb: DdiFn,
     pub pfnEscapeCb: DdiFn,
-    pub _slots_10_to_14: [DdiFn; 5],
+    pub _slots_10_to_13: [DdiFn; 4],
     pub pfnCreateContextCb: DdiFn,
-    pub _slots_16_to_63: [DdiFn; 48],
+    pub _slots_15_to_63: [DdiFn; 49],
     pub pfnSubmitHistorySequenceCb: DdiFn,
 }
 #[repr(C)]
@@ -332,6 +332,36 @@ pub struct D3D11DdiDeviceFuncs {
     pub pfnRecycleDestroyCommandList: DdiFn,
 }
 
+/// `[VM]` WDK 10.0.26100.0 x64, P1-26 probe. `SampleDesc` is 8 bytes at 0x28.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DxgiSampleDesc {
+    pub Count: u32,
+    pub Quality: u32,
+}
+
+/// `[VM]` `D3D11DDIARG_CREATERESOURCE` is 0x50. Texel size is not in this struct;
+/// it lives in `D3D10DDI_MIPINFO`, which this probe did not measure.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct D3D11DdiArgCreateResource {
+    pub pMipInfoList: *const core::ffi::c_void,
+    pub pInitialDataUP: *const core::ffi::c_void,
+    pub ResourceDimension: u32,
+    pub Usage: u32,
+    pub BindFlags: u32,
+    pub MapFlags: u32,
+    pub MiscFlags: u32,
+    pub Format: u32,
+    pub SampleDesc: DxgiSampleDesc,
+    pub MipLevels: u32,
+    pub ArraySize: u32,
+    pub pPrimaryDesc: *mut core::ffi::c_void,
+    pub ByteStride: u32,
+    pub DecoderBufferType: u32,
+    pub TextureLayout: u32,
+}
+
 // Exact WDK type-name aliases make call sites and layout audits easy to cross-reference.
 pub type D3D10DDIARG_OPENADAPTER = D3D10DdiArgOpenAdapter;
 pub type D3D10_2DDI_ADAPTERFUNCS = D3D10_2DdiAdapterFuncs;
@@ -345,6 +375,8 @@ pub type DXGI1_3_DDI_BASE_FUNCTIONS = Dxgi13Functions;
 pub type D3DDDI_ADAPTERCALLBACKS = D3DDDIAdapterCallbacks;
 pub type D3DDDI_DEVICECALLBACKS = D3DDDIDeviceCallbacks;
 pub type D3D11DDI_DEVICEFUNCS = D3D11DdiDeviceFuncs;
+pub type DXGI_SAMPLE_DESC = DxgiSampleDesc;
+pub type D3D11DDIARG_CREATERESOURCE = D3D11DdiArgCreateResource;
 
 #[cfg(test)]
 mod layout_tests {
@@ -481,7 +513,32 @@ mod layout_tests {
         assert_eq!(offset_of!(D3DDDIDeviceCallbacks, pfnLockCb), 0x38);
         assert_eq!(offset_of!(D3DDDIDeviceCallbacks, pfnUnlockCb), 0x40);
         assert_eq!(offset_of!(D3DDDIDeviceCallbacks, pfnEscapeCb), 0x48);
-        assert_eq!(offset_of!(D3DDDIDeviceCallbacks, pfnCreateContextCb), 0x78);
+        assert_eq!(offset_of!(D3DDDIDeviceCallbacks, pfnCreateContextCb), 0x70);
+        assert_eq!(size_of::<DxgiSampleDesc>(), 0x8);
+        assert_eq!(offset_of!(DxgiSampleDesc, Count), 0);
+        assert_eq!(offset_of!(DxgiSampleDesc, Quality), 4);
+        assert_eq!(size_of::<D3D11DdiArgCreateResource>(), 0x50);
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, pMipInfoList), 0);
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, pInitialDataUP), 0x8);
+        assert_eq!(
+            offset_of!(D3D11DdiArgCreateResource, ResourceDimension),
+            0x10
+        );
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, Usage), 0x14);
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, BindFlags), 0x18);
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, MapFlags), 0x1c);
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, MiscFlags), 0x20);
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, Format), 0x24);
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, SampleDesc), 0x28);
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, MipLevels), 0x30);
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, ArraySize), 0x34);
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, pPrimaryDesc), 0x38);
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, ByteStride), 0x40);
+        assert_eq!(
+            offset_of!(D3D11DdiArgCreateResource, DecoderBufferType),
+            0x44
+        );
+        assert_eq!(offset_of!(D3D11DdiArgCreateResource, TextureLayout), 0x48);
         assert_eq!(
             offset_of!(D3DDDIDeviceCallbacks, pfnSubmitHistorySequenceCb),
             0x200

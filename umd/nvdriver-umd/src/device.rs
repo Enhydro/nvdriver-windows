@@ -220,9 +220,9 @@ fn make_device_functions() -> D3D11DdiDeviceFuncs {
         calc_private_tessellation_shader_size as *const () as DdiFn;
     functions.pfnCalcPrivateUnorderedAccessViewSize =
         calc_private_unordered_access_view_size as *const () as DdiFn;
+    functions.pfnCreateResource = create_resource as *const () as DdiFn;
     for handler in [
         &mut functions.pfnResourceMap,
-        &mut functions.pfnCreateResource,
         &mut functions.pfnOpenResource,
         &mut functions.pfnCreateShaderResourceView,
         &mut functions.pfnCreateRenderTargetView,
@@ -361,6 +361,35 @@ pub(crate) unsafe extern "system" fn check_counter(_device: HDevice) -> i32 {
     logic::check_counter_hresult()
 }
 
+/// Parse `D3D11DDIARG_CREATERESOURCE` and validate the fields that live in that struct.
+/// A passing header still returns `E_NOTIMPL`: this entry does not create a resource.
+pub(crate) unsafe extern "system" fn create_resource(
+    _device: HDevice,
+    args: *const D3D11DdiArgCreateResource,
+    _resource: *mut core::ffi::c_void,
+    _runtime_resource: *mut core::ffi::c_void,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(args) = (unsafe { args.as_ref() }) else {
+            return E_INVALIDARG;
+        };
+        let status = logic::validate_create_resource_header(&logic::CreateResourceHeader {
+            dimension: args.ResourceDimension,
+            format: args.Format,
+            bind_flags: args.BindFlags,
+            mip_levels: args.MipLevels,
+            array_size: args.ArraySize,
+            sample_count: args.SampleDesc.Count,
+            mip_info_present: !args.pMipInfoList.is_null(),
+        });
+        if status != S_OK {
+            return status;
+        }
+        E_NOTIMPL
+    }))
+    .unwrap_or(E_FAIL)
+}
+
 pub(crate) unsafe extern "system" fn check_format_support(
     _device: HDevice,
     format: u32,
@@ -404,4 +433,75 @@ pub(crate) unsafe extern "system" fn check_multisample_quality_levels(
         }
     }))
     .unwrap_or(E_FAIL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::logic::{
+        BIND_RENDER_TARGET, BIND_SHADER_RESOURCE, DDI_BIND_PRESENT, DDI_RESOURCE_TEXTURE2D,
+    };
+
+    fn swapchain_args() -> D3D11DdiArgCreateResource {
+        D3D11DdiArgCreateResource {
+            pMipInfoList: core::ptr::dangling(),
+            pInitialDataUP: core::ptr::null(),
+            ResourceDimension: DDI_RESOURCE_TEXTURE2D,
+            Usage: 0,
+            BindFlags: BIND_RENDER_TARGET | BIND_SHADER_RESOURCE | DDI_BIND_PRESENT,
+            MapFlags: 0,
+            MiscFlags: 0,
+            Format: 87,
+            SampleDesc: DxgiSampleDesc {
+                Count: 1,
+                Quality: 0,
+            },
+            MipLevels: 1,
+            ArraySize: 1,
+            pPrimaryDesc: core::ptr::null_mut(),
+            ByteStride: 0,
+            DecoderBufferType: 0,
+            TextureLayout: 0,
+        }
+    }
+
+    #[test]
+    fn create_resource_parses_measured_struct_then_returns_not_implemented() {
+        let args = swapchain_args();
+        assert_eq!(
+            unsafe {
+                create_resource(
+                    core::ptr::null_mut(),
+                    &args,
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                )
+            },
+            E_NOTIMPL
+        );
+        assert_eq!(
+            unsafe {
+                create_resource(
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                )
+            },
+            E_INVALIDARG
+        );
+        let mut bad = args;
+        bad.Format = 2;
+        assert_eq!(
+            unsafe {
+                create_resource(
+                    core::ptr::null_mut(),
+                    &bad,
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                )
+            },
+            DXGI_ERROR_UNSUPPORTED
+        );
+    }
 }

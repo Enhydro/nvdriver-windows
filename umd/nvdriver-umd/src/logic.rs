@@ -377,6 +377,97 @@ pub struct ResourceDesc {
 /// shape the runtime should have rejected is **UNVERIFIED** as a DDI status (the remarks call
 /// other driver errors critical). The split below matches the API categories the ticket asks for.
 /// <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3d10umddi/nc-d3d10umddi-pfnd3d11ddi_createresource>
+/// Published `D3D10DDIRESOURCE_TYPE` values. The P1-26 probe did not print the enum,
+/// so these numbers are **UNVERIFIED** against that run.
+/// <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3d10umddi/ne-d3d10umddi-d3d10ddiresource_type>
+pub const DDI_RESOURCE_BUFFER: u32 = 1;
+pub const DDI_RESOURCE_TEXTURE1D: u32 = 2;
+pub const DDI_RESOURCE_TEXTURE2D: u32 = 3;
+pub const DDI_RESOURCE_TEXTURE3D: u32 = 4;
+pub const DDI_RESOURCE_TEXTURECUBE: u32 = 5;
+
+/// Bits 0..6 of `D3D10_DDI_RESOURCE_BIND_FLAG` match `D3D11_BIND_FLAG` through depth-stencil.
+/// Bit `0x80` is the published `D3D10_DDI_BIND_PRESENT`, which is API UAV's bit.
+/// Neither value was printed by the probe.
+pub const DDI_BIND_PIPELINE_MASK: u32 = 0x7f;
+pub const DDI_BIND_PRESENT: u32 = 0x80;
+
+/// Fields of `D3D11DDIARG_CREATERESOURCE` that this UMD can read.
+/// Texel width and height live in `D3D10DDI_MIPINFO`, which was not measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreateResourceHeader {
+    pub dimension: u32,
+    pub format: u32,
+    pub bind_flags: u32,
+    pub mip_levels: u32,
+    pub array_size: u32,
+    pub sample_count: u32,
+    pub mip_info_present: bool,
+}
+
+/// Validate a parsed create-resource header, then the caller still has to create the object.
+///
+/// `pMipInfoList == null` is `E_INVALIDARG`. Texel dimensions are not in the measured struct,
+/// so format, bind, sample count, and array shape are checked as if the texture were the
+/// largest legal size for its dimension. A 1x1 texture with a long mip chain is therefore
+/// not rejected. That gap is **UNVERIFIED** until `D3D10DDI_MIPINFO` is measured.
+/// Buffer byte width is likewise unknown; a 256-byte stand-in is used, so an oversized
+/// buffer is not rejected. `DDI_BIND_PRESENT` is stripped before the API bind check.
+pub fn validate_create_resource_header(header: &CreateResourceHeader) -> i32 {
+    if !header.mip_info_present {
+        return E_INVALIDARG;
+    }
+    if header.dimension == DDI_RESOURCE_TEXTURE3D && header.array_size != 1 {
+        return E_INVALIDARG;
+    }
+    if header.dimension == DDI_RESOURCE_BUFFER && header.array_size != 1 {
+        return E_INVALIDARG;
+    }
+    let (dimension, width, height, depth) = match header.dimension {
+        DDI_RESOURCE_BUFFER => (ResourceDimension::Buffer, 256, 1, 1),
+        DDI_RESOURCE_TEXTURE1D => (
+            ResourceDimension::Texture1D,
+            MAX_TEXTURE_2D,
+            1,
+            header.array_size,
+        ),
+        DDI_RESOURCE_TEXTURE2D => (
+            ResourceDimension::Texture2D,
+            MAX_TEXTURE_2D,
+            MAX_TEXTURE_2D,
+            header.array_size,
+        ),
+        DDI_RESOURCE_TEXTURE3D => (
+            ResourceDimension::Texture3D,
+            MAX_TEXTURE_3D,
+            MAX_TEXTURE_3D,
+            MAX_TEXTURE_3D,
+        ),
+        DDI_RESOURCE_TEXTURECUBE => (
+            ResourceDimension::TextureCube,
+            MAX_TEXTURE_2D,
+            MAX_TEXTURE_2D,
+            header.array_size,
+        ),
+        _ => return E_INVALIDARG,
+    };
+    let mip_levels = if header.dimension == DDI_RESOURCE_BUFFER && header.mip_levels == 0 {
+        1
+    } else {
+        header.mip_levels
+    };
+    validate_resource(&ResourceDesc {
+        dimension,
+        format: header.format,
+        width,
+        height,
+        depth_or_array: depth,
+        mip_levels,
+        bind_flags: header.bind_flags & DDI_BIND_PIPELINE_MASK,
+        sample_count: header.sample_count,
+    })
+}
+
 pub fn validate_resource(desc: &ResourceDesc) -> i32 {
     if let Err(status) = check_shape(desc) {
         return status;
@@ -831,6 +922,53 @@ mod tests {
         );
         assert_eq!(
             validate_resource(&tex2d(87, 64, 64, BIND_CONSTANT_BUFFER, 1, 1)),
+            E_INVALIDARG
+        );
+    }
+
+    #[test]
+    fn create_header_checks_in_struct_fields_and_ignores_present_bit() {
+        let ok = CreateResourceHeader {
+            dimension: DDI_RESOURCE_TEXTURE2D,
+            format: 87,
+            bind_flags: BIND_RENDER_TARGET | BIND_SHADER_RESOURCE | DDI_BIND_PRESENT,
+            mip_levels: 1,
+            array_size: 1,
+            sample_count: 1,
+            mip_info_present: true,
+        };
+        assert_eq!(validate_create_resource_header(&ok), S_OK);
+        assert_eq!(
+            validate_create_resource_header(&CreateResourceHeader {
+                mip_info_present: false,
+                ..ok
+            }),
+            E_INVALIDARG
+        );
+        assert_eq!(
+            validate_create_resource_header(&CreateResourceHeader { format: 999, ..ok }),
+            E_INVALIDARG
+        );
+        assert_eq!(
+            validate_create_resource_header(&CreateResourceHeader { format: 2, ..ok }),
+            DXGI_ERROR_UNSUPPORTED
+        );
+        assert_eq!(
+            validate_create_resource_header(&CreateResourceHeader {
+                bind_flags: BIND_RENDER_TARGET | BIND_DEPTH_STENCIL,
+                ..ok
+            }),
+            E_INVALIDARG
+        );
+        assert_eq!(
+            validate_create_resource_header(&CreateResourceHeader {
+                sample_count: 0,
+                ..ok
+            }),
+            E_INVALIDARG
+        );
+        assert_eq!(
+            validate_create_resource_header(&CreateResourceHeader { dimension: 0, ..ok }),
             E_INVALIDARG
         );
     }

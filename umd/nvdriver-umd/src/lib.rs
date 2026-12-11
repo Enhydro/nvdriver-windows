@@ -8,6 +8,7 @@
 
 pub mod abi;
 pub mod logic;
+pub mod surface;
 // With `warp-delegate` on Windows the baseline adapter/device tables are bypassed by `OpenAdapter10_2`
 // (WARP's own tables are returned), so their items are intentionally unreferenced in that build.
 #[cfg_attr(all(windows, feature = "warp-delegate"), allow(dead_code))]
