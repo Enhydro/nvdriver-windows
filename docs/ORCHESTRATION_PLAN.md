@@ -360,3 +360,74 @@ Superseded `[A]` notes — earlier text stays as history; where it conflicts wit
 - The §2 single-main-tree dispatch picture (three-worker pool, shared-tree path isolation) is superseded by the worktree-plus-cherry-pick procedure above; non-overlapping ownership still applies, now per worktree.
 - Cycle 32's "all offline-only until user approves hardware" posture and its gate-3/build-#166 state are superseded by "Current state" above (#170 loaded, gate 5 pending) and by the approved-plan-plus-preflight gate for any further VM/GPU work.
 - Older §5 build/gate states (CCD baseline pending, #162–#166 era notes) are history only; do not dispatch from them.
+
+---
+
+## 7. Lane Roster, File Ownership, Worktree Workflow, Merge Checklist
+
+Lane roster `[A]` at `d04c81b`; where §6 thread titles and this section differ on actual model or scope, this section controls. Live gate state is kept in `docs/GATE_STATUS.md`, not repeated here.
+
+### Roster by lane (actual model)
+
+| Lane | Actual model | Scope |
+|---|---|---|
+| KMD+VM lead | GPT-6 Luna (Codex) | KMD gates, VM runs under approved plans, HANDOFF gate entries, ControlInterrupt/fence/submit fixes + klog markers |
+| Kernel DDI wiring | Muse Ember 1.1 | `dxgk.rs` DDI handlers and call sites, model-to-DDI wiring |
+| UMD | Muse Spark 1.3 | Pure-Rust D3D11 UMD (`umd/nvdriver-umd`), caps-handshake fixes |
+| Hardening | Muse Ember 1.1 | Panic-site and fuzz hardening slices in assigned trees |
+| Display RM controls | Muse Spark 1.3 | RM display-control codecs, DP training planner, head readback, present/vblank audit |
+| GPU core models | Muse Spark 1.3 | Pure models in `src/nvidia` (display and GPU) |
+| CPL/telemetry | GPT-6 Luna | Control Panel surface and Task Manager telemetry |
+| VidPn/SetVisibility + telemetry wiring (GLM) | GLM-5.4 | QueryAdapterInfo/QueryStatistics handlers, SetVis-loop observability |
+| Present/submit completion (Ember B1) | Muse Ember 1.1 | Present/submit completion analysis for the explorer hang |
+| Blocking census (Ember B2) | Muse Ember 1.1 | StopDevice latency and blocking-step census |
+| Static auditors | Muse Ember 1.1 | Read-only audit tools over repo sources and docs (incl. D16 blocking audit) |
+| Host-safety/VM protocol | Muse Ember 1.1 | Host-safety preflight, VM run protocol, restart polling |
+| Docs | Muse Ember 1.1 | Orchestration, gate-status, and audit docs (this section) |
+| Pi-1 coverage closers | — (lane as ticketed) | INF/UMD loading checks and test-coverage follow-ups from the coverage baseline |
+| Pi-2 first-modeset model | — (lane as ticketed) | First-modeset/DWM-session model work feeding gate 5 |
+
+### File ownership
+
+Ownership `[A]` for the shared files that collide most often — primary editor only, others by orchestrator assignment:
+
+| File / area | May edit |
+|---|---|
+| `kernel-wddm/src/dxgk.rs` | Kernel DDI wiring lane (Muse Ember 1.1) as primary editor; KMD+VM lead (GPT-6 Luna) only on orchestrator-assigned gate slices; GLM/Spark only inside their handler regions (QueryAdapterInfo/VidPn, Present/vsync/interrupt) by assignment |
+| `kernel-wddm/src/gsp_session/ampere.rs` | KMD+VM lead (GPT-6 Luna) only |
+| `src/common/abi/src/lib.rs` | Kernel DDI wiring lane (Muse Ember 1.1) for DDI argument layouts; GPU core models lane (Muse Spark 1.3) for model seams by orchestrator assignment |
+| Runner/registration files (`tools/run_offline_parity_checks.py`, the registry in `tools/audit_generated_docs_fresh.py`, `tools/generate_parity_dashboard.py` sections, scorecard registration tests, `AGENTS.md` pointer lines) | Orchestrator only |
+| `HANDOFF.md` | KMD+VM lead (GPT-6 Luna) for gate entries; other lanes propose text through the orchestrator |
+
+### Worktree workflow rules
+
+Workflow `[A]` rules, superseding the shared-tree picture in §2:
+
+- Agents never write to the main tree except tickets that explicitly say so; the default is the agent's own worktree (`nvdriver-wt-*` on a `wt/*` branch).
+- Never run git checkout, reset, or switch in the main tree; workers do not commit, push, or open PRs from the main tree. Commits happen only on the worktree branch when the ticket says so, and the orchestrator cherry-picks onto `main`.
+- One ticket is one worktree slice with non-overlapping ownership (§6); docs-lane work happens in `nvdriver-wt-docs` (`wt/docs`).
+
+### Manual VM restart rule
+
+Restart `[A]` discipline (details in [HOST_SAFETY_PREFLIGHT.md](HOST_SAFETY_PREFLIGHT.md) and HANDOFF §0a166–§0a171):
+
+- Guest restarts are manual and single-shot: the operator issues one guest restart, then polls the guest boot marker. Poll-deadline expiry means unresolved, not failure; never retry, never fall back to a forced QEMU reset.
+- No VM launch without a PASS host-safety preflight (with crash acknowledgement when the prior boot was recorded abrupt) and an orchestrator-approved plan.
+- The host itself is never restarted or power-cycled by any agent (§6 hard rules still stand).
+
+### Merge and regeneration checklist
+
+Merge `[A]` checklist, run by the orchestrator at cherry-pick time:
+
+1. Cherry-pick the worktree commit(s) onto `main` under the orchestrator identity (§6).
+2. Regenerate generated docs: the freshness registry (`WDDM_STUB_INVENTORY`, `DISPLAY_DDI_AUDIT`, `UMD_ABI_AUDIT`, `UNLOCK_PARITY_AUDIT`, `ARCH_MATRIX_AUDIT`, `CPL_ABI_COVERAGE`, `KLOG_TAGS`, `MODEL_WIRING_AUDIT`, `KERNEL_STACK_FRAMES`, `TEST_COVERAGE_MATRIX`, `UNSAFE_SAFETY_AUDIT`, `KMD_WIRING_READINESS`, `IRQL_AUDIT`), plus `PARITY_STATUS` via the dashboard writer and `HANDOFF_STRUCTURE_AUDIT` on demand (volatile snapshot, registry-uncheckable).
+3. Baselines shrink only: `tools/irql_baseline.json`, `tools/stack_frame_baseline.json`, `tools/unsafe_safety_baseline.json`, `tools/test_coverage_baseline.json`, `tools/panic_sites_baseline.json`, `tools/blocking_baseline.json`, `tools/klog_budget_baseline.json` — remove entries only as the underlying findings are fixed; never add entries to hide a regression.
+4. Add `AGENTS.md` pointer lines for new docs (orchestrator only), after the docs-index audit shows the new doc inbound.
+5. Merge gates: docs links, docs index `--strict`, docs metadata `--strict`, evidence-tag audit on touched docs, clean-room `--strict`, generated-docs freshness, parity suite.
+
+### Superseded (§6 notes)
+
+Superseded `[A]` notes for §6 above — history stays, this section controls where they conflict:
+
+- The §6 "Roster now" thread-title list is superseded by the lane table above (actual models and scopes, incl. the GLM/B1/B2/Pi lanes).
+- The §6 "Current state" paragraph (counts at `82c0f8f`, P-GLM-8 in flight, shutdown-hang test pending) is superseded: P-GLM-8 and P-GLM-9 landed, wiring counts moved, one #170 restart sample is recorded, and live gate state now lives in `docs/GATE_STATUS.md`.
