@@ -29,7 +29,7 @@ Totals: 39 models — WIRED 0, PARTIAL 15, UNWIRED 24.
 | `evo_ring` | `gpu::display::evo_ring` | PARTIAL | 13 | 15% | 2 |
 | `evo_window` | `gpu::display::evo_window` | UNWIRED | 12 | 0% | 0 |
 | `fence_tracker` | `fence_tracker` | PARTIAL | 11 | 18% | 3 |
-| `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 29 | 0% | 0 |
+| `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 36 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | UNWIRED | 124 | 0% | 0 |
 | `hdmi_audio_model` | `gpu::display::hdmi_audio_model` | UNWIRED | 47 | 0% | 0 |
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 78 | 41% | 36 |
@@ -192,7 +192,7 @@ Totals: 39 models — WIRED 0, PARTIAL 15, UNWIRED 24.
 ## `first_workload_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/first_workload_model.rs` (`gpu::first_workload_model`)
-- Public surface: 29 symbols; referenced: 0 (0%)
+- Public surface: 36 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

@@ -63,7 +63,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md) — deterministic decoder/model fuzz suites (`tools/run_fuzz_suite.sh`).
 - [docs/TASKMGR_GPU_TELEMETRY.md](docs/TASKMGR_GPU_TELEMETRY.md) — Task Manager GPU telemetry sources, WDDM contracts, and current KMD gaps.
 - [docs/WDDM_ARG_LAYOUTS.md](docs/WDDM_ARG_LAYOUTS.md) — public-documentation DXGKARG layout mirrors (`nv-win-abi` `wddm_args`) and open-layout list.
-- [docs/FIRST_WORKLOAD_MODEL.md](docs/FIRST_WORKLOAD_MODEL.md) — end-to-end first-workload integration scenario on the SimGpuPlatform oracle.
+- [docs/FIRST_WORKLOAD_MODEL.md](docs/FIRST_WORKLOAD_MODEL.md) — end-to-end first-workload scenario on the SimGpuPlatform oracle, pre-GSP variant, and per-arch capability matrix.
 
 ---
 
