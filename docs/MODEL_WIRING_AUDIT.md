@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 32 models — WIRED 0, PARTIAL 3, UNWIRED 29.
+Totals: 33 models — WIRED 0, PARTIAL 3, UNWIRED 30.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -47,6 +47,7 @@ Totals: 32 models — WIRED 0, PARTIAL 3, UNWIRED 29.
 | `video_engine_model` | `gpu::video_engine_model` | UNWIRED | 36 | 0% | 0 |
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
 | `vidpn_model` | `gpu::display::vidpn_model` | UNWIRED | 24 | 0% | 0 |
+| `vram_vaspace_model` | `gpu::vram_vaspace_model` | UNWIRED | 39 | 0% | 0 |
 
 ## `channel_alloc_model` — UNWIRED
 
@@ -300,5 +301,12 @@ Totals: 32 models — WIRED 0, PARTIAL 3, UNWIRED 29.
 
 - Source: `src/nvidia/src/gpu/display/vidpn_model.rs` (`gpu::display::vidpn_model`)
 - Public surface: 24 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `vram_vaspace_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/vram_vaspace_model.rs` (`gpu::vram_vaspace_model`)
+- Public surface: 39 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none

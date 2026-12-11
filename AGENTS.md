@@ -42,6 +42,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/DP_LINK_MODEL.md](docs/DP_LINK_MODEL.md) — pure DP link-training, bandwidth, and HPD model.
 - [docs/CHILD_MODEL.md](docs/CHILD_MODEL.md) — pure child/discovery decision model with hotplug rules.
 - [docs/VIDMM_MODEL.md](docs/VIDMM_MODEL.md) — pure GA10x GMMU v2 page-table builder and WDDM VidMm paging model.
+- [docs/VRAM_VASPACE_MODEL.md](docs/VRAM_VASPACE_MODEL.md) — pure VRAM/BAR1/GART segment planner and GPU VA-space allocator with GMMU/VidMm seams.
 - [docs/SUBMIT_MODEL.md](docs/SUBMIT_MODEL.md) — pure Ampere GPFIFO submission, interrupt, TDR, and node-metadata model.
 - [docs/HW_QUEUE_MODEL.md](docs/HW_QUEUE_MODEL.md) — pure WDDM 2.4+ hardware-queue and monitored-fence scheduling model.
 - [docs/CHANNEL_ALLOC_MODEL.md](docs/CHANNEL_ALLOC_MODEL.md) — pure GA10x GSP-RM channel allocation, control, rollback, and submit_model seam.
