@@ -18,6 +18,12 @@
 //! below (never visible without an address; never drop VSYNC while enabled;
 //! monotonic vblank across mode changes; latch only at vblank).
 
+use super::gate5_rollback_model::{
+    plan_budget_ms, simulate_rollback, ForwardStep, RollbackConfig, Terminal, UndoStep,
+};
+use crate::gpu::power_lifecycle_model::{self, LifecycleError, LifecycleEvent, LifecycleState};
+use crate::gpu::stop_budget_model::STOP_BUDGET_MS;
+
 /// Sources modeled (single source 0 in this miniport; room for one more).
 pub const MAX_SOURCES: usize = 2;
 /// Pending-flip queue depth per source (back-pressure beyond this).
@@ -859,6 +865,368 @@ impl ScanoutSession {
             return false;
         }
         true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scanout power/TDR join (G5-5d)
+// ---------------------------------------------------------------------------
+
+/// System sleep kinds sharing the D3 scanout path. All three map device
+/// power to D3 through `DxgkDdiSetPowerState`; any deeper firmware
+/// differences (re-POST needs, VRAM retention) are UNVERIFIED, so the
+/// model pins uniform mechanics for all three (property-tested).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SleepKind {
+    D3Hot,
+    S3,
+    S4,
+}
+
+/// Join-level errors. `Scanout`/`Lifecycle` wrap the two machines' own
+/// classes; `BudgetExhausted` reports a blown transition allowance AFTER
+/// the CPU-local subset ran (mirrors `StopBudget` skip semantics: the KMD
+/// skips the remaining GPU steps but keeps the local state);
+/// `SessionDirty` fails a precondition before anything mutates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanoutPowerError {
+    Scanout(ScanoutError),
+    Lifecycle(LifecycleError),
+    BudgetExhausted,
+    SessionDirty,
+}
+
+impl From<ScanoutError> for ScanoutPowerError {
+    fn from(err: ScanoutError) -> Self {
+        Self::Scanout(err)
+    }
+}
+
+impl From<LifecycleError> for ScanoutPowerError {
+    fn from(err: LifecycleError) -> Self {
+        Self::Lifecycle(err)
+    }
+}
+
+/// Session action a modeset failure requires: nothing before the surface
+/// is pinned (but the session must already be unlatched and invisible),
+/// full teardown once scanout state may exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModesetSessionAction {
+    None,
+    Teardown,
+}
+
+/// Outcome of a fail-mid-modeset join step: what the session did, what the
+/// rollback model reports, and what the undo plan cost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModesetFailOutcome {
+    pub action: ModesetSessionAction,
+    pub terminal: Terminal,
+    pub spent_ms: u64,
+    pub gate_returns_deny: bool,
+}
+
+/// Mirrored allowance for a full scanout suspend/stop teardown: mask +
+/// blank + quiesce + channel teardown + pushbuffer release + the three ISO
+/// frees + root caps. Values come from `UndoStep::budget_ms` (rollback
+/// per-step bounds) via this `const fn`, so they cannot drift; they are
+/// conservative allowances, NOT measured power-transition costs
+/// (UNVERIFIED). The property proven is that every transition fits its
+/// allowance and fails closed past it.
+const fn full_teardown_cost_ms() -> u64 {
+    UndoStep::MaskInterrupts.budget_ms()
+        + UndoStep::BlankHead.budget_ms()
+        + UndoStep::ProveQuiesce.budget_ms()
+        + UndoStep::TeardownEvoChannels.budget_ms()
+        + UndoStep::ReleasePushBuffers.budget_ms()
+        + UndoStep::FreeSurfacePin.budget_ms()
+        + UndoStep::FreeNotifierDma.budget_ms()
+        + UndoStep::FreeIsoCtxdma.budget_ms()
+        + UndoStep::FreeRootCaps.budget_ms()
+}
+
+/// Mirrored allowance for TDR reset entry (mask + quiesce before the engine
+/// reset; restart re-bringup is budgeted by its own forward path).
+const fn tdr_reset_cost_ms() -> u64 {
+    UndoStep::MaskInterrupts.budget_ms() + UndoStep::ProveQuiesce.budget_ms()
+}
+
+/// Mirrored allowance for TDR restart (symmetric unblank bound; resume is
+/// CPU-local).
+const fn tdr_restart_cost_ms() -> u64 {
+    UndoStep::BlankHead.budget_ms()
+}
+
+/// Join of the DDI-order scanout session with adapter power/lifecycle:
+/// every power/TDR/stop event drives BOTH the lifecycle machine (the same
+/// `power_lifecycle_model::transition` plans the KMD logs) and the
+/// per-source session, so no event can strand a "visible" source on dead
+/// hardware, queue a flip across a state loss, or spend past its allowance.
+/// Lifecycle starts at `RunningD0` (post-StartDevice; pre-start bring-up
+/// is out of scope, same as `PresentGate`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanoutPower {
+    pub session: ScanoutSession,
+    pub lifecycle: LifecycleState,
+    remaining_ms: u64,
+}
+
+impl ScanoutPower {
+    pub const fn new(
+        target_id: u32,
+        htotal: u32,
+        vtotal: u32,
+        vactive: u32,
+        allowance_ms: u64,
+    ) -> Self {
+        Self {
+            session: ScanoutSession::new(target_id, htotal, vtotal, vactive),
+            lifecycle: LifecycleState::RunningD0,
+            remaining_ms: allowance_ms,
+        }
+    }
+
+    /// Fresh join with the default 5 s stop budget (`STOP_BUDGET_MS`).
+    pub const fn with_default_budget(
+        target_id: u32,
+        htotal: u32,
+        vtotal: u32,
+        vactive: u32,
+    ) -> Self {
+        Self::new(target_id, htotal, vtotal, vactive, STOP_BUDGET_MS)
+    }
+
+    pub const fn remaining_ms(&self) -> u64 {
+        self.remaining_ms
+    }
+
+    fn spend(&mut self, cost_ms: u64) -> Result<(), ScanoutPowerError> {
+        if cost_ms > self.remaining_ms {
+            return Err(ScanoutPowerError::BudgetExhausted);
+        }
+        self.remaining_ms -= cost_ms;
+        Ok(())
+    }
+
+    fn require_running(&self) -> Result<(), ScanoutPowerError> {
+        if self.lifecycle == LifecycleState::RunningD0 {
+            Ok(())
+        } else {
+            Err(ScanoutPowerError::Lifecycle(LifecycleError::BadTransition))
+        }
+    }
+
+    fn teardown_all(&mut self) -> Result<(), ScanoutPowerError> {
+        let mut id = 0u32;
+        while (id as usize) < MAX_SOURCES {
+            self.session.teardown(id)?;
+            id += 1;
+        }
+        Ok(())
+    }
+
+    fn tdr_reset_all(&mut self) -> Result<(), ScanoutPowerError> {
+        let mut id = 0u32;
+        while (id as usize) < MAX_SOURCES {
+            self.session.tdr_reset(id)?;
+            id += 1;
+        }
+        Ok(())
+    }
+
+    // -- Gated DDI mirrors: programming entries need RunningD0; blanking,
+    // -- residency reports, and teardown work in every lifecycle state.
+    pub fn commit(&mut self, id: u32) -> Result<(), ScanoutPowerError> {
+        self.require_running()?;
+        self.session.commit(id)?;
+        Ok(())
+    }
+
+    pub fn set_address(
+        &mut self,
+        id: u32,
+        segment: u32,
+        address: u64,
+    ) -> Result<(), ScanoutPowerError> {
+        self.require_running()?;
+        self.session.set_address(id, segment, address)?;
+        Ok(())
+    }
+
+    pub fn queue_flip(
+        &mut self,
+        id: u32,
+        req: FlipRequest,
+        plane_count: u32,
+    ) -> Result<(), ScanoutPowerError> {
+        self.require_running()?;
+        self.session.queue_flip(id, req, plane_count)?;
+        Ok(())
+    }
+
+    pub fn set_visibility(&mut self, id: u32, visible: bool) -> Result<(), ScanoutPowerError> {
+        if visible {
+            self.require_running()?;
+        }
+        self.session.set_visibility(id, visible)?;
+        Ok(())
+    }
+
+    /// Vblank tick: refused outside RunningD0 (no ISR runs while the
+    /// adapter sleeps or resets, so no latch, completion, or notify may
+    /// be produced there).
+    pub fn vblank(&mut self, id: u32) -> Result<PresentPlan, ScanoutPowerError> {
+        self.require_running()?;
+        Ok(self.session.vblank(id)?)
+    }
+
+    pub fn note_resident(&mut self, id: u32, resident: bool) -> Result<(), ScanoutPowerError> {
+        self.session.note_resident(id, resident)?;
+        Ok(())
+    }
+
+    pub fn teardown(&mut self, id: u32) -> Result<(), ScanoutPowerError> {
+        self.session.teardown(id)?;
+        Ok(())
+    }
+
+    /// Sleep to D3/S3/S4 (`DxgkDdiSetPowerState`): lifecycle runs
+    /// SetPowerD3 + PowerComplete merged (synchronous DDI, like
+    /// `note_power`); the session drains in-flight flips/completions,
+    /// drops residency (VRAM must be re-paged on wake), and PRESERVES the
+    /// scanout intent (commit, latched address, visibility) for the resume
+    /// re-drive. All three sleep kinds share these mechanics.
+    pub fn sleep(&mut self, kind: SleepKind) -> Result<(), ScanoutPowerError> {
+        let _ = kind;
+        let (mid, _) =
+            power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::SetPowerD3)?;
+        let (to, _) = power_lifecycle_model::transition(mid, LifecycleEvent::PowerComplete)?;
+        self.lifecycle = to;
+        let mut id = 0u32;
+        while (id as usize) < MAX_SOURCES {
+            self.session.tdr_reset(id)?;
+            self.session.note_resident(id, false)?;
+            id += 1;
+        }
+        self.spend(full_teardown_cost_ms())
+    }
+
+    /// Wake to D0: fails closed with `SessionDirty` if anything queued
+    /// while asleep (nothing may submit outside RunningD0); otherwise the
+    /// lifecycle resumes and the preserved intent waits for re-residency
+    /// before any latch (enforced by the session rules). Wake itself
+    /// spends nothing: the re-bringup is budgeted by its own forward path.
+    pub fn wake(&mut self) -> Result<(), ScanoutPowerError> {
+        let mut id = 0u32;
+        while (id as usize) < MAX_SOURCES {
+            let pending = match self.session.presenter.sources.get(id as usize) {
+                Some(s) => s.pending_len,
+                None => 0,
+            };
+            if pending > 0 {
+                return Err(ScanoutPowerError::SessionDirty);
+            }
+            id += 1;
+        }
+        let (mid, _) =
+            power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::SetPowerD0)?;
+        let (to, _) = power_lifecycle_model::transition(mid, LifecycleEvent::PowerComplete)?;
+        self.lifecycle = to;
+        Ok(())
+    }
+
+    /// TDR reset entry (`DxgkDdiResetFromTimeout`): lifecycle to
+    /// `TdrResetting`; every source drops in-flight flips but keeps its
+    /// latched scanout so the head shows the last good frame (never
+    /// garbage) until rollback blanks it.
+    pub fn reset_from_timeout(&mut self) -> Result<(), ScanoutPowerError> {
+        let (to, _) = power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::TdrReset)?;
+        self.lifecycle = to;
+        self.tdr_reset_all()?;
+        self.spend(tdr_reset_cost_ms())
+    }
+
+    /// TDR restart (`DxgkDdiRestartFromTimeout`): lifecycle back to
+    /// RunningD0; the session tears down explicitly because restart
+    /// re-runs the forward sequence from scratch — a stale latch must
+    /// never feed the new chain.
+    pub fn restart_from_timeout(&mut self) -> Result<(), ScanoutPowerError> {
+        let (to, _) =
+            power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::TdrRestart)?;
+        self.lifecycle = to;
+        self.teardown_all()?;
+        self.spend(tdr_restart_cost_ms())
+    }
+
+    /// `DxgkDdiStopDevice` (synchronous stop + complete merged): lifecycle
+    /// to Stopped; every source torn down.
+    pub fn stop_device(&mut self) -> Result<(), ScanoutPowerError> {
+        let (mid, _) =
+            power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::StopDevice)?;
+        let (to, _) = power_lifecycle_model::transition(mid, LifecycleEvent::StopComplete)?;
+        self.lifecycle = to;
+        self.teardown_all()?;
+        self.spend(full_teardown_cost_ms())
+    }
+
+    /// `DxgkDdiRemoveDevice` / surprise removal: wins from any live state;
+    /// the surprise plan has zero GPU steps and the session teardown is
+    /// CPU-local, so removal spends nothing.
+    pub fn remove_device(&mut self) -> Result<(), ScanoutPowerError> {
+        let (to, _) =
+            power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::SurpriseRemoval)?;
+        self.lifecycle = to;
+        self.teardown_all()
+    }
+
+    /// Fail-mid-modeset join: the forward sequence failed AT `failed`
+    /// (prefix below it completed). Runs the rollback model's own undo
+    /// planner + clean simulator (single source of truth for order,
+    /// budget, terminal, and gate state) and applies the session-side
+    /// requirement: nothing when the surface was never pinned (but the
+    /// session must already be unlatched, invisible, and queue-free or
+    /// `SessionDirty` fails before anything mutates), full teardown once
+    /// scanout state may exist. The local session action always runs;
+    /// `BudgetExhausted` then tells the KMD to skip the remaining GPU
+    /// undo steps. BasicDisplay-safe = session unlatched+invisible (or
+    /// fresh) with a Clean terminal and the gate back to DENY.
+    pub fn fail_modeset_at(
+        &mut self,
+        failed: ForwardStep,
+        id: u32,
+    ) -> Result<ModesetFailOutcome, ScanoutPowerError> {
+        let idx = failed.index();
+        let prefix: u16 = if idx == 0 { 0 } else { (1u16 << idx) - 1 };
+        let report = simulate_rollback(prefix, None, &RollbackConfig::clean());
+        let spent = plan_budget_ms(&report.plan);
+        let outcome = |action| ModesetFailOutcome {
+            action,
+            terminal: report.terminal,
+            spent_ms: spent,
+            gate_returns_deny: report.gate_returns_deny,
+        };
+        if idx <= ForwardStep::AllocIsoResources.index() {
+            let src_idx = if id == D3DDDI_ID_ALL { 0 } else { id as usize };
+            let clean = match self.session.presenter.sources.get(src_idx) {
+                Some(s) => {
+                    s.programmed_address == 0
+                        && !s.visible
+                        && s.pending_len == 0
+                        && s.completed_len == 0
+                }
+                None => false,
+            };
+            if !clean {
+                return Err(ScanoutPowerError::SessionDirty);
+            }
+            self.spend(spent)?;
+            Ok(outcome(ModesetSessionAction::None))
+        } else {
+            self.session.teardown(id)?;
+            self.spend(spent)?;
+            Ok(outcome(ModesetSessionAction::Teardown))
+        }
     }
 }
 

@@ -664,3 +664,301 @@ fn scanout_vram_seam_end_to_end() {
     s.set_address(0, 1, alloc.base).unwrap_err();
     assert!(s.check_invariants(0));
 }
+
+// ---------------------------------------------------------------------------
+// Scanout power/TDR join (G5-5d) property tests [V]
+// ---------------------------------------------------------------------------
+
+use crate::gpu::display::gate5_rollback_model::{ForwardStep, Terminal, ROLLBACK_BUDGET_MS};
+use crate::gpu::power_lifecycle_model::{LifecycleError, LifecycleState};
+
+fn power_1080p() -> ScanoutPower {
+    let mut p = ScanoutPower::with_default_budget(0x100, 2200, 1125, 1080);
+    p.session
+        .presenter
+        .control_interrupt(InterruptKind::CrtcVsync, true);
+    p
+}
+
+fn drive_full_visible(p: &mut ScanoutPower) {
+    p.commit(0).unwrap();
+    p.note_resident(0, true).unwrap();
+    p.set_address(0, 1, 0x1_0000).unwrap();
+    p.set_visibility(0, true).unwrap();
+    p.queue_flip(0, flip(21, 0x2_0000), 1).unwrap();
+    p.vblank(0).unwrap();
+    assert_eq!(p.session.presenter.take_completion(0), Some(21));
+}
+
+fn assert_gated_while_not_running(p: &mut ScanoutPower) {
+    // [V] Programming entries refuse outside RunningD0; blanking,
+    // residency reports, and teardown keep working everywhere.
+    let gated = ScanoutPowerError::Lifecycle(LifecycleError::BadTransition);
+    assert_eq!(p.commit(0), Err(gated));
+    assert_eq!(p.set_address(0, 1, 0x9_0000), Err(gated));
+    assert_eq!(p.queue_flip(0, flip(22, 0x9_0000), 1), Err(gated));
+    assert_eq!(p.set_visibility(0, true), Err(gated));
+    assert_eq!(
+        p.vblank(0).map(|_| ()),
+        Err(gated),
+        "vblank must not latch/notify outside D0"
+    );
+    assert_eq!(p.set_visibility(0, false), Ok(()));
+    assert_eq!(p.note_resident(0, false), Ok(()));
+    assert_eq!(p.teardown(0), Ok(()));
+}
+
+#[test]
+fn scanout_power_d0_d3_d0_cycle_all_sleep_kinds() {
+    // [V] D0 -> sleep -> D0 for D3Hot, S3, and S4 with uniform mechanics:
+    // intent (commit/address/visible) preserved, residency dropped,
+    // in-flight drained, programming gated while asleep, and the resume
+    // re-drive latches only after re-residency.
+    for kind in [SleepKind::D3Hot, SleepKind::S3, SleepKind::S4] {
+        let mut p = power_1080p();
+        drive_full_visible(&mut p);
+        p.queue_flip(0, flip(22, 0x3_0000), 1).unwrap();
+        let before = p.remaining_ms();
+
+        p.sleep(kind).unwrap();
+        assert_eq!(p.lifecycle, LifecycleState::SleepingD3);
+        assert!(p.remaining_ms() < before);
+        // Intent preserved, backing dropped, queues drained.
+        assert!(p.session.is_committed(0));
+        assert_eq!(p.session.presenter.sources[0].programmed_address, 0x2_0000);
+        assert!(p.session.presenter.sources[0].visible);
+        assert!(!p.session.is_resident(0));
+        assert_eq!(p.session.presenter.sources[0].pending_len, 0);
+        assert_eq!(p.session.presenter.take_completion(0), None);
+        assert!(p.session.check_invariants(0));
+
+        assert_gated_while_not_running(&mut p);
+        // The FALSE + teardown probes above blanked source 0; re-drive a
+        // clean sleep/wake pair for the resume leg of this kind.
+        let mut p = power_1080p();
+        drive_full_visible(&mut p);
+        p.sleep(kind).unwrap();
+        p.wake().unwrap();
+        assert_eq!(p.lifecycle, LifecycleState::RunningD0);
+        // Intent survived; the latch still waits for re-residency.
+        assert!(p.session.is_committed(0));
+        assert_eq!(
+            p.queue_flip(0, flip(23, 0x4_0000), 1),
+            Err(ScanoutPowerError::Scanout(ScanoutError::NotResident))
+        );
+        p.note_resident(0, true).unwrap();
+        p.queue_flip(0, flip(23, 0x4_0000), 1).unwrap();
+        let plan = p.vblank(0).unwrap();
+        assert!(plan_has_program(&plan));
+        assert_eq!(p.session.presenter.take_completion(0), Some(23));
+        assert!(p.session.check_invariants(0));
+    }
+}
+
+#[test]
+fn scanout_power_wake_rejects_queued_while_asleep() {
+    // [V] A flip queued behind the join's back during D3 (simulated KMD
+    // bug, written straight into the presenter) fails wake closed with
+    // SessionDirty; the lifecycle stays asleep and nothing latches.
+    let mut p = power_1080p();
+    drive_full_visible(&mut p);
+    p.sleep(SleepKind::D3Hot).unwrap();
+    p.session.presenter.sources[0].pending[0] = Some(flip(99, 0x9_0000));
+    p.session.presenter.sources[0].pending_len = 1;
+    assert_eq!(p.wake(), Err(ScanoutPowerError::SessionDirty));
+    assert_eq!(p.lifecycle, LifecycleState::SleepingD3);
+    // Draining the rogue entry (stop path) unblocks wake.
+    p.session.presenter.sources[0].pending[0] = None;
+    p.session.presenter.sources[0].pending_len = 0;
+    p.wake().unwrap();
+    assert_eq!(p.lifecycle, LifecycleState::RunningD0);
+}
+
+#[test]
+fn scanout_power_tdr_reset_restart() {
+    // [V] TDR reset drops in-flight flips but keeps the last good scanout
+    // on screen; restart tears down explicitly and the fresh DDI stream
+    // re-drives from scratch.
+    let mut p = power_1080p();
+    drive_full_visible(&mut p);
+    p.queue_flip(0, flip(24, 0x5_0000), 1).unwrap();
+
+    p.reset_from_timeout().unwrap();
+    assert_eq!(p.lifecycle, LifecycleState::TdrResetting);
+    assert_eq!(p.session.presenter.sources[0].pending_len, 0);
+    assert_eq!(p.session.presenter.sources[0].dropped_storm, 1);
+    assert_eq!(p.session.presenter.sources[0].programmed_address, 0x2_0000);
+    assert!(p.session.presenter.sources[0].visible);
+    assert!(p.session.is_committed(0));
+    assert!(p.session.is_resident(0));
+    assert!(p.session.check_invariants(0));
+    assert_gated_while_not_running(&mut p);
+
+    // Restart territory: a second reset is a bad transition, restart works.
+    assert_eq!(
+        p.reset_from_timeout().map(|_| ()),
+        Err(ScanoutPowerError::Lifecycle(LifecycleError::BadTransition))
+    );
+    // Re-drive a clean reset first (the gate probes above tore source 0).
+    let mut p = power_1080p();
+    drive_full_visible(&mut p);
+    p.reset_from_timeout().unwrap();
+    p.restart_from_timeout().unwrap();
+    assert_eq!(p.lifecycle, LifecycleState::RunningD0);
+    assert_eq!(p.session.presenter.sources[0], SourceState::new());
+    assert!(!p.session.is_committed(0));
+    assert!(!p.session.is_resident(0));
+    // Fresh DDI stream works after restart.
+    drive_full_visible(&mut p);
+    assert!(p.session.check_invariants(0));
+}
+
+#[test]
+fn scanout_power_stop_remove_matrix() {
+    // [V] StopDevice from every stoppable state and RemoveDevice from every
+    // live state end torn-down in the terminal lifecycle state; stop/remove
+    // from terminal states fail closed as bad transitions.
+    for setup in 0..3 {
+        let mut p = power_1080p();
+        drive_full_visible(&mut p);
+        match setup {
+            0 => {}
+            1 => {
+                p.sleep(SleepKind::S3).unwrap();
+            }
+            _ => {
+                p.reset_from_timeout().unwrap();
+            }
+        }
+        p.stop_device().unwrap();
+        assert_eq!(p.lifecycle, LifecycleState::Stopped);
+        assert_eq!(p.session.presenter.sources[0], SourceState::new());
+        assert!(!p.session.is_committed(0));
+    }
+    let mut p = power_1080p();
+    p.stop_device().unwrap();
+    assert_eq!(
+        p.stop_device().map(|_| ()),
+        Err(ScanoutPowerError::Lifecycle(LifecycleError::BadTransition))
+    );
+
+    for setup in 0..3 {
+        let mut p = power_1080p();
+        drive_full_visible(&mut p);
+        match setup {
+            0 => {}
+            1 => {
+                p.sleep(SleepKind::S4).unwrap();
+            }
+            _ => {
+                p.reset_from_timeout().unwrap();
+            }
+        }
+        let before = p.remaining_ms();
+        p.remove_device().unwrap();
+        assert_eq!(p.lifecycle, LifecycleState::SurpriseRemoved);
+        assert_eq!(p.session.presenter.sources[0], SourceState::new());
+        // Surprise plan has zero GPU steps: removal spends nothing.
+        assert_eq!(p.remaining_ms(), before);
+    }
+    let mut p = power_1080p();
+    p.remove_device().unwrap();
+    assert_eq!(
+        p.remove_device().map(|_| ()),
+        Err(ScanoutPowerError::Lifecycle(LifecycleError::BadTransition))
+    );
+}
+
+#[test]
+fn scanout_power_fail_modeset_every_prefix() {
+    // [V] Failing AT each of the 14 forward steps: the rollback side
+    // reports Clean with the gate back to DENY inside the total budget,
+    // and the session side needs nothing before the surface pin (but must
+    // already be unlatched/invisible/queue-free) and tears down after it.
+    // BasicDisplay-safe = unlatched + invisible + Clean + DENY.
+    for k in 0..14usize {
+        let failed = ForwardStep::from_index(k).unwrap();
+        let mut p = power_1080p();
+        if k <= ForwardStep::AllocIsoResources.index() {
+            p.commit(0).unwrap();
+        } else {
+            drive_full_visible(&mut p);
+            p.queue_flip(0, flip(25, 0x6_0000), 1).unwrap();
+        }
+        let before = p.remaining_ms();
+        let outcome = p.fail_modeset_at(failed, 0).unwrap();
+        assert_eq!(outcome.terminal, Terminal::Clean, "prefix {k}");
+        assert_eq!(outcome.gate_returns_deny, k > 0, "prefix {k}");
+        assert!(outcome.spent_ms <= ROLLBACK_BUDGET_MS, "prefix {k}");
+        assert_eq!(p.remaining_ms(), before - outcome.spent_ms);
+        if k <= ForwardStep::AllocIsoResources.index() {
+            assert_eq!(outcome.action, ModesetSessionAction::None, "prefix {k}");
+            // Commit intent survives; no scanout exists to tear down.
+            assert!(p.session.is_committed(0));
+            assert_eq!(p.session.presenter.sources[0].programmed_address, 0);
+            assert!(!p.session.presenter.sources[0].visible);
+        } else {
+            assert_eq!(outcome.action, ModesetSessionAction::Teardown, "prefix {k}");
+            assert_eq!(p.session.presenter.sources[0], SourceState::new());
+            assert!(!p.session.is_committed(0));
+            assert!(!p.session.is_resident(0));
+        }
+        assert!(p.session.check_invariants(0), "prefix {k}");
+    }
+    // SessionDirty: a latched session cannot meet a pre-pin failure.
+    let mut p = power_1080p();
+    drive_full_visible(&mut p);
+    let before = p.remaining_ms();
+    assert_eq!(
+        p.fail_modeset_at(ForwardStep::HwGateAllow, 0).map(|_| ()),
+        Err(ScanoutPowerError::SessionDirty)
+    );
+    // Nothing mutated, nothing spent.
+    assert_eq!(p.remaining_ms(), before);
+    assert_eq!(p.session.presenter.sources[0].programmed_address, 0x2_0000);
+}
+
+#[test]
+fn scanout_power_budget_exhaustion_is_fail_closed() {
+    // [V] Past the allowance, transitions report BudgetExhausted AFTER the
+    // CPU-local subset ran (lifecycle advanced, session safe); an exact-fit
+    // allowance succeeds with zero remaining.
+    let mut p = ScanoutPower::new(0x100, 2200, 1125, 1080, 100);
+    drive_full_visible(&mut p);
+    assert_eq!(
+        p.sleep(SleepKind::D3Hot),
+        Err(ScanoutPowerError::BudgetExhausted)
+    );
+    assert_eq!(p.lifecycle, LifecycleState::SleepingD3);
+    assert!(!p.session.is_resident(0));
+    assert_eq!(p.session.presenter.sources[0].pending_len, 0);
+    assert_eq!(p.remaining_ms(), 100);
+
+    let mut p = ScanoutPower::new(0x100, 2200, 1125, 1080, 100);
+    drive_full_visible(&mut p);
+    let outcome = p.fail_modeset_at(ForwardStep::SetVisible, 0);
+    assert_eq!(outcome.map(|_| ()), Err(ScanoutPowerError::BudgetExhausted));
+    assert_eq!(p.session.presenter.sources[0], SourceState::new());
+    assert_eq!(p.remaining_ms(), 100);
+
+    let mut p = ScanoutPower::new(0x100, 2200, 1125, 1080, 100);
+    drive_full_visible(&mut p);
+    assert_eq!(
+        p.reset_from_timeout(),
+        Err(ScanoutPowerError::BudgetExhausted)
+    );
+    assert_eq!(p.lifecycle, LifecycleState::TdrResetting);
+    assert_eq!(p.session.presenter.sources[0].pending_len, 0);
+
+    // Exact fit: sleep costs 2035 ms (mirrored undo bounds), restart 25 ms.
+    let mut p = ScanoutPower::new(0x100, 2200, 1125, 1080, 2035);
+    drive_full_visible(&mut p);
+    p.sleep(SleepKind::D3Hot).unwrap();
+    assert_eq!(p.remaining_ms(), 0);
+    p.wake().unwrap();
+    p.note_resident(0, true).unwrap();
+    assert_eq!(
+        p.sleep(SleepKind::D3Hot),
+        Err(ScanoutPowerError::BudgetExhausted)
+    );
+}

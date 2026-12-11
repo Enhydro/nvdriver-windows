@@ -215,7 +215,9 @@ base). `vram_vaspace_model/tests.rs` adds: 1080p pitch/frame sizing with
 zero/overflow fail-closed, the arch/layout support matrix, placement rules
 (VRAM pinned both segments, GART/flag/alignment rejections), bind-time
 geometry validation, the ISO offset contract, and free-to-single-tile
-teardown coalescing. `[V]`
+teardown coalescing, and the G5-5d `ScanoutPower` join (D0→D3→D0 for all sleep
+kinds, TDR reset/restart, stop/remove matrix, fail-mid-modeset at all 14
+forward steps, fail-closed budgets). `[V]`
 
 ## UNVERIFIED items and open questions (never guess)
 
