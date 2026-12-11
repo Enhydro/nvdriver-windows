@@ -7,6 +7,7 @@ extern crate std;
 
 use std::vec::Vec;
 
+use super::super::evo_notifier::NotifierClass;
 use super::super::present_model::{FlipRequest, InterruptKind, PresentFormat};
 use super::{
     encode_notify_plan, target_for_source, ChainError, NotifyOp, VblankNotifyChain, VblankSource,
@@ -83,6 +84,7 @@ fn armed_hw_vblank_notifies_with_latched_address() {
             kind,
             target_id,
             address,
+            ts_ns: _,
         })) = plan.ops.get(i)
         {
             assert_eq!(*kind, InterruptKind::CrtcVsync);
@@ -678,4 +680,97 @@ fn storm_shed_sweep_model_vs_chain() {
             "completions must be FIFO increasing"
         );
     }
+}
+
+#[test]
+fn proven_ts_stamps_notify_and_advances_fence() {
+    // G6-11: the timestamped proven path stamps its NotifyInterrupt
+    // op with the retrace ts, and a retired flip advances the fence.
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let mut c = running_chain();
+    c.queue_flip(flip(42, 0x6000)).unwrap();
+    assert_eq!(c.last_retired_present_id(), 0);
+    assert_eq!(c.last_hw_ts_ns(), None);
+    let plan = c
+        .hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 1_000)
+        .unwrap();
+    let mut saw_ts = None;
+    let mut i = 0;
+    while i < plan.len {
+        if let Some(Some(NotifyOp::NotifyInterrupt { ts_ns, .. })) = plan.ops.get(i) {
+            saw_ts = Some(*ts_ns);
+        }
+        i += 1;
+    }
+    assert_eq!(saw_ts, Some(1_000));
+    assert!(has_complete(&plan, 42, 0x6000));
+    assert_eq!(c.last_retired_present_id(), 42);
+    assert_eq!(c.last_hw_ts_ns(), Some(1_000));
+    // Legacy entry points stamp the last anchor, never a new clock.
+    let plan2 = c.hardware_vblank(0).unwrap();
+    let mut saw_ts2 = None;
+    let mut i = 0;
+    while i < plan2.len {
+        if let Some(Some(NotifyOp::NotifyInterrupt { ts_ns, .. })) = plan2.ops.get(i) {
+            saw_ts2 = Some(*ts_ns);
+        }
+        i += 1;
+    }
+    assert_eq!(saw_ts2, Some(1_000));
+    assert_eq!(c.last_hw_ts_ns(), Some(1_000));
+}
+
+#[test]
+fn proven_ts_backwards_rejects_frozen() {
+    // A backwards ts is torn evidence: reject before anything moves.
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let mut c = running_chain();
+    c.queue_flip(flip(1, 0x6000)).unwrap();
+    c.hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 500)
+        .unwrap();
+    c.queue_flip(flip(2, 0x7000)).unwrap();
+    let v_before = c.vblank();
+    let err = c
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 499)
+        .unwrap_err();
+    assert_eq!(err, ChainError::NonMonotonicTimestamp);
+    assert_eq!(c.vblank(), v_before);
+    assert_eq!(c.last_hw_ts_ns(), Some(500));
+    assert_eq!(c.last_retired_present_id(), 1);
+    // Equal ts is accepted (same QPC tick on a coarse counter).
+    let plan = c
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 500)
+        .unwrap();
+    assert!(has_complete(&plan, 2, 0x7000));
+    assert_eq!(c.last_retired_present_id(), 2);
+}
+
+#[test]
+fn scanline_at_anchors_on_last_retrace() {
+    // G6-11: anchored interpolation is monotonic and hardware-derived.
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let mut c = running_chain();
+    // Before any accepted timestamped retrace: no anchor.
+    assert_eq!(c.scanline_at(0, 16_666_667), None);
+    c.hardware_vblank_proven_ts(0, 0, NotifierClass::C67eWindow, &finished, 10_000)
+        .unwrap();
+    // At the anchor the beam is at the first blank line (vactive).
+    assert_eq!(c.scanline_at(10_000, 16_666_667), Some((1080, true)));
+    // Zero period and backwards queries have no raster.
+    assert_eq!(c.scanline_at(10_000, 0), None);
+    assert_eq!(c.scanline_at(9_999, 16_666_667), None);
+    // One full frame later the same line returns.
+    assert_eq!(
+        c.scanline_at(10_000 + 16_666_667, 16_666_667),
+        Some((1080, true))
+    );
+    // Quarter frame: vactive + vtotal/4 = 1080 + 281 (1125/4 trunc).
+    assert_eq!(
+        c.scanline_at(10_000 + 16_666_667 / 4, 16_666_667),
+        Some(((1080 + 281) % 1125, (1080 + 281) % 1125 >= 1080))
+    );
+    // Disarm clears the anchor but never the fence.
+    c.disarm();
+    assert_eq!(c.scanline_at(20_000, 16_666_667), None);
+    assert_eq!(c.last_hw_ts_ns(), None);
 }

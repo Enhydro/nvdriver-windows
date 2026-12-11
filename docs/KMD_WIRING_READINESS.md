@@ -361,7 +361,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Models: sync_timeline, evo_notifier, present_model
 - Reason: live interrupt delivery/acknowledgement must be verified on a VM/clock-driven adapter
   - `sync_timeline`: exists=true wiring=UNWIRED tests=true doc=none wdk_probe=false unverified=0
-  - `evo_notifier`: exists=true wiring=UNWIRED tests=true doc=none wdk_probe=false unverified=0
+  - `evo_notifier`: exists=true wiring=PARTIAL tests=true doc=none wdk_probe=false unverified=0
   - `present_model`: exists=true wiring=PARTIAL tests=true doc=docs/PRESENT_MODEL.md wdk_probe=false unverified=2
 
 ## `dxgk_ddi_dispatch_io_request` — NEEDS_WDK_PROBE

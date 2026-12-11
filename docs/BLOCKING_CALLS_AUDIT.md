@@ -14,7 +14,7 @@ mandatory DDIs returning stub statuses, and stub handlers returning
 SUCCESS without signalling completion. Per-handler worst-case wall
 time sums bounded waits; ranked culprits drive the DWM-hang hunt.
 
-Totals: 114 handlers, 16 findings (16 baselined, 0 new, 0 stale baseline entries): infinite_wait=1, large_delay=2, stub_success_no_signal=9, unbounded_loop=4.
+Totals: 116 handlers, 16 findings (16 baselined, 0 new, 0 stale baseline entries): infinite_wait=1, large_delay=2, stub_success_no_signal=9, unbounded_loop=4.
 
 ## Ranked culprits (per-handler worst case)
 
@@ -24,7 +24,7 @@ Totals: 114 handlers, 16 findings (16 baselined, 0 new, 0 stale baseline entries
 | 2 | `dxgk_ddi_set_root_page_table` | `kernel-wddm/src/dxgk.rs:5104` | 1000 | unbounded | 1 |
 | 3 | `enum_vidpn_cofunc_modality` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:487` | 1000 | unbounded | 1 |
 | 4 | `timer_dpc` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:62` | 1000 | unbounded | 1 |
-| 5 | `DriverEntry` | `kernel-wddm/src/lib.rs:26` | 900 | unbounded | 1 |
+| 5 | `DriverEntry` | `kernel-wddm/src/lib.rs:27` | 900 | unbounded | 1 |
 | 6 | `dxgk_ddi_release_swizzling_range` | `kernel-wddm/src/dxgk.rs:6818` | 200 | 0 us | 1 |
 | 7 | `dxgk_ddi_patch` | `kernel-wddm/src/dxgk.rs:6825` | 200 | 0 us | 1 |
 | 8 | `dxgk_ddi_set_target_gamma` | `kernel-wddm/src/dxgk.rs:7538` | 200 | 0 us | 1 |
@@ -54,7 +54,7 @@ Totals: 114 handlers, 16 findings (16 baselined, 0 new, 0 stale baseline entries
 | `dxgk_ddi_set_root_page_table` (kernel-wddm/src/dxgk.rs:5104) | unbounded_loop | `schedule_and_init_gr0_siblings` | while loop in schedule_and_init_gr0_siblings at `kernel-wddm/src/hw_exec.rs:1138` | unbounded |
 | `enum_vidpn_cofunc_modality` (kernel-wddm/src/dxgk/kmdod/vidpn.rs:487) | unbounded_loop | `enum_vidpn_cofunc_modality` | while loop in enum_vidpn_cofunc_modality at `kernel-wddm/src/dxgk/kmdod/vidpn.rs:523` | unbounded |
 | `timer_dpc` (kernel-wddm/src/dxgk/kmdod/vsync.rs:62) | unbounded_loop | `tick_vblank` | while loop in tick_vblank at `kernel-wddm/src/dxgk/kmdod/present_gate.rs:249` | unbounded |
-| `DriverEntry` (kernel-wddm/src/lib.rs:26) | infinite_wait | `query_dxgkrnl_init_fn` | KeWaitForSingleObject NULL timeout at `kernel-wddm/src/dxgk.rs:1501` | unbounded |
+| `DriverEntry` (kernel-wddm/src/lib.rs:27) | infinite_wait | `query_dxgkrnl_init_fn` | KeWaitForSingleObject NULL timeout at `kernel-wddm/src/dxgk.rs:1501` | unbounded |
 | `dxgk_ddi_release_swizzling_range` (kernel-wddm/src/dxgk.rs:6818) | stub_success_no_signal | `dxgk_ddi_release_swizzling_range` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:6818` | 0 |
 | `dxgk_ddi_patch` (kernel-wddm/src/dxgk.rs:6825) | stub_success_no_signal | `dxgk_ddi_patch` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:6825` | 0 |
 | `dxgk_ddi_set_target_gamma` (kernel-wddm/src/dxgk.rs:7538) | stub_success_no_signal | `dxgk_ddi_set_target_gamma` | handler returns SUCCESS with no substantive calls at `kernel-wddm/src/dxgk.rs:7538` | 0 |

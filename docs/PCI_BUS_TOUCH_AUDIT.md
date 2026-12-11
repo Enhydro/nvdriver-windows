@@ -15,7 +15,7 @@ writes, secondary-bus-reset reachability, literal-address mappings,
 command-register touches, and reset selections missing the
 FlrBus/FlrDone klog correlation records.
 
-Totals: 21 files scanned, 51 sites, 0 violations (0 baselined, 0 new, 0 stale baseline entries). own_bar_mmio=47, own_function_config=4.
+Totals: 22 files scanned, 56 sites, 0 violations (0 baselined, 0 new, 0 stale baseline entries). own_bar_mmio=52, own_function_config=4.
 
 | File:line | Fn | Classification | Detail | IRQL | hw_gate-gated |
 |---|---|---|---|---|---|
@@ -70,6 +70,11 @@ Totals: 21 files scanned, 51 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/pci.rs:191` | `try_function_level_reset` | own_function_config | pci.sys reset interface on own PDO | - | no |
 | `kernel-wddm/src/pci.rs:458` | `query_pci_location` | own_function_config | config/device-property read IoGetDeviceProperty | - | no |
 | `kernel-wddm/src/pci.rs:468` | `query_pci_location` | own_function_config | config/device-property read IoGetDeviceProperty | - | no |
+| `kernel-wddm/src/vblank_chain.rs:310` | `claim_vblank_atomic` | own_bar_mmio | write32 via mapped BAR window | DIRQL | no |
+| `kernel-wddm/src/vblank_chain.rs:661` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:664` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:667` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:937` | `stop_vblank` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
 
 ## Violations
 

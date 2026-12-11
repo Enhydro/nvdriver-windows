@@ -337,6 +337,63 @@ flip latch through `hardware_vblank_proven` with the window
 notifier record (G5-7c Y4: the old `hardware_vblank_latched`
 call echoed the programmed address as its own proof). **[D]**
 
+## 10. G6-11 implementation (`kernel-wddm/src/vblank_chain.rs`)
+
+**[D]** Implemented (offline, host-compiled only — no VM/hardware
+run): `kernel-wddm/src/vblank_chain.rs` (`pub mod vblank_chain` in
+`lib.rs`) plus the pure-core extension in `vblank_notify_model`
+(`NotifyInterrupt.ts_ns`, `hardware_vblank_proven_ts` monotonic
+gate, `scanline_at` anchor, `last_retired_present_id`,
+`latch_address` seam) and the R-G61 flip-chain integration
+(`flip_chain_model` consumes only accepted proven
+`HardwareVblank{ts_ns, vsync_boundary, proven_address}` events;
+it owns no chain — M1/M2). All core timestamps are monotonic ns
+(M3); QPC->ns conversion lives ONLY at this kernel edge
+(`qpc_to_ns`, delta-accumulated). State is ONE
+`WddmAdapterContext` field the KMD lead adds:
+`pub vblank_chain: crate::vblank_chain::VblankChainState`, built
+at AddDevice next to `present_gate` (`dxgk.rs:1755` seat) with
+`VblankChainState::new(0, 4, timing)` (head 0, four flip buffers,
+real `FlipTiming` incl. pixel clock). Until that field + the
+seats below land, the module is compiled but inert (no caller, no
+notify site reachable). Deny-by-default holds end to end: no EN
+write without the caller's hw permit, no notify without an
+accepted proven retrace, no claim without decoded PDISP bits;
+queued flips retire only in the DPC drain; Immediate submits are
+denied at the kernel edge and in the model (M7).
+Completion path per drain event: PDISP claim -> ring ->
+`hardware_vblank_proven_ts` on the OWNED chain (single authority)
+-> accepted plan -> `HardwareVblank` built (only site) ->
+`FlipChain::on_hardware_vblank` token retire -> canonical chain
+`NotifyInterrupt` collected for post-unlock DIRQL emit.
+
+| Seat (`dxgk.rs`, re-grepped @main) | Call (one line) | IRQL | Lock rule |
+| --- | --- | --- | --- |
+| AddDevice field init (~1755) | `c.vblank_chain = crate::vblank_chain::VblankChainState::new(0, 4, timing);` | PASSIVE | none (construction) |
+| 4. ISR `dxgk_ddi_interrupt_routine` (6708) | `return crate::vblank_chain::claim_vblank_atomic(&ctx.vblank_chain, &mut ctx.bar0_map);` | DIRQL | LOCK-FREE: atomics + MMIO only, NEVER `state_lock` (0x119 race); ctx deref is the existing routine contract |
+| 5a. DPC `dxgk_ddi_dpc_routine` (6722), inside `lock_at_dpc` block | `let drain = crate::vblank_chain::drain_to_notify(&mut ctx.vblank_chain);` | DISPATCH | caller holds `state_lock` (existing block) |
+| 5b. DPC after unlock, before/after existing `notify_dpc` (~6743) | `crate::vblank_chain::emit_drain_notifies(ctx, &ctx.vblank_chain, &drain);` | DISPATCH | NOT holding `state_lock` (notify + klog outside the lock, codebase convention) |
+| 3. `dxgk_ddi_control_interrupt2` (3213) / `...3` (3250), existing locked regions | `crate::vblank_chain::control_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, kind, enable, permit);` | PASSIVE..DISPATCH | caller holds `state_lock`; `permit` = existing gate expression (no permit → EN untouched, intent recorded) |
+| 1. Address latch `dxgk_ddi_set_vid_pn_source_address` (2847) inside `note_address` lock block (2894) | `crate::vblank_chain::note_source_address(&mut ctx.vblank_chain, arg.vid_pn_source_id, arg.primary_segment, arg.primary_address);` | PASSIVE (DIRQL-capable handler) | caller holds `state_lock`; pure consult, programs nothing |
+| 6. Present consult `dxgk_ddi_present` (4531) | `crate::vblank_chain::note_flip(&mut ctx.vblank_chain, buffer, address, segment, pitch, format, immediate);` (returns 3 when `immediate` — M7 denial) | PASSIVE | caller holds `state_lock` if it takes it for the consult; arg layout pinning is the KMD lead's (present_gate precedent); buffer registration via `register_buffer`/`note_buffer_resident` at modeset |
+| 2. Scanline `dxgk_ddi_get_scan_line` (3164), swap source under existing lock (~3186) | `let (sl, vb) = crate::vblank_chain::scanline_at_now(&mut ctx.vblank_chain);` | PASSIVE..DISPATCH | caller holds `state_lock` (the `&mut` is for the QPC->ns edge anchor); no per-call klog added |
+| QueryCurrentFence (7040) | `let _flip_fence = crate::vblank_chain::flip_token_fence(&ctx.vblank_chain);` (token space) / `completed_present_id(&ctx.vblank_chain)` (chain present-id space, R-G611.4) | any | neither merges into DMA `last_completed_fence[node]` (three distinct fence spaces) |
+| StopDevice (2191) / Reset+RestartFromTimeout (6747/6768) | `crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, permit);` / `tdr_reset(&mut ctx.vblank_chain);` + `restart_after_tdr(&mut ctx.vblank_chain);` at restart | PASSIVE / DISPATCH | caller holds `state_lock`; stop requires interrupts quiesced by the StopDevice contract; drains retire tokens as cancellations only, never flips |
+| Gate-5 modeset (future) | `arm_head` + `set_head_running` + `register_buffer` + `note_buffer_resident` + `note_notifier_snapshot` + `note_panel_replay` + `flush_for_mode_change`/`confirm_mode_change` | PASSIVE..DISPATCH | caller holds `state_lock` (panel_replay is atomic, any IRQL); timing flows via `FlipTiming` at construction/flush — there is no period-QPC seat (ns conversion is internal, M3) |
+
+Counters (klog, emit-phase, throttled first + every 1024th emit):
+`HwVblank` (accepted, last_ts_ns, shed, gate_denied), `DpcRuns`
+(runs, ring_dropped, retired), `FlipTokI`/`FlipTokR` (issued /
+retired / fence). These four tags are new — unavoidable: the G6-11
+ticket names these exact counters and no existing tag carries them
+(`VsCtlMd` logs mirrors, not drain counters). Auditor status: the
+new DIRQL site classifies `hardware_sourced types=[3]` (MMIO
+re-read in the callback body), baseline unchanged; IRQL / klog
+budget / blocking / stack / unsafe audits all `new=0`. Residual
+OQ-W1 stands: notify-arm offsets follow the F1 precedent
+(target @+0x08, address @+0x10, 256 B zeroed buffer) — pin against
+`dispmprt.h` before any VM enable. **[D]**
+
 ## Open questions (wiring-level; hardware OQs live in `docs/VBLANK_HW_PATH.md`)
 
 - OQ-W1 (CRTC notify-arm layout): UNVERIFIED. Pin
@@ -361,7 +418,12 @@ with notifier-word ops and frozen-on-error assertions), and the
 G5-4d gate-1 probe (`rm_intr_table` gcc-grounded wire tests +
 `fuzz_wire` entries; `intr_table_probe` status table, refusal
 never-decodes, resolved/no-grant/bad-reply, in-place vs
-converted differential). The KMD lead's post-wiring proof is
+converted differential), and the G6-11 extension
+(`hardware_vblank_proven_ts` stamp/monotonic/fence/anchor unit
+tests + `fuzz_vblank_proven_ts_monotonic_and_anchored`; kernel
+`vblank_chain.rs` host-checked + IRQL/klog-budget/blocking/stack/
+unsafe/synthetic audits `new=0` with the site at
+`hardware_sourced types=[3]`). The KMD lead's post-wiring proof is
 mechanical: `python3 tools/audit_synthetic_events.py --strict`
 must report the new site `hardware_sourced` with types `[3]`
 and zero new violations; any other verdict fails the wiring,
