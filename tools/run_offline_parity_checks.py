@@ -50,6 +50,10 @@ Runs the local, offline-only parity scorecard:
 - ``tools/audit_debug_break_sites.py --root <root> --json`` (check #36;
   debug-break/halt hazards beyond ``tools/debug_break_baseline.json``;
   WARN-only while the baseline file is absent)
+- ``tools/audit_gate_ledger.py --root <root> --json`` (check #37;
+  gate-claim docs vs HANDOFF evidence tags beyond
+  ``tools/gate_ledger_baseline.json``; WARN-only while the baseline
+  file is absent)
 - ``tools/audit_pci_bus_touch.py --root <root> --json`` (check #35;
   outside-our-device PCI/bus-touch sites beyond
   ``tools/pci_bus_touch_baseline.json``; WARN-only while the
@@ -870,6 +874,37 @@ def _check_debug_break(root: Path) -> Dict[str, object]:
     return entry
 
 
+def _gate_ledger_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the gate parity/acceptance ledger audit (check #37)."""
+    new_violations = report.get("new_violations", []) if isinstance(report, dict) else []
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    ok = exit_code == 0 and report.get("ok") is True and not new_violations
+    return _entry(
+        "gate_ledger_audit", ok,
+        f"sites={totals.get('sites')} violations={totals.get('violations')} "
+        f"baselined={totals.get('baselined_violations')} new={len(new_violations)}",
+        exit_code,
+        sites=totals.get("sites"),
+        violation_count=totals.get("violations"),
+        baselined_count=totals.get("baselined_violations"),
+        new_count=len(new_violations),
+        baseline_present=bool(report.get("baseline_present")) if isinstance(report, dict) else False,
+    )
+
+
+def _check_gate_ledger(root: Path) -> Dict[str, object]:
+    entry = _run_json_tool_check(
+        root, "gate_ledger_audit",
+        "tools/audit_gate_ledger.py", _gate_ledger_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+    if not (root / "tools" / "gate_ledger_baseline.json").is_file():
+        entry["warn_only"] = True
+    return entry
+
+
 def _docs_links_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
     """Scorecard entry for a parsed docs-links report."""
     broken = report.get("broken_links", []) if isinstance(report, dict) else []
@@ -1467,6 +1502,8 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_pci_bus_touch(repo),
         # Check #36: debug-break & halt hazards (new violations fail; baseline may only shrink).
         _check_debug_break(repo),
+        # Check #37: gate-claim docs vs HANDOFF evidence tags (new violations fail; baseline may only shrink).
+        _check_gate_ledger(repo),
     ]
     return build_scorecard(checks)
 

@@ -138,6 +138,11 @@ GENERATED_DOCS: List[Dict[str, object]] = [
         "argv": ["tools/audit_gate_isolation.py", "--markdown", "{out}"],
         "mode": "file",
     },
+    {
+        "doc": "docs/GATE_LEDGER.md",
+        "argv": ["tools/audit_gate_ledger.py", "--markdown", "{out}"],
+        "mode": "file",
+    },
 ]
 
 UNCHECKABLE_DOCS = [
