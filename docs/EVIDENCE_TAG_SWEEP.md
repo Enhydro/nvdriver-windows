@@ -1,10 +1,10 @@
 # Evidence-tag sweep: untagged claims and `[H]`-on-VM usage
 
 **Evidence class: `[A]` static text audit plus `[D]` classification judgment.
-No VM, no GPU, and no host action was involved.** This document only lists
-what the auditors found and what tag each line should carry. It edits no
-audited document: the mechanical fixes belong to the Orch-Helper-2 gate
-ledger, and the gate-status wording belongs to its owners.
+No VM, no GPU, and no host action was involved.** This document lists what the
+auditors found and what tag each line should carry. The audit itself edits
+nothing; the tag-only corrections landed in a separate J5 commit recorded in
+§8, and the mechanical gate ledger stays with the Orch-Helper-2 lane.
 
 Purpose: close the gap between AGENTS.md's honesty rule (every verification
 claim carries `[A] [D] [E] [V] [O] [T] [VM] [H]`) and what the repository
@@ -33,7 +33,7 @@ not over-claims (see §2 and §3):
 verified  passes  passed  confirmed  proved  proven  works  tested  observed
 ```
 
-## 2. Untagged lines in `docs/` (117) by file
+## 2. Untagged lines in `docs/` (117, pre-J5) by file
 
 | File | Lines | Dominant class (see §3) |
 |---|---:|---|
@@ -130,12 +130,12 @@ Not changed, deliberately:
 - `reports/wave14-live-rtx5090-wire-verification.md:9` and
   `reports/rea-waves-8-13-offline-parity.md:8` only *disclaim* `[H]`
   ("Zero live `[H]` claims"); they are already honest.
-- `HANDOFF.md` `[H]` entries at 1572-1631 describe Wave 15-21 runs on the
+- `HANDOFF.md` `[H]` entries at 1586-1630 describe Wave 15-21 runs on the
   same VFIO setup, but the file is the shared live log with pending entries
   from other lanes; the fix belongs to its owner, not this sweep. The same
   `[VM]` correction applies.
 
-## 6. Untagged lines in `reports/` (16)
+## 6. Untagged lines in `reports/` (16, pre-J5)
 
 `reports/` is outside the tag auditor's default scope, so these were missed.
 The reports self-declare their vocabulary in a header (for example
@@ -145,11 +145,45 @@ also resolves their untagged "verified" wording.
 
 ## 7. Ownership and status
 
-- This sweep makes **no edits** to the audited files.
-- The mechanical ledger and the fixes are Orch-Helper-2's H2-3 work; §4 and
-  §5 are the line list it can consume.
+- §1-§6 are the audit as written and **make no edits** to the audited files.
+  §8 records the tag-only J5 commit that applied §4 and §5.
+- The mechanical gate ledger, its baseline, `docs/GATE_STATUS.md`,
+  `docs/GATE_ACCEPTANCE_AUDIT.md` and `HANDOFF.md` stay with Orch-Helper-2's
+  H2-3 lane and the HANDOFF owner; the 7 ledger-baselined items (the
+  `GATE_STATUS` §0a177/§0a179 pass claims, `GATE_STATUS:13`, the acceptance
+  `[H]`/hardware-phrase lines, and the HANDOFF analogues) are not re-derived
+  here.
 - G-ACC-1 `docs/GATE_ACCEPTANCE_AUDIT.md` §4 already carries register items
   **O1-O11**; §4/§5 here add the exhaustive line list around them rather than
   restating the register.
 - Re-run §1 before and after any ledger pass; the doc counts move as docs are
   edited, so treat the numbers above as the state at this commit.
+
+## 8. J5 outcome: what was applied
+
+A follow-up commit (J5, orchestrator-assigned) applies the §4/§5 corrections
+as **tag-only** edits. It does not touch the H2-3 ledger, its baseline,
+`docs/GATE_STATUS.md`, `docs/GATE_ACCEPTANCE_AUDIT.md`, or `HANDOFF.md`.
+
+| Row | File | Outcome |
+|---|---|---|
+| C1, C2 | `docs/PARITY_AND_UNLOCKS.md` | already corrected by G-ACC-2 `d32a83c` (O1/O5/O7); skipped |
+| C3, C4 | `docs/PARITY_STATUS.md` | `[V]` added in the **generator** (`tools/generate_parity_dashboard.py` now renders ``Status: **PASS** `[V]` - ...`` for every section) and the file regenerated; never hand-edited |
+| C5 | `docs/PARITY_CHECKLIST.md` | `[V]` on the "unit tested at core level" sentence |
+| C6, C7 | `docs/STOP_DEVICE_LATENCY.md` | `[V]` on the host-proven stop sequence; `[A]` on the R-E verdict, `[V]` on its tested arm |
+| C8, C9 | `docs/UMD_CMDSTREAM.md` | `[V]` on the host-test statements and paragraphs; the `NOT-GPU-VERIFIED` wording is kept |
+| C10 | `docs/UMD_DXBC.md` | `[V]` on the host-test statements and paragraphs |
+| C11 | `docs/UMD_D3D11_CONTRACT.md` | reclassified as a **requirement**, not an observation: "verified with the `dwm` dump harness" became "with the `dwm` dump harness as the acceptance check". No tag was invented for a run that did not happen `[D]` |
+| C12 | `docs/DWM_BLINK_ROOT_CAUSE.md` | `[A]` on both "confirmed" readings; the runtime trigger stays explicitly unobserved |
+| C13 | `docs/REA_4DRIVER_PARITY_MATRIX.md` | legend line, then per-cell tags: static REA `[A]`, unit-tested `[V]`, "Live Verified" `[VM]` (VFIO VM) |
+| C14 | `docs/CONTROL_PANEL_SPEC.md` | `[A]` on the escape-ID provenance ("stock-driver REA inventory"); the neighbouring "confirmed Windows requests" is user confirmation (category B) and was left alone |
+| §5 | `reports/wave15-live-rtx5090-bringup.md` | 14 `[H]` -> `[VM]`; the legend now defines `[VM]` as the VFIO VM run and `[H]` as bare metal only |
+| §5 | `reports/wave17-20-cuda-winml-strata-qwen4.md` | 4 `[H]` -> `[VM]`, plus a one-line `[VM]` evidence note |
+| §5 | `reports/wave21-27-4driver-rea-parity.md` | 13 `[H]` -> `[VM]`, plus a one-line `[VM]` evidence note |
+| §5 | `HANDOFF.md` | **not touched**: shared live log with pending entries from other lanes, owned by its owner |
+| §5 | `reports/wave14-live-rtx5090-wire-verification.md`, `reports/rea-waves-8-13-offline-parity.md` | **not touched**: both only disclaim `[H]` |
+
+After J5 the tag auditor still flags verification words used as adjectives
+(for example a completed-action participle about the poller) and requirement
+wording in other docs; those are category B/D and owe no tag `[D]`. Re-run
+§1 to see the current count.

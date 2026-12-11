@@ -207,7 +207,7 @@ the flush at StopDevice end still runs, so the trace survives).
 
 State at `d04c81b` (StopBudget + KdStopP merged, no-fake-vblank landed):
 the stop path is budget-bounded in the kernel, and the pure sequence is
-now host-proven (`stop_budget_model` tests: lifecycle chain
+now host-proven `[V]` (`stop_budget_model` tests: lifecycle chain
 Start→D0→D3→Stop→Stopped step-exact with reverse teardown tags
 5,4,3,2,1,1 and the 5 s drain bound; simulated executor over
 healthy/channel-wedge/gsp-wedge/poller-wedge/vsync-overrun scripts
@@ -259,7 +259,7 @@ design (only the `Unload` tag + flush).
 | R-B | Poller-timeout degraded stop: early return skips the `last_completed_fence` zeroing, poller may still notify | **Consistent**: context is deliberately not freed/unmapped on that path, so late notifies still target live memory; dxgkrnl sees completions for a device it believes stopped — kernel-safe, flagged by `a=1 c=2` + `a=4 c=3` lines for the next run. |
 | R-C | Double-notify (poller vs SubmitCommand fast-path vs QueryCurrentFence vs ResetFromTimeout) | **Safe**: all paths funnel through `notify_dma_completed_sync` ([dxgk.rs:4515](../kernel-wddm/src/dxgk.rs:4515)) → `DxgkCbSynchronizeExecution` serializes at DIRQL on this device → `sync_notify_dma_completed` ([dxgk.rs:4480](../kernel-wddm/src/dxgk.rs:4480)) returns 0 without calling `DxgkCbNotifyInterrupt` when `accept_completion` rejects the fence as stale/ahead-of-submitted. The pre-check in the caller is racy but the DIRQL gate is authoritative. |
 | R-D | VSync timer DPC after remove (display-only) — **FIXED** | RemoveDevice never stopped the timer; `timer_dpc` dereferences the context via the CTX atomic after RemoveDevice freed it. Fixed in `2add16c`: `kmdod::vsync::stop()` at RemoveDevice + DriverUnload entry (dxgk.rs only; kmdod untouched). Full-WDDM path unaffected (timer no longer started there after e11ab8e; GetScanLine now reports a frozen raster — a DWM busy-poll symptom, not a kernel hang; `ScanC` every-1024-calls klog is the evidence instrument). |
-| R-E | TDR (ResetFromTimeout [dxgk.rs:6445](../kernel-wddm/src/dxgk.rs:6445)) racing the poller | **Safe-ish**: ResetFromTimeout's plain `notified_fence` store can lose the poller's CAS (poller then skips its notify — the TDR notify covers the fence); reverse order is caught by the DIRQL accept gate (R-C). Poller may still drain the D3D queue during the TDR window (pre-existing; submits are quiesced by dxgkrnl protocol). Stop during TdrResetting is a legal model arm (tested). |
+| R-E | TDR (ResetFromTimeout [dxgk.rs:6445](../kernel-wddm/src/dxgk.rs:6445)) racing the poller | **Safe-ish** `[A]`: ResetFromTimeout's plain `notified_fence` store can lose the poller's CAS (poller then skips its notify — the TDR notify covers the fence); reverse order is caught by the DIRQL accept gate (R-C). Poller may still drain the D3D queue during the TDR window (pre-existing; submits are quiesced by dxgkrnl protocol). Stop during TdrResetting is a legal model arm (tested `[V]`). |
 | R-F | DPC (`dxgk_ddi_dpc_routine`) after remove | dxgkrnl-owned DPC: the OS stops interrupt/DPC delivery before RemoveDevice per the WDDM removal contract; no driver-side queue persists past remove. No fix indicated. |
 | R-G | StopDeviceAndReleasePostDisplayOwnership double-stop into an already-stopped context | Second pass is bounded and fast: poller already null (join returns stopped), hw_exec null, `stop_live` early-outs on a halted GSP (`fsp_sent=false`, `ready=false`). No action. |
 

@@ -43,9 +43,9 @@
 
 ## Ranked root-cause assessment
 
-1. **False MMIO-flip capability plus no real scanout — confirmed contract gap; strongest explanation for no desktop pixels.** The driver advertises a hardware flip path but only records addresses and emits a NOP; no scanout engine is programmed. It can return success while never presenting visible pixels.
+1. **False MMIO-flip capability plus no real scanout — contract gap confirmed `[A]`; strongest explanation for no desktop pixels.** The driver advertises a hardware flip path but only records addresses and emits a NOP; no scanout engine is programmed. It can return success while never presenting visible pixels.
 2. **DWM device creation / UMD mismatch — leading crash hypothesis, not proven.** The HRESULT's non-Microsoft symbolic name points to NVIDIA device creation, and the INF registers UMD names it does not install. Verify exact HRESULT name and VM module/device load state before attributing the crash.
-3. **VSync/notification mismatch and incomplete VidPn/MPO path — confirmed implementation gaps, runtime trigger uncertain.** The repo's synthetic type-3 notification uses a fake physical address; the reported DDI counters do not measure that callback. Missing commit/programming and incomplete MPO support can destabilize composition or flip scheduling, but no saved stack ties them specifically to `dwmcore.dll`.
+3. **VSync/notification mismatch and incomplete VidPn/MPO path — implementation gaps confirmed `[A]`, runtime trigger uncertain.** The repo's synthetic type-3 notification uses a fake physical address; the reported DDI counters do not measure that callback. Missing commit/programming and incomplete MPO support can destabilize composition or flip scheduling, but no saved stack ties them specifically to `dwmcore.dll`.
 
 ## Build #153 blueprint for Claude
 

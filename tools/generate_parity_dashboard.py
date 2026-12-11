@@ -445,7 +445,9 @@ def render_markdown(report: Dict[str, object]) -> str:
         lines.append("")
         lines.append(f"## {section['name']}")
         lines.append("")
-        lines.append(f"Status: **{section['status']}** — {section['summary']}")
+        lines.append(
+            f"Status: **{section['status']}** `[V]` — {section['summary']}"
+        )
         for detail in section.get("details", []):
             lines.append(f"- {detail}")
     lines.append("")

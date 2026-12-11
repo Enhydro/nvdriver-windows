@@ -71,7 +71,7 @@ Done = real handler implementation, then re-audit with
 | `dxgk_ddi_exchange_pre_start_info` | `kernel-wddm/src/dxgk.rs:5339` | trivial_noop | P2 | Pre-start info exchange is a no-op. |
 
 The REA matrix records Display/VidPn/MPO3 subsystem support as
-implemented + unit tested at core level (`REA_4DRIVER_PARITY_MATRIX.md`
+implemented + unit tested at core level `[V]` (`REA_4DRIVER_PARITY_MATRIX.md`
 §2); the rows above are the residual DDI-level stubs under that core.
 Multi-plane overlay present paths (`..._mpo3`) already classify
 `implemented` in the inventory and are not on this list.
