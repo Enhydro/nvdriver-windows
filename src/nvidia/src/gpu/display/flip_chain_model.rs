@@ -4,30 +4,31 @@
 //!
 //! This is the model the KMD wires between `DxgkDdiPresentDisplayOnly` /
 //! `DxgkDdiSetVidPnSourceAddress` and the EVO window UPDATE. Its central
-//! honesty rule (the R1 fix in `docs/ACTIVATION_FAILURE_AUDIT.md`): a
-//! successful flip completion is produced ONLY by an explicit
-//! `HardwareVblank` input event carrying a real PDISP head-timing IRQ
-//! (`irq_demux_model::IrqWorkEvent::DisplayHeadVblank` for this head) and
-//! a hardware timestamp. There is no timer, no software vblank, and no
-//! other completion source: submits, cancels, and mode flushes only
-//! *stage* terminal outcomes, which are emitted — in strict token
-//! order, exactly once — at the next hardware event, or as cancellations
-//! at an explicit TDR/stop drain event (never as successful flips).
+//! honesty rule (the R1 fix in `docs/ACTIVATION_FAILURE_AUDIT.md`, M1
+//! ruling): the single completion authority is the kernel's accepted
+//! `hardware_vblank_proven` event, consumed here as the one
+//! `HardwareVblank{ts_ns}` type. This module never calls the unproven
+//! detach path and never trusts an event whose `proven_address` does
+//! not match the queued head flip. Submits, cancels, and mode flushes
+//! only *stage* terminal outcomes, emitted — in strict token order,
+//! exactly once — at the next proven event, or as cancellations at an
+//! explicit TDR/stop drain event (never as successful flips).
 //!
 //! Consumed (not duplicated) seams:
 //! - `present_model`: `PresentFormat`, `program_iso_params` (the ISO
 //!   `SET_OFFSET`/`SET_PLANAR_STORAGE` payloads for the latch outcome).
 //! - `scanout_backing::validate_scanout_layout` at buffer registration.
-//! - `vblank_notify_model::VblankNotifyChain`: every accepted hardware
-//!   event first advances the real chain (armed+running head gate), so
-//!   vblank/scanline counters move only on hardware events.
-//! - `irq_demux_model::IrqWorkEvent::to_vblank_head`: event provenance.
+//! - The kernel-owned `VblankNotifyChain` (`hardware_vblank_proven`):
+//!   this module owns NO chain instance (M2: G5-4's kernel
+//!   `vblank_chain` is the single owner) and performs NO storm-drain
+//!   cadence (M13: `note_dpc_drained` stays KMD-owned). The accepted
+//!   proven event arrives pre-built as `HardwareVblank`.
+//! - Token allocation (M5): this module is the ONE token/present-id
+//!   allocator; `next_token_id()` is exposed for Pi-K2/KMD adoption
+//!   instead of parallel counters elsewhere.
 
 use super::present_model::{program_iso_params, PresentFormat, ScanoutError};
 use super::scanout_backing::{validate_scanout_layout, ScanoutBacking, ScanoutBackingError};
-use super::vblank_notify_model::{ChainError, VblankNotifyChain};
-use crate::gpu::display::present_model::InterruptKind;
-use crate::gpu::irq_demux_model::IrqWorkEvent;
 
 /// Flip-chain ring size: DWM primary chains carry 2-4 buffers.
 pub const MAX_BUFFERS: usize = 4;
@@ -57,17 +58,17 @@ pub enum CompletionKind {
 /// One retired token. `ts` is the hardware event timestamp that
 /// retired it (vblank event or drain event), never a software clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FlipCompletion {
+pub struct FlipChainCompletion {
     pub token: u64,
     pub buffer: usize,
     pub kind: CompletionKind,
-    pub ts: u64,
+    pub ts_ns: u64,
     pub address: u64,
 }
 
 /// One ordered outcome of a hardware/drain event batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FlipOutcome {
+pub enum FlipChainOutcome {
     /// Program this surface into the EVO window (KMD encodes via the
     /// method-stream builder / `program_iso_params` seam).
     ProgramFlip {
@@ -79,20 +80,20 @@ pub enum FlipOutcome {
         format: PresentFormat,
     },
     /// A token retired (exactly once, in token order).
-    Complete(FlipCompletion),
+    Complete(FlipChainCompletion),
     /// The hardware vsync notification for this event.
-    NotifyVsync { ts: u64 },
+    NotifyVsync { ts_ns: u64 },
 }
 
 /// Bounded outcome batch for one event. Total emissions per token are
 /// exactly-once across all batches (property-tested).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FlipBatch {
-    pub outcomes: [Option<FlipOutcome>; MAX_FLIP_OUTCOMES],
+pub struct FlipChainBatch {
+    pub outcomes: [Option<FlipChainOutcome>; MAX_FLIP_OUTCOMES],
     pub len: usize,
 }
 
-impl FlipBatch {
+impl FlipChainBatch {
     pub const fn empty() -> Self {
         Self {
             outcomes: [None; MAX_FLIP_OUTCOMES],
@@ -100,7 +101,7 @@ impl FlipBatch {
         }
     }
 
-    fn push(&mut self, outcome: FlipOutcome) -> Result<(), FlipChainError> {
+    fn push(&mut self, outcome: FlipChainOutcome) -> Result<(), FlipChainError> {
         if self.len >= MAX_FLIP_OUTCOMES {
             return Err(FlipChainError::BatchFull);
         }
@@ -114,7 +115,7 @@ impl FlipBatch {
         }
     }
 
-    pub fn get(&self, idx: usize) -> Option<FlipOutcome> {
+    pub fn get(&self, idx: usize) -> Option<FlipChainOutcome> {
         match self.outcomes.get(idx) {
             Some(v) => *v,
             None => None,
@@ -122,15 +123,18 @@ impl FlipBatch {
     }
 }
 
-/// Explicit hardware vblank input. `irq` must decode (via
-/// `irq_demux_model`) to this chain's head; anything else is rejected
-/// with no state change. `vsync_boundary` distinguishes retrace from
-/// mid-frame head-timing events.
+/// One ACCEPTED proven hardware event: the single latch/event type
+/// (M1). Constructed only by the kernel seam after
+/// `hardware_vblank_proven` accepts a retrace (R-G611); fields are
+/// plain data because the proof already happened upstream.
+/// `proven_address` is the ISR-latched scanout address that proof
+/// matched; `ts_ns` is monotonic nanoseconds (M3: QPC counts are
+/// converted at the kernel edge, never here).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HardwareVblank {
-    pub ts: u64,
+    pub ts_ns: u64,
     pub vsync_boundary: bool,
-    pub irq: IrqWorkEvent,
+    pub proven_address: u64,
 }
 
 /// Raster timing for scanline estimation (totals + pixel clock).
@@ -215,20 +219,16 @@ pub enum FlipChainError {
     Stopped,
     BatchFull,
     WrongState,
+    /// `SyncMode::Immediate` while `FlipImmediateMmIo` is not
+    /// advertised (M7): gate 6 is VsyncLocked only.
+    ImmediateNotAdvertised,
     Layout(ScanoutBackingError),
-    Vblank(ChainError),
     Iso(ScanoutError),
 }
 
 impl From<ScanoutBackingError> for FlipChainError {
     fn from(err: ScanoutBackingError) -> Self {
         Self::Layout(err)
-    }
-}
-
-impl From<ChainError> for FlipChainError {
-    fn from(err: ChainError) -> Self {
-        Self::Vblank(err)
     }
 }
 
@@ -239,7 +239,7 @@ impl From<ScanoutError> for FlipChainError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenState {
+pub enum FlipChainTokenState {
     Queued,
     CancelledPending,
     SupersededPending,
@@ -254,11 +254,11 @@ struct TokenRecord {
     segment: u32,
     pitch_bytes: u32,
     format: PresentFormat,
-    state: TokenState,
+    state: FlipChainTokenState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChainState {
+enum FlipChainState {
     Active,
     /// TDR drain done; submissions/hardware refused until restart.
     DrainedByTdr,
@@ -268,14 +268,14 @@ enum ChainState {
 
 /// One buffer slot of the ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BufferSlot {
+pub struct FlipChainBufferSlot {
     pub backing: Option<ScanoutBacking>,
     pub resident: bool,
     pub on_screen: bool,
     pub in_flight_token: Option<u64>,
 }
 
-impl BufferSlot {
+impl FlipChainBufferSlot {
     const fn empty() -> Self {
         Self {
             backing: None,
@@ -292,7 +292,7 @@ pub struct FlipChain {
     head: u8,
     num_buffers: usize,
     timing: FlipTiming,
-    slots: [BufferSlot; MAX_BUFFERS],
+    slots: [FlipChainBufferSlot; MAX_BUFFERS],
     queue: [Option<TokenRecord>; MAX_PENDING_TOKENS],
     queue_len: usize,
     next_token: u64,
@@ -303,41 +303,29 @@ pub struct FlipChain {
     programmed_segment: u32,
     programmed_pitch: u32,
     programmed_format: PresentFormat,
-    last_ts: Option<u64>,
+    last_ts_ns: Option<u64>,
     mode_change_pending: bool,
-    state: ChainState,
-    /// Consumed vblank chain: every accepted hardware event advances
-    /// this first, so counters only ever move on hardware events.
-    vblank_chain: VblankNotifyChain,
+    state: FlipChainState,
     counters: FlipCounters,
 }
 
 impl FlipChain {
-    /// Create a chain for `head` (armed+running in the vblank chain:
-    /// the caller supplies the head-running evidence) with
-    /// `num_buffers` in 2..=4 and a valid timing.
-    pub fn new(
-        head: u8,
-        target_id: u32,
-        num_buffers: usize,
-        timing: FlipTiming,
-    ) -> Result<Self, FlipChainError> {
+    /// Create a chain for `head` with `num_buffers` in 2..=4 and a
+    /// valid timing. The chain owns NO `VblankNotifyChain` (M2: the
+    /// kernel `vblank_chain` is the sole owner); proven events arrive
+    /// pre-accepted from that owner.
+    pub fn new(head: u8, num_buffers: usize, timing: FlipTiming) -> Result<Self, FlipChainError> {
         if !(2..=MAX_BUFFERS).contains(&num_buffers) {
             return Err(FlipChainError::BadBufferCount);
         }
         if !timing.valid() {
             return Err(FlipChainError::BadTiming);
         }
-        let mut vblank_chain =
-            VblankNotifyChain::new(target_id, timing.htotal, timing.vtotal, timing.vactive);
-        vblank_chain.arm_head(head)?;
-        vblank_chain.set_head_running(head, true)?;
-        vblank_chain.control_interrupt(InterruptKind::CrtcVsync, true);
         Ok(Self {
             head,
             num_buffers,
             timing,
-            slots: [BufferSlot::empty(); MAX_BUFFERS],
+            slots: [FlipChainBufferSlot::empty(); MAX_BUFFERS],
             queue: [None; MAX_PENDING_TOKENS],
             queue_len: 0,
             next_token: 1,
@@ -348,10 +336,9 @@ impl FlipChain {
             programmed_segment: 0,
             programmed_pitch: 0,
             programmed_format: PresentFormat::X8R8G8B8,
-            last_ts: None,
+            last_ts_ns: None,
             mode_change_pending: false,
-            state: ChainState::Active,
-            vblank_chain,
+            state: FlipChainState::Active,
             counters: FlipCounters::default(),
         })
     }
@@ -376,8 +363,24 @@ impl FlipChain {
     /// Highest emitted token: the fence `QueryCurrentFence` reports.
     /// Advances only when a completion is emitted at a hardware/drain
     /// event, in strict token order.
-    pub const fn completed_fence(&self) -> u64 {
+    pub const fn last_emitted_token(&self) -> u64 {
         self.last_emitted_token
+    }
+
+    /// The single token/present-id allocator state (M5): the next
+    /// id `submit` will issue. Pi-K2/KMD take ids from here (via a
+    /// staged submit) instead of allocating parallel counters.
+    pub const fn next_token_id(&self) -> u64 {
+        self.next_token
+    }
+
+    /// Address the next latch must prove: the head queued flip's
+    /// address, else the currently programmed address (0 if none).
+    pub fn next_latch_address(&self) -> u64 {
+        match self.queue_get(0) {
+            Some(r) if r.state == FlipChainTokenState::Queued => r.address,
+            _ => self.programmed_address,
+        }
     }
 
     pub const fn query_current_fence(&self) -> u64 {
@@ -396,19 +399,14 @@ impl FlipChain {
         self.mode_change_pending
     }
 
-    /// Hardware vblank count from the consumed vblank chain.
-    pub fn vblank_count(&self) -> u32 {
-        self.vblank_chain.vblank()
-    }
-
-    pub fn slot(&self, idx: usize) -> Option<BufferSlot> {
+    pub fn slot(&self, idx: usize) -> Option<FlipChainBufferSlot> {
         if idx >= self.num_buffers {
             return None;
         }
         self.slots.get(idx).copied()
     }
 
-    fn slot_mut(&mut self, idx: usize) -> Result<&mut BufferSlot, FlipChainError> {
+    fn slot_mut(&mut self, idx: usize) -> Result<&mut FlipChainBufferSlot, FlipChainError> {
         if idx >= self.num_buffers {
             return Err(FlipChainError::BadBuffer);
         }
@@ -495,11 +493,14 @@ impl FlipChain {
     /// Stage one flip. Returns its token; stages nothing else. No
     /// completion can result from this call.
     pub fn submit(&mut self, req: FlipSubmit) -> Result<u64, FlipChainError> {
-        if self.state != ChainState::Active {
+        if self.state != FlipChainState::Active {
             return Err(FlipChainError::Stopped);
         }
         if self.mode_change_pending {
             return Err(FlipChainError::ModeChangePending);
+        }
+        if req.sync == SyncMode::Immediate {
+            return Err(FlipChainError::ImmediateNotAdvertised);
         }
         let idx = req.buffer;
         let slot = self.slot_mut(idx)?;
@@ -538,7 +539,7 @@ impl FlipChain {
             segment: req.segment,
             pitch_bytes: req.pitch_bytes,
             format: req.format,
-            state: TokenState::Queued,
+            state: FlipChainTokenState::Queued,
         };
         match self.queue.get_mut(self.queue_len) {
             Some(slotq) => *slotq = Some(rec),
@@ -555,15 +556,19 @@ impl FlipChain {
     /// Stage a cancellation: the token's completion (kind `Cancelled`)
     /// is emitted at the next hardware event, in token order.
     pub fn cancel(&mut self, token: u64) -> Result<(), FlipChainError> {
-        self.mark_pending(token, TokenState::CancelledPending)
+        self.mark_pending(token, FlipChainTokenState::CancelledPending)
     }
 
     /// Stage a supersede: same emission discipline, kind `Superseded`.
     pub fn supersede(&mut self, token: u64) -> Result<(), FlipChainError> {
-        self.mark_pending(token, TokenState::SupersededPending)
+        self.mark_pending(token, FlipChainTokenState::SupersededPending)
     }
 
-    fn mark_pending(&mut self, token: u64, state: TokenState) -> Result<(), FlipChainError> {
+    fn mark_pending(
+        &mut self,
+        token: u64,
+        state: FlipChainTokenState,
+    ) -> Result<(), FlipChainError> {
         if token == 0 {
             return Err(FlipChainError::BadToken);
         }
@@ -573,7 +578,7 @@ impl FlipChain {
         };
         match self.queue.get_mut(pos) {
             Some(Some(r)) => {
-                if r.state != TokenState::Queued {
+                if r.state != FlipChainTokenState::Queued {
                     return Err(FlipChainError::TokenNotQueued);
                 }
                 let buffer = r.buffer;
@@ -589,14 +594,20 @@ impl FlipChain {
 
     /// Emit one terminal-pending record (FIFO head). Caller guarantees
     /// the head record is terminal-pending.
-    fn emit_terminal_head(&mut self, batch: &mut FlipBatch, ts: u64) -> Result<(), FlipChainError> {
+    fn emit_terminal_head(
+        &mut self,
+        batch: &mut FlipChainBatch,
+        ts_ns: u64,
+    ) -> Result<(), FlipChainError> {
         let rec = match self.queue_get(0) {
             Some(r) => r,
             None => return Ok(()),
         };
         let kind = match rec.state {
-            TokenState::CancelledPending | TokenState::Queued => CompletionKind::Cancelled,
-            TokenState::SupersededPending => CompletionKind::Superseded,
+            FlipChainTokenState::CancelledPending | FlipChainTokenState::Queued => {
+                CompletionKind::Cancelled
+            }
+            FlipChainTokenState::SupersededPending => CompletionKind::Superseded,
         };
         self.queue_remove_at(0);
         self.last_emitted_token = rec.token;
@@ -609,18 +620,18 @@ impl FlipChain {
             }
             CompletionKind::Flipped => {}
         }
-        batch.push(FlipOutcome::Complete(FlipCompletion {
+        batch.push(FlipChainOutcome::Complete(FlipChainCompletion {
             token: rec.token,
             buffer: rec.buffer,
             kind,
-            ts,
+            ts_ns,
             address: rec.address,
         }))
     }
 
     /// Token lifecycle state for a still-staged token (`None` once
     /// emitted or never issued).
-    pub fn token_state(&self, token: u64) -> Option<TokenState> {
+    pub fn token_state(&self, token: u64) -> Option<FlipChainTokenState> {
         let pos = self.find_token_pos(token)?;
         self.queue_get(pos).map(|r| r.state)
     }
@@ -629,43 +640,51 @@ impl FlipChain {
     /// Advances the consumed vblank chain, drains terminal-pending
     /// heads in FIFO order, and latches at most one queued flip (only
     /// at a vsync boundary unless the flip is `Immediate`).
-    pub fn on_hardware_vblank(&mut self, ev: HardwareVblank) -> Result<FlipBatch, FlipChainError> {
-        if ev.irq.to_vblank_head() != Some(self.head) {
-            self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
-            return Err(FlipChainError::NotHardwareVblank);
-        }
-        if self.state != ChainState::Active {
+    /// Consume one ACCEPTED proven event (M1: the kernel
+    /// `vblank_chain` built this value only after
+    /// `hardware_vblank_proven` accepted the retrace). Rejects with
+    /// `NotHardwareVblank` (no state change) when the proven address
+    /// does not match the queued head flip at a vsync boundary — an
+    /// event the proven path could not have produced for this chain.
+    /// Terminal-pending heads emit without a latch claim. At most one
+    /// flip latches per event; `Immediate` cannot exist (denied at
+    /// submit, M7), so latching requires `vsync_boundary`.
+    pub fn on_hardware_vblank(
+        &mut self,
+        ev: HardwareVblank,
+    ) -> Result<FlipChainBatch, FlipChainError> {
+        if self.state != FlipChainState::Active {
             return Err(FlipChainError::Stopped);
         }
-        if let Some(last) = self.last_ts {
-            if ev.ts < last {
+        if let Some(last) = self.last_ts_ns {
+            if ev.ts_ns < last {
                 self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
                 return Err(FlipChainError::NonMonotonicTimestamp);
             }
         }
-        // Consumed chain first: counters move only on hardware events.
-        // Its storm guard sheds events until the DPC drain is noted;
-        // this chain drains its notify plan synchronously per event
-        // (the KMD DPC equivalent), so the guard never sheds a latch.
-        self.vblank_chain.hardware_vblank(self.head)?;
-        self.vblank_chain.note_dpc_drained();
-        self.last_ts = Some(ev.ts);
+        // Proven-address gate for a latchable head: the accepted
+        // event must name the head flip's address.
+        if ev.vsync_boundary {
+            if let Some(head) = self.queue_get(0) {
+                if head.state == FlipChainTokenState::Queued && ev.proven_address != head.address {
+                    self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
+                    return Err(FlipChainError::NotHardwareVblank);
+                }
+            }
+        }
+        self.last_ts_ns = Some(ev.ts_ns);
         self.counters.hw_events = self.counters.hw_events.saturating_add(1);
 
-        let mut batch = FlipBatch::empty();
-        batch.push(FlipOutcome::NotifyVsync { ts: ev.ts })?;
+        let mut batch = FlipChainBatch::empty();
+        batch.push(FlipChainOutcome::NotifyVsync { ts_ns: ev.ts_ns })?;
         let mut latched = false;
         while let Some(rec) = self.queue_get(0) {
             match rec.state {
-                TokenState::CancelledPending | TokenState::SupersededPending => {
-                    self.emit_terminal_head(&mut batch, ev.ts)?;
+                FlipChainTokenState::CancelledPending | FlipChainTokenState::SupersededPending => {
+                    self.emit_terminal_head(&mut batch, ev.ts_ns)?;
                 }
-                TokenState::Queued => {
-                    if latched {
-                        break;
-                    }
-                    let eligible = rec.sync == SyncMode::Immediate || ev.vsync_boundary;
-                    if !eligible {
+                FlipChainTokenState::Queued => {
+                    if latched || !ev.vsync_boundary {
                         break;
                     }
                     self.queue_remove_at(0);
@@ -686,7 +705,7 @@ impl FlipChain {
                     self.programmed_format = rec.format;
                     self.last_emitted_token = rec.token;
                     self.counters.flipped = self.counters.flipped.saturating_add(1);
-                    batch.push(FlipOutcome::ProgramFlip {
+                    batch.push(FlipChainOutcome::ProgramFlip {
                         token: rec.token,
                         buffer: rec.buffer,
                         address: rec.address,
@@ -694,11 +713,11 @@ impl FlipChain {
                         pitch_bytes: rec.pitch_bytes,
                         format: rec.format,
                     })?;
-                    batch.push(FlipOutcome::Complete(FlipCompletion {
+                    batch.push(FlipChainOutcome::Complete(FlipChainCompletion {
                         token: rec.token,
                         buffer: rec.buffer,
                         kind: CompletionKind::Flipped,
-                        ts: ev.ts,
+                        ts_ns: ev.ts_ns,
                         address: rec.address,
                     }))?;
                     latched = true;
@@ -711,16 +730,20 @@ impl FlipChain {
     /// TDR/stop drain: every staged token completes exactly once as a
     /// cancellation-kind completion stamped with the drain event `ts`
     /// (never `Flipped`). Idempotent on an empty queue.
-    pub fn drain(&mut self, ts: u64, reason: DrainReason) -> Result<FlipBatch, FlipChainError> {
-        if let Some(last) = self.last_ts {
-            if ts < last {
+    pub fn drain(
+        &mut self,
+        ts_ns: u64,
+        reason: DrainReason,
+    ) -> Result<FlipChainBatch, FlipChainError> {
+        if let Some(last) = self.last_ts_ns {
+            if ts_ns < last {
                 self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
                 return Err(FlipChainError::NonMonotonicTimestamp);
             }
         }
-        let mut batch = FlipBatch::empty();
+        let mut batch = FlipChainBatch::empty();
         while self.queue_len > 0 {
-            self.emit_terminal_head(&mut batch, ts)?;
+            self.emit_terminal_head(&mut batch, ts_ns)?;
         }
         let mut i = 0;
         while i < MAX_BUFFERS {
@@ -733,10 +756,10 @@ impl FlipChain {
         self.programmed_token = None;
         self.programmed_buffer = None;
         self.programmed_address = 0;
-        self.last_ts = Some(ts);
+        self.last_ts_ns = Some(ts_ns);
         self.state = match reason {
-            DrainReason::TdrReset => ChainState::DrainedByTdr,
-            DrainReason::Stop => ChainState::Stopped,
+            DrainReason::TdrReset => FlipChainState::DrainedByTdr,
+            DrainReason::Stop => FlipChainState::Stopped,
         };
         Ok(batch)
     }
@@ -745,10 +768,10 @@ impl FlipChain {
     /// fence, and counters continue monotonically; buffers keep their
     /// registrations and residency flags re-driven by the caller).
     pub fn restart_after_tdr(&mut self) -> Result<(), FlipChainError> {
-        if self.state != ChainState::DrainedByTdr {
+        if self.state != FlipChainState::DrainedByTdr {
             return Err(FlipChainError::WrongState);
         }
-        self.state = ChainState::Active;
+        self.state = FlipChainState::Active;
         self.mode_change_pending = false;
         Ok(())
     }
@@ -757,7 +780,7 @@ impl FlipChain {
     /// the next hardware event), the head blanks, and submissions are
     /// refused until `confirm_mode_change`.
     pub fn flush_for_mode_change(&mut self, timing: FlipTiming) -> Result<(), FlipChainError> {
-        if self.state != ChainState::Active {
+        if self.state != FlipChainState::Active {
             return Err(FlipChainError::Stopped);
         }
         if !timing.valid() {
@@ -767,8 +790,8 @@ impl FlipChain {
         let mut i = 0;
         while i < self.queue_len {
             if let Some(Some(r)) = self.queue.get_mut(i) {
-                if r.state == TokenState::Queued {
-                    r.state = TokenState::SupersededPending;
+                if r.state == FlipChainTokenState::Queued {
+                    r.state = FlipChainTokenState::SupersededPending;
                 }
             }
             i += 1;
@@ -789,25 +812,25 @@ impl FlipChain {
     }
 
     pub fn confirm_mode_change(&mut self) -> Result<(), FlipChainError> {
-        if self.state != ChainState::Active {
+        if self.state != FlipChainState::Active {
             return Err(FlipChainError::Stopped);
         }
         self.mode_change_pending = false;
         Ok(())
     }
 
-    /// Raster estimate at `now_ts` from the last hardware event:
+    /// Raster estimate at `now_ts_ns` from the last hardware event:
     /// `(line, in_vblank)`, wrapping modulo `vtotal` until the next
     /// hardware event re-anchors. `None` before the first event or on
     /// a backwards timestamp. Authoritative counters stay in the
     /// consumed vblank chain (`vblank_count`).
-    pub fn scanline_at(&self, now_ts: u64) -> Option<(u32, bool)> {
-        let last = self.last_ts?;
+    pub fn estimated_scanline_ns(&self, now_ts_ns: u64) -> Option<(u32, bool)> {
+        let last = self.last_ts_ns?;
         let period = self.timing.frame_period_ns();
         if period == 0 || self.timing.vtotal == 0 {
             return None;
         }
-        let elapsed = now_ts.checked_sub(last)?;
+        let elapsed = now_ts_ns.checked_sub(last)?;
         let line128 = (elapsed as u128 * self.timing.vtotal as u128) / period as u128;
         let line = (line128 % self.timing.vtotal as u128) as u32;
         Some((line, line >= self.timing.vactive))
@@ -832,7 +855,7 @@ impl FlipChain {
         } else {
             match self.find_token_pos(token) {
                 Some(pos) => match self.queue_get(pos) {
-                    Some(r) if r.state == TokenState::Queued => {
+                    Some(r) if r.state == FlipChainTokenState::Queued => {
                         (r.address, r.pitch_bytes, r.format)
                     }
                     _ => return Err(FlipChainError::BadToken),

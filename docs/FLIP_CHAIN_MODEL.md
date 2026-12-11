@@ -17,63 +17,104 @@ waiting for kernel flip tokens because no hardware flip/vblank completion
 exists on the full-WDDM path, while `FlipCaps.FlipOnVSyncMmIo` is
 advertised and contractually obliges a CRTC_VSYNC notify at the vsync
 following each flip [D]. This model is the completion discipline that
-obligation needs, with one non-negotiable rule: **no successful flip
-completion is ever produced without an explicit `HardwareVblank{ts}`
-input event** carrying a real PDISP head-timing IRQ for this head. There
-is no timer path in the module at all. **[A]**
+obligation needs, with one non-negotiable rule (M1 ruling, R-G61):
+**the single completion authority is the kernel's accepted
+`hardware_vblank_proven` event**, consumed here as the one
+`HardwareVblank{ts_ns, vsync_boundary, proven_address}` type. This
+module never calls an unproven path and rejects any event whose
+`proven_address` does not match the queued head flip. There is no
+timer path in the module. **[A]**
 
 ## Consumed seams (not duplicated)
 
 **[A]** The chain delegates to existing models instead of re-deriving
 them: `program_iso_params`/`PresentFormat` for the ISO payloads of a
-latched flip ([`present_model.rs`](../src/nvidia/src/gpu/display/present_model.rs)),
-`validate_scanout_layout` for buffer registration
-([`scanout_backing/mod.rs`](../src/nvidia/src/gpu/display/scanout_backing/mod.rs)),
-`VblankNotifyChain::hardware_vblank` for vblank accounting (armed +
-running head gate; the chain drains its notify plan synchronously per
-event, the KMD DPC equivalent, so the storm guard never sheds a latch),
-and `IrqWorkEvent::to_vblank_head` ([`irq_demux_model.rs`](../src/nvidia/src/gpu/irq_demux_model.rs))
-for event provenance. The `ProgramFlip` outcome is the seam to the EVO
-window (`SET_OFFSET`/ISO ctxdma/`UPDATE` via the method-stream builder);
-`iso_program_for(token, ctx_dma, base)` returns the exact payloads. **[A]**
+latched flip ([`present_model.rs`](../src/nvidia/src/gpu/display/present_model.rs))
+and `validate_scanout_layout` for buffer registration
+([`scanout_backing/mod.rs`](../src/nvidia/src/gpu/display/scanout_backing/mod.rs)).
+It owns NO `VblankNotifyChain` (M2: G5-4's kernel `vblank_chain` is the
+sole owner) and performs NO storm-drain cadence (M13:
+`note_dpc_drained` stays KMD-owned): the accepted proven event arrives
+pre-built from that owner. All timestamps are monotonic nanoseconds
+named `ts_ns` (M3: QPC/ticks/ms conversion only at the kernel edge).
+The `ProgramFlip` outcome is the seam to the EVO window
+(`SET_OFFSET`/ISO ctxdma/`UPDATE` via the method-stream builder);
+`iso_program_for(token, ctx_dma, base)` returns the exact payloads.
+Token allocation (M5): this module is the ONE token/present-id
+allocator; `next_token_id()` is exposed for Pi-K2/KMD adoption. **[A]**
 
 ## Lifecycle
 
 **[A]** `submit` stages a token against a registered, resident,
 not-in-flight, not-on-screen buffer whose address/pitch match its
-backing. `cancel`/`supersede` stage terminal outcomes. None of these
-emit completions. `on_hardware_vblank` is the only successful-flip
-source: it validates the IRQ head and a non-decreasing timestamp,
-advances the consumed vblank chain, drains terminal-pending FIFO heads,
-and latches at most one queued flip — `VsyncLocked` only at a vsync
-boundary, `Immediate` at any hardware event — emitting `ProgramFlip`
-then `Complete{Flipped, ts}`. Completions are strictly token-ordered
-(head-of-line FIFO: a terminal-pending token behind a queued head waits
-its turn) and exactly-once: `submitted == emitted + pending` holds
-after every operation, including across drains. **[A]**
+backing. `SyncMode::Immediate` submits are DENIED
+(`ImmediateNotAdvertised`, M7: gate 6 is VsyncLocked only; the variant
+stays modeled for when the cap is advertised). `cancel`/`supersede`
+stage terminal outcomes. None emit completions. `on_hardware_vblank`
+is the only successful-flip source: it checks timestamp monotonicity
+and the proven address against the queued head, drains
+terminal-pending FIFO heads, and latches at most one queued flip at a
+vsync boundary, emitting `ProgramFlip` then
+`Complete{Flipped, ts_ns}`. Completions are strictly token-ordered
+(head-of-line FIFO) and exactly-once: `submitted == emitted + pending`
+holds after every operation, including across drains. **[A]**
 
 **[A]** Mode-change flush supersedes every staged flip (emitted at the
-next hardware event), blanks the programmed surface, retimes, and
-refuses submits until `confirm_mode_change`. TDR/stop `drain(ts)`
+next proven event), blanks the programmed surface, retimes, and
+refuses submits until `confirm_mode_change`. TDR/stop `drain(ts_ns)`
 retires every staged token exactly once — as `Cancelled`/`Superseded`,
 never `Flipped` — stamped with the drain event; TDR drain then allows
 `restart_after_tdr` with monotonically continuing token ids, stop drain
-is terminal. `completed_fence()`/`query_current_fence()` is the last
-emitted token (0 before any event), advancing only at hardware/drain
-events. `scanline_at(now)` estimates the raster from the last hardware
-anchor (wrapping by frame period); authoritative counters stay in the
-consumed vblank chain. **[A]**
+is terminal. `last_emitted_token()` is the flip-chain fence space
+(distinct from the chain's present-id space, M4), advancing only at
+proven/drain events. `estimated_scanline_ns(now_ts_ns)` estimates the
+raster from the last proven anchor (wrapping by frame period). **[A]**
 
 ## Verification (`[V]`)
 
-**[V]** Twelve unit tests pin vsync-locked/immediate eligibility,
-no-completion-without-hardware, cancel/supersede FIFO order, fake-event
-and backwards-timestamp rejection with no state change, buffer reuse,
-submit validation, mode flush, TDR/stop exactly-once drains, scanline
-anchoring, and the ISO seam against `program_iso_params` directly. The
-seeded fuzz suite (`fuzz_flip_chain.rs`, 6 seeds × 500 ops) asserts the
-invariants after every operation and byte-identical replay, plus a
-differential leg against `ScanoutSession` latch order/addresses. `[V]`
+**[V]** Thirteen unit tests pin vsync-locked eligibility, Immediate
+denial, no-completion-without-proven-event, cancel/supersede FIFO
+order, wrong-proven-address and backwards-timestamp rejection with no
+state change, buffer reuse, submit validation, mode flush, TDR/stop
+exactly-once drains, scanline anchoring, and the ISO seam against
+`program_iso_params` directly. The seeded fuzz suite
+(`fuzz_flip_chain.rs`, 6 seeds × 500 ops) asserts the invariants after
+every operation and byte-identical replay, plus a differential leg
+against `ScanoutSession` latch order/addresses. `[V]`
+
+## Presenter facade seam (G6-13)
+
+**[A]** [`scanout_presenter.rs`](../src/nvidia/src/gpu/display/scanout_presenter.rs)
+sits exactly where `dxgk.rs` calls `present_gate` today, owning one
+`FlipChain` + one `ScanoutSession` per source. It is pure and heap-free;
+the KMD wires it at these existing consult sites (line numbers in the
+merged tree; no kernel edits in this ticket): **[A]**
+
+| DDI | Existing hook | Facade call |
+|---|---|---|
+| `DxgkDdiSetVidPnSourceAddress` | `dxgk.rs:2847`, `consult_kick:2880`, `note_address:2894` | `consult_gate()` then `set_primary_address(segment, address)` |
+| `DxgkDdiPresentDisplayOnly` (flip path) | `kmdod/vidpn.rs:756` `present_display_only` | `submit_present(address, pitch, format)` → `Programmed` payloads (or `Denied`/`Rejected`, nothing staged) |
+| `DxgkDdiGetScanLine` | `dxgk.rs:3164`, `present_gate.scanline:3186` | `get_scanline(now_ts)` |
+| `DxgkDdiQueryCurrentFence` | `dxgk.rs:7040` | `current_fence()` |
+| Vblank DPC | `present_gate::tick_vblank` (`present_gate.rs:201`), called from `kmdod/vsync.rs:99` | `drain_latch(latch)` (replaces the software-timer tick on the hardware path) |
+
+**[A]** Lock-rule contract: the ISR at DIRQL calls only
+`AtomicVblankLatch::set` (single-writer, lock-free, no allocation, no
+`state_lock`). The DPC (single consumer) drains the latch and calls the
+facade under the adapter lock like `tick_vblank` today. DDI paths call
+the facade under the same lock at PASSIVE_LEVEL. Gate rule mirrors
+`present_gate::consult_kick` deny-by-default: with the gate closed,
+submits stage nothing and hardware events are dropped by the facade —
+behavior is exactly today's honest no-vblank state, zero completions.
+The single latch/event type remains `flip_chain_model::HardwareVblank`
+(G5-4's `vblank_notify_model` chain is consumed inside the flip chain);
+the latch snapshot is converted to that type at `drain_latch`. **[A]**
+
+**[V]** Property tests (`scanout_presenter/tests.rs`): gate-closed =
+zero completions with frozen counters; all 12 ISR/DPC interleavings of
+{set, set, drain, drain} preserve exactly-once + no-loss latch
+accounting (`sets == drained + dropped + pending`); TDR/stop/dx-disable
+drains close the gate until re-consult. `[V]`
 
 ## UNVERIFIED items / open questions
 
@@ -81,13 +122,14 @@ differential leg against `ScanoutSession` latch order/addresses. `[V]`
    behavior, flip-chain depth interaction with `MaxQueuedFlipOnVSync`):
    the model's stages-then-emits policy is a contract proposal for the
    KMD lead, not measured dxgkrnl behavior. UNVERIFIED.
-2. Whether immediate flips may latch mid-frame on GA104 without tearing
-   artifacts in practice, and which event the ISR actually delivers for
-   them. UNVERIFIED.
+2. Whether `FlipImmediateMmIo` is ever advertised on the GA104
+   full-WDDM path (M7 ruling: denied until then; gate 6 is
+   VsyncLocked only). UNVERIFIED.
 3. The `NotifyVsync` outcome vs the real `DxgkCbNotifyInterrupt`
-   (CRTC_VSYNC + effective address) at DIRQL, and DPC drain timing
-   against the storm guard in `vblank_notify_model`. UNVERIFIED.
-4. `GetScanLine` raster truth: `scanline_at` is an anchored estimate;
+   (CRTC_VSYNC + effective address) at DIRQL, and the KMD-owned
+   `note_dpc_drained` cadence against the kernel chain's storm guard
+   (M13: this module never drains). UNVERIFIED.
+4. `GetScanLine` raster truth: `estimated_scanline_ns` is an anchored estimate;
    the authoritative scanline source (PDISP counters vs presenter
    ticks) is the KMD lead's gate-5 chain decision. UNVERIFIED.
 5. Token-id width exhaustion and chain reset across adapter restart:
@@ -95,6 +137,13 @@ differential leg against `ScanoutSession` latch order/addresses. `[V]`
    policy is UNVERIFIED.
 6. Live `[VM]`/`[H]` execution: none. DWM presenting a real flip chain
    through this model remains the gate-6 acceptance run. UNVERIFIED.
+7. Facade wiring into `present_gate`: the KMD still consults the old
+   `Presenter` mirror; replacing `note_present`/`tick_vblank` with
+   facade calls (and deleting the software-timer tick on the full-WDDM
+   path) is KMD-lead work. UNVERIFIED until wired.
+8. Latch `dropped` accounting under true ISR/DPC concurrency is
+   diagnostic (single-writer pre-load races the DPC's drained store);
+   sequential schedules are exact. UNVERIFIED on hardware timing.
 
 ## See also
 
