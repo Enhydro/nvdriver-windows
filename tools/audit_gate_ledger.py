@@ -15,6 +15,10 @@ Mechanically cross-checks the gate-claim docs
 - ``on_hardware_without_h``: the phrase "on hardware" in a scanned doc
   without an ``[H]`` tag on the same line (a VM run is not "on
   hardware" in the `[H]` sense, however it is phrased).
+- ``gate6_claim_without_packet``: a gate-6 stage (6a-6d) claimed
+  PASS/done/verified on a line with no ``packet:PASS`` reference —
+  the ledger cannot mark 6a-6d done without a PASS packet verdict
+  from ``tools/audit_gate6_packet.py`` behind the claim (H2-4).
 
 Violations are keyed by (file, kind, detail) and diffed against
 ``tools/gate_ledger_baseline.json`` (shrink-only): fix the doc, then
@@ -55,6 +59,9 @@ VM_CONTEXT_RE = re.compile(r"(?i)\b(VFIO|VM|guest)\b")
 H_TAG_RE = re.compile(r"\[H\]")
 VM_H_TAGS = ("[VM]", "[H]")
 ON_HARDWARE_RE = re.compile(r"(?i)\bon hardware\b")
+GATE6_STAGE_RE = re.compile(r"\b6([abcd])\b")
+GATE6_CLAIM_RE = re.compile(r"\b((?-i:PASS)|passed|done|verified|completed)\b")
+PACKET_PASS_RE = re.compile(r"packet:PASS|packet\s+PASS|gate6-packet\s+PASS", re.IGNORECASE)
 H_DEFINITION_RE = re.compile(r"\[H\][^\n]{0,4}=|=\s*`?\[H\]`?")
 MAX_TEXT_CHARS = 140
 
@@ -153,6 +160,25 @@ def scan_claim_line(
         )
     elif H_TAG_RE.search(line) and not _is_h_definition(line):
         record("h_claim", "bare_metal_tag", "h_claim_unflagged", False)
+
+    # Gate-6 stage claimed done without a PASS packet reference.
+    if GATE6_CLAIM_RE.search(line):
+        for suffix in GATE6_STAGE_RE.findall(line):
+            stage = f"6{suffix}"
+            if PACKET_PASS_RE.search(line):
+                record(
+                    "gate6_packet_claim",
+                    stage,
+                    "packet_pass_referenced",
+                    False,
+                )
+            else:
+                record(
+                    "gate6_claim_without_packet",
+                    stage,
+                    "stage_claim_no_packet_pass",
+                    True,
+                )
 
     # "on hardware" without [H] on the same line.
     if ON_HARDWARE_RE.search(line):
@@ -327,9 +353,10 @@ def render_markdown(report: Dict[str, object]) -> str:
         "Cross-checks `docs/GATE_STATUS.md` + `docs/GATE_ACCEPTANCE_AUDIT.md`",
         "claims against `HANDOFF.md` evidence tags: PASS/verified claims",
         "citing a HANDOFF section with no `[VM]`/`[H]` tag, `[H]` tags on",
-        "VFIO VM/guest runs, and \"on hardware\" phrasing without `[H]`",
-        "are violations unless baselined. HANDOFF is scanned for the",
-        "latter two checks only (primary evidence, not claims).",
+        "VFIO VM/guest runs, \"on hardware\" phrasing without `[H]`, and",
+        "gate-6 stage claims without a `packet:PASS` reference are",
+        "violations unless baselined. HANDOFF is scanned for the",
+        "phrase/tag checks only (primary evidence, not claims).",
         "",
         f"Totals: {totals['sites']} sites, {totals['violations']} violations "
         f"({totals['baselined_violations']} baselined, {totals['new_violations']} new, "

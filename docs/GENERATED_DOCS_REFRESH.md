@@ -13,6 +13,17 @@ as `HANDOFF_STRUCTURE_AUDIT.md`). Regenerate on demand with
 scorecard check #37 still validates the tree vs
 `tools/gate_ledger_baseline.json` independently. **[A][V]**
 
+## 2026-12-11 — Gate ledger packet hook (H2-4)
+
+Regenerated `docs/GATE_LEDGER.md` after adding the
+`gate6_claim_without_packet` check (H2-4): baseline unchanged at 7
+registration debts (zero gate-6 done-claims in the scanned docs
+today). **[A][V]**
+
+| Doc | Generator command | Before → After (key numbers) | Changed |
+|---|---|---|---|
+| `docs/GATE_LEDGER.md` | `python3 tools/audit_gate_ledger.py --markdown docs/GATE_LEDGER.md` | 34 sites / 7 violations baselined → 34 sites / 7 violations baselined (new check dormant until a packet-backed claim exists) | Yes — check description only |
+
 ## 2026-12-11 — Gate parity/acceptance ledger (H2-3)
 
 Registered `docs/GATE_LEDGER.md` (new in H2-3, Orch-Helper-2): generated

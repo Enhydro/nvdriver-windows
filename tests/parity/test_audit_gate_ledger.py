@@ -134,6 +134,27 @@ class SyntheticTreeTests(unittest.TestCase):
         kinds = [v["kind"] for v in report["violations"]]
         self.assertEqual(kinds, ["h_claim_on_vm_run"])
 
+    def test_gate6_claim_without_packet_flagged(self) -> None:
+        write(
+            self.root,
+            "docs/GATE_STATUS.md",
+            "# Gate Status\n\n| 6b flip chain | PASS `[VM]` (§0a100) |\n",
+        )
+        report = self.audit()
+        kinds = [(v["kind"], v["detail"]) for v in report["violations"]]
+        self.assertIn(("gate6_claim_without_packet", "6b"), kinds)
+
+    def test_gate6_claim_with_packet_pass_ok(self) -> None:
+        write(
+            self.root,
+            "docs/GATE_STATUS.md",
+            "# Gate Status\n\n"
+            "| 6b flip chain | PASS packet:PASS `[VM]` (§0a100) |\n",
+        )
+        report = self.audit()
+        self.assertEqual(report["violations"], [])
+        self.assertTrue(report["ok"], report["totals"])
+
     def test_baseline_covers_then_shrinks(self) -> None:
         write(self.root, "docs/GATE_STATUS.md", GATE_STATUS_HW_BAD)
         first = self.audit()

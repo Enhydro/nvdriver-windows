@@ -9,9 +9,10 @@ Baseline: `tools/gate_ledger_baseline.json` (shrink-only).
 Cross-checks `docs/GATE_STATUS.md` + `docs/GATE_ACCEPTANCE_AUDIT.md`
 claims against `HANDOFF.md` evidence tags: PASS/verified claims
 citing a HANDOFF section with no `[VM]`/`[H]` tag, `[H]` tags on
-VFIO VM/guest runs, and "on hardware" phrasing without `[H]`
-are violations unless baselined. HANDOFF is scanned for the
-latter two checks only (primary evidence, not claims).
+VFIO VM/guest runs, "on hardware" phrasing without `[H]`, and
+gate-6 stage claims without a `packet:PASS` reference are
+violations unless baselined. HANDOFF is scanned for the
+phrase/tag checks only (primary evidence, not claims).
 
 Totals: 34 sites, 7 violations (7 baselined, 0 new, 0 stale baseline entries); HANDOFF sections=186 with_vm_or_h=150. h_claim=11, h_claim_on_vm_run=11, hardware_phrase=1, on_hardware_without_h=6, pass_claim=3, pass_without_vm_h_evidence=2.
 
