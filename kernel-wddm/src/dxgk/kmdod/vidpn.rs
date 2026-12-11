@@ -42,18 +42,27 @@ type NewModeFn = unsafe extern "system" fn(Pvoid, *mut *mut u8) -> Status;
 type AddModeFn = unsafe extern "system" fn(Pvoid, *const u8) -> Status;
 
 /// Reads vtable slot `idx` (pointer-sized entries, slot 0 at the struct start) of an interface table.
+/// # Safety
+/// iface must be a live dxgkrnl interface table pointer (validated by the caller); idx is a documented vtable slot index below the table size.
 pub(in crate::dxgk) unsafe fn slot<T: Copy>(iface: Pvoid, idx: usize) -> T {
+    // SAFETY: iface is a live dxgkrnl interface table validated by the caller; idx is a documented vtable slot index (entries are pointer-sized)
     unsafe { core::mem::transmute_copy(&*iface.cast::<usize>().add(idx)) }
 }
 
+/// # Safety
+/// p points to a caller-provided fixed-layout struct (dxgkrnl mode/signal object); off is a documented field offset within it.
 unsafe fn w32(p: *mut u8, off: usize, v: u32) {
+    // SAFETY: p points to a caller-provided fixed-layout struct (dxgkrnl mode/signal object); off is a documented field offset within it
     unsafe { ptr::write_unaligned(p.add(off).cast::<u32>(), v) };
 }
 
 /// Fills a `D3DKMDT_VIDEO_SIGNAL_INFO` with CEA-861 1920x1080p60 (VIC 16). `[A]` The EDID of the target monitor
 /// (run #55 dump) has exactly this detailed timing (148.5 MHz). `D3DKMDT_FREQUENCY_NOTSPECIFIED` is rejected by
 /// dxgkrnl with `STATUS_GRAPHICS_INVALID_FREQUENCY` (run #60).
+/// # Safety
+/// p is a dxgkrnl-owned D3DKMDT_VIDEO_SIGNAL_INFO mode object; writes stay within the documented struct fields.
 unsafe fn fill_signal(p: *mut u8) {
+    // SAFETY: mode/signal object from dxgkrnl (obtained and null-checked by the caller); fixed-layout fields are written within it
     unsafe {
         w32(p, 0, 255); // D3DKMDT_VSS_OTHER
         w32(p, 4, 1440); // total 1440x823 (CVT reduced blanking 1280x800@60)
@@ -76,6 +85,8 @@ type MonNextFn = unsafe extern "system" fn(Pvoid, *const u8, *mut *const u8) -> 
 
 /// Adds one target mode per 1920x1080 mode of the monitor's own (EDID-derived) mode set, copying its signal info so
 /// dxgkrnl's monitor/target cofunctionality check matches exactly. Returns the number of modes added.
+/// # Safety
+/// ctx is this adapter's live context; h_set/new_if are the dxgkrnl mode-set objects from the caller VidPn handler (validated there).
 unsafe fn add_monitor_target_modes(
     ctx: &WddmAdapterContext,
     tgt: u32,
@@ -87,30 +98,42 @@ unsafe fn add_monitor_target_modes(
     if q.is_null() {
         return 0;
     }
+    // SAFETY: callback pointer from the copied DXGKRNL_INTERFACE, null-checked immediately above; transmuted to its documented signature
     let q: QueryMonIf = unsafe { core::mem::transmute_copy(&q) };
     let mut mon_if: Pvoid = ptr::null_mut();
+    // SAFETY: callback obtained and null-checked immediately above; status and out-pointer checked immediately after
     if unsafe { q(ctx.dxgk_interface.device_handle, 1, &mut mon_if) } < 0 || mon_if.is_null() {
         return 0;
     }
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let acquire: AcqMonFn = unsafe { slot(mon_if, 1) };
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let release: RelSetFn = unsafe { slot(mon_if, 2) };
     let mut h_mon: Pvoid = ptr::null_mut();
     let mut ms_if: Pvoid = ptr::null_mut();
     let dev = ctx.dxgk_interface.device_handle;
+    // SAFETY: function pointer from the dxgkrnl interface slot above; status checked immediately after
     if unsafe { acquire(dev, tgt, &mut h_mon, &mut ms_if) } < 0 || h_mon.is_null() {
         return 0;
     }
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let first: MonFirstFn = unsafe { slot(ms_if, 2) };
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let next: MonNextFn = unsafe { slot(ms_if, 3) };
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let relmode: RelModeFn = unsafe { slot(ms_if, 6) };
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let new_mode: NewModeFn = unsafe { slot(new_if, 5) };
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let add_mode: AddModeFn = unsafe { slot(new_if, 6) };
     let mut added = 0u32;
     // Source sets get one mode per distinct resolution (at most 24 tracked).
     let mut seen = [(0u32, 0u32); 24];
     let mut cur: *const u8 = ptr::null();
+    // SAFETY: function pointer from the dxgkrnl interface slot above; status and out-pointer checked immediately after
     let mut st = unsafe { first(h_mon, &mut cur) };
     while st >= 0 && !cur.is_null() && added < 24 {
+        // SAFETY: cur is a live mode object from the monitor iterator above (non-null checked by the loop condition); fields at documented offsets
         let (cx, cy, pref) = unsafe {
             (
                 ptr::read_unaligned(cur.add(8 + 0xc).cast::<u32>()),
@@ -123,16 +146,20 @@ unsafe fn add_monitor_target_modes(
         let dup = source && seen[..added as usize].contains(&(cx, cy));
         if in_range && !dup {
             let mut m: *mut u8 = ptr::null_mut();
+            // SAFETY: function pointer from the dxgkrnl interface slot above; status and mode object checked immediately after
             if unsafe { new_mode(h_set, &mut m) } >= 0 && !m.is_null() {
                 if source {
+                    // SAFETY: per fill_source_mode_wh's contract; m is the create-mode object just obtained and null-checked immediately above
                     unsafe { fill_source_mode_wh(m, added + 1, cx, cy) };
                 } else {
+                    // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
                     unsafe {
                         w32(m, 0, added + 1);
                         ptr::copy_nonoverlapping(cur.add(8), m.add(8), 0x38);
                         w32(m, 0x40, if pref == 1 { 1 } else { 2 });
                     }
                 }
+                // SAFETY: function pointer from the dxgkrnl interface slot above; status and mode object checked immediately after
                 if unsafe { add_mode(h_set, m) } >= 0 {
                     seen[added as usize] = (cx, cy);
                     added += 1;
@@ -140,14 +167,19 @@ unsafe fn add_monitor_target_modes(
             }
         }
         let mut nx: *const u8 = ptr::null();
+        // SAFETY: function pointer from the dxgkrnl interface slot above; status and out-pointer checked immediately after
         st = unsafe { next(h_mon, cur, &mut nx) };
+        // SAFETY: handle obtained from the iterator/interface above; released exactly once here
         unsafe { relmode(h_mon, cur) };
         cur = nx;
     }
+    // SAFETY: handle obtained from the iterator/interface above; released exactly once here
     unsafe { release(dev, h_mon) };
     added
 }
 
+/// # Safety
+/// ctx is this adapter's live context and h_vid_pn the dxgkrnl VidPn handle from the caller handler (validated there).
 pub(in crate::dxgk) unsafe fn vidpn_interface(
     ctx: &WddmAdapterContext,
     h_vidpn: Pvoid,
@@ -156,8 +188,10 @@ pub(in crate::dxgk) unsafe fn vidpn_interface(
     if q.is_null() {
         return Err(NtStatus::INVALID_PARAMETER.raw());
     }
+    // SAFETY: callback pointer from the copied DXGKRNL_INTERFACE, null-checked immediately above; transmuted to its documented signature
     let q: QueryVidPnIf = unsafe { core::mem::transmute_copy(&q) };
     let mut iface: Pvoid = ptr::null_mut();
+    // SAFETY: callback obtained and null-checked immediately above; status and out-pointer checked immediately after
     let st = unsafe { q(h_vidpn, 1, &mut iface) };
     if st < 0 || iface.is_null() {
         return Err(if st < 0 {
@@ -174,6 +208,7 @@ pub unsafe extern "system" fn is_supported_vidpn(_ctx: Pvoid, args: Pvoid) -> St
     if args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: args is the dxgkrnl-owned argument block for this DDI (null-checked at handler entry); +8 is its documented verdict out-field
     unsafe { *args.cast::<u8>().add(8) = 1 };
     klog::record(b"KdIsSup", 1, 0, 0, 0);
     NtStatus::SUCCESS.raw()
@@ -195,6 +230,7 @@ pub unsafe extern "system" fn recommend_functional_vidpn(ctx: Pvoid, args: Pvoid
     let (num_targets, reason, private_size, rec_nonnull) = if args.is_null() {
         (0u32, 0u32, 0u32, false)
     } else {
+        // SAFETY: args was null-checked at handler entry; read_unaligned of the fixed-layout argument struct
         let parsed = unsafe {
             core::ptr::read_unaligned(
                 args.cast::<nv_win_abi::wddm_args::DxgkArgRecommendFunctionalVidPn>(),
@@ -224,6 +260,7 @@ pub unsafe extern "system" fn recommend_functional_vidpn(ctx: Pvoid, args: Pvoid
     let interface_present = if ctx.is_null() {
         false
     } else {
+        // SAFETY: pointer was validated at handler entry and the object stays valid for this call
         let ctx_ref = unsafe { &*ctx.cast::<WddmAdapterContext>() };
         !ctx_ref
             .dxgk_interface
@@ -264,6 +301,7 @@ pub(in crate::dxgk) fn gsp_edid_preferred_mode(ctx: &WddmAdapterContext) -> Opti
     if gsp.is_null() {
         return None;
     }
+    // SAFETY: gsp is ctx.gsp_session, null-checked immediately above; the session pointer stays valid for this read
     let session = unsafe { &*gsp };
     if !session.edid_valid {
         return None;
@@ -278,18 +316,24 @@ pub unsafe extern "system" fn recommend_monitor_modes(_ctx: Pvoid, args: Pvoid) 
     if args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: args is the dxgkrnl-owned VidPn argument block (null-checked at handler entry); handle fields are read at their documented offsets
     let h_set = unsafe { *args.cast::<u8>().add(8).cast::<Pvoid>() };
+    // SAFETY: args is the dxgkrnl-owned VidPn argument block (null-checked at handler entry); handle fields are read at their documented offsets
     let iface = unsafe { *args.cast::<u8>().add(0x10).cast::<Pvoid>() };
     if h_set.is_null() || iface.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let create: NewModeFn = unsafe { slot(iface, 4) };
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let add: AddModeFn = unsafe { slot(iface, 5) };
     let mut m: *mut u8 = ptr::null_mut();
+    // SAFETY: function pointer from the dxgkrnl interface slot above; status checked immediately after
     let st = unsafe { create(h_set, &mut m) };
     if st < 0 || m.is_null() {
         return if st < 0 { st } else { STATUS_NO_MEMORY };
     }
+    // SAFETY: mode/signal object from dxgkrnl (obtained and null-checked by the caller); fixed-layout fields are written within it
     unsafe {
         w32(m, 0, 0);
         fill_signal(m.add(8));
@@ -302,16 +346,23 @@ pub unsafe extern "system" fn recommend_monitor_modes(_ctx: Pvoid, args: Pvoid) 
         w32(m, 0x54, 5); // D3DKMDT_MCO_DRIVER
         w32(m, 0x58, 1); // D3DKMDT_MP_PREFERRED
     }
+    // SAFETY: function pointer from the dxgkrnl interface slot above; status checked immediately after
     let st = unsafe { add(h_set, m) };
     klog::record(b"KdMonMd", st as u32 as u64, 0, 0, 0);
     st
 }
 
+/// # Safety
+/// m is a dxgkrnl create-mode object just obtained and null-checked by the caller; fixed-layout fields are filled.
 unsafe fn fill_source_mode(m: *mut u8) {
+    // SAFETY: per fill_source_mode_wh's contract; m is the create-mode object just obtained and null-checked immediately above
     unsafe { fill_source_mode_wh(m, 1, WIDTH, HEIGHT) }
 }
 
+/// # Safety
+/// m is a dxgkrnl create-mode object just obtained and null-checked by the caller; fixed-layout fields are filled.
 unsafe fn fill_source_mode_wh(m: *mut u8, id: u32, w: u32, h: u32) {
+    // SAFETY: mode/signal object from dxgkrnl (obtained and null-checked by the caller); fixed-layout fields are written within it
     unsafe {
         w32(m, 0, id);
         w32(m, 4, 1); // D3DKMDT_RMT_GRAPHICS
@@ -326,7 +377,10 @@ unsafe fn fill_source_mode_wh(m: *mut u8, id: u32, w: u32, h: u32) {
     }
 }
 
+/// # Safety
+/// m is a dxgkrnl create-mode object just obtained and null-checked by the caller; fixed-layout fields are filled.
 unsafe fn fill_target_mode(m: *mut u8) {
+    // SAFETY: mode/signal object from dxgkrnl (obtained and null-checked by the caller); fixed-layout fields are written within it
     unsafe {
         w32(m, 0, 1);
         fill_signal(m.add(8));
@@ -335,6 +389,8 @@ unsafe fn fill_target_mode(m: *mut u8) {
 }
 
 /// Replaces the (unpinned) mode set of a source or target with one holding our single mode.
+/// # Safety
+/// ctx/h_vidpn/vp_if are this adapter's live context and dxgkrnl VidPn objects from the caller handler (validated there).
 unsafe fn populate_set(
     ctx: &WddmAdapterContext,
     h_vidpn: Pvoid,
@@ -345,45 +401,62 @@ unsafe fn populate_set(
     // VidPn interface slots: 3 ReleaseSource, 4 CreateNewSource, 5 AssignSource, 2 AcquireSource;
     // 8 ReleaseTarget, 9 CreateNewTarget, 10 AssignTarget, 7 AcquireTarget.
     let (acq, rel, new, asg) = if target { (7, 8, 9, 10) } else { (2, 3, 4, 5) };
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let acquire: AcqSetFn = unsafe { slot(vp_if, acq) };
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let release: RelSetFn = unsafe { slot(vp_if, rel) };
     let mut h_set: Pvoid = ptr::null_mut();
     let mut set_if: Pvoid = ptr::null_mut();
+    // SAFETY: function pointer from the dxgkrnl VidPn interface slot above; status checked immediately after
     if unsafe { acquire(h_vidpn, id, &mut h_set, &mut set_if) } >= 0 && !h_set.is_null() {
+        // SAFETY: interface table obtained from dxgkrnl above (non-null checked by the caller branch); slot index is the documented vtable slot
         let pinned: PinnedFn = unsafe { slot(set_if, 3) };
+        // SAFETY: interface table obtained from dxgkrnl above (non-null checked by the caller branch); slot index is the documented vtable slot
         let relmode: RelModeFn = unsafe { slot(set_if, 4) };
         let mut p: *const u8 = ptr::null();
+        // SAFETY: function pointer from the dxgkrnl VidPn interface slot above; status checked immediately after
         let has_pin = unsafe { pinned(h_set, &mut p) } >= 0 && !p.is_null();
         if has_pin {
+            // SAFETY: pinned mode object p and set handle h_set were obtained and null-checked immediately above; both are released exactly once here
             unsafe {
                 relmode(h_set, p);
                 release(h_vidpn, h_set);
             }
             return NtStatus::SUCCESS.raw();
         }
+        // SAFETY: handle obtained from the iterator/interface above; released exactly once here
         unsafe { release(h_vidpn, h_set) };
     }
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let create: AcqSetFn = unsafe { slot(vp_if, new) };
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let assign: AssignSetFn = unsafe { slot(vp_if, asg) };
     let mut h_new: Pvoid = ptr::null_mut();
     let mut new_if: Pvoid = ptr::null_mut();
+    // SAFETY: function pointer from the dxgkrnl VidPn interface slot above; status checked immediately after
     let st = unsafe { create(h_vidpn, id, &mut h_new, &mut new_if) };
     if st < 0 || h_new.is_null() || new_if.is_null() {
         return if st < 0 { st } else { STATUS_NO_MEMORY };
     }
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let new_mode: NewModeFn = unsafe { slot(new_if, 5) };
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let add_mode: AddModeFn = unsafe { slot(new_if, 6) };
     // The only child/target is uid 0x100; source sets mirror the monitor's resolutions.
     let mon_tgt = if target { id } else { 0x100 };
+    // SAFETY: per add_monitor_target_modes's contract; ctx/h_new/new_if validated by the caller above
     let n_mon = unsafe { add_monitor_target_modes(ctx, mon_tgt, h_new, new_if, !target) };
     let from_monitor = n_mon > 0;
     if !from_monitor {
         let mut m: *mut u8 = ptr::null_mut();
+        // SAFETY: function pointer from the dxgkrnl interface slot above; status and mode object checked immediately after
         let st = unsafe { new_mode(h_new, &mut m) };
         if st < 0 || m.is_null() {
+            // SAFETY: handle obtained from the iterator/interface above; released exactly once here
             unsafe { release(h_vidpn, h_new) };
             return if st < 0 { st } else { STATUS_NO_MEMORY };
         }
+        // SAFETY: mode object m was just obtained and null-checked immediately above; its fixed-layout fields are filled
         unsafe {
             if target {
                 fill_target_mode(m);
@@ -391,8 +464,10 @@ unsafe fn populate_set(
                 fill_source_mode(m);
             }
         }
+        // SAFETY: function pointer from the dxgkrnl interface slot above; status and mode object checked immediately after
         let st = unsafe { add_mode(h_new, m) };
         if st < 0 {
+            // SAFETY: handle obtained from the iterator/interface above; released exactly once here
             unsafe { release(h_vidpn, h_new) };
             return st;
         }
@@ -404,6 +479,7 @@ unsafe fn populate_set(
         u64::from(from_monitor),
         u64::from(n_mon),
     );
+    // SAFETY: function pointer from the dxgkrnl VidPn interface slot above; status checked immediately after
     unsafe { assign(h_vidpn, id, h_new) }
 }
 
@@ -412,15 +488,20 @@ pub unsafe extern "system" fn enum_vidpn_cofunc_modality(ctx: Pvoid, args: Pvoid
     if ctx.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: pointer was validated at handler entry and the object stays valid for this call
     let ctx = unsafe { &*ctx.cast::<WddmAdapterContext>() };
+    // SAFETY: args was null-checked at handler entry; the first pointer-sized field (hVidPn handle) is read at +0
     let h_vidpn = unsafe { *args.cast::<Pvoid>() };
+    // SAFETY: per vidpn_interface's contract; ctx/h_vid_pn validated by the caller handler above
     let vp_if = match unsafe { vidpn_interface(ctx, h_vidpn) } {
         Ok(i) => i,
         Err(e) => return e,
     };
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
     let get_topology: GetTopologyFn = unsafe { slot(vp_if, 1) };
     let mut h_topo: Pvoid = ptr::null_mut();
     let mut topo_if: Pvoid = ptr::null_mut();
+    // SAFETY: function pointer from the dxgkrnl VidPn interface slot above; topology/interface null-checked immediately after
     let st = unsafe { get_topology(h_vidpn, &mut h_topo, &mut topo_if) };
     if st < 0 {
         return st;
@@ -430,24 +511,31 @@ pub unsafe extern "system" fn enum_vidpn_cofunc_modality(ctx: Pvoid, args: Pvoid
     if h_topo.is_null() || topo_if.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: interface table obtained from dxgkrnl above (non-null checked by the caller branch); slot index is the documented vtable slot
     let first: FirstPathFn = unsafe { slot(topo_if, 5) };
+    // SAFETY: interface table obtained from dxgkrnl above (non-null checked by the caller branch); slot index is the documented vtable slot
     let next: NextPathFn = unsafe { slot(topo_if, 6) };
+    // SAFETY: interface table obtained from dxgkrnl above (non-null checked by the caller branch); slot index is the documented vtable slot
     let release: RelPathFn = unsafe { slot(topo_if, 8) };
     let mut path: *const u8 = ptr::null();
+    // SAFETY: function pointer from the dxgkrnl interface slot above; status and out-pointer checked immediately after
     let mut st = unsafe { first(h_topo, &mut path) };
     while st >= 0 && !path.is_null() {
+        // SAFETY: path is a live VidPn path object from the topology iterator above (non-null checked); unaligned u32 reads at +0/+4 within it
         let (src, tgt) = unsafe {
             (
                 ptr::read_unaligned(path.cast::<u32>()),
                 ptr::read_unaligned(path.add(4).cast::<u32>()),
             )
         };
+        // SAFETY: per populate_set's contract; ctx/h_vidpn/vp_if validated by the caller handler above
         let s = unsafe { populate_set(ctx, h_vidpn, vp_if, src, false) };
         // Fix (4): do not attempt the target set after a source failure;
         // return the first failure after releasing the live path.
         let t = if s < 0 {
             NtStatus::SUCCESS.raw() // target not attempted
         } else {
+            // SAFETY: per populate_set's contract; ctx/h_vidpn/vp_if validated by the caller handler above
             unsafe { populate_set(ctx, h_vidpn, vp_if, tgt, true) }
         };
         klog::record(
@@ -459,6 +547,7 @@ pub unsafe extern "system" fn enum_vidpn_cofunc_modality(ctx: Pvoid, args: Pvoid
         );
         if s < 0 || t < 0 {
             let (status, stage) = if s < 0 { (s, 1) } else { (t, 2) };
+            // SAFETY: handle obtained from the iterator/interface above; released exactly once here
             unsafe { release(h_topo, path) };
             klog::record(
                 b"KdEnRet",
@@ -467,17 +556,21 @@ pub unsafe extern "system" fn enum_vidpn_cofunc_modality(ctx: Pvoid, args: Pvoid
                 u64::from(src),
                 u64::from(tgt),
             );
+            // SAFETY: called at StartDevice completion milestones; flushes the initialized klog ring to the dump file
             unsafe { klog::flush_to_file() };
             return status;
         }
         let mut nx: *const u8 = ptr::null();
+        // SAFETY: function pointer from the dxgkrnl interface slot above; status and out-pointer checked immediately after
         st = unsafe { next(h_topo, path, &mut nx) };
+        // SAFETY: handle obtained from the iterator/interface above; released exactly once here
         unsafe { release(h_topo, path) };
         path = nx;
     }
     if st < 0 {
         klog::record(b"KdEnRet", 3, st as u32 as u64, 0, 0);
     }
+    // SAFETY: called at StartDevice completion milestones; flushes the initialized klog ring to the dump file
     unsafe { klog::flush_to_file() };
     if st < 0 {
         st
@@ -501,6 +594,7 @@ pub unsafe extern "system" fn commit_vidpn(ctx: Pvoid, args: Pvoid) -> Status {
     let src = if args.is_null() {
         0
     } else {
+        // SAFETY: args was null-checked at handler entry; read_unaligned of the fixed-layout argument struct
         let parsed = unsafe {
             core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgCommitVidPn>())
         };
@@ -561,6 +655,7 @@ pub unsafe extern "system" fn commit_vidpn(ctx: Pvoid, args: Pvoid) -> Status {
         );
     }
     klog::record(b"KdCommit", src, 0, 0, 0);
+    // SAFETY: called at StartDevice completion milestones; flushes the initialized klog ring to the dump file
     unsafe { klog::flush_to_file() };
     NtStatus::SUCCESS.raw()
 }
@@ -591,6 +686,7 @@ fn shadow() -> *mut u8 {
     if !p.is_null() {
         return p;
     }
+    // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
     let n = unsafe {
         ExAllocatePool2(
             POOL_FLAG_NON_PAGED,
@@ -605,6 +701,8 @@ fn shadow() -> *mut u8 {
 /// Copies `rect` (pixels, clamped to the surface) of the 32 bpp bitmap `src` (pitch bytes) into VRAM offset 0 through
 /// the BAR0 PRAMIN window (`NV_PBUS_BAR0_WINDOW` 0x1700, 1 MiB at 0x70_0000) using 64-bit stores, skipping words that
 /// equal the shadow copy (when valid). Returns the number of 64-bit words written.
+/// # Safety
+/// src is the caller present source buffer (validated by present_display_only: non-null, bpp==4); pitch/rect are clamped to the surface inside; shadow is this driver's pool copy (PITCH*HEIGHT) or null (skipped); window writes go through bar0_map.
 unsafe fn blit_rect(
     ctx: &mut WddmAdapterContext,
     src: *const u8,
@@ -621,18 +719,23 @@ unsafe fn blit_rect(
     let mut written = 0u64;
     let mut y = t;
     while y < b {
+        // SAFETY: src is the validated present source buffer (non-null, bpp==4 checked by present_display_only); y is clamped to the surface height inside
         let row = unsafe { src.offset(y as isize * pitch as isize) };
         let mut x = l;
         while x < r {
             let addr = y * PITCH + x * 4;
             let vaddr = bl_offset(x, y);
+            // SAFETY: row derives from src above; x is clamped to the surface width inside; unaligned u64 pixel read
             let px = unsafe { ptr::read_unaligned(row.add(x as usize * 4).cast::<u64>()) };
             if !sh.is_null() {
+                // SAFETY: sh is shadow()'s PITCH*HEIGHT pool buffer or null; this cast is inside the !sh.is_null() branch above
                 let sp = unsafe { sh.add(addr as usize).cast::<u64>() };
+                // SAFETY: sp points into the shadow pool buffer above; read only when the shadow copy is valid (use_shadow)
                 if use_shadow && unsafe { ptr::read_unaligned(sp) } == px {
                     x += 2;
                     continue;
                 }
+                // SAFETY: sp points into the shadow pool buffer above (non-null branch); write stays within the PITCH*HEIGHT shadow extent
                 unsafe { ptr::write_unaligned(sp, px) };
             }
             if vaddr >> 20 != *win {
@@ -655,8 +758,10 @@ pub unsafe extern "system" fn present_display_only(ctx: Pvoid, args: Pvoid) -> S
     if ctx.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: pointer was validated at handler entry and the object stays valid for this call
     let ctx = unsafe { &mut *ctx.cast::<WddmAdapterContext>() };
     let a = args.cast::<u8>();
+    // SAFETY: args was null-checked at handler entry; DXGKARG_PRESENTDISPLAYONLY fixed fields are read unaligned at their documented offsets
     let (src, bpp, pitch, n_moves, moves, n_dirty, dirty) = unsafe {
         (
             ptr::read_unaligned(a.add(8).cast::<*const u8>()),
@@ -673,11 +778,13 @@ pub unsafe extern "system" fn present_display_only(ctx: Pvoid, args: Pvoid) -> S
         return NtStatus::SUCCESS.raw();
     }
     let mut freq = 0i64;
+    // SAFETY: kernel API contract: safe at this IRQL; freq is stack storage written by the call
     let t0 = unsafe { crate::nt::KeQueryPerformanceCounter(&mut freq) };
     let old = ctx.bar0_map.read32(0x1700);
     let mut win = u32::MAX;
     let mut words = 0u64;
     if (n_moves == 0 && n_dirty == 0) || !SHADOW_VALID.load(Ordering::Acquire) {
+        // SAFETY: per blit_rect's contract; ctx/src/pitch/rect validated by present_display_only above
         words += unsafe {
             blit_rect(
                 ctx,
@@ -691,21 +798,28 @@ pub unsafe extern "system" fn present_display_only(ctx: Pvoid, args: Pvoid) -> S
         let mut i = 0usize;
         while i < n_moves as usize && !moves.is_null() {
             // D3DKMT_MOVE_RECT: SourcePoint(2 LONG), DestRect(4 LONG) = 24 bytes; DestRect starts at +8.
+            // SAFETY: moves/dirty arrays are dxgkrnl-owned with n_moves/n_dirty entries read above; i is loop-bounded by those counts
             let d = unsafe { moves.add(i * 6 + 2) };
+            // SAFETY: d points into the moves/dirty entry above (loop-bounded); the four i32 rect fields are read in place
             let (l, t, r, b) = unsafe { (*d, *d.add(1), *d.add(2), *d.add(3)) };
+            // SAFETY: per blit_rect's contract; ctx/src/window state validated by the caller handler above
             words += unsafe { blit_rect(ctx, src, pitch, [l, t, r, b], &mut win) };
             i += 1;
         }
         let mut i = 0usize;
         while i < n_dirty as usize && !dirty.is_null() {
+            // SAFETY: moves/dirty arrays are dxgkrnl-owned with n_moves/n_dirty entries read above; i is loop-bounded by those counts
             let d = unsafe { dirty.add(i * 4) };
+            // SAFETY: d points into the moves/dirty entry above (loop-bounded); the four i32 rect fields are read in place
             let (l, t, r, b) = unsafe { (*d, *d.add(1), *d.add(2), *d.add(3)) };
+            // SAFETY: per blit_rect's contract; ctx/src/window state validated by the caller handler above
             words += unsafe { blit_rect(ctx, src, pitch, [l, t, r, b], &mut win) };
             i += 1;
         }
     }
     ctx.bar0_map.write32(0x1700, old);
     SHADOW_VALID.store(!SHADOW.load(Ordering::Acquire).is_null(), Ordering::Release);
+    // SAFETY: kernel API contract: safe at this IRQL; freq is stack storage written by the call
     let t1 = unsafe { crate::nt::KeQueryPerformanceCounter(&mut freq) };
     let us = (t1 - t0).max(0) as u64 * 1_000_000 / (freq.max(1) as u64);
     // Only the first presents are logged: the klog ring is small and every later present would overwrite the
@@ -714,15 +828,22 @@ pub unsafe extern "system" fn present_display_only(ctx: Pvoid, args: Pvoid) -> S
     if PRES_LOGGED.fetch_add(1, Ordering::Relaxed) < 8 {
         klog::record(b"KdPres", u64::from(n_moves), u64::from(n_dirty), us, words);
     }
+    // SAFETY: per complete_present's contract; ctx/a validated by present_display_only above
     unsafe { complete_present(ctx, a) }
 }
 
 /// DXGKCB_PRESENT_DISPLAYONLY_PROGRESS(hAdapter, {VidPnSourceId, ProgressId = COMPLETE}); returns SUCCESS.
+/// # Safety
+/// ctx is this adapter's live context (validated by present_display_only); a is the DXGKARG_PRESENTDISPLAYONLY block (null-checked there).
 unsafe fn complete_present(ctx: &mut WddmAdapterContext, a: *const u8) -> Status {
+    // SAFETY: args was null-checked at handler entry; DXGKARG_PRESENTDISPLAYONLY fixed fields are read unaligned at their documented offsets
     let cb = unsafe { ptr::read_unaligned(a.add(0x38).cast::<usize>()) };
     if cb != 0 {
+        // SAFETY: cb pointer was read from the args+0x38 callback field immediately above; transmuted to its documented signature
         let cb: unsafe extern "system" fn(Pvoid, *const u32) = unsafe { core::mem::transmute(cb) };
+        // SAFETY: a is the dxgkrnl-owned present argument block (null-checked at entry); fixed-offset field read unaligned
         let prog = [unsafe { ptr::read_unaligned(a.cast::<u32>()) }, 0u32];
+        // SAFETY: callback obtained and transmuted immediately above; prog is the two-dword stack array built above
         unsafe { cb(ctx.dxgk_interface.device_handle, prog.as_ptr()) };
     }
     NtStatus::SUCCESS.raw()

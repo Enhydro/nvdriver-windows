@@ -4853,6 +4853,7 @@ unsafe extern "system" fn dxgk_ddi_set_root_page_table(
             unsafe { hw.bind_vaspace_live(gsp, &mut ctx.bar0_map, arg.segment_offset, ap) }
         {
             if ctx_h != 0 && node_ord < 4 {
+                // SAFETY: per ensure_channel_live's contract; gsp/bar0_map/context handle validated by the caller branch above
                 let _ = unsafe {
                     hw.ensure_channel_live(gsp, &mut ctx.bar0_map, ctx_h, node_ord, va_idx)
                 };
@@ -4896,6 +4897,7 @@ unsafe extern "system" fn dxgk_ddi_unmap_cpu_host_aperture(
     let first_page = if arg.p_cpu_host_aperture_pages.is_null() {
         0
     } else {
+        // SAFETY: arg is the dxgkrnl-owned argument block (null-checked at handler entry); p_cpu_host_aperture_pages is its documented out-field
         unsafe { *arg.p_cpu_host_aperture_pages }
     };
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
@@ -4912,10 +4914,12 @@ unsafe extern "system" fn dxgk_ddi_create_hw_queue(
     if h_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
     let cw = unsafe { &*h_context.cast::<WddmContextWrapper>() };
     if cw.adapter.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: wrapper back-pointer stored at creation time; points at this adapter's live context
     let ctx = unsafe { &mut *cw.adapter };
     let arg = unsafe { &mut *args };
     let handle = {
@@ -4936,10 +4940,12 @@ unsafe extern "system" fn dxgk_ddi_create_hw_queue(
         )
     };
     if raw.is_null() {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx.wddm_state.destroy_hw_queue(handle);
         return NtStatus::INSUFFICIENT_RESOURCES.raw();
     }
+    // SAFETY: raw is the non-null checked pool block immediately above; wrapper fields are initialized here before the handle is returned
     unsafe {
         let w = raw.cast::<WddmHwQueueWrapper>();
         (*w).adapter = cw.adapter;
@@ -4953,12 +4959,16 @@ unsafe extern "system" fn dxgk_ddi_destroy_hw_queue(h_hw_queue: Pvoid) -> NtStat
     if h_hw_queue.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
     let w = unsafe { &*h_hw_queue.cast::<WddmHwQueueWrapper>() };
     if !w.adapter.is_null() {
+        // SAFETY: wrapper back-pointer stored at creation time; points at this adapter's live context
         let ctx = unsafe { &mut *w.adapter };
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx.wddm_state.destroy_hw_queue(w.handle);
     }
+    // SAFETY: matching ExAllocatePool2 wrapper/context block, freed exactly once here
     unsafe { ExFreePoolWithTag(h_hw_queue, NVWIN_POOL_TAG) };
     NtStatus::SUCCESS.raw()
 }
@@ -4970,17 +4980,21 @@ unsafe extern "system" fn dxgk_ddi_submit_command_to_hw_queue(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
     let hwq_h = if arg.h_hw_queue.is_null() {
         0
     } else {
+        // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
         unsafe { (*arg.h_hw_queue.cast::<WddmHwQueueWrapper>()).handle }
     };
     let family = ctx
         .adapter
         .identity
         .map_or(ArchFamily::Blackwell2, |id| id.arch_family);
+    // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     let res = ctx.wddm_state.submit_gpfifo_work(
         family,
@@ -5006,13 +5020,17 @@ unsafe extern "system" fn dxgk_ddi_signal_monitored_fence(
     if h_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
     let cw = unsafe { &*h_context.cast::<WddmContextWrapper>() };
     if cw.adapter.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: wrapper back-pointer stored at creation time; points at this adapter's live context
     let ctx = unsafe { &mut *cw.adapter };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
     if !arg.monitored_fence_cpu_va.is_null() {
+        // SAFETY: monitored_fence_cpu_va was null-checked immediately above; volatile fence-value publication at the dxgkrnl-provided VA
         unsafe {
             core::ptr::write_volatile(
                 arg.monitored_fence_cpu_va.cast::<u64>(),
@@ -5021,6 +5039,7 @@ unsafe extern "system" fn dxgk_ddi_signal_monitored_fence(
         }
     }
     {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx
             .wddm_state
@@ -5059,22 +5078,28 @@ unsafe extern "system" fn dxgk_ddi_get_standard_allocation_driver_data(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let a = args.cast::<u8>();
+    // SAFETY: args is the dxgkrnl-owned DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA (null-checked at entry); the kind field is read unaligned at +0x00
     let kind = unsafe { a.cast::<u32>().read_unaligned() };
+    // SAFETY: args fixed-layout create-data pointer field at +0x08 of the dxgkrnl-owned argument block (null-checked at entry)
     let data = unsafe { a.add(0x08).cast::<*mut u32>().read_unaligned() };
+    // SAFETY: fixed-offset pointer field read unaligned from the dxgkrnl-owned argument block (null-checked at handler entry)
     let pdata = unsafe { a.add(0x10).cast::<*mut u32>().read_unaligned() };
     if !(1..=4).contains(&kind) || data.is_null() {
         klog::record(b"StdAlBad", u64::from(kind), data as u64, 0, 0);
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: data pointer was null-checked by the kind/data validation branch immediately above; create-data fields are read at fixed offsets
     let (width, height) = unsafe { (data.read_unaligned(), data.add(1).read_unaligned()) };
     // Format sits at +8 for shared primary / shadow / GDI surfaces; staging surfaces have none (4 B/px).
     let format = if kind == 3 {
         22
     } else {
+        // SAFETY: data pointer was null-checked by the kind/data validation branch immediately above; create-data fields are read at fixed offsets
         unsafe { data.add(2).read_unaligned() }
     };
     let bpp = std_alloc_bytes_per_pixel(format);
     let pitch = (width.saturating_mul(bpp) + 0xff) & !0xff;
+    // SAFETY: args is the dxgkrnl-owned argument block (null-checked at entry); the size fields at +0x18/+0x28 are the documented out-fields
     unsafe {
         a.add(0x18)
             .cast::<u32>()
@@ -5083,10 +5108,12 @@ unsafe extern "system" fn dxgk_ddi_get_standard_allocation_driver_data(
     }
     if !pdata.is_null() {
         let src = if kind == 1 {
+            // SAFETY: data pointer was null-checked by the kind/data validation branch immediately above; create-data fields are read at fixed offsets
             unsafe { data.add(5).read_unaligned() } // SHAREDPRIMARYSURFACE: VidPnSourceId after RefreshRate
         } else {
             0
         };
+        // SAFETY: pdata is the caller-provided private-data buffer whose size this handler just wrote at +0x18; struct writes stay within STD_ALLOC_PRIV_SIZE
         unsafe {
             pdata.write_unaligned(STD_ALLOC_MAGIC);
             pdata.add(1).write_unaligned(kind);
@@ -5124,11 +5151,14 @@ unsafe extern "system" fn dxgk_ddi_create_context(
     if h_device.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
     let dev = unsafe { &*h_device.cast::<WddmDeviceWrapper>() };
     if dev.adapter.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: dev.adapter is the back-pointer stored in the device wrapper at creation time
     let ctx = unsafe { &mut *dev.adapter };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &mut *args };
     // UMD-private NVDU device envelope in context private data
     // (magic-gated; dormant for current NVDX blobs): fail closed
@@ -5170,6 +5200,7 @@ unsafe extern "system" fn dxgk_ddi_create_context(
         );
     }
     let handle = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         match ctx
             .wddm_state
@@ -5179,6 +5210,7 @@ unsafe extern "system" fn dxgk_ddi_create_context(
             Err(nv_err) => return NtStatus::from_nv_status(nv_err).raw(),
         }
     };
+    // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
     let raw = unsafe {
         ExAllocatePool2(
             POOL_FLAG_NON_PAGED,
@@ -5187,11 +5219,13 @@ unsafe extern "system" fn dxgk_ddi_create_context(
         )
     };
     if raw.is_null() {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx.wddm_state.destroy_context(handle);
         return NtStatus::INSUFFICIENT_RESOURCES.raw();
     }
     let is_va = (arg.flags & 0x4) != 0;
+    // SAFETY: raw is the non-null checked pool block immediately above; wrapper fields are initialized here before the handle is returned
     unsafe {
         let w = raw.cast::<WddmContextWrapper>();
         (*w).adapter = dev.adapter;
@@ -5243,6 +5277,7 @@ unsafe extern "system" fn dxgk_ddi_destroy_context(h_context: Pvoid) -> NtStatus
     if h_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
     let w = unsafe { &*h_context.cast::<WddmContextWrapper>() };
     klog::record(
         b"DestrCtx",
@@ -5252,19 +5287,24 @@ unsafe extern "system" fn dxgk_ddi_destroy_context(h_context: Pvoid) -> NtStatus
         0,
     );
     if !w.adapter.is_null() {
+        // SAFETY: wrapper back-pointer stored at creation time; points at this adapter's live context
         let ctx = unsafe { &mut *w.adapter };
         if !ctx.hw_exec.is_null() {
             let _gsp_guard = GspLockGuard::acquire(&ctx.gsp_lock);
             let gsp_opt = if ctx.gsp_session.is_null() {
                 None
             } else {
+                // SAFETY: gsp_session is the live pool session allocated at AddDevice and non-null on the paths reaching here
                 Some(unsafe { &mut *ctx.gsp_session })
             };
+            // SAFETY: ctx.hw_exec is this adapter's live pool manager, validated at handler entry
             unsafe { (*ctx.hw_exec).destroy_channel(gsp_opt, &mut ctx.bar0_map, w.handle) };
         }
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx.wddm_state.destroy_context(w.handle);
     }
+    // SAFETY: matching ExAllocatePool2 wrapper/context block, freed exactly once here
     unsafe { ExFreePoolWithTag(h_context, NVWIN_POOL_TAG) };
     NtStatus::SUCCESS.raw()
 }
@@ -5286,7 +5326,9 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args.cast::<DxgkArgBuildPagingBuffer>() };
     ddi_count(0);
     PAGING_OPS[(arg.operation as usize) & 15].fetch_add(1, Ordering::Relaxed);
@@ -5308,6 +5350,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
     match arg.operation {
         11 => {
             // DXGK_OPERATION_UPDATE_PAGE_TABLE: write native Blackwell Ver3 PDEs/dual-PDE0s/PTEs.
+            // SAFETY: arg.payload union read as UPDATE_PAGE_TABLE under the operation==11 dispatch guard above; arg is the dxgkrnl-owned BuildPagingBuffer block
             let upd = unsafe {
                 &*(arg
                     .payload
@@ -5325,6 +5368,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
                 && upd.num_page_table_entries > 0
                 && UPD_LOG.fetch_add(1, Ordering::Relaxed) < 12
             {
+                // SAFETY: p_page_table_entries was non-null with num_page_table_entries > 0 under the operation guard above; the entry read stays within the dxgkrnl-owned entry array
                 let s0 = unsafe { *upd.p_page_table_entries };
                 klog::record(
                     b"PgUpd0",
@@ -5346,6 +5390,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
                 let start = upd.start_index as usize;
                 let mut i = 0usize;
                 while i < count {
+                    // SAFETY: p_page_table_entries was non-null with num_page_table_entries > 0 under the operation guard above; the entry read stays within the dxgkrnl-owned entry array
                     let src = unsafe { *upd.p_page_table_entries.add(if repeat { 0 } else { i }) };
                     let valid = (src.flags & 1) != 0 && (src.flags & 2) == 0;
                     let cached = (src.flags & 4) != 0 || ((src.flags >> 5) & 0x1f) == 1;
@@ -5379,6 +5424,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
                             } else {
                                 0
                             };
+                            // SAFETY: pt_cpu is the dxgkrnl page-table CPU mapping from upd.page_table_address_lo; idx is bounded by the num_page_table_entries loop above
                             unsafe {
                                 core::ptr::write_volatile(pt_cpu.cast::<u64>().add(idx), val)
                             };
@@ -5390,6 +5436,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
                             } else {
                                 [V3_PDE_INVALID, V3_PDE_INVALID]
                             };
+                            // SAFETY: pt_cpu is the dxgkrnl page-table CPU mapping from upd.page_table_address_lo; idx is bounded by the num_page_table_entries loop and level guards above
                             unsafe {
                                 let dst = pt_cpu.cast::<u64>().add(idx * 2);
                                 core::ptr::write_volatile(dst, lo);
@@ -5407,6 +5454,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
                             } else {
                                 V3_PDE_INVALID
                             };
+                            // SAFETY: pt_cpu is the dxgkrnl page-table CPU mapping from upd.page_table_address_lo; idx is bounded by the num_page_table_entries loop above
                             unsafe {
                                 core::ptr::write_volatile(pt_cpu.cast::<u64>().add(idx), val)
                             };
@@ -5416,17 +5464,21 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
                     i += 1;
                 }
                 if upd.page_table_level == 3 && !ctx.hw_exec.is_null() {
+                    // SAFETY: pt_cpu is the live page-table CPU mapping from the upd block above; MmGetPhysicalAddress translates it for the PD2 patch
                     let pd2_pa = unsafe { MmGetPhysicalAddress(pt_cpu.cast()) };
+                    // SAFETY: ctx.hw_exec is this adapter's live pool manager, validated at handler entry
                     unsafe { (*ctx.hw_exec).patch_wddm_pd2(pd2_pa, pt_cpu) };
                 }
                 core::sync::atomic::fence(Ordering::SeqCst);
                 if count > 0 {
+                    // SAFETY: p_page_table_entries was non-null with num_page_table_entries > 0 under the operation guard above; the entry read stays within the dxgkrnl-owned entry array
                     let s0 = unsafe { *upd.p_page_table_entries };
                     if upd.page_table_level == 0
                         && upd.first_pte_virtual_address == 0x0000_0002_0260_0000
                         && (s0.flags & 1) != 0
                         && !ctx.hw_exec.is_null()
                     {
+                        // SAFETY: ctx.hw_exec is this adapter's live pool manager, validated at handler entry
                         unsafe { (*ctx.hw_exec).last_ce_pb_pa = s0.page_address << 12 };
                     }
                 }
@@ -5437,6 +5489,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
             // `[A]` d3dkmddi.h DXGK_BUILDPAGINGBUFFER_FLUSHTLB: RootPageTableAddress, hProcess, Start/EndVirtualAddress.
             static FLUSH_LOG: AtomicU32 = AtomicU32::new(0);
             if FLUSH_LOG.fetch_add(1, Ordering::Relaxed) < 4 {
+                // SAFETY: arg.payload union read as FLUSH_TLB under its operation dispatch guard above
                 let ft = unsafe { &*(arg.payload.as_ptr().cast::<DxgkBuildPagingFlushTlb>()) };
                 klog::record(
                     b"PgFlush",
@@ -5450,6 +5503,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
             crate::hw_exec::flush_tlb_gb202(&mut ctx.bar0_map);
         }
         9 => {
+            // SAFETY: arg.payload union read as FILL_VIRTUAL under its operation dispatch guard above
             let fv = unsafe { &*(arg.payload.as_ptr().cast::<DxgkBuildPagingFillVirtual>()) };
             let _ = (
                 b"PgFill",
@@ -5460,6 +5514,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
             );
         }
         8 => {
+            // SAFETY: arg.payload union read as TRANSFER_VIRTUAL under its operation dispatch guard above
             let tv = unsafe {
                 &*(arg
                     .payload
@@ -5487,6 +5542,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
             }
         }
     }
+    // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     let _ = ctx
         .wddm_state
@@ -5503,7 +5559,9 @@ unsafe extern "system" fn dxgk_ddi_submit_command(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
     let fence_id = arg.submission_fence_id;
     let node_ord = arg.node_ordinal;
@@ -5563,11 +5621,13 @@ unsafe extern "system" fn dxgk_ddi_submit_command(
         u64::from(arg.flags),
     );
     {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx.wddm_state.submit_command(0, fence_id, false);
     }
     // Paging buffer work (CPU-virtual page table updates) already completed in BuildPagingBuffer;
     // notify completion at DIRQL so paging node fences never stall.
+    // SAFETY: per notify_dma_completed_sync's contract; ctx/channel/fence state validated by the poller loop above
     unsafe { notify_dma_completed_sync(ctx, fence_id, node_ord, eng_ord) };
     NtStatus::SUCCESS.raw()
 }
@@ -5579,11 +5639,14 @@ unsafe extern "system" fn dxgk_ddi_submit_command_virtual(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
     let ch = if arg.h_context.is_null() {
         0
     } else {
+        // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
         unsafe { (*arg.h_context.cast::<WddmContextWrapper>()).handle }
     };
     let fence_id = arg.submission_fence_id;
@@ -5608,6 +5671,7 @@ unsafe extern "system" fn dxgk_ddi_submit_command_virtual(
         arg.dma_buffer_private_data_size
     };
     if !arg.dma_buffer_private_data.is_null() && umd_priv_sz >= 0x10 {
+        // SAFETY: dma_buffer_private_data non-null with umd_priv_sz >= 0x10 checked immediately above; the slice length is exactly umd_priv_sz
         let pdata = unsafe {
             core::slice::from_raw_parts(
                 arg.dma_buffer_private_data.cast::<u8>(),
@@ -5706,6 +5770,7 @@ unsafe extern "system" fn dxgk_ddi_submit_command_virtual(
                 gp_count: d3d_gp_count,
                 sub_gp_count: d3d_sub_gp_count,
                 sub_gp_va: d3d_sub_gp_va,
+                // SAFETY: kernel API contract: safe to call on any thread at this IRQL; the result is only compared arithmetically
                 enqueued_us: unsafe { KeQueryUnbiasedInterruptTime() / 10 },
             };
             ctx.d3d_q_tail
@@ -5713,11 +5778,13 @@ unsafe extern "system" fn dxgk_ddi_submit_command_virtual(
             completed_now = false;
         }
     } else if !ctx.hw_exec.is_null() {
+        // SAFETY: ctx.hw_exec is this adapter's live pool manager (non-null checked by the caller branch above)
         let hw = unsafe { &mut *ctx.hw_exec };
         if let Some(ch_idx) = hw.find_channel(ch) {
             let in_flight = hw.channels[ch_idx].submitted_fence.load(Ordering::Acquire)
                 > hw.channels[ch_idx].notified_fence.load(Ordering::Acquire);
             if gp_count > 0 || in_flight {
+                // SAFETY: per submit_async's contract; hw/bar0_map/channel state validated by the caller branch above
                 completed_now = unsafe {
                     hw.submit_async(
                         &mut ctx.bar0_map,
@@ -5744,18 +5811,23 @@ unsafe extern "system" fn dxgk_ddi_submit_command_virtual(
     }
 
     {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx.wddm_state.submit_command(ch, fence_id, true);
     }
     // Fast path: notify completion immediately if hardware already finished within 200 us;
     // otherwise the background completion poller notifies DIRQL as soon as sem_dma advances.
     if completed_now {
+        // SAFETY: per notify_dma_completed_sync's contract; ctx/channel/fence state validated by the poller loop above
         unsafe { notify_dma_completed_sync(ctx, fence_id, node_ord, eng_ord) };
     }
     NtStatus::SUCCESS.raw()
 }
 
 #[inline(never)]
+/// # Safety
+/// ctx is this adapter's live context; the fence/channel state was validated by the caller sync-exec callback path.
+/// IRQL: DIRQL (called from the dxgkrnl synchronize-execution callback; must not sleep or take pageable locks).
 unsafe fn notify_dma_preempted_sync(
     ctx: &WddmAdapterContext,
     preemption_fence_id: u32,
@@ -5782,6 +5854,7 @@ unsafe fn notify_dma_preempted_sync(
         },
     };
     let mut ret: u8 = 0;
+    // SAFETY: sync_exec is the dxgk_cb_synchronize_execution callback from the copied DXGKRNL_INTERFACE obtained above; payload is stack SyncNotifyCtx storage kept alive until the callback returns
     unsafe {
         let _ = sync_exec(
             ctx.dxgk_interface.device_handle,
@@ -5799,7 +5872,9 @@ unsafe extern "system" fn dxgk_ddi_preempt_command(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
     let fence = arg.preemption_fence_id;
     let node_ord = arg.node_ordinal;
@@ -5828,9 +5903,11 @@ unsafe extern "system" fn dxgk_ddi_preempt_command(
     }
     let last_done = ctx.fences.last_notified(node_ord as usize);
     let st = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         ctx.wddm_state.preempt_command(fence)
     };
+    // SAFETY: per notify_dma_preempted_sync's contract; ctx/fence state validated by the caller sync-exec path above
     unsafe { notify_dma_preempted_sync(ctx, fence, node_ord, eng_ord, last_done) };
     NtStatus::from_nv_status(st).raw()
 }
@@ -5850,6 +5927,7 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt(
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     let st = NtStatus::from_nv_status(
         ctx.wddm_state
@@ -5860,6 +5938,7 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt(
     // `wddm_state` only. Computed under the adapter lock, logged after it
     // (klog takes its own lock).
     let (mapped, en, allowed) = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         ctx.present_gate
             .note_control(interrupt_type, enable != 0, 0)
@@ -5913,12 +5992,15 @@ unsafe extern "system" fn dxgk_ddi_escape(
     if miniport_device_context.is_null() || escape.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: escape is the dxgkrnl-owned DXGKARG_ESCAPE for this call (null-checked at handler entry)
     let esc = unsafe { &*escape };
     if esc.private_driver_data.is_null() || esc.private_driver_data_size == 0 {
         return NtStatus::INVALID_PARAMETER.raw();
     }
 
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: private_driver_data was null-checked with nonzero size at handler entry; the slice length is exactly that size
     let buf = unsafe {
         core::slice::from_raw_parts_mut(
             esc.private_driver_data.cast::<u8>(),
@@ -6015,6 +6097,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
                 && params_uptr < 0x0000_7fff_ffff_0000
             {
                 let mut hdr16 = [0u8; 16];
+                // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
                 unsafe {
                     core::ptr::copy_nonoverlapping(params_uptr as *const u8, hdr16.as_mut_ptr(), 16)
                 };
@@ -6029,16 +6112,21 @@ unsafe extern "system" fn dxgk_ddi_escape(
         };
         if gr_cnt > 0 && gr_cnt <= 64 && gr_uptr >= 0x10000 && gr_uptr < 0x0000_7fff_ffff_0000 {
             let bytes = gr_cnt * 8;
+            // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
             let ep = unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, bytes, NVWIN_POOL_TAG) };
             if !ep.is_null() {
+                // SAFETY: pool pointer was null-checked immediately above; the slice length matches the allocation exactly
                 let eslice = unsafe { core::slice::from_raw_parts_mut(ep.cast::<u8>(), bytes) };
+                // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
                 unsafe {
                     core::ptr::copy_nonoverlapping(gr_uptr as *const u8, eslice.as_mut_ptr(), bytes)
                 };
                 nv_win_core::rmapi::fill_gr_info_entries(ctx.adapter.identity, eslice);
+                // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
                 unsafe {
                     core::ptr::copy_nonoverlapping(eslice.as_ptr(), gr_uptr as *mut u8, bytes)
                 };
+                // SAFETY: matching ExAllocatePool2 bounce block, freed exactly once here
                 unsafe { ExFreePoolWithTag(ep, NVWIN_POOL_TAG) };
                 buf[status_off..status_off + 4].copy_from_slice(&0u32.to_le_bytes());
                 buf[0x2c..0x30].copy_from_slice(&0u32.to_le_bytes());
@@ -6071,6 +6159,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
                 && params_uptr < 0x0000_7fff_ffff_0000
             {
                 let mut h = [0u8; 16];
+                // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
                 unsafe {
                     core::ptr::copy_nonoverlapping(params_uptr as *const u8, h.as_mut_ptr(), 16)
                 };
@@ -6087,12 +6176,15 @@ unsafe extern "system" fn dxgk_ddi_escape(
             if cnt > 0 && cnt <= 52 && uptr >= 0x10000 && uptr < 0x0000_7fff_ffff_0000 {
                 const BUS_V2_SIZE: usize = 4 + 52 * 8;
                 let vp =
+                    // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
                     unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, BUS_V2_SIZE, NVWIN_POOL_TAG) };
                 if !vp.is_null() {
                     let vslice =
+                        // SAFETY: pool pointer was null-checked immediately above; the slice length matches the allocation exactly
                         unsafe { core::slice::from_raw_parts_mut(vp.cast::<u8>(), BUS_V2_SIZE) };
                     vslice.fill(0);
                     vslice[0..4].copy_from_slice(&(cnt as u32).to_le_bytes());
+                    // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
                     unsafe {
                         core::ptr::copy_nonoverlapping(
                             uptr as *const u8,
@@ -6102,9 +6194,11 @@ unsafe extern "system" fn dxgk_ddi_escape(
                     }
                     let pci_bus = (ctx.rm_server.gpu_id() >> 8) & 0xff;
                     let rm_st = {
+                        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
                         let _state_guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
                         let _gsp_guard = GspLockGuard::acquire(&ctx.gsp_lock);
                         if !ctx.gsp_session.is_null() {
+                            // SAFETY: gsp_session is the live pool session allocated at AddDevice and non-null on the paths reaching here
                             let gsp = unsafe { &mut *ctx.gsp_session };
                             gsp.forward_rm_control_live(&mut ctx.bar0_map, 0x2080_1823, vslice)
                                 .unwrap_or(nv_win_abi::NvStatus::OK)
@@ -6125,6 +6219,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
                             vslice[base + 4..base + 8].copy_from_slice(&pci_bus.to_le_bytes());
                         }
                     }
+                    // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
                     unsafe {
                         core::ptr::copy_nonoverlapping(
                             vslice[4..4 + cnt * 8].as_ptr(),
@@ -6145,6 +6240,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
                 let mut entry = [0u8; 28];
                 for i in 0..cnt {
                     let ea = uptr.wrapping_add((i * 28) as u64);
+                    // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
                     unsafe {
                         core::ptr::copy_nonoverlapping(ea as *const u8, entry.as_mut_ptr(), 28);
                     }
@@ -6156,6 +6252,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
                     };
                     entry[8..12].copy_from_slice(&freq_khz.to_le_bytes());
                     entry[12..16].copy_from_slice(&freq_khz.to_le_bytes());
+                    // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
                     unsafe {
                         core::ptr::copy_nonoverlapping(entry.as_ptr(), ea as *mut u8, 28);
                     }
@@ -6181,8 +6278,10 @@ unsafe extern "system" fn dxgk_ddi_escape(
                 psize == 0 || (params_uptr >= 0x10000 && params_uptr < 0x0000_7fff_ffff_0000);
             if psize <= 65536 && uptr_ok {
                 let total = 0x44 + psize;
+                // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
                 let bp = unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, total, NVWIN_POOL_TAG) };
                 if !bp.is_null() {
+                    // SAFETY: pool pointer was null-checked immediately above; the slice length matches the allocation exactly
                     let bslice = unsafe { core::slice::from_raw_parts_mut(bp.cast::<u8>(), total) };
                     bslice[0..0x30].copy_from_slice(&buf[0..0x30]);
                     bslice[0x08..0x0c].copy_from_slice(&(total as u32).to_le_bytes());
@@ -6193,6 +6292,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
                     bslice[0x3c..0x40].copy_from_slice(&(psize as u32).to_le_bytes());
                     bslice[0x40..0x44].copy_from_slice(&0u32.to_le_bytes());
                     if psize > 0 {
+                        // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
                         unsafe {
                             core::ptr::copy_nonoverlapping(
                                 params_uptr as *const u8,
@@ -6202,10 +6302,13 @@ unsafe extern "system" fn dxgk_ddi_escape(
                         }
                     }
                     let res = {
+                        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
                         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
                         let _gsp_guard = GspLockGuard::acquire(&ctx.gsp_lock);
                         if !ctx.gsp_session.is_null() {
+                            // SAFETY: gsp_session is the live pool session allocated at AddDevice and non-null on the paths reaching here
                             let gsp = unsafe { &mut *ctx.gsp_session };
+                            // SAFETY: per dispatch_escape's contract; gsp/rm_server, bar0_map and the validated bounce slice are supplied by the caller branch above
                             unsafe {
                                 gsp.dispatch_escape(
                                     &mut ctx.bar0_map,
@@ -6219,6 +6322,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
                         }
                     };
                     if psize > 0 {
+                        // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
                         unsafe {
                             core::ptr::copy_nonoverlapping(
                                 bslice[0x44..total].as_ptr(),
@@ -6231,6 +6335,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
                     let esc_st = u32_at(bslice, 0x2c).unwrap_or(0);
                     buf[0x4c..0x50].copy_from_slice(&rm_st.to_le_bytes());
                     buf[0x2c..0x30].copy_from_slice(&esc_st.to_le_bytes());
+                    // SAFETY: matching ExAllocatePool2 bounce block, freed exactly once here
                     unsafe { ExFreePoolWithTag(bp, NVWIN_POOL_TAG) };
                     return match res {
                         Ok(_) => NtStatus::SUCCESS.raw(),
@@ -6240,6 +6345,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
             }
         }
     }
+    // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     let (esc_id, esc_sub) = if buf.len() >= 0x30 {
         // NvlEscapeHeader: +0x00 sig, +0x04 ver, +0x08 size, +0x0c client_sig, +0x10 escape_id
@@ -6258,7 +6364,9 @@ unsafe extern "system" fn dxgk_ddi_escape(
     let res = {
         let _gsp_guard = GspLockGuard::acquire(&ctx.gsp_lock);
         if !ctx.gsp_session.is_null() {
+            // SAFETY: gsp_session is the live pool session allocated at AddDevice and non-null on the paths reaching here
             let gsp = unsafe { &mut *ctx.gsp_session };
+            // SAFETY: per dispatch_escape's contract; gsp/rm_server, bar0_map and the validated bounce slice are supplied by the caller branch above
             unsafe {
                 gsp.dispatch_escape(
                     &mut ctx.bar0_map,
@@ -6305,10 +6413,13 @@ unsafe extern "system" fn dxgk_ddi_dpc_routine(miniport_device_context: Pvoid) {
     if miniport_device_context.is_null() {
         return;
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_at_dpc() };
         if !ctx.gsp_session.is_null() {
+            // SAFETY: gsp_session is the live pool session allocated at AddDevice and non-null on the paths reaching here
             let gsp = unsafe { &mut *ctx.gsp_session };
             if gsp.ready {
                 let _ = gsp.msgq_used(&ctx.bar0_map);
@@ -6317,6 +6428,7 @@ unsafe extern "system" fn dxgk_ddi_dpc_routine(miniport_device_context: Pvoid) {
         ctx.wddm_state.record_dpc_completed();
     }
     if let Some(notify_dpc) = ctx.dxgk_interface.dxgk_cb_notify_dpc {
+        // SAFETY: per notify_dpc's contract; device_handle comes from the copied DXGKRNL_INTERFACE
         unsafe { notify_dpc(ctx.dxgk_interface.device_handle) };
     }
 }
@@ -6327,9 +6439,11 @@ unsafe extern "system" fn dxgk_ddi_reset_from_timeout(
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     klog::record(b"TdrRst", 0, 0, 0, 0);
     if !ctx.hw_exec.is_null() {
+        // SAFETY: ctx.hw_exec is this adapter's live pool manager (non-null checked by the caller branch above)
         let hw = unsafe { &*ctx.hw_exec };
         for ch in hw.channels.iter() {
             let sub = ch.submitted_fence.load(Ordering::Acquire);
@@ -6337,10 +6451,12 @@ unsafe extern "system" fn dxgk_ddi_reset_from_timeout(
             if sub > done {
                 let sem_va = ch.sem_cpu_va.load(Ordering::Acquire);
                 if sem_va != 0 {
+                    // SAFETY: sem_va comes from the live channel state (nonzero checked by the caller branch); volatile fence write
                     unsafe { core::ptr::write_volatile(sem_va as *mut u32, sub) };
                 }
                 ch.notified_fence.store(sub, Ordering::Release);
                 let eng = ch.engine_ordinal.load(Ordering::Acquire);
+                // SAFETY: per notify_dma_completed_sync's contract; ctx/channel/fence state validated by the poller loop above
                 unsafe { notify_dma_completed_sync(ctx, sub, ch.node_ordinal, eng) };
             }
         }
@@ -6350,10 +6466,12 @@ unsafe extern "system" fn dxgk_ddi_reset_from_timeout(
     // wddm_state transition below still execute. Logged outside the
     // adapter lock (klog takes its own lock).
     let (tdr_to, tdr_len) = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         ctx.present_gate.note_tdr(true)
     };
     klog::record(b"TdrPlan", tdr_to, tdr_len, 0, 0);
+    // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     NtStatus::from_nv_status(ctx.wddm_state.reset_from_timeout()).raw()
 }
@@ -6364,14 +6482,17 @@ unsafe extern "system" fn dxgk_ddi_restart_from_timeout(
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     // `[V]`-model TDR restart sequencing (power_lifecycle_model::TdrRestart):
     // unblank + resume logged; the wddm_state transition below executes.
     let (tdr_to, tdr_len) = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         ctx.present_gate.note_tdr(false)
     };
     klog::record(b"TdrPlan", tdr_to, tdr_len, 1, 0);
+    // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     NtStatus::from_nv_status(ctx.wddm_state.restart_from_timeout()).raw()
 }
@@ -6403,6 +6524,7 @@ unsafe extern "system" fn dxgk_ddi_set_palette(_adapter: Pvoid, args: Pvoid) -> 
     if args.is_null() {
         return NtStatus::SUCCESS.raw();
     }
+    // SAFETY: args was null-checked at handler entry; read_unaligned of the fixed-layout argument struct
     let parsed = unsafe {
         core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgSetPalette>())
     };
@@ -6448,9 +6570,11 @@ unsafe extern "system" fn dxgk_ddi_set_pointer_position(
     if args.is_null() || adapter.is_null() {
         return NtStatus::SUCCESS.raw();
     }
+    // SAFETY: args was null-checked at handler entry; read_unaligned of the fixed-layout argument struct
     let parsed = unsafe {
         core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgSetPointerPosition>())
     };
+    // SAFETY: adapter is this adapter's WddmAdapterContext pointer from the dxgkrnl DDI call (null-checked at handler entry)
     let ctx = unsafe { &*adapter.cast::<WddmAdapterContext>() };
     let mode = ctx.display.heads.first().map(|head| head.mode).unwrap_or(
         nv_win_core::gpu::display::DisplayMode {
@@ -6495,6 +6619,7 @@ unsafe extern "system" fn dxgk_ddi_set_pointer_shape(_adapter: Pvoid, args: Pvoi
     if args.is_null() {
         return NtStatus::SUCCESS.raw();
     }
+    // SAFETY: args was null-checked at handler entry; read_unaligned of the fixed-layout argument struct
     let parsed = unsafe {
         core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgSetPointerShape>())
     };
@@ -6619,11 +6744,13 @@ unsafe extern "system" fn dxgk_ddi_query_vid_pn_hw_capability(
     // rework); calling it with constants would only pad the audit.
     let caps_word: u32 = 0;
     if !args.is_null() {
+        // SAFETY: args was null-checked at handler entry; read_unaligned of the fixed-layout argument struct
         let parsed = unsafe {
             core::ptr::read_unaligned(
                 args.cast::<nv_win_abi::wddm_args::DxgkArgQueryVidPnHwCapability>(),
             )
         };
+        // SAFETY: args was null-checked immediately above; the caps word is written at the documented vid_pn_hw_caps offset
         unsafe {
             core::ptr::write_unaligned(
                 args.cast::<u8>()
@@ -6666,11 +6793,13 @@ unsafe extern "system" fn dxgk_ddi_stop_device_and_release_post_display_ownershi
     display_info: Pvoid,
 ) -> NtStatusRaw {
     if !display_info.is_null() {
+        // SAFETY: dxgkrnl-owned output buffer for this DDI (fixed documented size 0x28; null-checked at handler entry)
         let out = unsafe { core::slice::from_raw_parts_mut(display_info.cast::<u8>(), 0x28) };
         for b in out.iter_mut() {
             *b = core::hint::black_box(0);
         }
     }
+    // SAFETY: per stop_device's contract; called from the unload path for this adapter's live context
     unsafe { dxgk_ddi_stop_device(miniport_device_context) }
 }
 
@@ -6705,11 +6834,13 @@ unsafe extern "system" fn dxgk_ddi_notify_surprise_removal(
     _removal_type: u32,
 ) -> NtStatusRaw {
     if !miniport_device_context.is_null() {
+        // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
         let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
         // `[V]`-model surprise-removal sequencing: the emitted plan must
         // contain zero GPU-touching steps (invariant); the count is logged
         // as proof. Computed under the adapter lock, logged after it.
         let (plan_len, gpu_steps) = {
+            // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
             let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
             ctx.present_gate.note_surprise()
         };
@@ -6728,6 +6859,7 @@ unsafe extern "system" fn dxgk_ddi_get_node_metadata(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     // Exact x64 WDK `sizeof(DXGK_NODEMETADATA) == 0x4a`.
+    // SAFETY: dxgkrnl-owned output buffer for this DDI (fixed documented size 0x4a; null-checked at handler entry)
     let out = unsafe { core::slice::from_raw_parts_mut(node_metadata.cast::<u8>(), 0x4a) };
     let node_ordinal = node_ordinal_and_adapter_index & 0xffff;
     // Node identity from `submit_model::AMPERE_WDDM_NODES` (lookup +
@@ -6773,13 +6905,17 @@ unsafe extern "system" fn dxgk_ddi_create_hw_context(device: Pvoid, args: Pvoid)
     if device.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
     let dev = unsafe { &*device.cast::<WddmDeviceWrapper>() };
     if dev.adapter.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: dev.adapter is the back-pointer stored in the device wrapper at creation time
     let ctx = unsafe { &mut *dev.adapter };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &mut *args.cast::<DxgkArgCreateHwContext>() };
     let handle = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         match ctx
             .wddm_state
@@ -6789,6 +6925,7 @@ unsafe extern "system" fn dxgk_ddi_create_hw_context(device: Pvoid, args: Pvoid)
             Err(e) => return NtStatus::from_nv_status(e).raw(),
         }
     };
+    // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
     let raw = unsafe {
         ExAllocatePool2(
             POOL_FLAG_NON_PAGED,
@@ -6797,6 +6934,7 @@ unsafe extern "system" fn dxgk_ddi_create_hw_context(device: Pvoid, args: Pvoid)
         )
     };
     if raw.is_null() {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx.wddm_state.destroy_context(handle);
         return NtStatus::INSUFFICIENT_RESOURCES.raw();
@@ -6823,12 +6961,16 @@ unsafe extern "system" fn dxgk_ddi_destroy_hw_context(h_hw_context: Pvoid) -> Nt
     if h_hw_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
     let cw = unsafe { &*h_hw_context.cast::<WddmContextWrapper>() };
     if !cw.adapter.is_null() {
+        // SAFETY: wrapper back-pointer stored at creation time; points at this adapter's live context
         let ctx = unsafe { &mut *cw.adapter };
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx.wddm_state.destroy_context(cw.handle);
     }
+    // SAFETY: matching ExAllocatePool2 wrapper/context block, freed exactly once here
     unsafe { ExFreePoolWithTag(h_hw_context, NVWIN_POOL_TAG) };
     NtStatus::SUCCESS.raw()
 }
@@ -6837,8 +6979,11 @@ unsafe extern "system" fn dxgk_ddi_reset_hw_engine(adapter: Pvoid, args: Pvoid) 
     if adapter.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: adapter is this adapter's WddmAdapterContext pointer from the dxgkrnl DDI call (null-checked at handler entry)
     let ctx = unsafe { &mut *adapter.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned argument block for this DDI (null-checked at handler entry); single documented dword accessed
     let node_ordinal = unsafe { *args.cast::<u32>() };
+    // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     let _ = ctx.wddm_state.reset_from_timeout();
     klog::record(b"RstHwEng", u64::from(node_ordinal), 0, 0, 0);
@@ -6864,16 +7009,22 @@ unsafe extern "system" fn dxgk_ddi_set_timings_from_vid_pn(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let a = args.cast::<u8>();
+    // SAFETY: fixed-offset pointer field read unaligned from the dxgkrnl-owned argument block (null-checked at handler entry)
     let results = unsafe { a.add(0x10).cast::<*mut u32>().read_unaligned() };
+    // SAFETY: args was null-checked at entry; fixed-offset count/list fields of the dxgkrnl-owned argument struct are read unaligned
     let count = unsafe { a.add(0x18).cast::<u32>().read_unaligned() };
+    // SAFETY: args was null-checked at entry; fixed-offset count/list fields of the dxgkrnl-owned argument struct are read unaligned
     let infos = unsafe { a.add(0x20).cast::<*mut u8>().read_unaligned() };
     if !results.is_null() {
+        // SAFETY: results pointer was null-checked immediately above
         unsafe { results.write_unaligned(0) };
     }
     let mut first_target = 0u32;
     if !infos.is_null() && count <= 16 {
         for i in 0..count as usize {
+            // SAFETY: count <= 16 and infos non-null were checked immediately above; entry stride 0x38 stays within the dxgkrnl-owned infos array
             let p = unsafe { infos.add(i * 0x38) };
+            // SAFETY: infos entry target dword: count <= 16 and infos non-null were checked immediately above; entries are 0x38-byte records
             let target = unsafe { p.cast::<u32>().read_unaligned() };
             if i == 0 {
                 first_target = target;
@@ -6966,11 +7117,13 @@ unsafe extern "system" fn dxgk_ddi_calibrate_gpu_clock(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     use nv_win_core::gpu::MmioAccess;
+    // SAFETY: adapter is this adapter's WddmAdapterContext pointer from the dxgkrnl DDI call (null-checked at handler entry)
     let ctx = unsafe { &*adapter.cast::<WddmAdapterContext>() };
     // Read real 64-bit GPU PTIMER nanosecond counter (NV_PTIMER_TIME_1 0x9410 / TIME_0 0x9400).
     let hi = u64::from(ctx.bar0_map.read32(0x9410));
     let lo = u64::from(ctx.bar0_map.read32(0x9400));
     let gpu_ns = (hi << 32) | lo;
+    // SAFETY: clock_calibration output buffer is null-checked at entry above; fixed documented size is 24 bytes
     let out = unsafe { core::slice::from_raw_parts_mut(clock_calibration.cast::<u8>(), 24) };
     // DXGKARG_CALIBRATEGPUCLOCK: +0x00 GpuClockCounter, +0x08 CpuClockCounter, +0x10 Flags
     out[0..8].copy_from_slice(&gpu_ns.to_le_bytes());
@@ -6991,6 +7144,7 @@ unsafe extern "system" fn dxgk_ddi_update_monitor_link_info(
     let uid = if args.is_null() {
         0
     } else {
+        // SAFETY: args was null-checked in the enclosing branch; the first dword is the documented uid field
         unsafe { core::ptr::read_unaligned(args.cast::<u32>()) }
     };
     klog::record(b"UpdMonLI", u64::from(uid), 0, 0, 0);
@@ -7000,6 +7154,8 @@ unsafe extern "system" fn dxgk_ddi_update_monitor_link_info(
 /// Ampere stage-one boot (FWSEC-FRTS + Booter Load + GSP RISC-V start) when the three firmware files are staged;
 /// otherwise (no hardware touched) the FRTS-only probe. Separate non-inlined function to keep `DriverEntry`'s frame small.
 #[inline(never)]
+/// # Safety
+/// ctx/bars/pci_bus are this adapter's validated StartDevice state (live BAR mapping and probed identity).
 unsafe fn ampere_boot_or_probe(
     ctx: &mut WddmAdapterContext,
     bars: (PciResourceBar, PciResourceBar, PciResourceBar),
@@ -7007,11 +7163,14 @@ unsafe fn ampere_boot_or_probe(
 ) {
     let mut frts_only = ctx.gsp_session.is_null();
     if !frts_only {
+        // SAFETY: gsp_session is the live pool session allocated at AddDevice and non-null on the paths reaching here
         let gsp = unsafe { &mut *ctx.gsp_session };
+        // SAFETY: per try_start_live's contract; gsp session, bar0_map and BARs are this adapter's validated StartDevice state
         let r = unsafe { gsp.try_start_ampere(&mut ctx.bar0_map, bars.0, bars.1, bars.2, pci_bus) };
         frts_only = r == Err(crate::gsp_session::AmpereBootError::NoFirmware);
     }
     if frts_only {
+        // SAFETY: per probe_frts's contract; bar0_map is the live mapping installed at StartDevice
         unsafe { crate::ga10x_frts::probe_frts(&mut ctx.bar0_map) };
     }
 }

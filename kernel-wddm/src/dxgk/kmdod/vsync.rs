@@ -36,6 +36,7 @@ unsafe extern "system" fn sync_notify(_context: Pvoid) -> u8 {
     if ctx.is_null() {
         return 0;
     }
+    // SAFETY: CTX was loaded and null-checked immediately above; the stored adapter context stays alive (owned by the adapter) for this callback
     let ctx = unsafe { &*ctx };
     // `DXGKARGCB_NOTIFY_INTERRUPT_DATA` is much larger than the 0x40 bytes of `DxgkArgCbNotifyInterruptData`
     // (the union has many arms and `Flags` follows it), and dxgkrnl reads `Flags` (ValidPhysicalAdapterMask).
@@ -47,9 +48,11 @@ unsafe extern "system" fn sync_notify(_context: Pvoid) -> u8 {
     buf[1] = u64::from(TARGET_ID);
     let data = buf.as_mut_ptr().cast::<DxgkArgCbNotifyInterruptData>();
     if let Some(notify) = ctx.dxgk_interface.dxgk_cb_notify_interrupt {
+        // SAFETY: notify callback from the copied DXGKRNL_INTERFACE, Some-checked immediately above; data is the zeroed stack buffer built above
         unsafe { notify(ctx.dxgk_interface.device_handle, data) };
     }
     if let Some(queue) = ctx.dxgk_interface.dxgk_cb_queue_dpc {
+        // SAFETY: queue-dpc callback from the copied DXGKRNL_INTERFACE, Some-checked immediately above
         unsafe { queue(ctx.dxgk_interface.device_handle) };
     }
     1
@@ -64,9 +67,11 @@ unsafe extern "system" fn timer_dpc(_dpc: Pvoid, _ctx: Pvoid, _a1: Pvoid, _a2: P
     if ctx_raw.is_null() {
         return;
     }
+    // SAFETY: CTX was loaded and null-checked immediately above; the stored adapter context stays alive (owned by the adapter) for this callback
     let ctx = unsafe { &*ctx_raw };
     if let Some(sync) = ctx.dxgk_interface.dxgk_cb_synchronize_execution {
         let mut ret = 0u8;
+        // SAFETY: sync is dxgk_cb_synchronize_execution, Some-checked immediately above; sync_notify runs at DIRQL with this adapter's context
         unsafe {
             sync(
                 ctx.dxgk_interface.device_handle,
@@ -87,7 +92,9 @@ unsafe extern "system" fn timer_dpc(_dpc: Pvoid, _ctx: Pvoid, _a1: Pvoid, _a2: P
         // belong to gate 5 (KMD lead). Under the adapter lock (DISPATCH_LEVEL
         // here, same as `dpc_routine`).
         {
+            // SAFETY: ctx_raw was loaded and null-checked by the caller branch above; mutable access is under the state_lock acquired immediately below
             let ctxm = unsafe { &mut *ctx_raw };
+            // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
             let _guard = unsafe { ctxm.state_lock.lock_at_dpc() };
             ctxm.present_gate.tick_vblank();
         }
@@ -95,6 +102,8 @@ unsafe extern "system" fn timer_dpc(_dpc: Pvoid, _ctx: Pvoid, _a1: Pvoid, _a2: P
 }
 
 /// Starts (`enable`) or stops the 60 Hz display-only VSync timer for `ctx`.
+/// # Safety
+/// ctx is the live adapter context stored by the caller (null-checked by kmdod_control_interrupt); called at PASSIVE_LEVEL.
 pub unsafe fn control(ctx: *mut WddmAdapterContext, enable: bool) {
     klog::record(
         b"KdVsCtl",
@@ -110,10 +119,12 @@ pub unsafe fn control(ctx: *mut WddmAdapterContext, enable: bool) {
         let mut blk = BLOCK.load(Ordering::Acquire);
         if blk.is_null() {
             blk =
+                // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
                 unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, BLOCK_SIZE, NVWIN_POOL_TAG) }.cast();
             if blk.is_null() {
                 return;
             }
+            // SAFETY: blk is the non-null checked pool block immediately above; timer/DPC objects are initialized in place at fixed offsets
             unsafe {
                 KeInitializeTimerEx(blk.add(TIMER_OFF).cast(), 0);
                 KeInitializeDpc(blk.add(DPC_OFF).cast(), timer_dpc, ptr::null_mut());
@@ -123,6 +134,7 @@ pub unsafe fn control(ctx: *mut WddmAdapterContext, enable: bool) {
         CTX.store(ctx, Ordering::Release);
         RUNNING.store(true, Ordering::Release);
         // Relative due time (negative, 100 ns units) 16 ms, period 16 ms (~62 Hz), 1 ms tolerance.
+        // SAFETY: timer/DPC objects were initialized in the checked pool block immediately above; PASSIVE_LEVEL set
         unsafe {
             KeSetCoalescableTimer(
                 blk.add(TIMER_OFF).cast(),
@@ -142,6 +154,7 @@ pub fn stop() {
     RUNNING.store(false, Ordering::Release);
     let blk = BLOCK.load(Ordering::Acquire);
     if !blk.is_null() {
+        // SAFETY: blk was null-checked immediately above; cancel/flush operate on this driver's own timer block
         unsafe {
             KeCancelTimer(blk.add(TIMER_OFF).cast());
             KeFlushQueuedDpcs();
@@ -156,6 +169,7 @@ pub fn free() {
     stop();
     let blk = BLOCK.swap(ptr::null_mut(), Ordering::AcqRel);
     if !blk.is_null() {
+        // SAFETY: blk is this driver's timer block from ExAllocatePool2, freed exactly once on the unload path
         unsafe { ExFreePoolWithTag(blk.cast(), NVWIN_POOL_TAG) };
     }
 }
