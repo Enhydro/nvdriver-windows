@@ -54,6 +54,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/MST_TOPOLOGY_MODEL.md](docs/MST_TOPOLOGY_MODEL.md) — pure MST sideband, VCPI, and routing model.
 - [docs/COLOR_CURSOR_MODEL.md](docs/COLOR_CURSOR_MODEL.md) — pure display 1D LUT/CSC color pipeline and hardware cursor plane model.
 - [docs/IRQ_DEMUX_MODEL.md](docs/IRQ_DEMUX_MODEL.md) — pure GPU interrupt/MSI-X demux, ISR-to-DPC ring, and ControlInterrupt ack model.
+- [docs/DMA_SG_IOMMU_MODEL.md](docs/DMA_SG_IOMMU_MODEL.md) — pure PCIe/IOMMU MDL scatter-gather DMA translation and contiguous page-coalescing model.
 - [docs/SIM_GPU_MODEL.md](docs/SIM_GPU_MODEL.md) — pure deterministic offline fake-GPU / fake-GSP execution oracle (`SimGpuPlatform`).
 - [docs/PRE_GSP_EXEC_MODEL.md](docs/PRE_GSP_EXEC_MODEL.md) — pure Pre-GSP Maxwell..Turing channel, MMU, RAMFC, runlist, and unlock bring-up model.
 - [docs/VIDEO_ENGINE_MODEL.md](docs/VIDEO_ENGINE_MODEL.md) — pure NVENC/NVDEC/OFA capability matrix, session allocator, and unlock-parity model.
