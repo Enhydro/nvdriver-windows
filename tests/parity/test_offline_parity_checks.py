@@ -32,6 +32,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _handoff_structure_check_entry,
     _inf_pci_ids_check_entry,
     _irql_docs_check_entry,
+    _klog_budget_check_entry,
     _kernel_wddm_host_check_entry,
     _klog_tags_check_entry,
     _kmd_readiness_check_entry,
@@ -642,6 +643,20 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
             _rust_crate_hygiene_check_entry(dict(passing, ok=False), 0)["ok"]
         )
 
+    def test_klog_budget_entry_pass_and_fail(self):
+        passing = {
+            "ok": True, "new_violations": [], "violations": 67,
+            "baselined_violations": 67, "baseline_present": True,
+            "totals": {"sites": 450, "files_scanned": 20},
+        }
+        entry = _klog_budget_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "klog_budget_audit")
+        self.assertTrue(entry["ok"], entry)
+        self.assertFalse(_klog_budget_check_entry(dict(passing, new_violations=[{"k": 1}]), 0)["ok"])
+        self.assertFalse(_klog_budget_check_entry(dict(passing, totals={"sites": 10, "files_scanned": 20}), 0)["ok"])
+        self.assertFalse(_klog_budget_check_entry(passing, 1)["ok"])
+        self.assertFalse(_klog_budget_check_entry(dict(passing, ok=False), 0)["ok"])
+
     def test_irql_docs_entry_pass_and_fail(self):
         # Check #26: zero new gaps vs the reviewed baseline.
         passing = {
@@ -733,6 +748,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "kernel_stack_frames_audit",
                 "unsafe_safety_baseline",
                 "test_coverage_baseline",
+                "klog_budget_audit",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")

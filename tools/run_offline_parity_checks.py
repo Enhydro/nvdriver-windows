@@ -629,6 +629,43 @@ def _check_test_coverage_baseline(root: Path) -> Dict[str, object]:
     )
 
 
+def _klog_budget_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the klog pressure budget audit (check #30)."""
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    new_count = report.get("new_violations", 0) if isinstance(report, dict) else 0
+    if isinstance(new_count, list):
+        new_count = len(new_count)
+    sites = totals.get("sites", 0) if isinstance(totals, dict) else 0
+    files = totals.get("files_scanned", 0) if isinstance(totals, dict) else 0
+    ok = (
+        exit_code == 0 and report.get("ok") is True and new_count == 0
+        and isinstance(sites, int) and sites >= 400
+        and isinstance(files, int) and files >= 15
+    )
+    return _entry(
+        "klog_budget_audit", ok,
+        f"files={files} sites={sites} new={new_count}",
+        exit_code,
+        files_scanned=files,
+        sites=sites,
+        violation_count=report.get("violations") if isinstance(report, dict) else None,
+        baselined_count=report.get("baselined_violations") if isinstance(report, dict) else None,
+        new_count=new_count,
+        baseline_present=report.get("baseline_present") if isinstance(report, dict) else None,
+    )
+
+
+def _check_klog_budget(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "klog_budget_audit",
+        "tools/audit_klog_budget.py", _klog_budget_check_entry,
+        extra_argv=[
+            "--baseline", "tools/klog_budget_baseline.json",
+            "--root", str(root),
+        ],
+    )
+
+
 def _docs_links_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
     """Scorecard entry for a parsed docs-links report."""
     broken = report.get("broken_links", []) if isinstance(report, dict) else []
@@ -1189,6 +1226,8 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_unsafe_safety_baseline(repo),
         # Check #29: test-coverage baseline (modules without fuzz/diff tests).
         _check_test_coverage_baseline(repo),
+        # Check #30: klog pressure budget (hot/loop unguarded record sites; may only shrink).
+        _check_klog_budget(repo),
     ]
     return build_scorecard(checks)
 
