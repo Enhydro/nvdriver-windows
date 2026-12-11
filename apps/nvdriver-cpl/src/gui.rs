@@ -51,6 +51,8 @@ pub struct GuiState {
     pub display_audio: Option<DisplayAudioSummary>,
     pub scanout: Option<crate::diagnostics::ScanoutReport>,
     pub display_status: Option<crate::diagnostics::DisplayStatusReport>,
+    pub os_display_modes: Option<crate::display_modes::DisplayModeCatalog>,
+    pub display_mode_query: crate::display_modes::DisplayModeQuerySlot,
     pub mock_backend: bool,
     pub profiles: ProfileSet,
     pub unlocks: Vec<String>,
@@ -60,6 +62,7 @@ pub struct GuiState {
     pub profile_file: Option<PathBuf>,
     pub auto_refresh: bool,
     pub selected_profile_app: Option<String>,
+    pub scroll_offset: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -359,6 +362,14 @@ impl GuiState {
             NavPage::Display => {
                 let mut lines = self.topology.as_ref().map(render_display)
                     .unwrap_or_else(|| vec!["Windows CCD display query unavailable".to_owned()]);
+                if let Some(catalog) = &self.os_display_modes {
+                    lines.push("OS-reported display modes (read-only; no modes synthesized):".to_owned());
+                    lines.extend(catalog.lines());
+                } else if self.display_mode_query.pending() {
+                    lines.push("Enumerating Windows display devices and supported modes…".to_owned());
+                } else {
+                    lines.push("Windows mode list unavailable; no resolutions or refresh rates are assumed.".to_owned());
+                }
                 if let Some(topology) = &self.topology {
                     for source in topology.sources.iter().filter(|source| source.active) {
                         let plan = crate::display::DisplayModePlan {
@@ -405,6 +416,23 @@ impl GuiState {
         PageView {
             title: self.page.title().to_owned(),
             lines,
+        }
+    }
+
+    #[cfg(windows)]
+    fn poll_display_mode_query(&mut self) -> bool {
+        match self.display_mode_query.take() {
+            Some(Ok(catalog)) => {
+                self.os_display_modes = Some(catalog);
+                self.status = "OS display mode list refreshed".to_owned();
+                true
+            }
+            Some(Err(error)) => {
+                self.os_display_modes = None;
+                self.status = format!("Display mode enumeration unavailable: {error}");
+                true
+            }
+            None => false,
         }
     }
 }
@@ -527,6 +555,11 @@ mod win32 {
     const WM_COMMAND: u32 = 0x0111;
     const WM_LBUTTONDOWN: u32 = 0x0201;
     const WM_TIMER: u32 = 0x0113;
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_MOUSEWHEEL: u32 = 0x020a;
+    const WM_SETTINGCHANGE: u32 = 0x001a;
+    const WM_THEMECHANGED: u32 = 0x031a;
+    const WM_DISPLAY_MODE_COMPLETE: u32 = crate::display_modes::WM_DISPLAY_MODE_COMPLETE;
     const GWLP_USERDATA: i32 = -21;
 
     #[repr(C)]
@@ -619,6 +652,10 @@ mod win32 {
             }
             return Err("CreateWindowExW failed".to_owned());
         }
+        let state_window = unsafe { &mut *param.cast::<GuiState>() };
+        if let Err(error) = state_window.display_mode_query.start(hwnd as usize) {
+            state_window.status = error;
+        }
         for (id, label, x) in [
             (100usize, "Next Adapter", 18),
             (101, "Refresh Now", 150),
@@ -670,6 +707,8 @@ mod win32 {
         unsafe {
             ShowWindow(hwnd, 1);
             UpdateWindow(hwnd);
+            SetFocus(hwnd);
+            SetTimer(hwnd, 2, 1000, None);
             if state.auto_refresh {
                 SetTimer(hwnd, 1, 1000, None);
             }
@@ -777,7 +816,26 @@ mod win32 {
                 }
                 0
             }
-            WM_TIMER if !state_ptr.is_null() && unsafe { (*state_ptr).auto_refresh } => {
+            WM_DISPLAY_MODE_COMPLETE if !state_ptr.is_null() => {
+                let state = unsafe { &mut *state_ptr };
+                if state.poll_display_mode_query() {
+                    unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
+                }
+                0
+            }
+            WM_TIMER if !state_ptr.is_null() && wparam == 2 => {
+                let state = unsafe { &mut *state_ptr };
+                state
+                    .display_mode_query
+                    .expire_after(std::time::Duration::from_secs(10));
+                if state.poll_display_mode_query() {
+                    unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
+                }
+                0
+            }
+            WM_TIMER
+                if !state_ptr.is_null() && wparam == 1 && unsafe { (*state_ptr).auto_refresh } =>
+            {
                 let state = unsafe { &mut *state_ptr };
                 with_backend(state.mock_backend, |backend| state.refresh(backend));
                 unsafe {
@@ -793,12 +851,75 @@ mod win32 {
                     if let Some(page) = NavPage::ALL.get(index) {
                         let state = unsafe { &mut *state_ptr };
                         state.page = *page;
+                        state.scroll_offset = 0;
                         if *page == NavPage::ScanoutStatus {
                             with_backend(state.mock_backend, |backend| state.refresh(backend));
                         }
                         unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
                     }
                 }
+                0
+            }
+            WM_KEYDOWN if !state_ptr.is_null() => {
+                let state = unsafe { &mut *state_ptr };
+                let current = NavPage::ALL
+                    .iter()
+                    .position(|page| *page == state.page)
+                    .unwrap_or(0);
+                let next = match wparam as u32 {
+                    0x26 => Some(current.saturating_sub(1)),
+                    0x28 => Some((current + 1).min(NavPage::ALL.len().saturating_sub(1))),
+                    0x0d => Some(current),
+                    0x21 => {
+                        state.scroll_offset = state.scroll_offset.saturating_sub(12);
+                        None
+                    }
+                    0x22 => {
+                        let count = state.render_page().lines.len();
+                        state.scroll_offset = state
+                            .scroll_offset
+                            .saturating_add(12)
+                            .min(count.saturating_sub(16));
+                        None
+                    }
+                    0x24 => {
+                        state.scroll_offset = 0;
+                        None
+                    }
+                    0x23 => {
+                        let count = state.render_page().lines.len();
+                        state.scroll_offset = count.saturating_sub(16);
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(index) = next {
+                    if let Some(page) = NavPage::ALL.get(index) {
+                        state.page = *page;
+                        state.scroll_offset = 0;
+                        unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
+                    }
+                }
+                unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
+                0
+            }
+            WM_MOUSEWHEEL if !state_ptr.is_null() => {
+                let state = unsafe { &mut *state_ptr };
+                let delta = ((wparam >> 16) as u16) as i16;
+                let count = state.render_page().lines.len();
+                state.scroll_offset = if delta > 0 {
+                    state.scroll_offset.saturating_sub(3)
+                } else {
+                    state
+                        .scroll_offset
+                        .saturating_add(3)
+                        .min(count.saturating_sub(16))
+                };
+                unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
+                0
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
                 0
             }
             WM_PAINT if !state_ptr.is_null() => {
@@ -817,7 +938,13 @@ mod win32 {
                 }
                 draw_text(dc, 245, 28, page.title());
                 let view = unsafe { (*state_ptr).render_page() };
-                for (index, line) in view.lines.iter().enumerate() {
+                for (index, line) in view
+                    .lines
+                    .iter()
+                    .skip(unsafe { (*state_ptr).scroll_offset })
+                    .take(16)
+                    .enumerate()
+                {
                     draw_text(dc, 245, 72 + index as i32 * 28, line);
                 }
                 let status = unsafe { (*state_ptr).status.clone() };
@@ -830,6 +957,7 @@ mod win32 {
             WM_DESTROY => {
                 unsafe {
                     KillTimer(hwnd, 1);
+                    KillTimer(hwnd, 2);
                     PostQuitMessage(0);
                 }
                 0
@@ -850,6 +978,8 @@ mod win32 {
     fn draw_text(dc: *mut c_void, x: i32, y: i32, text: &str) {
         let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe {
+            SetTextColor(dc, GetSysColor(8));
+            SetBkMode(dc, 1);
             TextOutW(dc, x, y, wide.as_ptr(), wide.len() as i32);
         }
     }
@@ -903,6 +1033,8 @@ mod win32 {
         fn DefWindowProcW(hwnd: Hwnd, message: u32, wparam: Wparam, lparam: Lparam) -> Lresult;
         fn ShowWindow(hwnd: Hwnd, command: i32) -> i32;
         fn UpdateWindow(hwnd: Hwnd) -> i32;
+        fn SetFocus(hwnd: Hwnd) -> Hwnd;
+        fn GetSysColor(index: i32) -> u32;
         fn GetMessageW(message: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
         fn TranslateMessage(message: *const Msg) -> i32;
         fn DispatchMessageW(message: *const Msg) -> Lresult;
@@ -923,6 +1055,8 @@ mod win32 {
     #[link(name = "gdi32")]
     unsafe extern "system" {
         fn TextOutW(dc: *mut c_void, x: i32, y: i32, text: *const u16, length: i32) -> i32;
+        fn SetTextColor(dc: *mut c_void, color: u32) -> u32;
+        fn SetBkMode(dc: *mut c_void, mode: i32) -> i32;
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -974,6 +1108,43 @@ mod tests {
             .lines
             .iter()
             .any(|line| line.contains("Live KMD lifecycle state: unavailable")));
+    }
+
+    #[test]
+    fn display_page_renders_only_supplied_os_mode_records() {
+        let state = GuiState {
+            page: NavPage::Display,
+            os_display_modes: Some(crate::display_modes::DisplayModeCatalog {
+                adapters: vec![crate::display_modes::DisplayAdapterRecord {
+                    device_name: "DISPLAY1".to_owned(),
+                    description: "Basic Display".to_owned(),
+                    attached: true,
+                    primary: true,
+                    monitors: vec![crate::display_modes::DisplayMonitorRecord {
+                        device_name: "MONITOR1".to_owned(),
+                        description: "Attached panel".to_owned(),
+                        attached: true,
+                        modes: vec![crate::display_modes::DisplayModeRecord {
+                            width: 1600,
+                            height: 900,
+                            bits_per_pixel: 32,
+                            refresh_hz: 60,
+                            orientation: 0,
+                        }],
+                    }],
+                }],
+                errors: Vec::new(),
+            }),
+            ..GuiState::default()
+        };
+        let lines = state.render_page().lines;
+        assert!(lines.iter().any(|line| line.contains("Basic Display")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("1600 x 900 x 32 bpp @ 60 Hz")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("no modes synthesized")));
     }
 
     #[test]
