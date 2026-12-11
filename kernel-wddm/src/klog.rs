@@ -25,7 +25,10 @@ static mut KLOG: KlogBuf = KlogBuf {
     data: [0; KLOG_CAP],
 };
 
+/// # Safety
+/// called once at DriverEntry/adapter init before any other klog use; initializes the static KLOG_LOCK.
 pub unsafe fn init() {
+    // SAFETY: called once from init() before any other klog use
     unsafe { KLOG_LOCK.init() };
     clear();
 }
@@ -33,7 +36,9 @@ pub unsafe fn init() {
 /// Resets the kernel diagnostic log buffer so targeted live traces start clean.
 #[inline(never)]
 pub fn clear() {
+    // SAFETY: lock was initialized at init/AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };
+    // SAFETY: KLOG is this driver's static ring state; the KLOG_LOCK guard immediately above makes this store exclusive
     unsafe {
         KLOG.head = 0;
         KLOG.total = 0;
@@ -92,7 +97,9 @@ pub fn record(tag: &[u8], a: u64, b: u64, c: u64, d: u64) {
         }
         i += 1;
     }
+    // SAFETY: lock was initialized at init/AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };
+    // SAFETY: KLOG is this driver's static ring state; access is under the KLOG_LOCK guard acquired immediately above
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(KLOG) };
     push_bytes_locked(buf, tag);
     push_bytes_locked(buf, b" a=");
@@ -109,7 +116,9 @@ pub fn record(tag: &[u8], a: u64, b: u64, c: u64, d: u64) {
 /// Appends a 64-bit pair line: `<tag> x=0x................ y=0x................\n`.
 #[inline(never)]
 pub fn record_u64x2(tag: &[u8], x: u64, y: u64) {
+    // SAFETY: lock was initialized at init/AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };
+    // SAFETY: KLOG is this driver's static ring state; access is under the KLOG_LOCK guard acquired immediately above
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(KLOG) };
     push_bytes_locked(buf, tag);
     push_bytes_locked(buf, b" x=");
@@ -122,7 +131,9 @@ pub fn record_u64x2(tag: &[u8], x: u64, y: u64) {
 /// Appends a tagged printable ASCII string line: `<tag> <text>\n`.
 #[inline(never)]
 pub fn record_str(tag: &[u8], text: &[u8]) {
+    // SAFETY: lock was initialized at init/AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };
+    // SAFETY: KLOG is this driver's static ring state; access is under the KLOG_LOCK guard acquired immediately above
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(KLOG) };
     push_bytes_locked(buf, tag);
     push_bytes_locked(buf, b" ");
@@ -137,7 +148,9 @@ pub fn record_str(tag: &[u8], text: &[u8]) {
 /// Copies the most recent kernel log bytes (oldest-to-newest) into `out`, returning bytes written.
 #[inline(never)]
 pub fn read_into(out: &mut [u8]) -> usize {
+    // SAFETY: lock was initialized at init/AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };
+    // SAFETY: KLOG is this driver's static ring state; access is under the KLOG_LOCK guard acquired immediately above
     let buf = unsafe { &*core::ptr::addr_of!(KLOG) };
     let used = buf.total.min(KLOG_CAP);
     let n = used.min(out.len());
@@ -159,16 +172,22 @@ pub fn read_into(out: &mut [u8]) -> usize {
 
 /// Flushes the current kernel log to `\SystemRoot\Temp\nvwin_klog.txt` (must be called at PASSIVE_LEVEL).
 #[inline(never)]
+/// # Safety
+/// called at teardown/completion milestones; flushes the initialized klog ring to the dump file; PASSIVE_LEVEL.
 pub unsafe fn flush_to_file() {
     static PATH: [u16; 32] = utf16_path(b"\\SystemRoot\\Temp\\nvwin_klog.txt");
+    // SAFETY: per flush_to_path's contract; PATH is a null-terminated constant in this module
     unsafe { flush_to_path(PATH.as_ptr()) };
 }
 
 /// Flushes the current kernel log to `\SystemRoot\Temp\nvwin_evo_klog.txt`: a separate file so the
 /// scanout-gate records survive the later ring-overwriting `nvwin_klog.txt` flushes (PASSIVE_LEVEL only).
 #[inline(never)]
+/// # Safety
+/// called at Evo gate milestones; flushes the initialized klog ring to the Evo dump file; PASSIVE_LEVEL.
 pub unsafe fn flush_to_evo_file() {
     static PATH: [u16; 36] = utf16_path(b"\\SystemRoot\\Temp\\nvwin_evo_klog.txt");
+    // SAFETY: per flush_to_path's contract; PATH is a null-terminated constant in this module
     unsafe { flush_to_path(PATH.as_ptr()) };
 }
 
@@ -184,6 +203,8 @@ const fn utf16_path<const N: usize>(ascii: &[u8]) -> [u16; N] {
 }
 
 #[inline(never)]
+/// # Safety
+/// path is a null-terminated constant wide string (validated by the flush_to_* callers above); PASSIVE_LEVEL file IO.
 unsafe fn flush_to_path(path: *const u16) {
     use crate::nt::{
         Handle, IoStatusBlock, ObjectAttributes, RtlInitUnicodeString, UnicodeString, ZwClose,
@@ -197,6 +218,7 @@ unsafe fn flush_to_path(path: *const u16) {
     }
 
     let mut ustr = UnicodeString::empty();
+    // SAFETY: path is a null-terminated constant wide string passed by the flush_to_* callers above
     unsafe { RtlInitUnicodeString(&mut ustr, path) };
     let mut oa = ObjectAttributes {
         length: core::mem::size_of::<ObjectAttributes>() as u32,
@@ -208,6 +230,7 @@ unsafe fn flush_to_path(path: *const u16) {
     };
     let mut handle: Handle = core::ptr::null_mut();
     let mut iosb = IoStatusBlock::default();
+    // SAFETY: oa/handle/iosb were initialized immediately above (caller UnicodeString validity per the fn contract); the returned status/handle are checked immediately after
     let st = unsafe {
         ZwCreateFile(
             &mut handle,
@@ -228,12 +251,15 @@ unsafe fn flush_to_path(path: *const u16) {
     }
 
     let (ptr, len) = {
+        // SAFETY: lock was initialized at init/AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _g = unsafe { KLOG_LOCK.lock_raise_to_dpc() };
+        // SAFETY: KLOG is this driver's static ring state; access is under the KLOG_LOCK guard acquired immediately above
         let buf = unsafe { &*core::ptr::addr_of!(KLOG) };
         (buf.data.as_ptr(), buf.total.min(KLOG_CAP))
     };
     if len > 0 {
         let offset: i64 = 0;
+        // SAFETY: ptr/len come from the locked KLOG snapshot immediately above (len <= KLOG_CAP); handle is from the just-succeeded ZwCreateFile
         let _ = unsafe {
             ZwWriteFile(
                 handle,
@@ -248,5 +274,6 @@ unsafe fn flush_to_path(path: *const u16) {
             )
         };
     }
+    // SAFETY: handle comes from the just-succeeded ZwCreateFile above (checked), closed exactly once here
     unsafe { ZwClose(handle) };
 }

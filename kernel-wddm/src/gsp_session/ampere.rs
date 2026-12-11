@@ -63,6 +63,7 @@ static EVO_KICK_RUN: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 fn evo_kick_begin() -> bool {
     use core::sync::atomic::Ordering;
     let first = |name: &[u8]| -> Option<u8> {
+        // SAFETY: per the load_driver_store_* contract (firmware.rs): returns the driver-store image or None; presence is checked by the caller match
         match unsafe { load_driver_store_named(name) } {
             Ok(b) => b.as_slice().first().copied(),
             Err(_) => None,
@@ -80,6 +81,7 @@ fn evo_kick_begin() -> bool {
         klog::record(b"EvoSafe", 3, 0, 0, 0);
         return false;
     }
+    // SAFETY: per store_driver_file_named's contract (firmware.rs): name/data validated inside (<= 64 bytes)
     if !unsafe { crate::firmware::store_driver_file_named(b"nvwin_evo_lock.txt", b"B") } {
         klog::record(b"EvoSafe", 4, 0, 0, 0);
         return false;
@@ -91,6 +93,7 @@ fn evo_kick_begin() -> bool {
 /// Marks the kick run finished (`'D'` in the lock file). Not reached after a hang/crash, which is the point.
 #[inline(never)]
 fn evo_kick_end() {
+    // SAFETY: per store_driver_file_named's contract (firmware.rs): name/data validated inside (<= 64 bytes)
     let ok = unsafe { crate::firmware::store_driver_file_named(b"nvwin_evo_lock.txt", b"D") };
     klog::record(b"EvoSafe", 0x10, u64::from(ok), 0, 0);
 }
@@ -117,6 +120,7 @@ pub enum AmpereBootError {
 
 fn alloc(len: usize) -> Option<DmaAllocation> {
     let n = align_up(len as u64, GSP_PAGE) as usize;
+    // SAFETY: per the DmaAllocation alloc contract (dma.rs); resulting Option is matched immediately below before any use
     unsafe {
         DmaAllocation::alloc_coherent(n, 0xffff_ffff)
             .or_else(|| DmaAllocation::alloc_coherent(n, DEFAULT_DMA_MAX_PHYS))
@@ -125,6 +129,7 @@ fn alloc(len: usize) -> Option<DmaAllocation> {
 
 fn alloc_with(bytes: &[u8]) -> Option<DmaAllocation> {
     let mut d = alloc(bytes.len())?;
+    // SAFETY: per copy_to_dma's contract; d is the fresh DMA allocation above sized at least the copied image length
     unsafe { copy_to_dma(d.as_mut_ptr(), bytes) };
     Some(d)
 }
@@ -289,6 +294,8 @@ impl GspRuntimeSession {
     /// # Safety
     /// PASSIVE_LEVEL; `bar0` must be the live mapping of an Ampere adapter.
     #[inline(never)]
+    /// # Safety
+    /// self is the live session from alloc_uninit; bar0 is the live mapped BAR0; identity/BAR descriptors are the validated StartDevice probe results; PASSIVE_LEVEL.
     pub unsafe fn try_start_ampere(
         &mut self,
         bar0: &mut MappedBar0,
@@ -329,14 +336,17 @@ impl GspRuntimeSession {
         }
 
         // 2: firmware files.
+        // SAFETY: per the load_driver_store_* contract (firmware.rs): returns the driver-store image or None; presence is checked by the caller match
         let Ok(fw_buf) = (unsafe { load_driver_store_gsp(ArchFamily::Ampere) }) else {
             klog::record(TAG, 2, 1, 0, 0);
             return Err(AmpereBootError::NoFirmware);
         };
+        // SAFETY: per the load_driver_store_* contract (firmware.rs): returns the driver-store image or None; presence is checked by the caller match
         let Ok(booter_buf) = (unsafe { load_driver_store_named(b"booter_load_ga10x.bin") }) else {
             klog::record(TAG, 2, 2, 0, 0);
             return Err(AmpereBootError::NoFirmware);
         };
+        // SAFETY: per the load_driver_store_* contract (firmware.rs): returns the driver-store image or None; presence is checked by the caller match
         let Ok(bl_buf) = (unsafe { load_driver_store_named(b"bootloader_ga10x.bin") }) else {
             klog::record(TAG, 2, 3, 0, 0);
             return Err(AmpereBootError::NoFirmware);
@@ -423,6 +433,7 @@ impl GspRuntimeSession {
         let booter_pa = self.ampere_stage_booter(bar0, &booter, booter_blob)?;
 
         // 7: FWSEC-FRTS image from the VBIOS (reads the ROM through the PROM window).
+        // SAFETY: per stage_fwsec's contract (ga10x_frts); the ROM window and FRTS offset were validated by the caller above
         let (fwsec_dma, fwsec) = match unsafe {
             stage_fwsec(
                 bar0,
@@ -545,6 +556,7 @@ impl GspRuntimeSession {
                 let pa = d.phys_addr();
                 radix3
                     .build_page_tables(
+                        // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
                         unsafe { d.as_bytes_mut() },
                         pa,
                         &self.page_runs[..self.image_run_count],
@@ -580,6 +592,7 @@ impl GspRuntimeSession {
             .as_mut()
             .and_then(|d| {
                 booter
+                    // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
                     .patch_signature(blob, unsafe { d.as_bytes_mut() }, idx)
                     .ok()
                     .map(|()| d.phys_addr())
@@ -594,6 +607,7 @@ impl GspRuntimeSession {
         self.wpr_meta_dma = alloc(GSP_PAGE as usize);
         let d = self.wpr_meta_dma.as_mut().ok_or_else(|| fail(9, 1))?;
         let bytes = meta.to_bytes();
+        // SAFETY: per copy_to_dma's contract; d is the fresh DMA allocation above sized at least the copied image length
         unsafe { copy_to_dma(d.as_mut_ptr(), &bytes) };
         Ok(d.phys_addr())
     }
@@ -710,6 +724,7 @@ impl GspRuntimeSession {
         let mut log_seen = false;
         while now_us() < deadline && !done {
             if !log_seen {
+                // SAFETY: d is the live log DMA allocation when Some (map_or otherwise yields 0); its first dword is read volatile
                 let put = self.log_init_dma.as_ref().map_or(0u64, |d| unsafe {
                     ptr::read_volatile(d.as_ptr().cast::<u64>())
                 });
@@ -844,6 +859,7 @@ impl GspRuntimeSession {
             return;
         };
         let p = wm.as_ptr();
+        // SAFETY: p is the signature/bootloader-info DMA allocation base (page-sized, allocated at bring-up); field offsets are within the documented boot-info layout
         let rd = |o: usize| unsafe { ptr::read_volatile(p.add(o).cast::<u64>()) };
         let (wpr, fw, boot, nonwpr, heap) = (rd(0x70), rd(0x88), rd(0x90), rd(0x60), rd(0x78));
         klog::record_u64x2(
@@ -964,22 +980,36 @@ impl GspRuntimeSession {
     ) -> Result<(u64, u64), AmpereBootError> {
         let max = DEFAULT_DMA_MAX_PHYS;
         let log = LIBOS_LOG_BYTES as usize;
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.log_init_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.log_intr_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.log_rm_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.log_mnoc_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.log_dbg_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.log_root_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.log_rmon_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.log_krnl_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
         self.queues = Queues::new(GSP_QUEUE_BYTES);
         self.shm_dma =
+            // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
             unsafe { DmaAllocation::alloc_coherent(self.queues.total_bytes() as usize, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.rmargs_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
         self.rmargs_shared_page_dma =
+            // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
             unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+        // SAFETY: per alloc_uncached's # Safety contract (dma.rs); size validation happens inside
         self.libos_args_dma = unsafe { DmaAllocation::alloc_uncached(GSP_PAGE as usize, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.oom_report_dma = unsafe { DmaAllocation::alloc_coherent(0x4000, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.crash_report_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
 
         let (
@@ -1046,11 +1076,13 @@ impl GspRuntimeSession {
         };
         if self
             .queues
+            // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
             .write_headers_r620(unsafe { shm.as_bytes_mut() }, shm_pa)
             .is_err()
             || self
                 .queues
                 .write_rm_args_r620_ext(
+                    // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
                     unsafe { rmargs.as_bytes_mut() },
                     shm_pa,
                     rmargs_shared_pa,
@@ -1059,6 +1091,7 @@ impl GspRuntimeSession {
                     ucodes_size,
                 )
                 .is_err()
+            // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
             || write_libos3_rmargs_r620_full(unsafe { libos_args.as_bytes_mut() }, &args).is_err()
         {
             klog::record(TAG, 8, 3, 0, 0);
@@ -1073,14 +1106,21 @@ impl GspRuntimeSession {
         use nv_win_core::gpu::ga10x_r570 as r;
         let max = DEFAULT_DMA_MAX_PHYS;
         let log = LIBOS_LOG_BYTES as usize;
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.log_init_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.log_intr_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.log_rm_dma = unsafe { DmaAllocation::alloc_coherent(log, max) };
         self.queues = Queues::new(GSP_QUEUE_BYTES);
         self.shm_dma =
+            // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
             unsafe { DmaAllocation::alloc_coherent(self.queues.total_bytes() as usize, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.rmargs_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+        // SAFETY: per alloc_uncached's # Safety contract (dma.rs); size validation happens inside
         self.libos_args_dma = unsafe { DmaAllocation::alloc_uncached(GSP_PAGE as usize, max) };
+        // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.crash_report_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
         let (Some(li), Some(lt), Some(lr), Some(shm), Some(rma), Some(la), Some(cr)) = (
             self.log_init_dma.as_mut(),
@@ -1095,11 +1135,15 @@ impl GspRuntimeSession {
             return Err(AmpereBootError::Failed);
         };
         let (li_pa, lt_pa, lr_pa) = (li.phys_addr(), lt.phys_addr(), lr.phys_addr());
+        // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
         r::init_log_buffer(unsafe { li.as_bytes_mut() }, li_pa);
+        // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
         r::init_log_buffer(unsafe { lt.as_bytes_mut() }, lt_pa);
+        // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
         r::init_log_buffer(unsafe { lr.as_bytes_mut() }, lr_pa);
         let shm_pa = shm.phys_addr();
         let Some((cmdq, msgq, nr)) = r::init_shm(
+            // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
             unsafe { shm.as_bytes_mut() },
             shm_pa,
             GSP_QUEUE_BYTES as usize,
@@ -1109,6 +1153,7 @@ impl GspRuntimeSession {
         };
         let rma_pa = rma.phys_addr();
         let ok = r::write_rmargs(
+            // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
             unsafe { rma.as_bytes_mut() },
             shm_pa,
             nr as u32,
@@ -1116,6 +1161,7 @@ impl GspRuntimeSession {
             msgq as u64,
         )
         .is_some();
+        // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
         let t = unsafe { la.as_bytes_mut() };
         let ok = ok
             && r::write_libos_entry(t, 0, b"LOGINIT", li_pa, LIBOS_LOG_BYTES).is_some()
@@ -1202,9 +1248,11 @@ impl GspRuntimeSession {
         let Some(shm) = self.shm_dma.as_mut() else {
             return Err(fail(11, 7));
         };
+        // SAFETY: shm is the live shm_dma allocation (Some-checked immediately above); offset is queue-layout math bounded within the allocation
         let dst = unsafe { shm.as_mut_ptr().add(base) };
         let mut i = 0usize;
         while i < n {
+            // SAFETY: dst was computed from shm immediately above; i < n loop guard with n bounded by the checked wire length
             unsafe { ptr::write_volatile(dst.add(i), self.scratch[i]) };
             i += 1;
         }
@@ -1229,6 +1277,7 @@ impl GspRuntimeSession {
         let mut done = false;
         while now_us() < deadline && !done {
             if !log_seen {
+                // SAFETY: d is the live log DMA allocation when Some (map_or otherwise yields 0); its first dword is read volatile
                 let put = self.log_init_dma.as_ref().map_or(0u64, |d| unsafe {
                     ptr::read_volatile(d.as_ptr().cast::<u64>())
                 });
@@ -1242,6 +1291,7 @@ impl GspRuntimeSession {
                 let Some(shm) = self.shm_dma.as_ref() else {
                     return Err(NvStatus::INSUFFICIENT_RESOURCES);
                 };
+                // SAFETY: shm is the live shm_dma allocation (Some-checked immediately above); offsets are queue-layout constants within the allocation
                 unsafe {
                     ptr::read_volatile(
                         shm.as_ptr()
@@ -1259,9 +1309,11 @@ impl GspRuntimeSession {
             let Some(shm) = self.shm_dma.as_ref() else {
                 return Err(NvStatus::INSUFFICIENT_RESOURCES);
             };
+            // SAFETY: shm is the live shm_dma allocation (Some-checked immediately above); offset is queue-layout math bounded within the allocation
             let src = unsafe { shm.as_ptr().add(hdr_off) };
             let mut i = 0usize;
             while i < r::PAGE {
+                // SAFETY: base is the live DMA allocation (shm/scratch source); offsets are bounded by the loop count computed above (<= allocation size)
                 self.scratch[i] = unsafe { ptr::read_volatile(src.add(i)) };
                 i += 1;
             }
@@ -1276,10 +1328,12 @@ impl GspRuntimeSession {
             while p < pages && ((p as usize) + 1) * r::PAGE <= self.scratch.len() {
                 let slot = (rptr + p) % cnt;
                 let o = self.queues.msgq as usize + r::PAGE + slot as usize * r::PAGE;
+                // SAFETY: shm is the live shm_dma allocation (Some-checked immediately above); offset is queue-layout math bounded within the allocation
                 let s = unsafe { shm.as_ptr().add(o) };
                 let mut j = 0usize;
                 while j < r::PAGE {
                     self.scratch[p as usize * r::PAGE + j] =
+                        // SAFETY: s points into the live shm allocation at a queue-layout offset; j is bounded by the message-length loop above
                         unsafe { ptr::read_volatile(s.add(j)) };
                     j += 1;
                 }
@@ -1766,6 +1820,7 @@ impl GspRuntimeSession {
             return false;
         };
         {
+            // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
             let buf = unsafe { dma.as_bytes_mut() };
             let mut i = 0usize;
             while i < words.len() {
@@ -2151,21 +2206,25 @@ impl GspRuntimeSession {
         self.ampere_evo_classes(bar0, client, device, win_mask, nheads);
         let root_ok = self.ampere_evo_root(bar0, client, device);
         let heads_before = self.ampere_evo_head_readback(bar0, client, 0);
+        // SAFETY: called at Evo gate milestones; flushes the initialized klog ring to the Evo dump file
         unsafe { klog::flush_to_evo_file() };
         if gate < 2 || !root_ok {
             return;
         }
         if !self.ampere_evo_core_alloc(bar0, client, ic, isub) {
+            // SAFETY: called at Evo gate milestones; flushes the initialized klog ring to the Evo dump file
             unsafe { klog::flush_to_evo_file() };
             return;
         }
         let win = self.ampere_evo_window_alloc(bar0, client, ic, isub, win_mask);
+        // SAFETY: called at Evo gate milestones; flushes the initialized klog ring to the Evo dump file
         unsafe { klog::flush_to_evo_file() };
         // A kick (gate >= 3) changes display state: it needs an active head to compare against / restore.
         if gate < 3 || heads_before == 0 || !evo_kick_begin() {
             if gate >= 3 && heads_before == 0 {
                 klog::record(b"EvoSafe", 5, 0, 0, 0);
             }
+            // SAFETY: called at Evo gate milestones; flushes the initialized klog ring to the Evo dump file
             unsafe { klog::flush_to_evo_file() };
             return;
         }
@@ -2179,6 +2238,7 @@ impl GspRuntimeSession {
             (&upd[..1], 1, 0x10)
         };
         let core_ok = self.ampere_evo_kick(bar0, cs, 0x68_0000, false, words);
+        // SAFETY: called at Evo gate milestones; flushes the initialized klog ring to the Evo dump file
         unsafe { klog::flush_to_evo_file() };
         if core_ok {
             if let Some(inst) = win {
@@ -2189,11 +2249,13 @@ impl GspRuntimeSession {
                     true,
                     words,
                 );
+                // SAFETY: called at Evo gate milestones; flushes the initialized klog ring to the Evo dump file
                 unsafe { klog::flush_to_evo_file() };
             }
         }
         evo_kick_end();
         self.ampere_evo_head_readback(bar0, client, 1);
+        // SAFETY: called at Evo gate milestones; flushes the initialized klog ring to the Evo dump file
         unsafe { klog::flush_to_evo_file() };
     }
 
@@ -2358,6 +2420,7 @@ impl GspRuntimeSession {
             return;
         };
         {
+            // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
             let buf = unsafe { dma.as_bytes_mut() };
             buf[0..4].copy_from_slice(&((1u32 << 18) | 0x200).to_le_bytes());
             buf[4..8].copy_from_slice(&1u32.to_le_bytes());
@@ -2407,6 +2470,7 @@ impl GspRuntimeSession {
         };
         let words: [u32; 2] = [(1 << 18) | 0x200, 1];
         {
+            // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
             let buf = unsafe { dma.as_bytes_mut() };
             let mut i = 0usize;
             while i < words.len() {
@@ -2811,6 +2875,7 @@ impl GspRuntimeSession {
     fn ampere_wpr_teardown(&mut self, bar0: &mut MappedBar0) -> bool {
         use nv_win_core::gpu::ga10x_boot::{booter_unload, run_fwsec_sb};
         let Ok((sb_dma, sb)) =
+            // SAFETY: per stage_fwsec's contract (ga10x_frts); the ROM window and FRTS offset were validated by the caller above
             (unsafe { stage_fwsec(bar0, 0, nv_win_core::gpu::ga10x_fwsec::CMD_SB) })
         else {
             klog::record(b"AmpUnlSb", 1, 0, 0, 0);
@@ -2828,6 +2893,7 @@ impl GspRuntimeSession {
         if r.is_err() {
             return false;
         }
+        // SAFETY: per the load_driver_store_* contract (firmware.rs): returns the driver-store image or None; presence is checked by the caller match
         let Ok(buf) = (unsafe { load_driver_store_named(b"booter_unload_ga10x.bin") }) else {
             klog::record(b"AmpUnlBu", 1, 0, 0, 0);
             return false;
@@ -2885,6 +2951,7 @@ impl GspRuntimeSession {
             let Some(shm) = self.shm_dma.as_ref() else {
                 return Err(NvStatus::INSUFFICIENT_RESOURCES);
             };
+            // SAFETY: shm is the live shm_dma allocation (Some-checked immediately above); offsets are queue-layout constants within the allocation
             let wptr = unsafe {
                 ptr::read_volatile(
                     shm.as_ptr()
@@ -2899,8 +2966,10 @@ impl GspRuntimeSession {
             }
             let mut i = 0usize;
             let base = self.queues.msgq as usize + r::PAGE + rptr as usize * r::PAGE;
+            // SAFETY: shm is the live shm_dma allocation (Some-checked immediately above); offset is queue-layout math bounded within the allocation
             let src = unsafe { shm.as_ptr().add(base) };
             while i < r::PAGE {
+                // SAFETY: base is the live DMA allocation (shm/scratch source); offsets are bounded by the loop count computed above (<= allocation size)
                 self.scratch[i] = unsafe { ptr::read_volatile(src.add(i)) };
                 i += 1;
             }
@@ -2912,10 +2981,12 @@ impl GspRuntimeSession {
             let mut p = 1u32;
             while p < pages && ((p as usize) + 1) * r::PAGE <= self.scratch.len() {
                 let o = self.queues.msgq as usize + r::PAGE + ((rptr + p) % cnt) as usize * r::PAGE;
+                // SAFETY: shm is the live shm_dma allocation (Some-checked immediately above); offset is queue-layout math bounded within the allocation
                 let s = unsafe { shm.as_ptr().add(o) };
                 let mut j = 0usize;
                 while j < r::PAGE {
                     self.scratch[p as usize * r::PAGE + j] =
+                        // SAFETY: s points into the live shm allocation at a queue-layout offset; j is bounded by the message-length loop above
                         unsafe { ptr::read_volatile(s.add(j)) };
                     j += 1;
                 }
