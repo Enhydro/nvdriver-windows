@@ -19,6 +19,7 @@ use nv_win_core::gpu::ga10x_wpr_meta::{
     self as wm, clamp_heap_to_prescrubbed, compute_layout, fw_heap_size, fw_heap_size_r570,
     read_hw_fb_inputs, LayoutInputs, WprMetaV1,
 };
+use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
 use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
 use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 
@@ -2613,7 +2614,13 @@ impl GspRuntimeSession {
     fn ampere_display_probe(&mut self, bar0: &mut MappedBar0) {
         let gate = evo_gate();
         let (ic, isub) = (self.static_info.internal_client, self.internal_subdevice);
-        if gate >= 2 {
+        if matches!(
+            action_for_gate(gate),
+            EvoGateAction::AllocateChannels
+                | EvoGateAction::NopKick
+                | EvoGateAction::LegacyBareUpdate
+                | EvoGateAction::LegacyExperiment
+        ) {
             self.ampere_display_instance_memory_setup(bar0, ic, isub);
         } else {
             klog::record(b"AmpDspIns", u64::MAX, 0, 0, 0);
@@ -2695,10 +2702,26 @@ impl GspRuntimeSession {
             u64::from(nheads),
             u64::from(nchan),
         );
-        if gate == 9 {
-            self.ampere_core_channel_legacy(bar0, CLIENT, ic, isub);
-        } else if gate >= 1 {
-            self.ampere_evo_gates(bar0, CLIENT, DEVICE, ic, isub, gate, win_mask, nheads);
+        match action_for_gate(gate) {
+            EvoGateAction::LegacyExperiment => {
+                self.ampere_core_channel_legacy(bar0, CLIENT, ic, isub);
+            }
+            EvoGateAction::Probe
+            | EvoGateAction::AllocateChannels
+            | EvoGateAction::NopKick
+            | EvoGateAction::LegacyBareUpdate => {
+                self.ampere_evo_gates(bar0, CLIENT, DEVICE, ic, isub, gate, win_mask, nheads);
+            }
+            EvoGateAction::DpTrainingDenied => {
+                // Gate 4a selector is deliberately deny-only pending an audited AUX-only executor.
+                // This branch is before channel allocation and has no EVO method or RM write path.
+                klog::record(b"Evo4a", 1, 0, 0, 0);
+            }
+            EvoGateAction::Off | EvoGateAction::Unsupported => {
+                if gate != 0 {
+                    klog::record(b"EvoGate", u64::from(gate), u64::MAX, 0, 0);
+                }
+            }
         }
         // DP capability lookup needs the SOR index returned by OR_GET_INFO. This path does not
         // assign a SOR, so defer DP_GET_CAPS until the read-only OR result is wired through here.

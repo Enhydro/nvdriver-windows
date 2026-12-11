@@ -28,6 +28,14 @@
 
 **[A]** The open nvkms path this mirrors programs link config through `DP_CTRL` (`SET_LANE_COUNT | SET_LINK_BW`, `nvkms-evo.c:9470+`) with a force-retry on failure, and reads DPCD through `DP_AUXCH_CTRL` with a 0-based request size (`nvkms-rm.c:1466+`). The KMD executes the plan's steps with live AUX readbacks; the plan itself never touches hardware. **[A]**
 
+## Gate-4a AUX-only readiness audit
+
+**[A]** The current `dp_train_sequence` is **not** safe to wire into gate 4a as a whole. Its emitted attempts contain `TrainStep::DpCtrlSetLink` and also DPCD link-configuration writes (`0x100`/`0x101`); its `ExpectTrained` step calls for an RM GET_LINK_CONFIG readback. The public `ctrl0073dp.h` contract describes DP_CTRL as source link configuration and says link training has already occurred, so that step is outside the AUX-only gate. Whether the sink-side DPCD configuration writes are allowed must be decided from the public DP sequence and the user's restriction before implementation; this audit does not silently treat them as training-pattern writes. The pure planner remains useful for broader modeset design, but it is not an execution authorization.
+
+**[A]** Gate selector `5` (operator stage “4a”) is deny-only in `kernel-wddm/src/gsp_session/ampere.rs`: it records `Evo4a` and returns without calling the channel allocator or `ampere_evo_gates`. The shared `evo_gate_model::action_for_gate` policy maps only `5` to `DpTrainingDenied`; selectors `6`–`8` fail closed as `Unsupported`. Its unit test proves selector 5 does not select probe, channel-allocation, kick, or UPDATE actions. No RM AUX write, EVO method, channel allocation, UPDATE, or training is executed by selector 5.
+
+**[A]** A future executor needs a separate bounded step model whose permitted effects are explicit. Start with AUX DPCD reads, public-spec-required training-pattern/lane-adjustment writes, and subsequent AUX status reads. Any sink link-configuration write needs its own evidence that it is allowed by the AUX-only restriction; do not add it by inheriting the existing planner. Before wiring, audit every step against the public DP specification plus Linux DRM/nouveau source, prove the executor cannot construct any RM DP_CTRL/source-link-config call, and test that selector 5 cannot reach channel allocation or EVO/UPDATE. No gate-4a VM run is authorized by this source audit.
+
 ## Tests
 
 **[A]** Hand-built `[A]` vectors: gcc-ground-truth size/layout asserts for all nine structs, encode/decode round-trips with spot-checked offsets, count-guard and bad-length rejections, a fuzz loop feeding arbitrary bytes (lengths 0..=96, LCG) to every decoder plus re-encode of anything that decodes, the 1080p60 golden ladder (`HBR2 x1` first), the 4K60 first-try (`HBR2 x4`), a no-bandwidth fail-closed plan, an all-fail fallback walk terminating at `Abort`, `DP_CTRL` word encoding against the header bit positions, and determinism. **[A]**
