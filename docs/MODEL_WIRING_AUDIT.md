@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
+Totals: 53 models — WIRED 2, PARTIAL 17, UNWIRED 34.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -47,6 +47,7 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 | `hw_queue_model` | `gpu::hw_queue_model` | UNWIRED | 63 | 0% | 0 |
 | `irq_demux_model` | `gpu::irq_demux_model` | UNWIRED | 105 | 0% | 0 |
 | `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
+| `modeset_matrix_model` | `gpu::display::modeset_matrix_model` | UNWIRED | 25 | 0% | 0 |
 | `mpo_model` | `gpu::display::mpo_model` | PARTIAL | 34 | 3% | 1 |
 | `mst_topology_model` | `gpu::display::mst_topology_model` | PARTIAL | 49 | 6% | 3 |
 | `nop_kick_model` | `gpu::nop_kick_model` | UNWIRED | 15 | 0% | 0 |
@@ -437,6 +438,13 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 
 - Source: `src/nvidia/src/gpu/display/mode_list.rs` (`gpu::display::mode_list`)
 - Public surface: 14 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `modeset_matrix_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/modeset_matrix_model.rs` (`gpu::display::modeset_matrix_model`)
+- Public surface: 25 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
