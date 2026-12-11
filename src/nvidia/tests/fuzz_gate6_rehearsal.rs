@@ -4,7 +4,7 @@
 use nv_win_core::gpu::display::flip_chain_model::FlipTiming;
 use nv_win_core::gpu::display::gate6_rehearsal::{
     FlipChainAdapter, Gate6Rehearsal, PlatformError, RehearsalOutcome, RehearsalPlatform,
-    ScriptStep, PANEL_DISPLAY_ID,
+    ScriptStep,
 };
 use nv_win_core::gpu::vidmm_model::{SegmentConfig, SegmentKind};
 
@@ -95,7 +95,7 @@ fn boot() -> Gate6Rehearsal<FakePlatform, FlipChainAdapter> {
             channels: 0,
             mapped: false,
         },
-        FlipChainAdapter::new(0, PANEL_DISPLAY_ID, 2, timing(), 0xbeef_0001).unwrap(),
+        FlipChainAdapter::new(0, 2, timing(), 0xbeef_0001).unwrap(),
         segments(),
         0x1_0000_0000,
         0x1_0000_0000,
@@ -117,7 +117,7 @@ fn fuzz_random_scripts_hold_exactly_once_and_leak_invariants() {
         let mut next_id = 1u64;
         let steps = rng.below(10);
         for _ in 0..steps {
-            match rng.below(8) {
+            match rng.below(10) {
                 0 => {
                     script.push(ScriptStep::Present { token: next_id });
                     next_id += 1;
@@ -146,6 +146,8 @@ fn fuzz_random_scripts_hold_exactly_once_and_leak_invariants() {
                         pixel_clock_khz: 74_250,
                     },
                 }),
+                7 => script.push(ScriptStep::PowerCycleD3),
+                8 => script.push(ScriptStep::RestartAfterTdr),
                 _ => script.push(ScriptStep::Vblank),
             }
         }
@@ -159,9 +161,9 @@ fn fuzz_random_scripts_hold_exactly_once_and_leak_invariants() {
             "script {script:?}"
         );
         if rep.outstanding_token.is_some() {
-            assert_eq!(
-                rep.flips_completed + 1,
-                rep.flips_submitted,
+            // Outstanding token plus drain-cancelled tokens account for the gap.
+            assert!(
+                rep.flips_completed < rep.flips_submitted,
                 "script {script:?}"
             );
         }

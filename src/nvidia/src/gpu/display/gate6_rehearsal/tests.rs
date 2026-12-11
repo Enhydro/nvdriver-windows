@@ -65,7 +65,7 @@ fn timing_1080p60() -> FlipTiming {
 }
 
 fn adapter() -> FlipChainAdapter {
-    FlipChainAdapter::new(0, PANEL_DISPLAY_ID, 2, timing_1080p60(), 0xbeef_0001).unwrap()
+    FlipChainAdapter::new(0, 2, timing_1080p60(), 0xbeef_0001).unwrap()
 }
 
 fn boot() -> Gate6Rehearsal<FakePlatform, FlipChainAdapter> {
@@ -251,4 +251,87 @@ fn determinism_two_runs_identical() {
     let a = boot().run_script(&script);
     let b = boot().run_script(&script);
     assert_eq!(a, b);
+}
+
+#[test]
+fn stop_is_terminal_restart_and_submit_refused() {
+    let mut r = boot();
+    let rep = r.run_script(&[
+        ScriptStep::Present { token: 1 },
+        ScriptStep::Vblank,
+        ScriptStep::WaitToken,
+        ScriptStep::Present { token: 2 },
+        ScriptStep::Stop,
+    ]);
+    assert_eq!(
+        rep.outcome,
+        RehearsalOutcome::Failed {
+            step: ScriptStep::Stop
+        }
+    );
+    assert_eq!(rep.flips_completed, 1);
+    assert_eq!(rep.rollback_terminal, Some(Terminal::Clean));
+    // Terminal: restart refused, further submits/vblanks refuse, and
+    // the first-failure outcome stays Stop. Fresh chain required:
+    // PowerCycleD3 (fresh chain at D0) is the recovery path.
+    let rep2 = r.run_script(&[
+        ScriptStep::RestartAfterTdr,
+        ScriptStep::Present { token: 3 },
+        ScriptStep::Vblank,
+        ScriptStep::WaitToken,
+    ]);
+    assert_eq!(rep2.flips_submitted, 2); // refused submit never counted
+    assert_eq!(rep2.flips_completed, 1);
+    let rep3 = r.run_script(&[
+        ScriptStep::PowerCycleD3,
+        ScriptStep::Present { token: 4 },
+        ScriptStep::Vblank,
+        ScriptStep::WaitToken,
+        ScriptStep::Teardown,
+    ]);
+    assert_eq!(rep3.outcome, RehearsalOutcome::Complete);
+    assert_eq!(rep3.flips_completed, 2);
+    assert!(!rep3.backing_held);
+    assert_eq!(rep3.channels_live_end, 0);
+}
+
+#[test]
+fn d3_power_cycle_mid_stream_recovers_with_fresh_chain() {
+    let mut r = boot();
+    let rep = r.run_script(&[
+        ScriptStep::Present { token: 1 },
+        ScriptStep::Vblank,
+        ScriptStep::WaitToken,
+        ScriptStep::Present { token: 2 },
+        ScriptStep::CursorMove { x: 3, y: 4 },
+        ScriptStep::PowerCycleD3,
+        ScriptStep::Present { token: 3 },
+        ScriptStep::Vblank,
+        ScriptStep::WaitToken,
+        ScriptStep::Teardown,
+    ]);
+    assert_eq!(rep.outcome, RehearsalOutcome::Complete);
+    assert_eq!(rep.flips_submitted, 3);
+    assert_eq!(rep.flips_completed, 2); // token 2 drained-cancelled at D3, not flipped
+    assert_eq!(rep.cursor_dropped, 1);
+    assert_eq!(rep.outstanding_token, None);
+    assert_eq!(rep.channels_live_end, 0);
+    assert!(!rep.backing_held);
+}
+
+#[test]
+fn tdr_restart_recovers_same_chain() {
+    let mut r = boot();
+    let rep = r.run_script(&[
+        ScriptStep::Present { token: 1 },
+        ScriptStep::Tdr,
+        ScriptStep::RestartAfterTdr,
+        ScriptStep::Present { token: 2 },
+        ScriptStep::Vblank,
+        ScriptStep::WaitToken,
+        ScriptStep::Teardown,
+    ]);
+    assert_eq!(rep.flips_submitted, 2);
+    assert_eq!(rep.flips_completed, 1); // only token 2 flipped
+    assert_eq!(rep.rollback_terminal, Some(Terminal::Clean));
 }

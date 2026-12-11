@@ -14,7 +14,7 @@ use nv_win_core::gpu::display::first_modeset_model::{
 use nv_win_core::gpu::display::flip_chain_model::FlipTiming;
 use nv_win_core::gpu::display::gate6_rehearsal::{
     FlipChainAdapter, Gate6Rehearsal, PlatformError, RehearsalOutcome, RehearsalPlatform,
-    ScriptStep, PANEL_DISPLAY_ID, VBLANK_PERIOD_US,
+    ScriptStep, VBLANK_PERIOD_US,
 };
 use nv_win_core::gpu::gmmu_ga10x::{EntryWrite, MapAttr, PageSize, PdeAperture};
 use nv_win_core::gpu::sim_gpu_model::SimGpuDevice;
@@ -142,8 +142,7 @@ fn boot_rehearsal<'a>(
         PdeAperture::SystemCoherent,
     )
     .unwrap();
-    let adapter =
-        FlipChainAdapter::new(0, PANEL_DISPLAY_ID, 2, timing_1080p60(), 0xbeef_0001).unwrap();
+    let adapter = FlipChainAdapter::new(0, 2, timing_1080p60(), 0xbeef_0001).unwrap();
     Gate6Rehearsal::boot(
         SimAdapter { sim, channels: 0 },
         adapter,

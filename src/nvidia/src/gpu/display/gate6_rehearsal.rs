@@ -28,8 +28,8 @@
 
 use super::evo_window::{self, XrgbSurface};
 use super::flip_chain_model::{
-    DrainReason, FlipChain, FlipChainError, FlipOutcome, FlipSubmit, FlipTiming, HardwareVblank,
-    SyncMode,
+    DrainReason, FlipChain, FlipChainBatch, FlipChainError, FlipChainOutcome, FlipSubmit,
+    FlipTiming, HardwareVblank, SyncMode,
 };
 use super::gate5_rollback_model::{self, ForwardFailure, ForwardStep, RollbackConfig, Terminal};
 use super::present_model::{PresentFormat, ScanoutSession};
@@ -94,6 +94,10 @@ pub trait FlipChainSeam {
     /// Mode change at new raster totals (no flip outstanding).
     fn retime(&mut self, timing: FlipTiming) -> Result<(), FlipChainError>;
     fn invalid_events(&self) -> u64;
+    /// Restart a TDR-drained chain (refused after Stop: fresh chain only).
+    fn restart_after_tdr(&mut self) -> Result<(), FlipChainError>;
+    /// Replace with a fresh chain (D3 power-cycle D0 re-entry).
+    fn reset_fresh(&mut self) -> Result<(), FlipChainError>;
     /// Dwords written by the last ProgramFlip window-stream encode.
     fn programmed_dwords(&self) -> usize;
 }
@@ -109,6 +113,8 @@ pub struct FlipChainAdapter {
     iso_ctx_dma: u32,
     timing: FlipTiming,
     enabled: bool,
+    expected_address: u64,
+    local_invalid: u64,
     completed: [Option<(u64, bool)>; MAX_COMPLETED],
     completed_len: usize,
     last_program_dwords: usize,
@@ -117,32 +123,33 @@ pub struct FlipChainAdapter {
 impl FlipChainAdapter {
     pub fn new(
         head: u8,
-        target_id: u32,
         num_buffers: usize,
         timing: FlipTiming,
         iso_ctx_dma: u32,
     ) -> Result<Self, FlipChainError> {
         Ok(Self {
-            chain: FlipChain::new(head, target_id, num_buffers, timing)?,
+            chain: FlipChain::new(head, num_buffers, timing)?,
             head,
             iso_ctx_dma,
             timing,
             enabled: true,
+            expected_address: 0,
+            local_invalid: 0,
             completed: [None; MAX_COMPLETED],
             completed_len: 0,
             last_program_dwords: 0,
         })
     }
 
-    fn process_batch(&mut self, batch: &super::flip_chain_model::FlipBatch) -> u32 {
+    fn process_batch(&mut self, batch: &FlipChainBatch) -> u32 {
         let mut notifies = 0u32;
         let mut i = 0;
         while i < batch.len {
             match batch.get(i) {
-                Some(FlipOutcome::NotifyVsync { .. }) => {
+                Some(FlipChainOutcome::NotifyVsync { .. }) => {
                     notifies = notifies.saturating_add(1);
                 }
-                Some(FlipOutcome::Complete(c)) => {
+                Some(FlipChainOutcome::Complete(c)) => {
                     if self.completed_len < MAX_COMPLETED {
                         if let Some(slot) = self.completed.get_mut(self.completed_len) {
                             *slot = Some((
@@ -153,7 +160,7 @@ impl FlipChainAdapter {
                         }
                     }
                 }
-                Some(FlipOutcome::ProgramFlip {
+                Some(FlipChainOutcome::ProgramFlip {
                     address,
                     pitch_bytes,
                     ..
@@ -206,6 +213,7 @@ impl FlipChainSeam for FlipChainAdapter {
         address: u64,
         pitch_bytes: u32,
     ) -> Result<u64, FlipChainError> {
+        self.expected_address = address;
         self.chain.submit(FlipSubmit {
             buffer,
             address,
@@ -221,9 +229,9 @@ impl FlipChainSeam for FlipChainAdapter {
             return Ok(0);
         }
         let batch = self.chain.on_hardware_vblank(HardwareVblank {
-            ts: ts_us,
+            ts_ns: ts_us,
             vsync_boundary: true,
-            irq: IrqWorkEvent::DisplayHeadVblank { head: self.head },
+            proven_address: self.expected_address,
         })?;
         Ok(self.process_batch(&batch))
     }
@@ -232,10 +240,14 @@ impl FlipChainSeam for FlipChainAdapter {
         if !self.enabled {
             return Ok(0);
         }
+        if irq.to_vblank_head() != Some(self.head) {
+            self.local_invalid = self.local_invalid.saturating_add(1);
+            return Err(FlipChainError::NotHardwareVblank);
+        }
         let batch = self.chain.on_hardware_vblank(HardwareVblank {
-            ts: ts_us,
+            ts_ns: ts_us,
             vsync_boundary: true,
-            irq,
+            proven_address: self.expected_address,
         })?;
         Ok(self.process_batch(&batch))
     }
@@ -282,7 +294,22 @@ impl FlipChainSeam for FlipChainAdapter {
     }
 
     fn invalid_events(&self) -> u64 {
-        self.chain.counters().invalid_events
+        self.chain
+            .counters()
+            .invalid_events
+            .saturating_add(self.local_invalid)
+    }
+
+    fn restart_after_tdr(&mut self) -> Result<(), FlipChainError> {
+        self.chain.restart_after_tdr()
+    }
+
+    fn reset_fresh(&mut self) -> Result<(), FlipChainError> {
+        self.chain = FlipChain::new(self.head, 2, self.timing)?;
+        self.completed = [None; MAX_COMPLETED];
+        self.completed_len = 0;
+        self.expected_address = 0;
+        Ok(())
     }
 
     fn programmed_dwords(&self) -> usize {
@@ -315,6 +342,10 @@ pub enum ScriptStep {
     Disable,
     /// Re-enable the vblank source.
     Enable,
+    /// Restart a TDR-drained chain (refused after Stop).
+    RestartAfterTdr,
+    /// D3 power cycle: drain(Stop) + release, fresh chain, re-boot at D0.
+    PowerCycleD3,
     /// Release backing + unregister channel (leak check point).
     Teardown,
 }
@@ -368,7 +399,11 @@ pub struct Gate6Rehearsal<P: RehearsalPlatform, F: FlipChainSeam> {
     vblank_ticks: u32,
     virtual_time_us: u64,
     surface_va: u64,
+    iso_base: u64,
     pitch_bytes: u32,
+    width_px: u16,
+    height_px: u16,
+    size_bytes: u64,
     cursor_pending: bool,
     cursor_applied: u32,
     cursor_dropped: u32,
@@ -444,7 +479,11 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
                         vblank_ticks: 0,
                         virtual_time_us: 0,
                         surface_va,
+                        iso_base,
                         pitch_bytes,
+                        width_px,
+                        height_px,
+                        size_bytes,
                         cursor_pending: false,
                         cursor_applied: 0,
                         cursor_dropped: 0,
@@ -624,8 +663,40 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
                     }
                     let rb = self.rollback_report();
                     rollback_terminal = Some(rb.terminal);
-                    outcome = RehearsalOutcome::Failed { step };
-                    break;
+                    if matches!(outcome, RehearsalOutcome::Complete) {
+                        outcome = RehearsalOutcome::Failed { step };
+                    }
+                    // Continue: subsequent steps observe the terminal
+                    // drain state (submit/vblank/restart all refuse).
+                }
+                ScriptStep::RestartAfterTdr => {
+                    if self.flip_chain.restart_after_tdr().is_err()
+                        && matches!(outcome, RehearsalOutcome::Complete)
+                    {
+                        outcome = RehearsalOutcome::Failed { step };
+                    }
+                }
+                ScriptStep::PowerCycleD3 => {
+                    // D3: drain(Stop) everything, release the backing,
+                    // then a FRESH chain + re-boot at D0 (Stop is
+                    // terminal for the old chain instance).
+                    let _ = self
+                        .flip_chain
+                        .drain(self.virtual_time_us, DrainReason::Stop);
+                    self.drain_completions();
+                    if self.waiter_token.is_some() {
+                        self.waiter_token = None;
+                    }
+                    if self.cursor_pending {
+                        self.cursor_pending = false;
+                        self.cursor_dropped = self.cursor_dropped.saturating_add(1);
+                    }
+                    self.teardown();
+                    let fresh = self.flip_chain.reset_fresh().is_ok();
+                    let reborn = fresh && self.reboot().is_ok();
+                    if !reborn && matches!(outcome, RehearsalOutcome::Complete) {
+                        outcome = RehearsalOutcome::Failed { step };
+                    }
                 }
                 ScriptStep::Disable => {
                     self.flip_chain.set_enabled(false);
@@ -660,6 +731,54 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
             cursor_dropped: self.cursor_dropped,
             invalid_events: self.flip_chain.invalid_events(),
             programmed_dwords: self.flip_chain.programmed_dwords(),
+        }
+    }
+
+    /// Re-establish channel + backing after teardown (D3 -> D0).
+    fn reboot(&mut self) -> Result<(), ScanoutBackingError> {
+        let mut paging = PagingPlan::empty();
+        self.platform
+            .register_channel()
+            .map_err(|_| ScanoutBackingError::InvalidSize)?;
+        let backing = {
+            let mut mapper = |va: u64, pa: u64, size: u64| {
+                self.platform
+                    .map_surface(va, pa, size)
+                    .map_err(|_| super::scanout_backing::MapError::OutOfRange)
+            };
+            back_scanout_surface(
+                &mut self.vidmm,
+                &mut self.session,
+                0,
+                1,
+                self.surface_va,
+                self.iso_base,
+                self.pitch_bytes,
+                self.width_px,
+                self.height_px,
+                self.size_bytes,
+                &mut paging,
+                &mut mapper,
+            )
+        };
+        match backing {
+            Ok(b) => {
+                let reg = self
+                    .flip_chain
+                    .register_buffer(0, b)
+                    .and_then(|()| self.flip_chain.register_buffer(1, b))
+                    .and_then(|()| self.flip_chain.note_resident(0, true))
+                    .and_then(|()| self.flip_chain.note_resident(1, true));
+                match reg {
+                    Ok(()) => {
+                        self.backing = Some(b);
+                        self.next_buffer = 0;
+                        Ok(())
+                    }
+                    Err(_) => Err(ScanoutBackingError::InvalidSize),
+                }
+            }
+            Err(e) => Err(e),
         }
     }
 
