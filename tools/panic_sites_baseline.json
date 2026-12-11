@@ -1,106 +1,6 @@
 {
   "sites": [
     {
-      "file": "apps/nvdriver-cpl/src/backend.rs",
-      "kind": "copy_from_slice",
-      "text": "packet[payload_start..payload_start + payload_size].copy_from_slice(initial_payload);"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/backend.rs",
-      "kind": "index_overflow",
-      "text": "packet[payload_start..payload_start + payload_size].copy_from_slice(initial_payload);"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/backend.rs",
-      "kind": "slice",
-      "text": "String::from_utf8_lossy(&bytes[..end]).into_owned()"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/cli.rs",
-      "kind": "index",
-      "text": "filtered.push(args[index].clone());"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/cli.rs",
-      "kind": "index",
-      "text": "if args[index] == \"--json\" {"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/cli.rs",
-      "kind": "index",
-      "text": "} else if args[index] == \"--out\" {"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/cli.rs",
-      "kind": "index",
-      "text": "} else if args[index] == \"--profile-file\" {"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/gui.rs",
-      "kind": "index",
-      "text": ".set_global(key, values[next])"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/gui.rs",
-      "kind": "index",
-      "text": "self.selected_profile_app = Some(apps[index].to_owned());"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/gui.rs",
-      "kind": "index",
-      "text": "state.select_adapter(state.adapters[next].adapter_id, backend);"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/profiles.rs",
-      "kind": "index_overflow",
-      "text": "let section = parse_section(&line[1..line.len() - 1], line_number)?;"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/profiles.rs",
-      "kind": "index_overflow",
-      "text": "return Ok((&line[..index], unescape(&line[index + 1..], line_number)?));"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/profiles.rs",
-      "kind": "slice",
-      "text": "return Ok((&line[..index], unescape(&line[index + 1..], line_number)?));"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/win_ccd.rs",
-      "kind": "index",
-      "text": "if source_index < modes.len() && modes[source_index].info_type == 1 {"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/win_ccd.rs",
-      "kind": "index",
-      "text": "if target_index < modes.len() && modes[target_index].info_type == 2 {"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/win_ccd.rs",
-      "kind": "index",
-      "text": "let mode = unsafe { modes[source_index].mode.source };"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/win_ccd.rs",
-      "kind": "index",
-      "text": "let signal = unsafe { modes[target_index].mode.target.signal };"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/win_ccd.rs",
-      "kind": "index",
-      "text": "source_modes[source_index] = Some(CcdSourceMode {"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/win_ccd.rs",
-      "kind": "index",
-      "text": "target_modes[target_index] = Some(CcdTargetMode {"
-    },
-    {
-      "file": "apps/nvdriver-cpl/src/win_ccd.rs",
-      "kind": "slice",
-      "text": "String::from_utf16_lossy(&value[..end])"
-    },
-    {
       "file": "kernel-wddm/src/admin.rs",
       "kind": "unwrap",
       "text": "_ => u32::from_le_bytes(buf[0x0c..0x10].try_into().unwrap()),"
@@ -1606,136 +1506,6 @@
       "text": "assert!(offset_of!(Irp, system_buffer) == 0x18);"
     },
     {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[..0x0c].copy_from_slice(&self.reserved_before_location);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[0x10..0x24].copy_from_slice(&self.driver_string);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[0x10..0x50].copy_from_slice(&self.branch_name);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[0x14 + i * 4..0x18 + i * 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[0x14 + i * 4..0x18 + i * 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[0x18..0x24].copy_from_slice(&self.reserved_after_location);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[0x24 + i * 4..0x28 + i * 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[0x28..0xb8].copy_from_slice(&self.data);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[0x50..0x90].copy_from_slice(&self.adapter_name);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[1..5].copy_from_slice(&self.reserved);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[1..6].copy_from_slice(&self.reserved);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[13..21].copy_from_slice(&self.va_end_le);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[5..13].copy_from_slice(&self.va_start_le);"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[off..off + 4].copy_from_slice(&id.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "copy_from_slice",
-      "text": "bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "index_overflow",
-      "text": "bytes[0x14 + i * 4..0x18 + i * 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "index_overflow",
-      "text": "bytes[0x14 + i * 4..0x18 + i * 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "index_overflow",
-      "text": "bytes[0x24 + i * 4..0x28 + i * 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "index_overflow",
-      "text": "bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "index_overflow",
-      "text": "bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "index_overflow",
-      "text": "bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "index_overflow",
-      "text": "bytes[off..off + 4].copy_from_slice(&id.to_le_bytes());"
-    },
-    {
-      "file": "src/common/abi/src/wddm.rs",
-      "kind": "index_overflow",
-      "text": "bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());"
-    },
-    {
       "file": "src/nvidia/src/gpu/display/evo_window.rs",
       "kind": "index",
       "text": "out[*cursor] = method_header(method);"
@@ -1773,12 +1543,12 @@
   ],
   "totals": {
     "assert": 199,
-    "copy_from_slice": 21,
+    "copy_from_slice": 2,
     "expect": 0,
-    "index": 17,
-    "index_overflow": 12,
+    "index": 4,
+    "index_overflow": 1,
     "panic": 0,
-    "slice": 3,
+    "slice": 0,
     "todo": 0,
     "unimplemented": 0,
     "unreachable": 0,
