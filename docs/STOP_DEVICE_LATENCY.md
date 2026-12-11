@@ -203,6 +203,66 @@ names the slow phase; `a=1 c=2` proves the wedged-poller hypothesis;
 ring with the existing admin klog IOCTL or either klog dump file (note
 the flush at StopDevice end still runs, so the trace survives).
 
+## B5 addendum: post-merge review (stop bounded — what remains?)
+
+State at `d04c81b` (StopBudget + KdStopP merged, no-fake-vblank landed):
+the stop path is budget-bounded in the kernel, and the pure sequence is
+now host-proven (`stop_budget_model` tests: lifecycle chain
+Start→D0→D3→Stop→Stopped step-exact with reverse teardown tags
+5,4,3,2,1,1 and the 5 s drain bound; simulated executor over
+healthy/channel-wedge/gsp-wedge/poller-wedge/vsync-overrun scripts
+proving bounded total, phase order, and leak-safe unwind —
+nothing freed/unmapped unless the poller is confirmed stopped).
+The lifecycle model intentionally has no RemoveDevice/DriverUnload
+events (its kmdod consumer is KMD-lead owned and was not touched):
+RemoveDevice reuses the same StopBudget phases, DriverUnload is
+terminal bookkeeping after Stopped.
+
+### What the next in-place guest run should show (KdStopP expectations)
+
+Healthy stop — five lines, all `c=0`, total `b=` at phase 4 ≪ 5000,
+`d=` decreasing to ~5000−elapsed:
+
+```
+StopDevice ...
+KdStopP a=0 b=<~0-5>    c=0 d=<~4995>
+KdStopP a=1 b=<~1-10>   c=0 d=<~4990>
+KdStopP a=2 b=<~10-300> c=0 d=<...>     (channel RPCs completing)
+KdStopP a=3 b=<...+0-9000 clamped to budget> c=0
+KdStopP a=4 b=<total ≤ ~5000> c=0
+```
+
+Discriminating failure shapes:
+
+| Pattern in klog | Meaning | Next action |
+|---|---|---|
+| `a=1 c=2`, then `a=4 c=3`, **no** a=2/a=3 lines | Poller wedged >250 ms; teardown skipped leak-safe (B2 degraded path) | kd stack of poller thread: expect inside `submit_d3d_async`/sync-exec notify |
+| `a=2 b≈5000 c=0`, `a=3 c=1`, `a=4 c=0` | Channel RPC wedge clamped at deadline; GSP stop skipped (DMA pinned) | GSP-alive check; per-channel wedge now bounded — remaining delay is elsewhere |
+| `a=0 b=` large (≫10) | Phase-0 residual: `KeFlushQueuedDpcs` waiting on the vsync DPC/dxgkrnl callback | Only unclampable phase; kd stack of the DPC |
+| Gap **after** last `a=4 c=0` before StopDevice returns | `klog::flush_to_file()` sync IO (runs after the phase-4 mark) | Volume/filesystem stall during shutdown, not GPU teardown |
+| **No KdStopP lines at all** but StopDevice tag present | Delay is *before* the budget begins (nothing precedes it in StopDevice) or in dxgkrnl/PnP sequencing outside the DDI | Guest-side timing of the `shutdown /r` call vs StopDevice tag; suspect OS shutdown services/other devices |
+| Repeated `StopDevice` tags | Double-stop (e.g. via StopDeviceAndReleasePostDisplayOwnership at [dxgk.rs:6799](/home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:6799) delegating into StopDevice) | Second stop is fast (`stop_live` early-outs on halted GSP); count them before attributing the 9 min |
+| RemoveDevice: first KdStopP is `a=1` (no a=0 line) | Expected: RemoveDevice stops vsync *before* `begin()` (B5 fix) and pre-existing entry flush also precedes the budget | A long gap between `RemoveDevice` tag and first `KdStopP a=1` = the entry `flush_to_file`, outside the budget |
+
+If a repeat ~9-minute restart now shows an all-fast KdStopP sequence,
+the remaining latency is **outside** `DxgkDdiStopDevice` proper:
+dxgkrnl/PnP sequencing between DDIs, the post-mark flush, OS shutdown
+services, or firmware/VM restart phases — the KdStopP brackets above
+are how each is separated. `DriverUnload` emits no KdStopP lines by
+design (only the `Unload` tag + flush).
+
+### B5 race audit (no-fake-vblank paths vs stop/TDR)
+
+| # | Race | Verdict |
+|---|---|---|
+| R-A | Stale fence notified after stop: `QueryCurrentFence` ([dxgk.rs:6690](/home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:6690)) notifies when `completed != 0 && !is_stale(notified, completed)` | **Safe**: StopDevice zeroes `last_completed_fence` right after the poller join ([dxgk.rs:2245](/home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:2245)) and StartDevice resets both arrays ([dxgk.rs:1791](/home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:1791)); in the stop→start window completed reads 0 → no notify, returns 0. Concurrent query during teardown can notify at most once (DIRQL accept gate, R-C). Residual note: fence id 0 is the tracker's "none recorded" sentinel, so a legitimate fence-0 completion is never notified by QueryCurrentFence — consistent with existing tracking, not a regression. |
+| R-B | Poller-timeout degraded stop: early return skips the `last_completed_fence` zeroing, poller may still notify | **Consistent**: context is deliberately not freed/unmapped on that path, so late notifies still target live memory; dxgkrnl sees completions for a device it believes stopped — kernel-safe, flagged by `a=1 c=2` + `a=4 c=3` lines for the next run. |
+| R-C | Double-notify (poller vs SubmitCommand fast-path vs QueryCurrentFence vs ResetFromTimeout) | **Safe**: all paths funnel through `notify_dma_completed_sync` ([dxgk.rs:4515](/home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:4515)) → `DxgkCbSynchronizeExecution` serializes at DIRQL on this device → `sync_notify_dma_completed` ([dxgk.rs:4480](/home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:4480)) returns 0 without calling `DxgkCbNotifyInterrupt` when `accept_completion` rejects the fence as stale/ahead-of-submitted. The pre-check in the caller is racy but the DIRQL gate is authoritative. |
+| R-D | VSync timer DPC after remove (display-only) — **FIXED** | RemoveDevice never stopped the timer; `timer_dpc` dereferences the context via the CTX atomic after RemoveDevice freed it. Fixed in `2add16c`: `kmdod::vsync::stop()` at RemoveDevice + DriverUnload entry (dxgk.rs only; kmdod untouched). Full-WDDM path unaffected (timer no longer started there after e11ab8e; GetScanLine now reports a frozen raster — a DWM busy-poll symptom, not a kernel hang; `ScanC` every-1024-calls klog is the evidence instrument). |
+| R-E | TDR (ResetFromTimeout [dxgk.rs:6445](/home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:6445)) racing the poller | **Safe-ish**: ResetFromTimeout's plain `notified_fence` store can lose the poller's CAS (poller then skips its notify — the TDR notify covers the fence); reverse order is caught by the DIRQL accept gate (R-C). Poller may still drain the D3D queue during the TDR window (pre-existing; submits are quiesced by dxgkrnl protocol). Stop during TdrResetting is a legal model arm (tested). |
+| R-F | DPC (`dxgk_ddi_dpc_routine`) after remove | dxgkrnl-owned DPC: the OS stops interrupt/DPC delivery before RemoveDevice per the WDDM removal contract; no driver-side queue persists past remove. No fix indicated. |
+| R-G | StopDeviceAndReleasePostDisplayOwnership double-stop into an already-stopped context | Second pass is bounded and fast: poller already null (join returns stopped), hw_exec null, `stop_live` early-outs on a halted GSP (`fsp_sent=false`, `ready=false`). No action. |
+
 ## Verification evidence
 
 - `[V]` Host unit tests for `StopBudget` (elapsed/remaining saturation,
@@ -213,3 +273,9 @@ the flush at StopDevice end still runs, so the trace survives).
 - `[A]` This census. No VM/hardware run was performed (per ticket
   constraints); the KdStopP trace above is the instrument for the next
   run.
+- `[V]` B5: full-sequence executor + lifecycle-chain tests in
+  `stop_budget_model` (bounded/ordered/leak-safe unwind on partial
+  failure); race-audit fix `2add16c` gated by fmt/clippy/kernel-check
+  and the unsafe/IRQL audits. Still no VM run — the KdStopP patterns
+  in the B5 addendum are the discriminating evidence for the next
+  in-place guest restart.
