@@ -24,6 +24,8 @@ Runs the local, offline-only parity scorecard:
   enforced: zero broken relative Markdown links)
 - ``tools/audit_klog_tags.py --check --root <root> --json``
   (``"ok": true`` enforced: klog tag charset invariants, zero violations)
+- ``tools/audit_generated_docs_fresh.py --root <root> --json``
+  (``"ok": true`` enforced: generated docs match generator output)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
@@ -243,9 +245,12 @@ def _display_audit_check_entry(report: Dict[str, object], exit_code: Optional[in
     )
 
 
-def _run_json_tool_check(root: Path, name: str, relative_path: str, builder) -> Dict[str, object]:
+def _run_json_tool_check(root: Path, name: str, relative_path: str, builder, extra_argv=None) -> Dict[str, object]:
     try:
-        proc = _run([sys.executable, str(root / relative_path), "--json"], root)
+        proc = _run(
+            [sys.executable, str(root / relative_path), *(extra_argv or []), "--json"],
+            root,
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return _entry(name, False, f"invocation failed: {exc}")
     try:
@@ -425,6 +430,27 @@ def _check_klog_tags(root: Path) -> Dict[str, object]:
     return _klog_tags_check_entry(report, proc.returncode)
 
 
+def _generated_docs_freshness_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed generated-docs freshness report."""
+    stale = report.get("stale", []) if isinstance(report, dict) else []
+    ok = exit_code == 0 and report.get("ok") is True
+    return _entry(
+        "generated_docs_freshness", ok,
+        f"checked={report.get('checked_count')} stale={len(stale)}",
+        exit_code,
+        checked_count=report.get("checked_count"),
+        stale_count=len(stale),
+    )
+
+
+def _check_generated_docs_freshness(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "generated_docs_freshness",
+        "tools/audit_generated_docs_fresh.py", _generated_docs_freshness_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+
+
 def _check_docs_links(root: Path) -> Dict[str, object]:
     try:
         proc = _run(
@@ -520,6 +546,7 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_arch_matrix_audit(repo),
         _check_docs_links(repo),
         _check_klog_tags(repo),
+        _check_generated_docs_freshness(repo),
         _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
         # Recursion guard: the parity suite contains this runner's own
         # CLI test; the env guard makes it skip itself in nested runs.

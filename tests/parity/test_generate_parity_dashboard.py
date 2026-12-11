@@ -88,7 +88,7 @@ class RealRepoCliTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr)
         report = json.loads(proc.stdout)
         self.assertTrue(report["overall_ok"])
-        self.assertEqual(len(report["sections"]), 10)
+        self.assertEqual(len(report["sections"]), 11)
         self.assertEqual(
             {s["name"] for s in report["sections"]}, set(SECTION_NAMES)
         )

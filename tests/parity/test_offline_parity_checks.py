@@ -25,6 +25,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _arch_matrix_check_entry,
     _display_audit_check_entry,
     _docs_links_check_entry,
+    _generated_docs_freshness_check_entry,
     _klog_tags_check_entry,
     _provenance_check_entry,
     _pure_rust_invariants_check_entry,
@@ -260,6 +261,24 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertEqual(entry["violation_count"], 1)
         self.assertFalse(_klog_tags_check_entry(passing, 1)["ok"])
 
+    def test_generated_docs_freshness_entry_pass_and_fail(self):
+        passing = {"ok": True, "checked_count": 7, "stale": [], "fresh": []}
+        entry = _generated_docs_freshness_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "generated_docs_freshness")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["stale_count"], 0)
+
+        failing = {
+            "ok": False,
+            "checked_count": 7,
+            "stale": [{"doc": "docs/KLOG_TAGS.md", "reason": "content differs"}],
+            "fresh": [],
+        }
+        entry = _generated_docs_freshness_check_entry(failing, 1)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["stale_count"], 1)
+        self.assertFalse(_generated_docs_freshness_check_entry(passing, 1)["ok"])
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -297,6 +316,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "arch_matrix_audit",
                 "docs_links",
                 "klog_tags",
+                "generated_docs_freshness",
                 "pe_gate_tests",
                 "parity_tests",
                 "clean_room_tracked_files",

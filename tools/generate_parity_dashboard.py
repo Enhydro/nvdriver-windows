@@ -19,6 +19,9 @@ Aggregates the fast in-process offline auditors from ``tools/``
 - ``check_provenance_and_scripts`` — Provenance & Host Safety
 - ``check_docs_links`` — Docs Links
 - ``audit_klog_tags`` — Klog Tags
+- ``audit_generated_docs_fresh`` — Generated Docs Freshness
+  (``docs/PARITY_STATUS.md`` itself is excluded there as
+  self-referential)
 
 Usage:
     python3 tools/generate_parity_dashboard.py [--root <dir>] [--json]
@@ -44,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_arch_matrix  # noqa: E402
 import audit_cpl_abi  # noqa: E402
 import audit_display_ddis  # noqa: E402
+import audit_generated_docs_fresh  # noqa: E402
 import audit_klog_tags  # noqa: E402
 import audit_umd_abi  # noqa: E402
 import audit_unlock_parity  # noqa: E402
@@ -67,6 +71,7 @@ SECTION_NAMES = [
     "Provenance & Host Safety",
     "Docs Links",
     "Klog Tags",
+    "Generated Docs Freshness",
 ]
 
 DISCLAIMER = (
@@ -303,6 +308,23 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
             },
         )
 
+    def freshness_section() -> Dict[str, object]:
+        report = audit_generated_docs_fresh.check_generated_docs_fresh(scan_root)
+        stale_docs = [str(s["doc"]) for s in report.get("stale", [])]
+        return make_section(
+            "Generated Docs Freshness", bool(report.get("ok")),
+            f"checked={report.get('checked_count')} stale={len(stale_docs)}",
+            details=(
+                [f"stale: {d}" for d in stale_docs]
+                + [f"uncheckable: {u['doc']}" for u in report.get("uncheckable", [])]
+            ),
+            data={
+                "checked_count": report.get("checked_count"),
+                "stale_count": len(stale_docs),
+                "fresh_count": len(report.get("fresh", [])),
+            },
+        )
+
     collectors = [
         ("INF Hygiene", inf_section),
         ("Architecture & PCI Matrix", arch_section),
@@ -314,6 +336,7 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
         ("Provenance & Host Safety", provenance_section),
         ("Docs Links", docs_section),
         ("Klog Tags", klog_section),
+        ("Generated Docs Freshness", freshness_section),
     ]
     return [_safe_section(name, fn) for name, fn in collectors]
 
