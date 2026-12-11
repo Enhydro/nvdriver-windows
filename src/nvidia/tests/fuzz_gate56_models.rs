@@ -491,7 +491,6 @@ fn journal_decode_journal_accounting_sweep() {
     }
 }
 
-
 #[test]
 fn journal_decode_journal_seq_gaps_structured() {
     // Random dumps almost never decode to valid entries, so seq-gap
@@ -515,7 +514,10 @@ fn journal_decode_journal_seq_gaps_structured() {
     dump.extend_from_slice(&[0xaa; 5]); // trailing partial entry
     let d = decode_journal(&dump);
     assert_eq!(d.valid_entries, 4);
-    assert_eq!(d.malformed_entries, 2, "reserved-bad chunk + after-seal entry");
+    assert_eq!(
+        d.malformed_entries, 2,
+        "reserved-bad chunk + after-seal entry"
+    );
     assert_eq!(d.seq_gaps, 2, "10->12 and 13->20 discontinuities");
     assert_eq!(d.truncated_bytes, 5);
     assert_eq!(d.sealed, Some(JournalStatus::SealedClean));
@@ -570,7 +572,11 @@ fn dp_sink_eval_decode_oracle_sweep() {
 
 #[test]
 fn dp_sink_eval_done_and_drive_level_properties() {
-    assert_eq!(nv_win_core::gpu::display::dp_sink_eval::MAX_DRIVE_LEVEL, 3, "2-bit DPCD rail saturates at 3");
+    assert_eq!(
+        nv_win_core::gpu::display::dp_sink_eval::MAX_DRIVE_LEVEL,
+        3,
+        "2-bit DPCD rail saturates at 3"
+    );
     let mut rng = XorShift::new(0x6666_2002);
     for _ in 0..3000 {
         let raw = [rng.byte(), rng.byte(), rng.byte()];
@@ -610,16 +616,8 @@ fn dp_sink_eval_done_and_drive_level_properties() {
         let mut want_unchanged = true;
         for l in 0..MAX_SINK_LANES {
             if active(l) {
-                let wv = if req.vs[l] <= 3 {
-                    req.vs[l]
-                } else {
-                    3
-                };
-                let wp = if req.pe[l] <= 3 {
-                    req.pe[l]
-                } else {
-                    3
-                };
+                let wv = if req.vs[l] <= 3 { req.vs[l] } else { 3 };
+                let wp = if req.pe[l] <= 3 { req.pe[l] } else { 3 };
                 assert_eq!(out.vs[l], wv, "vs lane {l}");
                 assert_eq!(out.pe[l], wp, "pe lane {l}");
                 if wv != cur_vs[l] || wp != cur_pe[l] {

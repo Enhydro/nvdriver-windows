@@ -3,6 +3,10 @@
 //! armed AND running hardware head, software ticks frozen, completion
 //! only on address match, storm shed without losing flips.
 
+extern crate std;
+
+use std::vec::Vec;
+
 use super::super::present_model::{FlipRequest, InterruptKind, PresentFormat};
 use super::{
     encode_notify_plan, target_for_source, ChainError, NotifyOp, VblankNotifyChain, VblankSource,
@@ -475,5 +479,177 @@ fn hardware_vblank_proven_sweep_reject_freezes_and_success_completes_once() {
             );
             assert_eq!(c.vblank(), v0 + 1);
         }
+    }
+}
+
+#[test]
+fn storm_shed_sweep_model_vs_chain() {
+    use super::super::evo_notifier::{decode_notifier, NotifierClass, NotifierStatus};
+    // Deterministic xorshift64 (no external crates).
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next_u64() % n
+        }
+    }
+    // Model state mirroring the documented chain semantics:
+    // reject checks (address/decode) precede the storm shed; a shed
+    // freezes vblank/notified counters, increments storm_dropped,
+    // and preserves the pending flip queue; note_dpc_drained resets
+    // only pending_notifies (storm_dropped is sticky).
+    let mut rng = Rng(0xc121_0002);
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let begun = [0x4000_0000u32, 0, 9, 2];
+    for _trial in 0..40 {
+        let mut c = running_chain();
+        let mut queue: std::collections::VecDeque<(u64, u64)> = std::collections::VecDeque::new();
+        let mut programmed: u64 = 0;
+        let mut vblank_cnt: u32 = 0;
+        let mut notified_cnt: u32 = 0;
+        let mut pending_notifies: u32 = 0;
+        let mut storm_dropped: u64 = 0;
+        let mut vsync_enabled = true;
+        let mut completed: Vec<u64> = Vec::new();
+        let mut next_id: u64 = 1;
+        let expected_addr = |queue: &std::collections::VecDeque<(u64, u64)>, programmed: u64| {
+            queue.front().map(|(_, a)| *a).unwrap_or(programmed)
+        };
+        for _op in 0..300 {
+            // Shared latch-step prediction (after reject/shed gates).
+            macro_rules! latch_step {
+                () => {{
+                    vblank_cnt += 1;
+                    let mut done: Option<(u64, u64)> = None;
+                    if let Some((qid, qaddr)) = queue.pop_front() {
+                        programmed = qaddr;
+                        completed.push(qid);
+                        done = Some((qid, qaddr));
+                    }
+                    if vsync_enabled {
+                        notified_cnt = vblank_cnt;
+                        pending_notifies += 1;
+                    }
+                    done
+                }};
+            }
+            match rng.below(20) {
+                0..=4 => {
+                    // queue_flip (capacity 3 in the presenter)
+                    let addr = 0x6000 + (next_id % 5) * 0x1000;
+                    let res = c.queue_flip(flip(next_id, addr));
+                    if queue.len() >= 3 {
+                        assert!(res.is_err(), "queue full must reject");
+                    } else {
+                        res.unwrap();
+                        queue.push_back((next_id, addr));
+                    }
+                    next_id += 1;
+                }
+                5..=10 => {
+                    let res = c.hardware_vblank(0);
+                    if vsync_enabled && pending_notifies >= STORM_LIMIT {
+                        storm_dropped += 1;
+                        let plan = res.unwrap();
+                        assert_eq!(plan.len, 0, "shed plan must be empty");
+                    } else {
+                        let plan = res.unwrap();
+                        let done = latch_step!();
+                        match done {
+                            Some((qid, qaddr)) => assert!(has_complete(&plan, qid, qaddr)),
+                            None => assert!(!plan.ops[..plan.len]
+                                .iter()
+                                .any(|o| matches!(o, Some(NotifyOp::CompleteFlip { .. })))),
+                        }
+                        assert_eq!(has_notify(&plan), vsync_enabled);
+                    }
+                }
+                11..=14 => {
+                    let want_addr = expected_addr(&queue, programmed);
+                    let addr = [want_addr, want_addr + 0x1000, 0][rng.below(3) as usize];
+                    let res = c.hardware_vblank_latched(0, addr);
+                    if addr != want_addr {
+                        assert_eq!(res.unwrap_err(), ChainError::AddressMismatch);
+                    } else if vsync_enabled && pending_notifies >= STORM_LIMIT {
+                        storm_dropped += 1;
+                        assert_eq!(res.unwrap().len, 0, "shed plan must be empty");
+                    } else {
+                        let plan = res.unwrap();
+                        let done = latch_step!();
+                        if let Some((qid, qaddr)) = done {
+                            assert!(has_complete(&plan, qid, qaddr));
+                        }
+                        assert_eq!(has_notify(&plan), vsync_enabled);
+                    }
+                }
+                15..=17 => {
+                    let want_addr = expected_addr(&queue, programmed);
+                    let addr = [want_addr, want_addr + 0x1000][rng.below(2) as usize];
+                    let words: [u32; 4] = match rng.below(3) {
+                        0 => finished,
+                        1 => begun,
+                        _ => [
+                            (rng.next_u64() >> 32) as u32,
+                            (rng.next_u64() >> 32) as u32,
+                            (rng.next_u64() >> 32) as u32,
+                            (rng.next_u64() >> 32) as u32,
+                        ],
+                    };
+                    let oracle_finished = matches!(
+                        decode_notifier(NotifierClass::C67eWindow, &words),
+                        Ok(st) if st.status == NotifierStatus::Finished
+                    );
+                    let res = c.hardware_vblank_proven(0, addr, NotifierClass::C67eWindow, &words);
+                    if !oracle_finished {
+                        assert_eq!(res.unwrap_err(), ChainError::UpdateNotComplete);
+                    } else if addr != want_addr {
+                        assert_eq!(res.unwrap_err(), ChainError::AddressMismatch);
+                    } else if vsync_enabled && pending_notifies >= STORM_LIMIT {
+                        storm_dropped += 1;
+                        assert_eq!(res.unwrap().len, 0, "shed plan must be empty");
+                    } else {
+                        let plan = res.unwrap();
+                        let done = latch_step!();
+                        if let Some((qid, qaddr)) = done {
+                            assert!(has_complete(&plan, qid, qaddr));
+                        }
+                        assert_eq!(has_notify(&plan), vsync_enabled);
+                    }
+                }
+                18 => {
+                    c.note_dpc_drained();
+                    pending_notifies = 0;
+                }
+                _ => {
+                    vsync_enabled = !vsync_enabled;
+                    c.control_interrupt(InterruptKind::CrtcVsync, vsync_enabled);
+                }
+            }
+            assert_eq!(c.vblank(), vblank_cnt, "vblank counter drift");
+            assert_eq!(c.notified_vblank(), notified_cnt, "notified counter drift");
+            assert_eq!(c.pending_notifies(), pending_notifies, "pending drift");
+            assert_eq!(
+                c.storm_dropped(),
+                storm_dropped,
+                "storm_dropped drift (must be sticky/monotonic)"
+            );
+        }
+        // Exactly-once FIFO: completions are a prefix of queued ids in
+        // submission order with no duplicates.
+        let mut sorted = completed.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), completed.len(), "flip completed twice");
+        assert!(
+            completed.windows(2).all(|w| w[0] < w[1]),
+            "completions must be FIFO increasing"
+        );
     }
 }

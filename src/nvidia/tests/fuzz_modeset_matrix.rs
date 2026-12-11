@@ -50,6 +50,7 @@ impl XorShift {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dtd(
     pclk: u32,
     w: u32,
@@ -158,8 +159,8 @@ fn matrix_choices_and_modes_from_dtds_oracle() {
             });
         }
         let got = modes_from_dtds(&dtds);
-        for i in 0..MAX_MATRIX_MODES {
-            assert_eq!(got[i], want.get(i).copied(), "slot {i} (n={n})");
+        for (i, g) in got.iter().enumerate() {
+            assert_eq!(*g, want.get(i).copied(), "slot {i} (n={n})");
         }
     }
 }
@@ -437,7 +438,11 @@ fn feasibility_matrix_structure_and_first_feasible_oracle() {
     assert!(dm.entry(0, LinkRate::Hbr3, 1).unwrap().feasible());
     assert!(dm.entry(0, LinkRate::Hbr2, 2).unwrap().feasible());
     let first = dm.first_feasible(0).unwrap();
-    assert_eq!((first.rate, first.lanes), (LinkRate::Hbr3, 1), "lane-first ordering");
+    assert_eq!(
+        (first.rate, first.lanes),
+        (LinkRate::Hbr3, 1),
+        "lane-first ordering"
+    );
 
     // Full capacity: 16 modes -> 96 entries, all lookup-able.
     let modes: [Option<MatrixMode>; MAX_MATRIX_MODES] =
