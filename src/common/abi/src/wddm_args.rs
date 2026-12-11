@@ -352,6 +352,57 @@ pub struct DxgkArgOpenAllocation {
     pub _pad2: u32,
 }
 
+/// `DXGKARG_RECOMMENDVIDPNTOPOLOGY` (d3dkmddi.h) — hVidPn,
+/// VidPnSourceId, RequestReason, hFallbackTopology.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_recommendvidpntopology
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgRecommendVidPnTopology {
+    pub vid_pn: u64,
+    pub vid_pn_source_id: u32,
+    pub request_reason: u32,
+    pub fallback_topology: u64,
+}
+
+/// `DXGKARG_COLLECTDBGINFO` (d3dkmddi.h) — Reason, pBuffer, BufferSize,
+/// pExtension. Pointer fields opaque `u64` per crate convention.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_collectdbginfo
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgCollectDbgInfo {
+    pub reason: u32,
+    pub _pad0: u32,
+    pub buffer: u64,
+    pub buffer_size: u64,
+    pub extension: u64,
+}
+
+/// `DXGKARG_QUERYENGINESTATUS` (d3dkmddi.h) — NodeOrdinal,
+/// EngineOrdinal, EngineStatus (`DXGK_ENGINESTATUS`).
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_queryenginestatus
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgQueryEngineStatus {
+    pub node_ordinal: u32,
+    pub engine_ordinal: u32,
+    pub engine_status: u32,
+}
+
+/// `DXGK_ENGINESTATUS` bits (d3dkmddi.h): Responsive=bit0, Reserved rest
+/// must be zero (the union's `Value` word).
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_enginestatus
+pub const ENGINESTATUS_RESPONSIVE: u32 = 1 << 0;
+
+/// `DXGKARG_GETROOTPAGETABLESIZE` (d3dkmddi.h) — NumberOfPte (in/out),
+/// PhysicalAdapterIndex.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_getrootpagetablesize
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgGetRootPageTableSize {
+    pub number_of_pte: u32,
+    pub physical_adapter_index: u32,
+}
+
 // Compile-time layout proofs (x64, natural alignment).
 const _: () = assert!(core::mem::size_of::<DxgkArgCreateAllocation>() == 40);
 const _: () = assert!(core::mem::offset_of!(DxgkArgCreateAllocation, allocation_info) == 16);
@@ -386,6 +437,17 @@ const _: () = assert!(core::mem::offset_of!(DxgkArgRecommendFunctionalVidPn, req
 const _: () = assert!(core::mem::size_of::<DxgkArgCommitVidPn>() == 32);
 const _: () = assert!(core::mem::offset_of!(DxgkArgCommitVidPn, flags) == 24);
 const _: () = assert!(core::mem::size_of::<DxgkChildStatus>() == 12);
+const _: () = assert!(core::mem::size_of::<DxgkArgRecommendVidPnTopology>() == 24);
+const _: () =
+    assert!(core::mem::offset_of!(DxgkArgRecommendVidPnTopology, fallback_topology) == 16);
+const _: () = assert!(core::mem::size_of::<DxgkArgCollectDbgInfo>() == 32);
+const _: () = assert!(core::mem::offset_of!(DxgkArgCollectDbgInfo, buffer_size) == 16);
+const _: () = assert!(core::mem::offset_of!(DxgkArgCollectDbgInfo, extension) == 24);
+const _: () = assert!(core::mem::size_of::<DxgkArgQueryEngineStatus>() == 12);
+const _: () = assert!(core::mem::offset_of!(DxgkArgQueryEngineStatus, engine_status) == 8);
+const _: () = assert!(core::mem::size_of::<DxgkArgGetRootPageTableSize>() == 8);
+const _: () =
+    assert!(core::mem::offset_of!(DxgkArgGetRootPageTableSize, physical_adapter_index) == 4);
 const _: () = assert!(core::mem::size_of::<DxgkAdapterPerfData>() == 0x38);
 const _: () = assert!(core::mem::offset_of!(DxgkAdapterPerfData, fan_rpm) == 0x28);
 const _: () = assert!(core::mem::offset_of!(DxgkAdapterPerfData, power_state_override) == 0x34);
@@ -443,6 +505,38 @@ mod tests {
         assert_eq!(size_of::<DxgkChildStatus>(), 12);
         assert_eq!(offset_of!(DxgkChildStatus, value), 8);
 
+        assert_eq!(size_of::<DxgkArgRecommendVidPnTopology>(), 24);
+        assert_eq!(
+            offset_of!(DxgkArgRecommendVidPnTopology, vid_pn_source_id),
+            8
+        );
+        assert_eq!(
+            offset_of!(DxgkArgRecommendVidPnTopology, request_reason),
+            12
+        );
+        assert_eq!(
+            offset_of!(DxgkArgRecommendVidPnTopology, fallback_topology),
+            16
+        );
+
+        assert_eq!(size_of::<DxgkArgCollectDbgInfo>(), 32);
+        assert_eq!(offset_of!(DxgkArgCollectDbgInfo, reason), 0);
+        assert_eq!(offset_of!(DxgkArgCollectDbgInfo, buffer), 8);
+        assert_eq!(offset_of!(DxgkArgCollectDbgInfo, buffer_size), 16);
+        assert_eq!(offset_of!(DxgkArgCollectDbgInfo, extension), 24);
+
+        assert_eq!(size_of::<DxgkArgQueryEngineStatus>(), 12);
+        assert_eq!(offset_of!(DxgkArgQueryEngineStatus, node_ordinal), 0);
+        assert_eq!(offset_of!(DxgkArgQueryEngineStatus, engine_ordinal), 4);
+        assert_eq!(offset_of!(DxgkArgQueryEngineStatus, engine_status), 8);
+
+        assert_eq!(size_of::<DxgkArgGetRootPageTableSize>(), 8);
+        assert_eq!(offset_of!(DxgkArgGetRootPageTableSize, number_of_pte), 0);
+        assert_eq!(
+            offset_of!(DxgkArgGetRootPageTableSize, physical_adapter_index),
+            4
+        );
+
         assert_eq!(size_of::<DxgkAdapterPerfData>(), 0x38);
         assert_eq!(offset_of!(DxgkAdapterPerfData, power), 0x2c);
         assert_eq!(offset_of!(DxgkAdapterPerfData, temperature), 0x30);
@@ -462,5 +556,6 @@ mod tests {
         assert_eq!(COMMITVIDPN_FLAG_PATH_POWERED_OFF, 0x2);
         assert_eq!(CHILD_STATUS_CONNECTION, 1);
         assert_eq!(CHILD_STATUS_MIRACAST_CONNECTION, 3);
+        assert_eq!(ENGINESTATUS_RESPONSIVE, 0x1);
     }
 }
