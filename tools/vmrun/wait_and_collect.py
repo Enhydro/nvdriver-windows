@@ -19,7 +19,13 @@ Outcome states (never ``failed`` just for slowness):
   marker unchanged — the restart may simply be slow (record
   t+N min and wait for the human; do not assume failure).
 - ``hang_suspected``: AER nonfatal/fatal counters increased during
-  the wait, or a vfio reset storm (>= 5 resets) was observed.
+  the wait, or a vfio reset storm (>= 5 resets) was observed. On
+  this path only, the poller also copies the guest klog
+  (``nvwin_klog.txt``) and gate-5 journal dump
+  (``nvwin_g5_journal.bin``) read-only (base64 over ssh) and embeds
+  the ``g5_journal.summarize`` bisect (hung step/source/seal) as
+  ``g5_evidence`` in the report, so a gate-5 hang bisects from the
+  same poller pass that detected it.
 - ``error``: the boot marker could never be read (transport/tool
   failure), so no judgement is possible.
 
@@ -30,6 +36,8 @@ kind. Standard library only.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import subprocess
 import sys
@@ -39,13 +47,16 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import g5_journal  # noqa: E402
 import host_safety_report  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_HOST = "vm-target"
 DEFAULT_DEVICE = "0000:08:00.0"
 DEFAULT_KLOG_COPY_PATH = r"C:\Windows\Temp\nvwin_klog.txt"
+DEFAULT_G5_JOURNAL_COPY_PATH = r"C:\Windows\Temp\nvwin_g5_journal.bin"
 RESET_STORM_THRESHOLD = 5
 
 Runner = Callable[[List[str]], Tuple[int, str, str]]
@@ -85,6 +96,54 @@ def poll_vfio_resets(runner: Runner, host: str, since_iso: str) -> Optional[int]
     return sum(1 for line in out.splitlines() if "reset" in line.lower())
 
 
+def _copy_guest_file_base64(
+    runner: Runner, host: str, guest_path: str, absent_prefix: str
+) -> Optional[bytes]:
+    """Read-only guest file copy (base64); None when absent/unreadable."""
+    argv = _ssh_prefix(host) + [
+        "powershell -NoProfile -Command "
+        f"\"if (Test-Path '{guest_path}') {{ "
+        f"[Convert]::ToBase64String([System.IO.File]::ReadAllBytes('{guest_path}')) }} "
+        f"else {{ '{absent_prefix}: {guest_path}' }}\""
+    ]
+    rc, out, _err = runner(argv)
+    stripped = out.strip()
+    if rc != 0 or not stripped or stripped.startswith(absent_prefix + ":"):
+        return None
+    try:
+        return base64.b64decode("".join(stripped.split()), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+
+
+def collect_g5_evidence(
+    runner: Runner,
+    host: str,
+    klog_copy_path: str = DEFAULT_KLOG_COPY_PATH,
+    g5_journal_copy_path: str = DEFAULT_G5_JOURNAL_COPY_PATH,
+) -> Dict[str, object]:
+    """Hang-path evidence: copy klog + G5 journal, embed the bisect.
+
+    Read-only (Test-Path + ReadAllBytes only). Absent/unreadable
+    files degrade to present=False; the summary still folds
+    whatever text was captured (binary hung step wins when the
+    journal dump came back, text unclosed checkpoint otherwise).
+    """
+    klog_bytes = _copy_guest_file_base64(runner, host, klog_copy_path, "klog absent")
+    journal_bytes = _copy_guest_file_base64(
+        runner, host, g5_journal_copy_path, "journal absent"
+    )
+    klog_text = (
+        klog_bytes.decode("utf-8", errors="replace") if klog_bytes is not None else ""
+    )
+    return {
+        "klog_present": klog_bytes is not None,
+        "journal_present": journal_bytes is not None,
+        "journal_bytes_captured": len(journal_bytes) if journal_bytes else 0,
+        "summary": g5_journal.summarize(klog_text, journal_bytes),
+    }
+
+
 def read_aer_totals(sysfs_root: Path, device: str) -> Dict[str, int]:
     """AER correctable/nonfatal/fatal totals from local sysfs (read-only)."""
     dev_dir = Path(sysfs_root) / "bus" / "pci" / "devices" / device
@@ -109,6 +168,7 @@ def wait_and_collect(
     deadline_s: float = 600,
     interval_s: float = 15,
     klog_copy_path: str = DEFAULT_KLOG_COPY_PATH,
+    g5_journal_copy_path: str = DEFAULT_G5_JOURNAL_COPY_PATH,
     now_fn: Callable[[], float] = time.time,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> Dict[str, object]:
@@ -181,6 +241,12 @@ def wait_and_collect(
         else:
             outcome = "not_restarted_deadline_unresolved"
 
+    g5_evidence = (
+        collect_g5_evidence(runner, host, klog_copy_path, g5_journal_copy_path)
+        if outcome == "hang_suspected"
+        else None
+    )
+
     return {
         "outcome": outcome,
         "host": host,
@@ -192,6 +258,8 @@ def wait_and_collect(
         "interval_s": interval_s,
         "elapsed_s": round(now_fn() - start, 3),
         "klog_copy_path": klog_copy_path,
+        "g5_journal_copy_path": g5_journal_copy_path,
+        "g5_evidence": g5_evidence,
         "aer_baseline": baseline_aer,
         "aer_final": final_aer,
         "aer_delta": aer_delta,
@@ -207,6 +275,15 @@ def _print_text_report(report: Dict[str, object]) -> None:
     print(f"boot marker: {report['baseline_marker']} -> {report['final_marker']}")
     print(f"AER delta: {report['aer_delta']} (vfio reset max: {report['vfio_reset_max']})")
     print(f"klog copy path: {report['klog_copy_path']}")
+    print(f"g5 journal copy path: {report.get('g5_journal_copy_path')}")
+    g5_evidence = report.get("g5_evidence")
+    if g5_evidence:
+        summary = g5_evidence["summary"]
+        print(
+            f"g5 evidence: journal_present={g5_evidence['journal_present']} "
+            f"hung_step={summary['hung_step_id']} source={summary['hung_source']} "
+            f"sealed={summary['sealed_status']}"
+        )
     print(f"polls: {len(report['polls'])}")
 
 
@@ -232,6 +309,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="poll interval in seconds (default: 15)")
     parser.add_argument("--klog-copy-path", default=DEFAULT_KLOG_COPY_PATH,
                         help="guest path the collected klog will be copied from")
+    parser.add_argument("--g5-journal-copy-path", default=DEFAULT_G5_JOURNAL_COPY_PATH,
+                        help="guest path of the gate-5 journal dump collected on the hang path")
     parser.add_argument("--sysfs-root", default="/sys", help="sysfs root (default: /sys)")
     parser.add_argument("--json", action="store_true", help="print JSON timeline report")
     args = parser.parse_args(argv)
@@ -245,6 +324,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         deadline_s=args.deadline_seconds,
         interval_s=args.interval_seconds,
         klog_copy_path=args.klog_copy_path,
+        g5_journal_copy_path=args.g5_journal_copy_path,
     )
     if args.json:
         print(json.dumps(report, indent=2))

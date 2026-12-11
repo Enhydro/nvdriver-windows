@@ -8,6 +8,7 @@ Real-runner subprocess coverage is limited to `--help`.
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 import sys
@@ -18,7 +19,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from vmrun.wait_and_collect import wait_and_collect  # noqa: E402
+from vmrun import g5_journal  # noqa: E402
+from vmrun.wait_and_collect import collect_g5_evidence, wait_and_collect  # noqa: E402
+
+# Synthetic fixtures only: klog text with an unclosed G5Jnl intent
+# for step 9, and a binary journal whose step-9 intent is unclosed.
+G5_KLOG_TEXT = (
+    "G5Jnl a=0x00000009 b=0x00000006 c=0x00000000 d=0x00000000\n"
+    "KdVsync a=0x00000010 b=0x00000000 c=0x00000000 d=0x00000000\n"
+)
+G5_JOURNAL_BYTES = b"".join(
+    [
+        g5_journal.encode_entry(1, 8, "Intent", 0, 0),
+        g5_journal.encode_entry(2, 8, "Ok", 5, 0),
+        g5_journal.encode_entry(3, 9, "Intent", 6, 0),
+    ]
+)
 
 TOOL = ROOT / "tools" / "vmrun" / "wait_and_collect.py"
 DEVICE = "0000:08:00.0"
@@ -43,9 +59,11 @@ class FakeClock:
 class FakeRunner:
     """Scripted (rc, stdout, stderr) queues keyed by command content."""
 
-    def __init__(self, markers, resets):
+    def __init__(self, markers, resets, klog_bytes=None, journal_bytes=None):
         self.markers = list(markers)
         self.resets = list(resets)
+        self.klog_bytes = klog_bytes
+        self.journal_bytes = journal_bytes
         self.calls = []
 
     @staticmethod
@@ -65,6 +83,14 @@ class FakeRunner:
         if "journalctl" in joined:
             count = self._next(self.resets)
             return 0, "\n".join(["vfio reset event"] * int(count)) + "\n", ""
+        if "nvwin_g5_journal" in joined and "ToBase64String" in joined:
+            if self.journal_bytes is None:
+                return 0, "journal absent: C:\\Windows\\Temp\\nvwin_g5_journal.bin\n", ""
+            return 0, base64.b64encode(self.journal_bytes).decode() + "\n", ""
+        if "nvwin_klog" in joined and "ToBase64String" in joined:
+            if self.klog_bytes is None:
+                return 0, "klog absent: C:\\Windows\\Temp\\nvwin_klog.txt\n", ""
+            return 0, base64.b64encode(self.klog_bytes).decode() + "\n", ""
         return 0, "", ""
 
 
@@ -101,10 +127,10 @@ class WaitAndCollectTests(unittest.TestCase):
         self.sysfs = make_sysfs(self.root)
         self.clock = FakeClock()
 
-    def collect(self, markers, resets=(0,), deadline=600, interval=60, baseline=None, on_sleep=None):
+    def collect(self, markers, resets=(0,), deadline=600, interval=60, baseline=None, on_sleep=None, runner=None):
         self.clock.on_sleep = on_sleep
         return wait_and_collect(
-            runner=FakeRunner(markers, list(resets)),
+            runner=runner or FakeRunner(markers, list(resets)),
             sysfs_root=self.sysfs,
             baseline_marker=baseline,
             deadline_s=deadline,
@@ -150,6 +176,66 @@ class WaitAndCollectTests(unittest.TestCase):
         report = self.collect([None], deadline=60, interval=30)
         self.assertEqual(report["outcome"], "error")
 
+    def test_hang_path_collects_g5_journal_and_bisects(self):
+        def bump(sleep_count):
+            if sleep_count == 2:
+                set_nonfatal(self.sysfs, 1)
+
+        runner = FakeRunner(
+            ["boot-A"],
+            [0],
+            klog_bytes=G5_KLOG_TEXT.encode(),
+            journal_bytes=G5_JOURNAL_BYTES,
+        )
+        report = self.collect(
+            ["boot-A"], deadline=120, interval=60, on_sleep=bump, runner=runner
+        )
+        self.assertEqual(report["outcome"], "hang_suspected")
+        evidence = report["g5_evidence"]
+        self.assertIsNotNone(evidence)
+        self.assertTrue(evidence["klog_present"])
+        self.assertTrue(evidence["journal_present"])
+        self.assertEqual(evidence["journal_bytes_captured"], len(G5_JOURNAL_BYTES))
+        self.assertEqual(evidence["summary"]["hung_step_id"], 9)
+        self.assertEqual(evidence["summary"]["hung_source"], "binary")
+        # The read-only copies ran through the same runner (ssh).
+        joined = "\n".join(runner.calls)
+        self.assertIn("nvwin_g5_journal.bin", joined)
+        self.assertIn("nvwin_klog.txt", joined)
+
+    def test_hang_path_without_journal_falls_back_to_text(self):
+        def bump(sleep_count):
+            if sleep_count == 1:
+                set_nonfatal(self.sysfs, 1)
+
+        runner = FakeRunner(
+            ["boot-A"], [0], klog_bytes=G5_KLOG_TEXT.encode(), journal_bytes=None
+        )
+        report = self.collect(
+            ["boot-A"], deadline=60, interval=30, on_sleep=bump, runner=runner
+        )
+        self.assertEqual(report["outcome"], "hang_suspected")
+        evidence = report["g5_evidence"]
+        self.assertFalse(evidence["journal_present"])
+        self.assertIsNone(evidence["summary"]["binary"])
+        self.assertEqual(evidence["summary"]["hung_step_id"], 9)
+        self.assertEqual(evidence["summary"]["hung_source"], "text")
+
+    def test_non_hang_outcomes_skip_g5_collection(self):
+        report = self.collect(["boot-A"], deadline=60, interval=30)
+        self.assertEqual(report["outcome"], "not_restarted_deadline_unresolved")
+        self.assertIsNone(report["g5_evidence"])
+        self.assertTrue(
+            report["g5_journal_copy_path"].endswith("nvwin_g5_journal.bin")
+        )
+
+    def test_collect_g5_evidence_absent_everything(self):
+        runner = FakeRunner(["boot-A"], [0])
+        evidence = collect_g5_evidence(runner, "vm-target")
+        self.assertFalse(evidence["klog_present"])
+        self.assertFalse(evidence["journal_present"])
+        self.assertEqual(evidence["summary"]["hung_step_id"], None)
+
     def test_supplied_baseline_changes_immediately(self):
         report = self.collect(["boot-B"], baseline="boot-A")
         self.assertEqual(report["outcome"], "restarted_ok")
@@ -168,6 +254,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("--deadline-seconds", proc.stdout)
         self.assertIn("--baseline-marker", proc.stdout)
+        self.assertIn("--g5-journal-copy-path", proc.stdout)
 
 
 if __name__ == "__main__":
