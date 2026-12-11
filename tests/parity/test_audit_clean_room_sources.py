@@ -279,8 +279,18 @@ class SyntheticTreeTests(unittest.TestCase):
 
 
 class RealRepoTests(unittest.TestCase):
+    # One whole-tree scan serves both read-only assertions; the determinism
+    # test below still runs its own two fresh scans.
+    _report = None
+
+    @classmethod
+    def real_report(cls):
+        if cls._report is None:
+            cls._report = audit_clean_room_sources(ROOT)
+        return cls._report
+
     def test_real_repo_passes_with_justified_baseline(self) -> None:
-        report = audit_clean_room_sources(ROOT)
+        report = self.real_report()
         self.assertTrue(report["ok"], report["totals"])
         self.assertEqual(report["violations"], [])
         self.assertEqual(report["orphan_modules"], [])
