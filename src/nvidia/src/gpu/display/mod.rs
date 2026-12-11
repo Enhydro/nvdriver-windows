@@ -4,6 +4,7 @@
 
 pub mod dcb;
 pub mod dp_aux;
+pub mod evo_bringup;
 pub mod evo_core;
 pub mod evo_notifier;
 pub mod evo_ring;

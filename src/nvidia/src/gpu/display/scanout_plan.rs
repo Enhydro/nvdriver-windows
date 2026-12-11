@@ -63,9 +63,9 @@ pub enum ScanoutPlanError {
 }
 
 // source: evo_core.rs:encode_core_modeset maximum emitted packet length
-const MAX_CORE_DWORDS: usize = 46;
+pub(super) const MAX_CORE_DWORDS: usize = 44;
 // source: evo_window.rs:encode_window_flip_pre_blackwell, encode_window_flip_blackwell
-const MAX_WINDOW_DWORDS: usize = 20;
+pub(super) const MAX_WINDOW_DWORDS: usize = 20;
 
 /// Encode Core first and Window second. On error both caller buffers stay intact.
 ///
@@ -248,8 +248,8 @@ mod tests {
         let mut window = [u32::MAX; 21];
         let plan = plan_scanout(arch, &mode(generation), &surf, &mut core, &mut window).unwrap();
         let (head_base, core_count) = match generation {
-            Generation::Ampere => (0x2400, 42),
-            Generation::Blackwell => (0x2800, 46),
+            Generation::Ampere => (0x2400, 40),
+            Generation::Blackwell => (0x2800, 44),
         };
         assert_eq!(
             plan,
@@ -261,7 +261,7 @@ mod tests {
         // Existing Core golden method order, with 1080p60 coordinates. Raster pairs are
         // (y << 16) | x, e.g. totals 1125:2200 = 0x0465_0898. Pixel clock is 148.5 MHz.
         assert_packet(
-            &core[..26],
+            &core[..22],
             &[
                 (0x340, 0x802),
                 (0x1100, 1),
@@ -274,21 +274,28 @@ mod tests {
                 (head_base + 0x68, 0x0004_002b),
                 (head_base + 0x6c, 0x0028_00bf),
                 (head_base + 0x70, 0x0460_083f),
-                (head_base + 0x74, 0),
-                (head_base + 0x0c, 148_500_000),
             ],
         );
         let tail = match generation {
             Generation::Ampere => {
-                assert_packet(&core[26..30], &[(0x241c, 0), (0x2428, 148_500_000)]);
-                30
+                assert_packet(
+                    &core[22..28],
+                    &[(0x240c, 148_500_000), (0x241c, 0), (0x2428, 148_500_000)],
+                );
+                28
             }
             Generation::Blackwell => {
                 assert_packet(
-                    &core[26..34],
-                    &[(0x28c0, 0), (0x281c, 0), (0x2828, 148_500_000), (0x28c4, 0)],
+                    &core[22..32],
+                    &[
+                        (0x280c, 148_500_000),
+                        (0x28c0, 0),
+                        (0x281c, 0),
+                        (0x2828, 148_500_000),
+                        (0x28c4, 0),
+                    ],
                 );
-                34
+                32
             }
         };
         assert_packet(
@@ -414,8 +421,8 @@ mod tests {
             full,
             InvalidContextDma,
         );
-        fails(AMPERE, a, s, (41, 20), CoreBufferTooSmall);
-        fails(BLACKWELL, b, s, (45, 20), CoreBufferTooSmall);
+        fails(AMPERE, a, s, (39, 20), CoreBufferTooSmall);
+        fails(BLACKWELL, b, s, (43, 20), CoreBufferTooSmall);
         fails(AMPERE, a, s, (42, 19), WindowBufferTooSmall);
 
         invalid_mode = a;

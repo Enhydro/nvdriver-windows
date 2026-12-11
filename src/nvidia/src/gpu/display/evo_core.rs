@@ -93,14 +93,12 @@ const HEAD_RASTER_SIZE: u32 = 0x064;
 const HEAD_RASTER_SYNC_END: u32 = 0x068;
 const HEAD_RASTER_BLANK_END: u32 = 0x06c;
 const HEAD_RASTER_BLANK_START: u32 = 0x070;
-const HEAD_RASTER_VERT_BLANK2: u32 = 0x074;
 const HEAD_PIXEL_CLOCK_HI: u32 = 0x0c0;
 const HEAD_PIXEL_CLOCK_MAX_HI: u32 = 0x0c4;
 // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:CORE_UPDATE, pack_sor_set_control, OUTPUT_SCALER_TAPS_2
 const CORE_UPDATE: u32 = 0x0200;
 const OUTPUT_SCALER_TAPS_2: u32 = 0x11;
 const PIXEL_CLOCK_CFG_DEFAULT: u32 = 0;
-const VERTICAL_BLANK2_DEFAULT: u32 = 0;
 
 fn push(out: &mut [u32], n: &mut usize, method: u32, value: u32) {
     out[*n] = header(method);
@@ -120,7 +118,7 @@ fn xy16(x: u16, y: u16) -> u32 {
 /// and scaler enum values instead of constructing guessed values.
 pub fn encode_core_modeset(out: &mut [u32], mode: &CoreModeset) -> Result<usize, EncodeError> {
     let is_blackwell = mode.generation == Generation::Blackwell;
-    let words_needed = if is_blackwell { 46 } else { 42 };
+    let words_needed = if is_blackwell { 44 } else { 40 };
     if out.len() < words_needed {
         return Err(EncodeError::BufferTooSmall);
     }
@@ -226,12 +224,8 @@ pub fn encode_core_modeset(out: &mut [u32], mode: &CoreModeset) -> Result<usize,
         head_base + HEAD_RASTER_BLANK_START,
         xy15(t.h_blank_start, t.v_blank_start),
     );
-    push(
-        out,
-        &mut n,
-        head_base + HEAD_RASTER_VERT_BLANK2,
-        VERTICAL_BLANK2_DEFAULT,
-    );
+    // source: clc67d.h:838–841; clca7d.h:989–992
+    // Neither class defines a raster write at head + 0x74.
     // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:CoreEncoder::set_head_pixel_clock, split_pclk_hz
     let lo = (pclk_hz as u32) & 0x7fff_ffff;
     let hi = (pclk_hz >> 31) as u32 & 0xf;
@@ -319,9 +313,9 @@ mod tests {
     }
     #[test]
     fn ampere_packet_matches_sibling_oracle_golden_vector() {
-        let mut out = [0; 42];
+        let mut out = [0; 40];
         let n = encode_core_modeset(&mut out, &sample(Generation::Ampere)).unwrap();
-        assert_eq!(n, 42);
+        assert_eq!(n, 40);
         assert_eq!(
             out,
             [
@@ -347,8 +341,6 @@ mod tests {
                 0x0052_0180,
                 hdr(0x2470),
                 0x08c2_1080,
-                hdr(0x2474),
-                0,
                 hdr(0x240c),
                 594_000_000,
                 hdr(0x241c),
@@ -374,9 +366,9 @@ mod tests {
     fn blackwell_uses_c9_stride_and_clock_hi_methods() {
         let mut mode = sample(Generation::Blackwell);
         mode.timing.pixel_clock_khz = 2_400_000;
-        let mut out = [0; 46];
+        let mut out = [0; 44];
         let n = encode_core_modeset(&mut out, &mode).unwrap();
-        assert_eq!(n, 46);
+        assert_eq!(n, 44);
         assert_eq!(
             &out[..8],
             &[
@@ -395,7 +387,7 @@ mod tests {
             &[hdr(0x2820), 4, hdr(0x2804), 0x41, hdr(0x2808), 0]
         );
         assert_eq!(
-            &out[24..34],
+            &out[22..32],
             &[
                 hdr(0x280c),
                 2_400_000_000u32 & 0x7fff_ffff,
@@ -409,12 +401,12 @@ mod tests {
                 1
             ]
         );
-        assert_eq!(&out[44..], &[hdr(0x200), 1]);
+        assert_eq!(&out[42..], &[hdr(0x200), 1]);
     }
     #[test]
     fn invalid_modes_and_small_buffers_fail_without_writing() {
         let mode = sample(Generation::Ampere);
-        let mut short = [0xdead_beef; 41];
+        let mut short = [0xdead_beef; 39];
         assert_eq!(
             encode_core_modeset(&mut short, &mode),
             Err(EncodeError::BufferTooSmall)
@@ -422,7 +414,7 @@ mod tests {
         assert!(short.iter().all(|x| *x == 0xdead_beef));
         let mut invalid = mode;
         invalid.sor_protocol = 3;
-        let mut out = [0xdead_beef; 42];
+        let mut out = [0xdead_beef; 40];
         assert_eq!(
             encode_core_modeset(&mut out, &invalid),
             Err(EncodeError::InvalidProtocol)
