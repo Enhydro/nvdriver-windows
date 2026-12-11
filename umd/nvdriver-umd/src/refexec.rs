@@ -8,11 +8,12 @@
 use crate::cmdstream::{
     for_each, replay, StreamError, REC_BIND_CB, REC_BIND_IB, REC_BIND_SHADER, REC_BIND_SRV,
     REC_BLEND_CONST, REC_BLEND_STATE, REC_CLEAR_DSV, REC_CLEAR_DS_FLOAT, REC_CLEAR_RTV,
-    REC_CLEAR_RT_FLOAT, REC_CLEAR_STENCIL, REC_COPY_SUBRESOURCE, REC_CULL_STATE, REC_DEPTH_BIAS,
-    REC_DEPTH_STATE, REC_DISPATCH, REC_DRAW, REC_DRAW_INDEXED, REC_DRAW_INDEXED_INSTANCED,
-    REC_DRAW_INDEXED_TOPO, REC_DRAW_INSTANCED, REC_FF_VERTICES, REC_GEN_MIPS, REC_INDEX_DATA,
-    REC_PRIM_DEPTH, REC_RESOLVE, REC_SAMPLER_SLOT, REC_SCISSOR_RECT, REC_SHADER_RESOURCE_SLOT,
-    REC_STENCIL_STATE, REC_UPDATE_SUBRESOURCE, REC_UV_VERTICES,
+    REC_CLEAR_RT_FLOAT, REC_CLEAR_STENCIL, REC_COPY_SUBRESOURCE, REC_CREATE_SAMPLER,
+    REC_CULL_STATE, REC_DEPTH_BIAS, REC_DEPTH_STATE, REC_DISPATCH, REC_DRAW, REC_DRAW_INDEXED,
+    REC_DRAW_INDEXED_INSTANCED, REC_DRAW_INDEXED_TOPO, REC_DRAW_INSTANCED, REC_FF_VERTICES,
+    REC_GEN_MIPS, REC_INDEX_DATA, REC_MAP_UPLOAD, REC_PRESENT_FLIP, REC_PRIM_DEPTH, REC_RESOLVE,
+    REC_SAMPLER_SLOT, REC_SCISSOR_RECT, REC_SET_SRV, REC_SHADER_RESOURCE_SLOT, REC_STENCIL_STATE,
+    REC_UPDATE_SUBRESOURCE, REC_UV_VERTICES,
 };
 use crate::state::PipelineTracker;
 use crate::surface::{clear, copy_rect_same, Format, Rect, Surface, SurfaceDesc, SurfaceError};
@@ -152,6 +153,10 @@ fn execute_inner<'a>(
             REC_RESOLVE => resolve_sub(color, payload),
             REC_GEN_MIPS => generate_mips(color, payload),
             REC_DISPATCH => dispatch_cs(payload, &cs_bind, shaders.as_deref_mut()),
+            REC_CREATE_SAMPLER => create_sampler(payload, &mut samp),
+            REC_SET_SRV => set_srv(payload, &mut samp, &mut srv_on),
+            REC_MAP_UPLOAD => map_upload(color, payload, shaders.as_deref()),
+            REC_PRESENT_FLIP => present_flip(color, payload, shaders.as_deref_mut()),
             REC_BIND_CB => bind_cb(payload, &mut cb_bind),
             REC_SHADER_RESOURCE_SLOT => bind_srv_slot(payload, &mut srv_on),
             REC_SAMPLER_SLOT => bind_sampler_slot(payload, &mut samp),
@@ -294,11 +299,31 @@ struct CbBind {
     len: u32,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct SampSlot {
     on: bool,
     filter: u8,
     address: u8,
+    bias: f32,
+    aniso: u8,
+    border: [u8; 4],
+    srgb: bool,
+    mips: u8,
+}
+
+impl Default for SampSlot {
+    fn default() -> Self {
+        Self {
+            on: false,
+            filter: 0,
+            address: 1,
+            bias: 0.0,
+            aniso: 1,
+            border: [0; 4],
+            srgb: false,
+            mips: 1,
+        }
+    }
 }
 
 fn bind_srv_slot(payload: &[u8], slots: &mut [bool; 4]) -> Result<(), ExecError> {
@@ -317,7 +342,155 @@ fn bind_sampler_slot(payload: &[u8], slots: &mut [SampSlot; 4]) -> Result<(), Ex
         on: true,
         filter: payload[1],
         address: payload[2],
+        bias: 0.0,
+        aniso: 1,
+        border: [0; 4],
+        srgb: false,
+        mips: 1,
     };
+    Ok(())
+}
+
+fn create_sampler(payload: &[u8], slots: &mut [SampSlot; 4]) -> Result<(), ExecError> {
+    if payload.len() != 16 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let slot = usize::from(payload[0]);
+    let bias = read_f32(payload, 8);
+    if slot > 3
+        || payload[1] > 2
+        || payload[2] > 3
+        || !(1..=2).contains(&payload[3])
+        || !bias.is_finite()
+        || !(-16.0..=16.0).contains(&bias)
+    {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let kept = slots[slot];
+    slots[slot] = SampSlot {
+        on: true,
+        filter: payload[1],
+        address: payload[2],
+        bias,
+        aniso: payload[3],
+        border: [payload[4], payload[5], payload[6], payload[7]],
+        srgb: kept.srgb,
+        mips: kept.mips,
+    };
+    Ok(())
+}
+
+fn set_srv(
+    payload: &[u8],
+    slots: &mut [SampSlot; 4],
+    bound: &mut [bool; 4],
+) -> Result<(), ExecError> {
+    if payload.len() != 8 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let slot = usize::from(payload[0]);
+    if slot > 3 || payload[1] > 1 || !(1..=4).contains(&payload[2]) {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    slots[slot].srgb = payload[1] != 0;
+    slots[slot].mips = payload[2];
+    bound[slot] = true;
+    Ok(())
+}
+
+fn map_upload(
+    color: &mut Surface<'_>,
+    payload: &[u8],
+    shaders: Option<&ShaderMem<'_>>,
+) -> Result<(), ExecError> {
+    if payload.len() != 24 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let Some(mem) = shaders else {
+        return Err(ExecError::Shader);
+    };
+    let x = read_i32(payload, 0);
+    let y = read_i32(payload, 4);
+    let w = read_u32(payload, 8);
+    let h = read_u32(payload, 12);
+    let offset = read_u32(payload, 16) as usize;
+    let length = read_u32(payload, 20) as usize;
+    let bpp = color.format.bytes_per_pixel() as usize;
+    let need = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|pixels| pixels.checked_mul(bpp))
+        .ok_or(ExecError::Surface(SurfaceError::Overflow))?;
+    if length != need || x < 0 || y < 0 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let src = mem
+        .blob
+        .get(offset..offset.checked_add(length).ok_or(ExecError::Shader)?)
+        .ok_or(ExecError::Shader)?;
+    let x1 = (x as u32)
+        .checked_add(w)
+        .ok_or(ExecError::Surface(SurfaceError::Overflow))?;
+    let y1 = (y as u32)
+        .checked_add(h)
+        .ok_or(ExecError::Surface(SurfaceError::Overflow))?;
+    if x1 > color.width || y1 > color.height {
+        return Err(ExecError::Surface(SurfaceError::FullyOutside));
+    }
+    for row in 0..h {
+        for col in 0..w {
+            let from = ((row as usize) * (w as usize) + col as usize) * bpp;
+            let at = ((y as u32 + row) as usize) * (color.pitch_bytes as usize)
+                + ((x as u32 + col) as usize) * bpp;
+            let Some(dst) = color.data.get_mut(at..at + bpp) else {
+                return Err(ExecError::Surface(SurfaceError::BufferTooSmall));
+            };
+            let Some(bytes) = src.get(from..from + bpp) else {
+                return Err(ExecError::Shader);
+            };
+            dst.copy_from_slice(bytes);
+        }
+    }
+    Ok(())
+}
+
+fn present_flip(
+    color: &Surface<'_>,
+    payload: &[u8],
+    shaders: Option<&mut ShaderMem<'_>>,
+) -> Result<(), ExecError> {
+    if payload.len() != 12 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let sub = read_u32(payload, 0);
+    let sync = read_u32(payload, 4);
+    let flags = read_u32(payload, 8);
+    if sub != 0 || sync > 4 || flags != 0 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let bpp = color.format.bytes_per_pixel() as usize;
+    let packed = (color.width as usize)
+        .checked_mul(color.height as usize)
+        .and_then(|pixels| pixels.checked_mul(bpp))
+        .ok_or(ExecError::Surface(SurfaceError::Overflow))?;
+    let Some(mem) = shaders else {
+        return Ok(());
+    };
+    if mem.uav.len() < packed {
+        return Ok(());
+    }
+    for row in 0..color.height {
+        for col in 0..color.width {
+            let from = (row as usize) * (color.pitch_bytes as usize) + (col as usize) * bpp;
+            let to = ((row as usize) * (color.width as usize) + col as usize) * bpp;
+            let Some(src) = color.data.get(from..from + bpp) else {
+                return Err(ExecError::Surface(SurfaceError::BufferTooSmall));
+            };
+            let Some(dst) = mem.uav.get_mut(to..to + bpp) else {
+                return Err(ExecError::Surface(SurfaceError::BufferTooSmall));
+            };
+            dst.copy_from_slice(src);
+        }
+    }
     Ok(())
 }
 
@@ -730,6 +903,16 @@ fn dispatch_draw<'a>(
             addresses,
             tex_on,
             samp_on,
+            mip_bias: [samp[0].bias, samp[1].bias, samp[2].bias, samp[3].bias],
+            aniso: [samp[0].aniso, samp[1].aniso, samp[2].aniso, samp[3].aniso],
+            border: [
+                samp[0].border,
+                samp[1].border,
+                samp[2].border,
+                samp[3].border,
+            ],
+            srgb: [samp[0].srgb, samp[1].srgb, samp[2].srgb, samp[3].srgb],
+            mips: [samp[0].mips, samp[1].mips, samp[2].mips, samp[3].mips],
             budget: ps_bind.budget.max(1),
         };
         return raster(
@@ -931,6 +1114,12 @@ fn eval_ps(
         addresses: view.addresses,
         tex_bound: view.tex_on,
         samp_bound: view.samp_on,
+        mip_bias: view.mip_bias,
+        aniso: view.aniso,
+        border: view.border,
+        srgb: view.srgb,
+        mips: view.mips,
+        grad: [0.0; 4],
     };
     match crate::shader_vm::run(view.ps, &mut files, &sample_bind, view.budget) {
         Ok(crate::shader_vm::Stop::Discard) => Ok(None),
@@ -1776,6 +1965,11 @@ struct ShaderView<'a> {
     addresses: [u8; 4],
     tex_on: [bool; 4],
     samp_on: [bool; 4],
+    mip_bias: [f32; 4],
+    aniso: [u8; 4],
+    border: [[u8; 4]; 4],
+    srgb: [bool; 4],
+    mips: [u8; 4],
     budget: u32,
 }
 
@@ -2602,6 +2796,279 @@ fn apply_mask(src: [u8; 4], dst: [u8; 4], mask: u8) -> [u8; 4] {
         }
     }
     out
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SampleQuery {
+    pub u: f32,
+    pub v: f32,
+    pub dudx: f32,
+    pub dvdx: f32,
+    pub dudy: f32,
+    pub dvdy: f32,
+    pub filter: u8,
+    pub address: u8,
+    pub bias: f32,
+    pub explicit: Option<f32>,
+    pub aniso: u8,
+    pub border: [u8; 4],
+    pub srgb: bool,
+    pub mips: u8,
+}
+
+pub(crate) fn texture_lod(
+    dudx: f32,
+    dvdx: f32,
+    dudy: f32,
+    dvdy: f32,
+    w: u32,
+    h: u32,
+    aniso: bool,
+) -> f32 {
+    let axis = |du: f32, dv: f32| {
+        let x = du * w as f32;
+        let y = dv * h as f32;
+        let rho = (x * x + y * y).sqrt();
+        if rho.is_finite() {
+            rho
+        } else {
+            0.0
+        }
+    };
+    let rho_x = axis(dudx, dvdx);
+    let rho_y = axis(dudy, dvdy);
+    let rho = if aniso {
+        rho_x.min(rho_y)
+    } else {
+        rho_x.max(rho_y)
+    };
+    if rho <= 1.0 || !rho.is_finite() {
+        0.0
+    } else {
+        rho.log2()
+    }
+}
+
+pub(crate) fn sample_ref(tex: &Surface<'_>, query: SampleQuery) -> [f32; 4] {
+    if tex.width == 0 || tex.height == 0 || !query.u.is_finite() || !query.v.is_finite() {
+        return [0.0; 4];
+    }
+    let aniso = query.filter == 2 && query.aniso >= 2;
+    let mut lod = query.explicit.unwrap_or_else(|| {
+        texture_lod(
+            query.dudx, query.dvdx, query.dudy, query.dvdy, tex.width, tex.height, aniso,
+        )
+    });
+    if query.explicit.is_none() {
+        lod += if query.bias.is_finite() {
+            query.bias
+        } else {
+            0.0
+        };
+    }
+    if !lod.is_finite() || lod < 0.0 {
+        lod = 0.0;
+    }
+    let levels = u32::from(query.mips.clamp(1, 4));
+    let level = (lod.floor() as u32).min(levels.saturating_sub(1));
+    if level == 0 && query.filter <= 1 && query.address <= 2 && !query.srgb && !aniso {
+        return to_unit(sample(tex, query.u, query.v, query.filter, query.address));
+    }
+    let Some((width, height, origin)) = mip_origin(tex, level) else {
+        return [0.0; 4];
+    };
+    let filter = if query.filter == 0 { 0 } else { 1 };
+    let first = filtered_mip(tex, origin, width, height, query, filter);
+    if aniso {
+        let (du, dv) = aniso_offset(query, tex.width, tex.height);
+        let shifted = SampleQuery {
+            u: query.u + du,
+            v: query.v + dv,
+            ..query
+        };
+        let second = filtered_mip(tex, origin, width, height, shifted, filter);
+        let mut mixed = [0f32; 4];
+        for lane in 0..4 {
+            mixed[lane] = (first[lane] + second[lane]) * 0.5;
+        }
+        mixed
+    } else {
+        first
+    }
+}
+
+fn aniso_offset(query: SampleQuery, width: u32, height: u32) -> (f32, f32) {
+    let rx = (query.dudx * width as f32).abs();
+    let ry = (query.dvdy * height as f32).abs();
+    if rx >= ry && width > 0 {
+        (0.5 / width as f32, 0.0)
+    } else if height > 0 {
+        (0.0, 0.5 / height as f32)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+fn mip_origin(tex: &Surface<'_>, level: u32) -> Option<(u32, u32, usize)> {
+    let bpp = tex.format.bytes_per_pixel() as usize;
+    if level == 0 {
+        return Some((tex.width, tex.height, 0));
+    }
+    if tex.pitch_bytes != tex.width.saturating_mul(tex.format.bytes_per_pixel()) {
+        return None;
+    }
+    let mut width = tex.width;
+    let mut height = tex.height;
+    let mut origin = 0usize;
+    for _ in 0..level {
+        let bytes = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(bpp)?;
+        origin = origin.checked_add(bytes)?;
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+    }
+    Some((width, height, origin))
+}
+
+fn filtered_mip(
+    tex: &Surface<'_>,
+    origin: usize,
+    width: u32,
+    height: u32,
+    query: SampleQuery,
+    filter: u8,
+) -> [f32; 4] {
+    if filter == 0 {
+        if query.address == 3
+            && (query.u < 0.0 || query.v < 0.0 || query.u >= 1.0 || query.v >= 1.0)
+        {
+            return decode_texel(query.border, false);
+        }
+        let x = map_texel(
+            query.u,
+            width,
+            if query.address == 3 { 1 } else { query.address },
+        );
+        let y = map_texel(
+            query.v,
+            height,
+            if query.address == 3 { 1 } else { query.address },
+        );
+        return decode_texel(read_mip(tex, origin, width, x, y), query.srgb);
+    }
+    let x = map_cont(
+        query.u,
+        width,
+        if query.address == 3 { 1 } else { query.address },
+    ) - 0.5;
+    let y = map_cont(
+        query.v,
+        height,
+        if query.address == 3 { 1 } else { query.address },
+    ) - 0.5;
+    if !x.is_finite() || !y.is_finite() {
+        return [0.0; 4];
+    }
+    let x0 = x.floor() as i32;
+    let y0 = y.floor() as i32;
+    let fx = (x - x0 as f32).clamp(0.0, 1.0);
+    let fy = (y - y0 as f32).clamp(0.0, 1.0);
+    let tap = |ix: i32, iy: i32| {
+        decode_texel(
+            read_address(
+                tex,
+                origin,
+                width,
+                height,
+                ix,
+                iy,
+                query.address,
+                query.border,
+            ),
+            query.srgb,
+        )
+    };
+    let c00 = tap(x0, y0);
+    let c10 = tap(x0.saturating_add(1), y0);
+    let c01 = tap(x0, y0.saturating_add(1));
+    let c11 = tap(x0.saturating_add(1), y0.saturating_add(1));
+    let mut out = [0f32; 4];
+    for ch in 0..4 {
+        let top = c00[ch] * (1.0 - fx) + c10[ch] * fx;
+        let bot = c01[ch] * (1.0 - fx) + c11[ch] * fx;
+        out[ch] = top * (1.0 - fy) + bot * fy;
+    }
+    out
+}
+
+fn decode_texel(px: [u8; 4], srgb: bool) -> [f32; 4] {
+    let unit = to_unit(px);
+    if srgb {
+        [
+            srgb_to_linear(unit[0]),
+            srgb_to_linear(unit[1]),
+            srgb_to_linear(unit[2]),
+            unit[3],
+        ]
+    } else {
+        unit
+    }
+}
+
+fn srgb_to_linear(value: f32) -> f32 {
+    if !value.is_finite() || value <= 0.0 {
+        return 0.0;
+    }
+    if value >= 1.0 {
+        return 1.0;
+    }
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn read_mip(tex: &Surface<'_>, origin: usize, width: u32, x: u32, y: u32) -> [u8; 4] {
+    let bpp = tex.format.bytes_per_pixel() as usize;
+    let at = origin
+        .saturating_add(
+            (y as usize)
+                .saturating_mul(width as usize)
+                .saturating_mul(bpp),
+        )
+        .saturating_add((x as usize).saturating_mul(bpp));
+    let mut raw = [0u8; 4];
+    if let Some(src) = tex.data.get(at..at + bpp) {
+        let n = bpp.min(4);
+        raw[..n].copy_from_slice(&src[..n]);
+    }
+    unpack(tex.format, &raw)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_address(
+    tex: &Surface<'_>,
+    origin: usize,
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    address: u8,
+    border: [u8; 4],
+) -> [u8; 4] {
+    if address == 3 && (x < 0 || y < 0 || x as u32 >= width || y as u32 >= height) {
+        return border;
+    }
+    let mode = if address == 3 { 1 } else { address };
+    read_mip(
+        tex,
+        origin,
+        width,
+        index_mode(x, width, mode),
+        index_mode(y, height, mode),
+    )
 }
 
 pub(crate) fn sample(tex: &Surface<'_>, u: f32, v: f32, filter: u8, address: u8) -> [u8; 4] {
@@ -4460,6 +4927,168 @@ mod tests {
         ds[20..24].copy_from_slice(&f32::NAN.to_le_bytes());
         let mut stream = CmdStream::<64>::new();
         assert!(stream.push(REC_CLEAR_DS_FLOAT, &ds).is_ok());
+        assert!(replay(stream.bytes(), &mut PipelineTracker::new()).is_err());
+    }
+
+    fn ppm_p6(rgba: &[u8], width: u32, height: u32, pitch: u32) -> Vec<u8> {
+        let mut out = format!("P6\n{width} {height}\n255\n").into_bytes();
+        let bpp = 4usize;
+        for y in 0..height {
+            for x in 0..width {
+                let at = (y as usize) * (pitch as usize) + (x as usize) * bpp;
+                out.extend_from_slice(&rgba[at..at + 3]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn sampler_lod_present_and_upload() {
+        let mut texels = [0u8; 20];
+        texels[0..4].copy_from_slice(&[255, 0, 0, 255]);
+        texels[4..8].copy_from_slice(&[0, 255, 0, 255]);
+        texels[8..12].copy_from_slice(&[0, 0, 255, 255]);
+        texels[12..16].copy_from_slice(&[255, 255, 255, 255]);
+        texels[16..20].copy_from_slice(&[255, 255, 0, 255]);
+        let tex = bind(2, 2, 8, Format::R8G8B8A8, &mut texels).unwrap();
+        let base = SampleQuery {
+            u: 0.25,
+            v: 0.25,
+            dudx: 0.0,
+            dvdx: 0.0,
+            dudy: 0.0,
+            dvdy: 0.0,
+            filter: 0,
+            address: 1,
+            bias: 0.0,
+            explicit: None,
+            aniso: 1,
+            border: [9, 8, 7, 255],
+            srgb: false,
+            mips: 1,
+        };
+        let point = sample_ref(&tex, base);
+        assert_eq!(point, [1.0, 0.0, 0.0, 1.0]);
+        let linear = sample_ref(
+            &tex,
+            SampleQuery {
+                u: 0.5,
+                v: 0.5,
+                filter: 1,
+                ..base
+            },
+        );
+        assert_eq!(
+            [
+                (linear[0] * 255.0).round() as u8,
+                (linear[1] * 255.0).round() as u8,
+                (linear[2] * 255.0).round() as u8,
+                (linear[3] * 255.0).round() as u8,
+            ],
+            [128, 128, 128, 255]
+        );
+        let border = sample_ref(
+            &tex,
+            SampleQuery {
+                u: -0.25,
+                address: 3,
+                ..base
+            },
+        );
+        assert_eq!(border, [9.0 / 255.0, 8.0 / 255.0, 7.0 / 255.0, 1.0]);
+        assert_eq!(texture_lod(1.0, 0.0, 0.0, 1.0, 2, 2, false), 1.0);
+        let mip = sample_ref(
+            &tex,
+            SampleQuery {
+                dudx: 1.0,
+                dvdy: 1.0,
+                mips: 2,
+                ..base
+            },
+        );
+        assert_eq!(mip, [1.0, 1.0, 0.0, 1.0]);
+        let mut wide = [0u8; 16];
+        wide[0..4].copy_from_slice(&[0, 0, 0, 255]);
+        wide[4..8].copy_from_slice(&[255, 0, 0, 255]);
+        let wide_tex = bind(4, 1, 16, Format::R8G8B8A8, &mut wide).unwrap();
+        let aniso = sample_ref(
+            &wide_tex,
+            SampleQuery {
+                u: 0.125,
+                v: 0.5,
+                dudx: 1.0,
+                dvdy: 0.25,
+                filter: 2,
+                aniso: 2,
+                mips: 1,
+                ..base
+            },
+        );
+        assert!((aniso[0] - 0.25).abs() < 1e-5);
+        let mut srgb_px = [188u8, 0, 255, 255];
+        let srgb_tex = bind(1, 1, 4, Format::R8G8B8A8, &mut srgb_px).unwrap();
+        let decoded = sample_ref(
+            &srgb_tex,
+            SampleQuery {
+                u: 0.0,
+                v: 0.0,
+                srgb: true,
+                ..base
+            },
+        );
+        assert_eq!(decoded[1], 0.0);
+        assert_eq!(decoded[2], 1.0);
+        assert_eq!(decoded[3], 1.0);
+        assert!(decoded[0] > 0.5 && decoded[0] < 0.51);
+
+        let mut color = [0u8; 16];
+        let mut surface = bind(2, 2, 8, Format::R8G8B8A8, &mut color).unwrap();
+        let blob = [
+            255u8, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+        ];
+        let mut upload = [0u8; 24];
+        upload[8..12].copy_from_slice(&2u32.to_le_bytes());
+        upload[12..16].copy_from_slice(&2u32.to_le_bytes());
+        upload[20..24].copy_from_slice(&16u32.to_le_bytes());
+        let mut present = [0u8; 12];
+        present[4..8].copy_from_slice(&1u32.to_le_bytes());
+        let mut stream = CmdStream::<128>::new();
+        stream.push(REC_MAP_UPLOAD, &upload).unwrap();
+        stream.push(REC_PRESENT_FLIP, &present).unwrap();
+        let mut uav = [0u8; 16];
+        let mut code = [crate::dxbc::Inst::default(); 4];
+        let mut vs_out = [[0f32; 4]; 4];
+        let mut icb = [[0u32; 4]; 1];
+        let mut mrt = [[0u8; 4]; 1];
+        let mut scratch = [0f32; 4];
+        let mut mem = ShaderMem {
+            blob: &blob,
+            code: &mut code,
+            vs_out: &mut vs_out,
+            icb: &mut icb,
+            mrt: &mut mrt,
+            tex: [None, None, None, None],
+            uav: &mut uav,
+        };
+        let sum = execute_shaders(
+            stream.bytes(),
+            &mut surface,
+            None,
+            None,
+            &mut scratch,
+            &mut [0u32; 4],
+            &mut mem,
+        )
+        .unwrap();
+        assert_eq!(pixel(surface.data, 0, 0, 8), [255, 0, 0, 255]);
+        assert_eq!(uav, blob);
+        assert_eq!(sum, checksum(&color));
+        let ppm = ppm_p6(&color, 2, 2, 8);
+        assert_eq!(&ppm[..11], b"P6\n2 2\n255\n");
+        assert_eq!(checksum(&ppm), 0x4d23_a0b7);
+        present[4] = 5;
+        let mut stream = CmdStream::<64>::new();
+        assert!(stream.push(REC_PRESENT_FLIP, &present).is_ok());
         assert!(replay(stream.bytes(), &mut PipelineTracker::new()).is_err());
     }
 }

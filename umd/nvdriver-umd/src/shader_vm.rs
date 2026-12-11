@@ -20,9 +20,9 @@ use crate::dxbc::{
     OP_FRC, OP_FTOI, OP_FTOU, OP_GE, OP_IADD, OP_IEQ, OP_IF, OP_IGE, OP_ILT, OP_IMM_ATOMIC_IADD,
     OP_IMUL, OP_INE, OP_ISHL, OP_ISHR, OP_ITOF, OP_LD, OP_LD_RAW, OP_LD_STRUCTURED, OP_LOG,
     OP_LOOP, OP_LT, OP_MAD, OP_MAX, OP_MIN, OP_MOV, OP_MOVC, OP_MUL, OP_NE, OP_NOP, OP_NOT, OP_OR,
-    OP_RCP, OP_RET, OP_ROUND_NE, OP_ROUND_NI, OP_ROUND_PI, OP_ROUND_Z, OP_RSQ, OP_SAMPLE,
-    OP_SAMPLE_B, OP_SAMPLE_L, OP_SINCOS, OP_SQRT, OP_STORE_RAW, OP_STORE_STRUCTURED, OP_SYNC,
-    OP_UGE, OP_ULT, OP_USHR, OP_UTOF, OP_XOR,
+    OP_RCP, OP_RESINFO, OP_RET, OP_ROUND_NE, OP_ROUND_NI, OP_ROUND_PI, OP_ROUND_Z, OP_RSQ,
+    OP_SAMPLE, OP_SAMPLE_B, OP_SAMPLE_L, OP_SINCOS, OP_SQRT, OP_STORE_RAW, OP_STORE_STRUCTURED,
+    OP_SYNC, OP_UGE, OP_ULT, OP_USHR, OP_UTOF, OP_XOR,
 };
 use crate::refexec::sample;
 use crate::surface::Surface;
@@ -56,6 +56,13 @@ pub struct SampleBind<'a> {
     pub addresses: [u8; 4],
     pub tex_bound: [bool; 4],
     pub samp_bound: [bool; 4],
+    pub mip_bias: [f32; 4],
+    pub aniso: [u8; 4],
+    pub border: [[u8; 4]; 4],
+    pub srgb: [bool; 4],
+    pub mips: [u8; 4],
+    /// Texture-coordinate derivatives `du/dx, dv/dx, du/dy, dv/dy`. Zero keeps mip 0.
+    pub grad: [f32; 4],
 }
 
 impl<'a> SampleBind<'a> {
@@ -68,6 +75,12 @@ impl<'a> SampleBind<'a> {
             addresses: [address; 4],
             tex_bound: [texture.is_some(), false, false, false],
             samp_bound: [true, false, false, false],
+            mip_bias: [0.0; 4],
+            aniso: [1; 4],
+            border: [[0; 4]; 4],
+            srgb: [false; 4],
+            mips: [1; 4],
+            grad: [0.0; 4],
         }
     }
 }
@@ -76,8 +89,9 @@ pub fn run(
     code: &[Inst],
     files: &mut Files<'_>,
     sample_bind: &SampleBind<'_>,
-    mut budget: u32,
+    budget: u32,
 ) -> Result<Stop, VmError> {
+    let mut budget = budget.min(4096);
     let mut pc = 0usize;
     while pc < code.len() {
         if budget == 0 {
@@ -159,6 +173,7 @@ pub fn run(
                 sample_op(&inst, files, sample_bind)?;
             }
             OP_LD => load_op(&inst, files, sample_bind)?,
+            OP_RESINFO => resinfo_op(&inst, files, sample_bind)?,
             OP_RET => return Ok(Stop::Return),
             OP_DISCARD => {
                 if cond(&inst, files)? {
@@ -203,12 +218,13 @@ pub fn run(
 /// is a sequencing point in this sequential interpreter. **NOT-GPU-VERIFIED.**
 pub fn run_cs(
     code: &[Inst],
-    mut budget: u32,
+    budget: u32,
     uav: &mut [u8],
     stride: u32,
     local: [u32; 3],
     group: [u32; 3],
 ) -> Result<(), VmError> {
+    let mut budget = budget.min(4096);
     let mut r = [[0f32; 4]; 8];
     let mut v = [[0f32; 4]; 8];
     let mut o = [[0f32; 4]; 8];
@@ -551,12 +567,77 @@ fn sample_op(inst: &Inst, files: &mut Files<'_>, bind: &SampleBind<'_>) -> Resul
     let Some(tex) = bind.textures[texture] else {
         return Err(VmError::Bounds);
     };
-    let rgba = sample(tex, u, v, bind.filters[sampler], bind.addresses[sampler]);
-    let mut out = [0f32; 4];
-    for lane in 0..4 {
-        out[lane] = f32::from(rgba[lane]) / 255.0;
+    let legacy = bind.mips[texture] <= 1
+        && !bind.srgb[texture]
+        && bind.aniso[sampler] <= 1
+        && bind.filters[sampler] <= 1
+        && bind.addresses[sampler] <= 2
+        && bind.mip_bias[sampler] == 0.0
+        && inst.op == OP_SAMPLE;
+    let rgba = if legacy {
+        let bytes = sample(tex, u, v, bind.filters[sampler], bind.addresses[sampler]);
+        [
+            f32::from(bytes[0]) / 255.0,
+            f32::from(bytes[1]) / 255.0,
+            f32::from(bytes[2]) / 255.0,
+            f32::from(bytes[3]) / 255.0,
+        ]
+    } else {
+        let explicit = if inst.op == OP_SAMPLE_L {
+            Some(read_f(files, &inst.src[3], 0)?)
+        } else {
+            None
+        };
+        let extra = if inst.op == OP_SAMPLE_B {
+            read_f(files, &inst.src[3], 0)?
+        } else {
+            0.0
+        };
+        crate::refexec::sample_ref(
+            tex,
+            crate::refexec::SampleQuery {
+                u,
+                v,
+                dudx: bind.grad[0],
+                dvdx: bind.grad[1],
+                dudy: bind.grad[2],
+                dvdy: bind.grad[3],
+                filter: bind.filters[sampler],
+                address: bind.addresses[sampler],
+                bias: bind.mip_bias[sampler] + extra,
+                explicit,
+                aniso: bind.aniso[sampler],
+                border: bind.border[sampler],
+                srgb: bind.srgb[texture],
+                mips: bind.mips[texture].max(1),
+            },
+        )
+    };
+    write_f(files, &inst.dst, rgba, inst.saturate)
+}
+
+fn resinfo_op(inst: &Inst, files: &mut Files<'_>, bind: &SampleBind<'_>) -> Result<(), VmError> {
+    let mip = read_bits(files, &inst.src[0], 0)?;
+    let texture = resource_slot(&inst.src[1])?;
+    if !bind.tex_bound[texture] {
+        return Err(VmError::Bounds);
     }
-    write_f(files, &inst.dst, out, inst.saturate)
+    let Some(tex) = bind.textures[texture] else {
+        return Err(VmError::Bounds);
+    };
+    let levels = u32::from(bind.mips[texture].max(1));
+    let (width, height) = if mip >= levels {
+        (0, 0)
+    } else {
+        let mut w = tex.width;
+        let mut h = tex.height;
+        for _ in 0..mip {
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        (w, h)
+    };
+    write_bits(files, &inst.dst, [width, height, 1, levels])
 }
 
 fn load_op(inst: &Inst, files: &mut Files<'_>, bind: &SampleBind<'_>) -> Result<(), VmError> {

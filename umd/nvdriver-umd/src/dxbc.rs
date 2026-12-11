@@ -56,6 +56,7 @@ pub const OP_NE: u16 = 57;
 pub const OP_NOP: u16 = 58;
 pub const OP_NOT: u16 = 59;
 pub const OP_OR: u16 = 60;
+pub const OP_RESINFO: u16 = 61;
 pub const OP_RET: u16 = 62;
 pub const OP_ROUND_NE: u16 = 64;
 pub const OP_ROUND_NI: u16 = 65;
@@ -513,8 +514,10 @@ fn shape(op: u16) -> Shape {
         OP_MAD | OP_MOVC => Shape::Ops { dests: 1, srcs: 3 },
         OP_IMUL => Shape::Ops { dests: 2, srcs: 2 },
         OP_SINCOS => Shape::Ops { dests: 2, srcs: 1 },
-        OP_LD | OP_LD_RAW | OP_STORE_RAW | OP_ATOMIC_AND | OP_ATOMIC_OR | OP_ATOMIC_XOR
-        | OP_ATOMIC_IADD | OP_ATOMIC_UMAX | OP_ATOMIC_UMIN => Shape::Ops { dests: 1, srcs: 2 },
+        OP_LD | OP_RESINFO | OP_LD_RAW | OP_STORE_RAW | OP_ATOMIC_AND | OP_ATOMIC_OR
+        | OP_ATOMIC_XOR | OP_ATOMIC_IADD | OP_ATOMIC_UMAX | OP_ATOMIC_UMIN => {
+            Shape::Ops { dests: 1, srcs: 2 }
+        }
         OP_LD_STRUCTURED | OP_STORE_STRUCTURED | OP_IMM_ATOMIC_IADD => {
             Shape::Ops { dests: 1, srcs: 3 }
         }

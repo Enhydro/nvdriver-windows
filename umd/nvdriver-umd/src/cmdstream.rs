@@ -53,6 +53,10 @@ pub const REC_CLEAR_DS_FLOAT: u16 = 39;
 pub const REC_RESOLVE: u16 = 40;
 pub const REC_GEN_MIPS: u16 = 41;
 pub const REC_DISPATCH: u16 = 42;
+pub const REC_CREATE_SAMPLER: u16 = 43;
+pub const REC_SET_SRV: u16 = 44;
+pub const REC_MAP_UPLOAD: u16 = 45;
+pub const REC_PRESENT_FLIP: u16 = 46;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamError {
@@ -610,6 +614,64 @@ fn apply_record(
             if groups.is_none_or(|n| n > 64)
                 || (stride != 0 && (stride > 1024 || !stride.is_multiple_of(4)))
             {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_CREATE_SAMPLER => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 16 {
+                return Err(StreamError::Corrupt);
+            }
+            let slot = *bytes.get(body).ok_or(StreamError::Truncated)?;
+            let filter = *bytes.get(body + 1).ok_or(StreamError::Truncated)?;
+            let address = *bytes.get(body + 2).ok_or(StreamError::Truncated)?;
+            let aniso = *bytes.get(body + 3).ok_or(StreamError::Truncated)?;
+            let bias = read_f32(bytes, body + 8)?;
+            if slot > 3
+                || filter > 2
+                || address > 3
+                || !(1..=2).contains(&aniso)
+                || !bias.is_finite()
+                || !(-16.0..=16.0).contains(&bias)
+            {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_SET_SRV => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 8 {
+                return Err(StreamError::Corrupt);
+            }
+            let slot = *bytes.get(body).ok_or(StreamError::Truncated)?;
+            let srgb = *bytes.get(body + 1).ok_or(StreamError::Truncated)?;
+            let mips = *bytes.get(body + 2).ok_or(StreamError::Truncated)?;
+            if slot > 3 || srgb > 1 || !(1..=4).contains(&mips) {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_MAP_UPLOAD => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 24 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_PRESENT_FLIP => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 12 {
+                return Err(StreamError::Corrupt);
+            }
+            let sub = read_u32(bytes, body)?;
+            let sync = read_u32(bytes, body + 4)?;
+            let flags = read_u32(bytes, body + 8)?;
+            if sub != 0 || sync > 4 || flags != 0 {
                 return Err(StreamError::Corrupt);
             }
         }

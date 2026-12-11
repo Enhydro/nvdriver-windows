@@ -1218,6 +1218,12 @@ fn fuzz_shader_vm_varyings_and_sample_slots_p1_34() {
             addresses: [rng.byte(), rng.byte(), rng.byte(), rng.byte()],
             tex_bound,
             samp_bound,
+            mip_bias: [0.0; 4],
+            aniso: [1; 4],
+            border: [[0; 4]; 4],
+            srgb: [false; 4],
+            mips: [1; 4],
+            grad: [0.0; 4],
         };
         let mut files = Files {
             r: &mut r,
@@ -1513,6 +1519,12 @@ fn fuzz_shader_vm_varyings_and_sample_slots() {
             addresses: [rng.byte(), rng.byte(), rng.byte(), rng.byte()],
             tex_bound,
             samp_bound,
+            mip_bias: [0.0; 4],
+            aniso: [1; 4],
+            border: [[0; 4]; 4],
+            srgb: [false; 4],
+            mips: [1; 4],
+            grad: [0.0; 4],
         };
         let mut files = Files {
             r: &mut r,
@@ -1642,5 +1654,75 @@ fn fuzz_clear_resolve_mips_and_dispatch() {
         }
         assert!(color[8 * 32..].iter().all(|byte| *byte == 0xAA));
         assert!(z[8 * 8 * 4..].iter().all(|byte| *byte == 0xA5));
+    }
+}
+
+#[test]
+fn fuzz_sampler_upload_and_present() {
+    use nvdriver_umd64::cmdstream::{
+        REC_CREATE_SAMPLER, REC_MAP_UPLOAD, REC_PRESENT_FLIP, REC_SET_SRV,
+    };
+    use nvdriver_umd64::refexec::{execute_shaders, ShaderMem};
+    let mut stream = CmdStream::<256>::new();
+    let mut sampler = [0u8; 16];
+    sampler[1] = 1;
+    sampler[2] = 3;
+    sampler[3] = 2;
+    stream.push(REC_CREATE_SAMPLER, &sampler).unwrap();
+    let mut srv = [0u8; 8];
+    srv[2] = 1;
+    srv[4..6].copy_from_slice(&2u16.to_le_bytes());
+    srv[6..8].copy_from_slice(&2u16.to_le_bytes());
+    stream.push(REC_SET_SRV, &srv).unwrap();
+    let mut upload = [0u8; 24];
+    upload[8..12].copy_from_slice(&1u32.to_le_bytes());
+    upload[12..16].copy_from_slice(&1u32.to_le_bytes());
+    upload[20..24].copy_from_slice(&4u32.to_le_bytes());
+    stream.push(REC_MAP_UPLOAD, &upload).unwrap();
+    let mut present = [0u8; 12];
+    present[4..8].copy_from_slice(&1u32.to_le_bytes());
+    stream.push(REC_PRESENT_FLIP, &present).unwrap();
+    let valid = stream.bytes().to_vec();
+    replay_all(&valid);
+    for len in 0..=valid.len() {
+        replay_all(&valid[..len]);
+    }
+    let mut rng = XorShift::new(0xE0_0037);
+    for _ in 0..64 {
+        let mut corrupted = valid.clone();
+        let at = rng.below(corrupted.len());
+        corrupted[at] ^= 1 << (rng.below(8) as u32);
+        replay_all(&corrupted);
+        let mut color = vec![0xAAu8; 8 * 32 + 64];
+        let mut code = [nvdriver_umd64::dxbc::Inst::default(); 4];
+        let mut vs_out = [[0f32; 4]; 4];
+        let mut icb = [[0u32; 4]; 1];
+        let mut mrt = [[0u8; 4]; 1];
+        let mut scratch = [0f32; 4];
+        let mut indices = [0u32; 4];
+        let mut uav = [0u8; 32];
+        let blob = [7u8; 16];
+        {
+            let mut surface = bind(8, 8, 32, Format::R8G8B8A8, &mut color).unwrap();
+            let mut mem = ShaderMem {
+                blob: &blob,
+                code: &mut code,
+                vs_out: &mut vs_out,
+                icb: &mut icb,
+                mrt: &mut mrt,
+                tex: [None, None, None, None],
+                uav: &mut uav,
+            };
+            let _ = execute_shaders(
+                &corrupted,
+                &mut surface,
+                None,
+                None,
+                &mut scratch,
+                &mut indices,
+                &mut mem,
+            );
+        }
+        assert!(color[8 * 32..].iter().all(|byte| *byte == 0xAA));
     }
 }

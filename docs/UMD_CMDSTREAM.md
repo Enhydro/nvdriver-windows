@@ -6,7 +6,7 @@ The buffer is fixed-capacity and does not allocate. The bytes are little-endian.
 
 ## Versions
 
-Version 1 is types 1 through 12. Version 2 adds types 13 through 42. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
+Version 1 is types 1 through 12. Version 2 adds types 13 through 46. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
 
 A decoder limited to version 1 rejects a version-2 header with `BadVersion`. If a version-1 header illegally contains a version-2 type, the decoder returns `Unsupported` and does not panic. A version-2 decoder accepts version-1 streams and version-2 streams. A header version above 2 is `BadVersion`.
 
@@ -63,6 +63,10 @@ Each record is a `u16` type, a `u16` payload length, then the payload. A truncat
 | 40 | resolve subresource (v2) | `i32` src x, `i32` src y, `u32` src width, `u32` src height, `i32` dst x, `i32` dst y, `u8` samples (1 copy, 4 box average of each 2x2), 3 bytes unused. A 4-sample resolve requires even source edges and a destination that does not overlap the source. The average uses round-to-nearest-even. |
 | 41 | generate mips (v2) | `u8` levels 1..=4, 3 bytes unused. The surface pitch must be tightly packed. Each level is a 2x2 box filter written after the previous level in the same caller buffer. |
 | 42 | dispatch (v2) | `u32` group count x, y, z, `u32` UAV stride (0 means raw bytes; otherwise a multiple of 4 and at most 1024). The product of the group counts is at most 64, and the product with the shader's thread-group size is at most 64. Stage 2 of record 25 binds the compute shader. |
+| 43 | create sampler (v2) | `u8` slot 0..3, `u8` filter (0 point, 1 linear, 2 anisotropic bounded to 2 taps), `u8` address (0 wrap, 1 clamp, 2 mirror, 3 border), `u8` max anisotropy 1 or 2, 4-byte border RGBA, `f32` mip bias in -16..=16. |
+| 44 | set shader resource (v2) | `u8` slot 0..3, `u8` sRGB (0 UNORM, 1 sRGB decode on RGB), `u8` mip count 1..=4, 1 byte unused, `u16` width, `u16` height. Marks the slot bound. |
+| 45 | map upload (v2) | `i32` x, `i32` y, `u32` width, `u32` height, `u32` blob offset, `u32` byte length. Length must equal width times height times the surface stride of one pixel. Bytes are copied from the caller blob. A rectangle outside the surface is rejected. |
+| 46 | present flip (v2) | `u32` backbuffer subresource (0), `u32` sync interval 0..=4, `u32` flags (0). Packs the color surface into the caller UAV when that buffer is large enough. The host framebuffer checksum is the FNV-1a of those packed bytes. |
 
 `refexec` rasterizes into the caller framebuffer only. A non-finite or huge coordinate does not panic and does not write outside that rectangle. The fill rule is top-left: a boundary pixel belongs to the triangle that walks that edge downward, or leftward when the edge is horizontal. Back-face culling uses the cull record. Depth, blend, and sampling above are **NOT-GPU-VERIFIED**.
 

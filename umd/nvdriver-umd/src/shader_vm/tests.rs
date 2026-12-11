@@ -188,3 +188,39 @@ fn output_and_input_past_v7_are_errors() {
     let (owned, _) = load(&mut prog);
     assert_eq!(run(&owned, &mut files, &bind, 8), Err(VmError::Bounds));
 }
+
+#[test]
+fn resinfo_reports_mip_size() {
+    use crate::dxbc::{KIND_RESOURCE, OP_RESINFO, OP_RET};
+    use crate::surface::{bind, Format};
+    let mut prog = Prog::ps50();
+    let start = prog.begin(OP_RESINFO as u32);
+    prog.dst(KIND_TEMP as u32, 0);
+    prog.imm_u([0, 0, 0, 0]);
+    prog.reg0(KIND_RESOURCE as u32, 0);
+    prog.end(start);
+    let start = prog.begin(OP_RET as u32);
+    prog.end(start);
+    let (code, _) = load(&mut prog);
+    let mut pixels = [0u8; 16];
+    let tex = bind(2, 2, 8, Format::R8G8B8A8, &mut pixels).unwrap();
+    let mut bind = SampleBind::legacy(Some(&tex), 0, 1);
+    bind.mips[0] = 2;
+    bind.tex_bound[0] = true;
+    let mut r = [[0f32; 4]; 4];
+    let mut v = [[0f32; 4]; 2];
+    let mut o = [[0f32; 4]; 2];
+    let mut x = [[0f32; 4]; 1];
+    let mut files = Files {
+        r: &mut r,
+        v: &mut v,
+        o: &mut o,
+        cb: [&[], &[], &[], &[]],
+        icb: &[],
+        x: &mut x,
+    };
+    assert_eq!(run(&code, &mut files, &bind, 8), Ok(Stop::Return));
+    assert_eq!(r[0][0].to_bits(), 2);
+    assert_eq!(r[0][1].to_bits(), 2);
+    assert_eq!(r[0][3].to_bits(), 2);
+}
