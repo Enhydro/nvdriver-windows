@@ -28,6 +28,12 @@ const MAX_ENVELOPE_COPY: usize = UmdSubmitDesc::SIZE
     + MAX_SUBMIT_ALLOCS * UmdAllocHandle::SIZE
     + MAX_SUBMIT_PATCHES * UmdPatchEntry::SIZE;
 
+/// The validator lives by value in `WddmAdapterContext` and is built
+/// by value in `DxgkDdiAddDevice`; it must stay well under the
+/// 1 KiB kernel stack-frame limit (304 B by layout: 64 x u32 handles
+/// plus the caps blob and scalars).
+const _: () = assert!(core::mem::size_of::<SubmitValidator>() <= 1024);
+
 /// Outcome of one envelope inspection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnvelopeVerdict {
@@ -117,13 +123,25 @@ fn magic_of(prefix: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(bytes))
 }
 
+/// Read only the first 4 bytes at `ptr` (bounded by `len`). Inspectors
+/// call this before any wider copy so non-envelope payloads (the
+/// overwhelmingly common stock/WARP/NVDX traffic) are classified
+/// `NotEnvelope` after a 4-byte bounded read.
+fn read_magic(ptr: usize, len: u32) -> Option<u32> {
+    let mut head = [0u8; 4];
+    if !copy_prefix(ptr, len, &mut head) {
+        return None;
+    }
+    magic_of(&head)
+}
+
 /// Validate an NVDU device envelope at `ptr` (bounded copy).
 pub fn inspect_device_private(state: &SubmitValidator, ptr: usize, len: u32) -> EnvelopeVerdict {
-    let mut buf = [0u8; UmdDevicePrivate::SIZE];
-    if !copy_prefix(ptr, len, &mut buf) {
+    if read_magic(ptr, len) != Some(UMD_DEVICE_PRIVATE_MAGIC) {
         return EnvelopeVerdict::NotEnvelope;
     }
-    if magic_of(&buf) != Some(UMD_DEVICE_PRIVATE_MAGIC) {
+    let mut buf = [0u8; UmdDevicePrivate::SIZE];
+    if !copy_prefix(ptr, len, &mut buf) {
         return EnvelopeVerdict::NotEnvelope;
     }
     match validate_device_bytes(state, &buf) {
@@ -140,12 +158,24 @@ pub fn inspect_device_private(state: &SubmitValidator, ptr: usize, len: u32) -> 
 }
 
 /// Validate an NVSA allocation envelope at `ptr` (bounded copy).
+/// Size of dxgkrnl standard-allocation private data
+/// (`STD_ALLOC_PRIV_SIZE` in dxgk.rs). Its first dword is the ASCII
+/// magic "NVSA" — byte-identical to `UMD_ALLOC_PRIVATE_MAGIC` —
+/// so size is the only discriminator: std blobs (0x20 B) are never
+/// envelopes and must fall through to the existing std handling.
+const STD_ALLOC_PRIV_SIZE: u32 = 0x20;
+
 pub fn inspect_alloc_private(state: &SubmitValidator, ptr: usize, len: u32) -> EnvelopeVerdict {
-    let mut buf = [0u8; UmdAllocPrivate::SIZE];
-    if !copy_prefix(ptr, len, &mut buf) {
+    if read_magic(ptr, len) != Some(UMD_ALLOC_PRIVATE_MAGIC) {
         return EnvelopeVerdict::NotEnvelope;
     }
-    if magic_of(&buf) != Some(UMD_ALLOC_PRIVATE_MAGIC) {
+    if len == STD_ALLOC_PRIV_SIZE {
+        // dxgkrnl standard allocation (primary/shadow/staging/GDI):
+        // same magic, different contract — not an envelope.
+        return EnvelopeVerdict::NotEnvelope;
+    }
+    let mut buf = [0u8; UmdAllocPrivate::SIZE];
+    if !copy_prefix(ptr, len, &mut buf) {
         return EnvelopeVerdict::NotEnvelope;
     }
     match validate_alloc_bytes(state, &buf) {
@@ -165,11 +195,11 @@ pub fn inspect_submit_private(
     ptr: usize,
     len: u32,
 ) -> EnvelopeVerdict {
-    let mut header = [0u8; UmdSubmitDesc::SIZE];
-    if !copy_prefix(ptr, len, &mut header) {
+    if read_magic(ptr, len) != Some(UMD_SUBMIT_DESC_MAGIC) {
         return EnvelopeVerdict::NotEnvelope;
     }
-    if magic_of(&header) != Some(UMD_SUBMIT_DESC_MAGIC) {
+    let mut header = [0u8; UmdSubmitDesc::SIZE];
+    if !copy_prefix(ptr, len, &mut header) {
         return EnvelopeVerdict::NotEnvelope;
     }
     let desc = match UmdSubmitDesc::decode(&header) {
@@ -296,5 +326,151 @@ pub fn validate_escape_envelope(state: &mut SubmitValidator, buf: &[u8]) -> Enve
             y: desc.patch_count,
         }),
         Err(err) => EnvelopeVerdict::Invalid(err_code(err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nv_win_abi::umd_submit::{UmdAllocPrivate, UmdDevicePrivate, UmdSubmitDesc};
+
+    /// Deterministic xorshift64* PRNG for reproducible fixtures.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.0 = x;
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn fill(&mut self, out: &mut [u8]) {
+            for chunk in out.chunks_mut(8) {
+                let bytes = self.next().to_le_bytes();
+                for (dst, src) in chunk.iter_mut().zip(bytes.iter()) {
+                    *dst = *src;
+                }
+            }
+        }
+    }
+
+    const MAGICS: [u32; 3] = [
+        UMD_DEVICE_PRIVATE_MAGIC,
+        UMD_ALLOC_PRIVATE_MAGIC,
+        UMD_SUBMIT_DESC_MAGIC,
+    ];
+
+    fn forbid_magics(buf: &mut [u8]) {
+        if buf.len() >= 4 {
+            for magic in MAGICS {
+                if magic_of(buf) == Some(magic) {
+                    buf[0] ^= 0xff;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn random_non_magic_buffers_are_not_envelopes() {
+        // Property: for every size 0..=512, buffers whose first dword is
+        // not an envelope magic must classify NotEnvelope on every entry
+        // point — including null/truncated pointers. This is the
+        // regression guarantee for stock/WARP/NVDX traffic.
+        let state = SubmitValidator::with_reference_caps();
+        let mut rng = Rng(0x1234_5678_9abc_def1);
+        let sizes = [
+            0usize, 1, 2, 3, 4, 5, 8, 16, 23, 24, 31, 32, 33, 43, 44, 45, 48, 49, 64, 128, 256,
+            428, 512,
+        ];
+        for size in sizes {
+            let mut buf = [0u8; 512];
+            rng.fill(&mut buf);
+            forbid_magics(&mut buf);
+            let slice = buf.get(..size).unwrap_or(&[]);
+            let ptr = slice.as_ptr() as usize;
+            let len = size as u32;
+            assert_eq!(
+                inspect_device_private(&state, ptr, len),
+                EnvelopeVerdict::NotEnvelope,
+                "device size {size}"
+            );
+            assert_eq!(
+                inspect_alloc_private(&state, ptr, len),
+                EnvelopeVerdict::NotEnvelope,
+                "alloc size {size}"
+            );
+            let mut submit_state = SubmitValidator::with_reference_caps();
+            assert_eq!(
+                inspect_submit_private(&mut submit_state, ptr, len),
+                EnvelopeVerdict::NotEnvelope,
+                "submit size {size}"
+            );
+            let mut esc_state = SubmitValidator::with_reference_caps();
+            assert_eq!(
+                validate_escape_envelope(&mut esc_state, slice),
+                EnvelopeVerdict::NotEnvelope,
+                "escape size {size}"
+            );
+        }
+        // Null and sub-magic-size pointers are NotEnvelope too.
+        assert_eq!(
+            inspect_alloc_private(&state, 0, 512),
+            EnvelopeVerdict::NotEnvelope
+        );
+        assert_eq!(
+            inspect_submit_private(&mut SubmitValidator::with_reference_caps(), 0, 512),
+            EnvelopeVerdict::NotEnvelope
+        );
+    }
+
+    #[test]
+    fn std_alloc_shape_is_not_an_envelope() {
+        // Regression (P-GLM-14): dxgkrnl standard-allocation private data
+        // starts with the same "NVSA" dword as UMD_ALLOC_PRIVATE_MAGIC
+        // but is 0x20 bytes (STD_ALLOC_PRIV_SIZE). It must classify
+        // NotEnvelope so std primary/shadow/staging allocations keep
+        // flowing through the existing std path.
+        let state = SubmitValidator::with_reference_caps();
+        let mut buf = [0u8; 512];
+        buf[0..4].copy_from_slice(&UMD_ALLOC_PRIVATE_MAGIC.to_le_bytes());
+        buf[4..8].copy_from_slice(&1u32.to_le_bytes()); // std kind = SHAREDPRIMARYSURFACE
+        assert_eq!(
+            inspect_alloc_private(&state, buf.as_ptr() as usize, STD_ALLOC_PRIV_SIZE),
+            EnvelopeVerdict::NotEnvelope
+        );
+        // Same magic at envelope size goes through validation and fails
+        // closed on the zeroed remainder (bad checksum/fields).
+        assert_ne!(
+            inspect_alloc_private(&state, buf.as_ptr() as usize, UmdAllocPrivate::SIZE as u32),
+            EnvelopeVerdict::NotEnvelope
+        );
+    }
+
+    #[test]
+    fn magic_present_garbage_fails_closed_not_skipped() {
+        // Envelope magics with garbage bodies must be Invalid (fail
+        // closed), never silently NotEnvelope.
+        let state = SubmitValidator::with_reference_caps();
+        let mut dev = [0u8; UmdDevicePrivate::SIZE];
+        dev[0..4].copy_from_slice(&UMD_DEVICE_PRIVATE_MAGIC.to_le_bytes());
+        assert!(matches!(
+            inspect_device_private(&state, dev.as_ptr() as usize, dev.len() as u32),
+            EnvelopeVerdict::Invalid(_)
+        ));
+        let mut sub = [0u8; UmdSubmitDesc::SIZE];
+        sub[0..4].copy_from_slice(&UMD_SUBMIT_DESC_MAGIC.to_le_bytes());
+        let mut submit_state = SubmitValidator::with_reference_caps();
+        assert!(matches!(
+            inspect_submit_private(&mut submit_state, sub.as_ptr() as usize, sub.len() as u32),
+            EnvelopeVerdict::Invalid(_)
+        ));
+        let mut esc_state = SubmitValidator::with_reference_caps();
+        assert!(matches!(
+            validate_escape_envelope(&mut esc_state, &dev),
+            EnvelopeVerdict::Invalid(_)
+        ));
     }
 }

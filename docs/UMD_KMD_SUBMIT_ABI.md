@@ -44,6 +44,13 @@ fail-closed validator the KMD runs before accepting them.
   set.
 - No VM (`[VM]`) or hardware (`[H]`) execution exists for this contract;
   the `kernel-wddm` submission wiring is future work.
+- Magic collision (found P-GLM-14): dxgkrnl standard-allocation
+  private data (`STD_ALLOC_MAGIC` in `kernel-wddm/src/dxgk.rs`) is
+  the same "NVSA" dword as `UMD_ALLOC_PRIVATE_MAGIC`, at 0x20 bytes
+  vs the envelope's 0x30. The kernel inspector therefore treats
+  0x20-byte NVSA-magic blobs as std allocations (`NotEnvelope`)
+  and only validates NVSA at envelope size; inspectors also read
+  the 4-byte magic before any wider copy.
 - Kernel wiring (P-GLM-13, `kernel-wddm/src/dxgk/umd_private.rs`):
   the validator state is adapter-scoped (`WddmAdapterContext`), not
   per-device/per-context as sketched above; registered handles are
