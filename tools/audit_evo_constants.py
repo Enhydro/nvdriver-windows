@@ -2,10 +2,10 @@
 """EVO/display constant cross-checker against the open reference headers.
 
 Scans ``src/nvidia/src/gpu/display/{evo_core,evo_method_stream,evo_window,scanout_plan,
-mod,dcb}.rs`` and ``kernel-wddm/src/gsp_session.rs`` +
+mod,dcb,present_model}.rs`` and ``kernel-wddm/src/gsp_session.rs`` +
 ``kernel-wddm/src/gsp_session/ampere.rs`` for constants to verify,
 resolves each against the read-only open headers under
-``<ref-root>/class/cl{c67d,c67e,c37d,c57d,c97d,ca7d,ca7e,c670,ca70,
+``<ref-root>/class/cl{c67d,c67e,c67b,c67a,c37d,c57d,c97d,ca7d,ca7e,c670,ca70,
 0073,5070}.h``, ``ctrl/ctrl0073/*.h``, and
 ``ctrl/ctrl2080/ctrl2080internal.h``, and reports
 match/mismatch/unresolved per constant with file:line on both sides.
@@ -61,7 +61,9 @@ DEFAULT_REF_ROOT = (
 SCAN_FILES = [
     "src/nvidia/src/gpu/display/evo_core.rs",
     "src/nvidia/src/gpu/display/evo_method_stream.rs",
+    "src/nvidia/src/gpu/display/present_model.rs",
     "src/nvidia/src/gpu/display/evo_window.rs",
+    "src/nvidia/src/gpu/display/evo_channel_model.rs",
     "src/nvidia/src/gpu/display/scanout_plan.rs",
     "src/nvidia/src/gpu/display/mod.rs",
     "src/nvidia/src/gpu/display/dcb.rs",
@@ -69,7 +71,7 @@ SCAN_FILES = [
     "kernel-wddm/src/gsp_session.rs",
 ]
 CLASS_HEADER_NAMES = [
-    "clc67d.h", "clc67e.h", "clc37d.h", "clc57d.h", "clc97d.h",
+    "clc67d.h", "clc67e.h", "clc67b.h", "clc67a.h", "clc37d.h", "clc57d.h", "clc97d.h",
     "clca7d.h", "clca7e.h", "clc670.h", "clca70.h", "cl0073.h", "cl5070.h",
 ]
 CLASS_CONST_NAMES = {"CLASS", "ROOT", "DISP"}

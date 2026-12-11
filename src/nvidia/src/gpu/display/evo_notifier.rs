@@ -9,6 +9,7 @@
 
 // source: clc67d.h:35–36,49–54; clca7d.h:35–36,49–54
 pub const NOTIFIER_DWORDS: usize = 16 / core::mem::size_of::<u32>();
+const NOTIFIER_BYTES: u64 = 16; // clc67d.h:35
 const STATUS_WORD: usize = 0;
 const TIMESTAMP_LOW_WORD: usize = 2;
 const TIMESTAMP_HIGH_WORD: usize = 3;
@@ -38,6 +39,35 @@ pub enum NotifierClass {
 pub enum NotifierError {
     BufferTooShort,
     InvalidStatus,
+}
+
+/// Location programmed by SET_CONTEXT_DMA_NOTIFIER and SET_NOTIFIER_CONTROL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotifierSlot {
+    pub dma: super::evo_channel_model::NotifierCtxDma,
+    /// Displacement from the bound DMA object's base in 16-byte records.
+    pub record_index: u8,
+}
+
+impl NotifierSlot {
+    /// Resolve a record address inside an allocated notifier context's
+    /// inclusive DMA range, such as the allocation model's NotifierCtxDma.
+    pub fn from_dma_range(
+        dma: super::evo_channel_model::NotifierCtxDma,
+        address: u64,
+    ) -> Option<Self> {
+        let offset = address.checked_sub(dma.start)?;
+        let end = address.checked_add(NOTIFIER_BYTES - 1)?;
+        if dma.handle == 0
+            || !address.is_multiple_of(NOTIFIER_BYTES)
+            || !offset.is_multiple_of(NOTIFIER_BYTES)
+            || end > dma.limit
+        {
+            return None;
+        }
+        let record_index = u8::try_from(offset / NOTIFIER_BYTES).ok()?;
+        Some(Self { dma, record_index })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

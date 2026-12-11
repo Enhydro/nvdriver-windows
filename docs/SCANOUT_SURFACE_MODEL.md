@@ -177,6 +177,12 @@ topology, never a flip address; `SetVidPnSourceVisibility` carries only
   `SourceState` (address cleared, invisible, queues drained, flags
   cleared) and is idempotent; only the monotonic vblank counter survives,
   per the blink rules. **[A]**
+- **TDR reset keeps scanout, drops in-flight.** `tdr_reset` discards the
+  pending queue and completions (counted in `dropped_storm`) but preserves
+  the latched address, visibility, commit, and residency, so the head keeps
+  scanning the last latched frame until the rollback blank/teardown runs;
+  the session never frees (frees follow channel teardown in
+  [`GATE5_ROLLBACK.md`](GATE5_ROLLBACK.md)). **[A]**
 
 **[A]** `D3DDDI_ID_ALL` resolves to source 0 for every session entry
 (single-source wiring, same as `commit_ready`). Whether dxgkrnl ever sends
@@ -190,9 +196,14 @@ permutation test asserts after every event. **[A]**
 ## Verification (`[V]`)
 
 **[V]** Host unit tests only (no VM, no hardware). `present_model/tests.rs`
-adds: all 120 DDI-ordering permutations reach a terminal consistent state
-(invariants after every event and a two-vblank settle, program/retire
-paired and resident-only, teardown restoring fresh state); a 1000-call
+adds: all 5040 DDI-ordering permutations of the seven events (commit,
+residency, address, visible-TRUE, single-plane flip, multi-plane MPO
+flip, TDR reset) reach a terminal consistent state (invariants after
+every event and a two-vblank settle, program/retire paired and
+resident-only, MPO never queued, TDR preserving the latched scanout
+while draining in-flight flips, teardown restoring fresh state); a
+dedicated TDR-mid-flip test (in-flight flips counted as dropped, no
+completion honestly reportable, new flips accepted after); a 1000-call
 visible-FALSE storm (source 0 alternating with `D3DDDI_ID_ALL`) where every
 call succeeds and post-first state is bit-identical; latch deferral across
 an eviction with queue preservation and VSYNC continuity; commit fail-open
@@ -242,6 +253,9 @@ teardown coalescing. `[V]`
 
 ## See also
 
+- [`SCANOUT_KERNEL_WIRING_SPEC.md`](SCANOUT_KERNEL_WIRING_SPEC.md) — DDI
+  wiring, FALSE-loop terminating statuses, and G5-1/G5-2 field
+  reconciliation. **[A]**
 - [`PRESENT_MODEL.md`](PRESENT_MODEL.md) — blink rules and flip/VSYNC
   mechanics this session builds on. **[A]**
 - [`VRAM_VASPACE_MODEL.md`](VRAM_VASPACE_MODEL.md) — segment planner and

@@ -446,8 +446,10 @@ fn full_ladder_e2e_happy_path_real_builders() {
     let rep = run_full_ladder_e2e(&happy_cfg(), &ScriptedSink::success(), None);
     assert_eq!(rep.outcome, E2eOutcome::Complete);
     assert!(rep.aux_probe_ok);
-    assert_eq!(rep.rm_plan_len, 20);
-    assert_eq!(rep.rm_train_step_idx, Some(13));
+    // G5-3 follow-up added NotifyLtStart/End around DpCtrlTrain: plan
+    // grew 20 -> 22 steps, train index 13 -> 14 (legacy digest untouched).
+    assert_eq!(rep.rm_plan_len, 22);
+    assert_eq!(rep.rm_train_step_idx, Some(14));
     let trained = rep.trained.unwrap();
     assert_eq!((trained.rate, trained.lanes), (LinkRate::Hbr2, 1));
     // G5-2 encoder word counts (owner batch + interlocked pair).
@@ -479,6 +481,10 @@ fn full_ladder_rm_train_is_gate5_only_not_aux() {
         gcp_packet: [0; gate5_rm_sequence_model::MAX_OD_PACKET],
         avi_packet: [0; gate5_rm_sequence_model::MAX_OD_PACKET],
         supervisor: gate5_rm_sequence_model::SupervisorMode::FullRmInternal,
+        sink_power_on_before_lt: false,
+        fec_requested: false,
+        post_lt_adjust_supported: false,
+        train_type: gate5_rm_sequence_model::TrainType::Normal,
     };
     let plan = gate5_rm_sequence_model::plan_sequence(&inp).unwrap();
     let idx = plan

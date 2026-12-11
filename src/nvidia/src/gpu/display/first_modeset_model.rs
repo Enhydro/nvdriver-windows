@@ -34,11 +34,12 @@ use super::{
     vblank_notify_model::{NotifyOp, VblankNotifyChain},
 };
 use super::{
+    evo_channel_model::{IsoCtxDma, NotifierCtxDma},
     evo_method_stream::{
-        self, DpProtocol, FirstModeset as StreamFirstModeset, LinearXrgb,
-        NotifierSlot as StreamNotifier, Route, WindowOwnership,
+        self, DpProtocol, FirstModeset as StreamFirstModeset, NotifierSlot as StreamNotifier,
+        Route, WindowOwnership,
     },
-    gate5_rm_sequence_model::{self, Gate as RmGate, SequenceInputs, SupervisorMode},
+    gate5_rm_sequence_model::{self, Gate as RmGate, SequenceInputs, SupervisorMode, TrainType},
     gate5_rollback_model::{self, ForwardFailure, ForwardStep, RollbackConfig},
 };
 use crate::gpu::vram_vaspace_model::{
@@ -2376,6 +2377,13 @@ pub fn run_full_ladder_e2e_with_edid(
         gcp_packet: [0; gate5_rm_sequence_model::MAX_OD_PACKET],
         avi_packet: [0; gate5_rm_sequence_model::MAX_OD_PACKET],
         supervisor: SupervisorMode::FullRmInternal,
+        // Honest values for this sink: the AUX probe already powered the
+        // sink D0, FEC follows the caps intersection, post-LT adjust is
+        // UNVERIFIED for this sink (false), first training is Normal.
+        sink_power_on_before_lt: false,
+        fec_requested: cfg.caps.fec,
+        post_lt_adjust_supported: false,
+        train_type: TrainType::Normal,
     };
     let rm_plan = match gate5_rm_sequence_model::plan_sequence(&seq_inputs) {
         Ok(p) => p,
@@ -2485,8 +2493,27 @@ pub fn run_full_ladder_e2e_with_edid(
     let mut owner_words = [0u32; evo_method_stream::OWNER_DWORDS];
     let mut core_words = [0u32; evo_method_stream::CORE_DWORDS];
     let mut window_words = [0u32; evo_method_stream::WINDOW_DWORDS];
-    let encoded = match stream_rate {
-        Some(rate) => {
+    // G5-1/G5-2 unified descriptors: ISO program resolved from the
+    // surface offset/pitch/format contract, whole-VRAM ISO ctx-dma from
+    // the channel model, notifier slots bound via NotifierCtxDma.
+    let surface_dma = IsoCtxDma::whole_vram(cfg.context_dma_iso, 0x1_0000_0000);
+    let iso_program = super::present_model::program_iso_params(
+        cfg.context_dma_iso,
+        cfg.surface_gpu_va.saturating_sub(cfg.context_dma_base),
+        cfg.surface_pitch_bytes,
+        1920,
+        PresentFormat::X8R8G8B8,
+    );
+    let core_notifier_dma = NotifierCtxDma::for_slot(0x1001, 0x20_0000, 0);
+    let window_notifier_dma = NotifierCtxDma::for_slot(0x1002, 0x20_1000, 0);
+    let encoded = match (
+        stream_rate,
+        surface_dma,
+        iso_program,
+        core_notifier_dma,
+        window_notifier_dma,
+    ) {
+        (Some(rate), Some(surface_dma), Ok(iso_program), Some(core_dma), Some(window_dma)) => {
             let stream_cfg = StreamFirstModeset {
                 route: Route {
                     display_id: cfg.display_id,
@@ -2500,17 +2527,14 @@ pub fn run_full_ladder_e2e_with_edid(
                     rate,
                     lanes: trained.lanes,
                 },
-                surface: LinearXrgb {
-                    context_dma: cfg.context_dma_iso,
-                    byte_offset: cfg.surface_gpu_va.saturating_sub(cfg.context_dma_base),
-                    pitch_bytes: cfg.surface_pitch_bytes,
-                },
+                surface: iso_program,
+                surface_dma,
                 core_notifier: StreamNotifier {
-                    context_dma: 0x1000,
+                    dma: core_dma,
                     record_index: 0,
                 },
                 window_notifier: StreamNotifier {
-                    context_dma: 0x2000,
+                    dma: window_dma,
                     record_index: 0,
                 },
             };
@@ -2522,7 +2546,7 @@ pub fn run_full_ladder_e2e_with_edid(
                 &mut window_words,
             )
         }
-        None => Err(evo_method_stream::BuildError::InvalidRoute),
+        _ => Err(evo_method_stream::BuildError::InvalidSurface),
     };
     let owner_len = match encoded {
         Ok(n) => n,

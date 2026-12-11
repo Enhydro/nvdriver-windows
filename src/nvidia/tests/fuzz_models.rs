@@ -6731,6 +6731,167 @@ fn fuzz_vblank_notify_random_op_sequences() {
 }
 
 #[test]
+fn fuzz_evo_channel_model_sequencer_balanced_and_deterministic() {
+    use nv_win_core::gpu::display::evo_channel_model::{
+        channel_handle, ChannelPlan, EvoChannelKind, EvoChannelSequencer, EvoChannelTransport,
+        PlannedChannel, PushbufferDesc, SeqFault, ADDR_FBMEM, ADDR_SYSMEM,
+    };
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Op {
+        Alloc(u32),
+        Control,
+        Free(u32),
+    }
+
+    struct FuzzTransport {
+        ops: Vec<Op>,
+        fail_at: Option<usize>,
+    }
+
+    impl EvoChannelTransport for FuzzTransport {
+        type Error = u32;
+        fn rm_alloc(
+            &mut self,
+            _c: u32,
+            _p: u32,
+            handle: u32,
+            _class: u32,
+            _params: &[u8],
+        ) -> Result<(), u32> {
+            let idx = self.ops.len();
+            self.ops.push(Op::Alloc(handle));
+            if self.fail_at == Some(idx) {
+                Err(0xF00D)
+            } else {
+                Ok(())
+            }
+        }
+        fn rm_control(&mut self, _c: u32, _o: u32, _cmd: u32, _p: &mut [u8]) -> Result<(), u32> {
+            let idx = self.ops.len();
+            self.ops.push(Op::Control);
+            if self.fail_at == Some(idx) {
+                Err(0xF00D)
+            } else {
+                Ok(())
+            }
+        }
+        fn rm_free(&mut self, _c: u32, _p: u32, handle: u32) -> Result<(), u32> {
+            self.ops.push(Op::Free(handle));
+            Ok(())
+        }
+    }
+
+    fn live_after(ops: &[Op], failed: Option<usize>) -> Vec<u32> {
+        let mut live = Vec::new();
+        for (i, op) in ops.iter().enumerate() {
+            if Some(i) == failed {
+                continue;
+            }
+            match op {
+                Op::Alloc(h) => live.push(*h),
+                Op::Free(h) => {
+                    let pos = live.iter().position(|x| x == h).expect("free live");
+                    live.remove(pos);
+                }
+                Op::Control => {}
+            }
+        }
+        live
+    }
+
+    let run_once = |seed: u64| -> Vec<Op> {
+        let mut rng = XorShift::new(seed);
+        let mut log = Vec::new();
+        for _ in 0..32 {
+            let mut channels = Vec::new();
+            channels.push(PlannedChannel {
+                kind: EvoChannelKind::Core,
+                instance: 0,
+                pushbuffer: Some(PushbufferDesc {
+                    phys_addr: ((rng.next_u64() % 0x1000) + 1) * 0x1000,
+                    address_space: if rng.boolean() {
+                        ADDR_SYSMEM
+                    } else {
+                        ADDR_FBMEM
+                    },
+                    cache_snoop: u32::from(rng.boolean()),
+                }),
+                initial_put: 0,
+            });
+            let extra = rng.below(3);
+            for k in 0..extra {
+                let cursor = rng.boolean() && rng.boolean();
+                let instance = (rng.below(8) + k) as u32 % 8;
+                // Keep handles unique: bump on collision.
+                let mut inst = instance;
+                for _ in 0..9 {
+                    let kind = if cursor {
+                        EvoChannelKind::CursorPio
+                    } else {
+                        EvoChannelKind::Window
+                    };
+                    let h = channel_handle(kind.class(), inst);
+                    if !channels
+                        .iter()
+                        .any(|c: &PlannedChannel| channel_handle(c.kind.class(), c.instance) == h)
+                    {
+                        break;
+                    }
+                    inst = (inst + 1) % 8;
+                }
+                channels.push(PlannedChannel {
+                    kind: if cursor {
+                        EvoChannelKind::CursorPio
+                    } else {
+                        EvoChannelKind::Window
+                    },
+                    instance: inst,
+                    pushbuffer: if cursor {
+                        None
+                    } else {
+                        Some(PushbufferDesc {
+                            phys_addr: ((rng.next_u64() % 0x1000) + 1) * 0x1000,
+                            address_space: ADDR_SYSMEM,
+                            cache_snoop: 1,
+                        })
+                    },
+                    initial_put: 0,
+                });
+            }
+            let plan =
+                ChannelPlan::build(0x200, 0x201, 0x202, 0x203, 0x204, 0x205, &channels).unwrap();
+            let mut t = FuzzTransport {
+                ops: Vec::new(),
+                fail_at: None,
+            };
+            let mut seq = EvoChannelSequencer::new(&mut t);
+            assert_eq!(seq.bring_up(&plan), Ok(2 + channels.len() as u32));
+            let golden = seq.transport_mut().ops.clone();
+            assert_eq!(seq.tear_down(&plan), 0);
+            assert!(live_after(&seq.transport_mut().ops, None).is_empty());
+            log.extend_from_slice(&golden);
+            for fail_at in 0..golden.len() {
+                let mut tf = FuzzTransport {
+                    ops: Vec::new(),
+                    fail_at: Some(fail_at),
+                };
+                let mut seqf = EvoChannelSequencer::new(&mut tf);
+                let err = seqf.bring_up(&plan).unwrap_err();
+                assert_eq!(err.error, SeqFault::Transport(0xF00D));
+                assert!(!err.rollback_failed);
+                assert!(live_after(&seqf.transport_mut().ops, Some(fail_at)).is_empty());
+            }
+        }
+        log
+    };
+    let first = run_once(0xE0C0_0001);
+    let second = run_once(0xE0C0_0001);
+    assert_eq!(first, second, "evo-channel replay must be deterministic");
+    assert!(!first.is_empty());
+}
+
+#[test]
 fn fuzz_aux_train_random_plans_and_walks() {
     use nv_win_core::gpu::display::dp_aux_train::{
         audit_aux_only, dp_aux_train_sequence, encode_aux_plan, next_aux_fallback_from,
@@ -6939,4 +7100,53 @@ fn fake_replies_for(
     replies.cid = cid;
     replies.hw_runlist_id = Some(0);
     replies
+}
+
+#[test]
+fn fuzz_sink_eval_decode_and_drive_round_trip() {
+    use nv_win_core::gpu::display::dp_sink_eval::{
+        decode_adjust_request, decode_lane_status, eval_cr_done, eval_eq_done, next_drive_levels,
+        MAX_DRIVE_LEVEL, MAX_SINK_LANES,
+    };
+
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let mut log = Vec::new();
+        let mut step = 0;
+        // Scripted sink script: status/adjust bytes evolve as drive
+        // levels rise, so eval + next-levels close the loop.
+        let mut vs = [0u8; MAX_SINK_LANES];
+        let mut pe = [0u8; MAX_SINK_LANES];
+        while step < 256 {
+            let lanes = [1u8, 2, 4][rng.below(3)];
+            // Status bytes: random low nibbles, align bit random.
+            let raw = [rng.byte(), rng.byte(), rng.byte() & 0x01];
+            let adj = [rng.byte(), rng.byte()];
+            let st = decode_lane_status(&raw);
+            let req = decode_adjust_request(&adj);
+            let cr = eval_cr_done(&st, lanes);
+            let eq = eval_eq_done(&st, lanes);
+            // EQ implies CR on the same bytes (lib order: EQ checked
+            // after CR bits on the same nibbles).
+            if eq {
+                assert!(cr);
+            }
+            log.push(u8::from(cr) | (u8::from(eq) << 1));
+            let dl = next_drive_levels(&req, lanes, vs, pe);
+            let mut lane = 0;
+            while lane < MAX_SINK_LANES {
+                assert!(dl.vs[lane] <= MAX_DRIVE_LEVEL && dl.pe[lane] <= MAX_DRIVE_LEVEL);
+                lane += 1;
+            }
+            vs = dl.vs;
+            pe = dl.pe;
+            log.extend_from_slice(&vs);
+            log.extend_from_slice(&pe);
+            step += 1;
+        }
+        log
+    };
+    let first = run_once(0x51A8_170D);
+    let second = run_once(0x51A8_170D);
+    assert_eq!(first, second, "sink-eval replay must be deterministic");
 }

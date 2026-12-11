@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
+Totals: 50 models — WIRED 2, PARTIAL 17, UNWIRED 31.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -25,16 +25,17 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 | `edid` | `gpu::display::edid` | PARTIAL | 25 | 8% | 2 |
 | `engine_push_model` | `gpu::engine_push_model` | UNWIRED | 88 | 0% | 0 |
 | `evo_bringup` | `gpu::display::evo_bringup` | UNWIRED | 30 | 0% | 0 |
+| `evo_channel_model` | `gpu::display::evo_channel_model` | UNWIRED | 80 | 0% | 0 |
 | `evo_core` | `gpu::display::evo_core` | UNWIRED | 17 | 0% | 0 |
 | `evo_gate_model` | `gpu::display::evo_gate_model` | WIRED | 2 | 100% | 13 |
-| `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 7 | 0% | 0 |
+| `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 9 | 0% | 0 |
 | `evo_ring` | `gpu::display::evo_ring` | PARTIAL | 13 | 15% | 2 |
 | `evo_window` | `gpu::display::evo_window` | UNWIRED | 12 | 0% | 0 |
 | `fence_tracker` | `fence_tracker` | PARTIAL | 11 | 18% | 3 |
 | `first_modeset_model` | `gpu::display::first_modeset_model` | UNWIRED | 62 | 0% | 0 |
 | `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
-| `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | UNWIRED | 77 | 0% | 0 |
-| `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 73 | 0% | 0 |
+| `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | UNWIRED | 107 | 0% | 0 |
+| `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 58 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | UNWIRED | 124 | 0% | 0 |
 | `gmmu_v1_model` | `gpu::gmmu_v1_model` | UNWIRED | 35 | 0% | 0 |
 | `gmmu_v3_model` | `gpu::gmmu_v3_model` | UNWIRED | 31 | 0% | 0 |
@@ -42,7 +43,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 78 | 42% | 42 |
 | `hw_gate` | `hw_gate` | WIRED | 5 | 80% | 13 |
 | `hw_queue_model` | `gpu::hw_queue_model` | UNWIRED | 63 | 0% | 0 |
-| `irq_demux_model` | `gpu::irq_demux_model` | UNWIRED | 75 | 0% | 0 |
+| `irq_demux_model` | `gpu::irq_demux_model` | UNWIRED | 94 | 0% | 0 |
 | `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
 | `mpo_model` | `gpu::display::mpo_model` | PARTIAL | 34 | 3% | 1 |
 | `mst_topology_model` | `gpu::display::mst_topology_model` | PARTIAL | 49 | 6% | 3 |
@@ -51,7 +52,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 | `panel_edp_psr_model` | `gpu::display::panel_edp_psr_model` | UNWIRED | 41 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | PARTIAL | 19 | 26% | 28 |
 | `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
-| `present_model` | `gpu::display::present_model` | PARTIAL | 43 | 12% | 14 |
+| `present_model` | `gpu::display::present_model` | PARTIAL | 46 | 11% | 14 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
@@ -161,6 +162,13 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 - KMD sites (0):
   - none
 
+## `evo_channel_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/evo_channel_model.rs` (`gpu::display::evo_channel_model`)
+- Public surface: 80 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
 ## `evo_core` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/evo_core.rs` (`gpu::display::evo_core`)
@@ -194,7 +202,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 ## `evo_notifier` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/evo_notifier.rs` (`gpu::display::evo_notifier`)
-- Public surface: 7 symbols; referenced: 0 (0%)
+- Public surface: 9 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -247,14 +255,14 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 ## `gate5_rm_sequence_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs` (`gpu::display::gate5_rm_sequence_model`)
-- Public surface: 77 symbols; referenced: 0 (0%)
+- Public surface: 107 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
 ## `gate5_rollback_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/gate5_rollback_model.rs` (`gpu::display::gate5_rollback_model`)
-- Public surface: 73 symbols; referenced: 0 (0%)
+- Public surface: 58 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -375,7 +383,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 ## `irq_demux_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/irq_demux_model.rs` (`gpu::irq_demux_model`)
-- Public surface: 75 symbols; referenced: 0 (0%)
+- Public surface: 94 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -480,7 +488,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 ## `present_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/present_model.rs` (`gpu::display::present_model`)
-- Public surface: 43 symbols; referenced: 5 (12%)
+- Public surface: 46 symbols; referenced: 5 (11%)
 - Referenced symbols: `InterruptKind`, `PresentError`, `Presenter`, `commit_ready`, `query_hw_caps`
 - KMD sites (17):
 
