@@ -22,42 +22,42 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 |---|---|---|---|---|---|
 | `dxgk_ddi_query_child_relations` | P0 | logging_or_partial | READY_TO_WIRE | `child_model`, `edid`, `mode_list` | kernel-wddm/src/dxgk.rs:2150 |
 | `dxgk_ddi_update_active_vid_pn_present_path` | P0 | trivial_noop | READY_TO_WIRE | `vidpn_model`, `present_model` | kernel-wddm/src/dxgk.rs:2535 |
-| `dxgk_ddi_system_display_enable` | P0 | not_supported | NEEDS_HARDWARE_GATE | `vidpn_model`, `scanout_plan`, `evo_bringup` | kernel-wddm/src/dxgk.rs:5516 |
-| `dxgk_ddi_system_display_write` | P0 | trivial_noop | NEEDS_HARDWARE_GATE | `scanout_plan`, `evo_bringup` | kernel-wddm/src/dxgk.rs:5527 |
-| `dxgk_ddi_query_connection_change` | P0 | logging_or_partial | READY_TO_WIRE | `child_model` | kernel-wddm/src/dxgk.rs:5756 |
-| `dxgk_ddi_update_monitor_link_info` | P0 | logging_or_partial | READY_TO_WIRE | `dp_link_model`, `child_model` | kernel-wddm/src/dxgk.rs:5803 |
-| `dxgk_ddi_query_vid_pn_hw_capability` | P1 | logging_or_partial | READY_TO_WIRE | `vidpn_model` | kernel-wddm/src/dxgk.rs:5483 |
-| `dxgk_ddi_recommend_vid_pn_topology` | P1 | trivial_noop | READY_TO_WIRE | `vidpn_model`, `mode_list` | kernel-wddm/src/dxgk.rs:5472 |
-| `dxgk_ddi_set_target_gamma` | P1 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5723 |
-| `dxgk_ddi_set_target_content_type` | P1 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5727 |
-| `dxgk_ddi_set_target_adjusted_colorimetry` | P1 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5741 |
-| `dxgk_ddi_display_detect_control` | P1 | trivial_noop | READY_TO_WIRE | `child_model`, `dp_link_model` | kernel-wddm/src/dxgk.rs:5749 |
-| `dxgk_ddi_set_palette` | P2 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5443 |
-| `dxgk_ddi_set_pointer_position` | P2 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5447 |
-| `dxgk_ddi_set_pointer_shape` | P2 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5454 |
-| `dxgk_ddi_set_target_analog_copy_protection` | P2 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5734 |
-| `dxgk_ddi_exchange_pre_start_info` | P2 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5768 |
-| `dxgk_ddi_render` | P1 | logging_or_partial | READY_TO_WIRE | `present_model`, `submit_model` | kernel-wddm/src/dxgk.rs:3529 |
-| `dxgk_ddi_present_to_hw_queue` | P1 | trivial_noop | NEEDS_HARDWARE_GATE | `present_model`, `scanout_plan`, `evo_ring` | kernel-wddm/src/dxgk.rs:3615 |
-| `dxgk_ddi_patch` | P1 | trivial_noop | READY_TO_WIRE | `vidmm_model`, `submit_model` | kernel-wddm/src/dxgk.rs:5439 |
-| `dxgk_ddi_open_allocation` | P1 | logging_or_partial | READY_TO_WIRE | `vidmm_model` | kernel-wddm/src/dxgk.rs:3479 |
-| `dxgk_ddi_get_root_page_table_size` | P1 | logging_or_partial | READY_TO_WIRE | `vidmm_model`, `gmmu_ga10x` | kernel-wddm/src/dxgk.rs:3685 |
-| `dxgk_ddi_close_allocation` | P1 | trivial_noop | READY_TO_WIRE | `vidmm_model` | kernel-wddm/src/dxgk.rs:5479 |
-| `dxgk_ddi_acquire_swizzling_range` | P2 | not_supported | READY_TO_WIRE | `vidmm_model`, `gmmu_ga10x` | kernel-wddm/src/dxgk.rs:5425 |
-| `dxgk_ddi_release_swizzling_range` | P2 | trivial_noop | READY_TO_WIRE | `vidmm_model`, `gmmu_ga10x` | kernel-wddm/src/dxgk.rs:5432 |
+| `dxgk_ddi_system_display_enable` | P0 | not_supported | NEEDS_HARDWARE_GATE | `vidpn_model`, `scanout_plan`, `evo_bringup` | kernel-wddm/src/dxgk.rs:5597 |
+| `dxgk_ddi_system_display_write` | P0 | trivial_noop | NEEDS_HARDWARE_GATE | `scanout_plan`, `evo_bringup` | kernel-wddm/src/dxgk.rs:5608 |
+| `dxgk_ddi_query_connection_change` | P0 | logging_or_partial | READY_TO_WIRE | `child_model` | kernel-wddm/src/dxgk.rs:5849 |
+| `dxgk_ddi_update_monitor_link_info` | P0 | logging_or_partial | READY_TO_WIRE | `dp_link_model`, `child_model` | kernel-wddm/src/dxgk.rs:5896 |
+| `dxgk_ddi_query_vid_pn_hw_capability` | P1 | logging_or_partial | READY_TO_WIRE | `vidpn_model` | kernel-wddm/src/dxgk.rs:5564 |
+| `dxgk_ddi_recommend_vid_pn_topology` | P1 | trivial_noop | READY_TO_WIRE | `vidpn_model`, `mode_list` | kernel-wddm/src/dxgk.rs:5553 |
+| `dxgk_ddi_set_target_gamma` | P1 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5816 |
+| `dxgk_ddi_set_target_content_type` | P1 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5820 |
+| `dxgk_ddi_set_target_adjusted_colorimetry` | P1 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5834 |
+| `dxgk_ddi_display_detect_control` | P1 | trivial_noop | READY_TO_WIRE | `child_model`, `dp_link_model` | kernel-wddm/src/dxgk.rs:5842 |
+| `dxgk_ddi_set_palette` | P2 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5524 |
+| `dxgk_ddi_set_pointer_position` | P2 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5528 |
+| `dxgk_ddi_set_pointer_shape` | P2 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5535 |
+| `dxgk_ddi_set_target_analog_copy_protection` | P2 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5827 |
+| `dxgk_ddi_exchange_pre_start_info` | P2 | trivial_noop | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:5861 |
+| `dxgk_ddi_render` | P1 | logging_or_partial | READY_TO_WIRE | `present_model`, `submit_model` | kernel-wddm/src/dxgk.rs:3610 |
+| `dxgk_ddi_present_to_hw_queue` | P1 | trivial_noop | NEEDS_HARDWARE_GATE | `present_model`, `scanout_plan`, `evo_ring` | kernel-wddm/src/dxgk.rs:3696 |
+| `dxgk_ddi_patch` | P1 | trivial_noop | READY_TO_WIRE | `vidmm_model`, `submit_model` | kernel-wddm/src/dxgk.rs:5520 |
+| `dxgk_ddi_open_allocation` | P1 | logging_or_partial | READY_TO_WIRE | `vidmm_model` | kernel-wddm/src/dxgk.rs:3560 |
+| `dxgk_ddi_get_root_page_table_size` | P1 | logging_or_partial | READY_TO_WIRE | `vidmm_model`, `gmmu_ga10x` | kernel-wddm/src/dxgk.rs:3766 |
+| `dxgk_ddi_close_allocation` | P1 | trivial_noop | READY_TO_WIRE | `vidmm_model` | kernel-wddm/src/dxgk.rs:5560 |
+| `dxgk_ddi_acquire_swizzling_range` | P2 | not_supported | READY_TO_WIRE | `vidmm_model`, `gmmu_ga10x` | kernel-wddm/src/dxgk.rs:5506 |
+| `dxgk_ddi_release_swizzling_range` | P2 | trivial_noop | READY_TO_WIRE | `vidmm_model`, `gmmu_ga10x` | kernel-wddm/src/dxgk.rs:5513 |
 | `dxgk_ddi_reset_device` | P1 | trivial_noop | NEEDS_HARDWARE_GATE | `power_lifecycle_model`, `submit_model` | kernel-wddm/src/dxgk.rs:2646 |
-| `dxgk_ddi_query_current_fence` | P1 | trivial_noop | READY_TO_WIRE | `fence_tracker`, `sync_timeline` | kernel-wddm/src/dxgk.rs:5462 |
-| `dxgk_ddi_cancel_command` | P1 | trivial_noop | READY_TO_WIRE | `submit_model` | kernel-wddm/src/dxgk.rs:5538 |
-| `dxgk_ddi_set_stable_power_state` | P1 | trivial_noop | READY_TO_WIRE | `power_lifecycle_model`, `rtd3_pm` | kernel-wddm/src/dxgk.rs:5798 |
+| `dxgk_ddi_query_current_fence` | P1 | trivial_noop | READY_TO_WIRE | `fence_tracker`, `sync_timeline` | kernel-wddm/src/dxgk.rs:5543 |
+| `dxgk_ddi_cancel_command` | P1 | trivial_noop | READY_TO_WIRE | `submit_model` | kernel-wddm/src/dxgk.rs:5619 |
+| `dxgk_ddi_set_stable_power_state` | P1 | trivial_noop | READY_TO_WIRE | `power_lifecycle_model`, `rtd3_pm` | kernel-wddm/src/dxgk.rs:5891 |
 | `dxgk_ddi_query_dependent_engine_group` | P1 | logging_or_partial | READY_TO_WIRE | `submit_model`, `channel_alloc_model` | kernel-wddm/src/dxgk.rs:2647 |
 | `dxgk_ddi_query_engine_status` | P1 | logging_or_partial | READY_TO_WIRE | `submit_model`, `telemetry` | kernel-wddm/src/dxgk.rs:2660 |
-| `dxgk_ddi_interrupt_routine` | P1 | logging_or_partial | NEEDS_HARDWARE_GATE | `sync_timeline`, `evo_notifier`, `present_model` | kernel-wddm/src/dxgk.rs:5351 |
+| `dxgk_ddi_interrupt_routine` | P1 | logging_or_partial | NEEDS_HARDWARE_GATE | `sync_timeline`, `evo_notifier`, `present_model` | kernel-wddm/src/dxgk.rs:5432 |
 | `dxgk_ddi_dispatch_io_request` | P2 | not_supported | NEEDS_WDK_PROBE | — | kernel-wddm/src/dxgk.rs:2142 |
-| `dxgk_ddi_collect_dbg_info` | P2 | trivial_noop | NEEDS_WDK_PROBE | `telemetry` | kernel-wddm/src/dxgk.rs:5458 |
-| `dxgk_ddi_query_adapter_info` | key_partial | key_partial | NEEDS_WDK_PROBE | `telemetry`, `hw_gate` | kernel-wddm/src/dxgk.rs:2729 |
-| `dxgk_ddi_present` | key_partial | key_partial | READY_TO_WIRE | `present_model`, `scanout_plan`, `mpo_model` | kernel-wddm/src/dxgk.rs:3552 |
-| `dxgk_ddi_submit_command` | key_partial | key_partial | READY_TO_WIRE | `submit_model`, `engine_push_model`, `channel_alloc_model` | kernel-wddm/src/dxgk.rs:4661 |
-| `dxgk_ddi_build_paging_buffer` | key_partial | key_partial | READY_TO_WIRE | `vidmm_model`, `gmmu_ga10x`, `submit_model` | kernel-wddm/src/dxgk.rs:4461 |
+| `dxgk_ddi_collect_dbg_info` | P2 | trivial_noop | NEEDS_WDK_PROBE | `telemetry` | kernel-wddm/src/dxgk.rs:5539 |
+| `dxgk_ddi_query_adapter_info` | key_partial | key_partial | NEEDS_WDK_PROBE | `telemetry`, `hw_gate` | kernel-wddm/src/dxgk.rs:2746 |
+| `dxgk_ddi_present` | key_partial | key_partial | READY_TO_WIRE | `present_model`, `scanout_plan`, `mpo_model` | kernel-wddm/src/dxgk.rs:3633 |
+| `dxgk_ddi_submit_command` | key_partial | key_partial | READY_TO_WIRE | `submit_model`, `engine_push_model`, `channel_alloc_model` | kernel-wddm/src/dxgk.rs:4742 |
+| `dxgk_ddi_build_paging_buffer` | key_partial | key_partial | READY_TO_WIRE | `vidmm_model`, `gmmu_ga10x`, `submit_model` | kernel-wddm/src/dxgk.rs:4542 |
 | `dxgk_ddi_set_power_state` | key_partial | key_partial | READY_TO_WIRE | `power_lifecycle_model`, `rtd3_pm` | kernel-wddm/src/dxgk.rs:2625 |
 | `dxgk_ddi_stop_device` | key_partial | key_partial | READY_TO_WIRE | `power_lifecycle_model`, `hw_gate` | kernel-wddm/src/dxgk.rs:2081 |
 
@@ -86,7 +86,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P0 (checklist); class: not_supported
 - Checklist: `docs/PARITY_CHECKLIST.md:57`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5516`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5597`
 - Models: vidpn_model, scanout_plan, evo_bringup
 - Reason: system-display enable requires live scanout verification
   - `vidpn_model`: exists=true wiring=PARTIAL tests=true doc=docs/VIDPN_MODEL.md wdk_probe=false unverified=5
@@ -97,7 +97,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P0 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:58`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5527`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5608`
 - Models: scanout_plan, evo_bringup
 - Reason: system-display writes require live scanout verification
   - `scanout_plan`: exists=true wiring=UNWIRED tests=true doc=none wdk_probe=false unverified=0
@@ -107,7 +107,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P0 (checklist); class: logging_or_partial
 - Checklist: `docs/PARITY_CHECKLIST.md:59`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5756`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5849`
 - Models: child_model
 - Reason: primary model `child_model` exists with offline tests; only kernel-wddm glue remains (3 UNVERIFIED exclusion(s) in docs/CHILD_MODEL.md stay out of the wiring)
   - `child_model`: exists=true wiring=PARTIAL tests=true doc=docs/CHILD_MODEL.md wdk_probe=false unverified=3
@@ -116,7 +116,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P0 (checklist); class: logging_or_partial
 - Checklist: `docs/PARITY_CHECKLIST.md:60`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5803`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5896`
 - Models: dp_link_model, child_model
 - Reason: primary model `dp_link_model` exists with offline tests; only kernel-wddm glue remains (4 UNVERIFIED exclusion(s) in docs/DP_LINK_MODEL.md stay out of the wiring)
   - `dp_link_model`: exists=true wiring=UNWIRED tests=true doc=docs/DP_LINK_MODEL.md wdk_probe=false unverified=4
@@ -126,7 +126,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P1 (checklist); class: logging_or_partial
 - Checklist: `docs/PARITY_CHECKLIST.md:61`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5483`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5564`
 - Models: vidpn_model
 - Reason: primary model `vidpn_model` exists with offline tests; only kernel-wddm glue remains (5 UNVERIFIED exclusion(s) in docs/VIDPN_MODEL.md stay out of the wiring)
   - `vidpn_model`: exists=true wiring=PARTIAL tests=true doc=docs/VIDPN_MODEL.md wdk_probe=false unverified=5
@@ -135,7 +135,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P1 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:62`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5472`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5553`
 - Models: vidpn_model, mode_list
 - Reason: primary model `vidpn_model` exists with offline tests; only kernel-wddm glue remains (5 UNVERIFIED exclusion(s) in docs/VIDPN_MODEL.md stay out of the wiring)
   - `vidpn_model`: exists=true wiring=PARTIAL tests=true doc=docs/VIDPN_MODEL.md wdk_probe=false unverified=5
@@ -145,7 +145,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P1 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:63`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5723`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5816`
 - Models: none mapped
 - Reason: no pure model mapped in HANDLER_MODELS; WDK surface must be probed/modeled first
 
@@ -153,7 +153,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P1 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:64`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5727`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5820`
 - Models: none mapped
 - Reason: no pure model mapped in HANDLER_MODELS; WDK surface must be probed/modeled first
 
@@ -161,7 +161,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P1 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:65`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5741`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5834`
 - Models: none mapped
 - Reason: no pure model mapped in HANDLER_MODELS; WDK surface must be probed/modeled first
 
@@ -169,7 +169,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P1 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:66`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5749`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5842`
 - Models: child_model, dp_link_model
 - Reason: primary model `child_model` exists with offline tests; only kernel-wddm glue remains (3 UNVERIFIED exclusion(s) in docs/CHILD_MODEL.md stay out of the wiring)
   - `child_model`: exists=true wiring=PARTIAL tests=true doc=docs/CHILD_MODEL.md wdk_probe=false unverified=3
@@ -179,7 +179,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P2 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:67`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5443`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5524`
 - Models: none mapped
 - Reason: no pure model mapped in HANDLER_MODELS; WDK surface must be probed/modeled first
 
@@ -187,7 +187,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P2 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:68`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5447`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5528`
 - Models: none mapped
 - Reason: no pure model mapped in HANDLER_MODELS; WDK surface must be probed/modeled first
 
@@ -195,7 +195,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P2 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:69`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5454`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5535`
 - Models: none mapped
 - Reason: no pure model mapped in HANDLER_MODELS; WDK surface must be probed/modeled first
 
@@ -203,7 +203,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P2 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:70`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5734`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5827`
 - Models: none mapped
 - Reason: no pure model mapped in HANDLER_MODELS; WDK surface must be probed/modeled first
 
@@ -211,7 +211,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P2 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:71`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5768`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5861`
 - Models: none mapped
 - Reason: no pure model mapped in HANDLER_MODELS; WDK surface must be probed/modeled first
 
@@ -219,17 +219,17 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P1 (checklist); class: logging_or_partial
 - Checklist: `docs/PARITY_CHECKLIST.md:83`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:3529`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:3610`
 - Models: present_model, submit_model
 - Reason: primary model `present_model` exists with offline tests; only kernel-wddm glue remains (2 UNVERIFIED exclusion(s) in docs/PRESENT_MODEL.md stay out of the wiring)
   - `present_model`: exists=true wiring=PARTIAL tests=true doc=docs/PRESENT_MODEL.md wdk_probe=false unverified=2
-  - `submit_model`: exists=true wiring=UNWIRED tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
+  - `submit_model`: exists=true wiring=PARTIAL tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
 
 ## `dxgk_ddi_present_to_hw_queue` — NEEDS_HARDWARE_GATE
 
 - Priority/scope: P1 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:84`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:3615`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:3696`
 - Models: present_model, scanout_plan, evo_ring
 - Reason: hardware-queue present requires live flip/scanout verification
   - `present_model`: exists=true wiring=PARTIAL tests=true doc=docs/PRESENT_MODEL.md wdk_probe=false unverified=2
@@ -240,17 +240,17 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P1 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:94`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5439`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5520`
 - Models: vidmm_model, submit_model
 - Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
   - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
-  - `submit_model`: exists=true wiring=UNWIRED tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
+  - `submit_model`: exists=true wiring=PARTIAL tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
 
 ## `dxgk_ddi_open_allocation` — READY_TO_WIRE
 
 - Priority/scope: P1 (checklist); class: logging_or_partial
 - Checklist: `docs/PARITY_CHECKLIST.md:95`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:3479`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:3560`
 - Models: vidmm_model
 - Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
   - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
@@ -259,7 +259,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P1 (checklist); class: logging_or_partial
 - Checklist: `docs/PARITY_CHECKLIST.md:96`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:3685`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:3766`
 - Models: vidmm_model, gmmu_ga10x
 - Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
   - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
@@ -269,7 +269,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P1 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:97`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5479`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5560`
 - Models: vidmm_model
 - Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
   - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
@@ -278,7 +278,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P2 (checklist); class: not_supported
 - Checklist: `docs/PARITY_CHECKLIST.md:98`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5425`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5506`
 - Models: vidmm_model, gmmu_ga10x
 - Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
   - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
@@ -288,7 +288,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P2 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:99`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5432`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5513`
 - Models: vidmm_model, gmmu_ga10x
 - Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
   - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
@@ -302,13 +302,13 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Models: power_lifecycle_model, submit_model
 - Reason: live device reset/TDR recovery must be verified on hardware
   - `power_lifecycle_model`: exists=true wiring=UNWIRED tests=true doc=docs/POWER_LIFECYCLE_MODEL.md wdk_probe=false unverified=2
-  - `submit_model`: exists=true wiring=UNWIRED tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
+  - `submit_model`: exists=true wiring=PARTIAL tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
 
 ## `dxgk_ddi_query_current_fence` — READY_TO_WIRE
 
 - Priority/scope: P1 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:106`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5462`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5543`
 - Models: fence_tracker, sync_timeline
 - Reason: primary model `fence_tracker` exists with offline tests; only kernel-wddm glue remains
   - `fence_tracker`: exists=true wiring=PARTIAL tests=true doc=none wdk_probe=false unverified=0
@@ -318,16 +318,16 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P1 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:107`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5538`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5619`
 - Models: submit_model
 - Reason: primary model `submit_model` exists with offline tests; only kernel-wddm glue remains (5 UNVERIFIED exclusion(s) in docs/SUBMIT_MODEL.md stay out of the wiring)
-  - `submit_model`: exists=true wiring=UNWIRED tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
+  - `submit_model`: exists=true wiring=PARTIAL tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
 
 ## `dxgk_ddi_set_stable_power_state` — READY_TO_WIRE
 
 - Priority/scope: P1 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:108`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5798`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5891`
 - Models: power_lifecycle_model, rtd3_pm
 - Reason: primary model `power_lifecycle_model` exists with offline tests; only kernel-wddm glue remains (2 UNVERIFIED exclusion(s) in docs/POWER_LIFECYCLE_MODEL.md stay out of the wiring)
   - `power_lifecycle_model`: exists=true wiring=UNWIRED tests=true doc=docs/POWER_LIFECYCLE_MODEL.md wdk_probe=false unverified=2
@@ -340,7 +340,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - dxgk.rs: `kernel-wddm/src/dxgk.rs:2647`
 - Models: submit_model, channel_alloc_model
 - Reason: primary model `submit_model` exists with offline tests; only kernel-wddm glue remains (5 UNVERIFIED exclusion(s) in docs/SUBMIT_MODEL.md stay out of the wiring)
-  - `submit_model`: exists=true wiring=UNWIRED tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
+  - `submit_model`: exists=true wiring=PARTIAL tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
   - `channel_alloc_model`: exists=true wiring=UNWIRED tests=true doc=docs/CHANNEL_ALLOC_MODEL.md wdk_probe=false unverified=5
 
 ## `dxgk_ddi_query_engine_status` — READY_TO_WIRE
@@ -350,14 +350,14 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - dxgk.rs: `kernel-wddm/src/dxgk.rs:2660`
 - Models: submit_model, telemetry
 - Reason: primary model `submit_model` exists with offline tests; only kernel-wddm glue remains (5 UNVERIFIED exclusion(s) in docs/SUBMIT_MODEL.md stay out of the wiring)
-  - `submit_model`: exists=true wiring=UNWIRED tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
-  - `telemetry`: exists=true wiring=UNWIRED tests=true doc=docs/TASKMGR_GPU_TELEMETRY.md wdk_probe=true unverified=2
+  - `submit_model`: exists=true wiring=PARTIAL tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
+  - `telemetry`: exists=true wiring=PARTIAL tests=true doc=docs/TASKMGR_GPU_TELEMETRY.md wdk_probe=true unverified=2
 
 ## `dxgk_ddi_interrupt_routine` — NEEDS_HARDWARE_GATE
 
 - Priority/scope: P1 (checklist); class: logging_or_partial
 - Checklist: `docs/PARITY_CHECKLIST.md:111`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5351`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5432`
 - Models: sync_timeline, evo_notifier, present_model
 - Reason: live interrupt delivery/acknowledgement must be verified on a VM/clock-driven adapter
   - `sync_timeline`: exists=true wiring=UNWIRED tests=true doc=none wdk_probe=false unverified=0
@@ -376,26 +376,26 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: P2 (checklist); class: trivial_noop
 - Checklist: `docs/PARITY_CHECKLIST.md:118`
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:5458`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:5539`
 - Models: telemetry
 - Reason: `docs/TASKMGR_GPU_TELEMETRY.md` requires a WDK probe/header match for the KMD-side values
-  - `telemetry`: exists=true wiring=UNWIRED tests=true doc=docs/TASKMGR_GPU_TELEMETRY.md wdk_probe=true unverified=2
+  - `telemetry`: exists=true wiring=PARTIAL tests=true doc=docs/TASKMGR_GPU_TELEMETRY.md wdk_probe=true unverified=2
 
 ## `dxgk_ddi_query_adapter_info` — NEEDS_WDK_PROBE
 
 - Priority/scope: key_partial (key_partial); class: key_partial
 - Checklist: key partial DDI (not on the 34-stub checklist)
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:2729`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:2746`
 - Models: telemetry, hw_gate
 - Reason: `docs/TASKMGR_GPU_TELEMETRY.md` requires a WDK probe/header match for the KMD-side values
-  - `telemetry`: exists=true wiring=UNWIRED tests=true doc=docs/TASKMGR_GPU_TELEMETRY.md wdk_probe=true unverified=2
+  - `telemetry`: exists=true wiring=PARTIAL tests=true doc=docs/TASKMGR_GPU_TELEMETRY.md wdk_probe=true unverified=2
   - `hw_gate`: exists=true wiring=UNWIRED tests=true doc=none wdk_probe=false unverified=0
 
 ## `dxgk_ddi_present` — READY_TO_WIRE
 
 - Priority/scope: key_partial (key_partial); class: key_partial
 - Checklist: key partial DDI (not on the 34-stub checklist)
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:3552`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:3633`
 - Models: present_model, scanout_plan, mpo_model
 - Reason: primary model `present_model` exists with offline tests; only kernel-wddm glue remains (2 UNVERIFIED exclusion(s) in docs/PRESENT_MODEL.md stay out of the wiring)
   - `present_model`: exists=true wiring=PARTIAL tests=true doc=docs/PRESENT_MODEL.md wdk_probe=false unverified=2
@@ -406,10 +406,10 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: key_partial (key_partial); class: key_partial
 - Checklist: key partial DDI (not on the 34-stub checklist)
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:4661`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:4742`
 - Models: submit_model, engine_push_model, channel_alloc_model
 - Reason: primary model `submit_model` exists with offline tests; only kernel-wddm glue remains (5 UNVERIFIED exclusion(s) in docs/SUBMIT_MODEL.md stay out of the wiring)
-  - `submit_model`: exists=true wiring=UNWIRED tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
+  - `submit_model`: exists=true wiring=PARTIAL tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
   - `engine_push_model`: exists=true wiring=UNWIRED tests=true doc=docs/ENGINE_PUSH_MODEL.md wdk_probe=false unverified=4
   - `channel_alloc_model`: exists=true wiring=UNWIRED tests=true doc=docs/CHANNEL_ALLOC_MODEL.md wdk_probe=false unverified=5
 
@@ -417,12 +417,12 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 
 - Priority/scope: key_partial (key_partial); class: key_partial
 - Checklist: key partial DDI (not on the 34-stub checklist)
-- dxgk.rs: `kernel-wddm/src/dxgk.rs:4461`
+- dxgk.rs: `kernel-wddm/src/dxgk.rs:4542`
 - Models: vidmm_model, gmmu_ga10x, submit_model
 - Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
   - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
   - `gmmu_ga10x`: exists=true wiring=UNWIRED tests=true doc=none wdk_probe=false unverified=0
-  - `submit_model`: exists=true wiring=UNWIRED tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
+  - `submit_model`: exists=true wiring=PARTIAL tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
 
 ## `dxgk_ddi_set_power_state` — READY_TO_WIRE
 

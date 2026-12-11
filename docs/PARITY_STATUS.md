@@ -2,7 +2,7 @@
 
 Aggregated offline audit status. Evidence tags: `[A]` static mechanical audits, `[V]` offline test verification. Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
 
-Overall: **PASS** (13/13 sections passing)
+Overall: **FAIL** (12/13 sections passing)
 
 | Section | Status | Summary |
 |---|---|---|
@@ -14,10 +14,10 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=74 checked=331 broken=0 |
-| Klog Tags | PASS | unique=323 sites=404 violations=0 |
-| Generated Docs Freshness | PASS | checked=9 stale=0 |
-| Model-to-KMD Wiring | PASS | models=38 wired=0 partial=7 unwired=31 |
+| Docs Links | PASS | files=77 checked=334 broken=0 |
+| Klog Tags | PASS | unique=325 sites=407 violations=0 |
+| Generated Docs Freshness | FAIL | checked=10 stale=1 |
+| Model-to-KMD Wiring | PASS | models=38 wired=0 partial=11 unwired=27 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
@@ -69,31 +69,36 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=74 checked=331 broken=0
+Status: **PASS** — files=77 checked=334 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=323 sites=404 violations=0
+Status: **PASS** — unique=325 sites=407 violations=0
 - long_tags (>8 bytes, warnings): 68
 - 8-byte-prefix collisions (warnings): 5
 - unresolved param-tag calls: 2
 
 ## Generated Docs Freshness
 
-Status: **PASS** — checked=9 stale=0
+Status: **FAIL** — checked=10 stale=1
+- stale: docs/IRQL_AUDIT.md
 - uncheckable: docs/PARITY_STATUS.md
 - uncheckable: docs/HANDOFF_STRUCTURE_AUDIT.md
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** — models=38 wired=0 partial=7 unwired=31
+Status: **PASS** — models=38 wired=0 partial=11 unwired=27
 - child_model: PARTIAL coverage=25% call_sites=7
 - edid: PARTIAL coverage=8% call_sites=2
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=18% call_sites=3
 - head_readback: PARTIAL coverage=26% call_sites=18
+- nvml_policy_model: PARTIAL coverage=3% call_sites=3
 - present_model: PARTIAL coverage=4% call_sites=1
+- submit_model: PARTIAL coverage=2% call_sites=3
+- telemetry: PARTIAL coverage=6% call_sites=3
 - vidpn_model: PARTIAL coverage=21% call_sites=9
+- vram_vaspace_model: PARTIAL coverage=2% call_sites=1
 - UNWIRED models are offline-only by design until wired into kernel-wddm; counts are informational, not a failure.
 
 ## KMD Wiring Readiness
