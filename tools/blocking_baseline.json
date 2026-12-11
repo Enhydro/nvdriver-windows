@@ -1,0 +1,152 @@
+{
+  "gaps": [
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_cancel_command",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_cancel_command"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_close_allocation",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_close_allocation"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_collect_dbg_info",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_collect_dbg_info"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_display_detect_control",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_display_detect_control"
+    },
+    {
+      "detail": "while loop in enum_vidpn_cofunc_modality",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_enum_vid_pn_cofunc_modality",
+      "kind": "unbounded_loop",
+      "via": "enum_vidpn_cofunc_modality"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_exchange_pre_start_info",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_exchange_pre_start_info"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_patch",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_patch"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_recommend_vid_pn_topology",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_recommend_vid_pn_topology"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_release_swizzling_range",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_release_swizzling_range"
+    },
+    {
+      "detail": "while loop in schedule_and_init_gr0_siblings",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_root_page_table",
+      "kind": "unbounded_loop",
+      "via": "schedule_and_init_gr0_siblings"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_target_adjusted_colorimetry",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_set_target_adjusted_colorimetry"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_target_analog_copy_protection",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_set_target_analog_copy_protection"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_target_content_type",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_set_target_content_type"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_target_gamma",
+      "kind": "stub_success_no_signal",
+      "via": "dxgk_ddi_set_target_gamma"
+    },
+    {
+      "detail": "KeDelayExecutionThread 250000us",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_start_device",
+      "kind": "large_delay",
+      "via": "dxgk_ddi_start_device"
+    },
+    {
+      "detail": "KeWaitForSingleObject timeout 5000000us",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_start_device",
+      "kind": "large_delay",
+      "via": "try_function_level_reset"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "handler": "kmdod_noop_success",
+      "kind": "stub_success_no_signal",
+      "via": "kmdod_noop_success"
+    },
+    {
+      "detail": "while loop in enum_vidpn_cofunc_modality",
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "handler": "enum_vidpn_cofunc_modality",
+      "kind": "unbounded_loop",
+      "via": "enum_vidpn_cofunc_modality"
+    },
+    {
+      "detail": "handler returns SUCCESS with no substantive calls",
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "handler": "vidpn_accept",
+      "kind": "stub_success_no_signal",
+      "via": "vidpn_accept"
+    },
+    {
+      "detail": "while loop in tick_vblank",
+      "file": "kernel-wddm/src/dxgk/kmdod/vsync.rs",
+      "handler": "timer_dpc",
+      "kind": "unbounded_loop",
+      "via": "tick_vblank"
+    },
+    {
+      "detail": "KeWaitForSingleObject NULL timeout",
+      "file": "kernel-wddm/src/lib.rs",
+      "handler": "DriverEntry",
+      "kind": "infinite_wait",
+      "via": "query_dxgkrnl_init_fn"
+    }
+  ],
+  "version": 1
+}
