@@ -16,6 +16,10 @@
 
 use std::fmt::Debug;
 
+use nv_win_abi::rm_display_ctrl::{
+    ConnectorEntry, DfpGetInfo, DpAuxchCtrl, DpCtrl, DpGetCaps, DpGetLinkConfig, DscCaps,
+    SpecificGetConnectorData, SpecificOrGetInfo, SystemGetActive,
+};
 use nv_win_abi::umd_submit::{
     UmdAllocHandle, UmdAllocPrivate, UmdCapsBlob, UmdDevicePrivate, UmdPatchEntry, UmdSubmitDesc,
 };
@@ -188,3 +192,76 @@ fuzz_wire!(fuzz_umd_submit_desc, UmdSubmitDesc, 0xA0_0045);
 fuzz_wire!(fuzz_umd_alloc_handle, UmdAllocHandle, 0xA0_0046);
 fuzz_wire!(fuzz_umd_patch_entry, UmdPatchEntry, 0xA0_0047);
 fuzz_wire!(fuzz_umd_caps_blob, UmdCapsBlob, 0xA0_0048);
+// `rm_display_ctrl` NV0073 wire codecs (P-Ember-B1): same treatment.
+fuzz_wire!(fuzz_system_get_active, SystemGetActive, 0xA0_0049);
+fuzz_wire!(fuzz_specific_or_get_info, SpecificOrGetInfo, 0xA0_0050);
+fuzz_wire!(
+    fuzz_specific_get_connector_data,
+    SpecificGetConnectorData,
+    0xA0_0051
+);
+fuzz_wire!(fuzz_dfp_get_info, DfpGetInfo, 0xA0_0052);
+fuzz_wire!(fuzz_dp_get_link_config, DpGetLinkConfig, 0xA0_0053);
+fuzz_wire!(fuzz_dp_ctrl, DpCtrl, 0xA0_0054);
+fuzz_wire!(fuzz_dp_auxch_ctrl, DpAuxchCtrl, 0xA0_0055);
+fuzz_wire!(fuzz_dp_get_caps, DpGetCaps, 0xA0_0056);
+
+/// Offset-based codecs (`ConnectorEntry`, `DscCaps`) are not `Wire`
+/// types: fuzz decode/encode at random offsets, truncations, huge
+/// offsets (saturating end), single-bit corruptions, round-trip.
+#[test]
+fn fuzz_rm_display_ctrl_offset_codecs() {
+    let mut rng = XorShift::new(0xA0_0057);
+    for _ in 0..512 {
+        let len = rng.below(80);
+        let buf = rng.buffer(len);
+        for off in [0usize, 1, 4, 7, usize::MAX] {
+            let _ = ConnectorEntry::decode(&buf, off);
+            let _ = DscCaps::decode(&buf, off);
+        }
+        let off = rng.below(len + 2);
+        if let Ok(entry) = ConnectorEntry::decode(&buf, off) {
+            let mut out = vec![0xEEu8; len];
+            entry.encode(&mut out, off).expect("decode-sized encode");
+            assert_eq!(ConnectorEntry::decode(&out, off), Ok(entry));
+        }
+        if let Ok(caps) = DscCaps::decode(&buf, off) {
+            let mut out = vec![0xEEu8; len];
+            caps.encode(&mut out, off).expect("decode-sized encode");
+            assert_eq!(DscCaps::decode(&out, off), Ok(caps));
+            // Bytes below the DSC block and the 3 pad bytes stay untouched.
+            assert!(out[..off].iter().all(|b| *b == 0xEE));
+        }
+    }
+    // Short encodes fail closed and never write.
+    let entry = ConnectorEntry {
+        index: 1,
+        conn_type: 2,
+        location: 3,
+    };
+    let mut short = [0xEEu8; ConnectorEntry::SIZE - 1];
+    assert!(entry.encode(&mut short, 0).is_err());
+    assert!(short.iter().all(|b| *b == 0xEE));
+    // Every single-bit corruption of a valid DSC block decodes or errs, never panics.
+    let caps = DscCaps {
+        supported: true,
+        format_mask: 0xA0,
+        line_buf_kb: 1,
+        rate_buf_kb: 2,
+        bpp_precision: 3,
+        max_slices: 4,
+        line_buf_depth: 5,
+    };
+    let mut encoded = vec![0u8; DscCaps::SIZE];
+    caps.encode(&mut encoded, 0).expect("encode");
+    for byte_idx in 0..DscCaps::SIZE {
+        for bit in 0..8u32 {
+            let mut corrupted = encoded.clone();
+            corrupted[byte_idx] ^= 1u8 << bit;
+            let decoded = DscCaps::decode(&corrupted, 0).expect("fixed-size decode");
+            let mut re = vec![0u8; DscCaps::SIZE];
+            decoded.encode(&mut re, 0).expect("re-encode");
+            assert_eq!(DscCaps::decode(&re, 0), Ok(decoded));
+        }
+    }
+}

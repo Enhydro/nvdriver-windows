@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 
 timeout 600 bash -c '
   cargo test --release -p nv-win-abi --test fuzz_wire --test escape_diff \
-    -p nv-win-core --test fuzz_decoders --test fuzz_models && \
+    -p nv-win-core --test fuzz_decoders --test fuzz_models \
+    --test fuzz_coverage_closers && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream
 '

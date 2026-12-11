@@ -303,7 +303,7 @@ pub fn encode_pte_v1(pte: V1Pte) -> Result<[u64; 2], V1Error> {
             if pfn >= (1u64 << 25) {
                 return Err(V1Error::AddressOverflow);
             }
-            ((pfn << 4) & 0x0fff_fff0, u64::from(id) << 29)
+            ((pfn << 4) & 0x1fff_fff0, u64::from(id) << 29)
         }
         V1PteAperture::SystemCoherent | V1PteAperture::SystemNonCoherent => {
             let pfn = pte.address >> 12;

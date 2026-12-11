@@ -13,7 +13,8 @@ tools/run_fuzz_suite.sh
 # equivalent to (single 600 s bound over both commands):
 timeout 600 bash -c '
   cargo test --release -p nv-win-abi --test fuzz_wire --test escape_diff \
-    -p nv-win-core --test fuzz_decoders --test fuzz_models && \
+    -p nv-win-core --test fuzz_decoders --test fuzz_models \
+    --test fuzz_coverage_closers && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream'
 ```
 
@@ -25,10 +26,14 @@ Never run with sudo; no hardware is involved.
 
 ## Coverage
 
-`src/common/abi/tests/fuzz_wire.rs` — all 42 public `Wire` decoders
-(`PciInfo`, `RmControl`, `RmAlloc`, `RmFree` and the 38 WDDM wire
-types in `src/common/abi/src/wddm.rs`, including the macro-generated
-one-dword/one-byte-state types). Per type: random buffers of every
+`src/common/abi/tests/fuzz_wire.rs` — all 56 public `Wire` decoders
+(`PciInfo`, `RmControl`, `RmAlloc`, `RmFree`, the 38 WDDM wire
+types in `src/common/abi/src/wddm.rs` including the macro-generated
+one-dword/one-byte-state types, the 6 UMD-submit wire types, and the
+8 `rm_display_ctrl` NV0073 types added in P-Ember-B1), plus the
+offset-based `ConnectorEntry`/`DscCaps` codecs (random offsets incl.
+`usize::MAX`, truncations, round-trip, single-bit corruptions).
+Per type: random buffers of every
 length `0..=512`, boundary lengths `SIZE-1/SIZE/SIZE+1`,
 round-trip stability (`decode(encode(decode(x))) == decode(x)`),
 every single-bit corruption of a valid encoding, and random
@@ -382,6 +387,29 @@ software reference executor:
   `t0..t3`/`s0..s3` sample/sample_l/sample_b/ld under bounded
   budgets (unbound/out-of-range slots, random bound flags).
 
+`src/nvidia/tests/fuzz_coverage_closers.rs` (P-Ember-B1) — seeded
+random + oracle-differential coverage for the modules that had no
+fuzz/differential suite (baseline `tools/test_coverage_baseline.json`
+shrunk 29 -> 2; only the two crate-root `lib.rs` aggregators remain):
+`dp_train_sequence` (random caps/timings, `validate_plan` shape,
+strictly-advancing fallback edges, scalar-code oracles),
+`gmmu_v1_model` (PTE/dual-PDE codec round-trips + single-bit
+corruptions, builder map/walk/unmap with replay equality, hostile
+VA/size attempts), `umd_submit_valid` (random/truncated/corrupt
+byte entry points, fence-unchanged-on-rejection, caps/handle
+overflow), `hdcp`, `vrr_gsync`, `fan_cooler`, `ada_tensor_unlock`,
+`evo_window` (sentinel buffers untouched on rejection),
+`gsp_split_turing`, `nvlink`, `ofa_nvjpg`, `rc_watchdog`, `rtd3_pm`,
+`sync_timeline` (slot-order shadow), `video_falcon`, `gsp_live`
+(queue/log-ring/CC oracles), `ga10x_gfw`, `ga10x_falcon_ctl`,
+`ga10x_hs_falcon`, `ga10x_boot`, `ga10x_wpr_meta` (layout chain,
+heap monotonicity, register-decode differentials),
+`pre_gsp::{falcon,mc,acr,pmu}` (write-sequence oracles, frame
+parse fail-closed before MMIO), `wddm_state` (seeded random op
+sequences, counter monotonicity, replay equality), and
+`first_modeset_model` (random config/sink/EDID runs, trace bounds,
+rollback accounting, `hw_gate` differential at the gate stage).
+
 ## Panics found and fixed
 
 The first run found two public decoders that panicked on near-`usize::MAX`
@@ -395,6 +423,10 @@ reproducers now run as ordinary tests in `fuzz_decoders.rs`:
 | `ga10x_fwsec::parse_fwsec` | 64-byte zero buffer, `bit_addr = usize::MAX` | `attempt to add with overflow` | `fwsec_huge_bit_addr_returns_err` |
 | `refexec::execute` (`raster_draw`) | FF_VERTICES (6 verts) then REC_DRAW with `vertex_count=3`, `start=0x1_0000`, 12-float scratch | `index out of bounds` (`start as u16` truncation) | `refexec_draw_huge_start_returns_corrupt_err` |
 | `hdmi_audio_model::encode_eld` | One SAD with `max_channels=0`, `sad_count=1` | `attempt to subtract with overflow` (`sad.max_channels - 1` underflow) | `encode_eld_zero_channels_returns_err` |
+| `ga10x_wpr_meta::align_up` / `clamp_heap_to_prescrubbed` | `align_up(u64::MAX, 1<<20)`; `clamp(u64::MAX, u64::MAX, u64::MAX)` | `attempt to add with overflow` (debug panic; release wrapped) — fixed with saturating arithmetic | `fuzz_ga10x_wpr_meta_oracle` |
+| `ga10x_hs_falcon::load_hs_ucode` | `imem_va=0xffff_f000`, `phys=0x1000`, `code_offset=0` (also the `dmem_va` arm) | `attempt to subtract with overflow` on the DMA source computation — fixed with wrapping arithmetic (C semantics) | `fuzz_ga10x_hs_falcon_oracle`, `fuzz_ga10x_boot_oracle` |
+| `video_falcon::NvencSessionTracker::open_session` | `total_opened=u64::MAX`, then `open_session()` | `attempt to add with overflow` (debug panic) — fixed with `wrapping_add` | `fuzz_video_falcon_oracle` |
+| `gmmu_v1_model::encode_pte_v1` (Peer aperture) | Valid Peer PTE with `address` bit 36 set (pfn bit 24) | Logic bug (no panic): address-field mask `0x0fff_fff0` truncated bit 24 although the guard and decoder both use a 25-bit field; `decode(encode(x)) != x` — mask corrected to `0x1fff_fff0` | `fuzz_gmmu_v1_pte_and_pde_codecs` |
 
 Any future decoder panic should be added the same way: first as an
 `#[ignore = "known panic: ..."]` reproducer, then un-ignored with the fix.

@@ -151,7 +151,9 @@ pub fn load_hs_ucode<M: MmioAccess>(
     m.write32(fbif_base + FBIF_TRANSCFG0, t);
 
     // IMEM: source = ucode + codeOffset - imemVa; fb offset = imemVa.
-    let src = ucode_phys + u64::from(u.code_offset) - u64::from(u.imem_va);
+    let src = ucode_phys
+        .wrapping_add(u64::from(u.code_offset))
+        .wrapping_sub(u64::from(u.imem_va));
     dma_transfer(
         m,
         base,
@@ -165,8 +167,13 @@ pub fn load_hs_ucode<M: MmioAccess>(
 
     // DMEM: with a valid dmemVa the source is shifted down by it and the fb offset is dmemVa.
     let (mem_off, src) = match u.dmem_va {
-        Some(va) => (va, ucode_phys + u64::from(u.data_offset) - u64::from(va)),
-        None => (0, ucode_phys + u64::from(u.data_offset)),
+        Some(va) => (
+            va,
+            ucode_phys
+                .wrapping_add(u64::from(u.data_offset))
+                .wrapping_sub(u64::from(va)),
+        ),
+        None => (0, ucode_phys.wrapping_add(u64::from(u.data_offset))),
     };
     dma_transfer(
         m,

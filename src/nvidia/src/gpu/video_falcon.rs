@@ -135,7 +135,7 @@ impl NvencSessionTracker {
             return Err(NvStatus::INSUFFICIENT_RESOURCES);
         }
         self.active_sessions += 1;
-        self.total_opened += 1;
+        self.total_opened = self.total_opened.wrapping_add(1);
         Ok(self.active_sessions)
     }
 

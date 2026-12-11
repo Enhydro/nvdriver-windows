@@ -22,7 +22,7 @@ const MIB: u64 = 1 << 20;
 const VBIOS_WORKSPACE_SIZE: u64 = 0x2_0000;
 
 pub const fn align_up(v: u64, a: u64) -> u64 {
-    (v + a - 1) & !(a - 1)
+    v.saturating_add(a.saturating_sub(1)) & !(a.saturating_sub(1))
 }
 pub const fn align_down(v: u64, a: u64) -> u64 {
     v & !(a - 1)
@@ -296,7 +296,7 @@ pub const fn fw_heap_size_r570(usable_fb: u64) -> u64 {
 /// (`kgspGetPrescrubbedTopFbSize`). `anterior = align_up(meta, 1 MiB) + non-WPR heap`, `posterior = align_up(fb - gspFwOffset, 1 MiB)`.
 pub const fn clamp_heap_to_prescrubbed(heap: u64, anterior: u64, posterior: u64) -> u64 {
     const PRESCRUBBED: u64 = 256 * MIB;
-    let used = anterior + posterior;
+    let used = anterior.saturating_add(posterior);
     if used >= PRESCRUBBED {
         return 0;
     }
