@@ -194,8 +194,7 @@ pub enum DecodeError {
 fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, DecodeError> {
     let end = offset.checked_add(4).ok_or(DecodeError::Truncated)?;
     let slice = bytes.get(offset..end).ok_or(DecodeError::Truncated)?;
-    let mut raw = [0u8; 4];
-    raw.copy_from_slice(slice);
+    let raw: [u8; 4] = slice.try_into().map_err(|_| DecodeError::Truncated)?;
     Ok(u32::from_le_bytes(raw))
 }
 
@@ -462,8 +461,7 @@ impl<'a> EngineLoadTimes<'a> {
         let id = read_u32(self.bytes, Self::ENGINE_IDS_OFFSET + index * 4).ok()?;
         let time_off = Self::LOAD_TIMES_OFFSET + index * 8;
         let time_bytes = self.bytes.get(time_off..time_off + 8)?;
-        let mut raw_time = [0u8; 8];
-        raw_time.copy_from_slice(time_bytes);
+        let raw_time: [u8; 8] = time_bytes.try_into().ok()?;
         let load_time = u64::from_le_bytes(raw_time);
         let initialized = *self.bytes.get(Self::INITIALIZED_OFFSET + index)? != 0;
         Some(EngineLoadTime {
