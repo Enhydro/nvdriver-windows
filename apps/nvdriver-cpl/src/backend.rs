@@ -1,10 +1,10 @@
 #[cfg(windows)]
 use nv_win_abi::wddm::{
-    esc_id, KmdAdapterInfo, KmdCudaApiVersion, KmdCudaP2pCaps, KmdFeatureMask, KmdNvencCaps,
-    KmdNvmlPowerState, KmdNvmlTelemetry, KmdNvmlUtilization, KmdPciLocation, KmdRebarState,
-    KmdTccMode, KmdVramMemoryInfo, KmdWddmCaps, NvAdminEnumAdapters, NvAdminIoctlHeader,
-    NvlEscapeHeader, IOCTL_NV_ADMIN_ENUM_ADAPTERS, IOCTL_NV_ADMIN_ESCAPE, NVL_ESC_CLIENT_SIGNATURE,
-    NVL_ESC_SIGNATURE, NVL_ESC_STATUS_SUCCESS, NVL_ESC_VERSION_1_2,
+    esc_id, KmdAdapterInfo, KmdCudaApiVersion, KmdCudaP2pCaps, KmdCudaUvaRange, KmdFeatureMask,
+    KmdNvencCaps, KmdNvmlPowerState, KmdNvmlTelemetry, KmdNvmlUtilization, KmdPciLocation,
+    KmdRebarState, KmdTccMode, KmdVramMemoryInfo, KmdWddmCaps, NvAdminEnumAdapters,
+    NvAdminIoctlHeader, NvlEscapeHeader, IOCTL_NV_ADMIN_ENUM_ADAPTERS, IOCTL_NV_ADMIN_ESCAPE,
+    NVL_ESC_CLIENT_SIGNATURE, NVL_ESC_SIGNATURE, NVL_ESC_STATUS_SUCCESS, NVL_ESC_VERSION_1_2,
 };
 #[cfg(windows)]
 use nv_win_abi::Wire;
@@ -25,7 +25,24 @@ pub struct AdapterInfo {
     pub feature_mask: Option<u32>,
     pub wddm_caps_mask: Option<u32>,
     pub cuda_api_version: Option<u32>,
+    pub cuda_uva_range: Option<CudaUvaRange>,
     pub p2p_caps_mask: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CudaUvaRange {
+    pub va_start: u64,
+    pub va_end: u64,
+}
+
+pub(crate) fn format_cuda_uva_range(range: Option<CudaUvaRange>) -> String {
+    match range {
+        Some(range) => format!(
+            "CUDA UVA range (reported): {:#018x} to {:#018x}",
+            range.va_start, range.va_end
+        ),
+        None => "CUDA UVA range (reported): unavailable".to_owned(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +150,10 @@ impl Default for MockBackend {
                 feature_mask: Some(0x0f),
                 wddm_caps_mask: Some(1),
                 cuda_api_version: Some(12_080),
+                cuda_uva_range: Some(CudaUvaRange {
+                    va_start: 0x0000_0100_0000_0000,
+                    va_end: 0x0000_7000_0000_0000,
+                }),
                 p2p_caps_mask: Some(0x33),
             }],
             telemetry: Telemetry {
@@ -510,6 +531,19 @@ impl GpuControlBackend for WinBackend {
                 })
                 .ok()
                 .map(|value| value.api_version);
+            let cuda_uva_range = self
+                .query_escape(
+                    adapter_id,
+                    esc_id::KMD_CUDA_QUERY_UVA_RANGE,
+                    KmdCudaUvaRange::SIZE,
+                )
+                .ok()
+                .and_then(|payload| KmdCudaUvaRange::decode(&payload).ok())
+                .filter(|reply| reply.valid == 1)
+                .map(|reply| CudaUvaRange {
+                    va_start: reply.va_start(),
+                    va_end: reply.va_end(),
+                });
             // The first P2P request dword is preserved by the handler; its peer-ID semantics are
             // unverified, so the Control Panel sends zero and reports only the raw returned mask.
             let mut p2p_request = [0u8; KmdCudaP2pCaps::SIZE];
@@ -542,6 +576,7 @@ impl GpuControlBackend for WinBackend {
                 feature_mask,
                 wddm_caps_mask,
                 cuda_api_version,
+                cuda_uva_range,
                 p2p_caps_mask,
             });
         }

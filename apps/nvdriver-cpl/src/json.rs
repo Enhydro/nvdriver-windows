@@ -35,10 +35,13 @@ pub fn command_result(command: &str, output: &str) -> String {
 
 pub fn adapters(values: &[AdapterInfo]) -> String {
     let items = values.iter().map(|v| format!(
-        "{{\"adapter_id\":{},\"name\":{},\"driver_version\":{},\"branch\":{},\"vram_total_mb\":{},\"vram_free_mb\":{},\"pci_location\":{},\"rebar_state\":{},\"tcc_mode_state\":{},\"power_state\":{},\"nvenc_sessions_max\":{},\"feature_mask\":{},\"wddm_caps_mask\":{},\"cuda_api_version\":{},\"p2p_caps_mask\":{}}}",
+        "{{\"adapter_id\":{},\"name\":{},\"driver_version\":{},\"branch\":{},\"vram_total_mb\":{},\"vram_free_mb\":{},\"pci_location\":{},\"rebar_state\":{},\"tcc_mode_state\":{},\"power_state\":{},\"nvenc_sessions_max\":{},\"feature_mask\":{},\"wddm_caps_mask\":{},\"cuda_api_version\":{},\"p2p_caps_mask\":{},\"cuda_uva_range\":{}}}",
         v.adapter_id, quote(&v.name), v.driver_version, quote(&v.branch), number(v.vram_total_mb), number(v.vram_free_mb),
         v.pci_location.map_or_else(|| "null".to_owned(), |p| format!("{{\"domain\":{},\"bus\":{},\"device\":{}}}", p.domain,p.bus,p.device)),
-        number(v.rebar_state), number(v.tcc_mode_state.map(u32::from)), number(v.power_state.map(u32::from)), number(v.nvenc_sessions_max), number(v.feature_mask), number(v.wddm_caps_mask), number(v.cuda_api_version), number(v.p2p_caps_mask)
+        number(v.rebar_state), number(v.tcc_mode_state.map(u32::from)), number(v.power_state.map(u32::from)), number(v.nvenc_sessions_max), number(v.feature_mask), number(v.wddm_caps_mask), number(v.cuda_api_version), number(v.p2p_caps_mask),
+        v.cuda_uva_range.map_or_else(|| "null".to_owned(), |range| {
+            format!("{{\"va_start\":{},\"va_end\":{}}}", range.va_start, range.va_end)
+        })
     )).collect::<Vec<_>>().join(",");
     format!("[{}]", items)
 }
@@ -164,16 +167,11 @@ pub fn diagnostic_bundle(
         .map(|e| quote(e))
         .collect::<Vec<_>>()
         .join(",");
-    format!("{{\"command\":\"diag\",\"ok\":true,\"schema_version\":1,\"adapters\":{},\"telemetry\":[{}],\"display_topology\":{},\"profiles\":{{\"global\":{},\"applications\":{}}},\"errors\":[{}]}}\n",adapters_json(adapters),telemetry_json,topology_json,settings(&profiles.global),apps(&profiles.applications),errors_json)
+    format!("{{\"command\":\"diag\",\"ok\":true,\"schema_version\":1,\"adapters\":{},\"telemetry\":[{}],\"display_topology\":{},\"profiles\":{{\"global\":{},\"applications\":{}}},\"errors\":[{}]}}\n",self::adapters(adapters),telemetry_json,topology_json,settings(&profiles.global),apps(&profiles.applications),errors_json)
 }
 
 fn telemetry_object(t: Telemetry) -> String {
     format!("{{\"temp_c\":{},\"power_mw\":{},\"power_limit_mw\":{},\"fan_pct\":{},\"sm_clock_mhz\":{},\"mem_clock_mhz\":{},\"vram_used_mb\":{},\"vram_total_mb\":{},\"pstate\":{},\"gpu_util_pct\":{},\"mem_util_pct\":{},\"enc_util_pct\":{},\"dec_util_pct\":{},\"nvenc_sessions_max\":{}}}",number(t.temp_c),number(t.power_mw),number(t.power_limit_mw),number(t.fan_pct),number(t.sm_clock_mhz),number(t.mem_clock_mhz),number(t.vram_used_mb),number(t.vram_total_mb),number(t.pstate),number(t.gpu_util_pct),number(t.mem_util_pct),number(t.enc_util_pct),number(t.dec_util_pct),number(t.nvenc_sessions_max))
-}
-
-fn adapters_json(values: &[AdapterInfo]) -> String {
-    let items = values.iter().map(|v| format!("{{\"adapter_id\":{},\"name\":{},\"driver_version\":{},\"branch\":{},\"vram_total_mb\":{},\"vram_free_mb\":{},\"pci_location\":{},\"rebar_state\":{},\"tcc_mode_state\":{},\"power_state\":{},\"nvenc_sessions_max\":{},\"feature_mask\":{},\"wddm_caps_mask\":{},\"cuda_api_version\":{},\"p2p_caps_mask\":{}}}",v.adapter_id,quote(&v.name),v.driver_version,quote(&v.branch),number(v.vram_total_mb),number(v.vram_free_mb),v.pci_location.map_or_else(||"null".to_owned(),|p|format!("{{\"domain\":{},\"bus\":{},\"device\":{}}}",p.domain,p.bus,p.device)),number(v.rebar_state),number(v.tcc_mode_state.map(u32::from)),number(v.power_state.map(u32::from)),number(v.nvenc_sessions_max),number(v.feature_mask),number(v.wddm_caps_mask),number(v.cuda_api_version),number(v.p2p_caps_mask))).collect::<Vec<_>>().join(",");
-    format!("[{}]", items)
 }
 
 fn topology_object(value: &DisplayTopology) -> String {
@@ -298,6 +296,14 @@ fn apps(values: &BTreeMap<String, BTreeMap<String, String>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::{GpuControlBackend, MockBackend};
+
+    #[test]
+    fn unavailable_cuda_uva_range_is_null() {
+        let mut values = MockBackend::default().enumerate_adapters().unwrap();
+        values[0].cuda_uva_range = None;
+        assert!(adapters(&values).contains("\"cuda_uva_range\":null"));
+    }
 
     #[test]
     fn quotes_json_control_characters() {

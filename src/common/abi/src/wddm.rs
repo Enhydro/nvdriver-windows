@@ -193,7 +193,7 @@ pub mod esc_id {
     pub const KMD_QUERY_REGISTRY: u32 = 0x0100_0003;
     /// KMD VRAM memory info escape (`0x54` bytes, live `[O]` `621.01`: total/usable/free VRAM & shared sysmem in KiB).
     pub const KMD_GET_VRAM_MEMORY_INFO: u32 = 0x0100_0012;
-    /// Backwards-compatible alias for `0x0100_0012`.
+    /// Compatibility alias for the VRAM query. This ID does not return a driver version.
     pub const KMD_GET_DRIVER_VERSION: u32 = KMD_GET_VRAM_MEMORY_INFO;
     /// KMD PCI location / bus topology query (`0x54` bytes, `nvcuda64.dll` `0x180493640`).
     pub const KMD_GET_PCI_LOCATION: u32 = 0x0100_002b;
@@ -1768,7 +1768,9 @@ impl Wire for QueryGpuMmuCaps {
     }
 }
 
-/// `0x01000012` (`KMD_GET_DRIVER_VERSION`, `0x54` total = `0x30` hdr + `0x24` payload).
+/// Historical driver-version payload shape retained for source compatibility.
+/// The `KMD_GET_DRIVER_VERSION` alias dispatches to the VRAM handler today.
+/// Use `KmdAdapterInfo` to obtain the version and branch from the current driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct KmdDriverVersion {
@@ -1909,6 +1911,79 @@ macro_rules! one_dword_query_wire {
 
 one_dword_query_wire!(KmdWddmCaps, caps_mask, "KMD_QUERY_WDDM_CAPS");
 one_dword_query_wire!(KmdCudaApiVersion, api_version, "KMD_CUDA_GET_API_VERSION");
+
+/// Reply for `KMD_CUDA_QUERY_UVA_RANGE`. The handler returns a 21-byte payload
+/// for the 0x45-byte packet, zeroing the four reserved bytes. It consumes no
+/// payload fields as input. The endpoints are raw driver-reported GPU VAs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct KmdCudaUvaRange {
+    pub valid: u8,
+    reserved: [u8; 4],
+    va_start_le: [u8; 8],
+    va_end_le: [u8; 8],
+}
+
+impl KmdCudaUvaRange {
+    pub const fn va_start(&self) -> u64 {
+        u64::from_le_bytes(self.va_start_le)
+    }
+
+    pub const fn va_end(&self) -> u64 {
+        u64::from_le_bytes(self.va_end_le)
+    }
+}
+
+impl Wire for KmdCudaUvaRange {
+    const SIZE: usize = 0x15;
+
+    fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+        check(bytes, Self::SIZE)?;
+        Ok(Self {
+            valid: bytes[0],
+            reserved: bytes[1..5].try_into().unwrap(),
+            va_start_le: bytes[5..13].try_into().unwrap(),
+            va_end_le: bytes[13..21].try_into().unwrap(),
+        })
+    }
+
+    fn encode(&self, bytes: &mut [u8]) -> Result<(), WireError> {
+        check(bytes, Self::SIZE)?;
+        bytes[0] = self.valid;
+        bytes[1..5].copy_from_slice(&self.reserved);
+        bytes[5..13].copy_from_slice(&self.va_start_le);
+        bytes[13..21].copy_from_slice(&self.va_end_le);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cuda_uva_range_layout_and_wire_roundtrip() {
+    use core::mem::{offset_of, size_of};
+
+    assert_eq!(KmdCudaUvaRange::SIZE, 0x15);
+    assert_eq!(size_of::<KmdCudaUvaRange>(), 0x15);
+    assert_eq!(offset_of!(KmdCudaUvaRange, valid), 0);
+    assert_eq!(offset_of!(KmdCudaUvaRange, reserved), 1);
+    assert_eq!(offset_of!(KmdCudaUvaRange, va_start_le), 5);
+    assert_eq!(offset_of!(KmdCudaUvaRange, va_end_le), 13);
+
+    let bytes = [
+        1, 0, 0, 0, 0, // validity and reserved
+        0, 0, 0, 0, 0, 1, 0, 0, // start
+        0, 0, 0, 0, 0, 0x70, 0, 0, // end
+    ];
+    let reply = KmdCudaUvaRange::decode(&bytes).unwrap();
+    assert_eq!(reply.valid, 1);
+    assert_eq!(reply.va_start(), 0x0000_0100_0000_0000);
+    assert_eq!(reply.va_end(), 0x0000_7000_0000_0000);
+    let mut out = [0xff; KmdCudaUvaRange::SIZE];
+    reply.encode(&mut out).unwrap();
+    assert_eq!(out, bytes);
+    assert!(KmdCudaUvaRange::decode(&bytes[..20]).is_err());
+    assert!(reply.encode(&mut out[..20]).is_err());
+}
 
 impl Wire for KmdRebarState {
     const SIZE: usize = 0x04;

@@ -276,6 +276,11 @@ fn write_adapter(output: &mut String, adapter: &AdapterInfo) {
         display_optional(adapter.cuda_api_version),
         display_optional(adapter.p2p_caps_mask)
     ));
+    output.push_str("  ");
+    output.push_str(&crate::backend::format_cuda_uva_range(
+        adapter.cuda_uva_range,
+    ));
+    output.push('\n');
 }
 
 fn telemetry(
@@ -841,6 +846,9 @@ mod tests {
             assert!(result.contains("\"wddm_caps_mask\":1"));
             assert!(result.contains("\"cuda_api_version\":12080"));
             assert!(result.contains("\"p2p_caps_mask\":51"));
+            assert!(result.contains(
+                "\"cuda_uva_range\":{\"va_start\":1099511627776,\"va_end\":123145302310912}"
+            ));
         }
     }
 
@@ -1075,6 +1083,9 @@ mod tests {
         )
         .unwrap();
         assert!(output.contains("\"command\":\"diag\""));
+        assert!(output.contains(
+            "\"cuda_uva_range\":{\"va_start\":1099511627776,\"va_end\":123145302310912}"
+        ));
         assert!(output.contains("\"adapters\":["));
         assert!(output.contains("\"telemetry\":["));
         assert!(output.contains("\"display_topology\":{"));

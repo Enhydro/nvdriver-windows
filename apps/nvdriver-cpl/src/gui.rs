@@ -268,6 +268,7 @@ impl GuiState {
                         optional(adapter.nvenc_sessions_max),
                     ));
                     lines.push(format!("Feature mask: {}  WDDM caps: {}  CUDA API: {}  P2P caps: {}", optional(adapter.feature_mask), optional(adapter.wddm_caps_mask), optional(adapter.cuda_api_version), optional(adapter.p2p_caps_mask)));
+                    lines.push(crate::backend::format_cuda_uva_range(adapter.cuda_uva_range));
                     lines
                 })
                 .collect(),
@@ -863,6 +864,11 @@ mod tests {
             .iter()
             .any(|line| line.contains("Feature mask: 15")));
         assert!(view.lines.iter().any(|line| line.contains("P2P caps: 51")));
+        assert!(view
+            .lines
+            .iter()
+            .any(|line| line
+                == "CUDA UVA range (reported): 0x0000010000000000 to 0x0000700000000000"));
     }
 
     #[test]
