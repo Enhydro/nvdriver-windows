@@ -185,6 +185,36 @@ software reference executor:
   reset sequences over random archs/kinds/codecs, incl. 16 concurrent
   NVENC sessions, busy-destroy refusal, OFA codec rejection,
   stale-ID fail-closed behavior, and table capacity bounds.
+- `mst_topology_model` (P-Muse-11): RAD encode/decode round-trips
+  (incl. odd-length padding canonicalization) and malformed
+  truncation; sideband framing via `pack_message`/`unpack_message`
+  (round-trips, every single-bit corruption, fake lengths incl.
+  `usize::MAX`, random packets) with CRC4/CRC8 verification paths;
+  all five body codecs (LINK_ADDRESS port, ENUM_PATH_RESOURCES,
+  ALLOCATE_PAYLOAD, CONNECTION_STATUS_NOTIFY) round-tripped and fed
+  hostile buffers; `stream_pbn` edges (0 lanes -> `u64::MAX`, huge
+  clocks); `VcpiTable` allocate/free/reuse sequences with slot
+  accounting and endpoint release; `plan_routes` over random
+  heads/endpoints (SOR/VCPI uniqueness in successful plans,
+  branch-unplug release recovery, deterministic replay equality).
+- `nvml_policy_model` (P-Muse-11): `policy_for` totality over every
+  `ArchFamily` with `clamp_power_limit` unlock parity (clamped value
+  always inside `[min, max]` when present); `PState::from_raw` /
+  `ClockDomain` round-trips and bounds; `evaluate_throttle` bitmask
+  rules (idle bit only alone) and `clamp_clock_khz` ceilings;
+  `EccState` record/reset sequences (checked-overflow records leave
+  counters and retired pages untouched, volatile reset preserves
+  aggregate + retired totals, threshold status semantics);
+  `report_from_snapshot` over random `GpuTelemetrySnapshot` inputs.
+- `hw_queue_model` (P-Muse-11): seeded hostile scheduler sequences
+  (create/destroy context+queue, submit/signal/present, poll, wait,
+  preempt, hang-check, TDR freeze/restart, seam queries) asserting
+  rejected submits never advance `last_submitted`/`submitted_count`,
+  per-queue fence isolation, `WaitUnblocked` notification/summary
+  consistency, TDR freeze rejection + restart recovery invariants,
+  byte-identical `encode_tdr_plan` output, and deterministic replay;
+  `snapshot_for_submit` / `channel_request_for_queue` /
+  `export_tdr_into_submit` seam totality over random handles.
 - `dxbc` (P-Muse-9): `parse_container` / `decode_container` /
   `decode_shader` over random buffers (lengths `0..=2048` sampled,
   corrupt DXBC headers/totals/counts, tiny output buffers), plus
@@ -206,6 +236,16 @@ software reference executor:
   `cb0..cb3` byte-slot reads (random slot lengths incl. empty),
   `o0..o3` MRT writes, and `exp`/`log2`/`sincos`/`sample_b` over
   finite/NaN/Inf/subnormal immediates under bounded budgets.
+- NVCS 29/30 + shader_vm P1-33 (P-Muse-11):
+  `REC_SHADER_RESOURCE_SLOT` / `REC_SAMPLER_SLOT` valid,
+  out-of-range (slot > 3, filter > 1, address > 2), truncated and
+  bit-flipped streams through `replay` and guarded `execute`, plus
+  random mixed slot-record/draw streams; `shader_vm` sequences over
+  `o0..o7` MRT writes from `v0..v7` varyings and
+  `t0..t3`/`s0..s3` sample/sample_l/sample_b/ld bindings (unbound
+  and out-of-range slots, random bound flags and slot arrays,
+  finite immediates incl. NaN/Inf/subnormals, budgets
+  `0..=u32::MAX` — always terminates `Ok`/`Err`).
 
 ## Panics found and fixed
 
