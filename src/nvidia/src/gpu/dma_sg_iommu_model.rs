@@ -111,6 +111,9 @@ impl DmaMask {
     /// Returns `true` iff the whole `[base, base + len)` range is addressable.
     pub const fn covers(self, base: u64, len: u64) -> bool {
         match base.checked_add(len) {
+            // An empty range (`end == 0` only when base == len == 0) covers nothing
+            // addressable; reject it instead of underflowing `end - 1`.
+            Some(0) => false,
             Some(end) => end - 1 <= self.max_addr(),
             None => false,
         }

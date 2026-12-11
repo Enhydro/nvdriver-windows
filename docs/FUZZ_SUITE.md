@@ -362,7 +362,7 @@ outside this ticket's ownership):
 
 | Site | Minimal input | Failure | Test |
 |---|---|---|---|
-| `dma_sg_iommu_model::DmaMask::covers` | `DmaMask::default_pci().covers(0, 0)` | `attempt to subtract with overflow` at `dma_sg_iommu_model.rs:114` (`end == 0`, so `end - 1` underflows; release builds wrap to `u64::MAX`) | `dma_mask_covers_zero_zero_probe` (`#[ignore]`) |
+| `dma_sg_iommu_model::DmaMask::covers` | `DmaMask::default_pci().covers(0, 0)` | `attempt to subtract with overflow` at `dma_sg_iommu_model.rs:114` (`end == 0`, so `end - 1` underflows; release builds wrap to `u64::MAX`) | `dma_mask_covers_zero_zero_probe` (fixed by orchestrator; un-ignored) |
 
 ## Design notes
 

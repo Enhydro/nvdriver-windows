@@ -4677,9 +4677,7 @@ fn fuzz_irq_demux_classify_ring_ack() {
         assert_eq!(snap.is_empty(), count == 0, "snap={snap:?}");
 
         // Independent oracle for the masked event families.
-        let has = |pred: &dyn Fn(&IrqWorkEvent) -> bool| {
-            events[..count].iter().flatten().any(pred)
-        };
+        let has = |pred: &dyn Fn(&IrqWorkEvent) -> bool| events[..count].iter().flatten().any(pred);
         assert_eq!(
             has(&|e| matches!(e, IrqWorkEvent::MmuFault { .. })),
             snap.fault_mask & FAULT_MMU_BIT != 0
@@ -5052,12 +5050,6 @@ fn fuzz_dma_sg_iommu_hostile_sequences() {
 }
 
 #[test]
-#[ignore = "known panic: P-Muse-15 follow-up (dma_sg_iommu_model owner): \
-DmaMask::covers(0, 0) panics with 'attempt to subtract with overflow' at \
-dma_sg_iommu_model.rs:114 (end == 0, so `end - 1` underflows; release builds \
-wrap to u64::MAX and wrongly return false-by-luck). Minimal repro: \
-DmaMask::default_pci().covers(0, 0). Fix: treat len == 0 (or end == 0) as \
-not covered / vacuously covered explicitly, or use checked_sub."]
 fn dma_mask_covers_zero_zero_probe() {
     use nv_win_core::gpu::dma_sg_iommu_model::DmaMask;
     let mask = DmaMask::default_pci();
