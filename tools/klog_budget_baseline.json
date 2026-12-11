@@ -1,0 +1,389 @@
+{
+  "gaps": [
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_control_interrupt",
+      "kind": "hot_unguarded",
+      "tag": "CtrlInt"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_control_interrupt",
+      "kind": "hot_unguarded",
+      "tag": "VsCtlMd"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_control_interrupt2",
+      "kind": "hot_unguarded",
+      "tag": "VsCtlMd"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_control_interrupt3",
+      "kind": "hot_unguarded",
+      "tag": "CtrlInt3"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_control_interrupt3",
+      "kind": "hot_unguarded",
+      "tag": "VsCtlMd"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_create_allocation",
+      "kind": "loop_unguarded",
+      "tag": "CreateAl"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_create_allocation",
+      "kind": "loop_unguarded",
+      "tag": "StdCrAl"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_get_scan_line",
+      "kind": "hot_unguarded",
+      "tag": "ScanDiv"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_query_adapter_info",
+      "kind": "hot_unguarded",
+      "tag": "KdAdpCap"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_query_adapter_info",
+      "kind": "hot_unguarded",
+      "tag": "KdSegGeo"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_query_adapter_info",
+      "kind": "hot_unguarded",
+      "tag": "PhysAdpH"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_query_adapter_info",
+      "kind": "hot_unguarded",
+      "tag": "Seg4Arg"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_query_adapter_info",
+      "kind": "hot_unguarded",
+      "tag": "WarpQai0"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_render",
+      "kind": "hot_unguarded",
+      "tag": "DdiRender"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_set_vid_pn_source_address",
+      "kind": "hot_unguarded",
+      "tag": "GateKick"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_set_vid_pn_source_address",
+      "kind": "hot_unguarded",
+      "tag": "SetSrcAd"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_set_vid_pn_source_address_mpo3",
+      "kind": "hot_unguarded",
+      "tag": "GateKick"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk.rs",
+      "fn": "dxgk_ddi_set_vid_pn_source_address_mpo3",
+      "kind": "hot_unguarded",
+      "tag": "SetSrcMpo"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "fn": "kmdod_control_interrupt",
+      "kind": "hot_unguarded",
+      "tag": "KdCtlInt"
+    },
+    {
+      "file": "kernel-wddm/src/dxgk/kmdod/vidpn.rs",
+      "fn": "enum_vidpn_cofunc_modality",
+      "kind": "loop_unguarded",
+      "tag": "KdEnRet"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "drain_events_to_klog",
+      "kind": "loop_unguarded",
+      "tag": "GspErr"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "drain_events_to_klog",
+      "kind": "loop_unguarded",
+      "tag": "GspEvt"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "drain_events_to_klog",
+      "kind": "loop_unguarded",
+      "tag": "GspEvt2"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "drain_events_to_klog",
+      "kind": "loop_unguarded",
+      "tag": "GspFlt"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "drain_events_to_klog",
+      "kind": "loop_unguarded",
+      "tag": "GspFlt2"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "drain_events_to_klog",
+      "kind": "loop_unguarded",
+      "tag": "GspGmc"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "execute_fsp_and_gsp_handshake",
+      "kind": "loop_unguarded",
+      "tag": "GspBcrErr"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "execute_fsp_and_gsp_handshake",
+      "kind": "loop_unguarded",
+      "tag": "GspFsp20"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "execute_fsp_and_gsp_handshake",
+      "kind": "loop_unguarded",
+      "tag": "GspFspBsy"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "execute_fsp_and_gsp_handshake",
+      "kind": "loop_unguarded",
+      "tag": "GspFspTo"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "execute_fsp_and_gsp_handshake",
+      "kind": "loop_unguarded",
+      "tag": "GspGmcRx"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "execute_fsp_and_gsp_handshake",
+      "kind": "loop_unguarded",
+      "tag": "GspRepErr"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "execute_fsp_and_gsp_handshake",
+      "kind": "loop_unguarded",
+      "tag": "GspSeqDn"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "execute_fsp_and_gsp_handshake",
+      "kind": "loop_unguarded",
+      "tag": "GspStat0"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "execute_fsp_and_gsp_handshake",
+      "kind": "loop_unguarded",
+      "tag": "GspStat1"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "stage_ucodes_radix3",
+      "kind": "loop_unguarded",
+      "tag": "GspUcOom"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "stop_live",
+      "kind": "loop_unguarded",
+      "tag": "GspUnlRx"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "try_start_live",
+      "kind": "loop_unguarded",
+      "tag": "GspImgOom"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_core_channel_legacy",
+      "kind": "loop_unguarded",
+      "tag": "AmpDspMs"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_display_probe",
+      "kind": "loop_unguarded",
+      "tag": "AmpDspCon"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_dump_scratch",
+      "kind": "loop_unguarded",
+      "tag": ""
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_evo_core_alloc",
+      "kind": "loop_unguarded",
+      "tag": "EvoAlloc"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_evo_head_readback",
+      "kind": "loop_unguarded",
+      "tag": "EvoAct"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_evo_head_readback",
+      "kind": "loop_unguarded",
+      "tag": "EvoHead"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_evo_head_readback",
+      "kind": "loop_unguarded",
+      "tag": "EvoHeadLk"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_evo_kick",
+      "kind": "loop_unguarded",
+      "tag": "EvoKick"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_evo_window_alloc",
+      "kind": "loop_unguarded",
+      "tag": "EvoAlloc"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_evo_window_alloc",
+      "kind": "loop_unguarded",
+      "tag": "EvoWinDg"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_log_edid",
+      "kind": "loop_unguarded",
+      "tag": "AmpEdRaw"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_log_output",
+      "kind": "loop_unguarded",
+      "tag": "AmpOutAct"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_pump_ready",
+      "kind": "loop_unguarded",
+      "tag": "AmpGmcRx"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_pump_ready",
+      "kind": "loop_unguarded",
+      "tag": "AmpInitDn"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_pump_ready",
+      "kind": "loop_unguarded",
+      "tag": "AmpLogUp"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_pump_ready",
+      "kind": "loop_unguarded",
+      "tag": "AmpSeqDn"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_pump_ready",
+      "kind": "loop_unguarded",
+      "tag": "AmpStat0"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_pump_ready",
+      "kind": "loop_unguarded",
+      "tag": "AmpStat1"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_pump_ready_r570",
+      "kind": "loop_unguarded",
+      "tag": "AmpInitDn"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_pump_ready_r570",
+      "kind": "loop_unguarded",
+      "tag": "AmpLogUp"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_pump_ready_r570",
+      "kind": "loop_unguarded",
+      "tag": "AmpMsg"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_pump_ready_r570",
+      "kind": "loop_unguarded",
+      "tag": "AmpMsgBad"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_pump_ready_r570",
+      "kind": "loop_unguarded",
+      "tag": "AmpSeqDn"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session/ampere.rs",
+      "fn": "ampere_rpc_r570",
+      "kind": "loop_unguarded",
+      "tag": "AmpRpcRsp"
+    },
+    {
+      "file": "kernel-wddm/src/hw_exec.rs",
+      "fn": "ensure_gr_global_ctx",
+      "kind": "loop_unguarded",
+      "tag": "GrOom"
+    },
+    {
+      "file": "kernel-wddm/src/hw_exec.rs",
+      "fn": "submit_and_wait",
+      "kind": "loop_unguarded",
+      "tag": "CePb"
+    }
+  ],
+  "version": 1
+}
