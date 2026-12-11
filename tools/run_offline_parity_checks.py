@@ -61,6 +61,10 @@ Runs the local, offline-only parity scorecard:
   (``"ok": true`` enforced: zero proprietary strings, decompiler
   artifacts or dump paths outside the pinned firmware-test
   allowlist, and zero orphan Rust modules in ``gpu/``).
+- ``tools/audit_rust_crate_hygiene.py --root <root> --json``
+  (``"ok": true`` enforced: ``#![no_std]``/``#![forbid(unsafe_code)]``
+  crate roots, zero non-test ``std``/``unsafe``/``alloc`` in the
+  pure crates, path-only UMD/CPL manifests).
 
 Usage:
     python3 tools/run_offline_parity_checks.py [--skip-cargo] [--json]
@@ -850,6 +854,54 @@ def _check_clean_room_sources(root: Path) -> Dict[str, object]:
     )
 
 
+def _rust_crate_hygiene_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed rust-crate-hygiene audit report.
+
+    Pass condition (check #24): valid JSON with ``ok``, all three
+    crate roots checked, at least 100 files scanned, both manifests
+    checked, and zero violations (missing crate attributes,
+    non-test std/unsafe/alloc usage, external dependencies).
+    """
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    violations = report.get("violations", []) if isinstance(report, dict) else []
+    crates_checked = totals.get("crates_checked", 0)
+    files_scanned = totals.get("files_scanned", 0)
+    manifests_checked = totals.get("manifests_checked", 0)
+    violation_count = (
+        len(violations) if isinstance(violations, list)
+        else totals.get("violations")
+    )
+    ok = (
+        exit_code == 0
+        and report.get("ok") is True
+        and crates_checked == 3
+        and isinstance(files_scanned, int)
+        and files_scanned >= 100
+        and manifests_checked == 2
+        and violation_count == 0
+    )
+    return _entry(
+        "rust_crate_hygiene_audit", ok,
+        f"crates={crates_checked} files={files_scanned} "
+        f"manifests={manifests_checked} violations={violation_count}",
+        exit_code,
+        crates_checked=crates_checked,
+        files_scanned=files_scanned,
+        manifests_checked=manifests_checked,
+        violation_count=violation_count,
+    )
+
+
+def _check_rust_crate_hygiene(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "rust_crate_hygiene_audit",
+        "tools/audit_rust_crate_hygiene.py", _rust_crate_hygiene_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+
+
 def _check_cargo(root: Path, skip_cargo: bool) -> Dict[str, object]:
     name = "cargo_test_workspace"
     if skip_cargo:
@@ -910,6 +962,9 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_docs_metadata(repo),
         # Check #23: clean-room source audit + orphan module gate.
         _check_clean_room_sources(repo),
+        # Check #24: rust crate hygiene (#![no_std] / forbid unsafe /
+        # zero alloc / path-only manifests).
+        _check_rust_crate_hygiene(repo),
     ]
     return build_scorecard(checks)
 

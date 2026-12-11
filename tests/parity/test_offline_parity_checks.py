@@ -36,6 +36,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _model_wiring_check_entry,
     _panic_sites_baseline_check_entry,
     _provenance_check_entry,
+    _rust_crate_hygiene_check_entry,
     _pure_rust_invariants_check_entry,
     _umd_abi_check_entry,
     _unlock_parity_check_entry,
@@ -565,6 +566,45 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
             _clean_room_sources_check_entry(dict(passing, ok=False), 0)["ok"]
         )
 
+    def test_rust_crate_hygiene_entry_pass_and_fail(self):
+        # Check #24: zero violations across crates, files, manifests.
+        passing = {
+            "ok": True,
+            "totals": {
+                "crates_checked": 3,
+                "files_scanned": 127,
+                "manifests_checked": 2,
+                "violations": 0,
+            },
+            "violations": [],
+        }
+        entry = _rust_crate_hygiene_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "rust_crate_hygiene_audit")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["crates_checked"], 3)
+        self.assertEqual(entry["files_scanned"], 127)
+        self.assertEqual(entry["violation_count"], 0)
+
+        dirty = dict(
+            passing,
+            ok=False,
+            violations=[{"file": "src/nvidia/src/lib.rs", "line": 0,
+                         "kind": "missing_forbid_unsafe_code"}],
+        )
+        self.assertFalse(_rust_crate_hygiene_check_entry(dirty, 0)["ok"])
+        too_few_files = dict(
+            passing, totals=dict(passing["totals"], files_scanned=5)
+        )
+        self.assertFalse(_rust_crate_hygiene_check_entry(too_few_files, 0)["ok"])
+        missing_manifest = dict(
+            passing, totals=dict(passing["totals"], manifests_checked=1)
+        )
+        self.assertFalse(_rust_crate_hygiene_check_entry(missing_manifest, 0)["ok"])
+        self.assertFalse(_rust_crate_hygiene_check_entry(passing, 1)["ok"])
+        self.assertFalse(
+            _rust_crate_hygiene_check_entry(dict(passing, ok=False), 0)["ok"]
+        )
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -615,6 +655,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "kmd_readiness_audit",
                 "docs_metadata_audit",
                 "clean_room_sources_audit",
+                "rust_crate_hygiene_audit",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")
@@ -643,6 +684,14 @@ class RealCliInvocationTests(unittest.TestCase):
         self.assertGreaterEqual(clean_room["files_scanned"], 100)
         self.assertEqual(clean_room["violation_count"], 0)
         self.assertEqual(clean_room["orphan_count"], 0)
+        hygiene = next(
+            c for c in scorecard["checks"] if c["name"] == "rust_crate_hygiene_audit"
+        )
+        self.assertTrue(hygiene["ok"], hygiene)
+        self.assertEqual(hygiene["crates_checked"], 3)
+        self.assertGreaterEqual(hygiene["files_scanned"], 100)
+        self.assertEqual(hygiene["manifests_checked"], 2)
+        self.assertEqual(hygiene["violation_count"], 0)
 
 
 if __name__ == "__main__":
