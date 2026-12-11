@@ -1,0 +1,440 @@
+//! G5-7 adversarial gate-5 readiness review: offline regression tests.
+//!
+//! Evidence `[V]` offline only (no VM, no GPU). Every expected value cites the
+//! open reference it came from (`open-gpu-kernel-modules` 620.85 headers,
+//! nouveau, NVKMS); see `docs/GATE5_READINESS_REVIEW.md` for the full finding
+//! list and file:line citations on both sides.
+//!
+//! Two kinds of test live here:
+//! - **Guards** (run by default): pin facts the review verified as correct
+//!   today, so a later edit cannot silently regress them.
+//! - **Defect tests** (`#[ignore = "G5-7 Dn ..."]`): encode the behaviour the
+//!   open references require. They FAIL on the current tree; the owner of the
+//!   fix removes the `#[ignore]` in the same commit as the fix. Run them with
+//!   `cargo test -p nv-win-core --test gate5_review -- --ignored`.
+
+use nv_win_core::gpu::display::dp_link_model::LinkRate;
+use nv_win_core::gpu::display::dp_train_sequence::{
+    dp_train_sequence, LinkCaps, TrainInputs, TrainStep,
+};
+use nv_win_core::gpu::display::evo_core::{
+    encode_core_modeset, CoreModeset, DpRate, FirstDpMode, Generation, RasterTiming, TrainedDpLink,
+};
+use nv_win_core::gpu::display::evo_window::{encode_window_flip_pre_blackwell, XrgbSurface};
+use nv_win_core::gpu::display::first_modeset_model::{
+    canonical_panel_edid, run_gate_ladder, run_modeset, ModesetConfig, ScriptedSink, StepTag, Trace,
+};
+use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
+
+/// Static sources scanned by the source-level checks (offline, read-only).
+const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/ampere.rs");
+const FIRST_MODESET_RS: &str = include_str!("../src/gpu/display/first_modeset_model.rs");
+
+/// `NVC67D_DMA_METHOD_COUNT 27:18` / `NVC67D_DMA_METHOD_OFFSET 13:2`
+/// (clc67d.h:64-65): byte offset of an incrementing method header.
+fn method_of(header: u32) -> u32 {
+    header & 0x3ffc
+}
+
+fn count_of(header: u32) -> u32 {
+    (header >> 18) & 0x3ff
+}
+
+/// Method byte offsets of every (header, data) pair in a packet.
+fn methods(words: &[u32]) -> Vec<u32> {
+    words.chunks(2).map(|p| method_of(p[0])).collect()
+}
+
+fn timing_1080p60() -> RasterTiming {
+    RasterTiming {
+        active_width: 1920,
+        active_height: 1080,
+        total_width: 2200,
+        total_height: 1125,
+        h_sync_end: 43,
+        v_sync_end: 4,
+        h_blank_end: 191,
+        v_blank_end: 40,
+        h_blank_start: 2111,
+        v_blank_start: 1120,
+        pixel_clock_khz: 148_500,
+    }
+}
+
+fn ampere_core(head: u8, window: u8, sor: u8) -> CoreModeset {
+    CoreModeset {
+        generation: Generation::Ampere,
+        head,
+        sor,
+        sor_protocol: 8,
+        display_id: 0x800,
+        window,
+        window_format_usage_bounds: 0x1,
+        window_usage_bounds: 0x0011_0000 | 1920,
+        control_or: 0x41,
+        head_control: 0,
+        output_scaler: 0x11,
+        output_adjust_x: 0,
+        output_adjust_y: 0,
+        update_flags: 1,
+        timing: timing_1080p60(),
+    }
+}
+
+fn source_fn_body<'a>(src: &'a str, name: &str) -> &'a str {
+    let pat = format!("fn {name}(");
+    let start = src
+        .find(&pat)
+        .unwrap_or_else(|| panic!("fn {name} not found"));
+    let rest = &src[start..];
+    // Next sibling item at impl-method indentation ends the body.
+    let end = rest[1..]
+        .find("\n    fn ")
+        .or_else(|| rest[1..].find("\n    /// "))
+        .map_or(rest.len(), |i| i + 1);
+    &rest[..end]
+}
+
+fn trace_actions(trace: &Trace) -> Vec<String> {
+    (0..trace.len)
+        .filter_map(|i| trace.get(i))
+        .map(|s| format!("{:?}", s.action))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Guards (verified correct against the open references; must stay green).
+// ---------------------------------------------------------------------------
+
+/// Every Ampere Core method the encoder emits is the clc67d.h method of the
+/// same name: SOR_SET_CONTROL(a) 0x300+a*0x20 (clc67d.h:299),
+/// WINDOW_SET_CONTROL(a) 0x1000+a*0x80 (:351), WINDOW_SET_WINDOW_FORMAT_USAGE_BOUNDS
+/// 0x1004 (:364), WINDOW_SET_WINDOW_USAGE_BOUNDS 0x1010 (:471),
+/// HEAD_SET_DISPLAY_ID(a,0) 0x2020 (:735), HEAD_SET_CONTROL_OUTPUT_RESOURCE 0x2004
+/// (:504), HEAD_SET_CONTROL 0x2008 (:565), HEAD_SET_RASTER_* 0x2064..0x2070
+/// (:829-838), HEAD_SET_PIXEL_CLOCK_FREQUENCY 0x200c (:691), _CONFIGURATION
+/// 0x201c (:725), _FREQUENCY_MAX 0x2028 (:737), HEAD_SET_CONTROL_OUTPUT_SCALER
+/// 0x2014 (:698), HEAD_SET_VIEWPORT_* 0x2048/0x204c/0x2058/0x205c (:817-826),
+/// UPDATE 0x200 (:80).
+#[test]
+fn guard_core_method_offsets_match_clc67d() {
+    for head in 0..4u8 {
+        let mut out = [0u32; 44];
+        let n = encode_core_modeset(&mut out, &ampere_core(head, 0, 1)).unwrap();
+        assert_eq!(n, 40);
+        let h = 0x2000 + u32::from(head) * 0x400;
+        let want = [
+            0x300 + 0x20,
+            0x1000,
+            0x1004,
+            0x1010,
+            h + 0x020,
+            h + 0x004,
+            h + 0x008,
+            h + 0x064,
+            h + 0x068,
+            h + 0x06c,
+            h + 0x070,
+            h + 0x00c,
+            h + 0x01c,
+            h + 0x028,
+            h + 0x014,
+            h + 0x048,
+            h + 0x04c,
+            h + 0x058,
+            h + 0x05c,
+            0x200,
+        ];
+        assert_eq!(methods(&out[..n]), want.to_vec(), "head {head}");
+        for pair in out[..n].chunks(2) {
+            assert_eq!(count_of(pair[0]), 1, "single-dword method headers");
+            assert_eq!(pair[0] >> 29, 0, "NVC67D_DMA_OPCODE_METHOD (clc67d.h:59)");
+        }
+    }
+}
+
+/// NVC67D_DMA_METHOD_OFFSET is 13:2 (clc67d.h:65): no Ampere Core method may
+/// exceed 0x3ffc or its header silently aliases another method. The encoder
+/// masks with 0xfffc, so this pins the reachable range instead.
+#[test]
+fn guard_core_methods_fit_c67d_offset_field() {
+    for head in 0..8u8 {
+        for window in 0..8u8 {
+            let mut out = [0u32; 44];
+            let n = encode_core_modeset(&mut out, &ampere_core(head, window, 0)).unwrap();
+            for pair in out[..n].chunks(2) {
+                assert_eq!(
+                    pair[0] & 0xfffc,
+                    pair[0] & 0x3ffc,
+                    "head {head} win {window}"
+                );
+            }
+        }
+    }
+}
+
+/// C67E window methods: SET_PRESENT_CONTROL 0x308 (clc67e.h:279), SET_SIZE
+/// 0x224 (:126), SET_SIZE_IN 0x298 (:186), SET_SIZE_OUT 0x2a4 (:189),
+/// SET_STORAGE 0x228 (:129), SET_PARAMS 0x22c (:137) with FORMAT_X8R8G8B8 0xE6
+/// (:145), SET_PLANAR_STORAGE(0) 0x230 (:175), SET_CONTEXT_DMA_ISO(0) 0x240
+/// (:179), SET_OFFSET(0) 0x260 (:181, address >> 8 as nouveau wndwc37e.c),
+/// UPDATE 0x200 (:53).
+#[test]
+fn guard_window_method_offsets_match_clc67e() {
+    let s = XrgbSurface {
+        width: 1920,
+        height: 1080,
+        crop_width: 1920,
+        crop_height: 1080,
+        output_width: 1920,
+        output_height: 1080,
+        pitch_bytes: 7680,
+        control: 0,
+        update_flags: 1,
+    };
+    let mut out = [0u32; 20];
+    let n = encode_window_flip_pre_blackwell(&mut out, &s, 0xbeef_0001, 0x1_0000).unwrap();
+    assert_eq!(
+        methods(&out[..n]),
+        vec![0x308, 0x224, 0x298, 0x2a4, 0x228, 0x22c, 0x230, 0x240, 0x260, 0x200]
+    );
+    assert_eq!(out[11], 0xe6);
+    assert_eq!(
+        out[13],
+        7680 / 64,
+        "SET_PLANAR_STORAGE_PITCH 12:0 in 64 B units"
+    );
+    assert_eq!(out[17], 0x100, "SET_OFFSET_ORIGIN = byte offset >> 8");
+}
+
+/// Raster for the canonical 1080p60 DTD equals nouveau head.c:298-306
+/// (synce = sync_end - sync_start - 1, blanke = total - sync_start - 1,
+/// blanks = blanke + active) used by headc57d_mode.
+#[test]
+fn guard_raster_1080p60_matches_nouveau_formulas() {
+    let mut edid = [0u8; 128];
+    canonical_panel_edid(&mut edid);
+    let m = FirstDpMode::from_edid(
+        &edid,
+        TrainedDpLink {
+            rate: DpRate::Hbr2,
+            lanes: 1,
+        },
+    )
+    .unwrap();
+    // CTA-861 1080p60: hsync 2008..2052, vsync 1084..1089, total 2200x1125.
+    let t = m.timing;
+    assert_eq!((t.total_width, t.total_height), (2200, 1125));
+    assert_eq!(
+        (t.h_sync_end, t.v_sync_end),
+        (2052 - 2008 - 1, 1089 - 1084 - 1)
+    );
+    assert_eq!(
+        (t.h_blank_end, t.v_blank_end),
+        (2200 - 2008 - 1, 1125 - 1084 - 1)
+    );
+    assert_eq!(
+        (t.h_blank_start, t.v_blank_start),
+        (2200 - 2008 - 1 + 1920, 1125 - 1084 - 1 + 1080)
+    );
+    assert!(!m.hsync_negative && !m.vsync_negative);
+}
+
+/// NV2080_CTRL_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER_PARAMS (ctrl2080internal.h:1403-1414:
+/// subDeviceId at +48, 56 B) and NV50VAIO_CHANNELDMA_ALLOCATION_PARAMETERS
+/// (nvos.h:2885-2902: subDeviceId at +32, 40 B): the KMD writes the right offsets.
+#[test]
+fn guard_display_channel_param_offsets() {
+    assert!(AMPERE_RS.contains("let mut pb = [0u8; 56];"));
+    assert!(AMPERE_RS.contains("pb[48..52].copy_from_slice(&1u32.to_le_bytes()); // subDeviceId"));
+    assert!(AMPERE_RS.contains("let mut cp = [0u8; 40];"));
+    assert!(AMPERE_RS.contains("cp[32..36].copy_from_slice(&1u32.to_le_bytes());"));
+}
+
+#[test]
+fn guard_hw_gate_denies_without_opt_in() {
+    let r = evaluate_gate(&GateInputs {
+        opt_in_present: false,
+        boot_kicks: 0,
+        prev_boot_abrupt: false,
+        ack_crash: false,
+        requested_gate: 0,
+    });
+    assert_eq!(r.decision, GateDecision::Deny(DenyReason::NoOptIn));
+}
+
+// ---------------------------------------------------------------------------
+// Defect tests (fail today; un-ignore together with the fix).
+// ---------------------------------------------------------------------------
+
+/// D1. `pbTargetAperture` must be PHYS_PCI_COHERENT = 3 for a snooped sysmem
+/// push buffer: enum `{IOVA, PHYS_NVM, PHYS_PCI, PHYS_PCI_COHERENT}`
+/// (g_kern_disp_nvoc.h:1291-1298), selected for ADDR_SYSMEM + cacheSnoop
+/// (kern_disp_0300.c:416-419; nouveau r570/disp.c:51-54). The KMD writes 2
+/// (PHYS_PCI, non-snooped) while the buffer is MmCached (dma.rs:34).
+#[test]
+#[ignore = "G5-7 D1: pbTargetAperture 2 (PHYS_PCI) must be 3 (PHYS_PCI_COHERENT)"]
+fn d1_pb_target_aperture_is_phys_pci_coherent() {
+    let mut sites = 0;
+    for line in AMPERE_RS.lines() {
+        if let Some(i) = line.find("pb[40..44].copy_from_slice(&") {
+            sites += 1;
+            let v = &line[i + "pb[40..44].copy_from_slice(&".len()..];
+            assert!(
+                v.starts_with("3u32"),
+                "pbTargetAperture site: {}",
+                line.trim()
+            );
+        }
+    }
+    assert!(sites >= 1);
+}
+
+/// D2. `nvwin_evo_gate.txt` = `9` runs `ampere_core_channel_legacy`, which
+/// submits a Core UPDATE (`ampere_core_push_probe`) and a Window UPDATE
+/// (`ampere_window_channel`) without the gate >= 3 interlock
+/// (`evo_kick_begin`: opt-in file, persisted 'B' lock, once per load).
+#[test]
+#[ignore = "G5-7 D2: gate 9 kicks Core/Window UPDATE without evo_kick_begin"]
+fn d2_gate9_legacy_kick_requires_interlock() {
+    let legacy = source_fn_body(AMPERE_RS, "ampere_core_channel_legacy");
+    let gated = legacy.contains("evo_kick_begin()")
+        || !AMPERE_RS.contains("self.ampere_core_channel_legacy(");
+    assert!(
+        gated,
+        "gate 9 path reaches a display UPDATE without the kick interlock"
+    );
+}
+
+/// D3. The gate-4a slot is deny-by-default, yet `run_gate_ladder` only records
+/// that decision and still runs the Mutating DP steps (DPCD 0x600 power,
+/// DPCD 0x100/0x101 writes, `DP_CTRL`) with no opt-in.
+#[test]
+#[ignore = "G5-7 D3: gate-4a mutating DP steps run while hw_gate denies"]
+fn d3_gate4a_training_requires_hw_gate_allow() {
+    let cfg = ModesetConfig::panel_default();
+    assert!(!cfg.opt_in_present);
+    let ladder = run_gate_ladder(&cfg, &ScriptedSink::success());
+    assert!(ladder.gate4a_default_deny);
+    let t = &ladder.gate4a.trace;
+    let mutating: Vec<String> = (0..t.len)
+        .filter_map(|i| t.get(i))
+        .filter(|s| s.tag == StepTag::Mutating)
+        .map(|s| format!("{:?}", s.action))
+        .collect();
+    assert!(
+        mutating.is_empty(),
+        "mutating steps without opt-in: {mutating:?}"
+    );
+}
+
+/// D4. Nouveau and NVKMS program HEAD_SET_HEAD_USAGE_BOUNDS (clc67d.h:745,
+/// 0x2030 + head*0x400) for every modeset (nouveau headc57d.c:238-243). The
+/// encoder never emits it; IMP/usage-bounds validation then runs against
+/// whatever the reset/previous state holds.
+#[test]
+#[ignore = "G5-7 D4: Core modeset omits HEAD_SET_HEAD_USAGE_BOUNDS"]
+fn d4_core_modeset_emits_head_usage_bounds() {
+    let mut out = [0u32; 44];
+    let n = encode_core_modeset(&mut out, &ampere_core(0, 0, 0)).unwrap();
+    assert!(methods(&out[..n]).contains(&0x2030));
+}
+
+/// D5. The rehearsal programs WINDOW_SET_WINDOW_USAGE_BOUNDS = 0x0012_0000:
+/// MAX_PIXELS_FETCHED_PER_LINE (14:0) = 0 for a 1920-wide active layer, bit 17
+/// undefined in C67D (it is the C37D INPUT_LUT USAGE_1025 encoding,
+/// nvkms-evo3.c:295-297), ILUT_ALLOWED (16:16) cleared. NVKMS C5+ uses
+/// ILUT_ALLOWED|TAPS_2 plus maxPixelsFetchedPerLine for a usable layer
+/// (nvkms-evo3.h:46-55, nvkms-evo3.c:2606-2637). FORMAT_USAGE_BOUNDS =
+/// u32::MAX sets reserved bits 31:17 (fields end at 16:16, clc67d.h:365-413).
+#[test]
+#[ignore = "G5-7 D5: window usage bounds fetch 0 px/line; format bounds set reserved bits"]
+fn d5_model_window_usage_bounds_cover_active_width() {
+    assert!(!FIRST_MODESET_RS.contains("window_usage_bounds: 0x0012_0000"));
+    assert!(!FIRST_MODESET_RS.contains("window_format_usage_bounds: u32::MAX"));
+}
+
+/// D6. An out-of-range head must fail closed. `run_inner` maps it with
+/// `u8::try_from(cfg.head).unwrap_or(0)`, silently retargeting head 0.
+#[test]
+#[ignore = "G5-7 D6: invalid head silently becomes head 0"]
+fn d6_invalid_head_fails_closed() {
+    let mut cfg = ModesetConfig::panel_opted_in();
+    cfg.head = 0x100;
+    let rep = run_modeset(&cfg, &ScriptedSink::success());
+    assert!(!rep.complete(), "head 0x100 completed a modeset");
+}
+
+/// D7. Under GSP-RM, link training is one RM `DP_CTRL` per LTTPR target
+/// (nouveau r535/disp.c:958-1032 replaces the manual nvkm_dp_train_cr/eq of
+/// nvkm/engine/disp/dp.c:229-361). The plan writes DPCD 0x100/0x101 itself,
+/// then `DP_CTRL`, then manual CR/EQ loops driven over AUX, i.e. a second
+/// training on top of RM's.
+#[test]
+#[ignore = "G5-7 D7: manual AUX CR/EQ mixed with RM DP_CTRL training"]
+fn d7_rm_dp_ctrl_training_not_mixed_with_manual_aux_training() {
+    let plan = dp_train_sequence(&TrainInputs {
+        subdevice: 0,
+        display_id: 0x800,
+        pixel_clock_khz: 148_500,
+        bpp: 24,
+        caps: LinkCaps {
+            max_rate: LinkRate::Hbr3,
+            max_lanes: 4,
+            fec: false,
+        },
+    })
+    .unwrap();
+    let steps: Vec<TrainStep> = plan.steps[..plan.len].iter().flatten().copied().collect();
+    assert!(steps
+        .iter()
+        .any(|s| matches!(s, TrainStep::DpCtrlSetLink { .. })));
+    assert!(!steps.iter().any(|s| matches!(
+        s,
+        TrainStep::AuxWriteLinkConfig { .. }
+            | TrainStep::ClockRecovery { .. }
+            | TrainStep::ChannelEq { .. }
+    )));
+}
+
+/// D8. With no head active after reset, nouveau acquires an OR with
+/// `NV0073_CTRL_CMD_DFP_ASSIGN_SOR` (0x731152, ctrl0073dfp.h:602; nouveau
+/// r535/disp.c:683-725) before training, and programs the SST stream with
+/// `NV0073_CTRL_CMD_DP_CONFIG_STREAM` (0x731362, ctrl0073dp.h:1473; nouveau
+/// r535/disp.c:444-470). The rehearsal does neither and hardcodes `sor: 0`.
+#[test]
+#[ignore = "G5-7 D8: no DFP_ASSIGN_SOR / DP_CONFIG_STREAM in the gate-5 sequence"]
+fn d8_modeset_assigns_sor_and_configures_sst_stream() {
+    let rep = run_modeset(&ModesetConfig::panel_opted_in(), &ScriptedSink::success());
+    assert!(rep.complete());
+    let actions = trace_actions(&rep.trace);
+    assert!(
+        actions.iter().any(|a| a.contains("AssignSor")),
+        "{actions:?}"
+    );
+    assert!(
+        actions.iter().any(|a| a.contains("ConfigStream")),
+        "{actions:?}"
+    );
+}
+
+/// D9. With no opt-in the gate denies, but `run_modeset` has already run every
+/// Mutating step before `HwGate`: DP training and the EVO allocation prefix
+/// (push-buffer registration + Core/Window channel alloc, which on hardware
+/// reset the firmware window and blanked the monitor, ampere.rs:30-31 run #84).
+#[test]
+#[ignore = "G5-7 D9: mutating DP + EVO channel alloc run before the hw_gate decision"]
+fn d9_no_mutating_step_before_gate_decision() {
+    let rep = run_modeset(&ModesetConfig::panel_default(), &ScriptedSink::success());
+    assert!(!rep.complete());
+    let t = &rep.trace;
+    let mutating: Vec<String> = (0..t.len)
+        .filter_map(|i| t.get(i))
+        .filter(|s| s.tag == StepTag::Mutating)
+        .map(|s| format!("{:?}", s.action))
+        .collect();
+    assert!(
+        mutating.is_empty(),
+        "mutating steps before deny: {mutating:?}"
+    );
+}
