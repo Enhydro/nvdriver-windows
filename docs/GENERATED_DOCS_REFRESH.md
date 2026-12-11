@@ -1,0 +1,33 @@
+# Generated Docs Refresh (P4-24)
+
+Evidence tags: `[A]` static generator output, `[V]` offline test
+verification. Every regenerated doc below was produced by its
+generator script only — no hand edits to generated files.
+
+**No new red/failing items and no regressions:** all eight regenerated
+audits still report PASS, and a per-handler comparison of
+`WDDM_STUB_INVENTORY.md` before/after shows **zero classification
+changes** (none of the 56 `implemented` DDIs became a stub). Deltas
+are line-reference shifts from concurrent `kernel-wddm` edits, the
+klog tag churn noted below, and docs-link growth from new docs.
+
+| Doc | Generator command | Before → After (key numbers) | Changed |
+|---|---|---|---|
+| `docs/WDDM_STUB_INVENTORY.md` | `python3 tools/audit_wddm_stubs.py --markdown docs/WDDM_STUB_INVENTORY.md` | 90 handlers: implemented 56 → 56, trivial_noop 21 → 21, logging_or_partial 10 → 10, not_supported 3 → 3; PCI 95/95 matched → 95/95 | Yes — handler `file:line` refs only; classifications verified identical per handler |
+| `docs/DISPLAY_DDI_AUDIT.md` | `python3 tools/audit_display_ddis.py --markdown docs/DISPLAY_DDI_AUDIT.md` | Slots 35 wired=35 null=0 → 35 wired=35 null=0; NotifyInterrupt sites 1@3463 → 1@3578; NotifyDpc 1@5046 → 1@5230; VSync timer 1@2412 → 1@2449; `FlipCaps` occurrences 1 → 2, `PresentationCaps` 0 → 1 (rmapi), `SupportPerEngineTdr` still 0 | Yes — line refs + caps occurrence counts |
+| `docs/UMD_ABI_AUDIT.md` | `python3 tools/audit_umd_abi.py --markdown` (stdout redirected to file) | PASS 10/10 → PASS 10/10; slots 150 → 150; `OpenAdapter10_2` at `lib.rs:25` → `lib.rs:30` | Yes — 1 line (export line shift) |
+| `docs/UNLOCK_PARITY_AUDIT.md` | `python3 tools/audit_unlock_parity.py --markdown` (stdout redirected to file) | PASS 4/4 → PASS 4/4 | No — byte-identical regeneration |
+| `docs/ARCH_MATRIX_AUDIT.md` | `python3 tools/audit_arch_matrix.py --markdown` (stdout redirected to file) | PASS, 11/11 families, PCI 95/95 → identical | No — byte-identical regeneration |
+| `docs/CPL_ABI_COVERAGE.md` | `python3 tools/audit_cpl_abi.py --markdown docs/CPL_ABI_COVERAGE.md` | 41 IDs; codecs 13 → 13; CPL invokes 13 → 13; fully covered 11 → 11; kernel-handled 41 → 41; gaps codec_missing 28 → 28, cpl_missing 28 → 28, kernel_missing 0 → 0 | Yes — CPL invoke line refs only (+6 in `backend.rs`), counts unchanged |
+| `docs/KLOG_TAGS.md` | `python3 tools/audit_klog_tags.py --markdown docs/KLOG_TAGS.md` | Unique tags 311 → 310; sites 369 → 368; long (>8B) tags 69 → 67; 8B collisions 5 → 5; check violations 0 → 0 | Yes — tags `ForeignFl`/`ForeignPd` removed, `CtrlInt3` added (net −1 unique / −1 site) |
+| `docs/PARITY_STATUS.md` | `python3 tools/generate_parity_dashboard.py --write docs/PARITY_STATUS.md` | Overall PASS 10/10 → PASS 10/10; Docs Links files 26 checked 35 → files 30 checked 95, broken 0 → 0; Klog Tags unique 309 sites 367 → 310 / 368; other 8 section summaries unchanged | Yes — regenerated last, reflects all rows above |
+
+Notes:
+
+- The `FlipCaps`/`PresentationCaps` occurrence increases in
+  `DISPLAY_DDI_AUDIT.md` are mechanical token counts in
+  `src/nvidia/src/rmapi/mod.rs` (`[A]`), not a claim about reported
+  caps values at runtime.
+- `PARITY_STATUS.md` Klog Tags now agrees with `KLOG_TAGS.md`
+  (310/368); the previous dashboard snapshot (309/367) predated the
+  latest `kernel-wddm` tag churn.
