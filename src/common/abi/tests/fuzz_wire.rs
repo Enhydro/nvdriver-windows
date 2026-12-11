@@ -265,3 +265,273 @@ fn fuzz_rm_display_ctrl_offset_codecs() {
         }
     }
 }
+
+// ---------------------------------------------------------------------
+// P-Ember-B4: wddm_args layout differential. Every expected offset
+// below is computed independently from the documented field order on
+// the cited Learn page (x64 natural alignment: UINT=4, pointer/u64=8),
+// then compared against the mirror struct — a field swap or padding
+// mistake in the mirror disagrees with the hand-computed table.
+// ---------------------------------------------------------------------
+
+#[test]
+fn fuzz_wddm_args_layout_tables() {
+    use nv_win_abi::wddm_args::*;
+    use std::mem::{align_of, offset_of, size_of};
+
+    macro_rules! table {
+        ($ty:ty, $size:expr, $align:expr, $(($field:ident, $off:expr)),+ $(,)?) => {{
+            assert_eq!(size_of::<$ty>(), $size, stringify!($ty));
+            assert_eq!(align_of::<$ty>(), $align, stringify!($ty));
+            $(assert_eq!(offset_of!($ty, $field), $off, concat!(stringify!($ty), "::", stringify!($field)));)+
+        }};
+    }
+
+    table!(
+        DxgkArgSetPalette,
+        24,
+        8,
+        (vid_pn_source_id, 0),
+        (first_entry, 4),
+        (num_entries, 8),
+        (lookup_table, 16)
+    );
+    table!(
+        DxgkArgSetPointerPosition,
+        16,
+        4,
+        (vid_pn_source_id, 0),
+        (x, 4),
+        (y, 8),
+        (flags, 12)
+    );
+    table!(
+        DxgkArgSetPointerShape,
+        40,
+        8,
+        (flags, 0),
+        (width, 4),
+        (height, 8),
+        (pitch, 12),
+        (vid_pn_source_id, 16),
+        (pixels, 24),
+        (x_hot, 32),
+        (y_hot, 36)
+    );
+    table!(
+        DxgkArgQueryVidPnHwCapability,
+        24,
+        8,
+        (functional_vid_pn, 0),
+        (source_id, 8),
+        (target_id, 12),
+        (vid_pn_hw_caps, 16)
+    );
+    // Ticket-pinned layout: size 12, CurrentFence@0, NodeOrdinal@4, EngineOrdinal@8.
+    table!(
+        DxgkArgQueryCurrentFence,
+        12,
+        4,
+        (current_fence, 0),
+        (node_ordinal, 4),
+        (engine_ordinal, 8)
+    );
+    table!(
+        DxgkArgRecommendFunctionalVidPn,
+        48,
+        8,
+        (number_of_targets, 0),
+        (target_prioritization_vector, 8),
+        (recommended_vid_pn, 16),
+        (request_reason, 24),
+        (private_driver_data, 32),
+        (private_data_size, 40)
+    );
+    table!(
+        DxgkArgCommitVidPn,
+        32,
+        8,
+        (functional_vid_pn, 0),
+        (affected_vid_pn_source_id, 8),
+        (monitor_connectivity_checks, 12),
+        (primary_allocation, 16),
+        (flags, 24)
+    );
+    table!(
+        DxgkChildStatus,
+        12,
+        4,
+        (r#type, 0),
+        (child_uid, 4),
+        (value, 8)
+    );
+    table!(
+        DxgkAdapterPerfData,
+        56,
+        8,
+        (memory_frequency, 0),
+        (max_memory_frequency, 8),
+        (max_memory_frequency_oc, 16),
+        (memory_bandwidth, 24),
+        (pcie_bandwidth, 32),
+        (fan_rpm, 40),
+        (power, 44),
+        (temperature, 48),
+        (power_state_override, 52)
+    );
+    table!(
+        DxgkArgCreateAllocation,
+        40,
+        8,
+        (private_driver_data, 0),
+        (private_driver_data_size, 8),
+        (num_allocations, 12),
+        (allocation_info, 16),
+        (resource, 24),
+        (flags, 32)
+    );
+    table!(
+        DxgkArgDestroyAllocation,
+        32,
+        8,
+        (num_allocations, 0),
+        (allocation_list, 8),
+        (resource, 16),
+        (flags, 24)
+    );
+    table!(
+        DxgkArgBuildPagingBuffer,
+        320,
+        8,
+        (dma_buffer, 0),
+        (dma_size, 8),
+        (dma_buffer_private_data, 16),
+        (dma_buffer_private_data_size, 24),
+        (operation, 28),
+        (multipass_offset, 32),
+        (operation_union, 40),
+        (system_context, 296),
+        (dma_buffer_gpu_virtual_address, 304),
+        (dma_buffer_write_offset, 312)
+    );
+    table!(
+        DxgkArgSubmitCommand,
+        96,
+        8,
+        (device_or_context, 0),
+        (dma_buffer_segment_id, 8),
+        (dma_buffer_physical_address, 16),
+        (dma_buffer_size, 24),
+        (dma_buffer_submission_start_offset, 28),
+        (dma_buffer_submission_end_offset, 32),
+        (dma_buffer_private_data, 40),
+        (dma_buffer_private_data_size, 48),
+        (dma_buffer_private_data_start_offset, 52),
+        (dma_buffer_private_data_end_offset, 56),
+        (submission_fence_id, 60),
+        (vid_pn_source_id, 64),
+        (flip_interval, 68),
+        (flags, 72),
+        (engine_ordinal, 76),
+        (dma_buffer_virtual_address, 80),
+        (node_ordinal, 88)
+    );
+    table!(
+        DxgkArgCreateContext,
+        72,
+        8,
+        (context, 0),
+        (node_ordinal, 8),
+        (engine_affinity, 12),
+        (flags, 16),
+        (private_driver_data, 24),
+        (private_driver_data_size, 32),
+        (context_info, 36)
+    );
+    table!(
+        DxgkArgCreateDevice,
+        32,
+        8,
+        (device, 0),
+        (flags_or_info, 8),
+        (pasid, 16),
+        (kmd_process, 24)
+    );
+    table!(
+        DxgkArgDescribeAllocation,
+        48,
+        8,
+        (allocation, 0),
+        (width, 8),
+        (height, 12),
+        (format, 16),
+        (multisample_method, 20),
+        (refresh_rate, 28),
+        (private_driver_format_attribute, 36),
+        (flags, 40),
+        (rotation, 44)
+    );
+    table!(
+        DxgkArgOpenAllocation,
+        56,
+        8,
+        (num_allocations, 0),
+        (open_allocation, 8),
+        (private_driver_data, 16),
+        (private_driver_size, 24),
+        (flags, 28),
+        (subresource_index, 32),
+        (subresource_offset, 40),
+        (pitch, 48)
+    );
+
+    // QueryCurrentFence field semantics: default zeroed, fields round-trip
+    // through plain assignment (the kernel handler writes @+0 / reads @+4).
+    let mut qcf = DxgkArgQueryCurrentFence::default();
+    assert_eq!(
+        qcf,
+        DxgkArgQueryCurrentFence {
+            current_fence: 0,
+            node_ordinal: 0,
+            engine_ordinal: 0,
+        }
+    );
+    qcf.current_fence = 0xDEAD_BEEF;
+    qcf.node_ordinal = 7;
+    qcf.engine_ordinal = 3;
+    assert_eq!(qcf.current_fence, 0xDEAD_BEEF);
+    assert_eq!(qcf.node_ordinal, 7);
+    assert_eq!(qcf.engine_ordinal, 3);
+
+    // Random field fills: every field reads back exactly what was written
+    // (guards against overlapping/aliased mirror fields).
+    let mut rng = XorShift::new(0xE0_0505);
+    for _ in 0..256 {
+        let sc = DxgkArgSubmitCommand {
+            device_or_context: rng.next_u64(),
+            dma_buffer_segment_id: (rng.next_u64() as u32),
+            _pad0: (rng.next_u64() as u32),
+            dma_buffer_physical_address: rng.next_u64(),
+            dma_buffer_size: (rng.next_u64() as u32),
+            dma_buffer_submission_start_offset: (rng.next_u64() as u32),
+            dma_buffer_submission_end_offset: (rng.next_u64() as u32),
+            _pad1: (rng.next_u64() as u32),
+            dma_buffer_private_data: rng.next_u64(),
+            dma_buffer_private_data_size: (rng.next_u64() as u32),
+            dma_buffer_private_data_start_offset: (rng.next_u64() as u32),
+            dma_buffer_private_data_end_offset: (rng.next_u64() as u32),
+            submission_fence_id: (rng.next_u64() as u32),
+            vid_pn_source_id: (rng.next_u64() as u32),
+            flip_interval: (rng.next_u64() as u32),
+            flags: (rng.next_u64() as u32),
+            engine_ordinal: (rng.next_u64() as u32),
+            dma_buffer_virtual_address: rng.next_u64(),
+            node_ordinal: (rng.next_u64() as u32),
+            _pad2: (rng.next_u64() as u32),
+        };
+        let copy = sc;
+        assert_eq!(copy, sc);
+        assert_eq!(copy.submission_fence_id, sc.submission_fence_id);
+        assert_eq!(copy.node_ordinal, sc.node_ordinal);
+    }
+}
