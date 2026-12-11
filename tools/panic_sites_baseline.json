@@ -1,41 +1,5 @@
 {
-  "sites": [
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "kind": "unwrap",
-      "text": ".unwrap(),"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "kind": "unwrap",
-      "text": ".unwrap(),"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "kind": "unwrap",
-      "text": ".unwrap(),"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "kind": "unwrap",
-      "text": "let t_limit_24_8 = i32::from_le_bytes(buf[0x2e0..0x2e4].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "kind": "unwrap",
-      "text": "params[base + 4..base + 8].try_into().unwrap(),"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "kind": "unwrap",
-      "text": "params[base..base + 4].try_into().unwrap(),"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "kind": "unwrap",
-      "text": "u32::from_le_bytes(params[0..4].try_into().unwrap())"
-    }
-  ],
+  "sites": [],
   "totals": {
     "assert": 0,
     "copy_from_slice": 0,
@@ -47,7 +11,7 @@
     "todo": 0,
     "unimplemented": 0,
     "unreachable": 0,
-    "unwrap": 7
+    "unwrap": 0
   },
   "version": 1
 }
