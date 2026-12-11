@@ -1,0 +1,247 @@
+use crate::backend::{AdapterInfo, Telemetry};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GpuStatusView {
+    pub adapter_name: String,
+    pub driver_version: Option<u32>,
+    pub pci_location: Option<String>,
+    pub temperature_c: Option<u32>,
+    pub power_mw: Option<u32>,
+    pub fan_percent: Option<u32>,
+    pub graphics_clock_mhz: Option<u32>,
+    pub memory_clock_mhz: Option<u32>,
+    pub gpu_util_percent: Option<u32>,
+    pub memory_util_percent: Option<u32>,
+    pub encode_util_percent: Option<u32>,
+    pub decode_util_percent: Option<u32>,
+    pub pcie_link_speed_code: Option<u32>,
+    pub pcie_link_width_lanes: Option<u32>,
+    pub engine_utilization: Vec<Option<u8>>,
+    pub dedicated_memory_used_mb: Option<u32>,
+    pub dedicated_memory_total_mb: Option<u32>,
+    pub shared_memory_used_mb: Option<u32>,
+}
+
+impl GpuStatusView {
+    pub fn from_adapter(adapter: &AdapterInfo, telemetry: Telemetry) -> Self {
+        Self::from_snapshot(adapter, &snapshot_from_telemetry(telemetry))
+    }
+
+    pub fn from_snapshot(
+        adapter: &AdapterInfo,
+        snapshot: &nv_win_core::gpu::telemetry::GpuTelemetrySnapshot,
+    ) -> Self {
+        let memory = snapshot.memory;
+        Self {
+            adapter_name: adapter.name.clone(),
+            driver_version: Some(adapter.driver_version),
+            pci_location: adapter
+                .pci_location
+                .map(|pci| format!("{:04x}:{:02x}:{:02x}", pci.domain, pci.bus, pci.device)),
+            temperature_c: snapshot.temperature_deci_c.map(|deci_c| deci_c / 10),
+            power_mw: snapshot.power_draw_mw,
+            fan_percent: snapshot.fan_duty_percent,
+            graphics_clock_mhz: snapshot.graphics_clock_khz.map(|khz| khz / 1_000),
+            memory_clock_mhz: snapshot.memory_clock_khz.map(|khz| khz / 1_000),
+            gpu_util_percent: snapshot.gpu_util_percent,
+            memory_util_percent: snapshot.memory_util_percent,
+            encode_util_percent: snapshot.encode_util_percent,
+            decode_util_percent: snapshot.decode_util_percent,
+            pcie_link_speed_code: snapshot.pcie_link_speed_code.map(u32::from),
+            pcie_link_width_lanes: snapshot.pcie_link_width_lanes.map(u32::from),
+            engine_utilization: snapshot.engine_util_percent.to_vec(),
+            dedicated_memory_used_mb: memory
+                .and_then(|m| m.dedicated)
+                .and_then(|pool| bytes_to_mb(pool.used_bytes)),
+            dedicated_memory_total_mb: memory
+                .and_then(|m| m.dedicated)
+                .and_then(|pool| bytes_to_mb(pool.capacity_bytes)),
+            shared_memory_used_mb: memory
+                .and_then(|m| m.shared)
+                .and_then(|pool| bytes_to_mb(pool.used_bytes)),
+        }
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![
+            format!("GPU: {}", self.adapter_name),
+            format!("Driver version: {}", display(self.driver_version)),
+            format!(
+                "Physical location: {}",
+                self.pci_location.as_deref().unwrap_or("unavailable")
+            ),
+            format!("Temperature: {} C", display(self.temperature_c)),
+            format!("Power draw: {} mW", display(self.power_mw)),
+            format!("Fan: {}%", display(self.fan_percent)),
+            format!(
+                "Graphics / memory clock: {} / {} MHz",
+                display(self.graphics_clock_mhz),
+                display(self.memory_clock_mhz)
+            ),
+            format!(
+                "GPU / memory / encode / decode: {} / {} / {} / {}%",
+                display(self.gpu_util_percent),
+                display(self.memory_util_percent),
+                display(self.encode_util_percent),
+                display(self.decode_util_percent)
+            ),
+            format!(
+                "PCIe link speed code / width: {} / x{}",
+                display(self.pcie_link_speed_code),
+                display(self.pcie_link_width_lanes)
+            ),
+            format!(
+                "Dedicated VRAM (backend-reported) used / total: {} / {} MiB",
+                display(self.dedicated_memory_used_mb),
+                display(self.dedicated_memory_total_mb)
+            ),
+            format!(
+                "Shared memory used: {} MiB",
+                display(self.shared_memory_used_mb)
+            ),
+        ];
+        lines.extend(
+            self.engine_utilization
+                .iter()
+                .enumerate()
+                .filter_map(|(node, value)| {
+                    value.map(|percent| format!("Engine node {node}: {percent}%"))
+                }),
+        );
+        lines
+    }
+}
+
+fn bytes_to_mb(bytes: u64) -> Option<u32> {
+    u32::try_from(bytes / (1024 * 1024)).ok()
+}
+
+fn snapshot_from_telemetry(
+    telemetry: Telemetry,
+) -> nv_win_core::gpu::telemetry::GpuTelemetrySnapshot {
+    use nv_win_core::gpu::telemetry::{GpuTelemetrySnapshot, MemoryPoolUsage, MemoryUsage};
+    const MIB: u64 = 1024 * 1024;
+    let dedicated = match (telemetry.vram_used_mb, telemetry.vram_total_mb) {
+        (Some(used), Some(capacity)) if used <= capacity => {
+            let capacity_bytes = u64::from(capacity) * MIB;
+            Some(MemoryPoolUsage {
+                capacity_bytes,
+                budget_bytes: capacity_bytes,
+                used_bytes: u64::from(used) * MIB,
+            })
+        }
+        _ => None,
+    };
+    GpuTelemetrySnapshot {
+        temperature_deci_c: telemetry.temp_c.and_then(|c| c.checked_mul(10)),
+        power_draw_mw: telemetry.power_mw,
+        power_limit_mw: telemetry.power_limit_mw,
+        fan_duty_percent: telemetry.fan_pct,
+        graphics_clock_khz: telemetry
+            .sm_clock_mhz
+            .and_then(|mhz| mhz.checked_mul(1_000)),
+        memory_clock_khz: telemetry
+            .mem_clock_mhz
+            .and_then(|mhz| mhz.checked_mul(1_000)),
+        gpu_util_percent: telemetry.gpu_util_pct,
+        memory_util_percent: telemetry.mem_util_pct,
+        encode_util_percent: telemetry.enc_util_pct,
+        decode_util_percent: telemetry.dec_util_pct,
+        memory: dedicated.map(|pool| MemoryUsage {
+            dedicated: Some(pool),
+            shared: None,
+        }),
+        ..GpuTelemetrySnapshot::default()
+    }
+}
+
+fn display(value: Option<u32>) -> String {
+    value.map_or_else(|| "unavailable".to_owned(), |n| n.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{PciLocation, Telemetry};
+
+    #[test]
+    fn status_view_labels_available_values_and_keeps_missing_memory_unknown() {
+        let adapter = AdapterInfo {
+            adapter_id: 1,
+            name: "GPU mock".to_owned(),
+            branch: "test".to_owned(),
+            driver_version: 123,
+            vram_total_mb: Some(8192),
+            vram_free_mb: Some(7000),
+            pci_location: Some(PciLocation {
+                domain: 0,
+                bus: 1,
+                device: 0,
+            }),
+            rebar_state: None,
+            tcc_mode_state: None,
+            power_state: None,
+            nvenc_sessions_max: None,
+            feature_mask: None,
+            wddm_caps_mask: None,
+            cuda_api_version: None,
+            cuda_uva_range: None,
+            p2p_caps_mask: None,
+        };
+        let view = GpuStatusView::from_adapter(
+            &adapter,
+            Telemetry {
+                temp_c: Some(43),
+                gpu_util_pct: Some(17),
+                vram_used_mb: Some(512),
+                ..Telemetry::default()
+            },
+        );
+        let lines = view.lines();
+        assert!(lines.iter().any(|line| line.contains("Temperature: 43 C")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("GPU / memory / encode / decode: 17 / unavailable")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("Shared memory used: unavailable")));
+    }
+
+    #[test]
+    fn status_view_consumes_the_shared_core_snapshot_without_inventing_shared_usage() {
+        let adapter = AdapterInfo {
+            adapter_id: 1,
+            name: "GPU mock".to_owned(),
+            branch: "test".to_owned(),
+            driver_version: 123,
+            vram_total_mb: None,
+            vram_free_mb: None,
+            pci_location: None,
+            rebar_state: None,
+            tcc_mode_state: None,
+            power_state: None,
+            nvenc_sessions_max: None,
+            feature_mask: None,
+            wddm_caps_mask: None,
+            cuda_api_version: None,
+            cuda_uva_range: None,
+            p2p_caps_mask: None,
+        };
+        let snapshot = nv_win_core::gpu::telemetry::GpuTelemetrySnapshot {
+            temperature_deci_c: Some(425),
+            memory: Some(nv_win_core::gpu::telemetry::MemoryUsage {
+                dedicated: Some(nv_win_core::gpu::telemetry::MemoryPoolUsage {
+                    capacity_bytes: 8 * 1024 * 1024,
+                    budget_bytes: 7 * 1024 * 1024,
+                    used_bytes: 1024 * 1024,
+                }),
+                shared: None,
+            }),
+            ..Default::default()
+        };
+        let view = GpuStatusView::from_snapshot(&adapter, &snapshot);
+        assert_eq!(view.temperature_c, Some(42));
+        assert_eq!(view.dedicated_memory_used_mb, Some(1));
+        assert_eq!(view.shared_memory_used_mb, None);
+    }
+}

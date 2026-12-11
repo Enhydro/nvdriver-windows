@@ -8,6 +8,7 @@ pub enum NavPage {
     #[default]
     SystemInfo,
     Telemetry,
+    GpuStatus,
     Display,
     ScanoutStatus,
     Profiles,
@@ -16,9 +17,10 @@ pub enum NavPage {
 }
 
 impl NavPage {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::SystemInfo,
         Self::Telemetry,
+        Self::GpuStatus,
         Self::Display,
         Self::ScanoutStatus,
         Self::Profiles,
@@ -30,6 +32,7 @@ impl NavPage {
         match self {
             Self::SystemInfo => "System Info",
             Self::Telemetry => "Live Telemetry",
+            Self::GpuStatus => "GPU Status",
             Self::Display => "Display / Color / HDR / VRR",
             Self::ScanoutStatus => "Scanout Status",
             Self::Profiles => "Manage 3D Settings",
@@ -311,6 +314,13 @@ impl GuiState {
                 .telemetry
                 .map(render_telemetry)
                 .unwrap_or_else(|| vec!["Telemetry unavailable".to_owned()]),
+            NavPage::GpuStatus => match (
+                self.selected_adapter_id.and_then(|id| self.adapters.iter().find(|a| a.adapter_id == id)),
+                self.telemetry,
+            ) {
+                (Some(adapter), Some(telemetry)) => crate::gpu_status::GpuStatusView::from_adapter(adapter, telemetry).lines(),
+                _ => vec!["GPU status unavailable".to_owned()],
+            },
             NavPage::Display => self
                 .topology
                 .as_ref()

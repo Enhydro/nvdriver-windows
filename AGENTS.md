@@ -39,7 +39,8 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/CHILD_MODEL.md](docs/CHILD_MODEL.md) — pure child/discovery decision model with hotplug rules.
 - [docs/VIDMM_MODEL.md](docs/VIDMM_MODEL.md) — pure GA10x GMMU v2 page-table builder and WDDM VidMm paging model.
 - [docs/SUBMIT_MODEL.md](docs/SUBMIT_MODEL.md) — pure Ampere GPFIFO submission, interrupt, TDR, and node-metadata model.
-- [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md) — deterministic decoder fuzz/robustness suites (`tools/run_fuzz_suite.sh`).
+- [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md) — deterministic decoder/model fuzz suites (`tools/run_fuzz_suite.sh`).
+- [docs/TASKMGR_GPU_TELEMETRY.md](docs/TASKMGR_GPU_TELEMETRY.md) — Task Manager GPU telemetry sources, WDDM contracts, and current KMD gaps.
 
 ---
 

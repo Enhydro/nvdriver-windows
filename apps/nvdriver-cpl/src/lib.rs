@@ -2,6 +2,7 @@ pub mod backend;
 pub mod cli;
 pub mod diagnostics;
 pub mod display;
+pub mod gpu_status;
 pub mod gui;
 pub mod json;
 pub mod profiles;

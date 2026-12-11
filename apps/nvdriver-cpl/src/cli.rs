@@ -179,29 +179,30 @@ fn diagnostic(
     out: Option<&std::path::Path>,
     json: bool,
 ) -> Result<String, String> {
-    if let [action, domain, raw] = args {
-        if action == "status" && out.is_none() {
-            use crate::status::StatusKind;
-            let kind = match domain.as_str() {
-                "ntstatus" => StatusKind::NtStatus,
-                "nv_status" => StatusKind::NvStatus,
-                _ => return Err("status domain must be ntstatus or nv_status".to_owned()),
-            };
-            let code = parse_adapter_id(raw).map_err(|_| format!("invalid status code {raw:?}"))?;
-            let name = kind.name(code);
-            return if json {
-                Ok(format!(
-                    "{{\"command\":\"diag\",\"action\":\"status\",\"ok\":true,\"domain\":\"{}\",\"code\":{code},\"name\":{},\"verified\":{}}}\n",
-                    kind.label(), name.map_or_else(|| "null".to_owned(), crate::json::quote), name.is_some()
-                ))
-            } else {
-                Ok(format!(
-                    "{} {code:#010x} {}\n",
-                    kind.label(),
-                    name.unwrap_or("UNVERIFIED")
-                ))
-            };
-        }
+    if let [action, domain, raw] = args
+        && action == "status"
+        && out.is_none()
+    {
+        use crate::status::StatusKind;
+        let kind = match domain.as_str() {
+            "ntstatus" => StatusKind::NtStatus,
+            "nv_status" => StatusKind::NvStatus,
+            _ => return Err("status domain must be ntstatus or nv_status".to_owned()),
+        };
+        let code = parse_adapter_id(raw).map_err(|_| format!("invalid status code {raw:?}"))?;
+        let name = kind.name(code);
+        return if json {
+            Ok(format!(
+                "{{\"command\":\"diag\",\"action\":\"status\",\"ok\":true,\"domain\":\"{}\",\"code\":{code},\"name\":{},\"verified\":{}}}\n",
+                kind.label(), name.map_or_else(|| "null".to_owned(), crate::json::quote), name.is_some()
+            ))
+        } else {
+            Ok(format!(
+                "{} {code:#010x} {}\n",
+                kind.label(),
+                name.unwrap_or("UNVERIFIED")
+            ))
+        };
     }
     if !args.is_empty() && !matches!(args, [action] if action == "bundle") {
         return Err(
