@@ -164,3 +164,20 @@ alive while refusing to invite uncompletable waits:
 
 `Create*` for shaders stays `E_NOTIMPL`. Everything above is host-tested only:
 NOT-GPU-VERIFIED, no `[VM]`/`[H]` claims.
+
+## P1-41 follow-up: UMD async-query honesty (no waits, pollable status)
+
+The UMD caps story stays minimal: `GetCaps` answers only threading 0, shader 0,
+and feature levels 10_0/10_1/11_0; no present/vsync/fence capability is claimed
+anywhere on the UMD side beyond what `Present` (record + flip 0..=4 check) and
+the format/MSAA tables already report. The one UMD surface that could invite a
+wait loop — async queries — now behaves per the D3D11 contract instead of
+hanging: `QueryBegin`/`QueryEnd` (slots 36/37) maintain a per-object completion
+latch in the device store, and `QueryGetData` (slot 47) returns `S_FALSE` while
+pending (poll again), `S_OK` with zeroed data once ended, `E_INVALIDARG` for
+unknown/freed/tampered blobs and bad flags. `ResourceIsStagingBusy` (slot 54)
+always reports BOOL FALSE: no GPU work is ever outstanding, so busy would be a
+lie that reads as busy-forever to a waiter. `[A]` code read, `[V]` the
+`query_latch_never_blocks_and_fails_closed` and
+`fuzz_query_paths_never_panic_or_block` host tests. No KMD changes in this
+follow-up; the kernel plan above still stands.

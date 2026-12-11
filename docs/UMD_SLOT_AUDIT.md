@@ -91,8 +91,8 @@ Every `CalcPrivate*` device slot returns 0, including resource, view, shader, an
 | 33 | `0x108` | `SetBlendState` | returns 0 | P2 |
 | 34 | `0x110` | `SetDepthStencilState` | returns 0 | P2 |
 | 35 | `0x118` | `SetRasterizerState` | returns 0 | P2 |
-| 36 | `0x120` | `QueryEnd` | returns 0 | P3 |
-| 37 | `0x128` | `QueryBegin` | returns 0 | P3 |
+| 36 | `0x120` | `QueryEnd` | partial | P3 |
+| 37 | `0x128` | `QueryBegin` | partial | P3 |
 | 38 | `0x130` | `ResourceCopyRegion` | returns 0 | P3 |
 | 39 | `0x138` | `ResourceUpdateSubresourceUP` | returns 0 | P2 |
 | 40 | `0x140` | `SoSetTargets` | returns 0 | P3 |
@@ -102,14 +102,14 @@ Every `CalcPrivate*` device slot returns 0, including resource, view, shader, an
 | 44 | `0x160` | `ClearRenderTargetView` | returns 0 | P2 |
 | 45 | `0x168` | `ClearDepthStencilView` | returns 0 | P2 |
 | 46 | `0x170` | `SetPredication` | returns 0 | P3 |
-| 47 | `0x178` | `QueryGetData` | returns 0 | P3 |
+| 47 | `0x178` | `QueryGetData` | partial | P3 |
 | 48 | `0x180` | `Flush` | returns 0 | P2 |
 | 49 | `0x188` | `GenMips` | returns 0 | P3 |
 | 50 | `0x190` | `ResourceCopy` | returns 0 | P3 |
 | 51 | `0x198` | `ResourceResolveSubresource` | returns 0 | P3 |
 | 52 | `0x1a0` | `ResourceMap` | E_NOTIMPL | P2 |
 | 53 | `0x1a8` | `ResourceUnmap` | returns 0 | P2 |
-| 54 | `0x1b0` | `ResourceIsStagingBusy` | returns 0 | P3 |
+| 54 | `0x1b0` | `ResourceIsStagingBusy` | no-op | P3 |
 | 55 | `0x1b8` | `RelocateDeviceFuncs` | returns 0 | P0 |
 | 56 | `0x1c0` | `CalcPrivateResourceSize` | returns 0 | P1 |
 | 57 | `0x1c8` | `CalcPrivateOpenedResourceSize` | returns 0 | P1 |
@@ -270,8 +270,10 @@ Host-testable logic lives in `umd/nvdriver-umd/src/logic.rs`. The DDI wrappers o
 | `CheckCounterInfo` | does not write the output | Writes zeros. Layout of that write is **UNVERIFIED** (not in the section 6 clang dump). |
 | `CheckCounter` | `E_NOTIMPL` | `DXGI_ERROR_UNSUPPORTED` |
 | `CreateResource`, views, Present, `Present1`, `Blt`, `Blt1` | `E_NOTIMPL` | unchanged |
+| Query `Begin`/`End`/`GetData` (slots 36, 37, 47) | `returns 0` | `partial`: per-object completion latch in the device store. Pending data returns `S_FALSE` (poll again, never block); completed data is zeroed into the caller buffer, `S_OK`. Unknown/freed/tampered blobs and bad flags are `E_INVALIDARG`. |
+| `ResourceIsStagingBusy` (slot 54) | `returns 0` | `no-op`: always BOOL FALSE. No GPU work is ever outstanding, so nothing can be in flight; a nonzero code would read as busy-forever to a waiter. |
 
-Device-slot counts after the slice: `returns 0` 106, `E_NOTIMPL` 22, constant-size `CalcPrivate*` 17, `partial` 2, counter-info write 1, counter unsupported 1, `no-op` 1.
+Device-slot counts after the slice: `returns 0` 102, `E_NOTIMPL` 22, constant-size `CalcPrivate*` 17, `partial` 5, counter-info write 1, counter unsupported 1, `no-op` 2.
 
 `CheckFormatSupport` advertises only the formats named for a desktop compositor. Other feature-level 11_0 formats (for example `R32G32B32A32_FLOAT`, format 2) return `DXGI_ERROR_UNSUPPORTED`. That is this table's limit, not a claim that the feature level forbids them. Format numbers outside `1..=99` return `E_FAIL` ("does not exist" on the DDI page). Enumerators past `BC7_UNORM_SRGB` are **UNVERIFIED** and take that path today. A null output pointer returns `E_INVALIDARG`.
 
