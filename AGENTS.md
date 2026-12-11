@@ -90,6 +90,8 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/GATE5_ROLLBACK.md](docs/GATE5_ROLLBACK.md) — pure gate-5 rollback safety-net model: undo order with bounded budgets, failure-at-every-step property tests, write-ahead klog journal design, BasicDisplay recovery runbook. Host-tested, not hardware-verified.
 - [docs/GATE1_RM_CONTROL_AUDIT.md](docs/GATE1_RM_CONTROL_AUDIT.md) — gate-1 (read-only) RM-control audit (`tools/audit_gate1_rm_controls.py`): every control reachable at gate 1 with open-header citation and READ-ONLY/MUTATING verdict; mutating controls stay behind gate 2+.
 - [docs/STOP_DEVICE_LATENCY.md](docs/STOP_DEVICE_LATENCY.md) — `DxgkDdiStopDevice`/RemoveDevice blocking-step census, ranked suspects for the ~9 min slow restart, and the bounded `StopBudget` + `KdStopP` phase tracing added to the stop path.
+- [docs/NOP_KICK_MODEL.md](docs/NOP_KICK_MODEL.md) — pure gate-2→gate-3 NOP-kick handoff model: exit checklist, dense-fence kick plan, rollback. Host-tested, not GPU-verified.
+- [docs/SCANOUT_BACKING_MODEL.md](docs/SCANOUT_BACKING_MODEL.md) — pure gate-5 scanout backing model: pinned VRAM + arch-GMMU video-aperture mapping with ScanoutSession residency. Host-tested, not GPU-verified.
 
 ---
 

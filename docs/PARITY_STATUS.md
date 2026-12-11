@@ -14,10 +14,10 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=107 checked=515 broken=0 |
+| Docs Links | PASS | files=109 checked=532 broken=0 |
 | Klog Tags | PASS | unique=348 sites=443 violations=0 |
 | Generated Docs Freshness | PASS | checked=17 stale=0 |
-| Model-to-KMD Wiring | PASS | models=48 wired=2 partial=17 unwired=29 |
+| Model-to-KMD Wiring | PASS | models=49 wired=2 partial=17 unwired=30 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
@@ -69,7 +69,7 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=107 checked=515 broken=0
+Status: **PASS** — files=109 checked=532 broken=0
 
 ## Klog Tags
 
@@ -86,7 +86,7 @@ Status: **PASS** — checked=17 stale=0
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** — models=48 wired=2 partial=17 unwired=29
+Status: **PASS** — models=49 wired=2 partial=17 unwired=30
 - child_model: PARTIAL coverage=25% call_sites=8
 - color_cursor_model: PARTIAL coverage=8% call_sites=9
 - dp_link_model: PARTIAL coverage=3% call_sites=3

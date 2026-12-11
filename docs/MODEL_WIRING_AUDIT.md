@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 48 models — WIRED 2, PARTIAL 17, UNWIRED 29.
+Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -36,8 +36,8 @@ Totals: 48 models — WIRED 2, PARTIAL 17, UNWIRED 29.
 | `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | UNWIRED | 77 | 0% | 0 |
 | `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 73 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | UNWIRED | 124 | 0% | 0 |
-| `gmmu_v1_model` | `gpu::gmmu_v1_model` | UNWIRED | 25 | 0% | 0 |
-| `gmmu_v3_model` | `gpu::gmmu_v3_model` | UNWIRED | 29 | 0% | 0 |
+| `gmmu_v1_model` | `gpu::gmmu_v1_model` | UNWIRED | 35 | 0% | 0 |
+| `gmmu_v3_model` | `gpu::gmmu_v3_model` | UNWIRED | 31 | 0% | 0 |
 | `hdmi_audio_model` | `gpu::display::hdmi_audio_model` | UNWIRED | 47 | 0% | 0 |
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 78 | 42% | 42 |
 | `hw_gate` | `hw_gate` | WIRED | 5 | 80% | 13 |
@@ -46,6 +46,7 @@ Totals: 48 models — WIRED 2, PARTIAL 17, UNWIRED 29.
 | `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
 | `mpo_model` | `gpu::display::mpo_model` | PARTIAL | 34 | 3% | 1 |
 | `mst_topology_model` | `gpu::display::mst_topology_model` | PARTIAL | 49 | 6% | 3 |
+| `nop_kick_model` | `gpu::nop_kick_model` | UNWIRED | 15 | 0% | 0 |
 | `nvml_policy_model` | `gpu::nvml_policy_model` | PARTIAL | 33 | 3% | 3 |
 | `panel_edp_psr_model` | `gpu::display::panel_edp_psr_model` | UNWIRED | 41 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | PARTIAL | 19 | 26% | 28 |
@@ -267,14 +268,14 @@ Totals: 48 models — WIRED 2, PARTIAL 17, UNWIRED 29.
 ## `gmmu_v1_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/gmmu_v1_model.rs` (`gpu::gmmu_v1_model`)
-- Public surface: 25 symbols; referenced: 0 (0%)
+- Public surface: 35 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
 ## `gmmu_v3_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/gmmu_v3_model.rs` (`gpu::gmmu_v3_model`)
-- Public surface: 29 symbols; referenced: 0 (0%)
+- Public surface: 31 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -404,6 +405,13 @@ Totals: 48 models — WIRED 2, PARTIAL 17, UNWIRED 29.
   - `kernel-wddm/src/dxgk.rs:2468` [call] `Rad`: `let rad = nv_win_core::gpu::display::mst_topology_model::Rad::direct();`
   - `kernel-wddm/src/dxgk.rs:2471` [call] `encode_rad`: `nv_win_core::gpu::display::mst_topology_model::encode_rad(&rad, &mut rad_buf).unwrap_or(0);`
   - `kernel-wddm/src/dxgk.rs:2472` [call] `crc4_itu`: `let rad_crc = nv_win_core::gpu::display::mst_topology_model::crc4_itu(`
+
+## `nop_kick_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/nop_kick_model.rs` (`gpu::nop_kick_model`)
+- Public surface: 15 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
 
 ## `nvml_policy_model` — PARTIAL
 
