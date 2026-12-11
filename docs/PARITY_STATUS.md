@@ -17,7 +17,7 @@ Overall: **FAIL** (12/13 sections passing)
 | Docs Links | PASS | files=77 checked=334 broken=0 |
 | Klog Tags | PASS | unique=325 sites=407 violations=0 |
 | Generated Docs Freshness | FAIL | checked=10 stale=1 |
-| Model-to-KMD Wiring | PASS | models=38 wired=0 partial=11 unwired=27 |
+| Model-to-KMD Wiring | PASS | models=38 wired=0 partial=13 unwired=25 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
@@ -76,7 +76,7 @@ Status: **PASS** — files=77 checked=334 broken=0
 Status: **PASS** — unique=325 sites=407 violations=0
 - long_tags (>8 bytes, warnings): 68
 - 8-byte-prefix collisions (warnings): 5
-- unresolved param-tag calls: 2
+- unresolved param-tag calls: 3
 
 ## Generated Docs Freshness
 
@@ -87,12 +87,14 @@ Status: **FAIL** — checked=10 stale=1
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** — models=38 wired=0 partial=11 unwired=27
+Status: **PASS** — models=38 wired=0 partial=13 unwired=25
 - child_model: PARTIAL coverage=25% call_sites=7
+- dp_link_model: PARTIAL coverage=3% call_sites=3
 - edid: PARTIAL coverage=8% call_sites=2
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=18% call_sites=3
 - head_readback: PARTIAL coverage=26% call_sites=18
+- mst_topology_model: PARTIAL coverage=6% call_sites=3
 - nvml_policy_model: PARTIAL coverage=3% call_sites=3
 - present_model: PARTIAL coverage=4% call_sites=1
 - submit_model: PARTIAL coverage=2% call_sites=3

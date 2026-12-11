@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
+Totals: 38 models — WIRED 0, PARTIAL 13, UNWIRED 25.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -20,7 +20,7 @@ Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
 | `child_model` | `gpu::display::child_model` | PARTIAL | 20 | 25% | 7 |
 | `color_cursor_model` | `gpu::display::color_cursor_model` | UNWIRED | 49 | 0% | 0 |
 | `dma_sg_iommu_model` | `gpu::dma_sg_iommu_model` | UNWIRED | 34 | 0% | 0 |
-| `dp_link_model` | `gpu::display::dp_link_model` | UNWIRED | 70 | 0% | 0 |
+| `dp_link_model` | `gpu::display::dp_link_model` | PARTIAL | 70 | 3% | 3 |
 | `edid` | `gpu::display::edid` | PARTIAL | 25 | 8% | 2 |
 | `engine_push_model` | `gpu::engine_push_model` | UNWIRED | 58 | 0% | 0 |
 | `evo_bringup` | `gpu::display::evo_bringup` | UNWIRED | 30 | 0% | 0 |
@@ -37,7 +37,7 @@ Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
 | `irq_demux_model` | `gpu::irq_demux_model` | UNWIRED | 45 | 0% | 0 |
 | `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
 | `mpo_model` | `gpu::display::mpo_model` | UNWIRED | 34 | 0% | 0 |
-| `mst_topology_model` | `gpu::display::mst_topology_model` | UNWIRED | 49 | 0% | 0 |
+| `mst_topology_model` | `gpu::display::mst_topology_model` | PARTIAL | 49 | 6% | 3 |
 | `nvml_policy_model` | `gpu::nvml_policy_model` | PARTIAL | 33 | 3% | 3 |
 | `panel_edp_psr_model` | `gpu::display::panel_edp_psr_model` | UNWIRED | 41 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | UNWIRED | 19 | 0% | 0 |
@@ -75,13 +75,13 @@ Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
 - Referenced symbols: `ChildError`, `ConnectAnswer`, `answer_status`, `child_uid`, `query_descriptor`
 - KMD sites (7):
 
-  - `kernel-wddm/src/dxgk.rs:2176` [call] `child_uid`: `let child_uid = nv_win_core::gpu::display::child_model::child_uid(0);`
-  - `kernel-wddm/src/dxgk.rs:2204` [call] `child_uid`: `let present = uid == nv_win_core::gpu::display::child_model::child_uid(0)`
-  - `kernel-wddm/src/dxgk.rs:2210` [call] `answer_status`: `let answer = nv_win_core::gpu::display::child_model::answer_status(true, present);`
-  - `kernel-wddm/src/dxgk.rs:2211` [call] `ConnectAnswer`: `let connected = answer == nv_win_core::gpu::display::child_model::ConnectAnswer::Connected;`
-  - `kernel-wddm/src/dxgk.rs:2264` [call] `child_uid`: `let connected = _child_uid == nv_win_core::gpu::display::child_model::child_uid(0)`
-  - `kernel-wddm/src/dxgk.rs:2270` [call] `query_descriptor`: `let status = match nv_win_core::gpu::display::child_model::query_descriptor(`
-  - `kernel-wddm/src/dxgk.rs:2289` [call] `ChildError`: `Err(nv_win_core::gpu::display::child_model::ChildError::DescriptorExhausted) => {`
+  - `kernel-wddm/src/dxgk.rs:2194` [call] `child_uid`: `let child_uid = nv_win_core::gpu::display::child_model::child_uid(0);`
+  - `kernel-wddm/src/dxgk.rs:2241` [call] `child_uid`: `let present = uid == nv_win_core::gpu::display::child_model::child_uid(0)`
+  - `kernel-wddm/src/dxgk.rs:2247` [call] `answer_status`: `let answer = nv_win_core::gpu::display::child_model::answer_status(true, present);`
+  - `kernel-wddm/src/dxgk.rs:2248` [call] `ConnectAnswer`: `let connected = answer == nv_win_core::gpu::display::child_model::ConnectAnswer::Connected;`
+  - `kernel-wddm/src/dxgk.rs:2321` [call] `child_uid`: `let connected = _child_uid == nv_win_core::gpu::display::child_model::child_uid(0)`
+  - `kernel-wddm/src/dxgk.rs:2327` [call] `query_descriptor`: `let status = match nv_win_core::gpu::display::child_model::query_descriptor(`
+  - `kernel-wddm/src/dxgk.rs:2346` [call] `ChildError`: `Err(nv_win_core::gpu::display::child_model::ChildError::DescriptorExhausted) => {`
 
 ## `color_cursor_model` — UNWIRED
 
@@ -97,12 +97,16 @@ Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
 - KMD sites (0):
   - none
 
-## `dp_link_model` — UNWIRED
+## `dp_link_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/dp_link_model.rs` (`gpu::display::dp_link_model`)
-- Public surface: 70 symbols; referenced: 0 (0%)
-- KMD sites (0):
-  - none
+- Public surface: 70 symbols; referenced: 2 (3%)
+- Referenced symbols: `HpdEvent`, `handle_hpd`
+- KMD sites (3):
+
+  - `kernel-wddm/src/dxgk.rs:2253` [call] `HpdEvent`: `nv_win_core::gpu::display::dp_link_model::HpdEvent::LongPulse`
+  - `kernel-wddm/src/dxgk.rs:2255` [call] `HpdEvent`: `nv_win_core::gpu::display::dp_link_model::HpdEvent::ShortPulse { irq_vector: 0 }`
+  - `kernel-wddm/src/dxgk.rs:2257` [call] `handle_hpd`: `let hpd_action = nv_win_core::gpu::display::dp_link_model::handle_hpd(hpd_event, false);`
 
 ## `edid` — PARTIAL
 
@@ -168,11 +172,11 @@ Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
 - Referenced symbols: `NODES`, `NodeFences`
 - KMD sites (5):
 
-  - `kernel-wddm/src/dxgk.rs:61` [import] `NODES`: `use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};`
-  - `kernel-wddm/src/dxgk.rs:61` [import] `NodeFences`: `use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};`
-  - `kernel-wddm/src/dxgk.rs:262` [reference] `NodeFences`: `pub fences: NodeFences,`
-  - `kernel-wddm/src/dxgk.rs:3782` [reference] `NodeFences`: `fences: *const NodeFences,`
-  - `kernel-wddm/src/dxgk.rs:3805` [reference] `NODES`: `if node < FENCE_NODES {`
+  - `kernel-wddm/src/dxgk.rs:79` [import] `NODES`: `use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};`
+  - `kernel-wddm/src/dxgk.rs:79` [import] `NodeFences`: `use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};`
+  - `kernel-wddm/src/dxgk.rs:280` [reference] `NodeFences`: `pub fences: NodeFences,`
+  - `kernel-wddm/src/dxgk.rs:3839` [reference] `NodeFences`: `fences: *const NodeFences,`
+  - `kernel-wddm/src/dxgk.rs:3862` [reference] `NODES`: `if node < FENCE_NODES {`
 
 ## `gmmu_ga10x` — UNWIRED
 
@@ -250,12 +254,16 @@ Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
 - KMD sites (0):
   - none
 
-## `mst_topology_model` — UNWIRED
+## `mst_topology_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/mst_topology_model.rs` (`gpu::display::mst_topology_model`)
-- Public surface: 49 symbols; referenced: 0 (0%)
-- KMD sites (0):
-  - none
+- Public surface: 49 symbols; referenced: 3 (6%)
+- Referenced symbols: `Rad`, `crc4_itu`, `encode_rad`
+- KMD sites (3):
+
+  - `kernel-wddm/src/dxgk.rs:2206` [call] `Rad`: `let rad = nv_win_core::gpu::display::mst_topology_model::Rad::direct();`
+  - `kernel-wddm/src/dxgk.rs:2209` [call] `encode_rad`: `nv_win_core::gpu::display::mst_topology_model::encode_rad(&rad, &mut rad_buf).unwrap_or(0);`
+  - `kernel-wddm/src/dxgk.rs:2210` [call] `crc4_itu`: `let rad_crc = nv_win_core::gpu::display::mst_topology_model::crc4_itu(`
 
 ## `nvml_policy_model` — PARTIAL
 
@@ -264,9 +272,9 @@ Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
 - Referenced symbols: `policy_for`
 - KMD sites (3):
 
-  - `kernel-wddm/src/dxgk.rs:2997` [call] `policy_for`: `nv_win_core::gpu::nvml_policy_model::policy_for(arch)`
-  - `kernel-wddm/src/dxgk.rs:3056` [call] `policy_for`: `let policy = nv_win_core::gpu::nvml_policy_model::policy_for(arch);`
-  - `kernel-wddm/src/dxgk.rs:3098` [call] `policy_for`: `let policy_caps = nv_win_core::gpu::nvml_policy_model::policy_for(arch_caps);`
+  - `kernel-wddm/src/dxgk.rs:3054` [call] `policy_for`: `nv_win_core::gpu::nvml_policy_model::policy_for(arch)`
+  - `kernel-wddm/src/dxgk.rs:3113` [call] `policy_for`: `let policy = nv_win_core::gpu::nvml_policy_model::policy_for(arch);`
+  - `kernel-wddm/src/dxgk.rs:3155` [call] `policy_for`: `let policy_caps = nv_win_core::gpu::nvml_policy_model::policy_for(arch_caps);`
 
 ## `panel_edp_psr_model` — UNWIRED
 
@@ -296,7 +304,7 @@ Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
 - Referenced symbols: `query_hw_caps`
 - KMD sites (1):
 
-  - `kernel-wddm/src/dxgk.rs:5572` [call] `query_hw_caps`: `let caps = nv_win_core::gpu::display::present_model::query_hw_caps();`
+  - `kernel-wddm/src/dxgk.rs:5639` [call] `query_hw_caps`: `let caps = nv_win_core::gpu::display::present_model::query_hw_caps();`
 
 ## `rtd3_pm` — UNWIRED
 
@@ -326,9 +334,9 @@ Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
 - Referenced symbols: `encode_node_metadata_payload`, `lookup_ampere_node`
 - KMD sites (3):
 
-  - `kernel-wddm/src/dxgk.rs:2675` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16).is_some(),`
-  - `kernel-wddm/src/dxgk.rs:5648` [call] `lookup_ampere_node`: `let st = match nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16) {`
-  - `kernel-wddm/src/dxgk.rs:5650` [call] `encode_node_metadata_payload`: `match nv_win_core::gpu::submit_model::encode_node_metadata_payload(meta, out) {`
+  - `kernel-wddm/src/dxgk.rs:2732` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16).is_some(),`
+  - `kernel-wddm/src/dxgk.rs:5718` [call] `lookup_ampere_node`: `let st = match nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16) {`
+  - `kernel-wddm/src/dxgk.rs:5720` [call] `encode_node_metadata_payload`: `match nv_win_core::gpu::submit_model::encode_node_metadata_payload(meta, out) {`
 
 ## `sync_timeline` — UNWIRED
 
@@ -344,9 +352,9 @@ Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
 - Referenced symbols: `GpuTelemetrySnapshot`, `to_adapter_perfdata`
 - KMD sites (3):
 
-  - `kernel-wddm/src/dxgk.rs:3058` [reference] `GpuTelemetrySnapshot`: `let snapshot = nv_win_core::gpu::telemetry::GpuTelemetrySnapshot {`
-  - `kernel-wddm/src/dxgk.rs:3063` [call] `GpuTelemetrySnapshot`: `..nv_win_core::gpu::telemetry::GpuTelemetrySnapshot::default()`
-  - `kernel-wddm/src/dxgk.rs:3065` [call] `to_adapter_perfdata`: `let perf = nv_win_core::gpu::telemetry::to_adapter_perfdata(&snapshot);`
+  - `kernel-wddm/src/dxgk.rs:3115` [reference] `GpuTelemetrySnapshot`: `let snapshot = nv_win_core::gpu::telemetry::GpuTelemetrySnapshot {`
+  - `kernel-wddm/src/dxgk.rs:3120` [call] `GpuTelemetrySnapshot`: `..nv_win_core::gpu::telemetry::GpuTelemetrySnapshot::default()`
+  - `kernel-wddm/src/dxgk.rs:3122` [call] `to_adapter_perfdata`: `let perf = nv_win_core::gpu::telemetry::to_adapter_perfdata(&snapshot);`
 
 ## `video_engine_model` — UNWIRED
 
@@ -369,9 +377,9 @@ Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
 - Referenced symbols: `SOURCE_ID_0`, `TARGET_ID_0`, `TopologyVerdict`, `child_policy_always_connected`, `topology_support`
 - KMD sites (9):
 
-  - `kernel-wddm/src/dxgk.rs:2185` [call] `child_policy_always_connected`: `let _policy = nv_win_core::gpu::display::vidpn_model::child_policy_always_connected();`
-  - `kernel-wddm/src/dxgk.rs:2385` [call] `topology_support`: `nv_win_core::gpu::display::vidpn_model::topology_support(true, path_count, src, tgt);`
-  - `kernel-wddm/src/dxgk.rs:2388` [call] `TopologyVerdict`: `Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::Supported)`
+  - `kernel-wddm/src/dxgk.rs:2203` [call] `child_policy_always_connected`: `let _policy = nv_win_core::gpu::display::vidpn_model::child_policy_always_connected();`
+  - `kernel-wddm/src/dxgk.rs:2442` [call] `topology_support`: `nv_win_core::gpu::display::vidpn_model::topology_support(true, path_count, src, tgt);`
+  - `kernel-wddm/src/dxgk.rs:2445` [call] `TopologyVerdict`: `Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::Supported)`
   - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:199` [call] `child_policy_always_connected`: `let always_connected = nv_win_core::gpu::display::vidpn_model::child_policy_always_connected();`
   - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:200` [call] `topology_support`: `let verdict = nv_win_core::gpu::display::vidpn_model::topology_support(`
   - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:203` [reference] `SOURCE_ID_0`: `nv_win_core::gpu::display::vidpn_model::SOURCE_ID_0,`
@@ -386,4 +394,4 @@ Totals: 38 models — WIRED 0, PARTIAL 11, UNWIRED 27.
 - Referenced symbols: `visible_invisible_sizes`
 - KMD sites (1):
 
-  - `kernel-wddm/src/dxgk.rs:2854` [call] `visible_invisible_sizes`: `nv_win_core::gpu::vram_vaspace_model::visible_invisible_sizes(`
+  - `kernel-wddm/src/dxgk.rs:2911` [call] `visible_invisible_sizes`: `nv_win_core::gpu::vram_vaspace_model::visible_invisible_sizes(`
