@@ -87,6 +87,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/GATE5_RM_SEQUENCE.md](docs/GATE5_RM_SEQUENCE.md) — pure gate-5 RM control sequence around the first modeset (SOR assignment, DP power, supervisors): READ-ONLY vs MUTATING per step, gate placement, rollback.
 - [docs/GATE5_READINESS_REVIEW.md](docs/GATE5_READINESS_REVIEW.md) — adversarial gate-5 readiness review against open sources: ranked mismatches and go/no-go checklist for gates 4a and 5.
 - [docs/VM_RUN_PROTOCOL.md](docs/VM_RUN_PROTOCOL.md) — VM run protocol with the read-only `wait_and_collect` poller and hang-evidence collector (host side, no guest restart).
+- [docs/GATE5_ROLLBACK.md](docs/GATE5_ROLLBACK.md) — pure gate-5 rollback safety-net model: undo order with bounded budgets, failure-at-every-step property tests, write-ahead klog journal design, BasicDisplay recovery runbook. Host-tested, not hardware-verified.
 - [docs/GATE1_RM_CONTROL_AUDIT.md](docs/GATE1_RM_CONTROL_AUDIT.md) — gate-1 (read-only) RM-control audit (`tools/audit_gate1_rm_controls.py`): every control reachable at gate 1 with open-header citation and READ-ONLY/MUTATING verdict; mutating controls stay behind gate 2+.
 - [docs/STOP_DEVICE_LATENCY.md](docs/STOP_DEVICE_LATENCY.md) — `DxgkDdiStopDevice`/RemoveDevice blocking-step census, ranked suspects for the ~9 min slow restart, and the bounded `StopBudget` + `KdStopP` phase tracing added to the stop path.
 

@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 47 models — WIRED 2, PARTIAL 17, UNWIRED 28.
+Totals: 48 models — WIRED 2, PARTIAL 17, UNWIRED 29.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -34,6 +34,7 @@ Totals: 47 models — WIRED 2, PARTIAL 17, UNWIRED 28.
 | `first_modeset_model` | `gpu::display::first_modeset_model` | UNWIRED | 57 | 0% | 0 |
 | `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
 | `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | UNWIRED | 77 | 0% | 0 |
+| `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 73 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | UNWIRED | 124 | 0% | 0 |
 | `gmmu_v1_model` | `gpu::gmmu_v1_model` | UNWIRED | 25 | 0% | 0 |
 | `gmmu_v3_model` | `gpu::gmmu_v3_model` | UNWIRED | 29 | 0% | 0 |
@@ -246,6 +247,13 @@ Totals: 47 models — WIRED 2, PARTIAL 17, UNWIRED 28.
 
 - Source: `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs` (`gpu::display::gate5_rm_sequence_model`)
 - Public surface: 77 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `gate5_rollback_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/gate5_rollback_model.rs` (`gpu::display::gate5_rollback_model`)
+- Public surface: 73 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

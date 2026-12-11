@@ -14,10 +14,10 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=105 checked=499 broken=0 |
+| Docs Links | PASS | files=107 checked=515 broken=0 |
 | Klog Tags | PASS | unique=348 sites=443 violations=0 |
 | Generated Docs Freshness | PASS | checked=17 stale=0 |
-| Model-to-KMD Wiring | PASS | models=47 wired=2 partial=17 unwired=28 |
+| Model-to-KMD Wiring | PASS | models=48 wired=2 partial=17 unwired=29 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
@@ -69,7 +69,7 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=105 checked=499 broken=0
+Status: **PASS** — files=107 checked=515 broken=0
 
 ## Klog Tags
 
@@ -86,7 +86,7 @@ Status: **PASS** — checked=17 stale=0
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** — models=47 wired=2 partial=17 unwired=28
+Status: **PASS** — models=48 wired=2 partial=17 unwired=29
 - child_model: PARTIAL coverage=25% call_sites=8
 - color_cursor_model: PARTIAL coverage=8% call_sites=9
 - dp_link_model: PARTIAL coverage=3% call_sites=3
@@ -100,12 +100,12 @@ Status: **PASS** — models=47 wired=2 partial=17 unwired=28
 - mst_topology_model: PARTIAL coverage=6% call_sites=3
 - nvml_policy_model: PARTIAL coverage=3% call_sites=3
 - power_lifecycle_model: PARTIAL coverage=26% call_sites=28
-- present_model: PARTIAL coverage=18% call_sites=14
+- present_model: PARTIAL coverage=12% call_sites=14
 - stop_budget_model: PARTIAL coverage=37% call_sites=32
 - submit_model: PARTIAL coverage=2% call_sites=6
 - telemetry: PARTIAL coverage=6% call_sites=3
 - vidpn_model: PARTIAL coverage=21% call_sites=9
-- vram_vaspace_model: PARTIAL coverage=5% call_sites=2
+- vram_vaspace_model: PARTIAL coverage=3% call_sites=2
 - UNWIRED models are offline-only by design until wired into kernel-wddm; counts are informational, not a failure.
 
 ## KMD Wiring Readiness
