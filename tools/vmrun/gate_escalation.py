@@ -34,6 +34,9 @@ Inputs (all optional except the klog):
 - ``--stability-attestation PATH``: the recorded user CPU/RAM
   stability confirmation (§2.1a). Presence is recorded, content
   is never judged by this tool (stability is user-attested).
+- ``--selector-audit-json PATH``: captured
+  ``tools/vmrun/selector_audit.py --json`` output (§2.1 D2);
+  ``ok`` not true or unparseable JSON is a hard stop.
 - ``--expect {1,2,3,4a,5,5a,5b}``: ladder step to verdict.
   Default: infer from the first ``EvoGate a=`` record (digit 5
   infers 4a on the deny-only selector design; digit 4 is the
@@ -357,6 +360,24 @@ def _preflight_hard_stops(text: str) -> List[str]:
     return stops
 
 
+def _selector_audit_hard_stops(text: str) -> List[str]:
+    """Hard stops from a selector_audit --json artifact (§2.1 D2)."""
+    try:
+        report = json.loads(text)
+    except (ValueError, TypeError) as exc:
+        return [f"selector audit unparseable (fail closed): {exc}"]
+    if not isinstance(report, dict):
+        return ["selector audit unparseable (fail closed): not an object"]
+    if report.get("ok") is True:
+        return []
+    critical_ids = [
+        str(f.get("id")) for f in report.get("findings", [])
+        if isinstance(f, dict) and f.get("severity") == "critical"
+    ]
+    detail = ", ".join(critical_ids) if critical_ids else "no critical findings listed"
+    return [f"selector audit NO-GO (ok=false): {detail}"]
+
+
 def _qemu_img_verdicts(
     texts: List[str],
 ) -> Tuple[List[str], List[Dict[str, object]]]:
@@ -456,6 +477,7 @@ def decode_gate_evidence(
     preflight_json_text: Optional[str] = None,
     qemu_img_check_texts: Optional[List[str]] = None,
     stability_attestation_present: bool = False,
+    selector_audit_json_text: Optional[str] = None,
 ) -> Dict[str, object]:
     """Build the ladder verdict report from raw input texts."""
     evo_report = analyze_evo_klog.analyze_evo_klog(klog_text, root=root)
@@ -492,6 +514,9 @@ def decode_gate_evidence(
                 hard_stops.append(f"host journal line {lineno}: {line.strip()}")
     if preflight_json_text is not None:
         hard_stops.extend(_preflight_hard_stops(preflight_json_text))
+    if selector_audit_json_text is not None:
+        hard_stops.extend(
+            _selector_audit_hard_stops(selector_audit_json_text))
     qemu_summaries: List[Dict[str, object]] = []
     if qemu_img_check_texts:
         qemu_stops, qemu_summaries = _qemu_img_verdicts(qemu_img_check_texts)
@@ -559,6 +584,8 @@ def decode_gate_evidence(
         "kick_file_first_byte": kick_first,
         "lock_file_first_byte": lock_first,
         "preflight_artifact_present": preflight_json_text is not None,
+        "selector_audit_artifact_present":
+            selector_audit_json_text is not None,
         "qemu_img_checks": qemu_summaries,
         "stability_attestation": (
             "recorded-not-judged" if stability_attestation_present
@@ -633,6 +660,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--stability-attestation", default=None,
                         help="recorded user stability confirmation file "
                              "(presence recorded, content not judged)")
+    parser.add_argument("--selector-audit-json", default=None,
+                        help="captured selector_audit --json artifact")
     parser.add_argument("--expect", default=None,
                         choices=["1", "2", "3", "4a", "5", "5a", "5b"],
                         help="ladder step (default: infer from EvoGate)")
@@ -654,6 +683,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                         if args.host_journal else None)
         preflight_text = (_read_text(args.preflight_json)
                           if args.preflight_json else None)
+        selector_text = (_read_text(args.selector_audit_json)
+                         if args.selector_audit_json else None)
         qemu_texts = ([_read_text(p) for p in args.qemu_img_check]
                       if args.qemu_img_check else None)
         attestation_present = False
@@ -673,6 +704,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             preflight_json_text=preflight_text,
             qemu_img_check_texts=qemu_texts,
             stability_attestation_present=attestation_present,
+            selector_audit_json_text=selector_text,
         )
     except (OSError, _InputError) as exc:
         print(f"error: {exc}", file=sys.stderr)

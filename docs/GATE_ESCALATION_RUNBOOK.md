@@ -169,13 +169,27 @@ script's own gate is authoritative.
 **[A] D2 precondition (blocks any VM run, G5-7):** digit `9`
 reaches `ampere_core_channel_legacy`, which kicks Core+Window
 UPDATE **without** the `evo_kick_begin` interlock
-([GATE5_READINESS_REVIEW.md](GATE5_READINESS_REVIEW.md) D2). Before
-any step, record in HANDOFF that the deployed source SHA was
-checked: either the digit-9 path is removed/interlocked in that
-tree, or the run is NO-GO until it is — the selector file is
-shared, so a stray `9` bypasses every protection in §1. The gate
-file must never contain `9` (or `4`) in any run under this
-runbook; verify by read-back (§2.5 copies) every run.
+([GATE5_READINESS_REVIEW.md](GATE5_READINESS_REVIEW.md) D2). The
+check is a command, run against the exact source tree being
+deployed (read-only):
+
+```bash
+python3 tools/vmrun/selector_audit.py --root . \
+  --source-sha "$(git rev-parse HEAD)" --json > selector-audit.json
+# exit 0 / ok=true required; exit 1 = NO-GO (record findings verbatim)
+```
+
+**[A]** The audit pins digit semantics against
+`evo_gate_model.rs` (§0 X6 table) and proves the
+`LegacyExperiment` dispatch arm is absent or dominated by
+`evo_kick_begin()` with a real interlock definition; it also
+checks the `DpTrainingDenied` arm stays deny-only. On current
+trees it honestly reports NO-GO (`D2_BARE_LEGACY`) — that is the
+expected result until the KMD removes or interlocks the digit-9
+path, and it blocks every step in this runbook. Record the
+artifact hash in HANDOFF (§2.2); the decoder consumes it as a
+hard stop (§7). The gate file must never contain `9` (or `4`)
+in any run; verify by read-back (§2.5 copies) every run.
 
 ### 2.1a Host stability (mandatory, user-confirmed)
 
@@ -271,6 +285,8 @@ with the `wt/vmproto` run protocol):
   user CPU/RAM confirmation substance + date/time; MCE/WHEA hits>
 - Guest disk check (§2.1b): <not required (clean host boot) |
   target errors=<n> leaked=<n>; debugger errors=<n> leaked=<n>>
+- Selector audit (§2.1 D2): <ok=true | NO-GO finding ids;
+  selector-audit.json sha256=<hash>>
 - Guest LastBootUpTime before: <value or "guest down">
 - KD state before: <attached + g issued | not attached>
 - Plan: deploy-inplace (label <run-id>), write gate=<digit>
@@ -409,10 +425,11 @@ scp -F ~/VMs/ssh/config vm-debugger:'C:\kd.log' ./kd.log
 tools/vfio/preflight_host_safety.sh --json > preflight.json
 qemu-img check --output=json ~/VMs/nvdriver-win/disk.qcow2 > qemu-target.json
 qemu-img check --output=json ~/VMs/nvdriver-dbg/disk.qcow2 > qemu-debugger.json
-sha256sum nvwin_evo_klog.txt nvwin_klog.txt kd.log preflight.json qemu-target.json qemu-debugger.json
+sha256sum nvwin_evo_klog.txt nvwin_klog.txt kd.log preflight.json qemu-target.json qemu-debugger.json selector-audit.json
 python3 tools/vmrun/gate_escalation.py --klog ./nvwin_evo_klog.txt \
   --kdlog ./kd.log --expect <1|2|3|4a|5|5a|5b> \
   --gate-file ./gate.txt --kick-file ./kick.txt --lock-file ./lock.txt \
+  --selector-audit-json ./selector-audit.json \
   --preflight-json ./preflight.json \
   --qemu-img-check ./qemu-target.json --qemu-img-check ./qemu-debugger.json \
   --stability-attestation ./stability.txt \
@@ -681,7 +698,9 @@ mirrors `src/nvidia/src/gpu/vm_evidence.rs` (`derive_gates` caps,
 hang signature, DDI tag set) for steps 3/4a/5. It also accepts
 the §2.1a/§2.1b artifacts (`--preflight-json`, repeatable
 `--qemu-img-check`, `--stability-attestation` recorded-not-judged)
-as hard-stop inputs, and reports gate 5 (true) training
+and the §2.1 D2 selector audit (`--selector-audit-json`, from
+`tools/vmrun/selector_audit.py`) as hard-stop inputs, and
+reports gate 5 (true) training
 sub-evidence (`EvoHeadLk` + `G5Jnl`/`G5Rb`/`G5Fail` census)
 under `--expect 5|5a|5b`, capped below PASS in all cases. One upstream
 divergence is recorded, not hidden: the Rust decoder's

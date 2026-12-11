@@ -226,6 +226,27 @@ class HostArtifactTests(unittest.TestCase):
             GATE1_OK, qemu_img_check_texts=["{broken"])
         self.assertEqual(report["overall"], "FAIL")
 
+    def test_selector_audit_no_go_is_hard_stop(self):
+        no_go = (
+            '{"ok": false, "d2_clear": false, "findings": ['
+            '{"id": "D2_BARE_LEGACY", "severity": "critical"}]}'
+        )
+        report = decode_gate_evidence(
+            GATE1_OK, selector_audit_json_text=no_go)
+        self.assertEqual(report["overall"], "FAIL")
+        self.assertTrue(any(
+            "D2_BARE_LEGACY" in s for s in report["hard_stops"]))
+        ok = decode_gate_evidence(
+            GATE1_OK,
+            selector_audit_json_text='{"ok": true, "findings": []}')
+        self.assertEqual(ok["overall"], "PASS")
+        self.assertTrue(ok["selector_audit_artifact_present"])
+
+    def test_selector_audit_malformed_fails_closed(self):
+        report = decode_gate_evidence(
+            GATE1_OK, selector_audit_json_text="{broken")
+        self.assertEqual(report["overall"], "FAIL")
+
     def test_stability_attestation_recorded_not_judged(self):
         report = decode_gate_evidence(
             GATE1_OK, stability_attestation_present=True)
