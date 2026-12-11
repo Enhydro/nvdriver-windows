@@ -11,6 +11,7 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
     let mut filtered = Vec::with_capacity(args.len());
     let mut profile_file = None;
     let mut out_path = None;
+    let mut kd_log_path = None;
     let mut json = false;
     let mut index = 0;
     while index < args.len() {
@@ -32,6 +33,12 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
             };
             out_path = Some(PathBuf::from(path));
             index += 2;
+        } else if arg == "--kd-log" {
+            let Some(path) = args.get(index + 1) else {
+                return Err("--kd-log requires a path".to_owned());
+            };
+            kd_log_path = Some(PathBuf::from(path));
+            index += 2;
         } else {
             filtered.push(arg.clone());
             index += 1;
@@ -51,7 +58,13 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         return Err("--out is only supported by diag bundle".to_owned());
     }
     if json {
-        return typed_json(command, &filtered[1..], backend, profile_file.as_deref());
+        return typed_json(
+            command,
+            &filtered[1..],
+            backend,
+            profile_file.as_deref(),
+            kd_log_path.as_deref(),
+        );
     }
     let result = match command {
         "help" | "--help" | "-h" => Ok(help()),
@@ -66,6 +79,7 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
                 filtered
                     .get(1)
                     .ok_or("usage: vm-evidence <klog-dump-file> [--json]")?,
+                kd_log_path.as_deref(),
             )
         }
         "policy" | "video" | "memory" | "bar-init" => Ok(offline_model_text(command)),
@@ -88,6 +102,7 @@ fn typed_json(
     args: &[String],
     backend: &mut dyn GpuControlBackend,
     profile_path: Option<&std::path::Path>,
+    kd_log_path: Option<&std::path::Path>,
 ) -> Result<String, String> {
     match command {
         "info" => {
@@ -121,7 +136,8 @@ fn typed_json(
                 .first()
                 .ok_or("usage: vm-evidence <klog-dump-file> [--json]")?;
             let report = load_vm_evidence(path)?;
-            Ok(crate::json::vm_evidence(&report))
+            let kd = kd_log_path.map(load_kd_log_summary).transpose()?;
+            Ok(crate::json::vm_evidence(&report, kd.as_ref()))
         }
         "policy" | "video" | "memory" | "bar-init" => Ok(crate::json::offline_model_command(
             command,
@@ -240,8 +256,23 @@ fn load_vm_evidence(path: &str) -> Result<nv_win_core::gpu::vm_evidence::VmEvide
     Ok(nv_win_core::gpu::vm_evidence::decode(&bytes))
 }
 
-fn vm_evidence(path: &str) -> Result<String, String> {
+fn load_kd_log_summary(
+    path: &std::path::Path,
+) -> Result<nv_win_core::gpu::vm_evidence::KdLogSummary, String> {
+    use std::io::Read;
+    const KD_LOG_LIMIT: u64 = 1_048_576;
+    let file =
+        std::fs::File::open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(KD_LOG_LIMIT)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    Ok(nv_win_core::gpu::vm_evidence::decode_kd_log(&bytes))
+}
+
+fn vm_evidence(path: &str, kd_log_path: Option<&std::path::Path>) -> Result<String, String> {
     let report = load_vm_evidence(path)?;
+    let kd = kd_log_path.map(load_kd_log_summary).transpose()?;
     use nv_win_core::gpu::vm_evidence::Verdict;
     let verdict = |value| match value {
         Verdict::Pass => "PASS",
@@ -273,6 +304,86 @@ fn vm_evidence(path: &str) -> Result<String, String> {
     output.push_str("tag counts:\n");
     for tag in report.tags.iter().take(report.tag_len) {
         output.push_str(&format!("  {} {}\n", tag.name(), tag.count));
+    }
+    output.push_str("hang signature:\n");
+    for tag in report.ddi_tags.iter().take(report.ddi_tag_len) {
+        output.push_str(&format!(
+            "  {} calls={} repeated-identical-args={} last={:?}\n",
+            tag.name(),
+            tag.count,
+            tag.max_identical_run,
+            tag.last_fields
+        ));
+    }
+    const DDI_COUNTER_NAMES: [&str; 10] = [
+        "BuildPagingBuffer",
+        "SubmitCommand",
+        "CreateDevice",
+        "CreateContext",
+        "QueryChildStatus",
+        "EnumVidPnCofuncModality",
+        "InterruptRoutine",
+        "DpcRoutine",
+        "CreateAllocation",
+        "QueryEngineStatus",
+    ];
+    output.push_str("DDI aggregate counters (latest DdiCnt sample):\n");
+    for (index, name) in DDI_COUNTER_NAMES.iter().enumerate() {
+        let value = report.ddi_counter_values.get(index).copied().flatten();
+        output.push_str(&format!(
+            "  {name}={}\n",
+            value.map_or_else(|| "N/A".to_owned(), |v| v.to_string())
+        ));
+    }
+    output.push_str(&format!(
+        "  ControlInterrupt enables={} VSync events={} DMA completion tags={}\n",
+        report.control_interrupt_enable_calls,
+        report.vsync_event_records,
+        report.dma_completion_records
+    ));
+    output.push_str(&format!(
+        "  completion_missing: control_interrupt_enable={} vsync_event={} dma_completion={}\n",
+        report.control_interrupt_enable_calls == 0,
+        report.vsync_event_records == 0,
+        report.dma_completion_records == 0
+    ));
+    output.push_str(&format!("  repeated_ddi_without_completion={} (heuristic; absence in a wrapped/uninstrumented log is not proof)\n", report.hang_signature));
+    if report.hang_signature {
+        output.push_str("  repeated DDI tags without logged completion:\n");
+        for tag in report
+            .ddi_tags
+            .iter()
+            .take(report.ddi_tag_len)
+            .filter(|tag| {
+                tag.count > 1
+                    && matches!(
+                        tag.name(),
+                        "SetVis"
+                            | "SetVisN"
+                            | "FlipVis"
+                            | "SetSrcMpo"
+                            | "CommitVP"
+                            | "SetTimng"
+                            | "DdiSubmit"
+                            | "DdiPres0"
+                            | "PresFl"
+                    )
+            })
+        {
+            output.push_str(&format!("    {} rows={}\n", tag.name(), tag.count));
+        }
+    }
+    if let Some(lost) = report.estimated_lost_visibility_records {
+        output.push_str(&format!("  estimated_lost_visibility_records={} (SetVisN lifetime count minus retained FlipVis records; estimate)\n", lost));
+    }
+    if let Some(kd) = kd.as_ref() {
+        output.push_str(&format!(
+            "kd.log summary: timed_lines={} first_ms={:?} last_ms={:?} max_gap_ms={:?}\n",
+            kd.timed_lines, kd.first_time_ms, kd.last_time_ms, kd.max_gap_ms
+        ));
+        for item in &kd.ddies {
+            output.push_str(&format!("  {} lines={}\n", item.name, item.count));
+        }
     }
     output.push_str("diagnostic tag raw fields (latest record, a/b/c/d):\n");
     for tag in report.diagnostic_tags.iter().filter(|tag| tag.len != 0) {
@@ -422,7 +533,7 @@ fn help() -> String {
         "  memory                        show synthetic VRAM/BAR1 layout examples",
         "  bar-init                      show a model cold-boot BAR/init plan summary",
         "  taskmgr                       show modeled Task Manager data and unsupported N/A fields",
-        "  vm-evidence FILE              summarize a saved KMD klog dump (text or raw ring bytes)",
+        "  vm-evidence FILE [--kd-log PATH] summarize klog plus optional kd.log text",
         "  display models                show synthetic EDID/VidPN/DP/readback model results",
         "  display [validate|check MODE] show CCD topology or validate a read-only mode plan",
         "  display check MODE [--hdr] [--vrr] [--mpo-planes N] validate modeled display features",
@@ -1240,7 +1351,47 @@ mod tests {
         assert!(json.contains("\"command\":\"vm-evidence\""));
         assert!(json.contains("\"sor_index\":3"));
         assert!(json.contains("\"missing_expected\""));
+        assert!(json.contains("\"hang_signature\""));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn vm_evidence_cli_accepts_optional_kd_log_and_reports_supplied_poll_totals() {
+        let base = std::env::temp_dir();
+        let dump = base.join(format!("nvdriver-cpl-hang-{}.txt", std::process::id()));
+        let kd = base.join(format!("nvdriver-cpl-kd-{}.log", std::process::id()));
+        let mut fixture = String::from("SetVisN a=0x74e0 b=0x0 c=0x0 d=0x0\n");
+        for _ in 0..133 {
+            fixture.push_str("FlipVis a=0x0 b=0x0 c=0x0 d=0x0\n");
+        }
+        for _ in 0..132 {
+            fixture.push_str("KdDescAl a=0x60 b=0x3 c=0x0 d=0x1000\n");
+        }
+        std::fs::write(&dump, fixture).expect("write hang fixture");
+        std::fs::write(
+            &kd,
+            "12:00:00.010 DxgkDdiPresent begin\n12:00:00.090 DxgkDdiPresent end\n",
+        )
+        .expect("write kd fixture");
+        let mut backend = MockBackend::default();
+        let json = run(
+            &[
+                "vm-evidence".to_owned(),
+                dump.display().to_string(),
+                "--kd-log".to_owned(),
+                kd.display().to_string(),
+                "--json".to_owned(),
+            ],
+            &mut backend,
+        )
+        .expect("combined evidence JSON");
+        assert!(json.contains("\"estimated_lost_visibility_records\":29787"));
+        assert!(json.contains("\"repeated_ddi_without_completion\":true"));
+        assert!(json.contains("\"ddi_tag\":\"FlipVis\",\"calls_or_rows\":133"));
+        assert!(json.contains("\"max_gap_ms\":80"));
+        assert!(json.contains("\"DxgkDdiPresent\",\"lines\":2"));
+        let _ = std::fs::remove_file(dump);
+        let _ = std::fs::remove_file(kd);
     }
 
     #[test]

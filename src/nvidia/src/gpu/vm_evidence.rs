@@ -9,6 +9,160 @@ pub const KLOG_RING_BYTES: usize = 16_384;
 pub const MAX_TAGS: usize = 64;
 pub const MAX_DISPLAYS: usize = 16;
 pub const MAX_DIAGNOSTIC_TAGS: usize = 10;
+pub const MAX_DDI_TAGS: usize = 32;
+pub const MAX_KD_DDI_NAMES: usize = 9;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KdDdiCount {
+    pub name: &'static str,
+    pub count: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KdLogSummary {
+    pub ddies: [KdDdiCount; MAX_KD_DDI_NAMES],
+    pub timed_lines: u32,
+    pub first_time_ms: Option<u32>,
+    pub last_time_ms: Option<u32>,
+    pub max_gap_ms: Option<u32>,
+}
+
+impl KdLogSummary {
+    pub const EMPTY: Self = Self {
+        ddies: [
+            KdDdiCount {
+                name: "DxgkDdiPresent",
+                count: 0,
+            },
+            KdDdiCount {
+                name: "DxgkDdiSubmitCommand",
+                count: 0,
+            },
+            KdDdiCount {
+                name: "DxgkDdiSetVidPnSourceVisibility",
+                count: 0,
+            },
+            KdDdiCount {
+                name: "DxgkDdiSetVidPnSourceAddress",
+                count: 0,
+            },
+            KdDdiCount {
+                name: "DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay3",
+                count: 0,
+            },
+            KdDdiCount {
+                name: "DxgkDdiControlInterrupt",
+                count: 0,
+            },
+            KdDdiCount {
+                name: "DxgkDdiControlInterrupt2",
+                count: 0,
+            },
+            KdDdiCount {
+                name: "DxgkDdiDpcRoutine",
+                count: 0,
+            },
+            KdDdiCount {
+                name: "DxgkDdiInterruptRoutine",
+                count: 0,
+            },
+        ],
+        timed_lines: 0,
+        first_time_ms: None,
+        last_time_ms: None,
+        max_gap_ms: None,
+    };
+}
+
+/// Best-effort parser for optional plain-text kd logs. Counts recognized DDI symbol
+/// names per line and timestamps in `HH:MM:SS.mmm` form; it does not infer events
+/// from debugger prose that lacks these explicit names.
+pub fn decode_kd_log(bytes: &[u8]) -> KdLogSummary {
+    let mut out = KdLogSummary::EMPTY;
+    let mut previous = None;
+    for line in bytes.split(|b| *b == b'\n') {
+        for item in &mut out.ddies {
+            if line
+                .windows(item.name.len())
+                .any(|window| window == item.name.as_bytes())
+            {
+                item.count = item.count.saturating_add(1);
+            }
+        }
+        if let Some(time) = parse_timestamp(line) {
+            out.timed_lines = out.timed_lines.saturating_add(1);
+            out.first_time_ms.get_or_insert(time);
+            if let Some(old) = previous {
+                let gap = if time >= old {
+                    time - old
+                } else {
+                    86_400_000u32.saturating_sub(old).saturating_add(time)
+                };
+                out.max_gap_ms = Some(out.max_gap_ms.map_or(gap, |current| current.max(gap)));
+            }
+            previous = Some(time);
+            out.last_time_ms = Some(time);
+        }
+    }
+    out
+}
+
+fn parse_timestamp(line: &[u8]) -> Option<u32> {
+    if line.len() < 12 {
+        return None;
+    }
+    for start in 0..=line.len() - 12 {
+        let s = line.get(start..start + 12)?;
+        if s.get(2) != Some(&b':') || s.get(5) != Some(&b':') || s.get(8) != Some(&b'.') {
+            continue;
+        }
+        let digit = |range: core::ops::Range<usize>| -> Option<u32> {
+            let mut n = 0u32;
+            for b in s.get(range)? {
+                if !b.is_ascii_digit() {
+                    return None;
+                }
+                n = n.checked_mul(10)?.checked_add(u32::from(*b - b'0'))?;
+            }
+            Some(n)
+        };
+        let h = digit(0..2)?;
+        let m = digit(3..5)?;
+        let sec = digit(6..8)?;
+        let ms = digit(9..12)?;
+        if h < 24 && m < 60 && sec < 60 && ms < 1000 {
+            return h
+                .checked_mul(3_600_000)?
+                .checked_add(m.checked_mul(60_000)?)?
+                .checked_add(sec.checked_mul(1000)?)?
+                .checked_add(ms);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DdiTagCount {
+    pub name: [u8; 16],
+    pub len: u8,
+    pub count: u32,
+    pub max_identical_run: u32,
+    pub last_fields: [Option<u32>; 4],
+}
+
+impl DdiTagCount {
+    const EMPTY: Self = Self {
+        name: [0; 16],
+        len: 0,
+        count: 0,
+        max_identical_run: 0,
+        last_fields: [None; 4],
+    };
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(self.name.get(..usize::from(self.len)).unwrap_or_default())
+            .unwrap_or("")
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TagCount {
@@ -134,6 +288,20 @@ pub struct VmEvidenceReport {
     pub ring_saturated: bool,
     pub wraparound_suspected: bool,
     pub tag_overflow: u32,
+    pub ddi_tags: [DdiTagCount; MAX_DDI_TAGS],
+    pub ddi_tag_len: usize,
+    pub ddi_counter_values: [Option<u32>; 10],
+    pub max_identical_ddi_tag: [u8; 16],
+    pub max_identical_ddi_tag_len: u8,
+    pub max_identical_ddi_args: [Option<u32>; 4],
+    pub max_identical_ddi_run: u32,
+    pub control_interrupt_enable_calls: u32,
+    pub vsync_event_records: u32,
+    pub dma_completion_records: u32,
+    pub latest_visibility_total: Option<u32>,
+    pub latest_visibility_true: Option<u32>,
+    pub estimated_lost_visibility_records: Option<u32>,
+    pub hang_signature: bool,
     pub tags: [TagCount; MAX_TAGS],
     pub tag_len: usize,
     pub diagnostic_tags: [DiagnosticTag; MAX_DIAGNOSTIC_TAGS],
@@ -145,6 +313,15 @@ pub struct VmEvidenceReport {
 }
 
 impl VmEvidenceReport {
+    pub fn max_identical_ddi_tag_name(&self) -> &str {
+        core::str::from_utf8(
+            self.max_identical_ddi_tag
+                .get(..usize::from(self.max_identical_ddi_tag_len))
+                .unwrap_or_default(),
+        )
+        .unwrap_or("")
+    }
+
     const EMPTY: Self = Self {
         boot0: None,
         boot42: None,
@@ -182,6 +359,20 @@ impl VmEvidenceReport {
         ring_saturated: false,
         wraparound_suspected: false,
         tag_overflow: 0,
+        ddi_tags: [DdiTagCount::EMPTY; MAX_DDI_TAGS],
+        ddi_tag_len: 0,
+        ddi_counter_values: [None; 10],
+        max_identical_ddi_tag: [0; 16],
+        max_identical_ddi_tag_len: 0,
+        max_identical_ddi_args: [None; 4],
+        max_identical_ddi_run: 0,
+        control_interrupt_enable_calls: 0,
+        vsync_event_records: 0,
+        dma_completion_records: 0,
+        latest_visibility_total: None,
+        latest_visibility_true: None,
+        estimated_lost_visibility_records: None,
+        hang_signature: false,
         tags: [TagCount::EMPTY; MAX_TAGS],
         tag_len: 0,
         diagnostic_tags: [DiagnosticTag::EMPTY; MAX_DIAGNOSTIC_TAGS],
@@ -314,6 +505,115 @@ fn count_tag(report: &mut VmEvidenceReport, tag: &[u8]) {
     report.tag_len += 1;
 }
 
+/// Tags emitted at DDI entry points or their directly-associated wrappers.
+/// Aggregate `DdiCnt*` and argument-dump `DdiPres*` rows are intentionally not
+/// classified as independent DDI calls.
+fn is_ddi_tag(tag: &[u8]) -> bool {
+    matches!(
+        tag,
+        b"DdiCrDev"
+            | b"DdiCrAlloc"
+            | b"DdiOpenAl"
+            | b"DdiRender"
+            | b"DdiSubmit"
+            | b"DdiPres0"
+            | b"PresFl"
+            | b"DdiCrProc"
+            | b"DdiCrCtx"
+            | b"DdiEscape"
+            | b"DdiPower"
+            | b"DdiQDEG"
+            | b"DdiQEng"
+            | b"KdDescAl"
+            | b"SetVis"
+            | b"SetVisN"
+            | b"FlipVis"
+            | b"SetSrcMpo"
+            | b"CommitVP"
+            | b"SetTimng"
+            | b"IsSupVPn"
+            | b"EnumCofn"
+            | b"RecVidPn"
+            | b"RecMonM"
+            | b"QDevDesc"
+            | b"ChildStat"
+            | b"ChildRel"
+            | b"CtrlInt"
+            | b"CtrlInt2"
+            | b"CtrlInt3"
+            | b"Preempt"
+            | b"UpdMonLI"
+            | b"QryConnC"
+            | b"GetScanL"
+            | b"UpdActVP"
+            | b"DdiPresent"
+    )
+}
+
+fn update_ddi(report: &mut VmEvidenceReport, record: Record<'_>, values: [Option<u32>; 4]) {
+    if !is_ddi_tag(record.tag) {
+        return;
+    }
+    let index = if let Some(i) = report
+        .ddi_tags
+        .iter()
+        .take(report.ddi_tag_len)
+        .position(|item| item.name() == core::str::from_utf8(record.tag).unwrap_or(""))
+    {
+        i
+    } else {
+        if report.ddi_tag_len >= MAX_DDI_TAGS {
+            return;
+        }
+        let i = report.ddi_tag_len;
+        let Some(item) = report.ddi_tags.get_mut(i) else {
+            return;
+        };
+        for (j, byte) in record.tag.iter().copied().enumerate() {
+            if let Some(dst) = item.name.get_mut(j) {
+                *dst = byte;
+            }
+        }
+        item.len = record.tag.len() as u8;
+        report.ddi_tag_len += 1;
+        i
+    };
+    let Some(item) = report.ddi_tags.get_mut(index) else {
+        return;
+    };
+    item.count = item.count.saturating_add(1);
+    let same = item.last_fields == values;
+    item.max_identical_run = if same {
+        item.max_identical_run.saturating_add(1)
+    } else {
+        1
+    };
+    item.last_fields = values;
+    if item.max_identical_run > report.max_identical_ddi_run {
+        report.max_identical_ddi_run = item.max_identical_run;
+        report.max_identical_ddi_args = values;
+        report.max_identical_ddi_tag = item.name;
+        report.max_identical_ddi_tag_len = item.len;
+    }
+    if matches!(record.tag, b"CtrlInt") && values.get(1).copied().flatten().is_some_and(|v| v != 0)
+        || matches!(record.tag, b"CtrlInt2" | b"CtrlInt3")
+            && values.get(1).copied().flatten() == Some(0)
+    {
+        report.control_interrupt_enable_calls =
+            report.control_interrupt_enable_calls.saturating_add(1);
+    }
+    if record.tag == b"KdVsync" {
+        report.vsync_event_records = report.vsync_event_records.saturating_add(1);
+    }
+    if matches!(record.tag, b"DmaDone" | b"DmaComp" | b"DmaNotify") {
+        report.dma_completion_records = report.dma_completion_records.saturating_add(1);
+    }
+    if record.tag == b"SetVisN" {
+        report.latest_visibility_total = values.first().copied().flatten();
+        report.latest_visibility_true = values.get(1).copied().flatten();
+    }
+}
+
 fn diagnostic_slot(tag: &[u8]) -> Option<usize> {
     match tag {
         b"KdNoMon" => Some(0),
@@ -382,6 +682,17 @@ fn nonzero_status(report: &mut VmEvidenceReport, status: Option<u32>) {
     }
 }
 
+fn set_ddi_counter_sample(report: &mut VmEvidenceReport, offset: usize, values: [Option<u32>; 4]) {
+    for (index, value) in values.into_iter().enumerate() {
+        if let Some(slot) = report
+            .ddi_counter_values
+            .get_mut(offset.saturating_add(index))
+        {
+            *slot = value;
+        }
+    }
+}
+
 /// Decode the KMD ring's text dump. The routine is allocation-free and bounded by `bytes`.
 pub fn decode(bytes: &[u8]) -> VmEvidenceReport {
     let mut report = VmEvidenceReport::EMPTY;
@@ -407,8 +718,18 @@ pub fn decode(bytes: &[u8]) -> VmEvidenceReport {
         let b = field(record, 1);
         let c = field(record, 2);
         let d = field(record, 3);
+        update_ddi(&mut report, record, [a, b, c, d]);
         update_diagnostic_tag(&mut report, record, [a, b, c, d]);
         match record.tag {
+            b"DdiCnt1" => {
+                set_ddi_counter_sample(&mut report, 0, [a, b, c, d]);
+            }
+            b"DdiCnt2" => {
+                set_ddi_counter_sample(&mut report, 4, [a, b, c, d]);
+            }
+            b"DdiCnt3" => {
+                set_ddi_counter_sample(&mut report, 8, [a, b, None, None]);
+            }
             b"ProbeOK" => {
                 report.start_device_seen = true;
                 report.boot0 = a;
@@ -535,7 +856,7 @@ pub fn decode(bytes: &[u8]) -> VmEvidenceReport {
                 }
             }
             b"EvoHeadLk" => {
-                if let Some(entry) = a.and_then(|tag| display_mut(&mut report, tag as u32)) {
+                if let Some(entry) = a.and_then(|tag| display_mut(&mut report, tag)) {
                     // The logger truncates the high 32-bit half of the packed lanes/BW value.
                     entry.link_lanes = None;
                     entry.link_bandwidth = b;
@@ -559,6 +880,43 @@ pub fn decode(bytes: &[u8]) -> VmEvidenceReport {
             _ => {}
         }
     }
+    let flip_vis_count = report
+        .tags
+        .iter()
+        .take(report.tag_len)
+        .find(|t| t.name() == "FlipVis")
+        .map_or(0, |t| t.count);
+    report.estimated_lost_visibility_records = report
+        .latest_visibility_total
+        .map(|total| total.saturating_sub(flip_vis_count));
+    let is_progress_tag = |name: &str| {
+        matches!(
+            name,
+            "SetVis"
+                | "SetVisN"
+                | "FlipVis"
+                | "SetSrcMpo"
+                | "DdiSubmit"
+                | "DdiRender"
+                | "DdiPres0"
+                | "PresFl"
+        )
+    };
+    let has_repeated = report
+        .ddi_tags
+        .iter()
+        .take(report.ddi_tag_len)
+        .any(|tag| is_progress_tag(tag.name()) && tag.max_identical_run >= 3);
+    let has_pending_work = report
+        .ddi_tags
+        .iter()
+        .take(report.ddi_tag_len)
+        .any(|tag| is_progress_tag(tag.name()));
+    report.hang_signature = has_repeated
+        && has_pending_work
+        && report.control_interrupt_enable_calls == 0
+        && report.vsync_event_records == 0
+        && report.dma_completion_records == 0;
     report.wraparound_suspected |= report.ring_saturated;
     derive_gates(&mut report);
     report
@@ -630,6 +988,7 @@ fn derive_gates(report: &mut VmEvidenceReport) {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
 
     #[test]
@@ -642,7 +1001,7 @@ mod tests {
         assert_eq!(report.hotplug_mask, Some(0x800));
         let display = report
             .displays
-            .get(0)
+            .first()
             .copied()
             .unwrap_or(DisplayEvidence::EMPTY);
         assert_eq!(display.display_id, 0x800);
@@ -653,6 +1012,56 @@ mod tests {
             Some(Verdict::Pass)
         );
         assert_eq!(report.overall, Verdict::Fail);
+    }
+
+    #[test]
+    fn hang_signature_tracks_repeated_visibility_and_estimates_lost_events() {
+        let mut log = std::vec::Vec::new();
+        log.extend_from_slice(b"SetVisN a=0x74e0 b=0x0 c=0x0 d=0x0\n");
+        log.extend_from_slice(b"DdiCnt1 a=0x1 b=0x2 c=0x3 d=0x4\n");
+        for _ in 0..133 {
+            log.extend_from_slice(b"FlipVis a=0x0 b=0x0 c=0x0 d=0x0\n");
+        }
+        for _ in 0..132 {
+            log.extend_from_slice(b"KdDescAl a=0x60 b=0x3 c=0x0 d=0x1000\n");
+        }
+        for _ in 0..240 {
+            log.extend_from_slice(b"PadTag a=0x0 b=0x0 c=0x0 d=0x0\n");
+        }
+        let report = decode(&log);
+        let flip_count = report
+            .ddi_tags
+            .iter()
+            .take(report.ddi_tag_len)
+            .find(|tag| tag.name() == "FlipVis")
+            .map(|tag| tag.count);
+        let desc_count = report
+            .ddi_tags
+            .iter()
+            .take(report.ddi_tag_len)
+            .find(|tag| tag.name() == "KdDescAl")
+            .map(|tag| tag.count);
+        assert_eq!(flip_count, Some(133));
+        assert_eq!(desc_count, Some(132));
+        assert_eq!(report.latest_visibility_total, Some(0x74e0));
+        assert_eq!(report.latest_visibility_true, Some(0));
+        assert_eq!(report.ddi_counter_values.get(1).copied().flatten(), Some(2));
+        assert_eq!(report.estimated_lost_visibility_records, Some(29_787));
+        assert_eq!(report.max_identical_ddi_run, 133);
+        assert!(report.hang_signature);
+        assert_eq!(report.vsync_event_records, 0);
+        assert_eq!(report.control_interrupt_enable_calls, 0);
+        assert!(report.ring_saturated);
+    }
+
+    #[test]
+    fn kd_log_parser_counts_ddi_symbols_and_timestamps_without_panicking() {
+        let summary =
+            decode_kd_log(b"12:00:00.010 DxgkDdiPresent begin\n12:00:00.090 DxgkDdiPresent end\n");
+        assert_eq!(summary.ddies[0].count, 2);
+        assert_eq!(summary.timed_lines, 2);
+        assert_eq!(summary.max_gap_ms, Some(80));
+        let _ = decode_kd_log(&[0xff; 256]);
     }
 
     #[test]
