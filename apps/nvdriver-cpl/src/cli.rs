@@ -57,6 +57,7 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         "help" | "--help" | "-h" => Ok(help()),
         "info" => info(backend),
         "telemetry" => telemetry(backend, filtered.get(1)),
+        "status" | "gpu_status" => gpu_status(backend, filtered.get(1)),
         "display" => display(backend, &filtered[1..]),
         "profiles" => profiles(&filtered[1..], profile_file.as_deref()),
         "unlocks" => unlocks(backend, filtered.get(1)),
@@ -91,6 +92,15 @@ fn typed_json(
                 backend.telemetry(id).map_err(display_error)?,
             ))
         }
+        "status" | "gpu_status" => {
+            let adapter = resolve_adapter_info(backend, args.first())?;
+            let telemetry = backend
+                .telemetry(adapter.adapter_id)
+                .map_err(display_error)?;
+            Ok(crate::json::gpu_status(
+                &crate::gpu_status::GpuStatusView::from_adapter(&adapter, telemetry),
+            ))
+        }
         "display" => {
             if args.first().is_some_and(|arg| arg == "scanout-status") {
                 return Ok(crate::json::scanout_status(&scanout_report(backend, args)?));
@@ -101,8 +111,12 @@ fn typed_json(
             }
             if args.first().is_some_and(|a| a == "check") {
                 let plan = parse_display_plan(args)?;
-                let body = format!("{{\"command\":\"display\",\"ok\":true,\"writes_enabled\":false,\"mode_plan\":{{\"width\":{},\"height\":{},\"refresh_hz\":{},\"format\":{},\"hdr10\":{},\"wide_color\":{},\"vrr\":{}", plan.mode.width,plan.mode.height,plan.mode.refresh_num,crate::json::quote(match plan.mode.format { crate::display::PixelFormat::Rgb8=>"Rgb8",crate::display::PixelFormat::Rgb10=>"Rgb10",crate::display::PixelFormat::ScRgb16Float=>"ScRgb16Float",crate::display::PixelFormat::Other(_)=>"Other"}),plan.hdr10,plan.wide_color,plan.vrr);
-                return Ok(format!("{body}}}}}\n"));
+                let validation = crate::display::validate_mpo_plan(plan, parse_mpo_planes(args)?);
+                return Ok(crate::json::display_mpo_check(plan, &validation));
+            }
+            if args.first().is_some_and(|a| a == "audio") {
+                let summary = display_audio(backend, args)?;
+                return Ok(crate::json::display_audio(&summary));
             }
             let topology = backend.display_topology().map_err(display_error)?;
             topology.validate().map_err(|e| e.to_string())?;
@@ -242,7 +256,10 @@ fn help() -> String {
         "nvdriver-cpl [--mock] [--json] <command> [--json]",
         "  info                          list NVIDIA adapters and driver details",
         "  telemetry [ADAPTER_ID]        read telemetry snapshot",
+        "  status [ADAPTER_ID]           show adapter data and offline power/lifecycle scenario",
         "  display [validate|check MODE] show CCD topology or validate a read-only mode plan",
+        "  display check MODE [--hdr] [--vrr] [--mpo-planes N] validate modeled display features",
+        "  display audio [--edid PATH]   show InfoFrame and ELD model summary",
         "  display scanout-status         report active and inactive CCD paths",
         "  profiles [list|schema|preset|reset|export|import|diff] inspect local profiles",
         "  profiles set global KEY VALUE",
@@ -360,10 +377,25 @@ fn display(backend: &mut dyn GpuControlBackend, args: &[String]) -> Result<Strin
     }
     if args.first().is_some_and(|value| value == "check") {
         let plan = parse_display_plan(args)?;
-        return Ok(format!(
-            "Mode plan valid: {}. This is validation only; no display configuration was changed.\n",
-            format_mode(plan.mode)
-        ));
+        let validation = crate::display::validate_mpo_plan(plan, parse_mpo_planes(args)?);
+        let mut output = format!(
+            "Mode plan {}: {}; MPO plane count {}: {}; estimated scanout bandwidth: {}; VRR frame time: {} us. Capability source: {}. No display configuration was changed.\n",
+            if validation.supported { "valid" } else { "rejected" },
+            format_mode(plan.mode),
+            validation.requested_planes,
+            if validation.supported { "supported" } else { "unsupported" },
+            validation.aggregate_bits_per_second.map_or_else(|| "unavailable".to_owned(), |value| format!("{value} bps")),
+            validation.frame_time_us.map_or_else(|| "unavailable".to_owned(), |value| value.to_string()),
+            validation.capability_source,
+        );
+        if let Some(error) = validation.error {
+            output.push_str(&format!("Validation detail: {error}\n"));
+        }
+        return Ok(output);
+    }
+    if args.first().is_some_and(|value| value == "audio") {
+        let summary = display_audio(backend, args)?;
+        return Ok(crate::display::format_audio_summary(&summary));
     }
     let topology = match backend.display_topology() {
         Ok(topology) => topology,
@@ -382,22 +414,117 @@ fn display(backend: &mut dyn GpuControlBackend, args: &[String]) -> Result<Strin
 }
 
 fn parse_display_plan(args: &[String]) -> Result<crate::display::DisplayModePlan, String> {
-    let args = args
-        .iter()
-        .filter(|arg| arg.as_str() != "--confirm")
-        .collect::<Vec<_>>();
-    if args.len() < 2 || args.len() > 4 {
-        return Err(
-            "usage: display check|apply WIDTHxHEIGHT@HZ [sdr|hdr10|wcg] [vrr=on|off] [--confirm]"
-                .to_owned(),
-        );
+    let mode = args.get(1).ok_or_else(|| "usage: display check|apply WIDTHxHEIGHT@HZ [sdr|hdr10|wcg] [vrr=on|off] [--hdr] [--vrr] [--mpo-planes N] [--confirm]".to_owned())?;
+    let mut color: Option<&str> = None;
+    let mut vrr: Option<&str> = None;
+    let mut index = 2usize;
+    while let Some(argument) = args.get(index) {
+        match argument.as_str() {
+            "--confirm" => index += 1,
+            "--hdr" => {
+                if color.is_some_and(|value| value != "hdr10") {
+                    return Err("--hdr conflicts with the selected color mode".to_owned());
+                }
+                color = Some("hdr10");
+                index += 1;
+            }
+            "--vrr" => {
+                vrr = Some("on");
+                index += 1;
+            }
+            "--mpo-planes" => {
+                if args.get(index + 1).is_none() {
+                    return Err("--mpo-planes requires a count".to_owned());
+                }
+                index += 2;
+            }
+            "sdr" | "hdr10" | "wcg" => {
+                if color.is_some() {
+                    return Err("color mode was specified more than once".to_owned());
+                }
+                color = Some(argument);
+                index += 1;
+            }
+            "vrr=on" => {
+                vrr = Some("on");
+                index += 1;
+            }
+            "vrr=off" => {
+                vrr = Some("off");
+                index += 1;
+            }
+            _ => return Err(format!("unexpected display option {argument:?}")),
+        }
     }
-    let color = args
-        .get(2)
-        .filter(|value| !value.starts_with("vrr="))
-        .map(|value| value.as_str());
-    let vrr = args.iter().find_map(|value| value.strip_prefix("vrr="));
-    crate::display::parse_mode_plan(args[1], color, vrr).map_err(|error| error.to_string())
+    crate::display::parse_mode_plan(mode, color, vrr).map_err(|error| error.to_string())
+}
+
+fn parse_mpo_planes(args: &[String]) -> Result<usize, String> {
+    let mut count = 1usize;
+    let mut index = 0usize;
+    while let Some(argument) = args.get(index) {
+        if argument == "--mpo-planes" {
+            let raw = args
+                .get(index + 1)
+                .ok_or_else(|| "--mpo-planes requires a count".to_owned())?;
+            count = raw
+                .parse::<usize>()
+                .map_err(|_| "--mpo-planes must be an integer".to_owned())?;
+            if !(1..=4).contains(&count) {
+                return Err("--mpo-planes must be between 1 and 4".to_owned());
+            }
+            index += 2;
+        } else {
+            index += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn display_audio(
+    backend: &mut dyn GpuControlBackend,
+    args: &[String],
+) -> Result<crate::display::DisplayAudioSummary, String> {
+    let mut edid_path = None;
+    let mut index = 1usize;
+    while let Some(argument) = args.get(index) {
+        if argument == "--edid" {
+            edid_path = Some(
+                args.get(index + 1)
+                    .ok_or_else(|| "display audio --edid requires a path".to_owned())?,
+            );
+            index += 2;
+        } else {
+            return Err("usage: display audio [--edid PATH]".to_owned());
+        }
+    }
+    if let Some(path) = edid_path {
+        let bytes = std::fs::read(path).map_err(|error| format!("read EDID {}: {error}", path))?;
+        return crate::display::display_audio_summary(Some(&bytes));
+    }
+    if backend.is_mock() {
+        return crate::display::display_audio_summary(None);
+    }
+    Err(
+        "the live CCD backend does not expose EDID bytes; pass --edid PATH for a readback file"
+            .to_owned(),
+    )
+}
+
+fn gpu_status(
+    backend: &mut dyn GpuControlBackend,
+    adapter_arg: Option<&String>,
+) -> Result<String, String> {
+    let adapter = resolve_adapter_info(backend, adapter_arg)?;
+    let telemetry = backend
+        .telemetry(adapter.adapter_id)
+        .map_err(display_error)?;
+    Ok(
+        crate::gpu_status::GpuStatusView::from_adapter(&adapter, telemetry)
+            .lines()
+            .join("\n")
+            + "\n",
+    )
 }
 
 fn perform_display_apply(
@@ -1020,6 +1147,44 @@ mod tests {
             &mut backend
         )
         .is_err());
+    }
+
+    #[test]
+    fn mpo_audio_and_power_lifecycle_cli_outputs_are_typed_and_labeled() {
+        let mut backend = MockBackend::default();
+        let checked = run(
+            &[
+                "display".into(),
+                "check".into(),
+                "1920x1080@60".into(),
+                "--hdr".into(),
+                "--vrr".into(),
+                "--mpo-planes".into(),
+                "3".into(),
+                "--json".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(checked.contains("\"action\":\"check\""));
+        assert!(checked.contains("\"requested_planes\":3"));
+        assert!(checked.contains("\"capability_source\":\"offline_model_profile\""));
+        assert!(checked.contains("\"writes_enabled\":false"));
+
+        let audio = run(
+            &["display".into(), "audio".into(), "--json".into()],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(audio.contains("\"source\":\"mock_fixture\""));
+        assert!(audio.contains("\"avi_infoframe\":["));
+        assert!(audio.contains("\"audio_infoframe\":["));
+        assert!(audio.contains("\"eld\":{"));
+
+        let status = run(&["status".into(), "--json".into()], &mut backend).unwrap();
+        assert!(status.contains("\"command\":\"gpu_status\""));
+        assert!(status.contains("\"source\":\"offline_lifecycle_model\""));
+        assert!(status.contains("\"live_kmd_state\":null"));
     }
 
     #[test]

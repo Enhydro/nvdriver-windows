@@ -1,9 +1,54 @@
 use crate::backend::{AdapterInfo, Telemetry};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LifecycleDiagnostic {
+    pub source: &'static str,
+    pub scenario: String,
+    pub steps: Vec<String>,
+    pub live_kmd_state: Option<String>,
+}
+
+pub fn lifecycle_diagnostic() -> LifecycleDiagnostic {
+    use nv_win_core::gpu::power_lifecycle_model::{transition, LifecycleEvent, LifecycleState};
+    let mut state = LifecycleState::Uninitialized;
+    let mut states = vec![format!("{state:?}")];
+    let events = [
+        LifecycleEvent::StartDevice,
+        LifecycleEvent::StartComplete,
+        LifecycleEvent::SetPowerD3,
+        LifecycleEvent::PowerComplete,
+    ];
+    for event in events {
+        match transition(state, event) {
+            Ok((next, _plan)) => {
+                states.push(format!("{next:?}"));
+                state = next;
+            }
+            Err(error) => {
+                return LifecycleDiagnostic {
+                    source: "offline_lifecycle_model",
+                    scenario: format!("scenario model error: {error:?}"),
+                    steps: states,
+                    live_kmd_state: None,
+                };
+            }
+        }
+    }
+    LifecycleDiagnostic {
+        source: "offline_lifecycle_model",
+        scenario: states.join(" -> "),
+        steps: states,
+        live_kmd_state: None,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GpuStatusView {
+    pub adapter_id: u32,
     pub adapter_name: String,
     pub driver_version: Option<u32>,
+    pub reported_power_state_raw: Option<u8>,
+    pub lifecycle: LifecycleDiagnostic,
     pub pci_location: Option<String>,
     pub temperature_c: Option<u32>,
     pub power_mw: Option<u32>,
@@ -33,8 +78,11 @@ impl GpuStatusView {
     ) -> Self {
         let memory = snapshot.memory;
         Self {
+            adapter_id: adapter.adapter_id,
             adapter_name: adapter.name.clone(),
             driver_version: Some(adapter.driver_version),
+            reported_power_state_raw: adapter.power_state,
+            lifecycle: lifecycle_diagnostic(),
             pci_location: adapter
                 .pci_location
                 .map(|pci| format!("{:04x}:{:02x}:{:02x}", pci.domain, pci.bus, pci.device)),
@@ -66,6 +114,21 @@ impl GpuStatusView {
         let mut lines = vec![
             format!("GPU: {}", self.adapter_name),
             format!("Driver version: {}", display(self.driver_version)),
+            format!(
+                "Backend power state (raw): {}",
+                display(self.reported_power_state_raw.map(u32::from))
+            ),
+            format!(
+                "Power lifecycle model scenario: {}",
+                self.lifecycle.scenario
+            ),
+            format!(
+                "Live KMD lifecycle state: {}",
+                self.lifecycle
+                    .live_kmd_state
+                    .as_deref()
+                    .unwrap_or("unavailable")
+            ),
             format!(
                 "Physical location: {}",
                 self.pci_location.as_deref().unwrap_or("unavailable")
@@ -205,6 +268,12 @@ mod tests {
         assert!(lines
             .iter()
             .any(|line| line.contains("Shared memory used: unavailable")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("Power lifecycle model scenario: Uninitialized -> Starting -> RunningD0 -> TransitioningD3 -> SleepingD3")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("Live KMD lifecycle state: unavailable")));
     }
 
     #[test]

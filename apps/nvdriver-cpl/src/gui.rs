@@ -1,5 +1,5 @@
 use crate::backend::{AdapterInfo, GpuControlBackend, Telemetry};
-use crate::display::{format_mode, DisplayTopology};
+use crate::display::{format_mode, DisplayAudioSummary, DisplayTopology};
 use crate::profiles::ProfileSet;
 use std::path::PathBuf;
 
@@ -48,6 +48,7 @@ pub struct GuiState {
     pub adapters: Vec<AdapterInfo>,
     pub telemetry: Option<Telemetry>,
     pub topology: Option<DisplayTopology>,
+    pub display_audio: Option<DisplayAudioSummary>,
     pub scanout: Option<crate::diagnostics::ScanoutReport>,
     pub mock_backend: bool,
     pub profiles: ProfileSet,
@@ -87,6 +88,11 @@ impl GuiState {
                 errors.push(format!("display topology: {error}"));
             })
             .ok();
+        self.display_audio = if self.mock_backend {
+            crate::display::display_audio_summary(None).ok()
+        } else {
+            None
+        };
         self.scanout = if self.page == NavPage::ScanoutStatus {
             let mut scanout_errors = errors.clone();
             let paths = backend
@@ -327,11 +333,30 @@ impl GuiState {
                 (Some(adapter), Some(telemetry)) => crate::gpu_status::GpuStatusView::from_adapter(adapter, telemetry).lines(),
                 _ => vec!["GPU status unavailable".to_owned()],
             },
-            NavPage::Display => self
-                .topology
-                .as_ref()
-                .map(render_display)
-                .unwrap_or_else(|| vec!["Windows CCD display query unavailable".to_owned()]),
+            NavPage::Display => {
+                let mut lines = self.topology.as_ref().map(render_display)
+                    .unwrap_or_else(|| vec!["Windows CCD display query unavailable".to_owned()]);
+                if let Some(topology) = &self.topology {
+                    for source in topology.sources.iter().filter(|source| source.active) {
+                        let plan = crate::display::DisplayModePlan {
+                            mode: source.mode,
+                            hdr10: source.hdr_enabled && source.mode.format == crate::display::PixelFormat::Rgb10,
+                            wide_color: source.mode.format != crate::display::PixelFormat::Rgb8,
+                            vrr: source.vrr_enabled,
+                        };
+                        let checked = crate::display::validate_mpo_plan(plan, 1);
+                        lines.push(format!("MPO model source {}: {} ({})", source.source_id,
+                            if checked.supported { "valid" } else { "rejected" }, checked.capability_source));
+                        if let Some(error) = checked.error { lines.push(format!("  {error}")); }
+                    }
+                }
+                if let Some(audio) = &self.display_audio {
+                    lines.extend(crate::display::format_audio_summary(audio).lines().map(str::to_owned));
+                } else {
+                    lines.push("Audio EDID readback unavailable in current backend; use display audio --edid PATH.".to_owned());
+                }
+                lines
+            }
             NavPage::ScanoutStatus => self.scanout.as_ref()
                 .map(crate::diagnostics::ScanoutReport::lines)
                 .unwrap_or_else(|| vec!["CCD path snapshot unavailable".to_owned()]),
@@ -896,6 +921,33 @@ mod tests {
             assert_eq!(view.title, page.title());
             assert!(!view.lines.is_empty());
         }
+    }
+
+    #[test]
+    fn display_and_gpu_status_pages_show_offline_model_sources_explicitly() {
+        let mut state = GuiState::default();
+        let mut backend = MockBackend::default();
+        state.refresh(&mut backend);
+        state.page = NavPage::Display;
+        let display = state.render_page();
+        assert!(display
+            .lines
+            .iter()
+            .any(|line| line.contains("Audio diagnostics source: mock_fixture")));
+        assert!(display
+            .lines
+            .iter()
+            .any(|line| line.contains("MPO model source")));
+        state.page = NavPage::GpuStatus;
+        let status = state.render_page();
+        assert!(status
+            .lines
+            .iter()
+            .any(|line| line.contains("Power lifecycle model scenario")));
+        assert!(status
+            .lines
+            .iter()
+            .any(|line| line.contains("Live KMD lifecycle state: unavailable")));
     }
 
     #[test]

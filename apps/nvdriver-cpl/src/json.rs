@@ -182,6 +182,107 @@ pub fn scanout_status(report: &crate::diagnostics::ScanoutReport) -> String {
     )
 }
 
+pub fn display_mpo_check(
+    plan: crate::display::DisplayModePlan,
+    validation: &crate::display::MpoDiagnostic,
+) -> String {
+    let format = match plan.mode.format {
+        crate::display::PixelFormat::Rgb8 => "Rgb8",
+        crate::display::PixelFormat::Rgb10 => "Rgb10",
+        crate::display::PixelFormat::ScRgb16Float => "ScRgb16Float",
+        crate::display::PixelFormat::Other(_) => "Other",
+    };
+    format!(
+        "{{\"command\":\"display\",\"action\":\"check\",\"ok\":true,\"writes_enabled\":false,\"mode_plan\":{{\"width\":{},\"height\":{},\"refresh_hz\":{},\"refresh_num\":{},\"refresh_den\":{},\"format\":{},\"hdr10\":{},\"wide_color\":{},\"vrr\":{}}},\"mpo_validation\":{{\"supported\":{},\"requested_planes\":{},\"aggregate_bits_per_second\":{},\"frame_time_us\":{},\"capability_source\":{},\"error\":{}}}}}\n",
+        plan.mode.width,
+        plan.mode.height,
+        plan.mode.refresh_num / plan.mode.refresh_den.max(1),
+        plan.mode.refresh_num,
+        plan.mode.refresh_den,
+        quote(format),
+        plan.hdr10,
+        plan.wide_color,
+        plan.vrr,
+        validation.supported,
+        validation.requested_planes,
+        validation.aggregate_bits_per_second.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        validation.frame_time_us.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        quote(validation.capability_source),
+        validation.error.as_deref().map_or_else(|| "null".to_owned(), quote),
+    )
+}
+
+fn optional_byte_array(bytes: &Option<Vec<u8>>) -> String {
+    bytes.as_ref().map_or_else(
+        || "null".to_owned(),
+        |bytes| {
+            format!(
+                "[{}]",
+                bytes
+                    .iter()
+                    .map(u8::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        },
+    )
+}
+
+pub fn display_audio(summary: &crate::display::DisplayAudioSummary) -> String {
+    format!(
+        "{{\"command\":\"display\",\"action\":\"audio\",\"ok\":true,\"source\":{},\"cea_revision\":{},\"vic\":{},\"sad_count\":{},\"avi_infoframe\":{},\"audio_infoframe\":{},\"eld\":{{\"version\":{},\"length\":{},\"sad_count\":{},\"speaker_bitmap24\":{},\"monitor_name_length\":{}}}}}\n",
+        quote(summary.source),
+        summary.cea_revision.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        summary.vic.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        summary.sad_count,
+        optional_byte_array(&summary.avi_infoframe),
+        optional_byte_array(&summary.audio_infoframe),
+        summary.eld.version,
+        summary.eld.len,
+        summary.eld.sad_count,
+        summary.eld.speaker_bitmap24,
+        summary.eld.name_len,
+    )
+}
+
+pub fn gpu_status(view: &crate::gpu_status::GpuStatusView) -> String {
+    let engines = view
+        .engine_utilization
+        .iter()
+        .map(|value| value.map_or_else(|| "null".to_owned(), |v| v.to_string()))
+        .collect::<Vec<_>>()
+        .join(",");
+    let live_state = view
+        .lifecycle
+        .live_kmd_state
+        .as_deref()
+        .map_or_else(|| "null".to_owned(), quote);
+    let lifecycle_steps = view
+        .lifecycle
+        .steps
+        .iter()
+        .map(|step| quote(step))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"command\":\"gpu_status\",\"ok\":true,\"adapter_id\":{},\"adapter_name\":{},\"driver_version\":{},\"reported_power_state_raw\":{},\"temperature_c\":{},\"gpu_util_percent\":{},\"memory_util_percent\":{},\"encode_util_percent\":{},\"decode_util_percent\":{},\"engine_utilization\":[{}],\"power_lifecycle\":{{\"source\":{},\"scenario\":{},\"steps\":[{}],\"live_kmd_state\":{}}}}}\n",
+        view.adapter_id,
+        quote(&view.adapter_name),
+        view.driver_version.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        view.reported_power_state_raw.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        view.temperature_c.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        view.gpu_util_percent.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        view.memory_util_percent.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        view.encode_util_percent.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        view.decode_util_percent.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        engines,
+        quote(view.lifecycle.source),
+        quote(&view.lifecycle.scenario),
+        lifecycle_steps,
+        live_state,
+    )
+}
+
 pub fn diagnostic_bundle(
     report: &crate::diagnostics::ScanoutReport,
     telemetry: &[(u32, Option<Telemetry>)],
