@@ -153,6 +153,72 @@ pub const fn evaluate_gate5(inputs: &Gate5Inputs) -> GateDecision {
     GateDecision::Allow
 }
 
+/// Gate-6 stages (6a–6d ladder) are a separate sequence from both the legacy
+/// kick counter and gate-5 progress. A permit names exactly one authorized
+/// stage; it is never inherited across stages or epochs. Stage regression
+/// (e.g. 6d→6b) is handled by the KMD clearing authorization, after which
+/// every request denies here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate6Stage {
+    /// 6a: static scanout allocation/observation only.
+    StaticScanout,
+    /// 6b: flip-chain arm/program (VsyncLocked only).
+    FlipChain,
+    /// 6c: cursor/gamma/mode-change.
+    CursorGammaModeset,
+    /// 6d: lifecycle/persistence hardening.
+    Lifecycle,
+}
+
+impl Gate6Stage {
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::StaticScanout => 1,
+            Self::FlipChain => 2,
+            Self::CursorGammaModeset => 3,
+            Self::Lifecycle => 4,
+        }
+    }
+}
+
+/// Inputs for the gate-6 stage policy. Persistence and epoch advancement
+/// (adapter start/stop, TDR) remain KMD-owned; the predicate only compares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gate6Inputs {
+    pub opt_in_present: bool,
+    pub lock_clear: bool,
+    pub previous_boot_abrupt: bool,
+    pub crash_acknowledged: bool,
+    /// Currently authorized stage code (0 = none authorized).
+    pub authorized_stage: u8,
+    /// Epoch the authorization was granted in.
+    pub permit_epoch: u32,
+    /// Adapter-lifetime epoch (advanced on stop/TDR/surprise/restart).
+    pub current_epoch: u32,
+    pub requested_stage: Gate6Stage,
+}
+
+/// Evaluate one gate-6 touch. Deny-by-default: only an exact authorized
+/// stage in the current epoch may proceed.
+pub const fn evaluate_gate6(inputs: &Gate6Inputs) -> GateDecision {
+    if !inputs.opt_in_present {
+        return GateDecision::Deny(DenyReason::NoOptIn);
+    }
+    if !inputs.lock_clear {
+        return GateDecision::Deny(DenyReason::NeedAckCrash);
+    }
+    if inputs.previous_boot_abrupt && !inputs.crash_acknowledged {
+        return GateDecision::Deny(DenyReason::NeedAckCrash);
+    }
+    if inputs.permit_epoch != inputs.current_epoch {
+        return GateDecision::Deny(DenyReason::OutOfOrder);
+    }
+    if inputs.authorized_stage != inputs.requested_stage.code() {
+        return GateDecision::Deny(DenyReason::OutOfOrder);
+    }
+    GateDecision::Allow
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,6 +405,94 @@ mod tests {
                 ..base
             }),
             GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+    }
+
+    const fn gate6_inputs(stage: Gate6Stage) -> Gate6Inputs {
+        Gate6Inputs {
+            opt_in_present: true,
+            lock_clear: true,
+            previous_boot_abrupt: false,
+            crash_acknowledged: false,
+            authorized_stage: stage.code(),
+            permit_epoch: 7,
+            current_epoch: 7,
+            requested_stage: stage,
+        }
+    }
+
+    #[test]
+    fn gate6_allows_only_exact_authorized_stage_in_current_epoch() {
+        for stage in [
+            Gate6Stage::StaticScanout,
+            Gate6Stage::FlipChain,
+            Gate6Stage::CursorGammaModeset,
+            Gate6Stage::Lifecycle,
+        ] {
+            assert_eq!(evaluate_gate6(&gate6_inputs(stage)), GateDecision::Allow);
+            assert!(stage.code() >= 1 && stage.code() <= 4);
+        }
+        // Skip-ahead and regression both deny: authorization is exact-match.
+        let skip = Gate6Inputs {
+            authorized_stage: Gate6Stage::StaticScanout.code(),
+            requested_stage: Gate6Stage::FlipChain,
+            ..gate6_inputs(Gate6Stage::StaticScanout)
+        };
+        assert_eq!(
+            evaluate_gate6(&skip),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+        let regressed = Gate6Inputs {
+            authorized_stage: Gate6Stage::Lifecycle.code(),
+            requested_stage: Gate6Stage::FlipChain,
+            ..gate6_inputs(Gate6Stage::Lifecycle)
+        };
+        assert_eq!(
+            evaluate_gate6(&regressed),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+    }
+
+    #[test]
+    fn gate6_denies_no_optin_locked_abrupt_stale_epoch_and_none_authorized() {
+        let base = gate6_inputs(Gate6Stage::FlipChain);
+        let deny = |want: DenyReason, got: GateDecision| assert_eq!(got, GateDecision::Deny(want));
+        deny(
+            DenyReason::NoOptIn,
+            evaluate_gate6(&Gate6Inputs {
+                opt_in_present: false,
+                ..base
+            }),
+        );
+        deny(
+            DenyReason::NeedAckCrash,
+            evaluate_gate6(&Gate6Inputs {
+                lock_clear: false,
+                ..base
+            }),
+        );
+        deny(
+            DenyReason::NeedAckCrash,
+            evaluate_gate6(&Gate6Inputs {
+                previous_boot_abrupt: true,
+                ..base
+            }),
+        );
+        // Stale permit from a previous epoch (stop/TDR bumped current_epoch).
+        deny(
+            DenyReason::OutOfOrder,
+            evaluate_gate6(&Gate6Inputs {
+                current_epoch: 8,
+                ..base
+            }),
+        );
+        // Nothing authorized (cleared on stop/regression) denies every stage.
+        deny(
+            DenyReason::OutOfOrder,
+            evaluate_gate6(&Gate6Inputs {
+                authorized_stage: 0,
+                ..base
+            }),
         );
     }
 }
