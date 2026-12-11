@@ -938,6 +938,15 @@ impl DpConfigStreamParams {
             audio_over_right_panel_sst: false,
         }
     }
+    /// Fill watermark/blank symbols from the nouveau-ported calculator
+    /// (`dp_stream_params`, G5-3d/Y6). Does not change the plan shape:
+    /// `sst_default` still encodes zeroes until this is applied.
+    pub fn apply_stream_params(&mut self, p: &super::dp_stream_params::DpStreamParams) {
+        self.watermark = p.watermark;
+        self.hblank_sym = p.h_blank_sym;
+        self.vblank_sym = p.v_blank_sym;
+        self.tu_size = p.tu_size;
+    }
     pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
         out.fill(0);
         put_u32(out, 0, self.subdevice);

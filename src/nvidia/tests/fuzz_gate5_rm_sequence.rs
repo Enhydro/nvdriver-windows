@@ -392,3 +392,27 @@ fn fuzz_dp_config_stream_params_encode() {
         assert_eq!(out, out2, "DP_CONFIG_STREAM encode must be deterministic");
     }
 }
+
+#[test]
+fn fuzz_dp_stream_params_never_panics() {
+    use nv_win_core::gpu::display::dp_stream_params::{
+        compute_dp_stream_watermark, DpStreamTiming,
+    };
+    let mut rng = XorShift::new(0x5354_524d);
+    for _ in 0..2000 {
+        let t = DpStreamTiming {
+            pixel_clock_hz: rng.next_u64() % 1_000_000_000,
+            surface_width: rng.below(8000) as u32,
+            raster_width: rng.below(9000) as u32,
+            bits_per_component: rng.below(17) as u32,
+            enhanced_framing: rng.next_u64() & 1 == 1,
+            increased_watermark: rng.next_u64() & 1 == 1,
+        };
+        let lanes = rng.below(9) as u32;
+        let rate = (rng.next_u64() % 20_000_000_000) + 1;
+        if let Ok(p) = compute_dp_stream_watermark(&t, rate, lanes) {
+            assert!(p.watermark >= 20 && p.watermark <= 39);
+            assert_eq!(p.tu_size, 64);
+        }
+    }
+}

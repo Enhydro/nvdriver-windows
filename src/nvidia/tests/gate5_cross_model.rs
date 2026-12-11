@@ -625,7 +625,6 @@ fn y5_e2e_route_comes_from_assign_sor_readback() {
 /// currently be issued with valid values: a zero watermark is the
 /// "no signal / underflow" failure the step exists to prevent.
 #[test]
-#[ignore = "G5-7 Y6: nothing computes DP_CONFIG_STREAM waterMark/hBlankSym/vBlankSym (left 0)"]
 fn y6_some_model_computes_dp_config_stream_watermark_and_symbols() {
     fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).unwrap() {
