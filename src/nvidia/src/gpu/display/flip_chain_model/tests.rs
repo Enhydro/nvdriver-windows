@@ -401,6 +401,43 @@ fn stop_drain_is_terminal() {
 }
 
 #[test]
+fn stop_drain_is_terminal_no_reactivation() {
+    // [V] Hardening ruling: after drain(Stop), further drains and
+    // restart_after_tdr refuse with WrongState, move no counters,
+    // emit nothing; only a fresh chain re-arms. TDR drain -> restart
+    // stays allowed (pinned by tdr_drain_exactly_once_and_restart).
+    let mut c = chain3();
+    submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    let b = c.drain(42, DrainReason::Stop).unwrap();
+    assert_eq!(completions(&b)[0], (1, CompletionKind::Cancelled));
+    let counters_before = c.counters();
+    let fence_before = c.last_emitted_token();
+
+    assert_eq!(
+        c.drain(100, DrainReason::TdrReset),
+        Err(FlipChainError::WrongState)
+    );
+    assert_eq!(
+        c.drain(200, DrainReason::Stop),
+        Err(FlipChainError::WrongState)
+    );
+    assert_eq!(
+        c.restart_after_tdr(),
+        Err(FlipChainError::WrongState)
+    );
+    assert_eq!(c.counters(), counters_before, "refusals move no counters");
+    assert_eq!(c.last_emitted_token(), fence_before);
+    assert_eq!(c.pending_len(), 0);
+
+    // Fresh chain re-arms (KMD builds a fresh chain on re-enable).
+    let mut fresh = chain3();
+    let t = submit(&mut fresh, 0, VA0, SyncMode::VsyncLocked);
+    assert_eq!(t, 1);
+    let b = fresh.on_hardware_vblank(hw(300, true)).unwrap();
+    assert_eq!(completions(&b)[0], (1, CompletionKind::Flipped));
+}
+
+#[test]
 fn scanline_at_anchors_on_hardware_events_only() {
     // [V] No event -> no estimate; backwards time -> None; estimates
     // wrap by frame period until the next hardware event.
