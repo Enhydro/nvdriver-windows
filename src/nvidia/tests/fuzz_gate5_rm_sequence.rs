@@ -282,3 +282,113 @@ fn fuzz_train_state_machine_terminates() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// DP_CONFIG_STREAM params differential (P-Muse-18 follow-up): the
+// 84-byte NV0073_CTRL_CMD_DP_CONFIG_STREAM payload encoder was only
+// covered indirectly via plan sizes; pin every field offset here.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fuzz_dp_config_stream_params_encode() {
+    use nv_win_core::gpu::display::gate5_rm_sequence_model::DpConfigStreamParams;
+
+    fn oracle_encode(p: &DpConfigStreamParams) -> [u8; 84] {
+        let mut out = [0u8; 84];
+        let put32 = |out: &mut [u8; 84], off: usize, v: u32| {
+            out[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        let put8 = |out: &mut [u8; 84], off: usize, v: u8| {
+            out[off] = v;
+        };
+        put32(&mut out, 0, p.subdevice);
+        put32(&mut out, 4, p.head);
+        put32(&mut out, 8, p.sor_index);
+        put32(&mut out, 12, u32::from(p.dp_link_b));
+        put8(&mut out, 16, u8::from(p.enable_override));
+        put8(&mut out, 17, u8::from(p.multistream));
+        put32(&mut out, 20, p.single_head_multistream_mode);
+        put32(&mut out, 24, p.hblank_sym);
+        put32(&mut out, 28, p.vblank_sym);
+        put32(&mut out, 32, p.color_format);
+        put8(&mut out, 36, u8::from(p.enable_two_head_one_or));
+        put32(&mut out, 40, p.slot_start);
+        put32(&mut out, 44, p.slot_end);
+        put32(&mut out, 48, p.pbn);
+        put32(&mut out, 52, p.timeslice);
+        put8(&mut out, 56, u8::from(p.send_act));
+        put32(&mut out, 60, p.single_head_mst_pipeline);
+        put8(&mut out, 64, u8::from(p.audio_over_right_panel_mst));
+        put8(&mut out, 68, u8::from(p.enhanced_framing));
+        put32(&mut out, 72, p.tu_size);
+        put32(&mut out, 76, p.watermark);
+        put8(&mut out, 80, u8::from(p.audio_over_right_panel_sst));
+        out
+    }
+
+    assert_eq!(DpConfigStreamParams::SIZE, 84);
+
+    // SST defaults pinned field-by-field.
+    let d = DpConfigStreamParams::sst_default(3, 5, true);
+    assert_eq!(d.subdevice, 0);
+    assert_eq!(d.head, 3);
+    assert_eq!(d.sor_index, 5);
+    assert!(d.dp_link_b);
+    assert!(d.enable_override);
+    assert!(!d.multistream);
+    assert_eq!(d.single_head_multistream_mode, 0);
+    assert_eq!(d.hblank_sym, 0);
+    assert_eq!(d.vblank_sym, 0);
+    assert_eq!(d.color_format, 0);
+    assert!(!d.enable_two_head_one_or);
+    assert_eq!(d.slot_start, 0);
+    assert_eq!(d.slot_end, 0);
+    assert_eq!(d.pbn, 0);
+    assert_eq!(d.timeslice, 0);
+    assert!(!d.send_act);
+    assert_eq!(d.single_head_mst_pipeline, 0);
+    assert!(!d.audio_over_right_panel_mst);
+    assert!(d.enhanced_framing);
+    assert_eq!(d.tu_size, 64);
+    assert_eq!(d.watermark, 0);
+    assert!(!d.audio_over_right_panel_sst);
+    let mut buf = [0xA5u8; 84];
+    d.encode(&mut buf);
+    assert_eq!(buf, oracle_encode(&d));
+
+    // Random params (all fields, incl. MST block): full-byte oracle +
+    // zero-fill of untouched bytes (encode fills 0 first) + determinism.
+    let mut rng = XorShift::new(0xD0_0023);
+    for _ in 0..512 {
+        let p = DpConfigStreamParams {
+            subdevice: rng.next_u64() as u32,
+            head: rng.next_u64() as u32,
+            sor_index: rng.next_u64() as u32,
+            dp_link_b: rng.next_u64() & 1 == 1,
+            enable_override: rng.next_u64() & 1 == 1,
+            multistream: rng.next_u64() & 1 == 1,
+            single_head_multistream_mode: rng.next_u64() as u32,
+            hblank_sym: rng.next_u64() as u32,
+            vblank_sym: rng.next_u64() as u32,
+            color_format: rng.next_u64() as u32,
+            enable_two_head_one_or: rng.next_u64() & 1 == 1,
+            slot_start: rng.next_u64() as u32,
+            slot_end: rng.next_u64() as u32,
+            pbn: rng.next_u64() as u32,
+            timeslice: rng.next_u64() as u32,
+            send_act: rng.next_u64() & 1 == 1,
+            single_head_mst_pipeline: rng.next_u64() as u32,
+            audio_over_right_panel_mst: rng.next_u64() & 1 == 1,
+            enhanced_framing: rng.next_u64() & 1 == 1,
+            tu_size: rng.next_u64() as u32,
+            watermark: rng.next_u64() as u32,
+            audio_over_right_panel_sst: rng.next_u64() & 1 == 1,
+        };
+        let mut out = [0xA5u8; 84];
+        p.encode(&mut out);
+        assert_eq!(out, oracle_encode(&p));
+        let mut out2 = [0x5Au8; 84];
+        p.encode(&mut out2);
+        assert_eq!(out, out2, "DP_CONFIG_STREAM encode must be deterministic");
+    }
+}
