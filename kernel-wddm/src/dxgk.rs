@@ -2184,6 +2184,21 @@ unsafe extern "system" fn dxgk_ddi_query_child_relations(
     klog::record(b"ChildRel", u64::from(child_relations_size), 0, 0, 0);
     let _policy = nv_win_core::gpu::display::vidpn_model::child_policy_always_connected();
     klog::record(b"KdHpd", u64::from(child_uid), 1, 10, 0);
+    // MST log-only decision (`mst_topology_model`): single direct stream.
+    let rad = nv_win_core::gpu::display::mst_topology_model::Rad::direct();
+    let mut rad_buf = [0u8; 8];
+    let rad_len =
+        nv_win_core::gpu::display::mst_topology_model::encode_rad(&rad, &mut rad_buf).unwrap_or(0);
+    let rad_crc = nv_win_core::gpu::display::mst_topology_model::crc4_itu(
+        rad_buf.get(..rad_len).unwrap_or(&[]),
+    );
+    klog::record(
+        b"KdMstLp",
+        u64::from(rad.is_direct()),
+        rad_len as u64,
+        u64::from(rad_crc),
+        0,
+    );
     NtStatus::SUCCESS.raw()
 }
 
@@ -2209,6 +2224,22 @@ unsafe extern "system" fn dxgk_ddi_query_child_status(
             .any(|h| h.target_uid == uid && h.connected);
     let answer = nv_win_core::gpu::display::child_model::answer_status(true, present);
     let connected = answer == nv_win_core::gpu::display::child_model::ConnectAnswer::Connected;
+    // DP link log-only decision (`dp_link_model::handle_hpd`): a present
+    // child maps to the long-pulse reprobe decision, absent to a short
+    // pulse with no link-status update. No retrain is executed here.
+    let hpd_event = if present {
+        nv_win_core::gpu::display::dp_link_model::HpdEvent::LongPulse
+    } else {
+        nv_win_core::gpu::display::dp_link_model::HpdEvent::ShortPulse { irq_vector: 0 }
+    };
+    let hpd_action = nv_win_core::gpu::display::dp_link_model::handle_hpd(hpd_event, false);
+    klog::record(
+        b"KdDpLink",
+        u64::from(uid),
+        u64::from(present),
+        hpd_action as u64,
+        0,
+    );
     unsafe { (*child_status).value = u8::from(connected) };
     klog::record(b"ChildStat", u64::from(uid), u64::from(connected), 0, 0);
     NtStatus::SUCCESS.raw()
@@ -5522,6 +5553,18 @@ unsafe extern "system" fn dxgk_ddi_patch(_adapter: Pvoid, _args: Pvoid) -> NtSta
 }
 
 unsafe extern "system" fn dxgk_ddi_set_palette(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
+    // UNVERIFIED arg layout (no palette struct in repo sources): nothing
+    // is read or programmed. Decision logged from `color_cursor_model`:
+    // with no bound palette source the ramp validates as Empty.
+    let decision = nv_win_core::gpu::display::color_cursor_model::validate_lut(&[], 3);
+    let code: u64 = match decision {
+        Ok(entries) => 100 + entries as u64,
+        Err(nv_win_core::gpu::display::color_cursor_model::LutError::Empty) => 1,
+        Err(nv_win_core::gpu::display::color_cursor_model::LutError::TooLong) => 2,
+        Err(nv_win_core::gpu::display::color_cursor_model::LutError::BadChannels) => 3,
+        Err(nv_win_core::gpu::display::color_cursor_model::LutError::NotMonotonic) => 4,
+    };
+    klog::record(b"KdPalette", code, 0, 0, 0);
     NtStatus::SUCCESS.raw()
 }
 
@@ -5529,10 +5572,43 @@ unsafe extern "system" fn dxgk_ddi_set_pointer_position(
     _adapter: Pvoid,
     _args: Pvoid,
 ) -> NtStatusRaw {
+    // UNVERIFIED arg layout (no pointer-position struct in repo sources):
+    // nothing is read or programmed; there is no scanout cursor path.
+    // Decision logged from `color_cursor_model`: show with no bound
+    // pointer surface is NotVisible.
+    let mut state = nv_win_core::gpu::display::color_cursor_model::CursorState::new();
+    let decision = nv_win_core::gpu::display::color_cursor_model::plan_show(&mut state);
+    let code: u64 = match decision {
+        Ok(_) => 0,
+        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadSize) => 1,
+        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,
+        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,
+        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,
+    };
+    klog::record(b"KdPtrPos", code, 0, 0, 0);
     NtStatus::SUCCESS.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_set_pointer_shape(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
+    // UNVERIFIED arg layout (no pointer-shape struct in repo sources):
+    // nothing is read or programmed; no cursor surface can be bound.
+    // Decision logged from `color_cursor_model::validate_pointer` with a
+    // zero surface id (NoSurface), the state this KMD is always in today.
+    let decision = nv_win_core::gpu::display::color_cursor_model::validate_pointer(
+        256,
+        nv_win_core::gpu::display::color_cursor_model::CursorFormat::Argb8888,
+        0,
+        0,
+        0,
+    );
+    let code: u64 = match decision {
+        Ok(_) => 0,
+        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadSize) => 1,
+        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,
+        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,
+        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,
+    };
+    klog::record(b"KdPtrShp", code, 256, 0, 0);
     NtStatus::SUCCESS.raw()
 }
 
@@ -5577,6 +5653,38 @@ unsafe extern "system" fn dxgk_ddi_query_vid_pn_hw_capability(
         u64::from(caps.max_queued_flips),
         u64::from(caps.supports_overlay),
     );
+    // MPO honesty decision (`mpo_model`): with zero configured planes
+    // the validator rejects the caps/plane set, matching the
+    // supports_mpo3 = false advertised above (no scanout path exists).
+    let zero_caps = nv_win_core::gpu::display::mpo_model::MpoCaps {
+        max_planes: 0,
+        max_upscale_num: 0,
+        max_upscale_den: 0,
+        max_downscale_num: 0,
+        max_downscale_den: 0,
+        max_pixel_clock_khz: 0,
+        max_scanout_bits_per_second: 0,
+        max_dirty_rects: 0,
+        vrr: None,
+        allow_ordered_overlap: false,
+        supported_formats: 0,
+        supported_rotations: 0,
+        hdr_supported: false,
+        max_sdr_white_level_nits: 0,
+    };
+    let timing = nv_win_core::gpu::display::mpo_model::DisplayTiming {
+        width: 1280,
+        height: 800,
+        refresh_millihz: 60_000,
+        pixel_clock_khz: 71_107,
+    };
+    let mpo_decision =
+        nv_win_core::gpu::display::mpo_model::check_mpo3_support(&[], timing, zero_caps);
+    let mpo_code: u64 = match mpo_decision {
+        Ok(_) => 0,
+        Err(err) => err as u64,
+    };
+    klog::record(b"KdMpoCap", mpo_code, u64::from(caps.supports_mpo3), 0, 0);
     NtStatus::SUCCESS.raw()
 }
 
