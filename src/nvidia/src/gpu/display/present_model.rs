@@ -1198,7 +1198,24 @@ impl ScanoutPower {
     ) -> Result<ModesetFailOutcome, ScanoutPowerError> {
         let idx = failed.index();
         let prefix: u16 = if idx == 0 { 0 } else { (1u16 << idx) - 1 };
-        let report = simulate_rollback(prefix, None, &RollbackConfig::clean());
+        self.fail_modeset_with_mask(prefix, failed, id)
+    }
+
+    /// Mask-explicit variant for producers whose completed prefix is not
+    /// a contiguous `ForwardStep` prefix (the e2e ladder's mask omits the
+    /// `SinkPowerD0` bit its AUX probe never sets). The rollback side is
+    /// delegated unchanged (`simulate_rollback` + `plan_budget_ms` on the
+    /// caller's exact mask); the session action keys on the
+    /// `AllocIsoResources` bit: unpinned masks need an already-clean
+    /// session, pinned masks tear down.
+    pub fn fail_modeset_with_mask(
+        &mut self,
+        completed_mask: u16,
+        failed: ForwardStep,
+        id: u32,
+    ) -> Result<ModesetFailOutcome, ScanoutPowerError> {
+        let _ = failed;
+        let report = simulate_rollback(completed_mask, None, &RollbackConfig::clean());
         let spent = plan_budget_ms(&report.plan);
         let outcome = |action| ModesetFailOutcome {
             action,
@@ -1206,7 +1223,7 @@ impl ScanoutPower {
             spent_ms: spent,
             gate_returns_deny: report.gate_returns_deny,
         };
-        if idx <= ForwardStep::AllocIsoResources.index() {
+        if completed_mask & ForwardStep::AllocIsoResources.bit() == 0 {
             let src_idx = if id == D3DDDI_ID_ALL { 0 } else { id as usize };
             let clean = match self.session.presenter.sources.get(src_idx) {
                 Some(s) => {
