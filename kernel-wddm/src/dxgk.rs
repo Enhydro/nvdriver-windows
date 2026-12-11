@@ -4373,6 +4373,14 @@ unsafe extern "system" fn dxgk_ddi_present_to_hw_queue(
     if h_hw_queue.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // Diagnostic (P-Pi-05 audit): this stub drops hw-queue presents
+    // without flip/fence work. Record the first calls so a guest klog
+    // shows whether DWM/WARP presents take this path at all.
+    static PRES_HWQ_LOG: AtomicU32 = AtomicU32::new(0);
+    if PRES_HWQ_LOG.fetch_add(1, Ordering::Relaxed) < 6 {
+        let q = |o: usize| unsafe { args.cast::<u8>().add(o).cast::<u64>().read_unaligned() };
+        klog::record(b"PresHwQ", q(0x00), q(0x08), q(0x10), q(0x18));
+    }
     NtStatus::SUCCESS.raw()
 }
 
