@@ -157,6 +157,10 @@ fn typed_json(
             ))
         }
         "display" => {
+            if args.first().is_some_and(|arg| arg == "status") {
+                let report = display_status(backend, args)?;
+                return Ok(crate::json::display_status(&report));
+            }
             if args.first().is_some_and(|arg| arg == "models") {
                 if args.len() != 1 {
                     return Err("usage: display models [--json]".to_owned());
@@ -766,6 +770,9 @@ fn format_telemetry(adapter_id: u32, value: Telemetry) -> String {
 }
 
 fn display(backend: &mut dyn GpuControlBackend, args: &[String]) -> Result<String, String> {
+    if args.first().is_some_and(|value| value == "status") {
+        return Ok(display_status(backend, args)?.lines().join("\n") + "\n");
+    }
     if args.first().is_some_and(|value| value == "models") {
         if args.len() != 1 {
             return Err("usage: display models [--json]".to_owned());
@@ -821,6 +828,62 @@ fn display(backend: &mut dyn GpuControlBackend, args: &[String]) -> Result<Strin
         &topology,
         args.first().is_some_and(|value| value == "validate"),
     )
+}
+
+fn display_status(
+    backend: &mut dyn GpuControlBackend,
+    args: &[String],
+) -> Result<crate::diagnostics::DisplayStatusReport, String> {
+    let mut klog_path = None;
+    let mut edid_path = None;
+    let mut index = 1;
+    while let Some(arg) = args.get(index) {
+        if arg == "--edid" {
+            edid_path = Some(
+                args.get(index + 1)
+                    .ok_or_else(|| "display status --edid requires a path".to_owned())?,
+            );
+            index += 2;
+        } else if arg.starts_with('-') {
+            return Err(format!("unknown display status option {arg:?}"));
+        } else if klog_path.is_none() {
+            klog_path = Some(arg.as_str());
+            index += 1;
+        } else {
+            return Err("usage: display status [KLOG_DUMP] [--edid PATH] [--json]".to_owned());
+        }
+    }
+    let mut scanout = crate::diagnostics::ScanoutReport::collect(backend);
+    let topology = backend
+        .display_topology()
+        .map_err(|error| scanout.errors.push(format!("display topology: {error}")))
+        .ok();
+    let evidence = if let Some(path) = klog_path {
+        Some(load_vm_evidence(path)?)
+    } else if backend.is_mock() {
+        None
+    } else {
+        match backend.read_klog() {
+            Ok(bytes) => Some(nv_win_core::gpu::vm_evidence::decode(&bytes)),
+            Err(error) => {
+                scanout.errors.push(format!("KMD klog read: {error}"));
+                None
+            }
+        }
+    };
+    let (edid, edid_error) = match edid_path {
+        Some(path) => match std::fs::read(path) {
+            Ok(bytes) => match crate::diagnostics::summarize_edid(&bytes) {
+                Ok(summary) => (Some(summary), None),
+                Err(error) => (None, Some(error)),
+            },
+            Err(error) => (None, Some(format!("read EDID {}: {error}", path))),
+        },
+        None => (None, None),
+    };
+    Ok(crate::diagnostics::DisplayStatusReport::new(
+        scanout, topology, evidence, edid, edid_error,
+    ))
 }
 
 fn parse_display_plan(args: &[String]) -> Result<crate::display::DisplayModePlan, String> {
@@ -1986,5 +2049,48 @@ mod tests {
         );
         assert!(text.contains("Backend telemetry for adapter 0x600 (mock)"));
         assert!(text.contains("total GPU utilization: 14"));
+    }
+
+    #[test]
+    fn display_status_reports_only_supplied_ccd_klog_and_edid_facts() {
+        let mut backend = MockBackend::default();
+        let root = std::env::temp_dir();
+        let stem = format!("nvdriver-cpl-display-status-{}", std::process::id());
+        let klog_path = root.join(format!("{stem}.log"));
+        let edid_path = root.join(format!("{stem}.edid"));
+        let klog = b"EvoAct a=0x0 b=0x800 c=0x0 d=0x0\nEvoHead a=0x0 b=0x800 c=0x8 d=0x1\nEvoHeadLk a=0x0 b=0x00000014 c=0x1 d=0x00001234\nAmpEdid a=0xb b=0x0 c=0x0 d=0x80\nAmpEdOk a=0x1 b=0x0 c=0x0 d=0x0\nTdrRst a=0x0 b=0x0 c=0x0 d=0x0\nTdrPlan a=0x1 b=0x2 c=0x0 d=0x0\n";
+        let mut edid = [0u8; 128];
+        nv_win_core::gpu::display::dcb::build_default_4k_edid(&mut edid);
+        assert!(std::fs::write(&klog_path, klog).is_ok());
+        assert!(std::fs::write(&edid_path, edid).is_ok());
+        let output = run(
+            &[
+                "display".to_owned(),
+                "status".to_owned(),
+                klog_path.to_string_lossy().into_owned(),
+                "--edid".to_owned(),
+                edid_path.to_string_lossy().into_owned(),
+                "--json".to_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap_or_default();
+        assert!(output.contains("\"expected_display_id\":2048"));
+        assert!(output.contains("\"kmd_active_display_id\":2048"));
+        assert!(output.contains("\"bandwidth_code\":20"));
+        assert!(output.contains("\"lane_count\":null"));
+        assert!(output.contains("\"vblank\":{\"counter\":4660,\"last_hardware_timestamp\":null}"));
+        assert!(output.contains("\"checksum_valid\":true"));
+        assert!(output.contains("\"tdr_reset_records\":1"));
+        assert!(output.contains("\"tdr_plan_records\":1"));
+        assert!(output.contains("\"app_hang\":null"));
+        assert!(output.contains("\"pixel_format\":\"unknown\""));
+
+        let text =
+            run(&["display".to_owned(), "status".to_owned()], &mut backend).unwrap_or_default();
+        assert!(text.contains("Guest klog evidence: not supplied"));
+        assert!(text.contains("vblank, flip tokens, AppHang, and TDR: UNKNOWN"));
+        let _ = std::fs::remove_file(klog_path);
+        let _ = std::fs::remove_file(edid_path);
     }
 }

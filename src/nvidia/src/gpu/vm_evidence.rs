@@ -251,6 +251,60 @@ impl DisplayEvidence {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeadReadbackEvidence {
+    pub phase: Option<u32>,
+    pub head_index: Option<u32>,
+    pub display_id: Option<u32>,
+    pub status_bits: Option<u32>,
+    pub protocol: Option<u32>,
+    pub link_bandwidth: Option<u32>,
+    pub link_lanes: Option<u32>,
+    pub vblank_counter: Option<u32>,
+    pub fec_enabled: Option<u32>,
+}
+
+impl HeadReadbackEvidence {
+    const EMPTY: Self = Self {
+        phase: None,
+        head_index: None,
+        display_id: None,
+        status_bits: None,
+        protocol: None,
+        link_bandwidth: None,
+        link_lanes: None,
+        vblank_counter: None,
+        fec_enabled: None,
+    };
+}
+
+/// Summary fields retained from the read-only `AmpEdid` / `AmpEdOk` records.
+/// The actual EDID bytes are not included in the klog.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EdidReadbackEvidence {
+    pub probe_records: u32,
+    pub probe_bit: Option<u32>,
+    pub transport_status: Option<u32>,
+    pub rm_status: Option<u32>,
+    pub reported_bytes: Option<u32>,
+    pub validation_records: u32,
+    pub checksum_valid: Option<bool>,
+    pub checksum_sum: Option<u32>,
+}
+
+impl EdidReadbackEvidence {
+    const EMPTY: Self = Self {
+        probe_records: 0,
+        probe_bit: None,
+        transport_status: None,
+        rm_status: None,
+        reported_bytes: None,
+        validation_records: 0,
+        checksum_valid: None,
+        checksum_sum: None,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Pass,
     Warn,
@@ -354,6 +408,7 @@ pub struct VmEvidenceReport {
     /// the KMDOD-only software `KdVsync` timer is expected to be absent.
     pub full_wddm_mode: bool,
     pub display_counters: DisplayCounterSamples,
+    pub edid: EdidReadbackEvidence,
     pub latest_visibility_total: Option<u32>,
     pub latest_visibility_true: Option<u32>,
     pub estimated_lost_visibility_records: Option<u32>,
@@ -375,6 +430,8 @@ pub struct VmEvidenceReport {
     pub diagnostic_tag_len: usize,
     pub displays: [DisplayEvidence; MAX_DISPLAYS],
     pub display_len: usize,
+    pub heads: [HeadReadbackEvidence; MAX_DISPLAYS],
+    pub head_len: usize,
     pub gates: [GateResult; 5],
     pub overall: Verdict,
 }
@@ -438,6 +495,7 @@ impl VmEvidenceReport {
         dma_completion_records: 0,
         full_wddm_mode: false,
         display_counters: DisplayCounterSamples::EMPTY,
+        edid: EdidReadbackEvidence::EMPTY,
         latest_visibility_total: None,
         latest_visibility_true: None,
         estimated_lost_visibility_records: None,
@@ -455,6 +513,8 @@ impl VmEvidenceReport {
         diagnostic_tag_len: 0,
         displays: [DisplayEvidence::EMPTY; MAX_DISPLAYS],
         display_len: 0,
+        heads: [HeadReadbackEvidence::EMPTY; MAX_DISPLAYS],
+        head_len: 0,
         gates: [
             GateResult {
                 gate: 1,
@@ -756,6 +816,33 @@ fn display_mut(report: &mut VmEvidenceReport, id: u32) -> Option<&mut DisplayEvi
     Some(entry)
 }
 
+fn head_mut(
+    report: &mut VmEvidenceReport,
+    phase: u32,
+    head_index: u32,
+) -> Option<&mut HeadReadbackEvidence> {
+    if let Some(index) = report
+        .heads
+        .iter()
+        .take(report.head_len)
+        .position(|head| head.phase == Some(phase) && head.head_index == Some(head_index))
+    {
+        return report.heads.get_mut(index);
+    }
+    if report.head_len >= MAX_DISPLAYS {
+        return None;
+    }
+    let index = report.head_len;
+    let head = report.heads.get_mut(index)?;
+    *head = HeadReadbackEvidence {
+        phase: Some(phase),
+        head_index: Some(head_index),
+        ..HeadReadbackEvidence::EMPTY
+    };
+    report.head_len += 1;
+    report.heads.get_mut(index)
+}
+
 /// Fold one gate-5 journal text record into the report. Packing
 /// (`gate5_rollback_model::klog_fields`): `a = step_id |
 /// status_code << 16`, `b = elapsed_ms`, `c = completed_mask`,
@@ -1007,13 +1094,43 @@ pub fn decode(bytes: &[u8]) -> VmEvidenceReport {
                     nonzero_status(&mut report, b);
                 }
             }
-            b"EvoHeadLk" => {
-                if let Some(entry) = a.and_then(|tag| display_mut(&mut report, tag)) {
-                    // The logger truncates the high 32-bit half of the packed lanes/BW value.
-                    entry.link_lanes = None;
-                    entry.link_bandwidth = b;
-                    entry.fec_enabled = c;
+            b"EvoHead" => {
+                if let Some(id_tag) = a {
+                    let phase = id_tag >> 8;
+                    let head_index = id_tag & 0xff;
+                    if let Some(entry) = head_mut(&mut report, phase, head_index) {
+                        entry.display_id = b;
+                        entry.protocol = c;
+                        entry.status_bits = d;
+                    }
                 }
+            }
+            b"EvoHeadLk" => {
+                if let Some(id_tag) = a {
+                    let phase = id_tag >> 8;
+                    let head_index = id_tag & 0xff;
+                    if let Some(entry) = head_mut(&mut report, phase, head_index) {
+                        // `record()` writes eight hex digits per argument, retaining
+                        // bandwidth in `b` and vblank in `d`; lane count and scanline
+                        // occupy the lost high halves.
+                        entry.link_bandwidth = b;
+                        entry.link_lanes = None;
+                        entry.fec_enabled = c;
+                        entry.vblank_counter = d;
+                    }
+                }
+            }
+            b"AmpEdid" => {
+                report.edid.probe_records = report.edid.probe_records.saturating_add(1);
+                report.edid.probe_bit = a;
+                report.edid.transport_status = b;
+                report.edid.rm_status = c;
+                report.edid.reported_bytes = d;
+            }
+            b"AmpEdOk" => {
+                report.edid.validation_records = report.edid.validation_records.saturating_add(1);
+                report.edid.checksum_valid = a.map(|valid| valid != 0);
+                report.edid.checksum_sum = b;
             }
             b"EvoKick" => {
                 report.kick_records = report.kick_records.saturating_add(1);
@@ -1318,6 +1435,33 @@ mod tests {
             Some(0x780)
         );
         assert_eq!(report.nonzero_status_records, 1);
+    }
+
+    #[test]
+    fn display_readback_preserves_low_half_vblank_and_edid_summary() {
+        let report = decode(
+            b"EvoHead a=0x0 b=0x800 c=0x8 d=0x1\nEvoHeadLk a=0x0 b=0x00000014 c=0x1 d=0x00001234\nAmpEdid a=0xb b=0x0 c=0x0 d=0x80\nAmpEdOk a=0x1 b=0x0 c=0x0 d=0x0\n",
+        );
+        let head = report
+            .heads
+            .iter()
+            .take(report.head_len)
+            .find(|head| head.display_id == Some(0x800));
+        assert_eq!(head.and_then(|head| head.link_bandwidth), Some(0x14));
+        assert_eq!(head.and_then(|head| head.link_lanes), None);
+        assert_eq!(head.and_then(|head| head.vblank_counter), Some(0x1234));
+        assert_eq!(report.edid.probe_records, 1);
+        assert_eq!(report.edid.probe_bit, Some(0xb));
+        assert_eq!(report.edid.reported_bytes, Some(128));
+        assert_eq!(report.edid.checksum_valid, Some(true));
+        assert_eq!(report.edid.checksum_sum, Some(0));
+        let unpaired =
+            decode(b"EvoAct a=0x0 b=0x800 c=0x0 d=0x0\nEvoHeadLk a=0x0 b=0x14 c=0x0 d=0x22\n");
+        assert!(unpaired
+            .heads
+            .iter()
+            .take(unpaired.head_len)
+            .all(|head| head.display_id.is_none()));
     }
 
     #[test]

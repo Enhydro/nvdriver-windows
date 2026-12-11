@@ -50,6 +50,7 @@ pub struct GuiState {
     pub topology: Option<DisplayTopology>,
     pub display_audio: Option<DisplayAudioSummary>,
     pub scanout: Option<crate::diagnostics::ScanoutReport>,
+    pub display_status: Option<crate::diagnostics::DisplayStatusReport>,
     pub mock_backend: bool,
     pub profiles: ProfileSet,
     pub unlocks: Vec<String>,
@@ -106,6 +107,28 @@ impl GuiState {
                 paths,
                 errors: scanout_errors,
             })
+        } else {
+            None
+        };
+        self.display_status = if self.page == NavPage::Display {
+            let mut status_errors = errors.clone();
+            let paths = backend
+                .scanout_paths()
+                .map_err(|error| {
+                    status_errors.push(format!("CCD all paths: {error}"));
+                })
+                .ok();
+            Some(crate::diagnostics::DisplayStatusReport::new(
+                crate::diagnostics::ScanoutReport {
+                    adapters: self.adapters.clone(),
+                    paths,
+                    errors: status_errors,
+                },
+                self.topology.clone(),
+                None,
+                None,
+                None,
+            ))
         } else {
             None
         };
@@ -354,6 +377,9 @@ impl GuiState {
                     lines.extend(crate::display::format_audio_summary(audio).lines().map(str::to_owned));
                 } else {
                     lines.push("Audio EDID readback unavailable in current backend; use display audio --edid PATH.".to_owned());
+                }
+                if let Some(status) = &self.display_status {
+                    lines.extend(status.lines());
                 }
                 lines
             }
