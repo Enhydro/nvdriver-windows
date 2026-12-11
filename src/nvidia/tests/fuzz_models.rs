@@ -6081,3 +6081,311 @@ fn fuzz_gmmu_v3_builder_random_map_unmap_walk() {
         let _ = decode_dual_pde_v3([rng.next_u64(), rng.next_u64()]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// P-Muse-18 slice 2 (baseline hygiene): first_modeset_model entered the
+// no-fuzz baseline when it landed on main; close it here.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fuzz_first_modeset_random_configs() {
+    use nv_win_core::gpu::display::dp_link_model::{
+        LinkRate, DPCD_AUX_RD_INTERVAL, DPCD_LANE_ALIGN_STATUS, DPCD_LANE_STATUS_BASE,
+        DPCD_MAX_LANE_COUNT, DPCD_MAX_LINK_RATE, DPCD_REV,
+    };
+    use nv_win_core::gpu::display::first_modeset_model::{
+        canonical_panel_edid, encode_trace, run_modeset, trace_digest, AuxFailure, FaultPoint,
+        ModesetConfig, Outcome, ScriptedSink, SinkScenario, Stage, StepTag, Trace, TraceAction,
+        TraceStep, MAX_TRACE_STEPS,
+    };
+
+    let mut rng = XorShift::new(0xD0_001E);
+    let faults = [
+        FaultPoint::None,
+        FaultPoint::ReadbackShort,
+        FaultPoint::NotConnected,
+        FaultPoint::EdidCorrupt,
+        FaultPoint::ModeMissing,
+        FaultPoint::AuxNack,
+        FaultPoint::AuxTimeout,
+        FaultPoint::EvoPlanInvalid,
+        FaultPoint::HwGateDeny,
+        FaultPoint::PresentBadPitch,
+    ];
+    let scenarios = [
+        SinkScenario::Success,
+        SinkScenario::CrFailThenLowerRate,
+        SinkScenario::EqFail,
+        SinkScenario::NeverTrains,
+        SinkScenario::LyingLinkConfig,
+    ];
+    let aux_failures = [
+        AuxFailure::None,
+        AuxFailure::NackOnWrite,
+        AuxFailure::TimeoutOnRead,
+    ];
+    let rates = [LinkRate::Rbr, LinkRate::Hbr, LinkRate::Hbr2, LinkRate::Hbr3];
+
+    fn reports_equal(
+        a: &nv_win_core::gpu::display::first_modeset_model::ModesetReport,
+        b: &nv_win_core::gpu::display::first_modeset_model::ModesetReport,
+    ) -> bool {
+        a.outcome == b.outcome
+            && a.trace == b.trace
+            && a.trace_digest == b.trace_digest
+            && a.trained == b.trained
+            && a.gate_new_counter == b.gate_new_counter
+            && a.core_dwords == b.core_dwords
+            && a.window_dwords == b.window_dwords
+            && a.vblank == b.vblank
+            && a.rollback_len == b.rollback_len
+    }
+
+    for _ in 0..256 {
+        let mut cfg = ModesetConfig::panel_opted_in();
+        cfg.fault = faults[rng.below(faults.len())];
+        cfg.opt_in_present = rng.next_u64() & 1 == 1;
+        cfg.boot_kicks = [0u32, 1, 2, u32::MAX][rng.below(4)];
+        cfg.prev_boot_abrupt = rng.boolean();
+        cfg.ack_crash = rng.boolean();
+        cfg.generation = match rng.below(2) {
+            0 => nv_win_core::gpu::display::evo_core::Generation::Ampere,
+            _ => nv_win_core::gpu::display::evo_core::Generation::Blackwell,
+        };
+        cfg.bpp = [0u32, 24, 30, u32::MAX][rng.below(4)];
+        cfg.surface_pitch_bytes = [0u32, 7680, u32::MAX][rng.below(3)];
+        cfg.surface_gpu_va = [0u64, 0x1000_2000, u64::MAX][rng.below(3)];
+        cfg.caps.fec = rng.boolean();
+        cfg.caps.max_lanes = [0u8, 1, 2, 4, 255][rng.below(5)];
+        cfg.sor_protocol = [0u8, 8, 9, 255][rng.below(4)];
+
+        let mut sink = ScriptedSink::new(scenarios[rng.below(scenarios.len())]);
+        sink.aux_failure = aux_failures[rng.below(aux_failures.len())];
+        sink.max_rate = rates[rng.below(rates.len())];
+        sink.max_lanes = [0u8, 1, 2, 4, 255][rng.below(5)];
+
+        let rep = run_modeset(&cfg, &sink);
+        // Deterministic replay.
+        let rep2 = run_modeset(&cfg, &sink);
+        assert!(
+            reports_equal(&rep, &rep2),
+            "replay cfg={cfg:?} sink={sink:?}"
+        );
+        // Digest recomputes from the trace.
+        assert_eq!(rep.trace_digest, trace_digest(&rep.trace));
+        // Deny-by-default gate and fail-closed faults.
+        if !cfg.opt_in_present {
+            assert_ne!(
+                rep.outcome,
+                Outcome::Complete,
+                "no opt-in must deny: {cfg:?}"
+            );
+        }
+        if cfg.fault != FaultPoint::None {
+            assert!(
+                matches!(rep.outcome, Outcome::Aborted { .. }),
+                "fault {:?} must abort, got {:?}",
+                cfg.fault,
+                rep.outcome
+            );
+            assert!(!rep.trace.contains(TraceAction::PresentSetVisible));
+        }
+        if rep.outcome == Outcome::Complete {
+            assert!(
+                rep.trained.is_some(),
+                "complete must be trained: {cfg:?} {sink:?}"
+            );
+        }
+        // Trace encoding bounded + deterministic.
+        let mut out_a = vec![0u8; rng.below(1200)];
+        let mut out_b = out_a.clone();
+        let na = encode_trace(&rep.trace, &mut out_a);
+        let nb = encode_trace(&rep.trace, &mut out_b);
+        assert_eq!(na, nb);
+        assert!(na <= out_a.len());
+        assert_eq!(out_a, out_b);
+        assert_eq!(na % 4, 0, "encoding is whole words");
+        assert!(na / 4 <= rep.trace.len * 5);
+    }
+
+    // Trace container oracle: pushes capped, get/contains/count agree
+    // with a Vec model; hostile hand-built len values never panic.
+    let stages = [
+        Stage::HeadReadback,
+        Stage::EdidMode,
+        Stage::LinkTraining,
+        Stage::EvoBringup,
+        Stage::HwGate,
+        Stage::Present,
+        Stage::Rollback,
+    ];
+    let tags = [
+        StepTag::ReadOnly,
+        StepTag::Mutating,
+        StepTag::Decision,
+        StepTag::Rollback,
+    ];
+    let actions = [
+        TraceAction::SystemGetActive,
+        TraceAction::ClockRecovery,
+        TraceAction::HwGateEvaluate,
+        TraceAction::PresentQueueFlip,
+        TraceAction::RollbackEvoTeardown,
+    ];
+    for _ in 0..128 {
+        let mut trace = Trace::empty();
+        let mut oracle: Vec<TraceStep> = Vec::new();
+        for _ in 0..(MAX_TRACE_STEPS + 40) {
+            let step = TraceStep {
+                stage: stages[rng.below(stages.len())],
+                action: actions[rng.below(actions.len())],
+                tag: tags[rng.below(tags.len())],
+                detail: rng.u32v(),
+                expected: rng.u32v(),
+            };
+            let pushed = trace.push(step);
+            assert_eq!(pushed, oracle.len() < MAX_TRACE_STEPS);
+            if pushed {
+                oracle.push(step);
+            }
+        }
+        assert_eq!(trace.len, oracle.len());
+        for (i, step) in oracle.iter().enumerate() {
+            assert_eq!(trace.get(i), Some(*step));
+        }
+        assert_eq!(trace.get(oracle.len()), None); // oracle is always full here
+        assert_eq!(trace.get(usize::MAX), None);
+        for action in actions {
+            assert_eq!(
+                trace.contains(action),
+                oracle.iter().any(|s| s.action == action),
+                "contains {action:?}"
+            );
+            assert_eq!(
+                trace.count(action),
+                oracle.iter().filter(|s| s.action == action).count()
+            );
+        }
+        // Digest changes when a step changes (fixed pair check).
+        let mut changed = trace;
+        if changed.len > 0 {
+            if let Some(s0) = changed.steps.get_mut(0).and_then(|s| s.as_mut()) {
+                s0.detail = s0.detail.wrapping_add(1);
+            }
+            assert_ne!(trace_digest(&changed), trace_digest(&trace));
+        }
+    }
+    // Hostile hand-built traces: absurd len never panics encoders.
+    for len in [MAX_TRACE_STEPS + 1, 1000usize, usize::MAX] {
+        let mut trace = Trace::empty();
+        trace.push(TraceStep {
+            stage: Stage::Present,
+            action: TraceAction::PresentSetVisible,
+            tag: StepTag::Mutating,
+            detail: 7,
+            expected: 9,
+        });
+        trace.len = len;
+        let _ = trace_digest(&trace);
+        let mut out = vec![0u8; rng.below(200)];
+        let n = encode_trace(&trace, &mut out);
+        assert!(n <= out.len());
+    }
+
+    // ScriptedSink predicate oracles.
+    for scenario in scenarios {
+        for aux in aux_failures {
+            let sink = ScriptedSink {
+                scenario,
+                aux_failure: aux,
+                max_rate: LinkRate::Hbr3,
+                max_lanes: 4,
+            };
+            assert_eq!(sink.read_fails(), matches!(aux, AuxFailure::TimeoutOnRead));
+            assert_eq!(
+                sink.write_fails(),
+                matches!(aux, AuxFailure::NackOnWrite | AuxFailure::TimeoutOnRead)
+            );
+            for rate in rates {
+                let want_cr = match scenario {
+                    SinkScenario::Success
+                    | SinkScenario::EqFail
+                    | SinkScenario::LyingLinkConfig => true,
+                    SinkScenario::CrFailThenLowerRate => {
+                        matches!(rate, LinkRate::Rbr | LinkRate::Hbr)
+                    }
+                    SinkScenario::NeverTrains => false,
+                };
+                let want_eq = match scenario {
+                    SinkScenario::Success | SinkScenario::LyingLinkConfig => true,
+                    SinkScenario::CrFailThenLowerRate => {
+                        matches!(rate, LinkRate::Rbr | LinkRate::Hbr)
+                    }
+                    SinkScenario::EqFail | SinkScenario::NeverTrains => false,
+                };
+                assert_eq!(sink.cr_done(rate), want_cr, "{scenario:?} {rate:?}");
+                assert_eq!(sink.eq_done(rate), want_eq, "{scenario:?} {rate:?}");
+            }
+        }
+    }
+
+    // DPCD writers: size gates + exact byte oracles.
+    for _ in 0..256 {
+        let mut sink = ScriptedSink::new(scenarios[rng.below(scenarios.len())]);
+        sink.max_rate = rates[rng.below(rates.len())];
+        sink.max_lanes = rng.byte();
+        let out_len = rng.below(600);
+        let mut out = vec![0xA5u8; out_len];
+        let got = sink.caps_dpcd(&mut out);
+        assert_eq!(got, out_len >= 0x00f, "caps len={out_len}");
+        if got {
+            let mut want = vec![0u8; out_len];
+            want[DPCD_REV] = 0x14;
+            want[DPCD_MAX_LINK_RATE] = sink.max_rate.dpcd_code();
+            want[DPCD_MAX_LANE_COUNT] = (sink.max_lanes & 0x1f) | 0x80;
+            want[DPCD_AUX_RD_INTERVAL] = 1;
+            assert_eq!(out, want);
+        }
+        let rate = rates[rng.below(rates.len())];
+        let lanes = [0u8, 1, 2, 3, 4, 5, 255][rng.below(7)];
+        let mut out2 = vec![0xA5u8; out_len];
+        let got2 = sink.lane_status_dpcd(rate, lanes, &mut out2);
+        assert_eq!(got2, out_len > DPCD_LANE_ALIGN_STATUS, "lane len={out_len}");
+        if got2 {
+            let cr = sink.cr_done(rate);
+            let eq = sink.eq_done(rate);
+            let nib: u8 = (if cr { 0x01 } else { 0 })
+                | (if eq { 0x02 } else { 0 })
+                | (if cr && eq { 0x04 } else { 0 });
+            let mut want = vec![0u8; out_len];
+            let mut ls02 = 0u8;
+            let mut ls03 = 0u8;
+            let mut lane = 0u8;
+            while lane < lanes.min(4) {
+                if lane < 2 {
+                    ls02 |= nib << (lane * 4);
+                } else {
+                    ls03 |= nib << ((lane - 2) * 4);
+                }
+                lane += 1;
+            }
+            want[DPCD_LANE_STATUS_BASE] = ls02;
+            want[DPCD_LANE_STATUS_BASE + 1] = ls03;
+            if cr && eq {
+                want[DPCD_LANE_ALIGN_STATUS] = 0x01;
+            }
+            assert_eq!(out2, want);
+        }
+    }
+
+    // Canonical EDID: deterministic, checksum-valid, parseable.
+    {
+        let mut a = [0u8; 128];
+        let mut b = [0u8; 128];
+        canonical_panel_edid(&mut a);
+        canonical_panel_edid(&mut b);
+        assert_eq!(a, b);
+        assert_eq!(a.iter().fold(0u8, |acc, &x| acc.wrapping_add(x)), 0);
+        assert!(nv_win_core::gpu::display::edid::parse_base_block(&a).is_ok());
+    }
+}

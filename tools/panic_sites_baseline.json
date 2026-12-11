@@ -851,86 +851,6 @@
       "text": "assert!(size_of::<DxgkPte>() == 0x10);"
     },
     {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let hdr_flags = u32::from_le_bytes(pdata[0x10..0x14].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let magic = u32::from_le_bytes(pdata[0..4].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let magic = u32::from_le_bytes(pdata[0..4].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let s30 = u64::from(u32::from_le_bytes(pdata[0x30..0x34].try_into().unwrap()));"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let s30 = u64::from(u32::from_le_bytes(pdata[0x30..0x34].try_into().unwrap()));"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let s70 = u64::from(u32::from_le_bytes(pdata[0x70..0x74].try_into().unwrap()));"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let s74 = u64::from(u32::from_le_bytes(pdata[0x74..0x78].try_into().unwrap()));"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let sub_magic = u32::from_le_bytes(pdata[0x0c..0x10].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let sub_magic = u32::from_le_bytes(pdata[0x0c..0x10].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let sz_hi = u64::from_le_bytes(pdata[0x116..0x11e].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let sz_hi = u64::from_le_bytes(pdata[0x116..0x11e].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let sz_lo = u64::from_le_bytes(pdata[0xce..0xd6].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let sz_lo = u64::from_le_bytes(pdata[0xce..0xd6].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "seg_pref = u32::from_le_bytes(pdata[0x72..0x76].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "u64::from(u32::from_le_bytes(pdata[0x112..0x116].try_into().unwrap()));"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "u64::from(u32::from_le_bytes(pdata[0x112..0x116].try_into().unwrap()));"
-    },
-    {
       "file": "kernel-wddm/src/gsp_session.rs",
       "kind": "unwrap",
       "text": ".unwrap(),"
@@ -977,7 +897,7 @@
     "todo": 0,
     "unimplemented": 0,
     "unreachable": 0,
-    "unwrap": 23
+    "unwrap": 7
   },
   "version": 1
 }

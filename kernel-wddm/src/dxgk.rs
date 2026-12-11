@@ -3757,26 +3757,25 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
                     info.private_driver_data_size as usize,
                 )
             };
-            let magic = u32::from_le_bytes(pdata[0..4].try_into().unwrap());
+            let magic = u32_at(pdata, 0).unwrap_or(0);
             if magic == nv_win_abi::wddm::NVL_ESC_SIGNATURE {
-                let sub_magic = u32::from_le_bytes(pdata[0x0c..0x10].try_into().unwrap());
-                let hdr_flags = u32::from_le_bytes(pdata[0x10..0x14].try_into().unwrap());
+                let sub_magic = u32_at(pdata, 0x0c).unwrap_or(0);
+                let hdr_flags = u32_at(pdata, 0x10).unwrap_or(0);
                 // "NVDX" (D3D12/DXGI), "NVGL" (Vulkan/OpenGL), or "NV**" with hdr_flags==0x80
                 // (`nvcuvid.dll` +0x6ecb VidMm-backed SysMem with pSystemMem==NULL).
                 is_nvdx = sub_magic == 0x4e56_4458
                     || sub_magic == 0x4e56_474c
                     || (sub_magic == 0x4e56_2a2a && hdr_flags == 0x80);
-                let sz_hi = u64::from_le_bytes(pdata[0x116..0x11e].try_into().unwrap());
-                let sz_lo = u64::from_le_bytes(pdata[0xce..0xd6].try_into().unwrap());
+                let sz_hi = u64_at(pdata, 0x116).unwrap_or(0);
+                let sz_lo = u64_at(pdata, 0xce).unwrap_or(0);
                 let is_nvgl = sub_magic == 0x4e56_474c;
                 let sz_dx = if is_nvgl {
-                    let s70 = u64::from(u32::from_le_bytes(pdata[0x70..0x74].try_into().unwrap()));
-                    let s74 = u64::from(u32::from_le_bytes(pdata[0x74..0x78].try_into().unwrap()));
+                    let s70 = u64::from(u32_at(pdata, 0x70).unwrap_or(0));
+                    let s74 = u64::from(u32_at(pdata, 0x74).unwrap_or(0));
                     s70.max(s74)
                 } else if is_nvdx {
-                    let s30 = u64::from(u32::from_le_bytes(pdata[0x30..0x34].try_into().unwrap()));
-                    let s112 =
-                        u64::from(u32::from_le_bytes(pdata[0x112..0x116].try_into().unwrap()));
+                    let s30 = u64::from(u32_at(pdata, 0x30).unwrap_or(0));
+                    let s112 = u64::from(u32_at(pdata, 0x112).unwrap_or(0));
                     s30.max(s112)
                 } else {
                     0
@@ -3797,7 +3796,7 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
                 if is_nvdx && (sz_lo == 0 || (is_nvgl && sz_hi != 0 && sz_hi < sz_lo)) {
                     pdata[0xce..0xd6].copy_from_slice(&alloc_size.to_le_bytes());
                 }
-                seg_pref = u32::from_le_bytes(pdata[0x72..0x76].try_into().unwrap());
+                seg_pref = u32_at(pdata, 0x72).unwrap_or(0);
             }
         }
         // NVIDIA UMD private-data segment preference (+0x72):
@@ -4084,16 +4083,15 @@ unsafe extern "system" fn dxgk_ddi_open_allocation(h_device: Pvoid, args: Pvoid)
                         item.private_driver_data_size as usize,
                     )
                 };
-                let magic = u32::from_le_bytes(pdata[0..4].try_into().unwrap());
-                let sub_magic = u32::from_le_bytes(pdata[0x0c..0x10].try_into().unwrap());
+                let magic = u32_at(pdata, 0).unwrap_or(0);
+                let sub_magic = u32_at(pdata, 0x0c).unwrap_or(0);
                 if magic == nv_win_abi::wddm::NVL_ESC_SIGNATURE
                     && (sub_magic == 0x4e56_4458 || sub_magic == 0x4e56_474c)
                 {
-                    let sz_hi = u64::from_le_bytes(pdata[0x116..0x11e].try_into().unwrap());
-                    let sz_lo = u64::from_le_bytes(pdata[0xce..0xd6].try_into().unwrap());
-                    let s30 = u64::from(u32::from_le_bytes(pdata[0x30..0x34].try_into().unwrap()));
-                    let s112 =
-                        u64::from(u32::from_le_bytes(pdata[0x112..0x116].try_into().unwrap()));
+                    let sz_hi = u64_at(pdata, 0x116).unwrap_or(0);
+                    let sz_lo = u64_at(pdata, 0xce).unwrap_or(0);
+                    let s30 = u64::from(u32_at(pdata, 0x30).unwrap_or(0));
+                    let s112 = u64::from(u32_at(pdata, 0x112).unwrap_or(0));
                     let raw = if sz_hi != 0 {
                         sz_hi
                     } else if sz_lo != 0 {

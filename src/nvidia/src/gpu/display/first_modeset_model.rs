@@ -219,7 +219,9 @@ impl Trace {
 
     pub fn contains(&self, action: TraceAction) -> bool {
         let mut i = 0;
-        while i < self.len {
+        // Clamp to storage capacity: slots past MAX_TRACE_STEPS read as
+        // None in get(), so an over-large hand-built len must not spin.
+        while i < self.len.min(MAX_TRACE_STEPS) {
             match self.get(i) {
                 Some(s) if s.action == action => return true,
                 _ => {}
@@ -232,7 +234,7 @@ impl Trace {
     pub fn count(&self, action: TraceAction) -> usize {
         let mut n = 0usize;
         let mut i = 0;
-        while i < self.len {
+        while i < self.len.min(MAX_TRACE_STEPS) {
             match self.get(i) {
                 Some(s) if s.action == action => n += 1,
                 _ => {}
@@ -288,7 +290,8 @@ fn push_word(out: &mut [u8], pos: usize, v: u32) -> usize {
 pub fn trace_digest(trace: &Trace) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut i = 0;
-    while i < trace.len {
+    // Clamp to storage capacity (see Trace::contains).
+    while i < trace.len.min(MAX_TRACE_STEPS) {
         if let Some(s) = trace.get(i) {
             hash = fnv_word(hash, s.stage.code());
             hash = fnv_word(hash, s.action.code());
