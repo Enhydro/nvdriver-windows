@@ -3091,7 +3091,6 @@ unsafe extern "system" fn dxgk_ddi_get_scan_line(
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     let arg = unsafe { &mut *args };
-    let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     // `[V]`-model scanline (present_gate::scanline): advances only across
     // vblank ticks driven by the 60 Hz vsync timer, so a frozen raster
     // means no vblank arrived. The legacy synthetic counter is still
