@@ -604,15 +604,20 @@ fn offline_model_text(command: &str) -> String {
 fn taskmgr_text() -> String {
     let model = crate::gpu_status::task_manager_diagnostics();
     let mut output = format!(
-        "Task Manager data model ({})\n  Local-visible segment capacity: {} MiB; used/budget: N/A\n  Local-invisible model region: {} MiB; usage: N/A\n  Shared segment capacity: {} MiB; used/budget: N/A\n  Nodes: {} (model metadata; per-node utilization: N/A until submissions complete)\n",
+        "Task Manager data model ({})\n  Local-visible segment capacity: {} MiB; used/budget: N/A\n  Local-invisible model region: {} MiB; usage: N/A\n  Shared segment capacity: {} MiB; used/budget: N/A\n  Driver-caps node-count model: {}; shared-core node candidates: {} (candidate ordinals beyond the count are not advertised)\n  Per-node utilization: N/A until submissions complete\n",
         model.source,
         model.local_segment_capacity_bytes / (1024 * 1024),
         model.local_invisible_capacity_bytes / (1024 * 1024),
         model.shared_segment_capacity_bytes / (1024 * 1024),
+        model.advertised_node_count_model,
         model.node_names.len()
     );
     for (ordinal, name) in model.node_names.iter().enumerate() {
-        output.push_str(&format!("    Node {ordinal}: {name}; utilization: N/A\n"));
+        let advertised = ordinal < model.advertised_node_count_model;
+        output.push_str(&format!(
+            "    Node candidate {ordinal}: {name}; within driver-caps count: {}; utilization: N/A\n",
+            if advertised { "yes" } else { "no (model-only)" }
+        ));
     }
     output.push_str("  Adapter perfdata (N/A without live sensor data):\n");
     output.push_str(&format!(
@@ -1932,8 +1937,20 @@ mod tests {
         assert!(taskmgr.contains("\"segments\":["));
         assert!(taskmgr.contains("local_invisible_model_region"));
         assert!(taskmgr.contains("\"nodes\":["));
+        assert!(taskmgr.contains("\"driver_caps_node_count_model\":6"));
+        assert!(taskmgr.contains("\"node_candidate_count\":8"));
+        assert!(taskmgr
+            .contains("\"ordinal\":5,\"name\":\"Video Encode\",\"within_driver_caps_count\":true"));
+        assert!(taskmgr
+            .contains("\"ordinal\":6,\"name\":\"Copy 1\",\"within_driver_caps_count\":false"));
         assert!(taskmgr.contains("\"perfdata\":{"));
         assert!(taskmgr.contains("\"runtime_utilization_available\":false"));
         assert!(taskmgr.contains("\"used_bytes\":null"));
+
+        let text = run(&["taskmgr".to_owned()], &mut backend).unwrap_or_default();
+        assert!(text.contains("Driver-caps node-count model: 6"));
+        assert!(
+            text.contains("Node candidate 6: Copy 1; within driver-caps count: no (model-only)")
+        );
     }
 }

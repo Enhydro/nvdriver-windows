@@ -590,16 +590,20 @@ pub fn taskmgr(model: &crate::gpu_status::TaskManagerDiagnostics) -> String {
         .node_names
         .iter()
         .enumerate()
-        .map(|(ordinal, name)| format!(
-            "{{\"ordinal\":{ordinal},\"name\":{},\"utilization_percent\":null,\"runtime_available\":false}}",
-            quote(name)
-        ))
+        .map(|(ordinal, name)| {
+            format!(
+                "{{\"ordinal\":{ordinal},\"name\":{},\"within_driver_caps_count\":{},\"utilization_percent\":null,\"runtime_available\":false}}",
+                quote(name),
+                ordinal < model.advertised_node_count_model
+            )
+        })
         .collect::<Vec<_>>()
         .join(",");
     let perf = &model.perfdata;
     format!(
-        "{{\"command\":\"taskmgr\",\"ok\":true,\"source\":{},\"hardware_detected\":false,\"segments\":[{{\"kind\":\"local_visible\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}},{{\"kind\":\"local_invisible_model_region\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}},{{\"kind\":\"shared_system_memory\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}}],\"nodes\":[{}],\"perfdata\":{{\"memory_frequency_hz\":{},\"max_memory_frequency_hz\":{},\"max_memory_frequency_oc_hz\":{},\"memory_bandwidth_bytes\":{},\"pcie_bandwidth_bytes\":{},\"fan_rpm\":{},\"power_tenths_percent\":{},\"temperature_deci_c\":{},\"power_state_override\":null}},\"runtime_utilization_available\":false}}\n",
-        quote(model.source), model.local_segment_capacity_bytes, model.local_invisible_capacity_bytes, model.shared_segment_capacity_bytes,
+        "{{\"command\":\"taskmgr\",\"ok\":true,\"source\":{},\"hardware_detected\":false,\"driver_caps_node_count_model\":{},\"node_candidate_count\":{},\"segments\":[{{\"kind\":\"local_visible\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}},{{\"kind\":\"local_invisible_model_region\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}},{{\"kind\":\"shared_system_memory\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}}],\"nodes\":[{}],\"perfdata\":{{\"memory_frequency_hz\":{},\"max_memory_frequency_hz\":{},\"max_memory_frequency_oc_hz\":{},\"memory_bandwidth_bytes\":{},\"pcie_bandwidth_bytes\":{},\"fan_rpm\":{},\"power_tenths_percent\":{},\"temperature_deci_c\":{},\"power_state_override\":null}},\"runtime_utilization_available\":false}}\n",
+        quote(model.source), model.advertised_node_count_model, model.node_names.len(),
+        model.local_segment_capacity_bytes, model.local_invisible_capacity_bytes, model.shared_segment_capacity_bytes,
         nodes,
         perf.memory_frequency_hz.map_or_else(|| "null".to_owned(), |value| value.to_string()),
         perf.max_memory_frequency_hz.map_or_else(|| "null".to_owned(), |value| value.to_string()),
