@@ -592,6 +592,7 @@ fn scanout_iso_params_golden_and_rejections() {
 #[test]
 fn scanout_format_table_matches_c67e_header() {
     // [V] PresentFormat -> NVC67E_SET_PARAMS_FORMAT_* per clc67e.h:138-152.
+    assert_eq!(nv_params_format(PresentFormat::B8G8R8A8), 0xcf);
     assert_eq!(nv_params_format(PresentFormat::A8R8G8B8), 0xcf);
     assert_eq!(nv_params_format(PresentFormat::X8R8G8B8), 0xe6);
     assert_eq!(nv_params_format(PresentFormat::R8G8B8A8), 0xd5);

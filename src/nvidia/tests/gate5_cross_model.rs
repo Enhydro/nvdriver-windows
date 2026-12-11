@@ -156,6 +156,16 @@ fn guard_g52_scalers_use_defined_two_tap_encoding() {
     assert_eq!(value_of(&window, 0x2a8), Some(0x11));
 }
 
+/// D4/D5: the method stream carries active head and Window usage bounds,
+/// and the format-bounds word sets only the C67D RGB packed-four-byte bit.
+#[test]
+fn guard_g52_head_and_window_usage_bounds_are_active_scanout_values() {
+    let (core, _) = encode(&CONFIG).expect("canonical config encodes");
+    assert_eq!(value_of(&core, 0x2030), Some(1 << 12));
+    assert_eq!(value_of(&core, 0x1004), Some(1 << 2));
+    assert_eq!(value_of(&core, 0x1010), Some(0x0010_0796));
+}
+
 /// The route's DP protocol (nouveau derives it from the SOR link bit,
 /// `dispnv50/disp.c:1822-1850`) must reach the `SOR_SET_CONTROL` word. The
 /// caller must still derive the value from the RM SOR assignment (see the
@@ -180,16 +190,17 @@ fn guard_g52_route_protocol_reaches_sor_control_word() {
 fn guard_g52_and_g55_agree_on_surface_words() {
     let mut config = CONFIG;
     config.surface.offset_units = 0x40_0000 >> 8;
+    config.surface.format = nv_params_format(PresentFormat::B8G8R8A8);
     let (_, window) = encode(&config).unwrap();
-    let iso = program_iso_params(0x1234, 0x40_0000, 7680, 1920, PresentFormat::X8R8G8B8).unwrap();
+    let iso = program_iso_params(0x1234, 0x40_0000, 7680, 1920, PresentFormat::B8G8R8A8).unwrap();
     assert_eq!(value_of(&window, 0x240), Some(iso.ctx_dma));
     assert_eq!(value_of(&window, 0x260), Some(iso.offset_units));
     assert_eq!(value_of(&window, 0x230), Some(iso.pitch_units));
     assert_eq!(
         value_of(&window, 0x22c),
-        Some(nv_params_format(PresentFormat::X8R8G8B8))
+        Some(nv_params_format(PresentFormat::B8G8R8A8))
     );
-    assert_eq!(iso.format, 0xe6);
+    assert_eq!(iso.format, 0xcf);
 }
 
 /// G5-3 admits NOTHING mutating below Gate5: every non-read-only, non-alloc
@@ -333,15 +344,9 @@ fn x4_rollback_order_allocates_rm_root_before_link_training() {
     );
 }
 
-/// X5: G5-2 validates the Window surface byte offset only to 256 bytes
-/// (`byte_offset & 0xff`), because the method word carries `offset >> 8`.
-/// G5-5's `vram_vaspace_model` requires 1024 bytes (`SCANOUT_OFFSET_ALIGN`,
-/// NVKMS `NV_SURFACE_OFFSET_ALIGNMENT_SHIFT = 10`, `nvkms-types.h:106`,
-/// asserted by `nvCtxDmaOffsetFromBytes`). Offsets 0x100/0x200/0x300 pass G5-2
-/// and fail G5-5; one of the two rules is wrong and the models must agree
-/// (NVKMS evidence says 1024).
+/// X5: both G5-2 and G5-5 require 1024-byte offsets. The method payload remains
+/// in 256-byte units, so accepted offsets need four low units clear.
 #[test]
-#[ignore = "G5-7 X5: G5-2 accepts 256 B-aligned scanout offsets; G5-5/NVKMS require 1024 B"]
 fn x5_g52_and_g55_agree_on_scanout_offset_alignment() {
     assert_eq!(SCANOUT_OFFSET_ALIGN, 1024);
     for offset in [0x100u64, 0x200, 0x300] {
@@ -349,7 +354,7 @@ fn x5_g52_and_g55_agree_on_scanout_offset_alignment() {
         config.surface.offset_units = (offset >> 8) as u32;
         assert!(
             encode(&config).is_err(),
-            "G5-2 accepted offset {offset:#x}, which G5-5 rejects (1024 B rule)"
+            "G5-2 accepted offset {offset:#x}, which G5-5 rejects"
         );
     }
     let mut ok = CONFIG;

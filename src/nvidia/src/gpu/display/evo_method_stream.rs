@@ -116,7 +116,7 @@ pub struct Route {
 pub struct FirstModeset {
     pub route: Route,
     pub trained_link: TrainedDpLink,
-    /// Ready and resident 1920×1080 X8R8G8B8 surface.
+    /// Ready, resident 1920×1080 X8R8G8B8 or WDDM B8G8R8A8 surface.
     pub surface: IsoProgram,
     /// The allocated ISO context-DMA descriptor from the channel model.
     pub surface_dma: IsoCtxDma,
@@ -170,9 +170,13 @@ pub fn encode_1080p60(
     {
         return Err(BuildError::InvalidNotifier);
     }
-    if !config
+    let valid_format = config
         .surface
         .matches_surface(mode.timing.active_width, PresentFormat::X8R8G8B8)
+        || config
+            .surface
+            .matches_surface(mode.timing.active_width, PresentFormat::B8G8R8A8);
+    if !valid_format
         || config.surface.ctx_dma != config.surface_dma.handle
         || config.surface_dma.handle == 0
         || config.surface_dma.target != DMA_TARGET_VRAM

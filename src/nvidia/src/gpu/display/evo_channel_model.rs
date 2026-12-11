@@ -49,12 +49,9 @@
 //!   `include/nvhw/class/cl507c.h` (PUT/GET `11:2` lines 60-63)
 //!
 //! Seams with the sibling gate-5 models (main `86baf4a`, all `[A]`):
-//! - G5-2 `evo_method_stream::{NotifierSlot, LinearXrgb}` *reference* the
-//!   objects described here by handle: their `context_dma` is a
-//!   [`NotifierCtxDma::handle`] / [`IsoCtxDma::handle`], their
-//!   `record_index` selects the `slot * 16` byte offset of
-//!   [`NotifierCtxDma::for_slot`], and their `byte_offset` is programmed
-//!   as `SET_OFFSET(0) = addr >> 8`.
+//! - G5-2 `evo_method_stream::NotifierSlot` references `NotifierCtxDma`, and
+//!   its G5-5 `IsoProgram` is resolved from `IsoCtxDma` plus the scanout
+//!   allocation instead of re-declaring context-DMA handles.
 //! - G5-3 `gate5_rm_sequence_model::Nvc670AllocParams` carries the same 12
 //!   bytes as [`DisplayRootAllocParams`]; the two definitions are pinned
 //!   byte-identical by `cross_root_params_agree_with_g5_3`. The GSP-RM

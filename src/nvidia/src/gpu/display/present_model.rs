@@ -46,6 +46,8 @@ impl InterruptKind {
 /// Pixel format for a flip (numeric `D3DDDIFORMAT` codes UNVERIFIED).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresentFormat {
+    /// WDDM DXGI `B8G8R8A8_UNORM`, encoded by NvDisplay as `A8R8G8B8`.
+    B8G8R8A8,
     A8R8G8B8,
     X8R8G8B8,
     R8G8B8A8,
@@ -503,11 +505,12 @@ impl From<PresentError> for ScanoutError {
 const NVC67E_SET_PARAMS_FORMAT_X8R8G8B8: u32 = 0xe6; // clc67e.h:145
 
 /// `NVC67E_SET_PARAMS_FORMAT_*` values [A] (`clc67e.h:138-152`):
-/// A8R8G8B8 = 0xCF, X8R8G8B8 = 0xE6, A8B8G8R8 = 0xD5, A2R10G10B10 = 0xDF,
-/// RF16_GF16_BF16_AF16 = 0xCA. The header values are facts; correct
+/// WDDM B8G8R8A8/A8R8G8B8 = 0xCF, X8R8G8B8 = 0xE6, A8B8G8R8 = 0xD5,
+/// A2R10G10B10 = 0xDF, RF16_GF16_BF16_AF16 = 0xCA. The header values are facts; correct
 /// on-screen color for each WDDM primary is UNVERIFIED until a VM run.
 pub const fn nv_params_format(format: PresentFormat) -> u32 {
     match format {
+        PresentFormat::B8G8R8A8 => 0xcf,
         PresentFormat::A8R8G8B8 => 0xcf,
         PresentFormat::X8R8G8B8 => NVC67E_SET_PARAMS_FORMAT_X8R8G8B8,
         PresentFormat::R8G8B8A8 => 0xd5,
@@ -590,6 +593,7 @@ pub fn program_iso_for_scanout(
 
 fn iso_bytes_per_pixel(format: PresentFormat) -> u32 {
     match format {
+        PresentFormat::B8G8R8A8 => 4,
         PresentFormat::Fp16 => 8, // clc67e.h:152, RF16_GF16_BF16_AF16
         _ => 4,
     }
