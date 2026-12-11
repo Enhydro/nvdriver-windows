@@ -12,7 +12,7 @@ pub(crate) unsafe fn fill_dxgi_base(table: *mut DxgiBaseFunctions) {
     }
     unsafe {
         table.write(DxgiBaseFunctions {
-            pfnPresent: dxgi_stub as *const () as DdiFn,
+            pfnPresent: crate::ddi_state::dxgi_present as *const () as DdiFn,
             pfnGetGammaCaps: dxgi_stub as *const () as DdiFn,
             pfnSetDisplayMode: dxgi_stub as *const () as DdiFn,
             pfnSetResourcePriority: dxgi_stub as *const () as DdiFn,
@@ -30,7 +30,7 @@ pub(crate) unsafe fn fill_dxgi13(table: *mut Dxgi13Functions) {
     }
     unsafe {
         table.write(Dxgi13Functions {
-            pfnPresent: dxgi_stub as *const () as DdiFn,
+            pfnPresent: crate::ddi_state::dxgi_present as *const () as DdiFn,
             pfnGetGammaCaps: dxgi_stub as *const () as DdiFn,
             pfnSetDisplayMode: dxgi_stub as *const () as DdiFn,
             pfnSetResourcePriority: dxgi_stub as *const () as DdiFn,

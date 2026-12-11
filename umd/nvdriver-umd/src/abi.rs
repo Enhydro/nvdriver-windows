@@ -340,6 +340,22 @@ pub struct DxgiSampleDesc {
     pub Quality: u32,
 }
 
+/// `[VM]` `DXGI_DDI_ARG_PRESENT` from the P1-26 probe, 0x38 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DxgiDdiArgPresent {
+    pub hDevice: *mut core::ffi::c_void,
+    pub hSurfaceToPresent: *mut core::ffi::c_void,
+    pub SrcSubResourceIndex: u32,
+    pub _pad_src: u32,
+    pub hDstResource: *mut core::ffi::c_void,
+    pub DstSubResourceIndex: u32,
+    pub _pad_dst: u32,
+    pub pDXGIContext: *mut core::ffi::c_void,
+    pub Flags: u32,
+    pub FlipInterval: u32,
+}
+
 /// `[VM]` `D3D11DDIARG_CREATERESOURCE` is 0x50. Texel size is not in this struct;
 /// it lives in `D3D10DDI_MIPINFO`, which this probe did not measure.
 #[repr(C)]
@@ -517,6 +533,15 @@ mod layout_tests {
         assert_eq!(size_of::<DxgiSampleDesc>(), 0x8);
         assert_eq!(offset_of!(DxgiSampleDesc, Count), 0);
         assert_eq!(offset_of!(DxgiSampleDesc, Quality), 4);
+        assert_eq!(size_of::<DxgiDdiArgPresent>(), 0x38);
+        assert_eq!(offset_of!(DxgiDdiArgPresent, hDevice), 0);
+        assert_eq!(offset_of!(DxgiDdiArgPresent, hSurfaceToPresent), 0x08);
+        assert_eq!(offset_of!(DxgiDdiArgPresent, SrcSubResourceIndex), 0x10);
+        assert_eq!(offset_of!(DxgiDdiArgPresent, hDstResource), 0x18);
+        assert_eq!(offset_of!(DxgiDdiArgPresent, DstSubResourceIndex), 0x20);
+        assert_eq!(offset_of!(DxgiDdiArgPresent, pDXGIContext), 0x28);
+        assert_eq!(offset_of!(DxgiDdiArgPresent, Flags), 0x30);
+        assert_eq!(offset_of!(DxgiDdiArgPresent, FlipInterval), 0x34);
         assert_eq!(size_of::<D3D11DdiArgCreateResource>(), 0x50);
         assert_eq!(offset_of!(D3D11DdiArgCreateResource, pMipInfoList), 0);
         assert_eq!(offset_of!(D3D11DdiArgCreateResource, pInitialDataUP), 0x8);

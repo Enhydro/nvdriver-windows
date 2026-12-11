@@ -7,6 +7,8 @@
 //! not yet a usable renderer. The optional WARP delegation feature is the runtime experiment.
 
 pub mod abi;
+pub mod cmdstream;
+mod ddi_state;
 pub mod logic;
 pub mod state;
 pub mod surface;

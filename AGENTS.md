@@ -30,6 +30,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/UMD_SLOT_AUDIT.md](docs/UMD_SLOT_AUDIT.md) — UMD slot-table baseline audit against the D3D11 contract.
 - [docs/UMD_STATE_TRACKER.md](docs/UMD_STATE_TRACKER.md) — host-only UMD state-object validator and slot tracker.
 - [docs/UMD_SURFACE_OPS.md](docs/UMD_SURFACE_OPS.md) — host-testable CPU surface copy/rect ops with no GPU touch.
+- [docs/UMD_CMDSTREAM.md](docs/UMD_CMDSTREAM.md) — versioned UMD command-record (NVCS v1) encoding; host-tested, not GPU-verified.
 
 ---
 

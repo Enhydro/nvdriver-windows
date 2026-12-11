@@ -405,6 +405,14 @@ impl ObjectStore {
         S_OK
     }
 
+    pub fn reset(&mut self) {
+        for record in &mut self.records {
+            record.live = false;
+            record.kind = 0;
+            record.hash = 0;
+        }
+    }
+
     pub fn hash_of(&self, private: &[u8]) -> Option<u64> {
         if private.len() != 16 {
             return None;
@@ -474,6 +482,25 @@ pub fn create_layout(
     store.alloc(KIND_LAYOUT, hash_elements(elements), private)
 }
 
+pub fn destroy_blend(store: &mut ObjectStore, private: &mut [u8]) -> i32 {
+    store.destroy(private, KIND_BLEND)
+}
+pub fn destroy_depth(store: &mut ObjectStore, private: &mut [u8]) -> i32 {
+    store.destroy(private, KIND_DEPTH)
+}
+pub fn destroy_rasterizer(store: &mut ObjectStore, private: &mut [u8]) -> i32 {
+    store.destroy(private, KIND_RASTER)
+}
+pub fn destroy_sampler(store: &mut ObjectStore, private: &mut [u8]) -> i32 {
+    store.destroy(private, KIND_SAMPLER)
+}
+pub fn destroy_layout(store: &mut ObjectStore, private: &mut [u8]) -> i32 {
+    store.destroy(private, KIND_LAYOUT)
+}
+pub fn destroy_query(store: &mut ObjectStore, private: &mut [u8]) -> i32 {
+    store.destroy(private, KIND_QUERY)
+}
+
 pub fn create_query(store: &mut ObjectStore, desc: &QueryDesc, private: &mut [u8]) -> i32 {
     if private.len() != query_private_bytes() || validate_query(desc) != S_OK {
         return E_INVALIDARG;
@@ -495,8 +522,10 @@ pub struct PipelineTracker {
     viewport_count: u8,
     viewports: [Viewport; VIEWPORT_SLOTS],
     scissor_count: u8,
+    scissors: [Scissor; VIEWPORT_SLOTS],
     rt_count: u8,
     topology: u32,
+    index_format: u32,
     cb: [[Option<u64>; CB_SLOTS]; 6],
 }
 
@@ -513,8 +542,15 @@ impl PipelineTracker {
                 max_depth: 1.0,
             }; VIEWPORT_SLOTS],
             scissor_count: 0,
+            scissors: [Scissor {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            }; VIEWPORT_SLOTS],
             rt_count: 0,
             topology: 0,
+            index_format: 0,
             cb: [[None; CB_SLOTS]; 6],
         }
     }
@@ -543,6 +579,23 @@ impl PipelineTracker {
         self.viewport_count
     }
 
+    pub fn viewport(&self, index: usize) -> Option<Viewport> {
+        self.viewports
+            .get(index)
+            .copied()
+            .filter(|_| index < self.viewport_count as usize)
+    }
+
+    /// Write one viewport without building the whole array on the stack.
+    pub fn set_viewport_n(&mut self, index: usize, viewport: Viewport, total: usize) -> i32 {
+        if total > VIEWPORT_SLOTS || index >= total || !viewport_ok(&viewport) {
+            return E_INVALIDARG;
+        }
+        self.viewports[index] = viewport;
+        self.viewport_count = total as u8;
+        S_OK
+    }
+
     pub fn set_scissors(&mut self, count: usize) -> i32 {
         if count > VIEWPORT_SLOTS {
             return E_INVALIDARG;
@@ -553,6 +606,22 @@ impl PipelineTracker {
 
     pub fn scissor_count(&self) -> u8 {
         self.scissor_count
+    }
+
+    pub fn set_scissor_n(&mut self, index: usize, scissor: Scissor, total: usize) -> i32 {
+        if total > VIEWPORT_SLOTS || index >= total {
+            return E_INVALIDARG;
+        }
+        self.scissors[index] = scissor;
+        self.scissor_count = total as u8;
+        S_OK
+    }
+
+    pub fn scissor(&self, index: usize) -> Option<Scissor> {
+        self.scissors
+            .get(index)
+            .copied()
+            .filter(|_| index < self.scissor_count as usize)
     }
 
     pub fn set_render_targets(&mut self, count: usize) -> i32 {
@@ -624,9 +693,27 @@ impl PipelineTracker {
 
     pub fn set_index_buffer(&mut self, bind: IndexBind) -> i32 {
         if matches!(bind.format, 42 | 57) {
+            self.index_format = bind.format;
             S_OK
         } else {
             E_INVALIDARG
+        }
+    }
+
+    pub fn index_format(&self) -> u32 {
+        self.index_format
+    }
+
+    pub fn clear(&mut self) {
+        self.viewport_count = 0;
+        self.scissor_count = 0;
+        self.rt_count = 0;
+        self.topology = 0;
+        self.index_format = 0;
+        for stage in &mut self.cb {
+            for slot in stage.iter_mut() {
+                *slot = None;
+            }
         }
     }
 }
@@ -637,7 +724,7 @@ impl Default for PipelineTracker {
     }
 }
 
-fn viewport_ok(viewport: &Viewport) -> bool {
+pub(crate) fn viewport_ok(viewport: &Viewport) -> bool {
     let values = [
         viewport.x,
         viewport.y,

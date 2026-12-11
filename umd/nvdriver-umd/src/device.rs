@@ -221,6 +221,41 @@ fn make_device_functions() -> D3D11DdiDeviceFuncs {
     functions.pfnCalcPrivateUnorderedAccessViewSize =
         calc_private_unordered_access_view_size as *const () as DdiFn;
     functions.pfnCreateResource = create_resource as *const () as DdiFn;
+    functions.pfnSetViewports = crate::ddi_state::set_viewports as *const () as DdiFn;
+    functions.pfnSetScissorRects = crate::ddi_state::set_scissor_rects as *const () as DdiFn;
+    functions.pfnSetRenderTargets = crate::ddi_state::set_render_targets as *const () as DdiFn;
+    functions.pfnIaSetTopology = crate::ddi_state::set_topology as *const () as DdiFn;
+    functions.pfnIaSetIndexBuffer = crate::ddi_state::set_index_buffer as *const () as DdiFn;
+    functions.pfnIaSetVertexBuffers = crate::ddi_state::set_vertex_buffers as *const () as DdiFn;
+    functions.pfnDraw = crate::ddi_state::draw as *const () as DdiFn;
+    functions.pfnDrawIndexed = crate::ddi_state::draw_indexed as *const () as DdiFn;
+    functions.pfnVsSetConstantBuffers =
+        crate::ddi_state::vs_set_constant_buffers as *const () as DdiFn;
+    functions.pfnHsSetConstantBuffers =
+        crate::ddi_state::hs_set_constant_buffers as *const () as DdiFn;
+    functions.pfnDsSetConstantBuffers =
+        crate::ddi_state::ds_set_constant_buffers as *const () as DdiFn;
+    functions.pfnGsSetConstantBuffers =
+        crate::ddi_state::gs_set_constant_buffers as *const () as DdiFn;
+    functions.pfnPsSetConstantBuffers =
+        crate::ddi_state::ps_set_constant_buffers as *const () as DdiFn;
+    functions.pfnCsSetConstantBuffers =
+        crate::ddi_state::cs_set_constant_buffers as *const () as DdiFn;
+    functions.pfnVsSetShaderResources =
+        crate::ddi_state::vs_set_shader_resources as *const () as DdiFn;
+    functions.pfnPsSetShaderResources =
+        crate::ddi_state::ps_set_shader_resources as *const () as DdiFn;
+    functions.pfnVsSetSamplers = crate::ddi_state::vs_set_samplers as *const () as DdiFn;
+    functions.pfnPsSetSamplers = crate::ddi_state::ps_set_samplers as *const () as DdiFn;
+    functions.pfnDestroyBlendState = crate::ddi_state::destroy_blend_state as *const () as DdiFn;
+    functions.pfnDestroyDepthStencilState =
+        crate::ddi_state::destroy_depth_stencil_state as *const () as DdiFn;
+    functions.pfnDestroyRasterizerState =
+        crate::ddi_state::destroy_rasterizer_state as *const () as DdiFn;
+    functions.pfnDestroySampler = crate::ddi_state::destroy_sampler_state as *const () as DdiFn;
+    functions.pfnDestroyElementLayout =
+        crate::ddi_state::destroy_element_layout as *const () as DdiFn;
+    functions.pfnDestroyQuery = crate::ddi_state::destroy_query_state as *const () as DdiFn;
     for handler in [
         &mut functions.pfnResourceMap,
         &mut functions.pfnOpenResource,
@@ -333,8 +368,10 @@ unsafe fn create_device_inner(adapter: HAdapter, args: *mut D3D10DdiArgCreateDev
     {
         return E_FAIL;
     }
-    // The runtime supplies hDrvDevice as an opaque handle; this scaffold stores no per-device state.
     let _ = adapter;
+    if crate::ddi_state::register(args.hDrvDevice) != S_OK {
+        return E_FAIL;
+    }
     unsafe { args.pDeviceFuncs.write(make_device_functions()) };
     unsafe { crate::dxgi::fill_dxgi13(args.DXGIBaseDDI.pDXGIFunctions.cast()) };
     S_OK
@@ -342,7 +379,7 @@ unsafe fn create_device_inner(adapter: HAdapter, args: *mut D3D10DdiArgCreateDev
 
 pub(crate) unsafe extern "system" fn destroy_device(device: HDevice) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        let _ = device;
+        crate::ddi_state::unregister(device);
     }));
 }
 
