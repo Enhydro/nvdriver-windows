@@ -23,6 +23,20 @@
 
 **[V]** Integration tests in [`src/nvidia/tests/first_workload.rs`](../src/nvidia/tests/first_workload.rs) prove the happy path digests (bytes, fence, GP count, IRQ event, queue handle, spans, compute/graphics word counts, zero leftovers), fault injection at every one of the ten stages (each rolls back exactly its completed prefix in reverse with zero RM handles, queues, and allocations left), byte-identical determinism across two runs, and the TDR path (hang detected, `>= 8` TDR steps, recovery fence completes, power round-trip). **[V]**
 
+## Pre-GSP Variant & Architecture Matrix (`[A]`/`[V]`)
+
+**[A]** `first_workload_pre_gsp(buf, arch, fault_at)` replays the same 10-stage ordering on the Pre-GSP direct-channel path (`FirmwarePath::PreGsp`): the bringup stage builds a `pre_gsp_exec_model::PreGspBringupPlan` (runlist submission + arch-correct doorbell asserted in-run), the ring reuses the GSP layout shape so submission stages stay identical, the pushbuffer is an engine-neutral NOP/WFI/fence stream (no arch-specific Copy Engine transfer exists in the repo for pre-Ampere classes), and teardown skips RM teardown (the plan is pure descriptors) while still unregistering the sim channel. `run_pre_gsp_tdr_path` mirrors the stall/detect/recover/resubmit shape. Per-arch capability rows come from `arch_capability()`, derived from the models (`PreGspProfile::from_arch_family`, `ArchFamily::mmu_format`, `PmcRegister::for_arch`, `uses_usermode_doorbell`), never aspirational. **[A]**
+
+**[V]** [`src/nvidia/tests/first_workload_matrix.rs`](../src/nvidia/tests/first_workload_matrix.rs) pins one arch per family (Maxwell2, Pascal, Volta, Turing, Ampere, Ada, Blackwell1): profile/MMU/PMC/doorbell/subcontext invariants, GSP viability flags, runlist + doorbell presence in built Pre-GSP plans, Pascal completion (GTX 1070 target: fence-verified, no byte copy), Volta/Turing completion with usermode doorbell, Maxwell clean `UnsupportedPath(GmmuMap)` (plus pre-gap fault rollback), Ampere rejection on the pre-GSP entry, full pre-GSP fault loop + determinism, and pre-GSP TDR recovery. **[V]**
+
+## Per-Arch Gaps, Ranked by Blocking Severity
+
+1. **No MMU-v1 page-table builder (blocks Maxwell execution).** Only GA10x MMU-v2 maps execute on the sim; Maxwell (Ver1) fails closed at `GmmuMap`. UNVERIFIED: every Maxwell1/2 translation path. **[A]**
+2. **No per-arch engine method classes (blocks byte-verified pre-GSP copies).** The only Copy Engine methods in the repo are Ampere `0xC6B5`; Pascal/Volta/Turing copy/fill methods are absent, so pre-GSP submits are NOP/WFI/fence only and `transfer_verified` stays false. UNVERIFIED: all pre-Ampere engine classes. **[A]**
+3. **Sim oracle is GA10x-flavored (bounds Ada/Blackwell/Hopper fidelity).** MMU-v3 families and post-Ampere engine classes have no execution coverage; `arch_capability` marks them non-executable. UNVERIFIED: Hopper/Blackwell/Rubin submission, Ada engine-class parity. **[A]**
+4. **GSP availability per SKU (bounds path selection).** The `gsp_viable` row is a modeling choice (Turing/Ampere/Ada carry a GSP, Hopper+ require it); exact SKU firmware configurations are UNVERIFIED. **[A]**
+5. **Pre-GSP submit executes on a GPFIFO shaped by the Ampere ring contract.** PFIFO-depth, runlist scheduling weight, and BAR1 USERD fencing timing differences across Maxwell..Turing are UNVERIFIED; the scenario proves ordering and fence delivery, not cycle behavior. (`[VM]`/`[H]`). **[A]**
+
 ## Findings
 
 - Payload placement rule (found by failing test, fixed in the model): DMA payloads must be staged clear of the ring allocator's semaphore area (offset `+2048` pattern); after init/reinit the ring restarts its own appends at offset 0 and would clobber a payload staged at `+0`, surfacing as a pushbuffer overrun on the next `step`. **[V]**
