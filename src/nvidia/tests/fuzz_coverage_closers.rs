@@ -3752,7 +3752,7 @@ fn fuzz_vblank_notify_differential_shadow() {
                     };
                     let want: Result<(), ChainError> = if req.address == 0 {
                         Err(ChainError::Present(PresentError::NullAddress))
-                    } else if req.pitch_bytes == 0 || req.pitch_bytes % 4 != 0 {
+                    } else if req.pitch_bytes == 0 || !req.pitch_bytes.is_multiple_of(4) {
                         Err(ChainError::Present(PresentError::BadPitch))
                     } else if shadow.queue_len >= MAX_PENDING_FLIPS {
                         Err(ChainError::Present(PresentError::QueueFull))

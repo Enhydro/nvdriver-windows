@@ -123,12 +123,7 @@ fn stop_budget_differential_u128_reference() {
     }
     impl RefBudget {
         fn elapsed(&self, now: u64) -> u128 {
-            let now = u128::from(now);
-            if now < self.start {
-                0
-            } else {
-                now - self.start
-            }
+            u128::from(now).saturating_sub(self.start)
         }
         fn expired(&self, now: u64) -> bool {
             self.elapsed(now) >= self.budget
@@ -184,7 +179,7 @@ fn stop_budget_differential_u128_reference() {
             "deadline start={start:#x} budget={budget_ms:#x}"
         );
         for _ in 0..48 {
-            if rng.next_u64() % 5 == 0 {
+            if rng.next_u64().is_multiple_of(5) {
                 let stopped = rng.next_u64() & 1 == 1;
                 budget.set_poller_stopped(stopped);
                 reference.poller_stopped = stopped;
