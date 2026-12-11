@@ -40,6 +40,11 @@ pub const REC_STENCIL_STATE: u16 = 27;
 pub const REC_CLEAR_STENCIL: u16 = 28;
 pub const REC_SHADER_RESOURCE_SLOT: u16 = 29;
 pub const REC_SAMPLER_SLOT: u16 = 30;
+pub const REC_BIND_IB: u16 = 31;
+/// Indexed draw that carries a topology. Wire type 32. The older record 11 stays `REC_DRAW_INDEXED`.
+pub const REC_DRAW_INDEXED_TOPO: u16 = 32;
+pub const REC_SCISSOR_RECT: u16 = 33;
+pub const REC_BLEND_CONST: u16 = 34;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamError {
@@ -444,6 +449,53 @@ fn apply_record(
                 return Err(StreamError::Unsupported);
             }
             if payload != 4 || bytes[body] > 3 || bytes[body + 1] > 1 || bytes[body + 2] > 2 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_BIND_IB => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 12 {
+                return Err(StreamError::Corrupt);
+            }
+            let format = read_u16(bytes, body)?;
+            let off = read_u32(bytes, body + 4)?;
+            let len = read_u32(bytes, body + 8)?;
+            let align = match format {
+                57 => 2,
+                42 => 4,
+                _ => return Err(StreamError::Corrupt),
+            };
+            if !off.is_multiple_of(align) || !len.is_multiple_of(align) {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_DRAW_INDEXED_TOPO => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 16 {
+                return Err(StreamError::Corrupt);
+            }
+            let topo = read_u32(bytes, body + 12)?;
+            if !matches!(topo, 4 | 5) {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_SCISSOR_RECT => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 20 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_BLEND_CONST => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 16 {
                 return Err(StreamError::Corrupt);
             }
         }

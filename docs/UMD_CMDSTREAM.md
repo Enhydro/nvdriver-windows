@@ -6,7 +6,7 @@ The buffer is fixed-capacity and does not allocate. The bytes are little-endian.
 
 ## Versions
 
-Version 1 is types 1 through 12. Version 2 adds types 13 through 30. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
+Version 1 is types 1 through 12. Version 2 adds types 13 through 34. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
 
 A decoder limited to version 1 rejects a version-2 header with `BadVersion`. If a version-1 header illegally contains a version-2 type, the decoder returns `Unsupported` and does not panic. A version-2 decoder accepts version-1 streams and version-2 streams. A header version above 2 is `BadVersion`.
 
@@ -51,6 +51,10 @@ Each record is a `u16` type, a `u16` payload length, then the payload. A truncat
 | 28 | clear stencil (v2) | `i32` x, `i32` y, `u32` width, `u32` height, `u8` stencil, 3 bytes unused. Writes only the D24S8 stencil byte. |
 | 29 | shader resource slot (v2) | `u8` slot 0..3, 3 bytes unused. Marks `tN` bound to caller texture `N`. Slot 0 still falls back to the single texture argument when this record is absent. |
 | 30 | sampler slot (v2) | `u8` slot 0..3, `u8` filter (0 point, 1 bilinear), `u8` address (0 wrap, 1 clamp, 2 mirror), 1 byte unused. Slot 0 falls back to the existing sampler record when this record is absent. |
+| 31 | bind index buffer (v2) | `u16` format (57 = R16_UINT, 42 = R32_UINT), `u16` unused, `u32` byte offset, `u32` byte length. Offset and length must be multiples of 2 or 4. The bytes live in the caller blob. |
+| 32 | draw indexed topology (v2) | `u32` index count, `u32` start index, `i32` base vertex, `u32` topology (4 triangle list, 5 triangle strip). Record 11 remains the earlier indexed draw. Odd strip triangles swap the first two vertices. A negative or out-of-range `index + base` fails the draw. |
+| 33 | scissor rect (v2) | `u8` enable, 3 bytes unused, then `i32` left, top, right, bottom. Fragments are kept in `[max(0, left), min(width, right))` by `[max(0, top), min(height, bottom))`. An empty or inverted rect writes no pixels. |
+| 34 | blend constant (v2) | 4 `f32` RGBA. Blend factors 11 and 12 are this constant and one minus this constant. A non-finite component is treated as 0. |
 
 `refexec` rasterizes into the caller framebuffer only. A non-finite or huge coordinate does not panic and does not write outside that rectangle. The fill rule is top-left: a boundary pixel belongs to the triangle that walks that edge downward, or leftward when the edge is horizontal. Back-face culling uses the cull record. Depth, blend, and sampling above are **NOT-GPU-VERIFIED**.
 

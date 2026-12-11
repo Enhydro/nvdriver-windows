@@ -6,10 +6,11 @@
 //! indexed draws. **NOT-GPU-VERIFIED.**
 
 use crate::cmdstream::{
-    for_each, replay, StreamError, REC_BIND_CB, REC_BIND_SHADER, REC_BIND_SRV, REC_BLEND_STATE,
-    REC_CLEAR_DSV, REC_CLEAR_RTV, REC_CLEAR_STENCIL, REC_COPY_SUBRESOURCE, REC_CULL_STATE,
-    REC_DEPTH_STATE, REC_DRAW, REC_DRAW_INDEXED, REC_FF_VERTICES, REC_INDEX_DATA, REC_PRIM_DEPTH,
-    REC_SAMPLER_SLOT, REC_SHADER_RESOURCE_SLOT, REC_STENCIL_STATE, REC_UPDATE_SUBRESOURCE,
+    for_each, replay, StreamError, REC_BIND_CB, REC_BIND_IB, REC_BIND_SHADER, REC_BIND_SRV,
+    REC_BLEND_CONST, REC_BLEND_STATE, REC_CLEAR_DSV, REC_CLEAR_RTV, REC_CLEAR_STENCIL,
+    REC_COPY_SUBRESOURCE, REC_CULL_STATE, REC_DEPTH_STATE, REC_DRAW, REC_DRAW_INDEXED,
+    REC_DRAW_INDEXED_TOPO, REC_FF_VERTICES, REC_INDEX_DATA, REC_PRIM_DEPTH, REC_SAMPLER_SLOT,
+    REC_SCISSOR_RECT, REC_SHADER_RESOURCE_SLOT, REC_STENCIL_STATE, REC_UPDATE_SUBRESOURCE,
     REC_UV_VERTICES,
 };
 use crate::state::PipelineTracker;
@@ -112,6 +113,7 @@ fn execute_inner<'a>(
     let mut cb_bind = [CbBind::default(); 4];
     let mut srv_on = [false; 4];
     let mut samp = [SampSlot::default(); 4];
+    let mut ib_bind = IbBind::default();
     let mut failed: Option<ExecError> = None;
     let walked = for_each(bytes, crate::cmdstream::VERSION_V2, |kind, payload| {
         let result = match kind {
@@ -143,6 +145,28 @@ fn execute_inner<'a>(
             REC_SHADER_RESOURCE_SLOT => bind_srv_slot(payload, &mut srv_on),
             REC_SAMPLER_SLOT => bind_sampler_slot(payload, &mut samp),
             REC_STENCIL_STATE => pipe.set_stencil(payload),
+            REC_SCISSOR_RECT => pipe.set_scissor_rect(payload),
+            REC_BLEND_CONST => pipe.set_blend_const(payload),
+            REC_BIND_IB => bind_ib(payload, &mut ib_bind),
+            REC_DRAW_INDEXED_TOPO => draw_indexed_topo(
+                &tracker,
+                color,
+                depth.as_deref_mut(),
+                texture,
+                scratch,
+                &pipe,
+                vert_count,
+                stride,
+                rgba,
+                payload,
+                &ib_bind,
+                &vs_bind,
+                &ps_bind,
+                &cb_bind,
+                &srv_on,
+                &samp,
+                shaders.as_deref_mut(),
+            ),
             REC_CLEAR_STENCIL => clear_stencil(
                 color.width,
                 color.height,
@@ -248,6 +272,38 @@ fn bind_sampler_slot(payload: &[u8], slots: &mut [SampSlot; 4]) -> Result<(), Ex
     Ok(())
 }
 
+#[derive(Clone, Copy, Default)]
+struct IbBind {
+    on: bool,
+    format: u16,
+    off: u32,
+    len: u32,
+}
+
+fn bind_ib(payload: &[u8], slot: &mut IbBind) -> Result<(), ExecError> {
+    if payload.len() != 12 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let format = u16::from_le_bytes([payload[0], payload[1]]);
+    let align = match format {
+        57 => 2u32,
+        42 => 4,
+        _ => return Err(ExecError::Stream(StreamError::Corrupt)),
+    };
+    let off = read_u32(payload, 4);
+    let len = read_u32(payload, 8);
+    if !off.is_multiple_of(align) || !len.is_multiple_of(align) {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    *slot = IbBind {
+        on: true,
+        format,
+        off,
+        len,
+    };
+    Ok(())
+}
+
 fn bind_cb(payload: &[u8], slots: &mut [CbBind; 4]) -> Result<(), ExecError> {
     if payload.len() != 16 || payload[0] > 3 {
         return Err(ExecError::Stream(StreamError::Corrupt));
@@ -301,6 +357,128 @@ fn bind_shader(payload: &[u8], vs: &mut StageBind, ps: &mut StageBind) -> Result
         _ => return Err(ExecError::Stream(StreamError::Corrupt)),
     }
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_indexed_topo<'a>(
+    tracker: &PipelineTracker,
+    color: &mut Surface<'a>,
+    depth: Option<&mut [u8]>,
+    texture: Option<&Surface<'a>>,
+    scratch: &[f32],
+    pipe: &Pipe,
+    vert_count: u16,
+    stride: u16,
+    rgba: [u8; 4],
+    payload: &[u8],
+    ib: &IbBind,
+    vs_bind: &StageBind,
+    ps_bind: &StageBind,
+    cb_bind: &[CbBind; 4],
+    srv_on: &[bool; 4],
+    samp: &[SampSlot; 4],
+    shaders: Option<&mut ShaderMem<'a>>,
+) -> Result<(), ExecError> {
+    if payload.len() != 16 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    if !ib.on {
+        return Err(ExecError::Shader);
+    }
+    let Some(mem) = shaders else {
+        return Err(ExecError::Shader);
+    };
+    let count = read_u32(payload, 0);
+    let start = read_u32(payload, 4);
+    let base = read_i32(payload, 8);
+    let topo = read_u32(payload, 12);
+    if !matches!(topo, 4 | 5) || count > 64 {
+        return Err(ExecError::Shader);
+    }
+    let width = if ib.format == 57 { 2usize } else { 4 };
+    let index_bytes = blob_range(mem.blob, ib.off, ib.len)?;
+    let mut tris = [0u32; 192];
+    let mut written = 0usize;
+    let mut prim = 0u32;
+    while prim + 2 < count {
+        let mut slots = [0u32; 3];
+        for lane in 0..3 {
+            let which = if topo == 5 && prim % 2 == 1 && lane < 2 {
+                prim + 1 - lane
+            } else {
+                prim + lane
+            };
+            let raw = read_ib(index_bytes, width, start, which)?;
+            slots[lane as usize] = vertex_slot(raw, base, vert_count)?;
+        }
+        let degenerate = slots[0] == slots[1] || slots[1] == slots[2] || slots[2] == slots[0];
+        if !degenerate {
+            if written + 3 > tris.len() {
+                return Err(ExecError::Shader);
+            }
+            tris[written] = slots[0];
+            tris[written + 1] = slots[1];
+            tris[written + 2] = slots[2];
+            written += 3;
+        }
+        prim += if topo == 5 { 1 } else { 3 };
+    }
+    let mut draw = [0u8; 12];
+    draw[..4].copy_from_slice(&(written as u32).to_le_bytes());
+    dispatch_draw(
+        tracker,
+        color,
+        depth,
+        texture,
+        scratch,
+        &tris[..written],
+        pipe,
+        vert_count,
+        stride,
+        rgba,
+        &draw,
+        true,
+        vs_bind,
+        ps_bind,
+        cb_bind,
+        srv_on,
+        samp,
+        Some(mem),
+    )
+}
+
+fn read_ib(bytes: &[u8], width: usize, start: u32, which: u32) -> Result<u32, ExecError> {
+    let index = (start as u64)
+        .checked_add(which as u64)
+        .ok_or(ExecError::Shader)?;
+    let at = index.checked_mul(width as u64).ok_or(ExecError::Shader)?;
+    let end = at.checked_add(width as u64).ok_or(ExecError::Shader)?;
+    if end > bytes.len() as u64 {
+        return Err(ExecError::Shader);
+    }
+    let at = at as usize;
+    if width == 2 {
+        let raw = bytes.get(at..at + 2).ok_or(ExecError::Shader)?;
+        Ok(u32::from(u16::from_le_bytes([raw[0], raw[1]])))
+    } else {
+        Ok(read_u32(bytes, at))
+    }
+}
+
+fn vertex_slot(index: u32, base: i32, vert_count: u16) -> Result<u32, ExecError> {
+    let sum = (index as i64)
+        .checked_add(i64::from(base))
+        .ok_or(ExecError::Shader)?;
+    if sum < 0 || sum >= i64::from(vert_count) {
+        return Err(ExecError::Shader);
+    }
+    Ok(sum as u32)
+}
+
+fn blob_range(blob: &[u8], off: u32, len: u32) -> Result<&[u8], ExecError> {
+    let start = off as usize;
+    let end = start.checked_add(len as usize).ok_or(ExecError::Shader)?;
+    blob.get(start..end).ok_or(ExecError::Shader)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -634,6 +812,12 @@ struct Pipe {
     stencil_zfail: u8,
     stencil_pass: u8,
     stencil_ref: u8,
+    scissor_on: bool,
+    sc_left: i32,
+    sc_top: i32,
+    sc_right: i32,
+    sc_bottom: i32,
+    blend_const: [f32; 4],
 }
 
 impl Default for Pipe {
@@ -662,6 +846,12 @@ impl Default for Pipe {
             stencil_zfail: 1,
             stencil_pass: 1,
             stencil_ref: 0,
+            scissor_on: false,
+            sc_left: 0,
+            sc_top: 0,
+            sc_right: 0,
+            sc_bottom: 0,
+            blend_const: [1.0, 1.0, 1.0, 1.0],
         }
     }
 }
@@ -687,8 +877,8 @@ impl Pipe {
         if payload.len() != 8 {
             return Err(ExecError::Stream(StreamError::Corrupt));
         }
-        if !(1..=10).contains(&payload[1])
-            || !(1..=10).contains(&payload[2])
+        if !(1..=12).contains(&payload[1])
+            || !(1..=12).contains(&payload[2])
             || !(1..=5).contains(&payload[3])
             || payload[4] > 0x0f
         {
@@ -747,6 +937,31 @@ impl Pipe {
         self.stencil_zfail = payload[5];
         self.stencil_pass = payload[6];
         self.stencil_ref = payload[7];
+        Ok(())
+    }
+
+    fn set_scissor_rect(&mut self, payload: &[u8]) -> Result<(), ExecError> {
+        if payload.len() != 20 || payload[0] > 1 {
+            return Err(ExecError::Stream(StreamError::Corrupt));
+        }
+        self.scissor_on = payload[0] != 0;
+        self.sc_left = read_i32(payload, 4);
+        self.sc_top = read_i32(payload, 8);
+        self.sc_right = read_i32(payload, 12);
+        self.sc_bottom = read_i32(payload, 16);
+        Ok(())
+    }
+
+    fn set_blend_const(&mut self, payload: &[u8]) -> Result<(), ExecError> {
+        if payload.len() != 16 {
+            return Err(ExecError::Stream(StreamError::Corrupt));
+        }
+        self.blend_const = [
+            read_f32(payload, 0),
+            read_f32(payload, 4),
+            read_f32(payload, 8),
+            read_f32(payload, 12),
+        ];
         Ok(())
     }
 }
@@ -1204,6 +1419,9 @@ fn fill_triangle(
             {
                 continue;
             }
+            if !fixed_scissor_allows(paint.pipe, x, y, width, height) {
+                continue;
+            }
             let px = x as f32 + 0.5;
             let py = y as f32 + 0.5;
             if !covered(a.xy, b.xy, c.xy, px, py) {
@@ -1279,7 +1497,9 @@ fn stroke(paint: &mut Paint<'_, '_, '_, '_, '_, '_, '_>, a: (f32, f32), b: (f32,
         if ix >= paint.color.width || iy >= paint.color.height {
             continue;
         }
-        if rejected_by_scissor(paint.scissor, ix, iy) {
+        if rejected_by_scissor(paint.scissor, ix, iy)
+            || !fixed_scissor_allows(paint.pipe, ix, iy, paint.color.width, paint.color.height)
+        {
             continue;
         }
         shade(paint, ix, iy, None);
@@ -1624,8 +1844,8 @@ fn blend_bytes(src: [u8; 4], dst: [u8; 4], pipe: &Pipe) -> [u8; 4] {
         let d = to_unit(dst);
         let mut out = [0u8; 4];
         for ch in 0..4 {
-            let fs = factor(pipe.src_factor, ch, s, d);
-            let fd = factor(pipe.dst_factor, ch, s, d);
+            let fs = factor(pipe.src_factor, ch, s, d, pipe.blend_const);
+            let fd = factor(pipe.dst_factor, ch, s, d, pipe.blend_const);
             let value = match pipe.blend_op {
                 2 => fs * s[ch] - fd * d[ch],
                 3 => fd * d[ch] - fs * s[ch],
@@ -1665,7 +1885,14 @@ fn to_byte(v: f32) -> u8 {
     }
 }
 
-fn factor(kind: u8, ch: usize, src: [f32; 4], dst: [f32; 4]) -> f32 {
+fn factor(kind: u8, ch: usize, src: [f32; 4], dst: [f32; 4], blend: [f32; 4]) -> f32 {
+    let finite = |value: f32| {
+        if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
     match kind {
         1 => 0.0,
         2 => 1.0,
@@ -1677,8 +1904,21 @@ fn factor(kind: u8, ch: usize, src: [f32; 4], dst: [f32; 4]) -> f32 {
         8 => 1.0 - dst[3],
         9 => dst[ch],
         10 => 1.0 - dst[ch],
+        11 => finite(blend[ch]),
+        12 => 1.0 - finite(blend[ch]),
         _ => 1.0,
     }
+}
+
+fn fixed_scissor_allows(pipe: &Pipe, x: u32, y: u32, width: u32, height: u32) -> bool {
+    if !pipe.scissor_on {
+        return true;
+    }
+    let left = pipe.sc_left.max(0);
+    let top = pipe.sc_top.max(0);
+    let right = pipe.sc_right.min(width as i32);
+    let bottom = pipe.sc_bottom.min(height as i32);
+    (x as i32) >= left && (x as i32) < right && (y as i32) >= top && (y as i32) < bottom
 }
 
 fn apply_mask(src: [u8; 4], dst: [u8; 4], mask: u8) -> [u8; 4] {
@@ -3051,5 +3291,165 @@ mod tests {
             let _ = stream.push(REC_SAMPLER_SLOT, &payload);
             let _ = replay(stream.bytes(), &mut PipelineTracker::new());
         }
+    }
+
+    fn run_with_blob(stream: &CmdStream<512>, blob: &[u8]) -> Result<[u8; 16], ExecError> {
+        let mut raw = [0u8; 16];
+        let mut surface = bind(2, 2, 8, Format::R8G8B8A8, &mut raw).unwrap();
+        let mut code = [crate::dxbc::Inst::default(); 4];
+        let mut vs_out = [[0f32; 4]; 64];
+        let mut icb = [[0u32; 4]; 1];
+        let mut scratch = [0f32; 16];
+        let mut indices = [0u32; 4];
+        let mut mrt = [[0u8; 4]; 1];
+        let mut mem = ShaderMem {
+            blob,
+            code: &mut code,
+            vs_out: &mut vs_out,
+            icb: &mut icb,
+            mrt: &mut mrt,
+            tex: [None, None, None, None],
+        };
+        execute_shaders(
+            stream.bytes(),
+            &mut surface,
+            None,
+            None,
+            &mut scratch,
+            &mut indices,
+            &mut mem,
+        )?;
+        Ok(raw)
+    }
+
+    fn push_positions(stream: &mut CmdStream<512>, xy: &[f32]) {
+        let count = (xy.len() / 2) as u16;
+        let mut payload = [0u8; 6 + 64];
+        payload[0] = 255;
+        payload[3] = 255;
+        payload[4..6].copy_from_slice(&count.to_le_bytes());
+        for (index, value) in xy.iter().enumerate() {
+            let at = 6 + index * 4;
+            payload[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        stream
+            .push(REC_FF_VERTICES, &payload[..6 + xy.len() * 4])
+            .unwrap();
+    }
+
+    #[test]
+    fn indexed_strip_scissor_and_blend_constant() {
+        let mut ib = [0u8; 16];
+        for (index, value) in [0u16, 1, 2, 3].into_iter().enumerate() {
+            ib[index * 2..index * 2 + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut stream = CmdStream::<512>::new();
+        push_clear(&mut stream, 1, [0, 0, 255, 255], 2, 2);
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        push_bytes(&mut stream, crate::cmdstream::REC_CULL_STATE, &[1, 1, 0, 0]);
+        push_positions(&mut stream, &[-1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0]);
+        let mut ib_rec = [0u8; 12];
+        ib_rec[..2].copy_from_slice(&57u16.to_le_bytes());
+        ib_rec[8..12].copy_from_slice(&8u32.to_le_bytes());
+        stream.push(REC_BIND_IB, &ib_rec).unwrap();
+        let mut draw = [0u8; 16];
+        draw[..4].copy_from_slice(&4u32.to_le_bytes());
+        draw[12..16].copy_from_slice(&5u32.to_le_bytes());
+        stream.push(REC_DRAW_INDEXED_TOPO, &draw).unwrap();
+        let raw = run_with_blob(&stream, &ib).unwrap();
+        assert_eq!(pixel(&raw, 0, 0, 8), [255, 0, 0, 255]);
+        assert_eq!(pixel(&raw, 1, 1, 8), [255, 0, 0, 255]);
+
+        draw[12..16].copy_from_slice(&4u32.to_le_bytes());
+        draw[..4].copy_from_slice(&3u32.to_le_bytes());
+        let mut stream = CmdStream::<512>::new();
+        push_clear(&mut stream, 1, [0, 0, 255, 255], 2, 2);
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        push_positions(&mut stream, &[-1.0, 1.0, 1.0, 1.0, -1.0, -1.0]);
+        stream.push(REC_BIND_IB, &ib_rec).unwrap();
+        stream.push(REC_DRAW_INDEXED_TOPO, &draw).unwrap();
+        let raw = run_with_blob(&stream, &ib).unwrap();
+        assert_eq!(pixel(&raw, 0, 0, 8), [255, 0, 0, 255]);
+        assert_eq!(pixel(&raw, 1, 1, 8), [0, 0, 255, 255]);
+
+        let mut bad = [0u8; 8];
+        bad[4..6].copy_from_slice(&9u16.to_le_bytes());
+        let mut stream = CmdStream::<512>::new();
+        push_positions(&mut stream, &[-1.0, 1.0, 1.0, 1.0, -1.0, -1.0]);
+        stream.push(REC_BIND_IB, &ib_rec).unwrap();
+        stream.push(REC_DRAW_INDEXED_TOPO, &draw).unwrap();
+        assert_eq!(run_with_blob(&stream, &bad), Err(ExecError::Shader));
+
+        draw[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+        let mut stream = CmdStream::<512>::new();
+        push_positions(&mut stream, &[-1.0, 1.0, 1.0, 1.0, -1.0, -1.0]);
+        stream.push(REC_BIND_IB, &ib_rec).unwrap();
+        stream.push(REC_DRAW_INDEXED_TOPO, &draw).unwrap();
+        assert_eq!(run_with_blob(&stream, &ib), Err(ExecError::Shader));
+
+        let mut stream = CmdStream::<512>::new();
+        push_clear(&mut stream, 1, [0, 0, 255, 255], 2, 2);
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        let mut scissor = [0u8; 20];
+        scissor[0] = 1;
+        scissor[4..8].copy_from_slice(&2i32.to_le_bytes());
+        scissor[12..16].copy_from_slice(&1i32.to_le_bytes());
+        scissor[16..20].copy_from_slice(&2i32.to_le_bytes());
+        stream.push(REC_SCISSOR_RECT, &scissor).unwrap();
+        draw_list(&mut stream, [255, 0, 0, 255], &fullscreen_pair());
+        let mut raw = [0u8; 16];
+        let mut surface = bind(2, 2, 8, Format::R8G8B8A8, &mut raw).unwrap();
+        let mut scratch = [0f32; 12];
+        execute(stream.bytes(), &mut surface, None, &mut scratch).unwrap();
+        assert_eq!(pixel(surface.data, 0, 0, 8), [0, 0, 255, 255]);
+        assert_eq!(pixel(surface.data, 1, 0, 8), [0, 0, 255, 255]);
+
+        scissor[4..8].copy_from_slice(&1i32.to_le_bytes());
+        scissor[12..16].copy_from_slice(&2i32.to_le_bytes());
+        let mut stream = CmdStream::<512>::new();
+        push_clear(&mut stream, 1, [0, 0, 255, 255], 2, 2);
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        stream.push(REC_SCISSOR_RECT, &scissor).unwrap();
+        draw_list(&mut stream, [255, 0, 0, 255], &fullscreen_pair());
+        execute(stream.bytes(), &mut surface, None, &mut scratch).unwrap();
+        assert_eq!(pixel(surface.data, 0, 0, 8), [0, 0, 255, 255]);
+        assert_eq!(pixel(surface.data, 1, 0, 8), [255, 0, 0, 255]);
+
+        let mut stream = CmdStream::<512>::new();
+        push_clear(&mut stream, 1, [0, 0, 255, 255], 2, 2);
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        let mut blend = [0u8; 8];
+        blend[0] = 1;
+        blend[1] = 11;
+        blend[2] = 1;
+        blend[3] = 1;
+        blend[4] = 0x0f;
+        push_bytes(&mut stream, crate::cmdstream::REC_BLEND_STATE, &blend);
+        let mut factor = [0u8; 16];
+        factor[4..8].copy_from_slice(&1f32.to_le_bytes());
+        factor[12..16].copy_from_slice(&1f32.to_le_bytes());
+        stream.push(REC_BLEND_CONST, &factor).unwrap();
+        draw_list(&mut stream, [255, 255, 255, 255], &fullscreen_pair());
+        execute(stream.bytes(), &mut surface, None, &mut scratch).unwrap();
+        assert_eq!(pixel(surface.data, 0, 0, 8), [0, 255, 0, 255]);
+
+        for lane in 0..4 {
+            factor[lane * 4..lane * 4 + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        }
+        let mut stream = CmdStream::<512>::new();
+        push_clear(&mut stream, 1, [0, 0, 0, 0], 2, 2);
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        push_bytes(&mut stream, crate::cmdstream::REC_BLEND_STATE, &blend);
+        stream.push(REC_BLEND_CONST, &factor).unwrap();
+        draw_list(&mut stream, [255, 255, 255, 255], &fullscreen_pair());
+        execute(stream.bytes(), &mut surface, None, &mut scratch).unwrap();
+        assert_eq!(pixel(surface.data, 0, 0, 8), [0, 0, 0, 0]);
+
+        let mut misaligned = [0u8; 12];
+        misaligned[..2].copy_from_slice(&57u16.to_le_bytes());
+        misaligned[8..12].copy_from_slice(&3u32.to_le_bytes());
+        let mut stream = CmdStream::<64>::new();
+        assert!(stream.push(REC_BIND_IB, &misaligned).is_ok());
+        assert!(replay(stream.bytes(), &mut PipelineTracker::new()).is_err());
     }
 }
