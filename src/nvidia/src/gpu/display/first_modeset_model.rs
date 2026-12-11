@@ -8,9 +8,9 @@
 //! `head_readback` decode (`SYSTEM_GET_ACTIVE` / connect state / OR+DFP
 //! info) -> `edid` + `mode_list` (pick 1920x1080@60) -> `rm_display_ctrl`
 //! codecs + `dp_train_sequence` planner executed against an in-model
-//! scripted DPCD sink -> `scanout_plan` encoding of the interlocked
-//! Core+Window pair that `evo_bringup::kick_interlocked` publishes ->
-//! `hw_gate` (deny by default) + `present_model` latch. No step performs
+//! scripted DPCD sink -> deny-by-default `hw_gate` -> G5-2
+//! `evo_method_stream::encode_1080p60` owner/Core/Window method arrays ->
+//! `present_model` latch. No step performs
 //! I/O; every step lands in a bounded [`Trace`] tagged read-only, mutating,
 //! decision, or rollback, with the expected readback in `expected`, so the
 //! trace is byte-comparable against a guest run.
@@ -22,24 +22,27 @@
 //! power D3, then link-config clear) for exactly the mutating prefix that
 //! ran. Evidence: `[A]` static composition only; tests `[V]` offline.
 
+use super::dp_stream_params::{compute_dp_stream_watermark, DpStreamTiming};
 use super::{
     dp_link_model::{self, LinkRate},
     dp_train_sequence::{self, FallbackTarget, LinkCaps, TrainConfig, TrainInputs, TrainStep},
     edid,
-    evo_core::{self, CoreModeset, DpRate, FirstDpMode, Generation, TrainedDpLink},
+    evo_core::{self, DpRate, FirstDpMode, Generation, TrainedDpLink},
     evo_window, head_readback as hr,
     mode_list::{self, Mode},
     present_model::{FlipRequest, InterruptKind, PresentFormat, Presenter},
-    scanout_plan::{self, ModeTiming, ScanoutArch, SurfaceDesc, SurfaceFormat},
+    scanout_plan::ScanoutArch,
     vblank_notify_model::{NotifyOp, VblankNotifyChain},
 };
 use super::{
     evo_channel_model::{IsoCtxDma, NotifierCtxDma},
     evo_method_stream::{
-        self, FirstModeset as StreamFirstModeset, NotifierSlot as StreamNotifier, Route,
-        WindowOwnership,
+        self, DpProtocol, FirstModeset as StreamFirstModeset, NotifierSlot as StreamNotifier,
+        Route, WindowOwnership,
     },
-    gate5_rm_sequence_model::{self, Gate as RmGate, SequenceInputs, SupervisorMode, TrainType},
+    gate5_rm_sequence_model::{
+        self, DpConfigStreamParams, Gate as RmGate, SequenceInputs, SupervisorMode, TrainType,
+    },
     gate5_rollback_model::{self, ForwardFailure, ForwardStep, RollbackConfig},
 };
 use crate::gpu::vram_vaspace_model::{
@@ -197,8 +200,8 @@ impl TraceAction {
     }
 }
 
-/// One trace row: `detail` is the step payload (mask, rate code, dword
-/// count, ...), `expected` is the readback the KMD must observe.
+/// One trace row: `detail` is the step payload (mask, rate code, method-word
+/// digest, ...), `expected` is the readback the KMD must observe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TraceStep {
     pub stage: Stage,
@@ -1710,60 +1713,33 @@ fn run_inner(
             return run.abort(Stage::EvoBringup, AbortReason::EvoPlanFailed);
         }
     };
-    let head8 = u8::try_from(cfg.head).unwrap_or(0);
-    let core = CoreModeset {
-        generation: cfg.generation,
-        head: head8,
-        sor: cfg.sor,
-        sor_protocol: cfg.sor_protocol,
-        display_id: cfg.display_id,
-        window: cfg.window,
-        window_format_usage_bounds: u32::MAX,
-        window_usage_bounds: 0x0012_0000,
-        control_or: 0x41,
-        head_control: 0,
-        output_scaler: 0x11,
-        output_adjust_x: 0,
-        output_adjust_y: 0,
-        update_flags: evo_core::release_elv(cfg.generation),
-        timing,
+    let surface_address = if fault == FaultPoint::EvoPlanInvalid {
+        0
+    } else {
+        cfg.surface_gpu_va
     };
-    let mode_timing = ModeTiming {
-        core,
-        window_control: 0,
-        window_update_flags: evo_window::release_elv(cfg.generation == Generation::Blackwell),
-    };
-    let surface = SurfaceDesc {
-        gpu_va: if fault == FaultPoint::EvoPlanInvalid {
-            0
-        } else {
-            cfg.surface_gpu_va
-        },
-        pitch_bytes: cfg.surface_pitch_bytes,
-        width: u16::try_from(TARGET_WIDTH).unwrap_or(0),
-        height: u16::try_from(TARGET_HEIGHT).unwrap_or(0),
-        format: SurfaceFormat::Xrgb8888,
-    };
-    let mut core_words = [0u32; 44];
-    let mut window_words = [0u32; 20];
-    let planned = scanout_plan::plan_scanout(
-        cfg.arch(),
-        &mode_timing,
-        &surface,
+    let mut owner_words = [0u32; evo_method_stream::OWNER_DWORDS];
+    let mut core_words = [0u32; evo_method_stream::CORE_DWORDS];
+    let mut window_words = [0u32; evo_method_stream::WINDOW_DWORDS];
+    match encode_rehearsal_method_stream(
+        cfg,
+        trained,
+        &owned,
+        surface_address,
+        &mut owner_words,
         &mut core_words,
         &mut window_words,
-    );
-    match planned {
-        Ok(p) => {
-            run.core_dwords = p.core_dwords;
-            run.window_dwords = p.window_dwords;
+    ) {
+        Ok(_) => {
+            run.core_dwords = evo_method_stream::CORE_DWORDS;
+            run.window_dwords = evo_method_stream::WINDOW_DWORDS;
             step(
                 &mut run.trace,
                 Stage::EvoBringup,
                 TraceAction::EvoPlanScanout,
                 StepTag::Mutating,
-                p.core_dwords as u32,
-                p.window_dwords as u32,
+                method_dwords_digest(&core_words),
+                method_dwords_digest(&window_words),
             );
         }
         Err(_) => {
@@ -1870,6 +1846,88 @@ fn run_inner(
         1,
     );
     run.finish(Outcome::Complete)
+}
+
+/// Build the legacy rehearsal's first-modeset batches with the canonical G5-2
+/// C67D/C67E encoder. The descriptors are deterministic rehearsal fixtures;
+/// they are not RM allocations and must not be used by the WDDM path.
+pub fn encode_rehearsal_method_stream(
+    cfg: &ModesetConfig,
+    trained: TrainConfig,
+    edid: &[u8],
+    surface_address: u64,
+    owner: &mut [u32],
+    core: &mut [u32],
+    window: &mut [u32],
+) -> Result<usize, evo_method_stream::BuildError> {
+    if cfg.generation != Generation::Ampere || cfg.bpp != 24 {
+        return Err(evo_method_stream::BuildError::InvalidRoute);
+    }
+    let rate = match trained.rate {
+        LinkRate::Rbr => DpRate::Rbr,
+        LinkRate::Hbr2 => DpRate::Hbr2,
+        LinkRate::Hbr3 => DpRate::Hbr3,
+        LinkRate::Hbr => return Err(evo_method_stream::BuildError::InvalidRoute),
+    };
+    let protocol = match cfg.sor_protocol {
+        8 => evo_method_stream::DpProtocol::A,
+        9 => evo_method_stream::DpProtocol::B,
+        _ => return Err(evo_method_stream::BuildError::InvalidRoute),
+    };
+    let head = u8::try_from(cfg.head).map_err(|_| evo_method_stream::BuildError::InvalidRoute)?;
+    let surface_dma = IsoCtxDma::whole_vram(cfg.context_dma_iso, 0x1_0000_0000)
+        .ok_or(evo_method_stream::BuildError::InvalidSurface)?;
+    let offset = surface_address
+        .checked_sub(cfg.context_dma_base)
+        .ok_or(evo_method_stream::BuildError::InvalidSurface)?;
+    let surface = super::present_model::program_iso_params(
+        cfg.context_dma_iso,
+        offset,
+        cfg.surface_pitch_bytes,
+        TARGET_WIDTH as u16,
+        PresentFormat::X8R8G8B8,
+    )
+    .map_err(|_| evo_method_stream::BuildError::InvalidSurface)?;
+    let core_dma = NotifierCtxDma::for_slot(0x1001, 0x20_0000, 0)
+        .ok_or(evo_method_stream::BuildError::InvalidNotifier)?;
+    let window_dma = NotifierCtxDma::for_slot(0x1002, 0x20_1000, 0)
+        .ok_or(evo_method_stream::BuildError::InvalidNotifier)?;
+    let request = StreamFirstModeset {
+        route: Route {
+            display_id: cfg.display_id,
+            head,
+            sor: cfg.sor,
+            window: cfg.window,
+            protocol,
+            window_ownership: WindowOwnership::Unassigned,
+        },
+        trained_link: TrainedDpLink {
+            rate,
+            lanes: trained.lanes,
+        },
+        surface,
+        surface_dma,
+        core_notifier: StreamNotifier {
+            dma: core_dma,
+            record_index: 0,
+        },
+        window_notifier: StreamNotifier {
+            dma: window_dma,
+            record_index: 0,
+        },
+    };
+    evo_method_stream::encode_1080p60(&request, edid, owner, core, window)
+}
+
+/// FNV-1a over little-endian method dwords. The legacy trace records these
+/// hashes so its digest detects method payload changes as well as step changes.
+fn method_dwords_digest(words: &[u32]) -> u32 {
+    words
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .fold(0x811c_9dc5u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        })
 }
 
 const fn lane_mask(lanes: u8) -> u8 {
@@ -2169,6 +2227,12 @@ pub struct FullLadderReport {
     pub updates_finished: Option<bool>,
     pub notify_ops: usize,
     pub flip_completed: bool,
+    /// DP_CONFIG_STREAM computed words (0 until the stream stage runs).
+    pub stream_watermark: u32,
+    pub stream_hblank_sym: u32,
+    pub stream_vblank_sym: u32,
+    /// G5-6 forward-step prefix completed at return (gate bit first).
+    pub completed_mask: u16,
     pub rollback: Option<gate5_rollback_model::RollbackReport>,
     /// hw_gate is deny again after the run (never opened, or G5-6
     /// rollback ran ReturnGateDeny).
@@ -2228,6 +2292,10 @@ fn e2e_fail(
         updates_finished: finished,
         notify_ops: 0,
         flip_completed: false,
+        stream_watermark: 0,
+        stream_hblank_sym: 0,
+        stream_vblank_sym: 0,
+        completed_mask: prefix,
         rollback: Some(rollback),
         gate_deny_after,
     }
@@ -2261,6 +2329,29 @@ pub fn run_full_ladder_e2e_with_edid(
     sink: &ScriptedSink,
     edid_bytes: &[u8],
     fail_at: Option<E2eStage>,
+) -> FullLadderReport {
+    run_e2e_inner(cfg, sink, edid_bytes, fail_at, false)
+}
+
+/// Gate-5a-only variant (G5-3c `GateTier::Gate5aRm`): RM-only link
+/// bring-up that stops after `VerifyLinkConfig` — no EVO allocation,
+/// kick, or UPDATE is reached (asserted by zero dword fields).
+pub fn run_gate5a_only(
+    cfg: &ModesetConfig,
+    sink: &ScriptedSink,
+    fail_at: Option<E2eStage>,
+) -> FullLadderReport {
+    let mut edid = [0u8; 128];
+    canonical_panel_edid(&mut edid);
+    run_e2e_inner(cfg, sink, &edid, fail_at, true)
+}
+
+fn run_e2e_inner(
+    cfg: &ModesetConfig,
+    sink: &ScriptedSink,
+    edid_bytes: &[u8],
+    fail_at: Option<E2eStage>,
+    stop_after_verify: bool,
 ) -> FullLadderReport {
     // ---- Step 0 (G5-6b order): hw_gate BEFORE any mutating stage.
     // No opt-in (or injected deny) completes zero mutating steps.
@@ -2483,6 +2574,133 @@ pub fn run_full_ladder_e2e_with_edid(
     prefix = prefix_with(prefix, ForwardStep::DpCtrlTrain);
     prefix = prefix_with(prefix, ForwardStep::ConfigStream);
 
+    // Route glue (Y5) resolved from the ASSIGN_SOR readback fixture so
+    // DP_CONFIG_STREAM carries the assigned SOR/link (never cfg.sor
+    // directly). sor_links are the OR-link fixture (all DP-A).
+    let mut assign_rb = [0u8; gate5_rm_sequence_model::DfpAssignSorParams::SIZE];
+    let sor_slot = 40usize.saturating_add(usize::from(cfg.sor).saturating_mul(8));
+    let _ = put_u32_le(&mut assign_rb, sor_slot, cfg.display_id);
+    let _ = put_u32_le(
+        &mut assign_rb,
+        sor_slot.saturating_add(4),
+        gate5_rm_sequence_model::SOR_TYPE_SINGLE,
+    );
+    let (route_sor, route_protocol) = match gate5_rm_sequence_model::route_sor_and_protocol(
+        &assign_rb,
+        cfg.display_id,
+        &[1, 1, 1, 1],
+    ) {
+        Ok(v) => v,
+        Err(_) => {
+            return e2e_fail(
+                E2eStage::RmTrain,
+                ForwardStep::ConfigStream,
+                prefix,
+                E2ePartial {
+                    aux_ok: true,
+                    rm_plan_len: rm_plan.len,
+                    rm_idx,
+                    trained: Some(trained),
+                    owner: 0,
+                    core: 0,
+                    window: 0,
+                    finished: None,
+                },
+            );
+        }
+    };
+
+    // G5-3e: compute SST stream params (nouveau watermark math) and
+    // apply them to the DP_CONFIG_STREAM params; encoded words at
+    // offsets 24 (hBlankSym) / 28 (vBlankSym) / 76 (waterMark) must
+    // match the computed values end-to-end.
+    let stream_timing = DpStreamTiming {
+        pixel_clock_hz: 148_500_000,
+        surface_width: TARGET_WIDTH,
+        raster_width: 2200,
+        bits_per_component: 8,
+        enhanced_framing: true,
+        increased_watermark: false,
+    };
+    let link_hz_per_lane = u64::from(trained.rate.raw_mbps_per_lane()).saturating_mul(100_000); // nouveau minRate: raw Mb/s * 1e5 = symbols/s
+    let stream_words = match compute_dp_stream_watermark(
+        &stream_timing,
+        link_hz_per_lane,
+        u32::from(trained.lanes),
+    ) {
+        Ok(sp) => {
+            let mut params = DpConfigStreamParams::sst_default(
+                u32::from(head8),
+                u32::from(route_sor),
+                route_protocol == DpProtocol::B,
+            );
+            params.apply_stream_params(&sp);
+            let mut buf = [0u8; DpConfigStreamParams::SIZE];
+            params.encode(&mut buf);
+            let h_ok = u32_at_le(&buf, 24) == sp.h_blank_sym;
+            let v_ok = u32_at_le(&buf, 28) == sp.v_blank_sym;
+            let w_ok = u32_at_le(&buf, 76) == sp.watermark;
+            if !(h_ok && v_ok && w_ok) {
+                return e2e_fail(
+                    E2eStage::RmTrain,
+                    ForwardStep::ConfigStream,
+                    prefix,
+                    E2ePartial {
+                        aux_ok: true,
+                        rm_plan_len: rm_plan.len,
+                        rm_idx,
+                        trained: Some(trained),
+                        owner: 0,
+                        core: 0,
+                        window: 0,
+                        finished: None,
+                    },
+                );
+            }
+            (sp.watermark, sp.h_blank_sym, sp.v_blank_sym)
+        }
+        Err(_) => {
+            return e2e_fail(
+                E2eStage::RmTrain,
+                ForwardStep::ConfigStream,
+                prefix,
+                E2ePartial {
+                    aux_ok: true,
+                    rm_plan_len: rm_plan.len,
+                    rm_idx,
+                    trained: Some(trained),
+                    owner: 0,
+                    core: 0,
+                    window: 0,
+                    finished: None,
+                },
+            );
+        }
+    };
+
+    if stop_after_verify {
+        // Gate-5a-only stop: RM link verified, zero EVO emitted.
+        return FullLadderReport {
+            outcome: E2eOutcome::Complete,
+            aux_probe_ok: true,
+            rm_plan_len: rm_plan.len,
+            rm_train_step_idx: rm_idx,
+            trained: Some(trained),
+            owner_dwords: 0,
+            core_dwords: 0,
+            window_dwords: 0,
+            updates_finished: None,
+            notify_ops: 0,
+            flip_completed: false,
+            stream_watermark: stream_words.0,
+            stream_hblank_sym: stream_words.1,
+            stream_vblank_sym: stream_words.2,
+            completed_mask: prefix,
+            rollback: None,
+            gate_deny_after: false,
+        };
+    }
+
     // ---- Stage ScanoutBind (G5-5): geometry + placement + session.
     let geometry = ScanoutGeometry {
         width: TARGET_WIDTH,
@@ -2526,20 +2744,8 @@ pub fn run_full_ladder_e2e_with_edid(
     prefix = prefix_with(prefix, ForwardStep::RegisterPushBuffers);
     prefix = prefix_with(prefix, ForwardStep::AllocChannels);
 
-    // ---- Stage MethodEncode (G5-2): real EVO method streams. Route
-    // comes from the ASSIGN_SOR readback glue, never cfg.sor directly:
-    // the readback fixture encodes cfg.sor as the assigned SINGLE SOR
-    // (simulated RM reply), sor_links are the OR-link fixture (all DP-A).
-    let mut assign_rb = [0u8; gate5_rm_sequence_model::DfpAssignSorParams::SIZE];
-    let sor_slot = 40usize.saturating_add(usize::from(cfg.sor).saturating_mul(8));
-    let _ = put_u32_le(&mut assign_rb, sor_slot, cfg.display_id);
-    let _ = put_u32_le(
-        &mut assign_rb,
-        sor_slot.saturating_add(4),
-        gate5_rm_sequence_model::SOR_TYPE_SINGLE,
-    );
-    let route_glue =
-        gate5_rm_sequence_model::route_sor_and_protocol(&assign_rb, cfg.display_id, &[1, 1, 1, 1]);
+    // ---- Stage MethodEncode (G5-2): real EVO method streams, routed
+    // by the ASSIGN_SOR glue resolved above (route_sor/route_protocol).
     let stream_rate = match trained.rate {
         LinkRate::Rbr => Some(DpRate::Rbr),
         LinkRate::Hbr2 => Some(DpRate::Hbr2),
@@ -2568,16 +2774,8 @@ pub fn run_full_ladder_e2e_with_edid(
         iso_program,
         core_notifier_dma,
         window_notifier_dma,
-        route_glue,
     ) {
-        (
-            Some(rate),
-            Some(surface_dma),
-            Ok(iso_program),
-            Some(core_dma),
-            Some(window_dma),
-            Ok((route_sor, route_protocol)),
-        ) => {
+        (Some(rate), Some(surface_dma), Ok(iso_program), Some(core_dma), Some(window_dma)) => {
             let stream_cfg = StreamFirstModeset {
                 route: Route {
                     display_id: cfg.display_id,
@@ -2712,7 +2910,12 @@ pub fn run_full_ladder_e2e_with_edid(
         cfg.surface_gpu_va
     };
     let plan = if armed && queued {
-        chain.hardware_vblank_latched(head8, hw_addr)
+        chain.hardware_vblank_proven(
+            head8,
+            hw_addr,
+            super::evo_notifier::NotifierClass::C67dCore,
+            &core_mem,
+        )
     } else {
         Err(super::vblank_notify_model::ChainError::NoVblankSource)
     };
@@ -2768,7 +2971,7 @@ pub fn run_full_ladder_e2e_with_edid(
         );
     }
     // SetVisible completes the forward prefix; nothing follows it.
-    let _ = prefix_with(prefix, ForwardStep::SetVisible);
+    prefix = prefix_with(prefix, ForwardStep::SetVisible);
 
     FullLadderReport {
         outcome: E2eOutcome::Complete,
@@ -2782,8 +2985,22 @@ pub fn run_full_ladder_e2e_with_edid(
         updates_finished: finished,
         notify_ops,
         flip_completed: true,
+        stream_watermark: stream_words.0,
+        stream_hblank_sym: stream_words.1,
+        stream_vblank_sym: stream_words.2,
+        completed_mask: prefix,
         rollback: None,
         gate_deny_after: false,
+    }
+}
+
+fn u32_at_le(bytes: &[u8], off: usize) -> u32 {
+    match bytes.get(off..off.saturating_add(4)) {
+        Some(s) => match <[u8; 4]>::try_from(s) {
+            Ok(a) => u32::from_le_bytes(a),
+            Err(_) => 0,
+        },
+        None => 0,
     }
 }
 

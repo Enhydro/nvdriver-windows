@@ -35,7 +35,7 @@ fn happy_path_trace_order_and_digest() {
     let rep = run_modeset(&ModesetConfig::panel_opted_in(), &ScriptedSink::success());
     assert_eq!(rep.outcome, Outcome::Complete);
     assert_eq!(rep.trace.len, 25);
-    assert_eq!(rep.trace_digest, 17862967898218945134);
+    assert_eq!(rep.trace_digest, 635708756351368045);
     let trained = rep.trained.unwrap();
     assert_eq!((trained.rate, trained.lanes), (LinkRate::Hbr2, 1));
     let t = &rep.trace;
@@ -248,4 +248,27 @@ fn full_ladder_e2e_real_builders_and_rollback() {
             "stage {stage:?}"
         );
     }
+}
+
+#[test]
+fn gate5a_only_rm_only_and_stream_words() {
+    use nv_win_core::gpu::display::first_modeset_model::{run_gate5a_only, E2eOutcome};
+    let rep = run_gate5a_only(
+        &ModesetConfig::panel_opted_in(),
+        &ScriptedSink::success(),
+        None,
+    );
+    assert_eq!(rep.outcome, E2eOutcome::Complete);
+    assert_eq!(
+        (rep.owner_dwords, rep.core_dwords, rep.window_dwords),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        (
+            rep.stream_watermark,
+            rep.stream_hblank_sym,
+            rep.stream_vblank_sym
+        ),
+        (20, 947, 6796)
+    );
 }

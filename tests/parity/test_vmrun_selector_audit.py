@@ -60,11 +60,37 @@ GOOD_MAPPING = (
 )
 
 
+STAGE_GOOD = '''
+fn gate5_selector() -> Gate5Selector {
+    let Ok(buf) = (unsafe { load_driver_store_named(b"nvwin_g5_stage.txt") }) else {
+        return Gate5Selector::Disabled;
+    };
+    match buf.as_slice() {
+        [b'1'] => Gate5Selector::RmOnly,
+        [b'2'] => Gate5Selector::FullModeset,
+        _ => Gate5Selector::Disabled,
+    }
+}
+fn gate5_deny_dispatch() -> Gate5Disposition {
+    match gate5_selector() {
+        Gate5Selector::Disabled => Gate5Disposition::Disabled,
+        stage => Gate5Disposition::Denied { stage, permit: G5MutationPermit::consult(stage) },
+    }
+}
+fn hw_gate_decision(gate: u8) -> GateDecision {
+    evaluate_gate(&GateInputs { opt_in_present: false, boot_kicks: 0,
+        prev_boot_abrupt: false, ack_crash: false,
+        requested_gate: gate }).decision
+}
+'''
+
+
 def ampere_text(legacy_arm: str, deny_arm: str = (
     'klog::record(b"Evo4a", 1, 0, 0, 0);'
-)) -> str:
+), stage: str = STAGE_GOOD) -> str:
     return (
-        INTERLOCK_DEF
+        stage
+        + INTERLOCK_DEF
         + "\nfn dispatch(gate: u8) {\n"
         + "    match action_for_gate(gate) {\n"
         + legacy_arm
@@ -165,12 +191,67 @@ class SelectorAuditTests(unittest.TestCase):
         self.assertIn("SEMANTICS_MISSING_FILE", finding_ids(report))
         self.assertIn("AMPERE_MISSING_FILE", finding_ids(report))
 
+    def test_stage_not_exact_token_is_no_go(self):
+        stage = '''
+fn gate5_selector() -> Gate5Selector {
+    let Ok(buf) = (unsafe { load_driver_store_named(b"nvwin_g5_stage.txt") }) else {
+        return Gate5Selector::Disabled;
+    };
+    match buf.as_slice().first() {
+        Some(b'1') => Gate5Selector::RmOnly,
+        Some(b'2') => Gate5Selector::FullModeset,
+        _ => Gate5Selector::Disabled,
+    }
+}
+fn gate5_deny_dispatch() -> Gate5Disposition { Gate5Disposition::Disabled }
+fn hw_gate_decision(gate: u8) -> GateDecision {
+    evaluate_gate(&GateInputs { opt_in_present: false, boot_kicks: 0,
+        prev_boot_abrupt: false, ack_crash: false,
+        requested_gate: gate }).decision
+}
+'''
+        report = self.audit(
+            model_text(GOOD_MAPPING),
+            ampere_text(INTERLOCKED9_ARM, stage=stage))
+        self.assertFalse(report["ok"])
+        self.assertIn("STAGE_NOT_EXACT_TOKEN", finding_ids(report))
+
+    def test_stage_missing_is_no_go(self):
+        report = self.audit(
+            model_text(GOOD_MAPPING),
+            ampere_text(INTERLOCKED9_ARM, stage=""))
+        self.assertFalse(report["ok"])
+        self.assertIn("STAGE_MISSING", finding_ids(report))
+
+    def test_stage_dispatch_violation_is_no_go(self):
+        stage = STAGE_GOOD.replace(
+            "Gate5Disposition::Denied { stage, permit: G5MutationPermit::consult(stage) }",
+            "Gate5Disposition::Denied { stage, permit: G5MutationPermit::consult(stage) };\n"
+            "            self.ampere_evo_gates();")
+        report = self.audit(
+            model_text(GOOD_MAPPING),
+            ampere_text(INTERLOCKED9_ARM, stage=stage))
+        self.assertFalse(report["ok"])
+        self.assertIn("STAGE_ARM_VIOLATION", finding_ids(report))
+
+    def test_stage_permit_granted_is_no_go(self):
+        stage = STAGE_GOOD.replace(
+            "opt_in_present: false", "opt_in_present: true")
+        report = self.audit(
+            model_text(GOOD_MAPPING),
+            ampere_text(INTERLOCKED9_ARM, stage=stage))
+        self.assertFalse(report["ok"])
+        self.assertIn("STAGE_PERMIT_GRANTED", finding_ids(report))
+
     def test_real_tree_schema_only(self):
         report = audit_source(ROOT)
-        for key in ("ok", "d2_clear", "digit_semantics", "findings"):
+        for key in ("ok", "d2_clear", "digit_semantics", "findings",
+                    "stage_clear", "stage_selector"):
             self.assertIn(key, report)
         self.assertEqual(
             report["digit_semantics"].get("5"), "DpTrainingDenied")
+        self.assertEqual(
+            report["stage_selector"].get("token_1"), "RmOnly")
 
 
 class CliTests(unittest.TestCase):

@@ -280,6 +280,28 @@ class Gate5SplitTests(unittest.TestCase):
         self.assertTrue(
             report["result"]["training_sub_evidence"]["present"])
 
+    def test_5a_without_journal_strictly_capped(self):
+        report = decode_gate_evidence(
+            GATE1_OK
+            + "EvoHeadLk a=0x00000100 b=0x00000064 c=0x1 d=0x0\n"
+            + "G5Deny a=0x1 b=0x1 c=0x0 d=0x0\n",
+            expect="5a")
+        self.assertEqual(report["overall"], "WARN")
+        self.assertNotEqual(report["result"]["verdict"], "PASS")
+        reasons = " ".join(report["result"]["reasons"])
+        self.assertIn("without the journal", reasons)
+        self.assertIn("stage 1 selected and denied", reasons)
+        sub = report["result"]["training_sub_evidence"]
+        self.assertEqual(sub["g5deny_last_stage_code"], 1)
+        self.assertFalse(sub["journal_present"])
+
+    def test_5a_with_journal_still_never_passes(self):
+        report = decode_gate_evidence(TRAINING_LOG, expect="5a")
+        self.assertEqual(report["overall"], "WARN")
+        self.assertFalse(
+            report["result"]["training_sub_evidence"]
+            ["trained_aligned_proven"])
+
     def test_5b_without_training_flagged(self):
         report = decode_gate_evidence(GATE1_OK, expect="5b")
         self.assertEqual(report["overall"], "WARN")

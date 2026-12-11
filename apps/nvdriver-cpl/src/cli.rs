@@ -83,7 +83,7 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
             )
         }
         "policy" | "video" | "memory" | "bar-init" => Ok(offline_model_text(command)),
-        "taskmgr" => Ok(taskmgr_text()),
+        "taskmgr" => taskmgr_text(backend, filtered.get(1)),
         "display" => display(backend, &filtered[1..]),
         "profiles" => profiles(&filtered[1..], profile_file.as_deref()),
         "unlocks" => unlocks(backend, filtered.get(1)),
@@ -143,9 +143,19 @@ fn typed_json(
             command,
             &crate::gpu_status::offline_model_diagnostics(),
         )),
-        "taskmgr" => Ok(crate::json::taskmgr(
-            &crate::gpu_status::task_manager_diagnostics(),
-        )),
+        "taskmgr" => {
+            if args.len() > 1 {
+                return Err("usage: taskmgr [ADAPTER_ID] [--json]".to_owned());
+            }
+            let adapter_id = resolve_adapter(backend, args.first())?;
+            let telemetry = backend.telemetry(adapter_id).map_err(display_error)?;
+            Ok(crate::json::taskmgr(
+                &crate::gpu_status::task_manager_diagnostics(),
+                adapter_id,
+                telemetry,
+                backend.is_mock(),
+            ))
+        }
         "display" => {
             if args.first().is_some_and(|arg| arg == "models") {
                 if args.len() != 1 {
@@ -342,10 +352,33 @@ fn vm_evidence(path: &str, kd_log_path: Option<&std::path::Path>) -> Result<Stri
         report.dma_completion_records
     ));
     output.push_str(&format!(
-        "  completion_missing: control_interrupt_enable={} vsync_event={} dma_completion={}\n",
+        "  completion_missing: control_interrupt_enable={} kd_vsync_timer_event={} dma_completion={}\n",
         report.control_interrupt_enable_calls == 0,
-        report.vsync_event_records == 0,
+        report.vsync_event_records == 0 && !report.full_wddm_mode,
         report.dma_completion_records == 0
+    ));
+    output.push_str(&format!(
+        "  full_wddm_mode={} KdVsync records={} KdVsync expectation={} (display-only timer; hardware VSync is not inferred)\n",
+        report.full_wddm_mode,
+        report.vsync_event_records,
+        if report.full_wddm_mode { "expected absent" } else { "mode-dependent" }
+    ));
+    let counters = &report.display_counters;
+    output.push_str(&format!(
+        "  ScanC samples={} latest={:?}; QcfC samples={} latest={:?}; PresHwQ rows={} latest={:?}\n",
+        counters.scan_c_records,
+        counters.scan_c,
+        counters.qcf_c_records,
+        counters.qcf_c,
+        counters.pres_hwq_records,
+        counters.pres_hwq_last
+    ));
+    output.push_str(&format!(
+        "  SetVis snapshots C={:?} D={:?} E={:?} I={:?} (throttled/cumulative; missing is inconclusive)\n",
+        counters.setvis_c,
+        counters.setvis_d,
+        counters.setvis_e,
+        counters.setvis_i
     ));
     output.push_str(&format!("  repeated_ddi_without_completion={} (heuristic; absence in a wrapped/uninstrumented log is not proof)\n", report.hang_signature));
     if report.hang_signature {
@@ -532,7 +565,7 @@ fn help() -> String {
         "  video                         show modeled NVENC/NVDEC/OFA capabilities",
         "  memory                        show synthetic VRAM/BAR1 layout examples",
         "  bar-init                      show a model cold-boot BAR/init plan summary",
-        "  taskmgr                       show modeled Task Manager data and unsupported N/A fields",
+        "  taskmgr [ADAPTER_ID]          show modeled WDDM data plus separate backend telemetry",
         "  vm-evidence FILE [--kd-log PATH] summarize klog plus optional kd.log text",
         "  display models                show synthetic EDID/VidPN/DP/readback model results",
         "  display [validate|check MODE] show CCD topology or validate a read-only mode plan",
@@ -578,18 +611,28 @@ fn offline_model_text(command: &str) -> String {
     }
 }
 
-fn taskmgr_text() -> String {
+fn taskmgr_text(
+    backend: &mut dyn GpuControlBackend,
+    adapter_arg: Option<&String>,
+) -> Result<String, String> {
+    let adapter_id = resolve_adapter(backend, adapter_arg)?;
+    let telemetry = backend.telemetry(adapter_id).map_err(display_error)?;
     let model = crate::gpu_status::task_manager_diagnostics();
     let mut output = format!(
-        "Task Manager data model ({})\n  Local-visible segment capacity: {} MiB; used/budget: N/A\n  Local-invisible model region: {} MiB; usage: N/A\n  Shared segment capacity: {} MiB; used/budget: N/A\n  Nodes: {} (model metadata; per-node utilization: N/A until submissions complete)\n",
+        "Task Manager data model ({})\n  Local-visible segment capacity: {} MiB; used/budget: N/A\n  Local-invisible model region: {} MiB; usage: N/A\n  Shared segment capacity: {} MiB; used/budget: N/A\n  Driver-caps node-count model: {}; shared-core node candidates: {} (candidate ordinals beyond the count are not advertised)\n  Per-node utilization: N/A until submissions complete\n",
         model.source,
         model.local_segment_capacity_bytes / (1024 * 1024),
         model.local_invisible_capacity_bytes / (1024 * 1024),
         model.shared_segment_capacity_bytes / (1024 * 1024),
+        model.advertised_node_count_model,
         model.node_names.len()
     );
     for (ordinal, name) in model.node_names.iter().enumerate() {
-        output.push_str(&format!("    Node {ordinal}: {name}; utilization: N/A\n"));
+        let advertised = ordinal < model.advertised_node_count_model;
+        output.push_str(&format!(
+            "    Node candidate {ordinal}: {name}; within driver-caps count: {}; utilization: N/A\n",
+            if advertised { "yes" } else { "no (model-only)" }
+        ));
     }
     output.push_str("  Adapter perfdata (N/A without live sensor data):\n");
     output.push_str(&format!(
@@ -606,7 +649,20 @@ fn taskmgr_text() -> String {
     output.push_str(
         "  All capacities and nodes are synthetic offline model inputs, not detected hardware.\n",
     );
-    output
+    output.push_str(&format!(
+        "  Backend telemetry for adapter {adapter_id:#x} ({}): total GPU utilization: {}; memory utilization: {}; encode utilization: {}; decode utilization: {}; VRAM used/total: {} / {} MiB; temperature: {} C; clocks: SM {} MHz, memory {} MHz\n  These backend fields are separate from WDDM per-engine node utilization and VidMm segment usage.\n",
+        if backend.is_mock() { "mock" } else { "adapter query" },
+        optional_u32(telemetry.gpu_util_pct),
+        optional_u32(telemetry.mem_util_pct),
+        optional_u32(telemetry.enc_util_pct),
+        optional_u32(telemetry.dec_util_pct),
+        optional_u32(telemetry.vram_used_mb),
+        optional_u32(telemetry.vram_total_mb),
+        optional_u32(telemetry.temp_c),
+        optional_u32(telemetry.sm_clock_mhz),
+        optional_u32(telemetry.mem_clock_mhz),
+    ));
+    Ok(output)
 }
 
 fn optional_u32(value: Option<u32>) -> String {
@@ -1356,6 +1412,37 @@ mod tests {
     }
 
     #[test]
+    fn vm_evidence_reports_counter_snapshots_and_full_wddm_vsync_expectation() {
+        let path =
+            std::env::temp_dir().join(format!("nvdriver-cpl-counters-{}.txt", std::process::id()));
+        let fixture = b"DdiCrDev a=0x0 b=0x0 c=0x0 d=0x0\nScanC a=0x400 b=0x100 c=0x8 d=0x0\nQcfC a=0x400 b=0x0 c=0x0 d=0x0\nPresHwQ a=0x1 b=0x2 c=0x3 d=0x4\nSetVisC a=0x3ff b=0x0 c=0x0 d=0x0\nSetVisD a=0x0 b=0x0 c=0x0 d=0x0\nSetVisE a=0x0 b=0x0 c=0x0 d=0x400\nSetVisI a=0x10 b=0x20 c=0x0 d=0x0\n";
+        std::fs::write(&path, fixture).expect("write counter fixture");
+        let mut backend = MockBackend::default();
+        let text = run(
+            &["vm-evidence".to_owned(), path.display().to_string()],
+            &mut backend,
+        )
+        .expect("text report");
+        assert!(text.contains("KdVsync expectation=expected absent"));
+        assert!(text.contains("ScanC samples=1"));
+        assert!(text.contains("SetVis snapshots"));
+        let json = run(
+            &[
+                "vm-evidence".to_owned(),
+                path.display().to_string(),
+                "--json".to_owned(),
+            ],
+            &mut backend,
+        )
+        .expect("JSON report");
+        assert!(json.contains("\"full_wddm_mode\":true"));
+        assert!(json.contains("\"kd_vsync_timer_expectation\":\"expected_absent\""));
+        assert!(json.contains("\"scan_c\":{\"records\":1,\"last\":[1024,256,8,0]}"));
+        assert!(json.contains("\"vsync_event\":false"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn vm_evidence_cli_accepts_optional_kd_log_and_reports_supplied_poll_totals() {
         let base = std::env::temp_dir();
         let dump = base.join(format!("nvdriver-cpl-hang-{}.txt", std::process::id()));
@@ -1878,8 +1965,26 @@ mod tests {
         assert!(taskmgr.contains("\"segments\":["));
         assert!(taskmgr.contains("local_invisible_model_region"));
         assert!(taskmgr.contains("\"nodes\":["));
+        assert!(taskmgr.contains("\"driver_caps_node_count_model\":6"));
+        assert!(taskmgr.contains("\"node_candidate_count\":8"));
+        assert!(taskmgr
+            .contains("\"ordinal\":5,\"name\":\"Video Encode\",\"within_driver_caps_count\":true"));
+        assert!(taskmgr
+            .contains("\"ordinal\":6,\"name\":\"Copy 1\",\"within_driver_caps_count\":false"));
         assert!(taskmgr.contains("\"perfdata\":{"));
         assert!(taskmgr.contains("\"runtime_utilization_available\":false"));
         assert!(taskmgr.contains("\"used_bytes\":null"));
+        assert!(taskmgr.contains("\"adapter_id\":1536"));
+        assert!(taskmgr.contains("\"source\":\"mock_backend\""));
+        assert!(taskmgr.contains("\"gpu_util_is_per_engine_vidsch\":false"));
+        assert!(taskmgr.contains("\"gpu_util_pct\":14"));
+
+        let text = run(&["taskmgr".to_owned()], &mut backend).unwrap_or_default();
+        assert!(text.contains("Driver-caps node-count model: 6"));
+        assert!(
+            text.contains("Node candidate 6: Copy 1; within driver-caps count: no (model-only)")
+        );
+        assert!(text.contains("Backend telemetry for adapter 0x600 (mock)"));
+        assert!(text.contains("total GPU utilization: 14"));
     }
 }

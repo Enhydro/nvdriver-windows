@@ -12,9 +12,11 @@
 //!   their specific model fixes land. The KMD selector-namespace guard runs
 //!   by default because the separate deny-only selector is now wired.
 
+use nv_win_core::gpu::display::dp_stream_params::{compute_dp_stream_watermark, DpStreamTiming};
 use nv_win_core::gpu::display::evo_channel_model::{
     IsoCtxDma, NotifierCtxDma, DMA_ACCESS_RDWR, DMA_TARGET_VRAM,
 };
+use nv_win_core::gpu::display::evo_core::FirstDpMode;
 use nv_win_core::gpu::display::evo_core::{DpRate, TrainedDpLink};
 use nv_win_core::gpu::display::evo_ctxdma_model::{ramht_context, ramht_hash};
 use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
@@ -182,6 +184,43 @@ fn guard_g52_route_protocol_reaches_sor_control_word() {
     let sor_a = value_of(&core_a, 0x300).expect("SOR_SET_CONTROL(0)");
     let sor_b = value_of(&core_b, 0x300).expect("SOR_SET_CONTROL(0)");
     assert_ne!(sor_a, sor_b, "DP_A and DP_B must differ in SOR control");
+}
+
+/// G5-3d stream transport and G5-2 head/SOR methods must describe the same
+/// EDID timing and RGB depth. Blank-symbol inputs are derived from that exact
+/// raster, and the encoded head clock/raster/blank coordinates are checked
+/// against it (`clc67d.h:691-695,829-840`; nouveau `disp.c:1607-1741`).
+#[test]
+fn g53d_dp_stream_matches_g52_head_clock_depth_and_blanking() {
+    let edid = edid_1080p60();
+    let mode = FirstDpMode::from_edid(&edid, CONFIG.trained_link).unwrap();
+    let raster = mode.timing;
+    let timing = DpStreamTiming {
+        pixel_clock_hz: u64::from(raster.pixel_clock_khz) * 1000,
+        surface_width: u32::from(raster.active_width),
+        raster_width: u32::from(raster.total_width),
+        bits_per_component: 8,
+        enhanced_framing: true,
+        increased_watermark: false,
+    };
+    let params = compute_dp_stream_watermark(&timing, 810_000_000, 4).unwrap();
+    assert_eq!(timing.bits_per_component * 3, 24);
+    assert_eq!(timing.raster_width - timing.surface_width, 280);
+    assert_eq!(u32::from(raster.total_height - raster.active_height), 45);
+    assert!(params.watermark > 0);
+    assert!(params.h_blank_sym > 0);
+    assert!(params.v_blank_sym > 0);
+
+    let (core, _) = encode(&CONFIG).unwrap();
+    assert_eq!(value_of(&core, 0x200c), Some(148_500_000));
+    assert_eq!(value_of(&core, 0x2004).unwrap() & 0xf0, 0x40);
+    assert_eq!(value_of(&core, 0x2064), Some(0x0465_0898)); // total raster 2200 x 1125
+    let blank_end = value_of(&core, 0x206c).unwrap();
+    let blank_start = value_of(&core, 0x2070).unwrap();
+    assert_eq!(blank_end & 0xffff, u32::from(raster.h_blank_end));
+    assert_eq!(blank_end >> 16, u32::from(raster.v_blank_end));
+    assert_eq!(blank_start & 0xffff, u32::from(raster.h_blank_start));
+    assert_eq!(blank_start >> 16, u32::from(raster.v_blank_start));
 }
 
 /// G5-2 (method stream) and G5-5 (`present_model::program_iso_params`) encode
@@ -637,4 +676,130 @@ fn y6_some_model_computes_dp_config_stream_watermark_and_symbols() {
         !hits.is_empty(),
         "no watermark/blank-symbol computation exists"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Review 4 (main 97c6c70): KMD safety batch, G5-3d calculator, permit slots.
+// ---------------------------------------------------------------------------
+
+fn stream_timing_1080p60() -> DpStreamTiming {
+    DpStreamTiming {
+        pixel_clock_hz: 148_500_000,
+        surface_width: 1920,
+        raster_width: 2200,
+        bits_per_component: 8,
+        enhanced_framing: true,
+        increased_watermark: false,
+    }
+}
+
+/// Z2 oracle: the nouveau arithmetic transcribed independently with u64 math
+/// (`nv50_sor_dp_watermark_sst`, `dispnv50/disp.c:1607-1741`), taking nouveau's own
+/// input unit: `outp->dp.link_bw` in **kB/s of payload per lane** (the rate
+/// table is `{810000, 540000, 270000, 162000}`, `nouveau_dp.c:130-150`), so
+/// `minRate = link_bw * 1000` = 540_000_000 for HBR2.
+fn nouveau_stream(link_bw_kbps: u64, lanes: u64) -> (u32, u32, u32) {
+    let (pclk, depth, surface, raster, pf) = (148_500_000u64, 24u64, 1920u64, 2200u64, 100_000u64);
+    let min_rate = link_bw_kbps * 1000;
+    let ratio = pclk * depth * pf / (8 * min_rate * lanes);
+    let wm_f = ratio * 64 * (pf - ratio) / pf;
+    let mut wm = 2 + (2 * (depth * pf / (8 * lanes)) + wm_f) / pf;
+    wm = wm.max(20);
+    let blanking = 3 * 8 * lanes + 3 * 8 * lanes + 3 * 8 * 4; // EF on
+    let nblc = blanking * pf / (8 * lanes);
+    let min_hblank = nblc * pclk / min_rate / pf + 12;
+    let hbs = ((raster - surface - min_hblank) * min_rate / pclk) as i64
+        - 1
+        - 3
+        - match lanes {
+            1 => 9,
+            2 => 6,
+            _ => 3,
+        };
+    let vbs = ((surface - 40) * min_rate / pclk) as i64
+        - 1
+        - match lanes {
+            1 => 39,
+            2 => 21,
+            _ => 12,
+        };
+    (wm as u32, hbs.max(0) as u32, vbs.max(0) as u32)
+}
+
+/// Z2 guard: with nouveau's unit (`minRate` = payload bytes/s per lane, 5.4e8 for
+/// HBR2) the G5-3d calculator is a faithful port of the C arithmetic.
+#[test]
+fn guard_dp_stream_calculator_matches_nouveau_with_nouveau_units() {
+    for (link_bw_kbps, lanes) in [(540_000u64, 1u64), (540_000, 4), (810_000, 4), (270_000, 4)] {
+        let want = nouveau_stream(link_bw_kbps, lanes);
+        let got = compute_dp_stream_watermark(
+            &stream_timing_1080p60(),
+            link_bw_kbps * 1000,
+            lanes as u32,
+        )
+        .expect("1080p60 fits");
+        assert_eq!(
+            (got.watermark, got.h_blank_sym, got.v_blank_sym),
+            want,
+            "link_bw {link_bw_kbps} kB/s x{lanes}"
+        );
+    }
+    // Hand check, HBR2 x1: 264 blank px * 3.636 sym/px - 13 = 947; vblank 6796.
+    assert_eq!(nouveau_stream(540_000, 1), (20, 947, 6796));
+}
+
+/// Z2: G5-3d's pinned "hand-verified" vectors pass the **line rate in bits/s**
+/// (`5_400_000_000` for HBR2) as `link_rate_hz_per_lane`, i.e. 10x nouveau's
+/// `minRate`. The results (`9732` hBlankSym, `68323` vBlankSym) are physically
+/// impossible: horizontal blanking is 280 px = 1018 link symbols per lane at
+/// HBR2, and a line is only ~6981 symbols. The API field name does not state
+/// the unit, so the first consumer that passes the DPCD line rate programs a
+/// symbol count ten times too large into `DP_CONFIG_STREAM`. The calculator
+/// must either take nouveau's unit explicitly (kB/s or a DPCD rate code) or
+/// refuse values that exceed the blanking interval.
+#[test]
+fn z2_dp_stream_symbols_never_exceed_the_blanking_interval() {
+    // Symbols available per lane in the horizontal blanking interval at HBR2.
+    let h_blank_symbols_available = (2200u64 - 1920) * 540_000_000 / 148_500_000;
+    assert_eq!(h_blank_symbols_available, 1018);
+    // The unit the calculator's own tests treat as "HBR2".
+    let got = compute_dp_stream_watermark(&stream_timing_1080p60(), 5_400_000_000, 1);
+    match got {
+        Err(_) => {}
+        Ok(p) => assert!(
+            u64::from(p.h_blank_sym) <= h_blank_symbols_available,
+            "hBlankSym {} exceeds the {} symbols available in HBlank",
+            p.h_blank_sym,
+            h_blank_symbols_available
+        ),
+    }
+}
+
+/// Z1: the KMD permit maps the stage selector to `hw_gate`'s `requested_gate`
+/// (`RmOnly => 1`, `FullModeset => 2`, and the legacy digits 1-4 the same way)
+/// and `evaluate_gate` only ADVANCES when `requested == boot_kicks`. On a fresh
+/// boot (`boot_kicks == 0`) every slot above 0 is `OutOfOrder` even with the
+/// opt-in present, so once persistence is wired the first allowed request can
+/// only be slot 0, which no stage or digit maps to. The permit as designed can
+/// never `Allow` stage 1/2 or gate digits 1-4 on a fresh boot.
+#[test]
+#[ignore = "G5-7 Z1: permit slot mapping (stage 1/2, digits 1-4) is OutOfOrder at boot_kicks 0 even with opt-in"]
+fn z1_permit_slot_mapping_can_allow_the_first_stage_on_a_fresh_boot() {
+    for slot_for_stage in [1u8, 2u8] {
+        let r = evaluate_gate(&GateInputs {
+            opt_in_present: true,
+            boot_kicks: 0,
+            prev_boot_abrupt: false,
+            ack_crash: false,
+            requested_gate: slot_for_stage,
+        });
+        assert_eq!(
+            r.decision,
+            GateDecision::Allow,
+            "stage slot {slot_for_stage} can never be allowed on a fresh boot"
+        );
+    }
+    // The mapping under test is the one in the KMD source.
+    assert!(AMPERE_RS.contains("Gate5Selector::RmOnly => 1"));
+    assert!(AMPERE_RS.contains("Gate5Selector::FullModeset => 2"));
 }

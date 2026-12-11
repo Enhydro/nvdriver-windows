@@ -2,6 +2,9 @@
 #![forbid(unsafe_code)]
 
 use super::{evo_method_stream::WindowOwnership, evo_notifier::NotifierStatus};
+use core::num::NonZeroU16;
+
+pub const DEFAULT_POLL_BUDGET: u16 = 200;
 
 /// Full GSP-RM modesets use RmInternal. Direct observation describes Nouveau's
 /// non-GSP backend and requires evidence from its supervisor handler.
@@ -54,6 +57,19 @@ pub enum Event {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionFailure {
+    Notifier(super::evo_notifier::NotifierError),
+    Timeout,
+    TransportOrReadback,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionError {
+    Notifier(super::evo_notifier::NotifierError),
+    Sequence(SequenceError),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SequenceError {
     UnexpectedEvent,
 }
@@ -67,10 +83,31 @@ pub struct UpdateSequence {
     next_supervisor: Option<SupervisorStage>,
     core_finished: bool,
     put_published: bool,
+    poll_budget: u16,
+    polls_remaining: u16,
+    failure: Option<CompletionFailure>,
 }
 
 impl UpdateSequence {
     pub const fn new(ownership: WindowOwnership, backend: SupervisorBackend) -> Self {
+        Self::with_budget_value(ownership, backend, DEFAULT_POLL_BUDGET)
+    }
+
+    /// Construct a sequence with a strict maximum number of coherent notifier
+    /// snapshots per wait phase. No wall clock or sleeping is hidden here.
+    pub const fn with_poll_budget(
+        ownership: WindowOwnership,
+        backend: SupervisorBackend,
+        poll_budget: NonZeroU16,
+    ) -> Self {
+        Self::with_budget_value(ownership, backend, poll_budget.get())
+    }
+
+    const fn with_budget_value(
+        ownership: WindowOwnership,
+        backend: SupervisorBackend,
+        poll_budget: u16,
+    ) -> Self {
         Self {
             step: match ownership {
                 WindowOwnership::Unassigned => Step::ArmOwnershipNotifier,
@@ -82,6 +119,9 @@ impl UpdateSequence {
             },
             core_finished: false,
             put_published: false,
+            poll_budget,
+            polls_remaining: poll_budget,
+            failure: None,
         }
     }
 
@@ -96,6 +136,43 @@ impl UpdateSequence {
         }
     }
 
+    pub const fn failure(&self) -> Option<CompletionFailure> {
+        self.failure
+    }
+
+    /// Decode the actual four-dword DMA record and apply its status to the
+    /// current phase. A caller must provide a coherent DMA snapshot.
+    pub fn observe_core_record(&mut self, words: &[u32]) -> Result<Step, CompletionError> {
+        let state = match super::evo_notifier::decode_notifier(
+            super::evo_notifier::NotifierClass::C67dCore,
+            words,
+        ) {
+            Ok(state) => state,
+            Err(err) => {
+                self.record_failure(CompletionFailure::Notifier(err));
+                return Err(CompletionError::Notifier(err));
+            }
+        };
+        self.observe(Event::CoreNotifier(state.status))
+            .map_err(CompletionError::Sequence)
+    }
+
+    /// Decode and apply the Window channel's actual four-dword DMA record.
+    pub fn observe_window_record(&mut self, words: &[u32]) -> Result<Step, CompletionError> {
+        let state = match super::evo_notifier::decode_notifier(
+            super::evo_notifier::NotifierClass::C67eWindow,
+            words,
+        ) {
+            Ok(state) => state,
+            Err(err) => {
+                self.record_failure(CompletionFailure::Notifier(err));
+                return Err(CompletionError::Notifier(err));
+            }
+        };
+        self.observe(Event::WindowNotifier(state.status))
+            .map_err(CompletionError::Sequence)
+    }
+
     pub fn observe(&mut self, event: Event) -> Result<Step, SequenceError> {
         use Event::*;
         use Step::*;
@@ -107,6 +184,11 @@ impl UpdateSequence {
                 return Err(SequenceError::UnexpectedEvent);
             }
             (step, Failure | Timeout) => {
+                self.failure = Some(if event == Timeout {
+                    CompletionFailure::Timeout
+                } else {
+                    CompletionFailure::TransportOrReadback
+                });
                 if self.put_published
                     || matches!(
                         step,
@@ -121,12 +203,15 @@ impl UpdateSequence {
             (ArmOwnershipNotifier, ActionSucceeded) => PublishOwnershipUpdate,
             (PublishOwnershipUpdate, ActionSucceeded) => {
                 self.put_published = true;
+                self.polls_remaining = self.poll_budget;
                 WaitOwnershipNotifier
             }
             (WaitOwnershipNotifier, CoreNotifier(NotifierStatus::Finished)) => {
                 ClearOwnershipNotifier
             }
-            (WaitOwnershipNotifier, CoreNotifier(_)) => WaitOwnershipNotifier,
+            (WaitOwnershipNotifier, CoreNotifier(_)) => {
+                self.pending_wait(Step::WaitOwnershipNotifier)
+            }
             (ClearOwnershipNotifier, ActionSucceeded) => VerifyOwnership,
             (VerifyOwnership, ActionSucceeded) => PrepareDpStream,
             (PrepareDpStream, ActionSucceeded) => ArmPairNotifiers,
@@ -135,10 +220,17 @@ impl UpdateSequence {
                 self.put_published = true;
                 PublishWindowUpdate
             }
-            (PublishWindowUpdate, ActionSucceeded) => WaitCoreNotifier,
+            (PublishWindowUpdate, ActionSucceeded) => {
+                self.polls_remaining = self.poll_budget;
+                WaitCoreNotifier
+            }
             (WaitCoreNotifier, CoreNotifier(status)) => {
                 self.core_finished |= status == NotifierStatus::Finished;
-                self.after_core_evidence()
+                if status == NotifierStatus::Finished {
+                    self.after_core_evidence()
+                } else {
+                    self.pending_wait(Step::WaitCoreNotifier)
+                }
             }
             (PublishWindowUpdate | WaitCoreNotifier, SupervisorHandled(stage))
                 if self.expected_supervisor() == Some(stage) =>
@@ -153,13 +245,39 @@ impl UpdateSequence {
                 self.after_core_evidence()
             }
             (ClearCoreNotifier, ActionSucceeded) => FinishDpStream,
-            (FinishDpStream, ActionSucceeded) => WaitWindowNotifier,
+            (FinishDpStream, ActionSucceeded) => {
+                self.polls_remaining = self.poll_budget;
+                WaitWindowNotifier
+            }
             (WaitWindowNotifier, WindowNotifier(NotifierStatus::Finished)) => VerifyScanout,
-            (WaitWindowNotifier, WindowNotifier(_)) => WaitWindowNotifier,
+            (WaitWindowNotifier, WindowNotifier(_)) => self.pending_wait(Step::WaitWindowNotifier),
             (VerifyScanout, ActionSucceeded) => Complete,
             _ => return Err(SequenceError::UnexpectedEvent),
         };
         Ok(self.step)
+    }
+
+    fn pending_wait(&mut self, wait_step: Step) -> Step {
+        if self.polls_remaining <= 1 {
+            self.failure = Some(CompletionFailure::Timeout);
+            if self.put_published {
+                Step::HoldForQuiescence
+            } else {
+                Step::Failed
+            }
+        } else {
+            self.polls_remaining -= 1;
+            wait_step
+        }
+    }
+
+    fn record_failure(&mut self, failure: CompletionFailure) {
+        self.failure = Some(failure);
+        self.step = if self.put_published {
+            Step::HoldForQuiescence
+        } else {
+            Step::Failed
+        };
     }
 
     fn after_core_evidence(&self) -> Step {
@@ -173,3 +291,6 @@ impl UpdateSequence {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -3,7 +3,7 @@ use super::*;
 use crate::gpu::display::dp_link_model::LinkRate;
 use crate::hw_gate::DenyReason;
 
-const HAPPY_DIGEST: u64 = 17862967898218945134;
+const HAPPY_DIGEST: u64 = 635708756351368045;
 const HAPPY_STEPS: usize = 25;
 
 fn happy_cfg() -> ModesetConfig {
@@ -46,8 +46,8 @@ fn happy_path_completes_with_trained_link_and_present() {
     assert!(!mode.interlaced);
     assert_eq!(rep.gate_decision, GateDecision::Allow);
     assert_eq!(rep.gate_new_counter, 1);
-    assert_eq!(rep.core_dwords, 40);
-    assert!(rep.window_dwords > 0);
+    assert_eq!(rep.core_dwords, evo_method_stream::CORE_DWORDS);
+    assert_eq!(rep.window_dwords, evo_method_stream::WINDOW_DWORDS);
     assert_eq!(rep.vblank, 1);
     assert_eq!(rep.rollback_len, 0);
     // Ordered stage actions appear in pipeline order.
@@ -86,9 +86,43 @@ fn happy_path_completes_with_trained_link_and_present() {
 #[test]
 fn happy_path_trace_digest_is_pinned() {
     let rep = run_modeset(&happy_cfg(), &ScriptedSink::success());
-    // Pinned after first green run; update only with a trace-order change.
+    // This changed from the old 40/20 simplified planner to G5-2's complete
+    // 68/68 method batches. The trace now includes hashes of those exact
+    // dwords, so a method payload change also moves the digest.
     assert_eq!(rep.trace_digest, HAPPY_DIGEST);
     assert_eq!(rep.trace.len, HAPPY_STEPS);
+}
+
+#[test]
+fn legacy_trace_pins_the_encoded_g5_method_dwords() {
+    let cfg = happy_cfg();
+    let rep = run_modeset(&cfg, &ScriptedSink::success());
+    let row = (0..rep.trace.len)
+        .filter_map(|i| rep.trace.get(i))
+        .find(|s| s.action == TraceAction::EvoPlanScanout)
+        .unwrap();
+    let mut owner = [0; evo_method_stream::OWNER_DWORDS];
+    let mut core = [0; evo_method_stream::CORE_DWORDS];
+    let mut window = [0; evo_method_stream::WINDOW_DWORDS];
+    let mut edid = [0; 128];
+    canonical_panel_edid(&mut edid);
+    let trained = TrainConfig {
+        rate: LinkRate::Hbr2,
+        lanes: 1,
+        fec: false,
+    };
+    encode_rehearsal_method_stream(
+        &cfg,
+        trained,
+        &edid,
+        cfg.surface_gpu_va,
+        &mut owner,
+        &mut core,
+        &mut window,
+    )
+    .unwrap();
+    assert_eq!(row.detail, method_dwords_digest(&core));
+    assert_eq!(row.expected, method_dwords_digest(&window));
 }
 
 #[test]
@@ -576,4 +610,241 @@ fn full_ladder_determinism_two_runs_identical() {
         Some(E2eStage::RmTrain),
     );
     assert_eq!(a, b);
+}
+
+#[test]
+fn full_ladder_stream_params_match_dp_stream_vectors() {
+    // HBR2x1 trained: G5-3d nouveau-unit vector (Z2-corrected; wm clamp 20).
+    let rep = run_full_ladder_e2e(&happy_cfg(), &ScriptedSink::success(), None);
+    assert_eq!(rep.outcome, E2eOutcome::Complete);
+    assert_eq!(rep.stream_watermark, 20);
+    assert_eq!(rep.stream_hblank_sym, 947);
+    assert_eq!(rep.stream_vblank_sym, 6796);
+}
+
+#[test]
+fn full_ladder_hbr3_sink_maps_and_streams() {
+    // bpp 36 forces the planner to HBR3x1; DpRate::Hbr3 must map (not
+    // only RBR/HBR2) and stream params must match the calculator.
+    let mut cfg = happy_cfg();
+    cfg.bpp = 36;
+    let rep = run_full_ladder_e2e(&cfg, &ScriptedSink::success(), None);
+    assert_eq!(rep.outcome, E2eOutcome::Complete);
+    assert_eq!(rep.trained.unwrap().rate, LinkRate::Hbr3);
+    let timing = crate::gpu::display::dp_stream_params::DpStreamTiming {
+        pixel_clock_hz: 148_500_000,
+        surface_width: 1920,
+        raster_width: 2200,
+        bits_per_component: 8,
+        enhanced_framing: true,
+        increased_watermark: false,
+    };
+    let want =
+        crate::gpu::display::dp_stream_params::compute_dp_stream_watermark(&timing, 810_000_000, 1)
+            .unwrap();
+    assert_eq!(rep.stream_watermark, want.watermark);
+    assert_eq!(rep.stream_hblank_sym, want.h_blank_sym);
+    assert_eq!(rep.stream_vblank_sym, want.v_blank_sym);
+}
+
+#[test]
+fn gate5a_only_stops_after_verify_with_no_evo() {
+    let rep = run_gate5a_only(&happy_cfg(), &ScriptedSink::success(), None);
+    assert_eq!(rep.outcome, E2eOutcome::Complete);
+    assert_eq!(
+        (rep.owner_dwords, rep.core_dwords, rep.window_dwords),
+        (0, 0, 0)
+    );
+    assert_eq!(rep.updates_finished, None);
+    assert_eq!(rep.notify_ops, 0);
+    assert!(!rep.flip_completed);
+    assert_eq!(rep.rollback, None);
+    let want_mask = ForwardStep::HwGateAllow.bit()
+        | ForwardStep::AllocRootCaps.bit()
+        | ForwardStep::AssignSor.bit()
+        | ForwardStep::DpCtrlTrain.bit()
+        | ForwardStep::ConfigStream.bit();
+    assert_eq!(rep.completed_mask, want_mask);
+    assert_eq!(rep.stream_hblank_sym, 947);
+}
+
+#[test]
+fn gate5a_only_failures_roll_back_clean_to_deny() {
+    let rep = run_gate5a_only(
+        &happy_cfg(),
+        &ScriptedSink::success(),
+        Some(E2eStage::RmTrain),
+    );
+    assert_eq!(
+        rep.outcome,
+        E2eOutcome::Failed {
+            stage: E2eStage::RmTrain
+        }
+    );
+    assert!(rep.gate_deny_after);
+    assert_eq!(
+        rep.rollback.unwrap().terminal,
+        gate5_rollback_model::Terminal::Clean
+    );
+    let rep = run_gate5a_only(
+        &ModesetConfig::panel_default(),
+        &ScriptedSink::success(),
+        None,
+    );
+    assert_eq!(
+        rep.outcome,
+        E2eOutcome::Failed {
+            stage: E2eStage::HwGateDeny
+        }
+    );
+    assert_eq!(rep.completed_mask, 0);
+    assert!(rep.gate_deny_after);
+}
+
+#[test]
+fn gate5_interleave_against_sim_sink_converges_with_eval() {
+    // [V] G5-3 interleave shape against the byte-level scripted sink:
+    // walk an AUX training plan over the real AUXCH wire format, run
+    // `dp_sink_eval` on every live status/adjust readback, and require
+    // trained-link agreement at the end. No `ScriptedSink` booleans: CR,
+    // EQ, lock, and align all come out of DPCD bytes.
+    use crate::gpu::display::dp_aux_train::{dp_aux_train_sequence, AuxTrainInputs, AuxTrainStep};
+    use crate::gpu::display::dp_sink_eval::{
+        decode_adjust_request, decode_lane_status, eval_cr_done, eval_eq_done, next_drive_levels,
+    };
+    use crate::gpu::display::dp_train_sequence::{dpcd_rate_code, LinkCaps};
+    use crate::gpu::display::sim_dp_sink::{SimDpSink, SinkProfile};
+    use nv_win_abi::rm_display_ctrl::{
+        DpAuxchCtrl, NV0073_CTRL_DP_AUXCH_CMD_REQ_READ, NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX,
+        NV0073_CTRL_DP_AUXCH_REPLY_ACK,
+    };
+    use nv_win_abi::Wire;
+
+    fn aux_read(sink: &mut SimDpSink, addr: u32, len: u8) -> [u8; 16] {
+        let req = DpAuxchCtrl {
+            subdevice: 0,
+            display_id: 0x800,
+            addr_only: false,
+            cmd: NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX | NV0073_CTRL_DP_AUXCH_CMD_REQ_READ,
+            addr,
+            data: [0u8; 16],
+            size: (len - 1) as u32,
+            reply: 0,
+            retry_ms: 0,
+        };
+        let mut rq = [0u8; 48];
+        req.encode(&mut rq).unwrap();
+        let mut rp = [0u8; 48];
+        sink.aux_transact(&rq, &mut rp).unwrap();
+        let rep = DpAuxchCtrl::decode(&rp).unwrap();
+        assert_eq!(rep.reply, NV0073_CTRL_DP_AUXCH_REPLY_ACK);
+        rep.data
+    }
+    fn aux_write(sink: &mut SimDpSink, addr: u32, bytes: &[u8]) {
+        let mut data = [0u8; 16];
+        let mut i = 0;
+        while i < bytes.len() && i < 16 {
+            data[i] = bytes[i];
+            i += 1;
+        }
+        let req = DpAuxchCtrl {
+            subdevice: 0,
+            display_id: 0x800,
+            addr_only: false,
+            cmd: NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX,
+            addr,
+            data,
+            size: (bytes.len() - 1) as u32,
+            reply: 0,
+            retry_ms: 0,
+        };
+        let mut rq = [0u8; 48];
+        req.encode(&mut rq).unwrap();
+        let mut rp = [0u8; 48];
+        sink.aux_transact(&rq, &mut rp).unwrap();
+    }
+
+    let plan = dp_aux_train_sequence(&AuxTrainInputs {
+        pixel_clock_khz: 148_500,
+        bpp: 24,
+        caps: LinkCaps {
+            max_rate: LinkRate::Hbr3,
+            max_lanes: 4,
+            fec: false,
+        },
+    })
+    .unwrap();
+    let mut sink = SimDpSink::new(SinkProfile::CleanHbr3x4);
+    let mut vs = [0u8; 4];
+    let mut pe = [0u8; 4];
+    let mut lanes = 0u8;
+    let mut cr_seen = false;
+    let mut eq_seen = false;
+    let mut eval_calls = 0u32;
+    let mut trained_ok = false;
+    let mut i = 0;
+    let mut visits = 0u32;
+    while i < plan.len && visits < 1000 {
+        visits += 1;
+        match plan.steps.get(i) {
+            Some(Some(step)) => match step {
+                AuxTrainStep::ReadCaps => {
+                    aux_read(&mut sink, 0x000, 16);
+                }
+                AuxTrainStep::WritePowerD0 => {
+                    aux_write(&mut sink, 0x600, &[0x01]);
+                }
+                AuxTrainStep::WriteLinkBw { rate } => {
+                    aux_write(&mut sink, 0x100, &[dpcd_rate_code(*rate)]);
+                }
+                AuxTrainStep::WriteLaneCount { lanes: l } => {
+                    lanes = *l;
+                    aux_write(&mut sink, 0x101, &[*l]);
+                }
+                AuxTrainStep::WritePattern { tps } => {
+                    aux_write(&mut sink, 0x102, &[*tps]);
+                }
+                AuxTrainStep::WriteLaneSetAll { vs: v, pe: p } => {
+                    let b = *v | (*p << 2);
+                    aux_write(&mut sink, 0x103, &[b, b, b, b]);
+                    vs = [*v; 4];
+                    pe = [*p; 4];
+                }
+                AuxTrainStep::ReadStatus { .. } => {
+                    let b = aux_read(&mut sink, 0x202, 3);
+                    let st = decode_lane_status(&[b[0], b[1], b[2]]);
+                    eval_calls += 1;
+                    if eval_cr_done(&st, lanes) {
+                        cr_seen = true;
+                    }
+                    if eval_eq_done(&st, lanes) {
+                        eq_seen = true;
+                    }
+                }
+                AuxTrainStep::ReadAdjust { .. } => {
+                    let b = aux_read(&mut sink, 0x206, 2);
+                    let req = decode_adjust_request(&[b[0], b[1]]);
+                    let _next = next_drive_levels(&req, lanes, vs, pe);
+                    eval_calls += 1;
+                }
+                AuxTrainStep::ExpectTrained { rate, lanes: l } => {
+                    assert_eq!(sink.trained_link(), Some((*rate, *l)));
+                    trained_ok = true;
+                    break;
+                }
+                AuxTrainStep::Fallback { .. } => {
+                    panic!("clean first-try must not fall back")
+                }
+                AuxTrainStep::Abort => {
+                    panic!("clean link must not abort")
+                }
+            },
+            _ => panic!("gap in plan at {}", i),
+        }
+        i += 1;
+    }
+    assert!(trained_ok, "plan walk must reach ExpectTrained");
+    assert!(cr_seen, "eval must observe CR during training");
+    assert!(eq_seen, "eval must observe EQ during training");
+    assert!(eval_calls >= 4);
 }

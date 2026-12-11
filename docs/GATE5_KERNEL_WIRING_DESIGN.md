@@ -38,9 +38,14 @@ Use a separate, exact-token file such as
 The new file is only a stage selector; it is not the safety permit. Before
 the first G5 state mutation, both stages acquire one shared
 `G5MutationPermit`. Its decision must combine the explicit opt-in, the
-persisted busy/crash lock, and a per-driver-load once-only latch. Missing
-opt-in, malformed state, stale `B` lock, unknown stage, or a failed
-readback denies the transaction. The existing `evo_kick_begin` cannot be
+persisted busy/crash lock, a per-driver-load once-only latch, and a
+separate persisted G5 stage-progress value. G5 progress is independent of
+the legacy EVO `boot_kicks` counter: stage 1 (RM-only) follows progress 0,
+and stage 2 (full modeset) follows a successfully completed stage 1. The
+KMD must use `hw_gate::evaluate_gate5`, never pass the G5 selector digit to
+`hw_gate::evaluate_gate`. Missing opt-in, malformed state, stale `B` lock,
+unknown stage, or a failed readback denies the transaction. The existing
+`evo_kick_begin` cannot be
 reused unchanged: it gates only the EVO kick and requires a currently
 active head to restore, while true gate 5 is a from-scratch transaction
 on an inactive head. `hw_gate::evaluate_gate` also cannot be treated as

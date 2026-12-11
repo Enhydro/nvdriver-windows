@@ -4,14 +4,14 @@
 
 Target: true gate 5 = a from-scratch 1920x1080@60 DP SST modeset on GA104 (displayId `0x800`, DP-A, HBR3-capable sink, untrained link, no active head), scanning out a driver surface with hardware-sourced vblank. Full WDDM, nothing faked.
 
-Reviewed trees: **review 1** `8a2b5c7` (findings D1–N3). **Review 2** `86baf4a` (G5-2/3/4/5/6/8 merged; cross-model findings X1–X9). **Review 3 (current, G5-7c)** `13c029e` = `main` with the first-modeset adaptation, G5-3b, G5-6b, G5-2c, G5-4c, G5-1 ctxdma/RAMHT, G5-9 runbook and the scanout ISO join merged. Review 3 is the authoritative status; the review-1 and review-2 tables are kept as history, with their current status in the "Review 3" status table.
+Reviewed trees: **review 1** `8a2b5c7` (findings D1–N3). **Review 2** `86baf4a` (G5-2/3/4/5/6/8 merged; cross-model findings X1–X9). **Review 3 (G5-7c)** `13c029e` = `main` with the first-modeset adaptation, G5-3b, G5-6b, G5-2c, G5-4c, G5-1 ctxdma/RAMHT, G5-9 runbook and the scanout ISO join merged. **Review 4 (current, G5-7d)** `97c6c70` = `main` with the KMD safety batch (`bd17b0d`), the Pi-2 e2e fixes (Y1–Y5, `3228db7`/`f0cb138`) and the G5-3d stream calculator (`48d3ce4`) merged. Review 4 is the authoritative status and go/no-go; the earlier tables are kept as history.
 
-**Headline: `git diff 86baf4a 13c029e -- kernel-wddm` is empty.** Every merge since review 2 is a pure model, test or document. The KMD is unchanged, so every KMD-side finding (D1, D2, K1–K4, N1's hard-coded instance memory) is still open, and none of the models is wired. A tripwire test (`tripwire_kmd_has_no_gate5_dispatcher_yet`) fails when the dispatcher from `GATE5_KERNEL_WIRING_DESIGN.md` lands, to force a re-review of the wired code.
+**Headline of review 3: `git diff 86baf4a 13c029e -- kernel-wddm` was empty.** Every merge since review 2 is a pure model, test or document. The KMD is unchanged, so every KMD-side finding (D1, D2, K1–K4, N1's hard-coded instance memory) is still open, and none of the models is wired. A tripwire test (`tripwire_kmd_has_no_gate5_dispatcher_yet`) fails when the dispatcher from `GATE5_KERNEL_WIRING_DESIGN.md` lands, to force a re-review of the wired code. **Review 4 headline: the KMD diff `13c029e..97c6c70` only removes or denies hardware writes; it enables none, and the Gate-5 dispatcher is still absent.** The e2e and calculator findings are in "Review 4" below.
 
 Regression tests, two files (guards pass; `#[ignore = "G5-7 …"]` defect tests **fail on the current tree**; each fix commit removes its own `#[ignore]`):
 
-- [`src/nvidia/tests/gate5_review.rs`](../src/nvidia/tests/gate5_review.rs): review 1, 6 guards + defects D1–D9. All 9 still fail on `13c029e`; their `#[ignore]` text now says which of them concern only the legacy `run_modeset`/`run_gate_ladder` rehearsal. Run with `-- --ignored`.
-- [`src/nvidia/tests/gate5_cross_model.rs`](../src/nvidia/tests/gate5_cross_model.rs): reviews 2–3. X1–X5, X7, X8 were fixed by their owners and are un-ignored guards; open defects are X6, N1, Y1–Y6. Run `cargo test -p nv-win-core --test gate5_cross_model -- --ignored`.
+- [`src/nvidia/tests/gate5_review.rs`](../src/nvidia/tests/gate5_review.rs): review 1, 6 guards + defects D1–D9. D1 and D2 were fixed by `bd17b0d` and are un-ignored (D2 is rewritten as `d2_gate9_legacy_update_path_is_closed`); D3–D9 target only the legacy `run_modeset`/`run_gate_ladder` rehearsal and stay ignored with that stated. Run with `-- --ignored`.
+- [`src/nvidia/tests/gate5_cross_model.rs`](../src/nvidia/tests/gate5_cross_model.rs): reviews 2–3. X1–X5, X7, X8 and Y1–Y6 were fixed by their owners and are un-ignored guards; open defects are N1, Z1, Z2 (X6 is now a presence check). Run `cargo test -p nv-win-core --test gate5_cross_model -- --ignored`.
 
 ## Gate numbering (read first)
 
@@ -156,7 +156,95 @@ Either way the KMD needs a **new** selector value (X6) and the model's `GATE4A_S
 - G5-2/G5-5 word agreement on the C67E surface words, 1024-byte alignment, format `0xe6`/`0xcf`.
 - G5-1 `evo_ctxdma_model` hash/context/size constants against nouveau (guard).
 
-## Go / no-go (G5-7c, main `13c029e`)
+## Review 4: status on `97c6c70` (G5-7d)
+
+### KMD diff audit (`git diff 13c029e 97c6c70 -- kernel-wddm`)
+
+Question asked: does anything in the diff **enable** a new hardware write? Answer: **no** `[A]`. Details:
+
+| Area | Result `[A]` |
+|---|---|
+| Gate-9 legacy EVO path (D2) | Deleted: `ampere_core_channel_legacy`, `ampere_window_channel`, `ampere_log_window_state`, `ampere_core_push_probe` no longer exist. Selector 9 now logs `LegacyExperimentDenied` and runs only the read-only probe tail. `d2_gate9_legacy_update_path_is_closed` passes `[V]`. |
+| Permit ordering | `ampere_display_probe` returns before the first RM allocation when an experimental selector (Probe / AllocateChannels / NopKick / LegacyBareUpdate) is not permitted. `ampere_evo_gates` is reached only after `evo_mutation_permit`. The permit consults `hw_gate::evaluate_gate` first, then `evo_kick_begin()` stays as the second layer (persisted `B` lock, once per load, active head). Deny logs `EvoSafe`. |
+| Permit semantics | `G5MutationPermit` is a **deny-all stub**: `hw_gate_decision` hard-codes `opt_in_present: false, boot_kicks: 0`. No code path can produce `Allow`. This is fail-closed, and it means the VM ladder is closed until persistence is wired (not a defect; see Z1 for the design problem behind it). |
+| Token parsing | `nvwin_evo_gate.txt` requires exactly one byte (`evo_gate()`: `bytes.len() == 1`). `nvwin_g5_stage.txt` matches the exact slices `[b'1']` and `[b'2']`; everything else (empty, `"1\n"`, `"01"`, `"3"`) is `Disabled`. No fail-open parse path found. A trailing newline from an editor therefore disables the stage (strict by design; document it in the runbook). |
+| New selector reach | The G5 selector is a distinct deny-only namespace (`x6_gate5_selector_is_a_distinct_deny_only_namespace` passes `[V]`). It does not alias the legacy digits. |
+| Aperture (D1) | `pb[40..44]` now writes `3` (`PHYS_PCI_COHERENT`). The site is behind the denied permit, so it is unreachable today. `d1` passes `[V]`. |
+| `dxgk.rs` | Comment-only SAFETY annotations (211 lines); no code change found. |
+| Error ordering / rollback | Denied selectors return before any allocation, so there is nothing to roll back. No new allocation was added. |
+| IRQL / locking | No new lock, wait or IRQL-sensitive call in the diff. The permit runs in `DxgkDdiStartDevice` (PASSIVE) like the code it guards. |
+| Still reachable (LOW) | Selector 0/5/unsupported/9 still run client/device/subdevice/display-common RM allocation plus read-only queries, which is more than the "gate 1 read-only" description implies. They are not EVO mutations, but they are RM writes. Worth listing in the runbook. |
+| Still open (KMD) | K2 (RPC reply aliasing), K3 (policy split), K4 (StartDevice budget), N3 (stale comment), N1 (`INST_VRAM = 0x0200_0000` hard-coded). |
+
+### Status of every finding
+
+| ID | Status on `97c6c70` | Evidence |
+|---|---|---|
+| D1 aperture | **Fixed** (aperture 3, unreachable today). | `d1` passes `[V]` |
+| D2 gate-9 bypass | **Fixed** (code deleted). | `d2_…closed` passes `[V]` |
+| D3/D9 mutating steps before the gate | **Fixed** in the e2e (gate = step 0) and in the KMD (`d9_hw_gate_denies_before_selector_mutations`). The legacy rehearsal is unchanged and stays ignored. | `y1`, `d9_…` pass `[V]` |
+| D4–D8 | Legacy rehearsal only; ignored with that stated. | — |
+| Y1–Y5 | **Fixed** by `f0cb138`; tests un-ignored and passing. | `y1`–`y5` `[V]` |
+| Y6 | **Partly fixed**: the calculator exists and is un-ignored, but its input unit is wrong (Z2) and the e2e does not call it (Z3). | `y6`, `z2` |
+| X6 | Resolved: separate exact-token namespace, implemented as deny-only. | `x6_…` passes `[V]` |
+| K1 | **Open**, now a design problem (Z1). | `z1` |
+| K2, K3, K4, N1, N3 | **Open** (KMD). | `n1` fails |
+| X9, OQ-2, OQ-3 | Unchanged from review 3. | — |
+
+### New findings (review 4)
+
+| # | Sev | Finding | Test |
+|---|---|---|---|
+| Z1 | MED (design) | `G5MutationPermit::consult` maps `RmOnly => requested_gate 1` and `FullModeset => 2`, and the legacy digits 1–4 map the same way. `hw_gate::evaluate_gate` only advances when `requested_gate == boot_kicks`, so on a fresh boot (`boot_kicks == 0`) every such request is `OutOfOrder` **even with the opt-in present**. Once persistence is wired, the permit can never `Allow` the first stage. The deny-all stub hides this today. The mapping must be changed (stage → slot 0 for 5a, slot 1 for 5b, or a separate gate-5 counter) before the permit is un-stubbed. | `z1` (ignored) |
+| Z2 | **HIGH** (latent) | The G5-3d calculator takes `link_rate_hz_per_lane`, and its tests and vectors pass the **bit rate** `5_400_000_000` for HBR2. Nouveau's `nv50_sor_dp_watermark_sst` uses `minRate = outp->dp.link_bw * 1000`, where `link_bw` is in kB/s of payload per lane (`{810000, 540000, 270000, 162000}`), so HBR2 is `540_000_000`. The pinned HBR2×1 vector `(20, 9732, 68323)` is 10x too large; with nouveau's unit the result is `(20, 947, 6796)`. 9732 hBlankSym exceeds the 1018 symbols that fit in 1080p60 horizontal blanking at HBR2. The arithmetic is correct: with nouveau's unit it matches an independent transcription (`guard_dp_stream_calculator_matches_nouveau_with_nouveau_units` passes `[V]` for HBR2×1/×4, HBR3×4, RBR×4). The defect is the unit and the pinned vectors. A caller passing the DPCD line rate would program ten times too many symbols into `DP_CONFIG_STREAM`. Fix: take nouveau's unit (kB/s or DPCD code), re-pin the vectors, and reject results that exceed the blanking interval. | `z2` (ignored) |
+| Z3 | MED (model) | `run_full_ladder_e2e` never calls `compute_dp_stream_watermark` or `DpConfigStreamParams::apply_stream_params`, so the e2e plan still carries `DP_CONFIG_STREAM` with zero fields. Y6 passes because "some model computes" the values, not because the e2e uses them. Wire it after Z2 is fixed. | — `[A]` |
+| Z4 | LOW (model) | The e2e still uses the tautological `hardware_vblank_latched(head8, hw_addr)` instead of the proven-latch path; `unwrap_or(0)` remains in the legacy rehearsal (lines for `head8`/dimensions). Neither is reachable from the KMD. | — `[A]` |
+
+### Verified correct on `97c6c70` (no action)
+
+- KMD safety batch: permit before first mutation, strict token parsing, legacy path deleted, aperture 3 `[A][V]`.
+- G5-3d arithmetic against nouveau, given nouveau's unit `[V]`.
+- Y1–Y5 e2e fixes: gate first, valid failure prefixes, head fail-closed, notifier proof, SOR route from readback `[V]`.
+
+## Go / no-go (G5-7d, main `97c6c70`)
+
+Replaces the review-3 table. Stage names as before. "Model" = offline pure-model readiness; "KMD" = state of `kernel-wddm`.
+
+| # | Criterion | 5a | 5b | Model | KMD | Blockers |
+|---|---|:-:|:-:|---|---|---|
+| 1 | Dedicated exact-token selector, no aliasing | req | req | done | **parser + deny-only; no dispatcher** | — |
+| 2 | Gate-9 legacy path removed | req | req | n/a | **done** | — |
+| 3 | One permit before the first mutation; deny ⇒ zero mutating calls | req | req | **GO** (e2e fixed) | stub, deny-all, ordering correct | **Z1** (slot mapping), persistence |
+| 4 | RM roots allocated empty | req | req | **GO** | not wired | — |
+| 5 | `ASSIGN_SOR` readback → route | req | req | **GO** | absent | — |
+| 6 | Single RM source trainer | req | req | **GO** | not wired | — |
+| 7 | `DP_CONFIG_STREAM` computed values | req | req | calculator exists, **wrong unit**; e2e does not use it | absent | **Z2**, Z3 |
+| 8 | Link verify + RM-owned rollback | req | req | **GO** | not wired | — |
+| 9 | Fail closed on bad head / SOR / window | req | req | **GO** in e2e | — | — |
+| 10 | No EVO channel / push buffer / UPDATE in 5a | req | n/a | **GO** | selector absent | dispatcher |
+| 11 | Push-buffer aperture 3 | n/a | req | **GO** | **fixed** (unreachable) | — |
+| 12 | Reserved instance memory; real ctxdma + RAMHT | n/a | req | **GO** | hard-coded `0x0200_0000` | N1 |
+| 13 | EVO methods from the G5-2 encoder | n/a | req | encoder **GO** | not wired | — |
+| 14 | UPDATE pair, notifier FINISHED proven before head arm | n/a | req | **GO** (Y4 fixed) `[V]` | absent | — |
+| 15 | Scanout surface pinned, one format | n/a | req | **GO** | not wired | — |
+| 16 | Hardware vblank (OQ-2 vector UNVERIFIED on GSP-RM) | n/a | req | models GO; e2e uses old latch | absent | OQ-2, Z4 |
+| 17 | No synthetic completion | n/a | req | GO | existing audit | — |
+| 18 | RPC hygiene, bounded StartDevice | req | req | n/a | **OPEN** | K2, K4 |
+| 19 | Rollback journal wired into Stop/TDR/D3 | req | req | **GO** (model) | absent | — |
+| 20 | Offline gate | req | req | **GO** | GO | — |
+| 21 | `HANDOFF.md` updated first; VFIO VM + KDNET; host never restarted | req | req | process | process | — |
+
+**Verdict 5a (RM-only link bring-up): NO-GO**, but closer: the KMD no longer has an unsafe bypass, and the model blockers shrank to Z2/Z3. Minimal remaining blockers, in order:
+
+1. **Z2 then Z3** (model): fix the calculator's unit and vectors; call it from the e2e and from the plan builder.
+2. **Z1** (design): fix the permit slot mapping, then wire the persisted opt-in and boot counter so `Allow` is reachable.
+3. **KMD dispatcher** for `nvwin_g5_stage.txt` stage 1 only, executing the G5-3b plan with the G5-6b journal and rollback, bounded and failing fast (K2, K4). The tripwire fails when it lands and forces a re-review.
+
+**Verdict 5b (EVO modeset + vblank): NO-GO**, behind 5a evidence. Additional blockers: N1 (reserved instance memory plus the verified ctxdma producer route), wiring the G5-2 encoder with handles that match the bound ctxdma objects (X9), the G5-4 vblank wiring with the OQ-2 probe validated first, and the proven-latch path in place of Z4. `[A]`
+
+The first VM-eligible run is still **5a**, after items 1–3. Everything before it is offline work.
+
+## Go / no-go (G5-7c, main `13c029e`, historical)
 
 Stage names follow `GATE_ESCALATION_RUNBOOK.md` §6 and `GATE5_KERNEL_WIRING_DESIGN.md`: gate 4a is a deny-only isolation proof and trains nothing; **5a** = RM-only link bring-up (no EVO channel, no UPDATE); **5b** = EVO modeset + scanout + hardware vblank (requires 5a evidence). "Model" = offline pure-model readiness; "KMD" = state of `kernel-wddm`.
 
@@ -194,7 +282,7 @@ Stage names follow `GATE_ESCALATION_RUNBOOK.md` §6 and `GATE5_KERNEL_WIRING_DES
 
 Everything above except the VM run itself is offline work. The first VM-eligible run is **5a**, after items 1–3.
 
-## Sibling ticket status (merged-code view, `13c029e`)
+## Sibling ticket status (merged-code view, `13c029e`, historical; see Review 4 for current)
 
 | Ticket | State | Review-3 verdict |
 |---|---|---|
@@ -206,5 +294,16 @@ Everything above except the VM run itself is offline work. The first VM-eligible
 | G5-6 / G5-6b rollback + journal | merged | Forward order now correct (gate first, RM-only). Its consumer (the e2e) does not follow it (Y1, Y2). Unwired. |
 | G5-8 / G5-9 runbook | merged | Adopts the deny-only 4a and 5a/5b staging; selector design resolves X6 on paper. |
 | `first_modeset_model` adaptation | merged | Legacy rehearsal unchanged (D3–D9 shape); new `run_full_ladder_e2e` uses the real builders but has Y1–Y5. |
+
+## G5-2 follow-up status (local work based on main `97c6c70`)
+
+| Finding | Update | Evidence |
+|---|---|---|
+| D4/D5/W1 legacy `run_modeset` path | Routed the GA104 rehearsal through `evo_method_stream::encode_1080p60`; enabled regression guards check head bounds, format/fetch bounds, point-in, CSC, composition, ISO and notifier methods. The 68/68 method arrays replace the reduced `scanout_plan` output in this rehearsal. | `gate5_review.rs` D4/D5/W1 `[V]` |
+| V1 trace digest | `EvoPlanScanout` trace payload now carries FNV-1a hashes of each complete method array. The golden EVO vector is unchanged; the trace pin changed because its payload now includes actual methods. | `first_modeset_model::tests::legacy_trace_pins_the_encoded_g5_method_dwords` `[V]` |
+| UPDATE completion | `UpdateSequence` now decodes raw Core/Window notifier snapshots, has explicit per-wait poll budgets and classifies malformed record, timeout and transport/readback failures. Any uncertain completion after PUT holds resources for quiescence. | `evo_update_sequence/tests.rs` `[V]` |
+| G5-3d vs G5-2 timing | Added a cross-model guard connecting DP stream clock/depth/blanking inputs with the encoded C67D head pixel clock and EDID raster/blank coordinates. | `gate5_cross_model::g53d_dp_stream_matches_g52_head_clock_depth_and_blanking` `[V]` |
+
+The separate `evo_bringup::ValidatedScanout` transaction still accepts the legacy reduced `ModeTiming`/surface shape and lacks the trained-lane and ownership inputs needed to substitute `FirstModeset` safely. The new first-modeset rehearsal no longer consumes that path. Wiring the runtime sequencer to G5-2 remains open; no guessed link rate or fabricated ctxdma descriptor was added.
 
 Each sibling must be re-reviewed when its status changes. When the KMD dispatcher lands, the tripwire test fails; re-run this review against the wired code first.

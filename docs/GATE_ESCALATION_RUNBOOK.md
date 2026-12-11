@@ -1,11 +1,12 @@
-# Staged Hardware-Escalation Runbook (Gates 1 → 2 → 3 → 4a deny-only → 5a/5b (true, proposed))
+# Staged Hardware-Escalation Runbook (Gates 1 → 2 → 3 → 4a deny-only → 5a/5b (true, deny-only today))
 
 **[A]** Protocol specification only (2026-12-11, ticket G5-8;
 updated after the host-crash follow-up: 4a deny-only is final,
-gate 5 (true) split as proposed 5a (RM training) / 5b (modeset),
-plus §2.1a host-stability and §2.1b dirty-disk preconditions;
-reconciled with G5-5/G5-6/G5-7 on main (X6 digit namespaces, D2,
-journal rollback). No VM
+gate 5 (true) split as 5a (RM training) / 5b (modeset) with a
+live exact-token stage selector (deny-only today), plus §2.1a
+host-stability and §2.1b dirty-disk preconditions; reconciled
+with G5-5/G5-6/G5-7 and the G5 kernel wiring design on main
+(X6 digit namespaces, D2 retired, journal rollback). No VM
 was launched, no guest was touched, and no gate below was run to
 write this document. Every command is paste-ready for the operator
 and the user; every expected value is cited to its source in this
@@ -50,7 +51,7 @@ is always the user's action (§2.3). Digit meanings on this tree:
 | 4 | Gate 2 + NOP **and bare UPDATE** (`LegacyBareUpdate`; **MUTATING** display-engine kick) | legacy — **never 4a**, never write `4` for 4a |
 | 5 | on deny-only builds: `DpTrainingDenied` (no executor) | Gate 4a (deny-only builds only) |
 | 6–8 | unsupported on deny-only builds (fail closed); bare-UPDATE path on this tree | legacy — do not use |
-| 9 | legacy experiment: Core+Window UPDATE **without** the `evo_kick_begin` interlock (G5-7 finding D2, NO-GO) | **never write `9`**; see §2.1 D2 precondition |
+| 9 | `LegacyExperimentDenied` (retired, fail-closed; formerly the D2 bare-UPDATE path) | **never write `9`**; §2.1 audit pins this |
 
 **[A] X6 namespace warning (G5-7): gate numbers alias across
 three namespaces — only the first is ever written to the guest
@@ -64,10 +65,12 @@ file.** Model-internal numbers must never be copied into
 | `hw_gate` slot (model only) | kick-count slot 4 (`GATE4A_SLOT`, `OutOfOrder` on fresh boot) | kick-count slot 5 | `first_modeset_model.rs:63`, `hw_gate.rs` |
 
 **[A]** An operator following G5-3 vocabulary ("write 4 for
-gate 4a") would arm a bare display UPDATE on the KMD. The 5a/5b
-selectors (§6) must be new, non-aliasing values chosen outside
-all three namespaces; until they exist, digit `5` remains the
-deny-only stub and digits 4/9 remain forbidden.
+gate 4a") would arm a bare display UPDATE on the KMD. X6 is
+resolved by a **separate exact-token stage file**
+(`nvwin_g5_stage.txt`: `1`=5a, `2`=5b — §1/§6), outside all
+three namespaces above; its `1`/`2` are not legacy digits.
+Digit `5` remains the deny-only 4a stub and digits 4/9 remain
+forbidden writes.
 
 **[A]** Two consequences the operator must not miss:
 
@@ -79,9 +82,10 @@ deny-only stub and digits 4/9 remain forbidden.
    in HANDOFF (§2.2) must be a tree containing
    `src/nvidia/src/gpu/display/evo_gate_model.rs`; on any other
    build, digit 5 submits the bare UPDATE path. Gate 5 (true)
-   has **no KMD executor and no assigned digit** on either tree:
-   it exists today only as the pure offline rehearsal in
-   `first_modeset_model` ([FIRST_MODESET_MODEL.md](FIRST_MODESET_MODEL.md)).
+   has **no KMD executor yet**: its selector is the separate
+   exact-token stage file (§1/§6, deny-only today) and the
+   training/modeset work exists only as offline models
+   ([FIRST_MODESET_MODEL.md](FIRST_MODESET_MODEL.md)).
 2. **[A] Gate 2 allocation resets firmware window 0 and the
    monitor went black in run #84** (comment at
    `ampere.rs:30`). Gates 2+ boots must be run with the §2.4
@@ -91,13 +95,14 @@ deny-only stub and digits 4/9 remain forbidden.
 
 **[A]** The real ladder is **1 → 2 → 3 → 4a (deny-only) → 5a →
 5b**: gate 4a is an isolation proof, not a training step. Gate
-5 (true) is the umbrella for the remaining work, split as
-**proposed** staging (G5-7 recommendation, §6): **5a** is
-RM-only link bring-up (`ASSIGN_SOR`, `DP_CTRL` train,
-`DP_CONFIG_STREAM`, verify, undo — no EVO channel allocation,
-no UPDATE) and **5b** is the EVO modeset. Neither 5a nor 5b has
-a KMD selector or executor today; both are documented here as a
-proposal only — **do not enable anything**. AUX writes alone
+5 (true) is the umbrella for the remaining work, split per
+G5-7's recommendation (§6): **5a** is RM-only link bring-up
+(`ASSIGN_SOR`, `DP_CTRL` train, `DP_CONFIG_STREAM`, verify,
+undo — no EVO channel allocation, no UPDATE) and **5b** is the
+EVO modeset. Both stages now have a selector (exact-token
+`nvwin_g5_stage.txt`, §1) but **no executor — dispatch is
+deny-only today** (`G5Deny` records, §6); selecting a stage
+proves denial, never training. AUX writes alone
 cannot train the link: DP training is an RM source-side
 sequence (Display Common controls such as `DP_CTRL` /
 `DP_AUXCH_CTRL` / `DP_GET_LINK_CONFIG`, audited as mutating
@@ -112,22 +117,23 @@ kick, or UPDATE, and training lives in 5a.
 
 **[A]** The ladder is strict: a step may start only after the
 previous step's verdict (§7 decoder + §8 bookkeeping) is recorded
-in HANDOFF. Gate 4a requires gate 3 recorded; 5a (proposed)
-requires gate 4a recorded as deny-confirmed `[VM]` on the exact
-build lineage (§6) — there is no separate gate-4a training PASS
-to require, because 4a by design trains nothing; 5b (proposed)
-requires 5a evidence first.
+in HANDOFF. Gate 4a requires gate 3 recorded; 5a requires
+gate 4a recorded as deny-confirmed `[VM]` on the exact build
+lineage (§6) — there is no separate gate-4a training PASS to
+require, because 4a by design trains nothing; 5b requires 5a
+evidence first.
 
 ## 1. Selector files (exact contents and locations)
 
-**[A]** All three files live in `\SystemRoot\System32\drivers\`,
+**[A]** All selector files live in `\SystemRoot\System32\drivers\`,
 are read by first byte only (`load_driver_store_named`), and are
 written by the operator over SSH **before** the user restarts the
 guest. Write exactly one byte, no newline assumptions, no BOM.
 
 | Guest file | Content for the step | Read by |
 |---|---|---|
-| `C:\Windows\System32\drivers\nvwin_evo_gate.txt` | `1` / `2` / `3` per step, `5` for gate 4a on deny-only builds only; absent means 0 (off); 5a/5b digits TBD by amendment (new non-aliasing values, §6) — never `4` or `9` | `evo_gate()` at GSP boot |
+| `C:\Windows\System32\drivers\nvwin_evo_gate.txt` | `1` / `2` / `3` per step, `5` for gate 4a on deny-only builds only; absent means 0 (off) — never `4` or `9` | `evo_gate()` at GSP boot |
+| `C:\Windows\System32\drivers\nvwin_g5_stage.txt` | exact single token `1` = 5a (RM-only), `2` = 5b (full modeset); absent/anything else (incl. extra bytes) = Disabled; deny-only today | `gate5_selector()` at GSP boot |
 | `C:\Windows\System32\drivers\nvwin_evo_kick_ok.txt` | `1` required for gate 3; **absent for gates 1, 2, 4a** | `evo_kick_begin()` gate ≥ 3 only |
 | `C:\Windows\System32\drivers\nvwin_evo_lock.txt` | absent or `D` before a kick; driver writes `B` before / `D` after | `evo_kick_begin()` / `evo_kick_end()` |
 
@@ -167,9 +173,10 @@ void). The `timeout 1800s` bound is the outer guard only; the
 script's own gate is authoritative.
 
 **[A] D2 precondition (blocks any VM run, G5-7):** digit `9`
-reaches `ampere_core_channel_legacy`, which kicks Core+Window
-UPDATE **without** the `evo_kick_begin` interlock
-([GATE5_READINESS_REVIEW.md](GATE5_READINESS_REVIEW.md) D2). The
+formerly reached `ampere_core_channel_legacy` (Core+Window
+UPDATE without the `evo_kick_begin` interlock,
+[GATE5_READINESS_REVIEW.md](GATE5_READINESS_REVIEW.md) D2); on
+current trees it is retired to `LegacyExperimentDenied`. The
 check is a command, run against the exact source tree being
 deployed (read-only):
 
@@ -180,13 +187,14 @@ python3 tools/vmrun/selector_audit.py --root . \
 ```
 
 **[A]** The audit pins digit semantics against
-`evo_gate_model.rs` (§0 X6 table) and proves the
-`LegacyExperiment` dispatch arm is absent or dominated by
-`evo_kick_begin()` with a real interlock definition; it also
-checks the `DpTrainingDenied` arm stays deny-only. On current
-trees it honestly reports NO-GO (`D2_BARE_LEGACY`) — that is the
-expected result until the KMD removes or interlocks the digit-9
-path, and it blocks every step in this runbook. Record the
+`evo_gate_model.rs` (§0 X6 table), proves the digit-9 path is
+retired/interlocked (D2), checks the `DpTrainingDenied` arm
+stays deny-only, and verifies the stage selector is exact-token
+with a deny-only dispatch (§6). **On current main it passes**
+(`ok=true`, `d2_clear=true`, `stage_clear=true` — digit 9 maps
+to `LegacyExperimentDenied` with no legacy dispatch arm); a
+NO-GO verdict on the deployed tree blocks every step in this
+runbook. Record the
 artifact hash in HANDOFF (§2.2); the decoder consumes it as a
 hard stop (§7). The gate file must never contain `9` (or `4`)
 in any run; verify by read-back (§2.5 copies) every run.
@@ -418,6 +426,7 @@ ssh -F ~/VMs/ssh/config vm-target \
 scp -F ~/VMs/ssh/config vm-target:'C:\Windows\System32\drivers\nvwin_evo_gate.txt' ./gate.txt
 scp -F ~/VMs/ssh/config vm-target:'C:\Windows\System32\drivers\nvwin_evo_kick_ok.txt' ./kick.txt
 scp -F ~/VMs/ssh/config vm-target:'C:\Windows\System32\drivers\nvwin_evo_lock.txt' ./lock.txt
+scp -F ~/VMs/ssh/config vm-target:'C:\Windows\System32\drivers\nvwin_g5_stage.txt' ./stage.txt
 scp -F ~/VMs/ssh/config vm-target:'C:\Windows\Temp\nvwin_evo_klog.txt' ./nvwin_evo_klog.txt
 scp -F ~/VMs/ssh/config vm-target:'C:\Windows\Temp\nvwin_klog.txt' ./nvwin_klog.txt
 scp -F ~/VMs/ssh/config vm-debugger:'C:\kd.log' ./kd.log
@@ -569,7 +578,7 @@ denial, any ring-error code, lock `B`, or hard stop. Rollback:
 and never clear a `B` lock without a HANDOFF-recorded human
 decision.
 
-## 6. Gate 4a — deny-only isolation, then 5a/5b (proposed, not enabled)
+## 6. Gate 4a — deny-only isolation, then 5a/5b (selector live, deny-only today)
 
 ### Gate 4a (selector digit `5`, deny-only builds only)
 
@@ -594,7 +603,7 @@ relabeled).
 **[A]** Why deny-only is the *final* form of 4a, not a placeholder:
 AUX writes alone cannot train the link (§0). Training needs the
 RM source-side sequence and its trained+aligned readback, which
-belong in proposed 5a below — so there is no future
+belong in 5a below — so there is no future
 "AUX-only training executor" to wait for, and no 4a PASS beyond
 deny-confirmation may ever be claimed, in any tag. The training
 acceptance bar itself (trained+aligned on every active lane,
@@ -602,30 +611,61 @@ payload covering 1920×1080@60 at 24 bpp = 3564 Mbps, from
 [FIRST_MODESET_MODEL.md](FIRST_MODESET_MODEL.md)) applies to 5a,
 after which 5b may allocate/kick/UPDATE.
 
-### Gate 5 (true) umbrella — proposed 5a/5b staging (do not enable)
+### Gate 5 (true) umbrella — 5a/5b stages (selector live, deny-only today)
 
-**[A] Gate 5 (true) is not runnable on any current build, and
-5a/5b below are a proposal, not an enablement.** There is no KMD
-executor and no assigned selector digit; the merged models
-(G5-2 method stream, G5-3 RM sequence, G5-4 latched vblank,
-G5-5 scanout session, G5-6 rollback) plus the full-ladder e2e
-rehearsal (`run_full_ladder_e2e`, offline `[V]` only) are pure
-models — nothing in `kernel-wddm` issues the G5-3 plan. Do not
-improvise a digit (digit `5` only denies — that is 4a; digits
-`4`/`9` are forbidden by §0/§2.1). The protocol below is the
-pre-committed bar a future executor must meet, using G5-7's
+**[A] The stage selector is live; no stage has an executor.**
+`gate5_selector()` reads `nvwin_g5_stage.txt` by exact
+single-token match (`[b'1']` → RmOnly/5a, `[b'2']` →
+FullModeset/5b, anything else → Disabled) and
+`gate5_deny_dispatch()` returns Denied for every selected stage
+today — the shared permit still constructs deny
+(`opt_in_present: false`; persisted opt-in/lock/counter and the
+journal are not wired). Selecting a stage therefore **proves
+denial only**: expect one `G5Deny` record (`a` = stage code
+1/2, `b` = reason code: 0 Allow, 1 NoOptIn — the only code
+reachable today — 2 NeedAckCrash, 3 OutOfOrder, 4
+CounterSaturated) and no training/modeset evidence. The merged
+models (G5-2…G5-6, full-ladder e2e) remain offline `[V]`; nothing
+in `kernel-wddm` issues the G5-3 plan yet. The protocol below is
+the pre-committed bar a future executor must meet, using G5-7's
 recommended split ([GATE5_READINESS_REVIEW.md](GATE5_READINESS_REVIEW.md),
-"What gate 4a means now", option 2).
+"What gate 4a means now", option 2) and the wiring design
+([GATE5_KERNEL_WIRING_DESIGN.md](GATE5_KERNEL_WIRING_DESIGN.md)).
 
-**[A]** Umbrella preconditions, all mandatory before either 5a
-or 5b may be enabled by a future amendment: (a) gate 4a recorded
+**[A]** Stage-file commands (guest, elevated PowerShell; exact
+one byte, no newline/BOM — extra bytes silently read as
+Disabled, so read back and record the byte count):
+
+```powershell
+# Select 5a (RM-only) / 5b (full modeset) — deny-only today:
+Set-Content -NoNewline -Path C:\Windows\System32\drivers\nvwin_g5_stage.txt -Value '1'
+# Remove stage selection (Disabled at next boot):
+Remove-Item C:\Windows\System32\drivers\nvwin_g5_stage.txt
+# Verify exact token before asking the user to restart:
+(Get-Item C:\Windows\System32\drivers\nvwin_g5_stage.txt).Length
+Format-Hex C:\Windows\System32\drivers\nvwin_g5_stage.txt
+```
+
+**[A]** The stage file is read once at GSP boot like the legacy
+gate file: changing it takes effect at the next **user** restart
+(§2.3). Rollback for a stage boot is: remove the stage file
+(and kick file), then either §2.4 disable-device (no restart,
+Basic Display) or the user restart block — in that order of
+preference. A stage file containing anything but exactly `1`
+or `2` is a hard stop for evidence purposes (expected `G5Deny`
+absent ⇒ the boot proves nothing about stages).
+
+**[A]** Umbrella preconditions, all mandatory before a future
+executor may replace deny-only dispatch: (a) gate 4a recorded
 as deny-confirmed `[VM]` on the exact build lineage (isolation
-only — §0; there is no 4a training PASS); (b) D2 clear (§2.1)
-and the executor commit passes the offline gate (§2.1 including
-§2.1a/§2.1b); (c) **new non-aliasing selector value(s)** chosen
-outside the KMD/`RmGate`/`hw_gate`-slot namespaces (§0 X6), the
-model `GATE4A_SLOT` removed or renamed in the same change, and
-the semantics amended into §0/§1 first; (d) order discipline
+only — §0; there is no 4a training PASS); (b) selector audit
+passes (§2.1, including exact-token stage + deny permit) and
+the executor commit passes the offline gate (§2.1 including
+§2.1a/§2.1b); (c) the shared `G5MutationPermit` is actually
+wired (persisted opt-in + busy/crash lock + once latch, plus
+journal) — until then every stage must keep denying, and the
+model `GATE4A_SLOT` alias (§0 X6) must not be read as a selector;
+(d) order discipline
 adopting G5-3 over the G5-6 forward table (G5-7 X3/X4/X7): the
 gate decision is evaluated **before** the first mutation, RM
 display objects are allocated **before** `DP_CTRL`, and training
@@ -636,7 +676,7 @@ come from the display-only 60 Hz **software timer**
 `docs/SYNTHETIC_EVENTS_AUDIT.md`) and must never be counted as
 real vblank; (f) §2.4 fallback rehearsed with the user.
 
-#### Proposed 5a — RM-only link bring-up (no EVO, no UPDATE)
+#### 5a — RM-only link bring-up (stage token `1`; no EVO, no UPDATE)
 
 **[A]** Steps, in G5-7's recommended order
 ([GATE5_RM_SEQUENCE.md](GATE5_RM_SEQUENCE.md) for the control
@@ -652,7 +692,14 @@ kick, no UPDATE in 5a** — decoder `--expect 5a` FAILs on any
 `EvoAlloc`/`EvoKick` record and caps at WARN otherwise, with
 training sub-evidence reported but never proven from klog
 (`EvoHeadLk` truncates lanes; no KMD VerifyLinkConfig outcome
-record exists yet). Precondition specific to 5a: read
+record exists yet). Today a stage-`1` boot proves only denial:
+expect `G5Deny a=0x1 b=0x1` (NoOptIn) and nothing else; the
+decoder is strictly capped below PASS for 5a without journal
+evidence (`G5Jnl`/`G5Rb`/`G5Fail` absent ⇒ WARN with that
+reason), and capped at WARN even with it. Hard stops for 5a:
+any `EvoAlloc`/`EvoKick` (not RM-only), absent `G5Deny` after a
+verified exact-token stage file (selector not honored — stop),
+or §3 signals. Precondition specific to 5a: read
 `SYSTEM_GET_ACTIVE` and record "no boot display active" —
 `ASSIGN_SOR` before core-channel allocation can hang when
 VBIOS/GOP has lit a boot display (G5-3 OQ-4); a VFIO guest with
@@ -660,7 +707,7 @@ an unlit GPU is the expected case, but the read is still
 required evidence, not an assumption. A 5a failure needs no EVO
 teardown: rollback is the G5-3 RM undo prefix only.
 
-#### Proposed 5b — EVO modeset (1920×1080@60, displayId `0x800`)
+#### 5b — EVO modeset (stage token `2`; 1920×1080@60, displayId `0x800`)
 
 **[A]** Only after 5a evidence (trained+aligned + payload fit):
 allocate Core/Window under the `NVC670` root, encode the G5-2
@@ -669,8 +716,10 @@ method streams, program via the G5-5 DDI-order scanout session
 latch only at vblank, complete only after latch —
 [SCANOUT_SURFACE_MODEL.md](SCANOUT_SURFACE_MODEL.md)), arm the
 G5-4 latched hardware vblank (ISR-latched address must match
-before any counter advances), then flip. Expected evidence in
-one boot: 5a readback chain → allocation → kick/modeset,
+before any counter advances), then flip. Today a stage-`2`
+boot proves only denial (`G5Deny a=0x2 b=0x1`); when an
+executor lands, expected evidence in one boot is: 5a readback
+chain → allocation → kick/modeset,
 display `0x800` records status 0, journal records (`G5Jnl`
 checkpoints/seal, `G5Rb` undo outcomes, `G5Fail` — write-ahead
 bisect: the last unclosed intent names a hung step,
@@ -701,8 +750,10 @@ the §2.1a/§2.1b artifacts (`--preflight-json`, repeatable
 and the §2.1 D2 selector audit (`--selector-audit-json`, from
 `tools/vmrun/selector_audit.py`) as hard-stop inputs, and
 reports gate 5 (true) training
-sub-evidence (`EvoHeadLk` + `G5Jnl`/`G5Rb`/`G5Fail` census)
-under `--expect 5|5a|5b`, capped below PASS in all cases. One upstream
+sub-evidence (`EvoHeadLk` + `G5Jnl`/`G5Rb`/`G5Fail` census +
+last `G5Deny` stage/reason codes) under `--expect 5|5a|5b`,
+capped below PASS in all cases (5a strictly without journal
+evidence). One upstream
 divergence is recorded, not hidden: the Rust decoder's
 `vsync_event_records` can never increment (`KdVsync` is absent
 from its `is_ddi_tag` list, so the counting branch is
@@ -739,8 +790,9 @@ summary.
 | Gate 2 PASS | `[VM]` Core+Window allocation consumed without submission | scanout, pixels, or present |
 | Gate 3 WARN "consistent" | `[VM]` NOP kick attempted and consistent; lock `D`; device stayed OK (human-observed) | proven GET consumption from klog alone; `[H]` |
 | Gate 4a deny WARN | `[VM]` deny-only isolation on that exact build (final form of 4a: AUX writes alone cannot train, §0/§6) | training, link lock, EVO/scanout/vblank, or `[H]` |
-| Proposed 5a (future, RM-only) | `[VM]` RM training trained+aligned at recorded config/payload with zero EVO alloc/kick/UPDATE in the same boot | a standalone gate-4a training claim of any tag; EVO/scanout/vblank |
-| Proposed 5b (future) | `[VM]` only with human-observed 1920×1080@60 panel **and** hardware-sourced vblank evidence, after 5a | PASS from klog, `KdVsync` timer records, or model digest alone; `[H]` reserved for bare metal |
+| 5a deny-only (today) | `[VM]` stage selected and denied (`G5Deny a=1 b=1`) on that exact build | training, link lock, or `[H]` |
+| 5a RM-only (future executor) | `[VM]` RM training trained+aligned at recorded config/payload with zero EVO alloc/kick/UPDATE in the same boot | a standalone gate-4a training claim of any tag; EVO/scanout/vblank |
+| 5b (future) | `[VM]` only with human-observed 1920×1080@60 panel **and** hardware-sourced vblank evidence, after 5a | PASS from klog, `KdVsync` timer records, or model digest alone; `[H]` reserved for bare metal |
 
 **[A]** The offline model digest
 (`first_modeset_model`, `[V]`) and this runbook (`[A]`) never
@@ -755,14 +807,16 @@ the row drops to `[A]`-at-best for the log contents.
 - **[A]** Real RM training timing, sink retry behavior, and link
   margins for gate 5 (true) are UNVERIFIED; no executor exists
   yet, and no AUX-only executor is planned (§0/§6).
-- **[A]** Gate 5 (true) executor, its 5a/5b selector values
-  (X6 non-aliasing), and its klog tags are UNVERIFIED/TBD by
-  design (§6); the expected-evidence lists there are a bar to
-  meet, not a description of running code. Open G5-7 items
-  carried into 5a/5b: X1 (NVC670 empty params), X2
+- **[A]** Gate 5 (true) executor and its future training/
+  modeset klog outcomes are UNVERIFIED/TBD by design (§6; the
+  selector itself is live exact-token and deny-only, pinned by
+  `selector_audit.py`); the expected-evidence lists there are a
+  bar to meet, not a description of running code. Open G5-7
+  items carried into 5a/5b: X1 (NVC670 empty params), X2
   (`DP_CONFIG_STREAM` absent everywhere), X5 (256 B vs 1024 B
-  scanout alignment), X8 (SOR→route/protocol glue), D2 (digit-9
-  interlock bypass, §2.1).
+  scanout alignment), X8 (SOR→route/protocol glue). D2 is
+  retired on current trees (digit 9 denied, §2.1) and remains
+  audit-pinned.
 - **[A]** Host CPU/RAM stability is user-attested only (§2.1a);
   `qemu-img check` (§2.1b) proves qcow2 structure only, never
   guest NTFS cleanliness.

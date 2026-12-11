@@ -263,6 +263,45 @@ pub struct GateResult {
     pub verdict: Verdict,
 }
 
+/// Latest throttled WDDM/display diagnostic samples retained from the text ring.
+/// The fields are counters/arguments, not a hardware activity measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayCounterSamples {
+    pub scan_c_records: u32,
+    pub scan_c: [Option<u32>; 4],
+    pub qcf_c_records: u32,
+    pub qcf_c: [Option<u32>; 4],
+    pub pres_hwq_records: u32,
+    pub pres_hwq_last: [Option<u32>; 4],
+    pub setvis_c_records: u32,
+    pub setvis_c: [Option<u32>; 4],
+    pub setvis_d_records: u32,
+    pub setvis_d: [Option<u32>; 4],
+    pub setvis_e_records: u32,
+    pub setvis_e: [Option<u32>; 4],
+    pub setvis_i_records: u32,
+    pub setvis_i: [Option<u32>; 4],
+}
+
+impl DisplayCounterSamples {
+    const EMPTY: Self = Self {
+        scan_c_records: 0,
+        scan_c: [None; 4],
+        qcf_c_records: 0,
+        qcf_c: [None; 4],
+        pres_hwq_records: 0,
+        pres_hwq_last: [None; 4],
+        setvis_c_records: 0,
+        setvis_c: [None; 4],
+        setvis_d_records: 0,
+        setvis_d: [None; 4],
+        setvis_e_records: 0,
+        setvis_e: [None; 4],
+        setvis_i_records: 0,
+        setvis_i: [None; 4],
+    };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VmEvidenceReport {
     pub boot0: Option<u32>,
@@ -311,6 +350,10 @@ pub struct VmEvidenceReport {
     pub control_interrupt_enable_calls: u32,
     pub vsync_event_records: u32,
     pub dma_completion_records: u32,
+    /// True when the ring contains full-WDDM `Ddi*` records. In that mode,
+    /// the KMDOD-only software `KdVsync` timer is expected to be absent.
+    pub full_wddm_mode: bool,
+    pub display_counters: DisplayCounterSamples,
     pub latest_visibility_total: Option<u32>,
     pub latest_visibility_true: Option<u32>,
     pub estimated_lost_visibility_records: Option<u32>,
@@ -393,6 +436,8 @@ impl VmEvidenceReport {
         control_interrupt_enable_calls: 0,
         vsync_event_records: 0,
         dma_completion_records: 0,
+        full_wddm_mode: false,
+        display_counters: DisplayCounterSamples::EMPTY,
         latest_visibility_total: None,
         latest_visibility_true: None,
         estimated_lost_visibility_records: None,
@@ -582,6 +627,17 @@ fn is_ddi_tag(tag: &[u8]) -> bool {
 }
 
 fn update_ddi(report: &mut VmEvidenceReport, record: Record<'_>, values: [Option<u32>; 4]) {
+    if record.tag.starts_with(b"Ddi") {
+        report.full_wddm_mode = true;
+    }
+    // Completion-like tags do not all belong in the DDI-entry census. Count
+    // them before the `is_ddi_tag` filter so KdVsync/DMA records are retained.
+    if record.tag == b"KdVsync" {
+        report.vsync_event_records = report.vsync_event_records.saturating_add(1);
+    }
+    if matches!(record.tag, b"DmaDone" | b"DmaComp" | b"DmaNotify") {
+        report.dma_completion_records = report.dma_completion_records.saturating_add(1);
+    }
     if !is_ddi_tag(record.tag) {
         return;
     }
@@ -632,12 +688,6 @@ fn update_ddi(report: &mut VmEvidenceReport, record: Record<'_>, values: [Option
     {
         report.control_interrupt_enable_calls =
             report.control_interrupt_enable_calls.saturating_add(1);
-    }
-    if record.tag == b"KdVsync" {
-        report.vsync_event_records = report.vsync_event_records.saturating_add(1);
-    }
-    if matches!(record.tag, b"DmaDone" | b"DmaComp" | b"DmaNotify") {
-        report.dma_completion_records = report.dma_completion_records.saturating_add(1);
     }
     if record.tag == b"SetVisN" {
         report.latest_visibility_total = values.first().copied().flatten();
@@ -796,6 +846,41 @@ pub fn decode(bytes: &[u8]) -> VmEvidenceReport {
             }
             b"DdiCnt3" => {
                 set_ddi_counter_sample(&mut report, 8, [a, b, None, None]);
+            }
+            b"ScanC" => {
+                report.display_counters.scan_c_records =
+                    report.display_counters.scan_c_records.saturating_add(1);
+                report.display_counters.scan_c = [a, b, c, d];
+            }
+            b"QcfC" => {
+                report.display_counters.qcf_c_records =
+                    report.display_counters.qcf_c_records.saturating_add(1);
+                report.display_counters.qcf_c = [a, b, c, d];
+            }
+            b"PresHwQ" => {
+                report.display_counters.pres_hwq_records =
+                    report.display_counters.pres_hwq_records.saturating_add(1);
+                report.display_counters.pres_hwq_last = [a, b, c, d];
+            }
+            b"SetVisC" => {
+                report.display_counters.setvis_c_records =
+                    report.display_counters.setvis_c_records.saturating_add(1);
+                report.display_counters.setvis_c = [a, b, c, d];
+            }
+            b"SetVisD" => {
+                report.display_counters.setvis_d_records =
+                    report.display_counters.setvis_d_records.saturating_add(1);
+                report.display_counters.setvis_d = [a, b, c, d];
+            }
+            b"SetVisE" => {
+                report.display_counters.setvis_e_records =
+                    report.display_counters.setvis_e_records.saturating_add(1);
+                report.display_counters.setvis_e = [a, b, c, d];
+            }
+            b"SetVisI" => {
+                report.display_counters.setvis_i_records =
+                    report.display_counters.setvis_i_records.saturating_add(1);
+                report.display_counters.setvis_i = [a, b, c, d];
             }
             b"ProbeOK" => {
                 report.start_device_seen = true;
@@ -982,7 +1067,7 @@ pub fn decode(bytes: &[u8]) -> VmEvidenceReport {
     report.hang_signature = has_repeated
         && has_pending_work
         && report.control_interrupt_enable_calls == 0
-        && report.vsync_event_records == 0
+        && (report.full_wddm_mode || report.vsync_event_records == 0)
         && report.dma_completion_records == 0;
     report.wraparound_suspected |= report.ring_saturated;
     derive_gates(&mut report);
@@ -1119,6 +1204,31 @@ mod tests {
         assert_eq!(report.vsync_event_records, 0);
         assert_eq!(report.control_interrupt_enable_calls, 0);
         assert!(report.ring_saturated);
+    }
+
+    #[test]
+    fn full_wddm_counter_samples_keep_throttled_values_without_fake_vsync() {
+        let report = decode(
+            b"DdiCrDev a=0x0 b=0x0 c=0x0 d=0x0\nScanC a=0x400 b=0x100 c=0x8 d=0x0\nQcfC a=0x800 b=0x0 c=0x0 d=0x0\nPresHwQ a=0x1 b=0x2 c=0x3 d=0x4\nSetVisC a=0x3ff b=0x0 c=0x0 d=0x0\nSetVisD a=0x0 b=0x0 c=0x0 d=0x0\nSetVisE a=0x0 b=0x0 c=0x0 d=0x400\nSetVisI a=0x10 b=0x20 c=0x0 d=0x0\n",
+        );
+        assert!(report.full_wddm_mode);
+        assert_eq!(report.vsync_event_records, 0);
+        assert_eq!(report.display_counters.scan_c_records, 1);
+        assert_eq!(report.display_counters.scan_c[0], Some(1024));
+        assert_eq!(report.display_counters.qcf_c[0], Some(2048));
+        assert_eq!(report.display_counters.pres_hwq_records, 1);
+        assert_eq!(report.display_counters.setvis_c[0], Some(1023));
+        assert_eq!(report.display_counters.setvis_e[3], Some(1024));
+    }
+
+    #[test]
+    fn full_wddm_hang_heuristic_does_not_treat_display_only_timer_as_completion() {
+        let report = decode(
+            b"DdiCrDev a=0x0 b=0x0 c=0x0 d=0x0\nKdVsync a=0x0 b=0x1 c=0x0 d=0x0\nSetVis a=0x0 b=0x0 c=0x0 d=0x0\nSetVis a=0x0 b=0x0 c=0x0 d=0x0\nSetVis a=0x0 b=0x0 c=0x0 d=0x0\n",
+        );
+        assert!(report.full_wddm_mode);
+        assert_eq!(report.vsync_event_records, 1);
+        assert!(report.hang_signature);
     }
 
     #[test]

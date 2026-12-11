@@ -14,8 +14,8 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=113 checked=601 broken=0 |
-| Klog Tags | PASS | unique=338 sites=434 violations=0 |
+| Docs Links | PASS | files=115 checked=619 broken=0 |
+| Klog Tags | PASS | unique=337 sites=433 violations=0 |
 | Generated Docs Freshness | PASS | checked=17 stale=0 |
 | Model-to-KMD Wiring | PASS | models=51 wired=2 partial=17 unwired=32 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
@@ -38,7 +38,7 @@ Status: **PASS** — arch_count=11 pci_matched=95
 ## WDDM DDI & Display Coverage
 
 Status: **PASS** — display slots wired=35/35 null=0
-- DDI handlers total=90 by_classification={'trivial_noop': 17, 'not_supported': 3, 'logging_or_partial': 8, 'implemented': 62}
+- DDI handlers total=90 by_classification={'trivial_noop': 16, 'not_supported': 3, 'logging_or_partial': 7, 'implemented': 64}
 - DxgkCbNotifyInterrupt call sites: 1
 - DxgkCbNotifyDpc call sites: 1
 - VSync timer-fallback sites: 0
@@ -69,11 +69,11 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=113 checked=601 broken=0
+Status: **PASS** — files=115 checked=619 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=338 sites=434 violations=0
+Status: **PASS** — unique=337 sites=433 violations=0
 - long_tags (>8 bytes, warnings): 65
 - 8-byte-prefix collisions (warnings): 4
 - unresolved param-tag calls: 3
@@ -91,16 +91,16 @@ Status: **PASS** — models=51 wired=2 partial=17 unwired=32
 - color_cursor_model: PARTIAL coverage=8% call_sites=9
 - dp_link_model: PARTIAL coverage=3% call_sites=3
 - edid: PARTIAL coverage=8% call_sites=2
-- evo_gate_model: WIRED coverage=100% call_sites=15
+- evo_gate_model: WIRED coverage=50% call_sites=15
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=18% call_sites=3
 - head_readback: PARTIAL coverage=42% call_sites=42
-- hw_gate: WIRED coverage=80% call_sites=29
+- hw_gate: WIRED coverage=78% call_sites=35
 - mpo_model: PARTIAL coverage=3% call_sites=1
 - mst_topology_model: PARTIAL coverage=6% call_sites=3
 - nvml_policy_model: PARTIAL coverage=3% call_sites=3
 - power_lifecycle_model: PARTIAL coverage=26% call_sites=28
-- present_model: PARTIAL coverage=11% call_sites=14
+- present_model: PARTIAL coverage=8% call_sites=14
 - stop_budget_model: PARTIAL coverage=37% call_sites=32
 - submit_model: PARTIAL coverage=2% call_sites=6
 - telemetry: PARTIAL coverage=6% call_sites=3

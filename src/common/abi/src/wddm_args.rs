@@ -403,6 +403,58 @@ pub struct DxgkArgGetRootPageTableSize {
     pub physical_adapter_index: u32,
 }
 
+/// `DXGKARG_CLOSEALLOCATION` (d3dkmddi.h) — NumAllocations,
+/// pOpenHandleList.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_closeallocation
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgCloseAllocation {
+    pub num_allocations: u32,
+    pub _pad0: u32,
+    pub open_handle_list: u64,
+}
+
+/// `DXGK_PRE_START_INFO` (dispmprt.h) — Input union word,
+/// Output union word.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/ns-dispmprt-_dxgk_pre_start_info
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkPreStartInfo {
+    pub input: u32,
+    pub output: u32,
+}
+
+/// `DXGK_PRE_START_INFO` Output bits (dispmprt.h):
+/// SupportPreserveBootDisplay=bit0,
+/// IsUEFIFrameBufferCpuAccessibleDuringStartup=bit1, ReservedOut
+/// rest zero.
+pub const PRESTARTINFO_SUPPORT_PRESERVE_BOOT_DISPLAY: u32 = 1 << 0;
+pub const PRESTARTINFO_UEFI_FB_CPU_ACCESSIBLE: u32 = 1 << 1;
+
+/// `DXGKARG_UPDATEMONITORLINKINFO` (d3dkmddi.h) —
+/// VideoPresentTargetId, MonitorLinkInfo (pointer, opaque `u64`).
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_updatemonitorlinkinfo
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgUpdateMonitorLinkInfo {
+    pub video_present_target_id: u32,
+    pub _pad0: u32,
+    pub monitor_link_info: u64,
+}
+
+/// `DXGK_MONITORLINKINFO` (d3dkmddi.h) — UsageHints (in),
+/// Capabilities (out), DitheringSupport (out); each member is a
+/// `UINT` union word [D] (capabilities/usage-hints/wire-format
+/// pages, d3dkmdt.h).
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_monitorlinkinfo
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkMonitorLinkInfo {
+    pub usage_hints: u32,
+    pub capabilities: u32,
+    pub dithering_support: u32,
+}
+
 // Compile-time layout proofs (x64, natural alignment).
 const _: () = assert!(core::mem::size_of::<DxgkArgCreateAllocation>() == 40);
 const _: () = assert!(core::mem::offset_of!(DxgkArgCreateAllocation, allocation_info) == 16);
@@ -448,6 +500,14 @@ const _: () = assert!(core::mem::offset_of!(DxgkArgQueryEngineStatus, engine_sta
 const _: () = assert!(core::mem::size_of::<DxgkArgGetRootPageTableSize>() == 8);
 const _: () =
     assert!(core::mem::offset_of!(DxgkArgGetRootPageTableSize, physical_adapter_index) == 4);
+const _: () = assert!(core::mem::size_of::<DxgkArgCloseAllocation>() == 16);
+const _: () = assert!(core::mem::offset_of!(DxgkArgCloseAllocation, open_handle_list) == 8);
+const _: () = assert!(core::mem::size_of::<DxgkPreStartInfo>() == 8);
+const _: () = assert!(core::mem::offset_of!(DxgkPreStartInfo, output) == 4);
+const _: () = assert!(core::mem::size_of::<DxgkArgUpdateMonitorLinkInfo>() == 16);
+const _: () = assert!(core::mem::offset_of!(DxgkArgUpdateMonitorLinkInfo, monitor_link_info) == 8);
+const _: () = assert!(core::mem::size_of::<DxgkMonitorLinkInfo>() == 12);
+const _: () = assert!(core::mem::offset_of!(DxgkMonitorLinkInfo, dithering_support) == 8);
 const _: () = assert!(core::mem::size_of::<DxgkAdapterPerfData>() == 0x38);
 const _: () = assert!(core::mem::offset_of!(DxgkAdapterPerfData, fan_rpm) == 0x28);
 const _: () = assert!(core::mem::offset_of!(DxgkAdapterPerfData, power_state_override) == 0x34);
@@ -537,6 +597,29 @@ mod tests {
             4
         );
 
+        assert_eq!(size_of::<DxgkArgCloseAllocation>(), 16);
+        assert_eq!(offset_of!(DxgkArgCloseAllocation, num_allocations), 0);
+        assert_eq!(offset_of!(DxgkArgCloseAllocation, open_handle_list), 8);
+
+        assert_eq!(size_of::<DxgkPreStartInfo>(), 8);
+        assert_eq!(offset_of!(DxgkPreStartInfo, input), 0);
+        assert_eq!(offset_of!(DxgkPreStartInfo, output), 4);
+
+        assert_eq!(size_of::<DxgkArgUpdateMonitorLinkInfo>(), 16);
+        assert_eq!(
+            offset_of!(DxgkArgUpdateMonitorLinkInfo, video_present_target_id),
+            0
+        );
+        assert_eq!(
+            offset_of!(DxgkArgUpdateMonitorLinkInfo, monitor_link_info),
+            8
+        );
+
+        assert_eq!(size_of::<DxgkMonitorLinkInfo>(), 12);
+        assert_eq!(offset_of!(DxgkMonitorLinkInfo, usage_hints), 0);
+        assert_eq!(offset_of!(DxgkMonitorLinkInfo, capabilities), 4);
+        assert_eq!(offset_of!(DxgkMonitorLinkInfo, dithering_support), 8);
+
         assert_eq!(size_of::<DxgkAdapterPerfData>(), 0x38);
         assert_eq!(offset_of!(DxgkAdapterPerfData, power), 0x2c);
         assert_eq!(offset_of!(DxgkAdapterPerfData, temperature), 0x30);
@@ -557,5 +640,7 @@ mod tests {
         assert_eq!(CHILD_STATUS_CONNECTION, 1);
         assert_eq!(CHILD_STATUS_MIRACAST_CONNECTION, 3);
         assert_eq!(ENGINESTATUS_RESPONSIVE, 0x1);
+        assert_eq!(PRESTARTINFO_SUPPORT_PRESERVE_BOOT_DISPLAY, 0x1);
+        assert_eq!(PRESTARTINFO_UEFI_FB_CPU_ACCESSIBLE, 0x2);
     }
 }

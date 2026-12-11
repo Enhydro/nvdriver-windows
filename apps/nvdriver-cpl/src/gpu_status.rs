@@ -184,6 +184,8 @@ pub struct TaskManagerDiagnostics {
     pub local_segment_capacity_bytes: u64,
     pub local_invisible_capacity_bytes: u64,
     pub shared_segment_capacity_bytes: u64,
+    /// Current repo model for DXGK_DRIVERCAPS node count; not hardware detected.
+    pub advertised_node_count_model: usize,
     pub node_names: Vec<&'static str>,
     pub perfdata: nv_win_core::gpu::telemetry::AdapterPerfData,
     pub node_utilization: Vec<Option<u8>>,
@@ -220,6 +222,8 @@ pub fn task_manager_diagnostics() -> TaskManagerDiagnostics {
         local_segment_capacity_bytes,
         local_invisible_capacity_bytes,
         shared_segment_capacity_bytes,
+        // Mirrors fill_driver_caps_baseline's current six-node declaration.
+        advertised_node_count_model: 6,
         node_names: AMPERE_WDDM_NODES
             .iter()
             .map(|node| node.friendly_name)

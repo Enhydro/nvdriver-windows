@@ -504,3 +504,57 @@ fn fuzz_full_ladder_e2e_invariants() {
     assert!(completed > 0, "e2e fuzz never completed");
     assert!(failed > 0, "e2e fuzz never failed");
 }
+
+#[test]
+fn fuzz_gate5a_only_invariants() {
+    use nv_win_core::gpu::display::first_modeset_model::{run_gate5a_only, E2eOutcome, E2eStage};
+    use nv_win_core::gpu::display::gate5_rollback_model::{ForwardStep, Terminal};
+    let stages = [
+        None,
+        Some(E2eStage::HwGateDeny),
+        Some(E2eStage::Aux),
+        Some(E2eStage::RmTrain),
+    ];
+    let mut rng = XorShift::new(0x5A17_0A11);
+    let mut completed = 0u32;
+    let mut failed = 0u32;
+    for _ in 0..1500 {
+        let mut cfg = ModesetConfig::panel_default();
+        cfg.opt_in_present = rng.boolean();
+        cfg.boot_kicks = rng.below(3) as u32;
+        cfg.prev_boot_abrupt = rng.boolean();
+        cfg.ack_crash = rng.boolean();
+        cfg.fault = FAULTS[rng.below(FAULTS.len())];
+        cfg.bpp = [24, 24, 30][rng.below(3)];
+        let sink = sink_for(&mut rng);
+        let fail_at = stages[rng.below(stages.len())];
+        let rep = run_gate5a_only(&cfg, &sink, fail_at);
+        let rep2 = run_gate5a_only(&cfg, &sink, fail_at);
+        assert_eq!(rep, rep2, "5a non-deterministic");
+        // Gate-5a never emits EVO by construction.
+        assert_eq!(
+            (rep.owner_dwords, rep.core_dwords, rep.window_dwords),
+            (0, 0, 0)
+        );
+        assert_eq!(rep.notify_ops, 0);
+        assert!(!rep.flip_completed);
+        match rep.outcome {
+            E2eOutcome::Complete => {
+                completed += 1;
+                assert_eq!(fail_at, None);
+                assert_ne!(rep.completed_mask & ForwardStep::HwGateAllow.bit(), 0);
+                assert_ne!(rep.completed_mask & ForwardStep::DpCtrlTrain.bit(), 0);
+                assert_ne!(rep.completed_mask & ForwardStep::ConfigStream.bit(), 0);
+                assert!(rep.stream_watermark > 0 && rep.stream_hblank_sym > 0);
+            }
+            E2eOutcome::Failed { .. } => {
+                failed += 1;
+                assert!(rep.gate_deny_after);
+                let rb = rep.rollback.as_ref().unwrap();
+                assert_eq!(rb.terminal, Terminal::Clean);
+            }
+        }
+    }
+    assert!(completed > 0, "5a fuzz never completed");
+    assert!(failed > 0, "5a fuzz never failed");
+}

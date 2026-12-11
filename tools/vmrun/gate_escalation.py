@@ -37,12 +37,20 @@ Inputs (all optional except the klog):
 - ``--selector-audit-json PATH``: captured
   ``tools/vmrun/selector_audit.py --json`` output (§2.1 D2);
   ``ok`` not true or unparseable JSON is a hard stop.
+- ``--g5-journal PATH``: binary gate-5 journal dump
+  (``nvwin_g5_journal.bin``, ``tools/vmrun/g5_journal.py``);
+  folded into the report as ``g5_journal`` evidence (hung step
+  bisect). Absent is fine: the G5 text records already in the
+  klog are folded from the text alone. Never a hard stop.
 - ``--expect {1,2,3,4a,5,5a,5b}``: ladder step to verdict.
   Default: infer from the first ``EvoGate a=`` record (digit 5
   infers 4a on the deny-only selector design; digit 4 is the
   legacy bare-UPDATE path and is reported as its own warning,
-  never as 4a or 5). `5a`/`5b` are the proposed (not yet
-  selectable) split of gate 5 (true); `5` remains the umbrella.
+  never as 4a or 5). `5a`/`5b` are the selectable-but-deny-only
+  stages of gate 5 (true) (`nvwin_g5_stage.txt` exact tokens
+  `1`/`2`, `G5Deny` records); `5` remains the umbrella. The 5a
+  verdict is strictly capped below PASS without journal
+  evidence, and capped at WARN in all cases today.
 
 Verdict caps mirror the Rust oracle
 ``src/nvidia/src/gpu/vm_evidence.rs:derive_gates``: gates 1 and 2 can
@@ -84,9 +92,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import analyze_evo_klog  # noqa: E402
 import analyze_vm_run  # noqa: E402
+import g5_journal  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -285,7 +295,8 @@ def _gate4a_verdict(events, selected_gate) -> Dict[str, object]:
 
 
 def _training_sub_evidence(
-    events: List[Dict[str, object]], census: Dict[str, int]
+    events: List[Dict[str, object]], census: Dict[str, int],
+    g5_summary: Optional[Dict[str, object]] = None,
 ) -> Dict[str, object]:
     """Gate 5 (true) training sub-evidence, capped below PASS.
 
@@ -299,10 +310,17 @@ def _training_sub_evidence(
     link_records = census.get("EvoHeadLk", 0)
     journal = {t: census.get(t, 0) for t in ("G5Jnl", "G5Rb", "G5Fail")}
     present = link_records > 0 or any(journal.values())
-    return {
+    g5deny = [e for e in events if e["tag"] == "G5Deny"]
+    deny_stage = _field(g5deny[-1], "a") if g5deny else None
+    deny_reason = _field(g5deny[-1], "b") if g5deny else None
+    out: Dict[str, object] = {
         "present": present,
         "link_readback_records": link_records,
         "journal_records": journal,
+        "journal_present": any(journal.values()),
+        "g5deny_records": len(g5deny),
+        "g5deny_last_stage_code": deny_stage,
+        "g5deny_last_reason_code": deny_reason,
         "trained_aligned_proven": False,
         "payload_proven": False,
         "reason": (
@@ -314,16 +332,20 @@ def _training_sub_evidence(
             "in this dump"
         ),
     }
+    if g5_summary is not None:
+        out["g5_journal_summary"] = g5_summary
+    return out
 
 
 def _gate5a_verdict(
-    events: List[Dict[str, object]], census: Dict[str, int]
+    events: List[Dict[str, object]], census: Dict[str, int],
+    g5_summary: Optional[Dict[str, object]] = None,
 ) -> Dict[str, object]:
     """Proposed 5a (RM-only training): FAIL if EVO was touched."""
     reasons: List[str] = []
     allocs = _events_by_tag(events, "EvoAlloc")
     kicks = _events_by_tag(events, "EvoKick")
-    sub = _training_sub_evidence(events, census)
+    sub = _training_sub_evidence(events, census, g5_summary)
     if allocs or kicks:
         reasons.append(
             f"not RM-only: {len(allocs)} EvoAlloc and {len(kicks)} "
@@ -332,8 +354,20 @@ def _gate5a_verdict(
         return {"step": "5a", "verdict": "FAIL", "reasons": reasons,
                 "training_sub_evidence": sub}
     reasons.append(sub["reason"])
-    reasons.append("5a is capped at WARN: RM-only training is "
-                   "proposed staging with no KMD executor/selector yet")
+    if sub.get("g5deny_last_stage_code") == 1:
+        reasons.append(
+            "stage 1 selected and denied (G5Deny a=1): deny-only "
+            "today, training did not run")
+    if not sub.get("journal_present"):
+        reasons.append(
+            "strictly capped below PASS without the journal: no "
+            "G5Jnl/G5Rb/G5Fail evidence in this dump")
+    else:
+        reasons.append(
+            "journal present, still capped below PASS: no KMD "
+            "VerifyLinkConfig outcome record exists yet")
+    reasons.append("5a verdict is WARN at best in all cases: "
+                   "RM-only training has no KMD executor yet")
     return {"step": "5a", "verdict": "WARN", "reasons": reasons,
             "training_sub_evidence": sub}
 
@@ -412,7 +446,9 @@ def _qemu_img_verdicts(
     return stops, summaries
 
 
-def _gate5_verdict(events, census: Dict[str, int]) -> Dict[str, object]:
+def _gate5_verdict(events, census: Dict[str, int],
+                   g5_summary: Optional[Dict[str, object]] = None,
+                   ) -> Dict[str, object]:
     reasons: List[str] = []
     disp800 = [
         e for e in events
@@ -444,14 +480,15 @@ def _gate5_verdict(events, census: Dict[str, int]) -> Dict[str, object]:
     return {"step": "5", "verdict": verdict, "reasons": reasons,
             "display800_records": len(disp800), "kdvsync_records": vsync,
             "kdvsync_synthetic_display_only": synthetic,
-            "training_sub_evidence": _training_sub_evidence(events, census)}
+            "training_sub_evidence": _training_sub_evidence(events, census, g5_summary)}
 
 
 def _gate5b_verdict(
-    events: List[Dict[str, object]], census: Dict[str, int]
+    events: List[Dict[str, object]], census: Dict[str, int],
+    g5_summary: Optional[Dict[str, object]] = None,
 ) -> Dict[str, object]:
     """Proposed 5b (EVO modeset): gate-5 checks plus 5a-first."""
-    result = _gate5_verdict(events, census)
+    result = _gate5_verdict(events, census, g5_summary)
     result = dict(result)
     result["step"] = "5b"
     sub = result["training_sub_evidence"]  # type: ignore[assignment]
@@ -478,6 +515,7 @@ def decode_gate_evidence(
     qemu_img_check_texts: Optional[List[str]] = None,
     stability_attestation_present: bool = False,
     selector_audit_json_text: Optional[str] = None,
+    g5_journal_bytes: Optional[bytes] = None,
 ) -> Dict[str, object]:
     """Build the ladder verdict report from raw input texts."""
     evo_report = analyze_evo_klog.analyze_evo_klog(klog_text, root=root)
@@ -524,6 +562,7 @@ def decode_gate_evidence(
     if lock_first == "B":
         hard_stops.append("kick lock file reads 'B' (busy): a previous "
                           "kick did not finish")
+    g5_summary = g5_journal.summarize(klog_text, g5_journal_bytes)
     hang = _hang_signature(events, census)
     if hang["signature"]:
         hard_stops.append(
@@ -547,11 +586,11 @@ def decode_gate_evidence(
     elif expect == "4a":
         result = _gate4a_verdict(events, selected)
     elif expect == "5a":
-        result = _gate5a_verdict(events, census)
+        result = _gate5a_verdict(events, census, g5_summary)
     elif expect == "5b":
-        result = _gate5b_verdict(events, census)
+        result = _gate5b_verdict(events, census, g5_summary)
     else:
-        result = _gate5_verdict(events, census)
+        result = _gate5_verdict(events, census, g5_summary)
 
     verdict = str(result["verdict"])
     overall = verdict
@@ -574,6 +613,7 @@ def decode_gate_evidence(
         "truncated": bool(evo_report["truncated"]),
         "unparsed_count": len(evo_report["unparsed"]),  # type: ignore[arg-type]
         "census": census,
+        "g5_journal": g5_summary,
         "kdlog_health": (
             {k: health[k] for k in ("bugcheck_count", "tdr_detected",
                                     "transport_drop_count",
@@ -624,6 +664,11 @@ def render_markdown(report: Dict[str, object]) -> str:
         "## Reasons",
         "",
     ]
+    g5 = report.get("g5_journal") or {}
+    if g5.get("text", {}).get("records") or g5.get("binary") is not None:  # type: ignore[attr-defined]
+        lines.insert(len(lines) - 2, f"- G5 journal: hung_step={g5.get('hung_step_id')} "
+                         f"(source {g5.get('hung_source')}), "
+                         f"sealed={g5.get('sealed_status')}")
     for reason in result["reasons"]:  # type: ignore[attr-defined]
         lines.append(f"- {reason}")
     lines += ["", "## Not verified", ""]
@@ -662,6 +707,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                              "(presence recorded, content not judged)")
     parser.add_argument("--selector-audit-json", default=None,
                         help="captured selector_audit --json artifact")
+    parser.add_argument("--g5-journal", default=None,
+                        help="binary nvwin_g5_journal.bin dump path")
     parser.add_argument("--expect", default=None,
                         choices=["1", "2", "3", "4a", "5", "5a", "5b"],
                         help="ladder step (default: infer from EvoGate)")
@@ -705,6 +752,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             qemu_img_check_texts=qemu_texts,
             stability_attestation_present=attestation_present,
             selector_audit_json_text=selector_text,
+            g5_journal_bytes=(Path(args.g5_journal).read_bytes()
+                              if args.g5_journal else None),
         )
     except (OSError, _InputError) as exc:
         print(f"error: {exc}", file=sys.stderr)
