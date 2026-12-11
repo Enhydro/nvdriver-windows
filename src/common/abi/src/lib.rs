@@ -7,6 +7,7 @@
 pub mod escape_params;
 pub mod le;
 pub mod rpc_reply;
+pub mod umd_submit;
 pub mod user_range;
 pub mod wddm;
 pub mod wddm_args;
