@@ -2900,6 +2900,32 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
         arg.primary_address as u64,
         0,
     );
+    // T-d honest flag refusal (ruling M7: gate 6 is VsyncLocked
+    // only; FlipImmediateMmIo bit3 is not advertised in FlipCaps).
+    // Flags sits at +552 in the documented layout (Context[65] at
+    // +32, D3DDDI_MAX_BROADCAST_CONTEXT = 64 [D]).
+    // SAFETY: args non-null checked above; dxgkrnl passes the full
+    // documented DXGKARG_SETVIDPNSOURCEADDRESS, so +552 is in-bounds.
+    let flip_flags = unsafe { core::ptr::read_unaligned(args.cast::<u8>().add(552).cast::<u32>()) };
+    let verdict = nv_win_core::gpu::display::present_model::flip_flags_verdict(flip_flags);
+    if verdict != nv_win_core::gpu::display::present_model::FlipFlagsVerdict::Accept {
+        static FLIPFL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        let vcode = match verdict {
+            nv_win_core::gpu::display::present_model::FlipFlagsVerdict::RefuseImmediate => 1u64,
+            nv_win_core::gpu::display::present_model::FlipFlagsVerdict::RefuseSharedPrimary => 2u64,
+            nv_win_core::gpu::display::present_model::FlipFlagsVerdict::Accept => 0u64,
+        };
+        record_if_changed(
+            &FLIPFL_LAST,
+            b"KdFlipFl",
+            u64::from(flip_flags & 0xffff) | (vcode << 32),
+            u64::from(flip_flags),
+            vcode,
+            u64::from(arg.vid_pn_source_id),
+            0,
+        );
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
     let st = NtStatus::from_nv_status(ctx.display.flip_primary(
         arg.vid_pn_source_id,
         arg.primary_segment,

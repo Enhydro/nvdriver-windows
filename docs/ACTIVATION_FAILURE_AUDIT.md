@@ -54,6 +54,28 @@
 
 **[A]** No-hardware-vblank-state audit (part 2), per-DDI dispositions with no code change unless noted: `GetScanLine` — frozen model raster is the truthful pre-gate-5 state; SUCCESS with frozen values is the least-wrong answer (an error return would break dxgkrnl's vsync polling differently, and inventing scanline motion would be a fake event). `ControlInterrupt{,2,3}` — enable state mirrored honestly; enables are unsourced until the KMD-lead hardware vblank chain exists (R1). `QueryVidPnHWCapability` — caps word 0 claims hardware-direct rotation/scaling/cloning/color-convert; pre-gate-5 nothing is programmed either way, and setting emulation bits would claim software work that also does not happen — recorded deviation, revisit with gate 5. `SetVidPnSourceAddress` — SUCCESS is metadata-true (address recorded + latched for the model); the notify obligation is R1 (KMD-lead). `SetVidPnSourceVisibility` — per-source SUCCESS is metadata-true bookkeeping; ID_ALL blank fixed in P-GLM-19 (R4). `CommitVidPn` — SUCCESS-always with MCC_ENFORCE ignored (R7, latent; equivalent today). `PresentDisplayOnly` — display-only-miniport DDI (kmdod table slot), not exercised on the full-WDDM adapter; audited clause-by-clause in the T-d section below. **[A]**
 
+## T-d addendum: PresentDisplayOnly / SetVidPnSourceAddress clause audit [A]
+
+**[A]** Clause-by-clause audit against public Microsoft Learn contracts, all accessed 2026-12-11: DxgkDdiPresentDisplayOnly <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_presentdisplayonly>, DXGKARG_PRESENT_DISPLAYONLY <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_present_displayonly>, DxgkDdiSetVidPnSourceAddress <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_setvidpnsourceaddress>, DXGK_FLIPCAPS <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_flipcaps>, DXGK_SETVIDPNSOURCEADDRESS_FLAGS <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_setvidpnsourceaddress_flags>, DXGK_INTERRUPT_TYPE <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ne-d3dkmddi-_dxgk_interrupt_type>. Verdicts: compliant / divergent / unverifiable-offline. Ranked R1-lineage first. **[A]** **[D]**
+
+| # | Contract clause [D] | Handler behavior [A] | Verdict |
+|---|---|---|---|
+| S1 | MMIO flip model: program DAC at DIRQL, after vsync notify `DXGK_INTERRUPT_CRTC_VSYNC` (3 [D]) via DxgkCbNotifyInterrupt + DxgkCbNotifyDpc | Metadata-only SUCCESS; no notify pre-gate-5 | **Divergent** (R1; KMD-lead chain; status kept — error breaks modeset worse, FlipCaps=0 breaks start `[VM]`) |
+| S2 | FlipImmediateMmIo advertise/refuse: caps bit3 (0x8) [D]; ruling M7 = Immediate denied, gate 6 VsyncLocked only | Caps word is 0x2 (FlipOnVSyncMmIo bit1 only) — bit3 clear, not advertised ✓; handler now refuses `Flags.FlipImmediate` (bit1) with INVALID_PARAMETER via core `flip_flags_verdict` (host-tested) | **Compliant after T-d fix** |
+| S3 | SharedPrimaryTransition: driver may return STATUS_INVALID_PARAMETER [D] (OS will not seamlessly fail back) | Was ignored; now refused via same predicate (precedence over Immediate) | **Compliant after T-d fix** (documented tradeoff) |
+| S4 | FlipIndependent bit4 "WDDM 1.3+ must set to 1" [D] | Caps bit4 = 0 | **Divergent, recorded** — caps change deferred to KMD-lead VM test (FlipCaps=0 start trap `[VM]` #153; 0x12 untested) |
+| S5 | FlipOnNextVSync honored [D]; called only with committed-topology primaries [D] | Metadata latch only; topology fit is dxgkrnl-guaranteed, not validated here | S5a divergent (R1 family); S5b unverifiable-offline |
+| S6 | Flags word location: Context[1+64] at +32 → Flags at +552 (`D3DDDI_MAX_BROADCAST_CONTEXT`=64 [D]) | Handler reads +552 unaligned (dxgkrnl passes full struct) | Compliant |
+| P1 | SUCCESS = present completed; PENDING only for queued async (not synchronous mode) [D] | Synchronous copy + SUCCESS; never PENDING | Compliant (sync mode) |
+| P2 | Moves complete before dirty rects; ops sequential [D] | Moves loop then dirty loop, synchronous | Compliant |
+| P3 | Zero-level synchronization; IRQL PASSIVE_LEVEL [D] | PASSIVE handler, no waits; QPC timed logging first 8 | Compliant (IRQL audit green) |
+| P4 | Arg offsets: pSource@8, BytesPerPixel@16, Pitch@20, NumMoves@28, pMoves@32, NumDirtyRects@40, pDirtyRect@48, pfnProgress@56 [D] | Handler reads exactly these offsets | Compliant |
+| P5 | pfnPresentDisplayOnlyProgress: "OS sets NULL" [D] vs DXGKCB progress-callback use | Handler calls it only if non-zero (null-guarded) | Divergent interpretation, benign-guarded; unverifiable-offline |
+| P6 | Invalid args (null pSource, BytesPerPixel != 4, null rect arrays with nonzero counts) | Was SUCCESS (fake completion) → **fixed T-d**: INVALID_PARAMETER, `KdPresBad` retained | **Compliant after T-d fix** |
+| P7 | Full-frame fallback when no rects/shadow invalid | Blits whole frame, SUCCESS | Compliant |
+
+**[A]** Reachability note: PresentDisplayOnly is a KMDOD-only DDI (display-only table slot); the full-WDDM adapter never receives it, so P6's fix affects display-only-build honesty only. S2/S3 fixes are inert unless dxgkrnl sends those flag bits (it should not, given caps) — `KdFlipFl` one-shot accounting discriminates in one run. **[A]**
+
 ## OPEN
 
 - Whether dxgkrnl sends `D3DDDI_ID_ALL` to SetVidPnSourceVisibility: `SetVisC` FAll bucket + `KdVisAll` discriminate in one run. OPEN.

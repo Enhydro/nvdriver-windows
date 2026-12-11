@@ -197,6 +197,47 @@ fn latch_address_enables_visibility_and_commit_data() {
 }
 
 #[test]
+fn flip_flags_verdict_pins_refusals() {
+    // [V] T-d: M7 immediate denial + documented shared-primary
+    // refusal path. VsyncLocked (FlipOnNextVSync / ModeChange /
+    // plain) is the only accepted class.
+    assert_eq!(flip_flags_verdict(0), FlipFlagsVerdict::Accept);
+    assert_eq!(
+        flip_flags_verdict(SETVIDPNSOURCEADDRESS_FLAG_MODE_CHANGE),
+        FlipFlagsVerdict::Accept
+    );
+    assert_eq!(
+        flip_flags_verdict(SETVIDPNSOURCEADDRESS_FLAG_FLIP_ON_NEXT_VSYNC),
+        FlipFlagsVerdict::Accept
+    );
+    assert_eq!(
+        flip_flags_verdict(SETVIDPNSOURCEADDRESS_FLAG_FLIP_IMMEDIATE),
+        FlipFlagsVerdict::RefuseImmediate
+    );
+    assert_eq!(
+        flip_flags_verdict(
+            SETVIDPNSOURCEADDRESS_FLAG_FLIP_IMMEDIATE
+                | SETVIDPNSOURCEADDRESS_FLAG_FLIP_ON_NEXT_VSYNC
+        ),
+        FlipFlagsVerdict::RefuseImmediate
+    );
+    assert_eq!(
+        flip_flags_verdict(SETVIDPNSOURCEADDRESS_FLAG_SHARED_PRIMARY_TRANSITION),
+        FlipFlagsVerdict::RefuseSharedPrimary
+    );
+    // Shared-primary takes precedence (documented refusal path).
+    assert_eq!(
+        flip_flags_verdict(
+            SETVIDPNSOURCEADDRESS_FLAG_SHARED_PRIMARY_TRANSITION
+                | SETVIDPNSOURCEADDRESS_FLAG_FLIP_IMMEDIATE
+        ),
+        FlipFlagsVerdict::RefuseSharedPrimary
+    );
+    // Reserved/other bits alone do not refuse.
+    assert_eq!(flip_flags_verdict(0xFFFF_FF00), FlipFlagsVerdict::Accept);
+}
+
+#[test]
 fn mpo_caps_single_plane() {
     let caps = query_hw_caps();
     assert_eq!(caps.max_planes, 1);
