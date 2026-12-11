@@ -6,6 +6,7 @@ pub mod bar_engine_init_model;
 pub mod channel_alloc_model;
 pub mod chip_arch;
 pub mod display;
+pub mod dma_sg_iommu_model;
 pub mod engine_push_model;
 pub mod fan_cooler;
 pub mod fsp;
