@@ -215,6 +215,44 @@ software reference executor:
   byte-identical `encode_tdr_plan` output, and deterministic replay;
   `snapshot_for_submit` / `channel_request_for_queue` /
   `export_tdr_into_submit` seam totality over random handles.
+- `vram_vaspace_model` (P-Muse-12): `PhysicalMemory` geometry matrix
+  (32 GiB ReBAR vs 256 MiB small-BAR vs oversized/zero BAR, overflow
+  and alignment rejections, vidmm seam mapping); `SegmentAllocator`
+  hostile alloc/free/try_evict/double-free/wrong-kind sequences
+  (alignment, non-overlap, tile-chain contiguity + coalescing,
+  free/live accounting identity, pinned eviction refusal,
+  `fragmentation_permille` bounds, deterministic replay);
+  `VaAllocator` alloc/alloc_at/free (guard-range, overlap,
+  double-free, alignment, out-of-range invariants) and
+  `plan_map_into_gmmu` against a real `PageTableBuilder`
+  (map + lookup + overlap-rejection seam).
+- `bar_engine_init_model` (P-Muse-12): `PmcRegister::for_arch`
+  totality over every `ArchFamily`; verified legacy masks and
+  `EngineResetRequest` validation (CE bounds, zero-mask rejection);
+  `resolve_engine_mask` legacy-vs-device-enable rules;
+  `emit_engine_reset` exact step sequences and plan-capacity
+  fail-closed behavior; `plan_cold_boot` / `plan_tdr_reset` /
+  `plan_d3_resume` over random request lists (>16 engines, CE
+  rejects, empty TDR) with `VerifyTimer`-terminated plans and
+  `encode_bar_plan` bounds at short/exact/large outputs;
+  `TimerSample` hi-lo-hi stabilization, retry-budget exhaustion
+  (`UnstableTimerRead`), and `timer_elapsed_ns` overflow/wrap
+  bounds; `select_boot_firmware_path` over
+  arch x WPR-state x lifecycle-state (pre-GSP always direct,
+  verified -> GSP-RM, otherwise `WprNotReady`) and
+  `append_boot_lifecycle_steps` against `power_lifecycle_model`
+  (BootGspRm presence rules, capacity fail-closed).
+- `color_cursor_model` (P-Muse-12): 1D LUT validator (monotone,
+  non-monotone, corrupt, oversize >1024 entries, bad channel
+  counts, empty) plus identity/sRGB builders (endpoints exact,
+  outputs re-validate); all 18 YUV CSC selector combinations plus
+  RGB (LTD matrix shared across bpc asserted by pointer identity,
+  identity passthrough at `i32` extremes, saturating application);
+  `CursorSize::from_pixels` totality, `validate_pointer`
+  size/hotspot/surface matrix, `clip_cursor` over extreme
+  negative/huge positions (visibility/clip consistency, bounds),
+  and the cursor plan state machine (set/show/hide/move sequences,
+  visible-implies-programmed invariant, deterministic replay).
 - `dxbc` (P-Muse-9): `parse_container` / `decode_container` /
   `decode_shader` over random buffers (lengths `0..=2048` sampled,
   corrupt DXBC headers/totals/counts, tiny output buffers), plus
@@ -246,6 +284,18 @@ software reference executor:
   and out-of-range slots, random bound flags and slot arrays,
   finite immediates incl. NaN/Inf/subnormals, budgets
   `0..=u32::MAX` — always terminates `Ok`/`Err`).
+- NVCS 31..34 + shader_vm P1-34 (P-Muse-12):
+  `REC_BIND_IB` (format 42/57 alignment rules, misaligned/huge
+  offsets and lengths), `REC_DRAW_INDEXED_TOPO` (topo 4/5 vs invalid,
+  count/start/base-vertex underflow and overflow edges),
+  `REC_SCISSOR_RECT` (inverted/huge/negative rects) and
+  `REC_BLEND_CONST` (NaN/Inf/huge constants) — valid stream at every
+  truncation and single-bit flip, hostile field combinations, and
+  random mixed streams through `replay` plus sentinel-guarded
+  `execute_shaders` (color and D24S8 depth guards asserted intact);
+  `shader_vm` `o0..o7` writes from `v0..v7` and
+  `t0..t3`/`s0..s3` sample/sample_l/sample_b/ld under bounded
+  budgets (unbound/out-of-range slots, random bound flags).
 
 ## Panics found and fixed
 
