@@ -894,3 +894,74 @@ fn fuzz_wddm_args_layout_differential() {
     assert_eq!(shape.pixels, 0x7777_7777_8888_8888);
     assert_eq!(shape.y_hot, 0xAAAA_AAAA);
 }
+
+/// P-Muse-20 audit evidence: `le::{u8,u16,u32,u64,i32}_at` must equal
+/// the former kernel idiom `T::from_le_bytes(buf[off..off+N].try_into()
+/// .unwrap())` at every offset where the old slicing was in-bounds
+/// (`off + N <= buf.len()`), and must return `None` (never panic)
+/// everywhere else. This is the equivalence the P-Muse-18 slice-1
+/// dxgk.rs conversions rely on: guarded call sites therefore read
+/// identical values; unguarded divergence would be old-code panic
+/// vs new `None`/`unwrap_or(0)`.
+#[test]
+fn diff_le_helpers_equal_old_slicing() {
+    use nv_win_abi::le::{i32_at, u16_at, u32_at, u64_at, u8_at};
+
+    let mut rng = XorShift::new(0xE5D0);
+    // Structured lengths incl. every slice-1 guard boundary.
+    let mut lens: Vec<usize> = (0..=72).collect();
+    lens.extend([0x100, 0x120, 0x290, 420, 512, 4096]);
+    for len in lens {
+        let buf = rng.buffer(len);
+        for off in 0..=(len + 8) {
+            // u8
+            let want8 = buf.get(off).copied();
+            assert_eq!(u8_at(&buf, off), want8, "u8 len={len} off={off}");
+            // u16
+            let want16 = if off + 2 <= len {
+                Some(u16::from_le_bytes(buf[off..off + 2].try_into().unwrap()))
+            } else {
+                None
+            };
+            assert_eq!(u16_at(&buf, off), want16, "u16 len={len} off={off}");
+            // u32
+            let want32 = if off + 4 <= len {
+                Some(u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()))
+            } else {
+                None
+            };
+            assert_eq!(u32_at(&buf, off), want32, "u32 len={len} off={off}");
+            // i32 (same bytes as u32)
+            let wanti = want32.map(|v| v as i32);
+            assert_eq!(i32_at(&buf, off), wanti, "i32 len={len} off={off}");
+            // u64
+            let want64 = if off + 8 <= len {
+                Some(u64::from_le_bytes(buf[off..off + 8].try_into().unwrap()))
+            } else {
+                None
+            };
+            assert_eq!(u64_at(&buf, off), want64, "u64 len={len} off={off}");
+        }
+    }
+    // Overflow offsets: checked_add path must yield None, never panic.
+    let buf = [1u8; 16];
+    for off in [usize::MAX, usize::MAX - 1, usize::MAX - 3, usize::MAX - 7] {
+        assert_eq!(u32_at(&buf, off), None, "u32 off={off}");
+        assert_eq!(u64_at(&buf, off), None, "u64 off={off}");
+        assert_eq!(u16_at(&buf, off), None, "u16 off={off}");
+    }
+    // The exact slice-1 conversion shapes (variable starts included):
+    // u32_at(v, base) == from_le_bytes(v[base..base+4]) in-bounds, and
+    // the unwrap_or(0) fallback only fires out-of-bounds.
+    for len in [0usize, 4, 8, 0x54, 420] {
+        let buf = rng.buffer(len);
+        for base in 0..=(len + 4) {
+            let old: Option<u32> = if base + 4 <= len {
+                Some(u32::from_le_bytes(buf[base..base + 4].try_into().unwrap()))
+            } else {
+                None
+            };
+            assert_eq!(u32_at(&buf, base).unwrap_or(0), old.unwrap_or(0));
+        }
+    }
+}
