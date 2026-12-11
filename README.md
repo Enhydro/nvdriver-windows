@@ -128,6 +128,7 @@ flowchart TD
 - [docs/EVO_KLOG_ANALYZER.md](docs/EVO_KLOG_ANALYZER.md): Offline analyzer that turns Evo scanout-gate klog dumps into per-gate PASS/FAIL/INCONCLUSIVE reports.
 - [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md): Deterministic decoder fuzz/robustness suites for `nv-win-abi` wire decoders and public `nv-win-core` parsers (`tools/run_fuzz_suite.sh`).
 - [docs/MODEL_WIRING_AUDIT.md](docs/MODEL_WIRING_AUDIT.md): Generated pure-model-to-KMD wiring coverage audit (`tools/audit_model_wiring.py`): which `src/nvidia` models `kernel-wddm` actually calls.
+- [docs/KMD_WIRING_READINESS.md](docs/KMD_WIRING_READINESS.md): Generated DDI-to-model readiness matrix (`tools/audit_kmd_readiness.py`): which pure model backs each stub/partial DDI handler and what blocks wiring it.
 - [AGENTS.md](AGENTS.md) & [CLAUDE.md](CLAUDE.md): Agent REA-first workflow, pure-Rust Windows kernel hygiene, safety rules, and PR review gate.
 - [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) & [HANDOFF.md](HANDOFF.md): Contribution guidelines, private vulnerability reporting, and engineering log.
 
