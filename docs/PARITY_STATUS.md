@@ -2,7 +2,7 @@
 
 Aggregated offline audit status. Evidence tags: `[A]` static mechanical audits, `[V]` offline test verification. Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
 
-Overall: **FAIL** (12/13 sections passing)
+Overall: **PASS** (13/13 sections passing)
 
 | Section | Status | Summary |
 |---|---|---|
@@ -16,7 +16,7 @@ Overall: **FAIL** (12/13 sections passing)
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
 | Docs Links | PASS | files=87 checked=366 broken=0 |
 | Klog Tags | PASS | unique=338 sites=432 violations=0 |
-| Generated Docs Freshness | FAIL | checked=14 stale=1 |
+| Generated Docs Freshness | PASS | checked=14 stale=0 |
 | Model-to-KMD Wiring | PASS | models=41 wired=1 partial=16 unwired=24 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
@@ -80,8 +80,7 @@ Status: **PASS** — unique=338 sites=432 violations=0
 
 ## Generated Docs Freshness
 
-Status: **FAIL** — checked=14 stale=1
-- stale: docs/TEST_COVERAGE_MATRIX.md
+Status: **PASS** — checked=14 stale=0
 - uncheckable: docs/PARITY_STATUS.md
 - uncheckable: docs/HANDOFF_STRUCTURE_AUDIT.md
 
