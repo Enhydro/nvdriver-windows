@@ -4,6 +4,16 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a172. PLANNED VM RUN — full-WDDM gate 1, manual guest restart by user
+
+- Source is main tip `0b2809390bd0e4ea0c2e474cfc96f252a00f347f`, plus formatting-only commit `724f4a6bf5a4ce58cb0f08b5eeefc32b2eac0b8d` required by the Windows builder's `cargo fmt --check`. No semantic source changes beyond the already-merged gate-1 audit. `NV_FULL_WDDM=1`; host wrapper printed `BUILD MODE: FULL WDDM`, and `tools/build_sys.ps1` maps that setting to `cargo build --release --no-default-features`.
+- Full validation/package gate on the debugger builder **PASS** (`GATE_EXIT=0`, `PACKAGE_EXIT=0`): workspace tests 41 + 11 + 48 + 435 passed; kernel gate passed, largest stack 952 B. UMD package included. The first attempt stopped at the Windows rustfmt check before compiling; the formatting-only fix is the commit above, then the complete gate passed.
+- `nvdriver_wddm.sys`: 266,664 bytes, SHA-256 `cf586305b258686b931b02a8770e7f94fb02109f94086ecc352538231ab33b90` (package hash from `Get-FileHash` on the debugger builder; no target install yet). Gate log: `/home/pepe/VMs/logs/gate-031359.log`.
+- Host safety preflight immediately before build: first run required the crash acknowledgement because the counter showed 11 launches after the recorded abrupt host shutdown; rerun with `--acknowledge-crash` **PASS**. Both `0000:08:00.0` and `.1` remain `vfio-pci`, IOMMU group 16, link 2.5 GT/s x16, AER 0/0/0. Previous abrupt-shutdown journal record remains 2026-12-10 23:14:24 EST. The preflight launch counter now requires acknowledgement for a later launch in this host boot; check it again before any VM launch.
+- Proposed one-change run: install this package in place with `deploy-inplace.sh 0a172` (no guest OS restart in that script); then ensure `C:\Windows\System32\drivers\nvwin_evo_gate.txt` contains `1`, `nvwin_evo_kick_ok.txt` is absent, KD is attached and has received `g`; user alone issues the guest `shutdown /r /t 5`. Gate 1 performs discovery/readback only; no UPDATE, no gate 2+, no QEMU `system_reset`.
+- Collection is read-only for at most 8 minutes. Record elapsed time if shutdown is still pending at the deadline; do not force reset or retry. Stop and report on hang/TDR/bugcheck/new AER or VFIO error/nonzero RM control status. After boot, collect gate-1 klog/KD and verify/clear the gate file only after logs are preserved.
+- **Status:** preflight and build complete; package not yet deployed, gate file not written, user restart not requested/performed. Waiting to provide the paste-ready restart command and proceed with the approved run sequence.
+
 ## 0a171. RECONCILIATION — gate 2 restart exceeded poll deadline, then completed
 
 - **Timeline `[VM]`:** the first logged event in `/tmp/nv170-gate2.log` is the gate write at 01:58:13 EST (baseline guest boot marker `2026-12-11T01:51:41`). The sole logged guest `shutdown /r /t 5` command returned 0 at 01:58:17. Polling samples ran from 01:58:53 through 02:06:18 (`t+478s`); the script ended at 02:06:48 with `RESULT not down at 8 min` (exit 7), and its last SSH boot-marker read still showed `01:51:41`.
