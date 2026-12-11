@@ -15,6 +15,7 @@ pub mod edid;
 pub mod evo_bringup;
 pub mod evo_channel_model;
 pub mod evo_core;
+pub mod evo_ctxdma_model;
 pub mod evo_gate_model;
 pub mod evo_method_stream;
 pub mod evo_notifier;

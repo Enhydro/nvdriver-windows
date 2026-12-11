@@ -147,6 +147,12 @@ deterministic-replay equality):
   success allocates `2 + channels` objects, teardown and every
   per-op-index rollback leave zero live handles, frees exactly reverse
   the completed prefix, and seeded runs replay byte-identically.
+- `evo_ctxdma_model`: instmem reservation over random bases (aligned
+  VRAM reserves, the rest rejects), RAMHT insert/search/remove churn
+  with carve-backed instance offsets (unique slots, probe termination,
+  cookie recycling, WindowImm/cursor binds refused), ctxdma
+  alloc/bind encoders over random inputs, DMAOBJ flags/range edges,
+  strict lifecycle-phase advance, and seeded replay equality.
 - `channel_alloc_model`: `ChannelBringupPlan::build` over randomized
   adapter facts/requests (engine selection incl. out-of-range copy
   indices, handle seeds incl. exhaustion bounds, capacity/page-size

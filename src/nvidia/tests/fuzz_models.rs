@@ -7572,3 +7572,129 @@ fn fuzz_scanout_plan_random_configs() {
         let _ = surface;
     }
 }
+
+#[test]
+fn fuzz_evo_ctxdma_ramht_carve_and_lifecycle() {
+    use nv_win_core::gpu::display::evo_channel_model::{EvoChannelKind, ADDR_FBMEM};
+    use nv_win_core::gpu::display::evo_ctxdma_model::{
+        channel_accepts_bind, disp_chid_cursor, disp_chid_window, disp_chid_window_imm,
+        dmaobj_flags0, encode_ctxdma_bind, CtxDmaAllocParams, CtxDmaPhase, DisplayInstMem,
+        DisplayRamht, DmaobjRange, InstMemCarve, DISP_CHID_CORE, DISP_INST_MEM_BYTES,
+        GA102_RAMHT_ENTRIES,
+    };
+
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let mut log = Vec::new();
+        for _ in 0..32 {
+            // Random instmem base: aligned draws reserve, the rest reject.
+            let base = rng.u32v() as u64 * 0x1000;
+            match DisplayInstMem::reserve(base, DISP_INST_MEM_BYTES, ADDR_FBMEM) {
+                Ok(m) => {
+                    let mut out = vec![0u8; 24];
+                    m.encode(&mut out).unwrap();
+                    assert_eq!(&out[16..20], &2u32.to_le_bytes());
+                    log.extend_from_slice(&out);
+                }
+                Err(_) => {
+                    assert!(base == 0 || !base.is_multiple_of(0x1_0000));
+                    log.push(0xEE);
+                }
+            }
+            // Random RAMHT churn with a carve planner for inst offsets.
+            let mut ht = DisplayRamht::new();
+            let mut carve = InstMemCarve::new();
+            let mut live: Vec<(u32, u32, usize)> = Vec::new();
+            for _ in 0..rng.below(48) {
+                let kind = match rng.below(4) {
+                    0 => EvoChannelKind::Core,
+                    1 => EvoChannelKind::Window,
+                    2 => EvoChannelKind::WindowImm,
+                    _ => EvoChannelKind::CursorPio,
+                };
+                let chid = match kind {
+                    EvoChannelKind::Core => DISP_CHID_CORE,
+                    EvoChannelKind::Window => disp_chid_window(rng.below(32) as u32).unwrap(),
+                    EvoChannelKind::WindowImm => {
+                        disp_chid_window_imm(rng.below(32) as u32).unwrap()
+                    }
+                    EvoChannelKind::CursorPio => disp_chid_cursor(rng.below(8) as u32).unwrap(),
+                };
+                let handle = rng.u32v() | 0xF000_0000;
+                let inst = carve.alloc_desc().unwrap_or(0x2000);
+                match ht.checked_insert(kind, chid, handle, inst) {
+                    Ok(cookie) => {
+                        assert!(channel_accepts_bind(kind));
+                        assert_eq!(ht.search(chid, handle), Some(cookie));
+                        live.push((chid, handle, cookie));
+                        log.extend_from_slice(&(cookie as u32).to_le_bytes());
+                    }
+                    Err(_) => {
+                        assert!(!channel_accepts_bind(kind) || handle == 0);
+                        log.push(0xED);
+                    }
+                }
+                if !live.is_empty() && rng.boolean() {
+                    let at = rng.below(live.len());
+                    let (c, h, cookie) = live.remove(at);
+                    assert_eq!(ht.search(c, h), Some(cookie));
+                    ht.remove(cookie).unwrap();
+                    assert_eq!(ht.search(c, h), None);
+                }
+            }
+            assert!(ht.len() <= GA102_RAMHT_ENTRIES);
+            // Ctxdma alloc/bind encoders over random inputs (no panic,
+            // bounds respected, zero-handle rejected).
+            let mem = rng.u32v();
+            let p = CtxDmaAllocParams::new(
+                mem,
+                nv_win_core::gpu::display::evo_ctxdma_model::ctxdma_flags_surface(rng.boolean()),
+                rng.u32v() as u64,
+            );
+            let mut out = vec![0u8; 32];
+            match p.encode(&mut out) {
+                Ok(32) => {
+                    assert_ne!(mem, 0);
+                    log.extend_from_slice(&out);
+                }
+                _ => assert_eq!(mem, 0),
+            }
+            let mut b = vec![0u8; rng.below(6)];
+            if b.len() >= 4 {
+                assert_eq!(
+                    encode_ctxdma_bind(rng.u32v(), &mut b),
+                    Ok(4),
+                    "bind encodes into 4+ bytes"
+                );
+            } else {
+                assert!(encode_ctxdma_bind(rng.u32v(), &mut b).is_err());
+            }
+            // DMAOBJ flags/range encode; invalid ranges reject.
+            let f = dmaobj_flags0(rng.boolean(), rng.boolean(), 1 + rng.below(3) as u32);
+            assert!(f.is_some());
+            let tgt = rng.below(5) as u32;
+            assert_eq!(
+                dmaobj_flags0(false, false, tgt).is_some(),
+                (1..=3).contains(&tgt)
+            );
+            if let Ok(r) = DmaobjRange::new((rng.u32v() as u64) & !0xFF, rng.u32v() as u64) {
+                let mut d = vec![0u8; 24];
+                assert_eq!(r.encode(f.unwrap(), &mut d), Ok(24));
+                log.extend_from_slice(&d);
+            }
+            // Lifecycle phases advance strictly forward then stop.
+            let mut ph = CtxDmaPhase::BackingAllocated;
+            let mut n = 0;
+            while let Some(q) = ph.advance() {
+                ph = q;
+                n += 1;
+            }
+            assert_eq!((ph, n), (CtxDmaPhase::Freed, 4));
+        }
+        log
+    };
+    let first = run_once(0xC7D0_0001);
+    let second = run_once(0xC7D0_0001);
+    assert_eq!(first, second, "ctxdma replay must be deterministic");
+    assert!(!first.is_empty());
+}
