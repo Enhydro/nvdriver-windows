@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import run_offline_parity_checks as runner  # noqa: E402
 from run_offline_parity_checks import (  # noqa: E402
     _clean_room_sources_check_entry,
     PARITY_RUNNER_ENV,
@@ -763,6 +764,8 @@ class RealCliInvocationTests(unittest.TestCase):
                 "test_coverage_baseline",
                 "klog_budget_audit",
                 "blocking_calls_audit",
+                "synthetic_events_audit",
+                "gate_isolation_audit",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")
@@ -819,6 +822,29 @@ class RealCliInvocationTests(unittest.TestCase):
         )
         self.assertTrue(unsafe["ok"], unsafe)
         self.assertEqual(unsafe["new_count"], 0)
+
+
+class SyntheticEventsAndGateIsolationEntryTests(unittest.TestCase):
+    def test_synthetic_events_entry_ok_and_fail(self):
+        good = {"ok": True, "totals": {"sites": 3, "violations": 0,
+                "baselined_violations": 0, "new_violations": 0}, "new_violations": []}
+        e = runner._synthetic_events_check_entry(good, 0)
+        self.assertEqual(e["name"], "synthetic_events_audit")
+        self.assertTrue(e["ok"])
+        bad = dict(good, new_violations=[{"x": 1}])
+        self.assertFalse(runner._synthetic_events_check_entry(bad, 1)["ok"])
+        empty = dict(good, totals={"sites": 0})
+        self.assertFalse(runner._synthetic_events_check_entry(empty, 0)["ok"])
+
+    def test_gate_isolation_entry_ok_and_fail(self):
+        good = {"ok": True, "gate_file": "a.rs", "gate4a_present": False,
+                "totals": {"violations": 0, "baselined_violations": 0, "new_violations": 0},
+                "new_violations": []}
+        e = runner._gate_isolation_check_entry(good, 0)
+        self.assertEqual(e["name"], "gate_isolation_audit")
+        self.assertTrue(e["ok"])
+        self.assertFalse(runner._gate_isolation_check_entry(dict(good, gate_file=""), 0)["ok"])
+        self.assertFalse(runner._gate_isolation_check_entry(dict(good, new_violations=[1]), 1)["ok"])
 
 
 if __name__ == "__main__":

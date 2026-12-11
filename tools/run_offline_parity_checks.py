@@ -699,6 +699,76 @@ def _check_blocking_calls(root: Path) -> Dict[str, object]:
     )
 
 
+def _synthetic_events_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the no-synthetic-hardware-events audit (check #32)."""
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    new_violations = report.get("new_violations", []) if isinstance(report, dict) else []
+    sites = totals.get("sites", 0)
+    ok = (
+        exit_code == 0 and report.get("ok") is True and not new_violations
+        and isinstance(sites, int) and sites >= 1
+    )
+    return _entry(
+        "synthetic_events_audit", ok,
+        f"sites={sites} violations={totals.get('violations')} "
+        f"baselined={totals.get('baselined_violations')} new={totals.get('new_violations')}",
+        exit_code,
+        sites=sites,
+        violation_count=totals.get("violations"),
+        baselined_count=totals.get("baselined_violations"),
+        new_count=totals.get("new_violations"),
+        baseline_present=bool(report.get("baseline_present")) if isinstance(report, dict) else False,
+    )
+
+
+def _check_synthetic_events(root: Path) -> Dict[str, object]:
+    entry = _run_json_tool_check(
+        root, "synthetic_events_audit",
+        "tools/audit_synthetic_events.py", _synthetic_events_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+    if not (root / "tools" / "synthetic_events_baseline.json").is_file():
+        entry["warn_only"] = True
+    return entry
+
+
+def _gate_isolation_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the gate-4a isolation audit (check #33)."""
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    new_violations = report.get("new_violations", []) if isinstance(report, dict) else []
+    gate_file = report.get("gate_file") if isinstance(report, dict) else None
+    ok = (
+        exit_code == 0 and report.get("ok") is True and not new_violations
+        and bool(gate_file)
+    )
+    return _entry(
+        "gate_isolation_audit", ok,
+        f"violations={totals.get('violations')} baselined={totals.get('baselined_violations')} "
+        f"new={totals.get('new_violations')} gate4a_present={report.get('gate4a_present')}",
+        exit_code,
+        violation_count=totals.get("violations"),
+        baselined_count=totals.get("baselined_violations"),
+        new_count=totals.get("new_violations"),
+        baseline_present=bool(report.get("baseline_present")) if isinstance(report, dict) else False,
+        gate4a_present=report.get("gate4a_present") if isinstance(report, dict) else None,
+    )
+
+
+def _check_gate_isolation(root: Path) -> Dict[str, object]:
+    entry = _run_json_tool_check(
+        root, "gate_isolation_audit",
+        "tools/audit_gate_isolation.py", _gate_isolation_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+    if not (root / "tools" / "gate_isolation_baseline.json").is_file():
+        entry["warn_only"] = True
+    return entry
+
+
 def _docs_links_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
     """Scorecard entry for a parsed docs-links report."""
     broken = report.get("broken_links", []) if isinstance(report, dict) else []
@@ -1263,6 +1333,10 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_klog_budget(repo),
         # Check #31: static blocking-calls audit (unbounded loops/waits; may only shrink).
         _check_blocking_calls(repo),
+        # Check #32: no synthetic hardware events outside the display-only DDI.
+        _check_synthetic_events(repo),
+        # Check #33: gate-4a isolation (no EVO alloc/kick/update reachable from 4a).
+        _check_gate_isolation(repo),
     ]
     return build_scorecard(checks)
 
