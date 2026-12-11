@@ -57,7 +57,7 @@ Totals: 21 files scanned, 51 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/gsp_session/ampere.rs:1034` | `ampere_icd` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session/ampere.rs:1392` | `ampere_pump_ready_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session/ampere.rs:1954` | `ampere_evo_kick` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:2974` | `ampere_rpc_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:2967` | `ampere_rpc_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/hw_exec.rs:110` | `flush_tlb_gb202` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/hw_exec.rs:1226` | `ring_sibling_slice` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/hw_exec.rs:1447` | `ensure_channel_live` | own_bar_mmio | MmMapIoSpaceEx(rpd2) | - | no |
@@ -68,8 +68,8 @@ Totals: 21 files scanned, 51 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/hw_exec.rs:2645` | `read_d3d_gpfifo` | own_bar_mmio | MmMapIoSpaceEx(hpa) | - | no |
 | `kernel-wddm/src/pci.rs:43` | `map` | own_bar_mmio | MmMapIoSpaceEx(bar.physical_address) | - | no |
 | `kernel-wddm/src/pci.rs:191` | `try_function_level_reset` | own_function_config | pci.sys reset interface on own PDO | - | no |
-| `kernel-wddm/src/pci.rs:459` | `query_pci_location` | own_function_config | config/device-property read IoGetDeviceProperty | - | no |
-| `kernel-wddm/src/pci.rs:469` | `query_pci_location` | own_function_config | config/device-property read IoGetDeviceProperty | - | no |
+| `kernel-wddm/src/pci.rs:458` | `query_pci_location` | own_function_config | config/device-property read IoGetDeviceProperty | - | no |
+| `kernel-wddm/src/pci.rs:468` | `query_pci_location` | own_function_config | config/device-property read IoGetDeviceProperty | - | no |
 
 ## Violations
 
