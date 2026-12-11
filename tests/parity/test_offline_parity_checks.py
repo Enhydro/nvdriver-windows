@@ -30,6 +30,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _handoff_structure_check_entry,
     _inf_pci_ids_check_entry,
     _klog_tags_check_entry,
+    _kmd_readiness_check_entry,
     _model_wiring_check_entry,
     _panic_sites_baseline_check_entry,
     _provenance_check_entry,
@@ -433,6 +434,44 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertEqual(entry["total_models"], 20)
         self.assertEqual(entry["unwired_count"], 18)
 
+    def test_kmd_readiness_entry_pass_and_fail(self):
+        # Check #21: blocked handlers (WDK probe / hardware gate) are
+        # informational; structural mapping failures fail the check.
+        passing = {
+            "ok": True,
+            "totals": {
+                "READY_TO_WIRE": 24,
+                "NEEDS_WDK_PROBE": 11,
+                "NEEDS_HARDWARE_GATE": 5,
+                "items": 40,
+            },
+            "unknown_handlers": [],
+            "missing_in_dxgk": [],
+        }
+        entry = _kmd_readiness_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "kmd_readiness_audit")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["total"], 40)
+        self.assertEqual(entry["ready_count"], 24)
+        self.assertEqual(entry["wdk_probe_count"], 11)
+        self.assertEqual(entry["hardware_gate_count"], 5)
+        self.assertEqual(entry["unknown_count"], 0)
+        self.assertEqual(entry["missing_count"], 0)
+        self.assertTrue(summarize_checks([entry])["ok"])
+
+        too_few = dict(
+            passing,
+            totals={"READY_TO_WIRE": 10, "NEEDS_WDK_PROBE": 0,
+                    "NEEDS_HARDWARE_GATE": 0, "items": 10},
+        )
+        self.assertFalse(_kmd_readiness_check_entry(too_few, 0)["ok"])
+        unknown = dict(passing, unknown_handlers=["dxgk_ddi_mystery"])
+        self.assertFalse(_kmd_readiness_check_entry(unknown, 0)["ok"])
+        missing = dict(passing, missing_in_dxgk=["dxgk_ddi_present"])
+        self.assertFalse(_kmd_readiness_check_entry(missing, 0)["ok"])
+        self.assertFalse(_kmd_readiness_check_entry(passing, 1)["ok"])
+        self.assertFalse(_kmd_readiness_check_entry(dict(passing, ok=False), 0)["ok"])
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -480,6 +519,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "cargo_test_workspace",
                 "panic_sites_baseline",
                 "model_wiring_audit",
+                "kmd_readiness_audit",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")
@@ -487,6 +527,13 @@ class RealCliInvocationTests(unittest.TestCase):
         wiring = next(c for c in scorecard["checks"] if c["name"] == "model_wiring_audit")
         self.assertTrue(wiring["ok"], wiring)
         self.assertGreaterEqual(wiring["total_models"], 20)
+        readiness = next(
+            c for c in scorecard["checks"] if c["name"] == "kmd_readiness_audit"
+        )
+        self.assertTrue(readiness["ok"], readiness)
+        self.assertGreaterEqual(readiness["total"], 34)
+        self.assertEqual(readiness["unknown_count"], 0)
+        self.assertEqual(readiness["missing_count"], 0)
 
 
 if __name__ == "__main__":

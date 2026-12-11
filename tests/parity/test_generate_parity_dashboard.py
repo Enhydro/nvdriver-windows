@@ -106,6 +106,18 @@ class RealRepoCliTests(unittest.TestCase):
             wiring["data"]["total_models"],
         )
         self.assertIn("head_readback", wiring["data"]["active_models"])
+        readiness = by_name["KMD Wiring Readiness"]
+        self.assertTrue(readiness["ok"], readiness)
+        self.assertGreaterEqual(readiness["data"]["total"], 34)
+        self.assertEqual(
+            readiness["data"]["ready_count"]
+            + readiness["data"]["wdk_probe_count"]
+            + readiness["data"]["hardware_gate_count"],
+            readiness["data"]["total"],
+        )
+        self.assertEqual(readiness["data"]["unknown_count"], 0)
+        self.assertEqual(readiness["data"]["missing_count"], 0)
+        self.assertGreaterEqual(readiness["data"]["by_priority"]["P0"]["total"], 6)
 
     def test_cli_markdown_real_repo(self):
         proc = self.run_cli("--markdown")

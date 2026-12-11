@@ -50,6 +50,10 @@ Runs the local, offline-only parity scorecard:
 - ``tools/audit_model_wiring.py --root <root> --json`` (valid JSON,
   ``ok``, and ``total_models >= 20`` enforced; UNWIRED pure models do
   not fail — offline models land before KMD wiring).
+- ``tools/audit_kmd_readiness.py --root <root> --json`` (valid JSON,
+  ``ok``, ``total >= 34``, zero unknown handlers and zero handlers
+  missing from ``dxgk.rs`` enforced; READY/PROBE/GATE counts are
+  informational).
 
 Usage:
     python3 tools/run_offline_parity_checks.py [--skip-cargo] [--json]
@@ -692,6 +696,56 @@ def _check_model_wiring(root: Path) -> Dict[str, object]:
     )
 
 
+def _kmd_readiness_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed KMD-readiness audit report.
+
+    Pass condition (check #21): valid JSON with ``ok``, at least 34
+    mapped items (the 34-stub checklist floor), zero unknown
+    handlers and zero handlers missing from ``dxgk.rs``. The
+    READY_TO_WIRE / NEEDS_WDK_PROBE / NEEDS_HARDWARE_GATE counts are
+    informational: blocked handlers are tracked work, not tool
+    failures.
+    """
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    unknown = report.get("unknown_handlers", []) if isinstance(report, dict) else []
+    missing = report.get("missing_in_dxgk", []) if isinstance(report, dict) else []
+    unknown = unknown if isinstance(unknown, list) else []
+    missing = missing if isinstance(missing, list) else []
+    total = totals.get("items", 0)
+    ok = (
+        exit_code == 0
+        and report.get("ok") is True
+        and isinstance(total, int)
+        and total >= 34
+        and len(unknown) == 0
+        and len(missing) == 0
+    )
+    return _entry(
+        "kmd_readiness_audit", ok,
+        f"items={total} ready={totals.get('READY_TO_WIRE')} "
+        f"wdk_probe={totals.get('NEEDS_WDK_PROBE')} "
+        f"hardware_gate={totals.get('NEEDS_HARDWARE_GATE')} "
+        f"unknown={len(unknown)} missing={len(missing)}",
+        exit_code,
+        total=total,
+        ready_count=totals.get("READY_TO_WIRE"),
+        wdk_probe_count=totals.get("NEEDS_WDK_PROBE"),
+        hardware_gate_count=totals.get("NEEDS_HARDWARE_GATE"),
+        unknown_count=len(unknown),
+        missing_count=len(missing),
+    )
+
+
+def _check_kmd_readiness(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "kmd_readiness_audit",
+        "tools/audit_kmd_readiness.py", _kmd_readiness_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+
+
 def _check_cargo(root: Path, skip_cargo: bool) -> Dict[str, object]:
     name = "cargo_test_workspace"
     if skip_cargo:
@@ -745,6 +799,9 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         # Check #20: model-to-KMD wiring coverage (distribution is
         # informational; see _model_wiring_check_entry).
         _check_model_wiring(repo),
+        # Check #21: DDI-to-model readiness matrix (counts are
+        # informational; see _kmd_readiness_check_entry).
+        _check_kmd_readiness(repo),
     ]
     return build_scorecard(checks)
 

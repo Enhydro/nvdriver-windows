@@ -26,6 +26,9 @@ Aggregates the fast in-process offline auditors from ``tools/``
   the section passes when the scan completes over the full model
   set; WIRED/PARTIAL/UNWIRED counts are reported monotonically,
   since offline models land before KMD wiring)
+- ``audit_kmd_readiness`` — KMD Wiring Readiness (informational:
+  the section passes when every checklist handler maps cleanly;
+  READY/PROBE/GATE counts are reported monotonically)
 
 Usage:
     python3 tools/generate_parity_dashboard.py [--root <dir>] [--json]
@@ -53,6 +56,7 @@ import audit_cpl_abi  # noqa: E402
 import audit_display_ddis  # noqa: E402
 import audit_generated_docs_fresh  # noqa: E402
 import audit_klog_tags  # noqa: E402
+import audit_kmd_readiness  # noqa: E402
 import audit_model_wiring  # noqa: E402
 import audit_umd_abi  # noqa: E402
 import audit_unlock_parity  # noqa: E402
@@ -78,6 +82,7 @@ SECTION_NAMES = [
     "Klog Tags",
     "Generated Docs Freshness",
     "Model-to-KMD Wiring",
+    "KMD Wiring Readiness",
 ]
 
 DISCLAIMER = (
@@ -361,6 +366,41 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
             },
         )
 
+    def kmd_readiness_section() -> Dict[str, object]:
+        report = audit_kmd_readiness.audit_kmd_readiness(scan_root)
+        totals = report.get("totals", {})
+        by_priority = report.get("by_priority", {})
+        ok = (
+            bool(report.get("ok"))
+            and totals.get("items", 0) >= 34
+            and not report.get("unknown_handlers")
+            and not report.get("missing_in_dxgk")
+        )
+        p0 = by_priority.get("P0", {})
+        return make_section(
+            "KMD Wiring Readiness", ok,
+            f"items={totals.get('items')} ready={totals.get('READY_TO_WIRE')} "
+            f"wdk_probe={totals.get('NEEDS_WDK_PROBE')} "
+            f"hardware_gate={totals.get('NEEDS_HARDWARE_GATE')}",
+            details=[
+                f"P0: {p0.get('total', 0)} handlers "
+                f"(ready={p0.get('READY_TO_WIRE', 0)}, "
+                f"wdk_probe={p0.get('NEEDS_WDK_PROBE', 0)}, "
+                f"hardware_gate={p0.get('NEEDS_HARDWARE_GATE', 0)})",
+                "Counts are informational: blocked handlers are tracked "
+                "work, not dashboard failures.",
+            ],
+            data={
+                "total": totals.get("items"),
+                "ready_count": totals.get("READY_TO_WIRE"),
+                "wdk_probe_count": totals.get("NEEDS_WDK_PROBE"),
+                "hardware_gate_count": totals.get("NEEDS_HARDWARE_GATE"),
+                "unknown_count": len(report.get("unknown_handlers", [])),
+                "missing_count": len(report.get("missing_in_dxgk", [])),
+                "by_priority": by_priority,
+            },
+        )
+
     collectors = [
         ("INF Hygiene", inf_section),
         ("Architecture & PCI Matrix", arch_section),
@@ -374,6 +414,7 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
         ("Klog Tags", klog_section),
         ("Generated Docs Freshness", freshness_section),
         ("Model-to-KMD Wiring", model_wiring_section),
+        ("KMD Wiring Readiness", kmd_readiness_section),
     ]
     return [_safe_section(name, fn) for name, fn in collectors]
 

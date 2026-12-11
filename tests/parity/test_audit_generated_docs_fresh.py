@@ -140,8 +140,9 @@ class RealRepoTests(unittest.TestCase):
         report = check_generated_docs_fresh(ROOT)
         self.assertTrue(report["ok"], report)
         self.assertEqual(report["stale"], [])
-        self.assertGreaterEqual(report["checked_count"], 8)
+        self.assertGreaterEqual(report["checked_count"], 9)
         self.assertIn("docs/MODEL_WIRING_AUDIT.md", report["fresh"])
+        self.assertIn("docs/KMD_WIRING_READINESS.md", report["fresh"])
         uncheckable_docs = {u["doc"] for u in report["uncheckable"]}
         self.assertIn("docs/PARITY_STATUS.md", uncheckable_docs)
 

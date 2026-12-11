@@ -2,7 +2,7 @@
 
 Aggregated offline audit status. Evidence tags: `[A]` static mechanical audits, `[V]` offline test verification. Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
 
-Overall: **PASS** (12/12 sections passing)
+Overall: **PASS** (13/13 sections passing)
 
 | Section | Status | Summary |
 |---|---|---|
@@ -16,8 +16,9 @@ Overall: **PASS** (12/12 sections passing)
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
 | Docs Links | PASS | files=65 checked=289 broken=0 |
 | Klog Tags | PASS | unique=319 sites=399 violations=0 |
-| Generated Docs Freshness | PASS | checked=8 stale=0 |
+| Generated Docs Freshness | PASS | checked=9 stale=0 |
 | Model-to-KMD Wiring | PASS | models=29 wired=0 partial=3 unwired=26 |
+| KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
 
@@ -79,7 +80,7 @@ Status: **PASS** — unique=319 sites=399 violations=0
 
 ## Generated Docs Freshness
 
-Status: **PASS** — checked=8 stale=0
+Status: **PASS** — checked=9 stale=0
 - uncheckable: docs/PARITY_STATUS.md
 - uncheckable: docs/HANDOFF_STRUCTURE_AUDIT.md
 
@@ -90,5 +91,11 @@ Status: **PASS** — models=29 wired=0 partial=3 unwired=26
 - fence_tracker: PARTIAL coverage=18% call_sites=3
 - head_readback: PARTIAL coverage=26% call_sites=18
 - UNWIRED models are offline-only by design until wired into kernel-wddm; counts are informational, not a failure.
+
+## KMD Wiring Readiness
+
+Status: **PASS** — items=40 ready=24 wdk_probe=11 hardware_gate=5
+- P0: 6 handlers (ready=4, wdk_probe=0, hardware_gate=2)
+- Counts are informational: blocked handlers are tracked work, not dashboard failures.
 
 Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
