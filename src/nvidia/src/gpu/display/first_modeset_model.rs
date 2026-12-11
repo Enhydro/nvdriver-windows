@@ -2622,7 +2622,7 @@ fn run_e2e_inner(
         enhanced_framing: true,
         increased_watermark: false,
     };
-    let link_hz_per_lane = u64::from(trained.rate.raw_mbps_per_lane()).saturating_mul(1_000_000);
+    let link_hz_per_lane = u64::from(trained.rate.raw_mbps_per_lane()).saturating_mul(100_000); // nouveau minRate: raw Mb/s * 1e5 = symbols/s
     let stream_words = match compute_dp_stream_watermark(
         &stream_timing,
         link_hz_per_lane,

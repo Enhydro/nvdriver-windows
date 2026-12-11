@@ -27,13 +27,13 @@ Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
 | `evo_bringup` | `gpu::display::evo_bringup` | UNWIRED | 30 | 0% | 0 |
 | `evo_channel_model` | `gpu::display::evo_channel_model` | UNWIRED | 80 | 0% | 0 |
 | `evo_core` | `gpu::display::evo_core` | UNWIRED | 17 | 0% | 0 |
-| `evo_ctxdma_model` | `gpu::display::evo_ctxdma_model` | UNWIRED | 60 | 0% | 0 |
+| `evo_ctxdma_model` | `gpu::display::evo_ctxdma_model` | UNWIRED | 68 | 0% | 0 |
 | `evo_gate_model` | `gpu::display::evo_gate_model` | WIRED | 4 | 50% | 15 |
 | `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 9 | 0% | 0 |
 | `evo_ring` | `gpu::display::evo_ring` | PARTIAL | 13 | 15% | 2 |
 | `evo_window` | `gpu::display::evo_window` | UNWIRED | 12 | 0% | 0 |
 | `fence_tracker` | `fence_tracker` | PARTIAL | 11 | 18% | 3 |
-| `first_modeset_model` | `gpu::display::first_modeset_model` | UNWIRED | 63 | 0% | 0 |
+| `first_modeset_model` | `gpu::display::first_modeset_model` | UNWIRED | 64 | 0% | 0 |
 | `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
 | `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | UNWIRED | 142 | 0% | 0 |
 | `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 61 | 0% | 0 |
@@ -180,7 +180,7 @@ Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
 ## `evo_ctxdma_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/evo_ctxdma_model.rs` (`gpu::display::evo_ctxdma_model`)
-- Public surface: 60 symbols; referenced: 0 (0%)
+- Public surface: 68 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -251,7 +251,7 @@ Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
 ## `first_modeset_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/first_modeset_model.rs` (`gpu::display::first_modeset_model`)
-- Public surface: 63 symbols; referenced: 0 (0%)
+- Public surface: 64 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

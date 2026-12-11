@@ -614,12 +614,12 @@ fn full_ladder_determinism_two_runs_identical() {
 
 #[test]
 fn full_ladder_stream_params_match_dp_stream_vectors() {
-    // HBR2x1 trained: G5-3d hand-computed vector (wm clamp 20).
+    // HBR2x1 trained: G5-3d nouveau-unit vector (Z2-corrected; wm clamp 20).
     let rep = run_full_ladder_e2e(&happy_cfg(), &ScriptedSink::success(), None);
     assert_eq!(rep.outcome, E2eOutcome::Complete);
     assert_eq!(rep.stream_watermark, 20);
-    assert_eq!(rep.stream_hblank_sym, 9732);
-    assert_eq!(rep.stream_vblank_sym, 68323);
+    assert_eq!(rep.stream_hblank_sym, 947);
+    assert_eq!(rep.stream_vblank_sym, 6796);
 }
 
 #[test]
@@ -639,12 +639,9 @@ fn full_ladder_hbr3_sink_maps_and_streams() {
         enhanced_framing: true,
         increased_watermark: false,
     };
-    let want = crate::gpu::display::dp_stream_params::compute_dp_stream_watermark(
-        &timing,
-        8_100_000_000,
-        1,
-    )
-    .unwrap();
+    let want =
+        crate::gpu::display::dp_stream_params::compute_dp_stream_watermark(&timing, 810_000_000, 1)
+            .unwrap();
     assert_eq!(rep.stream_watermark, want.watermark);
     assert_eq!(rep.stream_hblank_sym, want.h_blank_sym);
     assert_eq!(rep.stream_vblank_sym, want.v_blank_sym);
@@ -668,7 +665,7 @@ fn gate5a_only_stops_after_verify_with_no_evo() {
         | ForwardStep::DpCtrlTrain.bit()
         | ForwardStep::ConfigStream.bit();
     assert_eq!(rep.completed_mask, want_mask);
-    assert_eq!(rep.stream_hblank_sym, 9732);
+    assert_eq!(rep.stream_hblank_sym, 947);
 }
 
 #[test]

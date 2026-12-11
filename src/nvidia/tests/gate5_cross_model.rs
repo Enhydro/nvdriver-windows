@@ -203,7 +203,7 @@ fn g53d_dp_stream_matches_g52_head_clock_depth_and_blanking() {
         enhanced_framing: true,
         increased_watermark: false,
     };
-    let params = compute_dp_stream_watermark(&timing, 8_100_000_000, 4).unwrap();
+    let params = compute_dp_stream_watermark(&timing, 810_000_000, 4).unwrap();
     assert_eq!(timing.bits_per_component * 3, 24);
     assert_eq!(timing.raster_width - timing.surface_width, 280);
     assert_eq!(u32::from(raster.total_height - raster.active_height), 45);
@@ -681,8 +681,6 @@ fn y6_some_model_computes_dp_config_stream_watermark_and_symbols() {
 // ---------------------------------------------------------------------------
 // Review 4 (main 97c6c70): KMD safety batch, G5-3d calculator, permit slots.
 // ---------------------------------------------------------------------------
-
-use nv_win_core::gpu::display::dp_stream_params::{compute_dp_stream_watermark, DpStreamTiming};
 
 fn stream_timing_1080p60() -> DpStreamTiming {
     DpStreamTiming {

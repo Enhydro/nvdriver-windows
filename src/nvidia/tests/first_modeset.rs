@@ -269,6 +269,6 @@ fn gate5a_only_rm_only_and_stream_words() {
             rep.stream_hblank_sym,
             rep.stream_vblank_sym
         ),
-        (20, 9732, 68323)
+        (20, 947, 6796)
     );
 }
