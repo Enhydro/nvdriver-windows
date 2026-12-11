@@ -35,6 +35,16 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a152. VM recovery + Build #163 redeploy PLAN (2026-12-10)  `[VM]`
+
+- `[VM]` After the user reset the VMs, the debugger window was closed and the target showed a black screen. Per the user, `vm-target` was rolled back to snapshot `baseline-2-ssh-ready` (`qemu-img snapshot -a`, + `OVMF_VARS.baseline-2.fd` and `tpm.baseline-2`, per `~/VMs/ROLLBACK.txt`; GPU passthrough relaunch `run-vm.sh gpu 0000:08:00.0`). `vm-debugger` was only relaunched from its current disk (not rolled back).
+- `[VM]` Windows Update disabled on BOTH guests (user request): `NoAutoUpdate=1`, `AUOptions=1`, driver-search/WU-drivers policies, `wuauserv/UsoSvc/WaaSMedicSvc/DoSvc` start=4. (Some protected UpdateOrchestrator/WindowsUpdate tasks refuse to be disabled; services stay stopped after next boot.)
+- `[VM]` Baseline target state: testsigning Yes, debug Yes, debugtype NET host 192.168.77.1:50000; the RTX 3070 shows as "Microsoft Basic Display Adapter" `CM_PROB_FAILED_START` (no driver).
+- Plan: start kd on the debugger (`schtasks /run /tn kdrun`), deploy build #163 (HEAD ac898a7 sources, `gate-and-package.sh` now keeps the UMD INF entries, `stage_umd_inf.py` copies the UMD to System32 via DIRID 11) with `deploy-target.sh`, verify device OK/CM_PROB_NONE, `System32\nvdriver_umd64.dll` present, class key `UserModeDriverName=nvdriver_umd64.dll`, shell PIDs stable 60 s; then the interactive-session CCD experiment (`docs/VIDPN_COMMIT_SKIP_ANALYSIS.md` section 3).
+
+- `[VM]` RESULT #163 redeploy on the restored baseline target: `deploy-target.sh` failed silently (no `C:\pkgtest` on the baseline, test cert not trusted: `pnputil` "not trusted by the trust provider"). Fixed by creating `C:\pkgtest`, copying `target\package` from the debugger, `certutil -addstore Root/TrustedPublisher nvdriver_wddm_test.cer`, `pnputil /add-driver ... /install` (published as oem16.inf). Package: sys SHA-256 003849ad188bb384f0e8fecb2439b1c7260155482fe56f502a3a1d371f6101d4 (HEAD ac898a7 sources, gate PASSED earlier, stack 952 B), UMD DLL d39c2ba4...3e29, INF d3dc6a46...26ef7 (has `NvDriver_UMD_CopyFiles = 11`).
+- `[VM]` Verified: RTX 3070 `OK / CM_PROB_NONE`; `C:\Windows\System32\nvdriver_umd64.dll` present via the INF (no manual copy); class key `0001` `UserModeDriverName=nvdriver_umd64.dll` x4; dwm PID 1316 stable (logon-screen dwm, session 1); kd running on the debugger (PID 7464); Windows Update re-disabled (the snapshot's pending update finished on first boot and had set wuauserv back to Manual). The guest is at the Windows logon screen (LogonUI), so there is no user session yet: the interactive CCD experiment needs the user to sign in on the VM console.
+
 ## 0a151. P1-13 VidPn evidence (no new build) (2026-12-10)  `[VM]`
 
 - `[VM]` Saved klogs run155..#163 (ring ~275 lines): `RecVidPn`/`KdRecFn` count = 0 in ALL of them, i.e. dxgkrnl never calls `DxgkDdiRecommendFunctionalVidPn` on this adapter. What it does call: `IsSupVPn`/`KdIsSup` (6-10x), `EnumCofn`/`KdEnum` src0->tgt0x100 (6-7x), `CtrlInt2`/`KdVsCtl` (type 3 enable then 1,2 disable). `CommitVP`/`KdCommit` = 0: no CommitVidPn is ever delivered.
