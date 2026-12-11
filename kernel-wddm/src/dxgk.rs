@@ -2976,6 +2976,17 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address_mpo3(
         u64::from(arg.plane_count),
         0,
     );
+    // Honest plane bound (G6-8): hardware caps report a single
+    // plane (`query_hw_caps`: max_planes = 1, supports_mpo3 =
+    // false), and `flip_primary` only records metadata — it does
+    // not reject multi-plane sets (the previous comment claiming
+    // rejection there was wrong). `STATUS_INVALID_PARAMETER` is
+    // the documented return for an unprocessable flip request in
+    // the hardware flip queue model [D]. PlaneCount == 1 keeps
+    // the previous single-plane metadata path unchanged.
+    if arg.plane_count != 1 {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
     let st = NtStatus::from_nv_status(ctx.display.flip_primary(
         arg.vid_pn_source_id,
         2,
@@ -2983,8 +2994,8 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address_mpo3(
         arg.plane_count,
         Some(&mut ctx.bar0_map),
     ));
-    // Same interlock consult as the base flip path (MPO planes are capped
-    // to one by `query_hw_caps`; multi-plane sets stay rejected there).
+    // Same interlock consult as the base flip path (single-plane
+    // only; multi-plane sets are rejected by the guard above).
     {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
@@ -4679,6 +4690,14 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
     NtStatus::SUCCESS.raw()
 }
 
+/// `DxgkDdiPresentToHwQueue`. IRQL: PASSIVE_LEVEL [D]. Honest
+/// refusal (G6-8): the previous SUCCESS claimed "successfully
+/// copied the content" [D] while dropping the present and its
+/// fence unsignalled. STATUS_NOT_SUPPORTED is not in the
+/// documented return table (noted in ACTIVATION_FAILURE_AUDIT.md);
+/// it is chosen over a fake copy so the failure is visible to
+/// dxgkrnl/DWM instead of a silent black frame or a fence wait.
+/// `CreateHwQueue`/submit-to-queue are unchanged.
 unsafe extern "system" fn dxgk_ddi_present_to_hw_queue(
     h_hw_queue: Pvoid,
     args: Pvoid,
@@ -4686,9 +4705,8 @@ unsafe extern "system" fn dxgk_ddi_present_to_hw_queue(
     if h_hw_queue.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
-    // Diagnostic (P-Pi-05 audit): this stub drops hw-queue presents
-    // without flip/fence work. Record the first calls so a guest klog
-    // shows whether DWM/WARP presents take this path at all.
+    // Diagnostic (P-Pi-05 audit): record the first calls so a guest
+    // klog shows whether DWM/WARP presents take this path at all.
     static PRES_HWQ_LOG: AtomicU32 = AtomicU32::new(0);
     if PRES_HWQ_LOG.fetch_add(1, Ordering::Relaxed) < 6 {
         // Layout of DXGKARG_PRESENTTOHWQUEUE is not mirrored in nv-win-abi;
@@ -4697,7 +4715,7 @@ unsafe extern "system" fn dxgk_ddi_present_to_hw_queue(
         let q = |o: usize| unsafe { args.cast::<u8>().add(o).cast::<u64>().read_unaligned() };
         klog::record(b"PresHwQ", q(0x00), q(0x08), q(0x10), q(0x18));
     }
-    NtStatus::SUCCESS.raw()
+    NtStatus::NOT_SUPPORTED.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_create_process(
