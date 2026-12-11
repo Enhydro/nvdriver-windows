@@ -555,7 +555,10 @@ fn notify_one(ctx: &WddmAdapterContext, item: &VblankNotifyItem) {
 pub fn drain_to_notify(state: &mut VblankChainState) -> VblankDrain {
     state.dpc_runs.fetch_add(1, Ordering::Relaxed);
     let mut out = VblankDrain::empty();
-    while let Some(entry) = state.ring.pop() {
+    // Bounded by the SPSC ring capacity (pop returns None when empty);
+    // the capped range-for keeps the blocking audit's finiteness proof.
+    for _ in 0..nv_win_core::gpu::display::isr_handoff_model::HANDOFF_CAP {
+        let Some(entry) = state.ring.pop() else { break };
         drain_one(state, &mut out, entry);
     }
     publish(state);
