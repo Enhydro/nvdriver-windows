@@ -231,15 +231,22 @@ pub fn write_cot_packet_with_frts_sysmem(
         p[24..32].copy_from_slice(&frts_from_fb_end.to_le_bytes());
         p[32..36].copy_from_slice(&FRTS_BYTES.to_le_bytes());
     }
-    p.get_mut(36..36 + HASH_BYTES)
-        .ok_or(FspError::Truncated)?
-        .copy_from_slice(fmc.hash); // panic-audit: guarded(hash length checked to equal HASH_BYTES above)
-    p.get_mut(84..84 + PUBLIC_KEY_BYTES)
-        .ok_or(FspError::Truncated)?
-        .copy_from_slice(fmc.public_key); // panic-audit: guarded(key length checked to equal PUBLIC_KEY_BYTES above)
-    p.get_mut(468..468 + SIGNATURE_BYTES)
-        .ok_or(FspError::Truncated)?
-        .copy_from_slice(fmc.signature); // panic-audit: guarded(sig length checked to equal SIGNATURE_BYTES above)
+    let hash_dst = p.get_mut(36..36 + HASH_BYTES).ok_or(FspError::Truncated)?;
+    for (d, s) in hash_dst.iter_mut().zip(fmc.hash.iter()) {
+        *d = *s;
+    }
+    let key_dst = p
+        .get_mut(84..84 + PUBLIC_KEY_BYTES)
+        .ok_or(FspError::Truncated)?;
+    for (d, s) in key_dst.iter_mut().zip(fmc.public_key.iter()) {
+        *d = *s;
+    }
+    let sig_dst = p
+        .get_mut(468..468 + SIGNATURE_BYTES)
+        .ok_or(FspError::Truncated)?;
+    for (d, s) in sig_dst.iter_mut().zip(fmc.signature.iter()) {
+        *d = *s;
+    }
     p[852..860].copy_from_slice(&args_dma.to_le_bytes());
     Ok(())
 }

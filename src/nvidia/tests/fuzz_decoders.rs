@@ -423,3 +423,27 @@ fn fwsec_huge_bit_addr_returns_err() {
     let vbios = vec![0u8; 64];
     let _ = parse_fwsec(&vbios, 0, usize::MAX, false);
 }
+
+#[test]
+fn libos_id8_and_default_edid_boundaries() {
+    use nv_win_core::gpu::display::dcb::build_default_4k_edid;
+    use nv_win_core::gpu::display::edid::parse_base_block;
+    use nv_win_core::gpu::gsp_boot::encode_libos_id8;
+
+    // encode_libos_id8: big-endian packing, zero-terminated, 8-byte cap.
+    assert_eq!(encode_libos_id8(b""), 0);
+    assert_eq!(encode_libos_id8(b"\x00"), 0);
+    assert_eq!(encode_libos_id8(b"A"), 0x41);
+    assert_eq!(encode_libos_id8(b"AB"), 0x4142);
+    assert_eq!(encode_libos_id8(b"AB\x00CD"), 0x4142);
+    assert_eq!(encode_libos_id8(b"ABCDEFGH"), 0x4142_4344_4546_4748);
+    assert_eq!(encode_libos_id8(b"ABCDEFGHIJ"), 0x4142_4344_4546_4748);
+
+    // build_default_4k_edid produces a block the EDID parser accepts
+    // (checksum + magic paths exercised by the zip-copy conversion).
+    let mut block = [0u8; 128];
+    build_default_4k_edid(&mut block);
+    assert_eq!(&block[0..8], b"\x00\xFF\xFF\xFF\xFF\xFF\xFF\x00");
+    assert!(parse_base_block(&block).is_ok());
+    assert_eq!(block.iter().fold(0u8, |acc, &b| acc.wrapping_add(b)), 0);
+}

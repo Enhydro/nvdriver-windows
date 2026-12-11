@@ -25,7 +25,9 @@ fn put_bytes(bytes: &mut [u8], off: usize, src: &[u8], expected: usize) -> Resul
     let error = || WireError::Length { expected, actual };
     let end = off.checked_add(src.len()).ok_or_else(error)?;
     let dst = bytes.get_mut(off..end).ok_or_else(error)?;
-    dst.copy_from_slice(src); // panic-audit: guarded(dst range length equals src length by construction)
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        *d = *s;
+    }
     Ok(())
 }
 

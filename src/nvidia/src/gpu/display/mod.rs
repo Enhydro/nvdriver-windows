@@ -152,7 +152,11 @@ impl DisplayEngine {
             None => return Err(NvStatus::INVALID_ARGUMENT),
         };
         match out.get_mut(..n) {
-            Some(dst) => dst.copy_from_slice(src), // panic-audit: guarded(dst and src both have length n from checks above)
+            Some(dst) => {
+                for (d, s) in dst.iter_mut().zip(src.iter()) {
+                    *d = *s;
+                }
+            }
             None => return Err(NvStatus::INVALID_ARGUMENT),
         }
         Ok(n)

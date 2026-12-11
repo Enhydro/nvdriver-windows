@@ -142,8 +142,12 @@ pub fn validate_edid_block(edid: &[u8]) -> bool {
 /// Builds a valid checksummed 128-byte EDID 1.4 block for a 3840x2160 virtual/DP monitor.
 pub fn build_default_4k_edid(out: &mut [u8; 128]) {
     out.fill(0);
-    out[..8].copy_from_slice(&EDID_MAGIC); // panic-audit: guarded(out is 128 bytes and both slices are 8 bytes)
-                                           // Manufacturer ID "NVD", product 0x5090, EDID 1.4
+    if let Some(dst) = out.get_mut(..8) {
+        for (d, s) in dst.iter_mut().zip(EDID_MAGIC.iter()) {
+            *d = *s;
+        }
+    }
+    // Manufacturer ID "NVD", product 0x5090, EDID 1.4
     out[8] = 0x3a;
     out[9] = 0xc4;
     out[10] = 0x90;

@@ -71,7 +71,9 @@ pub struct LibosInitArgsTable {
 fn put_bytes(out: &mut [u8], off: usize, bytes: &[u8]) -> Result<(), LayoutError> {
     let end = off.checked_add(bytes.len()).ok_or(LayoutError::Truncated)?;
     let dst = out.get_mut(off..end).ok_or(LayoutError::Truncated)?;
-    dst.copy_from_slice(bytes); // panic-audit: guarded(checked window length equals bytes length)
+    for (d, s) in dst.iter_mut().zip(bytes.iter()) {
+        *d = *s;
+    }
     Ok(())
 }
 

@@ -191,8 +191,10 @@ pub fn encode_cmd_element(
     put_u32(out, r + 16, 0xffff_ffff)?;
     put_u32(out, r + 20, 0xffff_ffff)?;
     let body = r + RPC_HDR_BYTES;
-    out.get_mut(body..body.checked_add(payload.len())?)?
-        .copy_from_slice(payload); // panic-audit: guarded(range is body to body plus payload len so lengths match)
+    let dst = out.get_mut(body..body.checked_add(payload.len())?)?;
+    for (d, s) in dst.iter_mut().zip(payload.iter()) {
+        *d = *s;
+    }
     let mut csum = 0u64;
     let mut o = 0usize;
     while o < len {
@@ -250,8 +252,10 @@ pub fn nouveau_registry(out: &mut [u8]) -> Option<usize> {
         *out.get_mut(e + 4)? = 1;
         put_u32(out, e + 8, 1)?;
         put_u32(out, e + 12, 4)?;
-        out.get_mut(name_off..name_off + k.len())?
-            .copy_from_slice(k); // panic-audit: guarded(range is name off to name off plus key len so lengths match)
+        let name_dst = out.get_mut(name_off..name_off + k.len())?;
+        for (d, s) in name_dst.iter_mut().zip(k.iter()) {
+            *d = *s;
+        }
         name_off += k.len() + 1;
     }
     Some(total)

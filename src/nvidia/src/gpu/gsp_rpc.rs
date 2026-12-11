@@ -152,9 +152,10 @@ impl RmControlHeader {
         out[0x08..0x0c].copy_from_slice(&self.cmd.to_le_bytes());
         out[0x0c..0x10].copy_from_slice(&self.status.to_le_bytes());
         out[0x10..0x14].copy_from_slice(&self.params_size.to_le_bytes());
-        out.get_mut(RM_CONTROL_HEADER_BYTES..total)
-            .ok_or(Error::BufferTooSmall)?
-            .copy_from_slice(params); // panic-audit: guarded(checked window length equals params length)
+        let dst = out
+            .get_mut(RM_CONTROL_HEADER_BYTES..total)
+            .ok_or(Error::BufferTooSmall)?;
+        copy_slice(dst, params);
         Ok(total)
     }
 
@@ -212,9 +213,10 @@ impl RmAllocHeader {
         out[0x0c..0x10].copy_from_slice(&self.class.to_le_bytes());
         out[0x10..0x14].copy_from_slice(&self.status.to_le_bytes());
         out[0x14..0x18].copy_from_slice(&self.params_size.to_le_bytes());
-        out.get_mut(RM_ALLOC_HEADER_BYTES..total)
-            .ok_or(Error::BufferTooSmall)?
-            .copy_from_slice(params); // panic-audit: guarded(checked window length equals params length)
+        let dst = out
+            .get_mut(RM_ALLOC_HEADER_BYTES..total)
+            .ok_or(Error::BufferTooSmall)?;
+        copy_slice(dst, params);
         Ok(total)
     }
 
@@ -552,10 +554,8 @@ pub fn pack_message_620(
     frame[0x0c..0x10].copy_from_slice(&mctp_create_nvdm_header(nvdm_type).to_le_bytes());
     if encrypted {
         if let Some(tag) = auth_tag {
-            frame
-                .get_mut(0x10..0x20)
-                .ok_or(Error::BufferTooSmall)?
-                .copy_from_slice(tag); // panic-audit: guarded(fixed 16-byte tag into checked 16-byte window)
+            let tag_dst = frame.get_mut(0x10..0x20).ok_or(Error::BufferTooSmall)?;
+            copy_slice(tag_dst, tag);
         }
         frame[0x20..0x24].copy_from_slice(&(rpc_len as u32).to_le_bytes());
     } else {
@@ -569,10 +569,8 @@ pub fn pack_message_620(
             .get_mut(hdr_bytes..rpc_end)
             .ok_or(Error::BufferTooSmall)?,
     )?;
-    frame
-        .get_mut(rpc_end..total)
-        .ok_or(Error::BufferTooSmall)?
-        .copy_from_slice(payload); // panic-audit: guarded(window length equals payload length by rpc_len check)
+    let payload_dst = frame.get_mut(rpc_end..total).ok_or(Error::BufferTooSmall)?;
+    copy_slice(payload_dst, payload);
     Ok((total, elem_count))
 }
 
@@ -604,10 +602,10 @@ pub fn pack_rpc_chunk_620(
     frame[0x0c..0x10].copy_from_slice(&mctp_create_nvdm_header(nvdm_type).to_le_bytes());
     frame[0x10..0x14].copy_from_slice(&(chunk_rpc_len as u32).to_le_bytes());
     rpc.encode(&mut frame[MSG_ELEM_HDR_620_NO_ENC..MSG_ELEM_HDR_620_NO_ENC + RPC_HEADER_BYTES])?;
-    frame
+    let chunk_dst = frame
         .get_mut(MSG_ELEM_HDR_620_NO_ENC + RPC_HEADER_BYTES..total)
-        .ok_or(Error::BufferTooSmall)?
-        .copy_from_slice(chunk); // panic-audit: guarded(window length equals chunk length by construction)
+        .ok_or(Error::BufferTooSmall)?;
+    copy_slice(chunk_dst, chunk);
     Ok((total, elem_count))
 }
 
@@ -640,10 +638,10 @@ pub fn pack_gmcapi_620(
     header.encode(
         &mut frame[MSG_ELEM_HDR_620_NO_ENC..MSG_ELEM_HDR_620_NO_ENC + GMCAPI_HEADER_BYTES],
     )?;
-    frame
+    let payload_dst = frame
         .get_mut(MSG_ELEM_HDR_620_NO_ENC + GMCAPI_HEADER_BYTES..total)
-        .ok_or(Error::BufferTooSmall)?
-        .copy_from_slice(payload); // panic-audit: guarded(window length equals payload length by construction)
+        .ok_or(Error::BufferTooSmall)?;
+    copy_slice(payload_dst, payload);
     Ok((total, elem_count))
 }
 
@@ -1323,69 +1321,60 @@ pub fn pack_unlock_registry(cfg: GspUnlockRegistryConfig, out: &mut [u8]) -> Res
     }; 9];
     let mut n = 0usize;
     // Canonical base registry keys GSP-RM always boots with (matching `nvdriver` `REGISTRY`).
-    // panic-audit: guarded(n reaches at most index 8 of 9 slots)
-    entries[n] = RegistryEntry {
+    *entries.get_mut(n).ok_or(Error::BufferTooSmall)? = RegistryEntry {
         name: "RMSecBusResetEnable",
         value: RegistryValue::Dword(1),
     };
     n += 1;
-    // panic-audit: guarded(n reaches at most index 8 of 9 slots)
-    entries[n] = RegistryEntry {
+    *entries.get_mut(n).ok_or(Error::BufferTooSmall)? = RegistryEntry {
         name: "RMForcePcieConfigSave",
         value: RegistryValue::Dword(1),
     };
     n += 1;
-    // panic-audit: guarded(n reaches at most index 8 of 9 slots)
-    entries[n] = RegistryEntry {
+    *entries.get_mut(n).ok_or(Error::BufferTooSmall)? = RegistryEntry {
         name: "RMDevidCheckIgnore",
         value: RegistryValue::Dword(1),
     };
     n += 1;
     if cfg.enable_resizable_bar {
-        // panic-audit: guarded(n reaches at most index 8 of 9 slots)
-        entries[n] = RegistryEntry {
+        *entries.get_mut(n).ok_or(Error::BufferTooSmall)? = RegistryEntry {
             name: "EnableResizableBar",
             value: RegistryValue::Dword(1),
         };
         n += 1;
     }
     if cfg.enable_dyn_bar1_p2p {
-        // panic-audit: guarded(n reaches at most index 8 of 9 slots)
-        entries[n] = RegistryEntry {
+        *entries.get_mut(n).ok_or(Error::BufferTooSmall)? = RegistryEntry {
             name: "RMDynBar1P2PEnable",
             value: RegistryValue::Dword(1),
         };
         n += 1;
-        // panic-audit: guarded(n reaches at most index 8 of 9 slots)
-        entries[n] = RegistryEntry {
+        *entries.get_mut(n).ok_or(Error::BufferTooSmall)? = RegistryEntry {
             name: "RMDisableFeatureDisablement",
             value: RegistryValue::Dword(1),
         };
         n += 1;
-        // panic-audit: guarded(n reaches at most index 8 of 9 slots)
-        entries[n] = RegistryEntry {
+        *entries.get_mut(n).ok_or(Error::BufferTooSmall)? = RegistryEntry {
             name: "RMForceP2PType",
             value: RegistryValue::Dword(2),
         };
         n += 1;
     }
     if cfg.unpriv_profiling {
-        // panic-audit: guarded(n reaches at most index 8 of 9 slots)
-        entries[n] = RegistryEntry {
+        *entries.get_mut(n).ok_or(Error::BufferTooSmall)? = RegistryEntry {
             name: "RMRestrictProfilingToAdminUsers",
             value: RegistryValue::Dword(0),
         };
         n += 1;
     }
     if cfg.disable_ecc {
-        // panic-audit: guarded(n reaches at most index 8 of 9 slots)
-        entries[n] = RegistryEntry {
+        *entries.get_mut(n).ok_or(Error::BufferTooSmall)? = RegistryEntry {
             name: "RMEnableEcc",
             value: RegistryValue::Dword(0),
         };
         n += 1;
     }
-    encode_packed_registry(&entries[..n], out) // panic-audit: guarded(n reaches at most index 8 of 9 slots)
+    encode_packed_registry(entries.get(..n).ok_or(Error::BufferTooSmall)?, out)
 }
 
 /// Multi-page `CONTINUATION_RECORD` (`0x47`) fragmentation iterator matching `_nv013893rm`.

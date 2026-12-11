@@ -221,10 +221,10 @@ impl BooterImage {
         if end > payload.len() {
             return Err(BooterError::BadLayout);
         }
-        payload
-            .get_mut(dst..end)
-            .ok_or(BooterError::BadLayout)?
-            .copy_from_slice(sig); // panic-audit: guarded(end is dst plus sig len and within payload)
+        let dst_slice = payload.get_mut(dst..end).ok_or(BooterError::BadLayout)?;
+        for (d, s) in dst_slice.iter_mut().zip(sig.iter()) {
+            *d = *s;
+        }
         Ok(())
     }
 

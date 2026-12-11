@@ -389,9 +389,12 @@ pub fn patch_dmem_interface(
     dmem.get_mut(m + MAPPER_INIT_CMD..m + MAPPER_INIT_CMD + 4)
         .ok_or(FwsecError::NoDmemMapper)?
         .copy_from_slice(&cmd_id.to_le_bytes());
-    dmem.get_mut(cmd_off..cmd_off + cmd.len())
-        .ok_or(FwsecError::CmdDoesNotFit)?
-        .copy_from_slice(cmd); // panic-audit: guarded(dst range length is exactly cmd length)
+    let cmd_dst = dmem
+        .get_mut(cmd_off..cmd_off + cmd.len())
+        .ok_or(FwsecError::CmdDoesNotFit)?;
+    for (d, s) in cmd_dst.iter_mut().zip(cmd.iter()) {
+        *d = *s;
+    }
     Ok(())
 }
 
@@ -427,9 +430,10 @@ pub fn stage_fwsec_image(
     let src = rom
         .get(fw.image_offset..fw.image_offset + size)
         .ok_or(FwsecError::Truncated)?;
-    out.get_mut(..size)
-        .ok_or(FwsecError::Truncated)?
-        .copy_from_slice(src); // panic-audit: guarded(dst and src both have length size)
+    let dst = out.get_mut(..size).ok_or(FwsecError::Truncated)?;
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        *d = *s;
+    }
 
     // Signature for this device's fuse version.
     let sig_off = signature_offset(fw.sig_versions, fuse_version(raw_fuse), fw.sig_total_size)?;
@@ -440,10 +444,12 @@ pub fn stage_fwsec_image(
         .get_mut(imem..imem + dmem)
         .ok_or(FwsecError::Truncated)?;
     let dst = fw.hs.hs_sig_dmem_addr as usize;
-    dmem_img
+    let sig_dst = dmem_img
         .get_mut(dst..dst + SIG_SIZE)
-        .ok_or(FwsecError::Truncated)?
-        .copy_from_slice(sig); // panic-audit: guarded(dst and sig both have length SIG_SIZE)
+        .ok_or(FwsecError::Truncated)?;
+    for (d, s) in sig_dst.iter_mut().zip(sig.iter()) {
+        *d = *s;
+    }
 
     // FRTS command into the DMEM mapper.
     let cmd = build_frts_cmd(if cmd_id == CMD_SB { 1 } else { frts_offset })?;
