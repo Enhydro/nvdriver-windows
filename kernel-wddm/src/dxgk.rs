@@ -285,6 +285,9 @@ pub struct WddmAdapterContext {
     /// Present/flip/vsync/interrupt/power model gate (P-Spark-12 consult
     /// layer; executes no hardware itself).
     pub present_gate: kmdod::present_gate::PresentGate,
+    /// UMD-private submission-envelope validator state (P-GLM-13;
+    /// adapter-scoped in this wiring, see docs/UMD_KMD_SUBMIT_ABI.md).
+    pub submit_validator: nv_win_core::gpu::umd_submit_valid::SubmitValidator,
 }
 
 /// NonPagedPool wrapper handed back to `dxgkrnl` as `hDevice` from `DxgkDdiCreateDevice`.
@@ -1455,6 +1458,7 @@ impl DriverInitializationData {
 }
 
 mod kmdod;
+mod umd_private;
 
 /// Sends an internal IOCTL to `\Device\DxgKrnl` requesting the 8-byte `pfnDxgkInitialize` pointer.
 unsafe fn query_dxgkrnl_init_fn(
@@ -1708,6 +1712,8 @@ unsafe extern "system" fn dxgk_ddi_add_device(
         c.wddm_state.init_zeroed();
         c.display.init_zeroed();
         c.present_gate = kmdod::present_gate::PresentGate::new();
+        c.submit_validator =
+            nv_win_core::gpu::umd_submit_valid::SubmitValidator::with_reference_caps();
         *miniport_device_context = raw;
     }
     LIVE_ADAPTER_COUNT.fetch_add(1, Ordering::AcqRel);
@@ -3484,6 +3490,26 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
         let mut is_nvdx = false;
         // dxgkrnl-created standard allocation (primary / shadow / staging / GDI): see `STD_ALLOC_MAGIC`.
         let mut std_geom: Option<(u32, u32, u32, u32, u32)> = None; // (kind, width, height, format, pitch)
+                                                                    // UMD-private NVSA envelope (magic-gated; dormant for current
+                                                                    // NVDX/std private data): fail closed on invalid envelopes.
+        let mut umd_alloc_ok = false;
+        if !info.p_private_driver_data.is_null() {
+            match umd_private::inspect_alloc_private(
+                &ctx.submit_validator,
+                info.p_private_driver_data as usize,
+                info.private_driver_data_size,
+            ) {
+                umd_private::EnvelopeVerdict::Valid(_) => {
+                    umd_alloc_ok = true;
+                }
+                umd_private::EnvelopeVerdict::Invalid(code) => {
+                    static UMDALLOC_BAD: AtomicU64 = AtomicU64::new(u64::MAX);
+                    record_if_changed(&UMDALLOC_BAD, b"KdUmdBad", code, 2, code, 0, 0);
+                    return NtStatus::INVALID_PARAMETER.raw();
+                }
+                umd_private::EnvelopeVerdict::NotEnvelope => {}
+            }
+        }
         if !info.p_private_driver_data.is_null()
             && info.private_driver_data_size == STD_ALLOC_PRIV_SIZE
         {
@@ -3697,6 +3723,11 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
         }
         info.physical_adapter_index = 0;
         info.h_allocation = raw;
+        if umd_alloc_ok {
+            // Register the KMD handle (low 32 bits; UMD handles are u32
+            // by contract) for later NVSB ownership checks.
+            let _ = ctx.submit_validator.register_alloc(raw as usize as u32);
+        }
         info.allocation_priority = 0x7800_0000; // D3DDDI_ALLOCATIONPRIORITY_NORMAL
         if seg_pref != 1 && seg_pref != 2 && seg_pref != 3 && seg_pref != 0x40 {
             klog::record(
@@ -4675,6 +4706,28 @@ unsafe extern "system" fn dxgk_ddi_create_context(
     }
     let ctx = unsafe { &mut *dev.adapter };
     let arg = unsafe { &mut *args };
+    // UMD-private NVDU device envelope in context private data
+    // (magic-gated; dormant for current NVDX blobs): fail closed
+    // before any context state changes.
+    if !arg.private_driver_data.is_null() {
+        match umd_private::inspect_device_private(
+            &ctx.submit_validator,
+            arg.private_driver_data as usize,
+            arg.private_driver_data_size,
+        ) {
+            umd_private::EnvelopeVerdict::Valid(ok) => {
+                static UMDDEV_OK: AtomicU64 = AtomicU64::new(u64::MAX);
+                let key = (ok.x as u64) | ((ok.kind) << 32);
+                record_if_changed(&UMDDEV_OK, b"KdUmdDev", key, ok.kind, u64::from(ok.x), 0, 0);
+            }
+            umd_private::EnvelopeVerdict::Invalid(code) => {
+                static UMDDEV_BAD: AtomicU64 = AtomicU64::new(u64::MAX);
+                record_if_changed(&UMDDEV_BAD, b"KdUmdBad", code, 1, code, 0, 0);
+                return NtStatus::INVALID_PARAMETER.raw();
+            }
+            umd_private::EnvelopeVerdict::NotEnvelope => {}
+        }
+    }
     {
         static CRCTXD_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
         let node_valid =
@@ -5031,6 +5084,36 @@ unsafe extern "system" fn dxgk_ddi_submit_command(
     let fence_id = arg.submission_fence_id;
     let node_ord = arg.node_ordinal;
     let eng_ord = arg.engine_ordinal;
+    // UMD-private NVSB submission envelope in DMA-buffer private data
+    // (magic-gated): validated against the registered-handle table
+    // before any fence state changes; invalid envelopes fail closed.
+    if !arg.dma_buffer_private_data.is_null() {
+        match umd_private::inspect_submit_private(
+            &mut ctx.submit_validator,
+            arg.dma_buffer_private_data as usize,
+            arg.dma_buffer_private_data_size,
+        ) {
+            umd_private::EnvelopeVerdict::Valid(ok) => {
+                static UMDSUB_OK: AtomicU64 = AtomicU64::new(u64::MAX);
+                let key = (ok.x as u64) | ((ok.y as u64) << 16);
+                record_if_changed(
+                    &UMDSUB_OK,
+                    b"KdUmdSub",
+                    key,
+                    u64::from(ok.x),
+                    u64::from(ok.y),
+                    0,
+                    0,
+                );
+            }
+            umd_private::EnvelopeVerdict::Invalid(code) => {
+                static UMDSUB_BAD: AtomicU64 = AtomicU64::new(u64::MAX);
+                record_if_changed(&UMDSUB_BAD, b"KdUmdBad", code, 3, code, 0, 0);
+                return NtStatus::INVALID_PARAMETER.raw();
+            }
+            umd_private::EnvelopeVerdict::NotEnvelope => {}
+        }
+    }
     {
         static SUBMITD_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
         let node_valid =
@@ -5426,6 +5509,38 @@ unsafe extern "system" fn dxgk_ddi_escape(
     } else {
         0
     };
+    // UMD-private submission envelopes (NVDU/NVSA/NVSB at payload start):
+    // validate fail-closed with the pure validator; valid envelopes
+    // fall through to the existing handling below unchanged.
+    if matches!(
+        sig0,
+        nv_win_abi::umd_submit::UMD_DEVICE_PRIVATE_MAGIC
+            | nv_win_abi::umd_submit::UMD_ALLOC_PRIVATE_MAGIC
+            | nv_win_abi::umd_submit::UMD_SUBMIT_DESC_MAGIC
+    ) {
+        match umd_private::validate_escape_envelope(&mut ctx.submit_validator, buf) {
+            umd_private::EnvelopeVerdict::Valid(ok) => {
+                static UMDESC_OK: AtomicU64 = AtomicU64::new(u64::MAX);
+                let key = ok.kind | (ok.x as u64) << 8;
+                record_if_changed(
+                    &UMDESC_OK,
+                    b"KdUmdOk",
+                    key,
+                    ok.kind,
+                    u64::from(ok.x),
+                    u64::from(ok.y),
+                    0,
+                );
+            }
+            umd_private::EnvelopeVerdict::Invalid(code) => {
+                static UMDESC_BAD: AtomicU64 = AtomicU64::new(u64::MAX);
+                let key = (sig0 as u64) | (code << 32);
+                record_if_changed(&UMDESC_BAD, b"KdUmdBad", key, u64::from(sig0), code, 0, 0);
+                return NtStatus::INVALID_PARAMETER.raw();
+            }
+            umd_private::EnvelopeVerdict::NotEnvelope => {}
+        }
+    }
     if sig0 != nv_win_abi::wddm::NVL_ESC_SIGNATURE && sig0 != nv_win_abi::wddm::NVWIN_ESCAPE_MAGIC {
         // `[O]` d3d10warp `UMDevice::Create` -> `MSCB_Escape` (`D3DDDICB_ESCAPE`) request/reply pairs observed with cdb
         // on vm-target against the Microsoft Basic Render Driver (not NVIDIA code, not guessed); only these three exact

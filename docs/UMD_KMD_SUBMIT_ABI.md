@@ -44,6 +44,18 @@ fail-closed validator the KMD runs before accepting them.
   set.
 - No VM (`[VM]`) or hardware (`[H]`) execution exists for this contract;
   the `kernel-wddm` submission wiring is future work.
+- Kernel wiring (P-GLM-13, `kernel-wddm/src/dxgk/umd_private.rs`):
+  the validator state is adapter-scoped (`WddmAdapterContext`), not
+  per-device/per-context as sketched above; registered handles are
+  the low 32 bits of KMD allocation wrapper pointers (UMD handles
+  are `u32` by contract); NVDU device envelopes enter via
+  `CreateContext` private data and `Escape` (the measured
+  `DXGKARG_CREATEDEVICE` layout has no private-data field); NVSB
+  copies are capped at the 428-byte envelope maximum; valid
+  envelopes change no execution path today (Escape still answers
+  `NOT_SUPPORTED` for non-NVL payloads, SubmitCommand proceeds
+  exactly as before). Per-context validator state, full-range
+  handle registration, and any live submission remain UNVERIFIED.
 
 ## Envelopes (all `version == 1`, FNV-1a checksum over all preceding bytes)
 
