@@ -7,7 +7,7 @@
 **[A]** `run_modeset` composes the existing pure modules in this order, appending one tagged row per step to a bounded trace (`ReadOnly` / `Mutating` / `Decision` / `Rollback`, with the expected readback in the `expected` field) that the KMD lead compares against guest klog: **[A]**
 
 1. `HeadReadback` — `head_readback` decode of `SYSTEM_GET_ACTIVE` (no active head after reset), `SYSTEM_GET_CONNECT_STATE` (cached, no DDC), `SPECIFIC_OR_GET_INFO`, and `DFP_GET_INFO` replies built with the real encoders. **[A]**
-2. `EdidMode` — `edid::parse_base_block` plus `mode_list::build_from_edid`; the pick keys on active size plus pixel clock (1920x1080 at 148500 kHz), because the composed parser derives refresh from its interlaced flag on this DTD. **[A]**
+2. `EdidMode` — `edid::parse_base_block` plus `mode_list::build_from_edid`; the pick requires the exact progressive 1920x1080@60 mode (pixel clock 148500 kHz). **[A]**
 3. `LinkTraining` — `dp_train_sequence::dp_train_sequence` planner executed step-by-step against a scripted in-model DPCD sink (`ScriptedSink`): capability and lane-status bytes go through the real `dp_link_model` decoders, and `DP_CTRL` / `DP_AUXCH_CTRL` / `DP_GET_LINK_CONFIG` go through the `rm_display_ctrl` Wire codecs with round-trip checks. **[A]**
 4. `EvoBringup` — allocation prefix (validate classes, root caps, register pushbuffers, allocate channels, arm notifiers), then `scanout_plan::plan_scanout` encodes the Core+Window pair and the interlock masks that `evo_bringup::kick_interlocked` publishes; scanout encoding is the offline stand-in for the publish, the KMD still owns the real kick. **[A]**
 5. `HwGate` — `hw_gate::evaluate_gate` runs before any UPDATE is planned or published (see Fail-Closed Rules). **[A]**

@@ -20,8 +20,8 @@ fn canonical_edid_parses_and_picks_1080p60() {
     let m = list.get(0).unwrap();
     assert_eq!((m.width, m.height), (1920, 1080));
     assert_eq!(m.pixel_clock_khz, 148_500);
-    // Composed parser derives 120 Hz from its interlaced flag on this
-    // DTD; the model keys the pick on pixel clock (see module docs).
+    assert_eq!(m.refresh_hz, 60);
+    assert!(!m.interlaced);
     let fm = FirstDpMode::from_edid(
         &edid,
         TrainedDpLink {
@@ -42,7 +42,8 @@ fn happy_path_completes_with_trained_link_and_present() {
     assert_eq!(trained.rate, LinkRate::Hbr2);
     assert_eq!(trained.lanes, 1);
     let mode = rep.mode.unwrap();
-    assert_eq!((mode.width, mode.height), (1920, 1080));
+    assert_eq!((mode.width, mode.height, mode.refresh_hz), (1920, 1080, 60));
+    assert!(!mode.interlaced);
     assert_eq!(rep.gate_decision, GateDecision::Allow);
     assert_eq!(rep.gate_new_counter, 1);
     assert_eq!(rep.core_dwords, 40);

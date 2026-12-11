@@ -1099,13 +1099,10 @@ pub fn run_modeset_with_edid(
     let mut i = 0;
     while i < list.len {
         if let Some(m) = list.get(i) {
-            // Key on active size + pixel clock: the composed EDID parser
-            // derives refresh from its interlaced flag, so (1920,1080,
-            // 148500 kHz) is the unambiguous native-60 identity here;
-            // FirstDpMode re-validates the exact 2200x1125 totals later.
             if m.width == want_w
                 && m.height == want_h
-                && (fault == FaultPoint::ModeMissing || m.pixel_clock_khz == 148_500)
+                && m.refresh_hz == TARGET_REFRESH_HZ
+                && !m.interlaced
             {
                 picked = Some(m);
                 break;

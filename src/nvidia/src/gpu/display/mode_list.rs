@@ -449,7 +449,7 @@ mod tests {
         b[off + 8] = 0x58;
         b[off + 9] = 0x2c;
         b[off + 10] = 0x45;
-        b[off + 17] = 0x86;
+        b[off + 17] = 0x06; // VESA DTD byte 17: progressive, +hsync, +vsync
         b[126] = 1;
         fix_sum(&mut b);
         b

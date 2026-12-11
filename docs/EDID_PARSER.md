@@ -15,7 +15,8 @@ tags, CTA tag/revision/dtd-offset/data-blocks/DTDs/checksum, DisplayID tag.
 serial, week/year, version 1 / revision, digital-vs-analog input, bit depth,
 interface, size in cm, gamma, features, established timings I/II/III bits,
 8 standard timings, 4 x 18-byte descriptors (DTD: pixel clock, H/V active
-and blank, sync offsets/widths/polarities, interlace, image size; monitor
+and blank, sync offsets/widths/polarities, interlace (DTD byte 17 bit 7:
+1 = interlaced, 0 = progressive, per VESA E-EDID), image size; monitor
 name 0xFC; range limits 0xFD; serial 0xFF; others reserved), extension count,
 modulo-256 checksum. Every short or bad-magic or bad-checksum input returns
 `Err(EdidError::...)` with the byte offset. **[A]**

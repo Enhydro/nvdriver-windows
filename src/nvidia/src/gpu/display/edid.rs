@@ -312,7 +312,8 @@ fn decode_dtd(buf: &[u8], off: usize) -> Result<DetailedTiming, EdidError> {
         vsync_offset,
         vsync_width,
         vsync_positive: (flags & 0x04) != 0,
-        interlaced: (flags & 0x80) == 0,
+        // VESA E-EDID DTD byte 17 bit 7: 1 = interlaced, 0 = progressive.
+        interlaced: (flags & 0x80) != 0,
         hsize_mm,
         vsize_mm,
     })
@@ -770,7 +771,7 @@ mod tests {
         buf[off + 14] = 0x00;
         buf[off + 15] = 0x00;
         buf[off + 16] = 0x00;
-        buf[off + 17] = 0x86; // progressive, +hsync, +vsync
+        buf[off + 17] = 0x06; // bit7=0 progressive, +hsync, +vsync (VESA E-EDID DTD byte 17)
     }
 
     fn base_1080p60() -> [u8; 128] {
@@ -840,6 +841,38 @@ mod tests {
         assert_eq!(base.standard[0].unwrap().width, 1920);
         let name = monitor_name(&base).unwrap();
         assert_eq!(&name[0..4], b"TEST");
+    }
+
+    #[test]
+    fn dtd_interlaced_flag_is_bit7_per_vesa() {
+        // [A] VESA E-EDID detailed-timing byte 17 bit 7: 1 = interlaced,
+        // 0 = progressive. Regression test for the inverted-bit parser bug
+        // (0x06 progressive previously decoded as interlaced, doubling the
+        // computed refresh to 120 Hz in mode_list).
+        let prog = parse_base_block(&base_1080p60()).unwrap();
+        let pref = preferred_dtd(&prog).unwrap();
+        assert!(!pref.interlaced);
+
+        let mut inter = base_1080p60();
+        inter[54 + 17] = 0x86; // bit7 set, +hsync, +vsync
+        fix_checksum(&mut inter);
+        let inter_base = parse_base_block(&inter).unwrap();
+        let ipref = preferred_dtd(&inter_base).unwrap();
+        assert!(ipref.interlaced);
+
+        // [V] Field-rate rule: halving the pixel clock on the interlaced
+        // variant (74.25 MHz, 2200x1125) is 60 fields/s, matching the
+        // mode_list convention (frame rate doubled for interlaced).
+        let pclk: u16 = 7425;
+        inter[54] = (pclk & 0xff) as u8;
+        inter[55] = (pclk >> 8) as u8;
+        fix_checksum(&mut inter);
+        let inter_base = parse_base_block(&inter).unwrap();
+        let list = crate::gpu::display::mode_list::build_from_edid(&inter_base, None);
+        let m = list.get(0).unwrap();
+        assert!(m.interlaced);
+        assert_eq!(m.refresh_hz, 60);
+        assert_eq!(m.pixel_clock_khz, 74_250);
     }
 
     #[test]
