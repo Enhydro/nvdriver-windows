@@ -14,10 +14,10 @@ Overall: **FAIL** (12/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=77 checked=334 broken=0 |
-| Klog Tags | PASS | unique=325 sites=407 violations=0 |
+| Docs Links | PASS | files=80 checked=340 broken=0 |
+| Klog Tags | PASS | unique=331 sites=420 violations=0 |
 | Generated Docs Freshness | FAIL | checked=10 stale=1 |
-| Model-to-KMD Wiring | PASS | models=38 wired=0 partial=13 unwired=25 |
+| Model-to-KMD Wiring | PASS | models=39 wired=0 partial=15 unwired=24 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
@@ -38,7 +38,7 @@ Status: **PASS** — arch_count=11 pci_matched=95
 ## WDDM DDI & Display Coverage
 
 Status: **PASS** — display slots wired=35/35 null=0
-- DDI handlers total=90 by_classification={'trivial_noop': 21, 'not_supported': 3, 'logging_or_partial': 10, 'implemented': 56}
+- DDI handlers total=90 by_classification={'trivial_noop': 20, 'not_supported': 3, 'logging_or_partial': 9, 'implemented': 58}
 - DxgkCbNotifyInterrupt call sites: 1
 - DxgkCbNotifyDpc call sites: 1
 - VSync timer-fallback sites: 1
@@ -69,11 +69,11 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=77 checked=334 broken=0
+Status: **PASS** — files=80 checked=340 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=325 sites=407 violations=0
+Status: **PASS** — unique=331 sites=420 violations=0
 - long_tags (>8 bytes, warnings): 68
 - 8-byte-prefix collisions (warnings): 5
 - unresolved param-tag calls: 3
@@ -87,13 +87,15 @@ Status: **FAIL** — checked=10 stale=1
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** — models=38 wired=0 partial=13 unwired=25
+Status: **PASS** — models=39 wired=0 partial=15 unwired=24
 - child_model: PARTIAL coverage=25% call_sites=7
+- color_cursor_model: PARTIAL coverage=8% call_sites=9
 - dp_link_model: PARTIAL coverage=3% call_sites=3
 - edid: PARTIAL coverage=8% call_sites=2
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=18% call_sites=3
-- head_readback: PARTIAL coverage=26% call_sites=18
+- head_readback: PARTIAL coverage=41% call_sites=36
+- mpo_model: PARTIAL coverage=3% call_sites=1
 - mst_topology_model: PARTIAL coverage=6% call_sites=3
 - nvml_policy_model: PARTIAL coverage=3% call_sites=3
 - present_model: PARTIAL coverage=4% call_sites=1
