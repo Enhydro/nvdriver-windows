@@ -9,7 +9,12 @@
 //! software timer can never become a fake-vblank source through this
 //! module. Flip completion pairs ONLY when the hardware-latched address
 //! matches (`hardware_vblank_latched` rejects a mismatch BEFORE any
-//! counter advances; `report_hw_latch` is the post-hoc form). A storm
+//! counter advances; `report_hw_latch` is the post-hoc form).
+//! `hardware_vblank_proven` (G5-4c, OQ-3) additionally requires the
+//! EVO UPDATE completion-notifier snapshot to decode `Finished`:
+//! with no address-readback register in open code, the latch is
+//! proven by notifier + tracked address + retrace, never by one
+//! read. A storm
 //! guard sheds whole retraces once `STORM_LIMIT` notifies await the
 //! DPC (`note_dpc_drained` resets it; `storm_dropped` stays sticky),
 //! so a stalled DPC freezes counters instead of spamming the OS.
@@ -22,6 +27,7 @@
 //! adds the source gate in front of it. WDK numeric interrupt values live
 //! only in `present_model::InterruptKind::wdk_type`, reused here.
 
+use super::evo_notifier::{decode_notifier, NotifierClass, NotifierStatus};
 use super::present_model::{
     FlipRequest, InterruptKind, PresentError, PresentOp, PresentPlan, Presenter,
 };
@@ -110,6 +116,10 @@ pub enum ChainError {
     NoVblankSource,
     HeadNotRunning,
     AddressMismatch,
+    /// The EVO UPDATE completion notifier for this flip is not
+    /// `Finished` (or its snapshot is torn/unreadable): the update
+    /// carrying the address is not proven applied.
+    UpdateNotComplete,
     Present(PresentError),
 }
 
@@ -369,6 +379,49 @@ impl VblankNotifyChain {
         hw_address: u64,
     ) -> Result<NotifyPlan, ChainError> {
         self.check_head(head)?;
+        if hw_address != self.expected_latch_address() {
+            return Err(ChainError::AddressMismatch);
+        }
+        if self.shed_storm() {
+            return Ok(NotifyPlan::empty());
+        }
+        let plan = self.presenter.on_vblank(0).map_err(ChainError::Present)?;
+        let (out, notified) = self.map_plan(&plan)?;
+        if notified {
+            self.pending_notifies = self.pending_notifies.saturating_add(1);
+        }
+        Ok(out)
+    }
+
+    /// Gate-5 proven latch (OQ-3 resolution, G5-4c): no surveyed
+    /// open source provides a surface-address readback register, so
+    /// the latch is proven by three facts instead of one read —
+    /// (1) the notifier snapshot decodes `Finished` (the EVO
+    /// interlocked UPDATE carrying the address was consumed by
+    /// hardware; `evo_notifier::decode_notifier`), (2) the address
+    /// equals the expected latch (software-tracked program, as both
+    /// nvkms and nouveau track the current surface in software),
+    /// (3) this retrace's `LAST_DATA` vblank arrived after the
+    /// submission (timing anchor; the caller only invokes this from
+    /// the `DisplayHeadVblank` DPC path). Any other notifier status,
+    /// torn snapshot, or address mismatch rejects with
+    /// `UpdateNotComplete`/`AddressMismatch` BEFORE any counter
+    /// advances or flip is consumed. `notifier_words` is the raw
+    /// 16-byte completion record the KMD snapshot from the armed
+    /// slot; decoding inside (never trusting a caller claim) keeps
+    /// the proof at the model boundary.
+    pub fn hardware_vblank_proven(
+        &mut self,
+        head: u8,
+        hw_address: u64,
+        notifier_class: NotifierClass,
+        notifier_words: &[u32],
+    ) -> Result<NotifyPlan, ChainError> {
+        self.check_head(head)?;
+        match decode_notifier(notifier_class, notifier_words) {
+            Ok(state) if state.status == NotifierStatus::Finished => {}
+            _ => return Err(ChainError::UpdateNotComplete),
+        }
         if hw_address != self.expected_latch_address() {
             return Err(ChainError::AddressMismatch);
         }

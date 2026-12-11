@@ -14,10 +14,10 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=107 checked=515 broken=0 |
-| Klog Tags | PASS | unique=348 sites=443 violations=0 |
+| Docs Links | PASS | files=113 checked=601 broken=0 |
+| Klog Tags | PASS | unique=338 sites=434 violations=0 |
 | Generated Docs Freshness | PASS | checked=17 stale=0 |
-| Model-to-KMD Wiring | PASS | models=48 wired=2 partial=17 unwired=29 |
+| Model-to-KMD Wiring | PASS | models=51 wired=2 partial=17 unwired=32 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
@@ -69,13 +69,13 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=107 checked=515 broken=0
+Status: **PASS** — files=113 checked=601 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=348 sites=443 violations=0
-- long_tags (>8 bytes, warnings): 67
-- 8-byte-prefix collisions (warnings): 5
+Status: **PASS** — unique=338 sites=434 violations=0
+- long_tags (>8 bytes, warnings): 65
+- 8-byte-prefix collisions (warnings): 4
 - unresolved param-tag calls: 3
 
 ## Generated Docs Freshness
@@ -86,21 +86,21 @@ Status: **PASS** — checked=17 stale=0
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** — models=48 wired=2 partial=17 unwired=29
+Status: **PASS** — models=51 wired=2 partial=17 unwired=32
 - child_model: PARTIAL coverage=25% call_sites=8
 - color_cursor_model: PARTIAL coverage=8% call_sites=9
 - dp_link_model: PARTIAL coverage=3% call_sites=3
 - edid: PARTIAL coverage=8% call_sites=2
-- evo_gate_model: WIRED coverage=100% call_sites=13
+- evo_gate_model: WIRED coverage=100% call_sites=15
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=18% call_sites=3
 - head_readback: PARTIAL coverage=42% call_sites=42
-- hw_gate: WIRED coverage=80% call_sites=13
+- hw_gate: WIRED coverage=80% call_sites=29
 - mpo_model: PARTIAL coverage=3% call_sites=1
 - mst_topology_model: PARTIAL coverage=6% call_sites=3
 - nvml_policy_model: PARTIAL coverage=3% call_sites=3
 - power_lifecycle_model: PARTIAL coverage=26% call_sites=28
-- present_model: PARTIAL coverage=12% call_sites=14
+- present_model: PARTIAL coverage=11% call_sites=14
 - stop_budget_model: PARTIAL coverage=37% call_sites=32
 - submit_model: PARTIAL coverage=2% call_sites=6
 - telemetry: PARTIAL coverage=6% call_sites=3

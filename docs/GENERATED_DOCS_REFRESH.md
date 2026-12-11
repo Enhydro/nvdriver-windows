@@ -4,6 +4,14 @@ Evidence tags: `[A]` static generator output, `[V]` offline test
 verification. Every regenerated doc below was produced by its
 generator script only — no hand edits to generated files.
 
+## 2026-12-11 — Gate-selector isolation and pushbuffer aperture
+
+Regenerated `KLOG_TAGS.md`, `MODEL_WIRING_AUDIT.md`, `KLOG_BUDGET.md`,
+and `GATE_ISOLATION_AUDIT.md` after the deny-only G5 selector and gate
+isolation checks changed. Freshness is clean (17 registered docs, no
+stale docs); strict gate isolation reports zero new violations. The
+generated diffs are source/tag and line-reference updates. **[A][V]**
+
 ## 2026-12-11 — GetScanLine observability and no-fake-vblank candidate
 
 Regenerated the registered audit docs after adding the throttled `ScanC`

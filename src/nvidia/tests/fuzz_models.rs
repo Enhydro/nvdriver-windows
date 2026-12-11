@@ -4855,10 +4855,12 @@ fn fuzz_irq_demux_classify_ring_ack() {
 fn fuzz_irq_head_timing_decode_properties() {
     use nv_win_core::gpu::display::present_model::InterruptKind;
     use nv_win_core::gpu::irq_demux_model::{
-        ack_head_timing, classify_head_timing, head_state_is_awake, pdisp_enable_offset,
-        pdisp_evt_offset, pdisp_head_state_offset, pdisp_stat_offset, HeadTimingSnapshot, IrqClaim,
-        IrqRing, IrqWorkEvent, MAX_DISP_TIMING_HEADS, NV_PDISP_FE_EVT_STAT_HEAD_TIMING_BASE,
-        PDISP_LAST_DATA_BIT, PDISP_VBLANK_BIT,
+        ack_head_timing, classify_head_timing, find_stall_vector, head_state_is_awake,
+        pdisp_enable_offset, pdisp_evt_offset, pdisp_head_state_offset, pdisp_stat_offset,
+        vector_to_leaf, vector_to_subtree, HeadTimingSnapshot, IntrTableEntry, IrqClaim, IrqRing,
+        IrqWorkEvent, MAX_DISP_TIMING_HEADS, MC_ENGINE_IDX_DISP, NV_INTR_VECTOR_INVALID,
+        NV_MAX_INTR_LEAVES, NV_PDISP_FE_EVT_STAT_HEAD_TIMING_BASE, PDISP_LAST_DATA_BIT,
+        PDISP_VBLANK_BIT,
     };
 
     let mut rng = XorShift::new(0xD0_005A);
@@ -4967,6 +4969,54 @@ fn fuzz_irq_head_timing_decode_properties() {
             total_dequeued + ring.len() + ring.dropped_events() as usize,
             "head-timing event accounting must be exact"
         );
+    }
+    // Vector-table lookup + leaf math (OQ-2): random tables and
+    // vectors against independent oracles.
+    for _ in 0..256 {
+        let len = rng.below(9);
+        let mut table = Vec::new();
+        for _ in 0..len {
+            let engine = [0u16, 2, 2, 9, 181, 169, 200][rng.below(7)];
+            let stall = match rng.below(4) {
+                0 => NV_INTR_VECTOR_INVALID,
+                1 => rng.u32v() % 512,
+                2 => rng.u32v(),
+                _ => (rng.below(16) * 32 + rng.below(32)) as u32,
+            };
+            table.push(IntrTableEntry::new(engine, rng.u32v(), stall, rng.u32v()));
+        }
+        for engine in [MC_ENGINE_IDX_DISP, 9u16, 181u16] {
+            // Oracle: collect valid grants in order.
+            let mut grants = Vec::new();
+            for entry in table.iter() {
+                if entry.engine_idx == engine && entry.vector_stall != NV_INTR_VECTOR_INVALID {
+                    grants.push(entry.vector_stall);
+                }
+            }
+            for n in 0..grants.len() + 2 {
+                assert_eq!(find_stall_vector(&table, engine, n), grants.get(n).copied());
+            }
+        }
+    }
+    for _ in 0..512 {
+        let vector = match rng.below(5) {
+            0 => NV_INTR_VECTOR_INVALID,
+            1 => rng.u32v() % 512,
+            2 => rng.u32v(),
+            3 => (rng.below(16) * 32) as u32,
+            _ => 0,
+        };
+        let want_leaf = if vector == NV_INTR_VECTOR_INVALID || vector / 32 >= 16 {
+            None
+        } else {
+            Some((vector / 32, vector % 32))
+        };
+        assert_eq!(vector_to_leaf(vector), want_leaf);
+        assert_eq!(vector_to_subtree(vector), want_leaf.map(|(r, _)| r / 2));
+        if let Some((reg, bit)) = want_leaf {
+            assert!(reg < NV_MAX_INTR_LEAVES as u32);
+            assert!(bit < 32);
+        }
     }
     while ring.dequeue_dpc().is_some() {
         total_dequeued += 1;
@@ -6212,6 +6262,7 @@ fn fuzz_gmmu_v3_builder_random_map_unmap_walk() {
         let _ = encode_pte_v3(V3Pte {
             valid: rng.boolean(),
             aperture: apertures[rng.below(4)],
+            pcf: rng.below(16) as u8,
             kind: rng.byte(),
             address: rng.next_u64() & !0xfff,
         });
@@ -6554,6 +6605,7 @@ fn fuzz_first_modeset_random_configs() {
 
 #[test]
 fn fuzz_vblank_notify_random_op_sequences() {
+    use nv_win_core::gpu::display::evo_notifier::NotifierClass;
     use nv_win_core::gpu::display::present_model::{FlipRequest, InterruptKind, PresentFormat};
     use nv_win_core::gpu::display::vblank_notify_model::{
         encode_notify_plan, target_for_source, ChainError, NotifyOp, VblankNotifyChain,
@@ -6569,7 +6621,7 @@ fn fuzz_vblank_notify_random_op_sequences() {
         let mut last_storm = 0u64;
         let mut step = 0;
         while step < 512 {
-            match rng.below(10) {
+            match rng.below(11) {
                 0 => {
                     let head = rng.below(6) as u8;
                     let r = chain.arm_head(head);
@@ -6687,6 +6739,51 @@ fn fuzz_vblank_notify_random_op_sequences() {
                         Err(_) => {}
                     }
                 }
+                10 => {
+                    // Proven latch: unfinished/torn notifiers freeze
+                    // everything; Finished behaves like the latched path.
+                    let head = rng.below(3) as u8;
+                    let addr = if rng.boolean() {
+                        0x8000 + rng.u32v() as u64
+                    } else {
+                        rng.u32v() as u64
+                    };
+                    let class = [
+                        NotifierClass::C67dCore,
+                        NotifierClass::C67eWindow,
+                        NotifierClass::Ca7dCore,
+                        NotifierClass::Ca7eWindow,
+                    ][rng.below(4)];
+                    let words = match rng.below(5) {
+                        0 => vec![0x8000_0000u32, 0, 9, 2],
+                        1 => vec![0u32, 0, 1, 0],
+                        2 => vec![0x4000_0000u32, 0, 9, 2],
+                        3 => vec![rng.u32v(), rng.u32v()],
+                        _ => vec![rng.u32v(), rng.u32v(), rng.u32v(), rng.u32v()],
+                    };
+                    let before = (chain.vblank(), chain.notified_vblank());
+                    match chain.hardware_vblank_proven(head, addr, class, &words) {
+                        Ok(plan) => {
+                            assert!(plan.len <= MAX_NOTIFY_OPS);
+                            // Success proves a Finished decode: status
+                            // bits 31:30 of word 0 must be 2.
+                            assert_eq!(words[0] >> 30, 2);
+                            log.extend_from_slice(&plan.len.to_le_bytes());
+                            if rng.boolean() {
+                                chain.note_dpc_drained();
+                            }
+                        }
+                        Err(
+                            ChainError::NoVblankSource
+                            | ChainError::HeadNotRunning
+                            | ChainError::AddressMismatch
+                            | ChainError::UpdateNotComplete,
+                        ) => {
+                            assert_eq!((chain.vblank(), chain.notified_vblank()), before);
+                        }
+                        Err(_) => {}
+                    }
+                }
                 6 => {
                     // Software ticks must never move counters or scanline.
                     let vt = chain.software_tick();
@@ -6727,6 +6824,167 @@ fn fuzz_vblank_notify_random_op_sequences() {
     let first = run_once(0x9B1A_0005);
     let second = run_once(0x9B1A_0005);
     assert_eq!(first, second, "vblank-notify replay must be deterministic");
+}
+
+#[test]
+fn fuzz_evo_channel_model_sequencer_balanced_and_deterministic() {
+    use nv_win_core::gpu::display::evo_channel_model::{
+        channel_handle, ChannelPlan, EvoChannelKind, EvoChannelSequencer, EvoChannelTransport,
+        PlannedChannel, PushbufferDesc, SeqFault, ADDR_FBMEM, ADDR_SYSMEM,
+    };
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Op {
+        Alloc(u32),
+        Control,
+        Free(u32),
+    }
+
+    struct FuzzTransport {
+        ops: Vec<Op>,
+        fail_at: Option<usize>,
+    }
+
+    impl EvoChannelTransport for FuzzTransport {
+        type Error = u32;
+        fn rm_alloc(
+            &mut self,
+            _c: u32,
+            _p: u32,
+            handle: u32,
+            _class: u32,
+            _params: &[u8],
+        ) -> Result<(), u32> {
+            let idx = self.ops.len();
+            self.ops.push(Op::Alloc(handle));
+            if self.fail_at == Some(idx) {
+                Err(0xF00D)
+            } else {
+                Ok(())
+            }
+        }
+        fn rm_control(&mut self, _c: u32, _o: u32, _cmd: u32, _p: &mut [u8]) -> Result<(), u32> {
+            let idx = self.ops.len();
+            self.ops.push(Op::Control);
+            if self.fail_at == Some(idx) {
+                Err(0xF00D)
+            } else {
+                Ok(())
+            }
+        }
+        fn rm_free(&mut self, _c: u32, _p: u32, handle: u32) -> Result<(), u32> {
+            self.ops.push(Op::Free(handle));
+            Ok(())
+        }
+    }
+
+    fn live_after(ops: &[Op], failed: Option<usize>) -> Vec<u32> {
+        let mut live = Vec::new();
+        for (i, op) in ops.iter().enumerate() {
+            if Some(i) == failed {
+                continue;
+            }
+            match op {
+                Op::Alloc(h) => live.push(*h),
+                Op::Free(h) => {
+                    let pos = live.iter().position(|x| x == h).expect("free live");
+                    live.remove(pos);
+                }
+                Op::Control => {}
+            }
+        }
+        live
+    }
+
+    let run_once = |seed: u64| -> Vec<Op> {
+        let mut rng = XorShift::new(seed);
+        let mut log = Vec::new();
+        for _ in 0..32 {
+            let mut channels = Vec::new();
+            channels.push(PlannedChannel {
+                kind: EvoChannelKind::Core,
+                instance: 0,
+                pushbuffer: Some(PushbufferDesc {
+                    phys_addr: ((rng.next_u64() % 0x1000) + 1) * 0x1000,
+                    address_space: if rng.boolean() {
+                        ADDR_SYSMEM
+                    } else {
+                        ADDR_FBMEM
+                    },
+                    cache_snoop: u32::from(rng.boolean()),
+                }),
+                initial_put: 0,
+            });
+            let extra = rng.below(3);
+            for k in 0..extra {
+                let cursor = rng.boolean() && rng.boolean();
+                let instance = (rng.below(8) + k) as u32 % 8;
+                // Keep handles unique: bump on collision.
+                let mut inst = instance;
+                for _ in 0..9 {
+                    let kind = if cursor {
+                        EvoChannelKind::CursorPio
+                    } else {
+                        EvoChannelKind::Window
+                    };
+                    let h = channel_handle(kind.class(), inst);
+                    if !channels
+                        .iter()
+                        .any(|c: &PlannedChannel| channel_handle(c.kind.class(), c.instance) == h)
+                    {
+                        break;
+                    }
+                    inst = (inst + 1) % 8;
+                }
+                channels.push(PlannedChannel {
+                    kind: if cursor {
+                        EvoChannelKind::CursorPio
+                    } else {
+                        EvoChannelKind::Window
+                    },
+                    instance: inst,
+                    pushbuffer: if cursor {
+                        None
+                    } else {
+                        Some(PushbufferDesc {
+                            phys_addr: ((rng.next_u64() % 0x1000) + 1) * 0x1000,
+                            address_space: ADDR_SYSMEM,
+                            cache_snoop: 1,
+                        })
+                    },
+                    initial_put: 0,
+                });
+            }
+            let plan =
+                ChannelPlan::build(0x200, 0x201, 0x202, 0x203, 0x204, 0x205, &channels).unwrap();
+            let mut t = FuzzTransport {
+                ops: Vec::new(),
+                fail_at: None,
+            };
+            let mut seq = EvoChannelSequencer::new(&mut t);
+            assert_eq!(seq.bring_up(&plan), Ok(2 + channels.len() as u32));
+            let golden = seq.transport_mut().ops.clone();
+            assert_eq!(seq.tear_down(&plan), 0);
+            assert!(live_after(&seq.transport_mut().ops, None).is_empty());
+            log.extend_from_slice(&golden);
+            for fail_at in 0..golden.len() {
+                let mut tf = FuzzTransport {
+                    ops: Vec::new(),
+                    fail_at: Some(fail_at),
+                };
+                let mut seqf = EvoChannelSequencer::new(&mut tf);
+                let err = seqf.bring_up(&plan).unwrap_err();
+                assert_eq!(err.error, SeqFault::Transport(0xF00D));
+                assert!(!err.rollback_failed);
+                assert!(live_after(&seqf.transport_mut().ops, Some(fail_at)).is_empty());
+            }
+        }
+        log
+    };
+    let first = run_once(0xE0C0_0001);
+    let second = run_once(0xE0C0_0001);
+    assert_eq!(first, second, "evo-channel replay must be deterministic");
+    assert!(!first.is_empty());
 }
 
 #[test]
@@ -6787,4 +7045,1027 @@ fn fuzz_aux_train_random_plans_and_walks() {
     let first = run_once(0xA0_0416);
     let second = run_once(0xA0_0416);
     assert_eq!(first, second, "aux-train replay must be deterministic");
+}
+
+// ---------------------------------------------------------------------------
+// nop_kick_model handoff fuzz (gate-2 -> gate-3).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fuzz_nop_kick_handoff_random_plans() {
+    use nv_win_core::gpu::channel_alloc_model::{
+        AdapterFacts, ChannelAllocError, ChannelBringupPlan, ChannelRequest, EngineCapMask,
+        GpuArchFamily, TargetEngine, TeardownPlan, NV_VASPACE_BIG_PAGE_SIZE_64K,
+    };
+    use nv_win_core::gpu::nop_kick_model::{
+        build_nop_kick_plan, check_gate2_exit, kick_rollback, HandoffFaultPoint, KickStep,
+        NopKickPlan, KICK_UNMAP_COUNT, MAX_KICKS_PER_PLAN,
+    };
+    use nv_win_core::gpu::submit_model::FenceWidth;
+
+    let facts = AdapterFacts {
+        arch: GpuArchFamily::AmpereGa10x,
+        engines: EngineCapMask::ga10x_typical(),
+        vram_bytes: 64 * 1024,
+        small_page_size: 4096,
+        big_page_size: NV_VASPACE_BIG_PAGE_SIZE_64K,
+        va_size: 1u64 << 40,
+        device_id: 0,
+        subdevice_id: 0,
+    };
+    let req = ChannelRequest {
+        target_engine: TargetEngine::Copy(0),
+        handle_seed: 0xD100_0001,
+        existing_client: None,
+        process_id: 77,
+        va_alloc_base: 0x0001_0000_0000,
+        gpfifo_entries: 16,
+        pushbuffer_bytes: 4096,
+        fence_width: FenceWidth::Bits64,
+        prefer_sysmem_ring: true,
+        node_ordinal: 0,
+        engine_ordinal: 0,
+        host_subchannel: 0,
+    };
+    let mut rng = XorShift::new(0x6A0E_0771);
+    for _ in 0..128 {
+        let mut plan = ChannelBringupPlan::empty();
+        plan.build(&facts, &req).unwrap();
+        let artifacts = check_gate2_exit(&plan).expect("complete plan passes gate 2");
+        let mut ring = plan
+            .to_ring_config(&fake_replies_for(&plan))
+            .expect("ring config");
+        // Random single-VA substitution must be caught.
+        if rng.boolean() {
+            ring.gpfifo_gpu_va ^= 0x1000;
+        }
+        // Random kick counts including the fail-closed edges.
+        let kick_count = rng.below(MAX_KICKS_PER_PLAN + 3);
+        let first_fence = match rng.below(4) {
+            0 => 0,
+            1 => rng.next_u64() & 0xffff,
+            2 => u64::MAX - rng.below(4) as u64,
+            _ => 0x1001,
+        };
+        let mut kick = NopKickPlan::empty();
+        let got = build_nop_kick_plan(&artifacts, &ring, first_fence, kick_count, &mut kick);
+        let va_substituted = ring.gpfifo_gpu_va != artifacts.gpfifo_va;
+        let count_ok = kick_count > 0 && kick_count <= MAX_KICKS_PER_PLAN;
+        let fence_ok = first_fence.checked_add(kick_count as u64).is_some();
+        if !count_ok {
+            assert_eq!(got, Err(ChannelAllocError::InvalidInput));
+            continue;
+        }
+        if !fence_ok {
+            assert_eq!(got, Err(ChannelAllocError::VaRangeOverflow));
+            continue;
+        }
+        if va_substituted {
+            assert_eq!(got, Err(ChannelAllocError::MissingReplyData));
+            continue;
+        }
+        got.expect("valid handoff plan");
+        assert_eq!(kick.steps_slice().len(), 1 + 2 * kick_count);
+        assert!(matches!(
+            kick.steps_slice()[0],
+            KickStep::RunlistSubmit { .. }
+        ));
+        let mut prev = None;
+        for (i, step) in kick.steps_slice().iter().enumerate() {
+            match *step {
+                KickStep::SubmitNop { fence_id } => {
+                    // Steps are [runlist, submit0, retire0, submit1, ...].
+                    assert_eq!(fence_id, first_fence + ((i - 1) / 2) as u64);
+                    prev = Some(fence_id);
+                }
+                KickStep::GpuStepAndRetire { fence_id } => {
+                    assert_eq!(Some(fence_id), prev);
+                    assert_eq!(kick.fence_for_kick((i - 1) / 2).unwrap(), fence_id);
+                }
+                KickStep::RunlistSubmit { .. } => assert_eq!(i, 0),
+            }
+        }
+        assert_eq!(
+            kick.fence_for_kick(kick_count),
+            Err(ChannelAllocError::StepOutOfRange)
+        );
+        // Random rollback points: bringup faults undo a prefix, kick faults
+        // undo everything plus report the VA unmaps.
+        let mut td = TeardownPlan::empty();
+        let at = if rng.boolean() {
+            HandoffFaultPoint::BringupOp {
+                step_index: rng.below(plan.op_count + 2),
+            }
+        } else {
+            HandoffFaultPoint::KickStep {
+                step_index: rng.below(4),
+            }
+        };
+        match kick_rollback(&plan, at, &mut td) {
+            Err(ChannelAllocError::StepOutOfRange) => {
+                assert!(matches!(
+                    at,
+                    HandoffFaultPoint::BringupOp { step_index }
+                        if step_index > plan.op_count
+                ));
+            }
+            Ok(unmaps) => match at {
+                HandoffFaultPoint::BringupOp { .. } => assert_eq!(unmaps, 0),
+                HandoffFaultPoint::KickStep { .. } => assert_eq!(unmaps, KICK_UNMAP_COUNT),
+            },
+            Err(_) => panic!("unexpected rollback error"),
+        }
+    }
+}
+
+/// Minimal live-RM reply stand-in: the handoff only needs `cid` and
+/// `hw_runlist_id`; resolve both from the plan's deterministic handles.
+fn fake_replies_for(
+    plan: &nv_win_core::gpu::channel_alloc_model::ChannelBringupPlan,
+) -> nv_win_core::gpu::channel_alloc_model::ChannelReplyState {
+    use nv_win_core::gpu::channel_alloc_model::ChannelReplyState;
+    let mut replies = ChannelReplyState::empty();
+    // First alloc op handle acts as the fake channel id; runlist id 0 is a
+    // valid single-runlist configuration for the checklist seam.
+    let mut cid = None;
+    for op in plan.ops_slice() {
+        if cid.is_none() && op.h_object != 0 {
+            cid = Some(op.h_object as u16);
+        }
+    }
+    replies.cid = cid;
+    replies.hw_runlist_id = Some(0);
+    replies
+}
+
+#[test]
+fn fuzz_sink_eval_decode_and_drive_round_trip() {
+    use nv_win_core::gpu::display::dp_sink_eval::{
+        decode_adjust_request, decode_lane_status, eval_cr_done, eval_eq_done, next_drive_levels,
+        MAX_DRIVE_LEVEL, MAX_SINK_LANES,
+    };
+
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let mut log = Vec::new();
+        let mut step = 0;
+        // Scripted sink script: status/adjust bytes evolve as drive
+        // levels rise, so eval + next-levels close the loop.
+        let mut vs = [0u8; MAX_SINK_LANES];
+        let mut pe = [0u8; MAX_SINK_LANES];
+        while step < 256 {
+            let lanes = [1u8, 2, 4][rng.below(3)];
+            // Status bytes: random low nibbles, align bit random.
+            let raw = [rng.byte(), rng.byte(), rng.byte() & 0x01];
+            let adj = [rng.byte(), rng.byte()];
+            let st = decode_lane_status(&raw);
+            let req = decode_adjust_request(&adj);
+            let cr = eval_cr_done(&st, lanes);
+            let eq = eval_eq_done(&st, lanes);
+            // EQ implies CR on the same bytes (lib order: EQ checked
+            // after CR bits on the same nibbles).
+            if eq {
+                assert!(cr);
+            }
+            log.push(u8::from(cr) | (u8::from(eq) << 1));
+            let dl = next_drive_levels(&req, lanes, vs, pe);
+            let mut lane = 0;
+            while lane < MAX_SINK_LANES {
+                assert!(dl.vs[lane] <= MAX_DRIVE_LEVEL && dl.pe[lane] <= MAX_DRIVE_LEVEL);
+                lane += 1;
+            }
+            vs = dl.vs;
+            pe = dl.pe;
+            log.extend_from_slice(&vs);
+            log.extend_from_slice(&pe);
+            step += 1;
+        }
+        log
+    };
+    let first = run_once(0x51A8_170D);
+    let second = run_once(0x51A8_170D);
+    assert_eq!(first, second, "sink-eval replay must be deterministic");
+}
+
+// ---------------------------------------------------------------------------
+// P-Muse-18 follow-up (G5 hardening): scanout_plan::plan_scanout fuzz.
+// Error precedence and buffer-intactness restated as oracles from the
+// documented contract; sub-encoders called directly as references.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fuzz_scanout_plan_random_configs() {
+    use nv_win_core::gpu::display::evo_core::{
+        encode_core_modeset, CoreModeset, Generation, RasterTiming,
+    };
+    use nv_win_core::gpu::display::evo_window::{
+        encode_window_flip_blackwell, encode_window_flip_pre_blackwell, BlockLinear, XrgbSurface,
+    };
+    use nv_win_core::gpu::display::scanout_plan::{
+        plan_scanout, ModeTiming, ScanoutArch, ScanoutPlanError, SurfaceDesc, SurfaceFormat,
+    };
+
+    fn base_core(generation: Generation) -> CoreModeset {
+        CoreModeset {
+            generation,
+            head: 0,
+            sor: 0,
+            sor_protocol: 8,
+            display_id: 0x0001_0000,
+            window: 0,
+            window_format_usage_bounds: 0,
+            window_usage_bounds: 0,
+            control_or: 0,
+            head_control: 0,
+            output_scaler: 0x44,
+            output_adjust_x: 0,
+            output_adjust_y: 0,
+            update_flags: 0,
+            timing: RasterTiming {
+                active_width: 1920,
+                active_height: 1080,
+                total_width: 2200,
+                total_height: 1125,
+                h_sync_end: 2000,
+                v_sync_end: 1084,
+                h_blank_end: 2200,
+                v_blank_end: 1125,
+                h_blank_start: 1928,
+                v_blank_start: 1088,
+                pixel_clock_khz: 148_500,
+            },
+        }
+    }
+
+    let mut rng = XorShift::new(0xD0_0020);
+    let protocols = [0u8, 1, 2, 5, 8, 9, 0xc, 3, 255];
+
+    for _ in 0..512 {
+        let blackwell_arch = rng.boolean();
+        let arch = if blackwell_arch {
+            ScanoutArch::Blackwell {
+                aperture: [
+                    0u32,
+                    0x0000_0000,
+                    0x0000_1000,
+                    0x0000_2000,
+                    0x0000_3000,
+                    0xFFFF_FFFF,
+                ][rng.below(6)],
+            }
+        } else {
+            ScanoutArch::Ampere {
+                context_dma_iso: [0u32, 1, 0xBEEF_0001, u32::MAX][rng.below(4)],
+                context_dma_base: [0u64, 0x1000_0000, 0xFFFF_FFFF_F000][rng.below(3)],
+            }
+        };
+        let mut core = base_core(match rng.below(2) {
+            0 => Generation::Ampere,
+            _ => Generation::Blackwell,
+        });
+        // Random field mutations (valid baseline mutated per-field).
+        if rng.below(3) == 0 {
+            core.head = [0, 7, 8, 255][rng.below(4)];
+        }
+        if rng.below(3) == 0 {
+            core.window = [0, 31, 32, 255][rng.below(4)];
+        }
+        if rng.below(3) == 0 {
+            core.sor_protocol = protocols[rng.below(protocols.len())];
+        }
+        if rng.below(3) == 0 {
+            core.output_scaler = rng.u32v();
+        }
+        if rng.below(3) == 0 {
+            core.timing.active_width = [0, 1920, 640][rng.below(3)];
+        }
+        if rng.below(3) == 0 {
+            core.timing.total_width = [0, 100, 2200][rng.below(3)];
+        }
+        if rng.below(4) == 0 {
+            core.timing.total_height = [0, 10, 1125][rng.below(3)];
+        }
+        let mode = ModeTiming {
+            core,
+            window_control: rng.u32v(),
+            window_update_flags: rng.u32v(),
+        };
+        let timing = mode.core.timing;
+        let mut surface = SurfaceDesc {
+            gpu_va: [
+                0u64,
+                0x1000_2000,
+                0x1000_0000,
+                0xFFFF_FFFF_F000,
+                0x1234_5678_9000,
+            ][rng.below(5)],
+            pitch_bytes: [0u32, 7680, 4096, 64, u32::MAX][rng.below(5)],
+            width: [0, timing.active_width, 640, u16::MAX][rng.below(4)],
+            height: [0, timing.active_height, 480][rng.below(3)],
+            format: match rng.below(3) {
+                0 => SurfaceFormat::Xrgb8888,
+                1 => SurfaceFormat::Xrgb8888BlockLinear(BlockLinear {
+                    log2_gob_height: [0u8, 5, 255][rng.below(3)],
+                    pitch_blocks: [0u16, 8, u16::MAX][rng.below(3)],
+                }),
+                _ => SurfaceFormat::Other(rng.u32v()),
+            },
+        };
+        if rng.below(4) == 0 {
+            surface.width = timing.active_width;
+            surface.height = timing.active_height;
+        }
+
+        let core_cap = rng.below(48);
+        let win_cap = rng.below(24);
+        let mut out_core = vec![0xDEAD_BEEFu32; core_cap];
+        let mut out_window = vec![0xDEAD_BEEFu32; win_cap];
+        let core_before = out_core.clone();
+        let win_before = out_window.clone();
+        let got = plan_scanout(arch, &mode, &surface, &mut out_core, &mut out_window);
+        let got2 = {
+            let mut a = core_before.clone();
+            let mut b = win_before.clone();
+            let r = plan_scanout(arch, &mode, &surface, &mut a, &mut b);
+            assert_eq!(a, out_core, "replay core buffer must match");
+            assert_eq!(b, out_window, "replay window buffer must match");
+            r
+        };
+        assert_eq!(got, got2, "plan_scanout must be deterministic");
+
+        // Oracle: restate the documented check order.
+        let arch_gen = match arch {
+            ScanoutArch::Ampere { .. } => Generation::Ampere,
+            ScanoutArch::Blackwell { .. } => Generation::Blackwell,
+        };
+        let mut scratch_core = [0u32; 44];
+        let core_enc = encode_core_modeset(&mut scratch_core, &mode.core);
+        let window_surface = XrgbSurface {
+            width: surface.width,
+            height: surface.height,
+            crop_width: surface.width,
+            crop_height: surface.height,
+            output_width: timing.active_width,
+            output_height: timing.active_height,
+            pitch_bytes: surface.pitch_bytes,
+            control: mode.window_control,
+            update_flags: mode.window_update_flags,
+        };
+        let mut scratch_win = [0u32; 20];
+        let window_enc = match arch {
+            ScanoutArch::Ampere {
+                context_dma_iso,
+                context_dma_base,
+            } => {
+                let off = surface.gpu_va.checked_sub(context_dma_base);
+                match (context_dma_iso == 0, off) {
+                    (true, _) => Err(ScanoutPlanError::InvalidContextDma),
+                    (false, None) => Err(ScanoutPlanError::InvalidAddress),
+                    (false, Some(o)) => encode_window_flip_pre_blackwell(
+                        &mut scratch_win,
+                        &window_surface,
+                        context_dma_iso,
+                        o,
+                    )
+                    .map_err(ScanoutPlanError::WindowEncode)
+                    .map(|n| (n, o))
+                    .map(|(n, _)| n),
+                }
+            }
+            ScanoutArch::Blackwell { aperture } => {
+                // Public encoder covers the pitch-linear (block=None) path.
+                // Block-linear: restate encode_ca_window's early checks
+                // (validate + address + aperture + block pitch) in order;
+                // a valid block-linear encode writes exactly 20 words.
+                match surface.format {
+                    SurfaceFormat::Xrgb8888 => encode_window_flip_blackwell(
+                        &mut scratch_win,
+                        &window_surface,
+                        surface.gpu_va,
+                        aperture,
+                    )
+                    .map_err(ScanoutPlanError::WindowEncode),
+                    SurfaceFormat::Xrgb8888BlockLinear(block) => {
+                        use nv_win_core::gpu::display::evo_window::EncodeError as WEnc;
+                        let pitch_units = surface.pitch_bytes >> 6;
+                        let early_err = if surface.width == 0
+                            || surface.height == 0
+                            || surface.width > 0x7fff
+                            || surface.height > 0x7fff
+                            || timing.active_width > 0x7fff
+                            || timing.active_height > 0x7fff
+                        {
+                            Some(ScanoutPlanError::WindowEncode(WEnc::InvalidDimensions))
+                        } else if surface.pitch_bytes & 0x3f != 0
+                            || pitch_units == 0
+                            || pitch_units > 0x1fff
+                            || surface.pitch_bytes < u32::from(surface.width) * 4
+                        {
+                            Some(ScanoutPlanError::WindowEncode(WEnc::InvalidPitch))
+                        } else if surface.gpu_va & 0xf != 0 {
+                            Some(ScanoutPlanError::WindowEncode(WEnc::InvalidAddress))
+                        } else if !matches!(aperture, 0x0 | 0x4 | 0x8 | 0xc) {
+                            Some(ScanoutPlanError::WindowEncode(WEnc::InvalidAperture))
+                        } else if block.log2_gob_height > 5
+                            || !(1..=0x1fff).contains(&u32::from(block.pitch_blocks))
+                        {
+                            Some(ScanoutPlanError::WindowEncode(WEnc::InvalidPitch))
+                        } else {
+                            None
+                        };
+                        match early_err {
+                            Some(e) => Err(e),
+                            None => Ok(20),
+                        }
+                    }
+                    _ => Ok(usize::MAX),
+                }
+            }
+        };
+
+        let dims_bad = surface.width == 0
+            || surface.height == 0
+            || surface.width != timing.active_width
+            || surface.height != timing.active_height
+            || timing.total_width < timing.active_width
+            || timing.total_height < timing.active_height;
+        let format_bad = match surface.format {
+            SurfaceFormat::Xrgb8888 => false,
+            SurfaceFormat::Xrgb8888BlockLinear(_) if arch_gen == Generation::Blackwell => false,
+            _ => true,
+        };
+
+        let want: Result<(usize, usize), ScanoutPlanError> = if mode.core.generation != arch_gen {
+            Err(ScanoutPlanError::GenerationMismatch)
+        } else if dims_bad {
+            Err(ScanoutPlanError::InvalidDimensions)
+        } else if surface.gpu_va == 0 {
+            Err(ScanoutPlanError::InvalidAddress)
+        } else {
+            match core_enc {
+                Err(e) => Err(ScanoutPlanError::CoreEncode(e)),
+                Ok(core_n) => {
+                    if format_bad && matches!(arch, ScanoutArch::Blackwell { .. }) {
+                        // plan_window checks format before encoding.
+                        Err(ScanoutPlanError::UnsupportedFormat)
+                    } else if format_bad {
+                        // Ampere + block-linear/other: format check is
+                        // inside plan_window after generation/dims/address.
+                        Err(ScanoutPlanError::UnsupportedFormat)
+                    } else {
+                        match window_enc {
+                            Err(e) => Err(e),
+                            Ok(win_n) => {
+                                if core_cap < core_n {
+                                    Err(ScanoutPlanError::CoreBufferTooSmall)
+                                } else if win_cap < win_n {
+                                    Err(ScanoutPlanError::WindowBufferTooSmall)
+                                } else {
+                                    Ok((core_n, win_n))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        match (got, want) {
+            (Ok(plan), Ok((core_n, win_n))) => {
+                assert_eq!(plan.core_dwords, core_n);
+                if win_n != usize::MAX {
+                    assert_eq!(plan.window_dwords, win_n);
+                    assert_eq!(&out_core[..core_n], &scratch_core[..core_n]);
+                    if !matches!(surface.format, SurfaceFormat::Xrgb8888BlockLinear(_)) {
+                        assert_eq!(&out_window[..win_n], &scratch_win[..win_n]);
+                    }
+                } else {
+                    // Block-linear Blackwell: bounds + untouched tail only.
+                    assert!(plan.window_dwords <= 20);
+                    assert_eq!(&out_core[..core_n], &scratch_core[..core_n]);
+                }
+                assert!(plan.core_dwords <= 44 && plan.window_dwords <= 20);
+                // Untouched tails beyond the written prefix.
+                assert!(out_core[plan.core_dwords..]
+                    .iter()
+                    .all(|w| *w == 0xDEAD_BEEF));
+                assert!(out_window[plan.window_dwords..]
+                    .iter()
+                    .all(|w| *w == 0xDEAD_BEEF));
+            }
+            (Ok(plan), Err(w)) => {
+                panic!("expected Err {w:?}, got Ok {plan:?} arch={arch:?} mode={mode:?} surface={surface:?}")
+            }
+            (Err(g), Ok(w)) => {
+                panic!("expected Ok {w:?}, got Err {g:?} arch={arch:?} mode={mode:?} surface={surface:?}")
+            }
+            (Err(g), Err(w)) => {
+                assert_eq!(g, w, "arch={arch:?} surface={surface:?}");
+                // Buffers intact on every error.
+                assert_eq!(out_core, core_before, "core buffer must stay intact on Err");
+                assert_eq!(
+                    out_window, win_before,
+                    "window buffer must stay intact on Err"
+                );
+            }
+        }
+        let _ = surface;
+    }
+}
+
+#[test]
+fn fuzz_evo_ctxdma_ramht_carve_and_lifecycle() {
+    use nv_win_core::gpu::display::evo_channel_model::{EvoChannelKind, ADDR_FBMEM};
+    use nv_win_core::gpu::display::evo_ctxdma_model::{
+        channel_accepts_bind, disp_chid_cursor, disp_chid_window, disp_chid_window_imm,
+        dmaobj_flags0, encode_ctxdma_bind, CtxDmaAllocParams, CtxDmaPhase, DisplayInstMem,
+        DisplayRamht, DmaobjRange, InstMemCarve, DISP_CHID_CORE, DISP_INST_MEM_BYTES,
+        GA102_RAMHT_ENTRIES,
+    };
+
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let mut log = Vec::new();
+        for _ in 0..32 {
+            // Random instmem base: aligned draws reserve, the rest reject.
+            let base = rng.u32v() as u64 * 0x1000;
+            match DisplayInstMem::reserve(base, DISP_INST_MEM_BYTES, ADDR_FBMEM) {
+                Ok(m) => {
+                    let mut out = vec![0u8; 24];
+                    m.encode(&mut out).unwrap();
+                    assert_eq!(&out[16..20], &2u32.to_le_bytes());
+                    log.extend_from_slice(&out);
+                }
+                Err(_) => {
+                    assert!(base == 0 || !base.is_multiple_of(0x1_0000));
+                    log.push(0xEE);
+                }
+            }
+            // Random RAMHT churn with a carve planner for inst offsets.
+            let mut ht = DisplayRamht::new();
+            let mut carve = InstMemCarve::new();
+            let mut live: Vec<(u32, u32, usize)> = Vec::new();
+            for _ in 0..rng.below(48) {
+                let kind = match rng.below(4) {
+                    0 => EvoChannelKind::Core,
+                    1 => EvoChannelKind::Window,
+                    2 => EvoChannelKind::WindowImm,
+                    _ => EvoChannelKind::CursorPio,
+                };
+                let chid = match kind {
+                    EvoChannelKind::Core => DISP_CHID_CORE,
+                    EvoChannelKind::Window => disp_chid_window(rng.below(32) as u32).unwrap(),
+                    EvoChannelKind::WindowImm => {
+                        disp_chid_window_imm(rng.below(32) as u32).unwrap()
+                    }
+                    EvoChannelKind::CursorPio => disp_chid_cursor(rng.below(8) as u32).unwrap(),
+                };
+                let handle = rng.u32v() | 0xF000_0000;
+                let inst = carve.alloc_desc().unwrap_or(0x2000);
+                match ht.checked_insert(kind, chid, handle, inst) {
+                    Ok(cookie) => {
+                        assert!(channel_accepts_bind(kind));
+                        assert_eq!(ht.search(chid, handle), Some(cookie));
+                        live.push((chid, handle, cookie));
+                        log.extend_from_slice(&(cookie as u32).to_le_bytes());
+                    }
+                    Err(_) => {
+                        assert!(!channel_accepts_bind(kind) || handle == 0);
+                        log.push(0xED);
+                    }
+                }
+                if !live.is_empty() && rng.boolean() {
+                    let at = rng.below(live.len());
+                    let (c, h, cookie) = live.remove(at);
+                    assert_eq!(ht.search(c, h), Some(cookie));
+                    ht.remove(cookie).unwrap();
+                    assert_eq!(ht.search(c, h), None);
+                }
+            }
+            assert!(ht.len() <= GA102_RAMHT_ENTRIES);
+            // Ctxdma alloc/bind encoders over random inputs (no panic,
+            // bounds respected, zero-handle rejected).
+            let mem = rng.u32v();
+            let p = CtxDmaAllocParams::new(
+                mem,
+                nv_win_core::gpu::display::evo_ctxdma_model::ctxdma_flags_surface(rng.boolean()),
+                rng.u32v() as u64,
+            );
+            let mut out = vec![0u8; 32];
+            match p.encode(&mut out) {
+                Ok(32) => {
+                    assert_ne!(mem, 0);
+                    log.extend_from_slice(&out);
+                }
+                _ => assert_eq!(mem, 0),
+            }
+            let mut b = vec![0u8; rng.below(6)];
+            if b.len() >= 4 {
+                assert_eq!(
+                    encode_ctxdma_bind(rng.u32v(), &mut b),
+                    Ok(4),
+                    "bind encodes into 4+ bytes"
+                );
+            } else {
+                assert!(encode_ctxdma_bind(rng.u32v(), &mut b).is_err());
+            }
+            // DMAOBJ flags/range encode; invalid ranges reject.
+            let f = dmaobj_flags0(rng.boolean(), rng.boolean(), 1 + rng.below(3) as u32);
+            assert!(f.is_some());
+            let tgt = rng.below(5) as u32;
+            assert_eq!(
+                dmaobj_flags0(false, false, tgt).is_some(),
+                (1..=3).contains(&tgt)
+            );
+            if let Ok(r) = DmaobjRange::new((rng.u32v() as u64) & !0xFF, rng.u32v() as u64) {
+                let mut d = vec![0u8; 24];
+                assert_eq!(r.encode(f.unwrap(), &mut d), Ok(24));
+                log.extend_from_slice(&d);
+            }
+            // Lifecycle phases advance strictly forward then stop.
+            let mut ph = CtxDmaPhase::BackingAllocated;
+            let mut n = 0;
+            while let Some(q) = ph.advance() {
+                ph = q;
+                n += 1;
+            }
+            assert_eq!((ph, n), (CtxDmaPhase::Freed, 4));
+        }
+        log
+    };
+    let first = run_once(0xC7D0_0001);
+    let second = run_once(0xC7D0_0001);
+    assert_eq!(first, second, "ctxdma replay must be deterministic");
+    assert!(!first.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// P-Muse-18 follow-up (G5 hardening, deeper differential):
+// evo_ctxdma encoders/hash/windows + scanout_iso_join precedence.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fuzz_evo_ctxdma_encoders_windows_and_hash() {
+    use nv_win_core::gpu::display::evo_channel_model::ADDR_FBMEM;
+    use nv_win_core::gpu::display::evo_ctxdma_model::{
+        disp_chid_cursor, disp_chid_window, disp_chid_window_imm, ramht_context, ramht_hash,
+        CtxDmaAllocParams, CtxDmaError, DisplayInstMem, InstMemError, DISP_INST_MEM_ALIGN,
+        DISP_INST_MEM_BYTES, DISP_INST_MEM_CPU_CACHE_ATTR, WRITE_INST_MEM_PARAMS_SIZE,
+    };
+
+    let mut rng = XorShift::new(0xD0_0021);
+
+    // disp_chid_* boundary oracles (exhaustive small + extremes).
+    for v in 0..40u32 {
+        assert_eq!(disp_chid_window(v), if v < 32 { Some(1 + v) } else { None });
+        assert_eq!(
+            disp_chid_window_imm(v),
+            if v < 32 { Some(33 + v) } else { None }
+        );
+        assert_eq!(disp_chid_cursor(v), if v < 8 { Some(73 + v) } else { None });
+    }
+    for v in [u32::MAX, 1 << 31, 1000] {
+        assert_eq!(disp_chid_window(v), None);
+        assert_eq!(disp_chid_window_imm(v), None);
+        assert_eq!(disp_chid_cursor(v), None);
+    }
+
+    // ramht_hash / ramht_context oracles (independent restatement).
+    fn oracle_hash(chid: u32, handle: u32) -> usize {
+        let mut hash = 0u32;
+        let mut h = handle;
+        while h != 0 {
+            hash ^= h & 0x3ff;
+            h >>= 10;
+        }
+        hash ^= chid << 6;
+        (hash & 0x3ff) as usize
+    }
+    for _ in 0..512 {
+        let (chid, handle) = (rng.u32v(), rng.u32v());
+        assert_eq!(ramht_hash(chid, handle), oracle_hash(chid, handle));
+        assert!(ramht_hash(chid, handle) < 1024);
+        let (client, off) = (rng.u32v(), rng.u32v());
+        assert_eq!(
+            ramht_context(chid, client, off),
+            (chid << 25) | (client & 0x3fff) | (off << 9)
+        );
+    }
+    assert_eq!(ramht_hash(0, 0), 0);
+    assert_eq!(ramht_context(0, 0, 0), 0);
+
+    // DisplayInstMem::reserve precedence oracle + encode full-byte oracle.
+    for _ in 0..256 {
+        let phys = match rng.below(4) {
+            0 => 0,
+            1 => (rng.next_u64() & 0xFFFF_FFFF_F000) | [0, 1, 0x800, 0xFFF][rng.below(4)],
+            2 => rng.next_u64() & 0xFFFF_FFFF_F000,
+            _ => u64::MAX - 0xFFF,
+        };
+        let size = [0u64, DISP_INST_MEM_BYTES, DISP_INST_MEM_BYTES - 1, u64::MAX][rng.below(4)];
+        let space = [ADDR_FBMEM, ADDR_FBMEM, 0, 0xFFFF_FFFF][rng.below(4)];
+        let want_err = if phys == 0 || phys % DISP_INST_MEM_ALIGN != 0 {
+            Some(InstMemError::UnalignedBase)
+        } else if size != DISP_INST_MEM_BYTES {
+            Some(InstMemError::BadSize)
+        } else if space != ADDR_FBMEM {
+            Some(InstMemError::NotVram)
+        } else {
+            None
+        };
+        let got = DisplayInstMem::reserve(phys, size, space);
+        match (got, want_err) {
+            (Ok(m), None) => {
+                assert_eq!(m.phys_addr, phys);
+                let p = m.params();
+                assert_eq!(p.inst_mem_phys_addr, phys);
+                assert_eq!(p.inst_mem_size, DISP_INST_MEM_BYTES);
+                assert_eq!(p.inst_mem_addr_space, ADDR_FBMEM);
+                assert_eq!(p.inst_mem_cpu_cache_attr, DISP_INST_MEM_CPU_CACHE_ATTR);
+                // Encode oracle: 24 bytes, zero-filled gaps, intact on short buf.
+                let mut out = vec![0xA5u8; 40];
+                let n = m.encode(&mut out).expect("encode");
+                assert_eq!(n, WRITE_INST_MEM_PARAMS_SIZE);
+                assert_eq!(n, 24);
+                let mut want = [0u8; 40];
+                want[0..8].copy_from_slice(&phys.to_le_bytes());
+                want[8..16].copy_from_slice(&DISP_INST_MEM_BYTES.to_le_bytes());
+                want[16..20].copy_from_slice(&ADDR_FBMEM.to_le_bytes());
+                want[20..24].copy_from_slice(&DISP_INST_MEM_CPU_CACHE_ATTR.to_le_bytes());
+                want[24..].fill(0xA5);
+                assert_eq!(out, want);
+                let mut short = vec![0xA5u8; 23];
+                assert_eq!(m.encode(&mut short), Err(InstMemError::BufferTooSmall));
+                assert!(
+                    short.iter().all(|b| *b == 0xA5),
+                    "short encode must not touch buf"
+                );
+            }
+            (Err(g), Some(w)) => assert_eq!(g, w, "phys={phys:#x} size={size:#x} space={space:#x}"),
+            (g, w) => panic!("reserve mismatch phys={phys:#x}: got {g:?} want {w:?}"),
+        }
+    }
+
+    // CtxDmaAllocParams::encode oracle (handle check precedes size check).
+    for _ in 0..256 {
+        let mut p =
+            CtxDmaAllocParams::new([0u32, 1, 0xBEEF][rng.below(3)], rng.u32v(), rng.next_u64());
+        if rng.below(3) == 0 {
+            p.h_sub_device = rng.u32v();
+            p.offset = rng.next_u64();
+        }
+        let cap = rng.below(40);
+        let mut out = vec![0xA5u8; cap];
+        let got = p.encode(&mut out);
+        if p.h_memory == 0 {
+            assert_eq!(got, Err(CtxDmaError::ZeroMemoryHandle));
+            assert!(
+                out.iter().all(|b| *b == 0xA5),
+                "zero-handle must not touch buf"
+            );
+        } else if cap < 32 {
+            assert_eq!(got, Err(CtxDmaError::BufferTooSmall));
+            assert!(
+                out.iter().all(|b| *b == 0xA5),
+                "short encode must not touch buf"
+            );
+        } else {
+            assert_eq!(got, Ok(32));
+            let mut want = [0u8; 32];
+            want[0..4].copy_from_slice(&p.h_sub_device.to_le_bytes());
+            want[4..8].copy_from_slice(&p.flags.to_le_bytes());
+            want[8..12].copy_from_slice(&p.h_memory.to_le_bytes());
+            want[16..24].copy_from_slice(&p.offset.to_le_bytes());
+            want[24..32].copy_from_slice(&p.limit.to_le_bytes());
+            assert_eq!(&out[..32], &want);
+            assert!(out[32..].iter().all(|b| *b == 0xA5));
+        }
+    }
+}
+
+#[test]
+fn fuzz_scanout_iso_join_precedence() {
+    use nv_win_core::gpu::display::evo_channel_model::{
+        IsoCtxDma, DMA_ACCESS_RDWR, DMA_TARGET_VRAM,
+    };
+    use nv_win_core::gpu::display::present_model::ScanoutSession;
+    use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
+    use nv_win_core::gpu::display::scanout_iso_join::{bind_iso_scanout, IsoJoinError};
+    use nv_win_core::gpu::vram_vaspace_model::{
+        AllocationHandle, PhysicalSegmentKind, ScanoutAlloc, ScanoutArch, ScanoutGeometry,
+        ScanoutLayout, SCANOUT_MAX_OFFSET, SCANOUT_PITCH_ALIGN,
+    };
+
+    fn mk_alloc(base: u64, size: u64, pitch: u32) -> Option<ScanoutAlloc> {
+        let handle = AllocationHandle {
+            id: 7,
+            kind: PhysicalSegmentKind::VramVisible,
+            base,
+            size,
+            pinned: true,
+            evictable: false,
+        };
+        let geometry = ScanoutGeometry {
+            width: 640,
+            height: 480,
+            bytes_per_pixel: 4,
+            pitch_bytes: pitch,
+            layout: ScanoutLayout::Pitch,
+        };
+        ScanoutAlloc::bind(ScanoutArch::Ampere, &handle, geometry).ok()
+    }
+
+    let mut rng = XorShift::new(0xD0_0022);
+    for _ in 0..384 {
+        let base = [0x1000_0000u64, 0x1000_0400, 0x2000_0000, 0x400][rng.below(4)];
+        let size = [0x10_0000u64, 0x20_0000, 0x1000][rng.below(3)];
+        let pitch = [2560u32, 2624, 100, 0][rng.below(4)];
+        // pitch 0 / misaligned fixtures fail bind(); keep alloc pitch valid
+        // and vary backing pitch instead.
+        let alloc_pitch = if pitch == 0 { 2560 } else { pitch };
+        let Some(mut alloc) = mk_alloc(base, size, alloc_pitch) else {
+            continue;
+        };
+        let backing = ScanoutBacking {
+            alloc_id: 7,
+            gpu_va: [0u64, 0xB000_0000, 0xB000_1000][rng.below(3)],
+            pa: [base, base + 0x1000, 0][rng.below(3)],
+            size_bytes: [size, size + 0x1000, size / 2][rng.below(3)],
+            pitch_bytes: [alloc_pitch, alloc_pitch + 64, 100][rng.below(3)],
+        };
+        let iso = IsoCtxDma {
+            handle: [0u32, 7, u32::MAX][rng.below(3)],
+            target: [DMA_TARGET_VRAM, 0, 2][rng.below(3)],
+            access: [DMA_ACCESS_RDWR, 1, 0][rng.below(3)],
+            start: [0u64, base, base.saturating_sub(0x400), base + 0x400][rng.below(4)],
+            limit: [
+                u64::MAX,
+                base + size - 1,
+                base + size.saturating_sub(1),
+                base + size,
+            ][rng.below(4)],
+        };
+        let mut sess = ScanoutSession::new(0, 1050, 500, 480);
+        if rng.below(3) == 0 {
+            let _ = sess.note_resident(0, false);
+        }
+        let alloc_resident = rng.below(3) != 0;
+        alloc.set_resident(alloc_resident);
+        let source_id = [0u32, 1][rng.below(2)];
+
+        let got = bind_iso_scanout(&alloc, &iso, &backing, &sess, source_id);
+
+        // Oracle in documented check order.
+        let offset = base.checked_sub(iso.start);
+        let want: Result<_, IsoJoinError> = if backing.gpu_va == 0 || alloc.base != backing.pa {
+            Err(IsoJoinError::VaMismatch)
+        } else if backing.size_bytes > alloc.size {
+            Err(IsoJoinError::SizeMismatch)
+        } else if alloc.geometry.pitch_bytes != backing.pitch_bytes
+            || !(backing.pitch_bytes as u64).is_multiple_of(SCANOUT_PITCH_ALIGN)
+        {
+            Err(IsoJoinError::PitchMismatch)
+        } else if iso.target != DMA_TARGET_VRAM {
+            Err(IsoJoinError::BadTarget)
+        } else if iso.access != DMA_ACCESS_RDWR {
+            Err(IsoJoinError::BadAccess)
+        } else if offset.is_none() {
+            Err(IsoJoinError::OutOfRange)
+        } else if !offset.unwrap().is_multiple_of(1024) {
+            Err(IsoJoinError::Misaligned)
+        } else if offset.unwrap() >= SCANOUT_MAX_OFFSET
+            || alloc.base.checked_add(alloc.size).is_none()
+            || alloc.base < iso.start
+            || alloc.base + alloc.size - 1 > iso.limit
+        {
+            Err(IsoJoinError::OutOfRange)
+        } else if !alloc_resident {
+            Err(IsoJoinError::NotResident)
+        } else if !sess.is_resident(source_id) {
+            Err(IsoJoinError::SessionNotResident)
+        } else if ((alloc.base - iso.start) >> 8) > u64::from(u32::MAX) {
+            Err(IsoJoinError::OutOfRange)
+        } else {
+            Ok(())
+        };
+
+        match (got, want) {
+            (Ok(b), Ok(())) => {
+                assert_eq!(b.iso_handle, iso.handle);
+                assert_eq!(b.gpu_va, backing.gpu_va);
+                assert_eq!(b.offset_units, ((base - iso.start) >> 8) as u32);
+                assert_eq!(b.pitch_units, backing.pitch_bytes >> 6);
+            }
+            (Err(g), Err(w)) => assert_eq!(g, w, "base={base:#x} iso={iso:?} backing={backing:?}"),
+            (g, w) => panic!("iso join mismatch: got {g:?} want {w:?} (base={base:#x} iso={iso:?} backing={backing:?} alloc_res={alloc_resident} src={source_id})"),
+        }
+    }
+}
+
+#[test]
+fn fuzz_sim_dp_sink_aux_transport() {
+    use nv_win_abi::rm_display_ctrl::{
+        DpAuxchCtrl, NV0073_CTRL_DP_AUXCH_CMD_REQ_READ, NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX,
+    };
+    use nv_win_abi::Wire;
+    use nv_win_core::gpu::display::sim_dp_sink::{SimDpSink, SinkProfile};
+
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let profile = match rng.below(7) {
+            0 => SinkProfile::CleanHbr3x4,
+            1 => SinkProfile::MarginalCable,
+            2 => SinkProfile::CrStuck,
+            3 => SinkProfile::EqStuck,
+            4 => SinkProfile::FlakyAux {
+                defer_every: rng.below(8) as u32,
+                nack_every: rng.below(8) as u32,
+                timeout_every: rng.below(8) as u32,
+            },
+            5 => SinkProfile::LinkLossAfterReads(rng.below(16) as u32),
+            _ => SinkProfile::FlakyAux {
+                defer_every: 0,
+                nack_every: 0,
+                timeout_every: 0,
+            },
+        };
+        let mut sink = SimDpSink::new(profile);
+        let mut log = Vec::new();
+        let mut last_reads = 0u32;
+        let mut step = 0;
+        while step < 256 {
+            if rng.boolean() && rng.below(4) > 0 {
+                // Well-formed AUX transaction at a sampled address.
+                let addrs = [
+                    0x000u32, 0x001, 0x002, 0x00e, 0x100, 0x101, 0x102, 0x103, 0x106, 0x107, 0x200,
+                    0x202, 0x204, 0x206, 0x207, 0x600, 0x300, 0x1f_ffff,
+                ];
+                let addr = addrs[rng.below(addrs.len())];
+                let len = 1 + rng.below(16);
+                let mut data = [0u8; 16];
+                let mut k = 0;
+                while k < 16 {
+                    data[k] = rng.byte();
+                    k += 1;
+                }
+                let mut cmd = NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX;
+                if rng.boolean() {
+                    cmd |= NV0073_CTRL_DP_AUXCH_CMD_REQ_READ;
+                }
+                let req = DpAuxchCtrl {
+                    subdevice: 0,
+                    display_id: 0x800,
+                    addr_only: false,
+                    cmd,
+                    addr,
+                    data,
+                    size: (len - 1) as u32,
+                    reply: 0,
+                    retry_ms: 0,
+                };
+                let mut rq = [0u8; 48];
+                if req.encode(&mut rq).is_err() {
+                    log.push(0xF0);
+                } else {
+                    let mut rp = [0u8; 48];
+                    match sink.aux_transact(&rq, &mut rp) {
+                        Ok(n) => {
+                            assert_eq!(n, DpAuxchCtrl::SIZE);
+                            match DpAuxchCtrl::decode(&rp) {
+                                Ok(rep) => log.push((rep.reply & 0x0f) as u8),
+                                Err(_) => log.push(0xF1),
+                            }
+                        }
+                        Err(_) => log.push(0xF2),
+                    }
+                }
+            } else {
+                // Raw garbage bytes: never panics, always a clean error.
+                let len = rng.below(49);
+                let mut req = [0u8; 48];
+                let mut k = 0;
+                while k < len {
+                    req[k] = rng.byte();
+                    k += 1;
+                }
+                let mut resp = [0u8; 48];
+                match sink.aux_transact(&req, &mut resp) {
+                    Ok(n) => {
+                        assert_eq!(n, DpAuxchCtrl::SIZE);
+                        log.push(0xE0);
+                    }
+                    Err(_) => log.push(0xE1),
+                }
+            }
+            // Read counter never goes backwards.
+            let reads = sink.aux_read_count();
+            assert!(reads >= last_reads);
+            last_reads = reads;
+            step += 1;
+        }
+        log
+    };
+    let first = run_once(0x51A8_180D);
+    let second = run_once(0x51A8_180D);
+    assert_eq!(first, second, "sink transport replay must be deterministic");
 }

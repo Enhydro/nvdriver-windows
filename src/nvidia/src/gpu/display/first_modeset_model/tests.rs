@@ -440,3 +440,140 @@ fn gate4a_training_only_bypasses_channels_and_evo() {
     assert_eq!(rep.vblank, 0);
     assert!(!rep.trace.contains(TraceAction::PresentVblankLatch));
 }
+
+#[test]
+fn full_ladder_e2e_happy_path_real_builders() {
+    let rep = run_full_ladder_e2e(&happy_cfg(), &ScriptedSink::success(), None);
+    assert_eq!(rep.outcome, E2eOutcome::Complete);
+    assert!(rep.aux_probe_ok);
+    // G5-3c plan_sequence_with_options(GSP_RM): serializer MAIN_LINK
+    // bracket (-2) vs the 23-step DEFAULT plan (NotifyLtStart/End +
+    // DP_CONFIG_STREAM included) = 21 steps (legacy digest untouched).
+    assert_eq!(rep.rm_plan_len, 21);
+    assert_eq!(rep.rm_train_step_idx, Some(13));
+    let trained = rep.trained.unwrap();
+    assert_eq!((trained.rate, trained.lanes), (LinkRate::Hbr2, 1));
+    // G5-2 encoder word counts (owner batch + interlocked pair).
+    assert_eq!(rep.owner_dwords, 12);
+    assert_eq!(rep.core_dwords, 68);
+    assert_eq!(rep.window_dwords, 68);
+    // Real notifier memory finished before the head was armed (Y4).
+    assert_eq!(rep.updates_finished, Some(true));
+    assert_eq!(rep.notify_ops, 1);
+    assert!(rep.flip_completed);
+    assert_eq!(rep.rollback, None);
+}
+
+#[test]
+fn full_ladder_rm_train_is_gate5_only_not_aux() {
+    // G5-3: DpCtrlTrain may first issue at Gate5, never at Gate4a —
+    // AUX sink writes alone cannot train the source transmitter.
+    let inp = gate5_rm_sequence_model::SequenceInputs {
+        display_id: PANEL_DISPLAY_ID,
+        supported_mask: PANEL_DISPLAY_ID,
+        dfp_signal: gate5_rm_sequence_model::DFP_SIGNAL_DP,
+        num_heads: 4,
+        num_sors: 4,
+        lane_count: 1,
+        link_bw: 0x14,
+        head_idx: 0,
+        head_active: false,
+        sor_number: 0,
+        gcp_packet: [0; gate5_rm_sequence_model::MAX_OD_PACKET],
+        avi_packet: [0; gate5_rm_sequence_model::MAX_OD_PACKET],
+        supervisor: gate5_rm_sequence_model::SupervisorMode::FullRmInternal,
+        sink_power_on_before_lt: false,
+        fec_requested: false,
+        post_lt_adjust_supported: false,
+        train_type: gate5_rm_sequence_model::TrainType::Normal,
+    };
+    let plan = gate5_rm_sequence_model::plan_sequence(&inp).unwrap();
+    let idx = plan
+        .index_of(gate5_rm_sequence_model::StepKind::DpCtrlTrain)
+        .unwrap();
+    let step = plan.steps[idx];
+    assert_eq!(step.min_gate(), gate5_rm_sequence_model::Gate::Gate5);
+    assert!(!gate5_rm_sequence_model::can_issue_at(
+        step.kind,
+        gate5_rm_sequence_model::Gate::Gate4a
+    ));
+}
+
+#[test]
+fn full_ladder_failure_injection_each_step_rolls_back_clean_to_deny() {
+    let stages = [
+        E2eStage::HwGateDeny,
+        E2eStage::Aux,
+        E2eStage::RmTrain,
+        E2eStage::MethodEncode,
+        E2eStage::ScanoutBind,
+        E2eStage::HwVblank,
+        E2eStage::FlipLatch,
+    ];
+    for stage in stages {
+        let rep = run_full_ladder_e2e(&happy_cfg(), &ScriptedSink::success(), Some(stage));
+        assert_eq!(rep.outcome, E2eOutcome::Failed { stage }, "stage {stage:?}");
+        assert!(!rep.flip_completed, "stage {stage:?}");
+        assert_eq!(rep.notify_ops, 0, "stage {stage:?}");
+        let rb = rep.rollback.unwrap();
+        assert_eq!(
+            rb.terminal,
+            gate5_rollback_model::Terminal::Clean,
+            "stage {stage:?}"
+        );
+        assert!(
+            rep.gate_deny_after,
+            "stage {stage:?} must leave hw_gate DENY"
+        );
+        assert!(gate5_rollback_model::fully_unwound(&rb), "stage {stage:?}");
+    }
+}
+
+#[test]
+fn full_ladder_natural_failures_match_injected() {
+    // AUX NACK sink fails at the Aux stage without injection.
+    let rep = run_full_ladder_e2e(&happy_cfg(), &ScriptedSink::aux_nack(), None);
+    assert_eq!(
+        rep.outcome,
+        E2eOutcome::Failed {
+            stage: E2eStage::Aux
+        }
+    );
+    assert!(rep.gate_deny_after);
+    // Never-trains sink fails at RmTrain (no source-side training).
+    let rep = run_full_ladder_e2e(&happy_cfg(), &ScriptedSink::never_trains(), None);
+    assert_eq!(
+        rep.outcome,
+        E2eOutcome::Failed {
+            stage: E2eStage::RmTrain
+        }
+    );
+    assert!(rep.gate_deny_after);
+    // No opt-in: gate 5 denies at the hw_gate evaluation (MethodEncode stage slot).
+    let rep = run_full_ladder_e2e(
+        &ModesetConfig::panel_default(),
+        &ScriptedSink::success(),
+        None,
+    );
+    assert!(matches!(rep.outcome, E2eOutcome::Failed { .. }));
+    assert!(rep.gate_deny_after);
+    assert_eq!(
+        rep.rollback.unwrap().terminal,
+        gate5_rollback_model::Terminal::Clean
+    );
+}
+
+#[test]
+fn full_ladder_determinism_two_runs_identical() {
+    let a = run_full_ladder_e2e(
+        &happy_cfg(),
+        &ScriptedSink::success(),
+        Some(E2eStage::RmTrain),
+    );
+    let b = run_full_ladder_e2e(
+        &happy_cfg(),
+        &ScriptedSink::success(),
+        Some(E2eStage::RmTrain),
+    );
+    assert_eq!(a, b);
+}

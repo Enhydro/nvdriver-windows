@@ -203,3 +203,49 @@ fn gate_ladder_happy_path_and_fail_closed_training() {
     assert_eq!(rep.vsync_after_head_ops, 0);
     assert!(!rep.gate4a.trace.contains(TA::EvoPublishCoreInterlocked));
 }
+
+#[test]
+fn full_ladder_e2e_real_builders_and_rollback() {
+    use nv_win_core::gpu::display::first_modeset_model::{
+        run_full_ladder_e2e, E2eOutcome, E2eStage,
+    };
+    use nv_win_core::gpu::display::gate5_rollback_model::Terminal;
+    // Happy: AUX/RM training -> SOR/head streams -> hw vblank -> flip.
+    let rep = run_full_ladder_e2e(
+        &ModesetConfig::panel_opted_in(),
+        &ScriptedSink::success(),
+        None,
+    );
+    assert_eq!(rep.outcome, E2eOutcome::Complete);
+    assert_eq!(rep.rm_train_step_idx, Some(13)); // G5-3c GSP_RM plan
+    assert_eq!(
+        (rep.owner_dwords, rep.core_dwords, rep.window_dwords),
+        (12, 68, 68)
+    );
+    assert_eq!(rep.notify_ops, 1);
+    assert!(rep.flip_completed);
+    assert_eq!(rep.rollback, None);
+    // Every injected step rolls back Clean with hw_gate back at DENY.
+    for stage in [
+        E2eStage::HwGateDeny,
+        E2eStage::Aux,
+        E2eStage::RmTrain,
+        E2eStage::MethodEncode,
+        E2eStage::ScanoutBind,
+        E2eStage::HwVblank,
+        E2eStage::FlipLatch,
+    ] {
+        let rep = run_full_ladder_e2e(
+            &ModesetConfig::panel_opted_in(),
+            &ScriptedSink::success(),
+            Some(stage),
+        );
+        assert_eq!(rep.outcome, E2eOutcome::Failed { stage });
+        assert!(rep.gate_deny_after, "stage {stage:?}");
+        assert_eq!(
+            rep.rollback.unwrap().terminal,
+            Terminal::Clean,
+            "stage {stage:?}"
+        );
+    }
+}

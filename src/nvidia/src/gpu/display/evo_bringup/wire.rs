@@ -1,10 +1,12 @@
 use super::{Channel, Family, DEFAULT_RING_BYTES};
+use crate::gpu::display::evo_channel_model::{
+    self, ChannelDmaAllocParams, DisplayChannelPushbufferParams,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WireAction {
     Allocate,
     Register(u64),
-    Unregister,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,42 +52,38 @@ impl ChannelWire {
     }
 }
 
-// source: ampere.rs:1378–1390,1419–1423,1491–1510; nouveau r570/disp.c:16–75
-pub const R570_CHANNEL_WIRE: ChannelWire =
-    ChannelWire::verified(Family::Ga104R570, 0x2080_0a58, r570);
+// Unified G5-1 wire encoders (`evo_channel_model`, themselves sourced from
+// nvos.h / ctrl2080internal.h / nouveau r570 disp.c). X9 removed the former
+// `Unregister` action: no open source ever sends a pushbuffer unregister.
+pub const R570_CHANNEL_WIRE: ChannelWire = ChannelWire::verified(
+    Family::Ga104R570,
+    evo_channel_model::NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER,
+    r570,
+);
 
 pub(super) fn r570(request: ChannelRequest, bytes: &mut [u8]) -> Option<usize> {
     match request.action {
         WireAction::Allocate => {
-            let payload = bytes.first_chunk_mut::<40>()?;
-            payload.fill(0);
-            payload[0..4].copy_from_slice(&request.channel.instance.to_le_bytes());
-            payload[32..36].copy_from_slice(&1u32.to_le_bytes());
-            Some(payload.len())
+            // Fresh channel: instance + initial PUT 0 + BIT(0) sub-device.
+            ChannelDmaAllocParams::r570_fresh(request.channel.instance, 0)
+                .encode(bytes)
+                .ok()
         }
         WireAction::Register(address) => {
-            let payload = bytes.first_chunk_mut::<56>()?;
-            payload.fill(0);
-            payload[0..4].copy_from_slice(&1u32.to_le_bytes());
-            payload[8..16].copy_from_slice(&address.to_le_bytes());
-            payload[16..24].copy_from_slice(&(u64::from(DEFAULT_RING_BYTES) - 1).to_le_bytes());
-            payload[24..28].copy_from_slice(&1u32.to_le_bytes());
-            payload[28..32].copy_from_slice(&request.channel.class.to_le_bytes());
-            payload[32..36].copy_from_slice(&request.channel.instance.to_le_bytes());
-            payload[36] = 1;
-            payload[40..44].copy_from_slice(&2u32.to_le_bytes());
-            payload[48..52].copy_from_slice(&1u32.to_le_bytes());
-            Some(payload.len())
-        }
-        WireAction::Unregister => {
-            // source: disp_channel.c:854–856,897–905 (valid=false request).
-            // Firmware retirement semantics require platform validation.
-            let payload = bytes.first_chunk_mut::<56>()?;
-            payload.fill(0);
-            payload[28..32].copy_from_slice(&request.channel.class.to_le_bytes());
-            payload[32..36].copy_from_slice(&request.channel.instance.to_le_bytes());
-            payload[48..52].copy_from_slice(&1u32.to_le_bytes());
-            Some(payload.len())
+            // 4 KiB host-coherent pushbuffer; the aperture resolves to
+            // PHYS_PCI_COHERENT (3) — the D1 fix lands through this call.
+            // Zero addresses fail closed (`evo_bringup` validates DMA first).
+            DisplayChannelPushbufferParams::r570_register(
+                request.channel.class,
+                request.channel.instance,
+                evo_channel_model::ADDR_SYSMEM,
+                1,
+                address,
+                u64::from(DEFAULT_RING_BYTES),
+            )
+            .ok()?
+            .encode(bytes)
+            .ok()
         }
     }
 }

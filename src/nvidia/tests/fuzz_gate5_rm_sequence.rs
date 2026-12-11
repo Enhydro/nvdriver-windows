@@ -9,9 +9,10 @@
 //! never panic; every encoder writes exactly its pinned size.
 
 use nv_win_core::gpu::display::gate5_rm_sequence_model::{
-    can_issue_at_code, dp_ctrl_err_clean, dp_ctrl_should_retry, min_gate, plan_sequence,
-    rollback_plan, DfpAssignSorParams, Gate, PlanError, SequenceInputs, SetOdPacketParams,
-    StepClass, StepKind, SupervisorMode, MAX_OD_PACKET, MAX_STEPS,
+    advance_train, can_issue_at_code, classify_train_outcome, dp_ctrl_err_clean,
+    dp_ctrl_should_retry, min_gate, plan_sequence, rollback_plan, DfpAssignSorParams, Gate,
+    PlanError, SequenceInputs, SetOdPacketParams, StepClass, StepKind, SupervisorMode, TrainNext,
+    TrainOutcome, TrainState, TrainType, MAX_OD_PACKET, MAX_STEPS,
 };
 
 struct XorShift(u64);
@@ -33,7 +34,7 @@ impl XorShift {
     }
 }
 
-const ALL_KINDS: [StepKind; 27] = [
+const ALL_KINDS: [StepKind; 35] = [
     StepKind::AllocDisplayCommon,
     StepKind::AllocNvc670Display,
     StepKind::GetNumHeads,
@@ -61,6 +62,14 @@ const ALL_KINDS: [StepKind; 27] = [
     StepKind::RbMainLinkPowerDown,
     StepKind::RbDpCtrlDisableLinkConfig,
     StepKind::RbSorFlushExit,
+    StepKind::AuxSinkPowerD0,
+    StepKind::NotifyLtStart,
+    StepKind::NotifyLtEnd,
+    StepKind::AuxPostLtAdjust,
+    StepKind::ConfigureFec,
+    StepKind::DpConfigStream,
+    StepKind::RbAuxSinkPowerD3,
+    StepKind::RbDpConfigStreamDisable,
 ];
 
 fn random_inputs(rng: &mut XorShift) -> SequenceInputs {
@@ -82,6 +91,11 @@ fn random_inputs(rng: &mut XorShift) -> SequenceInputs {
         } else {
             SupervisorMode::FullRmInternal
         },
+        sink_power_on_before_lt: rng.next_u64() & 1 == 1,
+        fec_requested: rng.next_u64() & 1 == 1,
+        post_lt_adjust_supported: rng.next_u64() & 1 == 1,
+        train_type: [TrainType::Normal, TrainType::Fast, TrainType::NoTraining]
+            [rng.below(3) as usize],
     }
 }
 
@@ -127,6 +141,18 @@ fn fuzz_planner_invariants() {
         assert!(plan
             .index_of(StepKind::DisarmLightweightSupervisor)
             .is_some());
+        let ns = plan.index_of(StepKind::NotifyLtStart).unwrap();
+        let dc2 = plan.index_of(StepKind::DpCtrlTrain).unwrap();
+        let ne2 = plan.index_of(StepKind::NotifyLtEnd).unwrap();
+        assert!(ns < dc2 && dc2 < ne2, "NOTIFY_LT must bracket training");
+        assert_eq!(
+            plan.index_of(StepKind::ConfigureFec).is_some(),
+            inp.fec_requested
+        );
+        assert_eq!(
+            plan.index_of(StepKind::AuxSinkPowerD0).is_some(),
+            inp.sink_power_on_before_lt
+        );
         // Rollback of any prefix: kinds are rollback kinds, gate-5 only.
         let cut = (rng.below(plan.len as u64 + 1)) as usize;
         let mut done = [false; MAX_STEPS];
@@ -143,6 +169,10 @@ fn fuzz_planner_invariants() {
                     | StepKind::RbMainLinkPowerDown
                     | StepKind::RbDpCtrlDisableLinkConfig
                     | StepKind::RbSorFlushExit
+                    | StepKind::RbAuxSinkPowerD3
+                    | StepKind::NotifyLtEnd
+                    | StepKind::ConfigureFec
+                    | StepKind::RbDpConfigStreamDisable
             ));
             assert_eq!(min_gate(s.kind), Gate::Gate5);
         }
@@ -206,6 +236,183 @@ fn fuzz_rejections_are_typed() {
             // Unknown gate codes issue nothing at all.
             assert!(!can_issue_at_code(k, 0));
             assert!(!can_issue_at_code(k, 6));
+        }
+    }
+}
+
+#[test]
+fn fuzz_train_state_machine_terminates() {
+    let mut rng = XorShift::new(0x7157_4d41);
+    for _ in 0..2000 {
+        let lanes = [1u32, 2, 4, 8][rng.below(4) as usize];
+        let bw = [0x06u32, 0x0a, 0x14, 0x1e][rng.below(4) as usize];
+        let mut st = TrainState::new(
+            lanes,
+            bw,
+            [TrainType::Normal, TrainType::Fast, TrainType::NoTraining][rng.below(3) as usize],
+            rng.next_u64() & 1 == 1,
+        );
+        // Random outcome stream must terminate (bounded attempts) and
+        // never panic; words must stay well-formed.
+        for _ in 0..64 {
+            let _ = st.attempt_words();
+            let status_ok = rng.next_u64() & 1 == 1;
+            let retry_ms = if rng.next_u64() & 1 == 1 {
+                0
+            } else {
+                rng.below(50) as u32
+            };
+            let err = rng.next_u64() as u32;
+            let allow = rng.next_u64() & 1 == 1;
+            match advance_train(&mut st, status_ok, retry_ms, err, allow) {
+                TrainNext::Done(o) => {
+                    assert_eq!(
+                        o,
+                        classify_train_outcome(
+                            status_ok,
+                            err,
+                            st.fec_requested || o == TrainOutcome::TrainedFecDisabled
+                        )
+                    );
+                    break;
+                }
+                TrainNext::RetrySame { .. } | TrainNext::FallbackAttempt => {}
+            }
+            assert!(st.lanes == 0 || matches!(st.lanes, 1 | 2 | 4 | 8));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DP_CONFIG_STREAM params differential (P-Muse-18 follow-up): the
+// 84-byte NV0073_CTRL_CMD_DP_CONFIG_STREAM payload encoder was only
+// covered indirectly via plan sizes; pin every field offset here.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fuzz_dp_config_stream_params_encode() {
+    use nv_win_core::gpu::display::gate5_rm_sequence_model::DpConfigStreamParams;
+
+    fn oracle_encode(p: &DpConfigStreamParams) -> [u8; 84] {
+        let mut out = [0u8; 84];
+        let put32 = |out: &mut [u8; 84], off: usize, v: u32| {
+            out[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        let put8 = |out: &mut [u8; 84], off: usize, v: u8| {
+            out[off] = v;
+        };
+        put32(&mut out, 0, p.subdevice);
+        put32(&mut out, 4, p.head);
+        put32(&mut out, 8, p.sor_index);
+        put32(&mut out, 12, u32::from(p.dp_link_b));
+        put8(&mut out, 16, u8::from(p.enable_override));
+        put8(&mut out, 17, u8::from(p.multistream));
+        put32(&mut out, 20, p.single_head_multistream_mode);
+        put32(&mut out, 24, p.hblank_sym);
+        put32(&mut out, 28, p.vblank_sym);
+        put32(&mut out, 32, p.color_format);
+        put8(&mut out, 36, u8::from(p.enable_two_head_one_or));
+        put32(&mut out, 40, p.slot_start);
+        put32(&mut out, 44, p.slot_end);
+        put32(&mut out, 48, p.pbn);
+        put32(&mut out, 52, p.timeslice);
+        put8(&mut out, 56, u8::from(p.send_act));
+        put32(&mut out, 60, p.single_head_mst_pipeline);
+        put8(&mut out, 64, u8::from(p.audio_over_right_panel_mst));
+        put8(&mut out, 68, u8::from(p.enhanced_framing));
+        put32(&mut out, 72, p.tu_size);
+        put32(&mut out, 76, p.watermark);
+        put8(&mut out, 80, u8::from(p.audio_over_right_panel_sst));
+        out
+    }
+
+    assert_eq!(DpConfigStreamParams::SIZE, 84);
+
+    // SST defaults pinned field-by-field.
+    let d = DpConfigStreamParams::sst_default(3, 5, true);
+    assert_eq!(d.subdevice, 0);
+    assert_eq!(d.head, 3);
+    assert_eq!(d.sor_index, 5);
+    assert!(d.dp_link_b);
+    assert!(d.enable_override);
+    assert!(!d.multistream);
+    assert_eq!(d.single_head_multistream_mode, 0);
+    assert_eq!(d.hblank_sym, 0);
+    assert_eq!(d.vblank_sym, 0);
+    assert_eq!(d.color_format, 0);
+    assert!(!d.enable_two_head_one_or);
+    assert_eq!(d.slot_start, 0);
+    assert_eq!(d.slot_end, 0);
+    assert_eq!(d.pbn, 0);
+    assert_eq!(d.timeslice, 0);
+    assert!(!d.send_act);
+    assert_eq!(d.single_head_mst_pipeline, 0);
+    assert!(!d.audio_over_right_panel_mst);
+    assert!(d.enhanced_framing);
+    assert_eq!(d.tu_size, 64);
+    assert_eq!(d.watermark, 0);
+    assert!(!d.audio_over_right_panel_sst);
+    let mut buf = [0xA5u8; 84];
+    d.encode(&mut buf);
+    assert_eq!(buf, oracle_encode(&d));
+
+    // Random params (all fields, incl. MST block): full-byte oracle +
+    // zero-fill of untouched bytes (encode fills 0 first) + determinism.
+    let mut rng = XorShift::new(0xD0_0023);
+    for _ in 0..512 {
+        let p = DpConfigStreamParams {
+            subdevice: rng.next_u64() as u32,
+            head: rng.next_u64() as u32,
+            sor_index: rng.next_u64() as u32,
+            dp_link_b: rng.next_u64() & 1 == 1,
+            enable_override: rng.next_u64() & 1 == 1,
+            multistream: rng.next_u64() & 1 == 1,
+            single_head_multistream_mode: rng.next_u64() as u32,
+            hblank_sym: rng.next_u64() as u32,
+            vblank_sym: rng.next_u64() as u32,
+            color_format: rng.next_u64() as u32,
+            enable_two_head_one_or: rng.next_u64() & 1 == 1,
+            slot_start: rng.next_u64() as u32,
+            slot_end: rng.next_u64() as u32,
+            pbn: rng.next_u64() as u32,
+            timeslice: rng.next_u64() as u32,
+            send_act: rng.next_u64() & 1 == 1,
+            single_head_mst_pipeline: rng.next_u64() as u32,
+            audio_over_right_panel_mst: rng.next_u64() & 1 == 1,
+            enhanced_framing: rng.next_u64() & 1 == 1,
+            tu_size: rng.next_u64() as u32,
+            watermark: rng.next_u64() as u32,
+            audio_over_right_panel_sst: rng.next_u64() & 1 == 1,
+        };
+        let mut out = [0xA5u8; 84];
+        p.encode(&mut out);
+        assert_eq!(out, oracle_encode(&p));
+        let mut out2 = [0x5Au8; 84];
+        p.encode(&mut out2);
+        assert_eq!(out, out2, "DP_CONFIG_STREAM encode must be deterministic");
+    }
+}
+
+#[test]
+fn fuzz_dp_stream_params_never_panics() {
+    use nv_win_core::gpu::display::dp_stream_params::{
+        compute_dp_stream_watermark, DpStreamTiming,
+    };
+    let mut rng = XorShift::new(0x5354_524d);
+    for _ in 0..2000 {
+        let t = DpStreamTiming {
+            pixel_clock_hz: rng.next_u64() % 1_000_000_000,
+            surface_width: rng.below(8000) as u32,
+            raster_width: rng.below(9000) as u32,
+            bits_per_component: rng.below(17) as u32,
+            enhanced_framing: rng.next_u64() & 1 == 1,
+            increased_watermark: rng.next_u64() & 1 == 1,
+        };
+        let lanes = rng.below(9) as u32;
+        let rate = (rng.next_u64() % 20_000_000_000) + 1;
+        if let Ok(p) = compute_dp_stream_watermark(&t, rate, lanes) {
+            assert!(p.watermark >= 20 && p.watermark <= 39);
+            assert_eq!(p.tu_size, 64);
         }
     }
 }

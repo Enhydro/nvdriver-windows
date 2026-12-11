@@ -194,6 +194,202 @@ pub const MC_ENGINE_IDX_DISP_GSP: u16 = 169;
 /// MC engine index of the low-latency display interrupt line.
 pub const MC_ENGINE_IDX_DISP_LOW: u16 = 181;
 
+// ---------------------------------------------------------------------------
+// Display-IRQ ownership: host-direct PDISP vs GSP-RM-event fallback
+// ---------------------------------------------------------------------------
+//
+// Clean-room provenance (open sources only):
+// - GSP-RM leaves head-timing to the host: nouveau
+//   `nvkm/engine/disp/tu102.c` ("leaves head-timing (vblank)
+//   interrupts and their enables to us"), `.gsp.intr` / `.gsp.head`
+//   bindings in `tu102.c:307-322` (Turing), `ga102.c:147-165`
+//   (GA102..GA107, GH100, AD102..AD107 via `ga102_disp_new` in
+//   `nvkm/engine/device/base.c`), and `gb202.c:173-190` (Blackwell,
+//   low-latency instance 1).
+// - RM-event fallback shape: `class/clc370_notification.h:35-36`
+//   (`NVC370_NOTIFIERS_RG_SEM_NOTIFICATION = BEGIN + 0`,
+//   `WIN_SEM = RG_SEM + 1`, with `NV5070_NOTIFIERS_MAXCOUNT = 1`
+//   from `class/cl5070_notification.h:33`, so the values are 1/2),
+//   `ctrl/ctrlc370/ctrlc370event.h:43-100`
+//   (`NVC370_RG_SEM_NOTIFICATION_PARAMS { headId, rgSemId }`,
+//   `NVC370_CTRL_CMD_EVENT_SET_NOTIFICATION = 0xc3700901`, params
+//   inherited from `NV0073_CTRL_CMD_EVENT_SET_NOTIFICATION =
+//   0x730301` in `ctrl/ctrl0073/ctrl0073event.h:96-110` with
+//   `DISABLE/SINGLE/REPEAT = 0/1/2`), `class/cl2080_notification.h`
+//   (`NV2080_NOTIFIERS_HOTPLUG = 1`, `DP_IRQ = 7`).
+// - Fallback consumption: nvkms `nvRmRegisterRgInterruptCallback`
+//   + `RgVBlankCallback`/`RgVBlankDeferredWork` in
+//   `nvidia-modeset/src/nvkms-rm.c` (cross-head event, keep only
+//   `rgSemId == NVKMS_VBLANK_INTR_SEMAPHORE_INDEX`, route hwHead
+//   to apiHead, read the timestamp from RG semaphore memory).
+//
+// Honest decision for GA104 under GSP-RM: `HostDirectPdisp`. The
+// GSP-RM-event path is modeled (decodable, testable) but NOT
+// selected for any shipped chip: no open source shows the GSP
+// message-queue event delivery a third-party KMD would need
+// (OQ-1 in `docs/VBLANK_HW_PATH.md`). Selecting it requires both
+// new open evidence and a proved queue decode.
+
+/// `NVC370_NOTIFIERS_RG_SEM_NOTIFICATION` (BEGIN + 0 = 1).
+pub const NVC370_NOTIFIERS_RG_SEM_NOTIFICATION: u32 = 1;
+/// `NVC370_NOTIFIERS_WIN_SEM_NOTIFICATION` (RG_SEM + 1 = 2).
+pub const NVC370_NOTIFIERS_WIN_SEM_NOTIFICATION: u32 = 2;
+/// `NVC370_CTRL_CMD_EVENT_SET_NOTIFICATION`.
+pub const NVC370_CTRL_CMD_EVENT_SET_NOTIFICATION: u32 = 0xc370_0901;
+/// `NV0073_CTRL_CMD_EVENT_SET_NOTIFICATION` (generic base).
+pub const NV0073_CTRL_CMD_EVENT_SET_NOTIFICATION: u32 = 0x0073_0301;
+/// Event-notification actions (`*_DISABLE/SINGLE/REPEAT`).
+pub const RM_EVENT_ACTION_DISABLE: u32 = 0;
+pub const RM_EVENT_ACTION_SINGLE: u32 = 1;
+pub const RM_EVENT_ACTION_REPEAT: u32 = 2;
+/// `NV2080_NOTIFIERS_HOTPLUG` (RM device event, nouveau `r535_disp`).
+pub const NV2080_NOTIFIERS_HOTPLUG: u32 = 1;
+/// `NV2080_NOTIFIERS_DP_IRQ` (RM device event, nouveau `r535_disp`).
+pub const NV2080_NOTIFIERS_DP_IRQ: u32 = 7;
+
+/// Who services the display head-timing interrupt on this chip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayIrqOwnership {
+    /// Power-on state: no notify path is admissible until ownership
+    /// is resolved (fail-closed).
+    Unknown,
+    /// The host ISR owns the PDISP head-timing words (latch
+    /// DISPATCH/STAT, ack EVT, enable EN) even when GSP-RM owns the
+    /// rest of display. This is the GA104 verdict.
+    HostDirectPdisp,
+    /// The firmware owns the head-timing interrupt; the host learns
+    /// of vblank only through RM event notifications drained from
+    /// the GSP message queue. Modeled but not selected for any
+    /// shipped chip (see OQ-1).
+    GspRmEvents,
+}
+
+/// Honest per-architecture ownership from open code. Turing,
+/// Ampere, Ada, and Blackwell resolve to `HostDirectPdisp` via the
+/// nouveau GSP head-timing bindings above; Maxwell..Volta predate
+/// GSP-RM, so the host trivially owns the interrupt. Hopper and
+/// Rubin resolve to `Unknown`: no open display-ownership evidence
+/// was surveyed for them, and guessing would invent a notify path.
+pub const fn resolve_ownership(arch: ArchFamily) -> DisplayIrqOwnership {
+    match arch {
+        ArchFamily::Maxwell1
+        | ArchFamily::Maxwell2
+        | ArchFamily::Pascal
+        | ArchFamily::Volta
+        | ArchFamily::Turing
+        | ArchFamily::Ampere
+        | ArchFamily::Ada
+        | ArchFamily::Blackwell1
+        | ArchFamily::Blackwell2 => DisplayIrqOwnership::HostDirectPdisp,
+        ArchFamily::Hopper | ArchFamily::Rubin => DisplayIrqOwnership::Unknown,
+    }
+}
+
+/// One drained `NVC370_NOTIFIERS_RG_SEM_NOTIFICATION` event payload
+/// (`NVC370_RG_SEM_NOTIFICATION_PARAMS { headId, rgSemId }`). The
+/// KMD obtains these by draining the GSP message queue after its
+/// doorbell MSI-X; this struct is only the decoded payload, never
+/// the queue format (OQ-1: UNVERIFIED).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RmVblankEvent {
+    pub head_id: u32,
+    pub rg_sem_id: u32,
+}
+
+impl RmVblankEvent {
+    pub const fn new(head_id: u32, rg_sem_id: u32) -> Self {
+        Self { head_id, rg_sem_id }
+    }
+}
+
+/// Fallback decode: an RM vblank event names a head vblank only
+/// when its semaphore index is the dedicated vblank-interrupt
+/// semaphore (`rgSemId == VBLANK_INTR_SEMAPHORE_INDEX`, mirroring
+/// nvkms `RgVBlankDeferredWork`) and its head id addresses the
+/// DISPATCH word. Any other event (window semaphores, other RG
+/// semaphores, out-of-range heads) maps to `None`: it is real
+/// firmware traffic, but not a vblank.
+pub const fn classify_rm_vblank_event(event: RmVblankEvent) -> Option<u8> {
+    if event.rg_sem_id != VBLANK_INTR_SEMAPHORE_INDEX as u32 {
+        return None;
+    }
+    if event.head_id >= MAX_DISP_TIMING_HEADS as u32 {
+        return None;
+    }
+    Some(event.head_id as u8)
+}
+
+/// Ownership-gated event router: the single choke point between the
+/// two interrupt sources and the ISR ring. A source whose ownership
+/// does not match the resolved ownership is shed and counted
+/// (sticky), never notified: under `HostDirectPdisp` (GA104) RM
+/// events can never become vblanks, and under `GspRmEvents`
+/// host-latched PDISP words can never become vblanks. `Unknown`
+/// sheds both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayIrqRouter {
+    ownership: DisplayIrqOwnership,
+    dropped_host_events: u64,
+    dropped_rm_events: u64,
+}
+
+impl DisplayIrqRouter {
+    pub const fn new(ownership: DisplayIrqOwnership) -> Self {
+        Self {
+            ownership,
+            dropped_host_events: 0,
+            dropped_rm_events: 0,
+        }
+    }
+
+    pub const fn for_arch(arch: ArchFamily) -> Self {
+        Self::new(resolve_ownership(arch))
+    }
+
+    pub const fn ownership(&self) -> DisplayIrqOwnership {
+        self.ownership
+    }
+
+    pub const fn dropped_host_events(&self) -> u64 {
+        self.dropped_host_events
+    }
+
+    pub const fn dropped_rm_events(&self) -> u64 {
+        self.dropped_rm_events
+    }
+
+    /// Route one host-decoded head-timing head. Admissible only
+    /// under `HostDirectPdisp`.
+    pub fn route_host_timing(&mut self, head: u8) -> Option<IrqWorkEvent> {
+        if self.ownership != DisplayIrqOwnership::HostDirectPdisp {
+            self.dropped_host_events = self.dropped_host_events.saturating_add(1);
+            return None;
+        }
+        if (head as usize) >= MAX_DISP_TIMING_HEADS {
+            self.dropped_host_events = self.dropped_host_events.saturating_add(1);
+            return None;
+        }
+        Some(IrqWorkEvent::DisplayHeadVblank { head })
+    }
+
+    /// Route one drained RM vblank event. Admissible only under
+    /// `GspRmEvents`, and only when the event decodes as a vblank
+    /// (see `classify_rm_vblank_event`).
+    pub fn route_rm_event(&mut self, event: RmVblankEvent) -> Option<IrqWorkEvent> {
+        if self.ownership != DisplayIrqOwnership::GspRmEvents {
+            self.dropped_rm_events = self.dropped_rm_events.saturating_add(1);
+            return None;
+        }
+        match classify_rm_vblank_event(event) {
+            Some(head) => Some(IrqWorkEvent::DisplayHeadVblank { head }),
+            None => {
+                self.dropped_rm_events = self.dropped_rm_events.saturating_add(1);
+                None
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct IrqSnapshot {
     /// Latched `NV_PMC_INTR_0` (legacy) / top pending word.
@@ -807,5 +1003,134 @@ impl IrqWorkEvent {
             Self::DisplayHeadVblank { head } => Some(head),
             _ => None,
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Vector-table fetch and leaf math (OQ-2 resolution, G5-4c)
+// ---------------------------------------------------------------------------
+//
+// Clean-room provenance (open sources only):
+// - No static vector number exists in open code by design: host RM
+//   fetches `{engineIdx, pmcIntrMask, vectorStall, vectorNonStall}`
+//   per engine via `NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE
+//   (0x20800a5c)` (`nvidia/src/kernel/gpu/intr/intr.c:1107-1144`,
+//   entry struct + `MAX_TABLE_SIZE = 128` in
+//   `ctrl/ctrl2080/ctrl2080internal.h:1480-1498`); nouveau GSP
+//   clients do the same fetch (`nvkm/subdev/gsp/rm/r535/gsp.c:
+//   r535_gsp_intr_get_table`) and translate `engineIdx` to
+//   (subdev, inst), with `MC_ENGINE_IDX_DISP` -> disp inst 0 and a
+//   second DISP entry -> low-latency inst 1.
+// - `MC_ENGINE_IDX_DISP = 2` is stable across open RM
+//   (`nvidia/inc/kernel/gpu/intr/engine_idx.h:41`) and nouveau
+//   r535/r570 (`nvkm/subdev/gsp/rm/r*/nvrm/engine.h`).
+//   `DISP_LOW`/`DISP_GSP` skew by RM version (181/169 in open RM
+//   vs 176/165 in nouveau r570, 163 in r535); the host path looks
+//   up `DISP` only, so the skew is documented, not consumed.
+// - Leaf math: `NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_REG(i) = i / 32`,
+//   `..._BIT(i) = i % 32`, `..._SUBTREE(i) = (i / 32) / 2`,
+//   `NV_INTR_VECTOR_INVALID = u32::MAX`, `NV_MAX_INTR_LEAVES = 16`
+//   (`nvidia/arch/nvalloc/common/inc/dev_ctrl_defines.h:67-87`).
+// - GA102 VF tree (`published/ampere/ga102/dev_vm.h:26-60`): LEAF 8 words at
+//   `0x1000`, EN_SET at `0x1200`, EN_CLEAR at `0x1400`, TOP at
+//   `0x1600`, TOP_EN_SET/CLEAR at `0x1608`/`0x1610`, TRIGGER at
+//   `0x1640`, DOORBELL at `0x2200`. Ampere engine-stall tree is
+//   leaf 6, notification tree leaf 0
+//   (`nvidia/src/kernel/gpu/intr/arch/ampere/intr_ga100.c`).
+// - Single-message MSI + ISR leaf scan is the proven shape:
+//   nouveau enables singular MSI (`nvkm/subdev/pci/base.c:
+//   pci_enable_msi`) with `msi_rearm` and scans leaf stats in
+//   `nvkm_intr` (`nvkm/core/intr.c`). Multi-message MSI-X routing
+//   stays OQ-W2 (narrowed).
+
+/// `NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE`.
+pub const NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE: u32 = 0x2080_0a5c;
+/// `NV2080_CTRL_INTERNAL_INTR_MAX_TABLE_SIZE`.
+pub const NV2080_CTRL_INTERNAL_INTR_MAX_TABLE_SIZE: usize = 128;
+/// `NV_INTR_VECTOR_INVALID`: no vector granted for this engine.
+pub const NV_INTR_VECTOR_INVALID: u32 = u32::MAX;
+/// `NV_MAX_INTR_LEAVES`.
+pub const NV_MAX_INTR_LEAVES: usize = 16;
+/// GA102 VF leaf enable-clear base (`LEAF_EN_CLEAR`, 8 words).
+pub const NV_VF_CPU_INTR_LEAF_EN_CLEAR_BASE_GA102: u32 = 0x0000_1400;
+/// GA102 VF leaf software-trigger register (12-bit vector field).
+pub const NV_VF_CPU_INTR_LEAF_TRIGGER_GA102: u32 = 0x0000_1640;
+/// GA102 VF doorbell register.
+pub const NV_VF_CPU_INTR_DOORBELL_GA102: u32 = 0x0000_2200;
+
+/// One fetched kernel-table entry
+/// (`NV2080_CTRL_INTERNAL_INTR_GET_KERNEL_TABLE_ENTRY`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IntrTableEntry {
+    pub engine_idx: u16,
+    pub pmc_mask: u32,
+    pub vector_stall: u32,
+    pub vector_nonstall: u32,
+}
+
+impl IntrTableEntry {
+    pub const fn new(
+        engine_idx: u16,
+        pmc_mask: u32,
+        vector_stall: u32,
+        vector_nonstall: u32,
+    ) -> Self {
+        Self {
+            engine_idx,
+            pmc_mask,
+            vector_stall,
+            vector_nonstall,
+        }
+    }
+}
+
+/// Look up the nth stall vector granted for an engine index in a
+/// fetched table (`n = 0` = first, mirroring nouveau's
+/// `xlat_mc_engine_idx` inst mapping where a second DISP entry is
+/// the low-latency instance). Entries carrying
+/// `NV_INTR_VECTOR_INVALID` are skipped: no grant, no vector.
+/// `None` when fewer than `n + 1` valid entries exist (fail-closed:
+/// the KMD must not enable or claim a vector it was not granted).
+pub fn find_stall_vector(entries: &[IntrTableEntry], engine_idx: u16, n: usize) -> Option<u32> {
+    let mut seen = 0usize;
+    let mut i = 0usize;
+    while i < entries.len() {
+        match entries.get(i) {
+            Some(entry)
+                if entry.engine_idx == engine_idx
+                    && entry.vector_stall != NV_INTR_VECTOR_INVALID =>
+            {
+                if seen == n {
+                    return Some(entry.vector_stall);
+                }
+                seen += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Vector -> (leaf register, leaf bit), mirroring
+/// `NV_CTRL_INTR_GPU_VECTOR_TO_LEAF_REG/BIT`. Returns `None` for
+/// `NV_INTR_VECTOR_INVALID` and for vectors past the leaf array.
+pub const fn vector_to_leaf(vector: u32) -> Option<(u32, u32)> {
+    if vector == NV_INTR_VECTOR_INVALID {
+        return None;
+    }
+    let reg = vector / 32;
+    if reg as usize >= NV_MAX_INTR_LEAVES {
+        return None;
+    }
+    Some((reg, vector % 32))
+}
+
+/// Vector -> subtree, mirroring
+/// `NV_CTRL_INTR_GPU_VECTOR_TO_SUBTREE`.
+pub const fn vector_to_subtree(vector: u32) -> Option<u32> {
+    match vector_to_leaf(vector) {
+        Some((reg, _)) => Some(reg / 2),
+        None => None,
     }
 }

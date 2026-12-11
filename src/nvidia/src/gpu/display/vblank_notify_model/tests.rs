@@ -244,6 +244,52 @@ fn latched_fast_path_checks_before_advancing() {
 }
 
 #[test]
+fn proven_latch_requires_finished_notifier() {
+    use super::super::evo_notifier::NotifierClass;
+    // Status lives in bits 31:30 (0 NOT_BEGUN, 1 BEGUN, 2 FINISHED).
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let begun = [0x4000_0001u32, 0, 9, 2];
+    let not_begun = [0u32, 0, 1, 0];
+    let invalid = [0xC000_0000u32, 0, 9, 2];
+    let torn: [u32; 2] = [0x8000_0000, 0];
+
+    let mut c = running_chain();
+    assert!(c.queue_flip(flip(5, 0x6000)).is_ok());
+    // Not-begun / begun / torn / invalid-status snapshots all fail
+    // closed with frozen counters and the flip still queued.
+    for words in [&not_begun[..], &begun[..], &torn[..], &invalid[..]] {
+        assert_eq!(
+            c.hardware_vblank_proven(0, 0x6000, NotifierClass::C67eWindow, words)
+                .unwrap_err(),
+            ChainError::UpdateNotComplete
+        );
+        assert_eq!(c.vblank(), 0);
+        assert_eq!(c.notified_vblank(), 0);
+    }
+    // Finished notifier but wrong address: AddressMismatch, still frozen.
+    assert_eq!(
+        c.hardware_vblank_proven(0, 0x7000, NotifierClass::C67eWindow, &finished)
+            .unwrap_err(),
+        ChainError::AddressMismatch
+    );
+    assert_eq!(c.vblank(), 0);
+    // Finished + matching address: notify + complete.
+    let plan = c
+        .hardware_vblank_proven(0, 0x6000, NotifierClass::C67eWindow, &finished)
+        .unwrap();
+    assert!(has_notify(&plan));
+    assert!(has_complete(&plan, 5, 0x6000));
+    assert_eq!(c.vblank(), 1);
+    // Gates still apply first: disarmed head rejects before decode.
+    c.disarm();
+    assert_eq!(
+        c.hardware_vblank_proven(0, 0x6000, NotifierClass::C67eWindow, &finished)
+            .unwrap_err(),
+        ChainError::NoVblankSource
+    );
+}
+
+#[test]
 fn storm_sheds_whole_retraces_without_losing_flips() {
     let mut c = running_chain();
     assert!(c.queue_flip(flip(9, 0xA000)).is_ok());

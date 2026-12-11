@@ -166,6 +166,8 @@ pub struct Config<'a> {
     pub wire_scratch: &'a mut [u8],
     pub poll_budget: NonZeroU16,
     /// Set only after the platform has verified PB invalidation + RM free quiesce fetches.
+    /// Retirement releases the DMA with no RM control: X9 proved no open
+    /// source ever sends a pushbuffer unregister.
     pub verified_pushbuffer_retirement: bool,
 }
 
@@ -199,7 +201,7 @@ pub enum Step {
     Kick(Kind),
     Wait(Kind),
     FreeChannel(Kind),
-    UnregisterPushBuffer(Kind),
+    RetirePushBuffer(Kind),
     FreeRoot,
     FreeCommon,
     Teardown,
@@ -840,11 +842,14 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
         for kind in Kind::REVERSE {
             let idx = kind.index();
             if self.resources.registered.get(idx).copied().unwrap_or(false) {
-                let step = Step::UnregisterPushBuffer(kind);
+                // X9: retirement releases the DMA with NO RM control — no
+                // open source (nouveau fini, RM destructor, nvkms free)
+                // ever sends a pushbuffer unregister. The retirement proof
+                // gate stays: DMA is released only with platform proof.
+                let step = Step::RetirePushBuffer(kind);
                 if !self.config.verified_pushbuffer_retirement {
                     return Err(error(step, ErrorDetail::ResetRequired));
                 }
-                self.pushbuffer_control(kind, WireAction::Unregister, step)?;
                 if let Some(flag) = self.resources.registered.get_mut(idx) {
                     *flag = false;
                 }

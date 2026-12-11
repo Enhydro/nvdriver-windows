@@ -46,6 +46,8 @@ impl InterruptKind {
 /// Pixel format for a flip (numeric `D3DDDIFORMAT` codes UNVERIFIED).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresentFormat {
+    /// WDDM DXGI `B8G8R8A8_UNORM`, encoded by NvDisplay as `A8R8G8B8`.
+    B8G8R8A8,
     A8R8G8B8,
     X8R8G8B8,
     R8G8B8A8,
@@ -491,6 +493,7 @@ fn push_u32(out: &mut [u8], pos: usize, v: u32) -> usize {
 pub enum ScanoutError {
     Present(PresentError),
     NotResident,
+    IncompatibleSurface,
 }
 
 impl From<PresentError> for ScanoutError {
@@ -499,14 +502,17 @@ impl From<PresentError> for ScanoutError {
     }
 }
 
+const NVC67E_SET_PARAMS_FORMAT_X8R8G8B8: u32 = 0xe6; // clc67e.h:145
+
 /// `NVC67E_SET_PARAMS_FORMAT_*` values [A] (`clc67e.h:138-152`):
-/// A8R8G8B8 = 0xCF, X8R8G8B8 = 0xE6, A8B8G8R8 = 0xD5, A2R10G10B10 = 0xDF,
-/// RF16_GF16_BF16_AF16 = 0xCA. The header values are facts; correct
+/// WDDM B8G8R8A8/A8R8G8B8 = 0xCF, X8R8G8B8 = 0xE6, A8B8G8R8 = 0xD5,
+/// A2R10G10B10 = 0xDF, RF16_GF16_BF16_AF16 = 0xCA. The header values are facts; correct
 /// on-screen color for each WDDM primary is UNVERIFIED until a VM run.
 pub const fn nv_params_format(format: PresentFormat) -> u32 {
     match format {
+        PresentFormat::B8G8R8A8 => 0xcf,
         PresentFormat::A8R8G8B8 => 0xcf,
-        PresentFormat::X8R8G8B8 => 0xe6,
+        PresentFormat::X8R8G8B8 => NVC67E_SET_PARAMS_FORMAT_X8R8G8B8,
         PresentFormat::R8G8B8A8 => 0xd5,
         PresentFormat::A2R10G10B10 => 0xdf,
         PresentFormat::Fp16 => 0xca,
@@ -524,6 +530,73 @@ pub struct IsoProgram {
     pub offset_units: u32,
     pub pitch_units: u32,
     pub format: u32,
+}
+
+impl IsoProgram {
+    /// Check an encoded program against the same geometry and format contract
+    /// used to resolve its dwords.
+    pub fn matches_surface(self, width: u16, format: PresentFormat) -> bool {
+        let Some(pitch_bytes) = self.pitch_units.checked_mul(64) else {
+            return false;
+        };
+        program_iso_params(
+            self.ctx_dma,
+            u64::from(self.offset_units) << 8,
+            pitch_bytes,
+            width,
+            format,
+        ) == Ok(self)
+    }
+}
+
+/// Resolve a pitch-linear scanout from a resident allocation and an allocated
+/// ISO context's inclusive DMA range (handle/start/limit).
+pub fn program_iso_for_scanout(
+    allocation: &crate::gpu::vram_vaspace_model::ScanoutAlloc,
+    dma: &super::evo_channel_model::IsoCtxDma,
+    format: PresentFormat,
+) -> Result<IsoProgram, ScanoutError> {
+    use crate::gpu::vram_vaspace_model::{scanout_frame_bytes, ScanoutLayout};
+
+    if !allocation.is_programmable() {
+        return Err(ScanoutError::NotResident);
+    }
+    if dma.handle == 0
+        || dma.target != super::evo_channel_model::DMA_TARGET_VRAM
+        || dma.access != super::evo_channel_model::DMA_ACCESS_RDWR
+        || dma.start > dma.limit
+    {
+        return Err(PresentError::NullAddress.into());
+    }
+    let geometry = allocation.geometry;
+    if geometry.layout != ScanoutLayout::Pitch
+        || geometry.bytes_per_pixel != iso_bytes_per_pixel(format)
+    {
+        return Err(ScanoutError::IncompatibleSurface);
+    }
+    let width = u16::try_from(geometry.width).map_err(|_| ScanoutError::IncompatibleSurface)?;
+    let offset = allocation
+        .iso_offset_from(dma.start)
+        .map_err(|_| PresentError::NullAddress)?;
+    let frame_bytes =
+        scanout_frame_bytes(geometry).map_err(|_| ScanoutError::IncompatibleSurface)?;
+    if frame_bytes > allocation.size
+        || allocation
+            .base
+            .checked_add(frame_bytes - 1)
+            .is_none_or(|end| end > dma.limit)
+    {
+        return Err(PresentError::NullAddress.into());
+    }
+    program_iso_params(dma.handle, offset, geometry.pitch_bytes, width, format)
+}
+
+fn iso_bytes_per_pixel(format: PresentFormat) -> u32 {
+    match format {
+        PresentFormat::B8G8R8A8 => 4,
+        PresentFormat::Fp16 => 8, // clc67e.h:152, RF16_GF16_BF16_AF16
+        _ => 4,
+    }
 }
 
 /// Validates one ISO surface programming against the [A] offset/pitch
@@ -549,7 +622,7 @@ pub fn program_iso_params(
     if pitch_bytes & 0x3f != 0 || pitch_units == 0 || pitch_units > 0x1fff {
         return Err(ScanoutError::Present(PresentError::BadPitch));
     }
-    if pitch_bytes < (width as u32) * 4 {
+    if pitch_bytes < u32::from(width) * iso_bytes_per_pixel(format) {
         return Err(ScanoutError::Present(PresentError::BadPitch));
     }
     Ok(IsoProgram {

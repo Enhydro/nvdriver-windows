@@ -9,9 +9,8 @@
 //! - **Guards** (run by default): pin facts the review verified as correct
 //!   today, so a later edit cannot silently regress them.
 //! - **Defect tests** (`#[ignore = "G5-7 Dn ..."]`): encode the behaviour the
-//!   open references require. They FAIL on the current tree; the owner of the
-//!   fix removes the `#[ignore]` in the same commit as the fix. Run them with
-//!   `cargo test -p nv-win-core --test gate5_review -- --ignored`.
+//!   open references require and remain disabled until their specific fixes
+//!   land. Safety fixes completed in the kernel wiring suite run by default.
 
 use nv_win_core::gpu::display::dp_link_model::LinkRate;
 use nv_win_core::gpu::display::dp_train_sequence::{
@@ -20,6 +19,7 @@ use nv_win_core::gpu::display::dp_train_sequence::{
 use nv_win_core::gpu::display::evo_core::{
     encode_core_modeset, CoreModeset, DpRate, FirstDpMode, Generation, RasterTiming, TrainedDpLink,
 };
+use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
 use nv_win_core::gpu::display::evo_window::{encode_window_flip_pre_blackwell, XrgbSurface};
 use nv_win_core::gpu::display::first_modeset_model::{
     canonical_panel_edid, run_gate_ladder, run_modeset, ModesetConfig, ScriptedSink, StepTag, Trace,
@@ -264,7 +264,7 @@ fn guard_hw_gate_denies_without_opt_in() {
 }
 
 // ---------------------------------------------------------------------------
-// Defect tests (fail today; un-ignore together with the fix).
+// Gate hardening regression tests.
 // ---------------------------------------------------------------------------
 
 /// D1. `pbTargetAperture` must be PHYS_PCI_COHERENT = 3 for a snooped sysmem
@@ -273,7 +273,6 @@ fn guard_hw_gate_denies_without_opt_in() {
 /// (kern_disp_0300.c:416-419; nouveau r570/disp.c:51-54). The KMD writes 2
 /// (PHYS_PCI, non-snooped) while the buffer is MmCached (dma.rs:34).
 #[test]
-#[ignore = "G5-7 D1: pbTargetAperture 2 (PHYS_PCI) must be 3 (PHYS_PCI_COHERENT)"]
 fn d1_pb_target_aperture_is_phys_pci_coherent() {
     let mut sites = 0;
     for line in AMPERE_RS.lines() {
@@ -290,27 +289,53 @@ fn d1_pb_target_aperture_is_phys_pci_coherent() {
     assert!(sites >= 1);
 }
 
-/// D2. `nvwin_evo_gate.txt` = `9` runs `ampere_core_channel_legacy`, which
-/// submits a Core UPDATE (`ampere_core_push_probe`) and a Window UPDATE
-/// (`ampere_window_channel`) without the gate >= 3 interlock
-/// (`evo_kick_begin`: opt-in file, persisted 'B' lock, once per load).
+/// D2. Gate 9 is retired. Its legacy Core/Window channel path is removed;
+/// digit 4 retains its distinct legacy bare-UPDATE selector meaning.
 #[test]
-#[ignore = "G5-7 D2: gate 9 kicks Core/Window UPDATE without evo_kick_begin"]
-fn d2_gate9_legacy_kick_requires_interlock() {
-    let legacy = source_fn_body(AMPERE_RS, "ampere_core_channel_legacy");
-    let gated = legacy.contains("evo_kick_begin()")
-        || !AMPERE_RS.contains("self.ampere_core_channel_legacy(");
-    assert!(
-        gated,
-        "gate 9 path reaches a display UPDATE without the kick interlock"
-    );
+fn d2_gate9_legacy_update_path_is_closed() {
+    assert_eq!(action_for_gate(9), EvoGateAction::LegacyExperimentDenied);
+    assert_eq!(action_for_gate(4), EvoGateAction::LegacyBareUpdate);
+    assert!(!AMPERE_RS.contains("ampere_core_channel_legacy"));
+    assert!(!AMPERE_RS.contains("ampere_core_push_probe"));
+    assert!(!AMPERE_RS.contains("ampere_window_channel"));
+}
+
+/// D9/K1. The shared hw_gate denial must precede every selector-controlled
+/// allocation and method submission; the current KMD has no persisted opt-in.
+#[test]
+fn d9_hw_gate_denies_before_selector_mutations() {
+    let probe = source_fn_body(AMPERE_RS, "ampere_display_probe");
+    let permit = probe.find("evo_mutation_permit(gate)").unwrap();
+    let denied_return = probe.find("if experimental && !mutation_allowed").unwrap();
+    let alloc = probe.find("ampere_display_instance_memory_setup").unwrap();
+    let gated_calls = probe.find("self.ampere_evo_gates(").unwrap();
+    assert!(permit < denied_return);
+    assert!(denied_return < alloc);
+    assert!(denied_return < gated_calls);
+    assert!(AMPERE_RS.contains("opt_in_present: false"));
+    assert!(AMPERE_RS.contains("nv_win_core::hw_gate::{evaluate_gate, GateDecision, GateInputs}"));
+}
+
+/// X6. Gate 4 remains the legacy selector; future G5 uses its own exact-token
+/// file and is diagnostic-only until an executor and permit are reviewed.
+#[test]
+fn x6_gate5_selector_is_a_distinct_deny_only_namespace() {
+    assert_eq!(action_for_gate(4), EvoGateAction::LegacyBareUpdate);
+    assert_eq!(action_for_gate(5), EvoGateAction::DpTrainingDenied);
+    assert!(AMPERE_RS.contains("nvwin_evo_gate.txt"));
+    assert!(AMPERE_RS.contains("nvwin_g5_stage.txt"));
+    assert!(AMPERE_RS.contains("Gate5Selector::RmOnly"));
+    assert!(AMPERE_RS.contains("Gate5Selector::FullModeset"));
+    assert!(AMPERE_RS.contains("struct G5MutationPermit"));
+    assert!(AMPERE_RS.contains("fn gate5_deny_dispatch()"));
+    assert!(!AMPERE_RS.contains("ampere_gate5_dispatch"));
 }
 
 /// D3. The gate-4a slot is deny-by-default, yet `run_gate_ladder` only records
 /// that decision and still runs the Mutating DP steps (DPCD 0x600 power,
 /// DPCD 0x100/0x101 writes, `DP_CTRL`) with no opt-in.
 #[test]
-#[ignore = "G5-7 D3: gate-4a mutating DP steps run while hw_gate denies"]
+#[ignore = "G5-7 D3 (legacy run_gate_ladder rehearsal, not the e2e path; see Y1): gate-4a mutating DP steps run while hw_gate denies"]
 fn d3_gate4a_training_requires_hw_gate_allow() {
     let cfg = ModesetConfig::panel_default();
     assert!(!cfg.opt_in_present);
@@ -333,7 +358,7 @@ fn d3_gate4a_training_requires_hw_gate_allow() {
 /// encoder never emits it; IMP/usage-bounds validation then runs against
 /// whatever the reset/previous state holds.
 #[test]
-#[ignore = "G5-7 D4: Core modeset omits HEAD_SET_HEAD_USAGE_BOUNDS"]
+#[ignore = "G5-7 D4 (legacy evo_core encoder; G5-2 encoder is correct, run_modeset unmigrated): Core modeset omits HEAD_SET_HEAD_USAGE_BOUNDS"]
 fn d4_core_modeset_emits_head_usage_bounds() {
     let mut out = [0u32; 44];
     let n = encode_core_modeset(&mut out, &ampere_core(0, 0, 0)).unwrap();
@@ -348,7 +373,7 @@ fn d4_core_modeset_emits_head_usage_bounds() {
 /// (nvkms-evo3.h:46-55, nvkms-evo3.c:2606-2637). FORMAT_USAGE_BOUNDS =
 /// u32::MAX sets reserved bits 31:17 (fields end at 16:16, clc67d.h:365-413).
 #[test]
-#[ignore = "G5-7 D5: window usage bounds fetch 0 px/line; format bounds set reserved bits"]
+#[ignore = "G5-7 D5 (legacy run_modeset literals; G5-2 encoder is correct): window usage bounds fetch 0 px/line; format bounds set reserved bits"]
 fn d5_model_window_usage_bounds_cover_active_width() {
     assert!(!FIRST_MODESET_RS.contains("window_usage_bounds: 0x0012_0000"));
     assert!(!FIRST_MODESET_RS.contains("window_format_usage_bounds: u32::MAX"));
@@ -357,7 +382,7 @@ fn d5_model_window_usage_bounds_cover_active_width() {
 /// D6. An out-of-range head must fail closed. `run_inner` maps it with
 /// `u8::try_from(cfg.head).unwrap_or(0)`, silently retargeting head 0.
 #[test]
-#[ignore = "G5-7 D6: invalid head silently becomes head 0"]
+#[ignore = "G5-7 D6 (legacy run_modeset; same bug in run_full_ladder_e2e, see Y3): invalid head silently becomes head 0"]
 fn d6_invalid_head_fails_closed() {
     let mut cfg = ModesetConfig::panel_opted_in();
     cfg.head = 0x100;
@@ -371,7 +396,7 @@ fn d6_invalid_head_fails_closed() {
 /// then `DP_CTRL`, then manual CR/EQ loops driven over AUX, i.e. a second
 /// training on top of RM's.
 #[test]
-#[ignore = "G5-7 D7: manual AUX CR/EQ mixed with RM DP_CTRL training"]
+#[ignore = "G5-7 D7 (dp_train_sequence still emits manual CR/EQ; e2e uses it only as a config ladder, G5-3b is RM-only): manual AUX CR/EQ mixed with RM DP_CTRL training"]
 fn d7_rm_dp_ctrl_training_not_mixed_with_manual_aux_training() {
     let plan = dp_train_sequence(&TrainInputs {
         subdevice: 0,
@@ -403,7 +428,7 @@ fn d7_rm_dp_ctrl_training_not_mixed_with_manual_aux_training() {
 /// `NV0073_CTRL_CMD_DP_CONFIG_STREAM` (0x731362, ctrl0073dp.h:1473; nouveau
 /// r535/disp.c:444-470). The rehearsal does neither and hardcodes `sor: 0`.
 #[test]
-#[ignore = "G5-7 D8: no DFP_ASSIGN_SOR / DP_CONFIG_STREAM in the gate-5 sequence"]
+#[ignore = "G5-7 D8 (legacy run_modeset trace; fixed in G5-3b plan, see X2/X8): no DFP_ASSIGN_SOR / DP_CONFIG_STREAM in the legacy rehearsal"]
 fn d8_modeset_assigns_sor_and_configures_sst_stream() {
     let rep = run_modeset(&ModesetConfig::panel_opted_in(), &ScriptedSink::success());
     assert!(rep.complete());
@@ -423,7 +448,7 @@ fn d8_modeset_assigns_sor_and_configures_sst_stream() {
 /// (push-buffer registration + Core/Window channel alloc, which on hardware
 /// reset the firmware window and blanked the monitor, ampere.rs:30-31 run #84).
 #[test]
-#[ignore = "G5-7 D9: mutating DP + EVO channel alloc run before the hw_gate decision"]
+#[ignore = "G5-7 D9 (legacy run_modeset; same inversion in run_full_ladder_e2e, see Y1): mutating DP + EVO channel alloc run before the hw_gate decision"]
 fn d9_no_mutating_step_before_gate_decision() {
     let rep = run_modeset(&ModesetConfig::panel_default(), &ScriptedSink::success());
     assert!(!rep.complete());

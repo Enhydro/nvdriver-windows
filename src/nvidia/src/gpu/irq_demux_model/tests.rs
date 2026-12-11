@@ -419,3 +419,148 @@ fn head_vblank_routing_requires_head_evidence() {
     assert_eq!(MC_ENGINE_IDX_DISP_GSP, 169);
     assert_eq!(MC_ENGINE_IDX_DISP_LOW, 181);
 }
+
+#[test]
+fn ownership_resolution_per_architecture() {
+    // [V] Host-direct where nouveau proves GSP leaves head-timing to
+    // the host (or where GSP-RM predates the chip); Unknown where no
+    // open ownership evidence was surveyed — never guessed.
+    for arch in [
+        ArchFamily::Maxwell1,
+        ArchFamily::Maxwell2,
+        ArchFamily::Pascal,
+        ArchFamily::Volta,
+        ArchFamily::Turing,
+        ArchFamily::Ampere,
+        ArchFamily::Ada,
+        ArchFamily::Blackwell1,
+        ArchFamily::Blackwell2,
+    ] {
+        assert_eq!(
+            resolve_ownership(arch),
+            DisplayIrqOwnership::HostDirectPdisp,
+            "arch {arch:?}"
+        );
+        assert_eq!(
+            DisplayIrqRouter::for_arch(arch).ownership(),
+            DisplayIrqOwnership::HostDirectPdisp
+        );
+    }
+    for arch in [ArchFamily::Hopper, ArchFamily::Rubin] {
+        assert_eq!(
+            resolve_ownership(arch),
+            DisplayIrqOwnership::Unknown,
+            "arch {arch:?}"
+        );
+    }
+    // RM-event fallback constants pinned from the open headers.
+    assert_eq!(NVC370_NOTIFIERS_RG_SEM_NOTIFICATION, 1);
+    assert_eq!(NVC370_NOTIFIERS_WIN_SEM_NOTIFICATION, 2);
+    assert_eq!(NVC370_CTRL_CMD_EVENT_SET_NOTIFICATION, 0xc370_0901);
+    assert_eq!(NV0073_CTRL_CMD_EVENT_SET_NOTIFICATION, 0x0073_0301);
+    assert_eq!(
+        (
+            RM_EVENT_ACTION_DISABLE,
+            RM_EVENT_ACTION_SINGLE,
+            RM_EVENT_ACTION_REPEAT
+        ),
+        (0, 1, 2)
+    );
+    assert_eq!(NV2080_NOTIFIERS_HOTPLUG, 1);
+    assert_eq!(NV2080_NOTIFIERS_DP_IRQ, 7);
+}
+
+#[test]
+fn rm_vblank_event_decode_keeps_only_vblank_semaphore() {
+    // [V] Mirrors nvkms RgVBlankDeferredWork: only rgSemId 5 of a
+    // DISPATCH-addressable head is a vblank.
+    assert_eq!(classify_rm_vblank_event(RmVblankEvent::new(0, 5)), Some(0));
+    assert_eq!(classify_rm_vblank_event(RmVblankEvent::new(3, 5)), Some(3));
+    assert_eq!(classify_rm_vblank_event(RmVblankEvent::new(0, 0)), None);
+    assert_eq!(classify_rm_vblank_event(RmVblankEvent::new(0, 4)), None);
+    assert_eq!(classify_rm_vblank_event(RmVblankEvent::new(1, 6)), None);
+    assert_eq!(classify_rm_vblank_event(RmVblankEvent::new(8, 5)), None);
+    assert_eq!(
+        classify_rm_vblank_event(RmVblankEvent::new(u32::MAX, 5)),
+        None
+    );
+}
+
+#[test]
+fn router_sheds_foreign_source_and_counts_sticky() {
+    // [V] GA104 (HostDirectPdisp): host heads route, RM events shed.
+    let mut host = DisplayIrqRouter::for_arch(ArchFamily::Ampere);
+    assert_eq!(host.ownership(), DisplayIrqOwnership::HostDirectPdisp);
+    assert_eq!(
+        host.route_host_timing(0),
+        Some(IrqWorkEvent::DisplayHeadVblank { head: 0 })
+    );
+    assert_eq!(host.route_host_timing(8), None);
+    assert_eq!(host.dropped_host_events(), 1);
+    assert_eq!(host.route_rm_event(RmVblankEvent::new(0, 5)), None);
+    assert_eq!(host.route_rm_event(RmVblankEvent::new(0, 0)), None);
+    assert_eq!(host.dropped_rm_events(), 2);
+
+    // Fallback ownership: RM vblank events route, host words shed.
+    let mut fw = DisplayIrqRouter::new(DisplayIrqOwnership::GspRmEvents);
+    assert_eq!(
+        fw.route_rm_event(RmVblankEvent::new(2, 5)),
+        Some(IrqWorkEvent::DisplayHeadVblank { head: 2 })
+    );
+    assert_eq!(fw.route_rm_event(RmVblankEvent::new(2, 4)), None);
+    assert_eq!(fw.dropped_rm_events(), 1);
+    assert_eq!(fw.route_host_timing(0), None);
+    assert_eq!(fw.dropped_host_events(), 1);
+
+    // Unknown sheds both, sticky across calls.
+    let mut unknown = DisplayIrqRouter::for_arch(ArchFamily::Hopper);
+    assert_eq!(unknown.route_host_timing(0), None);
+    assert_eq!(unknown.route_rm_event(RmVblankEvent::new(0, 5)), None);
+    assert_eq!(unknown.route_host_timing(1), None);
+    assert_eq!(unknown.dropped_host_events(), 2);
+    assert_eq!(unknown.dropped_rm_events(), 1);
+}
+
+#[test]
+fn vector_table_lookup_skips_invalid_grants() {
+    // [V] Mirrors the r535 table walk: nth valid grant per engine.
+    let table = [
+        IntrTableEntry::new(9, 0x1, 40, 8),
+        IntrTableEntry::new(MC_ENGINE_IDX_DISP, 0x2, NV_INTR_VECTOR_INVALID, 9),
+        IntrTableEntry::new(MC_ENGINE_IDX_DISP, 0x2, 193, 10),
+        IntrTableEntry::new(MC_ENGINE_IDX_DISP, 0x2, 201, 11),
+    ];
+    assert_eq!(find_stall_vector(&table, MC_ENGINE_IDX_DISP, 0), Some(193));
+    assert_eq!(find_stall_vector(&table, MC_ENGINE_IDX_DISP, 1), Some(201));
+    assert_eq!(find_stall_vector(&table, MC_ENGINE_IDX_DISP, 2), None);
+    assert_eq!(find_stall_vector(&table, 9, 0), Some(40));
+    assert_eq!(find_stall_vector(&table, 9, 1), None);
+    assert_eq!(find_stall_vector(&table, 77, 0), None);
+    assert_eq!(find_stall_vector(&[], MC_ENGINE_IDX_DISP, 0), None);
+    assert_eq!(NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE, 0x2080_0a5c);
+    assert_eq!(NV2080_CTRL_INTERNAL_INTR_MAX_TABLE_SIZE, 128);
+    assert_eq!(NV_INTR_VECTOR_INVALID, u32::MAX);
+}
+
+#[test]
+fn vector_leaf_subtree_math_matches_open_macros() {
+    // [V] reg = v/32, bit = v%32, subtree = reg/2; INVALID and
+    // past-the-array vectors fail closed.
+    assert_eq!(vector_to_leaf(0), Some((0, 0)));
+    assert_eq!(vector_to_leaf(31), Some((0, 31)));
+    assert_eq!(vector_to_leaf(32), Some((1, 0)));
+    assert_eq!(vector_to_leaf(193), Some((6, 1)));
+    assert_eq!(vector_to_leaf(511), Some((15, 31)));
+    assert_eq!(vector_to_leaf(512), None);
+    assert_eq!(vector_to_leaf(NV_INTR_VECTOR_INVALID), None);
+    assert_eq!(vector_to_subtree(0), Some(0));
+    assert_eq!(vector_to_subtree(63), Some(0));
+    assert_eq!(vector_to_subtree(64), Some(1));
+    assert_eq!(vector_to_subtree(193), Some(3));
+    assert_eq!(vector_to_subtree(NV_INTR_VECTOR_INVALID), None);
+    assert_eq!(vector_to_subtree(u32::MAX - 1), None);
+    assert_eq!(NV_MAX_INTR_LEAVES, 16);
+    assert_eq!(NV_VF_CPU_INTR_LEAF_EN_CLEAR_BASE_GA102, 0x1400);
+    assert_eq!(NV_VF_CPU_INTR_LEAF_TRIGGER_GA102, 0x1640);
+    assert_eq!(NV_VF_CPU_INTR_DOORBELL_GA102, 0x2200);
+}

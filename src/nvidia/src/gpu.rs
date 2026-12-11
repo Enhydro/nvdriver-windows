@@ -34,6 +34,7 @@ pub mod gsp_split_turing;
 pub mod gsp_transport;
 pub mod hw_queue_model;
 pub mod irq_demux_model;
+pub mod nop_kick_model;
 pub mod nvlink;
 pub mod nvml_policy_model;
 pub mod ofa_nvjpg;

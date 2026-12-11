@@ -43,6 +43,16 @@
 
 **[V]** Tests pin the happy ladder (4a trained HBR2x1, gate 5 digest unchanged at `17862967898218945134`, `vsync_before_head_ops=0`, `vsync_after_head_ops=1`), every fail-closed sink at gate 4a with gate 5 absent, gate-5 denial leaving zero vsync, exhaustive default-deny, determinism, and a 2000-case seeded fuzz asserting the same invariants on random configs. **[V]**
 
+## Full-Ladder E2E on the G5 Builders (`[A]`/`[V]`)
+
+**[A]** `run_full_ladder_e2e` rebases the rehearsal onto the merged G5 models instead of this module's own abstractions: G5-3 `gate5_rm_sequence_model::plan_sequence` (source-side RM `DpCtrlTrain`, first issuable at Gate 5 — never at Gate 4a), G5-2 `evo_method_stream::encode_1080p60` (owner/Core/Window batches: 12/68/68 dwords for the unassigned route), G5-5 `vram_vaspace_model::ScanoutAlloc::bind` plus `present_model::ScanoutSession` (commit/resident/address/visibility), G5-4 `vblank_notify_model` latched fast path (`hardware_vblank_latched`: ISR address must match before any counter advances), and G5-6 `gate5_rollback_model::simulate_rollback` on every failure. **[A]**
+
+**[A]** Corrected gate semantics: gate 4a is AUX-only and deny-only. AUX sink writes (power, link-config registers) cannot train the source transmitter, so the e2e AUX stage proves only sink readiness (`aux_probe_ok`); true training is the RM `DpCtrlTrain` + `VerifyLinkConfig` inside gate 5. The legacy `run_gate_ladder` 4a stop remains as the pre-G5 rehearsal shape (its stop point sits after the pipeline's own `DpCtrlSetLink` step); the e2e split above is authoritative. **[A]**
+
+**[V]** Happy e2e: AUX probe -> RM plan via `plan_sequence_with_options(GSP_RM)` (21 steps, `DpCtrlTrain` at index 13) -> trained HBR2x1 -> method streams encoded (`updates_finished` proven `Some(true)` over real notifier memory before head arm) -> head armed+running -> latched hardware vblank -> exactly one notify op and a completed flip. Failure injection at Aux/RmTrain/MethodEncode/ScanoutBind/HwVblank/FlipLatch each rolls back `Terminal::Clean` with zero held/leaked resources and `hw_gate` back at DENY (`gate_deny_after`); natural AUX-NACK and never-trains sinks fail at the same stages without injection. A 2000-case seeded fuzz asserts these invariants on random configs. **[V]**
+
+**[A]** Digest honesty: the legacy pinned happy digest (`17862967898218945134`, 25 steps) is unchanged — `run_modeset`/`run_gate_ladder` traces were not altered. The e2e pins builder word counts and plan indices instead of a new digest, so any future builder change surfaces as a count/index diff with a documented reason. **[A]**
+
 ## Verification (`[V]`)
 
 **[V]** Unit tests in `src/nvidia/src/gpu/display/first_modeset_model/tests.rs` pin the EDID fixture (including `FirstDpMode` 2200x1125 totals), the happy-path digest and step count, gate-before-publish ordering, every fault stage, every sink scenario, reverse-order rollback after EVO, corrupt guest-EDID replay, and the bad-OR-protocol denial. **[V]**

@@ -40,6 +40,7 @@
 ## Findings
 
 - Payload placement rule (found by failing test, fixed in the model): DMA payloads must be staged clear of the ring allocator's semaphore area (offset `+2048` pattern); after init/reinit the ring restarts its own appends at offset 0 and would clobber a payload staged at `+0`, surfacing as a pushbuffer overrun on the next `step`. **[V]**
+- Open-source cross-check, four divergences found and fixed with tests: v3 PTE `KIND` is 4 bits at `11:8` (the model wrote 8 bits at `11:4`, decoding as undefined `PCF=12` on real Hopper HW); v3 PTE `PCF (7:3)` now follows the 8-row `(priv, ro, vol)` table from `gh100_vmm_valid`; v3 PDE/dual-PDE0 `PCF (5:3)`/`(69:67)` now follows the per-aperture mapping from `gh100_vmm_pde` (VRAM 2, syscoh 1, sysncoh 0); v2 directory-PDE bit 5 is `PRIV` (nouveau sparse-ignore marker), never `NO_ATS` (Rubin-only); v1 geometry is family-selected (`Desc16` = `PGD 14 + SPT 14`, 64 KiB LPT vs `Desc17` = `PGD 13 + SPT 15`, 128 KiB LPT, via `fb->page`) with family-locked big pages (`K64`/`K128` fail closed cross-family). The old v1 shift-16-for-all hybrid aliased the upper half of every Desc17 PGD entry. All phantom `tu102/dev_mmu.h:5xx-6xx` citations now point at `gp100/dev_mmu.h` VER2 sections and nouveau word-construction sites. **[V]**
 - Compute/3D push *execution* on simulated Compute/Graphics engines is UNVERIFIED (the sim executes Copy Engine + host methods; `pcas_launches`/`gr_syncs` stay zero on this path by design) — only method-stream *encoding* is pinned. **[A]**
 
 ## UNVERIFIED Items

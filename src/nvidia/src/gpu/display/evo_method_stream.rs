@@ -3,10 +3,19 @@
 #![forbid(unsafe_code)]
 
 use super::{
+    evo_channel_model::{
+        IsoCtxDma, DMA_ACCESS_RDWR, DMA_TARGET_VRAM, NVC67D_SET_CONTEXT_DMA_NOTIFIER,
+        NVC67D_SET_NOTIFIER_CONTROL, NVC67E_SET_CONTEXT_DMA_ISO, NVC67E_SET_CONTEXT_DMA_NOTIFIER,
+        NVC67E_SET_NOTIFIER_CONTROL, NVC67E_SET_OFFSET,
+    },
     evo_core::{self, FirstDpMode, FirstModeError, Generation, TrainedDpLink},
     evo_notifier::{self, NotifierClass, NotifierError, NotifierStatus},
-    evo_window, MAX_DISPLAY_HEADS,
+    evo_window,
+    present_model::{IsoProgram, PresentFormat},
+    MAX_DISPLAY_HEADS,
 };
+
+pub use super::evo_notifier::NotifierSlot;
 
 // Indexed methods below are instance-0 byte offsets.
 const HEAD_STRIDE: u32 = 0x400; // clc67d.h:489
@@ -14,8 +23,6 @@ const SOR_STRIDE: u32 = 0x20; // clc67d.h:299
 const WINDOW_STRIDE: u32 = 0x80; // clc67d.h:351
 
 const NVC67D_UPDATE: u32 = 0x0200; // clc67d.h:80–93
-const NVC67D_SET_CONTEXT_DMA_NOTIFIER: u32 = 0x0208; // clc67d.h:126–127
-const NVC67D_SET_NOTIFIER_CONTROL: u32 = 0x020c; // clc67d.h:128–135
 const NVC67D_SOR_SET_CONTROL: u32 = 0x0300; // clc67d.h:299–325
 const NVC67D_SOR_SET_CONTROL_PROTOCOL_DP_A: u32 = 8; // clc67d.h:315
 const NVC67D_SOR_SET_CONTROL_PROTOCOL_DP_B: u32 = 9; // clc67d.h:316
@@ -53,15 +60,10 @@ const NVC67D_HEAD_SET_DISPLAY_ID: u32 = 0x2020;
 
 const NVC67E_UPDATE: u32 = 0x0200; // clc67e.h:53–58,91–93
 const NVC67E_SET_CONTEXT_DMA_SEMAPHORE: u32 = 0x0218; // clc67e.h:117–118
-const NVC67E_SET_CONTEXT_DMA_NOTIFIER: u32 = 0x021c; // clc67e.h:119–120
-const NVC67E_SET_NOTIFIER_CONTROL: u32 = 0x0220; // clc67e.h:121–125
 const NVC67E_SET_SIZE: u32 = 0x0224; // clc67e.h:126–128
 const NVC67E_SET_STORAGE: u32 = 0x0228; // clc67e.h:129–136
 const NVC67E_SET_PARAMS: u32 = 0x022c; // clc67e.h:137–174
-const NVC67E_SET_PARAMS_FORMAT_X8R8G8B8: u32 = 0xe6; // clc67e.h:145
 const NVC67E_SET_PLANAR_STORAGE: u32 = 0x0230; // clc67e.h:175–176
-const NVC67E_SET_CONTEXT_DMA_ISO: u32 = 0x0240; // clc67e.h:179–180
-const NVC67E_SET_OFFSET: u32 = 0x0260; // clc67e.h:181–182
 const NVC67E_SET_POINT_IN: u32 = 0x0290; // clc67e.h:183–185
 const NVC67E_SET_SIZE_IN: u32 = 0x0298; // clc67e.h:186–188
 const NVC67E_SET_SIZE_OUT: u32 = 0x02a4; // clc67e.h:189–191
@@ -111,26 +113,13 @@ pub struct Route {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NotifierSlot {
-    pub context_dma: u32,
-    /// Offset from the start of the bound DMA object, in 16-byte records.
-    pub record_index: u8,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LinearXrgb {
-    pub context_dma: u32,
-    /// Byte displacement from the DMA object's base. Zero is valid.
-    pub byte_offset: u64,
-    pub pitch_bytes: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FirstModeset {
     pub route: Route,
     pub trained_link: TrainedDpLink,
-    /// Ready and resident 1920×1080 X8R8G8B8 surface.
-    pub surface: LinearXrgb,
+    /// Ready, resident 1920×1080 X8R8G8B8 or WDDM B8G8R8A8 surface.
+    pub surface: IsoProgram,
+    /// The allocated ISO context-DMA descriptor from the channel model.
+    pub surface_dma: IsoCtxDma,
     pub core_notifier: NotifierSlot,
     pub window_notifier: NotifierSlot,
 }
@@ -175,20 +164,28 @@ pub fn encode_1080p60(
     }
     let window_interlock =
         evo_window::interlock(false, Some(route.window)).ok_or(BuildError::InvalidRoute)?;
-    if config.core_notifier.context_dma == 0
-        || config.window_notifier.context_dma == 0
+    if !valid_notifier_binding(config.core_notifier)
+        || !valid_notifier_binding(config.window_notifier)
         || config.core_notifier == config.window_notifier
     {
         return Err(BuildError::InvalidNotifier);
     }
-    let surface = config.surface;
-    // clc67e.h:175–182; nvkms-evo3.c:3737–3749,3926–3940.
-    if surface.context_dma == 0
-        || surface.byte_offset & 0xff != 0
-        || surface.byte_offset >> 40 != 0
-        || surface.pitch_bytes & 0x3f != 0
-        || surface.pitch_bytes >> 6 > 0x1fff
-        || surface.pitch_bytes < u32::from(mode.timing.active_width) * 4
+    let valid_format = config
+        .surface
+        .matches_surface(mode.timing.active_width, PresentFormat::X8R8G8B8)
+        || config
+            .surface
+            .matches_surface(mode.timing.active_width, PresentFormat::B8G8R8A8);
+    if !valid_format
+        || config.surface.ctx_dma != config.surface_dma.handle
+        || config.surface_dma.handle == 0
+        || config.surface_dma.target != DMA_TARGET_VRAM
+        || config.surface_dma.access != DMA_ACCESS_RDWR
+        || !surface_fits_dma(
+            config.surface,
+            config.surface_dma,
+            mode.timing.active_height,
+        )
     {
         return Err(BuildError::InvalidSurface);
     }
@@ -213,6 +210,43 @@ pub fn encode_1080p60(
     encode_core(config, mode, core);
     encode_window(config, mode, window_interlock, window);
     Ok(owner_words)
+}
+
+fn valid_notifier_binding(slot: NotifierSlot) -> bool {
+    let dma = slot.dma;
+    let Some(offset) = u64::from(slot.record_index).checked_mul(16) else {
+        return false;
+    };
+    let Some(record_start) = dma.start.checked_add(offset) else {
+        return false;
+    };
+    let Some(record_end) = record_start.checked_add(15) else {
+        return false;
+    };
+    dma.handle != 0
+        && dma.target == DMA_TARGET_VRAM
+        && dma.access == DMA_ACCESS_RDWR
+        && record_start >= dma.start
+        && record_end <= dma.limit
+}
+
+fn surface_fits_dma(surface: IsoProgram, dma: IsoCtxDma, height: u16) -> bool {
+    let Some(offset) = u64::from(surface.offset_units).checked_mul(256) else {
+        return false;
+    };
+    let Some(pitch) = u64::from(surface.pitch_units).checked_mul(64) else {
+        return false;
+    };
+    let Some(bytes) = pitch.checked_mul(u64::from(height)) else {
+        return false;
+    };
+    let Some(start) = dma.start.checked_add(offset) else {
+        return false;
+    };
+    let Some(end) = start.checked_add(bytes.saturating_sub(1)) else {
+        return false;
+    };
+    bytes != 0 && start >= dma.start && end <= dma.limit
 }
 
 fn encode_owner(config: &FirstModeset, out: &mut [u32; OWNER_DWORDS]) {
@@ -333,7 +367,7 @@ fn core_update(out: &mut [u32], slot: NotifierSlot, window_mask: u32) {
     write_methods(
         notify,
         [
-            (NVC67D_SET_CONTEXT_DMA_NOTIFIER, slot.context_dma),
+            (NVC67D_SET_CONTEXT_DMA_NOTIFIER, slot.dma.handle),
             (NVC67D_SET_NOTIFIER_CONTROL, core_notifier_control(slot)),
         ],
     );
@@ -359,7 +393,7 @@ fn encode_window(
         image,
         [
             (NVC67E_SET_SCAN_DIRECTION, 0),
-            (NVC67E_SET_CONTEXT_DMA_NOTIFIER, notifier.context_dma),
+            (NVC67E_SET_CONTEXT_DMA_NOTIFIER, notifier.dma.handle),
             (
                 NVC67E_SET_NOTIFIER_CONTROL,
                 u32::from(notifier.record_index) << 4,
@@ -367,10 +401,10 @@ fn encode_window(
             (NVC67E_SET_PRESENT_CONTROL, 1),
             (NVC67E_SET_SIZE, size),
             (NVC67E_SET_STORAGE, 0),
-            (NVC67E_SET_PARAMS, NVC67E_SET_PARAMS_FORMAT_X8R8G8B8),
-            (NVC67E_SET_PLANAR_STORAGE, surface.pitch_bytes >> 6),
-            (NVC67E_SET_CONTEXT_DMA_ISO, surface.context_dma),
-            (NVC67E_SET_OFFSET, (surface.byte_offset >> 8) as u32),
+            (NVC67E_SET_PARAMS, surface.format),
+            (NVC67E_SET_PLANAR_STORAGE, surface.pitch_units),
+            (NVC67E_SET_CONTEXT_DMA_ISO, surface.ctx_dma),
+            (NVC67E_SET_OFFSET, surface.offset_units),
             (NVC67E_SET_POINT_IN, 0),
             (NVC67E_SET_SIZE_IN, size),
             (NVC67E_SET_SIZE_OUT, size),
@@ -411,8 +445,20 @@ fn xy(x: u16, y: u16) -> u32 {
 }
 
 fn core_notifier_control(slot: NotifierSlot) -> u32 {
-    // clc67d.h:128–135. Mode WRITE (0), offset at 11:4, NOTIFY_ENABLE at bit 12.
-    (1 << 12) | (u32::from(slot.record_index) << 4)
+    // clc67d.h:128–135. NVKMS sync requests WRITE_AWAKEN (bit 0).
+    // Offset at 11:4 and NOTIFY_ENABLE at bit 12.
+    (1 << 12) | (u32::from(slot.record_index) << 4) | 1
+}
+
+/// Core-only notifier cleanup methods. Publish with a raw kickoff after
+/// the synchronous Core completion, without appending another UPDATE.
+pub const fn clear_core_notifier() -> [u32; 4] {
+    [
+        evo_core::header(NVC67D_SET_CONTEXT_DMA_NOTIFIER),
+        0,
+        evo_core::header(NVC67D_SET_NOTIFIER_CONTROL),
+        0,
+    ]
 }
 
 fn write_methods<const N: usize>(out: &mut [u32], methods: [(u32, u32); N]) {

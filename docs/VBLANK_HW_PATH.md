@@ -13,6 +13,14 @@ at. **[A]**
 Ticket: G5-4. Baseline: `main 8a2b5c7`. No `kernel-wddm` file is
 modified here; the proposed kernel wiring is listed for the KMD lead.
 
+Follow-up: [docs/VBLANK_KERNEL_WIRING_SPEC.md](VBLANK_KERNEL_WIRING_SPEC.md)
+precise ISR/DPC/register/auditor wiring spec (still no kernel
+edits), plus the modeled-but-dormant GSP-RM-event fallback
+(`DisplayIrqOwnership` / `DisplayIrqRouter` /
+`classify_rm_vblank_event` in `irq_demux_model.rs`): GA104
+resolves to `HostDirectPdisp`; `GspRmEvents` is never selected
+until OQ-1 closes with new open evidence.
+
 ## Verdict (read this first)
 
 **[D]** Three candidate mechanisms exist in the open sources. Only one
@@ -305,21 +313,43 @@ ticket. Proposed hunks, for approval before anyone edits:
   GSP message queue to a third-party KMD (queue format, doorbell
   vector, event demux)? Until one is found in open code,
   mechanism 2 stays rejected. UNVERIFIED.
-- OQ-2 (vector selection): on GA104, must the KMD enable the
-  `MC_ENGINE_IDX_DISP (2)` stall vector, the `DISP_LOW (181)`
-  low-latency vector, or both — and what are their CPU-intr
-  leaf/subtree assignments and MSI-X vector numbers? The open
-  headers pin tree shapes, not the GA104 display malloc. The
-  `DISP_GSP (169)` class role is likewise UNVERIFIED (presumed
-  firmware-side; nouveau leaves instance 0 masked).
-  UNVERIFIED.
-- OQ-3 (scanout-address latch register): which BAR word holds the
-  per-head CURRENT scanout surface address the ISR must latch for
-  the `PhysicalAddress` contract? No open source surveyed names a
-  head surface-address readback register on DISP v04. Candidates
-  (EVO channel state, RG/WIN semaphore payload echoes) are
-  UNVERIFIED; the chain takes the latch as a caller input until
-  one is proven.
+- OQ-2 (vector selection): CLOSED as mechanism + lookup (G5-4c).
+  No static vector number exists in open code by design: the KMD
+  fetches `{engineIdx, pmcIntrMask, vectorStall, vectorNonStall}`
+  per engine via `NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE
+  (0x20800a5c)` (host RM `intr.c:1107-1144`; nouveau GSP clients
+  `r535_gsp_intr_get_table`), finds `engineIdx == DISP (2)` (a
+  second DISP entry = low-latency inst 1), and decodes
+  leaf/bit/subtree with `vector/32`, `vector%32`, `(vector/32)/2`
+  (`dev_ctrl_defines.h:67-87`; encoded as `find_stall_vector` /
+  `vector_to_leaf` / `vector_to_subtree`). GA102 VF tree: LEAF x8
+  `0x1000`, EN_SET `0x1200`, EN_CLEAR `0x1400`, TOP `0x1600`,
+  TOP_EN `0x1608`/`0x1610` (`ga102/dev_vm.h:26-60`); Ampere stall
+  tree = leaf 6 (`intr_ga100.c`). `DISP = 2` is stable across open
+  RM and nouveau r535/r570; `DISP_LOW`/`DISP_GSP` skew by RM
+  version (181/169 vs 176/165, 163 in r535) and are not consumed
+  by the host path. Residual: which of the two DISP entries the
+  GA104 firmware grants (read the fetched table at bring-up;
+  never assume) and multi-message MSI-X routing (OQ-W2).
+- OQ-3 (scanout-address latch register): CLOSED as a negative
+  result (G5-4c). No surface-address readback exists in surveyed
+  open code: no PDISP BAR register (full v03/v04 published maps),
+  no RM ctrl (`ctrl0073`/`ctrl5070` have no SURFACE_ADDRESS /
+  SCANOUT query), no EVO QUERY method in nvkms, and nouveau reads
+  only timing + raster (`gv100_head_state`/`rgpos`) while tracking
+  the surface in software (DRM state) — as does nvkms, which
+  explicitly notes the absence of a latch-detection mechanism for
+  head updates (`nvkms-headsurface.c`, "rely on this callback
+  arriving once per vblank"). The RG semaphore payload echoes the
+  programmed release VALUE + timestamp (`nvgputypes.h`
+  `NvGpuSemaphore`), never an address. The honest latch is
+  therefore proven by three facts, encoded in
+  `VblankNotifyChain::hardware_vblank_proven`: (1) the EVO UPDATE
+  completion-notifier snapshot decodes `Finished` (16-byte
+  records, HW 4B writes, polled BEGUN/FINISHED per
+  `nvkms-sync.c` / `evo_notifier::decode_notifier`), (2) the
+  software-tracked programmed address matches, (3) the `LAST_DATA`
+  vblank arrived after submission (timing anchor).
 - OQ-4 (panel replay on GA104): does the target panel path set
   panel replay (which would switch the predicate to STAT bit 2)?
   Default is `false` (LAST_DATA). UNVERIFIED against any DPCD/

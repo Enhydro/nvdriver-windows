@@ -1,9 +1,9 @@
 //! Pure selector policy for the experimental EVO bring-up gates.
 //!
-//! Gate 5 is reserved for DP link training (the operator's "4a" stage).
-//! It intentionally has no executor until its DP AUX-only sequence is
-//! independently proven. In particular, it must not be interpreted as the
-//! numeric `gate >= 4` bare-UPDATE path.
+//! Legacy EVO digits are an explicit, fail-closed selector map. Digit 4
+//! retains the legacy bare-UPDATE meaning; digit 5 is the deny-only 4a slot;
+//! digit 9 is retired. From-scratch G5 uses a separate file selector in the
+//! KMD and has no executor here. Never interpret a numeric range as a G5 path.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EvoGateAction {
@@ -13,7 +13,8 @@ pub enum EvoGateAction {
     NopKick,
     LegacyBareUpdate,
     DpTrainingDenied,
-    LegacyExperiment,
+    /// Gate 9 is a retired legacy route that is intentionally fail-closed.
+    LegacyExperimentDenied,
     Unsupported,
 }
 
@@ -26,7 +27,7 @@ pub const fn action_for_gate(gate: u8) -> EvoGateAction {
         3 => EvoGateAction::NopKick,
         4 => EvoGateAction::LegacyBareUpdate,
         5 => EvoGateAction::DpTrainingDenied,
-        9 => EvoGateAction::LegacyExperiment,
+        9 => EvoGateAction::LegacyExperimentDenied,
         _ => EvoGateAction::Unsupported,
     }
 }
@@ -41,7 +42,7 @@ mod tests {
         assert_ne!(action_for_gate(5), action_for_gate(4));
         assert_ne!(action_for_gate(5), EvoGateAction::AllocateChannels);
         assert_ne!(action_for_gate(5), EvoGateAction::NopKick);
-        assert_ne!(action_for_gate(5), EvoGateAction::LegacyExperiment);
+        assert_ne!(action_for_gate(5), EvoGateAction::LegacyExperimentDenied);
     }
 
     #[test]
@@ -64,5 +65,12 @@ mod tests {
         for gate in [6, 7, 8] {
             assert_eq!(action_for_gate(gate), EvoGateAction::Unsupported);
         }
+    }
+
+    #[test]
+    fn legacy_gate_nine_is_closed_without_aliasing_gate_four() {
+        assert_eq!(action_for_gate(4), EvoGateAction::LegacyBareUpdate);
+        assert_eq!(action_for_gate(9), EvoGateAction::LegacyExperimentDenied);
+        assert_ne!(action_for_gate(4), action_for_gate(9));
     }
 }

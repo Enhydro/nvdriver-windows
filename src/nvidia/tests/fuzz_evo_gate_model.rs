@@ -20,7 +20,7 @@ fn every_selector_maps_to_documented_action_or_fails_closed() {
             3 => EvoGateAction::NopKick,
             4 => EvoGateAction::LegacyBareUpdate,
             5 => EvoGateAction::DpTrainingDenied,
-            9 => EvoGateAction::LegacyExperiment,
+            9 => EvoGateAction::LegacyExperimentDenied,
             _ => EvoGateAction::Unsupported,
         };
         assert_eq!(action, expected, "selector {gate}");
@@ -34,7 +34,7 @@ fn gate_4a_selector_never_aliases_a_mutating_action() {
         EvoGateAction::AllocateChannels,
         EvoGateAction::NopKick,
         EvoGateAction::LegacyBareUpdate,
-        EvoGateAction::LegacyExperiment,
+        EvoGateAction::LegacyExperimentDenied,
     ] {
         assert_ne!(denied, other);
     }

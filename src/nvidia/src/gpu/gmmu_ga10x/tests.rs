@@ -183,7 +183,7 @@ fn pde_single_and_dual_hand_computed_roundtrips() {
     let single = SinglePdeV2 {
         aperture: PdeAperture::SystemCoherent,
         volatile_bit: true,
-        no_ats: true,
+        priv_bit: true,
         address: 0x0000_0040_1234_5000,
     };
     let raw_single = encode_single_pde_v2(single).unwrap();
@@ -209,7 +209,7 @@ fn pde_single_and_dual_hand_computed_roundtrips() {
             volatile_bit: true,
             address: 0x0001_2345_6000,
         },
-        no_ats: false,
+        priv_bit: false,
     };
     let words = encode_dual_pde_v2(dual).unwrap();
     assert_eq!(words[0], (1u64 << 1) | ((0x0020_0100u64 >> 8) << 4));
@@ -219,7 +219,7 @@ fn pde_single_and_dual_hand_computed_roundtrips() {
     );
     assert_eq!(decode_dual_pde_v2(words).unwrap(), dual);
 
-    // Bit conflict: big PA with bit 9 (0x200) set + no_ats=true.
+    // Bit conflict: big PA with bit 9 (0x200) set + priv_bit=true.
     let conflict = DualPdeV2 {
         big: DualPdeHalf {
             aperture: PdeAperture::Video,
@@ -227,9 +227,48 @@ fn pde_single_and_dual_hand_computed_roundtrips() {
             address: 0x0020_0200,
         },
         small: DualPdeHalf::invalid(),
-        no_ats: true,
+        priv_bit: true,
     };
     assert_eq!(encode_dual_pde_v2(conflict), Err(GmmuError::BitConflict));
+}
+
+#[test]
+fn builder_single_pde_writes_carry_vol_not_priv_for_host_tables() {
+    // Host-resident tables: aperture=syscoh(2), VOL=1, PRIV=0 on every
+    // emitted single directory PDE (gp100_vmm_pde, vmmgp100.c:237-252).
+    // (Dual-PDE0 halves carry bit0=valid=1 like PTEs, so they are excluded
+    // from this scan; their VOL/PRIV round-trip is covered above.)
+    let mut arena = [0u64; 16 * TABLE_4K_WORDS];
+    let mut builder =
+        PageTableBuilder::new(&mut arena, 0x0010_0000, PdeAperture::SystemCoherent).unwrap();
+    let mut writes = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 32];
+    let n = builder
+        .map_range(
+            0x0001_0000_0000,
+            0x0040_0000,
+            PAGE_SIZE_4K,
+            MapAttr::default_vram(PageSize::K4),
+            &mut writes,
+        )
+        .unwrap();
+    assert!(n > 0);
+    let mut saw_pde = false;
+    let mut i = 0;
+    while i < n {
+        let w = writes[i].value;
+        // Directory PDEs have IS_PTE (bit 0) clear and are nonzero.
+        if w != 0 && (w & 0x1) == 0 {
+            saw_pde = true;
+            assert_eq!((w >> 1) & 0x3, 0x2, "PDE aperture must be syscoh");
+            assert_eq!((w >> 3) & 0x1, 0x1, "host PDE must set VOL");
+            assert_eq!((w >> 5) & 0x1, 0x0, "directory PDE must not set PRIV");
+        }
+        i += 1;
+    }
+    assert!(saw_pde, "expected at least one directory PDE write");
 }
 
 #[test]

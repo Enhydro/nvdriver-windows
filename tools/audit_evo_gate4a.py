@@ -38,18 +38,26 @@ def main() -> int:
         failures.append("selector 5 is not the dedicated deny-only DP-training action")
     if re.search(r"\d+\s*\.\.=?\s*4|gate\s*>=\s*4", selector):
         failures.append("selector policy contains a broad gate>=4 range")
+    if not re.search(r"4\s*=>\s*EvoGateAction::LegacyBareUpdate", selector):
+        failures.append("legacy digit 4 no longer maps to its distinct bare-UPDATE action")
+    if not re.search(r"9\s*=>\s*EvoGateAction::LegacyExperimentDenied", selector):
+        failures.append("legacy digit 9 is not fail-closed")
 
     probe = function_body(ampere, "ampere_display_probe")
-    if "match action_for_gate(gate)" not in probe:
+    if "let action = action_for_gate(gate);" not in probe or "match action {" not in probe:
         failures.append("ampere_display_probe does not dispatch through the audited selector policy")
+    if "ampere_core_channel_legacy" in ampere:
+        failures.append("retired gate-9 legacy channel implementation remains in the KMD")
+    if 'b"nvwin_g5_stage.txt"' not in ampere or 'b"nvwin_evo_gate.txt"' not in ampere:
+        failures.append("G5 does not use a selector file distinct from the legacy EVO digits")
     if re.search(r"if\s+gate\s*>=\s*2\s*\{\s*self\.ampere_display_instance_memory_setup", probe, re.S):
         failures.append("selector 5 reaches display instance-memory setup through a broad gate>=2 guard")
-    if not re.search(
-        r"matches!\(\s*action_for_gate\(gate\),(?:(?!\)\s*\{).)*EvoGateAction::AllocateChannels.*?EvoGateAction::LegacyExperiment\s*\)\s*\{\s*self\.ampere_display_instance_memory_setup",
-        probe,
-        re.S,
-    ):
-        failures.append("display instance-memory setup is not restricted to explicit non-4a actions")
+    permit = probe.find("evo_mutation_permit(gate)")
+    deny_return = probe.find("if experimental && !mutation_allowed")
+    instance_setup = probe.find("self.ampere_display_instance_memory_setup")
+    evo_dispatch = probe.find("self.ampere_evo_gates(")
+    if not (0 <= permit < deny_return < instance_setup and deny_return < evo_dispatch):
+        failures.append("hw_gate deny does not dominate selector-controlled instance setup and EVO dispatch")
     denied = re.search(
         r"EvoGateAction::DpTrainingDenied\s*=>\s*\{(?P<body>.*?)\n\s*\}",
         probe,
@@ -72,7 +80,7 @@ def main() -> int:
         if 'klog::record(b"Evo4a"' not in body:
             failures.append("selector-5 arm lacks the deny-only Evo4a marker")
 
-    # Ensure all current channel/EVO gate work remains confined to the explicit 1..4 arms.
+    # Ensure all current channel/EVO gate work remains confined to explicit legacy actions.
     call = "self.ampere_evo_gates(bar0, CLIENT, DEVICE, ic, isub, gate, win_mask, nheads);"
     if probe.count(call) != 1:
         failures.append("expected exactly one channel/EVO dispatch call")
@@ -93,7 +101,7 @@ def main() -> int:
         return 1
 
     print("gate-4a EVO reachability audit: PASS")
-    print("selector 5 is deny-only and cannot reach channel allocation, EVO methods, or UPDATE")
+    print("selector 5 is deny-only; hw_gate denial precedes selector-controlled allocation/EVO paths")
     return 0
 
 

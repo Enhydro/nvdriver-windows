@@ -20,6 +20,7 @@ use nv_win_core::gpu::ga10x_wpr_meta::{
     read_hw_fb_inputs, LayoutInputs, WprMetaV1,
 };
 use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
+use nv_win_core::hw_gate::{evaluate_gate, GateDecision, GateInputs};
 use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
 use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 
@@ -34,7 +35,7 @@ const FN_FREE: u32 = 10;
 ///   2 = gate 1 + retain/register Core and ONE Window push buffer and allocate both channels, NO UPDATE submitted
 ///   3 = gate 2 + one NOP dword kicked through the Core, then (if consumed) the Window channel (`EvoKick`)
 ///   4 = gate 3 with NOP + bare UPDATE instead of the NOP alone
-///   9 = legacy run #75/#82 experiment: gate 2 plus the bare Core/Window UPDATE probes
+///   9 = retired legacy experiment, explicitly denied (no Core/Window path)
 ///
 /// Gates 3 and above submit methods to the live display engine and are additionally protected (host-safety rule,
 /// 2026-12-10): see [`evo_kick_begin`].
@@ -42,11 +43,111 @@ const FN_FREE: u32 = 10;
 fn evo_gate() -> u8 {
     // SAFETY: PASSIVE_LEVEL (StartDevice); the buffer is freed when `buf` drops.
     match unsafe { crate::firmware::load_driver_store_named(b"nvwin_evo_gate.txt") } {
-        Ok(buf) => match buf.as_slice().first() {
-            Some(&b) if b.is_ascii_digit() => b - b'0',
-            _ => 0,
-        },
+        Ok(buf) => {
+            let bytes = buf.as_slice();
+            if bytes.len() != 1 {
+                return 0;
+            }
+            match bytes.first() {
+                Some(&b) if b.is_ascii_digit() => b - b'0',
+                _ => 0,
+            }
+        }
         Err(_) => 0,
+    }
+}
+
+/// Separate, deny-only namespace for future from-scratch G5 work. It must
+/// never share the legacy `nvwin_evo_gate.txt` digit namespace (where `4`
+/// remains the bare-UPDATE experiment). No stage has an executor yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate5Selector {
+    Disabled,
+    RmOnly,
+    FullModeset,
+}
+
+#[inline(never)]
+fn gate5_selector() -> Gate5Selector {
+    // SAFETY: PASSIVE_LEVEL (StartDevice); the buffer is freed when `buf` drops.
+    let Ok(buf) = (unsafe { load_driver_store_named(b"nvwin_g5_stage.txt") }) else {
+        return Gate5Selector::Disabled;
+    };
+    match buf.as_slice() {
+        [b'1'] => Gate5Selector::RmOnly,
+        [b'2'] => Gate5Selector::FullModeset,
+        _ => Gate5Selector::Disabled,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gate5Disposition {
+    Disabled,
+    Denied {
+        stage: Gate5Selector,
+        permit: GateDecision,
+    },
+}
+
+/// Gate-5 authorization state. The persistent opt-in, crash lock and
+/// per-boot counter are deliberately not wired yet, so this KMD constructs
+/// only a deny decision. A future implementation must not grant this permit
+/// until all three persistent checks and the journal are present.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct G5MutationPermit {
+    decision: GateDecision,
+}
+
+impl G5MutationPermit {
+    fn consult(stage: Gate5Selector) -> Self {
+        let requested_gate = match stage {
+            Gate5Selector::Disabled => 0,
+            Gate5Selector::RmOnly => 1,
+            Gate5Selector::FullModeset => 2,
+        };
+        Self {
+            decision: hw_gate_decision(requested_gate),
+        }
+    }
+}
+
+/// Exact-token G5 selector dispatch. This has no executor by design: every
+/// selected stage returns Denied, even if the model decision changes later.
+#[inline(never)]
+fn gate5_deny_dispatch() -> Gate5Disposition {
+    match gate5_selector() {
+        Gate5Selector::Disabled => Gate5Disposition::Disabled,
+        stage => Gate5Disposition::Denied {
+            stage,
+            permit: G5MutationPermit::consult(stage).decision,
+        },
+    }
+}
+
+fn hw_gate_decision(gate: u8) -> GateDecision {
+    evaluate_gate(&GateInputs {
+        opt_in_present: false,
+        boot_kicks: 0,
+        prev_boot_abrupt: false,
+        ack_crash: false,
+        requested_gate: gate,
+    })
+    .decision
+}
+
+/// Consult the shared hardware gate before entering any selector-controlled
+/// display allocation or method path. Persistence is intentionally not wired
+/// in this KMD yet, so the missing opt-in is explicit and this function always
+/// denies. Do not replace this with `true` to enable a gate: the persisted
+/// crash lock/counter must be wired first.
+#[inline(never)]
+fn evo_mutation_permit(gate: u8) -> bool {
+    match hw_gate_decision(gate) {
+        GateDecision::Allow => true,
+        GateDecision::Deny(_) => {
+            klog::record(b"EvoSafe", 1, u64::from(gate), 0, 0);
+            false
+        }
     }
 }
 
@@ -1621,7 +1722,7 @@ impl GspRuntimeSession {
         pb[28..32].copy_from_slice(&class.to_le_bytes());
         pb[32..36].copy_from_slice(&inst.to_le_bytes());
         pb[36] = 1; // valid
-        pb[40..44].copy_from_slice(&2u32.to_le_bytes()); // pbTargetAperture = PHYS_PCI_COHERENT
+        pb[40..44].copy_from_slice(&3u32.to_le_bytes()); // pbTargetAperture = PHYS_PCI_COHERENT
         pb[48..52].copy_from_slice(&1u32.to_le_bytes()); // subDeviceId = BIT(0)
         self.ampere_rm_ctrl_r570(bar0, ic, isub, 0x2080_0a58, &mut pb)
     }
@@ -2260,243 +2361,6 @@ impl GspRuntimeSession {
         unsafe { klog::flush_to_evo_file() };
     }
 
-    /// Core display channel (`GA102_DISP_CORE_CHANNEL_DMA` 0xc67d): register a host-coherent 4 KiB push buffer with
-    /// GSP-RM (`INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER`, nouveau `r570_disp_chan_set_pushbuf`), then allocate the channel
-    /// (`r570_dmac_alloc`). Verified by RM status only.
-    #[inline(never)]
-    fn ampere_core_channel_legacy(
-        &mut self,
-        bar0: &mut MappedBar0,
-        client: u32,
-        ic: u32,
-        isub: u32,
-    ) {
-        const CLASS: u32 = 0xc67d;
-        if self.disp_pb_dma.is_none() {
-            self.disp_pb_dma = alloc(0x1000);
-        }
-        let Some(pa) = self.disp_pb_dma.as_ref().map(|d| d.phys_addr()) else {
-            klog::record(b"AmpDspPb", 0xdead, 0, 0, 0);
-            return;
-        };
-        let mut pb = [0u8; 56];
-        pb[0..4].copy_from_slice(&1u32.to_le_bytes()); // addressSpace = ADDR_SYSMEM
-        pb[8..16].copy_from_slice(&pa.to_le_bytes());
-        pb[16..24].copy_from_slice(&0xfffu64.to_le_bytes()); // limit
-        pb[24..28].copy_from_slice(&1u32.to_le_bytes()); // cacheSnoop
-        pb[28..32].copy_from_slice(&CLASS.to_le_bytes());
-        pb[32..36].copy_from_slice(&0u32.to_le_bytes()); // channelInstance
-        pb[36] = 1; // valid
-        pb[40..44].copy_from_slice(&2u32.to_le_bytes()); // PHYS_PCI_COHERENT
-        pb[48..52].copy_from_slice(&1u32.to_le_bytes()); // subDeviceId = BIT(0)
-        let r = self.ampere_rm_ctrl_r570(bar0, ic, isub, 0x2080_0a58, &mut pb);
-        klog::record(
-            b"AmpDspPb",
-            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
-            pa,
-            0,
-            0,
-        );
-        if r != Ok(0) {
-            return;
-        }
-        // NV50VAIO_CHANNELDMA_ALLOCATION_PARAMETERS (r570): inst, hBuf, hNotify, offset, pControl, flags, pbSize, subDev.
-        let mut cp = [0u8; 40];
-        cp[32..36].copy_from_slice(&1u32.to_le_bytes());
-        // The channel parent is the per-class root display object (GA102_DISP 0xc670) under the device
-        // (nouveau r535_disp_init), not NV04_DISPLAY_COMMON.
-        const ROOT: u32 = 0xc670_0000;
-        let r = self.ampere_rm_alloc_r570(bar0, [client, 0xde1d_0000, ROOT, 0xc670], &[]);
-        klog::record(
-            b"AmpDspRoot",
-            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
-            0,
-            0,
-            0,
-        );
-        if r != Ok(0) {
-            return;
-        }
-        // Run #84: retry on NV_ERR_TIMEOUT (0x65): GSP-RM may still be busy with its own display init right after boot
-        // (the only success so far came well after the guest was idle).
-        let mut attempt = 0u32;
-        let r = loop {
-            let t0 = now_us();
-            let r = self.ampere_rm_alloc_r570_to(
-                bar0,
-                [client, ROOT, CLASS << 16, CLASS],
-                &cp,
-                20_000_000,
-            );
-            klog::record(
-                b"AmpDspMs",
-                now_us().saturating_sub(t0) / 1000,
-                u64::from(attempt),
-                r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
-                r.as_ref().err().map_or(0, |e| u64::from(e.0)),
-            );
-            attempt += 1;
-            if r == Ok(0) || attempt >= 4 {
-                break r;
-            }
-            sleep_us(3_000_000);
-        };
-        klog::record(
-            b"AmpDspCore",
-            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
-            r.as_ref().err().map_or(0, |e| u64::from(e.0)),
-            u64::from(bar0.read32(NV_PGSP_QUEUE_HEAD_0)),
-            u64::from(self.msgq_read_ptr),
-        );
-        if r == Ok(0) {
-            self.ampere_core_push_probe(bar0);
-            self.ampere_window_channel(bar0, client, ic, isub, ROOT);
-        }
-    }
-
-    /// Experiment (run #82): window channel `GA102_DISP_WINDOW_CHANNEL_DMA` (0xc67e) instance 0 through GSP-RM (same
-    /// push buffer registration + CHANNELDMA alloc as the core channel, nouveau `r535_dmac_alloc`/`r570_disp_chan_set_pushbuf`,
-    /// instance = window index), then one no-op window `UPDATE` through its user page (BAR0 0x690000 + window*0x1000).
-    /// Logs window 0 latched state before/after (`AmpWinSt`) to see whether the allocation disturbs the firmware's window.
-    #[inline(never)]
-    fn ampere_window_channel(
-        &mut self,
-        bar0: &mut MappedBar0,
-        client: u32,
-        ic: u32,
-        isub: u32,
-        root: u32,
-    ) {
-        const CLASS: u32 = 0xc67e;
-        const USER: u32 = 0x69_0000;
-        self.ampere_log_window_state(bar0, 0);
-        if self.disp_win_pb_dma.is_none() {
-            self.disp_win_pb_dma = alloc(0x1000);
-        }
-        let Some(pa) = self.disp_win_pb_dma.as_ref().map(|d| d.phys_addr()) else {
-            klog::record(b"AmpWinPb", 0xdead, 0, 0, 0);
-            return;
-        };
-        let mut pb = [0u8; 56];
-        pb[0..4].copy_from_slice(&1u32.to_le_bytes());
-        pb[8..16].copy_from_slice(&pa.to_le_bytes());
-        pb[16..24].copy_from_slice(&0xfffu64.to_le_bytes());
-        pb[24..28].copy_from_slice(&1u32.to_le_bytes());
-        pb[28..32].copy_from_slice(&CLASS.to_le_bytes());
-        pb[32..36].copy_from_slice(&0u32.to_le_bytes()); // channelInstance = window 0
-        pb[36] = 1;
-        pb[40..44].copy_from_slice(&2u32.to_le_bytes());
-        pb[48..52].copy_from_slice(&1u32.to_le_bytes());
-        let r = self.ampere_rm_ctrl_r570(bar0, ic, isub, 0x2080_0a58, &mut pb);
-        klog::record(
-            b"AmpWinPb",
-            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
-            pa,
-            0,
-            0,
-        );
-        if r != Ok(0) {
-            return;
-        }
-        let mut cp = [0u8; 40];
-        cp[0..4].copy_from_slice(&0u32.to_le_bytes()); // channelInstance
-        cp[32..36].copy_from_slice(&1u32.to_le_bytes()); // subDeviceId
-        let t0 = now_us();
-        let r =
-            self.ampere_rm_alloc_r570_to(bar0, [client, root, CLASS << 16, CLASS], &cp, 10_000_000);
-        klog::record(
-            b"AmpWinAl",
-            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
-            r.as_ref().err().map_or(0, |e| u64::from(e.0)),
-            now_us().saturating_sub(t0) / 1000,
-            0,
-        );
-        if r != Ok(0) {
-            return;
-        }
-        self.ampere_log_window_state(bar0, 1);
-        let (put0, get0) = (bar0.read32(USER), bar0.read32(USER + 4));
-        klog::record(b"AmpWin0", u64::from(put0), u64::from(get0), 0, 0);
-        let Some(dma) = self.disp_win_pb_dma.as_mut() else {
-            return;
-        };
-        {
-            // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
-            let buf = unsafe { dma.as_bytes_mut() };
-            buf[0..4].copy_from_slice(&((1u32 << 18) | 0x200).to_le_bytes());
-            buf[4..8].copy_from_slice(&1u32.to_le_bytes());
-        }
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        bar0.write32(USER, 8);
-        let mut n = 0u32;
-        let mut get = bar0.read32(USER + 4);
-        while get != 8 && n < 200 {
-            sleep_us(1_000);
-            get = bar0.read32(USER + 4);
-            n += 1;
-        }
-        klog::record(
-            b"AmpWin1",
-            u64::from(bar0.read32(USER)),
-            u64::from(get),
-            u64::from(n),
-            0,
-        );
-        self.ampere_log_window_state(bar0, 2);
-    }
-
-    /// Logs window 0's latched channel state (`AmpWinSt`): SET_STORAGE, SET_PARAMS, SET_SIZE_IN, SET_SIZE_OUT, tagged.
-    fn ampere_log_window_state(&self, bar0: &mut MappedBar0, tag: u32) {
-        const W0: u32 = 0x69_0000;
-        klog::record(
-            b"AmpWinSt",
-            u64::from(tag),
-            u64::from(bar0.read32(W0 + 0x228)) << 32 | u64::from(bar0.read32(W0 + 0x22c)),
-            u64::from(bar0.read32(W0 + 0x298)) << 32 | u64::from(bar0.read32(W0 + 0x2a4)),
-            u64::from(bar0.read32(W0 + 0x224)),
-        );
-    }
-
-    /// Experiment (run #75): proves the core channel PUT/GET mechanics without changing the mode. `[A]` nouveau
-    /// dispnv50 `nv50_dmac_kick` / NVKMS `EvoCoreKickoff`: user page at BAR0 0x680000 (PUT +0, GET +4), PUT = byte
-    /// offset of the end of the new data. Pushes one `NVC67D_UPDATE` (0x200, RELEASE_ELV=1) with no interlock flags
-    /// (a no-op update), then polls GET.
-    #[inline(never)]
-    fn ampere_core_push_probe(&mut self, bar0: &mut MappedBar0) {
-        const USER: u32 = 0x68_0000;
-        let (put0, get0) = (bar0.read32(USER), bar0.read32(USER + 4));
-        klog::record(b"AmpChn0", u64::from(put0), u64::from(get0), 0, 0);
-        let Some(dma) = self.disp_pb_dma.as_mut() else {
-            return;
-        };
-        let words: [u32; 2] = [(1 << 18) | 0x200, 1];
-        {
-            // SAFETY: exclusive CPU access at this staging point (DMA use starts only after submission); see as_bytes_mut's # Safety contract
-            let buf = unsafe { dma.as_bytes_mut() };
-            let mut i = 0usize;
-            while i < words.len() {
-                buf[i * 4..i * 4 + 4].copy_from_slice(&words[i].to_le_bytes());
-                i += 1;
-            }
-        }
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        bar0.write32(USER, 8);
-        let mut n = 0u32;
-        let mut get = bar0.read32(USER + 4);
-        while get != 8 && n < 200 {
-            super::sleep_us(1_000);
-            get = bar0.read32(USER + 4);
-            n += 1;
-        }
-        klog::record(
-            b"AmpChn1",
-            u64::from(bar0.read32(USER)),
-            u64::from(get),
-            u64::from(n),
-            0,
-        );
-    }
-
     /// Output topology of a connected display: DFP info, connector data, and active display per head.
     /// SOR ownership is logged by the read-only `SPECIFIC_OR_GET_INFO` probe; do not call
     /// `DFP_ASSIGN_SOR` from this diagnostic path because it changes RM output ownership.
@@ -2613,14 +2477,53 @@ impl GspRuntimeSession {
     #[inline(never)]
     fn ampere_display_probe(&mut self, bar0: &mut MappedBar0) {
         let gate = evo_gate();
-        let (ic, isub) = (self.static_info.internal_client, self.internal_subdevice);
-        if matches!(
-            action_for_gate(gate),
-            EvoGateAction::AllocateChannels
+        match gate5_deny_dispatch() {
+            Gate5Disposition::Disabled => {}
+            Gate5Disposition::Denied { stage, permit } => {
+                let stage_code = match stage {
+                    Gate5Selector::Disabled => 0,
+                    Gate5Selector::RmOnly => 1,
+                    Gate5Selector::FullModeset => 2,
+                };
+                let reason_code = match permit {
+                    GateDecision::Allow => 0,
+                    GateDecision::Deny(nv_win_core::hw_gate::DenyReason::NoOptIn) => 1,
+                    GateDecision::Deny(nv_win_core::hw_gate::DenyReason::NeedAckCrash) => 2,
+                    GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder) => 3,
+                    GateDecision::Deny(nv_win_core::hw_gate::DenyReason::CounterSaturated) => 4,
+                };
+                klog::record(b"G5Deny", stage_code, reason_code, 0, 0);
+            }
+        }
+        let action = action_for_gate(gate);
+        let experimental = matches!(
+            action,
+            EvoGateAction::Probe
+                | EvoGateAction::AllocateChannels
                 | EvoGateAction::NopKick
                 | EvoGateAction::LegacyBareUpdate
-                | EvoGateAction::LegacyExperiment
-        ) {
+        );
+        // hw_gate is consulted before the first selector-controlled RM object,
+        // channel allocation, pushbuffer submission, or EVO UPDATE. It is
+        // deny-by-default until persisted opt-in/lock/counter state is wired.
+        let mutation_allowed = experimental && evo_mutation_permit(gate);
+        if experimental && !mutation_allowed {
+            // Do not continue into the diagnostic setup below: it allocates
+            // RM objects as well as querying them. Ordinary selector 0
+            // discovery remains unchanged; selector-controlled paths fail
+            // closed before their first RM allocation.
+            klog::record(b"EvoSafe", 1, u64::from(gate), 0, 0);
+            return;
+        }
+        let (ic, isub) = (self.static_info.internal_client, self.internal_subdevice);
+        if mutation_allowed
+            && matches!(
+                action,
+                EvoGateAction::AllocateChannels
+                    | EvoGateAction::NopKick
+                    | EvoGateAction::LegacyBareUpdate
+            )
+        {
             self.ampere_display_instance_memory_setup(bar0, ic, isub);
         } else {
             klog::record(b"AmpDspIns", u64::MAX, 0, 0, 0);
@@ -2702,10 +2605,7 @@ impl GspRuntimeSession {
             u64::from(nheads),
             u64::from(nchan),
         );
-        match action_for_gate(gate) {
-            EvoGateAction::LegacyExperiment => {
-                self.ampere_core_channel_legacy(bar0, CLIENT, ic, isub);
-            }
+        match action {
             EvoGateAction::Probe
             | EvoGateAction::AllocateChannels
             | EvoGateAction::NopKick
@@ -2721,6 +2621,9 @@ impl GspRuntimeSession {
                 if gate != 0 {
                     klog::record(b"EvoGate", u64::from(gate), u64::MAX, 0, 0);
                 }
+            }
+            EvoGateAction::LegacyExperimentDenied => {
+                klog::record(b"EvoGate", u64::from(gate), u64::MAX, 0, 0);
             }
         }
         // DP capability lookup needs the SOR index returned by OR_GET_INFO. This path does not

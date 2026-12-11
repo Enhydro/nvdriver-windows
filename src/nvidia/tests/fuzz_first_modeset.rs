@@ -444,3 +444,63 @@ fn fuzz_gate_ladder_invariants() {
     assert!(completed > 0, "ladder fuzz never completed");
     assert!(failed4a > 0, "ladder fuzz never failed gate 4a");
 }
+
+#[test]
+fn fuzz_full_ladder_e2e_invariants() {
+    use nv_win_core::gpu::display::first_modeset_model::{
+        run_full_ladder_e2e, E2eOutcome, E2eStage,
+    };
+    use nv_win_core::gpu::display::gate5_rollback_model::Terminal;
+    let stages = [
+        None,
+        Some(E2eStage::HwGateDeny),
+        Some(E2eStage::Aux),
+        Some(E2eStage::RmTrain),
+        Some(E2eStage::MethodEncode),
+        Some(E2eStage::ScanoutBind),
+        Some(E2eStage::HwVblank),
+        Some(E2eStage::FlipLatch),
+    ];
+    let mut rng = XorShift::new(0xE2E0_5EED);
+    let mut completed = 0u32;
+    let mut failed = 0u32;
+    for _ in 0..2000 {
+        let mut cfg = ModesetConfig::panel_default();
+        cfg.opt_in_present = rng.boolean();
+        cfg.boot_kicks = rng.below(3) as u32;
+        cfg.prev_boot_abrupt = rng.boolean();
+        cfg.ack_crash = rng.boolean();
+        cfg.fault = FAULTS[rng.below(FAULTS.len())];
+        cfg.bpp = [24, 24, 30][rng.below(3)];
+        let sink = sink_for(&mut rng);
+        let fail_at = stages[rng.below(stages.len())];
+
+        let rep = run_full_ladder_e2e(&cfg, &sink, fail_at);
+        let rep2 = run_full_ladder_e2e(&cfg, &sink, fail_at);
+        assert_eq!(
+            rep, rep2,
+            "e2e non-deterministic for {cfg:?} {sink:?} {fail_at:?}"
+        );
+        match rep.outcome {
+            E2eOutcome::Complete => {
+                completed += 1;
+                assert_eq!(fail_at, None, "injected failure must not complete");
+                assert!(rep.aux_probe_ok && rep.flip_completed);
+                assert_eq!(rep.notify_ops, 1);
+                assert_eq!(rep.rollback, None);
+                assert!(!rep.gate_deny_after);
+            }
+            E2eOutcome::Failed { stage } => {
+                failed += 1;
+                assert!(!rep.flip_completed);
+                assert_eq!(rep.notify_ops, 0);
+                assert!(rep.gate_deny_after, "stage {stage:?} must leave DENY");
+                let rb = rep.rollback.as_ref().unwrap();
+                assert_eq!(rb.terminal, Terminal::Clean, "stage {stage:?}");
+                assert_eq!(rb.held_mask | rb.leaked_mask, 0, "stage {stage:?}");
+            }
+        }
+    }
+    assert!(completed > 0, "e2e fuzz never completed");
+    assert!(failed > 0, "e2e fuzz never failed");
+}

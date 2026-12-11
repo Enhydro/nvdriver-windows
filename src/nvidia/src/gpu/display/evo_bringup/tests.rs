@@ -328,11 +328,10 @@ fn bytes(words: &[u32]) -> Vec<u8> {
 }
 
 fn push_control(class: u32, address: u32) -> Call {
-    let fields = if address == 0 {
-        [0, 0, 0, 0, 0, 0, 0, class, 0, 0, 0, 0, 1, 0]
-    } else {
-        [1, 0, address, 0, 0xfff, 0, 1, class, 0, 1, 2, 0, 1, 0]
-    };
+    // Unified G5-1 encoder output: word10 is the aperture, resolved to
+    // PHYS_PCI_COHERENT (3) for host-coherent rings (D1 fix; was 2).
+    // X9: no unregister shape exists anymore — teardown sends no control.
+    let fields = [1, 0, address, 0, 0xfff, 0, 1, class, 0, 1, 3, 0, 1, 0];
     Call::Control(3, 4, 0x2080_0a58, bytes(&fields))
 }
 
@@ -359,13 +358,12 @@ fn allocation_golden(family: Family) -> Vec<Call> {
 
 fn teardown_golden(family: Family) -> Vec<Call> {
     use Call::*;
-    let [_, core, window] = family.classes();
+    let _ = family;
+    // X9: channels, then DMA, then root/common — no unregister control.
     vec![
         Free(1, 6, 8),
         Free(1, 6, 7),
-        push_control(window, 0),
         FreeDma(2),
-        push_control(core, 0),
         FreeDma(1),
         Free(1, 2, 6),
         Free(1, 2, 5),
@@ -563,6 +561,7 @@ fn injects_every_operation_failure_and_unwinds_only_proven_ownership() {
         } else {
             machine.teardown(false).unwrap();
             // Acquisition flags are set only after the corresponding call succeeds.
+            // X9: rollback frees channels/DMA/root/common; no unregister.
             let mut tail = Vec::new();
             if fail > 8 {
                 tail.push(Call::Free(1, 6, 8));
@@ -570,14 +569,8 @@ fn injects_every_operation_failure_and_unwinds_only_proven_ownership() {
             if fail > 7 {
                 tail.push(Call::Free(1, 6, 7));
             }
-            if fail > 6 {
-                tail.push(push_control(0xc67e, 0));
-            }
             if fail > 5 {
                 tail.push(Call::FreeDma(2));
-            }
-            if fail > 4 {
-                tail.push(push_control(0xc67d, 0));
             }
             if fail > 3 {
                 tail.push(Call::FreeDma(1));
@@ -663,7 +656,7 @@ fn unverified_retirement_keeps_registered_pages_pinned() {
     assert_eq!(
         machine.teardown(false),
         Err(error(
-            Step::UnregisterPushBuffer(Kind::Window),
+            Step::RetirePushBuffer(Kind::Window),
             ErrorDetail::ResetRequired
         ))
     );

@@ -166,6 +166,127 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(report["overall"], "FAIL")
 
 
+PREFLIGHT_OK_JSON = (
+    '{"ok": true, "blocked": false, "checks": ['
+    '{"name": "previous_boot_clean_shutdown", "ok": true}, '
+    '{"name": "launch_gate", "ok": true}]}'
+)
+PREFLIGHT_FAIL_JSON = (
+    '{"ok": false, "blocked": true, "checks": ['
+    '{"name": "launch_gate", "ok": false}]}'
+)
+QEMU_OK_JSON = (
+    '{"filename": "disk.qcow2", "format": "qcow2", "check-errors": 0, '
+    '"total-clusters": 256}'
+)
+QEMU_ERR_JSON = (
+    '{"filename": "disk.qcow2", "format": "qcow2", "check-errors": 2}'
+)
+QEMU_LEAK_JSON = (
+    '{"filename": "disk.qcow2", "format": "qcow2", "check-errors": 0, '
+    '"leaked-clusters": 3}'
+)
+TRAINING_LOG = (
+    GATE1_OK
+    + "EvoHeadLk a=0x00000100 b=0x00000064 c=0x1 d=0x0\n"
+    + "G5Jnl a=0x00010001 b=0x5 c=0x0 d=0x0\n"
+)
+
+
+class HostArtifactTests(unittest.TestCase):
+    def test_preflight_ok_no_hard_stop(self):
+        report = decode_gate_evidence(
+            GATE1_OK, preflight_json_text=PREFLIGHT_OK_JSON)
+        self.assertEqual(report["overall"], "PASS")
+        self.assertTrue(report["preflight_artifact_present"])
+
+    def test_preflight_fail_is_hard_stop(self):
+        report = decode_gate_evidence(
+            GATE1_OK, preflight_json_text=PREFLIGHT_FAIL_JSON)
+        self.assertEqual(report["overall"], "FAIL")
+        self.assertTrue(any("launch_gate" in s for s in report["hard_stops"]))
+
+    def test_preflight_malformed_fails_closed(self):
+        report = decode_gate_evidence(
+            GATE1_OK, preflight_json_text="not json")
+        self.assertEqual(report["overall"], "FAIL")
+
+    def test_qemu_errors_hard_stop_leaks_warn_only(self):
+        bad = decode_gate_evidence(
+            GATE1_OK, qemu_img_check_texts=[QEMU_ERR_JSON])
+        self.assertEqual(bad["overall"], "FAIL")
+        leak = decode_gate_evidence(
+            GATE1_OK, qemu_img_check_texts=[QEMU_OK_JSON, QEMU_LEAK_JSON])
+        self.assertEqual(leak["overall"], "PASS")
+        self.assertEqual(len(leak["qemu_img_checks"]), 2)
+        self.assertEqual(leak["qemu_img_checks"][1]["leaked_clusters"], 3)
+
+    def test_qemu_malformed_fails_closed(self):
+        report = decode_gate_evidence(
+            GATE1_OK, qemu_img_check_texts=["{broken"])
+        self.assertEqual(report["overall"], "FAIL")
+
+    def test_selector_audit_no_go_is_hard_stop(self):
+        no_go = (
+            '{"ok": false, "d2_clear": false, "findings": ['
+            '{"id": "D2_BARE_LEGACY", "severity": "critical"}]}'
+        )
+        report = decode_gate_evidence(
+            GATE1_OK, selector_audit_json_text=no_go)
+        self.assertEqual(report["overall"], "FAIL")
+        self.assertTrue(any(
+            "D2_BARE_LEGACY" in s for s in report["hard_stops"]))
+        ok = decode_gate_evidence(
+            GATE1_OK,
+            selector_audit_json_text='{"ok": true, "findings": []}')
+        self.assertEqual(ok["overall"], "PASS")
+        self.assertTrue(ok["selector_audit_artifact_present"])
+
+    def test_selector_audit_malformed_fails_closed(self):
+        report = decode_gate_evidence(
+            GATE1_OK, selector_audit_json_text="{broken")
+        self.assertEqual(report["overall"], "FAIL")
+
+    def test_stability_attestation_recorded_not_judged(self):
+        report = decode_gate_evidence(
+            GATE1_OK, stability_attestation_present=True)
+        self.assertEqual(report["stability_attestation"],
+                         "recorded-not-judged")
+        self.assertEqual(report["overall"], "PASS")
+
+
+class Gate5SplitTests(unittest.TestCase):
+    def test_5a_training_sub_evidence_capped_warn(self):
+        report = decode_gate_evidence(TRAINING_LOG, expect="5a")
+        self.assertEqual(report["overall"], "WARN")
+        sub = report["result"]["training_sub_evidence"]
+        self.assertTrue(sub["present"])
+        self.assertFalse(sub["trained_aligned_proven"])
+        self.assertFalse(sub["payload_proven"])
+
+    def test_5a_evo_touch_fails(self):
+        report = decode_gate_evidence(
+            TRAINING_LOG + "EvoKick a=0x1 b=0x0 c=0x4 d=0x3\n",
+            expect="5a")
+        self.assertEqual(report["overall"], "FAIL")
+
+    def test_5b_requires_training_and_never_passes(self):
+        report = decode_gate_evidence(
+            TRAINING_LOG
+            + "EvoTyp a=0x800 b=0x0 c=0x2 d=0x0\n"
+            + "KdVsync a=0x1 b=0x0 c=0x0 d=0x0\n",
+            expect="5b")
+        self.assertEqual(report["overall"], "WARN")
+        self.assertTrue(
+            report["result"]["training_sub_evidence"]["present"])
+
+    def test_5b_without_training_flagged(self):
+        report = decode_gate_evidence(GATE1_OK, expect="5b")
+        self.assertEqual(report["overall"], "WARN")
+        self.assertTrue(any(
+            "5a" in r for r in report["result"]["reasons"]))
+
+
 class CliTests(unittest.TestCase):
     def run_cli(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -183,6 +304,25 @@ class CliTests(unittest.TestCase):
             strict = self.run_cli(
                 "--klog", str(klog), "--expect", "5", "--strict")
             self.assertEqual(strict.returncode, 1)
+
+    def test_cli_host_artifacts_and_5a(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "klog.txt").write_text(TRAINING_LOG)
+            (root / "preflight.json").write_text(PREFLIGHT_OK_JSON)
+            (root / "qemu.json").write_text(QEMU_OK_JSON)
+            (root / "attest.txt").write_text("CPU stock, RAM stable\n")
+            proc = self.run_cli(
+                "--klog", str(root / "klog.txt"), "--expect", "5a",
+                "--preflight-json", str(root / "preflight.json"),
+                "--qemu-img-check", str(root / "qemu.json"),
+                "--stability-attestation", str(root / "attest.txt"),
+                "--json")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["overall"], "WARN")
+            self.assertEqual(report["stability_attestation"],
+                             "recorded-not-judged")
 
     def test_cli_unreadable_input_exits_2(self):
         proc = self.run_cli("--klog", "/nonexistent/nvwin_klog.txt")

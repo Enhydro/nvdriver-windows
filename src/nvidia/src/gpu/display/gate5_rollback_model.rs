@@ -43,24 +43,35 @@ pub const SURFACE_GPU_VA: u64 = 0x1000_2000;
 pub const SURFACE_PITCH_BYTES: u32 = 7680;
 /// Default total rollback budget: the shared stop-device budget.
 pub const ROLLBACK_BUDGET_MS: u64 = crate::gpu::stop_budget_model::STOP_BUDGET_MS;
-/// Max undo steps in one plan (full forward sequence unwinds in 15).
+/// Max undo steps in one plan (full forward sequence unwinds in 16).
 pub const MAX_UNDO_STEPS: usize = 20;
 /// Max recorded step outcomes in a report (plan + seal headroom).
 pub const MAX_REPORT_STEPS: usize = 24;
 
-/// Forward gate-5 mutations, in execution order. Indices are stable
-/// (bit positions in `completed_mask`, journal `step_id` space 0..12).
+/// Forward gate-5 mutations, in RM-only execution order (G5-3
+/// `gate5_rm_sequence_model` aligned; journal step-id space v2):
+/// the `hw_gate` decision (0) precedes every mutating step, RM root
+/// objects exist before link training (1 before 4), and steps 2-5
+/// are RM controls (`AssignSor`, sink power, `DP_CTRL` training,
+/// `DP_CONFIG_STREAM` 0x731362) — never raw host AUX/DPCD writes.
+/// Indices are bit positions in `completed_mask`, journal ids 0..13.
+///
+/// Compatibility aliases: `AuxPowerD0`, `WriteLinkConfig` and
+/// `TrainLink` remain resolvable as associated constants naming the
+/// RM steps that superseded the raw-AUX steps, so existing callers
+/// keep compiling; new code should use the RM names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForwardStep {
-    AuxPowerD0,
-    WriteLinkConfig,
-    TrainLink,
+    HwGateAllow,
     AllocRootCaps,
+    AssignSor,
+    SinkPowerD0,
+    DpCtrlTrain,
+    ConfigStream,
     RegisterPushBuffers,
     AllocChannels,
     AllocIsoResources,
     ArmNotifiers,
-    HwGateAllow,
     PublishCore,
     PublishWindow,
     ArmHead,
@@ -68,40 +79,54 @@ pub enum ForwardStep {
 }
 
 impl ForwardStep {
-    pub const COUNT: usize = 13;
+    /// Legacy alias: pre-v2 raw AUX power step, now the RM sink-power
+    /// control folded into `DP_CTRL` sequencing.
+    #[allow(non_upper_case_globals)]
+    pub const AuxPowerD0: Self = Self::SinkPowerD0;
+    /// Legacy alias: pre-v2 raw DPCD link-config write, now the RM
+    /// SOR assignment (`DP_CTRL` writes the sink config itself).
+    #[allow(non_upper_case_globals)]
+    pub const WriteLinkConfig: Self = Self::AssignSor;
+    /// Legacy alias for the RM `DP_CTRL` training step.
+    #[allow(non_upper_case_globals)]
+    pub const TrainLink: Self = Self::DpCtrlTrain;
+
+    pub const COUNT: usize = 14;
     pub const fn index(self) -> usize {
         match self {
-            Self::AuxPowerD0 => 0,
-            Self::WriteLinkConfig => 1,
-            Self::TrainLink => 2,
-            Self::AllocRootCaps => 3,
-            Self::RegisterPushBuffers => 4,
-            Self::AllocChannels => 5,
-            Self::AllocIsoResources => 6,
-            Self::ArmNotifiers => 7,
-            Self::HwGateAllow => 8,
-            Self::PublishCore => 9,
-            Self::PublishWindow => 10,
-            Self::ArmHead => 11,
-            Self::SetVisible => 12,
+            Self::HwGateAllow => 0,
+            Self::AllocRootCaps => 1,
+            Self::AssignSor => 2,
+            Self::SinkPowerD0 => 3,
+            Self::DpCtrlTrain => 4,
+            Self::ConfigStream => 5,
+            Self::RegisterPushBuffers => 6,
+            Self::AllocChannels => 7,
+            Self::AllocIsoResources => 8,
+            Self::ArmNotifiers => 9,
+            Self::PublishCore => 10,
+            Self::PublishWindow => 11,
+            Self::ArmHead => 12,
+            Self::SetVisible => 13,
         }
     }
 
     pub const fn from_index(idx: usize) -> Option<Self> {
         match idx {
-            0 => Some(Self::AuxPowerD0),
-            1 => Some(Self::WriteLinkConfig),
-            2 => Some(Self::TrainLink),
-            3 => Some(Self::AllocRootCaps),
-            4 => Some(Self::RegisterPushBuffers),
-            5 => Some(Self::AllocChannels),
-            6 => Some(Self::AllocIsoResources),
-            7 => Some(Self::ArmNotifiers),
-            8 => Some(Self::HwGateAllow),
-            9 => Some(Self::PublishCore),
-            10 => Some(Self::PublishWindow),
-            11 => Some(Self::ArmHead),
-            12 => Some(Self::SetVisible),
+            0 => Some(Self::HwGateAllow),
+            1 => Some(Self::AllocRootCaps),
+            2 => Some(Self::AssignSor),
+            3 => Some(Self::SinkPowerD0),
+            4 => Some(Self::DpCtrlTrain),
+            5 => Some(Self::ConfigStream),
+            6 => Some(Self::RegisterPushBuffers),
+            7 => Some(Self::AllocChannels),
+            8 => Some(Self::AllocIsoResources),
+            9 => Some(Self::ArmNotifiers),
+            10 => Some(Self::PublishCore),
+            11 => Some(Self::PublishWindow),
+            12 => Some(Self::ArmHead),
+            13 => Some(Self::SetVisible),
             _ => None,
         }
     }
@@ -113,9 +138,10 @@ impl ForwardStep {
     /// Resource holdings this step acquires (cleared by its undo step).
     pub const fn acquires(self) -> u32 {
         match self {
-            Self::AuxPowerD0 => Resource::AuxLinkPower.bit(),
-            Self::WriteLinkConfig => Resource::LinkConfig.bit(),
-            Self::TrainLink => Resource::TrainedLink.bit(),
+            Self::SinkPowerD0 => Resource::AuxLinkPower.bit(),
+            Self::AssignSor => Resource::LinkConfig.bit(),
+            Self::DpCtrlTrain => Resource::TrainedLink.bit(),
+            Self::ConfigStream => Resource::StreamConfig.bit(),
             Self::AllocRootCaps => Resource::RootCaps.bit(),
             Self::RegisterPushBuffers => Resource::PushBuffers.bit(),
             Self::AllocChannels => Resource::EvoChannels.bit(),
@@ -150,10 +176,12 @@ pub enum Resource {
     WindowPublished,
     HeadArmed,
     Visible,
+    /// `DP_CONFIG_STREAM` (0x731362) stream parameters.
+    StreamConfig,
 }
 
 impl Resource {
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 16;
     pub const fn bit(self) -> u32 {
         1u32 << self.index()
     }
@@ -174,6 +202,7 @@ impl Resource {
             Self::WindowPublished => 12,
             Self::HeadArmed => 13,
             Self::Visible => 14,
+            Self::StreamConfig => 15,
         }
     }
 }
@@ -201,12 +230,17 @@ pub enum UndoStep {
     BlankHead,
     ProveQuiesce,
     TeardownEvoChannels,
-    UnregisterPushBuffers,
+    /// Verify pushbuffer retirement proof, then release the pushbuffer
+    /// DMA. Sends NO RM control: X9 proved no open source ever sends a
+    /// pushbuffer unregister (formerly misnamed `UnregisterPushBuffers`;
+    /// id 21 kept stable for journal/klog continuity).
+    ReleasePushBuffers,
     FreeSurfacePin,
     FreeNotifierDma,
     FreeIsoCtxdma,
     FreeRootCaps,
     SorDpPowerDown,
+    ClearDpConfigStream,
     ClearLinkConfig,
     AuxPowerD3,
     ReturnGateDeny,
@@ -214,7 +248,7 @@ pub enum UndoStep {
 }
 
 impl UndoStep {
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 16;
 
     pub const fn id(self) -> u32 {
         match self {
@@ -223,12 +257,13 @@ impl UndoStep {
             Self::BlankHead => 18,
             Self::ProveQuiesce => 19,
             Self::TeardownEvoChannels => 20,
-            Self::UnregisterPushBuffers => 21,
+            Self::ReleasePushBuffers => 21,
             Self::FreeSurfacePin => 22,
             Self::FreeNotifierDma => 23,
             Self::FreeIsoCtxdma => 24,
             Self::FreeRootCaps => 25,
             Self::SorDpPowerDown => 26,
+            Self::ClearDpConfigStream => 31,
             Self::ClearLinkConfig => 27,
             Self::AuxPowerD3 => 28,
             Self::ReturnGateDeny => 29,
@@ -236,8 +271,8 @@ impl UndoStep {
         }
     }
 
-    /// Per-step time bound in ms. Sum over the full 15-step plan is
-    /// 2235 ms, leaving headroom inside the 5000 ms total budget for
+    /// Per-step time bound in ms. Sum over the full 16-step plan is
+    /// 2285 ms, leaving headroom inside the 5000 ms total budget for
     /// one slow RPC leg (see `docs/GATE5_ROLLBACK.md` budget table).
     pub const fn budget_ms(self) -> u64 {
         match self {
@@ -246,12 +281,13 @@ impl UndoStep {
             Self::BlankHead => 25,
             Self::ProveQuiesce => 250,
             Self::TeardownEvoChannels => 750,
-            Self::UnregisterPushBuffers => 400,
+            Self::ReleasePushBuffers => 400,
             Self::FreeSurfacePin => 100,
             Self::FreeNotifierDma => 100,
             Self::FreeIsoCtxdma => 100,
             Self::FreeRootCaps => 300,
             Self::SorDpPowerDown => 100,
+            Self::ClearDpConfigStream => 50,
             Self::ClearLinkConfig => 50,
             Self::AuxPowerD3 => 50,
             Self::ReturnGateDeny => 0,
@@ -292,12 +328,13 @@ impl UndoStep {
                     | Resource::CorePublished.bit()
                     | Resource::WindowPublished.bit()
             }
-            Self::UnregisterPushBuffers => Resource::PushBuffers.bit(),
+            Self::ReleasePushBuffers => Resource::PushBuffers.bit(),
             Self::FreeSurfacePin => Resource::SurfacePin.bit(),
             Self::FreeNotifierDma => Resource::NotifierDma.bit(),
             Self::FreeIsoCtxdma => Resource::IsoCtxdma.bit(),
             Self::FreeRootCaps => Resource::RootCaps.bit(),
             Self::SorDpPowerDown => Resource::TrainedLink.bit(),
+            Self::ClearDpConfigStream => Resource::StreamConfig.bit(),
             Self::ClearLinkConfig => Resource::LinkConfig.bit(),
             Self::AuxPowerD3 => Resource::AuxLinkPower.bit(),
             Self::ReturnGateDeny => Resource::GateInProgress.bit(),
@@ -391,7 +428,8 @@ impl UndoPlan {
 /// `ProveQuiesce` iff `PublishCore` ran (a PUT was attempted, so
 /// `evo_bringup::teardown` demands scanout quiescence). Then the
 /// release tiers in dependency order — channel teardown, pushbuffer
-/// unregister, ISO frees (surface pin, notifier DMA, ISO ctxdma),
+/// release (proof + DMA free, no RM control per X9), ISO frees
+/// (surface pin, notifier DMA, ISO ctxdma),
 /// root caps, then the link tail (SOR/DP power-down, link-config
 /// clear, AUX D3) — then `ReturnGateDeny` iff the gate latch was
 /// taken, then `SealJournal`. Tiers are reverse-forward except the
@@ -420,7 +458,7 @@ pub fn plan_undo(completed: u16) -> UndoPlan {
         plan.push_new(UndoStep::TeardownEvoChannels);
     }
     if done(completed, ForwardStep::RegisterPushBuffers) {
-        plan.push_new(UndoStep::UnregisterPushBuffers);
+        plan.push_new(UndoStep::ReleasePushBuffers);
     }
     if done(completed, ForwardStep::AllocIsoResources) {
         plan.push_new(UndoStep::FreeSurfacePin);
@@ -430,13 +468,16 @@ pub fn plan_undo(completed: u16) -> UndoPlan {
     if done(completed, ForwardStep::AllocRootCaps) {
         plan.push_new(UndoStep::FreeRootCaps);
     }
-    if done(completed, ForwardStep::TrainLink) {
+    if done(completed, ForwardStep::DpCtrlTrain) {
         plan.push_new(UndoStep::SorDpPowerDown);
     }
-    if done(completed, ForwardStep::WriteLinkConfig) {
+    if done(completed, ForwardStep::ConfigStream) {
+        plan.push_new(UndoStep::ClearDpConfigStream);
+    }
+    if done(completed, ForwardStep::AssignSor) {
         plan.push_new(UndoStep::ClearLinkConfig);
     }
-    if done(completed, ForwardStep::AuxPowerD0) {
+    if done(completed, ForwardStep::SinkPowerD0) {
         plan.push_new(UndoStep::AuxPowerD3);
     }
     if done(completed, ForwardStep::HwGateAllow) {
@@ -459,285 +500,24 @@ pub fn plan_budget_ms(plan: &UndoPlan) -> u64 {
     total
 }
 
-/// Binary journal capacity (entries). Worst case per attempt:
-/// 13 forward intents + 13 forward outcomes + 15 undo intents +
-/// 15 undo outcomes + 1 seal = 57, under the 64-entry cap.
-pub const JOURNAL_CAP: usize = 64;
-/// Bytes per encoded journal entry (see [`encode_journal`]).
-pub const JOURNAL_ENTRY_BYTES: usize = 16;
-/// Binary journal size in RAM: 64 x 16 B = 1024 B of nonpaged adapter
-/// context. It is structured state, not klog text, so the 16 KiB
-/// overwriting klog ring cannot evict the in-flight record.
-pub const JOURNAL_BYTES: usize = JOURNAL_CAP * JOURNAL_ENTRY_BYTES;
+/// Write-ahead journal types live in `gate5_journal` (tiny pure ring
+/// + byte layout + decoder); re-exported here for the rollback API.
+pub use super::gate5_journal::{
+    encode_journal, Gate5Journal, JournalEntry, JournalStatus, RollbackJournal, JOURNAL_BYTES,
+    JOURNAL_CAP, JOURNAL_ENTRY_BYTES,
+};
 /// Proposed klog text tag for rollback step outcomes (change-only).
 pub const KLOG_TAG_ROLLBACK: &[u8] = b"G5Rb";
 /// Proposed klog text tag for journal seal/checkpoint records.
 pub const KLOG_TAG_JOURNAL: &[u8] = b"G5Jnl";
 /// Proposed klog text tag for failure/hold records.
 pub const KLOG_TAG_FAILURE: &[u8] = b"G5Fail";
-/// Worst-case text klog records per attempt under the change-only
-/// rule: 15 undo outcomes (seal included) + 4 forward checkpoints
-/// = 19. At the `klog::record` line size (~52 B) that is ~1 KiB,
-/// ~6% of the 16 KiB ring — bounded no matter how often a step is
-/// retried inside one attempt (retries overwrite the same outcome).
-pub const MAX_KLOG_RECORDS: usize = 19;
-
-/// Journal entry status. `Intent` is write-ahead: it is recorded
-/// BEFORE the step runs, so a hang inside the step leaves an intent
-/// with no matching outcome — the bisected hung step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JournalStatus {
-    Intent,
-    Ok,
-    Failed,
-    SkippedBudget,
-    SkippedDependency,
-    Held,
-    SealedClean,
-    SealedLeaked,
-    SealedHeld,
-}
-
-impl JournalStatus {
-    pub const fn code(self) -> u32 {
-        match self {
-            Self::Intent => 0,
-            Self::Ok => 1,
-            Self::Failed => 2,
-            Self::SkippedBudget => 3,
-            Self::SkippedDependency => 4,
-            Self::Held => 5,
-            Self::SealedClean => 6,
-            Self::SealedLeaked => 7,
-            Self::SealedHeld => 8,
-        }
-    }
-}
-
-/// One binary journal entry (16 B encoded, see [`encode_journal`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct JournalEntry {
-    pub seq: u32,
-    pub step_id: u16,
-    pub status: JournalStatus,
-    pub elapsed_ms: u32,
-    pub detail: u32,
-}
-
-impl JournalEntry {
-    pub const fn new(
-        seq: u32,
-        step_id: u16,
-        status: JournalStatus,
-        elapsed_ms: u32,
-        detail: u32,
-    ) -> Self {
-        Self {
-            seq,
-            step_id,
-            status,
-            elapsed_ms,
-            detail,
-        }
-    }
-}
-
-/// Fixed ring journal living in nonpaged adapter context (KMD-owned;
-/// this pure model defines the format and the ring discipline).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RollbackJournal {
-    entries: [JournalEntry; JOURNAL_CAP],
-    head: usize,
-    total: u32,
-    sealed: Option<JournalStatus>,
-}
-
-impl RollbackJournal {
-    pub const fn new() -> Self {
-        Self {
-            entries: [JournalEntry::new(0, 0, JournalStatus::Intent, 0, 0); JOURNAL_CAP],
-            head: 0,
-            total: 0,
-            sealed: None,
-        }
-    }
-
-    /// Append one entry; returns its sequence number. After sealing,
-    /// further records are refused (returns `None`) so a sealed
-    /// attempt is immutable evidence.
-    pub fn record(
-        &mut self,
-        step_id: u16,
-        status: JournalStatus,
-        elapsed_ms: u32,
-        detail: u32,
-    ) -> Option<u32> {
-        if self.sealed.is_some() {
-            return None;
-        }
-        let seq = self.total;
-        let entry = JournalEntry::new(seq, step_id, status, elapsed_ms, detail);
-        let slot = self.entries.get_mut(self.head)?;
-        *slot = entry;
-        self.head = (self.head + 1) % JOURNAL_CAP;
-        self.total = self.total.saturating_add(1);
-        if matches!(
-            status,
-            JournalStatus::SealedClean | JournalStatus::SealedLeaked | JournalStatus::SealedHeld
-        ) {
-            self.sealed = Some(status);
-        }
-        Some(seq)
-    }
-
-    pub fn sealed(&self) -> Option<JournalStatus> {
-        self.sealed
-    }
-
-    pub const fn is_empty(&self) -> bool {
-        self.total == 0
-    }
-
-    /// Entries currently retained (<= cap; older ones were overwritten).
-    pub const fn len(&self) -> usize {
-        if self.total < JOURNAL_CAP as u32 {
-            self.total as usize
-        } else {
-            JOURNAL_CAP
-        }
-    }
-
-    /// Total entries ever written (ring wrap counter).
-    pub const fn total_written(&self) -> u32 {
-        self.total
-    }
-
-    /// Chronological entry `idx` (0 = oldest retained).
-    pub fn get(&self, idx: usize) -> Option<JournalEntry> {
-        if idx >= self.len() {
-            return None;
-        }
-        let start = if self.total < JOURNAL_CAP as u32 {
-            0
-        } else {
-            self.head
-        };
-        self.entries.get((start + idx) % JOURNAL_CAP).copied()
-    }
-
-    /// Newest Intent with no later outcome for the same step: the
-    /// step the attempt hung or died in. `None` when every intent
-    /// was closed (clean finish or no attempt started).
-    pub fn last_unclosed(&self) -> Option<JournalEntry> {
-        let mut i = self.len();
-        while i > 0 {
-            i -= 1;
-            let e = self.get(i)?;
-            if e.status == JournalStatus::Intent {
-                let mut j = i + 1;
-                let mut closed = false;
-                while j < self.len() {
-                    match self.get(j) {
-                        Some(later)
-                            if later.step_id == e.step_id
-                                && later.status != JournalStatus::Intent =>
-                        {
-                            closed = true;
-                        }
-                        _ => {}
-                    }
-                    j += 1;
-                }
-                if !closed {
-                    return Some(e);
-                }
-            }
-        }
-        None
-    }
-}
-
-impl Default for RollbackJournal {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Stable encoding: per entry `[seq u32 LE][step_id u16 LE]
-/// [status u8][reserved u8 = 0][elapsed_ms u32 LE][detail u32 LE]`,
-/// chronological order. Truncates cleanly at `out` capacity.
-pub fn encode_journal(journal: &RollbackJournal, out: &mut [u8]) -> usize {
-    let mut pos = 0usize;
-    let mut i = 0;
-    while i < journal.len() {
-        match journal.get(i) {
-            Some(e) => {
-                pos = push_u32(out, pos, e.seq);
-                pos = push_u16(out, pos, e.step_id);
-                pos = push_u8(out, pos, e.status.code() as u8);
-                pos = push_u8(out, pos, 0);
-                pos = push_u32(out, pos, e.elapsed_ms);
-                pos = push_u32(out, pos, e.detail);
-            }
-            None => break,
-        }
-        i += 1;
-    }
-    pos
-}
-
-fn push_u8(out: &mut [u8], pos: usize, v: u8) -> usize {
-    if pos >= out.len() {
-        return pos;
-    }
-    match out.get_mut(pos) {
-        Some(slot) => {
-            *slot = v;
-            pos + 1
-        }
-        None => pos,
-    }
-}
-
-fn push_u16(out: &mut [u8], pos: usize, v: u16) -> usize {
-    if pos.saturating_add(2) > out.len() {
-        return pos;
-    }
-    match out.get_mut(pos..pos + 2) {
-        Some(slot) => {
-            let b = v.to_le_bytes();
-            let mut i = 0;
-            while i < 2 {
-                if let (Some(d), Some(s)) = (slot.get_mut(i), b.get(i)) {
-                    *d = *s;
-                }
-                i += 1;
-            }
-            pos + 2
-        }
-        None => pos,
-    }
-}
-
-fn push_u32(out: &mut [u8], pos: usize, v: u32) -> usize {
-    if pos.saturating_add(4) > out.len() {
-        return pos;
-    }
-    match out.get_mut(pos..pos + 4) {
-        Some(slot) => {
-            let b = v.to_le_bytes();
-            let mut i = 0;
-            while i < 4 {
-                if let (Some(d), Some(s)) = (slot.get_mut(i), b.get(i)) {
-                    *d = *s;
-                }
-                i += 1;
-            }
-            pos + 4
-        }
-        None => pos,
-    }
-}
+/// Worst-case text klog records per attempt: 15 undo outcomes +
+/// 1 seal + 4 forward checkpoints x (intent + outcome) = 24. At the
+/// `klog::record` line size (~52 B) that is ~1.2 KiB, ~7% of the
+/// 16 KiB ring. Checkpoint intents exist so a hang bisects from the
+/// text ring alone when the binary dump is unavailable.
+pub const MAX_KLOG_RECORDS: usize = 24;
 
 /// KMD `klog::record(tag, a, b, c, d)` field mapping for one journal
 /// event (change-only rule in `docs/GATE5_ROLLBACK.md`):
@@ -802,7 +582,7 @@ pub struct RollbackConfig {
     /// Total budget in ms (`ROLLBACK_BUDGET_MS` by default).
     pub budget_ms: u64,
     /// `evo_bringup` verified-retirement proof for pushbuffers.
-    /// When false and pushbuffers are registered, unregistering is
+    /// When false and pushbuffers are registered, release is
     /// `ResetRequired` (Held) — mirrors `evo_bringup::unwind`.
     pub verified_pushbuffer_retirement: bool,
     pub fault: RollbackFault,
@@ -926,7 +706,7 @@ fn terminal_for(held: u32, leaked: u32) -> Terminal {
 fn depends_on_channels_freed(step: UndoStep) -> bool {
     matches!(
         step,
-        UndoStep::UnregisterPushBuffers
+        UndoStep::ReleasePushBuffers
             | UndoStep::FreeSurfacePin
             | UndoStep::FreeNotifierDma
             | UndoStep::FreeIsoCtxdma
@@ -942,6 +722,7 @@ fn depends_on_quiesce(step: UndoStep) -> bool {
         step,
         UndoStep::TeardownEvoChannels
             | UndoStep::SorDpPowerDown
+            | UndoStep::ClearDpConfigStream
             | UndoStep::ClearLinkConfig
             | UndoStep::AuxPowerD3
     )
@@ -1031,6 +812,7 @@ pub fn simulate_rollback(
             let phase = if matches!(
                 step,
                 UndoStep::SorDpPowerDown
+                    | UndoStep::ClearDpConfigStream
                     | UndoStep::ClearLinkConfig
                     | UndoStep::AuxPowerD3
                     | UndoStep::BlankHead
@@ -1056,7 +838,7 @@ pub fn simulate_rollback(
         } else if budget_decision == StopDecision::SkipTeardown {
             StepOutcome::SkippedBudget
         } else if (step == UndoStep::ProveQuiesce && cfg.fault == RollbackFault::QuiesceNeverProves)
-            || (step == UndoStep::UnregisterPushBuffers
+            || (step == UndoStep::ReleasePushBuffers
                 && !cfg.verified_pushbuffer_retirement
                 && done(mask, ForwardStep::RegisterPushBuffers))
             || cfg.fault == RollbackFault::FailStep(step)
@@ -1075,7 +857,7 @@ pub fn simulate_rollback(
         let journal_status = match outcome {
             StepOutcome::Ok => JournalStatus::Ok,
             StepOutcome::Failed => {
-                if step == UndoStep::ProveQuiesce || step == UndoStep::UnregisterPushBuffers {
+                if step == UndoStep::ProveQuiesce || step == UndoStep::ReleasePushBuffers {
                     JournalStatus::Held
                 } else {
                     JournalStatus::Failed
@@ -1120,7 +902,7 @@ pub fn simulate_rollback(
                     UndoStep::BlankHead
                     | UndoStep::ProveQuiesce
                     | UndoStep::TeardownEvoChannels
-                    | UndoStep::UnregisterPushBuffers => {
+                    | UndoStep::ReleasePushBuffers => {
                         if step == UndoStep::BlankHead || step == UndoStep::ProveQuiesce {
                             quiesced = false;
                         }

@@ -1,10 +1,23 @@
 use nv_win_core::gpu::display::{
+    evo_channel_model::{IsoCtxDma, NotifierCtxDma, DMA_ACCESS_RDWR, DMA_TARGET_VRAM},
     evo_core::{DpRate, FirstModeError, TrainedDpLink},
     evo_method_stream::{
-        encode_1080p60, updates_finished, BuildError, DpProtocol, FirstModeset, LinearXrgb,
-        NotifierSlot, Route, WindowOwnership, CORE_DWORDS, OWNER_DWORDS, WINDOW_DWORDS,
+        clear_core_notifier, encode_1080p60, updates_finished, BuildError, DpProtocol,
+        FirstModeset, NotifierSlot, Route, WindowOwnership, CORE_DWORDS, OWNER_DWORDS,
+        WINDOW_DWORDS,
     },
-    evo_notifier::{arm_notifier, NotifierError},
+    evo_notifier::{arm_notifier, NotifierError, NotifierStatus},
+    evo_update_sequence::{
+        Event, SequenceError, Step, SupervisorBackend, SupervisorStage, UpdateSequence,
+    },
+    present_model::{
+        program_iso_for_scanout, IsoProgram, PresentError, PresentFormat, ScanoutError,
+    },
+};
+
+use nv_win_core::gpu::vram_vaspace_model::{
+    AllocationHandle, PhysicalSegmentKind, ScanoutAlloc, ScanoutArch, ScanoutGeometry,
+    ScanoutLayout,
 };
 
 const CONFIG: FirstModeset = FirstModeset {
@@ -20,17 +33,37 @@ const CONFIG: FirstModeset = FirstModeset {
         rate: DpRate::Hbr3,
         lanes: 4,
     },
-    surface: LinearXrgb {
-        context_dma: 0x1234,
-        byte_offset: 0x20_0000,
-        pitch_bytes: 7680,
+    surface: IsoProgram {
+        ctx_dma: 0x1234,
+        offset_units: 0x2000,
+        pitch_units: 120,
+        format: 0xe6,
+    },
+    surface_dma: IsoCtxDma {
+        handle: 0x1234,
+        target: DMA_TARGET_VRAM,
+        access: DMA_ACCESS_RDWR,
+        start: 0,
+        limit: 0x3fff_ffff,
     },
     core_notifier: NotifierSlot {
-        context_dma: 0x2345,
+        dma: NotifierCtxDma {
+            handle: 0x2345,
+            target: DMA_TARGET_VRAM,
+            access: DMA_ACCESS_RDWR,
+            start: 0x4000,
+            limit: 0x4fff,
+        },
         record_index: 2,
     },
     window_notifier: NotifierSlot {
-        context_dma: 0x3456,
+        dma: NotifierCtxDma {
+            handle: 0x3456,
+            target: DMA_TARGET_VRAM,
+            access: DMA_ACCESS_RDWR,
+            start: 0x5000,
+            limit: 0x5fff,
+        },
         record_index: 3,
     },
 };
@@ -79,7 +112,7 @@ fn golden_c67d_and_c67e_from_open_class_headers() {
     assert_eq!(owner, [
         0x0004_1000, 0x0000_0000, // WINDOW_SET_CONTROL, owner head 0
         0x0004_0208, 0x0000_2345,
-        0x0004_020c, 0x0000_1020, // write, record 2, notify enabled
+        0x0004_020c, 0x0000_1021, // write-awaken, record 2, notify enabled
         0x0004_0218, 0x0000_0000,
         0x0004_021c, 0x0000_0000, // ownership update has no Window interlock
         0x0004_0200, 0x0000_0001,
@@ -119,7 +152,7 @@ fn golden_c67d_and_c67e_from_open_class_headers() {
         0x0004_100c, 0x0400_0400,
         0x0004_1010, 0x0010_0796, // 1942 max fetch, two taps
         0x0004_0208, 0x0000_2345,
-        0x0004_020c, 0x0000_1020,
+        0x0004_020c, 0x0000_1021,
         0x0004_0218, 0x0000_0000,
         0x0004_021c, 0x0000_0001,
         0x0004_0200, 0x0000_0001,
@@ -177,8 +210,8 @@ fn indexed_route_uses_dp_b_and_the_requested_window_bit() {
             window_ownership: WindowOwnership::AssignedToHead,
             ..CONFIG.route
         },
-        surface: LinearXrgb {
-            byte_offset: 0,
+        surface: IsoProgram {
+            offset_units: 0,
             ..CONFIG.surface
         },
         ..CONFIG
@@ -232,7 +265,7 @@ fn rejected_inputs_leave_every_destination_untouched() {
         Err(BuildError::InvalidRoute),
     );
     config = CONFIG;
-    config.surface.byte_offset += 1;
+    config.surface.offset_units += 1;
     assert_eq!(
         encode_1080p60(&config, &edid, &mut owner, &mut core, &mut window),
         Err(BuildError::InvalidSurface),
@@ -340,5 +373,229 @@ fn indexed_methods_and_interlocks_match_open_header_formulas() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn allocation_dma_bindings_feed_the_same_window_words() {
+    let handle = AllocationHandle {
+        id: 1,
+        kind: PhysicalSegmentKind::VramInvisible,
+        base: 0x20_0000,
+        size: 7680 * 1080,
+        pinned: true,
+        evictable: false,
+    };
+    let mut allocation = ScanoutAlloc::bind(
+        ScanoutArch::Ampere,
+        &handle,
+        ScanoutGeometry {
+            width: 1920,
+            height: 1080,
+            bytes_per_pixel: 4,
+            pitch_bytes: 7680,
+            layout: ScanoutLayout::Pitch,
+        },
+    )
+    .unwrap();
+    let end = handle.base + handle.size - 1;
+    let surface = |allocation: &ScanoutAlloc, dma: &IsoCtxDma| {
+        program_iso_for_scanout(allocation, dma, PresentFormat::X8R8G8B8)
+    };
+    assert_eq!(
+        surface(&allocation, &CONFIG.surface_dma),
+        Err(ScanoutError::NotResident)
+    );
+    allocation.set_resident(true);
+    let short_dma = IsoCtxDma {
+        limit: end - 1,
+        ..CONFIG.surface_dma
+    };
+    assert_eq!(
+        surface(&allocation, &short_dma),
+        Err(ScanoutError::Present(PresentError::NullAddress))
+    );
+    let surface = surface(&allocation, &CONFIG.surface_dma).unwrap();
+    assert_eq!(surface, CONFIG.surface);
+
+    let core = NotifierSlot::from_dma_range(CONFIG.core_notifier.dma, 0x4020).unwrap();
+    let win = NotifierSlot::from_dma_range(CONFIG.window_notifier.dma, 0x5030).unwrap();
+    assert_eq!(core, CONFIG.core_notifier);
+    assert_eq!(win, CONFIG.window_notifier);
+    assert_eq!(
+        NotifierSlot::from_dma_range(
+            NotifierCtxDma {
+                limit: 0x6000,
+                ..CONFIG.core_notifier.dma
+            },
+            0x5000
+        ),
+        None
+    );
+    assert_eq!(
+        NotifierSlot::from_dma_range(
+            NotifierCtxDma {
+                limit: 0x402e,
+                ..CONFIG.core_notifier.dma
+            },
+            0x4020
+        ),
+        None
+    );
+    assert_eq!(
+        NotifierSlot::from_dma_range(CONFIG.core_notifier.dma, 0x4021),
+        None
+    );
+    assert_eq!(
+        NotifierSlot::from_dma_range(CONFIG.core_notifier.dma, 0x4ff0)
+            .unwrap()
+            .record_index,
+        255
+    );
+
+    let config = FirstModeset {
+        surface,
+        core_notifier: core,
+        window_notifier: win,
+        ..CONFIG
+    };
+    let mut owner = [0; OWNER_DWORDS];
+    let mut core = [0; CORE_DWORDS];
+    let mut window = [0; WINDOW_DWORDS];
+    encode_1080p60(
+        &config,
+        &edid_1080p60(0x1e),
+        &mut owner,
+        &mut core,
+        &mut window,
+    )
+    .unwrap();
+    assert_eq!(
+        &window[12..20],
+        &[0x4022c, 0xe6, 0x40230, 120, 0x40240, 0x1234, 0x40260, 0x2000]
+    );
+}
+
+#[test]
+fn nvkms_full_rm_waits_for_core_after_both_kicks_and_before_dp_post() {
+    use Event::*;
+    use Step::*;
+    let mut seq = UpdateSequence::new(WindowOwnership::Unassigned, SupervisorBackend::RmInternal);
+    assert_eq!(seq.step(), ArmOwnershipNotifier);
+    assert_eq!(seq.observe(ActionSucceeded), Ok(PublishOwnershipUpdate));
+    assert_eq!(seq.observe(ActionSucceeded), Ok(WaitOwnershipNotifier));
+    assert_eq!(
+        seq.observe(CoreNotifier(NotifierStatus::Begun)),
+        Ok(WaitOwnershipNotifier)
+    );
+    assert_eq!(
+        seq.observe(CoreNotifier(NotifierStatus::Finished)),
+        Ok(ClearOwnershipNotifier)
+    );
+    assert_eq!(clear_core_notifier(), [0x40208, 0, 0x4020c, 0]);
+    for step in [
+        VerifyOwnership,
+        PrepareDpStream,
+        ArmPairNotifiers,
+        PublishCoreUpdate,
+        PublishWindowUpdate,
+    ] {
+        assert_eq!(seq.observe(ActionSucceeded), Ok(step));
+    }
+    assert_eq!(
+        seq.observe(CoreNotifier(NotifierStatus::Finished)),
+        Err(SequenceError::UnexpectedEvent)
+    );
+    assert_eq!(seq.observe(ActionSucceeded), Ok(WaitCoreNotifier));
+    assert_eq!(
+        seq.observe(SupervisorHandled(SupervisorStage::Sv1)),
+        Err(SequenceError::UnexpectedEvent)
+    );
+    assert_eq!(
+        seq.observe(CoreNotifier(NotifierStatus::NotBegun)),
+        Ok(WaitCoreNotifier)
+    );
+    assert_eq!(
+        seq.observe(CoreNotifier(NotifierStatus::Finished)),
+        Ok(ClearCoreNotifier)
+    );
+    assert_eq!(seq.observe(ActionSucceeded), Ok(FinishDpStream));
+    assert_eq!(seq.observe(ActionSucceeded), Ok(WaitWindowNotifier));
+    assert_eq!(
+        seq.observe(WindowNotifier(NotifierStatus::Begun)),
+        Ok(WaitWindowNotifier)
+    );
+    assert_eq!(
+        seq.observe(WindowNotifier(NotifierStatus::Finished)),
+        Ok(VerifyScanout)
+    );
+    assert_eq!(seq.observe(ActionSucceeded), Ok(Complete));
+    assert_eq!(seq.observe(Timeout), Err(SequenceError::UnexpectedEvent));
+}
+
+#[test]
+fn nouveau_direct_observes_sv1_sv2_sv3_with_core_completion_on_either_side() {
+    use Event::*;
+    use Step::*;
+    use SupervisorStage::*;
+    for notifier_before_sv3 in [false, true] {
+        let mut seq = UpdateSequence::new(
+            WindowOwnership::AssignedToHead,
+            SupervisorBackend::NouveauDirect,
+        );
+        assert_eq!(seq.expected_supervisor(), None);
+        for step in [ArmPairNotifiers, PublishCoreUpdate, PublishWindowUpdate] {
+            assert_eq!(seq.observe(ActionSucceeded), Ok(step));
+        }
+        assert_eq!(
+            seq.observe(SupervisorHandled(Sv2)),
+            Err(SequenceError::UnexpectedEvent)
+        );
+        assert_eq!(seq.observe(SupervisorHandled(Sv1)), Ok(PublishWindowUpdate));
+        assert_eq!(seq.observe(ActionSucceeded), Ok(WaitCoreNotifier));
+        assert_eq!(
+            seq.observe(SupervisorHandled(Sv1)),
+            Err(SequenceError::UnexpectedEvent)
+        );
+        assert_eq!(seq.observe(SupervisorHandled(Sv2)), Ok(WaitCoreNotifier));
+        let core_done = CoreNotifier(NotifierStatus::Finished);
+        let sv3_done = SupervisorHandled(Sv3);
+        let (first, second) = if notifier_before_sv3 {
+            (core_done, sv3_done)
+        } else {
+            (sv3_done, core_done)
+        };
+        assert_eq!(seq.observe(first), Ok(WaitCoreNotifier));
+        assert_eq!(seq.observe(second), Ok(ClearCoreNotifier));
+        assert_eq!(seq.expected_supervisor(), None);
+    }
+}
+
+#[test]
+fn timeout_after_possible_put_holds_dma_and_never_advances_to_success() {
+    use Event::*;
+    use Step::*;
+    let make = || {
+        UpdateSequence::new(
+            WindowOwnership::AssignedToHead,
+            SupervisorBackend::RmInternal,
+        )
+    };
+    let mut seq = make();
+    assert_eq!(seq.observe(Timeout), Ok(Failed));
+    assert_eq!(
+        seq.observe(ActionSucceeded),
+        Err(SequenceError::UnexpectedEvent)
+    );
+    for successful_actions in 2..=4 {
+        let mut seq = make();
+        for _ in 0..successful_actions {
+            seq.observe(ActionSucceeded).unwrap();
+        }
+        assert_eq!(seq.observe(Timeout), Ok(HoldForQuiescence));
+        assert_eq!(
+            seq.observe(CoreNotifier(NotifierStatus::Finished)),
+            Err(SequenceError::UnexpectedEvent)
+        );
     }
 }

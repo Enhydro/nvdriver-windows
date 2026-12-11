@@ -29,8 +29,9 @@ use std::collections::BTreeMap;
 use nv_win_core::gpu::gmmu_ga10x::EntryWrite;
 use nv_win_core::gpu::gmmu_v1_model::{
     decode_dual_pde_v1, decode_pte_v1, encode_dual_pde_v1, encode_pte_v1, Gm107PageTableBuilder,
-    V1DualPde, V1Error, V1MapAttr, V1PageSize, V1PdeAperture, V1PdeHalf, V1Pte, V1PteAperture,
-    V1WalkLeaf, V1_MIN_ARENA_WORDS, V1_PGD_ENTRIES, V1_SPT_ENTRIES, V1_VA_LIMIT,
+    V1DualPde, V1Error, V1Family, V1MapAttr, V1PageSize, V1PdeAperture, V1PdeHalf, V1Pte,
+    V1PteAperture, V1WalkLeaf, V1_MIN_ARENA_WORDS, V1_MIN_ARENA_WORDS_DESC16, V1_PGD_ENTRIES,
+    V1_SPT_ENTRIES, V1_VA_LIMIT,
 };
 
 /// Tiny deterministic xorshift64 PRNG (fixed seeds; no external crates).
@@ -478,6 +479,7 @@ struct ModelPage {
 }
 
 struct BuilderModel {
+    family: V1Family,
     page_size: V1PageSize,
     pages: BTreeMap<u64, ModelPage>,
     /// pgd index -> table base word, for this run's page size.
@@ -487,25 +489,37 @@ struct BuilderModel {
 }
 
 impl BuilderModel {
-    fn new(page_size: V1PageSize, arena_words: usize) -> Self {
+    fn new(family: V1Family, page_size: V1PageSize, arena_words: usize) -> Self {
         Self {
+            family,
             page_size,
             pages: BTreeMap::new(),
             table_base: BTreeMap::new(),
-            next_free_word: 16384,
+            next_free_word: 2 * family.pgd_entries(),
             arena_words,
         }
     }
     fn table_words(&self) -> usize {
         match self.page_size {
-            V1PageSize::K4 => 2 * V1_SPT_ENTRIES,
-            V1PageSize::K64 => 2 * 1024,
+            V1PageSize::K4 => 2 * self.family.spt_entries(),
+            V1PageSize::K64 | V1PageSize::K128 => 2 * 1024,
         }
     }
 }
 
-fn pgd_index(va: u64) -> usize {
-    ((va >> 27) & 0x1fff) as usize
+fn pgd_index(va: u64, family: V1Family) -> usize {
+    match family {
+        V1Family::Desc16 => ((va >> 26) & 0x3fff) as usize,
+        V1Family::Desc17 => ((va >> 27) & 0x1fff) as usize,
+    }
+}
+
+fn fuzz_pte_index(va: u64, family: V1Family, page_size: V1PageSize) -> usize {
+    match (family, page_size) {
+        (_, V1PageSize::K4) => ((va >> 12) & (family.spt_entries() - 1) as u64) as usize,
+        (V1Family::Desc16, _) => ((va >> 16) & 0x3ff) as usize,
+        (V1Family::Desc17, _) => ((va >> 17) & 0x3ff) as usize,
+    }
 }
 
 /// Semantic atomicity check usable while the builder borrows the
@@ -528,20 +542,19 @@ fn assert_model_walks(b: &Gm107PageTableBuilder<'_>, model: &BuilderModel) {
 fn fuzz_gmmu_v1_builder_map_walk_unmap_vs_model() {
     let mut rng = XorShift::new(0x4444_0003);
     for run in 0..6 {
-        let page_size = if run % 2 == 0 {
-            V1PageSize::K4
-        } else {
-            V1PageSize::K64
+        // Family-locked (family, big-page) pairs: big pages only map on
+        // their native family (Desc16/K64, Desc17/K128).
+        let (family, page_size) = match run % 3 {
+            0 => (V1Family::Desc17, V1PageSize::K4),
+            1 => (V1Family::Desc16, V1PageSize::K64),
+            _ => (V1Family::Desc17, V1PageSize::K128),
         };
         let ps = page_size.bytes();
-        let arena_words = match page_size {
-            V1PageSize::K4 => V1_MIN_ARENA_WORDS + 2 * V1_SPT_ENTRIES,
-            V1PageSize::K64 => V1_MIN_ARENA_WORDS + 8192,
-        };
+        let arena_words = family.min_arena_words() + 2 * family.spt_entries();
         let mut arena = vec![0x5a5a_5a5a_5a5a_5a5a; arena_words];
         let base_pa = 0x2_0000_0000u64;
-        let mut b = Gm107PageTableBuilder::new(&mut arena, base_pa).unwrap();
-        let mut model = BuilderModel::new(page_size, arena_words);
+        let mut b = Gm107PageTableBuilder::new_with_family(&mut arena, base_pa, family).unwrap();
+        let mut model = BuilderModel::new(family, page_size, arena_words);
         let sentinel = EntryWrite {
             offset: u64::MAX,
             value: u64::MAX,
@@ -549,8 +562,8 @@ fn fuzz_gmmu_v1_builder_map_walk_unmap_vs_model() {
 
         // VA bases: pgd 0, pgd 1, end-of-pgd0/pgd1 boundaries, and
         // just below the VA limit (crossing attempts).
-        let va_bases: Vec<u64> = match page_size {
-            V1PageSize::K4 => vec![
+        let va_bases: Vec<u64> = match (family, page_size) {
+            (V1Family::Desc17, V1PageSize::K4) => vec![
                 0,
                 10 * ps,
                 1 << 27,
@@ -559,12 +572,19 @@ fn fuzz_gmmu_v1_builder_map_walk_unmap_vs_model() {
                 (1 << 27) + (V1_SPT_ENTRIES as u64 - 1) * ps,
                 V1_VA_LIMIT - ps,
             ],
-            // K64 note: this builder's LPT has 1024 entries (64 MiB
-            // per PGD entry); lpt_index drops VA bit 26, so K64 VAs
-            // in the upper half of a PGD entry alias the lower half.
-            // Bases stay within idx <= 1023 (pre-existing limitation,
-            // outside the P-Pi-05 fixes).
-            V1PageSize::K64 => vec![
+            // Desc16/K64: PGD entries cover 64 MiB (SPT 14 + LPT 10);
+            // the full LPT range is addressable, no aliasing.
+            (V1Family::Desc16, V1PageSize::K64) => vec![
+                0,
+                5 * ps,
+                1 << 26,
+                (1016) * ps,
+                (1 << 26) + 1016 * ps,
+                V1_VA_LIMIT - ps,
+            ],
+            // Desc17/K128: PGD entries cover 128 MiB (SPT 15 + LPT 10);
+            // the full LPT range is addressable, no aliasing.
+            _ => vec![
                 0,
                 5 * ps,
                 1 << 27,
@@ -627,8 +647,8 @@ fn fuzz_gmmu_v1_builder_map_walk_unmap_vs_model() {
                             // Dry-run arena accounting (per new PGD table).
                             let mut sim_next = model.next_free_word;
                             let mut arena_err = None;
-                            let mut pgd = pgd_index(mva);
-                            let last = pgd_index(mva + size - 1);
+                            let mut pgd = pgd_index(mva, family);
+                            let last = pgd_index(mva + size - 1, family);
                             while pgd <= last {
                                 if !model.table_base.contains_key(&pgd) {
                                     sim_next = (sim_next + 511) & !511;
@@ -675,7 +695,7 @@ fn fuzz_gmmu_v1_builder_map_walk_unmap_vs_model() {
                         for i in 0..pages {
                             let cur_va = mva + i * ps;
                             let cur_pa = pa + i * ps;
-                            let pgd = pgd_index(cur_va);
+                            let pgd = pgd_index(cur_va, family);
                             let base_word = match sim_bases.get(&pgd) {
                                 Some(&bw) => bw,
                                 None => {
@@ -701,7 +721,7 @@ fn fuzz_gmmu_v1_builder_map_walk_unmap_vs_model() {
                                             false,
                                         )
                                         .unwrap(),
-                                        V1PageSize::K64 => encode_pde_oracle(
+                                        V1PageSize::K64 | V1PageSize::K128 => encode_pde_oracle(
                                             V1DualPde {
                                                 big: created,
                                                 small: V1PdeHalf::empty(),
@@ -721,10 +741,7 @@ fn fuzz_gmmu_v1_builder_map_walk_unmap_vs_model() {
                                     bw
                                 }
                             };
-                            let pte_idx = match page_size {
-                                V1PageSize::K4 => ((cur_va >> 12) & 0x7fff) as usize,
-                                V1PageSize::K64 => ((cur_va >> 16) & 0x3ff) as usize,
-                            };
+                            let pte_idx = fuzz_pte_index(cur_va, family, page_size);
                             let exp_pte = V1Pte {
                                 valid: true,
                                 aperture: attr.aperture,
@@ -1053,9 +1070,11 @@ fn gmmu_v1_builder_overlap_arena_and_buffer_oracle() {
 
 #[test]
 fn gmmu_v1_builder_k64_round_trip_oracle() {
+    // K64 big pages only map on Desc16.
     let attr = V1MapAttr::sysmem(V1PageSize::K64);
-    let mut arena = vec![0u64; V1_MIN_ARENA_WORDS + 4096];
-    let mut b = Gm107PageTableBuilder::new(&mut arena, 0x4_0000_0000).unwrap();
+    let mut arena = vec![0u64; V1_MIN_ARENA_WORDS_DESC16 + 4096];
+    let mut b = Gm107PageTableBuilder::new_with_family(&mut arena, 0x4_0000_0000, V1Family::Desc16)
+        .unwrap();
     let mut out = [EntryWrite {
         offset: 0,
         value: 0,

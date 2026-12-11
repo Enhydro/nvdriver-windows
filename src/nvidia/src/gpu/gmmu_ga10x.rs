@@ -53,7 +53,8 @@ pub const PTE_64K_ENTRY_COUNT: usize = 32;
 pub const PTE_4K_ENTRY_COUNT: usize = 512;
 
 // ---------------------------------------------------------------------------
-// NV_MMU_VER2_PTE bitfields (tu102/dev_mmu.h:601-639)
+// NV_MMU_VER2_PTE bitfields (gp100/dev_mmu.h:120-157; Turing delta
+// tu102/dev_mmu.h:116-118; word construction vmmgp100.c:488-495)
 // ---------------------------------------------------------------------------
 pub const PTE_VALID_BIT: u32 = 0; // 0:0
 pub const PTE_APERTURE_SHIFT: u32 = 1; // 2:1
@@ -69,6 +70,9 @@ pub const PTE_ADDRESS_SYS_MASK: u64 = (1u64 << 46) - 1; // 53:8 (46 bits)
 pub const PTE_ADDRESS_VID_MASK: u64 = (1u64 << 25) - 1; // 32:8 (25 bits, PA[36:12])
 pub const PTE_ADDRESS_VID_PEER_SHIFT: u32 = 33; // 35:33
 pub const PTE_ADDRESS_VID_PEER_MASK: u64 = 0x7;
+// Turing+ widens COMPTAGLINE to 20 bits (55:36, tu102/dev_mmu.h:117);
+// Pascal is 18 bits (53:36, gp100/dev_mmu.h:149). This module targets
+// GA10x, so the 20-bit width applies.
 pub const PTE_COMPTAGLINE_SHIFT: u32 = 36; // 55:36 (20 bits)
 pub const PTE_COMPTAGLINE_MASK: u64 = (1u64 << 20) - 1;
 pub const PTE_KIND_SHIFT: u32 = 56; // 63:56 (8 bits)
@@ -79,7 +83,10 @@ pub const VID_PA_37_LIMIT: u64 = 1u64 << 37;
 /// Maximum 58-bit system physical address representable in `ADDRESS_SYS` (`53:8`).
 pub const SYS_PA_58_LIMIT: u64 = 1u64 << 58;
 
-// PTE kind constants (tu102/dev_mmu.h:97-112, ga100/dev_mmu.h:96-98)
+// PTE kind values from the v1-format enum (tu102/dev_mmu.h:96-112); NVIDIA's
+// own UVM writes GENERIC_MEMORY into VER2 PTE KIND 63:56
+// (uvm_turing_mmu.c:313-314). VER2 adds compressed kinds (e.g. C32/C64 at
+// gp100/dev_mmu.h:152-155) that need GSP-RM compbits: UNVERIFIED here.
 pub const PTE_KIND_PITCH: u8 = 0x00;
 pub const PTE_KIND_Z16: u8 = 0x01;
 pub const PTE_KIND_S8: u8 = 0x02;
@@ -93,13 +100,20 @@ pub const PTE_KIND_GENERIC_MEMORY_COMPRESSIBLE_DISABLE_PLC: u8 = 0x09;
 pub const PTE_KIND_SMSKED_MESSAGE: u8 = 0x0F;
 
 // ---------------------------------------------------------------------------
-// NV_MMU_VER2_PDE & NV_MMU_VER2_DUAL_PDE bitfields (tu102/dev_mmu.h:534-600)
+// NV_MMU_VER2_PDE (gp100/dev_mmu.h:113-119) & NV_MMU_VER2_DUAL_PDE
+// (gp100/dev_mmu.h:98-112) bitfields; per-half word construction and
+// host-table VOL follow gp100_vmm_pde (vmmgp100.c:237-252)
 // ---------------------------------------------------------------------------
 pub const PDE_IS_PTE_BIT: u32 = 0; // 0:0 (0 = PDE, 1 = PTE)
 pub const PDE_APERTURE_SHIFT: u32 = 1; // 2:1
 pub const PDE_APERTURE_MASK: u64 = 0x3;
 pub const PDE_VOL_BIT: u32 = 3; // 3:3
-pub const PDE_NO_ATS_BIT: u32 = 5; // 5:5
+                                // Bit 5: VER2 headers leave it unnamed. Nouveau sets it as PRIV on
+                                // leaf-invalid entries (VALID_FALSE + PRIV = ignore SPTEs,
+                                // vmmgp100.c:200-203) and never sets it on directory PDEs. Rubin defines
+                                // this bit as NO_ATS (gr100/dev_mmu.h:134,161) — out of scope for GA10x,
+                                // so the GA10x name is PRIV, never NO_ATS.
+pub const PDE_PRIV_BIT: u32 = 5; // 5:5
 pub const PDE_ADDRESS_SHIFT: u32 = 12; // 4 KiB-aligned single PDE / small half
 pub const PDE_ADDRESS_FIELD_SHIFT: u32 = 8; // 53:8 sys / 32:8 vid
 pub const PDE_ADDRESS_SYS_MASK: u64 = (1u64 << 46) - 1;
@@ -177,7 +191,7 @@ impl PageSize {
     }
 }
 
-/// Leaf PTE aperture (`NV_MMU_VER2_PTE_APERTURE_*`, `tu102/dev_mmu.h:605-609`).
+/// Leaf PTE aperture (`NV_MMU_VER2_PTE_APERTURE_*`, `gp100/dev_mmu.h:123`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PteAperture {
     Video,
@@ -203,7 +217,8 @@ impl PteAperture {
     }
 }
 
-/// PDE aperture (`NV_MMU_VER2_PDE_APERTURE_*`, `tu102/dev_mmu.h:544-548`).
+/// PDE aperture (`NV_MMU_VER2_PDE_APERTURE`, `gp100/dev_mmu.h:115`; dual halves
+/// `NV_MMU_VER2_DUAL_PDE_APERTURE_BIG/SMALL`, `gp100/dev_mmu.h:98,105`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PdeAperture {
     Invalid,
@@ -241,7 +256,7 @@ impl PdeAperture {
     }
 }
 
-/// GA10x MMU v2 leaf PTE (`NV_MMU_VER2_PTE`, `tu102/dev_mmu.h:601-639`).
+/// GA10x MMU v2 leaf PTE (`NV_MMU_VER2_PTE`, `gp100/dev_mmu.h:120-157`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PteV2 {
     pub valid: bool,
@@ -268,7 +283,7 @@ impl PteV2 {
     }
 }
 
-/// Encodes a GA10x MMU v2 leaf PTE (`tu102/dev_mmu.h:601-639`).
+/// Encodes a GA10x MMU v2 leaf PTE (`gp100/dev_mmu.h:120-157`).
 pub fn encode_pte_v2(pte: PteV2, page_size: PageSize) -> Result<u64, GmmuError> {
     if (pte.address & page_size.align_mask()) != 0 {
         return Err(GmmuError::Alignment);
@@ -316,7 +331,7 @@ pub fn encode_pte_v2(pte: PteV2, page_size: PageSize) -> Result<u64, GmmuError> 
     Ok(raw)
 }
 
-/// Decodes a 64-bit GA10x MMU v2 leaf PTE (`tu102/dev_mmu.h:601-639`).
+/// Decodes a 64-bit GA10x MMU v2 leaf PTE (`gp100/dev_mmu.h:120-157`).
 pub fn decode_pte_v2(raw: u64) -> PteV2 {
     let valid = (raw & (1u64 << PTE_VALID_BIT)) != 0;
     let ap_bits = (raw >> PTE_APERTURE_SHIFT) & PTE_APERTURE_MASK;
@@ -354,12 +369,15 @@ pub fn decode_pte_v2(raw: u64) -> PteV2 {
     }
 }
 
-/// Single 8-byte PDE for `PDE3`, `PDE2`, or `PDE1` (`NV_MMU_VER2_PDE`, `tu102/dev_mmu.h:534-560`).
+/// Single 8-byte PDE for `PDE3`, `PDE2`, or `PDE1` (`NV_MMU_VER2_PDE`,
+/// `gp100/dev_mmu.h:113-119`; host tables carry VOL, `vmmgp100.c:237-252`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SinglePdeV2 {
     pub aperture: PdeAperture,
     pub volatile_bit: bool,
-    pub no_ats: bool,
+    /// Bit 5: PRIV leaf-ignore marker per nouveau (`vmmgp100.c:200-203`);
+    /// never set by the builder (reserved on directory PDEs).
+    pub priv_bit: bool,
     pub address: u64,
 }
 
@@ -390,7 +408,7 @@ pub fn encode_single_pde_v2(pde: SinglePdeV2) -> Result<u64, GmmuError> {
 
     Ok((pde.aperture.encode_bits() << PDE_APERTURE_SHIFT)
         | (u64::from(pde.volatile_bit) << PDE_VOL_BIT)
-        | (u64::from(pde.no_ats) << PDE_NO_ATS_BIT)
+        | (u64::from(pde.priv_bit) << PDE_PRIV_BIT)
         | addr_bits)
 }
 
@@ -411,7 +429,7 @@ pub fn decode_single_pde_v2(raw: u64) -> Result<SinglePdeV2, GmmuError> {
     Ok(SinglePdeV2 {
         aperture,
         volatile_bit: (raw & (1u64 << PDE_VOL_BIT)) != 0,
-        no_ats: (raw & (1u64 << PDE_NO_ATS_BIT)) != 0,
+        priv_bit: (raw & (1u64 << PDE_PRIV_BIT)) != 0,
         address,
     })
 }
@@ -434,12 +452,14 @@ impl DualPdeHalf {
     }
 }
 
-/// 16-byte dual `PDE0` (`NV_MMU_VER2_DUAL_PDE`, `tu102/dev_mmu.h:561-600`).
+/// 16-byte dual `PDE0` (`NV_MMU_VER2_DUAL_PDE`, `gp100/dev_mmu.h:98-112`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DualPdeV2 {
     pub big: DualPdeHalf,
     pub small: DualPdeHalf,
-    pub no_ats: bool,
+    /// Bit 5 of the big half: PRIV leaf-ignore marker per nouveau
+    /// (`vmmgp100.c:200-203`); never set by the builder.
+    pub priv_bit: bool,
 }
 
 /// Contents of a 16-byte `PDE0` slot: either a dual PDE or a 2 MiB huge-page PTE.
@@ -456,9 +476,11 @@ pub fn encode_dual_pde_v2(pde: DualPdeV2) -> Result<[u64; 2], GmmuError> {
     if (pde.small.address & (PAGE_SIZE_4K - 1)) != 0 {
         return Err(GmmuError::Alignment);
     }
-    // `NO_ATS` sits at bit 5 while `ADDRESS_BIG` starts at bit 4 (`pa >> 8 << 4`).
-    // Reject setting `NO_ATS` if `big.address` has bit 9 (`0x200`) set.
-    if pde.no_ats && pde.big.aperture != PdeAperture::Invalid && (pde.big.address & 0x200) != 0 {
+    // Bit 5 sits inside `ADDRESS_BIG` (`pa >> 8 << 4`, so table PA bit 9
+    // lands on word bit 5). Reject setting `priv_bit` when the address
+    // already occupies the bit: the two meanings cannot coexist.
+    // Reject setting `priv_bit` if `big.address` has bit 9 (`0x200`) set.
+    if pde.priv_bit && pde.big.aperture != PdeAperture::Invalid && (pde.big.address & 0x200) != 0 {
         return Err(GmmuError::BitConflict);
     }
 
@@ -510,7 +532,7 @@ pub fn encode_dual_pde_v2(pde: DualPdeV2) -> Result<[u64; 2], GmmuError> {
 
     let lo = (pde.big.aperture.encode_bits() << PDE_APERTURE_SHIFT)
         | (u64::from(pde.big.volatile_bit) << PDE_VOL_BIT)
-        | (u64::from(pde.no_ats) << PDE_NO_ATS_BIT)
+        | (u64::from(pde.priv_bit) << PDE_PRIV_BIT)
         | big_addr_bits;
 
     let hi = (pde.small.aperture.encode_bits() << PDE_APERTURE_SHIFT)
@@ -549,11 +571,11 @@ pub fn decode_dual_pde_v2(words: [u64; 2]) -> Result<DualPdeV2, GmmuError> {
         }
     };
 
-    let no_ats = if big_ap == PdeAperture::Invalid {
-        (lo & (1u64 << PDE_NO_ATS_BIT)) != 0
+    let priv_bit = if big_ap == PdeAperture::Invalid {
+        (lo & (1u64 << PDE_PRIV_BIT)) != 0
     } else {
-        // When `big` is valid and 4 KiB-aligned, bit 5 reflects NO_ATS.
-        (big_addr & 0xfff) == 0 && (lo & (1u64 << PDE_NO_ATS_BIT)) != 0
+        // When `big` is valid and 4 KiB-aligned, bit 5 reflects PRIV.
+        (big_addr & 0xfff) == 0 && (lo & (1u64 << PDE_PRIV_BIT)) != 0
     };
 
     Ok(DualPdeV2 {
@@ -567,7 +589,7 @@ pub fn decode_dual_pde_v2(words: [u64; 2]) -> Result<DualPdeV2, GmmuError> {
             volatile_bit: (hi & (1u64 << PDE_VOL_BIT)) != 0,
             address: small_addr,
         },
-        no_ats,
+        priv_bit,
     })
 }
 
@@ -1124,10 +1146,12 @@ impl<'a> PageTableBuilder<'a> {
             return self.pa_to_word_base(pde.address);
         }
         let (child_base, child_pa) = self.alloc_4k_page()?;
+        // Host-resident tables carry VOL (`gp100_vmm_pde`, vmmgp100.c:240-243);
+        // directory PDEs never set bit 5 (`priv_bit: false`).
         let new_raw = encode_single_pde_v2(SinglePdeV2 {
             aperture: self.table_aperture,
             volatile_bit: self.table_aperture == PdeAperture::SystemCoherent,
-            no_ats: false,
+            priv_bit: false,
             address: child_pa,
         })?;
         self.write_word_recorded(word_idx, new_raw, out, written)?;
