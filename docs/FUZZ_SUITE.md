@@ -169,6 +169,22 @@ software reference executor:
   framebuffer with sentinel guard bytes past the surface: no panic
   and no write outside the bound surface. (Execute-on-corrupted-stream
   coverage is decode-only until the known panic below is fixed.)
+- `pre_gsp_exec_model` (P-Muse-10): `PreGspProfile::from_arch_family`
+  over every `ArchFamily` (GSP-only archs asserted fail-closed with
+  `UnsupportedArchitecture`); `encode_inst_pdb_writes`,
+  `encode_ramfc_init_writes`, and `encode_runlist_entry` over random
+  configs (unaligned/huge PAs, aperture incl. `Peer`, pasid overflow,
+  channel-id boundaries, output sizes 0..max) with written-count and
+  `word(idx)` bounds asserted; `PreGspBringupPlan::build` over
+  random configs (bounded plan length, unlock parity holds,
+  deterministic replay equality).
+- `video_engine_model` (P-Muse-10): capability lookups
+  (`caps_for` / `max_sessions` / `class_id` / `engine_type_2080`) over
+  every arch x kind x instance incl. the `NVENC_SESSIONS_UNLIMITED`
+  parity rule; `VideoSessionTable` allocate/submit/complete/destroy/
+  reset sequences over random archs/kinds/codecs, incl. 16 concurrent
+  NVENC sessions, busy-destroy refusal, OFA codec rejection,
+  stale-ID fail-closed behavior, and table capacity bounds.
 - `dxbc` (P-Muse-9): `parse_container` / `decode_container` /
   `decode_shader` over random buffers (lengths `0..=2048` sampled,
   corrupt DXBC headers/totals/counts, tiny output buffers), plus
@@ -180,6 +196,16 @@ software reference executor:
   budgets from 0 to `u32::MAX` — always `Ok`/`Err` within budget,
   never a hang; and decoded-from-container programs executing to
   `Stop::Return` within budget.
+- NVCS 26..28 + shader_vm P1-32 (P-Muse-10): `REC_BIND_CB` /
+  `REC_STENCIL_STATE` / `REC_CLEAR_STENCIL` through `replay` and
+  `refexec::execute` — hand-rolled raw streams for invalid
+  slot/unaligned-len/truncated-payload records, valid-stream
+  truncations and bit flips, and random mixed streams with draws
+  against sentinel-guarded color and D24S8 depth/stencil buffers
+  (no writes past either surface); `shader_vm` sequences covering
+  `cb0..cb3` byte-slot reads (random slot lengths incl. empty),
+  `o0..o3` MRT writes, and `exp`/`log2`/`sincos`/`sample_b` over
+  finite/NaN/Inf/subnormal immediates under bounded budgets.
 
 ## Panics found and fixed
 
