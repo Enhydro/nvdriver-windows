@@ -396,7 +396,7 @@ fn fuzz_dp_config_stream_params_encode() {
 #[test]
 fn fuzz_dp_stream_params_never_panics() {
     use nv_win_core::gpu::display::dp_stream_params::{
-        compute_dp_stream_watermark, DpStreamTiming,
+        compute_dp_stream_watermark, DpStreamTiming, VALID_SYMBOL_RATES_HZ,
     };
     let mut rng = XorShift::new(0x5354_524d);
     for _ in 0..2000 {
@@ -409,7 +409,11 @@ fn fuzz_dp_stream_params_never_panics() {
             increased_watermark: rng.next_u64() & 1 == 1,
         };
         let lanes = rng.below(9) as u32;
-        let rate = (rng.next_u64() % 20_000_000_000) + 1;
+        let rate = if rng.next_u64() & 1 == 1 {
+            VALID_SYMBOL_RATES_HZ[rng.below(VALID_SYMBOL_RATES_HZ.len() as u64) as usize]
+        } else {
+            (rng.next_u64() % 20_000_000_000) + 1
+        };
         if let Ok(p) = compute_dp_stream_watermark(&t, rate, lanes) {
             assert!(p.watermark >= 20 && p.watermark <= 39);
             assert_eq!(p.tu_size, 64);

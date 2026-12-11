@@ -47,6 +47,38 @@ pub struct DpStreamParams {
     pub tu_size: u32,
 }
 
+/// Valid per-lane symbol rates (Hz) = nouveau `minRate` values:
+/// `link_bw` (kB/s payload per lane, rate table {162000, 270000, 540000,
+/// 810000} for DP1, `nouveau_dp.c`) × 1000, plus DP2 nominal symbol
+/// rates (raw/10). Passing a raw bit rate (e.g. 540_000_000 for HBR2)
+/// is 10x off and is refused as `UnknownLinkRate` (Z2).
+pub const VALID_SYMBOL_RATES_HZ: [u64; 12] = [
+    162_000_000,
+    216_000_000,
+    243_000_000,
+    270_000_000,
+    324_000_000,
+    432_000_000,
+    540_000_000,
+    675_000_000,
+    810_000_000,
+    1_000_000_000,
+    1_350_000_000,
+    2_000_000_000,
+];
+
+/// DP1 DPCD link-BW code -> per-lane symbol rate Hz (code × 27 MHz:
+/// 0x06 RBR 162M, 0x0a HBR 270M, 0x14 HBR2 540M, 0x1e HBR3 810M).
+pub const fn dp1_symbol_rate_hz(link_bw_code: u32) -> Option<u64> {
+    match link_bw_code {
+        0x06 => Some(162_000_000),
+        0x0a => Some(270_000_000),
+        0x14 => Some(540_000_000),
+        0x1e => Some(810_000_000),
+        _ => None,
+    }
+}
+
 /// Why the SST calculation refused (mirrors nouveau `return false` paths).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DpStreamError {
@@ -64,6 +96,12 @@ pub enum DpStreamError {
     SurfaceTooNarrow,
     /// Raster narrower than surface, or arithmetic overflow.
     Overflow,
+    /// Symbol rate not a known DP rate (e.g. raw bit rate passed where
+    /// nouveau symbol-rate unit is required — Z2).
+    UnknownLinkRate,
+    /// Computed hBlankSym exceeds the symbols that fit in the actual
+    /// horizontal blanking interval at this link rate.
+    BlankSymExceedsBlanking,
 }
 
 fn div_u128(num: u128, den: u128) -> Option<u128> {
@@ -81,17 +119,25 @@ fn to_u32(v: u128) -> Option<u32> {
 /// Compute `waterMark`/`hBlankSym`/`vBlankSym` exactly as
 /// `nv50_sor_dp_watermark_sst` (integer div-truncation preserved;
 /// u128 intermediates, overflow fails closed instead of wrapping).
+/// UNIT (Z2): `link_symbol_rate_hz_per_lane` is nouveau's `minRate` =
+/// `link_bw_kB_per_sec * 1000` = payload bytes/s = symbols/s per lane
+/// (HBR2 = 540_000_000, NOT the 540_000_000 raw bit rate). Use
+/// [`dp1_symbol_rate_hz`] to convert a DPCD code. Unknown rates and
+/// blank-exceeding symbol counts are typed errors, never clamped.
 pub fn compute_dp_stream_watermark(
     t: &DpStreamTiming,
-    link_rate_hz_per_lane: u64,
+    link_symbol_rate_hz_per_lane: u64,
     lanes: u32,
 ) -> Result<DpStreamParams, DpStreamError> {
     if t.pixel_clock_hz == 0
         || lanes == 0
         || t.bits_per_component == 0
-        || link_rate_hz_per_lane == 0
+        || link_symbol_rate_hz_per_lane == 0
     {
         return Err(DpStreamError::InvalidInput);
+    }
+    if !VALID_SYMBOL_RATES_HZ.contains(&link_symbol_rate_hz_per_lane) {
+        return Err(DpStreamError::UnknownLinkRate);
     }
     if t.raster_width < t.surface_width {
         return Err(DpStreamError::Overflow);
@@ -103,7 +149,7 @@ pub fn compute_dp_stream_watermark(
     };
     let depth = t.bits_per_component.saturating_mul(3) as u128;
     let pclk = t.pixel_clock_hz as u128;
-    let min_rate = link_rate_hz_per_lane as u128;
+    let min_rate = link_symbol_rate_hz_per_lane as u128;
     let lanes128 = lanes as u128;
     let pf = PRECISION_FACTOR as u128;
 
@@ -180,6 +226,13 @@ pub fn compute_dp_stream_watermark(
     } else {
         to_u32(hblank_sym_i as u128).ok_or(DpStreamError::Overflow)?
     };
+    // Z2 sanity: hBlankSym must fit the horizontal blanking interval
+    // (symbols available = blank_pixels * minRate / pclk, floored).
+    let hblank_capacity = div_u128((t.raster_width - t.surface_width) as u128 * min_rate, pclk)
+        .ok_or(DpStreamError::Overflow)?;
+    if h_blank_sym as u128 > hblank_capacity {
+        return Err(DpStreamError::BlankSymExceedsBlanking);
+    }
 
     let vblank_sym_i: i128 = if t.surface_width < 40 {
         0
@@ -229,37 +282,37 @@ mod tests {
         // Oracle: independent transcription of the C integer math
         // (ratioF/wmF/MinHBlank worked through in the G5-3d report).
         // HBR2 x1: ratioF=8250, wm raw 12 -> clamp 20, MinHBlank 12.
-        let p = compute_dp_stream_watermark(&timing_1080p60(), 5_400_000_000, 1).unwrap();
+        let p = compute_dp_stream_watermark(&timing_1080p60(), 540_000_000, 1).unwrap();
         assert_eq!(
             p,
             DpStreamParams {
                 watermark: 20,
-                h_blank_sym: 9732,
-                v_blank_sym: 68323,
+                h_blank_sym: 947,
+                v_blank_sym: 6796,
                 tu_size: 64
             }
         );
         // HBR3 x4: ratioF=1375, wm raw 4 -> clamp 20.
-        let p = compute_dp_stream_watermark(&timing_1080p60(), 8_100_000_000, 4).unwrap();
+        let p = compute_dp_stream_watermark(&timing_1080p60(), 810_000_000, 4).unwrap();
         assert_eq!(
             p,
             DpStreamParams {
                 watermark: 20,
-                h_blank_sym: 14611,
-                v_blank_sym: 102532,
+                h_blank_sym: 1449,
+                v_blank_sym: 10241,
                 tu_size: 64
             }
         );
         // HBR2 x4 without enhanced framing (blanking bits drop the repeat).
         let mut t = timing_1080p60();
         t.enhanced_framing = false;
-        let p = compute_dp_stream_watermark(&t, 5_400_000_000, 4).unwrap();
-        assert_eq!(p.h_blank_sym, 9738);
-        assert_eq!(p.v_blank_sym, 68350);
+        let p = compute_dp_stream_watermark(&t, 540_000_000, 4).unwrap();
+        assert_eq!(p.h_blank_sym, 963);
+        assert_eq!(p.v_blank_sym, 6823);
         // Increased-watermark variant raises the floor to 22.
         let mut t = timing_1080p60();
         t.increased_watermark = true;
-        let p = compute_dp_stream_watermark(&t, 8_100_000_000, 4).unwrap();
+        let p = compute_dp_stream_watermark(&t, 810_000_000, 4).unwrap();
         assert_eq!(p.watermark, 22);
     }
 
@@ -269,11 +322,11 @@ mod tests {
         let mut t = timing_1080p60();
         t.pixel_clock_hz = 0;
         assert_eq!(
-            compute_dp_stream_watermark(&t, 5_400_000_000, 4),
+            compute_dp_stream_watermark(&t, 540_000_000, 4),
             Err(DpStreamError::InvalidInput)
         );
         assert_eq!(
-            compute_dp_stream_watermark(&timing_1080p60(), 5_400_000_000, 0),
+            compute_dp_stream_watermark(&timing_1080p60(), 540_000_000, 0),
             Err(DpStreamError::InvalidInput)
         );
         // Bandwidth: 148.5MHz*24 = 3.564e9 >= 8*1.62e9*1? no (12.96e9) —
@@ -281,34 +334,49 @@ mod tests {
         let mut t = timing_1080p60();
         t.pixel_clock_hz = 600_000_000;
         assert_eq!(
-            compute_dp_stream_watermark(&t, 1_620_000_000, 1),
+            compute_dp_stream_watermark(&t, 162_000_000, 1),
             Err(DpStreamError::BandwidthTooSmall)
         );
         // Surface <= 60 refuses (after MinHBlank check passes with wide raster).
         let mut t = timing_1080p60();
         t.surface_width = 60;
         assert_eq!(
-            compute_dp_stream_watermark(&t, 5_400_000_000, 4),
+            compute_dp_stream_watermark(&t, 540_000_000, 4),
             Err(DpStreamError::SurfaceTooNarrow)
         );
         // Raster < surface refuses.
         let mut t = timing_1080p60();
         t.raster_width = 1280;
         assert_eq!(
-            compute_dp_stream_watermark(&t, 5_400_000_000, 4),
+            compute_dp_stream_watermark(&t, 540_000_000, 4),
             Err(DpStreamError::Overflow)
         );
         // Huge pixel clock: no panic, typed error.
         let mut t = timing_1080p60();
         t.pixel_clock_hz = u64::MAX / 2;
-        assert!(compute_dp_stream_watermark(&t, 5_400_000_000, 4).is_err());
+        assert!(compute_dp_stream_watermark(&t, 540_000_000, 4).is_err());
+    }
+
+    #[test]
+    fn z2_raw_bit_rate_refused_and_blanking_fits() {
+        // Raw bit rate (5.4e9) is not a symbol rate -> typed refusal.
+        assert_eq!(
+            compute_dp_stream_watermark(&timing_1080p60(), 5_400_000_000, 1),
+            Err(DpStreamError::UnknownLinkRate)
+        );
+        assert_eq!(dp1_symbol_rate_hz(0x14), Some(540_000_000));
+        assert_eq!(dp1_symbol_rate_hz(0x1e), Some(810_000_000));
+        assert_eq!(dp1_symbol_rate_hz(0x99), None);
+        // Correct-unit result fits the 1018-symbol blanking interval.
+        let p = compute_dp_stream_watermark(&timing_1080p60(), 540_000_000, 1).unwrap();
+        assert!(p.h_blank_sym <= 1018);
     }
 
     #[test]
     fn monotonic_in_link_rate() {
         // Faster link => more blank symbols at same timing (property).
-        let lo = compute_dp_stream_watermark(&timing_1080p60(), 5_400_000_000, 4).unwrap();
-        let hi = compute_dp_stream_watermark(&timing_1080p60(), 8_100_000_000, 4).unwrap();
+        let lo = compute_dp_stream_watermark(&timing_1080p60(), 540_000_000, 4).unwrap();
+        let hi = compute_dp_stream_watermark(&timing_1080p60(), 810_000_000, 4).unwrap();
         assert!(hi.h_blank_sym > lo.h_blank_sym);
         assert!(hi.v_blank_sym > lo.v_blank_sym);
         assert_eq!(lo.watermark, hi.watermark);

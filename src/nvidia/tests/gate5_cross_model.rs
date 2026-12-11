@@ -721,7 +721,6 @@ fn guard_dp_stream_calculator_matches_nouveau_with_nouveau_units() {
 /// must either take nouveau's unit explicitly (kB/s or a DPCD rate code) or
 /// refuse values that exceed the blanking interval.
 #[test]
-#[ignore = "G5-7 Z2: DP stream calculator unit is ambiguous; its pinned HBR2 vectors use 5.4e9 and yield impossible symbol counts"]
 fn z2_dp_stream_symbols_never_exceed_the_blanking_interval() {
     // Symbols available per lane in the horizontal blanking interval at HBR2.
     let h_blank_symbols_available = (2200u64 - 1920) * 540_000_000 / 148_500_000;
