@@ -97,10 +97,10 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | Tag | Location | Kind | Doc comment above |
 |---|---|---|---|
 | `AddDevice` | `kernel-wddm/src/dxgk.rs:1711` | record |  |
-| `AdmBad` | `kernel-wddm/src/admin.rs:556` | record |  |
-| `AdmBig` | `kernel-wddm/src/admin.rs:218` | record |  |
-| `AdmErr` | `kernel-wddm/src/admin.rs:632` | record |  |
-| `AdmUn` | `kernel-wddm/src/admin.rs:537` | record |  |
+| `AdmBad` | `kernel-wddm/src/admin.rs:557` | record |  |
+| `AdmBig` | `kernel-wddm/src/admin.rs:219` | record |  |
+| `AdmErr` | `kernel-wddm/src/admin.rs:631` | record |  |
+| `AdmUn` | `kernel-wddm/src/admin.rs:538` | record |  |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:133` | record |  |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:308` | record | // FWSEC-SB resets the GSP falcon, Booter Unload on SEC2 drops WPR2, then boot normally. |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:327` | record |  |
@@ -220,10 +220,10 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `AmpWinPb` | `kernel-wddm/src/gsp_session/ampere.rs:2139` | record |  |
 | `AmpWinSt` | `kernel-wddm/src/gsp_session/ampere.rs:2198` | record |  |
 | `AmpWpr2` | `kernel-wddm/src/gsp_session/ampere.rs:826` | record_u64x2 |  |
-| `Bar1Blk` | `kernel-wddm/src/hw_exec.rs:1657` | record |  |
+| `Bar1Blk` | `kernel-wddm/src/hw_exec.rs:1658` | record |  |
 | `Bar1Cfg` | `kernel-wddm/src/dxgk.rs:2058` | record |  |
 | `BuildPg` | `kernel-wddm/src/dxgk.rs:4782` | record |  |
-| `CePb` | `kernel-wddm/src/hw_exec.rs:1917` | record |  |
+| `CePb` | `kernel-wddm/src/hw_exec.rs:1918` | record |  |
 | `ChildRel` | `kernel-wddm/src/dxgk.rs:2202` | record |  |
 | `ChildStat` | `kernel-wddm/src/dxgk.rs:2270` | record |  |
 | `CommitVP` | `kernel-wddm/src/dxgk.rs:2588` | record |  |
@@ -329,12 +329,12 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `FrtsRaw2` | `kernel-wddm/src/ga10x_frts.rs:160` | record_u64x2 |  |
 | `FspWait` | `kernel-wddm/src/dxgk.rs:1909` | record |  |
 | `GetDevInf` | `kernel-wddm/src/dxgk.rs:1757` | record |  |
-| `GrBuf0` | `kernel-wddm/src/hw_exec.rs:589` | record |  |
-| `GrBuf1` | `kernel-wddm/src/hw_exec.rs:596` | record |  |
-| `GrBufErr` | `kernel-wddm/src/hw_exec.rs:557` | record |  |
-| `GrOom` | `kernel-wddm/src/hw_exec.rs:609` | record |  |
-| `GrOom` | `kernel-wddm/src/hw_exec.rs:637` | record |  |
-| `GrProm` | `kernel-wddm/src/hw_exec.rs:778` | record |  |
+| `GrBuf0` | `kernel-wddm/src/hw_exec.rs:590` | record |  |
+| `GrBuf1` | `kernel-wddm/src/hw_exec.rs:597` | record |  |
+| `GrBufErr` | `kernel-wddm/src/hw_exec.rs:558` | record |  |
+| `GrOom` | `kernel-wddm/src/hw_exec.rs:610` | record |  |
+| `GrOom` | `kernel-wddm/src/hw_exec.rs:638` | record |  |
+| `GrProm` | `kernel-wddm/src/hw_exec.rs:779` | record |  |
 | `GspBadMsg` | `kernel-wddm/src/gsp_session.rs:396` | record |  |
 | `GspBcrErr` | `kernel-wddm/src/gsp_session.rs:1627` | record |  |
 | `GspBlOff` | `kernel-wddm/src/gsp_session.rs:1302` | record |  |
@@ -402,23 +402,23 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `GspWprUp` | `kernel-wddm/src/gsp_session.rs:887` | record |  |
 | `HookMJ` | `kernel-wddm/src/dxgk.rs:1663` | record |  |
 | `HookMJ` | `kernel-wddm/src/dxgk/kmdod.rs:265` | record |  |
-| `HwCh` | `kernel-wddm/src/hw_exec.rs:1454` | record |  |
-| `HwEng` | `kernel-wddm/src/hw_exec.rs:1548` | record | // sending SET_OBJECT(subch 4, 0xcab5) on GR0 runlist causes Xid 32! |
-| `HwEng` | `kernel-wddm/src/hw_exec.rs:1589` | record |  |
+| `HwCh` | `kernel-wddm/src/hw_exec.rs:1455` | record |  |
+| `HwEng` | `kernel-wddm/src/hw_exec.rs:1549` | record | // sending SET_OBJECT(subch 4, 0xcab5) on GR0 runlist causes Xid 32! |
+| `HwEng` | `kernel-wddm/src/hw_exec.rs:1590` | record |  |
 | `HwHgp0` | `kernel-wddm/src/dxgk.rs:3999` | record_u64x2 |  |
 | `HwHgp1` | `kernel-wddm/src/dxgk.rs:4004` | record_u64x2 |  |
 | `HwHsib` | `kernel-wddm/src/dxgk.rs:4024` | record |  |
 | `HwHung` | `kernel-wddm/src/dxgk.rs:3987` | record |  |
-| `HwInst` | `kernel-wddm/src/hw_exec.rs:1650` | record |  |
+| `HwInst` | `kernel-wddm/src/hw_exec.rs:1651` | record |  |
 | `HwNoCh` | `kernel-wddm/src/dxgk.rs:4991` | record |  |
-| `HwSch` | `kernel-wddm/src/hw_exec.rs:1636` | record |  |
-| `HwSelf` | `kernel-wddm/src/hw_exec.rs:1753` | record |  |
+| `HwSch` | `kernel-wddm/src/hw_exec.rs:1637` | record |  |
+| `HwSelf` | `kernel-wddm/src/hw_exec.rs:1754` | record |  |
 | `HwSgp` | `kernel-wddm/src/dxgk.rs:3994` | record_u64x2 |  |
-| `HwSibs` | `kernel-wddm/src/hw_exec.rs:1111` | record |  |
-| `HwTout` | `kernel-wddm/src/hw_exec.rs:1897` | record |  |
-| `HwTsg` | `kernel-wddm/src/hw_exec.rs:1416` | record |  |
-| `HwVaAl` | `kernel-wddm/src/hw_exec.rs:1276` | record |  |
-| `HwVaPd` | `kernel-wddm/src/hw_exec.rs:1314` | record |  |
+| `HwSibs` | `kernel-wddm/src/hw_exec.rs:1112` | record |  |
+| `HwTout` | `kernel-wddm/src/hw_exec.rs:1898` | record |  |
+| `HwTsg` | `kernel-wddm/src/hw_exec.rs:1417` | record |  |
+| `HwVaAl` | `kernel-wddm/src/hw_exec.rs:1277` | record |  |
+| `HwVaPd` | `kernel-wddm/src/hw_exec.rs:1315` | record |  |
 | `IndChild` | `kernel-wddm/src/dxgk.rs:3226` | record |  |
 | `IsSupVPn` | `kernel-wddm/src/dxgk.rs:2391` | record |  |
 | `KdAdpCap` | `kernel-wddm/src/dxgk.rs:3156` | record |  |

@@ -251,28 +251,26 @@ pub struct Irp {
     pub current_stack_location: *mut IoStackLocation,
 }
 
-const _: () = {
-    assert!(offset_of!(DriverObject, major_function) == 0x70);
-    assert!(offset_of!(DeviceObject, flags) == 0x30);
-    assert!(offset_of!(DeviceObject, device_type) == 0x48);
-    assert!(offset_of!(DeviceObject, stack_size) == 0x4C);
-    assert!(core::mem::size_of::<IoStackLocation>() == 0x48);
-    assert!(core::mem::size_of::<IoStackLocationQueryInterface>() == 0x48);
-    assert!(offset_of!(IoStackLocation, major_function) == 0x00);
-    assert!(offset_of!(IoStackLocation, output_buffer_length) == 0x08);
-    assert!(offset_of!(IoStackLocation, input_buffer_length) == 0x10);
-    assert!(offset_of!(IoStackLocation, io_control_code) == 0x18);
-    assert!(offset_of!(IoStackLocation, completion_routine) == 0x38);
-    assert!(offset_of!(IoStackLocationQueryInterface, interface_type) == 0x08);
-    assert!(offset_of!(IoStackLocationQueryInterface, interface) == 0x18);
-    assert!(offset_of!(IoStackLocationQueryInterface, completion_routine) == 0x38);
-    assert!(core::mem::size_of::<DeviceBusSpecificResetInfo>() == 0x18);
-    assert!(core::mem::size_of::<DeviceResetInterfaceStandardV2>() == 0x48);
-    assert!(core::mem::size_of::<FunctionLevelDeviceResetParameters>() == 0x18);
-    assert!(offset_of!(Irp, system_buffer) == 0x18);
-    assert!(offset_of!(Irp, io_status) == 0x30);
-    assert!(offset_of!(Irp, current_stack_location) == 0xB8);
-};
+const _: () = assert!(offset_of!(DriverObject, major_function) == 0x70);
+const _: () = assert!(offset_of!(DeviceObject, flags) == 0x30);
+const _: () = assert!(offset_of!(DeviceObject, device_type) == 0x48);
+const _: () = assert!(offset_of!(DeviceObject, stack_size) == 0x4C);
+const _: () = assert!(core::mem::size_of::<IoStackLocation>() == 0x48);
+const _: () = assert!(core::mem::size_of::<IoStackLocationQueryInterface>() == 0x48);
+const _: () = assert!(offset_of!(IoStackLocation, major_function) == 0x00);
+const _: () = assert!(offset_of!(IoStackLocation, output_buffer_length) == 0x08);
+const _: () = assert!(offset_of!(IoStackLocation, input_buffer_length) == 0x10);
+const _: () = assert!(offset_of!(IoStackLocation, io_control_code) == 0x18);
+const _: () = assert!(offset_of!(IoStackLocation, completion_routine) == 0x38);
+const _: () = assert!(offset_of!(IoStackLocationQueryInterface, interface_type) == 0x08);
+const _: () = assert!(offset_of!(IoStackLocationQueryInterface, interface) == 0x18);
+const _: () = assert!(offset_of!(IoStackLocationQueryInterface, completion_routine) == 0x38);
+const _: () = assert!(core::mem::size_of::<DeviceBusSpecificResetInfo>() == 0x18);
+const _: () = assert!(core::mem::size_of::<DeviceResetInterfaceStandardV2>() == 0x48);
+const _: () = assert!(core::mem::size_of::<FunctionLevelDeviceResetParameters>() == 0x18);
+const _: () = assert!(offset_of!(Irp, system_buffer) == 0x18);
+const _: () = assert!(offset_of!(Irp, io_status) == 0x30);
+const _: () = assert!(offset_of!(Irp, current_stack_location) == 0xB8);
 
 /// Opaque NT `FILE_OBJECT`.
 #[repr(C)]
@@ -316,17 +314,15 @@ pub struct CmResourceList {
     pub list: [CmFullResourceDescriptor; 1],
 }
 
-const _: () = {
-    assert!(core::mem::size_of::<CmPartialResourceDescriptor>() == 0x14);
-    assert!(offset_of!(CmPartialResourceDescriptor, start) == 0x04);
-    assert!(offset_of!(CmPartialResourceDescriptor, length) == 0x0C);
-    assert!(core::mem::size_of::<CmPartialResourceList>() == 0x1C);
-    assert!(offset_of!(CmPartialResourceList, partial_descriptors) == 0x08);
-    assert!(core::mem::size_of::<CmFullResourceDescriptor>() == 0x24);
-    assert!(offset_of!(CmFullResourceDescriptor, partial_resource_list) == 0x08);
-    assert!(core::mem::size_of::<CmResourceList>() == 0x28);
-    assert!(offset_of!(CmResourceList, list) == 0x04);
-};
+const _: () = assert!(core::mem::size_of::<CmPartialResourceDescriptor>() == 0x14);
+const _: () = assert!(offset_of!(CmPartialResourceDescriptor, start) == 0x04);
+const _: () = assert!(offset_of!(CmPartialResourceDescriptor, length) == 0x0C);
+const _: () = assert!(core::mem::size_of::<CmPartialResourceList>() == 0x1C);
+const _: () = assert!(offset_of!(CmPartialResourceList, partial_descriptors) == 0x08);
+const _: () = assert!(core::mem::size_of::<CmFullResourceDescriptor>() == 0x24);
+const _: () = assert!(offset_of!(CmFullResourceDescriptor, partial_resource_list) == 0x08);
+const _: () = assert!(core::mem::size_of::<CmResourceList>() == 0x28);
+const _: () = assert!(offset_of!(CmResourceList, list) == 0x04);
 
 #[link(name = "ntoskrnl")]
 unsafe extern "system" {

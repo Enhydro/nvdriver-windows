@@ -19,6 +19,7 @@ use crate::pci::MappedBar0;
 use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
+use nv_win_abi::le::u32_at;
 use nv_win_abi::NvStatus;
 use nv_win_core::channels::{GpEntry, HostFormat};
 use nv_win_core::fifo::{NV_VIRTUAL_FUNCTION_DOORBELL_BAR0, USERD_GP_GET, USERD_GP_PUT};
@@ -559,7 +560,7 @@ impl HwExecManager {
         }
         let rd_sz = |buf: &[u8], idx: usize| -> usize {
             let off = idx * 8;
-            u32::from_le_bytes(buf[off..off + 4].try_into().unwrap()) as usize
+            u32_at(buf, off).unwrap_or(0) as usize
         };
         let main_raw = rd_sz(&self.rpc_buf, 0x00);
         let patch_raw = rd_sz(&self.rpc_buf, 0x10);
@@ -1047,7 +1048,7 @@ impl HwExecManager {
                 CTRL_CHAN_GET_WORK_SUBMIT_TOKEN,
                 &mut self.rpc_buf[..4],
             );
-            let tok = u32::from_le_bytes(self.rpc_buf[0..4].try_into().unwrap());
+            let tok = u32_at(&self.rpc_buf, 0).unwrap_or(0);
             let sib = &mut self.channels[ch_idx].siblings[s];
             sib.work_submit_token = tok;
             sib.ready = tok != 0
@@ -1450,7 +1451,7 @@ impl HwExecManager {
             Ok(s) => s.0,
             Err(e) => e.0,
         };
-        let cid = u32::from_le_bytes(self.rpc_buf[0x8c..0x90].try_into().unwrap());
+        let cid = u32_at(&self.rpc_buf, 0x8c).unwrap_or(0);
         klog::record(
             b"HwCh",
             u64::from(context_handle),
@@ -1632,7 +1633,7 @@ impl HwExecManager {
             Ok(s) => s.0,
             Err(e) => e.0,
         };
-        let work_submit_token = u32::from_le_bytes(self.rpc_buf[0..4].try_into().unwrap());
+        let work_submit_token = u32_at(&self.rpc_buf, 0).unwrap_or(0);
         klog::record(
             b"HwSch",
             u64::from(s_stsg),
