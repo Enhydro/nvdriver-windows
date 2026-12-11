@@ -20,7 +20,12 @@ pub const fn engine_exposed(caps: &[u32; 3], stubbed_ce_mask: u32, t: u32) -> bo
     {
         return false;
     }
-    (caps[(t / 32) as usize] >> (t % 32)) & 1 != 0
+    let word = match t / 32 {
+        0 => caps[0],
+        1 => caps[1],
+        _ => caps[2],
+    };
+    (word >> (t % 32)) & 1 != 0
 }
 
 /// Adds copy engines from `caps` that have no valid runlist bit to `stubbed_ce_mask`.
@@ -55,5 +60,8 @@ mod tests {
         assert_eq!(m, 0b1_0011);
         assert!(!engine_exposed(&caps, m, 9));
         assert!(engine_exposed(&caps, m, 11));
+        // [V] Engine 95 reads the third caps word; engine 96 does not exist.
+        assert!(engine_exposed(&[0, 0, 1 << 31], 0, 95));
+        assert!(!engine_exposed(&[0, 0, 1 << 31], 0, 96));
     }
 }

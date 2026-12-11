@@ -139,9 +139,10 @@ pub fn expansion_rom_offset(rom: &[u8], pci_offset: usize) -> Result<usize, Fwse
 /// `s_vbiosFindBitHeader`: byte-wise scan for `0xB8FF` + `"BIT\0"` whose `HeaderSize` bytes sum to 0 mod 256.
 pub fn find_bit_header(vbios: &[u8]) -> Result<usize, FwsecError> {
     let mut i = 0usize;
-    while i + 12 <= vbios.len() {
-        if vbios[i] == 0xff && vbios[i + 1] == 0xb8 && vbios[i + 2..i + 6] == *b"BIT\0" {
-            let hs = usize::from(vbios[i + 8]);
+    // A candidate needs its full 12-byte header in bounds before any field is read.
+    while let Some(h12) = vbios.get(i..i + 12) {
+        if h12[0] == 0xff && h12[1] == 0xb8 && h12[2..6] == *b"BIT\0" {
+            let hs = usize::from(h12[8]);
             if let Some(h) = vbios.get(i..i + hs) {
                 if h.iter().fold(0u8, |a, &x| a.wrapping_add(x)) == 0 {
                     return Ok(i);
@@ -341,8 +342,8 @@ pub fn build_frts_cmd(frts_offset: u64) -> Result<[u8; FRTS_CMD_SIZE], FwsecErro
         FRTS_REGION_SIZE_1MB_IN_4K,
         FRTS_REGION_MEDIA_FB,
     ];
-    for (i, w) in words.iter().enumerate() {
-        c[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+    for (dst, w) in c.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        dst.copy_from_slice(&w.to_le_bytes());
     }
     Ok(c)
 }
@@ -384,8 +385,13 @@ pub fn patch_dmem_interface(
     {
         return Err(FwsecError::CmdDoesNotFit);
     }
-    dmem[m + MAPPER_INIT_CMD..m + MAPPER_INIT_CMD + 4].copy_from_slice(&cmd_id.to_le_bytes());
-    dmem[cmd_off..cmd_off + cmd.len()].copy_from_slice(cmd);
+    // Both ranges were proven in-bounds by the mapper and capacity checks above.
+    dmem.get_mut(m + MAPPER_INIT_CMD..m + MAPPER_INIT_CMD + 4)
+        .ok_or(FwsecError::NoDmemMapper)?
+        .copy_from_slice(&cmd_id.to_le_bytes());
+    dmem.get_mut(cmd_off..cmd_off + cmd.len())
+        .ok_or(FwsecError::CmdDoesNotFit)?
+        .copy_from_slice(cmd); // panic-audit: guarded(dst range length is exactly cmd length)
     Ok(())
 }
 
@@ -421,19 +427,23 @@ pub fn stage_fwsec_image(
     let src = rom
         .get(fw.image_offset..fw.image_offset + size)
         .ok_or(FwsecError::Truncated)?;
-    out[..size].copy_from_slice(src);
+    out.get_mut(..size)
+        .ok_or(FwsecError::Truncated)?
+        .copy_from_slice(src); // panic-audit: guarded(dst and src both have length size)
 
     // Signature for this device's fuse version.
     let sig_off = signature_offset(fw.sig_versions, fuse_version(raw_fuse), fw.sig_total_size)?;
     let sig = rom
         .get(fw.sig_offset + sig_off..fw.sig_offset + sig_off + SIG_SIZE)
         .ok_or(FwsecError::Truncated)?;
-    let dmem_img = &mut out[imem..imem + dmem];
+    let dmem_img = out
+        .get_mut(imem..imem + dmem)
+        .ok_or(FwsecError::Truncated)?;
     let dst = fw.hs.hs_sig_dmem_addr as usize;
     dmem_img
         .get_mut(dst..dst + SIG_SIZE)
         .ok_or(FwsecError::Truncated)?
-        .copy_from_slice(sig);
+        .copy_from_slice(sig); // panic-audit: guarded(dst and sig both have length SIG_SIZE)
 
     // FRTS command into the DMEM mapper.
     let cmd = build_frts_cmd(if cmd_id == CMD_SB { 1 } else { frts_offset })?;
@@ -455,6 +465,24 @@ mod tests {
 
     fn put32(v: &mut [u8], o: usize, x: u32) {
         v[o..o + 4].copy_from_slice(&x.to_le_bytes());
+    }
+
+    #[test]
+    fn bit_header_scan_stops_before_a_truncated_candidate() {
+        // [V] A BIT signature whose 12-byte header runs off the end is never matched,
+        // and a header whose `HeaderSize` overruns the image is rejected.
+        let mut v = vec![0u8; 0x40];
+        v.extend_from_slice(&[0xff, 0xb8, b'B', b'I', b'T', 0x00, 0, 0, 12, 8, 1, 0]);
+        let sum = v[0x40..0x4c].iter().fold(0u8, |a, &x| a.wrapping_add(x));
+        let last = v.len() - 1;
+        v[last] = 0u8.wrapping_sub(sum);
+        assert_eq!(find_bit_header(&v), Ok(0x40));
+        for cut in (0x40 + 1..0x40 + 12).rev() {
+            assert_eq!(find_bit_header(&v[..cut]), Err(FwsecError::NoBitHeader));
+        }
+        let mut oversized = v.clone();
+        oversized[0x48] = 0xff; // HeaderSize 255 > remaining bytes
+        assert_eq!(find_bit_header(&oversized), Err(FwsecError::NoBitHeader));
     }
 
     /// Builds a synthetic VBIOS: BIT header at 0x40 with one 0x70 token -> falcon data -> table -> V3 desc -> image.

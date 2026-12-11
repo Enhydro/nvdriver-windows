@@ -94,8 +94,8 @@ impl WprMetaV1 {
             self.vga_workspace_size,
             self.boot_count,
         ];
-        for (i, v) in q.iter().enumerate() {
-            b[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
+        for (dst, v) in b.as_chunks_mut::<8>().0.iter_mut().zip(q.iter()) {
+            dst.copy_from_slice(&v.to_le_bytes());
         }
         // 208..224 reserved1
         b[224..232].copy_from_slice(&self.sysmem_addr_of_crash_report_queue.to_le_bytes());

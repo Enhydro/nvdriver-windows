@@ -336,7 +336,12 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
     }
 
     pub fn channel(&self, kind: Kind) -> Option<Channel> {
-        self.resources.allocated[kind.index()].then(|| self.channel_id(kind))
+        self.resources
+            .allocated
+            .get(kind.index())
+            .copied()
+            .unwrap_or(false)
+            .then(|| self.channel_id(kind))
     }
 
     fn channel_id(&self, kind: Kind) -> Channel {
@@ -403,10 +408,9 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
             || !self.config.wire.supports(self.config.family)
             || h.internal_client == 0
             || h.internal_subdevice == 0
-            || distinct
-                .iter()
-                .enumerate()
-                .any(|(index, h)| *h == 0 || distinct[..index].contains(h))
+            || distinct.iter().enumerate().any(|(index, h)| {
+                *h == 0 || distinct.get(..index).is_some_and(|seen| seen.contains(h))
+            })
             || self.config.window_instance >= 32
         {
             return Err(error(Step::Classes, ErrorDetail::UnsupportedConfiguration));
@@ -447,7 +451,9 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
                 .iter()
                 .flatten()
                 .any(|other| !disjoint(*other, dma));
-            self.resources.push[kind.index()] = Some(dma);
+            if let Some(slot) = self.resources.push.get_mut(kind.index()) {
+                *slot = Some(dma);
+            }
             if overlaps || !valid_dma(dma, DEFAULT_RING_BYTES, DEFAULT_RING_BYTES) {
                 return Err(error(Step::AllocDma(kind), ErrorDetail::InvalidDma));
             }
@@ -456,7 +462,9 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
                 WireAction::Register(dma.bus_addr),
                 Step::RegisterPushBuffer(kind),
             )?;
-            self.resources.registered[kind.index()] = true;
+            if let Some(flag) = self.resources.registered.get_mut(kind.index()) {
+                *flag = true;
+            }
         }
         Ok(())
     }
@@ -497,7 +505,9 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
             self.platform
                 .rm_alloc(h.client, h.root, channel.handle, channel.class, data)
                 .map_err(|e| error(step, ErrorDetail::Rm(e)))?;
-            self.resources.allocated[kind.index()] = true;
+            if let Some(flag) = self.resources.allocated.get_mut(kind.index()) {
+                *flag = true;
+            }
         }
         for kind in Kind::FORWARD {
             let step = Step::InitialControl(kind);
@@ -560,8 +570,8 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
             notifier_plan(self.config.family, Kind::Core, request.core_notifier)?,
             notifier_plan(self.config.family, Kind::Window, request.window_notifier)?,
         ];
-        for kind in Kind::FORWARD {
-            arm_slot(self.platform, slots[kind.index()].slot.dma, kind)?;
+        for (plan, kind) in slots.iter().zip(Kind::FORWARD) {
+            arm_slot(self.platform, plan.slot.dma, kind)?;
         }
         self.pending = Some(Pending {
             slots,
@@ -664,7 +674,12 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
         plan.lengths.window_dwords =
             scanout_plan::plan_window(arch, &plan.mode, surface, &mut plan.window)
                 .map_err(|e| error(Step::Plan, ErrorDetail::Plan(e)))?;
-        let dma = plan.slots[kind.index()].slot.dma;
+        let dma = plan
+            .slots
+            .get(kind.index())
+            .ok_or_else(|| error(step, ErrorDetail::WrongState))?
+            .slot
+            .dma;
         let result = arm_slot(self.platform, dma, kind)
             .and_then(|()| {
                 self.publish(
@@ -684,8 +699,17 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
             .pending
             .as_ref()
             .ok_or_else(|| error(step, ErrorDetail::WrongState))?;
-        let push = self.resources.push[idx].ok_or_else(|| error(step, ErrorDetail::WrongState))?;
-        let notify = &plan.slots[idx];
+        let push = self
+            .resources
+            .push
+            .get(idx)
+            .copied()
+            .flatten()
+            .ok_or_else(|| error(step, ErrorDetail::WrongState))?;
+        let notify = plan
+            .slots
+            .get(idx)
+            .ok_or_else(|| error(step, ErrorDetail::Wire))?;
         let words = match kind {
             Kind::Core => plan.core.get(..plan.lengths.core_dwords),
             Kind::Window => plan.window.get(..plan.lengths.window_dwords),
@@ -702,7 +726,10 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
             .get(..notify.setup_count)
             .ok_or_else(|| error(step, ErrorDetail::Wire))?;
         let masks = masks.as_ref().map_or(&[][..], |masks| &masks[..]);
-        let ring = &mut self.rings[idx];
+        let ring = self
+            .rings
+            .get_mut(idx)
+            .ok_or_else(|| error(step, ErrorDetail::InvalidControlState))?;
         let reservation = ring
             .reserve((words.len() + setup.len() + masks.len()) as u32)
             .map_err(|e| error(step, ErrorDetail::Ring(e)))?;
@@ -738,15 +765,23 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
             .pending
             .as_ref()
             .ok_or_else(|| error(step, ErrorDetail::WrongState))?;
-        let dma = pending.slots[idx].slot.dma;
+        let dma = pending
+            .slots
+            .get(idx)
+            .ok_or_else(|| error(step, ErrorDetail::WrongState))?
+            .slot
+            .dma;
         let budget = self.config.poll_budget.get();
         for attempt in 0..budget {
             let get = self
                 .platform
                 .read_ctrl_u32(channel, GET)
                 .map_err(|e| error(step, ErrorDetail::Io(e)))?;
-            self.rings[idx]
-                .observe_get(get)
+            let ring = self
+                .rings
+                .get_mut(idx)
+                .ok_or_else(|| error(step, ErrorDetail::InvalidControlState))?;
+            ring.observe_get(get)
                 .map_err(|e| error(step, ErrorDetail::Ring(e)))?;
             let mut slot = [0; evo_notifier::NOTIFIER_DWORDS];
             self.platform
@@ -755,7 +790,7 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
             let notifier =
                 evo_notifier::decode_notifier(self.config.family.notifier_class(kind), &slot)
                     .map_err(|e| error(step, ErrorDetail::Notifier(e)))?;
-            if self.rings[idx].is_idle() && notifier.status == NotifierStatus::Finished {
+            if ring.is_idle() && notifier.status == NotifierStatus::Finished {
                 return Ok(());
             }
             if attempt + 1 < budget {
@@ -793,24 +828,33 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
         let h = self.config.handles;
         for kind in Kind::REVERSE {
             let idx = kind.index();
-            if self.resources.allocated[idx] {
+            if self.resources.allocated.get(idx).copied().unwrap_or(false) {
                 self.platform
                     .rm_free(h.client, h.root, self.channel_id(kind).handle)
                     .map_err(|e| error(Step::FreeChannel(kind), ErrorDetail::Rm(e)))?;
-                self.resources.allocated[idx] = false;
+                if let Some(flag) = self.resources.allocated.get_mut(idx) {
+                    *flag = false;
+                }
             }
         }
         for kind in Kind::REVERSE {
             let idx = kind.index();
-            if self.resources.registered[idx] {
+            if self.resources.registered.get(idx).copied().unwrap_or(false) {
                 let step = Step::UnregisterPushBuffer(kind);
                 if !self.config.verified_pushbuffer_retirement {
                     return Err(error(step, ErrorDetail::ResetRequired));
                 }
                 self.pushbuffer_control(kind, WireAction::Unregister, step)?;
-                self.resources.registered[idx] = false;
+                if let Some(flag) = self.resources.registered.get_mut(idx) {
+                    *flag = false;
+                }
             }
-            if let Some(dma) = self.resources.push[idx].take() {
+            if let Some(dma) = self
+                .resources
+                .push
+                .get_mut(idx)
+                .and_then(|slot| slot.take())
+            {
                 self.platform.free_dma(dma);
             }
         }
@@ -833,7 +877,12 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
     /// unload destroyed the RM objects and stopped all accesses to their backing memory.
     pub fn release_after_confirmed_reset(&mut self) {
         for kind in Kind::REVERSE {
-            if let Some(dma) = self.resources.push[kind.index()].take() {
+            if let Some(dma) = self
+                .resources
+                .push
+                .get_mut(kind.index())
+                .and_then(|slot| slot.take())
+            {
                 self.platform.free_dma(dma);
             }
         }

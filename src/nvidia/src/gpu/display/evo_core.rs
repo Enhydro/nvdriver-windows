@@ -137,10 +137,12 @@ pub(super) fn window_interlock(generation: Generation, window: u8) -> Option<[u3
     ])
 }
 
-fn push(out: &mut [u32], n: &mut usize, method: u32, value: u32) {
-    out[*n] = header(method);
-    out[*n + 1] = value;
+fn push(out: &mut [u32], n: &mut usize, method: u32, value: u32) -> Result<(), EncodeError> {
+    let pair = out.get_mut(*n..*n + 2).ok_or(EncodeError::BufferTooSmall)?;
+    pair[0] = header(method);
+    pair[1] = value;
     *n += 2;
+    Ok(())
 }
 
 fn xy15(x: u16, y: u16) -> u32 {
@@ -217,68 +219,68 @@ pub fn encode_core_modeset(out: &mut [u32], mode: &CoreModeset) -> Result<usize,
         &mut n,
         sor_method,
         ((mode.sor_protocol as u32 & 0xf) << 8) | owner_mask,
-    );
+    )?;
     // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:CoreEncoder::set_window_owner, set_window_usage_bounds
-    push(out, &mut n, win_base, mode.head as u32 & 0xf);
+    push(out, &mut n, win_base, mode.head as u32 & 0xf)?;
     push(
         out,
         &mut n,
         win_base + WINDOW_FORMAT_BOUNDS_ADD,
         mode.window_format_usage_bounds,
-    );
+    )?;
     push(
         out,
         &mut n,
         win_base + WINDOW_USAGE_BOUNDS_ADD,
         mode.window_usage_bounds,
-    );
+    )?;
     // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:encode_core_modeset; HEAD_SET_DISPLAY_ID_0, HEAD_SET_CONTROL_OR, HEAD_SET_CONTROL
-    push(out, &mut n, head_base + HEAD_DISPLAY_ID, mode.display_id);
-    push(out, &mut n, head_base + HEAD_CONTROL_OR, mode.control_or);
-    push(out, &mut n, head_base + HEAD_CONTROL, mode.head_control);
+    push(out, &mut n, head_base + HEAD_DISPLAY_ID, mode.display_id)?;
+    push(out, &mut n, head_base + HEAD_CONTROL_OR, mode.control_or)?;
+    push(out, &mut n, head_base + HEAD_CONTROL, mode.head_control)?;
     // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:encode_core_modeset; HEAD_SET_RASTER_*
     push(
         out,
         &mut n,
         head_base + HEAD_RASTER_SIZE,
         xy15(t.total_width, t.total_height),
-    );
+    )?;
     push(
         out,
         &mut n,
         head_base + HEAD_RASTER_SYNC_END,
         xy15(t.h_sync_end, t.v_sync_end),
-    );
+    )?;
     push(
         out,
         &mut n,
         head_base + HEAD_RASTER_BLANK_END,
         xy15(t.h_blank_end, t.v_blank_end),
-    );
+    )?;
     push(
         out,
         &mut n,
         head_base + HEAD_RASTER_BLANK_START,
         xy15(t.h_blank_start, t.v_blank_start),
-    );
+    )?;
     // source: clc67d.h:838–841; clca7d.h:989–992
     // Neither class defines a raster write at head + 0x74.
     // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:CoreEncoder::set_head_pixel_clock, split_pclk_hz
     let lo = (pclk_hz as u32) & 0x7fff_ffff;
     let hi = (pclk_hz >> 31) as u32 & 0xf;
-    push(out, &mut n, head_base + HEAD_PIXEL_CLOCK, lo);
+    push(out, &mut n, head_base + HEAD_PIXEL_CLOCK, lo)?;
     if is_blackwell {
-        push(out, &mut n, head_base + HEAD_PIXEL_CLOCK_HI, hi);
+        push(out, &mut n, head_base + HEAD_PIXEL_CLOCK_HI, hi)?;
     }
     push(
         out,
         &mut n,
         head_base + HEAD_PIXEL_CLOCK_CFG,
         PIXEL_CLOCK_CFG_DEFAULT,
-    );
-    push(out, &mut n, head_base + HEAD_PIXEL_CLOCK_MAX, lo);
+    )?;
+    push(out, &mut n, head_base + HEAD_PIXEL_CLOCK_MAX, lo)?;
     if is_blackwell {
-        push(out, &mut n, head_base + HEAD_PIXEL_CLOCK_MAX_HI, hi);
+        push(out, &mut n, head_base + HEAD_PIXEL_CLOCK_MAX_HI, hi)?;
     }
     // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:encode_core_modeset; output scaler and viewport methods
     push(
@@ -286,33 +288,33 @@ pub fn encode_core_modeset(out: &mut [u32], mode: &CoreModeset) -> Result<usize,
         &mut n,
         head_base + HEAD_OUTPUT_SCALER,
         mode.output_scaler,
-    );
-    push(out, &mut n, head_base + HEAD_VIEWPORT_POINT_IN, 0);
+    )?;
+    push(out, &mut n, head_base + HEAD_VIEWPORT_POINT_IN, 0)?;
     push(
         out,
         &mut n,
         head_base + HEAD_VIEWPORT_SIZE_IN,
         xy15(t.active_width, t.active_height),
-    );
+    )?;
     push(
         out,
         &mut n,
         head_base + HEAD_VIEWPORT_SIZE_OUT,
         xy15(t.active_width, t.active_height),
-    );
+    )?;
     push(
         out,
         &mut n,
         head_base + HEAD_VIEWPORT_POINT_OUT_ADJUST,
         xy16(mode.output_adjust_x, mode.output_adjust_y),
-    );
+    )?;
     // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:CoreEncoder::update
     let update = if is_blackwell {
         NVCA7D_UPDATE
     } else {
         NVC67D_UPDATE
     };
-    push(out, &mut n, update, mode.update_flags);
+    push(out, &mut n, update, mode.update_flags)?;
     Ok(n)
 }
 
@@ -353,6 +355,23 @@ mod tests {
             },
         }
     }
+    #[test]
+    fn push_and_encode_fail_closed_on_short_buffer() {
+        // [V] A one-word buffer rejects the pair without advancing the cursor.
+        let mut out = [0u32; 1];
+        let mut n = 0usize;
+        assert_eq!(
+            push(&mut out, &mut n, 0x10, 1),
+            Err(EncodeError::BufferTooSmall)
+        );
+        assert_eq!(n, 0);
+        let mut short = [0u32; 39];
+        assert_eq!(
+            encode_core_modeset(&mut short, &sample(Generation::Ampere)),
+            Err(EncodeError::BufferTooSmall)
+        );
+    }
+
     #[test]
     fn ampere_packet_matches_sibling_oracle_golden_vector() {
         let mut out = [0; 40];

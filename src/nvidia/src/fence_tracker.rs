@@ -86,7 +86,10 @@ impl NodeFences {
         if is_stale(n.load(Ordering::Acquire), fence) {
             return false;
         }
-        if is_ahead_of_submitted(self.submitted[node].load(Ordering::Acquire), fence) {
+        let ahead = self.submitted.get(node).is_some_and(|submitted| {
+            is_ahead_of_submitted(submitted.load(Ordering::Acquire), fence)
+        });
+        if ahead {
             return false;
         }
         n.store(fence, Ordering::Release);

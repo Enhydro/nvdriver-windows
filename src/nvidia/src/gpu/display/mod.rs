@@ -142,7 +142,14 @@ impl DisplayEngine {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
         let n = out.len().min(self.edid_block0.len() - offset);
-        out[..n].copy_from_slice(&self.edid_block0[offset..offset + n]);
+        let src = match self.edid_block0.get(offset..offset + n) {
+            Some(s) => s,
+            None => return Err(NvStatus::INVALID_ARGUMENT),
+        };
+        match out.get_mut(..n) {
+            Some(dst) => dst.copy_from_slice(src), // panic-audit: guarded(dst and src both have length n from checks above)
+            None => return Err(NvStatus::INVALID_ARGUMENT),
+        }
         Ok(n)
     }
 
@@ -152,7 +159,10 @@ impl DisplayEngine {
         if idx >= MAX_DISPLAY_HEADS || !Self::is_mode_supported(mode) {
             return NvStatus::INVALID_ARGUMENT;
         }
-        let h = &mut self.heads[idx];
+        let h = match self.heads.get_mut(idx) {
+            Some(h) => h,
+            None => return NvStatus::INVALID_ARGUMENT,
+        };
         h.connected = true;
         h.active = true;
         h.visible = true;
@@ -171,10 +181,10 @@ impl DisplayEngine {
         mmio: Option<&mut impl MmioAccess>,
     ) -> NvStatus {
         let idx = source_id as usize;
-        if idx >= MAX_DISPLAY_HEADS {
-            return NvStatus::INVALID_ARGUMENT;
-        }
-        let h = &mut self.heads[idx];
+        let h = match self.heads.get_mut(idx) {
+            Some(h) if idx < MAX_DISPLAY_HEADS => h,
+            _ => return NvStatus::INVALID_ARGUMENT,
+        };
         h.primary_segment = segment;
         h.primary_address = address;
         h.mpo_planes = planes.max(1);
@@ -190,20 +200,22 @@ impl DisplayEngine {
     #[inline(never)]
     pub fn set_visibility(&mut self, source_id: u32, visible: bool) -> NvStatus {
         let idx = source_id as usize;
-        if idx >= MAX_DISPLAY_HEADS {
-            return NvStatus::INVALID_ARGUMENT;
-        }
-        self.heads[idx].visible = visible;
+        let h = match self.heads.get_mut(idx) {
+            Some(h) if idx < MAX_DISPLAY_HEADS => h,
+            _ => return NvStatus::INVALID_ARGUMENT,
+        };
+        h.visible = visible;
         NvStatus::OK
     }
 
     #[inline(never)]
     pub fn control_vsync(&mut self, source_id: u32, enable: bool) -> NvStatus {
         let idx = source_id as usize;
-        if idx >= MAX_DISPLAY_HEADS {
-            return NvStatus::INVALID_ARGUMENT;
-        }
-        self.heads[idx].vsync_enabled = enable;
+        let h = match self.heads.get_mut(idx) {
+            Some(h) if idx < MAX_DISPLAY_HEADS => h,
+            _ => return NvStatus::INVALID_ARGUMENT,
+        };
+        h.vsync_enabled = enable;
         NvStatus::OK
     }
 
@@ -211,7 +223,10 @@ impl DisplayEngine {
     #[inline(never)]
     pub fn get_scanline(&mut self, target_id: u32) -> Result<(u32, bool), NvStatus> {
         let idx = (target_id & 0x3) as usize;
-        let h = &mut self.heads[idx];
+        let h = match self.heads.get_mut(idx) {
+            Some(h) => h,
+            None => return Err(NvStatus::INVALID_ARGUMENT),
+        };
         let vtotal = h.mode.height.max(1080) + 45;
         h.scanline = (h.scanline + 64) % vtotal;
         let in_vblank = h.scanline >= h.mode.height;

@@ -71,12 +71,36 @@ impl HdcpController {
                 return NvStatus::INVALID_DATA;
             }
         }
-        self.heads[idx] = HdcpHeadSession {
+        let slot = match self.heads.get_mut(idx) {
+            Some(slot) => slot,
+            None => return NvStatus::STATE_IN_USE,
+        };
+        *slot = HdcpHeadSession {
             version,
             authenticated: true,
             encryption_enabled: true,
             bksv,
         };
         NvStatus::OK
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authenticate_head_rejects_out_of_range_head() {
+        // [V] Head indices at or beyond the fixed array are refused.
+        let mut c = HdcpController::new();
+        c.keys_decrypted = true;
+        assert_eq!(
+            c.authenticate_head(4, HdcpVersion::Hdcp1x, [0x11; 5]),
+            NvStatus::STATE_IN_USE
+        );
+        assert_eq!(
+            c.authenticate_head(u8::MAX, HdcpVersion::Hdcp1x, [0x11; 5]),
+            NvStatus::STATE_IN_USE
+        );
     }
 }

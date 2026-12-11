@@ -74,7 +74,7 @@ fn cstr_eq(strtab: &[u8], off: usize, want: &[u8]) -> bool {
     let Some(got) = strtab.get(off..end) else {
         return false;
     };
-    got[want.len()] == 0 && want.iter().zip(got).all(|(a, b)| a == b)
+    got.get(want.len()) == Some(&0) && want.iter().zip(got).all(|(a, b)| a == b)
 }
 
 impl<'a> GspElfImage<'a> {
@@ -132,7 +132,7 @@ impl<'a> GspElfImage<'a> {
         let fw_image = fw_image.ok_or(ImageError::MissingSection)?;
         let raw_ver = fw_version.ok_or(ImageError::MissingSection)?;
         let trimmed_ver = match raw_ver.iter().position(|&b| b == 0) {
-            Some(pos) => &raw_ver[..pos],
+            Some(pos) => raw_ver.get(..pos).ok_or(ImageError::Truncated)?,
             None => raw_ver,
         };
         let signature = signature.ok_or(ImageError::MissingSection)?;

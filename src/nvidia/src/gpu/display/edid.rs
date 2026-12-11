@@ -185,13 +185,11 @@ fn parse_vendor_basic(buf: &[u8]) -> Result<(EdidVendor, u8, u8, BasicDisplay), 
         return Err(EdidError::ShortBuffer { offset: buf.len() });
     }
     // Magic check first.
-    let mut i = 0;
-    while i < 8 {
+    for (i, &want) in EDID_HEADER_MAGIC.iter().enumerate() {
         let b = byte_at(buf, i)?;
-        if b != EDID_HEADER_MAGIC[i] {
+        if b != want {
             return Err(EdidError::BadHeader { offset: i });
         }
-        i += 1;
     }
     let manuf_raw = ((byte_at(buf, 8)? as u16) << 8) | (byte_at(buf, 9)? as u16);
     let product = u16le_at(buf, 10)?;
@@ -322,14 +320,12 @@ fn decode_dtd(buf: &[u8], off: usize) -> Result<DetailedTiming, EdidError> {
 
 fn copy_text13(buf: &[u8], off: usize) -> Result<[u8; 13], EdidError> {
     let mut out = [0u8; 13];
-    let mut i = 0;
-    while i < 13 {
+    for (i, slot) in out.iter_mut().enumerate() {
         let src = match off.checked_add(i) {
             Some(o) => o,
             None => return Err(EdidError::ShortBuffer { offset: off }),
         };
-        out[i] = byte_at(buf, src)?;
-        i += 1;
+        *slot = byte_at(buf, src)?;
     }
     Ok(out)
 }
@@ -386,20 +382,15 @@ pub fn parse_base_block(buf: &[u8]) -> Result<BaseBlock, EdidError> {
     let (vendor, version, revision, basic) = parse_vendor_basic(buf)?;
     let established = [byte_at(buf, 35)?, byte_at(buf, 36)?, byte_at(buf, 37)?];
     let mut standard: [Option<StandardTiming>; MAX_STANDARD_TIMINGS] = [None; MAX_STANDARD_TIMINGS];
-    let mut i = 0;
-    while i < MAX_STANDARD_TIMINGS {
+    for (i, slot) in standard.iter_mut().enumerate() {
         let off = 38 + i * 2;
         let b0 = byte_at(buf, off)?;
         let b1 = byte_at(buf, off + 1)?;
-        standard[i] = decode_standard_timing(b0, b1);
-        i += 1;
+        *slot = decode_standard_timing(b0, b1);
     }
     let mut descriptors: [Descriptor; MAX_DESCRIPTORS] = [Descriptor::Reserved; MAX_DESCRIPTORS];
-    let mut d = 0;
-    while d < MAX_DESCRIPTORS {
-        let off = 54 + d * 18;
-        descriptors[d] = parse_descriptor(buf, off)?;
-        d += 1;
+    for (d, slot) in descriptors.iter_mut().enumerate() {
+        *slot = parse_descriptor(buf, 54 + d * 18)?;
     }
     let ext_count = byte_at(buf, 126)?;
     Ok(BaseBlock {
@@ -416,26 +407,18 @@ pub fn parse_base_block(buf: &[u8]) -> Result<BaseBlock, EdidError> {
 
 /// First DTD in the base block, if any.
 pub fn preferred_dtd(base: &BaseBlock) -> Option<DetailedTiming> {
-    let mut i = 0;
-    while i < MAX_DESCRIPTORS {
-        if let Descriptor::Detailed(d) = base.descriptors[i] {
-            return Some(d);
-        }
-        i += 1;
-    }
-    None
+    base.descriptors.iter().find_map(|d| match d {
+        Descriptor::Detailed(d) => Some(*d),
+        _ => None,
+    })
 }
 
 /// Monitor name (first 0xFC descriptor), trimmed of trailing spaces/newlines.
 pub fn monitor_name(base: &BaseBlock) -> Option<[u8; 13]> {
-    let mut i = 0;
-    while i < MAX_DESCRIPTORS {
-        if let Descriptor::MonitorName(n) = base.descriptors[i] {
-            return Some(n);
-        }
-        i += 1;
-    }
-    None
+    base.descriptors.iter().find_map(|d| match d {
+        Descriptor::MonitorName(n) => Some(*n),
+        _ => None,
+    })
 }
 
 /// Mark a VIC as native in the 256-bit mask.
@@ -444,15 +427,11 @@ fn mark_native(mask: &mut [u64; 4], vic: u8) {
     if bit == 0 || bit > 255 {
         return;
     }
-    let word = (bit / 64) as usize;
-    if word >= 4 {
-        return;
-    }
+    // `bit` is 1..=255 here, so the word index is 0..=3 and the shift is < 64.
     let shift = bit % 64;
-    if shift >= 64 {
-        return;
+    if let Some(word) = mask.get_mut((bit / 64) as usize) {
+        *word |= 1u64 << shift;
     }
-    mask[word] |= 1u64 << shift;
 }
 
 /// Parse one CTA data block body. Updates `cta` in place.
@@ -475,11 +454,14 @@ fn parse_cta_data_block(
                 };
                 let b = byte_at(buf, off)?;
                 let vic = b & 0x7f;
-                if vic != 0 && (cta.vic_count) < MAX_CTA_VICS {
-                    cta.vics[cta.vic_count] = vic;
-                    cta.vic_count += 1;
-                    if (b & 0x80) != 0 {
-                        mark_native(&mut cta.native_vic_mask, vic);
+                // A full VIC list silently drops further VICs (bounded array).
+                if vic != 0 {
+                    if let Some(slot) = cta.vics.get_mut(cta.vic_count) {
+                        *slot = vic;
+                        cta.vic_count += 1;
+                        if (b & 0x80) != 0 {
+                            mark_native(&mut cta.native_vic_mask, vic);
+                        }
                     }
                 }
                 i += 1;
@@ -644,8 +626,10 @@ pub fn parse_cta_block(buf: &[u8]) -> Result<CtaBlock, EdidError> {
         }
         match decode_dtd(buf, dtd_off_iter) {
             Ok(d) => {
-                cta.dtds[cta.dtd_count] = Some(d);
-                cta.dtd_count += 1;
+                if let Some(slot) = cta.dtds.get_mut(cta.dtd_count) {
+                    *slot = Some(d);
+                    cta.dtd_count += 1;
+                }
             }
             Err(_) => break,
         }
@@ -865,6 +849,56 @@ mod tests {
         assert_eq!(cta.vic_count, 1);
         assert_eq!(cta.vics[0], 97);
         assert_eq!((cta.native_vic_mask[1] >> (97 - 64)) & 1, 1);
+    }
+
+    #[test]
+    fn vdb_overflow_is_bounded_at_64_vics() {
+        // [A] Three 31-entry Video Data Blocks (93 VICs, all flagged native):
+        // the 64-slot list fills and the remaining 29 VICs are dropped.
+        let mut b = [0u8; 128];
+        b[0] = CTA_TAG;
+        b[1] = 3;
+        b[2] = (4 + 3 * 32) as u8; // dtd_offset: header(4) + three VDBs of 32
+        let mut vic = 1u8;
+        let mut off = 4;
+        while off < 4 + 3 * 32 {
+            b[off] = (2 << 5) | 31;
+            let mut k = 0;
+            while k < 31 {
+                b[off + 1 + k] = 0x80 | vic;
+                vic += 1;
+                k += 1;
+            }
+            off += 32;
+        }
+        fix_checksum(&mut b);
+        let cta = parse_cta_block(&b).unwrap();
+        assert_eq!(cta.vic_count, MAX_CTA_VICS);
+        assert_eq!(cta.vics[MAX_CTA_VICS - 1], 64);
+        assert_eq!(cta.native_vic_mask[1] & 1, 1, "VIC 64 is marked native");
+        assert_eq!(
+            (cta.native_vic_mask[1] >> 1) & 1,
+            0,
+            "dropped VIC stays unmarked"
+        );
+    }
+
+    #[test]
+    fn dtds_fill_all_six_slots() {
+        // [A] DTDs start at offset 4, so six 18-byte DTDs fit before the checksum byte.
+        let mut b = [0u8; 128];
+        b[0] = CTA_TAG;
+        b[1] = 3;
+        b[2] = 4;
+        let mut k = 0;
+        while k < MAX_CTA_DTDS {
+            write_dtd_1080p60(&mut b, 4 + k * 18);
+            k += 1;
+        }
+        fix_checksum(&mut b);
+        let cta = parse_cta_block(&b).unwrap();
+        assert_eq!(cta.dtd_count, MAX_CTA_DTDS);
+        assert!(cta.dtds.iter().all(|d| d.is_some()));
     }
 
     #[test]

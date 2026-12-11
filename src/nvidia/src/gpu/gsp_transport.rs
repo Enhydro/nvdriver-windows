@@ -100,13 +100,20 @@ pub fn write_ring_pages(
     while !rem.is_empty() {
         let base = (page as usize) * MSG_PAGE_BYTES;
         let chunk = rem.len().min(MSG_PAGE_BYTES);
-        copy_bytes(&mut ring[base..base + chunk], &rem[..chunk]);
-        if chunk < MSG_PAGE_BYTES {
-            for b in &mut ring[base + chunk..base + MSG_PAGE_BYTES] {
+        // `base + MSG_PAGE_BYTES` stays below `total_ring_bytes <= ring.len()`.
+        let page_buf = match ring.get_mut(base..base + MSG_PAGE_BYTES) {
+            Some(p) => p,
+            None => return Err(Error::BufferTooSmall),
+        };
+        let (head, tail) = page_buf.split_at_mut(chunk);
+        let (taken, rest) = rem.split_at(chunk);
+        copy_bytes(head, taken);
+        if !tail.is_empty() {
+            for b in tail.iter_mut() {
                 *b = core::hint::black_box(0);
             }
         }
-        rem = &rem[chunk..];
+        rem = rest;
         page = (page + 1) % ring_pages;
     }
     Ok((start_page + pages) % ring_pages)
@@ -130,13 +137,15 @@ pub fn read_ring_pages(
     for i in 0..(pages as usize) {
         let src_base = (page as usize) * MSG_PAGE_BYTES;
         let dst_base = i * MSG_PAGE_BYTES;
-        if src_base + MSG_PAGE_BYTES > ring.len() {
-            return Err(Error::BufferTooSmall);
-        }
-        copy_bytes(
-            &mut out[dst_base..dst_base + MSG_PAGE_BYTES],
-            &ring[src_base..src_base + MSG_PAGE_BYTES],
-        );
+        let src = match ring.get(src_base..src_base + MSG_PAGE_BYTES) {
+            Some(s) => s,
+            None => return Err(Error::BufferTooSmall),
+        };
+        let dst = match out.get_mut(dst_base..dst_base + MSG_PAGE_BYTES) {
+            Some(d) => d,
+            None => return Err(Error::BufferTooSmall),
+        };
+        copy_bytes(dst, src);
         page = (page + 1) % ring_pages;
     }
     Ok(total_bytes)
@@ -172,7 +181,7 @@ pub fn send_rpc_620(
         cmdq_ring,
         indices.ring_pages,
         indices.tx_head,
-        &scratch[..total_len],
+        scratch.get(..total_len).ok_or(NvStatus::INVALID_ARGUMENT)?,
     )
     .map_err(|_| NvStatus::INVALID_ARGUMENT)?;
     io.write32(head_reg, new_head);
@@ -224,8 +233,11 @@ pub fn recv_rpc_620(
         .map_err(|_| NvStatus::INVALID_ARGUMENT)?;
     }
     let frame_bytes = (elem_count as usize) * MSG_PAGE_BYTES;
-    let (nvdm_type, rpc, payload) =
-        unpack_message_620(&scratch[..frame_bytes], false).map_err(|_| NvStatus::INVALID_DATA)?;
+    let (nvdm_type, rpc, payload) = unpack_message_620(
+        scratch.get(..frame_bytes).ok_or(NvStatus::INVALID_DATA)?,
+        false,
+    )
+    .map_err(|_| NvStatus::INVALID_DATA)?;
     let payload_len = payload.len();
     let new_tail = (indices.rx_tail + elem_count) % indices.ring_pages;
     io.write32(tail_reg, new_tail);
@@ -287,8 +299,14 @@ pub fn recv_rpc_reassembled_620(
         let Some((_, rpc, plen)) = recv_rpc_620(io, indices, queue_id, msgq_ring, scratch)? else {
             return Err(NvStatus(0x65)); // NV_ERR_TIMEOUT
         };
-        asm.push(&rpc, &scratch[pstart..pstart + plen], out_payload)
-            .map_err(|_| NvStatus::INVALID_DATA)?;
+        asm.push(
+            &rpc,
+            scratch
+                .get(pstart..pstart + plen)
+                .ok_or(NvStatus::INVALID_DATA)?,
+            out_payload,
+        )
+        .map_err(|_| NvStatus::INVALID_DATA)?;
     }
     Ok((asm.primary_status(), asm.received_bytes()))
 }
@@ -320,10 +338,11 @@ pub trait GspBootHost: MmioAccess {
         impl<H: MmioAccess> crate::gpu::gsp_sequencer::SequencerHost for DefaultSeqHost<'_, H> {
             fn delay_us(&mut self, _us: u32) {}
             fn store_reg(&mut self, index: u32, value: u32) -> Result<(), NvStatus> {
-                if (index as usize) >= self.saved.len() {
-                    return Err(NvStatus::INVALID_ARGUMENT);
-                }
-                self.saved[index as usize] = value;
+                let slot = match self.saved.get_mut(index as usize) {
+                    Some(slot) => slot,
+                    None => return Err(NvStatus::INVALID_ARGUMENT),
+                };
+                *slot = value;
                 Ok(())
             }
             fn core_op(&mut self, _op: u32) -> Result<(), NvStatus> {
@@ -484,7 +503,7 @@ pub fn boot_gb202_fsp_and_gsp_rm<H: GspBootHost>(
             cmdq_ring,
             pkt_slot,
             func::SET_REGISTRY,
-            &wire_slot[..reg_len],
+            wire_slot.get(..reg_len).ok_or(NvStatus::INVALID_ARGUMENT)?,
             0,
         )?;
     }
@@ -498,7 +517,10 @@ pub fn boot_gb202_fsp_and_gsp_rm<H: GspBootHost>(
             recv_rpc_620(host, &mut indices, PRIMARY_QUEUE_ID, msgq_ring, scratch)?
         {
             if rpc.function == event::GSP_RUN_CPU_SEQUENCER {
-                let _ = host.on_cpu_sequencer(&scratch[seq_pstart..seq_pstart + plen])?;
+                let payload = scratch
+                    .get(seq_pstart..seq_pstart + plen)
+                    .ok_or(NvStatus::INVALID_DATA)?;
+                let _ = host.on_cpu_sequencer(payload)?;
             } else if rpc.function == event::GSP_INIT_DONE {
                 if rpc.rpc_result != 0 {
                     return Err(NvStatus(rpc.rpc_result));
@@ -537,8 +559,12 @@ pub fn boot_gb202_fsp_and_gsp_rm<H: GspBootHost>(
                     return Err(NvStatus(rpc.rpc_result));
                 }
                 static_info = Some(
-                    GspStaticConfigInfo::decode(&scratch[pstart..pstart + plen])
-                        .map_err(|_| NvStatus::INVALID_DATA)?,
+                    GspStaticConfigInfo::decode(
+                        scratch
+                            .get(pstart..pstart + plen)
+                            .ok_or(NvStatus::INVALID_DATA)?,
+                    )
+                    .map_err(|_| NvStatus::INVALID_DATA)?,
                 );
                 break;
             }
@@ -605,6 +631,48 @@ mod tests {
     use std::path::Path;
     use std::vec;
     use std::vec::Vec;
+
+    #[test]
+    fn ring_page_helpers_fail_closed_on_short_buffers() {
+        // [V] Both page-ring helpers reject undersized buffers and wrap correctly.
+        let page = MSG_PAGE_BYTES;
+        let mut ring = vec![0u8; page * 3];
+        assert_eq!(
+            write_ring_pages(&mut ring, 4, 0, &[1; 4]),
+            Err(Error::BufferTooSmall)
+        );
+        assert_eq!(
+            write_ring_pages(&mut ring, 2, 0, &[]),
+            Err(Error::QueueFull)
+        );
+        assert_eq!(
+            write_ring_pages(&mut ring, 2, 0, &[1; 2 * MSG_PAGE_BYTES]),
+            Err(Error::QueueFull)
+        );
+        // Start on the last page and spill into the first; the short page is zero-filled.
+        let end = write_ring_pages(&mut ring, 3, 2, &[7; MSG_PAGE_BYTES + 8]).unwrap();
+        assert_eq!(end, 1);
+        assert!(ring[2 * page..].iter().all(|&b| b == 7));
+        assert!(ring[..8].iter().all(|&b| b == 7));
+        assert!(ring[8..page].iter().all(|&b| b == 0));
+        assert!(ring[page..2 * page].iter().all(|&b| b == 0));
+
+        let mut out = vec![0u8; 2 * page];
+        assert_eq!(read_ring_pages(&ring, 3, 2, 2, &mut out), Ok(2 * page));
+        assert_eq!(
+            read_ring_pages(&ring, 3, 2, 4, &mut out),
+            Err(Error::BufferTooSmall)
+        );
+        assert_eq!(
+            read_ring_pages(&ring, 3, 2, 2, &mut out[..page]),
+            Err(Error::BufferTooSmall)
+        );
+        // A ring shorter than its declared page count is rejected on read.
+        assert_eq!(
+            read_ring_pages(&ring[..page], 2, 1, 1, &mut out),
+            Err(Error::BufferTooSmall)
+        );
+    }
 
     struct FakeGb202Device {
         regs: BTreeMap<u32, u32>,

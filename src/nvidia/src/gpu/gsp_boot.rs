@@ -189,50 +189,52 @@ impl GspFwWprMeta {
         if out.len() < 256 {
             return None;
         }
-        let put64 = |buf: &mut [u8], off: usize, v: u64| {
-            buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
+        let put64 = |buf: &mut [u8], off: usize, v: u64| -> Option<()> {
+            buf.get_mut(off..off + 8)?.copy_from_slice(&v.to_le_bytes());
+            Some(())
         };
-        let put32 = |buf: &mut [u8], off: usize, v: u32| {
-            buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        let put32 = |buf: &mut [u8], off: usize, v: u32| -> Option<()> {
+            buf.get_mut(off..off + 4)?.copy_from_slice(&v.to_le_bytes());
+            Some(())
         };
-        put64(out, 0x00, self.magic);
-        put64(out, 0x08, self.revision);
-        put64(out, 0x10, self.sysmem_addr_of_radix3_elf);
-        put64(out, 0x18, self.size_of_radix3_elf);
-        put64(out, 0x20, self.sysmem_addr_of_bootloader);
-        put64(out, 0x28, self.size_of_bootloader);
-        put64(out, 0x30, self.bootloader_code_offset);
-        put64(out, 0x38, self.bootloader_data_offset);
-        put64(out, 0x40, self.bootloader_manifest_offset);
-        put64(out, 0x48, self.sysmem_addr_of_signature);
-        put64(out, 0x50, self.size_of_signature);
-        put64(out, 0x58, self.gsp_fw_rsvd_start);
-        put64(out, 0x60, self.non_wpr_heap_offset);
-        put64(out, 0x68, self.non_wpr_heap_size);
-        put64(out, 0x70, self.gsp_fw_wpr_start);
-        put64(out, 0x78, self.gsp_fw_heap_offset);
-        put64(out, 0x80, self.gsp_fw_heap_size);
-        put64(out, 0x88, self.gsp_fw_offset);
-        put64(out, 0x90, self.boot_bin_offset);
-        put64(out, 0x98, self.frts_offset);
-        put64(out, 0xa0, self.frts_size);
-        put64(out, 0xa8, self.gsp_fw_wpr_end);
-        put64(out, 0xb0, self.fb_size);
-        put64(out, 0xb8, self.vga_workspace_offset);
-        put64(out, 0xc0, self.vga_workspace_size);
-        put64(out, 0xc8, self.boot_count);
-        put32(out, 0xd0, self.partition_rpc_padding[0]);
-        put32(out, 0xd4, self.partition_rpc_padding[1]);
-        put32(out, 0xd8, self.partition_rpc_padding[2]);
-        put32(out, 0xdc, self.partition_rpc_padding[3]);
-        put64(out, 0xe0, self.sysmem_addr_of_crash_report);
-        put32(out, 0xe8, self.size_of_crash_report);
-        put32(out, 0xec, self.ls_ucode_version);
+        put64(out, 0x00, self.magic)?;
+        put64(out, 0x08, self.revision)?;
+        put64(out, 0x10, self.sysmem_addr_of_radix3_elf)?;
+        put64(out, 0x18, self.size_of_radix3_elf)?;
+        put64(out, 0x20, self.sysmem_addr_of_bootloader)?;
+        put64(out, 0x28, self.size_of_bootloader)?;
+        put64(out, 0x30, self.bootloader_code_offset)?;
+        put64(out, 0x38, self.bootloader_data_offset)?;
+        put64(out, 0x40, self.bootloader_manifest_offset)?;
+        put64(out, 0x48, self.sysmem_addr_of_signature)?;
+        put64(out, 0x50, self.size_of_signature)?;
+        put64(out, 0x58, self.gsp_fw_rsvd_start)?;
+        put64(out, 0x60, self.non_wpr_heap_offset)?;
+        put64(out, 0x68, self.non_wpr_heap_size)?;
+        put64(out, 0x70, self.gsp_fw_wpr_start)?;
+        put64(out, 0x78, self.gsp_fw_heap_offset)?;
+        put64(out, 0x80, self.gsp_fw_heap_size)?;
+        put64(out, 0x88, self.gsp_fw_offset)?;
+        put64(out, 0x90, self.boot_bin_offset)?;
+        put64(out, 0x98, self.frts_offset)?;
+        put64(out, 0xa0, self.frts_size)?;
+        put64(out, 0xa8, self.gsp_fw_wpr_end)?;
+        put64(out, 0xb0, self.fb_size)?;
+        put64(out, 0xb8, self.vga_workspace_offset)?;
+        put64(out, 0xc0, self.vga_workspace_size)?;
+        put64(out, 0xc8, self.boot_count)?;
+        put32(out, 0xd0, self.partition_rpc_padding[0])?;
+        put32(out, 0xd4, self.partition_rpc_padding[1])?;
+        put32(out, 0xd8, self.partition_rpc_padding[2])?;
+        put32(out, 0xdc, self.partition_rpc_padding[3])?;
+        put64(out, 0xe0, self.sysmem_addr_of_crash_report)?;
+        put32(out, 0xe8, self.size_of_crash_report)?;
+        put32(out, 0xec, self.ls_ucode_version)?;
         out[0xf0] = self.gsp_fw_heap_vf_partition_count;
         out[0xf1] = self.flags;
         out[0xf2..0xf4].copy_from_slice(&self.paging_config.to_le_bytes());
-        put32(out, 0xf4, self.pmu_reserved_size);
-        put64(out, 0xf8, self.verified);
+        put32(out, 0xf4, self.pmu_reserved_size)?;
+        put64(out, 0xf8, self.verified)?;
         Some(256)
     }
 }
@@ -467,7 +469,8 @@ impl GspRadix3Layout {
                     .checked_add((first + i) * 0x1000)?
             };
             let at = (i as usize) * 8;
-            out[at..at + 8].copy_from_slice(&addr.to_le_bytes());
+            out.get_mut(at..at + 8)?
+                .copy_from_slice(&addr.to_le_bytes());
         }
         Some(())
     }
@@ -490,13 +493,8 @@ impl GspRadix3Layout {
             let table = self.level_offset(level);
             for page in 0..pages {
                 let at = (table + page * 0x1000) as usize;
-                self.pte_page_paged(
-                    level,
-                    page,
-                    pte_base_dma,
-                    data_runs,
-                    &mut out[at..at + 0x1000],
-                )?;
+                let table_page = out.get_mut(at..at + 0x1000)?;
+                self.pte_page_paged(level, page, pte_base_dma, data_runs, table_page)?;
             }
         }
         Some(())
@@ -538,7 +536,7 @@ pub const fn encode_libos_id8(tag: &[u8]) -> u64 {
     let mut i = 0usize;
     let limit = if tag.len() < 8 { tag.len() } else { 8 };
     while i < limit {
-        let b = tag[i];
+        let b = tag[i]; // panic-audit: guarded(i stays below limit which never exceeds tag length)
         if b == 0 {
             break;
         }
@@ -618,6 +616,40 @@ mod tests {
             u64::from_le_bytes(wire[0..8].try_into().unwrap()),
             GSP_FW_WPR_META_MAGIC
         );
+    }
+
+    #[test]
+    fn short_outputs_fail_closed() {
+        // [V] Undersized outputs return None instead of writing out of bounds.
+        assert_eq!(GspFwWprMeta::zeroed().write_le_bytes(&mut [0u8; 255]), None);
+        let layout = GspRadix3Layout::compute(0x1000).unwrap();
+        assert_eq!(
+            layout.pte_page_paged(
+                0,
+                0,
+                0x1_0000_0000,
+                &[PageRun::new(0x2_0000_0000, 0x1000)],
+                &mut [0u8; 0x800]
+            ),
+            None
+        );
+        assert_eq!(
+            layout.pte_page_paged(3, 0, 0x1_0000_0000, &[], &mut [0u8; 0x1000]),
+            None
+        );
+        assert_eq!(
+            layout.build_page_tables(
+                &mut [0u8; 0x1000],
+                0x1_0000_0000,
+                &[PageRun::new(0x2_0000_0000, 0x1000)]
+            ),
+            None
+        );
+        assert_eq!(
+            encode_libos_id8(b"123456789"),
+            encode_libos_id8(b"12345678")
+        );
+        assert_eq!(encode_libos_id8(b"AB\0CD"), encode_libos_id8(b"AB"));
     }
 
     #[test]

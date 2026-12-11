@@ -99,7 +99,7 @@ fn name_is(strings: &[u8], off: usize, want: &[u8]) -> bool {
     let Some(got) = strings.get(off..end) else {
         return false;
     };
-    got[want.len()] == 0 && want.iter().zip(got).all(|(a, b)| a == b)
+    got.get(want.len()) == Some(&0) && want.iter().zip(got).all(|(a, b)| a == b)
 }
 
 /// Parses an ELF32 FMC image into `(image, hash, public_key, signature)`.
@@ -204,6 +204,12 @@ pub fn write_cot_packet_with_frts_sysmem(
     if out.len() < COT_PACKET_BYTES {
         return Err(FspError::Truncated);
     }
+    if fmc.hash.len() != HASH_BYTES
+        || fmc.public_key.len() != PUBLIC_KEY_BYTES
+        || fmc.signature.len() != SIGNATURE_BYTES
+    {
+        return Err(FspError::BadLayout);
+    }
     let pkt = &mut out[..COT_PACKET_BYTES];
     pkt.fill(0);
     pkt[0..4].copy_from_slice(&MCTP_SINGLE_PACKET.to_le_bytes());
@@ -225,9 +231,15 @@ pub fn write_cot_packet_with_frts_sysmem(
         p[24..32].copy_from_slice(&frts_from_fb_end.to_le_bytes());
         p[32..36].copy_from_slice(&FRTS_BYTES.to_le_bytes());
     }
-    p[36..36 + HASH_BYTES].copy_from_slice(fmc.hash);
-    p[84..84 + PUBLIC_KEY_BYTES].copy_from_slice(fmc.public_key);
-    p[468..468 + SIGNATURE_BYTES].copy_from_slice(fmc.signature);
+    p.get_mut(36..36 + HASH_BYTES)
+        .ok_or(FspError::Truncated)?
+        .copy_from_slice(fmc.hash); // panic-audit: guarded(hash length checked to equal HASH_BYTES above)
+    p.get_mut(84..84 + PUBLIC_KEY_BYTES)
+        .ok_or(FspError::Truncated)?
+        .copy_from_slice(fmc.public_key); // panic-audit: guarded(key length checked to equal PUBLIC_KEY_BYTES above)
+    p.get_mut(468..468 + SIGNATURE_BYTES)
+        .ok_or(FspError::Truncated)?
+        .copy_from_slice(fmc.signature); // panic-audit: guarded(sig length checked to equal SIGNATURE_BYTES above)
     p[852..860].copy_from_slice(&args_dma.to_le_bytes());
     Ok(())
 }
@@ -378,6 +390,21 @@ mod tests {
             u64::from_le_bytes(pkt[8 + 852..8 + 860].try_into().unwrap()),
             0x2_0000_0000
         );
+
+        // [V] Mismatched component lengths are rejected before any packet copy.
+        let short_fmc = Fmc {
+            image: &[0x90; 16],
+            hash: &[0x11; 4],
+            public_key: &[0x22; PUBLIC_KEY_BYTES],
+            signature: &[0x33; SIGNATURE_BYTES],
+        };
+        assert_eq!(
+            write_cot_packet(&mut pkt, &short_fmc, 1, 2, 0),
+            Err(FspError::BadLayout)
+        );
+        assert!(!name_is(b"nane\0", 0, b"name"));
+        assert!(name_is(b"name\0", 0, b"name"));
+        assert!(!name_is(b"name", 0, b"name"));
 
         let mut args = [0u8; FMC_ARGS_BYTES];
         write_fmc_args(&mut args, 0x3_0000_0000, 0x4_0000_0000).unwrap();

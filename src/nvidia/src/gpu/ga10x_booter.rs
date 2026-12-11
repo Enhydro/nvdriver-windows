@@ -217,7 +217,14 @@ impl BooterImage {
             .get(src..src + self.sig_size as usize)
             .ok_or(BooterError::Truncated)?;
         let dst = self.sig_patch_loc as usize;
-        payload[dst..dst + sig.len()].copy_from_slice(sig);
+        let end = dst.checked_add(sig.len()).ok_or(BooterError::BadLayout)?;
+        if end > payload.len() {
+            return Err(BooterError::BadLayout);
+        }
+        payload
+            .get_mut(dst..end)
+            .ok_or(BooterError::BadLayout)?
+            .copy_from_slice(sig); // panic-audit: guarded(end is dst plus sig len and within payload)
         Ok(())
     }
 
@@ -346,6 +353,25 @@ mod tests {
         assert!(payload[0x300..0x380].iter().all(|&x| x == 0xaa));
         assert_eq!(
             img.patch_signature(&b, &mut payload, 2),
+            Err(BooterError::BadLayout)
+        );
+    }
+
+    #[test]
+    fn patch_beyond_payload_fails_closed() {
+        // [V] A patch location whose signature would run past the payload is BadLayout.
+        let b = blob();
+        let mut img = parse(&b).unwrap();
+        let payload_len = img.payload_size as usize;
+        let mut payload = vec![0u8; payload_len];
+        img.sig_patch_loc = (payload_len - 8) as u32;
+        assert_eq!(
+            img.patch_signature(&b, &mut payload, 0),
+            Err(BooterError::BadLayout)
+        );
+        img.sig_patch_loc = u32::MAX;
+        assert_eq!(
+            img.patch_signature(&b, &mut payload, 0),
             Err(BooterError::BadLayout)
         );
     }

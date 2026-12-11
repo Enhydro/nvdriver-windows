@@ -6,6 +6,8 @@ use nv_win_abi::NvStatus;
 
 pub const DCB_SIGNATURE: u32 = 0x4edc_bdcb;
 pub const MAX_DCB_OUTPUTS: usize = 8;
+/// EDID 1.x base-block header magic (bytes 0..8).
+pub const EDID_MAGIC: [u8; 8] = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -65,23 +67,24 @@ pub fn parse_dcb4x(
     dcb_offset: usize,
     out: &mut [DcbOutputEntry; MAX_DCB_OUTPUTS],
 ) -> Result<usize, NvStatus> {
-    match dcb_offset.checked_add(23) {
-        Some(end) if end <= vbios.len() => {}
-        _ => return Err(NvStatus::INVALID_DATA),
+    if dcb_offset
+        .checked_add(23)
+        .is_none_or(|end| end > vbios.len())
+    {
+        return Err(NvStatus::INVALID_DATA);
     }
-    let version = vbios[dcb_offset];
+    let hdr = match vbios.get(dcb_offset..dcb_offset + 10) {
+        Some(h) => h,
+        None => return Err(NvStatus::INVALID_DATA),
+    };
+    let version = hdr[0];
     if !(0x40..=0x43).contains(&version) {
         return Err(NvStatus::INVALID_DATA);
     }
-    let hdr_len = usize::from(vbios[dcb_offset + 1]);
-    let entry_count = usize::from(vbios[dcb_offset + 2]);
-    let entry_size = usize::from(vbios[dcb_offset + 3]);
-    let sig = u32::from_le_bytes([
-        vbios[dcb_offset + 6],
-        vbios[dcb_offset + 7],
-        vbios[dcb_offset + 8],
-        vbios[dcb_offset + 9],
-    ]);
+    let hdr_len = usize::from(hdr[1]);
+    let entry_count = usize::from(hdr[2]);
+    let entry_size = usize::from(hdr[3]);
+    let sig = u32::from_le_bytes([hdr[6], hdr[7], hdr[8], hdr[9]]);
     if sig != DCB_SIGNATURE || (entry_count > 0 && entry_size != 8) {
         return Err(NvStatus::INVALID_DATA);
     }
@@ -92,10 +95,10 @@ pub fn parse_dcb4x(
     let mut found = 0usize;
     for i in 0..entry_count {
         let off = entries_start + i * 8;
-        if off + 8 > vbios.len() {
+        let Some(entry) = vbios.get(off..off + 8) else {
             break;
-        }
-        let w0 = u32::from_le_bytes([vbios[off], vbios[off + 1], vbios[off + 2], vbios[off + 3]]);
+        };
+        let w0 = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
         if w0 == 0 {
             break;
         }
@@ -108,8 +111,9 @@ pub fn parse_dcb4x(
         if dev_type == DcbDeviceType::Skip {
             continue;
         }
-        if found < MAX_DCB_OUTPUTS {
-            out[found] = DcbOutputEntry {
+        // A full table silently drops further outputs (bounded array).
+        if let Some(slot) = out.get_mut(found) {
+            *slot = DcbOutputEntry {
                 valid: true,
                 device_type: dev_type,
                 i2c_port: ((w0 >> 4) & 0xf) as u8,
@@ -128,8 +132,7 @@ pub fn validate_edid_block(edid: &[u8]) -> bool {
     if edid.len() < 128 {
         return false;
     }
-    const MAGIC: [u8; 8] = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
-    if edid[0..8] != MAGIC {
+    if edid[0..8] != EDID_MAGIC {
         return false;
     }
     let sum: u8 = edid[..128].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
@@ -139,8 +142,8 @@ pub fn validate_edid_block(edid: &[u8]) -> bool {
 /// Builds a valid checksummed 128-byte EDID 1.4 block for a 3840x2160 virtual/DP monitor.
 pub fn build_default_4k_edid(out: &mut [u8; 128]) {
     out.fill(0);
-    out[0..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
-    // Manufacturer ID "NVD", product 0x5090, EDID 1.4
+    out[..8].copy_from_slice(&EDID_MAGIC); // panic-audit: guarded(out is 128 bytes and both slices are 8 bytes)
+                                           // Manufacturer ID "NVD", product 0x5090, EDID 1.4
     out[8] = 0x3a;
     out[9] = 0xc4;
     out[10] = 0x90;
@@ -195,4 +198,90 @@ pub const fn decode_edid_standard_timing(
     };
     let refresh_hz = ((byte1 & 0x3f) as u32) + 60;
     Some((width, height, refresh_hz))
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    /// DCB 4.x image: 10-byte header (`hdr_len = 10`), signature at +6, then 8-byte entries at +10.
+    /// Every entry word is `0x2121_2121` (device type 1 = TV, valid).
+    fn image(entry_count: u8, entries: usize) -> Vec<u8> {
+        let mut v = vec![0x21u8; 10 + entries * 8];
+        v[0] = 0x40;
+        v[1] = 10;
+        v[2] = entry_count;
+        v[3] = 8;
+        v[6..10].copy_from_slice(&DCB_SIGNATURE.to_le_bytes());
+        v
+    }
+
+    #[test]
+    fn rejects_truncated_or_foreign_header() {
+        // [V] Short buffer, bad version, bad signature, overflow and runaway `hdr_len`.
+        let mut out = [DcbOutputEntry::empty(); MAX_DCB_OUTPUTS];
+        assert_eq!(parse_dcb4x(&[], 0, &mut out), Err(NvStatus::INVALID_DATA));
+        assert_eq!(
+            parse_dcb4x(&[0x40; 23], 0, &mut out),
+            Err(NvStatus::INVALID_DATA)
+        );
+        let mut bad_version = image(0, 3);
+        bad_version[0] = 0x44;
+        assert_eq!(
+            parse_dcb4x(&bad_version, 0, &mut out),
+            Err(NvStatus::INVALID_DATA)
+        );
+        let mut bad_sig = image(0, 3);
+        bad_sig[6] = 0;
+        assert_eq!(
+            parse_dcb4x(&bad_sig, 0, &mut out),
+            Err(NvStatus::INVALID_DATA)
+        );
+        assert_eq!(
+            parse_dcb4x(&image(0, 3), usize::MAX, &mut out),
+            Err(NvStatus::INVALID_DATA)
+        );
+        // A `hdr_len` that runs past the table yields no entries rather than an OOB read.
+        let mut runaway = image(1, 3);
+        runaway[1] = 250;
+        assert_eq!(parse_dcb4x(&runaway, 0, &mut out), Ok(0));
+    }
+
+    #[test]
+    fn truncated_and_excess_entries_are_bounded() {
+        // [V] `entry_count` larger than the buffer stops at the truncation;
+        // more than `MAX_DCB_OUTPUTS` valid entries keep only the first eight.
+        let mut out = [DcbOutputEntry::empty(); MAX_DCB_OUTPUTS];
+        assert_eq!(parse_dcb4x(&image(9, 5), 0, &mut out), Ok(5));
+        assert_eq!(
+            parse_dcb4x(&image(12, 12), 0, &mut out),
+            Ok(MAX_DCB_OUTPUTS)
+        );
+        assert!(out
+            .iter()
+            .all(|e| e.valid && e.device_type == DcbDeviceType::Tv));
+
+        // A table at a non-zero offset parses identically.
+        let mut padded = vec![0u8; 16];
+        padded.extend_from_slice(&image(2, 2));
+        assert_eq!(parse_dcb4x(&padded, 16, &mut out), Ok(2));
+
+        // A zero word ends the table early.
+        let mut terminated = image(4, 4);
+        terminated[10 + 8..10 + 12].fill(0);
+        assert_eq!(parse_dcb4x(&terminated, 0, &mut out), Ok(1));
+    }
+
+    #[test]
+    fn default_edid_is_valid() {
+        let mut edid = [0u8; 128];
+        build_default_4k_edid(&mut edid);
+        assert!(validate_edid_block(&edid));
+        assert!(!validate_edid_block(&edid[..127]));
+        edid[40] ^= 0xff;
+        assert!(!validate_edid_block(&edid));
+    }
 }

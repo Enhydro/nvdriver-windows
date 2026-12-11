@@ -67,50 +67,46 @@ impl ModeList {
         if mode.width == 0 || mode.height == 0 || mode.refresh_hz == 0 {
             return false;
         }
-        let mut i = 0;
-        while i < self.len {
-            match self.modes[i] {
-                Some(m)
-                    if m.width == mode.width
-                        && m.height == mode.height
-                        && m.refresh_hz == mode.refresh_hz
-                        && m.interlaced == mode.interlaced =>
+        for existing in self.modes.iter_mut().take(self.len) {
+            if let Some(m) = *existing {
+                if m.width == mode.width
+                    && m.height == mode.height
+                    && m.refresh_hz == mode.refresh_hz
+                    && m.interlaced == mode.interlaced
                 {
                     // Promote preferred if the new one is preferred.
                     if mode.preferred && !m.preferred {
                         let mut nm = m;
                         nm.preferred = true;
-                        self.modes[i] = Some(nm);
+                        *existing = Some(nm);
                     }
                     return true;
                 }
-                _ => {}
             }
-            i += 1;
         }
         if self.len >= MAX_MODES {
             return false;
         }
-        self.modes[self.len] = Some(mode);
-        self.len += 1;
-        true
+        if let Some(slot) = self.modes.get_mut(self.len) {
+            *slot = Some(mode);
+            self.len += 1;
+            return true;
+        }
+        false
     }
 
     pub fn get(&self, idx: usize) -> Option<Mode> {
         if idx >= self.len {
             return None;
         }
-        self.modes[idx]
+        self.modes.get(idx).copied().flatten()
     }
 
     pub fn preferred(&self) -> Option<Mode> {
-        let mut i = 0;
-        while i < self.len {
-            match self.modes[i] {
-                Some(m) if m.preferred => return Some(m),
-                _ => {}
+        for m in self.modes.iter().take(self.len).flatten() {
+            if m.preferred {
+                return Some(*m);
             }
-            i += 1;
         }
         self.get(0)
     }
@@ -198,24 +194,19 @@ pub fn build_from_edid(base: &BaseBlock, cta: Option<&CtaBlock>) -> ModeList {
     let mut list = ModeList::new();
     // DTDs first: first DTD is preferred.
     let mut seen_first = false;
-    let mut i = 0;
-    while i < super::edid::MAX_DESCRIPTORS {
-        if let Descriptor::Detailed(d) = &base.descriptors[i] {
+    for d in base.descriptors.iter() {
+        if let Descriptor::Detailed(d) = d {
             let preferred = !seen_first;
             seen_first = true;
             if let Some(m) = mode_from_dtd(d, preferred) {
                 list.push(m);
             }
         }
-        i += 1;
     }
     let _ = EDID_BLOCK_LEN;
     // Established timings (bytes 35..37, bit7..bit0 each).
-    let mut byte = 0;
-    while byte < 3 {
-        let bits = base.established[byte];
-        let mut b = 0;
-        while b < 8 {
+    for (byte, &bits) in base.established.iter().enumerate() {
+        for b in 0..8 {
             if (bits >> (7 - b)) & 1 == 1 {
                 let bit_index = (byte * 8 + b) as u8;
                 if let Some((w, h, hz)) = established_mode(bit_index) {
@@ -232,27 +223,21 @@ pub fn build_from_edid(base: &BaseBlock, cta: Option<&CtaBlock>) -> ModeList {
                     });
                 }
             }
-            b += 1;
         }
-        byte += 1;
     }
     // Standard timings.
-    let mut s = 0;
-    while s < super::edid::MAX_STANDARD_TIMINGS {
-        if let Some(st) = base.standard[s] {
-            list.push(Mode {
-                width: st.width,
-                height: st.height,
-                refresh_hz: st.refresh_hz,
-                pixel_clock_khz: 0,
-                hsync_positive: true,
-                vsync_positive: true,
-                interlaced: false,
-                preferred: false,
-                source: ModeSource::Standard,
-            });
-        }
-        s += 1;
+    for &st in base.standard.iter().flatten() {
+        list.push(Mode {
+            width: st.width,
+            height: st.height,
+            refresh_hz: st.refresh_hz,
+            pixel_clock_khz: 0,
+            hsync_positive: true,
+            vsync_positive: true,
+            interlaced: false,
+            preferred: false,
+            source: ModeSource::Standard,
+        });
     }
     // CTA VICs + CTA DTDs.
     if let Some(c) = cta {
@@ -294,15 +279,7 @@ pub fn build_from_edid(base: &BaseBlock, cta: Option<&CtaBlock>) -> ModeList {
 pub fn nearest_mode(list: &ModeList, w: u32, h: u32, hz: u32) -> Option<Mode> {
     let mut best: Option<Mode> = None;
     let mut best_score: u64 = u64::MAX;
-    let mut i = 0;
-    while i < list.len {
-        let m = match list.modes[i] {
-            Some(m) => m,
-            None => {
-                i += 1;
-                continue;
-            }
-        };
+    for m in list.modes.iter().take(list.len).flatten() {
         let dw = m.width.abs_diff(w) as u64;
         let dh = m.height.abs_diff(h) as u64;
         let dz = m.refresh_hz.abs_diff(hz) as u64;
@@ -312,9 +289,8 @@ pub fn nearest_mode(list: &ModeList, w: u32, h: u32, hz: u32) -> Option<Mode> {
         };
         if score < best_score {
             best_score = score;
-            best = Some(m);
+            best = Some(*m);
         }
-        i += 1;
     }
     best
 }
@@ -417,8 +393,11 @@ fn push_decimal(out: &mut [u8], mut pos: usize, mut v: u32) -> usize {
     }
     let mut buf = [0u8; 10];
     let mut n = 0;
-    while v > 0 && n < 10 {
-        buf[n] = b'0' + (v % 10) as u8;
+    for slot in buf.iter_mut() {
+        if v == 0 {
+            break;
+        }
+        *slot = b'0' + (v % 10) as u8;
         v /= 10;
         n += 1;
     }
@@ -585,5 +564,84 @@ mod tests {
             i += 1;
         }
         assert_eq!(list.len(), MAX_MODES);
+    }
+
+    fn mode(width: u32) -> Mode {
+        Mode {
+            width,
+            height: 480,
+            refresh_hz: 60,
+            pixel_clock_khz: 0,
+            hsync_positive: true,
+            vsync_positive: true,
+            interlaced: false,
+            preferred: false,
+            source: ModeSource::Standard,
+        }
+    }
+
+    #[test]
+    fn out_of_range_len_never_panics() {
+        // [A] `len` is public: a list whose `len` exceeds the array (or its
+        // filled entries) must fail closed instead of indexing out of bounds.
+        let mut over = ModeList {
+            modes: [None; MAX_MODES],
+            len: MAX_MODES + 5,
+        };
+        assert!(!over.push(mode(640)));
+        assert_eq!(
+            over.len,
+            MAX_MODES + 5,
+            "rejected push leaves len untouched"
+        );
+        assert_eq!(nearest_mode(&over, 640, 480, 60), None);
+
+        let mut hollow = ModeList {
+            modes: [None; MAX_MODES],
+            len: 3,
+        };
+        // `len` at/below capacity with empty slots: the push lands at slot `len`.
+        assert!(hollow.push(mode(640)));
+        assert_eq!(hollow.len, 4);
+        assert_eq!(hollow.get(2), None);
+        assert_eq!(hollow.get(3).map(|m| m.width), Some(640));
+        // No preferred entry, and the slot-0 fallback is empty.
+        assert_eq!(hollow.preferred(), None);
+    }
+
+    #[test]
+    fn get_and_preferred_respect_len() {
+        // [A] Entries at or beyond `len` are invisible even though the slots hold data.
+        let mut l = ModeList::new();
+        assert!(l.push(mode(640)));
+        let mut trimmed = l;
+        trimmed.len = 0;
+        assert_eq!(trimmed.get(0), None);
+        assert_eq!(trimmed.preferred(), None);
+        assert_eq!(nearest_mode(&trimmed, 640, 480, 60), None);
+        let mut promoted = ModeList::new();
+        assert!(promoted.push(mode(640)));
+        let mut pref = mode(800);
+        pref.preferred = true;
+        assert!(promoted.push(pref));
+        assert_eq!(promoted.len(), 2);
+        assert_eq!(promoted.preferred().map(|m| m.width), Some(800));
+        // Same mode pushed again with preferred=true promotes the stored entry.
+        let mut again = mode(640);
+        again.preferred = true;
+        assert!(promoted.push(again));
+        assert_eq!(promoted.len(), 2);
+        assert_eq!(promoted.get(0).map(|m| m.preferred), Some(true));
+    }
+
+    #[test]
+    fn push_decimal_covers_full_u32() {
+        // [A] 10-digit value fills every scratch slot; short output truncates.
+        let mut out = [0u8; 16];
+        let n = push_decimal(&mut out, 0, u32::MAX);
+        assert_eq!(core::str::from_utf8(&out[..n]), Ok("4294967295"));
+        let mut tiny = [0u8; 3];
+        assert_eq!(push_decimal(&mut tiny, 0, u32::MAX), 3);
+        assert_eq!(&tiny, b"429");
     }
 }

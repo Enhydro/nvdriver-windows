@@ -24,13 +24,20 @@ pub const LIBOS_ENTRY_BYTES: usize = 32;
 pub const LIBOS_KIND_CONTIGUOUS: u8 = 1;
 pub const LIBOS_LOC_SYSMEM: u8 = 1;
 
+/// Bounds-checked little-endian store: `None` when fewer than 4 bytes remain at `off`.
 #[inline]
-fn put_u32(b: &mut [u8], off: usize, v: u32) {
-    b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+fn put_u32(b: &mut [u8], off: usize, v: u32) -> Option<()> {
+    b.get_mut(off..off.checked_add(4)?)?
+        .copy_from_slice(&v.to_le_bytes());
+    Some(())
 }
+
+/// Bounds-checked little-endian store: `None` when fewer than 8 bytes remain at `off`.
 #[inline]
-fn put_u64(b: &mut [u8], off: usize, v: u64) {
-    b[off..off + 8].copy_from_slice(&v.to_le_bytes());
+fn put_u64(b: &mut [u8], off: usize, v: u64) -> Option<()> {
+    b.get_mut(off..off.checked_add(8)?)?
+        .copy_from_slice(&v.to_le_bytes());
+    Some(())
 }
 #[inline]
 fn get_u32(b: &[u8], off: usize) -> Option<u32> {
@@ -53,20 +60,20 @@ pub fn init_shm(shm: &mut [u8], shm_pa: u64, queue_bytes: usize) -> Option<(usiz
         return None;
     }
     for i in 0..nr {
-        put_u64(shm, i * 8, shm_pa + (i * PAGE) as u64);
+        put_u64(shm, i * 8, shm_pa.wrapping_add((i * PAGE) as u64))?;
     }
     let cmdq = ptes_bytes;
     let msgq = ptes_bytes + queue_bytes;
     let count = ((queue_bytes - PAGE) / PAGE) as u32;
     // cmdq msgqTxHeader: version, size, msgSize, msgCount, writePtr, flags, rxHdrOff, entryOff.
-    put_u32(shm, cmdq, 0);
-    put_u32(shm, cmdq + 4, queue_bytes as u32);
-    put_u32(shm, cmdq + 8, PAGE as u32);
-    put_u32(shm, cmdq + 12, count);
-    put_u32(shm, cmdq + 16, 0);
-    put_u32(shm, cmdq + 20, 1);
-    put_u32(shm, cmdq + 24, 0x20); // offsetof(rx.readPtr) = sizeof(msgqTxHeader)
-    put_u32(shm, cmdq + 28, PAGE as u32);
+    put_u32(shm, cmdq, 0)?;
+    put_u32(shm, cmdq + 4, queue_bytes as u32)?;
+    put_u32(shm, cmdq + 8, PAGE as u32)?;
+    put_u32(shm, cmdq + 12, count)?;
+    put_u32(shm, cmdq + 16, 0)?;
+    put_u32(shm, cmdq + 20, 1)?;
+    put_u32(shm, cmdq + 24, 0x20)?; // offsetof(rx.readPtr) = sizeof(msgqTxHeader)
+    put_u32(shm, cmdq + 28, PAGE as u32)?;
     Some((cmdq, msgq, nr))
 }
 
@@ -82,11 +89,11 @@ pub fn write_rmargs(
     if out.len() < RMARGS_BYTES {
         return None;
     }
-    out[..RMARGS_BYTES].fill(0);
-    put_u64(out, 0, shm_pa);
-    put_u32(out, 8, pte_count);
-    put_u64(out, 16, cmdq_off);
-    put_u64(out, 24, statq_off);
+    out.get_mut(..RMARGS_BYTES)?.fill(0);
+    put_u64(out, 0, shm_pa)?;
+    put_u32(out, 8, pte_count)?;
+    put_u64(out, 16, cmdq_off)?;
+    put_u64(out, 24, statq_off)?;
     Some(())
 }
 
@@ -119,7 +126,9 @@ pub fn init_log_buffer(buf: &mut [u8], pa: u64) {
     for i in 0..pages {
         let o = 8 + i * 8;
         if o + 8 <= buf.len() {
-            put_u64(buf, o, pa + (i * PAGE) as u64);
+            if put_u64(buf, o, pa.wrapping_add((i * PAGE) as u64)).is_none() {
+                return;
+            }
         }
     }
 }
@@ -144,17 +153,17 @@ pub fn encode_system_info(out: &mut [u8], s: &SysInfo) -> Option<usize> {
     if out.len() < SYSTEM_INFO_BYTES {
         return None;
     }
-    out[..SYSTEM_INFO_BYTES].fill(0);
-    put_u64(out, 0, s.bar0);
-    put_u64(out, 8, s.bar1);
-    put_u64(out, 16, s.bar2);
-    put_u64(out, 32, s.bus_dev_func);
-    put_u64(out, 72, s.max_user_va);
-    put_u32(out, 80, s.cfg_mirror_base);
-    put_u32(out, 84, s.cfg_mirror_size);
-    put_u32(out, 88, s.pci_device_id);
-    put_u32(out, 92, s.pci_sub_device_id);
-    put_u32(out, 96, s.pci_revision_id);
+    out.get_mut(..SYSTEM_INFO_BYTES)?.fill(0);
+    put_u64(out, 0, s.bar0)?;
+    put_u64(out, 8, s.bar1)?;
+    put_u64(out, 16, s.bar2)?;
+    put_u64(out, 32, s.bus_dev_func)?;
+    put_u64(out, 72, s.max_user_va)?;
+    put_u32(out, 80, s.cfg_mirror_base)?;
+    put_u32(out, 84, s.cfg_mirror_size)?;
+    put_u32(out, 88, s.pci_device_id)?;
+    put_u32(out, 92, s.pci_sub_device_id)?;
+    put_u32(out, 96, s.pci_revision_id)?;
     Some(SYSTEM_INFO_BYTES)
 }
 
@@ -165,30 +174,32 @@ pub fn encode_cmd_element(
     function: u32,
     payload: &[u8],
 ) -> Option<usize> {
-    let rpc_len = RPC_HDR_BYTES + payload.len();
+    let rpc_len = RPC_HDR_BYTES.checked_add(payload.len())?;
     let gsp_rpc_len = rpc_len.div_ceil(8) * 8;
     let len = (ELEM_HDR_BYTES + gsp_rpc_len).div_ceil(PAGE) * PAGE;
     if out.len() < len {
         return None;
     }
-    out[..len].fill(0);
-    put_u32(out, 0x24, seq);
-    put_u32(out, 0x28, (len / PAGE) as u32);
+    out.get_mut(..len)?.fill(0);
+    put_u32(out, 0x24, seq)?;
+    put_u32(out, 0x28, (len / PAGE) as u32)?;
     let r = ELEM_HDR_BYTES;
-    put_u32(out, r, RPC_VERSION);
-    put_u32(out, r + 4, RPC_SIGNATURE);
-    put_u32(out, r + 8, rpc_len as u32);
-    put_u32(out, r + 12, function);
-    put_u32(out, r + 16, 0xffff_ffff);
-    put_u32(out, r + 20, 0xffff_ffff);
-    out[r + RPC_HDR_BYTES..r + RPC_HDR_BYTES + payload.len()].copy_from_slice(payload);
+    put_u32(out, r, RPC_VERSION)?;
+    put_u32(out, r + 4, RPC_SIGNATURE)?;
+    put_u32(out, r + 8, rpc_len as u32)?;
+    put_u32(out, r + 12, function)?;
+    put_u32(out, r + 16, 0xffff_ffff)?;
+    put_u32(out, r + 20, 0xffff_ffff)?;
+    let body = r + RPC_HDR_BYTES;
+    out.get_mut(body..body.checked_add(payload.len())?)?
+        .copy_from_slice(payload); // panic-audit: guarded(range is body to body plus payload len so lengths match)
     let mut csum = 0u64;
     let mut o = 0usize;
     while o < len {
-        csum ^= u64::from_le_bytes(out[o..o + 8].try_into().ok()?);
+        csum ^= u64::from_le_bytes(out.get(o..o + 8)?.try_into().ok()?);
         o += 8;
     }
-    put_u32(out, 0x20, ((csum >> 32) as u32) ^ (csum as u32));
+    put_u32(out, 0x20, ((csum >> 32) as u32) ^ (csum as u32))?;
     Some(len)
 }
 
@@ -230,16 +241,17 @@ pub fn nouveau_registry(out: &mut [u8]) -> Option<usize> {
     if out.len() < total {
         return None;
     }
-    out[..total].fill(0);
-    put_u32(out, 0, total as u32);
-    put_u32(out, 4, n as u32);
+    out.get_mut(..total)?.fill(0);
+    put_u32(out, 0, total as u32)?;
+    put_u32(out, 4, n as u32)?;
     for (i, k) in REGISTRY_KEYS.iter().enumerate() {
         let e = 8 + 16 * i;
-        put_u32(out, e, name_off as u32);
-        out[e + 4] = 1;
-        put_u32(out, e + 8, 1);
-        put_u32(out, e + 12, 4);
-        out[name_off..name_off + k.len()].copy_from_slice(k);
+        put_u32(out, e, name_off as u32)?;
+        *out.get_mut(e + 4)? = 1;
+        put_u32(out, e + 8, 1)?;
+        put_u32(out, e + 12, 4)?;
+        out.get_mut(name_off..name_off + k.len())?
+            .copy_from_slice(k); // panic-audit: guarded(range is name off to name off plus key len so lengths match)
         name_off += k.len() + 1;
     }
     Some(total)
@@ -250,8 +262,8 @@ pub fn empty_registry(out: &mut [u8]) -> Option<usize> {
     if out.len() < 8 {
         return None;
     }
-    put_u32(out, 0, 8);
-    put_u32(out, 4, 0);
+    put_u32(out, 0, 8)?;
+    put_u32(out, 4, 0)?;
     Some(8)
 }
 
@@ -260,6 +272,42 @@ mod tests {
     extern crate alloc;
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn short_buffers_and_offset_overflow_fail_closed() {
+        // [V] Every writer returns None (never panics) when its target range
+        // is short or the offset arithmetic would overflow.
+        let mut tiny = [0u8; 7];
+        assert_eq!(put_u32(&mut tiny, 5, 1), None);
+        assert_eq!(put_u64(&mut tiny, 0, 1), None);
+        assert_eq!(put_u32(&mut [0u8; 8], 4, 1), Some(()));
+        assert_eq!(put_u64(&mut [0u8; 8], usize::MAX, 1), None);
+        assert_eq!(put_u32(&mut [0u8; 8], usize::MAX - 3, 1), None);
+        let info = SysInfo {
+            bar0: 1,
+            bar1: 2,
+            bar2: 3,
+            bus_dev_func: 4,
+            max_user_va: 5,
+            cfg_mirror_base: 6,
+            cfg_mirror_size: 7,
+            pci_device_id: 8,
+            pci_sub_device_id: 9,
+            pci_revision_id: 10,
+        };
+        assert_eq!(init_shm(&mut [0u8; PAGE], 0, 0x40000), None);
+        assert_eq!(write_rmargs(&mut [0u8; RMARGS_BYTES - 1], 0, 1, 2, 3), None);
+        assert_eq!(
+            encode_system_info(&mut [0u8; SYSTEM_INFO_BYTES - 1], &info),
+            None
+        );
+        assert_eq!(
+            encode_cmd_element(&mut [0u8; PAGE], 1, FN_GSP_SET_SYSTEM_INFO, &[0; PAGE]),
+            None
+        );
+        assert_eq!(nouveau_registry(&mut [0u8; 8]), None);
+        assert_eq!(empty_registry(&mut [0u8; 7]), None);
+    }
 
     #[test]
     fn registry_matches_nouveau_layout() {

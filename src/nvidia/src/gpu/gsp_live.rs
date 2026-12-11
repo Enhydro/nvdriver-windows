@@ -99,16 +99,14 @@ impl LibosLogCursor {
         if ring_bytes.len() < 16 || out.is_empty() {
             return 0;
         }
-        let put = u64::from_le_bytes([
-            ring_bytes[0],
-            ring_bytes[1],
-            ring_bytes[2],
-            ring_bytes[3],
-            ring_bytes[4],
-            ring_bytes[5],
-            ring_bytes[6],
-            ring_bytes[7],
-        ]);
+        let put_bytes = match ring_bytes.get(..8) {
+            Some(b) => b,
+            None => return 0,
+        };
+        let put = match <[u8; 8]>::try_from(put_bytes) {
+            Ok(b) => u64::from_le_bytes(b),
+            Err(_) => return 0,
+        };
         if put <= self.last_put {
             return 0;
         }
@@ -126,16 +124,18 @@ impl LibosLogCursor {
         while cursor < put && copied < out.len() {
             let slot = (cursor % data_words_u64) as usize;
             let off = 8 + slot * 8;
-            out[copied] = u64::from_le_bytes([
-                ring_bytes[off],
-                ring_bytes[off + 1],
-                ring_bytes[off + 2],
-                ring_bytes[off + 3],
-                ring_bytes[off + 4],
-                ring_bytes[off + 5],
-                ring_bytes[off + 6],
-                ring_bytes[off + 7],
-            ]);
+            let word = match ring_bytes.get(off..off + 8) {
+                Some(w) => w,
+                None => break,
+            };
+            let bytes = match <[u8; 8]>::try_from(word) {
+                Ok(b) => b,
+                Err(_) => break,
+            };
+            match out.get_mut(copied) {
+                Some(dst) => *dst = u64::from_le_bytes(bytes),
+                None => break,
+            }
             cursor += 1;
             copied += 1;
         }
@@ -249,6 +249,12 @@ mod tests {
         regs.cc_ctl = 0xbadf_5101;
         assert_eq!(cc.probe_hw(&regs), Ok(false));
         assert!(!cc.hw_cc_enabled);
+
+        // [V] A ring too short to hold the put word drains nothing and keeps the cursor.
+        let mut short_cursor = LibosLogCursor::new();
+        let mut scratch = [0u64; 2];
+        assert_eq!(short_cursor.drain_words(&[0u8; 15], &mut scratch), 0);
+        assert_eq!(short_cursor.last_put, 0);
 
         regs.tail = u32::MAX;
         assert_eq!(

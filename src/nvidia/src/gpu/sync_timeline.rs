@@ -69,9 +69,14 @@ impl SyncTimeline {
             if let Some(w) = *slot {
                 if self.current_value >= w.target_value {
                     if count < signaled_out.len() {
-                        signaled_out[count] = w.fence_token;
-                        count += 1;
-                        *slot = None;
+                        match signaled_out.get_mut(count) {
+                            Some(dst) => {
+                                *dst = w.fence_token;
+                                count += 1;
+                                *slot = None;
+                            }
+                            None => break,
+                        }
                     } else {
                         break;
                     }

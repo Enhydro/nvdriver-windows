@@ -77,9 +77,7 @@ impl Command {
         if bytes.len() < 4 {
             return Err(NvStatus::INVALID_DATA);
         }
-        let rd =
-            |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
-        let op = rd(0);
+        let op = rd32(bytes, 0)?;
         let payload = Self::payload_bytes(op).ok_or(NvStatus::INVALID_ARGUMENT)?;
         let total = 4 + payload;
         if bytes.len() < total {
@@ -87,25 +85,27 @@ impl Command {
         }
         let cmd = match op {
             opcode::REG_WRITE => Self::RegWrite {
-                addr: rd(4),
-                val: rd(8),
+                addr: rd32(bytes, 4)?,
+                val: rd32(bytes, 8)?,
             },
             opcode::REG_MODIFY => Self::RegModify {
-                addr: rd(4),
-                mask: rd(8),
-                val: rd(12),
+                addr: rd32(bytes, 4)?,
+                mask: rd32(bytes, 8)?,
+                val: rd32(bytes, 12)?,
             },
             opcode::REG_POLL => Self::RegPoll {
-                addr: rd(4),
-                mask: rd(8),
-                val: rd(12),
-                timeout_us: rd(16),
-                error: rd(20),
+                addr: rd32(bytes, 4)?,
+                mask: rd32(bytes, 8)?,
+                val: rd32(bytes, 12)?,
+                timeout_us: rd32(bytes, 16)?,
+                error: rd32(bytes, 20)?,
             },
-            opcode::DELAY_US => Self::DelayUs { val: rd(4) },
+            opcode::DELAY_US => Self::DelayUs {
+                val: rd32(bytes, 4)?,
+            },
             opcode::REG_STORE => Self::RegStore {
-                addr: rd(4),
-                index: rd(8),
+                addr: rd32(bytes, 4)?,
+                index: rd32(bytes, 8)?,
             },
             opcode::CORE_RESET => Self::CoreReset,
             opcode::CORE_START => Self::CoreStart,
@@ -115,6 +115,12 @@ impl Command {
         };
         Ok((cmd, total))
     }
+}
+
+/// Little-endian `u32` at `o`; `INVALID_DATA` when fewer than 4 bytes remain.
+fn rd32(bytes: &[u8], o: usize) -> Result<u32, NvStatus> {
+    let w = bytes.get(o..o + 4).ok_or(NvStatus::INVALID_DATA)?;
+    Ok(u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
 }
 
 /// Platform callbacks for sequencer execution beyond raw BAR0 `MmioAccess`.
@@ -193,7 +199,8 @@ pub fn execute_stream(
     let mut offset = 0usize;
     let mut executed = 0u32;
     while executed < cmd_count && offset < stream.len() {
-        let (cmd, consumed) = Command::decode(&stream[offset..])?;
+        let rest = stream.get(offset..).ok_or(NvStatus::INVALID_DATA)?;
+        let (cmd, consumed) = Command::decode(rest)?;
         offset += consumed;
         execute_command(host, cmd)?;
         executed += 1;
@@ -210,13 +217,11 @@ pub fn execute_rpc_sequencer(
     if payload.len() < SEQUENCER_HEADER_BYTES {
         return Err(NvStatus::INVALID_DATA);
     }
-    let rd =
-        |o: usize| u32::from_le_bytes([payload[o], payload[o + 1], payload[o + 2], payload[o + 3]]);
-    let buffer_size_dword = rd(0);
+    let buffer_size_dword = rd32(payload, 0)?;
     if buffer_size_dword == 0 {
         return Err(NvStatus(0x40)); // NV_ERR_INVALID_STATE
     }
-    let cmd_index = rd(4);
+    let cmd_index = rd32(payload, 4)?;
     if cmd_index >= buffer_size_dword {
         return Err(NvStatus::INVALID_DATA);
     }
@@ -229,11 +234,14 @@ pub fn execute_rpc_sequencer(
     if payload.len() < stream_end {
         return Err(NvStatus::INVALID_DATA);
     }
-    let stream = &payload[SEQUENCER_HEADER_BYTES..stream_end];
+    let stream = payload
+        .get(SEQUENCER_HEADER_BYTES..stream_end)
+        .ok_or(NvStatus::INVALID_DATA)?;
     let mut offset = 0usize;
     let mut executed = 0u32;
     while offset < stream.len() {
-        let (cmd, consumed) = Command::decode(&stream[offset..])?;
+        let rest = stream.get(offset..).ok_or(NvStatus::INVALID_DATA)?;
+        let (cmd, consumed) = Command::decode(rest)?;
         offset += consumed;
         execute_command(host, cmd)?;
         executed += 1;
@@ -246,7 +254,44 @@ mod tests {
     extern crate std;
     use super::*;
     use std::collections::BTreeMap;
+    use std::vec;
     use std::vec::Vec;
+
+    #[test]
+    fn truncated_commands_fail_closed_before_touching_the_host() {
+        // [V] Every opcode decodes with its full payload and is rejected one byte short.
+        let mut host = FakeHost::new();
+        for op in [
+            opcode::REG_WRITE,
+            opcode::REG_MODIFY,
+            opcode::REG_POLL,
+            opcode::DELAY_US,
+            opcode::REG_STORE,
+        ] {
+            let need = Command::payload_bytes(op).unwrap();
+            let mut v = vec![0u8; 4 + need];
+            v[..4].copy_from_slice(&op.to_le_bytes());
+            assert!(Command::decode(&v).is_ok());
+            assert_eq!(
+                Command::decode(&v[..4 + need - 1]),
+                Err(NvStatus::INVALID_DATA)
+            );
+        }
+        assert_eq!(Command::decode(&[0; 3]), Err(NvStatus::INVALID_DATA));
+
+        // A stream cut off inside its only command executes nothing.
+        let mut cut = vec![0u8; 6];
+        cut[..4].copy_from_slice(&opcode::REG_WRITE.to_le_bytes());
+        assert_eq!(
+            execute_stream(&mut host, &cut, 1),
+            Err(NvStatus::INVALID_DATA)
+        );
+        assert!(host.regs.is_empty());
+        assert_eq!(
+            execute_rpc_sequencer(&mut host, &[0; SEQUENCER_HEADER_BYTES - 1]),
+            Err(NvStatus::INVALID_DATA)
+        );
+    }
 
     struct FakeHost {
         regs: BTreeMap<u32, u32>,
