@@ -2,7 +2,7 @@
 
 Aggregated offline audit status. Evidence tags: `[A]` static mechanical audits, `[V]` offline test verification. Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
 
-Overall: **PASS** (13/13 sections passing)
+Overall: **FAIL** (12/13 sections passing)
 
 | Section | Status | Summary |
 |---|---|---|
@@ -14,10 +14,10 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=85 checked=360 broken=0 |
+| Docs Links | PASS | files=87 checked=366 broken=0 |
 | Klog Tags | PASS | unique=338 sites=432 violations=0 |
-| Generated Docs Freshness | PASS | checked=13 stale=0 |
-| Model-to-KMD Wiring | PASS | models=40 wired=1 partial=16 unwired=23 |
+| Generated Docs Freshness | FAIL | checked=14 stale=1 |
+| Model-to-KMD Wiring | PASS | models=41 wired=1 partial=16 unwired=24 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
@@ -69,7 +69,7 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=85 checked=360 broken=0
+Status: **PASS** — files=87 checked=366 broken=0
 
 ## Klog Tags
 
@@ -80,13 +80,14 @@ Status: **PASS** — unique=338 sites=432 violations=0
 
 ## Generated Docs Freshness
 
-Status: **PASS** — checked=13 stale=0
+Status: **FAIL** — checked=14 stale=1
+- stale: docs/TEST_COVERAGE_MATRIX.md
 - uncheckable: docs/PARITY_STATUS.md
 - uncheckable: docs/HANDOFF_STRUCTURE_AUDIT.md
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** — models=40 wired=1 partial=16 unwired=23
+Status: **PASS** — models=41 wired=1 partial=16 unwired=24
 - child_model: PARTIAL coverage=25% call_sites=7
 - color_cursor_model: PARTIAL coverage=8% call_sites=9
 - dp_link_model: PARTIAL coverage=3% call_sites=3

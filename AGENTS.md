@@ -73,6 +73,8 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/TEST_COVERAGE_MATRIX.md](docs/TEST_COVERAGE_MATRIX.md) — generated per-module test-coverage matrix for `nv-win-core`/`nv-win-abi` (`tools/audit_test_coverage_matrix.py`, baseline `tools/test_coverage_baseline.json`); regenerate, never hand-edit.
 - [docs/KLOG_BUDGET.md](docs/KLOG_BUDGET.md) — generated klog pressure audit (`tools/audit_klog_budget.py`) over `kernel-wddm/src/**` record sites vs `tools/klog_budget_baseline.json` (baseline may only shrink).
 - [docs/FIRST_WORKLOAD_MODEL.md](docs/FIRST_WORKLOAD_MODEL.md) — end-to-end first-workload scenario on the SimGpuPlatform oracle, pre-GSP variant, per-arch matrix, v1 MMU, and arch engine classes.
+- [docs/FIRST_MODESET_MODEL.md](docs/FIRST_MODESET_MODEL.md) — pure gate-5 first-modeset rehearsal (displayId 0x800, 1080p60, scripted DPCD sink, hw_gate deny-by-default trace).
+- [docs/GATE1_RM_CONTROL_AUDIT.md](docs/GATE1_RM_CONTROL_AUDIT.md) — gate-1 (read-only) RM-control audit (`tools/audit_gate1_rm_controls.py`): every control reachable at gate 1 with open-header citation and READ-ONLY/MUTATING verdict; mutating controls stay behind gate 2+.
 
 ---
 
