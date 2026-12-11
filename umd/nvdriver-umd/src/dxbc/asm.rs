@@ -58,8 +58,18 @@ impl Prog {
     }
 
     pub fn dst(&mut self, kind: u32, index: u32) {
-        self.push(2 | (0xf << 4) | (kind << 12) | (1 << 20));
+        self.dst_mask(kind, index, 0xf);
+    }
+
+    pub fn dst_mask(&mut self, kind: u32, index: u32, mask: u32) {
+        self.push(2 | ((mask & 0xf) << 4) | (kind << 12) | (1 << 20));
         self.push(index);
+    }
+
+    pub fn src_cb(&mut self, slot: u32, elem: u32) {
+        self.push(2 | (1 << 2) | (0xe4 << 4) | ((KIND_CB as u32) << 12) | (2 << 20));
+        self.push(slot);
+        self.push(elem);
     }
 
     pub fn src(&mut self, kind: u32, index: u32) {
@@ -119,10 +129,13 @@ impl Prog {
     }
 
     pub fn dcl_cb(&mut self) {
+        self.dcl_cb_slot(0);
+    }
+
+    pub fn dcl_cb_slot(&mut self, slot: u32) {
         let start = self.begin(OP_DCL_CONSTANT_BUFFER as u32);
-        // 2D index: slot 0, size 0 (unknown size).
         self.push(2 | (0xf << 4) | ((KIND_CB as u32) << 12) | (2 << 20));
-        self.push(0);
+        self.push(slot);
         self.push(0);
         self.end(start);
     }

@@ -35,6 +35,9 @@ pub const REC_INDEX_DATA: u16 = 22;
 pub const REC_CULL_STATE: u16 = 23;
 pub const REC_PRIM_DEPTH: u16 = 24;
 pub const REC_BIND_SHADER: u16 = 25;
+pub const REC_BIND_CB: u16 = 26;
+pub const REC_STENCIL_STATE: u16 = 27;
+pub const REC_CLEAR_STENCIL: u16 = 28;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamError {
@@ -389,6 +392,40 @@ fn apply_record(
                 return Err(StreamError::Unsupported);
             }
             if payload != 16 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_BIND_CB => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 16 || bytes[body] > 3 {
+                return Err(StreamError::Corrupt);
+            }
+            let len = read_u32(bytes, body + 8)?;
+            if !len.is_multiple_of(16) {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_STENCIL_STATE => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 8 || !(1..=8).contains(&bytes[body + 3]) {
+                return Err(StreamError::Corrupt);
+            }
+            if !(1..=8).contains(&bytes[body + 4])
+                || !(1..=8).contains(&bytes[body + 5])
+                || !(1..=8).contains(&bytes[body + 6])
+            {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_CLEAR_STENCIL => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 20 {
                 return Err(StreamError::Corrupt);
             }
         }

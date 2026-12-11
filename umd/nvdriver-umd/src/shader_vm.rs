@@ -15,11 +15,11 @@ mod tests;
 use crate::dxbc::{
     Inst, Operand, KIND_CB, KIND_ICB, KIND_IMM32, KIND_INDEXABLE, KIND_INPUT, KIND_NULL,
     KIND_OUTPUT, KIND_TEMP, OP_ADD, OP_AND, OP_BREAK, OP_BREAKC, OP_DISCARD, OP_DIV, OP_DP2,
-    OP_DP3, OP_DP4, OP_ELSE, OP_ENDIF, OP_ENDLOOP, OP_EQ, OP_FRC, OP_FTOI, OP_FTOU, OP_GE, OP_IADD,
-    OP_IEQ, OP_IF, OP_IGE, OP_ILT, OP_IMUL, OP_INE, OP_ISHL, OP_ISHR, OP_ITOF, OP_LD, OP_LOOP,
-    OP_LT, OP_MAD, OP_MAX, OP_MIN, OP_MOV, OP_MOVC, OP_MUL, OP_NE, OP_NOP, OP_NOT, OP_OR, OP_RCP,
-    OP_RET, OP_ROUND_NE, OP_ROUND_NI, OP_ROUND_PI, OP_ROUND_Z, OP_RSQ, OP_SAMPLE, OP_SAMPLE_L,
-    OP_SQRT, OP_UGE, OP_ULT, OP_USHR, OP_UTOF, OP_XOR,
+    OP_DP3, OP_DP4, OP_ELSE, OP_ENDIF, OP_ENDLOOP, OP_EQ, OP_EXP, OP_FRC, OP_FTOI, OP_FTOU, OP_GE,
+    OP_IADD, OP_IEQ, OP_IF, OP_IGE, OP_ILT, OP_IMUL, OP_INE, OP_ISHL, OP_ISHR, OP_ITOF, OP_LD,
+    OP_LOG, OP_LOOP, OP_LT, OP_MAD, OP_MAX, OP_MIN, OP_MOV, OP_MOVC, OP_MUL, OP_NE, OP_NOP, OP_NOT,
+    OP_OR, OP_RCP, OP_RET, OP_ROUND_NE, OP_ROUND_NI, OP_ROUND_PI, OP_ROUND_Z, OP_RSQ, OP_SAMPLE,
+    OP_SAMPLE_B, OP_SAMPLE_L, OP_SINCOS, OP_SQRT, OP_UGE, OP_ULT, OP_USHR, OP_UTOF, OP_XOR,
 };
 use crate::refexec::sample;
 use crate::surface::Surface;
@@ -41,7 +41,8 @@ pub struct Files<'a> {
     pub r: &'a mut [[f32; 4]],
     pub v: &'a mut [[f32; 4]],
     pub o: &'a mut [[f32; 4]],
-    pub cb0: &'a [[f32; 4]],
+    /// Constant-buffer bytes, 16 bytes per vec4, slots `cb0` through `cb3`.
+    pub cb: [&'a [u8]; 4],
     pub icb: &'a [[f32; 4]],
     pub x: &'a mut [[f32; 4]],
 }
@@ -93,6 +94,9 @@ pub fn run(
             OP_MIN => binary(&inst, files, fmin)?,
             OP_MAX => binary(&inst, files, fmax)?,
             OP_SQRT => unary(&inst, files, |v| if v < 0.0 { f32::NAN } else { v.sqrt() })?,
+            OP_EXP => unary(&inst, files, f32::exp2)?,
+            OP_LOG => unary(&inst, files, log2_ftz)?,
+            OP_SINCOS => sincos(&inst, files)?,
             OP_RSQ => unary(&inst, files, |v| {
                 if v < 0.0 {
                     f32::NAN
@@ -130,6 +134,10 @@ pub fn run(
             OP_UGE => cmp_u(&inst, files, |a, b| a >= b)?,
             OP_MOVC => movc(&inst, files)?,
             OP_SAMPLE | OP_SAMPLE_L => sample_op(&inst, files, sample_bind)?,
+            OP_SAMPLE_B => {
+                let _bias = read_f(files, &inst.src[3], 0)?;
+                sample_op(&inst, files, sample_bind)?;
+            }
             OP_LD => load_op(&inst, files, sample_bind)?,
             OP_RET => return Ok(Stop::Return),
             OP_DISCARD => {
@@ -301,6 +309,28 @@ fn movc(inst: &Inst, files: &mut Files<'_>) -> Result<(), VmError> {
     write_bits(files, &inst.dst, out)
 }
 
+fn sincos(inst: &Inst, files: &mut Files<'_>) -> Result<(), VmError> {
+    let mut sine = [0f32; 4];
+    let mut cosine = [0f32; 4];
+    for lane in 0..4 {
+        let value = read_f(files, &inst.src[0], lane)?;
+        sine[lane] = ftz(value.sin());
+        cosine[lane] = ftz(value.cos());
+    }
+    write_f(files, &inst.dst, sine, inst.saturate)?;
+    write_f(files, &inst.dst_lo, cosine, inst.saturate)
+}
+
+fn log2_ftz(value: f32) -> f32 {
+    if value < 0.0 {
+        f32::NAN
+    } else if value == 0.0 {
+        f32::NEG_INFINITY
+    } else {
+        value.log2()
+    }
+}
+
 fn sample_op(inst: &Inst, files: &mut Files<'_>, bind: &SampleBind<'_>) -> Result<(), VmError> {
     let u = read_f(files, &inst.src[0], 0)?;
     let v = read_f(files, &inst.src[0], 1)?;
@@ -429,8 +459,24 @@ fn read_bits(files: &Files<'_>, op: &Operand, lane: usize) -> Result<u32, VmErro
     if op.kind == KIND_NULL {
         return Ok(0);
     }
+    if op.kind == KIND_CB {
+        return cb_bits(files, op, src_lane);
+    }
     let row = row(files, op)?;
     Ok(row.get(src_lane).copied().unwrap_or(0.0).to_bits())
+}
+
+fn cb_bits(files: &Files<'_>, op: &Operand, lane: usize) -> Result<u32, VmError> {
+    let slot = op.index0 as usize;
+    let bytes = files.cb.get(slot).copied().ok_or(VmError::Bounds)?;
+    let at = (op.index1 as usize)
+        .checked_mul(16)
+        .and_then(|base| base.checked_add(lane.saturating_mul(4)))
+        .ok_or(VmError::Bounds)?;
+    let raw = bytes.get(at..at + 4).ok_or(VmError::Bounds)?;
+    let mut buf = [0u8; 4];
+    buf.copy_from_slice(raw);
+    Ok(u32::from_le_bytes(buf))
 }
 
 fn row<'a>(files: &'a Files<'a>, op: &Operand) -> Result<&'a [f32; 4], VmError> {
@@ -440,12 +486,6 @@ fn row<'a>(files: &'a Files<'a>, op: &Operand) -> Result<&'a [f32; 4], VmError> 
         KIND_INPUT => files.v,
         KIND_OUTPUT => files.o,
         KIND_INDEXABLE => files.x,
-        KIND_CB => {
-            if op.index0 != 0 {
-                return Err(VmError::Bounds);
-            }
-            return files.cb0.get(op.index1 as usize).ok_or(VmError::Bounds);
-        }
         KIND_ICB => return files.icb.get(index).ok_or(VmError::Bounds),
         _ => return Err(VmError::Unsupported),
     };

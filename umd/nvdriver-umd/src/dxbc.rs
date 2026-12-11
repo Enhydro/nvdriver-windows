@@ -26,6 +26,7 @@ pub const OP_ELSE: u16 = 18;
 pub const OP_ENDIF: u16 = 21;
 pub const OP_ENDLOOP: u16 = 22;
 pub const OP_EQ: u16 = 24;
+pub const OP_EXP: u16 = 25;
 pub const OP_FRC: u16 = 26;
 pub const OP_FTOI: u16 = 27;
 pub const OP_FTOU: u16 = 28;
@@ -41,6 +42,7 @@ pub const OP_ISHL: u16 = 41;
 pub const OP_ISHR: u16 = 42;
 pub const OP_ITOF: u16 = 43;
 pub const OP_LD: u16 = 45;
+pub const OP_LOG: u16 = 47;
 pub const OP_LOOP: u16 = 48;
 pub const OP_LT: u16 = 49;
 pub const OP_MAD: u16 = 50;
@@ -62,7 +64,9 @@ pub const OP_ROUND_Z: u16 = 67;
 pub const OP_RSQ: u16 = 68;
 pub const OP_SAMPLE: u16 = 69;
 pub const OP_SAMPLE_L: u16 = 72;
+pub const OP_SAMPLE_B: u16 = 74;
 pub const OP_SQRT: u16 = 75;
+pub const OP_SINCOS: u16 = 77;
 pub const OP_ULT: u16 = 79;
 pub const OP_UGE: u16 = 80;
 pub const OP_USHR: u16 = 85;
@@ -472,10 +476,9 @@ fn shape(op: u16) -> Shape {
         OP_RET | OP_NOP | OP_LOOP | OP_ENDLOOP | OP_ELSE | OP_ENDIF | OP_BREAK
         | OP_DCL_GLOBAL_FLAGS => Shape::Ops { dests: 0, srcs: 0 },
         OP_DISCARD | OP_IF | OP_BREAKC => Shape::Ops { dests: 0, srcs: 1 },
-        OP_MOV | OP_SQRT | OP_RSQ | OP_RCP | OP_FRC | OP_ROUND_NE | OP_ROUND_NI | OP_ROUND_PI
-        | OP_ROUND_Z | OP_FTOI | OP_FTOU | OP_ITOF | OP_UTOF | OP_NOT => {
-            Shape::Ops { dests: 1, srcs: 1 }
-        }
+        OP_MOV | OP_SQRT | OP_RSQ | OP_RCP | OP_EXP | OP_LOG | OP_FRC | OP_ROUND_NE
+        | OP_ROUND_NI | OP_ROUND_PI | OP_ROUND_Z | OP_FTOI | OP_FTOU | OP_ITOF | OP_UTOF
+        | OP_NOT => Shape::Ops { dests: 1, srcs: 1 },
         OP_ADD | OP_MUL | OP_MIN | OP_MAX | OP_DP2 | OP_DP3 | OP_DP4 | OP_DIV | OP_IADD
         | OP_AND | OP_OR | OP_XOR | OP_EQ | OP_NE | OP_LT | OP_GE | OP_IEQ | OP_INE | OP_ILT
         | OP_IGE | OP_ULT | OP_UGE | OP_ISHL | OP_ISHR | OP_USHR => {
@@ -483,9 +486,10 @@ fn shape(op: u16) -> Shape {
         }
         OP_MAD | OP_MOVC => Shape::Ops { dests: 1, srcs: 3 },
         OP_IMUL => Shape::Ops { dests: 2, srcs: 2 },
+        OP_SINCOS => Shape::Ops { dests: 2, srcs: 1 },
         OP_LD => Shape::Ops { dests: 1, srcs: 2 },
         OP_SAMPLE => Shape::Ops { dests: 1, srcs: 3 },
-        OP_SAMPLE_L => Shape::Ops { dests: 1, srcs: 4 },
+        OP_SAMPLE_L | OP_SAMPLE_B => Shape::Ops { dests: 1, srcs: 4 },
         OP_DCL_INPUT
         | OP_DCL_OUTPUT
         | OP_DCL_INPUT_SGV

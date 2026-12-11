@@ -6,7 +6,7 @@ The buffer is fixed-capacity and does not allocate. The bytes are little-endian.
 
 ## Versions
 
-Version 1 is types 1 through 12. Version 2 adds types 13 through 25. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
+Version 1 is types 1 through 12. Version 2 adds types 13 through 28. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
 
 A decoder limited to version 1 rejects a version-2 header with `BadVersion`. If a version-1 header illegally contains a version-2 type, the decoder returns `Unsupported` and does not panic. A version-2 decoder accepts version-1 streams and version-2 streams. A header version above 2 is `BadVersion`.
 
@@ -46,6 +46,9 @@ Each record is a `u16` type, a `u16` payload length, then the payload. A truncat
 | 23 | cull state (v2) | `u8` cull (0 none, 1 back, 2 front), `u8` front-is-positive (1 = a positive edge-function area is front), 2 bytes unused. |
 | 24 | primitive depth (v2) | `f32` depth used by later draws, 4 bytes unused. |
 | 25 | bind shader (v2) | `u8` stage (0 vertex, 1 pixel), `u8` unused, `u16` instruction budget (0 means 256), `u32` byte offset, `u32` byte length, 4 bytes unused. The bytes are a DXBC container in a caller-owned blob. See [UMD_DXBC.md](UMD_DXBC.md). |
+| 26 | bind constant buffer (v2) | `u8` slot 0..3, 3 bytes unused, `u32` byte offset, `u32` byte length (multiple of 16), 4 bytes unused. Each 16 bytes is one little-endian vec4 in the same caller blob. |
+| 27 | stencil state (v2) | `u8` enable, `u8` read mask, `u8` write mask, `u8` compare 1..8, `u8` fail op, `u8` depth-fail op, `u8` pass op, `u8` reference. Ops are keep, zero, replace, incr-sat, decr-sat, invert, incr, decr. Used on D24S8. Compare and op numbers follow the published D3D10 order and are **UNVERIFIED** against the WDK header. |
+| 28 | clear stencil (v2) | `i32` x, `i32` y, `u32` width, `u32` height, `u8` stencil, 3 bytes unused. Writes only the D24S8 stencil byte. |
 
 `refexec` rasterizes into the caller framebuffer only. A non-finite or huge coordinate does not panic and does not write outside that rectangle. The fill rule is top-left: a boundary pixel belongs to the triangle that walks that edge downward, or leftward when the edge is horizontal. Back-face culling uses the cull record. Depth, blend, and sampling above are **NOT-GPU-VERIFIED**.
 
