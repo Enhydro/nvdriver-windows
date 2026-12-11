@@ -109,6 +109,7 @@ TEST_MOD_RE = re.compile(
 )
 CFG_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\(([^]]*?)\)\s*\]")
 CONST_ASSERT_PREFIX_RE = re.compile(r"const\s+_+\s*:\s*\(\s*\)\s*=\s*\{?\s*$")
+CONST_ASSERT_WRAPPED_RE = re.compile(r"const\s+_+\s*:\s*\(\s*\)\s*=\s*$")
 CONST_LITERAL_RE = re.compile(
     r"^\s*(?:0x[0-9a-fA-F_]+|\d[\d_]*|0b[01_]+|0o[0-7_]+)"
     r"(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize)?\s*$"
@@ -256,9 +257,20 @@ def is_test_filename(filename: str) -> bool:
 
 
 def _is_const_assert(cleaned: str, position: int) -> bool:
-    """True when the assert at ``position`` is a ``const _: () =`` item."""
+    """True when the assert at ``position`` is a ``const _: () =`` item.
+
+    Accepts the rustfmt-wrapped form where the prefix ends the previous
+    line (``const _: () =`` newline ``assert!(...)``) — but not the
+    brace block form (``const _: () = {``), whose asserts stay counted.
+    """
     line_start = cleaned.rfind("\n", 0, position) + 1
-    return bool(CONST_ASSERT_PREFIX_RE.search(cleaned[line_start:position]))
+    if CONST_ASSERT_PREFIX_RE.search(cleaned[line_start:position]):
+        return True
+    if cleaned[line_start:position].strip() or line_start == 0:
+        return False
+    prev_start = cleaned.rfind("\n", 0, line_start - 1) + 1
+    prev_line = cleaned[prev_start:line_start].rstrip()
+    return bool(CONST_ASSERT_WRAPPED_RE.search(prev_line))
 
 
 def _split_top_level_arith(expr: str) -> Tuple[List[str], List[str]]:

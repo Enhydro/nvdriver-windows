@@ -133,12 +133,10 @@ pub struct DxgkArgCbNotifyInterruptData {
     pub payload_tail: [u64; 5],
 }
 
-const _: () = {
-    assert!(offset_of!(DxgkArgCbNotifyInterruptData, interrupt_type) == 0x00);
-    assert!(offset_of!(DxgkArgCbNotifyInterruptData, submission_fence_id) == 0x08);
-    assert!(offset_of!(DxgkArgCbNotifyInterruptData, node_ordinal) == 0x0c);
-    assert!(offset_of!(DxgkArgCbNotifyInterruptData, engine_ordinal) == 0x10);
-};
+const _: () = assert!(offset_of!(DxgkArgCbNotifyInterruptData, interrupt_type) == 0x00);
+const _: () = assert!(offset_of!(DxgkArgCbNotifyInterruptData, submission_fence_id) == 0x08);
+const _: () = assert!(offset_of!(DxgkArgCbNotifyInterruptData, node_ordinal) == 0x0c);
+const _: () = assert!(offset_of!(DxgkArgCbNotifyInterruptData, engine_ordinal) == 0x10);
 
 /// Exact x64 WDDM `DXGKRNL_INTERFACE` (`dispmprt.h`) passed as arg 3 to `DxgkDdiStartDevice`.
 #[repr(C)]
@@ -191,15 +189,13 @@ pub struct DxgkInterface {
     pub dxgk_cb_query_monitor_interface: Pvoid,
 }
 
-const _: () = {
-    assert!(offset_of!(DxgkInterface, device_handle) == 0x08);
-    assert!(offset_of!(DxgkInterface, dxgk_cb_get_device_information) == 0x18);
-    assert!(offset_of!(DxgkInterface, dxgk_cb_queue_dpc) == 0x30);
-    assert!(offset_of!(DxgkInterface, dxgk_cb_synchronize_execution) == 0x48);
-    assert!(offset_of!(DxgkInterface, dxgk_cb_notify_interrupt) == 0x80);
-    assert!(offset_of!(DxgkInterface, dxgk_cb_notify_dpc) == 0x88);
-    assert!(offset_of!(DxgkInterface, dxgk_cb_query_vid_pn_interface) == 0x90);
-};
+const _: () = assert!(offset_of!(DxgkInterface, device_handle) == 0x08);
+const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_get_device_information) == 0x18);
+const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_queue_dpc) == 0x30);
+const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_synchronize_execution) == 0x48);
+const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_notify_interrupt) == 0x80);
+const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_notify_dpc) == 0x88);
+const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_query_vid_pn_interface) == 0x90);
 
 impl DxgkInterface {
     pub const fn empty() -> Self {
@@ -408,13 +404,12 @@ pub struct DxgkArgCreateContext {
     pub _pad_tail: u32,
 }
 
-const _: () = {
-    assert!(core::mem::offset_of!(DxgkArgCreateContext, private_driver_data) == 0x18);
+const _: () = assert!(core::mem::offset_of!(DxgkArgCreateContext, private_driver_data) == 0x18);
+const _: () =
     assert!(core::mem::offset_of!(DxgkArgCreateContext, private_driver_data_size) == 0x20);
-    assert!(core::mem::offset_of!(DxgkArgCreateContext, context_info) == 0x24);
-    assert!(size_of::<DxgkContextInfo>() == 0x20);
-    assert!(size_of::<DxgkArgCreateContext>() == 0x48);
-};
+const _: () = assert!(core::mem::offset_of!(DxgkArgCreateContext, context_info) == 0x24);
+const _: () = assert!(size_of::<DxgkContextInfo>() == 0x20);
+const _: () = assert!(size_of::<DxgkArgCreateContext>() == 0x48);
 
 /// Exact x64 WDK `DXGKARG_SUBMITCOMMAND` (`d3dkmddi.h`, `0x60` B).
 #[repr(C)]
@@ -441,14 +436,12 @@ pub struct DxgkArgSubmitCommand {
     pub _pad2: u32,
 }
 
-const _: () = {
-    assert!(offset_of!(DxgkArgSubmitCommand, dma_buffer_physical_address) == 0x10);
-    assert!(offset_of!(DxgkArgSubmitCommand, dma_buffer_size) == 0x18);
-    assert!(offset_of!(DxgkArgSubmitCommand, submission_fence_id) == 0x3c);
-    assert!(offset_of!(DxgkArgSubmitCommand, engine_ordinal) == 0x4c);
-    assert!(offset_of!(DxgkArgSubmitCommand, dma_buffer_virtual_address) == 0x50);
-    assert!(offset_of!(DxgkArgSubmitCommand, node_ordinal) == 0x58);
-};
+const _: () = assert!(offset_of!(DxgkArgSubmitCommand, dma_buffer_physical_address) == 0x10);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommand, dma_buffer_size) == 0x18);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommand, submission_fence_id) == 0x3c);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommand, engine_ordinal) == 0x4c);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommand, dma_buffer_virtual_address) == 0x50);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommand, node_ordinal) == 0x58);
 
 /// Exact x64 WDK `DXGKARG_SUBMITCOMMANDVIRTUAL` (`d3dkmddi.h:5344`, `0x40` B).
 #[repr(C)]
@@ -468,21 +461,20 @@ pub struct DxgkArgSubmitCommandVirtual {
     pub node_ordinal: u32,
 }
 
-const _: () = {
-    assert!(offset_of!(DxgkArgSubmitCommandVirtual, dma_buffer_private_data) == 0x18);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommandVirtual, dma_buffer_private_data) == 0x18);
+const _: () =
     assert!(offset_of!(DxgkArgSubmitCommandVirtual, dma_buffer_private_data_size) == 0x20);
-    assert!(
-        offset_of!(
-            DxgkArgSubmitCommandVirtual,
-            dma_buffer_umd_private_data_size
-        ) == 0x24
-    );
-    assert!(offset_of!(DxgkArgSubmitCommandVirtual, submission_fence_id) == 0x28);
-    assert!(offset_of!(DxgkArgSubmitCommandVirtual, flags) == 0x34);
-    assert!(offset_of!(DxgkArgSubmitCommandVirtual, engine_ordinal) == 0x38);
-    assert!(offset_of!(DxgkArgSubmitCommandVirtual, node_ordinal) == 0x3c);
-    assert!(size_of::<DxgkArgSubmitCommandVirtual>() == 0x40);
-};
+const _: () = assert!(
+    offset_of!(
+        DxgkArgSubmitCommandVirtual,
+        dma_buffer_umd_private_data_size
+    ) == 0x24
+);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommandVirtual, submission_fence_id) == 0x28);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommandVirtual, flags) == 0x34);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommandVirtual, engine_ordinal) == 0x38);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommandVirtual, node_ordinal) == 0x3c);
+const _: () = assert!(size_of::<DxgkArgSubmitCommandVirtual>() == 0x40);
 
 /// WDDM `DXGKARG_PREEMPTCOMMAND` subset (`+0x00`: `PreemptionFenceId`, `+0x04`: `NodeOrdinal`).
 #[repr(C)]
@@ -643,15 +635,14 @@ pub struct DxgkAllocationInfo {
     pub flags2: u32,
 }
 
-const _: () = {
-    assert!(core::mem::offset_of!(DxgkAllocationInfo, size) == 0x10);
-    assert!(core::mem::offset_of!(DxgkAllocationInfo, preferred_segment) == 0x24);
+const _: () = assert!(core::mem::offset_of!(DxgkAllocationInfo, size) == 0x10);
+const _: () = assert!(core::mem::offset_of!(DxgkAllocationInfo, preferred_segment) == 0x24);
+const _: () =
     assert!(core::mem::offset_of!(DxgkAllocationInfo, supported_read_segment_set) == 0x28);
-    assert!(core::mem::offset_of!(DxgkAllocationInfo, h_allocation) == 0x38);
-    assert!(core::mem::offset_of!(DxgkAllocationInfo, flags) == 0x40);
-    assert!(core::mem::offset_of!(DxgkAllocationInfo, allocation_priority) == 0x50);
-    assert!(size_of::<DxgkAllocationInfo>() == 0x58);
-};
+const _: () = assert!(core::mem::offset_of!(DxgkAllocationInfo, h_allocation) == 0x38);
+const _: () = assert!(core::mem::offset_of!(DxgkAllocationInfo, flags) == 0x40);
+const _: () = assert!(core::mem::offset_of!(DxgkAllocationInfo, allocation_priority) == 0x50);
+const _: () = assert!(size_of::<DxgkAllocationInfo>() == 0x58);
 
 /// Exact x64 WDK `DXGKARG_CREATEALLOCATION` (`0x28` B).
 #[repr(C)]
@@ -698,12 +689,11 @@ pub struct DxgkArgOpenAllocation {
     pub flags: u32,
 }
 
-const _: () = {
-    assert!(core::mem::offset_of!(DxgkArgCreateAllocation, p_allocation_info) == 0x10);
-    assert!(core::mem::offset_of!(DxgkArgDestroyAllocation, p_allocation_list) == 0x08);
+const _: () = assert!(core::mem::offset_of!(DxgkArgCreateAllocation, p_allocation_info) == 0x10);
+const _: () = assert!(core::mem::offset_of!(DxgkArgDestroyAllocation, p_allocation_list) == 0x08);
+const _: () =
     assert!(core::mem::offset_of!(DxgkOpenAllocationInfo, h_device_specific_allocation) == 0x18);
-    assert!(size_of::<DxgkOpenAllocationInfo>() == 0x20);
-};
+const _: () = assert!(size_of::<DxgkOpenAllocationInfo>() == 0x20);
 
 /// WDDM `DXGKARG_DESCRIBEALLOCATION` subset (`+0x00`: `hAllocation`, `+0x08`: `Width`, `+0x0c`: `Height`, `+0x10`: `Format`).
 #[repr(C)]
@@ -803,19 +793,17 @@ pub struct DxgkArgBuildPagingBuffer {
     pub _pad2: u32,
 }
 
-const _: () = {
-    assert!(size_of::<DxgkPte>() == 0x10);
-    assert!(offset_of!(DxgkArgBuildPagingBuffer, operation) == 0x1c);
-    assert!(offset_of!(DxgkArgBuildPagingBuffer, payload) == 0x28);
-    assert!(size_of::<DxgkArgBuildPagingBuffer>() == 0x140);
-    assert!(offset_of!(DxgkBuildPagingUpdatePageTable, page_table_address_lo) == 0x10);
-    assert!(offset_of!(DxgkBuildPagingUpdatePageTable, p_page_table_entries) == 0x20);
-    assert!(offset_of!(DxgkBuildPagingUpdatePageTable, start_index) == 0x28);
-    assert!(offset_of!(DxgkBuildPagingUpdatePageTable, flags) == 0x34);
-    assert!(offset_of!(DxgkBuildPagingUpdatePageTable, h_process) == 0x48);
-    assert!(offset_of!(DxgkBuildPagingUpdatePageTable, update_mode) == 0x50);
-    assert!(size_of::<DxgkBuildPagingUpdatePageTable>() == 0x68);
-};
+const _: () = assert!(size_of::<DxgkPte>() == 0x10);
+const _: () = assert!(offset_of!(DxgkArgBuildPagingBuffer, operation) == 0x1c);
+const _: () = assert!(offset_of!(DxgkArgBuildPagingBuffer, payload) == 0x28);
+const _: () = assert!(size_of::<DxgkArgBuildPagingBuffer>() == 0x140);
+const _: () = assert!(offset_of!(DxgkBuildPagingUpdatePageTable, page_table_address_lo) == 0x10);
+const _: () = assert!(offset_of!(DxgkBuildPagingUpdatePageTable, p_page_table_entries) == 0x20);
+const _: () = assert!(offset_of!(DxgkBuildPagingUpdatePageTable, start_index) == 0x28);
+const _: () = assert!(offset_of!(DxgkBuildPagingUpdatePageTable, flags) == 0x34);
+const _: () = assert!(offset_of!(DxgkBuildPagingUpdatePageTable, h_process) == 0x48);
+const _: () = assert!(offset_of!(DxgkBuildPagingUpdatePageTable, update_mode) == 0x50);
+const _: () = assert!(size_of::<DxgkBuildPagingUpdatePageTable>() == 0x68);
 
 /// WDDM 2.4 `DXGKARG_CREATEHWQUEUE` subset (`+0x00`: `hHwQueue` in/out, `+0x08`: `PrivateDriverDataSize`, `+0x10`: `pPrivateDriverData`, `+0x18`: `hHwQueueProgressFence`, `+0x28`: `HwQueueProgressFenceGPUVirtualAddress`).
 #[repr(C)]
@@ -861,15 +849,13 @@ pub struct DxgkArgSignalMonitoredFence {
     pub h_hw_queue: Pvoid,
 }
 
-const _: () = {
-    assert!(offset_of!(DxgkArgSignalMonitoredFence, p_dma_buffer) == 0x08);
-    assert!(offset_of!(DxgkArgSignalMonitoredFence, dma_size) == 0x18);
-    assert!(offset_of!(DxgkArgSignalMonitoredFence, p_dma_buffer_private_data) == 0x20);
-    assert!(offset_of!(DxgkArgSignalMonitoredFence, monitored_fence_gpu_va) == 0x30);
-    assert!(offset_of!(DxgkArgSignalMonitoredFence, monitored_fence_value) == 0x38);
-    assert!(offset_of!(DxgkArgSignalMonitoredFence, monitored_fence_cpu_va) == 0x40);
-    assert!(size_of::<DxgkArgSignalMonitoredFence>() == 0x50);
-};
+const _: () = assert!(offset_of!(DxgkArgSignalMonitoredFence, p_dma_buffer) == 0x08);
+const _: () = assert!(offset_of!(DxgkArgSignalMonitoredFence, dma_size) == 0x18);
+const _: () = assert!(offset_of!(DxgkArgSignalMonitoredFence, p_dma_buffer_private_data) == 0x20);
+const _: () = assert!(offset_of!(DxgkArgSignalMonitoredFence, monitored_fence_gpu_va) == 0x30);
+const _: () = assert!(offset_of!(DxgkArgSignalMonitoredFence, monitored_fence_value) == 0x38);
+const _: () = assert!(offset_of!(DxgkArgSignalMonitoredFence, monitored_fence_cpu_va) == 0x40);
+const _: () = assert!(size_of::<DxgkArgSignalMonitoredFence>() == 0x50);
 
 /// Exact `0x608`-byte (1,544-byte) WDDM 3.3 `DRIVER_INITIALIZATION_DATA` verified from
 /// `621.47` `nvlddmkm.sys` (`0x1461f0563`, `0x1461f2e10`, `0x1461f3f70`).
@@ -1177,178 +1163,194 @@ pub struct DriverInitializationData {
 }
 
 // Compile-time layout proofs verified 1:1 against WDK 10.0.28000.0 `km\dispmprt.h`.
-const _: () = {
+const _: () =
     assert!(size_of::<DriverInitializationData>() == DRIVER_INITIALIZATION_DATA_SIZE_WDDM3_3);
-    assert!(offset_of!(DriverInitializationData, version) == 0x000);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_add_device) == 0x008);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_start_device) == 0x010);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_stop_device) == 0x018);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_remove_device) == 0x020);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_dispatch_io_request) == 0x028);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_interrupt_routine) == 0x030);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_dpc_routine) == 0x038);
+const _: () = assert!(offset_of!(DriverInitializationData, version) == 0x000);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_add_device) == 0x008);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_start_device) == 0x010);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_stop_device) == 0x018);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_remove_device) == 0x020);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_dispatch_io_request) == 0x028);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_interrupt_routine) == 0x030);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_dpc_routine) == 0x038);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_query_child_relations) == 0x040);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_query_child_status) == 0x048);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_query_child_status) == 0x048);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_query_device_descriptor) == 0x050);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_power_state) == 0x058);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_reset_device) == 0x068);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_unload) == 0x070);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_query_adapter_info) == 0x088);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_create_device) == 0x090);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_create_allocation) == 0x098);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_destroy_allocation) == 0x0a0);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_describe_allocation) == 0x0a8);
-    assert!(
-        offset_of!(
-            DriverInitializationData,
-            dxgk_ddi_get_standard_allocation_driver_data
-        ) == 0x0b0
-    );
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_power_state) == 0x058);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_reset_device) == 0x068);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_unload) == 0x070);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_query_adapter_info) == 0x088);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_create_device) == 0x090);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_create_allocation) == 0x098);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_destroy_allocation) == 0x0a0);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_describe_allocation) == 0x0a8);
+const _: () = assert!(
+    offset_of!(
+        DriverInitializationData,
+        dxgk_ddi_get_standard_allocation_driver_data
+    ) == 0x0b0
+);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_acquire_swizzling_range) == 0x0b8);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_release_swizzling_range) == 0x0c0);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_patch) == 0x0c8);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_submit_command) == 0x0d0);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_preempt_command) == 0x0d8);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_build_paging_buffer) == 0x0e0);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_palette) == 0x0e8);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_pointer_position) == 0x0f0);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_pointer_shape) == 0x0f8);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_reset_from_timeout) == 0x100);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_restart_from_timeout) == 0x108);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_escape) == 0x110);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_collect_dbg_info) == 0x118);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_query_current_fence) == 0x120);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_is_supported_vid_pn) == 0x128);
-    assert!(
-        offset_of!(
-            DriverInitializationData,
-            dxgk_ddi_recommend_functional_vid_pn
-        ) == 0x130
-    );
-    assert!(
-        offset_of!(
-            DriverInitializationData,
-            dxgk_ddi_enum_vid_pn_cofunc_modality
-        ) == 0x138
-    );
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_patch) == 0x0c8);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_submit_command) == 0x0d0);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_preempt_command) == 0x0d8);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_build_paging_buffer) == 0x0e0);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_palette) == 0x0e8);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_pointer_position) == 0x0f0);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_pointer_shape) == 0x0f8);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_reset_from_timeout) == 0x100);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_restart_from_timeout) == 0x108);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_escape) == 0x110);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_collect_dbg_info) == 0x118);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_query_current_fence) == 0x120);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_is_supported_vid_pn) == 0x128);
+const _: () = assert!(
+    offset_of!(
+        DriverInitializationData,
+        dxgk_ddi_recommend_functional_vid_pn
+    ) == 0x130
+);
+const _: () = assert!(
+    offset_of!(
+        DriverInitializationData,
+        dxgk_ddi_enum_vid_pn_cofunc_modality
+    ) == 0x138
+);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_vid_pn_source_address) == 0x140);
-    assert!(
-        offset_of!(
-            DriverInitializationData,
-            dxgk_ddi_set_vid_pn_source_visibility
-        ) == 0x148
-    );
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_commit_vid_pn) == 0x150);
-    assert!(
-        offset_of!(
-            DriverInitializationData,
-            dxgk_ddi_update_active_vid_pn_present_path
-        ) == 0x158
-    );
+const _: () = assert!(
+    offset_of!(
+        DriverInitializationData,
+        dxgk_ddi_set_vid_pn_source_visibility
+    ) == 0x148
+);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_commit_vid_pn) == 0x150);
+const _: () = assert!(
+    offset_of!(
+        DriverInitializationData,
+        dxgk_ddi_update_active_vid_pn_present_path
+    ) == 0x158
+);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_recommend_monitor_modes) == 0x160);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_recommend_vid_pn_topology) == 0x168);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_get_scan_line) == 0x170);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_control_interrupt) == 0x180);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_destroy_device) == 0x190);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_open_allocation) == 0x198);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_close_allocation) == 0x1a0);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_render) == 0x1a8);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_present) == 0x1b0);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_create_context) == 0x1d0);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_destroy_context) == 0x1d8);
-    assert!(
-        offset_of!(
-            DriverInitializationData,
-            dxgk_ddi_query_vid_pn_hw_capability
-        ) == 0x230
-    );
-    assert!(
-        offset_of!(
-            DriverInitializationData,
-            dxgk_ddi_stop_device_and_release_post_display_ownership
-        ) == 0x258
-    );
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_get_scan_line) == 0x170);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_control_interrupt) == 0x180);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_destroy_device) == 0x190);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_open_allocation) == 0x198);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_close_allocation) == 0x1a0);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_render) == 0x1a8);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_present) == 0x1b0);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_create_context) == 0x1d0);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_destroy_context) == 0x1d8);
+const _: () = assert!(
+    offset_of!(
+        DriverInitializationData,
+        dxgk_ddi_query_vid_pn_hw_capability
+    ) == 0x230
+);
+const _: () = assert!(
+    offset_of!(
+        DriverInitializationData,
+        dxgk_ddi_stop_device_and_release_post_display_ownership
+    ) == 0x258
+);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_system_display_enable) == 0x260);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_system_display_write) == 0x268);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_cancel_command) == 0x270);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_system_display_write) == 0x268);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_cancel_command) == 0x270);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_notify_surprise_removal) == 0x290);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_get_node_metadata) == 0x298);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_control_interrupt2) == 0x2a8);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_calibrate_gpu_clock) == 0x2b8);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_get_node_metadata) == 0x298);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_control_interrupt2) == 0x2a8);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_calibrate_gpu_clock) == 0x2b8);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_submit_command_virtual) == 0x2d0);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_root_page_table) == 0x2d8);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_root_page_table) == 0x2d8);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_get_root_page_table_size) == 0x2e0);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_map_cpu_host_aperture) == 0x2e8);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_unmap_cpu_host_aperture) == 0x2f0);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_create_process) == 0x300);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_destroy_process) == 0x308);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_create_process) == 0x300);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_destroy_process) == 0x308);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_stable_power_state) == 0x330);
-    assert!(
-        offset_of!(
-            DriverInitializationData,
-            dxgk_ddi_set_vid_pn_source_address_mpo3
-        ) == 0x348
-    );
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_create_hw_context) == 0x370);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_destroy_hw_context) == 0x378);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_create_hw_queue) == 0x380);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_destroy_hw_queue) == 0x388);
-    assert!(
-        offset_of!(
-            DriverInitializationData,
-            dxgk_ddi_submit_command_to_hw_queue
-        ) == 0x390
-    );
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_reset_hw_engine) == 0x3a0);
+const _: () = assert!(
+    offset_of!(
+        DriverInitializationData,
+        dxgk_ddi_set_vid_pn_source_address_mpo3
+    ) == 0x348
+);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_create_hw_context) == 0x370);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_destroy_hw_context) == 0x378);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_create_hw_queue) == 0x380);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_destroy_hw_queue) == 0x388);
+const _: () = assert!(
+    offset_of!(
+        DriverInitializationData,
+        dxgk_ddi_submit_command_to_hw_queue
+    ) == 0x390
+);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_reset_hw_engine) == 0x3a0);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_timings_from_vid_pn) == 0x3b8);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_target_gamma) == 0x3c0);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_target_gamma) == 0x3c0);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_set_target_content_type) == 0x3c8);
-    assert!(
-        offset_of!(
-            DriverInitializationData,
-            dxgk_ddi_set_target_analog_copy_protection
-        ) == 0x3d0
-    );
-    assert!(
-        offset_of!(
-            DriverInitializationData,
-            dxgk_ddi_set_target_adjusted_colorimetry
-        ) == 0x3d8
-    );
+const _: () = assert!(
+    offset_of!(
+        DriverInitializationData,
+        dxgk_ddi_set_target_analog_copy_protection
+    ) == 0x3d0
+);
+const _: () = assert!(
+    offset_of!(
+        DriverInitializationData,
+        dxgk_ddi_set_target_adjusted_colorimetry
+    ) == 0x3d8
+);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_display_detect_control) == 0x3e0);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_query_connection_change) == 0x3e8);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_exchange_pre_start_info) == 0x3f0);
+const _: () =
     assert!(offset_of!(DriverInitializationData, dxgk_ddi_signal_monitored_fence) == 0x480);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_present_to_hw_queue) == 0x488);
-    assert!(offset_of!(DriverInitializationData, dxgk_ddi_control_interrupt3) == 0x4c8);
-
-    assert!(offset_of!(DxgkInterface, device_handle) == 0x08);
-    assert!(offset_of!(DxgkInterface, dxgk_cb_get_device_information) == 0x18);
-    assert!(offset_of!(DxgkInterface, dxgk_cb_queue_dpc) == 0x30);
-    assert!(offset_of!(DxgkInterface, dxgk_cb_notify_interrupt) == 0x80);
-    assert!(offset_of!(DxgkInterface, dxgk_cb_notify_dpc) == 0x88);
-    assert!(offset_of!(DxgkDeviceInfo, translated_resource_list) == 0x20);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_present_to_hw_queue) == 0x488);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_control_interrupt3) == 0x4c8);
+const _: () = assert!(offset_of!(DxgkInterface, device_handle) == 0x08);
+const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_get_device_information) == 0x18);
+const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_queue_dpc) == 0x30);
+const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_notify_interrupt) == 0x80);
+const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_notify_dpc) == 0x88);
+const _: () = assert!(offset_of!(DxgkDeviceInfo, translated_resource_list) == 0x20);
+const _: () =
     assert!(offset_of!(DxgkArgSubmitCommandToHwQueue, dma_buffer_virtual_address) == 0x08);
-    assert!(offset_of!(DxgkArgSubmitCommandToHwQueue, dma_buffer_size) == 0x10);
-    assert!(offset_of!(DxgkArgSubmitCommandToHwQueue, dma_buffer_private_data) == 0x20);
-
-    assert!(offset_of!(DxgkArgEscape, h_device) == 0x00);
-    assert!(offset_of!(DxgkArgEscape, flags) == 0x08);
-    assert!(offset_of!(DxgkArgEscape, private_driver_data) == 0x10);
-    assert!(offset_of!(DxgkArgEscape, private_driver_data_size) == 0x18);
-    assert!(offset_of!(DxgkArgEscape, h_context) == 0x20);
-
-    assert!(offset_of!(DxgkArgQueryAdapterInfo, r#type) == 0x00);
-    assert!(offset_of!(DxgkArgQueryAdapterInfo, input_data) == 0x08);
-    assert!(offset_of!(DxgkArgQueryAdapterInfo, input_data_size) == 0x10);
-    assert!(offset_of!(DxgkArgQueryAdapterInfo, output_data) == 0x18);
-    assert!(offset_of!(DxgkArgQueryAdapterInfo, output_data_size) == 0x20);
-
-    assert!(offset_of!(DxgkArgSubmitCommandVirtual, h_context) == 0x00);
-    assert!(offset_of!(DxgkArgSubmitCommandVirtual, submission_fence_id) == 0x28);
-    assert!(offset_of!(DxgkArgSubmitCommandVirtual, engine_ordinal) == 0x38);
-    assert!(offset_of!(DxgkArgSubmitCommandVirtual, node_ordinal) == 0x3c);
-};
+const _: () = assert!(offset_of!(DxgkArgSubmitCommandToHwQueue, dma_buffer_size) == 0x10);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommandToHwQueue, dma_buffer_private_data) == 0x20);
+const _: () = assert!(offset_of!(DxgkArgEscape, h_device) == 0x00);
+const _: () = assert!(offset_of!(DxgkArgEscape, flags) == 0x08);
+const _: () = assert!(offset_of!(DxgkArgEscape, private_driver_data) == 0x10);
+const _: () = assert!(offset_of!(DxgkArgEscape, private_driver_data_size) == 0x18);
+const _: () = assert!(offset_of!(DxgkArgEscape, h_context) == 0x20);
+const _: () = assert!(offset_of!(DxgkArgQueryAdapterInfo, r#type) == 0x00);
+const _: () = assert!(offset_of!(DxgkArgQueryAdapterInfo, input_data) == 0x08);
+const _: () = assert!(offset_of!(DxgkArgQueryAdapterInfo, input_data_size) == 0x10);
+const _: () = assert!(offset_of!(DxgkArgQueryAdapterInfo, output_data) == 0x18);
+const _: () = assert!(offset_of!(DxgkArgQueryAdapterInfo, output_data_size) == 0x20);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommandVirtual, h_context) == 0x00);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommandVirtual, submission_fence_id) == 0x28);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommandVirtual, engine_ordinal) == 0x38);
+const _: () = assert!(offset_of!(DxgkArgSubmitCommandVirtual, node_ordinal) == 0x3c);
 
 impl DriverInitializationData {
     /// Initializes a zeroed NonPagedPool `DriverInitializationData` in-place (zero stack footprint).

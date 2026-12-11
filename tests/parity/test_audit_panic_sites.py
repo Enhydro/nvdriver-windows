@@ -146,6 +146,22 @@ class ScanTextTests(unittest.TestCase):
             self.assertLessEqual(len(str(site["text"])), 120)
             self.assertEqual(site["file"], "kernel-wddm/src/sample.rs")
 
+    def test_const_assert_wrapped_form_excluded_block_form_counted(self) -> None:
+        # rustfmt wraps long const asserts as `const _: () =\n    assert!(...)`;
+        # that form is a const item and stays excluded. The brace block
+        # form (`const _: () = { assert!(...) }`) remains counted.
+        text = (
+            "const _: () =\n"
+            "    assert!(core::mem::size_of::<Foo>() == 8);\n"
+            "const _: () = {\n"
+            "    assert!(core::mem::size_of::<Bar>() == 16);\n"
+            "};\n"
+            "fn f() { assert!(true); }\n"
+        )
+        sites = scan_text(text, "kernel-wddm/src/sample.rs")
+        self.assertEqual([site["kind"] for site in sites], ["assert", "assert"])
+        self.assertEqual([site["line"] for site in sites], [4, 6])
+
     def test_indexing_kinds_and_test_exclusions(self) -> None:
         sites = scan_text(INDEXING, "src/nvidia/src/sample.rs")
         by_line = {}
