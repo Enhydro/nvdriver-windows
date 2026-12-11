@@ -27,11 +27,7 @@ fn run_code(code: &[Inst], budget: u32) -> Result<u32, VmError> {
         icb: &[],
         x: &mut x,
     };
-    let bind = SampleBind {
-        texture: None,
-        filter: 0,
-        address: 1,
-    };
+    let bind = SampleBind::legacy(None, 0, 1);
     run(code, &mut files, &bind, budget)?;
     Ok(r[0][0].to_bits())
 }
@@ -127,11 +123,7 @@ fn exp_log_sincos_and_cb_slot_are_bounded() {
         icb: &[],
         x: &mut x,
     };
-    let bind = SampleBind {
-        texture: None,
-        filter: 0,
-        address: 1,
-    };
+    let bind = SampleBind::legacy(None, 0, 1);
     run(&owned, &mut files, &bind, 32).unwrap();
     assert_eq!(r[0][0], 2.0);
     assert_eq!(r[0][1], 3.0);
@@ -158,5 +150,41 @@ fn exp_log_sincos_and_cb_slot_are_bounded() {
         icb: &[],
         x: &mut x,
     };
+    assert_eq!(run(&owned, &mut files, &bind, 8), Err(VmError::Bounds));
+}
+
+#[test]
+fn output_and_input_past_v7_are_errors() {
+    use crate::dxbc::{KIND_INPUT, KIND_OUTPUT, KIND_TEMP, OP_MOV, OP_RET};
+    let mut prog = Prog::ps40();
+    prog.dcl_temps(1);
+    let start = prog.begin(OP_MOV as u32);
+    prog.dst(KIND_OUTPUT as u32, 8);
+    prog.imm_f([1.0, 0.0, 0.0, 1.0]);
+    prog.end(start);
+    let start = prog.begin(OP_RET as u32);
+    prog.end(start);
+    let (owned, _) = load(&mut prog);
+    let mut r = [[0f32; 4]; 1];
+    let mut v = [[0f32; 4]; 8];
+    let mut o = [[0f32; 4]; 8];
+    let mut x = [[0f32; 4]; 1];
+    let mut files = Files {
+        r: &mut r,
+        v: &mut v,
+        o: &mut o,
+        cb: [&[], &[], &[], &[]],
+        icb: &[],
+        x: &mut x,
+    };
+    let bind = SampleBind::legacy(None, 0, 1);
+    assert_eq!(run(&owned, &mut files, &bind, 8), Err(VmError::Bounds));
+    let mut prog = Prog::ps40();
+    prog.dcl_temps(1);
+    let start = prog.begin(OP_MOV as u32);
+    prog.dst(KIND_TEMP as u32, 0);
+    prog.src(KIND_INPUT as u32, 8);
+    prog.end(start);
+    let (owned, _) = load(&mut prog);
     assert_eq!(run(&owned, &mut files, &bind, 8), Err(VmError::Bounds));
 }

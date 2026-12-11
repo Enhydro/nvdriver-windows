@@ -48,9 +48,25 @@ pub struct Files<'a> {
 }
 
 pub struct SampleBind<'a> {
-    pub texture: Option<&'a Surface<'a>>,
-    pub filter: u8,
-    pub address: u8,
+    pub textures: [Option<&'a Surface<'a>>; 4],
+    pub filters: [u8; 4],
+    pub addresses: [u8; 4],
+    pub tex_bound: [bool; 4],
+    pub samp_bound: [bool; 4],
+}
+
+impl<'a> SampleBind<'a> {
+    pub fn legacy(texture: Option<&'a Surface<'a>>, filter: u8, address: u8) -> Self {
+        let mut textures = [None; 4];
+        textures[0] = texture;
+        Self {
+            textures,
+            filters: [filter; 4],
+            addresses: [address; 4],
+            tex_bound: [texture.is_some(), false, false, false],
+            samp_bound: [true, false, false, false],
+        }
+    }
 }
 
 pub fn run(
@@ -331,13 +347,27 @@ fn log2_ftz(value: f32) -> f32 {
     }
 }
 
+fn resource_slot(op: &Operand) -> Result<usize, VmError> {
+    let slot = op.index0 as usize;
+    if slot >= 4 {
+        Err(VmError::Bounds)
+    } else {
+        Ok(slot)
+    }
+}
+
 fn sample_op(inst: &Inst, files: &mut Files<'_>, bind: &SampleBind<'_>) -> Result<(), VmError> {
     let u = read_f(files, &inst.src[0], 0)?;
     let v = read_f(files, &inst.src[0], 1)?;
-    let rgba = bind
-        .texture
-        .map(|tex| sample(tex, u, v, bind.filter, bind.address))
-        .unwrap_or([0, 0, 0, 0]);
+    let texture = resource_slot(&inst.src[1])?;
+    let sampler = resource_slot(&inst.src[2])?;
+    if !bind.tex_bound[texture] || !bind.samp_bound[sampler] {
+        return Err(VmError::Bounds);
+    }
+    let Some(tex) = bind.textures[texture] else {
+        return Err(VmError::Bounds);
+    };
+    let rgba = sample(tex, u, v, bind.filters[sampler], bind.addresses[sampler]);
     let mut out = [0f32; 4];
     for lane in 0..4 {
         out[lane] = f32::from(rgba[lane]) / 255.0;
@@ -348,11 +378,17 @@ fn sample_op(inst: &Inst, files: &mut Files<'_>, bind: &SampleBind<'_>) -> Resul
 fn load_op(inst: &Inst, files: &mut Files<'_>, bind: &SampleBind<'_>) -> Result<(), VmError> {
     let x = read_bits(files, &inst.src[0], 0)? as i32;
     let y = read_bits(files, &inst.src[0], 1)? as i32;
-    let rgba = match bind.texture {
-        Some(tex) if x >= 0 && y >= 0 && (x as u32) < tex.width && (y as u32) < tex.height => {
-            crate::refexec::fetch(tex, x as u32, y as u32)
-        }
-        _ => [0, 0, 0, 0],
+    let texture = resource_slot(&inst.src[1])?;
+    if !bind.tex_bound[texture] {
+        return Err(VmError::Bounds);
+    }
+    let Some(tex) = bind.textures[texture] else {
+        return Err(VmError::Bounds);
+    };
+    let rgba = if x >= 0 && y >= 0 && (x as u32) < tex.width && (y as u32) < tex.height {
+        crate::refexec::fetch(tex, x as u32, y as u32)
+    } else {
+        [0, 0, 0, 0]
     };
     let mut out = [0f32; 4];
     for lane in 0..4 {

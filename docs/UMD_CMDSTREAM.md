@@ -6,7 +6,7 @@ The buffer is fixed-capacity and does not allocate. The bytes are little-endian.
 
 ## Versions
 
-Version 1 is types 1 through 12. Version 2 adds types 13 through 28. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
+Version 1 is types 1 through 12. Version 2 adds types 13 through 30. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
 
 A decoder limited to version 1 rejects a version-2 header with `BadVersion`. If a version-1 header illegally contains a version-2 type, the decoder returns `Unsupported` and does not panic. A version-2 decoder accepts version-1 streams and version-2 streams. A header version above 2 is `BadVersion`.
 
@@ -49,6 +49,8 @@ Each record is a `u16` type, a `u16` payload length, then the payload. A truncat
 | 26 | bind constant buffer (v2) | `u8` slot 0..3, 3 bytes unused, `u32` byte offset, `u32` byte length (multiple of 16), 4 bytes unused. Each 16 bytes is one little-endian vec4 in the same caller blob. |
 | 27 | stencil state (v2) | `u8` enable, `u8` read mask, `u8` write mask, `u8` compare 1..8, `u8` fail op, `u8` depth-fail op, `u8` pass op, `u8` reference. Ops are keep, zero, replace, incr-sat, decr-sat, invert, incr, decr. Used on D24S8. Compare and op numbers follow the published D3D10 order and are **UNVERIFIED** against the WDK header. |
 | 28 | clear stencil (v2) | `i32` x, `i32` y, `u32` width, `u32` height, `u8` stencil, 3 bytes unused. Writes only the D24S8 stencil byte. |
+| 29 | shader resource slot (v2) | `u8` slot 0..3, 3 bytes unused. Marks `tN` bound to caller texture `N`. Slot 0 still falls back to the single texture argument when this record is absent. |
+| 30 | sampler slot (v2) | `u8` slot 0..3, `u8` filter (0 point, 1 bilinear), `u8` address (0 wrap, 1 clamp, 2 mirror), 1 byte unused. Slot 0 falls back to the existing sampler record when this record is absent. |
 
 `refexec` rasterizes into the caller framebuffer only. A non-finite or huge coordinate does not panic and does not write outside that rectangle. The fill rule is top-left: a boundary pixel belongs to the triangle that walks that edge downward, or leftward when the edge is horizontal. Back-face culling uses the cull record. Depth, blend, and sampling above are **NOT-GPU-VERIFIED**.
 

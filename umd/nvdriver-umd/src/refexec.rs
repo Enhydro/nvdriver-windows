@@ -9,7 +9,8 @@ use crate::cmdstream::{
     for_each, replay, StreamError, REC_BIND_CB, REC_BIND_SHADER, REC_BIND_SRV, REC_BLEND_STATE,
     REC_CLEAR_DSV, REC_CLEAR_RTV, REC_CLEAR_STENCIL, REC_COPY_SUBRESOURCE, REC_CULL_STATE,
     REC_DEPTH_STATE, REC_DRAW, REC_DRAW_INDEXED, REC_FF_VERTICES, REC_INDEX_DATA, REC_PRIM_DEPTH,
-    REC_STENCIL_STATE, REC_UPDATE_SUBRESOURCE, REC_UV_VERTICES,
+    REC_SAMPLER_SLOT, REC_SHADER_RESOURCE_SLOT, REC_STENCIL_STATE, REC_UPDATE_SUBRESOURCE,
+    REC_UV_VERTICES,
 };
 use crate::state::PipelineTracker;
 use crate::surface::{clear, copy_rect_same, Format, Rect, Surface, SurfaceDesc, SurfaceError};
@@ -67,6 +68,7 @@ pub struct ShaderMem<'a> {
     pub icb: &'a mut [[u32; 4]],
     /// Extra render targets `o1`, `o2`, `o3`, each `width * height` pixels.
     pub mrt: &'a mut [[u8; 4]],
+    pub tex: [Option<&'a Surface<'a>>; 4],
 }
 
 pub fn execute_shaders<'a>(
@@ -108,6 +110,8 @@ fn execute_inner<'a>(
     let mut vs_bind = StageBind::default();
     let mut ps_bind = StageBind::default();
     let mut cb_bind = [CbBind::default(); 4];
+    let mut srv_on = [false; 4];
+    let mut samp = [SampSlot::default(); 4];
     let mut failed: Option<ExecError> = None;
     let walked = for_each(bytes, crate::cmdstream::VERSION_V2, |kind, payload| {
         let result = match kind {
@@ -136,6 +140,8 @@ fn execute_inner<'a>(
             REC_INDEX_DATA => load_indices(payload, indices).map(|count| index_count = count),
             REC_BIND_SHADER => bind_shader(payload, &mut vs_bind, &mut ps_bind),
             REC_BIND_CB => bind_cb(payload, &mut cb_bind),
+            REC_SHADER_RESOURCE_SLOT => bind_srv_slot(payload, &mut srv_on),
+            REC_SAMPLER_SLOT => bind_sampler_slot(payload, &mut samp),
             REC_STENCIL_STATE => pipe.set_stencil(payload),
             REC_CLEAR_STENCIL => clear_stencil(
                 color.width,
@@ -160,6 +166,8 @@ fn execute_inner<'a>(
                 &vs_bind,
                 &ps_bind,
                 &cb_bind,
+                &srv_on,
+                &samp,
                 shaders.as_deref_mut(),
             ),
             REC_DRAW_INDEXED => dispatch_draw(
@@ -178,6 +186,8 @@ fn execute_inner<'a>(
                 &vs_bind,
                 &ps_bind,
                 &cb_bind,
+                &srv_on,
+                &samp,
                 shaders.as_deref_mut(),
             ),
             _ => Ok(()),
@@ -209,6 +219,33 @@ struct CbBind {
     on: bool,
     off: u32,
     len: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SampSlot {
+    on: bool,
+    filter: u8,
+    address: u8,
+}
+
+fn bind_srv_slot(payload: &[u8], slots: &mut [bool; 4]) -> Result<(), ExecError> {
+    if payload.len() != 4 || payload[0] > 3 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    slots[usize::from(payload[0])] = true;
+    Ok(())
+}
+
+fn bind_sampler_slot(payload: &[u8], slots: &mut [SampSlot; 4]) -> Result<(), ExecError> {
+    if payload.len() != 4 || payload[0] > 3 || payload[1] > 1 || payload[2] > 2 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    slots[usize::from(payload[0])] = SampSlot {
+        on: true,
+        filter: payload[1],
+        address: payload[2],
+    };
+    Ok(())
 }
 
 fn bind_cb(payload: &[u8], slots: &mut [CbBind; 4]) -> Result<(), ExecError> {
@@ -283,6 +320,8 @@ fn dispatch_draw<'a>(
     vs_bind: &StageBind,
     ps_bind: &StageBind,
     cb_bind: &[CbBind; 4],
+    srv_on: &[bool; 4],
+    samp: &[SampSlot; 4],
     shaders: Option<&mut ShaderMem<'a>>,
 ) -> Result<(), ExecError> {
     if vs_bind.on || ps_bind.on || cb_bind.iter().any(|slot| slot.on) {
@@ -291,11 +330,35 @@ fn dispatch_draw<'a>(
         };
         let cb = cb_views(mem.blob, cb_bind)?;
         let ps_n = link_shaders(mem, vs_bind, ps_bind, scratch, vert_count, stride, cb)?;
+        let mut textures = mem.tex;
+        let mut tex_on = *srv_on;
+        if !tex_on[0] {
+            textures[0] = texture;
+            tex_on[0] = texture.is_some();
+        }
+        let mut filters = [pipe.filter; 4];
+        let mut addresses = [pipe.address; 4];
+        let mut samp_on = [false; 4];
+        for (index, slot) in samp.iter().enumerate() {
+            if slot.on {
+                filters[index] = slot.filter;
+                addresses[index] = slot.address;
+                samp_on[index] = true;
+            }
+        }
+        if !samp_on[0] {
+            samp_on[0] = true;
+        }
         let view = ShaderView {
             ps: &mem.code[..ps_n],
             vs_out: mem.vs_out,
             icb: &[],
             cb,
+            textures,
+            filters,
+            addresses,
+            tex_on,
+            samp_on,
             budget: ps_bind.budget.max(1),
         };
         return raster(
@@ -342,7 +405,7 @@ fn link_shaders(
     stride: u16,
     cb: [&[u8]; 4],
 ) -> Result<usize, ExecError> {
-    let need = (count as usize).saturating_mul(4);
+    let need = (count as usize).saturating_mul(VARYINGS);
     if mem.vs_out.len() < need {
         return Err(ExecError::ArenaTooSmall);
     }
@@ -394,7 +457,7 @@ fn store_attr(scratch: &[f32], stride: u16, slot: u16, vs_out: &mut [[f32; 4]]) 
         uv[0] = scratch.get(at.saturating_add(2)).copied().unwrap_or(0.0);
         uv[1] = scratch.get(at.saturating_add(3)).copied().unwrap_or(0.0);
     }
-    let base = (slot as usize).saturating_mul(4);
+    let base = (slot as usize).saturating_mul(VARYINGS);
     if let Some(row) = vs_out.get_mut(base) {
         *row = position;
     }
@@ -413,9 +476,9 @@ fn run_vs(
     budget: u32,
     cb: [&[u8]; 4],
 ) -> Result<(), ExecError> {
-    let mut v = [[0f32; 4]; 4];
+    let mut v = [[0f32; 4]; VARYINGS];
     let mut r = [[0f32; 4]; 8];
-    let mut o = [[0f32; 4]; 4];
+    let mut o = [[0f32; 4]; VARYINGS];
     let mut x = [[0f32; 4]; 4];
     let at = (slot as usize).saturating_mul(stride as usize);
     v[0][0] = scratch.get(at).copied().unwrap_or(0.0);
@@ -434,13 +497,9 @@ fn run_vs(
         icb: &[],
         x: &mut x,
     };
-    let bind = crate::shader_vm::SampleBind {
-        texture: None,
-        filter: 0,
-        address: 1,
-    };
+    let bind = crate::shader_vm::SampleBind::legacy(None, 0, 1);
     crate::shader_vm::run(code, &mut files, &bind, budget).map_err(|_| ExecError::Shader)?;
-    let base = (slot as usize).saturating_mul(4);
+    let base = (slot as usize).saturating_mul(VARYINGS);
     for (reg, value) in o.iter().enumerate() {
         if let Some(row) = vs_out.get_mut(base + reg) {
             *row = *value;
@@ -451,9 +510,6 @@ fn run_vs(
 
 #[allow(clippy::too_many_arguments)]
 fn eval_ps(
-    texture: Option<&Surface<'_>>,
-    filter: u8,
-    address: u8,
     view: &ShaderView<'_>,
     a: Vert,
     b: Vert,
@@ -466,14 +522,14 @@ fn eval_ps(
     };
     let row = |slot: u32, reg: usize| {
         view.vs_out
-            .get(slot as usize * 4 + reg)
+            .get(slot as usize * VARYINGS + reg)
             .copied()
             .unwrap_or([0.0; 4])
     };
     let aw = safe_inv(row(a.slot, 0)[3]);
     let bw = safe_inv(row(b.slot, 0)[3]);
     let cw = safe_inv(row(c.slot, 0)[3]);
-    let mut v = [[0f32; 4]; 4];
+    let mut v = [[0f32; 4]; VARYINGS];
     for (reg, dest) in v.iter_mut().enumerate() {
         let ar = row(a.slot, reg);
         let br = row(b.slot, reg);
@@ -483,7 +539,7 @@ fn eval_ps(
         }
     }
     let mut r = [[0f32; 4]; 8];
-    let mut o = [[0f32; 4]; 4];
+    let mut o = [[0f32; 4]; VARYINGS];
     let mut x = [[0f32; 4]; 4];
     let mut files = crate::shader_vm::Files {
         r: &mut r,
@@ -494,9 +550,11 @@ fn eval_ps(
         x: &mut x,
     };
     let sample_bind = crate::shader_vm::SampleBind {
-        texture,
-        filter,
-        address,
+        textures: view.textures,
+        filters: view.filters,
+        addresses: view.addresses,
+        tex_bound: view.tex_on,
+        samp_bound: view.samp_on,
     };
     match crate::shader_vm::run(view.ps, &mut files, &sample_bind, view.budget) {
         Ok(crate::shader_vm::Stop::Discard) => Ok(None),
@@ -843,6 +901,8 @@ fn load_indices(payload: &[u8], dst: &mut [u32]) -> Result<u16, ExecError> {
     Ok(count)
 }
 
+const VARYINGS: usize = 8;
+
 type PsColor = ([u8; 4], [[u8; 4]; 3]);
 
 #[derive(Clone, Copy)]
@@ -851,6 +911,11 @@ struct ShaderView<'a> {
     vs_out: &'a [[f32; 4]],
     icb: &'a [[f32; 4]],
     cb: [&'a [u8]; 4],
+    textures: [Option<&'a Surface<'a>>; 4],
+    filters: [u8; 4],
+    addresses: [u8; 4],
+    tex_on: [bool; 4],
+    samp_on: [bool; 4],
     budget: u32,
 }
 
@@ -1028,7 +1093,7 @@ fn placed(
         0.0
     };
     let (sx, sy) = if let Some(table) = outs {
-        let row = table.get(index as usize * 4)?;
+        let row = table.get(index as usize * VARYINGS)?;
         (row[0], row[1])
     } else {
         (x, y)
@@ -1150,10 +1215,7 @@ fn fill_triangle(
                     shade(paint, x, y, uv);
                     continue;
                 }
-                let texture = paint.texture;
-                let filter = paint.pipe.filter;
-                let address = paint.pipe.address;
-                match eval_ps(texture, filter, address, view, a, b, c, px, py)? {
+                match eval_ps(view, a, b, c, px, py)? {
                     None => continue,
                     Some((rgba, extra)) => {
                         shade_rgba(paint, x, y, rgba);
@@ -2361,7 +2423,7 @@ mod tests {
         let mut raw = [0u8; 16];
         let mut surface = bind(2, 2, 8, Format::R8G8B8A8, &mut raw).unwrap();
         let mut code = [crate::dxbc::Inst::default(); 64];
-        let mut vs_out = [[0f32; 4]; 32];
+        let mut vs_out = [[0f32; 4]; 64];
         let mut icb = [[0u32; 4]; 2];
         let mut scratch = [0f32; 24];
         let mut indices = [0u32; 4];
@@ -2371,6 +2433,7 @@ mod tests {
             vs_out: &mut vs_out,
             icb: &mut icb,
             mrt,
+            tex: [None, None, None, None],
         };
         execute_shaders(
             stream.bytes(),
@@ -2763,5 +2826,230 @@ mod tests {
             CbBind::default(),
         ];
         assert!(cb_views(&blob, &missing).is_err());
+    }
+
+    #[test]
+    fn perspective_dual_texture_and_blended_stencil_depth() {
+        use crate::dxbc::asm::Prog;
+        use crate::dxbc::{
+            KIND_INPUT, KIND_OUTPUT, KIND_TEMP, OP_MAD, OP_MOV, OP_MUL, OP_RET, OP_SAMPLE,
+        };
+        let mut vs = Prog::vs40();
+        vs.dcl_in(0);
+        vs.dcl_in(1);
+        vs.dcl_out(0);
+        vs.dcl_out(1);
+        vs.dcl_out(2);
+        let start = vs.begin(OP_MOV as u32);
+        vs.dst_mask(KIND_OUTPUT as u32, 0, 0x3);
+        vs.src(KIND_INPUT as u32, 0);
+        vs.end(start);
+        let start = vs.begin(OP_MOV as u32);
+        vs.dst_mask(KIND_OUTPUT as u32, 0, 0x8);
+        vs.src_swizzle(KIND_INPUT as u32, 1, 0x55);
+        vs.end(start);
+        let start = vs.begin(OP_MOV as u32);
+        vs.dst(KIND_OUTPUT as u32, 1);
+        vs.src_swizzle(KIND_INPUT as u32, 1, 0x00);
+        vs.end(start);
+        let start = vs.begin(OP_MAD as u32);
+        vs.dst(KIND_OUTPUT as u32, 2);
+        vs.src_swizzle(KIND_INPUT as u32, 1, 0x00);
+        vs.imm_f([-1.0, -1.0, -1.0, -1.0]);
+        vs.imm_f([1.0, 1.0, 1.0, 1.0]);
+        vs.end(start);
+        let start = vs.begin(OP_RET as u32);
+        vs.end(start);
+        let mut ps = Prog::ps40();
+        ps.dcl_out(0);
+        ps.dcl_ps(1);
+        ps.dcl_ps(2);
+        let start = ps.begin(OP_MOV as u32);
+        ps.dst_mask(KIND_OUTPUT as u32, 0, 0x1);
+        ps.src(KIND_INPUT as u32, 1);
+        ps.end(start);
+        let start = ps.begin(OP_MOV as u32);
+        ps.dst_mask(KIND_OUTPUT as u32, 0, 0x2);
+        ps.src(KIND_INPUT as u32, 2);
+        ps.end(start);
+        let start = ps.begin(OP_MOV as u32);
+        ps.dst_mask(KIND_OUTPUT as u32, 0, 0xc);
+        ps.imm_f([0.0, 0.0, 0.0, 1.0]);
+        ps.end(start);
+        let start = ps.begin(OP_RET as u32);
+        ps.end(start);
+        let blob = shader_pair(&mut vs, &mut ps);
+        let vs_n = {
+            let mut tmp = [0u8; 512];
+            vs.container(&mut tmp)
+        };
+        let ps_n = {
+            let mut tmp = [0u8; 512];
+            ps.container(&mut tmp)
+        };
+        let xyuv = [
+            -1.0f32, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, -1.0, -1.0, 0.0, 3.0,
+        ];
+        let mut stream = CmdStream::<512>::new();
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        bind_shader(&mut stream, 0, 64, 0, vs_n as u32);
+        bind_shader(&mut stream, 1, 64, vs_n as u32, ps_n as u32);
+        let mut payload = [0u8; 6 + 48];
+        payload[3] = 255;
+        payload[4..6].copy_from_slice(&3u16.to_le_bytes());
+        for (index, value) in xyuv.iter().enumerate() {
+            let at = 6 + index * 4;
+            payload[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        stream.push(REC_UV_VERTICES, &payload[..6 + 48]).unwrap();
+        let mut draw = [0u8; 8];
+        draw[..4].copy_from_slice(&3u32.to_le_bytes());
+        stream.push(crate::cmdstream::REC_DRAW, &draw).unwrap();
+        let raw = paint_shader(&stream, &blob, None, &mut []).unwrap();
+        assert_eq!(pixel(&raw, 0, 0, 8), [153, 102, 0, 255]);
+
+        let mut t0 = [
+            255u8, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255,
+        ];
+        let mut t1 = [
+            255u8, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255,
+        ];
+        let surf0 = bind(2, 2, 8, Format::R8G8B8A8, &mut t0).unwrap();
+        let surf1 = bind(2, 2, 8, Format::R8G8B8A8, &mut t1).unwrap();
+        let mut ps = Prog::ps40();
+        ps.dcl_temps(2);
+        ps.dcl_tex();
+        ps.dcl_samp();
+        ps.dcl_out(0);
+        let start = ps.begin(OP_SAMPLE as u32);
+        ps.dst(KIND_TEMP as u32, 0);
+        ps.imm_f([0.5, 0.5, 0.0, 0.0]);
+        ps.reg0(crate::dxbc::KIND_RESOURCE as u32, 0);
+        ps.reg0(crate::dxbc::KIND_SAMPLER as u32, 0);
+        ps.end(start);
+        let start = ps.begin(OP_SAMPLE as u32);
+        ps.dst(KIND_TEMP as u32, 1);
+        ps.imm_f([0.5, 0.5, 0.0, 0.0]);
+        ps.reg0(crate::dxbc::KIND_RESOURCE as u32, 1);
+        ps.reg0(crate::dxbc::KIND_SAMPLER as u32, 1);
+        ps.end(start);
+        let start = ps.begin(OP_MUL as u32);
+        ps.dst(KIND_OUTPUT as u32, 0);
+        ps.src(KIND_TEMP as u32, 0);
+        ps.src(KIND_TEMP as u32, 1);
+        ps.end(start);
+        let start = ps.begin(OP_RET as u32);
+        ps.end(start);
+        let mut vs = Prog::vs40();
+        vs.dcl_in(0);
+        vs.dcl_out(0);
+        let start = vs.begin(OP_MOV as u32);
+        vs.dst(KIND_OUTPUT as u32, 0);
+        vs.src(KIND_INPUT as u32, 0);
+        vs.end(start);
+        let start = vs.begin(OP_RET as u32);
+        vs.end(start);
+        let blob = shader_pair(&mut vs, &mut ps);
+        let vs_n = {
+            let mut tmp = [0u8; 256];
+            vs.container(&mut tmp)
+        };
+        let ps_n = {
+            let mut tmp = [0u8; 512];
+            ps.container(&mut tmp)
+        };
+        let mut stream = CmdStream::<512>::new();
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        bind_shader(&mut stream, 0, 32, 0, vs_n as u32);
+        bind_shader(&mut stream, 1, 64, vs_n as u32, ps_n as u32);
+        stream
+            .push(REC_SHADER_RESOURCE_SLOT, &[0, 0, 0, 0])
+            .unwrap();
+        stream
+            .push(REC_SHADER_RESOURCE_SLOT, &[1, 0, 0, 0])
+            .unwrap();
+        stream.push(REC_SAMPLER_SLOT, &[0, 0, 1, 0]).unwrap();
+        stream.push(REC_SAMPLER_SLOT, &[1, 0, 1, 0]).unwrap();
+        draw_list(&mut stream, [0, 0, 0, 0], &fullscreen_pair());
+        let mut color = [0u8; 16];
+        let mut surface = bind(2, 2, 8, Format::R8G8B8A8, &mut color).unwrap();
+        let mut code = [crate::dxbc::Inst::default(); 64];
+        let mut outs = [[0f32; 4]; 64];
+        let mut icb = [[0u32; 4]; 2];
+        let mut scratch = [0f32; 24];
+        let mut indices = [0u32; 4];
+        let mut mrt = [[0u8; 4]; 1];
+        let mut mem = ShaderMem {
+            blob: &blob,
+            code: &mut code,
+            vs_out: &mut outs,
+            icb: &mut icb,
+            mrt: &mut mrt,
+            tex: [Some(&surf0), Some(&surf1), None, None],
+        };
+        execute_shaders(
+            stream.bytes(),
+            &mut surface,
+            None,
+            None,
+            &mut scratch,
+            &mut indices,
+            &mut mem,
+        )
+        .unwrap();
+        assert_eq!(pixel(surface.data, 0, 0, 8), [255, 0, 0, 255]);
+
+        let mut color = [0u8; 16];
+        let mut surface = bind(2, 2, 8, Format::B8G8R8A8, &mut color).unwrap();
+        let mut depth = [0u8; 16];
+        let mut stream = CmdStream::<512>::new();
+        push_bytes(
+            &mut stream,
+            crate::cmdstream::REC_DEPTH_STATE,
+            &[1, 1, 2, 2],
+        );
+        push_bytes(
+            &mut stream,
+            REC_STENCIL_STATE,
+            &[1, 0xff, 0xff, 3, 1, 1, 1, 1],
+        );
+        let mut blend = [0u8; 8];
+        blend[0] = 1;
+        blend[1] = 5;
+        blend[2] = 6;
+        blend[3] = 1;
+        blend[4] = 0x0f;
+        push_bytes(&mut stream, crate::cmdstream::REC_BLEND_STATE, &blend);
+        let mut clear = [0u8; 20];
+        clear[8..12].copy_from_slice(&2u32.to_le_bytes());
+        clear[12..16].copy_from_slice(&2u32.to_le_bytes());
+        clear[16] = 255;
+        push_bytes(&mut stream, REC_CLEAR_DSV, &clear);
+        clear[16] = 1;
+        push_bytes(&mut stream, REC_CLEAR_STENCIL, &clear);
+        push_clear(&mut stream, 0, [0, 0, 255, 255], 2, 2);
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        let mut z = [0u8; 8];
+        z[..4].copy_from_slice(&0.25f32.to_le_bytes());
+        push_bytes(&mut stream, crate::cmdstream::REC_PRIM_DEPTH, &z);
+        draw_list(&mut stream, [255, 0, 0, 128], &fullscreen_pair());
+        let mut scratch = [0f32; 12];
+        execute(stream.bytes(), &mut surface, Some(&mut depth), &mut scratch).unwrap();
+        assert_eq!(pixel(surface.data, 0, 0, 8), [127, 0, 128, 191]);
+        assert_eq!(depth[3], 1);
+        assert_eq!(
+            u32::from_le_bytes([depth[0], depth[1], depth[2], 0]),
+            4_194_304
+        );
+
+        let mut state = 7u32;
+        for _ in 0..50 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            let payload = [(state % 6) as u8, state as u8, 9, 0];
+            let mut stream = CmdStream::<64>::new();
+            let _ = stream.push(REC_SHADER_RESOURCE_SLOT, &payload[..(state % 5) as usize]);
+            let _ = stream.push(REC_SAMPLER_SLOT, &payload);
+            let _ = replay(stream.bytes(), &mut PipelineTracker::new());
+        }
     }
 }

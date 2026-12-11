@@ -38,6 +38,8 @@ pub const REC_BIND_SHADER: u16 = 25;
 pub const REC_BIND_CB: u16 = 26;
 pub const REC_STENCIL_STATE: u16 = 27;
 pub const REC_CLEAR_STENCIL: u16 = 28;
+pub const REC_SHADER_RESOURCE_SLOT: u16 = 29;
+pub const REC_SAMPLER_SLOT: u16 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamError {
@@ -426,6 +428,22 @@ fn apply_record(
                 return Err(StreamError::Unsupported);
             }
             if payload != 20 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_SHADER_RESOURCE_SLOT => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 4 || bytes[body] > 3 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_SAMPLER_SLOT => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 4 || bytes[body] > 3 || bytes[body + 1] > 1 || bytes[body + 2] > 2 {
                 return Err(StreamError::Corrupt);
             }
         }

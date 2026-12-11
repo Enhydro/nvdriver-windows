@@ -490,11 +490,7 @@ fn fuzz_shader_vm_random_programs_bounded_budget() {
             icb,
             x: &mut x,
         };
-        let bind = SampleBind {
-            texture: None,
-            filter: rng.byte(),
-            address: rng.byte(),
-        };
+        let bind = SampleBind::legacy(None, rng.byte(), rng.byte());
         let budget = [0u32, 1, 4, 1000, u32::MAX][rng.below(5)];
         match run(&program, &mut files, &bind, budget) {
             Ok(Stop::Return) | Ok(Stop::Discard) => {}
@@ -523,11 +519,7 @@ fn fuzz_shader_vm_random_programs_bounded_budget() {
             icb: &[],
             x: &mut x,
         };
-        let bind = SampleBind {
-            texture: None,
-            filter: 0,
-            address: 0,
-        };
+        let bind = SampleBind::legacy(None, 0, 0);
         let result = run(program, &mut files, &bind, budget);
         if budget == 0 {
             assert_eq!(result, Err(VmError::Budget));
