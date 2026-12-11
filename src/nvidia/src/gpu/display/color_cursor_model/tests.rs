@@ -260,3 +260,171 @@ fn cursor_plan_deterministic() {
     let mut st = CursorState::new();
     assert!(plan_set_pointer(&mut st, 64, CursorFormat::XorMask, 0, 0, 0x4000, false).is_ok());
 }
+
+#[test]
+fn csc_validation_envelope_all_presets_and_boundaries() {
+    // Every selectable preset is inside the coefficient envelope.
+    assert_eq!(validate_csc(&CSC_IDENTITY), Ok(()));
+    let stds = [Colorimetry::Bt601, Colorimetry::Bt709, Colorimetry::Bt2020];
+    let ranges = [CscRange::Limited, CscRange::Full];
+    let bpcs = [CscBpc::Bpc8, CscBpc::Bpc10, CscBpc::Bpc12];
+    let mut i = 0;
+    while i < stds.len() {
+        let mut j = 0;
+        while j < ranges.len() {
+            let mut k = 0;
+            while k < bpcs.len() {
+                let m = select_csc(CscInput::Yuv {
+                    std: stds[i],
+                    range: ranges[j],
+                    bpc: bpcs[k],
+                });
+                assert_eq!(validate_csc(m), Ok(()));
+                k += 1;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    // Boundary values pass; one step outside rejects, in coefficients
+    // and in the offset column alike.
+    let mut m = CSC_IDENTITY;
+    m.m[0][0] = CSC_COEF_MAX;
+    assert_eq!(validate_csc(&m), Ok(()));
+    m.m[0][0] = CSC_COEF_MAX + 1;
+    assert_eq!(validate_csc(&m), Err(CscError::CoefOutOfRange));
+    m.m[0][0] = CSC_COEF_MIN;
+    assert_eq!(validate_csc(&m), Ok(()));
+    m.m[0][0] = CSC_COEF_MIN - 1;
+    assert_eq!(validate_csc(&m), Err(CscError::CoefOutOfRange));
+    let mut off = CSC_IDENTITY;
+    off.m[2][3] = CSC_COEF_MAX + 1;
+    assert_eq!(validate_csc(&off), Err(CscError::CoefOutOfRange));
+}
+
+#[test]
+fn csc_identity_roundtrip_and_preset_characterization() {
+    // Identity is an exact round-trip (apply twice == input) for
+    // in-range samples, including negative components.
+    let samples = [
+        [0, 0, 0],
+        [0x10000, 0x10000, 0x10000],
+        [0x1234, -0x1000, 0x7FFF],
+        [0x1_FFFF, 0x8000, -0x8000],
+    ];
+    for s in samples {
+        let once = apply_csc(&CSC_IDENTITY, s[0], s[1], s[2]);
+        let twice = apply_csc(&CSC_IDENTITY, once[0], once[1], once[2]);
+        assert_eq!(twice, s);
+    }
+    // Characterization (T-e finding, UNVERIFIED scaling): the preset
+    // tables as stored do NOT behave as uniform S3.16 under apply_csc —
+    // full-range white maps to ~0x21xxxx/0x40xxxx, dominated by the
+    // offset column. The exact hardware coefficient/offset scaling is
+    // therefore UNVERIFIED (see docs/COLOR_CURSOR_MODEL.md); pin the
+    // current deterministic outputs so any future scaling correction is
+    // a deliberate, visible test change. Values hand-derived from the
+    // table via the dot() definition above.
+    let w709 = apply_csc(&CSC_709_FULL_8, 0x10000, 0x10000, 0x10000);
+    assert_eq!(w709, [0x0021_CCEB, 0x0040_AC1C, 0x0021_F149]);
+    let b709 = apply_csc(&CSC_709_FULL_8, 0, 0, 0);
+    assert_eq!(b709, [0x001F_373A, 0x0000_5390, 0x001F_136E]);
+    let w601 = apply_csc(&CSC_601_FULL_8, 0x10000, 0x10000, 0x10000);
+    assert_eq!(w601, [0x0021_B68B, 0x0040_77F2, 0x0021_E675]);
+}
+
+#[test]
+fn lut_max_size_and_degenerate() {
+    // Max-size identity + sRGB LUTs validate with exact endpoints.
+    let mut buf = [0u16; 3 * 1024];
+    assert_eq!(build_identity_lut(&mut buf, 1024, 3), Ok(1024));
+    assert_eq!(validate_lut(&buf, 3), Ok(1024));
+    assert_eq!(buf[0], 0);
+    assert_eq!(buf[3 * 1023], LUT_MAX_VALUE);
+    let mut sbuf = [0u16; 1024];
+    assert_eq!(build_srgb_lut(&mut sbuf, 1024, 1), Ok(1024));
+    assert_eq!(validate_lut(&sbuf, 1), Ok(1024));
+    assert_eq!((sbuf[0], sbuf[1023]), (0, LUT_MAX_VALUE));
+    // Degenerate 2-entry sRGB ramp is exactly the endpoints.
+    let mut two = [9u16; 2];
+    assert_eq!(build_srgb_lut(&mut two, 2, 1), Ok(2));
+    assert_eq!(two, [0, LUT_MAX_VALUE]);
+}
+
+#[test]
+fn cursor_pitch_planner() {
+    assert_eq!(cursor_bytes_per_pixel(CursorFormat::Argb8888), 4);
+    assert_eq!(cursor_bytes_per_pixel(CursorFormat::PremulArgb8888), 4);
+    assert_eq!(
+        cursor_min_pitch_bytes(CursorSize::S64, CursorFormat::Argb8888),
+        256
+    );
+    assert_eq!(
+        cursor_min_pitch_bytes(CursorSize::S256, CursorFormat::PremulArgb8888),
+        1024
+    );
+    assert_eq!(
+        cursor_min_pitch_bytes(CursorSize::S64, CursorFormat::XorMask),
+        8
+    );
+    assert_eq!(
+        cursor_min_pitch_bytes(CursorSize::S256, CursorFormat::XorMask),
+        32
+    );
+    // Minimum and padded pitches accepted; below-minimum rejected.
+    assert_eq!(
+        validate_cursor_pitch(CursorSize::S64, CursorFormat::Argb8888, 256),
+        Ok(256)
+    );
+    assert_eq!(
+        validate_cursor_pitch(CursorSize::S64, CursorFormat::Argb8888, 512),
+        Ok(512)
+    );
+    assert_eq!(
+        validate_cursor_pitch(CursorSize::S64, CursorFormat::Argb8888, 255),
+        Err(CursorError::BadPitch)
+    );
+    assert_eq!(
+        validate_cursor_pitch(CursorSize::S128, CursorFormat::XorMask, 15),
+        Err(CursorError::BadPitch)
+    );
+    assert_eq!(
+        validate_cursor_pitch(CursorSize::S128, CursorFormat::XorMask, 16),
+        Ok(16)
+    );
+}
+
+#[test]
+fn cursor_position_plan_hotspot_edges() {
+    let mode = mode_1080p();
+    let mut st = CursorState::new();
+    // No programmed pointer: positioning is rejected (no fake visibility).
+    assert_eq!(
+        plan_cursor_position(&st, &mode, 100, 100),
+        Err(CursorError::NotVisible)
+    );
+    // 64px pointer, hotspot (10, 20).
+    plan_set_pointer(&mut st, 64, CursorFormat::Argb8888, 10, 20, 0x5000, true).unwrap();
+    // Hotspot at (110, 120) -> top-left (100, 100), fully visible.
+    let p = plan_cursor_position(&st, &mode, 110, 120).unwrap();
+    assert_eq!((p.pos_x, p.pos_y), (110, 120));
+    assert_eq!((p.top_left_x, p.top_left_y), (100, 100));
+    assert_eq!(p.visibility, CursorVisibility::FullyVisible);
+    assert_eq!(
+        (p.clip.x0, p.clip.y0, p.clip.x1, p.clip.y1),
+        (100, 100, 164, 164)
+    );
+    // Hotspot near the corner -> negative top-left, partially clipped.
+    let p = plan_cursor_position(&st, &mode, 5, 5).unwrap();
+    assert_eq!((p.top_left_x, p.top_left_y), (-5, -15));
+    assert_eq!(p.visibility, CursorVisibility::PartiallyVisible);
+    assert_eq!((p.clip.x0, p.clip.y0, p.clip.x1, p.clip.y1), (0, 0, 59, 49));
+    // Planning does not mutate state.
+    assert_eq!((st.x, st.y), (0, 0));
+    // Saturating extremes never panic and classify off-screen.
+    assert_eq!(cursor_top_left(i32::MIN, 10), i32::MIN);
+    assert_eq!(cursor_top_left(i32::MAX, 10), i32::MAX - 10);
+    let p = plan_cursor_position(&st, &mode, i32::MIN, i32::MIN).unwrap();
+    assert_eq!(p.visibility, CursorVisibility::OffScreen);
+    assert_eq!((p.clip.x0, p.clip.y0, p.clip.x1, p.clip.y1), (0, 0, 0, 0));
+}

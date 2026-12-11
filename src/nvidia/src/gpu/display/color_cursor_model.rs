@@ -444,6 +444,46 @@ const fn dot(a0: i32, a1: i32, a2: i32, a3: i32, r: i32, g: i32, b: i32) -> i32 
     sat_i32(acc)
 }
 
+/// CSC coefficient envelope (fixed-point units, T-e gap fill): every entry
+/// of the open preset tables lies in `[-0x20_0000, 0x1F_FFFF]`
+/// ([-32.0, 32.0) at 16 fractional bits). NOTE: the field header cited at
+/// the top of this module describes 3 integer bits, but several preset
+/// coefficients/offsets exceed the S3.16 range, so the exact hardware
+/// field width/scaling is **UNVERIFIED**; this envelope is the widest
+/// signed power-of-two range containing all preset data, used only to
+/// reject out-of-envelope coefficients before `apply_csc` saturates.
+pub const CSC_COEF_MIN: i32 = -0x0020_0000;
+/// See [`CSC_COEF_MIN`].
+pub const CSC_COEF_MAX: i32 = 0x001F_FFFF;
+
+/// CSC validation failures (NOT numeric status; KMD maps them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CscError {
+    CoefOutOfRange,
+}
+
+/// Validate all 12 entries (3x3 coefficients + offset column) against the
+/// [`CSC_COEF_MIN`]..=[`CSC_COEF_MAX`] envelope. All 13 preset matrices
+/// (identity + 12 YUV tables) pass by construction.
+pub fn validate_csc(m: &CscMatrix) -> Result<(), CscError> {
+    let mut r = 0;
+    while r < 3 {
+        let mut c = 0;
+        while c < 4 {
+            let v = match m.m.get(r).and_then(|row| row.get(c)) {
+                Some(&v) => v,
+                None => return Err(CscError::CoefOutOfRange),
+            };
+            if !(CSC_COEF_MIN..=CSC_COEF_MAX).contains(&v) {
+                return Err(CscError::CoefOutOfRange);
+            }
+            c += 1;
+        }
+        r += 1;
+    }
+    Ok(())
+}
+
 /// Apply a matrix to S3.16 `(r, g, b)`. Saturating; panic-free.
 pub const fn apply_csc(m: &CscMatrix, r: i32, g: i32, b: i32) -> [i32; 3] {
     let [[a00, a01, a02, a03], [a10, a11, a12, a13], [a20, a21, a22, a23]] = m.m;
@@ -508,6 +548,7 @@ pub enum CursorError {
     BadHotspot,
     NoSurface,
     NotVisible,
+    BadPitch,
 }
 
 /// Validate a pointer: known size, hotspot strictly inside (`< size`),
@@ -598,6 +639,97 @@ pub fn clip_cursor(
             y1: cy1 as u32,
         },
     )
+}
+
+/// Bytes per cursor pixel for a format (ARGB/premul = 4 B stored;
+/// XorMask = 1 bpp legacy path, UNVERIFIED on current silicon).
+pub const fn cursor_bytes_per_pixel(format: CursorFormat) -> u32 {
+    match format {
+        CursorFormat::Argb8888 | CursorFormat::PremulArgb8888 => 4,
+        CursorFormat::XorMask => 1,
+    }
+}
+
+/// Minimum row pitch in bytes for a cursor surface of `size_px` in
+/// `format`: `width * bpp` for byte formats, `ceil(width / 8)` for the
+/// 1 bpp XorMask. Strides above the minimum (padding) are accepted by
+/// [`validate_cursor_pitch`]; the hardware maximum pitch cited in the
+/// module header (`nvkms-evo3.c:3198`) is **UNVERIFIED** here and is
+/// deliberately not invented.
+pub const fn cursor_min_pitch_bytes(size: CursorSize, format: CursorFormat) -> u32 {
+    let w = size.pixels() as u32;
+    match format {
+        CursorFormat::XorMask => w.div_ceil(8),
+        _ => w.saturating_mul(cursor_bytes_per_pixel(format)),
+    }
+}
+
+/// Validate a cursor row pitch: must be at least the format minimum for
+/// the pointer size. Returns the accepted pitch.
+pub const fn validate_cursor_pitch(
+    size: CursorSize,
+    format: CursorFormat,
+    pitch_bytes: u32,
+) -> Result<u32, CursorError> {
+    if pitch_bytes < cursor_min_pitch_bytes(size, format) {
+        Err(CursorError::BadPitch)
+    } else {
+        Ok(pitch_bytes)
+    }
+}
+
+/// Cursor top-left coordinate for a hotspot position: `pos - hotspot`,
+/// saturating (panic-free for `i32::MIN`/`MAX` positions).
+pub const fn cursor_top_left(pos: i32, hot: u16) -> i32 {
+    pos.saturating_sub(hot as i32)
+}
+
+/// Semantic cursor position plan (T-e): raw screen point plus its
+/// hotspot-derived top-left and visibility/clip classification. The
+/// single EVO word encoder (`evo_method_stream::build_cursor_hotspot_
+/// stream`, G5-2 owned — this module deliberately contains no second
+/// word encoder) consumes the **raw** point (`pos_x`/`pos_y`) with no
+/// hotspot adjustment, per G5-2's Nouveau trail
+/// (`dispnv50/wndw.c:365-368`, `cursc37a.c:41-45`); whether that point
+/// is semantically top-left or hotspot anchor is **UNVERIFIED** in the
+/// open sources, so both values travel explicitly and the KMD picks —
+/// never a second offset inside the encoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorPositionPlan {
+    pub pos_x: i32,
+    pub pos_y: i32,
+    pub top_left_x: i32,
+    pub top_left_y: i32,
+    pub visibility: CursorVisibility,
+    pub clip: ClipRect,
+}
+
+/// Plan a cursor position for the currently programmed pointer: applies
+/// the pointer's hotspot offset, then clips against `mode`. Requires a
+/// programmed pointer (else `NotVisible`, blink-rule style); does not
+/// mutate `state` (the KMD applies the plan, then records via
+/// [`plan_move`]).
+pub fn plan_cursor_position(
+    state: &CursorState,
+    mode: &DisplayTiming,
+    pos_x: i32,
+    pos_y: i32,
+) -> Result<CursorPositionPlan, CursorError> {
+    let pointer = match state.pointer {
+        Some(p) => p,
+        None => return Err(CursorError::NotVisible),
+    };
+    let top_left_x = cursor_top_left(pos_x, pointer.hot_x);
+    let top_left_y = cursor_top_left(pos_y, pointer.hot_y);
+    let (visibility, clip) = clip_cursor(mode, pointer.size.pixels(), top_left_x, top_left_y);
+    Ok(CursorPositionPlan {
+        pos_x,
+        pos_y,
+        top_left_x,
+        top_left_y,
+        visibility,
+        clip,
+    })
 }
 
 /// Ordered cursor operations for the KMD (Evo cursor programming happens

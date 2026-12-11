@@ -7202,6 +7202,10 @@ unsafe extern "system" fn dxgk_ddi_set_pointer_shape(_adapter: Pvoid, args: Pvoi
                 Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,
                 Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,
                 Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,
+                // BadPitch is unreachable from validate_pointer (pitch is
+                // validated separately via validate_cursor_pitch); map it
+                // to its own code so the match stays exhaustive.
+                Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadPitch) => 5,
             }
         }
     };
