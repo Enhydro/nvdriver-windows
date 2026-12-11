@@ -32,7 +32,7 @@ use nv_win_core::gpu::display::flip_completion_model::{
     finished_notifier_record, DdiEvent, FlipCompletionModel, FlipModelError, FlipOutcome,
     FlipState, StepReport, WaitVerdict, MAX_TRACKED_FLIPS, TDR_DELAY_MS, VIDPN_SOURCE_ID,
 };
-use nv_win_core::gpu::display::present_model::InterruptKind;
+use nv_win_core::gpu::display::present_model::{InterruptKind, PresentFormat};
 use nv_win_core::gpu::display::vblank_notify_model::NotifyOp;
 
 /// Tiny deterministic xorshift64 PRNG (fixed seeds; no external crates).
@@ -139,6 +139,17 @@ fn gen_event(prng: &mut XorShift, queued_addresses: &[u64]) -> Op {
             },
             mode_change: prng.boolean(),
             flip_immediate: prng.below(8) == 0,
+            // Placeholder: the generation loop below overwrites this
+            // with the single-allocator token (ruling M5).
+            flip_token: 0,
+            format: prng.pick(&[
+                PresentFormat::B8G8R8A8,
+                PresentFormat::A8R8G8B8,
+                PresentFormat::X8R8G8B8,
+                PresentFormat::R8G8B8A8,
+                PresentFormat::A2R10G10B10,
+                PresentFormat::Fp16,
+            ]),
         }),
         _ => {
             // Hardware vblank: prefer an address that is actually queued
@@ -405,11 +416,21 @@ fn fuzz_flip_completion_random_op_sequences() {
             }));
         }
         let mut queued: Vec<u64> = Vec::new();
+        // Single token allocator stand-in (ruling M5): every program
+        // in the run gets a unique minted id.
+        let mut next_token = 1u64;
         for _ in 0..count {
-            let op = gen_event(&mut prng, &queued);
-            if let Op::Ddi(DdiEvent::SetVidPnSourceAddress { address, .. }) = op {
-                if address != 0 {
-                    queued.push(address);
+            let mut op = gen_event(&mut prng, &queued);
+            if let Op::Ddi(DdiEvent::SetVidPnSourceAddress {
+                flip_token,
+                address,
+                ..
+            }) = &mut op
+            {
+                *flip_token = next_token;
+                next_token = next_token.wrapping_add(1);
+                if *address != 0 {
+                    queued.push(*address);
                 }
             }
             ops.push(op);
@@ -446,6 +467,8 @@ fn fuzz_flip_completion_guest_evidence_holds() {
         pitch_bytes: 7680,
         mode_change: true,
         flip_immediate: false,
+        flip_token: 1,
+        format: PresentFormat::B8G8R8A8,
     });
     let report = m.step(DdiEvent::SetVidPnSourceAddress {
         source: VIDPN_SOURCE_ID,
@@ -454,6 +477,8 @@ fn fuzz_flip_completion_guest_evidence_holds() {
         pitch_bytes: 7680,
         mode_change: false,
         flip_immediate: false,
+        flip_token: 2,
+        format: PresentFormat::B8G8R8A8,
     });
     assert_eq!(report.error, None);
     for _ in 0..TDR_DELAY_MS / 100 {
@@ -489,6 +514,8 @@ fn fuzz_flip_completion_healthy_path_holds() {
             pitch_bytes: 7680,
             mode_change: false,
             flip_immediate: false,
+            flip_token: 1 + k,
+            format: PresentFormat::B8G8R8A8,
         });
         assert_eq!(report.error, None);
         assert_eq!(m.wait_verdict(), WaitVerdict::Progressing);

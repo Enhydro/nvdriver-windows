@@ -20,13 +20,21 @@ fn armed_running_enabled(m: &mut FlipCompletionModel) {
     });
 }
 
-fn flip(m: &mut FlipCompletionModel, address: u64) -> (StepReport, u64) {
-    flip_kind(m, address, false)
+fn flip(m: &mut FlipCompletionModel, tk: &mut u64, address: u64) -> (StepReport, u64) {
+    flip_kind(m, tk, address, false)
 }
 
-/// Program an address. Returns the report and the model-allocated
-/// present id (0 when the request was refused).
-fn flip_kind(m: &mut FlipCompletionModel, address: u64, mode_change: bool) -> (StepReport, u64) {
+/// Program an address. `tk` is the test-side stand-in for the single
+/// flip-chain token allocator (ruling M5): each program mints the next
+/// id. Returns the report and the minted token.
+fn flip_kind(
+    m: &mut FlipCompletionModel,
+    tk: &mut u64,
+    address: u64,
+    mode_change: bool,
+) -> (StepReport, u64) {
+    let flip_token = *tk;
+    *tk = tk.wrapping_add(1);
     let report = m.step(DdiEvent::SetVidPnSourceAddress {
         source: VIDPN_SOURCE_ID,
         segment: 1,
@@ -34,20 +42,17 @@ fn flip_kind(m: &mut FlipCompletionModel, address: u64, mode_change: bool) -> (S
         pitch_bytes: 7680,
         mode_change,
         flip_immediate: false,
+        flip_token,
+        format: PresentFormat::B8G8R8A8,
     });
-    let present_id = m
-        .flips()
-        .iter()
-        .filter_map(|s| s.as_ref().map(|f| f.present_id))
-        .max()
-        .unwrap_or(0);
-    (report, present_id)
+    (report, flip_token)
 }
 
 #[test]
 fn flip_completes_only_from_hardware_vblank() {
     let mut m = model();
-    let (report, present_id) = flip(&mut m, 0x0050_0000);
+    let mut tk = 1u64;
+    let (report, present_id) = flip(&mut m, &mut tk, 0x0050_0000);
     assert_eq!(report.error, None);
     assert_eq!(
         m.flip_outcome(present_id),
@@ -91,8 +96,9 @@ fn flip_completes_only_from_hardware_vblank() {
 #[test]
 fn no_completion_without_proven_latch() {
     let mut m = model();
+    let mut tk = 1u64;
     armed_running_enabled(&mut m);
-    let (_, present_id) = flip(&mut m, 0x0050_0000);
+    let (_, present_id) = flip(&mut m, &mut tk, 0x0050_0000);
 
     // Address mismatch: torn/stale latch — shed before any advance.
     let report = m.step(DdiEvent::HardwareVblank {
@@ -142,8 +148,9 @@ fn no_completion_without_proven_latch() {
 #[test]
 fn software_tick_never_notifies_or_completes() {
     let mut m = model();
+    let mut tk = 1u64;
     armed_running_enabled(&mut m);
-    let (_, present_id) = flip(&mut m, 0x0050_0000);
+    let (_, present_id) = flip(&mut m, &mut tk, 0x0050_0000);
     let v_before = m.chain().vblank();
     let scan_before = m.last_scanline;
     for _ in 0..100 {
@@ -166,8 +173,9 @@ fn software_tick_never_notifies_or_completes() {
 #[test]
 fn interrupts_disabled_latch_awaits_then_completes_on_enable() {
     let mut m = model();
+    let mut tk = 1u64;
     armed_running_enabled(&mut m);
-    let (_, present_id) = flip(&mut m, 0x0050_0000);
+    let (_, present_id) = flip(&mut m, &mut tk, 0x0050_0000);
 
     // OS disables CRTC_VSYNC reporting (it is not required to be told).
     m.step(DdiEvent::ControlInterrupt {
@@ -224,14 +232,15 @@ fn guest_evidence_is_named_silent_hang() {
     // firmware scanout, DWM flips into an adapter with NO hardware
     // vblank source. The wait never completes and no TDR bounds it.
     let mut m = model();
+    let mut tk = 1u64;
     // Mode program first (ContextCount == 0): no DWM flip wait opens.
-    let (report, mode_id) = flip_kind(&mut m, 0x0050_0000, true);
+    let (report, mode_id) = flip_kind(&mut m, &mut tk, 0x0050_0000, true);
     assert_eq!(report.error, None);
     assert!(mode_id > 0);
     assert_eq!(m.wait_verdict(), WaitVerdict::NoWaitOpen, "no flips yet");
 
     // A real context flip: the DWM flip wait opens.
-    let (report, present_id) = flip(&mut m, 0x0060_0000);
+    let (report, present_id) = flip(&mut m, &mut tk, 0x0060_0000);
     assert_eq!(report.error, None);
     assert!(present_id > mode_id);
     assert!(m.wait_verdict().held());
@@ -280,9 +289,10 @@ fn guest_evidence_is_named_silent_hang() {
 #[test]
 fn healthy_gate5_progressing_then_complete() {
     let mut m = model();
+    let mut tk = 1u64;
     armed_running_enabled(&mut m);
-    let (_, f1) = flip(&mut m, 0x0050_0000);
-    let (_, f2) = flip(&mut m, 0x0051_0000);
+    let (_, f1) = flip(&mut m, &mut tk, 0x0050_0000);
+    let (_, f2) = flip(&mut m, &mut tk, 0x0051_0000);
     assert_eq!(m.wait_verdict(), WaitVerdict::Progressing);
 
     let report = m.step(DdiEvent::HardwareVblank {
@@ -319,6 +329,8 @@ fn flip_immediate_refused_when_not_advertised() {
         pitch_bytes: 7680,
         mode_change: false,
         flip_immediate: true,
+        flip_token: 7,
+        format: PresentFormat::B8G8R8A8,
     });
     assert_eq!(
         report.error,
@@ -342,6 +354,8 @@ fn ddi_rejections_are_honest() {
         pitch_bytes: 7680,
         mode_change: false,
         flip_immediate: false,
+        flip_token: 7,
+        format: PresentFormat::B8G8R8A8,
     });
     assert_eq!(report.error, Some(FlipModelError::BadSource));
     // Null address (blink rule: nothing programmed, nothing visible).
@@ -352,6 +366,8 @@ fn ddi_rejections_are_honest() {
         pitch_bytes: 7680,
         mode_change: false,
         flip_immediate: false,
+        flip_token: 7,
+        format: PresentFormat::B8G8R8A8,
     });
     assert_eq!(report.error, Some(FlipModelError::NullAddress));
     // Zero / unaligned pitch.
@@ -363,6 +379,8 @@ fn ddi_rejections_are_honest() {
             pitch_bytes: bad_pitch,
             mode_change: false,
             flip_immediate: false,
+            flip_token: 7,
+            format: PresentFormat::B8G8R8A8,
         });
         assert_eq!(report.error, Some(FlipModelError::BadPitch));
     }
@@ -373,14 +391,19 @@ fn ddi_rejections_are_honest() {
 fn queue_backpressure_is_honest() {
     let mut m = model();
     armed_running_enabled(&mut m);
-    for addr in [0x0050_0000u64, 0x0051_0000, 0x0052_0000] {
+    for (i, addr) in [0x0050_0000u64, 0x0051_0000, 0x0052_0000]
+        .iter()
+        .enumerate()
+    {
         let report = m.step(DdiEvent::SetVidPnSourceAddress {
             source: VIDPN_SOURCE_ID,
             segment: 1,
-            address: addr,
+            address: *addr,
             pitch_bytes: 7680,
             mode_change: false,
             flip_immediate: false,
+            flip_token: 1 + i as u64,
+            format: PresentFormat::B8G8R8A8,
         });
         assert_eq!(report.error, None);
     }
@@ -392,6 +415,8 @@ fn queue_backpressure_is_honest() {
         pitch_bytes: 7680,
         mode_change: false,
         flip_immediate: false,
+        flip_token: 4,
+        format: PresentFormat::B8G8R8A8,
     });
     assert_eq!(report.error, Some(FlipModelError::QueueFull));
     assert_eq!(m.hw_vblank_accepted(), 0);
@@ -400,8 +425,9 @@ fn queue_backpressure_is_honest() {
 #[test]
 fn disarm_fails_pending_flips_honestly() {
     let mut m = model();
+    let mut tk = 1u64;
     armed_running_enabled(&mut m);
-    let (_, present_id) = flip(&mut m, 0x0050_0000);
+    let (_, present_id) = flip(&mut m, &mut tk, 0x0050_0000);
     assert_eq!(m.flip_outcome(present_id), Some(FlipOutcome::Completable));
     m.disarm();
     assert_eq!(m.flip_outcome(present_id), Some(FlipOutcome::FailedHonest));
@@ -449,8 +475,9 @@ fn scanline_freezes_without_hardware_vblank() {
 #[test]
 fn storm_shed_keeps_flips_waiting_intact() {
     let mut m = model();
+    let mut tk = 1u64;
     armed_running_enabled(&mut m);
-    let (_, present_id) = flip(&mut m, 0x0050_0000);
+    let (_, present_id) = flip(&mut m, &mut tk, 0x0050_0000);
     // Fill the DPC backlog to the storm limit with retraces that cannot
     // retire anything new (no second flip queued): each still notifies.
     for _ in 0..super::super::vblank_notify_model::STORM_LIMIT {
@@ -503,6 +530,8 @@ fn determinism_encode_state() {
             pitch_bytes: 7680,
             mode_change: false,
             flip_immediate: false,
+            flip_token: 1,
+            format: PresentFormat::B8G8R8A8,
         },
         DdiEvent::ControlInterrupt {
             source: VIDPN_SOURCE_ID,
@@ -528,6 +557,7 @@ fn differential_chain_ops_equal_model_counters() {
     // Every model counter delta must come from chain ops: run a fixed
     // mixed sequence and recount the plans independently.
     let mut m = model();
+    let mut tk = 1u64;
     armed_running_enabled(&mut m);
     let mut plan_notifies = 0u32;
     let mut plan_completions = 0u32;
@@ -569,8 +599,8 @@ fn differential_chain_ops_equal_model_counters() {
         m.step(e);
     };
 
-    let (_, f1) = flip(&mut m, 0x0050_0000);
-    let (_, f2) = flip(&mut m, 0x0051_0000);
+    let (_, f1) = flip(&mut m, &mut tk, 0x0050_0000);
+    let (_, f2) = flip(&mut m, &mut tk, 0x0051_0000);
     let _ = (f1, f2);
     for hw in [0x0050_0000u64, 0x0051_0000, 0x0052_0000, 0x0053_0000] {
         drive(

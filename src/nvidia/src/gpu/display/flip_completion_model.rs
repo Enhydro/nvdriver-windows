@@ -82,7 +82,9 @@ pub const VIDPN_TARGET_ID: u32 = super::vblank_notify_model::VIDPN_TARGET_ID_SOU
 pub const VIDPN_SOURCE_ID: u32 = 0;
 
 /// One `DxgkDdiSetVidPnSourceAddress` / flip request accepted by the
-/// model (the presenter validated address and pitch).
+/// model (the presenter validated address and pitch). `present_id` is
+/// the flip-chain allocator's `flip_token` (ruling M5), never minted
+/// here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrackedFlip {
     pub present_id: u64,
@@ -202,6 +204,8 @@ impl StepReport {
 pub enum DdiEvent {
     /// `DxgkDdiSetVidPnSourceAddress`: mode program (`mode_change`,
     /// `ContextCount == 0`) or context flip. Address 0 programs nothing.
+    /// `flip_token` is the id minted by the single token allocator
+    /// (`flip_chain_model`, ruling M5) — this model never allocates.
     SetVidPnSourceAddress {
         source: u32,
         segment: u32,
@@ -209,6 +213,8 @@ pub enum DdiEvent {
         pitch_bytes: u32,
         mode_change: bool,
         flip_immediate: bool,
+        flip_token: u64,
+        format: PresentFormat,
     },
     /// `DxgkDdiControlInterrupt{,2,3}` collapsed to the per-source
     /// `CRTC_VSYNC` enable the notify contract is about.
@@ -239,9 +245,9 @@ pub enum DdiEvent {
 pub struct FlipCompletionModel {
     chain: VblankNotifyChain,
     flips: [Option<TrackedFlip>; MAX_TRACKED_FLIPS],
-    /// Present-id allocator for address programs (not the WDDM PresentId;
-    /// monotonically increasing, wraps at u64::MAX).
-    next_present_id: u64,
+    // No allocator here: `TrackedFlip.present_id` is the `flip_token`
+    // minted by the single allocator (`flip_chain_model`, ruling M5)
+    // and carried on the DDI event.
     /// Mirrored `CRTC_VSYNC` reporting gate (single source; the chain's
     /// presenter field is private, so the model keeps the mirror the
     /// differential tests check the plans against).
@@ -270,7 +276,6 @@ impl FlipCompletionModel {
         Self {
             chain: VblankNotifyChain::new(VIDPN_TARGET_ID, htotal, vtotal, vactive),
             flips: [None; MAX_TRACKED_FLIPS],
-            next_present_id: 1,
             vsync_enabled: false,
             last_error: None,
             hw_vblank_accepted: 0,
@@ -337,6 +342,8 @@ impl FlipCompletionModel {
                 pitch_bytes,
                 mode_change,
                 flip_immediate,
+                flip_token,
+                format,
             } => self.set_vid_pn_source_address(
                 source,
                 segment,
@@ -344,6 +351,8 @@ impl FlipCompletionModel {
                 pitch_bytes,
                 mode_change,
                 flip_immediate,
+                flip_token,
+                format,
             ),
             DdiEvent::ControlInterrupt { source, enable } => self.control_interrupt(source, enable),
             DdiEvent::HardwareVblank {
@@ -362,6 +371,10 @@ impl FlipCompletionModel {
         }
     }
 
+    // Nine params mirror the `SetVidPnSourceAddress` DDI payload 1:1;
+    // bundling them would just rename the arity (sibling models use
+    // the same targeted allow).
+    #[allow(clippy::too_many_arguments)]
     fn set_vid_pn_source_address(
         &mut self,
         source: u32,
@@ -370,6 +383,8 @@ impl FlipCompletionModel {
         pitch_bytes: u32,
         mode_change: bool,
         flip_immediate: bool,
+        flip_token: u64,
+        format: PresentFormat,
     ) -> StepReport {
         let mut report = StepReport::NONE;
         if source != VIDPN_SOURCE_ID {
@@ -380,8 +395,12 @@ impl FlipCompletionModel {
             return report;
         }
         if flip_immediate {
-            // Only FlipOnVSyncMmIo (bit 1) is advertised; an immediate
-            // flip without FlipImmediateMmIo is refused.
+            // VsyncLocked only (ruling M7): `DXGK_FLIPCAPS` advertises
+            // bit 1 (`FlipOnVSyncMmIo`) and nothing else, so an
+            // immediate flip without `FlipImmediateMmIo` is refused
+            // here AND at the flip-chain deny gate
+            // (`flip_chain_model::FlipChainError::ImmediateNotAdvertised`,
+            // R-G61 edit 5) — the two denials must not drift.
             report.error = Some(FlipModelError::FlipImmediateNotAdvertised);
             self.last_error = report.error;
             return report;
@@ -398,14 +417,15 @@ impl FlipCompletionModel {
             self.last_error = report.error;
             return report;
         }
-        let present_id = self.next_present_id;
-        self.next_present_id = self.next_present_id.wrapping_add(1);
+        // Ruling M5: the id is the flip-chain allocator's `flip_token`
+        // carried on the event; this model never mints ids.
+        let present_id = flip_token;
         let req = FlipRequest {
             present_id,
             address,
             segment,
             pitch_bytes,
-            format: PresentFormat::B8G8R8A8,
+            format,
         };
         match self.chain.queue_flip(req) {
             Ok(()) => {

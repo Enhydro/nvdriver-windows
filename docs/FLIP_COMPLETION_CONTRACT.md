@@ -9,8 +9,22 @@ public Learn page, (b) already pinned in this repo with provenance, or
 (c) explicitly marked UNVERIFIED. Nothing here invents hardware events.
 
 Ticket: Pi-K2 flip-completion contract + `flip_completion_model`.
-Baseline: `main c6a42c3` (worktree `wt/pik2-vblank`). No `kernel-wddm`
+Baseline: `main 3497795` (worktree `wt/pik2-vblank`). No `kernel-wddm`
 file is modified; §5 is a wiring spec for the KMD lead.
+
+**Rulings conformance (R-PiK2, M1–M7):** the single completion
+authority is the `hardware_vblank_proven` proof/latch (M1) — this
+doc/module defines the proof conditions for its accepted event, not a
+parallel path; the accepted event becomes the ONE
+`HardwareVblank{ts_ns, vsync_boundary, proven_address}` consumed by
+`flip_chain_model::on_hardware_vblank`. Core timestamps are monotonic
+ns `u64` with unit-carrying names (M3; `held_ms` keeps its unit, no
+bare `ts` is retained). Token ids come from the single
+`flip_chain_model` allocator via the event's `flip_token` field (M5);
+`FlipOutcome` keeps its name and the model exposes verdicts only, no
+`completed_fence`/`scanline_at` exports (M4). Gate 6 is VsyncLocked
+only: immediate flips are refused here and at the flip-chain deny
+gate (M7, R-G61 edit 5).
 
 ---
 
@@ -135,8 +149,11 @@ the decision logic):
    completable by a `CRTC_VSYNC` notify reporting its latched address.
    No `FlipImmediateMmIo`, no `FlipOnVSyncWithNoWait`, no HW flip
    queue → no flip may be accepted whose completion needs anything
-   else. The model refuses `FlipImmediate` events for exactly this
-   reason.
+   else. Gate 6 is VsyncLocked only (ruling M7): the model refuses
+   `FlipImmediate` events for exactly this reason, and the flip-chain
+   deny gate (`flip_chain_model::FlipChainError::ImmediateNotAdvertised`,
+   R-G61 edit 5) refuses them independently — the two denials must
+   not drift (cross-ref comment at the refusal site).
 2. **Program the DAC / EVO plane at `DxgkDdiSetVidPnSourceAddress`**
    (DIRQL flip path) and record the address ("should record the address
    that is being flipped to").
@@ -216,10 +233,18 @@ kind. `DXGK_INTERRUPT_DISPLAYONLY_VSYNC` (repo pin: type 5,
 composes `VblankNotifyChain` (the kernel-truth oracle; every DDI event
 is routed through it) and adds the OS-side wait bookkeeping. Inputs are
 the DDI event sequence: `SetVidPnSourceAddress` (mode program / flip /
-refusals), `ControlInterrupt{,2,3}` enable-disable per source,
-`HardwareVblank` (G5-4 ISR event with the `hardware_vblank_proven`
-evidence triple), `SoftwareTimerTick`, `GetScanLine`, `DpcDrained`,
-`TdrTick`. Proven invariants (unit + seeded fuzz, `[V]`):
+refusals; carries the flip-chain allocator's `flip_token` (M5) and the
+surface `format` from the payload (M15) — the model mints no ids),
+`ControlInterrupt{,2,3}` enable-disable per source, `HardwareVblank`
+(G5-4 ISR event with the `hardware_vblank_proven` evidence triple),
+`SoftwareTimerTick`, `GetScanLine`, `DpcDrained`, `TdrTick`. This
+module defines the proof conditions for the M1 accepted event
+(`hardware_vblank_proven`: EVO UPDATE completion-notifier `Finished` +
+address match + retrace timing anchor); the kernel builds the single
+`HardwareVblank{ts_ns, vsync_boundary, proven_address}` value from an
+accepted event and hands it to `flip_chain_model::on_hardware_vblank`
+— there is no second completion path. Proven invariants (unit +
+seeded fuzz, `[V]`):
 
 1. **Every OS-visible flip completion comes only from a
    hardware-sourced vblank latch.** A flip reaches
@@ -266,18 +291,21 @@ equality; plus the two fixed rehearsals). Registered in
 **[D]** The contract lands through the G5-4 ISR/DPC chain already
 specified in `docs/VBLANK_KERNEL_WIRING_SPEC.md` (§1 registers, §2
 ISR, §3 DPC, §4 ControlInterrupt, §5 head→source→target, §6 auditor
-compliance, §7 timer cutover). Flip-completion-specific hooks, at
-current `main c6a42c3` line numbers (read-only anchors):
+compliance, §7 timer cutover), with the sole `VblankNotifyChain`
+owner being the kernel `vblank_chain` (M2; `kernel-wddm/src/
+vblank_chain.rs` pending G6-11, not on `main` yet).
+Flip-completion-specific hooks, at current `main 3497795` line
+numbers (read-only anchors):
 
 | DDI / hook | Anchor | Contract obligation |
 |---|---|---|
-| `DxgkDdiSetVidPnSourceAddress` | `kernel-wddm/src/dxgk.rs:2847` (`flip_primary` :2865, `present_gate.consult_kick` :2881, `present_gate.note_address` :~2897) | On the DIRQL flip path: record the address (done: `note_address`), program the DAC/EVO plane (gate 5), and let the DPC complete the flip via the chain — never complete it inline at the DDI. |
+| `DxgkDdiSetVidPnSourceAddress` | `kernel-wddm/src/dxgk.rs:2847` (`flip_primary` :2865, `present_gate.consult_kick` in `dxgk/kmdod/present_gate.rs:99`, `present_gate.note_address` in `dxgk/kmdod/present_gate.rs:158`) | On the DIRQL flip path: record the address (done: `note_address`), program the DAC/EVO plane (gate 5), and let the DPC complete the flip via the chain — never complete it inline at the DDI. |
 | `DxgkDdiSetVidPnSourceAddressMpo3` | `kernel-wddm/src/dxgk.rs:2915` | Single plane (`query_hw_caps`): MPO3 flips beyond plane 0 stay refused. |
 | `DxgkDdiSetVidPnSourceVisibility` | `kernel-wddm/src/dxgk.rs:2953` | Blink rule: visible requires a latched nonzero address; blank-all honest (R4 fix). |
 | `DxgkDdiGetScanLine` | `kernel-wddm/src/dxgk.rs:3164` | Answer the chain-driven raster; frozen = no vblank arrived (`ScanDiv` tripwire); never per-call motion. |
-| `DxgkDdiControlInterrupt` | `kernel-wddm/src/dxgk.rs:6225` (v2 :3213, v3 :3250) | Record per-source `CRTC_VSYNC` enable into the chain; v1 must refuse non-CRTC types (`STATUS_NOT_IMPLEMENTED`); program the EN word on the armed head (§4 of the wiring spec); never start a software timer on the full-WDDM path. |
-| `DxgkDdiInterruptRoutine` | `kernel-wddm/src/dxgk.rs:6707` | Claim the display stall vector; latch DISPATCH/STAT; ack EVT; enqueue the ring (`docs/VBLANK_KERNEL_WIRING_SPEC.md` §2). |
-| `DxgkDdiDpcRoutine` | `kernel-wddm/src/dxgk.rs:6721` | Drain the ring; `hardware_vblank_proven` at the DIRQL notify; `DxgkCbNotifyInterrupt{CRTC_VSYNC, target 0x100, proven address}` + `DxgkCbQueueDpc`; pair `CompleteFlip` by address; `note_dpc_drained`. |
+| `DxgkDdiControlInterrupt` | `kernel-wddm/src/dxgk.rs:6226` (v2 :3213, v3 :3250) | Record per-source `CRTC_VSYNC` enable into the chain; v1 must refuse non-CRTC types (`STATUS_NOT_IMPLEMENTED`); program the EN word on the armed head (§4 of the wiring spec); never start a software timer on the full-WDDM path. |
+| `DxgkDdiInterruptRoutine` | `kernel-wddm/src/dxgk.rs:6708` | Claim the display stall vector; latch DISPATCH/STAT; ack EVT; enqueue the ring (`docs/VBLANK_KERNEL_WIRING_SPEC.md` §2). |
+| `DxgkDdiDpcRoutine` | `kernel-wddm/src/dxgk.rs:6722` | Drain the ring; `hardware_vblank_proven` at the DIRQL notify; `DxgkCbNotifyInterrupt{CRTC_VSYNC, target 0x100, proven address}` + `DxgkCbQueueDpc`; pair `CompleteFlip` by address; `note_dpc_drained`. After accept, build the single `HardwareVblank{ts_ns, vsync_boundary, proven_address}` (M1/M3, QPC→ns at this edge) for `flip_chain_model::on_hardware_vblank`. |
 | FlipCaps | `src/nvidia/src/rmapi/mod.rs:1878-1883` (`fill_driver_caps_baseline`) | `0x2` only; revisit only with a real DIRQL flip + null-DMA present (per the in-file comment and `[VM]` #153). |
 | `DxgkDdiPresentToHwQueue` | (submit lane, R6) | Must not signal work it did not do (`docs/ACTIVATION_FAILURE_AUDIT.md` R6). |
 
