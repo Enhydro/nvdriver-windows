@@ -2042,10 +2042,14 @@ pub fn run_gate_ladder_with_edid(
     );
     let gate5 = run_inner(cfg, sink, edid_bytes, false);
 
-    // Only a completed gate 5 arms the head; the first real hardware
-    // vblank is then the sole CRTC_VSYNC source.
+    // Only a completed gate 5 arms the head; the rehearsal then
+    // observes the head AWAKE (running) so the first real hardware
+    // vblank is the sole CRTC_VSYNC source.
     let mut vsync_after_head_ops = 0usize;
-    if gate5.complete() && chain.arm_head(head8).is_ok() {
+    if gate5.complete()
+        && chain.arm_head(head8).is_ok()
+        && chain.set_head_running(head8, true).is_ok()
+    {
         step(
             &mut trace,
             Stage::GateLadder,

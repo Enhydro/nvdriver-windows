@@ -4852,6 +4852,132 @@ fn fuzz_irq_demux_classify_ring_ack() {
 }
 
 #[test]
+fn fuzz_irq_head_timing_decode_properties() {
+    use nv_win_core::gpu::display::present_model::InterruptKind;
+    use nv_win_core::gpu::irq_demux_model::{
+        ack_head_timing, classify_head_timing, head_state_is_awake, pdisp_enable_offset,
+        pdisp_evt_offset, pdisp_head_state_offset, pdisp_stat_offset, HeadTimingSnapshot, IrqClaim,
+        IrqRing, IrqWorkEvent, MAX_DISP_TIMING_HEADS, NV_PDISP_FE_EVT_STAT_HEAD_TIMING_BASE,
+        PDISP_LAST_DATA_BIT, PDISP_VBLANK_BIT,
+    };
+
+    let mut rng = XorShift::new(0xD0_005A);
+    // Offset helpers are total over u8 and exact over the DISPATCH word.
+    for head in 0..=u8::MAX {
+        let in_word = (head as usize) < MAX_DISP_TIMING_HEADS;
+        assert_eq!(pdisp_stat_offset(head).is_some(), in_word);
+        assert_eq!(pdisp_evt_offset(head).is_some(), in_word);
+        assert_eq!(pdisp_enable_offset(head).is_some(), in_word);
+        assert_eq!(pdisp_head_state_offset(head).is_some(), in_word);
+        assert_eq!(ack_head_timing(head).is_some(), in_word);
+        if in_word {
+            let ack = ack_head_timing(head).unwrap();
+            assert_eq!(ack.head, head);
+            assert_eq!(
+                ack.evt_offset,
+                NV_PDISP_FE_EVT_STAT_HEAD_TIMING_BASE + u32::from(head) * 4
+            );
+            assert_eq!(ack.clear_value, 1 << PDISP_LAST_DATA_BIT);
+        }
+    }
+
+    // Awake predicate is exactly OPERATING_MODE bits 9:8 == 2.
+    for _ in 0..256 {
+        let word = rng.u32v();
+        assert_eq!(
+            head_state_is_awake(word),
+            (word >> 8) & 0x3 == 2,
+            "word={word:#x}"
+        );
+    }
+
+    // Random snapshots: decode invariants + deterministic replay.
+    let mut ring = IrqRing::new();
+    let mut total_classified = 0usize;
+    let mut total_dequeued = 0usize;
+    for _ in 0..512 {
+        let dispatch = match rng.below(4) {
+            0 => 0,
+            1 => rng.u32v() & 0xFF,
+            2 => rng.u32v(),
+            _ => 1 << rng.below(32),
+        };
+        let mut stat = [0u32; MAX_DISP_TIMING_HEADS];
+        for slot in stat.iter_mut() {
+            *slot = match rng.below(4) {
+                0 => 0,
+                1 => rng.u32v() & 0x66,
+                2 => rng.u32v(),
+                _ => 1 << rng.below(8),
+            };
+        }
+        let snap = HeadTimingSnapshot { dispatch, stat };
+        for panel_replay in [false, true] {
+            let predicate: u32 = if panel_replay {
+                1 << PDISP_VBLANK_BIT
+            } else {
+                1 << PDISP_LAST_DATA_BIT
+            };
+            let (claim, events, count) = classify_head_timing(&snap, panel_replay);
+            // Deterministic replay.
+            let again = classify_head_timing(&snap, panel_replay);
+            assert_eq!((claim, events, count), (again.0, again.1, again.2));
+            assert!(count <= MAX_DISP_TIMING_HEADS);
+            assert_eq!(claim == IrqClaim::NotOurs, count == 0);
+            // Heads ascending, unique, each with DISPATCH + STAT evidence.
+            let mut prev: Option<u8> = None;
+            for event in events[..count].iter().flatten() {
+                let head = match event {
+                    IrqWorkEvent::DisplayHeadVblank { head } => *head,
+                    other => panic!("unexpected head-timing event {other:?}"),
+                };
+                assert!((head as usize) < MAX_DISP_TIMING_HEADS);
+                assert_eq!((dispatch >> head) & 1, 1, "dispatch evidence");
+                assert_ne!(stat[head as usize] & predicate, 0, "STAT evidence");
+                if let Some(p) = prev {
+                    assert!(head > p, "ascending heads");
+                }
+                prev = Some(head);
+                assert_eq!(event.to_vblank_head(), Some(head));
+                assert_eq!(event.to_present_interrupt(), Some(InterruptKind::CrtcVsync));
+                assert!(ack_head_timing(head).is_some());
+            }
+            // Independent oracle: every (dispatch, stat) pair accounted.
+            let mut want = 0usize;
+            for (head, word) in stat.iter().enumerate() {
+                if (dispatch >> head) & 1 == 1 && word & predicate != 0 {
+                    want += 1;
+                }
+            }
+            assert_eq!(count, want, "dispatch={dispatch:#x} replay={panel_replay}");
+        }
+
+        // Ring accounting under head-timing storms.
+        let (_, _, count) = classify_head_timing(&snap, false);
+        total_classified += count;
+        let outcome = ring.enqueue_head_timing(&snap, false);
+        assert_eq!(outcome.enqueued + outcome.dropped_now, count);
+        for _ in 0..rng.below(4) {
+            if ring.dequeue_dpc().is_some() {
+                total_dequeued += 1;
+            }
+        }
+        assert_eq!(
+            total_classified,
+            total_dequeued + ring.len() + ring.dropped_events() as usize,
+            "head-timing event accounting must be exact"
+        );
+    }
+    while ring.dequeue_dpc().is_some() {
+        total_dequeued += 1;
+    }
+    assert_eq!(
+        total_classified,
+        total_dequeued + ring.dropped_events() as usize
+    );
+}
+
+#[test]
 fn fuzz_dma_sg_iommu_hostile_sequences() {
     use nv_win_core::gpu::chip_arch::ArchFamily;
     use nv_win_core::gpu::dma_sg_iommu_model::{
@@ -6404,7 +6530,8 @@ fn fuzz_first_modeset_random_configs() {
 fn fuzz_vblank_notify_random_op_sequences() {
     use nv_win_core::gpu::display::present_model::{FlipRequest, InterruptKind, PresentFormat};
     use nv_win_core::gpu::display::vblank_notify_model::{
-        encode_notify_plan, ChainError, NotifyOp, VblankNotifyChain, MAX_NOTIFY_OPS,
+        encode_notify_plan, target_for_source, ChainError, NotifyOp, VblankNotifyChain,
+        MAX_NOTIFY_OPS, STORM_LIMIT,
     };
 
     let run_once = |seed: u64| -> Vec<u8> {
@@ -6413,9 +6540,10 @@ fn fuzz_vblank_notify_random_op_sequences() {
         let mut log = Vec::new();
         let mut last_vblank = 0u32;
         let mut last_tick = 0u64;
+        let mut last_storm = 0u64;
         let mut step = 0;
         while step < 512 {
-            match rng.below(8) {
+            match rng.below(10) {
                 0 => {
                     let head = rng.below(6) as u8;
                     let r = chain.arm_head(head);
@@ -6471,7 +6599,63 @@ fn fuzz_vblank_notify_random_op_sequences() {
                                 ci += 1;
                             }
                         }
-                        Err(ChainError::NoVblankSource) => {
+                        Err(
+                            ChainError::NoVblankSource
+                            | ChainError::HeadNotRunning
+                            | ChainError::AddressMismatch,
+                        ) => {
+                            assert_eq!((chain.vblank(), chain.notified_vblank()), before);
+                        }
+                        Err(_) => {}
+                    }
+                    if rng.boolean() {
+                        chain.note_dpc_drained();
+                    }
+                }
+                8 => {
+                    // Running-state gate: valid heads record the flag,
+                    // out-of-range heads reject.
+                    let head = rng.below(6) as u8;
+                    let running = rng.boolean();
+                    let r = chain.set_head_running(head, running);
+                    if head < 4 {
+                        assert!(r.is_ok());
+                        assert_eq!(chain.head_running(head), running);
+                    } else {
+                        assert_eq!(r.unwrap_err(), ChainError::BadHead);
+                        assert!(!chain.head_running(head));
+                    }
+                    // Mapping oracle: only the armed head maps to
+                    // source 0, and source 0 maps to target 0x100.
+                    let mapped = chain.head_to_vidpn_source(head);
+                    if head < 4 {
+                        log.push(u8::from(mapped.is_some()));
+                    }
+                    assert_eq!(target_for_source(0), Some(0x100));
+                    assert_eq!(target_for_source(1 + rng.u32v() % 7), None);
+                }
+                9 => {
+                    // Latched fast path: mismatch freezes everything.
+                    let head = rng.below(3) as u8;
+                    let addr = if rng.boolean() {
+                        0x8000 + rng.u32v() as u64
+                    } else {
+                        rng.u32v() as u64
+                    };
+                    let before = (chain.vblank(), chain.notified_vblank());
+                    match chain.hardware_vblank_latched(head, addr) {
+                        Ok(plan) => {
+                            assert!(plan.len <= MAX_NOTIFY_OPS);
+                            log.extend_from_slice(&plan.len.to_le_bytes());
+                            if rng.boolean() {
+                                chain.note_dpc_drained();
+                            }
+                        }
+                        Err(
+                            ChainError::NoVblankSource
+                            | ChainError::HeadNotRunning
+                            | ChainError::AddressMismatch,
+                        ) => {
                             assert_eq!((chain.vblank(), chain.notified_vblank()), before);
                         }
                         Err(_) => {}
@@ -6499,9 +6683,14 @@ fn fuzz_vblank_notify_random_op_sequences() {
                 }
             }
             // Invariants after every op: monotonic counters, frozen unless
-            // hardware vblank fired.
+            // hardware vblank fired; notified never ahead of vblank;
+            // storm guard bounded with a sticky shed counter.
             assert!(chain.vblank() >= last_vblank);
             last_vblank = chain.vblank();
+            assert!(chain.notified_vblank() <= chain.vblank());
+            assert!(chain.pending_notifies() <= STORM_LIMIT);
+            assert!(chain.storm_dropped() >= last_storm);
+            last_storm = chain.storm_dropped();
             let (_, tick_now) = chain.software_tick();
             assert!(tick_now >= last_tick);
             last_tick = tick_now;

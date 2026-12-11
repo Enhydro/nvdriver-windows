@@ -256,3 +256,166 @@ fn deterministic_classification() {
     let second = classify(&snap);
     assert_eq!(first, second);
 }
+
+fn head_timing_snapshot(dispatch: u32, stat_words: &[(usize, u32)]) -> HeadTimingSnapshot {
+    let mut snap = HeadTimingSnapshot::empty();
+    snap.dispatch = dispatch;
+    for (head, word) in stat_words {
+        if let Some(slot) = snap.stat.get_mut(*head) {
+            *slot = *word;
+        }
+    }
+    snap
+}
+
+#[test]
+fn head_timing_decode_needs_dispatch_and_stat() {
+    // [V] Mirrors kheadReadPendingVblank_v03_00 / tu102_disp_intr:
+    // DISPATCH bit AND STAT LAST_DATA bit, ascending heads.
+    let snap = head_timing_snapshot(0b101, &[(0, 0x2), (2, 0x2)]);
+    let (claim, events, count) = classify_head_timing(&snap, false);
+    assert_eq!(claim, IrqClaim::Claimed);
+    assert_eq!(count, 2);
+    assert_eq!(
+        events.first().copied().flatten(),
+        Some(IrqWorkEvent::DisplayHeadVblank { head: 0 })
+    );
+    assert_eq!(
+        events.get(1).copied().flatten(),
+        Some(IrqWorkEvent::DisplayHeadVblank { head: 2 })
+    );
+
+    // STAT predicate without DISPATCH bit: stale/torn, ignored.
+    let torn = head_timing_snapshot(0, &[(0, 0x2)]);
+    assert_eq!(classify_head_timing(&torn, false).0, IrqClaim::NotOurs);
+    assert_eq!(classify_head_timing(&torn, false).2, 0);
+
+    // DISPATCH bit without STAT predicate (RG line / RG sem
+    // sub-event): ignored by the vblank decode.
+    let rgline = head_timing_snapshot(0b1, &[(0, 1 << PDISP_RG_LINE_A_BIT)]);
+    assert_eq!(classify_head_timing(&rgline, false).0, IrqClaim::NotOurs);
+
+    // Empty snapshot claims nothing (spurious/foreign).
+    let (claim, _, count) = classify_head_timing(&HeadTimingSnapshot::empty(), false);
+    assert_eq!(claim, IrqClaim::NotOurs);
+    assert_eq!(count, 0);
+
+    // DISPATCH bits past the STAT array are unaddressable: no event.
+    let wide = head_timing_snapshot(1 << 31, &[]);
+    assert_eq!(classify_head_timing(&wide, false).2, 0);
+}
+
+#[test]
+fn head_timing_panel_replay_uses_vblank_bit() {
+    // [V] Panel-replay predicate is STAT bit 2 (VBLANK), not LAST_DATA.
+    let snap = head_timing_snapshot(0b1, &[(0, 1 << PDISP_VBLANK_BIT)]);
+    assert_eq!(classify_head_timing(&snap, true).2, 1);
+    assert_eq!(classify_head_timing(&snap, false).2, 0);
+    let last_data = head_timing_snapshot(0b1, &[(0, 1 << PDISP_LAST_DATA_BIT)]);
+    assert_eq!(classify_head_timing(&last_data, true).2, 0);
+    assert_eq!(classify_head_timing(&last_data, false).2, 1);
+}
+
+#[test]
+fn head_timing_ack_offsets_and_values() {
+    // [V] Ack overwrites the per-head EVT word with LAST_DATA RESET.
+    for head in 0..8u8 {
+        let ack = ack_head_timing(head).expect("head in DISPATCH word");
+        assert_eq!(ack.head, head);
+        assert_eq!(
+            ack.evt_offset,
+            NV_PDISP_FE_EVT_STAT_HEAD_TIMING_BASE + u32::from(head) * 4
+        );
+        assert_eq!(ack.clear_value, 0x2);
+        assert_eq!(
+            pdisp_stat_offset(head),
+            Some(NV_PDISP_FE_RM_INTR_STAT_HEAD_TIMING_BASE + u32::from(head) * 4)
+        );
+        assert_eq!(
+            pdisp_enable_offset(head),
+            Some(NV_PDISP_FE_RM_INTR_EN_HEAD_TIMING_BASE + u32::from(head) * 4)
+        );
+        assert_eq!(
+            pdisp_head_state_offset(head),
+            Some(NV_PDISP_FE_CORE_HEAD_STATE_BASE + u32::from(head) * 2048)
+        );
+    }
+    assert_eq!(NV_PDISP_FE_RM_INTR_DISPATCH, 0x0061_1EC0);
+    // Out-of-word heads fail closed: no guessed addresses.
+    assert_eq!(ack_head_timing(8), None);
+    assert_eq!(ack_head_timing(u8::MAX), None);
+    assert_eq!(pdisp_stat_offset(8), None);
+    assert_eq!(pdisp_evt_offset(255), None);
+    assert_eq!(pdisp_enable_offset(9), None);
+    assert_eq!(pdisp_head_state_offset(10), None);
+}
+
+#[test]
+fn head_state_awake_predicate() {
+    // [V] OPERATING_MODE bits 9:8 == AWAKE(2) means driving.
+    assert!(head_state_is_awake(0x200));
+    assert!(head_state_is_awake(0xFFFF_FE00 | 0x200));
+    assert!(!head_state_is_awake(0x000));
+    assert!(!head_state_is_awake(0x100));
+    assert!(!head_state_is_awake(0x300));
+    assert!(!head_state_is_awake(!0x200));
+}
+
+#[test]
+fn head_timing_ring_enqueue_and_storm_overflow() {
+    // [V] ISR decode enqueues per-head events FIFO; a storm sheds
+    // whole vblanks with a sticky counter instead of panicking.
+    let mut ring = IrqRing::new();
+    let snap = head_timing_snapshot(0b11, &[(0, 0x2), (1, 0x2)]);
+    let outcome = ring.enqueue_head_timing(&snap, false);
+    assert_eq!(outcome.claim, IrqClaim::Claimed);
+    assert_eq!(outcome.enqueued, 2);
+    assert_eq!(outcome.dropped_now, 0);
+    assert_eq!(
+        ring.dequeue_dpc(),
+        Some(IrqWorkEvent::DisplayHeadVblank { head: 0 })
+    );
+    assert_eq!(
+        ring.dequeue_dpc(),
+        Some(IrqWorkEvent::DisplayHeadVblank { head: 1 })
+    );
+    // Spurious decode enqueues nothing.
+    let spurious = ring.enqueue_head_timing(&HeadTimingSnapshot::empty(), false);
+    assert_eq!(spurious.claim, IrqClaim::NotOurs);
+    assert_eq!(spurious.enqueued, 0);
+
+    // Storm: 200 single-head snapshots into a 64-slot ring.
+    let storm = head_timing_snapshot(0b1, &[(0, 0x2)]);
+    let mut shed = 0usize;
+    for _ in 0..200 {
+        shed += ring.enqueue_head_timing(&storm, false).dropped_now;
+    }
+    assert_eq!(ring.len(), IRQ_RING_CAP);
+    assert_eq!(shed, 200 - IRQ_RING_CAP);
+    assert_eq!(ring.dropped_events(), (200 - IRQ_RING_CAP) as u64);
+    for _ in 0..IRQ_RING_CAP {
+        assert_eq!(
+            ring.dequeue_dpc(),
+            Some(IrqWorkEvent::DisplayHeadVblank { head: 0 })
+        );
+    }
+    assert_eq!(ring.dropped_events(), (200 - IRQ_RING_CAP) as u64);
+}
+
+#[test]
+fn head_vblank_routing_requires_head_evidence() {
+    // [V] The head-carrying event routes to CRTC_VSYNC and exposes
+    // its head; the legacy model-local bit has no head evidence.
+    let head = IrqWorkEvent::DisplayHeadVblank { head: 3 };
+    assert_eq!(head.to_present_interrupt(), Some(InterruptKind::CrtcVsync));
+    assert_eq!(head.to_vblank_head(), Some(3));
+    assert_eq!(head.to_submit_notify(), None);
+    assert_eq!(head.to_hw_notification(0), None);
+
+    assert_eq!(IrqWorkEvent::DisplayVblank.to_vblank_head(), None);
+    assert_eq!(IrqWorkEvent::DisplayHpd.to_vblank_head(), None);
+    assert_eq!(IrqWorkEvent::TimerRollover.to_vblank_head(), None);
+    assert_eq!(MC_ENGINE_IDX_DISP, 2);
+    assert_eq!(MC_ENGINE_IDX_DISP_GSP, 169);
+    assert_eq!(MC_ENGINE_IDX_DISP_LOW, 181);
+}

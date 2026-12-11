@@ -1,14 +1,28 @@
 //! Host tests for `vblank_notify_model` (`[A]` vectors, no VM/HW).
-//! Every test proves one honest-interim rule: notification only from armed
-//! hardware vblank, software ticks frozen, completion only on address match.
+//! Every test proves one honest-interim rule: notification only from an
+//! armed AND running hardware head, software ticks frozen, completion
+//! only on address match, storm shed without losing flips.
 
 use super::super::present_model::{FlipRequest, InterruptKind, PresentFormat};
-use super::{encode_notify_plan, ChainError, NotifyOp, VblankNotifyChain, VblankSource};
+use super::{
+    encode_notify_plan, target_for_source, ChainError, NotifyOp, VblankNotifyChain, VblankSource,
+    STORM_LIMIT, VIDPN_TARGET_ID_SOURCE0,
+};
 
 const TARGET: u32 = 0x100;
 
 fn chain() -> VblankNotifyChain {
     VblankNotifyChain::new(TARGET, 2200, 1125, 1080)
+}
+
+/// Armed head 0, observed running, interrupts enabled: the healthy
+/// gate-5 steady state.
+fn running_chain() -> VblankNotifyChain {
+    let mut c = chain();
+    c.arm_head(0).unwrap();
+    c.set_head_running(0, true).unwrap();
+    c.control_interrupt(InterruptKind::CrtcVsync, true);
+    c
 }
 
 fn flip(id: u64, addr: u64) -> FlipRequest {
@@ -52,6 +66,7 @@ fn armed_hw_vblank_notifies_with_latched_address() {
     let mut c = chain();
     assert_eq!(c.source(), VblankSource::None);
     assert!(c.arm_head(0).is_ok());
+    assert!(c.set_head_running(0, true).is_ok());
     c.control_interrupt(InterruptKind::CrtcVsync, true);
     assert!(c.queue_flip(flip(7, 0x4000)).is_ok());
     let plan = c.hardware_vblank(0).unwrap();
@@ -84,9 +99,7 @@ fn armed_hw_vblank_notifies_with_latched_address() {
 
 #[test]
 fn vblank_without_flip_still_notifies_but_completes_nothing() {
-    let mut c = chain();
-    assert!(c.arm_head(0).is_ok());
-    c.control_interrupt(InterruptKind::CrtcVsync, true);
+    let mut c = running_chain();
     let plan = c.hardware_vblank(0).unwrap();
     assert!(has_notify(&plan));
     assert!(!has_complete(&plan, 0, 0));
@@ -97,6 +110,7 @@ fn vblank_without_flip_still_notifies_but_completes_nothing() {
 fn disabled_vblank_advances_silently() {
     let mut c = chain();
     assert!(c.arm_head(0).is_ok());
+    assert!(c.set_head_running(0, true).is_ok());
     // Interrupts never enabled: the retrace is real (counter moves) but
     // nothing is emitted.
     let plan = c.hardware_vblank(0).unwrap();
@@ -107,9 +121,7 @@ fn disabled_vblank_advances_silently() {
 
 #[test]
 fn software_ticks_stay_frozen() {
-    let mut c = chain();
-    assert!(c.arm_head(0).is_ok());
-    c.control_interrupt(InterruptKind::CrtcVsync, true);
+    let mut c = running_chain();
     let (v0, t0) = c.software_tick();
     let mut n = 0;
     while n < 60 {
@@ -122,6 +134,7 @@ fn software_ticks_stay_frozen() {
     assert_eq!((v1, t1), (v0, t0));
     assert_eq!(c.scanline(), (line0, vb0));
     // One hardware vblank moves everything exactly once.
+    c.note_dpc_drained();
     let _ = c.hardware_vblank(0).unwrap();
     assert_eq!(c.vblank(), v0 + 1);
 }
@@ -136,6 +149,7 @@ fn disarmed_or_wrong_head_fails_closed() {
     );
     assert_eq!(c.vblank(), 0);
     assert!(c.arm_head(1).is_ok());
+    assert!(c.set_head_running(1, true).is_ok());
     assert_eq!(
         c.hardware_vblank(0).unwrap_err(),
         ChainError::NoVblankSource
@@ -153,10 +167,45 @@ fn disarmed_or_wrong_head_fails_closed() {
 }
 
 #[test]
-fn hw_latch_mismatch_rejects_completion() {
+fn armed_but_not_running_fails_closed() {
     let mut c = chain();
     assert!(c.arm_head(0).is_ok());
     c.control_interrupt(InterruptKind::CrtcVsync, true);
+    // Armed but never observed AWAKE: no notify, counters frozen.
+    assert!(!c.head_running(0));
+    assert_eq!(
+        c.hardware_vblank(0).unwrap_err(),
+        ChainError::HeadNotRunning
+    );
+    assert_eq!(
+        c.hardware_vblank_latched(0, 0).unwrap_err(),
+        ChainError::HeadNotRunning
+    );
+    assert_eq!(c.vblank(), 0);
+    assert_eq!(c.notified_vblank(), 0);
+    // Head starts driving: the same vblank notifies.
+    assert!(c.set_head_running(0, true).is_ok());
+    assert!(c.hardware_vblank(0).is_ok());
+    assert_eq!(c.vblank(), 1);
+    // Head stops driving (tear-down): closed again, counters frozen.
+    assert!(c.set_head_running(0, false).is_ok());
+    assert_eq!(
+        c.hardware_vblank(0).unwrap_err(),
+        ChainError::HeadNotRunning
+    );
+    assert_eq!(c.vblank(), 1);
+    // Re-arm clears the running flag: a fresh AWAKE is required.
+    assert!(c.arm_head(0).is_ok());
+    assert!(!c.head_running(0));
+    assert_eq!(
+        c.hardware_vblank(0).unwrap_err(),
+        ChainError::HeadNotRunning
+    );
+}
+
+#[test]
+fn hw_latch_mismatch_rejects_completion() {
+    let mut c = running_chain();
     assert!(c.queue_flip(flip(3, 0x4000)).is_ok());
     let _ = c.hardware_vblank(0).unwrap();
     // Stale/torn latch: a different address must never complete the flip.
@@ -168,10 +217,111 @@ fn hw_latch_mismatch_rejects_completion() {
 }
 
 #[test]
+fn latched_fast_path_checks_before_advancing() {
+    let mut c = running_chain();
+    assert!(c.queue_flip(flip(3, 0x4000)).is_ok());
+    // Torn latch: rejected BEFORE any counter moves or flip is consumed.
+    assert_eq!(
+        c.hardware_vblank_latched(0, 0x5000).unwrap_err(),
+        ChainError::AddressMismatch
+    );
+    assert_eq!(c.vblank(), 0);
+    assert_eq!(c.notified_vblank(), 0);
+    // The flip is still queued: the matching latch completes it.
+    let plan = c.hardware_vblank_latched(0, 0x4000).unwrap();
+    assert!(has_notify(&plan));
+    assert!(has_complete(&plan, 3, 0x4000));
+    assert_eq!(c.vblank(), 1);
+    // Steady state with no pending flip: hw must equal programmed.
+    assert_eq!(
+        c.hardware_vblank_latched(0, 0x9000).unwrap_err(),
+        ChainError::AddressMismatch
+    );
+    assert_eq!(c.vblank(), 1);
+    let plan = c.hardware_vblank_latched(0, 0x4000).unwrap();
+    assert!(has_notify(&plan));
+    assert_eq!(c.vblank(), 2);
+}
+
+#[test]
+fn storm_sheds_whole_retraces_without_losing_flips() {
+    let mut c = running_chain();
+    assert!(c.queue_flip(flip(9, 0xA000)).is_ok());
+    // Drain normally for the first notify so the queue is understood.
+    let plan = c.hardware_vblank(0).unwrap();
+    assert!(has_complete(&plan, 9, 0xA000));
+    assert_eq!(c.pending_notifies(), 1);
+    // DPC stalls: keep interrupting without draining.
+    let mut n = 1u32;
+    while n < STORM_LIMIT {
+        let plan = c.hardware_vblank(0).unwrap();
+        assert!(has_notify(&plan));
+        n += 1;
+    }
+    assert_eq!(c.pending_notifies(), STORM_LIMIT);
+    // Past the limit: whole retraces shed, counters frozen.
+    let v = c.vblank();
+    let plan = c.hardware_vblank(0).unwrap();
+    assert_eq!(plan.len, 0);
+    assert_eq!(c.vblank(), v);
+    assert_eq!(c.storm_dropped(), 1);
+    let plan = c.hardware_vblank(0).unwrap();
+    assert_eq!(plan.len, 0);
+    assert_eq!(c.storm_dropped(), 2);
+    // A queued flip waits intact through the storm.
+    assert!(c.queue_flip(flip(10, 0xB000)).is_ok());
+    let plan = c.hardware_vblank(0).unwrap();
+    assert_eq!(plan.len, 0);
+    // DPC recovers: the next vblank latches and completes the flip.
+    c.note_dpc_drained();
+    assert_eq!(c.pending_notifies(), 0);
+    assert_eq!(c.storm_dropped(), 3);
+    let plan = c.hardware_vblank(0).unwrap();
+    assert!(has_notify(&plan));
+    assert!(has_complete(&plan, 10, 0xB000));
+    // Disabled interrupts never trip the storm guard.
+    c.control_interrupt(InterruptKind::CrtcVsync, false);
+    c.note_dpc_drained();
+    let mut n = 0;
+    while n < STORM_LIMIT + 4 {
+        let plan = c.hardware_vblank(0).unwrap();
+        assert_eq!(plan.len, 0);
+        n += 1;
+    }
+    assert_eq!(c.storm_dropped(), 3);
+    assert_eq!(c.pending_notifies(), 0);
+}
+
+#[test]
+fn head_source_target_mapping_is_single_path() {
+    let mut c = chain();
+    // Disarmed: no head maps anywhere.
+    assert_eq!(c.head_to_vidpn_source(0), None);
+    assert!(c.arm_head(0).is_ok());
+    // Armed head drives source 0; siblings map to nothing.
+    assert_eq!(c.head_to_vidpn_source(0), Some(0));
+    assert_eq!(c.head_to_vidpn_source(1), None);
+    assert_eq!(c.head_to_vidpn_source(9), None);
+    // Source 0 is the single 0x100 target; nothing else exists.
+    assert_eq!(target_for_source(0), Some(VIDPN_TARGET_ID_SOURCE0));
+    assert_eq!(target_for_source(0), Some(TARGET));
+    assert_eq!(target_for_source(1), None);
+    assert_eq!(target_for_source(u32::MAX), None);
+    // Disarm unmaps the head.
+    c.disarm();
+    assert_eq!(c.head_to_vidpn_source(0), None);
+}
+
+#[test]
 fn bad_head_and_blink_rule_rejections() {
     let mut c = chain();
     assert_eq!(c.arm_head(9).unwrap_err(), ChainError::BadHead);
     assert_eq!(c.arm_head(4).unwrap_err(), ChainError::BadHead);
+    assert_eq!(
+        c.set_head_running(9, true).unwrap_err(),
+        ChainError::BadHead
+    );
+    assert!(!c.head_running(9));
     // Visible without any programmed address stays rejected.
     assert!(c.set_visibility(true).is_err());
 }
@@ -179,9 +329,7 @@ fn bad_head_and_blink_rule_rejections() {
 #[test]
 fn notify_plans_are_deterministic() {
     let run = || {
-        let mut c = chain();
-        c.arm_head(0).unwrap();
-        c.control_interrupt(InterruptKind::CrtcVsync, true);
+        let mut c = running_chain();
         c.queue_flip(flip(11, 0x8000)).unwrap();
         c.hardware_vblank(0).unwrap()
     };
