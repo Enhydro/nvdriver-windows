@@ -16,6 +16,7 @@ pub mod ga10x_gsp;
 pub mod ga10x_hs_falcon;
 pub mod ga10x_r570;
 pub mod ga10x_wpr_meta;
+pub mod gmmu_ga10x;
 pub mod gsp_boot;
 pub mod gsp_image;
 pub mod gsp_live;
@@ -32,6 +33,7 @@ pub mod rtd3_pm;
 pub mod sync_timeline;
 pub mod vbios_rom;
 pub mod video_falcon;
+pub mod vidmm_model;
 
 use crate::hardware;
 use chip_arch::{ArchFamily, BootId, NV_PMC_BOOT_0, NV_PMC_BOOT_42};
