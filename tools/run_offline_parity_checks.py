@@ -22,6 +22,8 @@ Runs the local, offline-only parity scorecard:
   11 arch families mapped, PCI parity, parity-doc arch codes)
 - ``tools/check_docs_links.py --root <root> --json`` (``"ok": true``
   enforced: zero broken relative Markdown links)
+- ``tools/audit_klog_tags.py --check --root <root> --json``
+  (``"ok": true`` enforced: klog tag charset invariants, zero violations)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
@@ -390,6 +392,39 @@ def _docs_links_check_entry(report: Dict[str, object], exit_code: Optional[int])
     )
 
 
+def _klog_tags_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed klog-tag audit report."""
+    violations = report.get("violations", []) if isinstance(report, dict) else []
+    ok = exit_code == 0 and report.get("ok") is True
+    return _entry(
+        "klog_tags", ok,
+        f"unique_tags={report.get('tag_count')} "
+        f"sites={report.get('site_count')} violations={len(violations)}",
+        exit_code,
+        tag_count=report.get("tag_count"),
+        site_count=report.get("site_count"),
+        violation_count=len(violations),
+    )
+
+
+def _check_klog_tags(root: Path) -> Dict[str, object]:
+    try:
+        proc = _run(
+            [sys.executable, str(root / "tools" / "audit_klog_tags.py"),
+             "--check", "--root", str(root), "--json"],
+            root,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _entry("klog_tags", False, f"invocation failed: {exc}")
+    try:
+        report = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        return _entry("klog_tags", False, f"unparseable JSON output: {_tail(proc.stdout or proc.stderr)}", proc.returncode)
+    if not isinstance(report, dict):
+        return _entry("klog_tags", False, "JSON output is not an object", proc.returncode)
+    return _klog_tags_check_entry(report, proc.returncode)
+
+
 def _check_docs_links(root: Path) -> Dict[str, object]:
     try:
         proc = _run(
@@ -484,6 +519,7 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_unlock_parity_audit(repo),
         _check_arch_matrix_audit(repo),
         _check_docs_links(repo),
+        _check_klog_tags(repo),
         _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
         # Recursion guard: the parity suite contains this runner's own
         # CLI test; the env guard makes it skip itself in nested runs.

@@ -25,6 +25,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _arch_matrix_check_entry,
     _display_audit_check_entry,
     _docs_links_check_entry,
+    _klog_tags_check_entry,
     _provenance_check_entry,
     _pure_rust_invariants_check_entry,
     _umd_abi_check_entry,
@@ -240,6 +241,25 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertEqual(entry["broken_count"], 1)
         self.assertFalse(_docs_links_check_entry(passing, 1)["ok"])
 
+    def test_klog_tags_entry_pass_and_fail(self):
+        passing = {
+            "ok": True,
+            "tag_count": 311,
+            "site_count": 369,
+            "violations": [],
+        }
+        entry = _klog_tags_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "klog_tags")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["tag_count"], 311)
+        self.assertEqual(entry["violation_count"], 0)
+
+        failing = dict(passing, ok=False, violations=["tag 'Bad-Tag' is not [A-Za-z0-9]+"])
+        entry = _klog_tags_check_entry(failing, 1)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["violation_count"], 1)
+        self.assertFalse(_klog_tags_check_entry(passing, 1)["ok"])
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -276,6 +296,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "unlock_parity_audit",
                 "arch_matrix_audit",
                 "docs_links",
+                "klog_tags",
                 "pe_gate_tests",
                 "parity_tests",
                 "clean_room_tracked_files",

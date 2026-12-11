@@ -18,6 +18,7 @@ Aggregates the fast in-process offline auditors from ``tools/``
   Pure-Rust & Zero-External-Deps
 - ``check_provenance_and_scripts`` — Provenance & Host Safety
 - ``check_docs_links`` — Docs Links
+- ``audit_klog_tags`` — Klog Tags
 
 Usage:
     python3 tools/generate_parity_dashboard.py [--root <dir>] [--json]
@@ -43,6 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import audit_arch_matrix  # noqa: E402
 import audit_cpl_abi  # noqa: E402
 import audit_display_ddis  # noqa: E402
+import audit_klog_tags  # noqa: E402
 import audit_umd_abi  # noqa: E402
 import audit_unlock_parity  # noqa: E402
 import audit_wddm_stubs  # noqa: E402
@@ -64,6 +66,7 @@ SECTION_NAMES = [
     "Pure-Rust & Zero-External-Deps",
     "Provenance & Host Safety",
     "Docs Links",
+    "Klog Tags",
 ]
 
 DISCLAIMER = (
@@ -277,6 +280,29 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
             },
         )
 
+    def klog_section() -> Dict[str, object]:
+        report = audit_klog_tags.audit_klog_tags(scan_root)
+        return make_section(
+            "Klog Tags", bool(report.get("ok")),
+            f"unique={report.get('tag_count')} sites={report.get('site_count')} "
+            f"violations={len(report.get('violations', []))}",
+            details=[
+                f"long_tags (>8 bytes, warnings): {len(report.get('long_tags', []))}",
+                f"8-byte-prefix collisions (warnings): "
+                f"{len(report.get('truncation_collisions_8', []))}",
+                f"unresolved param-tag calls: {report.get('unresolved_call_count')}",
+            ],
+            data={
+                "tag_count": report.get("tag_count"),
+                "site_count": report.get("site_count"),
+                "long_tag_count": len(report.get("long_tags", [])),
+                "truncation_collision_count": len(
+                    report.get("truncation_collisions_8", [])
+                ),
+                "unresolved_call_count": report.get("unresolved_call_count"),
+            },
+        )
+
     collectors = [
         ("INF Hygiene", inf_section),
         ("Architecture & PCI Matrix", arch_section),
@@ -287,6 +313,7 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
         ("Pure-Rust & Zero-External-Deps", pure_section),
         ("Provenance & Host Safety", provenance_section),
         ("Docs Links", docs_section),
+        ("Klog Tags", klog_section),
     ]
     return [_safe_section(name, fn) for name, fn in collectors]
 

@@ -2,7 +2,7 @@
 
 Aggregated offline audit status. Evidence tags: `[A]` static mechanical audits, `[V]` offline test verification. Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
 
-Overall: **PASS** (9/9 sections passing)
+Overall: **PASS** (10/10 sections passing)
 
 | Section | Status | Summary |
 |---|---|---|
@@ -14,7 +14,8 @@ Overall: **PASS** (9/9 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=23 checked=28 broken=0 |
+| Docs Links | PASS | files=26 checked=35 broken=0 |
+| Klog Tags | PASS | unique=309 sites=367 violations=0 |
 
 ## INF Hygiene
 
@@ -65,6 +66,13 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=23 checked=28 broken=0
+Status: **PASS** — files=26 checked=35 broken=0
+
+## Klog Tags
+
+Status: **PASS** — unique=309 sites=367 violations=0
+- long_tags (>8 bytes, warnings): 67
+- 8-byte-prefix collisions (warnings): 5
+- unresolved param-tag calls: 2
 
 Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
