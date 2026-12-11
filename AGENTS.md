@@ -34,6 +34,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/UMD_CMDSTREAM.md](docs/UMD_CMDSTREAM.md) — versioned UMD command-record (NVCS v1) encoding; host-tested, not GPU-verified.
 - [docs/EDID_PARSER.md](docs/EDID_PARSER.md) — VESA 1.4 + CTA-861 EDID parser and bounded mode list.
 - [docs/VIDPN_MODEL.md](docs/VIDPN_MODEL.md) — pure VidPN decision model and five stub-fix rules.
+- [docs/PRESENT_MODEL.md](docs/PRESENT_MODEL.md) — pure present/flip/VSYNC decision model and blink rules.
 
 ---
 
