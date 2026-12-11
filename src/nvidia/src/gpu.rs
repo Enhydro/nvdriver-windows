@@ -45,6 +45,7 @@ pub mod sim_gpu_model;
 pub mod submit_model;
 pub mod sync_timeline;
 pub mod telemetry;
+pub mod umd_submit_valid;
 pub mod vbios_rom;
 pub mod video_engine_model;
 pub mod video_falcon;

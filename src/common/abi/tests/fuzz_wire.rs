@@ -16,6 +16,9 @@
 
 use std::fmt::Debug;
 
+use nv_win_abi::umd_submit::{
+    UmdAllocHandle, UmdAllocPrivate, UmdCapsBlob, UmdDevicePrivate, UmdPatchEntry, UmdSubmitDesc,
+};
 use nv_win_abi::wddm::{
     CommonProcessAdapterInfo, EscapeHeader, KmdAdapterInfo, KmdCudaApiVersion, KmdCudaP2pCaps,
     KmdCudaSyncObj, KmdCudaUvaRange, KmdDriverVersion, KmdFeatureMask, KmdNvencCaps,
@@ -179,3 +182,9 @@ fuzz_wire!(
     CommonProcessAdapterInfo,
     0xA0_0042
 );
+fuzz_wire!(fuzz_umd_device_private, UmdDevicePrivate, 0xA0_0043);
+fuzz_wire!(fuzz_umd_alloc_private, UmdAllocPrivate, 0xA0_0044);
+fuzz_wire!(fuzz_umd_submit_desc, UmdSubmitDesc, 0xA0_0045);
+fuzz_wire!(fuzz_umd_alloc_handle, UmdAllocHandle, 0xA0_0046);
+fuzz_wire!(fuzz_umd_patch_entry, UmdPatchEntry, 0xA0_0047);
+fuzz_wire!(fuzz_umd_caps_blob, UmdCapsBlob, 0xA0_0048);

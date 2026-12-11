@@ -75,3 +75,5 @@ Each record is a `u16` type, a `u16` payload length, then the payload. A truncat
 Stages are VS 0, HS 1, DS 2, GS 3, PS 4, CS 5. Replay applies the version-1 records to a fresh pipeline tracker. Draw and present increment counters there and do not submit work. Pixel tests live in the reference executor.
 
 `CreateBlendState`, `CreateDepthStencilState`, `CreateRasterizerState`, `CreateSampler`, `CreateElementLayout`, and `CreateQuery` stay `E_NOTIMPL`. Their argument structs are not in the measured create-resource probe. See [UMD_STATE_TRACKER.md](UMD_STATE_TRACKER.md). `Present1` stays `E_NOTIMPL` as well. `DXGI_DDI_ARG_PRESENT` is the measured 0x38-byte record from [UMD_D3D11_CONTRACT.md](UMD_D3D11_CONTRACT.md) section 11.
+
+The device, allocation, capability, and submission envelopes that carry a recorded stream to the miniport are versioned wire structs in `src/common/abi/src/umd_submit.rs`, validated fail-closed by `src/nvidia/src/gpu/umd_submit_valid.rs`. See [UMD_KMD_SUBMIT_ABI.md](UMD_KMD_SUBMIT_ABI.md). That contract is **NOT-GPU-VERIFIED**.
