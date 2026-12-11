@@ -304,11 +304,12 @@ pub unsafe fn try_function_level_reset(pdo: *mut DeviceObject) -> NtStatusRaw {
             mask1,
         );
         if bst >= 0 && count >= 1 {
-            // Select the highest-priority in-place PCI reset supported by `pci.sys`:
-            // bit 5 = FunctionLevelDeviceResetInPlace, bit 0 = FunctionLevelDeviceReset,
-            // bit 6 = SecondaryBusResetInPlace, bit 2 = SecondaryBusReset.
+            // Select the highest-priority FLR variant supported by `pci.sys`:
+            // bit 5 = FunctionLevelDeviceResetInPlace, bit 0 = FunctionLevelDeviceReset.
+            // Secondary-bus reset is deliberately NOT selected (D18): it resets the
+            // whole downstream bus, touching devices outside this function.
             let mut chosen: Option<(usize, u64)> = None;
-            let priorities: [u64; 4] = [1 << 5, 1 << 0, 1 << 6, 1 << 2];
+            let priorities: [u64; 2] = [1 << 5, 1 << 0];
             for &bit in &priorities {
                 for idx in 0..(count as usize).min(2) {
                     if (infos[idx].reset_type_supported & bit) != 0 {
@@ -334,12 +335,8 @@ pub unsafe fn try_function_level_reset(pdo: *mut DeviceObject) -> NtStatusRaw {
                     completion_context: (&mut flr_ctx as *mut FlrCompletionContext).cast(),
                 };
                 let mut flags: u64 = 0;
-                // Only pass `params` for FLR variants (bits 0 / 5); SBR expects NULL ResetParameters.
-                let param_ptr = if bit == (1 << 0) || bit == (1 << 5) {
-                    (&mut params as *mut FunctionLevelDeviceResetParameters).cast()
-                } else {
-                    core::ptr::null_mut()
-                };
+                // FLR variants (bits 0 / 5) take the reset parameters block.
+                let param_ptr = (&mut params as *mut FunctionLevelDeviceResetParameters).cast();
                 // SAFETY: entered only after try_function_level_reset validated its pointer/length preconditions at entry above; accesses below stay within those validated objects
                 let mut rst = unsafe {
                     do_bus_reset(

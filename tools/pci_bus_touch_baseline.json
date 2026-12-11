@@ -1,17 +1,4 @@
 {
-  "gaps": [
-    {
-      "detail": "SecondaryBusReset bit 2 in priority selection",
-      "file": "kernel-wddm/src/pci.rs",
-      "fn": "try_function_level_reset",
-      "kind": "secondary_bus_reset_reachable"
-    },
-    {
-      "detail": "SecondaryBusReset bit 6 in priority selection",
-      "file": "kernel-wddm/src/pci.rs",
-      "fn": "try_function_level_reset",
-      "kind": "secondary_bus_reset_reachable"
-    }
-  ],
+  "gaps": [],
   "version": 1
 }

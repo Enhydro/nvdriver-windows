@@ -2382,18 +2382,11 @@ impl GspRuntimeSession {
                     u64::from(display_id),
                     u64::from(status),
                     (u64::from(rep.max_link_rate) << 32) | u64::from(rep.dp_versions),
-                    (u64::from(rep.uhbr_supported) << 32)
-                        | u64::from(rep.fec_supported),
+                    (u64::from(rep.uhbr_supported) << 32) | u64::from(rep.fec_supported),
                 ),
                 _ => klog::record(b"EvoDpc", u64::from(display_id), u64::from(status), 0, 0),
             },
-            Err(err) => klog::record(
-                b"EvoDpc",
-                u64::from(display_id),
-                u64::from(err.0),
-                0,
-                0,
-            ),
+            Err(err) => klog::record(b"EvoDpc", u64::from(display_id), u64::from(err.0), 0, 0),
         }
     }
 
