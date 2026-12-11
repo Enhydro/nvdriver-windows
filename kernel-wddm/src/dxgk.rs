@@ -575,13 +575,6 @@ pub struct DxgkArgCreateProcess {
     pub _pad: u32,
 }
 
-/// WDDM `DXGKARG_GETROOTPAGETABLESIZE` (`+0x00`: `NumberOfPte` in/out, `+0x04`: `PhysicalAdapterIndex`).
-#[repr(C)]
-pub struct DxgkArgGetRootPageTableSize {
-    pub number_of_pte: u32,
-    pub physical_adapter_index: u32,
-}
-
 /// WDDM `DXGKARG_SETROOTPAGETABLE` (`+0x00`: `hContext`, `+0x08`: `Address` phys/segment, `+0x18`: `NumEntries`).
 #[repr(C)]
 pub struct DxgkArgSetRootPageTable {
@@ -1071,8 +1064,12 @@ pub struct DriverInitializationData {
     pub dxgk_ddi_set_root_page_table:
         Option<unsafe extern "system" fn(Pvoid, *const DxgkArgSetRootPageTable)>,
     /// `+0x2e0` (slot 92): `DxgkDdiGetRootPageTableSize`
-    pub dxgk_ddi_get_root_page_table_size:
-        Option<unsafe extern "system" fn(Pvoid, *mut DxgkArgGetRootPageTableSize) -> usize>,
+    pub dxgk_ddi_get_root_page_table_size: Option<
+        unsafe extern "system" fn(
+            Pvoid,
+            *mut nv_win_abi::wddm_args::DxgkArgGetRootPageTableSize,
+        ) -> usize,
+    >,
     /// `+0x2e8` (slot 93): `DxgkDdiMapCpuHostAperture`
     pub dxgk_ddi_map_cpu_host_aperture:
         Option<unsafe extern "system" fn(Pvoid, *const DxgkArgMapCpuHostAperture) -> NtStatusRaw>,
@@ -3249,6 +3246,8 @@ unsafe extern "system" fn dxgk_ddi_query_dependent_engine_group(
     }
     NtStatus::SUCCESS.raw()
 }
+/// `DxgkDdiQueryEngineStatus`. IRQL: PASSIVE_LEVEL [D] (pageable;
+/// "should always succeed" per Learn).
 unsafe extern "system" fn dxgk_ddi_query_engine_status(
     _miniport_device_context: Pvoid,
     p_args: Pvoid,
@@ -3257,20 +3256,35 @@ unsafe extern "system" fn dxgk_ddi_query_engine_status(
     // Responsive only for node ordinals the `submit_model` node table
     // describes; unknown ordinals report not-responsive (status 0)
     // instead of the previous unconditional 1. Responsiveness is not
-    // utilization: no fake engine usage is produced here.
+    // utilization: no fake engine usage is produced here. Layout is
+    // pinned in nv_win_abi::wddm_args::DxgkArgQueryEngineStatus [D];
+    // EngineStatus writes only the Responsive bit (Reserved = 0 [D]).
     if !p_args.is_null() {
-        // DXGKARG_QUERYENGINESTATUS: +0x00 NodeOrdinal, +0x04 EngineOrdinal, +0x08 EngineStatus (bit 0 = Responsive)
-        let w = p_args.cast::<u32>();
-        let node_ordinal = unsafe { core::ptr::read_unaligned(w.add(0).cast::<u32>()) };
-        let engine_ordinal = unsafe { core::ptr::read_unaligned(w.add(1).cast::<u32>()) };
-        let responsive = u32::from(
-            nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16).is_some(),
-        );
-        unsafe { *w.add(2) = responsive };
+        // SAFETY: p_args non-null; DXGKARG_QUERYENGINESTATUS is the
+        // pinned 12-byte mirror; read_unaligned is alignment-safe.
+        let mut arg = unsafe {
+            core::ptr::read_unaligned(
+                p_args.cast::<nv_win_abi::wddm_args::DxgkArgQueryEngineStatus>(),
+            )
+        };
+        let responsive =
+            nv_win_core::gpu::submit_model::lookup_ampere_node(arg.node_ordinal as u16).is_some();
+        arg.engine_status = if responsive {
+            nv_win_abi::wddm_args::ENGINESTATUS_RESPONSIVE
+        } else {
+            0
+        };
+        // SAFETY: same non-null pinned arg block as the read above.
+        unsafe {
+            core::ptr::write_unaligned(
+                p_args.cast::<nv_win_abi::wddm_args::DxgkArgQueryEngineStatus>(),
+                arg,
+            )
+        };
         klog::record(
             b"DdiQEng",
-            u64::from(node_ordinal),
-            u64::from(engine_ordinal),
+            u64::from(arg.node_ordinal),
+            u64::from(arg.engine_ordinal),
             u64::from(responsive),
             0,
         );
@@ -4447,16 +4461,38 @@ unsafe extern "system" fn dxgk_ddi_destroy_process(
     NtStatus::SUCCESS.raw()
 }
 
+/// `DxgkDdiGetRootPageTableSize`. IRQL: PASSIVE_LEVEL [D] (called
+/// only when `DXGK_GPUMMUCAPS::PageTableLevelCount` is two [D]; this
+/// adapter advertises 4, so dxgkrnl should never call it — the
+/// handler is contract-correct if it ever does).
 unsafe extern "system" fn dxgk_ddi_get_root_page_table_size(
     miniport_device_context: Pvoid,
-    args: *mut DxgkArgGetRootPageTableSize,
+    args: *mut nv_win_abi::wddm_args::DxgkArgGetRootPageTableSize,
 ) -> usize {
     if miniport_device_context.is_null() || args.is_null() {
         return 0x1000;
     }
-    let n_pte = unsafe { (*args).number_of_pte };
-    let sz = ((n_pte as usize).saturating_mul(8)).max(0x1000);
-    klog::record(b"RootPtSz", sz as u64, u64::from(n_pte), 0, 0);
+    // SAFETY: args non-null; pinned 8-byte mirror
+    // (nv_win_abi::wddm_args::DxgkArgGetRootPageTableSize [D]);
+    // read_unaligned is alignment-safe.
+    let mut arg = unsafe { core::ptr::read_unaligned(args) };
+    let n_pte = arg.number_of_pte as usize;
+    // Entries are 8 bytes in this driver's GMMU format [A]; the
+    // returned size must be a multiple of the GPU page size [D],
+    // so round up to a 0x1000 multiple (previous code returned
+    // n_pte*8 unrounded).
+    let raw = n_pte.saturating_mul(8);
+    let mut sz = raw.saturating_add(0xfff) & !0xfff_usize;
+    if sz == 0 {
+        sz = 0x1000;
+    }
+    // NumberOfPte is out: actual entries in a table of the returned
+    // size [D].
+    arg.number_of_pte = (sz / 8) as u32;
+    // SAFETY: same non-null pinned arg block as the read above;
+    // PhysicalAdapterIndex is written back unchanged.
+    unsafe { core::ptr::write_unaligned(args, arg) };
+    klog::record(b"RootPtSz", sz as u64, u64::from(n_pte as u32), 0, 0);
     sz
 }
 
@@ -6674,7 +6710,55 @@ unsafe extern "system" fn dxgk_ddi_set_pointer_shape(_adapter: Pvoid, args: Pvoi
     NtStatus::SUCCESS.raw()
 }
 
-unsafe extern "system" fn dxgk_ddi_collect_dbg_info(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
+/// `DxgkDdiCollectDbgInfo`. IRQL: PASSIVE_LEVEL [D] (undefined
+/// generally; TDR reasons 0x117/0x141 require PASSIVE + pageable).
+/// Writes a bounded fixed diagnostic record into the dxgkrnl-owned
+/// buffer (32 B max, clamped to BufferSize); pExtension is optional
+/// [D] and left untouched. No locks or waits are taken.
+unsafe extern "system" fn dxgk_ddi_collect_dbg_info(_adapter: Pvoid, args: Pvoid) -> NtStatusRaw {
+    if args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // SAFETY: args non-null; DXGKARG_COLLECTDBGINFO is the pinned
+    // 32-byte mirror; read_unaligned is alignment-safe.
+    let parsed = unsafe {
+        core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgCollectDbgInfo>())
+    };
+    static DBGINFO_CALLS: AtomicU64 = AtomicU64::new(0);
+    let call_no = DBGINFO_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+    let buf = parsed.buffer as *mut u8;
+    let cap = parsed.buffer_size.min(32);
+    let written = if buf.is_null() { 0 } else { cap };
+    if written > 0 {
+        // SAFETY: pBuffer is the dxgkrnl-owned report buffer [D];
+        // every write is clamped to BufferSize (<= 32 bytes total).
+        unsafe {
+            if written >= 8 {
+                core::ptr::write_unaligned(buf.cast::<u64>(), 0x4E56_4442_4731_3031_u64);
+            }
+            if written >= 16 {
+                core::ptr::write_unaligned(buf.add(8).cast::<u32>(), parsed.reason);
+                core::ptr::write_unaligned(buf.add(12).cast::<u32>(), 0);
+            }
+            if written >= 24 {
+                core::ptr::write_unaligned(buf.add(16).cast::<u64>(), parsed.buffer_size);
+            }
+            if written >= 32 {
+                core::ptr::write_unaligned(buf.add(24).cast::<u64>(), call_no);
+            }
+        }
+    }
+    static DBGINF_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let key = u64::from(parsed.reason) | (((written > 0) as u64) << 32);
+    record_if_changed(
+        &DBGINF_LAST,
+        b"KdDbgInf",
+        key,
+        u64::from(parsed.reason),
+        parsed.buffer_size,
+        written,
+        call_no,
+    );
     NtStatus::SUCCESS.raw()
 }
 
@@ -6720,11 +6804,47 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
     NtStatus::SUCCESS.raw()
 }
 
+/// `STATUS_GRAPHICS_NO_RECOMMENDED_VIDPN_TOPOLOGY`: documented name
+/// and semantics on the DxgkDdiRecommendVidPnTopology Learn page
+/// ("has no recommendation"; OS then uses hFallbackTopology);
+/// numeric value corroborated by public NTSTATUS mirrors
+/// (winapi docs.rs `ntstatus`, efmsoft error-code index).
+const STATUS_GRAPHICS_NO_RECOMMENDED_VIDPN_TOPOLOGY: NtStatusRaw = 0xC01E_031A_u32 as NtStatusRaw;
+
+/// `DxgkDdiRecommendVidPnTopology`. IRQL: PASSIVE_LEVEL [D]
+/// (pageable). We do not augment VidPN topologies (no DxgkCb topology
+/// building is wired), so the honest documented return is
+/// NO_RECOMMENDED, which makes dxgkrnl fall back to
+/// hFallbackTopology; the previous unconditional SUCCESS claimed an
+/// augmentation that never happened.
 unsafe extern "system" fn dxgk_ddi_recommend_vid_pn_topology(
     _adapter: Pvoid,
-    _args: Pvoid,
+    args: Pvoid,
 ) -> NtStatusRaw {
-    NtStatus::SUCCESS.raw()
+    if args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // SAFETY: args non-null; DXGKARG_RECOMMENDVIDPNTOPOLOGY is the
+    // pinned 24-byte mirror; read_unaligned is alignment-safe.
+    let parsed = unsafe {
+        core::ptr::read_unaligned(
+            args.cast::<nv_win_abi::wddm_args::DxgkArgRecommendVidPnTopology>(),
+        )
+    };
+    static RECVTOP_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let key = u64::from(parsed.vid_pn_source_id)
+        | ((parsed.request_reason as u64) << 32)
+        | ((parsed.fallback_topology != 0) as u64) << 56;
+    record_if_changed(
+        &RECVTOP_LAST,
+        b"KdRecTop",
+        key,
+        u64::from(parsed.vid_pn_source_id),
+        u64::from(parsed.request_reason),
+        u64::from(parsed.vid_pn != 0),
+        u64::from(parsed.fallback_topology != 0),
+    );
+    STATUS_GRAPHICS_NO_RECOMMENDED_VIDPN_TOPOLOGY
 }
 
 unsafe extern "system" fn dxgk_ddi_close_allocation(_device: Pvoid, _args: Pvoid) -> NtStatusRaw {
@@ -6825,7 +6945,43 @@ unsafe extern "system" fn dxgk_ddi_system_display_write(
 ) {
 }
 
-unsafe extern "system" fn dxgk_ddi_cancel_command(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
+/// `DxgkDdiCancelCommand`. IRQL: PASSIVE_LEVEL [D]. The scheduler
+/// calls this only because we advertise `CancelCommandAware` in
+/// `DXGK_VIDSCHCAPS`; returning any error bugchecks 0x119 [D], so
+/// SUCCESS is mandatory. Cleanup is honest-null: this KMD allocates
+/// no per-DMA-packet driver-private resources keyed by the cancelled
+/// buffer (submissions execute synchronously), so there is nothing
+/// to release — the change-only log is the evidence. Only the
+/// documented prefix offsets are read (full trailing layout OPEN:
+/// the Learn syntax omits the Flags member its hContext text names).
+unsafe extern "system" fn dxgk_ddi_cancel_command(_adapter: Pvoid, args: Pvoid) -> NtStatusRaw {
+    if args.is_null() {
+        return NtStatus::SUCCESS.raw();
+    }
+    // SAFETY: args non-null; prefix offsets pinned by the
+    // DXGKARG_CANCELCOMMAND syntax [D]; unaligned reads are safe.
+    let (hctx, dma_size, sub_start, sub_end, priv_size) = unsafe {
+        (
+            core::ptr::read_unaligned(args.cast::<u64>()),
+            core::ptr::read_unaligned(args.cast::<u8>().add(16).cast::<u32>()),
+            core::ptr::read_unaligned(args.cast::<u8>().add(20).cast::<u32>()),
+            core::ptr::read_unaligned(args.cast::<u8>().add(24).cast::<u32>()),
+            core::ptr::read_unaligned(args.cast::<u8>().add(40).cast::<u32>()),
+        )
+    };
+    static CANCEL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let key = (hctx != 0) as u64
+        | ((dma_size as u64) << 8)
+        | (((sub_end.saturating_sub(sub_start)) as u64) << 40);
+    record_if_changed(
+        &CANCEL_LAST,
+        b"KdCancel",
+        key,
+        u64::from(hctx != 0),
+        u64::from(dma_size),
+        u64::from(priv_size),
+        u64::from(sub_end.saturating_sub(sub_start)),
+    );
     NtStatus::SUCCESS.raw()
 }
 

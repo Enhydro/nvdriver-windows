@@ -33,19 +33,7 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_cancel_command",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_close_allocation",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_collect_dbg_info",
       "kind": "missing_irql_doc"
     },
     {
@@ -195,12 +183,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_get_root_page_table_size",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_get_scan_line",
       "kind": "missing_irql_doc"
     },
@@ -303,12 +285,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_query_engine_status",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_query_vid_pn_hw_capability",
       "kind": "missing_irql_doc"
     },
@@ -322,12 +298,6 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_recommend_monitor_modes",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_recommend_vid_pn_topology",
       "kind": "missing_irql_doc"
     },
     {
@@ -496,12 +466,6 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_system_display_enable",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_system_display_write",
       "kind": "missing_irql_doc"
     },
     {

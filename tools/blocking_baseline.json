@@ -3,23 +3,9 @@
     {
       "detail": "handler returns SUCCESS with no substantive calls",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_cancel_command",
-      "kind": "stub_success_no_signal",
-      "via": "dxgk_ddi_cancel_command"
-    },
-    {
-      "detail": "handler returns SUCCESS with no substantive calls",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_close_allocation",
       "kind": "stub_success_no_signal",
       "via": "dxgk_ddi_close_allocation"
-    },
-    {
-      "detail": "handler returns SUCCESS with no substantive calls",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_collect_dbg_info",
-      "kind": "stub_success_no_signal",
-      "via": "dxgk_ddi_collect_dbg_info"
     },
     {
       "detail": "handler returns SUCCESS with no substantive calls",
@@ -48,13 +34,6 @@
       "handler": "dxgk_ddi_patch",
       "kind": "stub_success_no_signal",
       "via": "dxgk_ddi_patch"
-    },
-    {
-      "detail": "handler returns SUCCESS with no substantive calls",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_recommend_vid_pn_topology",
-      "kind": "stub_success_no_signal",
-      "via": "dxgk_ddi_recommend_vid_pn_topology"
     },
     {
       "detail": "handler returns SUCCESS with no substantive calls",
