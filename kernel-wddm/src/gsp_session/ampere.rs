@@ -12,6 +12,7 @@
 use super::*;
 use crate::firmware::load_driver_store_named;
 use crate::ga10x_frts::{boot_err_code, stage_fwsec};
+use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
 use nv_win_core::gpu::ga10x_boot::{bootstrap, BootPlan, StagedUcode};
 use nv_win_core::gpu::ga10x_falcon_ctl::{self as fctl, GSP as FGSP};
 use nv_win_core::gpu::ga10x_gfw::{gfw_boot_complete, wpr2_up};
@@ -19,13 +20,12 @@ use nv_win_core::gpu::ga10x_wpr_meta::{
     self as wm, clamp_heap_to_prescrubbed, compute_layout, fw_heap_size, fw_heap_size_r570,
     read_hw_fb_inputs, LayoutInputs, WprMetaV1,
 };
-use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
+use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
+use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 use nv_win_core::hw_gate::{
     evaluate_gate, evaluate_gate5, Gate5Inputs, Gate5Stage as HwGate5Stage, GateDecision,
     GateInputs,
 };
-use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
-use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 
 const FN_GET_GSP_STATIC_INFO: u32 = 65;
 const FN_UNLOADING_GUEST_DRIVER: u32 = 47;
@@ -104,9 +104,11 @@ struct G5MutationPermit {
 impl G5MutationPermit {
     fn consult(stage: Gate5Selector) -> Self {
         let requested_stage = match stage {
-            Gate5Selector::Disabled => return Self {
-                decision: GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder),
-            },
+            Gate5Selector::Disabled => {
+                return Self {
+                    decision: GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder),
+                }
+            }
             Gate5Selector::RmOnly => HwGate5Stage::RmOnly,
             Gate5Selector::FullModeset => HwGate5Stage::FullModeset,
         };
@@ -125,7 +127,6 @@ impl G5MutationPermit {
             }),
         }
     }
-
 }
 
 /// Exact-token G5 selector dispatch. This has no executor by design: every

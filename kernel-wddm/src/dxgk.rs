@@ -4480,9 +4480,8 @@ unsafe extern "system" fn dxgk_ddi_render(h_context: Pvoid, args: Pvoid) -> NtSt
     // SAFETY: args non-null; DXGKARG_RENDER is the pinned 112-byte
     // mirror (nv_win_abi::wddm_args, offsets pDmaBuffer@+16/DmaSize@+24
     // asserted there [D]); read_unaligned is alignment-safe.
-    let parsed = unsafe {
-        core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgRender>())
-    };
+    let parsed =
+        unsafe { core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgRender>()) };
     let mut advanced = 0u64;
     if parsed.dma_buffer != 0 && parsed.dma_size >= 16 {
         let dma = parsed.dma_buffer as *mut u8;
