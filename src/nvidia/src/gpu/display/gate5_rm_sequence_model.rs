@@ -390,6 +390,127 @@ pub const fn is_gate5b_modeset_step(kind: StepKind) -> bool {
     matches!(gate_tier(kind), GateTier::Gate5bModeset)
 }
 
+/// How an RM wait for a step completes (executor classification).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RmWaitClass {
+    /// Synchronous GSP-RM control; returns when RM answers (or the KMD
+    /// RPC deadline fires — the call itself cannot be cancelled).
+    SynchronousControl,
+    /// RM may return `NVOS_STATUS_ERROR_RETRY` + `retryTimeMs`; the
+    /// executor sleeps that long and re-issues (bounded, see TrainState).
+    RetryAfterMs,
+    /// AUX transaction; defer replies retry inside the bound
+    /// (`EvoAuxBus`, `dp_evoadapter.cpp:1038-1110`).
+    AuxDeferRetry,
+}
+
+/// Per-step worst-case time budget for the KMD executor (additive,
+/// G5-3e). Values are executor POLICY bounds, grounded in open retry
+/// bounds (post-LT 200 ms timer; DP_CTRL retryTimeMs protocol; AUX
+/// defer retries) and capped below the KMD GSP poll ceiling
+/// (4 s, `kernel-wddm` POLL_LIMIT). They are not RM guarantees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepBudget {
+    pub worst_case_ms: u32,
+    pub wait_class: RmWaitClass,
+}
+
+/// Executor ceiling every budget must stay under (ms): the KMD GSP-RM
+/// poll limit is 4_000_000 us; keep one RPC inside it with margin.
+pub const MAX_STEP_BUDGET_MS: u32 = 4_000;
+/// Simple synchronous control budget.
+pub const BUDGET_SIMPLE_MS: u32 = 50;
+/// RM allocation budget (object creation on GSP).
+pub const BUDGET_ALLOC_MS: u32 = 1_000;
+/// State-changing RM control budget (assign/flush/power/monitor).
+pub const BUDGET_STATE_MS: u32 = 250;
+/// One DP_CTRL training attempt budget (RM-internal CR/EQ loops).
+pub const BUDGET_TRAIN_ATTEMPT_MS: u32 = 2_000;
+
+/// Worst-case budget + wait class for a step kind (exhaustive).
+pub const fn step_budget(kind: StepKind) -> StepBudget {
+    let (worst_case_ms, wait_class) = match kind {
+        StepKind::AllocDisplayCommon | StepKind::AllocNvc670Display => {
+            (BUDGET_ALLOC_MS, RmWaitClass::SynchronousControl)
+        }
+        StepKind::DpCtrlTrain | StepKind::RbDpCtrlDisableLinkConfig => {
+            (BUDGET_TRAIN_ATTEMPT_MS, RmWaitClass::RetryAfterMs)
+        }
+        StepKind::AuxSinkPowerD0 | StepKind::AuxPostLtAdjust | StepKind::RbAuxSinkPowerD3 => {
+            // Post-LT loop is bounded by the evidenced 200 ms timer.
+            let ms = if matches!(kind, StepKind::AuxPostLtAdjust) {
+                POST_LT_ADJ_REQ_TIMER_MS
+            } else {
+                150
+            };
+            (ms, RmWaitClass::AuxDeferRetry)
+        }
+        StepKind::AssignSor
+        | StepKind::SorFlushEnter
+        | StepKind::SorFlushExit
+        | StepKind::MainLinkPowerDown
+        | StepKind::MainLinkPowerUp
+        | StepKind::MonitorPowerOn
+        | StepKind::RbMonitorPowerOff
+        | StepKind::RbMainLinkPowerDown
+        | StepKind::RbSorFlushExit => (BUDGET_STATE_MS, RmWaitClass::SynchronousControl),
+        StepKind::GetNumHeads
+        | StepKind::GetSupported
+        | StepKind::GetAllHeadMask
+        | StepKind::DfpGetInfo
+        | StepKind::GetLinkConfigBaseline
+        | StepKind::GetActive
+        | StepKind::VerifyLinkConfig
+        | StepKind::DpAudioMuteEnable
+        | StepKind::DfpAudioDisable
+        | StepKind::NotifyLtStart
+        | StepKind::NotifyLtEnd
+        | StepKind::OdPacketGcpAvMuteEnable
+        | StepKind::OdPacketAviEnable
+        | StepKind::OdPacketGcpAvMuteDisable
+        | StepKind::ConfigureFec
+        | StepKind::DpConfigStream
+        | StepKind::DisarmLightweightSupervisor
+        | StepKind::RbOdPacketDisable
+        | StepKind::RbDpConfigStreamDisable => (BUDGET_SIMPLE_MS, RmWaitClass::SynchronousControl),
+    };
+    StepBudget {
+        worst_case_ms,
+        wait_class,
+    }
+}
+
+/// Saturating worst-case sum over the Gate5aRm steps present in `plan`.
+pub fn plan_gate5a_worst_case_ms(plan: &Plan) -> u32 {
+    let mut total: u32 = 0;
+    for s in plan.steps.iter().take(plan.len) {
+        if is_gate5a_rm_step(s.kind) {
+            total = total.saturating_add(step_budget(s.kind).worst_case_ms);
+        }
+    }
+    total
+}
+
+/// Verdict for an in-flight RM call that has taken `elapsed_ms`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HungVerdict {
+    WithinBudget,
+    /// Over budget: classify as failure, do NOT blindly retry a
+    /// synchronous control (it may still complete in RM); the executor
+    /// journals intent before issuing (KMD wiring design), so the safe
+    /// state is Held + rollback of the completed prefix.
+    OverBudgetSaturated,
+}
+
+/// Classify a call against its step budget (boundary: == budget is within).
+pub const fn classify_hung_call(kind: StepKind, elapsed_ms: u32) -> HungVerdict {
+    if elapsed_ms > step_budget(kind).worst_case_ms {
+        HungVerdict::OverBudgetSaturated
+    } else {
+        HungVerdict::WithinBudget
+    }
+}
+
 /// Optional planner switches (G5-3c, additive). Defaults preserve the
 /// pre-existing plan byte-for-byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -474,6 +595,14 @@ pub const DP_CMD_SKIP_HW_PROGRAMMING: u32 = 1 << 9;
 pub const DP_CMD_FALLBACK_CONFIG: u32 = 1 << 14;
 /// DP_CTRL `cmd` bit 15 `ENABLE_FEC` (`ctrl0073dp.h:508`).
 pub const DP_CMD_ENABLE_FEC: u32 = 1 << 15;
+/// DP_CTRL `cmd` bit 2 `DISABLE_DOWNSPREAD` (`ctrl0073dp.h:459`).
+pub const DP_CMD_DISABLE_DOWNSPREAD: u32 = 1 << 2;
+/// DP_CTRL `cmd` bit 8 `USE_DOWNSPREAD_SETTING_FORCE` (`ctrl0073dp.h:478`).
+pub const DP_CMD_USE_DOWNSPREAD_FORCE: u32 = 1 << 8;
+/// Post-LT adjustment bounds (`displayport.h:881-882`): at most 6 adjust
+/// requests, 200 ms total timer (`dp_connectorimpl.cpp:6995-7010`).
+pub const POST_LT_ADJ_REQ_LIMIT: u32 = 6;
+pub const POST_LT_ADJ_REQ_TIMER_MS: u32 = 200;
 /// DP_CTRL `err` bit 4 `CLOCK_RECOVERY` (`ctrl0073dp.h:554`).
 pub const DP_ERR_CLOCK_RECOVERY: u32 = 1 << 4;
 /// DP_CTRL `err` bit 5 `CHANNEL_EQUALIZATION` (`ctrl0073dp.h:557`).
@@ -1029,6 +1158,28 @@ pub fn dp_ctrl_words_full(
     fec_requested: bool,
     is_fallback: bool,
 ) -> Result<(u32, u32), PlanError> {
+    dp_ctrl_words_full_ds(
+        lane_count,
+        link_bw,
+        train_type,
+        fec_requested,
+        is_fallback,
+        false,
+    )
+}
+
+/// Full words with downspread control (OQ-9): when the GPU/sink does not
+/// support downspread, the sink disables it, or the regkey forces it,
+/// DPLib sets USE_DOWNSPREAD_SETTING=FORCE (bit 8) + DISABLE_DOWNSPREAD
+/// (bit 2) (`dp_evoadapter.cpp:1422-1427`).
+pub fn dp_ctrl_words_full_ds(
+    lane_count: u32,
+    link_bw: u32,
+    train_type: TrainType,
+    fec_requested: bool,
+    is_fallback: bool,
+    force_disable_downspread: bool,
+) -> Result<(u32, u32), PlanError> {
     let (mut cmd, data) = dp_ctrl_train_words(lane_count, link_bw)?;
     match train_type {
         TrainType::Normal => {}
@@ -1040,6 +1191,9 @@ pub fn dp_ctrl_words_full(
     }
     if is_fallback {
         cmd |= DP_CMD_FALLBACK_CONFIG;
+    }
+    if force_disable_downspread {
+        cmd |= DP_CMD_USE_DOWNSPREAD_FORCE | DP_CMD_DISABLE_DOWNSPREAD;
     }
     Ok((cmd, data))
 }
@@ -2252,6 +2406,62 @@ mod tests {
         for s in rb.steps.iter().take(rb.len) {
             assert_ne!(s.kind, StepKind::RbMainLinkPowerDown);
         }
+    }
+
+    #[test]
+    fn step_budget_table_bounds_and_hung_classification() {
+        for k in ALL_KINDS {
+            let b = step_budget(k);
+            assert!(b.worst_case_ms > 0, "{k:?}");
+            assert!(b.worst_case_ms <= MAX_STEP_BUDGET_MS, "{k:?}");
+        }
+        // Wait classes pinned for the retry-protocol steps.
+        assert_eq!(
+            step_budget(StepKind::DpCtrlTrain).wait_class,
+            RmWaitClass::RetryAfterMs
+        );
+        assert_eq!(
+            step_budget(StepKind::AuxSinkPowerD0).wait_class,
+            RmWaitClass::AuxDeferRetry
+        );
+        assert_eq!(
+            step_budget(StepKind::AuxPostLtAdjust).worst_case_ms,
+            POST_LT_ADJ_REQ_TIMER_MS
+        );
+        assert_eq!(
+            step_budget(StepKind::AssignSor).worst_case_ms,
+            BUDGET_STATE_MS
+        );
+        // Hand sum, GSP_RM good plan 5a steps:
+        // AssignSor250 + NotifyStart50 + DpCtrl2000 + NotifyEnd50
+        // + DpConfigStream50 + Verify50 = 2450.
+        let gsp = plan_sequence_with_options(&good_inputs(), &SequenceOptions::GSP_RM).unwrap();
+        assert_eq!(plan_gate5a_worst_case_ms(&gsp), 2450);
+        // Default (serializer) plan: main-link steps are 5b, sum unchanged.
+        let def = plan_sequence(&good_inputs()).unwrap();
+        assert_eq!(plan_gate5a_worst_case_ms(&def), 2450);
+        // Boundary: == budget within, budget+1 saturated.
+        assert_eq!(
+            classify_hung_call(StepKind::DpCtrlTrain, 2000),
+            HungVerdict::WithinBudget
+        );
+        assert_eq!(
+            classify_hung_call(StepKind::DpCtrlTrain, 2001),
+            HungVerdict::OverBudgetSaturated
+        );
+        assert_eq!(
+            classify_hung_call(StepKind::AssignSor, 0),
+            HungVerdict::WithinBudget
+        );
+        // Downspread force bits (OQ-9).
+        let (cmd, _) =
+            dp_ctrl_words_full_ds(4, 0x1e, TrainType::Normal, false, false, true).unwrap();
+        assert_ne!(cmd & DP_CMD_USE_DOWNSPREAD_FORCE, 0);
+        assert_ne!(cmd & DP_CMD_DISABLE_DOWNSPREAD, 0);
+        let (cmd2, _) =
+            dp_ctrl_words_full_ds(4, 0x1e, TrainType::Normal, false, false, false).unwrap();
+        assert_eq!(cmd2 & DP_CMD_USE_DOWNSPREAD_FORCE, 0);
+        assert_eq!(cmd2 & DP_CMD_DISABLE_DOWNSPREAD, 0);
     }
 
     #[test]
