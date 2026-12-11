@@ -15,9 +15,9 @@ Overall: **FAIL** (12/13 sections passing)
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
 | Docs Links | PASS | files=80 checked=341 broken=0 |
-| Klog Tags | PASS | unique=331 sites=420 violations=0 |
+| Klog Tags | PASS | unique=340 sites=433 violations=0 |
 | Generated Docs Freshness | FAIL | checked=10 stale=1 |
-| Model-to-KMD Wiring | PASS | models=39 wired=0 partial=15 unwired=24 |
+| Model-to-KMD Wiring | PASS | models=39 wired=1 partial=16 unwired=22 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
@@ -73,7 +73,7 @@ Status: **PASS** — files=80 checked=341 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=331 sites=420 violations=0
+Status: **PASS** — unique=340 sites=433 violations=0
 - long_tags (>8 bytes, warnings): 68
 - 8-byte-prefix collisions (warnings): 5
 - unresolved param-tag calls: 3
@@ -87,7 +87,7 @@ Status: **FAIL** — checked=10 stale=1
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** — models=39 wired=0 partial=15 unwired=24
+Status: **PASS** — models=39 wired=1 partial=16 unwired=22
 - child_model: PARTIAL coverage=25% call_sites=7
 - color_cursor_model: PARTIAL coverage=8% call_sites=9
 - dp_link_model: PARTIAL coverage=3% call_sites=3
@@ -95,10 +95,12 @@ Status: **PASS** — models=39 wired=0 partial=15 unwired=24
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=18% call_sites=3
 - head_readback: PARTIAL coverage=41% call_sites=36
+- hw_gate: WIRED coverage=80% call_sites=13
 - mpo_model: PARTIAL coverage=3% call_sites=1
 - mst_topology_model: PARTIAL coverage=6% call_sites=3
 - nvml_policy_model: PARTIAL coverage=3% call_sites=3
-- present_model: PARTIAL coverage=4% call_sites=1
+- power_lifecycle_model: PARTIAL coverage=26% call_sites=28
+- present_model: PARTIAL coverage=16% call_sites=13
 - submit_model: PARTIAL coverage=2% call_sites=3
 - telemetry: PARTIAL coverage=6% call_sites=3
 - vidpn_model: PARTIAL coverage=21% call_sites=9
