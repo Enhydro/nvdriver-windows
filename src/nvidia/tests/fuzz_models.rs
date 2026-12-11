@@ -6513,3 +6513,63 @@ fn fuzz_vblank_notify_random_op_sequences() {
     let second = run_once(0x9B1A_0005);
     assert_eq!(first, second, "vblank-notify replay must be deterministic");
 }
+
+#[test]
+fn fuzz_aux_train_random_plans_and_walks() {
+    use nv_win_core::gpu::display::dp_aux_train::{
+        audit_aux_only, dp_aux_train_sequence, encode_aux_plan, next_aux_fallback_from,
+        validate_aux_plan, AuxFallbackTarget, AuxTrainInputs,
+    };
+    use nv_win_core::gpu::display::dp_link_model::LinkRate;
+    use nv_win_core::gpu::display::dp_train_sequence::LinkCaps;
+
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let mut log = Vec::new();
+        let mut step = 0;
+        while step < 64 {
+            let rates = [LinkRate::Rbr, LinkRate::Hbr, LinkRate::Hbr2, LinkRate::Hbr3];
+            let rate = rates[rng.below(4)];
+            let lanes = [1u8, 2, 3, 4][rng.below(4)];
+            let pclk = [48_000u32, 148_500, 594_000, 800_000, 9_000_000][rng.below(5)];
+            let bpp = [18u32, 24, 30, 48][rng.below(4)];
+            let fec = rng.boolean();
+            let inputs = AuxTrainInputs {
+                pixel_clock_khz: pclk,
+                bpp,
+                caps: LinkCaps {
+                    max_rate: rate,
+                    max_lanes: lanes,
+                    fec,
+                },
+            };
+            match dp_aux_train_sequence(&inputs) {
+                Ok(plan) => {
+                    assert!(audit_aux_only(&plan));
+                    assert!(validate_aux_plan(&plan).is_ok());
+                    // Walk the fallback edges from a random pc: strictly
+                    // forward, always terminating at Abort.
+                    let mut pc = rng.below(plan.len + 2);
+                    let mut hops = 0u32;
+                    while let AuxFallbackTarget::Step(i) = next_aux_fallback_from(&plan, pc) {
+                        assert!(i > pc);
+                        pc = i;
+                        hops += 1;
+                        assert!(hops <= plan.len as u32 + 1);
+                    }
+                    let mut out = vec![0u8; rng.below(4096)];
+                    let n = encode_aux_plan(&plan, &mut out);
+                    assert!(n <= out.len());
+                    log.extend_from_slice(&out[..n]);
+                    log.push(plan.attempts);
+                }
+                Err(_) => log.push(0xEE),
+            }
+            step += 1;
+        }
+        log
+    };
+    let first = run_once(0xA0_0416);
+    let second = run_once(0xA0_0416);
+    assert_eq!(first, second, "aux-train replay must be deterministic");
+}

@@ -6,6 +6,7 @@ pub mod child_model;
 pub mod color_cursor_model;
 pub mod dcb;
 pub mod dp_aux;
+pub mod dp_aux_train;
 pub mod dp_link_model;
 pub mod dp_train_sequence;
 pub mod dwm_session_model;
