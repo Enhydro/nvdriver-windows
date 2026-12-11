@@ -407,8 +407,7 @@ fn fuzz_sequencer_command_and_mmu_pte() {
 /// overflow checks on) instead of returning `Err(INVALID_DATA)`.
 /// Minimal repro: 64-byte zero buffer, offset = `usize::MAX`.
 #[test]
-#[ignore = "known panic: P-Muse-5 follow-up (dcb owner)"]
-fn known_panic_dcb4x_huge_offset_overflow() {
+fn dcb4x_huge_offset_returns_err() {
     let vbios = vec![0u8; 64];
     let mut out = [DcbOutputEntry::empty(); MAX_DCB_OUTPUTS];
     let _ = parse_dcb4x(&vbios, usize::MAX, &mut out);
@@ -420,8 +419,7 @@ fn known_panic_dcb4x_huge_offset_overflow() {
 /// (panic with overflow checks on) instead of returning an error.
 /// Minimal repro: 64-byte zero buffer, rom offset 0, bit_addr MAX.
 #[test]
-#[ignore = "known panic: P-Muse-5 follow-up (ga10x_fwsec owner)"]
-fn known_panic_fwsec_huge_bit_addr_overflow() {
+fn fwsec_huge_bit_addr_returns_err() {
     let vbios = vec![0u8; 64];
     let _ = parse_fwsec(&vbios, 0, usize::MAX, false);
 }

@@ -65,8 +65,9 @@ pub fn parse_dcb4x(
     dcb_offset: usize,
     out: &mut [DcbOutputEntry; MAX_DCB_OUTPUTS],
 ) -> Result<usize, NvStatus> {
-    if dcb_offset + 23 > vbios.len() {
-        return Err(NvStatus::INVALID_DATA);
+    match dcb_offset.checked_add(23) {
+        Some(end) if end <= vbios.len() => {}
+        _ => return Err(NvStatus::INVALID_DATA),
     }
     let version = vbios[dcb_offset];
     if !(0x40..=0x43).contains(&version) {

@@ -70,11 +70,15 @@ fn u8_at(b: &[u8], o: usize) -> Result<u8, FwsecError> {
     b.get(o).copied().ok_or(FwsecError::Truncated)
 }
 fn u16_at(b: &[u8], o: usize) -> Result<u16, FwsecError> {
-    let s = b.get(o..o + 2).ok_or(FwsecError::Truncated)?;
+    let s = b
+        .get(o..o.checked_add(2).ok_or(FwsecError::Truncated)?)
+        .ok_or(FwsecError::Truncated)?;
     Ok(u16::from_le_bytes([s[0], s[1]]))
 }
 fn u32_at(b: &[u8], o: usize) -> Result<u32, FwsecError> {
-    let s = b.get(o..o + 4).ok_or(FwsecError::Truncated)?;
+    let s = b
+        .get(o..o.checked_add(4).ok_or(FwsecError::Truncated)?)
+        .ok_or(FwsecError::Truncated)?;
     Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
@@ -157,39 +161,51 @@ pub fn parse_fwsec(
     bit_addr: usize,
     debug: bool,
 ) -> Result<FwsecUcode, FwsecError> {
-    let header_size = usize::from(u8_at(vbios, bit_addr + 8)?);
-    let token_size = usize::from(u8_at(vbios, bit_addr + 9)?);
-    let entries = usize::from(u8_at(vbios, bit_addr + 10)?);
+    let hdr = bit_addr.checked_add(8).ok_or(FwsecError::NoFalconToken)?;
+    let header_size = usize::from(u8_at(vbios, hdr)?);
+    let token_size = usize::from(u8_at(
+        vbios,
+        hdr.checked_add(1).ok_or(FwsecError::NoFalconToken)?,
+    )?);
+    let entries = usize::from(u8_at(
+        vbios,
+        hdr.checked_add(2).ok_or(FwsecError::NoFalconToken)?,
+    )?);
     if token_size < 6 {
         return Err(FwsecError::NoFalconToken);
     }
     for t in 0..entries {
-        let tok = bit_addr + header_size + t * token_size;
+        let tok = bit_addr
+            .checked_add(header_size)
+            .and_then(|v| v.checked_add(t.checked_mul(token_size)?))
+            .ok_or(FwsecError::NoFalconToken)?;
         let (id, ver, size) = (
             u8_at(vbios, tok)?,
-            u8_at(vbios, tok + 1)?,
-            u16_at(vbios, tok + 2)?,
+            u8_at(vbios, tok.saturating_add(1))?,
+            u16_at(vbios, tok.saturating_add(2))?,
         );
         if id != BIT_TOKEN_FALCON_DATA || ver != 2 || size < 4 {
             continue;
         }
         let data_ptr = if token_size >= 8 {
-            u32_at(vbios, tok + 4)? as usize
+            u32_at(vbios, tok.saturating_add(4))? as usize
         } else {
-            usize::from(u16_at(vbios, tok + 4)?)
+            usize::from(u16_at(vbios, tok.saturating_add(4))?)
         };
-        let table = expansion_rom_offset + u32_at(vbios, data_ptr)? as usize;
+        let table = expansion_rom_offset.saturating_add(u32_at(vbios, data_ptr)? as usize);
         let (tver, ths, tes, tcount) = (
             u8_at(vbios, table)?,
-            usize::from(u8_at(vbios, table + 1)?),
-            usize::from(u8_at(vbios, table + 2)?),
-            usize::from(u8_at(vbios, table + 3)?),
+            usize::from(u8_at(vbios, table.saturating_add(1))?),
+            usize::from(u8_at(vbios, table.saturating_add(2))?),
+            usize::from(u8_at(vbios, table.saturating_add(3))?),
         );
         if tver != 1 || ths < 6 || tes < 6 {
             continue;
         }
         for e in 0..tcount {
-            let ent = table + ths + e * tes;
+            let ent = table
+                .saturating_add(ths)
+                .saturating_add(e.saturating_mul(tes));
             let app = u8_at(vbios, ent)?;
             let ok = app == APP_FIRMWARE_SEC_LIC
                 || (debug && app == APP_FWSEC_DBG)
@@ -197,7 +213,8 @@ pub fn parse_fwsec(
             if !ok {
                 continue;
             }
-            let desc = expansion_rom_offset + u32_at(vbios, ent + 2)? as usize;
+            let desc =
+                expansion_rom_offset.saturating_add(u32_at(vbios, ent.saturating_add(2))? as usize);
             let v_desc = u32_at(vbios, desc)?;
             if v_desc & 1 == 0 {
                 continue;

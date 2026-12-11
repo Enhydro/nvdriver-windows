@@ -63,22 +63,20 @@ multi-byte corruptions.
 - `gsp_sequencer::Command::decode` (random input plus every opcode
   arm) and `mmu::decode_pte` (all architectures, random bits/pages).
 
-## Known panics (ignored reproducers)
+## Panics found and fixed
 
-Two public decoders panic on near-`usize::MAX` offsets because they
-add the offset before bounds-checking (overflow checks on in both
-debug and the workspace release profile). They are recorded as
-`#[ignore]` tests with exact reproducers in `fuzz_decoders.rs` —
-run them with `cargo test -p nv-win-core --test fuzz_decoders -- --ignored`
-to confirm — and are routed to their owners rather than fixed here:
+The first run found two public decoders that panicked on near-`usize::MAX`
+offsets because they added the offset before bounds-checking. Both are fixed
+(checked/saturating arithmetic returning the module's existing error) and their
+reproducers now run as ordinary tests in `fuzz_decoders.rs`:
 
-| Decoder | Location | Minimal input | Failure |
+| Decoder | Minimal input | Former failure | Test |
 |---|---|---|---|
-| `dcb::parse_dcb4x` | `src/nvidia/src/gpu/display/dcb.rs:68` | 64-byte zero buffer, `dcb_offset = usize::MAX` | `attempt to add with overflow` (`dcb_offset + 23`) |
-| `ga10x_fwsec::parse_fwsec` | `src/nvidia/src/gpu/ga10x_fwsec.rs:160` | 64-byte zero buffer, `bit_addr = usize::MAX` | `attempt to add with overflow` (`bit_addr + 8`) |
+| `dcb::parse_dcb4x` | 64-byte zero buffer, `dcb_offset = usize::MAX` | `attempt to add with overflow` | `dcb4x_huge_offset_returns_err` |
+| `ga10x_fwsec::parse_fwsec` | 64-byte zero buffer, `bit_addr = usize::MAX` | `attempt to add with overflow` | `fwsec_huge_bit_addr_returns_err` |
 
-Fixing either is a one-line `checked_add` returning the module's
-existing error; un-ignore the corresponding test when done.
+Any future decoder panic should be added the same way: first as an
+`#[ignore = "known panic: ..."]` reproducer, then un-ignored with the fix.
 
 ## Design notes
 
