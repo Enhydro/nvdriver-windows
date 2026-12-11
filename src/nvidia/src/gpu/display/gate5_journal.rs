@@ -7,8 +7,8 @@
 //! outcome after. Because the intent lands first, a hang inside a
 //! step leaves exactly one unclosed intent — [`JournalDecode`]
 //! (offline, via `vm_evidence`) names that step from a dumped ring
-//! alone. Worst case per attempt is 57 entries (13 forward pairs,
-//! 15 undo pairs, 1 seal), inside the 64-entry cap.
+//! alone. Worst case per attempt is 61 entries (14 forward pairs,
+//! 16 undo pairs, 1 seal), inside the 64-entry cap.
 //!
 //! Evidence: `[A]` static format definition; host tests `[V]`.
 
@@ -31,10 +31,14 @@ pub const OFF_ELAPSED_MS: usize = 8;
 /// Offset of `detail` (u32 LE) within an entry.
 pub const OFF_DETAIL: usize = 12;
 
-/// Step-id space: forward indices 0..=12 (`ForwardStep::index` in
-/// `gate5_rollback_model`) and undo ids 16..=30 (`UndoStep::id`).
+/// Step-id space v2: forward indices 0..=13 (`ForwardStep::index`
+/// in `gate5_rollback_model`, RM-only order) and undo ids 16..=31
+/// (`UndoStep::id`). V1 dumps (forward 0..=12, undo 16..=30) decode
+/// structurally but forward-step meanings differ; dumps are
+/// per-attempt ephemeral evidence, so no cross-version compat is
+/// promised beyond the stable 16-byte entry layout/status codes.
 pub const fn step_id_valid(step_id: u16) -> bool {
-    step_id <= 12 || (step_id >= 16 && step_id <= 30)
+    step_id <= 13 || (step_id >= 16 && step_id <= 31)
 }
 
 /// Journal entry status. `Intent` is write-ahead: recorded BEFORE

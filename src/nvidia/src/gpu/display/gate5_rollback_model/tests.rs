@@ -11,7 +11,7 @@ fn idx(plan: &UndoPlan, step: UndoStep) -> usize {
 }
 
 #[test]
-fn full_plan_is_exactly_the_pinned_15_step_order() {
+fn full_plan_is_exactly_the_pinned_16_step_order() {
     let plan = plan_undo(full());
     let expected = [
         UndoStep::DisarmVblankChain,
@@ -25,6 +25,7 @@ fn full_plan_is_exactly_the_pinned_15_step_order() {
         UndoStep::FreeIsoCtxdma,
         UndoStep::FreeRootCaps,
         UndoStep::SorDpPowerDown,
+        UndoStep::ClearDpConfigStream,
         UndoStep::ClearLinkConfig,
         UndoStep::AuxPowerD3,
         UndoStep::ReturnGateDeny,
@@ -36,7 +37,7 @@ fn full_plan_is_exactly_the_pinned_15_step_order() {
         assert_eq!(plan.get(i), Some(expected[i]), "plan[{i}]");
         i += 1;
     }
-    assert_eq!(plan_budget_ms(&plan), 2235);
+    assert_eq!(plan_budget_ms(&plan), 2285);
     assert!(plan_budget_ms(&plan) < ROLLBACK_BUDGET_MS);
 }
 
@@ -48,18 +49,26 @@ fn prefix_masks_and_plan_lengths() {
     assert_eq!(prefix_mask(0), 0);
     assert_eq!(plan_undo(0).len, 1); // SealJournal only
     assert_eq!(plan_undo(0).get(0), Some(UndoStep::SealJournal));
-    // Through TrainLink (k=3): SorDp, Clear, AuxD3, Seal.
-    let p3 = plan_undo(prefix_mask(3));
-    assert_eq!(p3.len, 4);
-    assert!(!p3.contains(UndoStep::TeardownEvoChannels));
-    // Through HwGateAllow (k=9): no publish yet, so no blank/quiesce.
-    let p9 = plan_undo(prefix_mask(9));
-    assert!(!p9.contains(UndoStep::BlankHead));
-    assert!(!p9.contains(UndoStep::ProveQuiesce));
-    assert!(p9.contains(UndoStep::MaskInterrupts));
-    assert!(p9.contains(UndoStep::ReturnGateDeny));
-    // Through PublishCore (k=10): blank + quiesce appear.
-    let p10 = plan_undo(prefix_mask(10));
+    // Gate first (v2 order): prefix 1 is just the latch.
+    let p1 = plan_undo(prefix_mask(1));
+    assert_eq!(p1.len, 2); // ReturnGateDeny, SealJournal
+    assert!(p1.contains(UndoStep::ReturnGateDeny));
+    // Through SinkPowerD0 (k=4): FreeRoot, ClearLinkConfig, AuxD3,
+    // ReturnGateDeny, Seal. No training/stream teardown yet.
+    let p4 = plan_undo(prefix_mask(4));
+    assert_eq!(p4.len, 5);
+    assert!(!p4.contains(UndoStep::TeardownEvoChannels));
+    assert!(!p4.contains(UndoStep::SorDpPowerDown));
+    assert!(!p4.contains(UndoStep::ClearDpConfigStream));
+    // Through ArmNotifiers (k=10): no publish yet, no blank/quiesce.
+    let p10pre = plan_undo(prefix_mask(10));
+    assert!(!p10pre.contains(UndoStep::BlankHead));
+    assert!(!p10pre.contains(UndoStep::ProveQuiesce));
+    assert!(p10pre.contains(UndoStep::MaskInterrupts));
+    assert!(p10pre.contains(UndoStep::ReturnGateDeny));
+    assert!(p10pre.contains(UndoStep::ClearDpConfigStream));
+    // Through PublishCore (k=11): blank + quiesce appear.
+    let p10 = plan_undo(prefix_mask(11));
     assert!(p10.contains(UndoStep::BlankHead));
     assert!(p10.contains(UndoStep::ProveQuiesce));
     assert!(!p10.contains(UndoStep::DisarmVblankChain));
@@ -77,7 +86,7 @@ fn property_every_forward_failure_point_unwinds_clean() {
         assert_eq!(rep.held_mask, 0, "k={k}");
         assert_eq!(rep.leaked_mask, 0, "k={k}");
         // Gate latch taken iff HwGateAllow (index 8) completed.
-        assert_eq!(rep.gate_returns_deny, k > 8, "k={k}");
+        assert_eq!(rep.gate_returns_deny, k > 0, "k={k}");
         assert_eq!(rep.vblank_at_seal, 0, "k={k}");
         assert_eq!(
             rep.journal.sealed(),
@@ -112,6 +121,7 @@ fn property_every_undo_step_failure_never_frees_under_live_engine() {
         UndoStep::FreeIsoCtxdma,
         UndoStep::FreeRootCaps,
         UndoStep::SorDpPowerDown,
+        UndoStep::ClearDpConfigStream,
         UndoStep::ClearLinkConfig,
         UndoStep::AuxPowerD3,
     ];
@@ -170,7 +180,7 @@ fn property_every_undo_step_failure_never_frees_under_live_engine() {
 fn put_unconfirmed_requires_quiesce_before_teardown() {
     // Prefix through HwGateAllow; PublishCore PUT attempted, unconfirmed.
     let rep = simulate_rollback(
-        prefix_mask(9),
+        prefix_mask(10),
         Some(ForwardFailure::PutUnconfirmed),
         &RollbackConfig::clean(),
     );
@@ -182,7 +192,7 @@ fn put_unconfirmed_requires_quiesce_before_teardown() {
         fault: RollbackFault::QuiesceNeverProves,
         ..RollbackConfig::clean()
     };
-    let held = simulate_rollback(prefix_mask(9), Some(ForwardFailure::PutUnconfirmed), &cfg);
+    let held = simulate_rollback(prefix_mask(10), Some(ForwardFailure::PutUnconfirmed), &cfg);
     assert_eq!(held.terminal, Terminal::Held);
     assert_ne!(held.held_mask & Resource::EvoChannels.bit(), 0);
     assert_ne!(held.held_mask & Resource::SurfacePin.bit(), 0);
@@ -288,10 +298,10 @@ fn journal_write_ahead_bisects_hung_step_and_encoding_is_stable() {
 
 #[test]
 fn journal_worst_case_fits_cap_and_klog_fields_pack() {
-    // Full clean attempt: 13 fwd intents+outcomes, 15 undo pairs, seal.
+    // Full clean attempt: 14 fwd intents+outcomes, 16 undo pairs, seal.
     let rep = simulate_rollback(full(), None, &RollbackConfig::clean());
     assert!(rep.journal.total_written() <= JOURNAL_CAP as u32);
-    assert_eq!(rep.journal.total_written(), 57);
+    assert_eq!(rep.journal.total_written(), 61);
     let (a, b, c, d) = klog_fields(20, JournalStatus::Ok, 123, 0x1fff, 4900);
     assert_eq!(a, 20 | (1 << 16));
     assert_eq!((b, c, d), (123, 0x1fff, 4900));
@@ -329,7 +339,7 @@ fn interplay_tdr_stop_d3_surprise() {
         let p = plan_for_event(ev, full(), run, false);
         assert!(!p.bad_transition && !p.guest_restart_required, "{ev:?}");
         assert_eq!(p.lifecycle_after, LifecycleState::Stopping, "{ev:?}");
-        assert_eq!(p.undo.len, 15, "{ev:?}");
+        assert_eq!(p.undo.len, 16, "{ev:?}");
     }
     // D3 entry: only disarm/mask/blank prefix; holdings retained.
     let d3 = plan_for_event(ExternalEvent::PowerD3, full(), run, true);

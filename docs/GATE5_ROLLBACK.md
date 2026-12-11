@@ -4,34 +4,35 @@
 
 ## Forward Mutations Being Undone (`[A]`)
 
-**[A]** The forward sequence mirrors `first_modeset_model` plus `evo_bringup` (`advance_allocation` -> `arm_notifiers` -> `kick_interlocked` -> head arm). Each step acquires named holdings (`Resource` bits); rollback clears exactly the holdings the completed prefix took. **[A]**
+**[A]** The forward sequence is RM-only and G5-3-aligned (`gate5_rm_sequence_model` order plus `evo_bringup` allocation/publish/arm): the `hw_gate` decision comes **first**, RM root objects exist before link training, and the link steps are RM controls — `DP_CTRL` writes the sink link config itself, so there are no raw host AUX/DPCD writes to undo behind RM's back (journal step-id space **v2**; the 16-byte entry layout and undo ids 16..30 are unchanged, ids 13 and 31 are new — older dumps decode structurally but forward-step meanings differ, and dumps are per-attempt ephemeral evidence). Legacy names `AuxPowerD0`/`WriteLinkConfig`/`TrainLink` remain resolvable as associated-constant aliases (`SinkPowerD0`/`AssignSor`/`DpCtrlTrain`) so concurrent callers keep compiling. Each step acquires named holdings (`Resource` bits); rollback clears exactly the holdings the completed prefix took. **[A]**
 
 | # | Forward step | Holdings acquired |
 |---|---|---|
-| 0 | `AuxPowerD0` | AUX link power |
-| 1 | `WriteLinkConfig` | DPCD link config |
-| 2 | `TrainLink` | Trained link state |
-| 3 | `AllocRootCaps` | RM common + root caps objects |
-| 4 | `RegisterPushBuffers` | Registered Core/Window pushbuffer DMA |
-| 5 | `AllocChannels` | Core + Window EVO channels |
-| 6 | `AllocIsoResources` | ISO ctxdma, notifier DMA, pinned scanout surface |
-| 7 | `ArmNotifiers` | Armed channel notifiers |
-| 8 | `HwGateAllow` | `hw_gate` in-progress latch |
-| 9 | `PublishCore` | Core UPDATE published (PUT attempted) |
-| 10 | `PublishWindow` | Window UPDATE published |
-| 11 | `ArmHead` | Head armed in vblank chain, VSYNC IRQ on, flip queued |
-| 12 | `SetVisible` | Source visible |
+| 0 | `HwGateAllow` | `hw_gate` in-progress latch |
+| 1 | `AllocRootCaps` | RM common + root caps objects |
+| 2 | `AssignSor` | RM SOR assignment / link config |
+| 3 | `SinkPowerD0` | RM sink power (DP_CTRL sequencing) |
+| 4 | `DpCtrlTrain` | Trained link state |
+| 5 | `ConfigStream` | `DP_CONFIG_STREAM` (0x731362) stream params |
+| 6 | `RegisterPushBuffers` | Registered Core/Window pushbuffer DMA |
+| 7 | `AllocChannels` | Core + Window EVO channels |
+| 8 | `AllocIsoResources` | ISO ctxdma, notifier DMA, pinned scanout surface |
+| 9 | `ArmNotifiers` | Armed channel notifiers |
+| 10 | `PublishCore` | Core UPDATE published (PUT attempted) |
+| 11 | `PublishWindow` | Window UPDATE published |
+| 12 | `ArmHead` | Head armed in vblank chain, VSYNC IRQ on, flip queued |
+| 13 | `SetVisible` | Source visible |
 
 ## Exact Undo Order (`[A]`)
 
-**[A]** `plan_undo(completed)` emits the conditional prefix, then release tiers, then the gate/journal tail. The full-prefix plan is 15 steps; its per-step budgets sum to 2235 ms inside the shared 5000 ms `StopBudget`. **[A]**
+**[A]** `plan_undo(completed)` emits the conditional prefix, then release tiers, then the gate/journal tail. The full-prefix plan is 16 steps; its per-step budgets sum to 2285 ms inside the shared 5000 ms `StopBudget`. **[A]**
 
 | Order | Undo step | Budget | Class | Releases |
 |---|---|---|---|---|
-| 1 | `DisarmVblankChain` (iff step 11 ran) | 0 ms | local | head armed |
-| 2 | `MaskInterrupts` (iff step 7+ ran) | 10 ms | local | — |
-| 3 | `BlankHead` (iff step 9 ran) | 25 ms | bounded | visible |
-| 4 | `ProveQuiesce` (iff step 9 ran) | 250 ms | quiesce gate | — |
+| 1 | `DisarmVblankChain` (iff step 12 ran) | 0 ms | local | head armed |
+| 2 | `MaskInterrupts` (iff step 9+ ran) | 10 ms | local | — |
+| 3 | `BlankHead` (iff step 10 ran) | 25 ms | bounded | visible |
+| 4 | `ProveQuiesce` (iff step 10 ran) | 250 ms | quiesce gate | — |
 | 5 | `TeardownEvoChannels` | 750 ms | bounded | channels, notifiers armed, both published bits |
 | 6 | `UnregisterPushBuffers` | 400 ms | bounded | pushbuffers |
 | 7 | `FreeSurfacePin` | 100 ms | bounded | surface pin |
@@ -39,10 +40,11 @@
 | 9 | `FreeIsoCtxdma` | 100 ms | bounded | ISO ctxdma |
 | 10 | `FreeRootCaps` | 300 ms | bounded | root caps |
 | 11 | `SorDpPowerDown` | 100 ms | bounded | trained link |
-| 12 | `ClearLinkConfig` | 50 ms | bounded | link config |
-| 13 | `AuxPowerD3` | 50 ms | bounded | AUX power |
-| 14 | `ReturnGateDeny` (iff step 8 ran) | 0 ms | local | gate latch |
-| 15 | `SealJournal` | 0 ms | local | — (seals `Terminal`) |
+| 12 | `ClearDpConfigStream` (id 31) | 50 ms | bounded | stream config |
+| 13 | `ClearLinkConfig` | 50 ms | bounded | link config |
+| 14 | `AuxPowerD3` | 50 ms | bounded | AUX power |
+| 15 | `ReturnGateDeny` (iff step 0 ran) | 0 ms | local | gate latch |
+| 16 | `SealJournal` | 0 ms | local | — (seals `Terminal`) |
 
 **[A]** Ordering rationale, each link load-bearing: disarm before mask before blank, so once rollback starts no hardware vblank can emit a notify or complete a flip (the composed `VblankNotifyChain` fails `hardware_vblank` closed while disarmed, and software ticks never advance it). Blank + quiesce before channel teardown, because a PUT was attempted and `evo_bringup::teardown` refuses teardown without scanout quiescence. Channel teardown before the ISO frees — the one deviation from strict reverse-forward order: a live channel may still reference its ctxdma, notifier DMA, and pinned surface, so those frees wait for teardown, exactly as pushbuffer DMA waits in `evo_bringup::unwind` (channels, then DMA, then root/common). The link tail (SOR/DP power-down, config clear, AUX D3) runs last among GPU steps: cutting the link under a possibly-scanning head is never the first move. `ReturnGateDeny` and `SealJournal` are local CPU steps and run even after budget expiry or a held failure, so `hw_gate` is deny-by-default again and the journal always seals. **[A]**
 
@@ -53,7 +55,7 @@
 **[A]** Three fault shapes, one deterministic answer each: **[A]**
 
 - **Forward failure at step k** (`FailedAt`): step k never applied; rollback unwinds the completed prefix only. With no injected rollback fault this always ends `Clean` — resources fully unwound, gate (if taken) back to DENY. This is proven for all 14 prefix lengths (0..13 plus the completed run) in the property test. **[V]**
-- **Unconfirmed PUT** (`PutUnconfirmed` at step 9): the plan gains `BlankHead` + `ProveQuiesce` before teardown. If quiescence never proves, the terminal is `Held`: channels, pushbuffers, surface, notifier, ctxdma, and root stay pinned (nothing a live engine may touch is freed), the gate still returns to DENY, and release happens only via `release_after_confirmed_reset` after the platform proves engine/firmware reset destroyed the objects — the same contract as `evo_bringup`'s Held state. **[A]**
+- **Unconfirmed PUT** (`PutUnconfirmed` at step 10): the plan gains `BlankHead` + `ProveQuiesce` before teardown. If quiescence never proves, the terminal is `Held`: channels, pushbuffers, surface, notifier, ctxdma, and root stay pinned (nothing a live engine may touch is freed), the gate still returns to DENY, and release happens only via `release_after_confirmed_reset` after the platform proves engine/firmware reset destroyed the objects — the same contract as `evo_bringup`'s Held state. **[A]**
 - **Rollback-step failure**: `BlankHead` / `ProveQuiesce` / `TeardownEvoChannels` / `UnregisterPushBuffers` failures (including unverified pushbuffer retirement, the `ResetRequired` case) freeze every remaining holding as `Held`. Failures in the free/link tail leak only their own resource (`LeakedSafe`): the OS reclaims it at unload, and stop/remove + device-stack restart recovers the VM with no guest restart. Budget expiry behaves like the `StopBudget` phases it reuses: bounded steps skip (`SkippedBudget`, first skip recorded), local steps always run. **[A]**
 
 **[V]** The 4000-case seeded sweep asserts, for random prefixes/faults/budgets: journal seals to the terminal status, `vblank_at_seal == 0` (no stale notify after rollback, including with a flip queued at `ArmHead`), gate returns to DENY iff the latch was taken, held/leaked masks are disjoint subsets of the initial holdings, local steps are always `Ok`, and the no-fault/full-budget path always ends `Clean`. **[V]**
@@ -77,7 +79,7 @@
 
 ## Watchdog Journal: Bisecting a Hang From the Ring Alone (`[A]`)
 
-**[A]** The 16 KiB klog ring is overwritten in normal operation, so the gate-5 journal is structured state, not text: a 64-entry x 16-byte ring (1024 B) in nonpaged adapter context, implemented as the standalone pure ring in `gate5_journal` (the rollback model re-exports it). The discipline is write-ahead: an `Intent` entry is recorded **before** a step runs and its outcome (`Ok`/`Failed`/`SkippedBudget`/`SkippedDependency`/`Held`) after. A hang inside a step therefore leaves exactly one unclosed intent — `last_unclosed()` names the hung step, and everything before it is proven `Ok`. The final entry seals the attempt (`SealedClean`/`SealedLeaked`/`SealedHeld`) and makes the journal immutable (`record` refuses after sealing). Worst case per attempt is 57 entries (13 forward intent+outcome pairs, 15 undo pairs, seal), inside the 64-entry cap; older attempts wrap out, which is fine because the in-flight attempt is always the newest. `seq` is the ring-wide append counter (starts at 0, saturating); `elapsed_ms` is the attempt tick at record time; `detail` carries the completed-mask (rollback) or step-local payload. **[A]**
+**[A]** The 16 KiB klog ring is overwritten in normal operation, so the gate-5 journal is structured state, not text: a 64-entry x 16-byte ring (1024 B) in nonpaged adapter context, implemented as the standalone pure ring in `gate5_journal` (the rollback model re-exports it). The discipline is write-ahead: an `Intent` entry is recorded **before** a step runs and its outcome (`Ok`/`Failed`/`SkippedBudget`/`SkippedDependency`/`Held`) after. A hang inside a step therefore leaves exactly one unclosed intent — `last_unclosed()` names the hung step, and everything before it is proven `Ok`. The final entry seals the attempt (`SealedClean`/`SealedLeaked`/`SealedHeld`) and makes the journal immutable (`record` refuses after sealing). Worst case per attempt is 61 entries (14 forward intent+outcome pairs, 16 undo pairs, seal); step-id space is v2 (forward 0..13, undo 16..31), inside the 64-entry cap; older attempts wrap out, which is fine because the in-flight attempt is always the newest. `seq` is the ring-wide append counter (starts at 0, saturating); `elapsed_ms` is the attempt tick at record time; `detail` carries the completed-mask (rollback) or step-local payload. **[A]**
 
 ### Exact byte layout (`[A]`)
 
@@ -98,15 +100,15 @@
 
 ### Text mirror + vm_evidence hook (`[A]`)
 
-**[A]** Text klog stays change-only. Undo-step outcomes mirror as `G5Rb`, failures/holds as `G5Fail`, the seal as `G5Jnl`, and the four forward checkpoints (gate allow step 8, `PublishCore` 9, `ArmHead` 11, `SetVisible` 12) emit **both** an intent and an outcome `G5Jnl` record — intent-first in text too, so a hang bisects from the text ring alone when no binary dump exists. Fields pack as `a = step_id | status_code << 16`, `b = elapsed_ms`, `c = completed_mask`, `d = budget_remaining_ms` (`klog_fields`). Worst case is 23 records (14 undo outcomes + seal + 4x2 checkpoint records, ~1.2 KiB, ~7% of the ring) per attempt regardless of retries. `vm_evidence::decode` folds these into `g5_records`, `g5_failures`, `g5_last_step_id/status/elapsed_ms`, `g5_sealed_status`, and `g5_unclosed_step_id` (intent opens, matching outcome closes); `vm_evidence::decode_gate5_journal` decodes the binary dump. Nothing per-vblank, per-flip, or per-poll is ever recorded — quiesce polling records only its final outcome. **[A]**
+**[A]** Text klog stays change-only. Undo-step outcomes mirror as `G5Rb`, failures/holds as `G5Fail`, the seal as `G5Jnl`, and the four forward checkpoints (gate allow step 0, `PublishCore` 10, `ArmHead` 12, `SetVisible` 13) emit **both** an intent and an outcome `G5Jnl` record — intent-first in text too, so a hang bisects from the text ring alone when no binary dump exists. Fields pack as `a = step_id | status_code << 16`, `b = elapsed_ms`, `c = completed_mask`, `d = budget_remaining_ms` (`klog_fields`). Worst case is 24 records (15 undo outcomes + seal + 4x2 checkpoint records, ~1.25 KiB, ~8% of the ring) per attempt regardless of retries. `vm_evidence::decode` folds these into `g5_records`, `g5_failures`, `g5_last_step_id/status/elapsed_ms`, `g5_sealed_status`, and `g5_unclosed_step_id` (intent opens, matching outcome closes); `vm_evidence::decode_gate5_journal` decodes the binary dump. Nothing per-vblank, per-flip, or per-poll is ever recorded — quiesce polling records only its final outcome. **[A]**
 
 ### KMD wiring recipe (`[A]`)
 
 **[A]** For the KMD lead. Two write classes: **J** = binary journal append (plain store into the nonpaged ring; no file IO, no flush call needed — the store IS the durability point for a later dump/KDNET read), **T** = text `klog::record`. Rule: the J-intent for a step must be stored **before** the step's first hardware-touching instruction (MMIO write, RM/AUX RPC, publish PUT, IRQ enable). There are no exceptions for "read-only" forward steps 0-2: they mutate sink state. File flush happens only at seal and on `StopDevice` (PASSIVE_LEVEL, existing dump mechanism) — never inside a step. **[A]**
 
-**[A]** Forward sequence (step ids 0..12): for every step, J-intent(step) before, J-outcome(step, Ok/Failed) after. Additionally T-intent/T-outcome (`G5Jnl`, status Intent/Ok) around the four checkpoints only: step 8 `HwGateAllow` (intent before the gate latch is taken, outcome before any publish is planned), step 9 `PublishCore` (intent **before the PUT**, outcome after interlock readback), step 11 `ArmHead` (intent before enabling the VSYNC interrupt, outcome after the flip is queued), step 12 `SetVisible` (intent before visibility write, outcome after). On any forward failure: J-outcome(Failed) for the step, then enter rollback below. **[A]**
+**[A]** Forward sequence (step ids 0..13): for every step, J-intent(step) before, J-outcome(step, Ok/Failed) after. Additionally T-intent/T-outcome (`G5Jnl`, status Intent/Ok) around the four checkpoints only: step 0 `HwGateAllow` (intent before the gate latch is taken, outcome before any publish is planned), step 10 `PublishCore` (intent **before the PUT**, outcome after interlock readback), step 12 `ArmHead` (intent before enabling the VSYNC interrupt, outcome after the flip is queued), step 13 `SetVisible` (intent before visibility write, outcome after). On any forward failure: J-outcome(Failed) for the step, then enter rollback below. **[A]**
 
-**[A]** Rollback sequence (undo ids 16..30): for every undo step in plan order, J-intent(id) before, J-outcome(id, Ok/Failed/Skipped*/Held) after, plus T-outcome (`G5Rb`, or `G5Fail` when Failed/Held) after each. Flush-before-mutating highlights: J-intent(30 `SealJournal`) is itself local; the load-bearing ones are J-intent(20 `TeardownEvoChannels`) before the first channel-free RPC, J-intent(21 `UnregisterPushBuffers`) before unregister, J-intent(26 `SorDpPowerDown`) before SOR power-down. The disarm (16) and mask (17) intents must precede their MMIO writes so a hang there still bisects. Seal writes J(30, Sealed*) + T(`G5Jnl` seal) and then triggers the dump-file flush. **[A]**
+**[A]** Rollback sequence (undo ids 16..31): for every undo step in plan order, J-intent(id) before, J-outcome(id, Ok/Failed/Skipped*/Held) after, plus T-outcome (`G5Rb`, or `G5Fail` when Failed/Held) after each. Flush-before-mutating highlights: J-intent(30 `SealJournal`) is itself local; the load-bearing ones are J-intent(20 `TeardownEvoChannels`) before the first channel-free RPC, J-intent(21 `UnregisterPushBuffers`) before unregister, J-intent(26 `SorDpPowerDown`) before SOR power-down, J-intent(31 `ClearDpConfigStream`) before clearing the stream config. The disarm (16) and mask (17) intents must precede their MMIO writes so a hang there still bisects. Seal writes J(30, Sealed*) + T(`G5Jnl` seal) and then triggers the dump-file flush. **[A]**
 
 **[A]** Bisect from a captured text ring alone: last `G5Jnl` seal present => attempt finished (status in `a`); absent + `g5_unclosed_step_id` set => hung at that checkpoint step; absent + no unclosed checkpoint => hung inside a non-checkpoint step or rollback leg — the highest `G5Rb`/checkpoint outcome bounds it above, and the binary dump (or KDNET read of the ring) names it exactly. **[A]**
 
@@ -128,7 +130,7 @@
 **[A]** `kernel-wddm` is untouched here. For the KMD lead, in dependency order: **[A]**
 
 1. Add the 1024 B journal to adapter context; record intent before and outcome after every gate-5 forward/undo step, with the monotonic tick as `elapsed_ms`.
-2. Emit the change-only text records (`G5Rb`/`G5Jnl`/`G5Fail`) per the wiring recipe above via `klog_fields`: undo outcomes + seal always; forward checkpoints (steps 8/9/11/12) intent+outcome. Intents for non-checkpoint steps stay binary-only.
+2. Emit the change-only text records (`G5Rb`/`G5Jnl`/`G5Fail`) per the wiring recipe above via `klog_fields`: undo outcomes + seal always; forward checkpoints (steps 0/10/12/13) intent+outcome. Intents for non-checkpoint steps stay binary-only.
 3. Order the existing teardown paths to the pinned plan: disarm chain + mask interrupts before blank/teardown/frees in `StopDevice`, TDR reset, and D3 entry; prove quiescence (bounded notifier poll) before channel teardown after any PUT.
 4. Wire `plan_for_event` subsets into `DxgkDdiResetFromTimeout`/`RestartFromTimeout`, `StopDevice`/`RemoveDevice`, and `SetPowerState` D3/resume (resume with invalid saved head state = full rollback).
 5. Source `verified_pushbuffer_retirement` from the existing PB-retirement proof before unregistering; otherwise take the Held path.
@@ -136,7 +138,7 @@
 
 ## Verification (`[V]`)
 
-**[V]** Unit tests pin the exact 15-step full plan and its 2235 ms budget, subset plans per prefix, the all-failure-points property (every forward failure unwinds `Clean`, gate DENY iff latch taken, zero stale vblank), every undo-step failure disposition (`Held` freeze vs `LeakedSafe` leak), unconfirmed-PUT and unverified-retirement holds, budget-expiry skipping with local steps still sealing, lifecycle interplay rows, and determinism. The seeded sweep (4000 cases) re-asserts the invariants through the public API. Journal tests pin the golden 16-byte vector, status/step validation, malformed/truncated/gap accounting, wrap retention, and hang bisection; the journal fuzz sweep (2000 random-byte + 500 round-trip cases) and the `vm_evidence` G5 text-fold tests cover the decoder hook both ways. **[V]**
+**[V]** Unit tests pin the exact 16-step full plan and its 2285 ms budget, subset plans per prefix, the all-failure-points property (every forward failure unwinds `Clean`, gate DENY iff latch taken, zero stale vblank), every undo-step failure disposition (`Held` freeze vs `LeakedSafe` leak), unconfirmed-PUT and unverified-retirement holds, budget-expiry skipping with local steps still sealing, lifecycle interplay rows, and determinism. The seeded sweep (4000 cases) re-asserts the invariants through the public API. Journal tests pin the golden 16-byte vector, status/step validation, malformed/truncated/gap accounting, wrap retention, and hang bisection; the journal fuzz sweep (2000 random-byte + 500 round-trip cases) and the `vm_evidence` G5 text-fold tests cover the decoder hook both ways. **[V]**
 
 ## UNVERIFIED Items
 

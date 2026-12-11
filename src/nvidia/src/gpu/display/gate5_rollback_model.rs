@@ -43,24 +43,35 @@ pub const SURFACE_GPU_VA: u64 = 0x1000_2000;
 pub const SURFACE_PITCH_BYTES: u32 = 7680;
 /// Default total rollback budget: the shared stop-device budget.
 pub const ROLLBACK_BUDGET_MS: u64 = crate::gpu::stop_budget_model::STOP_BUDGET_MS;
-/// Max undo steps in one plan (full forward sequence unwinds in 15).
+/// Max undo steps in one plan (full forward sequence unwinds in 16).
 pub const MAX_UNDO_STEPS: usize = 20;
 /// Max recorded step outcomes in a report (plan + seal headroom).
 pub const MAX_REPORT_STEPS: usize = 24;
 
-/// Forward gate-5 mutations, in execution order. Indices are stable
-/// (bit positions in `completed_mask`, journal `step_id` space 0..12).
+/// Forward gate-5 mutations, in RM-only execution order (G5-3
+/// `gate5_rm_sequence_model` aligned; journal step-id space v2):
+/// the `hw_gate` decision (0) precedes every mutating step, RM root
+/// objects exist before link training (1 before 4), and steps 2-5
+/// are RM controls (`AssignSor`, sink power, `DP_CTRL` training,
+/// `DP_CONFIG_STREAM` 0x731362) — never raw host AUX/DPCD writes.
+/// Indices are bit positions in `completed_mask`, journal ids 0..13.
+///
+/// Compatibility aliases: `AuxPowerD0`, `WriteLinkConfig` and
+/// `TrainLink` remain resolvable as associated constants naming the
+/// RM steps that superseded the raw-AUX steps, so existing callers
+/// keep compiling; new code should use the RM names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForwardStep {
-    AuxPowerD0,
-    WriteLinkConfig,
-    TrainLink,
+    HwGateAllow,
     AllocRootCaps,
+    AssignSor,
+    SinkPowerD0,
+    DpCtrlTrain,
+    ConfigStream,
     RegisterPushBuffers,
     AllocChannels,
     AllocIsoResources,
     ArmNotifiers,
-    HwGateAllow,
     PublishCore,
     PublishWindow,
     ArmHead,
@@ -68,40 +79,54 @@ pub enum ForwardStep {
 }
 
 impl ForwardStep {
-    pub const COUNT: usize = 13;
+    /// Legacy alias: pre-v2 raw AUX power step, now the RM sink-power
+    /// control folded into `DP_CTRL` sequencing.
+    #[allow(non_upper_case_globals)]
+    pub const AuxPowerD0: Self = Self::SinkPowerD0;
+    /// Legacy alias: pre-v2 raw DPCD link-config write, now the RM
+    /// SOR assignment (`DP_CTRL` writes the sink config itself).
+    #[allow(non_upper_case_globals)]
+    pub const WriteLinkConfig: Self = Self::AssignSor;
+    /// Legacy alias for the RM `DP_CTRL` training step.
+    #[allow(non_upper_case_globals)]
+    pub const TrainLink: Self = Self::DpCtrlTrain;
+
+    pub const COUNT: usize = 14;
     pub const fn index(self) -> usize {
         match self {
-            Self::AuxPowerD0 => 0,
-            Self::WriteLinkConfig => 1,
-            Self::TrainLink => 2,
-            Self::AllocRootCaps => 3,
-            Self::RegisterPushBuffers => 4,
-            Self::AllocChannels => 5,
-            Self::AllocIsoResources => 6,
-            Self::ArmNotifiers => 7,
-            Self::HwGateAllow => 8,
-            Self::PublishCore => 9,
-            Self::PublishWindow => 10,
-            Self::ArmHead => 11,
-            Self::SetVisible => 12,
+            Self::HwGateAllow => 0,
+            Self::AllocRootCaps => 1,
+            Self::AssignSor => 2,
+            Self::SinkPowerD0 => 3,
+            Self::DpCtrlTrain => 4,
+            Self::ConfigStream => 5,
+            Self::RegisterPushBuffers => 6,
+            Self::AllocChannels => 7,
+            Self::AllocIsoResources => 8,
+            Self::ArmNotifiers => 9,
+            Self::PublishCore => 10,
+            Self::PublishWindow => 11,
+            Self::ArmHead => 12,
+            Self::SetVisible => 13,
         }
     }
 
     pub const fn from_index(idx: usize) -> Option<Self> {
         match idx {
-            0 => Some(Self::AuxPowerD0),
-            1 => Some(Self::WriteLinkConfig),
-            2 => Some(Self::TrainLink),
-            3 => Some(Self::AllocRootCaps),
-            4 => Some(Self::RegisterPushBuffers),
-            5 => Some(Self::AllocChannels),
-            6 => Some(Self::AllocIsoResources),
-            7 => Some(Self::ArmNotifiers),
-            8 => Some(Self::HwGateAllow),
-            9 => Some(Self::PublishCore),
-            10 => Some(Self::PublishWindow),
-            11 => Some(Self::ArmHead),
-            12 => Some(Self::SetVisible),
+            0 => Some(Self::HwGateAllow),
+            1 => Some(Self::AllocRootCaps),
+            2 => Some(Self::AssignSor),
+            3 => Some(Self::SinkPowerD0),
+            4 => Some(Self::DpCtrlTrain),
+            5 => Some(Self::ConfigStream),
+            6 => Some(Self::RegisterPushBuffers),
+            7 => Some(Self::AllocChannels),
+            8 => Some(Self::AllocIsoResources),
+            9 => Some(Self::ArmNotifiers),
+            10 => Some(Self::PublishCore),
+            11 => Some(Self::PublishWindow),
+            12 => Some(Self::ArmHead),
+            13 => Some(Self::SetVisible),
             _ => None,
         }
     }
@@ -113,9 +138,10 @@ impl ForwardStep {
     /// Resource holdings this step acquires (cleared by its undo step).
     pub const fn acquires(self) -> u32 {
         match self {
-            Self::AuxPowerD0 => Resource::AuxLinkPower.bit(),
-            Self::WriteLinkConfig => Resource::LinkConfig.bit(),
-            Self::TrainLink => Resource::TrainedLink.bit(),
+            Self::SinkPowerD0 => Resource::AuxLinkPower.bit(),
+            Self::AssignSor => Resource::LinkConfig.bit(),
+            Self::DpCtrlTrain => Resource::TrainedLink.bit(),
+            Self::ConfigStream => Resource::StreamConfig.bit(),
             Self::AllocRootCaps => Resource::RootCaps.bit(),
             Self::RegisterPushBuffers => Resource::PushBuffers.bit(),
             Self::AllocChannels => Resource::EvoChannels.bit(),
@@ -150,10 +176,12 @@ pub enum Resource {
     WindowPublished,
     HeadArmed,
     Visible,
+    /// `DP_CONFIG_STREAM` (0x731362) stream parameters.
+    StreamConfig,
 }
 
 impl Resource {
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 16;
     pub const fn bit(self) -> u32 {
         1u32 << self.index()
     }
@@ -174,6 +202,7 @@ impl Resource {
             Self::WindowPublished => 12,
             Self::HeadArmed => 13,
             Self::Visible => 14,
+            Self::StreamConfig => 15,
         }
     }
 }
@@ -207,6 +236,7 @@ pub enum UndoStep {
     FreeIsoCtxdma,
     FreeRootCaps,
     SorDpPowerDown,
+    ClearDpConfigStream,
     ClearLinkConfig,
     AuxPowerD3,
     ReturnGateDeny,
@@ -214,7 +244,7 @@ pub enum UndoStep {
 }
 
 impl UndoStep {
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 16;
 
     pub const fn id(self) -> u32 {
         match self {
@@ -229,6 +259,7 @@ impl UndoStep {
             Self::FreeIsoCtxdma => 24,
             Self::FreeRootCaps => 25,
             Self::SorDpPowerDown => 26,
+            Self::ClearDpConfigStream => 31,
             Self::ClearLinkConfig => 27,
             Self::AuxPowerD3 => 28,
             Self::ReturnGateDeny => 29,
@@ -236,8 +267,8 @@ impl UndoStep {
         }
     }
 
-    /// Per-step time bound in ms. Sum over the full 15-step plan is
-    /// 2235 ms, leaving headroom inside the 5000 ms total budget for
+    /// Per-step time bound in ms. Sum over the full 16-step plan is
+    /// 2285 ms, leaving headroom inside the 5000 ms total budget for
     /// one slow RPC leg (see `docs/GATE5_ROLLBACK.md` budget table).
     pub const fn budget_ms(self) -> u64 {
         match self {
@@ -252,6 +283,7 @@ impl UndoStep {
             Self::FreeIsoCtxdma => 100,
             Self::FreeRootCaps => 300,
             Self::SorDpPowerDown => 100,
+            Self::ClearDpConfigStream => 50,
             Self::ClearLinkConfig => 50,
             Self::AuxPowerD3 => 50,
             Self::ReturnGateDeny => 0,
@@ -298,6 +330,7 @@ impl UndoStep {
             Self::FreeIsoCtxdma => Resource::IsoCtxdma.bit(),
             Self::FreeRootCaps => Resource::RootCaps.bit(),
             Self::SorDpPowerDown => Resource::TrainedLink.bit(),
+            Self::ClearDpConfigStream => Resource::StreamConfig.bit(),
             Self::ClearLinkConfig => Resource::LinkConfig.bit(),
             Self::AuxPowerD3 => Resource::AuxLinkPower.bit(),
             Self::ReturnGateDeny => Resource::GateInProgress.bit(),
@@ -430,13 +463,16 @@ pub fn plan_undo(completed: u16) -> UndoPlan {
     if done(completed, ForwardStep::AllocRootCaps) {
         plan.push_new(UndoStep::FreeRootCaps);
     }
-    if done(completed, ForwardStep::TrainLink) {
+    if done(completed, ForwardStep::DpCtrlTrain) {
         plan.push_new(UndoStep::SorDpPowerDown);
     }
-    if done(completed, ForwardStep::WriteLinkConfig) {
+    if done(completed, ForwardStep::ConfigStream) {
+        plan.push_new(UndoStep::ClearDpConfigStream);
+    }
+    if done(completed, ForwardStep::AssignSor) {
         plan.push_new(UndoStep::ClearLinkConfig);
     }
-    if done(completed, ForwardStep::AuxPowerD0) {
+    if done(completed, ForwardStep::SinkPowerD0) {
         plan.push_new(UndoStep::AuxPowerD3);
     }
     if done(completed, ForwardStep::HwGateAllow) {
@@ -471,12 +507,12 @@ pub const KLOG_TAG_ROLLBACK: &[u8] = b"G5Rb";
 pub const KLOG_TAG_JOURNAL: &[u8] = b"G5Jnl";
 /// Proposed klog text tag for failure/hold records.
 pub const KLOG_TAG_FAILURE: &[u8] = b"G5Fail";
-/// Worst-case text klog records per attempt: 14 undo outcomes +
-/// 1 seal + 4 forward checkpoints x (intent + outcome) = 23. At the
+/// Worst-case text klog records per attempt: 15 undo outcomes +
+/// 1 seal + 4 forward checkpoints x (intent + outcome) = 24. At the
 /// `klog::record` line size (~52 B) that is ~1.2 KiB, ~7% of the
 /// 16 KiB ring. Checkpoint intents exist so a hang bisects from the
 /// text ring alone when the binary dump is unavailable.
-pub const MAX_KLOG_RECORDS: usize = 23;
+pub const MAX_KLOG_RECORDS: usize = 24;
 
 /// KMD `klog::record(tag, a, b, c, d)` field mapping for one journal
 /// event (change-only rule in `docs/GATE5_ROLLBACK.md`):
@@ -681,6 +717,7 @@ fn depends_on_quiesce(step: UndoStep) -> bool {
         step,
         UndoStep::TeardownEvoChannels
             | UndoStep::SorDpPowerDown
+            | UndoStep::ClearDpConfigStream
             | UndoStep::ClearLinkConfig
             | UndoStep::AuxPowerD3
     )
@@ -770,6 +807,7 @@ pub fn simulate_rollback(
             let phase = if matches!(
                 step,
                 UndoStep::SorDpPowerDown
+                    | UndoStep::ClearDpConfigStream
                     | UndoStep::ClearLinkConfig
                     | UndoStep::AuxPowerD3
                     | UndoStep::BlankHead

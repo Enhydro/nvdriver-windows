@@ -291,7 +291,6 @@ fn x2_g53_plan_issues_dp_config_stream_after_training() {
 /// riskiest mutations, the same inversion D9 reports for the first-modeset
 /// model, and it contradicts G5-3's rule that every mutating step is Gate5.
 #[test]
-#[ignore = "G5-7 X3: G5-6 forward order puts HwGateAllow (8) after mutating steps 0..=7"]
 fn x3_rollback_forward_order_decides_gate_before_first_mutation() {
     let gate = ForwardStep::HwGateAllow.index();
     for step in [
@@ -316,7 +315,6 @@ fn x3_rollback_forward_order_decides_gate_before_first_mutation() {
 /// allocating root/caps (step 3), so the rollback model's holdings and undo
 /// order describe a sequence the RM-sequence model forbids.
 #[test]
-#[ignore = "G5-7 X4: G5-6 trains the link (2) before RM root objects exist (3); G5-3 allocs first"]
 fn x4_rollback_order_allocates_rm_root_before_link_training() {
     let plan = plan_sequence(&rm_inputs()).expect("good inputs plan");
     let kinds: Vec<StepKind> = plan.steps[..plan.len].iter().map(|s| s.kind).collect();
@@ -393,7 +391,6 @@ fn x6_operator_gate_numbers_do_not_alias_across_models() {
 /// rollback model, so its undo path (`AuxPowerD3`, `ClearLinkConfig`) would
 /// also hit the sink behind RM's back.
 #[test]
-#[ignore = "G5-7 X7: G5-6 forward steps start with raw AUX power/DPCD writes; G5-3 is RM-only"]
 fn x7_rollback_forward_steps_have_no_raw_aux_writes() {
     for idx in 0..ForwardStep::COUNT {
         let step = ForwardStep::from_index(idx).unwrap();

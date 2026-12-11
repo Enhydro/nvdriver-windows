@@ -60,14 +60,14 @@ fn malformed_entries_rejected() {
     bad[OFF_STATUS] = 9;
     assert_eq!(decode_entry(&bad), None);
     let mut bad = buf;
-    bad[OFF_STEP_ID] = 13; // gap band 13..15 invalid
+    bad[OFF_STEP_ID] = 14; // gap band 14..15 invalid
     assert_eq!(decode_entry(&bad), None);
     let mut bad = buf;
-    bad[OFF_STEP_ID] = 31; // above undo id 30
+    bad[OFF_STEP_ID] = 32; // above undo id 31
     assert_eq!(decode_entry(&bad), None);
     assert_eq!(decode_entry(&buf[..15]), None);
-    assert!(step_id_valid(0) && step_id_valid(12) && step_id_valid(16) && step_id_valid(30));
-    assert!(!step_id_valid(13) && !step_id_valid(15) && !step_id_valid(31));
+    assert!(step_id_valid(0) && step_id_valid(13) && step_id_valid(16) && step_id_valid(31));
+    assert!(!step_id_valid(14) && !step_id_valid(15) && !step_id_valid(32));
 }
 
 #[test]
