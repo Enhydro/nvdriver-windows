@@ -29,6 +29,8 @@ Runs the local, offline-only parity scorecard:
 - ``tools/audit_evo_constants.py --json`` (``"ok": true`` enforced:
   EVO/display constants match open reference headers; skip-clean
   when the reference tree is absent)
+- ``tools/gen_inf_pci_ids.py --check --root <root> --json``
+  (``"ok": true`` enforced: zero INF/core PCI-ID drift or duplicates)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
@@ -476,6 +478,32 @@ def _check_evo_constants_audit(root: Path) -> Dict[str, object]:
     )
 
 
+def _inf_pci_ids_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed INF PCI-ID generation check."""
+    failures = report.get("check_failures", []) if isinstance(report, dict) else []
+    ok = exit_code == 0 and report.get("ok") is True
+    return _entry(
+        "inf_pci_ids", ok,
+        f"in_inf={report.get('in_inf_count')} in_core={report.get('in_core_count')} "
+        f"missing={len(report.get('missing_in_inf', []))} "
+        f"extra={len(report.get('extra_in_inf', []))}",
+        exit_code,
+        in_inf_count=report.get("in_inf_count"),
+        in_core_count=report.get("in_core_count"),
+        missing_count=len(report.get("missing_in_inf", [])),
+        extra_count=len(report.get("extra_in_inf", [])),
+        check_failure_count=len(failures),
+    )
+
+
+def _check_inf_pci_ids(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "inf_pci_ids",
+        "tools/gen_inf_pci_ids.py", _inf_pci_ids_check_entry,
+        extra_argv=["--check", "--root", str(root)],
+    )
+
+
 def _check_docs_links(root: Path) -> Dict[str, object]:
     try:
         proc = _run(
@@ -573,6 +601,7 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_klog_tags(repo),
         _check_generated_docs_freshness(repo),
         _check_evo_constants_audit(repo),
+        _check_inf_pci_ids(repo),
         _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
         # Recursion guard: the parity suite contains this runner's own
         # CLI test; the env guard makes it skip itself in nested runs.

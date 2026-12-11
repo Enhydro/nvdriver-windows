@@ -27,6 +27,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _docs_links_check_entry,
     _evo_constants_check_entry,
     _generated_docs_freshness_check_entry,
+    _inf_pci_ids_check_entry,
     _klog_tags_check_entry,
     _provenance_check_entry,
     _pure_rust_invariants_check_entry,
@@ -304,6 +305,30 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertEqual(entry["mismatch_count"], 1)
         self.assertFalse(_evo_constants_check_entry(passing, 1)["ok"])
 
+    def test_inf_pci_ids_entry_pass_and_fail(self):
+        passing = {
+            "ok": True,
+            "in_inf_count": 95,
+            "in_core_count": 95,
+            "missing_in_inf": [],
+            "extra_in_inf": [],
+            "check_failures": [],
+        }
+        entry = _inf_pci_ids_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "inf_pci_ids")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["missing_count"], 0)
+
+        failing = dict(
+            passing, ok=False,
+            missing_in_inf=["DEV_3000"],
+            check_failures=["core IDs missing from INF: ['DEV_3000']"],
+        )
+        entry = _inf_pci_ids_check_entry(failing, 1)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["missing_count"], 1)
+        self.assertFalse(_inf_pci_ids_check_entry(passing, 1)["ok"])
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -343,6 +368,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "klog_tags",
                 "generated_docs_freshness",
                 "evo_constants_audit",
+                "inf_pci_ids",
                 "pe_gate_tests",
                 "parity_tests",
                 "clean_room_tracked_files",

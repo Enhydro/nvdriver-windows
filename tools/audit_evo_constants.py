@@ -342,6 +342,70 @@ def _print_text_report(report: Dict[str, object]) -> None:
         print(f"  [UNRESOLVED] {entry['macro']} scan={entry['scan']} note={entry['note']}")
 
 
+def render_markdown(report: Dict[str, object]) -> str:
+    """Markdown audit summary for docs/EVO_CONSTANTS_AUDIT.md."""
+    lines = [
+        "# EVO Constants Audit",
+        "",
+        "Static cross-check by `tools/audit_evo_constants.py` against the "
+        "open reference headers. Evidence tag: `[A]` static mechanical "
+        "audit. Regenerate with: `python3 tools/audit_evo_constants.py "
+        "--write-doc docs/EVO_CONSTANTS_AUDIT.md`.",
+        "",
+    ]
+    if report.get("ref_missing"):
+        lines.append("Result: **SKIP (ref-missing)** — reference header tree not found.")
+        lines.append("")
+        return "\n".join(lines)
+    lines.append(
+        f"Result: **{'PASS' if report['ok'] else 'FAIL'}** — "
+        f"checked={report['checked']} matches={len(report['matches'])} "
+        f"mismatches={len(report['mismatches'])} unresolved={len(report['unresolved'])}"
+    )
+    lines.append("")
+    lines.append("## Mismatches")
+    lines.append("")
+    if report["mismatches"]:
+        lines.append("| Macro | Scan site | Ours | Header | Header site |")
+        lines.append("|---|---|---|---|---|")
+        for entry in report["mismatches"]:
+            scan, header = entry["scan"], entry["header"] or {}
+            lines.append(
+                f"| `{entry['macro']}` | `{scan.get('file')}:{scan.get('line')}` | "
+                f"{scan.get('value')} | {header.get('value')} | "
+                f"`{header.get('file')}:{header.get('line')}` |"
+            )
+    else:
+        lines.append("None — no real mismatches found.")
+    lines.append("")
+    lines.append("## Matches")
+    lines.append("")
+    lines.append("| Macro | Scan site | Value | Header site |")
+    lines.append("|---|---|---|---|")
+    for entry in report["matches"]:
+        scan, header = entry["scan"], entry["header"] or {}
+        lines.append(
+            f"| `{entry['macro']}` | `{scan.get('file')}:{scan.get('line')}` | "
+            f"{scan.get('value')} | `{header.get('file')}:{header.get('line')}` |"
+        )
+    lines.append("")
+    lines.append("## Unresolved")
+    lines.append("")
+    if report["unresolved"]:
+        lines.append("| Macro | Scan site | Note |")
+        lines.append("|---|---|---|")
+        for entry in report["unresolved"]:
+            scan = entry["scan"]
+            lines.append(
+                f"| `{entry['macro']}` | `{scan.get('file')}:{scan.get('line')}` | "
+                f"{str(entry['note']).replace('|', chr(92) + '|')} |"
+            )
+    else:
+        lines.append("None.")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Cross-check EVO/display constants against open reference headers."
@@ -350,16 +414,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--ref-root", default=None,
                         help="reference headers root (default: ~/nvdriver-ref/...)")
     parser.add_argument("--json", action="store_true", help="print JSON report")
+    parser.add_argument("--write-doc", metavar="PATH", default=None,
+                        help="write the Markdown audit summary to PATH")
     args = parser.parse_args(argv)
 
     report = audit_evo_constants(
         Path(args.root) if args.root else None,
         Path(args.ref_root) if args.ref_root else None,
     )
+    if args.write_doc:
+        out = Path(args.write_doc)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(render_markdown(report), encoding="utf-8")
     if args.json:
         print(json.dumps(report, indent=2))
-    else:
+    elif not args.write_doc:
         _print_text_report(report)
+    else:
+        print(f"wrote {args.write_doc}")
     return 0 if report["ok"] else 1
 
 
