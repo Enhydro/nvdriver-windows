@@ -448,7 +448,8 @@ fn full_ladder_e2e_happy_path_real_builders() {
     assert!(rep.aux_probe_ok);
     // G5-3 follow-up added NotifyLtStart/End around DpCtrlTrain: plan
     // grew 20 -> 22 steps, train index 13 -> 14 (legacy digest untouched).
-    assert_eq!(rep.rm_plan_len, 22);
+    // G5-3b then added DP_CONFIG_STREAM (0x731362) after training: 22 -> 23.
+    assert_eq!(rep.rm_plan_len, 23);
     assert_eq!(rep.rm_train_step_idx, Some(14));
     let trained = rep.trained.unwrap();
     assert_eq!((trained.rate, trained.lanes), (LinkRate::Hbr2, 1));
