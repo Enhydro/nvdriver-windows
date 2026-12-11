@@ -78,6 +78,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/DWM_SESSION_MODEL.md](docs/DWM_SESSION_MODEL.md) — DWM session hang audit: kernel notification truth table, first-stall simulation, ranked minimal fixes.
 - [docs/SETVIS_LOOP_ANALYSIS.md](docs/SETVIS_LOOP_ANALYSIS.md) — guest SetVidPnSourceVisibility(FALSE) retry-loop diagnosis: ranked causes, contract citations, and the one-run klog counters (SetVisC/D/E/I, QcsC, KdAddrGt/KdCommitR/KdUpdPath) that discriminate them.
 - [docs/UMD_HANG_AUDIT.md](docs/UMD_HANG_AUDIT.md) — UMD/INF-side explorer AppHang audit: GetScanLine nested-spinlock deadlock fix, PresentToHwQueue stub, deployment fragility, no-UMD INF recommendation.
+- [docs/CAPS_HANDSHAKE_AUDIT.md](docs/CAPS_HANDSHAKE_AUDIT.md) — caps-handshake audit of the explorer/DWM hang (KMD vs UMD caps, ranked hypotheses, minimal-honest caps proposal, kernel plan). Host-tested UMD fix included, not GPU-verified.
 - [docs/GATE1_RM_CONTROL_AUDIT.md](docs/GATE1_RM_CONTROL_AUDIT.md) — gate-1 (read-only) RM-control audit (`tools/audit_gate1_rm_controls.py`): every control reachable at gate 1 with open-header citation and READ-ONLY/MUTATING verdict; mutating controls stay behind gate 2+.
 - [docs/STOP_DEVICE_LATENCY.md](docs/STOP_DEVICE_LATENCY.md) — `DxgkDdiStopDevice`/RemoveDevice blocking-step census, ranked suspects for the ~9 min slow restart, and the bounded `StopBudget` + `KdStopP` phase tracing added to the stop path.
 
