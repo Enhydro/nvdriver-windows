@@ -1504,49 +1504,14 @@
       "file": "kernel-wddm/src/nt.rs",
       "kind": "assert",
       "text": "assert!(offset_of!(Irp, system_buffer) == 0x18);"
-    },
-    {
-      "file": "src/nvidia/src/gpu/display/evo_window.rs",
-      "kind": "index",
-      "text": "out[*cursor] = method_header(method);"
-    },
-    {
-      "file": "src/nvidia/src/gpu/display/evo_window.rs",
-      "kind": "index_overflow",
-      "text": "out[*cursor + 1] = value;"
-    },
-    {
-      "file": "src/nvidia/src/gpu/display/head_readback.rs",
-      "kind": "index",
-      "text": "entries[i] = ConnectorEntry {"
-    },
-    {
-      "file": "src/nvidia/src/gpu/display/head_readback.rs",
-      "kind": "index",
-      "text": "slot[i] = bytes[i];"
-    },
-    {
-      "file": "src/nvidia/src/gpu/display/head_readback.rs",
-      "kind": "index",
-      "text": "slot[i] = bytes[i];"
-    },
-    {
-      "file": "src/nvidia/src/gpu/display/scanout_plan.rs",
-      "kind": "copy_from_slice",
-      "text": "core_out.copy_from_slice(core);"
-    },
-    {
-      "file": "src/nvidia/src/gpu/display/scanout_plan.rs",
-      "kind": "copy_from_slice",
-      "text": "window_out.copy_from_slice(window);"
     }
   ],
   "totals": {
     "assert": 199,
-    "copy_from_slice": 2,
+    "copy_from_slice": 0,
     "expect": 0,
-    "index": 4,
-    "index_overflow": 1,
+    "index": 0,
+    "index_overflow": 0,
     "panic": 0,
     "slice": 0,
     "todo": 0,

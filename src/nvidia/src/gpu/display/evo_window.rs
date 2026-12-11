@@ -151,10 +151,14 @@ fn validate(surface: &XrgbSurface, out_words: usize, need: usize) -> Result<(), 
     Ok(())
 }
 
-fn put(out: &mut [u32], cursor: &mut usize, method: u32, value: u32) {
-    out[*cursor] = method_header(method);
-    out[*cursor + 1] = value;
+fn put(out: &mut [u32], cursor: &mut usize, method: u32, value: u32) -> Result<(), EncodeError> {
+    let pair = out
+        .get_mut(*cursor..*cursor + 2)
+        .ok_or(EncodeError::BufferTooSmall)?;
+    pair[0] = method_header(method);
+    pair[1] = value;
     *cursor += 2;
+    Ok(())
 }
 
 /// Encodes an Ampere/C6+ NvDisplay Window flip using context-DMA plus `address >> 8`.
@@ -174,36 +178,36 @@ pub fn encode_window_flip_pre_blackwell(
     }
     let pitch_units = surface.pitch_bytes >> PLANAR_PITCH_SHIFT;
     let mut n = 0;
-    put(out, &mut n, WIN_SET_CONTROL, surface.control);
+    put(out, &mut n, WIN_SET_CONTROL, surface.control)?;
     put(
         out,
         &mut n,
         WIN_SET_SIZE,
         ((surface.height as u32) << 16) | surface.width as u32,
-    );
+    )?;
     put(
         out,
         &mut n,
         WIN_SET_CROPPED_SIZE_IN,
         ((surface.crop_height as u32) << 16) | surface.crop_width as u32,
-    );
+    )?;
     put(
         out,
         &mut n,
         WIN_SET_SIZE_OUT,
         ((surface.output_height as u32) << 16) | surface.output_width as u32,
-    );
-    put(out, &mut n, WIN_SET_STORAGE, PITCH_STORAGE_C6_PLUS);
-    put(out, &mut n, WIN_SET_PARAMS, XRGB8888_NV_FORMAT);
-    put(out, &mut n, WIN_SET_PLANAR_STORAGE_0, pitch_units);
-    put(out, &mut n, WIN_SET_CTX_DMA_ISO_0, context_dma_iso);
+    )?;
+    put(out, &mut n, WIN_SET_STORAGE, PITCH_STORAGE_C6_PLUS)?;
+    put(out, &mut n, WIN_SET_PARAMS, XRGB8888_NV_FORMAT)?;
+    put(out, &mut n, WIN_SET_PLANAR_STORAGE_0, pitch_units)?;
+    put(out, &mut n, WIN_SET_CTX_DMA_ISO_0, context_dma_iso)?;
     put(
         out,
         &mut n,
         WIN_SET_OFFSET_ISO_0,
         (surface_address >> 8) as u32,
-    );
-    put(out, &mut n, NVC67E_UPDATE, surface.update_flags);
+    )?;
+    put(out, &mut n, NVC67E_UPDATE, surface.update_flags)?;
     Ok(n)
 }
 
@@ -263,41 +267,41 @@ pub(super) fn encode_ca_window(
         ),
     };
     let mut n = 0;
-    put(out, &mut n, WIN_SET_CONTROL, surface.control);
+    put(out, &mut n, WIN_SET_CONTROL, surface.control)?;
     put(
         out,
         &mut n,
         WIN_SET_SIZE,
         ((surface.height as u32) << 16) | surface.width as u32,
-    );
+    )?;
     put(
         out,
         &mut n,
         WIN_SET_CROPPED_SIZE_IN,
         ((surface.crop_height as u32) << 16) | surface.crop_width as u32,
-    );
+    )?;
     put(
         out,
         &mut n,
         WIN_SET_SIZE_OUT,
         ((surface.output_height as u32) << 16) | surface.output_width as u32,
-    );
-    put(out, &mut n, WIN_SET_STORAGE, storage);
-    put(out, &mut n, WIN_SET_PARAMS, XRGB8888_NV_FORMAT);
-    put(out, &mut n, WIN_SET_PLANAR_STORAGE_0, pitch_units);
+    )?;
+    put(out, &mut n, WIN_SET_STORAGE, storage)?;
+    put(out, &mut n, WIN_SET_PARAMS, XRGB8888_NV_FORMAT)?;
+    put(out, &mut n, WIN_SET_PLANAR_STORAGE_0, pitch_units)?;
     put(
         out,
         &mut n,
         CA7E_SET_SURFACE_ADDR_HI_ISO_0,
         (surface_address >> 32) as u32,
-    );
+    )?;
     put(
         out,
         &mut n,
         CA7E_SET_SURFACE_ADDR_LO_ISO_0,
         (surface_address as u32 & CA7E_ADDR_LO_MASK) | aperture | kind | CA7E_ADDR_PITCH_ENABLED,
-    );
-    put(out, &mut n, NVCA7E_UPDATE, surface.update_flags);
+    )?;
+    put(out, &mut n, NVCA7E_UPDATE, surface.update_flags)?;
     Ok(n)
 }
 
@@ -321,6 +325,23 @@ mod tests {
 
     fn hdr(method: u32) -> u32 {
         (1 << 18) | (method & 0xfffc)
+    }
+
+    #[test]
+    fn put_and_encode_fail_closed_on_short_buffer() {
+        // [V] A one-word buffer rejects the pair without advancing the cursor.
+        let mut out = [0u32; 1];
+        let mut cursor = 0usize;
+        assert_eq!(
+            put(&mut out, &mut cursor, 0x0308, 1),
+            Err(EncodeError::BufferTooSmall)
+        );
+        assert_eq!(cursor, 0);
+        let mut short = [0u32; 19];
+        assert_eq!(
+            encode_window_flip_pre_blackwell(&mut short, &sample(), 0xbeef_0001, 0x2_1234_5600),
+            Err(EncodeError::BufferTooSmall)
+        );
     }
 
     #[test]

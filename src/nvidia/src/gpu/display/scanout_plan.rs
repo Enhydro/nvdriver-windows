@@ -119,8 +119,12 @@ pub fn plan_scanout(
     let window_out = out_window
         .get_mut(..window_dwords)
         .ok_or(ScanoutPlanError::WindowBufferTooSmall)?;
-    core_out.copy_from_slice(core);
-    window_out.copy_from_slice(window);
+    for (dst, src) in core_out.iter_mut().zip(core.iter()) {
+        *dst = *src;
+    }
+    for (dst, src) in window_out.iter_mut().zip(window.iter()) {
+        *dst = *src;
+    }
     Ok(ScanoutPlan {
         core_dwords,
         window_dwords,
@@ -356,6 +360,28 @@ mod tests {
             .iter()
             .all(|&word| word == u32::MAX));
         assert_eq!(window[plan.window_dwords], u32::MAX);
+    }
+
+    #[test]
+    fn short_output_buffers_fail_closed_without_touching_them() {
+        // [V] Undersized caller buffers are rejected before any dword is copied.
+        let mode = mode(Generation::Ampere);
+        let mut surf = surface();
+        surf.gpu_va += 0x1000_0000;
+        let mut core = [u32::MAX; 39];
+        let mut window = [u32::MAX; 21];
+        assert_eq!(
+            plan_scanout(AMPERE, &mode, &surf, &mut core, &mut window),
+            Err(ScanoutPlanError::CoreBufferTooSmall)
+        );
+        assert!(core.iter().all(|&word| word == u32::MAX));
+        let mut core = [u32::MAX; 47];
+        let mut window = [u32::MAX; 19];
+        assert_eq!(
+            plan_scanout(AMPERE, &mode, &surf, &mut core, &mut window),
+            Err(ScanoutPlanError::WindowBufferTooSmall)
+        );
+        assert!(window.iter().all(|&word| word == u32::MAX));
     }
 
     #[test]

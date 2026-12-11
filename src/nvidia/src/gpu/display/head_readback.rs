@@ -111,10 +111,8 @@ fn write_u64_le(out: &mut [u8], off: usize, v: u64) -> bool {
         None => return false,
     };
     let bytes = v.to_le_bytes();
-    let mut i = 0;
-    while i < 8 {
-        slot[i] = bytes[i];
-        i += 1;
+    for (dst, src) in slot.iter_mut().zip(bytes.iter()) {
+        *dst = *src;
     }
     true
 }
@@ -237,18 +235,16 @@ pub fn decode_connector_data_reply(buf: &[u8]) -> Result<ConnectorDataReply, Rea
         conn_type: 0,
         location: 0,
     }; NV0073_CTRL_MAX_CONNECTORS];
-    let mut i = 0;
-    while i < count {
+    for (i, slot) in entries.iter_mut().take(count).enumerate() {
         let base = 20 + i * 12;
         let index = u32_at(buf, base).ok_or(ReadbackError::ShortBuffer)?;
         let ctype = u32_at(buf, base + 4).ok_or(ReadbackError::ShortBuffer)?;
         let loc = u32_at(buf, base + 8).ok_or(ReadbackError::ShortBuffer)?;
-        entries[i] = ConnectorEntry {
+        *slot = ConnectorEntry {
             index,
             conn_type: ctype,
             location: loc,
         };
-        i += 1;
     }
     let platform = u32_at(buf, 68).ok_or(ReadbackError::ShortBuffer)?;
     Ok(ConnectorDataReply {
@@ -759,6 +755,44 @@ mod tests {
         assert_eq!(
             decode_connector_data_reply(&bad[..20]),
             Err(ReadbackError::ShortBuffer)
+        );
+    }
+
+    #[test]
+    fn write_u64_le_and_connector_entries_fail_closed() {
+        // [V] Short/overflowing u64 stores report false and leave the buffer intact.
+        let mut short = [0xaau8; 7];
+        assert!(!write_u64_le(&mut short, 0, 1));
+        assert_eq!(short, [0xaau8; 7]);
+        assert!(!write_u64_le(&mut [0u8; 16], usize::MAX, 1));
+        let mut buf = [0u8; 16];
+        assert!(write_u64_le(&mut buf, 8, 0x0102_0304_0506_0708));
+        assert_eq!(&buf[8..], &0x0102_0304_0506_0708u64.to_le_bytes());
+
+        // [V] Connector entries decode in order; an over-max count is BadCount.
+        let mut reply = [0u8; SPECIFIC_CONNECTOR_DATA_SIZE];
+        write_u32_le(&mut reply, 16, 2);
+        write_u32_le(&mut reply, 20, 7);
+        write_u32_le(&mut reply, 24, 6);
+        write_u32_le(&mut reply, 28, 1);
+        write_u32_le(&mut reply, 32, 9);
+        write_u32_le(&mut reply, 36, 2);
+        write_u32_le(&mut reply, 40, 3);
+        let decoded = decode_connector_data_reply(&reply).unwrap();
+        assert_eq!(decoded.count, 2);
+        assert_eq!(
+            decoded.entries[0],
+            ConnectorEntry {
+                index: 7,
+                conn_type: 6,
+                location: 1,
+            }
+        );
+        assert_eq!(decoded.entries[1].index, 9);
+        write_u32_le(&mut reply, 16, (NV0073_CTRL_MAX_CONNECTORS + 1) as u32);
+        assert_eq!(
+            decode_connector_data_reply(&reply),
+            Err(ReadbackError::BadCount)
         );
     }
 
