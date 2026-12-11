@@ -48,6 +48,11 @@ pub const REC_BLEND_CONST: u16 = 34;
 pub const REC_DRAW_INSTANCED: u16 = 35;
 pub const REC_DRAW_INDEXED_INSTANCED: u16 = 36;
 pub const REC_DEPTH_BIAS: u16 = 37;
+pub const REC_CLEAR_RT_FLOAT: u16 = 38;
+pub const REC_CLEAR_DS_FLOAT: u16 = 39;
+pub const REC_RESOLVE: u16 = 40;
+pub const REC_GEN_MIPS: u16 = 41;
+pub const REC_DISPATCH: u16 = 42;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamError {
@@ -537,6 +542,74 @@ fn apply_record(
             let slope = read_f32(bytes, body + 4)?;
             let clamp = read_f32(bytes, body + 8)?;
             if !slope.is_finite() || !clamp.is_finite() || !(0.0..=1.0).contains(&clamp) {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_CLEAR_RT_FLOAT => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 36 || read_u32(bytes, body)? > 4 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_CLEAR_DS_FLOAT => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 24 {
+                return Err(StreamError::Corrupt);
+            }
+            let flags = *bytes.get(body + 16).ok_or(StreamError::Truncated)?;
+            let format = *bytes.get(body + 17).ok_or(StreamError::Truncated)?;
+            let depth = read_f32(bytes, body + 20)?;
+            if !matches!(flags, 1..=3)
+                || !matches!(format, 1..=3)
+                || (flags & 2 != 0 && format != 2)
+                || !depth.is_finite()
+            {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_RESOLVE => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 28 {
+                return Err(StreamError::Corrupt);
+            }
+            let samples = *bytes.get(body + 24).ok_or(StreamError::Truncated)?;
+            if !matches!(samples, 1 | 4) {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_GEN_MIPS => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 4 {
+                return Err(StreamError::Corrupt);
+            }
+            let levels = *bytes.get(body).ok_or(StreamError::Truncated)?;
+            if !(1..=4).contains(&levels) {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_DISPATCH => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 16 {
+                return Err(StreamError::Corrupt);
+            }
+            let gx = read_u32(bytes, body)? as u64;
+            let gy = read_u32(bytes, body + 4)? as u64;
+            let gz = read_u32(bytes, body + 8)? as u64;
+            let stride = read_u32(bytes, body + 12)?;
+            let groups = gx.checked_mul(gy).and_then(|n| n.checked_mul(gz));
+            if groups.is_none_or(|n| n > 64)
+                || (stride != 0 && (stride > 1024 || !stride.is_multiple_of(4)))
+            {
                 return Err(StreamError::Corrupt);
             }
         }

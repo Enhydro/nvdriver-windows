@@ -6,7 +6,7 @@ The buffer is fixed-capacity and does not allocate. The bytes are little-endian.
 
 ## Versions
 
-Version 1 is types 1 through 12. Version 2 adds types 13 through 37. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
+Version 1 is types 1 through 12. Version 2 adds types 13 through 42. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
 
 A decoder limited to version 1 rejects a version-2 header with `BadVersion`. If a version-1 header illegally contains a version-2 type, the decoder returns `Unsupported` and does not panic. A version-2 decoder accepts version-1 streams and version-2 streams. A header version above 2 is `BadVersion`.
 
@@ -58,6 +58,11 @@ Each record is a `u16` type, a `u16` payload length, then the payload. A truncat
 | 35 | draw instanced (v2) | `u32` vertices per instance, `u32` instance count, `u32` start vertex, `u32` start instance. Instance count must be 1 through 64. The vertex shader sees `start instance + i` as a finite float in `v2.x`. |
 | 36 | draw indexed instanced (v2) | `u32` indices per instance, `u32` instance count, `u32` start index, `i32` base vertex, `u32` start instance, `u8` topology (4 triangle list, 5 triangle strip), 3 bytes unused. Instance count must be 1 through 64. `index + base` that is negative or past the vertex buffer fails the draw. Odd strip triangles swap the first two vertices, same as record 32. |
 | 37 | depth bias (v2) | `i32` unit bias, `f32` slope, `f32` clamp. The offset is `bias / 16777216 + slope`, then limited to `[-clamp, clamp]`. Clamp must be finite and in 0..=1. A non-finite slope or clamp is rejected. The sum with the primitive depth is clamped to 0..=1 before the depth compare. |
+| 38 | clear render target float (v2) | `u32` format, `i32` x, `i32` y, `u32` width, `u32` height, 4 `f32` RGBA. Formats are 0 BGRA8 UNORM, 1 RGBA8 UNORM, 2 R8 UNORM, 3 RGBA8 SNORM, 4 BGRA8 sRGB with linear alpha. UNORM and SNORM use round-to-nearest-even. NaN is 0. SNORM maps -1 to -127 and 1 to 127. |
+| 39 | clear depth-stencil float (v2) | `i32` x, `i32` y, `u32` width, `u32` height, `u8` flags (1 depth, 2 stencil, 3 both), `u8` format (1 D16, 2 D24S8, 3 D32 float), `u8` stencil, 1 byte unused, `f32` depth. Depth must be finite and is clamped to 0..=1. Stencil is only legal on D24S8. |
+| 40 | resolve subresource (v2) | `i32` src x, `i32` src y, `u32` src width, `u32` src height, `i32` dst x, `i32` dst y, `u8` samples (1 copy, 4 box average of each 2x2), 3 bytes unused. A 4-sample resolve requires even source edges and a destination that does not overlap the source. The average uses round-to-nearest-even. |
+| 41 | generate mips (v2) | `u8` levels 1..=4, 3 bytes unused. The surface pitch must be tightly packed. Each level is a 2x2 box filter written after the previous level in the same caller buffer. |
+| 42 | dispatch (v2) | `u32` group count x, y, z, `u32` UAV stride (0 means raw bytes; otherwise a multiple of 4 and at most 1024). The product of the group counts is at most 64, and the product with the shader's thread-group size is at most 64. Stage 2 of record 25 binds the compute shader. |
 
 `refexec` rasterizes into the caller framebuffer only. A non-finite or huge coordinate does not panic and does not write outside that rectangle. The fill rule is top-left: a boundary pixel belongs to the triangle that walks that edge downward, or leftward when the edge is horizontal. Back-face culling uses the cull record. Depth, blend, and sampling above are **NOT-GPU-VERIFIED**.
 

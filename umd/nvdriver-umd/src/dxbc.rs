@@ -84,6 +84,21 @@ pub const OP_DCL_TEMPS: u16 = 104;
 pub const OP_DCL_INDEXABLE_TEMP: u16 = 105;
 pub const OP_DCL_GLOBAL_FLAGS: u16 = 106;
 pub const OP_RCP: u16 = 129;
+/// `D3D11_SB_OPCODE_DCL_THREAD_GROUP` in the public tokenized-format enumerator.
+pub const OP_DCL_THREAD_GROUP: u16 = 155;
+pub const OP_LD_RAW: u16 = 165;
+pub const OP_STORE_RAW: u16 = 166;
+pub const OP_LD_STRUCTURED: u16 = 167;
+pub const OP_STORE_STRUCTURED: u16 = 168;
+pub const OP_ATOMIC_AND: u16 = 169;
+pub const OP_ATOMIC_OR: u16 = 170;
+pub const OP_ATOMIC_XOR: u16 = 171;
+pub const OP_ATOMIC_IADD: u16 = 173;
+pub const OP_ATOMIC_UMAX: u16 = 176;
+pub const OP_ATOMIC_UMIN: u16 = 177;
+pub const OP_IMM_ATOMIC_IADD: u16 = 180;
+pub const OP_SYNC: u16 = 190;
+pub const KIND_UAV: u8 = 30;
 
 pub const KIND_TEMP: u8 = 0;
 pub const KIND_INPUT: u8 = 1;
@@ -422,6 +437,15 @@ fn decode_words(
                 inst.dst.index1 = dword(data, cur + 2)?;
                 cur += 3;
             }
+            Shape::Dims3 => {
+                if cur + 3 > end {
+                    return Err(DxbcError::Truncated);
+                }
+                inst.dst.index0 = dword(data, cur)?;
+                inst.dst.index1 = dword(data, cur + 1)?;
+                inst.aux = dword(data, cur + 2)?;
+                cur += 3;
+            }
             Shape::Ops { dests, srcs } => {
                 if dests >= 1 {
                     inst.dst = parse_operand(data, &mut cur, end, 0)?;
@@ -446,7 +470,7 @@ fn decode_words(
         if opcode == OP_DCL_RESOURCE {
             inst.aux = (token >> 11) & 0x1f;
         }
-        if opcode == OP_DCL_INPUT_PS {
+        if opcode == OP_DCL_INPUT_PS || opcode == OP_SYNC {
             inst.aux = (token >> 11) & 0xf;
         }
         let slot = out.get_mut(written).ok_or(DxbcError::Full)?;
@@ -466,6 +490,7 @@ enum Shape {
     Skip,
     Temps,
     Indexable,
+    Dims3,
     Ops { dests: u8, srcs: u8 },
 }
 
@@ -473,7 +498,8 @@ fn shape(op: u16) -> Shape {
     match op {
         OP_DCL_TEMPS => Shape::Temps,
         OP_DCL_INDEXABLE_TEMP => Shape::Indexable,
-        OP_RET | OP_NOP | OP_LOOP | OP_ENDLOOP | OP_ELSE | OP_ENDIF | OP_BREAK
+        OP_DCL_THREAD_GROUP => Shape::Dims3,
+        OP_RET | OP_NOP | OP_LOOP | OP_ENDLOOP | OP_ELSE | OP_ENDIF | OP_BREAK | OP_SYNC
         | OP_DCL_GLOBAL_FLAGS => Shape::Ops { dests: 0, srcs: 0 },
         OP_DISCARD | OP_IF | OP_BREAKC => Shape::Ops { dests: 0, srcs: 1 },
         OP_MOV | OP_SQRT | OP_RSQ | OP_RCP | OP_EXP | OP_LOG | OP_FRC | OP_ROUND_NE
@@ -487,7 +513,11 @@ fn shape(op: u16) -> Shape {
         OP_MAD | OP_MOVC => Shape::Ops { dests: 1, srcs: 3 },
         OP_IMUL => Shape::Ops { dests: 2, srcs: 2 },
         OP_SINCOS => Shape::Ops { dests: 2, srcs: 1 },
-        OP_LD => Shape::Ops { dests: 1, srcs: 2 },
+        OP_LD | OP_LD_RAW | OP_STORE_RAW | OP_ATOMIC_AND | OP_ATOMIC_OR | OP_ATOMIC_XOR
+        | OP_ATOMIC_IADD | OP_ATOMIC_UMAX | OP_ATOMIC_UMIN => Shape::Ops { dests: 1, srcs: 2 },
+        OP_LD_STRUCTURED | OP_STORE_STRUCTURED | OP_IMM_ATOMIC_IADD => {
+            Shape::Ops { dests: 1, srcs: 3 }
+        }
         OP_SAMPLE => Shape::Ops { dests: 1, srcs: 3 },
         OP_SAMPLE_L | OP_SAMPLE_B => Shape::Ops { dests: 1, srcs: 4 },
         OP_DCL_INPUT

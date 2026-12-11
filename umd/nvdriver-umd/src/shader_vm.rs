@@ -14,12 +14,15 @@ mod tests;
 
 use crate::dxbc::{
     Inst, Operand, KIND_CB, KIND_ICB, KIND_IMM32, KIND_INDEXABLE, KIND_INPUT, KIND_NULL,
-    KIND_OUTPUT, KIND_TEMP, OP_ADD, OP_AND, OP_BREAK, OP_BREAKC, OP_DISCARD, OP_DIV, OP_DP2,
-    OP_DP3, OP_DP4, OP_ELSE, OP_ENDIF, OP_ENDLOOP, OP_EQ, OP_EXP, OP_FRC, OP_FTOI, OP_FTOU, OP_GE,
-    OP_IADD, OP_IEQ, OP_IF, OP_IGE, OP_ILT, OP_IMUL, OP_INE, OP_ISHL, OP_ISHR, OP_ITOF, OP_LD,
-    OP_LOG, OP_LOOP, OP_LT, OP_MAD, OP_MAX, OP_MIN, OP_MOV, OP_MOVC, OP_MUL, OP_NE, OP_NOP, OP_NOT,
-    OP_OR, OP_RCP, OP_RET, OP_ROUND_NE, OP_ROUND_NI, OP_ROUND_PI, OP_ROUND_Z, OP_RSQ, OP_SAMPLE,
-    OP_SAMPLE_B, OP_SAMPLE_L, OP_SINCOS, OP_SQRT, OP_UGE, OP_ULT, OP_USHR, OP_UTOF, OP_XOR,
+    KIND_OUTPUT, KIND_TEMP, OP_ADD, OP_AND, OP_ATOMIC_AND, OP_ATOMIC_IADD, OP_ATOMIC_OR,
+    OP_ATOMIC_UMAX, OP_ATOMIC_UMIN, OP_ATOMIC_XOR, OP_BREAK, OP_BREAKC, OP_DCL_THREAD_GROUP,
+    OP_DISCARD, OP_DIV, OP_DP2, OP_DP3, OP_DP4, OP_ELSE, OP_ENDIF, OP_ENDLOOP, OP_EQ, OP_EXP,
+    OP_FRC, OP_FTOI, OP_FTOU, OP_GE, OP_IADD, OP_IEQ, OP_IF, OP_IGE, OP_ILT, OP_IMM_ATOMIC_IADD,
+    OP_IMUL, OP_INE, OP_ISHL, OP_ISHR, OP_ITOF, OP_LD, OP_LD_RAW, OP_LD_STRUCTURED, OP_LOG,
+    OP_LOOP, OP_LT, OP_MAD, OP_MAX, OP_MIN, OP_MOV, OP_MOVC, OP_MUL, OP_NE, OP_NOP, OP_NOT, OP_OR,
+    OP_RCP, OP_RET, OP_ROUND_NE, OP_ROUND_NI, OP_ROUND_PI, OP_ROUND_Z, OP_RSQ, OP_SAMPLE,
+    OP_SAMPLE_B, OP_SAMPLE_L, OP_SINCOS, OP_SQRT, OP_STORE_RAW, OP_STORE_STRUCTURED, OP_SYNC,
+    OP_UGE, OP_ULT, OP_USHR, OP_UTOF, OP_XOR,
 };
 use crate::refexec::sample;
 use crate::surface::Surface;
@@ -92,7 +95,8 @@ pub fn run(
             return Err(VmError::Unsupported);
         }
         match inst.op {
-            OP_NOP | 95 | 96 | 97 | 98 | 101 | 88 | 89 | 90 | 104 | 105 | 106 => {}
+            OP_NOP | 95 | 96 | 97 | 98 | 101 | 88 | 89 | 90 | 104 | 105 | 106
+            | OP_DCL_THREAD_GROUP => {}
             OP_MOV => unary(&inst, files, |v| v)?,
             OP_ADD => binary(&inst, files, |a, b| a + b)?,
             OP_MUL => binary(&inst, files, |a, b| a * b)?,
@@ -191,6 +195,186 @@ pub fn run(
         pc += 1;
     }
     Ok(Stop::Return)
+}
+
+/// One compute thread. `v0.xyz` and `v1.xyz` are the group-thread and group
+/// ids as raw unsigned bits. UAV loads, stores, and the atomic subset share
+/// `uav`. `stride` 0 selects raw byte addressing. A sync with a non-zero flag
+/// is a sequencing point in this sequential interpreter. **NOT-GPU-VERIFIED.**
+pub fn run_cs(
+    code: &[Inst],
+    mut budget: u32,
+    uav: &mut [u8],
+    stride: u32,
+    local: [u32; 3],
+    group: [u32; 3],
+) -> Result<(), VmError> {
+    let mut r = [[0f32; 4]; 8];
+    let mut v = [[0f32; 4]; 8];
+    let mut o = [[0f32; 4]; 8];
+    let mut x = [[0f32; 4]; 4];
+    for lane in 0..3 {
+        v[0][lane] = f32::from_bits(local[lane]);
+        v[1][lane] = f32::from_bits(group[lane]);
+    }
+    let mut files = Files {
+        r: &mut r,
+        v: &mut v,
+        o: &mut o,
+        cb: [&[], &[], &[], &[]],
+        icb: &[],
+        x: &mut x,
+    };
+    let mut pc = 0usize;
+    while pc < code.len() {
+        if budget == 0 {
+            return Err(VmError::Budget);
+        }
+        budget -= 1;
+        let inst = code[pc];
+        if inst.dst.flags & 2 != 0
+            || inst
+                .src
+                .iter()
+                .take(inst.src_n as usize)
+                .any(|src| src.flags & 2 != 0)
+        {
+            return Err(VmError::Unsupported);
+        }
+        match inst.op {
+            OP_NOP | OP_DCL_THREAD_GROUP | 95 | 96 | 97 | 98 | 101 | 88 | 89 | 90 | 104 | 105
+            | 106 => {}
+            OP_RET => return Ok(()),
+            OP_MOV => unary(&inst, &mut files, |value| value)?,
+            OP_ISHL => binary_bits(&inst, &mut files, |a, b| a.wrapping_shl(b))?,
+            OP_SYNC => {
+                if inst.aux == 0 || inst.aux > 0xf {
+                    return Err(VmError::Unsupported);
+                }
+            }
+            OP_LD_RAW => {
+                let addr = read_bits(&files, &inst.src[0], 0)?;
+                ld_raw(&inst, &mut files, uav, addr)?;
+            }
+            OP_STORE_RAW => {
+                let addr = read_bits(&files, &inst.src[0], 0)?;
+                store_raw(&inst, &files, uav, addr)?;
+            }
+            OP_LD_STRUCTURED => {
+                let base = structured_base(
+                    read_bits(&files, &inst.src[0], 0)?,
+                    read_bits(&files, &inst.src[1], 0)?,
+                    stride,
+                )?;
+                ld_raw(&inst, &mut files, uav, base)?;
+            }
+            OP_STORE_STRUCTURED => {
+                let base = structured_base(
+                    read_bits(&files, &inst.src[0], 0)?,
+                    read_bits(&files, &inst.src[1], 0)?,
+                    stride,
+                )?;
+                store_value(&inst, &files, uav, base, &inst.src[2])?;
+            }
+            OP_ATOMIC_AND => atomic(&inst, &files, uav, |old, src| old & src)?,
+            OP_ATOMIC_OR => atomic(&inst, &files, uav, |old, src| old | src)?,
+            OP_ATOMIC_XOR => atomic(&inst, &files, uav, |old, src| old ^ src)?,
+            OP_ATOMIC_IADD => atomic(&inst, &files, uav, |old, src| old.wrapping_add(src))?,
+            OP_ATOMIC_UMAX => atomic(&inst, &files, uav, |old, src| old.max(src))?,
+            OP_ATOMIC_UMIN => atomic(&inst, &files, uav, |old, src| old.min(src))?,
+            OP_IMM_ATOMIC_IADD => imm_atomic_iadd(&inst, &mut files, uav)?,
+            _ => return Err(VmError::Unsupported),
+        }
+        pc += 1;
+    }
+    Ok(())
+}
+
+fn structured_base(index: u32, byte_off: u32, stride: u32) -> Result<u32, VmError> {
+    if stride == 0 || stride > 1024 || !stride.is_multiple_of(4) || byte_off >= stride {
+        return Err(VmError::Unsupported);
+    }
+    index
+        .checked_mul(stride)
+        .and_then(|base| base.checked_add(byte_off))
+        .ok_or(VmError::Bounds)
+}
+
+fn uav_index(addr: u32, lane: usize) -> Result<usize, VmError> {
+    (addr as usize)
+        .checked_add(lane.saturating_mul(4))
+        .ok_or(VmError::Bounds)
+}
+
+fn load_u32(uav: &[u8], at: usize) -> Result<u32, VmError> {
+    let raw = uav.get(at..at + 4).ok_or(VmError::Bounds)?;
+    Ok(u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
+}
+
+fn store_u32(uav: &mut [u8], at: usize, value: u32) -> Result<(), VmError> {
+    let slot = uav.get_mut(at..at + 4).ok_or(VmError::Bounds)?;
+    slot.copy_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+fn ld_raw(inst: &Inst, files: &mut Files<'_>, uav: &[u8], addr: u32) -> Result<(), VmError> {
+    let mut out = [0u32; 4];
+    for lane in 0..4 {
+        if inst.dst.mask & (1 << lane) == 0 {
+            continue;
+        }
+        out[lane] = load_u32(uav, uav_index(addr, lane)?)?;
+    }
+    write_bits(files, &inst.dst, out)
+}
+
+fn store_raw(inst: &Inst, files: &Files<'_>, uav: &mut [u8], addr: u32) -> Result<(), VmError> {
+    store_value(inst, files, uav, addr, &inst.src[1])
+}
+
+fn store_value(
+    inst: &Inst,
+    files: &Files<'_>,
+    uav: &mut [u8],
+    addr: u32,
+    src: &crate::dxbc::Operand,
+) -> Result<(), VmError> {
+    for lane in 0..4 {
+        if inst.dst.mask & (1 << lane) == 0 {
+            continue;
+        }
+        let at = uav_index(addr, lane)?;
+        if uav.get(at..at + 4).is_none() {
+            return Err(VmError::Bounds);
+        }
+    }
+    for lane in 0..4 {
+        if inst.dst.mask & (1 << lane) == 0 {
+            continue;
+        }
+        store_u32(uav, uav_index(addr, lane)?, read_bits(files, src, lane)?)?;
+    }
+    Ok(())
+}
+
+fn atomic(
+    inst: &Inst,
+    files: &Files<'_>,
+    uav: &mut [u8],
+    op: impl Fn(u32, u32) -> u32,
+) -> Result<(), VmError> {
+    let at = uav_index(read_bits(files, &inst.src[0], 0)?, 0)?;
+    let old = load_u32(uav, at)?;
+    let src = read_bits(files, &inst.src[1], 0)?;
+    store_u32(uav, at, op(old, src))
+}
+
+fn imm_atomic_iadd(inst: &Inst, files: &mut Files<'_>, uav: &mut [u8]) -> Result<(), VmError> {
+    let at = uav_index(read_bits(files, &inst.src[1], 0)?, 0)?;
+    let old = load_u32(uav, at)?;
+    let src = read_bits(files, &inst.src[2], 0)?;
+    store_u32(uav, at, old.wrapping_add(src))?;
+    write_bits(files, &inst.dst, [old; 4])
 }
 
 fn cast_int(inst: &Inst, files: &mut Files<'_>, signed: bool) -> Result<(), VmError> {

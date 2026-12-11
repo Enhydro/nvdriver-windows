@@ -25,6 +25,10 @@ impl Prog {
         Self::stage(0, 5, 0)
     }
 
+    pub fn cs50() -> Self {
+        Self::stage(5, 5, 0)
+    }
+
     fn stage(kind: u32, major: u32, minor: u32) -> Self {
         let mut prog = Self { d: [0; 96], n: 2 };
         prog.d[0] = (kind << 16) | ((major & 0xf) << 4) | (minor & 0xf);
