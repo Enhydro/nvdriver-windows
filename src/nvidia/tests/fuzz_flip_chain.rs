@@ -16,14 +16,13 @@
 //! `present_model::ScanoutSession` and compares latch order/addresses.
 
 use nv_win_core::gpu::display::flip_chain_model::{
-    CompletionKind, DrainReason, FlipBatch, FlipChain, FlipCompletion, FlipOutcome, FlipSubmit,
-    FlipTiming, HardwareVblank, SyncMode,
+    CompletionKind, DrainReason, FlipChain, FlipChainBatch, FlipChainCompletion, FlipChainOutcome,
+    FlipSubmit, FlipTiming, HardwareVblank, SyncMode,
 };
 use nv_win_core::gpu::display::present_model::{
     FlipRequest, PresentFormat, PresentOp, ScanoutSession,
 };
 use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
-use nv_win_core::gpu::irq_demux_model::IrqWorkEvent;
 use std::collections::HashSet;
 
 const VAS: [u64; 4] = [0x1000_2000, 0x1008_2000, 0x1010_2000, 0x1018_2000];
@@ -51,7 +50,7 @@ fn backing(id: u64, va: u64) -> ScanoutBacking {
 }
 
 fn chain4() -> FlipChain {
-    let mut c = FlipChain::new(0, 0x100, 4, timing()).unwrap();
+    let mut c = FlipChain::new(0, 4, timing()).unwrap();
     for (i, va) in VAS.iter().enumerate() {
         c.register_buffer(i, backing(i as u64 + 1, *va)).unwrap();
         c.note_buffer_resident(i, true).unwrap();
@@ -78,15 +77,15 @@ impl Lcg {
 }
 
 fn collect(
-    batch: &FlipBatch,
+    batch: &FlipChainBatch,
     from_hardware: bool,
-    emitted: &mut Vec<FlipCompletion>,
+    emitted: &mut Vec<FlipChainCompletion>,
     log: &mut Vec<String>,
 ) {
     let mut i = 0;
     while i < batch.len {
         match batch.get(i) {
-            Some(FlipOutcome::Complete(done)) => {
+            Some(FlipChainOutcome::Complete(done)) => {
                 if !from_hardware {
                     assert_ne!(
                         done.kind,
@@ -96,11 +95,11 @@ fn collect(
                 }
                 log.push(format!(
                     "complete t={} b={} k={:?} ts={} a={:#x}",
-                    done.token, done.buffer, done.kind, done.ts, done.address
+                    done.token, done.buffer, done.kind, done.ts_ns, done.address
                 ));
                 emitted.push(done);
             }
-            Some(FlipOutcome::ProgramFlip {
+            Some(FlipChainOutcome::ProgramFlip {
                 token,
                 buffer,
                 address,
@@ -108,7 +107,7 @@ fn collect(
             }) => {
                 log.push(format!("program t={token} b={buffer} a={address:#x}"));
             }
-            Some(FlipOutcome::NotifyVsync { ts }) => {
+            Some(FlipChainOutcome::NotifyVsync { ts_ns: ts }) => {
                 log.push(format!("vsync ts={ts}"));
             }
             None => {}
@@ -122,7 +121,7 @@ fn run_seed(seed: u64, ops: usize) -> Vec<String> {
     let mut c = chain4();
     let mut log: Vec<String> = Vec::new();
     let mut issued: HashSet<u64> = HashSet::new();
-    let mut emitted: Vec<FlipCompletion> = Vec::new();
+    let mut emitted: Vec<FlipChainCompletion> = Vec::new();
     let mut submitted_ok: u64 = 0;
     let mut ok_hw: u64 = 0;
     let mut ts: u64 = 0;
@@ -167,15 +166,18 @@ fn run_seed(seed: u64, ops: usize) -> Vec<String> {
             60..=84 => {
                 ts += 1 + rng.below(1000);
                 let boundary = rng.below(3) != 0;
-                let irq = match rng.below(10) {
-                    0 => IrqWorkEvent::DisplayVblank,
-                    1 => IrqWorkEvent::DisplayHeadVblank { head: 1 },
-                    _ => IrqWorkEvent::DisplayHeadVblank { head: 0 },
+                // Proven address: usually the head flip's address
+                // (accepted proven event), sometimes a wrong one
+                // (rejected, no state change).
+                let proven_address = if rng.below(10) == 0 {
+                    c.next_latch_address().wrapping_add(0x1000)
+                } else {
+                    c.next_latch_address()
                 };
                 match c.on_hardware_vblank(HardwareVblank {
-                    ts,
+                    ts_ns: ts,
                     vsync_boundary: boundary,
-                    irq,
+                    proven_address,
                 }) {
                     Ok(batch) => {
                         ok_hw += 1;
@@ -236,7 +238,7 @@ fn run_seed(seed: u64, ops: usize) -> Vec<String> {
             emitted.len() as u64 + c.pending_len() as u64,
             "nothing lost: submitted == emitted + pending"
         );
-        assert_eq!(c.completed_fence(), prev, "fence == last emitted token");
+        assert_eq!(c.last_emitted_token(), prev, "fence == last emitted token");
         assert_eq!(c.query_current_fence(), prev);
         let counters = c.counters();
         assert_eq!(counters.submitted, submitted_ok);
@@ -244,7 +246,7 @@ fn run_seed(seed: u64, ops: usize) -> Vec<String> {
         assert_eq!(counters.cancelled, cancelled);
         assert_eq!(counters.superseded, superseded);
         assert_eq!(counters.hw_events, ok_hw);
-        assert_eq!(c.vblank_count() as u64, ok_hw);
+        assert_eq!(c.counters().hw_events, ok_hw);
     }
     log
 }
@@ -320,14 +322,14 @@ fn differential_vs_scanout_session_latch_order() {
     for ts in [100u64, 200] {
         let batch = c
             .on_hardware_vblank(HardwareVblank {
-                ts,
+                ts_ns: ts,
                 vsync_boundary: true,
-                irq: IrqWorkEvent::DisplayHeadVblank { head: 0 },
+                proven_address: c.next_latch_address(),
             })
             .unwrap();
         let mut i = 0;
         while i < batch.len {
-            if let Some(FlipOutcome::ProgramFlip { address, .. }) = batch.get(i) {
+            if let Some(FlipChainOutcome::ProgramFlip { address, .. }) = batch.get(i) {
                 chain_addrs.push(address);
             }
             i += 1;

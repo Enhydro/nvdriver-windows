@@ -1,7 +1,6 @@
 //! Tests for `flip_chain_model` (`[A]` vectors, no VM/H).
 use super::*;
 use crate::gpu::display::present_model::program_iso_params;
-use crate::gpu::irq_demux_model::IrqWorkEvent;
 
 const VA0: u64 = 0x1000_2000;
 const VA1: u64 = 0x1008_2000;
@@ -30,7 +29,7 @@ fn backing(id: u64, va: u64) -> ScanoutBacking {
 }
 
 fn chain3() -> FlipChain {
-    let mut c = FlipChain::new(0, 0x100, 3, timing()).unwrap();
+    let mut c = FlipChain::new(0, 3, timing()).unwrap();
     for (i, va) in [VA0, VA1, VA2].iter().enumerate() {
         c.register_buffer(i, backing(i as u64 + 1, *va)).unwrap();
         c.note_buffer_resident(i, true).unwrap();
@@ -51,19 +50,23 @@ fn submit(c: &mut FlipChain, buffer: usize, va: u64, sync: SyncMode) -> u64 {
 }
 
 fn hw(ts: u64, boundary: bool) -> HardwareVblank {
+    hw_at(ts, boundary, VA0)
+}
+
+fn hw_at(ts: u64, boundary: bool, proven_address: u64) -> HardwareVblank {
     HardwareVblank {
-        ts,
+        ts_ns: ts,
         vsync_boundary: boundary,
-        irq: IrqWorkEvent::DisplayHeadVblank { head: 0 },
+        proven_address,
     }
 }
 
-fn completions(batch: &FlipBatch) -> [(u64, CompletionKind); 8] {
+fn completions(batch: &FlipChainBatch) -> [(u64, CompletionKind); 8] {
     let mut out = [(0u64, CompletionKind::Cancelled); 8];
     let mut n = 0;
     let mut i = 0;
     while i < batch.len {
-        if let Some(FlipOutcome::Complete(done)) = batch.get(i) {
+        if let Some(FlipChainOutcome::Complete(done)) = batch.get(i) {
             if n < 8 {
                 out[n] = (done.token, done.kind);
                 n += 1;
@@ -104,31 +107,41 @@ fn vsync_locked_flips_complete_in_order_at_boundaries() {
 
     let b = c.on_hardware_vblank(hw(100, false)).unwrap();
     assert_eq!(completions(&b)[0].0, 0, "no completion off-boundary");
-    assert_eq!(c.completed_fence(), 0);
+    assert_eq!(c.last_emitted_token(), 0);
 
     let b = c.on_hardware_vblank(hw(200, true)).unwrap();
     assert_eq!(completions(&b)[0], (1, CompletionKind::Flipped));
-    assert_eq!(c.completed_fence(), 1);
+    assert_eq!(c.last_emitted_token(), 1);
     assert_eq!(c.programmed_buffer(), Some(0));
     assert_eq!(c.programmed_address(), VA0);
 
-    let b = c.on_hardware_vblank(hw(300, true)).unwrap();
+    let b = c.on_hardware_vblank(hw_at(300, true, VA1)).unwrap();
     assert_eq!(completions(&b)[0], (2, CompletionKind::Flipped));
-    assert_eq!(c.completed_fence(), 2);
+    assert_eq!(c.last_emitted_token(), 2);
     assert_eq!(c.programmed_buffer(), Some(1));
     assert_eq!(c.counters().flipped, 2);
     assert_eq!(c.counters().hw_events, 3);
-    assert_eq!(c.vblank_count(), 3);
+    assert_eq!(c.counters().hw_events, 3);
 }
 
 #[test]
-fn immediate_flip_completes_at_any_hardware_event() {
-    // [V] Immediate flips latch at the next hardware event even
-    // mid-frame; vsync-locked flips behind them keep FIFO order.
+fn immediate_submit_denied_until_advertised() {
+    // [V] M7: Immediate flips are modeled but denied — submit fails
+    // closed and stages nothing (gate 6 is VsyncLocked only).
     let mut c = chain3();
-    submit(&mut c, 0, VA0, SyncMode::Immediate);
-    let b = c.on_hardware_vblank(hw(50, false)).unwrap();
-    assert_eq!(completions(&b)[0], (1, CompletionKind::Flipped));
+    assert_eq!(
+        c.submit(FlipSubmit {
+            buffer: 0,
+            address: VA0,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::Immediate,
+        }),
+        Err(FlipChainError::ImmediateNotAdvertised)
+    );
+    assert_eq!(c.pending_len(), 0);
+    assert_eq!(c.next_token_id(), 1, "denied submit allocates nothing");
 }
 
 #[test]
@@ -139,18 +152,21 @@ fn no_completion_without_hardware_event() {
     let t1 = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
     let t2 = submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
     c.cancel(t2).unwrap();
-    assert_eq!(c.completed_fence(), 0);
+    assert_eq!(c.last_emitted_token(), 0);
     assert_eq!(c.counters().flipped, 0);
     assert_eq!(c.counters().cancelled, 0);
-    assert_eq!(c.token_state(t1), Some(TokenState::Queued));
-    assert_eq!(c.token_state(t2), Some(TokenState::CancelledPending));
+    assert_eq!(c.token_state(t1), Some(FlipChainTokenState::Queued));
+    assert_eq!(
+        c.token_state(t2),
+        Some(FlipChainTokenState::CancelledPending)
+    );
 
     // One boundary event: latch t1, then drain t2's cancellation.
     let b = c.on_hardware_vblank(hw(1000, true)).unwrap();
     let done = completions(&b);
     assert_eq!(done[0], (1, CompletionKind::Flipped));
     assert_eq!(done[1], (2, CompletionKind::Cancelled));
-    assert_eq!(c.completed_fence(), 2);
+    assert_eq!(c.last_emitted_token(), 2);
     assert_eq!(c.token_state(t1), None);
 }
 
@@ -174,37 +190,29 @@ fn cancel_supersede_head_of_line_order() {
 
 #[test]
 fn fake_events_rejected_without_state_change() {
-    // [V] Legacy display bit, wrong head, HPD, and backwards timestamps
-    // are not hardware vblanks for this chain: rejected, no counters
-    // advance (except the invalid-event tally), no latch.
+    // [V] An event whose proven_address does not match the queued head
+    // flip is not an accepted proven event for this chain: rejected
+    // with no state change. Backwards timestamps likewise.
     let mut c = chain3();
-    submit(&mut c, 0, VA0, SyncMode::Immediate);
-    for irq in [
-        IrqWorkEvent::DisplayVblank,
-        IrqWorkEvent::DisplayHeadVblank { head: 1 },
-        IrqWorkEvent::DisplayHpd,
-        IrqWorkEvent::TimerRollover,
-    ] {
+    submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    for addr in [VA1, VA2, 0] {
         assert_eq!(
-            c.on_hardware_vblank(HardwareVblank {
-                ts: 100,
-                vsync_boundary: true,
-                irq,
-            }),
+            c.on_hardware_vblank(hw_at(100, true, addr)),
             Err(FlipChainError::NotHardwareVblank)
         );
     }
-    assert_eq!(c.counters().invalid_events, 4);
-    assert_eq!(c.vblank_count(), 0);
-    assert_eq!(c.completed_fence(), 0);
+    assert_eq!(c.counters().invalid_events, 3);
+    assert_eq!(c.counters().hw_events, 0);
+    assert_eq!(c.last_emitted_token(), 0);
+    assert_eq!(c.pending_len(), 1);
 
     c.on_hardware_vblank(hw(500, true)).unwrap();
     assert_eq!(
         c.on_hardware_vblank(hw(499, true)),
         Err(FlipChainError::NonMonotonicTimestamp)
     );
-    assert_eq!(c.vblank_count(), 1);
-    assert_eq!(c.completed_fence(), 1);
+    assert_eq!(c.counters().hw_events, 1);
+    assert_eq!(c.last_emitted_token(), 1);
 }
 
 #[test]
@@ -212,7 +220,7 @@ fn buffer_reuse_rules() {
     // [V] In-flight and on-screen buffers refuse submits; the previous
     // on-screen buffer frees when the next flip latches.
     let mut c = chain3();
-    submit(&mut c, 0, VA0, SyncMode::Immediate);
+    submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
     assert_eq!(
         c.submit(FlipSubmit {
             buffer: 0,
@@ -220,11 +228,11 @@ fn buffer_reuse_rules() {
             segment: 1,
             pitch_bytes: PITCH,
             format: PresentFormat::X8R8G8B8,
-            sync: SyncMode::Immediate,
+            sync: SyncMode::VsyncLocked,
         }),
         Err(FlipChainError::BufferInUse)
     );
-    c.on_hardware_vblank(hw(10, false)).unwrap();
+    c.on_hardware_vblank(hw(10, true)).unwrap();
     assert_eq!(
         c.submit(FlipSubmit {
             buffer: 0,
@@ -232,21 +240,21 @@ fn buffer_reuse_rules() {
             segment: 1,
             pitch_bytes: PITCH,
             format: PresentFormat::X8R8G8B8,
-            sync: SyncMode::Immediate,
+            sync: SyncMode::VsyncLocked,
         }),
         Err(FlipChainError::BufferOnScreen)
     );
-    submit(&mut c, 1, VA1, SyncMode::Immediate);
-    c.on_hardware_vblank(hw(20, false)).unwrap();
+    submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    c.on_hardware_vblank(hw_at(20, true, VA1)).unwrap();
     // Buffer 0 is free again now.
-    submit(&mut c, 0, VA0, SyncMode::Immediate);
+    submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
     assert_eq!(c.pending_len(), 1);
 }
 
 #[test]
 fn submit_validation_failures() {
     // [V] Registration, residency, address, and pitch gates.
-    let mut c = FlipChain::new(0, 0x100, 2, timing()).unwrap();
+    let mut c = FlipChain::new(0, 2, timing()).unwrap();
     assert_eq!(
         c.submit(FlipSubmit {
             buffer: 0,
@@ -254,7 +262,7 @@ fn submit_validation_failures() {
             segment: 1,
             pitch_bytes: PITCH,
             format: PresentFormat::X8R8G8B8,
-            sync: SyncMode::Immediate,
+            sync: SyncMode::VsyncLocked,
         }),
         Err(FlipChainError::BufferNotRegistered)
     );
@@ -266,7 +274,7 @@ fn submit_validation_failures() {
             segment: 1,
             pitch_bytes: PITCH,
             format: PresentFormat::X8R8G8B8,
-            sync: SyncMode::Immediate,
+            sync: SyncMode::VsyncLocked,
         }),
         Err(FlipChainError::NotResident)
     );
@@ -278,7 +286,7 @@ fn submit_validation_failures() {
             segment: 1,
             pitch_bytes: PITCH,
             format: PresentFormat::X8R8G8B8,
-            sync: SyncMode::Immediate,
+            sync: SyncMode::VsyncLocked,
         }),
         Err(FlipChainError::AddressMismatch)
     );
@@ -289,16 +297,16 @@ fn submit_validation_failures() {
             segment: 1,
             pitch_bytes: 4096,
             format: PresentFormat::X8R8G8B8,
-            sync: SyncMode::Immediate,
+            sync: SyncMode::VsyncLocked,
         }),
         Err(FlipChainError::BadPitch)
     );
     assert_eq!(
-        FlipChain::new(0, 0x100, 1, timing()).map(|_| ()),
+        FlipChain::new(0, 1, timing()).map(|_| ()),
         Err(FlipChainError::BadBufferCount)
     );
     assert_eq!(
-        FlipChain::new(0, 0x100, 5, timing()).map(|_| ()),
+        FlipChain::new(0, 5, timing()).map(|_| ()),
         Err(FlipChainError::BadBufferCount)
     );
 }
@@ -355,7 +363,7 @@ fn tdr_drain_exactly_once_and_restart() {
     let done = completions(&b);
     assert_eq!(done[0], (1, CompletionKind::Cancelled));
     assert_eq!(done[1], (2, CompletionKind::Cancelled));
-    assert_eq!(c.completed_fence(), 2);
+    assert_eq!(c.last_emitted_token(), 2);
     assert_eq!(c.pending_len(), 0);
     let b = c.drain(6000, DrainReason::TdrReset).unwrap();
     assert_eq!(b.len, 0);
@@ -371,9 +379,9 @@ fn tdr_drain_exactly_once_and_restart() {
         Err(FlipChainError::Stopped)
     );
     c.restart_after_tdr().unwrap();
-    let t3 = submit(&mut c, 0, VA0, SyncMode::Immediate);
+    let t3 = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
     assert_eq!(t3, 3, "token ids continue across restart");
-    let b = c.on_hardware_vblank(hw(7000, false)).unwrap();
+    let b = c.on_hardware_vblank(hw(7000, true)).unwrap();
     assert_eq!(completions(&b)[0], (3, CompletionKind::Flipped));
 }
 
@@ -382,7 +390,7 @@ fn stop_drain_is_terminal() {
     // [V] Stop drain: same exactly-once cancellations, then terminal —
     // no restart, no hardware acceptance.
     let mut c = chain3();
-    submit(&mut c, 0, VA0, SyncMode::Immediate);
+    submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
     let b = c.drain(42, DrainReason::Stop).unwrap();
     assert_eq!(completions(&b)[0], (1, CompletionKind::Cancelled));
     assert_eq!(c.restart_after_tdr(), Err(FlipChainError::WrongState));
@@ -397,16 +405,18 @@ fn scanline_at_anchors_on_hardware_events_only() {
     // [V] No event -> no estimate; backwards time -> None; estimates
     // wrap by frame period until the next hardware event.
     let mut c = chain3();
-    assert_eq!(c.scanline_at(0), None);
+    assert_eq!(c.estimated_scanline_ns(0), None);
     let period = timing().frame_period_ns();
     assert_eq!(period, 2200u64 * 1125 * 1000 / 148_500);
     c.on_hardware_vblank(hw(10_000, true)).unwrap();
-    assert_eq!(c.scanline_at(10_000), Some((0, false)));
-    let mid = c.scanline_at(10_000 + period / 2).unwrap();
+    assert_eq!(c.estimated_scanline_ns(10_000), Some((0, false)));
+    let mid = c.estimated_scanline_ns(10_000 + period / 2).unwrap();
     assert!(mid.0 > 0 && mid.0 < 1080 && !mid.1);
-    let blank = c.scanline_at(10_000 + period * 1100 / 1125).unwrap();
+    let blank = c
+        .estimated_scanline_ns(10_000 + period * 1100 / 1125)
+        .unwrap();
     assert!(blank.1, "line {blank:?} should be in vblank");
-    assert_eq!(c.scanline_at(9_999), None);
+    assert_eq!(c.estimated_scanline_ns(9_999), None);
 }
 
 #[test]
@@ -414,8 +424,8 @@ fn iso_seam_matches_program_iso_params() {
     // [V] The latch outcome's ISO payloads equal the consumed
     // present_model seam computed directly.
     let mut c = chain3();
-    let t = submit(&mut c, 0, VA0, SyncMode::Immediate);
-    c.on_hardware_vblank(hw(10, false)).unwrap();
+    let t = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    c.on_hardware_vblank(hw(10, true)).unwrap();
     let via_chain = c.iso_program_for(t, 0xbeef_0001, 0).unwrap();
     let direct =
         program_iso_params(0xbeef_0001, VA0, PITCH, 1920, PresentFormat::X8R8G8B8).unwrap();
