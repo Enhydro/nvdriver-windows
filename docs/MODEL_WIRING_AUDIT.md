@@ -27,7 +27,7 @@ Totals: 55 models — WIRED 2, PARTIAL 17, UNWIRED 36.
 | `evo_bringup` | `gpu::display::evo_bringup` | UNWIRED | 30 | 0% | 0 |
 | `evo_channel_model` | `gpu::display::evo_channel_model` | UNWIRED | 80 | 0% | 0 |
 | `evo_core` | `gpu::display::evo_core` | UNWIRED | 17 | 0% | 0 |
-| `evo_ctxdma_model` | `gpu::display::evo_ctxdma_model` | UNWIRED | 68 | 0% | 0 |
+| `evo_ctxdma_model` | `gpu::display::evo_ctxdma_model` | UNWIRED | 97 | 0% | 0 |
 | `evo_gate_model` | `gpu::display::evo_gate_model` | WIRED | 4 | 50% | 15 |
 | `evo_hang_model` | `gpu::display::evo_hang_model` | UNWIRED | 11 | 0% | 0 |
 | `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 9 | 0% | 0 |
@@ -184,7 +184,7 @@ Totals: 55 models — WIRED 2, PARTIAL 17, UNWIRED 36.
 ## `evo_ctxdma_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/evo_ctxdma_model.rs` (`gpu::display::evo_ctxdma_model`)
-- Public surface: 68 symbols; referenced: 0 (0%)
+- Public surface: 97 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

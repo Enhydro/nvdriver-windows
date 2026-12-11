@@ -9278,4 +9278,180 @@ fn fuzz_present_blit_oracle() {
         .unwrap();
         assert_eq!(plan.ops_slice(), plan2.ops_slice());
     }
+#[test]
+fn fuzz_gate6_multi_surface_lifecycle() {
+    use nv_win_core::gpu::display::evo_channel_model::NotifierCtxDma;
+    use nv_win_core::gpu::display::evo_channel_model::ADDR_FBMEM;
+    use nv_win_core::gpu::display::evo_ctxdma_model::{
+        carve_instmem_from_reported, DisplayInstMem, DrainProof, FlipAction, FlipBuffer,
+        Gate6Config, Gate6Lifecycle, Gate6State, Gate6Transport, IsoStrategy, DISP_INST_MEM_BYTES,
+        MAX_FLIP_BUFFERS,
+    };
+
+    struct FuzzG6 {
+        ops: u32,
+        fail_at: Option<usize>,
+        desc_offs: Vec<u32>,
+    }
+    impl Gate6Transport for FuzzG6 {
+        type Error = u32;
+        fn write_instmem(&mut self, o: u32, _b: &[u8]) -> Result<(), u32> {
+            self.desc_offs.push(o);
+            let i = self.ops;
+            self.ops += 1;
+            if self.fail_at == Some(i as usize) {
+                Err(0xF00D)
+            } else {
+                Ok(())
+            }
+        }
+        fn zero_instmem(&mut self, _o: u32, _l: u32) -> Result<(), u32> {
+            let i = self.ops;
+            self.ops += 1;
+            if self.fail_at == Some(i as usize) {
+                Err(0xF00D)
+            } else {
+                Ok(())
+            }
+        }
+        fn write_inst_mem_control(&mut self, _p: &mut [u8]) -> Result<(), u32> {
+            let i = self.ops;
+            self.ops += 1;
+            if self.fail_at == Some(i as usize) {
+                Err(0xF00D)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn cfg() -> Gate6Config {
+        let carve = carve_instmem_from_reported(0x1000_0000, 0xC000_0000).unwrap();
+        Gate6Config {
+            inst: DisplayInstMem::reserve(carve.inst_phys_addr, DISP_INST_MEM_BYTES, ADDR_FBMEM)
+                .unwrap(),
+            window_chid: 3,
+            window_instance: 2,
+            core_channel: 0xC67D_0000,
+            window_channel: 0xC67E_0002,
+            core_sync: NotifierCtxDma::for_slot(0xF000_0000, 0x1_0000_0000, 0).unwrap(),
+            core_record: 0,
+            window_sync: NotifierCtxDma::for_slot(0xF000_0000, 0x1_0000_0000, 1).unwrap(),
+            window_record: 1,
+            rm_client: 0x42,
+            cursor_handle: 0xF000_0001,
+            iso_handle_base: 0xFB00_0004,
+            vram_bytes: 0x1000_0000,
+        }
+    }
+
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let mut log = Vec::new();
+        for _ in 0..48 {
+            let n = 1 + rng.below(MAX_FLIP_BUFFERS);
+            let strategy = if rng.boolean() {
+                IsoStrategy::SharedWholeVram
+            } else {
+                IsoStrategy::PerBuffer
+            };
+            let buffers: Vec<FlipBuffer> = (0..n)
+                .map(|i| FlipBuffer {
+                    phys_addr: 0x0100_0000 + i as u64 * rng.below(0x40) as u64 * 0x10_0000,
+                    size_bytes: 0x800_000,
+                    pitch_bytes: 7680,
+                    block_linear: rng.boolean(),
+                })
+                .collect();
+            let cursor = if rng.boolean() {
+                Some(FlipBuffer {
+                    phys_addr: 0x0080_0000,
+                    size_bytes: 0x10_000,
+                    pitch_bytes: 1024,
+                    block_linear: false,
+                })
+            } else {
+                None
+            };
+            let op_bound = 2 + n + 2;
+            let fail_at = if rng.below(3) == 0 {
+                Some(rng.below(op_bound))
+            } else {
+                None
+            };
+            let mut t = FuzzG6 {
+                ops: 0,
+                fail_at,
+                desc_offs: Vec::new(),
+            };
+            let mut lc = Gate6Lifecycle::new(&mut t, cfg());
+            match lc.bring_up(&buffers, strategy, cursor) {
+                Ok(bound) => {
+                    assert_eq!(bound, n);
+                    assert_eq!(lc.state(), Gate6State::Bound);
+                    assert!(lc.ramht_len() <= 1024);
+                    for b in lc.transport_mut().desc_offs.iter() {
+                        assert!(*b < 0x1_0000, "descriptor outside instmem carve");
+                    }
+                    for _ in 0..4 {
+                        let idx = rng.below(n);
+                        match lc.flip(idx) {
+                            Ok(FlipAction::OffsetOnly {
+                                offset_units,
+                                pitch_units,
+                            }) => {
+                                assert!(matches!(strategy, IsoStrategy::SharedWholeVram));
+                                assert_eq!(offset_units as u64, buffers[idx].phys_addr / 256);
+                                assert_eq!(pitch_units, 120);
+                                log.extend_from_slice(&offset_units.to_le_bytes());
+                            }
+                            Ok(FlipAction::RebindHandle {
+                                handle,
+                                offset_units,
+                                pitch_units,
+                            }) => {
+                                assert!(matches!(strategy, IsoStrategy::PerBuffer));
+                                assert_eq!(handle, 0xFB00_0004 + idx as u32);
+                                assert_eq!(offset_units, 0);
+                                assert_eq!(pitch_units, 120);
+                                log.extend_from_slice(&handle.to_le_bytes());
+                            }
+                            Err(e) => panic!("flip failed: {e:?}"),
+                        }
+                    }
+                    if let Some(c) = cursor {
+                        assert!(lc.flip_cursor(&c).is_ok());
+                    }
+                    if rng.boolean() {
+                        lc.disable(DrainProof::Quiesced).unwrap();
+                        assert!(lc.flip(0).is_err());
+                        lc.enable().unwrap();
+                    }
+                    let freed = lc.teardown(DrainProof::Quiesced).unwrap();
+                    assert!(freed >= 1);
+                    assert_eq!(lc.live_handles(), 0);
+                    assert_eq!(lc.teardown(DrainProof::Quiesced), Ok(0));
+                    log.push(0x66);
+                }
+                Err(e) => {
+                    assert!(!e.rollback_failed);
+                    assert_eq!(
+                        lc.live_handles(),
+                        0,
+                        "leaked after {:?} at {:?}",
+                        e.step,
+                        e.fault
+                    );
+                    assert_eq!(lc.live_buffers(), 0);
+                    assert_eq!(lc.state(), Gate6State::Empty);
+                    log.push(0xEE);
+                }
+            }
+        }
+        log
+    };
+    let first = run_once(0x6A11_0001);
+    let second = run_once(0x6A11_0001);
+    assert_eq!(first, second, "gate6 replay must be deterministic");
+    assert!(!first.is_empty());
 }

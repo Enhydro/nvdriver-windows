@@ -868,3 +868,696 @@ impl CtxDmaPhase {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Gate-6 multi-surface ISO lifecycle: N-buffer flip chains + cursor
+// ---------------------------------------------------------------------------
+
+/// Maximum scanout buffers in one flip chain (plus one cursor surface).
+/// Capacity is not the constraint — the 64 KiB carve holds ~1792
+/// descriptors and the RAMHT 1024 entries — this is the model bound.
+pub const MAX_FLIP_BUFFERS: usize = 8;
+
+/// How ISO context DMAs map to flip-chain buffers. `SharedWholeVram`:
+/// one whole-VRAM descriptor reused by every buffer; a flip reprograms
+/// only `SET_OFFSET` (+ pitch). `PerBuffer`: one descriptor + RAMHT
+/// entry per buffer (nouveau's per-framebuffer-kind shape); a flip
+/// reprograms the handle too. Blackwell needs neither (resolved
+/// addresses); the sequencer is Ampere-only and refuses otherwise
+/// via plan validation at the call site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IsoStrategy {
+    SharedWholeVram,
+    PerBuffer,
+}
+
+/// One scanout buffer in a flip chain. `phys_addr` is the GPU physical
+/// (VRAM) address; pitch must be 64-byte aligned (ISO rule).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlipBuffer {
+    pub phys_addr: u64,
+    pub size_bytes: u64,
+    pub pitch_bytes: u32,
+    pub block_linear: bool,
+}
+
+/// What a flip must reprogram. `OffsetOnly`: the bound descriptor
+/// already covers the buffer, only offset/pitch words change.
+/// `RebindHandle`: the per-buffer descriptor handle must be written
+/// again (`SET_CONTEXT_DMA_ISO`) before the offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlipAction {
+    OffsetOnly {
+        offset_units: u32,
+        pitch_units: u32,
+    },
+    RebindHandle {
+        handle: u32,
+        offset_units: u32,
+        pitch_units: u32,
+    },
+}
+
+/// Drain evidence required before teardown may release anything a
+/// live engine could still read. `Unproven` always refuses (Held).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrainProof {
+    Quiesced,
+    ConfirmedReset,
+    Unproven,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate6State {
+    Empty,
+    Bound,
+    Disabled,
+    TornDown,
+    Held,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate6PlanError {
+    Encode,
+    NoBuffers,
+    TooManyBuffers,
+    MisalignedBuffer,
+    BadPitch,
+    BadSize,
+    ZeroHandle,
+    HandleWrap,
+    NotBound,
+    BadIndex,
+    WrongState,
+    HeldState,
+    CursorHandleZero,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate6Step {
+    Validate,
+    ZeroRamht,
+    WriteInstMem,
+    BindBuffer(u32),
+    BindCursor,
+    VerifyMap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate6Fault<E: Copy> {
+    Transport(E),
+    Plan(Gate6PlanError),
+    Ramht(RamhtError),
+    Carve(CarveError),
+    HandleMap(HandleMapError),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gate6Error<E: Copy> {
+    pub step: Gate6Step,
+    pub fault: Gate6Fault<E>,
+    pub rolled_back: u32,
+    pub rollback_failed: bool,
+}
+
+/// One bound buffer: handle + carved descriptor offset + RAMHT cookie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BufferBinding {
+    pub handle: u32,
+    pub desc_off: u32,
+    pub cookie: usize,
+    pub phys_addr: u64,
+    pub size_bytes: u64,
+    pub pitch_bytes: u32,
+}
+
+/// Static configuration (channel handles come from G5-1; this executor
+/// never allocates channels itself).
+#[derive(Clone, Copy, Debug)]
+pub struct Gate6Config {
+    pub inst: DisplayInstMem,
+    pub window_chid: u32,
+    pub window_instance: u32,
+    pub core_channel: u32,
+    pub window_channel: u32,
+    pub core_sync: super::evo_channel_model::NotifierCtxDma,
+    pub core_record: u8,
+    pub window_sync: super::evo_channel_model::NotifierCtxDma,
+    pub window_record: u8,
+    pub rm_client: u32,
+    /// Core whole-VRAM ctxdma handle the cursor surface rides (0 = none).
+    pub cursor_handle: u32,
+    pub iso_handle_base: u32,
+    pub vram_bytes: u64,
+}
+
+/// Host writes into the carved instance memory + the `WRITE_INST_MEM`
+/// control. Marker/transport errors are caller-typed.
+pub trait Gate6Transport {
+    type Error: Copy + PartialEq;
+    fn write_instmem(&mut self, byte_off: u32, bytes: &[u8]) -> Result<(), Self::Error>;
+    fn zero_instmem(&mut self, byte_off: u32, len: u32) -> Result<(), Self::Error>;
+    fn write_inst_mem_control(&mut self, params: &mut [u8]) -> Result<(), Self::Error>;
+}
+
+fn validate_flip_buffer(b: &FlipBuffer) -> Result<(), Gate6PlanError> {
+    if b.phys_addr == 0 || !b.phys_addr.is_multiple_of(256) {
+        return Err(Gate6PlanError::MisalignedBuffer);
+    }
+    if b.size_bytes == 0 {
+        return Err(Gate6PlanError::BadSize);
+    }
+    if b.pitch_bytes == 0 || !b.pitch_bytes.is_multiple_of(64) {
+        return Err(Gate6PlanError::BadPitch);
+    }
+    Ok(())
+}
+
+/// Gate-6 lifecycle executor over a carved instance-memory block.
+/// Owns the carve planner + RAMHT mirror; channels and pushbuffers
+/// stay with the G5-1 sequencer. Bring-up is all-or-nothing: any
+/// failure frees exactly the inserted prefix in reverse and resets
+/// the carve, leaving zero live handles (property-tested).
+pub struct Gate6Lifecycle<'a, T: Gate6Transport> {
+    transport: &'a mut T,
+    cfg: Gate6Config,
+    carve: InstMemCarve,
+    ramht: DisplayRamht,
+    state: Gate6State,
+    strategy: IsoStrategy,
+    buffers: [Option<BufferBinding>; MAX_FLIP_BUFFERS],
+    buffered: usize,
+    cursor: Option<BufferBinding>,
+    current: Option<usize>,
+    shared_handle: u32,
+    shared_cookie: Option<usize>,
+    shared_desc_off: u32,
+}
+
+impl<'a, T: Gate6Transport> Gate6Lifecycle<'a, T> {
+    pub fn new(transport: &'a mut T, cfg: Gate6Config) -> Self {
+        Self {
+            transport,
+            cfg,
+            carve: InstMemCarve::new(),
+            ramht: DisplayRamht::new(),
+            state: Gate6State::Empty,
+            strategy: IsoStrategy::SharedWholeVram,
+            buffers: [None; MAX_FLIP_BUFFERS],
+            buffered: 0,
+            cursor: None,
+            current: None,
+            shared_handle: 0,
+            shared_cookie: None,
+            shared_desc_off: 0,
+        }
+    }
+
+    pub fn state(&self) -> Gate6State {
+        self.state
+    }
+
+    pub fn transport_mut(&mut self) -> &mut T {
+        self.transport
+    }
+
+    pub fn live_buffers(&self) -> usize {
+        self.buffers.iter().filter(|b| b.is_some()).count()
+    }
+
+    pub fn ramht_len(&self) -> usize {
+        self.ramht.len()
+    }
+
+    pub fn binding(&self, idx: usize) -> Option<BufferBinding> {
+        self.buffers.get(idx).copied().flatten()
+    }
+
+    pub fn cursor_binding(&self) -> Option<BufferBinding> {
+        self.cursor
+    }
+
+    pub fn current(&self) -> Option<usize> {
+        self.current
+    }
+
+    fn err(&self, step: Gate6Step, fault: Gate6Fault<T::Error>) -> Gate6Error<T::Error> {
+        Gate6Error {
+            step,
+            fault,
+            rolled_back: 0,
+            rollback_failed: false,
+        }
+    }
+
+    /// Frees every inserted RAMHT entry in reverse, resets the carve,
+    /// clears all bindings. Returns (freed, any_failure).
+    fn rollback(&mut self) -> (u32, bool) {
+        let mut freed = 0u32;
+        let mut failed = false;
+        // Per-buffer entries (reverse order). SharedWholeVram bindings
+        // all share one cookie, released once below — never per buffer.
+        if matches!(self.strategy, IsoStrategy::PerBuffer) {
+            let mut i = self.buffered;
+            while i > 0 {
+                i -= 1;
+                if let Some(slot) = self.buffers.get_mut(i) {
+                    if let Some(b) = slot.take() {
+                        if self.ramht.remove(b.cookie).is_ok() {
+                            freed += 1;
+                        } else {
+                            failed = true;
+                        }
+                    }
+                }
+            }
+        } else {
+            let mut i = self.buffered;
+            while i > 0 {
+                i -= 1;
+                if let Some(slot) = self.buffers.get_mut(i) {
+                    let _ = slot.take();
+                }
+            }
+        }
+        if let Some(cookie) = self.shared_cookie.take() {
+            if self.ramht.remove(cookie).is_ok() {
+                freed += 1;
+            } else {
+                failed = true;
+            }
+        }
+        self.cursor = None;
+        self.current = None;
+        self.buffered = 0;
+        self.shared_handle = 0;
+        self.shared_desc_off = 0;
+        self.carve = InstMemCarve::new();
+        (freed, failed)
+    }
+
+    /// Binds a flip chain: zero RAMHT, `WRITE_INST_MEM`, then per-buffer
+    /// (or one shared) descriptor + RAMHT entry + handle-map verify.
+    /// `cursor` (optional) rides the core whole-VRAM ctxdma: no carve,
+    /// no RAMHT entry, offset-only flips. On any failure the inserted
+    /// prefix is rolled back in reverse; state returns to `Empty`
+    /// (or `Held` if rollback itself fails).
+    pub fn bring_up(
+        &mut self,
+        buffers: &[FlipBuffer],
+        strategy: IsoStrategy,
+        cursor: Option<FlipBuffer>,
+    ) -> Result<usize, Gate6Error<T::Error>> {
+        let step_v = Gate6Step::Validate;
+        if self.state == Gate6State::Held {
+            return Err(self.err(step_v, Gate6Fault::Plan(Gate6PlanError::HeldState)));
+        }
+        if !matches!(self.state, Gate6State::Empty | Gate6State::TornDown) {
+            return Err(self.err(step_v, Gate6Fault::Plan(Gate6PlanError::WrongState)));
+        }
+        if buffers.is_empty() {
+            return Err(self.err(step_v, Gate6Fault::Plan(Gate6PlanError::NoBuffers)));
+        }
+        if buffers.len() > MAX_FLIP_BUFFERS {
+            return Err(self.err(step_v, Gate6Fault::Plan(Gate6PlanError::TooManyBuffers)));
+        }
+        if self.cfg.iso_handle_base == 0 {
+            return Err(self.err(step_v, Gate6Fault::Plan(Gate6PlanError::ZeroHandle)));
+        }
+        if self.cfg.vram_bytes == 0 {
+            return Err(self.err(step_v, Gate6Fault::Plan(Gate6PlanError::BadSize)));
+        }
+        for b in buffers.iter() {
+            validate_flip_buffer(b).map_err(|e| self.err(step_v, Gate6Fault::Plan(e)))?;
+            // Every buffer must lie inside the reported VRAM.
+            let end = b
+                .phys_addr
+                .checked_add(b.size_bytes)
+                .ok_or_else(|| self.err(step_v, Gate6Fault::Plan(Gate6PlanError::BadSize)))?;
+            if end > self.cfg.vram_bytes {
+                return Err(self.err(step_v, Gate6Fault::Plan(Gate6PlanError::BadSize)));
+            }
+        }
+        if let Some(c) = &cursor {
+            validate_flip_buffer(c).map_err(|e| self.err(step_v, Gate6Fault::Plan(e)))?;
+            if self.cfg.cursor_handle == 0 {
+                return Err(self.err(step_v, Gate6Fault::Plan(Gate6PlanError::CursorHandleZero)));
+            }
+        }
+        self.strategy = strategy;
+
+        macro_rules! fail {
+            ($step:expr, $fault:expr) => {{
+                let (rb, rb_failed) = self.rollback();
+                self.state = if rb_failed {
+                    Gate6State::Held
+                } else {
+                    Gate6State::Empty
+                };
+                return Err(Gate6Error {
+                    step: $step,
+                    fault: $fault,
+                    rolled_back: rb,
+                    rollback_failed: rb_failed,
+                });
+            }};
+        }
+
+        // 1. Zero the RAMHT table area.
+        if let Err(e) = self.transport.zero_instmem(0, GA102_RAMHT_BYTES as u32) {
+            fail!(Gate6Step::ZeroRamht, Gate6Fault::Transport(e));
+        }
+        // 2. WRITE_INST_MEM.
+        let mut params = [0u8; WRITE_INST_MEM_PARAMS_SIZE];
+        if self.cfg.inst.encode(&mut params).is_err() {
+            // Unreachable (exact-size buffer); fail closed regardless.
+            fail!(
+                Gate6Step::WriteInstMem,
+                Gate6Fault::Plan(Gate6PlanError::Encode)
+            );
+        }
+        if let Err(e) = self.transport.write_inst_mem_control(&mut params) {
+            fail!(Gate6Step::WriteInstMem, Gate6Fault::Transport(e));
+        }
+
+        // 3. Descriptors + RAMHT entries.
+        match strategy {
+            IsoStrategy::SharedWholeVram => {
+                let step_b = Gate6Step::BindBuffer(0);
+                let handle = self.cfg.iso_handle_base;
+                let range = DmaobjRange::new(0, self.cfg.vram_bytes - 1)
+                    .map_err(|_| Gate6PlanError::MisalignedBuffer);
+                let range = match range {
+                    Ok(r) => r,
+                    Err(e) => fail!(step_b, Gate6Fault::Plan(e)),
+                };
+                let flags0 = dmaobj_flags0(false, true, 1).ok_or(Gate6PlanError::MisalignedBuffer);
+                let flags0 = match flags0 {
+                    Ok(f) => f,
+                    Err(e) => fail!(step_b, Gate6Fault::Plan(e)),
+                };
+                let desc_off = match self.carve.alloc_desc() {
+                    Ok(o) => o,
+                    Err(e) => fail!(step_b, Gate6Fault::Carve(e)),
+                };
+                let mut desc = [0u8; DMAOBJ_DESC_BYTES];
+                if range.encode(flags0, &mut desc).is_err() {
+                    fail!(step_b, Gate6Fault::Plan(Gate6PlanError::BadSize));
+                }
+                if let Err(e) = self.transport.write_instmem(desc_off, &desc) {
+                    fail!(step_b, Gate6Fault::Transport(e));
+                }
+                let cookie = match self.ramht.insert(self.cfg.window_chid, handle, desc_off) {
+                    Ok(c) => c,
+                    Err(e) => fail!(step_b, Gate6Fault::Ramht(e)),
+                };
+                self.shared_cookie = Some(cookie);
+                self.shared_handle = handle;
+                self.shared_desc_off = desc_off;
+                for b in buffers.iter() {
+                    let binding = BufferBinding {
+                        handle,
+                        desc_off,
+                        cookie,
+                        phys_addr: b.phys_addr,
+                        size_bytes: b.size_bytes,
+                        pitch_bytes: b.pitch_bytes,
+                    };
+                    if let Some(slot) = self.buffers.get_mut(self.buffered) {
+                        *slot = Some(binding);
+                    }
+                    self.buffered += 1;
+                }
+            }
+            IsoStrategy::PerBuffer => {
+                for (i, b) in buffers.iter().enumerate() {
+                    let step_b = Gate6Step::BindBuffer(i as u32);
+                    let handle = match self.cfg.iso_handle_base.checked_add(i as u32) {
+                        Some(h) if h != 0 => h,
+                        _ => fail!(step_b, Gate6Fault::Plan(Gate6PlanError::HandleWrap)),
+                    };
+                    let end = b.phys_addr + b.size_bytes - 1;
+                    let range = match DmaobjRange::new(b.phys_addr, end) {
+                        Ok(r) => r,
+                        Err(_) => fail!(step_b, Gate6Fault::Plan(Gate6PlanError::MisalignedBuffer)),
+                    };
+                    let flags0 = match dmaobj_flags0(b.block_linear, true, 1) {
+                        Some(f) => f,
+                        None => fail!(step_b, Gate6Fault::Plan(Gate6PlanError::MisalignedBuffer)),
+                    };
+                    let desc_off = match self.carve.alloc_desc() {
+                        Ok(o) => o,
+                        Err(e) => fail!(step_b, Gate6Fault::Carve(e)),
+                    };
+                    let mut desc = [0u8; DMAOBJ_DESC_BYTES];
+                    if range.encode(flags0, &mut desc).is_err() {
+                        fail!(step_b, Gate6Fault::Plan(Gate6PlanError::BadSize));
+                    }
+                    if let Err(e) = self.transport.write_instmem(desc_off, &desc) {
+                        fail!(step_b, Gate6Fault::Transport(e));
+                    }
+                    match self.ramht.insert(self.cfg.window_chid, handle, desc_off) {
+                        Ok(cookie) => {
+                            let binding = BufferBinding {
+                                handle,
+                                desc_off,
+                                cookie,
+                                phys_addr: b.phys_addr,
+                                size_bytes: b.size_bytes,
+                                pitch_bytes: b.pitch_bytes,
+                            };
+                            if let Some(slot) = self.buffers.get_mut(self.buffered) {
+                                *slot = Some(binding);
+                            }
+                            self.buffered += 1;
+                        }
+                        Err(e) => fail!(step_b, Gate6Fault::Ramht(e)),
+                    }
+                }
+            }
+        }
+
+        // 4. Cursor rides the core whole-VRAM ctxdma (no carve/bind).
+        if let Some(c) = &cursor {
+            self.cursor = Some(BufferBinding {
+                handle: self.cfg.cursor_handle,
+                desc_off: 0,
+                cookie: usize::MAX,
+                phys_addr: c.phys_addr,
+                size_bytes: c.size_bytes,
+                pitch_bytes: c.pitch_bytes,
+            });
+        }
+
+        // 5. Cross-model handle-map verification (G5-2 identities).
+        let iso_for_verify = match strategy {
+            IsoStrategy::SharedWholeVram => super::evo_channel_model::IsoCtxDma {
+                handle: self.shared_handle,
+                target: super::evo_channel_model::DMA_TARGET_VRAM,
+                access: super::evo_channel_model::DMA_ACCESS_RDWR,
+                start: 0,
+                limit: self.cfg.vram_bytes - 1,
+            },
+            IsoStrategy::PerBuffer => match self.binding(0) {
+                Some(b0) => super::evo_channel_model::IsoCtxDma {
+                    handle: b0.handle,
+                    target: super::evo_channel_model::DMA_TARGET_VRAM,
+                    access: super::evo_channel_model::DMA_ACCESS_RDWR,
+                    start: b0.phys_addr,
+                    limit: b0.phys_addr + b0.size_bytes - 1,
+                },
+                None => fail!(
+                    Gate6Step::VerifyMap,
+                    Gate6Fault::Plan(Gate6PlanError::NotBound)
+                ),
+            },
+        };
+        let map = Gate5HandleMap {
+            core_channel: self.cfg.core_channel,
+            window_channel: self.cfg.window_channel,
+            window_instance: self.cfg.window_instance,
+            core_sync: self.cfg.core_sync,
+            core_record: self.cfg.core_record,
+            window_sync: self.cfg.window_sync,
+            window_record: self.cfg.window_record,
+            iso: iso_for_verify,
+        };
+        if let Err(e) = verify_gate5_handle_map(&map) {
+            fail!(Gate6Step::VerifyMap, Gate6Fault::HandleMap(e));
+        }
+        // PerBuffer: every other handle must also clear the window sync.
+        if matches!(strategy, IsoStrategy::PerBuffer) {
+            let mut i = 1;
+            while i < self.buffered {
+                if let Some(b) = self.binding(i) {
+                    if b.handle == self.cfg.window_sync.handle {
+                        fail!(
+                            Gate6Step::VerifyMap,
+                            Gate6Fault::HandleMap(HandleMapError::WindowHandleCollision)
+                        );
+                    }
+                }
+                i += 1;
+            }
+        }
+
+        self.state = Gate6State::Bound;
+        Ok(self.buffered)
+    }
+
+    /// Decides what flipping to buffer `idx` must reprogram. Shared
+    /// strategy: offset-only (descriptor already covers VRAM).
+    /// PerBuffer: handle + offset. Validates the buffer fits its
+    /// descriptor range (shared: whole VRAM; per-buffer: its own
+    /// range) and that pitch units fit `u32`.
+    pub fn flip(&mut self, idx: usize) -> Result<FlipAction, Gate6Error<T::Error>> {
+        let step = Gate6Step::BindBuffer(idx as u32);
+        if self.state == Gate6State::Held {
+            return Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::HeldState)));
+        }
+        if self.state != Gate6State::Bound {
+            return Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::NotBound)));
+        }
+        let b = match self.binding(idx) {
+            Some(b) => b,
+            None => {
+                return Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::BadIndex)));
+            }
+        };
+        let pitch_units = b.pitch_bytes / 64;
+        let action = match self.strategy {
+            IsoStrategy::SharedWholeVram => {
+                if b.pitch_bytes % 64 != 0 {
+                    return Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::BadPitch)));
+                }
+                let off = b.phys_addr / 256;
+                if off > u32::MAX as u64 {
+                    return Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::BadSize)));
+                }
+                FlipAction::OffsetOnly {
+                    offset_units: off as u32,
+                    pitch_units,
+                }
+            }
+            IsoStrategy::PerBuffer => {
+                // Per-buffer range starts at the buffer base: units 0.
+                FlipAction::RebindHandle {
+                    handle: b.handle,
+                    offset_units: 0,
+                    pitch_units,
+                }
+            }
+        };
+        self.current = Some(idx);
+        Ok(action)
+    }
+
+    /// Cursor flips are always offset-only through the core batch
+    /// (the cursor rides the core whole-VRAM ctxdma; nothing is
+    /// rebound). Returns the offset units for the new cursor surface.
+    pub fn flip_cursor(&mut self, surf: &FlipBuffer) -> Result<u32, Gate6Error<T::Error>> {
+        let step = Gate6Step::BindCursor;
+        if self.state == Gate6State::Held {
+            return Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::HeldState)));
+        }
+        if self.state != Gate6State::Bound {
+            return Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::NotBound)));
+        }
+        if self.cursor.is_none() {
+            return Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::NotBound)));
+        }
+        validate_flip_buffer(surf).map_err(|e| self.err(step, Gate6Fault::Plan(e)))?;
+        let off = surf.phys_addr / 256;
+        if off > u32::MAX as u64 {
+            return Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::BadSize)));
+        }
+        if let Some(c) = &mut self.cursor {
+            c.phys_addr = surf.phys_addr;
+            c.size_bytes = surf.size_bytes;
+            c.pitch_bytes = surf.pitch_bytes;
+        }
+        Ok(off as u32)
+    }
+
+    /// Disable (head blanked / power transition): bindings retained,
+    /// current flip retired. Requires proven quiescence; without it
+    /// the executor goes `Held` (nothing is freed under a live engine).
+    pub fn disable(&mut self, proof: DrainProof) -> Result<(), Gate6Error<T::Error>> {
+        let step = Gate6Step::Validate;
+        match self.state {
+            Gate6State::Bound => {
+                if matches!(proof, DrainProof::Unproven) {
+                    self.state = Gate6State::Held;
+                    return Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::HeldState)));
+                }
+                self.current = None;
+                self.state = Gate6State::Disabled;
+                Ok(())
+            }
+            Gate6State::Disabled => Ok(()),
+            _ => Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::WrongState))),
+        }
+    }
+
+    /// Re-enable after `disable`: bindings/descriptors/RAMHT entries
+    /// are still in place; the next flip reprograms offset/handle.
+    pub fn enable(&mut self) -> Result<(), Gate6Error<T::Error>> {
+        let step = Gate6Step::Validate;
+        match self.state {
+            Gate6State::Disabled => {
+                self.state = Gate6State::Bound;
+                Ok(())
+            }
+            Gate6State::Bound => Ok(()),
+            _ => Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::WrongState))),
+        }
+    }
+
+    /// Teardown: frees every RAMHT entry (reverse), clears bindings,
+    /// resets the carve. Requires `Quiesced` or `ConfirmedReset`
+    /// proof; `Unproven` refuses and goes `Held`. Idempotent: calling
+    /// on `TornDown`/`Empty` is a no-op success.
+    pub fn teardown(&mut self, proof: DrainProof) -> Result<u32, Gate6Error<T::Error>> {
+        let step = Gate6Step::Validate;
+        match self.state {
+            Gate6State::TornDown | Gate6State::Empty => return Ok(0),
+            Gate6State::Held => {
+                return Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::HeldState)));
+            }
+            Gate6State::Bound | Gate6State::Disabled => {}
+        }
+        if matches!(proof, DrainProof::Unproven) {
+            self.state = Gate6State::Held;
+            return Err(self.err(step, Gate6Fault::Plan(Gate6PlanError::HeldState)));
+        }
+        let (freed, failed) = self.rollback();
+        self.state = if failed {
+            Gate6State::Held
+        } else {
+            Gate6State::TornDown
+        };
+        if failed {
+            return Err(Gate6Error {
+                step,
+                fault: Gate6Fault::Plan(Gate6PlanError::HeldState),
+                rolled_back: freed,
+                rollback_failed: true,
+            });
+        }
+        Ok(freed)
+    }
+
+    /// Release after the platform proves engine/firmware reset
+    /// destroyed the objects (TDR path): clears local state with no
+    /// transport writes. Idempotent.
+    pub fn release_after_confirmed_reset(&mut self) {
+        let _ = self.rollback();
+        self.state = Gate6State::TornDown;
+    }
+
+    /// Live handles still held (RAMHT entries + cursor binding).
+    /// Zero after any successful bring-up rollback or teardown.
+    pub fn live_handles(&self) -> usize {
+        self.ramht.len() + usize::from(self.cursor.is_some())
+    }
+}

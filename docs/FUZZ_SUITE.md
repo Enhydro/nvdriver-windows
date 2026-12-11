@@ -149,6 +149,12 @@ deterministic-replay equality):
   success allocates `2 + channels` objects, teardown and every
   per-op-index rollback leave zero live handles, frees exactly reverse
   the completed prefix, and seeded runs replay byte-identically.
+- `gate6` multi-surface: random flip chains (1..8 buffers + cursor,
+  both ISO strategies) against a fault-injecting transport — success
+  binds with in-carve descriptors (< 64 KiB) and correct
+  offset-only/rebind flip actions, every failure point rolls back to
+  zero live handles in `Empty`, disable/enable retains bindings,
+  teardown idempotent, seeded replay deterministic.
 - `gate5_budget_fit`: Gate5 undo plans of random prefixes under
   random budgets replayed through both the fit oracle and the real
   `simulate_rollback` executor (row-for-row `Ran`/`SkippedBudget`
