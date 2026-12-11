@@ -173,6 +173,64 @@ mechanics, wake rejecting sleep-queued flips, TDR reset/restart, the
 stop/remove state matrix, fail-mid-modeset at all 14 forward steps
 (Clean + DENY + in-budget each), and fail-closed budget exhaustion. **[V]**
 
+## Flip-chain drain call sites (T-c checklist, design only)
+
+**[A]** Design-only completeness review (no kernel edits here): every
+path that can strand a staged flip token must retire it through
+`FlipChain::drain(reason, ts_ns)` — the only non-hardware retirement
+path — with an explicit reason (`TdrReset`/`Stop`) and a monotonic
+`ts_ns` sample. Drain completions are never `Flipped`, are exactly-once
+in token order, and are bounded (≤ `MAX_PENDING_TOKENS` = 4 outcomes
+per head; proven offline, `fuzz_flip_chain_drains`, T-c `706fd8a`
+**[V]**). Line numbers are current in the `d7b903a` tree and will
+drift. Rulings assumed: no `FailedHonest` kind (queued-at-drain =
+`Cancelled`); `drain(Stop)` terminal (G5-5 state gate pending on
+`7d59564` — until it lands, stop→`drain(TdrReset)`→`restart_after_tdr`
+reactivation is the characterized behavior, see T-c suite).
+
+| Seat (handler, `kernel-wddm/src/dxgk.rs`) | Drain call | Ordering / notes |
+|---|---|---|
+| `ResetFromTimeout` (`:6747`, beside `note_tdr(true)` `:6782`) | `drain(TdrReset, ts)` per owned head, under `state_lock` | Seat at the disarm phase of the [`GATE5_ROLLBACK.md`](GATE5_ROLLBACK.md) order: after drain the chain refuses hardware events, so no latch can race teardown. Drain **before** the DMA-fence fixup loop below it retires flip tokens while their buffers are still owned. **GAP today:** the handler force-completes DMA fences but never retires flip tokens. |
+| `RestartFromTimeout` (`:6790`, beside `note_tdr(false)` `:6803`) | **No drain.** `restart_after_tdr()` (explicit re-arm) | Only valid from `DrainedByTdr`. On `WrongState` (missed/rejected reset drain) the KMD must discard the chain and require a fresh `FlipChain::new` — never submit into a refused chain (submit already refuses fail-closed). **GAP today:** no re-arm consult exists. Kernel edge must also confirm the head interrupt is armed/unmasked around the restart, or hardware events silently never arrive (stall, not corruption). |
+| `StopDevice` (`:2191`, beside `note_stop` `:2218`) | `drain(Stop, ts)` per owned head, under `state_lock` | Drain **before** poller join and all teardown/frees: drain emission reads slot addresses that teardown destroys. Bounded cost (≤4/head) fits the stop budget trivially. Record counters/fence from the batch; DPC notification during stop is best-effort (KMD-lead decision). |
+| `StopDeviceAndReleasePostDisplayOwnership` (`:7234`) | — (delegates) | Calls `dxgk_ddi_stop_device` directly; the Stop seat above is the single drain emission. No second seat. |
+| `RemoveDevice` (`:2333`) | `drain(Stop, ts)` per owned head, under `state_lock` | **GAP today:** remove-without-stop stops only the vsync timer and joins the poller; staged flips would never retire. Seat after the ctx null-check/deref, **before** poller join, so retirement happens even on the degraded `CODE_POLLER_TIMEOUT` early-return path (drain is a pure model op; it needs no poller cooperation). Mirrors the `remove_device()` consult the power join above already requires. |
+| `SetPowerState` → D3 (`:3296`, beside `note_power` `:3322`) | `drain(Stop, ts)` per owned head on D3 entry | **GAP today:** `ScanoutPower::sleep` exists in the model; no kernel flip seat. Decision flagged: D3 = `drain(Stop)` + fresh chain on resume (recommended here — power is gone, chain honestly terminal) vs `drain(TdrReset)` + restart on wake. D1/D2 stay `wddm_state`-only (handler already marks them UNVERIFIED): **no drain seat** until their semantics are verified. D0 wake itself never drains; first submit into a stopped chain refuses fail-closed. |
+| `NotifySurpriseRemoval` (`:7312`, beside `note_surprise` `:7325`) | `drain(Stop, ts)` per owned head, under `state_lock` | **GAP today:** no drain seat. Seat immediately after ctx deref (before `clear_active_adapter_ctx` equivalents in sibling handlers): pending tokens retire `Cancelled`; `restart_after_tdr` must **never** be called on this path — re-enable only via fresh chain at re-AddDevice/StartDevice. |
+| `StartDevice` / `AddDevice` (chain construction) | **No drain.** `FlipChain::new` per head | The only enable path after Stop/surprise/power-cycle: construction re-arms the head and records head-running evidence (model `new`). Submit-before-construction is impossible by construction (no chain object exists). KMD-lead seat with the interrupt-arm wiring. |
+
+**[A]** Non-seats (explicitly **no** drain call): `DxgkDdiResetDevice`
+(empty stub today — any future implementation needs its own drain
+decision); `QueryCurrentFence` (read-only — it *reports* the fence
+drain advanced); `Present`/`SetVidPnSourceAddress` (submit path);
+ISR/DPC (hardware-event path — a DIRQL drain would violate the
+lock-free ISR rule; the model-side refuse-check on a drained chain is
+the only ISR-visible effect); mode-change flush
+(`flush_for_mode_change` supersedes staged flips for latch purposes;
+a later stop/TDR still drains whatever remains). **[A]**
+
+**[A]** QPC→ns edge rules (T-a ruling: core timestamps are ns;
+conversion lives only at the kernel edge, in the `vblank_chain`
+module): sample `KeQueryPerformanceCounter` once per DDI call
+(existing FFI `crate::nt::KeQueryPerformanceCounter`,
+[`nt.rs`](../kernel-wddm/src/nt.rs:625); freq-out-param pattern at
+[`kmdod/vidpn.rs`](../kernel-wddm/src/dxgk/kmdod/vidpn.rs:782)), convert
+with a widening intermediate (`u128` or checked mul/div), and saturate
+at `u64::MAX` on overflow. QPC is monotonic per the public WDK
+contract **[D]**, so per-chain `ts_ns` monotonicity (enforced and
+proven **[V]**) holds provided each seat samples fresh. One sample
+serves all heads in the call. A rejected drain
+(`NonMonotonicTimestamp`) at this edge means a stale/reused sample —
+retry **once** with a fresh sample, then proceed regardless: a drain
+failure must never change the DDI's NTSTATUS or block
+stop/remove/TDR teardown (log via the existing change-only tags). **[A]**
+
+**[A]** Emission of drain completions: after unlocking, advance the
+`QueryCurrentFence` completed fence to `chain.completed_fence()` and
+schedule the DPC notify so DWM retires the presents (ResetFromTimeout
+path); on Stop/Remove/surprise the notify is best-effort but counters
+and fence still advance inside `drain` itself. **[A]**
+
 ## Gate-5 5b: EVO UPDATE notifier never finishes (G5-5e)
 
 **[A]** The synchronous first modeset polls channel notifiers through
