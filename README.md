@@ -126,6 +126,7 @@ flowchart TD
 - [docs/WDK_COMPAT.md](docs/WDK_COMPAT.md): Windows 10/11 WDDM & WDK (`windows-drivers-rs`) compatibility rules and IRQL constraints.
 - [docs/OFFLINE_TESTING.md](docs/OFFLINE_TESTING.md) & [docs/REPLAY_TESTING.md](docs/REPLAY_TESTING.md): Offline unit/oracle testing and stock Windows driver replay methodology.
 - [docs/EVO_KLOG_ANALYZER.md](docs/EVO_KLOG_ANALYZER.md): Offline analyzer that turns Evo scanout-gate klog dumps into per-gate PASS/FAIL/INCONCLUSIVE reports.
+- [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md): Deterministic decoder fuzz/robustness suites for `nv-win-abi` wire decoders and public `nv-win-core` parsers (`tools/run_fuzz_suite.sh`).
 - [AGENTS.md](AGENTS.md) & [CLAUDE.md](CLAUDE.md): Agent REA-first workflow, pure-Rust Windows kernel hygiene, safety rules, and PR review gate.
 - [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) & [HANDOFF.md](HANDOFF.md): Contribution guidelines, private vulnerability reporting, and engineering log.
 
