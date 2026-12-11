@@ -86,6 +86,9 @@ pub fn validate_scanout_layout(
     height_px: u16,
     size_bytes: u64,
 ) -> Result<(), ScanoutBackingError> {
+    if width_px == 0 || height_px == 0 {
+        return Err(ScanoutBackingError::InvalidSize);
+    }
     if pitch_bytes & (SCANOUT_PITCH_ALIGN - 1) != 0 {
         return Err(ScanoutBackingError::InvalidPitch);
     }

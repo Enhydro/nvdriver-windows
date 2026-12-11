@@ -220,6 +220,25 @@ fn scanout_backing_layout_rejections_fail_closed() {
         ),
         Err(ScanoutBackingError::MisalignedVa)
     );
+    // Zero dimensions are rejected even though the pitch rule alone
+    // would admit a zero-area surface.
+    assert_eq!(
+        back_scanout_surface(
+            &mut vidmm,
+            &mut sess,
+            0,
+            ALLOC_ID,
+            GPU_VA,
+            0,
+            PITCH,
+            0,
+            HEIGHT,
+            FRAME,
+            &mut plan,
+            &mut mapper
+        ),
+        Err(ScanoutBackingError::InvalidSize)
+    );
     // ISO offset (va - base) must be 1024-byte aligned.
     assert_eq!(
         back_scanout_surface(

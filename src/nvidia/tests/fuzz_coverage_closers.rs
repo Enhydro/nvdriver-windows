@@ -3914,6 +3914,9 @@ fn fuzz_scanout_backing_residency_oracle() {
     };
 
     fn oracle_valid(pitch: u32, w: u16, h: u16, size: u64) -> bool {
+        if w == 0 || h == 0 {
+            return false;
+        }
         if !pitch.is_multiple_of(64) {
             return false;
         }
@@ -4045,5 +4048,171 @@ fn fuzz_scanout_backing_residency_oracle() {
             }
             Err(other) => panic!("unexpected error on valid layout: {other:?}"),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// scanout_iso_join binding oracle: ScanoutAlloc + IsoCtxDma + backing agree.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn fuzz_scanout_iso_join_random_bindings() {
+    use nv_win_core::gpu::display::evo_channel_model::{IsoCtxDma, DMA_TARGET_VRAM};
+    use nv_win_core::gpu::display::present_model::ScanoutSession;
+    use nv_win_core::gpu::display::scanout_backing::{
+        back_scanout_surface, release_scanout_surface,
+    };
+    use nv_win_core::gpu::display::scanout_iso_join::{bind_iso_scanout, IsoJoinError};
+    use nv_win_core::gpu::vidmm_model::{
+        PagingPlan, SegmentConfig, SegmentKind, VidMmModel, MAX_SEGMENTS,
+    };
+    use nv_win_core::gpu::vram_vaspace_model::{
+        AllocationHandle, PhysicalSegmentKind, ScanoutAlloc, ScanoutArch, ScanoutGeometry,
+        ScanoutLayout,
+    };
+
+    let mut rng = XorShift::new(0x150_B1D);
+    for _ in 0..64 {
+        let mut vidmm = VidMmModel::empty();
+        vidmm
+            .init([
+                SegmentConfig {
+                    kind: SegmentKind::Vram,
+                    base_pa: 0,
+                    size_bytes: 64 * 4096,
+                    page_size_bytes: 4096,
+                },
+                SegmentConfig {
+                    kind: SegmentKind::CpuVisibleAperture,
+                    base_pa: 0x1000_0000,
+                    size_bytes: 16 * 4096,
+                    page_size_bytes: 4096,
+                },
+                SegmentConfig {
+                    kind: SegmentKind::SystemMemory,
+                    base_pa: 0x2000_0000,
+                    size_bytes: 64 * 4096,
+                    page_size_bytes: 4096,
+                },
+            ])
+            .unwrap();
+        let _ = MAX_SEGMENTS;
+        let mut sess = ScanoutSession::new(0, 1050, 500, 480);
+        let mut plan = PagingPlan::empty();
+        // Small valid-or-not layouts.
+        let pitch = [0u32, 64, 100, 2560, 2623][rng.below(5)];
+        let w = [0u16, 64, 320, 640][rng.below(4)];
+        let h = [0u16, 1, 240, 480][rng.below(4)];
+        let pages = 1 + rng.below(8) as u64;
+        let size = pages * 4096;
+        let gpu_va = if rng.below(4) == 0 {
+            0
+        } else {
+            0xB000_0000 + pages * 4096
+        };
+        let alloc_id = 0x1500 + (rng.next_u64() & 0xff);
+        let mut mapper = |_: u64, _: u64, _: u64| Ok(());
+        let backing = back_scanout_surface(
+            &mut vidmm,
+            &mut sess,
+            0,
+            alloc_id,
+            gpu_va,
+            0,
+            pitch,
+            w,
+            h,
+            size,
+            &mut plan,
+            &mut mapper,
+        );
+        let Ok(backing) = backing else {
+            assert!(vidmm.allocation(alloc_id).is_none());
+            continue;
+        };
+        let handle = AllocationHandle {
+            id: alloc_id as u32,
+            kind: PhysicalSegmentKind::VramVisible,
+            base: backing.pa,
+            size: backing.size_bytes,
+            pinned: true,
+            evictable: false,
+        };
+        let geometry = ScanoutGeometry {
+            width: w as u32,
+            height: h as u32,
+            bytes_per_pixel: 4,
+            pitch_bytes: pitch,
+            layout: ScanoutLayout::Pitch,
+        };
+        // Zero dimensions never reach bind: the backing layout check
+        // rejects them first (same rule, enforced at both layers).
+        let mut alloc = ScanoutAlloc::bind(ScanoutArch::Ampere, &handle, geometry).expect("bind");
+        alloc.set_resident(true);
+        // Random ISO descriptor: whole-VRAM, truncated, wrong target/access.
+        let iso = match rng.below(5) {
+            0 => IsoCtxDma::whole_vram(7, 64 * 4096).unwrap(),
+            1 => IsoCtxDma {
+                handle: 7,
+                target: DMA_TARGET_VRAM,
+                access: 3,
+                start: 0,
+                limit: 4095,
+            },
+            2 => IsoCtxDma {
+                handle: 7,
+                target: 0,
+                access: 3,
+                start: 0,
+                limit: 64 * 4096 - 1,
+            },
+            3 => IsoCtxDma {
+                handle: 7,
+                target: DMA_TARGET_VRAM,
+                access: 1,
+                start: 0,
+                limit: 64 * 4096 - 1,
+            },
+            _ => IsoCtxDma {
+                handle: 7,
+                target: DMA_TARGET_VRAM,
+                access: 3,
+                start: 0,
+                limit: 64 * 4096 - 1,
+            },
+        };
+        // Random session residency: gate must follow it exactly.
+        if rng.boolean() {
+            sess.note_resident(0, false).unwrap();
+        }
+        let got = bind_iso_scanout(&alloc, &iso, &backing, &sess, 0);
+        let end = backing.pa + backing.size_bytes;
+        let range_ok = end <= iso.limit + 1;
+        let target_ok = iso.target == DMA_TARGET_VRAM;
+        let access_ok = iso.access == 3;
+        let resident_ok = sess.is_resident(0);
+        if range_ok && target_ok && access_ok && resident_ok {
+            let b = got.expect("consistent join must bind");
+            assert_eq!(b.iso_handle, 7);
+            assert_eq!(b.gpu_va, gpu_va);
+            assert_eq!(b.offset_units, (backing.pa >> 8) as u32);
+            assert_eq!(b.pitch_units, pitch >> 6);
+        } else {
+            assert!(got.is_err(), "inconsistent join must fail closed");
+            let err = got.err().unwrap();
+            if !range_ok {
+                assert_eq!(err, IsoJoinError::OutOfRange);
+            } else if !target_ok {
+                assert_eq!(err, IsoJoinError::BadTarget);
+            } else if !access_ok {
+                assert_eq!(err, IsoJoinError::BadAccess);
+            } else {
+                assert_eq!(err, IsoJoinError::SessionNotResident);
+            }
+        }
+        // Teardown always cleans up.
+        let mut unmapper = |_: u64, _: u64| Ok(());
+        release_scanout_surface(&mut vidmm, &mut sess, 0, &backing, &mut unmapper).unwrap();
+        assert!(vidmm.allocation(alloc_id).is_none());
     }
 }
