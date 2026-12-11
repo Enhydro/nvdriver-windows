@@ -46,6 +46,7 @@ pub enum AllocError {
     UnknownAllocation,
     Pinned,
     UnsupportedSegment,
+    UnsupportedLayout,
     GuardViolation,
     Overlap,
     OutOfRange,
@@ -873,5 +874,208 @@ impl VaAllocator {
         let written =
             builder.map_range(allocation.va, phys_base, allocation.size, attr, out_writes)?;
         Ok(written)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Scanout surface placement + geometry (G5-5)
+// ---------------------------------------------------------------------------
+
+/// Display pitch granularity: nvkms asserts `(pitch & 63) == 0` and programs
+/// `pitch >> 6` into `SET_PLANAR_STORAGE` for pitch-linear surfaces [A]
+/// (`nvkms-evo3.c:3938-3940`).
+pub const SCANOUT_PITCH_ALIGN: u64 = 64;
+/// Display surface-offset granularity: `NV_SURFACE_OFFSET_ALIGNMENT_SHIFT`
+/// is 10, asserted by `nvCtxDmaOffsetFromBytes` before the `>> 8`
+/// conversion into the `SET_OFFSET` method word [A]
+/// (`nvkms-types.h:106`, `nvkms-utils.h:182-187`).
+pub const SCANOUT_OFFSET_ALIGN: u64 = 1024;
+/// Bytes per pixel for 32-bit XRGB scanout (four bytes by format name).
+pub const SCANOUT_BPP_XRGB32: u64 = 4;
+/// `SET_OFFSET` carries `offset >> 8` in one 32-bit method word, so the byte
+/// offset must be below 2^40 [A] (same bound the repo `evo_window`
+/// pre-Blackwell encoder enforces).
+pub const SCANOUT_MAX_OFFSET: u64 = 1 << 40;
+
+/// Scanout memory layout selected for the window surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanoutLayout {
+    /// Linear pitch surface (`pitch >> 6` in `SET_PLANAR_STORAGE`).
+    Pitch,
+    /// Block-linear surface (pitch field carries block units instead).
+    BlockLinear,
+}
+
+/// Display generation selecting the window surface-address path: Ampere
+/// (GA104, C67E) uses context-DMA + `SET_OFFSET`; Blackwell (CA7E) uses
+/// 64-bit `SET_SURFACE_ADDRESS` with an aperture target [A]
+/// (`nvkms-evo3.c:3734-3750`, `nvkms-evo4.c:1755-1787`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanoutArch {
+    Ampere,
+    Blackwell,
+}
+
+/// Layout support per generation. Ampere scanout here is pitch-only,
+/// matching the repo `scanout_plan` encoder (block-linear rejected for
+/// non-Blackwell); whether GA104 windows can fetch block-linear at all is
+/// UNVERIFIED and fails closed.
+pub const fn scanout_layout_supported(arch: ScanoutArch, layout: ScanoutLayout) -> bool {
+    match (arch, layout) {
+        (ScanoutArch::Ampere, ScanoutLayout::Pitch) => true,
+        (ScanoutArch::Ampere, ScanoutLayout::BlockLinear) => false,
+        (ScanoutArch::Blackwell, _) => true,
+    }
+}
+
+/// Caller-resolved scanout geometry. Pitch and offsets follow the [A]
+/// granularities above; tiling beyond the layout tag is UNVERIFIED.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanoutGeometry {
+    pub width: u32,
+    pub height: u32,
+    pub bytes_per_pixel: u32,
+    pub pitch_bytes: u32,
+    pub layout: ScanoutLayout,
+}
+
+/// Minimal pitch for a row: `width * bytes_per_pixel` rounded up to the
+/// 64-byte display granularity. Overflow and zero inputs fail closed.
+pub fn scanout_pitch_for_width(width: u32, bytes_per_pixel: u64) -> Result<u32, AllocError> {
+    if width == 0 || bytes_per_pixel == 0 {
+        return Err(AllocError::InvalidSize);
+    }
+    let row = (width as u64)
+        .checked_mul(bytes_per_pixel)
+        .ok_or(AllocError::Overflow)?;
+    let pitch = align_up(row, SCANOUT_PITCH_ALIGN)?;
+    if pitch > u32::MAX as u64 {
+        return Err(AllocError::Overflow);
+    }
+    Ok(pitch as u32)
+}
+
+/// Framebuffer bytes for a geometry: `pitch * height`, overflow-checked.
+pub fn scanout_frame_bytes(geometry: ScanoutGeometry) -> Result<u64, AllocError> {
+    if geometry.width == 0 || geometry.height == 0 || geometry.pitch_bytes == 0 {
+        return Err(AllocError::InvalidSize);
+    }
+    (geometry.pitch_bytes as u64)
+        .checked_mul(geometry.height as u64)
+        .ok_or(AllocError::Overflow)
+}
+
+/// Residency/placement rule for a scanout allocation: VRAM (visible or
+/// invisible — the display engine is a framebuffer client either way; the
+/// BAR1 aperture is a CPU window, not a display fetch requirement), pinned
+/// and non-evictable for the whole scanout interval, base 1024-byte
+/// aligned for the ISO offset method. GART/sysmem scanout is rejected:
+/// its aperture/coherency path on WDDM is UNVERIFIED.
+pub fn validate_scanout_placement(handle: &AllocationHandle) -> Result<(), AllocError> {
+    match handle.kind {
+        PhysicalSegmentKind::VramVisible | PhysicalSegmentKind::VramInvisible => {}
+        PhysicalSegmentKind::SysmemGart => return Err(AllocError::UnsupportedSegment),
+    }
+    if !handle.pinned || handle.evictable {
+        return Err(AllocError::InvalidFlags);
+    }
+    if !handle.base.is_multiple_of(SCANOUT_OFFSET_ALIGN) {
+        return Err(AllocError::InvalidAlignment);
+    }
+    Ok(())
+}
+
+/// A bound scanout allocation: placement + geometry validated once at bind
+/// time, with an explicit residency bit the DDI session consults before it
+/// programs any address. The ISO context-DMA handle itself is RM/KMD-owned
+/// (UNVERIFIED on GSP-RM for WDDM) and stays out of this record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanoutAlloc {
+    pub id: u32,
+    pub kind: PhysicalSegmentKind,
+    pub base: u64,
+    pub size: u64,
+    pub geometry: ScanoutGeometry,
+    resident: bool,
+}
+
+impl ScanoutAlloc {
+    /// Binds an allocation as the scanout surface for one generation.
+    /// Fails closed on unsupported layout, bad placement, misaligned or
+    /// undersized pitch, and frames larger than the allocation. Starts
+    /// non-resident; the KMD marks it resident after VidMm pages it in.
+    pub fn bind(
+        arch: ScanoutArch,
+        handle: &AllocationHandle,
+        geometry: ScanoutGeometry,
+    ) -> Result<Self, AllocError> {
+        if !scanout_layout_supported(arch, geometry.layout) {
+            return Err(AllocError::UnsupportedLayout);
+        }
+        validate_scanout_placement(handle)?;
+        if geometry.width == 0
+            || geometry.height == 0
+            || geometry.bytes_per_pixel == 0
+            || geometry.pitch_bytes == 0
+        {
+            return Err(AllocError::InvalidSize);
+        }
+        if !(geometry.pitch_bytes as u64).is_multiple_of(SCANOUT_PITCH_ALIGN) {
+            return Err(AllocError::InvalidAlignment);
+        }
+        let min_pitch = (geometry.width as u64)
+            .checked_mul(geometry.bytes_per_pixel as u64)
+            .ok_or(AllocError::Overflow)?;
+        if (geometry.pitch_bytes as u64) < min_pitch {
+            return Err(AllocError::InvalidSize);
+        }
+        let need = scanout_frame_bytes(geometry)?;
+        if handle.size < need {
+            return Err(AllocError::InvalidSize);
+        }
+        Ok(Self {
+            id: handle.id,
+            kind: handle.kind,
+            base: handle.base,
+            size: handle.size,
+            geometry,
+            resident: false,
+        })
+    }
+
+    /// VidMm residency flip: `true` once the backing pages are paged in
+    /// and pinned, `false` on eviction. Only a resident allocation may
+    /// back a programmed scanout address.
+    pub fn set_resident(&mut self, resident: bool) {
+        self.resident = resident;
+    }
+
+    pub const fn is_resident(&self) -> bool {
+        self.resident
+    }
+
+    /// Programmability: bound (placement + geometry validated at `bind`)
+    /// and resident. The DDI session must observe this before it programs
+    /// any scanout address for the surface.
+    pub const fn is_programmable(&self) -> bool {
+        self.resident
+    }
+
+    /// Byte offset of this surface relative to an ISO context-DMA base.
+    /// The caller (KMD/RM) owns the context-DMA object and its base; this
+    /// only checks the result still satisfies the [A] offset contract
+    /// (1024-byte aligned, below 2^40).
+    pub fn iso_offset_from(&self, ctxdma_base: u64) -> Result<u64, AllocError> {
+        let offset = self
+            .base
+            .checked_sub(ctxdma_base)
+            .ok_or(AllocError::OutOfRange)?;
+        if !offset.is_multiple_of(SCANOUT_OFFSET_ALIGN) {
+            return Err(AllocError::InvalidAlignment);
+        }
+        if offset >= SCANOUT_MAX_OFFSET {
+            return Err(AllocError::OutOfRange);
+        }
+        Ok(offset)
     }
 }

@@ -49,7 +49,7 @@ Totals: 47 models — WIRED 2, PARTIAL 17, UNWIRED 28.
 | `panel_edp_psr_model` | `gpu::display::panel_edp_psr_model` | UNWIRED | 41 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | PARTIAL | 19 | 26% | 28 |
 | `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
-| `present_model` | `gpu::display::present_model` | PARTIAL | 28 | 18% | 14 |
+| `present_model` | `gpu::display::present_model` | PARTIAL | 43 | 12% | 14 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
@@ -61,7 +61,7 @@ Totals: 47 models — WIRED 2, PARTIAL 17, UNWIRED 28.
 | `video_engine_model` | `gpu::video_engine_model` | UNWIRED | 36 | 0% | 0 |
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
 | `vidpn_model` | `gpu::display::vidpn_model` | PARTIAL | 24 | 21% | 9 |
-| `vram_vaspace_model` | `gpu::vram_vaspace_model` | PARTIAL | 41 | 5% | 2 |
+| `vram_vaspace_model` | `gpu::vram_vaspace_model` | PARTIAL | 58 | 3% | 2 |
 
 ## `bar_engine_init_model` — UNWIRED
 
@@ -464,7 +464,7 @@ Totals: 47 models — WIRED 2, PARTIAL 17, UNWIRED 28.
 ## `present_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/present_model.rs` (`gpu::display::present_model`)
-- Public surface: 28 symbols; referenced: 5 (18%)
+- Public surface: 43 symbols; referenced: 5 (12%)
 - Referenced symbols: `InterruptKind`, `PresentError`, `Presenter`, `commit_ready`, `query_hw_caps`
 - KMD sites (17):
 
@@ -624,7 +624,7 @@ Totals: 47 models — WIRED 2, PARTIAL 17, UNWIRED 28.
 ## `vram_vaspace_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/vram_vaspace_model.rs` (`gpu::vram_vaspace_model`)
-- Public surface: 41 symbols; referenced: 2 (5%)
+- Public surface: 58 symbols; referenced: 2 (3%)
 - Referenced symbols: `alignment_for_size`, `visible_invisible_sizes`
 - KMD sites (2):
 

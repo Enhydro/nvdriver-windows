@@ -24,6 +24,10 @@
 
 **[A]** Seams reuse existing public APIs read-only: `PhysicalMemory::vidmm_config` translates each segment into a `vidmm_model::SegmentConfig` (Visible → `CpuVisibleAperture`, Invisible → `Vram`, GART → `SystemMemory`), and `VaAllocator::plan_map_into_gmmu` drives `gmmu_ga10x::PageTableBuilder::map_range` with `MapAttr::default_vram` at the allocation's page size, mapping builder errors into `AllocError::Gmmu`. **[A]**
 
+## See also
+
+- [`SCANOUT_SURFACE_MODEL.md`](SCANOUT_SURFACE_MODEL.md) — scanout geometry, placement rule, and bound-allocation seam on top of this planner. **[A]**
+
 ## UNVERIFIED Items
 
 - The default 1 GiB VA guard end (`DEFAULT_VA_GUARD_END`) is a model default; the exact reserved low-PDE range per architecture is UNVERIFIED in the sources read. UNVERIFIED.
