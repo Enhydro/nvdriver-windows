@@ -91,7 +91,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Reason: system-display enable requires live scanout verification
   - `vidpn_model`: exists=true wiring=PARTIAL tests=true doc=docs/VIDPN_MODEL.md wdk_probe=false unverified=5
   - `scanout_plan`: exists=true wiring=UNWIRED tests=true doc=none wdk_probe=false unverified=0
-  - `evo_bringup`: exists=true wiring=UNWIRED tests=true doc=docs/EVO_BRINGUP.md wdk_probe=false unverified=4
+  - `evo_bringup`: exists=true wiring=UNWIRED tests=true doc=docs/EVO_BRINGUP.md wdk_probe=false unverified=6
 
 ## `dxgk_ddi_system_display_write` — NEEDS_HARDWARE_GATE
 
@@ -101,7 +101,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Models: scanout_plan, evo_bringup
 - Reason: system-display writes require live scanout verification
   - `scanout_plan`: exists=true wiring=UNWIRED tests=true doc=none wdk_probe=false unverified=0
-  - `evo_bringup`: exists=true wiring=UNWIRED tests=true doc=docs/EVO_BRINGUP.md wdk_probe=false unverified=4
+  - `evo_bringup`: exists=true wiring=UNWIRED tests=true doc=docs/EVO_BRINGUP.md wdk_probe=false unverified=6
 
 ## `dxgk_ddi_query_connection_change` — READY_TO_WIRE
 
@@ -410,7 +410,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Models: submit_model, engine_push_model, channel_alloc_model
 - Reason: primary model `submit_model` exists with offline tests; only kernel-wddm glue remains (5 UNVERIFIED exclusion(s) in docs/SUBMIT_MODEL.md stay out of the wiring)
   - `submit_model`: exists=true wiring=PARTIAL tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
-  - `engine_push_model`: exists=true wiring=UNWIRED tests=true doc=docs/ENGINE_PUSH_MODEL.md wdk_probe=false unverified=4
+  - `engine_push_model`: exists=true wiring=UNWIRED tests=true doc=docs/ENGINE_PUSH_MODEL.md wdk_probe=false unverified=5
   - `channel_alloc_model`: exists=true wiring=UNWIRED tests=true doc=docs/CHANNEL_ALLOC_MODEL.md wdk_probe=false unverified=5
 
 ## `dxgk_ddi_build_paging_buffer` — READY_TO_WIRE
