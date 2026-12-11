@@ -848,3 +848,214 @@ fn gate5_interleave_against_sim_sink_converges_with_eval() {
     assert!(eq_seen, "eval must observe EQ during training");
     assert!(eval_calls >= 4);
 }
+
+#[test]
+fn gate5_marginal_fallback_edge_with_live_eval() {
+    // [V] P-Spark-20: the fallback path with live eval. A marginal sink
+    // never clocks HBR3; `advance_train` must take the TrainNext
+    // fallback edge (CR -> lower rate), and the HBR2 retry then trains
+    // under live `dp_sink_eval` readbacks. The derived trained
+    // (rate, lanes) is exactly what feeds the DP_CONFIG_STREAM
+    // watermark below.
+    use crate::gpu::display::dp_sink_eval::{decode_lane_status, eval_cr_done, eval_eq_done};
+    use crate::gpu::display::dp_stream_params::{
+        compute_dp_stream_watermark, dp1_symbol_rate_hz, DpStreamTiming,
+    };
+    use crate::gpu::display::gate5_rm_sequence_model::{
+        advance_train, TrainNext, TrainOutcome, TrainState, TrainType, DP_ERR_CLOCK_RECOVERY,
+    };
+    use crate::gpu::display::sim_dp_sink::{SimDpSink, SinkProfile};
+    use nv_win_abi::rm_display_ctrl::{
+        DpAuxchCtrl, NV0073_CTRL_DP_AUXCH_CMD_REQ_READ, NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX,
+        NV0073_CTRL_DP_AUXCH_REPLY_ACK,
+    };
+    use nv_win_abi::Wire;
+
+    fn rd(sink: &mut SimDpSink, addr: u32, len: u8) -> [u8; 16] {
+        let req = DpAuxchCtrl {
+            subdevice: 0,
+            display_id: 0x800,
+            addr_only: false,
+            cmd: NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX | NV0073_CTRL_DP_AUXCH_CMD_REQ_READ,
+            addr,
+            data: [0u8; 16],
+            size: (len - 1) as u32,
+            reply: 0,
+            retry_ms: 0,
+        };
+        let mut rq = [0u8; 48];
+        req.encode(&mut rq).unwrap();
+        let mut rp = [0u8; 48];
+        sink.aux_transact(&rq, &mut rp).unwrap();
+        let rep = DpAuxchCtrl::decode(&rp).unwrap();
+        assert_eq!(rep.reply, NV0073_CTRL_DP_AUXCH_REPLY_ACK);
+        rep.data
+    }
+    fn wr(sink: &mut SimDpSink, addr: u32, bytes: &[u8]) {
+        let mut data = [0u8; 16];
+        let mut i = 0;
+        while i < bytes.len() && i < 16 {
+            match (data.get_mut(i), bytes.get(i)) {
+                (Some(d), Some(&b)) => *d = b,
+                _ => break,
+            }
+            i += 1;
+        }
+        let req = DpAuxchCtrl {
+            subdevice: 0,
+            display_id: 0x800,
+            addr_only: false,
+            cmd: NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX,
+            addr,
+            data,
+            size: (bytes.len() - 1) as u32,
+            reply: 0,
+            retry_ms: 0,
+        };
+        let mut rq = [0u8; 48];
+        req.encode(&mut rq).unwrap();
+        let mut rp = [0u8; 48];
+        sink.aux_transact(&rq, &mut rp).unwrap();
+    }
+    fn lanes_all(sink: &mut SimDpSink, vs: u8, pe: u8) {
+        let b = vs | (pe << 2);
+        wr(sink, 0x103, &[b, b, b, b]);
+    }
+    fn status(sink: &mut SimDpSink) -> crate::gpu::display::dp_sink_eval::LaneStatus {
+        let b = rd(sink, 0x202, 3);
+        decode_lane_status(&[b[0], b[1], b[2]])
+    }
+
+    let mut sink = SimDpSink::new(SinkProfile::MarginalCable);
+    let mut st = TrainState::new(4, 0x1e, TrainType::Normal, false);
+    wr(&mut sink, 0x600, &[0x01]);
+
+    // Attempt 1 (HBR3 x4): CR never completes on a marginal cable.
+    wr(&mut sink, 0x100, &[0x1e]);
+    wr(&mut sink, 0x101, &[4]);
+    wr(&mut sink, 0x102, &[0x01]);
+    let mut cr = false;
+    let mut round = 0u8;
+    while round < 4 {
+        lanes_all(&mut sink, round, 0);
+        if eval_cr_done(&status(&mut sink), 4) {
+            cr = true;
+        }
+        round += 1;
+    }
+    assert!(!cr, "HBR3 must not clock on a marginal cable");
+    assert_eq!(sink.trained_link(), None);
+
+    // The DPLib loop takes the fallback edge: CR -> lower rate.
+    assert_eq!(
+        advance_train(&mut st, false, 0, DP_ERR_CLOCK_RECOVERY, true),
+        TrainNext::FallbackAttempt
+    );
+    assert_eq!(st.link_bw_code(), 0x14);
+    assert_eq!(st.lane_count(), 4);
+
+    // Attempt 2 (HBR2 x4): CR then EQ complete under live eval.
+    wr(&mut sink, 0x100, &[0x14]);
+    wr(&mut sink, 0x101, &[4]);
+    wr(&mut sink, 0x102, &[0x01]);
+    cr = false;
+    round = 0;
+    while round < 4 && !cr {
+        lanes_all(&mut sink, round, 0);
+        cr = eval_cr_done(&status(&mut sink), 4);
+        round += 1;
+    }
+    assert!(cr, "HBR2 must clock on a marginal cable");
+    wr(&mut sink, 0x102, &[0x02]);
+    let mut eq = false;
+    let mut peround = 0u8;
+    while peround < 4 && !eq {
+        lanes_all(&mut sink, 3, peround);
+        eq = eval_eq_done(&status(&mut sink), 4);
+        peround += 1;
+    }
+    assert!(eq, "HBR2 EQ must complete on a marginal cable");
+    assert_eq!(
+        advance_train(&mut st, true, 0, 0, true),
+        TrainNext::Done(TrainOutcome::Trained)
+    );
+
+    // Trained-link agreement, then exactly that result feeds the stream
+    // watermark calculation (DPCD code -> symbol rate -> lanes).
+    let trained = sink.trained_link();
+    assert_eq!(trained, Some((LinkRate::Hbr2, 4)));
+    let (rate, lanes) = trained.unwrap();
+    let code = u32::from(rate.dpcd_code());
+    assert_eq!(code, st.link_bw_code());
+    let sym = dp1_symbol_rate_hz(code).unwrap();
+    assert_eq!(sym, 540_000_000);
+    let timing = DpStreamTiming {
+        pixel_clock_hz: 148_500_000,
+        surface_width: 1920,
+        raster_width: 2200,
+        bits_per_component: 8,
+        enhanced_framing: true,
+        increased_watermark: false,
+    };
+    let p = compute_dp_stream_watermark(&timing, sym, u32::from(lanes)).unwrap();
+    assert_eq!(p.tu_size, 64);
+    assert!((20..=39).contains(&p.watermark));
+}
+
+#[test]
+fn trained_link_crosscheck_all_dp1_codes() {
+    // [V] P-Spark-20 cross-check: for every DP1 rate and lane count, the
+    // sink-side trained derivation (LinkRate -> DPCD code ->
+    // dp1_symbol_rate_hz) is exactly the divisor compute_dp_stream_watermark
+    // accepts: symbol rate agrees with the raw link-rate table, the
+    // result is never UnknownLinkRate, bandwidth-insufficient configs
+    // refuse with BandwidthTooSmall, and feasible configs produce a
+    // well-formed watermark (tuSize 64, watermark within [20, 39]).
+    use crate::gpu::display::dp_link_model::LinkRate;
+    use crate::gpu::display::dp_stream_params::{
+        compute_dp_stream_watermark, dp1_symbol_rate_hz, DpStreamError, DpStreamTiming,
+    };
+    use crate::gpu::display::dp_train_sequence::dpcd_rate_code;
+
+    let timing = DpStreamTiming {
+        pixel_clock_hz: 148_500_000,
+        surface_width: 1920,
+        raster_width: 2200,
+        bits_per_component: 8,
+        enhanced_framing: true,
+        increased_watermark: false,
+    };
+    let rates = [LinkRate::Rbr, LinkRate::Hbr, LinkRate::Hbr2, LinkRate::Hbr3];
+    let mut ri = 0;
+    while ri < rates.len() {
+        let rate = rates[ri];
+        // Two independent code tables must agree.
+        assert_eq!(dpcd_rate_code(rate), rate.dpcd_code());
+        let code = u32::from(rate.dpcd_code());
+        let sym = dp1_symbol_rate_hz(code).expect("every DP1 code converts");
+        // Symbol unit (Z2): raw Mbps per lane x 100_000 = symbols/s.
+        assert_eq!(sym, u64::from(rate.raw_mbps_per_lane()) * 100_000);
+        let lane_counts = [1u32, 2, 4];
+        let mut li = 0;
+        while li < lane_counts.len() {
+            let lanes = lane_counts[li];
+            // Independent bandwidth predicate (nouveau comment formula).
+            let insufficient = 148_500_000u64 * 24 >= 8 * sym * u64::from(lanes);
+            let r = compute_dp_stream_watermark(&timing, sym, lanes);
+            assert_ne!(r, Err(DpStreamError::UnknownLinkRate));
+            if insufficient {
+                assert_eq!(r, Err(DpStreamError::BandwidthTooSmall));
+            } else {
+                let p = r.expect("bandwidth-feasible config must compute");
+                assert_eq!(p.tu_size, 64);
+                assert!((20..=39).contains(&p.watermark));
+            }
+            li += 1;
+        }
+        ri += 1;
+    }
+    // Non-DP1 codes refuse conversion (never a guessed rate).
+    for bad in [0x00u32, 0x01, 0x07, 0x1f, 0x99] {
+        assert_eq!(dp1_symbol_rate_hz(bad), None);
+    }
+}
