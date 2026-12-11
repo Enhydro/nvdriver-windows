@@ -2,7 +2,7 @@
 
 Static cross-check by `tools/audit_evo_constants.py` against the open reference headers. Evidence tag: `[A]` static mechanical audit. Regenerate with: `python3 tools/audit_evo_constants.py --write-doc docs/EVO_CONSTANTS_AUDIT.md`.
 
-Result: **PASS** — checked=112 matches=108 mismatches=0 unresolved=4
+Result: **PASS** — checked=109 matches=105 mismatches=0 unresolved=4
 
 ## Mismatches
 
@@ -108,18 +108,15 @@ None — no real mismatches found.
 | `NV01_CONTEXT_DMA` | `src/nvidia/src/gpu/display/evo_ctxdma_model.rs:424` | 2 | `class/cl0002.h:42` |
 | `NV0002_CTRL_CMD_BIND_CONTEXTDMA` | `src/nvidia/src/gpu/display/evo_ctxdma_model.rs:427` | 131330 | `ctrl/ctrl0002.h:147` |
 | `NV0002_CTRL_CMD_UNBIND_CONTEXTDMA` | `src/nvidia/src/gpu/display/evo_ctxdma_model.rs:430` | 131331 | `ctrl/ctrl0002.h:169` |
-| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:1573` | 3329228800 | `class/clc670.h:34` |
-| `NVC67D_CORE_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:1640` | 50813 | `class/clc67d.h:32` |
-| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:1641` | 3329228800 | `class/clc670.h:34` |
-| `NVC67E_WINDOW_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:1713` | 50814 | `class/clc67e.h:32` |
-| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:1714` | 3329228800 | `class/clc670.h:34` |
-| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:1872` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
-| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:2032` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
-| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:2109` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
-| `NVC67D_CORE_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:2274` | 50813 | `class/clc67d.h:32` |
-| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:2308` | 3329228800 | `class/clc670.h:34` |
-| `NVC67E_WINDOW_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:2370` | 50814 | `class/clc67e.h:32` |
-| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:2643` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
+| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:1674` | 3329228800 | `class/clc670.h:34` |
+| `NVC67D_CORE_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:1741` | 50813 | `class/clc67d.h:32` |
+| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:1742` | 3329228800 | `class/clc670.h:34` |
+| `NVC67E_WINDOW_CHANNEL_DMA` | `kernel-wddm/src/gsp_session/ampere.rs:1814` | 50814 | `class/clc67e.h:32` |
+| `NVC670_ALLOCATION_PARAMETERS_MESSAGE_ID` | `kernel-wddm/src/gsp_session/ampere.rs:1815` | 3329228800 | `class/clc670.h:34` |
+| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:1973` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
+| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:2133` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
+| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:2210` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
+| `NV0073_CTRL_CMD_NULL` | `kernel-wddm/src/gsp_session/ampere.rs:2546` | 7536640 | `ctrl/ctrl0073/ctrl0073base.h:59` |
 
 ## Unresolved
 

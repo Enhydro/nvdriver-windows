@@ -152,7 +152,9 @@ deterministic-replay equality):
   with carve-backed instance offsets (unique slots, probe termination,
   cookie recycling, WindowImm/cursor binds refused), ctxdma
   alloc/bind encoders over random inputs, DMAOBJ flags/range edges,
-  strict lifecycle-phase advance, and seeded replay equality.
+  strict lifecycle-phase advance, segment-carve accept/reject over
+  random geometries, handle-map accept/reject over random handles,
+  and seeded replay equality.
 - `channel_alloc_model`: `ChannelBringupPlan::build` over randomized
   adapter facts/requests (engine selection incl. out-of-range copy
   indices, handle seeds incl. exhaustion bounds, capacity/page-size

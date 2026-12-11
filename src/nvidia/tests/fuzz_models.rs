@@ -7575,12 +7575,14 @@ fn fuzz_scanout_plan_random_configs() {
 
 #[test]
 fn fuzz_evo_ctxdma_ramht_carve_and_lifecycle() {
-    use nv_win_core::gpu::display::evo_channel_model::{EvoChannelKind, ADDR_FBMEM};
+    use nv_win_core::gpu::display::evo_channel_model::{
+        EvoChannelKind, IsoCtxDma, NotifierCtxDma, ADDR_FBMEM,
+    };
     use nv_win_core::gpu::display::evo_ctxdma_model::{
-        channel_accepts_bind, disp_chid_cursor, disp_chid_window, disp_chid_window_imm,
-        dmaobj_flags0, encode_ctxdma_bind, CtxDmaAllocParams, CtxDmaPhase, DisplayInstMem,
-        DisplayRamht, DmaobjRange, InstMemCarve, DISP_CHID_CORE, DISP_INST_MEM_BYTES,
-        GA102_RAMHT_ENTRIES,
+        carve_instmem_from_reported, channel_accepts_bind, disp_chid_cursor, disp_chid_window,
+        disp_chid_window_imm, dmaobj_flags0, encode_ctxdma_bind, verify_gate5_handle_map,
+        CtxDmaAllocParams, CtxDmaPhase, DisplayInstMem, DisplayRamht, DmaobjRange, Gate5HandleMap,
+        InstMemCarve, DISP_CHID_CORE, DISP_INST_MEM_BYTES, GA102_RAMHT_ENTRIES,
     };
 
     let run_once = |seed: u64| -> Vec<u8> {
@@ -7690,6 +7692,53 @@ fn fuzz_evo_ctxdma_ramht_carve_and_lifecycle() {
                 n += 1;
             }
             assert_eq!((ph, n), (CtxDmaPhase::Freed, 4));
+            // Segment carve over random geometries: accept iff 64 KiB
+            // aligned, >= 128 KiB, BAR aligned; never wraps.
+            let rep = rng.u32v() as u64 * 0x1000;
+            let bar = rng.u32v() as u64 * 0x1000;
+            match carve_instmem_from_reported(rep, bar) {
+                Ok(c) => {
+                    assert!(rep >= 0x2_0000);
+                    assert_eq!(c.usable_bytes + 0x1_0000, rep);
+                    assert_eq!(c.inst_phys_addr, bar + c.usable_bytes);
+                    log.extend_from_slice(&c.inst_phys_addr.to_le_bytes());
+                }
+                Err(_) => {
+                    assert!(
+                        rep < 0x2_0000
+                            || !rep.is_multiple_of(0x1_0000)
+                            || !bar.is_multiple_of(0x1_0000)
+                            || bar.checked_add(rep.saturating_sub(0x1_0000)).is_none()
+                    );
+                    log.push(0xEC);
+                }
+            }
+            // Handle map over random handles: accept implies all five
+            // well-formed, distinct where sharing a chid, VRAM/RDWR.
+            let sync_base = (rng.u32v() as u64) & !0xFFF | 0x1_0000_0000;
+            let iso_base = 0x2_0000_0000u64;
+            if let (Some(cs), Some(ws), Some(iso)) = (
+                NotifierCtxDma::for_slot(rng.u32v(), sync_base, 0),
+                NotifierCtxDma::for_slot(rng.u32v(), sync_base, 1),
+                IsoCtxDma::whole_vram(rng.u32v(), iso_base),
+            ) {
+                let map = Gate5HandleMap {
+                    core_channel: 0xC67D_0000,
+                    window_channel: 0xC67E_0000 | (rng.below(32) as u32),
+                    window_instance: rng.below(33) as u32,
+                    core_sync: cs,
+                    core_record: 0,
+                    window_sync: ws,
+                    window_record: 1,
+                    iso,
+                };
+                if verify_gate5_handle_map(&map).is_ok() {
+                    assert_ne!(map.window_sync.handle, map.iso.handle);
+                    log.extend_from_slice(&map.iso.handle.to_le_bytes());
+                } else {
+                    log.push(0xEB);
+                }
+            }
         }
         log
     };

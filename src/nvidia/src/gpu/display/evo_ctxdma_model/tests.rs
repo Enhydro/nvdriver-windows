@@ -207,6 +207,125 @@ fn dmaobj_descriptor_and_carve_match_nouveau_layout() {
 }
 
 #[test]
+fn segment_carve_places_instmem_above_reported() {
+    // 256 MiB BAR1 at a 64 KiB-aligned base: usable 256 MiB - 64 KiB,
+    // instmem at the top, still inside the aperture.
+    let c = carve_instmem_from_reported(0x1000_0000, 0xC000_0000).unwrap();
+    assert_eq!(c.usable_bytes, 0x0FFF_0000);
+    assert_eq!(c.inst_base_off, 0x0FFF_0000);
+    assert_eq!(c.inst_phys_addr, 0xC000_0000 + 0x0FFF_0000);
+    // The carved block satisfies the instmem reservation validator.
+    let inst = DisplayInstMem::reserve(c.inst_phys_addr, 0x1_0000, ADDR_FBMEM).unwrap();
+    assert_eq!(inst.phys_addr, c.inst_phys_addr);
+    // Rejections: too small, unaligned size, unaligned BAR.
+    assert_eq!(
+        carve_instmem_from_reported(0x1_0000, 0xC000_0000).unwrap_err(),
+        SegmentCarveError::TooSmall
+    );
+    assert_eq!(
+        carve_instmem_from_reported(0x1000_1000, 0xC000_0000).unwrap_err(),
+        SegmentCarveError::UnalignedSize
+    );
+    assert_eq!(
+        carve_instmem_from_reported(0x1000_0000, 0xC000_1000).unwrap_err(),
+        SegmentCarveError::UnalignedBar
+    );
+    // Overflow-safe: PA addition cannot wrap into acceptance.
+    assert_eq!(
+        carve_instmem_from_reported(0x1000_0000, !0xFFFF).unwrap_err(),
+        SegmentCarveError::Overflow
+    );
+}
+
+fn gate5_map() -> Gate5HandleMap {
+    use crate::gpu::display::evo_channel_model::{IsoCtxDma, NotifierCtxDma};
+    Gate5HandleMap {
+        core_channel: 0xC67D_0000,
+        window_channel: 0xC67E_0002,
+        window_instance: 2,
+        core_sync: NotifierCtxDma::for_slot(0xF000_0000, 0x1_0000_0000, 0).unwrap(),
+        core_record: 0,
+        window_sync: NotifierCtxDma::for_slot(0xF000_0000, 0x1_0000_0000, 1).unwrap(),
+        window_record: 1,
+        iso: IsoCtxDma::whole_vram(0xFB00_0004, 0x2_0000_0000).unwrap(),
+    }
+}
+
+#[test]
+fn handle_map_accepts_nouveau_shaped_bindings() {
+    // Same sync handle under both channels is LEGAL (RAMHT keys are
+    // (chid, handle)); slots differ by record index.
+    let v = verify_gate5_handle_map(&gate5_map()).unwrap();
+    assert_eq!(
+        v,
+        VerifiedGate5Handles {
+            core_chid: 0,
+            window_chid: 3
+        }
+    );
+}
+
+#[test]
+fn handle_map_rejects_each_violation() {
+    use crate::gpu::display::evo_channel_model::{IsoCtxDma, NotifierCtxDma};
+    let mut m = gate5_map();
+    m.core_channel = 0xC67D_0001;
+    assert_eq!(
+        verify_gate5_handle_map(&m).unwrap_err(),
+        HandleMapError::BadCoreChannel
+    );
+    let mut m = gate5_map();
+    m.window_channel = 0xC67E_0003;
+    assert_eq!(
+        verify_gate5_handle_map(&m).unwrap_err(),
+        HandleMapError::BadWindowChannel
+    );
+    let mut m = gate5_map();
+    m.window_instance = 32;
+    assert_eq!(
+        verify_gate5_handle_map(&m).unwrap_err(),
+        HandleMapError::BadWindowChannel
+    );
+    let mut m = gate5_map();
+    m.iso = IsoCtxDma::whole_vram(0, 0x1000).unwrap();
+    assert_eq!(
+        verify_gate5_handle_map(&m).unwrap_err(),
+        HandleMapError::ZeroHandle
+    );
+    // Window sync == ISO handle collides under chid 1+w.
+    let mut m = gate5_map();
+    m.window_sync.handle = m.iso.handle;
+    assert_eq!(
+        verify_gate5_handle_map(&m).unwrap_err(),
+        HandleMapError::WindowHandleCollision
+    );
+    // Identical notifier slots violate the G5-2 slot inequality.
+    let mut m = gate5_map();
+    m.window_sync = m.core_sync;
+    m.window_record = m.core_record;
+    assert_eq!(
+        verify_gate5_handle_map(&m).unwrap_err(),
+        HandleMapError::SameNotifierSlot
+    );
+    // Wrong target/access or inverted range on any descriptor.
+    let mut m = gate5_map();
+    m.core_sync = NotifierCtxDma {
+        target: 7,
+        ..m.core_sync
+    };
+    assert_eq!(
+        verify_gate5_handle_map(&m).unwrap_err(),
+        HandleMapError::BadSyncBinding
+    );
+    let mut m = gate5_map();
+    m.iso = IsoCtxDma { access: 0, ..m.iso };
+    assert_eq!(
+        verify_gate5_handle_map(&m).unwrap_err(),
+        HandleMapError::BadIsoBinding
+    );
+}
+
+#[test]
 fn lifecycle_advances_strictly_forward() {
     let mut p = CtxDmaPhase::BackingAllocated;
     for expect in [

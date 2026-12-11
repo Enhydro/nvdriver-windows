@@ -678,6 +678,158 @@ impl Default for InstMemCarve {
 }
 
 // ---------------------------------------------------------------------------
+// Segment carve decision + gate-5 handle map (KMD wiring glue)
+// ---------------------------------------------------------------------------
+
+/// Minimum reported VRAM size that can host the carve: 128 KiB (64 KiB
+/// usable + 64 KiB instmem). Realistic BAR1 apertures (≥ 16 MiB) exceed
+/// this by orders of magnitude; anything smaller fails closed.
+pub const MIN_CARVEABLE_VRAM_BYTES: u64 = 0x2_0000;
+
+/// Carved layout: the usable bytes the KMD reports to VidMm plus the
+/// instance-memory block placed directly above them (still inside the
+/// BAR1 window, so the host can write RAMHT entries and descriptors).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstmemSegmentCarve {
+    /// Bytes reported to VidMm (`reported - 64 KiB`).
+    pub usable_bytes: u64,
+    /// Byte offset of the instmem block within the aperture (`usable`).
+    pub inst_base_off: u64,
+    /// GPU physical address of the instmem block (`bar1_phys + usable`).
+    pub inst_phys_addr: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentCarveError {
+    TooSmall,
+    UnalignedSize,
+    UnalignedBar,
+    Overflow,
+}
+
+/// Carves the display instance-memory block off the TOP of the reported
+/// VRAM segment (N1 decision: carve, not reserve, not hard-code).
+///
+/// Rationale: VidMm owns placement and the KMD only reports geometry, so
+/// the KMD-side equivalent of nouveau's allocator reservation is to place
+/// the block outside the reported range — no allocator path, ordering
+/// assumption, or never-free special case can then overlap it. Carving
+/// from the top keeps the BAR1 base (and its CPU mapping) intact and the
+/// block itself BAR1-visible for host RAMHT/descriptor writes. The carve
+/// is static (segments are reported once at adapter init): 64 KiB always
+/// reserved, whether or not gate 5 runs.
+///
+/// Fails closed unless `reported` is ≥ 128 KiB and 64 KiB-aligned and
+/// `bar1_phys` is 64 KiB-aligned (PCI BARs sized ≥ 1 MiB satisfy this).
+pub const fn carve_instmem_from_reported(
+    reported_bytes: u64,
+    bar1_phys: u64,
+) -> Result<InstmemSegmentCarve, SegmentCarveError> {
+    if reported_bytes < MIN_CARVEABLE_VRAM_BYTES {
+        return Err(SegmentCarveError::TooSmall);
+    }
+    if !reported_bytes.is_multiple_of(DISP_INST_MEM_ALIGN) {
+        return Err(SegmentCarveError::UnalignedSize);
+    }
+    if !bar1_phys.is_multiple_of(DISP_INST_MEM_ALIGN) {
+        return Err(SegmentCarveError::UnalignedBar);
+    }
+    let usable = reported_bytes - DISP_INST_MEM_BYTES;
+    match bar1_phys.checked_add(usable) {
+        Some(inst_phys_addr) => Ok(InstmemSegmentCarve {
+            usable_bytes: usable,
+            inst_base_off: usable,
+            inst_phys_addr,
+        }),
+        None => Err(SegmentCarveError::Overflow),
+    }
+}
+
+/// Cross-model gate-5 handle identity: the five handles the KMD programs
+/// must be exactly the objects bound in RAMHT (KMD design field
+/// invariants). Sync handles may repeat across channels — RAMHT keys are
+/// `(chid, handle)` (nouveau binds `0xF0000000` under every channel) —
+/// but the window's notifier and ISO handles share chid `1+w` and must
+/// differ, and G5-2 requires the two notifier slots to differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gate5HandleMap {
+    pub core_channel: u32,
+    pub window_channel: u32,
+    pub window_instance: u32,
+    pub core_sync: super::evo_channel_model::NotifierCtxDma,
+    pub core_record: u8,
+    pub window_sync: super::evo_channel_model::NotifierCtxDma,
+    pub window_record: u8,
+    pub iso: super::evo_channel_model::IsoCtxDma,
+}
+
+/// Verified map: the channel ids plus the RAMHT chids the KMD must use
+/// for the three binds (core sync under chid 0; window sync + ISO under
+/// chid `1+w`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerifiedGate5Handles {
+    pub core_chid: u32,
+    pub window_chid: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandleMapError {
+    BadCoreChannel,
+    BadWindowChannel,
+    ZeroHandle,
+    WindowHandleCollision,
+    SameNotifierSlot,
+    BadSyncBinding,
+    BadIsoBinding,
+}
+
+pub fn verify_gate5_handle_map(
+    map: &Gate5HandleMap,
+) -> Result<VerifiedGate5Handles, HandleMapError> {
+    use super::evo_channel_model::{
+        channel_handle, DMA_ACCESS_RDWR, DMA_TARGET_VRAM, NVC67D_CORE_CHANNEL_DMA,
+        NVC67E_WINDOW_CHANNEL_DMA,
+    };
+    if map.core_channel != channel_handle(NVC67D_CORE_CHANNEL_DMA, 0) {
+        return Err(HandleMapError::BadCoreChannel);
+    }
+    if map.window_instance >= 32
+        || map.window_channel != channel_handle(NVC67E_WINDOW_CHANNEL_DMA, map.window_instance)
+    {
+        return Err(HandleMapError::BadWindowChannel);
+    }
+    if map.core_sync.handle == 0 || map.window_sync.handle == 0 || map.iso.handle == 0 {
+        return Err(HandleMapError::ZeroHandle);
+    }
+    // Same-chid collision: window binds sync + ISO under one chid.
+    if map.window_sync.handle == map.iso.handle {
+        return Err(HandleMapError::WindowHandleCollision);
+    }
+    // G5-2 slot inequality (handle, target, access, range, record).
+    if map.core_sync == map.window_sync && map.core_record == map.window_record {
+        return Err(HandleMapError::SameNotifierSlot);
+    }
+    for sync in [&map.core_sync, &map.window_sync] {
+        if sync.target != DMA_TARGET_VRAM
+            || sync.access != DMA_ACCESS_RDWR
+            || sync.start > sync.limit
+        {
+            return Err(HandleMapError::BadSyncBinding);
+        }
+    }
+    if map.iso.target != DMA_TARGET_VRAM
+        || map.iso.access != DMA_ACCESS_RDWR
+        || map.iso.start > map.iso.limit
+    {
+        return Err(HandleMapError::BadIsoBinding);
+    }
+    Ok(VerifiedGate5Handles {
+        core_chid: DISP_CHID_CORE,
+        window_chid: 1 + map.window_instance,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Lifecycle order (both routes converge here)
 // ---------------------------------------------------------------------------
 
