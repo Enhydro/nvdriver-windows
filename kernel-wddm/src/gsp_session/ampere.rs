@@ -25,9 +25,24 @@ use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 const FN_GET_GSP_STATIC_INFO: u32 = 65;
 const FN_UNLOADING_GUEST_DRIVER: u32 = 47;
 const FN_FREE: u32 = 10;
-/// Display channel experiments (core/window channel alloc). Off by default: allocating the RM core channel resets the
-/// firmware's window 0 (run #84: monitor went black), and we cannot re-program the window yet (window alloc times out).
-const ENABLE_DISPLAY_CHANNELS: bool = false;
+/// First-pixels gate (docs/EVO_CHANNEL_ALLOC_REA.md section 3), read once per GSP boot from
+/// `\SystemRoot\System32\drivers\nvwin_evo_gate.txt` (first byte `'0'..='9'`; absent or anything else = 0 = off), so a
+/// gate can be selected without a rebuild. Allocating the RM core channel resets the firmware's window 0 (run #84:
+/// monitor went black), so the default stays off.
+///   1 = class list + display root + root caps readback only (no channel allocated)
+///   2 = gate 1 + retain/register Core and ONE Window push buffer and allocate both channels, NO UPDATE submitted
+///   9 = legacy run #75/#82 experiment: gate 2 plus the bare Core/Window UPDATE probes
+#[inline(never)]
+fn evo_gate() -> u8 {
+    // SAFETY: PASSIVE_LEVEL (StartDevice); the buffer is freed when `buf` drops.
+    match unsafe { crate::firmware::load_driver_store_named(b"nvwin_evo_gate.txt") } {
+        Ok(buf) => match buf.as_slice().first() {
+            Some(&b) if b.is_ascii_digit() => b - b'0',
+            _ => 0,
+        },
+        Err(_) => 0,
+    }
+}
 const FN_GSP_RM_CONTROL: u32 = 76;
 const FN_GSP_RM_ALLOC: u32 = 103;
 /// `sizeof(GspStaticConfigInfo)` in the r570 headers (measured with gcc).
@@ -1359,22 +1374,339 @@ impl GspRuntimeSession {
         ]))
     }
 
+    /// `rpc_gsp_rm_control_v03_00` like [`Self::ampere_rm_ctrl_r570`], but the zeroed `params_len`-byte parameter block is
+    /// staged directly in `wire_buf` (no stack copy, for large replies) and the reply parameters are left in
+    /// `self.scratch` at `ELEM_HDR + RPC_HDR + 0x18`. Returns `(rm_status, reply_payload_len)`.
+    #[inline(never)]
+    fn ampere_rm_ctrl_r570_raw(
+        &mut self,
+        bar0: &mut MappedBar0,
+        client: u32,
+        object: u32,
+        cmd: u32,
+        params_len: usize,
+    ) -> Result<(u32, usize), NvStatus> {
+        let n = 0x18 + params_len;
+        if n > self.wire_buf.len() {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        }
+        self.wire_buf[..n].fill(0);
+        self.wire_buf[0..4].copy_from_slice(&client.to_le_bytes());
+        self.wire_buf[4..8].copy_from_slice(&object.to_le_bytes());
+        self.wire_buf[8..12].copy_from_slice(&cmd.to_le_bytes());
+        self.wire_buf[16..20].copy_from_slice(&(params_len as u32).to_le_bytes());
+        let plen = self.ampere_rpc_r570(bar0, FN_GSP_RM_CONTROL, n, 3_000_000)?;
+        let o = nv_win_core::gpu::ga10x_r570::ELEM_HDR_BYTES
+            + nv_win_core::gpu::ga10x_r570::RPC_HDR_BYTES;
+        Ok((self.scratch_u32(o + 12), plen))
+    }
+
+    /// Little-endian `u32` at `off` in the last received message page (0 when out of range).
+    fn scratch_u32(&self, off: usize) -> u32 {
+        match self.scratch.get(off..off + 4) {
+            Some(b) => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            None => 0,
+        }
+    }
+
+    /// Gate 1a (`EvoClasses`): `NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2` (0x800292, `{numClasses, classList[200]}`, 804 B
+    /// measured against the 620.85 headers) on the device, to see which `*70/*7D/*7E` display classes this RM exposes.
+    /// `[A]` the display class family is chosen from this list in NVKMS (`nvkms-hal.c`); nouveau uses its chip table.
+    /// Records `EvoClasses a=rm_status b=numClasses c=bitmask d=windowPresentMask<<32|numHeads`. Bits: 0 `c670`,
+    /// 1 `c67d`, 2 `c67e`, 3 `c57d`, 4 `c57e`, 5 `c37d`, 6 `c37e`, 7 `c970`, 8 `c97d`, 9 `c97e`, 10 `ca70`, 11 `ca7d`,
+    /// 12 `ca7e`, 13 `c770`, 14 `c77d`, 15 `c77e`.
+    #[inline(never)]
+    fn ampere_evo_classes(
+        &mut self,
+        bar0: &mut MappedBar0,
+        client: u32,
+        device: u32,
+        win_mask: u32,
+        nheads: u32,
+    ) {
+        const WANT: [u32; 16] = [
+            0xc670, 0xc67d, 0xc67e, 0xc57d, 0xc57e, 0xc37d, 0xc37e, 0xc970, 0xc97d, 0xc97e, 0xca70,
+            0xca7d, 0xca7e, 0xc770, 0xc77d, 0xc77e,
+        ];
+        let tail = (u64::from(win_mask) << 32) | u64::from(nheads);
+        let (st, plen) = match self.ampere_rm_ctrl_r570_raw(bar0, client, device, 0x0080_0292, 804)
+        {
+            Ok(v) => v,
+            Err(e) => {
+                klog::record(b"EvoClasses", 0xe000_0000, u64::from(e.0), 0, tail);
+                return;
+            }
+        };
+        let base = nv_win_core::gpu::ga10x_r570::ELEM_HDR_BYTES
+            + nv_win_core::gpu::ga10x_r570::RPC_HDR_BYTES
+            + 0x18;
+        let n = self.scratch_u32(base) as usize;
+        let cnt = n.min(200).min(plen.saturating_sub(0x18 + 4) / 4);
+        let mut bits = 0u64;
+        let mut i = 0usize;
+        while i < cnt {
+            let c = self.scratch_u32(base + 4 + 4 * i);
+            let mut k = 0usize;
+            while k < WANT.len() {
+                if WANT[k] == c {
+                    bits |= 1 << k;
+                }
+                k += 1;
+            }
+            i += 1;
+        }
+        klog::record(b"EvoClasses", u64::from(st), n as u64, bits, tail);
+    }
+
+    /// Gate 1b (`EvoRoot`, `EvoCaps`): allocate the display root `NV50_DISPLAY`-family class `0xc670` (`GA102_DISP`)
+    /// under the device (nouveau `r535_disp_init`: handle `class << 16`, no params), then
+    /// `NV5070_CTRL_CMD_SYSTEM_GET_CAPS_V2` (0x50700709, `{subdeviceIndex, capsTbl[1]}` = 8 B) on it. Returns whether
+    /// the root exists.
+    #[inline(never)]
+    fn ampere_evo_root(&mut self, bar0: &mut MappedBar0, client: u32, device: u32) -> bool {
+        const ROOT: u32 = 0xc670_0000;
+        let r = self.ampere_rm_alloc_r570(bar0, [client, device, ROOT, 0xc670], &[]);
+        klog::record(
+            b"EvoRoot",
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            r.as_ref().err().map_or(0, |e| u64::from(e.0)),
+            0,
+            0,
+        );
+        if r != Ok(0) {
+            return false;
+        }
+        match self.ampere_rm_ctrl_r570_raw(bar0, client, ROOT, 0x5070_0709, 8) {
+            Ok((st, _)) => {
+                let o = nv_win_core::gpu::ga10x_r570::ELEM_HDR_BYTES
+                    + nv_win_core::gpu::ga10x_r570::RPC_HDR_BYTES
+                    + 0x18;
+                klog::record(
+                    b"EvoCaps",
+                    u64::from(st),
+                    u64::from(self.scratch_u32(o + 4) & 0xff),
+                    0,
+                    0,
+                );
+            }
+            Err(e) => klog::record(b"EvoCaps", 0xe000_0000, u64::from(e.0), 0, 0),
+        }
+        true
+    }
+
+    /// Registers a 4 KiB host-coherent push buffer for display channel (`class`, `inst`) through the GSP-internal
+    /// subdevice (`NV2080_CTRL_CMD_INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER` 0x20800a58, nouveau
+    /// `r570_disp_chan_set_pushbuf`). The 56-byte layout was measured against the 620.85 headers.
+    #[inline(never)]
+    fn ampere_evo_register_pb(
+        &mut self,
+        bar0: &mut MappedBar0,
+        ic: u32,
+        isub: u32,
+        class: u32,
+        inst: u32,
+        pa: u64,
+    ) -> Result<u32, NvStatus> {
+        let mut pb = [0u8; 56];
+        pb[0..4].copy_from_slice(&1u32.to_le_bytes()); // addressSpace = ADDR_SYSMEM
+        pb[8..16].copy_from_slice(&pa.to_le_bytes());
+        pb[16..24].copy_from_slice(&0xfffu64.to_le_bytes()); // inclusive limit of a 4 KiB buffer
+        pb[24..28].copy_from_slice(&1u32.to_le_bytes()); // cacheSnoop
+        pb[28..32].copy_from_slice(&class.to_le_bytes());
+        pb[32..36].copy_from_slice(&inst.to_le_bytes());
+        pb[36] = 1; // valid
+        pb[40..44].copy_from_slice(&2u32.to_le_bytes()); // pbTargetAperture = PHYS_PCI_COHERENT
+        pb[48..52].copy_from_slice(&1u32.to_le_bytes()); // subDeviceId = BIT(0)
+        self.ampere_rm_ctrl_r570(bar0, ic, isub, 0x2080_0a58, &mut pb)
+    }
+
+    /// Gate 2a (`EvoAlloc` stages 1-3): register the Core push buffer and allocate `NVC67D` instance 0 under the root,
+    /// WITHOUT submitting any method (no UPDATE). Stage 1 = PB registration (b status, c phys addr), stage 2 = channel
+    /// alloc (b status, c ms, d attempt), stage 3 = control page after alloc (b PUT, c GET).
+    #[inline(never)]
+    fn ampere_evo_core_alloc(
+        &mut self,
+        bar0: &mut MappedBar0,
+        client: u32,
+        ic: u32,
+        isub: u32,
+    ) -> bool {
+        const CLASS: u32 = 0xc67d;
+        const ROOT: u32 = 0xc670_0000;
+        const USER: u32 = 0x68_0000;
+        if self.disp_pb_dma.is_none() {
+            self.disp_pb_dma = alloc(0x1000);
+        }
+        let Some(pa) = self.disp_pb_dma.as_ref().map(|d| d.phys_addr()) else {
+            klog::record(b"EvoAlloc", 1, 0xdead, 0, 0);
+            return false;
+        };
+        let r = self.ampere_evo_register_pb(bar0, ic, isub, CLASS, 0, pa);
+        klog::record(
+            b"EvoAlloc",
+            1,
+            r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+            pa,
+            0,
+        );
+        if r != Ok(0) {
+            return false;
+        }
+        // NV50VAIO_CHANNELDMA_ALLOCATION_PARAMETERS (40 B): channelInstance +0 (0), offset +12 (0), subDeviceId +32.
+        let mut cp = [0u8; 40];
+        cp[32..36].copy_from_slice(&1u32.to_le_bytes());
+        let mut attempt = 0u32;
+        let r = loop {
+            let t0 = now_us();
+            // nouveau r570_dmac_alloc: handle (class << 16) | instance, parent = display root.
+            let r = self.ampere_rm_alloc_r570_to(
+                bar0,
+                [client, ROOT, CLASS << 16, CLASS],
+                &cp,
+                10_000_000,
+            );
+            klog::record(
+                b"EvoAlloc",
+                2,
+                r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+                now_us().saturating_sub(t0) / 1000,
+                u64::from(attempt),
+            );
+            attempt += 1;
+            if r == Ok(0) || attempt >= 3 {
+                break r;
+            }
+            sleep_us(3_000_000);
+        };
+        if r != Ok(0) {
+            return false;
+        }
+        klog::record(
+            b"EvoAlloc",
+            3,
+            u64::from(bar0.read32(USER)),
+            u64::from(bar0.read32(USER + 4)),
+            0,
+        );
+        true
+    }
+
+    /// Gate 2b (`EvoAlloc` stages `0x20|inst` PB, `0x30|inst` alloc, `0x40|inst` control page; `EvoWinDg` on failure):
+    /// register one Window push buffer and allocate `NVC67E` for the first instances present in `windowPresentMask`
+    /// (nouveau takes the Window instances from that mask, `r570_disp_get_static_info`; the old experiment hardcoded
+    /// instance 0). No method is submitted. Stops at the first success (at most 3 tries).
+    #[inline(never)]
+    fn ampere_evo_window_alloc(
+        &mut self,
+        bar0: &mut MappedBar0,
+        client: u32,
+        ic: u32,
+        isub: u32,
+        win_mask: u32,
+    ) {
+        const CLASS: u32 = 0xc67e;
+        const ROOT: u32 = 0xc670_0000;
+        if self.disp_win_pb_dma.is_none() {
+            self.disp_win_pb_dma = alloc(0x1000);
+        }
+        let Some(pa) = self.disp_win_pb_dma.as_ref().map(|d| d.phys_addr()) else {
+            klog::record(b"EvoAlloc", 0x20, 0xdead, 0, 0);
+            return;
+        };
+        let mut cand = if win_mask != 0 { win_mask } else { 1 };
+        let mut tried = 0u32;
+        while cand != 0 && tried < 3 {
+            let inst = cand.trailing_zeros();
+            cand &= cand - 1;
+            tried += 1;
+            let user = 0x69_0000 + inst * 0x1000;
+            let r = self.ampere_evo_register_pb(bar0, ic, isub, CLASS, inst, pa);
+            klog::record(
+                b"EvoAlloc",
+                0x20 | u64::from(inst),
+                r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+                pa,
+                0,
+            );
+            if r != Ok(0) {
+                continue;
+            }
+            let mut cp = [0u8; 40];
+            cp[0..4].copy_from_slice(&inst.to_le_bytes()); // channelInstance
+            cp[32..36].copy_from_slice(&1u32.to_le_bytes()); // subDeviceId
+            let t0 = now_us();
+            let r = self.ampere_rm_alloc_r570_to(
+                bar0,
+                [client, ROOT, (CLASS << 16) | inst, CLASS],
+                &cp,
+                8_000_000,
+            );
+            klog::record(
+                b"EvoAlloc",
+                0x30 | u64::from(inst),
+                r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
+                now_us().saturating_sub(t0) / 1000,
+                r.as_ref().err().map_or(0, |e| u64::from(e.0)),
+            );
+            if r == Ok(0) {
+                klog::record(
+                    b"EvoAlloc",
+                    0x40 | u64::from(inst),
+                    u64::from(bar0.read32(user)),
+                    u64::from(bar0.read32(user + 4)),
+                    0,
+                );
+                return;
+            }
+            // Failure diagnostics: Core and this Window's control pages and the NvDisplay window mask/count registers.
+            klog::record(
+                b"EvoWinDg",
+                u64::from(inst),
+                (u64::from(bar0.read32(0x68_0000)) << 32) | u64::from(bar0.read32(0x68_0004)),
+                (u64::from(bar0.read32(user)) << 32) | u64::from(bar0.read32(user + 4)),
+                (u64::from(bar0.read32(0x61_0064)) << 32) | u64::from(bar0.read32(0x61_0074)),
+            );
+        }
+    }
+
+    /// Gates 1 and 2 (see [`evo_gate`]). Gate 1: class list, display root, root caps. Gate 2: Core + one Window channel
+    /// allocated, nothing submitted. The klog is flushed to the file after each phase (the ring is small).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn ampere_evo_gates(
+        &mut self,
+        bar0: &mut MappedBar0,
+        client: u32,
+        device: u32,
+        ic: u32,
+        isub: u32,
+        gate: u8,
+        win_mask: u32,
+        nheads: u32,
+    ) {
+        self.ampere_evo_classes(bar0, client, device, win_mask, nheads);
+        let root_ok = self.ampere_evo_root(bar0, client, device);
+        unsafe { klog::flush_to_evo_file() };
+        if gate < 2 || !root_ok {
+            return;
+        }
+        if self.ampere_evo_core_alloc(bar0, client, ic, isub) {
+            self.ampere_evo_window_alloc(bar0, client, ic, isub, win_mask);
+        }
+        unsafe { klog::flush_to_evo_file() };
+    }
+
     /// Core display channel (`GA102_DISP_CORE_CHANNEL_DMA` 0xc67d): register a host-coherent 4 KiB push buffer with
     /// GSP-RM (`INTERNAL_DISPLAY_CHANNEL_PUSHBUFFER`, nouveau `r570_disp_chan_set_pushbuf`), then allocate the channel
     /// (`r570_dmac_alloc`). Verified by RM status only.
     #[inline(never)]
-    fn ampere_core_channel(
+    fn ampere_core_channel_legacy(
         &mut self,
         bar0: &mut MappedBar0,
         client: u32,
-        _disp: u32,
         ic: u32,
         isub: u32,
     ) {
-        if !ENABLE_DISPLAY_CHANNELS {
-            klog::record(b"AmpDspOff", 1, 0, 0, 0);
-            return;
-        }
         const CLASS: u32 = 0xc67d;
         if self.disp_pb_dma.is_none() {
             self.disp_pb_dma = alloc(0x1000);
@@ -1724,7 +2056,10 @@ impl GspRuntimeSession {
             0,
             0,
         );
-        let mut si = [0u8; 28];
+        // R570 `NV2080_CTRL_INTERNAL_DISPLAY_GET_STATIC_INFO_PARAMS` (nouveau r570/nvrm/disp.h): feHwSysCap +0,
+        // windowPresentMask +4, bFbRemapperEnabled +8, numHeads +12, i2cPort +16, internalDispActiveMask +20,
+        // embeddedDisplayPortMask +24, bExternalMux +28, bInternalMux +29, numDispChannels +32 = 36 bytes.
+        let mut si = [0u8; 36];
         let r = self.ampere_rm_ctrl_r570(bar0, ic, isub, 0x2080_0a01, &mut si);
         klog::record(
             b"AmpDspSti",
@@ -1789,7 +2124,21 @@ impl GspRuntimeSession {
         }
         // Run #81: allocate the core channel right after the display common object, as in run #44 (before the
         // DP/connect/EDID/output queries below, which may change what GSP-RM display init waits on).
-        self.ampere_core_channel(bar0, CLIENT, DISP, ic, isub);
+        let rd = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let (win_mask, nheads, nchan) = (rd(&si, 4), rd(&si, 12), rd(&si, 32));
+        let gate = evo_gate();
+        klog::record(
+            b"EvoGate",
+            u64::from(gate),
+            u64::from(win_mask),
+            u64::from(nheads),
+            u64::from(nchan),
+        );
+        if gate == 9 {
+            self.ampere_core_channel_legacy(bar0, CLIENT, ic, isub);
+        } else if gate >= 1 {
+            self.ampere_evo_gates(bar0, CLIENT, DEVICE, ic, isub, gate, win_mask, nheads);
+        }
         let mut mp = [0u8; 4];
         let r = self.ampere_rm_ctrl_r570(bar0, CLIENT, DISP, 0x731365, &mut mp);
         klog::record(

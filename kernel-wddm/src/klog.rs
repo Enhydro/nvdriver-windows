@@ -160,6 +160,31 @@ pub fn read_into(out: &mut [u8]) -> usize {
 /// Flushes the current kernel log to `\SystemRoot\Temp\nvwin_klog.txt` (must be called at PASSIVE_LEVEL).
 #[inline(never)]
 pub unsafe fn flush_to_file() {
+    static PATH: [u16; 32] = utf16_path(b"\\SystemRoot\\Temp\\nvwin_klog.txt");
+    unsafe { flush_to_path(PATH.as_ptr()) };
+}
+
+/// Flushes the current kernel log to `\SystemRoot\Temp\nvwin_evo_klog.txt`: a separate file so the
+/// scanout-gate records survive the later ring-overwriting `nvwin_klog.txt` flushes (PASSIVE_LEVEL only).
+#[inline(never)]
+pub unsafe fn flush_to_evo_file() {
+    static PATH: [u16; 36] = utf16_path(b"\\SystemRoot\\Temp\\nvwin_evo_klog.txt");
+    unsafe { flush_to_path(PATH.as_ptr()) };
+}
+
+/// NUL-terminated UTF-16 form of an ASCII path (`N` = len + 1).
+const fn utf16_path<const N: usize>(ascii: &[u8]) -> [u16; N] {
+    let mut out = [0u16; N];
+    let mut i = 0;
+    while i < ascii.len() {
+        out[i] = ascii[i] as u16;
+        i += 1;
+    }
+    out
+}
+
+#[inline(never)]
+unsafe fn flush_to_path(path: *const u16) {
     use crate::nt::{
         Handle, IoStatusBlock, ObjectAttributes, RtlInitUnicodeString, UnicodeString, ZwClose,
         ZwCreateFile, ZwWriteFile, FILE_ATTRIBUTE_NORMAL, FILE_NON_DIRECTORY_FILE,
@@ -171,44 +196,8 @@ pub unsafe fn flush_to_file() {
         return;
     }
 
-    // UTF-16LE "\SystemRoot\Temp\nvwin_klog.txt"
-    const PATH_UTF16: [u16; 32] = [
-        b'\\' as u16,
-        b'S' as u16,
-        b'y' as u16,
-        b's' as u16,
-        b't' as u16,
-        b'e' as u16,
-        b'm' as u16,
-        b'R' as u16,
-        b'o' as u16,
-        b'o' as u16,
-        b't' as u16,
-        b'\\' as u16,
-        b'T' as u16,
-        b'e' as u16,
-        b'm' as u16,
-        b'p' as u16,
-        b'\\' as u16,
-        b'n' as u16,
-        b'v' as u16,
-        b'w' as u16,
-        b'i' as u16,
-        b'n' as u16,
-        b'_' as u16,
-        b'k' as u16,
-        b'l' as u16,
-        b'o' as u16,
-        b'g' as u16,
-        b'.' as u16,
-        b't' as u16,
-        b'x' as u16,
-        b't' as u16,
-        0,
-    ];
-
     let mut ustr = UnicodeString::empty();
-    unsafe { RtlInitUnicodeString(&mut ustr, PATH_UTF16.as_ptr()) };
+    unsafe { RtlInitUnicodeString(&mut ustr, path) };
     let mut oa = ObjectAttributes {
         length: core::mem::size_of::<ObjectAttributes>() as u32,
         root_directory: core::ptr::null_mut(),

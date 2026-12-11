@@ -19,6 +19,11 @@ case "$ROLE" in
             DBG_MAC=52:54:00:77:00:01; DBG_NET="udp=127.0.0.1:5556,localaddr=127.0.0.1:5557"; SSH_PORT=2222 ;;
   *) echo "ROLE must be target|debugger" >&2; exit 2 ;;
 esac
+# The target VM has no internet by default (NET_RESTRICT=1 -> user-net `restrict=on`; host->guest SSH forward still works),
+# so Windows Update can never download or install anything there. Set NET_RESTRICT=0 to give it internet.
+NET_RESTRICT="${NET_RESTRICT:-$([ "$ROLE" = target ] && echo 1 || echo 0)}"
+NET_RESTRICT_OPT=""
+[ "$NET_RESTRICT" = 1 ] && NET_RESTRICT_OPT=",restrict=on"
 OVMF_CODE=/usr/share/edk2/x64/OVMF_CODE.4m.fd
 mode="${1:?mode: install|run|gpu}"; shift || true
 
@@ -38,7 +43,7 @@ args=(
   -drive if=none,id=disk0,file="$VM_DIR/disk.qcow2",format=qcow2,discard=unmap
   -device nvme,drive=disk0,serial=nvdrvdisk0,bootindex=1
   # SSH (OpenSSH server in the guest) reachable from this host only, for agent/automation access.
-  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22 -device e1000e,netdev=net0
+  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22$NET_RESTRICT_OPT -device e1000e,netdev=net0
   -netdev socket,id=dbg0,$DBG_NET -device e1000e,netdev=dbg0,mac=$DBG_MAC
   -device qemu-xhci -device usb-tablet -device usb-kbd
   -display gtk,clipboard=on -vga std
