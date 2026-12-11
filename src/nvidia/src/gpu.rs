@@ -33,6 +33,7 @@ pub mod power_lifecycle_model;
 pub mod pre_gsp;
 pub mod rc_watchdog;
 pub mod rtd3_pm;
+pub mod sim_gpu_model;
 pub mod submit_model;
 pub mod sync_timeline;
 pub mod telemetry;
