@@ -420,3 +420,46 @@ fn fuzz_dp_stream_params_never_panics() {
         }
     }
 }
+
+#[test]
+fn fuzz_modeset_matrix_never_panics() {
+    use nv_win_core::gpu::display::modeset_matrix_model::{
+        evaluate_mode_link, modes_from_dtds, plan_transition, TrainedLink, MATRIX_CHOICES,
+    };
+    use nv_win_core::gpu::display::{dp_link_model::LinkRate, edid::DetailedTiming};
+    let mut rng = XorShift::new(0x4d4d_5854);
+    for _ in 0..500 {
+        let dt = DetailedTiming {
+            pixel_clock_khz: (rng.next_u64() % 1_000_000) as u32,
+            hactive: (rng.next_u64() % 8000) as u32,
+            hblank: (rng.next_u64() % 1000) as u32,
+            hsync_offset: (rng.next_u64() % 200) as u32,
+            hsync_width: (rng.next_u64() % 100) as u32,
+            hsync_positive: true,
+            vactive: (rng.next_u64() % 5000) as u32,
+            vblank: (rng.next_u64() % 500) as u32,
+            vsync_offset: (rng.next_u64() % 50) as u32,
+            vsync_width: (rng.next_u64() % 50) as u32,
+            vsync_positive: true,
+            interlaced: rng.next_u64() & 1 == 1,
+            hsize_mm: 0,
+            vsize_mm: 0,
+        };
+        let modes = modes_from_dtds(&[dt]);
+        if let Some(Some(m)) = modes.first() {
+            for (rate, lanes) in [
+                (LinkRate::Hbr2, 1u8),
+                (LinkRate::Hbr2, 4),
+                (LinkRate::Hbr3, 4),
+            ] {
+                let _ = evaluate_mode_link(0, m, Some(&dt), rate, lanes, 24);
+            }
+            let cur = TrainedLink {
+                rate: LinkRate::Hbr2,
+                lanes: 2,
+            };
+            let _ = plan_transition(&cur, m, m, Some(&dt), 0x800, 0, 0);
+            let _ = MATRIX_CHOICES;
+        }
+    }
+}
