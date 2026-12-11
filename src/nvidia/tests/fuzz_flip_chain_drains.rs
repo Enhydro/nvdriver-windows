@@ -23,9 +23,11 @@
 //!   No allocation, no recursion anywhere in the drain path.
 //! - Disable->enable discipline: while drained-by-TDR every entry
 //!   point refuses (`Stopped`); re-entry only via the explicit
-//!   `restart_after_tdr`. After a stop drain, `restart_after_tdr`
-//!   alone refuses (`WrongState`); the characterized re-enable path
-//!   is pinned in `stop_then_tdr_drain_and_restart_characterization`.
+//!   `restart_after_tdr`. After a stop drain the chain is TERMINAL
+//!   (`75e564b`): further drains (either reason) and
+//!   `restart_after_tdr` refuse `WrongState` with no counters moved;
+//!   only a fresh `FlipChain::new` re-arms (pinned in
+//!   `stop_is_terminal_fresh_chain_rearms`).
 //! - Fence/token counter strictly increases across restarts (new
 //!   tokens after a restart exceed every pre-drain token); the
 //!   completed fence equals the last emitted token at all times.
@@ -49,12 +51,12 @@
 //!   (model-owner decision; see mapping note above).
 
 use nv_win_core::gpu::display::flip_chain_model::{
-    CompletionKind, DrainReason, FlipBatch, FlipChain, FlipChainError, FlipCompletion, FlipOutcome,
-    FlipSubmit, FlipTiming, HardwareVblank, SyncMode, MAX_FLIP_OUTCOMES, MAX_PENDING_TOKENS,
+    CompletionKind, DrainReason, FlipChain, FlipChainBatch, FlipChainCompletion, FlipChainError,
+    FlipChainOutcome, FlipSubmit, FlipTiming, HardwareVblank, SyncMode, MAX_FLIP_OUTCOMES,
+    MAX_PENDING_TOKENS,
 };
 use nv_win_core::gpu::display::present_model::PresentFormat;
 use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
-use nv_win_core::gpu::irq_demux_model::IrqWorkEvent;
 use std::collections::{HashMap, HashSet};
 
 /// Drain-batch capacity proof: a drain emits at most
@@ -90,7 +92,7 @@ fn backing(id: u64, va: u64) -> ScanoutBacking {
 }
 
 fn chain4() -> FlipChain {
-    let mut c = FlipChain::new(0, 0x100, 4, timing()).unwrap();
+    let mut c = FlipChain::new(0, 4, timing()).unwrap();
     for (i, va) in VAS.iter().enumerate() {
         c.register_buffer(i, backing(i as u64 + 1, *va)).unwrap();
         c.note_buffer_resident(i, true).unwrap();
@@ -110,19 +112,19 @@ fn submit_ok(c: &mut FlipChain, buffer: usize) -> u64 {
     .unwrap()
 }
 
-fn hw(ts: u64) -> HardwareVblank {
+fn hw(ts_ns: u64, proven_address: u64) -> HardwareVblank {
     HardwareVblank {
-        ts,
+        ts_ns,
         vsync_boundary: true,
-        irq: IrqWorkEvent::DisplayHeadVblank { head: 0 },
+        proven_address,
     }
 }
 
-fn completes(batch: &FlipBatch) -> Vec<FlipCompletion> {
+fn completes(batch: &FlipChainBatch) -> Vec<FlipChainCompletion> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < batch.len {
-        if let Some(FlipOutcome::Complete(done)) = batch.get(i) {
+        if let Some(FlipChainOutcome::Complete(done)) = batch.get(i) {
             out.push(done);
         }
         i += 1;
@@ -154,11 +156,11 @@ fn drain_kind_mapping_per_token_state() {
     ];
     for (i, d) in done.iter().enumerate() {
         assert_eq!((d.token, d.kind), expected[i], "drain mapping at {i}");
-        assert_eq!(d.ts, 500, "drain completions stamped with drain ts");
+        assert_eq!(d.ts_ns, 500, "drain completions stamped with drain ts");
         assert_ne!(d.kind, CompletionKind::Flipped, "drain never flips");
     }
     assert_eq!(c.pending_len(), 0);
-    assert_eq!(c.completed_fence(), t4);
+    assert_eq!(c.last_emitted_token(), t4);
     assert_eq!(c.query_current_fence(), t4);
     for t in [t1, t2, t3, t4] {
         assert!(c.token_state(t).is_none(), "drained token {t} retired");
@@ -190,7 +192,7 @@ fn drain_bounded_idempotent_and_ts_checked() {
     // Idempotent second drain at the same ts: empty, Ok.
     let again = c.drain(20, DrainReason::TdrReset).unwrap();
     assert_eq!(again.len, 0);
-    assert_eq!(c.completed_fence(), t2);
+    assert_eq!(c.last_emitted_token(), t2);
     let _ = t1;
 
     // Non-monotonic drain ts (20 is last_ts): rejected, nothing drains.
@@ -234,7 +236,10 @@ fn tdr_disable_enable_cycle_rearms_only_via_restart() {
         }),
         Err(FlipChainError::Stopped)
     );
-    assert_eq!(c.on_hardware_vblank(hw(101)), Err(FlipChainError::Stopped));
+    assert_eq!(
+        c.on_hardware_vblank(hw(101, 0)),
+        Err(FlipChainError::Stopped)
+    );
     assert_eq!(
         c.flush_for_mode_change(timing()),
         Err(FlipChainError::Stopped)
@@ -258,32 +263,50 @@ fn tdr_disable_enable_cycle_rearms_only_via_restart() {
     // completes the flip as Flipped — proof the chain is live again.
     let t2 = submit_ok(&mut c, 1);
     assert!(t2 > t1, "token counter continues across restart");
-    let batch = c.on_hardware_vblank(hw(102)).unwrap();
+    let batch = c.on_hardware_vblank(hw(102, VAS[1])).unwrap();
     let done = completes(&batch);
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].token, t2);
     assert_eq!(done[0].kind, CompletionKind::Flipped);
-    assert_eq!(c.completed_fence(), t2);
-    assert!(c.completed_fence() > t1);
+    assert_eq!(c.last_emitted_token(), t2);
+    assert!(c.last_emitted_token() > t1);
 }
 
-/// T-c (2) stop side: a stop drain is NOT re-enableable by
-/// `restart_after_tdr` alone (WrongState). Characterization of the
-/// actual model semantics: `drain` itself is ungated, so a follow-up
-/// `drain(TdrReset)` + `restart_after_tdr` DOES reactivate the chain
-/// (counters/fence continue). Pinned here so any future gating
-/// change is a deliberate, visible semantic change. A fresh chain
-/// via `FlipChain::new` (construction re-arms the head) always works.
+/// T-c (2) stop side (terminal ruling, `75e564b`): after
+/// `drain(Stop)` the chain is terminal — `restart_after_tdr` and
+/// every further drain (either reason) refuse `WrongState` with no
+/// counters moved (`invalid_events` included) and no fence/output
+/// change; submits and hardware events refuse `Stopped`. The ONLY
+/// re-enable path is a fresh `FlipChain::new` (construction re-arms
+/// the head), the KMD device-recreate analogue.
 #[test]
-fn stop_then_tdr_drain_and_restart_characterization() {
+fn stop_is_terminal_fresh_chain_rearms() {
     let mut c = chain4();
     let t1 = submit_ok(&mut c, 0);
     let done = completes(&c.drain(100, DrainReason::Stop).unwrap());
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].kind, CompletionKind::Cancelled);
+    assert_eq!(c.last_emitted_token(), t1);
 
-    // Stop alone: restart refuses; submits/hardware refuse.
+    // Terminal: restart refuses; both drain reasons refuse with no
+    // counters moved and no fence movement.
+    let at_stop = c.counters();
     assert_eq!(c.restart_after_tdr(), Err(FlipChainError::WrongState));
+    assert_eq!(
+        c.drain(101, DrainReason::TdrReset),
+        Err(FlipChainError::WrongState)
+    );
+    assert_eq!(
+        c.drain(101, DrainReason::Stop),
+        Err(FlipChainError::WrongState)
+    );
+    assert_eq!(c.counters(), at_stop, "refused drains move no counters");
+    assert_eq!(c.last_emitted_token(), t1);
+    assert_eq!(c.pending_len(), 0);
+
+    // Submits/hardware refuse Stopped (the state gate precedes the
+    // Immediate denial and the timestamp/address gates) and move no
+    // counters either.
     assert_eq!(
         c.submit(FlipSubmit {
             buffer: 1,
@@ -295,29 +318,20 @@ fn stop_then_tdr_drain_and_restart_characterization() {
         }),
         Err(FlipChainError::Stopped)
     );
-    assert_eq!(c.on_hardware_vblank(hw(101)), Err(FlipChainError::Stopped));
+    assert_eq!(
+        c.on_hardware_vblank(hw(101, 0)),
+        Err(FlipChainError::Stopped)
+    );
+    assert_eq!(c.counters(), at_stop);
 
-    // Characterization: drain(TdrReset) on the stopped chain is an
-    // empty Ok drain that moves it to DrainedByTdr; restart then
-    // reactivates with counters/fence continuing monotonically.
-    let counters_at_stop = c.counters();
-    let redrain = c.drain(101, DrainReason::TdrReset).unwrap();
-    assert_eq!(redrain.len, 0);
-    c.restart_after_tdr().unwrap();
-    let t2 = submit_ok(&mut c, 1);
-    assert!(t2 > t1, "fence continues even across stop->tdr->restart");
-    assert_eq!(c.counters().submitted, counters_at_stop.submitted + 1);
-    assert_eq!(c.counters().cancelled, counters_at_stop.cancelled);
-    let done = completes(&c.on_hardware_vblank(hw(102)).unwrap());
-    assert_eq!(done.len(), 1);
-    assert_eq!(done[0].kind, CompletionKind::Flipped);
-
-    // The construction re-arm path (fresh chain) also works and is
-    // the KMD device-recreate analogue.
+    // Fresh chain re-arms (construction) and flips via a proven
+    // hardware event naming its queued head.
     let mut fresh = chain4();
     let tf = submit_ok(&mut fresh, 0);
-    let done = completes(&fresh.on_hardware_vblank(hw(1)).unwrap());
+    let done = completes(&fresh.on_hardware_vblank(hw(1, VAS[0])).unwrap());
+    assert_eq!(done.len(), 1);
     assert_eq!(done[0].token, tf);
+    assert_eq!(done[0].kind, CompletionKind::Flipped);
 }
 
 /// T-c (1)+(2): `ts_ns` monotonicity survives drain and restart:
@@ -325,12 +339,12 @@ fn stop_then_tdr_drain_and_restart_characterization() {
 #[test]
 fn nonmonotonic_ts_rejected_across_drain_and_restart() {
     let mut c = chain4();
-    c.on_hardware_vblank(hw(100)).unwrap();
+    c.on_hardware_vblank(hw(100, 0)).unwrap();
     let t1 = submit_ok(&mut c, 0);
 
     // Hardware event older than the last accepted ts: rejected.
     assert_eq!(
-        c.on_hardware_vblank(hw(99)),
+        c.on_hardware_vblank(hw(99, VAS[0])),
         Err(FlipChainError::NonMonotonicTimestamp)
     );
     assert_eq!(c.pending_len(), 1);
@@ -338,18 +352,18 @@ fn nonmonotonic_ts_rejected_across_drain_and_restart() {
     // Drain at ts=100 (equal is monotonic-OK), then restart.
     let done = completes(&c.drain(100, DrainReason::TdrReset).unwrap());
     assert_eq!(done.len(), 1);
-    assert_eq!(done[0].ts, 100);
+    assert_eq!(done[0].ts_ns, 100);
     c.restart_after_tdr().unwrap();
 
     // last_ts (100) survived the restart: 99 still rejected, 100 Ok.
     let t2 = submit_ok(&mut c, 1);
     assert!(t2 > t1);
     assert_eq!(
-        c.on_hardware_vblank(hw(99)),
+        c.on_hardware_vblank(hw(99, VAS[1])),
         Err(FlipChainError::NonMonotonicTimestamp)
     );
     assert_eq!(c.pending_len(), 1, "rejected event latches nothing");
-    c.on_hardware_vblank(hw(100)).unwrap();
+    c.on_hardware_vblank(hw(100, VAS[1])).unwrap();
     assert_eq!(c.counters().invalid_events, 2);
     assert_eq!(c.counters().hw_events, 2);
 }
@@ -372,16 +386,17 @@ impl Lcg {
 }
 
 /// T-c (1)(2)(3) randomized: seeded op streams interleaving submits,
-/// cancels, supersedes, hardware events (including wrong-head and
-/// non-monotonic-ts injections), mode flush/confirm, TDR drains with
-/// restarts, and stop drains. After EVERY op: drain batches bounded
-/// by the staged count and never Flipped; every token emitted at
-/// most once globally in strictly increasing order; issued tokens
-/// strictly increasing across restarts; all six counters monotone
-/// and agreeing with the emitted/issued history; after a stop drain
-/// the chain stays drained (pending 0, submitted frozen) under all
-/// further ops except the characterized drain(TdrReset) re-arm,
-/// which the stream also exercises via its tdr ops.
+/// cancels, supersedes, hardware events (including wrong
+/// proven-address and non-monotonic-ts injections), mode
+/// flush/confirm, TDR drains with restarts, and stop drains. After
+/// EVERY op: drain batches bounded by the staged count and never
+/// Flipped; every token emitted at most once globally in strictly
+/// increasing order; issued tokens strictly increasing across
+/// restarts; all six counters monotone and agreeing with the
+/// emitted/issued history; after a stop drain the chain is terminal
+/// (pending 0, submitted frozen, further drains/restart refuse
+/// `WrongState`) under all further ops — the stream keeps issuing
+/// every op kind after a stop to prove exactly that.
 fn run_stream(seed: u64, ops: usize) -> Vec<String> {
     let mut rng = Lcg(seed | 1);
     let mut c = chain4();
@@ -458,18 +473,18 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
                 } else {
                     ts += 1 + rng.below(1000);
                 }
-                let bad_head = rng.below(10) == 0;
-                let irq = if bad_head {
-                    IrqWorkEvent::DisplayHeadVblank { head: 1 }
-                } else if rng.below(3) == 0 {
-                    IrqWorkEvent::DisplayVblank
+                // Proven address: usually the head flip's (accepted
+                // proven event), sometimes a wrong one (rejected
+                // NotHardwareVblank at a vsync boundary, no latch).
+                let proven_address = if rng.below(10) == 0 {
+                    c.next_latch_address().wrapping_add(0x1000)
                 } else {
-                    IrqWorkEvent::DisplayHeadVblank { head: 0 }
+                    c.next_latch_address()
                 };
                 match c.on_hardware_vblank(HardwareVblank {
-                    ts,
+                    ts_ns: ts,
                     vsync_boundary: rng.below(3) != 0,
-                    irq,
+                    proven_address,
                 }) {
                     Ok(batch) => {
                         ok_hw += 1;
@@ -523,7 +538,7 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
                         assert!(done.len() <= MAX_PENDING_TOKENS, "drain bounded");
                         for d in &done {
                             assert_ne!(d.kind, CompletionKind::Flipped);
-                            assert_eq!(d.ts, ts);
+                            assert_eq!(d.ts_ns, ts);
                             assert!(d.token > last_emitted);
                             last_emitted = d.token;
                             let n = emit_counts.entry(d.token).or_insert(0);
@@ -536,7 +551,7 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
                             }
                         }
                         if stopped_submitted.is_some() {
-                            stopped_submitted = None; // characterized re-arm path
+                            stopped_submitted = None; // TDR re-arm: paired restart reactivates
                         }
                         log.push(format!("tdr-drain ts={ts} n={}", done.len()));
                     }
@@ -603,7 +618,7 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
         assert_eq!(now.superseded, kind_counts[2]);
         assert_eq!(now.hw_events, ok_hw);
         assert_eq!(now.invalid_events, expected_invalid);
-        assert_eq!(c.completed_fence(), last_emitted);
+        assert_eq!(c.last_emitted_token(), last_emitted);
         assert_eq!(c.query_current_fence(), last_emitted);
         if let Some(frozen) = stopped_submitted {
             assert_eq!(c.pending_len(), 0, "stopped chain holds nothing staged");
