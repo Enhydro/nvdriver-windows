@@ -2357,6 +2357,22 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
         0,
         0,
     );
+    // Uncapped call counters (SetVis itself is capped in klog): total and visible=TRUE calls, logged every 32nd call.
+    static SETVIS_TOTAL: AtomicU32 = AtomicU32::new(0);
+    static SETVIS_TRUE: AtomicU32 = AtomicU32::new(0);
+    if arg.visible != 0 {
+        SETVIS_TRUE.fetch_add(1, Ordering::Relaxed);
+    }
+    let total = SETVIS_TOTAL.fetch_add(1, Ordering::Relaxed) + 1;
+    if total % 32 == 0 {
+        klog::record(
+            b"SetVisN",
+            u64::from(total),
+            u64::from(SETVIS_TRUE.load(Ordering::Relaxed)),
+            0,
+            0,
+        );
+    }
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     NtStatus::from_nv_status(
         ctx.display
@@ -2574,7 +2590,20 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                 q.output_data_size as usize,
                 UMDRIVERPRIVATE_SIZE_621 | UMDRIVERPRIVATE_SIZE_582 | UMDRIVERPRIVATE_COMPACT_SIZE
             );
-            if q.output_data.is_null() || !valid_size {
+            if !q.output_data.is_null() && q.output_data_size == 12 {
+                // `[O]` d3d10warp `UMAdapter::OpenCommon` queries UMDRIVERPRIVATE with a 12-byte buffer (adapter+0x80);
+                // the Microsoft Basic Render Driver answers `{2, 0x3200, 1}` (observed with cdb on vm-target, meaning of
+                // the first two dwords not decoded). `+8` is the flags dword WARP tests (`& 5` selects the virtual-GPUVA
+                // `CreateContextVirtual` path, the 8-byte `{3,2}` escape is used when bit 3 is clear).
+                unsafe {
+                    let p = q.output_data.cast::<u32>();
+                    core::ptr::write_unaligned(p, 2);
+                    core::ptr::write_unaligned(p.add(1), 0x3200);
+                    core::ptr::write_unaligned(p.add(2), 1);
+                }
+                klog::record(b"WarpQai0", 12, 0, 0, 0);
+                NtStatus::SUCCESS.raw()
+            } else if q.output_data.is_null() || !valid_size {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
                 let out = unsafe {
@@ -3120,6 +3149,37 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
                 info.size as u64,
                 alloc_size,
             );
+            // [VM] diagnostic (P1-10): decode WARP's private data once; bounded to the first 3
+            // foreign allocations so the klog ring is not flooded.
+            static FOREIGN_DUMPED: AtomicU32 = AtomicU32::new(0);
+            if FOREIGN_DUMPED.fetch_add(1, Ordering::Relaxed) < 3 {
+                klog::record(
+                    b"ForeignFl",
+                    u64::from(info.flags),
+                    u64::from(info.flags2),
+                    info.pitch_aligned_size as u64,
+                    u64::from(info.alignment),
+                );
+                let n = ((info.private_driver_data_size as usize) / 4).min(24);
+                let mut i = 2usize;
+                while i < n {
+                    let rd = |k: usize| -> u64 {
+                        if k < n {
+                            u64::from(unsafe { core::ptr::read_unaligned(pw.add(k)) })
+                        } else {
+                            0
+                        }
+                    };
+                    klog::record(
+                        b"ForeignPd",
+                        rd(i) | (rd(i + 1) << 32),
+                        rd(i + 2) | (rd(i + 3) << 32),
+                        rd(i + 4) | (rd(i + 5) << 32),
+                        i as u64,
+                    );
+                    i += 6;
+                }
+            }
         }
         let sysmem_only =
             std_geom.is_some() || foreign_priv || seg_pref == 2 || (seg_pref & 0x40) != 0;
@@ -4758,6 +4818,41 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt(
     .raw()
 }
 
+/// Answers the three WARP `MSCB_Escape` shapes observed during d3d10warp `CreateDevice` (see `dxgk_ddi_escape`).
+#[inline(never)]
+fn warp_mscb_escape(buf: &mut [u8]) -> Option<NtStatusRaw> {
+    let d0 = if buf.len() >= 4 {
+        u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]])
+    } else {
+        return None;
+    };
+    let shape = if buf.len() == 8 && d0 == 3 {
+        1u32
+    } else if buf.len() == 16 && d0 == 1 {
+        // Node 0 is the 3D engine in `fill_node_metadata`; affinity bit 0 = physical adapter 0.
+        buf[8..12].copy_from_slice(&0u32.to_le_bytes());
+        buf[12..16].copy_from_slice(&1u32.to_le_bytes());
+        2
+    } else if buf.len() == 0x38 {
+        buf[0x1c..0x20].copy_from_slice(&1u32.to_le_bytes());
+        3
+    } else if buf.len() == 0x30 && d0 == 7 {
+        // `UMContext::InitializeVirtualCommon`: BRD changes only the qword at +0x28 (0 -> 0x1000).
+        buf[0x28..0x30].copy_from_slice(&0x1000u64.to_le_bytes());
+        4
+    } else {
+        return None;
+    };
+    klog::record(
+        b"WarpEsc",
+        u64::from(shape),
+        buf.len() as u64,
+        u64::from(d0),
+        0,
+    );
+    Some(NtStatus::SUCCESS.raw())
+}
+
 unsafe extern "system" fn dxgk_ddi_escape(
     miniport_device_context: Pvoid,
     escape: *const DxgkArgEscape,
@@ -4787,6 +4882,17 @@ unsafe extern "system" fn dxgk_ddi_escape(
         0
     };
     if sig0 != nv_win_abi::wddm::NVL_ESC_SIGNATURE && sig0 != nv_win_abi::wddm::NVWIN_ESCAPE_MAGIC {
+        // `[O]` d3d10warp `UMDevice::Create` -> `MSCB_Escape` (`D3DDDICB_ESCAPE`) request/reply pairs observed with cdb
+        // on vm-target against the Microsoft Basic Render Driver (not NVIDIA code, not guessed); only these three exact
+        // shapes are answered, anything else stays STATUS_NOT_SUPPORTED:
+        //  * 8 B  {3, 2}                      -> STATUS_SUCCESS, buffer unchanged (WARP compares +4 with what it sent)
+        //  * 16 B {1, 0, 0, 0}                -> +8 = NodeOrdinal, +0xC = EngineAffinity (`[A]` WARP copies them to
+        //    `D3DDDICB_CREATECONTEXT`; BRD answers its own node 5/6, we answer node 0 = 3D, affinity 1)
+        //  * 56 B {0, 0, ptr, ptr, 0x1000, 0} -> +0x1C = 1 (BRD echoes everything else unchanged)
+        //  * 48 B {7, 0, ptr, ptr, 0x1000, 0, 0, 0} -> qword at +0x28 = 0x1000 (BRD, hContext-bound, virtual contexts)
+        if let Some(st) = warp_mscb_escape(buf) {
+            return st;
+        }
         let d1 = if buf.len() >= 8 {
             u32::from_le_bytes(buf[4..8].try_into().unwrap())
         } else {

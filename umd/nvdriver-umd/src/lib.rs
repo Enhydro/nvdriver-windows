@@ -7,8 +7,13 @@
 //! not yet a usable renderer. The optional WARP delegation feature is the runtime experiment.
 
 pub mod abi;
+// With `warp-delegate` on Windows the baseline adapter/device tables are bypassed by `OpenAdapter10_2`
+// (WARP's own tables are returned), so their items are intentionally unreferenced in that build.
+#[cfg_attr(all(windows, feature = "warp-delegate"), allow(dead_code))]
 mod adapter;
+#[cfg_attr(all(windows, feature = "warp-delegate"), allow(dead_code))]
 mod device;
+#[cfg_attr(all(windows, feature = "warp-delegate"), allow(dead_code))]
 mod dxgi;
 
 #[cfg(all(windows, feature = "warp-delegate"))]
@@ -24,16 +29,17 @@ use abi::D3D10DdiArgOpenAdapter;
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn OpenAdapter10_2(args: *mut D3D10DdiArgOpenAdapter) -> i32 {
     #[cfg(all(windows, feature = "warp-delegate"))]
-    {
-        return unsafe { warp_delegate::open_adapter(args) };
+    unsafe {
+        warp_delegate::open_adapter(args)
     }
     #[cfg(not(all(windows, feature = "warp-delegate")))]
-    {
-        unsafe { adapter::open_adapter(args) }
+    unsafe {
+        adapter::open_adapter(args)
     }
 }
 
-#[cfg(test)]
+// Exercises the baseline tables; under Windows + `warp-delegate` `OpenAdapter10_2` loads the real WARP DLL instead.
+#[cfg(all(test, not(all(windows, feature = "warp-delegate"))))]
 mod tests {
     use super::*;
     use crate::abi::{D3D10DdiArgCalcPrivateDeviceSize, D3D10_2DdiAdapterFuncs};
