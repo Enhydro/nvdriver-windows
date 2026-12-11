@@ -42,6 +42,7 @@ pub mod pre_gsp_exec_model;
 pub mod rc_watchdog;
 pub mod rtd3_pm;
 pub mod sim_gpu_model;
+pub mod stop_budget_model;
 pub mod submit_model;
 pub mod sync_timeline;
 pub mod telemetry;

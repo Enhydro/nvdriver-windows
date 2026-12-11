@@ -2768,6 +2768,13 @@ impl HwExecManager {
     }
 
     /// Tears down all live channels & VASpaces and frees the `HwExecManager` pool block.
+    /// IRQL: PASSIVE_LEVEL. `deadline_ms` is an absolute stop-budget tick
+    /// (`StopBudget::deadline_ms`, `KeQueryUnbiasedInterruptTime/10_000`);
+    /// `u64::MAX` means no deadline (ordinary destroy paths). When finite,
+    /// the session RPC deadline is armed for the duration and the loops
+    /// stop starting new channel/vaspace RPCs past it: remaining manager
+    /// state is abandoned with the pool block (leaked DMA descriptors,
+    /// never freed under a live GSP) instead of serially timing out.
     #[inline(never)]
     /// # Safety
     /// The caller must uphold the validity preconditions documented at the call sites in this module (live session/mapping objects and validated indices/handles).
@@ -2775,14 +2782,23 @@ impl HwExecManager {
         ptr: *mut Self,
         mut gsp: Option<&mut GspRuntimeSession>,
         bar0: &mut MappedBar0,
+        deadline_ms: u64,
     ) {
         if ptr.is_null() {
             return;
+        }
+        if deadline_ms != u64::MAX {
+            if let Some(g) = gsp.as_deref_mut() {
+                g.rpc_deadline_us = deadline_ms.saturating_mul(1_000);
+            }
         }
         {
             // SAFETY: ptr null-checked immediately above; it owns the pool-allocated manager being torn down and freed exactly once in this call
             let mgr = unsafe { &mut *ptr };
             for i in 0..MAX_HW_CHANNELS {
+                if deadline_ms != u64::MAX && now_us() / 10_000 >= deadline_ms {
+                    break;
+                }
                 if mgr.channels[i].in_use {
                     let h = mgr.channels[i].context_handle;
                     // SAFETY: per the callee's # Safety contract above; arguments are this manager's validated channel/VA state from the caller dispatch path
@@ -2790,6 +2806,9 @@ impl HwExecManager {
                 }
             }
             for i in 0..MAX_HW_VASPACES {
+                if deadline_ms != u64::MAX && now_us() / 10_000 >= deadline_ms {
+                    break;
+                }
                 if mgr.vaspaces[i].in_use {
                     if let Some(g) = gsp.as_deref_mut() {
                         if g.ready && mgr.vaspaces[i].gsp_vaspace_handle != 0 {
@@ -2817,6 +2836,9 @@ impl HwExecManager {
             }
             mgr.gr_global.queried = false;
             mgr.gr_global.initialized = false;
+        }
+        if let Some(g) = gsp.as_deref_mut() {
+            g.rpc_deadline_us = 0;
         }
         // SAFETY: pointer came from the matching pool allocation and is freed exactly once on this path
         unsafe { ExFreePoolWithTag(ptr.cast(), NVWIN_POOL_TAG) };

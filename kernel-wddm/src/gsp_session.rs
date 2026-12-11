@@ -77,7 +77,19 @@ fn sleep_us(us: u64) {
 /// Returns current kernel interrupt time in microseconds (`ntoskrnl.exe!KeQueryUnbiasedInterruptTime`).
 #[inline]
 fn now_us() -> u64 {
+    // SAFETY: KeQueryUnbiasedInterruptTime takes no arguments and is callable at any IRQL (public WDK contract)
     unsafe { KeQueryUnbiasedInterruptTime() / 10 }
+}
+
+/// Effective RPC wait deadline: the stop-teardown deadline when set
+/// (`rpc_deadline_us != 0`), else unbounded. IRQL: PASSIVE_LEVEL
+/// (live RPC paths).
+fn effective_deadline(rpc_deadline_us: u64) -> u64 {
+    if rpc_deadline_us == 0 {
+        u64::MAX
+    } else {
+        rpc_deadline_us
+    }
 }
 
 /// Volatile byte copy to coherent DMA memory (avoids SIMD/CRT memcpy).
@@ -150,6 +162,11 @@ pub struct GspRuntimeSession {
     /// Monotonic R620 V2 `msgq` read pointer mirrored to `BAR0[NV_PGSP_MSGQ_TAIL_0]` (`0x110c84`).
     pub msgq_read_ptr: u32,
     pub rpc_seq: u32,
+    /// Absolute `now_us()` deadline clamping live-RPC waits during bounded
+    /// stop teardown (`0` = none). Set by `teardown_and_free` from the
+    /// stop budget; the R570/ampere path ignores it (bounded by its own
+    /// per-RPC timeouts — see `docs/STOP_DEVICE_LATENCY.md`).
+    pub rpc_deadline_us: u64,
     /// Ampere boot uses the R570 (Linux `570.x`) plain-element queue protocol instead of R620 MCTP/NVDM.
     pub ampere_r570: bool,
     /// Bootloader `appVersion` programmed into GSP `FALCON_OS` by the sequencer `CORE_RESUME` (Ampere, R570).
@@ -270,7 +287,9 @@ impl GspRuntimeSession {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
 
-        let deadline = now_us().saturating_add(2_000_000);
+        let deadline = now_us()
+            .saturating_add(2_000_000)
+            .min(effective_deadline(self.rpc_deadline_us));
         loop {
             let used = match bar0.as_deref() {
                 Some(b0) => {
@@ -358,7 +377,7 @@ impl GspRuntimeSession {
         bar0: &mut MappedBar0,
         timeout_us: u64,
     ) -> Result<Option<Msg620>, NvStatus> {
-        let deadline = now_us().saturating_add(timeout_us);
+        let deadline = now_us().saturating_add(timeout_us).min(effective_deadline(self.rpc_deadline_us));
         while self.msgq_used(bar0) == 0 {
             if now_us() >= deadline {
                 return Ok(None);
@@ -409,7 +428,12 @@ impl GspRuntimeSession {
         }
 
         // Wait until all pages of a multi-page message are published.
-        let page_deadline = now_us().saturating_add(1_000_000);
+        // Clamped by the stop deadline so a partial message cannot add a
+        // fresh 1 s beyond the caller's budget (previously unbounded
+        // overshoot per RPC on the shutdown path).
+        let page_deadline = now_us()
+            .saturating_add(1_000_000)
+            .min(effective_deadline(self.rpc_deadline_us));
         while self.msgq_used(bar0) < pages {
             if now_us() >= page_deadline {
                 return Err(NvStatus::TIMEOUT);
@@ -668,7 +692,7 @@ impl GspRuntimeSession {
             // `0u64` flags payload cleanly shuts down GSP-RM, tears down WPR2, and halts RISC-V.
             zero_bytes(&mut self.wire_buf[..8]);
             let _ = self.push_wire_gmcapi(Some(bar0), gmcapi_cmd::GSP_UNLOAD, 8, 0);
-            let dl = now_us().saturating_add(5_000_000);
+            let dl = now_us().saturating_add(5_000_000).min(effective_deadline(self.rpc_deadline_us));
             while now_us() < dl {
                 // Pump any unload-time CPU sequencer (`0x1002`), NOCAT, or `GSP_UNLOAD` reply.
                 if let Ok(Some(msg)) = self.recv_msg_620(bar0, 5_000) {
@@ -707,7 +731,7 @@ impl GspRuntimeSession {
             self.ready = false;
         }
         let mut halted = false;
-        let dl = now_us().saturating_add(2_000_000);
+        let dl = now_us().saturating_add(2_000_000).min(effective_deadline(self.rpc_deadline_us));
         while now_us() < dl {
             let cpuctl = bar0.read32(NV_PGSP_RISCV_CPUCTL);
             if cpuctl != u32::MAX && (cpuctl & RISCV_CPUCTL_HALTED) != 0 {
@@ -1840,7 +1864,7 @@ impl GspRuntimeSession {
             return Err(NvStatus::NOT_SUPPORTED);
         }
         let seq = self.push_rpc(Some(bar0), function, payload)?;
-        let dl = now_us().saturating_add(timeout_us);
+        let dl = now_us().saturating_add(timeout_us).min(effective_deadline(self.rpc_deadline_us));
         while now_us() < dl {
             let left = dl.saturating_sub(now_us());
             match self.recv_msg_620(bar0, left.min(25_000))? {
@@ -1909,7 +1933,7 @@ impl GspRuntimeSession {
             total
         };
         let seq = self.push_wire_rpc(Some(bar0), func::GSP_RM_CONTROL, encoded_len)?;
-        let dl = now_us().saturating_add(500_000);
+        let dl = now_us().saturating_add(500_000).min(effective_deadline(self.rpc_deadline_us));
         let mut got_primary = false;
         let mut expected_total = 0usize;
         let mut received = 0usize;
@@ -2047,7 +2071,7 @@ impl GspRuntimeSession {
             .encode(params, &mut self.wire_buf)
             .map_err(|_| NvStatus::INVALID_ARGUMENT)?;
         let seq = self.push_wire_rpc(Some(bar0), func::GSP_RM_ALLOC, encoded_len)?;
-        let dl = now_us().saturating_add(500_000);
+        let dl = now_us().saturating_add(500_000).min(effective_deadline(self.rpc_deadline_us));
         while now_us() < dl {
             let left = dl.saturating_sub(now_us());
             match self.recv_msg_620(bar0, left.min(25_000))? {
@@ -2109,7 +2133,7 @@ impl GspRuntimeSession {
             .encode(&mut self.wire_buf[..FREE_PAYLOAD_BYTES])
             .map_err(|_| NvStatus::INVALID_ARGUMENT)?;
         let seq = self.push_wire_rpc(Some(bar0), func::FREE, encoded_len)?;
-        let dl = now_us().saturating_add(500_000);
+        let dl = now_us().saturating_add(500_000).min(effective_deadline(self.rpc_deadline_us));
         while now_us() < dl {
             let left = dl.saturating_sub(now_us());
             match self.recv_msg_620(bar0, left.min(25_000))? {

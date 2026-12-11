@@ -1463,6 +1463,7 @@ impl DriverInitializationData {
 }
 
 mod kmdod;
+mod stop_trace;
 mod umd_private;
 
 /// Sends an internal IOCTL to `\Device\DxgKrnl` requesting the 8-byte `pfnDxgkInitialize` pointer.
@@ -2185,9 +2186,19 @@ unsafe extern "system" fn dxgk_ddi_start_device(
     NtStatus::SUCCESS.raw()
 }
 
+// IRQL: PASSIVE_LEVEL (public WDK DxgkDdiStopDevice contract).
 unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -> NtStatusRaw {
     klog::record(b"StopDevice", 0, 0, 0, 0);
+    // Bounded stop budget (docs/STOP_DEVICE_LATENCY.md): each phase below
+    // is gated by stop_trace::proceed and emits one KdStopP line, so a slow
+    // shutdown names its phase instead of hanging unbounded.
+    let mut stop_budget = stop_trace::begin();
     kmdod::vsync::stop();
+    stop_trace::mark(
+        &stop_budget,
+        nv_win_core::gpu::stop_budget_model::StopPhase::VsyncStop,
+        stop_trace::CODE_OK,
+    );
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
@@ -2204,27 +2215,102 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
         ctx.present_gate.note_stop()
     };
     klog::record(b"StopPlan", stop_from, stop_len, stop_gpu, 0);
-    unsafe { stop_hw_completion_poller(ctx) };
+    // SAFETY: ctx is the null-checked live adapter context; the callee's # Safety contract (bounded join, no free on timeout) is upheld by the caller-side skip logic below
+    let poller_stopped = unsafe { stop_hw_completion_poller(ctx) };
+    stop_budget.set_poller_stopped(poller_stopped);
+    stop_trace::mark(
+        &stop_budget,
+        nv_win_core::gpu::stop_budget_model::StopPhase::PollerJoin,
+        if poller_stopped {
+            stop_trace::CODE_OK
+        } else {
+            stop_trace::CODE_POLLER_TIMEOUT
+        },
+    );
+    if !poller_stopped {
+        // Poller may still dereference ctx/hw_exec/BAR0: skip every
+        // teardown/free/unmap this call (leak-safe). The context stays
+        // alive for dxgkrnl; a wedged poller is a hang to debug via the
+        // KdStopP phase=1 c=2 line + KdNET, not a use-after-free.
+        stop_trace::mark(
+            &stop_budget,
+            nv_win_core::gpu::stop_budget_model::StopPhase::Cleanup,
+            stop_trace::CODE_SKIP_POLLER_ALIVE,
+        );
+        return NtStatus::SUCCESS.raw();
+    }
     // Leave ctx.fences intact until StartDevice resets it.
     for f in &ctx.last_completed_fence {
         f.store(0, Ordering::Release);
     }
     ctx.d3d_q_head.store(0, Ordering::Release);
     ctx.d3d_q_tail.store(0, Ordering::Release);
-    if !ctx.hw_exec.is_null() {
-        let gsp_opt = if ctx.gsp_session.is_null() {
-            None
-        } else {
-            Some(unsafe { &mut *ctx.gsp_session })
-        };
-        unsafe { HwExecManager::teardown_and_free(ctx.hw_exec, gsp_opt, &mut ctx.bar0_map) };
+    if stop_trace::proceed(
+        &mut stop_budget,
+        nv_win_core::gpu::stop_budget_model::StopPhase::ChannelTeardown,
+    ) {
+        if !ctx.hw_exec.is_null() {
+            let gsp_opt = if ctx.gsp_session.is_null() {
+                None
+            } else {
+                Some(unsafe { &mut *ctx.gsp_session })
+            };
+            unsafe {
+                HwExecManager::teardown_and_free(
+                    ctx.hw_exec,
+                    gsp_opt,
+                    &mut ctx.bar0_map,
+                    stop_budget.deadline_ms(),
+                )
+            };
+            ctx.hw_exec = core::ptr::null_mut();
+        }
+        stop_trace::mark(
+            &stop_budget,
+            nv_win_core::gpu::stop_budget_model::StopPhase::ChannelTeardown,
+            stop_trace::CODE_OK,
+        );
+    } else {
+        // Budget blown: abandon (leak) the manager and its DMA without
+        // freeing either; a live GSP may still reference the DMA buffers.
+        // Nulling matches the post-teardown state StartDevice expects.
         ctx.hw_exec = core::ptr::null_mut();
     }
-    if !ctx.gsp_session.is_null() {
-        unsafe { (*ctx.gsp_session).stop_live(&mut ctx.bar0_map) };
+    if stop_trace::proceed(
+        &mut stop_budget,
+        nv_win_core::gpu::stop_budget_model::StopPhase::GspStop,
+    ) {
+        if !ctx.gsp_session.is_null() {
+            // SAFETY: gsp_session null-checked immediately above; ctx-owned live session, deadline armed for stop_live's bounded waits and cleared right after
+            unsafe {
+                (*ctx.gsp_session).rpc_deadline_us =
+                    stop_budget.deadline_ms().saturating_mul(1_000);
+                (*ctx.gsp_session).stop_live(&mut ctx.bar0_map);
+                (*ctx.gsp_session).rpc_deadline_us = 0;
+            };
+        }
+        stop_trace::mark(
+            &stop_budget,
+            nv_win_core::gpu::stop_budget_model::StopPhase::GspStop,
+            stop_trace::CODE_OK,
+        );
+    } else {
+        // Budget blown: GSP DMA stays pinned (never freed); abandon the
+        // session pointer exactly as after a completed stop_live.
+        ctx.gsp_session = core::ptr::null_mut();
     }
-    ctx.adapter.stop();
-    unsafe { ctx.bar0_map.unmap() };
+    if stop_trace::proceed(
+        &mut stop_budget,
+        nv_win_core::gpu::stop_budget_model::StopPhase::Cleanup,
+    ) {
+        ctx.adapter.stop();
+        unsafe { ctx.bar0_map.unmap() };
+        stop_trace::mark(
+            &stop_budget,
+            nv_win_core::gpu::stop_budget_model::StopPhase::Cleanup,
+            stop_trace::CODE_OK,
+        );
+    }
     // Fresh model state for the next StartDevice (per-boot hw kick count
     // is preserved across the restart inside the gate).
     {
@@ -2235,6 +2321,7 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
     NtStatus::SUCCESS.raw()
 }
 
+// IRQL: PASSIVE_LEVEL (public WDK DxgkDdiRemoveDevice contract).
 unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid) -> NtStatusRaw {
     klog::record(b"RemoveDevice", 0, 0, 0, 0);
     unsafe { klog::flush_to_file() };
@@ -2244,17 +2331,82 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
     let ctx_ptr = miniport_device_context.cast::<WddmAdapterContext>();
     clear_active_adapter_ctx(ctx_ptr);
     let ctx = unsafe { &mut *ctx_ptr };
-    unsafe { stop_hw_completion_poller(ctx) };
-    if !ctx.hw_exec.is_null() {
-        unsafe { HwExecManager::teardown_and_free(ctx.hw_exec, None, &mut ctx.bar0_map) };
+    // Bounded stop budget, same phases as StopDevice (no vsync phase here:
+    // RemoveDevice never stopped the vsync timer — pre-existing behavior).
+    let mut stop_budget = stop_trace::begin();
+    // SAFETY: ctx is the null-checked live adapter context; the callee's # Safety contract (bounded join, no free on timeout) is upheld by the caller-side skip logic below
+    let poller_stopped = unsafe { stop_hw_completion_poller(ctx) };
+    stop_budget.set_poller_stopped(poller_stopped);
+    stop_trace::mark(
+        &stop_budget,
+        nv_win_core::gpu::stop_budget_model::StopPhase::PollerJoin,
+        if poller_stopped {
+            stop_trace::CODE_OK
+        } else {
+            stop_trace::CODE_POLLER_TIMEOUT
+        },
+    );
+    if !poller_stopped {
+        // Poller may still dereference ctx: do NOT free the context (or
+        // unmap/free under it) on this call — leak-safe degraded path.
+        stop_trace::mark(
+            &stop_budget,
+            nv_win_core::gpu::stop_budget_model::StopPhase::Cleanup,
+            stop_trace::CODE_SKIP_POLLER_ALIVE,
+        );
+        return NtStatus::SUCCESS.raw();
+    }
+    if stop_trace::proceed(
+        &mut stop_budget,
+        nv_win_core::gpu::stop_budget_model::StopPhase::ChannelTeardown,
+    ) {
+        if !ctx.hw_exec.is_null() {
+            unsafe {
+                HwExecManager::teardown_and_free(
+                    ctx.hw_exec,
+                    None,
+                    &mut ctx.bar0_map,
+                    stop_budget.deadline_ms(),
+                )
+            };
+            ctx.hw_exec = core::ptr::null_mut();
+        }
+        stop_trace::mark(
+            &stop_budget,
+            nv_win_core::gpu::stop_budget_model::StopPhase::ChannelTeardown,
+            stop_trace::CODE_OK,
+        );
+    } else {
         ctx.hw_exec = core::ptr::null_mut();
     }
-    if !ctx.gsp_session.is_null() {
-        unsafe { GspRuntimeSession::destroy(ctx.gsp_session) };
+    if stop_trace::proceed(
+        &mut stop_budget,
+        nv_win_core::gpu::stop_budget_model::StopPhase::GspStop,
+    ) {
+        if !ctx.gsp_session.is_null() {
+            unsafe { GspRuntimeSession::destroy(ctx.gsp_session) };
+            ctx.gsp_session = core::ptr::null_mut();
+        }
+        stop_trace::mark(
+            &stop_budget,
+            nv_win_core::gpu::stop_budget_model::StopPhase::GspStop,
+            stop_trace::CODE_OK,
+        );
+    } else {
         ctx.gsp_session = core::ptr::null_mut();
     }
-    ctx.adapter.remove();
-    unsafe { ctx.bar0_map.unmap() };
+    if stop_trace::proceed(
+        &mut stop_budget,
+        nv_win_core::gpu::stop_budget_model::StopPhase::Cleanup,
+    ) {
+        ctx.adapter.remove();
+        unsafe { ctx.bar0_map.unmap() };
+        stop_trace::mark(
+            &stop_budget,
+            nv_win_core::gpu::stop_budget_model::StopPhase::Cleanup,
+            stop_trace::CODE_OK,
+        );
+    }
     unsafe { ExFreePoolWithTag(miniport_device_context, NVWIN_POOL_TAG) };
     if LIVE_ADAPTER_COUNT.fetch_sub(1, Ordering::AcqRel) == 1 {
         unsafe { destroy_admin_device() };
@@ -4451,14 +4603,31 @@ unsafe fn start_hw_completion_poller(ctx: &mut WddmAdapterContext) {
     }
 }
 
-unsafe fn stop_hw_completion_poller(ctx: &mut WddmAdapterContext) {
+/// IRQL: PASSIVE_LEVEL (called only from `StopDevice`/`RemoveDevice`).
+/// Bounded poller join (was a NULL-timeout infinite wait): returns true
+/// only when the thread is confirmed exited. On timeout the thread-object
+/// reference is intentionally kept (never dereferenced) because the
+/// poller may still dereference `ctx`; callers must skip teardown/free.
+/// # Safety
+/// `ctx` must be the live, null-checked adapter context (the same pointer
+/// handed to the poller at start).
+unsafe fn stop_hw_completion_poller(ctx: &mut WddmAdapterContext) -> bool {
     if ctx.poller_thread.is_null() {
-        return;
+        return true;
     }
     ctx.poller_stop.store(1, Ordering::Release);
-    let _ = unsafe { KeWaitForSingleObject(ctx.poller_thread, 0, 0, 0, core::ptr::null()) };
+    let timeout_100ns = nv_win_core::gpu::stop_budget_model::timeout_100ns_from_ms(
+        nv_win_core::gpu::stop_budget_model::POLLER_JOIN_TIMEOUT_MS,
+    );
+    // SAFETY: poller_thread is a referenced thread object (ObReferenceObjectByHandle at start); timeout_100ns is a valid stack relative timeout; wait_mode KernelMode non-alertable at PASSIVE_LEVEL
+    let st = unsafe { KeWaitForSingleObject(ctx.poller_thread, 0, 0, 0, &timeout_100ns) };
+    if nv_win_core::gpu::stop_budget_model::join_timed_out(st) {
+        return false;
+    }
+    // SAFETY: the join above confirmed the thread exited, so releasing the start-time reference cannot race a poller dereference of ctx
     unsafe { ObfDereferenceObject(ctx.poller_thread) };
     ctx.poller_thread = core::ptr::null_mut();
+    true
 }
 
 unsafe extern "system" fn dxgk_ddi_set_root_page_table(
@@ -6423,6 +6592,7 @@ unsafe extern "system" fn dxgk_ddi_create_hw_context(device: Pvoid, args: Pvoid)
         let _ = ctx.wddm_state.destroy_context(handle);
         return NtStatus::INSUFFICIENT_RESOURCES.raw();
     }
+    // SAFETY: raw is the fresh pool allocation null-checked immediately above; the three fields written are the wrapper's leading fields, initialized before publication in arg.h_hw_context
     unsafe {
         let cw = raw.cast::<WddmContextWrapper>();
         (*cw).adapter = dev.adapter;
@@ -6507,6 +6677,7 @@ unsafe extern "system" fn dxgk_ddi_set_timings_from_vid_pn(
                 id = CHANGE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 slot.store(id, core::sync::atomic::Ordering::Relaxed);
             }
+            // SAFETY: args null-checked at entry; p is entry i (< count <= 16 checked above) of dxgkrnl's 0x38-byte path-info array, and every write stays within that entry's documented offsets
             unsafe {
                 p.add(0x10).cast::<u32>().write_unaligned(0); // OutputFlags
                 p.add(0x18).cast::<u64>().write_unaligned(id); // TargetState.ConnectionChangeId
