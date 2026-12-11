@@ -133,6 +133,46 @@ ctxdma/notifier/surface — the session never frees).
 session is re-driven by the fresh DDI stream. Stop/remove runs
 `session.teardown` per source before the existing `reset_for_restart`. **[A]**
 
+## Power/TDR/stop join rules and exact KMD hook points (G5-5d)
+
+**[A]** `ScanoutPower` (`present_model.rs`, G5-5d) joins the session with
+`power_lifecycle_model` transitions and a millisecond transition
+allowance, so no power/TDR/stop event can strand a "visible" source on
+dead hardware, queue a flip across a state loss, or spend past its
+budget. The KMD consults it at the existing `present_gate` call sites —
+no new DDI entry points, no kernel edits in this ticket. Line numbers are
+`file:line` in the merged tree. **[A]**
+
+| DDI / event | Handler hook (`kernel-wddm/src/dxgk.rs`) | Join call (next to the existing consult) | Session effect |
+|---|---|---|---|
+| `SetPowerState` D3/S3/S4 | `dxgk_ddi_set_power_state:3276`, beside `note_power:3302` | `sleep(kind)` | drain in-flight, drop residency, preserve commit/address/visible intent |
+| `SetPowerState` D0 (resume) | same handler | `wake()` | requires queue-free (`SessionDirty` otherwise); intent waits for re-residency |
+| `ResetFromTimeout` | `dxgk_ddi_reset_from_timeout:6692`, beside `note_tdr(true):6727` | `reset_from_timeout()` | drop in-flight, keep last good scanout; lifecycle `TdrResetting` |
+| `RestartFromTimeout` | `dxgk_ddi_restart_from_timeout:6735`, beside `note_tdr(false):6748` | `restart_from_timeout()` | explicit teardown (forward re-runs from scratch); lifecycle RunningD0 |
+| `StopDevice` | `dxgk_ddi_stop_device:2191`, beside `note_stop:2218` | `stop_device()` | teardown all sources; lifecycle Stopped |
+| `RemoveDevice` | `dxgk_ddi_remove_device:2333` (add a consult here; none exists today) | `remove_device()` | teardown all sources; lifecycle SurpriseRemoved; spends nothing |
+| Fail-mid-modeset | gate-5 bringup failure path (KMD lead) | `fail_modeset_at(step, id)` | None pre-pin (must be unlatched/invisible) / Teardown post-pin |
+| Any DDI while not D0 | all handlers above | gated mirrors (`commit`, `set_address`, `queue_flip`, TRUE, `vblank`) | refuse with `Lifecycle(BadTransition)`; FALSE/`note_resident`/`teardown` always work |
+
+**[A]** Budgets: the join spends mirrored allowances computed from
+`UndoStep::budget_ms` (rollback per-step bounds, not measured transition
+costs — UNVERIFIED): sleep/stop 2035 ms, TDR reset 260 ms, TDR restart 25
+ms, wake/remove 0 ms (CPU-local / forward-budgeted), fail-mid-modeset the
+real `plan_budget_ms` of its undo plan (≤ 2285 ms). Past the allowance the
+CPU-local subset still runs and `BudgetExhausted` tells the KMD to skip
+the remaining GPU steps — the same skip semantics as `StopBudget`. The
+default allowance is `STOP_BUDGET_MS` (5000 ms). **[A]**
+
+**[A]** BasicDisplay-safe is defined, not hoped for: after any
+power/TDR/stop/fail path the session is unlatched+invisible (or fresh),
+no flip is pending or completable, the rollback terminal is Clean with
+the gate back to DENY (when the latch was taken), the lifecycle is in a
+defined state, and every step drew from the allowance. The property tests
+assert exactly this: D0→D3→D0 for all three sleep kinds with uniform
+mechanics, wake rejecting sleep-queued flips, TDR reset/restart, the
+stop/remove state matrix, fail-mid-modeset at all 14 forward steps
+(Clean + DENY + in-budget each), and fail-closed budget exhaustion. **[V]**
+
 ## Which status terminates the 29,920× FALSE loop, and why
 
 **[A]** Guest evidence (orchestrator-supplied): `SetVisN` total 0x74e0,
@@ -265,6 +305,12 @@ needed discrimination. **[A]**
    (item 2 above). UNVERIFIED on hardware either way.
 9. Live `[VM]`/`[H]` execution of any wired path: none performed;
    offline `[A]`/`[V]` only. UNVERIFIED.
+10. S3/S4 vs D3Hot firmware differences (re-POST, VRAM retention,
+    channel re-alloc needs): the join pins uniform mechanics;
+    divergences UNVERIFIED until a sleep/resume VM run.
+11. Measured power/TDR transition costs: the join spends mirrored
+    rollback bounds as conservative allowances; real latencies
+    UNVERIFIED (guest `KdStopP` / `TdrPlan` timings decide).
 
 ## See also
 
