@@ -393,3 +393,87 @@ fn notify_plans_are_deterministic() {
         i += 1;
     }
 }
+
+#[test]
+fn hardware_vblank_proven_sweep_reject_freezes_and_success_completes_once() {
+    use super::super::evo_notifier::{decode_notifier, NotifierClass, NotifierStatus};
+    // Deterministic xorshift64 (no external crates).
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next_u64() % n
+        }
+    }
+    let mut rng = Rng(0xc121_0001);
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    for iter in 0..250u64 {
+        let mut c = running_chain();
+        let addr = 0x6000 + (iter % 3) * 0x1000;
+        let id = 100 + iter;
+        c.queue_flip(flip(id, addr)).unwrap();
+        let mut words = [
+            (rng.next_u64() >> 32) as u32,
+            (rng.next_u64() >> 32) as u32,
+            (rng.next_u64() >> 32) as u32,
+            (rng.next_u64() >> 32) as u32,
+        ];
+        if rng.below(3) == 0 {
+            // Force the Finished status bits (31:30 = 2) sometimes.
+            words[0] = (words[0] & 0x3fff_ffff) | 0x8000_0000;
+        }
+        let hw = [addr, addr + 0x1000, 0][rng.below(3) as usize];
+        let oracle_finished = matches!(
+            decode_notifier(NotifierClass::C67eWindow, &words),
+            Ok(st) if st.status == NotifierStatus::Finished
+        );
+        let v0 = c.vblank();
+        let n0 = c.notified_vblank();
+        let res = c.hardware_vblank_proven(0, hw, NotifierClass::C67eWindow, &words);
+        if oracle_finished && hw == addr {
+            let plan = res.unwrap();
+            assert!(has_complete(&plan, id, addr), "iter {iter}");
+            assert_eq!(c.vblank(), v0 + 1, "success advances exactly once");
+            // Exactly-once completion: a repeat proven call (expected
+            // address is now the latched one, no flip pending) emits
+            // no second CompleteFlip for the same id.
+            let plan2 = c
+                .hardware_vblank_proven(0, addr, NotifierClass::C67eWindow, &finished)
+                .unwrap();
+            assert!(
+                !has_complete(&plan2, id, addr),
+                "iter {iter}: double completion"
+            );
+            assert_eq!(c.vblank(), v0 + 2, "vblank monotonic +1 per success");
+        } else {
+            let want = if oracle_finished {
+                ChainError::AddressMismatch
+            } else {
+                ChainError::UpdateNotComplete
+            };
+            assert_eq!(
+                res.unwrap_err(),
+                want,
+                "iter {iter} hw={hw:#x} words={words:?}"
+            );
+            // Rejection freezes every counter and preserves the flip.
+            assert_eq!(c.vblank(), v0, "iter {iter}: reject advanced vblank");
+            assert_eq!(c.notified_vblank(), n0, "iter {iter}: reject notified");
+            let plan = c
+                .hardware_vblank_proven(0, addr, NotifierClass::C67eWindow, &finished)
+                .unwrap();
+            assert!(
+                has_complete(&plan, id, addr),
+                "iter {iter}: flip lost after reject"
+            );
+            assert_eq!(c.vblank(), v0 + 1);
+        }
+    }
+}

@@ -1002,4 +1002,13 @@ fn iso_program_matches_surface_contract() {
     let mut overflow = iso;
     overflow.pitch_units = u32::MAX;
     assert!(!overflow.matches_surface(1920, PresentFormat::X8R8G8B8));
+    // Mutation spot-check (C-21 M25, survivor): replacing
+    // checked_mul(64) with wrapping_mul(64) is indistinguishable
+    // here. Even at the exact aliasing boundary (+2^26 units wraps
+    // the byte pitch back to 7680), the final struct-equality
+    // against program_iso_params output rejects the non-canonical
+    // pitch_units, so both variants return false for every input.
+    let mut alias = iso;
+    alias.pitch_units += 1 << 26;
+    assert!(!alias.matches_surface(1920, PresentFormat::X8R8G8B8));
 }
