@@ -2,6 +2,13 @@
 
 Running engineering log for `nvdriver-windows` (latest status at the top). Update this file before any live VFIO Windows VM or bare-metal hardware bring-up run so exact commit SHAs, test environments, and artifact digests are persisted on disk before any potential bugcheck.
 
+## 0a184. PLANNED REOPEN AFTER HOST HARD RESETS (2026-12-11 12:33 EST)
+
+- **Authorization / source:** user explicitly authorized restarting both VMs. Current source is `main` / worktree `wt/kmd` at `86baf4a0c79ad7b0328863fe3bb91b1d427fde5a`. Target remains on installed full-WDDM 0a179 candidate, SYS SHA-256 `e71e709dc7ae9657500a543f2d5c0ea2d9774f66f075236bec0a49553aad7e43`; no new build or deployment.
+- **Host and prior stop:** host is stable after the user's CPU-overclock correction and has been up 18 minutes. No QEMU process is currently running. The earlier abrupt host resets stopped the prior VM session; no manual guest/QEMU reset or PCI reset is part of this reopen.
+- **Disk integrity `[HOST]`:** read-only `timeout 60s qemu-img check` on target `/home/pepe/VMs/nvdriver-win/disk.qcow2` and debugger `/home/pepe/VMs/nvdriver-dbg/disk.qcow2` reported `No errors were found on the image` for both; no `-r` repair option was used. Both OVMF vars files and TPM `tpm2-00.permall` state files exist. Retain these current files; do not restore snapshots or repair disks.
+- **Launch plan:** fresh `tools/vfio/preflight_host_safety.sh --acknowledge-crash` is authorized because the prior boot was abrupt. Require AER=0, functions .0/.1 on vfio-pci, IOMMU group 16. If PASS, start debugger then target with the existing 4 h bounded `run-vm.sh` invocations, attach KD using `kdrun` and confirm `g`; keep gate/kick files absent. No gate>=1, no kick, no deploy, no QEMU `system_reset`, and no host power action. Stop/report on unsafe preflight, corruption, new AER/VFIO error, bugcheck/TDR, or a VM hang beyond 10 minutes.
+
 ## 0a183. PREFLIGHT RETRY AUTHORIZED — VM reopen requested again (2026-12-11 11:20 EST)
 
 - The user repeated the instruction to start both VMs after the 0a182 preflight stopped on `previous_boot_clean_shutdown`. No VM or GPU action has occurred. Run a fresh `tools/vfio/preflight_host_safety.sh`; add `--acknowledge-crash` only if its current launch counter requires it. Launch the debugger first and target second only if the fresh preflight passes all checks; otherwise stop and report. Keep the target on the installed 0a179 image (`e71e709d…`), current disks/firmware state, gate and kick absent; no guest restart, QEMU reset, host reset, or deployment.
