@@ -295,4 +295,15 @@ Everything above except the VM run itself is offline work. The first VM-eligible
 | G5-8 / G5-9 runbook | merged | Adopts the deny-only 4a and 5a/5b staging; selector design resolves X6 on paper. |
 | `first_modeset_model` adaptation | merged | Legacy rehearsal unchanged (D3–D9 shape); new `run_full_ladder_e2e` uses the real builders but has Y1–Y5. |
 
+## G5-2 follow-up status (local work based on main `97c6c70`)
+
+| Finding | Update | Evidence |
+|---|---|---|
+| D4/D5/W1 legacy `run_modeset` path | Routed the GA104 rehearsal through `evo_method_stream::encode_1080p60`; enabled regression guards check head bounds, format/fetch bounds, point-in, CSC, composition, ISO and notifier methods. The 68/68 method arrays replace the reduced `scanout_plan` output in this rehearsal. | `gate5_review.rs` D4/D5/W1 `[V]` |
+| V1 trace digest | `EvoPlanScanout` trace payload now carries FNV-1a hashes of each complete method array. The golden EVO vector is unchanged; the trace pin changed because its payload now includes actual methods. | `first_modeset_model::tests::legacy_trace_pins_the_encoded_g5_method_dwords` `[V]` |
+| UPDATE completion | `UpdateSequence` now decodes raw Core/Window notifier snapshots, has explicit per-wait poll budgets and classifies malformed record, timeout and transport/readback failures. Any uncertain completion after PUT holds resources for quiescence. | `evo_update_sequence/tests.rs` `[V]` |
+| G5-3d vs G5-2 timing | Added a cross-model guard connecting DP stream clock/depth/blanking inputs with the encoded C67D head pixel clock and EDID raster/blank coordinates. | `gate5_cross_model::g53d_dp_stream_matches_g52_head_clock_depth_and_blanking` `[V]` |
+
+The separate `evo_bringup::ValidatedScanout` transaction still accepts the legacy reduced `ModeTiming`/surface shape and lacks the trained-lane and ownership inputs needed to substitute `FirstModeset` safely. The new first-modeset rehearsal no longer consumes that path. Wiring the runtime sequencer to G5-2 remains open; no guessed link rate or fabricated ctxdma descriptor was added.
+
 Each sibling must be re-reviewed when its status changes. When the KMD dispatcher lands, the tripwire test fails; re-run this review against the wired code first.

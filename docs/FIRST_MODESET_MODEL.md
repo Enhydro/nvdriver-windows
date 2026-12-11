@@ -9,9 +9,10 @@
 1. `HeadReadback` — `head_readback` decode of `SYSTEM_GET_ACTIVE` (no active head after reset), `SYSTEM_GET_CONNECT_STATE` (cached, no DDC), `SPECIFIC_OR_GET_INFO`, and `DFP_GET_INFO` replies built with the real encoders. **[A]**
 2. `EdidMode` — `edid::parse_base_block` plus `mode_list::build_from_edid`; the pick requires the exact progressive 1920x1080@60 mode (pixel clock 148500 kHz). **[A]**
 3. `LinkTraining` — `dp_train_sequence::dp_train_sequence` planner executed step-by-step against a scripted in-model DPCD sink (`ScriptedSink`): capability and lane-status bytes go through the real `dp_link_model` decoders, and `DP_CTRL` / `DP_AUXCH_CTRL` / `DP_GET_LINK_CONFIG` go through the `rm_display_ctrl` Wire codecs with round-trip checks. **[A]**
-4. `EvoBringup` — allocation prefix (validate classes, root caps, register pushbuffers, allocate channels, arm notifiers), then `scanout_plan::plan_scanout` encodes the Core+Window pair and the interlock masks that `evo_bringup::kick_interlocked` publishes; scanout encoding is the offline stand-in for the publish, the KMD still owns the real kick. **[A]**
+4. `EvoBringup` — allocation prefix (validate classes, root caps, register pushbuffers, allocate channels, arm notifiers). **[A]**
 5. `HwGate` — `hw_gate::evaluate_gate` runs before any UPDATE is planned or published (see Fail-Closed Rules). **[A]**
-6. `Present` — `present_model::Presenter` queues one flip, enables CRTC VSYNC, latches at the next vblank, and only then sets visibility (blink rule: never visible without a latched address). **[A]**
+6. `EvoBringup` — `evo_method_stream::encode_1080p60` builds G5-2's complete owner/Core/Window method arrays. The trace hashes the exact Core and Window dwords. This is still offline planning; the KMD owns the actual kicks. **[A]**
+7. `Present` — `present_model::Presenter` queues one flip, enables CRTC VSYNC, latches at the next vblank, and only then sets visibility (blink rule: never visible without a latched address). **[A]**
 
 ## Fail-Closed Rules (`[A]`)
 
@@ -29,7 +30,7 @@
 
 **[V]** `FaultPoint` injects one fault per run at each stage: short readback buffer, disconnected head, corrupt EDID checksum, missing mode, AUX NACK, AUX timeout, invalid EVO plan surface, stripped gate opt-in, and zero present pitch; every fault aborts fail-closed at its own stage. **[V]**
 
-**[V]** The happy path completes in 25 trace steps with trace digest `17862967898218945134` (FNV-1a over the encoded trace), trained link HBR2 x1 (the planner's minimal sufficient config for this mode), 40 Core dwords, 20 Window dwords, and one latched vblank; two runs are byte-identical. **[V]**
+**[V]** The happy path completes in 25 trace steps with trace digest `635708756351368045` (FNV-1a over the encoded trace), trained link HBR2 x1 (the planner's minimal sufficient config for this mode), 68 Core dwords, 68 Window dwords, and one latched vblank; two runs are byte-identical. The legacy rehearsal routes through the G5-2 method encoder. Its trace carries separate FNV-1a hashes of the complete Core and Window dword arrays, so the digest detects method-word changes. **[V]**
 
 ## Gate Ladder: 4a (Training Only) -> 5 (EVO + Hardware Vsync) (`[A]`)
 
@@ -41,7 +42,7 @@
 
 **[A]** CRTC_VSYNC after the first real head event comes only from Spark's `vblank_notify_model` hardware chain: an unarmed chain ignores software ticks (counters frozen, `software_tick` takes `&self`) and fails `hardware_vblank` closed with `NoVblankSource`, so zero notify ops are emitted before the head is armed. Only a completed gate 5 arms the head; the first `hardware_vblank` then emits exactly one `NotifyInterrupt` (plus flip completion) — no software timer can become a vsync source through this path. **[A]**
 
-**[V]** Tests pin the happy ladder (4a trained HBR2x1, gate 5 digest unchanged at `17862967898218945134`, `vsync_before_head_ops=0`, `vsync_after_head_ops=1`), every fail-closed sink at gate 4a with gate 5 absent, gate-5 denial leaving zero vsync, exhaustive default-deny, determinism, and a 2000-case seeded fuzz asserting the same invariants on random configs. **[V]**
+**[V]** Tests pin the happy ladder (4a trained HBR2x1, gate 5 digest `635708756351368045`, `vsync_before_head_ops=0`, `vsync_after_head_ops=1`), every fail-closed sink at gate 4a with gate 5 absent, gate-5 denial leaving zero vsync, exhaustive default-deny, determinism, and a 2000-case seeded fuzz asserting the same invariants on random configs. **[V]**
 
 ## Full-Ladder E2E on the G5 Builders (`[A]`/`[V]`)
 
@@ -55,7 +56,9 @@
 
 **[A]** Gate-5a-only variant `run_gate5a_only` (per G5-3c `GateTier::Gate5aRm`) stops after `VerifyLinkConfig` + stream params: no EVO allocation, kick, or UPDATE is reached (zero dword fields by construction), and its completed mask is exactly `HwGateAllow|AllocRootCaps|AssignSor|DpCtrlTrain|ConfigStream`. **[A]**
 
-**[A]** Digest honesty: the legacy pinned happy digest (`17862967898218945134`, 25 steps) is unchanged — `run_modeset`/`run_gate_ladder` traces were not altered. The e2e pins builder word counts and plan indices instead of a new digest, so any future builder change surfaces as a count/index diff with a documented reason. **[A]**
+**[A]** Digest change rationale: replacing the reduced 40/20 `scanout_plan` batches with G5-2's complete 68/68 stream changed the `EvoPlanScanout` payload from dword counts to independent FNV-1a hashes of the emitted words. The new pinned digest is `635708756351368045` (25 steps). The G5-2 golden vector remains the independent fixed-vector check; no golden words were edited. **[A]**
+
+**[V]** `gate5_cross_model::g53d_dp_stream_matches_g52_head_clock_depth_and_blanking` feeds the G5-3d watermark calculator from the same EDID raster used by G5-2, then checks pixel clock, 24-bpp head format, and horizontal/vertical blank coordinates against the encoded Core methods. **[V]**
 
 ## Verification (`[V]`)
 

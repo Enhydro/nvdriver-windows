@@ -3,7 +3,7 @@ use super::*;
 use crate::gpu::display::dp_link_model::LinkRate;
 use crate::hw_gate::DenyReason;
 
-const HAPPY_DIGEST: u64 = 17862967898218945134;
+const HAPPY_DIGEST: u64 = 635708756351368045;
 const HAPPY_STEPS: usize = 25;
 
 fn happy_cfg() -> ModesetConfig {
@@ -46,8 +46,8 @@ fn happy_path_completes_with_trained_link_and_present() {
     assert!(!mode.interlaced);
     assert_eq!(rep.gate_decision, GateDecision::Allow);
     assert_eq!(rep.gate_new_counter, 1);
-    assert_eq!(rep.core_dwords, 40);
-    assert!(rep.window_dwords > 0);
+    assert_eq!(rep.core_dwords, evo_method_stream::CORE_DWORDS);
+    assert_eq!(rep.window_dwords, evo_method_stream::WINDOW_DWORDS);
     assert_eq!(rep.vblank, 1);
     assert_eq!(rep.rollback_len, 0);
     // Ordered stage actions appear in pipeline order.
@@ -86,9 +86,43 @@ fn happy_path_completes_with_trained_link_and_present() {
 #[test]
 fn happy_path_trace_digest_is_pinned() {
     let rep = run_modeset(&happy_cfg(), &ScriptedSink::success());
-    // Pinned after first green run; update only with a trace-order change.
+    // This changed from the old 40/20 simplified planner to G5-2's complete
+    // 68/68 method batches. The trace now includes hashes of those exact
+    // dwords, so a method payload change also moves the digest.
     assert_eq!(rep.trace_digest, HAPPY_DIGEST);
     assert_eq!(rep.trace.len, HAPPY_STEPS);
+}
+
+#[test]
+fn legacy_trace_pins_the_encoded_g5_method_dwords() {
+    let cfg = happy_cfg();
+    let rep = run_modeset(&cfg, &ScriptedSink::success());
+    let row = (0..rep.trace.len)
+        .filter_map(|i| rep.trace.get(i))
+        .find(|s| s.action == TraceAction::EvoPlanScanout)
+        .unwrap();
+    let mut owner = [0; evo_method_stream::OWNER_DWORDS];
+    let mut core = [0; evo_method_stream::CORE_DWORDS];
+    let mut window = [0; evo_method_stream::WINDOW_DWORDS];
+    let mut edid = [0; 128];
+    canonical_panel_edid(&mut edid);
+    let trained = TrainConfig {
+        rate: LinkRate::Hbr2,
+        lanes: 1,
+        fec: false,
+    };
+    encode_rehearsal_method_stream(
+        &cfg,
+        trained,
+        &edid,
+        cfg.surface_gpu_va,
+        &mut owner,
+        &mut core,
+        &mut window,
+    )
+    .unwrap();
+    assert_eq!(row.detail, method_dwords_digest(&core));
+    assert_eq!(row.expected, method_dwords_digest(&window));
 }
 
 #[test]

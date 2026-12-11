@@ -12,9 +12,11 @@
 //!   their specific model fixes land. The KMD selector-namespace guard runs
 //!   by default because the separate deny-only selector is now wired.
 
+use nv_win_core::gpu::display::dp_stream_params::{compute_dp_stream_watermark, DpStreamTiming};
 use nv_win_core::gpu::display::evo_channel_model::{
     IsoCtxDma, NotifierCtxDma, DMA_ACCESS_RDWR, DMA_TARGET_VRAM,
 };
+use nv_win_core::gpu::display::evo_core::FirstDpMode;
 use nv_win_core::gpu::display::evo_core::{DpRate, TrainedDpLink};
 use nv_win_core::gpu::display::evo_ctxdma_model::{ramht_context, ramht_hash};
 use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
@@ -182,6 +184,43 @@ fn guard_g52_route_protocol_reaches_sor_control_word() {
     let sor_a = value_of(&core_a, 0x300).expect("SOR_SET_CONTROL(0)");
     let sor_b = value_of(&core_b, 0x300).expect("SOR_SET_CONTROL(0)");
     assert_ne!(sor_a, sor_b, "DP_A and DP_B must differ in SOR control");
+}
+
+/// G5-3d stream transport and G5-2 head/SOR methods must describe the same
+/// EDID timing and RGB depth. Blank-symbol inputs are derived from that exact
+/// raster, and the encoded head clock/raster/blank coordinates are checked
+/// against it (`clc67d.h:691-695,829-840`; nouveau `disp.c:1607-1741`).
+#[test]
+fn g53d_dp_stream_matches_g52_head_clock_depth_and_blanking() {
+    let edid = edid_1080p60();
+    let mode = FirstDpMode::from_edid(&edid, CONFIG.trained_link).unwrap();
+    let raster = mode.timing;
+    let timing = DpStreamTiming {
+        pixel_clock_hz: u64::from(raster.pixel_clock_khz) * 1000,
+        surface_width: u32::from(raster.active_width),
+        raster_width: u32::from(raster.total_width),
+        bits_per_component: 8,
+        enhanced_framing: true,
+        increased_watermark: false,
+    };
+    let params = compute_dp_stream_watermark(&timing, 8_100_000_000, 4).unwrap();
+    assert_eq!(timing.bits_per_component * 3, 24);
+    assert_eq!(timing.raster_width - timing.surface_width, 280);
+    assert_eq!(u32::from(raster.total_height - raster.active_height), 45);
+    assert!(params.watermark > 0);
+    assert!(params.h_blank_sym > 0);
+    assert!(params.v_blank_sym > 0);
+
+    let (core, _) = encode(&CONFIG).unwrap();
+    assert_eq!(value_of(&core, 0x200c), Some(148_500_000));
+    assert_eq!(value_of(&core, 0x2004).unwrap() & 0xf0, 0x40);
+    assert_eq!(value_of(&core, 0x2064), Some(0x0465_0898)); // total raster 2200 x 1125
+    let blank_end = value_of(&core, 0x206c).unwrap();
+    let blank_start = value_of(&core, 0x2070).unwrap();
+    assert_eq!(blank_end & 0xffff, u32::from(raster.h_blank_end));
+    assert_eq!(blank_end >> 16, u32::from(raster.v_blank_end));
+    assert_eq!(blank_start & 0xffff, u32::from(raster.h_blank_start));
+    assert_eq!(blank_start >> 16, u32::from(raster.v_blank_start));
 }
 
 /// G5-2 (method stream) and G5-5 (`present_model::program_iso_params`) encode

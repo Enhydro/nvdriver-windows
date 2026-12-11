@@ -8,9 +8,9 @@
 //! `head_readback` decode (`SYSTEM_GET_ACTIVE` / connect state / OR+DFP
 //! info) -> `edid` + `mode_list` (pick 1920x1080@60) -> `rm_display_ctrl`
 //! codecs + `dp_train_sequence` planner executed against an in-model
-//! scripted DPCD sink -> `scanout_plan` encoding of the interlocked
-//! Core+Window pair that `evo_bringup::kick_interlocked` publishes ->
-//! `hw_gate` (deny by default) + `present_model` latch. No step performs
+//! scripted DPCD sink -> deny-by-default `hw_gate` -> G5-2
+//! `evo_method_stream::encode_1080p60` owner/Core/Window method arrays ->
+//! `present_model` latch. No step performs
 //! I/O; every step lands in a bounded [`Trace`] tagged read-only, mutating,
 //! decision, or rollback, with the expected readback in `expected`, so the
 //! trace is byte-comparable against a guest run.
@@ -27,11 +27,11 @@ use super::{
     dp_link_model::{self, LinkRate},
     dp_train_sequence::{self, FallbackTarget, LinkCaps, TrainConfig, TrainInputs, TrainStep},
     edid,
-    evo_core::{self, CoreModeset, DpRate, FirstDpMode, Generation, TrainedDpLink},
+    evo_core::{self, DpRate, FirstDpMode, Generation, TrainedDpLink},
     evo_window, head_readback as hr,
     mode_list::{self, Mode},
     present_model::{FlipRequest, InterruptKind, PresentFormat, Presenter},
-    scanout_plan::{self, ModeTiming, ScanoutArch, SurfaceDesc, SurfaceFormat},
+    scanout_plan::ScanoutArch,
     vblank_notify_model::{NotifyOp, VblankNotifyChain},
 };
 use super::{
@@ -200,8 +200,8 @@ impl TraceAction {
     }
 }
 
-/// One trace row: `detail` is the step payload (mask, rate code, dword
-/// count, ...), `expected` is the readback the KMD must observe.
+/// One trace row: `detail` is the step payload (mask, rate code, method-word
+/// digest, ...), `expected` is the readback the KMD must observe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TraceStep {
     pub stage: Stage,
@@ -1713,60 +1713,33 @@ fn run_inner(
             return run.abort(Stage::EvoBringup, AbortReason::EvoPlanFailed);
         }
     };
-    let head8 = u8::try_from(cfg.head).unwrap_or(0);
-    let core = CoreModeset {
-        generation: cfg.generation,
-        head: head8,
-        sor: cfg.sor,
-        sor_protocol: cfg.sor_protocol,
-        display_id: cfg.display_id,
-        window: cfg.window,
-        window_format_usage_bounds: u32::MAX,
-        window_usage_bounds: 0x0012_0000,
-        control_or: 0x41,
-        head_control: 0,
-        output_scaler: 0x11,
-        output_adjust_x: 0,
-        output_adjust_y: 0,
-        update_flags: evo_core::release_elv(cfg.generation),
-        timing,
+    let surface_address = if fault == FaultPoint::EvoPlanInvalid {
+        0
+    } else {
+        cfg.surface_gpu_va
     };
-    let mode_timing = ModeTiming {
-        core,
-        window_control: 0,
-        window_update_flags: evo_window::release_elv(cfg.generation == Generation::Blackwell),
-    };
-    let surface = SurfaceDesc {
-        gpu_va: if fault == FaultPoint::EvoPlanInvalid {
-            0
-        } else {
-            cfg.surface_gpu_va
-        },
-        pitch_bytes: cfg.surface_pitch_bytes,
-        width: u16::try_from(TARGET_WIDTH).unwrap_or(0),
-        height: u16::try_from(TARGET_HEIGHT).unwrap_or(0),
-        format: SurfaceFormat::Xrgb8888,
-    };
-    let mut core_words = [0u32; 44];
-    let mut window_words = [0u32; 20];
-    let planned = scanout_plan::plan_scanout(
-        cfg.arch(),
-        &mode_timing,
-        &surface,
+    let mut owner_words = [0u32; evo_method_stream::OWNER_DWORDS];
+    let mut core_words = [0u32; evo_method_stream::CORE_DWORDS];
+    let mut window_words = [0u32; evo_method_stream::WINDOW_DWORDS];
+    match encode_rehearsal_method_stream(
+        cfg,
+        trained,
+        &owned,
+        surface_address,
+        &mut owner_words,
         &mut core_words,
         &mut window_words,
-    );
-    match planned {
-        Ok(p) => {
-            run.core_dwords = p.core_dwords;
-            run.window_dwords = p.window_dwords;
+    ) {
+        Ok(_) => {
+            run.core_dwords = evo_method_stream::CORE_DWORDS;
+            run.window_dwords = evo_method_stream::WINDOW_DWORDS;
             step(
                 &mut run.trace,
                 Stage::EvoBringup,
                 TraceAction::EvoPlanScanout,
                 StepTag::Mutating,
-                p.core_dwords as u32,
-                p.window_dwords as u32,
+                method_dwords_digest(&core_words),
+                method_dwords_digest(&window_words),
             );
         }
         Err(_) => {
@@ -1873,6 +1846,88 @@ fn run_inner(
         1,
     );
     run.finish(Outcome::Complete)
+}
+
+/// Build the legacy rehearsal's first-modeset batches with the canonical G5-2
+/// C67D/C67E encoder. The descriptors are deterministic rehearsal fixtures;
+/// they are not RM allocations and must not be used by the WDDM path.
+pub fn encode_rehearsal_method_stream(
+    cfg: &ModesetConfig,
+    trained: TrainConfig,
+    edid: &[u8],
+    surface_address: u64,
+    owner: &mut [u32],
+    core: &mut [u32],
+    window: &mut [u32],
+) -> Result<usize, evo_method_stream::BuildError> {
+    if cfg.generation != Generation::Ampere || cfg.bpp != 24 {
+        return Err(evo_method_stream::BuildError::InvalidRoute);
+    }
+    let rate = match trained.rate {
+        LinkRate::Rbr => DpRate::Rbr,
+        LinkRate::Hbr2 => DpRate::Hbr2,
+        LinkRate::Hbr3 => DpRate::Hbr3,
+        LinkRate::Hbr => return Err(evo_method_stream::BuildError::InvalidRoute),
+    };
+    let protocol = match cfg.sor_protocol {
+        8 => evo_method_stream::DpProtocol::A,
+        9 => evo_method_stream::DpProtocol::B,
+        _ => return Err(evo_method_stream::BuildError::InvalidRoute),
+    };
+    let head = u8::try_from(cfg.head).map_err(|_| evo_method_stream::BuildError::InvalidRoute)?;
+    let surface_dma = IsoCtxDma::whole_vram(cfg.context_dma_iso, 0x1_0000_0000)
+        .ok_or(evo_method_stream::BuildError::InvalidSurface)?;
+    let offset = surface_address
+        .checked_sub(cfg.context_dma_base)
+        .ok_or(evo_method_stream::BuildError::InvalidSurface)?;
+    let surface = super::present_model::program_iso_params(
+        cfg.context_dma_iso,
+        offset,
+        cfg.surface_pitch_bytes,
+        TARGET_WIDTH as u16,
+        PresentFormat::X8R8G8B8,
+    )
+    .map_err(|_| evo_method_stream::BuildError::InvalidSurface)?;
+    let core_dma = NotifierCtxDma::for_slot(0x1001, 0x20_0000, 0)
+        .ok_or(evo_method_stream::BuildError::InvalidNotifier)?;
+    let window_dma = NotifierCtxDma::for_slot(0x1002, 0x20_1000, 0)
+        .ok_or(evo_method_stream::BuildError::InvalidNotifier)?;
+    let request = StreamFirstModeset {
+        route: Route {
+            display_id: cfg.display_id,
+            head,
+            sor: cfg.sor,
+            window: cfg.window,
+            protocol,
+            window_ownership: WindowOwnership::Unassigned,
+        },
+        trained_link: TrainedDpLink {
+            rate,
+            lanes: trained.lanes,
+        },
+        surface,
+        surface_dma,
+        core_notifier: StreamNotifier {
+            dma: core_dma,
+            record_index: 0,
+        },
+        window_notifier: StreamNotifier {
+            dma: window_dma,
+            record_index: 0,
+        },
+    };
+    evo_method_stream::encode_1080p60(&request, edid, owner, core, window)
+}
+
+/// FNV-1a over little-endian method dwords. The legacy trace records these
+/// hashes so its digest detects method payload changes as well as step changes.
+fn method_dwords_digest(words: &[u32]) -> u32 {
+    words
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .fold(0x811c_9dc5u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        })
 }
 
 const fn lane_mask(lanes: u8) -> u8 {

@@ -35,7 +35,7 @@ fn happy_path_trace_order_and_digest() {
     let rep = run_modeset(&ModesetConfig::panel_opted_in(), &ScriptedSink::success());
     assert_eq!(rep.outcome, Outcome::Complete);
     assert_eq!(rep.trace.len, 25);
-    assert_eq!(rep.trace_digest, 17862967898218945134);
+    assert_eq!(rep.trace_digest, 635708756351368045);
     let trained = rep.trained.unwrap();
     assert_eq!((trained.rate, trained.lanes), (LinkRate::Hbr2, 1));
     let t = &rep.trace;

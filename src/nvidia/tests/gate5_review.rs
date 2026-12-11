@@ -20,15 +20,16 @@ use nv_win_core::gpu::display::evo_core::{
     encode_core_modeset, CoreModeset, DpRate, FirstDpMode, Generation, RasterTiming, TrainedDpLink,
 };
 use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
+use nv_win_core::gpu::display::evo_method_stream::{CORE_DWORDS, OWNER_DWORDS, WINDOW_DWORDS};
 use nv_win_core::gpu::display::evo_window::{encode_window_flip_pre_blackwell, XrgbSurface};
 use nv_win_core::gpu::display::first_modeset_model::{
-    canonical_panel_edid, run_gate_ladder, run_modeset, ModesetConfig, ScriptedSink, StepTag, Trace,
+    canonical_panel_edid, encode_rehearsal_method_stream, run_gate_ladder, run_modeset,
+    ModesetConfig, ScriptedSink, StepTag, Trace,
 };
 use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
 
 /// Static sources scanned by the source-level checks (offline, read-only).
 const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/ampere.rs");
-const FIRST_MODESET_RS: &str = include_str!("../src/gpu/display/first_modeset_model.rs");
 
 /// `NVC67D_DMA_METHOD_COUNT 27:18` / `NVC67D_DMA_METHOD_OFFSET 13:2`
 /// (clc67d.h:64-65): byte offset of an incrementing method header.
@@ -43,6 +44,42 @@ fn count_of(header: u32) -> u32 {
 /// Method byte offsets of every (header, data) pair in a packet.
 fn methods(words: &[u32]) -> Vec<u32> {
     words.chunks(2).map(|p| method_of(p[0])).collect()
+}
+
+fn value_of(words: &[u32], method: u32) -> Option<u32> {
+    words
+        .chunks(2)
+        .find(|p| method_of(p[0]) == method)
+        .map(|p| p[1])
+}
+
+fn rehearsal_words() -> (
+    [u32; OWNER_DWORDS],
+    [u32; CORE_DWORDS],
+    [u32; WINDOW_DWORDS],
+) {
+    let cfg = ModesetConfig::panel_opted_in();
+    let trained = nv_win_core::gpu::display::dp_train_sequence::TrainConfig {
+        rate: LinkRate::Hbr2,
+        lanes: 4,
+        fec: false,
+    };
+    let mut owner = [0; OWNER_DWORDS];
+    let mut core = [0; CORE_DWORDS];
+    let mut window = [0; WINDOW_DWORDS];
+    let mut edid = [0u8; 128];
+    canonical_panel_edid(&mut edid);
+    encode_rehearsal_method_stream(
+        &cfg,
+        trained,
+        &edid,
+        cfg.surface_gpu_va,
+        &mut owner,
+        &mut core,
+        &mut window,
+    )
+    .unwrap();
+    (owner, core, window)
 }
 
 fn timing_1080p60() -> RasterTiming {
@@ -389,36 +426,57 @@ fn d3_gate4a_training_requires_hw_gate_allow() {
     );
 }
 
-/// D4. Nouveau and NVKMS program HEAD_SET_HEAD_USAGE_BOUNDS (clc67d.h:745,
-/// 0x2030 + head*0x400) for every modeset (nouveau headc57d.c:238-243). The
-/// encoder never emits it; IMP/usage-bounds validation then runs against
-/// whatever the reset/previous state holds.
+/// D4. The legacy rehearsal must route through G5-2, which emits
+/// HEAD_SET_HEAD_USAGE_BOUNDS (clc67d.h:745; nouveau headc57d.c:238-243).
 #[test]
-#[ignore = "G5-7 D4 (legacy evo_core encoder; G5-2 encoder is correct, run_modeset unmigrated): Core modeset omits HEAD_SET_HEAD_USAGE_BOUNDS"]
 fn d4_core_modeset_emits_head_usage_bounds() {
-    let mut out = [0u32; 44];
-    let n = encode_core_modeset(&mut out, &ampere_core(0, 0, 0)).unwrap();
-    assert!(methods(&out[..n]).contains(&0x2030));
+    let (_, core, _) = rehearsal_words();
+    let pairs = core.as_chunks::<2>().0;
+    assert!(pairs
+        .iter()
+        .any(|p| p[0] & 0x3ffc == 0x2030 && p[1] == 1 << 12));
 }
 
-/// D5. The rehearsal programs WINDOW_SET_WINDOW_USAGE_BOUNDS = 0x0012_0000:
-/// MAX_PIXELS_FETCHED_PER_LINE (14:0) = 0 for a 1920-wide active layer, bit 17
-/// undefined in C67D (it is the C37D INPUT_LUT USAGE_1025 encoding,
-/// nvkms-evo3.c:295-297), ILUT_ALLOWED (16:16) cleared. NVKMS C5+ uses
-/// ILUT_ALLOWED|TAPS_2 plus maxPixelsFetchedPerLine for a usable layer
-/// (nvkms-evo3.h:46-55, nvkms-evo3.c:2606-2637). FORMAT_USAGE_BOUNDS =
-/// u32::MAX sets reserved bits 31:17 (fields end at 16:16, clc67d.h:365-413).
+/// D5. The legacy rehearsal uses G5-2's active fetch bound and defined RGB
+/// format mask (clc67d.h:364-415,471-487; NVKMS nvkms-evo3.h:46-55).
 #[test]
-#[ignore = "G5-7 D5 (legacy run_modeset literals; G5-2 encoder is correct): window usage bounds fetch 0 px/line; format bounds set reserved bits"]
 fn d5_model_window_usage_bounds_cover_active_width() {
-    assert!(!FIRST_MODESET_RS.contains("window_usage_bounds: 0x0012_0000"));
-    assert!(!FIRST_MODESET_RS.contains("window_format_usage_bounds: u32::MAX"));
+    let (_, core, _) = rehearsal_words();
+    let pairs = core.as_chunks::<2>().0;
+    assert!(pairs
+        .iter()
+        .any(|p| p[0] & 0x3ffc == 0x1004 && p[1] == 1 << 2));
+    assert!(pairs
+        .iter()
+        .any(|p| p[0] & 0x3ffc == 0x1010 && p[1] == 0x0010_0796));
 }
 
-/// D6. An out-of-range head must fail closed. `run_inner` maps it with
-/// `u8::try_from(cfg.head).unwrap_or(0)`, silently retargeting head 0.
+/// W1. G5-2 emits the complete C67E image/CSC/composition/notifier setup,
+/// rather than relying on reset or previous Window state.
 #[test]
-#[ignore = "G5-7 D6 (legacy run_modeset; same bug in run_full_ladder_e2e, see Y3): invalid head silently becomes head 0"]
+fn w1_window_packet_sets_point_csc_composition_and_notifier() {
+    let (_, _, window) = rehearsal_words();
+    let methods = methods(&window);
+    for required in [
+        0x0290, 0x0400, 0x0414, 0x0428, 0x02ec, 0x0240, 0x021c, 0x0220, 0x0308, 0x0444, 0x0338,
+        0x0218,
+    ] {
+        assert!(
+            methods.contains(&required),
+            "missing C67E method {required:#x}"
+        );
+    }
+    assert_eq!(value_of(&window, 0x0400), Some(1 << 16));
+    assert_eq!(value_of(&window, 0x0414), Some(1 << 16));
+    assert_eq!(value_of(&window, 0x0428), Some(1 << 16));
+    assert_eq!(value_of(&window, 0x02ec), Some(1 << 16));
+    assert_eq!(value_of(&window, 0x0444), Some(0));
+    assert_eq!(value_of(&window, 0x0338), Some(0));
+    assert_eq!(value_of(&window, 0x0218), Some(0));
+}
+
+/// D6. An out-of-range head must fail closed before G5-2 encodes a route.
+#[test]
 fn d6_invalid_head_fails_closed() {
     let mut cfg = ModesetConfig::panel_opted_in();
     cfg.head = 0x100;
