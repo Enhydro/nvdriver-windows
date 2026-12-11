@@ -1,0 +1,1227 @@
+//! Pure `#![no_std]`, `#![forbid(unsafe_code)]` model of the GSP-RM control
+//! sequence around a first (gate-5) modeset on one DP display — everything
+//! *except* the EVO pushbuffer kick, which lives in `evo_bringup` /
+//! `scanout_plan`. No I/O: the KMD executes the planned controls.
+//!
+//! Evidence: **[A]** open-gpu-kernel-modules 620.85 headers + `nvidia-modeset`
+//! call sites only (cited `file:line` per control); **[V]** offline tests.
+//! No VM/hardware run is claimed. Negative evidence **[A]**: there is no
+//! `NV0073_CTRL_CMD_DP_SET_POWER` and no `NV0073_CTRL_CMD_DP_SET_LINK_CONFIG`
+//! in `ctrl0073dp.h` (grep count 0). Link power is
+//! `NV0073_CTRL_CMD_DP_MAIN_LINK_CTRL`; link config + training is
+//! `NV0073_CTRL_CMD_DP_CTRL`. There is no SOR power control either: SOR
+//! quiesce for retraining is `NV5070_CTRL_CMD_SET_SOR_FLUSH_MODE` on the
+//! NV50 display handle, and panel power is
+//! `NV0073_CTRL_CMD_SPECIFIC_SET_MONITOR_POWER`.
+//!
+//! Supervisor interrupts (SV1/SV2/SV3): **[A]** no SV constants and no
+//! host-side SV handler exist in open `nvidia-modeset` (searched
+//! `src/nvidia-modeset/src/*.c`); the only host-visible supervisor surface
+//! is `NV0073_CTRL_CMD_SYSTEM_ARM_LIGHTWEIGHT_SUPERVISOR` plus RM-internal
+//! modeset start/end notification (`kern_disp.c:1968`). A first *full*
+//! modeset must therefore not arm the lightweight supervisor; see
+//! [`SupervisorMode`] and `docs/GATE5_RM_SEQUENCE.md` OQ-1.
+
+/// `NV04_DISPLAY_COMMON` allocation class (`class/cl0073.h:38`).
+pub const NV04_DISPLAY_COMMON: u32 = 0x73;
+/// `NVC670_DISPLAY` allocation class (`class/clc670.h:32`).
+pub const NVC670_DISPLAY: u32 = 0xc670;
+
+// Read-only query controls (gate-1 eligible per docs/GATE1_RM_CONTROL_AUDIT.md).
+/// `NV0073_CTRL_CMD_SYSTEM_GET_NUM_HEADS` (`ctrl0073system.h:132`); 12 B.
+pub const CMD_SYSTEM_GET_NUM_HEADS: u32 = 0x730102;
+/// `NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED` (`ctrl0073system.h:311`); 12 B.
+pub const CMD_SYSTEM_GET_SUPPORTED: u32 = 0x730107;
+/// `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE` (`ctrl0073system.h:660`); 20 B.
+pub const CMD_SYSTEM_GET_ACTIVE: u32 = 0x73010c;
+/// `NV0073_CTRL_CMD_SPECIFIC_GET_ALL_HEAD_MASK` (`ctrl0073specific.h:1666`); 8 B.
+pub const CMD_SPECIFIC_GET_ALL_HEAD_MASK: u32 = 0x730287;
+/// `NV0073_CTRL_CMD_DFP_GET_INFO` (`ctrl0073dfp.h:123`); 16 B.
+pub const CMD_DFP_GET_INFO: u32 = 0x731140;
+/// `NV0073_CTRL_CMD_DP_GET_LINK_CONFIG` (`ctrl0073dp.h:1319`); 24 B.
+pub const CMD_DP_GET_LINK_CONFIG: u32 = 0x731360;
+
+// Mutating controls (gate 5 only; AUX at gate 4a is the separate
+// `dp_train_sequence` planner and never appears here).
+/// `NV0073_CTRL_CMD_DFP_ASSIGN_SOR` (`ctrl0073dfp.h:602`); 80 B.
+pub const CMD_DFP_ASSIGN_SOR: u32 = 0x731152;
+/// `NV0073_CTRL_CMD_DP_MAIN_LINK_CTRL` (`ctrl0073dp.h:1038`); 12 B.
+pub const CMD_DP_MAIN_LINK_CTRL: u32 = 0x731356;
+/// `NV0073_CTRL_CMD_DP_CTRL` (`ctrl0073dp.h:441`); 28 B.
+pub const CMD_DP_CTRL: u32 = 0x731343;
+/// `NV0073_CTRL_CMD_DP_SET_AUDIO_MUTESTREAM` (`ctrl0073dp.h:1092`); 12 B.
+pub const CMD_DP_SET_AUDIO_MUTESTREAM: u32 = 0x731359;
+/// `NV0073_CTRL_CMD_DFP_SET_AUDIO_ENABLE` (`ctrl0073dfp.h:477`); 12 B.
+pub const CMD_DFP_SET_AUDIO_ENABLE: u32 = 0x731150;
+/// `NV0073_CTRL_CMD_SPECIFIC_SET_MONITOR_POWER` (`ctrl0073specific.h:2319`); 20 B.
+pub const CMD_SPECIFIC_SET_MONITOR_POWER: u32 = 0x730295;
+/// `NV0073_CTRL_CMD_SPECIFIC_SET_OD_PACKET` (`ctrl0073specific.h:1766`); 60 B.
+pub const CMD_SPECIFIC_SET_OD_PACKET: u32 = 0x730288;
+/// `NV0073_CTRL_CMD_SPECIFIC_SET_OD_PACKET_CTRL` (`ctrl0073specific.h:1872`);
+/// 16 B. HDMI-only in open nvkms (`nvkms-evo1.c:251`); excluded from the
+/// DP sequence — rollback disables packets via SET_OD_PACKET instead.
+pub const CMD_SPECIFIC_SET_OD_PACKET_CTRL: u32 = 0x730289;
+/// `NV0073_CTRL_CMD_SYSTEM_ARM_LIGHTWEIGHT_SUPERVISOR`
+/// (`ctrl0073system.h:1625`); 20 B.
+pub const CMD_SYSTEM_ARM_LIGHTWEIGHT_SUPERVISOR: u32 = 0x73012f;
+/// `NV5070_CTRL_CMD_SET_SOR_FLUSH_MODE` (`ctrl/ctrl5070/ctrl5070or.h:427`);
+/// 20 B, issued on the NV50 display handle, not NV04_DISPLAY_COMMON.
+pub const CMD_SET_SOR_FLUSH_MODE: u32 = 0x50700457;
+
+/// Max SORs (`NV0073_CTRL_CMD_DFP_ASSIGN_SOR_MAX_SORS`, `ctrl0073dfp.h:604`).
+pub const MAX_SORS: usize = 4;
+/// Max OD packet bytes (`NV0073_CTRL_SET_OD_MAX_PACKET_SIZE`,
+/// `ctrl0073specific.h:1768`).
+pub const MAX_OD_PACKET: usize = 36;
+/// Max planned steps (happy path + rollback headroom).
+pub const MAX_STEPS: usize = 32;
+/// Hard cap on DP_CTRL retries on `NVOS_STATUS_ERROR_RETRY` (model bound;
+/// open nvkms force-falls-back to fake training instead — see OQ-7).
+pub const MAX_DP_CTRL_ATTEMPTS: u32 = 3;
+
+/// Gate ladder slot a step may first be issued at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Gate {
+    Gate1 = 1,
+    Gate4a = 4,
+    Gate5 = 5,
+}
+
+impl Gate {
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Gate1 => 1,
+            Self::Gate4a => 4,
+            Self::Gate5 => 5,
+        }
+    }
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::Gate1),
+            4 => Some(Self::Gate4a),
+            5 => Some(Self::Gate5),
+            _ => None,
+        }
+    }
+}
+
+/// READ-ONLY vs MUTATING vs allocation classification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepClass {
+    ReadOnly,
+    Mutating,
+    Alloc,
+}
+
+/// One ordered step kind in the first-modeset RM sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepKind {
+    AllocDisplayCommon,
+    AllocNvc670Display,
+    GetNumHeads,
+    GetSupported,
+    GetAllHeadMask,
+    DfpGetInfo,
+    GetLinkConfigBaseline,
+    GetActive,
+    DpAudioMuteEnable,
+    DfpAudioDisable,
+    AssignSor,
+    SorFlushEnter,
+    MainLinkPowerDown,
+    OdPacketGcpAvMuteEnable,
+    DpCtrlTrain,
+    SorFlushExit,
+    MainLinkPowerUp,
+    VerifyLinkConfig,
+    MonitorPowerOn,
+    OdPacketAviEnable,
+    OdPacketGcpAvMuteDisable,
+    DisarmLightweightSupervisor,
+    // Rollback-only kinds (never in the happy-path plan).
+    RbOdPacketDisable,
+    RbMonitorPowerOff,
+    RbMainLinkPowerDown,
+    RbDpCtrlDisableLinkConfig,
+    RbSorFlushExit,
+}
+
+/// Supervisor expectation for the modeset. A first full modeset uses
+/// `FullRmInternal`; `Lightweight` is refused by the planner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupervisorMode {
+    FullRmInternal,
+    Lightweight,
+}
+
+/// Why planning was refused. Fail-closed: no partial plan is returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanError {
+    DisplayIdNotSingleBit,
+    DisplayIdNotSupported,
+    DfpSignalNotDp,
+    ZeroHeads,
+    ZeroSors,
+    BadPacketSize,
+    LightweightSupervisorForFullModeset,
+    BadDpCtrlWord,
+    HeadIdxOutOfRange,
+}
+
+/// Minimum gate at which a step kind may be issued.
+pub const fn min_gate(kind: StepKind) -> Gate {
+    match kind {
+        StepKind::AllocDisplayCommon
+        | StepKind::AllocNvc670Display
+        | StepKind::GetNumHeads
+        | StepKind::GetSupported
+        | StepKind::GetAllHeadMask
+        | StepKind::DfpGetInfo
+        | StepKind::GetLinkConfigBaseline
+        | StepKind::GetActive
+        | StepKind::VerifyLinkConfig => Gate::Gate1,
+        // Every other step mutates RM/GPU/link state: gate 5. In
+        // particular DP_CTRL and MAIN_LINK_CTRL are never gate-4a/AUX.
+        _ => Gate::Gate5,
+    }
+}
+
+/// Classification of a step kind.
+pub const fn step_class(kind: StepKind) -> StepClass {
+    match kind {
+        StepKind::AllocDisplayCommon | StepKind::AllocNvc670Display => StepClass::Alloc,
+        StepKind::GetNumHeads
+        | StepKind::GetSupported
+        | StepKind::GetAllHeadMask
+        | StepKind::DfpGetInfo
+        | StepKind::GetLinkConfigBaseline
+        | StepKind::GetActive
+        | StepKind::VerifyLinkConfig => StepClass::ReadOnly,
+        _ => StepClass::Mutating,
+    }
+}
+
+/// RM control number for a step kind (0 for allocations, which are
+/// `NVOS` object creations keyed by class, not controls).
+pub const fn step_cmd(kind: StepKind) -> u32 {
+    match kind {
+        StepKind::AllocDisplayCommon => NV04_DISPLAY_COMMON,
+        StepKind::AllocNvc670Display => NVC670_DISPLAY,
+        StepKind::GetNumHeads => CMD_SYSTEM_GET_NUM_HEADS,
+        StepKind::GetSupported => CMD_SYSTEM_GET_SUPPORTED,
+        StepKind::GetAllHeadMask => CMD_SPECIFIC_GET_ALL_HEAD_MASK,
+        StepKind::DfpGetInfo => CMD_DFP_GET_INFO,
+        StepKind::GetLinkConfigBaseline | StepKind::VerifyLinkConfig => CMD_DP_GET_LINK_CONFIG,
+        StepKind::GetActive => CMD_SYSTEM_GET_ACTIVE,
+        StepKind::DpAudioMuteEnable => CMD_DP_SET_AUDIO_MUTESTREAM,
+        StepKind::DfpAudioDisable => CMD_DFP_SET_AUDIO_ENABLE,
+        StepKind::AssignSor => CMD_DFP_ASSIGN_SOR,
+        StepKind::SorFlushEnter | StepKind::SorFlushExit | StepKind::RbSorFlushExit => {
+            CMD_SET_SOR_FLUSH_MODE
+        }
+        StepKind::MainLinkPowerDown | StepKind::MainLinkPowerUp | StepKind::RbMainLinkPowerDown => {
+            CMD_DP_MAIN_LINK_CTRL
+        }
+        StepKind::OdPacketGcpAvMuteEnable
+        | StepKind::OdPacketAviEnable
+        | StepKind::OdPacketGcpAvMuteDisable
+        | StepKind::RbOdPacketDisable => CMD_SPECIFIC_SET_OD_PACKET,
+        StepKind::DpCtrlTrain | StepKind::RbDpCtrlDisableLinkConfig => CMD_DP_CTRL,
+        StepKind::MonitorPowerOn | StepKind::RbMonitorPowerOff => CMD_SPECIFIC_SET_MONITOR_POWER,
+        StepKind::DisarmLightweightSupervisor => CMD_SYSTEM_ARM_LIGHTWEIGHT_SUPERVISOR,
+    }
+}
+
+/// True iff `kind` may be issued at ladder `gate` (deny below min gate).
+pub const fn can_issue_at(kind: StepKind, gate: Gate) -> bool {
+    // Gate is ordered Gate1 < Gate4a < Gate5 by declaration.
+    (gate as u8) >= (min_gate(kind) as u8)
+}
+
+/// True iff `kind` may be issued at numeric ladder code `gate_code`.
+/// Unknown codes (0, 2, 3, >=6) may issue nothing — deny by default.
+pub const fn can_issue_at_code(kind: StepKind, gate_code: u8) -> bool {
+    match Gate::from_code(gate_code) {
+        Some(g) => can_issue_at(kind, g),
+        None => false,
+    }
+}
+
+fn put_u32(out: &mut [u8], off: usize, v: u32) {
+    if let Some(s) = out.get_mut(off..off.saturating_add(4)) {
+        s.copy_from_slice(&v.to_le_bytes());
+    }
+}
+fn put_u8(out: &mut [u8], off: usize, v: u8) {
+    if let Some(s) = out.get_mut(off) {
+        *s = v;
+    }
+}
+fn get_u32(b: &[u8], off: usize) -> u32 {
+    match b.get(off..off.saturating_add(4)) {
+        Some(s) => match <[u8; 4]>::try_from(s) {
+            Ok(a) => u32::from_le_bytes(a),
+            Err(_) => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// `NV0073_CTRL_DFP_ASSIGN_SOR_FLAGS_AUDIO_DEFAULT` (`ctrl0073dfp.h:620`):
+/// RM does not check audio capability. Used here because audio is disabled
+/// for the first modeset; `_AUDIO_OPTIMAL` (1) would fail the call when no
+/// audio-capable SOR exists.
+pub const ASSIGN_SOR_AUDIO_DEFAULT: u32 = 0;
+/// `NV0073_CTRL_DFP_SOR_TYPE_SINGLE` (`ctrl0073dfp.h:535`).
+pub const SOR_TYPE_SINGLE: u32 = 1;
+/// `NV0073_CTRL_DFP_FLAGS_SIGNAL_DISPLAYPORT` (`ctrl0073dfp.h:140`).
+pub const DFP_SIGNAL_DP: u32 = 3;
+/// `NV0073_CTRL_DP_MAIN_LINK_CTRL_POWER_STATE_POWERDOWN` (`ctrl0073dp.h:1056`).
+pub const MAIN_LINK_POWER_DOWN: u32 = 0;
+/// `NV0073_CTRL_DP_MAIN_LINK_CTRL_POWER_STATE_POWERUP` (`ctrl0073dp.h:1057`).
+pub const MAIN_LINK_POWER_UP: u32 = 1;
+/// `NV0073_CTRL_DP_AUDIO_MUTESTREAM_MUTE_ENABLE` (`ctrl0073dp.h:1104`).
+pub const AUDIO_MUTE_ENABLE: u32 = 1;
+/// `NV0073_CTRL_SPECIFIC_SET_MONITOR_POWER_OFF` (`ctrl0073specific.h:2332`).
+pub const MONITOR_POWER_OFF: u32 = 0;
+/// `NV0073_CTRL_SPECIFIC_SET_MONITOR_POWER_ON` (`ctrl0073specific.h:2333`).
+pub const MONITOR_POWER_ON: u32 = 1;
+/// DP_CTRL `cmd` bit 31 `DISABLE_LINK_CONFIG` (`ctrl0073dp.h:516-518`),
+/// rollback only.
+pub const DP_CMD_DISABLE_LINK_CONFIG: u32 = 1 << 31;
+/// DP_CTRL `cmd` bit 7 `SET_ENHANCED_FRAMING` (`ctrl0073dp.h:475`).
+pub const DP_CMD_SET_ENHANCED_FRAMING: u32 = 1 << 7;
+/// DP_CTRL `cmd` bit 4 `SET_FORMAT_MODE` (`ctrl0073dp.h:462`); 0 = single
+/// stream (MST off), 1 = multi-stream. First modeset is SST-only.
+pub const DP_CMD_SET_FORMAT_MODE_MST: u32 = 1 << 4;
+/// DP_CTRL `data` bit 18 `SET_ENHANCED_FRAMING_YES` (`ctrl0073dp.h:531`).
+pub const DP_DATA_ENHANCED_FRAMING: u32 = 1 << 18;
+/// OD_PACKET `transmitControl` ENABLE bit 0 (`ctrl0073specific.h:1782`).
+pub const OD_TRANSMIT_ENABLE: u32 = 1;
+/// OD_PACKET GCP AVMute packet payload length incl. 3-byte HDR
+/// (`ctrl0073specific.h:1682`: "HDR + 7 bytes"). The HDR type byte value
+/// itself is caller-supplied; see OQ-6.
+pub const OD_GCP_PACKET_SIZE: u32 = 10;
+/// OD_PACKET AVI infoframe payload length incl. HDR
+/// (`ctrl0073specific.h:1684`: "HDR + 14 bytes").
+pub const OD_AVI_PACKET_SIZE: u32 = 17;
+
+/// `NV0073_CTRL_DFP_ASSIGN_SOR_PARAMS` (`ctrl0073dfp.h:608-619`), 80 B.
+/// Offsets gcc-verified: sub 0, displayId 4, sorExcludeMask 8 (u8),
+/// slaveDisplayId 12, forceSublinkConfig 16, bIs2Head1Or 20 (NvBool),
+/// sorAssignList 24, sorAssignListWithTag 40, reservedSorMask 72 (u8),
+/// flags 76. Mutating; output lists are RM-filled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DfpAssignSorParams {
+    pub subdevice: u32,
+    pub display_id: u32,
+    pub sor_exclude_mask: u8,
+    pub slave_display_id: u32,
+    pub force_sublink_config: u32,
+    pub is_2head_1or: bool,
+    pub flags: u32,
+}
+
+impl DfpAssignSorParams {
+    pub const SIZE: usize = 80;
+    pub const fn new(display_id: u32) -> Self {
+        Self {
+            subdevice: 0,
+            display_id,
+            sor_exclude_mask: 0,
+            slave_display_id: 0,
+            force_sublink_config: 0,
+            is_2head_1or: false,
+            flags: ASSIGN_SOR_AUDIO_DEFAULT,
+        }
+    }
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out.fill(0);
+        put_u32(out, 0, self.subdevice);
+        put_u32(out, 4, self.display_id);
+        put_u8(out, 8, self.sor_exclude_mask);
+        put_u32(out, 12, self.slave_display_id);
+        put_u32(out, 16, self.force_sublink_config);
+        put_u8(out, 20, u8::from(self.is_2head_1or));
+        put_u32(out, 76, self.flags);
+    }
+    /// Assigned SOR display masks from `sorAssignList` (offset 24).
+    pub fn assigned_masks(bytes: &[u8]) -> [u32; MAX_SORS] {
+        let mut m = [0u32; MAX_SORS];
+        let mut i = 0;
+        while i < MAX_SORS {
+            if let Some(slot) = m.get_mut(i) {
+                *slot = get_u32(bytes, 24 + i * 4);
+            }
+            i += 1;
+        }
+        m
+    }
+    /// True iff any assigned mask carries `display_id`'s bit.
+    pub fn covers_display(bytes: &[u8], display_id: u32) -> bool {
+        if display_id == 0 {
+            return false;
+        }
+        let mut i = 0;
+        while i < MAX_SORS {
+            if get_u32(bytes, 24 + i * 4) & display_id != 0 {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
+/// `NVC670_ALLOCATION_PARAMETERS` (`class/clc670.h:36-40`), 12 B:
+/// numHeads 0, numSors 4, numDsis 8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Nvc670AllocParams {
+    pub num_heads: u32,
+    pub num_sors: u32,
+    pub num_dsis: u32,
+}
+
+impl Nvc670AllocParams {
+    pub const SIZE: usize = 12;
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out.fill(0);
+        put_u32(out, 0, self.num_heads);
+        put_u32(out, 4, self.num_sors);
+        put_u32(out, 8, self.num_dsis);
+    }
+}
+
+/// `NV0073_CTRL_SPECIFIC_SET_OD_PACKET_PARAMS`
+/// (`ctrl0073specific.h:1772-1780`), 60 B. Offsets gcc-verified: sub 0,
+/// displayId 4, transmitControl 8, packetSize 12, targetHead 16,
+/// bUsePsrHeadforSdp 20 (NvBool), aPacket 21 (tight, 36 B, tail-padded).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetOdPacketParams {
+    pub subdevice: u32,
+    pub display_id: u32,
+    pub transmit_control: u32,
+    pub packet_size: u32,
+    pub target_head: u32,
+    pub packet: [u8; MAX_OD_PACKET],
+}
+
+impl SetOdPacketParams {
+    pub const SIZE: usize = 60;
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out.fill(0);
+        put_u32(out, 0, self.subdevice);
+        put_u32(out, 4, self.display_id);
+        put_u32(out, 8, self.transmit_control);
+        put_u32(out, 12, self.packet_size);
+        put_u32(out, 16, self.target_head);
+        // bUsePsrHeadforSdp = false (0) for the derived-head path.
+        let n = self.packet_size.min(MAX_OD_PACKET as u32) as usize;
+        if let (Some(dst), Some(src)) = (out.get_mut(21..21 + n), self.packet.get(..n)) {
+            for (d, v) in dst.iter_mut().zip(src.iter()) {
+                *d = *v;
+            }
+        }
+    }
+}
+
+/// `NV0073_CTRL_DP_MAIN_LINK_CTRL_PARAMS` (`ctrl0073dp.h:1044-1048`), 12 B:
+/// sub 0, displayId 4, ctrl 8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DpMainLinkCtrlParams {
+    pub subdevice: u32,
+    pub display_id: u32,
+    pub ctrl: u32,
+}
+impl DpMainLinkCtrlParams {
+    pub const SIZE: usize = 12;
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out.fill(0);
+        put_u32(out, 0, self.subdevice);
+        put_u32(out, 4, self.display_id);
+        put_u32(out, 8, self.ctrl);
+    }
+}
+
+/// `NV0073_CTRL_DP_SET_AUDIO_MUTESTREAM_PARAMS` (`ctrl0073dp.h:1098-1102`),
+/// 12 B: sub 0, displayId 4, mute 8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DpSetAudioMuteParams {
+    pub subdevice: u32,
+    pub display_id: u32,
+    pub mute: u32,
+}
+impl DpSetAudioMuteParams {
+    pub const SIZE: usize = 12;
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out.fill(0);
+        put_u32(out, 0, self.subdevice);
+        put_u32(out, 4, self.display_id);
+        put_u32(out, 8, self.mute);
+    }
+}
+
+/// `NV0073_CTRL_DFP_SET_AUDIO_ENABLE_PARAMS` (`ctrl0073dfp.h:483-487`),
+/// 12 B: sub 0, displayId 4, enable 8 (NvBool).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DfpSetAudioEnableParams {
+    pub subdevice: u32,
+    pub display_id: u32,
+    pub enable: bool,
+}
+impl DfpSetAudioEnableParams {
+    pub const SIZE: usize = 12;
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out.fill(0);
+        put_u32(out, 0, self.subdevice);
+        put_u32(out, 4, self.display_id);
+        put_u8(out, 8, u8::from(self.enable));
+    }
+}
+
+/// `NV0073_CTRL_SPECIFIC_SET_MONITOR_POWER_PARAMS`
+/// (`ctrl0073specific.h:2325-2331`), 20 B: sub 0, displayId 4,
+/// powerState 8, headIdx 12, bForceMonitorState 16 (NvBool).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetMonitorPowerParams {
+    pub subdevice: u32,
+    pub display_id: u32,
+    pub power_state: u32,
+    pub head_idx: u32,
+    pub force: bool,
+}
+impl SetMonitorPowerParams {
+    pub const SIZE: usize = 20;
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out.fill(0);
+        put_u32(out, 0, self.subdevice);
+        put_u32(out, 4, self.display_id);
+        put_u32(out, 8, self.power_state);
+        put_u32(out, 12, self.head_idx);
+        put_u8(out, 16, u8::from(self.force));
+    }
+}
+
+/// `NV0073_CTRL_SYSTEM_ARM_LIGHTWEIGHT_SUPERVISOR_PARAMS`
+/// (`ctrl0073system.h:1629-1636`), 20 B: sub 0, displayId 4,
+/// bArmLWSV 8 (NvBool), bVrrState 9 (NvBool), vActive 12, vfp 16.
+/// Only the disarm encoding (`bArmLWSV=false`) is used for a full modeset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArmLightweightSupervisorParams {
+    pub subdevice: u32,
+    pub display_id: u32,
+    pub arm: bool,
+    pub vrr_state: bool,
+    pub v_active: u32,
+    pub vfp: u32,
+}
+impl ArmLightweightSupervisorParams {
+    pub const SIZE: usize = 20;
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out.fill(0);
+        put_u32(out, 0, self.subdevice);
+        put_u32(out, 4, self.display_id);
+        put_u8(out, 8, u8::from(self.arm));
+        put_u8(out, 9, u8::from(self.vrr_state));
+        put_u32(out, 12, self.v_active);
+        put_u32(out, 16, self.vfp);
+    }
+}
+
+/// `NV5070_CTRL_SET_SOR_FLUSH_MODE_PARAMS`
+/// (`ctrl/ctrl5070/ctrl5070or.h:431-440`), 20 B: base.subdeviceIndex 0,
+/// sorNumber 4, bEnable 8, bImmediate 9, headMask 12 (gcc-verified).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetSorFlushModeParams {
+    pub subdevice_index: u32,
+    pub sor_number: u32,
+    pub enable: bool,
+    pub immediate: bool,
+    pub head_mask: u32,
+}
+impl SetSorFlushModeParams {
+    pub const SIZE: usize = 20;
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out.fill(0);
+        put_u32(out, 0, self.subdevice_index);
+        put_u32(out, 4, self.sor_number);
+        put_u8(out, 8, u8::from(self.enable));
+        put_u8(out, 9, u8::from(self.immediate));
+        put_u32(out, 12, self.head_mask);
+    }
+}
+
+/// Build the DP_CTRL `cmd`/`data` words for SST training, mirroring
+/// `nvkms-evo.c:9458-9476`: SET_LANE_COUNT | SET_LINK_BW |
+/// SET_ENHANCED_FRAMING, FORMAT_MODE single-stream (MST bit clear),
+/// data = linkBW<<8 | laneCount | target=sink(0) | enhanced-framing data
+/// bit. Returns `Err(BadDpCtrlWord)` for lane counts outside {1,2,4,8} or
+/// a zero link-BW code (DPCD codes: 0x06/0x0a/0x14/0x1e per
+/// `ctrl0073dp.h:519-524`; the full DP2 set is the caller's `link_bw`).
+pub fn dp_ctrl_train_words(lane_count: u32, link_bw: u32) -> Result<(u32, u32), PlanError> {
+    match lane_count {
+        1 | 2 | 4 | 8 => {}
+        _ => return Err(PlanError::BadDpCtrlWord),
+    }
+    if link_bw == 0 {
+        return Err(PlanError::BadDpCtrlWord);
+    }
+    let cmd = nv_win_abi::rm_display_ctrl::NV0073_CTRL_DP_CMD_SET_LANE_COUNT
+        | nv_win_abi::rm_display_ctrl::NV0073_CTRL_DP_CMD_SET_LINK_BW
+        | DP_CMD_SET_ENHANCED_FRAMING;
+    let data = (link_bw << 8) | lane_count | DP_DATA_ENHANCED_FRAMING;
+    Ok((cmd, data))
+}
+
+/// Planner inputs (all readback-derived; the planner performs no I/O).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SequenceInputs {
+    pub display_id: u32,
+    /// `NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED` displayMask.
+    pub supported_mask: u32,
+    /// `NV0073_CTRL_DFP_GET_INFO` flags & 0x7 (signal); must be DP (3).
+    pub dfp_signal: u32,
+    pub num_heads: u32,
+    pub num_sors: u32,
+    /// Requested link config (DPCD lane/BW codes).
+    pub lane_count: u32,
+    pub link_bw: u32,
+    /// Head index the modeset targets (for OD_PACKET/monitor-power).
+    pub head_idx: u32,
+    /// Head already active (retrain): enter/exit SOR flush around DP_CTRL.
+    pub head_active: bool,
+    /// Assigned-SOR index from a prior ASSIGN_SOR readback (flush mode).
+    pub sor_number: u32,
+    /// GCP AVMute packet bytes (HDR+7); type byte is caller-supplied (OQ-6).
+    pub gcp_packet: [u8; MAX_OD_PACKET],
+    /// AVI infoframe bytes (HDR+14).
+    pub avi_packet: [u8; MAX_OD_PACKET],
+    pub supervisor: SupervisorMode,
+}
+
+/// One planned step: kind + the exact control word(s) the KMD sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub kind: StepKind,
+    /// Primary argument word (ctrl/mute/powerState/cmd/...), see planner.
+    pub arg: u32,
+    /// Secondary argument word (DP_CTRL data, packetSize, headMask...).
+    pub arg2: u32,
+}
+
+impl Step {
+    pub const fn cmd(self) -> u32 {
+        step_cmd(self.kind)
+    }
+    pub const fn class(self) -> StepClass {
+        step_class(self.kind)
+    }
+    pub const fn min_gate(self) -> Gate {
+        min_gate(self.kind)
+    }
+}
+
+/// Bounded ordered plan (no heap).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub steps: [Step; MAX_STEPS],
+    pub len: usize,
+}
+
+impl Plan {
+    pub const fn empty() -> Self {
+        Self {
+            steps: [Step {
+                kind: StepKind::GetSupported,
+                arg: 0,
+                arg2: 0,
+            }; MAX_STEPS],
+            len: 0,
+        }
+    }
+    pub fn kinds(&self) -> impl Iterator<Item = StepKind> + '_ {
+        self.steps.iter().take(self.len).map(|s| s.kind)
+    }
+    /// Index of first occurrence of `kind`, if planned.
+    pub fn index_of(&self, kind: StepKind) -> Option<usize> {
+        self.steps
+            .iter()
+            .take(self.len)
+            .position(|s| s.kind == kind)
+    }
+    fn push(&mut self, kind: StepKind, arg: u32, arg2: u32) -> Result<(), PlanError> {
+        if self.len >= MAX_STEPS {
+            return Err(PlanError::BadPacketSize);
+        }
+        if let Some(slot) = self.steps.get_mut(self.len) {
+            *slot = Step { kind, arg, arg2 };
+        }
+        self.len += 1;
+        Ok(())
+    }
+}
+
+const fn popcount32(mut v: u32) -> u32 {
+    let mut n = 0u32;
+    while v != 0 {
+        n += v & 1;
+        v >>= 1;
+    }
+    n
+}
+
+/// Plan the happy-path gate-5 RM sequence (allocations + read-only queries
+/// first, then mutating steps in open-nvkms order). Fail-closed on any
+/// invalid input; never returns a partial plan.
+///
+/// Ordering evidence **[A]**:
+/// - ASSIGN_SOR "should be called before a modeset … and also before
+///   LinkTraining for DP displays" (`ctrl0073dfp.h:545-547`), via
+///   `AssignSor` in the modeset path (`nvkms-modeset.c:2420`).
+/// - Audio: mute before disable (`nvkms-hdmi.c:913-915`, SetDpAudioEnable).
+/// - GCP AVMute enable before modeset start, AVI after modeset and before
+///   AVMute disable, AVMute disable after modeset end
+///   (`ctrl0073specific.h:1680-1686`).
+/// - DP_CTRL words as `nvkms-evo.c:9458-9476`; SOR flush enter/exit only on
+///   retrain with an attached head (`nvkms-evo.c:9440-9510`).
+/// - LWSV disarm: a full modeset never arms; explicit disarm after every
+///   modeset is recommended (`ctrl0073system.h:1585-1592`).
+pub fn plan_sequence(inp: &SequenceInputs) -> Result<Plan, PlanError> {
+    if popcount32(inp.display_id) != 1 {
+        return Err(PlanError::DisplayIdNotSingleBit);
+    }
+    if inp.supported_mask & inp.display_id == 0 {
+        return Err(PlanError::DisplayIdNotSupported);
+    }
+    if inp.dfp_signal != DFP_SIGNAL_DP {
+        return Err(PlanError::DfpSignalNotDp);
+    }
+    if inp.num_heads == 0 {
+        return Err(PlanError::ZeroHeads);
+    }
+    if inp.num_sors == 0 || inp.num_sors as usize > MAX_SORS {
+        return Err(PlanError::ZeroSors);
+    }
+    if inp.head_idx >= 32 {
+        return Err(PlanError::HeadIdxOutOfRange);
+    }
+    if inp.supervisor == SupervisorMode::Lightweight {
+        return Err(PlanError::LightweightSupervisorForFullModeset);
+    }
+    let (dp_cmd, dp_data) = dp_ctrl_train_words(inp.lane_count, inp.link_bw)?;
+    let mut p = Plan::empty();
+    // Allocations + read-only preconditions (gate 1 eligible).
+    p.push(StepKind::AllocDisplayCommon, NV04_DISPLAY_COMMON, 0)?;
+    p.push(StepKind::AllocNvc670Display, inp.num_heads, inp.num_sors)?;
+    p.push(StepKind::GetNumHeads, 0, 0)?;
+    p.push(StepKind::GetSupported, 0, 0)?;
+    p.push(StepKind::GetAllHeadMask, 0, 0)?;
+    p.push(StepKind::DfpGetInfo, inp.display_id, 0)?;
+    p.push(StepKind::GetLinkConfigBaseline, inp.display_id, 0)?;
+    p.push(StepKind::GetActive, inp.head_idx, 0)?;
+    // Mutating prefix (gate 5). Audio off first: mute, then disable.
+    p.push(StepKind::DpAudioMuteEnable, AUDIO_MUTE_ENABLE, 0)?;
+    p.push(StepKind::DfpAudioDisable, 0, 0)?;
+    p.push(
+        StepKind::AssignSor,
+        inp.display_id,
+        ASSIGN_SOR_AUDIO_DEFAULT,
+    )?;
+    if inp.head_active {
+        p.push(StepKind::SorFlushEnter, inp.sor_number, 1 << inp.head_idx)?;
+    }
+    p.push(StepKind::MainLinkPowerDown, MAIN_LINK_POWER_DOWN, 0)?;
+    p.push(
+        StepKind::OdPacketGcpAvMuteEnable,
+        OD_GCP_PACKET_SIZE,
+        inp.head_idx,
+    )?;
+    p.push(StepKind::DpCtrlTrain, dp_cmd, dp_data)?;
+    if inp.head_active {
+        p.push(StepKind::SorFlushExit, inp.sor_number, 1 << inp.head_idx)?;
+    }
+    p.push(StepKind::MainLinkPowerUp, MAIN_LINK_POWER_UP, 0)?;
+    p.push(StepKind::VerifyLinkConfig, inp.display_id, inp.lane_count)?;
+    p.push(StepKind::MonitorPowerOn, MONITOR_POWER_ON, inp.head_idx)?;
+    p.push(
+        StepKind::OdPacketAviEnable,
+        OD_AVI_PACKET_SIZE,
+        inp.head_idx,
+    )?;
+    p.push(
+        StepKind::OdPacketGcpAvMuteDisable,
+        OD_GCP_PACKET_SIZE,
+        inp.head_idx,
+    )?;
+    p.push(StepKind::DisarmLightweightSupervisor, 0, 0)?;
+    Ok(p)
+}
+
+/// Rollback plan for a failed sequence: reverse order over exactly the
+/// completed mutating prefix. `completed` bit `i` = happy-path step `i`
+/// completed. Audio stays disabled and SOR assignment stays in place
+/// (no unassign control exists **[A]**); allocations are intentionally
+/// left for the KMD's normal teardown. GCP AVMute *enable* is undone by
+/// disabling packet transmission.
+pub fn rollback_plan(happy: &Plan, completed: &[bool; MAX_STEPS]) -> Plan {
+    let mut rb = Plan::empty();
+    let mut i = happy.len;
+    while i > 0 {
+        i -= 1;
+        let done = completed.get(i).copied().unwrap_or(false);
+        if !done {
+            continue;
+        }
+        let s = match happy.steps.get(i) {
+            Some(s) => *s,
+            None => continue,
+        };
+        let mapped = match s.kind {
+            StepKind::OdPacketGcpAvMuteEnable | StepKind::OdPacketAviEnable => {
+                Some((StepKind::RbOdPacketDisable, 0, s.arg2))
+            }
+            StepKind::OdPacketGcpAvMuteDisable
+            | StepKind::DpAudioMuteEnable
+            | StepKind::DfpAudioDisable
+            | StepKind::AssignSor
+            | StepKind::GetNumHeads
+            | StepKind::GetSupported
+            | StepKind::GetAllHeadMask
+            | StepKind::DfpGetInfo
+            | StepKind::GetLinkConfigBaseline
+            | StepKind::GetActive
+            | StepKind::VerifyLinkConfig
+            | StepKind::AllocDisplayCommon
+            | StepKind::AllocNvc670Display
+            | StepKind::DisarmLightweightSupervisor => None,
+            StepKind::MonitorPowerOn => {
+                Some((StepKind::RbMonitorPowerOff, MONITOR_POWER_OFF, s.arg2))
+            }
+            StepKind::MainLinkPowerUp | StepKind::MainLinkPowerDown => {
+                Some((StepKind::RbMainLinkPowerDown, MAIN_LINK_POWER_DOWN, 0))
+            }
+            StepKind::DpCtrlTrain => Some((
+                StepKind::RbDpCtrlDisableLinkConfig,
+                DP_CMD_DISABLE_LINK_CONFIG,
+                0,
+            )),
+            StepKind::SorFlushEnter => Some((StepKind::RbSorFlushExit, s.arg, s.arg2)),
+            StepKind::SorFlushExit
+            | StepKind::RbOdPacketDisable
+            | StepKind::RbMonitorPowerOff
+            | StepKind::RbMainLinkPowerDown
+            | StepKind::RbDpCtrlDisableLinkConfig
+            | StepKind::RbSorFlushExit => None,
+        };
+        if let Some((k, a, a2)) = mapped {
+            if rb.push(k, a, a2).is_err() {
+                break;
+            }
+        }
+    }
+    rb
+}
+
+/// DP_CTRL `err` word is clean iff no error bit is set (`ctrl0073dp.h:545-575`:
+/// bits 0,1,2,4,5,6,7,29,30,31 are errors; done-lane fields are status).
+pub const fn dp_ctrl_err_clean(err: u32) -> bool {
+    // Error bits 0,1,2,4,5,6,7 (0xF7) and 29,30,31 (0xE000_0000); bit 3 is
+    // unused and bits 8..16 are done-lane status fields.
+    err & 0xe000_00f7 == 0
+}
+
+/// Retry decision after a DP_CTRL attempt: retry only while attempts
+/// remain and the error is not a hard invalid-parameter (bit 30).
+pub const fn dp_ctrl_should_retry(err: u32, attempt: u32) -> bool {
+    if dp_ctrl_err_clean(err) {
+        return false;
+    }
+    if err & (1 << 30) != 0 {
+        return false;
+    }
+    attempt + 1 < MAX_DP_CTRL_ATTEMPTS
+}
+
+/// Packet-size guard for OD_PACKET steps (header or explicit size).
+pub const fn od_packet_size_ok(packet_size: u32) -> bool {
+    packet_size != 0 && packet_size as usize <= MAX_OD_PACKET
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hw_gate::{evaluate_gate, GateDecision, GateInputs};
+
+    fn good_inputs() -> SequenceInputs {
+        SequenceInputs {
+            display_id: 0x800,
+            supported_mask: 0x800 | 0x100,
+            dfp_signal: DFP_SIGNAL_DP,
+            num_heads: 4,
+            num_sors: 4,
+            lane_count: 4,
+            link_bw: 0x1e,
+            head_idx: 0,
+            head_active: false,
+            sor_number: 0,
+            gcp_packet: [0xA5; MAX_OD_PACKET],
+            avi_packet: [0x5A; MAX_OD_PACKET],
+            supervisor: SupervisorMode::FullRmInternal,
+        }
+    }
+
+    fn u32b(b: &[u8], off: usize) -> u32 {
+        match b.get(off..off + 4) {
+            Some(s) => match <[u8; 4]>::try_from(s) {
+                Ok(a) => u32::from_le_bytes(a),
+                Err(_) => 0,
+            },
+            None => 0,
+        }
+    }
+
+    #[test]
+    fn cmd_numbers_match_open_headers() {
+        assert_eq!(CMD_SYSTEM_GET_NUM_HEADS, 0x730102);
+        assert_eq!(CMD_SYSTEM_GET_SUPPORTED, 0x730107);
+        assert_eq!(CMD_SYSTEM_GET_ACTIVE, 0x73010c);
+        assert_eq!(CMD_SPECIFIC_GET_ALL_HEAD_MASK, 0x730287);
+        assert_eq!(CMD_DFP_GET_INFO, 0x731140);
+        assert_eq!(CMD_DP_GET_LINK_CONFIG, 0x731360);
+        assert_eq!(CMD_DFP_ASSIGN_SOR, 0x731152);
+        assert_eq!(CMD_DP_MAIN_LINK_CTRL, 0x731356);
+        assert_eq!(CMD_DP_CTRL, 0x731343);
+        assert_eq!(CMD_DP_SET_AUDIO_MUTESTREAM, 0x731359);
+        assert_eq!(CMD_DFP_SET_AUDIO_ENABLE, 0x731150);
+        assert_eq!(CMD_SPECIFIC_SET_MONITOR_POWER, 0x730295);
+        assert_eq!(CMD_SPECIFIC_SET_OD_PACKET, 0x730288);
+        assert_eq!(CMD_SPECIFIC_SET_OD_PACKET_CTRL, 0x730289);
+        assert_eq!(CMD_SYSTEM_ARM_LIGHTWEIGHT_SUPERVISOR, 0x73012f);
+        assert_eq!(CMD_SET_SOR_FLUSH_MODE, 0x50700457);
+        assert_eq!(NV04_DISPLAY_COMMON, 0x73);
+        assert_eq!(NVC670_DISPLAY, 0xc670);
+    }
+
+    #[test]
+    fn param_layouts_pinned() {
+        // ASSIGN_SOR: 80 B, flags @76, excludeMask @8, lists @24/@40.
+        let mut b = [0u8; DfpAssignSorParams::SIZE];
+        let mut p = DfpAssignSorParams::new(0x800);
+        p.sor_exclude_mask = 0x5;
+        p.slave_display_id = 0x400;
+        p.force_sublink_config = 2;
+        p.encode(&mut b);
+        assert_eq!(u32b(&b, 4), 0x800);
+        assert_eq!(b[8], 0x5);
+        assert_eq!(u32b(&b, 12), 0x400);
+        assert_eq!(u32b(&b, 16), 2);
+        assert_eq!(u32b(&b, 76), ASSIGN_SOR_AUDIO_DEFAULT);
+        // RM-style output: mask @27? no: sorAssignList[1] @28.
+        b[28..32].copy_from_slice(&0x800u32.to_le_bytes());
+        assert!(DfpAssignSorParams::covers_display(&b, 0x800));
+        assert!(!DfpAssignSorParams::covers_display(&b, 0x100));
+        assert_eq!(DfpAssignSorParams::assigned_masks(&b)[1], 0x800);
+
+        // NVC670 alloc: 12 B @0/4/8.
+        let mut a = [0u8; Nvc670AllocParams::SIZE];
+        Nvc670AllocParams {
+            num_heads: 4,
+            num_sors: 3,
+            num_dsis: 2,
+        }
+        .encode(&mut a);
+        assert_eq!(u32b(&a, 0), 4);
+        assert_eq!(u32b(&a, 4), 3);
+        assert_eq!(u32b(&a, 8), 2);
+
+        // OD_PACKET: 60 B, packet @21 tight after NvBool @20.
+        let mut o = [0u8; SetOdPacketParams::SIZE];
+        SetOdPacketParams {
+            subdevice: 0,
+            display_id: 0x800,
+            transmit_control: OD_TRANSMIT_ENABLE,
+            packet_size: OD_GCP_PACKET_SIZE,
+            target_head: 0,
+            packet: [0xEE; MAX_OD_PACKET],
+        }
+        .encode(&mut o);
+        assert_eq!(u32b(&o, 8), OD_TRANSMIT_ENABLE);
+        assert_eq!(u32b(&o, 12), OD_GCP_PACKET_SIZE);
+        assert_eq!(o[20], 0);
+        assert_eq!(o[21], 0xEE);
+        assert_eq!(o[30], 0xEE);
+        assert_eq!(o[31], 0);
+
+        // 12 B three-word params.
+        let mut m = [0u8; DpMainLinkCtrlParams::SIZE];
+        DpMainLinkCtrlParams {
+            subdevice: 0,
+            display_id: 0x800,
+            ctrl: MAIN_LINK_POWER_UP,
+        }
+        .encode(&mut m);
+        assert_eq!(u32b(&m, 8), MAIN_LINK_POWER_UP);
+        let mut mu = [0u8; DpSetAudioMuteParams::SIZE];
+        DpSetAudioMuteParams {
+            subdevice: 0,
+            display_id: 0x800,
+            mute: AUDIO_MUTE_ENABLE,
+        }
+        .encode(&mut mu);
+        assert_eq!(u32b(&mu, 8), 1);
+        let mut ae = [0u8; DfpSetAudioEnableParams::SIZE];
+        DfpSetAudioEnableParams {
+            subdevice: 0,
+            display_id: 0x800,
+            enable: false,
+        }
+        .encode(&mut ae);
+        assert_eq!(ae[8], 0);
+
+        // Monitor power 20 B: powerState @8, headIdx @12, force @16.
+        let mut mp = [0u8; SetMonitorPowerParams::SIZE];
+        SetMonitorPowerParams {
+            subdevice: 0,
+            display_id: 0x800,
+            power_state: MONITOR_POWER_ON,
+            head_idx: 2,
+            force: false,
+        }
+        .encode(&mut mp);
+        assert_eq!(u32b(&mp, 8), 1);
+        assert_eq!(u32b(&mp, 12), 2);
+        assert_eq!(mp[16], 0);
+
+        // LWSV 20 B: two tight NvBools @8/@9, vActive @12, vfp @16.
+        let mut lv = [0u8; ArmLightweightSupervisorParams::SIZE];
+        ArmLightweightSupervisorParams {
+            subdevice: 0,
+            display_id: 0x800,
+            arm: false,
+            vrr_state: false,
+            v_active: 1080,
+            vfp: 3,
+        }
+        .encode(&mut lv);
+        assert_eq!(lv[8], 0);
+        assert_eq!(lv[9], 0);
+        assert_eq!(u32b(&lv, 12), 1080);
+        assert_eq!(u32b(&lv, 16), 3);
+
+        // SOR flush 20 B: sorNumber @4, enable @8, headMask @12.
+        let mut fl = [0u8; SetSorFlushModeParams::SIZE];
+        SetSorFlushModeParams {
+            subdevice_index: 0,
+            sor_number: 2,
+            enable: true,
+            immediate: false,
+            head_mask: 0x5,
+        }
+        .encode(&mut fl);
+        assert_eq!(u32b(&fl, 4), 2);
+        assert_eq!(fl[8], 1);
+        assert_eq!(fl[9], 0);
+        assert_eq!(u32b(&fl, 12), 0x5);
+    }
+
+    const ALL_KINDS: [StepKind; 27] = [
+        StepKind::AllocDisplayCommon,
+        StepKind::AllocNvc670Display,
+        StepKind::GetNumHeads,
+        StepKind::GetSupported,
+        StepKind::GetAllHeadMask,
+        StepKind::DfpGetInfo,
+        StepKind::GetLinkConfigBaseline,
+        StepKind::GetActive,
+        StepKind::DpAudioMuteEnable,
+        StepKind::DfpAudioDisable,
+        StepKind::AssignSor,
+        StepKind::SorFlushEnter,
+        StepKind::MainLinkPowerDown,
+        StepKind::OdPacketGcpAvMuteEnable,
+        StepKind::DpCtrlTrain,
+        StepKind::SorFlushExit,
+        StepKind::MainLinkPowerUp,
+        StepKind::VerifyLinkConfig,
+        StepKind::MonitorPowerOn,
+        StepKind::OdPacketAviEnable,
+        StepKind::OdPacketGcpAvMuteDisable,
+        StepKind::DisarmLightweightSupervisor,
+        StepKind::RbOdPacketDisable,
+        StepKind::RbMonitorPowerOff,
+        StepKind::RbMainLinkPowerDown,
+        StepKind::RbDpCtrlDisableLinkConfig,
+        StepKind::RbSorFlushExit,
+    ];
+
+    #[test]
+    fn no_mutating_step_reachable_below_gate5() {
+        for k in ALL_KINDS {
+            if step_class(k) == StepClass::Mutating {
+                assert_eq!(min_gate(k), Gate::Gate5, "{k:?}");
+                assert!(!can_issue_at(k, Gate::Gate1));
+                assert!(!can_issue_at(k, Gate::Gate4a));
+                assert!(can_issue_at(k, Gate::Gate5));
+                assert!(!can_issue_at_code(k, 0));
+                assert!(!can_issue_at_code(k, 2));
+                assert!(!can_issue_at_code(k, 3));
+                assert!(!can_issue_at_code(k, 4));
+                assert!(can_issue_at_code(k, 5));
+            } else {
+                // RO/Alloc: gate-1 eligible, never gate-4a-only.
+                assert_eq!(min_gate(k), Gate::Gate1, "{k:?}");
+            }
+            // No step is ever classified gate-4a in this model: gate 4a
+            // is AUX-only and owned by dp_train_sequence.
+            assert_ne!(min_gate(k), Gate::Gate4a, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn hw_gate_deny_by_default_even_at_gate5() {
+        // No opt-in: deny regardless of slot.
+        let r = evaluate_gate(&GateInputs {
+            opt_in_present: false,
+            boot_kicks: 0,
+            prev_boot_abrupt: false,
+            ack_crash: false,
+            requested_gate: 5,
+        });
+        assert_eq!(
+            r.decision,
+            GateDecision::Deny(crate::hw_gate::DenyReason::NoOptIn)
+        );
+        // Even when hw_gate allows, model gate checks still apply:
+        // gate code 4 (4a) allows hw_gate slot 4 but no mutating step.
+        let r4 = evaluate_gate(&GateInputs {
+            opt_in_present: true,
+            boot_kicks: 4,
+            prev_boot_abrupt: false,
+            ack_crash: false,
+            requested_gate: 4,
+        });
+        assert_eq!(r4.decision, GateDecision::Allow);
+        for k in ALL_KINDS {
+            if step_class(k) == StepClass::Mutating {
+                assert!(!can_issue_at_code(k, 4), "{k:?} issuable at 4a");
+            }
+        }
+    }
+
+    #[test]
+    fn happy_path_ordering_and_words() {
+        let p = plan_sequence(&good_inputs()).unwrap();
+        let a = p.index_of(StepKind::AssignSor).unwrap();
+        let dc = p.index_of(StepKind::DpCtrlTrain).unwrap();
+        let gcp_on = p.index_of(StepKind::OdPacketGcpAvMuteEnable).unwrap();
+        let avi = p.index_of(StepKind::OdPacketAviEnable).unwrap();
+        let gcp_off = p.index_of(StepKind::OdPacketGcpAvMuteDisable).unwrap();
+        let mute = p.index_of(StepKind::DpAudioMuteEnable).unwrap();
+        let aud = p.index_of(StepKind::DfpAudioDisable).unwrap();
+        assert!(mute < aud && aud < a && a < dc, "audio < assign < train");
+        assert!(gcp_on < dc && dc < avi && avi < gcp_off, "GCP/AVI window");
+        // Allocs + RO queries precede every mutating step.
+        let first_mut = p
+            .kinds()
+            .position(|k| step_class(k) == StepClass::Mutating)
+            .unwrap();
+        assert_eq!(first_mut, mute);
+        // No flush steps when head inactive; DP_CTRL is SST + EF.
+        assert!(p.index_of(StepKind::SorFlushEnter).is_none());
+        let s = p.steps[dc];
+        assert_eq!(s.arg & DP_CMD_SET_FORMAT_MODE_MST, 0, "MST must be off");
+        assert_ne!(s.arg & DP_CMD_SET_ENHANCED_FRAMING, 0);
+        assert_eq!(s.arg2 & 0x1f, 4);
+        assert_eq!((s.arg2 >> 8) & 0xff, 0x1e);
+        assert_ne!(s.arg2 & DP_DATA_ENHANCED_FRAMING, 0);
+        assert_eq!(s.cmd(), CMD_DP_CTRL);
+        assert_eq!(min_gate(StepKind::DpCtrlTrain), Gate::Gate5);
+        // Deterministic.
+        assert_eq!(p, plan_sequence(&good_inputs()).unwrap());
+    }
+
+    #[test]
+    fn retrain_inserts_flush_pair() {
+        let mut inp = good_inputs();
+        inp.head_active = true;
+        inp.sor_number = 2;
+        let p = plan_sequence(&inp).unwrap();
+        let fe = p.index_of(StepKind::SorFlushEnter).unwrap();
+        let dc = p.index_of(StepKind::DpCtrlTrain).unwrap();
+        let fx = p.index_of(StepKind::SorFlushExit).unwrap();
+        assert!(fe < dc && dc < fx);
+        assert_eq!(p.steps[fe].cmd(), CMD_SET_SOR_FLUSH_MODE);
+    }
+
+    #[test]
+    fn planner_rejects_bad_inputs() {
+        let mut i = good_inputs();
+        i.display_id = 0x1800;
+        assert_eq!(plan_sequence(&i), Err(PlanError::DisplayIdNotSingleBit));
+        let mut i = good_inputs();
+        i.supported_mask = 0x100;
+        assert_eq!(plan_sequence(&i), Err(PlanError::DisplayIdNotSupported));
+        let mut i = good_inputs();
+        i.dfp_signal = 0;
+        assert_eq!(plan_sequence(&i), Err(PlanError::DfpSignalNotDp));
+        let mut i = good_inputs();
+        i.num_heads = 0;
+        assert_eq!(plan_sequence(&i), Err(PlanError::ZeroHeads));
+        let mut i = good_inputs();
+        i.supervisor = SupervisorMode::Lightweight;
+        assert_eq!(
+            plan_sequence(&i),
+            Err(PlanError::LightweightSupervisorForFullModeset)
+        );
+        let mut i = good_inputs();
+        i.head_idx = 32;
+        assert_eq!(plan_sequence(&i), Err(PlanError::HeadIdxOutOfRange));
+        let mut i = good_inputs();
+        i.lane_count = 3;
+        assert_eq!(plan_sequence(&i), Err(PlanError::BadDpCtrlWord));
+        let mut i = good_inputs();
+        i.link_bw = 0;
+        assert_eq!(plan_sequence(&i), Err(PlanError::BadDpCtrlWord));
+    }
+
+    #[test]
+    fn rollback_is_reverse_prefix_only() {
+        let p = plan_sequence(&good_inputs()).unwrap();
+        // Fail right after DpCtrlTrain: completed = prefix through it.
+        let dc = p.index_of(StepKind::DpCtrlTrain).unwrap();
+        let mut done = [false; MAX_STEPS];
+        for slot in done.iter_mut().take(dc + 1) {
+            *slot = true;
+        }
+        let rb = rollback_plan(&p, &done);
+        // Reverse: DP_CTRL disable-link, GCP disable, main-link down.
+        // (Audio/assign intentionally have no rollback step.)
+        assert_eq!(rb.len, 3);
+        assert_eq!(rb.steps[0].kind, StepKind::RbDpCtrlDisableLinkConfig);
+        assert_eq!(rb.steps[1].kind, StepKind::RbOdPacketDisable);
+        assert_eq!(rb.steps[2].kind, StepKind::RbMainLinkPowerDown);
+        assert_eq!(rb.steps[0].arg, DP_CMD_DISABLE_LINK_CONFIG);
+        // Nothing completed -> empty rollback.
+        assert_eq!(rollback_plan(&p, &[false; MAX_STEPS]).len, 0);
+    }
+
+    #[test]
+    fn dp_ctrl_err_and_retry() {
+        assert!(dp_ctrl_err_clean(0));
+        assert!(!dp_ctrl_err_clean(1 << 31));
+        assert!(!dp_ctrl_err_clean(1 << 29));
+        assert!(dp_ctrl_should_retry(1 << 31, 0));
+        assert!(!dp_ctrl_should_retry(1 << 31, MAX_DP_CTRL_ATTEMPTS - 1));
+        assert!(!dp_ctrl_should_retry(1 << 30, 0), "invalid-param: no retry");
+        assert!(!dp_ctrl_should_retry(0, 0));
+    }
+
+    #[test]
+    fn od_sizes_bounded() {
+        assert!(od_packet_size_ok(OD_GCP_PACKET_SIZE));
+        assert!(od_packet_size_ok(OD_AVI_PACKET_SIZE));
+        assert!(od_packet_size_ok(MAX_OD_PACKET as u32));
+        assert!(!od_packet_size_ok(0));
+        assert!(!od_packet_size_ok(MAX_OD_PACKET as u32 + 1));
+    }
+}

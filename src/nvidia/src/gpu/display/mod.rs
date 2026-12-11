@@ -19,6 +19,7 @@ pub mod evo_notifier;
 pub mod evo_ring;
 pub mod evo_window;
 pub mod first_modeset_model;
+pub mod gate5_rm_sequence_model;
 pub mod hdcp;
 pub mod hdmi_audio_model;
 pub mod head_readback;
