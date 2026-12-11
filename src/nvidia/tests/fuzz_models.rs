@@ -4504,6 +4504,16 @@ fn fuzz_color_cursor_lut_csc_and_planes() {
 // panel_edp_psr_model deterministic fuzz (public APIs, fixed seeds).
 // ---------------------------------------------------------------------------
 
+/// Heap-construct `WorkloadBuffers` without a by-value temporary in
+/// the caller's frame: the struct is ~733 KiB (v1 arena grew with
+/// Pi-1's gmmu_v1 sizing fix), and debug test frames that held two
+/// `boxed_workload_buffers()` temporaries overflowed the
+/// 2 MiB test-thread stack (P-Muse-19 follow-up). The temporary
+/// lives only in this helper's frame.
+fn boxed_workload_buffers() -> Box<nv_win_core::gpu::first_workload_model::WorkloadBuffers> {
+    Box::new(nv_win_core::gpu::first_workload_model::WorkloadBuffers::new())
+}
+
 fn wl_assert_rolled_back(
     outcome: &nv_win_core::gpu::first_workload_model::WorkloadOutcome,
     stage: nv_win_core::gpu::first_workload_model::WorkloadStage,
@@ -4549,30 +4559,30 @@ fn wl_assert_completed(outcome: &nv_win_core::gpu::first_workload_model::Workloa
 
 #[test]
 fn fuzz_first_workload_fault_at_every_stage() {
-    use nv_win_core::gpu::first_workload_model::{run_workload, WorkloadBuffers, WorkloadStage};
+    use nv_win_core::gpu::first_workload_model::{run_workload, WorkloadStage};
     // Every fault stage on fresh buffers, plus the no-fault run.
     // (One buffer per test fn: WorkloadBuffers is 528 KiB, and a debug
     // test frame accumulating several by-value/temporary instances
     // overflows the 2 MiB test-thread stack — P-Muse-19. Buffers are
     // heap-boxed here as in `first_workload.rs`.)
     for stage in WorkloadStage::ORDER {
-        let mut buf = Box::new(WorkloadBuffers::new());
+        let mut buf = boxed_workload_buffers();
         let outcome = run_workload(&mut buf, Some(stage)).expect("fault run must not Err");
         wl_assert_rolled_back(&outcome, stage);
     }
-    let mut buf = Box::new(WorkloadBuffers::new());
+    let mut buf = boxed_workload_buffers();
     let outcome = run_workload(&mut buf, None).expect("clean run");
     wl_assert_completed(&outcome);
 }
 
 #[test]
 fn fuzz_first_workload_reused_buffer_sequences() {
-    use nv_win_core::gpu::first_workload_model::{run_workload, WorkloadBuffers, WorkloadStage};
+    use nv_win_core::gpu::first_workload_model::{run_workload, WorkloadStage};
     // Seeded random fault sequence over REUSED buffers (tick-like replay):
     // a completed or rolled-back run must leave buffers reusable, and every
     // rolled-back run must still reach exactly zero live handles.
     let mut rng = XorShift::new(0xD0_0015);
-    let mut buf = Box::new(WorkloadBuffers::new());
+    let mut buf = boxed_workload_buffers();
     for _ in 0..48 {
         let pick = rng.below(11);
         let fault = if pick == 10 {
@@ -4590,11 +4600,11 @@ fn fuzz_first_workload_reused_buffer_sequences() {
 
 #[test]
 fn fuzz_first_workload_determinism() {
-    use nv_win_core::gpu::first_workload_model::{run_workload, WorkloadBuffers, WorkloadStage};
+    use nv_win_core::gpu::first_workload_model::{run_workload, WorkloadStage};
     // Identical fault on two fresh buffer sets -> identical outcome.
     for stage in WorkloadStage::ORDER {
-        let mut a = Box::new(WorkloadBuffers::new());
-        let mut b = Box::new(WorkloadBuffers::new());
+        let mut a = boxed_workload_buffers();
+        let mut b = boxed_workload_buffers();
         let ra = run_workload(&mut a, Some(stage)).expect("run a");
         let rb = run_workload(&mut b, Some(stage)).expect("run b");
         assert_eq!(ra, rb, "fault at {stage:?} must replay identically");
@@ -4603,13 +4613,13 @@ fn fuzz_first_workload_determinism() {
 
 #[test]
 fn fuzz_first_workload_tdr_path() {
-    use nv_win_core::gpu::first_workload_model::{run_tdr_path, run_workload, WorkloadBuffers};
+    use nv_win_core::gpu::first_workload_model::{run_tdr_path, run_workload};
     // TDR path on a dirty (previously run) buffer converges to the
     // same recovered report as on a fresh buffer.
-    let mut buf = Box::new(WorkloadBuffers::new());
+    let mut buf = boxed_workload_buffers();
     let _ = run_workload(&mut buf, None).expect("dirtying run");
     let rep1 = run_tdr_path(&mut buf).expect("tdr on dirty buffers");
-    let mut fresh = Box::new(WorkloadBuffers::new());
+    let mut fresh = boxed_workload_buffers();
     let rep2 = run_tdr_path(&mut fresh).expect("tdr on fresh buffers");
     assert_eq!(rep1, rep2);
     assert!(rep1.hung_detected);
@@ -4620,7 +4630,7 @@ fn fuzz_first_workload_tdr_path() {
 
 #[test]
 fn fuzz_first_workload_small_stack_regression() {
-    use nv_win_core::gpu::first_workload_model::{run_tdr_path, run_workload, WorkloadBuffers};
+    use nv_win_core::gpu::first_workload_model::{run_tdr_path, run_workload};
     // Regression (P-Muse-19) the whole workload + TDR path must run
     // comfortably on a 384 KiB stack thread — the owned Run state
     // lives in caller scratch (`WorkloadBuffers.run_owned`), not in a
@@ -4629,7 +4639,7 @@ fn fuzz_first_workload_small_stack_regression() {
     // Measured debug call depth is 128-192 KiB; before the fix a
     // by-value Run frame plus co-live stack buffers overflowed even
     // the default 2 MiB test-thread stack.
-    let mut buf = Box::new(WorkloadBuffers::new());
+    let mut buf = boxed_workload_buffers();
     let small_stack = std::thread::Builder::new()
         .stack_size(384 * 1024)
         .spawn(move || {
