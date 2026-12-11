@@ -60,6 +60,8 @@ const NVC67D_HEAD_SET_DISPLAY_ID: u32 = 0x2020;
 
 const NVC67E_UPDATE: u32 = 0x0200; // clc67e.h:53–58,91–93
 const NVC67E_SET_CONTEXT_DMA_SEMAPHORE: u32 = 0x0218; // clc67e.h:117–118
+const NVC67E_SET_SEMAPHORE_CONTROL: u32 = 0x020c; // clc67e.h:98–112
+const NVC67E_SET_SEMAPHORE_RELEASE: u32 = 0x0214; // clc67e.h:115–116
 const NVC67E_SET_SIZE: u32 = 0x0224; // clc67e.h:126–128
 const NVC67E_SET_STORAGE: u32 = 0x0228; // clc67e.h:129–136
 const NVC67E_SET_PARAMS: u32 = 0x022c; // clc67e.h:137–174
@@ -70,6 +72,50 @@ const NVC67E_SET_SIZE_OUT: u32 = 0x02a4; // clc67e.h:189–191
 const NVC67E_SET_CONTROL_INPUT_SCALER: u32 = 0x02a8; // clc67e.h:192–198
 const NVC67E_SET_COMPOSITION_CONTROL: u32 = 0x02ec; // clc67e.h:202–210
 const NVC67E_SET_PRESENT_CONTROL: u32 = 0x0308; // clc67e.h:279–290
+const NVC67E_SET_INTERLOCK_FLAGS: u32 = 0x0370; // clc67e.h:324–327
+const NVC67E_SET_WINDOW_INTERLOCK_FLAGS: u32 = 0x0374; // clc67e.h:356–376
+const NVC67E_SET_PRESENT_CONTROL_BEGIN_MODE_NON_TEARING: u32 = 0;
+const NVC67E_SET_PRESENT_CONTROL_BEGIN_MODE_IMMEDIATE: u32 = 1;
+const NVC67E_SET_PARAMS_FORMAT_X8R8G8B8: u32 = 0xe6; // clc67e.h:145
+const NVC67E_SET_COMPOSITION_CONTROL_BYPASS_ENABLE: u32 = 1;
+const NVC67E_SET_STORAGE_BLOCK_HEIGHT_NVD_BLOCK_HEIGHT_ONE_GOB: u32 = 0;
+const NVC67E_SET_SEMAPHORE_CONTROL_SKIP_ACQ_TRUE: u32 = 1;
+const NVC67E_SET_SEMAPHORE_CONTROL_REL_MODE_WRITE: u32 = 0;
+const NVC67E_UPDATE_RELEASE_ELV_TRUE: u32 = 1;
+const NVC67D_SET_INTERLOCK_FLAGS: u32 = 0x0218; // clc67d.h:153
+const NVC67D_SET_WINDOW_INTERLOCK_FLAGS: u32 = 0x021c; // clc67d.h:185
+const NVC67D_UPDATE_RELEASE_ELV_TRUE: u32 = 1;
+const NVC67A_UPDATE: u32 = 0x0200; // clc67a.h:46
+const NVC67A_UPDATE_RELEASE_ELV_TRUE: u32 = 1;
+const NVC67A_SET_CURSOR_HOT_SPOT_POINT_OUT: u32 = 0x0208; // clc67a.h:108
+
+// (MSB, LSB) pairs are mechanically checked against the exact header fields.
+const NVC67E_SET_PRESENT_CONTROL_MIN_PRESENT_INTERVAL_FIELD: (u8, u8) = (3, 0); // header-field: NVC67E_SET_PRESENT_CONTROL_MIN_PRESENT_INTERVAL
+const NVC67E_SET_PRESENT_CONTROL_BEGIN_MODE_FIELD: (u8, u8) = (6, 4); // header-field: NVC67E_SET_PRESENT_CONTROL_BEGIN_MODE
+const NVC67E_SET_PRESENT_CONTROL_TIMESTAMP_MODE_FIELD: (u8, u8) = (8, 8); // header-field: NVC67E_SET_PRESENT_CONTROL_TIMESTAMP_MODE
+const NVC67E_SET_PARAMS_CLAMP_BEFORE_BLEND_FIELD: (u8, u8) = (18, 18); // header-field: NVC67E_SET_PARAMS_CLAMP_BEFORE_BLEND
+const NVC67E_SET_PARAMS_SWAP_UV_FIELD: (u8, u8) = (19, 19); // header-field: NVC67E_SET_PARAMS_SWAP_UV
+const NVC67E_SET_PARAMS_FMT_ROUNDING_MODE_FIELD: (u8, u8) = (22, 22); // header-field: NVC67E_SET_PARAMS_FMT_ROUNDING_MODE
+const NVC67E_SET_SIZE_WIDTH_FIELD: (u8, u8) = (15, 0); // header-field: NVC67E_SET_SIZE_WIDTH
+const NVC67E_SET_SIZE_HEIGHT_FIELD: (u8, u8) = (31, 16); // header-field: NVC67E_SET_SIZE_HEIGHT
+const NVC67E_SET_SIZE_IN_WIDTH_FIELD: (u8, u8) = (15, 0); // header-field: NVC67E_SET_SIZE_IN_WIDTH
+const NVC67E_SET_SIZE_IN_HEIGHT_FIELD: (u8, u8) = (31, 16); // header-field: NVC67E_SET_SIZE_IN_HEIGHT
+const NVC67E_SET_SIZE_OUT_WIDTH_FIELD: (u8, u8) = (15, 0); // header-field: NVC67E_SET_SIZE_OUT_WIDTH
+const NVC67E_SET_SIZE_OUT_HEIGHT_FIELD: (u8, u8) = (31, 16); // header-field: NVC67E_SET_SIZE_OUT_HEIGHT
+const NVC67E_SET_STORAGE_BLOCK_HEIGHT_FIELD: (u8, u8) = (3, 0); // header-field: NVC67E_SET_STORAGE_BLOCK_HEIGHT
+const NVC67E_SET_PARAMS_FORMAT_FIELD: (u8, u8) = (7, 0); // header-field: NVC67E_SET_PARAMS_FORMAT
+const NVC67E_SET_PLANAR_STORAGE_PITCH_FIELD: (u8, u8) = (12, 0); // header-field: NVC67E_SET_PLANAR_STORAGE_PITCH
+const NVC67E_SET_COMPOSITION_CONTROL_BYPASS_FIELD: (u8, u8) = (16, 16); // header-field: NVC67E_SET_COMPOSITION_CONTROL_BYPASS
+const NVC67E_SET_SEMAPHORE_CONTROL_OFFSET_FIELD: (u8, u8) = (7, 0); // header-field: NVC67E_SET_SEMAPHORE_CONTROL_OFFSET
+const NVC67E_SET_SEMAPHORE_CONTROL_SKIP_ACQ_FIELD: (u8, u8) = (11, 11); // header-field: NVC67E_SET_SEMAPHORE_CONTROL_SKIP_ACQ
+const NVC67E_SET_SEMAPHORE_CONTROL_REL_MODE_FIELD: (u8, u8) = (14, 14); // header-field: NVC67E_SET_SEMAPHORE_CONTROL_REL_MODE
+const NVC67E_SET_INTERLOCK_FLAGS_INTERLOCK_WITH_CORE_FIELD: (u8, u8) = (0, 0); // header-field: NVC67E_SET_INTERLOCK_FLAGS_INTERLOCK_WITH_CORE
+const NVC67D_SET_WINDOW_INTERLOCK_FLAGS_INTERLOCK_WITH_WINDOW0_FIELD: (u8, u8) = (0, 0); // header-field: NVC67D_SET_WINDOW_INTERLOCK_FLAGS_INTERLOCK_WITH_WINDOW0
+const NVC67D_UPDATE_RELEASE_ELV_FIELD: (u8, u8) = (0, 0); // header-field: NVC67D_UPDATE_RELEASE_ELV
+const NVC67E_UPDATE_RELEASE_ELV_FIELD: (u8, u8) = (0, 0); // header-field: NVC67E_UPDATE_RELEASE_ELV
+const NVC67A_UPDATE_RELEASE_ELV_FIELD: (u8, u8) = (0, 0); // header-field: NVC67A_UPDATE_RELEASE_ELV
+const NVC67A_SET_CURSOR_HOT_SPOT_POINT_OUT_X_FIELD: (u8, u8) = (15, 0); // header-field: NVC67A_SET_CURSOR_HOT_SPOT_POINT_OUT_X
+const NVC67A_SET_CURSOR_HOT_SPOT_POINT_OUT_Y_FIELD: (u8, u8) = (31, 16); // header-field: NVC67A_SET_CURSOR_HOT_SPOT_POINT_OUT_Y
 const NVC67E_SET_CONTEXT_DMA_ACQ_SEMAPHORE: u32 = 0x0338; // clc67e.h:304–305
 const NVC67E_SET_SCAN_DIRECTION: u32 = 0x033c; // clc67e.h:306–315
 const NVC67E_SET_FMT_COEFFICIENT_C00: u32 = 0x0400; // clc67e.h:476–499
@@ -86,6 +132,63 @@ pub const OWNER_DWORDS: usize = 2 + CORE_NOTIFIED_UPDATE_DWORDS;
 pub const CORE_DWORDS: usize = CORE_MODE_METHODS * 2 + CORE_NOTIFIED_UPDATE_DWORDS;
 pub const WINDOW_DWORDS: usize =
     (WINDOW_IMAGE_METHODS + WINDOW_FMT_METHODS + WINDOW_CONTROL_METHODS) * 2 + UPDATE_DWORDS;
+
+pub const FLIP_CORE_DWORDS: usize = 6;
+pub const FLIP_WINDOW_DWORDS: usize = 34;
+pub const CURSOR_CHANNEL_DWORDS: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentBeginMode {
+    NonTearing,
+    Immediate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowStorage {
+    Pitch,
+    BlockLinear { block_height_code: u8 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowSemaphoreRelease {
+    /// Allocated and bound semaphore context DMA; range is inclusive.
+    pub dma: super::evo_channel_model::NotifierCtxDma,
+    /// Offset in 32-bit words, matching the open NVKMS semaphore path.
+    pub offset_dwords: u8,
+    pub value: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowFlipRequest {
+    pub window: u8,
+    pub width: u16,
+    pub height: u16,
+    pub iso_dma: IsoCtxDma,
+    pub surface_offset: u64,
+    pub surface_bytes: u64,
+    pub pitch_bytes: u32,
+    pub storage: WindowStorage,
+    pub present_interval: u8,
+    pub begin_mode: PresentBeginMode,
+    pub release: WindowSemaphoreRelease,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowFlipStream {
+    /// Submit with the window batch as one interlocked pair, without waiting between PUTs.
+    pub core: [u32; FLIP_CORE_DWORDS],
+    pub window: [u32; FLIP_WINDOW_DWORDS],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlipBuildError {
+    InvalidWindow,
+    InvalidDimensions,
+    InvalidSurface,
+    InvalidStorage,
+    InvalidSemaphore,
+    BufferTooSmall,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DpProtocol {
@@ -210,6 +313,199 @@ pub fn encode_1080p60(
     encode_core(config, mode, core);
     encode_window(config, mode, window_interlock, window);
     Ok(owner_words)
+}
+
+/// Build a byte-exact C67E plane flip and matching Core/Window UPDATE pair.
+/// The C67E update interlocks with Core; the Core update's window mask names
+/// this plane. Caller publishes both channel PUTs without waiting between them.
+pub fn build_window_flip_stream(
+    request: &WindowFlipRequest,
+) -> Result<WindowFlipStream, FlipBuildError> {
+    if request.window >= 32 {
+        return Err(FlipBuildError::InvalidWindow);
+    }
+    if request.width == 0
+        || request.height == 0
+        || request.width > 0x7fff
+        || request.height > 0x7fff
+        || request.present_interval > 0xf
+    {
+        return Err(FlipBuildError::InvalidDimensions);
+    }
+    let Some(minimum_bytes) = u64::from(request.pitch_bytes).checked_mul(u64::from(request.height))
+    else {
+        return Err(FlipBuildError::InvalidSurface);
+    };
+    let Some(surface_last) = request
+        .surface_bytes
+        .checked_sub(1)
+        .and_then(|bytes| request.surface_offset.checked_add(bytes))
+    else {
+        return Err(FlipBuildError::InvalidSurface);
+    };
+    if request.iso_dma.handle == 0
+        || request.iso_dma.target != DMA_TARGET_VRAM
+        || request.iso_dma.access != DMA_ACCESS_RDWR
+        || request.iso_dma.start > request.iso_dma.limit
+        || request.surface_offset & 0xff != 0
+        || request.surface_offset < request.iso_dma.start
+        || surface_last > request.iso_dma.limit
+        || (request.surface_offset >> 8) > u64::from(u32::MAX)
+        || request.surface_bytes < minimum_bytes
+        || request.pitch_bytes < u32::from(request.width) * 4
+        || request.pitch_bytes & 0x3f != 0
+    {
+        return Err(FlipBuildError::InvalidSurface);
+    }
+    let pitch_units = request.pitch_bytes >> 6;
+    if pitch_units == 0 || pitch_units > 0x1fff {
+        return Err(FlipBuildError::InvalidSurface);
+    }
+    let block_height = match request.storage {
+        WindowStorage::Pitch => NVC67E_SET_STORAGE_BLOCK_HEIGHT_NVD_BLOCK_HEIGHT_ONE_GOB,
+        WindowStorage::BlockLinear { block_height_code } if block_height_code <= 5 => {
+            u32::from(block_height_code)
+        }
+        WindowStorage::BlockLinear { .. } => return Err(FlipBuildError::InvalidStorage),
+    };
+    let release = request.release;
+    let Some(semaphore_offset) = u64::from(release.offset_dwords).checked_mul(4) else {
+        return Err(FlipBuildError::InvalidSemaphore);
+    };
+    let Some(semaphore_start) = release.dma.start.checked_add(semaphore_offset) else {
+        return Err(FlipBuildError::InvalidSemaphore);
+    };
+    let Some(semaphore_end) = semaphore_start.checked_add(3) else {
+        return Err(FlipBuildError::InvalidSemaphore);
+    };
+    if release.dma.handle == 0
+        || release.dma.target != DMA_TARGET_VRAM
+        || release.dma.access != DMA_ACCESS_RDWR
+        || release.dma.start > release.dma.limit
+        || semaphore_end > release.dma.limit
+    {
+        return Err(FlipBuildError::InvalidSemaphore);
+    }
+
+    let begin_mode = match request.begin_mode {
+        PresentBeginMode::NonTearing => NVC67E_SET_PRESENT_CONTROL_BEGIN_MODE_NON_TEARING,
+        PresentBeginMode::Immediate => NVC67E_SET_PRESENT_CONTROL_BEGIN_MODE_IMMEDIATE,
+    };
+    let present_control = field_value(
+        u32::from(request.present_interval),
+        NVC67E_SET_PRESENT_CONTROL_MIN_PRESENT_INTERVAL_FIELD,
+    ) | field_value(begin_mode, NVC67E_SET_PRESENT_CONTROL_BEGIN_MODE_FIELD)
+        | field_value(0, NVC67E_SET_PRESENT_CONTROL_TIMESTAMP_MODE_FIELD);
+    let size = field_value(u32::from(request.width), NVC67E_SET_SIZE_WIDTH_FIELD)
+        | field_value(u32::from(request.height), NVC67E_SET_SIZE_HEIGHT_FIELD);
+    let size_in = field_value(u32::from(request.width), NVC67E_SET_SIZE_IN_WIDTH_FIELD)
+        | field_value(u32::from(request.height), NVC67E_SET_SIZE_IN_HEIGHT_FIELD);
+    let size_out = field_value(u32::from(request.width), NVC67E_SET_SIZE_OUT_WIDTH_FIELD)
+        | field_value(u32::from(request.height), NVC67E_SET_SIZE_OUT_HEIGHT_FIELD);
+    let params = field_value(
+        NVC67E_SET_PARAMS_FORMAT_X8R8G8B8,
+        NVC67E_SET_PARAMS_FORMAT_FIELD,
+    ) | field_value(0, NVC67E_SET_PARAMS_CLAMP_BEFORE_BLEND_FIELD)
+        | field_value(0, NVC67E_SET_PARAMS_SWAP_UV_FIELD)
+        | field_value(0, NVC67E_SET_PARAMS_FMT_ROUNDING_MODE_FIELD);
+    let mut window = [0u32; FLIP_WINDOW_DWORDS];
+    let methods = [
+        (NVC67E_SET_PRESENT_CONTROL, present_control),
+        (NVC67E_SET_SIZE, size),
+        (
+            NVC67E_SET_STORAGE,
+            field_value(block_height, NVC67E_SET_STORAGE_BLOCK_HEIGHT_FIELD),
+        ),
+        (NVC67E_SET_PARAMS, params),
+        (
+            NVC67E_SET_PLANAR_STORAGE,
+            field_value(pitch_units, NVC67E_SET_PLANAR_STORAGE_PITCH_FIELD),
+        ),
+        (NVC67E_SET_CONTEXT_DMA_ISO, request.iso_dma.handle),
+        (NVC67E_SET_OFFSET, (request.surface_offset >> 8) as u32),
+        (NVC67E_SET_POINT_IN, 0),
+        (NVC67E_SET_SIZE_IN, size_in),
+        (NVC67E_SET_SIZE_OUT, size_out),
+        (
+            NVC67E_SET_COMPOSITION_CONTROL,
+            field_value(
+                NVC67E_SET_COMPOSITION_CONTROL_BYPASS_ENABLE,
+                NVC67E_SET_COMPOSITION_CONTROL_BYPASS_FIELD,
+            ),
+        ),
+        (NVC67E_SET_CONTEXT_DMA_SEMAPHORE, release.dma.handle),
+        (
+            NVC67E_SET_SEMAPHORE_CONTROL,
+            field_value(
+                u32::from(release.offset_dwords),
+                NVC67E_SET_SEMAPHORE_CONTROL_OFFSET_FIELD,
+            ) | field_value(
+                NVC67E_SET_SEMAPHORE_CONTROL_SKIP_ACQ_TRUE,
+                NVC67E_SET_SEMAPHORE_CONTROL_SKIP_ACQ_FIELD,
+            ) | field_value(
+                NVC67E_SET_SEMAPHORE_CONTROL_REL_MODE_WRITE,
+                NVC67E_SET_SEMAPHORE_CONTROL_REL_MODE_FIELD,
+            ),
+        ),
+        (NVC67E_SET_SEMAPHORE_RELEASE, release.value),
+        (
+            NVC67E_SET_INTERLOCK_FLAGS,
+            field_value(1, NVC67E_SET_INTERLOCK_FLAGS_INTERLOCK_WITH_CORE_FIELD),
+        ), // clc67e.h:325
+        (NVC67E_SET_WINDOW_INTERLOCK_FLAGS, 0),
+        (
+            NVC67E_UPDATE,
+            field_value(
+                NVC67E_UPDATE_RELEASE_ELV_TRUE,
+                NVC67E_UPDATE_RELEASE_ELV_FIELD,
+            ),
+        ),
+    ];
+    write_methods(&mut window, methods);
+
+    let mut core = [0u32; FLIP_CORE_DWORDS];
+    write_methods(
+        &mut core,
+        [
+            (NVC67D_SET_INTERLOCK_FLAGS, 0),
+            (
+                NVC67D_SET_WINDOW_INTERLOCK_FLAGS,
+                field_value(
+                    1,
+                    (
+                        NVC67D_SET_WINDOW_INTERLOCK_FLAGS_INTERLOCK_WITH_WINDOW0_FIELD.0
+                            + request.window,
+                        NVC67D_SET_WINDOW_INTERLOCK_FLAGS_INTERLOCK_WITH_WINDOW0_FIELD.1
+                            + request.window,
+                    ),
+                ),
+            ),
+            (
+                NVC67D_UPDATE,
+                field_value(
+                    NVC67D_UPDATE_RELEASE_ELV_TRUE,
+                    NVC67D_UPDATE_RELEASE_ELV_FIELD,
+                ),
+            ),
+        ],
+    );
+    Ok(WindowFlipStream { core, window })
+}
+
+/// Build the C67A per-head cursor-channel hotspot update documented by the
+/// open header and Nouveau's C37A cursor implementation. Cursor image address,
+/// format, and size are programmed by the C67D head methods separately.
+pub fn build_cursor_hotspot_stream(x: u16, y: u16) -> [u32; CURSOR_CHANNEL_DWORDS] {
+    [
+        evo_core::header(NVC67A_SET_CURSOR_HOT_SPOT_POINT_OUT),
+        field_value(u32::from(x), NVC67A_SET_CURSOR_HOT_SPOT_POINT_OUT_X_FIELD)
+            | field_value(u32::from(y), NVC67A_SET_CURSOR_HOT_SPOT_POINT_OUT_Y_FIELD),
+        evo_core::header(NVC67A_UPDATE),
+        field_value(
+            NVC67A_UPDATE_RELEASE_ELV_TRUE,
+            NVC67A_UPDATE_RELEASE_ELV_FIELD,
+        ),
+    ]
 }
 
 /// Caller-supplied runtime inputs that have crossed the RM/allocator boundary.
@@ -520,6 +816,11 @@ fn encode_window(
 
 fn xy(x: u16, y: u16) -> u32 {
     u32::from(x) | (u32::from(y) << 16)
+}
+
+const fn field_value(value: u32, range: (u8, u8)) -> u32 {
+    let (msb, lsb) = range;
+    (value << lsb) & ((u32::MAX >> (31 - (msb - lsb))) << lsb)
 }
 
 fn core_notifier_control(slot: NotifierSlot) -> u32 {

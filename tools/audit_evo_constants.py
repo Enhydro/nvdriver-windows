@@ -82,6 +82,9 @@ CONST_DECL_RE = re.compile(
     r"^\s*(?:pub\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*u(?:8|16|32|64)\s*=\s*([^;]+);"
 )
 SOURCE_COMMENT_RE = re.compile(r"//\s*source:(.*)$")
+HEADER_FIELD_RE = re.compile(
+    r"^\s*const\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*\(u8,\s*u8\)\s*=\s*\((\d+),\s*(\d+)\);\s*//\s*header-field:\s*([A-Za-z_][A-Za-z0-9_]*)\s*$"
+)
 MACRO_TOKEN_RE = re.compile(r"\b(NV[A-Z0-9_]+|_[A-Z0-9_]+)\b")
 
 
@@ -243,6 +246,37 @@ def audit_evo_constants(root: Optional[Path] = None, ref_root: Optional[Path] = 
         text = path.read_text(encoding="utf-8-sig", errors="replace")
         decls = extract_const_decls(text, rel)
         decl_by_line = {int(d["line"]): d for d in decls}
+
+        # R4: explicitly paired `(MSB, LSB)` field ranges. This verifies
+        # method bit positions that scalar-constant extraction cannot encode.
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            field_match = HEADER_FIELD_RE.match(line)
+            if not field_match:
+                continue
+            ours = (int(field_match.group(1)), int(field_match.group(2)))
+            macro_name = field_match.group(3)
+            info = macros.get(macro_name)
+            scan = {"file": rel, "line": lineno, "value": list(ours), "name": macro_name}
+            if info is None:
+                add(_entry("field-range", macro_name, scan, None, "unresolved", "macro not found in searched headers"))
+                continue
+            expr = str(info.get("form", ""))
+            # Header field ranges are retained as the original macro expression
+            # in `value`-less entries; reload its source line for exact parsing.
+            header_path = Path(ref) / "class" / str(info["file"]).split("/")[-1]
+            if not header_path.is_file():
+                add(_entry("field-range", macro_name, scan, info, "unresolved", "header file unavailable"))
+                continue
+            header_lines = header_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+            header_line = header_lines[int(info["line"]) - 1]
+            range_match = re.search(r"\s(\d+)\s*:\s*(\d+)\s*$", header_line)
+            if not range_match:
+                add(_entry("field-range", macro_name, scan, info, "unresolved", f"header form is {expr}"))
+            elif ours == (int(range_match.group(1)), int(range_match.group(2))):
+                add(_entry("field-range", macro_name, scan, info, "match"))
+            else:
+                add(_entry("field-range", macro_name, scan, info, "mismatch",
+                           f"ours={ours[0]}:{ours[1]} header={range_match.group(1)}:{range_match.group(2)}"))
 
         # R1: NV-macros declared as consts in our sources.
         for decl in decls:

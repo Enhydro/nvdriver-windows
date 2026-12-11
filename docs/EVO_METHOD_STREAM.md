@@ -10,6 +10,21 @@
 
 **[A]** `evo_bringup::ValidatedScanout` remains source-compatible for existing callers, but its documentation deprecates it for the from-scratch GA104 path because it lacks trained-link, verified ctxdma-map, and window-ownership fields. The typed request does not wire or authorize any KMD hardware path by itself. **[A]**
 
+## Repeated Window flips and cursor position
+
+**[A]** `build_window_flip_stream` emits an Ampere C67E X8R8G8B8 plane packet and its matching Core/Window UPDATE pair. The window packet programs present interval/begin mode, image size, block height, format, 64-byte pitch units through `SET_PLANAR_STORAGE(0)`, ISO context handle and byte offset in 256-byte units, origin/size, bypass composition, an optional-in-policy but required-in-this-builder release semaphore, Core interlock, and UPDATE. The Core batch marks the selected C67E instance in `SET_WINDOW_INTERLOCK_FLAGS` and emits Core UPDATE. Submit both PUTs without polling between them. The packet uses `SET_STORAGE.BLOCK_HEIGHT=0` plus `pitch_bytes/64` for pitch linear; block linear uses the explicitly supplied NVD block-height code 0..5 and the same documented 64-byte pitch/block count field. The block-height codes are 0=1 GOB through 5=32 GOBs (`clc67e.h:129-136`); Nouveau fills `blocks[0]=pitch/64` for tiled and `pitch[0]=0` (`dispnv50/wndw.c:304-315`), then writes that value to `SET_PLANAR_STORAGE.PITCH` (`wndwc67e.c:55-58`). **[A]**
+
+**[A]** Release semaphore encoding follows NVKMS's C6 path (`nvkms-evo3.c:3550-3564,3686-3714`): context-DMA handle, `SKIP_ACQ=TRUE` plus `REL_MODE=WRITE`, then the release value. The request requires a nonzero bound VRAM/RDWR context whose inclusive range contains the 32-bit release slot. The builder emits `UPDATE_RELEASE_ELV=TRUE` and the header-verified Core/window interlock masks. Nouveau uses the equivalent Window-channel Core interlock and Window UPDATE in `wndwc37e_update`; it does not by itself prove the stock-Windows submission policy or that the semaphore is the WDDM flip-completion contract. **[A]**
+
+**[V]** Byte-exact golden vectors cover 1920x1080 XRGB8888 pitch and block-linear surfaces, plus C67A hotspot packing. They are derived from the open header offsets/fields and the open Nouveau/NVKMS writers. **[V]**
+
+### G6-2 open questions (never guessed)
+
+- **[A]** The open-gpu-kernel-modules checkout includes `clc67a.h`, `clc67d.h`, and `clc67e.h`, but not `clc37a.h`. Nouveau has `dispnv50/cursc37a.c`, whose C37A hotspot method is represented by the available C67A `SET_CURSOR_HOT_SPOT_POINT_OUT` / UPDATE layout. Exact C37A-vs-C67A class compatibility remains unverified from these checked-in OGM headers.
+- **[A]** `build_cursor_hotspot_stream` covers only the C67A per-head hotspot/position packet. Cursor image enable/format/size/context/offset use C67D head methods (`clc67d.h:857-891`; Nouveau `headc37d.c:135-149`) and require a typed cursor allocation request plus its own golden vectors; they are not emitted by this position-only function.
+- **[A]** The Windows KMD's required ordering between Core UPDATE and Window UPDATE, whether `INTERLOCK_WITH_WIN_IMM` bit 12 is needed for its channel topology, and the WDDM fence-to-EVO release-semaphore binding are not proven by the method headers. This builder models the Core/Window interlock shape observed in Nouveau/NVKMS; no stock-Windows/GA104 runtime evidence is claimed.
+- **[A]** The scalar sema release is encodable, but actual semaphore memory ownership, producer/consumer value monotonicity, cache coherency, and exact WDDM present-completion signaling remain caller/runtime responsibilities and are not inferred by this pure builder.
+
 **[V]** The vectors use the open headers and source arithmetic. Verification is offline. [Golden vectors and differential tests](../src/nvidia/tests/evo_method_stream_diff.rs)
 
 ## [A] Open source provenance
