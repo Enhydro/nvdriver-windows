@@ -13,7 +13,7 @@ violation unless baselined. The panic-handler KeBugCheckEx
 (NVWIN_PANIC_BUGCHECK) is by-design terminal handling. Standing
 rule: never NMI/KD break-in the guest.
 
-Totals: 10 sites, 1 violations (1 baselined, 0 new, 0 stale baseline entries). break_declaration=1, bugcheck_declaration=1, bugcheck_panic_handler=1, dbgprint=6, debug_break=1.
+Totals: 8 sites, 0 violations (0 baselined, 0 new, 0 stale baseline entries). bugcheck_declaration=1, bugcheck_panic_handler=1, dbgprint=6.
 
 | File:line | Fn | Kind | Detail | Reachable | Gates | IRQL | Verdict |
 |---|---|---|---|---|---|---|---|
@@ -22,12 +22,10 @@ Totals: 10 sites, 1 violations (1 baselined, 0 new, 0 stale baseline entries). b
 | `kernel-wddm/src/dxgk.rs:1858` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
 | `kernel-wddm/src/dxgk.rs:1882` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
 | `kernel-wddm/src/dxgk.rs:2154` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
-| `kernel-wddm/src/dxgk.rs:3891` | `dxgk_ddi_query_adapter_info` | debug_break | DbgBreakPoint | yes | debugger-present-check, poll-counter | - | reachable_break_emission |
-| `kernel-wddm/src/dxgk.rs:3949` | `dxgk_ddi_query_adapter_info` | dbgprint | DbgPrintEx | yes | debugger-present-check, poll-counter | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:3950` | `dxgk_ddi_query_adapter_info` | dbgprint | DbgPrintEx | yes | poll-counter | - | passive_ok |
 | `kernel-wddm/src/lib.rs:38` | `kernel_panic` | bugcheck_panic_handler | NVWIN_PANIC_BUGCHECK | no | - | - | by_design_panic_handler |
 | `kernel-wddm/src/nt.rs:438` | `KeBugCheckEx` | bugcheck_declaration | KeBugCheckEx | no | - | - | declaration_only |
-| `kernel-wddm/src/nt.rs:523` | `DbgBreakPoint` | break_declaration | DbgBreakPoint | yes | - | - | declaration_only |
 
 ## Violations
 
-- `kernel-wddm/src/dxgk.rs:3891` `dxgk_ddi_query_adapter_info` [debug_break] DbgBreakPoint — `if n == 12 && unsafe { crate::nt::KdRefreshDebuggerNotPresent() } == 0 {`
+- none

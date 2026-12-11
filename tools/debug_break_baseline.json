@@ -1,11 +1,4 @@
 {
-  "gaps": [
-    {
-      "detail": "DbgBreakPoint",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "fn": "dxgk_ddi_query_adapter_info",
-      "kind": "debug_break"
-    }
-  ],
+  "gaps": [],
   "version": 1
 }
