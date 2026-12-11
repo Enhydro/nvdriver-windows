@@ -308,6 +308,111 @@ pub const fn can_issue_at_code(kind: StepKind, gate_code: u8) -> bool {
     }
 }
 
+/// Gate-5 split (G5-3c, decision for review finding X6): **5a** is the
+/// RM-only link bring-up a driver client may issue without any EVO
+/// channel work — SOR assignment, sink power via AUXCH, the NOTIFY_LT
+/// bracket, DP_CTRL source training, DP_CONFIG_STREAM, post-LT adjust,
+/// link-config verify, and their undos. **5b** is the modeset envelope
+/// around it (audio, SOR flush, serializer main-link power, OD packets,
+/// monitor power, FEC switch, supervisor disarm, remaining undos) that
+/// belongs with EVO head setup / the pushbuffer kick owned elsewhere.
+/// Tier codes deliberately do NOT alias `Gate` codes (1/4/5) or hw_gate
+/// kick slots (X6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GateTier {
+    /// Allocations + read-only preconditions (also gate-1 eligible).
+    PreGate5,
+    /// RM-only link bring-up (no EVO alloc/kick/UPDATE step exists here).
+    Gate5aRm,
+    /// Modeset envelope belonging with EVO head setup (gate 5b).
+    Gate5bModeset,
+}
+
+impl GateTier {
+    /// Non-aliasing tier codes (never 0,1,4,5 — see X6).
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::PreGate5 => 0x50,
+            Self::Gate5aRm => 0x5a,
+            Self::Gate5bModeset => 0x5b,
+        }
+    }
+}
+
+/// Tier of a step kind (exhaustive; adding a kind forces a decision).
+pub const fn gate_tier(kind: StepKind) -> GateTier {
+    match kind {
+        StepKind::AllocDisplayCommon
+        | StepKind::AllocNvc670Display
+        | StepKind::GetNumHeads
+        | StepKind::GetSupported
+        | StepKind::GetAllHeadMask
+        | StepKind::DfpGetInfo
+        | StepKind::GetLinkConfigBaseline
+        | StepKind::GetActive => GateTier::PreGate5,
+        StepKind::AssignSor
+        | StepKind::AuxSinkPowerD0
+        | StepKind::NotifyLtStart
+        | StepKind::NotifyLtEnd
+        | StepKind::DpCtrlTrain
+        | StepKind::AuxPostLtAdjust
+        | StepKind::DpConfigStream
+        | StepKind::VerifyLinkConfig
+        | StepKind::RbDpCtrlDisableLinkConfig
+        | StepKind::RbDpConfigStreamDisable
+        | StepKind::RbAuxSinkPowerD3 => GateTier::Gate5aRm,
+        StepKind::DpAudioMuteEnable
+        | StepKind::DfpAudioDisable
+        | StepKind::SorFlushEnter
+        | StepKind::SorFlushExit
+        | StepKind::MainLinkPowerDown
+        | StepKind::MainLinkPowerUp
+        | StepKind::ConfigureFec
+        | StepKind::OdPacketGcpAvMuteEnable
+        | StepKind::OdPacketAviEnable
+        | StepKind::OdPacketGcpAvMuteDisable
+        | StepKind::MonitorPowerOn
+        | StepKind::DisarmLightweightSupervisor
+        | StepKind::RbOdPacketDisable
+        | StepKind::RbMonitorPowerOff
+        | StepKind::RbMainLinkPowerDown
+        | StepKind::RbSorFlushExit => GateTier::Gate5bModeset,
+    }
+}
+
+/// True iff `kind` is a gate-5a RM-only step (never an EVO envelope step).
+pub const fn is_gate5a_rm_step(kind: StepKind) -> bool {
+    matches!(gate_tier(kind), GateTier::Gate5aRm)
+}
+
+/// True iff `kind` belongs to the gate-5b modeset envelope.
+pub const fn is_gate5b_modeset_step(kind: StepKind) -> bool {
+    matches!(gate_tier(kind), GateTier::Gate5bModeset)
+}
+
+/// Optional planner switches (G5-3c, additive). Defaults preserve the
+/// pre-existing plan byte-for-byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SequenceOptions {
+    /// Emit the serializer-path MAIN_LINK_POWER_DOWN/UP bracket.
+    /// **Non-default for new wiring**: under GSP-RM, nouveau trains via
+    /// DP_CTRL only with no MAIN_LINK_CTRL call (`r535_dp_train_target`),
+    /// i.e. RM powers the transmitter inside DP_CTRL (OQ-2). Default
+    /// `true` only pins the historical serializer-derived plan; KMD
+    /// wiring for gate 5a should pass `false`.
+    pub serializer_main_link_power: bool,
+}
+
+impl SequenceOptions {
+    pub const DEFAULT: Self = Self {
+        serializer_main_link_power: true,
+    };
+    /// GSP-RM path per OQ-2: no explicit main-link power bracket.
+    pub const GSP_RM: Self = Self {
+        serializer_main_link_power: false,
+    };
+}
+
 fn put_u32(out: &mut [u8], off: usize, v: u32) {
     if let Some(s) = out.get_mut(off..off.saturating_add(4)) {
         s.copy_from_slice(&v.to_le_bytes());
@@ -1053,6 +1158,17 @@ const fn popcount32(mut v: u32) -> u32 {
 /// - LWSV disarm: a full modeset never arms; explicit disarm after every
 ///   modeset is recommended (`ctrl0073system.h:1585-1592`).
 pub fn plan_sequence(inp: &SequenceInputs) -> Result<Plan, PlanError> {
+    plan_sequence_with_options(inp, &SequenceOptions::DEFAULT)
+}
+
+/// [`plan_sequence`] with explicit options. With
+/// [`SequenceOptions::DEFAULT`] the result is identical to
+/// `plan_sequence` (pinned by test); with `serializer_main_link_power`
+/// off the two MAIN_LINK_CTRL steps are omitted (OQ-2 GSP-RM path).
+pub fn plan_sequence_with_options(
+    inp: &SequenceInputs,
+    opts: &SequenceOptions,
+) -> Result<Plan, PlanError> {
     if popcount32(inp.display_id) != 1 {
         return Err(PlanError::DisplayIdNotSingleBit);
     }
@@ -1112,7 +1228,9 @@ pub fn plan_sequence(inp: &SequenceInputs) -> Result<Plan, PlanError> {
         )?;
     }
     p.push(StepKind::NotifyLtStart, 1, 0)?;
-    p.push(StepKind::MainLinkPowerDown, MAIN_LINK_POWER_DOWN, 0)?;
+    if opts.serializer_main_link_power {
+        p.push(StepKind::MainLinkPowerDown, MAIN_LINK_POWER_DOWN, 0)?;
+    }
     p.push(
         StepKind::OdPacketGcpAvMuteEnable,
         OD_GCP_PACKET_SIZE,
@@ -1129,7 +1247,9 @@ pub fn plan_sequence(inp: &SequenceInputs) -> Result<Plan, PlanError> {
     if inp.head_active {
         p.push(StepKind::SorFlushExit, inp.sor_number, 1 << inp.head_idx)?;
     }
-    p.push(StepKind::MainLinkPowerUp, MAIN_LINK_POWER_UP, 0)?;
+    if opts.serializer_main_link_power {
+        p.push(StepKind::MainLinkPowerUp, MAIN_LINK_POWER_UP, 0)?;
+    }
     if inp.fec_requested {
         p.push(StepKind::ConfigureFec, 1, 0)?;
     }
@@ -2030,6 +2150,99 @@ mod tests {
         let rbk = rollback_plan(&plan, &done);
         assert_eq!(rbk.steps[0].kind, StepKind::RbDpConfigStreamDisable);
         assert_eq!(rbk.steps[0].cmd(), CMD_DP_CONFIG_STREAM);
+    }
+
+    #[test]
+    fn gate_tier_classification_and_aliasing() {
+        // 5a membership (ticket list + bracket/AUXCH/undos).
+        for k in [
+            StepKind::AssignSor,
+            StepKind::DpCtrlTrain,
+            StepKind::DpConfigStream,
+            StepKind::VerifyLinkConfig,
+            StepKind::RbDpCtrlDisableLinkConfig,
+            StepKind::RbDpConfigStreamDisable,
+        ] {
+            assert!(is_gate5a_rm_step(k), "{k:?} must be 5a");
+        }
+        // No 5a step is an EVO-envelope step: no flush, audio, OD packet,
+        // monitor power, FEC switch, supervisor or serializer power kind.
+        for k in ALL_KINDS {
+            if is_gate5a_rm_step(k) {
+                assert_ne!(step_cmd(k), CMD_SET_SOR_FLUSH_MODE, "{k:?}");
+                assert!(
+                    !matches!(
+                        k,
+                        StepKind::DpAudioMuteEnable
+                            | StepKind::DfpAudioDisable
+                            | StepKind::SorFlushEnter
+                            | StepKind::SorFlushExit
+                            | StepKind::MainLinkPowerDown
+                            | StepKind::MainLinkPowerUp
+                            | StepKind::ConfigureFec
+                            | StepKind::OdPacketGcpAvMuteEnable
+                            | StepKind::OdPacketAviEnable
+                            | StepKind::OdPacketGcpAvMuteDisable
+                            | StepKind::MonitorPowerOn
+                            | StepKind::DisarmLightweightSupervisor
+                    ),
+                    "{k:?} is EVO-envelope, must not be 5a"
+                );
+                // 5a mutating steps are gate-5; VerifyLinkConfig is the
+                // RO readback (gate-1 control used in 5a context).
+                assert!(
+                    min_gate(k) == Gate::Gate5 || k == StepKind::VerifyLinkConfig,
+                    "{k:?}"
+                );
+            }
+            // Tier codes never alias Gate/hw_gate numbers (X6).
+            let c = gate_tier(k).code();
+            assert!(
+                c != 0 && c != 1 && c != 4 && c != 5,
+                "tier code {c} aliases"
+            );
+        }
+        assert_eq!(GateTier::Gate5aRm.code(), 0x5a);
+        assert_eq!(GateTier::Gate5bModeset.code(), 0x5b);
+        // Serializer main-link power is 5b envelope (OQ-2), not 5a RM train.
+        assert!(is_gate5b_modeset_step(StepKind::MainLinkPowerDown));
+        assert!(is_gate5b_modeset_step(StepKind::MainLinkPowerUp));
+        // Happy plan: every 5a step appears in train order, 5b after/around.
+        let plan = plan_sequence(&good_inputs()).unwrap();
+        let a = plan.index_of(StepKind::AssignSor).unwrap();
+        let d = plan.index_of(StepKind::DpCtrlTrain).unwrap();
+        let c = plan.index_of(StepKind::DpConfigStream).unwrap();
+        let v = plan.index_of(StepKind::VerifyLinkConfig).unwrap();
+        assert!(a < d && d < c && c < v);
+    }
+
+    #[test]
+    fn serializer_main_link_power_is_optional_default_pinned() {
+        let inp = good_inputs();
+        let default = plan_sequence(&inp).unwrap();
+        // Default plan pinned: identical via options API, contains both
+        // serializer power steps (historical behavior).
+        assert_eq!(
+            default,
+            plan_sequence_with_options(&inp, &SequenceOptions::DEFAULT).unwrap()
+        );
+        assert!(default.index_of(StepKind::MainLinkPowerDown).is_some());
+        assert!(default.index_of(StepKind::MainLinkPowerUp).is_some());
+        // GSP-RM path (OQ-2): exactly those two steps drop out.
+        let gsp = plan_sequence_with_options(&inp, &SequenceOptions::GSP_RM).unwrap();
+        assert_eq!(gsp.len, default.len - 2);
+        assert!(gsp.index_of(StepKind::MainLinkPowerDown).is_none());
+        assert!(gsp.index_of(StepKind::MainLinkPowerUp).is_none());
+        assert!(gsp.index_of(StepKind::DpCtrlTrain).is_some());
+        // Rollback of the GSP-RM plan never emits main-link undo.
+        let mut done = [false; MAX_STEPS];
+        for slot in done.iter_mut().take(gsp.len) {
+            *slot = true;
+        }
+        let rb = rollback_plan(&gsp, &done);
+        for s in rb.steps.iter().take(rb.len) {
+            assert_ne!(s.kind, StepKind::RbMainLinkPowerDown);
+        }
     }
 
     #[test]

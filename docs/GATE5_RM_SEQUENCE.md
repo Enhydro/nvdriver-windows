@@ -84,6 +84,12 @@ Rollback additions: `NOTIFY_LT` end is re-issued if start completed without end;
 
 Reverse order over exactly the completed mutating prefix (`rollback_plan`): DP_CTRL disable-link-config (cmd bit 31) → OD packet transmission disable (`SET_OD_PACKET` with ENABLE=0; `SET_OD_PACKET_CTRL 0x730289` is HDMI-only in open nvkms, `nvkms-evo1.c:251`, and excluded) → main-link power-down → monitor power off → SOR flush exit. Audio stays disabled and the SOR assignment stays in place (no unassign exists); display objects are left to normal KMD teardown (free handle order: NVC670 before NV04_DISPLAY_COMMON). Rollback steps are themselves gate-5 mutating.
 
+## Gate 5a / 5b split (X6 decision, G5-3c)
+
+**[A]** Decision recorded as code: `GateTier { PreGate5, Gate5aRm, Gate5bModeset }` + `gate_tier()` over `StepKind` (exhaustive match — adding a kind forces a tier decision). **Gate5a (RM-only)** = ASSIGN_SOR, AUX sink-power/post-LT (DP_AUXCH_CTRL sink config), NOTIFY_LT bracket, DP_CTRL train, DP_CONFIG_STREAM, verify readback, and their undos — no EVO alloc/kick/UPDATE step and no modeset-envelope kind (flush/audio/OD/monitor/FEC/LWSV/serializer-power) is classified 5a (unit-tested over all kinds). **Gate5b (modeset envelope)** = everything else mutating, issued with EVO head setup owned by `evo_bringup`/`scanout_plan`. Tier codes are `0x50/0x5a/0x5b`, deliberately never aliasing `Gate` codes (1/4/5) or hw_gate kick slots — the X6 aliasing hazard is removed by construction for this model's vocabulary. (`VerifyLinkConfig` is a gate-1 read-only control used in 5a context.)
+
+OQ-2 decision in code: the serializer MAIN_LINK_POWER_DOWN/UP bracket is now behind `SequenceOptions::serializer_main_link_power`. `plan_sequence` (DEFAULT) still emits it — pinned byte-identical by test for additive compatibility — while `SequenceOptions::GSP_RM` omits exactly those two steps, matching nouveau's GSP-RM DP_CTRL-only training. New KMD wiring should use `plan_sequence_with_options(.., &SequenceOptions::GSP_RM)`.
+
 ## Gate discipline
 
 **[V]** Every mutating step has `min_gate == Gate5`; read-only/alloc steps are gate-1 eligible; **no step is gate-4a** (gate 4a is AUX-only, owned by `dp_train_sequence`). `can_issue_at_code` denies unknown codes (0,2,3,≥6). `hw_gate::evaluate_gate` is deny-by-default (no opt-in ⇒ `Deny(NoOptIn)` even at slot 5), and an allowed hw_gate slot 4 still issues no mutating step — both facts are unit-tested.
