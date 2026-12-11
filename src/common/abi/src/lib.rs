@@ -6,6 +6,7 @@
 
 pub mod escape_params;
 pub mod le;
+pub mod rm_display_ctrl;
 pub mod rpc_reply;
 pub mod umd_submit;
 pub mod user_range;
