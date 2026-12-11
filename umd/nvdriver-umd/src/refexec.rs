@@ -8,10 +8,10 @@
 use crate::cmdstream::{
     for_each, replay, StreamError, REC_BIND_CB, REC_BIND_IB, REC_BIND_SHADER, REC_BIND_SRV,
     REC_BLEND_CONST, REC_BLEND_STATE, REC_CLEAR_DSV, REC_CLEAR_RTV, REC_CLEAR_STENCIL,
-    REC_COPY_SUBRESOURCE, REC_CULL_STATE, REC_DEPTH_STATE, REC_DRAW, REC_DRAW_INDEXED,
-    REC_DRAW_INDEXED_TOPO, REC_FF_VERTICES, REC_INDEX_DATA, REC_PRIM_DEPTH, REC_SAMPLER_SLOT,
-    REC_SCISSOR_RECT, REC_SHADER_RESOURCE_SLOT, REC_STENCIL_STATE, REC_UPDATE_SUBRESOURCE,
-    REC_UV_VERTICES,
+    REC_COPY_SUBRESOURCE, REC_CULL_STATE, REC_DEPTH_BIAS, REC_DEPTH_STATE, REC_DRAW,
+    REC_DRAW_INDEXED, REC_DRAW_INDEXED_INSTANCED, REC_DRAW_INDEXED_TOPO, REC_DRAW_INSTANCED,
+    REC_FF_VERTICES, REC_INDEX_DATA, REC_PRIM_DEPTH, REC_SAMPLER_SLOT, REC_SCISSOR_RECT,
+    REC_SHADER_RESOURCE_SLOT, REC_STENCIL_STATE, REC_UPDATE_SUBRESOURCE, REC_UV_VERTICES,
 };
 use crate::state::PipelineTracker;
 use crate::surface::{clear, copy_rect_same, Format, Rect, Surface, SurfaceDesc, SurfaceError};
@@ -148,6 +148,44 @@ fn execute_inner<'a>(
             REC_SCISSOR_RECT => pipe.set_scissor_rect(payload),
             REC_BLEND_CONST => pipe.set_blend_const(payload),
             REC_BIND_IB => bind_ib(payload, &mut ib_bind),
+            REC_DEPTH_BIAS => pipe.set_depth_bias(payload),
+            REC_DRAW_INSTANCED => draw_instanced(
+                &tracker,
+                color,
+                depth.as_deref_mut(),
+                texture,
+                scratch,
+                &mut pipe,
+                vert_count,
+                stride,
+                rgba,
+                payload,
+                &vs_bind,
+                &ps_bind,
+                &cb_bind,
+                &srv_on,
+                &samp,
+                shaders.as_deref_mut(),
+            ),
+            REC_DRAW_INDEXED_INSTANCED => draw_indexed_instanced(
+                &tracker,
+                color,
+                depth.as_deref_mut(),
+                texture,
+                scratch,
+                &mut pipe,
+                vert_count,
+                stride,
+                rgba,
+                payload,
+                &ib_bind,
+                &vs_bind,
+                &ps_bind,
+                &cb_bind,
+                &srv_on,
+                &samp,
+                shaders.as_deref_mut(),
+            ),
             REC_DRAW_INDEXED_TOPO => draw_indexed_topo(
                 &tracker,
                 color,
@@ -360,6 +398,135 @@ fn bind_shader(payload: &[u8], vs: &mut StageBind, ps: &mut StageBind) -> Result
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_instanced<'a>(
+    tracker: &PipelineTracker,
+    color: &mut Surface<'a>,
+    depth: Option<&mut [u8]>,
+    texture: Option<&Surface<'a>>,
+    scratch: &[f32],
+    pipe: &mut Pipe,
+    vert_count: u16,
+    stride: u16,
+    rgba: [u8; 4],
+    payload: &[u8],
+    vs_bind: &StageBind,
+    ps_bind: &StageBind,
+    cb_bind: &[CbBind; 4],
+    srv_on: &[bool; 4],
+    samp: &[SampSlot; 4],
+    shaders: Option<&mut ShaderMem<'a>>,
+) -> Result<(), ExecError> {
+    if payload.len() != 16 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let vertices = read_u32(payload, 0);
+    let instances = read_u32(payload, 4);
+    let start_vertex = read_u32(payload, 8);
+    let start_instance = read_u32(payload, 12);
+    if instances == 0 || instances > 64 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let mut draw = [0u8; 8];
+    draw[..4].copy_from_slice(&vertices.to_le_bytes());
+    draw[4..].copy_from_slice(&start_vertex.to_le_bytes());
+    let mut depth = depth;
+    let mut shaders = shaders;
+    let result = (|| {
+        for index in 0..instances {
+            pipe.instance_id = start_instance.checked_add(index).ok_or(ExecError::Shader)?;
+            dispatch_draw(
+                tracker,
+                color,
+                depth.as_deref_mut(),
+                texture,
+                scratch,
+                &[],
+                pipe,
+                vert_count,
+                stride,
+                rgba,
+                &draw,
+                false,
+                vs_bind,
+                ps_bind,
+                cb_bind,
+                srv_on,
+                samp,
+                shaders.as_deref_mut(),
+            )?;
+        }
+        Ok(())
+    })();
+    pipe.instance_id = 0;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_indexed_instanced<'a>(
+    tracker: &PipelineTracker,
+    color: &mut Surface<'a>,
+    depth: Option<&mut [u8]>,
+    texture: Option<&Surface<'a>>,
+    scratch: &[f32],
+    pipe: &mut Pipe,
+    vert_count: u16,
+    stride: u16,
+    rgba: [u8; 4],
+    payload: &[u8],
+    ib: &IbBind,
+    vs_bind: &StageBind,
+    ps_bind: &StageBind,
+    cb_bind: &[CbBind; 4],
+    srv_on: &[bool; 4],
+    samp: &[SampSlot; 4],
+    shaders: Option<&mut ShaderMem<'a>>,
+) -> Result<(), ExecError> {
+    if payload.len() != 24 {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let instances = read_u32(payload, 4);
+    let topo = payload[20];
+    if instances == 0 || instances > 64 || !matches!(topo, 4 | 5) {
+        return Err(ExecError::Stream(StreamError::Corrupt));
+    }
+    let mut inner = [0u8; 16];
+    inner[..4].copy_from_slice(&read_u32(payload, 0).to_le_bytes());
+    inner[4..8].copy_from_slice(&read_u32(payload, 8).to_le_bytes());
+    inner[8..12].copy_from_slice(&read_i32(payload, 12).to_le_bytes());
+    inner[12..16].copy_from_slice(&u32::from(topo).to_le_bytes());
+    let start_instance = read_u32(payload, 16);
+    let mut depth = depth;
+    let mut shaders = shaders;
+    let result = (|| {
+        for index in 0..instances {
+            pipe.instance_id = start_instance.checked_add(index).ok_or(ExecError::Shader)?;
+            draw_indexed_topo(
+                tracker,
+                color,
+                depth.as_deref_mut(),
+                texture,
+                scratch,
+                pipe,
+                vert_count,
+                stride,
+                rgba,
+                &inner,
+                ib,
+                vs_bind,
+                ps_bind,
+                cb_bind,
+                srv_on,
+                samp,
+                shaders.as_deref_mut(),
+            )?;
+        }
+        Ok(())
+    })();
+    pipe.instance_id = 0;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_indexed_topo<'a>(
     tracker: &PipelineTracker,
     color: &mut Surface<'a>,
@@ -507,7 +674,16 @@ fn dispatch_draw<'a>(
             return Err(ExecError::Shader);
         };
         let cb = cb_views(mem.blob, cb_bind)?;
-        let ps_n = link_shaders(mem, vs_bind, ps_bind, scratch, vert_count, stride, cb)?;
+        let ps_n = link_shaders(
+            mem,
+            vs_bind,
+            ps_bind,
+            scratch,
+            vert_count,
+            stride,
+            cb,
+            pipe.instance_id,
+        )?;
         let mut textures = mem.tex;
         let mut tex_on = *srv_on;
         if !tex_on[0] {
@@ -574,6 +750,7 @@ fn dispatch_draw<'a>(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn link_shaders(
     mem: &mut ShaderMem<'_>,
     vs: &StageBind,
@@ -582,6 +759,7 @@ fn link_shaders(
     count: u16,
     stride: u16,
     cb: [&[u8]; 4],
+    instance_id: u32,
 ) -> Result<usize, ExecError> {
     let need = (count as usize).saturating_mul(VARYINGS);
     if mem.vs_out.len() < need {
@@ -600,6 +778,7 @@ fn link_shaders(
                 mem.vs_out,
                 vs.budget,
                 cb,
+                instance_id,
             )?;
         }
     } else {
@@ -653,6 +832,7 @@ fn run_vs(
     vs_out: &mut [[f32; 4]],
     budget: u32,
     cb: [&[u8]; 4],
+    instance_id: u32,
 ) -> Result<(), ExecError> {
     let mut v = [[0f32; 4]; VARYINGS];
     let mut r = [[0f32; 4]; 8];
@@ -667,6 +847,7 @@ fn run_vs(
         v[1][1] = scratch.get(at.saturating_add(3)).copied().unwrap_or(0.0);
         v[1][3] = 1.0;
     }
+    v[2][0] = instance_id as f32;
     let mut files = crate::shader_vm::Files {
         r: &mut r,
         v: &mut v,
@@ -818,6 +999,10 @@ struct Pipe {
     sc_right: i32,
     sc_bottom: i32,
     blend_const: [f32; 4],
+    instance_id: u32,
+    depth_bias: i32,
+    depth_slope: f32,
+    depth_clamp: f32,
 }
 
 impl Default for Pipe {
@@ -852,6 +1037,10 @@ impl Default for Pipe {
             sc_right: 0,
             sc_bottom: 0,
             blend_const: [1.0, 1.0, 1.0, 1.0],
+            instance_id: 0,
+            depth_bias: 0,
+            depth_slope: 0.0,
+            depth_clamp: 0.0,
         }
     }
 }
@@ -916,6 +1105,21 @@ impl Pipe {
             return Err(ExecError::Stream(StreamError::Corrupt));
         }
         self.prim_z = read_f32(payload, 0);
+        Ok(())
+    }
+
+    fn set_depth_bias(&mut self, payload: &[u8]) -> Result<(), ExecError> {
+        if payload.len() != 12 {
+            return Err(ExecError::Stream(StreamError::Corrupt));
+        }
+        let slope = read_f32(payload, 4);
+        let clamp = read_f32(payload, 8);
+        if !slope.is_finite() || !clamp.is_finite() || !(0.0..=1.0).contains(&clamp) {
+            return Err(ExecError::Stream(StreamError::Corrupt));
+        }
+        self.depth_bias = read_i32(payload, 0);
+        self.depth_slope = slope;
+        self.depth_clamp = clamp;
         Ok(())
     }
 
@@ -1741,15 +1945,15 @@ fn coverage_pass(depth: Option<&mut [u8]>, width: u32, x: u32, y: u32, pipe: &Pi
         return false;
     }
     let depth_ok = if pipe.depth_on {
-        if !pipe.prim_z.is_finite() {
-            false
-        } else {
+        if let Some(z) = depth_sample(pipe) {
             let old = decode_depth(pipe.depth_fmt, slot);
-            let pass = cmp_depth(pipe.depth_func, pipe.prim_z, old);
+            let pass = cmp_depth(pipe.depth_func, z, old);
             if pass && pipe.depth_write {
-                encode_depth(pipe.depth_fmt, slot, pipe.prim_z);
+                encode_depth(pipe.depth_fmt, slot, z);
             }
             pass
+        } else {
+            false
         }
     } else {
         true
@@ -1799,9 +2003,9 @@ fn depth_pass(depth: Option<&mut [u8]>, width: u32, x: u32, y: u32, pipe: &Pipe)
     if !pipe.depth_on {
         return true;
     }
-    if !pipe.prim_z.is_finite() {
+    let Some(z) = depth_sample(pipe) else {
         return false;
-    }
+    };
     let Some(buf) = depth else {
         return false;
     };
@@ -1814,11 +2018,39 @@ fn depth_pass(depth: Option<&mut [u8]>, width: u32, x: u32, y: u32, pipe: &Pipe)
         return false;
     };
     let old = decode_depth(pipe.depth_fmt, slot);
-    let pass = cmp_depth(pipe.depth_func, pipe.prim_z, old);
+    let pass = cmp_depth(pipe.depth_func, z, old);
     if pass && pipe.depth_write {
-        encode_depth(pipe.depth_fmt, slot, pipe.prim_z);
+        encode_depth(pipe.depth_fmt, slot, z);
     }
     pass
+}
+
+fn depth_sample(pipe: &Pipe) -> Option<f32> {
+    if !pipe.prim_z.is_finite() {
+        return None;
+    }
+    let units = (pipe.depth_bias as f32) * (1.0 / 16_777_216.0);
+    let slope = if pipe.depth_slope.is_finite() {
+        pipe.depth_slope
+    } else {
+        0.0
+    };
+    let mut offset = units + slope;
+    if !offset.is_finite() {
+        return None;
+    }
+    let limit = if pipe.depth_clamp.is_finite() {
+        pipe.depth_clamp.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    offset = offset.clamp(-limit, limit);
+    let z = pipe.prim_z + offset;
+    if z.is_finite() {
+        Some(z.clamp(0.0, 1.0))
+    } else {
+        None
+    }
 }
 
 fn cmp_depth(func: u8, new: f32, old: f32) -> bool {
@@ -3450,6 +3682,162 @@ mod tests {
         misaligned[8..12].copy_from_slice(&3u32.to_le_bytes());
         let mut stream = CmdStream::<64>::new();
         assert!(stream.push(REC_BIND_IB, &misaligned).is_ok());
+        assert!(replay(stream.bytes(), &mut PipelineTracker::new()).is_err());
+    }
+
+    fn translating_shaders() -> ([u8; 768], u32) {
+        use crate::dxbc::asm::Prog;
+        use crate::dxbc::{KIND_INPUT, KIND_OUTPUT, OP_ADD, OP_MOV, OP_RET};
+        let mut vs = Prog::vs40();
+        vs.dcl_in(0);
+        vs.dcl_in(2);
+        vs.dcl_out(0);
+        vs.dcl_out(1);
+        let start = vs.begin(OP_ADD as u32);
+        vs.dst(KIND_OUTPUT as u32, 0);
+        vs.src(KIND_INPUT as u32, 0);
+        vs.src(KIND_INPUT as u32, 2);
+        vs.end(start);
+        let start = vs.begin(OP_MOV as u32);
+        vs.dst(KIND_OUTPUT as u32, 1);
+        vs.imm_f([1.0, 0.0, 0.0, 1.0]);
+        vs.end(start);
+        let start = vs.begin(OP_MOV as u32);
+        vs.dst_mask(KIND_OUTPUT as u32, 1, 0x2);
+        vs.src_swizzle(KIND_INPUT as u32, 2, 0);
+        vs.end(start);
+        let start = vs.begin(OP_RET as u32);
+        vs.end(start);
+        let mut ps = Prog::ps40();
+        ps.dcl_ps(1);
+        ps.dcl_out(0);
+        let start = ps.begin(OP_MOV as u32);
+        ps.dst(KIND_OUTPUT as u32, 0);
+        ps.src(KIND_INPUT as u32, 1);
+        ps.end(start);
+        let start = ps.begin(OP_RET as u32);
+        ps.end(start);
+        let blob = shader_pair(&mut vs, &mut ps);
+        let vs_n = {
+            let mut tmp = [0u8; 384];
+            vs.container(&mut tmp) as u32
+        };
+        (blob, vs_n)
+    }
+
+    #[test]
+    fn instanced_quads_and_depth_bias() {
+        let (blob, vs_n) = translating_shaders();
+        let mut stream = CmdStream::<512>::new();
+        push_clear(&mut stream, 1, [0, 0, 255, 255], 2, 2);
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        bind_shader(&mut stream, 0, 64, 0, vs_n);
+        bind_shader(
+            &mut stream,
+            1,
+            64,
+            vs_n,
+            (blob.len() - vs_n as usize) as u32,
+        );
+        push_positions(&mut stream, &[-1.0, 1.0, 0.0, 1.0, -1.0, 0.0]);
+        let mut draw = [0u8; 16];
+        draw[..4].copy_from_slice(&3u32.to_le_bytes());
+        draw[4..8].copy_from_slice(&2u32.to_le_bytes());
+        stream.push(REC_DRAW_INSTANCED, &draw).unwrap();
+        let raw = paint_shader(&stream, &blob, None, &mut []).unwrap();
+        assert_eq!(pixel(&raw, 0, 0, 8), [255, 0, 0, 255]);
+        assert_eq!(pixel(&raw, 1, 0, 8), [255, 255, 0, 255]);
+        assert_eq!(pixel(&raw, 0, 1, 8), [0, 0, 255, 255]);
+        assert_eq!(pixel(&raw, 1, 1, 8), [0, 0, 255, 255]);
+
+        let mut indexed = blob;
+        indexed[512..514].copy_from_slice(&0u16.to_le_bytes());
+        indexed[514..516].copy_from_slice(&1u16.to_le_bytes());
+        indexed[516..518].copy_from_slice(&2u16.to_le_bytes());
+        let mut ib = [0u8; 12];
+        ib[..2].copy_from_slice(&57u16.to_le_bytes());
+        ib[4..8].copy_from_slice(&512u32.to_le_bytes());
+        ib[8..12].copy_from_slice(&6u32.to_le_bytes());
+        let mut topo = [0u8; 24];
+        topo[..4].copy_from_slice(&3u32.to_le_bytes());
+        topo[4..8].copy_from_slice(&2u32.to_le_bytes());
+        topo[20] = 4;
+        let mut stream = CmdStream::<512>::new();
+        push_clear(&mut stream, 1, [0, 0, 255, 255], 2, 2);
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        bind_shader(&mut stream, 0, 64, 0, vs_n);
+        bind_shader(
+            &mut stream,
+            1,
+            64,
+            vs_n,
+            (blob.len() - vs_n as usize) as u32,
+        );
+        push_positions(&mut stream, &[-1.0, 1.0, 0.0, 1.0, -1.0, 0.0]);
+        stream.push(REC_BIND_IB, &ib).unwrap();
+        stream.push(REC_DRAW_INDEXED_INSTANCED, &topo).unwrap();
+        let raw = paint_shader(&stream, &indexed, None, &mut []).unwrap();
+        assert_eq!(pixel(&raw, 0, 0, 8), [255, 0, 0, 255]);
+        assert_eq!(pixel(&raw, 1, 0, 8), [255, 255, 0, 255]);
+
+        topo[12..16].copy_from_slice(&(-1i32).to_le_bytes());
+        let mut stream = CmdStream::<512>::new();
+        push_positions(&mut stream, &[-1.0, 1.0, 0.0, 1.0, -1.0, 0.0]);
+        stream.push(REC_BIND_IB, &ib).unwrap();
+        stream.push(REC_DRAW_INDEXED_INSTANCED, &topo).unwrap();
+        assert_eq!(
+            paint_shader(&stream, &indexed, None, &mut []),
+            Err(ExecError::Shader)
+        );
+
+        draw[4..8].copy_from_slice(&0u32.to_le_bytes());
+        let mut stream = CmdStream::<64>::new();
+        assert!(stream.push(REC_DRAW_INSTANCED, &draw).is_ok());
+        assert!(replay(stream.bytes(), &mut PipelineTracker::new()).is_err());
+        draw[4..8].copy_from_slice(&65u32.to_le_bytes());
+        let mut stream = CmdStream::<64>::new();
+        assert!(stream.push(REC_DRAW_INSTANCED, &draw).is_ok());
+        assert!(replay(stream.bytes(), &mut PipelineTracker::new()).is_err());
+        topo[4..8].copy_from_slice(&2u32.to_le_bytes());
+        topo[12..16].copy_from_slice(&0i32.to_le_bytes());
+        topo[20] = 9;
+        let mut stream = CmdStream::<64>::new();
+        assert!(stream.push(REC_DRAW_INDEXED_INSTANCED, &topo).is_ok());
+        assert!(replay(stream.bytes(), &mut PipelineTracker::new()).is_err());
+
+        let mut color = [0u8; 16];
+        let mut surface = bind(2, 2, 8, Format::R8G8B8A8, &mut color).unwrap();
+        let mut depth = [0u8; 16];
+        let mut stream = CmdStream::<512>::new();
+        push_bytes(
+            &mut stream,
+            crate::cmdstream::REC_DEPTH_STATE,
+            &[1, 1, 2, 1],
+        );
+        let mut clear = [0u8; 20];
+        clear[8..12].copy_from_slice(&2u32.to_le_bytes());
+        clear[12..16].copy_from_slice(&2u32.to_le_bytes());
+        clear[16] = 255;
+        push_bytes(&mut stream, REC_CLEAR_DSV, &clear);
+        push_clear(&mut stream, 1, [0, 0, 255, 255], 2, 2);
+        let mut z = [0u8; 8];
+        z[..4].copy_from_slice(&0.5f32.to_le_bytes());
+        push_bytes(&mut stream, crate::cmdstream::REC_PRIM_DEPTH, &z);
+        push_viewport(&mut stream, 0.0, 0.0, 2.0, 2.0);
+        draw_list(&mut stream, [255, 0, 0, 255], &fullscreen_pair());
+        draw_list(&mut stream, [0, 255, 0, 255], &fullscreen_pair());
+        let mut bias = [0u8; 12];
+        bias[4..8].copy_from_slice(&(-0.25f32).to_le_bytes());
+        bias[8..12].copy_from_slice(&1f32.to_le_bytes());
+        stream.push(REC_DEPTH_BIAS, &bias).unwrap();
+        draw_list(&mut stream, [0, 255, 0, 255], &fullscreen_pair());
+        let mut scratch = [0f32; 12];
+        execute(stream.bytes(), &mut surface, Some(&mut depth), &mut scratch).unwrap();
+        assert_eq!(pixel(surface.data, 0, 0, 8), [0, 255, 0, 255]);
+
+        bias[4..8].copy_from_slice(&f32::NAN.to_le_bytes());
+        let mut stream = CmdStream::<64>::new();
+        assert!(stream.push(REC_DEPTH_BIAS, &bias).is_ok());
         assert!(replay(stream.bytes(), &mut PipelineTracker::new()).is_err());
     }
 }

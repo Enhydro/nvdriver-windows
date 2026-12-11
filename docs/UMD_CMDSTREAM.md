@@ -6,7 +6,7 @@ The buffer is fixed-capacity and does not allocate. The bytes are little-endian.
 
 ## Versions
 
-Version 1 is types 1 through 12. Version 2 adds types 13 through 34. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
+Version 1 is types 1 through 12. Version 2 adds types 13 through 37. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
 
 A decoder limited to version 1 rejects a version-2 header with `BadVersion`. If a version-1 header illegally contains a version-2 type, the decoder returns `Unsupported` and does not panic. A version-2 decoder accepts version-1 streams and version-2 streams. A header version above 2 is `BadVersion`.
 
@@ -55,6 +55,9 @@ Each record is a `u16` type, a `u16` payload length, then the payload. A truncat
 | 32 | draw indexed topology (v2) | `u32` index count, `u32` start index, `i32` base vertex, `u32` topology (4 triangle list, 5 triangle strip). Record 11 remains the earlier indexed draw. Odd strip triangles swap the first two vertices. A negative or out-of-range `index + base` fails the draw. |
 | 33 | scissor rect (v2) | `u8` enable, 3 bytes unused, then `i32` left, top, right, bottom. Fragments are kept in `[max(0, left), min(width, right))` by `[max(0, top), min(height, bottom))`. An empty or inverted rect writes no pixels. |
 | 34 | blend constant (v2) | 4 `f32` RGBA. Blend factors 11 and 12 are this constant and one minus this constant. A non-finite component is treated as 0. |
+| 35 | draw instanced (v2) | `u32` vertices per instance, `u32` instance count, `u32` start vertex, `u32` start instance. Instance count must be 1 through 64. The vertex shader sees `start instance + i` as a finite float in `v2.x`. |
+| 36 | draw indexed instanced (v2) | `u32` indices per instance, `u32` instance count, `u32` start index, `i32` base vertex, `u32` start instance, `u8` topology (4 triangle list, 5 triangle strip), 3 bytes unused. Instance count must be 1 through 64. `index + base` that is negative or past the vertex buffer fails the draw. Odd strip triangles swap the first two vertices, same as record 32. |
+| 37 | depth bias (v2) | `i32` unit bias, `f32` slope, `f32` clamp. The offset is `bias / 16777216 + slope`, then limited to `[-clamp, clamp]`. Clamp must be finite and in 0..=1. A non-finite slope or clamp is rejected. The sum with the primitive depth is clamped to 0..=1 before the depth compare. |
 
 `refexec` rasterizes into the caller framebuffer only. A non-finite or huge coordinate does not panic and does not write outside that rectangle. The fill rule is top-left: a boundary pixel belongs to the triangle that walks that edge downward, or leftward when the edge is horizontal. Back-face culling uses the cull record. Depth, blend, and sampling above are **NOT-GPU-VERIFIED**.
 

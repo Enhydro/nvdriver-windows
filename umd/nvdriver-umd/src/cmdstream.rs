@@ -45,6 +45,9 @@ pub const REC_BIND_IB: u16 = 31;
 pub const REC_DRAW_INDEXED_TOPO: u16 = 32;
 pub const REC_SCISSOR_RECT: u16 = 33;
 pub const REC_BLEND_CONST: u16 = 34;
+pub const REC_DRAW_INSTANCED: u16 = 35;
+pub const REC_DRAW_INDEXED_INSTANCED: u16 = 36;
+pub const REC_DEPTH_BIAS: u16 = 37;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamError {
@@ -496,6 +499,44 @@ fn apply_record(
                 return Err(StreamError::Unsupported);
             }
             if payload != 16 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_DRAW_INSTANCED => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 16 {
+                return Err(StreamError::Corrupt);
+            }
+            let instances = read_u32(bytes, body + 4)?;
+            if instances == 0 || instances > 64 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_DRAW_INDEXED_INSTANCED => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 24 {
+                return Err(StreamError::Corrupt);
+            }
+            let instances = read_u32(bytes, body + 4)?;
+            let topo = *bytes.get(body + 20).ok_or(StreamError::Truncated)?;
+            if instances == 0 || instances > 64 || !matches!(topo, 4 | 5) {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_DEPTH_BIAS => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 12 {
+                return Err(StreamError::Corrupt);
+            }
+            let slope = read_f32(bytes, body + 4)?;
+            let clamp = read_f32(bytes, body + 8)?;
+            if !slope.is_finite() || !clamp.is_finite() || !(0.0..=1.0).contains(&clamp) {
                 return Err(StreamError::Corrupt);
             }
         }
