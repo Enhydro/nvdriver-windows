@@ -6,7 +6,7 @@ The buffer is fixed-capacity and does not allocate. The bytes are little-endian.
 
 ## Versions
 
-Version 1 is types 1 through 12. Version 2 adds types 13 through 17. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
+Version 1 is types 1 through 12. Version 2 adds types 13 through 24. A stream stays version 1 until it contains one of those records; the encoder then stores version 2 in the header.
 
 A decoder limited to version 1 rejects a version-2 header with `BadVersion`. If a version-1 header illegally contains a version-2 type, the decoder returns `Unsupported` and does not panic. A version-2 decoder accepts version-1 streams and version-2 streams. A header version above 2 is `BadVersion`.
 
@@ -34,13 +34,22 @@ Each record is a `u16` type, a `u16` payload length, then the payload. A truncat
 | 11 | draw indexed | `u32` index count, `u32` start index, `i32` base vertex |
 | 12 | present | `u32` source subresource, `u32` destination subresource, `u32` flip interval |
 | 13 | clear RTV (v2) | `u32` format (0 = B8G8R8A8, 1 = R8G8B8A8), `i32` x, `i32` y, `u32` width, `u32` height, 4-byte RGBA |
-| 14 | clear DSV (v2) | `i32` x, `i32` y, `u32` width, `u32` height, `u8` depth byte, 3 bytes unused |
+| 14 | clear DSV (v2) | `i32` x, `i32` y, `u32` width, `u32` height, `u8` depth byte, 3 bytes unused. With a depth-state format, the byte is `byte/255` stored as D16, D24, or D32 float. Without one, it is still one byte per pixel. |
 | 15 | copy subresource (v2) | `i32` src x, `i32` src y, `u32` width, `u32` height, `i32` dst x, `i32` dst y. Skeleton: same-surface copy only. Full typed-subresource copy is **UNVERIFIED**. |
 | 16 | update subresource (v2) | Same header as clear RTV. Skeleton: solid fill, not a sysmem upload. **UNVERIFIED** against the DDI. |
-| 17 | fixed-function vertices (v2) | 4-byte RGBA, `u16` count (0, 3, or 6), then count XY pairs in NDC. `Draw` rasterizes them. |
+| 17 | fixed-function vertices (v2) | 4-byte RGBA, `u16` count (0 through 6), then count XY pairs in NDC. `Draw` rasterizes them. |
+| 18 | depth state (v2) | `u8` enable, `u8` write mask (0 or 1), `u8` compare (1 never, 2 less, 3 equal, 4 less-equal, 5 greater, 6 not-equal, 7 greater-equal, 8 always), `u8` format (1 D16, 2 D24S8, 3 D32 float). Compare numbers follow the published `D3D10_DDI_COMPARISON_FUNC` order and are **UNVERIFIED** against the WDK header. Stencil is not evaluated. |
+| 19 | blend state (v2) | `u8` enable, `u8` src factor, `u8` dest factor, `u8` op, `u8` write mask, 3 bytes unused. Factors 1 through 10 are zero, one, src color, inv src color, src alpha, inv src alpha, dest alpha, inv dest alpha, dest color, inv dest color. Ops 1 through 5 are add, subtract, reverse subtract, min, max. Min and max use the source and dest colors and ignore the factors. The write mask is R=1, G=2, B=4, A=8. Alpha-to-coverage is off. These numbers follow the published `D3D10_DDI_BLEND` / `D3D10_DDI_BLEND_OP` order and are **UNVERIFIED**. |
+| 20 | bind SRV/sampler (v2) | `u8` filter (0 point, 1 bilinear), `u8` address (0 wrap, 1 clamp, 2 mirror), 6 bytes unused. Mip level 0 only. The texel bytes are a caller-owned texture, not this record. |
+| 21 | UV vertices (v2) | 4-byte RGBA, `u16` count (0 through 6), then count XYUV tuples (4 `f32` each, XY in NDC). |
+| 22 | index data (v2) | `u16` format (57 = R16_UINT, 42 = R32_UINT), `u16` count (0 through 12), then the indices. `DrawIndexed` reads one instance. |
+| 23 | cull state (v2) | `u8` cull (0 none, 1 back, 2 front), `u8` front-is-positive (1 = a positive edge-function area is front), 2 bytes unused. |
+| 24 | primitive depth (v2) | `f32` depth used by later draws, 4 bytes unused. |
 
-`umd/nvdriver-umd/src/refexec.rs` replays a stream into a caller-owned framebuffer. Clear and a flat screen-space triangle list produce pixels in host tests. That rasterizer is **NOT-GPU-VERIFIED**. Vertex scratch is a caller-provided float slice, not a heap allocation.
+`refexec` rasterizes into the caller framebuffer only. A non-finite or huge coordinate does not panic and does not write outside that rectangle. The fill rule is top-left: a boundary pixel belongs to the triangle that walks that edge downward, or leftward when the edge is horizontal. Back-face culling uses the cull record. Depth, blend, and sampling above are **NOT-GPU-VERIFIED**.
 
-Stages are VS 0, HS 1, DS 2, GS 3, PS 4, CS 5. Replay applies these records to a fresh pipeline tracker. Draw and present increment counters only. They do not submit work.
+`umd/nvdriver-umd/src/refexec.rs` replays a stream into a caller-owned framebuffer. Vertex and index scratch are caller-provided slices, not a heap allocation. The same path is **NOT-GPU-VERIFIED**.
+
+Stages are VS 0, HS 1, DS 2, GS 3, PS 4, CS 5. Replay applies the version-1 records to a fresh pipeline tracker. Draw and present increment counters there and do not submit work. Pixel tests live in the reference executor.
 
 `CreateBlendState`, `CreateDepthStencilState`, `CreateRasterizerState`, `CreateSampler`, `CreateElementLayout`, and `CreateQuery` stay `E_NOTIMPL`. Their argument structs are not in the measured create-resource probe. See [UMD_STATE_TRACKER.md](UMD_STATE_TRACKER.md). `Present1` stays `E_NOTIMPL` as well. `DXGI_DDI_ARG_PRESENT` is the measured 0x38-byte record from [UMD_D3D11_CONTRACT.md](UMD_D3D11_CONTRACT.md) section 11.

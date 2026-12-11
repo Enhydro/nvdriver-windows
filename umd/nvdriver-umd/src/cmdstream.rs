@@ -27,6 +27,13 @@ pub const REC_CLEAR_DSV: u16 = 14;
 pub const REC_COPY_SUBRESOURCE: u16 = 15;
 pub const REC_UPDATE_SUBRESOURCE: u16 = 16;
 pub const REC_FF_VERTICES: u16 = 17;
+pub const REC_DEPTH_STATE: u16 = 18;
+pub const REC_BLEND_STATE: u16 = 19;
+pub const REC_BIND_SRV: u16 = 20;
+pub const REC_UV_VERTICES: u16 = 21;
+pub const REC_INDEX_DATA: u16 = 22;
+pub const REC_CULL_STATE: u16 = 23;
+pub const REC_PRIM_DEPTH: u16 = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamError {
@@ -344,6 +351,38 @@ fn apply_record(
                 return Err(StreamError::Corrupt);
             }
         }
+        REC_DEPTH_STATE | REC_CULL_STATE => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 4 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_BLEND_STATE | REC_BIND_SRV | REC_PRIM_DEPTH => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if payload != 8 {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_UV_VERTICES => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if !uv_vertex_payload_ok(payload) {
+                return Err(StreamError::Corrupt);
+            }
+        }
+        REC_INDEX_DATA => {
+            if header_version < VERSION_V2 {
+                return Err(StreamError::Unsupported);
+            }
+            if !index_payload_ok(bytes, body, payload) {
+                return Err(StreamError::Corrupt);
+            }
+        }
         _ => return Err(StreamError::Corrupt),
     }
     Ok(())
@@ -437,12 +476,34 @@ fn apply_vertex_buffers(
     Ok(())
 }
 
+fn uv_vertex_payload_ok(payload: usize) -> bool {
+    if payload < 6 {
+        return false;
+    }
+    let count = (payload - 6) / 16;
+    (payload - 6).is_multiple_of(16) && count <= 6
+}
+
+fn index_payload_ok(bytes: &[u8], body: usize, payload: usize) -> bool {
+    if payload < 4 {
+        return false;
+    }
+    let format = u16::from_le_bytes([bytes[body], bytes[body + 1]]);
+    let count = u16::from_le_bytes([bytes[body + 2], bytes[body + 3]]) as usize;
+    let width = match format {
+        57 => 2,
+        42 => 4,
+        _ => return false,
+    };
+    count <= 12 && payload == 4 + count * width
+}
+
 fn ff_vertex_payload_ok(payload: usize) -> bool {
     if payload < 6 {
         return false;
     }
     let count = (payload - 6) / 8;
-    (payload - 6).is_multiple_of(8) && count <= 6 && count.is_multiple_of(3)
+    (payload - 6).is_multiple_of(8) && count <= 6
 }
 
 /// Visit each record. `max_version` 1 rejects a version-2 header and version-2 types.
