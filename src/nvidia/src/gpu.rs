@@ -30,6 +30,7 @@ pub mod ofa_nvjpg;
 pub mod pre_gsp;
 pub mod rc_watchdog;
 pub mod rtd3_pm;
+pub mod submit_model;
 pub mod sync_timeline;
 pub mod vbios_rom;
 pub mod video_falcon;
