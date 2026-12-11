@@ -101,6 +101,134 @@ pub fn offline_model_diagnostics() -> OfflineModelDiagnostics {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayModelDiagnostics {
+    pub source: &'static str,
+    pub edid_valid: bool,
+    pub mode_count: usize,
+    pub preferred_mode: Option<(u32, u32, u32)>,
+    pub child_plan_ops: usize,
+    pub vidpn_single_path_supported: bool,
+    pub dp_link_candidate: Option<(&'static str, u8)>,
+    pub head_readback_known: bool,
+}
+
+pub fn display_model_diagnostics() -> DisplayModelDiagnostics {
+    use nv_win_core::gpu::display::{
+        child_model::{self, ConnectorInput, DiscoveryInputs},
+        dcb::build_default_4k_edid,
+        dp_link_model::{choose_link, LinkRate},
+        edid::{parse_base_block, EDID_BLOCK_LEN},
+        head_readback::EvoHeadEvidence,
+        mode_list::build_from_edid,
+        vidpn_model::{topology_support, TopologyVerdict, SOURCE_ID_0, TARGET_ID_0},
+    };
+
+    let mut edid_bytes = [0u8; EDID_BLOCK_LEN];
+    build_default_4k_edid(&mut edid_bytes);
+    let parsed = parse_base_block(&edid_bytes);
+    let (edid_valid, mode_count, preferred_mode) = match parsed {
+        Ok(base) => {
+            let modes = build_from_edid(&base, None);
+            let preferred = modes
+                .preferred()
+                .map(|mode| (mode.width, mode.height, mode.refresh_hz));
+            (true, modes.len(), preferred)
+        }
+        Err(_) => (false, 0, None),
+    };
+
+    let mut child_inputs = DiscoveryInputs::empty();
+    child_inputs.count = 1;
+    if let Some(slot) = child_inputs.connectors.get_mut(0) {
+        *slot = Some(ConnectorInput {
+            index: 0,
+            polled: true,
+            present: true,
+            edid_blocks: 1,
+            edid_tag: 1,
+        });
+    }
+    let child_plan_ops = child_model::plan_discovery(&child_inputs).map_or(0, |(plan, _)| plan.len);
+    let vidpn_single_path_supported = matches!(
+        topology_support(true, 1, SOURCE_ID_0, TARGET_ID_0),
+        Ok(TopologyVerdict::Supported)
+    );
+    let dp_link_candidate = choose_link(148_500, 24, LinkRate::Hbr3, 4).map(|(rate, lanes)| {
+        let rate_name = match rate {
+            LinkRate::Rbr => "RBR",
+            LinkRate::Hbr => "HBR",
+            LinkRate::Hbr2 => "HBR2",
+            LinkRate::Hbr3 => "HBR3",
+        };
+        (rate_name, lanes)
+    });
+    let head = EvoHeadEvidence::unknown(0);
+    let mut head_line = [0u8; 128];
+    let _written = head.to_klog(&mut head_line);
+    DisplayModelDiagnostics {
+        source: "synthetic_offline_model",
+        edid_valid,
+        mode_count,
+        preferred_mode,
+        child_plan_ops,
+        vidpn_single_path_supported,
+        dp_link_candidate,
+        head_readback_known: false,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskManagerDiagnostics {
+    pub source: &'static str,
+    pub local_segment_capacity_bytes: u64,
+    pub local_invisible_capacity_bytes: u64,
+    pub shared_segment_capacity_bytes: u64,
+    pub node_names: Vec<&'static str>,
+    pub perfdata: nv_win_core::gpu::telemetry::AdapterPerfData,
+    pub node_utilization: Vec<Option<u8>>,
+}
+
+pub fn task_manager_diagnostics() -> TaskManagerDiagnostics {
+    use nv_win_core::gpu::vram_vaspace_model::{PhysicalMemory, PhysicalSegmentKind};
+    use nv_win_core::gpu::{
+        submit_model::AMPERE_WDDM_NODES,
+        telemetry::{to_adapter_perfdata, GpuTelemetrySnapshot},
+    };
+    const GIB: u64 = 1024 * 1024 * 1024;
+    const FOUR_GIB: u64 = 4 * GIB;
+    const MIB: u64 = 1024 * 1024;
+    let memory = PhysicalMemory::new(0, FOUR_GIB, 256 * MIB, FOUR_GIB, FOUR_GIB);
+    let local_segment_capacity_bytes = memory
+        .as_ref()
+        .ok()
+        .and_then(|memory| memory.segment(PhysicalSegmentKind::VramVisible))
+        .map_or(0, |segment| segment.size());
+    let shared_segment_capacity_bytes = memory
+        .as_ref()
+        .ok()
+        .and_then(|memory| memory.segment(PhysicalSegmentKind::SysmemGart))
+        .map_or(0, |segment| segment.size());
+    let local_invisible_capacity_bytes = memory
+        .as_ref()
+        .ok()
+        .and_then(|memory| memory.segment(PhysicalSegmentKind::VramInvisible))
+        .map_or(0, |segment| segment.size());
+    let snapshot = GpuTelemetrySnapshot::default();
+    TaskManagerDiagnostics {
+        source: "synthetic_offline_model",
+        local_segment_capacity_bytes,
+        local_invisible_capacity_bytes,
+        shared_segment_capacity_bytes,
+        node_names: AMPERE_WDDM_NODES
+            .iter()
+            .map(|node| node.friendly_name)
+            .collect(),
+        perfdata: to_adapter_perfdata(&snapshot),
+        node_utilization: snapshot.engine_util_percent.to_vec(),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LifecycleDiagnostic {
     pub source: &'static str,

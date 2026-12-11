@@ -59,6 +59,7 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         "telemetry" => telemetry(backend, filtered.get(1)),
         "status" | "gpu_status" => gpu_status(backend, filtered.get(1)),
         "policy" | "video" | "memory" | "bar-init" => Ok(offline_model_text(command)),
+        "taskmgr" => Ok(taskmgr_text()),
         "display" => display(backend, &filtered[1..]),
         "profiles" => profiles(&filtered[1..], profile_file.as_deref()),
         "unlocks" => unlocks(backend, filtered.get(1)),
@@ -106,7 +107,18 @@ fn typed_json(
             command,
             &crate::gpu_status::offline_model_diagnostics(),
         )),
+        "taskmgr" => Ok(crate::json::taskmgr(
+            &crate::gpu_status::task_manager_diagnostics(),
+        )),
         "display" => {
+            if args.first().is_some_and(|arg| arg == "models") {
+                if args.len() != 1 {
+                    return Err("usage: display models [--json]".to_owned());
+                }
+                return Ok(crate::json::display_models(
+                    &crate::gpu_status::display_model_diagnostics(),
+                ));
+            }
             if args.first().is_some_and(|arg| arg == "scanout-status") {
                 return Ok(crate::json::scanout_status(&scanout_report(backend, args)?));
             }
@@ -266,6 +278,8 @@ fn help() -> String {
         "  video                         show modeled NVENC/NVDEC/OFA capabilities",
         "  memory                        show synthetic VRAM/BAR1 layout examples",
         "  bar-init                      show a model cold-boot BAR/init plan summary",
+        "  taskmgr                       show modeled Task Manager data and unsupported N/A fields",
+        "  display models                show synthetic EDID/VidPN/DP/readback model results",
         "  display [validate|check MODE] show CCD topology or validate a read-only mode plan",
         "  display check MODE [--hdr] [--vrr] [--mpo-planes N] validate modeled display features",
         "  display audio [--edid PATH]   show InfoFrame and ELD model summary",
@@ -307,6 +321,45 @@ fn offline_model_text(command: &str) -> String {
             model.architecture, model.bar_init_step_count
         ),
     }
+}
+
+fn taskmgr_text() -> String {
+    let model = crate::gpu_status::task_manager_diagnostics();
+    let mut output = format!(
+        "Task Manager data model ({})\n  Local-visible segment capacity: {} MiB; used/budget: N/A\n  Local-invisible model region: {} MiB; usage: N/A\n  Shared segment capacity: {} MiB; used/budget: N/A\n  Nodes: {} (model metadata; per-node utilization: N/A until submissions complete)\n",
+        model.source,
+        model.local_segment_capacity_bytes / (1024 * 1024),
+        model.local_invisible_capacity_bytes / (1024 * 1024),
+        model.shared_segment_capacity_bytes / (1024 * 1024),
+        model.node_names.len()
+    );
+    for (ordinal, name) in model.node_names.iter().enumerate() {
+        output.push_str(&format!("    Node {ordinal}: {name}; utilization: N/A\n"));
+    }
+    output.push_str("  Adapter perfdata (N/A without live sensor data):\n");
+    output.push_str(&format!(
+        "    memory frequency: {}; maximum: {}; overclock maximum: {}; memory bandwidth: {}; PCIe bandwidth: {}; fan RPM: {}; power: {}; temperature: {}; power-state override: N/A\n",
+        optional_u64(model.perfdata.memory_frequency_hz),
+        optional_u64(model.perfdata.max_memory_frequency_hz),
+        optional_u64(model.perfdata.max_memory_frequency_oc_hz),
+        optional_u64(model.perfdata.memory_bandwidth_bytes),
+        optional_u64(model.perfdata.pcie_bandwidth_bytes),
+        optional_u32(model.perfdata.fan_rpm),
+        optional_u32(model.perfdata.power_tenths_percent),
+        optional_u32(model.perfdata.temperature_deci_c),
+    ));
+    output.push_str(
+        "  All capacities and nodes are synthetic offline model inputs, not detected hardware.\n",
+    );
+    output
+}
+
+fn optional_u32(value: Option<u32>) -> String {
+    value.map_or_else(|| "N/A".to_owned(), |value| value.to_string())
+}
+
+fn optional_u64(value: Option<u64>) -> String {
+    value.map_or_else(|| "N/A".to_owned(), |value| value.to_string())
 }
 
 fn info(backend: &mut dyn GpuControlBackend) -> Result<String, String> {
@@ -402,6 +455,18 @@ fn format_telemetry(adapter_id: u32, value: Telemetry) -> String {
 }
 
 fn display(backend: &mut dyn GpuControlBackend, args: &[String]) -> Result<String, String> {
+    if args.first().is_some_and(|value| value == "models") {
+        if args.len() != 1 {
+            return Err("usage: display models [--json]".to_owned());
+        }
+        let model = crate::gpu_status::display_model_diagnostics();
+        return Ok(format!(
+            "Offline display models ({}): EDID valid={}, modes={}, preferred={:?}; child plan ops={}; single VidPN path supported={}; DP candidate={:?}; head readback known={}\n",
+            model.source, model.edid_valid, model.mode_count, model.preferred_mode,
+            model.child_plan_ops, model.vidpn_single_path_supported,
+            model.dp_link_candidate, model.head_readback_known
+        ));
+    }
     if args.first().is_some_and(|value| value == "scanout-status") {
         return Ok(scanout_report(backend, args)?.lines().join("\n") + "\n");
     }
@@ -1465,5 +1530,32 @@ mod tests {
         let memory =
             run(&["memory".to_owned(), "--json".to_owned()], &mut backend).unwrap_or_default();
         assert!(memory.contains("\"fallback_bar1_bytes\":268435456"));
+    }
+
+    #[test]
+    fn display_models_and_taskmgr_mark_all_synthetic_or_unavailable_values() {
+        let mut backend = MockBackend::default();
+        let display = run(
+            &[
+                "display".to_owned(),
+                "models".to_owned(),
+                "--json".to_owned(),
+            ],
+            &mut backend,
+        )
+        .unwrap_or_default();
+        assert!(display.contains("\"edid\":{"));
+        assert!(display.contains("\"vidpn_model\":{"));
+        assert!(display.contains("\"head_readback\":{\"known_hardware_values\":false}"));
+        assert!(display.contains("\"hardware_detected\":false"));
+
+        let taskmgr =
+            run(&["taskmgr".to_owned(), "--json".to_owned()], &mut backend).unwrap_or_default();
+        assert!(taskmgr.contains("\"segments\":["));
+        assert!(taskmgr.contains("local_invisible_model_region"));
+        assert!(taskmgr.contains("\"nodes\":["));
+        assert!(taskmgr.contains("\"perfdata\":{"));
+        assert!(taskmgr.contains("\"runtime_utilization_available\":false"));
+        assert!(taskmgr.contains("\"used_bytes\":null"));
     }
 }

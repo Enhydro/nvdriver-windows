@@ -323,6 +323,49 @@ fn offline_model_diagnostics(models: &crate::gpu_status::OfflineModelDiagnostics
     )
 }
 
+pub fn display_models(model: &crate::gpu_status::DisplayModelDiagnostics) -> String {
+    let preferred = model.preferred_mode.map_or_else(
+        || "null".to_owned(),
+        |(width, height, refresh_hz)| {
+            format!("{{\"width\":{width},\"height\":{height},\"refresh_hz\":{refresh_hz}}}")
+        },
+    );
+    let dp = model.dp_link_candidate.map_or_else(
+        || "null".to_owned(),
+        |(rate, lanes)| format!("{{\"rate\":{},\"lanes\":{lanes}}}", quote(rate)),
+    );
+    format!(
+        "{{\"command\":\"display\",\"action\":\"models\",\"ok\":true,\"source\":{},\"hardware_detected\":false,\"edid\":{{\"sample_valid\":{},\"mode_count\":{}}},\"mode_list\":{{\"count\":{},\"preferred\":{}}},\"child_model\":{{\"sample_plan_ops\":{},\"connected\":true}},\"vidpn_model\":{{\"single_path_supported\":{}}},\"dp_link_model\":{{\"sample_candidate\":{}}},\"head_readback\":{{\"known_hardware_values\":{}}}}}\n",
+        quote(model.source), model.edid_valid, model.mode_count, model.mode_count, preferred,
+        model.child_plan_ops, model.vidpn_single_path_supported, dp, model.head_readback_known
+    )
+}
+
+pub fn taskmgr(model: &crate::gpu_status::TaskManagerDiagnostics) -> String {
+    let nodes = model
+        .node_names
+        .iter()
+        .enumerate()
+        .map(|(ordinal, name)| format!(
+            "{{\"ordinal\":{ordinal},\"name\":{},\"utilization_percent\":null,\"runtime_available\":false}}",
+            quote(name)
+        ))
+        .collect::<Vec<_>>()
+        .join(",");
+    let perf = &model.perfdata;
+    format!(
+        "{{\"command\":\"taskmgr\",\"ok\":true,\"source\":{},\"hardware_detected\":false,\"segments\":[{{\"kind\":\"local_visible\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}},{{\"kind\":\"local_invisible_model_region\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}},{{\"kind\":\"shared_system_memory\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}}],\"nodes\":[{}],\"perfdata\":{{\"memory_frequency_hz\":{},\"max_memory_frequency_hz\":{},\"max_memory_frequency_oc_hz\":{},\"memory_bandwidth_bytes\":{},\"pcie_bandwidth_bytes\":{},\"fan_rpm\":{},\"power_tenths_percent\":{},\"temperature_deci_c\":{},\"power_state_override\":null}},\"runtime_utilization_available\":false}}\n",
+        quote(model.source), model.local_segment_capacity_bytes, model.local_invisible_capacity_bytes, model.shared_segment_capacity_bytes,
+        nodes,
+        perf.memory_frequency_hz.map_or_else(|| "null".to_owned(), |value| value.to_string()),
+        perf.max_memory_frequency_hz.map_or_else(|| "null".to_owned(), |value| value.to_string()),
+        perf.max_memory_frequency_oc_hz.map_or_else(|| "null".to_owned(), |value| value.to_string()),
+        perf.memory_bandwidth_bytes.map_or_else(|| "null".to_owned(), |value| value.to_string()),
+        perf.pcie_bandwidth_bytes.map_or_else(|| "null".to_owned(), |value| value.to_string()),
+        number(perf.fan_rpm), number(perf.power_tenths_percent), number(perf.temperature_deci_c)
+    )
+}
+
 pub fn diagnostic_bundle(
     report: &crate::diagnostics::ScanoutReport,
     telemetry: &[(u32, Option<Telemetry>)],

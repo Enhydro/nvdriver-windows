@@ -197,3 +197,15 @@ nvdriver-cpl [--json] video
 nvdriver-cpl [--json] memory
 nvdriver-cpl [--json] bar-init
 ```
+
+## 13. Offline display model and Task Manager diagnostics (P1-35)
+
+- **[V]** `display models [--json]` runs an explicitly synthetic 4K EDID sample through the shared EDID parser and mode-list builder, a one-connector child-discovery sample through `child_model`, a one-source/target topology through `vidpn_model`, a sample pixel clock through the DP link chooser, and an unknown head record through the readback formatter. Text and JSON list the outputs by model. These values do not represent a queried monitor, active VidPn, negotiated DP link, or hardware-head state.
+- **[V]** `taskmgr [--json]` renders a model-only view of local-visible, local-invisible, and system-memory regions, proposed Ampere node names, and `AdapterPerfData` fields. It uses `PhysicalMemory`, `AMPERE_WDDM_NODES`, and `to_adapter_perfdata` with an empty telemetry snapshot. Unsupported performance values, region usage/budget, and all node utilization are JSON `null` and text `N/A`.
+- **[A]** Every output identifies `source: "synthetic_offline_model"` and `hardware_detected: false`. Node names are a shared-core proposal, not a claim about the active adapter; the KMD node-count discrepancy and exact WDK layouts are tracked in [Task Manager telemetry contract](TASKMGR_GPU_TELEMETRY.md). Utilization remains unavailable until actual WDDM submissions complete and scheduler intervals are measured.
+- **[V]** Linux tests cover typed display-model and Task Manager JSON fields and unavailable runtime readings. The commands do not issue RM requests, query CCD, or access a GPU. Windows presentation and hardware values remain unverified.
+
+```text
+nvdriver-cpl [--json] display models
+nvdriver-cpl [--json] taskmgr
+```
