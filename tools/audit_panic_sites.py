@@ -40,6 +40,19 @@ module's error type.
 Reported for each site: file, line, kind, and the source line (max 120
 chars).
 
+False-positive control:
+
+- an inline suppression marker ``// panic-audit: guarded(<reason>)``
+  on the same line as a site or on the immediately preceding line
+  suppresses sites on that line; the reason is mandatory (>= 8
+  characters) and must state the dominating guard;
+- ``--baseline <json>`` compares against a committed baseline file
+  and fails only on *new* sites. Sites are keyed by
+  (file, kind, normalized source text) — never by line number — so
+  line shifts do not churn the baseline. ``--write-baseline``
+  regenerates the baseline from the current tree. Suppressed sites
+  are excluded from both sides.
+
 Deliberately ignored:
 
 - anything inside a ``#[cfg(test)]`` module of any name (also
@@ -55,10 +68,12 @@ Deliberately ignored:
 
 Usage:
     python3 tools/audit_panic_sites.py [--root <dir>] [--json]
-        [--top N] [--strict]
+        [--top N] [--strict] [--baseline <json> [--write-baseline]]
 
 Exit 0 always (the report is informational), or 1 with ``--strict``
-when at least one site is found.
+when at least one site is found. With ``--baseline``, exit 1 iff at
+least one site is new relative to the baseline (2 on baseline load
+errors); ``--write-baseline`` regenerates that file and exits 0.
 """
 
 from __future__ import annotations
@@ -67,6 +82,7 @@ import argparse
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -99,6 +115,9 @@ CONST_LITERAL_RE = re.compile(
 )
 SCREAMING_CONST_RE = re.compile(r"^\s*(?:[A-Za-z_][\w]*::)*[A-Z][A-Z0-9_]*\s*$")
 COPY_FROM_SLICE_RE = re.compile(r"\.copy_from_slice\s*\(")
+SUPPRESSION_RE = re.compile(r"//\s*panic-audit:\s*guarded\(([^)]*)\)")
+SUPPRESSION_MIN_REASON = 8
+BASELINE_VERSION = 1
 CHAR_LITERAL_RE = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'])'")
 RAW_STRING_RE = re.compile(r'(?:b?r)(#*)(")')
 
@@ -408,6 +427,90 @@ def _in_spans(position: int, spans: List[Tuple[int, int]]) -> bool:
     return any(start <= position < end for start, end in spans)
 
 
+def suppressed_lines(text: str) -> set:
+    """1-based line numbers suppressed by ``panic-audit: guarded(...)``.
+
+    A valid marker (reason of at least ``SUPPRESSION_MIN_REASON``
+    characters, not inside a string literal on its line) suppresses
+    sites on its own line and on the immediately following line.
+    """
+    suppressed = set()
+    for number, line in enumerate(text.splitlines(), start=1):
+        for match in SUPPRESSION_RE.finditer(line):
+            if len(match.group(1).strip()) < SUPPRESSION_MIN_REASON:
+                continue
+            prefix = line[:match.start()]
+            quotes = len(re.findall(r'(?<!\\)"', prefix))
+            if quotes % 2 == 1:
+                continue  # marker-looking text inside a string literal
+            suppressed.add(number)
+            suppressed.add(number + 1)
+    return suppressed
+
+
+def normalize_site_text(text: object) -> str:
+    """Whitespace-normalized source text used as baseline key material."""
+    return " ".join(str(text).split())
+
+
+def site_key(site: Dict[str, object]) -> Tuple[str, str, str]:
+    """Line-shift-tolerant baseline key: file + kind + normalized text."""
+    return (
+        str(site["file"]),
+        str(site["kind"]),
+        normalize_site_text(site.get("text", "")),
+    )
+
+
+def baseline_entries(report: Dict[str, object]) -> List[Dict[str, str]]:
+    """Sorted baseline entries (one per site occurrence) for a report."""
+    entries = [
+        {"file": file, "kind": kind, "text": text}
+        for file, kind, text in (site_key(site) for site in report["sites"])  # type: ignore[union-attr]
+    ]
+    entries.sort(key=lambda e: (e["file"], e["kind"], e["text"]))
+    return entries
+
+
+def write_baseline(report: Dict[str, object], path: Path) -> int:
+    """Write the stable-ordering baseline JSON; returns site count."""
+    entries = baseline_entries(report)
+    data = {
+        "version": BASELINE_VERSION,
+        "sites": entries,
+        "totals": report["totals"],
+    }
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return len(entries)
+
+
+def load_baseline(path: Path) -> Counter:
+    """Load a baseline file as a Counter of site keys (multiset)."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entries = data["sites"]
+    return Counter(
+        (
+            str(entry["file"]),
+            str(entry["kind"]),
+            normalize_site_text(entry.get("text", "")),
+        )
+        for entry in entries
+    )
+
+
+def new_sites(report: Dict[str, object], baseline: Counter) -> List[Dict[str, object]]:
+    """Sites in ``report`` not covered by the baseline multiset, in order."""
+    remaining = Counter(baseline)
+    fresh: List[Dict[str, object]] = []
+    for site in report["sites"]:  # type: ignore[union-attr]
+        key = site_key(site)
+        if remaining.get(key, 0) > 0:
+            remaining[key] -= 1
+        else:
+            fresh.append(site)
+    return fresh
+
+
 def _index_sites(cleaned: str, text: str, filename: str,
                  spans: List[Tuple[int, int]]) -> List[Dict[str, object]]:
     """Potential indexing/slicing/copy sites in one cleaned source text."""
@@ -477,6 +580,9 @@ def scan_text(text: str, filename: str) -> List[Dict[str, object]]:
     rel = filename.replace("\\", "/")
     if any(rel.startswith(root + "/") for root in INDEX_SCAN_ROOTS):
         sites.extend(_index_sites(cleaned, text, filename, spans))
+    suppressed = suppressed_lines(text)
+    if suppressed:
+        sites = [s for s in sites if int(s["line"]) not in suppressed]
     sites.sort(key=lambda site: (int(site["line"]), int(site["_position"]), str(site["kind"])))
     for site in sites:
         del site["_position"]
@@ -545,9 +651,43 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="print the JSON report")
     parser.add_argument("--top", type=int, default=10, help="files shown in text mode (default: 10)")
     parser.add_argument("--strict", action="store_true", help="exit 1 when any site is found")
+    parser.add_argument("--baseline", default=None, help="baseline JSON file to compare against (fails only on new sites)")
+    parser.add_argument("--write-baseline", action="store_true", help="regenerate the --baseline file from the current tree and exit 0")
     args = parser.parse_args(argv)
 
+    if args.write_baseline and not args.baseline:
+        parser.error("--write-baseline requires --baseline <json>")
+
     report = audit_panic_sites(Path(args.root) if args.root else None)
+
+    if args.write_baseline:
+        write_path = Path(args.baseline)
+        if not write_path.is_absolute():
+            write_path = (Path(args.root) if args.root else REPO_ROOT) / write_path
+        count = write_baseline(report, write_path)
+        print(f"wrote baseline {write_path}: {count} sites")
+        return 0
+
+    baseline_new: List[Dict[str, object]] = []
+    if args.baseline:
+        baseline_path = Path(args.baseline)
+        if not baseline_path.is_absolute():
+            repo = Path(args.root).resolve() if args.root else REPO_ROOT
+            baseline_path = repo / baseline_path
+        try:
+            known = load_baseline(baseline_path)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            message = f"cannot load baseline {baseline_path}: {exc}"
+            if args.json:
+                print(json.dumps({"ok": False, "error": message}, indent=2))
+            else:
+                print(message, file=sys.stderr)
+            return 2
+        baseline_new = new_sites(report, known)
+        report["baseline_known"] = sum(known.values())
+        report["baseline_new_count"] = len(baseline_new)
+        report["new_sites"] = baseline_new
+        report["ok"] = not baseline_new
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -592,6 +732,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             total = sum(counts.get(kind, 0) for kind in INDEX_KINDS)
             print(f"  {total:4d}  {rel} ({detail})")
+        if args.baseline:
+            print(
+                f"baseline: known={report['baseline_known']} "
+                f"new={report['baseline_new_count']}"
+            )
+            for site in baseline_new:
+                print(f"  NEW {site['file']}:{site['line']} [{site['kind']}] {site['text']}")
+    if args.baseline:
+        return 1 if baseline_new else 0
     if args.strict and report["sites"]:
         return 1
     return 0

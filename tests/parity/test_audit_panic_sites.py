@@ -28,7 +28,11 @@ sys.path.insert(0, str(ROOT / "tools"))
 from audit_panic_sites import (  # noqa: E402
     SCAN_ROOTS,
     audit_panic_sites,
+    load_baseline,
+    new_sites,
     scan_text,
+    suppressed_lines,
+    write_baseline,
 )
 
 TOOL = ROOT / "tools" / "audit_panic_sites.py"
@@ -111,6 +115,21 @@ fn after(buf: &[u8], i: usize) -> u8 {
 """
 
 
+SUPPRESSION = """\
+fn f(buf: &[u8], i: usize) {
+    let _a = buf[i]; // panic-audit: guarded(i < buf.len() checked by caller)
+    // panic-audit: guarded(length checked at function entry above)
+    let _b = buf[i];
+    let _c = buf[i]; // panic-audit: guarded()
+    let _d = buf[i]; // panic-audit: guarded(short)
+    let _f = buf[i]; let _s = "// panic-audit: guarded(some long reason)";
+    // panic-audit: guarded(two lines above does not apply here)
+    let _g = 1;
+    let _h = buf[i];
+}
+"""
+
+
 def write_file(root: Path, rel: str, text: str) -> Path:
     path = root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -155,6 +174,12 @@ class ScanTextTests(unittest.TestCase):
             "src/nvidia/src/gpu/display/evo_bringup/tests.rs",
         )
         self.assertEqual(sites, [])
+
+    def test_suppression_marker_requires_reason_and_adjacency(self) -> None:
+        self.assertEqual(suppressed_lines(SUPPRESSION), {2, 3, 4, 8, 9})
+        sites = scan_text(SUPPRESSION, "src/nvidia/src/sample.rs")
+        self.assertEqual([site["line"] for site in sites], [5, 6, 7, 10])
+        self.assertTrue(all(site["kind"] == "index" for site in sites))
 
     def test_macro_kinds_and_debug_assert_exclusion(self) -> None:
         sites = scan_text(MACROS, "kernel-wddm/src/macros.rs")
@@ -238,6 +263,82 @@ class AuditPanicSitesTests(unittest.TestCase):
             proc.stdout,
         )
         self.assertIn("apps/nvdriver-cpl/src/d.rs (index=2", proc.stdout)
+
+    def test_baseline_line_shift_tolerance_and_multiset_new(self) -> None:
+        rel = "src/nvidia/src/b.rs"
+        body = "fn f(buf: &[u8], i: usize) -> u8 {\n    buf[i]\n}\n"
+        write_file(self.repo, rel, body)
+        baseline_path = self.repo / "tools" / "panic_sites_baseline.json"
+        baseline_path.parent.mkdir(parents=True, exist_ok=True)
+        write_baseline(audit_panic_sites(self.repo), baseline_path)
+
+        # Pure line shift: same site text lower in the file -> no new.
+        write_file(self.repo, rel, "// one\n// two\n// three\n" + body)
+        shifted = audit_panic_sites(self.repo)
+        self.assertEqual(new_sites(shifted, load_baseline(baseline_path)), [])
+
+        # One extra identical occurrence -> exactly one new (multiset).
+        write_file(
+            self.repo, rel,
+            body + "fn g(buf: &[u8], i: usize) -> u8 {\n    buf[i]\n}\n",
+        )
+        grown = audit_panic_sites(self.repo)
+        fresh = new_sites(grown, load_baseline(baseline_path))
+        self.assertEqual(len(fresh), 1)
+        self.assertEqual(fresh[0]["kind"], "index")
+
+    def test_baseline_cli_exit_codes_and_stable_write(self) -> None:
+        write_file(
+            self.repo, "src/nvidia/src/b.rs",
+            "fn f(buf: &[u8], i: usize) -> u8 {\n    buf[i]\n}\n",
+        )
+        baseline = self.repo / "baseline.json"
+        write = subprocess.run(
+            [sys.executable, str(TOOL), "--root", str(self.repo),
+             "--baseline", str(baseline), "--write-baseline"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(write.returncode, 0, write.stderr)
+        first = baseline.read_bytes()
+        write2 = subprocess.run(
+            [sys.executable, str(TOOL), "--root", str(self.repo),
+             "--baseline", str(baseline), "--write-baseline"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(write2.returncode, 0, write2.stderr)
+        self.assertEqual(baseline.read_bytes(), first)
+
+        ok = subprocess.run(
+            [sys.executable, str(TOOL), "--root", str(self.repo),
+             "--baseline", str(baseline), "--json"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        report = json.loads(ok.stdout)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["baseline_new_count"], 0)
+
+        write_file(
+            self.repo, "src/nvidia/src/b.rs",
+            "fn f(buf: &[u8], i: usize) -> u8 {\n"
+            "    buf[i] + buf[i]\n}\n",
+        )
+        bad = subprocess.run(
+            [sys.executable, str(TOOL), "--root", str(self.repo),
+             "--baseline", str(baseline), "--json"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(bad.returncode, 1, bad.stderr)
+        report = json.loads(bad.stdout)
+        self.assertFalse(report["ok"])
+        self.assertGreaterEqual(report["baseline_new_count"], 1)
+
+        missing = subprocess.run(
+            [sys.executable, str(TOOL), "--root", str(self.repo),
+             "--baseline", str(self.repo / "nope.json"), "--json"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(missing.returncode, 2)
 
     def test_clean_tree_exit_zero_even_with_strict(self) -> None:
         write_file(self.repo, "kernel-wddm/src/clean.rs", "pub fn add(a: u32, b: u32) -> u32 { a + b }\n")

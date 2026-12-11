@@ -45,6 +45,8 @@ Runs the local, offline-only parity scorecard:
 - Optional ``cargo test --workspace`` (skipped with ``--skip-cargo``;
   also skipped if the workspace were to include ``apps/nvdriver-cpl``,
   which must never be cargo-built by this runner).
+- ``tools/audit_panic_sites.py --baseline tools/panic_sites_baseline.json``
+  (``"ok": true`` enforced: zero new panic/indexing sites vs baseline).
 
 Usage:
     python3 tools/run_offline_parity_checks.py [--skip-cargo] [--json]
@@ -623,6 +625,31 @@ def _cargo_workspace_includes_guarded_member(root: Path) -> bool:
         return False
 
 
+def _panic_sites_baseline_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a panic-sites baseline comparison."""
+    new_count = report.get("baseline_new_count", 0) if isinstance(report, dict) else 0
+    ok = exit_code == 0 and report.get("ok") is True and new_count == 0
+    return _entry(
+        "panic_sites_baseline", ok,
+        f"known={report.get('baseline_known')} new={new_count}",
+        exit_code,
+        baseline_known=report.get("baseline_known"),
+        new_count=new_count,
+        violation_count=new_count,
+    )
+
+
+def _check_panic_sites_baseline(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "panic_sites_baseline",
+        "tools/audit_panic_sites.py", _panic_sites_baseline_check_entry,
+        extra_argv=[
+            "--baseline", "tools/panic_sites_baseline.json",
+            "--root", str(root),
+        ],
+    )
+
+
 def _check_cargo(root: Path, skip_cargo: bool) -> Dict[str, object]:
     name = "cargo_test_workspace"
     if skip_cargo:
@@ -670,6 +697,9 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         # Parity check 18 (WARN-only for now; see _handoff_structure_check_entry).
         _check_handoff_structure(repo),
         _check_cargo(repo, skip_cargo),
+        # Check #19 (next free at authoring time; renumber at merge if
+        # a concurrent check took this slot first).
+        _check_panic_sites_baseline(repo),
     ]
     return build_scorecard(checks)
 

@@ -279,7 +279,10 @@ impl RmServer {
             self.clients[0] = 0;
             0
         };
-        let slot = &mut self.clients[slot_idx];
+        let slot = self
+            .clients
+            .get_mut(slot_idx)
+            .ok_or(NvStatus::INSUFFICIENT_RESOURCES)?;
         let handle = if requested != 0 {
             requested
         } else {
@@ -322,16 +325,22 @@ impl RmServer {
         } else {
             // Recycle objects belonging to the oldest other client if crashed processes leaked handles.
             if let Some(ci) = self.clients.iter().position(|&c| c != 0 && c != h_root) {
-                let stale = self.clients[ci];
-                self.free_client_objects(stale);
-                self.clients[ci] = 0;
+                if let Some(&stale) = self.clients.get(ci) {
+                    self.free_client_objects(stale);
+                    if let Some(slot) = self.clients.get_mut(ci) {
+                        *slot = 0;
+                    }
+                }
             }
             self.objects
                 .iter()
                 .position(|o| !o.in_use)
                 .ok_or(NvStatus::INSUFFICIENT_RESOURCES)?
         };
-        let slot = &mut self.objects[slot_idx];
+        let slot = self
+            .objects
+            .get_mut(slot_idx)
+            .ok_or(NvStatus::INSUFFICIENT_RESOURCES)?;
         *slot = RmObjectEntry {
             in_use: true,
             h_client: h_root,
@@ -425,10 +434,10 @@ impl RmServer {
         payload.fill(0);
         payload[0x00..0x04].copy_from_slice(&62147u32.to_le_bytes());
         const BRANCH: &[u8] = b"r620_97-3\0";
-        payload[0x10..0x10 + BRANCH.len()].copy_from_slice(BRANCH);
+        payload[0x10..0x10 + BRANCH.len()].copy_from_slice(BRANCH); // panic-audit: guarded(payload length equals SIZE entry check)
         let name = adapter_product_name(identity);
         let n = name.len().min(64);
-        payload[0x50..0x50 + n].copy_from_slice(&name[..n]);
+        payload[0x50..0x50 + n].copy_from_slice(&name[..n]); // panic-audit: guarded(payload length equals SIZE entry check)
         Ok(())
     }
 
@@ -722,7 +731,7 @@ impl RmServer {
         if need > payload.len() {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
-        let inline_params = &mut payload[RmControlInlineHeader::SIZE..need];
+        let inline_params = &mut payload[RmControlInlineHeader::SIZE..need]; // panic-audit: guarded(need at most payload length check above)
         hdr.status = self
             .dispatch_control_params(identity, hdr.h_client, hdr.h_object, hdr.cmd, inline_params)
             .0;
@@ -944,7 +953,9 @@ impl RmServer {
                     payload[..0x2ec].fill(0);
                     for (i, &etype) in NODE_TYPES.iter().enumerate() {
                         let off = i * 24;
+                        // panic-audit: guarded(payload len >= 0x2ec and i < 8)
                         payload[off..off + 4].copy_from_slice(&etype.to_le_bytes());
+                        // panic-audit: guarded(payload len >= 0x2ec and i < 8)
                         payload[off + 8..off + 12].copy_from_slice(&1u32.to_le_bytes());
                     }
                     payload[0x2e8..0x2ec].copy_from_slice(&(NODE_TYPES.len() as u32).to_le_bytes());
@@ -1093,7 +1104,7 @@ impl RmServer {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
 
-        let payload = &mut buf[NVL_ESC_HEADER_BYTES..total_size];
+        let payload = &mut buf[NVL_ESC_HEADER_BYTES..total_size]; // panic-audit: guarded(total_size at most buffer length check above)
         match hdr.escape_id {
             esc_id::KMD_ADAPTER_INFO => self.handle_kmd_adapter_info(identity, payload)?,
             esc_id::KMD_GET_REGISTRY_DWORD => {
@@ -1117,7 +1128,9 @@ impl RmServer {
                     payload[..0x2ec].fill(0);
                     for (i, &etype) in NODE_TYPES.iter().enumerate() {
                         let off = i * 24;
+                        // panic-audit: guarded(payload len >= 0x2ec and i < 8)
                         payload[off..off + 4].copy_from_slice(&etype.to_le_bytes());
+                        // panic-audit: guarded(payload len >= 0x2ec and i < 8)
                         payload[off + 8..off + 12].copy_from_slice(&1u32.to_le_bytes());
                     }
                     payload[0x2e8..0x2ec].copy_from_slice(&(NODE_TYPES.len() as u32).to_le_bytes());
@@ -1318,7 +1331,7 @@ impl RmServer {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
         let written =
-            self.dispatch_nvl_escape(identity, &mut buf[NvAdminIoctlHeader::SIZE..total])?;
+            self.dispatch_nvl_escape(identity, &mut buf[NvAdminIoctlHeader::SIZE..total])?; // panic-audit: guarded(total at most buffer length check above)
         Ok(NvAdminIoctlHeader::SIZE + written)
     }
 }
@@ -1421,7 +1434,7 @@ pub fn fill_umdriver_private_vram(
         out[0x00e9..0x00ed].copy_from_slice(&(COMPACT_CLASSES.len() as u32).to_le_bytes());
         for (i, &cls) in COMPACT_CLASSES.iter().enumerate() {
             let off = 0x00ed + i * 4;
-            out[off..off + 4].copy_from_slice(&cls.to_le_bytes());
+            out[off..off + 4].copy_from_slice(&cls.to_le_bytes()); // panic-audit: guarded(compact size equality and seventeen entry loop bound)
         }
         return Ok(());
     }
@@ -1494,8 +1507,8 @@ pub fn fill_umdriver_private_vram(
             const GR_CACHE_COUNT: usize = 63;
             for i in 0..GR_CACHE_COUNT {
                 let off = GR_CACHE_OFF + i * 8;
-                out[off..off + 4].copy_from_slice(&(i as u32).to_le_bytes());
-                out[off + 4..off + 8].copy_from_slice(&0u32.to_le_bytes());
+                out[off..off + 4].copy_from_slice(&(i as u32).to_le_bytes()); // panic-audit: guarded(board-id length guard and sixty-three entry bound)
+                out[off + 4..off + 8].copy_from_slice(&0u32.to_le_bytes()); // panic-audit: guarded(board-id length guard and sixty-three entry bound)
             }
             fill_gr_info_entries(
                 identity,
@@ -1526,8 +1539,8 @@ pub fn fill_umdriver_private_vram(
                     0x15 => 16,  // FBP_COUNT
                     _ => 0,
                 };
-                out[off..off + 4].copy_from_slice(&idx.to_le_bytes());
-                out[off + 4..off + 8].copy_from_slice(&val.to_le_bytes());
+                out[off..off + 4].copy_from_slice(&idx.to_le_bytes()); // panic-audit: guarded(board-id length guard and sixty-nine entry bound)
+                out[off + 4..off + 8].copy_from_slice(&val.to_le_bytes()); // panic-audit: guarded(board-id length guard and sixty-nine entry bound)
             }
         }
         let pci_bus = (gpu_id >> 8) & 0xff;
@@ -1543,8 +1556,8 @@ pub fn fill_umdriver_private_vram(
             0xa1, 0x69, 0xf5, 0x77, 0x17, 0x2e, 0xbb, 0xb9, 0xce, 0x7b, 0xdb, 0x1b, 0x79, 0x29,
             0xcf, 0xa2,
         ];
-        out[0x15cb..0x15db].copy_from_slice(&DEFAULT_UUID);
-        // WDDM DDI version checked at `+0x1763` by `621.01` `nvcuda64.dll` (`cmp eax, 0x2900`).
+        out[0x15cb..0x15db].copy_from_slice(&DEFAULT_UUID); // panic-audit: guarded(board-id length guard and fixed sixteen byte write)
+                                                            // WDDM DDI version checked at `+0x1763` by `621.01` `nvcuda64.dll` (`cmp eax, 0x2900`).
         out[0x1763..0x1767].copy_from_slice(&0x3200u32.to_le_bytes());
         out[0x18a3..0x18a7].copy_from_slice(&0u32.to_le_bytes());
         out[0x18a7..0x18ab].copy_from_slice(&pci_bus.to_le_bytes());
@@ -1583,7 +1596,7 @@ pub fn fill_umdriver_private_vram(
                 (0x6fef, 16),    // subregionHeightAlignPixels
             ];
             for (off, val) in zcull_fields {
-                out[off..off + 4].copy_from_slice(&val.to_le_bytes());
+                out[off..off + 4].copy_from_slice(&val.to_le_bytes()); // panic-audit: guarded(at-least 0x6ff3 length check and fixed field offsets)
             }
         }
         // Engine/node table parsed by `nvdxgdmal64.dll` (`0x1800036b0`) and checked by
@@ -1644,11 +1657,11 @@ pub fn fill_umdriver_private_vram(
         // bit 7 (`0x80`) -> bit 1 (`0x02`) and bit 8 (`0x100`) -> bit 0 (`0x01`) of `[+0x31A20]`.
         for node_i in 0..8usize {
             let off = 0x1d02 + node_i * 0x110;
-            out[off..off + 4].copy_from_slice(&0x0000_0180u32.to_le_bytes());
+            out[off..off + 4].copy_from_slice(&0x0000_0180u32.to_le_bytes()); // panic-audit: guarded(621-size block and eight entry loop bound)
         }
         if out.len() >= 0xcd38 {
             let gname = b"NVIDIA GeForce RTX 5090\0";
-            out[0xccf8..0xccf8 + gname.len()].copy_from_slice(gname);
+            out[0xccf8..0xccf8 + gname.len()].copy_from_slice(gname); // panic-audit: guarded(at-least 0xcd38 length check and fixed name length)
         }
         // Supported GPU RM class list at `+0xb998` (count) and `+0xb99c` (class IDs),
         // copied by `nvdxgdmal64.dll` (`0x1800040da`) and checked for compute class support
@@ -1671,7 +1684,7 @@ pub fn fill_umdriver_private_vram(
         out[0xb998..0xb99c].copy_from_slice(&(classes.len() as u32).to_le_bytes());
         for (i, &cls) in classes.iter().enumerate() {
             let off = 0xb99c + i * 4;
-            out[off..off + 4].copy_from_slice(&cls.to_le_bytes());
+            out[off..off + 4].copy_from_slice(&cls.to_le_bytes()); // panic-audit: guarded(621-size block and class list within size)
         }
         // D3D12 / WDDM 2.x enable flags checked by `nvwgf2umx!OpenAdapter12` and `GetCaps(D3D12_OPTIONS)`:
         // - `+0x189f` bit 31: virtual addressing / tiled resources capability
@@ -1720,8 +1733,8 @@ pub fn fill_umdriver_private_vram(
                 0x32 => 0x00,                 // GPU_GART_SIZE_HI
                 _ => 0,
             };
-            out[off..off + 4].copy_from_slice(&idx.to_le_bytes());
-            out[off + 4..off + 8].copy_from_slice(&val.to_le_bytes());
+            out[off..off + 4].copy_from_slice(&idx.to_le_bytes()); // panic-audit: guarded(621-size block and fifty-two entry loop bound)
+            out[off + 4..off + 8].copy_from_slice(&val.to_le_bytes()); // panic-audit: guarded(621-size block and fifty-two entry loop bound)
         }
         out[0x1893..0x1897].copy_from_slice(&shader_isa_id.to_le_bytes());
         // +0x189f bit 31 is CacheCoherent (read by nvwgf2umx+0x5f6734); must be 0 for discrete non-UMA GPUs.
@@ -1739,12 +1752,12 @@ pub fn fill_umdriver_private_vram(
         };
         for (i, &b) in name.iter().take(63).enumerate() {
             let off = 0xccf8 + i * 2;
-            out[off] = b;
-            out[off + 1] = 0;
+            out[off] = b; // panic-audit: guarded(621-size block and sixty-three char take bound)
+            out[off + 1] = 0; // panic-audit: guarded(621-size block and sixty-three char take bound)
         }
         // ASCII branch string at `+0xcd78` (`nvdxgdmal64.dll` `0x180003bb3`, < 32 bytes).
         const BRANCH: &[u8] = b"r620_97-3\0";
-        out[0xcd78..0xcd78 + BRANCH.len()].copy_from_slice(BRANCH);
+        out[0xcd78..0xcd78 + BRANCH.len()].copy_from_slice(BRANCH); // panic-audit: guarded(621-size block and fixed ten byte branch string)
     }
     if out.len() >= UMDRIVERPRIVATE_OFF_DRV_VER_621 + 4 {
         out[UMDRIVERPRIVATE_OFF_DRV_VER_621..UMDRIVERPRIVATE_OFF_DRV_VER_621 + 4]
@@ -1833,8 +1846,8 @@ pub fn fill_node_metadata(node_ordinal: u32, out: &mut [u8]) -> Result<(), NvSta
     if out.len() >= 0x44 {
         for (i, &ch) in name.iter().take(31).enumerate() {
             let off = 4 + i * 2;
-            out[off] = ch;
-            out[off + 1] = 0;
+            out[off] = ch; // panic-audit: guarded(at-least 0x44 length check and thirty-one char bound)
+            out[off + 1] = 0; // panic-audit: guarded(at-least 0x44 length check and thirty-one char bound)
         }
     }
     if out.len() >= 0x49 {
@@ -2062,7 +2075,7 @@ pub fn dispatch_nvl_escape_with_gsp(
     // If a live GSP-RM ring is online, forward supported flat RPCs while keeping pointer controls
     // (`gsp_pointer_controls::holds_user_pointer`) strictly CPU-RM local.
     if let Some(ref mut fwd) = gsp {
-        let payload = &mut buf[NVL_ESC_HEADER_BYTES..total_size];
+        let payload = &mut buf[NVL_ESC_HEADER_BYTES..total_size]; // panic-audit: guarded(total_size at most buffer length check above)
         match hdr.escape_id {
             esc_id::RM_ALLOC_INLINE => {
                 if payload.len() >= RmAllocInlineHeader::SIZE {
@@ -2088,7 +2101,7 @@ pub fn dispatch_nvl_escape_with_gsp(
                             if need <= payload.len() {
                                 let st = fwd.forward_rpc(
                                     gsp_func::GSP_RM_CONTROL,
-                                    &mut payload[RmControlInlineHeader::SIZE..need],
+                                    &mut payload[RmControlInlineHeader::SIZE..need], // panic-audit: guarded(need at most payload length check above)
                                 )?;
                                 ch.status = st.0;
                                 let _ = ch.encode(&mut payload[..RmControlInlineHeader::SIZE]);
@@ -2161,7 +2174,7 @@ pub fn dispatch_native_escape(
     let written = match op {
         NativeEscapeOp::QueryVersion => {
             let n = DRIVER_VERSION.len().min(payload.len());
-            payload[..n].copy_from_slice(&DRIVER_VERSION[..n]);
+            payload[..n].copy_from_slice(&DRIVER_VERSION[..n]); // panic-audit: guarded(n is min of version length and payload length)
             hdr.payload_size = n as u32;
             hdr.status = NvStatus::OK.0;
             n
@@ -2272,6 +2285,29 @@ mod tests {
             srv.handle_vid_heap_control(&mut [0u8; 8]),
             Err(NvStatus::INVALID_ARGUMENT)
         );
+    }
+
+    #[test]
+    fn client_and_object_slots_recycle_at_capacity_without_panicking() {
+        let mut srv = RmServer::new();
+        for i in 0..128u32 {
+            assert!(srv
+                .alloc_object(0, 0, 0x2000 + i, rm_class::NV01_ROOT_CLIENT)
+                .is_ok());
+        }
+        // Client table full: the next root alloc recycles slot 0.
+        assert!(srv
+            .alloc_object(0, 0, 0x3000, rm_class::NV01_ROOT_CLIENT)
+            .is_ok());
+        assert!(!srv.has_client(0x2000));
+        assert!(srv.has_client(0x3000));
+        // Object table full: allocating from another client recycles
+        // the stale client's objects instead of panicking.
+        for i in 0..1024u32 {
+            assert!(srv.alloc_object(0x2001, 0x2001, 0x5000 + i, 0x00de).is_ok());
+        }
+        assert!(srv.alloc_object(0x3000, 0x3000, 0x9000, 0x00de).is_ok());
+        assert!(!srv.has_client(0x2001));
     }
 
     #[test]

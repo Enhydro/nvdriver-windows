@@ -345,16 +345,16 @@ fn chip_specs(identity: Option<ProbedIdentity>) -> ChipSpecs {
 
 #[inline(always)]
 fn rd32(buf: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) // panic-audit: guarded(every caller length check before call)
 }
 
 #[inline(always)]
 fn wr32(buf: &mut [u8], off: usize, v: u32) {
     let b = v.to_le_bytes();
-    buf[off] = b[0];
-    buf[off + 1] = b[1];
-    buf[off + 2] = b[2];
-    buf[off + 3] = b[3];
+    buf[off] = b[0]; // panic-audit: guarded(every caller length check before call)
+    buf[off + 1] = b[1]; // panic-audit: guarded(every caller length check before call)
+    buf[off + 2] = b[2]; // panic-audit: guarded(every caller length check before call)
+    buf[off + 3] = b[3]; // panic-audit: guarded(every caller length check before call)
 }
 
 #[inline(never)]
@@ -370,7 +370,7 @@ fn handle_sys_build_version(params: &mut [u8]) -> NvStatus {
         params.fill(0);
         wr32(params, 0, 32);
         let n = DRIVER_VERSION.len().min(31);
-        params[16..16 + n].copy_from_slice(&DRIVER_VERSION[..n]);
+        params[16..16 + n].copy_from_slice(&DRIVER_VERSION[..n]); // panic-audit: guarded(at-least 48 length check and n at most 31)
     } else {
         wr32(params, 0, 64);
         if params.len() >= 0x28 {
@@ -485,6 +485,7 @@ fn handle_dev_classlist(params: &mut [u8]) -> NvStatus {
     ];
     let cap = ((params.len() - 4) / 4).min(CLASSES.len());
     wr32(params, 0, cap as u32);
+    // panic-audit: guarded(cap is min of capacity and class count)
     for (i, &cls) in CLASSES[..cap].iter().enumerate() {
         wr32(params, 4 + i * 4, cls);
     }
@@ -507,7 +508,7 @@ fn handle_gpu_name(specs: &ChipSpecs, short: bool, params: &mut [u8]) -> NvStatu
     params.fill(0);
     let max_len = params.len().saturating_sub(dst_off);
     let n = src.len().min(max_len);
-    params[dst_off..dst_off + n].copy_from_slice(&src[..n]);
+    params[dst_off..dst_off + n].copy_from_slice(&src[..n]); // panic-audit: guarded(n is min of source length and remaining space)
     NvStatus::OK
 }
 
@@ -520,6 +521,7 @@ fn handle_gpu_engines(params: &mut [u8]) -> NvStatus {
     const ENGINES: [u32; 9] = [1, 0x16, 0x17, 0x18, 0x19, 0x0d, 0x0e, 0x0f, 0x10];
     let cap = ((params.len() - 4) / 4).min(ENGINES.len());
     wr32(params, 0, cap as u32);
+    // panic-audit: guarded(cap is min of capacity and engine count)
     for (i, &eng) in ENGINES[..cap].iter().enumerate() {
         wr32(params, 4 + i * 4, eng);
     }
@@ -731,7 +733,7 @@ fn handle_gr_info_v2(specs: &ChipSpecs, params: &mut [u8]) -> NvStatus {
     if count > max_items {
         return NvStatus::INVALID_ARGUMENT;
     }
-    fill_gr_info_entries_specs(specs, &mut params[4..4 + count * 8]);
+    fill_gr_info_entries_specs(specs, &mut params[4..4 + count * 8]); // panic-audit: guarded(count at most max_items check above)
     NvStatus::OK
 }
 
@@ -779,7 +781,7 @@ fn handle_gpu_gid_info(specs: &ChipSpecs, params: &mut [u8]) -> NvStatus {
     if (flags & 1) != 0 && params.len() >= 0x0c + 41 {
         const ASCII_GID: &[u8; 41] = b"GPU-4e562b85-aa12-0005-8001-10de00000001\0";
         wr32(params, 0x08, ASCII_GID.len() as u32);
-        params[0x0c..0x0c + ASCII_GID.len()].copy_from_slice(ASCII_GID);
+        params[0x0c..0x0c + ASCII_GID.len()].copy_from_slice(ASCII_GID); // panic-audit: guarded(at-least 0x0c plus 41 length check)
         return NvStatus::OK;
     }
     wr32(params, 0x08, 16);
@@ -802,7 +804,7 @@ fn handle_gpu_gid_info(specs: &ChipSpecs, params: &mut [u8]) -> NvStatus {
         0x00,
         0x01,
     ];
-    params[0x0c..0x1c].copy_from_slice(&uuid);
+    params[0x0c..0x1c].copy_from_slice(&uuid); // panic-audit: guarded(at-least 28 length check at entry)
     NvStatus::OK
 }
 
@@ -1022,8 +1024,8 @@ pub fn dispatch_rm_control_with_gpu_id(
                     break;
                 }
                 let t = 1_000_000_000u64.wrapping_add((i as u64) * 1_000);
-                params[off..off + 8].copy_from_slice(&t.to_le_bytes());
-                params[off + 8..off + 16].copy_from_slice(&t.to_le_bytes());
+                params[off..off + 8].copy_from_slice(&t.to_le_bytes()); // panic-audit: guarded(off plus 16 at most length break above)
+                params[off + 8..off + 16].copy_from_slice(&t.to_le_bytes()); // panic-audit: guarded(off plus 16 at most length break above)
             }
             NvStatus::OK
         }

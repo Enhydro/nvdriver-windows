@@ -30,6 +30,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _handoff_structure_check_entry,
     _inf_pci_ids_check_entry,
     _klog_tags_check_entry,
+    _panic_sites_baseline_check_entry,
     _provenance_check_entry,
     _pure_rust_invariants_check_entry,
     _umd_abi_check_entry,
@@ -379,6 +380,21 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertTrue(summarize_checks([entry])["ok"])
         self.assertFalse(_handoff_structure_check_entry(passing, 1)["ok"])
 
+    def test_panic_sites_baseline_entry_pass_and_fail(self):
+        passing = {"ok": True, "baseline_known": 617, "baseline_new_count": 0}
+        entry = _panic_sites_baseline_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "panic_sites_baseline")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["new_count"], 0)
+        self.assertEqual(entry["violation_count"], 0)
+
+        failing = {"ok": False, "baseline_known": 617, "baseline_new_count": 2}
+        entry = _panic_sites_baseline_check_entry(failing, 1)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["new_count"], 2)
+        self.assertEqual(entry["violation_count"], 2)
+        self.assertFalse(_panic_sites_baseline_check_entry(passing, 1)["ok"])
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -424,6 +440,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "clean_room_tracked_files",
                 "handoff_structure",
                 "cargo_test_workspace",
+                "panic_sites_baseline",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")
