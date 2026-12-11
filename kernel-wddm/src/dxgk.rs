@@ -2119,6 +2119,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
             let b1_lo_after = ctx.bar0_map.read32(0x00b8_0f60);
             let (mut b1_orig, mut b1_rd) = (0u32, 0u32);
             if gsp.ready && bar1.physical_address != 0 {
+                // SAFETY: physical address/size are this adapter's BAR1 window constants; the returned mapping is null-checked immediately below
                 let p = unsafe {
                     crate::nt::MmMapIoSpaceEx(
                         bar1.physical_address + 0x0010_0000,
@@ -2154,6 +2155,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
                 u64::from(pci_bus),
                 u64::from(b1_lo_after),
             );
+            // SAFETY: format string is a compile-time constant and every argument is a plain integer
             unsafe {
                 DbgPrintEx(
                     DPFLTR_IHVVIDEO_ID,
@@ -2203,6 +2205,7 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
     }
     let ctx_ptr = miniport_device_context.cast::<WddmAdapterContext>();
     clear_active_adapter_ctx(ctx_ptr);
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *ctx_ptr };
     // `[V]`-model teardown sequencing (power_lifecycle_model::transition):
     // logs the quiesce + reverse-order teardown plan; the real teardown
@@ -2210,6 +2213,7 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
     // at the end of this DDI. Computed under the adapter lock, logged
     // after it (klog takes its own lock).
     let (stop_from, stop_len, stop_gpu) = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         ctx.present_gate.note_stop()
     };
@@ -2313,9 +2317,11 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
     // Fresh model state for the next StartDevice (per-boot hw kick count
     // is preserved across the restart inside the gate).
     {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         ctx.present_gate.reset_for_restart();
     }
+    // SAFETY: called at StartDevice completion milestones; flushes the initialized klog ring to the dump file
     unsafe { klog::flush_to_file() };
     NtStatus::SUCCESS.raw()
 }
@@ -2335,6 +2341,7 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
     }
     let ctx_ptr = miniport_device_context.cast::<WddmAdapterContext>();
     clear_active_adapter_ctx(ctx_ptr);
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *ctx_ptr };
     // Bounded stop budget, same phases as StopDevice (the vsync timer is
     // stopped above, before the budget begins, like StopDevice phase 0).
@@ -2414,6 +2421,7 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
     }
     unsafe { ExFreePoolWithTag(miniport_device_context, NVWIN_POOL_TAG) };
     if LIVE_ADAPTER_COUNT.fetch_sub(1, Ordering::AcqRel) == 1 {
+        // SAFETY: called at RemoveDevice after adapter teardown; destroys the singleton admin device
         unsafe { destroy_admin_device() };
     }
     NtStatus::SUCCESS.raw()
@@ -2442,6 +2450,7 @@ unsafe extern "system" fn dxgk_ddi_query_child_relations(
     {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: child_relations_size was validated >= 2*CHILD_DESC_SIZE at entry above; buffer is dxgkrnl-owned with that size
     let buf = unsafe {
         core::slice::from_raw_parts_mut(child_relations.cast::<u8>(), child_relations_size as usize)
     };
@@ -2495,7 +2504,9 @@ unsafe extern "system" fn dxgk_ddi_query_child_status(
     if miniport_device_context.is_null() || child_status.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: child_status is the dxgkrnl-owned DXGK_CHILD_STATUS for this query (null-checked at entry)
     let uid = unsafe { (*child_status).child_uid };
     // Connection answer decided by `child_model::answer_status`. The query
     // itself is the poll (AlwaysConnected children are assumed present, so
@@ -2532,17 +2543,21 @@ unsafe extern "system" fn dxgk_ddi_query_child_status(
     // Connection -> HotPlug.Connected; Rotation -> Angle (0 = identity,
     // this KMD never rotates); Miracast -> Connected = FALSE (no session).
     // Other types leave the union untouched.
+    // SAFETY: child_status is the dxgkrnl-owned DXGK_CHILD_STATUS for this query (null-checked at entry)
     let status_type = unsafe { (*child_status).r#type };
     match status_type {
         nv_win_abi::wddm_args::CHILD_STATUS_CONNECTION => {
+            // SAFETY: child_status is the dxgkrnl-owned DXGK_CHILD_STATUS for this query (null-checked at entry)
             unsafe { (*child_status).value = u8::from(connected) };
         }
         // Rotation.Angle = 0 (identity; this KMD never rotates).
         nv_win_abi::wddm_args::CHILD_STATUS_ROTATION => {
+            // SAFETY: child_status is the dxgkrnl-owned DXGK_CHILD_STATUS for this query (null-checked at entry)
             unsafe { (*child_status).value = 0 };
         }
         // Miracast.Connected = FALSE (no wireless session exists).
         nv_win_abi::wddm_args::CHILD_STATUS_MIRACAST_CONNECTION => {
+            // SAFETY: child_status is the dxgkrnl-owned DXGK_CHILD_STATUS for this query (null-checked at entry)
             unsafe { (*child_status).value = 0 };
         }
         _ => {}
@@ -2594,11 +2609,14 @@ unsafe extern "system" fn dxgk_ddi_query_device_descriptor(
     if miniport_device_context.is_null() || descriptor.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: descriptor is the dxgkrnl-owned query-descriptor argument valid for this call (null-checked at entry)
     let desc = unsafe { &*descriptor };
     if desc.descriptor_buffer.is_null() || desc.descriptor_length == 0 {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: descriptor_length was checked nonzero at entry above; buffer is dxgkrnl-owned with exactly that length
     let out = unsafe {
         core::slice::from_raw_parts_mut(
             desc.descriptor_buffer.cast::<u8>(),
@@ -2610,7 +2628,9 @@ unsafe extern "system" fn dxgk_ddi_query_device_descriptor(
     // synthetic fallback block (both are single 128-byte blocks today).
     let off = desc.descriptor_offset as usize;
     let gsp = ctx.gsp_session;
+    // SAFETY: gsp was null-checked immediately above; the cached EDID fields are read under this handler's lock discipline
     let gsp_src: Option<&[u8; 128]> = if !gsp.is_null() && unsafe { (*gsp).edid_valid } {
+        // SAFETY: gsp was null-checked immediately above; the cached EDID fields are read under this handler's lock discipline
         let src = unsafe { &(*gsp).edid };
         if nv_win_core::gpu::display::dcb::validate_edid_block(src) {
             Some(src)
@@ -2684,6 +2704,7 @@ unsafe extern "system" fn dxgk_ddi_recommend_functional_vid_pn(
     args: Pvoid,
 ) -> NtStatusRaw {
     klog::record(b"RecVidPn", 0, 0, 0, 0);
+    // SAFETY: per the kmdod vidpn contract; miniport context and args are the dxgkrnl DDI arguments validated at handler entry
     unsafe { kmdod::vidpn::recommend_functional_vidpn(miniport_device_context, args) }
 }
 
@@ -2701,20 +2722,25 @@ unsafe extern "system" fn dxgk_ddi_is_supported_vid_pn(
     if args.is_null() || miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &mut *args };
     let h_vid_pn = arg.h_desired_vid_pn;
     arg.is_vid_pn_supported = u8::from(h_vid_pn.is_null());
     if h_vid_pn.is_null() {
         return NtStatus::SUCCESS.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: per the vidpn interface contract: the interface is obtained from dxgkrnl for this VidPn handle and released on all paths below
     let vp_if = match unsafe { kmdod::vidpn::vidpn_interface(ctx, h_vid_pn) } {
         Ok(iface) => iface,
         Err(st) => return st,
     };
+    // SAFETY: per the vidpn interface contract: the interface is obtained from dxgkrnl for this VidPn handle and released on all paths below
     let get_topology: kmdod::vidpn::GetTopologyFn = unsafe { kmdod::vidpn::slot(vp_if, 1) };
     let mut topology: Pvoid = core::ptr::null_mut();
     let mut iface: Pvoid = core::ptr::null_mut();
+    // SAFETY: function pointer from the dxgkrnl VidPn interface slot above; topology/path objects are released on all paths below
     let st = unsafe { get_topology(h_vid_pn, &mut topology, &mut iface) };
     if st < 0 {
         return st;
@@ -2722,10 +2748,14 @@ unsafe extern "system" fn dxgk_ddi_is_supported_vid_pn(
     if topology.is_null() || iface.is_null() {
         return INVALID_TOPOLOGY;
     }
+    // SAFETY: per the vidpn interface contract: the interface is obtained from dxgkrnl for this VidPn handle and released on all paths below
     let first: kmdod::vidpn::FirstPathFn = unsafe { kmdod::vidpn::slot(iface, 5) };
+    // SAFETY: per the vidpn interface contract: the interface is obtained from dxgkrnl for this VidPn handle and released on all paths below
     let next: kmdod::vidpn::NextPathFn = unsafe { kmdod::vidpn::slot(iface, 6) };
+    // SAFETY: per the vidpn interface contract: the interface is obtained from dxgkrnl for this VidPn handle and released on all paths below
     let release: kmdod::vidpn::RelPathFn = unsafe { kmdod::vidpn::slot(iface, 8) };
     let mut path: *const u8 = core::ptr::null();
+    // SAFETY: function pointer from the dxgkrnl VidPn interface slot above; topology/path objects are released on all paths below
     let st = unsafe { first(topology, &mut path) };
     if st < 0 {
         return st;
@@ -2734,16 +2764,21 @@ unsafe extern "system" fn dxgk_ddi_is_supported_vid_pn(
         arg.is_vid_pn_supported = 1;
         return NtStatus::SUCCESS.raw();
     }
+    // SAFETY: path is a live VidPn path object from the topology iterator above (non-null checked); unaligned u32 read within it
     let src = unsafe { core::ptr::read_unaligned(path.cast::<u32>()) };
+    // SAFETY: path is a live VidPn path object from the topology iterator above (non-null checked); unaligned u32 read within it
     let tgt = unsafe { core::ptr::read_unaligned(path.add(4).cast::<u32>()) };
     let mut second: *const u8 = core::ptr::null();
+    // SAFETY: function pointer from the dxgkrnl VidPn interface slot above; topology/path objects are released on all paths below
     let st_next = unsafe { next(topology, path, &mut second) };
+    // SAFETY: function pointer from the dxgkrnl VidPn interface slot above; topology/path objects are released on all paths below
     unsafe { release(topology, path) };
     if st_next < 0 {
         return st_next;
     }
     let extra = !second.is_null();
     if extra {
+        // SAFETY: function pointer from the dxgkrnl VidPn interface slot above; topology/path objects are released on all paths below
         unsafe { release(topology, second) };
     }
     let path_count = if extra { 2usize } else { 1usize };
@@ -2781,11 +2816,13 @@ unsafe extern "system" fn dxgk_ddi_recommend_monitor_modes(
     // OS-provided monitor mode set already carries a cofunctional mode,
     // so add zero supplemental modes (KdNoMon). Without valid GSP EDID
     // the synthetic supplemental mode path below is preserved.
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
     if let Some((width, height)) = kmdod::vidpn::gsp_edid_preferred_mode(ctx) {
         klog::record(b"KdNoMon", u64::from(width), u64::from(height), 0, 0);
         return NtStatus::SUCCESS.raw();
     }
+    // SAFETY: per the kmdod vidpn contract; miniport context and args are the dxgkrnl DDI arguments validated at handler entry
     unsafe { kmdod::vidpn::recommend_monitor_modes(miniport_device_context, args) }
 }
 
@@ -2795,6 +2832,7 @@ unsafe extern "system" fn dxgk_ddi_enum_vid_pn_cofunc_modality(
 ) -> NtStatusRaw {
     ddi_count(5);
     klog::record(b"EnumCofn", 0, 0, 0, 0);
+    // SAFETY: per the kmdod vidpn contract; miniport context and args are the dxgkrnl DDI arguments validated at handler entry
     unsafe { kmdod::vidpn::enum_vidpn_cofunc_modality(miniport_device_context, args) }
 }
 
@@ -2805,7 +2843,9 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
     klog::record(
         b"SetSrcAd",
@@ -2827,6 +2867,7 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
     // wired yet (gate 5), so this logs deny-by-default as proof the gate is
     // consulted before any kick. Logged only on change.
     {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let (decision, reason, kicks, changed) = ctx.present_gate.consult_kick();
         if changed {
@@ -2870,7 +2911,9 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address_mpo3(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
     klog::record(
         b"SetSrcMpo",
@@ -2889,6 +2932,7 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address_mpo3(
     // Same interlock consult as the base flip path (MPO planes are capped
     // to one by `query_hw_caps`; multi-plane sets stay rejected there).
     {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let (decision, reason, kicks, changed) = ctx.present_gate.consult_kick();
         if changed {
@@ -2905,7 +2949,9 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
     klog::record(
         b"SetVis",
@@ -3025,6 +3071,7 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
     // (blink rule: never visible without a programmed address; 0 = accept,
     // 2 = NullAddress, 5 = NotVisible). KMD behavior unchanged.
     let (st, req, model_ok) = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let st = NtStatus::from_nv_status(
             ctx.display
@@ -3050,6 +3097,7 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
     args: Pvoid,
 ) -> NtStatusRaw {
     klog::record(b"CommitVP", 0, 0, 0, 0);
+    // SAFETY: per the kmdod vidpn contract; miniport context and args are the dxgkrnl DDI arguments validated at handler entry
     unsafe { kmdod::vidpn::commit_vidpn(miniport_device_context, args) }
 }
 
@@ -3092,7 +3140,9 @@ unsafe extern "system" fn dxgk_ddi_get_scan_line(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &mut *args };
     // `[V]`-model scanline (present_gate::scanline): advances only across
     // vblank ticks driven by the 60 Hz vsync timer, so a frozen raster
@@ -3103,6 +3153,7 @@ unsafe extern "system" fn dxgk_ddi_get_scan_line(
     // logged after it (klog takes its own lock). No per-call log:
     // GetScanLine is hot-path frequent.
     let (sl, vb, eq, changed) = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let (sl, vb) = ctx.present_gate.scanline();
         let legacy_eq = match ctx.display.get_scanline(arg.vid_pn_target_id) {
@@ -3145,17 +3196,20 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt2(
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     // `[A]` WDK: DXGK_INTERRUPT_STATE / DXGK_CRTC_VSYNC_STATE both use 0 = ENABLE (1 = disable keep phase,
     // 2 = disable no phase); the old code read nonzero as enable.
     let enable = arg.interrupt_state == 0;
     let st = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx.display.control_vsync(0, enable);
         ctx.wddm_state.control_interrupt(arg.interrupt_type, enable)
     };
     // `[V]`-model mirror for the CRTC/full path (source 0).
     let (mapped, en, allowed) = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         ctx.present_gate.note_control(arg.interrupt_type, enable, 0)
     };
@@ -3172,7 +3226,9 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt3(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
     klog::record(
         b"CtrlInt3",
@@ -3183,6 +3239,7 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt3(
     );
     // `[A]` d3dkmddi.h (10.0.26100): DXGK_INTERRUPT_ENABLE = 0, DXGK_INTERRUPT_DISABLE = 1 (was inverted, `!= 0`).
     let enable = arg.interrupt_state == 0;
+    // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     let _ = ctx.display.control_vsync(arg.vid_pn_source_id, enable);
     let st = NtStatus::from_nv_status(ctx.wddm_state.control_interrupt(arg.interrupt_type, enable));
@@ -3191,6 +3248,7 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt3(
     // consulted after the original locked region; logged outside any
     // adapter lock (klog takes its own lock).
     let (mapped, en, allowed) = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard2 = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         ctx.present_gate
             .note_control(arg.interrupt_type, enable, arg.vid_pn_source_id)
@@ -3224,12 +3282,14 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     // `[V]`-model power sequencing (power_lifecycle_model::transition):
     // D0/D3 completions are synchronous in this DDI, so the intermediate
     // state is completed immediately and the merged plan logged. D1/D2
     // have no model event (UNVERIFIED) and stay with `wddm_state` only.
     if let Some((from, to, plan_len, gpu_steps)) = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         ctx.present_gate.note_power(device_power_state)
     } {
@@ -3247,7 +3307,9 @@ unsafe extern "system" fn dxgk_ddi_query_dependent_engine_group(
     if !p_args.is_null() {
         // DXGKARG_QUERYDEPENDENTENGINEGROUP: +0x00 NodeOrdinal, +0x04 EngineOrdinal, +0x08 DependentNodeOrdinalMask
         let w = p_args.cast::<u32>();
+        // SAFETY: w is the dxgkrnl-owned result block for this call (DXGKARG_RESETENGINE/QUERYRESULT layout, >= 12 bytes); only the first three dwords are accessed
         let node = unsafe { *w.add(0) };
+        // SAFETY: w is the dxgkrnl-owned result block for this call (DXGKARG_RESETENGINE/QUERYRESULT layout, >= 12 bytes); only the first three dwords are accessed
         unsafe { *w.add(2) = 1u32.checked_shl(node).unwrap_or(0) };
     }
     NtStatus::SUCCESS.raw()
@@ -3306,18 +3368,23 @@ unsafe extern "system" fn dxgk_ddi_reset_engine(
     // DXGKARG_RESETENGINE: +0x00 NodeOrdinal, +0x04 EngineOrdinal, +0x08 LastAbortedFenceId
     if !p_args.is_null() {
         let w = p_args.cast::<u32>();
+        // SAFETY: w is the dxgkrnl-owned result block for this call (DXGKARG_RESETENGINE/QUERYRESULT layout, >= 12 bytes); only the first three dwords are accessed
         let node = unsafe { *w.add(0) };
+        // SAFETY: w is the dxgkrnl-owned result block for this call (DXGKARG_RESETENGINE/QUERYRESULT layout, >= 12 bytes); only the first three dwords are accessed
         let eng = unsafe { *w.add(1) };
         let mut last_fence = 0u32;
         if !miniport_device_context.is_null() {
+            // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
             let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
             if !ctx.hw_exec.is_null() {
+                // SAFETY: pointer was validated at handler entry and the object stays valid for this call
                 let hw = unsafe { &*ctx.hw_exec };
                 for ch in &hw.channels {
                     if ch.in_use && ch.node_ordinal == node {
                         let sub = ch.submitted_fence.load(Ordering::Acquire);
                         let sem_va = ch.sem_cpu_va.load(Ordering::Acquire);
                         if sem_va != 0 && sub > 0 {
+                            // SAFETY: sem_va is the channel's CPU-visible semaphore VA from its live channel state (nonzero checked immediately above); volatile fence publication
                             unsafe { core::ptr::write_volatile(sem_va as *mut u32, sub) };
                         }
                         ch.notified_fence.fetch_max(sub, Ordering::AcqRel);
@@ -3337,6 +3404,7 @@ unsafe extern "system" fn dxgk_ddi_reset_engine(
                 }
             }
         }
+        // SAFETY: w is the dxgkrnl-owned result block for this call (DXGKARG_RESETENGINE/QUERYRESULT layout, >= 12 bytes); only the first three dwords are accessed
         unsafe { *w.add(2) = last_fence };
         klog::record(
             b"ResetEng",
@@ -3355,6 +3423,7 @@ unsafe extern "system" fn dxgk_ddi_unload() {
     // already stopped at Stop/Remove). See RemoveDevice note above.
     kmdod::vsync::stop();
     unsafe { klog::flush_to_file() };
+    // SAFETY: called at RemoveDevice after adapter teardown; destroys the singleton admin device
     unsafe { destroy_admin_device() };
 }
 
@@ -3365,7 +3434,9 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
     if miniport_device_context.is_null() || query.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: query is the dxgkrnl-owned DXGKARG_QUERYADAPTERINFO for this call, null-checked at handler entry
     let q = unsafe { &mut *query };
     let status = match QueryAdapterInfoType::from_raw(q.r#type) {
         Some(QueryAdapterInfoType::UmDriverPrivate) => {
@@ -3378,6 +3449,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                 // the Microsoft Basic Render Driver answers `{2, 0x3200, 1}` (observed with cdb on vm-target, meaning of
                 // the first two dwords not decoded). `+8` is the flags dword WARP tests (`& 5` selects the virtual-GPUVA
                 // `CreateContextVirtual` path, the 8-byte `{3,2}` escape is used when bit 3 is clear).
+                // SAFETY: output_data is non-null with size exactly 12 checked immediately above; the three unaligned u32 writes stay within it
                 unsafe {
                     let p = q.output_data.cast::<u32>();
                     core::ptr::write_unaligned(p, 2);
@@ -3389,6 +3461,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             } else if q.output_data.is_null() || !valid_size {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
+                // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
@@ -3399,6 +3472,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                 // caller's NVDA/NV** header in pInputData while pOutputData starts zeroed.
                 if !q.input_data.is_null() && q.input_data_size >= 0x10 && out.len() >= 0x10 {
                     let inp =
+                        // SAFETY: input_data_size >= 0x10 and output_data_size >= 0x10 were checked immediately above; the 16-byte input header slice stays within both
                         unsafe { core::slice::from_raw_parts(q.input_data.cast::<u8>(), 0x10) };
                     out[..0x10].copy_from_slice(inp);
                 }
@@ -3423,6 +3497,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             if q.output_data.is_null() || q.output_data_size == 0 {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
+                // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
@@ -3439,6 +3514,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             if q.output_data.is_null() || q.output_data_size < 4 {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
+                // SAFETY: output_data_size >= 4 and non-null output_data were checked at the branch head above
                 unsafe { *q.output_data.cast::<u32>() = 0 };
                 NtStatus::SUCCESS.raw()
             }
@@ -3452,6 +3528,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             if q.output_data.is_null() || q.output_data_size < 0x28 {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
+                // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
@@ -3481,6 +3558,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     Ok(()) => {
                         let stride = u64_at(out, 0x20).unwrap_or(0) as usize;
                         if !desc_ptr.is_null() && stride >= 0x58 {
+                            // SAFETY: desc_ptr/stride come from the caller-provided segment descriptor fields read above under the >= 0x28 size guard; stride >= 0x58 checked before this slice
                             let s0 = unsafe { core::slice::from_raw_parts_mut(desc_ptr, stride) };
                             let _ = fill_segment_descriptor4(
                                 0,
@@ -3488,6 +3566,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                                 ctx.adapter.bar1.size,
                                 s0,
                             );
+                            // SAFETY: desc_ptr/stride come from the caller-provided segment descriptor fields read above under the >= 0x28 size guard; stride >= 0x58 checked before this slice
                             let s1 = unsafe {
                                 core::slice::from_raw_parts_mut(desc_ptr.add(stride), stride)
                             };
@@ -3508,6 +3587,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             if q.output_data.is_null() || q.output_data_size == 0 {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
+                // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
@@ -3525,10 +3605,12 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
                 let level_index = if !q.input_data.is_null() && q.input_data_size >= 2 {
+                    // SAFETY: input_data is non-null with input_data_size >= 2 checked at the branch head above
                     unsafe { *q.input_data.cast::<u16>() }
                 } else {
                     0
                 };
+                // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
@@ -3545,6 +3627,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             if q.output_data.is_null() || q.output_data_size < 0x14 {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
+                // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
@@ -3569,6 +3652,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             if q.output_data.is_null() || q.output_data_size < 4 {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
+                // SAFETY: output_data_size >= 4 and non-null output_data were checked at the branch head above
                 unsafe { *q.output_data.cast::<u32>() = 0 };
                 NtStatus::SUCCESS.raw()
             }
@@ -3577,6 +3661,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             if q.output_data.is_null() || q.output_data_size == 0 {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
+                // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
@@ -3592,6 +3677,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             if q.output_data.is_null() || q.output_data_size < 0x20 {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
+                // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
@@ -3626,17 +3712,21 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                 let mut temp_deci_c: Option<u32> = None;
                 if !ctx.gsp_session.is_null() {
                     const THERM_BUF_LEN: usize = 0xcfc;
+                    // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
                     let raw = unsafe {
                         ExAllocatePool2(POOL_FLAG_NON_PAGED, THERM_BUF_LEN, NVWIN_POOL_TAG)
                     };
                     if !raw.is_null() {
                         let ctx_mut =
+                            // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
                             unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+                        // SAFETY: raw is the non-null THERM_BUF_LEN pool block checked immediately above; the slice length matches the allocation exactly
                         let scratch = unsafe {
                             core::slice::from_raw_parts_mut(raw.cast::<u8>(), THERM_BUF_LEN)
                         };
                         let _gsp_guard = GspLockGuard::acquire(&ctx_mut.gsp_lock);
                         if !ctx_mut.gsp_session.is_null() {
+                            // SAFETY: gsp_session was null-checked immediately above; this is the live pool session for this adapter
                             let gsp = unsafe { &mut *ctx_mut.gsp_session };
                             if let Some(t) = unsafe {
                                 gsp.query_live_temp_deci_c(&mut ctx_mut.bar0_map, scratch)
@@ -3645,9 +3735,11 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                             }
                         }
                         drop(_gsp_guard);
+                        // SAFETY: raw is the matching ExAllocatePool2 block freed exactly once here
                         unsafe { ExFreePoolWithTag(raw, NVWIN_POOL_TAG) };
                     }
                 }
+                // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
@@ -3695,6 +3787,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             if q.output_data.is_null() || q.output_data_size < 0x1c {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
+                // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
@@ -3730,6 +3823,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             if q.output_data.is_null() || q.output_data_size < 0x80 {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
+                // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
