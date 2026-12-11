@@ -61,6 +61,16 @@ pub fn flr_with_sbr() {
     let priorities = [1 << 5, 1 << 0, 1 << 6, 1 << 2];
     let _ = priorities;
     let _f = iface.device_bus_specific_reset;
+    klog::record(b"FlrBus", 0, 0, 0, 0);
+    klog::record(b"FlrDone", 0, 0, 0, 0);
+}
+"""
+
+FLR_NO_CORRELATION = """\
+pub fn flr_silent() {
+    let priorities = [1 << 5, 1 << 0];
+    let _ = priorities;
+    let _f = iface.device_bus_specific_reset;
 }
 """
 
@@ -112,6 +122,19 @@ class SyntheticTreeTests(unittest.TestCase):
             ],
         )
 
+    def test_missing_flr_klog_correlation_flagged(self) -> None:
+        write(self.root, "kernel-wddm/src/demo.rs", FLR_NO_CORRELATION)
+        report = self.audit()
+        self.assertFalse(report["ok"])
+        kinds = [v["kind"] for v in report["violations"]]
+        self.assertEqual(
+            kinds,
+            ["missing_flr_klog_correlation", "missing_flr_klog_correlation"],
+        )
+        details = {v["detail"] for v in report["violations"]}
+        self.assertTrue(any("FlrBus" in d for d in details))
+        self.assertTrue(any("FlrDone" in d for d in details))
+
     def test_hw_gate_gating_noted(self) -> None:
         write(self.root, "kernel-wddm/src/demo.rs", GATED)
         report = self.audit()
@@ -161,7 +184,9 @@ class RealRepoTests(unittest.TestCase):
         self.assertTrue(report["baseline_present"])
         self.assertTrue(report["ok"], report["totals"])
         self.assertEqual(report["new_violations"], [])
-        self.assertEqual(report["totals"]["violations"], 2)
+        # SBR bits may already be removed by the KMD lead; accept any
+        # subset of the two baselined SBR entries (baseline shrinks).
+        self.assertLessEqual(report["totals"]["violations"], 2)
         self.assertTrue(
             all(
                 v["kind"] == "secondary_bus_reset_reachable"

@@ -12,7 +12,8 @@ or can reset beyond our own function is classified
 `own_function_config` / `own_bar_mmio` / `shared_resource_risk` with
 its documented IRQL and hw_gate gating. Violations: direct config
 writes, secondary-bus-reset reachability, literal-address mappings,
-and command-register touches.
+command-register touches, and reset selections missing the
+FlrBus/FlrDone klog correlation records.
 
 Totals: 21 files scanned, 51 sites, 0 violations (0 baselined, 0 new, 0 stale baseline entries). own_bar_mmio=47, own_function_config=4.
 

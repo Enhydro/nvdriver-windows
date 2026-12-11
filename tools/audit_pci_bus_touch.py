@@ -24,7 +24,10 @@ Violations (baseline-keyed file|fn|kind|detail, shrink-only):
 SetBusData), ``secondary_bus_reset_reachable`` (SBR priority bits
 5/0 FLR preferred but 6/2 SBR present in the selection),
 ``map_literal_address`` (MmMapIoSpaceEx with a literal physical
-address), ``command_register_touch`` (write32 to config offset 4).
+address), ``command_register_touch`` (write32 to config offset 4), and
+``missing_flr_klog_correlation`` (a reset-selection function missing
+the ``FlrBus`` mask-dump or ``FlrDone`` chosen-bit klog record that
+makes the performed reset correlatable with runtime logs).
 Every site also records its documented IRQL (when an ``IRQL:``
 comment is present) and whether it is gated by the hw_gate /
 G5MutationPermit decision in the enclosing function.
@@ -258,6 +261,23 @@ def scan_file(root: Path, path: Path) -> Tuple[List[Dict[str, object]], List[Dic
                 )
                 add_site(pos, fn_name, line_of(pos), "shared_resource_risk",
                          f"SBR bit {bit} selectable", gated_before(pos), irql)
+            # Klog correlation applies only to the selection site itself
+            # (callers of try_function_level_reset inherit its records).
+            performs_selection = (
+                "device_bus_specific_reset" in body
+                or SBR_BIT_RE.search(body) is not None
+            )
+            raw_body = raw[open_brace:body_end] if performs_selection else ""
+            for required_tag in ("FlrBus", "FlrDone"):
+                if performs_selection and f'b"{required_tag}"' not in raw_body:
+                    violations.append(
+                        {
+                            "file": rel, "line": line_idx + 1, "fn": fn_name,
+                            "kind": "missing_flr_klog_correlation",
+                            "detail": f"missing {required_tag} klog record in reset-selection fn",
+                            "text": fn_name,
+                        }
+                    )
 
         for call in COMMAND_REG_RE.finditer(body):
             pos = call.start()
@@ -411,7 +431,8 @@ def render_markdown(report: Dict[str, object]) -> str:
         "`own_function_config` / `own_bar_mmio` / `shared_resource_risk` with",
         "its documented IRQL and hw_gate gating. Violations: direct config",
         "writes, secondary-bus-reset reachability, literal-address mappings,",
-        "and command-register touches.",
+        "command-register touches, and reset selections missing the",
+        "FlrBus/FlrDone klog correlation records.",
         "",
         f"Totals: {totals['files_scanned']} files scanned, {totals['sites']} sites, "
         f"{totals['violations']} violations ({totals['baselined_violations']} baselined, "
