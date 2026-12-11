@@ -268,3 +268,95 @@ Central orchestration control plane for driving `nvdriver-windows` to a working 
 - **2026-12-11 Cycle 30 (orchestrator):** committed `P1-21` (`f83ea7b`, EVO channel alloc/submission REA + 7-gate first-pixels plan; notes the existing GA104 probe submits a bare Core UPDATE before Window alloc — Claude to split alloc-only vs submit), `P1-22` (`bcd5bcc`, Blackwell CA7E surface-target encoding fixed to header `clca7e.h:865-877`, 129 core tests). Claude's CCD probe appears to hang on `vm-target` (updates now blocked); user is steering Claude directly. Next dispatch waits on the CCD baseline.
 - **2026-12-11 Cycle 31 (orchestrator) — DECISION: build real scanout.** [VM]+[A] (Claude, HANDOFF §0a154): black screen = Windows routes the desktop to our adapter (DP target 0x100) but the driver never submits EVO Core/Window work (`flip_primary`/`set_visibility` are software state, `DdiPresent` emits a NOP); with the 3070 disabled VGA works; with it enabled mid-session the NVIDIA path is available-but-inactive; crash dump (NMI -> bugcheck 0x80, do NOT repeat) showed no thread inside our DDIs. User chose scanout (no not-connected / display-only fallbacks). Dispatched: Claude — gates 1-5 of `docs/EVO_CHANNEL_ALLOC_REA.md` §3, one per build (alloc-only first; VGA kept primary as test config; scanout triggered from a diagnostic path); ChatGPT `P1-23` (pure `evo_ring` + `evo_notifier`); OpenCode `P4-30` (`audit_evo_constants`, check #16).
 - **2026-12-11 Cycle 32 (orchestrator) — HOST-SAFETY INCIDENT + roster.** The host hard-hung at ~23:14 (2026-12-10) during passthrough-VM work: previous boot's journal ends abruptly with no shutdown/panic/AER/IOMMU lines; gate 3 (NOP kick, build #166) had finished ~23:06 and gate 4 never ran, so cause is unknown [O/A]. **User HARD RULE: never restart/reboot/shut down/suspend the host, ever, and no agent may start passthrough-VM/GPU work without explicit go-ahead.** KMD lead complied and stopped; both VMs were relaunched by it right after the crash (before the stop message) and were left untouched; protections proposed, not applied (opt-in flag file + per-boot counter, no guest-disable of a live-GSP GPU, no auto-relaunch, persistent host log, GSP boot off by default). Memory rule `feedback_never-restart-host.md`. Committed (local only): `e108c91` (P4-31 INF PCI regression gen, P4-32 VM-run analyzer, E3 layout-doc audit, EVO constants audit doc, check #17), `76f69a0` (D3 abi LE helpers, wddm.rs `try_into().unwrap()` panic sites removed, layout tests unchanged), `899f6ca` (P1-24 `evo_bringup` gate sequencer, core 146 tests). **Roster (all offline-only until user approves hardware):** KMD + VM Lead (Claude, thread `016dbb2f`, HOLD); Pure-Rust D3D11 UMD (Grok, `wt/umd`, P1-27); Core/ABI/CPL (ChatGPT, `wt/core-evo`, P1-25 gates 4-5 byte streams + fake display oracle); Repo Auditors (DeepSeek Flash, `wt/hygiene`, D4 abi panic sites); Panic-site cleanup nv-win-core + CPL (Muse Ember 1.1, `wt/muse`); Host-safety preflight + parity tools (Ember A, P4-33); HANDOFF structure audit (Ember B, E4). Claude's uncommitted gate-3 (`ampere.rs`, `HANDOFF.md` §0a155-0a157) is left untouched; `docs/KLOG_TAGS.md` regenerates when it commits (6 known parity failures until then).
+
+---
+
+## 6. Cycle 33+ — Worktree Roster, Merges, Model Inventory, Current State
+
+Static `[A]` summary from `git log 6d7efe2..HEAD` (HEAD `82c0f8f` at writing), the live worktree list, and offline audit-tool output. Guest-state lines cite the HANDOFF/commit records in that range.
+
+### Roster now
+
+Dispatch `[A]` for Cycle 33+:
+
+- **Orchestrator** — Sonnet 5.5 (new orchestrator session, thread `75ef0556`): dispatch, cherry-pick merges under the orchestrator identity, `AGENTS.md` pointer lines, generated-doc regeneration at merge.
+- **KMD + VM Lead** — Claude, main tree: `kernel-wddm/**`, `HANDOFF.md`, full-WDDM gates.
+- **Task Manager GPU telemetry + Core/ABI/CPL** — ChatGPT, worktree `nvdriver-wt-core`: telemetry model, `src/common/abi/**`, `src/nvidia/**` as assigned, Control Panel.
+- **Pure-Rust D3D11 UMD** — Grok, worktree `nvdriver-wt-umd`: `umd/nvdriver-umd/**`.
+- **Panic-site cleanup / fuzz** — Muse Code, worktree `nvdriver-wt-muse`: panic-debt burn-down and deterministic fuzz suites.
+- **Display models** — Muse Spark, worktree `nvdriver-wt-spark`: EDID, VidPN, present, DP link, child, lifecycle, MST, HDMI-audio, color/cursor models.
+- **VidMm / submit / BAR / DMA models** — Gemini, worktree `nvdriver-wt-gemini`: GMMU/VidMm, GPFIFO submission, channel allocation, engine push, Pre-GSP execution, BAR/engine-init, sim oracle.
+- **Panic-debt / models** — GLM-5.4, worktree `nvdriver-wt-glm`: panic baseline burn-down, telemetry-adjacent and policy models, IRQ demux.
+- **Repo auditors** — DeepSeek, worktree `nvdriver-wt-hygiene`: read-only source/docs auditors and hygiene gates.
+- **Host-safety + parity tools** — Ember A, main tree: host-safety preflight and offline parity tooling.
+- **HANDOFF/doc auditors** — Ember B, main tree: HANDOFF/doc structure audits (this section included).
+
+### Worktrees and merge procedure
+
+Worktree `[A]` layout and merge flow:
+
+- Worktrees: `/home/pepe/Projects/nvdriver-wt-core` (`wt/core-evo`), `nvdriver-wt-umd` (`wt/umd`), `nvdriver-wt-muse` (`wt/muse`), `nvdriver-wt-spark` (`wt/spark`), `nvdriver-wt-glm` (`wt/glm`), `nvdriver-wt-gemini` (`wt/gemini`), `nvdriver-wt-hygiene` (`wt/hygiene`). Main tree stays on `main` for the KMD lead, Ember A, and Ember B.
+- Workers land slices in their worktree and leave them uncommitted or on the `wt/*` branch as ticketed; workers never stage, commit, push, or publish.
+- The orchestrator cherry-picks the worktree commit onto `main` under the orchestrator identity (`nvdriver-orchestrator <orchestrator@nvdriver.local>`, per §2) after checking the slice locally.
+- `AGENTS.md` pointer lines for new docs are added by the orchestrator only, at merge time.
+- Generated docs are regenerated at merge so the freshness gate sees generator output, not hand edits.
+
+### Merged model inventory (Cycle 33+, since `6d7efe2`)
+
+Core model files first added in `6d7efe2..HEAD`, one line per model `[A]`:
+
+- `bar_engine_init_model` — `1f47666` (P-GEM-8): BAR master-enable, PTIMER, WPR boot-gate, engine-reset ordering.
+- `channel_alloc_model` — `f0e0bad` (P-GEM-3): GA10x GSP-RM channel allocation and control.
+- `child_model` — `5582f10` (P-Spark-6): child/discovery decisions, hotplug rules.
+- `color_cursor_model` — `133a8ab` (P-Spark-10): color pipeline (LUT/CSC) and hardware cursor plane.
+- `dp_link_model` — `e76a522` (P-Spark-5): DP link training, bandwidth, HPD.
+- `edid` — `de0dd5a` (P-Spark-2): EDID 1.4 + CTA-861 parser, bounded mode list.
+- `engine_push_model` — `5782940` (P-GEM-4): GA10x engine pushbuffer and work-item builder.
+- `gmmu_ga10x` — `4b46424` (P-GEM-1): GA10x GMMU v2 builder.
+- `hdmi_audio_model` — `e71f769` (P-Spark-8): HDMI/DP-audio InfoFrame, ELD, AUX E-DDC.
+- `head_readback` — `c5c26ac` (P-Spark-1): GA104 read-only display head readback.
+- `hw_gate` — `c5c26ac` (P-Spark-1): display gate state.
+- `hw_queue_model` — `ae98c0a` (P-GEM-7): WDDM 2.4–3.3 hardware queue and monitored-fence scheduling.
+- `irq_demux_model` — `1342e29` (P-GLM-7): GPU interrupt/MSI-X demux and engine notification.
+- `mode_list` — `de0dd5a` (P-Spark-2): bounded display mode list.
+- `mpo_model` — `1edd2c8` (P1-32): MPO3 plane validation and display validation.
+- `mst_topology_model` — `9593099` (P-Spark-9): MST topology, VCPI, routing.
+- `nvml_policy_model` — `bbb1729` (P-GLM-5): NVML policy, P-state, power/thermal/ECC reporting.
+- `power_lifecycle_model` — `a6fa958` (P-Spark-7): GPU+display power/sleep/stop/TDR lifecycle.
+- `pre_gsp_exec_model` — `cb0f6cb` (P-GEM-6): Pre-GSP Maxwell..Turing channel, MMU, RAMFC, runlist, unlock bring-up.
+- `present_model` — `c4ed50a` (P-Spark-4): present/flip/VSYNC decisions, blink rules.
+- `sim_gpu_model` — `8af8741` (P-GEM-5): deterministic offline fake-GPU/fake-GSP execution oracle.
+- `submit_model` — `da26cf7` (P-GEM-2): Ampere GPFIFO submission, interrupt, TDR, node metadata.
+- `telemetry` — `c392a82` (P1-30): Task Manager GPU telemetry.
+- `video_engine_model` — `672c5ad` (P-GLM-4): NVENC/NVDEC/OFA session allocation and unlock parity.
+- `vidmm_model` — `4b46424` (P-GEM-1): GA10x GMMU v2 builder and WDDM VidMm paging.
+- `vidpn_model` — `1d44043` (P-Spark-3): VidPN decisions, five stub-fix rules.
+- `vram_vaspace_model` — `b8660cd` (P-GLM-6): VRAM/GART block allocator, BAR1 planner, VASpace allocator.
+
+Already in tree at `6d7efe2` (not merged in this window): `evo_bringup`, `evo_core`, `evo_notifier`, `evo_ring`, `evo_window`, `fence_tracker`, `rtd3_pm`, `scanout_plan`, `sync_timeline`. UMD-side merges in the same window include NVCS cmdstream records, the DXBC decoder/interpreter, and deterministic fuzz suites (`d7c416f`, `9d33270`, `fb91fe4`, `e59ffd8`); they sit outside the 36-model wiring count.
+
+### Standing hard rules
+
+Standing `[A]` rules for every agent, superseding looser earlier wording:
+
+- Never restart, reboot, shut down, suspend, or power-cycle the host computer; no power commands, no sysrq, no host boot changes.
+- No VM/GPU work without an orchestrator-approved three-line plan and the host-safety preflight first; bare-metal experiments need explicit user approval for that specific action.
+- Full WDDM only: no display-only fallback, no PRAMIN copy shortcuts presented as scanout, and no faked results or evidence.
+- Clean-room rule: open-source references, public specifications, public Microsoft WDK/Windows Learn documentation, and existing clean-room repo files only; never stock-driver trees, decompiler output, proprietary SDK material, or closed binaries — and never copy any of that material into this repo.
+
+### Current state
+
+Current `[A][V]` state at `82c0f8f`:
+
+- Full-WDDM build #170 is loaded in the guest with no scanout yet (`7681c2e`, building on the gate 3/4 kick in `c4b1a5b`); gate 5 is pending, and the shutdown-hang test is still pending.
+- Pure models are catalogued but unwired: `tools/audit_model_wiring.py` counts WIRED=0, PARTIAL=3, UNWIRED=33 of 36. Wiring ticket P-GLM-8 (monitor discovery) is in flight.
+- Everything above is offline/static record-keeping unless a line cites a guest run; no new hardware claim is made by this section.
+
+### Superseded
+
+Superseded `[A]` notes — earlier text stays as history; where it conflicts with this section, this section controls:
+
+- The §1 four-row roster and the Cycle 32 roster paragraph in §5 are superseded by "Roster now" above (more agents, named worktrees, narrower scopes).
+- The §2 single-main-tree dispatch picture (three-worker pool, shared-tree path isolation) is superseded by the worktree-plus-cherry-pick procedure above; non-overlapping ownership still applies, now per worktree.
+- Cycle 32's "all offline-only until user approves hardware" posture and its gate-3/build-#166 state are superseded by "Current state" above (#170 loaded, gate 5 pending) and by the approved-plan-plus-preflight gate for any further VM/GPU work.
+- Older §5 build/gate states (CCD baseline pending, #162–#166 era notes) are history only; do not dispatch from them.
