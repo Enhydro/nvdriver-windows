@@ -19,6 +19,7 @@ pub mod head_readback;
 pub mod mode_list;
 pub mod mpo_model;
 pub mod mst_topology_model;
+pub mod panel_edp_psr_model;
 pub mod present_model;
 pub mod scanout_plan;
 pub mod vidpn_model;
