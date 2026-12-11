@@ -10,9 +10,10 @@ acts only after explicit user approval of this exact scope.**
    the adapter stays **deploy-gated on the flip fix** (standing user
    rule). No agent deploys, enables, disables, installs, or restarts
    anything; the operator/user performs all host/guest state changes.
-2. The deployed image is built from a SHA that contains the G-ACC-4
-   `GET_ACTIVE` variant codec call site (item (a) cannot run without it)
-   and the KMD-side readback call sites for item (b) (KMD-lead wiring).
+2. The deployed image contains the KMD-side `GET_ACTIVE` probe call
+   site (the G-ACC-4 codec variant is only the pure core half; the KMD
+   call site must land separately — item (a) cannot run without it) and
+   the KMD-side readback call sites for item (b) (KMD-lead wiring).
 3. [Host-safety preflight](HOST_SAFETY_PREFLIGHT.md) passes on the host
    (read-only checks; abrupt-boot/passthrough state reviewed).
 4. A [HANDOFF.md](../HANDOFF.md) run entry exists with the exact image
@@ -42,11 +43,15 @@ Spec: G5-7 `GET_ACTIVE_0X1F_ANALYSIS.md` (hypotheses H1–H6) and
   explicit, then record the 5a "no boot display active" precondition);
   both `NV_OK` → size exonerated, move to H2/H4/H5; both `0x1f` →
   record and stop (RPC relay / object / support question).
-- **Klog to capture:** 8× `GtActPrb` (format/head/reply-len/status,
-  displayId, staleSorIndex, decoded flag) + raw `nvwin_klog.txt`.
+- **Klog to capture:** 8× `GtActPrb` + raw `nvwin_klog.txt`. Per
+  `GET_ACTIVE_PROBE_STAGE.md` §6 the codec packs four words: `a` =
+  format(0=R570,1=R620)<<56 | head<<48 | reply_len<<32 | rm_status;
+  `b` = displayId; `c` = staleSorIndex (R570/short = 0); `d` =
+  decoded | expected_size<<8.
 - **Abort conditions:** bugcheck/TDR/hang, any non-`0x73010c` control,
   any gate/kick file written, any status outside the documented set
-  (`0`, `0x1f`, `0x3a`, `NV_ERR_NOT_SUPPORTED`), first call over budget.
+  (`0`, `0x1f`, `0x3a`, `NV_ERR_NOT_SUPPORTED`), first call over
+  budget, whole probe over 5 s, reply length outside 0..64.
 - **Timeout bounds:** 50 ms per call, 5 s whole probe (RPC wrapper bound
   3 s). A timeout/error is a stop, not a retry.
 - **Rollback/recovery:** none needed (no state changed); on guest
