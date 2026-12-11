@@ -2256,8 +2256,10 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
             let gsp_opt = if ctx.gsp_session.is_null() {
                 None
             } else {
+                // SAFETY: gsp_session was null-checked immediately above (is_null branch); live pool session for this adapter
                 Some(unsafe { &mut *ctx.gsp_session })
             };
+            // SAFETY: per teardown_and_free's # Safety contract; hw_exec non-null checked immediately above and gsp_opt/bar0_map are this adapter's live state (deadline-bounded stop variant)
             unsafe {
                 HwExecManager::teardown_and_free(
                     ctx.hw_exec,
@@ -2307,6 +2309,7 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
         nv_win_core::gpu::stop_budget_model::StopPhase::Cleanup,
     ) {
         ctx.adapter.stop();
+        // SAFETY: bar0_map is the live mapping installed at StartDevice; unmapped exactly once on this teardown path
         unsafe { ctx.bar0_map.unmap() };
         stop_trace::mark(
             &stop_budget,
@@ -2335,6 +2338,7 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
     // still points at it). Idempotent no-op when never started / already
     // stopped. See docs/STOP_DEVICE_LATENCY.md (B5 race audit R-D).
     kmdod::vsync::stop();
+    // SAFETY: called at teardown milestones; flushes the initialized klog ring to the dump file
     unsafe { klog::flush_to_file() };
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
@@ -2373,6 +2377,7 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
         nv_win_core::gpu::stop_budget_model::StopPhase::ChannelTeardown,
     ) {
         if !ctx.hw_exec.is_null() {
+            // SAFETY: per teardown_and_free's # Safety contract; hw_exec non-null checked immediately above (deadline-bounded stop variant, no GSP session)
             unsafe {
                 HwExecManager::teardown_and_free(
                     ctx.hw_exec,
@@ -2396,6 +2401,7 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
         nv_win_core::gpu::stop_budget_model::StopPhase::GspStop,
     ) {
         if !ctx.gsp_session.is_null() {
+            // SAFETY: gsp_session non-null checked immediately above; destroyed exactly once here and nulled right after
             unsafe { GspRuntimeSession::destroy(ctx.gsp_session) };
             ctx.gsp_session = core::ptr::null_mut();
         }
@@ -2412,6 +2418,7 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
         nv_win_core::gpu::stop_budget_model::StopPhase::Cleanup,
     ) {
         ctx.adapter.remove();
+        // SAFETY: bar0_map is the live mapping installed at StartDevice; unmapped exactly once on this teardown path
         unsafe { ctx.bar0_map.unmap() };
         stop_trace::mark(
             &stop_budget,
@@ -2419,6 +2426,7 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
             stop_trace::CODE_OK,
         );
     }
+    // SAFETY: miniport_device_context is the AddDevice pool allocation for this adapter, freed exactly once here at RemoveDevice
     unsafe { ExFreePoolWithTag(miniport_device_context, NVWIN_POOL_TAG) };
     if LIVE_ADAPTER_COUNT.fetch_sub(1, Ordering::AcqRel) == 1 {
         // SAFETY: called at RemoveDevice after adapter teardown; destroys the singleton admin device
@@ -3422,6 +3430,7 @@ unsafe extern "system" fn dxgk_ddi_unload() {
     // Defensive: no timer DPC may outlive the driver image (no-op when
     // already stopped at Stop/Remove). See RemoveDevice note above.
     kmdod::vsync::stop();
+    // SAFETY: called at teardown milestones; flushes the initialized klog ring to the dump file
     unsafe { klog::flush_to_file() };
     // SAFETY: called at RemoveDevice after adapter teardown; destroys the singleton admin device
     unsafe { destroy_admin_device() };
@@ -3728,6 +3737,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                         if !ctx_mut.gsp_session.is_null() {
                             // SAFETY: gsp_session was null-checked immediately above; this is the live pool session for this adapter
                             let gsp = unsafe { &mut *ctx_mut.gsp_session };
+                            // SAFETY: per query_live_temp_deci_c's contract; gsp session non-null checked immediately above and scratch is the checked pool block
                             if let Some(t) = unsafe {
                                 gsp.query_live_temp_deci_c(&mut ctx_mut.bar0_map, scratch)
                             } {
@@ -3847,6 +3857,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             } else {
                 // Must equal DXGK_DRIVERCAPS.WDDMVersion (+0x150) written by `fill_driver_caps_baseline`:
                 // DXGKDDI_WDDMv2_6 = 0x2600 (`[A]` d3dkmddi.h 10.0.26100.0; was 0x2400, a mismatch).
+                // SAFETY: output_data_size >= 4 and non-null output_data were checked at the branch head above
                 unsafe { *q.output_data.cast::<u32>() = 0x2600 };
                 NtStatus::SUCCESS.raw()
             }
@@ -3856,8 +3867,10 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
     if q.r#type == 24 || q.r#type == 25 {
         static POLLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
         let n = POLLS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: kernel API contract: safe at this IRQL; the result only gates the one-shot bring-up breakpoint below
         if n == 12 && unsafe { crate::nt::KdRefreshDebuggerNotPresent() } == 0 {
             // One-shot break-in so the attached kd runs its stack-dump script (bring-up diagnostics).
+            // SAFETY: one-shot bring-up breakpoint, gated on the debugger-present check and poll count immediately above
             unsafe { crate::nt::DbgBreakPoint() };
         }
         if n == 3 {
@@ -3866,6 +3879,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             let f = ctx.dxgk_interface.dxgk_cb_indicate_child_status;
             if !f.is_null() {
                 let f: unsafe extern "system" fn(Handle, *mut DxgkChildStatus) -> NtStatusRaw =
+                    // SAFETY: f is the dxgk_cb_indicate_child_status pointer from the copied DXGKRNL_INTERFACE, null-checked immediately above; transmuted to its documented signature
                     unsafe { core::mem::transmute(f) };
                 let mut st = DxgkChildStatus {
                     r#type: 1,
@@ -3873,8 +3887,10 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     value: 1,
                     _pad: [0; 7],
                 };
+                // SAFETY: callback obtained and null-checked immediately above; st is stack storage for the child-status notification
                 let r = unsafe { f(ctx.dxgk_interface.device_handle, &mut st) };
                 klog::record(b"IndChild", 0x100, u64::from(r as u32), 0, 0);
+                // SAFETY: called at StartDevice completion milestones; flushes the initialized klog ring to the dump file
                 unsafe { klog::flush_to_file() };
             }
         }
@@ -3888,6 +3904,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             klog::record(b"PgOps2", p(4), p(5), p(6), p(7));
             klog::record(b"PgOps3", p(8), p(9), p(10), p(11));
             klog::record(b"PgOps4", p(12), p(13), p(14), p(15));
+            // SAFETY: called at StartDevice completion milestones; flushes the initialized klog ring to the dump file
             unsafe { klog::flush_to_file() };
         }
     }
@@ -3907,8 +3924,10 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             u64::from(q.output_data_size),
             u64::from(status as u32),
         );
+        // SAFETY: called at StartDevice completion milestones; flushes the initialized klog ring to the dump file
         unsafe { klog::flush_to_file() };
     }
+    // SAFETY: format string is a compile-time constant and every argument is a plain integer
     unsafe {
         DbgPrintEx(
             DPFLTR_IHVVIDEO_ID,
@@ -3934,12 +3953,15 @@ unsafe extern "system" fn dxgk_ddi_create_device(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let adapter_ptr = miniport_device_context.cast::<WddmAdapterContext>();
+    // SAFETY: adapter_ptr is miniport_device_context cast to the WddmAdapterContext stored by AddDevice (null-checked at handler entry)
     let ctx = unsafe { &mut *adapter_ptr };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &mut *args };
     let handle = match ctx.wddm_state.create_device(arg.flags) {
         Ok(h) => h,
         Err(nv_err) => return NtStatus::from_nv_status(nv_err).raw(),
     };
+    // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
     let raw = unsafe {
         ExAllocatePool2(
             POOL_FLAG_NON_PAGED,
@@ -3951,6 +3973,7 @@ unsafe extern "system" fn dxgk_ddi_create_device(
         let _ = ctx.wddm_state.destroy_device(handle);
         return NtStatus::INSUFFICIENT_RESOURCES.raw();
     }
+    // SAFETY: raw is the non-null checked pool block immediately above; wrapper fields are initialized here before the handle is returned
     unsafe {
         let w = raw.cast::<WddmDeviceWrapper>();
         (*w).adapter = adapter_ptr;
@@ -3965,11 +3988,14 @@ unsafe extern "system" fn dxgk_ddi_destroy_device(h_device: Pvoid) -> NtStatusRa
     if h_device.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
     let w = unsafe { &*h_device.cast::<WddmDeviceWrapper>() };
     if !w.adapter.is_null() {
+        // SAFETY: wrapper back-pointer stored at creation time; points at this adapter's live context
         let ctx = unsafe { &mut *w.adapter };
         let _ = ctx.wddm_state.destroy_device(w.handle);
     }
+    // SAFETY: matching ExAllocatePool2 wrapper/context block, freed exactly once here
     unsafe { ExFreePoolWithTag(h_device, NVWIN_POOL_TAG) };
     NtStatus::SUCCESS.raw()
 }
@@ -3990,12 +4016,15 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let adapter_ptr = miniport_device_context.cast::<WddmAdapterContext>();
+    // SAFETY: adapter_ptr is miniport_device_context cast to the WddmAdapterContext stored by AddDevice (null-checked at handler entry)
     let ctx = unsafe { &mut *adapter_ptr };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &mut *args.cast::<DxgkArgCreateAllocation>() };
     if arg.num_allocations == 0 || arg.p_allocation_info.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let count = arg.num_allocations as usize;
+    // SAFETY: num_allocations > 0 and p_allocation_info non-null were checked immediately above; count is exactly arg.num_allocations
     let infos = unsafe { core::slice::from_raw_parts_mut(arg.p_allocation_info, count) };
     let mut first_handle: u32 = 0;
 
@@ -4029,6 +4058,7 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
             && info.private_driver_data_size == STD_ALLOC_PRIV_SIZE
         {
             let w =
+                // SAFETY: private_driver_data_size == STD_ALLOC_PRIV_SIZE (8 dwords) checked immediately above
                 unsafe { core::slice::from_raw_parts(info.p_private_driver_data.cast::<u32>(), 8) };
             if w[0] == STD_ALLOC_MAGIC {
                 std_geom = Some((w[1], w[2], w[3], w[4], w[5]));
@@ -4036,6 +4066,7 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
             }
         }
         if !info.p_private_driver_data.is_null() && info.private_driver_data_size >= 0x120 {
+            // SAFETY: private_driver_data_size >= 0x120 (and non-null pointer) checked immediately above; the slice length is exactly that size
             let pdata = unsafe {
                 core::slice::from_raw_parts_mut(
                     info.p_private_driver_data.cast::<u8>(),
@@ -4097,10 +4128,12 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
         let foreign_priv = std_geom.is_none()
             && !info.p_private_driver_data.is_null()
             && info.private_driver_data_size >= 4
+            // SAFETY: foreign-priv guard immediately above checks non-null, size >= 4, and std_geom absent before this read
             && unsafe { core::ptr::read_unaligned(info.p_private_driver_data.cast::<u32>()) }
                 != nv_win_abi::wddm::NVL_ESC_SIGNATURE;
         if foreign_priv {
             let pw = info.p_private_driver_data.cast::<u32>();
+            // SAFETY: foreign-priv guard checks size >= 4 immediately above; n bounds the dword reads to the private-data extent
             let (d0, d1) = unsafe {
                 let n = (info.private_driver_data_size as usize) / 4;
                 (
@@ -4119,6 +4152,7 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
                 // `docs/UMD_D3D11_CONTRACT.md` 9a): dword +0x18 is the allocation byte size (texture incl. mip chain /
                 // array slices, or buffer bytes); +0x14 is the row pitch. dxgkrnl passes `info.size == 0`.
                 let bytes =
+                    // SAFETY: size >= WARP_ALLOC_PRIV_MIN (0x1c) checked immediately above covers dword index 6; pw points into that private data
                     unsafe { core::ptr::read_unaligned(pw.add(WARP_ALLOC_PRIV_SIZE_DWORD)) };
                 if bytes != 0 && bytes <= WARP_ALLOC_MAX_BYTES {
                     alloc_size = (u64::from(bytes) + 0xfff) & !0xfff;
@@ -4157,6 +4191,7 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
             );
         }
         let handle = {
+            // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
             let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
             match ctx.wddm_state.create_allocation(&WddmAllocationDesc {
                 device_handle: 0,
@@ -4175,6 +4210,7 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
         if first_handle == 0 {
             first_handle = handle;
         }
+        // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
         let raw = unsafe {
             ExAllocatePool2(
                 POOL_FLAG_NON_PAGED,
@@ -4185,6 +4221,7 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
         if raw.is_null() {
             return NtStatus::INSUFFICIENT_RESOURCES.raw();
         }
+        // SAFETY: raw is the non-null checked pool block immediately above; wrapper fields are initialized here before the handle is returned
         unsafe {
             let w = raw.cast::<WddmAllocationWrapper>();
             (*w).adapter = adapter_ptr;
@@ -4266,7 +4303,9 @@ unsafe extern "system" fn dxgk_ddi_destroy_allocation(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args.cast::<DxgkArgDestroyAllocation>() };
     {
         static DESALL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -4282,16 +4321,20 @@ unsafe extern "system" fn dxgk_ddi_destroy_allocation(
         );
     }
     if arg.num_allocations > 0 && !arg.p_allocation_list.is_null() {
+        // SAFETY: num_allocations > 0 and the list pointer non-null were checked immediately above; length is exactly arg.num_allocations
         let list = unsafe {
             core::slice::from_raw_parts(arg.p_allocation_list, arg.num_allocations as usize)
         };
         for &h_alloc in list {
             if !h_alloc.is_null() {
+                // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
                 let w = unsafe { &*h_alloc.cast::<WddmAllocationWrapper>() };
                 {
+                    // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
                     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
                     let _ = ctx.wddm_state.destroy_allocation(w.handle);
                 }
+                // SAFETY: matching ExAllocatePool2 wrapper/context block, freed exactly once here
                 unsafe { ExFreePoolWithTag(h_alloc, NVWIN_POOL_TAG) };
             }
         }
@@ -4306,8 +4349,10 @@ unsafe extern "system" fn dxgk_ddi_describe_allocation(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &mut *args.cast::<DxgkArgDescribeAllocation>() };
     if !arg.h_allocation.is_null() {
+        // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
         let w = unsafe { &*arg.h_allocation.cast::<WddmAllocationWrapper>() };
         if w.width != 0 {
             arg.width = w.width;
@@ -4340,6 +4385,7 @@ unsafe extern "system" fn dxgk_ddi_open_allocation(h_device: Pvoid, args: Pvoid)
     if h_device.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args.cast::<DxgkArgOpenAllocation>() };
     {
         static OPENALL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -4355,6 +4401,7 @@ unsafe extern "system" fn dxgk_ddi_open_allocation(h_device: Pvoid, args: Pvoid)
         );
     }
     if arg.num_allocations > 0 && !arg.p_open_allocation.is_null() {
+        // SAFETY: num_allocations > 0 and the list pointer non-null were checked immediately above; length is exactly arg.num_allocations
         let list = unsafe {
             core::slice::from_raw_parts_mut(arg.p_open_allocation, arg.num_allocations as usize)
         };
@@ -4362,6 +4409,7 @@ unsafe extern "system" fn dxgk_ddi_open_allocation(h_device: Pvoid, args: Pvoid)
             item.h_device_specific_allocation =
                 (0x4F50_0000_0000usize | (item.h_allocation as usize)) as Pvoid;
             if !item.p_private_driver_data.is_null() && item.private_driver_data_size >= 0x120 {
+                // SAFETY: private_driver_data_size >= 0x120 (and non-null pointer) checked immediately above; the slice length is exactly that size
                 let pdata = unsafe {
                     core::slice::from_raw_parts_mut(
                         item.p_private_driver_data.cast::<u8>(),
@@ -4408,11 +4456,16 @@ unsafe extern "system" fn dxgk_ddi_render(h_context: Pvoid, args: Pvoid) -> NtSt
 /// Emits a 16-byte NOP command into the DMA buffer of a `DXGKARG_PRESENT` / `DXGKARG_RENDER` and advances
 /// `pDmaBuffer` (+0x00 of `DXGKARG_PRESENT`). `[VM]` kd #145: `DXGCONTEXT::SubmitPresentWithDmaBuffer` fails the CDD
 /// present ("G" triage event, line 0x24F6) unless the driver advanced `pDmaBuffer` past its start.
+/// # Safety
+/// args is the dxgkrnl DDI argument block (PRESENT-family) validated by the caller handler; dma_size_off is the in-struct offset of the DMA size field (0x08). The DMA pointer/size fields are read unaligned from the struct and the 16-byte NOP is written only when size >= 16.
 unsafe fn advance_dma_nop(args: Pvoid, dma_size_off: usize) {
     let a = args.cast::<u8>();
+    // SAFETY: args is the dxgkrnl DDI argument block for this call (null-checked by the caller handler); the DMA pointer field is read unaligned at +0
     let dma = unsafe { a.cast::<*mut u8>().read_unaligned() };
+    // SAFETY: dma_size_off is the struct offset of the DMA size field within the caller-validated argument block
     let size = unsafe { a.add(dma_size_off).cast::<u32>().read_unaligned() };
     if !dma.is_null() && size >= 16 {
+        // SAFETY: dma/size fields just read unaligned above (size >= 16 and non-null checked); the 16-byte NOP write stays within the DMA buffer
         unsafe {
             core::ptr::write_bytes(dma, 0, 16);
             a.cast::<*mut u8>().write_unaligned(dma.add(16));
@@ -4426,6 +4479,7 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
     }
     static PRES_LOG: AtomicU32 = AtomicU32::new(0);
     if PRES_LOG.fetch_add(1, Ordering::Relaxed) < 6 {
+        // SAFETY: args is the dxgkrnl-owned DXGKARG_PRESENT argument block (0xA8 B, null-checked at handler entry); callers pass only in-range fixed offsets
         let q = |o: usize| unsafe { args.cast::<u8>().add(o).cast::<u64>().read_unaligned() };
         klog::record(b"DdiPres0", q(0x00), q(0x08), q(0x10), q(0x18));
         klog::record(b"DdiPres1", q(0x20), q(0x28), q(0x30), q(0x38));
@@ -4434,6 +4488,7 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         // `[A]` d3dkmddi.h 10.0.26100.0 DXGKARG_PRESENT (x64, WDDM2_6): MultipassOffset +0x34, Color +0x38,
         // DstRect +0x3C, SrcRect +0x4C, SubRectCnt +0x5C, pDstSubRects +0x60, FlipInterval +0x68, Flags +0x6C,
         // DmaBufferSegmentId +0x70, NumSrcAllocations +0x90, NumDstAllocations +0x94 (size 0xA8).
+        // SAFETY: args is the dxgkrnl-owned DXGKARG_PRESENT argument block (0xA8 B, null-checked at handler entry); callers pass only in-range fixed offsets
         let d = |o: usize| unsafe { args.cast::<u8>().add(o).cast::<u32>().read_unaligned() };
         let pk = |lo: u32, hi: u32| u64::from(lo) | (u64::from(hi) << 32);
         let n_src = d(0x90);
@@ -4454,6 +4509,7 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         );
         // The allocation-list array is dxgkrnl-owned and holds NumSrc+NumDst entries (24 or 32 B per entry depending
         // on the union member in use), so read at most 4 qwords for one entry and 6 for two.
+        // SAFETY: args+0x20 is the pAllocationList field of the dxgkrnl-owned DXGKARG_PRESENT (null-checked at handler entry); the list pointer is read unaligned from its fixed offset
         let list = unsafe {
             args.cast::<u8>()
                 .add(0x20)
@@ -4462,6 +4518,7 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         };
         let total = n_src.saturating_add(n_dst);
         if !list.is_null() && total >= 1 && total <= 8 {
+            // SAFETY: list pointer non-null checked by the caller branch; indices are < total (<= 8) checked immediately above
             let l = |i: usize| unsafe { list.add(i).read_unaligned() };
             klog::record(b"PresAl0", l(0), l(1), l(2), l(3));
             if total >= 2 {
@@ -4472,6 +4529,7 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         // DXGK_ALLOCATIONLIST (24 B/entry in WDDM2_0+) for a Blt present even when NumSrc/NumDst read 0 (`[VM]` #152:
         // CDD Blt presents show NumSrc = NumDst = 0). Read only entries 1 and 2 (bytes 24..72) of the dxgkrnl-owned list.
         if !list.is_null() && (d(0x6C) & 1) != 0 {
+            // SAFETY: Blt present path: list non-null checked immediately above; entries 0..=2 exist in the dxgkrnl allocation list for this present
             let e = |idx: usize, f: usize| unsafe { list.add(idx * 3 + f).read_unaligned() };
             // Entry 0 too (P1-9): confirms whether the CDD Blt destination VA (0x30000?) is entry 0 or entry 2.
             klog::record(b"PresAd0", e(0, 0), e(0, 1), e(0, 2), 0);
@@ -4479,6 +4537,7 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
             klog::record(b"PresAd", e(2, 0), e(2, 1), e(2, 2), 0);
         }
     }
+    // SAFETY: per advance_dma_nop's contract; args is the validated PRESENT argument block from the caller handler
     unsafe { advance_dma_nop(args, 0x08) };
     NtStatus::SUCCESS.raw()
 }
@@ -4513,18 +4572,21 @@ unsafe extern "system" fn dxgk_ddi_create_process(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let adapter_ptr = miniport_device_context.cast::<WddmAdapterContext>();
+    // SAFETY: adapter_ptr is miniport_device_context cast to the WddmAdapterContext stored by AddDevice (null-checked at handler entry)
     let ctx = unsafe { &mut *adapter_ptr };
     let family = ctx
         .adapter
         .identity
         .map_or(ArchFamily::Blackwell2, |id| id.arch_family);
     let handle = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         match ctx.wddm_state.create_process(family) {
             Ok(h) => h,
             Err(e) => return NtStatus::from_nv_status(e).raw(),
         }
     };
+    // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
     let raw = unsafe {
         ExAllocatePool2(
             POOL_FLAG_NON_PAGED,
@@ -4533,10 +4595,12 @@ unsafe extern "system" fn dxgk_ddi_create_process(
         )
     };
     if raw.is_null() {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx.wddm_state.destroy_process(handle);
         return NtStatus::INSUFFICIENT_RESOURCES.raw();
     }
+    // SAFETY: raw is the non-null checked pool block immediately above; wrapper fields are initialized here before the handle is returned
     unsafe {
         let w = raw.cast::<WddmProcessWrapper>();
         (*w).adapter = adapter_ptr;
@@ -4554,12 +4618,16 @@ unsafe extern "system" fn dxgk_ddi_destroy_process(
     if miniport_device_context.is_null() || h_kmd_process.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
     let w = unsafe { &*h_kmd_process.cast::<WddmProcessWrapper>() };
     {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx.wddm_state.destroy_process(w.handle);
     }
+    // SAFETY: matching ExAllocatePool2 wrapper/context block, freed exactly once here
     unsafe { ExFreePoolWithTag(h_kmd_process, NVWIN_POOL_TAG) };
     NtStatus::SUCCESS.raw()
 }
@@ -4611,10 +4679,12 @@ unsafe extern "system" fn sync_notify_dma_completed(context: Pvoid) -> u8 {
     if context.is_null() {
         return 0;
     }
+    // SAFETY: context is this driver's SyncNotifyCtx passed to DxgkCbSynchronizeExecution (null-checked immediately above); it stays alive until the callback returns
     let s = unsafe { &mut *context.cast::<SyncNotifyCtx>() };
     if s.data.interrupt_type == 1 {
         let node = s.data.node_ordinal as usize;
         let fence = s.data.submission_fence_id;
+        // SAFETY: s.fences is the frozen NodeFences pointer stored in this driver's SyncNotifyCtx at submission time
         let fences = unsafe { &*s.fences };
         if !fences.accept_completion(node, fence) {
             return 0;
@@ -4626,14 +4696,18 @@ unsafe extern "system" fn sync_notify_dma_completed(context: Pvoid) -> u8 {
         // +0x10 engine_ordinal      = NodeOrdinal
         let node = s.data.engine_ordinal as usize;
         if node < FENCE_NODES {
+            // SAFETY: s.fences is the frozen NodeFences pointer stored in this driver's SyncNotifyCtx at submission time
             s.data.node_ordinal = unsafe { &*s.fences }.last_notified(node);
         }
     }
+    // SAFETY: s.dxgk_interface is the interface pointer stored in this driver's SyncNotifyCtx at submission time
     let iface = unsafe { &*s.dxgk_interface };
     if let Some(notify) = iface.dxgk_cb_notify_interrupt {
+        // SAFETY: per the dxgk interface contract; iface was dereferenced from this driver's SyncNotifyCtx immediately above
         unsafe { notify(iface.device_handle, &s.data) };
     }
     if let Some(queue_dpc) = iface.dxgk_cb_queue_dpc {
+        // SAFETY: per the dxgk interface contract; iface was dereferenced from this driver's SyncNotifyCtx immediately above
         let _ = unsafe { queue_dpc(iface.device_handle) };
     }
     1
@@ -4642,6 +4716,8 @@ unsafe extern "system" fn sync_notify_dma_completed(context: Pvoid) -> u8 {
 /// Safely reports `DXGK_INTERRUPT_DMA_COMPLETED` + queues DPC at device DIRQL via
 /// `DxgkCbSynchronizeExecution`. Must NOT hold `ctx.state_lock`.
 #[inline(never)]
+/// # Safety
+/// ctx is this adapter's live context; the fence/channel state was validated by the caller poller loop before notification.
 unsafe fn notify_dma_completed_sync(
     ctx: &WddmAdapterContext,
     fence_id: u32,
@@ -4674,6 +4750,7 @@ unsafe fn notify_dma_completed_sync(
         },
     };
     let mut ret: u8 = 0;
+    // SAFETY: sync_exec is the dxgk_cb_synchronize_execution callback from the copied DXGKRNL_INTERFACE obtained above; payload is stack SyncNotifyCtx storage kept alive until the callback returns
     unsafe {
         let _ = sync_exec(
             ctx.dxgk_interface.device_handle,
@@ -4691,15 +4768,19 @@ unsafe fn notify_dma_completed_sync(
 /// so `GR0` and `COPY0` can pipeline concurrently without deadlocking `dxgmms2`.
 unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
     if start_ctx.is_null() {
+        // SAFETY: terminal exit of this driver's own poller thread; never returns
         unsafe { PsTerminateSystemThread(0) };
         return;
     }
+    // SAFETY: pointer was validated at handler entry and the object stays valid for this call
     let ctx = unsafe { &mut *(start_ctx.cast::<WddmAdapterContext>()) };
     while ctx.poller_stop.load(Ordering::Acquire) == 0 {
         let mut any_pending = false;
         if !ctx.hw_exec.is_null() {
+            // SAFETY: pointer was validated at handler entry and the object stays valid for this call
             let hw = unsafe { &*ctx.hw_exec };
             hw.poller_epoch.fetch_add(1, Ordering::AcqRel);
+            // SAFETY: kernel API contract: safe to call on any thread at this IRQL; the result is only compared arithmetically
             let now_us = unsafe { KeQueryUnbiasedInterruptTime() / 10 };
             for ch in hw.channels.iter() {
                 let sem_va = ch.sem_cpu_va.load(Ordering::Acquire);
@@ -4710,6 +4791,7 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
                 let not = ch.notified_fence.load(Ordering::Acquire);
                 if sub != not && sub.wrapping_sub(not) < 0x8000_0000 {
                     any_pending = true;
+                    // SAFETY: semaphore VA comes from the live channel state (nonzero checked by the caller branch); volatile fence read
                     let cur = unsafe { core::ptr::read_volatile(sem_va as *const u64) } as u32;
                     let mut all_sibs_done = true;
                     let mut s = 0usize;
@@ -4719,6 +4801,7 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
                             let sv = ch.siblings[s].sem_cpu_va.load(Ordering::Acquire);
                             if sv != 0 {
                                 let cs =
+                                    // SAFETY: semaphore VA comes from the live channel state (nonzero checked by the caller branch); volatile fence read
                                     unsafe { core::ptr::read_volatile(sv as *const u64) } as u32;
                                 if cs.wrapping_sub(target_s) >= 0x8000_0000 {
                                     all_sibs_done = false;
@@ -4743,6 +4826,7 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
                                 ch.stall_fence.store(0, Ordering::Release);
                             }
                             let eng = ch.engine_ordinal.load(Ordering::Acquire);
+                            // SAFETY: per notify_dma_completed_sync's contract; ctx/channel/fence state validated by the poller loop above
                             unsafe { notify_dma_completed_sync(ctx, done, ch.node_ordinal, eng) };
                         }
                     } else {
@@ -4776,6 +4860,7 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
                             let s0_sub = ch.siblings[0].submitted_fence.load(Ordering::Acquire);
                             let s0_va = ch.siblings[0].sem_cpu_va.load(Ordering::Acquire);
                             let s0_cur = if s0_va != 0 {
+                                // SAFETY: semaphore VA comes from the live channel state (nonzero checked by the caller branch); volatile fence read
                                 (unsafe { core::ptr::read_volatile(s0_va as *const u64) }) as u32
                             } else {
                                 0
@@ -4783,6 +4868,7 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
                             let s1_sub = ch.siblings[1].submitted_fence.load(Ordering::Acquire);
                             let s1_va = ch.siblings[1].sem_cpu_va.load(Ordering::Acquire);
                             let s1_cur = if s1_va != 0 {
+                                // SAFETY: semaphore VA comes from the live channel state (nonzero checked by the caller branch); volatile fence read
                                 (unsafe { core::ptr::read_volatile(s1_va as *const u64) }) as u32
                             } else {
                                 0
@@ -4800,6 +4886,7 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
                                 if pa == 0 || (pa & 0xfff) != 0 {
                                     return 0xdead_0000;
                                 }
+                                // SAFETY: physical address/size are this adapter's BAR1 window constants; the returned mapping is null-checked immediately below
                                 let p = unsafe {
                                     crate::nt::MmMapIoSpaceEx(pa, 0x1000, crate::nt::PAGE_READWRITE)
                                 };
@@ -4807,7 +4894,9 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
                                     return 0xdead_0001;
                                 }
                                 let v =
+                                    // SAFETY: p is the mapping returned by MmMapIoSpaceEx above (null-checked by the caller branch); qidx is the bounded queue index
                                     unsafe { core::ptr::read_volatile(p.cast::<u64>().add(qidx)) };
+                                // SAFETY: p is the mapping returned by MmMapIoSpaceEx above; unmapped exactly once after the probe reads
                                 unsafe { crate::nt::MmUnmapIoSpace(p, 0x1000) };
                                 v
                             };
@@ -4840,6 +4929,7 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
             }
             let item = ctx.d3d_q[(head & 63) as usize];
             any_pending = true;
+            // SAFETY: kernel API contract: safe to call on any thread at this IRQL; the result is only compared arithmetically
             let poll_now_us = unsafe { KeQueryUnbiasedInterruptTime() / 10 };
             if poll_now_us.saturating_sub(item.enqueued_us) < 100 {
                 break;
@@ -4848,8 +4938,10 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
                 .fences
                 .is_stale_completion(item.node_ord as usize, item.fence_id);
             if !already_aborted {
+                // SAFETY: pointer was validated at handler entry and the object stays valid for this call
                 let hw = unsafe { &mut *ctx.hw_exec };
                 let done_now = if let Some(ch_idx) = hw.find_channel(item.ch) {
+                    // SAFETY: per submit_d3d_async's contract; hw/bar0_map/channel state validated by the poller loop above
                     unsafe {
                         hw.submit_d3d_async(
                             &mut ctx.bar0_map,
@@ -4868,6 +4960,7 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
                     true
                 };
                 if done_now {
+                    // SAFETY: per notify_dma_completed_sync's contract; ctx/channel/fence state validated by the poller loop above
                     unsafe {
                         notify_dma_completed_sync(ctx, item.fence_id, item.node_ord, item.eng_ord)
                     };
@@ -4878,17 +4971,22 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
         }
         // Poll every 100 us while work is in flight, 1 ms when idle.
         let interval: i64 = if any_pending { -1_000 } else { -10_000 };
+        // SAFETY: the LARGE_INTEGER timeout is stack storage initialized above; PASSIVE_LEVEL wait
         unsafe { KeDelayExecutionThread(0, 0, &interval) };
     }
+    // SAFETY: terminal exit of this driver's own poller thread; never returns
     unsafe { PsTerminateSystemThread(0) };
 }
 
+/// # Safety
+/// ctx is this adapter's live context; the poller thread holds its reference until stop_hw_completion_poller joins it.
 unsafe fn start_hw_completion_poller(ctx: &mut WddmAdapterContext) {
     if !ctx.poller_thread.is_null() {
         return;
     }
     ctx.poller_stop.store(0, Ordering::Release);
     let mut th: Handle = core::ptr::null_mut();
+    // SAFETY: th is stack handle storage initialized to null immediately above; the start routine and context are this driver's poller entry and the live adapter context
     let st = unsafe {
         PsCreateSystemThread(
             &mut th,
@@ -4902,6 +5000,7 @@ unsafe fn start_hw_completion_poller(ctx: &mut WddmAdapterContext) {
     };
     if st >= 0 && !th.is_null() {
         let mut obj: Pvoid = core::ptr::null_mut();
+        // SAFETY: th is the thread handle from PsCreateSystemThread immediately above (success checked); the referenced object is stored for the stop path
         let rst = unsafe {
             ObReferenceObjectByHandle(
                 th,
@@ -4912,6 +5011,7 @@ unsafe fn start_hw_completion_poller(ctx: &mut WddmAdapterContext) {
                 core::ptr::null_mut(),
             )
         };
+        // SAFETY: th is the poller thread handle created immediately above; closed exactly once after the join wait
         let _ = unsafe { ZwClose(th) };
         if rst >= 0 && !obj.is_null() {
             ctx.poller_thread = obj;
@@ -4953,11 +5053,14 @@ unsafe extern "system" fn dxgk_ddi_set_root_page_table(
     if miniport_device_context.is_null() || args.is_null() {
         return;
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
     let (ctx_h, node_ord) = if arg.h_context.is_null() {
         (0u32, 0u32)
     } else {
+        // SAFETY: handle refers to a wrapper allocated by this driver at create time; validated at handler entry and freed exactly once on the destroy path
         let cw = unsafe { &*arg.h_context.cast::<WddmContextWrapper>() };
         (cw.handle, cw.node_ordinal)
     };
@@ -4967,6 +5070,7 @@ unsafe extern "system" fn dxgk_ddi_set_root_page_table(
         Aperture::SystemCoherent
     };
     {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let _ = ctx.wddm_state.set_root_page_table(
             ctx_h,
@@ -4986,9 +5090,12 @@ unsafe extern "system" fn dxgk_ddi_set_root_page_table(
     // and ensure this WDDM context owns a scheduled GB202 hardware channel (Node 0 or Node 1).
     if !ctx.hw_exec.is_null() && !ctx.gsp_session.is_null() && arg.segment_offset != 0 {
         let _gsp_guard = GspLockGuard::acquire(&ctx.gsp_lock);
+        // SAFETY: pointer was validated at handler entry and the object stays valid for this call
         let hw = unsafe { &mut *ctx.hw_exec };
+        // SAFETY: gsp_session is the live pool session allocated at AddDevice and non-null on the paths reaching here
         let gsp = unsafe { &mut *ctx.gsp_session };
         if let Some(va_idx) =
+            // SAFETY: per bind_vaspace_live's contract; gsp/bar0_map/segment state validated by the caller handler above
             unsafe { hw.bind_vaspace_live(gsp, &mut ctx.bar0_map, arg.segment_offset, ap) }
         {
             if ctx_h != 0 && node_ord < 4 {
@@ -5008,13 +5115,17 @@ unsafe extern "system" fn dxgk_ddi_map_cpu_host_aperture(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
     let first_page = if arg.p_cpu_host_aperture_pages.is_null() {
         0
     } else {
+        // SAFETY: arg is the dxgkrnl-owned argument block (null-checked at handler entry); p_cpu_host_aperture_pages is its documented out-field
         unsafe { *arg.p_cpu_host_aperture_pages }
     };
+    // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     NtStatus::from_nv_status(ctx.wddm_state.map_cpu_host_aperture(
         arg.h_allocation as u32,
@@ -5031,7 +5142,9 @@ unsafe extern "system" fn dxgk_ddi_unmap_cpu_host_aperture(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args };
     let first_page = if arg.p_cpu_host_aperture_pages.is_null() {
         0
@@ -5039,6 +5152,7 @@ unsafe extern "system" fn dxgk_ddi_unmap_cpu_host_aperture(
         // SAFETY: arg is the dxgkrnl-owned argument block (null-checked at handler entry); p_cpu_host_aperture_pages is its documented out-field
         unsafe { *arg.p_cpu_host_aperture_pages }
     };
+    // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     let _ = ctx
         .wddm_state
@@ -5060,8 +5174,10 @@ unsafe extern "system" fn dxgk_ddi_create_hw_queue(
     }
     // SAFETY: wrapper back-pointer stored at creation time; points at this adapter's live context
     let ctx = unsafe { &mut *cw.adapter };
+    // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &mut *args };
     let handle = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         match ctx
             .wddm_state
@@ -5071,6 +5187,7 @@ unsafe extern "system" fn dxgk_ddi_create_hw_queue(
             Err(e) => return NtStatus::from_nv_status(e).raw(),
         }
     };
+    // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
     let raw = unsafe {
         ExAllocatePool2(
             POOL_FLAG_NON_PAGED,
