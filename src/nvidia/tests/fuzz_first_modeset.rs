@@ -453,6 +453,7 @@ fn fuzz_full_ladder_e2e_invariants() {
     use nv_win_core::gpu::display::gate5_rollback_model::Terminal;
     let stages = [
         None,
+        Some(E2eStage::HwGateDeny),
         Some(E2eStage::Aux),
         Some(E2eStage::RmTrain),
         Some(E2eStage::MethodEncode),

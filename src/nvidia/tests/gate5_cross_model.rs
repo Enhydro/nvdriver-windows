@@ -523,7 +523,6 @@ fn n1_kmd_display_inst_mem_is_a_reserved_block_not_a_constant() {
 /// completed, i.e. the model rehearses "mutate, then discover the gate said
 /// no". This is D9 reproduced on the path that replaced the legacy rehearsal.
 #[test]
-#[ignore = "G5-7 Y1: e2e evaluates hw_gate after the mutating stages (D9 on the new path)"]
 fn y1_e2e_without_opt_in_completes_no_mutating_step() {
     let cfg = ModesetConfig::panel_default();
     assert!(!cfg.opt_in_present);
@@ -544,7 +543,6 @@ fn y1_e2e_without_opt_in_completes_no_mutating_step() {
 /// resulting masks are not prefixes of the forward order (the gate bit is
 /// never set before the mutations).
 #[test]
-#[ignore = "G5-7 Y2: e2e failure prefixes are not prefixes of the G5-6b forward order (no gate bit; AUX stage marks RM steps)"]
 fn y2_e2e_failure_prefixes_follow_the_g56b_forward_order() {
     for stage in [
         E2eStage::RmTrain,
@@ -570,7 +568,6 @@ fn y2_e2e_failure_prefixes_follow_the_g56b_forward_order() {
 /// `u8::try_from(cfg.head).unwrap_or(0)` in the e2e (twice), so the model
 /// completes a modeset for a head that does not exist.
 #[test]
-#[ignore = "G5-7 Y3: e2e maps an invalid head to head 0 and completes"]
 fn y3_e2e_invalid_head_fails_closed() {
     let mut cfg = ModesetConfig::panel_opted_in();
     cfg.head = 0x100;
@@ -586,7 +583,6 @@ fn y3_e2e_invalid_head_fails_closed() {
 /// completion proof the design requires (notifier FINISHED before head arm)
 /// is therefore not exercised by the model.
 #[test]
-#[ignore = "G5-7 Y4: e2e feeds method words, not notifier memory, to updates_finished"]
 fn y4_e2e_complete_requires_updates_finished() {
     let rep = run_full_ladder_e2e(
         &ModesetConfig::panel_opted_in(),
@@ -603,7 +599,6 @@ fn y4_e2e_complete_requires_updates_finished() {
 /// the modelled route never depends on the RM assignment. A real assignment to
 /// another SOR or to link B would be encoded against the wrong OR.
 #[test]
-#[ignore = "G5-7 Y5: e2e route uses cfg.sor + hard-coded DpProtocol::A instead of route_sor_and_protocol"]
 fn y5_e2e_route_comes_from_assign_sor_readback() {
     const FIRST_MODESET_RS: &str = include_str!("../src/gpu/display/first_modeset_model.rs");
     let e2e = &FIRST_MODESET_RS[FIRST_MODESET_RS

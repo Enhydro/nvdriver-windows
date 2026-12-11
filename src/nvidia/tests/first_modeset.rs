@@ -217,7 +217,7 @@ fn full_ladder_e2e_real_builders_and_rollback() {
         None,
     );
     assert_eq!(rep.outcome, E2eOutcome::Complete);
-    assert_eq!(rep.rm_train_step_idx, Some(14)); // G5-3 follow-up: +NotifyLtStart
+    assert_eq!(rep.rm_train_step_idx, Some(13)); // G5-3c GSP_RM plan
     assert_eq!(
         (rep.owner_dwords, rep.core_dwords, rep.window_dwords),
         (12, 68, 68)
@@ -227,6 +227,7 @@ fn full_ladder_e2e_real_builders_and_rollback() {
     assert_eq!(rep.rollback, None);
     // Every injected step rolls back Clean with hw_gate back at DENY.
     for stage in [
+        E2eStage::HwGateDeny,
         E2eStage::Aux,
         E2eStage::RmTrain,
         E2eStage::MethodEncode,

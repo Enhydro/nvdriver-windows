@@ -446,19 +446,19 @@ fn full_ladder_e2e_happy_path_real_builders() {
     let rep = run_full_ladder_e2e(&happy_cfg(), &ScriptedSink::success(), None);
     assert_eq!(rep.outcome, E2eOutcome::Complete);
     assert!(rep.aux_probe_ok);
-    // G5-3 follow-up added NotifyLtStart/End around DpCtrlTrain: plan
-    // grew 20 -> 22 steps, train index 13 -> 14 (legacy digest untouched).
-    // G5-3b then added DP_CONFIG_STREAM (0x731362) after training: 22 -> 23.
-    assert_eq!(rep.rm_plan_len, 23);
-    assert_eq!(rep.rm_train_step_idx, Some(14));
+    // G5-3c plan_sequence_with_options(GSP_RM): serializer MAIN_LINK
+    // bracket (-2) vs the 23-step DEFAULT plan (NotifyLtStart/End +
+    // DP_CONFIG_STREAM included) = 21 steps (legacy digest untouched).
+    assert_eq!(rep.rm_plan_len, 21);
+    assert_eq!(rep.rm_train_step_idx, Some(13));
     let trained = rep.trained.unwrap();
     assert_eq!((trained.rate, trained.lanes), (LinkRate::Hbr2, 1));
     // G5-2 encoder word counts (owner batch + interlocked pair).
     assert_eq!(rep.owner_dwords, 12);
     assert_eq!(rep.core_dwords, 68);
     assert_eq!(rep.window_dwords, 68);
-    // Encoded but not yet published: notifier records not finished.
-    assert_eq!(rep.updates_finished, Some(false));
+    // Real notifier memory finished before the head was armed (Y4).
+    assert_eq!(rep.updates_finished, Some(true));
     assert_eq!(rep.notify_ops, 1);
     assert!(rep.flip_completed);
     assert_eq!(rep.rollback, None);
@@ -502,6 +502,7 @@ fn full_ladder_rm_train_is_gate5_only_not_aux() {
 #[test]
 fn full_ladder_failure_injection_each_step_rolls_back_clean_to_deny() {
     let stages = [
+        E2eStage::HwGateDeny,
         E2eStage::Aux,
         E2eStage::RmTrain,
         E2eStage::MethodEncode,
