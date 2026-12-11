@@ -209,3 +209,21 @@ nvdriver-cpl [--json] bar-init
 nvdriver-cpl [--json] display models
 nvdriver-cpl [--json] taskmgr
 ```
+
+## 14. Saved VM klog evidence decoder (P1-36)
+
+- **[V]** `nvdriver-cpl vm-evidence <klog-dump-file> [--json]` decodes the KMD's saved klog ring bytes without connecting to a guest or adapter. The ring reader exposes printable text records (`tag a=0x... b=... c=... d=...`); a file named `.bin` is still parsed as bytes and is not assumed to contain a binary struct envelope. [Klog implementation](../kernel-wddm/src/klog.rs), [tag catalog](KLOG_TAGS.md).
+- **[A]** The report includes the `ProbeOK` StartDevice identity (`boot0`, `boot42`, `chip_id`, `arch_family`), `EvoGate` gate/mask/head/channel fields, `EvoAct` status/raw display ID/raw SOR bytes, `EvoSup` supported and DDC masks, `EvoHot` connected mask, and per-display `EvoTyp`/`EvoOr`/`EvoIdx`/`EvoDfp` fields. It preserves raw DFP flags and DP link values. `record()` truncates each field to 32 bits; values packed into a high 32-bit half (including `EvoHeadLk` lane count and scanline/vblank) are reported unavailable rather than reconstructed. See [readback contract](DISPLAY_READBACK_REA.md).
+- **[A]** DFP `link_state_bits` is the raw two-bit field extracted from documented `DFP_GET_INFO.flags` bits 21:20; the decoder does not assign symbolic enum names. Link lanes are unavailable where they were packed into the high half of `EvoHeadLk.b` and truncated by the logger.
+- **[A]** Tag totals, top five tag counts, repeated-tag counts, malformed/partial lines, status-bearing failures, and expected-but-missing gate tags are exposed. For `KdNoMon`, `KdSupChk`, `KdEnRet`, `KdAllocD`, `KdSubmitD`, `KdPageOp`, `FlipVis`, `GateKick`, `PwrPlan`, and `EvoSafe`, JSON/text also retain the latest raw `a/b/c/d` fields and total count. Unknown valid tags remain in the count table. Repeated tags are reported as observations because some tags are expected once per connector or operation.
+- **[A]** The ring is 16,384 bytes and does not expose a wrap counter in its dump. A dump at that size is marked saturated and wraparound-suspected; a malformed first nonblank line is marked as a possible partial start. Neither proves that bytes were overwritten. `total_records` counts nonblank lines; malformed lines are counted separately.
+- **[A]** The CLI reads at most the last 16,384 bytes of an oversized file, matching the ring's maximum size and bounding memory use.
+- **[A]** Gate 1 and 2 use explicit root/caps and allocation status records, following the evidence rules in [the existing analyzer](EVO_KLOG_ANALYZER.md). Gate 2 requires successful Core PB registration/allocation/idle-control evidence and one Window PB/allocation/idle-control tuple. Gate 3 kick attempts, gate 4 interlock/completion, and gate 5 first scanout are reported conservatively. The current klog's eight-digit fields discard the high half of packed PUT/GET/completion values, `GateKick` records policy consultation rather than an UPDATE result, and visibility/Present records do not prove pixel delivery. Those gates therefore remain `WARN` unless a future log format provides enough proof; the CLI never labels pixels verified from klog tags alone. This extends the older Python analyzer, which currently evaluates gates 1–3.
+- **[V]** Core tests cover the HANDOFF gate-1 excerpt format, connector/SOR decoding, status anomalies, ring saturation, and arbitrary bytes without panicking. CPL tests cover file input, text output and typed JSON. No VM, Windows API, GPU, or hardware is accessed by this command.
+
+- **[A]** Typed JSON includes adapter boot/chip fields, allocation-stage masks, gate verdicts, connector rows, kick/interlock raw evidence, per-tag counts, top five tags by count, repeated tags, missing expected tags, anomalies, and ring-pressure flags. A nonzero field is preserved numerically; the decoder only treats fields with a source-defined status position as statuses and does not claim that an unknown code has a verified symbolic name.
+
+```text
+nvdriver-cpl vm-evidence nvwin_evo_klog.txt
+nvdriver-cpl --json vm-evidence nvwin_evo_klog.bin
+```

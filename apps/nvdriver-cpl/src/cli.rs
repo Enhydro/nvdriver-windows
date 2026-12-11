@@ -58,6 +58,16 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         "info" => info(backend),
         "telemetry" => telemetry(backend, filtered.get(1)),
         "status" | "gpu_status" => gpu_status(backend, filtered.get(1)),
+        "vm-evidence" => {
+            if filtered.len() != 2 {
+                return Err("usage: vm-evidence <klog-dump-file> [--json]".to_owned());
+            }
+            vm_evidence(
+                filtered
+                    .get(1)
+                    .ok_or("usage: vm-evidence <klog-dump-file> [--json]")?,
+            )
+        }
         "policy" | "video" | "memory" | "bar-init" => Ok(offline_model_text(command)),
         "taskmgr" => Ok(taskmgr_text()),
         "display" => display(backend, &filtered[1..]),
@@ -102,6 +112,16 @@ fn typed_json(
             Ok(crate::json::gpu_status(
                 &crate::gpu_status::GpuStatusView::from_adapter(&adapter, telemetry),
             ))
+        }
+        "vm-evidence" => {
+            if args.len() != 1 {
+                return Err("usage: vm-evidence <klog-dump-file> [--json]".to_owned());
+            }
+            let path = args
+                .first()
+                .ok_or("usage: vm-evidence <klog-dump-file> [--json]")?;
+            let report = load_vm_evidence(path)?;
+            Ok(crate::json::vm_evidence(&report))
         }
         "policy" | "video" | "memory" | "bar-init" => Ok(crate::json::offline_model_command(
             command,
@@ -200,6 +220,129 @@ fn typed_json(
     }
 }
 
+fn load_vm_evidence(path: &str) -> Result<nv_win_core::gpu::vm_evidence::VmEvidenceReport, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).map_err(|error| format!("open {path}: {error}"))?;
+    let length = file
+        .metadata()
+        .map_err(|error| format!("stat {path}: {error}"))?
+        .len();
+    let cap = nv_win_core::gpu::vm_evidence::KLOG_RING_BYTES as u64;
+    let start = length.saturating_sub(cap);
+    if start != 0 {
+        file.seek(SeekFrom::Start(start))
+            .map_err(|error| format!("seek {path}: {error}"))?;
+    }
+    let mut bytes = Vec::with_capacity(length.min(cap) as usize);
+    file.take(cap)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("read {path}: {error}"))?;
+    Ok(nv_win_core::gpu::vm_evidence::decode(&bytes))
+}
+
+fn vm_evidence(path: &str) -> Result<String, String> {
+    let report = load_vm_evidence(path)?;
+    use nv_win_core::gpu::vm_evidence::Verdict;
+    let verdict = |value| match value {
+        Verdict::Pass => "PASS",
+        Verdict::Warn => "WARN",
+        Verdict::Fail => "FAIL",
+    };
+    let hex = |value: Option<u32>| value.map_or_else(|| "N/A".to_owned(), |n| format!("{n:#x}"));
+    let mut output = format!(
+        "VM evidence: {}\nStartDevice seen: {}\nchip_id={} arch_family={} gate_reached={}\nRecords parsed={} malformed={} saturated={} wraparound_suspected={}\n",
+        verdict(report.overall), report.start_device_seen, hex(report.chip_id), hex(report.arch_family),
+        report.gate_reached.map_or_else(|| "N/A".to_owned(), |n| n.to_string()), report.parsed_records,
+        report.malformed_records, report.ring_saturated, report.wraparound_suspected);
+    for gate in report.gates.iter() {
+        output.push_str(&format!("gate {}: {}\n", gate.gate, verdict(gate.verdict)));
+    }
+    output.push_str(&format!("Allocation stage masks: core={:#x} window-pb={:#x} window-channel={:#x} window-control={:#x}\n",
+        report.alloc_core_mask, report.alloc_window_pb_mask, report.alloc_window_channel_mask, report.alloc_window_ctrl_mask));
+    output.push_str(&format!("EvoAct status={} displayId={} rawSor={} EvoSup status={} mask={} EvoHot status={} connectedMask={}\n",
+        hex(report.active_status), hex(report.active_display_id), hex(report.active_sor_raw), hex(report.supported_status),
+        hex(report.supported_mask), hex(report.hotplug_status), hex(report.hotplug_mask)));
+    output.push_str(&format!("Kick attempts={} lastStage={} PUT-low={} GET-low={} result-low={} interlock records={} lastDecision={}\n",
+        report.kick_records, hex(report.last_kick_stage), hex(report.last_kick_put_low), hex(report.last_kick_get_low),
+        hex(report.last_kick_result_low), report.interlock_records, hex(report.last_interlock_decision)));
+    for display in report.displays.iter().take(report.display_len) {
+        output.push_str(&format!("display {:#x}: SOR={} type={} OR={} protocol={} DFP={} link-state-bits={} UHBR={} lanes={} bandwidth={} FEC={}\n",
+            display.display_id, hex(display.sor_index), hex(display.connector_type), hex(display.or_type), hex(display.protocol),
+            hex(display.dfp_flags), hex(display.dfp_link_state_bits), hex(display.uhbr_supported), hex(display.link_lanes), hex(display.link_bandwidth), hex(display.fec_enabled)));
+    }
+    output.push_str("tag counts:\n");
+    for tag in report.tags.iter().take(report.tag_len) {
+        output.push_str(&format!("  {} {}\n", tag.name(), tag.count));
+    }
+    output.push_str("diagnostic tag raw fields (latest record, a/b/c/d):\n");
+    for tag in report.diagnostic_tags.iter().filter(|tag| tag.len != 0) {
+        let fields = tag
+            .last_fields
+            .iter()
+            .map(|value| hex(*value))
+            .collect::<Vec<_>>()
+            .join(", ");
+        output.push_str(&format!(
+            "  {} count={} [{}]\n",
+            tag.name(),
+            tag.count,
+            fields
+        ));
+    }
+    output.push_str("repeated tags (may be normal per-display/per-operation records):\n");
+    for tag in report
+        .tags
+        .iter()
+        .take(report.tag_len)
+        .filter(|tag| tag.count > 1)
+    {
+        output.push_str(&format!("  {} {}\n", tag.name(), tag.count));
+    }
+    let has_tag = |name: &str| {
+        report
+            .tags
+            .iter()
+            .take(report.tag_len)
+            .any(|tag| tag.name() == name)
+    };
+    let mut missing = Vec::new();
+    if report.gate_reached.is_some_and(|gate| gate >= 1) {
+        for name in ["EvoRoot", "EvoCaps", "EvoSup", "EvoHot"] {
+            if !has_tag(name) {
+                missing.push(name);
+            }
+        }
+    }
+    if report.gate_reached.is_some_and(|gate| gate >= 2) && !has_tag("EvoAlloc") {
+        missing.push("EvoAlloc");
+    }
+    if report.gate_reached.is_some_and(|gate| gate >= 3) && !has_tag("EvoKick") {
+        missing.push("EvoKick");
+    }
+    if report.gate_reached.is_some_and(|gate| gate >= 4) && !has_tag("EvoNotify") {
+        missing.push("EvoNotify (completion not proven)");
+    }
+    let has_present = ["DdiPres0", "DdiPres1", "DdiPres2", "DdiPres3"]
+        .iter()
+        .any(|name| has_tag(name));
+    if report.gate_reached.is_some_and(|gate| gate >= 5) && !has_present {
+        missing.push("DdiPres (no Present record)");
+    }
+    if !missing.is_empty() {
+        output.push_str(&format!("Missing expected tags: {}\n", missing.join(", ")));
+    }
+    if report.nonzero_status_records != 0 {
+        output.push_str(&format!(
+            "Anomaly: {} nonzero status field(s); values are not all confirmed NV_STATUS codes.\n",
+            report.nonzero_status_records
+        ));
+    }
+    if report.wraparound_suspected {
+        output.push_str("Anomaly: ring saturation or a partial first line suggests possible wrap; the dump has no explicit wrap counter.\n");
+    }
+    Ok(output)
+}
+
 fn profile_path_default() -> PathBuf {
     std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
@@ -279,6 +422,7 @@ fn help() -> String {
         "  memory                        show synthetic VRAM/BAR1 layout examples",
         "  bar-init                      show a model cold-boot BAR/init plan summary",
         "  taskmgr                       show modeled Task Manager data and unsupported N/A fields",
+        "  vm-evidence FILE              summarize a saved KMD klog dump (text or raw ring bytes)",
         "  display models                show synthetic EDID/VidPN/DP/readback model results",
         "  display [validate|check MODE] show CCD topology or validate a read-only mode plan",
         "  display check MODE [--hdr] [--vrr] [--mpo-planes N] validate modeled display features",
@@ -1068,6 +1212,35 @@ mod tests {
                 .unwrap()
                 .contains("validation: OK")
         );
+    }
+
+    #[test]
+    fn vm_evidence_cli_reads_dump_and_emits_typed_json() {
+        let path =
+            std::env::temp_dir().join(format!("nvdriver-cpl-klog-{}.txt", std::process::id()));
+        let fixture = b"ProbeOK a=0x1 b=0x174a1000 c=0x174 d=0x5\nEvoGate a=0x1 b=0xff c=0x4 d=0x54\nEvoRoot a=0x0 b=0x0 c=0x0 d=0x0\nEvoCaps a=0x0 b=0x24 c=0x0 d=0x0\nEvoSup a=0x0 b=0x7f00 c=0x7f00 d=0x0\nEvoHot a=0x0 b=0x800 c=0x0 d=0x0\nEvoTyp a=0x800 b=0x0 c=0x2 d=0x0\nEvoOr a=0x800 b=0x0 c=0x2 d=0x8\nEvoIdx a=0x800 b=0x0 c=0x3 d=0x1\nEvoDfp a=0x800 b=0x0 c=0x0208001b d=0x0\n";
+        std::fs::write(&path, fixture).expect("write test fixture");
+        let mut backend = MockBackend::default();
+        let text = run(
+            &["vm-evidence".to_owned(), path.display().to_string()],
+            &mut backend,
+        )
+        .expect("text report");
+        assert!(text.contains("chip_id=0x174"));
+        assert!(text.contains("SOR=0x3"));
+        let json = run(
+            &[
+                "vm-evidence".to_owned(),
+                path.display().to_string(),
+                "--json".to_owned(),
+            ],
+            &mut backend,
+        )
+        .expect("JSON report");
+        assert!(json.contains("\"command\":\"vm-evidence\""));
+        assert!(json.contains("\"sor_index\":3"));
+        assert!(json.contains("\"missing_expected\""));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

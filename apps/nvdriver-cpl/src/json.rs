@@ -33,6 +33,140 @@ pub fn command_result(command: &str, output: &str) -> String {
     )
 }
 
+pub fn vm_evidence(report: &nv_win_core::gpu::vm_evidence::VmEvidenceReport) -> String {
+    use nv_win_core::gpu::vm_evidence::Verdict;
+    let verdict = |value| match value {
+        Verdict::Pass => "PASS",
+        Verdict::Warn => "WARN",
+        Verdict::Fail => "FAIL",
+    };
+    let number = |value: Option<u32>| value.map_or_else(|| "null".to_owned(), |n| n.to_string());
+    let gates = report
+        .gates
+        .iter()
+        .map(|gate| {
+            format!(
+                "{{\"gate\":{},\"verdict\":{}}}",
+                gate.gate,
+                quote(verdict(gate.verdict))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let tags = report
+        .tags
+        .iter()
+        .take(report.tag_len)
+        .map(|tag| format!("{{\"tag\":{},\"count\":{}}}", quote(tag.name()), tag.count))
+        .collect::<Vec<_>>()
+        .join(",");
+    let diagnostic_tags = report
+        .diagnostic_tags
+        .iter()
+        .filter(|tag| tag.len != 0)
+        .map(|tag| {
+            let fields = tag
+                .last_fields
+                .iter()
+                .map(|value| number(*value))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                "{{\"tag\":{},\"count\":{},\"last_fields\":[{}]}}",
+                quote(tag.name()),
+                tag.count,
+                fields
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut ranked = report.tags.iter().take(report.tag_len).collect::<Vec<_>>();
+    ranked.sort_by_key(|tag| core::cmp::Reverse(tag.count));
+    let top_spammers = ranked
+        .iter()
+        .take(5)
+        .map(|tag| format!("{{\"tag\":{},\"count\":{}}}", quote(tag.name()), tag.count))
+        .collect::<Vec<_>>()
+        .join(",");
+    let has = |name: &str| {
+        report
+            .tags
+            .iter()
+            .take(report.tag_len)
+            .any(|tag| tag.name() == name)
+    };
+    let mut missing = Vec::new();
+    if report.gate_reached.is_some_and(|gate| gate >= 1) {
+        for name in ["EvoRoot", "EvoCaps", "EvoSup", "EvoHot"] {
+            if !has(name) {
+                missing.push(quote(name));
+            }
+        }
+    }
+    if report.gate_reached.is_some_and(|gate| gate >= 2) && !has("EvoAlloc") {
+        missing.push(quote("EvoAlloc"));
+    }
+    if report.gate_reached.is_some_and(|gate| gate >= 3) && !has("EvoKick") {
+        missing.push(quote("EvoKick"));
+    }
+    if report.gate_reached.is_some_and(|gate| gate >= 4) && !has("EvoNotify") {
+        missing.push(quote("EvoNotify (completion not proven)"));
+    }
+    let has_present = ["DdiPres0", "DdiPres1", "DdiPres2", "DdiPres3"]
+        .iter()
+        .any(|name| has(name));
+    if report.gate_reached.is_some_and(|gate| gate >= 5) && !has_present {
+        missing.push(quote("DdiPres (no Present record)"));
+    }
+    let repeated = report
+        .tags
+        .iter()
+        .take(report.tag_len)
+        .filter(|tag| tag.count > 1)
+        .map(|tag| format!("{{\"tag\":{},\"count\":{}}}", quote(tag.name()), tag.count))
+        .collect::<Vec<_>>()
+        .join(",");
+    let status_anomalies = if report.nonzero_status_records == 0 {
+        String::new()
+    } else {
+        quote(&format!(
+            "{} nonzero status field(s); status-domain decode is not implied",
+            report.nonzero_status_records
+        ))
+    };
+    let mut anomalies = Vec::new();
+    if !status_anomalies.is_empty() {
+        anomalies.push(status_anomalies);
+    }
+    if report.malformed_records > 0 {
+        anomalies.push(quote(&format!(
+            "{} malformed/partial line(s)",
+            report.malformed_records
+        )));
+    }
+    if report.wraparound_suspected {
+        anomalies.push(quote(
+            "ring may be saturated or begin mid-record; wrap is not directly observable",
+        ));
+    }
+    let displays = report.displays.iter().take(report.display_len).map(|display| format!(
+        "{{\"display_id\":{},\"sor_index\":{},\"connector_type\":{},\"or_type\":{},\"protocol\":{},\"dfp_flags\":{},\"dfp_link_state_bits\":{},\"uhbr_supported\":{},\"link_lanes\":{},\"link_bandwidth\":{},\"fec_enabled\":{},\"last_status\":{}}}",
+        display.display_id, number(display.sor_index), number(display.connector_type), number(display.or_type), number(display.protocol),
+        number(display.dfp_flags), number(display.dfp_link_state_bits), number(display.uhbr_supported), number(display.link_lanes), number(display.link_bandwidth),
+        number(display.fec_enabled), number(display.last_status)
+    )).collect::<Vec<_>>().join(",");
+    format!("{{\"command\":\"vm-evidence\",\"ok\":true,\"verdict\":{},\"start_device_seen\":{},\"boot0\":{},\"boot42\":{},\"chip_id\":{},\"arch_family\":{},\"gate_reached\":{},\"window_mask\":{},\"head_count\":{},\"display_channel_count\":{},\"allocation\":{{\"core_stage_mask\":{},\"window_pb_mask\":{},\"window_channel_mask\":{},\"window_control_mask\":{}}},\"active\":{{\"status\":{},\"display_id\":{},\"sor_raw\":{}}},\"supported\":{{\"status\":{},\"mask\":{}}},\"hotplug\":{{\"status\":{},\"connected_mask\":{}}},\"kick\":{{\"records\":{},\"last_stage\":{},\"put_low\":{},\"get_low\":{},\"result_low\":{}}},\"interlock\":{{\"records\":{},\"last_decision\":{}}},\"displays\":[{}],\"diagnostic_tags\":[{}],\"gates\":[{}],\"ring\":{{\"total_records\":{},\"parsed_records\":{},\"malformed_records\":{},\"saturated\":{},\"wraparound_suspected\":{},\"tag_overflow\":{}}},\"nonzero_status_records\":{},\"missing_expected\":[{}],\"repeated_tags\":[{}],\"top_spammers\":[{}],\"anomalies\":[{}],\"tags\":[{}]}}\n",
+        quote(verdict(report.overall)), report.start_device_seen, number(report.boot0), number(report.boot42), number(report.chip_id), number(report.arch_family),
+        number(report.gate_reached), number(report.window_mask), number(report.head_count), number(report.display_channel_count),
+        report.alloc_core_mask, report.alloc_window_pb_mask, report.alloc_window_channel_mask, report.alloc_window_ctrl_mask,
+        number(report.active_status), number(report.active_display_id), number(report.active_sor_raw),
+        number(report.supported_status), number(report.supported_mask), number(report.hotplug_status), number(report.hotplug_mask),
+        report.kick_records, number(report.last_kick_stage), number(report.last_kick_put_low), number(report.last_kick_get_low), number(report.last_kick_result_low),
+        report.interlock_records, number(report.last_interlock_decision), displays, diagnostic_tags, gates, report.total_records, report.parsed_records,
+        report.malformed_records, report.ring_saturated, report.wraparound_suspected, report.tag_overflow, report.nonzero_status_records,
+        missing.join(","), repeated, top_spammers, anomalies.join(","), tags)
+}
+
 pub fn adapters(values: &[AdapterInfo]) -> String {
     let items = values.iter().map(|v| format!(
         "{{\"adapter_id\":{},\"name\":{},\"driver_version\":{},\"branch\":{},\"vram_total_mb\":{},\"vram_free_mb\":{},\"pci_location\":{},\"rebar_state\":{},\"tcc_mode_state\":{},\"power_state\":{},\"nvenc_sessions_max\":{},\"feature_mask\":{},\"wddm_caps_mask\":{},\"cuda_api_version\":{},\"p2p_caps_mask\":{},\"cuda_uva_range\":{}}}",

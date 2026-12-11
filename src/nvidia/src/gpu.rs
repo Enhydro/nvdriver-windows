@@ -52,6 +52,7 @@ pub mod vbios_rom;
 pub mod video_engine_model;
 pub mod video_falcon;
 pub mod vidmm_model;
+pub mod vm_evidence;
 pub mod vram_vaspace_model;
 
 use crate::hardware;
