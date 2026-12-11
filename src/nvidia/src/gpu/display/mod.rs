@@ -2,6 +2,7 @@
 //! DCB output enumeration, EDID read, multi-monitor mode commit, primary surface & MPO3 flip,
 //! scanline tracking, VSync/CRTC interrupts, DP-AUX, VRR/G-SYNC, and HDCP.
 
+pub mod child_model;
 pub mod dcb;
 pub mod dp_aux;
 pub mod dp_link_model;

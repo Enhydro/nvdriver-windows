@@ -1,0 +1,370 @@
+//! Monitor/child-device discovery model (pure, heap-free, no unsafe).
+//!
+//! Extracts the child/connection/descriptor logic behind
+//! `DxgkDdiQueryChildRelations`, `DxgkDdiQueryChildStatus`,
+//! `DxgkDdiQueryDeviceDescriptor`, and hotplug notification into testable
+//! pure functions. The KMD keeps every WDK struct, NTSTATUS literal, and
+//! callback; this module decides *what* to answer and signal.
+//!
+//! WDK public-doc page names cited (no numeric values copied; every numeric
+//! WDK enum/status is UNVERIFIED and kept out of the plan encoding):
+//! "Enumerating child devices of a display adapter",
+//! "DXGK_CHILD_DESCRIPTOR", "DxgkDdiQueryChildStatus",
+//! "DxgkDdiQueryDeviceDescriptor", "DxgkCbIndicateChildStatus",
+//! "DxgkDdiDisplayDetectControl", "Monitor class function driver".
+//! The descriptor-exhaustion NTSTATUS (`0xC0262507` vs `0xC01D0008`, REA
+//! `docs/MONITOR_DISCOVERY_REA.md`) is explicitly UNVERIFIED: the model
+//! reports `ChildError::DescriptorExhausted` and the KMD maps it.
+//!
+//! Evidence: every row `[A]` static analysis only. No VM/HW execution.
+
+/// Max video-output children modeled (one per connector).
+pub const MAX_CHILDREN: usize = 8;
+/// VidPN target-ID base: connector N -> `0x100 + N` (matches `dxgk.rs`).
+pub const TARGET_ID_BASE: u32 = 0x100;
+/// EDID block size; all descriptor math is in these units.
+pub const EDID_BLOCK: usize = 128;
+pub const MAX_PLAN_OPS: usize = 24;
+
+/// HPD awareness. WDK numeric codes UNVERIFIED; the repo-measured policy is
+/// AlwaysConnected (stale Polled comment fixed per `VIDPN_STUB_FIXES.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HpdAwareness {
+    AlwaysConnected,
+    Interruptible,
+}
+
+/// Connection answer with the unknown-yet state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectAnswer {
+    /// Never polled: the driver has no reading yet — not a disconnect.
+    UnknownYet,
+    Connected,
+    Disconnected,
+}
+
+/// One connector's polled input. EDID arrives validated via `edid.rs`:
+/// `edid_blocks` = validated 128-byte blocks (0 = none), `edid_tag` changes
+/// whenever the bytes change (e.g. checksum word).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectorInput {
+    pub index: u8,
+    pub polled: bool,
+    pub present: bool,
+    pub edid_blocks: u8,
+    pub edid_tag: u64,
+}
+
+/// Cached per-child driver state (what the KMD persists across calls).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CachedChild {
+    pub uid: u32,
+    pub connected: bool,
+    pub edid_blocks: u8,
+    pub edid_tag: u64,
+    pub notified_connected: bool,
+}
+
+impl CachedChild {
+    pub const fn empty() -> Self {
+        Self {
+            uid: 0,
+            connected: false,
+            edid_blocks: 0,
+            edid_tag: 0,
+            notified_connected: false,
+        }
+    }
+}
+
+/// Discovery inputs: connectors plus the previous cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiscoveryInputs {
+    pub connectors: [Option<ConnectorInput>; MAX_CHILDREN],
+    pub count: usize,
+    pub prev: [Option<CachedChild>; MAX_CHILDREN],
+    /// A mode set is currently programmed (teardown needed on removal).
+    pub mode_active: bool,
+}
+
+impl DiscoveryInputs {
+    pub const fn empty() -> Self {
+        Self {
+            connectors: [None; MAX_CHILDREN],
+            count: 0,
+            prev: [None; MAX_CHILDREN],
+            mode_active: false,
+        }
+    }
+}
+
+/// Failure classes (NOT numeric NTSTATUS; the KMD maps them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildError {
+    UnknownChild,
+    /// Offset past the validated extent. NTSTATUS mapping UNVERIFIED.
+    DescriptorExhausted,
+    BadOffset,
+    BadLength,
+    NoEdid,
+    NotConnected,
+}
+
+/// Ordered discovery answers/notifications for the KMD to execute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildOp {
+    Enumerate { count: u8 },
+    ChildDescriptor { uid: u32, index: u8 },
+    AnswerStatus { uid: u32, answer: ConnectAnswer },
+    CacheEdid { uid: u32, blocks: u8 },
+    InvalidateCache { uid: u32 },
+    SignalHotplug { uid: u32, connected: bool },
+    ReleaseModeSet { uid: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChildPlan {
+    pub ops: [Option<ChildOp>; MAX_PLAN_OPS],
+    pub len: usize,
+}
+
+impl ChildPlan {
+    pub const fn empty() -> Self {
+        Self {
+            ops: [None; MAX_PLAN_OPS],
+            len: 0,
+        }
+    }
+
+    pub fn push(&mut self, op: ChildOp) -> Result<(), ChildError> {
+        if self.len >= MAX_PLAN_OPS {
+            return Err(ChildError::DescriptorExhausted);
+        }
+        match self.ops.get_mut(self.len) {
+            Some(slot) => {
+                *slot = Some(op);
+                self.len += 1;
+                Ok(())
+            }
+            None => Err(ChildError::DescriptorExhausted),
+        }
+    }
+}
+
+pub const fn child_uid(index: u8) -> u32 {
+    TARGET_ID_BASE + index as u32
+}
+
+/// Status answer rule: unpolled -> UnknownYet (never a disconnect);
+/// polled + present -> Connected; polled + absent -> Disconnected.
+pub const fn answer_status(polled: bool, present: bool) -> ConnectAnswer {
+    if !polled {
+        return ConnectAnswer::UnknownYet;
+    }
+    if present {
+        return ConnectAnswer::Connected;
+    }
+    ConnectAnswer::Disconnected
+}
+
+/// What `QueryDeviceDescriptor(uid, offset, length)` should do, without
+/// touching bytes. Returns the block to copy from and the byte count.
+/// `validated_blocks` = checksum-validated 128-byte blocks for this child.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DescriptorSlice {
+    pub block_index: u8,
+    pub block_offset: u8,
+    pub copy_len: usize,
+}
+
+pub const fn query_descriptor(
+    validated_blocks: u8,
+    connected: bool,
+    offset: usize,
+    length: usize,
+) -> Result<DescriptorSlice, ChildError> {
+    if !connected {
+        return Err(ChildError::NotConnected);
+    }
+    if validated_blocks == 0 {
+        return Err(ChildError::NoEdid);
+    }
+    if length == 0 {
+        return Err(ChildError::BadLength);
+    }
+    let total = (validated_blocks as usize) * EDID_BLOCK;
+    if offset >= total {
+        return Err(ChildError::DescriptorExhausted);
+    }
+    let remaining = total - offset;
+    let copy_len = if length < remaining {
+        length
+    } else {
+        remaining
+    };
+    let block_index = (offset / EDID_BLOCK) as u8;
+    let block_offset = (offset % EDID_BLOCK) as u8;
+    Ok(DescriptorSlice {
+        block_index,
+        block_offset,
+        copy_len,
+    })
+}
+
+/// Deterministic discovery plan: enumerate, describe, answer, cache, and
+/// signal exactly the transitions since `prev`. Re-running identical inputs
+/// emits answers but no duplicate hotplug signals.
+pub fn plan_discovery(
+    inputs: &DiscoveryInputs,
+) -> Result<(ChildPlan, [Option<CachedChild>; MAX_CHILDREN]), ChildError> {
+    let mut plan = ChildPlan::empty();
+    let mut next: [Option<CachedChild>; MAX_CHILDREN] = [None; MAX_CHILDREN];
+    let count = if inputs.count > MAX_CHILDREN {
+        MAX_CHILDREN
+    } else {
+        inputs.count
+    };
+    plan.push(ChildOp::Enumerate { count: count as u8 })?;
+    let mut i = 0;
+    while i < count {
+        let conn = match inputs.connectors.get(i) {
+            Some(Some(c)) => *c,
+            _ => return Err(ChildError::UnknownChild),
+        };
+        let uid = child_uid(conn.index);
+        plan.push(ChildOp::ChildDescriptor {
+            uid,
+            index: conn.index,
+        })?;
+        let answer = answer_status(conn.polled, conn.present);
+        plan.push(ChildOp::AnswerStatus { uid, answer })?;
+        let prev = match inputs.prev.get(i) {
+            Some(&p) => p,
+            None => None,
+        };
+        let was_connected = match prev {
+            Some(p) => p.connected,
+            None => false,
+        };
+        let edid_changed = match prev {
+            Some(p) => p.edid_tag != conn.edid_tag || p.edid_blocks != conn.edid_blocks,
+            None => conn.edid_blocks > 0,
+        };
+        if conn.present && conn.polled {
+            if edid_changed {
+                if was_connected {
+                    plan.push(ChildOp::InvalidateCache { uid })?;
+                }
+                if conn.edid_blocks > 0 {
+                    plan.push(ChildOp::CacheEdid {
+                        uid,
+                        blocks: conn.edid_blocks,
+                    })?;
+                }
+            } else if !was_connected && conn.edid_blocks > 0 {
+                plan.push(ChildOp::CacheEdid {
+                    uid,
+                    blocks: conn.edid_blocks,
+                })?;
+            }
+            let was_notified = match prev {
+                Some(p) => p.notified_connected && p.connected,
+                None => false,
+            };
+            if !was_notified {
+                plan.push(ChildOp::SignalHotplug {
+                    uid,
+                    connected: true,
+                })?;
+            }
+            match next.get_mut(i) {
+                Some(slot) => {
+                    *slot = Some(CachedChild {
+                        uid,
+                        connected: true,
+                        edid_blocks: conn.edid_blocks,
+                        edid_tag: conn.edid_tag,
+                        notified_connected: true,
+                    });
+                }
+                None => return Err(ChildError::DescriptorExhausted),
+            }
+        } else {
+            if was_connected {
+                plan.push(ChildOp::InvalidateCache { uid })?;
+                plan.push(ChildOp::SignalHotplug {
+                    uid,
+                    connected: false,
+                })?;
+                if inputs.mode_active {
+                    plan.push(ChildOp::ReleaseModeSet { uid })?;
+                }
+            }
+            match next.get_mut(i) {
+                Some(slot) => {
+                    *slot = Some(CachedChild {
+                        uid,
+                        connected: false,
+                        edid_blocks: 0,
+                        edid_tag: conn.edid_tag,
+                        notified_connected: false,
+                    });
+                }
+                None => return Err(ChildError::DescriptorExhausted),
+            }
+        }
+        i += 1;
+    }
+    Ok((plan, next))
+}
+
+/// Stable byte encoding of a plan for determinism checks.
+pub fn encode_plan(plan: &ChildPlan, out: &mut [u8]) -> usize {
+    let mut pos = 0usize;
+    let mut i = 0;
+    while i < plan.len {
+        let op = match plan.ops.get(i) {
+            Some(Some(o)) => *o,
+            _ => break,
+        };
+        let (tag, a, b) = op_code(&op);
+        pos = push_u32(out, pos, tag);
+        pos = push_u32(out, pos, a);
+        pos = push_u32(out, pos, b);
+        i += 1;
+    }
+    pos
+}
+
+fn op_code(op: &ChildOp) -> (u32, u32, u32) {
+    match *op {
+        ChildOp::Enumerate { count } => (1, count as u32, 0),
+        ChildOp::ChildDescriptor { uid, index } => (2, uid, index as u32),
+        ChildOp::AnswerStatus { uid, answer } => (3, uid, answer as u32),
+        ChildOp::CacheEdid { uid, blocks } => (4, uid, blocks as u32),
+        ChildOp::InvalidateCache { uid } => (5, uid, 0),
+        ChildOp::SignalHotplug { uid, connected } => (6, uid, connected as u32),
+        ChildOp::ReleaseModeSet { uid } => (7, uid, 0),
+    }
+}
+
+fn push_u32(out: &mut [u8], pos: usize, v: u32) -> usize {
+    if pos.saturating_add(4) > out.len() {
+        return pos;
+    }
+    match out.get_mut(pos..pos + 4) {
+        Some(slot) => {
+            let b = v.to_le_bytes();
+            slot[0] = b[0];
+            slot[1] = b[1];
+            slot[2] = b[2];
+            slot[3] = b[3];
+            pos + 4
+        }
+        None => pos,
+    }
+}
+
+#[cfg(test)]
+#[path = "child_model/tests.rs"]
+mod tests;
