@@ -173,6 +173,44 @@ mechanics, wake rejecting sleep-queued flips, TDR reset/restart, the
 stop/remove state matrix, fail-mid-modeset at all 14 forward steps
 (Clean + DENY + in-budget each), and fail-closed budget exhaustion. **[V]**
 
+## Gate-5 5b: EVO UPDATE notifier never finishes (G5-5e)
+
+**[A]** The synchronous first modeset polls channel notifiers through
+`evo_update_sequence::UpdateSequence` (core
+[`evo_update_sequence.rs`](../src/nvidia/src/gpu/display/evo_update_sequence.rs:80)),
+which bounds each wait phase and lands in `HoldForQuiescence` once a PUT
+was published. `evo_hang_model::HangClassifier` classifies the terminal
+snapshot for the KMD; every terminal/budget prediction delegates to
+`gate5_rollback_model::simulate_rollback`, so the two cannot disagree.
+Hook point: the KMD gate-5 kick/poll path beside
+`evo_bringup::kick_interlocked`
+([`evo_bringup.rs`](../src/nvidia/src/gpu/display/evo_bringup.rs:630)) —
+feed each poll iteration's decoded status to the classifier; on a hang
+verdict, stop polling and execute the verdict's action. No DDI return
+changes: a synchronous modeset hang is not a DDI failure and does not by
+itself invoke TDR (dxgkrnl may later call `ResetFromTimeout`, which the
+power join above already handles). **[A]**
+
+| Snapshot | Verdict | KMD action |
+|---|---|---|
+| Wait phase, polls left, status `Begun`/`NotBegun` | `InProgress` | `ContinueBoundedPoll` (consume one snapshot) |
+| Published, budget spent, never `Begun` | `PublishedTimeoutNoFetch` | `HoldForQuiescence`: freeze frees, bounded rollback |
+| Published, budget spent after `Begun` | `PublishedTimeoutFetchBegun` | same hold discipline |
+| Invalid status bits after publish | `InvalidRecord` | same hold discipline |
+| Transport/readback failure before PUT | `PrePublishFailure` | `RollbackNow` (nothing in flight) |
+| Published timeout, quiescence then proven | terminal `Clean` | proceed with rollback teardown |
+| Published timeout, quiescence unproven | terminal `Held` | `AwaitConfirmedReset`; release only via confirmed reset |
+
+**[A]** Bounds: poll budget is `DEFAULT_POLL_BUDGET` snapshots per wait
+phase (the sequence's own bound); the quiesce attempt is
+`ProveQuiesce`'s 250 ms allowance; the total rollback allowance is
+`STOP_BUDGET_MS` (5000 ms), with the gate returning to DENY and the
+journal sealing locally even when the terminal is `Held`. Differential
+coverage: `scanout_power_e2e_diff.rs` drives a real `UpdateSequence` to
+its bounded timeout and checks the whole chain (sequence → classifier →
+rollback prediction → power-join TDR state), and `evo_hang_model` unit
+tests sweep all 65,536 completed masks against `simulate_rollback`. **[V]**
+
 ## Which status terminates the 29,920× FALSE loop, and why
 
 **[A]** Guest evidence (orchestrator-supplied): `SetVisN` total 0x74e0,

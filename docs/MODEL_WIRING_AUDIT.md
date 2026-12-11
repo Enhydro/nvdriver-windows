@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
+Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -29,6 +29,7 @@ Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
 | `evo_core` | `gpu::display::evo_core` | UNWIRED | 17 | 0% | 0 |
 | `evo_ctxdma_model` | `gpu::display::evo_ctxdma_model` | UNWIRED | 68 | 0% | 0 |
 | `evo_gate_model` | `gpu::display::evo_gate_model` | WIRED | 4 | 50% | 15 |
+| `evo_hang_model` | `gpu::display::evo_hang_model` | UNWIRED | 11 | 0% | 0 |
 | `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 9 | 0% | 0 |
 | `evo_ring` | `gpu::display::evo_ring` | PARTIAL | 13 | 15% | 2 |
 | `evo_window` | `gpu::display::evo_window` | UNWIRED | 12 | 0% | 0 |
@@ -53,7 +54,7 @@ Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
 | `panel_edp_psr_model` | `gpu::display::panel_edp_psr_model` | UNWIRED | 41 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | PARTIAL | 19 | 26% | 28 |
 | `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
-| `present_model` | `gpu::display::present_model` | PARTIAL | 60 | 8% | 14 |
+| `present_model` | `gpu::display::present_model` | PARTIAL | 61 | 8% | 14 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
@@ -208,6 +209,13 @@ Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
   - `kernel-wddm/src/gsp_session/ampere.rs:2632` [reference] `EvoGateAction`: `EvoGateAction::DpTrainingDenied => {`
   - `kernel-wddm/src/gsp_session/ampere.rs:2637` [reference] `EvoGateAction`: `EvoGateAction::Off | EvoGateAction::Unsupported => {`
   - `kernel-wddm/src/gsp_session/ampere.rs:2642` [reference] `EvoGateAction`: `EvoGateAction::LegacyExperimentDenied => {`
+
+## `evo_hang_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/evo_hang_model.rs` (`gpu::display::evo_hang_model`)
+- Public surface: 11 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
 
 ## `evo_notifier` — UNWIRED
 
@@ -526,7 +534,7 @@ Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
 ## `present_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/present_model.rs` (`gpu::display::present_model`)
-- Public surface: 60 symbols; referenced: 5 (8%)
+- Public surface: 61 symbols; referenced: 5 (8%)
 - Referenced symbols: `InterruptKind`, `PresentError`, `Presenter`, `commit_ready`, `query_hw_caps`
 - KMD sites (17):
 
