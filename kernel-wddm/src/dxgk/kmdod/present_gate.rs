@@ -151,6 +151,23 @@ impl PresentGate {
         (u64::from(visible), Self::present_err_code(&r))
     }
 
+    /// Latch a scanout address from `DxgkDdiSetVidPnSourceAddress`
+    /// bookkeeping into the presenter model. Metadata only; returns a
+    /// `present_err_code` value (0 = latched). Address 0 clears the
+    /// latch (nothing programmed).
+    pub fn note_address(&mut self, source_id: u32, segment: u32, address: u64) -> u64 {
+        let r = self.presenter.latch_address(source_id, segment, address);
+        Self::present_err_code(&r)
+    }
+
+    /// Commit-time data for `DxgkDdiCommitVidPn`: whether the affected
+    /// source (`D3DDDI_ID_ALL` resolves to source 0) already has a
+    /// latched nonzero scanout address. Observability only — this must
+    /// never gate the commit NTSTATUS (P-GLM-16).
+    pub fn commit_ready(&self, affected: u32) -> bool {
+        nv_win_core::gpu::display::present_model::commit_ready(&self.presenter.sources, affected)
+    }
+
     /// Mirror a ControlInterrupt enable/disable into the model.
     /// Unknown (non-VSYNC) kinds are left to `wddm_state`; returns
     /// `(mapped, enabled, submissions_allowed)`.

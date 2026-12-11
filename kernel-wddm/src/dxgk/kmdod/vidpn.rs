@@ -14,7 +14,7 @@ use crate::klog;
 use crate::nt::Pvoid;
 use crate::nt::{ExAllocatePool2, NVWIN_POOL_TAG, POOL_FLAG_NON_PAGED};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use nv_win_abi::NtStatus;
 use nv_win_core::gpu::MmioAccess;
 
@@ -486,8 +486,14 @@ pub unsafe extern "system" fn enum_vidpn_cofunc_modality(ctx: Pvoid, args: Pvoid
     }
 }
 
+/// Cumulative `DxgkDdiCommitVidPn` call count (P-GLM-16 loop
+/// diagnosis): read by the SetVidPnSourceVisibility snapshot so one
+/// guest run shows the commit:visibility call ratio.
+pub static COMMIT_TOTAL: AtomicU32 = AtomicU32::new(0);
+
 /// `DxgkDdiCommitVidPn`: single fixed mode, nothing to program (the firmware modeset is inherited).
-pub unsafe extern "system" fn commit_vidpn(_ctx: Pvoid, args: Pvoid) -> Status {
+pub unsafe extern "system" fn commit_vidpn(ctx: Pvoid, args: Pvoid) -> Status {
+    COMMIT_TOTAL.fetch_add(1, Ordering::Relaxed);
     // Real args via the pinned layout
     // (nv_win_abi::wddm_args::DxgkArgCommitVidPn): affected source,
     // monitor-connectivity checks and flags are logged change-only.
@@ -514,6 +520,46 @@ pub unsafe extern "system" fn commit_vidpn(_ctx: Pvoid, args: Pvoid) -> Status {
         );
         u64::from(parsed.affected_vid_pn_source_id)
     };
+    // P-GLM-16 observability (DATA, not a gate): log whether the
+    // affected source already has a latched scanout address. Per
+    // Microsoft Learn, DxgkDdiCommitVidPn validates the VidPN
+    // topology (D3DKMDT_MCC_ENFORCE monitor connectivity) and
+    // DxgkDdiSetVidPnSourceAddress is called only afterwards with
+    // primaries fitting the committed topology — so on a clean boot
+    // the first commit legitimately sees ready=0 and must still
+    // return SUCCESS (status behavior unchanged from pre-P-GLM-15).
+    if !args.is_null() && !ctx.is_null() {
+        // SAFETY: args non-null checked above; DxgkArgCommitVidPn layout
+        // is pinned in nv_win_abi::wddm_args; unaligned read is safe.
+        let parsed = unsafe {
+            core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgCommitVidPn>())
+        };
+        // SAFETY: ctx non-null checked above; it is the live adapter
+        // context handed to this DDI by dxgkrnl.
+        let ctx_ref = unsafe { &*ctx.cast::<WddmAdapterContext>() };
+        let ready = {
+            // SAFETY: ctx_ref.state_lock is the adapter state lock;
+            // present_gate is consulted under it (existing DDI pattern).
+            let _guard = unsafe { ctx_ref.state_lock.lock_raise_to_dpc() };
+            ctx_ref
+                .present_gate
+                .commit_ready(parsed.affected_vid_pn_source_id)
+        };
+        static COMMITR_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        let ready_key = u64::from(parsed.affected_vid_pn_source_id)
+            | ((parsed.flags as u64) << 32)
+            | ((parsed.monitor_connectivity_checks as u64) << 40)
+            | ((ready as u64) << 56);
+        super::super::record_if_changed(
+            &COMMITR_LAST,
+            b"KdCommitR",
+            ready_key,
+            u64::from(parsed.affected_vid_pn_source_id),
+            u64::from(parsed.flags),
+            u64::from(parsed.monitor_connectivity_checks),
+            u64::from(ready),
+        );
+    }
     klog::record(b"KdCommit", src, 0, 0, 0);
     unsafe { klog::flush_to_file() };
     NtStatus::SUCCESS.raw()

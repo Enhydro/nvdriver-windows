@@ -2545,6 +2545,35 @@ unsafe extern "system" fn dxgk_ddi_query_child_status(
         _ => {}
     }
     klog::record(b"ChildStat", u64::from(uid), u64::from(connected), 0, 0);
+    // P-GLM-16 one-run flap diagnosis (observability only): cumulative
+    // CONNECTION-type answer counts plus non-primary-uid queries,
+    // snapshotted every 1024 calls as QcsC(total, conn, disc, otherUid).
+    // A flapping child shows conn/disc both growing for the primary
+    // uid; a stable child shows only conn growing.
+    static QCS_TOTAL: AtomicU32 = AtomicU32::new(0);
+    static QCS_CONN: AtomicU32 = AtomicU32::new(0);
+    static QCS_DISC: AtomicU32 = AtomicU32::new(0);
+    static QCS_OTHERUID: AtomicU32 = AtomicU32::new(0);
+    let qcs_total = QCS_TOTAL.fetch_add(1, Ordering::Relaxed) + 1;
+    if status_type == nv_win_abi::wddm_args::CHILD_STATUS_CONNECTION {
+        if connected {
+            QCS_CONN.fetch_add(1, Ordering::Relaxed);
+        } else {
+            QCS_DISC.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    if uid != nv_win_core::gpu::display::child_model::child_uid(0) {
+        QCS_OTHERUID.fetch_add(1, Ordering::Relaxed);
+    }
+    if qcs_total % 1024 == 0 {
+        klog::record(
+            b"QcsC",
+            u64::from(qcs_total),
+            u64::from(QCS_CONN.load(Ordering::Relaxed)),
+            u64::from(QCS_DISC.load(Ordering::Relaxed)),
+            u64::from(QCS_OTHERUID.load(Ordering::Relaxed)),
+        );
+    }
     NtStatus::SUCCESS.raw()
 }
 
@@ -2801,6 +2830,33 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             klog::record(b"GateKick", decision, kicks, reason, 0);
         }
     }
+    // Latch the scanout address into the presenter model (P-GLM-16
+    // observability only; no status change). Metadata only, and only
+    // when the flip bookkeeping above succeeded. First latch after a
+    // commit flips later KdCommitR ready data and FlipVis model codes.
+    if st.is_success() {
+        static ADDRGATE_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        // SAFETY: ctx is the live adapter context (non-null checked at
+        // entry); state_lock guards present_gate (existing DDI pattern).
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        let code = ctx.present_gate.note_address(
+            arg.vid_pn_source_id,
+            arg.primary_segment,
+            arg.primary_address,
+        );
+        let key = u64::from(arg.vid_pn_source_id)
+            | ((arg.primary_segment as u64) << 16)
+            | ((arg.primary_address != 0) as u64) << 40;
+        record_if_changed(
+            &ADDRGATE_LAST,
+            b"KdAddrGt",
+            key,
+            u64::from(arg.vid_pn_source_id),
+            u64::from(arg.primary_segment),
+            code,
+            0,
+        );
+    }
     st.raw()
 }
 
@@ -2871,6 +2927,95 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
             0,
         );
     }
+    // P-GLM-16 one-run loop-diagnosis counters (observability only; no
+    // behavior change): cumulative per-(visible, source-bucket) counts
+    // plus inter-call gap buckets (ms, KeQueryUnbiasedInterruptTime in
+    // 100 ns units), snapshotted every 1024 calls. Buckets: 0 = src0,
+    // 1 = src1, 2 = src2-3, 3 = D3DDDI_ID_ALL (0xFFFF_FFFF), 4 = other.
+    // SetVisC=(F0,F1,F2,FAll) SetVisD=(FOther,T0,T1,T2)
+    // SetVisE=(TAll,TOther,CommitTotal,total) SetVisI=gap buckets.
+    static SVF0: AtomicU32 = AtomicU32::new(0);
+    static SVF1: AtomicU32 = AtomicU32::new(0);
+    static SVF2: AtomicU32 = AtomicU32::new(0);
+    static SVF3: AtomicU32 = AtomicU32::new(0);
+    static SVF4: AtomicU32 = AtomicU32::new(0);
+    static SVT0: AtomicU32 = AtomicU32::new(0);
+    static SVT1: AtomicU32 = AtomicU32::new(0);
+    static SVT2: AtomicU32 = AtomicU32::new(0);
+    static SVT3: AtomicU32 = AtomicU32::new(0);
+    static SVT4: AtomicU32 = AtomicU32::new(0);
+    static SVGAP_LT1: AtomicU32 = AtomicU32::new(0);
+    static SVGAP_1_16: AtomicU32 = AtomicU32::new(0);
+    static SVGAP_17_100: AtomicU32 = AtomicU32::new(0);
+    static SVGAP_GT100: AtomicU32 = AtomicU32::new(0);
+    static SVLAST_TS: AtomicU64 = AtomicU64::new(0);
+    let sv_bucket = match arg.vid_pn_source_id {
+        0 => 0,
+        1 => 1,
+        2 | 3 => 2,
+        u32::MAX => 3,
+        _ => 4,
+    };
+    let sv_ctr = match (arg.visible != 0, sv_bucket) {
+        (false, 0) => &SVF0,
+        (false, 1) => &SVF1,
+        (false, 2) => &SVF2,
+        (false, 3) => &SVF3,
+        (false, _) => &SVF4,
+        (true, 0) => &SVT0,
+        (true, 1) => &SVT1,
+        (true, 2) => &SVT2,
+        (true, 3) => &SVT3,
+        (true, _) => &SVT4,
+    };
+    sv_ctr.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: KeQueryUnbiasedInterruptTime is a plain kernel query
+    // (no pointers); this DDI runs at PASSIVE_LEVEL [D].
+    let sv_now100 = unsafe { KeQueryUnbiasedInterruptTime() } as u64;
+    let sv_prev100 = SVLAST_TS.swap(sv_now100, Ordering::Relaxed);
+    if sv_prev100 != 0 {
+        let sv_gap_ms = sv_now100.saturating_sub(sv_prev100) / 10_000;
+        let sv_gap = if sv_gap_ms < 1 {
+            &SVGAP_LT1
+        } else if sv_gap_ms <= 16 {
+            &SVGAP_1_16
+        } else if sv_gap_ms <= 100 {
+            &SVGAP_17_100
+        } else {
+            &SVGAP_GT100
+        };
+        sv_gap.fetch_add(1, Ordering::Relaxed);
+    }
+    if total % 1024 == 0 {
+        klog::record(
+            b"SetVisC",
+            u64::from(SVF0.load(Ordering::Relaxed)),
+            u64::from(SVF1.load(Ordering::Relaxed)),
+            u64::from(SVF2.load(Ordering::Relaxed)),
+            u64::from(SVF3.load(Ordering::Relaxed)),
+        );
+        klog::record(
+            b"SetVisD",
+            u64::from(SVF4.load(Ordering::Relaxed)),
+            u64::from(SVT0.load(Ordering::Relaxed)),
+            u64::from(SVT1.load(Ordering::Relaxed)),
+            u64::from(SVT2.load(Ordering::Relaxed)),
+        );
+        klog::record(
+            b"SetVisE",
+            u64::from(SVT3.load(Ordering::Relaxed)),
+            u64::from(SVT4.load(Ordering::Relaxed)),
+            u64::from(kmdod::vidpn::COMMIT_TOTAL.load(Ordering::Relaxed)),
+            u64::from(total),
+        );
+        klog::record(
+            b"SetVisI",
+            u64::from(SVGAP_LT1.load(Ordering::Relaxed)),
+            u64::from(SVGAP_1_16.load(Ordering::Relaxed)),
+            u64::from(SVGAP_17_100.load(Ordering::Relaxed)),
+            u64::from(SVGAP_GT100.load(Ordering::Relaxed)),
+        );
+    }
     // `[V]`-model mirror (present_gate::note_visibility): the model has no
     // latched scanout address until gate 5 programs one, so a nonzero
     // model code here is the expected gap evidence, not a failure
@@ -2912,6 +3057,28 @@ unsafe extern "system" fn dxgk_ddi_update_active_vid_pn_present_path(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // VidPnPresentPathInfo starts with VidPnSourceId/TargetId [D]
+    // (D3DKMDT_VIDPN_PRESENT_PATH first two fields): logged
+    // change-only (P-GLM-16 observability). The documented
+    // STATUS_GRAPHICS_PATH_NOT_IN_TOPOLOGY numeric is OPEN (not
+    // pinned in the sources fetched so far), so the status stays
+    // SUCCESS and nothing is programmed (unchanged behavior).
+    // SAFETY: args non-null checked above; the arg begins with
+    // D3DKMDT_VIDPN_PRESENT_PATH, VidPnSourceId at +0 [D]; unaligned read.
+    let src = unsafe { core::ptr::read_unaligned(args.cast::<u32>()) };
+    // SAFETY: same non-null args; VidPnTargetId at +4 [D]; unaligned read.
+    let tgt = unsafe { core::ptr::read_unaligned(args.cast::<u8>().add(4).cast::<u32>()) };
+    static UPDPATH_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let key = u64::from(src) | ((tgt as u64) << 32);
+    record_if_changed(
+        &UPDPATH_LAST,
+        b"KdUpdPath",
+        key,
+        u64::from(src),
+        u64::from(tgt),
+        0,
+        0,
+    );
     NtStatus::SUCCESS.raw()
 }
 
