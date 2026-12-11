@@ -45,10 +45,6 @@
       "fn": "next_lower"
     },
     {
-      "file": "src/nvidia/src/gpu/display/dp_link_model.rs",
-      "fn": "raw_mbps_per_lane"
-    },
-    {
       "file": "src/nvidia/src/gpu/display/dwm_session_model.rs",
       "fn": "apply"
     },

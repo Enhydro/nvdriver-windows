@@ -140,7 +140,7 @@ class RealRepoTests(unittest.TestCase):
         report = check_generated_docs_fresh(ROOT)
         self.assertTrue(report["ok"], report)
         self.assertEqual(report["stale"], [])
-        self.assertGreaterEqual(report["checked_count"], 17)
+        self.assertGreaterEqual(report["checked_count"], 18)
         self.assertIn("docs/MODEL_WIRING_AUDIT.md", report["fresh"])
         self.assertIn("docs/KMD_WIRING_READINESS.md", report["fresh"])
         self.assertIn("docs/IRQL_AUDIT.md", report["fresh"])
