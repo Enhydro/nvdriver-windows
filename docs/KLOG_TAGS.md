@@ -1,0 +1,468 @@
+# klog Tag Dictionary
+
+Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanical audit. klog.rs record/record_u64x2/record_str take tag: &[u8] and write the whole slice; no 8-byte limit or truncation exists in the writer or readback paths, so >8-byte tags and 8-byte-prefix collisions are warnings unless --strict-length is given.
+
+- Unique tags: 311
+- Call sites resolved: 369
+- Unresolved calls (parameter tags): 2
+- Tags longer than 8 bytes: 69
+- 8-byte-prefix collisions: 5
+- Check violations: 0
+
+## Long Tags (>8 bytes)
+
+| Tag | Bytes | Sites |
+|---|---|---|
+| `AddDevice` | 9 | 1 |
+| `AmpDspAll` | 9 | 1 |
+| `AmpDspCli` | 9 | 1 |
+| `AmpDspCon` | 9 | 1 |
+| `AmpDspCore` | 10 | 1 |
+| `AmpDspDev` | 9 | 1 |
+| `AmpDspHds` | 9 | 1 |
+| `AmpDspIns` | 9 | 1 |
+| `AmpDspObj` | 9 | 1 |
+| `AmpDspOff` | 9 | 1 |
+| `AmpDspRoot` | 10 | 1 |
+| `AmpDspSti` | 9 | 1 |
+| `AmpDspSub` | 9 | 1 |
+| `AmpDspSup` | 9 | 1 |
+| `AmpFreeCli` | 10 | 1 |
+| `AmpInitDn` | 9 | 2 |
+| `AmpMsgBad` | 9 | 1 |
+| `AmpOutAct` | 9 | 1 |
+| `AmpOutCon` | 9 | 1 |
+| `AmpOutDfp` | 9 | 1 |
+| `AmpOutSor` | 9 | 1 |
+| `AmpReady570` | 11 | 1 |
+| `AmpRecRst` | 9 | 1 |
+| `AmpResume` | 9 | 1 |
+| `AmpResume2` | 10 | 1 |
+| `AmpRpcRsp` | 9 | 1 |
+| `AmpRstBcr` | 9 | 1 |
+| `AmpRstErr` | 9 | 1 |
+| `AmpStName` | 9 | 1 |
+| `AmpStatErr` | 10 | 1 |
+| `AmpUnlDead` | 10 | 1 |
+| `AmpUnlRpc` | 9 | 1 |
+| `AmpUnlWpr` | 9 | 1 |
+| `ChildStat` | 9 | 1 |
+| `CreateCtx` | 9 | 1 |
+| `CreateDev` | 9 | 1 |
+| `CreateProc` | 10 | 1 |
+| `DdiCrAlloc` | 10 | 1 |
+| `DdiCrProc` | 9 | 1 |
+| `DdiEscape` | 9 | 1 |
+| `DdiOpenAl` | 9 | 1 |
+| `DdiRender` | 9 | 1 |
+| `DdiSubmit` | 9 | 1 |
+| `ForeignAl` | 9 | 1 |
+| `ForeignEs` | 9 | 1 |
+| `ForeignFl` | 9 | 1 |
+| `ForeignPd` | 9 | 1 |
+| `GetDevInf` | 9 | 1 |
+| `GspBadMsg` | 9 | 1 |
+| `GspBcrErr` | 9 | 1 |
+| `GspFspBsy` | 9 | 1 |
+| `GspFspRep` | 9 | 1 |
+| `GspGmcBad` | 9 | 1 |
+| `GspImgOom` | 9 | 1 |
+| `GspLeakDm` | 9 | 1 |
+| `GspLogPut` | 9 | 1 |
+| `GspNvdmUk` | 9 | 1 |
+| `GspRepErr` | 9 | 1 |
+| `GspShmOom` | 9 | 2 |
+| `GspUnload` | 9 | 1 |
+| `GspUnpErr` | 9 | 1 |
+| `KdPresBad` | 9 | 1 |
+| `RemoveDevice` | 12 | 1 |
+| `SetRootPT` | 9 | 1 |
+| `SetSrcMpo` | 9 | 1 |
+| `StartBAR0` | 9 | 1 |
+| `StartBAR1` | 9 | 1 |
+| `StartBAR2` | 9 | 1 |
+| `StopDevice` | 10 | 1 |
+
+## 8-Byte Truncation Collisions
+
+| Prefix | Tags |
+|---|---|
+| `AmpDspCo` | `AmpDspCon`, `AmpDspCore` |
+| `AmpDspSu` | `AmpDspSub`, `AmpDspSup` |
+| `AmpReady` | `AmpReady`, `AmpReady570` |
+| `AmpResum` | `AmpResume`, `AmpResume2` |
+| `StartBAR` | `StartBAR0`, `StartBAR1`, `StartBAR2` |
+
+## All Call Sites
+
+| Tag | Location | Kind | Doc comment above |
+|---|---|---|---|
+| `AddDevice` | `kernel-wddm/src/dxgk.rs:1693` | record |  |
+| `AdmBad` | `kernel-wddm/src/admin.rs:556` | record |  |
+| `AdmBig` | `kernel-wddm/src/admin.rs:218` | record |  |
+| `AdmErr` | `kernel-wddm/src/admin.rs:632` | record |  |
+| `AdmUn` | `kernel-wddm/src/admin.rs:537` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:67` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:242` | record | // FWSEC-SB resets the GSP falcon, Booter Unload on SEC2 drops WPR2, then boot normally. |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:261` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:267` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:271` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:275` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:297` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:318` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:355` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:384` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:504` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:522` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:543` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:547` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:626` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:939` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:958` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:998` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:1028` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:1041` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:1060` | record |  |
+| `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:1110` | record |  |
+| `AmpChn0` | `kernel-wddm/src/gsp_session/ampere.rs:1571` | record |  |
+| `AmpChn1` | `kernel-wddm/src/gsp_session/ampere.rs:1593` | record |  |
+| `AmpDbg0` | `kernel-wddm/src/gsp_session/ampere.rs:857` | record | // Bootrom return code, RISCV_RPC, PRIV_ERR_{STAT,INFO,ADDR}, HUB_ERR_STAT, IRQMASK/IRQDEST, falcon IRQSTAT/DEBUGINFO. |
+| `AmpDbg1` | `kernel-wddm/src/gsp_session/ampere.rs:864` | record |  |
+| `AmpDbg2` | `kernel-wddm/src/gsp_session/ampere.rs:871` | record |  |
+| `AmpDspAll` | `kernel-wddm/src/gsp_session/ampere.rs:1855` | record |  |
+| `AmpDspCli` | `kernel-wddm/src/gsp_session/ampere.rs:1744` | record |  |
+| `AmpDspCon` | `kernel-wddm/src/gsp_session/ampere.rs:1840` | record |  |
+| `AmpDspCore` | `kernel-wddm/src/gsp_session/ampere.rs:1448` | record |  |
+| `AmpDspDev` | `kernel-wddm/src/gsp_session/ampere.rs:1758` | record |  |
+| `AmpDspDp` | `kernel-wddm/src/gsp_session/ampere.rs:1795` | record |  |
+| `AmpDspHds` | `kernel-wddm/src/gsp_session/ampere.rs:1824` | record |  |
+| `AmpDspHm` | `kernel-wddm/src/gsp_session/ampere.rs:1804` | record |  |
+| `AmpDspIns` | `kernel-wddm/src/gsp_session/ampere.rs:1720` | record |  |
+| `AmpDspMs` | `kernel-wddm/src/gsp_session/ampere.rs:1435` | record |  |
+| `AmpDspObj` | `kernel-wddm/src/gsp_session/ampere.rs:1780` | record |  |
+| `AmpDspOff` | `kernel-wddm/src/gsp_session/ampere.rs:1375` | record |  |
+| `AmpDspPb` | `kernel-wddm/src/gsp_session/ampere.rs:1383` | record |  |
+| `AmpDspPb` | `kernel-wddm/src/gsp_session/ampere.rs:1397` | record |  |
+| `AmpDspRoot` | `kernel-wddm/src/gsp_session/ampere.rs:1414` | record |  |
+| `AmpDspSti` | `kernel-wddm/src/gsp_session/ampere.rs:1729` | record |  |
+| `AmpDspSub` | `kernel-wddm/src/gsp_session/ampere.rs:1769` | record |  |
+| `AmpDspSup` | `kernel-wddm/src/gsp_session/ampere.rs:1815` | record |  |
+| `AmpEdOk` | `kernel-wddm/src/gsp_session/ampere.rs:1691` | record |  |
+| `AmpEdRaw` | `kernel-wddm/src/gsp_session/ampere.rs:1701` | record_u64x2 |  |
+| `AmpEdid` | `kernel-wddm/src/gsp_session/ampere.rs:1675` | record |  |
+| `AmpFlush` | `kernel-wddm/src/gsp_session/ampere.rs:570` | record |  |
+| `AmpFreeCli` | `kernel-wddm/src/gsp_session/ampere.rs:1873` | record |  |
+| `AmpFwVer` | `kernel-wddm/src/gsp_session/ampere.rs:328` | record |  |
+| `AmpGmcRx` | `kernel-wddm/src/gsp_session/ampere.rs:686` | record |  |
+| `AmpGspA` | `kernel-wddm/src/gsp_session/ampere.rs:755` | record_u64x2 |  |
+| `AmpIcd0` | `kernel-wddm/src/gsp_session/ampere.rs:881` | record_u64x2 |  |
+| `AmpIcd1` | `kernel-wddm/src/gsp_session/ampere.rs:884` | record_u64x2 |  |
+| `AmpIcd2` | `kernel-wddm/src/gsp_session/ampere.rs:887` | record_u64x2 |  |
+| `AmpInitDn` | `kernel-wddm/src/gsp_session/ampere.rs:679` | record |  |
+| `AmpInitDn` | `kernel-wddm/src/gsp_session/ampere.rs:1260` | record |  |
+| `AmpLay1` | `kernel-wddm/src/gsp_session/ampere.rs:451` | record_u64x2 |  |
+| `AmpLay2` | `kernel-wddm/src/gsp_session/ampere.rs:452` | record_u64x2 |  |
+| `AmpLay3` | `kernel-wddm/src/gsp_session/ampere.rs:453` | record_u64x2 |  |
+| `AmpLogUp` | `kernel-wddm/src/gsp_session/ampere.rs:652` | record |  |
+| `AmpLogUp` | `kernel-wddm/src/gsp_session/ampere.rs:1171` | record |  |
+| `AmpMsg` | `kernel-wddm/src/gsp_session/ampere.rs:1224` | record |  |
+| `AmpMsgBad` | `kernel-wddm/src/gsp_session/ampere.rs:1203` | record |  |
+| `AmpOutAct` | `kernel-wddm/src/gsp_session/ampere.rs:1634` | record |  |
+| `AmpOutCon` | `kernel-wddm/src/gsp_session/ampere.rs:1622` | record |  |
+| `AmpOutDfp` | `kernel-wddm/src/gsp_session/ampere.rs:1612` | record |  |
+| `AmpOutSor` | `kernel-wddm/src/gsp_session/ampere.rs:1646` | record |  |
+| `AmpPcfg` | `kernel-wddm/src/gsp_session/ampere.rs:595` | record |  |
+| `AmpPcfg` | `kernel-wddm/src/gsp_session/ampere.rs:1084` | record |  |
+| `AmpPk0` | `kernel-wddm/src/gsp_session/ampere.rs:783` | record_u64x2 |  |
+| `AmpPk1` | `kernel-wddm/src/gsp_session/ampere.rs:788` | record_u64x2 |  |
+| `AmpPk2` | `kernel-wddm/src/gsp_session/ampere.rs:793` | record_u64x2 |  |
+| `AmpPk3` | `kernel-wddm/src/gsp_session/ampere.rs:798` | record_u64x2 |  |
+| `AmpPk4` | `kernel-wddm/src/gsp_session/ampere.rs:803` | record_u64x2 |  |
+| `AmpPk5` | `kernel-wddm/src/gsp_session/ampere.rs:808` | record_u64x2 |  |
+| `AmpR570L` | `kernel-wddm/src/gsp_session/ampere.rs:1064` | record_u64x2 |  |
+| `AmpR570M` | `kernel-wddm/src/gsp_session/ampere.rs:1065` | record_u64x2 |  |
+| `AmpR570Q` | `kernel-wddm/src/gsp_session/ampere.rs:1063` | record_u64x2 |  |
+| `AmpReady` | `kernel-wddm/src/gsp_session/ampere.rs:735` | record |  |
+| `AmpReady570` | `kernel-wddm/src/gsp_session/ampere.rs:1277` | record |  |
+| `AmpRecRst` | `kernel-wddm/src/gsp_session/ampere.rs:246` | record |  |
+| `AmpRecov` | `kernel-wddm/src/gsp_session/ampere.rs:254` | record |  |
+| `AmpResume` | `kernel-wddm/src/gsp_session/ampere.rs:125` | record |  |
+| `AmpResume2` | `kernel-wddm/src/gsp_session/ampere.rs:140` | record |  |
+| `AmpRpcRsp` | `kernel-wddm/src/gsp_session/ampere.rs:2053` | record |  |
+| `AmpRstBcr` | `kernel-wddm/src/gsp_session/ampere.rs:182` | record |  |
+| `AmpRstErr` | `kernel-wddm/src/gsp_session/ampere.rs:190` | record |  |
+| `AmpSec2A` | `kernel-wddm/src/gsp_session/ampere.rs:750` | record_u64x2 | // SEC2: MAILBOX0:MAILBOX1, CPUCTL:HWCFG2; GSP: MAILBOX0:MAILBOX1, RISCV_CPUCTL:FALCON_OS. |
+| `AmpSeqDn` | `kernel-wddm/src/gsp_session/ampere.rs:671` | record |  |
+| `AmpSeqDn` | `kernel-wddm/src/gsp_session/ampere.rs:1252` | record |  |
+| `AmpSeqOp` | `kernel-wddm/src/gsp_session/ampere.rs:170` | record |  |
+| `AmpStBar` | `kernel-wddm/src/gsp_session/ampere.rs:2092` | record |  |
+| `AmpStFb` | `kernel-wddm/src/gsp_session/ampere.rs:2099` | record |  |
+| `AmpStHnd` | `kernel-wddm/src/gsp_session/ampere.rs:2091` | record |  |
+| `AmpStLen` | `kernel-wddm/src/gsp_session/ampere.rs:2090` | record |  |
+| `AmpStName` | `kernel-wddm/src/gsp_session/ampere.rs:2100` | record |  |
+| `AmpStat0` | `kernel-wddm/src/gsp_session/ampere.rs:708` | record_u64x2 |  |
+| `AmpStat1` | `kernel-wddm/src/gsp_session/ampere.rs:713` | record_u64x2 |  |
+| `AmpStatErr` | `kernel-wddm/src/gsp_session/ampere.rs:1283` | record |  |
+| `AmpTrc` | `kernel-wddm/src/gsp_session/ampere.rs:849` | record |  |
+| `AmpUnlBu` | `kernel-wddm/src/gsp_session/ampere.rs:1956` | record |  |
+| `AmpUnlBu` | `kernel-wddm/src/gsp_session/ampere.rs:1960` | record |  |
+| `AmpUnlBu` | `kernel-wddm/src/gsp_session/ampere.rs:1970` | record |  |
+| `AmpUnlBu` | `kernel-wddm/src/gsp_session/ampere.rs:1981` | record |  |
+| `AmpUnlDead` | `kernel-wddm/src/gsp_session/ampere.rs:1888` | record |  |
+| `AmpUnlMb` | `kernel-wddm/src/gsp_session/ampere.rs:1908` | record |  |
+| `AmpUnlOk` | `kernel-wddm/src/gsp_session/ampere.rs:1918` | record |  |
+| `AmpUnlRpc` | `kernel-wddm/src/gsp_session/ampere.rs:1895` | record |  |
+| `AmpUnlSb` | `kernel-wddm/src/gsp_session/ampere.rs:1940` | record |  |
+| `AmpUnlSb` | `kernel-wddm/src/gsp_session/ampere.rs:1944` | record |  |
+| `AmpUnlWpr` | `kernel-wddm/src/gsp_session/ampere.rs:1921` | record |  |
+| `AmpWin0` | `kernel-wddm/src/gsp_session/ampere.rs:1523` | record |  |
+| `AmpWin1` | `kernel-wddm/src/gsp_session/ampere.rs:1541` | record |  |
+| `AmpWinAl` | `kernel-wddm/src/gsp_session/ampere.rs:1511` | record |  |
+| `AmpWinPb` | `kernel-wddm/src/gsp_session/ampere.rs:1481` | record |  |
+| `AmpWinPb` | `kernel-wddm/src/gsp_session/ampere.rs:1495` | record |  |
+| `AmpWinSt` | `kernel-wddm/src/gsp_session/ampere.rs:1554` | record |  |
+| `AmpWpr2` | `kernel-wddm/src/gsp_session/ampere.rs:760` | record_u64x2 |  |
+| `Bar1Blk` | `kernel-wddm/src/hw_exec.rs:1657` | record |  |
+| `Bar1Cfg` | `kernel-wddm/src/dxgk.rs:2040` | record |  |
+| `BuildPg` | `kernel-wddm/src/dxgk.rs:4501` | record |  |
+| `CePb` | `kernel-wddm/src/hw_exec.rs:1917` | record |  |
+| `ChildRel` | `kernel-wddm/src/dxgk.rs:2180` | record |  |
+| `ChildStat` | `kernel-wddm/src/dxgk.rs:2204` | record |  |
+| `CommitVP` | `kernel-wddm/src/dxgk.rs:2388` | record |  |
+| `CrHwCtx` | `kernel-wddm/src/dxgk.rs:5475` | record |  |
+| `CreateAl` | `kernel-wddm/src/dxgk.rs:3270` | record |  |
+| `CreateCtx` | `kernel-wddm/src/dxgk.rs:4268` | record |  |
+| `CreateDev` | `kernel-wddm/src/dxgk.rs:3012` | record |  |
+| `CreateProc` | `kernel-wddm/src/dxgk.rs:3521` | record |  |
+| `CtrlInt` | `kernel-wddm/src/dxgk.rs:4803` | record |  |
+| `CtrlInt2` | `kernel-wddm/src/dxgk.rs:2426` | record |  |
+| `D3dSub` | `kernel-wddm/src/dxgk.rs:4633` | record_u64x2 |  |
+| `DdiCnt1` | `kernel-wddm/src/dxgk.rs:2943` | record |  |
+| `DdiCnt2` | `kernel-wddm/src/dxgk.rs:2944` | record |  |
+| `DdiCnt3` | `kernel-wddm/src/dxgk.rs:2945` | record |  |
+| `DdiCrAlloc` | `kernel-wddm/src/dxgk.rs:3034` | record |  |
+| `DdiCrCtx` | `kernel-wddm/src/dxgk.rs:4198` | record |  |
+| `DdiCrDev` | `kernel-wddm/src/dxgk.rs:2984` | record |  |
+| `DdiCrProc` | `kernel-wddm/src/dxgk.rs:3486` | record |  |
+| `DdiEscape` | `kernel-wddm/src/dxgk.rs:4860` | record |  |
+| `DdiOpenAl` | `kernel-wddm/src/dxgk.rs:3337` | record |  |
+| `DdiPower` | `kernel-wddm/src/dxgk.rs:2480` | record |  |
+| `DdiPres0` | `kernel-wddm/src/dxgk.rs:3416` | record |  |
+| `DdiPres1` | `kernel-wddm/src/dxgk.rs:3417` | record |  |
+| `DdiPres2` | `kernel-wddm/src/dxgk.rs:3418` | record |  |
+| `DdiPres3` | `kernel-wddm/src/dxgk.rs:3419` | record |  |
+| `DdiQDEG` | `kernel-wddm/src/dxgk.rs:2500` | record |  |
+| `DdiQEng` | `kernel-wddm/src/dxgk.rs:2514` | record |  |
+| `DdiRender` | `kernel-wddm/src/dxgk.rs:3387` | record |  |
+| `DdiSubmit` | `kernel-wddm/src/dxgk.rs:4523` | record |  |
+| `DestrCtx` | `kernel-wddm/src/dxgk.rs:4283` | record |  |
+| `DgkEsErr` | `kernel-wddm/src/dxgk.rs:5194` | record |  |
+| `DxgkInit` | `kernel-wddm/src/dxgk.rs:1624` | record |  |
+| `EnumCofn` | `kernel-wddm/src/dxgk.rs:2288` | record |  |
+| `FbSize` | `kernel-wddm/src/dxgk.rs:1843` | record |  |
+| `FlrBus` | `kernel-wddm/src/pci.rs:272` | record |  |
+| `FlrDone` | `kernel-wddm/src/pci.rs:337` | record |  |
+| `FlrDone` | `kernel-wddm/src/pci.rs:381` | record |  |
+| `FlrNoStk` | `kernel-wddm/src/pci.rs:179` | record |  |
+| `FlrPend` | `kernel-wddm/src/dxgk.rs:1911` | record | // this device stack onto the freshly reset GPU; skip GSP boot on the dying instance. |
+| `FlrPend` | `kernel-wddm/src/dxgk.rs:1975` | record |  |
+| `FlrPost` | `kernel-wddm/src/dxgk.rs:1931` | record |  |
+| `FlrQry` | `kernel-wddm/src/pci.rs:237` | record |  |
+| `FlrTrig` | `kernel-wddm/src/dxgk.rs:1905` | record |  |
+| `ForeignAl` | `kernel-wddm/src/dxgk.rs:3145` | record |  |
+| `ForeignEs` | `kernel-wddm/src/dxgk.rs:4901` | record |  |
+| `ForeignFl` | `kernel-wddm/src/dxgk.rs:3156` | record |  |
+| `ForeignPd` | `kernel-wddm/src/dxgk.rs:3173` | record |  |
+| `FrtsDmaA` | `kernel-wddm/src/ga10x_frts.rs:188` | record_u64x2 |  |
+| `FrtsDmaB` | `kernel-wddm/src/ga10x_frts.rs:193` | record_u64x2 |  |
+| `FrtsDmaC` | `kernel-wddm/src/ga10x_frts.rs:198` | record_u64x2 |  |
+| `FrtsOff` | `kernel-wddm/src/ga10x_frts.rs:172` | record_u64x2 |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:43` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:50` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:67` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:75` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:80` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:86` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:90` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:102` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:112` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:115` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:134` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:137` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:141` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:144` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:150` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:168` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:181` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:183` | record |  |
+| `FrtsRaw1` | `kernel-wddm/src/ga10x_frts.rs:155` | record_u64x2 | // Raw layout inputs (diagnostic): usable FB MiB, display fuse, VGA workspace reg, MMU lock lo/hi. |
+| `FrtsRaw2` | `kernel-wddm/src/ga10x_frts.rs:160` | record_u64x2 |  |
+| `FspWait` | `kernel-wddm/src/dxgk.rs:1891` | record |  |
+| `GetDevInf` | `kernel-wddm/src/dxgk.rs:1739` | record |  |
+| `GrBuf0` | `kernel-wddm/src/hw_exec.rs:589` | record |  |
+| `GrBuf1` | `kernel-wddm/src/hw_exec.rs:596` | record |  |
+| `GrBufErr` | `kernel-wddm/src/hw_exec.rs:557` | record |  |
+| `GrOom` | `kernel-wddm/src/hw_exec.rs:609` | record |  |
+| `GrOom` | `kernel-wddm/src/hw_exec.rs:637` | record |  |
+| `GrProm` | `kernel-wddm/src/hw_exec.rs:778` | record |  |
+| `GspBadMsg` | `kernel-wddm/src/gsp_session.rs:396` | record |  |
+| `GspBcrErr` | `kernel-wddm/src/gsp_session.rs:1627` | record |  |
+| `GspBlOff` | `kernel-wddm/src/gsp_session.rs:1302` | record |  |
+| `GspBlSig` | `kernel-wddm/src/gsp_session.rs:626` | record_u64x2 |  |
+| `GspCcatQ` | `kernel-wddm/src/gsp_session.rs:628` | record |  |
+| `GspClrMb` | `kernel-wddm/src/gsp_session.rs:1550` | record |  |
+| `GspCr0` | `kernel-wddm/src/gsp_session.rs:641` | record_u64x2 |  |
+| `GspCr1` | `kernel-wddm/src/gsp_session.rs:642` | record_u64x2 |  |
+| `GspDbg0` | `kernel-wddm/src/gsp_session.rs:573` | record |  |
+| `GspDone` | `kernel-wddm/src/dxgk.rs:2047` | record |  |
+| `GspErr` | `kernel-wddm/src/gsp_session.rs:2222` | record_str |  |
+| `GspErr0` | `kernel-wddm/src/gsp_session.rs:594` | record |  |
+| `GspEvt` | `kernel-wddm/src/gsp_session.rs:2210` | record |  |
+| `GspEvt2` | `kernel-wddm/src/gsp_session.rs:2227` | record |  |
+| `GspFlr` | `kernel-wddm/src/dxgk.rs:1971` | record |  |
+| `GspFlt` | `kernel-wddm/src/gsp_session.rs:2234` | record |  |
+| `GspFlt2` | `kernel-wddm/src/gsp_session.rs:2241` | record |  |
+| `GspFrts0` | `kernel-wddm/src/gsp_session.rs:570` | record_u64x2 |  |
+| `GspFrts1` | `kernel-wddm/src/gsp_session.rs:571` | record_u64x2 |  |
+| `GspFsp16` | `kernel-wddm/src/gsp_session.rs:1473` | record |  |
+| `GspFsp20` | `kernel-wddm/src/gsp_session.rs:1495` | record |  |
+| `GspFspBsy` | `kernel-wddm/src/gsp_session.rs:1439` | record |  |
+| `GspFspRep` | `kernel-wddm/src/gsp_session.rs:1588` | record |  |
+| `GspFspSc` | `kernel-wddm/src/gsp_session.rs:580` | record |  |
+| `GspFspTo` | `kernel-wddm/src/gsp_session.rs:1424` | record |  |
+| `GspFwOk` | `kernel-wddm/src/gsp_session.rs:935` | record |  |
+| `GspGmc` | `kernel-wddm/src/gsp_session.rs:2251` | record |  |
+| `GspGmcBad` | `kernel-wddm/src/gsp_session.rs:452` | record |  |
+| `GspGmcRx` | `kernel-wddm/src/gsp_session.rs:1703` | record |  |
+| `GspImgOom` | `kernel-wddm/src/gsp_session.rs:985` | record |  |
+| `GspLeakDm` | `kernel-wddm/src/gsp_session.rs:732` | record | // Keep DMA pinned rather than freeing memory while GSP could still touch it. |
+| `GspLogI0` | `kernel-wddm/src/gsp_session.rs:542` | record_u64x2 |  |
+| `GspLogI1` | `kernel-wddm/src/gsp_session.rs:543` | record_u64x2 |  |
+| `GspLogPut` | `kernel-wddm/src/gsp_session.rs:527` | record |  |
+| `GspNoFw` | `kernel-wddm/src/gsp_session.rs:906` | record |  |
+| `GspNoFw` | `kernel-wddm/src/gsp_session.rs:913` | record |  |
+| `GspNoFw` | `kernel-wddm/src/gsp_session.rs:920` | record |  |
+| `GspNvdmUk` | `kernel-wddm/src/gsp_session.rs:457` | record |  |
+| `GspPcfg` | `kernel-wddm/src/gsp_session.rs:1364` | record |  |
+| `GspPmc0` | `kernel-wddm/src/gsp_session.rs:614` | record |  |
+| `GspReady` | `kernel-wddm/src/gsp_session.rs:1756` | record |  |
+| `GspRepErr` | `kernel-wddm/src/gsp_session.rs:1573` | record |  |
+| `GspRepTo` | `kernel-wddm/src/gsp_session.rs:1579` | record |  |
+| `GspRiscv` | `kernel-wddm/src/gsp_session.rs:1645` | record |  |
+| `GspRpcEr` | `kernel-wddm/src/gsp_session.rs:441` | record |  |
+| `GspScr0` | `kernel-wddm/src/gsp_session.rs:587` | record |  |
+| `GspSeqDn` | `kernel-wddm/src/gsp_session.rs:1684` | record |  |
+| `GspSeqOp` | `kernel-wddm/src/gsp_session.rs:130` | record |  |
+| `GspShmOom` | `kernel-wddm/src/gsp_session.rs:1215` | record |  |
+| `GspShmOom` | `kernel-wddm/src/gsp_session.rs:1235` | record |  |
+| `GspStat0` | `kernel-wddm/src/gsp_session.rs:1724` | record_u64x2 |  |
+| `GspStat1` | `kernel-wddm/src/gsp_session.rs:1729` | record_u64x2 |  |
+| `GspTel0` | `kernel-wddm/src/gsp_session.rs:607` | record |  |
+| `GspUcNo` | `kernel-wddm/src/gsp_session.rs:1093` | record |  |
+| `GspUcOk` | `kernel-wddm/src/gsp_session.rs:1134` | record_u64x2 |  |
+| `GspUcOom` | `kernel-wddm/src/gsp_session.rs:1111` | record |  |
+| `GspUnlRx` | `kernel-wddm/src/gsp_session.rs:690` | record |  |
+| `GspUnload` | `kernel-wddm/src/gsp_session.rs:719` | record |  |
+| `GspUnpE2` | `kernel-wddm/src/gsp_session.rs:476` | record |  |
+| `GspUnpErr` | `kernel-wddm/src/gsp_session.rs:469` | record |  |
+| `GspWm0` | `kernel-wddm/src/gsp_session.rs:554` | record_u64x2 |  |
+| `GspWm1` | `kernel-wddm/src/gsp_session.rs:555` | record_u64x2 |  |
+| `GspWm2` | `kernel-wddm/src/gsp_session.rs:556` | record_u64x2 |  |
+| `GspWprQ` | `kernel-wddm/src/gsp_session.rs:513` | record |  |
+| `GspWprUp` | `kernel-wddm/src/gsp_session.rs:887` | record |  |
+| `HookMJ` | `kernel-wddm/src/dxgk.rs:1645` | record |  |
+| `HookMJ` | `kernel-wddm/src/dxgk/kmdod.rs:265` | record |  |
+| `HwCh` | `kernel-wddm/src/hw_exec.rs:1454` | record |  |
+| `HwEng` | `kernel-wddm/src/hw_exec.rs:1548` | record | // sending SET_OBJECT(subch 4, 0xcab5) on GR0 runlist causes Xid 32! |
+| `HwEng` | `kernel-wddm/src/hw_exec.rs:1589` | record |  |
+| `HwHgp0` | `kernel-wddm/src/dxgk.rs:3718` | record_u64x2 |  |
+| `HwHgp1` | `kernel-wddm/src/dxgk.rs:3723` | record_u64x2 |  |
+| `HwHsib` | `kernel-wddm/src/dxgk.rs:3743` | record |  |
+| `HwHung` | `kernel-wddm/src/dxgk.rs:3706` | record |  |
+| `HwInst` | `kernel-wddm/src/hw_exec.rs:1650` | record |  |
+| `HwNoCh` | `kernel-wddm/src/dxgk.rs:4710` | record |  |
+| `HwSch` | `kernel-wddm/src/hw_exec.rs:1636` | record |  |
+| `HwSelf` | `kernel-wddm/src/hw_exec.rs:1753` | record |  |
+| `HwSgp` | `kernel-wddm/src/dxgk.rs:3713` | record_u64x2 |  |
+| `HwSibs` | `kernel-wddm/src/hw_exec.rs:1111` | record |  |
+| `HwTout` | `kernel-wddm/src/hw_exec.rs:1897` | record |  |
+| `HwTsg` | `kernel-wddm/src/hw_exec.rs:1416` | record |  |
+| `HwVaAl` | `kernel-wddm/src/hw_exec.rs:1276` | record |  |
+| `HwVaPd` | `kernel-wddm/src/hw_exec.rs:1314` | record |  |
+| `IndChild` | `kernel-wddm/src/dxgk.rs:2937` | record |  |
+| `IsSupVPn` | `kernel-wddm/src/dxgk.rs:2271` | record |  |
+| `KdCommit` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:375` | record |  |
+| `KdCtlInt` | `kernel-wddm/src/dxgk/kmdod.rs:163` | record |  |
+| `KdEnum` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:350` | record |  |
+| `KdFn1` | `kernel-wddm/src/dxgk/kmdod.rs:233` | record |  |
+| `KdFn2` | `kernel-wddm/src/dxgk/kmdod.rs:240` | record |  |
+| `KdInit` | `kernel-wddm/src/dxgk/kmdod.rs:255` | record |  |
+| `KdIsSup` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:173` | record |  |
+| `KdMonMd` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:213` | record |  |
+| `KdPres` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:527` | record |  |
+| `KdPresBad` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:484` | record |  |
+| `KdQai` | `kernel-wddm/src/dxgk/kmdod.rs:107` | record |  |
+| `KdRecFn` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:179` | record |  |
+| `KdSet` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:307` | record |  |
+| `KdVsCtl` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:102` | record |  |
+| `KdVsync` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:89` | record |  |
+| `NodeMeta` | `kernel-wddm/src/dxgk.rs:5413` | record |  |
+| `PciLoc` | `kernel-wddm/src/pci.rs:438` | record |  |
+| `PgFlush` | `kernel-wddm/src/dxgk.rs:4462` | record |  |
+| `PgOps1` | `kernel-wddm/src/dxgk.rs:2947` | record |  |
+| `PgOps2` | `kernel-wddm/src/dxgk.rs:2948` | record |  |
+| `PgOps3` | `kernel-wddm/src/dxgk.rs:2949` | record |  |
+| `PgOps4` | `kernel-wddm/src/dxgk.rs:2950` | record |  |
+| `PgUpd0` | `kernel-wddm/src/dxgk.rs:4350` | record |  |
+| `PgUpd1` | `kernel-wddm/src/dxgk.rs:4357` | record |  |
+| `PgXfer` | `kernel-wddm/src/dxgk.rs:4490` | record |  |
+| `PhysAdpH` | `kernel-wddm/src/dxgk.rs:2759` | record_u64x2 |  |
+| `Preempt` | `kernel-wddm/src/dxgk.rs:4782` | record |  |
+| `PresAd` | `kernel-wddm/src/dxgk.rs:3465` | record |  |
+| `PresAd0` | `kernel-wddm/src/dxgk.rs:3463` | record | // Entry 0 too (P1-9): confirms whether the CDD Blt destination VA (0x30000?) is entry 0 or entry 2. |
+| `PresAl0` | `kernel-wddm/src/dxgk.rs:3452` | record |  |
+| `PresAl1` | `kernel-wddm/src/dxgk.rs:3454` | record |  |
+| `PresAs` | `kernel-wddm/src/dxgk.rs:3464` | record |  |
+| `PresFl` | `kernel-wddm/src/dxgk.rs:3427` | record |  |
+| `PresRc` | `kernel-wddm/src/dxgk.rs:3434` | record |  |
+| `ProbeErr` | `kernel-wddm/src/dxgk.rs:1784` | record |  |
+| `ProbeOK` | `kernel-wddm/src/dxgk.rs:1800` | record |  |
+| `QAI` | `kernel-wddm/src/dxgk.rs:2955` | record |  |
+| `QDevDesc` | `kernel-wddm/src/dxgk.rs:2249` | record |  |
+| `QryConnC` | `kernel-wddm/src/dxgk.rs:5610` | record |  |
+| `RecMonM` | `kernel-wddm/src/dxgk.rs:2279` | record |  |
+| `RecVidPn` | `kernel-wddm/src/dxgk.rs:2263` | record |  |
+| `RemoveDevice` | `kernel-wddm/src/dxgk.rs:2116` | record |  |
+| `ResetEng` | `kernel-wddm/src/dxgk.rs:2561` | record |  |
+| `RootPtSz` | `kernel-wddm/src/dxgk.rs:3551` | record |  |
+| `RstHwEng` | `kernel-wddm/src/dxgk.rs:5507` | record |  |
+| `Seg4Arg` | `kernel-wddm/src/dxgk.rs:2681` | record_u64x2 |  |
+| `SetPwr` | `kernel-wddm/src/dxgk.rs:2481` | record |  |
+| `SetRootPT` | `kernel-wddm/src/dxgk.rs:3914` | record |  |
+| `SetSrcAd` | `kernel-wddm/src/dxgk.rs:2301` | record |  |
+| `SetSrcMpo` | `kernel-wddm/src/dxgk.rs:2327` | record |  |
+| `SetTimng` | `kernel-wddm/src/dxgk.rs:5565` | record |  |
+| `SetVis` | `kernel-wddm/src/dxgk.rs:2353` | record |  |
+| `SetVisN` | `kernel-wddm/src/dxgk.rs:2368` | record |  |
+| `StartBAR0` | `kernel-wddm/src/dxgk.rs:1753` | record_u64x2 |  |
+| `StartBAR1` | `kernel-wddm/src/dxgk.rs:1756` | record_u64x2 |  |
+| `StartBAR2` | `kernel-wddm/src/dxgk.rs:1757` | record_u64x2 |  |
+| `StdAlBad` | `kernel-wddm/src/dxgk.rs:4141` | record |  |
+| `StdAlloc` | `kernel-wddm/src/dxgk.rs:4183` | record |  |
+| `StdCrAl` | `kernel-wddm/src/dxgk.rs:3229` | record |  |
+| `StopDevice` | `kernel-wddm/src/dxgk.rs:2082` | record |  |
+| `SubGp` | `kernel-wddm/src/dxgk.rs:4655` | record |  |
+| `SubOth` | `kernel-wddm/src/dxgk.rs:4644` | record | // non-GPFIFO metadata into the GB202 host engine. |
+| `Submit` | `kernel-wddm/src/dxgk.rs:4533` | record |  |
+| `TdrRst` | `kernel-wddm/src/dxgk.rs:5250` | record |  |
+| `Unload` | `kernel-wddm/src/dxgk.rs:2573` | record |  |
+| `UpdMonLI` | `kernel-wddm/src/dxgk.rs:5658` | record |  |
+| `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:101` | record | // Usually STATUS_OBJECT_NAME_COLLISION: already dumped. The GPU has not been touched. |
+| `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:111` | record |  |
+| `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:171` | record |  |
+| `VidPnHW` | `kernel-wddm/src/dxgk.rs:5344` | record |  |
+| `WarpEsc` | `kernel-wddm/src/dxgk.rs:4846` | record |  |
+| `WarpQai0` | `kernel-wddm/src/dxgk.rs:2604` | record |  |
+| `Wlk0` | `kernel-wddm/src/dxgk.rs:3778` | record_u64x2 |  |
+| `Wlk1` | `kernel-wddm/src/dxgk.rs:3779` | record_u64x2 |  |
+| `Wlk2` | `kernel-wddm/src/dxgk.rs:3780` | record_u64x2 |  |
