@@ -2,6 +2,8 @@
 
 **[A]** Static analysis only; no VM execution (`[VM]`), no hardware execution (`[H]`), and no kernel edits in this ticket. This document describes [`dwm_session_model.rs`](../src/nvidia/src/gpu/display/dwm_session_model.rs) (unit tests in [`dwm_session_model/tests.rs`](../src/nvidia/src/gpu/display/dwm_session_model/tests.rs), integration tests in [`src/nvidia/tests/dwm_session.rs`](../src/nvidia/tests/dwm_session.rs), fuzz suite in [`src/nvidia/tests/fuzz_dwm_session.rs`](../src/nvidia/tests/fuzz_dwm_session.rs)), a pure deterministic simulation of what dxgkrnl/DWM does against a miniport with no real scanout yet. **[A]**
 
+**Historical implementation note:** the observed counters and kernel truth table below describe the deployed build before the offline no-fake-vblank / `QueryCurrentFence` correction. The current candidate no longer emits timer-driven full-WDDM `CRTC_VSYNC` and returns its tracked completed fence; it still has no hardware-sourced vblank or real scanout path, so the prior model verdict is not a runtime result for that candidate.
+
 ## Observed Guest Signature (`[O]`, as supplied)
 
 **[O]** Desktop visible, mouse works, explorer reports Application Hang (event 1002), no bugcheck, no TDR. Guest counters supplied with the ticket: `SetVidPnSourceVisibility` called ~29,920 times, all with `visible=FALSE` (133 sampled `FlipVis` rows all `req=0`); `ControlInterrupt2` starts a 60 Hz software timer reporting `CRTC_VSYNC` with `PhysicalAddress 0x1000`; ISR returns 0; `QueryCurrentFence` always 0; `SubmitCommand` completes immediately. **[O]**

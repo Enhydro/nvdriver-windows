@@ -6560,7 +6560,11 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
     if _adapter.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: DxgkDdiQueryCurrentFence receives the live miniport context
+    // created by AddDevice; the DDI keeps it valid for this callback.
     let ctx = unsafe { &*_adapter.cast::<WddmAdapterContext>() };
+    // SAFETY: `args` is non-null and the WDK ABI layout is pinned below in
+    // nv_win_abi::wddm_args::DxgkArgQueryCurrentFence layout tests.
     let arg = unsafe { &mut *args.cast::<nv_win_abi::wddm_args::DxgkArgQueryCurrentFence>() };
     let node = arg.node_ordinal as usize;
     let Some(fence) = ctx.last_completed_fence.get(node) else {
@@ -6572,9 +6576,9 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
         // WDK requires a completed fence that has not yet been reported to
         // dxgkrnl to be notified before QueryCurrentFence returns. The normal
         // path reports synchronously; this closes the publication window.
-        unsafe {
-            notify_dma_completed_sync(ctx, completed, arg.node_ordinal, arg.engine_ordinal)
-        };
+        // SAFETY: `ctx` is the live adapter context and the node index was
+        // checked against its completion array; no adapter lock is held.
+        unsafe { notify_dma_completed_sync(ctx, completed, arg.node_ordinal, arg.engine_ordinal) };
     }
     arg.current_fence = completed;
     static QUERY_COUNT: AtomicU64 = AtomicU64::new(0);

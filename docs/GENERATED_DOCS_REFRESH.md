@@ -4,6 +4,15 @@ Evidence tags: `[A]` static generator output, `[V]` offline test
 verification. Every regenerated doc below was produced by its
 generator script only — no hand edits to generated files.
 
+## 2026-12-11 — GetScanLine observability and no-fake-vblank candidate
+
+Regenerated the registered audit docs after adding the throttled `ScanC`
+GetScanLine counter and `QcfC` QueryCurrentFence counter. The freshness
+audit reports all 15 registered docs fresh; the strict klog-budget audit
+reports `new=0`; unsafe, IRQL, and blocking audits also report no new
+baseline entries. The generated diffs are line-reference and tag updates;
+no baselines were expanded. **[A][V]**
+
 **No new red/failing items and no regressions:** all eight regenerated
 audits still report PASS, and a per-handler comparison of
 `WDDM_STUB_INVENTORY.md` before/after shows **zero classification

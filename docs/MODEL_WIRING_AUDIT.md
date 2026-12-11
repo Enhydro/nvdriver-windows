@@ -29,7 +29,7 @@ Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
 | `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 7 | 0% | 0 |
 | `evo_ring` | `gpu::display::evo_ring` | PARTIAL | 13 | 15% | 2 |
 | `evo_window` | `gpu::display::evo_window` | UNWIRED | 12 | 0% | 0 |
-| `fence_tracker` | `fence_tracker` | PARTIAL | 11 | 18% | 3 |
+| `fence_tracker` | `fence_tracker` | PARTIAL | 11 | 27% | 4 |
 | `first_modeset_model` | `gpu::display::first_modeset_model` | UNWIRED | 50 | 0% | 0 |
 | `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | UNWIRED | 124 | 0% | 0 |
@@ -193,15 +193,16 @@ Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
 ## `fence_tracker` — PARTIAL
 
 - Source: `src/nvidia/src/fence_tracker.rs` (`fence_tracker`)
-- Public surface: 11 symbols; referenced: 2 (18%)
-- Referenced symbols: `NODES`, `NodeFences`
-- KMD sites (5):
+- Public surface: 11 symbols; referenced: 3 (27%)
+- Referenced symbols: `NODES`, `NodeFences`, `is_stale`
+- KMD sites (6):
 
   - `kernel-wddm/src/dxgk.rs:81` [import] `NODES`: `use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};`
   - `kernel-wddm/src/dxgk.rs:81` [import] `NodeFences`: `use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};`
   - `kernel-wddm/src/dxgk.rs:278` [reference] `NodeFences`: `pub fences: NodeFences,`
   - `kernel-wddm/src/dxgk.rs:4466` [reference] `NodeFences`: `fences: *const NodeFences,`
   - `kernel-wddm/src/dxgk.rs:4489` [reference] `NODES`: `if node < FENCE_NODES {`
+  - `kernel-wddm/src/dxgk.rs:6575` [call] `is_stale`: `if completed != 0 && !nv_win_core::fence_tracker::is_stale(notified, completed) {`
 
 ## `first_modeset_model` — UNWIRED
 
@@ -436,7 +437,7 @@ Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
 - Referenced symbols: `InterruptKind`, `PresentError`, `Presenter`, `commit_ready`, `query_hw_caps`
 - KMD sites (17):
 
-  - `kernel-wddm/src/dxgk.rs:6620` [call] `query_hw_caps`: `let caps = nv_win_core::gpu::display::present_model::query_hw_caps();`
+  - `kernel-wddm/src/dxgk.rs:6652` [call] `query_hw_caps`: `let caps = nv_win_core::gpu::display::present_model::query_hw_caps();`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `InterruptKind`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `PresentError`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `Presenter`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
@@ -530,8 +531,8 @@ Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
   - `kernel-wddm/src/dxgk.rs:5158` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(arg.node_ordinal as u16).is_some();`
   - `kernel-wddm/src/dxgk.rs:5544` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();`
   - `kernel-wddm/src/dxgk.rs:5817` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();`
-  - `kernel-wddm/src/dxgk.rs:6705` [call] `lookup_ampere_node`: `let st = match nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16) {`
-  - `kernel-wddm/src/dxgk.rs:6707` [call] `encode_node_metadata_payload`: `match nv_win_core::gpu::submit_model::encode_node_metadata_payload(meta, out) {`
+  - `kernel-wddm/src/dxgk.rs:6737` [call] `lookup_ampere_node`: `let st = match nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16) {`
+  - `kernel-wddm/src/dxgk.rs:6739` [call] `encode_node_metadata_payload`: `match nv_win_core::gpu::submit_model::encode_node_metadata_payload(meta, out) {`
 
 ## `sync_timeline` — UNWIRED
 
