@@ -853,192 +853,17 @@
     {
       "file": "kernel-wddm/src/dxgk.rs",
       "kind": "unwrap",
-      "text": "_ => u32::from_le_bytes(buf[0x00..0x04].try_into().unwrap()),"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let cmd = u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let cmd = u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let cmd = u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let cmd = u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let cmd = u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let cnt = u32::from_le_bytes(buf[0x44..0x48].try_into().unwrap()) as usize;"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let cnt = u32::from_le_bytes(hdr16[0..4].try_into().unwrap()) as usize;"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let cnt = u32::from_le_bytes(hdr16[0..4].try_into().unwrap()) as usize;"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let cnt = u32::from_le_bytes(hdr16[4..8].try_into().unwrap()) as usize;"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let desc_ptr = u64::from_le_bytes(out[0x08..0x10].try_into().unwrap()) as *mut u8;"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let dom = u32::from_le_bytes(entry[4..8].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let eid = u32::from_le_bytes(buf[0x10..0x14].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let eid = u32::from_le_bytes(buf[0x10..0x14].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let eid = u32::from_le_bytes(buf[0x10..0x14].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let eid = u32::from_le_bytes(buf[0x10..0x14].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let entry = u64::from_le_bytes(pdata[pos..pos + 8].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let esc_st = u32::from_le_bytes(bslice[0x2c..0x30].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let h_client = u32::from_le_bytes(buf[0x30..0x34].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let h_object = u32::from_le_bytes(buf[0x34..0x38].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
       "text": "let hdr_flags = u32::from_le_bytes(pdata[0x10..0x14].try_into().unwrap());"
     },
     {
       "file": "kernel-wddm/src/dxgk.rs",
       "kind": "unwrap",
-      "text": "let idx = u32::from_le_bytes(vslice[base..base + 4].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let in_handle = u64::from_le_bytes(out[0x08..0x10].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let in_stride = u64::from_le_bytes(out[0x20..0x28].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
       "text": "let magic = u32::from_le_bytes(pdata[0..4].try_into().unwrap());"
     },
     {
       "file": "kernel-wddm/src/dxgk.rs",
       "kind": "unwrap",
       "text": "let magic = u32::from_le_bytes(pdata[0..4].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let magic = u32::from_le_bytes(pdata[0..4].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let magic = u32::from_le_bytes(pdata[0..4].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let off = u32::from_le_bytes(pdata[0x0c..0x10].try_into().unwrap()) as usize;"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let params_uptr = u64::from_le_bytes(buf[0x40..0x48].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let params_uptr = u64::from_le_bytes(buf[0x40..0x48].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let params_uptr = u64::from_le_bytes(buf[0x40..0x48].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let psize = u32::from_le_bytes(buf[0x3c..0x40].try_into().unwrap()) as usize;"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let psize = u32::from_le_bytes(buf[0x3c..0x40].try_into().unwrap()) as usize;"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let psize = u32::from_le_bytes(buf[0x48..0x4c].try_into().unwrap()) as usize;"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let psize = u32::from_le_bytes(buf[0x48..0x4c].try_into().unwrap()) as usize;"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let psize = u32::from_le_bytes(buf[0x48..0x4c].try_into().unwrap()) as usize;"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let rm_st = u32::from_le_bytes(bslice[0x40..0x44].try_into().unwrap());"
     },
     {
       "file": "kernel-wddm/src/dxgk.rs",
@@ -1063,32 +888,12 @@
     {
       "file": "kernel-wddm/src/dxgk.rs",
       "kind": "unwrap",
-      "text": "let sub_cnt = u32::from_le_bytes(pdata[0x284..0x288].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
       "text": "let sub_magic = u32::from_le_bytes(pdata[0x0c..0x10].try_into().unwrap());"
     },
     {
       "file": "kernel-wddm/src/dxgk.rs",
       "kind": "unwrap",
       "text": "let sub_magic = u32::from_le_bytes(pdata[0x0c..0x10].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let sub_magic = u32::from_le_bytes(pdata[0x0c..0x10].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let sub_n = u32::from_le_bytes(pdata[0x274..0x278].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let sub_off = u64::from_le_bytes(pdata[0x288..0x290].try_into().unwrap());"
     },
     {
       "file": "kernel-wddm/src/dxgk.rs",
@@ -1109,26 +914,6 @@
       "file": "kernel-wddm/src/dxgk.rs",
       "kind": "unwrap",
       "text": "let sz_lo = u64::from_le_bytes(pdata[0xce..0xd6].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let uptr = u64::from_le_bytes(buf[0x4c..0x54].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let uptr = u64::from_le_bytes(hdr16[8..16].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let uptr = u64::from_le_bytes(hdr16[8..16].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "let uptr = u64::from_le_bytes(hdr16[8..16].try_into().unwrap());"
     },
     {
       "file": "kernel-wddm/src/dxgk.rs",
@@ -1138,52 +923,12 @@
     {
       "file": "kernel-wddm/src/dxgk.rs",
       "kind": "unwrap",
-      "text": "u32::from_le_bytes(buf[0..4].try_into().unwrap())"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap())"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "u32::from_le_bytes(buf[0x3c..0x40].try_into().unwrap())"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "u32::from_le_bytes(buf[4..8].try_into().unwrap())"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "u32::from_le_bytes(pdata[0x18..0x1c].try_into().unwrap())"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "u32::from_le_bytes(vslice[base + 4..base + 8].try_into().unwrap());"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
       "text": "u64::from(u32::from_le_bytes(pdata[0x112..0x116].try_into().unwrap()));"
     },
     {
       "file": "kernel-wddm/src/dxgk.rs",
       "kind": "unwrap",
       "text": "u64::from(u32::from_le_bytes(pdata[0x112..0x116].try_into().unwrap()));"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "u64::from_le_bytes(out[0x20..0x28].try_into().unwrap()) as usize;"
-    },
-    {
-      "file": "kernel-wddm/src/dxgk.rs",
-      "kind": "unwrap",
-      "text": "u64::from_le_bytes(pdata[0x20..0x28].try_into().unwrap())"
     },
     {
       "file": "kernel-wddm/src/gsp_session.rs",
@@ -1232,7 +977,7 @@
     "todo": 0,
     "unimplemented": 0,
     "unreachable": 0,
-    "unwrap": 74
+    "unwrap": 23
   },
   "version": 1
 }

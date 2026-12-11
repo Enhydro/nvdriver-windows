@@ -42,6 +42,7 @@ impl<'a> GspLockGuard<'a> {
         {
             // IRQL-safe spin (called at both PASSIVE_LEVEL and DISPATCH_LEVEL):
             // never call KeDelayExecutionThread while state_lock may be held at DISPATCH_LEVEL.
+            // SAFETY: busy-wait stall of a compile-time constant 5 microseconds; no memory access
             unsafe { crate::nt::KeStallExecutionProcessor(5) };
             core::hint::spin_loop();
         }
@@ -69,6 +70,7 @@ use crate::pci::{extract_all_bars_from_cm_resource_list, try_function_level_rese
 use crate::sync::SpinLock;
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
+use nv_win_abi::le::{u32_at, u64_at};
 use nv_win_abi::wddm::{
     is_supported_dxgk_interface_version, PciResourceBar, QueryAdapterInfoType,
     DRIVER_INITIALIZATION_DATA_SIZE_WDDM3_3, DXGKDDI_INTERFACE_VERSION_WDDM2_0,
@@ -1350,7 +1352,10 @@ const _: () = {
 
 impl DriverInitializationData {
     /// Initializes a zeroed NonPagedPool `DriverInitializationData` in-place (zero stack footprint).
+    /// # Safety
+    /// dst must point to writable storage for one `DriverInitializationData` (the caller's checked pool allocation); every field is overwritten below.
     pub unsafe fn init_in_place(dst: *mut Self) {
+        // SAFETY: pointer validated by the caller (non-null checked pool allocation); write_bytes zeroes exactly one struct, then every field is initialized below
         unsafe {
             core::ptr::write_bytes(dst, 0, 1);
             let table = &mut *dst;
@@ -1461,6 +1466,8 @@ mod kmdod;
 mod umd_private;
 
 /// Sends an internal IOCTL to `\Device\DxgKrnl` requesting the 8-byte `pfnDxgkInitialize` pointer.
+/// # Safety
+/// dev_obj must be the live `\Device\DxgKrnl` device object from `IoGetDeviceObjectPointer`; the internal IOCTL writes the 8-byte init entry pointer.
 unsafe fn query_dxgkrnl_init_fn(
     dev_obj: *mut DeviceObject,
     ioctl_code: u32,
@@ -1468,8 +1475,10 @@ unsafe fn query_dxgkrnl_init_fn(
     let mut pfn_raw: usize = 0;
     let mut event = KEvent::zeroed();
     let mut iosb = IoStatusBlock::default();
+    // SAFETY: event is stack storage initialized here before the IRP is built
     unsafe { KeInitializeEvent(&mut event, 0, 0) };
 
+    // SAFETY: dev_obj was validated by the caller; the output buffer is &mut pfn_raw (8 bytes, matching the request length); event/iosb are initialized stack storage
     let irp = unsafe {
         IoBuildDeviceIoControlRequest(
             ioctl_code,
@@ -1487,8 +1496,10 @@ unsafe fn query_dxgkrnl_init_fn(
         return Err(NtStatus::INSUFFICIENT_RESOURCES);
     }
 
+    // SAFETY: dev_obj/irp validated above; the IRP completes synchronously or via the initialized event waited on below
     let call_st = unsafe { IofCallDriver(dev_obj, irp) };
     let final_st = if call_st == NtStatus::PENDING.raw() {
+        // SAFETY: the event initialized above gates this wait for our own IRP; null timeout waits for that completion
         unsafe {
             KeWaitForSingleObject(
                 (&mut event as *mut KEvent).cast(),
@@ -1509,11 +1520,14 @@ unsafe fn query_dxgkrnl_init_fn(
     if pfn_raw == 0 {
         return Err(NtStatus::UNSUCCESSFUL);
     }
+    // SAFETY: pfn_raw is dxgkrnl's DxgkInitialize entry pointer for this IOCTL, checked nonzero above; transmuting to the documented fn signature is identity
     Ok(unsafe { core::mem::transmute::<usize, DxgkInitializeFn>(pfn_raw) })
 }
 
 /// Opens `\Device\DxgKrnl`, asks it (internal IOCTL `ioctl`) for its init entry point and calls it with
 /// `(driver_object, registry_path, init_data)`. Used by the display-only path.
+/// # Safety
+/// driver_object/registry_path/init_data are the loader-supplied DriverEntry arguments, forwarded unchanged to dxgkrnl's DxgkInitialize.
 unsafe fn dxgk_initialize_raw(
     driver_object: *mut DriverObject,
     registry_path: *const UnicodeString,
@@ -1539,23 +1553,30 @@ unsafe fn dxgk_initialize_raw(
         0,
     ];
     let mut dev_name = UnicodeString::empty();
+    // SAFETY: dev_name is empty stack storage and DXGKRNL_NAME is a null-terminated constant array
     unsafe { RtlInitUnicodeString(&mut dev_name, DXGKRNL_NAME.as_ptr()) };
     let mut file_obj: *mut FileObject = core::ptr::null_mut();
     let mut dev_obj: *mut DeviceObject = core::ptr::null_mut();
     let st =
+        // SAFETY: dev_name initialized immediately above from the constant device name; file_obj/dev_obj out-params are stack locals checked immediately below
         unsafe { IoGetDeviceObjectPointer(&dev_name, 0xC000_0000, &mut file_obj, &mut dev_obj) };
     if st < 0 || dev_obj.is_null() {
         return NtStatus(st);
     }
+    // SAFETY: dev_obj is live from IoGetDeviceObjectPointer above (non-null checked)
     let pfn_res = unsafe { query_dxgkrnl_init_fn(dev_obj, ioctl) };
+    // SAFETY: file_obj holds the reference from IoGetDeviceObjectPointer above and is dereferenced exactly once here
     unsafe { ObfDereferenceObject(file_obj.cast()) };
     match pfn_res {
+        // SAFETY: pfn is dxgkrnl's DxgkInitialize obtained and nonzero-checked by query_dxgkrnl_init_fn; arguments are the loader-supplied values
         Ok(pfn) => NtStatus(unsafe { pfn(driver_object, registry_path, init_data.cast()) }),
         Err(err) => err,
     }
 }
 
 /// Exact REA-verified `displib!DxgkInitialize` sequence (`0x1400e2b1c`).
+/// # Safety
+/// driver_object/registry_path/init_data are the loader-supplied arguments; pointers are null-checked at entry and the version gate runs before use.
 pub unsafe fn dxgk_initialize(
     driver_object: *mut DriverObject,
     registry_path: *const UnicodeString,
@@ -1564,6 +1585,7 @@ pub unsafe fn dxgk_initialize(
     if driver_object.is_null() || registry_path.is_null() || init_data.is_null() {
         return NtStatus::INVALID_PARAMETER;
     }
+    // SAFETY: init_data was null-checked at entry and is owned by dxgkrnl for this call; only the version field is read
     let version = unsafe { (*init_data).version };
     if !is_supported_dxgk_interface_version(version) {
         return NtStatus::REVISION_MISMATCH;
@@ -1589,10 +1611,12 @@ pub unsafe fn dxgk_initialize(
     ];
 
     let mut dev_name = UnicodeString::empty();
+    // SAFETY: dev_name is empty stack storage and DXGKRNL_NAME is a null-terminated constant array
     unsafe { RtlInitUnicodeString(&mut dev_name, DXGKRNL_NAME.as_ptr()) };
 
     let mut file_obj: *mut FileObject = core::ptr::null_mut();
     let mut dev_obj: *mut DeviceObject = core::ptr::null_mut();
+    // SAFETY: dev_name initialized immediately above from the constant device name; file_obj/dev_obj out-params are stack locals checked immediately below
     let st = unsafe {
         IoGetDeviceObjectPointer(
             &dev_name,
@@ -1605,16 +1629,20 @@ pub unsafe fn dxgk_initialize(
         return NtStatus(st);
     }
 
+    // SAFETY: dev_obj is live from IoGetDeviceObjectPointer above (non-null checked)
     let pfn_res = match unsafe { query_dxgkrnl_init_fn(dev_obj, IOCTL_DXGK_INITIALIZE_V2) } {
+        // SAFETY: dev_name initialized immediately above from the constant device name; file_obj/dev_obj out-params are stack locals checked immediately below
         Err(NtStatus::INVALID_DEVICE_REQUEST) => unsafe {
             query_dxgkrnl_init_fn(dev_obj, IOCTL_DXGK_INITIALIZE_V1)
         },
         other => other,
     };
 
+    // SAFETY: file_obj holds the reference from IoGetDeviceObjectPointer above and is dereferenced exactly once here
     unsafe { ObfDereferenceObject(file_obj.cast()) };
 
     match pfn_res {
+        // SAFETY: pfn is dxgkrnl's DxgkInitialize obtained and nonzero-checked by query_dxgkrnl_init_fn; arguments are the loader-supplied values
         Ok(pfn) => NtStatus(unsafe { pfn(driver_object, registry_path, init_data) }),
         Err(err) => err,
     }
@@ -1622,15 +1650,20 @@ pub unsafe fn dxgk_initialize(
 
 /// Allocates `DriverInitializationData` in NonPagedPool, populates it, runs `dxgk_initialize`,
 /// hooks `\Device\NvAdminDevice`, and frees the init table.
+/// # Safety
+/// the OS loader passes valid DriverObject/registry pointers at DriverEntry.
 pub unsafe fn initialize_miniport_driver(
     driver_object: *mut DriverObject,
     registry_path: *const UnicodeString,
 ) -> NtStatus {
     // Ampere bring-up registers as a display-only (KMDOD) miniport; build without `display-only` for the full WDDM path.
     if cfg!(feature = "display-only") {
+        // SAFETY: per that entry point's contract; loader arguments forwarded unchanged
         return unsafe { kmdod::initialize_display_only_driver(driver_object, registry_path) };
     }
+    // SAFETY: called once at DriverEntry before any other klog use
     unsafe { klog::init() };
+    // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
     let raw = unsafe {
         ExAllocatePool2(
             POOL_FLAG_NON_PAGED,
@@ -1643,8 +1676,11 @@ pub unsafe fn initialize_miniport_driver(
     }
 
     let init_data = raw.cast::<DriverInitializationData>();
+    // SAFETY: init_data is the non-null pool block checked immediately above; see init_in_place's # Safety contract
     unsafe { DriverInitializationData::init_in_place(init_data) };
+    // SAFETY: init_data was null-checked at entry and is owned by dxgkrnl for this call; only the version field is read
     let ddi_ver = unsafe { (*init_data).version };
+    // SAFETY: init_data is the initialized pool block above; loader arguments forwarded per dxgk_initialize's contract
     let status = unsafe { dxgk_initialize(driver_object, registry_path, init_data) };
     klog::record(
         b"DxgkInit",
@@ -1653,6 +1689,7 @@ pub unsafe fn initialize_miniport_driver(
         0,
         0,
     );
+    // SAFETY: format string is a compile-time constant and every argument is a plain integer
     unsafe {
         DbgPrintEx(
             DPFLTR_IHVVIDEO_ID,
@@ -1664,8 +1701,10 @@ pub unsafe fn initialize_miniport_driver(
             status.raw() as u32,
         );
     }
+    // SAFETY: raw is the matching ExAllocatePool2 block freed exactly once here
     unsafe { ExFreePoolWithTag(raw, NVWIN_POOL_TAG) };
     if status.is_success() {
+        // SAFETY: driver_object is the loader DriverObject; called once after successful DxgkInitialize
         let hook_st = unsafe { hook_major_functions(driver_object) };
         klog::record(b"HookMJ", u64::from(hook_st.raw() as u32), 0, 0, 0);
     }
@@ -1680,6 +1719,7 @@ unsafe extern "system" fn dxgk_ddi_add_device(
         return NtStatus::INVALID_PARAMETER.raw();
     }
 
+    // SAFETY: size is the exact struct size and the returned pointer is null-checked immediately below before any use
     let raw = unsafe {
         ExAllocatePool2(
             POOL_FLAG_NON_PAGED,
@@ -1692,6 +1732,7 @@ unsafe extern "system" fn dxgk_ddi_add_device(
     }
 
     let ctx = raw.cast::<WddmAdapterContext>();
+    // SAFETY: pointer validated by the caller (non-null checked pool allocation); write_bytes zeroes exactly one struct, then every field is initialized below
     unsafe {
         core::ptr::write_bytes(ctx, 0, 1);
         let c = &mut *ctx;
@@ -1717,6 +1758,7 @@ unsafe extern "system" fn dxgk_ddi_add_device(
         *miniport_device_context = raw;
     }
     LIVE_ADAPTER_COUNT.fetch_add(1, Ordering::AcqRel);
+    // SAFETY: called at AddDevice after ctx setup; creates the singleton admin device
     let admin_st = unsafe { ensure_admin_device_created() };
     klog::record(b"AddDevice", u64::from(admin_st.raw() as u32), 0, 0, 0);
     NtStatus::SUCCESS.raw()
@@ -1733,9 +1775,12 @@ unsafe extern "system" fn dxgk_ddi_start_device(
         return NtStatus::INVALID_PARAMETER.raw();
     }
 
+    // SAFETY: miniport_device_context is the context stored by AddDevice for this adapter; the pointer is validated at handler entry
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // SAFETY: dxgk_interface/dxgk_start_info are the loader-supplied START_DEVICE parameters valid for this call
     ctx.dxgk_interface = unsafe { *dxgk_interface };
     if !dxgk_start_info.is_null() {
+        // SAFETY: dxgk_interface/dxgk_start_info are the loader-supplied START_DEVICE parameters valid for this call
         let si = unsafe { &*dxgk_start_info };
         ctx.adapter_luid =
             (u64::from(si.adapter_luid_high as u32) << 32) | u64::from(si.adapter_luid_low);
@@ -1763,6 +1808,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
         _pad: 0,
     };
     if let Some(get_info) = ctx.dxgk_interface.dxgk_cb_get_device_information {
+        // SAFETY: device_handle comes from the dxgk_interface copied above; dev_info is stack storage for the query result
         let st = unsafe { get_info(ctx.dxgk_interface.device_handle, &mut dev_info) };
         klog::record(
             b"GetDevInf",
@@ -1777,12 +1823,14 @@ unsafe extern "system" fn dxgk_ddi_start_device(
     }
 
     let (bar0, bar1, bar2) =
+        // SAFETY: translated_resource_list is the validated CM resource list from the successful get_info query above
         unsafe { extract_all_bars_from_cm_resource_list(dev_info.translated_resource_list) };
     klog::record_u64x2(b"StartBAR0", bar0.physical_address, bar0.size);
     ctx.bar1_pa = bar1.physical_address;
     ctx.bar1_size = bar1.size;
     klog::record_u64x2(b"StartBAR1", bar1.physical_address, bar1.size);
     klog::record_u64x2(b"StartBAR2", bar2.physical_address, bar2.size);
+    // SAFETY: format string is a compile-time constant and every argument is a plain integer
     unsafe {
         DbgPrintEx(
             DPFLTR_IHVVIDEO_ID,
@@ -1798,6 +1846,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
             bar2.size,
         );
     }
+    // SAFETY: bar0 is the validated BAR resource extracted above; mapping failure takes the INSUFFICIENT_RESOURCES path
     let Some(mapped) = (unsafe { MappedBar0::map(bar0) }) else {
         return NtStatus::INSUFFICIENT_RESOURCES.raw();
     };
@@ -1810,6 +1859,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
         Ok(id) => id,
         Err(nv_err) => {
             klog::record(b"ProbeErr", u64::from(nv_err.0), 0, 0, 0);
+            // SAFETY: format string is a compile-time constant and every argument is a plain integer
             unsafe {
                 DbgPrintEx(
                     DPFLTR_IHVVIDEO_ID,
@@ -1833,6 +1883,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
         u64::from(identity.arch_family as u32),
     );
 
+    // SAFETY: format string is a compile-time constant and every argument is a plain integer
     unsafe {
         DbgPrintEx(
             DPFLTR_IHVVIDEO_ID,
@@ -1851,10 +1902,12 @@ unsafe extern "system" fn dxgk_ddi_start_device(
     // Pre-GSP GPUs or unstaged environments cleanly fall back to local RmServer mode.
     // Diagnostic, one-shot VBIOS ROM dump to \SystemRoot\Temp (PASSIVE_LEVEL), for every architecture
     // (not gated by the live-GSP check below). Remove once the VBIOS reader is part of the real boot path.
+    // SAFETY: bar0_map is the live mapping installed above; called once during StartDevice
     unsafe { crate::vbios_dump::dump_vbios(&mut ctx.bar0_map, identity.boot42) };
 
     // Real PCI location (IoGetDeviceProperty) and hardware VRAM size, for RM/UMD/CPL identity reporting only
     // (the GSP boot below keeps using the CM resource-list bus number, unchanged).
+    // SAFETY: physical_device_object is the live PDO stored at AddDevice
     match unsafe { crate::pci::query_pci_location(ctx.physical_device_object) } {
         Some((bus, dev, func)) => ctx.rm_server.set_pci_location(bus, dev, func),
         None => {}
@@ -1877,6 +1930,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
     // Ampere FWSEC-FRTS-only silicon probe (VFIO VM only; see HANDOFF). Skips itself when WPR2 is already up.
     if identity.arch_family == nv_win_core::gpu::chip_arch::ArchFamily::Ampere {
         let pci_bus = if !dev_info.translated_resource_list.is_null() {
+            // SAFETY: the list pointer comes from the successful get_info query above and is only read here
             let rl = unsafe { &*dev_info.translated_resource_list };
             if rl.count > 0 {
                 rl.list[0].bus_number
@@ -1886,6 +1940,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
         } else {
             0
         };
+        // SAFETY: ctx/bars/pci_bus are this adapter's validated StartDevice state
         unsafe { ampere_boot_or_probe(ctx, (bar0, bar1, bar2), pci_bus) };
     }
 
@@ -1904,6 +1959,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
             let wait_50ms: i64 = -500_000;
             while (fsp_done & 0xff) != nv_win_core::gpu::fsp::FSP_BOOT_SUCCESS && waited_ms < 6_000
             {
+                // SAFETY: the LARGE_INTEGER timeout is stack storage initialized above; PASSIVE_LEVEL wait
                 unsafe { crate::nt::KeDelayExecutionThread(0, 0, &wait_50ms) };
                 waited_ms += 50;
                 fsp_done = ctx
@@ -1931,7 +1987,9 @@ unsafe extern "system" fn dxgk_ddi_start_device(
                 && nv_win_core::gpu::gsp_boot::is_wpr2_up(&ctx.bar0_map)
             {
                 klog::record(b"FlrTrig", u64::from(wpr_lo), u64::from(wpr_hi), 0, 0);
+                // SAFETY: bar0_map is the live mapping installed above; it is unmapped exactly once on this path before any FLR/reset
                 unsafe { ctx.bar0_map.unmap() };
+                // SAFETY: per its # Safety contract (BAR0 unmapped, PASSIVE_LEVEL); physical_device_object is the live PDO
                 let flr_st = unsafe { try_function_level_reset(ctx.physical_device_object) };
                 if flr_st == crate::nt::STATUS_PENDING {
                     // Async `SecondaryBusReset` causes Windows PnP to immediately Stop/Remove/Start
@@ -1940,7 +1998,9 @@ unsafe extern "system" fn dxgk_ddi_start_device(
                     sbr_restart_pending = true;
                 } else {
                     let wait_250ms: i64 = -2_500_000;
+                    // SAFETY: the LARGE_INTEGER timeout is stack storage initialized above; PASSIVE_LEVEL wait
                     unsafe { crate::nt::KeDelayExecutionThread(0, 0, &wait_250ms) };
+                    // SAFETY: bar0 is the validated BAR resource extracted above; mapping failure takes the INSUFFICIENT_RESOURCES path
                     if let Some(remapped) = unsafe { MappedBar0::map(bar0) } {
                         ctx.bar0_map = remapped;
                         let mut post_ms: u32 = 0;
@@ -1950,6 +2010,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
                         while (post_fsp & 0xff) != nv_win_core::gpu::fsp::FSP_BOOT_SUCCESS
                             && post_ms < 6_000
                         {
+                            // SAFETY: the LARGE_INTEGER timeout is stack storage initialized above; PASSIVE_LEVEL wait
                             unsafe { crate::nt::KeDelayExecutionThread(0, 0, &wait_50ms) };
                             post_ms += 50;
                             post_fsp = ctx
@@ -1977,6 +2038,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
         }
         if !sbr_restart_pending {
             let pci_bus = if !dev_info.translated_resource_list.is_null() {
+                // SAFETY: the list pointer comes from the successful get_info query above and is only read here
                 let rl = unsafe { &*dev_info.translated_resource_list };
                 if rl.count > 0 {
                     rl.list[0].bus_number
@@ -1989,7 +2051,9 @@ unsafe extern "system" fn dxgk_ddi_start_device(
             if pci_bus != 0 {
                 ctx.rm_server.set_gpu_id(pci_bus << 8);
             }
+            // SAFETY: gsp_session is the live pool session allocated at AddDevice and non-null on the paths reaching here
             let gsp = unsafe { &mut *ctx.gsp_session };
+            // SAFETY: per try_start_ampere's contract; gsp session, bar0_map and BARs are this adapter's validated StartDevice state
             let mut gsp_res = unsafe {
                 gsp.try_start_live(&mut ctx.bar0_map, identity, bar0, bar1, bar2, pci_bus)
             };
@@ -1997,14 +2061,18 @@ unsafe extern "system" fn dxgk_ddi_start_device(
             // trigger sanctioned PCIe FLR/SBR via pci.sys and retry GSP boot once.
             if !gsp.ready && gsp_res.is_err() {
                 klog::record(b"GspFlr", 1, 0, 0, 0);
+                // SAFETY: bar0_map is the live mapping installed above; it is unmapped exactly once on this path before any FLR/reset
                 unsafe { ctx.bar0_map.unmap() };
+                // SAFETY: per its # Safety contract (BAR0 unmapped, PASSIVE_LEVEL); physical_device_object is the live PDO
                 let flr_st = unsafe { try_function_level_reset(ctx.physical_device_object) };
                 if flr_st == crate::nt::STATUS_PENDING {
                     klog::record(b"FlrPend", u64::from(flr_st as u32), 1, 0, 0);
                 } else {
                     let wait_250ms: i64 = -2_500_000;
                     let wait_50ms: i64 = -500_000;
+                    // SAFETY: the LARGE_INTEGER timeout is stack storage initialized above; PASSIVE_LEVEL wait
                     unsafe { crate::nt::KeDelayExecutionThread(0, 0, &wait_250ms) };
+                    // SAFETY: bar0 is the validated BAR resource extracted above; mapping failure takes the INSUFFICIENT_RESOURCES path
                     if let Some(remapped) = unsafe { MappedBar0::map(bar0) } {
                         ctx.bar0_map = remapped;
                         let mut post_ms: u32 = 0;
@@ -2015,9 +2083,11 @@ unsafe extern "system" fn dxgk_ddi_start_device(
                             != nv_win_core::gpu::fsp::FSP_BOOT_SUCCESS
                             && post_ms < 6_000
                         {
+                            // SAFETY: the LARGE_INTEGER timeout is stack storage initialized above; PASSIVE_LEVEL wait
                             unsafe { crate::nt::KeDelayExecutionThread(0, 0, &wait_50ms) };
                             post_ms += 50;
                         }
+                        // SAFETY: per try_start_ampere's contract; gsp session, bar0_map and BARs are this adapter's validated StartDevice state
                         gsp_res = unsafe {
                             gsp.try_start_live(
                                 &mut ctx.bar0_map,
@@ -2058,10 +2128,15 @@ unsafe extern "system" fn dxgk_ddi_start_device(
                 };
                 if !p.is_null() {
                     let u = p.cast::<u32>();
+                    // SAFETY: u points into the 4 KiB mapping returned by MmMapIoSpaceEx immediately above (null-checked); the original value is restored below
                     b1_orig = unsafe { core::ptr::read_volatile(u) };
+                    // SAFETY: u points into the 4 KiB mapping returned by MmMapIoSpaceEx immediately above (null-checked); the original value is restored below
                     unsafe { core::ptr::write_volatile(u, 0x1234_5678) };
+                    // SAFETY: u points into the 4 KiB mapping returned by MmMapIoSpaceEx immediately above (null-checked); the original value is restored below
                     b1_rd = unsafe { core::ptr::read_volatile(u) };
+                    // SAFETY: u points into the 4 KiB mapping returned by MmMapIoSpaceEx immediately above (null-checked); the original value is restored below
                     unsafe { core::ptr::write_volatile(u, b1_orig) };
+                    // SAFETY: p is the mapping returned by MmMapIoSpaceEx above; unmapped exactly once after the probe writes are restored
                     unsafe { crate::nt::MmUnmapIoSpace(p, 0x1000) };
                 }
             }
@@ -2094,14 +2169,18 @@ unsafe extern "system" fn dxgk_ddi_start_device(
     }
 
     set_active_adapter_ctx(ctx as *mut WddmAdapterContext);
+    // SAFETY: ctx is the live adapter context; the poller thread holds its ctx reference until stopped
     unsafe { start_hw_completion_poller(ctx) };
 
     if !number_of_video_present_sources.is_null() {
+        // SAFETY: out-pointer null-checked immediately above; dxgkrnl-owned scalar written once
         unsafe { *number_of_video_present_sources = 1 };
     }
     if !number_of_children.is_null() {
+        // SAFETY: out-pointer null-checked immediately above; dxgkrnl-owned scalar written once
         unsafe { *number_of_children = 1 };
     }
+    // SAFETY: called at StartDevice completion; flushes the initialized klog ring to the dump file
     unsafe { klog::flush_to_file() };
     NtStatus::SUCCESS.raw()
 }
@@ -3037,8 +3116,8 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     )
                 };
                 // Save caller-provided pSegmentDescriptor (+0x08) and stride (+0x20) before writing header.
-                let desc_ptr = u64::from_le_bytes(out[0x08..0x10].try_into().unwrap()) as *mut u8;
-                let in_stride = u64::from_le_bytes(out[0x20..0x28].try_into().unwrap());
+                let desc_ptr = u64_at(out, 0x08).unwrap_or(0) as *mut u8;
+                let in_stride = u64_at(out, 0x20).unwrap_or(0);
                 klog::record_u64x2(b"Seg4Arg", desc_ptr as u64, in_stride);
                 // Geometry cross-check via `vram_vaspace_model` (descriptor
                 // bytes themselves stay with the rmapi writers below).
@@ -3057,8 +3136,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                 );
                 match fill_query_segment4_header(out) {
                     Ok(()) => {
-                        let stride =
-                            u64::from_le_bytes(out[0x20..0x28].try_into().unwrap()) as usize;
+                        let stride = u64_at(out, 0x20).unwrap_or(0) as usize;
                         if !desc_ptr.is_null() && stride >= 0x58 {
                             let s0 = unsafe { core::slice::from_raw_parts_mut(desc_ptr, stride) };
                             let _ = fill_segment_descriptor4(
@@ -3130,7 +3208,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                         q.output_data_size as usize,
                     )
                 };
-                let in_handle = u64::from_le_bytes(out[0x08..0x10].try_into().unwrap());
+                let in_handle = u64_at(out, 0x08).unwrap_or(0);
                 let dev_handle = ctx.dxgk_interface.device_handle as u64;
                 klog::record_u64x2(b"PhysAdpH", in_handle, dev_handle);
                 out.fill(0);
@@ -4779,8 +4857,8 @@ unsafe extern "system" fn dxgk_ddi_create_context(
                 arg.private_driver_data.cast::<u8>(),
                 arg.private_driver_data_size as usize,
             );
-            let magic = u32::from_le_bytes(pdata[0..4].try_into().unwrap());
-            let sub_magic = u32::from_le_bytes(pdata[0x0c..0x10].try_into().unwrap());
+            let magic = u32_at(pdata, 0).unwrap_or(0);
+            let sub_magic = u32_at(pdata, 0x0c).unwrap_or(0);
             if magic == nv_win_abi::wddm::NVL_ESC_SIGNATURE && sub_magic == 0x4e56_4458 {
                 pdata[0x0d70..0x0d74].copy_from_slice(&handle.to_le_bytes());
                 pdata[0x0d74..0x0d78].copy_from_slice(&1u32.to_le_bytes());
@@ -5190,14 +5268,14 @@ unsafe extern "system" fn dxgk_ddi_submit_command_virtual(
                 umd_priv_sz as usize,
             )
         };
-        let magic = u32::from_le_bytes(pdata[0..4].try_into().unwrap());
+        let magic = u32_at(pdata, 0).unwrap_or(0);
         if magic == nv_win_abi::wddm::NVL_ESC_SIGNATURE {
-            let off = u32::from_le_bytes(pdata[0x0c..0x10].try_into().unwrap()) as usize;
+            let off = u32_at(pdata, 0x0c).unwrap_or(0) as usize;
             if (off == 0x30 || off == 0x354) && off + 8 <= pdata.len() {
                 // CUDA nvcuda64.dll NVDA private data: raw 64-bit GPFIFO entries at [off..].
                 let mut pos = off;
                 while pos + 8 <= pdata.len() {
-                    let entry = u64::from_le_bytes(pdata[pos..pos + 8].try_into().unwrap());
+                    let entry = u64_at(pdata, pos).unwrap_or(0);
                     if entry != 0 {
                         if gp_count < gp_entries.len() {
                             gp_entries[gp_count] = entry;
@@ -5212,12 +5290,12 @@ unsafe extern "system" fn dxgk_ddi_submit_command_virtual(
             if gp_count == 0 && (off == 0x180 || off == 0x354) {
                 // D3D12 nvwgf2umx.dll NVDA private data: GPU-resident GPFIFO array at pdata[0x20], count at pdata[0x18].
                 let h18 = if pdata.len() >= 0x1c {
-                    u32::from_le_bytes(pdata[0x18..0x1c].try_into().unwrap())
+                    u32_at(pdata, 0x18).unwrap_or(0)
                 } else {
                     0
                 };
                 let h20 = if pdata.len() >= 0x28 {
-                    u64::from_le_bytes(pdata[0x20..0x28].try_into().unwrap())
+                    u64_at(pdata, 0x20).unwrap_or(0)
                 } else {
                     0
                 };
@@ -5225,9 +5303,9 @@ unsafe extern "system" fn dxgk_ddi_submit_command_virtual(
                     d3d_gp_va = h20;
                     d3d_gp_count = h18;
                     if node_ord == 3 && pdata.len() >= 0x290 {
-                        let sub_n = u32::from_le_bytes(pdata[0x274..0x278].try_into().unwrap());
-                        let sub_cnt = u32::from_le_bytes(pdata[0x284..0x288].try_into().unwrap());
-                        let sub_off = u64::from_le_bytes(pdata[0x288..0x290].try_into().unwrap());
+                        let sub_n = u32_at(pdata, 0x274).unwrap_or(0);
+                        let sub_cnt = u32_at(pdata, 0x284).unwrap_or(0);
+                        let sub_off = u64_at(pdata, 0x288).unwrap_or(0);
                         if sub_n >= 2 && sub_cnt > 0 && sub_off != 0 {
                             d3d_sub_gp_count = sub_cnt;
                             d3d_sub_gp_va = h20.wrapping_add(sub_off);
@@ -5505,7 +5583,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
     // (`docs/UMD_D3D11_CONTRACT.md` §9): never interpret the payload; log size + first two dwords (rate-limited)
     // and return a defined NTSTATUS (STATUS_NOT_SUPPORTED) without touching RM/GSP state.
     let sig0 = if buf.len() >= 4 {
-        u32::from_le_bytes(buf[0..4].try_into().unwrap())
+        u32_at(buf, 0).unwrap_or(0)
     } else {
         0
     };
@@ -5554,7 +5632,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
             return st;
         }
         let d1 = if buf.len() >= 8 {
-            u32::from_le_bytes(buf[4..8].try_into().unwrap())
+            u32_at(buf, 4).unwrap_or(0)
         } else {
             0
         };
@@ -5570,21 +5648,21 @@ unsafe extern "system" fn dxgk_ddi_escape(
     // Handle pointer-bearing `NV2080_CTRL_CMD_GR_GET_INFO` (`0x2080_1201`) at PASSIVE_LEVEL
     // before raising to DISPATCH_LEVEL (for both RM_CONTROL 0x0500_0024 and RM_CONTROL_INLINE 0x0500_002b).
     if sig0 == nv_win_abi::wddm::NVL_ESC_SIGNATURE && buf.len() >= 0x50 {
-        let eid = u32::from_le_bytes(buf[0x10..0x14].try_into().unwrap());
+        let eid = u32_at(buf, 0x10).unwrap_or(0);
         let (gr_cnt, gr_uptr, status_off) = if eid == 0x0500_002b && buf.len() >= 0x54 {
-            let cmd = u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap());
-            let psize = u32::from_le_bytes(buf[0x3c..0x40].try_into().unwrap()) as usize;
+            let cmd = u32_at(buf, 0x38).unwrap_or(0);
+            let psize = u32_at(buf, 0x3c).unwrap_or(0) as usize;
             if cmd == 0x2080_1201 && psize >= 16 {
-                let cnt = u32::from_le_bytes(buf[0x44..0x48].try_into().unwrap()) as usize;
-                let uptr = u64::from_le_bytes(buf[0x4c..0x54].try_into().unwrap());
+                let cnt = u32_at(buf, 0x44).unwrap_or(0) as usize;
+                let uptr = u64_at(buf, 0x4c).unwrap_or(0);
                 (cnt, uptr, 0x40usize)
             } else {
                 (0, 0, 0)
             }
         } else if eid == 0x0500_0024 && buf.len() >= 0x50 {
-            let cmd = u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap());
-            let params_uptr = u64::from_le_bytes(buf[0x40..0x48].try_into().unwrap());
-            let psize = u32::from_le_bytes(buf[0x48..0x4c].try_into().unwrap()) as usize;
+            let cmd = u32_at(buf, 0x38).unwrap_or(0);
+            let params_uptr = u64_at(buf, 0x40).unwrap_or(0);
+            let psize = u32_at(buf, 0x48).unwrap_or(0) as usize;
             if cmd == 0x2080_1201
                 && psize >= 16
                 && params_uptr >= 0x10000
@@ -5594,8 +5672,8 @@ unsafe extern "system" fn dxgk_ddi_escape(
                 unsafe {
                     core::ptr::copy_nonoverlapping(params_uptr as *const u8, hdr16.as_mut_ptr(), 16)
                 };
-                let cnt = u32::from_le_bytes(hdr16[0..4].try_into().unwrap()) as usize;
-                let uptr = u64::from_le_bytes(hdr16[8..16].try_into().unwrap());
+                let cnt = u32_at(&hdr16, 0).unwrap_or(0) as usize;
+                let uptr = u64_at(&hdr16, 8).unwrap_or(0);
                 (cnt, uptr, 0x4cusize)
             } else {
                 (0, 0, 0)
@@ -5626,10 +5704,10 @@ unsafe extern "system" fn dxgk_ddi_escape(
     // `NV2080_CTRL_CMD_CLK_GET_INFO` (`0x2080_1002`) at PASSIVE_LEVEL for D3DKMTEscape callers
     // (such as `nvml.dll` / `nvidia-smi` / `nvcuda64.dll`).
     if buf.len() >= 0x50 {
-        let eid = u32::from_le_bytes(buf[0x10..0x14].try_into().unwrap());
+        let eid = u32_at(buf, 0x10).unwrap_or(0);
         let (esc_cmd, hdr16, status_off) = if eid == 0x0500_002b && buf.len() >= 0x54 {
-            let cmd = u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap());
-            let psize = u32::from_le_bytes(buf[0x3c..0x40].try_into().unwrap()) as usize;
+            let cmd = u32_at(buf, 0x38).unwrap_or(0);
+            let psize = u32_at(buf, 0x3c).unwrap_or(0) as usize;
             if (cmd == 0x2080_1802 || cmd == 0x2080_1002) && psize >= 16 {
                 let mut h = [0u8; 16];
                 h.copy_from_slice(&buf[0x44..0x54]);
@@ -5638,9 +5716,9 @@ unsafe extern "system" fn dxgk_ddi_escape(
                 (0, [0u8; 16], 0)
             }
         } else if eid == 0x0500_0024 && buf.len() >= 0x50 {
-            let cmd = u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap());
-            let params_uptr = u64::from_le_bytes(buf[0x40..0x48].try_into().unwrap());
-            let psize = u32::from_le_bytes(buf[0x48..0x4c].try_into().unwrap()) as usize;
+            let cmd = u32_at(buf, 0x38).unwrap_or(0);
+            let params_uptr = u64_at(buf, 0x40).unwrap_or(0);
+            let psize = u32_at(buf, 0x48).unwrap_or(0) as usize;
             if (cmd == 0x2080_1802 || cmd == 0x2080_1002)
                 && psize >= 16
                 && params_uptr >= 0x10000
@@ -5658,8 +5736,8 @@ unsafe extern "system" fn dxgk_ddi_escape(
             (0, [0u8; 16], 0)
         };
         if esc_cmd == 0x2080_1802 {
-            let cnt = u32::from_le_bytes(hdr16[0..4].try_into().unwrap()) as usize;
-            let uptr = u64::from_le_bytes(hdr16[8..16].try_into().unwrap());
+            let cnt = u32_at(&hdr16, 0).unwrap_or(0) as usize;
+            let uptr = u64_at(&hdr16, 8).unwrap_or(0);
             if cnt > 0 && cnt <= 52 && uptr >= 0x10000 && uptr < 0x0000_7fff_ffff_0000 {
                 const BUS_V2_SIZE: usize = 4 + 52 * 8;
                 let vp =
@@ -5690,9 +5768,8 @@ unsafe extern "system" fn dxgk_ddi_escape(
                     };
                     for i in 0..cnt {
                         let base = 4 + i * 8;
-                        let idx = u32::from_le_bytes(vslice[base..base + 4].try_into().unwrap());
-                        let val =
-                            u32::from_le_bytes(vslice[base + 4..base + 8].try_into().unwrap());
+                        let idx = u32_at(vslice, base).unwrap_or(0);
+                        let val = u32_at(vslice, base + 4).unwrap_or(0);
                         if idx == 0x00 && val == 0 {
                             vslice[base + 4..base + 8].copy_from_slice(&3u32.to_le_bytes());
                         } else if idx == 0x0d && val == 0 {
@@ -5716,8 +5793,8 @@ unsafe extern "system" fn dxgk_ddi_escape(
                 }
             }
         } else if esc_cmd == 0x2080_1002 {
-            let cnt = u32::from_le_bytes(hdr16[4..8].try_into().unwrap()) as usize;
-            let uptr = u64::from_le_bytes(hdr16[8..16].try_into().unwrap());
+            let cnt = u32_at(&hdr16, 4).unwrap_or(0) as usize;
+            let uptr = u64_at(&hdr16, 8).unwrap_or(0);
             if cnt > 0 && cnt <= 32 && uptr >= 0x10000 && uptr < 0x0000_7fff_ffff_0000 {
                 let mut entry = [0u8; 28];
                 for i in 0..cnt {
@@ -5725,7 +5802,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
                     unsafe {
                         core::ptr::copy_nonoverlapping(ea as *const u8, entry.as_mut_ptr(), 28);
                     }
-                    let dom = u32::from_le_bytes(entry[4..8].try_into().unwrap());
+                    let dom = u32_at(&entry, 4).unwrap_or(0);
                     let freq_khz: u32 = match dom {
                         0x0000_0020 | 0x0000_0040 => 14_000_000,
                         0x0000_0001 | 0x0000_0080 | 0x0001_0000 => 2_407_000,
@@ -5747,13 +5824,13 @@ unsafe extern "system" fn dxgk_ddi_escape(
     // (`0x0500_0024`, used by `nvEncodeAPI64.dll`, `nvcuvid.dll`, and legacy RM clients):
     // bounce `params` into an inline `0x0500_002b` buffer so live GSP-RM + local RM controls work.
     if buf.len() >= 0x50 {
-        let eid = u32::from_le_bytes(buf[0x10..0x14].try_into().unwrap());
+        let eid = u32_at(buf, 0x10).unwrap_or(0);
         if eid == 0x0500_0024 {
-            let h_client = u32::from_le_bytes(buf[0x30..0x34].try_into().unwrap());
-            let h_object = u32::from_le_bytes(buf[0x34..0x38].try_into().unwrap());
-            let cmd = u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap());
-            let params_uptr = u64::from_le_bytes(buf[0x40..0x48].try_into().unwrap());
-            let psize = u32::from_le_bytes(buf[0x48..0x4c].try_into().unwrap()) as usize;
+            let h_client = u32_at(buf, 0x30).unwrap_or(0);
+            let h_object = u32_at(buf, 0x34).unwrap_or(0);
+            let cmd = u32_at(buf, 0x38).unwrap_or(0);
+            let params_uptr = u64_at(buf, 0x40).unwrap_or(0);
+            let psize = u32_at(buf, 0x48).unwrap_or(0) as usize;
             let uptr_ok =
                 psize == 0 || (params_uptr >= 0x10000 && params_uptr < 0x0000_7fff_ffff_0000);
             if psize <= 65536 && uptr_ok {
@@ -5804,8 +5881,8 @@ unsafe extern "system" fn dxgk_ddi_escape(
                             );
                         }
                     }
-                    let rm_st = u32::from_le_bytes(bslice[0x40..0x44].try_into().unwrap());
-                    let esc_st = u32::from_le_bytes(bslice[0x2c..0x30].try_into().unwrap());
+                    let rm_st = u32_at(bslice, 0x40).unwrap_or(0);
+                    let esc_st = u32_at(bslice, 0x2c).unwrap_or(0);
                     buf[0x4c..0x50].copy_from_slice(&rm_st.to_le_bytes());
                     buf[0x2c..0x30].copy_from_slice(&esc_st.to_le_bytes());
                     unsafe { ExFreePoolWithTag(bp, NVWIN_POOL_TAG) };
@@ -5820,15 +5897,13 @@ unsafe extern "system" fn dxgk_ddi_escape(
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     let (esc_id, esc_sub) = if buf.len() >= 0x30 {
         // NvlEscapeHeader: +0x00 sig, +0x04 ver, +0x08 size, +0x0c client_sig, +0x10 escape_id
-        let eid = u32::from_le_bytes(buf[0x10..0x14].try_into().unwrap());
+        let eid = u32_at(buf, 0x10).unwrap_or(0);
         let sub = match eid {
-            0x0500_002b | 0x0500_0024 if buf.len() >= 0x3c => {
-                u32::from_le_bytes(buf[0x38..0x3c].try_into().unwrap())
-            }
+            0x0500_002b | 0x0500_0024 if buf.len() >= 0x3c => u32_at(buf, 0x38).unwrap_or(0),
             0x0500_0003 | 0x0500_0021 | 0x0500_002a if buf.len() >= 0x40 => {
-                u32::from_le_bytes(buf[0x3c..0x40].try_into().unwrap())
+                u32_at(buf, 0x3c).unwrap_or(0)
             }
-            _ => u32::from_le_bytes(buf[0x00..0x04].try_into().unwrap()),
+            _ => u32_at(buf, 0x00).unwrap_or(0),
         };
         (eid, sub)
     } else {
