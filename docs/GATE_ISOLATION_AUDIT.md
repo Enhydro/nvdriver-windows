@@ -16,6 +16,7 @@ depth 4 — this check arms itself when such a branch lands.
 Gate file: `kernel-wddm/src/gsp_session/ampere.rs`. Gate-4a present: false (0 candidate selector(s)).
 Dominance: alloc-by-gate<2 = true, kick-by-gate<3 = true.
 Safety: hw_gate-before-mutation = true, legacy gate 9 closed = true, separate deny-only G5 selector = true.
+Gate-5 surface present: true; selector reads confined to exact-token parsers (see below); deny-dispatch forbidden reachable: none.
 
 Totals: 0 violations (0 baselined, 0 new, 0 stale baseline entries).
 
@@ -26,3 +27,8 @@ Totals: 0 violations (0 baselined, 0 new, 0 stale baseline entries).
 ## Gate-4a candidates
 
 - none present in the current tree (check arms itself when 4a lands)
+
+## Gate-5 selector reads
+
+- line 45: `nvwin_evo_gate.txt` read in `evo_gate` (parser: `evo_gate`)
+- line 73: `nvwin_g5_stage.txt` read in `gate5_selector` (parser: `gate5_selector`)
