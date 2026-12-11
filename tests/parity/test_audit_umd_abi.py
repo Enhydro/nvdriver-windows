@@ -50,7 +50,7 @@ def make_tree(
         '[package]\nname = "nvdriver-umd"\nversion = "0.1.0"\nedition = "2024"\n\n'
         f'[lib]\nname = "{lib_name}"\ncrate-type = {crate_types}\n\n'
         '[features]\ndefault = []\nwarp-delegate = []\n\n'
-        '[workspace]\n\n[profile.release]\npanic = "abort"\n',
+        '[workspace]\n\n[profile.release]\npanic = "unwind"\n',
     )
     write_file(
         root,
@@ -193,7 +193,7 @@ class RealRepoAndCliTests(unittest.TestCase):
             {
                 "manifest_lib_name_cdylib",
                 "manifest_warp_delegate_feature",
-                "manifest_release_panic_abort",
+                "manifest_release_panic_unwind",
                 "manifest_zero_external_deps",
                 "export_open_adapter10_2",
                 "abi_device_funcs_size_and_slots",

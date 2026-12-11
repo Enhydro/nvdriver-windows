@@ -8,7 +8,7 @@ Result: **PASS**
 |---|---|---|
 | `manifest_lib_name_cdylib` | PASS | lib.name='nvdriver_umd64' crate-type=['cdylib', 'rlib'] |
 | `manifest_warp_delegate_feature` | PASS | features=['default', 'warp-delegate'] |
-| `manifest_release_panic_abort` | PASS | profile.release.panic='abort' |
+| `manifest_release_panic_unwind` | PASS | profile.release.panic=None |
 | `manifest_zero_external_deps` | PASS | zero external dependencies |
 | `export_open_adapter10_2` | PASS | found=True line=38 no_mangle=True extern_system=True |
 | `abi_device_funcs_size_and_slots` | PASS | slots=150 (expected 150) size_assertion={'struct': 'D3D11DdiDeviceFuncs', 'line': 571, 'size': '0x4b0'} |

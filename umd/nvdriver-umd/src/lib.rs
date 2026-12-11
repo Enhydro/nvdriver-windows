@@ -178,4 +178,16 @@ mod tests {
         unsafe { device::destroy_device(device_handle) };
         unsafe { functions.pfnCloseAdapter.unwrap()(args.hAdapter) };
     }
+
+    #[test]
+    fn panic_guards_actually_catch() {
+        // Regression guard for the panic=unwind profile: FFI entry
+        // points wrap their bodies in catch_unwind and return E_FAIL
+        // on Err. Under panic = "abort" this probe would abort the
+        // test binary instead of being observed as Err here.
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            panic!("injected probe panic");
+        }));
+        assert!(caught.is_err());
+    }
 }

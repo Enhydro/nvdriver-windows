@@ -13,10 +13,12 @@ warp-delegate = []
 
 [workspace]
 
+# Panic stays unwind (the Rust default) in both profiles: every FFI
+# entry point is wrapped in catch_unwind, which is inert under
+# panic = "abort" (a panic would abort the host process - dwm.exe /
+# explorer.exe - instead of returning E_FAIL).
 [profile.dev]
-panic = "abort"
 
 [profile.release]
-panic = "abort"
 lto = true
 codegen-units = 1

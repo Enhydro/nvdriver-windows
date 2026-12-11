@@ -5,7 +5,7 @@ Checks (exit 0 only when all pass):
 
 - ``umd/nvdriver-umd/Cargo.toml``: ``lib.name == "nvdriver_umd64"``,
   ``"cdylib"`` in ``lib.crate-type``, ``warp-delegate`` feature
-  declared, ``profile.release.panic == "abort"``, zero external
+  declared, ``profile.release.panic`` unwind/absent (catch_unwind guards), zero external
   dependencies (same rules as `check_zero_external_deps.py`).
 - ``src/lib.rs``: ``OpenAdapter10_2`` exported with ``no_mangle``
   and ``extern "system"``.
@@ -202,7 +202,7 @@ def audit_umd_abi(root: Optional[Path] = None) -> Dict[str, object]:
         for name in (
             "manifest_lib_name_cdylib",
             "manifest_warp_delegate_feature",
-            "manifest_release_panic_abort",
+            "manifest_release_panic_unwind",
             "manifest_zero_external_deps",
         ):
             record(_entry(name, False, manifest_error))
@@ -226,7 +226,7 @@ def audit_umd_abi(root: Optional[Path] = None) -> Dict[str, object]:
         release = profile.get("release", {}) if isinstance(profile, dict) else {}
         panic = release.get("panic") if isinstance(release, dict) else None
         record(_entry(
-            "manifest_release_panic_abort", panic == "abort",
+            "manifest_release_panic_unwind", panic in (None, "unwind"),
             f"profile.release.panic={panic!r}",
         ))
         dep_errors = validate_manifest_data(
