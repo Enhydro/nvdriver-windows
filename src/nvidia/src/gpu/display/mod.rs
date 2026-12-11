@@ -21,6 +21,7 @@ pub mod evo_ring;
 pub mod evo_update_sequence;
 pub mod evo_window;
 pub mod first_modeset_model;
+pub mod gate5_journal;
 pub mod gate5_rm_sequence_model;
 pub mod gate5_rollback_model;
 pub mod hdcp;
