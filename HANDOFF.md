@@ -5,6 +5,7 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 ## 0a183. PREFLIGHT RETRY AUTHORIZED — VM reopen requested again (2026-12-11 11:20 EST)
 
 - The user repeated the instruction to start both VMs after the 0a182 preflight stopped on `previous_boot_clean_shutdown`. No VM or GPU action has occurred. Run a fresh `tools/vfio/preflight_host_safety.sh`; add `--acknowledge-crash` only if its current launch counter requires it. Launch the debugger first and target second only if the fresh preflight passes all checks; otherwise stop and report. Keep the target on the installed 0a179 image (`e71e709d…`), current disks/firmware state, gate and kick absent; no guest restart, QEMU reset, host reset, or deployment.
+- **Fresh preflight `[HOST]` (11:20 EST):** `timeout 60s tools/vfio/preflight_host_safety.sh --acknowledge-crash` **PASS**; acknowledgment was used because the prior preflight explicitly stated the next launch this boot requires it. Both GPU functions are present and bound to `vfio-pci` in IOMMU group 16; PCIe x16 at 16.0 GT/s; AER correctable/nonfatal/fatal counters all zero; opt-in flag present. Previous boot remains recorded as abrupt (last journal timestamp 05:12:02 EST). Approved launch sequence remains debugger first, KD `g`, target second.
 
 ## 0a182. PLANNED VM REOPEN — debugger then target (2026-12-11 11:16 EST)
 
