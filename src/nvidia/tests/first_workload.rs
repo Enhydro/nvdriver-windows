@@ -10,9 +10,15 @@ use nv_win_core::gpu::first_workload_model::{
     run_tdr_path, run_workload, WorkloadBuffers, WorkloadOutcome, WorkloadStage,
 };
 
+fn boxed_buffers() -> Box<WorkloadBuffers> {
+    // ~530 KiB fixture: heap-allocate so the 2 MiB default test-thread
+    // stacks never overflow; the driver model itself stays heap-free.
+    Box::new(WorkloadBuffers::new())
+}
+
 #[test]
 fn happy_path_completes_with_expected_digests() {
-    let mut buf = WorkloadBuffers::new();
+    let mut buf = boxed_buffers();
     match run_workload(&mut buf, None).unwrap() {
         WorkloadOutcome::Completed(rep) => {
             assert_eq!(rep.stage_count, WorkloadStage::ORDER.len());
@@ -37,7 +43,7 @@ fn happy_path_completes_with_expected_digests() {
 #[test]
 fn fault_at_every_stage_rolls_back_in_reverse_order() {
     for (k, stage) in WorkloadStage::ORDER.iter().copied().enumerate() {
-        let mut buf = WorkloadBuffers::new();
+        let mut buf = boxed_buffers();
         match run_workload(&mut buf, Some(stage)).unwrap() {
             WorkloadOutcome::FaultRolledBack {
                 stage: got,
@@ -61,8 +67,8 @@ fn fault_at_every_stage_rolls_back_in_reverse_order() {
 
 #[test]
 fn two_runs_are_byte_identical() {
-    let mut a = WorkloadBuffers::new();
-    let mut b = WorkloadBuffers::new();
+    let mut a = boxed_buffers();
+    let mut b = boxed_buffers();
     let ra = run_workload(&mut a, None).unwrap();
     let rb = run_workload(&mut b, None).unwrap();
     assert_eq!(ra, rb);
@@ -70,7 +76,7 @@ fn two_runs_are_byte_identical() {
 
 #[test]
 fn tdr_path_recovers_and_roundtrips_power() {
-    let mut buf = WorkloadBuffers::new();
+    let mut buf = boxed_buffers();
     let rep = run_tdr_path(&mut buf).unwrap();
     assert!(rep.hung_detected);
     assert!(rep.tdr_steps >= 8);

@@ -32,6 +32,7 @@ mod tests;
 use super::channel_alloc_model::{
     ChannelBringupPlan, ChannelReplyState, MemRole, AMPERE_A, AMPERE_COMPUTE_A, AMPERE_DMA_COPY_A,
 };
+use super::chip_arch::ArchFamily;
 use super::gmmu_ga10x::TlbInvalidateRequest;
 use super::submit_model::{
     encode_dma_header, ContextRingModel, DmaHeader, FenceWidth, SubmitError, SubmitPlan,
@@ -79,6 +80,80 @@ pub const HOST_ENGINE_ID_SW: u8 = 0x1f; // NVC56F_SET_OBJECT_ENGINE_SW (clc56f.h
 pub const MAX_CE_METHOD_BURST: usize = 16;
 
 // ---------------------------------------------------------------------------
+// Per-Architecture Engine Class IDs (verified open class headers)
+// ---------------------------------------------------------------------------
+//
+// Method offsets are identical across every generation below (copy:
+// `SET_SEMAPHORE_{A,B,PAYLOAD} 0x240/0x244/0x248`, `LAUNCH_DMA 0x300`,
+// `OFFSET_IN_UPPER 0x400`, `LINE_LENGTH_IN 0x418`; compute: `NO_OPERATION`
+// `0x100`, `WAIT_FOR_IDLE` `0x110`; 3D: `SET_OBJECT` `0x0000`,
+// `NO_OPERATION` `0x0100`, `WAIT_FOR_IDLE` `0x0110`,
+// `INVALIDATE_SHADER_CACHES_NO_WFI` `0x0da4`). Only the class IDs differ,
+// so one shared method builder set serves all generations with the class
+// ID as a parameter.
+pub const MAXWELL_DMA_COPY_A: u32 = 0xB0B5; // clb0b5.h:33
+pub const MAXWELL_COMPUTE_A: u32 = 0xB0C0; // clb0c0.h:32
+pub const MAXWELL_A: u32 = 0xB097; // clb097.h:32
+pub const PASCAL_DMA_COPY_A: u32 = 0xC0B5; // clc0b5.h:33
+pub const PASCAL_COMPUTE_A: u32 = 0xC0C0; // clc0c0.h:32
+pub const PASCAL_A: u32 = 0xC097; // clc097.h:32
+pub const VOLTA_DMA_COPY_A: u32 = 0xC3B5; // clc3b5.h:33
+pub const VOLTA_COMPUTE_A: u32 = 0xC3C0; // clc3c0.h:32
+pub const VOLTA_A: u32 = 0xC397; // clc397.h:32
+pub const TURING_DMA_COPY_A: u32 = 0xC5B5; // clc5b5.h:33
+pub const TURING_COMPUTE_A: u32 = 0xC5C0; // clc5c0.h:32
+pub const TURING_A: u32 = 0xC597; // clc597.h:32
+
+/// Engine class triple for one architecture generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineClasses {
+    pub copy: u16,
+    pub compute: u16,
+    pub graphics: u16,
+}
+
+impl EngineClasses {
+    pub const fn ampere() -> Self {
+        Self {
+            copy: AMPERE_DMA_COPY_A as u16,
+            compute: AMPERE_COMPUTE_A as u16,
+            graphics: AMPERE_A as u16,
+        }
+    }
+}
+
+/// Resolve the engine class triple for an architecture.
+///
+/// Fails closed for generations whose class IDs are not verified from open
+/// headers (Ada and newer are UNVERIFIED).
+pub const fn engine_classes_for_arch(family: ArchFamily) -> Result<EngineClasses, PushError> {
+    match family {
+        ArchFamily::Maxwell1 | ArchFamily::Maxwell2 => Ok(EngineClasses {
+            copy: MAXWELL_DMA_COPY_A as u16,
+            compute: MAXWELL_COMPUTE_A as u16,
+            graphics: MAXWELL_A as u16,
+        }),
+        ArchFamily::Pascal => Ok(EngineClasses {
+            copy: PASCAL_DMA_COPY_A as u16,
+            compute: PASCAL_COMPUTE_A as u16,
+            graphics: PASCAL_A as u16,
+        }),
+        ArchFamily::Volta => Ok(EngineClasses {
+            copy: VOLTA_DMA_COPY_A as u16,
+            compute: VOLTA_COMPUTE_A as u16,
+            graphics: VOLTA_A as u16,
+        }),
+        ArchFamily::Turing => Ok(EngineClasses {
+            copy: TURING_DMA_COPY_A as u16,
+            compute: TURING_COMPUTE_A as u16,
+            graphics: TURING_A as u16,
+        }),
+        ArchFamily::Ampere => Ok(EngineClasses::ampere()),
+        _ => Err(PushError::UnsupportedArch),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Error Type
 // ---------------------------------------------------------------------------
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +167,7 @@ pub enum PushError {
     ImmediateOverflow,
     InvalidArgument,
     AddressOutOfRange,
+    UnsupportedArch,
     SubmitFailed(SubmitError),
 }
 
@@ -436,12 +512,35 @@ pub fn emit_paging_plan_pushbuffer(
     plan: &PagingPlan,
     tail_fence: Option<&FenceReleaseParams>,
 ) -> Result<PagingPushStats, PushError> {
+    emit_paging_plan_pushbuffer_arch(
+        w,
+        ce_subchannel,
+        host_subchannel,
+        bind_ce_object,
+        AMPERE_DMA_COPY_A as u16,
+        plan,
+        tail_fence,
+    )
+}
+
+/// Arch-parameterized `emit_paging_plan_pushbuffer`: identical method offsets
+/// (verified equal across `x0B5`/`xC0B5`/`xC3B5`/`xC5B5`/`xC6B5`), with the
+/// caller-supplied Copy Engine class bound on `SET_OBJECT`.
+pub fn emit_paging_plan_pushbuffer_arch(
+    w: &mut MethodStreamWriter<'_>,
+    ce_subchannel: u8,
+    host_subchannel: u8,
+    bind_ce_object: bool,
+    copy_class: u16,
+    plan: &PagingPlan,
+    tail_fence: Option<&FenceReleaseParams>,
+) -> Result<PagingPushStats, PushError> {
     let start_words = w.words_written();
     let mut ce_launches = 0usize;
     let mut tlb_invalidates = 0usize;
 
     if bind_ce_object {
-        w.emit_set_object(ce_subchannel, AMPERE_DMA_COPY_A as u16, 0)?;
+        w.emit_set_object(ce_subchannel, copy_class, 0)?;
     }
 
     for step in plan.as_slice() {
@@ -510,9 +609,29 @@ pub fn emit_compute_nop_sync(
     bind_object: bool,
     tail_fence: Option<&FenceReleaseParams>,
 ) -> Result<usize, PushError> {
+    emit_compute_nop_sync_arch(
+        w,
+        compute_subchannel,
+        host_subchannel,
+        bind_object,
+        AMPERE_COMPUTE_A as u16,
+        tail_fence,
+    )
+}
+
+/// Arch-parameterized `emit_compute_nop_sync` (`NO_OPERATION`/`WAIT_FOR_IDLE`
+/// offsets verified equal across `x0C0`/`xC3C0`/`xC5C0`/`xC6C0`).
+pub fn emit_compute_nop_sync_arch(
+    w: &mut MethodStreamWriter<'_>,
+    compute_subchannel: u8,
+    host_subchannel: u8,
+    bind_object: bool,
+    compute_class: u16,
+    tail_fence: Option<&FenceReleaseParams>,
+) -> Result<usize, PushError> {
     let start = w.words_written();
     if bind_object {
-        w.emit_set_object(compute_subchannel, AMPERE_COMPUTE_A as u16, 0)?;
+        w.emit_set_object(compute_subchannel, compute_class, 0)?;
     }
     w.emit_immd(compute_subchannel, NVC6C0_NO_OPERATION, 0)?;
     w.emit_immd(compute_subchannel, NVC6C0_WAIT_FOR_IDLE, 0)?;
@@ -531,6 +650,26 @@ pub fn emit_compute_pcas_dispatch(
     desc: &ComputePcasDispatchDesc<'_>,
     tail_fence: Option<&FenceReleaseParams>,
 ) -> Result<usize, PushError> {
+    emit_compute_pcas_dispatch_arch(
+        w,
+        compute_subchannel,
+        host_subchannel,
+        AMPERE_COMPUTE_A as u16,
+        desc,
+        tail_fence,
+    )
+}
+
+/// Arch-parameterized `emit_compute_pcas_dispatch` (PCAS/QMD offsets verified
+/// equal across `xC0`/`xC3C0`/`xC5C0`/`xC6C0`; inline QMD payload stays opaque).
+pub fn emit_compute_pcas_dispatch_arch(
+    w: &mut MethodStreamWriter<'_>,
+    compute_subchannel: u8,
+    host_subchannel: u8,
+    compute_class: u16,
+    desc: &ComputePcasDispatchDesc<'_>,
+    tail_fence: Option<&FenceReleaseParams>,
+) -> Result<usize, PushError> {
     if (desc.qmd_gpu_va & 0xff) != 0 {
         return Err(PushError::BadAlignment);
     }
@@ -545,7 +684,7 @@ pub fn emit_compute_pcas_dispatch(
 
     let start = w.words_written();
     if desc.bind_object {
-        w.emit_set_object(compute_subchannel, AMPERE_COMPUTE_A as u16, 0)?;
+        w.emit_set_object(compute_subchannel, compute_class, 0)?;
     }
 
     if let Some(qmd_words) = desc.inline_qmd_words {
@@ -618,9 +757,30 @@ pub fn emit_graphics_sync(
     desc: &GraphicsSyncDesc,
     tail_fence: Option<&FenceReleaseParams>,
 ) -> Result<usize, PushError> {
+    emit_graphics_sync_arch(
+        w,
+        gr_subchannel,
+        host_subchannel,
+        AMPERE_A as u16,
+        desc,
+        tail_fence,
+    )
+}
+
+/// Arch-parameterized `emit_graphics_sync` (sync/invalidate offsets verified
+/// equal across `x097`/`x397`/`x597`/`x697`: `0x0000`/`0x0100`/`0x0110`/
+/// `0x0da4`/`0x1288`).
+pub fn emit_graphics_sync_arch(
+    w: &mut MethodStreamWriter<'_>,
+    gr_subchannel: u8,
+    host_subchannel: u8,
+    graphics_class: u16,
+    desc: &GraphicsSyncDesc,
+    tail_fence: Option<&FenceReleaseParams>,
+) -> Result<usize, PushError> {
     let start = w.words_written();
     if desc.bind_object {
-        w.emit_set_object(gr_subchannel, AMPERE_A as u16, 0)?;
+        w.emit_set_object(gr_subchannel, graphics_class, 0)?;
     }
 
     let mut shader_inv = 0u32;

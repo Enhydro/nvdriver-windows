@@ -377,3 +377,116 @@ fn test_integration_seam_work_item_to_ring() {
         .iter()
         .any(|w| matches!(w, RingWrite::UserdGpPut { reg_offset, .. } if *reg_offset == USERD_GP_PUT_OFFSET)));
 }
+
+#[test]
+fn test_arch_engine_class_table_matches_open_headers() {
+    use crate::gpu::chip_arch::ArchFamily;
+    // Exact IDs from the open class headers (clb0b5/clb0c0/clb097 :32-33,
+    // clc0b5/clc0c0/clc097 :32-33, clc3b5/clc3c0/clc397 :32-33,
+    // clc5b5/clc5c0/clc597 :32-33).
+    let maxwell = engine_classes_for_arch(ArchFamily::Maxwell2).unwrap();
+    assert_eq!(
+        maxwell,
+        EngineClasses {
+            copy: 0xB0B5,
+            compute: 0xB0C0,
+            graphics: 0xB097,
+        }
+    );
+    let pascal = engine_classes_for_arch(ArchFamily::Pascal).unwrap();
+    assert_eq!(
+        pascal,
+        EngineClasses {
+            copy: 0xC0B5,
+            compute: 0xC0C0,
+            graphics: 0xC097,
+        }
+    );
+    let volta = engine_classes_for_arch(ArchFamily::Volta).unwrap();
+    assert_eq!(
+        volta,
+        EngineClasses {
+            copy: 0xC3B5,
+            compute: 0xC3C0,
+            graphics: 0xC397,
+        }
+    );
+    let turing = engine_classes_for_arch(ArchFamily::Turing).unwrap();
+    assert_eq!(
+        turing,
+        EngineClasses {
+            copy: 0xC5B5,
+            compute: 0xC5C0,
+            graphics: 0xC597,
+        }
+    );
+    assert_eq!(
+        engine_classes_for_arch(ArchFamily::Ampere).unwrap(),
+        EngineClasses::ampere()
+    );
+    // Unverified generations fail closed (Ada and newer have no open
+    // class-ID evidence in the inspected headers).
+    assert_eq!(
+        engine_classes_for_arch(ArchFamily::Ada),
+        Err(PushError::UnsupportedArch)
+    );
+    assert_eq!(
+        engine_classes_for_arch(ArchFamily::Blackwell1),
+        Err(PushError::UnsupportedArch)
+    );
+}
+
+#[test]
+fn test_arch_emitters_match_ampere_wrappers() {
+    // Same streams, only the SET_OBJECT class word differs.
+    let mut a_words = [0u32; 32];
+    let mut b_words = [0u32; 32];
+    let a_n = {
+        let mut pw = MethodStreamWriter::new(&mut a_words);
+        emit_compute_nop_sync(&mut pw, 1, 0, true, None).unwrap();
+        pw.words_written()
+    };
+    let b_n = {
+        let mut pw = MethodStreamWriter::new(&mut b_words);
+        emit_compute_nop_sync_arch(&mut pw, 1, 0, true, 0xC6C0, None).unwrap();
+        pw.words_written()
+    };
+    assert_eq!(a_n, b_n);
+    assert_eq!(&a_words[..a_n], &b_words[..b_n]);
+    // The arch class lands in the SET_OBJECT class word; the rest of the
+    // stream is offset-identical across generations.
+    let mut c_words = [0u32; 32];
+    let c_n = {
+        let mut pw = MethodStreamWriter::new(&mut c_words);
+        emit_compute_nop_sync_arch(&mut pw, 1, 0, true, 0xC0C0, None).unwrap();
+        pw.words_written()
+    };
+    assert_eq!(c_n, a_n);
+    assert_eq!(c_words[1], 0xC0C0);
+    assert_eq!(&c_words[2..c_n], &a_words[2..a_n]);
+
+    let mut g_a = [0u32; 32];
+    let mut g_b = [0u32; 32];
+    let desc = GraphicsSyncDesc::minimal_nop_wfi(true);
+    let ga_n = {
+        let mut pw = MethodStreamWriter::new(&mut g_a);
+        emit_graphics_sync(&mut pw, 2, 0, &desc, None).unwrap();
+        pw.words_written()
+    };
+    let gb_n = {
+        let mut pw = MethodStreamWriter::new(&mut g_b);
+        emit_graphics_sync_arch(&mut pw, 2, 0, 0xC697, &desc, None).unwrap();
+        pw.words_written()
+    };
+    assert_eq!(ga_n, gb_n);
+    assert_eq!(&g_a[..ga_n], &g_b[..gb_n]);
+    let mut g_c = [0u32; 32];
+    let gc_n = {
+        let mut pw = MethodStreamWriter::new(&mut g_c);
+        emit_graphics_sync_arch(&mut pw, 2, 0, 0xC097, &desc, None).unwrap();
+        pw.words_written()
+    };
+    assert_eq!(gc_n, ga_n);
+    assert_eq!(g_c[1], 0xC097);
+    assert_eq!(&g_c[2..gc_n], &g_a[2..ga_n]);
+}

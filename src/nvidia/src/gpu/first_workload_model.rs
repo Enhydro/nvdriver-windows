@@ -32,12 +32,14 @@ use super::dma_sg_iommu_model::{
     DmaMask, ScatterGatherList, MAX_COALESCED_SPANS,
 };
 use super::engine_push_model::{
-    emit_compute_nop_sync, emit_graphics_sync, emit_paging_plan_pushbuffer, FenceReleaseParams,
-    GraphicsSyncDesc, MethodStreamWriter,
+    emit_compute_nop_sync, emit_compute_nop_sync_arch, emit_graphics_sync, emit_graphics_sync_arch,
+    emit_paging_plan_pushbuffer, emit_paging_plan_pushbuffer_arch, engine_classes_for_arch,
+    FenceReleaseParams, GraphicsSyncDesc, MethodStreamWriter,
 };
 use super::gmmu_ga10x::{
     EntryWrite, MapAttr, PageSize, PageTableBuilder, PdeAperture, PteAperture, PAGE_SIZE_4K,
 };
+use super::gmmu_v1_model::{Gm107PageTableBuilder, V1MapAttr, V1PageSize, V1_MIN_ARENA_WORDS};
 use super::hw_queue_model::{HwQueueScheduler, PriorityBand};
 use super::irq_demux_model::{classify, IrqRing, IrqSnapshot, IrqWorkEvent};
 use super::power_lifecycle_model::{transition, LifecycleEvent, LifecycleState, LifecycleStep};
@@ -64,6 +66,7 @@ pub const VRAM_BASE_PA: u64 = 0x0;
 pub const SYSMEM_BASE_PA: u64 = 0x1_0000_0000;
 pub const PT_ARENA_BASE_PA: u64 = 0x1_0000_0000;
 pub const STAGING_PT_PA: u64 = 0x1_1000_0000;
+pub const V1_PT_PA: u64 = 0x1_2000_0000;
 pub const RING_VA_BASE: u64 = 0x0001_0000_0000;
 pub const UPLOAD_VA: u64 = 0x0002_0000_0000;
 pub const STAGE_VA: u64 = 0x0003_0000_0000;
@@ -136,6 +139,7 @@ pub enum WorkloadError {
     Dma(DmaError),
     Power(super::power_lifecycle_model::LifecycleError),
     PreGsp(PreGspError),
+    V1(super::gmmu_v1_model::V1Error),
     /// The selected path cannot execute this stage on this architecture
     /// (honest gap, not a failure: see `ArchCapability`).
     UnsupportedPath(WorkloadStage),
@@ -209,6 +213,12 @@ impl From<PreGspError> for WorkloadError {
     }
 }
 
+impl From<super::gmmu_v1_model::V1Error> for WorkloadError {
+    fn from(e: super::gmmu_v1_model::V1Error) -> Self {
+        Self::V1(e)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Caller-owned buffers and deterministic reports
 // ---------------------------------------------------------------------------
@@ -219,6 +229,7 @@ pub struct WorkloadBuffers {
     pub sysmem: [u8; 65536],
     pub pt_arena: [u64; 4096],
     pub staging_pt: [u64; 4096],
+    pub v1_pt_arena: [u64; V1_MIN_ARENA_WORDS],
 }
 
 impl WorkloadBuffers {
@@ -228,6 +239,7 @@ impl WorkloadBuffers {
             sysmem: [0; 65536],
             pt_arena: [0; 4096],
             staging_pt: [0; 4096],
+            v1_pt_arena: [0; V1_MIN_ARENA_WORDS],
         }
     }
 }
@@ -283,6 +295,11 @@ pub struct WorkloadReport {
     pub pre_gsp_steps: usize,
     /// Pre-GSP plan arms a usermode doorbell (Volta/Turing).
     pub pre_gsp_usermode_doorbell: bool,
+    /// Page-table format used for the upload mapping (`Ver1` Maxwell,
+    /// `Ver2` otherwise). `None` when nothing was mapped yet.
+    pub mapped_mmu: Option<MmuFormat>,
+    /// Raw v1 PTE words of the upload mapping (Maxwell path only).
+    pub v1_upload_pte: [u64; 2],
     pub rollback: RollbackReport,
 }
 
@@ -302,6 +319,8 @@ impl WorkloadReport {
             transfer_verified: false,
             pre_gsp_steps: 0,
             pre_gsp_usermode_doorbell: false,
+            mapped_mmu: None,
+            v1_upload_pte: [0, 0],
             rollback: RollbackReport::empty(),
         }
     }
@@ -386,9 +405,13 @@ pub const fn arch_capability(arch: ArchFamily) -> ArchCapability {
             | ArchFamily::Blackwell2
             | ArchFamily::Rubin
     );
-    // Only the Ampere GSP path pairs the sim's 0xC6B5 Copy Engine methods
-    // with the arch-correct engine class.
-    let byte_copy_verified = matches!(arch, ArchFamily::Ampere);
+    // A CE byte-copy executes with the arch-correct engine class on the GSP
+    // path (Ampere) and on Ver2 pre-GSP paths (Pascal/Volta/Turing, whose
+    // 0xC0B5/0xC3B5/0xC5B5 methods the sim dispatches identically).
+    let byte_copy_verified = matches!(
+        arch,
+        ArchFamily::Ampere | ArchFamily::Pascal | ArchFamily::Volta | ArchFamily::Turing
+    );
     ArchCapability {
         arch,
         pre_gsp_supported,
@@ -396,6 +419,20 @@ pub const fn arch_capability(arch: ArchFamily) -> ArchCapability {
         gmmu_exec_supported,
         gsp_viable,
         byte_copy_verified,
+    }
+}
+
+/// GPU virtual-address width for an architecture, from open nouveau VMM page
+/// tables: Maxwell v1 `13+15+12` (`vmmgf100.c:153-157`), Pascal/Volta/Turing
+/// v2 47-bit top entry (`vmmgp100.c:603`, `vmmgv100.c:72`, `vmmtu102.c:62`),
+/// Ampere v2 49-bit (`uvm_ampere_mmu.c:27-31`). `None` where no open source
+/// pins the width (fail closed).
+pub const fn gpu_va_bits_for_arch(arch: ArchFamily) -> Option<u8> {
+    match arch {
+        ArchFamily::Maxwell1 | ArchFamily::Maxwell2 => Some(40),
+        ArchFamily::Pascal | ArchFamily::Volta | ArchFamily::Turing => Some(47),
+        ArchFamily::Ampere => Some(49),
+        _ => None,
     }
 }
 
@@ -497,6 +534,8 @@ struct Run<'x> {
     chid: u16,
     use_gsp: bool,
     pre_gsp_profile: Option<PreGspProfile>,
+    v1: Gm107PageTableBuilder<'x>,
+    v1_mapped: bool,
     staging: PageTableBuilder<'x>,
     staging_spans: [CoalescedSpan; MAX_COALESCED_SPANS],
     staging_span_count: usize,
@@ -546,10 +585,25 @@ impl<'x> Run<'x> {
                     }; 64];
                     for k in (0..self.mapped_len).rev() {
                         if let Some((va, size, ps)) = self.mapped.get(k).copied() {
-                            let _ = self.sim.unmap_va(va, size, ps, &mut w);
+                            if size > 0 {
+                                let _ = self.sim.unmap_va(va, size, ps, &mut w);
+                            }
                         }
                     }
                     self.mapped_len = 0;
+                    if self.v1_mapped {
+                        let mut vw = [EntryWrite {
+                            offset: 0,
+                            value: 0,
+                        }; 64];
+                        let _ = self.v1.unmap_range(
+                            UPLOAD_VA,
+                            UPLOAD_BYTES,
+                            super::gmmu_v1_model::V1PageSize::K4,
+                            &mut vw,
+                        );
+                        self.v1_mapped = false;
+                    }
                 }
                 WorkloadStage::ChannelBringup => {
                     if self.channel_live {
@@ -677,6 +731,8 @@ fn run_with_path(
         chid: 0,
         use_gsp: true,
         pre_gsp_profile: None,
+        v1: Gm107PageTableBuilder::new(&mut buf.v1_pt_arena, V1_PT_PA)?,
+        v1_mapped: false,
         staging: PageTableBuilder::new(
             &mut buf.staging_pt,
             STAGING_PT_PA,
@@ -733,6 +789,29 @@ fn pin_graphics_encoding(report: &mut WorkloadReport) -> Result<(), WorkloadErro
             &mut gw,
             2,
             0,
+            &GraphicsSyncDesc::minimal_nop_wfi(true),
+            None,
+        )?
+    };
+    report.graphics_words = graphics_words;
+    if graphics_words == 0 {
+        return Err(WorkloadError::ByteMismatch);
+    }
+    Ok(())
+}
+
+fn pin_graphics_encoding_arch(
+    report: &mut WorkloadReport,
+    graphics_class: u16,
+) -> Result<(), WorkloadError> {
+    let mut g_words = [0u32; 32];
+    let graphics_words = {
+        let mut gw = MethodStreamWriter::new(&mut g_words);
+        emit_graphics_sync_arch(
+            &mut gw,
+            2,
+            0,
+            graphics_class,
             &GraphicsSyncDesc::minimal_nop_wfi(true),
             None,
         )?
@@ -893,14 +972,17 @@ fn run_workload_inner(
 
     // -- Stage 3: GMMU maps (ring + upload) ---------------------------------
     check_fault(fault_at, WorkloadStage::GmmuMap)?;
-    // No MMU-v1 page-table builder exists in the repo: Maxwell fails closed
-    // here (honest gap, pinned by the matrix test).
-    if let Some(profile) = run.pre_gsp_profile {
-        if profile.mmu_format() != MmuFormat::Ver2 {
-            return Err(WorkloadError::UnsupportedPath(WorkloadStage::GmmuMap));
-        }
-    }
     {
+        if let FirmwarePath::PreGsp { arch } = path {
+            // Encode the open-source VA-width distinction: pre-Ampere v2
+            // maps must fit 47 bits (`vmmgp100.c:603`), v1 maps 40 bits.
+            if let Some(bits) = gpu_va_bits_for_arch(arch) {
+                let limit = 1u64 << bits;
+                if UPLOAD_VA >= limit || RING_VA_BASE >= limit {
+                    return Err(WorkloadError::ByteMismatch);
+                }
+            }
+        }
         // Ring VAs come from the GSP-RM plan on the GSP path and from the
         // manual ring layout on the pre-GSP path (no RM plan exists there).
         let (gpfifo_va, pb_va, sem_va) = match path {
@@ -946,13 +1028,60 @@ fn run_workload_inner(
             vram_attr,
             &mut w,
         )?;
-        run.mapped = [
-            (gpfifo_va, PAGE_SIZE_4K, PageSize::K4),
-            (pb_va, PAGE_SIZE_4K, PageSize::K4),
-            (sem_va, PAGE_SIZE_4K, PageSize::K4),
-            (UPLOAD_VA, UPLOAD_BYTES, PageSize::K4),
-        ];
-        run.mapped_len = 4;
+        // Upload destination: on the GSP path and Ver2 pre-GSP, the sim's
+        // v2 mapping (executed by the Copy Engine); on Ver1 pre-GSP, the
+        // Maxwell v1 mapping (walk-verified here; the sim transport still
+        // covers the ring VAs above).
+        let v1_upload = matches!(path, FirmwarePath::PreGsp { .. })
+            && run
+                .pre_gsp_profile
+                .is_some_and(|p| p.mmu_format() == MmuFormat::Ver1);
+        if v1_upload {
+            let mut vw = [EntryWrite {
+                offset: 0,
+                value: 0,
+            }; 64];
+            let v1_attr = V1MapAttr {
+                aperture: super::gmmu_v1_model::V1PteAperture::Video,
+                page_size: V1PageSize::K4,
+                read_only: false,
+                privileged: false,
+                kind: 0,
+            };
+            run.v1.map_range(
+                UPLOAD_VA,
+                VRAM_BASE_PA + run.upload_offset,
+                UPLOAD_BYTES,
+                v1_attr,
+                &mut vw,
+            )?;
+            let page = run
+                .v1
+                .lookup(UPLOAD_VA)?
+                .ok_or(WorkloadError::ByteMismatch)?;
+            if page.pa != VRAM_BASE_PA + run.upload_offset {
+                return Err(WorkloadError::ByteMismatch);
+            }
+            report.v1_upload_pte = page.pte_raw;
+            report.mapped_mmu = Some(MmuFormat::Ver1);
+            run.v1_mapped = true;
+            run.mapped = [
+                (gpfifo_va, PAGE_SIZE_4K, PageSize::K4),
+                (pb_va, PAGE_SIZE_4K, PageSize::K4),
+                (sem_va, PAGE_SIZE_4K, PageSize::K4),
+                (0, 0, PageSize::K4),
+            ];
+            run.mapped_len = 3;
+        } else {
+            run.mapped = [
+                (gpfifo_va, PAGE_SIZE_4K, PageSize::K4),
+                (pb_va, PAGE_SIZE_4K, PageSize::K4),
+                (sem_va, PAGE_SIZE_4K, PageSize::K4),
+                (UPLOAD_VA, UPLOAD_BYTES, PageSize::K4),
+            ];
+            run.mapped_len = 4;
+            report.mapped_mmu = Some(MmuFormat::Ver2);
+        }
     }
     *done += 1;
 
@@ -1032,23 +1161,101 @@ fn run_workload_inner(
             submit_dma_va = dma_va;
             submit_dma_bytes = (emitted as u32) * 4;
         } else {
-            // Engine-neutral submit: NOP + WFI + host fence release.
-            let mut pb_words = [0u32; 32];
-            let emitted = {
-                let mut pw = MethodStreamWriter::new(&mut pb_words);
-                emit_compute_nop_sync(&mut pw, 1, 0, true, Some(&fence))?;
-                pw.words_written()
+            let arch = match path {
+                FirmwarePath::PreGsp { arch } => arch,
+                FirmwarePath::GspRm => return Err(WorkloadError::ByteMismatch),
             };
-            if emitted == 0 {
-                return Err(WorkloadError::ByteMismatch);
+            let classes = engine_classes_for_arch(arch)?;
+            let ver2 = run
+                .pre_gsp_profile
+                .is_some_and(|p| p.mmu_format() == MmuFormat::Ver2);
+            if ver2 {
+                // Ver2 pre-GSP (Pascal/Volta/Turing): full CE transfer with
+                // the arch-correct engine class (offsets verified identical
+                // across C0B5/C3B5/C5B5/C6B5; VA range guarded to 47 bits in
+                // stage 3).
+                let mut xfer = PagingPlan::empty();
+                run.vidmm.translate_paging_op(
+                    &PagingOpRequest::Transfer {
+                        alloc_id: UPLOAD_ALLOC_ID,
+                        src_segment: SegmentKind::SystemMemory,
+                        src_offset: UPLOAD_SYS_OFF,
+                        dst_segment: SegmentKind::Vram,
+                        dst_offset: run.upload_offset,
+                        size_bytes: UPLOAD_BYTES,
+                    },
+                    None,
+                    &mut xfer,
+                )?;
+                let mut fill = PagingPlan::empty();
+                run.vidmm.translate_paging_op(
+                    &PagingOpRequest::Fill {
+                        alloc_id: UPLOAD_ALLOC_ID,
+                        dst_segment: SegmentKind::Vram,
+                        dst_offset: FILL_VRAM_OFF,
+                        size_bytes: UPLOAD_BYTES,
+                        pattern: FILL_PATTERN,
+                    },
+                    None,
+                    &mut fill,
+                )?;
+                let mut combined = PagingPlan::empty();
+                for s in xfer.as_slice().iter().chain(fill.as_slice().iter()) {
+                    combined.push(*s)?;
+                }
+                let mut pb_words = [0u32; 96];
+                let emitted = {
+                    let mut pw = MethodStreamWriter::new(&mut pb_words);
+                    let stats = emit_paging_plan_pushbuffer_arch(
+                        &mut pw,
+                        1,
+                        0,
+                        true,
+                        classes.copy,
+                        &combined,
+                        Some(&fence),
+                    )?;
+                    if stats.ce_launches != 2 {
+                        return Err(WorkloadError::ByteMismatch);
+                    }
+                    pw.words_written()
+                };
+                let mut c_words = [0u32; 32];
+                let compute_words = {
+                    let mut cw = MethodStreamWriter::new(&mut c_words);
+                    emit_compute_nop_sync_arch(&mut cw, 1, 0, true, classes.compute, None)?
+                };
+                if compute_words == 0 {
+                    return Err(WorkloadError::ByteMismatch);
+                }
+                report.compute_words = compute_words;
+                pin_graphics_encoding_arch(report, classes.graphics)?;
+                let dma_va = pb_gpu_va + 2048;
+                let burst = pb_words.get(..emitted).ok_or(WorkloadError::ByteMismatch)?;
+                run.sim.write_pushbuffer_words(dma_va, burst)?;
+                submit_dma_va = dma_va;
+                submit_dma_bytes = (emitted as u32) * 4;
+            } else {
+                // Ver1 pre-GSP (Maxwell): engine-neutral NOP/WFI/fence
+                // stream bound to the Maxwell compute class; the upload is
+                // covered by the v1 mapping in stage 3, not by execution.
+                let mut pb_words = [0u32; 32];
+                let emitted = {
+                    let mut pw = MethodStreamWriter::new(&mut pb_words);
+                    emit_compute_nop_sync_arch(&mut pw, 1, 0, true, classes.compute, Some(&fence))?;
+                    pw.words_written()
+                };
+                if emitted == 0 {
+                    return Err(WorkloadError::ByteMismatch);
+                }
+                report.compute_words = emitted;
+                pin_graphics_encoding_arch(report, classes.graphics)?;
+                let dma_va = pb_gpu_va + 2048;
+                let burst = pb_words.get(..emitted).ok_or(WorkloadError::ByteMismatch)?;
+                run.sim.write_pushbuffer_words(dma_va, burst)?;
+                submit_dma_va = dma_va;
+                submit_dma_bytes = (emitted as u32) * 4;
             }
-            report.compute_words = emitted;
-            pin_graphics_encoding(report)?;
-            let dma_va = pb_gpu_va + 2048;
-            let burst = pb_words.get(..emitted).ok_or(WorkloadError::ByteMismatch)?;
-            run.sim.write_pushbuffer_words(dma_va, burst)?;
-            submit_dma_va = dma_va;
-            submit_dma_bytes = (emitted as u32) * 4;
         }
     }
     *done += 1;
@@ -1089,9 +1296,14 @@ fn run_workload_inner(
             return Err(WorkloadError::IrqMismatch);
         }
         report.fence_id = FENCE_ID;
-        // Byte-exact copy verification (GSP path only: the pre-GSP submit
-        // carries no arch-specific Copy Engine transfer).
-        if path.is_gsp() {
+        // Byte-exact copy verification: the GSP path, plus pre-GSP paths
+        // whose MMU is v2 (Pascal/Volta/Turing execute the arch-correct CE
+        // transfer). Ver1 pre-GSP carries a NOP stream only.
+        let verify_bytes = path.is_gsp()
+            || run
+                .pre_gsp_profile
+                .is_some_and(|p| p.mmu_format() == MmuFormat::Ver2);
+        if verify_bytes {
             for i in 0..UPLOAD_BYTES {
                 let want = ((i * 7) & 0xff) as u8;
                 let got = run
@@ -1252,6 +1464,19 @@ fn run_workload_inner(
                 .ok_or(WorkloadError::ByteMismatch)?;
             unmap_sg_spans(&mut run.staging, STAGE_VA, spans, &mut w)?;
             run.staging_mapped = false;
+        }
+        if run.v1_mapped {
+            let mut vw = [EntryWrite {
+                offset: 0,
+                value: 0,
+            }; 64];
+            run.v1.unmap_range(
+                UPLOAD_VA,
+                UPLOAD_BYTES,
+                super::gmmu_v1_model::V1PageSize::K4,
+                &mut vw,
+            )?;
+            run.v1_mapped = false;
         }
         {
             let mut w = [EntryWrite {
@@ -1463,6 +1688,7 @@ pub fn run_pre_gsp_tdr_path(
     )?;
     let mut plan = PreGspBringupPlan::empty();
     plan.build(&pre_gsp_config_for(arch))?;
+    let classes = engine_classes_for_arch(arch)?;
     let cfg = RingConfig {
         chid: 1,
         runlist_id: 0,
@@ -1512,11 +1738,12 @@ pub fn run_pre_gsp_tdr_path(
     let mut pb_words = [0u32; 32];
     let emitted = {
         let mut pw = MethodStreamWriter::new(&mut pb_words);
-        emit_compute_nop_sync(
+        emit_compute_nop_sync_arch(
             &mut pw,
             1,
             0,
             true,
+            classes.compute,
             Some(&FenceReleaseParams {
                 sem_gpu_va: RING_VA_BASE + 0x2000,
                 payload: 0x3001,

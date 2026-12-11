@@ -22,6 +22,7 @@ pub mod ga10x_hs_falcon;
 pub mod ga10x_r570;
 pub mod ga10x_wpr_meta;
 pub mod gmmu_ga10x;
+pub mod gmmu_v1_model;
 pub mod gsp_boot;
 pub mod gsp_image;
 pub mod gsp_live;

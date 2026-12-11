@@ -23,6 +23,12 @@
 - Overlap checks cover `4K<->4K`, `4K<->64K` (dual-PDE0 sub-ranges), `64K<->64K`, `2M<->PDE0`, and `4K/64K<->2M` before any arena mutation. **[A]**
 - `ArenaExhausted`, `WriteBufferTooSmall`, `Overlap`, and alignment/range errors are atomic: partial page-table edits are never committed on failure. **[A]**
 
+## Maxwell GMMU v1 Module (`gmmu_v1_model.rs`)
+
+**[A]** `gmmu_v1_model.rs` implements the Maxwell (`GM10x`/`GM200`) MMU-v1 dual page-table format from first principles: `V1Pte` (valid/priv/ro/enc + `ADDRESS_SYS (31:4)` / `ADDRESS_VID (28:4)` + vol/aperture/lock/kind/comptag/read-write-disable in word 1) and `V1DualPde` (big/small halves with independent apertures and `VOL_SMALL`/`VOL_BIG` in word 1) encoded/decoded per `gm107/dev_mmu.h:26-96`, with a bounded `Gm107PageTableBuilder` over a caller-provided arena (8 KiB PGD root for the 13 index bits, lazily allocated 256 KiB SPTs for 4 KiB pages and 8 KiB LPTs for 64 KiB pages, 40-bit VA split `13+15+12` per `vmmgf100.c:153-157`), `map_range` / `unmap_range` / `walk` / `lookup` with dry-run atomicity and ordered `EntryWrite` recording. **[A]**
+
+- v1 aperture enums differ from v2 by construction (PTE word-1 `0=vid,1=peer,2=syscoh,3=sysnoncoh`, PDE `0=invalid,1=vid,2=syscoh,3=sysnoncoh`); the builder rejects oversized physical addresses (sys 28-bit, vid 25-bit PFN) fail-closed. **[A]**
+
 ## WDDM VidMm Model (`vidmm_model.rs`)
 
 **[A]** `vidmm_model.rs` extracts WDDM segment management and `DxgkDdiBuildPagingBuffer` translation into heap-free pure state over fixed arrays (`MAX_SEGMENTS = 3`, `MAX_FREE_BLOCKS = 32`, `MAX_ALLOCATIONS = 32`, `MAX_PAGING_STEPS = 24`):
@@ -30,11 +36,12 @@
 - **Segments:** `Vram`, `CpuVisibleAperture`, and `SystemMemory` with caller-supplied base PA, byte size, and page size (matching [`wddm_state.rs`](../src/nvidia/src/wddm_state.rs) and [`rmapi/mod.rs`](../src/nvidia/src/rmapi/mod.rs) segment topology without duplicating `telemetry.rs` usage accounting). **[A]**
 - **Deterministic Allocator:** sorted free-extent list using first-fit placement, alignment prefix/suffix splitting, 2-way/3-way coalescing on free, and structural fragmentation counters (`total_free_bytes`, `largest_free_block_bytes`, `free_block_count`, `external_fragmentation_permille`). **[A]**
 - **Eviction:** deterministic LRU selection (`(last_used_tick, offset, alloc_id)`) among `!pinned && evictable` allocations, non-mutating feasibility simulation prior to eviction, `CopyEngineDma` + `EvictAllocation` steps to `SystemMemory`, and fail-closed `OutOfMemoryPinned` when all candidates are pinned (unless `allow_system_fallback` is set). **[A]**
-- **Paging Translation:** `PagingOpRequest` models WDDM `DXGK_OPERATION_*` names (`Transfer`, `Fill`, `DiscardContent`, `ReadPhysical`, `WritePhysical`, `MapApertureSegment`, `UnmapApertureSegment`, `SpecifyTarget`, `UpdatePageTable`, `FlushTlb`, `TransferVirtual`, `FillVirtual`) as plain Rust enums, translating them into deterministic `PagingPlan` sequences (`encode_plan` canonical LE encoder) and `NVC6B5` copy-engine method streams. **[A]**
+- **Paging Translation:** `PagingOpRequest` models WDDM `DXGK_OPERATION_*` names (`Transfer`, `Fill`, `DiscardContent`, `ReadPhysical`, `WritePhysical`, `MapApertureSegment`, `UnmapApertureSegment`, `SpecifyTarget`, `UpdatePageTable`, `FlushTlb`, `TransferVirtual`, `FillVirtual`) as plain Rust enums, translating them into deterministic `PagingPlan` sequences (`encode_plan` canonical LE encoder) and copy-engine method streams. **[A]**
+- **Engine-Class Neutrality (`[A]`):** the emitted `CopyEngineDma` method offsets are verified identical across Maxwell (`clb0b5.h`), Pascal (`clc0b5.h`), Volta (`clc3b5.h`), Turing (`clc5b5.h`), and Ampere (`clc6b5.h`); engine-class binding happens downstream in `engine_push_model` (`engine_classes_for_arch`), so `PagingPlan`s transfer unchanged across those generations. **[A]**
 
 ## Verification (`[V]`)
 
-**[V]** Offline host unit tests in [`gmmu_ga10x/tests.rs`](../src/nvidia/src/gpu/gmmu_ga10x/tests.rs) and [`vidmm_model/tests.rs`](../src/nvidia/src/gpu/vidmm_model/tests.rs) check hand-computed PTE/PDE bit round-trips, 5-level `walk()` for 4K/64K/2M pages, unmap, atomic overlap/arena exhaustion/buffer-small errors, TLB invalidation descriptors, allocator split/coalesce/fragmentation, LRU eviction order, all-pinned OOM, paging-op translation across all modeled kinds, `NVC6B5` method emission, determinism via `encode_plan`, and bad-argument/truncation rejections. **[V]**
+**[V]** Offline host unit tests in [`gmmu_ga10x/tests.rs`](../src/nvidia/src/gpu/gmmu_ga10x/tests.rs), [`gmmu_v1_model/tests.rs`](../src/nvidia/src/gpu/gmmu_v1_model/tests.rs), and [`vidmm_model/tests.rs`](../src/nvidia/src/gpu/vidmm_model/tests.rs) check hand-computed PTE/PDE bit round-trips (v2 and v1, including the v1 dual-PDE `VOL_SMALL`/`VOL_BIG` packing), 5-level `walk()` for 4K/64K/2M pages and 2-level v1 `walk()` for 4K/64K pages, unmap, atomic overlap/arena exhaustion/buffer-small errors, TLB invalidation descriptors, allocator split/coalesce/fragmentation, LRU eviction order, all-pinned OOM, paging-op translation across all modeled kinds, copy-engine method emission, determinism via `encode_plan`, and bad-argument/truncation rejections. **[V]**
 
 ## UNVERIFIED Items
 
