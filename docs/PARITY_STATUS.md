@@ -8,15 +8,15 @@ Overall: **PASS** (13/13 sections passing)
 |---|---|---|
 | INF Hygiene | PASS | 5/5 hygiene checks passed |
 | Architecture & PCI Matrix | PASS | arch_count=11 pci_matched=95 |
-| WDDM DDI & Display Coverage | PASS | display slots wired=35/35 null=0 |
+| WDDM DDI & Display Coverage | PASS | display slots wired=35/35 null=0 (slot wiring only; scanout [VM] pending) |
 | Clean-Room UMD ABI | PASS | device_func_slots=150 violations=0 |
 | Control Panel ABI Coverage | PASS | covered=14/41 codecs=16 cpl_invokes=14 |
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=116 checked=627 broken=0 |
-| Klog Tags | PASS | unique=337 sites=433 violations=0 |
-| Generated Docs Freshness | PASS | checked=17 stale=0 |
+| Docs Links | PASS | files=121 checked=642 broken=0 |
+| Klog Tags | PASS | unique=338 sites=438 violations=0 |
+| Generated Docs Freshness | PASS | checked=20 stale=0 |
 | Model-to-KMD Wiring | PASS | models=52 wired=2 partial=17 unwired=33 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
@@ -37,11 +37,12 @@ Status: **PASS** — arch_count=11 pci_matched=95
 
 ## WDDM DDI & Display Coverage
 
-Status: **PASS** — display slots wired=35/35 null=0
+Status: **PASS** — display slots wired=35/35 null=0 (slot wiring only; scanout [VM] pending)
 - DDI handlers total=90 by_classification={'trivial_noop': 16, 'not_supported': 3, 'logging_or_partial': 6, 'implemented': 65}
 - DxgkCbNotifyInterrupt call sites: 1
 - DxgkCbNotifyDpc call sites: 1
 - VSync timer-fallback sites: 0
+- Slot wiring is a code-coverage metric; scanout/presentation remains [VM] pending (GATE_ACCEPTANCE_AUDIT.md O11)
 
 ## Clean-Room UMD ABI
 
@@ -69,18 +70,18 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=116 checked=627 broken=0
+Status: **PASS** — files=121 checked=642 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=337 sites=433 violations=0
+Status: **PASS** — unique=338 sites=438 violations=0
 - long_tags (>8 bytes, warnings): 65
 - 8-byte-prefix collisions (warnings): 4
 - unresolved param-tag calls: 3
 
 ## Generated Docs Freshness
 
-Status: **PASS** — checked=17 stale=0
+Status: **PASS** — checked=20 stale=0
 - uncheckable: docs/PARITY_STATUS.md
 - uncheckable: docs/HANDOFF_STRUCTURE_AUDIT.md
 
