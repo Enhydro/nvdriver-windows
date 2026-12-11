@@ -1059,3 +1059,343 @@ fn trained_link_crosscheck_all_dp1_codes() {
         assert_eq!(dp1_symbol_rate_hz(bad), None);
     }
 }
+
+// --- P-Spark-21: post-LT adjust rehearsal helpers ---------------------
+//
+// Byte-level driver over the real AUXCH wire format, mirroring the
+// open DPLib loop bounds (dp_connectorimpl.cpp:6950+): poll 0x204
+// bit 1, apply changed adjust requests (0x206), clear the 0x101
+// grant bit on every exit. Divergence from DPLib, documented: the
+// timer here is a strict total bound (DPLib resets it on each applied
+// change); LIMIT/TIMER are the gate5_rm_sequence_model consts the
+// AuxPostLtAdjust step budget already uses. Virtual time advances
+// 2 ms per poll (DPLib's sleep), so termination is structural.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PostLtVerdict {
+    Converged { requests: u32 },
+    BoundExceeded { requests: u32, elapsed_ms: u32 },
+}
+
+fn post_lt_rd(
+    sink: &mut crate::gpu::display::sim_dp_sink::SimDpSink,
+    addr: u32,
+    len: u8,
+) -> [u8; 16] {
+    use nv_win_abi::rm_display_ctrl::{
+        DpAuxchCtrl, NV0073_CTRL_DP_AUXCH_CMD_REQ_READ, NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX,
+        NV0073_CTRL_DP_AUXCH_REPLY_ACK,
+    };
+    use nv_win_abi::Wire;
+    let req = DpAuxchCtrl {
+        subdevice: 0,
+        display_id: 0x800,
+        addr_only: false,
+        cmd: NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX | NV0073_CTRL_DP_AUXCH_CMD_REQ_READ,
+        addr,
+        data: [0u8; 16],
+        size: (len - 1) as u32,
+        reply: 0,
+        retry_ms: 0,
+    };
+    let mut rq = [0u8; 48];
+    req.encode(&mut rq).unwrap();
+    let mut rp = [0u8; 48];
+    sink.aux_transact(&rq, &mut rp).unwrap();
+    let rep = DpAuxchCtrl::decode(&rp).unwrap();
+    assert_eq!(rep.reply, NV0073_CTRL_DP_AUXCH_REPLY_ACK);
+    rep.data
+}
+
+fn post_lt_wr(sink: &mut crate::gpu::display::sim_dp_sink::SimDpSink, addr: u32, bytes: &[u8]) {
+    use nv_win_abi::rm_display_ctrl::{DpAuxchCtrl, NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX};
+    use nv_win_abi::Wire;
+    let mut data = [0u8; 16];
+    let mut i = 0;
+    while i < bytes.len() && i < 16 {
+        match (data.get_mut(i), bytes.get(i)) {
+            (Some(d), Some(&b)) => *d = b,
+            _ => break,
+        }
+        i += 1;
+    }
+    let req = DpAuxchCtrl {
+        subdevice: 0,
+        display_id: 0x800,
+        addr_only: false,
+        cmd: NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX,
+        addr,
+        data,
+        size: (bytes.len() - 1) as u32,
+        reply: 0,
+        retry_ms: 0,
+    };
+    let mut rq = [0u8; 48];
+    req.encode(&mut rq).unwrap();
+    let mut rp = [0u8; 48];
+    sink.aux_transact(&rq, &mut rp).unwrap();
+}
+
+fn post_lt_status(
+    sink: &mut crate::gpu::display::sim_dp_sink::SimDpSink,
+) -> crate::gpu::display::dp_sink_eval::LaneStatus {
+    use crate::gpu::display::dp_sink_eval::decode_lane_status;
+    let b = post_lt_rd(sink, 0x202, 3);
+    decode_lane_status(&[b[0], b[1], b[2]])
+}
+
+fn post_lt_lanes_all(sink: &mut crate::gpu::display::sim_dp_sink::SimDpSink, vs: u8, pe: u8) {
+    let b = vs | (pe << 2);
+    post_lt_wr(sink, 0x103, &[b, b, b, b]);
+}
+
+/// Train a post-LT-scripted sink at HBR2 x4 the DPLib way: caps bit 5
+/// gates the grant (0x101 bit 5 alongside the lane count), CR, then
+/// EQ under live eval. Returns the programmed (vs, pe) at train end.
+fn train_post_lt_sink(
+    sink: &mut crate::gpu::display::sim_dp_sink::SimDpSink,
+) -> ([u8; 4], [u8; 4]) {
+    use crate::gpu::display::dp_sink_eval::{eval_cr_done, eval_eq_done};
+    use crate::gpu::display::gate5_rm_sequence_model::{
+        advance_train, TrainNext, TrainOutcome, TrainState, TrainType,
+    };
+    // DPLib: grant only when the sink reports post-LT support
+    // (dp_configcaps.cpp:398-402) — caps 0x002 bit 5 (dpcd.h:50).
+    let caps = post_lt_rd(sink, 0x002, 1)[0];
+    assert_ne!(caps & 0x20, 0, "sink must advertise post-LT support");
+    post_lt_wr(sink, 0x600, &[0x01]);
+    post_lt_wr(sink, 0x100, &[0x14]);
+    post_lt_wr(sink, 0x101, &[4 | 0x20]);
+    post_lt_wr(sink, 0x102, &[0x01]);
+    let mut cr = false;
+    let mut round = 0u8;
+    while round < 4 && !cr {
+        post_lt_lanes_all(sink, round, 0);
+        cr = eval_cr_done(&post_lt_status(sink), 4);
+        round += 1;
+    }
+    assert!(cr, "HBR2 CR must complete");
+    post_lt_wr(sink, 0x102, &[0x02]);
+    let mut eq = false;
+    let mut peround = 0u8;
+    let mut cur_pe = 0u8;
+    while peround < 4 && !eq {
+        post_lt_lanes_all(sink, 3, peround);
+        cur_pe = peround;
+        eq = eval_eq_done(&post_lt_status(sink), 4);
+        peround += 1;
+    }
+    assert!(eq, "HBR2 EQ must complete");
+    let mut st = TrainState::new(4, 0x14, TrainType::Normal, false);
+    assert_eq!(
+        advance_train(&mut st, true, 0, 0, true),
+        TrainNext::Done(TrainOutcome::Trained)
+    );
+    assert_eq!(sink.trained_link(), Some((LinkRate::Hbr2, 4)));
+    ([3; 4], [cur_pe; 4])
+}
+
+/// The bounded post-LT driver loop (see section note above). Every
+/// exit clears the grant with a same-lane-count 0x101 rewrite.
+fn run_post_lt_adjust(
+    sink: &mut crate::gpu::display::sim_dp_sink::SimDpSink,
+    lanes: u8,
+    cur_vs: [u8; 4],
+    cur_pe: [u8; 4],
+) -> (PostLtVerdict, [u8; 4], [u8; 4]) {
+    use crate::gpu::display::dp_sink_eval::{decode_adjust_request, next_drive_levels};
+    use crate::gpu::display::gate5_rm_sequence_model::{
+        POST_LT_ADJ_REQ_LIMIT, POST_LT_ADJ_REQ_TIMER_MS,
+    };
+    let mut vs = cur_vs;
+    let mut pe = cur_pe;
+    let mut requests = 0u32;
+    let mut elapsed_ms = 0u32;
+    loop {
+        let st = post_lt_status(sink);
+        if !st.post_lt_adj_req_in_progress {
+            post_lt_wr(sink, 0x101, &[lanes]);
+            return (PostLtVerdict::Converged { requests }, vs, pe);
+        }
+        if elapsed_ms > POST_LT_ADJ_REQ_TIMER_MS {
+            post_lt_wr(sink, 0x101, &[lanes]);
+            return (
+                PostLtVerdict::BoundExceeded {
+                    requests,
+                    elapsed_ms,
+                },
+                vs,
+                pe,
+            );
+        }
+        elapsed_ms += 2;
+        let b = post_lt_rd(sink, 0x206, 2);
+        let req = decode_adjust_request(&[b[0], b[1]]);
+        let next = next_drive_levels(&req, lanes, vs, pe);
+        if !next.unchanged {
+            if requests >= POST_LT_ADJ_REQ_LIMIT {
+                // Fail closed: never apply request LIMIT+1.
+                post_lt_wr(sink, 0x101, &[lanes]);
+                return (
+                    PostLtVerdict::BoundExceeded {
+                        requests,
+                        elapsed_ms,
+                    },
+                    vs,
+                    pe,
+                );
+            }
+            requests += 1;
+            let mut lane = 0u32;
+            while lane < 4 {
+                let byte = next.vs[lane as usize] | (next.pe[lane as usize] << 2);
+                post_lt_wr(sink, 0x103 + lane, &[byte]);
+                lane += 1;
+            }
+            vs = next.vs;
+            pe = next.pe;
+        }
+    }
+}
+
+#[test]
+fn gate5_post_lt_adjust_converges_with_live_eval() {
+    // [V] P-Spark-21: after a verified train, the sink requests new
+    // drive levels via the post-LT adjust path (0x204 bit 1 + 0x206
+    // bytes); the bounded driver applies them through live
+    // dp_sink_eval decisions, the flag clears, the grant is cleared
+    // without dropping the latched training, and the same derived
+    // trained link feeds the stream watermark as in P-Spark-20.
+    use crate::gpu::display::dp_stream_params::{
+        compute_dp_stream_watermark, dp1_symbol_rate_hz, DpStreamTiming,
+    };
+    use crate::gpu::display::gate5_rm_sequence_model::{
+        plan_sequence_with_options, step_budget, SequenceInputs, SequenceOptions, StepKind,
+        SupervisorMode, TrainType, DFP_SIGNAL_DP, MAX_OD_PACKET, POST_LT_ADJ_REQ_TIMER_MS,
+    };
+    use crate::gpu::display::sim_dp_sink::{SimDpSink, SinkProfile};
+
+    // Planner shape: the AuxPostLtAdjust step sits after training and
+    // before stream config, carries the 200 ms budget, and vanishes
+    // when the sink does not report support.
+    let mut inp = SequenceInputs {
+        display_id: 0x800,
+        supported_mask: 0x800 | 0x100,
+        dfp_signal: DFP_SIGNAL_DP,
+        num_heads: 4,
+        num_sors: 4,
+        lane_count: 4,
+        link_bw: 0x14,
+        head_idx: 0,
+        head_active: false,
+        sor_number: 0,
+        gcp_packet: [0xA5; MAX_OD_PACKET],
+        avi_packet: [0x5A; MAX_OD_PACKET],
+        supervisor: SupervisorMode::FullRmInternal,
+        sink_power_on_before_lt: false,
+        fec_requested: false,
+        post_lt_adjust_supported: true,
+        train_type: TrainType::Normal,
+    };
+    let plan = plan_sequence_with_options(&inp, &SequenceOptions::GSP_RM).unwrap();
+    let dc = plan.index_of(StepKind::DpCtrlTrain).unwrap();
+    let ne = plan.index_of(StepKind::NotifyLtEnd).unwrap();
+    let post = plan.index_of(StepKind::AuxPostLtAdjust).unwrap();
+    let stream = plan.index_of(StepKind::DpConfigStream).unwrap();
+    assert!(dc < ne && ne < post && post < stream);
+    assert_eq!(
+        step_budget(StepKind::AuxPostLtAdjust).worst_case_ms,
+        POST_LT_ADJ_REQ_TIMER_MS
+    );
+    inp.post_lt_adjust_supported = false;
+    let plan2 = plan_sequence_with_options(&inp, &SequenceOptions::GSP_RM).unwrap();
+    assert_eq!(plan2.index_of(StepKind::AuxPostLtAdjust), None);
+
+    // Train, then adjust: sink wants (vs 1, pe 2) uniform.
+    let mut sink = SimDpSink::new(SinkProfile::PostLtAdjustOnce { vs: 1, pe: 2 });
+    let (cur_vs, cur_pe) = train_post_lt_sink(&mut sink);
+    assert_eq!(cur_vs, [3; 4]);
+    // Grant is latched in 0x101 bit 5 and the request is pending.
+    assert_eq!(post_lt_rd(&mut sink, 0x101, 1)[0], 4 | 0x20);
+    assert!(post_lt_status(&mut sink).post_lt_adj_req_in_progress);
+
+    let (verdict, vs, pe) = run_post_lt_adjust(&mut sink, 4, cur_vs, cur_pe);
+    assert_eq!(verdict, PostLtVerdict::Converged { requests: 1 });
+    assert_eq!((vs, pe), ([1; 4], [2; 4]));
+
+    // Grant cleared by a same-lane-count rewrite; training latched.
+    assert_eq!(post_lt_rd(&mut sink, 0x101, 1)[0], 4);
+    assert_eq!(sink.trained_link(), Some((LinkRate::Hbr2, 4)));
+    // Adjust bytes now echo the applied levels (no pending request).
+    let b = post_lt_rd(&mut sink, 0x206, 2);
+    let echo = crate::gpu::display::dp_sink_eval::decode_adjust_request(&[b[0], b[1]]);
+    assert_eq!((echo.vs, echo.pe), ([1; 4], [2; 4]));
+
+    // The unchanged trained (rate, lanes) feeds the watermark exactly
+    // as in the P-Spark-20 cross-check.
+    let (rate, lanes) = sink.trained_link().unwrap();
+    let code = u32::from(rate.dpcd_code());
+    assert_eq!(code, 0x14);
+    let sym = dp1_symbol_rate_hz(code).unwrap();
+    assert_eq!(sym, 540_000_000);
+    let timing = DpStreamTiming {
+        pixel_clock_hz: 148_500_000,
+        surface_width: 1920,
+        raster_width: 2200,
+        bits_per_component: 8,
+        enhanced_framing: true,
+        increased_watermark: false,
+    };
+    let p = compute_dp_stream_watermark(&timing, sym, u32::from(lanes)).unwrap();
+    assert_eq!(p.tu_size, 64);
+    assert!((20..=39).contains(&p.watermark));
+}
+
+#[test]
+fn gate5_post_lt_adjust_bounds_fail_closed() {
+    // [V] P-Spark-21 bounds: a sink that never settles must terminate
+    // the driver structurally — by the request LIMIT (cycle script)
+    // or by the TIMER (stuck-flag script) — with the grant cleared
+    // and no levels beyond the bound ever applied. The trained link
+    // itself stays latched either way (bound exit != link failure).
+    use crate::gpu::display::gate5_rm_sequence_model::{
+        POST_LT_ADJ_REQ_LIMIT, POST_LT_ADJ_REQ_TIMER_MS,
+    };
+    use crate::gpu::display::sim_dp_sink::{SimDpSink, SinkProfile};
+
+    // Cycle script: VS requests 1,2,3,0,... forever. Exactly LIMIT
+    // requests are applied (1,2,3,0,1,2); the next change is refused.
+    let mut sink = SimDpSink::new(SinkProfile::PostLtAdjustCycle);
+    let (cur_vs, cur_pe) = train_post_lt_sink(&mut sink);
+    let (verdict, vs, pe) = run_post_lt_adjust(&mut sink, 4, cur_vs, cur_pe);
+    assert_eq!(
+        verdict,
+        PostLtVerdict::BoundExceeded {
+            requests: POST_LT_ADJ_REQ_LIMIT,
+            elapsed_ms: 14,
+        }
+    );
+    assert_eq!((vs, pe), ([2; 4], [0; 4]));
+    assert_eq!(post_lt_rd(&mut sink, 0x101, 1)[0] & 0x20, 0);
+    assert_eq!(sink.trained_link(), Some((LinkRate::Hbr2, 4)));
+
+    // Stuck-flag script: (3,3) applied once, flag never clears; the
+    // unchanged-request polls run the timer out within one 2 ms step.
+    let mut sink = SimDpSink::new(SinkProfile::PostLtAdjustStuck);
+    let (cur_vs, cur_pe) = train_post_lt_sink(&mut sink);
+    let (verdict, vs, pe) = run_post_lt_adjust(&mut sink, 4, cur_vs, cur_pe);
+    match verdict {
+        PostLtVerdict::BoundExceeded {
+            requests,
+            elapsed_ms,
+        } => {
+            assert_eq!(requests, 1);
+            assert!(elapsed_ms > POST_LT_ADJ_REQ_TIMER_MS);
+            assert!(elapsed_ms <= POST_LT_ADJ_REQ_TIMER_MS + 2);
+        }
+        other => panic!("stuck sink must exceed the timer bound, got {:?}", other),
+    }
+    assert_eq!((vs, pe), ([3; 4], [3; 4]));
+    assert_eq!(post_lt_rd(&mut sink, 0x101, 1)[0] & 0x20, 0);
+    assert_eq!(sink.trained_link(), Some((LinkRate::Hbr2, 4)));
+}
