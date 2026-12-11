@@ -2097,16 +2097,10 @@ fn fuzz_hdmi_audio_infoframes_eld_and_eddc() {
     }
 }
 
-/// Known panic (P-Muse-9, reported to the orchestrator for routing to
-/// the hdmi_audio_model owner): `encode_eld` computes
-/// `(sad.max_channels - 1)` without a checked subtraction, so a SAD
-/// with `max_channels = 0` underflows (panic with overflow checks on)
-/// instead of returning `Err(BadPayload)`. `parse_sads` never produces
-/// 0, but the public `ShortAudioDesc` struct admits it.
-/// Minimal repro: one SAD with max_channels=0, sad_count=1.
+/// Regression test for P-Muse-9 `encode_eld` panic: `sad.max_channels == 0`
+/// previously underflowed `(sad.max_channels - 1)`. Now returns `Err(BadPayload)`.
 #[test]
-#[ignore = "known panic: P-Muse-9 follow-up (hdmi_audio_model owner)"]
-fn known_panic_encode_eld_zero_channels_underflow() {
+fn encode_eld_zero_channels_returns_err() {
     use nv_win_core::gpu::display::hdmi_audio_model::{
         encode_eld, EldBuffer, EldConnector, EldInputs, ShortAudioDesc,
     };

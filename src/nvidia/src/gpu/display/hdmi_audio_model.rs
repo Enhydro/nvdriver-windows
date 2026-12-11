@@ -406,7 +406,11 @@ pub fn encode_eld(
         if end > ELD_BUFFER_SIZE {
             return Err(InfoFrameError::BadPayload);
         }
-        let b0 = ((sad.format_code & 0x0f) << 3) | ((sad.max_channels - 1) & 0x07);
+        let ch = sad
+            .max_channels
+            .checked_sub(1)
+            .ok_or(InfoFrameError::BadPayload)?;
+        let b0 = ((sad.format_code & 0x0f) << 3) | (ch & 0x07);
         match out.bytes.get_mut(pos..end) {
             Some(slot) => {
                 slot[0] = b0;

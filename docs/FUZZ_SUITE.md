@@ -193,15 +193,12 @@ reproducers now run as ordinary tests in `fuzz_decoders.rs`:
 | `dcb::parse_dcb4x` | 64-byte zero buffer, `dcb_offset = usize::MAX` | `attempt to add with overflow` | `dcb4x_huge_offset_returns_err` |
 | `ga10x_fwsec::parse_fwsec` | 64-byte zero buffer, `bit_addr = usize::MAX` | `attempt to add with overflow` | `fwsec_huge_bit_addr_returns_err` |
 | `refexec::execute` (`raster_draw`) | FF_VERTICES (6 verts) then REC_DRAW with `vertex_count=3`, `start=0x1_0000`, 12-float scratch | `index out of bounds` (`start as u16` truncation) | `refexec_draw_huge_start_returns_corrupt_err` |
+| `hdmi_audio_model::encode_eld` | One SAD with `max_channels=0`, `sad_count=1` | `attempt to subtract with overflow` (`sad.max_channels - 1` underflow) | `encode_eld_zero_channels_returns_err` |
 
 Any future decoder panic should be added the same way: first as an
 `#[ignore = "known panic: ..."]` reproducer, then un-ignored with the fix.
 
-Still open (P-Muse-9, routed to the hdmi_audio owner, not fixed here):
-
-| Decoder | Location | Minimal input | Failure | Test |
-|---|---|---|---|---|
-| `hdmi_audio_model::encode_eld` | `src/nvidia/src/gpu/display/hdmi_audio_model.rs:409` | One SAD with `max_channels=0`, `sad_count=1` | `attempt to subtract with overflow` — `(sad.max_channels - 1)` is unchecked; `parse_sads` never yields 0, but the public struct admits it | `known_panic_encode_eld_zero_channels_underflow` (ignored) |
+No open known-panic reproducers remain in the fuzz suites.
 
 ## Design notes
 
