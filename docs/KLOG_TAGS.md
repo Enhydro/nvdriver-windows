@@ -97,10 +97,10 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | Tag | Location | Kind | Doc comment above |
 |---|---|---|---|
 | `AddDevice` | `kernel-wddm/src/dxgk.rs:1715` | record |  |
-| `AdmBad` | `kernel-wddm/src/admin.rs:557` | record |  |
-| `AdmBig` | `kernel-wddm/src/admin.rs:219` | record |  |
-| `AdmErr` | `kernel-wddm/src/admin.rs:631` | record |  |
-| `AdmUn` | `kernel-wddm/src/admin.rs:538` | record |  |
+| `AdmBad` | `kernel-wddm/src/admin.rs:612` | record |  |
+| `AdmBig` | `kernel-wddm/src/admin.rs:224` | record |  |
+| `AdmErr` | `kernel-wddm/src/admin.rs:695` | record |  |
+| `AdmUn` | `kernel-wddm/src/admin.rs:587` | record |  |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:133` | record |  |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:308` | record | // FWSEC-SB resets the GSP falcon, Booter Unload on SEC2 drops WPR2, then boot normally. |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:327` | record |  |
@@ -220,10 +220,10 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `AmpWinPb` | `kernel-wddm/src/gsp_session/ampere.rs:2328` | record |  |
 | `AmpWinSt` | `kernel-wddm/src/gsp_session/ampere.rs:2387` | record |  |
 | `AmpWpr2` | `kernel-wddm/src/gsp_session/ampere.rs:826` | record_u64x2 |  |
-| `Bar1Blk` | `kernel-wddm/src/hw_exec.rs:1658` | record |  |
+| `Bar1Blk` | `kernel-wddm/src/hw_exec.rs:1759` | record |  |
 | `Bar1Cfg` | `kernel-wddm/src/dxgk.rs:2062` | record |  |
 | `BuildPg` | `kernel-wddm/src/dxgk.rs:4912` | record |  |
-| `CePb` | `kernel-wddm/src/hw_exec.rs:1918` | record |  |
+| `CePb` | `kernel-wddm/src/hw_exec.rs:2045` | record |  |
 | `ChildRel` | `kernel-wddm/src/dxgk.rs:2222` | record |  |
 | `ChildStat` | `kernel-wddm/src/dxgk.rs:2308` | record |  |
 | `CommitVP` | `kernel-wddm/src/dxgk.rs:2665` | record |  |
@@ -307,51 +307,51 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `EvoWinDg` | `kernel-wddm/src/gsp_session/ampere.rs:1713` | record | // Failure diagnostics: Core and this Window's control pages and the NvDisplay window mask/count registers. |
 | `FbSize` | `kernel-wddm/src/dxgk.rs:1865` | record |  |
 | `FlipVis` | `kernel-wddm/src/dxgk.rs:2651` | record |  |
-| `FlrBus` | `kernel-wddm/src/pci.rs:272` | record |  |
-| `FlrDone` | `kernel-wddm/src/pci.rs:337` | record |  |
-| `FlrDone` | `kernel-wddm/src/pci.rs:381` | record |  |
-| `FlrNoStk` | `kernel-wddm/src/pci.rs:179` | record |  |
+| `FlrBus` | `kernel-wddm/src/pci.rs:299` | record |  |
+| `FlrDone` | `kernel-wddm/src/pci.rs:367` | record |  |
+| `FlrDone` | `kernel-wddm/src/pci.rs:414` | record |  |
+| `FlrNoStk` | `kernel-wddm/src/pci.rs:198` | record |  |
 | `FlrPend` | `kernel-wddm/src/dxgk.rs:1933` | record | // this device stack onto the freshly reset GPU; skip GSP boot on the dying instance. |
 | `FlrPend` | `kernel-wddm/src/dxgk.rs:1997` | record |  |
 | `FlrPost` | `kernel-wddm/src/dxgk.rs:1953` | record |  |
-| `FlrQry` | `kernel-wddm/src/pci.rs:237` | record |  |
+| `FlrQry` | `kernel-wddm/src/pci.rs:263` | record |  |
 | `FlrTrig` | `kernel-wddm/src/dxgk.rs:1927` | record |  |
 | `ForeignAl` | `kernel-wddm/src/dxgk.rs:3587` | record |  |
 | `ForeignEs` | `kernel-wddm/src/dxgk.rs:5324` | record |  |
-| `FrtsDmaA` | `kernel-wddm/src/ga10x_frts.rs:188` | record_u64x2 |  |
-| `FrtsDmaB` | `kernel-wddm/src/ga10x_frts.rs:193` | record_u64x2 |  |
-| `FrtsDmaC` | `kernel-wddm/src/ga10x_frts.rs:198` | record_u64x2 |  |
-| `FrtsOff` | `kernel-wddm/src/ga10x_frts.rs:172` | record_u64x2 |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:43` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:50` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:67` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:75` | record |  |
+| `FrtsDmaA` | `kernel-wddm/src/ga10x_frts.rs:198` | record_u64x2 |  |
+| `FrtsDmaB` | `kernel-wddm/src/ga10x_frts.rs:203` | record_u64x2 |  |
+| `FrtsDmaC` | `kernel-wddm/src/ga10x_frts.rs:208` | record_u64x2 |  |
+| `FrtsOff` | `kernel-wddm/src/ga10x_frts.rs:181` | record_u64x2 |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:46` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:53` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:71` | record |  |
 | `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:80` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:86` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:90` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:102` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:112` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:115` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:134` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:137` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:141` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:144` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:85` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:91` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:95` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:108` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:119` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:122` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:143` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:146` | record |  |
 | `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:150` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:168` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:181` | record |  |
-| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:183` | record |  |
-| `FrtsRaw1` | `kernel-wddm/src/ga10x_frts.rs:155` | record_u64x2 | // Raw layout inputs (diagnostic): usable FB MiB, display fuse, VGA workspace reg, MMU lock lo/hi. |
-| `FrtsRaw2` | `kernel-wddm/src/ga10x_frts.rs:160` | record_u64x2 |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:153` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:159` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:177` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:191` | record |  |
+| `FrtsPrb` | `kernel-wddm/src/ga10x_frts.rs:193` | record |  |
+| `FrtsRaw1` | `kernel-wddm/src/ga10x_frts.rs:164` | record_u64x2 | // Raw layout inputs (diagnostic): usable FB MiB, display fuse, VGA workspace reg, MMU lock lo/hi. |
+| `FrtsRaw2` | `kernel-wddm/src/ga10x_frts.rs:169` | record_u64x2 |  |
 | `FspWait` | `kernel-wddm/src/dxgk.rs:1913` | record |  |
 | `GateKick` | `kernel-wddm/src/dxgk.rs:2562` | record |  |
 | `GateKick` | `kernel-wddm/src/dxgk.rs:2597` | record |  |
 | `GetDevInf` | `kernel-wddm/src/dxgk.rs:1761` | record |  |
-| `GrBuf0` | `kernel-wddm/src/hw_exec.rs:590` | record |  |
-| `GrBuf1` | `kernel-wddm/src/hw_exec.rs:597` | record |  |
-| `GrBufErr` | `kernel-wddm/src/hw_exec.rs:558` | record |  |
-| `GrOom` | `kernel-wddm/src/hw_exec.rs:610` | record |  |
-| `GrOom` | `kernel-wddm/src/hw_exec.rs:638` | record |  |
-| `GrProm` | `kernel-wddm/src/hw_exec.rs:779` | record |  |
+| `GrBuf0` | `kernel-wddm/src/hw_exec.rs:622` | record |  |
+| `GrBuf1` | `kernel-wddm/src/hw_exec.rs:629` | record |  |
+| `GrBufErr` | `kernel-wddm/src/hw_exec.rs:590` | record |  |
+| `GrOom` | `kernel-wddm/src/hw_exec.rs:643` | record |  |
+| `GrOom` | `kernel-wddm/src/hw_exec.rs:675` | record |  |
+| `GrProm` | `kernel-wddm/src/hw_exec.rs:822` | record |  |
 | `GspBadMsg` | `kernel-wddm/src/gsp_session.rs:396` | record |  |
 | `GspBcrErr` | `kernel-wddm/src/gsp_session.rs:1627` | record |  |
 | `GspBlOff` | `kernel-wddm/src/gsp_session.rs:1302` | record |  |
@@ -419,23 +419,23 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `GspWprUp` | `kernel-wddm/src/gsp_session.rs:887` | record |  |
 | `HookMJ` | `kernel-wddm/src/dxgk.rs:1666` | record |  |
 | `HookMJ` | `kernel-wddm/src/dxgk/kmdod.rs:266` | record |  |
-| `HwCh` | `kernel-wddm/src/hw_exec.rs:1455` | record |  |
-| `HwEng` | `kernel-wddm/src/hw_exec.rs:1549` | record | // sending SET_OBJECT(subch 4, 0xcab5) on GR0 runlist causes Xid 32! |
-| `HwEng` | `kernel-wddm/src/hw_exec.rs:1590` | record |  |
+| `HwCh` | `kernel-wddm/src/hw_exec.rs:1550` | record |  |
+| `HwEng` | `kernel-wddm/src/hw_exec.rs:1644` | record | // sending SET_OBJECT(subch 4, 0xcab5) on GR0 runlist causes Xid 32! |
+| `HwEng` | `kernel-wddm/src/hw_exec.rs:1687` | record |  |
 | `HwHgp0` | `kernel-wddm/src/dxgk.rs:4129` | record_u64x2 |  |
 | `HwHgp1` | `kernel-wddm/src/dxgk.rs:4134` | record_u64x2 |  |
 | `HwHsib` | `kernel-wddm/src/dxgk.rs:4154` | record |  |
 | `HwHung` | `kernel-wddm/src/dxgk.rs:4117` | record |  |
-| `HwInst` | `kernel-wddm/src/hw_exec.rs:1651` | record |  |
+| `HwInst` | `kernel-wddm/src/hw_exec.rs:1752` | record |  |
 | `HwNoCh` | `kernel-wddm/src/dxgk.rs:5121` | record |  |
-| `HwSch` | `kernel-wddm/src/hw_exec.rs:1637` | record |  |
-| `HwSelf` | `kernel-wddm/src/hw_exec.rs:1754` | record |  |
+| `HwSch` | `kernel-wddm/src/hw_exec.rs:1734` | record |  |
+| `HwSelf` | `kernel-wddm/src/hw_exec.rs:1860` | record |  |
 | `HwSgp` | `kernel-wddm/src/dxgk.rs:4124` | record_u64x2 |  |
-| `HwSibs` | `kernel-wddm/src/hw_exec.rs:1112` | record |  |
-| `HwTout` | `kernel-wddm/src/hw_exec.rs:1898` | record |  |
-| `HwTsg` | `kernel-wddm/src/hw_exec.rs:1417` | record |  |
-| `HwVaAl` | `kernel-wddm/src/hw_exec.rs:1277` | record |  |
-| `HwVaPd` | `kernel-wddm/src/hw_exec.rs:1315` | record |  |
+| `HwSibs` | `kernel-wddm/src/hw_exec.rs:1181` | record |  |
+| `HwTout` | `kernel-wddm/src/hw_exec.rs:2019` | record |  |
+| `HwTsg` | `kernel-wddm/src/hw_exec.rs:1512` | record |  |
+| `HwVaAl` | `kernel-wddm/src/hw_exec.rs:1360` | record |  |
+| `HwVaPd` | `kernel-wddm/src/hw_exec.rs:1398` | record |  |
 | `IndChild` | `kernel-wddm/src/dxgk.rs:3356` | record |  |
 | `IsSupVPn` | `kernel-wddm/src/dxgk.rs:2429` | record |  |
 | `KdAdpCap` | `kernel-wddm/src/dxgk.rs:3286` | record |  |
@@ -461,7 +461,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `KdVsCtl` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:113` | record |  |
 | `KdVsync` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:89` | record |  |
 | `NodeMeta` | `kernel-wddm/src/dxgk.rs:6059` | record |  |
-| `PciLoc` | `kernel-wddm/src/pci.rs:438` | record |  |
+| `PciLoc` | `kernel-wddm/src/pci.rs:479` | record |  |
 | `PgFlush` | `kernel-wddm/src/dxgk.rs:4873` | record |  |
 | `PgOps1` | `kernel-wddm/src/dxgk.rs:3366` | record |  |
 | `PgOps2` | `kernel-wddm/src/dxgk.rs:3367` | record |  |
@@ -517,9 +517,9 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `TdrRst` | `kernel-wddm/src/dxgk.rs:5673` | record |  |
 | `Unload` | `kernel-wddm/src/dxgk.rs:2928` | record |  |
 | `UpdMonLI` | `kernel-wddm/src/dxgk.rs:6304` | record |  |
-| `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:101` | record | // Usually STATUS_OBJECT_NAME_COLLISION: already dumped. The GPU has not been touched. |
-| `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:111` | record |  |
-| `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:171` | record |  |
+| `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:105` | record | // Usually STATUS_OBJECT_NAME_COLLISION: already dumped. The GPU has not been touched. |
+| `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:115` | record |  |
+| `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:178` | record |  |
 | `VidPnHW` | `kernel-wddm/src/dxgk.rs:5963` | record |  |
 | `VsCtlMd` | `kernel-wddm/src/dxgk.rs:2744` | record |  |
 | `VsCtlMd` | `kernel-wddm/src/dxgk.rs:2791` | record |  |
