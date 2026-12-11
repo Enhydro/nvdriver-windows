@@ -143,12 +143,51 @@ pub fn profile_apps(applications: &[&str]) -> String {
     )
 }
 
+fn strings(values: &[String]) -> String {
+    format!(
+        "[{}]",
+        values
+            .iter()
+            .map(|value| quote(value))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+fn scanout_adapters(report: &crate::diagnostics::ScanoutReport) -> String {
+    let Some(adapters) = &report.paths else {
+        return "null".to_owned();
+    };
+    let groups = adapters.iter().map(|(luid, paths)| {
+        let active = paths.iter().filter(|path| path.active()).count();
+        let paths_json = paths.iter().map(|path| format!(
+            "{{\"source_luid\":{},\"target_luid\":{},\"source_id\":{},\"target_id\":{},\"active\":{},\"target_available\":{},\"path_flags\":{},\"source_status_flags\":{},\"target_status_flags\":{},\"monitor_name\":{}}}",
+            quote(&format!("{:#018x}", path.source_luid)), quote(&format!("{:#018x}", path.target_luid)),
+            path.source_id, path.target_id, path.active(), path.target_available,
+            path.flags, path.source_status_flags, path.target_status_flags,
+            path.monitor_name.as_deref().map_or_else(|| "null".to_owned(), quote)
+        )).collect::<Vec<_>>().join(",");
+        format!(
+            "{{\"adapter_luid\":{},\"active_path_count\":{active},\"inactive_path_count\":{},\"paths\":[{paths_json}]}}",
+            quote(&format!("{luid:#018x}")), paths.len() - active
+        )
+    }).collect::<Vec<_>>().join(",");
+    format!("[{groups}]")
+}
+
+pub fn scanout_status(report: &crate::diagnostics::ScanoutReport) -> String {
+    format!(
+        "{{\"command\":\"display\",\"action\":\"scanout-status\",\"ok\":true,\"adapters\":{},\"ccd_adapters\":{},\"errors\":{}}}\n",
+        adapters(&report.adapters), scanout_adapters(report), strings(&report.errors)
+    )
+}
+
 pub fn diagnostic_bundle(
-    adapters: &[AdapterInfo],
+    report: &crate::diagnostics::ScanoutReport,
     telemetry: &[(u32, Option<Telemetry>)],
+    unlocks: &[(u32, Option<Vec<String>>)],
     topology: Option<&DisplayTopology>,
     profiles: &ProfileSet,
-    errors: &[String],
 ) -> String {
     let telemetry_json = telemetry
         .iter()
@@ -161,13 +200,22 @@ pub fn diagnostic_bundle(
         })
         .collect::<Vec<_>>()
         .join(",");
-    let topology_json = topology.map_or_else(|| "null".to_owned(), topology_object);
-    let errors_json = errors
+    let unlocks_json = unlocks
         .iter()
-        .map(|e| quote(e))
+        .map(|(id, values)| {
+            format!(
+                "{{\"adapter_id\":{id},\"controls\":{}}}",
+                values.as_deref().map_or_else(|| "null".to_owned(), strings)
+            )
+        })
         .collect::<Vec<_>>()
         .join(",");
-    format!("{{\"command\":\"diag\",\"ok\":true,\"schema_version\":1,\"adapters\":{},\"telemetry\":[{}],\"display_topology\":{},\"profiles\":{{\"global\":{},\"applications\":{}}},\"errors\":[{}]}}\n",self::adapters(adapters),telemetry_json,topology_json,settings(&profiles.global),apps(&profiles.applications),errors_json)
+    let topology_json = topology.map_or_else(|| "null".to_owned(), topology_object);
+    format!(
+        "{{\"command\":\"diag\",\"ok\":true,\"schema_version\":2,\"adapters\":{},\"telemetry\":[{telemetry_json}],\"display_topology\":{topology_json},\"ccd_adapters\":{},\"unlocks\":[{unlocks_json}],\"profiles\":{{\"global\":{},\"applications\":{}}},\"errors\":{}}}\n",
+        adapters(&report.adapters), scanout_adapters(report), settings(&profiles.global),
+        apps(&profiles.applications), strings(&report.errors)
+    )
 }
 
 fn telemetry_object(t: Telemetry) -> String {

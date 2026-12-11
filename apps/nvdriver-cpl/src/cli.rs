@@ -35,14 +35,20 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         }
     }
     let command = filtered.first().map(String::as_str).unwrap_or("help");
-    if json {
-        return typed_json(
-            command,
+    if command == "diag" {
+        return diagnostic(
             &filtered[1..],
             backend,
             profile_file.as_deref(),
             out_path.as_deref(),
+            json,
         );
+    }
+    if out_path.is_some() {
+        return Err("--out is only supported by diag bundle".to_owned());
+    }
+    if json {
+        return typed_json(command, &filtered[1..], backend, profile_file.as_deref());
     }
     let result = match command {
         "help" | "--help" | "-h" => Ok(help()),
@@ -51,8 +57,11 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         "display" => display(backend, &filtered[1..]),
         "profiles" => profiles(&filtered[1..], profile_file.as_deref()),
         "unlocks" => unlocks(backend, filtered.get(1)),
-        "tuning" => tuning(backend, filtered.get(1), &filtered[2..]),
-        "diag" => diagnostic(backend, profile_file.as_deref(), out_path.as_deref()),
+        "tuning" => tuning(
+            backend,
+            filtered.get(1),
+            filtered.get(2..).unwrap_or_default(),
+        ),
         other => Err(format!("unknown command {other:?}\n\n{}", help())),
     }?;
     Ok(result)
@@ -63,7 +72,6 @@ fn typed_json(
     args: &[String],
     backend: &mut dyn GpuControlBackend,
     profile_path: Option<&std::path::Path>,
-    out_path: Option<&std::path::Path>,
 ) -> Result<String, String> {
     match command {
         "info" => {
@@ -81,6 +89,9 @@ fn typed_json(
             ))
         }
         "display" => {
+            if args.first().is_some_and(|arg| arg == "scanout-status") {
+                return Ok(crate::json::scanout_status(&scanout_report(backend, args)?));
+            }
             if args.first().is_some_and(|a| a == "apply") {
                 let (message, plan, confirmed, mock) = perform_display_apply(args, backend)?;
                 return Ok(crate::json::display_apply(plan, confirmed, mock, &message));
@@ -130,16 +141,11 @@ fn typed_json(
             };
             Ok(crate::json::profiles(&profile, action, other.as_ref()))
         }
-        "diag" => diagnostic_json(backend, profile_path, out_path),
         "unlocks" => {
-            let id = resolve_adapter(backend, args.first())?;
-            let adapter = backend
-                .enumerate_adapters()
-                .map_err(display_error)?
-                .into_iter()
-                .find(|adapter| adapter.adapter_id == id)
-                .ok_or_else(|| format!("unknown adapter id {id:#x}"))?;
-            let values = backend.unlock_status(id).map_err(display_error)?;
+            let adapter = resolve_adapter_info(backend, args.first())?;
+            let values = backend
+                .unlock_status(adapter.adapter_id)
+                .map_err(display_error)?;
             Ok(crate::json::unlocks(&adapter, &values))
         }
         "tuning" => {
@@ -167,38 +173,64 @@ fn profile_path_default() -> PathBuf {
 }
 
 fn diagnostic(
+    args: &[String],
     backend: &mut dyn GpuControlBackend,
     selected_profiles: Option<&std::path::Path>,
     out: Option<&std::path::Path>,
+    json: bool,
 ) -> Result<String, String> {
+    if let [action, domain, raw] = args {
+        if action == "status" && out.is_none() {
+            use crate::status::StatusKind;
+            let kind = match domain.as_str() {
+                "ntstatus" => StatusKind::NtStatus,
+                "nv_status" => StatusKind::NvStatus,
+                _ => return Err("status domain must be ntstatus or nv_status".to_owned()),
+            };
+            let code = parse_adapter_id(raw).map_err(|_| format!("invalid status code {raw:?}"))?;
+            let name = kind.name(code);
+            return if json {
+                Ok(format!(
+                    "{{\"command\":\"diag\",\"action\":\"status\",\"ok\":true,\"domain\":\"{}\",\"code\":{code},\"name\":{},\"verified\":{}}}\n",
+                    kind.label(), name.map_or_else(|| "null".to_owned(), crate::json::quote), name.is_some()
+                ))
+            } else {
+                Ok(format!(
+                    "{} {code:#010x} {}\n",
+                    kind.label(),
+                    name.unwrap_or("UNVERIFIED")
+                ))
+            };
+        }
+    }
+    if !args.is_empty() && !matches!(args, [action] if action == "bundle") {
+        return Err(
+            "usage: diag bundle [--out PATH] or diag status ntstatus|nv_status CODE".to_owned(),
+        );
+    }
     let profile_path = selected_profiles
         .map(PathBuf::from)
         .unwrap_or_else(profile_path_default);
     let profiles = load_profiles(&profile_path)?;
-    let bundle = crate::diagnostics::collect(backend, &profiles)?;
+    let bundle = crate::diagnostics::collect(backend, &profiles);
     if let Some(path) = out {
         std::fs::write(path, &bundle)
             .map_err(|error| format!("write {}: {error}", path.display()))?;
-        return Ok(format!("Diagnostic bundle saved to {}.\n", path.display()));
+        if !json {
+            return Ok(format!("Diagnostic bundle saved to {}.\n", path.display()));
+        }
     }
     Ok(bundle)
 }
 
-fn diagnostic_json(
+fn scanout_report(
     backend: &mut dyn GpuControlBackend,
-    selected_profiles: Option<&std::path::Path>,
-    out: Option<&std::path::Path>,
-) -> Result<String, String> {
-    let profile_path = selected_profiles
-        .map(PathBuf::from)
-        .unwrap_or_else(profile_path_default);
-    let profiles = load_profiles(&profile_path)?;
-    let bundle = crate::diagnostics::collect(backend, &profiles)?;
-    if let Some(path) = out {
-        std::fs::write(path, &bundle)
-            .map_err(|error| format!("write {}: {error}", path.display()))?;
+    args: &[String],
+) -> Result<crate::diagnostics::ScanoutReport, String> {
+    if args.len() != 1 {
+        return Err("usage: display scanout-status [--json]".to_owned());
     }
-    Ok(bundle)
+    Ok(crate::diagnostics::ScanoutReport::collect(backend))
 }
 
 fn help() -> String {
@@ -207,12 +239,14 @@ fn help() -> String {
         "  info                          list NVIDIA adapters and driver details",
         "  telemetry [ADAPTER_ID]        read telemetry snapshot",
         "  display [validate|check MODE] show CCD topology or validate a read-only mode plan",
+        "  display scanout-status         report active and inactive CCD paths",
         "  profiles [list|schema|preset|reset|export|import|diff] inspect local profiles",
         "  profiles set global KEY VALUE",
         "  profiles set app EXE KEY VALUE",
         "  --profile-file PATH           select local profile persistence file",
         "  unlocks [ADAPTER_ID]          show supported-query and unavailable controls",
-        "  diag [--out PATH] [--json]    export adapter, telemetry, display, and profile diagnostics",
+        "  diag bundle [--out PATH]       export read-only JSON diagnostics",
+        "  diag status ntstatus|nv_status CODE",
         "  tuning [show|check KEY=VALUE] inspect tuning state or validate a request",
         "  --mock                        select the deterministic offline mock backend",
         "",
@@ -313,6 +347,9 @@ fn format_telemetry(adapter_id: u32, value: Telemetry) -> String {
 }
 
 fn display(backend: &mut dyn GpuControlBackend, args: &[String]) -> Result<String, String> {
+    if args.first().is_some_and(|value| value == "scanout-status") {
+        return Ok(scanout_report(backend, args)?.lines().join("\n") + "\n");
+    }
     if args.first().is_some_and(|value| value == "apply") {
         let (message, _, _, _) = perform_display_apply(args, backend)?;
         return Ok(message);
@@ -708,22 +745,38 @@ fn resolve_adapter(
     backend: &mut dyn GpuControlBackend,
     adapter_arg: Option<&String>,
 ) -> Result<u32, String> {
-    if let Some(value) = adapter_arg {
-        return parse_adapter_id(value);
-    }
-    backend
+    Ok(resolve_adapter_info(backend, adapter_arg)?.adapter_id)
+}
+
+fn resolve_adapter_info(
+    backend: &mut dyn GpuControlBackend,
+    adapter_arg: Option<&String>,
+) -> Result<AdapterInfo, String> {
+    let id = adapter_arg
+        .map(|value| parse_adapter_id(value))
+        .transpose()?;
+    let mut adapters = backend
         .enumerate_adapters()
         .map_err(display_error)?
-        .first()
-        .map(|adapter| adapter.adapter_id)
-        .ok_or_else(|| "no adapter available".to_owned())
+        .into_iter();
+    match id {
+        Some(id) => adapters
+            .find(|adapter| adapter.adapter_id == id)
+            .ok_or_else(|| format!("unknown adapter id {id:#x}")),
+        None => adapters
+            .next()
+            .ok_or_else(|| "no adapter available".to_owned()),
+    }
 }
 
 fn parse_adapter_id(value: &str) -> Result<u32, String> {
-    let parsed = value.strip_prefix("0x").map_or_else(
-        || value.parse::<u32>(),
-        |digits| u32::from_str_radix(digits, 16),
-    );
+    let parsed = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .map_or_else(
+            || value.parse::<u32>(),
+            |digits| u32::from_str_radix(digits, 16),
+        );
     parsed.map_err(|_| format!("invalid adapter id {value:?}; use decimal or 0x-prefixed hex"))
 }
 
@@ -1075,6 +1128,7 @@ mod tests {
         let output = run(
             &[
                 "diag".to_owned(),
+                "bundle".to_owned(),
                 "--out".to_owned(),
                 path.to_string_lossy().into_owned(),
                 "--json".to_owned(),
@@ -1090,9 +1144,62 @@ mod tests {
         assert!(output.contains("\"telemetry\":["));
         assert!(output.contains("\"display_topology\":{"));
         assert!(output.contains("\"profiles\":{"));
+        assert!(output.contains("\"schema_version\":2"));
+        assert!(output.contains("\"ccd_adapters\":["));
+        assert!(output.contains("\"unlocks\":[{\"adapter_id\":1536,"));
         let saved = std::fs::read_to_string(&path).unwrap();
         assert_eq!(saved, output);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn scanout_status_keeps_paths_from_other_adapters_when_nvadmin_fails() {
+        let mut backend = MockBackend::default();
+        backend.fail_enumeration = true;
+        let output = run(
+            &["display".into(), "scanout-status".into(), "--json".into()],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(output.contains("\"adapters\":[]"));
+        assert!(output.contains("\"adapter_luid\":\"0x0000000000000001\",\"active_path_count\":1"));
+        assert!(output.contains("\"adapter_luid\":\"0x0000000000000002\",\"active_path_count\":0"));
+        assert!(output.contains("\"active\":false,\"target_available\":false"));
+        assert!(output.contains("NvAdmin unavailable (test)"));
+        let bundle = run(&["diag".into(), "--json".into()], &mut backend).unwrap();
+        assert!(bundle.contains("\"telemetry\":[]"));
+        assert!(bundle.contains("\"ccd_adapters\":["));
+        assert!(bundle.contains("NvAdmin unavailable (test)"));
+    }
+
+    #[test]
+    fn status_and_adapter_arguments_are_checked() {
+        let mut backend = MockBackend::default();
+        let status = run(
+            &[
+                "diag".into(),
+                "status".into(),
+                "ntstatus".into(),
+                "0XC000000D".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(status.contains("STATUS_INVALID_PARAMETER"));
+        let status = run(
+            &[
+                "diag".into(),
+                "status".into(),
+                "nv_status".into(),
+                "123456".into(),
+                "--json".into(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(status.contains("\"name\":null,\"verified\":false"));
+        let error = run(&["telemetry".into(), "0xffff".into()], &mut backend).unwrap_err();
+        assert_eq!(error, "unknown adapter id 0xffff");
     }
 
     #[test]

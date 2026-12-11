@@ -83,102 +83,121 @@ pub fn topology_from_snapshots(
     DisplayTopology { sources }
 }
 
+/// Path data from a single QDC_ALL_PATHS query. IDs are scoped to their LUID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanoutPath {
+    pub source_luid: u64,
+    pub target_luid: u64,
+    pub source_id: u32,
+    pub target_id: u32,
+    pub flags: u32,
+    pub source_status_flags: u32,
+    pub target_status_flags: u32,
+    pub target_available: bool,
+    pub monitor_name: Option<String>,
+}
+
+impl ScanoutPath {
+    pub fn active(&self) -> bool {
+        self.flags & 1 != 0 // DISPLAYCONFIG_PATH_ACTIVE
+    }
+}
+
+pub type ScanoutPaths = std::collections::BTreeMap<u64, Vec<ScanoutPath>>;
+
+/// Groups paths by output adapter, preserving CCD priority order within each group.
+pub fn group_scanout_paths(paths: impl IntoIterator<Item = ScanoutPath>) -> ScanoutPaths {
+    let mut adapters = ScanoutPaths::new();
+    for path in paths {
+        adapters.entry(path.target_luid).or_default().push(path);
+    }
+    adapters
+}
+
+#[cfg(windows)]
+pub fn query_scanout_paths() -> Result<ScanoutPaths, String> {
+    use win32::*;
+    let config = query_paths(QDC_ALL_PATHS)?;
+    let mut names = std::collections::BTreeMap::new();
+    Ok(group_scanout_paths(config.paths.into_iter().map(|path| {
+        let target_luid = path.target.adapter.bits();
+        let name = names
+            .entry((target_luid, path.target.id))
+            .or_insert_with(|| {
+                let mut target = TargetName::new(path.target.adapter, path.target.id);
+                // SAFETY: target carries the correctly sized public target name payload.
+                let status = unsafe { DisplayConfigGetDeviceInfo(&mut target.header) };
+                let name = wide_to_string(&target.friendly_name);
+                (status == 0 && !name.is_empty()).then_some(name)
+            });
+        ScanoutPath {
+            source_luid: path.source.adapter.bits(),
+            target_luid,
+            source_id: path.source.id,
+            target_id: path.target.id,
+            flags: path.flags,
+            source_status_flags: path.source.status_flags,
+            target_status_flags: path.target.status_flags,
+            target_available: path.target.available != 0,
+            monitor_name: name.clone(),
+        }
+    })))
+}
+
 #[cfg(windows)]
 pub fn query_topology() -> Result<DisplayTopology, String> {
     use win32::*;
-
-    const QDC_ONLY_ACTIVE_PATHS: u32 = 0x2;
-    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
-    let mut last_error = 0;
-    for _ in 0..3 {
-        let (mut path_count, mut mode_count) = (0u32, 0u32);
-        // SAFETY: output pointers are valid and point to initialized u32s.
-        let result = unsafe {
-            GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
-        };
-        if result != 0 {
-            return Err(format!("GetDisplayConfigBufferSizes failed ({result})"));
-        }
-        let mut paths = vec![PathInfo::default(); path_count as usize];
-        let mut modes = vec![ModeInfo::default(); mode_count as usize];
-        if path_count == 0 {
-            return Ok(DisplayTopology::default());
-        }
-        let mut topology_id = 0u32;
-        // SAFETY: arrays are allocated to the sizes returned by the immediately preceding call.
-        let result = unsafe {
-            QueryDisplayConfig(
-                QDC_ONLY_ACTIVE_PATHS,
-                &mut path_count,
-                paths.as_mut_ptr(),
-                &mut mode_count,
-                modes.as_mut_ptr(),
-                &mut topology_id,
-            )
-        };
-        if result == ERROR_INSUFFICIENT_BUFFER {
-            last_error = result;
-            continue;
-        }
-        if result != 0 {
-            return Err(format!("QueryDisplayConfig failed ({result})"));
-        }
-        paths.truncate(path_count as usize);
-        modes.truncate(mode_count as usize);
-        let mut snapshots = Vec::with_capacity(paths.len());
-        let mut source_modes = vec![None; modes.len()];
-        let mut target_modes = vec![None; modes.len()];
-        let mut names = Vec::with_capacity(paths.len());
-        let mut color = Vec::with_capacity(paths.len());
-        for path in paths {
-            let source_index = path.source.mode_info_idx as usize;
-            let target_index = path.target.mode_info_idx as usize;
-            if source_index < modes.len() && modes[source_index].info_type == 1 {
-                let mode = unsafe { modes[source_index].mode.source };
-                source_modes[source_index] = Some(CcdSourceMode {
-                    width: mode.width,
-                    height: mode.height,
-                    pixel_format: mode.pixel_format,
-                });
-            }
-            if target_index < modes.len() && modes[target_index].info_type == 2 {
-                let signal = unsafe { modes[target_index].mode.target.signal };
-                target_modes[target_index] = Some(CcdTargetMode {
-                    refresh_num: signal.v_sync.num,
-                    refresh_den: signal.v_sync.den,
-                });
-            }
-            let mut target_name = TargetName::new(path.target.adapter, path.target.id);
-            // SAFETY: target_name has the required header and full documented payload size.
-            let _ = unsafe { DisplayConfigGetDeviceInfo(&mut target_name.header) };
-            names.push(wide_to_string(&target_name.friendly_name));
-            let mut advanced = AdvancedColorInfo::new(path.target.adapter, path.target.id);
-            // SAFETY: advanced has the public advanced-color request header and payload.
-            let advanced_ok = unsafe { DisplayConfigGetDeviceInfo(&mut advanced.header) } == 0;
-            color.push(advanced_ok.then_some(AdvancedColorState {
-                supported: advanced.value & 1 != 0,
-                enabled: advanced.value & 2 != 0,
-                wide_color_enforced: advanced.value & 4 != 0,
-                bits_per_channel: advanced.bits_per_channel,
-            }));
-            snapshots.push(CcdPathSnapshot {
-                source_id: path.source.id,
-                target_id: path.target.id,
-                source_mode_index: source_index as u32,
-                target_mode_index: target_index as u32,
-                active: path.flags & 1 != 0,
+    let CcdConfiguration { paths, modes } = query_configuration()?;
+    let mut snapshots = Vec::with_capacity(paths.len());
+    let mut source_modes = vec![None; modes.len()];
+    let mut target_modes = vec![None; modes.len()];
+    let mut names = Vec::with_capacity(paths.len());
+    let mut color = Vec::with_capacity(paths.len());
+    for path in paths {
+        let source_index = path.source.mode_info_idx as usize;
+        let target_index = path.target.mode_info_idx as usize;
+        if source_index < modes.len() && modes[source_index].info_type == 1 {
+            let mode = unsafe { modes[source_index].mode.source };
+            source_modes[source_index] = Some(CcdSourceMode {
+                width: mode.width,
+                height: mode.height,
+                pixel_format: mode.pixel_format,
             });
         }
-        return Ok(topology_from_snapshots(
-            &snapshots,
-            &source_modes,
-            &target_modes,
-            &names,
-            &color,
-        ));
+        if target_index < modes.len() && modes[target_index].info_type == 2 {
+            let signal = unsafe { modes[target_index].mode.target.signal };
+            target_modes[target_index] = Some(CcdTargetMode {
+                refresh_num: signal.v_sync.num,
+                refresh_den: signal.v_sync.den,
+            });
+        }
+        let mut target_name = TargetName::new(path.target.adapter, path.target.id);
+        // SAFETY: target_name has the required header and full documented payload size.
+        let _ = unsafe { DisplayConfigGetDeviceInfo(&mut target_name.header) };
+        names.push(wide_to_string(&target_name.friendly_name));
+        let mut advanced = AdvancedColorInfo::new(path.target.adapter, path.target.id);
+        // SAFETY: advanced has the public advanced-color request header and payload.
+        let advanced_ok = unsafe { DisplayConfigGetDeviceInfo(&mut advanced.header) } == 0;
+        color.push(advanced_ok.then_some(AdvancedColorState {
+            supported: advanced.value & 1 != 0,
+            enabled: advanced.value & 2 != 0,
+            wide_color_enforced: advanced.value & 4 != 0,
+            bits_per_channel: advanced.bits_per_channel,
+        }));
+        snapshots.push(CcdPathSnapshot {
+            source_id: path.source.id,
+            target_id: path.target.id,
+            source_mode_index: source_index as u32,
+            target_mode_index: target_index as u32,
+            active: path.flags & 1 != 0,
+        });
     }
-    Err(format!(
-        "display topology changed during query ({last_error})"
+    Ok(topology_from_snapshots(
+        &snapshots,
+        &source_modes,
+        &target_modes,
+        &names,
+        &color,
     ))
 }
 
@@ -233,12 +252,19 @@ fn wide_to_string(value: &[u16]) -> String {
 
 #[cfg(windows)]
 mod win32 {
+    use crate::display::PixelFormat;
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
     pub struct Luid {
         pub low: u32,
         pub high: i32,
     }
+    impl Luid {
+        pub fn bits(self) -> u64 {
+            (u64::from(self.high as u32) << 32) | u64::from(self.low)
+        }
+    }
+
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
     pub struct Rational {
@@ -333,22 +359,33 @@ mod win32 {
         pub modes: Vec<ModeInfo>,
     }
 
+    pub const QDC_ALL_PATHS: u32 = 0x1;
+
     pub fn query_configuration() -> Result<CcdConfiguration, String> {
         const QDC_ONLY_ACTIVE_PATHS: u32 = 0x2;
+        query_paths(QDC_ONLY_ACTIVE_PATHS)
+    }
+
+    pub fn query_paths(flags: u32) -> Result<CcdConfiguration, String> {
         const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
         for _ in 0..3 {
             let (mut path_count, mut mode_count) = (0, 0);
-            let status = unsafe {
-                GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
-            };
+            let status =
+                unsafe { GetDisplayConfigBufferSizes(flags, &mut path_count, &mut mode_count) };
             if status != 0 {
                 return Err(format!("GetDisplayConfigBufferSizes failed ({status})"));
+            }
+            if path_count == 0 {
+                return Ok(CcdConfiguration {
+                    paths: Vec::new(),
+                    modes: Vec::new(),
+                });
             }
             let mut paths = vec![PathInfo::default(); path_count as usize];
             let mut modes = vec![ModeInfo::default(); mode_count as usize];
             let status = unsafe {
                 QueryDisplayConfig(
-                    QDC_ONLY_ACTIVE_PATHS,
+                    flags,
                     &mut path_count,
                     paths.as_mut_ptr(),
                     &mut mode_count,

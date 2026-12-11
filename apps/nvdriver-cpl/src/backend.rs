@@ -116,12 +116,15 @@ pub trait GpuControlBackend {
     fn tuning_limits(&mut self, adapter_id: u32) -> Result<TuningLimits, BackendError>;
     fn set_tuning(&mut self, adapter_id: u32, state: TuningState) -> Result<(), BackendError>;
     fn display_topology(&mut self) -> Result<crate::display::DisplayTopology, BackendError>;
+    fn scanout_paths(&mut self) -> Result<crate::win_ccd::ScanoutPaths, BackendError>;
     fn display_backend_status(&self) -> &'static str;
     fn unlock_status(&mut self, adapter_id: u32) -> Result<Vec<String>, BackendError>;
 }
 
 #[derive(Clone, Debug)]
 pub struct MockBackend {
+    #[cfg(test)]
+    pub(crate) fail_enumeration: bool,
     adapters: Vec<AdapterInfo>,
     telemetry: Telemetry,
     tuning: TuningState,
@@ -131,6 +134,8 @@ pub struct MockBackend {
 impl Default for MockBackend {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            fail_enumeration: false,
             adapters: vec![AdapterInfo {
                 adapter_id: 0x0600,
                 name: "NVIDIA GeForce RTX 3070 (mock)".to_owned(),
@@ -194,6 +199,10 @@ impl GpuControlBackend for MockBackend {
         true
     }
     fn enumerate_adapters(&mut self) -> Result<Vec<AdapterInfo>, BackendError> {
+        #[cfg(test)]
+        if self.fail_enumeration {
+            return Err(BackendError("NvAdmin unavailable (test)".to_owned()));
+        }
         Ok(self.adapters.clone())
     }
 
@@ -224,6 +233,32 @@ impl GpuControlBackend for MockBackend {
 
     fn display_topology(&mut self) -> Result<crate::display::DisplayTopology, BackendError> {
         Ok(crate::display::sample_topology())
+    }
+
+    fn scanout_paths(&mut self) -> Result<crate::win_ccd::ScanoutPaths, BackendError> {
+        use crate::win_ccd::{group_scanout_paths, ScanoutPath};
+        let active = ScanoutPath {
+            source_luid: 1,
+            target_luid: 1,
+            source_id: 0,
+            target_id: 0x100,
+            flags: 1,
+            source_status_flags: 1,
+            target_status_flags: 1,
+            target_available: true,
+            monitor_name: Some("Mock monitor".to_owned()),
+        };
+        let inactive = ScanoutPath {
+            source_luid: 2,
+            target_luid: 2,
+            flags: 0,
+            source_status_flags: 0,
+            target_status_flags: 0,
+            target_available: false,
+            monitor_name: None,
+            ..active.clone()
+        };
+        Ok(group_scanout_paths([active, inactive]))
     }
 
     fn unlock_status(&mut self, adapter_id: u32) -> Result<Vec<String>, BackendError> {
@@ -259,6 +294,11 @@ impl GpuControlBackend for MockBackend {
 }
 
 impl MockBackend {
+    #[cfg(test)]
+    pub(crate) fn set_adapters(&mut self, adapters: Vec<AdapterInfo>) {
+        self.adapters = adapters;
+    }
+
     fn ensure_adapter(&self, adapter_id: u32) -> Result<(), BackendError> {
         if self
             .adapters
@@ -274,12 +314,25 @@ impl MockBackend {
 
 #[cfg(windows)]
 pub struct WinBackend {
-    handle: *mut std::ffi::c_void,
+    handle: Result<*mut std::ffi::c_void, BackendError>,
 }
 
 #[cfg(windows)]
 impl WinBackend {
     pub fn connect() -> Result<Self, BackendError> {
+        Ok(Self {
+            handle: Ok(Self::open_admin()?),
+        })
+    }
+
+    /// Allows independent CCD queries if NvAdminDevice is unavailable.
+    pub fn for_diagnostics() -> Self {
+        Self {
+            handle: Self::open_admin(),
+        }
+    }
+
+    fn open_admin() -> Result<*mut std::ffi::c_void, BackendError> {
         use std::os::windows::ffi::OsStrExt;
         let path: Vec<u16> = std::ffi::OsStr::new(r"\\.\NvAdminDevice")
             .encode_wide()
@@ -304,15 +357,16 @@ impl WinBackend {
                 unsafe { win32::get_last_error() }
             )));
         }
-        Ok(Self { handle })
+        Ok(handle)
     }
 
     fn ioctl(&mut self, code: u32, buffer: &mut [u8]) -> Result<(), BackendError> {
+        let handle = *self.handle.as_ref().map_err(Clone::clone)?;
         let mut returned = 0u32;
         // SAFETY: buffer is valid for the synchronous in/out operation and the driver owns no pointer into it after return.
         let ok = unsafe {
             win32::device_io_control(
-                self.handle,
+                handle,
                 code,
                 buffer.as_ptr().cast(),
                 buffer.len() as u32,
@@ -393,7 +447,7 @@ impl WinBackend {
         );
         if status < NVL_ESC_STATUS_SUCCESS {
             return Err(BackendError(format!(
-                "escape {escape_id:#010x} returned status {status}"
+                "escape {escape_id:#010x} returned NVL header status {status:#010x} (UNVERIFIED)"
             )));
         }
         Ok(packet[NvAdminIoctlHeader::SIZE + NvlEscapeHeader::SIZE..].to_vec())
@@ -403,9 +457,9 @@ impl WinBackend {
 #[cfg(windows)]
 impl Drop for WinBackend {
     fn drop(&mut self) {
-        if self.handle != win32::invalid_handle() {
+        if let Ok(handle) = &self.handle {
             // SAFETY: this handle is owned by this instance and is closed once.
-            unsafe { win32::close_handle(self.handle) };
+            unsafe { win32::close_handle(*handle) };
         }
     }
 }
@@ -653,6 +707,10 @@ impl GpuControlBackend for WinBackend {
 
     fn display_topology(&mut self) -> Result<crate::display::DisplayTopology, BackendError> {
         crate::win_ccd::query_topology().map_err(BackendError)
+    }
+
+    fn scanout_paths(&mut self) -> Result<crate::win_ccd::ScanoutPaths, BackendError> {
+        crate::win_ccd::query_scanout_paths().map_err(BackendError)
     }
 
     fn unlock_status(&mut self, adapter_id: u32) -> Result<Vec<String>, BackendError> {

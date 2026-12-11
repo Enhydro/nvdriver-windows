@@ -5,4 +5,5 @@ pub mod display;
 pub mod gui;
 pub mod json;
 pub mod profiles;
+pub mod status;
 pub mod win_ccd;

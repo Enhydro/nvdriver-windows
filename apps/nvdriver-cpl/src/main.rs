@@ -22,9 +22,9 @@ fn main() {
     let backend: Result<Box<dyn GpuControlBackend>, String> = if use_mock {
         Ok(Box::new(MockBackend::default()))
     } else {
-        nvdriver_cpl::backend::WinBackend::connect()
-            .map(|backend| Box::new(backend) as Box<dyn GpuControlBackend>)
-            .map_err(|error| error.to_string())
+        Ok(Box::new(
+            nvdriver_cpl::backend::WinBackend::for_diagnostics(),
+        ))
     };
 
     #[cfg(not(windows))]
@@ -48,15 +48,7 @@ fn run_gui(use_mock: bool) -> Result<(), String> {
     if use_mock {
         state.refresh(&mut MockBackend::default());
     } else {
-        match nvdriver_cpl::backend::WinBackend::connect() {
-            Ok(mut backend) => state.refresh(&mut backend),
-            Err(error) => state.status = error.to_string(),
-        }
-    }
-    if state.topology.is_none() {
-        if let Ok(topology) = nvdriver_cpl::win_ccd::query_topology() {
-            state.topology = Some(topology);
-        }
+        state.refresh(&mut nvdriver_cpl::backend::WinBackend::for_diagnostics());
     }
     nvdriver_cpl::gui::run_native(state)
 }

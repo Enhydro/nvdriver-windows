@@ -9,16 +9,18 @@ pub enum NavPage {
     SystemInfo,
     Telemetry,
     Display,
+    ScanoutStatus,
     Profiles,
     VideoAndUnlocks,
     Tuning,
 }
 
 impl NavPage {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::SystemInfo,
         Self::Telemetry,
         Self::Display,
+        Self::ScanoutStatus,
         Self::Profiles,
         Self::VideoAndUnlocks,
         Self::Tuning,
@@ -29,6 +31,7 @@ impl NavPage {
             Self::SystemInfo => "System Info",
             Self::Telemetry => "Live Telemetry",
             Self::Display => "Display / Color / HDR / VRR",
+            Self::ScanoutStatus => "Scanout Status",
             Self::Profiles => "Manage 3D Settings",
             Self::VideoAndUnlocks => "Video & Unlocked Features",
             Self::Tuning => "Tuning (read-only)",
@@ -42,6 +45,8 @@ pub struct GuiState {
     pub adapters: Vec<AdapterInfo>,
     pub telemetry: Option<Telemetry>,
     pub topology: Option<DisplayTopology>,
+    pub scanout: Option<crate::diagnostics::ScanoutReport>,
+    pub mock_backend: bool,
     pub profiles: ProfileSet,
     pub unlocks: Vec<String>,
     pub status: String,
@@ -60,38 +65,65 @@ pub struct PageView {
 
 impl GuiState {
     pub fn refresh<B: GpuControlBackend + ?Sized>(&mut self, backend: &mut B) {
-        match backend.enumerate_adapters() {
-            Ok(adapters) => {
-                self.adapters = adapters;
-                if self
-                    .selected_adapter_id
-                    .is_none_or(|id| !self.adapters.iter().any(|adapter| adapter.adapter_id == id))
-                {
-                    self.selected_adapter_id =
-                        self.adapters.first().map(|adapter| adapter.adapter_id);
-                }
-                if let Some(adapter) = self
-                    .adapters
-                    .iter()
-                    .find(|adapter| Some(adapter.adapter_id) == self.selected_adapter_id)
-                {
-                    self.telemetry = backend.telemetry(adapter.adapter_id).ok();
-                    self.unlocks = backend
-                        .unlock_status(adapter.adapter_id)
-                        .unwrap_or_default();
-                }
-                match backend.display_topology() {
-                    Ok(topology) => {
-                        self.topology = Some(topology);
-                        self.status = "Read-only data refreshed".to_owned();
-                    }
-                    Err(error) => {
-                        self.status = format!("Adapter data refreshed; display query: {error}")
-                    }
-                }
-            }
-            Err(error) => self.status = error.to_string(),
+        self.mock_backend = backend.is_mock();
+        let mut errors = Vec::new();
+        self.adapters = backend.enumerate_adapters().unwrap_or_else(|error| {
+            errors.push(format!("NvAdmin adapters: {error}"));
+            Vec::new()
+        });
+        if self
+            .selected_adapter_id
+            .is_none_or(|id| !self.adapters.iter().any(|adapter| adapter.adapter_id == id))
+        {
+            self.selected_adapter_id = self.adapters.first().map(|adapter| adapter.adapter_id);
         }
+        errors.extend(self.refresh_adapter(backend));
+        self.topology = backend
+            .display_topology()
+            .map_err(|error| {
+                errors.push(format!("display topology: {error}"));
+            })
+            .ok();
+        self.scanout = if self.page == NavPage::ScanoutStatus {
+            let mut scanout_errors = errors.clone();
+            let paths = backend
+                .scanout_paths()
+                .map_err(|error| {
+                    scanout_errors.push(format!("CCD all paths: {error}"));
+                })
+                .ok();
+            Some(crate::diagnostics::ScanoutReport {
+                adapters: self.adapters.clone(),
+                paths,
+                errors: scanout_errors,
+            })
+        } else {
+            None
+        };
+        self.status = if errors.is_empty() {
+            "Read-only data refreshed".to_owned()
+        } else {
+            errors.join(" | ")
+        };
+    }
+
+    fn refresh_adapter<B: GpuControlBackend + ?Sized>(&mut self, backend: &mut B) -> Vec<String> {
+        self.telemetry = None;
+        self.unlocks.clear();
+        let mut errors = Vec::new();
+        if let Some(id) = self.selected_adapter_id {
+            self.telemetry = backend
+                .telemetry(id)
+                .map_err(|error| {
+                    errors.push(format!("telemetry for {id:#x}: {error}"));
+                })
+                .ok();
+            self.unlocks = backend.unlock_status(id).unwrap_or_else(|error| {
+                errors.push(format!("unlocks for {id:#x}: {error}"));
+                Vec::new()
+            });
+        }
+        errors
     }
 
     pub fn select_adapter<B: GpuControlBackend + ?Sized>(
@@ -107,9 +139,12 @@ impl GuiState {
             return Err("adapter is not in the current enumeration".to_owned());
         }
         self.selected_adapter_id = Some(adapter_id);
-        self.telemetry = backend.telemetry(adapter_id).ok();
-        self.unlocks = backend.unlock_status(adapter_id).unwrap_or_default();
-        self.status = format!("Selected adapter {adapter_id:#x}");
+        let errors = self.refresh_adapter(backend);
+        self.status = if errors.is_empty() {
+            format!("Selected adapter {adapter_id:#x}")
+        } else {
+            errors.join(" | ")
+        };
         Ok(())
     }
 
@@ -193,14 +228,14 @@ impl GuiState {
             .map_err(|error| error.to_string())
     }
 
-    pub fn export_diagnostics<B: GpuControlBackend>(
+    pub fn export_diagnostics(
         &self,
-        backend: &mut B,
+        backend: &mut dyn GpuControlBackend,
         path: Option<&std::path::Path>,
     ) -> Result<PathBuf, String> {
         let default = PathBuf::from("nvdriver-cpl-diagnostics.json");
         let path = path.unwrap_or(&default);
-        let bundle = crate::diagnostics::collect(backend, &self.profiles)?;
+        let bundle = crate::diagnostics::collect(backend, &self.profiles);
         std::fs::write(path, bundle)
             .map_err(|error| format!("write {}: {error}", path.display()))?;
         Ok(path.to_path_buf())
@@ -281,6 +316,9 @@ impl GuiState {
                 .as_ref()
                 .map(render_display)
                 .unwrap_or_else(|| vec!["Windows CCD display query unavailable".to_owned()]),
+            NavPage::ScanoutStatus => self.scanout.as_ref()
+                .map(crate::diagnostics::ScanoutReport::lines)
+                .unwrap_or_else(|| vec!["CCD path snapshot unavailable".to_owned()]),
             NavPage::Profiles => {
                 let mut lines = render_profiles(&self.profiles);
                 if let Ok((app, values)) = self.effective_selected_profile() {
@@ -399,6 +437,15 @@ pub fn run_native(_state: GuiState) -> Result<(), String> {
 #[cfg(windows)]
 mod win32 {
     use super::{GuiState, NavPage};
+    use crate::backend::{GpuControlBackend, MockBackend, WinBackend};
+
+    fn with_backend<T>(mock: bool, action: impl FnOnce(&mut dyn GpuControlBackend) -> T) -> T {
+        if mock {
+            action(&mut MockBackend::default())
+        } else {
+            action(&mut WinBackend::for_diagnostics())
+        }
+    }
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::ptr;
@@ -595,17 +642,13 @@ mod win32 {
                                     state.adapters.iter().position(|a| a.adapter_id == id)
                                 })
                                 .map_or(0, |i| (i + 1) % state.adapters.len());
-                            if let Ok(mut backend) = crate::backend::WinBackend::connect() {
-                                let _ = state
-                                    .select_adapter(state.adapters[next].adapter_id, &mut backend);
-                            }
+                            with_backend(state.mock_backend, |backend| {
+                                let _ =
+                                    state.select_adapter(state.adapters[next].adapter_id, backend);
+                            });
                         }
                     }
-                    101 => {
-                        if let Ok(mut backend) = crate::backend::WinBackend::connect() {
-                            state.refresh(&mut backend);
-                        }
-                    }
+                    101 => with_backend(state.mock_backend, |backend| state.refresh(backend)),
                     102 => {
                         state.auto_refresh = !state.auto_refresh;
                         unsafe {
@@ -650,10 +693,8 @@ mod win32 {
                         }
                         Err(error) => state.status = error,
                     },
-                    115 => match crate::backend::WinBackend::connect().and_then(|mut backend| {
-                        state
-                            .export_diagnostics(&mut backend, None)
-                            .map_err(crate::backend::BackendError)
+                    115 => match with_backend(state.mock_backend, |backend| {
+                        state.export_diagnostics(backend, None)
                     }) {
                         Ok(path) => {
                             state.status = format!("Diagnostic bundle saved to {}", path.display())
@@ -668,23 +709,25 @@ mod win32 {
                 0
             }
             WM_TIMER if !state_ptr.is_null() && unsafe { (*state_ptr).auto_refresh } => {
-                if let Ok(mut backend) = crate::backend::WinBackend::connect() {
-                    unsafe {
-                        (*state_ptr).refresh(&mut backend);
-                    }
-                }
+                let state = unsafe { &mut *state_ptr };
+                with_backend(state.mock_backend, |backend| state.refresh(backend));
                 unsafe {
                     InvalidateRect(hwnd, ptr::null(), 0);
                 }
                 0
             }
             WM_LBUTTONDOWN if !state_ptr.is_null() => {
-                let y = ((lparam >> 16) as u16) as i32;
-                let index = ((y - 30).max(0) / 52) as usize;
-                if let Some(page) = NavPage::ALL.get(index) {
-                    unsafe {
-                        (*state_ptr).page = *page;
-                        InvalidateRect(hwnd, ptr::null(), 1);
+                let x = i32::from(lparam as i16);
+                let y = i32::from((lparam >> 16) as i16);
+                if (0..230).contains(&x) && y >= 28 {
+                    let index = ((y - 28) / 52) as usize;
+                    if let Some(page) = NavPage::ALL.get(index) {
+                        let state = unsafe { &mut *state_ptr };
+                        state.page = *page;
+                        if *page == NavPage::ScanoutStatus {
+                            with_backend(state.mock_backend, |backend| state.refresh(backend));
+                        }
+                        unsafe { InvalidateRect(hwnd, ptr::null(), 1) };
                     }
                 }
                 0
@@ -886,6 +929,44 @@ mod tests {
             .any(|line| line.contains("low_latency = on")));
         assert!(view.lines.iter().any(|line| line.contains("game.exe")));
         assert!(state.set_global_profile("bad key", "x").is_err());
+    }
+
+    #[test]
+    fn scanout_and_adapter_refresh_preserve_identity_and_clear_stale_data() {
+        let mut backend = MockBackend::default();
+        let mut adapters = backend.enumerate_adapters().unwrap();
+        let mut second = adapters[0].clone();
+        second.adapter_id = 0x701;
+        adapters.push(second);
+        backend.set_adapters(adapters.clone());
+        let mut state = GuiState {
+            page: NavPage::ScanoutStatus,
+            ..GuiState::default()
+        };
+        state.refresh(&mut backend);
+        state.select_adapter(0x701, &mut backend).unwrap();
+        adapters.reverse();
+        backend.set_adapters(adapters.clone());
+        state.refresh(&mut backend);
+        assert_eq!(state.selected_adapter_id, Some(0x701));
+        let lines = state.render_page().lines;
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("1 active, 0 inactive")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("0 active, 1 inactive")));
+
+        backend.set_adapters(vec![adapters[1].clone()]);
+        state.refresh(&mut backend);
+        assert_eq!(state.selected_adapter_id, Some(0x600));
+        backend.fail_enumeration = true;
+        state.refresh(&mut backend);
+        assert_eq!(state.selected_adapter_id, None);
+        assert!(state.telemetry.is_none());
+        assert!(state.unlocks.is_empty());
+        assert!(state.scanout.as_ref().unwrap().paths.is_some());
+        assert!(state.status.contains("NvAdmin unavailable"));
     }
 
     #[test]
