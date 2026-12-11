@@ -6399,3 +6399,117 @@ fn fuzz_first_modeset_random_configs() {
         assert!(nv_win_core::gpu::display::edid::parse_base_block(&a).is_ok());
     }
 }
+
+#[test]
+fn fuzz_vblank_notify_random_op_sequences() {
+    use nv_win_core::gpu::display::present_model::{FlipRequest, InterruptKind, PresentFormat};
+    use nv_win_core::gpu::display::vblank_notify_model::{
+        encode_notify_plan, ChainError, NotifyOp, VblankNotifyChain, MAX_NOTIFY_OPS,
+    };
+
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let mut chain = VblankNotifyChain::new(0x100, 2200, 1125, 1080);
+        let mut log = Vec::new();
+        let mut last_vblank = 0u32;
+        let mut last_tick = 0u64;
+        let mut step = 0;
+        while step < 512 {
+            match rng.below(8) {
+                0 => {
+                    let head = rng.below(6) as u8;
+                    let r = chain.arm_head(head);
+                    if head < 4 {
+                        assert!(r.is_ok());
+                    } else {
+                        assert_eq!(r.unwrap_err(), ChainError::BadHead);
+                    }
+                }
+                1 => chain.disarm(),
+                2 => {
+                    let kind =
+                        [InterruptKind::CrtcVsync, InterruptKind::DisplayOnlyVsync][rng.below(2)];
+                    chain.control_interrupt(kind, rng.boolean());
+                }
+                3 => {
+                    let req = FlipRequest {
+                        present_id: rng.u32v() as u64,
+                        address: if rng.boolean() {
+                            0
+                        } else {
+                            0x8000 + rng.u32v() as u64
+                        },
+                        segment: rng.below(3) as u32,
+                        pitch_bytes: [0, 1, 4, 7680, u32::MAX][rng.below(5)],
+                        format: PresentFormat::X8R8G8B8,
+                    };
+                    let _ = chain.queue_flip(req);
+                }
+                4 => {
+                    let _ = chain.set_visibility(rng.boolean());
+                }
+                5 => {
+                    let head = rng.below(3) as u8;
+                    let before = (chain.vblank(), chain.notified_vblank());
+                    match chain.hardware_vblank(head) {
+                        Ok(plan) => {
+                            assert!(plan.len <= MAX_NOTIFY_OPS);
+                            let mut out = vec![0u8; rng.below(256)];
+                            let written = encode_notify_plan(&plan, &mut out);
+                            assert!(written <= out.len());
+                            log.extend_from_slice(&out[..written]);
+                            let mut ci = 0;
+                            while ci < plan.len {
+                                if let Some(Some(NotifyOp::CompleteFlip {
+                                    present_id,
+                                    address,
+                                })) = plan.ops.get(ci)
+                                {
+                                    assert!(*address != 0 || *present_id == 0);
+                                    log.extend_from_slice(&present_id.to_le_bytes());
+                                }
+                                ci += 1;
+                            }
+                        }
+                        Err(ChainError::NoVblankSource) => {
+                            assert_eq!((chain.vblank(), chain.notified_vblank()), before);
+                        }
+                        Err(_) => {}
+                    }
+                }
+                6 => {
+                    // Software ticks must never move counters or scanline.
+                    let vt = chain.software_tick();
+                    let sl = chain.scanline();
+                    let mut n = 0;
+                    while n < 4 {
+                        assert_eq!(chain.software_tick(), vt);
+                        assert_eq!(chain.scanline(), sl);
+                        n += 1;
+                    }
+                    log.extend_from_slice(&vt.0.to_le_bytes());
+                }
+                _ => {
+                    let addr = if rng.boolean() {
+                        0x8000 + rng.u32v() as u64
+                    } else {
+                        rng.u32v() as u64
+                    };
+                    let _ = chain.report_hw_latch(addr);
+                }
+            }
+            // Invariants after every op: monotonic counters, frozen unless
+            // hardware vblank fired.
+            assert!(chain.vblank() >= last_vblank);
+            last_vblank = chain.vblank();
+            let (_, tick_now) = chain.software_tick();
+            assert!(tick_now >= last_tick);
+            last_tick = tick_now;
+            step += 1;
+        }
+        log
+    };
+    let first = run_once(0x9B1A_0005);
+    let second = run_once(0x9B1A_0005);
+    assert_eq!(first, second, "vblank-notify replay must be deterministic");
+}

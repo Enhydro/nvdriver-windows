@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 44 models — WIRED 1, PARTIAL 17, UNWIRED 26.
+Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -55,6 +55,7 @@ Totals: 44 models — WIRED 1, PARTIAL 17, UNWIRED 26.
 | `submit_model` | `gpu::submit_model` | PARTIAL | 132 | 2% | 6 |
 | `sync_timeline` | `gpu::sync_timeline` | UNWIRED | 6 | 0% | 0 |
 | `telemetry` | `gpu::telemetry` | PARTIAL | 35 | 6% | 3 |
+| `vblank_notify_model` | `gpu::display::vblank_notify_model` | UNWIRED | 23 | 0% | 0 |
 | `video_engine_model` | `gpu::video_engine_model` | UNWIRED | 36 | 0% | 0 |
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
 | `vidpn_model` | `gpu::display::vidpn_model` | PARTIAL | 24 | 21% | 9 |
@@ -549,6 +550,13 @@ Totals: 44 models — WIRED 1, PARTIAL 17, UNWIRED 26.
   - `kernel-wddm/src/dxgk.rs:3649` [reference] `GpuTelemetrySnapshot`: `let snapshot = nv_win_core::gpu::telemetry::GpuTelemetrySnapshot {`
   - `kernel-wddm/src/dxgk.rs:3654` [call] `GpuTelemetrySnapshot`: `..nv_win_core::gpu::telemetry::GpuTelemetrySnapshot::default()`
   - `kernel-wddm/src/dxgk.rs:3656` [call] `to_adapter_perfdata`: `let perf = nv_win_core::gpu::telemetry::to_adapter_perfdata(&snapshot);`
+
+## `vblank_notify_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/vblank_notify_model.rs` (`gpu::display::vblank_notify_model`)
+- Public surface: 23 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
 
 ## `video_engine_model` — UNWIRED
 
