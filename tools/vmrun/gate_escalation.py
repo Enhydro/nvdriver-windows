@@ -46,8 +46,11 @@ Inputs (all optional except the klog):
   Default: infer from the first ``EvoGate a=`` record (digit 5
   infers 4a on the deny-only selector design; digit 4 is the
   legacy bare-UPDATE path and is reported as its own warning,
-  never as 4a or 5). `5a`/`5b` are the proposed (not yet
-  selectable) split of gate 5 (true); `5` remains the umbrella.
+  never as 4a or 5). `5a`/`5b` are the selectable-but-deny-only
+  stages of gate 5 (true) (`nvwin_g5_stage.txt` exact tokens
+  `1`/`2`, `G5Deny` records); `5` remains the umbrella. The 5a
+  verdict is strictly capped below PASS without journal
+  evidence, and capped at WARN in all cases today.
 
 Verdict caps mirror the Rust oracle
 ``src/nvidia/src/gpu/vm_evidence.rs:derive_gates``: gates 1 and 2 can
@@ -307,10 +310,17 @@ def _training_sub_evidence(
     link_records = census.get("EvoHeadLk", 0)
     journal = {t: census.get(t, 0) for t in ("G5Jnl", "G5Rb", "G5Fail")}
     present = link_records > 0 or any(journal.values())
+    g5deny = [e for e in events if e["tag"] == "G5Deny"]
+    deny_stage = _field(g5deny[-1], "a") if g5deny else None
+    deny_reason = _field(g5deny[-1], "b") if g5deny else None
     out: Dict[str, object] = {
         "present": present,
         "link_readback_records": link_records,
         "journal_records": journal,
+        "journal_present": any(journal.values()),
+        "g5deny_records": len(g5deny),
+        "g5deny_last_stage_code": deny_stage,
+        "g5deny_last_reason_code": deny_reason,
         "trained_aligned_proven": False,
         "payload_proven": False,
         "reason": (
@@ -344,8 +354,20 @@ def _gate5a_verdict(
         return {"step": "5a", "verdict": "FAIL", "reasons": reasons,
                 "training_sub_evidence": sub}
     reasons.append(sub["reason"])
-    reasons.append("5a is capped at WARN: RM-only training is "
-                   "proposed staging with no KMD executor/selector yet")
+    if sub.get("g5deny_last_stage_code") == 1:
+        reasons.append(
+            "stage 1 selected and denied (G5Deny a=1): deny-only "
+            "today, training did not run")
+    if not sub.get("journal_present"):
+        reasons.append(
+            "strictly capped below PASS without the journal: no "
+            "G5Jnl/G5Rb/G5Fail evidence in this dump")
+    else:
+        reasons.append(
+            "journal present, still capped below PASS: no KMD "
+            "VerifyLinkConfig outcome record exists yet")
+    reasons.append("5a verdict is WARN at best in all cases: "
+                   "RM-only training has no KMD executor yet")
     return {"step": "5a", "verdict": "WARN", "reasons": reasons,
             "training_sub_evidence": sub}
 

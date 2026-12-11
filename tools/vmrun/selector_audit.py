@@ -24,6 +24,13 @@ gate-escalation runbook requires before any VM run:
    G5-7 D2 finding and is NO-GO for any VM run. The
    `DpTrainingDenied` arm likewise must not call allocation,
    legacy, kick, or UPDATE paths.
+3. **G5 stage selector** — ``nvwin_g5_stage.txt`` must be parsed
+   by exact single-token match (`[b'1']` = RmOnly/5a,
+   `[b'2']` = FullModeset/5b, anything else Disabled) in
+   ``gate5_selector()``, and `gate5_deny_dispatch()` must stay
+   deny-only today: no EVO allocation/kick/UPDATE reachability,
+   and the shared permit must still construct deny
+   (`opt_in_present: false`, never a hardcoded Allow).
 
 This tool only reads files under ``--root``; it never builds,
 deploys, or touches a VM or GPU. A safe tree maps digit 9 to
@@ -281,10 +288,93 @@ def audit_source(root: Path, source_sha: Optional[str] = None) -> Dict[str, obje
                     + ", ".join(sorted(set(forbidden))),
                     AMPERE_REL, deny_line))
 
+    # ---- 3. G5 stage selector: exact-token, deny-only today -----
+    stage_info: Dict[str, object] = {
+        "present": False, "exact_token": False, "deny_only": False,
+        "token_1": None, "token_2": None,
+    }
+    stage_clear = False
+    if ampere_text:
+        if "nvwin_g5_stage.txt" not in ampere_text:
+            findings.append(_finding(
+                "STAGE_MISSING", "critical",
+                "no nvwin_g5_stage.txt stage selector in ampere.rs "
+                "(tree predates the exact-token G5 selector)",
+                AMPERE_REL))
+        else:
+            stage_info["present"] = True
+            sel_body = _function_body(ampere_text, "gate5_selector") or ""
+            m1 = re.search(
+                r"\[\s*b'1'\s*\]\s*=>\s*Gate5Selector::(\w+)", sel_body)
+            m2 = re.search(
+                r"\[\s*b'2'\s*\]\s*=>\s*Gate5Selector::(\w+)", sel_body)
+            stage_info["token_1"] = m1.group(1) if m1 else None
+            stage_info["token_2"] = m2.group(1) if m2 else None
+            if not (m1 and m2):
+                findings.append(_finding(
+                    "STAGE_NOT_EXACT_TOKEN", "critical",
+                    "stage parser is not exact single-token "
+                    "([b'1']/[b'2'] slice match required); "
+                    "prefix/first-byte parsing can smuggle stages",
+                    AMPERE_REL))
+            elif (m1.group(1), m2.group(1)) != ("RmOnly", "FullModeset"):
+                findings.append(_finding(
+                    "STAGE_SEMANTICS_DRIFT", "critical",
+                    f"stage tokens map to {m1.group(1)}/{m2.group(1)}, "
+                    "expected RmOnly/FullModeset", AMPERE_REL))
+            else:
+                stage_info["exact_token"] = True
+            dispatch_body = (
+                _function_body(ampere_text, "gate5_deny_dispatch") or "")
+            forbidden_stage = [
+                name for name in (
+                    "ampere_evo_gates", "ampere_core_channel_legacy",
+                ) if name in dispatch_body
+            ]
+            if "_kick(" in dispatch_body or "UPDATE" in dispatch_body \
+                    or "write32" in dispatch_body:
+                forbidden_stage.append("kick/UPDATE/write32 text")
+            if forbidden_stage:
+                findings.append(_finding(
+                    "STAGE_ARM_VIOLATION", "critical",
+                    "gate5_deny_dispatch references: "
+                    + ", ".join(sorted(set(forbidden_stage)))
+                    + " (stage dispatch must stay deny-only today)",
+                    AMPERE_REL))
+            permit_body = (
+                _function_body(ampere_text, "hw_gate_decision") or "")
+            permit_ok = bool(
+                "opt_in_present: false" in permit_body
+                and "opt_in_present: true" not in permit_body)
+            if not permit_body:
+                findings.append(_finding(
+                    "STAGE_PERMIT_MISSING", "critical",
+                    "hw_gate_decision not found; stage permit "
+                    "construction cannot be verified deny-default",
+                    AMPERE_REL))
+            elif not permit_ok:
+                findings.append(_finding(
+                    "STAGE_PERMIT_GRANTED", "critical",
+                    "hw_gate_decision does not construct deny "
+                    "(opt_in_present must be false today)",
+                    AMPERE_REL))
+            stage_info["deny_only"] = bool(
+                stage_info["exact_token"] and dispatch_body
+                and not forbidden_stage and permit_ok)
+            if stage_info["deny_only"]:
+                findings.append(_finding(
+                    "STAGE_DENY_ONLY", "info",
+                    "exact-token stage selector present; dispatch "
+                    "is deny-only today (no stage executor)",
+                    AMPERE_REL))
+            stage_clear = bool(stage_info["deny_only"])
+
     critical = [f for f in findings if f["severity"] == "critical"]
     return {
         "ok": not critical,
         "d2_clear": d2_clear,
+        "stage_clear": stage_clear,
+        "stage_selector": stage_info,
         "root": str(root),
         "source_sha": source_sha,
         "digit_semantics": {str(k): v for k, v in sorted(semantics.items())},
@@ -306,7 +396,9 @@ def render_text(report: Dict[str, object]) -> str:
         f"- Digit semantics: {report['digit_semantics']} "
         f"(default: {report['default_action']})",
         f"- D2 clear: {report['d2_clear']}  "
+        f"Stage clear: {report['stage_clear']}  "
         f"Overall ok: {report['ok']}",
+        f"- Stage selector: {report['stage_selector']}",
         "",
         "## Findings",
         "",

@@ -2,7 +2,7 @@
 
 This guide explains how contributors can safely test `nvdriver-windows` (`nvdriver_wddm.sys`) on physical NVIDIA GPUs (Maxwell through Blackwell and Rubin), attach WinDbg over KDNET, capture actionable bugcheck/bring-up reports, and follow the REA-first parity workflow.
 
-> **Current Status:** Offline Waves 1–13 (`nvdriver_wddm.sys` pure-Rust WDDM 3.3 miniport, 56 wired DDIs, PE hygiene gate 6/6) and Wave 14 (live read-only RTX 5090 stock `621.01` wire verification) are complete; live test-signed bring-up (Wave 15) uses the disposable VFIO VM procedure below. The staged gate 1 → 2 → 3 → 4a (deny-only) → 5a/5b (true, proposed: RM-only training / EVO modeset) hardware-escalation protocol (host-stability and dirty-disk preconditions, paste-ready commands, expected klog, abort/rollback, evidence bookkeeping) is specified in [GATE_ESCALATION_RUNBOOK.md](GATE_ESCALATION_RUNBOOK.md).
+> **Current Status:** Offline Waves 1–13 (`nvdriver_wddm.sys` pure-Rust WDDM 3.3 miniport, 56 wired DDIs, PE hygiene gate 6/6) and Wave 14 (live read-only RTX 5090 stock `621.01` wire verification) are complete; live test-signed bring-up (Wave 15) uses the disposable VFIO VM procedure below. The staged gate 1 → 2 → 3 → 4a (deny-only) → 5a/5b (true, selector live deny-only: RM-only training / EVO modeset) hardware-escalation protocol (host-stability and dirty-disk preconditions, paste-ready commands, expected klog, abort/rollback, evidence bookkeeping) is specified in [GATE_ESCALATION_RUNBOOK.md](GATE_ESCALATION_RUNBOOK.md).
 
 ---
 
