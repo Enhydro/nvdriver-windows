@@ -257,6 +257,10 @@ DEFAULT_PLANNED_DOCS = [
     "docs/VIDPN_STUB_FIXES.md",
     "docs/MONITOR_DISCOVERY_REA.md",
 ]
+# Tags proposed in the planning docs whose hunks have since been applied to
+# kernel-wddm (P-GLM-8 stub fixes 1/3/4/5). Colliding with a source tag is
+# expected for these; any other collision is still a planning conflict.
+IMPLEMENTED_PLANNED_TAGS = frozenset({"KdHpd", "KdNoMon", "KdEnRet", "KdSupChk"})
 _RECORD_LITERAL_DOC_RE = re.compile(
     # Diff-added (`+`) continuation lines in doc hunks put a `+` marker
     # at each line start, including inside a multi-line call.
@@ -364,6 +368,8 @@ def find_planned_tags(
                 "first_doc": docs[0] if docs else None,
                 "duplicate_across_docs": len(docs) > 1,
                 "collides_with_source": tag in source_tags,
+                "implemented": tag in IMPLEMENTED_PLANNED_TAGS
+                and tag in source_tags,
                 "case_conflict": case_conflict,
             }
         )
@@ -391,7 +397,9 @@ def audit_planned_tags(root: Optional[Path] = None, doc_paths=None) -> Dict[str,
         )
         doc_texts[rel] = path.read_text(encoding="utf-8-sig", errors="replace")
     planned = find_planned_tags(doc_texts, source_tags)
-    collisions = [p for p in planned if p["collides_with_source"]]
+    collisions = [
+        p for p in planned if p["collides_with_source"] and not p["implemented"]
+    ]
     return {"ok": not collisions, "planned": planned, "collisions": collisions}
 
 

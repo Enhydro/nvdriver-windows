@@ -255,12 +255,17 @@ class RealRepoAndCliTests(unittest.TestCase):
         report = audit_planned_tags(ROOT)
         planned = {p["tag"]: p for p in report["planned"]}
         for expected in (
-            "KdHpd", "KdTmReq", "KdNoMon", "KdEnRet", "KdSupChk",
-            "EdServe", "MonModes", "EdCache", "HpdEdge",
+            "KdTmReq", "EdServe", "MonModes", "EdCache", "HpdEdge",
         ):
             with self.subTest(tag=expected):
                 self.assertIn(expected, planned)
                 self.assertFalse(planned[expected]["collides_with_source"])
+        # Applied in P-GLM-8: now source tags, tracked as implemented.
+        for implemented in ("KdHpd", "KdNoMon", "KdEnRet", "KdSupChk"):
+            with self.subTest(tag=implemented):
+                self.assertIn(implemented, planned)
+                self.assertTrue(planned[implemented]["collides_with_source"])
+                self.assertTrue(planned[implemented]["implemented"])
         self.assertTrue(planned["KdNoMon"]["duplicate_across_docs"])
         self.assertEqual(report["collisions"], [])
         self.assertTrue(report["ok"])
