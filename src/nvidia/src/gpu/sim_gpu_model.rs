@@ -18,14 +18,15 @@ use super::channel_alloc_model::{
     NV20_SUBDEVICE_0, NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN,
 };
 use super::engine_push_model::{
-    MAXWELL_A, MAXWELL_COMPUTE_A, MAXWELL_DMA_COPY_A, METHOD_HOST_MEM_OP_A,
-    METHOD_HOST_SEM_ADDR_LO, METHOD_HOST_WFI, METHOD_SET_OBJECT,
-    NVC697_INVALIDATE_SHADER_CACHES_NO_WFI, NVC697_INVALIDATE_TEXTURE_DATA_CACHE_NO_WFI,
-    NVC697_NO_OPERATION, NVC697_WAIT_FOR_IDLE, NVC6C0_LOAD_INLINE_QMD_DATA_BASE,
-    NVC6C0_NO_OPERATION, NVC6C0_SEND_PCAS_A, NVC6C0_SEND_PCAS_B, NVC6C0_SEND_SIGNALING_PCAS2_B,
-    NVC6C0_SET_INLINE_QMD_ADDRESS_A, NVC6C0_SET_INLINE_QMD_ADDRESS_B, NVC6C0_WAIT_FOR_IDLE,
-    PASCAL_A, PASCAL_COMPUTE_A, PASCAL_DMA_COPY_A, TURING_A, TURING_COMPUTE_A, TURING_DMA_COPY_A,
-    VOLTA_A, VOLTA_COMPUTE_A, VOLTA_DMA_COPY_A,
+    ADA_A, BLACKWELL_COMPUTE_A, HOPPER_A, HOPPER_DMA_COPY_A, MAXWELL_A, MAXWELL_COMPUTE_A,
+    MAXWELL_DMA_COPY_A, METHOD_HOST_MEM_OP_A, METHOD_HOST_SEM_ADDR_LO, METHOD_HOST_WFI,
+    METHOD_SET_OBJECT, NVC697_INVALIDATE_SHADER_CACHES_NO_WFI,
+    NVC697_INVALIDATE_TEXTURE_DATA_CACHE_NO_WFI, NVC697_NO_OPERATION, NVC697_WAIT_FOR_IDLE,
+    NVC6C0_LOAD_INLINE_QMD_DATA_BASE, NVC6C0_NO_OPERATION, NVC6C0_SEND_PCAS_A, NVC6C0_SEND_PCAS_B,
+    NVC6C0_SEND_SIGNALING_PCAS2_B, NVC6C0_SET_INLINE_QMD_ADDRESS_A,
+    NVC6C0_SET_INLINE_QMD_ADDRESS_B, NVC6C0_WAIT_FOR_IDLE, PASCAL_A, PASCAL_COMPUTE_A,
+    PASCAL_DMA_COPY_A, TURING_A, TURING_COMPUTE_A, TURING_DMA_COPY_A, VOLTA_A, VOLTA_COMPUTE_A,
+    VOLTA_DMA_COPY_A,
 };
 use super::gmmu_ga10x::{
     EntryWrite, MapAttr, MmuLevel, PageTableBuilder, PageWalk, PdeAperture, PteAperture, WalkLeaf,
@@ -1053,19 +1054,21 @@ impl<'a> SimGpuDevice<'a> {
             .and_then(|c| c.subchannels.get(sub_usize).copied())
             .unwrap_or(0);
 
-        // Copy/Compute/3D method layouts are verified identical across
-        // Maxwell..Ampere (only the bound class ID differs), so every
-        // verified generation shares one handler per engine kind.
+        // Copy/Compute/3D method layouts are verified identical across the
+        // listed generations (only the bound class ID differs), so every
+        // verified generation shares one handler per engine kind. Classes
+        // whose offsets are UNVERIFIED (Ada/Hopper compute, Ada/Blackwell
+        // copy, Blackwell 3D) are deliberately absent and fail closed.
         match bound_class {
             AMPERE_DMA_COPY_A | MAXWELL_DMA_COPY_A | PASCAL_DMA_COPY_A | VOLTA_DMA_COPY_A
-            | TURING_DMA_COPY_A => {
+            | TURING_DMA_COPY_A | HOPPER_DMA_COPY_A => {
                 self.dispatch_ce_method(ch_idx, subchannel, method, data, report)
             }
             AMPERE_COMPUTE_A | MAXWELL_COMPUTE_A | PASCAL_COMPUTE_A | VOLTA_COMPUTE_A
-            | TURING_COMPUTE_A => {
+            | TURING_COMPUTE_A | BLACKWELL_COMPUTE_A => {
                 self.dispatch_compute_method(ch_idx, subchannel, method, data, report)
             }
-            AMPERE_A | MAXWELL_A | PASCAL_A | VOLTA_A | TURING_A => {
+            AMPERE_A | MAXWELL_A | PASCAL_A | VOLTA_A | TURING_A | HOPPER_A | ADA_A => {
                 self.dispatch_graphics_method(ch_idx, subchannel, method, data, report)
             }
             other => Err(SimError::UnsupportedClass(other)),
@@ -1101,6 +1104,7 @@ impl<'a> SimGpuDevice<'a> {
                         | PASCAL_DMA_COPY_A
                         | VOLTA_DMA_COPY_A
                         | TURING_DMA_COPY_A
+                        | HOPPER_DMA_COPY_A
                 ) {
                     ch.ce.bound_class = class_id;
                 }

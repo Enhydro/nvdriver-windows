@@ -437,6 +437,44 @@ fn test_arch_engine_class_table_matches_open_headers() {
 }
 
 #[test]
+fn test_per_kind_engine_classes_for_newer_generations() {
+    use crate::gpu::chip_arch::ArchFamily;
+    // Hopper copy (clc8b5.h:27), Hopper/Ada 3D (clcb97.h:32, clc997.h:32),
+    // and Blackwell compute (clcdc0.h:29) have verified offsets.
+    assert_eq!(copy_class_for_arch(ArchFamily::Hopper), Ok(0xC8B5));
+    assert_eq!(graphics_class_for_arch(ArchFamily::Hopper), Ok(0xCB97));
+    assert_eq!(graphics_class_for_arch(ArchFamily::Ada), Ok(0xC997));
+    assert_eq!(compute_class_for_arch(ArchFamily::Blackwell1), Ok(0xCDC0));
+    // ID-only or absent classes fail closed: Ada copy (0xC9B5 is
+    // BLACKWELL_DMA_COPY_A, not Ada's), Hopper/Ada compute, Blackwell
+    // copy/3D, and everything on Rubin.
+    assert_eq!(
+        copy_class_for_arch(ArchFamily::Ada),
+        Err(PushError::UnsupportedArch)
+    );
+    assert_eq!(
+        copy_class_for_arch(ArchFamily::Blackwell1),
+        Err(PushError::UnsupportedArch)
+    );
+    assert_eq!(
+        compute_class_for_arch(ArchFamily::Hopper),
+        Err(PushError::UnsupportedArch)
+    );
+    assert_eq!(
+        compute_class_for_arch(ArchFamily::Ada),
+        Err(PushError::UnsupportedArch)
+    );
+    assert_eq!(
+        graphics_class_for_arch(ArchFamily::Blackwell1),
+        Err(PushError::UnsupportedArch)
+    );
+    assert_eq!(
+        copy_class_for_arch(ArchFamily::Rubin),
+        Err(PushError::UnsupportedArch)
+    );
+}
+
+#[test]
 fn test_arch_emitters_match_ampere_wrappers() {
     // Same streams, only the SET_OBJECT class word differs.
     let mut a_words = [0u32; 32];

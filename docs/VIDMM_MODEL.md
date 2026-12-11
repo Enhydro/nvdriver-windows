@@ -29,6 +29,10 @@
 
 - v1 aperture enums differ from v2 by construction (PTE word-1 `0=vid,1=peer,2=syscoh,3=sysnoncoh`, PDE `0=invalid,1=vid,2=syscoh,3=sysnoncoh`); the builder rejects oversized physical addresses (sys 28-bit, vid 25-bit PFN) fail-closed. **[A]**
 
+## Hopper/Blackwell GMMU v3 Module (`gmmu_v3_model.rs`)
+
+**[A]** `gmmu_v3_model.rs` implements the 57-bit v3 page-table format: single `PDE4` (VA[56]) -> `PDE3` (VA[55:47]) -> `PDE2` (VA[46:38]) -> `PDE1` (VA[37:29]) -> dual `PDE0` (VA[28:21], big/small halves) -> `PTE` (4K VA[20:12], 64K VA[20:16]), 8-byte entries throughout, per `gh100/dev_mmu.h:26-188` and the depth map in `uvm_hopper_mmu.c:24-32` (identical on Blackwell per `uvm_blackwell_mmu.c:26-32`). Only 4K/64K mappings are modeled; huge pages (`2M`/`512M`/`256G`), sparse descriptors, and PCF tuning beyond `VALID_CACHED_ATS_ALLOWED` are UNVERIFIED and fail closed. A single 51:12 address field serves every aperture (no VID/SYS split unlike v1/v2); the valid bit doubles as the present flag, so `Invalid` PDEs encode as zero. **[A]**
+
 ## WDDM VidMm Model (`vidmm_model.rs`)
 
 **[A]** `vidmm_model.rs` extracts WDDM segment management and `DxgkDdiBuildPagingBuffer` translation into heap-free pure state over fixed arrays (`MAX_SEGMENTS = 3`, `MAX_FREE_BLOCKS = 32`, `MAX_ALLOCATIONS = 32`, `MAX_PAGING_STEPS = 24`):
@@ -41,7 +45,7 @@
 
 ## Verification (`[V]`)
 
-**[V]** Offline host unit tests in [`gmmu_ga10x/tests.rs`](../src/nvidia/src/gpu/gmmu_ga10x/tests.rs), [`gmmu_v1_model/tests.rs`](../src/nvidia/src/gpu/gmmu_v1_model/tests.rs), and [`vidmm_model/tests.rs`](../src/nvidia/src/gpu/vidmm_model/tests.rs) check hand-computed PTE/PDE bit round-trips (v2 and v1, including the v1 dual-PDE `VOL_SMALL`/`VOL_BIG` packing), 5-level `walk()` for 4K/64K/2M pages and 2-level v1 `walk()` for 4K/64K pages, unmap, atomic overlap/arena exhaustion/buffer-small errors, TLB invalidation descriptors, allocator split/coalesce/fragmentation, LRU eviction order, all-pinned OOM, paging-op translation across all modeled kinds, copy-engine method emission, determinism via `encode_plan`, and bad-argument/truncation rejections. **[V]**
+**[V]** Offline host unit tests in [`gmmu_ga10x/tests.rs`](../src/nvidia/src/gpu/gmmu_ga10x/tests.rs), [`gmmu_v1_model/tests.rs`](../src/nvidia/src/gpu/gmmu_v1_model/tests.rs), [`gmmu_v3_model/tests.rs`](../src/nvidia/src/gpu/gmmu_v3_model/tests.rs), and [`vidmm_model/tests.rs`](../src/nvidia/src/gpu/vidmm_model/tests.rs) check hand-computed PTE/PDE bit round-trips (v2, v1 including the dual-PDE `VOL_SMALL`/`VOL_BIG` packing, and v3 including invalid-PDE-as-zero and the unified 51:12 address field), 5-level v2 `walk()` for 4K/64K/2M pages, 2-level v1 `walk()` and 6-level v3 `walk()` for 4K/64K pages with cross-size overlap rejection, unmap, atomic overlap/arena exhaustion/buffer-small errors, TLB invalidation descriptors, allocator split/coalesce/fragmentation, LRU eviction order, all-pinned OOM, paging-op translation across all modeled kinds, copy-engine method emission, determinism via `encode_plan`, and bad-argument/truncation rejections. **[V]**
 
 ## UNVERIFIED Items
 

@@ -5978,3 +5978,106 @@ fn fuzz_gsp_pointer_controls() {
         ));
     }
 }
+
+#[test]
+fn fuzz_gmmu_v3_builder_random_map_unmap_walk() {
+    use nv_win_core::gpu::gmmu_ga10x::EntryWrite;
+    use nv_win_core::gpu::gmmu_v3_model::{
+        decode_dual_pde_v3, decode_pde_v3, decode_pte_v3, encode_dual_pde_v3, encode_pde_v3,
+        encode_pte_v3, V3Aperture, V3DualPde, V3MapAttr, V3PageSize, V3PageTableBuilder, V3Pde,
+        V3PdeAperture, V3PdeHalf, V3Pte, V3_MIN_ARENA_WORDS, V3_VA_LIMIT,
+    };
+
+    let mut rng = XorShift::new(0xD0A0_3000);
+    let mut arena = vec![0u64; V3_MIN_ARENA_WORDS + 4096];
+    let apertures = [
+        V3Aperture::Video,
+        V3Aperture::Peer(3),
+        V3Aperture::SystemCoherent,
+        V3Aperture::SystemNonCoherent,
+    ];
+    let page_sizes = [V3PageSize::K4, V3PageSize::K64];
+
+    // Constructor fuzz: aligned/unaligned bases (heap arena, no stack cost).
+    for base in [0u64, 0x1000, 0x1001, 0x8000_0000, u64::MAX - 0x1000] {
+        let mut scratch = vec![0u64; V3_MIN_ARENA_WORDS];
+        let _ = V3PageTableBuilder::new(&mut scratch, base);
+    }
+
+    let mut builder = V3PageTableBuilder::new(&mut arena, 0x8000_0000).expect("builder init");
+
+    // Deterministic single-page map/lookup/unmap round-trip.
+    let mut writes = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 512];
+    let attr = V3MapAttr::sysmem(V3PageSize::K4);
+    let mapped = builder.map_range(0x0000_4000, 0x0000_1000_0000, 0x1000, attr, &mut writes);
+    assert!(mapped.is_ok(), "single page map: {mapped:?}");
+    let looked = builder.lookup(0x0000_4000).expect("lookup");
+    assert!(looked.is_some(), "mapped page must look up");
+    let _ = builder.unmap_range(0x0000_4000, 0x1000, V3PageSize::K4, &mut writes);
+    assert!(
+        builder.lookup(0x0000_4000).expect("lookup").is_none(),
+        "unmapped page must not look up"
+    );
+
+    for _ in 0..256 {
+        let ps = page_sizes[rng.below(2)];
+        let mask = ps.align_mask();
+        let va = rng.next_u64() & mask;
+        let pa = rng.next_u64() & mask;
+        let size_choices = [0u64, 0x1000, 0x2000, 0x10000, u64::MAX - 0x1000];
+        let size = size_choices[rng.below(5)] & !mask;
+        let mut attr = if rng.boolean() {
+            V3MapAttr::sysmem(ps)
+        } else {
+            V3MapAttr::vram(ps)
+        };
+        attr.kind = rng.byte();
+        let _ = builder.map_range(va, pa, size, attr, &mut writes);
+        let _ = builder.unmap_range(va, size & !mask, ps, &mut writes);
+        let probe = rng.next_u64();
+        if probe < V3_VA_LIMIT {
+            let _ = builder.walk(probe);
+            let _ = builder.lookup(probe);
+        }
+        // PTE/PDE codec round-trips on decoded random words.
+        let decoded = decode_pte_v3(rng.next_u64());
+        if let Ok(pte) = decoded {
+            let _ = encode_pte_v3(pte);
+        }
+        let _ = encode_pte_v3(V3Pte {
+            valid: rng.boolean(),
+            aperture: apertures[rng.below(4)],
+            kind: rng.byte(),
+            address: rng.next_u64() & !0xfff,
+        });
+        let pde = decode_pde_v3(rng.next_u64());
+        let _ = encode_pde_v3(pde);
+        let _ = encode_pde_v3(V3Pde {
+            aperture: [
+                V3PdeAperture::Video,
+                V3PdeAperture::SystemCoherent,
+                V3PdeAperture::SystemNonCoherent,
+                V3PdeAperture::Invalid,
+            ][rng.below(4)],
+            address: rng.next_u64() & !0xfff,
+        });
+        let half = V3PdeHalf {
+            aperture: [
+                V3PdeAperture::Video,
+                V3PdeAperture::SystemCoherent,
+                V3PdeAperture::SystemNonCoherent,
+                V3PdeAperture::Invalid,
+            ][rng.below(4)],
+            address: rng.next_u64() & !0xfff,
+        };
+        let dual = V3DualPde {
+            big: half,
+            small: half,
+        };
+        let _ = encode_dual_pde_v3(dual);
+        let _ = decode_dual_pde_v3([rng.next_u64(), rng.next_u64()]);
+    }
+}

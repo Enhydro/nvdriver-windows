@@ -103,6 +103,17 @@ pub const VOLTA_A: u32 = 0xC397; // clc397.h:32
 pub const TURING_DMA_COPY_A: u32 = 0xC5B5; // clc5b5.h:33
 pub const TURING_COMPUTE_A: u32 = 0xC5C0; // clc5c0.h:32
 pub const TURING_A: u32 = 0xC597; // clc597.h:32
+                                  // NOTE: there is no `ADA_DMA_COPY_A` in the open headers: `0xC9B5` is
+                                  // `BLACKWELL_DMA_COPY_A` (clc9b5.h:27), and no Ada copy class is documented
+                                  // anywhere in the inspected tree.
+pub const HOPPER_DMA_COPY_A: u32 = 0xC8B5; // clc8b5.h:27
+pub const HOPPER_COMPUTE_A: u32 = 0xCBC0; // clcbc0.h:26 (ID only; offsets UNVERIFIED)
+pub const HOPPER_A: u32 = 0xCB97; // clcb97.h:32
+pub const ADA_COMPUTE_A: u32 = 0xC9C0; // clc9c0.h:27 (ID only; offsets UNVERIFIED)
+pub const ADA_A: u32 = 0xC997; // clc997.h:32
+pub const BLACKWELL_DMA_COPY_A: u32 = 0xC9B5; // clc9b5.h:27 (ID only; offsets UNVERIFIED)
+pub const BLACKWELL_COMPUTE_A: u32 = 0xCDC0; // clcdc0.h:29
+pub const BLACKWELL_A: u32 = 0xCD97; // clcd97.h:27 (ID only; offsets UNVERIFIED)
 
 /// Engine class triple for one architecture generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +130,57 @@ impl EngineClasses {
             compute: AMPERE_COMPUTE_A as u16,
             graphics: AMPERE_A as u16,
         }
+    }
+}
+
+/// Resolve the Copy Engine class for an architecture.
+///
+/// Only generations with BOTH an open-header class ID and verified-identical
+/// method offsets succeed: Maxwell..Turing and Ampere (offsets verified
+/// equal across `x0B5`/`xC0B5`/`xC3B5`/`xC5B5`/`xC6B5`) plus Hopper
+/// (`clc8b5.h` full offsets). Ada has no open copy-class ID; Blackwell's
+/// `0xC9B5` is ID-only (offsets UNVERIFIED).
+pub const fn copy_class_for_arch(family: ArchFamily) -> Result<u16, PushError> {
+    match family {
+        ArchFamily::Maxwell1 | ArchFamily::Maxwell2 => Ok(MAXWELL_DMA_COPY_A as u16),
+        ArchFamily::Pascal => Ok(PASCAL_DMA_COPY_A as u16),
+        ArchFamily::Volta => Ok(VOLTA_DMA_COPY_A as u16),
+        ArchFamily::Turing => Ok(TURING_DMA_COPY_A as u16),
+        ArchFamily::Ampere => Ok(AMPERE_DMA_COPY_A as u16),
+        ArchFamily::Hopper => Ok(HOPPER_DMA_COPY_A as u16),
+        _ => Err(PushError::UnsupportedArch),
+    }
+}
+
+/// Resolve the Compute class: Maxwell..Ampere plus Blackwell (`0xCDC0`,
+/// offsets verified in `clcdc0.h`). Hopper (`0xCBC0`) and Ada (`0xC9C0`)
+/// are ID-only stubs in the open headers and fail closed.
+pub const fn compute_class_for_arch(family: ArchFamily) -> Result<u16, PushError> {
+    match family {
+        ArchFamily::Maxwell1 | ArchFamily::Maxwell2 => Ok(MAXWELL_COMPUTE_A as u16),
+        ArchFamily::Pascal => Ok(PASCAL_COMPUTE_A as u16),
+        ArchFamily::Volta => Ok(VOLTA_COMPUTE_A as u16),
+        ArchFamily::Turing => Ok(TURING_COMPUTE_A as u16),
+        ArchFamily::Ampere => Ok(AMPERE_COMPUTE_A as u16),
+        ArchFamily::Blackwell1 | ArchFamily::Blackwell2 => Ok(BLACKWELL_COMPUTE_A as u16),
+        _ => Err(PushError::UnsupportedArch),
+    }
+}
+
+/// Resolve the 3D class for pinning only (no 3D execution in the repo):
+/// Maxwell..Ampere plus Hopper (`0xCB97`, `clcb97.h`) and Ada (`0xC997`,
+/// `clc997.h`), whose sync/invalidate offsets are verified identical.
+/// Blackwell (`0xCD97`, `clcd97.h` ID-only) fails closed.
+pub const fn graphics_class_for_arch(family: ArchFamily) -> Result<u16, PushError> {
+    match family {
+        ArchFamily::Maxwell1 | ArchFamily::Maxwell2 => Ok(MAXWELL_A as u16),
+        ArchFamily::Pascal => Ok(PASCAL_A as u16),
+        ArchFamily::Volta => Ok(VOLTA_A as u16),
+        ArchFamily::Turing => Ok(TURING_A as u16),
+        ArchFamily::Ampere => Ok(AMPERE_A as u16),
+        ArchFamily::Hopper => Ok(HOPPER_A as u16),
+        ArchFamily::Ada => Ok(ADA_A as u16),
+        _ => Err(PushError::UnsupportedArch),
     }
 }
 

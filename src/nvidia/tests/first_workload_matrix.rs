@@ -10,8 +10,9 @@
 use nv_win_core::gpu::bar_engine_init_model::PmcRegister;
 use nv_win_core::gpu::chip_arch::{ArchFamily, MmuFormat};
 use nv_win_core::gpu::first_workload_model::{
-    arch_capability, first_workload_pre_gsp, run_pre_gsp_tdr_path, run_workload, WorkloadBuffers,
-    WorkloadOutcome, WorkloadStage,
+    arch_capability, first_workload_gsp_arch, first_workload_pre_gsp, gpu_va_bits_for_arch,
+    run_pre_gsp_tdr_path, run_workload, submit_kind_for_arch, SubmitKind, WorkloadBuffers,
+    WorkloadError, WorkloadOutcome, WorkloadStage,
 };
 use nv_win_core::gpu::pre_gsp_exec_model::{PreGspBringupPlan, PreGspProfile, PreGspStep};
 
@@ -82,30 +83,34 @@ fn matrix_arch_invariants_from_existing_models() {
     ] {
         assert!(!arch_capability(arch).gsp_viable, "{arch:?}");
     }
-    // VA widths from the open nouveau VMM page tables (40/47/49); Ada and
-    // newer are unpinned and fail closed.
-    use nv_win_core::gpu::first_workload_model::gpu_va_bits_for_arch;
+    // VA widths from the open nouveau VMM page tables (40/47/49/57); Ada
+    // and Rubin are unpinned and fail closed.
     assert_eq!(gpu_va_bits_for_arch(ArchFamily::Maxwell2), Some(40));
     assert_eq!(gpu_va_bits_for_arch(ArchFamily::Pascal), Some(47));
     assert_eq!(gpu_va_bits_for_arch(ArchFamily::Volta), Some(47));
     assert_eq!(gpu_va_bits_for_arch(ArchFamily::Turing), Some(47));
     assert_eq!(gpu_va_bits_for_arch(ArchFamily::Ampere), Some(49));
+    assert_eq!(gpu_va_bits_for_arch(ArchFamily::Hopper), Some(57));
+    assert_eq!(gpu_va_bits_for_arch(ArchFamily::Blackwell1), Some(57));
     assert_eq!(gpu_va_bits_for_arch(ArchFamily::Ada), None);
-    assert_eq!(gpu_va_bits_for_arch(ArchFamily::Blackwell1), None);
-    // Byte-verified copies: GSP Ampere + Ver2 pre-GSP (Pascal/Volta/Turing).
+    assert_eq!(gpu_va_bits_for_arch(ArchFamily::Rubin), None);
+    // Byte-verified copies: everywhere a CE transfer executes with an
+    // arch-correct class (Maxwell..Ampere pre-GSP/GSP, Hopper GSP).
     for arch in [
+        ArchFamily::Maxwell1,
+        ArchFamily::Maxwell2,
         ArchFamily::Pascal,
         ArchFamily::Volta,
         ArchFamily::Turing,
         ArchFamily::Ampere,
+        ArchFamily::Hopper,
     ] {
         assert!(arch_capability(arch).byte_copy_verified, "{arch:?}");
     }
     for arch in [
-        ArchFamily::Maxwell1,
-        ArchFamily::Maxwell2,
         ArchFamily::Ada,
         ArchFamily::Blackwell1,
+        ArchFamily::Blackwell2,
     ] {
         assert!(!arch_capability(arch).byte_copy_verified, "{arch:?}");
     }
@@ -185,22 +190,23 @@ fn matrix_volta_turing_complete_with_usermode_doorbell() {
 
 #[test]
 fn matrix_maxwell_completes_via_v1_mapping() {
-    // No MMU-v2 builder exists for Ver1, so Maxwell maps the upload through
-    // the v1 page tables (walk-verified, valid bit pinned) and executes a
-    // fence-only submit: no byte copy, no UnsupportedPath anymore.
+    // Maxwell maps the upload through the v1 page tables (walk-verified,
+    // valid bit pinned) and executes an arch-correct 0xB0B5 Copy Engine
+    // transfer through the sim transport: fence + bytes verified.
     for arch in [ArchFamily::Maxwell1, ArchFamily::Maxwell2] {
         let mut buf = boxed_buffers();
         match first_workload_pre_gsp(&mut buf, arch, None).unwrap() {
             WorkloadOutcome::Completed(rep) => {
                 assert_eq!(rep.stage_count, WorkloadStage::ORDER.len(), "{arch:?}");
                 assert_eq!(rep.fence_id, 0x1001, "{arch:?}");
-                assert!(rep.gp_entries_executed >= 1, "{arch:?}");
+                assert!(rep.gp_entries_executed >= 2, "{arch:?}");
                 assert_eq!(rep.irq_dpc_events, 1, "{arch:?}");
                 assert_eq!(rep.mapped_mmu, Some(MmuFormat::Ver1), "{arch:?}");
                 assert_ne!(rep.v1_upload_pte, [0, 0], "{arch:?}");
                 assert_eq!(rep.v1_upload_pte[0] & 0x1, 0x1, "{arch:?}");
-                assert!(!rep.transfer_verified, "{arch:?}");
-                assert_eq!(rep.bytes_copied, 0, "{arch:?}");
+                assert!(rep.transfer_verified, "{arch:?}");
+                assert_eq!(rep.bytes_copied, 4096, "{arch:?}");
+                assert!(rep.fill_verified, "{arch:?}");
                 assert_eq!(rep.rollback.undone_len, 0, "{arch:?}");
                 assert_eq!(rep.rollback.gsp_handles_left, 0, "{arch:?}");
                 assert!(!rep.rollback.vidmm_alloc_live, "{arch:?}");
@@ -291,5 +297,160 @@ fn matrix_pre_gsp_tdr_path_recovers() {
         nv_win_core::gpu::first_workload_model::WorkloadError::UnsupportedPath(
             WorkloadStage::GmmuMap
         )
+    );
+}
+
+#[test]
+fn matrix_submit_kind_per_arch() {
+    // Copy Engine transfers where the class + offsets are open-verified.
+    for arch in [
+        ArchFamily::Maxwell1,
+        ArchFamily::Maxwell2,
+        ArchFamily::Pascal,
+        ArchFamily::Volta,
+        ArchFamily::Turing,
+        ArchFamily::Ampere,
+        ArchFamily::Hopper,
+    ] {
+        assert_eq!(
+            submit_kind_for_arch(arch),
+            SubmitKind::CeTransfer,
+            "{arch:?}"
+        );
+    }
+    // Blackwell compute NOP (0xCDC0 offsets verified); copy is ID-only.
+    for arch in [ArchFamily::Blackwell1, ArchFamily::Blackwell2] {
+        assert_eq!(
+            submit_kind_for_arch(arch),
+            SubmitKind::ComputeNop,
+            "{arch:?}"
+        );
+    }
+    // Ada (no copy class; compute ID-only) and Rubin (nothing verified)
+    // fall back to the class-free host-only stream.
+    for arch in [ArchFamily::Ada, ArchFamily::Rubin] {
+        assert_eq!(submit_kind_for_arch(arch), SubmitKind::HostOnly, "{arch:?}");
+    }
+}
+
+#[test]
+fn matrix_gsp_arch_hopper_completes_with_v3_mapping() {
+    // RTX lab relevance: Hopper executes a 0xC8B5 Copy Engine transfer,
+    // verified byte-for-byte, with the upload mapped through the v3 builder
+    // (walk-verified, PTE pinned) under the 57-bit VA window.
+    let mut buf = boxed_buffers();
+    match first_workload_gsp_arch(&mut buf, ArchFamily::Hopper, None).unwrap() {
+        WorkloadOutcome::Completed(rep) => {
+            assert_eq!(rep.stage_count, WorkloadStage::ORDER.len());
+            assert_eq!(rep.fence_id, 0x1001);
+            assert!(rep.gp_entries_executed >= 2);
+            assert_eq!(rep.irq_dpc_events, 1);
+            assert!(rep.transfer_verified);
+            assert_eq!(rep.bytes_copied, 4096);
+            assert!(rep.fill_verified);
+            assert_eq!(rep.mapped_mmu, Some(MmuFormat::Ver3));
+            assert_ne!(rep.v3_upload_pte, 0);
+            assert_eq!(rep.v3_upload_pte & 0x1, 0x1);
+            assert_eq!(rep.rollback.undone_len, 0);
+            assert_eq!(rep.rollback.gsp_handles_left, 0);
+            assert!(!rep.rollback.vidmm_alloc_live);
+        }
+        WorkloadOutcome::FaultRolledBack { .. } => panic!("Hopper must complete"),
+    }
+}
+
+#[test]
+fn matrix_gsp_arch_blackwell_completes_fence_only() {
+    // Blackwell copy offsets are ID-only (UNVERIFIED), so the submit is a
+    // 0xCDC0 compute NOP + host fence: fence verified, no byte copy.
+    for arch in [ArchFamily::Blackwell1, ArchFamily::Blackwell2] {
+        let mut buf = boxed_buffers();
+        match first_workload_gsp_arch(&mut buf, arch, None).unwrap() {
+            WorkloadOutcome::Completed(rep) => {
+                assert_eq!(rep.fence_id, 0x1001, "{arch:?}");
+                assert!(rep.gp_entries_executed >= 1, "{arch:?}");
+                assert_eq!(rep.mapped_mmu, Some(MmuFormat::Ver3), "{arch:?}");
+                assert_ne!(rep.v3_upload_pte, 0, "{arch:?}");
+                assert!(!rep.transfer_verified, "{arch:?}");
+                assert_eq!(rep.bytes_copied, 0, "{arch:?}");
+                assert_eq!(rep.rollback.gsp_handles_left, 0, "{arch:?}");
+            }
+            WorkloadOutcome::FaultRolledBack { .. } => panic!("Blackwell must complete {arch:?}"),
+        }
+    }
+}
+
+#[test]
+fn matrix_gsp_arch_ada_completes_host_only() {
+    // Ada: v2 sim transport, but no verified copy class and ID-only compute
+    // class, so the submit is a class-free host stream: fence verified,
+    // no byte copy, Ver2 mapping.
+    let mut buf = boxed_buffers();
+    match first_workload_gsp_arch(&mut buf, ArchFamily::Ada, None).unwrap() {
+        WorkloadOutcome::Completed(rep) => {
+            assert_eq!(rep.fence_id, 0x1001);
+            assert!(rep.gp_entries_executed >= 1);
+            assert_eq!(rep.mapped_mmu, Some(MmuFormat::Ver2));
+            assert!(!rep.transfer_verified);
+            assert_eq!(rep.bytes_copied, 0);
+            assert_eq!(rep.rollback.gsp_handles_left, 0);
+        }
+        WorkloadOutcome::FaultRolledBack { .. } => panic!("Ada must complete"),
+    }
+}
+
+#[test]
+fn matrix_gsp_arch_rejects_non_gsp_archs() {
+    // Maxwell/Pascal/Volta predate GSP hardware: the GSP path fails closed.
+    for arch in [
+        ArchFamily::Maxwell1,
+        ArchFamily::Maxwell2,
+        ArchFamily::Pascal,
+        ArchFamily::Volta,
+    ] {
+        let mut buf = boxed_buffers();
+        let err = first_workload_gsp_arch(&mut buf, arch, None).unwrap_err();
+        assert_eq!(
+            err,
+            WorkloadError::UnsupportedPath(WorkloadStage::ChannelBringup),
+            "{arch:?}"
+        );
+    }
+    // Turing carries a GSP as well: the GSP path completes with a
+    // Ver2 mapping and arch-correct 0xC5B5 transfer.
+    let mut buf = boxed_buffers();
+    match first_workload_gsp_arch(&mut buf, ArchFamily::Turing, None).unwrap() {
+        WorkloadOutcome::Completed(rep) => {
+            assert!(rep.transfer_verified);
+            assert_eq!(rep.bytes_copied, 4096);
+            assert_eq!(rep.mapped_mmu, Some(MmuFormat::Ver2));
+        }
+        WorkloadOutcome::FaultRolledBack { .. } => panic!("Turing GSP must complete"),
+    }
+}
+
+#[test]
+fn matrix_gsp_arch_fault_loop_and_determinism() {
+    for (k, stage) in WorkloadStage::ORDER.iter().copied().enumerate() {
+        let mut buf = boxed_buffers();
+        match first_workload_gsp_arch(&mut buf, ArchFamily::Hopper, Some(stage)).unwrap() {
+            WorkloadOutcome::FaultRolledBack {
+                stage: got,
+                rollback,
+            } => {
+                assert_eq!(got, stage);
+                assert_eq!(rollback.undone_len, k);
+                assert_eq!(rollback.gsp_handles_left, 0);
+                assert_eq!(rollback.hw_queues_left, 0);
+                assert!(!rollback.vidmm_alloc_live);
+            }
+            WorkloadOutcome::Completed(_) => panic!("fault at {stage:?} did not fire"),
+        }
+    }
+    let mut a = boxed_buffers();
+    let mut b = boxed_buffers();
+    assert_eq!(
+        first_workload_gsp_arch(&mut a, ArchFamily::Hopper, None).unwrap(),
+        first_workload_gsp_arch(&mut b, ArchFamily::Hopper, None).unwrap()
     );
 }
