@@ -6780,8 +6780,10 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
         .last_completed_fence
         .get(node)
         .map_or(0, |fence| fence.load(Ordering::Acquire));
-    let notified = ctx.fences.last_notified(node);
-    if completed != 0 && !nv_win_core::fence_tracker::is_stale(notified, completed) {
+    // Flag-aware staleness (P-Ember-B4): `last_notified == 0` can mean
+    // "nothing notified yet" or a real post-wrap fence 0; the direct
+    // serial `is_stale(0, completed)` cannot tell those apart.
+    if completed != 0 && !ctx.fences.is_stale_completion(node, completed) {
         // WDK requires a completed fence that has not yet been reported to
         // dxgkrnl to be notified before QueryCurrentFence returns. The normal
         // path reports synchronously; this closes the publication window.

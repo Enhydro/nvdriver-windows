@@ -2,31 +2,63 @@
 //!
 //! Extracted from `kernel-wddm/src/dxgk.rs` (`sync_notify_dma_completed`, `notify_dma_completed_sync`, submit paths),
 //! where it lived in two process-global arrays shared by every adapter. One `NodeFences` per adapter removes that
-//! cross-adapter corruption. Semantics are copied from the existing code, not changed: a completion is rejected when it is
-//! not newer than the last notified fence (wrap-aware) or is newer than the highest submitted fence (when any submit was
-//! recorded); accepted fences are stored; submits use a plain `fetch_max`.
+//! cross-adapter corruption. A completion is rejected when it is not
+//! newer than the last notified fence, or is serially ahead of the
+//! highest submitted fence (when any submit was recorded); accepted
+//! fences are stored. All comparisons use RFC1982-style serial-number
+//! arithmetic (P-Ember-B4 differential): a plain `<=`/`fetch_max`
+//! disagrees with serial order across the u32 wrap boundary, where
+//! `0` is a legitimate submitted fence value, so "no submit yet" is
+//! tracked by an explicit flag, not by the `0` sentinel.
 //! Offline-tested only (`[V]`); the kernel wiring is verified separately.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// Number of GPU nodes tracked (matches the miniport's `last_completed_fence` array).
 pub const NODES: usize = 8;
 const HALF: u32 = 0x8000_0000;
 
-/// `fence <= prev` in wrapping 32-bit order (`prev - fence < 2^31`), as in the miniport.
-pub const fn is_stale(prev: u32, fence: u32) -> bool {
-    fence <= prev && prev.wrapping_sub(fence) < HALF
+/// Serial order: `a` is strictly before `b` iff the wrapping distance
+/// `a -> b` is in `1..2^31` (RFC 1982 serial-number arithmetic).
+const fn serial_lt(a: u32, b: u32) -> bool {
+    let d = b.wrapping_sub(a);
+    d != 0 && d < HALF
 }
 
-/// `fence > submitted` in wrapping order, with `submitted == 0` meaning "none recorded".
+/// True when `fence` is not strictly after `prev` in serial order
+/// (equal to it, or behind it within the unambiguous half-range):
+/// `prev - fence < 2^31` in wrapping arithmetic. The previous plain
+/// `fence <= prev && …` form missed fences behind `prev` across the
+/// wrap (e.g. `prev=5`, `fence=0xffff_fff0` is behind, not newer).
+pub const fn is_stale(prev: u32, fence: u32) -> bool {
+    prev.wrapping_sub(fence) < HALF
+}
+
+/// `fence` serially after `submitted`. Caller tracks whether any
+/// submit was recorded (the `0` fence value is legitimate post-wrap).
 const fn is_ahead_of_submitted(submitted: u32, fence: u32) -> bool {
-    submitted != 0 && fence > submitted && fence.wrapping_sub(submitted) < HALF
+    serial_lt(submitted, fence)
+}
+
+/// Serial-aware max for the submitted/notified accumulators: stores
+/// `fence` when it is serially after `cur` (or nothing was stored yet,
+/// `cur == 0` with no flag — first write wins through the caller flag).
+fn serial_max(slot: &AtomicU32, fence: u32) {
+    let _ = slot.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+        Some(if cur == 0 || serial_lt(cur, fence) {
+            fence
+        } else {
+            cur
+        })
+    });
 }
 
 #[derive(Debug)]
 pub struct NodeFences {
     notified: [AtomicU32; NODES],
     submitted: [AtomicU32; NODES],
+    has_submitted: [AtomicBool; NODES],
+    has_notified: [AtomicBool; NODES],
 }
 
 impl NodeFences {
@@ -34,13 +66,18 @@ impl NodeFences {
         Self {
             notified: [const { AtomicU32::new(0) }; NODES],
             submitted: [const { AtomicU32::new(0) }; NODES],
+            has_submitted: [const { AtomicBool::new(false) }; NODES],
+            has_notified: [const { AtomicBool::new(false) }; NODES],
         }
     }
 
-    /// Clears both arrays (StartDevice of this adapter only).
+    /// Clears all arrays (StartDevice of this adapter only).
     pub fn reset(&self) {
         for f in self.notified.iter().chain(self.submitted.iter()) {
             f.store(0, Ordering::Release);
+        }
+        for f in self.has_submitted.iter().chain(self.has_notified.iter()) {
+            f.store(false, Ordering::Release);
         }
     }
 
@@ -56,25 +93,37 @@ impl NodeFences {
             .map_or(0, |f| f.load(Ordering::Acquire))
     }
 
-    /// Records a submission (`fetch_max`). Out-of-range nodes are ignored.
+    /// Records a submission (serial-aware max). Out-of-range nodes are ignored.
     pub fn note_submitted(&self, node: usize, fence: u32) {
         if let Some(f) = self.submitted.get(node) {
-            f.fetch_max(fence, Ordering::AcqRel);
+            serial_max(f, fence);
+        }
+        if let Some(flag) = self.has_submitted.get(node) {
+            flag.store(true, Ordering::Release);
         }
     }
 
-    /// Raises the notified fence to at least `fence` (`fetch_max`), used by engine reset. Out-of-range nodes are ignored.
+    /// Raises the notified fence to at least `fence` in serial order, used by engine reset. Out-of-range nodes are ignored.
     pub fn raise_notified(&self, node: usize, fence: u32) {
         if let Some(f) = self.notified.get(node) {
-            f.fetch_max(fence, Ordering::AcqRel);
+            serial_max(f, fence);
+        }
+        if let Some(flag) = self.has_notified.get(node) {
+            flag.store(true, Ordering::Release);
         }
     }
 
     /// Cheap pre-check used before queuing a completion: true if `fence` is not newer than the last notified one.
     pub fn is_stale_completion(&self, node: usize, fence: u32) -> bool {
-        self.notified
+        let has_notified = self
+            .has_notified
             .get(node)
-            .is_some_and(|f| is_stale(f.load(Ordering::Acquire), fence))
+            .is_some_and(|flag| flag.load(Ordering::Acquire));
+        has_notified
+            && self
+                .notified
+                .get(node)
+                .is_some_and(|f| is_stale(f.load(Ordering::Acquire), fence))
     }
 
     /// DIRQL-side check: returns `true` if the completion should be reported, recording it as notified.
@@ -83,16 +132,28 @@ impl NodeFences {
         let Some(n) = self.notified.get(node) else {
             return true;
         };
-        if is_stale(n.load(Ordering::Acquire), fence) {
+        let has_notified = self
+            .has_notified
+            .get(node)
+            .is_some_and(|flag| flag.load(Ordering::Acquire));
+        if has_notified && is_stale(n.load(Ordering::Acquire), fence) {
             return false;
         }
-        let ahead = self.submitted.get(node).is_some_and(|submitted| {
-            is_ahead_of_submitted(submitted.load(Ordering::Acquire), fence)
-        });
+        let has_submitted = self
+            .has_submitted
+            .get(node)
+            .is_some_and(|flag| flag.load(Ordering::Acquire));
+        let ahead = has_submitted
+            && self.submitted.get(node).is_some_and(|submitted| {
+                is_ahead_of_submitted(submitted.load(Ordering::Acquire), fence)
+            });
         if ahead {
             return false;
         }
         n.store(fence, Ordering::Release);
+        if let Some(flag) = self.has_notified.get(node) {
+            flag.store(true, Ordering::Release);
+        }
         true
     }
 }
@@ -114,9 +175,11 @@ mod tests {
         assert!(!is_stale(10, 11));
         // 5 is "after" 0xffff_fff0 once the counter wraps, so it is not stale.
         assert!(!is_stale(0xffff_fff0, 5));
-        // Faithful to the original expression: `fence <= prev` is a plain compare, so a numerically larger fence
-        // is never reported stale even if it is "behind" across a wrap (existing behavior, deliberately unchanged).
-        assert!(!is_stale(5, 0xffff_fff0));
+        // P-Ember-B4 differential against serial-number arithmetic: a
+        // fence behind `prev` across the wrap IS stale. The former plain
+        // `fence <= prev` form reported it fresh (real bug: it would
+        // accept and store a replayed pre-wrap fence as newest).
+        assert!(is_stale(5, 0xffff_fff0));
     }
 
     #[test]
@@ -174,6 +237,26 @@ mod tests {
         f.raise_notified(1, 4);
         assert_eq!(f.last_notified(1), 10);
         f.raise_notified(NODES, 3); // ignored
+    }
+
+    #[test]
+    fn wrap_to_zero_fence_is_tracked() {
+        // P-Ember-B4: fence 0 is a legitimate post-wrap submission. The
+        // former `submitted == 0` sentinel disabled the ahead-of-submitted
+        // check exactly when the counter wrapped through zero.
+        let f = NodeFences::new();
+        f.note_submitted(1, 0xffff_ffff);
+        assert!(f.accept_completion(1, 0xffff_ffff));
+        f.note_submitted(1, 0);
+        assert_eq!(f.last_submitted(1), 0);
+        assert!(f.accept_completion(1, 0));
+        assert_eq!(f.last_notified(1), 0);
+        // A completion ahead of the wrapped submitted fence is rejected…
+        assert!(!f.accept_completion(1, 7));
+        // …while the next real submission is accepted.
+        f.note_submitted(1, 3);
+        assert!(f.accept_completion(1, 2));
+        assert_eq!(f.last_notified(1), 2);
     }
 
     #[test]

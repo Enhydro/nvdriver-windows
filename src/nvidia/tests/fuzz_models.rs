@@ -5689,9 +5689,16 @@ fn fuzz_panel_edp_psr_random_sequences() {
 fn fuzz_fence_tracker_sequences() {
     use nv_win_core::fence_tracker::{is_stale, NodeFences, NODES};
 
-    // is_stale oracle restating the documented wrap rule.
+    // is_stale oracle: serial-number arithmetic (P-Ember-B4). The former
+    // plain `fence <= prev` oracle enshrined the wrap bug this fixes:
+    // a fence behind `prev` across the wrap is stale even when it is
+    // numerically larger (e.g. prev=5, fence=0xffff_fff0).
     fn oracle_stale(prev: u32, fence: u32) -> bool {
-        fence <= prev && prev.wrapping_sub(fence) < 0x8000_0000
+        prev.wrapping_sub(fence) < 0x8000_0000
+    }
+    fn serial_lt(a: u32, b: u32) -> bool {
+        let d = b.wrapping_sub(a);
+        d != 0 && d < 0x8000_0000
     }
     let grid = [
         0u32,
@@ -5720,39 +5727,58 @@ fn fuzz_fence_tracker_sequences() {
     // Oracle state machine mirroring the documented semantics.
     #[derive(Default)]
     struct Oracle {
-        notified: [u32; NODES],
-        submitted: [u32; NODES],
+        notified: [Option<u32>; NODES],
+        submitted: [Option<u32>; NODES],
     }
     impl Oracle {
         fn note_submitted(&mut self, node: usize, fence: u32) {
             if node < NODES {
-                self.submitted[node] = self.submitted[node].max(fence);
+                self.submitted[node] = Some(match self.submitted[node] {
+                    None => fence,
+                    Some(cur) => {
+                        if serial_lt(cur, fence) {
+                            fence
+                        } else {
+                            cur
+                        }
+                    }
+                });
             }
         }
         fn raise_notified(&mut self, node: usize, fence: u32) {
             if node < NODES {
-                self.notified[node] = self.notified[node].max(fence);
+                self.notified[node] = Some(match self.notified[node] {
+                    None => fence,
+                    Some(cur) => {
+                        if serial_lt(cur, fence) {
+                            fence
+                        } else {
+                            cur
+                        }
+                    }
+                });
             }
         }
         fn accept(&mut self, node: usize, fence: u32) -> bool {
             if node >= NODES {
                 return true;
             }
-            if oracle_stale(self.notified[node], fence) {
-                return false;
+            if let Some(prev) = self.notified[node] {
+                if oracle_stale(prev, fence) {
+                    return false;
+                }
             }
-            let submitted = self.submitted[node];
-            let ahead =
-                submitted != 0 && fence > submitted && fence.wrapping_sub(submitted) < 0x8000_0000;
-            if ahead {
-                return false;
+            if let Some(submitted) = self.submitted[node] {
+                if serial_lt(submitted, fence) {
+                    return false;
+                }
             }
-            self.notified[node] = fence;
+            self.notified[node] = Some(fence);
             true
         }
         fn reset(&mut self) {
-            self.notified = [0; NODES];
-            self.submitted = [0; NODES];
+            self.notified = [None; NODES];
+            self.submitted = [None; NODES];
         }
     }
 
@@ -5793,7 +5819,7 @@ fn fuzz_fence_tracker_sequences() {
             }
             3 => {
                 let want = if node < NODES {
-                    oracle_stale(oracle.notified[node], fence)
+                    oracle.notified[node].is_some_and(|prev| oracle_stale(prev, fence))
                 } else {
                     false
                 };
@@ -5812,12 +5838,12 @@ fn fuzz_fence_tracker_sequences() {
         if node < NODES {
             assert_eq!(
                 fences.last_notified(node),
-                oracle.notified[node],
+                oracle.notified[node].unwrap_or(0),
                 "step={step}"
             );
             assert_eq!(
                 fences.last_submitted(node),
-                oracle.submitted[node],
+                oracle.submitted[node].unwrap_or(0),
                 "step={step}"
             );
         } else {
