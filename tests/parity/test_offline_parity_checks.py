@@ -531,8 +531,8 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         )
 
     def test_clean_room_sources_entry_pass_and_fail(self):
-        # Check #23: zero violations/orphans; allowlisted paths are
-        # reported but do not fail when confined to the pinned files.
+        # Check #23: zero violations/orphans; dump-path hits are
+        # reported but do not fail when backed by the shrink-only baseline.
         passing = {
             "ok": True,
             "totals": {

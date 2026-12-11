@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "description": "Shrink-only allowlist for dump-path hits in tools/audit_clean_room_sources.py. One entry per (file, matched path). Prune stale entries; never add one for a new path without the orchestrator's review. Every hit is an optional #[test] that skips when the file is absent; no firmware or driver content is committed.",
+  "entries": [
+    {
+      "file": "src/nvidia/src/gpu/gsp_image.rs",
+      "match": "C:\\Users\\Eric\\nvdriver-ref\\621.47\\Display.Driver\\gsp_ga10x.bin",
+      "justification": "optional host-dev ELF test reading the developer's own extracted R620 firmware; skipped when absent"
+    },
+    {
+      "file": "src/nvidia/src/gpu/gsp_image.rs",
+      "match": "~/nvdriver-ref/stock-windows/621.47/...",
+      "justification": "doc comment naming where the same test file lives on the developer host; names a location only"
+    },
+    {
+      "file": "src/nvidia/src/gpu/gsp_image.rs",
+      "match": "nvdriver-ref/stock-windows/621.47/extracted/Display.Driver/gsp_ga10x.bin",
+      "justification": "optional host-dev ELF test on the Linux dev host; skipped when absent"
+    },
+    {
+      "file": "src/nvidia/src/gpu/gsp_transport.rs",
+      "match": "C:\\Users\\Eric\\nvdriver-ref\\621.47\\Display.Driver\\gsp_ga10x.bin",
+      "justification": "optional host-dev transport test reading the same extracted firmware; skipped when absent"
+    },
+    {
+      "file": "src/nvidia/src/gpu/ga10x_fwsec.rs",
+      "match": "nvdriver-ref/vbios/rtx3070-pny-196e-136e-full.rom",
+      "justification": "optional #[test] parsing a VBIOS ROM the user dumped from their own card; skipped when absent"
+    },
+    {
+      "file": "src/nvidia/src/gpu/ga10x_bootloader.rs",
+      "match": "nvdriver-ref/firmware-linux/ga102-bootloader-570.144.bin",
+      "justification": "optional #[test] parsing the public Linux driver's bootloader blob; skipped when absent"
+    },
+    {
+      "file": "src/nvidia/src/gpu/ga10x_booter.rs",
+      "match": "nvdriver-ref/firmware-linux",
+      "justification": "optional #[test] parsing the public Linux booter blobs from that directory; skipped when absent"
+    }
+  ]
+}
