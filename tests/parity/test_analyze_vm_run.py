@@ -58,6 +58,18 @@ KdAlpha a=0x00000001 b=0x00000002 c=0x00000003 d=0x00000004
 KdAlpha a=0x00000001 b=0x00000002 c=0x00000003 d=0x00000004
 """
 
+DISPLAY_COUNTERS = """\
+KdVsync a=0x00000001 b=0x00000001 c=0x00000000 d=0x00000000
+ScanC a=0x00000400 b=0x00000100 c=0x00000008 d=0x00000000
+QcfC a=0x00000400 b=0x00000000 c=0x00000000 d=0x00000000
+PresHwQ a=0x00000001 b=0x00000002 c=0x00000003 d=0x00000004
+SetVisN a=0x00000400 b=0x00000000 c=0x00000000 d=0x00000000
+SetVisC a=0x000003ff b=0x00000000 c=0x00000000 d=0x00000000
+SetVisD a=0x00000000 b=0x00000000 c=0x00000000 d=0x00000000
+SetVisE a=0x00000000 b=0x00000000 c=0x00000000 d=0x00000400
+SetVisI a=0x00000010 b=0x00000020 c=0x00000000 d=0x00000000
+"""
+
 
 def write_file(root: Path, rel: str, text: str) -> Path:
     path = root / rel
@@ -130,6 +142,28 @@ class KlogCensusTests(unittest.TestCase):
         self.assertEqual(
             diff["changed_count"], {"KdAlpha": {"main": 2, "other": 3}}
         )
+
+    def test_display_counter_decoding_and_full_wddm_vsync_expectation(self):
+        from analyze_vm_run import analyze_klog
+
+        obs = analyze_klog(DISPLAY_COUNTERS)["display_observability"]
+        self.assertEqual(obs["kd_vsync"]["verdict"], "UNEXPECTED_PRESENT")
+        self.assertEqual(obs["ScanC"]["latest"]["fields"]["a"], 1024)
+        self.assertEqual(obs["QcfC"]["record_count"], 1)
+        self.assertEqual(obs["PresHwQ"]["record_count"], 1)
+        self.assertEqual(obs["SetVis"]["source0_false_count"], 1023)
+        self.assertEqual(obs["SetVis"]["source0_true_count"], 0)
+        self.assertEqual(obs["SetVis"]["verdict"], "WARN_FALSE_ONLY")
+        self.assertEqual(obs["SetVis"]["gap_buckets_ms"]["b"], 32)
+
+    def test_missing_thresholded_display_counters_are_inconclusive(self):
+        from analyze_vm_run import analyze_klog
+
+        obs = analyze_klog("CtrlInt2 a=0x00000000 b=0x00000000 c=0x00000000 d=0x00000000\n")["display_observability"]
+        self.assertEqual(obs["kd_vsync"]["verdict"], "EXPECTED_ABSENT")
+        self.assertEqual(obs["ScanC"]["record_count"], 0)
+        self.assertIn("INCONCLUSIVE", obs["ScanC"]["absence"])
+        self.assertEqual(obs["SetVis"]["verdict"], "INCONCLUSIVE")
 
 
 class ExpectTests(unittest.TestCase):
