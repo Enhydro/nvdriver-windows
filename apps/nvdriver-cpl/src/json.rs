@@ -235,18 +235,42 @@ pub fn vm_evidence(
         number(display.dfp_flags), number(display.dfp_link_state_bits), number(display.uhbr_supported), number(display.link_lanes), number(display.link_bandwidth),
         number(display.fec_enabled), number(display.last_status)
     )).collect::<Vec<_>>().join(",");
-    format!("{{\"command\":\"vm-evidence\",\"ok\":true,\"verdict\":{},\"start_device_seen\":{},\"boot0\":{},\"boot42\":{},\"chip_id\":{},\"arch_family\":{},\"gate_reached\":{},\"window_mask\":{},\"head_count\":{},\"display_channel_count\":{},\"allocation\":{{\"core_stage_mask\":{},\"window_pb_mask\":{},\"window_channel_mask\":{},\"window_control_mask\":{}}},\"active\":{{\"status\":{},\"display_id\":{},\"sor_raw\":{}}},\"supported\":{{\"status\":{},\"mask\":{}}},\"hotplug\":{{\"status\":{},\"connected_mask\":{}}},\"kick\":{{\"records\":{},\"last_stage\":{},\"put_low\":{},\"get_low\":{},\"result_low\":{}}},\"interlock\":{{\"records\":{},\"last_decision\":{}}},\"displays\":[{}],\"diagnostic_tags\":[{}],\"ddi_tags\":[{}],\"ddi_counter_sample\":[{}],\"hang_signature\":{{\"max_identical_tag\":{},\"max_identical_run\":{},\"max_identical_args\":[{}],\"control_interrupt_enable_calls\":{},\"vsync_events\":{},\"dma_completion_records\":{},\"completion_missing\":{{\"control_interrupt_enable\":{},\"vsync_event\":{},\"dma_completion\":{}}},\"repeated_ddi_without_completion\":{},\"uncompleted_ddi_tags\":[{}],\"latest_visibility_total\":{},\"latest_visibility_true\":{},\"estimated_lost_visibility_records\":{}}},\"kd_log\":{},\"gates\":[{}],\"ring\":{{\"total_records\":{},\"parsed_records\":{},\"malformed_records\":{},\"saturated\":{},\"wraparound_suspected\":{},\"tag_overflow\":{}}},\"nonzero_status_records\":{},\"missing_expected\":[{}],\"repeated_tags\":[{}],\"top_spammers\":[{}],\"anomalies\":[{}],\"tags\":[{}]}}\n",
+    let sample_json = |records: u32, fields: [Option<u32>; 4]| {
+        format!(
+            "{{\"records\":{},\"last\":[{}]}}",
+            records,
+            fields
+                .iter()
+                .map(|value| number(*value))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    let counters = &report.display_counters;
+    let display_counters = format!(
+        "{{\"full_wddm_mode\":{},\"kd_vsync_timer_expectation\":{},\"scan_c\":{},\"qcf_c\":{},\"pres_hwq\":{},\"setvis_c\":{},\"setvis_d\":{},\"setvis_e\":{},\"setvis_i\":{}}}",
+        report.full_wddm_mode,
+        quote(if report.full_wddm_mode { "expected_absent" } else { "mode_dependent" }),
+        sample_json(counters.scan_c_records, counters.scan_c),
+        sample_json(counters.qcf_c_records, counters.qcf_c),
+        sample_json(counters.pres_hwq_records, counters.pres_hwq_last),
+        sample_json(counters.setvis_c_records, counters.setvis_c),
+        sample_json(counters.setvis_d_records, counters.setvis_d),
+        sample_json(counters.setvis_e_records, counters.setvis_e),
+        sample_json(counters.setvis_i_records, counters.setvis_i),
+    );
+    format!("{{\"command\":\"vm-evidence\",\"ok\":true,\"verdict\":{},\"start_device_seen\":{},\"boot0\":{},\"boot42\":{},\"chip_id\":{},\"arch_family\":{},\"gate_reached\":{},\"window_mask\":{},\"head_count\":{},\"display_channel_count\":{},\"allocation\":{{\"core_stage_mask\":{},\"window_pb_mask\":{},\"window_channel_mask\":{},\"window_control_mask\":{}}},\"active\":{{\"status\":{},\"display_id\":{},\"sor_raw\":{}}},\"supported\":{{\"status\":{},\"mask\":{}}},\"hotplug\":{{\"status\":{},\"connected_mask\":{}}},\"kick\":{{\"records\":{},\"last_stage\":{},\"put_low\":{},\"get_low\":{},\"result_low\":{}}},\"interlock\":{{\"records\":{},\"last_decision\":{}}},\"displays\":[{}],\"diagnostic_tags\":[{}],\"ddi_tags\":[{}],\"ddi_counter_sample\":[{}],\"display_counters\":{},\"hang_signature\":{{\"max_identical_tag\":{},\"max_identical_run\":{},\"max_identical_args\":[{}],\"control_interrupt_enable_calls\":{},\"vsync_events\":{},\"dma_completion_records\":{},\"completion_missing\":{{\"control_interrupt_enable\":{},\"vsync_event\":{},\"dma_completion\":{}}},\"repeated_ddi_without_completion\":{},\"uncompleted_ddi_tags\":[{}],\"latest_visibility_total\":{},\"latest_visibility_true\":{},\"estimated_lost_visibility_records\":{}}},\"kd_log\":{},\"gates\":[{}],\"ring\":{{\"total_records\":{},\"parsed_records\":{},\"malformed_records\":{},\"saturated\":{},\"wraparound_suspected\":{},\"tag_overflow\":{}}},\"nonzero_status_records\":{},\"missing_expected\":[{}],\"repeated_tags\":[{}],\"top_spammers\":[{}],\"anomalies\":[{}],\"tags\":[{}]}}\n",
         quote(verdict(report.overall)), report.start_device_seen, number(report.boot0), number(report.boot42), number(report.chip_id), number(report.arch_family),
         number(report.gate_reached), number(report.window_mask), number(report.head_count), number(report.display_channel_count),
         report.alloc_core_mask, report.alloc_window_pb_mask, report.alloc_window_channel_mask, report.alloc_window_ctrl_mask,
         number(report.active_status), number(report.active_display_id), number(report.active_sor_raw),
         number(report.supported_status), number(report.supported_mask), number(report.hotplug_status), number(report.hotplug_mask),
         report.kick_records, number(report.last_kick_stage), number(report.last_kick_put_low), number(report.last_kick_get_low), number(report.last_kick_result_low),
-        report.interlock_records, number(report.last_interlock_decision), displays, diagnostic_tags, ddi_tags, ddi_counter_sample,
+        report.interlock_records, number(report.last_interlock_decision), displays, diagnostic_tags, ddi_tags, ddi_counter_sample, display_counters,
         quote(report.max_identical_ddi_tag_name()),
         report.max_identical_ddi_run, report.max_identical_ddi_args.iter().map(|v| number(*v)).collect::<Vec<_>>().join(","),
         report.control_interrupt_enable_calls, report.vsync_event_records, report.dma_completion_records,
-        report.control_interrupt_enable_calls == 0, report.vsync_event_records == 0, report.dma_completion_records == 0,
+        report.control_interrupt_enable_calls == 0, report.vsync_event_records == 0 && !report.full_wddm_mode, report.dma_completion_records == 0,
         report.hang_signature, uncompleted_ddi_tags, number(report.latest_visibility_total), number(report.latest_visibility_true), number(report.estimated_lost_visibility_records), kd_json,
         gates, report.total_records, report.parsed_records,
         report.malformed_records, report.ring_saturated, report.wraparound_suspected, report.tag_overflow, report.nonzero_status_records,

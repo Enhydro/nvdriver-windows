@@ -342,10 +342,33 @@ fn vm_evidence(path: &str, kd_log_path: Option<&std::path::Path>) -> Result<Stri
         report.dma_completion_records
     ));
     output.push_str(&format!(
-        "  completion_missing: control_interrupt_enable={} vsync_event={} dma_completion={}\n",
+        "  completion_missing: control_interrupt_enable={} kd_vsync_timer_event={} dma_completion={}\n",
         report.control_interrupt_enable_calls == 0,
-        report.vsync_event_records == 0,
+        report.vsync_event_records == 0 && !report.full_wddm_mode,
         report.dma_completion_records == 0
+    ));
+    output.push_str(&format!(
+        "  full_wddm_mode={} KdVsync records={} KdVsync expectation={} (display-only timer; hardware VSync is not inferred)\n",
+        report.full_wddm_mode,
+        report.vsync_event_records,
+        if report.full_wddm_mode { "expected absent" } else { "mode-dependent" }
+    ));
+    let counters = &report.display_counters;
+    output.push_str(&format!(
+        "  ScanC samples={} latest={:?}; QcfC samples={} latest={:?}; PresHwQ rows={} latest={:?}\n",
+        counters.scan_c_records,
+        counters.scan_c,
+        counters.qcf_c_records,
+        counters.qcf_c,
+        counters.pres_hwq_records,
+        counters.pres_hwq_last
+    ));
+    output.push_str(&format!(
+        "  SetVis snapshots C={:?} D={:?} E={:?} I={:?} (throttled/cumulative; missing is inconclusive)\n",
+        counters.setvis_c,
+        counters.setvis_d,
+        counters.setvis_e,
+        counters.setvis_i
     ));
     output.push_str(&format!("  repeated_ddi_without_completion={} (heuristic; absence in a wrapped/uninstrumented log is not proof)\n", report.hang_signature));
     if report.hang_signature {
@@ -1352,6 +1375,37 @@ mod tests {
         assert!(json.contains("\"sor_index\":3"));
         assert!(json.contains("\"missing_expected\""));
         assert!(json.contains("\"hang_signature\""));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn vm_evidence_reports_counter_snapshots_and_full_wddm_vsync_expectation() {
+        let path =
+            std::env::temp_dir().join(format!("nvdriver-cpl-counters-{}.txt", std::process::id()));
+        let fixture = b"DdiCrDev a=0x0 b=0x0 c=0x0 d=0x0\nScanC a=0x400 b=0x100 c=0x8 d=0x0\nQcfC a=0x400 b=0x0 c=0x0 d=0x0\nPresHwQ a=0x1 b=0x2 c=0x3 d=0x4\nSetVisC a=0x3ff b=0x0 c=0x0 d=0x0\nSetVisD a=0x0 b=0x0 c=0x0 d=0x0\nSetVisE a=0x0 b=0x0 c=0x0 d=0x400\nSetVisI a=0x10 b=0x20 c=0x0 d=0x0\n";
+        std::fs::write(&path, fixture).expect("write counter fixture");
+        let mut backend = MockBackend::default();
+        let text = run(
+            &["vm-evidence".to_owned(), path.display().to_string()],
+            &mut backend,
+        )
+        .expect("text report");
+        assert!(text.contains("KdVsync expectation=expected absent"));
+        assert!(text.contains("ScanC samples=1"));
+        assert!(text.contains("SetVis snapshots"));
+        let json = run(
+            &[
+                "vm-evidence".to_owned(),
+                path.display().to_string(),
+                "--json".to_owned(),
+            ],
+            &mut backend,
+        )
+        .expect("JSON report");
+        assert!(json.contains("\"full_wddm_mode\":true"));
+        assert!(json.contains("\"kd_vsync_timer_expectation\":\"expected_absent\""));
+        assert!(json.contains("\"scan_c\":{\"records\":1,\"last\":[1024,256,8,0]}"));
+        assert!(json.contains("\"vsync_event\":false"));
         let _ = std::fs::remove_file(path);
     }
 
