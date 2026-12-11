@@ -7,9 +7,13 @@ in ``src/common/abi/src/``:
 (a) whether typed request/response codec struct(s) or ``Wire``
     helpers exist in ``src/common/abi/src/`` — matched by derived
     PascalCase struct names (full and GET/QUERY-verb-dropped
-    variants, e.g. ``KMD_CUDA_GET_P2P_CAPS`` -> ``KmdCudaP2pCaps``)
-    and by doc comments that name the escape ID directly above a
-    ``pub struct``;
+    variants, e.g. ``KMD_CUDA_GET_P2P_CAPS`` -> ``KmdCudaP2pCaps``),
+    by doc comments that name the escape ID directly above a
+    ``pub struct``, and by ``one_dword_query_wire!(Struct, field,
+    "KMD_...")`` macro invocations (which generate the struct/Wire
+    impl with no literal `pub struct` text). `pub const KMD_X =
+    KMD_Y` alias consts inherit the target's codec evidence and are
+    rendered as aliases, not gaps;
 (b) whether ``kernel-wddm/src/dxgk.rs`` and/or
     ``src/nvidia/src/rmapi/mod.rs`` reference/handle the escape ID;
 (c) whether ``apps/nvdriver-cpl/src/`` references it and whether it
@@ -54,6 +58,10 @@ PUB_CONST_RE = re.compile(r"^\s*pub const\b")
 PUB_STRUCT_RE = re.compile(r"pub struct ([A-Z][A-Za-z0-9_]*)")
 
 
+def _line_of(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
 def derive_codec_candidates(escape_id: str) -> List[str]:
     """PascalCase codec struct-name variants for a KMD_* escape ID."""
     segments = escape_id.split("_")[1:]  # drop the KMD prefix
@@ -72,16 +80,27 @@ def derive_codec_candidates(escape_id: str) -> List[str]:
     return seen
 
 
+MACRO_WIRE_RE = re.compile(
+    r"\bone_dword_query_wire!\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*,\s*\"([^\"]+)\"\s*\)"
+)
+ALIAS_VALUE_RE = re.compile(r"^KMD_[A-Z0-9_]+$")
+
+
 def extract_escape_ids(text: str, source_name: str) -> List[Dict[str, object]]:
     """Every `pub const KMD_*` declaration in one source text."""
     found = []
     for lineno, line in enumerate(text.splitlines(), start=1):
         match = ESCAPE_CONST_RE.search(line)
         if match:
+            value = match.group(2).strip()
             found.append(
                 {
                     "escape_id": match.group(1),
-                    "value": match.group(2).strip(),
+                    "value": value,
+                    # `pub const KMD_X: u32 = KMD_Y;` is an intentional
+                    # alias of KMD_Y, not an independent escape ID.
+                    "alias_of": value if ALIAS_VALUE_RE.match(value) else None,
                     "file": source_name,
                     "line": lineno,
                 }
@@ -115,6 +134,23 @@ def find_codec_evidence(
     for source_name in sorted(abi_texts):
         text = abi_texts[source_name]
         lines = text.splitlines()
+        # Macro-generated codecs: `one_dword_query_wire!(Struct, field,
+        # "KMD_...")` expands to a pub struct + Wire impl that no
+        # literal `pub struct` scan can see. Parse the string-literal
+        # escape ID generically (no per-name special cases).
+        for macro_match in MACRO_WIRE_RE.finditer(text):
+            struct_name, _field, macro_escape = macro_match.groups()
+            if macro_escape == escape_id:
+                note_struct(
+                    struct_name,
+                    f"{source_name}:{_line_of(text, macro_match.start())}",
+                )
+                marker = (
+                    f"macro_wire:{struct_name}@{source_name}:"
+                    f"{_line_of(text, macro_match.start())}"
+                )
+                if marker not in evidence:
+                    evidence.append(marker)
         refs = find_token_refs(text, source_name, escape_id)
         for ref in refs:
             lineno = ref["line"]
@@ -182,10 +218,27 @@ def analyze_escape_ids(
     for source_name in sorted(abi_texts):
         declarations.extend(extract_escape_ids(abi_texts[source_name], source_name))
 
+    # First pass: direct codec evidence per escape ID.
+    evidence_by_id: Dict[str, Tuple[List[str], List[str]]] = {}
+    for decl in declarations:
+        evidence_by_id[str(decl["escape_id"])] = find_codec_evidence(
+            str(decl["escape_id"]), abi_texts
+        )
+
     records: List[Dict[str, object]] = []
     for decl in declarations:
         escape_id = decl["escape_id"]
-        structs, evidence = find_codec_evidence(escape_id, abi_texts)
+        structs, evidence = evidence_by_id[str(escape_id)]
+        # Alias consts (`= KMD_OTHER`) share the target's codec: inherit
+        # its evidence instead of reporting a codec gap for the alias.
+        alias_of = decl.get("alias_of")
+        if alias_of and not evidence:
+            target_structs, target_evidence = evidence_by_id.get(
+                str(alias_of), ([], [])
+            )
+            if target_evidence:
+                structs = list(target_structs)
+                evidence = [*evidence, f"alias_of:{alias_of}"]
         dxgk_refs = find_token_refs(dxgk_text, dxgk_label, escape_id)
         rmapi_refs = find_token_refs(rmapi_text, rmapi_label, escape_id)
         cpl_refs: List[Dict[str, object]] = []
@@ -365,8 +418,11 @@ def render_markdown(report: Dict[str, object]) -> str:
     for rec in report["escapes"]:
         codec = ", ".join(rec["codec"]["structs"]) or "none"
         kernel_refs = rec["kernel"]["dxgk_refs"] + rec["kernel"]["rmapi_refs"]
+        value = (
+            f"alias of {rec['alias_of']}" if rec.get("alias_of") else rec["value"]
+        )
         lines.append(
-            f"| `{rec['escape_id']}` | `{rec['value']}` | {codec} | "
+            f"| `{rec['escape_id']}` | `{value}` | {codec} | "
             f"{len(kernel_refs)} | {len(rec['cpl']['refs'])} | "
             f"{len(rec['cpl']['invokes'])} | {', '.join(rec['gaps']) or 'none'} |"
         )

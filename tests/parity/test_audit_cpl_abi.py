@@ -24,6 +24,7 @@ from audit_cpl_abi import (  # noqa: E402
     build_report,
     derive_codec_candidates,
     extract_escape_ids,
+    render_markdown,
 )
 
 TOOL = ROOT / "tools" / "audit_cpl_abi.py"
@@ -73,6 +74,32 @@ fn probe(backend: &mut WinBackend, adapter_id: u32) {
 """
 
 
+SYNTHETIC_ABI_MACRO = """\
+pub mod esc_id {
+    pub const KMD_GET_VRAM_MEMORY_INFO: u32 = 0x0100_0012;
+    pub const KMD_GET_DRIVER_VERSION: u32 = KMD_GET_VRAM_MEMORY_INFO;
+    pub const KMD_QUERY_WDDM_CAPS: u32 = 0x0100_013e;
+    pub const KMD_CUDA_GET_API_VERSION: u32 = 0x0100_0150;
+}
+pub struct KmdVramMemoryInfo {
+    pub total_vram_kb: u32,
+}
+one_dword_query_wire!(KmdWddmCaps, caps_mask, "KMD_QUERY_WDDM_CAPS");
+one_dword_query_wire!(KmdCudaApiVersion, api_version, "KMD_CUDA_GET_API_VERSION");
+"""
+
+
+def synthetic_macro_report():
+    return analyze_escape_ids(
+        {"abi/wddm.rs": SYNTHETIC_ABI_MACRO},
+        "",
+        "kernel-wddm/src/dxgk.rs",
+        "",
+        "src/nvidia/src/rmapi/mod.rs",
+        {},
+    )
+
+
 def synthetic_report():
     return analyze_escape_ids(
         {"abi/wddm.rs": SYNTHETIC_ABI},
@@ -100,6 +127,9 @@ class RealRepoScanTests(unittest.TestCase):
         self.assertGreaterEqual(summary["cpl_invokes"], 4)
         self.assertGreaterEqual(summary["fully_covered"], 4)
         self.assertEqual(summary["kernel_handled"], summary["total"])
+        # P4-26: macro-generated codecs (one_dword_query_wire!) and the
+        # KmdCudaUvaRange struct must be detected, not codec_missing.
+        self.assertGreaterEqual(summary["codec_exists"], 15)
 
         records = by_id(report)
         covered = {name for name, r in records.items() if r["covered"]}
@@ -138,6 +168,21 @@ class RealRepoScanTests(unittest.TestCase):
         self.assertIn(
             "KmdCudaP2pCaps", records["KMD_CUDA_GET_P2P_CAPS"]["codec"]["structs"]
         )
+        # Macro-generated codecs must not regress to codec_missing.
+        for escape_id, struct_name in (
+            ("KMD_QUERY_WDDM_CAPS", "KmdWddmCaps"),
+            ("KMD_CUDA_GET_API_VERSION", "KmdCudaApiVersion"),
+            ("KMD_CUDA_QUERY_UVA_RANGE", "KmdCudaUvaRange"),
+        ):
+            with self.subTest(escape_id=escape_id):
+                rec = records[escape_id]
+                self.assertTrue(rec["codec"]["exists"], rec)
+                self.assertIn(struct_name, rec["codec"]["structs"])
+                self.assertNotIn("codec_missing", rec["gaps"])
+        # Alias const is marked, not a codec gap.
+        alias_rec = records["KMD_GET_DRIVER_VERSION"]
+        self.assertEqual(alias_rec["alias_of"], "KMD_GET_VRAM_MEMORY_INFO")
+        self.assertNotIn("codec_missing", alias_rec["gaps"])
 
 
 class SyntheticFixtureTests(unittest.TestCase):
@@ -180,6 +225,41 @@ class SyntheticFixtureTests(unittest.TestCase):
         self.assertEqual(
             nowhere["gaps"], ["codec_missing", "kernel_missing", "cpl_missing"]
         )
+
+    def test_macro_generated_codecs_detected(self):
+        records = by_id(synthetic_macro_report())
+        for escape_id, struct_name in (
+            ("KMD_QUERY_WDDM_CAPS", "KmdWddmCaps"),
+            ("KMD_CUDA_GET_API_VERSION", "KmdCudaApiVersion"),
+        ):
+            with self.subTest(escape_id=escape_id):
+                rec = records[escape_id]
+                self.assertTrue(rec["codec"]["exists"], rec)
+                self.assertIn(struct_name, rec["codec"]["structs"])
+                self.assertTrue(
+                    any(e.startswith("macro_wire:") for e in rec["codec"]["evidence"]),
+                    rec["codec"]["evidence"],
+                )
+                self.assertNotIn("codec_missing", rec["gaps"])
+
+    def test_alias_const_marked_and_inherits_codec(self):
+        records = by_id(synthetic_macro_report())
+        alias = records["KMD_GET_DRIVER_VERSION"]
+        self.assertEqual(alias["alias_of"], "KMD_GET_VRAM_MEMORY_INFO")
+        self.assertTrue(alias["codec"]["exists"], alias)
+        self.assertIn("KmdVramMemoryInfo", alias["codec"]["structs"])
+        self.assertTrue(
+            any(e.startswith("alias_of:") for e in alias["codec"]["evidence"]),
+            alias["codec"]["evidence"],
+        )
+        self.assertNotIn("codec_missing", alias["gaps"])
+        self.assertIsNone(records["KMD_GET_VRAM_MEMORY_INFO"]["alias_of"])
+
+    def test_alias_rendered_in_markdown(self):
+        analysis = synthetic_macro_report()
+        report = {**analysis, "highlighted": []}
+        markdown = render_markdown(report)
+        self.assertIn("alias of KMD_GET_VRAM_MEMORY_INFO", markdown)
 
     def test_summary_counts(self):
         summary = synthetic_report()["summary"]
