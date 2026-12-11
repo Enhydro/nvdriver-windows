@@ -5,6 +5,8 @@
 pub mod dcb;
 pub mod dp_aux;
 pub mod evo_core;
+pub mod evo_notifier;
+pub mod evo_ring;
 pub mod evo_window;
 pub mod hdcp;
 pub mod scanout_plan;
