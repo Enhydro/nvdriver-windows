@@ -474,15 +474,19 @@ fn fuzz_shader_vm_random_programs_bounded_budget() {
         let mut v = [[0.5f32; 4]; 4];
         let mut o = [[0f32; 4]; 4];
         let mut x = [[0f32; 4]; 4];
-        let cb0_storage = [[1.0f32; 4]; 4];
+        let mut cb0_bytes = [0u8; 64];
+        let (chunks, _) = cb0_bytes.as_chunks_mut::<4>();
+        for (idx, chunk) in chunks.iter_mut().enumerate() {
+            *chunk = (1.0f32 + idx as f32).to_le_bytes();
+        }
         let icb_storage = [[2.0f32; 4]; 2];
-        let cb0 = &cb0_storage[..rng.below(5)];
+        let cb0_len = rng.below(5) * 16;
         let icb = &icb_storage[..rng.below(3)];
         let mut files = Files {
             r: &mut r,
             v: &mut v,
             o: &mut o,
-            cb0,
+            cb: [&cb0_bytes[..cb0_len], &[], &[], &[]],
             icb,
             x: &mut x,
         };
@@ -515,7 +519,7 @@ fn fuzz_shader_vm_random_programs_bounded_budget() {
             r: &mut r,
             v: &mut v,
             o: &mut o,
-            cb0: &[],
+            cb: [&[]; 4],
             icb: &[],
             x: &mut x,
         };
