@@ -3114,6 +3114,17 @@ unsafe extern "system" fn dxgk_ddi_get_scan_line(
     }
     arg.scan_line = sl;
     arg.in_vertical_blank = u8::from(vb);
+    static SCAN_COUNT: AtomicU64 = AtomicU64::new(0);
+    let count = SCAN_COUNT.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    if count % 1024 == 0 {
+        klog::record(
+            b"ScanC",
+            count,
+            u64::from(arg.vid_pn_target_id),
+            u64::from(sl),
+            u64::from(vb),
+        );
+    }
     NtStatus::SUCCESS.raw()
 }
 
@@ -3147,17 +3158,6 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt2(
     };
     if mapped != 0 {
         klog::record(b"VsCtlMd", u64::from(arg.interrupt_type), en, allowed, 0);
-    }
-    if arg.interrupt_type == kmdod::vsync::INTERRUPT_CRTC_VSYNC {
-        // No display interrupt wired up yet: a 60 Hz timer stands in for the scan-out vblank (same technique as
-        // the display-only path; panel refresh is inherited from the firmware modeset). PASSIVE_LEVEL here.
-        unsafe {
-            kmdod::vsync::control_type(
-                miniport_device_context.cast(),
-                enable,
-                kmdod::vsync::INTERRUPT_CRTC_VSYNC,
-            )
-        };
     }
     NtStatus::from_nv_status(st).raw()
 }
@@ -6557,8 +6557,40 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
     _adapter: Pvoid,
     args: Pvoid,
 ) -> NtStatusRaw {
-    if !args.is_null() {
-        unsafe { *args.cast::<u32>() = 0 };
+    if _adapter.is_null() || args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // SAFETY: DxgkDdiQueryCurrentFence receives the live miniport context
+    // created by AddDevice; the DDI keeps it valid for this callback.
+    let ctx = unsafe { &*_adapter.cast::<WddmAdapterContext>() };
+    // SAFETY: `args` is non-null and the WDK ABI layout is pinned below in
+    // nv_win_abi::wddm_args::DxgkArgQueryCurrentFence layout tests.
+    let arg = unsafe { &mut *args.cast::<nv_win_abi::wddm_args::DxgkArgQueryCurrentFence>() };
+    let node = arg.node_ordinal as usize;
+    let completed = ctx
+        .last_completed_fence
+        .get(node)
+        .map_or(0, |fence| fence.load(Ordering::Acquire));
+    let notified = ctx.fences.last_notified(node);
+    if completed != 0 && !nv_win_core::fence_tracker::is_stale(notified, completed) {
+        // WDK requires a completed fence that has not yet been reported to
+        // dxgkrnl to be notified before QueryCurrentFence returns. The normal
+        // path reports synchronously; this closes the publication window.
+        // SAFETY: `ctx` is the live adapter context and the node index was
+        // checked against its completion array; no adapter lock is held.
+        unsafe { notify_dma_completed_sync(ctx, completed, arg.node_ordinal, arg.engine_ordinal) };
+    }
+    arg.current_fence = completed;
+    static QUERY_COUNT: AtomicU64 = AtomicU64::new(0);
+    let count = QUERY_COUNT.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    if count % 1024 == 0 {
+        klog::record(
+            b"QcfC",
+            count,
+            u64::from(arg.node_ordinal),
+            u64::from(arg.engine_ordinal),
+            u64::from(arg.current_fence),
+        );
     }
     NtStatus::SUCCESS.raw()
 }

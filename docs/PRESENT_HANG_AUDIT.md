@@ -4,6 +4,8 @@
 
 **[A]** Static analysis only. No VM execution, no hardware execution. Evidence is the repo's own kernel code (`kernel-wddm/src/dxgk.rs`, `kernel-wddm/src/dxgk/kmdod/vsync.rs`, `kernel-wddm/src/dxgk/kmdod/present_gate.rs`) and the offline models (`src/nvidia/src/gpu/display/present_model.rs`, `src/nvidia/src/gpu/irq_demux_model.rs`). WDK contract language below cites public Learn page names; every numeric value beyond the two the repo already uses (3 = `CRTC_VSYNC`, 5 = display-only vsync) is UNVERIFIED and kept out of every plan encoding. **[A]**
 
+**Implementation status:** the full-WDDM timer-driven `CRTC_VSYNC` and constant physical address described in F1 have been removed from the current candidate. `QueryCurrentFence` now reads the completed-fence tracker and attempts the required missed-notification callback before returning. Neither change adds a real scanout or hardware-vblank path; `vblank_notify_model` remains an offline plan until gate 5 can source actual head/latch evidence. This is source state only, not VM verification.
+
 ## Findings (repo code)
 
 **[A]** F1 — software timer reports full-WDDM `CRTC_VSYNC` with a constant bogus address. `kmdod/vsync.rs:44-64`: the 60 Hz timer DPC runs `sync_notify` at DIRQL, which calls `DxgkCbNotifyInterrupt` with interrupt type 3 (`INTERRUPT_CRTC_VSYNC`), `VidPnTargetId 0x100`, and a hardcoded `PhysicalAddress 0x1000` (`vsync.rs:51-55`). The `CRTC_VSYNC` contract is a real retrace carrying the latched flip address; a constant `0x1000` can never match a real flip. **[A]**
