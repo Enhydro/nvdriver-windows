@@ -69,6 +69,12 @@ survive, scanline rewraps at new totals), VSYNC disable/enable races,
 scanline wrap/blank edges, visible-without-address rejection, determinism
 (byte-identical plans), MPO single-plane caps. **[A]**
 
+## See also
+
+- [`SCANOUT_SURFACE_MODEL.md`](SCANOUT_SURFACE_MODEL.md) — DDI-order
+  session, residency-gated latch, and ISO programming on top of this
+  presenter. **[A]**
+
 ## Not verified
 
 - Numeric `D3DDDIFORMAT`, rotation, scaling, and NTSTATUS mappings are
