@@ -149,6 +149,80 @@ pub fn audit_aux_only(plan: &AuxTrainPlan) -> bool {
     true
 }
 
+/// Reusable sink-side phase builders for G5-3's interleaved gate-5
+/// sequence. Each appends its AUX steps to the caller's plan so source
+/// RM control steps can be interleaved between phases (caps -> link
+/// config -> TPS1 -> CR rounds -> TPS2 -> EQ rounds -> verify -> branch,
+/// matching the lib's fetch-status/adjust order). Behavior is identical
+/// to the monolithic `dp_aux_train_sequence` emission below.
+pub fn push_sink_setup(plan: &mut AuxTrainPlan) -> Result<(), TrainError> {
+    plan.push(AuxTrainStep::ReadCaps)?;
+    plan.push(AuxTrainStep::WritePowerD0)?;
+    Ok(())
+}
+
+/// Program one link config (`0x100` rate, `0x101` lane count).
+pub fn push_link_config(
+    plan: &mut AuxTrainPlan,
+    rate: LinkRate,
+    lanes: u8,
+) -> Result<(), TrainError> {
+    plan.push(AuxTrainStep::WriteLinkBw { rate })?;
+    plan.push(AuxTrainStep::WriteLaneCount { lanes })?;
+    Ok(())
+}
+
+/// Write the training pattern (`0x102`; 1 = TPS1, 2 = TPS2).
+pub fn push_pattern(plan: &mut AuxTrainPlan, tps: u8) -> Result<(), TrainError> {
+    plan.push(AuxTrainStep::WritePattern { tps })?;
+    Ok(())
+}
+
+/// One CR round at swing `vs`: program all lanes, read status, read
+/// adjust requests. The KMD stops early on CR-done / max-VS.
+pub fn push_cr_round(plan: &mut AuxTrainPlan, vs: u8) -> Result<(), TrainError> {
+    plan.push(AuxTrainStep::WriteLaneSetAll { vs, pe: 0 })?;
+    plan.push(AuxTrainStep::ReadStatus {
+        timeout_us: AUX_RD_INTERVAL_US,
+    })?;
+    plan.push(AuxTrainStep::ReadAdjust {
+        timeout_us: AUX_RD_INTERVAL_US,
+    })?;
+    Ok(())
+}
+
+/// One EQ round: program all lanes, read status, read adjust requests.
+/// The KMD stops early on EQ-done (CR + EQ + lock + align).
+pub fn push_eq_round(plan: &mut AuxTrainPlan, vs: u8, pe: u8) -> Result<(), TrainError> {
+    plan.push(AuxTrainStep::WriteLaneSetAll { vs, pe })?;
+    plan.push(AuxTrainStep::ReadStatus {
+        timeout_us: AUX_RD_INTERVAL_US,
+    })?;
+    plan.push(AuxTrainStep::ReadAdjust {
+        timeout_us: AUX_RD_INTERVAL_US,
+    })?;
+    Ok(())
+}
+
+/// Verify the trained link equals this config before proceeding.
+pub fn push_verify(plan: &mut AuxTrainPlan, rate: LinkRate, lanes: u8) -> Result<(), TrainError> {
+    plan.push(AuxTrainStep::ExpectTrained { rate, lanes })?;
+    Ok(())
+}
+
+/// Branch marker: `Some(next)` seeks the next attempt on phase
+/// exhaustion, `None` terminates fail-closed.
+pub fn push_branch(
+    plan: &mut AuxTrainPlan,
+    next: Option<(LinkRate, u8)>,
+) -> Result<(), TrainError> {
+    match next {
+        Some((rate, lanes)) => plan.push(AuxTrainStep::Fallback { rate, lanes })?,
+        None => plan.push(AuxTrainStep::Abort)?,
+    }
+    Ok(())
+}
+
 /// Where `next_aux_fallback_from` points: another plan index or terminal
 /// `Abort`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,52 +354,38 @@ pub fn dp_aux_train_sequence(inputs: &AuxTrainInputs) -> Result<AuxTrainPlan, Tr
         }
         s += 1;
     }
-    // Emit the linear plan: setup, then per-attempt AUX rounds, then a
-    // terminal Abort.
+    // Emit the linear plan through the reusable phase builders (G5-3
+    // interleaves source RM steps between the same phases).
     let mut plan = AuxTrainPlan::empty();
-    plan.push(AuxTrainStep::ReadCaps)?;
-    plan.push(AuxTrainStep::WritePowerD0)?;
+    push_sink_setup(&mut plan)?;
     let mut a = 0;
     while a < n {
         let (rate, lanes) = match ladder.get(a) {
             Some(&(r, l)) => (r, l),
             None => break,
         };
-        plan.push(AuxTrainStep::WriteLinkBw { rate })?;
-        plan.push(AuxTrainStep::WriteLaneCount { lanes })?;
-        plan.push(AuxTrainStep::WritePattern { tps: 1 })?;
+        push_link_config(&mut plan, rate, lanes)?;
+        push_pattern(&mut plan, 1)?;
         let mut round: u8 = 0;
         while round < AUX_RAMP_ROUNDS {
-            plan.push(AuxTrainStep::WriteLaneSetAll { vs: round, pe: 0 })?;
-            plan.push(AuxTrainStep::ReadStatus {
-                timeout_us: AUX_RD_INTERVAL_US,
-            })?;
-            plan.push(AuxTrainStep::ReadAdjust {
-                timeout_us: AUX_RD_INTERVAL_US,
-            })?;
+            push_cr_round(&mut plan, round)?;
             round += 1;
         }
-        plan.push(AuxTrainStep::WritePattern { tps: 2 })?;
+        push_pattern(&mut plan, 2)?;
         round = 0;
         while round < AUX_RAMP_ROUNDS {
             // EQ holds the CR-achieved swing (scripted max) and ramps PE.
-            plan.push(AuxTrainStep::WriteLaneSetAll { vs: 3, pe: round })?;
-            plan.push(AuxTrainStep::ReadStatus {
-                timeout_us: AUX_RD_INTERVAL_US,
-            })?;
-            plan.push(AuxTrainStep::ReadAdjust {
-                timeout_us: AUX_RD_INTERVAL_US,
-            })?;
+            push_eq_round(&mut plan, 3, round)?;
             round += 1;
         }
-        plan.push(AuxTrainStep::ExpectTrained { rate, lanes })?;
+        push_verify(&mut plan, rate, lanes)?;
         if a + 1 < n {
             match ladder.get(a + 1) {
-                Some(&(r, l)) => plan.push(AuxTrainStep::Fallback { rate: r, lanes: l })?,
+                Some(&(r, l)) => push_branch(&mut plan, Some((r, l)))?,
                 None => return Err(TrainError::DanglingFallback),
             }
         } else {
-            plan.push(AuxTrainStep::Abort)?;
+            push_branch(&mut plan, None)?;
         }
         a += 1;
     }

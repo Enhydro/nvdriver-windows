@@ -6949,3 +6949,52 @@ fn fuzz_aux_train_random_plans_and_walks() {
     let second = run_once(0xA0_0416);
     assert_eq!(first, second, "aux-train replay must be deterministic");
 }
+
+#[test]
+fn fuzz_sink_eval_decode_and_drive_round_trip() {
+    use nv_win_core::gpu::display::dp_sink_eval::{
+        decode_adjust_request, decode_lane_status, eval_cr_done, eval_eq_done, next_drive_levels,
+        MAX_DRIVE_LEVEL, MAX_SINK_LANES,
+    };
+
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let mut log = Vec::new();
+        let mut step = 0;
+        // Scripted sink script: status/adjust bytes evolve as drive
+        // levels rise, so eval + next-levels close the loop.
+        let mut vs = [0u8; MAX_SINK_LANES];
+        let mut pe = [0u8; MAX_SINK_LANES];
+        while step < 256 {
+            let lanes = [1u8, 2, 4][rng.below(3)];
+            // Status bytes: random low nibbles, align bit random.
+            let raw = [rng.byte(), rng.byte(), rng.byte() & 0x01];
+            let adj = [rng.byte(), rng.byte()];
+            let st = decode_lane_status(&raw);
+            let req = decode_adjust_request(&adj);
+            let cr = eval_cr_done(&st, lanes);
+            let eq = eval_eq_done(&st, lanes);
+            // EQ implies CR on the same bytes (lib order: EQ checked
+            // after CR bits on the same nibbles).
+            if eq {
+                assert!(cr);
+            }
+            log.push(u8::from(cr) | (u8::from(eq) << 1));
+            let dl = next_drive_levels(&req, lanes, vs, pe);
+            let mut lane = 0;
+            while lane < MAX_SINK_LANES {
+                assert!(dl.vs[lane] <= MAX_DRIVE_LEVEL && dl.pe[lane] <= MAX_DRIVE_LEVEL);
+                lane += 1;
+            }
+            vs = dl.vs;
+            pe = dl.pe;
+            log.extend_from_slice(&vs);
+            log.extend_from_slice(&pe);
+            step += 1;
+        }
+        log
+    };
+    let first = run_once(0x51A8_170D);
+    let second = run_once(0x51A8_170D);
+    assert_eq!(first, second, "sink-eval replay must be deterministic");
+}

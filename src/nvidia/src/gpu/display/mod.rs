@@ -8,6 +8,7 @@ pub mod dcb;
 pub mod dp_aux;
 pub mod dp_aux_train;
 pub mod dp_link_model;
+pub mod dp_sink_eval;
 pub mod dp_train_sequence;
 pub mod dwm_session_model;
 pub mod edid;
