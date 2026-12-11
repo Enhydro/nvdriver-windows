@@ -282,6 +282,9 @@ pub struct WddmAdapterContext {
     pub rm_server: RmServer,
     pub wddm_state: WddmState,
     pub display: DisplayEngine,
+    /// Present/flip/vsync/interrupt/power model gate (P-Spark-12 consult
+    /// layer; executes no hardware itself).
+    pub present_gate: kmdod::present_gate::PresentGate,
 }
 
 /// NonPagedPool wrapper handed back to `dxgkrnl` as `hDevice` from `DxgkDdiCreateDevice`.
@@ -1704,6 +1707,7 @@ unsafe extern "system" fn dxgk_ddi_add_device(
         c.rm_server.init_zeroed();
         c.wddm_state.init_zeroed();
         c.display.init_zeroed();
+        c.present_gate = kmdod::present_gate::PresentGate::new();
         *miniport_device_context = raw;
     }
     LIVE_ADAPTER_COUNT.fetch_add(1, Ordering::AcqRel);
@@ -2105,6 +2109,16 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
     let ctx_ptr = miniport_device_context.cast::<WddmAdapterContext>();
     clear_active_adapter_ctx(ctx_ptr);
     let ctx = unsafe { &mut *ctx_ptr };
+    // `[V]`-model teardown sequencing (power_lifecycle_model::transition):
+    // logs the quiesce + reverse-order teardown plan; the real teardown
+    // below still executes. Model state is reset for the next StartDevice
+    // at the end of this DDI. Computed under the adapter lock, logged
+    // after it (klog takes its own lock).
+    let (stop_from, stop_len, stop_gpu) = {
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        ctx.present_gate.note_stop()
+    };
+    klog::record(b"StopPlan", stop_from, stop_len, stop_gpu, 0);
     unsafe { stop_hw_completion_poller(ctx) };
     // Leave ctx.fences intact until StartDevice resets it.
     for f in &ctx.last_completed_fence {
@@ -2126,6 +2140,12 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
     }
     ctx.adapter.stop();
     unsafe { ctx.bar0_map.unmap() };
+    // Fresh model state for the next StartDevice (per-boot hw kick count
+    // is preserved across the restart inside the gate).
+    {
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        ctx.present_gate.reset_for_restart();
+    }
     unsafe { klog::flush_to_file() };
     NtStatus::SUCCESS.raw()
 }
@@ -2523,14 +2543,26 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
         arg.primary_address as u64,
         0,
     );
-    NtStatus::from_nv_status(ctx.display.flip_primary(
+    let st = NtStatus::from_nv_status(ctx.display.flip_primary(
         arg.vid_pn_source_id,
         arg.primary_segment,
         arg.primary_address,
         1,
         Some(&mut ctx.bar0_map),
-    ))
-    .raw()
+    ));
+    // `[V]`-model interlock consult (present_gate): the metadata update above
+    // is not a hardware kick (VRR release path excepted, pre-existing), and a
+    // real scanout kick would require `Allow` here. Opt-in persistence is not
+    // wired yet (gate 5), so this logs deny-by-default as proof the gate is
+    // consulted before any kick. Logged only on change.
+    {
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        let (decision, reason, kicks, changed) = ctx.present_gate.consult_kick();
+        if changed {
+            klog::record(b"GateKick", decision, kicks, reason, 0);
+        }
+    }
+    st.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address_mpo3(
@@ -2549,14 +2581,23 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address_mpo3(
         u64::from(arg.plane_count),
         0,
     );
-    NtStatus::from_nv_status(ctx.display.flip_primary(
+    let st = NtStatus::from_nv_status(ctx.display.flip_primary(
         arg.vid_pn_source_id,
         2,
         0,
         arg.plane_count,
         Some(&mut ctx.bar0_map),
-    ))
-    .raw()
+    ));
+    // Same interlock consult as the base flip path (MPO planes are capped
+    // to one by `query_hw_caps`; multi-plane sets stay rejected there).
+    {
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        let (decision, reason, kicks, changed) = ctx.present_gate.consult_kick();
+        if changed {
+            klog::record(b"GateKick", decision, kicks, reason, 1);
+        }
+    }
+    st.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
@@ -2591,12 +2632,30 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
             0,
         );
     }
-    let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-    NtStatus::from_nv_status(
-        ctx.display
-            .set_visibility(arg.vid_pn_source_id, arg.visible != 0),
-    )
-    .raw()
+    // `[V]`-model mirror (present_gate::note_visibility): the model has no
+    // latched scanout address until gate 5 programs one, so a nonzero
+    // model code here is the expected gap evidence, not a failure
+    // (blink rule: never visible without a programmed address; 0 = accept,
+    // 2 = NullAddress, 5 = NotVisible). KMD behavior unchanged.
+    let (st, req, model_ok) = {
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        let st = NtStatus::from_nv_status(
+            ctx.display
+                .set_visibility(arg.vid_pn_source_id, arg.visible != 0),
+        );
+        let (req, ok) = ctx
+            .present_gate
+            .note_visibility(arg.vid_pn_source_id, arg.visible != 0);
+        (st, req, ok)
+    };
+    klog::record(
+        b"FlipVis",
+        req,
+        model_ok,
+        u64::from(arg.vid_pn_source_id),
+        0,
+    );
+    st.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
@@ -2627,14 +2686,30 @@ unsafe extern "system" fn dxgk_ddi_get_scan_line(
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     let arg = unsafe { &mut *args };
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-    match ctx.display.get_scanline(arg.vid_pn_target_id) {
-        Ok((sl, vb)) => {
-            arg.scan_line = sl;
-            arg.in_vertical_blank = u8::from(vb);
-            NtStatus::SUCCESS.raw()
-        }
-        Err(e) => NtStatus::from_nv_status(e).raw(),
+    // `[V]`-model scanline (present_gate::scanline): advances only across
+    // vblank ticks driven by the 60 Hz vsync timer, so a frozen raster
+    // means no vblank arrived. The legacy synthetic counter is still
+    // consulted for drift detection (transition-only `ScanDiv` log is the
+    // gap evidence gate 5 closes), which also keeps this DDI's
+    // display-engine consult intact. Computed under the adapter lock,
+    // logged after it (klog takes its own lock). No per-call log:
+    // GetScanLine is hot-path frequent.
+    let (sl, vb, eq, changed) = {
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        let (sl, vb) = ctx.present_gate.scanline();
+        let legacy_eq = match ctx.display.get_scanline(arg.vid_pn_target_id) {
+            Ok((l, b)) => l == sl && b == vb,
+            Err(_) => false,
+        };
+        let (eq, changed) = ctx.present_gate.note_scan_compare(legacy_eq);
+        (sl, vb, eq, changed)
+    };
+    if changed {
+        klog::record(b"ScanDiv", eq, u64::from(sl), u64::from(vb), 0);
     }
+    arg.scan_line = sl;
+    arg.in_vertical_blank = u8::from(vb);
+    NtStatus::SUCCESS.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_control_interrupt2(
@@ -2660,6 +2735,14 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt2(
         let _ = ctx.display.control_vsync(0, enable);
         ctx.wddm_state.control_interrupt(arg.interrupt_type, enable)
     };
+    // `[V]`-model mirror for the CRTC/full path (source 0).
+    let (mapped, en, allowed) = {
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        ctx.present_gate.note_control(arg.interrupt_type, enable, 0)
+    };
+    if mapped != 0 {
+        klog::record(b"VsCtlMd", u64::from(arg.interrupt_type), en, allowed, 0);
+    }
     if arg.interrupt_type == kmdod::vsync::INTERRUPT_CRTC_VSYNC {
         // No display interrupt wired up yet: a 60 Hz timer stands in for the scan-out vblank (same technique as
         // the display-only path; panel refresh is inherited from the firmware modeset). PASSIVE_LEVEL here.
@@ -2694,7 +2777,26 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt3(
     let enable = arg.interrupt_state == 0;
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     let _ = ctx.display.control_vsync(arg.vid_pn_source_id, enable);
-    NtStatus::from_nv_status(ctx.wddm_state.control_interrupt(arg.interrupt_type, enable)).raw()
+    let st = NtStatus::from_nv_status(ctx.wddm_state.control_interrupt(arg.interrupt_type, enable));
+    drop(_guard);
+    // `[V]`-model mirror for the per-source path (ControlInterrupt3),
+    // consulted after the original locked region; logged outside any
+    // adapter lock (klog takes its own lock).
+    let (mapped, en, allowed) = {
+        let _guard2 = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        ctx.present_gate
+            .note_control(arg.interrupt_type, enable, arg.vid_pn_source_id)
+    };
+    if mapped != 0 {
+        klog::record(
+            b"VsCtlMd",
+            u64::from(arg.interrupt_type),
+            en,
+            allowed,
+            u64::from(arg.vid_pn_source_id),
+        );
+    }
+    st.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_set_power_state(
@@ -2715,6 +2817,16 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // `[V]`-model power sequencing (power_lifecycle_model::transition):
+    // D0/D3 completions are synchronous in this DDI, so the intermediate
+    // state is completed immediately and the merged plan logged. D1/D2
+    // have no model event (UNVERIFIED) and stay with `wddm_state` only.
+    if let Some((from, to, plan_len, gpu_steps)) = {
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        ctx.present_gate.note_power(device_power_state)
+    } {
+        klog::record(b"PwrPlan", from, to, plan_len, gpu_steps);
+    }
     NtStatus::from_nv_status(ctx.wddm_state.set_power_state(device_power_state)).raw()
 }
 
@@ -5110,11 +5222,23 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
-    NtStatus::from_nv_status(
+    let st = NtStatus::from_nv_status(
         ctx.wddm_state
             .control_interrupt(interrupt_type, enable != 0),
-    )
-    .raw()
+    );
+    // `[V]`-model mirror (present_gate::note_control): vsync-kind enables
+    // tracked for the scanline/vblank model; other kinds stay with
+    // `wddm_state` only. Computed under the adapter lock, logged after it
+    // (klog takes its own lock).
+    let (mapped, en, allowed) = {
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        ctx.present_gate
+            .note_control(interrupt_type, enable != 0, 0)
+    };
+    if mapped != 0 {
+        klog::record(b"VsCtlMd", u64::from(interrupt_type), en, allowed, 0);
+    }
+    st.raw()
 }
 
 /// Answers the three WARP `MSCB_Escape` shapes observed during d3d10warp `CreateDevice` (see `dxgk_ddi_escape`).
@@ -5563,6 +5687,15 @@ unsafe extern "system" fn dxgk_ddi_reset_from_timeout(
             }
         }
     }
+    // `[V]`-model TDR reset sequencing (power_lifecycle_model::TdrReset):
+    // logs the preempt/abandon/reset/rebuild plan; the fence fixups and
+    // wddm_state transition below still execute. Logged outside the
+    // adapter lock (klog takes its own lock).
+    let (tdr_to, tdr_len) = {
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        ctx.present_gate.note_tdr(true)
+    };
+    klog::record(b"TdrPlan", tdr_to, tdr_len, 0, 0);
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     NtStatus::from_nv_status(ctx.wddm_state.reset_from_timeout()).raw()
 }
@@ -5574,6 +5707,13 @@ unsafe extern "system" fn dxgk_ddi_restart_from_timeout(
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // `[V]`-model TDR restart sequencing (power_lifecycle_model::TdrRestart):
+    // unblank + resume logged; the wddm_state transition below executes.
+    let (tdr_to, tdr_len) = {
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        ctx.present_gate.note_tdr(false)
+    };
+    klog::record(b"TdrPlan", tdr_to, tdr_len, 1, 0);
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     NtStatus::from_nv_status(ctx.wddm_state.restart_from_timeout()).raw()
 }
@@ -5875,6 +6015,15 @@ unsafe extern "system" fn dxgk_ddi_notify_surprise_removal(
     _removal_type: u32,
 ) -> NtStatusRaw {
     if !miniport_device_context.is_null() {
+        let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+        // `[V]`-model surprise-removal sequencing: the emitted plan must
+        // contain zero GPU-touching steps (invariant); the count is logged
+        // as proof. Computed under the adapter lock, logged after it.
+        let (plan_len, gpu_steps) = {
+            let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+            ctx.present_gate.note_surprise()
+        };
+        klog::record(b"SrpPlan", plan_len, gpu_steps, 0, 0);
         clear_active_adapter_ctx(miniport_device_context.cast::<WddmAdapterContext>());
     }
     NtStatus::SUCCESS.raw()

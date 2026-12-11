@@ -68,11 +68,11 @@ unsafe extern "system" fn timer_dpc(_dpc: Pvoid, _ctx: Pvoid, _a1: Pvoid, _a2: P
     if !RUNNING.load(Ordering::Acquire) {
         return;
     }
-    let ctx = CTX.load(Ordering::Acquire);
-    if ctx.is_null() {
+    let ctx_raw = CTX.load(Ordering::Acquire);
+    if ctx_raw.is_null() {
         return;
     }
-    let ctx = unsafe { &*ctx };
+    let ctx = unsafe { &*ctx_raw };
     if let Some(sync) = ctx.dxgk_interface.dxgk_cb_synchronize_execution {
         let mut ret = 0u8;
         unsafe {
@@ -87,6 +87,17 @@ unsafe extern "system" fn timer_dpc(_dpc: Pvoid, _ctx: Pvoid, _a1: Pvoid, _a2: P
         let n = TICKS.fetch_add(1, Ordering::Relaxed);
         if n < 3 || n % 600 == 0 {
             klog::record(b"KdVsync", u64::from(n), u64::from(ret), 0, 0);
+        }
+        // `[V]`-model vblank accounting at notify cadence
+        // (present_gate::tick_vblank): advances the model scanline/vblank
+        // state that `DxgkDdiGetScanLine` reads back. No HW touched; the
+        // returned plan is intentionally dropped — real scanout kicks
+        // belong to gate 5 (KMD lead). Under the adapter lock (DISPATCH_LEVEL
+        // here, same as `dpc_routine`).
+        {
+            let ctxm = unsafe { &mut *ctx_raw };
+            let _guard = unsafe { ctxm.state_lock.lock_at_dpc() };
+            ctxm.present_gate.tick_vblank();
         }
     }
 }

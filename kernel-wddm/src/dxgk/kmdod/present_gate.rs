@@ -1,0 +1,333 @@
+//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).
+//!
+//! Pure consult layer between the WDDM DDIs (`dxgk.rs`, `kmdod/vsync.rs`)
+//! and the offline decision models (`present_model`,
+//! `power_lifecycle_model`, `hw_gate`). Every entry point decides
+//! admission, ordering, and visibility per the models' blink rules and
+//! returns small loggable summaries; the KMD executes NO hardware from
+//! here. Scanout kicks stay behind the `hw_gate` interlock (currently
+//! deny-by-default: no opt-in persistence is wired yet — gate 5 owns it)
+//! and real scanout programming belongs to gate 5 (KMD lead).
+//!
+//! Constraints: `#![no_std]`-compatible, heap-free, no unwrap/expect/
+//! panic/assert/indexing-that-can-panic; every frame is scalar locals plus
+//! fixed model structs (well under the 1 KiB kernel stack budget).
+//! Consults run at the caller's IRQL and block on nothing.
+//!
+//! Evidence tags: `[A]` repo-measured offsets/layouts reused from the
+//! existing handlers; `[V]` host unit coverage lives in the models'
+//! own `#[cfg(test)]` modules (this file adds no new logic needing
+//! separate vectors — it only forwards validated model outputs).
+
+use nv_win_core::gpu::display::present_model::{InterruptKind, PresentError, Presenter};
+use nv_win_core::gpu::power_lifecycle_model::{self, LifecycleEvent, LifecycleState};
+use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
+
+/// VidPn target this driver reports (`kmdod::vsync::TARGET_ID`,
+/// child UID `0x100`).
+pub const TARGET_ID: u32 = 0x100;
+/// Firmware-inherited 1080p60 raster totals (vsync.rs panel note;
+/// matches `DisplayEngine::get_scanline`'s `height + 45` convention).
+pub const FW_HTOTAL: u32 = 2200;
+pub const FW_VTOTAL: u32 = 1125;
+pub const FW_VACTIVE: u32 = 1080;
+
+/// Per-adapter model gate state. One instance lives in
+/// `WddmAdapterContext::present_gate`.
+pub struct PresentGate {
+    presenter: Presenter,
+    lifecycle: LifecycleState,
+    hw_kicks: u32,
+    last_gate_sig: u64,
+    last_present_sig: u64,
+    present_calls: u64,
+    /// Last model-vs-legacy scanline agreement (0/1, 2 = unknown).
+    /// Feeds transition-only `ScanDiv` logging in `DxgkDdiGetScanLine`.
+    last_scan_eq: u8,
+}
+
+impl PresentGate {
+    /// Fresh gate: D0 tracking starts here (pre-start bring-up is out of
+    /// scope for the power model; see `power_lifecycle_model.rs`).
+    pub const fn new() -> Self {
+        Self {
+            presenter: Presenter::new(TARGET_ID, FW_HTOTAL, FW_VTOTAL, FW_VACTIVE),
+            lifecycle: LifecycleState::RunningD0,
+            hw_kicks: 0,
+            last_gate_sig: u64::MAX,
+            last_present_sig: u64::MAX,
+            present_calls: 0,
+            last_scan_eq: 2,
+        }
+    }
+
+    /// Reset for the next StartDevice after StopDevice tore down.
+    pub fn reset_for_restart(&mut self) {
+        let kicks = self.hw_kicks;
+        *self = Self::new();
+        // Per-boot kick accounting survives the restart (persisted by the
+        // KMD once opt-in persistence lands; gate 5).
+        self.hw_kicks = kicks;
+    }
+
+    /// hw_gate inputs for one would-be display-engine kick. Opt-in
+    /// persistence is not wired yet (gate 5), so this is deny-by-default
+    /// today; the evaluation + log prove the interlock is consulted.
+    fn gate_inputs(&self) -> GateInputs {
+        GateInputs {
+            opt_in_present: false,
+            boot_kicks: self.hw_kicks,
+            prev_boot_abrupt: false,
+            ack_crash: false,
+            requested_gate: (self.hw_kicks % 256) as u8,
+        }
+    }
+
+    fn gate_code(decision: &GateDecision) -> (u64, u64) {
+        match decision {
+            GateDecision::Allow => (0, 0),
+            GateDecision::Deny(DenyReason::NoOptIn) => (1, 1),
+            GateDecision::Deny(DenyReason::NeedAckCrash) => (1, 2),
+            GateDecision::Deny(DenyReason::OutOfOrder) => (1, 3),
+            GateDecision::Deny(DenyReason::CounterSaturated) => (1, 4),
+        }
+    }
+
+    /// Consult the interlock for a would-be kick. Returns
+    /// `(decision, reason, kicks, changed_since_last)` for throttled logging.
+    /// Never kicks on its own; the KMD must still gate the real write.
+    pub fn consult_kick(&mut self) -> (u64, u64, u64, bool) {
+        let result = evaluate_gate(&self.gate_inputs());
+        let (decision, reason) = Self::gate_code(&result.decision);
+        self.hw_kicks = result.new_counter;
+        let sig = (decision << 32) | reason;
+        let changed = sig != self.last_gate_sig;
+        if changed {
+            self.last_gate_sig = sig;
+        }
+        (decision, reason, u64::from(self.hw_kicks), changed)
+    }
+
+    /// Model admission for a Present call. Log-only design: without a
+    /// verified allocation-to-address decode the flip queue is not fed
+    /// from this path (no pitch/format in `DXGKARG_PRESENT` here —
+    /// UNVERIFIED layout, so no fake flip is submitted).
+    /// NOT YET CALLED: `DxgkDdiPresent`'s first arg is not proven by any
+    /// in-repo evidence to be the adapter context (the display-only
+    /// present passes the adapter, but that is a different DDI), so
+    /// dereferencing it would risk UB. Gate 5 (KMD lead) wires this hook
+    /// once the handle identity is proven against the WDK headers.
+    /// Returns `(allowed, pending, vsync_on, changed)` for logging.
+    pub fn note_present(&mut self) -> (u64, u64, u64, bool) {
+        self.present_calls = self.present_calls.saturating_add(1);
+        let allowed = nv_win_core::gpu::power_lifecycle_model::submissions_allowed(self.lifecycle);
+        // Heartbeat every 600th call plus any state change (quiet otherwise).
+        // NOTE: vsync enable is adapter-wide in the model (`Presenter`),
+        // while pending depth is per source.
+        let pending = match self.presenter.sources.get(0) {
+            Some(s) => s.pending_len as u64,
+            None => 0,
+        };
+        let vsync = u64::from(self.presenter.vsync_enabled);
+        let state_sig = (u64::from(allowed) << 48) | (pending << 32) | vsync;
+        let changed = state_sig != self.last_present_sig || self.present_calls % 600 == 1;
+        if changed {
+            self.last_present_sig = state_sig;
+        }
+        (u64::from(allowed), pending, vsync, changed)
+    }
+
+    /// Mirror a visibility change into the model. The model has no latched
+    /// scanout address until gate 5 programs one, so the code here is
+    /// expected to be `NotVisible`/`NullAddress` today — that gap is the
+    /// evidence gate 5 must close (blink rule: never visible without an
+    /// address). Returns `(requested_visible, model_code)` with 0 = accept.
+    pub fn note_visibility(&mut self, source_id: u32, visible: bool) -> (u64, u64) {
+        let r = if (source_id as usize) < 2 {
+            self.presenter.set_visibility(source_id, visible)
+        } else {
+            Err(PresentError::BadSource)
+        };
+        (u64::from(visible), Self::present_err_code(&r))
+    }
+
+    /// Mirror a ControlInterrupt enable/disable into the model.
+    /// Unknown (non-VSYNC) kinds are left to `wddm_state`; returns
+    /// `(mapped, enabled, submissions_allowed)`.
+    pub fn note_control(&mut self, kind: u32, enable: bool, source_id: u32) -> (u64, u64, u64) {
+        let mapped = match kind {
+            3 => {
+                self.presenter
+                    .control_interrupt(InterruptKind::CrtcVsync, enable);
+                1
+            }
+            5 => {
+                self.presenter
+                    .control_interrupt(InterruptKind::DisplayOnlyVsync, enable);
+                1
+            }
+            _ => 0,
+        };
+        let _ = source_id;
+        (
+            mapped,
+            u64::from(enable),
+            u64::from(nv_win_core::gpu::power_lifecycle_model::submissions_allowed(self.lifecycle)),
+        )
+    }
+
+    /// Advance the model one vblank (called from the 60 Hz vsync timer at
+    /// DISPATCH_LEVEL under the adapter lock). Latches at most one pending
+    /// flip and drains its completion: no completion-notify path exists yet,
+    /// so completions are dropped, never faked outward (gate 5 owns the
+    /// real latch + notify).
+    pub fn tick_vblank(&mut self) {
+        if self.presenter.on_vblank(0).is_ok() {
+            while self.presenter.take_completion(0).is_some() {}
+        }
+    }
+
+    /// Model scanline for `DxgkDdiGetScanLine`. Advances only across vblank
+    /// ticks (blink rule); never synthesizes motion per call.
+    pub fn scanline(&self) -> (u32, bool) {
+        self.presenter.scanline()
+    }
+
+    /// Record a model-vs-legacy scanline comparison for transition-only
+    /// `ScanDiv` logging. Returns `(agree, changed)`.
+    pub fn note_scan_compare(&mut self, agree: bool) -> (u64, bool) {
+        let v = u64::from(agree);
+        let changed = self.last_scan_eq != v as u8;
+        self.last_scan_eq = v as u8;
+        (v, changed)
+    }
+
+    /// Power-state event mapping. `PowerDeviceD0 = 1 .. PowerDeviceD3 = 4`
+    /// per the repo's WDK reading (`wddm_state::set_power_state`); D1/D2
+    /// have no model event and are left to `wddm_state` (UNVERIFIED here).
+    /// The KMD executes power waits synchronously inside the DDI, so an
+    /// intermediate state is immediately completed to quiescence and the
+    /// merged plan is reported. Returns `(from, to, plan_len, gpu_steps)`.
+    pub fn note_power(&mut self, device_power_state: u32) -> Option<(u64, u64, u64, u64)> {
+        let event = match device_power_state {
+            1 => LifecycleEvent::SetPowerD0,
+            4 => LifecycleEvent::SetPowerD3,
+            _ => return None,
+        };
+        let from = Self::state_code(self.lifecycle);
+        let (mid, mut plan) = match power_lifecycle_model::transition(self.lifecycle, event) {
+            Ok(v) => v,
+            Err(_) => return Some((from, 0xFFFF, 0, 0)),
+        };
+        // Synchronous DDI: complete the intermediate state at once. A
+        // second-step failure can only mean model drift; keep the merged
+        // plan and report the intermediate state for triage.
+        let to = match power_lifecycle_model::transition(mid, LifecycleEvent::PowerComplete) {
+            Ok((done, rest)) => {
+                let mut i = 0;
+                while i < rest.len {
+                    if let Some(Some(op)) = rest.steps.get(i) {
+                        let _ = plan.push(*op);
+                    }
+                    i += 1;
+                }
+                done
+            }
+            Err(_) => mid,
+        };
+        self.lifecycle = to;
+        Some((
+            from,
+            Self::state_code(to),
+            plan.len as u64,
+            Self::gpu_steps(&plan),
+        ))
+    }
+
+    /// Stop-device sequencing. Runs the model teardown plan for the log,
+    /// then the caller runs the real teardown, then `reset_for_restart`.
+    pub fn note_stop(&mut self) -> (u64, u64, u64) {
+        let from = Self::state_code(self.lifecycle);
+        match power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::StopDevice) {
+            Ok((to, plan)) => {
+                self.lifecycle = to;
+                (from, plan.len as u64, Self::gpu_steps(&plan))
+            }
+            Err(_) => (from, 0, 0),
+        }
+    }
+
+    /// Surprise-removal sequencing. The emitted plan must contain zero
+    /// GPU-touching steps (invariant); the count is logged as proof.
+    pub fn note_surprise(&mut self) -> (u64, u64) {
+        match power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::SurpriseRemoval) {
+            Ok((to, plan)) => {
+                self.lifecycle = to;
+                (plan.len as u64, Self::gpu_steps(&plan))
+            }
+            Err(_) => (0, 0),
+        }
+    }
+
+    /// TDR reset/restart sequencing. Returns `(to_state, plan_len)`.
+    pub fn note_tdr(&mut self, reset: bool) -> (u64, u64) {
+        let event = if reset {
+            LifecycleEvent::TdrReset
+        } else {
+            LifecycleEvent::TdrRestart
+        };
+        match power_lifecycle_model::transition(self.lifecycle, event) {
+            Ok((to, plan)) => {
+                self.lifecycle = to;
+                (Self::state_code(to), plan.len as u64)
+            }
+            Err(_) => (0xFFFF, 0),
+        }
+    }
+
+    /// Count plan steps that require a live GPU (surprise-removal proof).
+    fn gpu_steps(plan: &power_lifecycle_model::LifecyclePlan) -> u64 {
+        let mut n: u64 = 0;
+        let mut i = 0;
+        while i < plan.len {
+            match plan.steps.get(i) {
+                Some(Some(step)) if step.requires_gpu() => {
+                    n = n.saturating_add(1);
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        n
+    }
+
+    const fn state_code(state: power_lifecycle_model::LifecycleState) -> u64 {
+        match state {
+            power_lifecycle_model::LifecycleState::Uninitialized => 0,
+            power_lifecycle_model::LifecycleState::Starting => 1,
+            power_lifecycle_model::LifecycleState::RunningD0 => 2,
+            power_lifecycle_model::LifecycleState::TransitioningD3 => 3,
+            power_lifecycle_model::LifecycleState::SleepingD3 => 4,
+            power_lifecycle_model::LifecycleState::ResumingD0 => 5,
+            power_lifecycle_model::LifecycleState::Stopping => 6,
+            power_lifecycle_model::LifecycleState::Stopped => 7,
+            power_lifecycle_model::LifecycleState::SurpriseRemoved => 8,
+            power_lifecycle_model::LifecycleState::TdrResetting => 9,
+        }
+    }
+
+    /// Map a model `PresentError` to a stable log code (NOT an NTSTATUS).
+    /// `Ok = 0`, `QueueFull = 1`, `NullAddress = 2`, `BadPitch = 3`,
+    /// `OverlayUnsupported = 4`, `NotVisible = 5`, `BadSource = 6`.
+    const fn present_err_code(result: &Result<(), PresentError>) -> u64 {
+        match result {
+            Ok(()) => 0,
+            Err(PresentError::QueueFull) => 1,
+            Err(PresentError::NullAddress) => 2,
+            Err(PresentError::BadPitch) => 3,
+            Err(PresentError::OverlayUnsupported) => 4,
+            Err(PresentError::NotVisible) => 5,
+            Err(PresentError::BadSource) => 6,
+        }
+    }
+}
