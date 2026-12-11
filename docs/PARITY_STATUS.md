@@ -14,8 +14,8 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=84 checked=360 broken=0 |
-| Klog Tags | PASS | unique=340 sites=433 violations=0 |
+| Docs Links | PASS | files=85 checked=360 broken=0 |
+| Klog Tags | PASS | unique=338 sites=432 violations=0 |
 | Generated Docs Freshness | PASS | checked=13 stale=0 |
 | Model-to-KMD Wiring | PASS | models=40 wired=1 partial=16 unwired=23 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
@@ -69,12 +69,12 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=84 checked=360 broken=0
+Status: **PASS** — files=85 checked=360 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=340 sites=433 violations=0
-- long_tags (>8 bytes, warnings): 68
+Status: **PASS** — unique=338 sites=432 violations=0
+- long_tags (>8 bytes, warnings): 67
 - 8-byte-prefix collisions (warnings): 5
 - unresolved param-tag calls: 3
 
@@ -93,7 +93,7 @@ Status: **PASS** — models=40 wired=1 partial=16 unwired=23
 - edid: PARTIAL coverage=8% call_sites=2
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=18% call_sites=3
-- head_readback: PARTIAL coverage=41% call_sites=36
+- head_readback: PARTIAL coverage=42% call_sites=42
 - hw_gate: WIRED coverage=80% call_sites=13
 - mpo_model: PARTIAL coverage=3% call_sites=1
 - mst_topology_model: PARTIAL coverage=6% call_sites=3
