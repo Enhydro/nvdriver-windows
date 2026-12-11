@@ -455,6 +455,40 @@ pub struct DxgkMonitorLinkInfo {
     pub dithering_support: u32,
 }
 
+/// `DXGKARG_RENDER` (d3dkmddi.h) — pCommand, CommandLength,
+/// pDmaBuffer, DmaSize, pDmaBufferPrivateData,
+/// DmaBufferPrivateDataSize, pAllocationList, AllocationListSize,
+/// pPatchLocationListIn, PatchLocationListInSize,
+/// pPatchLocationListOut, PatchLocationListOutSize, MultipassOffset,
+/// DmaBufferSegmentId, DmaBufferPhysicalAddress. Pointer fields
+/// opaque `u64` per crate convention.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_render
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgRender {
+    pub command: u64,
+    pub command_length: u32,
+    pub _pad0: u32,
+    pub dma_buffer: u64,
+    pub dma_size: u32,
+    pub _pad1: u32,
+    pub dma_buffer_private_data: u64,
+    pub dma_buffer_private_data_size: u32,
+    pub _pad2: u32,
+    pub allocation_list: u64,
+    pub allocation_list_size: u32,
+    pub _pad3: u32,
+    pub patch_location_list_in: u64,
+    pub patch_location_list_in_size: u32,
+    pub _pad4: u32,
+    pub patch_location_list_out: u64,
+    pub patch_location_list_out_size: u32,
+    pub multipass_offset: u32,
+    pub dma_buffer_segment_id: u32,
+    pub _pad5: u32,
+    pub dma_buffer_physical_address: u64,
+}
+
 // Compile-time layout proofs (x64, natural alignment).
 const _: () = assert!(core::mem::size_of::<DxgkArgCreateAllocation>() == 40);
 const _: () = assert!(core::mem::offset_of!(DxgkArgCreateAllocation, allocation_info) == 16);
@@ -508,6 +542,10 @@ const _: () = assert!(core::mem::size_of::<DxgkArgUpdateMonitorLinkInfo>() == 16
 const _: () = assert!(core::mem::offset_of!(DxgkArgUpdateMonitorLinkInfo, monitor_link_info) == 8);
 const _: () = assert!(core::mem::size_of::<DxgkMonitorLinkInfo>() == 12);
 const _: () = assert!(core::mem::offset_of!(DxgkMonitorLinkInfo, dithering_support) == 8);
+const _: () = assert!(core::mem::size_of::<DxgkArgRender>() == 112);
+const _: () = assert!(core::mem::offset_of!(DxgkArgRender, dma_buffer) == 16);
+const _: () = assert!(core::mem::offset_of!(DxgkArgRender, dma_size) == 24);
+const _: () = assert!(core::mem::offset_of!(DxgkArgRender, dma_buffer_physical_address) == 104);
 const _: () = assert!(core::mem::size_of::<DxgkAdapterPerfData>() == 0x38);
 const _: () = assert!(core::mem::offset_of!(DxgkAdapterPerfData, fan_rpm) == 0x28);
 const _: () = assert!(core::mem::offset_of!(DxgkAdapterPerfData, power_state_override) == 0x34);
@@ -619,6 +657,15 @@ mod tests {
         assert_eq!(offset_of!(DxgkMonitorLinkInfo, usage_hints), 0);
         assert_eq!(offset_of!(DxgkMonitorLinkInfo, capabilities), 4);
         assert_eq!(offset_of!(DxgkMonitorLinkInfo, dithering_support), 8);
+
+        assert_eq!(size_of::<DxgkArgRender>(), 112);
+        assert_eq!(offset_of!(DxgkArgRender, command), 0);
+        assert_eq!(offset_of!(DxgkArgRender, command_length), 8);
+        assert_eq!(offset_of!(DxgkArgRender, dma_buffer), 16);
+        assert_eq!(offset_of!(DxgkArgRender, dma_size), 24);
+        assert_eq!(offset_of!(DxgkArgRender, multipass_offset), 92);
+        assert_eq!(offset_of!(DxgkArgRender, dma_buffer_segment_id), 96);
+        assert_eq!(offset_of!(DxgkArgRender, dma_buffer_physical_address), 104);
 
         assert_eq!(size_of::<DxgkAdapterPerfData>(), 0x38);
         assert_eq!(offset_of!(DxgkAdapterPerfData, power), 0x2c);
