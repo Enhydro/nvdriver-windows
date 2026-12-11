@@ -36,6 +36,7 @@ Totals: 53 models — WIRED 2, PARTIAL 17, UNWIRED 34.
 | `fence_tracker` | `fence_tracker` | PARTIAL | 11 | 18% | 3 |
 | `first_modeset_model` | `gpu::display::first_modeset_model` | UNWIRED | 64 | 0% | 0 |
 | `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
+| `flip_chain_model` | `gpu::display::flip_chain_model` | UNWIRED | 46 | 0% | 0 |
 | `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | UNWIRED | 142 | 0% | 0 |
 | `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 61 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | UNWIRED | 124 | 0% | 0 |
@@ -268,6 +269,13 @@ Totals: 53 models — WIRED 2, PARTIAL 17, UNWIRED 34.
 
 - Source: `src/nvidia/src/gpu/first_workload_model.rs` (`gpu::first_workload_model`)
 - Public surface: 43 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `flip_chain_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/flip_chain_model.rs` (`gpu::display::flip_chain_model`)
+- Public surface: 46 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

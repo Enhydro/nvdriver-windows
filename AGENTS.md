@@ -39,6 +39,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/EDID_PARSER.md](docs/EDID_PARSER.md) — VESA 1.4 + CTA-861 EDID parser and bounded mode list.
 - [docs/VIDPN_MODEL.md](docs/VIDPN_MODEL.md) — pure VidPN decision model and five stub-fix rules.
 - [docs/PRESENT_MODEL.md](docs/PRESENT_MODEL.md) — pure present/flip/VSYNC decision model and blink rules.
+- [docs/FLIP_CHAIN_MODEL.md](docs/FLIP_CHAIN_MODEL.md) — pure gate-6 flip-chain lifecycle: hardware-vblank-only token completion (R1), in-order exactly-once retirement, TDR/stop drains.
 - [docs/DP_LINK_MODEL.md](docs/DP_LINK_MODEL.md) — pure DP link-training, bandwidth, and HPD model.
 - [docs/CHILD_MODEL.md](docs/CHILD_MODEL.md) — pure child/discovery decision model with hotplug rules.
 - [docs/VIDMM_MODEL.md](docs/VIDMM_MODEL.md) — pure GA10x GMMU v2 page-table builder and WDDM VidMm paging model.
