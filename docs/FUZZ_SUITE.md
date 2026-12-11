@@ -129,6 +129,33 @@ deterministic-replay equality):
   counts asserted), the FB/BUS request encoders round-tripping
   through their decoders, `memory_usage` accounting, snapshot ->
   `AdapterPerfData` conversion, and `set_engine_utilization` bounds.
+- `mpo_model` (P-Muse-9): `check_mpo3_support` over random plane
+  arrays (scaling/rotation/format/colorimetry/HDR mutation), timing
+  and caps edges; validated planes asserted clipped inside timing
+  bounds with aggregate-bandwidth accounting; `VrrRange` clamp and
+  `validate_target_adjusted_colorimetry` scalars;
+  `build_mpo_flip_plan` over random dirty rects/sync/current-next
+  states (dirty-rect capacity, modeset-vs-immediate rule,
+  deterministic rebuild equality); `DirtyRects::push` capacity.
+- `hdmi_audio_model` (P-Muse-9): `pack_infoframe` and the
+  AVI/Audio/VSIF/HDR-DRM encoders over randomized parameters
+  (every `Ok` packet asserted to verify: byte sum % 256 == 0, exact
+  length); `parse_sads` bounded counts; `encode_eld` from fuzzed
+  `EldInputs` + SAD lists (length/header/summary round-trip) and
+  `decode_eld_summary`; the E-DDC sequencer under random
+  ACK/DEFER/NACK/timeout injection (bounded steps to a terminal
+  state, retry bounds, op-shape invariants). One known panic is
+  recorded below (ELD encode with a 0-channel SAD).
+- `sim_gpu_model` (P-Muse-9): hostile `SimGpuDevice` sequences —
+  random map/unmap/walk/translate, physical and VA reads/writes at
+  unmapped/out-of-range/huge addresses, pushbuffer word writes,
+  channel register/unregister/stall/snapshot at random chids,
+  fixed-table channel exhaustion (`MAX_SIM_CHANNELS` admits, the
+  next fails, a freed slot admits again), `step` over random GP
+  budgets (executed count bounded), poll/retire and hang checks,
+  and stalled-channel TDR recovery via
+  `SchedulerModel::plan_tdr_reset` + `apply_tdr_recovery` (stall
+  cleared after recovery).
 
 `umd/nvdriver-umd/tests/fuzz_cmdstream.rs` — NVCS cmdstream and the
 software reference executor:
@@ -142,6 +169,17 @@ software reference executor:
   framebuffer with sentinel guard bytes past the surface: no panic
   and no write outside the bound surface. (Execute-on-corrupted-stream
   coverage is decode-only until the known panic below is fixed.)
+- `dxbc` (P-Muse-9): `parse_container` / `decode_container` /
+  `decode_shader` over random buffers (lengths `0..=2048` sampled,
+  corrupt DXBC headers/totals/counts, tiny output buffers), plus
+  hand-built valid VS4.0/PS5.0 containers (the in-crate assembler is
+  cfg(test)-only) at every truncation and single-bit flip.
+- `shader_vm` (P-Muse-9): `run` over random decoded instruction
+  sequences (random opcodes incl. sample/ret/control, operand
+  kinds/indices/swizzles/masks, `src_n` past the file end) with
+  budgets from 0 to `u32::MAX` — always `Ok`/`Err` within budget,
+  never a hang; and decoded-from-container programs executing to
+  `Stop::Return` within budget.
 
 ## Panics found and fixed
 
@@ -159,7 +197,11 @@ reproducers now run as ordinary tests in `fuzz_decoders.rs`:
 Any future decoder panic should be added the same way: first as an
 `#[ignore = "known panic: ..."]` reproducer, then un-ignored with the fix.
 
-No open known-panic reproducers remain in the fuzz suites.
+Still open (P-Muse-9, routed to the hdmi_audio owner, not fixed here):
+
+| Decoder | Location | Minimal input | Failure | Test |
+|---|---|---|---|---|
+| `hdmi_audio_model::encode_eld` | `src/nvidia/src/gpu/display/hdmi_audio_model.rs:409` | One SAD with `max_channels=0`, `sad_count=1` | `attempt to subtract with overflow` — `(sad.max_channels - 1)` is unchecked; `parse_sads` never yields 0, but the public struct admits it | `known_panic_encode_eld_zero_channels_underflow` (ignored) |
 
 ## Design notes
 
