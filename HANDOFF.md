@@ -2,6 +2,10 @@
 
 Running engineering log for `nvdriver-windows` (latest status at the top). Update this file before any live VFIO Windows VM or bare-metal hardware bring-up run so exact commit SHAs, test environments, and artifact digests are persisted on disk before any potential bugcheck.
 
+## 0a183. PREFLIGHT RETRY AUTHORIZED — VM reopen requested again (2026-12-11 11:20 EST)
+
+- The user repeated the instruction to start both VMs after the 0a182 preflight stopped on `previous_boot_clean_shutdown`. No VM or GPU action has occurred. Run a fresh `tools/vfio/preflight_host_safety.sh`; add `--acknowledge-crash` only if its current launch counter requires it. Launch the debugger first and target second only if the fresh preflight passes all checks; otherwise stop and report. Keep the target on the installed 0a179 image (`e71e709d…`), current disks/firmware state, gate and kick absent; no guest restart, QEMU reset, host reset, or deployment.
+
 ## 0a182. PLANNED VM REOPEN — debugger then target (2026-12-11 11:16 EST)
 
 - **Authorization / source:** user requested that the stopped VMs be reopened. Current main is `634c58deb343ce578156a1533194d8770e70eb35` (contains `fb164f6`, P-GLM-17, and later clean-room audits). The test subject remains the installed 0a179 full-WDDM candidate, SYS SHA-256 `E71E709DC7AE9657500A543F2D5C0EA2D9774F66F075236BEC0A49553AAD7E43`; do not deploy the newer P-GLM-17 build.
