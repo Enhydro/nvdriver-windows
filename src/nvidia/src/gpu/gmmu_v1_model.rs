@@ -55,8 +55,9 @@ pub const V1_SPT_ENTRIES: usize = 32768;
 pub const V1_LPT_BITS: u32 = 10;
 /// Large-page table entry count (8 KiB per table).
 pub const V1_LPT_ENTRIES: usize = 1024;
-/// Minimum arena words: 64 KiB PGD root + one 256 KiB SPT + slack.
-pub const V1_MIN_ARENA_WORDS: usize = 8192 + 32768 + 512;
+/// Minimum arena words: PGD root (8192 dual-PDE entries x 2 words) +
+/// one SPT (32768 PTEs x 2 words) + slack.
+pub const V1_MIN_ARENA_WORDS: usize = 2 * V1_PGD_ENTRIES + 2 * V1_SPT_ENTRIES + 512;
 /// PTE/PDE shift (`gm107/dev_mmu.h:51,94`).
 pub const V1_ADDRESS_SHIFT: u32 = 12;
 
@@ -413,8 +414,8 @@ impl V1MapAttr {
 // Bounded builder over a caller-provided arena
 // ---------------------------------------------------------------------------
 
-/// PGD root occupies the first 8 KiB (8192 entries).
-const PGD_WORDS: usize = 8192;
+/// PGD root occupies the first 128 KiB (8192 dual-PDE entries, 2 words each).
+const PGD_WORDS: usize = 2 * V1_PGD_ENTRIES;
 
 /// Bounded Maxwell GMMU-v1 builder: PGD root + lazily allocated SPT/LPT
 /// tables, bump-allocated from the caller arena (8-byte words).
@@ -492,12 +493,14 @@ impl<'a> Gm107PageTableBuilder<'a> {
         out: &mut [EntryWrite],
         written: &mut usize,
     ) -> Result<(), V1Error> {
-        let slot = self.arena.get_mut(idx).ok_or(V1Error::InvalidArgument)?;
-        *slot = value;
+        // Resolve every failure mode before mutating the arena, so a
+        // rejected write never tears a table entry.
         let entry = self
             .table_pa(idx)
             .map(|pa| EntryWrite { offset: pa, value })?;
         let dst = out.get_mut(*written).ok_or(V1Error::WriteBufferTooSmall)?;
+        let slot = self.arena.get_mut(idx).ok_or(V1Error::InvalidArgument)?;
+        *slot = value;
         *dst = entry;
         *written += 1;
         Ok(())
@@ -516,8 +519,9 @@ impl<'a> Gm107PageTableBuilder<'a> {
         let hi = self.read_word(pgd_idx * 2 + 1)?;
         let mut pde = decode_dual_pde_v1([lo, hi]);
         let (half, table_words) = match page_size {
-            V1PageSize::K4 => (&mut pde.small, V1_SPT_ENTRIES),
-            V1PageSize::K64 => (&mut pde.big, V1_LPT_ENTRIES),
+            // Tables hold word-pair entries: 2 words per PTE.
+            V1PageSize::K4 => (&mut pde.small, 2 * V1_SPT_ENTRIES),
+            V1PageSize::K64 => (&mut pde.big, 2 * V1_LPT_ENTRIES),
         };
         if half.aperture != V1PdeAperture::Invalid {
             return self.word_base_from_pa(half.address);
@@ -533,6 +537,28 @@ impl<'a> Gm107PageTableBuilder<'a> {
         self.write_word_recorded(pgd_idx * 2, new_lo, out, written)?;
         self.write_word_recorded(pgd_idx * 2 + 1, new_hi, out, written)?;
         Ok(base)
+    }
+
+    /// The leaf PTE `map_range` programs for one page (shared by the
+    /// dry run's encode pre-validation and the execute loop).
+    fn map_pte(attr: V1MapAttr, address: u64) -> V1Pte {
+        V1Pte {
+            valid: true,
+            aperture: attr.aperture,
+            privileged: attr.privileged,
+            read_only: attr.read_only,
+            encrypted: false,
+            volatile: matches!(
+                attr.aperture,
+                V1PteAperture::SystemCoherent | V1PteAperture::SystemNonCoherent
+            ),
+            locked: false,
+            read_disable: false,
+            write_disable: false,
+            kind: attr.kind,
+            comptagline: 0,
+            address,
+        }
     }
 
     /// Map `[va_start, va_start + size)` with `attr.page_size` pages.
@@ -561,8 +587,8 @@ impl<'a> Gm107PageTableBuilder<'a> {
         // Dry run: exact per-PGD-entry table accounting (one table per entry
         // at most — pages are contiguous), every target PTE invalid.
         let table_words = match attr.page_size {
-            V1PageSize::K4 => V1_SPT_ENTRIES,
-            V1PageSize::K64 => V1_LPT_ENTRIES,
+            V1PageSize::K4 => 2 * V1_SPT_ENTRIES,
+            V1PageSize::K64 => 2 * V1_LPT_ENTRIES,
         };
         let mut sim_next = self.next_free_word;
         let first_pgd = pgd_index(va_start);
@@ -572,8 +598,25 @@ impl<'a> Gm107PageTableBuilder<'a> {
         while pgd <= last_pgd {
             let (table_base, _) = self.table_for_va_pgd(pgd, attr.page_size)?;
             if table_base == usize::MAX {
-                sim_next = (sim_next + 511) & !511;
-                sim_next = sim_next
+                let aligned = (sim_next + 511) & !511;
+                // Pre-validate the dual-PDE encode the execute loop's
+                // ensure_table will perform, so it cannot fail after
+                // allocation writes (atomicity).
+                let pa = self.table_pa(aligned)?;
+                let lo = self.read_word(pgd * 2)?;
+                let hi = self.read_word(pgd * 2 + 1)?;
+                let mut pde = decode_dual_pde_v1([lo, hi]);
+                let created = V1PdeHalf {
+                    aperture: V1PdeAperture::SystemCoherent,
+                    volatile: true,
+                    address: pa,
+                };
+                match attr.page_size {
+                    V1PageSize::K4 => pde.small = created,
+                    V1PageSize::K64 => pde.big = created,
+                }
+                encode_dual_pde_v1(pde, pde.big.volatile)?;
+                sim_next = aligned
                     .checked_add(table_words)
                     .ok_or(V1Error::ArenaExhausted)?;
                 if sim_next > self.arena.len() {
@@ -601,6 +644,9 @@ impl<'a> Gm107PageTableBuilder<'a> {
             if decode_pte_v1([lo, hi])?.valid {
                 return Err(V1Error::Overlap);
             }
+            // Pre-validate the leaf encode for this PA so no execute
+            // failure can land after earlier writes (atomicity).
+            encode_pte_v1(Self::map_pte(attr, pa_start + (cur_va - va_start)))?;
             needed_writes = needed_writes
                 .checked_add(2)
                 .ok_or(V1Error::ArenaExhausted)?;
@@ -622,23 +668,7 @@ impl<'a> Gm107PageTableBuilder<'a> {
             } else {
                 table_base
             };
-            let [pte_lo, pte_hi] = encode_pte_v1(V1Pte {
-                valid: true,
-                aperture: attr.aperture,
-                privileged: attr.privileged,
-                read_only: attr.read_only,
-                encrypted: false,
-                volatile: matches!(
-                    attr.aperture,
-                    V1PteAperture::SystemCoherent | V1PteAperture::SystemNonCoherent
-                ),
-                locked: false,
-                read_disable: false,
-                write_disable: false,
-                kind: attr.kind,
-                comptagline: 0,
-                address: cur_pa,
-            })?;
+            let [pte_lo, pte_hi] = encode_pte_v1(Self::map_pte(attr, cur_pa))?;
             self.write_word_recorded(base + pte_idx * 2, pte_lo, out_writes, &mut written)?;
             self.write_word_recorded(base + pte_idx * 2 + 1, pte_hi, out_writes, &mut written)?;
             cur_va += ps_bytes;
@@ -713,6 +743,11 @@ impl<'a> Gm107PageTableBuilder<'a> {
             let hi = self.read_word(table_base + pte_idx * 2 + 1)?;
             if !decode_pte_v1([lo, hi])?.valid {
                 return Err(V1Error::UnmappedVa);
+            }
+            // The word pair is written only with room for both halves,
+            // so a short buffer cannot tear a PTE.
+            if out_writes.len().saturating_sub(written) < 2 {
+                return Err(V1Error::WriteBufferTooSmall);
             }
             self.write_word_recorded(table_base + pte_idx * 2, 0, out_writes, &mut written)?;
             self.write_word_recorded(table_base + pte_idx * 2 + 1, 0, out_writes, &mut written)?;
