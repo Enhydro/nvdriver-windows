@@ -148,6 +148,13 @@ deterministic-replay equality):
   success allocates `2 + channels` objects, teardown and every
   per-op-index rollback leave zero live handles, frees exactly reverse
   the completed prefix, and seeded runs replay byte-identically.
+- `gate5_budget_fit`: Gate5 undo plans of random prefixes under
+  random budgets replayed through both the fit oracle and the real
+  `simulate_rollback` executor (row-for-row `Ran`/`SkippedBudget`
+  agreement, identical final ticks, deterministic replay), plus
+  combined handle-space churn (G5-1 EVO + G5-5 RAMHT + G5-6 journal +
+  `channel_alloc` seeds) against a shadow set — collisions and
+  free-order refusals exact, never over/under-reported.
 - `evo_ctxdma_model`: instmem reservation over random bases (aligned
   VRAM reserves, the rest rejects), RAMHT insert/search/remove churn
   with carve-backed instance offsets (unique slots, probe termination,

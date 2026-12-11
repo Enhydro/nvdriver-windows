@@ -8327,3 +8327,117 @@ fn fuzz_evo_gate_token_and_action_exhaustive() {
         assert_eq!(parse_gate5_stage_token(&[b]), want_stage, "byte={b:#04x}");
     }
 }
+
+#[test]
+fn fuzz_gate5_budget_fit_and_handle_space() {
+    use nv_win_core::gpu::display::gate5_budget_fit::{
+        fits_default_budget, full_plan, min_fitting_budget_ms, prove_disjoint_spaces,
+        simulate_budget_fit, FitOutcome, HandleKind, HandleSpace, SpaceError, NO_PARENT,
+    };
+    use nv_win_core::gpu::display::gate5_rollback_model::{
+        plan_undo, prefix_mask, simulate_rollback, ForwardStep, RollbackConfig, StepOutcome,
+    };
+
+    // Budget fit vs the real rollback executor on clean runs.
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let mut log = Vec::new();
+        let masks = [
+            prefix_mask(ForwardStep::COUNT),
+            prefix_mask(ForwardStep::PublishWindow as usize + 1),
+            prefix_mask(ForwardStep::AllocChannels as usize + 1),
+        ];
+        for _ in 0..24 {
+            let budget = (rng.next_u64() % 6000) + if rng.boolean() { 5000 } else { 0 };
+            let mask = masks[rng.below(masks.len())];
+            let plan = plan_undo(mask);
+            let (rows, n, blown, total) = simulate_budget_fit(&plan, budget);
+            let cfg = RollbackConfig {
+                budget_ms: budget,
+                ..RollbackConfig::clean()
+            };
+            let rep = simulate_rollback(mask, None, &cfg);
+            assert_eq!(rep.total_elapsed_ms, total);
+            assert_eq!(n, plan.len);
+            for row in rows.iter().take(n) {
+                let real = rep
+                    .record_for(row.step)
+                    .map(|r| r.outcome)
+                    .unwrap_or(StepOutcome::HeldStop);
+                match row.outcome {
+                    FitOutcome::Ran => assert_eq!(real, StepOutcome::Ok, "{:?}", row.step),
+                    FitOutcome::SkippedBudget => {
+                        assert_eq!(real, StepOutcome::SkippedBudget, "{:?}", row.step)
+                    }
+                }
+                log.push(row.outcome as u8);
+            }
+            log.extend_from_slice(&(blown.map_or(99u8, |p| p.id() as u8)).to_le_bytes());
+        }
+        let plan = full_plan();
+        assert_eq!(min_fitting_budget_ms(&plan), 2285);
+        assert!(fits_default_budget(&plan));
+        log.push(1);
+        log
+    };
+    let first = run_once(0xB0D6_0001);
+    let second = run_once(0xB0D6_0001);
+    assert_eq!(first, second, "budget-fit replay must be deterministic");
+
+    // Handle-space churn vs shadow (collision + free-order exactness).
+    let mut rng = XorShift::new(0x5EED_0001);
+    let mut space = HandleSpace::new();
+    let root = space
+        .insert(HandleKind::RmObject, 0xC670_0000, NO_PARENT, 0)
+        .unwrap();
+    let mut live: Vec<(usize, HandleKind, u32, u32, u32)> =
+        std::vec![(root, HandleKind::RmObject, 0xC670_0000, 0, NO_PARENT)];
+    let values = [0x1000u32, 0xC67D_0000, 0xF000_0000, 0xFB00_0004];
+    let kinds = [
+        HandleKind::EvoChannel,
+        HandleKind::RamhtBind,
+        HandleKind::EngineAlloc,
+        HandleKind::JournalResource,
+    ];
+    for _ in 0..512 {
+        if rng.below(3) == 0 && !live.is_empty() {
+            let at = rng.below(live.len());
+            let idx = live[at].0;
+            let has_child = live.iter().any(|e| e.4 as usize == idx);
+            match space.free(idx) {
+                Ok(()) => {
+                    assert!(!has_child);
+                    live.remove(at);
+                }
+                Err(SpaceError::FreeOrder) => assert!(has_child),
+                Err(e) => panic!("unexpected free error {e:?}"),
+            }
+        } else {
+            let kind = kinds[rng.below(4)];
+            let v = values[rng.below(values.len())];
+            let chid = [0u32, 1, 2, 73][rng.below(4)];
+            let parent = if rng.below(2) == 0 {
+                root as u32
+            } else {
+                NO_PARENT
+            };
+            let expect_collision = live.iter().any(|e| {
+                if matches!(kind, HandleKind::RamhtBind) && matches!(e.1, HandleKind::RamhtBind) {
+                    e.2 == v && e.3 == chid
+                } else {
+                    e.1 == kind && e.2 == v
+                }
+            });
+            match space.insert(kind, v, parent, chid) {
+                Ok(idx) => {
+                    assert!(!expect_collision);
+                    live.push((idx, kind, v, chid, parent));
+                }
+                Err(SpaceError::Collision) => assert!(expect_collision),
+                Err(SpaceError::Full) => assert_eq!(space.len(), 256),
+                Err(e) => panic!("unexpected insert error {e:?}"),
+            }
+        }
+    }
+    assert_eq!(prove_disjoint_spaces(), Ok(156));
+}
