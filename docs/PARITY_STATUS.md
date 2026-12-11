@@ -14,8 +14,8 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=90 checked=418 broken=0 |
-| Klog Tags | PASS | unique=339 sites=433 violations=0 |
+| Docs Links | PASS | files=91 checked=419 broken=0 |
+| Klog Tags | PASS | unique=344 sites=438 violations=0 |
 | Generated Docs Freshness | PASS | checked=15 stale=0 |
 | Model-to-KMD Wiring | PASS | models=44 wired=1 partial=17 unwired=26 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
@@ -69,11 +69,11 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=90 checked=418 broken=0
+Status: **PASS** — files=91 checked=419 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=339 sites=433 violations=0
+Status: **PASS** — unique=344 sites=438 violations=0
 - long_tags (>8 bytes, warnings): 67
 - 8-byte-prefix collisions (warnings): 5
 - unresolved param-tag calls: 3
@@ -87,7 +87,7 @@ Status: **PASS** — checked=15 stale=0
 ## Model-to-KMD Wiring
 
 Status: **PASS** — models=44 wired=1 partial=17 unwired=26
-- child_model: PARTIAL coverage=25% call_sites=7
+- child_model: PARTIAL coverage=25% call_sites=8
 - color_cursor_model: PARTIAL coverage=8% call_sites=9
 - dp_link_model: PARTIAL coverage=3% call_sites=3
 - edid: PARTIAL coverage=8% call_sites=2
@@ -99,7 +99,7 @@ Status: **PASS** — models=44 wired=1 partial=17 unwired=26
 - mst_topology_model: PARTIAL coverage=6% call_sites=3
 - nvml_policy_model: PARTIAL coverage=3% call_sites=3
 - power_lifecycle_model: PARTIAL coverage=26% call_sites=28
-- present_model: PARTIAL coverage=16% call_sites=13
+- present_model: PARTIAL coverage=18% call_sites=14
 - stop_budget_model: PARTIAL coverage=37% call_sites=32
 - submit_model: PARTIAL coverage=2% call_sites=6
 - telemetry: PARTIAL coverage=6% call_sites=3
