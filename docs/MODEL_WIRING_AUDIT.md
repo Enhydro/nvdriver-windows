@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 28 models — WIRED 0, PARTIAL 3, UNWIRED 25.
+Totals: 29 models — WIRED 0, PARTIAL 3, UNWIRED 26.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -33,6 +33,7 @@ Totals: 28 models — WIRED 0, PARTIAL 3, UNWIRED 25.
 | `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
 | `mpo_model` | `gpu::display::mpo_model` | UNWIRED | 34 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | UNWIRED | 19 | 0% | 0 |
+| `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
 | `present_model` | `gpu::display::present_model` | UNWIRED | 25 | 0% | 0 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
@@ -198,6 +199,13 @@ Totals: 28 models — WIRED 0, PARTIAL 3, UNWIRED 25.
 
 - Source: `src/nvidia/src/gpu/power_lifecycle_model.rs` (`gpu::power_lifecycle_model`)
 - Public surface: 19 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `pre_gsp_exec_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/pre_gsp_exec_model.rs` (`gpu::pre_gsp_exec_model`)
+- Public surface: 48 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

@@ -46,6 +46,8 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/MPO_MODEL.md](docs/MPO_MODEL.md) — pure MPO3 plane validation, HDR/colorimetry, and VRR flip-plan model.
 - [docs/HDMI_AUDIO_MODEL.md](docs/HDMI_AUDIO_MODEL.md) — pure HDMI/DP-audio InfoFrame, ELD, and AUX E-DDC model.
 - [docs/SIM_GPU_MODEL.md](docs/SIM_GPU_MODEL.md) — pure deterministic offline fake-GPU / fake-GSP execution oracle (`SimGpuPlatform`).
+- [docs/PRE_GSP_EXEC_MODEL.md](docs/PRE_GSP_EXEC_MODEL.md) — pure Pre-GSP Maxwell..Turing channel, MMU, RAMFC, runlist, and unlock bring-up model.
+- [docs/VIDEO_ENGINE_MODEL.md](docs/VIDEO_ENGINE_MODEL.md) — pure NVENC/NVDEC/OFA capability matrix, session allocator, and unlock-parity model.
 - [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md) — deterministic decoder/model fuzz suites (`tools/run_fuzz_suite.sh`).
 - [docs/TASKMGR_GPU_TELEMETRY.md](docs/TASKMGR_GPU_TELEMETRY.md) — Task Manager GPU telemetry sources, WDDM contracts, and current KMD gaps.
 
