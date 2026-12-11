@@ -735,6 +735,14 @@ impl FlipChain {
         ts_ns: u64,
         reason: DrainReason,
     ) -> Result<FlipChainBatch, FlipChainError> {
+        // Stop is terminal (hardening ruling): once stopped, every
+        // further drain refuses with no counters moved and no
+        // outputs. Only a fresh `FlipChain::new` re-arms (the KMD
+        // builds a fresh chain on device re-enable). TDR drains stay
+        // idempotent and restartable via `restart_after_tdr`.
+        if self.state == FlipChainState::Stopped {
+            return Err(FlipChainError::WrongState);
+        }
         if let Some(last) = self.last_ts_ns {
             if ts_ns < last {
                 self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
