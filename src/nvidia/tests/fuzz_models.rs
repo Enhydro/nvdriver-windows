@@ -7961,3 +7961,111 @@ fn fuzz_scanout_iso_join_precedence() {
         }
     }
 }
+
+#[test]
+fn fuzz_sim_dp_sink_aux_transport() {
+    use nv_win_abi::rm_display_ctrl::{
+        DpAuxchCtrl, NV0073_CTRL_DP_AUXCH_CMD_REQ_READ, NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX,
+    };
+    use nv_win_abi::Wire;
+    use nv_win_core::gpu::display::sim_dp_sink::{SimDpSink, SinkProfile};
+
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let profile = match rng.below(7) {
+            0 => SinkProfile::CleanHbr3x4,
+            1 => SinkProfile::MarginalCable,
+            2 => SinkProfile::CrStuck,
+            3 => SinkProfile::EqStuck,
+            4 => SinkProfile::FlakyAux {
+                defer_every: rng.below(8) as u32,
+                nack_every: rng.below(8) as u32,
+                timeout_every: rng.below(8) as u32,
+            },
+            5 => SinkProfile::LinkLossAfterReads(rng.below(16) as u32),
+            _ => SinkProfile::FlakyAux {
+                defer_every: 0,
+                nack_every: 0,
+                timeout_every: 0,
+            },
+        };
+        let mut sink = SimDpSink::new(profile);
+        let mut log = Vec::new();
+        let mut last_reads = 0u32;
+        let mut step = 0;
+        while step < 256 {
+            if rng.boolean() && rng.below(4) > 0 {
+                // Well-formed AUX transaction at a sampled address.
+                let addrs = [
+                    0x000u32, 0x001, 0x002, 0x00e, 0x100, 0x101, 0x102, 0x103, 0x106, 0x107, 0x200,
+                    0x202, 0x204, 0x206, 0x207, 0x600, 0x300, 0x1f_ffff,
+                ];
+                let addr = addrs[rng.below(addrs.len())];
+                let len = 1 + rng.below(16);
+                let mut data = [0u8; 16];
+                let mut k = 0;
+                while k < 16 {
+                    data[k] = rng.byte();
+                    k += 1;
+                }
+                let mut cmd = NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX;
+                if rng.boolean() {
+                    cmd |= NV0073_CTRL_DP_AUXCH_CMD_REQ_READ;
+                }
+                let req = DpAuxchCtrl {
+                    subdevice: 0,
+                    display_id: 0x800,
+                    addr_only: false,
+                    cmd,
+                    addr,
+                    data,
+                    size: (len - 1) as u32,
+                    reply: 0,
+                    retry_ms: 0,
+                };
+                let mut rq = [0u8; 48];
+                if req.encode(&mut rq).is_err() {
+                    log.push(0xF0);
+                } else {
+                    let mut rp = [0u8; 48];
+                    match sink.aux_transact(&rq, &mut rp) {
+                        Ok(n) => {
+                            assert_eq!(n, DpAuxchCtrl::SIZE);
+                            match DpAuxchCtrl::decode(&rp) {
+                                Ok(rep) => log.push((rep.reply & 0x0f) as u8),
+                                Err(_) => log.push(0xF1),
+                            }
+                        }
+                        Err(_) => log.push(0xF2),
+                    }
+                }
+            } else {
+                // Raw garbage bytes: never panics, always a clean error.
+                let len = rng.below(49);
+                let mut req = [0u8; 48];
+                let mut k = 0;
+                while k < len {
+                    req[k] = rng.byte();
+                    k += 1;
+                }
+                let mut resp = [0u8; 48];
+                match sink.aux_transact(&req, &mut resp) {
+                    Ok(n) => {
+                        assert_eq!(n, DpAuxchCtrl::SIZE);
+                        log.push(0xE0);
+                    }
+                    Err(_) => log.push(0xE1),
+                }
+            }
+            // Read counter never goes backwards.
+            let reads = sink.aux_read_count();
+            assert!(reads >= last_reads);
+            last_reads = reads;
+            step += 1;
+        }
+        log
+    };
+    let first = run_once(0x51A8_180D);
+    let second = run_once(0x51A8_180D);
+    assert_eq!(first, second, "sink transport replay must be deterministic");
+}

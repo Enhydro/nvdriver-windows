@@ -37,6 +37,7 @@ pub mod present_model;
 pub mod scanout_backing;
 pub mod scanout_iso_join;
 pub mod scanout_plan;
+pub mod sim_dp_sink;
 pub mod vblank_notify_model;
 pub mod vidpn_model;
 pub mod vrr_gsync;
