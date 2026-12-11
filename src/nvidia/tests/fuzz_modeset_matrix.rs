@@ -420,6 +420,25 @@ fn feasibility_matrix_structure_and_first_feasible_oracle() {
         }
     }
 
+    // Discriminating case for first_feasible ordering (C-21 N14):
+    // required = 225_000*24/1000 = 5400 Mbps fits Hbr3x1 (6480) and
+    // Hbr2x2 (8640) but not Hbr2x1 (4320). Lane-first ordering must
+    // pick Hbr3x1 (1 lane); rate-first would pick Hbr2x2.
+    let disc_mode = MatrixMode {
+        pixel_clock_khz: 225_000,
+        ..mode_1080p()
+    };
+    let disc_dtd = dtd(225_000, 1920, 280, 48, 32, 1080, 45, 3, 5, false);
+    let mut one_modes: [Option<MatrixMode>; MAX_MATRIX_MODES] = [None; MAX_MATRIX_MODES];
+    one_modes[0] = Some(disc_mode);
+    let one_dtds = [disc_dtd];
+    let dm = feasibility_matrix(&one_modes, &one_dtds, DEFAULT_BPP);
+    assert!(!dm.entry(0, LinkRate::Hbr2, 1).unwrap().feasible());
+    assert!(dm.entry(0, LinkRate::Hbr3, 1).unwrap().feasible());
+    assert!(dm.entry(0, LinkRate::Hbr2, 2).unwrap().feasible());
+    let first = dm.first_feasible(0).unwrap();
+    assert_eq!((first.rate, first.lanes), (LinkRate::Hbr3, 1), "lane-first ordering");
+
     // Full capacity: 16 modes -> 96 entries, all lookup-able.
     let modes: [Option<MatrixMode>; MAX_MATRIX_MODES] =
         core::array::from_fn(|_| Some(mode_1080p()));

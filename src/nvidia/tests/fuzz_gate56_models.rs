@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use nv_win_core::gpu::display::dp_sink_eval::{
     decode_adjust_request, decode_lane_status, eval_cr_done, eval_eq_done, next_drive_levels,
-    AdjustReq, MAX_DRIVE_LEVEL, MAX_SINK_LANES,
+    AdjustReq, MAX_SINK_LANES,
 };
 use nv_win_core::gpu::display::dp_stream_params::{
     compute_dp_stream_watermark, dp1_symbol_rate_hz, DpStreamError, DpStreamTiming,
@@ -491,6 +491,40 @@ fn journal_decode_journal_accounting_sweep() {
     }
 }
 
+
+#[test]
+fn journal_decode_journal_seq_gaps_structured() {
+    // Random dumps almost never decode to valid entries, so seq-gap
+    // accounting needs crafted valid entries (C-21 mutation N4
+    // survivor: saturating_add(0) passed the random sweep).
+    let craft = |seq: u32, step: u16, st: JournalStatus| -> [u8; 16] {
+        let e = JournalEntry::new(seq, step, st, seq * 10, seq);
+        let mut b = [0u8; 16];
+        encode_entry(&e, &mut b);
+        b
+    };
+    let mut dump: Vec<u8> = Vec::new();
+    dump.extend_from_slice(&craft(10, 1, JournalStatus::Intent));
+    dump.extend_from_slice(&craft(12, 1, JournalStatus::Ok)); // gap: 10 -> 12
+    let mut bad = craft(13, 2, JournalStatus::Intent);
+    bad[7] = 1; // reserved byte: malformed, skipped without seq update
+    dump.extend_from_slice(&bad);
+    dump.extend_from_slice(&craft(13, 2, JournalStatus::Intent)); // follows 12: no gap
+    dump.extend_from_slice(&craft(20, 3, JournalStatus::SealedClean)); // gap: 13 -> 20, then sealed
+    dump.extend_from_slice(&craft(21, 3, JournalStatus::Ok)); // after seal: malformed
+    dump.extend_from_slice(&[0xaa; 5]); // trailing partial entry
+    let d = decode_journal(&dump);
+    assert_eq!(d.valid_entries, 4);
+    assert_eq!(d.malformed_entries, 2, "reserved-bad chunk + after-seal entry");
+    assert_eq!(d.seq_gaps, 2, "10->12 and 13->20 discontinuities");
+    assert_eq!(d.truncated_bytes, 5);
+    assert_eq!(d.sealed, Some(JournalStatus::SealedClean));
+    assert_eq!(d.entries_len, 4);
+    assert_eq!(d.entries[0].unwrap().seq, 10);
+    assert_eq!(d.entries[3].unwrap().seq, 20);
+    assert_eq!(d.last_entry().unwrap().seq, 20);
+}
+
 // ---------------------------------------------------------------------
 // dp_sink_eval
 // ---------------------------------------------------------------------
@@ -536,6 +570,7 @@ fn dp_sink_eval_decode_oracle_sweep() {
 
 #[test]
 fn dp_sink_eval_done_and_drive_level_properties() {
+    assert_eq!(nv_win_core::gpu::display::dp_sink_eval::MAX_DRIVE_LEVEL, 3, "2-bit DPCD rail saturates at 3");
     let mut rng = XorShift::new(0x6666_2002);
     for _ in 0..3000 {
         let raw = [rng.byte(), rng.byte(), rng.byte()];
@@ -575,15 +610,15 @@ fn dp_sink_eval_done_and_drive_level_properties() {
         let mut want_unchanged = true;
         for l in 0..MAX_SINK_LANES {
             if active(l) {
-                let wv = if req.vs[l] <= MAX_DRIVE_LEVEL {
+                let wv = if req.vs[l] <= 3 {
                     req.vs[l]
                 } else {
-                    MAX_DRIVE_LEVEL
+                    3
                 };
-                let wp = if req.pe[l] <= MAX_DRIVE_LEVEL {
+                let wp = if req.pe[l] <= 3 {
                     req.pe[l]
                 } else {
-                    MAX_DRIVE_LEVEL
+                    3
                 };
                 assert_eq!(out.vs[l], wv, "vs lane {l}");
                 assert_eq!(out.pe[l], wp, "pe lane {l}");
