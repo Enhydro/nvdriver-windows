@@ -42,6 +42,24 @@ const MAX_CLIENTS: usize = 128;
 const MAX_OBJECTS: usize = 1024;
 const MAX_DMA_MAPPINGS: usize = 256;
 
+/// Checked little-endian `u32` read at `offset`; short or overflowing
+/// ranges return [`NvStatus::INVALID_ARGUMENT`] instead of panicking.
+fn read_u32_le(buf: &[u8], offset: usize) -> Result<u32, NvStatus> {
+    let end = offset.checked_add(4).ok_or(NvStatus::INVALID_ARGUMENT)?;
+    let bytes = buf.get(offset..end).ok_or(NvStatus::INVALID_ARGUMENT)?;
+    let bytes: [u8; 4] = bytes.try_into().map_err(|_| NvStatus::INVALID_ARGUMENT)?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
+/// Checked little-endian `u64` read at `offset`; short or overflowing
+/// ranges return [`NvStatus::INVALID_ARGUMENT`] instead of panicking.
+fn read_u64_le(buf: &[u8], offset: usize) -> Result<u64, NvStatus> {
+    let end = offset.checked_add(8).ok_or(NvStatus::INVALID_ARGUMENT)?;
+    let bytes = buf.get(offset..end).ok_or(NvStatus::INVALID_ARGUMENT)?;
+    let bytes: [u8; 8] = bytes.try_into().map_err(|_| NvStatus::INVALID_ARGUMENT)?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
 /// Default simulated GPU VA bump allocator base for `RM_MAP_MEMORY_DMA` (64 MiB aligned).
 const GPU_VA_BASE: u64 = 0x0000_0001_0000_0000;
 /// Default reported VRAM size when identity is GB202 (RTX 5090 = 32 GiB).
@@ -440,15 +458,15 @@ impl RmServer {
         if payload.len() != RmVidHeapControl::SIZE {
             return Err(NvStatus::INVALID_ARGUMENT);
         }
-        let h_root = u32::from_le_bytes(payload[0x00..0x04].try_into().unwrap());
-        let function = u32::from_le_bytes(payload[0x08..0x0c].try_into().unwrap());
+        let h_root = read_u32_le(payload, 0x00)?;
+        let function = read_u32_le(payload, 0x08)?;
         let status = if !self.has_client(h_root) {
             NvStatus::INVALID_CLIENT
         } else {
             match function {
                 // NVOS32_FUNCTION_INFO (5) / FREE (4) / ALLOC_SIZE (2)
                 2 => {
-                    let size = u64::from_le_bytes(payload[0x38..0x40].try_into().unwrap());
+                    let size = read_u64_le(payload, 0x38)?;
                     let align_sz = (size.saturating_add(0xfff)) & !0xfff;
                     if self.vram_used.saturating_add(align_sz) <= self.vram_total {
                         let off = self.vram_used;
@@ -1408,8 +1426,8 @@ pub fn fill_umdriver_private_vram(
         return Ok(());
     }
 
-    let sig = u32::from_le_bytes(out[0x00..0x04].try_into().unwrap());
-    let client_sig = u32::from_le_bytes(out[0x0C..0x10].try_into().unwrap());
+    let sig = read_u32_le(out, 0x00)?;
+    let client_sig = read_u32_le(out, 0x0C)?;
     // Live Windows dxgkrnl passes a zero-initialized output buffer for KMTQAITYPE_UMDRIVERPRIVATE
     // (pInputData = NULL), while direct callers may pre-fill NVDA / NV**. Accept both.
     let valid_hdr = (sig == 0 && client_sig == 0)
@@ -1894,7 +1912,7 @@ pub fn fill_query_segment4_header(out: &mut [u8]) -> Result<(), NvStatus> {
     // +0x18: PagingBufferPrivateDataSize = 0
     out[0x18..0x1C].copy_from_slice(&0u32.to_le_bytes());
     // +0x20: Preserve caller stride (`0x58` on WDDM 2.0, `0x60`/`0x68` on newer OS builds); set 0x58 only if 0.
-    let cur_stride = u64::from_le_bytes(out[0x20..0x28].try_into().unwrap());
+    let cur_stride = read_u64_le(out, 0x20)?;
     if cur_stride == 0 {
         out[0x20..0x28].copy_from_slice(&0x58u64.to_le_bytes());
     }
@@ -2104,7 +2122,7 @@ pub fn dispatch_escape_with_gsp(
     if buf.len() < 4 {
         return Err(NvStatus::INVALID_ARGUMENT);
     }
-    let sig = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+    let sig = read_u32_le(buf, 0)?;
     if sig == NVL_ESC_SIGNATURE {
         dispatch_nvl_escape_with_gsp(server, identity, gsp, buf)
     } else if sig == NVWIN_ESCAPE_MAGIC {
@@ -2199,6 +2217,61 @@ mod tests {
             gsp_abi: GspAbiVersion::R620,
             gsp_firmware: Some("gsp_ga10x.bin"),
         }
+    }
+
+    #[test]
+    fn checked_le_reads_reject_short_and_overflowing_ranges() {
+        let buf = [1u8, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(read_u32_le(&buf, 0), Ok(1));
+        assert_eq!(read_u32_le(&buf, 4), Ok(2));
+        assert_eq!(read_u64_le(&buf, 4), Ok(2));
+        assert_eq!(read_u32_le(&buf[..3], 0), Err(NvStatus::INVALID_ARGUMENT));
+        assert_eq!(
+            read_u32_le(&buf, buf.len() - 2),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            read_u64_le(&buf, buf.len() - 4),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+        assert_eq!(read_u32_le(&[], 0), Err(NvStatus::INVALID_ARGUMENT));
+        assert_eq!(
+            read_u32_le(&buf, usize::MAX - 2),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            read_u64_le(&buf, usize::MAX - 2),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+    }
+
+    #[test]
+    fn checked_entry_points_reject_short_buffers_without_panicking() {
+        let mut srv = RmServer::new();
+        assert_eq!(
+            fill_query_segment4_header(&mut [0u8; 0x20]),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            fill_query_segment4_header(&mut [0u8; 0x27]),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            dispatch_escape(&mut srv, None, &mut [0u8; 3]),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            dispatch_escape(&mut srv, None, &mut []),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            fill_umdriver_private(None, 1, 0x0100, &mut [0u8; 16]),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+        assert_eq!(
+            srv.handle_vid_heap_control(&mut [0u8; 8]),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
     }
 
     #[test]

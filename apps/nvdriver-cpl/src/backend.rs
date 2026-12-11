@@ -262,12 +262,11 @@ impl GpuControlBackend for MockBackend {
     }
 
     fn unlock_status(&mut self, adapter_id: u32) -> Result<Vec<String>, BackendError> {
-        self.ensure_adapter(adapter_id)?;
         let adapter = self
             .adapters
             .iter()
             .find(|adapter| adapter.adapter_id == adapter_id)
-            .expect("ensure_adapter checked membership");
+            .ok_or_else(|| BackendError(format!("unknown adapter id {adapter_id:#x}")))?;
         Ok(vec![
             format!(
                 "P2P raw capability mask: {:#x} (mock; request semantics unverified)",
@@ -440,10 +439,13 @@ impl WinBackend {
         packet[payload_start..payload_start + payload_size].copy_from_slice(initial_payload);
         self.ioctl(IOCTL_NV_ADMIN_ESCAPE, &mut packet)?;
         let status_offset = NvAdminIoctlHeader::SIZE + 0x2c;
+        let status_bytes = packet
+            .get(status_offset..status_offset + 4)
+            .ok_or_else(|| BackendError("short escape response header".to_owned()))?;
         let status = u32::from_le_bytes(
-            packet[status_offset..status_offset + 4]
+            status_bytes
                 .try_into()
-                .expect("fixed-size header slice"),
+                .map_err(|_| BackendError("short escape response header".to_owned()))?,
         );
         if status < NVL_ESC_STATUS_SUCCESS {
             return Err(BackendError(format!(
@@ -839,6 +841,16 @@ mod tests {
         assert!(unlocks
             .iter()
             .any(|line| line.contains("CUDA API version: 12080")));
+    }
+
+    #[test]
+    fn mock_unlock_status_unknown_adapter_is_error_not_panic() {
+        let mut backend = MockBackend::default();
+        assert_eq!(
+            backend.unlock_status(9),
+            Err(BackendError("unknown adapter id 0x9".to_owned()))
+        );
+        assert!(backend.unlock_status(0x0600).is_ok());
     }
 
     #[test]
