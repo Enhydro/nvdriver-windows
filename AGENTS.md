@@ -62,6 +62,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/NVML_POLICY_MODEL.md](docs/NVML_POLICY_MODEL.md) — pure NVML/nvidia-smi policy, P-state, power/thermal limits, and ECC reporting model.
 - [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md) — deterministic decoder/model fuzz suites (`tools/run_fuzz_suite.sh`).
 - [docs/TASKMGR_GPU_TELEMETRY.md](docs/TASKMGR_GPU_TELEMETRY.md) — Task Manager GPU telemetry sources, WDDM contracts, and current KMD gaps.
+- [docs/WDDM_ARG_LAYOUTS.md](docs/WDDM_ARG_LAYOUTS.md) — public-documentation DXGKARG layout mirrors (`nv-win-abi` `wddm_args`) and open-layout list.
 
 ---
 

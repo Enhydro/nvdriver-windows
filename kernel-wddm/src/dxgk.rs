@@ -5672,14 +5672,15 @@ unsafe extern "system" fn dxgk_ddi_set_pointer_position(
         nv_win_core::gpu::display::color_cursor_model::clip_cursor(&timing, 64, parsed.x, parsed.y);
     let vis_code = visibility as u64;
     static PTRPOS_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
-    let key = u64::from(parsed.vid_pn_source_id)
-        | ((parsed.x as u32 as u64) << 16)
-        | ((parsed.y as u32 as u64) << 48)
-        | ((parsed.flags as u64) << 8);
+    // Change-only key deliberately EXCLUDES x/y: the pointer moves on every
+    // mouse event and would otherwise flood the bounded klog ring. The
+    // logged x/y are those of the first call after a visibility/flags/
+    // source change.
+    let key = u64::from(parsed.vid_pn_source_id) | ((parsed.flags as u64) << 8) | (vis_code << 40);
     record_if_changed(
         &PTRPOS_LAST,
         b"KdPtrPos",
-        key ^ vis_code,
+        key,
         vis_code,
         parsed.x as i64 as u64,
         parsed.y as i64 as u64,
