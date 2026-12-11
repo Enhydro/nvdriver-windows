@@ -1,0 +1,380 @@
+//! G5-7 follow-up: cross-model consistency tests for the MERGED gate-5 models.
+//!
+//! Evidence `[V]` offline only (no VM, no GPU). The first review
+//! (`gate5_review.rs`) audited each pre-existing path against the open
+//! references; this file checks the new per-ticket models (G5-2 method stream,
+//! G5-3 RM sequence, G5-5 scanout surface, G5-6 rollback, KMD gate selector)
+//! against EACH OTHER and against the open sources. See
+//! `docs/GATE5_READINESS_REVIEW.md` ("Cross-model findings") for citations.
+//!
+//! - **Guards** run by default and pin facts verified correct today.
+//! - **Defect tests** (`#[ignore = "G5-7 Xn ..."]`) FAIL on the current tree.
+//!   The owner of the fix removes the `#[ignore]` in the same commit as the
+//!   fix. Run them with
+//!   `cargo test -p nv-win-core --test gate5_cross_model -- --ignored`.
+
+use nv_win_core::gpu::display::evo_core::{DpRate, TrainedDpLink};
+use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
+use nv_win_core::gpu::display::evo_method_stream::{
+    encode_1080p60, DpProtocol, FirstModeset, LinearXrgb, NotifierSlot, Route, WindowOwnership,
+    CORE_DWORDS, WINDOW_DWORDS,
+};
+use nv_win_core::gpu::display::gate5_rm_sequence_model::{
+    can_issue_at_code, plan_sequence, step_class, Gate, SequenceInputs, StepClass, StepKind,
+    SupervisorMode, DFP_SIGNAL_DP, MAX_OD_PACKET,
+};
+use nv_win_core::gpu::display::gate5_rollback_model::ForwardStep;
+use nv_win_core::gpu::display::present_model::{
+    nv_params_format, program_iso_params, PresentFormat,
+};
+use nv_win_core::gpu::vram_vaspace_model::SCANOUT_OFFSET_ALIGN;
+use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
+
+/// `NV0073_CTRL_CMD_DP_CONFIG_STREAM` (`ctrl0073dp.h`; nouveau programs it
+/// between DP training and the core update, `nvkm/engine/disp/dp.c`).
+const CMD_DP_CONFIG_STREAM: u32 = 0x73_1362;
+
+const CONFIG: FirstModeset = FirstModeset {
+    route: Route {
+        display_id: 0x800,
+        head: 0,
+        sor: 0,
+        window: 0,
+        protocol: DpProtocol::A,
+        window_ownership: WindowOwnership::AssignedToHead,
+    },
+    trained_link: TrainedDpLink {
+        rate: DpRate::Hbr3,
+        lanes: 4,
+    },
+    surface: LinearXrgb {
+        context_dma: 0x1234,
+        byte_offset: 0x20_0000,
+        pitch_bytes: 7680,
+    },
+    core_notifier: NotifierSlot {
+        context_dma: 0x2345,
+        record_index: 2,
+    },
+    window_notifier: NotifierSlot {
+        context_dma: 0x3456,
+        record_index: 3,
+    },
+};
+
+/// 1920x1080@60 CEA timing as one 128-byte EDID (same bytes as the G5-2
+/// golden test).
+fn edid_1080p60() -> [u8; 128] {
+    let mut edid = [0u8; 128];
+    edid[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+    edid[24] = 2;
+    edid[54..72].copy_from_slice(&[
+        0x02, 0x3a, 0x80, 0x18, 0x71, 0x38, 0x2d, 0x40, 88, 44, 0x45, 0, 0, 0, 0, 0, 0, 0x1e,
+    ]);
+    edid[127] = 0u8.wrapping_sub(edid[..127].iter().fold(0u8, |sum, n| sum.wrapping_add(*n)));
+    edid
+}
+
+fn encode(config: &FirstModeset) -> Result<([u32; CORE_DWORDS], [u32; WINDOW_DWORDS]), String> {
+    let mut core = [0u32; CORE_DWORDS];
+    let mut window = [0u32; WINDOW_DWORDS];
+    encode_1080p60(config, &edid_1080p60(), &mut [], &mut core, &mut window)
+        .map_err(|e| format!("{e:?}"))?;
+    Ok((core, window))
+}
+
+/// Value of the first (header, data) pair whose header addresses `method`
+/// (`NVC67D/E_DMA_METHOD_OFFSET 13:2`, `clc67d.h:64-65`).
+fn value_of(words: &[u32], method: u32) -> Option<u32> {
+    words
+        .chunks(2)
+        .find(|p| p[0] & 0x3ffc == method)
+        .map(|p| p[1])
+}
+
+fn rm_inputs() -> SequenceInputs {
+    SequenceInputs {
+        display_id: 0x800,
+        supported_mask: 0x800 | 0x100,
+        dfp_signal: DFP_SIGNAL_DP,
+        num_heads: 4,
+        num_sors: 4,
+        lane_count: 4,
+        link_bw: 0x1e,
+        head_idx: 0,
+        head_active: false,
+        sor_number: 0,
+        gcp_packet: [0xA5; MAX_OD_PACKET],
+        avi_packet: [0x5A; MAX_OD_PACKET],
+        supervisor: SupervisorMode::FullRmInternal,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Guards (verified correct; must stay green).
+// ---------------------------------------------------------------------------
+
+/// `HEAD_SET_CONTROL_OUTPUT_SCALER` (0x2014) and `WINDOW_SET_CONTROL_INPUT_SCALER`
+/// (0x2a8) must carry the two-tap encoding the header defines: only TAPS_2 (1)
+/// and TAPS_5 (4) exist in `[2:0]` and `[6:4]` (`clc67d.h:698-704`,
+/// `clc67e.h:192-198`); NVKMS writes TAPS_2/TAPS_2 for an unscaled head
+/// (`nvkms-evo3.c`, `nvkms-evo4.c:780-786`). A zero word is NOT a defined tap
+/// count. The first draft of this review suspected G5-2 emitted 0; it emits
+/// 0x11, so this stays a guard.
+#[test]
+fn guard_g52_scalers_use_defined_two_tap_encoding() {
+    let (core, window) = encode(&CONFIG).expect("canonical config encodes");
+    assert_eq!(value_of(&core, 0x2014), Some(0x11));
+    assert_eq!(value_of(&window, 0x2a8), Some(0x11));
+}
+
+/// The route's DP protocol (nouveau derives it from the SOR link bit,
+/// `dispnv50/disp.c:1822-1850`) must reach the `SOR_SET_CONTROL` word. The
+/// caller must still derive the value from the RM SOR assignment (see the
+/// review's "protocol derivation" note); this only pins the encoder side.
+#[test]
+fn guard_g52_route_protocol_reaches_sor_control_word() {
+    let (core_a, _) = encode(&CONFIG).unwrap();
+    let mut b = CONFIG;
+    b.route.protocol = DpProtocol::B;
+    let (core_b, _) = encode(&b).unwrap();
+    let sor_a = value_of(&core_a, 0x300).expect("SOR_SET_CONTROL(0)");
+    let sor_b = value_of(&core_b, 0x300).expect("SOR_SET_CONTROL(0)");
+    assert_ne!(sor_a, sor_b, "DP_A and DP_B must differ in SOR control");
+}
+
+/// G5-2 (method stream) and G5-5 (`present_model::program_iso_params`) encode
+/// the same four C67E surface words independently: `SET_CONTEXT_DMA_ISO`
+/// (0x240), `SET_OFFSET` = offset >> 8 (0x260), `SET_PLANAR_STORAGE` = pitch >> 6
+/// (0x230) and `SET_PARAMS` format (0x22c) (`clc67e.h`, `nvkms-evo3.c:3734-3750`).
+/// They must agree word for word on every offset both accept.
+#[test]
+fn guard_g52_and_g55_agree_on_surface_words() {
+    let mut config = CONFIG;
+    config.surface.byte_offset = 0x40_0000;
+    let (_, window) = encode(&config).unwrap();
+    let iso = program_iso_params(0x1234, 0x40_0000, 7680, 1920, PresentFormat::X8R8G8B8).unwrap();
+    assert_eq!(value_of(&window, 0x240), Some(iso.ctx_dma));
+    assert_eq!(value_of(&window, 0x260), Some(iso.offset_units));
+    assert_eq!(value_of(&window, 0x230), Some(iso.pitch_units));
+    assert_eq!(
+        value_of(&window, 0x22c),
+        Some(nv_params_format(PresentFormat::X8R8G8B8))
+    );
+    assert_eq!(iso.format, 0xe6);
+}
+
+/// G5-3 admits NOTHING mutating below Gate5: every non-read-only, non-alloc
+/// step in the happy-path plan (ASSIGN_SOR, DP_CTRL, MAIN_LINK_CTRL, OD
+/// packets, monitor power) has `min_gate == Gate5`, so the `Gate4a` tier is
+/// empty. This is consistent with the open-source finding that source-side
+/// link training IS the RM `DP_CTRL` (nouveau `r535/disp.c:958-1032`; no source
+/// TPS/drive controls exist for an AUX-only trainer). Pinned so nobody
+/// "fixes" a 4a plan by lowering `DpCtrlTrain` to Gate4a without redefining
+/// the gate (see the review's gate-4a section).
+#[test]
+fn guard_g53_gate4a_tier_has_no_mutating_step() {
+    let plan = plan_sequence(&rm_inputs()).expect("good inputs plan");
+    let mut mutating = 0;
+    for step in &plan.steps[..plan.len] {
+        if step_class(step.kind) == StepClass::Mutating {
+            mutating += 1;
+            assert_eq!(step.min_gate(), Gate::Gate5, "{:?}", step.kind);
+        }
+    }
+    assert!(mutating >= 8, "plan unexpectedly short: {mutating}");
+}
+
+/// With no `GateInputs` progress, the ladder slot numbers `GATE_SLOT`(0) and
+/// `GATE4A_SLOT`(4) are not both reachable on a fresh boot: slot 4 requires
+/// four prior kicks (`hw_gate.rs`, `requested > completed => OutOfOrder`), so
+/// a "gate 4a denied" decision at `boot_kicks == 0` is an accident of counter
+/// ordering, never a policy decision. Pinned so nobody reads that deny as a
+/// 4a-specific policy result.
+#[test]
+fn guard_hw_gate_slot4_is_out_of_order_on_fresh_boot() {
+    let r = evaluate_gate(&GateInputs {
+        opt_in_present: true,
+        boot_kicks: 0,
+        prev_boot_abrupt: false,
+        ack_crash: false,
+        requested_gate: 4,
+    });
+    assert_eq!(r.decision, GateDecision::Deny(DenyReason::OutOfOrder));
+    // G5-3 numeric codes 4 and 5 are policy-ladder codes, not hw_gate slots.
+    assert!(!can_issue_at_code(StepKind::DpCtrlTrain, 4));
+    assert!(can_issue_at_code(StepKind::DpCtrlTrain, 5));
+}
+
+// ---------------------------------------------------------------------------
+// Defect tests (fail today; un-ignore together with the fix).
+// ---------------------------------------------------------------------------
+
+/// X1: the display ROOT object `NVC670_DISPLAY` is allocated with NO params by
+/// nouveau under GSP-RM (`r535_disp_init`: `nvkm_gsp_rm_alloc(..., oclass,
+/// argc = 0, ...)`, `r535/disp.c:1424-1432`), by this repo's KMD
+/// (`ampere.rs`: `ampere_rm_alloc_r570(.., &[])`), and by the G5-1 channel
+/// model. G5-3's plan carries `num_heads`/`num_sors` as a 12-byte
+/// `NVC670_ALLOCATION_PARAMETERS` payload, so the sequence model and the KMD
+/// disagree on the very first RM alloc. (OQ-5 in GATE5_RM_SEQUENCE.md admits
+/// the uncertainty; the open-source evidence resolves it to "empty".)
+#[test]
+#[ignore = "G5-7 X1: G5-3 AllocNvc670Display carries 12 B params; open RM/nouveau/KMD alloc it empty"]
+fn x1_nvc670_root_alloc_has_empty_params() {
+    let plan = plan_sequence(&rm_inputs()).expect("good inputs plan");
+    let step = plan
+        .steps
+        .iter()
+        .take(plan.len)
+        .find(|s| s.kind == StepKind::AllocNvc670Display)
+        .expect("plan allocates the NVC670 root");
+    assert_eq!(
+        (step.arg, step.arg2),
+        (0, 0),
+        "NVC670 root alloc must carry no params (nouveau argc=0)"
+    );
+}
+
+/// X2: nouveau programs `NV0073_CTRL_CMD_DP_CONFIG_STREAM` (0x731362) after DP
+/// training and before the core update (it sets the SST watermark/stream
+/// params the head needs; `nvkm/engine/disp/dp.c`, `r535/disp.c`). G5-3's plan
+/// has DP_CTRL + MAIN_LINK_CTRL but no step issuing 0x731362, and the G5-6
+/// rollback has nothing to undo it either. Same defect family as D8 (model
+/// trace) but now on the dedicated RM-sequence model.
+#[test]
+#[ignore = "G5-7 X2: G5-3 plan has no DP_CONFIG_STREAM (0x731362) step"]
+fn x2_g53_plan_issues_dp_config_stream_after_training() {
+    let plan = plan_sequence(&rm_inputs()).expect("good inputs plan");
+    let steps = &plan.steps[..plan.len];
+    let cfg = steps
+        .iter()
+        .position(|s| s.cmd() == CMD_DP_CONFIG_STREAM)
+        .expect("plan must issue DP_CONFIG_STREAM");
+    let train = steps
+        .iter()
+        .position(|s| s.kind == StepKind::DpCtrlTrain)
+        .expect("plan trains the link");
+    assert!(train < cfg, "DP_CONFIG_STREAM must follow DP_CTRL training");
+}
+
+/// X3: G5-6 `ForwardStep` order does all mutating link/RM/channel work
+/// (steps 0..=7: AUX power, DPCD config write, link training, root/caps
+/// alloc, pushbuffer registration, EVO channel alloc, ISO resources, notifier
+/// arming) BEFORE `HwGateAllow` (step 8). The rollback model therefore
+/// documents a forward sequence in which `hw_gate` is consulted after the
+/// riskiest mutations, the same inversion D9 reports for the first-modeset
+/// model, and it contradicts G5-3's rule that every mutating step is Gate5.
+#[test]
+#[ignore = "G5-7 X3: G5-6 forward order puts HwGateAllow (8) after mutating steps 0..=7"]
+fn x3_rollback_forward_order_decides_gate_before_first_mutation() {
+    let gate = ForwardStep::HwGateAllow.index();
+    for step in [
+        ForwardStep::AuxPowerD0,
+        ForwardStep::WriteLinkConfig,
+        ForwardStep::TrainLink,
+        ForwardStep::AllocRootCaps,
+        ForwardStep::RegisterPushBuffers,
+        ForwardStep::AllocChannels,
+    ] {
+        assert!(
+            gate < step.index(),
+            "{step:?} (index {}) runs before the hw_gate decision (index {gate})",
+            step.index()
+        );
+    }
+}
+
+/// X4: RM `DP_CTRL` needs the display-common object (and the NVC670 root) to
+/// exist; G5-3 plans `AllocDisplayCommon` and `AllocNvc670Display` before
+/// `DpCtrlTrain`. G5-6's forward order trains the link (step 2) BEFORE
+/// allocating root/caps (step 3), so the rollback model's holdings and undo
+/// order describe a sequence the RM-sequence model forbids.
+#[test]
+#[ignore = "G5-7 X4: G5-6 trains the link (2) before RM root objects exist (3); G5-3 allocs first"]
+fn x4_rollback_order_allocates_rm_root_before_link_training() {
+    let plan = plan_sequence(&rm_inputs()).expect("good inputs plan");
+    let kinds: Vec<StepKind> = plan.steps[..plan.len].iter().map(|s| s.kind).collect();
+    let alloc = kinds
+        .iter()
+        .position(|k| *k == StepKind::AllocNvc670Display)
+        .unwrap();
+    let train = kinds
+        .iter()
+        .position(|k| *k == StepKind::DpCtrlTrain)
+        .unwrap();
+    assert!(alloc < train, "G5-3 invariant (guard for this test)");
+    assert!(
+        ForwardStep::AllocRootCaps.index() < ForwardStep::TrainLink.index(),
+        "G5-6 must allocate RM root before training"
+    );
+}
+
+/// X5: G5-2 validates the Window surface byte offset only to 256 bytes
+/// (`byte_offset & 0xff`), because the method word carries `offset >> 8`.
+/// G5-5's `vram_vaspace_model` requires 1024 bytes (`SCANOUT_OFFSET_ALIGN`,
+/// NVKMS `NV_SURFACE_OFFSET_ALIGNMENT_SHIFT = 10`, `nvkms-types.h:106`,
+/// asserted by `nvCtxDmaOffsetFromBytes`). Offsets 0x100/0x200/0x300 pass G5-2
+/// and fail G5-5; one of the two rules is wrong and the models must agree
+/// (NVKMS evidence says 1024).
+#[test]
+#[ignore = "G5-7 X5: G5-2 accepts 256 B-aligned scanout offsets; G5-5/NVKMS require 1024 B"]
+fn x5_g52_and_g55_agree_on_scanout_offset_alignment() {
+    assert_eq!(SCANOUT_OFFSET_ALIGN, 1024);
+    for offset in [0x100u64, 0x200, 0x300] {
+        let mut config = CONFIG;
+        config.surface.byte_offset = offset;
+        assert!(
+            encode(&config).is_err(),
+            "G5-2 accepted offset {offset:#x}, which G5-5 rejects (1024 B rule)"
+        );
+    }
+    let mut ok = CONFIG;
+    ok.surface.byte_offset = 0x400;
+    assert!(encode(&ok).is_ok());
+}
+
+/// X6: operator-facing gate numbers alias across three namespaces. In the KMD
+/// selector (`evo_gate_model::action_for_gate`) digit 4 is a MUTATING legacy
+/// bare UPDATE kick and digit 5 is the denied "4a" stub; in G5-3 the same
+/// numbers mean "Gate4a" (read-only/AUX tier) and "Gate5" (the full RM
+/// modeset); in `hw_gate` they are kick-count slots. Someone following the G5-3
+/// vocabulary ("write 4 for gate 4a") would arm a bare display UPDATE.
+/// Expected: the selector digit that reaches a mutating kick must not equal a
+/// number the RM-sequence ladder uses for a read-only tier.
+#[test]
+#[ignore = "G5-7 X6: KMD digit 4 = LegacyBareUpdate (mutating) but G5-3 Gate4a = 4; digit 5 aliases Gate5"]
+fn x6_operator_gate_numbers_do_not_alias_across_models() {
+    for gate in [Gate::Gate1, Gate::Gate4a, Gate::Gate5] {
+        let action = action_for_gate(gate.code());
+        assert!(
+            !matches!(
+                action,
+                EvoGateAction::LegacyBareUpdate
+                    | EvoGateAction::LegacyExperiment
+                    | EvoGateAction::DpTrainingDenied
+            ),
+            "G5-3 {gate:?} (code {}) aliases KMD selector action {action:?}",
+            gate.code()
+        );
+    }
+}
+
+/// X7: G5-6 forward steps 0 and 1 are raw AUX power (DPCD 0x600 = D0) and a raw
+/// DPCD link-config write (0x100/0x101). Under GSP-RM, nouveau's `aux_pwr` is a
+/// no-op and RM `DP_CTRL` writes the sink link config itself
+/// (`r535/disp.c:958-1032,1115-1135`); G5-3 plans RM calls only. A forward
+/// order that starts with host AUX writes re-creates D7/R1 inside the
+/// rollback model, so its undo path (`AuxPowerD3`, `ClearLinkConfig`) would
+/// also hit the sink behind RM's back.
+#[test]
+#[ignore = "G5-7 X7: G5-6 forward steps start with raw AUX power/DPCD writes; G5-3 is RM-only"]
+fn x7_rollback_forward_steps_have_no_raw_aux_writes() {
+    for idx in 0..ForwardStep::COUNT {
+        let step = ForwardStep::from_index(idx).unwrap();
+        let name = format!("{step:?}");
+        assert!(
+            !name.starts_with("Aux") && name != "WriteLinkConfig",
+            "forward step {idx} {name} is a raw AUX/DPCD write"
+        );
+    }
+}
