@@ -48,13 +48,13 @@ Totals: 40 models — WIRED 1, PARTIAL 16, UNWIRED 23.
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
-| `submit_model` | `gpu::submit_model` | PARTIAL | 132 | 2% | 3 |
+| `submit_model` | `gpu::submit_model` | PARTIAL | 132 | 2% | 6 |
 | `sync_timeline` | `gpu::sync_timeline` | UNWIRED | 6 | 0% | 0 |
 | `telemetry` | `gpu::telemetry` | PARTIAL | 35 | 6% | 3 |
 | `video_engine_model` | `gpu::video_engine_model` | UNWIRED | 36 | 0% | 0 |
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
 | `vidpn_model` | `gpu::display::vidpn_model` | PARTIAL | 24 | 21% | 9 |
-| `vram_vaspace_model` | `gpu::vram_vaspace_model` | PARTIAL | 40 | 2% | 1 |
+| `vram_vaspace_model` | `gpu::vram_vaspace_model` | PARTIAL | 41 | 5% | 2 |
 
 ## `bar_engine_init_model` — UNWIRED
 
@@ -92,15 +92,15 @@ Totals: 40 models — WIRED 1, PARTIAL 16, UNWIRED 23.
 - Referenced symbols: `CursorError`, `CursorFormat`, `clip_cursor`, `validate_pointer`
 - KMD sites (9):
 
-  - `kernel-wddm/src/dxgk.rs:5812` [call] `clip_cursor`: `nv_win_core::gpu::display::color_cursor_model::clip_cursor(&timing, 64, parsed.x, parsed.y);`
-  - `kernel-wddm/src/dxgk.rs:5844` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::XorMask`
-  - `kernel-wddm/src/dxgk.rs:5846` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::PremulArgb8888`
-  - `kernel-wddm/src/dxgk.rs:5848` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::Argb8888`
-  - `kernel-wddm/src/dxgk.rs:5861` [call] `validate_pointer`: `let decision = nv_win_core::gpu::display::color_cursor_model::validate_pointer(`
-  - `kernel-wddm/src/dxgk.rs:5870` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadSize) => 1,`
-  - `kernel-wddm/src/dxgk.rs:5871` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,`
-  - `kernel-wddm/src/dxgk.rs:5872` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,`
-  - `kernel-wddm/src/dxgk.rs:5873` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,`
+  - `kernel-wddm/src/dxgk.rs:5934` [call] `clip_cursor`: `nv_win_core::gpu::display::color_cursor_model::clip_cursor(&timing, 64, parsed.x, parsed.y);`
+  - `kernel-wddm/src/dxgk.rs:5966` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::XorMask`
+  - `kernel-wddm/src/dxgk.rs:5968` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::PremulArgb8888`
+  - `kernel-wddm/src/dxgk.rs:5970` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::Argb8888`
+  - `kernel-wddm/src/dxgk.rs:5983` [call] `validate_pointer`: `let decision = nv_win_core::gpu::display::color_cursor_model::validate_pointer(`
+  - `kernel-wddm/src/dxgk.rs:5992` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadSize) => 1,`
+  - `kernel-wddm/src/dxgk.rs:5993` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,`
+  - `kernel-wddm/src/dxgk.rs:5994` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,`
+  - `kernel-wddm/src/dxgk.rs:5995` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,`
 
 ## `dma_sg_iommu_model` — UNWIRED
 
@@ -187,8 +187,8 @@ Totals: 40 models — WIRED 1, PARTIAL 16, UNWIRED 23.
   - `kernel-wddm/src/dxgk.rs:79` [import] `NODES`: `use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};`
   - `kernel-wddm/src/dxgk.rs:79` [import] `NodeFences`: `use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};`
   - `kernel-wddm/src/dxgk.rs:280` [reference] `NodeFences`: `pub fences: NodeFences,`
-  - `kernel-wddm/src/dxgk.rs:3969` [reference] `NodeFences`: `fences: *const NodeFences,`
-  - `kernel-wddm/src/dxgk.rs:3992` [reference] `NODES`: `if node < FENCE_NODES {`
+  - `kernel-wddm/src/dxgk.rs:4028` [reference] `NodeFences`: `fences: *const NodeFences,`
+  - `kernel-wddm/src/dxgk.rs:4051` [reference] `NODES`: `if node < FENCE_NODES {`
 
 ## `first_workload_model` — UNWIRED
 
@@ -318,7 +318,7 @@ Totals: 40 models — WIRED 1, PARTIAL 16, UNWIRED 23.
 - Referenced symbols: `DisplayTiming`
 - KMD sites (1):
 
-  - `kernel-wddm/src/dxgk.rs:5805` [reference] `DisplayTiming`: `let timing = nv_win_core::gpu::display::mpo_model::DisplayTiming {`
+  - `kernel-wddm/src/dxgk.rs:5927` [reference] `DisplayTiming`: `let timing = nv_win_core::gpu::display::mpo_model::DisplayTiming {`
 
 ## `mst_topology_model` — PARTIAL
 
@@ -402,7 +402,7 @@ Totals: 40 models — WIRED 1, PARTIAL 16, UNWIRED 23.
 - Referenced symbols: `InterruptKind`, `PresentError`, `Presenter`, `query_hw_caps`
 - KMD sites (16):
 
-  - `kernel-wddm/src/dxgk.rs:5962` [call] `query_hw_caps`: `let caps = nv_win_core::gpu::display::present_model::query_hw_caps();`
+  - `kernel-wddm/src/dxgk.rs:6084` [call] `query_hw_caps`: `let caps = nv_win_core::gpu::display::present_model::query_hw_caps();`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `InterruptKind`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `PresentError`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `Presenter`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
@@ -445,11 +445,14 @@ Totals: 40 models — WIRED 1, PARTIAL 16, UNWIRED 23.
 - Source: `src/nvidia/src/gpu/submit_model.rs` (`gpu::submit_model`)
 - Public surface: 132 symbols; referenced: 2 (2%)
 - Referenced symbols: `encode_node_metadata_payload`, `lookup_ampere_node`
-- KMD sites (3):
+- KMD sites (6):
 
   - `kernel-wddm/src/dxgk.rs:2862` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16).is_some(),`
-  - `kernel-wddm/src/dxgk.rs:6047` [call] `lookup_ampere_node`: `let st = match nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16) {`
-  - `kernel-wddm/src/dxgk.rs:6049` [call] `encode_node_metadata_payload`: `match nv_win_core::gpu::submit_model::encode_node_metadata_payload(meta, out) {`
+  - `kernel-wddm/src/dxgk.rs:4681` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(arg.node_ordinal as u16).is_some();`
+  - `kernel-wddm/src/dxgk.rs:5037` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();`
+  - `kernel-wddm/src/dxgk.rs:5310` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();`
+  - `kernel-wddm/src/dxgk.rs:6169` [call] `lookup_ampere_node`: `let st = match nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16) {`
+  - `kernel-wddm/src/dxgk.rs:6171` [call] `encode_node_metadata_payload`: `match nv_win_core::gpu::submit_model::encode_node_metadata_payload(meta, out) {`
 
 ## `sync_timeline` — UNWIRED
 
@@ -503,8 +506,9 @@ Totals: 40 models — WIRED 1, PARTIAL 16, UNWIRED 23.
 ## `vram_vaspace_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/vram_vaspace_model.rs` (`gpu::vram_vaspace_model`)
-- Public surface: 40 symbols; referenced: 1 (2%)
-- Referenced symbols: `visible_invisible_sizes`
-- KMD sites (1):
+- Public surface: 41 symbols; referenced: 2 (5%)
+- Referenced symbols: `alignment_for_size`, `visible_invisible_sizes`
+- KMD sites (2):
 
   - `kernel-wddm/src/dxgk.rs:3041` [call] `visible_invisible_sizes`: `nv_win_core::gpu::vram_vaspace_model::visible_invisible_sizes(`
+  - `kernel-wddm/src/dxgk.rs:3603` [call] `alignment_for_size`: `let align = nv_win_core::gpu::vram_vaspace_model::alignment_for_size(alloc_size);`

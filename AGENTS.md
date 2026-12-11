@@ -63,6 +63,13 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md) — deterministic decoder/model fuzz suites (`tools/run_fuzz_suite.sh`).
 - [docs/TASKMGR_GPU_TELEMETRY.md](docs/TASKMGR_GPU_TELEMETRY.md) — Task Manager GPU telemetry sources, WDDM contracts, and current KMD gaps.
 - [docs/WDDM_ARG_LAYOUTS.md](docs/WDDM_ARG_LAYOUTS.md) — public-documentation DXGKARG layout mirrors (`nv-win-abi` `wddm_args`) and open-layout list.
+- [docs/RM_DISPLAY_CTRL.md](docs/RM_DISPLAY_CTRL.md) — RM display-control wire codecs and DP training planner.
+- [docs/UMD_KMD_SUBMIT_ABI.md](docs/UMD_KMD_SUBMIT_ABI.md) — versioned UMD<->KMD private submit contract (NVDU/NVSA/NVSB/NVSC envelopes) with fail-closed KMD validator. Host-tested, not GPU-verified.
+- [docs/KERNEL_WDDM_HOST_CHECK.md](docs/KERNEL_WDDM_HOST_CHECK.md) — host type-check gate for `kernel-wddm` (known-unwinding-only pass rule; scorecard check #25).
+- [docs/WIRING_ROADMAP.md](docs/WIRING_ROADMAP.md) — ranked pure-model wiring roadmap (gate-5 scanout / telemetry / first rendering) with owners, prerequisites, risks, and offline proofs.
+- [docs/IRQL_AUDIT.md](docs/IRQL_AUDIT.md) — generated IRQL documentation audit for `kernel-wddm/src/**` handlers/callbacks vs `tools/irql_baseline.json` (baseline may only shrink).
+- [docs/KERNEL_STACK_FRAMES.md](docs/KERNEL_STACK_FRAMES.md) — generated heuristic kernel stack-frame audit (`tools/audit_kernel_stack_frames.py`) vs `tools/stack_frame_baseline.json` (baseline may only shrink; WARN >768 B, FAIL class >1024 B).
+- [docs/UNSAFE_SAFETY_AUDIT.md](docs/UNSAFE_SAFETY_AUDIT.md) — generated unsafe-site SAFETY coverage audit for `kernel-wddm/src/**` (`tools/audit_unsafe_safety.py`, baseline `tools/unsafe_safety_baseline.json`); regenerate, never hand-edit.
 - [docs/FIRST_WORKLOAD_MODEL.md](docs/FIRST_WORKLOAD_MODEL.md) — end-to-end first-workload scenario on the SimGpuPlatform oracle, pre-GSP variant, per-arch matrix, v1 MMU, and arch engine classes.
 
 ---

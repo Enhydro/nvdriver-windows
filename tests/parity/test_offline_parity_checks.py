@@ -31,6 +31,8 @@ from run_offline_parity_checks import (  # noqa: E402
     _generated_docs_freshness_check_entry,
     _handoff_structure_check_entry,
     _inf_pci_ids_check_entry,
+    _irql_docs_check_entry,
+    _kernel_wddm_host_check_entry,
     _klog_tags_check_entry,
     _kmd_readiness_check_entry,
     _model_wiring_check_entry,
@@ -566,6 +568,41 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
             _clean_room_sources_check_entry(dict(passing, ok=False), 0)["ok"]
         )
 
+    def test_kernel_wddm_host_entry_pass_warn_and_fail(self):
+        def report(ok=True, elapsed=10.0, cargo_missing=False, timed_out=False):
+            return {
+                "ok": ok,
+                "cargo_missing": cargo_missing,
+                "timed_out": timed_out,
+                "elapsed_total_s": elapsed,
+                "features": [
+                    {"name": "full-wddm", "ok": ok},
+                    {"name": "display-only", "ok": ok},
+                ],
+            }
+
+        entry = _kernel_wddm_host_check_entry(report(), 0)
+        self.assertEqual(entry["name"], "kernel_wddm_host")
+        self.assertTrue(entry["ok"], entry)
+        self.assertFalse(entry["warn_only"])
+
+        # Slow compile: still ok, but WARN-only.
+        entry = _kernel_wddm_host_check_entry(report(elapsed=300.0), 0)
+        self.assertTrue(entry["ok"])
+        self.assertTrue(entry["warn_only"])
+
+        # Cargo missing: not ok, WARN-only, never fails aggregate.
+        entry = _kernel_wddm_host_check_entry(report(ok=False, cargo_missing=True), 1)
+        self.assertFalse(entry["ok"])
+        self.assertTrue(entry["warn_only"])
+        self.assertTrue(summarize_checks([entry])["ok"])
+
+        # Real compile failure: hard failure.
+        entry = _kernel_wddm_host_check_entry(report(ok=False), 1)
+        self.assertFalse(entry["ok"])
+        self.assertFalse(entry["warn_only"])
+        self.assertFalse(summarize_checks([entry])["ok"])
+
     def test_rust_crate_hygiene_entry_pass_and_fail(self):
         # Check #24: zero violations across crates, files, manifests.
         passing = {
@@ -604,6 +641,41 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertFalse(
             _rust_crate_hygiene_check_entry(dict(passing, ok=False), 0)["ok"]
         )
+
+    def test_irql_docs_entry_pass_and_fail(self):
+        # Check #26: zero new gaps vs the reviewed baseline.
+        passing = {
+            "ok": True,
+            "baseline_present": True,
+            "totals": {
+                "files_scanned": 18,
+                "gaps": 103,
+                "baselined_gaps": 103,
+                "new_gaps": 0,
+                "baseline_stale": 0,
+                "by_kind": {"missing_irql_doc": 103},
+            },
+            "new_gaps": [],
+        }
+        entry = _irql_docs_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "irql_docs_audit")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["new_count"], 0)
+        self.assertEqual(entry["baselined_count"], 103)
+
+        dirty = dict(
+            passing,
+            ok=False,
+            new_gaps=[{"file": "kernel-wddm/src/dxgk.rs", "line": 1,
+                       "handler": "dxgk_ddi_new", "kind": "missing_irql_doc"}],
+        )
+        self.assertFalse(_irql_docs_check_entry(dirty, 0)["ok"])
+        too_few = dict(
+            passing, totals=dict(passing["totals"], files_scanned=2)
+        )
+        self.assertFalse(_irql_docs_check_entry(too_few, 0)["ok"])
+        self.assertFalse(_irql_docs_check_entry(passing, 1)["ok"])
+        self.assertFalse(_irql_docs_check_entry(dict(passing, ok=False), 0)["ok"])
 
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
@@ -656,6 +728,10 @@ class RealCliInvocationTests(unittest.TestCase):
                 "docs_metadata_audit",
                 "clean_room_sources_audit",
                 "rust_crate_hygiene_audit",
+                "kernel_wddm_host",
+                "irql_docs_audit",
+                "kernel_stack_frames_audit",
+                "unsafe_safety_baseline",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")
@@ -692,6 +768,26 @@ class RealCliInvocationTests(unittest.TestCase):
         self.assertGreaterEqual(hygiene["files_scanned"], 100)
         self.assertEqual(hygiene["manifests_checked"], 2)
         self.assertEqual(hygiene["violation_count"], 0)
+        kw_host = next(
+            c for c in scorecard["checks"] if c["name"] == "kernel_wddm_host"
+        )
+        # Fast pass, or WARN-only (slow compile / cargo missing).
+        self.assertTrue(kw_host["ok"] or kw_host["warn_only"], kw_host)
+        irql = next(
+            c for c in scorecard["checks"] if c["name"] == "irql_docs_audit"
+        )
+        self.assertTrue(irql["ok"], irql)
+        self.assertEqual(irql["new_count"], 0)
+        stack = next(
+            c for c in scorecard["checks"] if c["name"] == "kernel_stack_frames_audit"
+        )
+        self.assertTrue(stack["ok"], stack)
+        self.assertEqual(stack["new_count"], 0)
+        unsafe = next(
+            c for c in scorecard["checks"] if c["name"] == "unsafe_safety_baseline"
+        )
+        self.assertTrue(unsafe["ok"], unsafe)
+        self.assertEqual(unsafe["new_count"], 0)
 
 
 if __name__ == "__main__":

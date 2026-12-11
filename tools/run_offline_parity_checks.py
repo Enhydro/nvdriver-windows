@@ -31,6 +31,19 @@ Runs the local, offline-only parity scorecard:
   when the reference tree is absent)
 - ``tools/gen_inf_pci_ids.py --check --root <root> --json``
   (``"ok": true`` enforced: zero INF/core PCI-ID drift or duplicates)
+- ``tools/check_kernel_wddm_host.py --root <root> --json`` (check #25;
+  WARN-only when compile time > 240 s or cargo is missing, so a slow
+  or toolchain-less host never hangs/fails the scorecard on this gate)
+- ``tools/audit_irql_docs.py --root <root> --json`` (check #26;
+  kernel-wddm handlers/callbacks carry IRQL docs and never call
+  pageable helpers at/above DISPATCH vs ``tools/irql_baseline.json``;
+  WARN-only while the baseline file is absent)
+- ``tools/audit_kernel_stack_frames.py --root <root> --json`` (check #27;
+  kernel stack-frame estimator vs ``tools/stack_frame_baseline.json``;
+  WARN-only while the baseline file is absent)
+- ``tools/audit_unsafe_safety.py --baseline tools/unsafe_safety_baseline.json``
+  (check #28; every kernel-wddm ``unsafe`` site carries a SAFETY
+  justification beyond the reviewed baseline, which may only shrink)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
@@ -414,6 +427,177 @@ def _check_arch_matrix_audit(root: Path) -> Dict[str, object]:
     return _run_json_tool_check(
         root, "arch_matrix_audit",
         "tools/audit_arch_matrix.py", _arch_matrix_check_entry,
+    )
+
+
+def _kernel_wddm_host_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the kernel-wddm host type-check (check #25).
+
+    Pass condition: valid JSON with ``ok`` (both feature sets fail
+    at most with the known unwinding-panics message). WARN-only
+    when cargo is missing or total compile time exceeds 240 s, so
+    a slow/toolchain-less host never hangs or fails the aggregate.
+    """
+    elapsed = float(report.get("elapsed_total_s", 0) or 0) if isinstance(report, dict) else 0.0
+    warn_only = bool(
+        isinstance(report, dict)
+        and (report.get("cargo_missing") or report.get("timed_out") or elapsed > 240)
+    )
+    ok = exit_code == 0 and isinstance(report, dict) and report.get("ok") is True
+    features = report.get("features", []) if isinstance(report, dict) else []
+    by_name = {str(f.get("name")): f for f in features if isinstance(f, dict)}
+    return _entry(
+        "kernel_wddm_host", ok,
+        f"full_wddm_ok={by_name.get('full-wddm', {}).get('ok')} "
+        f"display_only_ok={by_name.get('display-only', {}).get('ok')} "
+        f"elapsed={elapsed}s"
+        + (" (WARN only)" if warn_only else ""),
+        exit_code,
+        warn_only=warn_only,
+        elapsed_total_s=elapsed,
+        cargo_missing=bool(report.get("cargo_missing")) if isinstance(report, dict) else False,
+        timed_out=bool(report.get("timed_out")) if isinstance(report, dict) else False,
+    )
+
+
+def _check_kernel_wddm_host(root: Path) -> Dict[str, object]:
+    # Bounded well above the tool's own 2x300 s per-feature timeouts so
+    # the aggregate completes; the tool itself enforces per-check bounds.
+    try:
+        proc = _run(
+            [sys.executable, str(root / "tools" / "check_kernel_wddm_host.py"),
+             "--root", str(root), "--json"],
+            root,
+            timeout=900,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _entry(
+            "kernel_wddm_host", False,
+            f"invocation failed (WARN only): {exc}",
+            None, warn_only=True,
+        )
+    try:
+        report = json.loads(proc.stdout)
+    except (json.JSONDecodeError, ValueError):
+        return _entry(
+            "kernel_wddm_host", False,
+            f"unparseable JSON output (WARN only): {_tail(proc.stdout or proc.stderr)}",
+            proc.returncode, warn_only=True,
+        )
+    if not isinstance(report, dict):
+        return _entry(
+            "kernel_wddm_host", False,
+            "JSON output is not an object (WARN only)", proc.returncode,
+            warn_only=True,
+        )
+    return _kernel_wddm_host_check_entry(report, proc.returncode)
+
+
+def _irql_docs_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed IRQL-docs audit report.
+
+    Pass condition (check #26): valid JSON with ``ok`` — meaning
+    zero gaps beyond the reviewed ``tools/irql_baseline.json`` —
+    and a non-trivial number of files/gaps keyed. The caller marks
+    the entry WARN-only while the baseline file is absent.
+    """
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    new_gaps = report.get("new_gaps", []) if isinstance(report, dict) else []
+    files_scanned = totals.get("files_scanned", 0)
+    ok = (
+        exit_code == 0
+        and report.get("ok") is True
+        and isinstance(files_scanned, int)
+        and files_scanned >= 10
+        and not new_gaps
+    )
+    return _entry(
+        "irql_docs_audit", ok,
+        f"files={files_scanned} gaps={totals.get('gaps')} "
+        f"baselined={totals.get('baselined_gaps')} "
+        f"new={len(new_gaps) if isinstance(new_gaps, list) else totals.get('new_gaps')}",
+        exit_code,
+        files_scanned=files_scanned,
+        gap_count=totals.get("gaps"),
+        baselined_count=totals.get("baselined_gaps"),
+        new_count=len(new_gaps) if isinstance(new_gaps, list) else totals.get("new_gaps"),
+        baseline_present=bool(report.get("baseline_present")) if isinstance(report, dict) else False,
+    )
+
+
+def _check_irql_docs(root: Path) -> Dict[str, object]:
+    entry = _run_json_tool_check(
+        root, "irql_docs_audit",
+        "tools/audit_irql_docs.py", _irql_docs_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+    if not (root / "tools" / "irql_baseline.json").is_file():
+        entry["warn_only"] = True
+    return entry
+
+
+def _kernel_stack_frames_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the kernel stack-frame estimator (check #27)."""
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    new_findings = report.get("new_findings", []) if isinstance(report, dict) else []
+    files_scanned = totals.get("files_scanned", 0)
+    ok = (
+        exit_code == 0
+        and report.get("ok") is True
+        and isinstance(files_scanned, int)
+        and files_scanned >= 100
+        and not new_findings
+    )
+    return _entry(
+        "kernel_stack_frames_audit", ok,
+        f"files={files_scanned} findings={totals.get('findings')} "
+        f"new={len(new_findings) if isinstance(new_findings, list) else totals.get('new_findings')}",
+        exit_code,
+        files_scanned=files_scanned,
+        gap_count=totals.get("findings"),
+        baselined_count=totals.get("baselined_findings"),
+        new_count=len(new_findings) if isinstance(new_findings, list) else totals.get("new_findings"),
+        baseline_present=bool(report.get("baseline_present")) if isinstance(report, dict) else False,
+    )
+
+
+def _check_kernel_stack_frames(root: Path) -> Dict[str, object]:
+    entry = _run_json_tool_check(
+        root, "kernel_stack_frames_audit",
+        "tools/audit_kernel_stack_frames.py", _kernel_stack_frames_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+    if not (root / "tools" / "stack_frame_baseline.json").is_file():
+        entry["warn_only"] = True
+    return entry
+
+
+def _unsafe_safety_baseline_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the unsafe SAFETY-coverage baseline (check #28)."""
+    new_count = report.get("baseline_new_count", 0) if isinstance(report, dict) else 0
+    ok = exit_code == 0 and report.get("ok") is True and new_count == 0
+    return _entry(
+        "unsafe_safety_baseline", ok,
+        f"known={report.get('baseline_known')} new={new_count}",
+        exit_code,
+        baseline_known=report.get("baseline_known"),
+        new_count=new_count,
+        violation_count=new_count,
+    )
+
+
+def _check_unsafe_safety_baseline(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "unsafe_safety_baseline",
+        "tools/audit_unsafe_safety.py", _unsafe_safety_baseline_check_entry,
+        extra_argv=[
+            "--baseline", "tools/unsafe_safety_baseline.json",
+            "--root", str(root),
+        ],
     )
 
 
@@ -965,6 +1149,16 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         # Check #24: rust crate hygiene (#![no_std] / forbid unsafe /
         # zero alloc / path-only manifests).
         _check_rust_crate_hygiene(repo),
+        # Check #25: kernel-wddm host type-check (known unwinding
+        # message only; WARN-only if slow or cargo missing).
+        _check_kernel_wddm_host(repo),
+        # Check #26: IRQL documentation audit vs reviewed baseline
+        # (WARN-only while the baseline file is absent).
+        _check_irql_docs(repo),
+        # Check #27: kernel stack-frame estimator vs reviewed baseline.
+        _check_kernel_stack_frames(repo),
+        # Check #28: unsafe SAFETY-coverage baseline (may only shrink).
+        _check_unsafe_safety_baseline(repo),
     ]
     return build_scorecard(checks)
 

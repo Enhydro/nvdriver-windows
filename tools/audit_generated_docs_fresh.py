@@ -79,8 +79,23 @@ GENERATED_DOCS: List[Dict[str, object]] = [
         "mode": "file",
     },
     {
+        "doc": "docs/KERNEL_STACK_FRAMES.md",
+        "argv": ["tools/audit_kernel_stack_frames.py", "--markdown", "{out}"],
+        "mode": "file",
+    },
+    {
+        "doc": "docs/UNSAFE_SAFETY_AUDIT.md",
+        "argv": ["tools/audit_unsafe_safety.py", "--markdown", "{out}"],
+        "mode": "file",
+    },
+    {
         "doc": "docs/KMD_WIRING_READINESS.md",
         "argv": ["tools/audit_kmd_readiness.py", "--markdown", "{out}"],
+        "mode": "file",
+    },
+    {
+        "doc": "docs/IRQL_AUDIT.md",
+        "argv": ["tools/audit_irql_docs.py", "--markdown", "{out}"],
         "mode": "file",
     },
 ]

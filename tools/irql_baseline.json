@@ -1,0 +1,623 @@
+{
+  "gaps": [
+    {
+      "call": "",
+      "file": "kernel-wddm/src/admin.rs",
+      "handler": "nvwin_major_dispatch",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_acquire_swizzling_range",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_add_device",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_build_paging_buffer",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_calibrate_gpu_clock",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_cancel_command",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_close_allocation",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_collect_dbg_info",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_commit_vid_pn",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_control_interrupt",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_control_interrupt2",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_control_interrupt3",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_create_allocation",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_create_context",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_create_device",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_create_hw_context",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_create_hw_queue",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_create_process",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_describe_allocation",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_destroy_allocation",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_destroy_context",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_destroy_device",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_destroy_hw_context",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_destroy_hw_queue",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_destroy_process",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_dispatch_io_request",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_display_detect_control",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_dpc_routine",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_enum_vid_pn_cofunc_modality",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_escape",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_exchange_pre_start_info",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_get_node_metadata",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_get_root_page_table_size",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_get_scan_line",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_get_standard_allocation_driver_data",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_interrupt_routine",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_is_supported_vid_pn",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_map_cpu_host_aperture",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_notify_surprise_removal",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_open_allocation",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_patch",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_preempt_command",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_present",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_present_to_hw_queue",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_query_adapter_info",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_query_child_relations",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_query_child_status",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_query_current_fence",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_query_dependent_engine_group",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_query_device_descriptor",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_query_engine_status",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_query_vid_pn_hw_capability",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_recommend_functional_vid_pn",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_recommend_monitor_modes",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_recommend_vid_pn_topology",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_release_swizzling_range",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_remove_device",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_render",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_reset_device",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_reset_engine",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_reset_from_timeout",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_reset_hw_engine",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_restart_from_timeout",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_palette",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_pointer_position",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_pointer_shape",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_power_state",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_root_page_table",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_stable_power_state",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_target_adjusted_colorimetry",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_target_analog_copy_protection",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_target_content_type",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_target_gamma",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_timings_from_vid_pn",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_vid_pn_source_address",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_vid_pn_source_address_mpo3",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_set_vid_pn_source_visibility",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_signal_monitored_fence",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_start_device",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_stop_device",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_stop_device_and_release_post_display_ownership",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_submit_command",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_submit_command_to_hw_queue",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_submit_command_virtual",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_system_display_enable",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_system_display_write",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_unload",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_unmap_cpu_host_aperture",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_update_active_vid_pn_present_path",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "dxgk_ddi_update_monitor_link_info",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "hw_completion_poller",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk.rs",
+      "handler": "sync_notify_dma_completed",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "handler": "ddi_not_supported",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "handler": "kmdod_control_interrupt",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "handler": "kmdod_noop_success",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "handler": "kmdod_query_adapter_info",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/dxgk/kmdod.rs",
+      "handler": "kmdod_set_pointer_shape",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/lib.rs",
+      "handler": "DriverEntry",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/pci.rs",
+      "handler": "flr_reset_completion",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/pci.rs",
+      "handler": "sync_query_iface_completion",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/sync.rs",
+      "handler": "at_or_above_dpc",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/sync.rs",
+      "handler": "lock_at_dpc",
+      "kind": "missing_irql_doc"
+    },
+    {
+      "call": "",
+      "file": "kernel-wddm/src/sync.rs",
+      "handler": "lock_raise_to_dpc",
+      "kind": "missing_irql_doc"
+    }
+  ],
+  "version": 1
+}
