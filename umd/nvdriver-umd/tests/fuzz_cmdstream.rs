@@ -26,7 +26,7 @@ use nvdriver_umd64::cmdstream::{
     REC_SHADER_RESOURCES, REC_TOPOLOGY, REC_UPDATE_SUBRESOURCE, REC_VERTEX_BUFFERS, REC_VIEWPORTS,
     VERSION, VERSION_V2,
 };
-use nvdriver_umd64::refexec::execute;
+use nvdriver_umd64::refexec::{execute, ExecError};
 use nvdriver_umd64::state::PipelineTracker;
 use nvdriver_umd64::surface::{bind, Format};
 
@@ -296,18 +296,11 @@ fn fuzz_refexec_random_streams_no_oob_writes() {
     }
 }
 
-/// Known panic (P-Muse-6, reported to the orchestrator for routing to
-/// the refexec owner): `raster_draw` guards with
-/// `start as u16 > xy_count`, truncating a large `start` (here
-/// `0x1_0000` -> `0`), then indexes `scratch[tri * 2]` with the full
-/// `start`, panicking out of bounds instead of returning
-/// `ExecError::Stream(Corrupt)`.
-/// Minimal repro: FF_VERTICES with 6 vertices, then REC_DRAW with
-/// vertex_count=3, start=0x1_0000, into an 8x8 B8G8R8A8 surface with
-/// a 12-float scratch.
+/// Regression test for P-Muse-6 `refexec` panic: `raster_draw` previously
+/// guarded with `start as u16 > vert_count`, truncating `0x1_0000` -> `0`,
+/// then indexed `scratch` with full `start`. Now returns `Err(ExecError::Stream(StreamError::Corrupt))`.
 #[test]
-#[ignore = "known panic: P-Muse-6 follow-up (refexec owner)"]
-fn known_panic_refexec_draw_huge_start_truncation() {
+fn refexec_draw_huge_start_returns_corrupt_err() {
     let mut stream = CmdStream::<512>::new();
     let mut ff = [0u8; 6 + 48];
     ff[4..6].copy_from_slice(&6u16.to_le_bytes());
@@ -320,5 +313,6 @@ fn known_panic_refexec_draw_huge_start_truncation() {
     let mut backing = vec![0u8; 32 * 8];
     let mut surface = bind(8, 8, 32, Format::B8G8R8A8, &mut backing).expect("bind");
     let mut scratch = [0f32; 12];
-    let _ = execute(stream.bytes(), &mut surface, None, &mut scratch);
+    let res = execute(stream.bytes(), &mut surface, None, &mut scratch);
+    assert!(matches!(res, Err(ExecError::Stream(StreamError::Corrupt))));
 }

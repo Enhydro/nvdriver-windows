@@ -780,7 +780,8 @@ fn raster(
         }
         let count = read_u32(payload, 0);
         let start = read_u32(payload, 4);
-        if start as u16 > vert_count || count > u32::from(vert_count) - u32::from(start as u16) {
+        let end = (start as u64).saturating_add(count as u64);
+        if end > u64::from(vert_count) {
             return Err(ExecError::Stream(StreamError::Corrupt));
         }
         (count, start, 0)

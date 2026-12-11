@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 25 models — WIRED 0, PARTIAL 3, UNWIRED 22.
+Totals: 27 models — WIRED 0, PARTIAL 3, UNWIRED 24.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -27,6 +27,7 @@ Totals: 25 models — WIRED 0, PARTIAL 3, UNWIRED 22.
 | `evo_window` | `gpu::display::evo_window` | UNWIRED | 12 | 0% | 0 |
 | `fence_tracker` | `fence_tracker` | PARTIAL | 11 | 18% | 3 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | UNWIRED | 124 | 0% | 0 |
+| `hdmi_audio_model` | `gpu::display::hdmi_audio_model` | UNWIRED | 47 | 0% | 0 |
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 69 | 26% | 18 |
 | `hw_gate` | `hw_gate` | UNWIRED | 5 | 0% | 0 |
 | `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
@@ -35,6 +36,7 @@ Totals: 25 models — WIRED 0, PARTIAL 3, UNWIRED 22.
 | `present_model` | `gpu::display::present_model` | UNWIRED | 25 | 0% | 0 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
+| `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
 | `submit_model` | `gpu::submit_model` | UNWIRED | 132 | 0% | 0 |
 | `sync_timeline` | `gpu::sync_timeline` | UNWIRED | 6 | 0% | 0 |
 | `telemetry` | `gpu::telemetry` | UNWIRED | 35 | 0% | 0 |
@@ -136,6 +138,13 @@ Totals: 25 models — WIRED 0, PARTIAL 3, UNWIRED 22.
 - KMD sites (0):
   - none
 
+## `hdmi_audio_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/hdmi_audio_model.rs` (`gpu::display::hdmi_audio_model`)
+- Public surface: 47 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
 ## `head_readback` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/head_readback.rs` (`gpu::display::head_readback`)
@@ -209,6 +218,13 @@ Totals: 25 models — WIRED 0, PARTIAL 3, UNWIRED 22.
 
 - Source: `src/nvidia/src/gpu/display/scanout_plan.rs` (`gpu::display::scanout_plan`)
 - Public surface: 10 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `sim_gpu_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/sim_gpu_model.rs` (`gpu::sim_gpu_model`)
+- Public surface: 44 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

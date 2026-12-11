@@ -32,6 +32,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/UMD_STATE_TRACKER.md](docs/UMD_STATE_TRACKER.md) — host-only UMD state-object validator and slot tracker.
 - [docs/UMD_SURFACE_OPS.md](docs/UMD_SURFACE_OPS.md) — host-testable CPU surface copy/rect ops with no GPU touch.
 - [docs/UMD_CMDSTREAM.md](docs/UMD_CMDSTREAM.md) — versioned UMD command-record (NVCS v1) encoding; host-tested, not GPU-verified.
+- [docs/UMD_DXBC.md](docs/UMD_DXBC.md) — DXBC container and shader-model 4/5 token decoder plus a bounded vs_4_0/ps_4_0 interpreter. Host-tested, not GPU-verified.
 - [docs/EDID_PARSER.md](docs/EDID_PARSER.md) — VESA 1.4 + CTA-861 EDID parser and bounded mode list.
 - [docs/VIDPN_MODEL.md](docs/VIDPN_MODEL.md) — pure VidPN decision model and five stub-fix rules.
 - [docs/PRESENT_MODEL.md](docs/PRESENT_MODEL.md) — pure present/flip/VSYNC decision model and blink rules.
@@ -43,6 +44,8 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/ENGINE_PUSH_MODEL.md](docs/ENGINE_PUSH_MODEL.md) — pure GA10x method-stream writer, Copy Engine paging emitter, minimal Compute/3D builders, and ring work-item seam.
 - [docs/POWER_LIFECYCLE_MODEL.md](docs/POWER_LIFECYCLE_MODEL.md) — pure GPU+display power/sleep/stop/TDR lifecycle model.
 - [docs/MPO_MODEL.md](docs/MPO_MODEL.md) — pure MPO3 plane validation, HDR/colorimetry, and VRR flip-plan model.
+- [docs/HDMI_AUDIO_MODEL.md](docs/HDMI_AUDIO_MODEL.md) — pure HDMI/DP-audio InfoFrame, ELD, and AUX E-DDC model.
+- [docs/SIM_GPU_MODEL.md](docs/SIM_GPU_MODEL.md) — pure deterministic offline fake-GPU / fake-GSP execution oracle (`SimGpuPlatform`).
 - [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md) — deterministic decoder/model fuzz suites (`tools/run_fuzz_suite.sh`).
 - [docs/TASKMGR_GPU_TELEMETRY.md](docs/TASKMGR_GPU_TELEMETRY.md) — Task Manager GPU telemetry sources, WDDM contracts, and current KMD gaps.
 
