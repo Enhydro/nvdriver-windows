@@ -12,7 +12,7 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 538 pub fns in 41 files, 505 called from tests, 33 uncovered (33 baselined, 0 new, 0 stale baseline entries).
+Totals: 567 pub fns in 42 files, 534 called from tests, 33 uncovered (33 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
@@ -40,6 +40,7 @@ Totals: 538 pub fns in 41 files, 505 called from tests, 33 uncovered (33 baselin
 | `src/nvidia/src/gpu/display/evo_update_sequence.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/evo_window.rs` | 2 | 2 | - |
 | `src/nvidia/src/gpu/display/first_modeset_model.rs` | 39 | 36 | arch, run_full_ladder_e2e_with_edid, run_gate_ladder_with_edid |
+| `src/nvidia/src/gpu/display/flip_chain_model.rs` | 29 | 29 | - |
 | `src/nvidia/src/gpu/display/gate5_budget_fit.rs` | 13 | 13 | - |
 | `src/nvidia/src/gpu/display/gate5_journal.rs` | 18 | 18 | - |
 | `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs` | 44 | 40 | apply_stream_params, dp_ctrl_train_words, dp_ctrl_words_full, tagged_assignments |
