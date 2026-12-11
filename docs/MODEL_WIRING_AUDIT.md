@@ -35,7 +35,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 | `first_modeset_model` | `gpu::display::first_modeset_model` | UNWIRED | 62 | 0% | 0 |
 | `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
 | `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | UNWIRED | 107 | 0% | 0 |
-| `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 73 | 0% | 0 |
+| `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 58 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | UNWIRED | 124 | 0% | 0 |
 | `gmmu_v1_model` | `gpu::gmmu_v1_model` | UNWIRED | 25 | 0% | 0 |
 | `gmmu_v3_model` | `gpu::gmmu_v3_model` | UNWIRED | 29 | 0% | 0 |
@@ -51,7 +51,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 | `panel_edp_psr_model` | `gpu::display::panel_edp_psr_model` | UNWIRED | 41 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | PARTIAL | 19 | 26% | 28 |
 | `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
-| `present_model` | `gpu::display::present_model` | PARTIAL | 45 | 11% | 14 |
+| `present_model` | `gpu::display::present_model` | PARTIAL | 46 | 11% | 14 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
@@ -261,7 +261,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 ## `gate5_rollback_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/gate5_rollback_model.rs` (`gpu::display::gate5_rollback_model`)
-- Public surface: 73 symbols; referenced: 0 (0%)
+- Public surface: 58 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -480,7 +480,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 ## `present_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/present_model.rs` (`gpu::display::present_model`)
-- Public surface: 45 symbols; referenced: 5 (11%)
+- Public surface: 46 symbols; referenced: 5 (11%)
 - Referenced symbols: `InterruptKind`, `PresentError`, `Presenter`, `commit_ready`, `query_hw_caps`
 - KMD sites (17):
 
