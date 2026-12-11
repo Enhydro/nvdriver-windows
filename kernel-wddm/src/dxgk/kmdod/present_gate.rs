@@ -21,7 +21,9 @@
 
 use nv_win_core::gpu::display::present_model::{InterruptKind, PresentError, Presenter};
 use nv_win_core::gpu::power_lifecycle_model::{self, LifecycleEvent, LifecycleState};
-use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
+use nv_win_core::hw_gate::{
+    evaluate_gate, evaluate_gate6, DenyReason, Gate6Inputs, Gate6Stage, GateDecision, GateInputs,
+};
 
 /// VidPn target this driver reports (`kmdod::vsync::TARGET_ID`,
 /// child UID `0x100`).
@@ -44,6 +46,11 @@ pub struct PresentGate {
     /// Last model-vs-legacy scanline agreement (0/1, 2 = unknown).
     /// Feeds transition-only `ScanDiv` logging in `DxgkDdiGetScanLine`.
     last_scan_eq: u8,
+    /// Gate-6 permit state (T-a): authorized stage code (0 = none) and the
+    /// epoch it was granted in, vs the adapter-lifetime current epoch.
+    authorized_stage: u8,
+    permit_epoch: u32,
+    current_epoch: u32,
 }
 
 impl PresentGate {
@@ -58,6 +65,9 @@ impl PresentGate {
             last_present_sig: u64::MAX,
             present_calls: 0,
             last_scan_eq: 2,
+            authorized_stage: 0,
+            permit_epoch: 0,
+            current_epoch: 0,
         }
     }
 
@@ -106,6 +116,42 @@ impl PresentGate {
             self.last_gate_sig = sig;
         }
         (decision, reason, u64::from(self.hw_kicks), changed)
+    }
+
+    /// Record a gate-6 authorization for `stage` in the current epoch.
+    /// Persistence of the authorization itself is KMD-owned (gate 6);
+    /// until that lands no caller invokes this, and the permit state
+    /// stays at its deny-by-default init (authorized = none).
+    pub fn note_gate6_authorized(&mut self, stage: Gate6Stage) {
+        self.authorized_stage = stage.code();
+        self.permit_epoch = self.current_epoch;
+    }
+
+    /// Clear every gate-6 permit and advance the epoch so any previously
+    /// noted authorization is stale. Called on stop/TDR/surprise.
+    fn clear_gate6_permits(&mut self) {
+        self.authorized_stage = 0;
+        self.current_epoch = self.current_epoch.saturating_add(1);
+        self.permit_epoch = self.current_epoch;
+    }
+
+    /// Consult the single gate-6 predicate for a hardware-touching seat.
+    /// Opt-in persistence is not wired yet, so this denies by default
+    /// today (same posture as `gate_inputs`); the stored stage/epoch are
+    /// forwarded so the exact-match + epoch rules are exercised as soon
+    /// as persistence lands. Pure: no I/O, no allocation, any IRQL the
+    /// caller already holds (callers hold `state_lock`).
+    pub fn consult_gate6(&self, requested: Gate6Stage) -> GateDecision {
+        evaluate_gate6(&Gate6Inputs {
+            opt_in_present: false,
+            lock_clear: true,
+            previous_boot_abrupt: false,
+            crash_acknowledged: false,
+            authorized_stage: self.authorized_stage,
+            permit_epoch: self.permit_epoch,
+            current_epoch: self.current_epoch,
+            requested_stage: requested,
+        })
     }
 
     /// Model admission for a Present call. Log-only design: without a
@@ -264,6 +310,7 @@ impl PresentGate {
     /// Stop-device sequencing. Runs the model teardown plan for the log,
     /// then the caller runs the real teardown, then `reset_for_restart`.
     pub fn note_stop(&mut self) -> (u64, u64, u64) {
+        self.clear_gate6_permits();
         let from = Self::state_code(self.lifecycle);
         match power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::StopDevice) {
             Ok((to, plan)) => {
@@ -277,6 +324,7 @@ impl PresentGate {
     /// Surprise-removal sequencing. The emitted plan must contain zero
     /// GPU-touching steps (invariant); the count is logged as proof.
     pub fn note_surprise(&mut self) -> (u64, u64) {
+        self.clear_gate6_permits();
         match power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::SurpriseRemoval) {
             Ok((to, plan)) => {
                 self.lifecycle = to;
@@ -288,6 +336,7 @@ impl PresentGate {
 
     /// TDR reset/restart sequencing. Returns `(to_state, plan_len)`.
     pub fn note_tdr(&mut self, reset: bool) -> (u64, u64) {
+        self.clear_gate6_permits();
         let event = if reset {
             LifecycleEvent::TdrReset
         } else {

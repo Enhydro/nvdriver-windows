@@ -14,6 +14,7 @@ use crate::nt::{
 use crate::pci::MappedBar0;
 use core::mem::size_of;
 use core::ptr;
+use nv_win_abi::le::{i32_at, u32_at};
 use nv_win_abi::wddm::PciResourceBar;
 use nv_win_abi::NvStatus;
 use nv_win_core::gpu::chip_arch::ArchFamily;
@@ -2045,11 +2046,7 @@ impl GspRuntimeSession {
                     if plen < RM_CONTROL_HEADER_BYTES || pstart + plen > self.scratch.len() {
                         return Err(NvStatus::INVALID_DATA);
                     }
-                    let rep_psize = u32::from_le_bytes(
-                        self.scratch[pstart + 0x10..pstart + 0x14]
-                            .try_into()
-                            .unwrap(),
-                    ) as usize;
+                    let rep_psize = u32_at(&self.scratch, pstart + 0x10).unwrap_or(0) as usize;
                     expected_total = RM_CONTROL_HEADER_BYTES
                         .checked_add(rep_psize)
                         .ok_or(NvStatus::INVALID_DATA)?;
@@ -2244,11 +2241,7 @@ impl GspRuntimeSession {
                     if plen >= FREE_PAYLOAD_BYTES
                         && pstart + FREE_PAYLOAD_BYTES <= self.scratch.len()
                     {
-                        let st = u32::from_le_bytes(
-                            self.scratch[pstart + 0x0c..pstart + 0x10]
-                                .try_into()
-                                .unwrap(),
-                        );
+                        let st = u32_at(&self.scratch, pstart + 0x0c).unwrap_or(0);
                         return Ok(NvStatus(st));
                     }
                     return Ok(NvStatus::OK);
@@ -2293,7 +2286,7 @@ impl GspRuntimeSession {
         buf[0..4].copy_from_slice(&0x3u32.to_le_bytes());
         match self.forward_rm_control_live(bar0, THERM_POLICY_STATUS_CMD, buf) {
             Ok(NvStatus::OK) => {
-                let t_limit_24_8 = i32::from_le_bytes(buf[0x2e0..0x2e4].try_into().unwrap());
+                let t_limit_24_8 = i32_at(buf, 0x2e0).unwrap_or(0);
                 if t_limit_24_8 <= 0 || t_limit_24_8 > 100 * 256 {
                     return None;
                 }
@@ -2319,11 +2312,7 @@ impl GspRuntimeSession {
                     let pstart = MSG_ELEM_HDR_620_NO_ENC + RPC_HEADER_BYTES;
                     let rd = |off: usize| -> u32 {
                         if plen >= off + 4 && pstart + off + 4 <= self.scratch.len() {
-                            u32::from_le_bytes(
-                                self.scratch[pstart + off..pstart + off + 4]
-                                    .try_into()
-                                    .unwrap(),
-                            )
+                            u32_at(&self.scratch, pstart + off).unwrap_or(0)
                         } else {
                             0
                         }
@@ -2440,27 +2429,10 @@ impl GspRuntimeSession {
                                         && st == NvStatus::OK
                                         && params.len() >= 12
                                     {
-                                        let cnt =
-                                            u32::from_le_bytes(params[0..4].try_into().unwrap())
-                                                as usize;
-                                        let max_items = (params.len() - 4) / 8;
-                                        for i in 0..cnt.min(max_items) {
-                                            let base = 4 + i * 8;
-                                            let idx = u32::from_le_bytes(
-                                                params[base..base + 4].try_into().unwrap(),
-                                            );
-                                            let val = u32::from_le_bytes(
-                                                params[base + 4..base + 8].try_into().unwrap(),
-                                            );
-                                            if idx == 0x0d && val == 0 {
-                                                params[base + 4..base + 8]
-                                                    .copy_from_slice(&0x0001_0000u32.to_le_bytes());
-                                            } else if idx == 0x0f && val == 0 {
-                                                let pci_bus = (rm_server.gpu_id() >> 8) & 0xff;
-                                                params[base + 4..base + 8]
-                                                    .copy_from_slice(&pci_bus.to_le_bytes());
-                                            }
-                                        }
+                                        let pci_bus = (rm_server.gpu_id() >> 8) & 0xff;
+                                        nv_win_abi::escape_params::patch_bus_get_info_v2(
+                                            params, pci_bus,
+                                        );
                                     }
                                     ch.status = st.0;
                                     let _ = ch.encode(&mut payload[..RmControlInlineHeader::SIZE]);

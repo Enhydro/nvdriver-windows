@@ -571,10 +571,16 @@ def decode_gate_evidence(
             "control-interrupt enable, vsync, or DMA completion")
 
     if gate_first is not None and selected is not None:
-        digit = int(gate_first) if gate_first.isdigit() else None
-        if digit is not None and digit != selected:
+        # ASCII digits only: str.isdigit() also accepts Unicode digits
+        # (e.g. '²') that int() rejects -- never crash on hostile input.
+        if gate_first.isascii() and gate_first.isdigit():
+            digit = int(gate_first)
+            if digit != selected:
+                hard_stops.append(
+                    f"gate file digit {digit} != klog EvoGate a={selected}")
+        else:
             hard_stops.append(
-                f"gate file digit {digit} != klog EvoGate a={selected}")
+                f"gate file unreadable token {gate_first!r} (fail closed)")
 
     extra: List[str] = []
     if selected == 4 and expect == "4a":

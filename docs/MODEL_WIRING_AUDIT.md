@@ -44,7 +44,7 @@ Totals: 54 models — WIRED 2, PARTIAL 17, UNWIRED 35.
 | `gmmu_v3_model` | `gpu::gmmu_v3_model` | UNWIRED | 31 | 0% | 0 |
 | `hdmi_audio_model` | `gpu::display::hdmi_audio_model` | UNWIRED | 47 | 0% | 0 |
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 78 | 42% | 42 |
-| `hw_gate` | `hw_gate` | WIRED | 9 | 78% | 35 |
+| `hw_gate` | `hw_gate` | WIRED | 12 | 83% | 40 |
 | `hw_queue_model` | `gpu::hw_queue_model` | UNWIRED | 63 | 0% | 0 |
 | `irq_demux_model` | `gpu::irq_demux_model` | UNWIRED | 105 | 0% | 0 |
 | `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
@@ -378,27 +378,35 @@ Totals: 54 models — WIRED 2, PARTIAL 17, UNWIRED 35.
 ## `hw_gate` — WIRED
 
 - Source: `src/nvidia/src/hw_gate.rs` (`hw_gate`)
-- Public surface: 9 symbols; referenced: 7 (78%)
-- Referenced symbols: `DenyReason`, `Gate5Inputs`, `Gate5Stage`, `GateDecision`, `GateInputs`, `evaluate_gate`, `evaluate_gate5`
-- KMD sites (45):
+- Public surface: 12 symbols; referenced: 10 (83%)
+- Referenced symbols: `DenyReason`, `Gate5Inputs`, `Gate5Stage`, `Gate6Inputs`, `Gate6Stage`, `GateDecision`, `GateInputs`, `evaluate_gate`, `evaluate_gate5`, `evaluate_gate6`
+- KMD sites (53):
 
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:24` [import] `DenyReason`: `use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:24` [import] `GateDecision`: `use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:24` [import] `GateInputs`: `use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:24` [import] `evaluate_gate`: `use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:76` [reference] `GateInputs`: `fn gate_inputs(&self) -> GateInputs {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:77` [reference] `GateInputs`: `GateInputs {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:86` [reference] `GateDecision`: `fn gate_code(decision: &GateDecision) -> (u64, u64) {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:88` [reference] `GateDecision`: `GateDecision::Allow => (0, 0),`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:89` [reference] `DenyReason`: `GateDecision::Deny(DenyReason::NoOptIn) => (1, 1),`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:89` [reference] `GateDecision`: `GateDecision::Deny(DenyReason::NoOptIn) => (1, 1),`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:90` [reference] `DenyReason`: `GateDecision::Deny(DenyReason::NeedAckCrash) => (1, 2),`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:90` [reference] `GateDecision`: `GateDecision::Deny(DenyReason::NeedAckCrash) => (1, 2),`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:91` [reference] `DenyReason`: `GateDecision::Deny(DenyReason::OutOfOrder) => (1, 3),`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:91` [reference] `GateDecision`: `GateDecision::Deny(DenyReason::OutOfOrder) => (1, 3),`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:92` [reference] `DenyReason`: `GateDecision::Deny(DenyReason::CounterSaturated) => (1, 4),`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:92` [reference] `GateDecision`: `GateDecision::Deny(DenyReason::CounterSaturated) => (1, 4),`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:100` [reference] `evaluate_gate`: `let result = evaluate_gate(&self.gate_inputs());`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:24` [import] `DenyReason`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:24` [import] `Gate6Inputs`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:24` [import] `Gate6Stage`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:24` [import] `GateDecision`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:24` [import] `GateInputs`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:24` [import] `evaluate_gate`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:24` [import] `evaluate_gate6`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:86` [reference] `GateInputs`: `fn gate_inputs(&self) -> GateInputs {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:87` [reference] `GateInputs`: `GateInputs {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:96` [reference] `GateDecision`: `fn gate_code(decision: &GateDecision) -> (u64, u64) {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:98` [reference] `GateDecision`: `GateDecision::Allow => (0, 0),`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:99` [reference] `DenyReason`: `GateDecision::Deny(DenyReason::NoOptIn) => (1, 1),`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:99` [reference] `GateDecision`: `GateDecision::Deny(DenyReason::NoOptIn) => (1, 1),`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:100` [reference] `DenyReason`: `GateDecision::Deny(DenyReason::NeedAckCrash) => (1, 2),`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:100` [reference] `GateDecision`: `GateDecision::Deny(DenyReason::NeedAckCrash) => (1, 2),`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:101` [reference] `DenyReason`: `GateDecision::Deny(DenyReason::OutOfOrder) => (1, 3),`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:101` [reference] `GateDecision`: `GateDecision::Deny(DenyReason::OutOfOrder) => (1, 3),`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:102` [reference] `DenyReason`: `GateDecision::Deny(DenyReason::CounterSaturated) => (1, 4),`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:102` [reference] `GateDecision`: `GateDecision::Deny(DenyReason::CounterSaturated) => (1, 4),`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:110` [reference] `evaluate_gate`: `let result = evaluate_gate(&self.gate_inputs());`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:125` [reference] `Gate6Stage`: `pub fn note_gate6_authorized(&mut self, stage: Gate6Stage) {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:144` [reference] `Gate6Stage`: `pub fn consult_gate6(&self, requested: Gate6Stage) -> GateDecision {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:144` [reference] `GateDecision`: `pub fn consult_gate6(&self, requested: Gate6Stage) -> GateDecision {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:145` [reference] `Gate6Inputs`: `evaluate_gate6(&Gate6Inputs {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:145` [reference] `evaluate_gate6`: `evaluate_gate6(&Gate6Inputs {`
   - `kernel-wddm/src/gsp_session/ampere.rs:25` [import] `Gate5Inputs`: `use nv_win_core::hw_gate::{`
   - `kernel-wddm/src/gsp_session/ampere.rs:25` [import] `Gate5Stage`: `use nv_win_core::hw_gate::{`
   - `kernel-wddm/src/gsp_session/ampere.rs:25` [import] `GateDecision`: `use nv_win_core::hw_gate::{`
@@ -511,34 +519,34 @@ Totals: 54 models — WIRED 2, PARTIAL 17, UNWIRED 35.
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:23` [import] `LifecycleEvent`: `use nv_win_core::gpu::power_lifecycle_model::{self, LifecycleEvent, LifecycleState};`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:23` [import] `LifecycleState`: `use nv_win_core::gpu::power_lifecycle_model::{self, LifecycleEvent, LifecycleState};`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:23` [import]: `use nv_win_core::gpu::power_lifecycle_model::{self, LifecycleEvent, LifecycleState};`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:39` [reference] `LifecycleState`: `lifecycle: LifecycleState,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:55` [reference] `LifecycleState`: `lifecycle: LifecycleState::RunningD0,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:123` [call] `submissions_allowed`: `let allowed = nv_win_core::gpu::power_lifecycle_model::submissions_allowed(self.lifecycle);`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:192` [call] `submissions_allowed`: `u64::from(nv_win_core::gpu::power_lifecycle_model::submissions_allowed(self.lifecycle)),`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:230` [reference] `LifecycleEvent`: `1 => LifecycleEvent::SetPowerD0,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:231` [reference] `LifecycleEvent`: `4 => LifecycleEvent::SetPowerD3,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:235` [call] `transition`: `let (mid, mut plan) = match power_lifecycle_model::transition(self.lifecycle, event) {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:242` [call] `transition`: `let to = match power_lifecycle_model::transition(mid, LifecycleEvent::PowerComplete) {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:242` [reference] `LifecycleEvent`: `let to = match power_lifecycle_model::transition(mid, LifecycleEvent::PowerComplete) {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:268` [call] `transition`: `match power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::StopDevice) {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:268` [reference] `LifecycleEvent`: `match power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::StopDevice) {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:280` [call] `transition`: `match power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::SurpriseRemoval) {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:280` [reference] `LifecycleEvent`: `match power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::SurpriseRemoval) {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:292` [reference] `LifecycleEvent`: `LifecycleEvent::TdrReset`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:294` [reference] `LifecycleEvent`: `LifecycleEvent::TdrRestart`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:296` [call] `transition`: `match power_lifecycle_model::transition(self.lifecycle, event) {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:306` [reference] `LifecyclePlan`: `fn gpu_steps(plan: &power_lifecycle_model::LifecyclePlan) -> u64 {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:321` [reference] `LifecycleState`: `const fn state_code(state: power_lifecycle_model::LifecycleState) -> u64 {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:323` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::Uninitialized => 0,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:324` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::Starting => 1,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:325` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::RunningD0 => 2,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:326` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::TransitioningD3 => 3,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:327` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::SleepingD3 => 4,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:328` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::ResumingD0 => 5,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:329` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::Stopping => 6,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:330` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::Stopped => 7,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:331` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::SurpriseRemoved => 8,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:332` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::TdrResetting => 9,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:41` [reference] `LifecycleState`: `lifecycle: LifecycleState,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:62` [reference] `LifecycleState`: `lifecycle: LifecycleState::RunningD0,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:169` [call] `submissions_allowed`: `let allowed = nv_win_core::gpu::power_lifecycle_model::submissions_allowed(self.lifecycle);`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:238` [call] `submissions_allowed`: `u64::from(nv_win_core::gpu::power_lifecycle_model::submissions_allowed(self.lifecycle)),`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:276` [reference] `LifecycleEvent`: `1 => LifecycleEvent::SetPowerD0,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:277` [reference] `LifecycleEvent`: `4 => LifecycleEvent::SetPowerD3,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:281` [call] `transition`: `let (mid, mut plan) = match power_lifecycle_model::transition(self.lifecycle, event) {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:288` [call] `transition`: `let to = match power_lifecycle_model::transition(mid, LifecycleEvent::PowerComplete) {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:288` [reference] `LifecycleEvent`: `let to = match power_lifecycle_model::transition(mid, LifecycleEvent::PowerComplete) {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:315` [call] `transition`: `match power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::StopDevice) {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:315` [reference] `LifecycleEvent`: `match power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::StopDevice) {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:328` [call] `transition`: `match power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::SurpriseRemoval) {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:328` [reference] `LifecycleEvent`: `match power_lifecycle_model::transition(self.lifecycle, LifecycleEvent::SurpriseRemoval) {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:341` [reference] `LifecycleEvent`: `LifecycleEvent::TdrReset`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:343` [reference] `LifecycleEvent`: `LifecycleEvent::TdrRestart`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:345` [call] `transition`: `match power_lifecycle_model::transition(self.lifecycle, event) {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:355` [reference] `LifecyclePlan`: `fn gpu_steps(plan: &power_lifecycle_model::LifecyclePlan) -> u64 {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:370` [reference] `LifecycleState`: `const fn state_code(state: power_lifecycle_model::LifecycleState) -> u64 {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:372` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::Uninitialized => 0,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:373` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::Starting => 1,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:374` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::RunningD0 => 2,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:375` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::TransitioningD3 => 3,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:376` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::SleepingD3 => 4,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:377` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::ResumingD0 => 5,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:378` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::Stopping => 6,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:379` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::Stopped => 7,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:380` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::SurpriseRemoved => 8,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:381` [call] `LifecycleState`: `power_lifecycle_model::LifecycleState::TdrResetting => 9,`
 
 ## `pre_gsp_exec_model` — UNWIRED
 
@@ -558,19 +566,19 @@ Totals: 54 models — WIRED 2, PARTIAL 17, UNWIRED 35.
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `InterruptKind`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `PresentError`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `Presenter`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:38` [reference] `Presenter`: `presenter: Presenter,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:54` [reference] `Presenter`: `presenter: Presenter::new(TARGET_ID, FW_HTOTAL, FW_VTOTAL, FW_VACTIVE),`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:149` [reference] `PresentError`: `Err(PresentError::BadSource)`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:168` [call] `commit_ready`: `nv_win_core::gpu::display::present_model::commit_ready(&self.presenter.sources, affected)`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:178` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, enable);`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:183` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::DisplayOnlyVsync, enable);`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:339` [reference] `PresentError`: `const fn present_err_code(result: &Result<(), PresentError>) -> u64 {`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:342` [reference] `PresentError`: `Err(PresentError::QueueFull) => 1,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:343` [reference] `PresentError`: `Err(PresentError::NullAddress) => 2,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:344` [reference] `PresentError`: `Err(PresentError::BadPitch) => 3,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:345` [reference] `PresentError`: `Err(PresentError::OverlayUnsupported) => 4,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:346` [reference] `PresentError`: `Err(PresentError::NotVisible) => 5,`
-  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:347` [reference] `PresentError`: `Err(PresentError::BadSource) => 6,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:40` [reference] `Presenter`: `presenter: Presenter,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:61` [reference] `Presenter`: `presenter: Presenter::new(TARGET_ID, FW_HTOTAL, FW_VTOTAL, FW_VACTIVE),`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:195` [reference] `PresentError`: `Err(PresentError::BadSource)`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:214` [call] `commit_ready`: `nv_win_core::gpu::display::present_model::commit_ready(&self.presenter.sources, affected)`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:224` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, enable);`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:229` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::DisplayOnlyVsync, enable);`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:388` [reference] `PresentError`: `const fn present_err_code(result: &Result<(), PresentError>) -> u64 {`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:391` [reference] `PresentError`: `Err(PresentError::QueueFull) => 1,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:392` [reference] `PresentError`: `Err(PresentError::NullAddress) => 2,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:393` [reference] `PresentError`: `Err(PresentError::BadPitch) => 3,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:394` [reference] `PresentError`: `Err(PresentError::OverlayUnsupported) => 4,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:395` [reference] `PresentError`: `Err(PresentError::NotVisible) => 5,`
+  - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:396` [reference] `PresentError`: `Err(PresentError::BadSource) => 6,`
 
 ## `rtd3_pm` — UNWIRED
 

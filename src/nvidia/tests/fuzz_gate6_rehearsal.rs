@@ -1,0 +1,185 @@
+//! Deterministic fuzz for `gate6_rehearsal` (G6-7). Evidence `[V]`
+//! offline only: fixed xorshift seed, public APIs only.
+
+use nv_win_core::gpu::display::gate6_rehearsal::{
+    Gate6Rehearsal, LocalFlipChainAdapter, RehearsalOutcome, RehearsalPlatform, ScriptStep,
+    PANEL_DISPLAY_ID,
+};
+use nv_win_core::gpu::vidmm_model::{SegmentConfig, SegmentKind};
+
+struct XorShift(u64);
+impl XorShift {
+    fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next_u64() % bound as u64) as usize
+    }
+    fn boolean(&mut self) -> bool {
+        self.next_u64() & 1 == 1
+    }
+}
+
+struct FakePlatform {
+    channels: u32,
+    mapped: bool,
+}
+impl RehearsalPlatform for FakePlatform {
+    fn map_surface(
+        &mut self,
+        _va: u64,
+        _pa: u64,
+        _size: u64,
+    ) -> Result<(), nv_win_core::gpu::display::gate6_rehearsal::PlatformError> {
+        self.mapped = true;
+        Ok(())
+    }
+    fn unmap_surface(
+        &mut self,
+        _va: u64,
+        _size: u64,
+    ) -> Result<(), nv_win_core::gpu::display::gate6_rehearsal::PlatformError> {
+        self.mapped = false;
+        Ok(())
+    }
+    fn register_channel(
+        &mut self,
+    ) -> Result<(), nv_win_core::gpu::display::gate6_rehearsal::PlatformError> {
+        self.channels += 1;
+        Ok(())
+    }
+    fn unregister_channel(
+        &mut self,
+    ) -> Result<(), nv_win_core::gpu::display::gate6_rehearsal::PlatformError> {
+        self.channels = self.channels.saturating_sub(1);
+        Ok(())
+    }
+    fn channels_live(&self) -> u32 {
+        self.channels
+    }
+}
+
+fn segments() -> [SegmentConfig; 3] {
+    [
+        SegmentConfig {
+            kind: SegmentKind::Vram,
+            base_pa: 0x10_0000,
+            size_bytes: 16 * 1024 * 1024,
+            page_size_bytes: 4096,
+        },
+        SegmentConfig {
+            kind: SegmentKind::CpuVisibleAperture,
+            base_pa: 0x1000_0000,
+            size_bytes: 16 * 4096,
+            page_size_bytes: 4096,
+        },
+        SegmentConfig {
+            kind: SegmentKind::SystemMemory,
+            base_pa: 0x2000_0000,
+            size_bytes: 16 * 1024 * 1024,
+            page_size_bytes: 4096,
+        },
+    ]
+}
+
+fn boot() -> Gate6Rehearsal<FakePlatform, LocalFlipChainAdapter> {
+    Gate6Rehearsal::boot(
+        FakePlatform {
+            channels: 0,
+            mapped: false,
+        },
+        LocalFlipChainAdapter::new(PANEL_DISPLAY_ID, 0, 2200, 1125, 1080),
+        segments(),
+        0x1_0000_0000,
+        0,
+        7680,
+        1920,
+        1080,
+        8294400,
+    )
+    .unwrap()
+}
+
+#[test]
+fn fuzz_random_scripts_hold_exactly_once_and_leak_invariants() {
+    let mut rng = XorShift::new(0x6A17_E000);
+    let mut completed_runs = 0u32;
+    let mut hangs = 0u32;
+    for _ in 0..1500 {
+        // Random script over a small step alphabet.
+        let mut script: Vec<ScriptStep> = Vec::new();
+        let mut next_id = 1u64;
+        let steps = rng.below(10);
+        for _ in 0..steps {
+            match rng.below(6) {
+                0 => {
+                    script.push(ScriptStep::Present {
+                        present_id: next_id,
+                    });
+                    next_id += 1;
+                }
+                1 => script.push(ScriptStep::Vblank),
+                2 => script.push(ScriptStep::WaitToken),
+                3 => script.push(if rng.boolean() {
+                    ScriptStep::Disable
+                } else {
+                    ScriptStep::Enable
+                }),
+                4 => script.push(ScriptStep::ModeChange {
+                    htotal: 1650,
+                    vtotal: 750,
+                    vactive: 720,
+                }),
+                _ => script.push(ScriptStep::Vblank),
+            }
+        }
+        script.push(ScriptStep::Teardown);
+        let mut r = boot();
+        let rep = r.run_script(&script);
+        let rep2 = {
+            let mut r2 = boot();
+            r2.run_script(&script)
+        };
+        assert_eq!(rep, rep2, "non-deterministic for script {script:?}");
+        // Exactly-once: completions never exceed submissions, and a
+        // completed token is never outstanding.
+        assert!(
+            rep.flips_completed <= rep.flips_submitted,
+            "script {script:?}"
+        );
+        if rep.outstanding_token.is_some() {
+            assert_eq!(
+                rep.flips_completed + 1,
+                rep.flips_submitted,
+                "script {script:?}"
+            );
+        }
+        match rep.outcome {
+            RehearsalOutcome::Complete => {
+                completed_runs += 1;
+                // A script that never waits may end with a token still
+                // outstanding (no Hang verdict was reached); teardown
+                // still ran and released the backing store.
+                let _ = rep.outstanding_token;
+                assert!(!rep.backing_held, "script {script:?}");
+                assert_eq!(rep.channels_live_end, 0);
+                assert!(!rep.vram_alloc_live_end);
+            }
+            RehearsalOutcome::Hang { token } => {
+                hangs += 1;
+                assert_eq!(rep.outstanding_token, Some(token));
+            }
+            RehearsalOutcome::Failed { .. } => {}
+        }
+    }
+    assert!(completed_runs > 0, "fuzz never completed");
+    assert!(hangs > 0, "fuzz never reproduced the hang");
+}
