@@ -253,6 +253,162 @@ def _print_text_report(report: Dict[str, object]) -> None:
         print(f"  - {violation}")
 
 
+DEFAULT_PLANNED_DOCS = [
+    "docs/VIDPN_STUB_FIXES.md",
+    "docs/MONITOR_DISCOVERY_REA.md",
+]
+_RECORD_LITERAL_DOC_RE = re.compile(
+    # Diff-added (`+`) continuation lines in doc hunks put a `+` marker
+    # at each line start, including inside a multi-line call.
+    r"\bklog::(record_u64x2|record_str|record)\s*\((?:\s|//[^\n]*\n|\+)*b\"([^\"]*)\""
+)
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_INLINE_SPAN_RE = re.compile(r"(`+)(.+?)\1")
+_TAG_TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{2,11}$")
+_CALL_SPAN_RE = re.compile(r"^([A-Z][A-Za-z0-9]{2,11})\(.*\)$", re.DOTALL)
+
+
+def _strip_fenced_lines(text: str) -> str:
+    out: List[str] = []
+    in_fence = False
+    fence_char = ""
+    for line in text.splitlines():
+        fence = _FENCE_RE.match(line)
+        if fence and (not in_fence or fence.group(1)[0] == fence_char):
+            in_fence = not in_fence
+            fence_char = fence.group(1)[0] if in_fence else ""
+            out.append("")
+            continue
+        out.append("" if in_fence else line)
+    return "\n".join(out)
+
+
+def find_planned_tags(
+    doc_texts: Dict[str, str], source_tags: set
+) -> List[Dict[str, object]]:
+    """Proposed-tag candidates from planning docs, classified vs source.
+
+    Signals (any one nominates a candidate):
+    - a `klog::record*(b"<Tag>", ...)` literal on a diff-added (`+`)
+      line, or outside fenced blocks (context/removed diff lines
+      showing existing logging are not proposals);
+    - a call-like inline span `Tag(args)` outside fences whose tag
+      is not already a source tag (mentions of existing tags in
+      call form are documentation, not proposals);
+    - a whole-span tag token on a line containing "proposed"
+      (these may collide with source tags — that is detected).
+    A second cross-doc pass then adds any other doc that mentions a
+    candidate as a whole span, so duplicates across docs are
+    reported without harvesting every mentioned identifier.
+    """
+    candidates: Dict[str, Dict[str, object]] = {}
+
+    def add(tag: str, doc: str, via: str) -> None:
+        if not _TAG_TOKEN_RE.match(tag):
+            return
+        entry = candidates.setdefault(tag, {"docs": [], "via": set()})
+        if doc not in entry["docs"]:
+            entry["docs"].append(doc)
+        entry["via"].add(via)
+
+    for doc_rel in doc_texts:
+        text = doc_texts[doc_rel]
+        raw_lines = text.splitlines()
+        fenced = set()
+        in_fence = False
+        fence_char = ""
+        for idx, raw_line in enumerate(raw_lines):
+            fence = _FENCE_RE.match(raw_line)
+            if fence and (not in_fence or fence.group(1)[0] == fence_char):
+                in_fence = not in_fence
+                fence_char = fence.group(1)[0] if in_fence else ""
+                fenced.add(idx)
+            elif in_fence:
+                fenced.add(idx)
+        for match in _RECORD_LITERAL_DOC_RE.finditer(text):
+            match_line = text.count("\n", 0, match.start())
+            is_added_line = raw_lines[match_line].lstrip().startswith("+")
+            if is_added_line or match_line not in fenced:
+                add(match.group(2), doc_rel, "record_call")
+        for line in _strip_fenced_lines(text).splitlines():
+            is_proposed = "proposed" in line.lower()
+            for span_match in _INLINE_SPAN_RE.finditer(line):
+                span = span_match.group(2).strip()
+                call = _CALL_SPAN_RE.match(span)
+                if call:
+                    if call.group(1) not in source_tags:
+                        add(call.group(1), doc_rel, "call_span")
+                    continue
+                if is_proposed and _TAG_TOKEN_RE.match(span):
+                    add(span, doc_rel, "proposed_line")
+
+    # Cross-doc pass: a candidate proposed in one doc and merely
+    # mentioned as a whole span in another still counts for that doc.
+    for doc_rel, text in doc_texts.items():
+        stripped = _strip_fenced_lines(text)
+        for span_match in _INLINE_SPAN_RE.finditer(stripped):
+            span = span_match.group(2).strip()
+            if span in candidates:
+                add(span, doc_rel, "cross_doc_mention")
+
+    planned: List[Dict[str, object]] = []
+    for tag in sorted(candidates):
+        docs = candidates[tag]["docs"]
+        case_conflict = sorted(
+            t for t in source_tags if t.lower() == tag.lower() and t != tag
+        )
+        planned.append(
+            {
+                "tag": tag,
+                "docs": docs,
+                "first_doc": docs[0] if docs else None,
+                "duplicate_across_docs": len(docs) > 1,
+                "collides_with_source": tag in source_tags,
+                "case_conflict": case_conflict,
+            }
+        )
+    return planned
+
+
+def audit_planned_tags(root: Optional[Path] = None, doc_paths=None) -> Dict[str, object]:
+    """Planned-tag collision report for a tree's planning docs."""
+    scan_root = Path(root) if root is not None else REPO_ROOT
+    source_report = audit_klog_tags(scan_root)
+    source_tags = set(source_report["tags"].keys())
+    if doc_paths is None:
+        doc_paths = [
+            scan_root / rel
+            for rel in DEFAULT_PLANNED_DOCS
+            if (scan_root / rel).is_file()
+        ]
+    paths = [Path(p) for p in doc_paths]
+    doc_texts: Dict[str, str] = {}
+    for path in paths:
+        rel = (
+            path.resolve().relative_to(scan_root.resolve()).as_posix()
+            if path.is_absolute()
+            else path.as_posix()
+        )
+        doc_texts[rel] = path.read_text(encoding="utf-8-sig", errors="replace")
+    planned = find_planned_tags(doc_texts, source_tags)
+    collisions = [p for p in planned if p["collides_with_source"]]
+    return {"ok": not collisions, "planned": planned, "collisions": collisions}
+
+
+def _print_planned_report(report: Dict[str, object]) -> None:
+    status = "PASS" if report["ok"] else "FAIL"
+    print(
+        f"[{status}] planned klog tags: {len(report['planned'])} "
+        f"collisions={len(report['collisions'])}"
+    )
+    for entry in report["planned"]:
+        print(
+            f"  {entry['tag']} docs={','.join(entry['docs'])} "
+            f"collides_with_source={entry['collides_with_source']} "
+            f"case_conflict={entry['case_conflict']}"
+        )
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Audit klog tag literals across kernel-wddm sources."
@@ -265,7 +421,46 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="exit 1 when check violations exist")
     parser.add_argument("--strict-length", action="store_true",
                         help="also fail --check on >8-byte tags / 8-byte collisions")
+    parser.add_argument("--planned", action="store_true",
+                        help="report proposed tags from planning docs "
+                             "(default docs plus any --docs extras) and "
+                             "exit 1 only on an exact source-tag collision")
+    parser.add_argument("--docs", nargs="+", action="append", default=None,
+                        metavar="PATH",
+                        help="extra planning-doc path(s) for --planned (repeatable)")
     args = parser.parse_args(argv)
+
+    if args.planned:
+        root_path = Path(args.root) if args.root else REPO_ROOT
+        doc_paths: List[Path] = []
+        seen_paths = set()
+        for rel in DEFAULT_PLANNED_DOCS:
+            candidate = root_path / rel
+            if candidate.is_file() and str(candidate) not in seen_paths:
+                seen_paths.add(str(candidate))
+                doc_paths.append(candidate)
+        for group in args.docs or []:
+            for extra in group:
+                candidate = Path(extra)
+                if not candidate.is_absolute():
+                    candidate = root_path / candidate
+                if str(candidate) not in seen_paths:
+                    seen_paths.add(str(candidate))
+                    doc_paths.append(candidate)
+        missing = [str(p) for p in doc_paths if not p.is_file()]
+        if missing:
+            print(f"error: planned doc(s) not found: {missing}", file=sys.stderr)
+            return 2
+        try:
+            planned_report = audit_planned_tags(root_path, doc_paths)
+        except OSError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(planned_report, indent=2))
+        else:
+            _print_planned_report(planned_report)
+        return 1 if planned_report["collisions"] else 0
 
     report = audit_klog_tags(
         Path(args.root) if args.root else None,
