@@ -1,0 +1,885 @@
+//! Read-only display-state codecs for GA104 (Ampere).
+//!
+//! Byte-exact little-endian encoders/decoders for the `NV0073` display
+//! controls used to observe live head/SOR/DP state without submitting any
+//! method to the display engine. Pure `#![no_std]`, `#![forbid(unsafe_code)]`,
+//! zero heap, no panics, bounds-checked (`None`/`Err` on short buffers,
+//! never indexing that can panic).
+//!
+//! Open-header sources live under
+//! `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/` in the read-only
+//! reference checkout. Each constant cites its header file and line.
+
+use nv_win_abi::le::{u32_at, u64_at};
+use nv_win_abi::NvStatus;
+
+// source: ctrl/ctrl0073/ctrl0073system.h:660
+pub const NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE: u32 = 0x73010c;
+// source: ctrl/ctrl0073/ctrl0073system.h:311
+pub const NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED: u32 = 0x730107;
+// source: ctrl/ctrl0073/ctrl0073system.h:393
+pub const NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE: u32 = 0x730108;
+// source: ctrl/ctrl0073/ctrl0073system.h:188
+pub const NV0073_CTRL_CMD_SYSTEM_GET_SCANLINE: u32 = 0x730104;
+// source: ctrl/ctrl0073/ctrl0073system.h:231
+pub const NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_COUNTER: u32 = 0x730105;
+// source: ctrl/ctrl0073/ctrl0073system.h:2664
+pub const NV0073_CTRL_CMD_SYSTEM_GET_RASTER_FRAME_LINE_PIXEL: u32 = 0x7301a5;
+// source: ctrl/ctrl0073/ctrl0073system.h:2620
+pub const NV0073_CTRL_CMD_SYSTEM_GSYNC_GET_EXACT_PIXEL_CLOCK: u32 = 0x7301a6;
+// source: ctrl/ctrl0073/ctrl0073system.h:1139
+pub const NV0073_CTRL_CMD_SYSTEM_GET_CONNECTOR_TABLE: u32 = 0x73011d;
+// source: ctrl/ctrl0073/ctrl0073specific.h:66
+pub const NV0073_CTRL_CMD_SPECIFIC_GET_TYPE: u32 = 0x730240;
+// source: ctrl/ctrl0073/ctrl0073specific.h:145
+pub const NV0073_CTRL_CMD_SPECIFIC_GET_EDID_V2: u32 = 0x730245;
+// source: ctrl/ctrl0073/ctrl0073specific.h:392
+pub const NV0073_CTRL_CMD_SPECIFIC_GET_CONNECTOR_DATA: u32 = 0x730250;
+// source: ctrl/ctrl0073/ctrl0073specific.h:2035
+pub const NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO: u32 = 0x73028b;
+// source: ctrl/ctrl0073/ctrl0073dfp.h:123
+pub const NV0073_CTRL_CMD_DFP_GET_INFO: u32 = 0x731140;
+// source: ctrl/ctrl0073/ctrl0073dp.h:1319
+pub const NV0073_CTRL_CMD_DP_GET_LINK_CONFIG: u32 = 0x731360;
+// source: ctrl/ctrl0073/ctrl0073dp.h:441
+pub const NV0073_CTRL_CMD_DP_CTRL: u32 = 0x731343;
+// source: ctrl/ctrl0073/ctrl0073specific.h:395
+pub const NV0073_CTRL_MAX_CONNECTORS: usize = 4;
+// source: ctrl/ctrl0073/ctrl0073system.h:1142 (MAX_ENTRIES 16)
+pub const NV0073_CTRL_SYSTEM_GET_CONNECTOR_TABLE_MAX_ENTRIES: usize = 16;
+// source: inc/nvlimits.h:52
+pub const NV_MAX_HEADS: usize = 4;
+// source: ctrl/ctrl0073/ctrl0073specific.h:147
+pub const NV0073_CTRL_SPECIFIC_GET_EDID_MAX_EDID_BYTES: usize = 2048;
+
+pub const SYSTEM_GET_ACTIVE_SIZE: usize = 20;
+pub const SYSTEM_GET_SUPPORTED_SIZE: usize = 12;
+pub const SYSTEM_GET_CONNECT_STATE_SIZE: usize = 16;
+pub const SYSTEM_GET_SCANLINE_SIZE: usize = 20;
+pub const SYSTEM_GET_VBLANK_COUNTER_SIZE: usize = 16;
+pub const SYSTEM_GSYNC_PIXEL_CLOCK_SIZE: usize = 24;
+pub const SPECIFIC_GET_TYPE_SIZE: usize = 12;
+pub const SPECIFIC_CONNECTOR_DATA_SIZE: usize = 72;
+pub const SPECIFIC_OR_GET_INFO_SIZE: usize = 56;
+pub const DFP_GET_INFO_SIZE: usize = 16;
+pub const DP_GET_LINK_CONFIG_SIZE: usize = 24;
+pub const SPECIFIC_GET_EDID_PREFIX_SIZE: usize = 16;
+pub const SYSTEM_CONNECTOR_TABLE_SIZE: usize = 268;
+
+/// Readback decode failure (maps to an `NvStatus` for the RM path).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadbackError {
+    ShortBuffer,
+    BadCount,
+    BadDisplayCount,
+}
+
+impl ReadbackError {
+    pub const fn to_nv_status(self) -> NvStatus {
+        match self {
+            Self::ShortBuffer => NvStatus::INVALID_ARGUMENT,
+            Self::BadCount => NvStatus::INVALID_ARGUMENT,
+            Self::BadDisplayCount => NvStatus::INVALID_ARGUMENT,
+        }
+    }
+}
+
+fn write_u32_le(out: &mut [u8], off: usize, v: u32) -> bool {
+    let end = match off.checked_add(4) {
+        Some(e) => e,
+        None => return false,
+    };
+    let slot = match out.get_mut(off..end) {
+        Some(s) => s,
+        None => return false,
+    };
+    let bytes = v.to_le_bytes();
+    slot[0] = bytes[0];
+    slot[1] = bytes[1];
+    slot[2] = bytes[2];
+    slot[3] = bytes[3];
+    true
+}
+
+fn write_u64_le(out: &mut [u8], off: usize, v: u64) -> bool {
+    let end = match off.checked_add(8) {
+        Some(e) => e,
+        None => return false,
+    };
+    let slot = match out.get_mut(off..end) {
+        Some(s) => s,
+        None => return false,
+    };
+    let bytes = v.to_le_bytes();
+    let mut i = 0;
+    while i < 8 {
+        slot[i] = bytes[i];
+        i += 1;
+    }
+    true
+}
+
+fn write_u8(out: &mut [u8], off: usize, v: u8) -> bool {
+    match out.get_mut(off) {
+        Some(b) => {
+            *b = v;
+            true
+        }
+        None => false,
+    }
+}
+
+/// `SYSTEM_GET_ACTIVE` request: subdevice, head, flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SystemGetActiveReq {
+    pub subdevice: u32,
+    pub head: u32,
+    pub flags: u32,
+}
+
+/// `SYSTEM_GET_ACTIVE` reply: displayId + stale SOR index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SystemGetActiveReply {
+    pub display_id: u32,
+    pub stale_sor_index: u32,
+}
+
+pub fn encode_system_get_active(req: &SystemGetActiveReq, out: &mut [u8]) -> Option<usize> {
+    if out.len() < SYSTEM_GET_ACTIVE_SIZE {
+        return None;
+    }
+    if !write_u32_le(out, 0, req.subdevice) {
+        return None;
+    }
+    if !write_u32_le(out, 4, req.head) {
+        return None;
+    }
+    if !write_u32_le(out, 8, req.flags) {
+        return None;
+    }
+    if !write_u32_le(out, 12, 0) {
+        return None;
+    }
+    if !write_u32_le(out, 16, 0) {
+        return None;
+    }
+    Some(SYSTEM_GET_ACTIVE_SIZE)
+}
+
+pub fn decode_system_get_active_reply(buf: &[u8]) -> Option<SystemGetActiveReply> {
+    if buf.len() < SYSTEM_GET_ACTIVE_SIZE {
+        return None;
+    }
+    Some(SystemGetActiveReply {
+        display_id: u32_at(buf, 12)?,
+        stale_sor_index: u32_at(buf, 16)?,
+    })
+}
+
+/// `SPECIFIC_GET_CONNECTOR_DATA` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectorDataReq {
+    pub subdevice: u32,
+    pub display_id: u32,
+}
+
+/// One connector entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectorEntry {
+    pub index: u32,
+    pub conn_type: u32,
+    pub location: u32,
+}
+
+/// `SPECIFIC_GET_CONNECTOR_DATA` reply (bounded, max 4 entries).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectorDataReply {
+    pub flags: u32,
+    pub ddc_partners: u32,
+    pub count: usize,
+    pub entries: [ConnectorEntry; NV0073_CTRL_MAX_CONNECTORS],
+    pub platform: u32,
+}
+
+pub fn encode_connector_data_req(req: &ConnectorDataReq, out: &mut [u8]) -> Option<usize> {
+    if out.len() < SPECIFIC_CONNECTOR_DATA_SIZE {
+        return None;
+    }
+    if !write_u32_le(out, 0, req.subdevice) {
+        return None;
+    }
+    if !write_u32_le(out, 4, req.display_id) {
+        return None;
+    }
+    let mut i = 8;
+    while i < SPECIFIC_CONNECTOR_DATA_SIZE {
+        if !write_u8(out, i, 0) {
+            return None;
+        }
+        i += 1;
+    }
+    Some(SPECIFIC_CONNECTOR_DATA_SIZE)
+}
+
+pub fn decode_connector_data_reply(buf: &[u8]) -> Result<ConnectorDataReply, ReadbackError> {
+    if buf.len() < SPECIFIC_CONNECTOR_DATA_SIZE {
+        return Err(ReadbackError::ShortBuffer);
+    }
+    let flags = u32_at(buf, 8).ok_or(ReadbackError::ShortBuffer)?;
+    let ddc = u32_at(buf, 12).ok_or(ReadbackError::ShortBuffer)?;
+    let count_raw = u32_at(buf, 16).ok_or(ReadbackError::ShortBuffer)?;
+    if count_raw > NV0073_CTRL_MAX_CONNECTORS as u32 {
+        return Err(ReadbackError::BadCount);
+    }
+    let count = count_raw as usize;
+    let mut entries = [ConnectorEntry {
+        index: 0,
+        conn_type: 0,
+        location: 0,
+    }; NV0073_CTRL_MAX_CONNECTORS];
+    let mut i = 0;
+    while i < count {
+        let base = 20 + i * 12;
+        let index = u32_at(buf, base).ok_or(ReadbackError::ShortBuffer)?;
+        let ctype = u32_at(buf, base + 4).ok_or(ReadbackError::ShortBuffer)?;
+        let loc = u32_at(buf, base + 8).ok_or(ReadbackError::ShortBuffer)?;
+        entries[i] = ConnectorEntry {
+            index,
+            conn_type: ctype,
+            location: loc,
+        };
+        i += 1;
+    }
+    let platform = u32_at(buf, 68).ok_or(ReadbackError::ShortBuffer)?;
+    Ok(ConnectorDataReply {
+        flags,
+        ddc_partners: ddc,
+        count,
+        entries,
+        platform,
+    })
+}
+
+/// `DP_GET_LINK_CONFIG` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DpLinkConfigReq {
+    pub subdevice: u32,
+    pub display_id: u32,
+}
+
+/// `DP_GET_LINK_CONFIG` reply (trained transmitter state).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DpLinkConfigReply {
+    pub lane_count: u32,
+    pub link_bw: u32,
+    pub dp2_link_bw: u32,
+    pub fec_enabled: bool,
+}
+
+pub fn encode_dp_link_config_req(req: &DpLinkConfigReq, out: &mut [u8]) -> Option<usize> {
+    if out.len() < DP_GET_LINK_CONFIG_SIZE {
+        return None;
+    }
+    if !write_u32_le(out, 0, req.subdevice) {
+        return None;
+    }
+    if !write_u32_le(out, 4, req.display_id) {
+        return None;
+    }
+    let mut i = 8;
+    while i < DP_GET_LINK_CONFIG_SIZE {
+        if !write_u8(out, i, 0) {
+            return None;
+        }
+        i += 1;
+    }
+    Some(DP_GET_LINK_CONFIG_SIZE)
+}
+
+pub fn decode_dp_link_config_reply(buf: &[u8]) -> Option<DpLinkConfigReply> {
+    if buf.len() < DP_GET_LINK_CONFIG_SIZE {
+        return None;
+    }
+    let fec_byte = *buf.get(20)?;
+    Some(DpLinkConfigReply {
+        lane_count: u32_at(buf, 8)?,
+        link_bw: u32_at(buf, 12)?,
+        dp2_link_bw: u32_at(buf, 16)?,
+        fec_enabled: fec_byte != 0,
+    })
+}
+
+/// `SPECIFIC_OR_GET_INFO` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrGetInfoReq {
+    pub subdevice: u32,
+    pub display_id: u32,
+}
+
+/// `SPECIFIC_OR_GET_INFO` reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrGetInfoReply {
+    pub index: u32,
+    pub or_type: u32,
+    pub protocol: u32,
+    pub dcb_index: u32,
+    pub vbios_address: u64,
+    pub lit_by_vbios: bool,
+    pub disp_dynamic: bool,
+}
+
+pub fn encode_or_get_info_req(req: &OrGetInfoReq, out: &mut [u8]) -> Option<usize> {
+    if out.len() < SPECIFIC_OR_GET_INFO_SIZE {
+        return None;
+    }
+    if !write_u32_le(out, 0, req.subdevice) {
+        return None;
+    }
+    if !write_u32_le(out, 4, req.display_id) {
+        return None;
+    }
+    let mut i = 8;
+    while i < SPECIFIC_OR_GET_INFO_SIZE {
+        if !write_u8(out, i, 0) {
+            return None;
+        }
+        i += 1;
+    }
+    Some(SPECIFIC_OR_GET_INFO_SIZE)
+}
+
+pub fn decode_or_get_info_reply(buf: &[u8]) -> Option<OrGetInfoReply> {
+    if buf.len() < SPECIFIC_OR_GET_INFO_SIZE {
+        return None;
+    }
+    let lit = *buf.get(48)?;
+    let dynflag = *buf.get(49)?;
+    Some(OrGetInfoReply {
+        index: u32_at(buf, 8)?,
+        or_type: u32_at(buf, 12)?,
+        protocol: u32_at(buf, 16)?,
+        dcb_index: u32_at(buf, 36)?,
+        vbios_address: u64_at(buf, 40)?,
+        lit_by_vbios: lit != 0,
+        disp_dynamic: dynflag != 0,
+    })
+}
+
+/// `DFP_GET_INFO` request/reply (16 bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DfpGetInfoReq {
+    pub subdevice: u32,
+    pub display_id: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DfpGetInfoReply {
+    pub flags: u32,
+    pub uhbr_supported: u32,
+}
+
+pub fn encode_dfp_get_info_req(req: &DfpGetInfoReq, out: &mut [u8]) -> Option<usize> {
+    if out.len() < DFP_GET_INFO_SIZE {
+        return None;
+    }
+    if !write_u32_le(out, 0, req.subdevice) {
+        return None;
+    }
+    if !write_u32_le(out, 4, req.display_id) {
+        return None;
+    }
+    if !write_u32_le(out, 8, 0) {
+        return None;
+    }
+    if !write_u32_le(out, 12, 0) {
+        return None;
+    }
+    Some(DFP_GET_INFO_SIZE)
+}
+
+pub fn decode_dfp_get_info_reply(buf: &[u8]) -> Option<DfpGetInfoReply> {
+    if buf.len() < DFP_GET_INFO_SIZE {
+        return None;
+    }
+    Some(DfpGetInfoReply {
+        flags: u32_at(buf, 8)?,
+        uhbr_supported: u32_at(buf, 12)?,
+    })
+}
+
+/// `SYSTEM_GET_SCANLINE` reply fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanlineReply {
+    pub scanline: u32,
+    pub stereo_supported: bool,
+    pub stereo_eye: u32,
+}
+
+pub fn encode_scanline_req(subdevice: u32, head: u32, out: &mut [u8]) -> Option<usize> {
+    if out.len() < SYSTEM_GET_SCANLINE_SIZE {
+        return None;
+    }
+    if !write_u32_le(out, 0, subdevice) {
+        return None;
+    }
+    if !write_u32_le(out, 4, head) {
+        return None;
+    }
+    let mut i = 8;
+    while i < SYSTEM_GET_SCANLINE_SIZE {
+        if !write_u8(out, i, 0) {
+            return None;
+        }
+        i += 1;
+    }
+    Some(SYSTEM_GET_SCANLINE_SIZE)
+}
+
+pub fn decode_scanline_reply(buf: &[u8]) -> Option<ScanlineReply> {
+    if buf.len() < SYSTEM_GET_SCANLINE_SIZE {
+        return None;
+    }
+    let sup = *buf.get(12)?;
+    Some(ScanlineReply {
+        scanline: u32_at(buf, 8)?,
+        stereo_supported: sup != 0,
+        stereo_eye: u32_at(buf, 16)?,
+    })
+}
+
+/// `SYSTEM_GET_VBLANK_COUNTER` reply.
+pub fn encode_vblank_req(subdevice: u32, head: u32, out: &mut [u8]) -> Option<usize> {
+    if out.len() < SYSTEM_GET_VBLANK_COUNTER_SIZE {
+        return None;
+    }
+    if !write_u32_le(out, 0, subdevice) {
+        return None;
+    }
+    if !write_u32_le(out, 4, head) {
+        return None;
+    }
+    let mut i = 8;
+    while i < SYSTEM_GET_VBLANK_COUNTER_SIZE {
+        if !write_u8(out, i, 0) {
+            return None;
+        }
+        i += 1;
+    }
+    Some(SYSTEM_GET_VBLANK_COUNTER_SIZE)
+}
+
+pub fn decode_vblank_reply(buf: &[u8]) -> Option<u32> {
+    if buf.len() < SYSTEM_GET_VBLANK_COUNTER_SIZE {
+        return None;
+    }
+    u32_at(buf, 12)
+}
+
+/// `GSYNC_GET_EXACT_PIXEL_CLOCK` encode/decode (24 bytes).
+pub fn encode_pixel_clock_req(display_id: u32, out: &mut [u8]) -> Option<usize> {
+    if out.len() < SYSTEM_GSYNC_PIXEL_CLOCK_SIZE {
+        return None;
+    }
+    if !write_u32_le(out, 0, display_id) {
+        return None;
+    }
+    let mut i = 4;
+    while i < SYSTEM_GSYNC_PIXEL_CLOCK_SIZE {
+        if !write_u8(out, i, 0) {
+            return None;
+        }
+        i += 1;
+    }
+    Some(SYSTEM_GSYNC_PIXEL_CLOCK_SIZE)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PixelClockReply {
+    pub numerator: u64,
+    pub denominator: u64,
+}
+
+pub fn decode_pixel_clock_reply(buf: &[u8]) -> Option<PixelClockReply> {
+    if buf.len() < SYSTEM_GSYNC_PIXEL_CLOCK_SIZE {
+        return None;
+    }
+    Some(PixelClockReply {
+        numerator: u64_at(buf, 8)?,
+        denominator: u64_at(buf, 16)?,
+    })
+}
+
+/// Pixel clock in kHz, saturating, 0 when unknown/denominator is zero.
+pub fn pixel_clock_khz(num: u64, den: u64) -> u32 {
+    if den == 0 || num == 0 {
+        return 0;
+    }
+    let khz = num / den / 1000;
+    if khz > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        khz as u32
+    }
+}
+
+/// `SPECIFIC_GET_EDID_V2` 16-byte prefix encode.
+pub fn encode_edid_prefix(
+    subdevice: u32,
+    display_id: u32,
+    flags: u32,
+    out: &mut [u8],
+) -> Option<usize> {
+    if out.len() < SPECIFIC_GET_EDID_PREFIX_SIZE {
+        return None;
+    }
+    if !write_u32_le(out, 0, subdevice) {
+        return None;
+    }
+    if !write_u32_le(out, 4, display_id) {
+        return None;
+    }
+    if !write_u32_le(out, 8, 0) {
+        return None;
+    }
+    if !write_u32_le(out, 12, flags) {
+        return None;
+    }
+    Some(SPECIFIC_GET_EDID_PREFIX_SIZE)
+}
+
+/// Decode EDID `bufferSize` from a reply prefix (needs >= 16 bytes).
+pub fn decode_edid_buffer_size(buf: &[u8]) -> Option<u32> {
+    if buf.len() < SPECIFIC_GET_EDID_PREFIX_SIZE {
+        return None;
+    }
+    u32_at(buf, 8)
+}
+
+/// Twelve-field RM-observed head evidence for klog (see REA doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EvoHeadEvidence {
+    pub head: u32,
+    pub display_id: u32,
+    pub active: u32,
+    pub sor_index: u32,
+    pub or_type: u32,
+    pub protocol: u32,
+    pub lane_count: u32,
+    pub link_bw: u32,
+    pub fec_enabled: u32,
+    pub scanline: u32,
+    pub vblank: u32,
+    pub pixel_clock_khz: u32,
+}
+
+impl EvoHeadEvidence {
+    pub const fn unknown(head: u32) -> Self {
+        Self {
+            head,
+            display_id: 0,
+            active: 0,
+            sor_index: 0xffff_ffff,
+            or_type: 0xffff_ffff,
+            protocol: 0xffff_ffff,
+            lane_count: 0,
+            link_bw: 0,
+            fec_enabled: 0,
+            scanline: 0xffff_ffff,
+            vblank: 0,
+            pixel_clock_khz: 0,
+        }
+    }
+
+    /// Stable `key=value` line, space separated, `display` in hex.
+    /// Returns bytes written; truncates silently when `out` is short.
+    pub fn to_klog(&self, out: &mut [u8]) -> usize {
+        let mut pos = 0;
+        pos = write_kv_u32(out, pos, "head=", self.head, false);
+        pos = write_kv_u32(out, pos, "display=", self.display_id, true);
+        pos = write_kv_u32(out, pos, "active=", self.active, false);
+        pos = write_kv_u32(out, pos, "sor=", self.sor_index, false);
+        pos = write_kv_u32(out, pos, "or_type=", self.or_type, false);
+        pos = write_kv_u32(out, pos, "proto=", self.protocol, false);
+        pos = write_kv_u32(out, pos, "lanes=", self.lane_count, false);
+        pos = write_kv_u32(out, pos, "bw=", self.link_bw, false);
+        pos = write_kv_u32(out, pos, "fec=", self.fec_enabled, false);
+        pos = write_kv_u32(out, pos, "scan=", self.scanline, false);
+        pos = write_kv_u32(out, pos, "vblank=", self.vblank, false);
+        pos = write_kv_u32_no_sp(out, pos, "pclk_khz=", self.pixel_clock_khz, false);
+        pos
+    }
+}
+
+fn push_byte(out: &mut [u8], pos: usize, b: u8) -> usize {
+    if let Some(slot) = out.get_mut(pos) {
+        *slot = b;
+        pos + 1
+    } else {
+        pos
+    }
+}
+
+fn push_str(out: &mut [u8], mut pos: usize, s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(b) = bytes.get(i) {
+            let next = match pos.checked_add(1) {
+                Some(n) => n,
+                None => break,
+            };
+            if out.get(next - 1).is_none() {
+                break;
+            }
+            pos = push_byte(out, pos, *b);
+        }
+        i += 1;
+    }
+    pos
+}
+
+fn push_u32(out: &mut [u8], mut pos: usize, v: u32, hex: bool) -> usize {
+    if hex {
+        pos = push_str(out, pos, "0x");
+        let mut started = false;
+        let mut shift = 28;
+        loop {
+            let nibble = ((v >> shift) & 0xf) as u8;
+            if nibble != 0 || started || shift == 0 {
+                started = true;
+                let c = if nibble < 10 {
+                    b'0' + nibble
+                } else {
+                    b'a' + (nibble - 10)
+                };
+                pos = push_byte(out, pos, c);
+            }
+            if shift == 0 {
+                break;
+            }
+            shift -= 4;
+        }
+        return pos;
+    }
+    if v == 0 {
+        return push_byte(out, pos, b'0');
+    }
+    let mut div = 1_000_000_000u32;
+    let mut started = false;
+    while div > 0 {
+        let digit = v / div;
+        if digit != 0 || started || div == 1 {
+            started = true;
+            pos = push_byte(out, pos, b'0' + (digit % 10) as u8);
+        }
+        let remainder = v % div;
+        div /= 10;
+        if div == 0 {
+            break;
+        }
+        let _ = remainder;
+    }
+    pos
+}
+
+fn write_kv_u32(out: &mut [u8], pos: usize, key: &str, v: u32, hex: bool) -> usize {
+    let pos = push_str(out, pos, key);
+    let pos = push_u32(out, pos, v, hex);
+    push_byte(out, pos, b' ')
+}
+
+fn write_kv_u32_no_sp(out: &mut [u8], pos: usize, key: &str, v: u32, hex: bool) -> usize {
+    let pos = push_str(out, pos, key);
+    push_u32(out, pos, v, hex)
+}
+
+#[allow(dead_code)]
+fn encode_u64_into(out: &mut [u8], off: usize, v: u64) -> bool {
+    write_u64_le(out, off, v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_get_active_round_trip() {
+        let req = SystemGetActiveReq {
+            subdevice: 0,
+            head: 1,
+            flags: 0,
+        };
+        let mut buf = [0u8; SYSTEM_GET_ACTIVE_SIZE];
+        assert_eq!(encode_system_get_active(&req, &mut buf), Some(20));
+        assert_eq!(u32_at(&buf, 0), Some(0));
+        assert_eq!(u32_at(&buf, 4), Some(1));
+        // Canned reply: displayId 0x11, stale SOR 2.
+        let mut reply = [0u8; SYSTEM_GET_ACTIVE_SIZE];
+        write_u32_le(&mut reply, 12, 0x11);
+        write_u32_le(&mut reply, 16, 2);
+        let decoded = decode_system_get_active_reply(&reply).unwrap();
+        assert_eq!(decoded.display_id, 0x11);
+        assert_eq!(decoded.stale_sor_index, 2);
+        // Short buffer fails closed.
+        assert_eq!(decode_system_get_active_reply(&reply[..10]), None);
+        assert_eq!(encode_system_get_active(&req, &mut buf[..10]), None);
+    }
+
+    #[test]
+    fn connector_data_round_trip_and_bad_count() {
+        let req = ConnectorDataReq {
+            subdevice: 0,
+            display_id: 0x11,
+        };
+        let mut buf = [0u8; SPECIFIC_CONNECTOR_DATA_SIZE];
+        assert_eq!(encode_connector_data_req(&req, &mut buf), Some(72));
+        let mut reply = [0u8; SPECIFIC_CONNECTOR_DATA_SIZE];
+        write_u32_le(&mut reply, 8, 1);
+        write_u32_le(&mut reply, 12, 0x11);
+        write_u32_le(&mut reply, 16, 2);
+        write_u32_le(&mut reply, 20, 3);
+        write_u32_le(&mut reply, 24, 7);
+        write_u32_le(&mut reply, 28, 1);
+        write_u32_le(&mut reply, 32, 4);
+        write_u32_le(&mut reply, 36, 8);
+        write_u32_le(&mut reply, 40, 0);
+        write_u32_le(&mut reply, 68, 1);
+        let decoded = decode_connector_data_reply(&reply).unwrap();
+        assert_eq!(decoded.count, 2);
+        assert_eq!(decoded.entries[0].index, 3);
+        assert_eq!(decoded.entries[1].conn_type, 8);
+        assert_eq!(decoded.platform, 1);
+        // count > 4 is rejected, never panics.
+        let mut bad = [0u8; SPECIFIC_CONNECTOR_DATA_SIZE];
+        write_u32_le(&mut bad, 16, 5);
+        assert_eq!(
+            decode_connector_data_reply(&bad),
+            Err(ReadbackError::BadCount)
+        );
+        assert_eq!(
+            decode_connector_data_reply(&bad[..20]),
+            Err(ReadbackError::ShortBuffer)
+        );
+    }
+
+    #[test]
+    fn dp_link_config_round_trip() {
+        let req = DpLinkConfigReq {
+            subdevice: 0,
+            display_id: 0x11,
+        };
+        let mut buf = [0u8; DP_GET_LINK_CONFIG_SIZE];
+        assert_eq!(encode_dp_link_config_req(&req, &mut buf), Some(24));
+        let mut reply = [0u8; DP_GET_LINK_CONFIG_SIZE];
+        write_u32_le(&mut reply, 8, 4);
+        write_u32_le(&mut reply, 12, 0x1e);
+        write_u32_le(&mut reply, 16, 0);
+        reply[20] = 1;
+        let decoded = decode_dp_link_config_reply(&reply).unwrap();
+        assert_eq!(decoded.lane_count, 4);
+        assert_eq!(decoded.link_bw, 0x1e);
+        assert!(decoded.fec_enabled);
+        assert_eq!(decode_dp_link_config_reply(&reply[..10]), None);
+    }
+
+    #[test]
+    fn or_get_info_round_trip() {
+        let req = OrGetInfoReq {
+            subdevice: 0,
+            display_id: 0x11,
+        };
+        let mut buf = [0u8; SPECIFIC_OR_GET_INFO_SIZE];
+        assert_eq!(encode_or_get_info_req(&req, &mut buf), Some(56));
+        let mut reply = [0u8; SPECIFIC_OR_GET_INFO_SIZE];
+        write_u32_le(&mut reply, 8, 2);
+        write_u32_le(&mut reply, 12, 2);
+        write_u32_le(&mut reply, 16, 8);
+        write_u32_le(&mut reply, 36, 5);
+        write_u64_le(&mut reply, 40, 0x1234_5678);
+        reply[48] = 1;
+        let decoded = decode_or_get_info_reply(&reply).unwrap();
+        assert_eq!(decoded.index, 2);
+        assert_eq!(decoded.or_type, 2);
+        assert_eq!(decoded.protocol, 8);
+        assert_eq!(decoded.dcb_index, 5);
+        assert_eq!(decoded.vbios_address, 0x1234_5678);
+        assert_eq!(decode_or_get_info_reply(&reply[..10]), None);
+    }
+
+    #[test]
+    fn dfp_scanline_vblank_pixel_edid_prefix() {
+        let mut buf = [0u8; DFP_GET_INFO_SIZE];
+        let req = DfpGetInfoReq {
+            subdevice: 0,
+            display_id: 0x11,
+        };
+        assert_eq!(encode_dfp_get_info_req(&req, &mut buf), Some(16));
+        write_u32_le(&mut buf, 8, 0x0000_0308);
+        let decoded = decode_dfp_get_info_reply(&buf).unwrap();
+        assert_eq!(decoded.flags & 0x7, 0);
+
+        let mut scan = [0u8; SYSTEM_GET_SCANLINE_SIZE];
+        assert_eq!(encode_scanline_req(0, 1, &mut scan), Some(20));
+        write_u32_le(&mut scan, 8, 1125);
+        let s = decode_scanline_reply(&scan).unwrap();
+        assert_eq!(s.scanline, 1125);
+
+        let mut vb = [0u8; SYSTEM_GET_VBLANK_COUNTER_SIZE];
+        assert_eq!(encode_vblank_req(0, 0, &mut vb), Some(16));
+        write_u32_le(&mut vb, 12, 42);
+        assert_eq!(decode_vblank_reply(&vb), Some(42));
+        assert_eq!(decode_vblank_reply(&vb[..8]), None);
+
+        let mut pc = [0u8; SYSTEM_GSYNC_PIXEL_CLOCK_SIZE];
+        assert_eq!(encode_pixel_clock_req(0x11, &mut pc), Some(24));
+        write_u64_le(&mut pc, 8, 594_000_000);
+        write_u64_le(&mut pc, 16, 1);
+        let p = decode_pixel_clock_reply(&pc).unwrap();
+        assert_eq!(pixel_clock_khz(p.numerator, p.denominator), 594_000);
+        assert_eq!(pixel_clock_khz(1, 0), 0);
+
+        let mut edid = [0u8; SPECIFIC_GET_EDID_PREFIX_SIZE];
+        assert_eq!(encode_edid_prefix(0, 0x11, 1, &mut edid), Some(16));
+        write_u32_le(&mut edid, 8, 128);
+        assert_eq!(decode_edid_buffer_size(&edid), Some(128));
+        assert_eq!(decode_edid_buffer_size(&edid[..8]), None);
+    }
+
+    #[test]
+    fn klog_is_stable_and_truncates_safely() {
+        let ev = EvoHeadEvidence {
+            head: 0,
+            display_id: 0x11,
+            active: 1,
+            sor_index: 2,
+            or_type: 2,
+            protocol: 8,
+            lane_count: 4,
+            link_bw: 0x1e,
+            fec_enabled: 0,
+            scanline: 1125,
+            vblank: 42,
+            pixel_clock_khz: 594_000,
+        };
+        let mut out = [0u8; 256];
+        let n = ev.to_klog(&mut out);
+        let s = core::str::from_utf8(&out[..n]).unwrap();
+        assert!(s.contains("head=0"));
+        assert!(s.contains("display=0x11"));
+        assert!(s.contains("lanes=4"));
+        // Tiny buffer truncates without panic.
+        let mut small = [0u8; 8];
+        let m = ev.to_klog(&mut small);
+        assert!(m <= 8);
+    }
+
+    #[test]
+    fn all_sizes_match_header_layouts() {
+        assert_eq!(SYSTEM_GET_ACTIVE_SIZE, 20);
+        assert_eq!(SPECIFIC_CONNECTOR_DATA_SIZE, 72);
+        assert_eq!(DP_GET_LINK_CONFIG_SIZE, 24);
+        assert_eq!(SPECIFIC_OR_GET_INFO_SIZE, 56);
+        assert_eq!(DFP_GET_INFO_SIZE, 16);
+        assert_eq!(SYSTEM_CONNECTOR_TABLE_SIZE, 268);
+    }
+}

@@ -8,6 +8,7 @@ pub mod fence_tracker;
 pub mod fifo;
 pub mod gpu;
 pub mod hardware;
+pub mod hw_gate;
 pub mod mmu;
 pub mod rmapi;
 pub mod wddm_state;

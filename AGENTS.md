@@ -22,6 +22,14 @@ These rules apply to every agent and subagent working in this directory. Put the
 - `docs/WDK_COMPAT.md` & `docs/KERNEL_COMPAT.md` — Windows 10/11 WDDM 2.x–3.3, `displib`/`\Device\DxgKrnl`, WDK compatibility rules, and IRQL constraints (read before adding OS-version checks or kernel DDI bindings).
 - `docs/PARITY_AND_UNLOCKS.md` — target architecture coverage, Windows verification status, and unlocked hardware capabilities (read before claiming any parity).
 - `docs/GPU_BRINGUP_GUIDE.md` — disposable VFIO Windows VM testing, WinDbg/KDNET kernel debugging, and hardware safety procedures.
+- [docs/DISPLAY_READBACK_REA.md](docs/DISPLAY_READBACK_REA.md) — GA104 read-only RM/SOR/DP head-state REA and 12-field klog evidence set.
+- [docs/EVO_CONSTANTS_AUDIT.md](docs/EVO_CONSTANTS_AUDIT.md) — mechanical EVO constant cross-check against open headers.
+- [docs/GENERATED_DOCS_REFRESH.md](docs/GENERATED_DOCS_REFRESH.md) — generator-only refresh log for regenerated audit docs.
+- [docs/INF_PCI_COVERAGE.md](docs/INF_PCI_COVERAGE.md) — INF PCI-ID coverage from core IDs and tracked template.
+- [docs/ORCHESTRATION_PLAN.md](docs/ORCHESTRATION_PLAN.md) — central orchestration control plane, thread roster, and fixed owners.
+- [docs/UMD_SLOT_AUDIT.md](docs/UMD_SLOT_AUDIT.md) — UMD slot-table baseline audit against the D3D11 contract.
+- [docs/UMD_STATE_TRACKER.md](docs/UMD_STATE_TRACKER.md) — host-only UMD state-object validator and slot tracker.
+- [docs/UMD_SURFACE_OPS.md](docs/UMD_SURFACE_OPS.md) — host-testable CPU surface copy/rect ops with no GPU touch.
 
 ---
 
