@@ -12,7 +12,7 @@ program links, write display instance-memory registers, or submit display-engine
 | `0x20800a5c` | `NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE` (`ctrl2080internal.h:1480`) | Read-only query; zeroed 2128 B request, firmware fills the vector table (G5-4d probe; refusal `0x56`/`0x1b` is a clean non-fatal outcome, never retried) |
 | `0x00800292` | `NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2` (`ctrl0080gpu.h`) | Read-only query |
 | `0x50700709` | `NV5070_CTRL_CMD_SYSTEM_GET_CAPS_V2` (`ctrl5070.h`) | Read-only query |
-| `0x73010c` | `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE` (`ctrl0073system.h`) | Read-only query; 20-byte request |
+| `0x73010c` | `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE` (`ctrl0073system.h`) | Read-only query; the 20-byte R620 request is the current codec, and the 16-byte R570 variant is the G1-B1 probe ([GET_ACTIVE_PROBE_STAGE.md](GET_ACTIVE_PROBE_STAGE.md)) |
 | `0x73028b` | `NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO` (`ctrl0073specific.h`) | Read-only query |
 | `0x731360` | `NV0073_CTRL_CMD_DP_GET_LINK_CONFIG` (`ctrl0073dp.h`) | Read-only query |
 | `0x730104` | `NV0073_CTRL_CMD_SYSTEM_GET_SCANLINE` (`ctrl0073system.h`) | Read-only query |

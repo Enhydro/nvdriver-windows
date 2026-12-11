@@ -66,7 +66,7 @@ Expected outcomes `[A]`:
 | `0x1f` | `0x1f` | H1 weakened; move to H2/H4/H5 (RPC relay, object/client, or support). |
 | other status | `0x1f` | A different argument is named; record it and stop. |
 
-This is a plan, not a run. The 5a dispatcher must not execute until the probe returns a documented result and the "no boot display active" precondition is recorded.
+This is a plan, not a run. The exact stage description for the first user-approved VM run (order, bounds, klog fields, abort conditions, decision tree) is [GET_ACTIVE_PROBE_STAGE.md](GET_ACTIVE_PROBE_STAGE.md). The 5a dispatcher must not execute until the probe returns a documented result and the "no boot display active" precondition is recorded.
 
 ## 6. Open questions
 
@@ -85,5 +85,6 @@ This is a plan, not a run. The 5a dispatcher must not execute until the probe re
 
 - **G1-B1 remains open** `[A]`. The 5a precondition "no boot display active" cannot be recorded until `GET_ACTIVE` returns a documented result. The 5a dispatcher design uses this read (see [GATE5A_DISPATCHER_DESIGN.md](GATE5A_DISPATCHER_DESIGN.md)).
 - **Docs to annotate:** [GATE5_RM_SEQUENCE.md](GATE5_RM_SEQUENCE.md) row 8 says `20 B (abi codec)`; that is the 620.85 size and conflicts with the R570 16-byte header. [RM_DISPLAY_CTRL.md](RM_DISPLAY_CTRL.md) §GET_ACTIVE says 20 bytes from the same 620.85 header. Both should carry a one-line pointer to this analysis the next time they are edited.
-- **Tests to add later (not this ticket):** a codec test for the R570 16-byte encode/decode, a negative-size test, and a source test that the KMD's `GET_ACTIVE` call site uses the chosen version. The current `head_readback.rs:1027` test pins `SYSTEM_GET_ACTIVE_SIZE == 20`; it must be versioned or changed with the fix.
-- **No driver logic is changed by this document.** The only code change in G-ACC-3 is the test-only gate-5 stage guard in `src/nvidia/tests/gate5_cross_model.rs`.
+- **Codec prep (G-ACC-4, in the tree, not wired):** `GetActiveWireFormat::{R570, R620}`, `encode_system_get_active_variant`, `decode_system_get_active_probe`, and `GetActiveProbeResult::klog_words` are added in `head_readback.rs`; layout/round-trip tests cover 16/20 and short replies. The 20-byte default and all existing callers are unchanged. The KMD call site is still the only code needed before the probe.
+- **Tests still owed with the fix:** a source test that the KMD's `GET_ACTIVE` call site uses the chosen version. The current `head_readback.rs:1027` test pins `SYSTEM_GET_ACTIVE_SIZE == 20`; it must be versioned or changed with the fix.
+- **No driver logic is changed by this document.** G-ACC-3 changed only the test guard; G-ACC-4 adds the pure codec variant and its tests, with no KMD call site and no default change.

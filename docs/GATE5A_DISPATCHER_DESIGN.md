@@ -88,7 +88,7 @@ Every row is `consult gate5 BEFORE the first mutating write`; the budget and the
 | `AuxPostLtAdjust` (conditional) | `0x731341` | sink adjust | yes | 200 ms | reverse the AUX writes |
 | Undo path | per row | reverse completed prefix | yes (undo is mutating) | per step | leave `B` + Held if undo fails |
 
-No row in this table is an EVO allocation, a kick, an UPDATE, or a scanout write `[A]`. `GET_ACTIVE` is the precondition that proves "no boot display active"; it is currently blocked by G1-B1 (see [GET_ACTIVE_0X1F_ANALYSIS.md](GET_ACTIVE_0X1F_ANALYSIS.md)).
+No row in this table is an EVO allocation, a kick, an UPDATE, or a scanout write `[A]`. `GET_ACTIVE` is the precondition that proves "no boot display active"; it is currently blocked by G1-B1 (see [GET_ACTIVE_0X1F_ANALYSIS.md](GET_ACTIVE_0X1F_ANALYSIS.md) and the exact read-only stage in [GET_ACTIVE_PROBE_STAGE.md](GET_ACTIVE_PROBE_STAGE.md)).
 
 ## 5. Failure, rollback, and crash
 
