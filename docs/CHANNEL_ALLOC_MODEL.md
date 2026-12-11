@@ -1,0 +1,41 @@
+# GA10x GSP-RM Channel Allocation, Control & Submission Seam Model
+
+**[A]** Static analysis and clean-room specification only; no VM execution (`[VM]`), no hardware execution (`[H]`). This document describes [`channel_alloc_model.rs`](../src/nvidia/src/gpu/channel_alloc_model.rs) (with [`channel_alloc_model/tests.rs`](../src/nvidia/src/gpu/channel_alloc_model/tests.rs)), the pure `#![no_std]`, `#![forbid(unsafe_code)]`, heap-free model of the GSP-RM client, device, subdevice, VASpace, backing memory, TSG, GPFIFO channel, engine object, context promotion/zcull, work-submit token, scheduling sequence, reverse teardown/rollback, and its integration seam with [`submit_model.rs`](../src/nvidia/src/gpu/submit_model.rs). **[A]**
+
+## Open Reference Provenance (`file:line`)
+
+**[A]** Every class ID, control command, struct layout, byte offset, and flag in `channel_alloc_model.rs` is derived from read-only `open-gpu-kernel-modules` SDK headers and existing repo contracts:
+
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/class/cl0000.h:37,42,47-52` & `nvlimits.h:47` — `NV01_NULL_OBJECT` (`0x0`), `NV01_ROOT` (`0x0`), `NV_PROC_NAME_MAX_LENGTH` (`100`), `NV0000_ALLOC_PARAMETERS` (`0x78` B; `pOsPidInfo` aligned at `0x70`). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/nvos.h:186` — `NV01_ROOT_CLIENT` (`0x41`). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/class/cl003e.h:33`, `cl0040.h:34`, `cl0070.h:32` — `NV01_MEMORY_SYSTEM` (`0x3e`), `NV01_MEMORY_LOCAL_USER` (`0x40`), `NV01_MEMORY_VIRTUAL` (`0x70`). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/class/cl0080.h:36,54-64` — `NV01_DEVICE_0` (`0x80`), `NV0080_ALLOC_PARAMETERS` (`0x38` B; `vaSpaceSize` at `0x18`, `vaMode` at `0x30`). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/class/cl2080.h:36,43-45` & `cl2080_notification.h:287-379` — `NV20_SUBDEVICE_0` (`0x2080`), `NV2080_ALLOC_PARAMETERS` (`4` B), and `NV2080_ENGINE_TYPE_*` ordinals (`NULL=0`, `GR0=1`, `COPY0=9`, `COPY1=0xa`, `COPY2=0xb`, `NVDEC0=0x13`, `NVENC0=0x1b`, `SW=0x22`, `SEC2=0x26`, `OFA0=0x33`, `LAST=0x54`). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/class/cl90f1.h:33` & `nvos.h:3162-3172` — `FERMI_VASPACE_A` (`0x90f1`), `NV_VASPACE_ALLOCATION_PARAMETERS` (`0x38` B; `vaSize` at `0x08`, `bigPageSize` at `0x20`, `vaBase` at `0x28`, `pasid` at `0x30`). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/nvos.h:898,1076-1095,1469-1479,1625-1659` — `NVOS32_TYPE_DMA`, `NVOS32_ATTR_*`, `NVOS32_ALLOC_FLAGS_*`, and `NV_MEMORY_ALLOCATION_PARAMS` (`0x80` B; `rangeLo` at `0x30`, `size` at `0x40`, `offset` at `0x50`, `ctagOffset` at `0x68`, `numaNode` at `0x78`). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/class/cla06c.h:33` & `nvos.h:2913-2923` — `KEPLER_CHANNEL_GROUP_A` (`0xa06c`), `NV_CHANNEL_GROUP_ALLOCATION_PARAMETERS` (`0x20` B). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/class/clc56f.h:43`, `nvlimits.h:42`, `alloc/alloc_channel.h:37-42,291-349` — `AMPERE_CHANNEL_GPFIFO_A` (`0xc56f`), `NV_MEMORY_DESC_PARAMS` (`0x18` B), and `NV_CHANNEL_ALLOC_PARAMS` (`0x178` B; `gpFifoOffset` at `0x08`, `gpFifoEntries` at `0x10`, `hUserdMemory` at `0x24`, `userdOffset` at `0x48`, `engineType` at `0x88`, `cid` at `0x8c`, `instanceMem`..`mthdbufMem` at `0x98..0xf8`, `hPhysChannelGroup` at `0xf8`, `internalFlags` at `0xfc`, `tpcConfigID` at `0x170`). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/class/clc6b5.h:33`, `clc6b5sw.h:46-53`, `clc6c0.h:32`, `clc697.h:32`, `nvos.h:2737-2742` — `AMPERE_DMA_COPY_A` (`0xc6b5`, `NVC6B5_ALLOCATION_PARAMETERS` `8` B), `AMPERE_COMPUTE_A` (`0xc6c0`), `AMPERE_A` (`0xc697`), and `NV_GR_ALLOCATION_PARAMETERS` (`0x10` B). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/ctrl/ctrla06c.h:97-101`, `ctrla06f/ctrla06fgpfifo.h:66-73`, `ctrlc36f.h:79-85` — `NVA06C_CTRL_CMD_GPFIFO_SCHEDULE` (`0xa06c0101`), `NVA06F_CTRL_CMD_GPFIFO_SCHEDULE` (`0xa06f0103`, `3` B), `NVC36F_CTRL_CMD_GPFIFO_GET_WORK_SUBMIT_TOKEN` (`0xc36f0108`, `4` B). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080gpu.h:750-769,874-953` — `NV2080_CTRL_CMD_GPU_GET_ENGINES` (`0x20800123`), `NV2080_CTRL_CMD_GPU_GET_ENGINES_V2` (`0x20800170`, `0x154` B), `NV2080_CTRL_GPU_PROMOTE_CTX` (`0x2080012b`, `0x230` B; `32`-byte entries at `0x30`). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080fifo.h:85-92,140-193,271-331,515-556` — `FIFO_GET_PHYSICAL_CHANNEL_COUNT` (`0x20801108`, `8` B), `FIFO_GET_INFO` (`0x20801109`, `0x808` B), `FIFO_GET_CHANNEL_MEM_INFO` (`0x2080110c`, `0x70` B), `FIFO_GET_DEVICE_INFO_TABLE` (`0x20801112`, `0x6c`-byte `DEVICE_ENTRY`). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080internal.h:537-558` & `ctrl2080/ctrl2080gr.h:610-619` — `NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO` (`0x20800a32`) and `NV2080_CTRL_CMD_GR_CTXSW_ZCULL_BIND` (`0x20801208`, `0x18` B). **[A]**
+- `open-gpu-kernel-modules/src/common/sdk/nvidia/inc/ctrl/ctrl0080/ctrl0080fb.h:171-172` & `src/nvidia/inc/kernel/os/nv_memory_type.h:30-32` — `ADDR_SYSMEM=1`, `ADDR_FBMEM=2`, `NV_MEMORY_CACHED=0`, `NV_MEMORY_UNCACHED=1`, `NV_MEMORY_WRITECOMBINED=2`. **[A]**
+- Repo contracts [`gsp_rpc.rs`](../src/nvidia/src/gpu/gsp_rpc.rs) (`RmControlHeader` `0x00..0x14` offsets) and [`submit_model.rs`](../src/nvidia/src/gpu/submit_model.rs) (`RingConfig`). **[A]**
+
+## Model Components
+
+- **Byte-Exact Encoders (`[A]`):** Safe little-endian byte-slice encoders (`BufWriter`) paired with compile-time `#[repr(C)]` `size_of`/`offset_of!` witness assertions (`const _: () = assert!(...)`) for every allocation and control parameter structure. **[A]**
+- **Deterministic `ChannelBringupPlan` & Rollback (`[A]`):** Validates `AdapterFacts` + `ChannelRequest`, assigns unique sequential handles and aligned GPU VAs for GPFIFO, USERD, pushbuffer, semaphore, error-notifier, and optional ZCULL context buffers, emits ordered creation/control steps, and constructs reverse teardown and per-step partial-failure rollback sequences without freeing caller-supplied existing clients. **[A]**
+- **Bounds-Checked Reply Decoders & `RingConfig` Seam (`[A]`):** `decode_gsp_control_reply_header`, `decode_channel_alloc_reply`, `decode_work_submit_token_reply`, `decode_subdevice_engines_v2_reply`, `decode_fifo_physical_channel_count_reply`, `decode_channel_mem_info_reply`, `decode_fifo_device_entry`, `decode_fifo_get_info_entry`, and `ChannelBringupPlan::to_ring_config` feeding `submit_model::ContextRingModel::init`. **[A]**
+
+## Verification (`[V]`)
+
+**[V]** Host unit tests in [`channel_alloc_model/tests.rs`](../src/nvidia/src/gpu/channel_alloc_model/tests.rs) verify `size_of`/`offset_of!` proofs against SDK header layouts, exact little-endian wire encoding of `NV_CHANNEL_ALLOC_PARAMS` and `NV2080_CTRL_GPU_PROMOTE_CTX`, parent-before-child ordering and handle uniqueness across `Copy`/`Compute`/`Graphics3D` engines, reverse teardown and partial-failure rollback at every step index `0..=op_count`, non-ownership of existing client handles, byte-identical determinism across encoded step buffers, bounds-checked reply decoding and malformed/truncated `Err` paths, and end-to-end integration into `submit_model::ContextRingModel::submit_dma`. **[V]**
+
+## UNVERIFIED Items
+
+- `NV_VASPACE_ALLOCATION_INDEX_GPU_NEW = 0`: exact symbolic enum literal name in private RM headers is UNVERIFIED beyond default zero index (`0`).
+- `NV2080_CTRL_FIFO_DEVICE_ENTRY.engineData[0..18]` semantic index mapping for extracting `hw_runlist_id` is UNVERIFIED from `ctrl2080fifo.h` alone; `decode_fifo_device_entry` preserves all 18 raw `u32` words and `ChannelReplyState` accepts a caller/HW-resolved `hw_runlist_id`.
+- `NV2080_CTRL_GR_CTXSW_ZCULL_BIND_PARAMS.zcullMode = 0` symbolic `NV2080_CTRL_GR_SET_CTXSW_ZCULL_MODE_*` exact integer assignment is UNVERIFIED beyond `ctrl2080gr.h:596-620` comments (caller supplies mode or defaults to `0`).
+- Live GSP-RM execution on Windows WDDM (`[VM]`/`[H]`), including whether `instanceMem`/`ramfcMem`/`mthdbufMem` require pre-allocated physical descriptors vs GSP internal allocation for specific GPUs, remains UNVERIFIED.
