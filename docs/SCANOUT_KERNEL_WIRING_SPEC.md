@@ -254,24 +254,30 @@ a guess about dxgkrnl internals. **[A]**
 
 ## Field reconciliation: G5-5 ↔ G5-1 ctxdma ↔ G5-2 window methods
 
-**[A]** Three models meet at the first flip. G5-1 (branch
-`wt/g5-1-evo-alloc`, `evo_channel_model.rs:662-685`, ISO ctxdma
-descriptors) binds one whole-VRAM context DMA per framebuffer kind:
-`IsoCtxDma { handle, target: VRAM, access: RDWR, start: 0, limit:
-ram_bytes - 1 }`, programmed via `SET_CONTEXT_DMA_ISO(0)` + `SET_OFFSET(0)
-= addr >> 8`, with RM requiring 4 KiB-aligned ISO/NISO ctxdmas. G5-2 (on
-main, [`evo_method_stream.rs`](../src/nvidia/src/gpu/display/evo_method_stream.rs))
-takes `LinearXrgb { context_dma, byte_offset, pitch_bytes }` (struct at
-line 121) and emits
-the C67E batch (`0x240` handle, `0x260` `byte_offset >> 8`, `0x230`
-`pitch >> 6`, `0x22c` format `0xe6`). The G5-5 row of the map: **[A]**
+**[A]** Three models meet at the first flip. G5-1
+([`evo_channel_model.rs`](../src/nvidia/src/gpu/display/evo_channel_model.rs))
+binds an `IsoCtxDma` handle, VRAM/RDWR target/access, and inclusive
+address range. The G6 KMD translator consumes the flip-chain
+`ProgramFlip { address, segment, pitch_bytes, format, ... }` together
+with registered-buffer metadata and live channel bindings, then builds a
+`WindowFlipRequest`. It derives the C67E `surface_offset` by resolving the
+flip's address/segment against the registered scanout allocation and ISO
+binding; it supplies the bound ISO handle, semaphore DMA descriptor, and
+fence-linked release value from KMD-owned resources. The builder encodes
+`SET_CONTEXT_DMA_ISO(0)` (`0x240`), `SET_OFFSET(0)` (`0x260`, offset in
+256-byte units), `SET_PLANAR_STORAGE(0)` (`0x230`, pitch in 64-byte
+units), and X8R8G8B8 format `0xe6`. It checks ranges and alignment, but
+does not prove that flip metadata, allocation, descriptors, route, and
+fence bookkeeping refer to the same live objects. The G5-5 row of the
+map: **[A]**
 
 | G5-5 field | G5-1 (ctxdma) | G5-2 (method batch) | C67E method |
 |---|---|---|---|
-| `ScanoutAlloc.base` (FB addr, ≥1024-aligned) | `start = 0` ⇒ `byte_offset = base - 0` | `byte_offset` | `SET_OFFSET(0)` `0x260` = `byte_offset >> 8` |
-| RM handle (KMD-owned) | `IsoCtxDma.handle` (KMD-chosen, nouveau-style) | `context_dma` | `SET_CONTEXT_DMA_ISO(0)` `0x240` |
-| `pitch_bytes` (7680) | — (kind object carries VRAM/RDWR) | `pitch_bytes` | `SET_PLANAR_STORAGE(0)` `0x230` = `pitch >> 6` |
-| `nv_params_format` (5 formats) | framebuffer-kind selection | X8R8G8B8-only (`0xe6`) | `SET_PARAMS` `0x22c` |
+| `ProgramFlip.address` + segment | Registered `ScanoutAlloc` and ISO range resolve a DMA-relative `surface_offset` | `surface_offset` | `SET_OFFSET(0)` `0x260` = `surface_offset >> 8` |
+| RM handle (KMD-owned) | `IsoCtxDma.handle` from the live binding | `iso_dma.handle` | `SET_CONTEXT_DMA_ISO(0)` `0x240` |
+| `ProgramFlip.pitch_bytes` | Registered buffer layout supplies storage geometry | `pitch_bytes`, `storage` | `SET_PLANAR_STORAGE(0)` `0x230` = `pitch >> 6` |
+| `ProgramFlip.format` | Format is checked against registered buffer metadata | Builder currently emits X8R8G8B8 (`0xe6`) | `SET_PARAMS` `0x22c` |
+| `ProgramFlip.token` | KMD fence binding allocates semaphore slot and release value | `release.dma`, `release.offset_dwords`, `release.value` | `SET_SEMAPHORE_*` `0x218/0x20c/0x214` |
 | `is_programmable` → `note_resident` | channel/ctxdma lifetime (sequencer) | "ready and resident" precondition | latch gate (program only while resident) |
 
 **[A]** `IsoProgram { ctx_dma, offset_units, pitch_units, format }` is the
@@ -281,18 +287,20 @@ Agreed everywhere: pitch 7680 (120 × 64 B), units ≤ `0x1fff`, pitch ≥
 width × 4, offset < 2^40, ctxdma 0 = disable. Deltas requiring a
 decision: **[A]**
 
-1. **Offset alignment: 1024 B (G5-5) vs 256 B (G5-2 builder,
-   `evo_window`) vs 4 KiB ctxdma (G5-1/RM).** The 1024 B rule is the open
-   nvkms assert before the shared `>> 8` conversion; the 256 B checks
-   accept strictly more. Rule for the KMD: supply ≥ 1024-byte-aligned
-   offsets (4 KiB FB allocations satisfy all three consumers).
-   Follow-up: tighten the two 256 B checks to 1024 B. **[A]**
-2. **Format coverage: 5-entry table (G5-5) vs X-only builder (G5-2).**
-   dxgkrnl primaries are typically B8G8R8A8 (the `0xCF` row of the G5-5
-   table), but the G5-2 first-modeset vector programs X8R8G8B8 (`0xE6`)
-   only. Integration decision: extend the builder to the requested
-   primary format or convert the primary; on-screen correctness of every
-   row is UNVERIFIED until a VM run either way. **[A]**
+1. **Offset alignment: 1024 B (G5-5) vs 256 B (G5-2 builders,
+   `evo_method_stream` and legacy `evo_window`) vs 4 KiB ctxdma (G5-1/RM).**
+   The 1024 B rule is the open nvkms assert before the shared `>> 8`
+   conversion; the pure builders accept a broader range. The KMD
+   translator must reject offsets not aligned to at least 1024 bytes
+   (4 KiB FB allocations satisfy all three consumers); this binding gate
+   is mandatory even when an encoder accepts the packet. **[A]**
+2. **Format coverage: registered format vs XRGB-only flip builder.**
+   `ProgramFlip.format` is part of the chain outcome, but the current
+   `WindowFlipRequest` builder emits X8R8G8B8 (`0xE6`) only. The translator
+   must reject unsupported primary formats; B8G8R8A8 support needs an
+   additive builder field and its own golden vectors. No conversion is
+   implied. On-screen correctness remains UNVERIFIED until a VM run.
+   **[A]**
 3. **Residency/lifetime seam.** `ScanoutAlloc.is_programmable` feeds
    `session.note_resident`; the G5-6 forward plan holds the same
    resources as step-6 `AllocIsoResources` (ISO ctxdma, notifier DMA,
@@ -320,6 +328,19 @@ this spec only notes that the model side already satisfies it. No new
 klog tags are proposed; the existing change-only records (`KdAddrGt`,
 `KdCommitR`, `SetVisC/D/E/I`, `QcsC`, `FlipVis`, `GateKick`) carry the
 needed discrimination. **[A]**
+
+## Gate-6 flip translator seat
+
+**[A]** The KMD translator that consumes `FlipChainOutcome::ProgramFlip`
+must translate only the gate-6 `VsyncLocked` path. The chain's
+`ProgramFlip` is produced at a hardware-vblank boundary; the miniport
+does not advertise immediate-flip capability. Keep
+`PresentBeginMode::Immediate` available in the pure encoder for packet
+coverage, but fail closed in the KMD translator if it is selected
+(`debug_assert!` plus a trivial runtime gate). The translator then joins
+the outcome to its registered-buffer allocation and live ISO/semaphore
+bindings to construct `WindowFlipRequest` as described above. This is a
+KMD integration requirement, not an encoder change. **[A]**
 
 ## Open questions (wiring-specific; never guess)
 

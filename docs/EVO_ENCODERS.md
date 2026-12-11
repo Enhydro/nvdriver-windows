@@ -10,6 +10,14 @@
 - `src/nvidia/src/gpu/display/evo_core.rs`: `encode_core_modeset` for one Core channel head and one SOR, with `Generation::Ampere` or `Generation::Blackwell`, typed `RasterTiming`, and explicit caller-supplied route/control/bounds values.
 - Both modules declare `#![forbid(unsafe_code)]` and inherit `no_std` from the crate root. Validation and capacity errors leave caller buffers intact.
 
+**[A] Rehearsal-only status:** the two `evo_window` packet encoders and
+their `scanout_plan` wrapper are legacy packet rehearsal utilities. The
+gate-6 repeated-flip path is `evo_method_stream::build_window_flip_stream`
+fed by the KMD translator from a `ProgramFlip` outcome plus validated
+allocation and DMA bindings. Do not route live KMD flips through the
+legacy encoders; their deletion or API migration is a separate KMD-lead
+decision.
+
 The core encoder emits SOR control; Window ownership and usage bounds; display ID, output control, and head control; raster timing; pixel clock; output scaler and viewports; then Core UPDATE. Its zero input viewport origin, zero pixel-clock configuration, and caller-selected values are explicit packet inputs/defaults drawn from the oracle's encoder path. The encoder is a packet utility, not a complete validated modeset policy.
 
 ## Constant and field derivation table
