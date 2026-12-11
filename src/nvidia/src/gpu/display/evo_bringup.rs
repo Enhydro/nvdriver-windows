@@ -245,11 +245,10 @@ pub struct NotifierSlot<H> {
 }
 
 /// Caller attests the mode, link, surface residency and selected UPDATE policy are validated.
-/// This compatibility request does not carry G5-2's trained-link, ctxdma
-/// descriptor, or window-ownership inputs; it must not be used as the
-/// from-scratch GA104 first-modeset request. That path uses
-/// `evo_method_stream::FirstModeset` until a source-compatible typed runtime
-/// request can carry all of those inputs.
+/// This legacy compatibility API is retained for source compatibility. It
+/// does not carry G5-2's trained-link, verified ctxdma handle map, or
+/// window-ownership inputs and is deprecated by documentation for the
+/// from-scratch GA104 path. Use `evo_method_stream::RuntimeRequest` there.
 pub struct ValidatedScanout<'a, H> {
     pub arch: ScanoutArch,
     pub mode: &'a ModeTiming,
