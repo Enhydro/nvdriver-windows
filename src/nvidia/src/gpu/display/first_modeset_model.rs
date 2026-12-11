@@ -1,0 +1,1823 @@
+//! Pure `#![no_std]`, `#![forbid(unsafe_code)]` offline rehearsal of the
+//! first real-panel modeset (gate 5): one deterministic composition of the
+//! existing display models for displayId `0x800` (DP-A), an HBR3-capable
+//! sink, an EDID-native 1920x1080@60 mode, an untrained link, and no active
+//! head after reset.
+//!
+//! Pipeline, in the exact order the KMD lead mirrors against guest klog:
+//! `head_readback` decode (`SYSTEM_GET_ACTIVE` / connect state / OR+DFP
+//! info) -> `edid` + `mode_list` (pick 1920x1080@60) -> `rm_display_ctrl`
+//! codecs + `dp_train_sequence` planner executed against an in-model
+//! scripted DPCD sink -> `scanout_plan` encoding of the interlocked
+//! Core+Window pair that `evo_bringup::kick_interlocked` publishes ->
+//! `hw_gate` (deny by default) + `present_model` latch. No step performs
+//! I/O; every step lands in a bounded [`Trace`] tagged read-only, mutating,
+//! decision, or rollback, with the expected readback in `expected`, so the
+//! trace is byte-comparable against a guest run.
+//!
+//! Fail-closed rules: the EVO UPDATE pair is never planned until training
+//! reads back trained *and* aligned (`ExpectTrained`), the trained payload
+//! covers the mode, and `hw_gate::evaluate_gate` allows the kick. Any
+//! abort appends reverse-order rollback steps (EVO teardown, then AUX
+//! power D3, then link-config clear) for exactly the mutating prefix that
+//! ran. Evidence: `[A]` static composition only; tests `[V]` offline.
+
+use super::{
+    dp_link_model::{self, LinkRate},
+    dp_train_sequence::{self, FallbackTarget, LinkCaps, TrainConfig, TrainInputs, TrainStep},
+    edid,
+    evo_core::{self, CoreModeset, DpRate, FirstDpMode, Generation, TrainedDpLink},
+    evo_window, head_readback as hr,
+    mode_list::{self, Mode},
+    present_model::{FlipRequest, InterruptKind, PresentFormat, Presenter},
+    scanout_plan::{self, ModeTiming, ScanoutArch, SurfaceDesc, SurfaceFormat},
+};
+use crate::hw_gate::{self, GateDecision, GateInputs};
+use nv_win_abi::rm_display_ctrl;
+use nv_win_abi::rm_display_ctrl::{DpAuxchCtrl, DpCtrl, DpGetLinkConfig};
+use nv_win_abi::Wire;
+
+/// DisplayId of the panel connector under rehearsal (DP-A).
+pub const PANEL_DISPLAY_ID: u32 = 0x800;
+/// Native mode the rehearsal must pick from the EDID mode list.
+pub const TARGET_WIDTH: u32 = 1920;
+pub const TARGET_HEIGHT: u32 = 1080;
+pub const TARGET_REFRESH_HZ: u32 = 60;
+/// Max trace steps (bounded; the happy path uses well under half).
+pub const MAX_TRACE_STEPS: usize = 128;
+/// Requested `hw_gate` slot for the first display-engine kick.
+pub const GATE_SLOT: u8 = 0;
+
+/// Pipeline stage of a trace step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    HeadReadback,
+    EdidMode,
+    LinkTraining,
+    EvoBringup,
+    HwGate,
+    Present,
+    Rollback,
+}
+
+impl Stage {
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::HeadReadback => 0,
+            Self::EdidMode => 1,
+            Self::LinkTraining => 2,
+            Self::EvoBringup => 3,
+            Self::HwGate => 4,
+            Self::Present => 5,
+            Self::Rollback => 6,
+        }
+    }
+}
+
+/// Read-only vs mutating vs decision vs rollback, for klog comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepTag {
+    ReadOnly,
+    Mutating,
+    Decision,
+    Rollback,
+}
+
+impl StepTag {
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::ReadOnly => 0,
+            Self::Mutating => 1,
+            Self::Decision => 2,
+            Self::Rollback => 3,
+        }
+    }
+}
+
+/// One ordered rehearsal action (RM control, AUX/DPCD op, EVO step, gate,
+/// or present op).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraceAction {
+    SystemGetActive,
+    SystemGetConnectState,
+    SpecificOrGetInfo,
+    DfpGetInfo,
+    EdidParse,
+    ModePick,
+    AuxReadCaps,
+    AuxPowerD0,
+    AuxWriteLinkConfig,
+    DpCtrlSetLink,
+    ClockRecovery,
+    ChannelEq,
+    ExpectTrainedReadback,
+    TrainingFallback,
+    TrainingAbort,
+    EvoValidateClasses,
+    EvoAllocRootCaps,
+    EvoRegisterPushBuffers,
+    EvoAllocChannels,
+    EvoArmNotifiers,
+    HwGateEvaluate,
+    EvoPlanScanout,
+    EvoPublishCoreInterlocked,
+    EvoPublishWindowInterlocked,
+    PresentQueueFlip,
+    PresentVblankLatch,
+    PresentSetVisible,
+    RollbackEvoTeardown,
+    RollbackAuxPowerD3,
+    RollbackClearLinkConfig,
+}
+
+impl TraceAction {
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::SystemGetActive => 0,
+            Self::SystemGetConnectState => 1,
+            Self::SpecificOrGetInfo => 2,
+            Self::DfpGetInfo => 3,
+            Self::EdidParse => 4,
+            Self::ModePick => 5,
+            Self::AuxReadCaps => 6,
+            Self::AuxPowerD0 => 7,
+            Self::AuxWriteLinkConfig => 8,
+            Self::DpCtrlSetLink => 9,
+            Self::ClockRecovery => 10,
+            Self::ChannelEq => 11,
+            Self::ExpectTrainedReadback => 12,
+            Self::TrainingFallback => 13,
+            Self::TrainingAbort => 14,
+            Self::EvoValidateClasses => 15,
+            Self::EvoAllocRootCaps => 16,
+            Self::EvoRegisterPushBuffers => 17,
+            Self::EvoAllocChannels => 18,
+            Self::EvoArmNotifiers => 19,
+            Self::HwGateEvaluate => 20,
+            Self::EvoPlanScanout => 21,
+            Self::EvoPublishCoreInterlocked => 22,
+            Self::EvoPublishWindowInterlocked => 23,
+            Self::PresentQueueFlip => 24,
+            Self::PresentVblankLatch => 25,
+            Self::PresentSetVisible => 26,
+            Self::RollbackEvoTeardown => 27,
+            Self::RollbackAuxPowerD3 => 28,
+            Self::RollbackClearLinkConfig => 29,
+        }
+    }
+}
+
+/// One trace row: `detail` is the step payload (mask, rate code, dword
+/// count, ...), `expected` is the readback the KMD must observe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TraceStep {
+    pub stage: Stage,
+    pub action: TraceAction,
+    pub tag: StepTag,
+    pub detail: u32,
+    pub expected: u32,
+}
+
+/// Bounded ordered trace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trace {
+    pub steps: [Option<TraceStep>; MAX_TRACE_STEPS],
+    pub len: usize,
+}
+
+impl Trace {
+    pub const fn empty() -> Self {
+        Self {
+            steps: [None; MAX_TRACE_STEPS],
+            len: 0,
+        }
+    }
+
+    pub fn push(&mut self, step: TraceStep) -> bool {
+        if self.len >= MAX_TRACE_STEPS {
+            return false;
+        }
+        match self.steps.get_mut(self.len) {
+            Some(slot) => {
+                *slot = Some(step);
+                self.len += 1;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn get(&self, idx: usize) -> Option<TraceStep> {
+        if idx >= MAX_TRACE_STEPS {
+            return None;
+        }
+        match self.steps.get(idx) {
+            Some(s) => *s,
+            None => None,
+        }
+    }
+
+    pub fn contains(&self, action: TraceAction) -> bool {
+        let mut i = 0;
+        while i < self.len {
+            match self.get(i) {
+                Some(s) if s.action == action => return true,
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
+    pub fn count(&self, action: TraceAction) -> usize {
+        let mut n = 0usize;
+        let mut i = 0;
+        while i < self.len {
+            match self.get(i) {
+                Some(s) if s.action == action => n += 1,
+                _ => {}
+            }
+            i += 1;
+        }
+        n
+    }
+}
+
+/// Stable byte encoding of a trace (5 LE words per step) for digests and
+/// byte-compare against guest klog captures.
+pub fn encode_trace(trace: &Trace, out: &mut [u8]) -> usize {
+    let mut pos = 0usize;
+    let mut i = 0;
+    while i < trace.len {
+        match trace.get(i) {
+            Some(s) => {
+                pos = push_word(out, pos, s.stage.code());
+                pos = push_word(out, pos, s.action.code());
+                pos = push_word(out, pos, s.tag.code());
+                pos = push_word(out, pos, s.detail);
+                pos = push_word(out, pos, s.expected);
+            }
+            None => break,
+        }
+        i += 1;
+    }
+    pos
+}
+
+fn push_word(out: &mut [u8], pos: usize, v: u32) -> usize {
+    if pos.saturating_add(4) > out.len() {
+        return pos;
+    }
+    match out.get_mut(pos..pos.saturating_add(4)) {
+        Some(slot) => {
+            let b = v.to_le_bytes();
+            let mut i = 0;
+            while i < 4 {
+                if let (Some(d), Some(s)) = (slot.get_mut(i), b.get(i)) {
+                    *d = *s;
+                }
+                i += 1;
+            }
+            pos + 4
+        }
+        None => pos,
+    }
+}
+
+/// FNV-1a 64 over the encoded trace. Pure and allocation-free.
+pub fn trace_digest(trace: &Trace) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < trace.len {
+        if let Some(s) = trace.get(i) {
+            hash = fnv_word(hash, s.stage.code());
+            hash = fnv_word(hash, s.action.code());
+            hash = fnv_word(hash, s.tag.code());
+            hash = fnv_word(hash, s.detail);
+            hash = fnv_word(hash, s.expected);
+        }
+        i += 1;
+    }
+    hash
+}
+
+fn fnv_word(mut hash: u64, v: u32) -> u64 {
+    let b = v.to_le_bytes();
+    let mut i = 0;
+    while i < 4 {
+        if let Some(&byte) = b.get(i) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        i += 1;
+    }
+    hash
+}
+
+/// Per-step fault injection (exactly one fault per run).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultPoint {
+    None,
+    /// `SYSTEM_GET_ACTIVE` reply buffer arrives short.
+    ReadbackShort,
+    /// Connect-state mask has no bit for the panel head.
+    NotConnected,
+    /// EDID checksum byte is corrupted before parsing.
+    EdidCorrupt,
+    /// Mode search is forced to a mode the panel does not offer.
+    ModeMissing,
+    /// AUX writes are NACKed by the sink.
+    AuxNack,
+    /// AUX reads time out.
+    AuxTimeout,
+    /// Scanout surface address is zeroed at the EVO plan step.
+    EvoPlanInvalid,
+    /// `hw_gate` opt-in is stripped at the gate step.
+    HwGateDeny,
+    /// Present pitch is zeroed at the present step.
+    PresentBadPitch,
+}
+
+/// Why a rehearsal aborted (KMD maps these to its own status surface).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbortReason {
+    ReadbackShort,
+    NotConnected,
+    BadOrProtocol,
+    DfpNotDp,
+    EdidInvalid,
+    ModeNotFound,
+    AuxNack,
+    AuxTimeout,
+    BadTrainPlan,
+    TrainingExhausted,
+    LinkConfigMismatch,
+    NotAligned,
+    InsufficientPayload,
+    HwGateDenied,
+    EvoPlanFailed,
+    EvoInterlockFailed,
+    PresentFailed,
+}
+
+/// Terminal rehearsal outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Complete,
+    Aborted { stage: Stage, reason: AbortReason },
+}
+
+/// Rehearsal inputs. [`ModesetConfig::panel_default`] is the real-panel
+/// fixture with the deny-by-default gate (no opt-in): a happy-path run
+/// must set `opt_in_present` explicitly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModesetConfig {
+    pub subdevice: u32,
+    pub display_id: u32,
+    pub head: u32,
+    pub sor: u8,
+    pub sor_protocol: u8,
+    pub window: u8,
+    pub generation: Generation,
+    pub caps: LinkCaps,
+    pub bpp: u32,
+    pub opt_in_present: bool,
+    pub boot_kicks: u32,
+    pub prev_boot_abrupt: bool,
+    pub ack_crash: bool,
+    pub surface_gpu_va: u64,
+    pub surface_pitch_bytes: u32,
+    pub context_dma_iso: u32,
+    pub context_dma_base: u64,
+    pub present_id: u64,
+    pub fault: FaultPoint,
+}
+
+impl ModesetConfig {
+    pub const fn panel_default() -> Self {
+        Self {
+            subdevice: 0,
+            display_id: PANEL_DISPLAY_ID,
+            head: 0,
+            sor: 0,
+            sor_protocol: 8,
+            window: 0,
+            generation: Generation::Ampere,
+            caps: LinkCaps {
+                max_rate: LinkRate::Hbr3,
+                max_lanes: 4,
+                fec: false,
+            },
+            bpp: 24,
+            opt_in_present: false,
+            boot_kicks: 0,
+            prev_boot_abrupt: false,
+            ack_crash: false,
+            surface_gpu_va: 0x1000_2000,
+            surface_pitch_bytes: 7680,
+            context_dma_iso: 0xbeef_0001,
+            context_dma_base: 0x1000_0000,
+            present_id: 1,
+            fault: FaultPoint::None,
+        }
+    }
+
+    /// Panel default plus the explicit operator opt-in the gate requires.
+    pub const fn panel_opted_in() -> Self {
+        let mut c = Self::panel_default();
+        c.opt_in_present = true;
+        c
+    }
+
+    pub const fn arch(self) -> ScanoutArch {
+        match self.generation {
+            Generation::Ampere => ScanoutArch::Ampere {
+                context_dma_iso: self.context_dma_iso,
+                context_dma_base: self.context_dma_base,
+            },
+            Generation::Blackwell => ScanoutArch::Blackwell { aperture: 0xc },
+        }
+    }
+}
+
+impl Default for ModesetConfig {
+    fn default() -> Self {
+        Self::panel_default()
+    }
+}
+
+/// Scripted panel behaviour for the DPCD sink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SinkScenario {
+    /// Clock recovery and channel EQ both complete at the first config.
+    Success,
+    /// Clock recovery fails until the rate drops to HBR or below
+    /// (CR-fail-then-lower-rate), then trains.
+    CrFailThenLowerRate,
+    /// Clock recovery completes; channel EQ never completes.
+    EqFail,
+    /// Neither CR nor EQ ever completes (sink never trains).
+    NeverTrains,
+    /// CR/EQ report done, but the link-config readback disagrees.
+    LyingLinkConfig,
+}
+
+/// AUX-channel failure mode of the sink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuxFailure {
+    None,
+    NackOnWrite,
+    TimeoutOnRead,
+}
+
+/// In-model scripted DPCD sink. Pure functions of (scenario, config):
+/// capability bytes feed `dp_link_model::parse_receiver_caps`, lane
+/// status bytes feed `parse_lane_status`, and the link-config readback
+/// feeds the `rm_display_ctrl` codec, so the rehearsal exercises the
+/// real decoders against the sink instead of trusting booleans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScriptedSink {
+    pub scenario: SinkScenario,
+    pub aux_failure: AuxFailure,
+    pub max_rate: LinkRate,
+    pub max_lanes: u8,
+}
+
+impl ScriptedSink {
+    pub const fn new(scenario: SinkScenario) -> Self {
+        Self {
+            scenario,
+            aux_failure: AuxFailure::None,
+            max_rate: LinkRate::Hbr3,
+            max_lanes: 4,
+        }
+    }
+
+    pub const fn success() -> Self {
+        Self::new(SinkScenario::Success)
+    }
+
+    pub const fn cr_fail_then_lower_rate() -> Self {
+        Self::new(SinkScenario::CrFailThenLowerRate)
+    }
+
+    pub const fn eq_fail() -> Self {
+        Self::new(SinkScenario::EqFail)
+    }
+
+    pub const fn never_trains() -> Self {
+        Self::new(SinkScenario::NeverTrains)
+    }
+
+    pub const fn lying_link_config() -> Self {
+        Self::new(SinkScenario::LyingLinkConfig)
+    }
+
+    pub const fn aux_nack() -> Self {
+        let mut s = Self::new(SinkScenario::Success);
+        s.aux_failure = AuxFailure::NackOnWrite;
+        s
+    }
+
+    pub const fn aux_timeout() -> Self {
+        let mut s = Self::new(SinkScenario::Success);
+        s.aux_failure = AuxFailure::TimeoutOnRead;
+        s
+    }
+
+    /// AUX read outcome at the caps read (timeout sinks never answer).
+    pub const fn read_fails(self) -> bool {
+        matches!(self.aux_failure, AuxFailure::TimeoutOnRead)
+    }
+
+    /// AUX write outcome (NACK sinks reject every write; timeout sinks
+    /// also never complete a write).
+    pub const fn write_fails(self) -> bool {
+        matches!(
+            self.aux_failure,
+            AuxFailure::NackOnWrite | AuxFailure::TimeoutOnRead
+        )
+    }
+
+    pub const fn cr_done(self, rate: LinkRate) -> bool {
+        match self.scenario {
+            SinkScenario::Success | SinkScenario::EqFail | SinkScenario::LyingLinkConfig => true,
+            SinkScenario::CrFailThenLowerRate => {
+                matches!(rate, LinkRate::Rbr | LinkRate::Hbr)
+            }
+            SinkScenario::NeverTrains => false,
+        }
+    }
+
+    pub const fn eq_done(self, rate: LinkRate) -> bool {
+        match self.scenario {
+            SinkScenario::Success | SinkScenario::LyingLinkConfig => true,
+            SinkScenario::CrFailThenLowerRate => {
+                matches!(rate, LinkRate::Rbr | LinkRate::Hbr)
+            }
+            SinkScenario::EqFail | SinkScenario::NeverTrains => false,
+        }
+    }
+
+    /// Trained-and-aligned iff CR and EQ both completed at this rate.
+    pub const fn trained_aligned(self, rate: LinkRate) -> bool {
+        self.cr_done(rate) && self.eq_done(rate)
+    }
+
+    /// Link-config readback the sink reports after training `cfg`.
+    pub const fn link_config_readback(self, cfg: TrainConfig) -> TrainConfig {
+        match self.scenario {
+            SinkScenario::LyingLinkConfig => TrainConfig {
+                rate: match cfg.rate {
+                    LinkRate::Hbr3 | LinkRate::Hbr2 => LinkRate::Hbr,
+                    LinkRate::Hbr => LinkRate::Hbr2,
+                    LinkRate::Rbr => LinkRate::Hbr,
+                },
+                lanes: cfg.lanes,
+                fec: cfg.fec,
+            },
+            _ => cfg,
+        }
+    }
+
+    /// Minimal DPCD cap block (through `0x00E`) for `parse_receiver_caps`.
+    pub fn caps_dpcd(&self, out: &mut [u8]) -> bool {
+        if out.len() < 0x00f {
+            return false;
+        }
+        for slot in out.iter_mut() {
+            *slot = 0;
+        }
+        put_byte(out, dp_link_model::DPCD_REV, 0x14);
+        put_byte(
+            out,
+            dp_link_model::DPCD_MAX_LINK_RATE,
+            self.max_rate.dpcd_code(),
+        );
+        put_byte(
+            out,
+            dp_link_model::DPCD_MAX_LANE_COUNT,
+            (self.max_lanes & 0x1f) | 0x80,
+        );
+        put_byte(out, dp_link_model::DPCD_AUX_RD_INTERVAL, 1);
+        true
+    }
+
+    /// Lane-status block (through `0x204`) after training at `rate`.
+    /// CR/EQ/lock bits and interlane-align follow the scenario.
+    pub fn lane_status_dpcd(&self, rate: LinkRate, lanes: u8, out: &mut [u8]) -> bool {
+        if out.len() < dp_link_model::DPCD_LANE_ALIGN_STATUS + 1 {
+            return false;
+        }
+        for slot in out.iter_mut() {
+            *slot = 0;
+        }
+        let cr = self.cr_done(rate);
+        let eq = self.eq_done(rate);
+        let mut ls02: u8 = 0;
+        let mut ls03: u8 = 0;
+        let mut lane: u8 = 0;
+        while lane < lanes.min(4) {
+            let mut nib: u8 = 0;
+            if cr {
+                nib |= 0x01;
+            }
+            if eq {
+                nib |= 0x02;
+            }
+            if cr && eq {
+                nib |= 0x04;
+            }
+            if lane < 2 {
+                ls02 |= nib << (lane * 4);
+            } else {
+                ls03 |= nib << ((lane - 2) * 4);
+            }
+            lane += 1;
+        }
+        put_byte(out, dp_link_model::DPCD_LANE_STATUS_BASE, ls02);
+        put_byte(out, dp_link_model::DPCD_LANE_STATUS_BASE + 1, ls03);
+        if cr && eq {
+            put_byte(out, dp_link_model::DPCD_LANE_ALIGN_STATUS, 0x01);
+        }
+        true
+    }
+}
+
+fn put_byte(out: &mut [u8], off: usize, v: u8) -> bool {
+    match out.get_mut(off) {
+        Some(b) => {
+            *b = v;
+            true
+        }
+        None => false,
+    }
+}
+
+fn put_u32_le(out: &mut [u8], off: usize, v: u32) -> bool {
+    push_word(out, off, v) == off.saturating_add(4)
+}
+
+/// Canonical panel EDID: digital DP sink, one detailed timing
+/// 1920x1080@60 (148.50 MHz, 2200x1125 totals), no extensions.
+/// `FirstDpMode::from_edid`-compatible (separate-sync progressive DTD,
+/// zero size bytes), checksum valid.
+pub fn canonical_panel_edid(out: &mut [u8; 128]) {
+    for slot in out.iter_mut() {
+        *slot = 0;
+    }
+    let magic = edid::EDID_HEADER_MAGIC;
+    let mut i = 0;
+    while i < 8 {
+        if let (Some(m), Some(&v)) = (out.get_mut(i), magic.get(i)) {
+            *m = v;
+        }
+        i += 1;
+    }
+    // Vendor "ABC" (packed PLN bits), product 1, serial 1, week 1, year 2020.
+    put_u32_le(out, 8, 0x6101_0000);
+    let _ = put_byte(out, 16, 1);
+    let _ = put_byte(out, 17, 30);
+    let _ = put_byte(out, 18, 1); // version 1
+    let _ = put_byte(out, 19, 4); // revision 4
+    let _ = put_byte(out, 20, 0xa5); // digital, 8-bit, DisplayPort
+    let _ = put_byte(out, 21, 53);
+    let _ = put_byte(out, 22, 30);
+    let _ = put_byte(out, 23, 120); // gamma 2.2
+    let _ = put_byte(out, 24, 0x06); // preferred timing, RGB
+                                     // Unused standard timings (0x0101) at bytes 38..54.
+    let mut s = 0;
+    while s < 8 {
+        let _ = put_byte(out, 38 + s * 2, 0x01);
+        let _ = put_byte(out, 39 + s * 2, 0x01);
+        s += 1;
+    }
+    // Detailed timing at byte 54: 1920x1080@60, 148500 kHz, 2200x1125.
+    let dtd: [u8; 18] = [
+        0x02, 0x3a, // pixel clock 14850 * 10 kHz
+        0x80, 0x18, 0x71, // hactive 1920, hblank 280
+        0x38, 0x2d, 0x40, // vactive 1080, vblank 45
+        0x58, 0x2c, 0x45, 0x00, // hfront 88, hsync 44, vfront 4, vsync 5
+        0x00, 0x00, 0x00, 0x00, 0x00, // size bytes zero (FirstDpMode scope)
+        0x1e, // separate sync +/+, progressive
+    ];
+    let mut d = 0;
+    while d < 18 {
+        if let (Some(slot), Some(&v)) = (out.get_mut(54 + d), dtd.get(d)) {
+            *slot = v;
+        }
+        d += 1;
+    }
+    let head: &[u8] = match out.get(..127) {
+        Some(s) => s,
+        None => &[],
+    };
+    let sum = head.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    let _ = put_byte(out, 127, 0u8.wrapping_sub(sum));
+}
+
+/// Rehearsal report: outcome, trained link, picked mode, gate result,
+/// present progress, rollback count, and the full trace + digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModesetReport {
+    pub outcome: Outcome,
+    pub trace: Trace,
+    pub trace_digest: u64,
+    pub trained: Option<TrainConfig>,
+    pub mode: Option<Mode>,
+    pub gate_decision: GateDecision,
+    pub gate_new_counter: u32,
+    pub core_dwords: usize,
+    pub window_dwords: usize,
+    pub vblank: u32,
+    pub rollback_len: usize,
+}
+
+impl ModesetReport {
+    pub const fn complete(&self) -> bool {
+        matches!(self.outcome, Outcome::Complete)
+    }
+}
+
+fn step(
+    trace: &mut Trace,
+    stage: Stage,
+    action: TraceAction,
+    tag: StepTag,
+    detail: u32,
+    expected: u32,
+) {
+    let _ = trace.push(TraceStep {
+        stage,
+        action,
+        tag,
+        detail,
+        expected,
+    });
+}
+
+/// Reverse-order rollback for exactly the mutating prefix that ran:
+/// EVO teardown first (if any EVO step ran), then AUX power D3 (if the
+/// sink was powered), then link-config clear (if a config was written).
+fn rollback(trace: &mut Trace, evo_ran: bool, powered: bool, configured: bool) -> usize {
+    let mut n = 0usize;
+    if evo_ran {
+        step(
+            trace,
+            Stage::Rollback,
+            TraceAction::RollbackEvoTeardown,
+            StepTag::Rollback,
+            2,
+            0,
+        );
+        n += 1;
+    }
+    if powered {
+        step(
+            trace,
+            Stage::Rollback,
+            TraceAction::RollbackAuxPowerD3,
+            StepTag::Rollback,
+            dp_link_model::DPCD_SET_POWER as u32,
+            u32::from(dp_link_model::DPCD_SET_POWER_D3),
+        );
+        n += 1;
+    }
+    if configured {
+        step(
+            trace,
+            Stage::Rollback,
+            TraceAction::RollbackClearLinkConfig,
+            StepTag::Rollback,
+            dp_link_model::DPCD_LINK_BW_SET as u32,
+            0,
+        );
+        n += 1;
+    }
+    n
+}
+
+fn rate_code(rate: LinkRate) -> u32 {
+    u32::from(rate.dpcd_code())
+}
+
+fn lane_code(lanes: u8) -> u32 {
+    match lanes {
+        1 => 0x1,
+        2 => 0x2,
+        4 => 0x4,
+        _ => 0,
+    }
+}
+
+/// Synthetic recorded guest replies for the head-readback stage. Built
+/// with the real encoders, then decoded with the real decoders in
+/// `run_modeset_with_edid`; faults mutate the buffers before decoding.
+struct PanelReplies {
+    active_ok: bool,
+    active_display_id: u32,
+    connected: bool,
+    or_protocol: u32,
+    dfp_flags: u32,
+}
+
+fn panel_replies(cfg: &ModesetConfig) -> PanelReplies {
+    let mut buf = [0u8; 56];
+    // SYSTEM_GET_ACTIVE reply: display_id field at 12 (0 = no active
+    // head after reset), stale SOR index at 16.
+    let req = hr::SystemGetActiveReq {
+        subdevice: cfg.subdevice,
+        head: cfg.head,
+        flags: 0,
+    };
+    let _ = hr::encode_system_get_active(&req, &mut buf);
+    let active_display_id = match hr::decode_system_get_active_reply(&buf) {
+        Some(r) => r.display_id,
+        None => 0,
+    };
+    // CONNECT_STATE reply: display mask at 8.
+    let mask = if cfg.fault == FaultPoint::NotConnected {
+        0
+    } else {
+        1u32 << cfg.head.min(31)
+    };
+    let _ = hr::encode_connect_state(
+        cfg.subdevice,
+        hr::CONNECT_STATE_FLAGS_CACHED_NO_DDC,
+        mask,
+        &mut buf,
+    );
+    let connected = match hr::decode_connect_state_reply(&buf) {
+        Some(r) => r.display_mask & (1u32 << cfg.head.min(31)) != 0,
+        None => false,
+    };
+    // SPECIFIC_OR_GET_INFO reply: protocol at 16 (8 = DP scope value used
+    // by the scanout encoder golden).
+    for slot in buf.iter_mut() {
+        *slot = 0;
+    }
+    let or_req = hr::OrGetInfoReq {
+        subdevice: cfg.subdevice,
+        display_id: cfg.display_id,
+    };
+    let _ = hr::encode_or_get_info_req(&or_req, &mut buf);
+    let _ = put_u32_le(&mut buf, 16, cfg.sor_protocol as u32);
+    let or_protocol = match hr::decode_or_get_info_reply(&buf) {
+        Some(r) => r.protocol,
+        None => 0,
+    };
+    // DFP_GET_INFO reply: flags at 8 (signal DP = 3), UHBR flag at 12.
+    for slot in buf.iter_mut() {
+        *slot = 0;
+    }
+    let dfp_req = hr::DfpGetInfoReq {
+        subdevice: cfg.subdevice,
+        display_id: cfg.display_id,
+    };
+    let _ = hr::encode_dfp_get_info_req(&dfp_req, &mut buf);
+    let _ = put_u32_le(&mut buf, 8, 0x3);
+    let _ = put_u32_le(&mut buf, 12, 1);
+    let dfp_flags = match hr::decode_dfp_get_info_reply(&buf) {
+        Some(r) => r.flags,
+        None => 0,
+    };
+    PanelReplies {
+        active_ok: active_display_id == 0 || active_display_id == cfg.display_id,
+        active_display_id,
+        connected,
+        or_protocol,
+        dfp_flags,
+    }
+}
+
+/// RAII-free abort helper: appends rollback rows and freezes the report.
+struct Run<'a> {
+    _cfg: &'a ModesetConfig,
+    trace: Trace,
+    trained: Option<TrainConfig>,
+    mode: Option<Mode>,
+    gate_decision: GateDecision,
+    gate_new_counter: u32,
+    core_dwords: usize,
+    window_dwords: usize,
+    vblank: u32,
+    evo_ran: bool,
+    powered: bool,
+    configured: bool,
+}
+
+impl<'a> Run<'a> {
+    fn new(cfg: &'a ModesetConfig) -> Self {
+        Self {
+            _cfg: cfg,
+            trace: Trace::empty(),
+            trained: None,
+            mode: None,
+            gate_decision: GateDecision::Deny(hw_gate::DenyReason::NoOptIn),
+            gate_new_counter: cfg.boot_kicks,
+            core_dwords: 0,
+            window_dwords: 0,
+            vblank: 0,
+            evo_ran: false,
+            powered: false,
+            configured: false,
+        }
+    }
+
+    fn abort(&mut self, stage: Stage, reason: AbortReason) -> ModesetReport {
+        let rb = rollback(&mut self.trace, self.evo_ran, self.powered, self.configured);
+        ModesetReport {
+            outcome: Outcome::Aborted { stage, reason },
+            trace_digest: trace_digest(&self.trace),
+            trace: self.trace,
+            trained: self.trained,
+            mode: self.mode,
+            gate_decision: self.gate_decision,
+            gate_new_counter: self.gate_new_counter,
+            core_dwords: self.core_dwords,
+            window_dwords: self.window_dwords,
+            vblank: self.vblank,
+            rollback_len: rb,
+        }
+    }
+
+    fn finish(mut self, outcome: Outcome) -> ModesetReport {
+        let rb = if matches!(outcome, Outcome::Aborted { .. }) {
+            rollback(&mut self.trace, self.evo_ran, self.powered, self.configured)
+        } else {
+            0
+        };
+        ModesetReport {
+            outcome,
+            trace_digest: trace_digest(&self.trace),
+            trace: self.trace,
+            trained: self.trained,
+            mode: self.mode,
+            gate_decision: self.gate_decision,
+            gate_new_counter: self.gate_new_counter,
+            core_dwords: self.core_dwords,
+            window_dwords: self.window_dwords,
+            vblank: self.vblank,
+            rollback_len: rb,
+        }
+    }
+}
+
+fn word_at(words: &[u32], idx: usize) -> u32 {
+    match words.get(idx) {
+        Some(&v) => v,
+        None => 0,
+    }
+}
+
+fn u32_of(v: u64) -> u32 {
+    u32::try_from(v).unwrap_or(u32::MAX)
+}
+
+/// Run the rehearsal against the canonical panel EDID.
+pub fn run_modeset(cfg: &ModesetConfig, sink: &ScriptedSink) -> ModesetReport {
+    let mut edid = [0u8; 128];
+    canonical_panel_edid(&mut edid);
+    run_modeset_with_edid(cfg, sink, &edid)
+}
+
+/// Run the rehearsal against a caller-supplied EDID buffer (guest capture
+/// replay). Buffers shorter than 128 bytes fail the EDID stage closed.
+pub fn run_modeset_with_edid(
+    cfg: &ModesetConfig,
+    sink: &ScriptedSink,
+    edid_bytes: &[u8],
+) -> ModesetReport {
+    let mut run = Run::new(cfg);
+    let fault = cfg.fault;
+    let read_fails = sink.read_fails() || fault == FaultPoint::AuxTimeout;
+    let write_fails =
+        sink.write_fails() || fault == FaultPoint::AuxTimeout || fault == FaultPoint::AuxNack;
+
+    // ---- Stage 1: head readback decode (all read-only) ----------------
+    if fault == FaultPoint::ReadbackShort {
+        step(
+            &mut run.trace,
+            Stage::HeadReadback,
+            TraceAction::SystemGetActive,
+            StepTag::ReadOnly,
+            cfg.head,
+            hr::SYSTEM_GET_ACTIVE_SIZE as u32,
+        );
+        return run.abort(Stage::HeadReadback, AbortReason::ReadbackShort);
+    }
+    let replies = panel_replies(cfg);
+    step(
+        &mut run.trace,
+        Stage::HeadReadback,
+        TraceAction::SystemGetActive,
+        StepTag::ReadOnly,
+        cfg.head,
+        replies.active_display_id,
+    );
+    if !replies.active_ok {
+        return run.abort(Stage::HeadReadback, AbortReason::ReadbackShort);
+    }
+    step(
+        &mut run.trace,
+        Stage::HeadReadback,
+        TraceAction::SystemGetConnectState,
+        StepTag::ReadOnly,
+        1u32 << cfg.head.min(31),
+        1u32 << cfg.head.min(31),
+    );
+    if !replies.connected {
+        return run.abort(Stage::HeadReadback, AbortReason::NotConnected);
+    }
+    step(
+        &mut run.trace,
+        Stage::HeadReadback,
+        TraceAction::SpecificOrGetInfo,
+        StepTag::ReadOnly,
+        replies.or_protocol,
+        8,
+    );
+    if replies.or_protocol != 8 {
+        return run.abort(Stage::HeadReadback, AbortReason::BadOrProtocol);
+    }
+    step(
+        &mut run.trace,
+        Stage::HeadReadback,
+        TraceAction::DfpGetInfo,
+        StepTag::ReadOnly,
+        replies.dfp_flags,
+        0x3,
+    );
+    if replies.dfp_flags & 0x3 != 0x3 {
+        return run.abort(Stage::HeadReadback, AbortReason::DfpNotDp);
+    }
+
+    // ---- Stage 2: EDID parse + exact mode pick ------------------------
+    let mut owned = [0u8; 128];
+    for (dst, src) in owned.iter_mut().zip(edid_bytes.iter()) {
+        *dst = *src;
+    }
+    if fault == FaultPoint::EdidCorrupt {
+        if let Some(b) = owned.get_mut(127) {
+            *b ^= 0x01;
+        }
+    }
+    let base = match edid::parse_base_block(&owned) {
+        Ok(b) => {
+            step(
+                &mut run.trace,
+                Stage::EdidMode,
+                TraceAction::EdidParse,
+                StepTag::ReadOnly,
+                u32::from(match owned.first() {
+                    Some(&b) => b,
+                    None => 0,
+                }),
+                0,
+            );
+            b
+        }
+        Err(_) => {
+            step(
+                &mut run.trace,
+                Stage::EdidMode,
+                TraceAction::EdidParse,
+                StepTag::ReadOnly,
+                0,
+                0,
+            );
+            return run.abort(Stage::EdidMode, AbortReason::EdidInvalid);
+        }
+    };
+    let list = mode_list::build_from_edid(&base, None);
+    let (want_w, want_h) = if fault == FaultPoint::ModeMissing {
+        (1280u32, 720u32)
+    } else {
+        (TARGET_WIDTH, TARGET_HEIGHT)
+    };
+    let mut picked: Option<Mode> = None;
+    let mut i = 0;
+    while i < list.len {
+        if let Some(m) = list.get(i) {
+            // Key on active size + pixel clock: the composed EDID parser
+            // derives refresh from its interlaced flag, so (1920,1080,
+            // 148500 kHz) is the unambiguous native-60 identity here;
+            // FirstDpMode re-validates the exact 2200x1125 totals later.
+            if m.width == want_w
+                && m.height == want_h
+                && (fault == FaultPoint::ModeMissing || m.pixel_clock_khz == 148_500)
+            {
+                picked = Some(m);
+                break;
+            }
+        }
+        i += 1;
+    }
+    let mode = match picked {
+        Some(m) => {
+            step(
+                &mut run.trace,
+                Stage::EdidMode,
+                TraceAction::ModePick,
+                StepTag::Decision,
+                m.pixel_clock_khz,
+                TARGET_REFRESH_HZ,
+            );
+            m
+        }
+        None => {
+            step(
+                &mut run.trace,
+                Stage::EdidMode,
+                TraceAction::ModePick,
+                StepTag::Decision,
+                0,
+                TARGET_REFRESH_HZ,
+            );
+            return run.abort(Stage::EdidMode, AbortReason::ModeNotFound);
+        }
+    };
+    run.mode = Some(mode);
+    if mode.pixel_clock_khz == 0 {
+        return run.abort(Stage::EdidMode, AbortReason::ModeNotFound);
+    }
+
+    // ---- Stage 3: training planner executed against the sink ----------
+    let inputs = TrainInputs {
+        subdevice: cfg.subdevice,
+        display_id: cfg.display_id,
+        pixel_clock_khz: mode.pixel_clock_khz,
+        bpp: cfg.bpp,
+        caps: cfg.caps,
+    };
+    let plan = match dp_train_sequence::dp_train_sequence(&inputs) {
+        Ok(p) => p,
+        Err(_) => return run.abort(Stage::LinkTraining, AbortReason::BadTrainPlan),
+    };
+    if dp_train_sequence::validate_plan(&plan).is_err() {
+        return run.abort(Stage::LinkTraining, AbortReason::BadTrainPlan);
+    }
+    let mut current: Option<TrainConfig> = None;
+    let mut pc = 0usize;
+    let mut guard = 0usize;
+    let mut aborted: Option<AbortReason> = None;
+    while pc < plan.len && guard < 256 {
+        guard += 1;
+        let step_opt = match plan.steps.get(pc) {
+            Some(s) => *s,
+            None => None,
+        };
+        let train_step = match step_opt {
+            Some(s) => s,
+            None => {
+                aborted = Some(AbortReason::BadTrainPlan);
+                break;
+            }
+        };
+        match train_step {
+            TrainStep::AuxReadCaps => {
+                let mut dpcd = [0u8; 16];
+                let built = sink.caps_dpcd(&mut dpcd);
+                let parsed = dp_link_model::parse_receiver_caps(&dpcd);
+                match (built, parsed) {
+                    (true, Ok(rx)) => {
+                        step(
+                            &mut run.trace,
+                            Stage::LinkTraining,
+                            TraceAction::AuxReadCaps,
+                            StepTag::ReadOnly,
+                            rate_code(rx.max_rate),
+                            rate_code(cfg.caps.max_rate),
+                        );
+                        if read_fails {
+                            aborted = Some(AbortReason::AuxTimeout);
+                            break;
+                        }
+                    }
+                    _ => {
+                        step(
+                            &mut run.trace,
+                            Stage::LinkTraining,
+                            TraceAction::AuxReadCaps,
+                            StepTag::ReadOnly,
+                            0,
+                            rate_code(cfg.caps.max_rate),
+                        );
+                        aborted = Some(AbortReason::AuxTimeout);
+                        break;
+                    }
+                }
+                pc += 1;
+            }
+            TrainStep::AuxPowerD0 => {
+                // Exercise the AUXCH codec for the power write.
+                let ctrl = DpAuxchCtrl {
+                    subdevice: cfg.subdevice,
+                    display_id: cfg.display_id,
+                    addr_only: false,
+                    cmd: rm_display_ctrl::NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX
+                        | rm_display_ctrl::NV0073_CTRL_DP_AUXCH_CMD_REQ_WRITE,
+                    addr: dp_link_model::DPCD_SET_POWER as u32,
+                    data: [
+                        dp_link_model::DPCD_SET_POWER_D0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ],
+                    size: 1,
+                    reply: rm_display_ctrl::NV0073_CTRL_DP_AUXCH_REPLY_ACK,
+                    retry_ms: 0,
+                };
+                let mut wire = [0u8; DpAuxchCtrl::SIZE];
+                let codec_ok = ctrl.encode(&mut wire).is_ok()
+                    && DpAuxchCtrl::decode(&wire).map(|d| d.addr) == Ok(ctrl.addr);
+                step(
+                    &mut run.trace,
+                    Stage::LinkTraining,
+                    TraceAction::AuxPowerD0,
+                    StepTag::Mutating,
+                    dp_link_model::DPCD_SET_POWER as u32,
+                    u32::from(dp_link_model::DPCD_SET_POWER_D0),
+                );
+                if !codec_ok {
+                    aborted = Some(AbortReason::BadTrainPlan);
+                    break;
+                }
+                if write_fails {
+                    aborted = Some(if read_fails {
+                        AbortReason::AuxTimeout
+                    } else {
+                        AbortReason::AuxNack
+                    });
+                    break;
+                }
+                run.powered = true;
+                pc += 1;
+            }
+            TrainStep::AuxWriteLinkConfig { rate, lanes } => {
+                step(
+                    &mut run.trace,
+                    Stage::LinkTraining,
+                    TraceAction::AuxWriteLinkConfig,
+                    StepTag::Mutating,
+                    (rate_code(rate) << 8) | u32::from(lanes),
+                    (rate_code(rate) << 8) | u32::from(lanes),
+                );
+                if write_fails {
+                    aborted = Some(if read_fails {
+                        AbortReason::AuxTimeout
+                    } else {
+                        AbortReason::AuxNack
+                    });
+                    break;
+                }
+                run.configured = true;
+                current = Some(TrainConfig {
+                    rate,
+                    lanes,
+                    fec: cfg.caps.fec,
+                });
+                pc += 1;
+            }
+            TrainStep::DpCtrlSetLink { rate, lanes, fec } => {
+                let cmd = dp_train_sequence::dp_ctrl_set_cmd(fec);
+                let data = dp_train_sequence::dp_ctrl_set_data(rate, lanes);
+                let ctrl = DpCtrl {
+                    subdevice: cfg.subdevice,
+                    display_id: cfg.display_id,
+                    cmd,
+                    data,
+                    err: 0,
+                    retry_ms: 0,
+                    eight_lane_dpcd_base: 0,
+                };
+                let mut wire = [0u8; DpCtrl::SIZE];
+                let codec_ok = ctrl.encode(&mut wire).is_ok()
+                    && DpCtrl::decode(&wire).map(|d| (d.cmd, d.data)) == Ok((cmd, data));
+                step(
+                    &mut run.trace,
+                    Stage::LinkTraining,
+                    TraceAction::DpCtrlSetLink,
+                    StepTag::Mutating,
+                    cmd,
+                    data,
+                );
+                if !codec_ok {
+                    aborted = Some(AbortReason::BadTrainPlan);
+                    break;
+                }
+                current = Some(TrainConfig { rate, lanes, fec });
+                pc += 1;
+            }
+            TrainStep::ClockRecovery { .. } => {
+                let rate = match current {
+                    Some(c) => c.rate,
+                    None => LinkRate::Rbr,
+                };
+                let done = sink.cr_done(rate);
+                step(
+                    &mut run.trace,
+                    Stage::LinkTraining,
+                    TraceAction::ClockRecovery,
+                    StepTag::Mutating,
+                    rate_code(rate),
+                    u32::from(done),
+                );
+                if done {
+                    pc += 1;
+                } else {
+                    match dp_train_sequence::next_fallback_from(&plan, pc) {
+                        FallbackTarget::Step(idx) => {
+                            step(
+                                &mut run.trace,
+                                Stage::LinkTraining,
+                                TraceAction::TrainingFallback,
+                                StepTag::Decision,
+                                idx as u32,
+                                rate_code(rate),
+                            );
+                            pc = idx;
+                        }
+                        FallbackTarget::Abort => {
+                            step(
+                                &mut run.trace,
+                                Stage::LinkTraining,
+                                TraceAction::TrainingAbort,
+                                StepTag::Decision,
+                                rate_code(rate),
+                                0,
+                            );
+                            aborted = Some(AbortReason::TrainingExhausted);
+                            break;
+                        }
+                    }
+                }
+            }
+            TrainStep::ChannelEq { .. } => {
+                let rate = match current {
+                    Some(c) => c.rate,
+                    None => LinkRate::Rbr,
+                };
+                let done = sink.eq_done(rate);
+                step(
+                    &mut run.trace,
+                    Stage::LinkTraining,
+                    TraceAction::ChannelEq,
+                    StepTag::Mutating,
+                    rate_code(rate),
+                    u32::from(done),
+                );
+                if done {
+                    pc += 1;
+                } else {
+                    match dp_train_sequence::next_fallback_from(&plan, pc) {
+                        FallbackTarget::Step(idx) => {
+                            step(
+                                &mut run.trace,
+                                Stage::LinkTraining,
+                                TraceAction::TrainingFallback,
+                                StepTag::Decision,
+                                idx as u32,
+                                rate_code(rate),
+                            );
+                            pc = idx;
+                        }
+                        FallbackTarget::Abort => {
+                            step(
+                                &mut run.trace,
+                                Stage::LinkTraining,
+                                TraceAction::TrainingAbort,
+                                StepTag::Decision,
+                                rate_code(rate),
+                                0,
+                            );
+                            aborted = Some(AbortReason::TrainingExhausted);
+                            break;
+                        }
+                    }
+                }
+            }
+            TrainStep::ExpectTrained { rate, lanes, fec } => {
+                let want = TrainConfig { rate, lanes, fec };
+                let got = sink.link_config_readback(want);
+                let readback = DpGetLinkConfig {
+                    subdevice: cfg.subdevice,
+                    display_id: cfg.display_id,
+                    lane_count: lane_code(got.lanes),
+                    link_bw: rate_code(got.rate),
+                    dp2_link_bw: 0,
+                    fec_enabled: got.fec,
+                };
+                let mut wire = [0u8; DpGetLinkConfig::SIZE];
+                let codec_ok = readback.encode(&mut wire).is_ok()
+                    && DpGetLinkConfig::decode(&wire).map(|d| (d.lane_count, d.link_bw))
+                        == Ok((lane_code(got.lanes), rate_code(got.rate)));
+                let mut dpcd = [0u8; 0x205];
+                let built = sink.lane_status_dpcd(rate, lanes, &mut dpcd);
+                let aligned = built
+                    && matches!(dp_link_model::parse_lane_status(&dpcd, lanes), Ok(v)
+                        if v.cr_done_mask & lane_mask(lanes) == lane_mask(lanes)
+                            && v.eq_done_mask & lane_mask(lanes) == lane_mask(lanes)
+                            && v.symbol_lock_mask & lane_mask(lanes) == lane_mask(lanes)
+                            && v.interlane_align);
+                step(
+                    &mut run.trace,
+                    Stage::LinkTraining,
+                    TraceAction::ExpectTrainedReadback,
+                    StepTag::ReadOnly,
+                    (lane_code(got.lanes) << 8) | rate_code(got.rate),
+                    (lane_code(want.lanes) << 8) | rate_code(want.rate),
+                );
+                if !codec_ok {
+                    aborted = Some(AbortReason::BadTrainPlan);
+                    break;
+                }
+                if got != want {
+                    match dp_train_sequence::next_fallback_from(&plan, pc) {
+                        FallbackTarget::Step(idx) => {
+                            step(
+                                &mut run.trace,
+                                Stage::LinkTraining,
+                                TraceAction::TrainingFallback,
+                                StepTag::Decision,
+                                idx as u32,
+                                rate_code(rate),
+                            );
+                            pc = idx;
+                            continue;
+                        }
+                        FallbackTarget::Abort => {
+                            step(
+                                &mut run.trace,
+                                Stage::LinkTraining,
+                                TraceAction::TrainingAbort,
+                                StepTag::Decision,
+                                rate_code(rate),
+                                0,
+                            );
+                            aborted = Some(AbortReason::LinkConfigMismatch);
+                            break;
+                        }
+                    }
+                }
+                if !aligned {
+                    match dp_train_sequence::next_fallback_from(&plan, pc) {
+                        FallbackTarget::Step(idx) => {
+                            step(
+                                &mut run.trace,
+                                Stage::LinkTraining,
+                                TraceAction::TrainingFallback,
+                                StepTag::Decision,
+                                idx as u32,
+                                rate_code(rate),
+                            );
+                            pc = idx;
+                            continue;
+                        }
+                        FallbackTarget::Abort => {
+                            step(
+                                &mut run.trace,
+                                Stage::LinkTraining,
+                                TraceAction::TrainingAbort,
+                                StepTag::Decision,
+                                rate_code(rate),
+                                0,
+                            );
+                            aborted = Some(AbortReason::NotAligned);
+                            break;
+                        }
+                    }
+                }
+                // Planner is a branch chart: ExpectTrained success is
+                // terminal (the following Fallback marker only labels
+                // the CR/EQ failure edge, it is not executed linearly).
+                run.trained = Some(want);
+                current = Some(want);
+                pc = plan.len;
+            }
+            TrainStep::Fallback { rate, lanes } => {
+                step(
+                    &mut run.trace,
+                    Stage::LinkTraining,
+                    TraceAction::TrainingFallback,
+                    StepTag::Decision,
+                    (rate_code(rate) << 8) | u32::from(lanes),
+                    0,
+                );
+                pc += 1;
+            }
+            TrainStep::Abort => {
+                step(
+                    &mut run.trace,
+                    Stage::LinkTraining,
+                    TraceAction::TrainingAbort,
+                    StepTag::Decision,
+                    0,
+                    0,
+                );
+                aborted = Some(AbortReason::TrainingExhausted);
+                break;
+            }
+            TrainStep::Done => {
+                run.trained = current;
+                pc = plan.len;
+            }
+        }
+    }
+    if let Some(reason) = aborted {
+        return run.abort(Stage::LinkTraining, reason);
+    }
+    let trained = match run.trained {
+        Some(t) => t,
+        None => return run.abort(Stage::LinkTraining, AbortReason::TrainingExhausted),
+    };
+    // Payload gate: a fallback config that trains but cannot carry the
+    // mode must never reach UPDATE.
+    let required = dp_link_model::required_mbps(mode.pixel_clock_khz, cfg.bpp);
+    let available =
+        dp_train_sequence::effective_available(trained.rate, trained.lanes, trained.fec);
+    if available < required {
+        step(
+            &mut run.trace,
+            Stage::LinkTraining,
+            TraceAction::TrainingAbort,
+            StepTag::Decision,
+            u32_of(available),
+            u32_of(required),
+        );
+        return run.abort(Stage::LinkTraining, AbortReason::InsufficientPayload);
+    }
+
+    // ---- Stage 4a: EVO allocation prefix (no UPDATE submitted) --------
+    run.evo_ran = true;
+    step(
+        &mut run.trace,
+        Stage::EvoBringup,
+        TraceAction::EvoValidateClasses,
+        StepTag::Decision,
+        4,
+        4,
+    );
+    step(
+        &mut run.trace,
+        Stage::EvoBringup,
+        TraceAction::EvoAllocRootCaps,
+        StepTag::Mutating,
+        0x5070_0709,
+        0,
+    );
+    step(
+        &mut run.trace,
+        Stage::EvoBringup,
+        TraceAction::EvoRegisterPushBuffers,
+        StepTag::Mutating,
+        2,
+        2,
+    );
+    step(
+        &mut run.trace,
+        Stage::EvoBringup,
+        TraceAction::EvoAllocChannels,
+        StepTag::Mutating,
+        2,
+        2,
+    );
+    step(
+        &mut run.trace,
+        Stage::EvoBringup,
+        TraceAction::EvoArmNotifiers,
+        StepTag::Decision,
+        u32::from(cfg.window),
+        0,
+    );
+
+    // ---- Stage 4b: hw_gate (deny by default) before any UPDATE --------
+    let opt_in = cfg.opt_in_present && fault != FaultPoint::HwGateDeny;
+    let gate = hw_gate::evaluate_gate(&GateInputs {
+        opt_in_present: opt_in,
+        boot_kicks: cfg.boot_kicks,
+        prev_boot_abrupt: cfg.prev_boot_abrupt,
+        ack_crash: cfg.ack_crash,
+        requested_gate: GATE_SLOT,
+    });
+    run.gate_decision = gate.decision;
+    run.gate_new_counter = gate.new_counter;
+    let allowed = matches!(gate.decision, GateDecision::Allow);
+    step(
+        &mut run.trace,
+        Stage::HwGate,
+        TraceAction::HwGateEvaluate,
+        StepTag::Decision,
+        u32::from(allowed),
+        1,
+    );
+    if !allowed {
+        return run.abort(Stage::HwGate, AbortReason::HwGateDenied);
+    }
+
+    // ---- Stage 4c: scanout plan + interlocked publish -----------------
+    let timing = match FirstDpMode::from_edid(
+        &owned,
+        TrainedDpLink {
+            rate: DpRate::Hbr2,
+            lanes: 4,
+        },
+    ) {
+        Ok(fm) => fm.timing,
+        Err(_) => {
+            step(
+                &mut run.trace,
+                Stage::EvoBringup,
+                TraceAction::EvoPlanScanout,
+                StepTag::Decision,
+                0,
+                1,
+            );
+            return run.abort(Stage::EvoBringup, AbortReason::EvoPlanFailed);
+        }
+    };
+    let head8 = u8::try_from(cfg.head).unwrap_or(0);
+    let core = CoreModeset {
+        generation: cfg.generation,
+        head: head8,
+        sor: cfg.sor,
+        sor_protocol: cfg.sor_protocol,
+        display_id: cfg.display_id,
+        window: cfg.window,
+        window_format_usage_bounds: u32::MAX,
+        window_usage_bounds: 0x0012_0000,
+        control_or: 0x41,
+        head_control: 0,
+        output_scaler: 0x11,
+        output_adjust_x: 0,
+        output_adjust_y: 0,
+        update_flags: evo_core::release_elv(cfg.generation),
+        timing,
+    };
+    let mode_timing = ModeTiming {
+        core,
+        window_control: 0,
+        window_update_flags: evo_window::release_elv(cfg.generation == Generation::Blackwell),
+    };
+    let surface = SurfaceDesc {
+        gpu_va: if fault == FaultPoint::EvoPlanInvalid {
+            0
+        } else {
+            cfg.surface_gpu_va
+        },
+        pitch_bytes: cfg.surface_pitch_bytes,
+        width: u16::try_from(TARGET_WIDTH).unwrap_or(0),
+        height: u16::try_from(TARGET_HEIGHT).unwrap_or(0),
+        format: SurfaceFormat::Xrgb8888,
+    };
+    let mut core_words = [0u32; 44];
+    let mut window_words = [0u32; 20];
+    let planned = scanout_plan::plan_scanout(
+        cfg.arch(),
+        &mode_timing,
+        &surface,
+        &mut core_words,
+        &mut window_words,
+    );
+    match planned {
+        Ok(p) => {
+            run.core_dwords = p.core_dwords;
+            run.window_dwords = p.window_dwords;
+            step(
+                &mut run.trace,
+                Stage::EvoBringup,
+                TraceAction::EvoPlanScanout,
+                StepTag::Mutating,
+                p.core_dwords as u32,
+                p.window_dwords as u32,
+            );
+        }
+        Err(_) => {
+            step(
+                &mut run.trace,
+                Stage::EvoBringup,
+                TraceAction::EvoPlanScanout,
+                StepTag::Decision,
+                0,
+                1,
+            );
+            return run.abort(Stage::EvoBringup, AbortReason::EvoPlanFailed);
+        }
+    }
+    let core_masks = evo_core::window_interlock(cfg.generation, cfg.window);
+    let window_masks =
+        evo_window::interlock(cfg.generation == Generation::Blackwell, Some(cfg.window));
+    let (core_mask, window_mask) = match (core_masks, window_masks) {
+        (Some(c), Some(w)) => (word_at(&c, 0), word_at(&w, 0)),
+        _ => {
+            return run.abort(Stage::EvoBringup, AbortReason::EvoInterlockFailed);
+        }
+    };
+    step(
+        &mut run.trace,
+        Stage::EvoBringup,
+        TraceAction::EvoPublishCoreInterlocked,
+        StepTag::Mutating,
+        core_mask,
+        word_at(&core_masks.unwrap_or_default(), 2),
+    );
+    step(
+        &mut run.trace,
+        Stage::EvoBringup,
+        TraceAction::EvoPublishWindowInterlocked,
+        StepTag::Mutating,
+        window_mask,
+        u32::from(cfg.window),
+    );
+
+    // ---- Stage 5: present latch (blink rules via present_model) -------
+    let mut presenter = Presenter::new(
+        cfg.display_id,
+        u32::from(timing.total_width),
+        u32::from(timing.total_height),
+        u32::from(timing.active_height),
+    );
+    presenter.retime(
+        u32::from(timing.total_width),
+        u32::from(timing.total_height),
+        u32::from(timing.active_height),
+    );
+    let pitch = if fault == FaultPoint::PresentBadPitch {
+        0
+    } else {
+        cfg.surface_pitch_bytes
+    };
+    let queued = presenter.request_flip(
+        0,
+        FlipRequest {
+            present_id: cfg.present_id,
+            address: cfg.surface_gpu_va,
+            segment: 0,
+            pitch_bytes: pitch,
+            format: PresentFormat::X8R8G8B8,
+        },
+        1,
+    );
+    step(
+        &mut run.trace,
+        Stage::Present,
+        TraceAction::PresentQueueFlip,
+        StepTag::Decision,
+        pitch,
+        cfg.surface_pitch_bytes,
+    );
+    if queued.is_err() {
+        return run.abort(Stage::Present, AbortReason::PresentFailed);
+    }
+    presenter.control_interrupt(InterruptKind::CrtcVsync, true);
+    match presenter.on_vblank(0) {
+        Ok(plan) => {
+            run.vblank = presenter.vblank;
+            step(
+                &mut run.trace,
+                Stage::Present,
+                TraceAction::PresentVblankLatch,
+                StepTag::Mutating,
+                plan.len as u32,
+                4,
+            );
+        }
+        Err(_) => return run.abort(Stage::Present, AbortReason::PresentFailed),
+    }
+    if presenter.set_visibility(0, true).is_err() {
+        return run.abort(Stage::Present, AbortReason::PresentFailed);
+    }
+    step(
+        &mut run.trace,
+        Stage::Present,
+        TraceAction::PresentSetVisible,
+        StepTag::Mutating,
+        u32_of(cfg.surface_gpu_va),
+        1,
+    );
+    run.finish(Outcome::Complete)
+}
+
+const fn lane_mask(lanes: u8) -> u8 {
+    match lanes {
+        4 => 0x0f,
+        2 => 0x03,
+        _ => 0x01,
+    }
+}
+
+#[cfg(test)]
+#[path = "first_modeset_model/tests.rs"]
+mod tests;
