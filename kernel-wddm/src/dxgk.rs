@@ -5644,48 +5644,9 @@ unsafe extern "system" fn dxgk_ddi_query_vid_pn_hw_capability(
         u64::from(caps.max_queued_flips),
         u64::from(caps.supports_overlay),
     );
-    // MPO honesty decision (`mpo_model`): with zero configured planes
-    // the validator rejects the caps/plane set, matching the
-    // supports_mpo3 = false advertised above (no scanout path exists).
-    let zero_caps = nv_win_core::gpu::display::mpo_model::MpoCaps {
-        max_planes: 0,
-        max_upscale_num: 0,
-        max_upscale_den: 0,
-        max_downscale_num: 0,
-        max_downscale_den: 0,
-        max_pixel_clock_khz: 0,
-        max_scanout_bits_per_second: 0,
-        max_dirty_rects: 0,
-        vrr: None,
-        allow_ordered_overlap: false,
-        supported_formats: 0,
-        supported_rotations: 0,
-        hdr_supported: false,
-        max_sdr_white_level_nits: 0,
-    };
-    let timing = nv_win_core::gpu::display::mpo_model::DisplayTiming {
-        width: 1280,
-        height: 800,
-        refresh_millihz: 60_000,
-        pixel_clock_khz: 71_107,
-    };
-    let mpo_decision =
-        nv_win_core::gpu::display::mpo_model::check_mpo3_support(&[], timing, zero_caps);
-    let mpo_code: u64 = match mpo_decision {
-        Ok(_) => 0,
-        Err(err) => err as u64,
-    };
-    static MPOCAP_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
-    let mpocap_key = mpo_code | ((u64::from(caps.supports_mpo3)) << 8);
-    record_if_changed(
-        &MPOCAP_LAST,
-        b"KdMpoCap",
-        mpocap_key,
-        mpo_code,
-        u64::from(caps.supports_mpo3),
-        0,
-        0,
-    );
+    // `mpo_model` stays unwired here: the MPO plane/caps inputs are not
+    // available (no scanout path, args layout UNVERIFIED), and calling it
+    // with constants would only pad the wiring audit.
     NtStatus::SUCCESS.raw()
 }
 
