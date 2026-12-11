@@ -17,8 +17,8 @@ Totals: 3 notify sites, 0 violations (0 baselined, 0 new, 0 stale baseline entri
 
 | File:line | Fn | Field | Types | Classification | MMIO | Timer-sourced |
 |---|---|---|---|---|---|---|
-| `kernel-wddm/src/dxgk.rs:4707` | `sync_notify_dma_completed` | dxgk_cb_notify_interrupt | [1, 2] | hardware_sourced | yes | yes |
-| `kernel-wddm/src/dxgk.rs:6688` | `dxgk_ddi_dpc_routine` | dxgk_cb_notify_dpc | - | dpc_trace | no | no |
+| `kernel-wddm/src/dxgk.rs:4761` | `sync_notify_dma_completed` | dxgk_cb_notify_interrupt | [1, 2] | hardware_sourced | yes | yes |
+| `kernel-wddm/src/dxgk.rs:6742` | `dxgk_ddi_dpc_routine` | dxgk_cb_notify_dpc | - | dpc_trace | no | no |
 | `kernel-wddm/src/dxgk/kmdod/vsync.rs:52` | `sync_notify` | dxgk_cb_notify_interrupt | [5] | allowlisted_display_only | no | yes |
 
 ## Violations
