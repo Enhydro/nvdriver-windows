@@ -23,10 +23,23 @@ Inputs (all optional except the klog):
   lock ``'B'`` busy / ``'D'`` done).
 - ``--host-journal PATH``: host ``journalctl -k`` excerpt; lines
   matching vfio/PCIe AER error patterns are hard stops.
-- ``--expect {1,2,3,4a,5}``: ladder step to verdict. Default: infer
-  from the first ``EvoGate a=`` record (digit 5 infers 4a on the
-  deny-only selector design; digit 4 is the legacy bare-UPDATE path
-  and is reported as its own warning, never as 4a or 5).
+- ``--preflight-json PATH``: captured
+  ``tools/host_safety_report.py --json`` output (runbook §2.1a);
+  overall ``ok=false`` or ``blocked=true`` is a hard stop, as is
+  unparseable JSON (fail closed on a present-but-invalid artifact).
+- ``--qemu-img-check PATH`` (repeatable): captured
+  ``qemu-img check --output=json`` output per guest disk (§2.1b);
+  ``check-errors > 0`` or an ``error`` field is a hard stop,
+  leaked clusters are recorded as a warning, never a stop.
+- ``--stability-attestation PATH``: the recorded user CPU/RAM
+  stability confirmation (§2.1a). Presence is recorded, content
+  is never judged by this tool (stability is user-attested).
+- ``--expect {1,2,3,4a,5,5a,5b}``: ladder step to verdict.
+  Default: infer from the first ``EvoGate a=`` record (digit 5
+  infers 4a on the deny-only selector design; digit 4 is the
+  legacy bare-UPDATE path and is reported as its own warning,
+  never as 4a or 5). `5a`/`5b` are the proposed (not yet
+  selectable) split of gate 5 (true); `5` remains the umbrella.
 
 Verdict caps mirror the Rust oracle
 ``src/nvidia/src/gpu/vm_evidence.rs:derive_gates``: gates 1 and 2 can
@@ -41,7 +54,8 @@ decoder ever makes for steps 3/4a/5.
 
 Hard stops (any one forces overall FAIL): bugcheck or TDR in the
 kdlog, kd transport drop, vfio/AER error lines in the host journal,
-a busy kick lock (``'B'``), or the vm_evidence hang signature
+a failing preflight artifact, a qemu-img check with errors, a busy
+kick lock (``'B'``), or the vm_evidence hang signature
 (repeated identical progress DDI with pending work but no
 control-interrupt enable, no vsync record, and no DMA completion).
 
@@ -64,7 +78,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -267,6 +281,116 @@ def _gate4a_verdict(events, selected_gate) -> Dict[str, object]:
     return {"step": "4a", "verdict": "WARN", "reasons": reasons}
 
 
+def _training_sub_evidence(
+    events: List[Dict[str, object]], census: Dict[str, int]
+) -> Dict[str, object]:
+    """Gate 5 (true) training sub-evidence, capped below PASS.
+
+    Uses only documented records: `EvoHeadLk` link readbacks and
+    the G5-6 journal tag family (`G5Jnl`/`G5Rb`/`G5Fail`, see
+    docs/GATE5_ROLLBACK.md). Trained+aligned and payload can never
+    be proven here: `EvoHeadLk` discards the lanes high half in
+    the 8-hex klog format (vm_evidence.rs), and no current KMD
+    build emits a VerifyLinkConfig outcome record.
+    """
+    link_records = census.get("EvoHeadLk", 0)
+    journal = {t: census.get(t, 0) for t in ("G5Jnl", "G5Rb", "G5Fail")}
+    present = link_records > 0 or any(journal.values())
+    return {
+        "present": present,
+        "link_readback_records": link_records,
+        "journal_records": journal,
+        "trained_aligned_proven": False,
+        "payload_proven": False,
+        "reason": (
+            "training sub-evidence present but unproven from klog: "
+            "EvoHeadLk truncates the lanes high half and no KMD "
+            "VerifyLinkConfig outcome record exists yet"
+            if present else
+            "no link-readback (EvoHeadLk) or G5 journal records "
+            "in this dump"
+        ),
+    }
+
+
+def _gate5a_verdict(
+    events: List[Dict[str, object]], census: Dict[str, int]
+) -> Dict[str, object]:
+    """Proposed 5a (RM-only training): FAIL if EVO was touched."""
+    reasons: List[str] = []
+    allocs = _events_by_tag(events, "EvoAlloc")
+    kicks = _events_by_tag(events, "EvoKick")
+    sub = _training_sub_evidence(events, census)
+    if allocs or kicks:
+        reasons.append(
+            f"not RM-only: {len(allocs)} EvoAlloc and {len(kicks)} "
+            "EvoKick records (5a must not allocate channels or "
+            "submit EVO work)")
+        return {"step": "5a", "verdict": "FAIL", "reasons": reasons,
+                "training_sub_evidence": sub}
+    reasons.append(sub["reason"])
+    reasons.append("5a is capped at WARN: RM-only training is "
+                   "proposed staging with no KMD executor/selector yet")
+    return {"step": "5a", "verdict": "WARN", "reasons": reasons,
+            "training_sub_evidence": sub}
+
+
+def _preflight_hard_stops(text: str) -> List[str]:
+    """Hard stops from a captured host_safety_report --json artifact."""
+    try:
+        report = json.loads(text)
+    except (ValueError, TypeError) as exc:
+        return [f"preflight artifact unparseable (fail closed): {exc}"]
+    if not isinstance(report, dict):
+        return ["preflight artifact unparseable (fail closed): not an object"]
+    stops: List[str] = []
+    if report.get("blocked") is True:
+        stops.append("preflight artifact: launch blocked=true")
+    if report.get("ok") is not True:
+        failed = [
+            str(c.get("name")) for c in report.get("checks", [])
+            if isinstance(c, dict) and c.get("ok") is not True
+        ]
+        stops.append(
+            "preflight artifact: ok=false (failed checks: "
+            + (", ".join(failed) if failed else "none listed") + ")")
+    return stops
+
+
+def _qemu_img_verdicts(
+    texts: List[str],
+) -> Tuple[List[str], List[Dict[str, object]]]:
+    """(hard stops, per-disk summaries) from qemu-img check JSON."""
+    stops: List[str] = []
+    summaries: List[Dict[str, object]] = []
+    for idx, text in enumerate(texts):
+        label = f"qemu-img check #{idx + 1}"
+        try:
+            parsed = json.loads(text)
+        except (ValueError, TypeError) as exc:
+            stops.append(f"{label} unparseable (fail closed): {exc}")
+            continue
+        entries = parsed if isinstance(parsed, list) else [parsed]
+        for entry in entries:
+            if not isinstance(entry, dict):
+                stops.append(f"{label} unparseable (fail closed): entry not an object")
+                continue
+            errors = entry.get("check-errors", 0)
+            leaked = entry.get("leaked-clusters", entry.get("leaked_clusters", 0))
+            summary: Dict[str, object] = {
+                "filename": entry.get("filename"),
+                "check_errors": errors,
+                "leaked_clusters": leaked,
+            }
+            summaries.append(summary)
+            where = entry.get("filename") or label
+            if entry.get("error"):
+                stops.append(f"{where}: qemu-img error: {entry['error']}")
+            if isinstance(errors, int) and errors > 0:
+                stops.append(f"{where}: qemu-img check-errors={errors}")
+    return stops, summaries
+
+
 def _gate5_verdict(events, census: Dict[str, int]) -> Dict[str, object]:
     reasons: List[str] = []
     disp800 = [
@@ -298,7 +422,26 @@ def _gate5_verdict(events, census: Dict[str, int]) -> Dict[str, object]:
     verdict = "FAIL" if bad_status else "WARN"
     return {"step": "5", "verdict": verdict, "reasons": reasons,
             "display800_records": len(disp800), "kdvsync_records": vsync,
-            "kdvsync_synthetic_display_only": synthetic}
+            "kdvsync_synthetic_display_only": synthetic,
+            "training_sub_evidence": _training_sub_evidence(events, census)}
+
+
+def _gate5b_verdict(
+    events: List[Dict[str, object]], census: Dict[str, int]
+) -> Dict[str, object]:
+    """Proposed 5b (EVO modeset): gate-5 checks plus 5a-first."""
+    result = _gate5_verdict(events, census)
+    result = dict(result)
+    result["step"] = "5b"
+    sub = result["training_sub_evidence"]  # type: ignore[assignment]
+    reasons = list(result["reasons"])  # type: ignore[attr-defined]
+    if not sub["present"]:  # type: ignore[index]
+        reasons.append("no training sub-evidence in dump: 5b requires "
+                       "5a (RM-only training) evidence first")
+    reasons.append("5b is capped at WARN: EVO modeset is proposed "
+                   "staging with no KMD executor/selector yet")
+    result["reasons"] = reasons
+    return result
 
 
 def decode_gate_evidence(
@@ -310,6 +453,9 @@ def decode_gate_evidence(
     lock_first: Optional[str] = None,
     expect: Optional[str] = None,
     root: Optional[Path] = None,
+    preflight_json_text: Optional[str] = None,
+    qemu_img_check_texts: Optional[List[str]] = None,
+    stability_attestation_present: bool = False,
 ) -> Dict[str, object]:
     """Build the ladder verdict report from raw input texts."""
     evo_report = analyze_evo_klog.analyze_evo_klog(klog_text, root=root)
@@ -344,6 +490,12 @@ def decode_gate_evidence(
         for lineno, line in enumerate(host_journal_text.splitlines(), 1):
             if HOST_ERROR_RE.search(line):
                 hard_stops.append(f"host journal line {lineno}: {line.strip()}")
+    if preflight_json_text is not None:
+        hard_stops.extend(_preflight_hard_stops(preflight_json_text))
+    qemu_summaries: List[Dict[str, object]] = []
+    if qemu_img_check_texts:
+        qemu_stops, qemu_summaries = _qemu_img_verdicts(qemu_img_check_texts)
+        hard_stops.extend(qemu_stops)
     if lock_first == "B":
         hard_stops.append("kick lock file reads 'B' (busy): a previous "
                           "kick did not finish")
@@ -369,6 +521,10 @@ def decode_gate_evidence(
         result = _gate3_verdict(events, kick_first, lock_first)
     elif expect == "4a":
         result = _gate4a_verdict(events, selected)
+    elif expect == "5a":
+        result = _gate5a_verdict(events, census)
+    elif expect == "5b":
+        result = _gate5b_verdict(events, census)
     else:
         result = _gate5_verdict(events, census)
 
@@ -402,9 +558,16 @@ def decode_gate_evidence(
         "gate_file_first_byte": gate_first,
         "kick_file_first_byte": kick_first,
         "lock_file_first_byte": lock_first,
+        "preflight_artifact_present": preflight_json_text is not None,
+        "qemu_img_checks": qemu_summaries,
+        "stability_attestation": (
+            "recorded-not-judged" if stability_attestation_present
+            else "absent"),
         "not_verified": [
             "monitor pixel delivery is never proven by a klog dump",
             "no [VM] or [H] claim follows from this offline verdict alone",
+            "host stability attestation, if present, is "
+            "recorded-not-judged (user-attested, runbook §2.1a)",
         ],
     }
 
@@ -427,6 +590,9 @@ def render_markdown(report: Dict[str, object]) -> str:
         f"- Hang signature: {report['hang_signature']}",
         f"- Gate/kick/lock first bytes: {report['gate_file_first_byte']!r}/"
         f"{report['kick_file_first_byte']!r}/{report['lock_file_first_byte']!r}",
+        f"- Preflight artifact present: {report['preflight_artifact_present']}",
+        f"- qemu-img checks: {report['qemu_img_checks']}",
+        f"- Stability attestation: {report['stability_attestation']}",
         "",
         "## Reasons",
         "",
@@ -459,8 +625,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="copy of guest nvwin_evo_kick_ok.txt")
     parser.add_argument("--lock-file", default=None,
                         help="copy of guest nvwin_evo_lock.txt")
+    parser.add_argument("--preflight-json", default=None,
+                        help="captured host_safety_report --json artifact")
+    parser.add_argument("--qemu-img-check", action="append", default=None,
+                        help="captured qemu-img check --output=json "
+                             "artifact (repeatable, one per disk)")
+    parser.add_argument("--stability-attestation", default=None,
+                        help="recorded user stability confirmation file "
+                             "(presence recorded, content not judged)")
     parser.add_argument("--expect", default=None,
-                        choices=["1", "2", "3", "4a", "5"],
+                        choices=["1", "2", "3", "4a", "5", "5a", "5b"],
                         help="ladder step (default: infer from EvoGate)")
     parser.add_argument("--json", action="store_true",
                         help="print JSON report")
@@ -478,6 +652,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         kdlog_text = _read_text(args.kdlog) if args.kdlog else None
         journal_text = (_read_text(args.host_journal)
                         if args.host_journal else None)
+        preflight_text = (_read_text(args.preflight_json)
+                          if args.preflight_json else None)
+        qemu_texts = ([_read_text(p) for p in args.qemu_img_check]
+                      if args.qemu_img_check else None)
+        attestation_present = False
+        if args.stability_attestation:
+            attestation_present = bool(
+                Path(args.stability_attestation)
+                .read_bytes().strip())
         report = decode_gate_evidence(
             klog_text,
             kdlog_text=kdlog_text,
@@ -487,6 +670,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             lock_first=_first_byte(args.lock_file),
             expect=args.expect,
             root=REPO_ROOT,
+            preflight_json_text=preflight_text,
+            qemu_img_check_texts=qemu_texts,
+            stability_attestation_present=attestation_present,
         )
     except (OSError, _InputError) as exc:
         print(f"error: {exc}", file=sys.stderr)
