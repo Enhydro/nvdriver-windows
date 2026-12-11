@@ -352,10 +352,12 @@ fn x2_g53_plan_issues_dp_config_stream_after_training() {
 /// reverse (before the stream clear instead of after it). That is a
 /// deliberate tier deviation of the same kind as the ISO frees (see
 /// `docs/GATE5_ROLLBACK.md`); X9 pins the relations the models share
-/// so the bundling cannot drift silently. Whether the DP_CTRL-disable
-/// half may safely precede the stream clear on real hardware is
-/// UNVERIFIED — no open source orders the two RM controls against
-/// each other during teardown ([A] only).
+/// so the bundling cannot drift silently. REA over both open
+/// clients found no teardown ordering to copy (nouveau r535/r570 and
+/// nvkms DPLib only ever enable; `DP_CMD_DISABLE_LINK_CONFIG` is
+/// never set by any open client; `bEnableOverride=0` is inert per
+/// `ctrl0073dp.h`), so the bundling is kept and the hardware
+/// question stays UNVERIFIED — see `docs/GATE5_ROLLBACK.md` ([A]).
 #[test]
 fn x9_rollback_models_agree_on_link_tail_order() {
     // G5-3 side: full-completion rollback order. (Two
