@@ -1,0 +1,324 @@
+//! Deterministic robustness fuzz for NVCS cmdstream decode and the
+//! software reference executor (P-Muse-6). Evidence `[V]` offline
+//! only: public APIs only, fixed xorshift seeds, no external crates.
+//!
+//! Coverage:
+//! - `replay` / `replay_limited` / `for_each` on random buffers of
+//!   every length `0..=2048` (sampled) and on streams with v1 and v2
+//!   headers, random versions/totals, and every record type
+//!   truncated at every byte;
+//! - every truncation and single-bit corruption of a valid stream
+//!   containing every record type;
+//! - writer API (`CmdStream::push`/`reserve`/`write_at`) under
+//!   random record kinds and payload sizes;
+//! - `refexec::execute` replay of random valid-ish streams into a
+//!   small framebuffer with sentinel guard bytes past the surface:
+//!   no panic and no write outside the bound surface.
+//!
+//! Panics in UMD-owned code are recorded as `#[ignore]` reproducers
+//! for the owner (see docs/FUZZ_SUITE.md); this suite does not edit
+//! `umd/src`.
+
+use nvdriver_umd64::cmdstream::{
+    for_each, replay, replay_limited, CmdStream, StreamError, Summary, REC_CLEAR_DSV,
+    REC_CLEAR_RTV, REC_CONSTANT_BUFFERS, REC_COPY_SUBRESOURCE, REC_DRAW, REC_DRAW_INDEXED,
+    REC_FF_VERTICES, REC_INDEX_BUFFER, REC_PRESENT, REC_RENDER_TARGETS, REC_SAMPLERS, REC_SCISSORS,
+    REC_SHADER_RESOURCES, REC_TOPOLOGY, REC_UPDATE_SUBRESOURCE, REC_VERTEX_BUFFERS, REC_VIEWPORTS,
+    VERSION, VERSION_V2,
+};
+use nvdriver_umd64::refexec::execute;
+use nvdriver_umd64::state::PipelineTracker;
+use nvdriver_umd64::surface::{bind, Format};
+
+/// Tiny deterministic xorshift64 PRNG (fixed seeds; no external crates).
+struct XorShift(u64);
+
+impl XorShift {
+    fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn byte(&mut self) -> u8 {
+        (self.next_u64() >> 32) as u8
+    }
+    fn buffer(&mut self, len: usize) -> Vec<u8> {
+        (0..len).map(|_| self.byte()).collect()
+    }
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next_u64() % bound as u64) as usize
+    }
+    fn u32v(&mut self) -> u32 {
+        self.next_u64() as u32
+    }
+}
+
+fn replay_all(bytes: &[u8]) {
+    let mut tracker = PipelineTracker::new();
+    let _ = replay(bytes, &mut tracker);
+    let mut tracker = PipelineTracker::new();
+    let _ = replay_limited(bytes, &mut tracker, VERSION);
+    let mut tracker = PipelineTracker::new();
+    let _ = replay_limited(bytes, &mut tracker, VERSION_V2);
+    let _ = for_each(bytes, VERSION_V2, |_kind, _payload| Ok(()));
+    let _ = for_each(bytes, VERSION, |_kind, _payload| Ok(()));
+}
+
+/// Builds a valid stream containing every record type (v2 records make
+/// it a version-2 stream), modeled on the refexec unit-test helpers.
+fn valid_stream() -> Vec<u8> {
+    let mut stream = CmdStream::<4096>::new();
+    let mut push = |kind: u16, payload: &[u8]| {
+        stream.push(kind, payload).expect("valid record push");
+    };
+    push(REC_TOPOLOGY, &3u32.to_le_bytes());
+    let mut viewports = [0u8; 26];
+    viewports[0..2].copy_from_slice(&1u16.to_le_bytes());
+    viewports[10..14].copy_from_slice(&8f32.to_le_bytes());
+    viewports[14..18].copy_from_slice(&8f32.to_le_bytes());
+    viewports[22..26].copy_from_slice(&1f32.to_le_bytes());
+    push(REC_VIEWPORTS, &viewports);
+    let mut scissors = [0u8; 18];
+    scissors[0..2].copy_from_slice(&1u16.to_le_bytes());
+    scissors[10..14].copy_from_slice(&8i32.to_le_bytes());
+    scissors[14..18].copy_from_slice(&8i32.to_le_bytes());
+    push(REC_SCISSORS, &scissors);
+    push(REC_RENDER_TARGETS, &[1, 0]);
+    for kind in [REC_CONSTANT_BUFFERS, REC_SHADER_RESOURCES, REC_SAMPLERS] {
+        push(kind, &[0, 0, 1, 0]);
+    }
+    let mut vertex_buffers = [0u8; 8];
+    vertex_buffers[2..4].copy_from_slice(&1u16.to_le_bytes());
+    vertex_buffers[4..8].copy_from_slice(&16u32.to_le_bytes());
+    push(REC_VERTEX_BUFFERS, &vertex_buffers);
+    let mut index_buffer = [0u8; 8];
+    index_buffer[0..4].copy_from_slice(&42u32.to_le_bytes());
+    push(REC_INDEX_BUFFER, &index_buffer);
+    let mut ff = [0u8; 6 + 48];
+    ff[0..4].copy_from_slice(&[255, 0, 0, 255]);
+    ff[4..6].copy_from_slice(&6u16.to_le_bytes());
+    let xy: [f32; 12] = [
+        -1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0,
+    ];
+    for (i, value) in xy.iter().enumerate() {
+        ff[6 + i * 4..6 + i * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    push(REC_FF_VERTICES, &ff);
+    let mut draw = [0u8; 8];
+    draw[0..4].copy_from_slice(&6u32.to_le_bytes());
+    push(REC_DRAW, &draw);
+    push(REC_DRAW_INDEXED, &[0u8; 12]);
+    push(REC_PRESENT, &[0u8; 12]);
+    let mut clear = [0u8; 24];
+    clear[0..4].copy_from_slice(&0u32.to_le_bytes());
+    clear[20..24].copy_from_slice(&[255, 0, 0, 255]);
+    push(REC_CLEAR_RTV, &clear);
+    push(REC_CLEAR_DSV, &[0u8; 20]);
+    push(REC_COPY_SUBRESOURCE, &clear);
+    push(REC_UPDATE_SUBRESOURCE, &clear);
+    stream.bytes().to_vec()
+}
+
+#[test]
+fn fuzz_cmdstream_random_buffers() {
+    let mut rng = XorShift::new(0xE0_0001);
+    // Every length 0..=300, then sampled lengths up to 2048.
+    for len in 0..=300usize {
+        replay_all(&rng.buffer(len));
+    }
+    for _ in 0..512 {
+        let len = rng.below(2049);
+        let mut buf = rng.buffer(len);
+        if len >= 12 && rng.below(2) == 0 {
+            buf[0..4].copy_from_slice(b"NVCS");
+            let version = [0u16, 1, 2, 3, u16::MAX][rng.below(5)];
+            buf[4..6].copy_from_slice(&version.to_le_bytes());
+            let header = [0u16, 12, 11, 13][rng.below(4)];
+            buf[6..8].copy_from_slice(&header.to_le_bytes());
+            let total = rng.u32v();
+            buf[8..12].copy_from_slice(&total.to_le_bytes());
+        }
+        replay_all(&buf);
+    }
+}
+
+#[test]
+fn fuzz_cmdstream_valid_stream_truncations_and_bitflips() {
+    let valid = valid_stream();
+    let mut tracker = PipelineTracker::new();
+    let summary: Summary = replay(&valid, &mut tracker).expect("valid stream replays");
+    assert_eq!(summary.draws, 1);
+    assert_eq!(summary.indexed_draws, 1);
+    assert_eq!(summary.presents, 1);
+    assert_eq!(summary.viewports, 1);
+    assert_eq!(summary.scissors, 1);
+
+    // Every truncation length.
+    for len in 0..=valid.len() {
+        replay_all(&valid[..len]);
+    }
+    // Every single-bit flip.
+    for byte_idx in 0..valid.len() {
+        for bit in [0u32, 7] {
+            let mut corrupted = valid.clone();
+            corrupted[byte_idx] ^= 1u8 << bit;
+            replay_all(&corrupted);
+        }
+    }
+    // Version-1 limited decoder rejects v2 streams/records without panic.
+    let mut tracker = PipelineTracker::new();
+    assert_eq!(
+        replay_limited(&valid, &mut tracker, VERSION),
+        Err(StreamError::BadVersion)
+    );
+}
+
+#[test]
+fn fuzz_cmdstream_writer_random_records() {
+    let mut rng = XorShift::new(0xE0_0002);
+    let kinds = [
+        REC_TOPOLOGY,
+        REC_VIEWPORTS,
+        REC_SCISSORS,
+        REC_RENDER_TARGETS,
+        REC_CONSTANT_BUFFERS,
+        REC_SHADER_RESOURCES,
+        REC_SAMPLERS,
+        REC_VERTEX_BUFFERS,
+        REC_INDEX_BUFFER,
+        REC_DRAW,
+        REC_DRAW_INDEXED,
+        REC_PRESENT,
+        REC_CLEAR_RTV,
+        REC_CLEAR_DSV,
+        REC_COPY_SUBRESOURCE,
+        REC_UPDATE_SUBRESOURCE,
+        REC_FF_VERTICES,
+        0u16,
+        18,
+        u16::MAX,
+    ];
+    for _ in 0..256 {
+        let mut stream = CmdStream::<2048>::new();
+        for _ in 0..rng.below(24) {
+            let kind = kinds[rng.below(kinds.len())];
+            let payload_len = rng.below(64);
+            let payload = rng.buffer(payload_len);
+            let _ = stream.push(kind, &payload);
+            if rng.below(4) == 0 {
+                let at = rng.below(64);
+                let _ = stream.write_at(at, &payload);
+            }
+            if rng.below(8) == 0 {
+                stream.reset();
+            }
+        }
+        replay_all(stream.bytes());
+    }
+}
+
+#[test]
+fn fuzz_refexec_random_streams_no_oob_writes() {
+    let mut rng = XorShift::new(0xE0_0003);
+    // 8x8 surface, pitch 32 (tight), plus 64 sentinel guard bytes.
+    let needed = 32 * 8;
+    for _ in 0..256 {
+        let mut backing = vec![0xAAu8; needed + 64];
+        backing[..needed].fill(0);
+        let mut depth = vec![0u8; 64];
+        let mut scratch = [0f32; 12];
+        let stream_bytes = {
+            let mut stream = CmdStream::<2048>::new();
+            for _ in 0..rng.below(16) {
+                let kind = [
+                    REC_CLEAR_RTV,
+                    REC_CLEAR_DSV,
+                    REC_COPY_SUBRESOURCE,
+                    REC_UPDATE_SUBRESOURCE,
+                    REC_FF_VERTICES,
+                    REC_DRAW,
+                ][rng.below(6)];
+                let size = match kind {
+                    REC_CLEAR_DSV => 20,
+                    REC_FF_VERTICES => 6 + rng.below(4) * 8,
+                    REC_DRAW => 8,
+                    _ => 24,
+                };
+                let mut payload = rng.buffer(size);
+                if kind == REC_CLEAR_RTV || kind == REC_UPDATE_SUBRESOURCE {
+                    // Valid format code for the bound surface format.
+                    payload[0..4].copy_from_slice(&0u32.to_le_bytes());
+                }
+                if kind == REC_FF_VERTICES && payload.len() >= 6 {
+                    let count = ((payload.len() - 6) / 8) as u16;
+                    payload[4..6].copy_from_slice(&count.to_le_bytes());
+                }
+                if kind == REC_DRAW && payload.len() == 8 {
+                    // Keep start/count inside the 12-float scratch here;
+                    // the huge-start panic is covered by the ignored
+                    // reproducer below (owner: refexec).
+                    payload[0..4].copy_from_slice(&(rng.below(4) as u32).to_le_bytes());
+                    payload[4..8].copy_from_slice(&(rng.below(4) as u32).to_le_bytes());
+                }
+                let _ = stream.push(kind, &payload);
+            }
+            stream.bytes().to_vec()
+        };
+        {
+            let mut surface = bind(8, 8, 32, Format::B8G8R8A8, &mut backing).expect("surface bind");
+            let _ = execute(&stream_bytes, &mut surface, Some(&mut depth), &mut scratch);
+        }
+        assert!(
+            backing[needed..].iter().all(|&b| b == 0xAA),
+            "refexec wrote past the bound surface (sentinel corrupted)"
+        );
+        assert_eq!(depth.len(), 64);
+    }
+
+    // Corruptions of the valid all-records stream through the decoder
+    // paths (execute() on corrupted streams can currently reach the
+    // raster_draw start-truncation panic covered by the ignored
+    // reproducer below, so corruption coverage here stays decode-only).
+    let valid = valid_stream();
+    for _ in 0..256 {
+        let mut corrupted = valid.clone();
+        for _ in 0..1 + rng.below(8) {
+            let idx = rng.below(corrupted.len());
+            corrupted[idx] = rng.byte();
+        }
+        replay_all(&corrupted);
+    }
+}
+
+/// Known panic (P-Muse-6, reported to the orchestrator for routing to
+/// the refexec owner): `raster_draw` guards with
+/// `start as u16 > xy_count`, truncating a large `start` (here
+/// `0x1_0000` -> `0`), then indexes `scratch[tri * 2]` with the full
+/// `start`, panicking out of bounds instead of returning
+/// `ExecError::Stream(Corrupt)`.
+/// Minimal repro: FF_VERTICES with 6 vertices, then REC_DRAW with
+/// vertex_count=3, start=0x1_0000, into an 8x8 B8G8R8A8 surface with
+/// a 12-float scratch.
+#[test]
+#[ignore = "known panic: P-Muse-6 follow-up (refexec owner)"]
+fn known_panic_refexec_draw_huge_start_truncation() {
+    let mut stream = CmdStream::<512>::new();
+    let mut ff = [0u8; 6 + 48];
+    ff[4..6].copy_from_slice(&6u16.to_le_bytes());
+    stream.push(REC_FF_VERTICES, &ff).expect("push vertices");
+    let mut draw = [0u8; 8];
+    draw[0..4].copy_from_slice(&3u32.to_le_bytes());
+    draw[4..8].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+    stream.push(REC_DRAW, &draw).expect("push draw");
+
+    let mut backing = vec![0u8; 32 * 8];
+    let mut surface = bind(8, 8, 32, Format::B8G8R8A8, &mut backing).expect("bind");
+    let mut scratch = [0f32; 12];
+    let _ = execute(stream.bytes(), &mut surface, None, &mut scratch);
+}

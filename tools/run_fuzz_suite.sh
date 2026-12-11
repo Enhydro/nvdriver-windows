@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Deterministic decoder fuzz/robustness suite (P-Muse-5).
-# Runs the release-mode integration suites with a hard 600 s bound.
+# Deterministic decoder/model fuzz suites (P-Muse-5, P-Muse-6).
+# Runs the release-mode integration suites under one hard 600 s bound.
 # Offline only; never run with sudo.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-timeout 600 cargo test --release -p nv-win-abi --test fuzz_wire -p nv-win-core --test fuzz_decoders
+timeout 600 bash -c '
+  cargo test --release -p nv-win-abi --test fuzz_wire \
+    -p nv-win-core --test fuzz_decoders --test fuzz_models && \
+  cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream
+'

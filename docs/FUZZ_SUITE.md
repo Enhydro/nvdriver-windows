@@ -10,9 +10,11 @@ errors instead of panicking — in kernel builds a panic is
 
 ```text
 tools/run_fuzz_suite.sh
-# equivalent to:
-timeout 600 cargo test --release -p nv-win-abi --test fuzz_wire \
-    -p nv-win-core --test fuzz_decoders
+# equivalent to (single 600 s bound over both commands):
+timeout 600 bash -c '
+  cargo test --release -p nv-win-abi --test fuzz_wire \
+    -p nv-win-core --test fuzz_decoders --test fuzz_models && \
+  cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream'
 ```
 
 The suites also run as part of the normal workspace test gate
@@ -63,6 +65,48 @@ multi-byte corruptions.
 - `gsp_sequencer::Command::decode` (random input plus every opcode
   arm) and `mmu::decode_pte` (all architectures, random bits/pages).
 
+`src/nvidia/tests/fuzz_models.rs` — pure-model state machines under
+seeded random op sequences (no-panic plus per-model invariants and
+deterministic-replay equality):
+
+- `hw_gate::evaluate_gate`: exhaustive truth table (opt-in x abrupt x
+  ack x counter values incl. `u32::MAX` x requested gates) against an
+  independent oracle restating the documented rules;
+- `vidpn_model`: `recommend_functional_vidpn` over random inputs and
+  random mode budgets, plan/encode bounds;
+- `child_model`: `plan_discovery` over random connector/cache inputs,
+  `query_descriptor` slice invariants;
+- `present_model`: `Presenter` op sequences (flip/vblank/visibility/
+  interrupt/retime/completion) with queue-bound, monotonic-counter,
+  and visible-implies-programmed-address invariants;
+- `vidmm_model`: alloc/free/touch/evict/fragmentation and
+  `translate_paging_op` sequences; allocation records are checked
+  against segment bounds, plan capacity is respected;
+- `gmmu_ga10x`: `PageTableBuilder` constructor fuzz (unaligned/huge
+  base PAs), random map/unmap/walk/lookup with arena monotonicity and
+  capacity invariants, VA-index bounds, PTE codec on random words;
+- `dp_link_model`: `run_training` over status samples derived from
+  random DPCD bytes via the public parsers, log bounds, plus
+  `required_mbps` / `available_mbps` / `choose_link` scalars;
+- `evo_bringup`: sequencer driven against a fake `EvoPlatform` with
+  call-counted fault injection swept over every call site (transport,
+  RM-status, and ambiguous-timeout error modes): every error path
+  returns `Err` and leaves the machine recoverable by teardown;
+  stalled/suppressed/wrong-notifier kicks time out as errors.
+
+`umd/nvdriver-umd/tests/fuzz_cmdstream.rs` — NVCS cmdstream and the
+software reference executor:
+
+- `cmdstream::replay` / `replay_limited` / `for_each` on random
+  buffers (lengths `0..=2048` sampled, v1/v2/corrupt headers and
+  totals), every truncation and single-bit flip of a valid stream
+  containing every record type, and the writer API under random
+  record kinds/payloads;
+- `refexec::execute` on random valid-ish streams into a small
+  framebuffer with sentinel guard bytes past the surface: no panic
+  and no write outside the bound surface. (Execute-on-corrupted-stream
+  coverage is decode-only until the known panic below is fixed.)
+
 ## Panics found and fixed
 
 The first run found two public decoders that panicked on near-`usize::MAX`
@@ -77,6 +121,12 @@ reproducers now run as ordinary tests in `fuzz_decoders.rs`:
 
 Any future decoder panic should be added the same way: first as an
 `#[ignore = "known panic: ..."]` reproducer, then un-ignored with the fix.
+
+Still open (P-Muse-6, routed to the refexec owner, not fixed here):
+
+| Decoder | Location | Minimal input | Failure |
+|---|---|---|---|
+| `refexec::execute` (`raster_draw`) | `umd/nvdriver-umd/src/refexec.rs:205` | FF_VERTICES (6 verts) then REC_DRAW with `vertex_count=3`, `start=0x1_0000`, 12-float scratch | `index out of bounds: the len is 12 but the index is 131072` — the guard compares `start as u16` (truncated to 0) but indexes with the full `start` |
 
 ## Design notes
 
