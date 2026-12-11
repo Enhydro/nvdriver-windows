@@ -3078,18 +3078,38 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
     // model code here is the expected gap evidence, not a failure
     // (blink rule: never visible without a programmed address; 0 = accept,
     // 2 = NullAddress, 5 = NotVisible). KMD behavior unchanged.
+    let mut vis_all_blank = false;
     let (st, req, model_ok) = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        let st = NtStatus::from_nv_status(
-            ctx.display
-                .set_visibility(arg.vid_pn_source_id, arg.visible != 0),
-        );
-        let (req, ok) = ctx
-            .present_gate
-            .note_visibility(arg.vid_pn_source_id, arg.visible != 0);
-        (st, req, ok)
+        if arg.vid_pn_source_id == u32::MAX && arg.visible == 0 {
+            // P-GLM-19: D3DDDI_ID_ALL blank-all. Recording every head
+            // invisible (metadata truth) and returning SUCCESS replaces
+            // the previous INVALID_PARAMETER (id >= MAX_DISPLAY_HEADS),
+            // which left dxgkrnl unable to confirm the blank and is a
+            // candidate driver for the FALSE retry loop. TRUE+ID_ALL
+            // keeps the previous error path (never unblank unsolicited).
+            for head in 0..4u32 {
+                let _ = ctx.display.set_visibility(head, false);
+            }
+            let (req, ok) = ctx.present_gate.note_visibility(0, false);
+            vis_all_blank = true;
+            (NtStatus::SUCCESS, req, ok)
+        } else {
+            let st = NtStatus::from_nv_status(
+                ctx.display
+                    .set_visibility(arg.vid_pn_source_id, arg.visible != 0),
+            );
+            let (req, ok) = ctx
+                .present_gate
+                .note_visibility(arg.vid_pn_source_id, arg.visible != 0);
+            (st, req, ok)
+        }
     };
+    if vis_all_blank {
+        static VISALL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        record_if_changed(&VISALL_LAST, b"KdVisAll", 1, u64::from(total), 0, 0, 0);
+    }
     klog::record(
         b"FlipVis",
         req,
@@ -4445,11 +4465,45 @@ unsafe extern "system" fn dxgk_ddi_open_allocation(h_device: Pvoid, args: Pvoid)
     NtStatus::SUCCESS.raw()
 }
 
+/// `DxgkDdiRender`. IRQL: PASSIVE_LEVEL [D]. Contract [D]: before
+/// returning, the driver must set `pDmaBuffer` to the next empty
+/// byte after the last byte written (or one past the buffer if no
+/// space). The previous handler returned SUCCESS having written
+/// nothing and advanced nothing, so a Render-path present computed
+/// a zero-length DMA buffer. Now emits the same 16-byte NOP sled
+/// as the Present CDD path (`advance_dma_nop` precedent) when the
+/// buffer has room, and advances `pDmaBuffer` by 16.
 unsafe extern "system" fn dxgk_ddi_render(h_context: Pvoid, args: Pvoid) -> NtStatusRaw {
-    klog::record(b"DdiRender", 0, 0, 0, 0);
     if h_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
+    // SAFETY: args non-null; DXGKARG_RENDER is the pinned 112-byte
+    // mirror (nv_win_abi::wddm_args, offsets pDmaBuffer@+16/DmaSize@+24
+    // asserted there [D]); read_unaligned is alignment-safe.
+    let parsed = unsafe {
+        core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgRender>())
+    };
+    let mut advanced = 0u64;
+    if parsed.dma_buffer != 0 && parsed.dma_size >= 16 {
+        let dma = parsed.dma_buffer as *mut u8;
+        // SAFETY: dma_buffer non-null, dma_size >= 16 checked
+        // above; write stays in-buffer, pointer field at pinned +16.
+        unsafe {
+            core::ptr::write_bytes(dma, 0, 16);
+            core::ptr::write_unaligned(
+                args.cast::<u8>().add(16).cast::<u64>(),
+                parsed.dma_buffer + 16,
+            );
+        }
+        advanced = 1;
+    }
+    klog::record(
+        b"DdiRender",
+        u64::from(parsed.dma_size),
+        advanced,
+        u64::from(parsed.command_length),
+        0,
+    );
     NtStatus::SUCCESS.raw()
 }
 
