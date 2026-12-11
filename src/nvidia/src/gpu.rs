@@ -28,6 +28,7 @@ pub mod gsp_sequencer;
 pub mod gsp_split_turing;
 pub mod gsp_transport;
 pub mod nvlink;
+pub mod nvml_policy_model;
 pub mod ofa_nvjpg;
 pub mod power_lifecycle_model;
 pub mod pre_gsp;
