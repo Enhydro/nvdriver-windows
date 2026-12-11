@@ -648,6 +648,11 @@ pub fn program_iso_params(
 ///   is UNVERIFIED (guest-bucket test pending).
 /// - Teardown restores the exact fresh state (address cleared, invisible,
 ///   queues drained, flags cleared).
+/// - TDR reset (`tdr_reset`) discards in-flight flips/completions (they can
+///   never complete) but preserves the latched address, visibility, commit,
+///   and residency: the head keeps scanning the last latched frame until
+///   the rollback blank/teardown runs. The session never frees; frees
+///   belong to the rollback plan after channel teardown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanoutSession {
     pub presenter: Presenter,
@@ -798,6 +803,29 @@ impl ScanoutSession {
         match self.resident.get_mut(idx) {
             Some(slot) => {
                 *slot = false;
+                Ok(())
+            }
+            None => Err(ScanoutError::Present(PresentError::BadSource)),
+        }
+    }
+
+    /// TDR/reset path (`DxgkDdiResetFromTimeout`, lifecycle
+    /// `TdrResetting`): in-flight flips can never complete, so the pending
+    /// queue and the completion list are discarded (dropped flips counted
+    /// in `dropped_storm`); the latched address, visibility, commit, and
+    /// residency flags are preserved — the head keeps scanning the last
+    /// latched frame until the rollback blank/teardown runs (see
+    /// `GATE5_ROLLBACK.md`: disarm → blank → channel teardown → frees;
+    /// the session never frees). Idempotent.
+    pub fn tdr_reset(&mut self, id: u32) -> Result<(), ScanoutError> {
+        let idx = Self::resolve(id)?;
+        match self.presenter.sources.get_mut(idx) {
+            Some(s) => {
+                s.dropped_storm = s.dropped_storm.saturating_add(s.pending_len as u32);
+                s.pending = [None; MAX_PENDING_FLIPS];
+                s.pending_len = 0;
+                s.completed = [0; MAX_PENDING_FLIPS];
+                s.completed_len = 0;
                 Ok(())
             }
             None => Err(ScanoutError::Present(PresentError::BadSource)),

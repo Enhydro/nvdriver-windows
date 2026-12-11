@@ -353,11 +353,15 @@ fn scanout_false_retry_storm_terminates() {
 
 #[test]
 fn scanout_ddi_ordering_permutations_reach_consistent_state() {
-    // [V] Every ordering of the five DDI events reaches a terminal
-    // consistent state: invariants hold after each event and after a
-    // two-vblank settle, ProgramScanout/RetireFlip appear only while
-    // resident and always paired, and teardown restores fresh state.
-    let mut order = [0u8, 1, 2, 3, 4];
+    // [V] Every ordering of the seven DDI events (commit, residency,
+    // address, visible-TRUE, single-plane flip, multi-plane MPO flip,
+    // TDR reset) reaches a terminal consistent state: invariants hold
+    // after each event and after a two-vblank settle,
+    // ProgramScanout/RetireFlip appear only while resident and always
+    // paired, the MPO flip never queues, TDR preserves the latched
+    // address/visibility while draining in-flight flips, and teardown
+    // restores fresh state.
+    let mut order = [0u8, 1, 2, 3, 4, 5, 6];
     let mut count = 0u32;
     loop {
         let mut s = session_1080p();
@@ -375,8 +379,35 @@ fn scanout_ddi_ordering_permutations_reach_consistent_state() {
                 3 => {
                     let _ = s.set_visibility(0, true);
                 }
-                _ => {
+                4 => {
                     let _ = s.queue_flip(0, flip(7, 0x2_0000), 1);
+                }
+                5 => {
+                    // Multi-plane MPO flip: always rejected (NotResident
+                    // pre-residency, OverlayUnsupported once resident)
+                    // and never queued.
+                    let queued = s.presenter.sources[0].pending_len;
+                    let r = s.queue_flip(0, flip(8, 0x2_1000), 2);
+                    assert!(r.is_err(), "order {order:?}: MPO accepted");
+                    assert_eq!(
+                        s.presenter.sources[0].pending_len, queued,
+                        "order {order:?}: MPO queued"
+                    );
+                }
+                _ => {
+                    // TDR reset mid-sequence: drains in-flight flips and
+                    // completions, preserves the latched scanout state.
+                    let addr = s.presenter.sources[0].programmed_address;
+                    let vis = s.presenter.sources[0].visible;
+                    let committed = s.is_committed(0);
+                    let resident = s.is_resident(0);
+                    assert_eq!(s.tdr_reset(0), Ok(()));
+                    assert_eq!(s.presenter.sources[0].pending_len, 0);
+                    assert_eq!(s.presenter.take_completion(0), None);
+                    assert_eq!(s.presenter.sources[0].programmed_address, addr);
+                    assert_eq!(s.presenter.sources[0].visible, vis);
+                    assert_eq!(s.is_committed(0), committed);
+                    assert_eq!(s.is_resident(0), resident);
                 }
             }
             assert!(s.check_invariants(0), "order {order:?} event {event}");
@@ -405,22 +436,57 @@ fn scanout_ddi_ordering_permutations_reach_consistent_state() {
         assert!(s.check_invariants(0));
 
         count += 1;
-        // Next lexicographic permutation of 0..5.
-        let mut i = 4;
+        // Next lexicographic permutation of 0..7.
+        let mut i = 6;
         while i > 0 && order[i - 1] >= order[i] {
             i -= 1;
         }
         if i == 0 {
             break;
         }
-        let mut j = 4;
+        let mut j = 6;
         while order[j] <= order[i - 1] {
             j -= 1;
         }
         order.swap(i - 1, j);
         order[i..].reverse();
     }
-    assert_eq!(count, 120);
+    assert_eq!(count, 5040);
+}
+
+#[test]
+fn scanout_tdr_reset_mid_flip_drops_in_flight_keeps_scanout() {
+    // [V] TDR with a queued flip and a retired completion: both are
+    // discarded (the completion can never be honestly reported), the
+    // dropped flip is counted, and the latched address, visibility,
+    // commit, and residency survive so the head keeps scanning.
+    let mut s = session_1080p();
+    s.commit(0).unwrap();
+    s.note_resident(0, true).unwrap();
+    s.set_address(0, 1, 0x1_0000).unwrap();
+    s.set_visibility(0, true).unwrap();
+    s.queue_flip(0, flip(11, 0x2_0000), 1).unwrap();
+    s.vblank(0).unwrap();
+    assert_eq!(s.presenter.take_completion(0), Some(11));
+    s.queue_flip(0, flip(12, 0x3_0000), 1).unwrap();
+    s.queue_flip(0, flip(13, 0x4_0000), 1).unwrap();
+
+    assert_eq!(s.tdr_reset(0), Ok(()));
+    assert_eq!(s.presenter.sources[0].pending_len, 0);
+    assert_eq!(s.presenter.take_completion(0), None);
+    assert_eq!(s.presenter.sources[0].dropped_storm, 2);
+    assert_eq!(s.presenter.sources[0].programmed_address, 0x2_0000);
+    assert!(s.presenter.sources[0].visible);
+    assert!(s.is_committed(0));
+    assert!(s.is_resident(0));
+    assert!(s.check_invariants(0));
+    // TDR reset is idempotent and the source accepts new flips after it.
+    assert_eq!(s.tdr_reset(0), Ok(()));
+    assert_eq!(s.presenter.sources[0].dropped_storm, 2);
+    s.queue_flip(0, flip(14, 0x5_0000), 1).unwrap();
+    let plan = s.vblank(0).unwrap();
+    assert!(plan_has_program(&plan));
+    assert_eq!(s.presenter.take_completion(0), Some(14));
 }
 
 #[test]
