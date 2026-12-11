@@ -1,0 +1,589 @@
+//! Bounded EDID mode list (no heap, no panics).
+//!
+//! Builds a deduplicated `<=64` mode list from EDID DTDs, established and
+//! standard timings, and CTA VICs. VIC timings follow the public CTA-861
+//! VIC table (progressive/interlaced flags and pixel clocks as listed).
+
+use super::edid::{
+    established_mode, BaseBlock, CtaBlock, Descriptor, DetailedTiming, EDID_BLOCK_LEN,
+};
+
+pub const MAX_MODES: usize = 64;
+
+/// Where a mode came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeSource {
+    Dtd,
+    Established,
+    Standard,
+    CtaVic,
+}
+
+/// One display mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub pixel_clock_khz: u32,
+    pub hsync_positive: bool,
+    pub vsync_positive: bool,
+    pub interlaced: bool,
+    pub preferred: bool,
+    pub source: ModeSource,
+}
+
+/// Bounded deduplicated list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModeList {
+    pub modes: [Option<Mode>; MAX_MODES],
+    pub len: usize,
+}
+
+impl Default for ModeList {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ModeList {
+    pub const fn new() -> Self {
+        Self {
+            modes: [None; MAX_MODES],
+            len: 0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Add with dedup on (w,h,hz,interlaced). First DTD keeps preferred.
+    pub fn push(&mut self, mode: Mode) -> bool {
+        if mode.width == 0 || mode.height == 0 || mode.refresh_hz == 0 {
+            return false;
+        }
+        let mut i = 0;
+        while i < self.len {
+            match self.modes[i] {
+                Some(m)
+                    if m.width == mode.width
+                        && m.height == mode.height
+                        && m.refresh_hz == mode.refresh_hz
+                        && m.interlaced == mode.interlaced =>
+                {
+                    // Promote preferred if the new one is preferred.
+                    if mode.preferred && !m.preferred {
+                        let mut nm = m;
+                        nm.preferred = true;
+                        self.modes[i] = Some(nm);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        if self.len >= MAX_MODES {
+            return false;
+        }
+        self.modes[self.len] = Some(mode);
+        self.len += 1;
+        true
+    }
+
+    pub fn get(&self, idx: usize) -> Option<Mode> {
+        if idx >= self.len {
+            return None;
+        }
+        self.modes[idx]
+    }
+
+    pub fn preferred(&self) -> Option<Mode> {
+        let mut i = 0;
+        while i < self.len {
+            match self.modes[i] {
+                Some(m) if m.preferred => return Some(m),
+                _ => {}
+            }
+            i += 1;
+        }
+        self.get(0)
+    }
+}
+
+/// CTA-861 VIC -> (w,h,hz,pclk_khz,interlaced). Public VIC table subset.
+pub const fn vic_timing(vic: u8) -> Option<(u32, u32, u32, u32, bool)> {
+    match vic {
+        1 => Some((640, 480, 60, 25_175, false)),
+        2 => Some((720, 480, 60, 27_000, false)),
+        3 => Some((720, 480, 60, 27_000, false)),
+        4 => Some((1280, 720, 60, 74_250, false)),
+        5 => Some((1920, 1080, 60, 74_250, true)),
+        16 => Some((1920, 1080, 60, 148_500, false)),
+        17 => Some((720, 576, 50, 27_000, false)),
+        18 => Some((720, 576, 50, 27_000, false)),
+        19 => Some((1280, 720, 50, 74_250, false)),
+        31 => Some((1920, 1080, 50, 148_500, false)),
+        32 => Some((1920, 1080, 24, 74_250, false)),
+        34 => Some((1920, 1080, 30, 74_250, false)),
+        63 => Some((1920, 1080, 120, 297_000, false)),
+        64 => Some((1920, 1080, 100, 297_000, false)),
+        93 => Some((3840, 2160, 24, 297_000, false)),
+        94 => Some((3840, 2160, 25, 297_000, false)),
+        95 => Some((3840, 2160, 30, 297_000, false)),
+        96 => Some((3840, 2160, 50, 594_000, false)),
+        97 => Some((3840, 2160, 60, 594_000, false)),
+        98 => Some((4096, 2160, 24, 297_000, false)),
+        99 => Some((4096, 2160, 25, 297_000, false)),
+        102 => Some((4096, 2160, 60, 594_000, false)),
+        107 => Some((3840, 2160, 100, 990_000, false)),
+        _ => None,
+    }
+}
+
+fn dtd_refresh_hz(d: &DetailedTiming) -> u32 {
+    let ht = (d.hactive as u64) + (d.hblank as u64);
+    let vt = (d.vactive as u64) + (d.vblank as u64);
+    if ht == 0 || vt == 0 || d.pixel_clock_khz == 0 {
+        return 0;
+    }
+    let denom = ht * vt;
+    if denom == 0 {
+        return 0;
+    }
+    let num = (d.pixel_clock_khz as u64) * 1000;
+    if d.interlaced {
+        match num.checked_mul(2).map(|n| n / denom) {
+            Some(v) if v <= u32::MAX as u64 => v as u32,
+            _ => 0,
+        }
+    } else {
+        let v = num / denom;
+        if v > u32::MAX as u64 {
+            0
+        } else {
+            v as u32
+        }
+    }
+}
+
+fn mode_from_dtd(d: &DetailedTiming, preferred: bool) -> Option<Mode> {
+    if d.hactive == 0 || d.vactive == 0 {
+        return None;
+    }
+    let hz = dtd_refresh_hz(d);
+    if hz == 0 {
+        return None;
+    }
+    Some(Mode {
+        width: d.hactive,
+        height: d.vactive,
+        refresh_hz: hz,
+        pixel_clock_khz: d.pixel_clock_khz,
+        hsync_positive: d.hsync_positive,
+        vsync_positive: d.vsync_positive,
+        interlaced: d.interlaced,
+        preferred,
+        source: ModeSource::Dtd,
+    })
+}
+
+/// Build a mode list from a parsed base block (+ optional CTA).
+pub fn build_from_edid(base: &BaseBlock, cta: Option<&CtaBlock>) -> ModeList {
+    let mut list = ModeList::new();
+    // DTDs first: first DTD is preferred.
+    let mut seen_first = false;
+    let mut i = 0;
+    while i < super::edid::MAX_DESCRIPTORS {
+        if let Descriptor::Detailed(d) = &base.descriptors[i] {
+            let preferred = !seen_first;
+            seen_first = true;
+            if let Some(m) = mode_from_dtd(d, preferred) {
+                list.push(m);
+            }
+        }
+        i += 1;
+    }
+    let _ = EDID_BLOCK_LEN;
+    // Established timings (bytes 35..37, bit7..bit0 each).
+    let mut byte = 0;
+    while byte < 3 {
+        let bits = base.established[byte];
+        let mut b = 0;
+        while b < 8 {
+            if (bits >> (7 - b)) & 1 == 1 {
+                let bit_index = (byte * 8 + b) as u8;
+                if let Some((w, h, hz)) = established_mode(bit_index) {
+                    list.push(Mode {
+                        width: w,
+                        height: h,
+                        refresh_hz: hz,
+                        pixel_clock_khz: 0,
+                        hsync_positive: true,
+                        vsync_positive: true,
+                        interlaced: hz == 87,
+                        preferred: false,
+                        source: ModeSource::Established,
+                    });
+                }
+            }
+            b += 1;
+        }
+        byte += 1;
+    }
+    // Standard timings.
+    let mut s = 0;
+    while s < super::edid::MAX_STANDARD_TIMINGS {
+        if let Some(st) = base.standard[s] {
+            list.push(Mode {
+                width: st.width,
+                height: st.height,
+                refresh_hz: st.refresh_hz,
+                pixel_clock_khz: 0,
+                hsync_positive: true,
+                vsync_positive: true,
+                interlaced: false,
+                preferred: false,
+                source: ModeSource::Standard,
+            });
+        }
+        s += 1;
+    }
+    // CTA VICs + CTA DTDs.
+    if let Some(c) = cta {
+        let mut v = 0;
+        while v < c.vic_count {
+            let vic = match c.vics.get(v) {
+                Some(&x) => x,
+                None => break,
+            };
+            if let Some((w, h, hz, pclk, inter)) = vic_timing(vic) {
+                list.push(Mode {
+                    width: w,
+                    height: h,
+                    refresh_hz: hz,
+                    pixel_clock_khz: pclk,
+                    hsync_positive: true,
+                    vsync_positive: true,
+                    interlaced: inter,
+                    preferred: false,
+                    source: ModeSource::CtaVic,
+                });
+            }
+            v += 1;
+        }
+        let mut d = 0;
+        while d < c.dtd_count {
+            if let Some(Some(dt)) = c.dtds.get(d) {
+                if let Some(m) = mode_from_dtd(dt, false) {
+                    list.push(m);
+                }
+            }
+            d += 1;
+        }
+    }
+    list
+}
+
+/// Nearest mode to (w,h,hz): exact size first, then closest refresh.
+pub fn nearest_mode(list: &ModeList, w: u32, h: u32, hz: u32) -> Option<Mode> {
+    let mut best: Option<Mode> = None;
+    let mut best_score: u64 = u64::MAX;
+    let mut i = 0;
+    while i < list.len {
+        let m = match list.modes[i] {
+            Some(m) => m,
+            None => {
+                i += 1;
+                continue;
+            }
+        };
+        let dw = m.width.abs_diff(w) as u64;
+        let dh = m.height.abs_diff(h) as u64;
+        let dz = m.refresh_hz.abs_diff(hz) as u64;
+        let score = match dw.checked_mul(1000)?.checked_add(dh.checked_mul(1000)?) {
+            Some(v) => v.saturating_add(dz),
+            None => u64::MAX,
+        };
+        if score < best_score {
+            best_score = score;
+            best = Some(m);
+        }
+        i += 1;
+    }
+    best
+}
+
+fn push_byte(out: &mut [u8], pos: usize, b: u8) -> usize {
+    match out.get_mut(pos) {
+        Some(slot) => {
+            *slot = b;
+            pos + 1
+        }
+        None => pos,
+    }
+}
+
+fn push_str(out: &mut [u8], mut pos: usize, s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes.get(i) {
+            Some(&b) => {
+                if out.get(pos).is_none() {
+                    break;
+                }
+                pos = push_byte(out, pos, b);
+            }
+            None => break,
+        }
+        i += 1;
+    }
+    pos
+}
+
+/// Fixed-size klog summary: `edid modes=<n> pref=<WxHxhz> name=<ascii>`.
+/// Returns bytes written; truncates silently when `out` is short.
+pub fn to_klog(list: &ModeList, monitor_name: Option<[u8; 13]>, out: &mut [u8]) -> usize {
+    let mut pos = 0;
+    pos = push_str(out, pos, "edid modes=");
+    pos = push_decimal(out, pos, list.len as u32);
+    pos = push_str(out, pos, " pref=");
+    match list.preferred() {
+        Some(m) => {
+            pos = push_decimal(out, pos, m.width);
+            pos = push_byte(out, pos, b'x');
+            pos = push_decimal(out, pos, m.height);
+            pos = push_byte(out, pos, b'x');
+            pos = push_decimal(out, pos, m.refresh_hz);
+        }
+        None => {
+            pos = push_str(out, pos, "none");
+        }
+    }
+    pos = push_str(out, pos, " name=");
+    match monitor_name {
+        Some(n) => {
+            let mut i = 0;
+            while i < 13 {
+                let c = match n.get(i) {
+                    Some(&c) => c,
+                    None => break,
+                };
+                if c == 0x0a || c == 0x0d {
+                    break;
+                }
+                if c == 0x00 || c == 0x20 {
+                    // Trim trailing spaces/nulls at the end only; keep inner.
+                    // Peek ahead: if rest is all space/null, stop.
+                    let mut rest_blank = true;
+                    let mut k = i;
+                    while k < 13 {
+                        match n.get(k) {
+                            Some(&d) if d != 0x20 && d != 0x00 && d != 0x0a && d != 0x0d => {
+                                rest_blank = false;
+                                break;
+                            }
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                    if rest_blank {
+                        break;
+                    }
+                }
+                if !(0x20..=0x7e).contains(&c) {
+                    break;
+                }
+                pos = push_byte(out, pos, c);
+                i += 1;
+            }
+        }
+        None => {
+            pos = push_str(out, pos, "-");
+        }
+    }
+    pos
+}
+
+fn push_decimal(out: &mut [u8], mut pos: usize, mut v: u32) -> usize {
+    if v == 0 {
+        return push_byte(out, pos, b'0');
+    }
+    let mut buf = [0u8; 10];
+    let mut n = 0;
+    while v > 0 && n < 10 {
+        buf[n] = b'0' + (v % 10) as u8;
+        v /= 10;
+        n += 1;
+    }
+    while n > 0 {
+        n -= 1;
+        match buf.get(n) {
+            Some(&c) => pos = push_byte(out, pos, c),
+            None => break,
+        }
+    }
+    pos
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::edid as edid_mod;
+    use super::*;
+
+    fn fix_sum(block: &mut [u8]) {
+        let mut sum: u32 = 0;
+        let mut i = 0;
+        while i < 127 {
+            sum = sum.wrapping_add(block[i] as u32);
+            i += 1;
+        }
+        block[127] = (256 - (sum & 0xff)) as u8;
+    }
+
+    fn base_with_dtd_1080p() -> [u8; 128] {
+        // [A] Hand-built 1080p60 base (same DTD layout as edid tests).
+        let mut b = [0u8; 128];
+        b[0..8].copy_from_slice(&edid_mod::EDID_HEADER_MAGIC);
+        b[18] = 1;
+        b[19] = 4;
+        b[20] = 0xa5;
+        b[35] = 0x21;
+        b[38] = 0xd1;
+        b[39] = 0xc0;
+        let pclk: u16 = 14850;
+        let off = 54;
+        b[off] = (pclk & 0xff) as u8;
+        b[off + 1] = (pclk >> 8) as u8;
+        b[off + 2] = 0x80;
+        b[off + 3] = 0x18;
+        b[off + 4] = 0x71;
+        b[off + 5] = 0x38;
+        b[off + 6] = 0x2d;
+        b[off + 7] = 0x40;
+        b[off + 8] = 0x58;
+        b[off + 9] = 0x2c;
+        b[off + 10] = 0x45;
+        b[off + 17] = 0x86;
+        b[126] = 1;
+        fix_sum(&mut b);
+        b
+    }
+
+    fn cta_vic_list(vics: &[u8]) -> [u8; 128] {
+        // [A] Hand-built CTA VDB from the CTA-861 data-block layout.
+        let mut b = [0u8; 128];
+        b[0] = 0x02;
+        b[1] = 3;
+        let n = vics.len().min(27);
+        b[2] = (4 + 1 + n) as u8;
+        b[4] = (2 << 5) | (n as u8 & 0x1f);
+        let mut i = 0;
+        while i < n {
+            b[5 + i] = vics[i];
+            i += 1;
+        }
+        fix_sum(&mut b);
+        b
+    }
+
+    #[test]
+    fn dtd_preferred_and_dedup() {
+        let raw = base_with_dtd_1080p();
+        let base = edid_mod::parse_base_block(&raw).unwrap();
+        let list = build_from_edid(&base, None);
+        assert!(list.len() >= 3);
+        let pref = list.preferred().unwrap();
+        assert_eq!((pref.width, pref.height), (1920, 1080));
+        assert_eq!(pref.source, ModeSource::Dtd);
+        // Dedup: pushing the same mode twice does not grow the list.
+        let mut l2 = ModeList::new();
+        let m = Mode {
+            width: 640,
+            height: 480,
+            refresh_hz: 60,
+            pixel_clock_khz: 0,
+            hsync_positive: true,
+            vsync_positive: true,
+            interlaced: false,
+            preferred: false,
+            source: ModeSource::Established,
+        };
+        assert!(l2.push(m));
+        assert!(l2.push(m));
+        assert_eq!(l2.len(), 1);
+    }
+
+    #[test]
+    fn vic_table_covers_required_set() {
+        // [A] Required VICs 1-5,16-19,31,32,34,63,64,93-99,102,107 present.
+        let required: [u8; 24] = [
+            1, 2, 3, 4, 5, 16, 17, 18, 19, 31, 32, 34, 63, 64, 93, 94, 95, 96, 97, 98, 99, 102,
+            107, 31,
+        ];
+        let mut i = 0;
+        while i < required.len() {
+            assert!(vic_timing(required[i]).is_some(), "vic {}", required[i]);
+            i += 1;
+        }
+        assert_eq!(vic_timing(16).unwrap().0, 1920);
+        assert_eq!(vic_timing(97).unwrap().2, 60);
+    }
+
+    #[test]
+    fn cta_4k60_vic_builds_mode() {
+        let raw = base_with_dtd_1080p();
+        let base = edid_mod::parse_base_block(&raw).unwrap();
+        let ext = cta_vic_list(&[0x80 | 97, 16]);
+        let cta = edid_mod::parse_cta_block(&ext).unwrap();
+        let list = build_from_edid(&base, Some(&cta));
+        let m = nearest_mode(&list, 3840, 2160, 60).unwrap();
+        assert_eq!((m.width, m.height, m.refresh_hz), (3840, 2160, 60));
+        assert_eq!(m.source, ModeSource::CtaVic);
+    }
+
+    #[test]
+    fn nearest_and_klog() {
+        let raw = base_with_dtd_1080p();
+        let base = edid_mod::parse_base_block(&raw).unwrap();
+        let list = build_from_edid(&base, None);
+        let m = nearest_mode(&list, 1920, 1080, 60).unwrap();
+        assert_eq!(m.width, 1920);
+        let mut out = [0u8; 128];
+        let n = to_klog(&list, edid_mod::monitor_name(&base), &mut out);
+        let s = core::str::from_utf8(&out[..n]).unwrap();
+        assert!(s.contains("edid modes="));
+        assert!(s.contains("1920x1080x"));
+        let mut small = [0u8; 10];
+        let m2 = to_klog(&list, None, &mut small);
+        assert!(m2 <= 10);
+        assert!(nearest_mode(&ModeList::new(), 640, 480, 60).is_none());
+    }
+
+    #[test]
+    fn bounded_at_64() {
+        let mut list = ModeList::new();
+        let mut i = 0u32;
+        while i < 200 {
+            list.push(Mode {
+                width: 640 + i,
+                height: 480,
+                refresh_hz: 60,
+                pixel_clock_khz: 0,
+                hsync_positive: true,
+                vsync_positive: true,
+                interlaced: false,
+                preferred: false,
+                source: ModeSource::Standard,
+            });
+            i += 1;
+        }
+        assert_eq!(list.len(), MAX_MODES);
+    }
+}

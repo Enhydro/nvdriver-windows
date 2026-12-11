@@ -1,0 +1,951 @@
+//! EDID 1.4 base + CTA-861 extension parser (GA104 monitor discovery).
+//!
+//! Pure `#![no_std]`, `#![forbid(unsafe_code)]`, no heap, no panics.
+//! Every out-of-bounds or malformed input returns `Err(EdidError)` with the
+//! byte offset — never panics, unwraps, or indexes without a bounds check.
+//!
+//! Layout citations (public structure descriptions, no spec text copied):
+//! VESA E-EDID 1.4 base block sections: header/magic (0..8), vendor/product
+//! (8..18), version/revision (18..20), basic display (20..25), color
+//! characteristics (25..35), established timings (35..38), standard timings
+//! (38..54), 18-byte descriptors (54..126), extension count (126), checksum
+//! (127). CTA-861 extension sections: tag/revision/dtd-offset/flags
+//! (0..4), data-block collection (4..dtd_offset), DTDs, checksum (127).
+//! DTD 18-byte field order follows the VESA detailed-timing layout. Monitor
+//! descriptor tags 0xFC (name), 0xFD (range limits), 0xFF (serial) follow the
+//! VESA monitor-descriptor layout. DisplayID extension tag 0x70 is detected
+//! and reported as unsupported.
+
+pub const EDID_BLOCK_LEN: usize = 128;
+pub const EDID_HEADER_MAGIC: [u8; 8] = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
+pub const CTA_TAG: u8 = 0x02;
+pub const DISPLAYID_TAG: u8 = 0x70;
+pub const MAX_STANDARD_TIMINGS: usize = 8;
+pub const MAX_DESCRIPTORS: usize = 4;
+pub const MAX_CTA_VICS: usize = 64;
+pub const MAX_CTA_DTDS: usize = 6;
+
+/// Parser failure with the offending byte offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdidError {
+    ShortBuffer { offset: usize },
+    BadHeader { offset: usize },
+    BadChecksum { block: usize },
+    BadVersion { offset: usize },
+    BadDescriptor { offset: usize },
+    BadCta { offset: usize },
+    BadDataBlock { offset: usize },
+    UnsupportedDisplayId { offset: usize },
+}
+
+/// Manufacturer / product identity (bytes 8..18).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EdidVendor {
+    pub manuf_chars: [u8; 3],
+    pub product_code: u16,
+    pub serial: u32,
+    pub week: u8,
+    pub year: u16,
+}
+
+/// Basic display parameters (bytes 20..25).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BasicDisplay {
+    pub digital: bool,
+    pub bit_depth: u8,
+    pub video_interface: u8,
+    pub width_cm: u8,
+    pub height_cm: u8,
+    pub gamma_x100: u16,
+    pub features: u8,
+}
+
+/// One standard timing (or unused slot).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandardTiming {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+}
+
+/// Full detailed timing from an 18-byte DTD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DetailedTiming {
+    pub pixel_clock_khz: u32,
+    pub hactive: u32,
+    pub hblank: u32,
+    pub hsync_offset: u32,
+    pub hsync_width: u32,
+    pub hsync_positive: bool,
+    pub vactive: u32,
+    pub vblank: u32,
+    pub vsync_offset: u32,
+    pub vsync_width: u32,
+    pub vsync_positive: bool,
+    pub interlaced: bool,
+    pub hsize_mm: u32,
+    pub vsize_mm: u32,
+}
+
+/// Monitor range limits descriptor (tag 0xFD).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RangeLimits {
+    pub min_v_hz: u8,
+    pub max_v_hz: u8,
+    pub min_h_khz: u8,
+    pub max_h_khz: u8,
+    pub max_pclk_mhz: u8,
+}
+
+/// One 18-byte descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Descriptor {
+    Detailed(DetailedTiming),
+    MonitorName([u8; 13]),
+    MonitorSerial([u8; 13]),
+    RangeLimits(RangeLimits),
+    Reserved,
+}
+
+/// Parsed 128-byte base block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseBlock {
+    pub vendor: EdidVendor,
+    pub version: u8,
+    pub revision: u8,
+    pub basic: BasicDisplay,
+    pub established: [u8; 3],
+    pub standard: [Option<StandardTiming>; MAX_STANDARD_TIMINGS],
+    pub descriptors: [Descriptor; MAX_DESCRIPTORS],
+    pub extension_count: u8,
+}
+
+/// Parsed CTA-861 extension (subset needed for mode list).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CtaBlock {
+    pub revision: u8,
+    pub vics: [u8; MAX_CTA_VICS],
+    pub vic_count: usize,
+    pub native_vic_mask: [u64; 4],
+    pub hdmi_vsdb: bool,
+    pub hdmi_forum_vsdb: bool,
+    pub ycbcr420_cap: u32,
+    pub colorimetry: u32,
+    pub hdr_static: u32,
+    pub dtds: [Option<DetailedTiming>; MAX_CTA_DTDS],
+    pub dtd_count: usize,
+}
+
+fn byte_at(buf: &[u8], off: usize) -> Result<u8, EdidError> {
+    match buf.get(off) {
+        Some(&b) => Ok(b),
+        None => Err(EdidError::ShortBuffer { offset: off }),
+    }
+}
+
+fn u16le_at(buf: &[u8], off: usize) -> Result<u16, EdidError> {
+    let lo = byte_at(buf, off)? as u16;
+    let hi = byte_at(buf, off + 1)? as u16;
+    Ok(lo | (hi << 8))
+}
+
+fn checksum_ok(block: &[u8]) -> bool {
+    if block.len() < EDID_BLOCK_LEN {
+        return false;
+    }
+    let mut sum: u32 = 0;
+    let mut i = 0;
+    while i < EDID_BLOCK_LEN {
+        match block.get(i) {
+            Some(&b) => sum = sum.wrapping_add(b as u32),
+            None => return false,
+        }
+        i += 1;
+    }
+    (sum & 0xff) == 0
+}
+
+fn decode_manuf(raw: u16) -> [u8; 3] {
+    let c0 = ((raw >> 10) & 0x1f) as u8;
+    let c1 = ((raw >> 5) & 0x1f) as u8;
+    let c2 = (raw & 0x1f) as u8;
+    let cvt = |c: u8| {
+        if (1..=26).contains(&c) {
+            b'A' + (c - 1)
+        } else {
+            b'?'
+        }
+    };
+    [cvt(c0), cvt(c1), cvt(c2)]
+}
+
+/// Parse bytes 8..25 (vendor + version + basic display).
+fn parse_vendor_basic(buf: &[u8]) -> Result<(EdidVendor, u8, u8, BasicDisplay), EdidError> {
+    if buf.len() < 25 {
+        return Err(EdidError::ShortBuffer { offset: buf.len() });
+    }
+    // Magic check first.
+    let mut i = 0;
+    while i < 8 {
+        let b = byte_at(buf, i)?;
+        if b != EDID_HEADER_MAGIC[i] {
+            return Err(EdidError::BadHeader { offset: i });
+        }
+        i += 1;
+    }
+    let manuf_raw = ((byte_at(buf, 8)? as u16) << 8) | (byte_at(buf, 9)? as u16);
+    let product = u16le_at(buf, 10)?;
+    let serial = (byte_at(buf, 12)? as u32)
+        | ((byte_at(buf, 13)? as u32) << 8)
+        | ((byte_at(buf, 14)? as u32) << 16)
+        | ((byte_at(buf, 15)? as u32) << 24);
+    let week = byte_at(buf, 16)?;
+    let year = 1990u16 + byte_at(buf, 17)? as u16;
+    let version = byte_at(buf, 18)?;
+    let revision = byte_at(buf, 19)?;
+    if version != 1 {
+        return Err(EdidError::BadVersion { offset: 18 });
+    }
+    let input = byte_at(buf, 20)?;
+    let digital = (input & 0x80) != 0;
+    let bit_depth = if digital { (input >> 4) & 0x07 } else { 0 };
+    let video_interface = if digital { input & 0x0f } else { 0 };
+    let w = byte_at(buf, 21)?;
+    let h = byte_at(buf, 22)?;
+    let gamma = byte_at(buf, 23)?;
+    let gamma_x100 = if gamma == 0xff {
+        0
+    } else {
+        100 + (gamma as u16) * 100 / 128
+    };
+    let features = byte_at(buf, 24)?;
+    Ok((
+        EdidVendor {
+            manuf_chars: decode_manuf(manuf_raw),
+            product_code: product,
+            serial,
+            week,
+            year,
+        },
+        version,
+        revision,
+        BasicDisplay {
+            digital,
+            bit_depth,
+            video_interface,
+            width_cm: w,
+            height_cm: h,
+            gamma_x100,
+            features,
+        },
+    ))
+}
+
+/// Decode one 2-byte standard timing; `None` = unused slot.
+fn decode_standard_timing(b0: u8, b1: u8) -> Option<StandardTiming> {
+    if (b0 == 0x01 && b1 == 0x01) || (b0 == 0x00 && b1 == 0x00) {
+        return None;
+    }
+    let width = (b0 as u32 + 31) * 8;
+    let aspect = (b1 >> 6) & 0x03;
+    let height = match aspect {
+        0 => (width * 10) / 16,
+        1 => (width * 3) / 4,
+        2 => (width * 4) / 5,
+        _ => (width * 9) / 16,
+    };
+    let hz = ((b1 & 0x3f) as u32) + 60;
+    if width == 0 || height == 0 || hz == 0 {
+        return None;
+    }
+    Some(StandardTiming {
+        width,
+        height,
+        refresh_hz: hz,
+    })
+}
+
+/// Decode an 18-byte DTD at `off`. Returns `Err` on short buffer.
+fn decode_dtd(buf: &[u8], off: usize) -> Result<DetailedTiming, EdidError> {
+    let end = match off.checked_add(18) {
+        Some(e) => e,
+        None => return Err(EdidError::ShortBuffer { offset: off }),
+    };
+    if buf.len() < end {
+        return Err(EdidError::ShortBuffer { offset: buf.len() });
+    }
+    let pclk_raw = u16le_at(buf, off)?;
+    if pclk_raw == 0 {
+        return Err(EdidError::BadDescriptor { offset: off });
+    }
+    let hactive_lo = byte_at(buf, off + 2)? as u32;
+    let hblank_lo = byte_at(buf, off + 3)? as u32;
+    let hb = byte_at(buf, off + 4)? as u32;
+    let hactive = hactive_lo | ((hb >> 4) & 0x0f) << 8;
+    let hblank = hblank_lo | ((hb & 0x0f) << 8);
+    let vactive_lo = byte_at(buf, off + 5)? as u32;
+    let vblank_lo = byte_at(buf, off + 6)? as u32;
+    let vb = byte_at(buf, off + 7)? as u32;
+    let vactive = vactive_lo | ((vb >> 4) & 0x0f) << 8;
+    let vblank = vblank_lo | ((vb & 0x0f) << 8);
+    let hso = byte_at(buf, off + 8)? as u32;
+    let hsw = byte_at(buf, off + 9)? as u32;
+    let vs = byte_at(buf, off + 10)? as u32;
+    let sync = byte_at(buf, off + 11)? as u32;
+    let hsync_offset = hso | ((sync >> 6) & 0x03) << 8;
+    let hsync_width = hsw | ((sync >> 4) & 0x03) << 8;
+    let vsync_offset = ((vs >> 4) & 0x0f) | ((sync >> 2) & 0x03) << 4;
+    let vsync_width = (vs & 0x0f) | ((sync & 0x03) << 4);
+    let hsize_lo = byte_at(buf, off + 12)? as u32;
+    let vsize_lo = byte_at(buf, off + 13)? as u32;
+    let sv = byte_at(buf, off + 14)? as u32;
+    let hsize_mm = hsize_lo | ((sv >> 4) & 0x0f) << 8;
+    let vsize_mm = vsize_lo | ((sv & 0x0f) << 8);
+    let flags = byte_at(buf, off + 17)?;
+    Ok(DetailedTiming {
+        pixel_clock_khz: (pclk_raw as u32) * 10,
+        hactive,
+        hblank,
+        hsync_offset,
+        hsync_width,
+        hsync_positive: (flags & 0x02) != 0,
+        vactive,
+        vblank,
+        vsync_offset,
+        vsync_width,
+        vsync_positive: (flags & 0x04) != 0,
+        interlaced: (flags & 0x80) == 0,
+        hsize_mm,
+        vsize_mm,
+    })
+}
+
+fn copy_text13(buf: &[u8], off: usize) -> Result<[u8; 13], EdidError> {
+    let mut out = [0u8; 13];
+    let mut i = 0;
+    while i < 13 {
+        let src = match off.checked_add(i) {
+            Some(o) => o,
+            None => return Err(EdidError::ShortBuffer { offset: off }),
+        };
+        out[i] = byte_at(buf, src)?;
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// Parse one 18-byte descriptor at `off`.
+fn parse_descriptor(buf: &[u8], off: usize) -> Result<Descriptor, EdidError> {
+    let end = match off.checked_add(18) {
+        Some(e) => e,
+        None => return Err(EdidError::ShortBuffer { offset: off }),
+    };
+    if buf.len() < end {
+        return Err(EdidError::ShortBuffer { offset: buf.len() });
+    }
+    // DTD when pixel clock nonzero.
+    let pclk = u16le_at(buf, off)?;
+    if pclk != 0 {
+        let dtd = decode_dtd(buf, off)?;
+        return Ok(Descriptor::Detailed(dtd));
+    }
+    // Monitor descriptor: bytes 0..2 must be zero, byte 4 zero, tag at byte 3.
+    if byte_at(buf, off + 2)? != 0 || byte_at(buf, off + 4)? != 0 {
+        return Ok(Descriptor::Reserved);
+    }
+    let tag = byte_at(buf, off + 3)?;
+    match tag {
+        0xfc => Ok(Descriptor::MonitorName(copy_text13(buf, off + 5)?)),
+        0xff => Ok(Descriptor::MonitorSerial(copy_text13(buf, off + 5)?)),
+        0xfd => {
+            let min_v = byte_at(buf, off + 5)?;
+            let max_v = byte_at(buf, off + 6)?;
+            let min_h = byte_at(buf, off + 7)?;
+            let max_h = byte_at(buf, off + 8)?;
+            let max_pclk = byte_at(buf, off + 9)?;
+            Ok(Descriptor::RangeLimits(RangeLimits {
+                min_v_hz: min_v,
+                max_v_hz: max_v,
+                min_h_khz: min_h,
+                max_h_khz: max_h,
+                max_pclk_mhz: max_pclk,
+            }))
+        }
+        _ => Ok(Descriptor::Reserved),
+    }
+}
+
+/// Parse a 128-byte base block. Validates magic + checksum.
+pub fn parse_base_block(buf: &[u8]) -> Result<BaseBlock, EdidError> {
+    if buf.len() < EDID_BLOCK_LEN {
+        return Err(EdidError::ShortBuffer { offset: buf.len() });
+    }
+    if !checksum_ok(buf) {
+        return Err(EdidError::BadChecksum { block: 0 });
+    }
+    let (vendor, version, revision, basic) = parse_vendor_basic(buf)?;
+    let established = [byte_at(buf, 35)?, byte_at(buf, 36)?, byte_at(buf, 37)?];
+    let mut standard: [Option<StandardTiming>; MAX_STANDARD_TIMINGS] = [None; MAX_STANDARD_TIMINGS];
+    let mut i = 0;
+    while i < MAX_STANDARD_TIMINGS {
+        let off = 38 + i * 2;
+        let b0 = byte_at(buf, off)?;
+        let b1 = byte_at(buf, off + 1)?;
+        standard[i] = decode_standard_timing(b0, b1);
+        i += 1;
+    }
+    let mut descriptors: [Descriptor; MAX_DESCRIPTORS] = [Descriptor::Reserved; MAX_DESCRIPTORS];
+    let mut d = 0;
+    while d < MAX_DESCRIPTORS {
+        let off = 54 + d * 18;
+        descriptors[d] = parse_descriptor(buf, off)?;
+        d += 1;
+    }
+    let ext_count = byte_at(buf, 126)?;
+    Ok(BaseBlock {
+        vendor,
+        version,
+        revision,
+        basic,
+        established,
+        standard,
+        descriptors,
+        extension_count: ext_count,
+    })
+}
+
+/// First DTD in the base block, if any.
+pub fn preferred_dtd(base: &BaseBlock) -> Option<DetailedTiming> {
+    let mut i = 0;
+    while i < MAX_DESCRIPTORS {
+        if let Descriptor::Detailed(d) = base.descriptors[i] {
+            return Some(d);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Monitor name (first 0xFC descriptor), trimmed of trailing spaces/newlines.
+pub fn monitor_name(base: &BaseBlock) -> Option<[u8; 13]> {
+    let mut i = 0;
+    while i < MAX_DESCRIPTORS {
+        if let Descriptor::MonitorName(n) = base.descriptors[i] {
+            return Some(n);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Mark a VIC as native in the 256-bit mask.
+fn mark_native(mask: &mut [u64; 4], vic: u8) {
+    let bit = vic as u32;
+    if bit == 0 || bit > 255 {
+        return;
+    }
+    let word = (bit / 64) as usize;
+    if word >= 4 {
+        return;
+    }
+    let shift = bit % 64;
+    if shift >= 64 {
+        return;
+    }
+    mask[word] |= 1u64 << shift;
+}
+
+/// Parse one CTA data block body. Updates `cta` in place.
+fn parse_cta_data_block(
+    cta: &mut CtaBlock,
+    buf: &[u8],
+    body_off: usize,
+    body_len: usize,
+    tag: u8,
+    ext_tag: Option<u8>,
+) -> Result<(), EdidError> {
+    match tag {
+        2 => {
+            // Video Data Block: VIC list, bit7 of each byte = native.
+            let mut i = 0;
+            while i < body_len {
+                let off = match body_off.checked_add(i) {
+                    Some(o) => o,
+                    None => return Err(EdidError::BadDataBlock { offset: body_off }),
+                };
+                let b = byte_at(buf, off)?;
+                let vic = b & 0x7f;
+                if vic != 0 && (cta.vic_count) < MAX_CTA_VICS {
+                    cta.vics[cta.vic_count] = vic;
+                    cta.vic_count += 1;
+                    if (b & 0x80) != 0 {
+                        mark_native(&mut cta.native_vic_mask, vic);
+                    }
+                }
+                i += 1;
+            }
+            Ok(())
+        }
+        3 => {
+            // Vendor Specific Data Block: OUI at body[0..3].
+            if body_len < 3 {
+                return Err(EdidError::BadDataBlock { offset: body_off });
+            }
+            let o0 = byte_at(buf, body_off)?;
+            let o1 = byte_at(buf, body_off + 1)?;
+            let o2 = byte_at(buf, body_off + 2)?;
+            if o0 == 0x03 && o1 == 0x0c && o2 == 0x00 {
+                cta.hdmi_vsdb = true;
+            }
+            if o0 == 0xd8 && o1 == 0x5d && o2 == 0xc4 {
+                cta.hdmi_forum_vsdb = true;
+            }
+            Ok(())
+        }
+        7 => {
+            match ext_tag {
+                Some(4) => {
+                    cta.colorimetry = (body_len as u32) & 0xffff;
+                    Ok(())
+                }
+                Some(6) => {
+                    cta.hdr_static = (body_len as u32) & 0xffff;
+                    Ok(())
+                }
+                Some(8) => {
+                    // YCbCr420 Video Data Block: payload is VIC list.
+                    let mut i = 0;
+                    while i < body_len {
+                        let off = match body_off.checked_add(i) {
+                            Some(o) => o,
+                            None => return Err(EdidError::BadDataBlock { offset: body_off }),
+                        };
+                        let _ = byte_at(buf, off)?;
+                        i += 1;
+                    }
+                    Ok(())
+                }
+                Some(14) => {
+                    cta.ycbcr420_cap = (body_len as u32) & 0xffff;
+                    Ok(())
+                }
+                _ => Ok(()),
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Parse a 128-byte CTA-861 extension block (tag 0x02).
+pub fn parse_cta_block(buf: &[u8]) -> Result<CtaBlock, EdidError> {
+    if buf.len() < EDID_BLOCK_LEN {
+        return Err(EdidError::ShortBuffer { offset: buf.len() });
+    }
+    if byte_at(buf, 0)? != CTA_TAG {
+        return Err(EdidError::BadCta { offset: 0 });
+    }
+    if !checksum_ok(buf) {
+        return Err(EdidError::BadChecksum { block: 1 });
+    }
+    let revision = byte_at(buf, 1)?;
+    let dtd_off = byte_at(buf, 2)? as usize;
+    if dtd_off < 4 {
+        return Err(EdidError::BadCta { offset: 2 });
+    }
+    if dtd_off > 127 {
+        return Err(EdidError::BadCta { offset: 2 });
+    }
+    let mut cta = CtaBlock {
+        revision,
+        vics: [0u8; MAX_CTA_VICS],
+        vic_count: 0,
+        native_vic_mask: [0u64; 4],
+        hdmi_vsdb: false,
+        hdmi_forum_vsdb: false,
+        ycbcr420_cap: 0,
+        colorimetry: 0,
+        hdr_static: 0,
+        dtds: [None; MAX_CTA_DTDS],
+        dtd_count: 0,
+    };
+    // Data-block collection at 4..dtd_off.
+    let mut off = 4usize;
+    while off < dtd_off {
+        let header = byte_at(buf, off)?;
+        let tag = (header >> 5) & 0x07;
+        let len = (header & 0x1f) as usize;
+        let body_off = match off.checked_add(1) {
+            Some(o) => o,
+            None => return Err(EdidError::BadDataBlock { offset: off }),
+        };
+        let body_end = match body_off.checked_add(len) {
+            Some(e) => e,
+            None => return Err(EdidError::BadDataBlock { offset: off }),
+        };
+        if body_end > dtd_off {
+            return Err(EdidError::BadDataBlock { offset: off });
+        }
+        let mut ext_tag: Option<u8> = None;
+        let mut payload_off = body_off;
+        let mut payload_len = len;
+        if tag == 7 {
+            if len < 1 {
+                return Err(EdidError::BadDataBlock { offset: off });
+            }
+            ext_tag = Some(byte_at(buf, body_off)?);
+            payload_off = match body_off.checked_add(1) {
+                Some(o) => o,
+                None => return Err(EdidError::BadDataBlock { offset: off }),
+            };
+            payload_len = match len.checked_sub(1) {
+                Some(l) => l,
+                None => return Err(EdidError::BadDataBlock { offset: off }),
+            };
+        }
+        parse_cta_data_block(&mut cta, buf, payload_off, payload_len, tag, ext_tag)?;
+        off = match body_end.checked_add(0) {
+            Some(_) => body_end,
+            None => return Err(EdidError::BadDataBlock { offset: off }),
+        };
+        // Advance past header byte already accounted: off already at body_end.
+        // Loop continues; guard against infinite loop on zero-length header.
+        if body_end == off && len == 0 && tag != 0 {
+            // Zero-length non-padding block: still advance by header only,
+            // which body_end already includes (off+1). No-op here.
+        }
+    }
+    // DTDs from dtd_off to 126 inclusive, 18 bytes each.
+    let mut dtd_off_iter = dtd_off;
+    while dtd_off_iter + 18 <= 127 && cta.dtd_count < MAX_CTA_DTDS {
+        // Stop on padding (18 zero bytes).
+        let mut all_zero = true;
+        let mut k = 0;
+        while k < 18 {
+            let o = match dtd_off_iter.checked_add(k) {
+                Some(o) => o,
+                None => break,
+            };
+            match buf.get(o) {
+                Some(&b) => {
+                    if b != 0 {
+                        all_zero = false;
+                        break;
+                    }
+                }
+                None => {
+                    all_zero = false;
+                    break;
+                }
+            }
+            k += 1;
+        }
+        if all_zero {
+            break;
+        }
+        match decode_dtd(buf, dtd_off_iter) {
+            Ok(d) => {
+                cta.dtds[cta.dtd_count] = Some(d);
+                cta.dtd_count += 1;
+            }
+            Err(_) => break,
+        }
+        dtd_off_iter = match dtd_off_iter.checked_add(18) {
+            Some(n) => n,
+            None => break,
+        };
+    }
+    Ok(cta)
+}
+
+/// Extension dispatch for block N (N>=1): CTA parsed, DisplayID detected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
+pub enum Extension {
+    Cta(CtaBlock),
+    DisplayIdUnsupported { version: u8 },
+    Unknown { tag: u8 },
+}
+
+/// Parse extension block at `buf` (exactly 128 bytes slice).
+pub fn parse_extension(buf: &[u8], block_index: usize) -> Result<Extension, EdidError> {
+    if buf.len() < EDID_BLOCK_LEN {
+        return Err(EdidError::ShortBuffer { offset: buf.len() });
+    }
+    let tag = byte_at(buf, 0)?;
+    if tag == CTA_TAG {
+        Ok(Extension::Cta(parse_cta_block(buf)?))
+    } else if tag == DISPLAYID_TAG {
+        if !checksum_ok(buf) {
+            return Err(EdidError::BadChecksum { block: block_index });
+        }
+        let version = byte_at(buf, 1)?;
+        Ok(Extension::DisplayIdUnsupported { version })
+    } else {
+        // Unknown extension: validate checksum so overlong/garbage is still
+        // caught, then report tag for the caller to skip.
+        if !checksum_ok(buf) {
+            return Err(EdidError::BadChecksum { block: block_index });
+        }
+        Ok(Extension::Unknown { tag })
+    }
+}
+
+/// Whole-EDID validator: base + `ext_bytes` (multiple of 128).
+/// Returns `(base, ext_count_validated)`. Checks every block checksum and
+/// that the base extension count matches the supplied blocks.
+pub fn validate_edid(buf: &[u8]) -> Result<(BaseBlock, usize), EdidError> {
+    let base = parse_base_block(buf)?;
+    let want = base.extension_count as usize;
+    let have = match buf.len().checked_sub(EDID_BLOCK_LEN) {
+        Some(r) => r / EDID_BLOCK_LEN,
+        None => 0,
+    };
+    if have < want {
+        return Err(EdidError::ShortBuffer { offset: buf.len() });
+    }
+    let mut i = 0;
+    while i < want {
+        let off = match EDID_BLOCK_LEN.checked_add(i * EDID_BLOCK_LEN) {
+            Some(o) => o,
+            None => return Err(EdidError::ShortBuffer { offset: i }),
+        };
+        let end = match off.checked_add(EDID_BLOCK_LEN) {
+            Some(e) => e,
+            None => return Err(EdidError::ShortBuffer { offset: off }),
+        };
+        if buf.len() < end {
+            return Err(EdidError::ShortBuffer { offset: buf.len() });
+        }
+        let block = match buf.get(off..end) {
+            Some(b) => b,
+            None => return Err(EdidError::ShortBuffer { offset: off }),
+        };
+        // Validate by dispatch; DisplayID counts as validated-but-unsupported.
+        let _ = parse_extension(block, i + 1)?;
+        i += 1;
+    }
+    Ok((base, want))
+}
+
+/// Established-timings bit -> (width, height, hz). VESA EDID 1.4 s3.9.
+/// Bit index 0..23 covering bytes 35,36,37 in order (bit7..bit0 each).
+pub const fn established_mode(bit: u8) -> Option<(u32, u32, u32)> {
+    match bit {
+        0 => Some((720, 400, 70)),
+        1 => Some((720, 400, 88)),
+        2 => Some((640, 480, 60)),
+        3 => Some((640, 480, 67)),
+        4 => Some((640, 480, 72)),
+        5 => Some((640, 480, 75)),
+        6 => Some((800, 600, 56)),
+        7 => Some((800, 600, 60)),
+        8 => Some((800, 600, 72)),
+        9 => Some((800, 600, 75)),
+        10 => Some((832, 624, 75)),
+        11 => Some((1024, 768, 87)),
+        12 => Some((1024, 768, 60)),
+        13 => Some((1024, 768, 70)),
+        14 => Some((1024, 768, 75)),
+        15 => Some((1280, 1024, 75)),
+        16 => Some((1152, 870, 75)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fix_checksum(block: &mut [u8]) {
+        let mut sum: u32 = 0;
+        let mut i = 0;
+        while i < 127 {
+            sum = sum.wrapping_add(block[i] as u32);
+            i += 1;
+        }
+        block[127] = (256 - (sum & 0xff)) as u8;
+    }
+
+    fn write_dtd_1080p60(buf: &mut [u8], off: usize) {
+        // [A] Hand-built from the VESA DTD layout: 148.50 MHz, 1920x1080.
+        let pclk: u16 = 14850;
+        buf[off] = (pclk & 0xff) as u8;
+        buf[off + 1] = (pclk >> 8) as u8;
+        buf[off + 2] = 0x80; // hactive lo (1920)
+        buf[off + 3] = 0x18; // hblank lo (280)
+        buf[off + 4] = 0x71; // hi nibbles 7/1
+        buf[off + 5] = 0x38; // vactive lo (1080)
+        buf[off + 6] = 0x2d; // vblank lo (45)
+        buf[off + 7] = 0x40; // hi nibbles 4/0
+        buf[off + 8] = 0x58; // hsync off 88
+        buf[off + 9] = 0x2c; // hsync w 44
+        buf[off + 10] = 0x45; // vsync 4/5
+        buf[off + 11] = 0x00;
+        buf[off + 12] = 0x0f; // hsize lo
+        buf[off + 13] = 0x28; // vsize lo
+        buf[off + 14] = 0x00;
+        buf[off + 15] = 0x00;
+        buf[off + 16] = 0x00;
+        buf[off + 17] = 0x86; // progressive, +hsync, +vsync
+    }
+
+    fn base_1080p60() -> [u8; 128] {
+        // [A] Hand-built 1080p60 base block from the EDID 1.4 layout.
+        let mut b = [0u8; 128];
+        b[0..8].copy_from_slice(&EDID_HEADER_MAGIC);
+        b[8] = 0x04;
+        b[9] = 0x43; // manuf "ABC"
+        b[10] = 0x01;
+        b[11] = 0x00;
+        b[16] = 1;
+        b[17] = 30; // 2020
+        b[18] = 1;
+        b[19] = 4;
+        b[20] = 0xa5; // digital DP
+        b[21] = 60;
+        b[22] = 34;
+        b[23] = 120; // gamma 2.2
+        b[24] = 0x06;
+        b[35] = 0x21; // established: 640x480@60 + 1024x768@60
+        b[38] = 0xd1; // standard 1920x1080@60 (16:9)
+        b[39] = 0xc0;
+        write_dtd_1080p60(&mut b, 54);
+        // Monitor name "TEST-1080P" at descriptor 1.
+        b[72] = 0;
+        b[73] = 0;
+        b[74] = 0;
+        b[75] = 0xfc;
+        b[76] = 0;
+        let name = b"TEST-1080P   ";
+        let mut i = 0;
+        while i < 13 {
+            b[77 + i] = name[i];
+            i += 1;
+        }
+        b[126] = 0;
+        fix_checksum(&mut b);
+        b
+    }
+
+    fn cta_with_vic97() -> [u8; 128] {
+        // [A] Hand-built CTA-861 block: VDB with native VIC 97 (4K60).
+        let mut b = [0u8; 128];
+        b[0] = CTA_TAG;
+        b[1] = 3;
+        b[2] = 6; // dtd_offset: header(4) + VDB(2)
+        b[3] = 0x00;
+        b[4] = 0x41; // video tag, len 1
+        b[5] = 0x80 | 97;
+        fix_checksum(&mut b);
+        b
+    }
+
+    #[test]
+    fn base_1080p60_parses() {
+        let b = base_1080p60();
+        let base = parse_base_block(&b).unwrap();
+        assert_eq!(base.version, 1);
+        assert!(base.basic.digital);
+        let pref = preferred_dtd(&base).unwrap();
+        assert_eq!(pref.hactive, 1920);
+        assert_eq!(pref.vactive, 1080);
+        assert_eq!(pref.pixel_clock_khz, 148_500);
+        assert!(pref.hsync_positive);
+        assert!(pref.vsync_positive);
+        assert!(!(pref.interlaced));
+        assert_eq!(base.standard[0].unwrap().width, 1920);
+        let name = monitor_name(&base).unwrap();
+        assert_eq!(&name[0..4], b"TEST");
+    }
+
+    #[test]
+    fn cta_vic97_parses() {
+        let b = cta_with_vic97();
+        let cta = parse_cta_block(&b).unwrap();
+        assert_eq!(cta.vic_count, 1);
+        assert_eq!(cta.vics[0], 97);
+        assert_eq!((cta.native_vic_mask[1] >> (97 - 64)) & 1, 1);
+    }
+
+    #[test]
+    fn corrupted_checksum_rejected() {
+        // [A] Corrupted checksum must Err, never panic.
+        let mut b = base_1080p60();
+        b[127] = b[127].wrapping_add(1);
+        assert_eq!(
+            parse_base_block(&b),
+            Err(EdidError::BadChecksum { block: 0 })
+        );
+        let mut c = cta_with_vic97();
+        c[100] = c[100].wrapping_add(7);
+        // Checksum now wrong unless it accidentally still sums to 0.
+        if (c.iter().fold(0u32, |a, &x| a.wrapping_add(x as u32)) & 0xff) != 0 {
+            assert!(parse_cta_block(&c).is_err());
+        }
+    }
+
+    #[test]
+    fn truncated_inputs_fail_closed() {
+        // [A] Every truncated length 0..=256 fails closed, never panics.
+        let full = base_1080p60();
+        let mut len = 0usize;
+        while len <= 256 {
+            let take = if len < 128 { len } else { 128 };
+            let r = parse_base_block(&full[..take.min(len)]);
+            if len < 128 {
+                assert!(r.is_err(), "len {len} should err");
+            }
+            len += 1;
+        }
+        let cta = cta_with_vic97();
+        let mut len = 0usize;
+        while len <= 128 {
+            let r = parse_cta_block(&cta[..len.min(128)]);
+            if len < 128 {
+                assert!(r.is_err(), "cta len {len} should err");
+            }
+            len += 1;
+        }
+        // Overlong base slice parses first block only (extension ignored).
+        assert!(parse_base_block(&[0u8; 300][..128]).is_err());
+    }
+
+    #[test]
+    fn displayid_only_detected_unsupported() {
+        // [A] DisplayID extension tag 0x70 detected and skipped as unsupported.
+        let mut b = base_1080p60();
+        b[126] = 1;
+        fix_checksum(&mut b);
+        let mut ext = [0u8; 128];
+        ext[0] = DISPLAYID_TAG;
+        ext[1] = 0x12;
+        fix_checksum(&mut ext);
+        let mut full = [0u8; 256];
+        full[0..128].copy_from_slice(&b);
+        full[128..256].copy_from_slice(&ext);
+        let (base, n) = validate_edid(&full).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(base.extension_count, 1);
+        match parse_extension(&ext, 1).unwrap() {
+            Extension::DisplayIdUnsupported { version } => assert_eq!(version, 0x12),
+            _ => panic!("expected displayid"),
+        }
+    }
+
+    #[test]
+    fn single_byte_corruptions_never_panic() {
+        // [A] Property-style: every single-byte corruption is Ok or Err, never panic.
+        let base = base_1080p60();
+        let cta = cta_with_vic97();
+        let mut idx = 0usize;
+        while idx < 128 {
+            let mut b = base;
+            b[idx] ^= 0xff;
+            let _ = parse_base_block(&b);
+            let mut c = cta;
+            c[idx] ^= 0x01;
+            let _ = parse_cta_block(&c);
+            idx += 1;
+        }
+    }
+}

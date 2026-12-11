@@ -4,6 +4,7 @@
 
 pub mod dcb;
 pub mod dp_aux;
+pub mod edid;
 pub mod evo_bringup;
 pub mod evo_core;
 pub mod evo_notifier;
@@ -11,6 +12,7 @@ pub mod evo_ring;
 pub mod evo_window;
 pub mod hdcp;
 pub mod head_readback;
+pub mod mode_list;
 pub mod scanout_plan;
 pub mod vrr_gsync;
 
