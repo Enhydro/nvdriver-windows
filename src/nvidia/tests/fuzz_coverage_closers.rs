@@ -3719,6 +3719,10 @@ fn fuzz_vblank_notify_differential_shadow() {
                         assert_eq!(got, Err(ChainError::BadHead));
                     } else {
                         assert_eq!(got, Ok(()));
+                        // G5-4 contract: an armed head only notifies once the
+                        // latched CORE state says it is running.
+                        assert!(!chain.head_running(head));
+                        assert_eq!(chain.set_head_running(head, true), Ok(()));
                         shadow.armed = Some(head);
                     }
                 }

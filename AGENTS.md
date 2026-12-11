@@ -83,6 +83,10 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/DDI_STUB_TRIAGE.md](docs/DDI_STUB_TRIAGE.md) — ranked triage of all non-implemented WDDM DDI handlers by reachability x harm, with the honest-return fixes applied for the top five.
 - [docs/SYNTHETIC_EVENTS_AUDIT.md](docs/SYNTHETIC_EVENTS_AUDIT.md) — generated no-synthetic-hardware-events audit (`tools/audit_synthetic_events.py`) over `kernel-wddm/src/**` notify sites vs `tools/synthetic_events_baseline.json` (shrink-only); only the display-only DDI software vsync is allowlisted.
 - [docs/GATE_ISOLATION_AUDIT.md](docs/GATE_ISOLATION_AUDIT.md) — generated gate-4a isolation proof (`tools/audit_gate_isolation.py`) over `ampere_evo_gates` dominance and future 4a-selector reachability vs `tools/gate_isolation_baseline.json` (shrink-only).
+- [docs/EVO_METHOD_STREAM.md](docs/EVO_METHOD_STREAM.md) — GA104 first-modeset EVO core/window method-stream builder derived from open headers, with open questions listed (never guessed). Host-tested, not GPU-verified.
+- [docs/GATE5_RM_SEQUENCE.md](docs/GATE5_RM_SEQUENCE.md) — pure gate-5 RM control sequence around the first modeset (SOR assignment, DP power, supervisors): READ-ONLY vs MUTATING per step, gate placement, rollback.
+- [docs/GATE5_READINESS_REVIEW.md](docs/GATE5_READINESS_REVIEW.md) — adversarial gate-5 readiness review against open sources: ranked mismatches and go/no-go checklist for gates 4a and 5.
+- [docs/VM_RUN_PROTOCOL.md](docs/VM_RUN_PROTOCOL.md) — VM run protocol with the read-only `wait_and_collect` poller and hang-evidence collector (host side, no guest restart).
 - [docs/GATE1_RM_CONTROL_AUDIT.md](docs/GATE1_RM_CONTROL_AUDIT.md) — gate-1 (read-only) RM-control audit (`tools/audit_gate1_rm_controls.py`): every control reachable at gate 1 with open-header citation and READ-ONLY/MUTATING verdict; mutating controls stay behind gate 2+.
 - [docs/STOP_DEVICE_LATENCY.md](docs/STOP_DEVICE_LATENCY.md) — `DxgkDdiStopDevice`/RemoveDevice blocking-step census, ranked suspects for the ~9 min slow restart, and the bounded `StopBudget` + `KdStopP` phase tracing added to the stop path.
 
