@@ -1803,6 +1803,147 @@ impl GspRuntimeSession {
         done
     }
 
+    /// Read-only head/SOR/link evidence (`EvoHead`, `EvoHeadLk`; docs/DISPLAY_READBACK_REA.md, encoders from
+    /// `nv_win_core::gpu::display::head_readback`): per head `SYSTEM_GET_ACTIVE`; for an active head also
+    /// `SPECIFIC_OR_GET_INFO`, `DP_GET_LINK_CONFIG`, `SYSTEM_GET_SCANLINE` and `SYSTEM_GET_VBLANK_COUNTER` on the
+    /// Display Common object. `tag` = 0 before / 1 after a gate. `EvoHead`: a = tag<<8|head, b = displayId,
+    /// c = sor<<32|protocol, d = orType<<32|status bits (0x1 get_active ok, 0x2 or_info ok, 0x4 dp ok, 0x8 scan ok).
+    /// `EvoHeadLk`: a = tag<<8|head, b = lanes<<32|link_bw, c = fec, d = scanline<<32|vblank. Returns the number of
+    /// heads with a nonzero displayId (an "active head to restore").
+    #[inline(never)]
+    fn ampere_evo_head_readback(&mut self, bar0: &mut MappedBar0, client: u32, tag: u64) -> u32 {
+        use nv_win_core::gpu::display::head_readback as hr;
+        const DISP: u32 = 0x0073_0000;
+        let mut active = 0u32;
+        let mut head = 0u32;
+        while head < 4 {
+            let mut st = 0u64;
+            let mut buf = [0u8; 64];
+            let id_tag = (tag << 8) | u64::from(head);
+            let req = hr::SystemGetActiveReq {
+                subdevice: 0,
+                head,
+                flags: 0,
+            };
+            let mut display_id = 0u32;
+            let mut sor = 0u32;
+            if let Some(n) = hr::encode_system_get_active(&req, &mut buf) {
+                let r = self.ampere_rm_ctrl_r570(
+                    bar0,
+                    client,
+                    DISP,
+                    hr::NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE,
+                    &mut buf[..n],
+                );
+                if r == Ok(0) {
+                    if let Some(rep) = hr::decode_system_get_active_reply(&buf[..n]) {
+                        st |= 1;
+                        display_id = rep.display_id;
+                        sor = rep.stale_sor_index;
+                    }
+                }
+            }
+            if display_id == 0 {
+                klog::record(b"EvoHead", id_tag, 0, u64::from(sor) << 32, st);
+                head += 1;
+                continue;
+            }
+            active += 1;
+            let (mut proto, mut ortype) = (0u32, 0u32);
+            let mut ob = [0u8; 64];
+            let oreq = hr::OrGetInfoReq {
+                subdevice: 0,
+                display_id,
+            };
+            if let Some(n) = hr::encode_or_get_info_req(&oreq, &mut ob) {
+                let r = self.ampere_rm_ctrl_r570(
+                    bar0,
+                    client,
+                    DISP,
+                    hr::NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO,
+                    &mut ob[..n],
+                );
+                if r == Ok(0) {
+                    if let Some(rep) = hr::decode_or_get_info_reply(&ob[..n]) {
+                        st |= 2;
+                        sor = rep.index;
+                        proto = rep.protocol;
+                        ortype = rep.or_type;
+                    }
+                }
+            }
+            klog::record(
+                b"EvoHead",
+                id_tag,
+                u64::from(display_id),
+                (u64::from(sor) << 32) | u64::from(proto),
+                (u64::from(ortype) << 32) | st,
+            );
+            let (mut lanes, mut bw, mut fec) = (0u32, 0u32, 0u64);
+            let mut lb = [0u8; 32];
+            let lreq = hr::DpLinkConfigReq {
+                subdevice: 0,
+                display_id,
+            };
+            if let Some(n) = hr::encode_dp_link_config_req(&lreq, &mut lb) {
+                let r = self.ampere_rm_ctrl_r570(
+                    bar0,
+                    client,
+                    DISP,
+                    hr::NV0073_CTRL_CMD_DP_GET_LINK_CONFIG,
+                    &mut lb[..n],
+                );
+                if r == Ok(0) {
+                    if let Some(rep) = hr::decode_dp_link_config_reply(&lb[..n]) {
+                        lanes = rep.lane_count;
+                        bw = rep.link_bw;
+                        fec = u64::from(rep.fec_enabled);
+                    }
+                }
+            }
+            let (mut scan, mut vb) = (0xffff_ffffu32, 0u32);
+            let mut sb = [0u8; 24];
+            if let Some(n) = hr::encode_scanline_req(0, head, &mut sb) {
+                let r = self.ampere_rm_ctrl_r570(
+                    bar0,
+                    client,
+                    DISP,
+                    hr::NV0073_CTRL_CMD_SYSTEM_GET_SCANLINE,
+                    &mut sb[..n],
+                );
+                if r == Ok(0) {
+                    if let Some(rep) = hr::decode_scanline_reply(&sb[..n]) {
+                        scan = rep.scanline;
+                    }
+                }
+            }
+            let mut vbuf = [0u8; 16];
+            if let Some(n) = hr::encode_vblank_req(0, head, &mut vbuf) {
+                let r = self.ampere_rm_ctrl_r570(
+                    bar0,
+                    client,
+                    DISP,
+                    hr::NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_COUNTER,
+                    &mut vbuf[..n],
+                );
+                if r == Ok(0) {
+                    if let Some(v) = hr::decode_vblank_reply(&vbuf[..n]) {
+                        vb = v;
+                    }
+                }
+            }
+            klog::record(
+                b"EvoHeadLk",
+                id_tag,
+                (u64::from(lanes) << 32) | u64::from(bw),
+                fec,
+                (u64::from(scan) << 32) | u64::from(vb),
+            );
+            head += 1;
+        }
+        active
+    }
+
     /// Gates 1-4 (see [`evo_gate`]). Gate 1: class list, display root, root caps. Gate 2: Core + one Window channel
     /// allocated, nothing submitted. Gate 3: NOP kick each. Gate 4: NOP + bare UPDATE each. The klog is flushed to the file after each phase (the ring is small).
     #[inline(never)]
@@ -1820,6 +1961,7 @@ impl GspRuntimeSession {
     ) {
         self.ampere_evo_classes(bar0, client, device, win_mask, nheads);
         let root_ok = self.ampere_evo_root(bar0, client, device);
+        let heads_before = self.ampere_evo_head_readback(bar0, client, 0);
         unsafe { klog::flush_to_evo_file() };
         if gate < 2 || !root_ok {
             return;
@@ -1830,7 +1972,11 @@ impl GspRuntimeSession {
         }
         let win = self.ampere_evo_window_alloc(bar0, client, ic, isub, win_mask);
         unsafe { klog::flush_to_evo_file() };
-        if gate < 3 || !evo_kick_begin() {
+        // A kick (gate >= 3) changes display state: it needs an active head to compare against / restore.
+        if gate < 3 || heads_before == 0 || !evo_kick_begin() {
+            if gate >= 3 && heads_before == 0 {
+                klog::record(b"EvoSafe", 5, 0, 0, 0);
+            }
             unsafe { klog::flush_to_evo_file() };
             return;
         }
@@ -1858,6 +2004,7 @@ impl GspRuntimeSession {
             }
         }
         evo_kick_end();
+        self.ampere_evo_head_readback(bar0, client, 1);
         unsafe { klog::flush_to_evo_file() };
     }
 

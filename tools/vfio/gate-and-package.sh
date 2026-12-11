@@ -84,6 +84,10 @@ run_all() {
     tar -cf - -C src/nvidia src | ssh_debugger "tar -xf - -C C:\\src\\nvdriver-windows\\src\\nvidia" \
         || { echo "ERROR: sync src/nvidia failed"; return 1; }
 
+    echo "== sync src/common (nv-win-abi)"
+    tar -cf - -C src common | ssh_debugger "tar -xf - -C C:\\src\\nvdriver-windows\\src" \
+        || { echo "ERROR: sync src/common failed"; return 1; }
+
     echo "== sync kernel-wddm"
     tar -cf - -C kernel-wddm src Cargo.toml | ssh_debugger "tar -xf - -C C:\\src\\nvdriver-windows\\kernel-wddm" \
         || { echo "ERROR: sync kernel-wddm failed"; return 1; }

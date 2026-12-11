@@ -2959,6 +2959,14 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             unsafe { klog::flush_to_file() };
         }
     }
+    // dxgkrnl/WARP poll QueryAdapterInfo (types 0/24/25) continuously. A klog file flush and a KDNET DbgPrintEx per
+    // call starved the guest (interactive session froze, run #167+ 'screen frozen again'), so log only the first
+    // QAI_LOG_BUDGET calls. The answers themselves are unchanged.
+    static QAI_SEEN: AtomicU32 = AtomicU32::new(0);
+    const QAI_LOG_BUDGET: u32 = 96;
+    if QAI_SEEN.fetch_add(1, Ordering::Relaxed) >= QAI_LOG_BUDGET {
+        return status;
+    }
     if q.r#type != 24 && q.r#type != 25 {
         klog::record(
             b"QAI",
