@@ -58,6 +58,7 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         "info" => info(backend),
         "telemetry" => telemetry(backend, filtered.get(1)),
         "status" | "gpu_status" => gpu_status(backend, filtered.get(1)),
+        "policy" | "video" | "memory" | "bar-init" => Ok(offline_model_text(command)),
         "display" => display(backend, &filtered[1..]),
         "profiles" => profiles(&filtered[1..], profile_file.as_deref()),
         "unlocks" => unlocks(backend, filtered.get(1)),
@@ -101,6 +102,10 @@ fn typed_json(
                 &crate::gpu_status::GpuStatusView::from_adapter(&adapter, telemetry),
             ))
         }
+        "policy" | "video" | "memory" | "bar-init" => Ok(crate::json::offline_model_command(
+            command,
+            &crate::gpu_status::offline_model_diagnostics(),
+        )),
         "display" => {
             if args.first().is_some_and(|arg| arg == "scanout-status") {
                 return Ok(crate::json::scanout_status(&scanout_report(backend, args)?));
@@ -257,6 +262,10 @@ fn help() -> String {
         "  info                          list NVIDIA adapters and driver details",
         "  telemetry [ADAPTER_ID]        read telemetry snapshot",
         "  status [ADAPTER_ID]           show adapter data and offline power/lifecycle scenario",
+        "  policy                        show synthetic thermal/power policy diagnostics",
+        "  video                         show modeled NVENC/NVDEC/OFA capabilities",
+        "  memory                        show synthetic VRAM/BAR1 layout examples",
+        "  bar-init                      show a model cold-boot BAR/init plan summary",
         "  display [validate|check MODE] show CCD topology or validate a read-only mode plan",
         "  display check MODE [--hdr] [--vrr] [--mpo-planes N] validate modeled display features",
         "  display audio [--edid PATH]   show InfoFrame and ELD model summary",
@@ -273,6 +282,31 @@ fn help() -> String {
         "",
         "Live tuning writes, raw RM commands, guessed escapes and display mode changes are disabled.",
     ].join("\n")
+}
+
+fn offline_model_text(command: &str) -> String {
+    let model = crate::gpu_status::offline_model_diagnostics();
+    match command {
+        "policy" => format!(
+            "Synthetic offline policy ({})\n  Throttle mask: {:#x}\n  Model power limit: {} mW\n  ECC: {} (no live ECC query)\n  Per-SKU values verified: no\n",
+            model.architecture,
+            model.throttle_mask,
+            model.policy_power_limit_mw.map_or_else(|| "unavailable".to_owned(), |value| value.to_string()),
+            model.ecc_state
+        ),
+        "video" => format!(
+            "Synthetic offline video capabilities ({})\n  NVENC / NVDEC / OFA engines: {} / {} / {}\n  NVENC session model: {}\n  Unlock parity is not queried live; per-SKU values verified: no\n",
+            model.architecture, model.nvenc_count, model.nvdec_count, model.ofa_count, model.nvenc_sessions_max
+        ),
+        "memory" => format!(
+            "Synthetic offline memory layout ({})\n  VRAM sample: {} MiB\n  ReBAR BAR1 sample: {} MiB\n  256 MiB fallback BAR1 sample: {} MiB\n  These are model inputs, not adapter measurements.\n",
+            model.architecture, model.vram_bytes / (1024 * 1024), model.rebar_bar1_bytes / (1024 * 1024), model.fallback_bar1_bytes / (1024 * 1024)
+        ),
+        _ => format!(
+            "Synthetic offline BAR/init plan ({})\n  Cold-boot plan steps: {}\n  Hardware actions executed: no\n",
+            model.architecture, model.bar_init_step_count
+        ),
+    }
 }
 
 fn info(backend: &mut dyn GpuControlBackend) -> Result<String, String> {
@@ -1185,6 +1219,8 @@ mod tests {
         assert!(status.contains("\"command\":\"gpu_status\""));
         assert!(status.contains("\"source\":\"offline_lifecycle_model\""));
         assert!(status.contains("\"live_kmd_state\":null"));
+        assert!(status.contains("\"source\":\"synthetic_offline_model\""));
+        assert!(status.contains("\"per_sku_verified\":false"));
     }
 
     #[test]
@@ -1409,5 +1445,25 @@ mod tests {
         )
         .unwrap();
         assert!(confirmed.contains("applied to the mock backend"));
+    }
+
+    #[test]
+    fn offline_model_commands_have_text_and_typed_json_outputs() {
+        let mut backend = MockBackend::default();
+        for command in ["policy", "video", "memory", "bar-init"] {
+            let text = run(&[command.to_owned()], &mut backend);
+            assert!(text.is_ok());
+            let json = run(&[command.to_owned(), "--json".to_owned()], &mut backend);
+            assert!(json.is_ok());
+            let output = json.unwrap_or_default();
+            assert!(output.contains("synthetic_offline_model"));
+            assert!(output.contains("\"per_sku_verified\":false") || command == "bar-init");
+        }
+        let video =
+            run(&["video".to_owned(), "--json".to_owned()], &mut backend).unwrap_or_default();
+        assert!(video.contains("\"nvenc_sessions_max\":65535"));
+        let memory =
+            run(&["memory".to_owned(), "--json".to_owned()], &mut backend).unwrap_or_default();
+        assert!(memory.contains("\"fallback_bar1_bytes\":268435456"));
     }
 }

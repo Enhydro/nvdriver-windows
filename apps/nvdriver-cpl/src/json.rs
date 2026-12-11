@@ -265,7 +265,7 @@ pub fn gpu_status(view: &crate::gpu_status::GpuStatusView) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{\"command\":\"gpu_status\",\"ok\":true,\"adapter_id\":{},\"adapter_name\":{},\"driver_version\":{},\"reported_power_state_raw\":{},\"temperature_c\":{},\"gpu_util_percent\":{},\"memory_util_percent\":{},\"encode_util_percent\":{},\"decode_util_percent\":{},\"engine_utilization\":[{}],\"power_lifecycle\":{{\"source\":{},\"scenario\":{},\"steps\":[{}],\"live_kmd_state\":{}}}}}\n",
+        "{{\"command\":\"gpu_status\",\"ok\":true,\"adapter_id\":{},\"adapter_name\":{},\"driver_version\":{},\"reported_power_state_raw\":{},\"temperature_c\":{},\"gpu_util_percent\":{},\"memory_util_percent\":{},\"encode_util_percent\":{},\"decode_util_percent\":{},\"engine_utilization\":[{}],\"power_lifecycle\":{{\"source\":{},\"scenario\":{},\"steps\":[{}],\"live_kmd_state\":{}}},\"offline_models\":{}}}\n",
         view.adapter_id,
         quote(&view.adapter_name),
         view.driver_version.map_or_else(|| "null".to_owned(), |v| v.to_string()),
@@ -280,6 +280,46 @@ pub fn gpu_status(view: &crate::gpu_status::GpuStatusView) -> String {
         quote(&view.lifecycle.scenario),
         lifecycle_steps,
         live_state,
+        offline_model_diagnostics(&view.offline_models),
+    )
+}
+
+pub fn offline_model_command(
+    command: &str,
+    models: &crate::gpu_status::OfflineModelDiagnostics,
+) -> String {
+    let all = offline_model_diagnostics(models);
+    let payload = match command {
+        "policy" => format!(
+            "{{\"source\":\"synthetic_offline_model\",\"architecture\":{},\"throttle_mask\":{},\"power_limit_mw\":{},\"ecc_state\":{},\"per_sku_verified\":false}}",
+            quote(models.architecture), models.throttle_mask, number(models.policy_power_limit_mw), quote(models.ecc_state)
+        ),
+        "video" => format!(
+            "{{\"source\":\"synthetic_offline_model\",\"architecture\":{},\"nvenc_count\":{},\"nvdec_count\":{},\"ofa_count\":{},\"nvenc_sessions_max\":{},\"unlock_parity\":{},\"per_sku_verified\":false}}",
+            quote(models.architecture), models.nvenc_count, models.nvdec_count, models.ofa_count, models.nvenc_sessions_max, quote(models.unlock_parity)
+        ),
+        "memory" => format!(
+            "{{\"source\":\"synthetic_offline_model\",\"architecture\":{},\"vram_bytes\":{},\"rebar_bar1_bytes\":{},\"fallback_bar1_bytes\":{},\"per_sku_verified\":false}}",
+            quote(models.architecture), models.vram_bytes, models.rebar_bar1_bytes, models.fallback_bar1_bytes
+        ),
+        "bar-init" => format!(
+            "{{\"source\":\"synthetic_offline_model\",\"architecture\":{},\"cold_boot_plan_step_count\":{},\"hardware_executed\":false}}",
+            quote(models.architecture), models.bar_init_step_count
+        ),
+        _ => all,
+    };
+    format!(
+        "{{\"command\":{},\"ok\":true,\"data\":{payload}}}\n",
+        quote(command)
+    )
+}
+
+fn offline_model_diagnostics(models: &crate::gpu_status::OfflineModelDiagnostics) -> String {
+    format!(
+        "{{\"source\":\"synthetic_offline_model\",\"architecture\":{},\"per_sku_verified\":false,\"policy\":{{\"throttle_mask\":{},\"power_limit_mw\":{},\"ecc_state\":{}}},\"video\":{{\"nvenc_count\":{},\"nvdec_count\":{},\"ofa_count\":{},\"nvenc_sessions_max\":{},\"unlock_parity\":{}}},\"memory\":{{\"vram_bytes\":{},\"rebar_bar1_bytes\":{},\"fallback_bar1_bytes\":{}}},\"bar_init\":{{\"cold_boot_plan_step_count\":{},\"hardware_executed\":false}}}}",
+        quote(models.architecture), models.throttle_mask, number(models.policy_power_limit_mw), quote(models.ecc_state),
+        models.nvenc_count, models.nvdec_count, models.ofa_count, models.nvenc_sessions_max, quote(models.unlock_parity),
+        models.vram_bytes, models.rebar_bar1_bytes, models.fallback_bar1_bytes, models.bar_init_step_count
     )
 }
 

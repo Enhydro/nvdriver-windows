@@ -1,5 +1,106 @@
 use crate::backend::{AdapterInfo, Telemetry};
 
+use nv_win_core::gpu::chip_arch::ArchFamily;
+
+/// Deterministic, synthetic model outputs. These are never a claim about the
+/// physical adapter selected by the CPL; the live query path is reported
+/// separately in `GpuStatusView`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfflineModelDiagnostics {
+    pub architecture: &'static str,
+    pub throttle_mask: u64,
+    pub policy_power_limit_mw: Option<u32>,
+    pub ecc_state: &'static str,
+    pub nvenc_count: u8,
+    pub nvdec_count: u8,
+    pub ofa_count: u8,
+    pub nvenc_sessions_max: u32,
+    pub unlock_parity: &'static str,
+    pub vram_bytes: u64,
+    pub rebar_bar1_bytes: u64,
+    pub fallback_bar1_bytes: u64,
+    pub bar_init_step_count: usize,
+}
+
+impl Default for OfflineModelDiagnostics {
+    fn default() -> Self {
+        Self {
+            architecture: "unavailable",
+            throttle_mask: 0,
+            policy_power_limit_mw: None,
+            ecc_state: "not queried",
+            nvenc_count: 0,
+            nvdec_count: 0,
+            ofa_count: 0,
+            nvenc_sessions_max: 0,
+            unlock_parity: "unavailable",
+            vram_bytes: 0,
+            rebar_bar1_bytes: 0,
+            fallback_bar1_bytes: 0,
+            bar_init_step_count: 0,
+        }
+    }
+}
+
+pub fn offline_model_diagnostics() -> OfflineModelDiagnostics {
+    use nv_win_core::gpu::bar_engine_init_model::{plan_cold_boot, BarInitPlan};
+    use nv_win_core::gpu::nvml_policy_model::{
+        evaluate_throttle, policy_for, report_from_snapshot, ThrottleInputs,
+    };
+    use nv_win_core::gpu::telemetry::GpuTelemetrySnapshot;
+    use nv_win_core::gpu::video_engine_model::{caps_for, max_sessions, VideoEngineKind};
+    use nv_win_core::gpu::vram_vaspace_model::{PhysicalMemory, PhysicalSegmentKind};
+
+    // Deliberately illustrative capacity inputs, not an RTX SKU probe.
+    const GIB: u64 = 1024 * 1024 * 1024;
+    const MIB: u64 = 1024 * 1024;
+    const SAMPLE_VRAM: u64 = 8 * GIB;
+    const FALLBACK_BAR1: u64 = 256 * MIB;
+    let architecture = ArchFamily::Ampere;
+    let snapshot = GpuTelemetrySnapshot::default();
+    let policy = report_from_snapshot(architecture, &snapshot, false, false);
+    let throttle_mask = evaluate_throttle(
+        policy_for(architecture).thermal,
+        ThrottleInputs {
+            temperature_deci_c: snapshot.temperature_deci_c,
+            power_draw_mw: snapshot.power_draw_mw,
+            power_limit_mw: policy.effective_power_limit_mw,
+            hw_slowdown: false,
+            idle: false,
+        },
+    );
+    let caps = caps_for(architecture);
+    let memory = PhysicalMemory::new(SAMPLE_VRAM, SAMPLE_VRAM, SAMPLE_VRAM, 0, 4 * GIB);
+    let rebar_bar1_bytes = memory
+        .as_ref()
+        .ok()
+        .and_then(|memory| memory.segment(PhysicalSegmentKind::VramVisible))
+        .map_or(0, |segment| segment.size());
+    let fallback = PhysicalMemory::new(SAMPLE_VRAM, SAMPLE_VRAM, FALLBACK_BAR1, 0, 4 * GIB);
+    let fallback_bar1_bytes = fallback
+        .as_ref()
+        .ok()
+        .and_then(|memory| memory.segment(PhysicalSegmentKind::VramVisible))
+        .map_or(0, |segment| segment.size());
+    let mut plan = BarInitPlan::empty();
+    let _ = plan_cold_boot(architecture, &[], &mut plan);
+    OfflineModelDiagnostics {
+        architecture: "Ampere (model input only)",
+        throttle_mask,
+        policy_power_limit_mw: policy.effective_power_limit_mw,
+        ecc_state: "not queried",
+        nvenc_count: caps.nvenc_count,
+        nvdec_count: caps.nvdec_count,
+        ofa_count: caps.ofa_count,
+        nvenc_sessions_max: max_sessions(architecture, VideoEngineKind::Encode),
+        unlock_parity: "model capability only; no live unlock state",
+        vram_bytes: SAMPLE_VRAM,
+        rebar_bar1_bytes,
+        fallback_bar1_bytes,
+        bar_init_step_count: plan.as_slice().len(),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LifecycleDiagnostic {
     pub source: &'static str,
@@ -65,6 +166,7 @@ pub struct GpuStatusView {
     pub dedicated_memory_used_mb: Option<u32>,
     pub dedicated_memory_total_mb: Option<u32>,
     pub shared_memory_used_mb: Option<u32>,
+    pub offline_models: OfflineModelDiagnostics,
 }
 
 impl GpuStatusView {
@@ -107,6 +209,7 @@ impl GpuStatusView {
             shared_memory_used_mb: memory
                 .and_then(|m| m.shared)
                 .and_then(|pool| bytes_to_mb(pool.used_bytes)),
+            offline_models: offline_model_diagnostics(),
         }
     }
 
@@ -171,6 +274,23 @@ impl GpuStatusView {
                     value.map(|percent| format!("Engine node {node}: {percent}%"))
                 }),
         );
+        lines.push(format!(
+            "Offline model ({}) throttle mask: {:#x}; ECC: {}; NVENC/NVDEC/OFA: {}/{}/{}; NVENC session model: {}",
+            self.offline_models.architecture,
+            self.offline_models.throttle_mask,
+            self.offline_models.ecc_state,
+            self.offline_models.nvenc_count,
+            self.offline_models.nvdec_count,
+            self.offline_models.ofa_count,
+            self.offline_models.nvenc_sessions_max
+        ));
+        lines.push(format!(
+            "Synthetic VRAM/BAR1: {} / {} MiB ReBAR vs {} MiB fallback; BAR init plan: {} steps",
+            self.offline_models.vram_bytes / (1024 * 1024),
+            self.offline_models.rebar_bar1_bytes / (1024 * 1024),
+            self.offline_models.fallback_bar1_bytes / (1024 * 1024),
+            self.offline_models.bar_init_step_count
+        ));
         lines
     }
 }
@@ -312,5 +432,16 @@ mod tests {
         assert_eq!(view.temperature_c, Some(42));
         assert_eq!(view.dedicated_memory_used_mb, Some(1));
         assert_eq!(view.shared_memory_used_mb, None);
+    }
+
+    #[test]
+    fn offline_diagnostics_are_labeled_examples_not_live_sku_values() {
+        let model = offline_model_diagnostics();
+        assert_eq!(model.architecture, "Ampere (model input only)");
+        assert_eq!(model.ecc_state, "not queried");
+        assert_eq!(model.vram_bytes, 8 * 1024 * 1024 * 1024);
+        assert_eq!(model.rebar_bar1_bytes, model.vram_bytes);
+        assert_eq!(model.fallback_bar1_bytes, 256 * 1024 * 1024);
+        assert!(model.bar_init_step_count > 0);
     }
 }
