@@ -8,6 +8,27 @@
 
 use crate::{check, checked_read, le, Wire, WireError};
 
+/// Bounds-checked `u32` store for `encode` impls: `WireError::Length` when the
+/// 4-byte range at `off` does not fit (mirrors the `check` length error).
+fn put_u32(bytes: &mut [u8], off: usize, v: u32, expected: usize) -> Result<(), WireError> {
+    let actual = bytes.len();
+    let error = || WireError::Length { expected, actual };
+    let end = off.checked_add(4).ok_or_else(error)?;
+    let dst = bytes.get_mut(off..end).ok_or_else(error)?;
+    dst.copy_from_slice(&v.to_le_bytes());
+    Ok(())
+}
+
+/// Bounds-checked byte-slice store for `encode` impls (see [`put_u32`]).
+fn put_bytes(bytes: &mut [u8], off: usize, src: &[u8], expected: usize) -> Result<(), WireError> {
+    let actual = bytes.len();
+    let error = || WireError::Length { expected, actual };
+    let end = off.checked_add(src.len()).ok_or_else(error)?;
+    let dst = bytes.get_mut(off..end).ok_or_else(error)?;
+    dst.copy_from_slice(src); // panic-audit: guarded(dst range length equals src length by construction)
+    Ok(())
+}
+
 /// REA-verified `DXGKDDI_INTERFACE_VERSION_*` constants accepted by `displib!DxgkInitialize`.
 pub const DXGKDDI_INTERFACE_VERSION_WDDM2_0: u32 = 0x5023;
 pub const DXGKDDI_INTERFACE_VERSION_WDDM2_4: u32 = 0x9006;
@@ -472,8 +493,8 @@ impl Wire for KmdAdapterInfo {
         bytes[0x04..0x08].copy_from_slice(&self.reserved0[0].to_le_bytes());
         bytes[0x08..0x0c].copy_from_slice(&self.reserved0[1].to_le_bytes());
         bytes[0x0c..0x10].copy_from_slice(&self.reserved0[2].to_le_bytes());
-        bytes[0x10..0x50].copy_from_slice(&self.branch_name);
-        bytes[0x50..0x90].copy_from_slice(&self.adapter_name);
+        put_bytes(bytes, 0x10, &self.branch_name, Self::SIZE)?;
+        put_bytes(bytes, 0x50, &self.adapter_name, Self::SIZE)?;
         Ok(())
     }
 }
@@ -522,8 +543,7 @@ impl Wire for KmdVramMemoryInfo {
         bytes[0x0c..0x10].copy_from_slice(&self.reserved0.to_le_bytes());
         bytes[0x10..0x14].copy_from_slice(&self.shared_sysmem_kb.to_le_bytes());
         for (i, &v) in self.reserved1.iter().enumerate() {
-            let off = 0x14 + i * 4;
-            bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
+            put_u32(bytes, 0x14 + i * 4, v, Self::SIZE)?;
         }
         Ok(())
     }
@@ -565,8 +585,7 @@ impl Wire for NvAdminEnumAdapters {
         bytes[0x00..0x04].copy_from_slice(&self.mode.to_le_bytes());
         bytes[0x04..0x08].copy_from_slice(&self.adapter_count.to_le_bytes());
         for (i, &id) in self.adapter_ids.iter().enumerate() {
-            let off = 0x08 + i * 4;
-            bytes[off..off + 4].copy_from_slice(&id.to_le_bytes());
+            put_u32(bytes, 0x08 + i * 4, id, Self::SIZE)?;
         }
         Ok(())
     }
@@ -654,7 +673,7 @@ impl Wire for RmVidHeapControl {
         bytes[0x14..0x18].copy_from_slice(&self.status.to_le_bytes());
         bytes[0x18..0x20].copy_from_slice(&self.total.to_le_bytes());
         bytes[0x20..0x28].copy_from_slice(&self.free.to_le_bytes());
-        bytes[0x28..0xb8].copy_from_slice(&self.data);
+        put_bytes(bytes, 0x28, &self.data, Self::SIZE)?;
         Ok(())
     }
 }
@@ -1159,11 +1178,11 @@ impl Wire for NvlEscapeHeader {
         bytes[0x0c..0x10].copy_from_slice(&self.client_signature.to_le_bytes());
         bytes[0x10..0x14].copy_from_slice(&self.escape_id.to_le_bytes());
         for (i, v) in self.reserved0.iter().enumerate() {
-            bytes[0x14 + i * 4..0x18 + i * 4].copy_from_slice(&v.to_le_bytes());
+            put_u32(bytes, 0x14 + i * 4, *v, Self::SIZE)?;
         }
         bytes[0x20..0x24].copy_from_slice(&self.context_id.to_le_bytes());
         for (i, v) in self.reserved1.iter().enumerate() {
-            bytes[0x24 + i * 4..0x28 + i * 4].copy_from_slice(&v.to_le_bytes());
+            put_u32(bytes, 0x24 + i * 4, *v, Self::SIZE)?;
         }
         Ok(())
     }
@@ -1693,6 +1712,41 @@ mod tests {
         assert!(KmdTccMode::decode(&[0u8; KmdTccMode::SIZE - 1]).is_err());
         assert!(KmdNvmlPowerState::decode(&[0u8; KmdNvmlPowerState::SIZE + 1]).is_err());
     }
+
+    #[test]
+    fn short_encode_buffers_return_length_errors() {
+        use crate::WireError;
+        macro_rules! short_encode {
+            ($ty:ty) => {{
+                let value = <$ty>::decode(&[0u8; <$ty>::SIZE]).unwrap();
+                assert_eq!(
+                    value.encode(&mut [0u8; <$ty>::SIZE - 1]),
+                    Err(WireError::Length {
+                        expected: <$ty>::SIZE,
+                        actual: <$ty>::SIZE - 1,
+                    })
+                );
+                assert!(
+                    value.encode(&mut [0u8; <$ty>::SIZE + 1]).is_err(),
+                    "overlong encode buffer must be rejected"
+                );
+            }};
+        }
+        short_encode!(KmdAdapterInfo);
+        short_encode!(KmdVramMemoryInfo);
+        short_encode!(NvAdminEnumAdapters);
+        short_encode!(RmVidHeapControl);
+        short_encode!(NvlEscapeHeader);
+        short_encode!(QueryGpuMmuCaps);
+        short_encode!(KmdDriverVersion);
+        short_encode!(KmdPciLocation);
+        short_encode!(KmdCudaUvaRange);
+        short_encode!(KmdTccMode);
+        short_encode!(KmdNvmlPowerState);
+        short_encode!(KmdNvmlTelemetry);
+        short_encode!(KmdNvmlUtilization);
+        short_encode!(CommonProcessAdapterInfo);
+    }
 }
 
 /// User-mode driver client family tagging `CreateAllocation` / `CreateContext` private driver data.
@@ -1802,7 +1856,7 @@ impl Wire for QueryGpuMmuCaps {
             self.legacy_behaviors,
         ];
         for (i, v) in vals.iter().enumerate() {
-            bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            put_u32(bytes, i * 4, *v, Self::SIZE)?;
         }
         Ok(())
     }
@@ -1841,7 +1895,7 @@ impl Wire for KmdDriverVersion {
         bytes[0x04..0x08].copy_from_slice(&self.branch_minor.to_le_bytes());
         bytes[0x08..0x0c].copy_from_slice(&self.wddm_version.to_le_bytes());
         bytes[0x0c..0x10].copy_from_slice(&self.flags.to_le_bytes());
-        bytes[0x10..0x24].copy_from_slice(&self.driver_string);
+        put_bytes(bytes, 0x10, &self.driver_string, Self::SIZE)?;
         Ok(())
     }
 }
@@ -1883,11 +1937,11 @@ impl Wire for KmdPciLocation {
 
     fn encode(&self, bytes: &mut [u8]) -> Result<(), WireError> {
         check(bytes, Self::SIZE)?;
-        bytes[..0x0c].copy_from_slice(&self.reserved_before_location);
+        put_bytes(bytes, 0, &self.reserved_before_location, Self::SIZE)?;
         bytes[0x0c..0x10].copy_from_slice(&self.domain.to_le_bytes());
         bytes[0x10..0x14].copy_from_slice(&self.bus.to_le_bytes());
         bytes[0x14..0x18].copy_from_slice(&self.device.to_le_bytes());
-        bytes[0x18..0x24].copy_from_slice(&self.reserved_after_location);
+        put_bytes(bytes, 0x18, &self.reserved_after_location, Self::SIZE)?;
         Ok(())
     }
 }
@@ -1992,9 +2046,9 @@ impl Wire for KmdCudaUvaRange {
     fn encode(&self, bytes: &mut [u8]) -> Result<(), WireError> {
         check(bytes, Self::SIZE)?;
         bytes[0] = self.valid;
-        bytes[1..5].copy_from_slice(&self.reserved);
-        bytes[5..13].copy_from_slice(&self.va_start_le);
-        bytes[13..21].copy_from_slice(&self.va_end_le);
+        put_bytes(bytes, 1, &self.reserved, Self::SIZE)?;
+        put_bytes(bytes, 5, &self.va_start_le, Self::SIZE)?;
+        put_bytes(bytes, 13, &self.va_end_le, Self::SIZE)?;
         Ok(())
     }
 }
@@ -2075,7 +2129,7 @@ macro_rules! impl_one_byte_state_wire {
             fn encode(&self, bytes: &mut [u8]) -> Result<(), WireError> {
                 check(bytes, Self::SIZE)?;
                 bytes[0] = self.$field;
-                bytes[1..6].copy_from_slice(&self.reserved);
+                put_bytes(bytes, 1, &self.reserved, Self::SIZE)?;
                 Ok(())
             }
         }
@@ -2219,7 +2273,7 @@ impl Wire for KmdNvmlTelemetry {
             self.reserved[5],
         ];
         for (i, v) in vals.iter().enumerate() {
-            bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            put_u32(bytes, i * 4, *v, Self::SIZE)?;
         }
         Ok(())
     }
@@ -2268,7 +2322,7 @@ impl Wire for KmdNvmlUtilization {
             self.reserved[1],
         ];
         for (i, v) in vals.iter().enumerate() {
-            bytes[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            put_u32(bytes, i * 4, *v, Self::SIZE)?;
         }
         Ok(())
     }
@@ -2314,7 +2368,7 @@ impl Wire for CommonProcessAdapterInfo {
         bytes[0x0c..0x10].copy_from_slice(&self.wddm_version.to_le_bytes());
         bytes[0x10..0x14].copy_from_slice(&self.flags.to_le_bytes());
         for (i, v) in self.reserved.iter().enumerate() {
-            bytes[0x14 + i * 4..0x18 + i * 4].copy_from_slice(&v.to_le_bytes());
+            put_u32(bytes, 0x14 + i * 4, *v, Self::SIZE)?;
         }
         Ok(())
     }

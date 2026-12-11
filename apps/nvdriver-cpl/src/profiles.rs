@@ -205,8 +205,11 @@ impl ProfileSet {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            if line.starts_with('[') && line.ends_with(']') {
-                let section = parse_section(&line[1..line.len() - 1], line_number)?;
+            if let Some(section_name) = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+            {
+                let section = parse_section(section_name, line_number)?;
                 let section_key = match &section {
                     Section::Global => "global".to_owned(),
                     Section::Application(name) => format!("app:{name}"),
@@ -361,7 +364,12 @@ fn split_setting(line: &str, line_number: usize) -> Result<(&str, String), Profi
         } else if character == '\\' {
             escaped = true;
         } else if character == '=' {
-            return Ok((&line[..index], unescape(&line[index + 1..], line_number)?));
+            let (Some(key), Some(value)) = (line.get(..index), line.get(index + 1..)) else {
+                return Err(ProfileError(format!(
+                    "line {line_number}: expected key=value"
+                )));
+            };
+            return Ok((key, unescape(value, line_number)?));
         }
     }
     Err(ProfileError(format!(
@@ -583,6 +591,15 @@ mod tests {
     fn profile_parser_rejects_duplicate_keys_and_unknown_escape() {
         assert!(ProfileSet::parse("NVDRIVER-CPL\t1\n[global]\na=1\na=2\n").is_err());
         assert!(ProfileSet::parse("NVDRIVER-CPL\t1\n[global]\na=\\q\n").is_err());
+    }
+
+    #[test]
+    fn parser_rejects_incomplete_section_and_setting_lines() {
+        // [V] A lone "[" is not a section header and a setting needs its value side.
+        assert!(ProfileSet::parse("NVDRIVER-CPL\t1\n[global\n").is_err());
+        assert!(ProfileSet::parse("NVDRIVER-CPL\t1\n[]\n").is_err());
+        assert!(ProfileSet::parse("NVDRIVER-CPL\t1\n[global]\nkeywithoutvalue\n").is_err());
+        assert!(ProfileSet::parse("NVDRIVER-CPL\t1\n[global]\n=value\n").is_err());
     }
 
     #[test]

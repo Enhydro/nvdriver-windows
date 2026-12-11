@@ -176,8 +176,12 @@ impl GuiState {
             .unwrap_or(0)
             .wrapping_add(1)
             % values.len();
+        let next_value = values
+            .get(next)
+            .copied()
+            .ok_or_else(|| "profile value index out of range".to_owned())?;
         self.profiles
-            .set_global(key, values[next])
+            .set_global(key, next_value)
             .map_err(|error| error.to_string())?;
         Ok(())
     }
@@ -209,7 +213,9 @@ impl GuiState {
             .as_deref()
             .and_then(|app| apps.iter().position(|candidate| *candidate == app))
             .map_or(0, |i| (i + 1) % apps.len());
-        self.selected_profile_app = Some(apps[index].to_owned());
+        if let Some(app) = apps.get(index) {
+            self.selected_profile_app = Some(app.to_string());
+        }
         Ok(())
     }
 
@@ -652,10 +658,12 @@ mod win32 {
                                     state.adapters.iter().position(|a| a.adapter_id == id)
                                 })
                                 .map_or(0, |i| (i + 1) % state.adapters.len());
-                            with_backend(state.mock_backend, |backend| {
-                                let _ =
-                                    state.select_adapter(state.adapters[next].adapter_id, backend);
-                            });
+                            if let Some(adapter) = state.adapters.get(next) {
+                                let adapter_id = adapter.adapter_id;
+                                with_backend(state.mock_backend, |backend| {
+                                    let _ = state.select_adapter(adapter_id, backend);
+                                });
+                            }
                         }
                     }
                     101 => with_backend(state.mock_backend, |backend| state.refresh(backend)),

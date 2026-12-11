@@ -14,23 +14,26 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
     let mut json = false;
     let mut index = 0;
     while index < args.len() {
-        if args[index] == "--json" {
+        let Some(arg) = args.get(index) else {
+            break;
+        };
+        if arg == "--json" {
             json = true;
             index += 1;
-        } else if args[index] == "--profile-file" {
+        } else if arg == "--profile-file" {
             let Some(path) = args.get(index + 1) else {
                 return Err("--profile-file requires a path".to_owned());
             };
             profile_file = Some(PathBuf::from(path));
             index += 2;
-        } else if args[index] == "--out" {
+        } else if arg == "--out" {
             let Some(path) = args.get(index + 1) else {
                 return Err("--out requires a path".to_owned());
             };
             out_path = Some(PathBuf::from(path));
             index += 2;
         } else {
-            filtered.push(args[index].clone());
+            filtered.push(arg.clone());
             index += 1;
         }
     }
@@ -839,6 +842,20 @@ mod tests {
                 .unwrap()
                 .contains("validation: OK")
         );
+    }
+
+    #[test]
+    fn flag_without_value_fails_closed() {
+        let mut backend = MockBackend::default();
+        assert_eq!(
+            run(&["--profile-file".to_owned()], &mut backend),
+            Err("--profile-file requires a path".to_owned())
+        );
+        assert_eq!(
+            run(&["--out".to_owned()], &mut backend),
+            Err("--out requires a path".to_owned())
+        );
+        assert!(run(&["info".to_owned(), "--json".to_owned()], &mut backend).is_ok());
     }
 
     #[test]

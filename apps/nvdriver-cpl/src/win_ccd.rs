@@ -156,20 +156,26 @@ pub fn query_topology() -> Result<DisplayTopology, String> {
     for path in paths {
         let source_index = path.source.mode_info_idx as usize;
         let target_index = path.target.mode_info_idx as usize;
-        if source_index < modes.len() && modes[source_index].info_type == 1 {
-            let mode = unsafe { modes[source_index].mode.source };
-            source_modes[source_index] = Some(CcdSourceMode {
-                width: mode.width,
-                height: mode.height,
-                pixel_format: mode.pixel_format,
-            });
+        if let Some(mode_info) = modes.get(source_index).filter(|info| info.info_type == 1) {
+            // SAFETY: info_type 1 selects the source-mode union member.
+            let mode = unsafe { mode_info.mode.source };
+            if let Some(slot) = source_modes.get_mut(source_index) {
+                *slot = Some(CcdSourceMode {
+                    width: mode.width,
+                    height: mode.height,
+                    pixel_format: mode.pixel_format,
+                });
+            }
         }
-        if target_index < modes.len() && modes[target_index].info_type == 2 {
-            let signal = unsafe { modes[target_index].mode.target.signal };
-            target_modes[target_index] = Some(CcdTargetMode {
-                refresh_num: signal.v_sync.num,
-                refresh_den: signal.v_sync.den,
-            });
+        if let Some(mode_info) = modes.get(target_index).filter(|info| info.info_type == 2) {
+            // SAFETY: info_type 2 selects the target-mode union member.
+            let signal = unsafe { mode_info.mode.target.signal };
+            if let Some(slot) = target_modes.get_mut(target_index) {
+                *slot = Some(CcdTargetMode {
+                    refresh_num: signal.v_sync.num,
+                    refresh_den: signal.v_sync.den,
+                });
+            }
         }
         let mut target_name = TargetName::new(path.target.adapter, path.target.id);
         // SAFETY: target_name has the required header and full documented payload size.
@@ -247,7 +253,7 @@ fn wide_to_string(value: &[u16]) -> String {
         .iter()
         .position(|unit| *unit == 0)
         .unwrap_or(value.len());
-    String::from_utf16_lossy(&value[..end])
+    String::from_utf16_lossy(value.get(..end).unwrap_or_default())
 }
 
 #[cfg(windows)]

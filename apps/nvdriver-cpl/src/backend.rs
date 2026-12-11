@@ -436,7 +436,13 @@ impl WinBackend {
             )
             .map_err(|error| BackendError(format!("encode escape header: {error:?}")))?;
         let payload_start = NvAdminIoctlHeader::SIZE + NvlEscapeHeader::SIZE;
-        packet[payload_start..payload_start + payload_size].copy_from_slice(initial_payload);
+        let payload_end = payload_start
+            .checked_add(payload_size)
+            .ok_or_else(|| BackendError("escape payload overflow".to_owned()))?;
+        packet
+            .get_mut(payload_start..payload_end)
+            .ok_or_else(|| BackendError("escape payload exceeds packet".to_owned()))?
+            .copy_from_slice(initial_payload); // panic-audit: guarded(dst range length equals payload length)
         self.ioctl(IOCTL_NV_ADMIN_ESCAPE, &mut packet)?;
         let status_offset = NvAdminIoctlHeader::SIZE + 0x2c;
         let status_bytes = packet
@@ -773,7 +779,7 @@ fn c_string(bytes: &[u8]) -> String {
         .iter()
         .position(|byte| *byte == 0)
         .unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[..end]).into_owned()
+    String::from_utf8_lossy(bytes.get(..end).unwrap_or_default()).into_owned()
 }
 
 #[cfg(windows)]
