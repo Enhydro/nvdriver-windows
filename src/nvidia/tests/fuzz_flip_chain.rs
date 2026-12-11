@@ -366,8 +366,7 @@ fn differential_facade_gate_and_latch() {
         ctx_dma: 0xbeef_0001,
         ctxdma_base: 0,
     };
-    let mut f =
-        ScanoutPresenter::new(0, 0, 0x100, 2, timing, config).unwrap();
+    let mut f = ScanoutPresenter::new(0, 0, 0x100, 2, timing, config).unwrap();
     for (i, va) in VAS.iter().take(2).enumerate() {
         f.register_buffer(i, backing(i as u64 + 1, *va)).unwrap();
         f.note_buffer_resident(i, true).unwrap();
