@@ -3,6 +3,7 @@
 //! scanline tracking, VSync/CRTC interrupts, DP-AUX, VRR/G-SYNC, and HDCP.
 
 pub mod child_model;
+pub mod color_cursor_model;
 pub mod dcb;
 pub mod dp_aux;
 pub mod dp_link_model;

@@ -1,0 +1,262 @@
+//! Tests for `color_cursor_model` (`[A]` hand-built vectors, no VM/H).
+use super::super::mpo_model::DisplayTiming;
+use super::*;
+
+fn mode_1080p() -> DisplayTiming {
+    DisplayTiming {
+        width: 1920,
+        height: 1080,
+        refresh_millihz: 60_000,
+        pixel_clock_khz: 148_500,
+    }
+}
+
+#[test]
+fn lut_identity_exact() {
+    let mut buf = [0u16; 3 * 4];
+    assert_eq!(build_identity_lut(&mut buf, 4, 3), Ok(4));
+    // Linear ramp 0, 21845, 43690, 65535 per channel, interleaved.
+    assert_eq!(buf[0], 0);
+    assert_eq!(buf[3], 21845);
+    assert_eq!(buf[6], 43690);
+    assert_eq!(buf[9], 65535);
+    assert_eq!(buf[10], 65535);
+    assert_eq!(validate_lut(&buf, 3), Ok(4));
+    // Single channel also validates.
+    let mut mono = [0u16; 8];
+    assert_eq!(build_identity_lut(&mut mono, 8, 1), Ok(8));
+    assert_eq!(validate_lut(&mono, 1), Ok(8));
+}
+
+#[test]
+fn lut_rejects_bad_shapes() {
+    let mut buf = [0u16; 8];
+    assert_eq!(build_identity_lut(&mut buf, 1, 1), Err(LutError::TooLong));
+    assert_eq!(
+        build_identity_lut(&mut buf, 2, 0),
+        Err(LutError::BadChannels)
+    );
+    assert_eq!(
+        build_identity_lut(&mut buf, 2, 5),
+        Err(LutError::BadChannels)
+    );
+    assert_eq!(
+        build_identity_lut(&mut buf, 3000, 1),
+        Err(LutError::TooLong)
+    );
+    assert_eq!(
+        build_identity_lut(&mut buf[..3], 2, 2),
+        Err(LutError::TooLong)
+    );
+    assert_eq!(validate_lut(&[], 3), Err(LutError::Empty));
+    assert_eq!(validate_lut(&[1, 2, 3], 2), Err(LutError::BadChannels));
+    assert_eq!(validate_lut(&[1, 2, 3], 0), Err(LutError::BadChannels));
+}
+
+#[test]
+fn lut_rejects_non_monotonic() {
+    // Decreasing red channel at entry 1 (100 -> 50).
+    let bad = [100u16, 100, 100, 50, 200, 200, 65535, 65535, 65535];
+    assert_eq!(validate_lut(&bad, 3), Err(LutError::NotMonotonic));
+}
+
+#[test]
+fn srgb_endpoints_monotonic_midpoint() {
+    let mut buf = [0u16; 256];
+    assert_eq!(build_srgb_lut(&mut buf, 256, 1), Ok(256));
+    assert_eq!(buf[0], 0);
+    assert_eq!(buf[255], 65535);
+    // Monotone non-decreasing.
+    assert_eq!(validate_lut(&buf, 1), Ok(256));
+    // Midpoint i=128 (L=128/255): sRGB ~= 0.73665 -> 48276 +/- 4 LSB.
+    let mid = buf[128];
+    assert!((48272..=48280).contains(&mid));
+    // Quarter i=64 (L=64/255): sRGB ~= 0.53807 -> 35262 +/- 4 LSB.
+    let q = buf[64];
+    assert!((35258..=35266).contains(&q));
+    assert!(q < mid);
+}
+
+#[test]
+fn csc_identity_and_selection() {
+    // RGB always passes through.
+    assert_eq!(select_csc(CscInput::Rgb), &CSC_IDENTITY);
+    // Limited shares one table across bit depths.
+    assert_eq!(
+        select_csc(CscInput::Yuv {
+            std: Colorimetry::Bt709,
+            range: CscRange::Limited,
+            bpc: CscBpc::Bpc8,
+        }),
+        select_csc(CscInput::Yuv {
+            std: Colorimetry::Bt709,
+            range: CscRange::Limited,
+            bpc: CscBpc::Bpc12,
+        })
+    );
+    // Every (std, range, bpc) combo selects a valid table.
+    let stds = [Colorimetry::Bt601, Colorimetry::Bt709, Colorimetry::Bt2020];
+    let ranges = [CscRange::Limited, CscRange::Full];
+    let bpcs = [CscBpc::Bpc8, CscBpc::Bpc10, CscBpc::Bpc12];
+    let mut i = 0;
+    while i < stds.len() {
+        let mut j = 0;
+        while j < ranges.len() {
+            let mut k = 0;
+            while k < bpcs.len() {
+                let m = select_csc(CscInput::Yuv {
+                    std: stds[i],
+                    range: ranges[j],
+                    bpc: bpcs[k],
+                });
+                // Identity element sanity: diagonal must be positive.
+                assert!(m.m[0][0] > 0 && m.m[1][1] > 0 && m.m[2][2] > 0);
+                k += 1;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    // 709 limited matches the open table's first row ([A] spot check).
+    let m709 = select_csc(CscInput::Yuv {
+        std: Colorimetry::Bt709,
+        range: CscRange::Limited,
+        bpc: CscBpc::Bpc8,
+    });
+    assert_eq!(m709.m[0], [0x1CCB7, 0x12B3C, 0, 0x1F06F1u32 as i32]);
+    // Identity application is exact in S3.16 (1.0 = 0x10000).
+    assert_eq!(
+        apply_csc(&CSC_IDENTITY, 0x10000, 0x20000, 0x30000),
+        [0x10000, 0x20000, 0x30000]
+    );
+    // Saturation clamps instead of wrapping.
+    let hot = apply_csc(&CSC_709_LTD, i32::MAX, i32::MAX, i32::MAX);
+    assert_eq!(hot, [i32::MAX, i32::MAX, i32::MAX]);
+    let cold = apply_csc(&CSC_709_LTD, i32::MIN, i32::MIN, i32::MIN);
+    assert_eq!(cold, [i32::MIN, i32::MIN, i32::MIN]);
+}
+
+#[test]
+fn cursor_sizes_and_hotspot() {
+    assert_eq!(CursorSize::from_pixels(64), Some(CursorSize::S64));
+    assert_eq!(CursorSize::from_pixels(128), Some(CursorSize::S128));
+    assert_eq!(CursorSize::from_pixels(256), Some(CursorSize::S256));
+    assert_eq!(CursorSize::from_pixels(63), None);
+    assert_eq!(CursorSize::from_pixels(65), None);
+    assert_eq!(CursorSize::from_pixels(0), None);
+    // Hotspot strictly inside: size-1 ok, size rejected.
+    assert!(validate_pointer(64, CursorFormat::Argb8888, 63, 63, 1).is_ok());
+    assert_eq!(
+        validate_pointer(64, CursorFormat::Argb8888, 64, 0, 1),
+        Err(CursorError::BadHotspot)
+    );
+    assert_eq!(
+        validate_pointer(64, CursorFormat::Argb8888, 0, 64, 1),
+        Err(CursorError::BadHotspot)
+    );
+    assert_eq!(
+        validate_pointer(65, CursorFormat::Argb8888, 0, 0, 1),
+        Err(CursorError::BadSize)
+    );
+    assert_eq!(
+        validate_pointer(128, CursorFormat::PremulArgb8888, 10, 10, 0),
+        Err(CursorError::NoSurface)
+    );
+}
+
+#[test]
+fn cursor_visibility_clipping() {
+    let mode = mode_1080p();
+    // Fully inside.
+    let (v, r) = clip_cursor(&mode, 64, 100, 100);
+    assert_eq!(v, CursorVisibility::FullyVisible);
+    assert_eq!((r.x0, r.y0, r.x1, r.y1), (100, 100, 164, 164));
+    // Partially off the right/bottom.
+    let (v, r) = clip_cursor(&mode, 64, 1900, 1060);
+    assert_eq!(v, CursorVisibility::PartiallyVisible);
+    assert_eq!((r.x0, r.y0, r.x1, r.y1), (1900, 1060, 1920, 1080));
+    // Partially off the left/top (negative origin).
+    let (v, r) = clip_cursor(&mode, 128, -64, -32);
+    assert_eq!(v, CursorVisibility::PartiallyVisible);
+    assert_eq!((r.x0, r.y0, r.x1, r.y1), (0, 0, 64, 96));
+    // Fully off-screen in each direction.
+    assert_eq!(
+        clip_cursor(&mode, 64, 1920, 0).0,
+        CursorVisibility::OffScreen
+    );
+    assert_eq!(
+        clip_cursor(&mode, 64, 0, 1080).0,
+        CursorVisibility::OffScreen
+    );
+    assert_eq!(
+        clip_cursor(&mode, 64, -64, 500).0,
+        CursorVisibility::OffScreen
+    );
+    assert_eq!(
+        clip_cursor(&mode, 64, 500, -64).0,
+        CursorVisibility::OffScreen
+    );
+    // Extreme positions never panic (saturating).
+    assert_eq!(
+        clip_cursor(&mode, 256, i32::MAX, i32::MAX).0,
+        CursorVisibility::OffScreen
+    );
+    assert_eq!(
+        clip_cursor(&mode, 256, i32::MIN, i32::MIN).0,
+        CursorVisibility::OffScreen
+    );
+}
+
+#[test]
+fn cursor_show_needs_surface() {
+    let mut st = CursorState::new();
+    // Show with no pointer fails; never reports visible.
+    assert_eq!(plan_show(&mut st), Err(CursorError::NotVisible));
+    assert!(!st.visible);
+    // Set pointer without show: programmed but hidden.
+    let p = plan_set_pointer(&mut st, 64, CursorFormat::Argb8888, 0, 0, 0x1000, false).unwrap();
+    assert_eq!(p.len, 1);
+    assert!(!st.visible);
+    // Show now succeeds.
+    let p = plan_show(&mut st).unwrap();
+    assert_eq!(p.len, 1);
+    assert!(st.visible);
+    // Set pointer with show in one plan.
+    let mut st2 = CursorState::new();
+    let p = plan_set_pointer(
+        &mut st2,
+        128,
+        CursorFormat::PremulArgb8888,
+        10,
+        20,
+        0x2000,
+        true,
+    )
+    .unwrap();
+    assert_eq!(p.len, 2);
+    assert!(st2.visible);
+    // Hide is idempotent; move records position.
+    plan_hide(&mut st2).unwrap();
+    assert!(!st2.visible);
+    plan_hide(&mut st2).unwrap();
+    plan_move(&mut st2, -8, 4000).unwrap();
+    assert_eq!((st2.x, st2.y), (-8, 4000));
+}
+
+#[test]
+fn cursor_plan_deterministic() {
+    let mut a = CursorState::new();
+    let mut b = CursorState::new();
+    let pa = plan_set_pointer(&mut a, 256, CursorFormat::Argb8888, 5, 5, 0x3000, true).unwrap();
+    let pb = plan_set_pointer(&mut b, 256, CursorFormat::Argb8888, 5, 5, 0x3000, true).unwrap();
+    assert_eq!(pa, pb);
+    let mut e1 = [0u8; 128];
+    let mut e2 = [0u8; 128];
+    let n1 = encode_plan(&pa, &mut e1);
+    let n2 = encode_plan(&pb, &mut e2);
+    assert_eq!(n1, n2);
+    assert_eq!(&e1[..n1], &e2[..n2]);
+    // XorMask is accepted but flagged UNVERIFIED for the KMD to decide.
+    let mut st = CursorState::new();
+    assert!(plan_set_pointer(&mut st, 64, CursorFormat::XorMask, 0, 0, 0x4000, false).is_ok());
+}
