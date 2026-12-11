@@ -39,6 +39,18 @@ round-trip stability (`decode(encode(decode(x))) == decode(x)`),
 every single-bit corruption of a valid encoding, and random
 multi-byte corruptions.
 
+`src/nvidia/tests/fuzz_vm_evidence.rs` (P-Muse-18 follow-up) — the
+bounded klog ring-dump decoder (`decode`) and kd-log summarizer
+(`decode_kd_log`): arbitrary bytes at every length `0..=512` plus
+ring-saturation boundaries, structured record lines (known tags x
+field shapes incl. overflow/garbage hex, CRLF, tabs), every
+truncation and sampled single-byte corruptions of a structured
+log. Accounting identities asserted throughout (parsed+malformed
+== total == nonblank lines, tag-count sums + overflow == parsed,
+bounds on every table), gate-verdict and hang-signature rules
+restated as oracles, kd-log per-line DDI-name counts and
+timestamp first/last/gap recomputed independently.
+
 `src/common/abi/tests/escape_diff.rs` (P-Muse-16) — differential
 tests for the pure decoders extracted from the kernel admin/hw_exec
 paths into `nv_win_abi::{escape_params, rpc_reply, user_range}`
