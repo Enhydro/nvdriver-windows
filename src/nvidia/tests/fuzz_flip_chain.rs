@@ -338,3 +338,74 @@ fn differential_vs_scanout_session_latch_order() {
     assert_eq!(chain_addrs, vec![VAS[0], VAS[1]]);
     assert_eq!(session_addrs, chain_addrs);
 }
+
+#[test]
+fn differential_facade_gate_and_latch() {
+    // [V] G6-13 seam leg: ScanoutPresenter over the same chain —
+    // gate-closed submits are Denied with zero completions; gate-open
+    // submit programs, ISR latch + DPC drain completes exactly once.
+    use nv_win_core::gpu::display::flip_chain_model::FlipTiming;
+    use nv_win_core::gpu::display::present_model::PresentFormat;
+    use nv_win_core::gpu::display::scanout_presenter::{
+        AtomicVblankLatch, PresenterConfig, ScanoutPresenter, SubmitOutcome,
+    };
+    use nv_win_core::hw_gate::GateDecision;
+
+    let timing = FlipTiming {
+        active_width: 1920,
+        active_height: 1080,
+        htotal: 2200,
+        vtotal: 1125,
+        vactive: 1080,
+        pixel_clock_khz: 148_500,
+    };
+    let config = PresenterConfig {
+        opt_in_present: false,
+        prev_boot_abrupt: false,
+        ack_crash: false,
+        ctx_dma: 0xbeef_0001,
+        ctxdma_base: 0,
+    };
+    let mut f =
+        ScanoutPresenter::new(0, 0, 0x100, 2, timing, config).unwrap();
+    for (i, va) in VAS.iter().take(2).enumerate() {
+        f.register_buffer(i, backing(i as u64 + 1, *va)).unwrap();
+        f.note_buffer_resident(i, true).unwrap();
+    }
+    // Gate closed: denied, nothing staged, latch drain completes none.
+    assert!(matches!(
+        f.submit_present(VAS[0], PITCH, PresentFormat::X8R8G8B8),
+        SubmitOutcome::Denied(GateDecision::Deny(_))
+    ));
+    let latch = AtomicVblankLatch::new();
+    latch.set(1000, true);
+    let batch = f.drain_latch(&latch, VAS[0]).unwrap().unwrap();
+    assert_eq!(batch.len, 0);
+    assert_eq!(f.current_fence(), 0);
+
+    // Gate open: submit programs, latch completes exactly once.
+    f.set_gate_opt_in(true);
+    assert_eq!(f.consult_gate().decision, GateDecision::Allow);
+    match f.submit_present(VAS[0], PITCH, PresentFormat::X8R8G8B8) {
+        SubmitOutcome::Programmed(p) => {
+            assert_eq!(p.token, 1);
+            assert_eq!(p.iso.pitch_units, 120);
+        }
+        other => panic!("expected Programmed, got {other:?}"),
+    }
+    latch.set(2000, true);
+    let batch = f.drain_latch(&latch, VAS[0]).unwrap().unwrap();
+    let mut flipped = 0;
+    let mut i = 0;
+    while i < batch.len {
+        if let Some(FlipChainOutcome::Complete(done)) = batch.get(i) {
+            if done.kind == CompletionKind::Flipped && done.ts_ns == 2000 {
+                flipped += 1;
+            }
+        }
+        i += 1;
+    }
+    assert_eq!(flipped, 1);
+    assert_eq!(f.current_fence(), 1);
+    assert_eq!(f.get_scanline(2000), Some((0, false)));
+}
