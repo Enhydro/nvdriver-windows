@@ -3630,3 +3630,258 @@ fn fuzz_fence_tracker_differential_reference() {
         }
     }
 }
+
+// ---------------------------------------------------------------------
+// vblank_notify_model sequencing differential (P-Ember-B4).
+// Independent shadow state machine derived from docs/PRESENT_MODEL.md
+// blink rules: no CRTC_VSYNC notify before a head is armed, software
+// ticks never advance counters, at most one flip latches per hardware
+// vblank (FIFO), completion carries the latched address, visible
+// requires a programmed address.
+// ---------------------------------------------------------------------
+
+#[test]
+fn fuzz_vblank_notify_differential_shadow() {
+    use nv_win_core::gpu::display::present_model::{
+        FlipRequest, InterruptKind, PresentError, PresentFormat, MAX_PENDING_FLIPS,
+    };
+    use nv_win_core::gpu::display::vblank_notify_model::{
+        encode_notify_plan, ChainError, NotifyOp, VblankNotifyChain, MAX_VBLANK_HEADS,
+    };
+
+    struct Shadow {
+        armed: Option<u8>,
+        enabled: bool,
+        kind: InterruptKind,
+        queue: [Option<FlipRequest>; MAX_PENDING_FLIPS],
+        queue_len: usize,
+        programmed: u64,
+        visible: bool,
+        vblank: u32,
+        tick: u64,
+        notified_vblank: u32,
+        target_id: u32,
+        vtotal: u32,
+        vactive: u32,
+    }
+    impl Shadow {
+        fn scanline(&self) -> (u32, bool) {
+            if self.vtotal == 0 {
+                return (0, false);
+            }
+            let line = (self.tick % u64::from(self.vtotal)) as u32;
+            (line, line >= self.vactive)
+        }
+    }
+
+    let formats = [
+        PresentFormat::A8R8G8B8,
+        PresentFormat::X8R8G8B8,
+        PresentFormat::R8G8B8A8,
+        PresentFormat::A2R10G10B10,
+        PresentFormat::Fp16,
+    ];
+    let kinds = [InterruptKind::CrtcVsync, InterruptKind::DisplayOnlyVsync];
+    let mut rng = XorShift::new(0xE0_0404);
+    for _round in 0..256 {
+        let (htotal, vtotal, vactive) = match rng.below(4) {
+            0 => (2200, 1125, 1080),
+            1 => (0, 0, 0),
+            2 => (640, 480, 480),
+            _ => (1920, 1080, 2000),
+        };
+        let target_id = match rng.below(3) {
+            0 => 0x100,
+            _ => rng.u32v(),
+        };
+        let mut chain = VblankNotifyChain::new(target_id, htotal, vtotal, vactive);
+        let mut shadow = Shadow {
+            armed: None,
+            enabled: false,
+            kind: InterruptKind::CrtcVsync,
+            queue: [None; MAX_PENDING_FLIPS],
+            queue_len: 0,
+            programmed: 0,
+            visible: false,
+            vblank: 0,
+            tick: 0,
+            notified_vblank: 0,
+            target_id,
+            vtotal,
+            vactive,
+        };
+        for _step in 0..128 {
+            match rng.below(8) {
+                0 => {
+                    let head = rng.below(6) as u8;
+                    let got = chain.arm_head(head);
+                    if head >= MAX_VBLANK_HEADS {
+                        assert_eq!(got, Err(ChainError::BadHead));
+                    } else {
+                        assert_eq!(got, Ok(()));
+                        shadow.armed = Some(head);
+                    }
+                }
+                1 => {
+                    chain.disarm();
+                    shadow.armed = None;
+                }
+                2 => {
+                    let kind = *rng.pick(&kinds);
+                    let enable = rng.boolean();
+                    chain.control_interrupt(kind, enable);
+                    shadow.kind = kind;
+                    shadow.enabled = enable;
+                }
+                3 => {
+                    let req = FlipRequest {
+                        present_id: rng.next_u64(),
+                        address: match rng.below(3) {
+                            0 => 0,
+                            1 => 0x1000 + (rng.below(64) as u64) * 0x1000,
+                            _ => rng.next_u64(),
+                        },
+                        segment: rng.u32v(),
+                        pitch_bytes: match rng.below(4) {
+                            0 => 0,
+                            1 => 2,
+                            2 => 7680,
+                            _ => rng.u32v(),
+                        },
+                        format: *rng.pick(&formats),
+                    };
+                    let want: Result<(), ChainError> = if req.address == 0 {
+                        Err(ChainError::Present(PresentError::NullAddress))
+                    } else if req.pitch_bytes == 0 || req.pitch_bytes % 4 != 0 {
+                        Err(ChainError::Present(PresentError::BadPitch))
+                    } else if shadow.queue_len >= MAX_PENDING_FLIPS {
+                        Err(ChainError::Present(PresentError::QueueFull))
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(
+                        chain.queue_flip(req),
+                        want,
+                        "queue_flip addr={:#x} pitch={}",
+                        req.address,
+                        req.pitch_bytes
+                    );
+                    if want.is_ok() {
+                        shadow.queue[shadow.queue_len] = Some(req);
+                        shadow.queue_len += 1;
+                    }
+                }
+                4 => {
+                    let visible = rng.boolean();
+                    let got = chain.set_visibility(visible);
+                    if visible && shadow.programmed == 0 {
+                        assert_eq!(got, Err(ChainError::Present(PresentError::NullAddress)));
+                    } else {
+                        assert_eq!(got, Ok(()));
+                        shadow.visible = visible;
+                    }
+                }
+                5 => {
+                    let head = rng.below(6) as u8;
+                    let got = chain.hardware_vblank(head);
+                    if shadow.armed != Some(head) {
+                        assert_eq!(
+                            got,
+                            Err(ChainError::NoVblankSource),
+                            "vblank head={head} armed={:?}",
+                            shadow.armed
+                        );
+                    } else {
+                        shadow.vblank = shadow.vblank.wrapping_add(1);
+                        shadow.tick = shadow.tick.saturating_add(1);
+                        let mut want: Vec<NotifyOp> = Vec::new();
+                        if shadow.queue_len > 0 {
+                            let req = shadow.queue[0].expect("queued");
+                            for i in 1..shadow.queue_len {
+                                shadow.queue[i - 1] = shadow.queue[i];
+                            }
+                            shadow.queue_len -= 1;
+                            shadow.queue[shadow.queue_len] = None;
+                            shadow.programmed = req.address;
+                            want.push(NotifyOp::CompleteFlip {
+                                present_id: req.present_id,
+                                address: req.address,
+                            });
+                        }
+                        if shadow.enabled {
+                            want.push(NotifyOp::NotifyInterrupt {
+                                kind: shadow.kind,
+                                target_id: shadow.target_id,
+                                address: shadow.programmed,
+                            });
+                            want.push(NotifyOp::NotifyDpc);
+                            shadow.notified_vblank = shadow.vblank;
+                        }
+                        let plan = got.expect("armed vblank");
+                        let got_ops: Vec<NotifyOp> = plan.ops.iter().flatten().copied().collect();
+                        assert_eq!(got_ops, want, "vblank ops vblank={}", shadow.vblank);
+                        // Plan encoding: deterministic, bounds-respecting,
+                        // independent word-level oracle.
+                        let out_len = rng.below(80);
+                        let mut out = vec![0xEEu8; out_len];
+                        let encoded = encode_notify_plan(&plan, &mut out);
+                        let full = want.len() * 16;
+                        let want_len = full.min(out_len & !3);
+                        assert_eq!(encoded, want_len, "encode len out={out_len}");
+                        let mut want_bytes: Vec<u8> = Vec::new();
+                        for op in &want {
+                            let (tag, a, b, c) = match *op {
+                                NotifyOp::NotifyInterrupt {
+                                    kind,
+                                    target_id,
+                                    address,
+                                } => (1u32, kind.wdk_type(), target_id, address as u32),
+                                NotifyOp::NotifyDpc => (2, 0, 0, 0),
+                                NotifyOp::CompleteFlip {
+                                    present_id,
+                                    address,
+                                } => (3, present_id as u32, address as u32, 0),
+                            };
+                            for w in [tag, a, b, c] {
+                                want_bytes.extend_from_slice(&w.to_le_bytes());
+                            }
+                        }
+                        assert_eq!(&out[..encoded], &want_bytes[..encoded]);
+                    }
+                }
+                6 => {
+                    // Software ticks are frozen: no counter movement, ever.
+                    assert_eq!(chain.software_tick(), (shadow.vblank, shadow.tick));
+                }
+                _ => {
+                    let addr = match rng.below(3) {
+                        0 => shadow.programmed,
+                        1 => shadow.programmed.wrapping_add(0x1000),
+                        _ => rng.next_u64(),
+                    };
+                    let got = chain.report_hw_latch(addr);
+                    if addr == shadow.programmed {
+                        assert_eq!(got, Ok(()));
+                    } else {
+                        assert_eq!(got, Err(ChainError::AddressMismatch));
+                    }
+                }
+            }
+            assert_eq!(chain.vblank(), shadow.vblank);
+            assert_eq!(chain.notified_vblank(), shadow.notified_vblank);
+            assert_eq!(
+                chain.scanline(),
+                shadow.scanline(),
+                "scanline tick={}",
+                shadow.tick
+            );
+            assert_eq!(chain.software_tick(), (shadow.vblank, shadow.tick));
+            if shadow.enabled && shadow.armed.is_some() {
+                // The sequencing invariant from the ticket: a notify is
+                // only ever *observed* after arm + enable; notified_vblank
+                // can never run ahead of the hardware vblank counter.
+                assert!(shadow.notified_vblank <= shadow.vblank || shadow.vblank == u32::MAX);
+            }
+        }
+    }
+}

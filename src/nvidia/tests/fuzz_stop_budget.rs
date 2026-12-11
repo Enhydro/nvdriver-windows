@@ -102,3 +102,128 @@ fn stop_budget_timeout_helpers_are_total() {
     assert!(!join_timed_out(0));
     assert_eq!(timeout_100ns_from_ms(0), 0);
 }
+
+// ---------------------------------------------------------------------
+// P-Ember-B4: differential vs an independent u128 reference model.
+// The reference computes elapsed/remaining/deadline in u128 (no
+// saturation in intermediate math) and only saturates at the u64
+// boundary, so agreement is a genuine cross-check of the saturating
+// implementation rather than a restatement of its code path.
+// ---------------------------------------------------------------------
+
+#[test]
+fn stop_budget_differential_u128_reference() {
+    use nv_win_core::gpu::stop_budget_model::StopPhase;
+
+    struct RefBudget {
+        start: u128,
+        budget: u128,
+        poller_stopped: bool,
+        first_blown: Option<StopPhase>,
+    }
+    impl RefBudget {
+        fn elapsed(&self, now: u64) -> u128 {
+            let now = u128::from(now);
+            if now < self.start {
+                0
+            } else {
+                now - self.start
+            }
+        }
+        fn expired(&self, now: u64) -> bool {
+            self.elapsed(now) >= self.budget
+        }
+        fn remaining(&self, now: u64) -> u64 {
+            let left = self.budget.saturating_sub(self.elapsed(now));
+            u64::try_from(left).unwrap_or(u64::MAX)
+        }
+        fn deadline(&self) -> u64 {
+            u64::try_from(self.start + self.budget).unwrap_or(u64::MAX)
+        }
+        fn decision(&mut self, phase: StopPhase, now: u64) -> StopDecision {
+            let allowed = match phase {
+                StopPhase::Cleanup => self.poller_stopped,
+                _ => !self.expired(now),
+            };
+            if allowed {
+                StopDecision::Proceed
+            } else {
+                if self.first_blown.is_none() {
+                    self.first_blown = Some(phase);
+                }
+                StopDecision::SkipTeardown
+            }
+        }
+    }
+
+    fn pick(rng: &mut XorShift) -> u64 {
+        match rng.next_u64() % 6 {
+            0 => 0,
+            1 => 1,
+            2 => u64::MAX,
+            3 => u64::MAX - 1,
+            4 => rng.next_u64() % 20_000,
+            _ => rng.next_u64(),
+        }
+    }
+
+    let mut rng = XorShift::new(0xE0_0303);
+    for _round in 0..2048 {
+        let start = pick(&mut rng);
+        let budget_ms = pick(&mut rng);
+        let mut budget = StopBudget::new(start, budget_ms);
+        let mut reference = RefBudget {
+            start: u128::from(start),
+            budget: u128::from(budget_ms),
+            poller_stopped: false,
+            first_blown: None,
+        };
+        assert_eq!(
+            budget.deadline_ms(),
+            reference.deadline(),
+            "deadline start={start:#x} budget={budget_ms:#x}"
+        );
+        for _ in 0..48 {
+            if rng.next_u64() % 5 == 0 {
+                let stopped = rng.next_u64() & 1 == 1;
+                budget.set_poller_stopped(stopped);
+                reference.poller_stopped = stopped;
+            }
+            let now = pick(&mut rng);
+            assert_eq!(
+                budget.elapsed_ms(now) as u128,
+                reference.elapsed(now),
+                "elapsed start={start:#x} now={now:#x}"
+            );
+            assert_eq!(
+                budget.remaining_ms(now),
+                reference.remaining(now),
+                "remaining"
+            );
+            assert_eq!(
+                budget.expired(now),
+                reference.expired(now),
+                "expired now={now:#x} start={start:#x} budget={budget_ms:#x}"
+            );
+            assert_eq!(budget.poller_stopped(), reference.poller_stopped);
+            let phase = PHASES[(rng.next_u64() % 5) as usize];
+            assert_eq!(
+                budget.decision_before(phase, now),
+                reference.decision(phase, now),
+                "decision phase={phase:?} now={now:#x} start={start:#x} budget={budget_ms:#x}"
+            );
+            assert_eq!(budget.first_blown_phase(), reference.first_blown);
+        }
+    }
+    // timeout_100ns_from_ms differential in i128.
+    for _ in 0..4096 {
+        let ms = pick(&mut rng);
+        let cap = (i64::MAX as u128) / 10_000;
+        let want = -((u128::from(ms).min(cap)) as i128 * 10_000);
+        assert_eq!(
+            i128::from(timeout_100ns_from_ms(ms)),
+            want,
+            "timeout_100ns_from_ms({ms:#x})"
+        );
+    }
+}
