@@ -242,8 +242,8 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Checklist: `docs/PARITY_CHECKLIST.md:94`
 - dxgk.rs: `kernel-wddm/src/dxgk.rs:6216`
 - Models: vidmm_model, submit_model
-- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
-  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
+- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (7 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
+  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=7
   - `submit_model`: exists=true wiring=PARTIAL tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
 
 ## `dxgk_ddi_open_allocation` — READY_TO_WIRE
@@ -252,8 +252,8 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Checklist: `docs/PARITY_CHECKLIST.md:95`
 - dxgk.rs: `kernel-wddm/src/dxgk.rs:4054`
 - Models: vidmm_model
-- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
-  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
+- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (7 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
+  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=7
 
 ## `dxgk_ddi_get_root_page_table_size` — READY_TO_WIRE
 
@@ -261,8 +261,8 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Checklist: `docs/PARITY_CHECKLIST.md:96`
 - dxgk.rs: `kernel-wddm/src/dxgk.rs:4273`
 - Models: vidmm_model, gmmu_ga10x
-- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
-  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
+- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (7 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
+  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=7
   - `gmmu_ga10x`: exists=true wiring=UNWIRED tests=true doc=none wdk_probe=false unverified=0
 
 ## `dxgk_ddi_close_allocation` — READY_TO_WIRE
@@ -271,8 +271,8 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Checklist: `docs/PARITY_CHECKLIST.md:97`
 - dxgk.rs: `kernel-wddm/src/dxgk.rs:6396`
 - Models: vidmm_model
-- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
-  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
+- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (7 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
+  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=7
 
 ## `dxgk_ddi_acquire_swizzling_range` — READY_TO_WIRE
 
@@ -280,8 +280,8 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Checklist: `docs/PARITY_CHECKLIST.md:98`
 - dxgk.rs: `kernel-wddm/src/dxgk.rs:6202`
 - Models: vidmm_model, gmmu_ga10x
-- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
-  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
+- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (7 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
+  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=7
   - `gmmu_ga10x`: exists=true wiring=UNWIRED tests=true doc=none wdk_probe=false unverified=0
 
 ## `dxgk_ddi_release_swizzling_range` — READY_TO_WIRE
@@ -290,8 +290,8 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Checklist: `docs/PARITY_CHECKLIST.md:99`
 - dxgk.rs: `kernel-wddm/src/dxgk.rs:6209`
 - Models: vidmm_model, gmmu_ga10x
-- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
-  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
+- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (7 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
+  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=7
   - `gmmu_ga10x`: exists=true wiring=UNWIRED tests=true doc=none wdk_probe=false unverified=0
 
 ## `dxgk_ddi_reset_device` — NEEDS_HARDWARE_GATE
@@ -410,7 +410,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Models: submit_model, engine_push_model, channel_alloc_model
 - Reason: primary model `submit_model` exists with offline tests; only kernel-wddm glue remains (5 UNVERIFIED exclusion(s) in docs/SUBMIT_MODEL.md stay out of the wiring)
   - `submit_model`: exists=true wiring=PARTIAL tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
-  - `engine_push_model`: exists=true wiring=UNWIRED tests=true doc=docs/ENGINE_PUSH_MODEL.md wdk_probe=false unverified=5
+  - `engine_push_model`: exists=true wiring=UNWIRED tests=true doc=docs/ENGINE_PUSH_MODEL.md wdk_probe=false unverified=6
   - `channel_alloc_model`: exists=true wiring=UNWIRED tests=true doc=docs/CHANNEL_ALLOC_MODEL.md wdk_probe=false unverified=5
 
 ## `dxgk_ddi_build_paging_buffer` — READY_TO_WIRE
@@ -419,8 +419,8 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Checklist: key partial DDI (not on the 34-stub checklist)
 - dxgk.rs: `kernel-wddm/src/dxgk.rs:5105`
 - Models: vidmm_model, gmmu_ga10x, submit_model
-- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (6 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
-  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=6
+- Reason: primary model `vidmm_model` exists with offline tests; only kernel-wddm glue remains (7 UNVERIFIED exclusion(s) in docs/VIDMM_MODEL.md stay out of the wiring)
+  - `vidmm_model`: exists=true wiring=UNWIRED tests=true doc=docs/VIDMM_MODEL.md wdk_probe=false unverified=7
   - `gmmu_ga10x`: exists=true wiring=UNWIRED tests=true doc=none wdk_probe=false unverified=0
   - `submit_model`: exists=true wiring=PARTIAL tests=true doc=docs/SUBMIT_MODEL.md wdk_probe=false unverified=5
 

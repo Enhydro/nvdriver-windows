@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 42 models — WIRED 1, PARTIAL 17, UNWIRED 24.
+Totals: 43 models — WIRED 1, PARTIAL 17, UNWIRED 25.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -22,7 +22,7 @@ Totals: 42 models — WIRED 1, PARTIAL 17, UNWIRED 24.
 | `dma_sg_iommu_model` | `gpu::dma_sg_iommu_model` | UNWIRED | 34 | 0% | 0 |
 | `dp_link_model` | `gpu::display::dp_link_model` | PARTIAL | 70 | 3% | 3 |
 | `edid` | `gpu::display::edid` | PARTIAL | 25 | 8% | 2 |
-| `engine_push_model` | `gpu::engine_push_model` | UNWIRED | 77 | 0% | 0 |
+| `engine_push_model` | `gpu::engine_push_model` | UNWIRED | 88 | 0% | 0 |
 | `evo_bringup` | `gpu::display::evo_bringup` | UNWIRED | 30 | 0% | 0 |
 | `evo_core` | `gpu::display::evo_core` | UNWIRED | 15 | 0% | 0 |
 | `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 7 | 0% | 0 |
@@ -30,9 +30,10 @@ Totals: 42 models — WIRED 1, PARTIAL 17, UNWIRED 24.
 | `evo_window` | `gpu::display::evo_window` | UNWIRED | 12 | 0% | 0 |
 | `fence_tracker` | `fence_tracker` | PARTIAL | 11 | 18% | 3 |
 | `first_modeset_model` | `gpu::display::first_modeset_model` | UNWIRED | 50 | 0% | 0 |
-| `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 38 | 0% | 0 |
+| `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | UNWIRED | 124 | 0% | 0 |
 | `gmmu_v1_model` | `gpu::gmmu_v1_model` | UNWIRED | 25 | 0% | 0 |
+| `gmmu_v3_model` | `gpu::gmmu_v3_model` | UNWIRED | 29 | 0% | 0 |
 | `hdmi_audio_model` | `gpu::display::hdmi_audio_model` | UNWIRED | 47 | 0% | 0 |
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 78 | 42% | 42 |
 | `hw_gate` | `hw_gate` | WIRED | 5 | 80% | 13 |
@@ -135,7 +136,7 @@ Totals: 42 models — WIRED 1, PARTIAL 17, UNWIRED 24.
 ## `engine_push_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/engine_push_model.rs` (`gpu::engine_push_model`)
-- Public surface: 77 symbols; referenced: 0 (0%)
+- Public surface: 88 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -202,7 +203,7 @@ Totals: 42 models — WIRED 1, PARTIAL 17, UNWIRED 24.
 ## `first_workload_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/first_workload_model.rs` (`gpu::first_workload_model`)
-- Public surface: 38 symbols; referenced: 0 (0%)
+- Public surface: 43 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -217,6 +218,13 @@ Totals: 42 models — WIRED 1, PARTIAL 17, UNWIRED 24.
 
 - Source: `src/nvidia/src/gpu/gmmu_v1_model.rs` (`gpu::gmmu_v1_model`)
 - Public surface: 25 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `gmmu_v3_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/gmmu_v3_model.rs` (`gpu::gmmu_v3_model`)
+- Public surface: 29 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

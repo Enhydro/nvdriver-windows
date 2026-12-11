@@ -56,7 +56,7 @@ fn run(seed: u64) -> (u64, Option<StopPhase>) {
             2 => start.saturating_add(rng.next_u64() % 20_000),
             _ => rng.next_u64(),
         };
-        if rng.next_u64() % 7 == 0 {
+        if rng.next_u64().is_multiple_of(7) {
             b.set_poller_stopped(rng.next_u64() & 1 == 1);
         }
         let phase = PHASES[(rng.next_u64() % 5) as usize];
@@ -84,7 +84,7 @@ fn run(seed: u64) -> (u64, Option<StopPhase>) {
 #[test]
 fn stop_budget_random_sequences_hold_invariants_and_replay() {
     for i in 0..3000u64 {
-        let seed = 0x5709_B0D6_E7u64.wrapping_mul(i + 1);
+        let seed = 0x0057_09B0_D6E7_u64.wrapping_mul(i + 1);
         assert_eq!(run(seed), run(seed), "replay differs seed={seed:#x}");
     }
 }
