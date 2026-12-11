@@ -626,15 +626,39 @@ pub(crate) unsafe extern "system" fn draw_indexed(
 }
 
 /// Records a present. Does not submit to a GPU. NOT-GPU-VERIFIED.
+///
+/// The flip interval is the public DXGI 0..=4 range; anything above fails
+/// closed before the record is written.
+///
+/// The per-device stream is fixed capacity and nothing drains it, so a busy
+/// DWM would eventually wedge every present on `E_OUTOFMEMORY`. When the
+/// stream is full, drop the unsubmitted history (stream + tracker; created
+/// objects are kept) and record the newest present exactly once. Bounded:
+/// one reset plus one retry, no loops.
 pub(crate) unsafe extern "system" fn dxgi_present(args: *const DxgiDdiArgPresent) -> i32 {
     let Some(args) = (unsafe { args.as_ref() }) else {
         return E_INVALIDARG;
     };
+    if args.FlipInterval > 4 {
+        return E_INVALIDARG;
+    }
     let mut payload = [0u8; 12];
     payload[0..4].copy_from_slice(&args.SrcSubResourceIndex.to_le_bytes());
     payload[4..8].copy_from_slice(&args.DstSubResourceIndex.to_le_bytes());
     payload[8..12].copy_from_slice(&args.FlipInterval.to_le_bytes());
-    record_simple(args.hDevice, REC_PRESENT, &payload, |_| S_OK)
+    match record_simple(args.hDevice, REC_PRESENT, &payload, |_| S_OK) {
+        E_OUTOFMEMORY => {
+            let reset = with_runtime(args.hDevice, |runtime| {
+                runtime.stream.reset();
+                runtime.tracker.clear();
+            });
+            if reset.is_err() {
+                return E_OUTOFMEMORY;
+            }
+            record_simple(args.hDevice, REC_PRESENT, &payload, |_| S_OK)
+        }
+        status => status,
+    }
 }
 
 fn record_simple(
@@ -714,6 +738,41 @@ mod tests {
         assert_eq!(summary.draws, 1);
         assert_eq!(summary.presents, 1);
         assert_eq!(fresh.viewport(0).unwrap().width, 64.0);
+        unregister(device);
+    }
+
+    #[test]
+    fn present_wraps_when_stream_is_full() {
+        let mut memory = [0u8; 16];
+        let device = memory.as_mut_ptr().cast();
+        assert_eq!(register(device), S_OK);
+        let mut present = DxgiDdiArgPresent {
+            hDevice: device,
+            hSurfaceToPresent: core::ptr::null_mut(),
+            SrcSubResourceIndex: 0,
+            _pad_src: 0,
+            hDstResource: core::ptr::null_mut(),
+            DstSubResourceIndex: 0,
+            _pad_dst: 0,
+            pDXGIContext: core::ptr::null_mut(),
+            Flags: 0,
+            FlipInterval: 1,
+        };
+        // A 1024-byte stream holds 64 bare presents; a busy DWM laps it in
+        // about a second. Every present must keep succeeding.
+        for _ in 0..200 {
+            assert_eq!(unsafe { dxgi_present(&present) }, S_OK);
+        }
+        // Flip intervals above the public DXGI 0..=4 range fail closed.
+        present.FlipInterval = 5;
+        assert_eq!(unsafe { dxgi_present(&present) }, E_INVALIDARG);
+        // The retained tail still replays: newest present survived the wraps.
+        let mut raw = [0u8; STREAM];
+        let len = copy_stream(device, &mut raw).unwrap();
+        assert!(len <= STREAM);
+        let mut fresh = PipelineTracker::new();
+        let summary = replay(&raw[..len], &mut fresh).unwrap();
+        assert!(summary.presents >= 1);
         unregister(device);
     }
 }

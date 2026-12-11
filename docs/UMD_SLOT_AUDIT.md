@@ -212,7 +212,7 @@ Every `CalcPrivate*` device slot returns 0, including resource, view, shader, an
 
 | Index | Offset | Name | Behavior | Priority | Why |
 |---|---|---|---|---|---|
-| 0 | `0x00` | `Present` | E_NOTIMPL | P1 | Windowed swapchain present. `[A]` contract section 3. |
+| 0 | `0x00` | `Present` | real | P1 | Records the present into the device stream; rejects flip intervals above 4. Windowed swapchain present. `[A]` contract section 3. Hang analysis: [CAPS_HANDSHAKE_AUDIT.md](CAPS_HANDSHAKE_AUDIT.md). |
 | 1 | `0x08` | `GetGammaCaps` | E_NOTIMPL | P3 | Fullscreen gamma. Not the windowed path. |
 | 2 | `0x10` | `SetDisplayMode` | E_NOTIMPL | P3 | Fullscreen mode set. Windowed Present does not require it. **UNVERIFIED** for exclusive flip. |
 | 3 | `0x18` | `SetResourcePriority` | E_NOTIMPL | P3 | Eviction hint. Not required to Present once. |
@@ -231,7 +231,7 @@ Every `CalcPrivate*` device slot returns 0, including resource, view, shader, an
 | 16 | `0x80` | `Present1` | E_NOTIMPL | P1 | DXGI 1.2+ present. This is the call a current runtime uses for a windowed swapchain. **UNVERIFIED** against a trace. |
 | 17 | `0x88` | `CheckPresentDurationSupport` | E_NOTIMPL | P3 | Duration query. |
 
-DXGI counts: `E_NOTIMPL` 18, real 0, forwarded to WARP 0.
+DXGI counts: `E_NOTIMPL` 17, real 1, forwarded to WARP 0.
 
 ## Adapter functions (`D3D10_2DDI_ADAPTERFUNCS`)
 
