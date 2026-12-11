@@ -4,6 +4,13 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a168. Offline only (2026-12-11 ~01:45): log GET_ACTIVE status and connector discovery. Not deployed.
+
+- Direction: after a guest/vfio reset there is no firmware-lit head to restore. Gate 5 has to be a from-scratch modeset. This change does not submit one. `hw_gate` / the kick flag still block every UPDATE (`gate < 3` returns before `evo_kick_begin`).
+- Open header (`ctrl0073system.h:646-647`, `nvkms-rm.c:1345-1358`): `SYSTEM_GET_ACTIVE` with `NV_OK` and `displayId` 0 means no display is active. Documented failures are `NV_ERR_INVALID_ARGUMENT` (`0x1f`, `nvstatuscodes.h:60`) and `NV_ERR_INVALID_PARAM_STRUCT` (`0x3a`, `nvstatuscodes.h:87`). The gate-1 log had status bits clear, so it was not the empty-head case. The new `EvoAct` record logs the RM status word plus the raw `displayId` / `staleSorIndex` bytes.
+- Same gate-1 path now also issues read-only `SYSTEM_GET_SUPPORTED` (`EvoSup`), `SYSTEM_GET_CONNECT_STATE` with cached/no-DDC/no-load flags `0x31` (`EvoHot`, `ctrl0073system.h:405-416`), and per supported displayId (max 8) `SPECIFIC_GET_TYPE` (`EvoTyp`), `SPECIFIC_OR_GET_INFO` (`EvoOr`), `DFP_GET_INFO` (`EvoDfp`). No `DP_CTRL`. Codecs and one unit test are in `head_readback.rs`. `docs/KLOG_TAGS.md` regenerated. Host `cargo check --no-default-features` still stops only on the known `unwinding panics` error. No `.sys` built, nothing installed.
+- From-scratch order, open sources only, UPDATE last: (1) supported + cached connect + type/SOR/DFP readback, (2) `GET_ACTIVE` per head, (3) first write = gate 2 channel alloc with no method (`docs/EVO_BRINGUP.md` RegisterPushBuffers/AllocChannels), (4) DP link train is `DP_CTRL` `0x731343` (`ctrl0073dp.h:441`, `nvkms-evo.c:9482`) and stays later, (5) Core/Window interlocked UPDATE is `evo_bringup` P1-25 (`clc67d.h`, `nvkms-evo3.c:2770`) and stays denied until steps 1-3 read back sane.
+
 ## 0a167. PLANNED VM RUN (2026-12-11 ~01:32, before writing the gate file): read-only gate 1 on loaded #170
 
 - Tree HEAD `b0ca1079bac3`. Not rebuilt. Installed image stays full-WDDM #170, DriverStore SHA-256 `5d709a34aad6d62e610856eb287ccd2ad01c4d72d4dce706c74b570d3e166d05`. Guest boot `2026-12-11T01:15:43`, 3070 `OK`, kick flag absent, lock `D` (byte 0x44). kd pid 2280.

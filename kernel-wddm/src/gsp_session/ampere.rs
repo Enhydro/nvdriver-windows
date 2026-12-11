@@ -1825,24 +1825,43 @@ impl GspRuntimeSession {
                 head,
                 flags: 0,
             };
+            // `ctrl0073system.h:646-647`: NV_OK with displayId 0 means no display is active.
+            // A nonzero RM status is not that case (documented failures are 0x1f and 0x3a).
+            let mut rm_status = 0xffff_ffffu32;
+            let mut raw_id = 0u32;
+            let mut raw_sor = 0u32;
             let mut display_id = 0u32;
             let mut sor = 0u32;
             if let Some(n) = hr::encode_system_get_active(&req, &mut buf) {
-                let r = self.ampere_rm_ctrl_r570(
+                match self.ampere_rm_ctrl_r570(
                     bar0,
                     client,
                     DISP,
                     hr::NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE,
                     &mut buf[..n],
-                );
-                if r == Ok(0) {
-                    if let Some(rep) = hr::decode_system_get_active_reply(&buf[..n]) {
-                        st |= 1;
-                        display_id = rep.display_id;
-                        sor = rep.stale_sor_index;
+                ) {
+                    Ok(status) => {
+                        rm_status = status;
+                        if let Some(rep) = hr::decode_system_get_active_reply(&buf[..n]) {
+                            raw_id = rep.display_id;
+                            raw_sor = rep.stale_sor_index;
+                            if status == 0 {
+                                st |= 1;
+                                display_id = rep.display_id;
+                                sor = rep.stale_sor_index;
+                            }
+                        }
                     }
+                    Err(err) => rm_status = err.0,
                 }
             }
+            klog::record(
+                b"EvoAct",
+                id_tag,
+                u64::from(rm_status),
+                u64::from(raw_id),
+                u64::from(raw_sor),
+            );
             if display_id == 0 {
                 klog::record(b"EvoHead", id_tag, 0, u64::from(sor) << 32, st);
                 head += 1;
@@ -1941,7 +1960,161 @@ impl GspRuntimeSession {
             );
             head += 1;
         }
+        self.ampere_evo_connector_probe(bar0, client, tag);
         active
+    }
+
+    /// Read-only supported/connected displays and per-connector SOR/DFP info. No `DP_CTRL`, no UPDATE.
+    #[inline(never)]
+    fn ampere_evo_connector_probe(&mut self, bar0: &mut MappedBar0, client: u32, tag: u64) {
+        use nv_win_core::gpu::display::head_readback as hr;
+        const DISP: u32 = 0x0073_0000;
+        let mut mask = 0u32;
+        let mut sup = [0u8; 12];
+        if let Some(n) = hr::encode_system_get_supported(0, &mut sup) {
+            match self.ampere_rm_ctrl_r570(
+                bar0,
+                client,
+                DISP,
+                hr::NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED,
+                &mut sup[..n],
+            ) {
+                Ok(status) => {
+                    let (m, ddc) = hr::decode_system_get_supported_reply(&sup[..n])
+                        .map(|rep| (rep.display_mask, rep.display_mask_ddc))
+                        .unwrap_or((0, 0));
+                    if status == 0 {
+                        mask = m;
+                    }
+                    klog::record(
+                        b"EvoSup",
+                        tag,
+                        u64::from(status),
+                        u64::from(m),
+                        u64::from(ddc),
+                    );
+                }
+                Err(err) => klog::record(b"EvoSup", tag, u64::from(err.0), 0, 0),
+            }
+        }
+        let mut hot = [0u8; 16];
+        if let Some(n) =
+            hr::encode_connect_state(0, hr::CONNECT_STATE_FLAGS_CACHED_NO_DDC, mask, &mut hot)
+        {
+            match self.ampere_rm_ctrl_r570(
+                bar0,
+                client,
+                DISP,
+                hr::NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE,
+                &mut hot[..n],
+            ) {
+                Ok(status) => {
+                    let (m, retry) = hr::decode_connect_state_reply(&hot[..n])
+                        .map(|rep| (rep.display_mask, rep.retry_time_ms))
+                        .unwrap_or((0, 0));
+                    klog::record(
+                        b"EvoHot",
+                        tag,
+                        u64::from(status),
+                        u64::from(m),
+                        u64::from(retry),
+                    );
+                }
+                Err(err) => klog::record(b"EvoHot", tag, u64::from(err.0), 0, 0),
+            }
+        }
+        let mut bit = 0u32;
+        let mut seen = 0u32;
+        while bit < 32 && seen < 8 {
+            let id = 1u32 << bit;
+            if mask & id != 0 {
+                seen += 1;
+                self.ampere_evo_one_connector(bar0, client, tag, id);
+            }
+            bit += 1;
+        }
+    }
+
+    /// One supported displayId: type, SOR/protocol, DFP signal flags. Read-only.
+    #[inline(never)]
+    fn ampere_evo_one_connector(
+        &mut self,
+        bar0: &mut MappedBar0,
+        client: u32,
+        tag: u64,
+        display_id: u32,
+    ) {
+        use nv_win_core::gpu::display::head_readback as hr;
+        const DISP: u32 = 0x0073_0000;
+        let id_tag = (tag << 32) | u64::from(display_id);
+        let mut kind = [0u8; 12];
+        if let Some(n) = hr::encode_specific_get_type(0, display_id, &mut kind) {
+            match self.ampere_rm_ctrl_r570(
+                bar0,
+                client,
+                DISP,
+                hr::NV0073_CTRL_CMD_SPECIFIC_GET_TYPE,
+                &mut kind[..n],
+            ) {
+                Ok(status) => {
+                    let ty = hr::decode_specific_get_type_reply(&kind[..n]).unwrap_or(0);
+                    klog::record(b"EvoTyp", id_tag, u64::from(status), u64::from(ty), 0);
+                }
+                Err(err) => klog::record(b"EvoTyp", id_tag, u64::from(err.0), 0, 0),
+            }
+        }
+        let mut ob = [0u8; 64];
+        let oreq = hr::OrGetInfoReq {
+            subdevice: 0,
+            display_id,
+        };
+        if let Some(n) = hr::encode_or_get_info_req(&oreq, &mut ob) {
+            match self.ampere_rm_ctrl_r570(
+                bar0,
+                client,
+                DISP,
+                hr::NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO,
+                &mut ob[..n],
+            ) {
+                Ok(status) => match hr::decode_or_get_info_reply(&ob[..n]) {
+                    Some(rep) => klog::record(
+                        b"EvoOr",
+                        id_tag,
+                        u64::from(status),
+                        (u64::from(rep.index) << 32) | u64::from(rep.or_type),
+                        u64::from(rep.protocol),
+                    ),
+                    None => klog::record(b"EvoOr", id_tag, u64::from(status), 0, 0),
+                },
+                Err(err) => klog::record(b"EvoOr", id_tag, u64::from(err.0), 0, 0),
+            }
+        }
+        let mut dfp = [0u8; 16];
+        let dreq = hr::DfpGetInfoReq {
+            subdevice: 0,
+            display_id,
+        };
+        if let Some(n) = hr::encode_dfp_get_info_req(&dreq, &mut dfp) {
+            match self.ampere_rm_ctrl_r570(
+                bar0,
+                client,
+                DISP,
+                hr::NV0073_CTRL_CMD_DFP_GET_INFO,
+                &mut dfp[..n],
+            ) {
+                Ok(status) => match hr::decode_dfp_get_info_reply(&dfp[..n]) {
+                    Some(rep) => klog::record(
+                        b"EvoDfp",
+                        id_tag,
+                        u64::from(status),
+                        u64::from(rep.flags),
+                        u64::from(rep.uhbr_supported),
+                    ),
+                    None => klog::record(b"EvoDfp", id_tag, u64::from(status), 0, 0),
+                },
+                Err(err) => klog::record(b"EvoDfp", id_tag, u64::from(err.0), 0, 0),
+            }
+        }
     }
 
     /// Gates 1-4 (see [`evo_gate`]). Gate 1: class list, display root, root caps. Gate 2: Core + one Window channel

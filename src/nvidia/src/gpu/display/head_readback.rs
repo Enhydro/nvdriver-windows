@@ -174,6 +174,91 @@ pub fn decode_system_get_active_reply(buf: &[u8]) -> Option<SystemGetActiveReply
     })
 }
 
+/// `ctrl0073system.h:405-416`. `METHOD` bits 1:0 = CACHED (1), `DDC` bit 4 = DISABLE,
+/// `LOAD` bit 5 = DISABLE. A presence poll that does not touch DDC or load-detect.
+pub const CONNECT_STATE_FLAGS_CACHED_NO_DDC: u32 = 0x0000_0001 | (1 << 4) | (1 << 5);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SystemGetSupportedReply {
+    pub display_mask: u32,
+    pub display_mask_ddc: u32,
+}
+
+pub fn encode_system_get_supported(subdevice: u32, out: &mut [u8]) -> Option<usize> {
+    if out.len() < SYSTEM_GET_SUPPORTED_SIZE {
+        return None;
+    }
+    if !write_u32_le(out, 0, subdevice) || !write_u32_le(out, 4, 0) || !write_u32_le(out, 8, 0) {
+        return None;
+    }
+    Some(SYSTEM_GET_SUPPORTED_SIZE)
+}
+
+pub fn decode_system_get_supported_reply(buf: &[u8]) -> Option<SystemGetSupportedReply> {
+    if buf.len() < SYSTEM_GET_SUPPORTED_SIZE {
+        return None;
+    }
+    Some(SystemGetSupportedReply {
+        display_mask: u32_at(buf, 4)?,
+        display_mask_ddc: u32_at(buf, 8)?,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConnectStateReply {
+    pub display_mask: u32,
+    pub retry_time_ms: u32,
+}
+
+pub fn encode_connect_state(
+    subdevice: u32,
+    flags: u32,
+    display_mask: u32,
+    out: &mut [u8],
+) -> Option<usize> {
+    if out.len() < SYSTEM_GET_CONNECT_STATE_SIZE {
+        return None;
+    }
+    if !write_u32_le(out, 0, subdevice)
+        || !write_u32_le(out, 4, flags)
+        || !write_u32_le(out, 8, display_mask)
+        || !write_u32_le(out, 12, 0)
+    {
+        return None;
+    }
+    Some(SYSTEM_GET_CONNECT_STATE_SIZE)
+}
+
+pub fn decode_connect_state_reply(buf: &[u8]) -> Option<ConnectStateReply> {
+    if buf.len() < SYSTEM_GET_CONNECT_STATE_SIZE {
+        return None;
+    }
+    Some(ConnectStateReply {
+        display_mask: u32_at(buf, 8)?,
+        retry_time_ms: u32_at(buf, 12)?,
+    })
+}
+
+pub fn encode_specific_get_type(subdevice: u32, display_id: u32, out: &mut [u8]) -> Option<usize> {
+    if out.len() < SPECIFIC_GET_TYPE_SIZE {
+        return None;
+    }
+    if !write_u32_le(out, 0, subdevice)
+        || !write_u32_le(out, 4, display_id)
+        || !write_u32_le(out, 8, 0)
+    {
+        return None;
+    }
+    Some(SPECIFIC_GET_TYPE_SIZE)
+}
+
+pub fn decode_specific_get_type_reply(buf: &[u8]) -> Option<u32> {
+    if buf.len() < SPECIFIC_GET_TYPE_SIZE {
+        return None;
+    }
+    u32_at(buf, 8)
+}
+
 /// `SPECIFIC_GET_CONNECTOR_DATA` request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConnectorDataReq {
@@ -719,6 +804,36 @@ mod tests {
         // Short buffer fails closed.
         assert_eq!(decode_system_get_active_reply(&reply[..10]), None);
         assert_eq!(encode_system_get_active(&req, &mut buf[..10]), None);
+    }
+
+    #[test]
+    fn supported_and_connect_state_round_trip() {
+        let mut buf = [0u8; SYSTEM_GET_SUPPORTED_SIZE];
+        assert_eq!(encode_system_get_supported(0, &mut buf), Some(12));
+        write_u32_le(&mut buf, 4, 0x110);
+        write_u32_le(&mut buf, 8, 0x100);
+        let sup = decode_system_get_supported_reply(&buf).unwrap();
+        assert_eq!(sup.display_mask, 0x110);
+        assert_eq!(sup.display_mask_ddc, 0x100);
+        assert_eq!(encode_system_get_supported(0, &mut buf[..8]), None);
+
+        let mut conn = [0u8; SYSTEM_GET_CONNECT_STATE_SIZE];
+        assert_eq!(
+            encode_connect_state(0, CONNECT_STATE_FLAGS_CACHED_NO_DDC, 0x110, &mut conn),
+            Some(16)
+        );
+        assert_eq!(u32_at(&conn, 4), Some(0x31));
+        assert_eq!(u32_at(&conn, 8), Some(0x110));
+        write_u32_le(&mut conn, 8, 0x100);
+        write_u32_le(&mut conn, 12, 25);
+        let decoded = decode_connect_state_reply(&conn).unwrap();
+        assert_eq!(decoded.display_mask, 0x100);
+        assert_eq!(decoded.retry_time_ms, 25);
+
+        let mut kind = [0u8; SPECIFIC_GET_TYPE_SIZE];
+        assert_eq!(encode_specific_get_type(0, 0x100, &mut kind), Some(12));
+        write_u32_le(&mut kind, 8, 2);
+        assert_eq!(decode_specific_get_type_reply(&kind), Some(2));
     }
 
     #[test]
