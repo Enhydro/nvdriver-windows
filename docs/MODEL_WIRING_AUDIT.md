@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 35 models — WIRED 0, PARTIAL 3, UNWIRED 32.
+Totals: 36 models — WIRED 0, PARTIAL 3, UNWIRED 33.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -33,6 +33,7 @@ Totals: 35 models — WIRED 0, PARTIAL 3, UNWIRED 32.
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 69 | 26% | 18 |
 | `hw_gate` | `hw_gate` | UNWIRED | 5 | 0% | 0 |
 | `hw_queue_model` | `gpu::hw_queue_model` | UNWIRED | 63 | 0% | 0 |
+| `irq_demux_model` | `gpu::irq_demux_model` | UNWIRED | 45 | 0% | 0 |
 | `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
 | `mpo_model` | `gpu::display::mpo_model` | UNWIRED | 34 | 0% | 0 |
 | `mst_topology_model` | `gpu::display::mst_topology_model` | UNWIRED | 49 | 0% | 0 |
@@ -205,6 +206,13 @@ Totals: 35 models — WIRED 0, PARTIAL 3, UNWIRED 32.
 
 - Source: `src/nvidia/src/gpu/hw_queue_model.rs` (`gpu::hw_queue_model`)
 - Public surface: 63 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `irq_demux_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/irq_demux_model.rs` (`gpu::irq_demux_model`)
+- Public surface: 45 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
