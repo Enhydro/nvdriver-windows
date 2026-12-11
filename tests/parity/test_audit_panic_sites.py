@@ -4,10 +4,13 @@
 Synthetic Rust fixtures under ``kernel-wddm/src/`` exercise: real sites
 being flagged with kind/line/text, ``#[cfg(test)] mod tests`` blocks
 ignored by brace depth, ``//`` comments ignored, string/raw-string
-mentions ignored, and the non-debug assert distinction. CLI tests cover
-the JSON schema, ``--top`` text output and ``--strict`` exit codes.
-The real-repo test asserts internal consistency only, never fixed
-counts.
+mentions ignored, and the non-debug assert distinction. Indexing
+fixtures under ``src/nvidia/src/`` additionally exercise the
+index/slice/index_overflow/copy_from_slice heuristics, exclusion of
+any-named ``#[cfg(test)]`` modules and separate ``tests.rs`` files,
+and const-evaluated layout asserts. CLI tests cover the JSON schema,
+``--top`` text output and ``--strict`` exit codes. The real-repo test
+asserts internal consistency only, never fixed counts.
 """
 
 from __future__ import annotations
@@ -71,6 +74,43 @@ fn p() {
 """
 
 
+INDEXING = """\
+const _: () = assert!(core::mem::size_of::<Foo>() == 8);
+fn prod(buf: &mut [u8], src: &[u8], i: usize, off: usize) {
+    let _a = buf[i];
+    let _b = buf[3];
+    let _c = &buf[off..off + 4];
+    let _d = &buf[0..4];
+    let _e = &buf[..];
+    let _f = &buf[..i];
+    let _g = &buf[OFF..OFF + 4];
+    let _h = buf[off + 1];
+    buf[0..4].copy_from_slice(&i.to_le_bytes());
+    buf[off..off + 4].copy_from_slice(&i.to_le_bytes());
+    buf[0..src.len()].copy_from_slice(src);
+    assert!(i == 0);
+}
+
+#[cfg(test)]
+mod chip_specs_tests {
+    fn helper(buf: &[u8], i: usize) -> u8 {
+        buf[i]
+    }
+}
+
+#[cfg(all(test, unix))]
+mod other_tests {
+    fn helper() {
+        Some(1).unwrap();
+    }
+}
+
+fn after(buf: &[u8], i: usize) -> u8 {
+    buf[i]
+}
+"""
+
+
 def write_file(root: Path, rel: str, text: str) -> Path:
     path = root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -86,6 +126,35 @@ class ScanTextTests(unittest.TestCase):
         for site in sites:
             self.assertLessEqual(len(str(site["text"])), 120)
             self.assertEqual(site["file"], "kernel-wddm/src/sample.rs")
+
+    def test_indexing_kinds_and_test_exclusions(self) -> None:
+        sites = scan_text(INDEXING, "src/nvidia/src/sample.rs")
+        by_line = {}
+        for site in sites:
+            by_line.setdefault(site["line"], []).append(site["kind"])
+        self.assertEqual(by_line, {
+            3: ["index"],
+            5: ["index_overflow"],
+            8: ["slice"],
+            10: ["index_overflow"],
+            12: ["index_overflow", "copy_from_slice"],
+            13: ["slice", "copy_from_slice"],
+            14: ["assert"],
+            32: ["index"],
+        })
+
+    def test_indexing_not_reported_outside_index_roots(self) -> None:
+        sites = scan_text(INDEXING, "kernel-wddm/src/sample.rs")
+        kinds = [site["kind"] for site in sites]
+        self.assertEqual(kinds, ["assert"])
+        self.assertTrue(all(site["line"] == 14 for site in sites))
+
+    def test_separate_test_file_excluded_wholesale(self) -> None:
+        sites = scan_text(
+            INDEXING,
+            "src/nvidia/src/gpu/display/evo_bringup/tests.rs",
+        )
+        self.assertEqual(sites, [])
 
     def test_macro_kinds_and_debug_assert_exclusion(self) -> None:
         sites = scan_text(MACROS, "kernel-wddm/src/macros.rs")
@@ -117,6 +186,7 @@ class AuditPanicSitesTests(unittest.TestCase):
         self.assertEqual(set(report["totals"]), {
             "unwrap", "expect", "panic", "unreachable",
             "todo", "unimplemented", "assert",
+            "index", "slice", "index_overflow", "copy_from_slice",
         })
         self.assertEqual(sum(report["totals"].values()), len(report["sites"]))
         self.assertEqual(set(report["by_file"]), {
@@ -149,6 +219,25 @@ class AuditPanicSitesTests(unittest.TestCase):
         )
         self.assertEqual(strict.returncode, 1, strict.stderr)
         self.assertEqual(len(json.loads(strict.stdout)["sites"]), 8)
+
+    def test_cpl_root_scanned_for_indexing(self) -> None:
+        write_file(self.repo, "apps/nvdriver-cpl/src/d.rs", INDEXING)
+        report = audit_panic_sites(self.repo)
+        self.assertEqual(report["files"], 1)
+        counts = report["by_file"]["apps/nvdriver-cpl/src/d.rs"]
+        self.assertEqual(counts["index"], 2)
+        self.assertEqual(counts["copy_from_slice"], 2)
+        proc = subprocess.run(
+            [sys.executable, str(TOOL), "--root", str(self.repo)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(
+            "indexing sites (index/slice/index_overflow/copy_from_slice) "
+            "in src/nvidia/src, src/common/abi/src, apps/nvdriver-cpl/src (9):",
+            proc.stdout,
+        )
+        self.assertIn("apps/nvdriver-cpl/src/d.rs (index=2", proc.stdout)
 
     def test_clean_tree_exit_zero_even_with_strict(self) -> None:
         write_file(self.repo, "kernel-wddm/src/clean.rs", "pub fn add(a: u32, b: u32) -> u32 { a + b }\n")

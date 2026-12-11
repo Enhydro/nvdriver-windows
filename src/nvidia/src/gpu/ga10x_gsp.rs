@@ -83,17 +83,18 @@ impl LibosInitArgsTable {
     }
 
     pub fn push(&mut self, entry: LibosMemoryRegionInitArgument) -> Result<(), LayoutError> {
-        if self.count >= self.entries.len() {
-            return Err(LayoutError::BadLayout);
-        }
-        self.entries[self.count] = entry;
+        let slot = self
+            .entries
+            .get_mut(self.count)
+            .ok_or(LayoutError::BadLayout)?;
+        *slot = entry;
         self.count += 1;
         Ok(())
     }
 
     /// Serializes all populated `LibosMemoryRegionInitArgument` entries (`32` bytes each) into `out`.
     pub fn write_le_bytes(&self, out: &mut [u8]) -> Result<usize, LayoutError> {
-        let total = self.count * 32;
+        let total = self.count.checked_mul(32).ok_or(LayoutError::BadLayout)?;
         if out.len() < total {
             return Err(LayoutError::Truncated);
         }
@@ -294,14 +295,21 @@ pub fn write_libos3_rmargs_r620_full(
 /// 4 KiB page physical addresses of the log buffer itself (`write_log_ptes`).
 pub fn write_log_ptes(buf: &mut [u8], dma: u64, len: u64) -> Result<(), LayoutError> {
     let pages = len / GSP_PAGE;
-    let needed = (8 + pages * 8) as usize;
+    let needed = pages
+        .checked_mul(8)
+        .and_then(|pte_bytes| pte_bytes.checked_add(8))
+        .ok_or(LayoutError::Truncated)?;
+    let needed = usize::try_from(needed).map_err(|_| LayoutError::Truncated)?;
     if buf.len() < needed || (dma & 0xfff) != 0 {
         return Err(LayoutError::Truncated);
     }
     buf[0..8].copy_from_slice(&0u64.to_le_bytes());
     for i in 0..pages {
         let off = (8 + i * 8) as usize;
-        buf[off..off + 8].copy_from_slice(&(dma + i * GSP_PAGE).to_le_bytes());
+        let phys = dma
+            .checked_add(i.checked_mul(GSP_PAGE).ok_or(LayoutError::Truncated)?)
+            .ok_or(LayoutError::Truncated)?;
+        buf[off..off + 8].copy_from_slice(&phys.to_le_bytes());
     }
     Ok(())
 }
@@ -373,8 +381,14 @@ impl Queues {
             return Err(LayoutError::Truncated);
         }
         for i in 0..self.ptes {
-            let off = (i * 8) as usize;
-            shm[off..off + 8].copy_from_slice(&(dma + i * GSP_PAGE).to_le_bytes());
+            let off = usize::try_from(i.checked_mul(8).ok_or(LayoutError::Truncated)?)
+                .map_err(|_| LayoutError::Truncated)?;
+            let phys = dma
+                .checked_add(i.checked_mul(GSP_PAGE).ok_or(LayoutError::Truncated)?)
+                .ok_or(LayoutError::Truncated)?;
+            let end = off.checked_add(8).ok_or(LayoutError::Truncated)?;
+            let dst = shm.get_mut(off..end).ok_or(LayoutError::Truncated)?;
+            dst.copy_from_slice(&phys.to_le_bytes());
         }
         let tx = self.cmdq as usize;
         shm[tx..tx + 4].copy_from_slice(&0u32.to_le_bytes()); // version
@@ -398,8 +412,14 @@ impl Queues {
             return Err(LayoutError::Truncated);
         }
         for i in 0..self.ptes {
-            let off = (i * 8) as usize;
-            shm[off..off + 8].copy_from_slice(&(dma + i * GSP_PAGE).to_le_bytes());
+            let off = usize::try_from(i.checked_mul(8).ok_or(LayoutError::Truncated)?)
+                .map_err(|_| LayoutError::Truncated)?;
+            let phys = dma
+                .checked_add(i.checked_mul(GSP_PAGE).ok_or(LayoutError::Truncated)?)
+                .ok_or(LayoutError::Truncated)?;
+            let end = off.checked_add(8).ok_or(LayoutError::Truncated)?;
+            let dst = shm.get_mut(off..end).ok_or(LayoutError::Truncated)?;
+            dst.copy_from_slice(&phys.to_le_bytes());
         }
         let tx = self.cmdq as usize;
         shm[tx..tx + 32].fill(0);
@@ -532,13 +552,10 @@ pub fn find_vbios_bit_offset(vbios: &[u8]) -> Result<usize, LayoutError> {
     let scan_limit = vbios.len().min(0x10000);
     let mut i = 2usize;
     while i + 6 <= scan_limit {
-        if vbios[i] == 0xFF
-            && vbios[i + 1] == 0xB8
-            && vbios[i + 2] == b'B'
-            && vbios[i + 3] == b'I'
-            && vbios[i + 4] == b'T'
-            && vbios[i + 5] == 0x00
-        {
+        let matched = vbios
+            .get(i..)
+            .is_some_and(|rest| rest.starts_with(&[0xFF, 0xB8, b'B', b'I', b'T', 0x00]));
+        if matched {
             return Ok(i);
         }
         i += 1;
@@ -548,7 +565,68 @@ pub fn find_vbios_bit_offset(vbios: &[u8]) -> Result<usize, LayoutError> {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+    use std::vec;
+
+    #[test]
+    fn checked_table_push_and_huge_counts_error_without_panicking() {
+        let entry = LibosMemoryRegionInitArgument {
+            id8: 0,
+            pa: 0,
+            size: 0,
+            kind: 0,
+            loc: 0,
+            reserved: [0; 6],
+        };
+        let mut table = LibosInitArgsTable::empty();
+        for _ in 0..12 {
+            assert_eq!(table.push(entry), Ok(()));
+        }
+        assert_eq!(table.push(entry), Err(LayoutError::BadLayout));
+        // `count` is a public field: an absurd count must error, not wrap.
+        let mut bogus = LibosInitArgsTable::empty();
+        bogus.count = usize::MAX;
+        let mut out = [0u8; 64];
+        assert_eq!(bogus.write_le_bytes(&mut out), Err(LayoutError::BadLayout));
+    }
+
+    #[test]
+    fn checked_log_ptes_and_queue_headers_reject_overflowing_phys() {
+        let mut buf = [0u8; 4096];
+        assert_eq!(
+            write_log_ptes(&mut buf, 0x1000, u64::MAX),
+            Err(LayoutError::Truncated)
+        );
+        let mut queues = Queues::new(0x4000);
+        queues.ptes = 2;
+        queues.cmdq = 0x1000;
+        let mut shm = vec![0u8; 0x4000];
+        assert_eq!(
+            queues.write_headers(&mut shm, 0xffff_ffff_ffff_f000),
+            Err(LayoutError::Truncated)
+        );
+        assert_eq!(
+            queues.write_headers_r620(&mut shm, 0xffff_ffff_ffff_f000),
+            Err(LayoutError::Truncated)
+        );
+    }
+
+    #[test]
+    fn vbios_bit_scan_handles_signature_at_buffer_end() {
+        let mut vbios = vec![0u8; 0x100];
+        vbios[0] = 0x55;
+        vbios[1] = 0xAA;
+        vbios[0xfa..0x100].copy_from_slice(&[0xFF, 0xB8, b'B', b'I', b'T', 0x00]);
+        assert_eq!(find_vbios_bit_offset(&vbios), Ok(0xfa));
+        // Truncated signature at the very end: no panic, just NotFound.
+        let mut cut = vec![0u8; 0x100];
+        cut[0] = 0x55;
+        cut[1] = 0xAA;
+        cut[0xfe] = 0xFF;
+        cut[0xff] = 0xB8;
+        assert_eq!(find_vbios_bit_offset(&cut), Err(LayoutError::NotFound));
+    }
 
     #[test]
     fn bar1_extent_main_ctx_and_libos3_args_match_expected() {
