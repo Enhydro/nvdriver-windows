@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """EVO/display constant cross-checker against the open reference headers.
 
-Scans ``src/nvidia/src/gpu/display/{evo_core,evo_window,scanout_plan,
+Scans ``src/nvidia/src/gpu/display/{evo_core,evo_method_stream,evo_window,scanout_plan,
 mod,dcb}.rs`` and ``kernel-wddm/src/gsp_session.rs`` +
 ``kernel-wddm/src/gsp_session/ampere.rs`` for constants to verify,
 resolves each against the read-only open headers under
@@ -22,7 +22,7 @@ Extraction rules:
   value in the searched headers.
 
 Header values handle `(0x..)` wrappers, bare hex/dec, function-like
-bases `(BASE + (b)*STEP)` (instance-0 value), and simple shifts
+bases `(BASE + (a)*STEP + (b)*STEP)` (all indices zero), and simple shifts
 `(0xN << k)`. Field-range definitions (`31:4`) resolve to no
 scalar value and are reported unresolved rather than mismatched.
 
@@ -60,6 +60,7 @@ DEFAULT_REF_ROOT = (
 
 SCAN_FILES = [
     "src/nvidia/src/gpu/display/evo_core.rs",
+    "src/nvidia/src/gpu/display/evo_method_stream.rs",
     "src/nvidia/src/gpu/display/evo_window.rs",
     "src/nvidia/src/gpu/display/scanout_plan.rs",
     "src/nvidia/src/gpu/display/mod.rs",
@@ -96,7 +97,7 @@ def _parse_header_value(expr: str, function_like: bool) -> Tuple[Optional[int], 
         base = int(shift_match.group(1).replace("_", ""), 0)
         return base << int(shift_match.group(2)), "shifted"
     func_match = re.fullmatch(
-        r"\(\s*(0x[0-9a-fA-F_]+)\s*\+\s*\([^)]*\)\s*\*\s*(0x[0-9a-fA-F_]+)\s*\)",
+        r"\(\s*(0x[0-9a-fA-F_]+)(?:\s*\+\s*\(\w+\)\s*\*\s*0x[0-9a-fA-F_]+)+\s*\)",
         text,
     )
     if func_match and function_like:

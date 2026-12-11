@@ -62,7 +62,7 @@ pub struct CoreModeset {
 }
 
 // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:inc_method_hdr
-const fn header(method: u32) -> u32 {
+pub(super) const fn header(method: u32) -> u32 {
     (1 << 18) | (method & 0xfffc)
 }
 // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:SOR_SET_CONTROL_BASE, SOR_STRIDE, pack_sor_set_control
@@ -118,6 +118,10 @@ const NVCA7D_SET_INTERLOCK_FLAGS: u32 = 0x0218;
 const NVCA7D_SET_WINDOW_INTERLOCK_FLAGS: u32 = 0x021c;
 
 pub(super) fn window_interlock(generation: Generation, window: u8) -> Option<[u32; 4]> {
+    Some(interlock(generation, 1u32.checked_shl(u32::from(window))?))
+}
+
+pub(super) fn interlock(generation: Generation, window_mask: u32) -> [u32; 4] {
     let (flags, windows) = match generation {
         Generation::Ampere => (
             NVC67D_SET_INTERLOCK_FLAGS,
@@ -128,13 +132,8 @@ pub(super) fn window_interlock(generation: Generation, window: u8) -> Option<[u3
             NVCA7D_SET_WINDOW_INTERLOCK_FLAGS,
         ),
     };
-    // Core owns the selected Window interlock and has no cursor or immediate participants.
-    Some([
-        header(flags),
-        0,
-        header(windows),
-        1u32.checked_shl(u32::from(window))?,
-    ])
+    // No cursor or immediate participants.
+    [header(flags), 0, header(windows), window_mask]
 }
 
 fn push(out: &mut [u32], n: &mut usize, method: u32, value: u32) -> Result<(), EncodeError> {
@@ -489,6 +488,7 @@ mod tests {
 pub enum DpRate {
     Rbr,
     Hbr2,
+    Hbr3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -626,12 +626,14 @@ fn raster_axis(
 // source: ctrl0073dp.h:517,523. Legacy DP link rate units are 270 Mbit/s.
 const NV0073_CTRL_DP_DATA_SET_LINK_BW_1_62GBPS: u32 = 0x06;
 const NV0073_CTRL_DP_DATA_SET_LINK_BW_5_40GBPS: u32 = 0x14;
+const NV0073_CTRL_DP_DATA_SET_LINK_BW_8_10GBPS: u32 = 0x1e;
 
 fn validate_dp_payload(clock_khz: u32, link: TrainedDpLink) -> Result<(), FirstModeError> {
-    // source: ctrl0073dp.h:517,523 (RBR/HBR2 raw rates). Legacy DP uses 8b/10b.
+    // source: ctrl0073dp.h:517,523–524 (RBR/HBR2/HBR3). Legacy DP uses 8b/10b.
     let rate = match link.rate {
         DpRate::Rbr => NV0073_CTRL_DP_DATA_SET_LINK_BW_1_62GBPS,
         DpRate::Hbr2 => NV0073_CTRL_DP_DATA_SET_LINK_BW_5_40GBPS,
+        DpRate::Hbr3 => NV0073_CTRL_DP_DATA_SET_LINK_BW_8_10GBPS,
     };
     let raw_kbps = u64::from(rate) * 270_000;
     if !matches!(link.lanes, 1 | 2 | 4)

@@ -25,7 +25,7 @@ Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
 | `edid` | `gpu::display::edid` | PARTIAL | 25 | 8% | 2 |
 | `engine_push_model` | `gpu::engine_push_model` | UNWIRED | 88 | 0% | 0 |
 | `evo_bringup` | `gpu::display::evo_bringup` | UNWIRED | 30 | 0% | 0 |
-| `evo_core` | `gpu::display::evo_core` | UNWIRED | 15 | 0% | 0 |
+| `evo_core` | `gpu::display::evo_core` | UNWIRED | 17 | 0% | 0 |
 | `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 7 | 0% | 0 |
 | `evo_ring` | `gpu::display::evo_ring` | PARTIAL | 13 | 15% | 2 |
 | `evo_window` | `gpu::display::evo_window` | UNWIRED | 12 | 0% | 0 |
@@ -160,7 +160,7 @@ Totals: 45 models — WIRED 1, PARTIAL 17, UNWIRED 27.
 ## `evo_core` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/evo_core.rs` (`gpu::display::evo_core`)
-- Public surface: 15 symbols; referenced: 0 (0%)
+- Public surface: 17 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

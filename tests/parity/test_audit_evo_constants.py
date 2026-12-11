@@ -25,6 +25,10 @@ from audit_evo_constants import audit_evo_constants, parse_header_macros  # noqa
 TOOL = ROOT / "tools" / "audit_evo_constants.py"
 
 HEADERS = {
+    "class/clc67d.h": (
+        "#define NVC67D_HEAD_SET_DISPLAY_ID(a,b) "
+        "(0x00002020 + (a)*0x00000400 + (b)*0x00000004)\n"
+    ),
     "class/clca7e.h": (
         "#define NVCA7E_SET_SURFACE_ADDRESS_HI_ISO(b) "
         "(0x00000658 + (b)*0x00000004)\n"
@@ -76,6 +80,17 @@ class SyntheticTreeTests(unittest.TestCase):
 
     def entries_by_macro(self, report):
         return {e["macro"]: e for e in report["matches"] + report["mismatches"] + report["unresolved"]}
+
+    def test_evo_method_stream_checks_two_index_method_base(self):
+        scan = self.root / "src/nvidia/src/gpu/display/evo_method_stream.rs"
+        scan.write_text(
+            "const NVC67D_HEAD_SET_DISPLAY_ID: u32 = 0x2020;\n", encoding="utf-8"
+        )
+        entry = self.entries_by_macro(audit_evo_constants(self.root, self.ref))[
+            "NVC67D_HEAD_SET_DISPLAY_ID"
+        ]
+        self.assertEqual(entry["status"], "match")
+        self.assertEqual(entry["header"]["form"], "function-like-base")
 
     def test_valid_tree_all_match_except_unresolved(self):
         report = audit_evo_constants(self.root, self.ref)
