@@ -381,6 +381,17 @@ fn visible_invisible_split_geometry() {
 }
 
 #[test]
+fn alignment_for_size_classes() {
+    // [V] Largest dividing alignment class wins; zero/odd sizes -> 4 KiB.
+    assert_eq!(alignment_for_size(0), AllocAlign::Page4k);
+    assert_eq!(alignment_for_size(0x1000), AllocAlign::Page4k);
+    assert_eq!(alignment_for_size(0x1_0001), AllocAlign::Page4k);
+    assert_eq!(alignment_for_size(0x2_0000), AllocAlign::Big64k);
+    assert_eq!(alignment_for_size(0x20_0000), AllocAlign::Huge2m);
+    assert_eq!(alignment_for_size(0x40_0000), AllocAlign::Huge2m);
+}
+
+#[test]
 fn deterministic_allocation_sequence() {
     // [V] Identical operation sequences produce identical handles.
     fn run() -> (AllocationHandle, AllocationHandle) {

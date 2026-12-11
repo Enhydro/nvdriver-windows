@@ -182,7 +182,185 @@ pub struct DxgkAdapterPerfData {
     pub _pad: [u8; 3],
 }
 
+/// `DXGKARG_CREATEALLOCATION` (d3dkmddi.h) — pPrivateDriverData,
+/// PrivateDriverDataSize, NumAllocations, pAllocationInfo, hResource,
+/// Flags. Nested `DXGK_ALLOCATIONINFO` layout: OPEN (see doc).
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_createallocation
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgCreateAllocation {
+    pub private_driver_data: u64,
+    pub private_driver_data_size: u32,
+    pub num_allocations: u32,
+    pub allocation_info: u64,
+    pub resource: u64,
+    pub flags: u32,
+    pub _pad0: u32,
+}
+
+/// `DXGKARG_DESTROYALLOCATION` (d3dkmddi.h) — NumAllocations,
+/// pAllocationList, hResource, Flags.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_destroyallocation
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgDestroyAllocation {
+    pub num_allocations: u32,
+    pub _pad0: u32,
+    pub allocation_list: u64,
+    pub resource: u64,
+    pub flags: u32,
+    pub _pad1: u32,
+}
+
+/// `DXGKARG_BUILDPAGINGBUFFER` header (d3dkmddi.h) — pDmaBuffer, DmaSize,
+/// pDmaBufferPrivateData, DmaBufferPrivateDataSize, Operation,
+/// MultipassOffset, then the 256-byte operation union
+/// (`Reserved[64]` member), hSystemContext, DmaBufferGpuVirtualAddress,
+/// DmaBufferWriteOffset. Per-operation union members are documented on
+/// the same page by reference to their own structs; their internal
+/// layouts are OPEN here (opaque payload), only the header and total
+/// size are pinned.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_buildpagingbuffer
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgBuildPagingBuffer {
+    pub dma_buffer: u64,
+    pub dma_size: u32,
+    pub dma_buffer_private_data: u64,
+    pub dma_buffer_private_data_size: u32,
+    pub operation: u32,
+    pub multipass_offset: u32,
+    pub _pad0: u32,
+    pub operation_union: [u8; 256],
+    pub system_context: u64,
+    pub dma_buffer_gpu_virtual_address: u64,
+    pub dma_buffer_write_offset: u32,
+    pub _pad1: u32,
+}
+
+/// `DXGKARG_SUBMITCOMMAND` (d3dkmddi.h) — hDevice/hContext union,
+/// DmaBufferSegmentId, DmaBufferPhysicalAddress, DmaBufferSize,
+/// submission offsets, private-data fields, SubmissionFenceId,
+/// VidPnSourceId, FlipInterval, Flags, EngineOrdinal,
+/// DmaBufferVirtualAddress, NodeOrdinal.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_submitcommand
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgSubmitCommand {
+    pub device_or_context: u64,
+    pub dma_buffer_segment_id: u32,
+    pub _pad0: u32,
+    pub dma_buffer_physical_address: u64,
+    pub dma_buffer_size: u32,
+    pub dma_buffer_submission_start_offset: u32,
+    pub dma_buffer_submission_end_offset: u32,
+    pub _pad1: u32,
+    pub dma_buffer_private_data: u64,
+    pub dma_buffer_private_data_size: u32,
+    pub dma_buffer_private_data_start_offset: u32,
+    pub dma_buffer_private_data_end_offset: u32,
+    pub submission_fence_id: u32,
+    pub vid_pn_source_id: u32,
+    pub flip_interval: u32,
+    pub flags: u32,
+    pub engine_ordinal: u32,
+    pub dma_buffer_virtual_address: u64,
+    pub node_ordinal: u32,
+    pub _pad2: u32,
+}
+
+/// `DXGKARG_CREATECONTEXT` (d3dkmddi.h) — hContext, NodeOrdinal,
+/// EngineAffinity, Flags, pPrivateDriverData, PrivateDriverDataSize,
+/// ContextInfo. The trailing `DXGK_CONTEXTINFO` is carried as opaque
+/// words here (its fields are kernel-output only); the repo also
+/// mirrors it measured in `kernel-wddm` (`DxgkContextInfo`, 0x20 B).
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_createcontext
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgCreateContext {
+    pub context: u64,
+    pub node_ordinal: u32,
+    pub engine_affinity: u32,
+    pub flags: u32,
+    pub _pad0: u32,
+    pub private_driver_data: u64,
+    pub private_driver_data_size: u32,
+    pub context_info: [u32; 8],
+}
+
+/// `DXGKARG_CREATEDEVICE` (d3dkmddi.h) — hDevice, Flags/pInfo union,
+/// Pasid, hKmdProcess. The union is carried as one `u64` word.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_createdevice
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgCreateDevice {
+    pub device: u64,
+    pub flags_or_info: u64,
+    pub pasid: u32,
+    pub _pad0: u32,
+    pub kmd_process: u64,
+}
+
+/// `DXGKARG_DESCRIBEALLOCATION` (d3dkmddi.h) — hAllocation, Width,
+/// Height, Format, MultisampleMethod, RefreshRate,
+/// PrivateDriverFormatAttribute, Flags, Rotation. The two nested
+/// structs are carried as opaque word pairs (their documented
+/// members are two `UINT`-class fields each; internals OPEN).
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_describeallocation
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgDescribeAllocation {
+    pub allocation: u64,
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub multisample_method: [u32; 2],
+    pub refresh_rate: [u32; 2],
+    pub private_driver_format_attribute: u32,
+    pub flags: u32,
+    pub rotation: u32,
+}
+
+/// `DXGKARG_OPENALLOCATION` (d3dkmddi.h) — NumAllocations,
+/// pOpenAllocation, pPrivateDriverData, PrivateDriverSize, Flags,
+/// SubresourceIndex, SubresourceOffset, Pitch.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_openallocation
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgOpenAllocation {
+    pub num_allocations: u32,
+    pub _pad0: u32,
+    pub open_allocation: u64,
+    pub private_driver_data: u64,
+    pub private_driver_size: u32,
+    pub flags: u32,
+    pub subresource_index: u32,
+    pub _pad1: u32,
+    pub subresource_offset: u64,
+    pub pitch: u32,
+    pub _pad2: u32,
+}
+
 // Compile-time layout proofs (x64, natural alignment).
+const _: () = assert!(core::mem::size_of::<DxgkArgCreateAllocation>() == 40);
+const _: () = assert!(core::mem::offset_of!(DxgkArgCreateAllocation, allocation_info) == 16);
+const _: () = assert!(core::mem::size_of::<DxgkArgDestroyAllocation>() == 32);
+const _: () = assert!(core::mem::offset_of!(DxgkArgDestroyAllocation, allocation_list) == 8);
+const _: () = assert!(core::mem::size_of::<DxgkArgBuildPagingBuffer>() == 320);
+const _: () = assert!(core::mem::offset_of!(DxgkArgBuildPagingBuffer, operation) == 28);
+const _: () = assert!(core::mem::offset_of!(DxgkArgBuildPagingBuffer, operation_union) == 40);
+const _: () = assert!(core::mem::offset_of!(DxgkArgBuildPagingBuffer, system_context) == 296);
+const _: () = assert!(core::mem::size_of::<DxgkArgSubmitCommand>() == 96);
+const _: () = assert!(core::mem::offset_of!(DxgkArgSubmitCommand, submission_fence_id) == 60);
+const _: () = assert!(core::mem::offset_of!(DxgkArgSubmitCommand, node_ordinal) == 88);
+const _: () = assert!(core::mem::offset_of!(DxgkArgCreateContext, context_info) == 36);
+const _: () = assert!(core::mem::size_of::<DxgkArgCreateContext>() == 72);
+const _: () = assert!(core::mem::size_of::<DxgkArgCreateDevice>() == 32);
+const _: () = assert!(core::mem::offset_of!(DxgkArgCreateDevice, kmd_process) == 24);
+const _: () = assert!(core::mem::size_of::<DxgkArgDescribeAllocation>() == 48);
+const _: () = assert!(core::mem::offset_of!(DxgkArgDescribeAllocation, rotation) == 44);
+const _: () = assert!(core::mem::size_of::<DxgkArgOpenAllocation>() == 56);
+const _: () = assert!(core::mem::offset_of!(DxgkArgOpenAllocation, pitch) == 48);
 const _: () = assert!(core::mem::size_of::<DxgkArgSetPalette>() == 24);
 const _: () = assert!(core::mem::offset_of!(DxgkArgSetPalette, lookup_table) == 16);
 const _: () = assert!(core::mem::size_of::<DxgkArgSetPointerPosition>() == 16);

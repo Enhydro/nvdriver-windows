@@ -3595,6 +3595,27 @@ unsafe extern "system" fn dxgk_ddi_create_allocation(
         let sysmem_only =
             std_geom.is_some() || foreign_priv || seg_pref == 2 || (seg_pref & 0x40) != 0;
         let existing_sysmem = !is_nvdx && std_geom.is_none() && !foreign_priv && sysmem_only;
+        // Segment/alignment decision (real seg_pref + alloc_size from the
+        // args/private data above): alignment class via
+        // vram_vaspace_model, logged change-only (key excludes the
+        // continuously varying alloc_size).
+        {
+            let align = nv_win_core::gpu::vram_vaspace_model::alignment_for_size(alloc_size);
+            static ALLOCDEC_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+            let alloc_key = u64::from(seg_pref)
+                | ((align.bytes() as u64) << 16)
+                | ((sysmem_only as u64) << 40)
+                | ((existing_sysmem as u64) << 41);
+            record_if_changed(
+                &ALLOCDEC_LAST,
+                b"KdAllocD",
+                alloc_key,
+                u64::from(seg_pref),
+                align.bytes(),
+                alloc_size,
+                u64::from(sysmem_only),
+            );
+        }
         let handle = {
             let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
             match ctx.wddm_state.create_allocation(&WddmAllocationDesc {
@@ -3702,6 +3723,19 @@ unsafe extern "system" fn dxgk_ddi_destroy_allocation(
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     let arg = unsafe { &*args.cast::<DxgkArgDestroyAllocation>() };
+    {
+        static DESALL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        let key = u64::from(arg.num_allocations) | ((arg.flags as u64) << 32);
+        record_if_changed(
+            &DESALL_LAST,
+            b"KdDesAll",
+            key,
+            u64::from(arg.num_allocations),
+            u64::from(arg.flags),
+            0,
+            0,
+        );
+    }
     if arg.num_allocations > 0 && !arg.p_allocation_list.is_null() {
         let list = unsafe {
             core::slice::from_raw_parts(arg.p_allocation_list, arg.num_allocations as usize)
@@ -3741,6 +3775,18 @@ unsafe extern "system" fn dxgk_ddi_describe_allocation(
         arg.width = 1;
         arg.height = 1;
     }
+    {
+        static DESC_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        record_if_changed(
+            &DESC_LAST,
+            b"KdDescAl",
+            arg.h_allocation as u64,
+            arg.h_allocation as u64,
+            u64::from(arg.width),
+            u64::from(arg.height),
+            u64::from(arg.format),
+        );
+    }
     NtStatus::SUCCESS.raw()
 }
 
@@ -3750,6 +3796,19 @@ unsafe extern "system" fn dxgk_ddi_open_allocation(h_device: Pvoid, args: Pvoid)
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let arg = unsafe { &*args.cast::<DxgkArgOpenAllocation>() };
+    {
+        static OPENALL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        let key = u64::from(arg.num_allocations) | ((arg.flags as u64) << 32);
+        record_if_changed(
+            &OPENALL_LAST,
+            b"KdOpenAl",
+            key,
+            u64::from(arg.num_allocations),
+            u64::from(arg.flags),
+            0,
+            0,
+        );
+    }
     if arg.num_allocations > 0 && !arg.p_open_allocation.is_null() {
         let list = unsafe {
             core::slice::from_raw_parts_mut(arg.p_open_allocation, arg.num_allocations as usize)
@@ -4616,6 +4675,23 @@ unsafe extern "system" fn dxgk_ddi_create_context(
     }
     let ctx = unsafe { &mut *dev.adapter };
     let arg = unsafe { &mut *args };
+    {
+        static CRCTXD_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        let node_valid =
+            nv_win_core::gpu::submit_model::lookup_ampere_node(arg.node_ordinal as u16).is_some();
+        let ctx_key = u64::from(arg.node_ordinal)
+            | ((arg.engine_affinity as u64) << 16)
+            | ((node_valid as u64) << 40);
+        record_if_changed(
+            &CRCTXD_LAST,
+            b"KdCrCtxD",
+            ctx_key,
+            u64::from(arg.node_ordinal),
+            u64::from(arg.engine_affinity),
+            u64::from(node_valid),
+            u64::from(arg.flags),
+        );
+    }
     let handle = {
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         match ctx
@@ -4737,6 +4813,21 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
     let arg = unsafe { &*args.cast::<DxgkArgBuildPagingBuffer>() };
     ddi_count(0);
     PAGING_OPS[(arg.operation as usize) & 15].fetch_add(1, Ordering::Relaxed);
+    {
+        // Paging-operation decode decision (real Operation field): the
+        // CE-emitter plan execution stays with the existing inline op
+        // handling below; this logs the classified operation change-only.
+        static PAGEOP_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        record_if_changed(
+            &PAGEOP_LAST,
+            b"KdPageOp",
+            u64::from(arg.operation),
+            u64::from(arg.operation),
+            u64::from(arg.dma_size),
+            u64::from(arg.operation),
+            0,
+        );
+    }
     match arg.operation {
         11 => {
             // DXGK_OPERATION_UPDATE_PAGE_TABLE: write native Blackwell Ver3 PDEs/dual-PDE0s/PTEs.
@@ -4940,6 +5031,22 @@ unsafe extern "system" fn dxgk_ddi_submit_command(
     let fence_id = arg.submission_fence_id;
     let node_ord = arg.node_ordinal;
     let eng_ord = arg.engine_ordinal;
+    {
+        static SUBMITD_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        let node_valid =
+            nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();
+        let submit_key =
+            u64::from(node_ord) | ((eng_ord as u64) << 16) | ((node_valid as u64) << 40);
+        record_if_changed(
+            &SUBMITD_LAST,
+            b"KdSubmitD",
+            submit_key,
+            u64::from(node_ord),
+            u64::from(eng_ord),
+            u64::from(node_valid),
+            u64::from(arg.dma_buffer_segment_id),
+        );
+    }
     ctx.fences.note_submitted(node_ord as usize, fence_id);
     klog::record(
         b"Submit",
@@ -5197,6 +5304,21 @@ unsafe extern "system" fn dxgk_ddi_preempt_command(
         u64::from(eng_ord),
         u64::from(arg.flags),
     );
+    {
+        static PREEMPTD_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        let pre_valid =
+            nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();
+        let pre_key = u64::from(node_ord) | ((eng_ord as u64) << 16) | ((pre_valid as u64) << 40);
+        record_if_changed(
+            &PREEMPTD_LAST,
+            b"KdPreemD",
+            pre_key,
+            u64::from(node_ord),
+            u64::from(eng_ord),
+            u64::from(pre_valid),
+            u64::from(arg.flags),
+        );
+    }
     let last_done = ctx.fences.last_notified(node_ord as usize);
     let st = {
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };

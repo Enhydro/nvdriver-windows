@@ -486,6 +486,20 @@ pub const fn visible_invisible_sizes(vram_size: u64, bar1_size: u64) -> (u64, u6
     (visible, vram_size - visible)
 }
 
+/// Smallest alignment class that divides `size` exactly, preferring
+/// the largest: 2 MiB when `size` is a nonzero multiple of 2 MiB,
+/// else 64 KiB when a multiple of 64 KiB, else 4 KiB. Pure decision
+/// helper for kernel adapters (no allocator state).
+pub const fn alignment_for_size(size: u64) -> AllocAlign {
+    if size != 0 && size.is_multiple_of(2 * 1024 * 1024) {
+        AllocAlign::Huge2m
+    } else if size != 0 && size.is_multiple_of(65536) {
+        AllocAlign::Big64k
+    } else {
+        AllocAlign::Page4k
+    }
+}
+
 /// Caller-supplied physical geometry. `bar1_size` may equal
 /// `vram_size` (ReBAR): the visible segment then spans the full VRAM
 /// with no artificial cap. A zero BAR1 or GART size omits that segment.
