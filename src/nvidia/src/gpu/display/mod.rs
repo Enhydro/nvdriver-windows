@@ -14,6 +14,7 @@ pub mod hdcp;
 pub mod head_readback;
 pub mod mode_list;
 pub mod scanout_plan;
+pub mod vidpn_model;
 pub mod vrr_gsync;
 
 use crate::gpu::MmioAccess;
