@@ -27,20 +27,22 @@ const STATUS_NO_MEMORY: i32 = 0xC000_0017_u32 as i32;
 
 type Status = i32;
 type QueryVidPnIf = unsafe extern "system" fn(Pvoid, u32, *mut Pvoid) -> Status;
-type GetTopologyFn = unsafe extern "system" fn(Pvoid, *mut Pvoid, *mut Pvoid) -> Status;
+pub(in crate::dxgk) type GetTopologyFn =
+    unsafe extern "system" fn(Pvoid, *mut Pvoid, *mut Pvoid) -> Status;
 type AcqSetFn = unsafe extern "system" fn(Pvoid, u32, *mut Pvoid, *mut Pvoid) -> Status;
 type RelSetFn = unsafe extern "system" fn(Pvoid, Pvoid) -> Status;
 type AssignSetFn = unsafe extern "system" fn(Pvoid, u32, Pvoid) -> Status;
-type FirstPathFn = unsafe extern "system" fn(Pvoid, *mut *const u8) -> Status;
-type NextPathFn = unsafe extern "system" fn(Pvoid, *const u8, *mut *const u8) -> Status;
-type RelPathFn = unsafe extern "system" fn(Pvoid, *const u8) -> Status;
+pub(in crate::dxgk) type FirstPathFn = unsafe extern "system" fn(Pvoid, *mut *const u8) -> Status;
+pub(in crate::dxgk) type NextPathFn =
+    unsafe extern "system" fn(Pvoid, *const u8, *mut *const u8) -> Status;
+pub(in crate::dxgk) type RelPathFn = unsafe extern "system" fn(Pvoid, *const u8) -> Status;
 type PinnedFn = unsafe extern "system" fn(Pvoid, *mut *const u8) -> Status;
 type RelModeFn = unsafe extern "system" fn(Pvoid, *const u8) -> Status;
 type NewModeFn = unsafe extern "system" fn(Pvoid, *mut *mut u8) -> Status;
 type AddModeFn = unsafe extern "system" fn(Pvoid, *const u8) -> Status;
 
 /// Reads vtable slot `idx` (pointer-sized entries, slot 0 at the struct start) of an interface table.
-unsafe fn slot<T: Copy>(iface: Pvoid, idx: usize) -> T {
+pub(in crate::dxgk) unsafe fn slot<T: Copy>(iface: Pvoid, idx: usize) -> T {
     unsafe { core::mem::transmute_copy(&*iface.cast::<usize>().add(idx)) }
 }
 
@@ -146,7 +148,10 @@ unsafe fn add_monitor_target_modes(
     added
 }
 
-unsafe fn vidpn_interface(ctx: &WddmAdapterContext, h_vidpn: Pvoid) -> Result<Pvoid, Status> {
+pub(in crate::dxgk) unsafe fn vidpn_interface(
+    ctx: &WddmAdapterContext,
+    h_vidpn: Pvoid,
+) -> Result<Pvoid, Status> {
     let q = ctx.dxgk_interface.dxgk_cb_query_vid_pn_interface;
     if q.is_null() {
         return Err(NtStatus::INVALID_PARAMETER.raw());
@@ -175,9 +180,63 @@ pub unsafe extern "system" fn is_supported_vidpn(_ctx: Pvoid, args: Pvoid) -> St
 }
 
 /// `DxgkDdiRecommendFunctionalVidPn`: let dxgkrnl build the topology and ask `EnumVidPnCofuncModality`.
-pub unsafe extern "system" fn recommend_functional_vidpn(_ctx: Pvoid, _args: Pvoid) -> Status {
-    klog::record(b"KdRecFn", 0, 0, 0, 0);
+///
+/// Wiring (P-GLM-8): the decision is taken from `vidpn_model`
+/// (`child_policy_always_connected` + `topology_support`) and logged;
+/// the returned status is unchanged because the
+/// `DXGKARG_RECOMMENDFUNCTIONALVIDPN` handle layout is UNVERIFIED in
+/// the permitted offline sources, so no handle is written here.
+pub unsafe extern "system" fn recommend_functional_vidpn(ctx: Pvoid, _args: Pvoid) -> Status {
+    let interface_present = if ctx.is_null() {
+        false
+    } else {
+        let ctx_ref = unsafe { &*ctx.cast::<WddmAdapterContext>() };
+        !ctx_ref
+            .dxgk_interface
+            .dxgk_cb_query_vid_pn_interface
+            .is_null()
+    };
+    let always_connected = nv_win_core::gpu::display::vidpn_model::child_policy_always_connected();
+    let verdict = nv_win_core::gpu::display::vidpn_model::topology_support(
+        interface_present,
+        0,
+        nv_win_core::gpu::display::vidpn_model::SOURCE_ID_0,
+        nv_win_core::gpu::display::vidpn_model::TARGET_ID_0,
+    );
+    let code: u64 = match verdict {
+        Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::Supported) => 1,
+        Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::InvalidTopology) => 2,
+        Err(_) => 3,
+    };
+    klog::record(
+        b"KdRecFn",
+        u64::from(code),
+        u64::from(always_connected),
+        u64::from(interface_present),
+        0,
+    );
     STATUS_NO_RECOMMENDED_FUNCTIONAL_VIDPN
+}
+
+/// Preferred mode from the validated GSP-cached EDID block 0, parsed by
+/// `edid.rs` (`parse_base_block` + `preferred_dtd`). `#[inline(never)]`
+/// keeps the `BaseBlock` value inside this helper frame. Returns
+/// `(width, height)` of the preferred DTD, or `None` when the GSP cache
+/// is absent/invalid (the synthetic fallback is deliberately not used
+/// here: stub-fix 3 applies only with a real monitor mode set).
+#[inline(never)]
+pub(in crate::dxgk) fn gsp_edid_preferred_mode(ctx: &WddmAdapterContext) -> Option<(u32, u32)> {
+    let gsp = ctx.gsp_session;
+    if gsp.is_null() {
+        return None;
+    }
+    let session = unsafe { &*gsp };
+    if !session.edid_valid {
+        return None;
+    }
+    let base = nv_win_core::gpu::display::edid::parse_base_block(&session.edid).ok()?;
+    let dtd = nv_win_core::gpu::display::edid::preferred_dtd(&base)?;
+    Some((dtd.hactive, dtd.vactive))
 }
 
 /// `DxgkDdiRecommendMonitorModes`: offers 1920x1080@60 as the preferred (driver-originated) monitor mode.
@@ -329,15 +388,19 @@ pub unsafe extern "system" fn enum_vidpn_cofunc_modality(ctx: Pvoid, args: Pvoid
     let mut h_topo: Pvoid = ptr::null_mut();
     let mut topo_if: Pvoid = ptr::null_mut();
     let st = unsafe { get_topology(h_vidpn, &mut h_topo, &mut topo_if) };
-    if st < 0 || topo_if.is_null() {
+    if st < 0 {
         return st;
+    }
+    // Fix (4) per VIDPN_STUB_FIXES: a null topology/interface after a
+    // successful call is an error, never a silent empty success.
+    if h_topo.is_null() || topo_if.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
     }
     let first: FirstPathFn = unsafe { slot(topo_if, 5) };
     let next: NextPathFn = unsafe { slot(topo_if, 6) };
     let release: RelPathFn = unsafe { slot(topo_if, 8) };
     let mut path: *const u8 = ptr::null();
     let mut st = unsafe { first(h_topo, &mut path) };
-    let mut n = 0u64;
     while st >= 0 && !path.is_null() {
         let (src, tgt) = unsafe {
             (
@@ -346,7 +409,13 @@ pub unsafe extern "system" fn enum_vidpn_cofunc_modality(ctx: Pvoid, args: Pvoid
             )
         };
         let s = unsafe { populate_set(ctx, h_vidpn, vp_if, src, false) };
-        let t = unsafe { populate_set(ctx, h_vidpn, vp_if, tgt, true) };
+        // Fix (4): do not attempt the target set after a source failure;
+        // return the first failure after releasing the live path.
+        let t = if s < 0 {
+            NtStatus::SUCCESS.raw() // target not attempted
+        } else {
+            unsafe { populate_set(ctx, h_vidpn, vp_if, tgt, true) }
+        };
         klog::record(
             b"KdEnum",
             u64::from(src),
@@ -354,15 +423,33 @@ pub unsafe extern "system" fn enum_vidpn_cofunc_modality(ctx: Pvoid, args: Pvoid
             s as u32 as u64,
             t as u32 as u64,
         );
-        n += 1;
+        if s < 0 || t < 0 {
+            let (status, stage) = if s < 0 { (s, 1) } else { (t, 2) };
+            unsafe { release(h_topo, path) };
+            klog::record(
+                b"KdEnRet",
+                stage,
+                status as u32 as u64,
+                u64::from(src),
+                u64::from(tgt),
+            );
+            unsafe { klog::flush_to_file() };
+            return status;
+        }
         let mut nx: *const u8 = ptr::null();
         st = unsafe { next(h_topo, path, &mut nx) };
         unsafe { release(h_topo, path) };
         path = nx;
     }
+    if st < 0 {
+        klog::record(b"KdEnRet", 3, st as u32 as u64, 0, 0);
+    }
     unsafe { klog::flush_to_file() };
-    let _ = n;
-    NtStatus::SUCCESS.raw()
+    if st < 0 {
+        st
+    } else {
+        NtStatus::SUCCESS.raw()
+    }
 }
 
 /// `DxgkDdiCommitVidPn`: single fixed mode, nothing to program (the firmware modeset is inherited).

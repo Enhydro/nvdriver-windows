@@ -2168,16 +2168,22 @@ unsafe extern "system" fn dxgk_ddi_query_child_relations(
     for b in buf.iter_mut() {
         *b = core::hint::black_box(0);
     }
-    // Entry 0: TypeVideoOutput (1), DisplayPortExternal (10), MOA_NONE (1),
-    // HpdAwarenessPolled (3), AcpiUid = 0, ChildUid = 0x100.
+    // Entry 0 (answers decided by `child_model`/`vidpn_model`, serialized here):
+    // TypeVideoOutput (1), DisplayPortExternal (10), MOA_NONE (1),
+    // HpdAwarenessAlwaysConnected (1), AcpiUid = 0, ChildUid = child_uid(0).
+    // Fix (4) per VIDPN_STUB_FIXES: the serialized value was always
+    // AlwaysConnected; the stale "Polled (3)" comment is corrected.
+    let child_uid = nv_win_core::gpu::display::child_model::child_uid(0);
     buf[0x00..0x04].copy_from_slice(&1u32.to_le_bytes()); // ChildDeviceType = TypeVideoOutput
     buf[0x04..0x08].copy_from_slice(&10u32.to_le_bytes()); // InterfaceTechnology = DisplayPortExternal
     buf[0x08..0x0c].copy_from_slice(&1u32.to_le_bytes()); // MonitorOrientationAwareness = D3DKMDT_MOA_NONE
     buf[0x0c] = 0; // SupportsSdtvModes = FALSE
     buf[0x10..0x14].copy_from_slice(&1u32.to_le_bytes()); // HpdAwareness = HpdAwarenessAlwaysConnected (1): dxgkrnl never polls child status
     buf[0x14..0x18].copy_from_slice(&0u32.to_le_bytes()); // AcpiUid = 0
-    buf[0x18..0x1c].copy_from_slice(&0x100u32.to_le_bytes()); // ChildUid = 0x100
+    buf[0x18..0x1c].copy_from_slice(&child_uid.to_le_bytes()); // ChildUid = child_model::child_uid(0)
     klog::record(b"ChildRel", u64::from(child_relations_size), 0, 0, 0);
+    let _policy = nv_win_core::gpu::display::vidpn_model::child_policy_always_connected();
+    klog::record(b"KdHpd", u64::from(child_uid), 1, 10, 0);
     NtStatus::SUCCESS.raw()
 }
 
@@ -2192,14 +2198,17 @@ unsafe extern "system" fn dxgk_ddi_query_child_status(
     }
     let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
     let uid = unsafe { (*child_status).child_uid };
-    // The single DisplayPort child (uid 0x100) is reported connected (Ampere heads are not modelled in
-    // `ctx.display`; the GSP-RM display probe found the output connected).
-    let connected = uid == 0x100
+    // Connection answer decided by `child_model::answer_status`. The query
+    // itself is the poll (AlwaysConnected children are assumed present, so
+    // the answer is Connected/Disconnected from presence, never UnknownYet).
+    let present = uid == nv_win_core::gpu::display::child_model::child_uid(0)
         || ctx
             .display
             .heads
             .iter()
             .any(|h| h.target_uid == uid && h.connected);
+    let answer = nv_win_core::gpu::display::child_model::answer_status(true, present);
+    let connected = answer == nv_win_core::gpu::display::child_model::ConnectAnswer::Connected;
     unsafe { (*child_status).value = u8::from(connected) };
     klog::record(b"ChildStat", u64::from(uid), u64::from(connected), 0, 0);
     NtStatus::SUCCESS.raw()
@@ -2212,6 +2221,9 @@ unsafe extern "system" fn dxgk_ddi_query_device_descriptor(
 ) -> NtStatusRaw {
     // `STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA`: tells dxgkrnl the EDID has no block at this offset (it asks
     // for extension blocks after block 0 and treats any other failure as an unusable monitor).
+    // UNVERIFIED: the numeric value 0xC0262507 is from memory of ntstatus.h (see
+    // docs/MONITOR_DISCOVERY_REA.md); no WDK ntstatus.h is available in the
+    // permitted offline sources, so the existing constant is kept unchanged.
     const STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA: NtStatusRaw = 0xC026_2507_u32 as NtStatusRaw;
     if miniport_device_context.is_null() || descriptor.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
@@ -2227,22 +2239,67 @@ unsafe extern "system" fn dxgk_ddi_query_device_descriptor(
             desc.descriptor_length as usize,
         )
     };
-    let status = if desc.descriptor_offset as usize >= ctx.display.edid_block0.len() {
-        STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA
-    } else {
-        out.fill(0);
-        let off = desc.descriptor_offset as usize;
-        let gsp = ctx.gsp_session;
-        if !gsp.is_null() && unsafe { (*gsp).edid_valid } {
-            // Real monitor EDID from the GSP-RM display probe.
-            let src = unsafe { &(*gsp).edid };
-            let n = out.len().min(src.len() - off);
-            out[..n].copy_from_slice(&src[off..off + n]);
-            NtStatus::SUCCESS.raw()
+    // Slice decision by `child_model::query_descriptor` over the validated
+    // extent; bytes come from the GSP cache when it validates, else the
+    // synthetic fallback block (both are single 128-byte blocks today).
+    let off = desc.descriptor_offset as usize;
+    let gsp = ctx.gsp_session;
+    let gsp_src: Option<&[u8; 128]> = if !gsp.is_null() && unsafe { (*gsp).edid_valid } {
+        let src = unsafe { &(*gsp).edid };
+        if nv_win_core::gpu::display::dcb::validate_edid_block(src) {
+            Some(src)
         } else {
-            match ctx.display.read_edid(off, out) {
-                Ok(_) => NtStatus::SUCCESS.raw(),
-                Err(e) => NtStatus::from_nv_status(e).raw(),
+            None
+        }
+    } else {
+        None
+    };
+    let fallback_valid =
+        nv_win_core::gpu::display::dcb::validate_edid_block(&ctx.display.edid_block0);
+    let (src, validated_blocks): (&[u8], u8) = match gsp_src {
+        Some(src) => (src.as_slice(), 1),
+        None if fallback_valid => (ctx.display.edid_block0.as_slice(), 1),
+        None => (&[], 0),
+    };
+    let connected = _child_uid == nv_win_core::gpu::display::child_model::child_uid(0)
+        || ctx
+            .display
+            .heads
+            .iter()
+            .any(|h| h.target_uid == _child_uid && h.connected);
+    let status = match nv_win_core::gpu::display::child_model::query_descriptor(
+        validated_blocks,
+        connected,
+        off,
+        desc.descriptor_length as usize,
+    ) {
+        Ok(slice) => {
+            out.fill(0);
+            let copied = match src.get(off..off + slice.copy_len) {
+                Some(bytes) => bytes,
+                None => &[],
+            };
+            if let Some(dst) = out.get_mut(..copied.len()) {
+                dst.copy_from_slice(copied);
+            }
+            let _ = slice.block_index;
+            let _ = slice.block_offset;
+            NtStatus::SUCCESS.raw()
+        }
+        Err(nv_win_core::gpu::display::child_model::ChildError::DescriptorExhausted) => {
+            STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA
+        }
+        Err(_) => {
+            // No validated EDID source (or not connected): preserve the
+            // previous fallback serving for in-range offsets.
+            if validated_blocks == 0 && off < ctx.display.edid_block0.len() {
+                out.fill(0);
+                match ctx.display.read_edid(off, out) {
+                    Ok(_) => NtStatus::SUCCESS.raw(),
+                    Err(e) => NtStatus::from_nv_status(e).raw(),
+                }
+            } else {
+                STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA
             }
         }
     };
@@ -2268,8 +2325,81 @@ unsafe extern "system" fn dxgk_ddi_is_supported_vid_pn(
     miniport_device_context: Pvoid,
     args: *mut DxgkArgIsSupportedVidPn,
 ) -> NtStatusRaw {
+    // Fix (1/5) per VIDPN_STUB_FIXES, wired through `vidpn_model`:
+    // null desired VidPn and empty topology are supported; the single
+    // 0 -> 0x100 path is supported; anything else is InvalidTopology
+    // (0xC01E0300, documented in VIDPN_STUB_FIXES.md). The display-only
+    // entry point (`kmdod::vidpn::is_supported_vidpn`) is unchanged.
+    const INVALID_TOPOLOGY: NtStatusRaw = 0xC01E_0300_u32 as NtStatusRaw;
     klog::record(b"IsSupVPn", 0, 0, 0, 0);
-    unsafe { kmdod::vidpn::is_supported_vidpn(miniport_device_context, args.cast()) }
+    if args.is_null() || miniport_device_context.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    let arg = unsafe { &mut *args };
+    let h_vid_pn = arg.h_desired_vid_pn;
+    arg.is_vid_pn_supported = u8::from(h_vid_pn.is_null());
+    if h_vid_pn.is_null() {
+        return NtStatus::SUCCESS.raw();
+    }
+    let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
+    let vp_if = match unsafe { kmdod::vidpn::vidpn_interface(ctx, h_vid_pn) } {
+        Ok(iface) => iface,
+        Err(st) => return st,
+    };
+    let get_topology: kmdod::vidpn::GetTopologyFn = unsafe { kmdod::vidpn::slot(vp_if, 1) };
+    let mut topology: Pvoid = core::ptr::null_mut();
+    let mut iface: Pvoid = core::ptr::null_mut();
+    let st = unsafe { get_topology(h_vid_pn, &mut topology, &mut iface) };
+    if st < 0 {
+        return st;
+    }
+    if topology.is_null() || iface.is_null() {
+        return INVALID_TOPOLOGY;
+    }
+    let first: kmdod::vidpn::FirstPathFn = unsafe { kmdod::vidpn::slot(iface, 5) };
+    let next: kmdod::vidpn::NextPathFn = unsafe { kmdod::vidpn::slot(iface, 6) };
+    let release: kmdod::vidpn::RelPathFn = unsafe { kmdod::vidpn::slot(iface, 8) };
+    let mut path: *const u8 = core::ptr::null();
+    let st = unsafe { first(topology, &mut path) };
+    if st < 0 {
+        return st;
+    }
+    if path.is_null() {
+        arg.is_vid_pn_supported = 1;
+        return NtStatus::SUCCESS.raw();
+    }
+    let src = unsafe { core::ptr::read_unaligned(path.cast::<u32>()) };
+    let tgt = unsafe { core::ptr::read_unaligned(path.add(4).cast::<u32>()) };
+    let mut second: *const u8 = core::ptr::null();
+    let st_next = unsafe { next(topology, path, &mut second) };
+    unsafe { release(topology, path) };
+    if st_next < 0 {
+        return st_next;
+    }
+    let extra = !second.is_null();
+    if extra {
+        unsafe { release(topology, second) };
+    }
+    let path_count = if extra { 2usize } else { 1usize };
+    let verdict =
+        nv_win_core::gpu::display::vidpn_model::topology_support(true, path_count, src, tgt);
+    let supported = matches!(
+        verdict,
+        Ok(nv_win_core::gpu::display::vidpn_model::TopologyVerdict::Supported)
+    );
+    arg.is_vid_pn_supported = u8::from(supported);
+    if supported {
+        NtStatus::SUCCESS.raw()
+    } else {
+        klog::record(
+            b"KdSupChk",
+            u64::from(src),
+            u64::from(tgt),
+            u64::from(extra),
+            INVALID_TOPOLOGY as u32 as u64,
+        );
+        INVALID_TOPOLOGY
+    }
 }
 
 unsafe extern "system" fn dxgk_ddi_recommend_monitor_modes(
@@ -2277,6 +2407,19 @@ unsafe extern "system" fn dxgk_ddi_recommend_monitor_modes(
     args: Pvoid,
 ) -> NtStatusRaw {
     klog::record(b"RecMonM", 0, 0, 0, 0);
+    if miniport_device_context.is_null() || args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // Fix (3) per VIDPN_STUB_FIXES, gated on real EDID evidence: when the
+    // GSP-cached EDID yields a preferred DTD through `edid.rs`, the
+    // OS-provided monitor mode set already carries a cofunctional mode,
+    // so add zero supplemental modes (KdNoMon). Without valid GSP EDID
+    // the synthetic supplemental mode path below is preserved.
+    let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
+    if let Some((width, height)) = kmdod::vidpn::gsp_edid_preferred_mode(ctx) {
+        klog::record(b"KdNoMon", u64::from(width), u64::from(height), 0, 0);
+        return NtStatus::SUCCESS.raw();
+    }
     unsafe { kmdod::vidpn::recommend_monitor_modes(miniport_device_context, args) }
 }
 
@@ -5341,7 +5484,18 @@ unsafe extern "system" fn dxgk_ddi_query_vid_pn_hw_capability(
     _adapter: Pvoid,
     _args: Pvoid,
 ) -> NtStatusRaw {
-    klog::record(b"VidPnHW", 0, 0, 0, 0);
+    // Flip-capability answers decided by `present_model::query_hw_caps`.
+    // UNVERIFIED: the `DXGKARG_QUERYVIDPNHWCAPABILITY` argument layout is
+    // not measured in the permitted offline sources, so no capability
+    // fields are written yet; the model values are logged for the VM run.
+    let caps = nv_win_core::gpu::display::present_model::query_hw_caps();
+    klog::record(
+        b"VidPnHW",
+        u64::from(caps.max_planes),
+        u64::from(caps.supports_mpo3),
+        u64::from(caps.max_queued_flips),
+        u64::from(caps.supports_overlay),
+    );
     NtStatus::SUCCESS.raw()
 }
 
