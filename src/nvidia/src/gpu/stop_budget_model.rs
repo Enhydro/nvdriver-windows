@@ -262,4 +262,275 @@ mod tests {
         assert_eq!(StopPhase::GspStop.id(), 3);
         assert_eq!(StopPhase::Cleanup.id(), 4);
     }
+
+    // ---- Full stop/remove/unload sequence (P-Ember-B4 ticket 1) ----
+    //
+    // The lifecycle model has no RemoveDevice/DriverUnload events (and
+    // its consumer in kmdod/present_gate.rs is KMD-lead owned, so this
+    // ticket does not add states): RemoveDevice reuses the exact
+    // StopBudget phase sequence simulated below, and DriverUnload is
+    // terminal bookkeeping after Stopped/Removed. The executor mirrors
+    // the kernel flow in dxgk.rs StopDevice/RemoveDevice: phase 0 always
+    // runs, phase 1 is the bounded join, phases 2/3 run only under
+    // `decision_before` with their in-flight RPC waits clamped to the
+    // budget deadline (rpc_deadline), phase 4 runs iff the poller is
+    // confirmed stopped. Freed/unmapped flags mirror the kernel frees.
+
+    use crate::gpu::power_lifecycle_model::{
+        subsystem, transition, LifecycleError, LifecycleEvent, LifecycleState, LifecycleStep,
+        DRAIN_TIMEOUT_MS,
+    };
+
+    struct SimOutcome {
+        executed: [bool; 5],
+        poller_stopped: bool,
+        channel_freed: bool,
+        gsp_stopped_ran: bool,
+        bar_unmapped: bool,
+        final_tick_ms: u64,
+        first_blown: Option<StopPhase>,
+    }
+
+    fn simulate(
+        vsync_ms: u64,
+        join_ms: u64,
+        poller_wedged: bool,
+        channel_ms: u64,
+        gsp_ms: u64,
+    ) -> SimOutcome {
+        let mut budget = StopBudget::with_default_budget(0);
+        let mut tick: u64 = 0;
+        let mut executed = [false; 5];
+        // Phase 0: vsync stop always runs (unclampable residual, no
+        // bounded KeFlushQueuedDpcs variant exists).
+        tick += vsync_ms;
+        executed[0] = true;
+        // Phase 1: bounded poller join.
+        executed[1] = true;
+        let poller_stopped = if poller_wedged {
+            tick += POLLER_JOIN_TIMEOUT_MS;
+            false
+        } else {
+            tick += join_ms;
+            true
+        };
+        budget.set_poller_stopped(poller_stopped);
+        // Phases 2/3: gated, in-flight waits clamped to remaining budget.
+        let run_clamped = |budget: &mut StopBudget,
+                           phase: StopPhase,
+                           scripted_ms: u64,
+                           tick: &mut u64,
+                           executed: &mut [bool; 5]|
+         -> bool {
+            if budget.decision_before(phase, *tick) == StopDecision::Proceed {
+                let remaining = budget.remaining_ms(*tick);
+                *tick += scripted_ms.min(remaining);
+                executed[phase.id() as usize] = true;
+                true
+            } else {
+                false
+            }
+        };
+        // Kernel early-returns on poller timeout before any phase-2/3 work.
+        let channel_freed = poller_stopped
+            && run_clamped(
+                &mut budget,
+                StopPhase::ChannelTeardown,
+                channel_ms,
+                &mut tick,
+                &mut executed,
+            );
+        let gsp_stopped_ran = poller_stopped
+            && run_clamped(
+                &mut budget,
+                StopPhase::GspStop,
+                gsp_ms,
+                &mut tick,
+                &mut executed,
+            );
+        // Phase 4: cleanup iff poller confirmed stopped (never frees or
+        // unmaps anything a live poller/GSP may still touch).
+        let bar_unmapped =
+            budget.decision_before(StopPhase::Cleanup, tick) == StopDecision::Proceed;
+        if bar_unmapped {
+            executed[4] = true;
+        }
+        SimOutcome {
+            executed,
+            poller_stopped,
+            channel_freed,
+            gsp_stopped_ran,
+            bar_unmapped,
+            final_tick_ms: tick,
+            first_blown: budget.first_blown_phase(),
+        }
+    }
+
+    fn assert_unwind_invariants(out: &SimOutcome) {
+        // Nothing is freed/unmapped while the poller may still run.
+        if !out.poller_stopped {
+            assert!(!out.channel_freed && !out.gsp_stopped_ran && !out.bar_unmapped);
+            assert!(!out.executed[4]);
+        }
+        if out.bar_unmapped {
+            assert!(out.poller_stopped);
+        }
+        // Execution order is a subsequence of phase order.
+        let order = [0usize, 1, 2, 3, 4];
+        let mut last_seen: Option<usize> = None;
+        for &i in &order {
+            if out.executed[i] {
+                if let Some(prev) = last_seen {
+                    assert!(i > prev);
+                }
+                last_seen = Some(i);
+            }
+        }
+        // After the first budget skip, no later RPC phase executes.
+        if out.executed[3] {
+            assert!(out.executed[2] || out.first_blown != Some(StopPhase::ChannelTeardown));
+        }
+    }
+
+    #[test]
+    fn full_sequence_healthy_stop_is_bounded_and_ordered() {
+        let out = simulate(1, 1, false, 10, 10);
+        assert_eq!(out.executed, [true, true, true, true, true]);
+        assert!(out.channel_freed && out.gsp_stopped_ran && out.bar_unmapped);
+        assert_eq!(out.final_tick_ms, 22);
+        assert_eq!(out.first_blown, None);
+        assert_unwind_invariants(&out);
+    }
+
+    #[test]
+    fn channel_wedge_clamps_to_budget_then_skips_gsp_stop() {
+        // Wedged channel teardown (scripted 60 s of RPC timeouts) is
+        // clamped by the rpc deadline to the remaining budget; GSP stop
+        // is then skipped (DMA stays pinned) and cleanup still runs.
+        let out = simulate(1, 1, false, 60_000, 10);
+        assert_eq!(out.executed, [true, true, true, false, true]);
+        assert_eq!(out.final_tick_ms, STOP_BUDGET_MS);
+        assert_eq!(out.first_blown, Some(StopPhase::GspStop));
+        assert!(out.channel_freed && !out.gsp_stopped_ran && out.bar_unmapped);
+        assert_unwind_invariants(&out);
+    }
+
+    #[test]
+    fn gsp_wedge_clamps_and_cleanup_still_unmaps() {
+        let out = simulate(1, 1, false, 10, 60_000);
+        assert_eq!(out.executed, [true, true, true, true, true]);
+        assert_eq!(out.final_tick_ms, STOP_BUDGET_MS);
+        assert!(out.bar_unmapped);
+        assert_unwind_invariants(&out);
+    }
+
+    #[test]
+    fn poller_wedge_skips_everything_after_join() {
+        let out = simulate(1, 0, true, 10, 10);
+        assert_eq!(out.executed, [true, true, false, false, false]);
+        assert_eq!(out.final_tick_ms, 1 + POLLER_JOIN_TIMEOUT_MS);
+        assert_eq!(out.first_blown, Some(StopPhase::Cleanup));
+        assert_unwind_invariants(&out);
+    }
+
+    #[test]
+    fn vsync_overrun_skips_rpc_phases_but_cleanup_runs() {
+        // Phase 0 has no bounded variant: a 10 s overrun blows the budget
+        // before phase 2, yet the bounded join still runs and cleanup
+        // (poller stopped) still unmaps. Total = vsync + join (residual).
+        let out = simulate(10_000, 1, false, 10, 10);
+        assert_eq!(out.executed, [true, true, false, false, true]);
+        assert_eq!(out.final_tick_ms, 10_001);
+        assert_eq!(out.first_blown, Some(StopPhase::ChannelTeardown));
+        assert!(out.bar_unmapped);
+        assert_unwind_invariants(&out);
+    }
+
+    #[test]
+    fn lifecycle_full_chain_stop_order_and_bounds() {
+        use LifecycleStep as S;
+        // Bring-up: Uninitialized -> Starting -> RunningD0.
+        let (s1, bring) =
+            transition(LifecycleState::Uninitialized, LifecycleEvent::StartDevice).unwrap();
+        assert_eq!(s1, LifecycleState::Starting);
+        let bring_steps = bring.steps;
+        assert_eq!(
+            &bring_steps[..bring.len],
+            &[
+                Some(S::MapPciBars),
+                Some(S::EnableInterrupts),
+                Some(S::BootGspRm),
+                Some(S::InitVidMm),
+                Some(S::InitFences),
+                Some(S::InitChannels),
+                Some(S::InitVidSch),
+                Some(S::InitDisplayEvo),
+            ][..]
+        );
+        let (s2, _) = transition(s1, LifecycleEvent::StartComplete).unwrap();
+        assert_eq!(s2, LifecycleState::RunningD0);
+        assert!(crate::gpu::power_lifecycle_model::submissions_allowed(s2));
+        // D3 suspend/resume round-trip stays bounded by DRAIN_TIMEOUT_MS.
+        let (s3, d3plan) = transition(s2, LifecycleEvent::SetPowerD3).unwrap();
+        assert_eq!(s3, LifecycleState::TransitioningD3);
+        assert!(d3plan.steps[..d3plan.len].contains(&Some(S::DrainFences {
+            timeout_ms: DRAIN_TIMEOUT_MS
+        })));
+        let (s4, _) = transition(s3, LifecycleEvent::PowerComplete).unwrap();
+        assert_eq!(s4, LifecycleState::SleepingD3);
+        assert!(!crate::gpu::power_lifecycle_model::submissions_allowed(s4));
+        // Stop from D3: quiesce (bounded drain) then strict reverse teardown.
+        let (s5, stop) = transition(s4, LifecycleEvent::StopDevice).unwrap();
+        assert_eq!(s5, LifecycleState::Stopping);
+        assert!(!crate::gpu::power_lifecycle_model::submissions_allowed(s5));
+        let expected: [S; 11] = [
+            S::QuiesceSubmissions,
+            S::DrainFences {
+                timeout_ms: DRAIN_TIMEOUT_MS,
+            },
+            S::ForcePreempt,
+            S::AbandonFences,
+            S::TeardownDisplay,
+            S::TeardownChannels,
+            S::TeardownVidMm,
+            S::TeardownGspRm,
+            S::DisableInterrupts,
+            S::UnmapBars,
+            S::NotifyOsStopped,
+        ];
+        assert_eq!(stop.len, expected.len());
+        for (i, &want) in expected.iter().enumerate() {
+            assert_eq!(stop.steps[i], Some(want), "stop step {i}");
+        }
+        assert_eq!(DRAIN_TIMEOUT_MS, 5_000);
+        // Teardown subsystem order is the exact reverse of bring-up's.
+        let teardown_tags: [u8; 6] = [5, 4, 3, 2, 1, 1];
+        for (i, &tag) in teardown_tags.iter().enumerate() {
+            assert_eq!(subsystem(expected[4 + i]), tag, "teardown tag {i}");
+        }
+        // Stop completes; already-stopped is terminal for stop/remove events.
+        let (s6, _) = transition(s5, LifecycleEvent::StopComplete).unwrap();
+        assert_eq!(s6, LifecycleState::Stopped);
+        assert_eq!(
+            transition(s6, LifecycleEvent::StopDevice),
+            Err(LifecycleError::BadTransition)
+        );
+        assert_eq!(
+            transition(s6, LifecycleEvent::SurpriseRemoval),
+            Err(LifecycleError::BadTransition)
+        );
+        // Stop during TDR reset is a legal arm with the same bounded plan.
+        let (t1, _) = transition(LifecycleState::RunningD0, LifecycleEvent::TdrReset).unwrap();
+        assert_eq!(t1, LifecycleState::TdrResetting);
+        let (t2, tdr_stop) = transition(t1, LifecycleEvent::StopDevice).unwrap();
+        assert_eq!(t2, LifecycleState::Stopping);
+        assert_eq!(tdr_stop.len, expected.len());
+        // Remove-without-stop shape: surprise removal touches no GPU.
+        let (r1, rplan) =
+            transition(LifecycleState::RunningD0, LifecycleEvent::SurpriseRemoval).unwrap();
+        assert_eq!(r1, LifecycleState::SurpriseRemoved);
+        for step in rplan.steps[..rplan.len].iter().flatten() {
+            assert!(!step.requires_gpu(), "surprise step must not require GPU");
+        }
+    }
 }
