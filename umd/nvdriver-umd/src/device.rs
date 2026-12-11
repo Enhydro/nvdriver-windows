@@ -1,12 +1,18 @@
 use crate::abi::*;
+use crate::logic::{self, FormatQuery, MsaaQuery};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-const DXGI_FORMAT_R8G8B8A8_UNORM: u32 = 28;
-const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87;
-const FORMAT_SUPPORT_TEXTURE2D: u32 = 0x20;
-const FORMAT_SUPPORT_SHADER_SAMPLE: u32 = 0x200;
-const FORMAT_SUPPORT_RENDER_TARGET: u32 = 0x4000;
-const FORMAT_SUPPORT_BLENDABLE: u32 = 0x8000;
+macro_rules! calc_bytes {
+    ($fn_name:ident, $bytes:path) => {
+        pub(crate) unsafe extern "system" fn $fn_name(
+            _device: HDevice,
+            _args: *const core::ffi::c_void,
+        ) -> usize {
+            let _ = (_device, _args);
+            $bytes()
+        }
+    };
+}
 
 unsafe extern "system" fn ddi_stub() -> usize {
     0
@@ -183,7 +189,37 @@ fn make_device_functions() -> D3D11DdiDeviceFuncs {
     functions.pfnCheckFormatSupport = check_format_support as *const () as DdiFn;
     functions.pfnCheckMultisampleQualityLevels =
         check_multisample_quality_levels as *const () as DdiFn;
+    functions.pfnCheckCounterInfo = check_counter_info as *const () as DdiFn;
+    functions.pfnCheckCounter = check_counter as *const () as DdiFn;
     functions.pfnDestroyDevice = destroy_device as *const () as DdiFn;
+    functions.pfnCalcPrivateResourceSize = calc_private_resource_size as *const () as DdiFn;
+    functions.pfnCalcPrivateOpenedResourceSize =
+        calc_private_opened_resource_size as *const () as DdiFn;
+    functions.pfnCalcPrivateShaderResourceViewSize =
+        calc_private_shader_resource_view_size as *const () as DdiFn;
+    functions.pfnCalcPrivateRenderTargetViewSize =
+        calc_private_render_target_view_size as *const () as DdiFn;
+    functions.pfnCalcPrivateDepthStencilViewSize =
+        calc_private_depth_stencil_view_size as *const () as DdiFn;
+    functions.pfnCalcPrivateElementLayoutSize =
+        calc_private_element_layout_size as *const () as DdiFn;
+    functions.pfnCalcPrivateBlendStateSize = calc_private_blend_state_size as *const () as DdiFn;
+    functions.pfnCalcPrivateDepthStencilStateSize =
+        calc_private_depth_stencil_state_size as *const () as DdiFn;
+    functions.pfnCalcPrivateRasterizerStateSize =
+        calc_private_rasterizer_state_size as *const () as DdiFn;
+    functions.pfnCalcPrivateShaderSize = calc_private_shader_size as *const () as DdiFn;
+    functions.pfnCalcPrivateGeometryShaderWithStreamOutput =
+        calc_private_geometry_shader_with_stream_output as *const () as DdiFn;
+    functions.pfnCalcPrivateSamplerSize = calc_private_sampler_size as *const () as DdiFn;
+    functions.pfnCalcPrivateQuerySize = calc_private_query_size as *const () as DdiFn;
+    functions.pfnCalcPrivateDeferredContextSize =
+        calc_private_deferred_context_size as *const () as DdiFn;
+    functions.pfnCalcPrivateCommandListSize = calc_private_command_list_size as *const () as DdiFn;
+    functions.pfnCalcPrivateTessellationShaderSize =
+        calc_private_tessellation_shader_size as *const () as DdiFn;
+    functions.pfnCalcPrivateUnorderedAccessViewSize =
+        calc_private_unordered_access_view_size as *const () as DdiFn;
     for handler in [
         &mut functions.pfnResourceMap,
         &mut functions.pfnCreateResource,
@@ -201,7 +237,6 @@ fn make_device_functions() -> D3D11DdiDeviceFuncs {
         &mut functions.pfnCreateGeometryShaderWithStreamOutput,
         &mut functions.pfnCreateSampler,
         &mut functions.pfnCreateQuery,
-        &mut functions.pfnCheckCounter,
         &mut functions.pfnCreateHullShader,
         &mut functions.pfnCreateDomainShader,
         &mut functions.pfnCreateDeferredContext,
@@ -218,8 +253,65 @@ pub(crate) unsafe extern "system" fn calc_private_device_size(
     _adapter: HAdapter,
     _args: *const D3D10DdiArgCalcPrivateDeviceSize,
 ) -> usize {
-    0
+    logic::device_private_bytes()
 }
+
+calc_bytes!(calc_private_resource_size, logic::resource_private_bytes);
+calc_bytes!(
+    calc_private_opened_resource_size,
+    logic::opened_resource_private_bytes
+);
+calc_bytes!(
+    calc_private_shader_resource_view_size,
+    logic::shader_resource_view_private_bytes
+);
+calc_bytes!(
+    calc_private_render_target_view_size,
+    logic::render_target_view_private_bytes
+);
+calc_bytes!(
+    calc_private_depth_stencil_view_size,
+    logic::depth_stencil_view_private_bytes
+);
+calc_bytes!(
+    calc_private_element_layout_size,
+    logic::element_layout_private_bytes
+);
+calc_bytes!(
+    calc_private_blend_state_size,
+    logic::blend_state_private_bytes
+);
+calc_bytes!(
+    calc_private_depth_stencil_state_size,
+    logic::depth_stencil_state_private_bytes
+);
+calc_bytes!(
+    calc_private_rasterizer_state_size,
+    logic::rasterizer_state_private_bytes
+);
+calc_bytes!(calc_private_shader_size, logic::shader_private_bytes);
+calc_bytes!(
+    calc_private_geometry_shader_with_stream_output,
+    logic::geometry_shader_stream_out_private_bytes
+);
+calc_bytes!(calc_private_sampler_size, logic::sampler_private_bytes);
+calc_bytes!(calc_private_query_size, logic::query_private_bytes);
+calc_bytes!(
+    calc_private_deferred_context_size,
+    logic::deferred_context_private_bytes
+);
+calc_bytes!(
+    calc_private_command_list_size,
+    logic::command_list_private_bytes
+);
+calc_bytes!(
+    calc_private_tessellation_shader_size,
+    logic::tessellation_shader_private_bytes
+);
+calc_bytes!(
+    calc_private_unordered_access_view_size,
+    logic::unordered_access_view_private_bytes
+);
 
 pub(crate) unsafe extern "system" fn create_device(
     adapter: HAdapter,
@@ -254,6 +346,21 @@ pub(crate) unsafe extern "system" fn destroy_device(device: HDevice) {
     }));
 }
 
+pub(crate) unsafe extern "system" fn check_counter_info(
+    _device: HDevice,
+    info: *mut logic::CounterInfo,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+        if !info.is_null() {
+            info.write_unaligned(logic::counter_info());
+        }
+    }));
+}
+
+pub(crate) unsafe extern "system" fn check_counter(_device: HDevice) -> i32 {
+    logic::check_counter_hresult()
+}
+
 pub(crate) unsafe extern "system" fn check_format_support(
     _device: HDevice,
     format: u32,
@@ -261,19 +368,16 @@ pub(crate) unsafe extern "system" fn check_format_support(
 ) -> i32 {
     catch_unwind(AssertUnwindSafe(|| unsafe {
         if support.is_null() {
-            return E_FAIL;
+            return E_INVALIDARG;
         }
-        let value = match format {
-            DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM => {
-                FORMAT_SUPPORT_TEXTURE2D
-                    | FORMAT_SUPPORT_SHADER_SAMPLE
-                    | FORMAT_SUPPORT_RENDER_TARGET
-                    | FORMAT_SUPPORT_BLENDABLE
+        match logic::query_format(format) {
+            FormatQuery::Supported(caps) => {
+                support.write_unaligned(caps.mask);
+                S_OK
             }
-            _ => return DXGI_ERROR_UNSUPPORTED,
-        };
-        support.write_unaligned(value);
-        S_OK
+            FormatQuery::Unsupported => DXGI_ERROR_UNSUPPORTED,
+            FormatQuery::DoesNotExist => E_FAIL,
+        }
     }))
     .unwrap_or(E_FAIL)
 }
@@ -286,17 +390,18 @@ pub(crate) unsafe extern "system" fn check_multisample_quality_levels(
 ) -> i32 {
     catch_unwind(AssertUnwindSafe(|| unsafe {
         if quality_levels.is_null() {
-            return E_FAIL;
+            return E_INVALIDARG;
         }
-        if !matches!(
-            format,
-            DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM
-        ) {
-            quality_levels.write_unaligned(0);
-            return DXGI_ERROR_UNSUPPORTED;
+        match logic::multisample_quality_levels(format, sample_count) {
+            MsaaQuery::Levels(levels) => {
+                quality_levels.write_unaligned(levels);
+                S_OK
+            }
+            MsaaQuery::FormatDoesNotExist => {
+                quality_levels.write_unaligned(0);
+                E_INVALIDARG
+            }
         }
-        quality_levels.write_unaligned(u32::from(sample_count == 1));
-        S_OK
     }))
     .unwrap_or(E_FAIL)
 }

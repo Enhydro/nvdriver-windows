@@ -7,6 +7,7 @@
 //! not yet a usable renderer. The optional WARP delegation feature is the runtime experiment.
 
 pub mod abi;
+pub mod logic;
 // With `warp-delegate` on Windows the baseline adapter/device tables are bypassed by `OpenAdapter10_2`
 // (WARP's own tables are returned), so their items are intentionally unreferenced in that build.
 #[cfg_attr(all(windows, feature = "warp-delegate"), allow(dead_code))]
@@ -112,7 +113,11 @@ mod tests {
             Version: 0x000B000A,
             Flags: 0,
         };
-        assert_eq!(unsafe { calc(args.hAdapter, &calc_args) }, 0);
+        assert_eq!(
+            unsafe { calc(args.hAdapter, &calc_args) },
+            logic::device_private_bytes()
+        );
+        assert_eq!(logic::device_private_bytes() % 16, 0);
 
         let mut dev_funcs = core::mem::MaybeUninit::<abi::D3D11DdiDeviceFuncs>::uninit();
         let mut dxgi_funcs: [abi::DdiFn; 18] = [core::ptr::null(); 18];
@@ -142,16 +147,26 @@ mod tests {
         let device_table = unsafe { dev_funcs.assume_init() };
         assert!(device::all_device_slots_present(&device_table));
         assert!(dxgi_funcs.iter().all(|pointer| !pointer.is_null()));
-        for format in [28, 87] {
+        for format in [28, 87, 91] {
             assert_eq!(
                 unsafe { device::check_format_support(device_handle, format, &mut cap_out) },
                 abi::S_OK
             );
-            assert_ne!(cap_out, 0);
+            assert_ne!(cap_out & logic::FORMAT_TEXTURE2D, 0);
+            assert_ne!(cap_out & logic::FORMAT_RENDER_TARGET, 0);
+            assert_ne!(cap_out & logic::FORMAT_DISPLAY, 0);
         }
         assert_eq!(
-            unsafe { device::check_format_support(device_handle, 999, &mut cap_out) },
+            unsafe { device::check_format_support(device_handle, 2, &mut cap_out) },
             abi::DXGI_ERROR_UNSUPPORTED
+        );
+        assert_eq!(
+            unsafe { device::check_format_support(device_handle, 999, &mut cap_out) },
+            abi::E_FAIL
+        );
+        assert_eq!(
+            unsafe { device::calc_private_resource_size(device_handle, core::ptr::null()) },
+            logic::resource_private_bytes()
         );
         unsafe { device::destroy_device(device_handle) };
         unsafe { functions.pfnCloseAdapter.unwrap()(args.hAdapter) };
