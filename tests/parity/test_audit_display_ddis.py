@@ -104,7 +104,9 @@ class RealRepoScanTests(unittest.TestCase):
         callbacks = report["vsync_callbacks"]
         self.assertGreaterEqual(callbacks["notify_interrupt_call_count"], 1)
         self.assertGreaterEqual(callbacks["notify_dpc_call_count"], 1)
-        self.assertGreaterEqual(callbacks["vsync_timer_fallback_count"], 1)
+        # The full-WDDM path must not synthesize CRTC_VSYNC from a software
+        # timer (removed in e11ab8e); only the display-only DDI may keep one.
+        self.assertEqual(callbacks["vsync_timer_fallback_count"], 0)
 
         counts = report["occurrence_counts"]
         self.assertGreaterEqual(counts["DxgkCbNotifyInterrupt"]["total"], 1)
