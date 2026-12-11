@@ -75,6 +75,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/FIRST_WORKLOAD_MODEL.md](docs/FIRST_WORKLOAD_MODEL.md) — end-to-end first-workload scenario on the SimGpuPlatform oracle, pre-GSP variant, per-arch matrix, v1 MMU, and arch engine classes.
 - [docs/FIRST_MODESET_MODEL.md](docs/FIRST_MODESET_MODEL.md) — pure gate-5 first-modeset rehearsal (displayId 0x800, 1080p60, scripted DPCD sink, hw_gate deny-by-default trace).
 - [docs/GATE1_RM_CONTROL_AUDIT.md](docs/GATE1_RM_CONTROL_AUDIT.md) — gate-1 (read-only) RM-control audit (`tools/audit_gate1_rm_controls.py`): every control reachable at gate 1 with open-header citation and READ-ONLY/MUTATING verdict; mutating controls stay behind gate 2+.
+- [docs/STOP_DEVICE_LATENCY.md](docs/STOP_DEVICE_LATENCY.md) — `DxgkDdiStopDevice`/RemoveDevice blocking-step census, ranked suspects for the ~9 min slow restart, and the bounded `StopBudget` + `KdStopP` phase tracing added to the stop path.
 
 ---
 

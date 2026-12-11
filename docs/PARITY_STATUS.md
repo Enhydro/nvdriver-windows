@@ -2,7 +2,7 @@
 
 Aggregated offline audit status. Evidence tags: `[A]` static mechanical audits, `[V]` offline test verification. Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
 
-Overall: **PASS** (13/13 sections passing)
+Overall: **FAIL** (12/13 sections passing)
 
 | Section | Status | Summary |
 |---|---|---|
@@ -14,10 +14,10 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=87 checked=366 broken=0 |
-| Klog Tags | PASS | unique=338 sites=432 violations=0 |
+| Docs Links | FAIL | files=88 checked=390 broken=23 |
+| Klog Tags | PASS | unique=339 sites=433 violations=0 |
 | Generated Docs Freshness | PASS | checked=14 stale=0 |
-| Model-to-KMD Wiring | PASS | models=41 wired=1 partial=16 unwired=24 |
+| Model-to-KMD Wiring | PASS | models=42 wired=1 partial=17 unwired=24 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
@@ -69,11 +69,34 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=87 checked=366 broken=0
+Status: **FAIL** — files=88 checked=390 broken=23
+- docs/STOP_DEVICE_LATENCY.md:15: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:2190
+- docs/STOP_DEVICE_LATENCY.md:16: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:6449
+- docs/STOP_DEVICE_LATENCY.md:17: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:2324
+- docs/STOP_DEVICE_LATENCY.md:18: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:3037
+- docs/STOP_DEVICE_LATENCY.md:19: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:3162
+- docs/STOP_DEVICE_LATENCY.md:26: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk/kmdod/vsync.rs:152
+- docs/STOP_DEVICE_LATENCY.md:30: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk/kmdod/vsync.rs:67
+- docs/STOP_DEVICE_LATENCY.md:36: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:4609
+- docs/STOP_DEVICE_LATENCY.md:40: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/dxgk.rs:4374
+- docs/STOP_DEVICE_LATENCY.md:51: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/hw_exec.rs:2781
+- docs/STOP_DEVICE_LATENCY.md:51: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/hw_exec.rs:2294
+- docs/STOP_DEVICE_LATENCY.md:59: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/gsp_session.rs:2213
+- docs/STOP_DEVICE_LATENCY.md:60: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/hw_exec.rs:48
+- docs/STOP_DEVICE_LATENCY.md:67: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/gsp_session.rs:278
+- docs/STOP_DEVICE_LATENCY.md:68: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/gsp_session.rs:1899
+- docs/STOP_DEVICE_LATENCY.md:69: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/gsp_session.rs:2115
+- docs/STOP_DEVICE_LATENCY.md:79: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/hw_exec.rs:33
+- docs/STOP_DEVICE_LATENCY.md:94: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/gsp_session.rs:673
+- docs/STOP_DEVICE_LATENCY.md:102: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/gsp_session/ampere.rs:2756
+- docs/STOP_DEVICE_LATENCY.md:106: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/gsp_session/ampere.rs:102
+- docs/STOP_DEVICE_LATENCY.md:116: /home/pepe/Projects/nvdriver-wt-stop/kernel-wddm/src/klog.rs:162
+- docs/STOP_DEVICE_LATENCY.md:153: /home/pepe/Projects/nvdriver-wt-stop/src/nvidia/src/gpu/stop_budget_model.rs:1
+- docs/STOP_DEVICE_LATENCY.md:212: /home/pepe/Projects/nvdriver-wt-stop/src/nvidia/src/gpu/stop_budget_model.rs:1
 
 ## Klog Tags
 
-Status: **PASS** — unique=338 sites=432 violations=0
+Status: **PASS** — unique=339 sites=433 violations=0
 - long_tags (>8 bytes, warnings): 67
 - 8-byte-prefix collisions (warnings): 5
 - unresolved param-tag calls: 3
@@ -86,7 +109,7 @@ Status: **PASS** — checked=14 stale=0
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** — models=41 wired=1 partial=16 unwired=24
+Status: **PASS** — models=42 wired=1 partial=17 unwired=24
 - child_model: PARTIAL coverage=25% call_sites=7
 - color_cursor_model: PARTIAL coverage=8% call_sites=9
 - dp_link_model: PARTIAL coverage=3% call_sites=3
@@ -100,6 +123,7 @@ Status: **PASS** — models=41 wired=1 partial=16 unwired=24
 - nvml_policy_model: PARTIAL coverage=3% call_sites=3
 - power_lifecycle_model: PARTIAL coverage=26% call_sites=28
 - present_model: PARTIAL coverage=16% call_sites=13
+- stop_budget_model: PARTIAL coverage=37% call_sites=32
 - submit_model: PARTIAL coverage=2% call_sites=6
 - telemetry: PARTIAL coverage=6% call_sites=3
 - vidpn_model: PARTIAL coverage=21% call_sites=9
