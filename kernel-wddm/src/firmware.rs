@@ -5,8 +5,9 @@
 use crate::nt::{
     ExAllocatePool2, ExFreePoolWithTag, FileStandardInformation, Handle, IoStatusBlock,
     ObjectAttributes, Pvoid, RtlInitUnicodeString, UnicodeString, ZwClose, ZwCreateFile,
-    ZwQueryInformationFile, ZwReadFile, FILE_ATTRIBUTE_NORMAL, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
-    FILE_SHARE_READ, FILE_STANDARD_INFORMATION_CLASS, FILE_SYNCHRONOUS_IO_NONALERT, GENERIC_READ,
+    ZwQueryInformationFile, ZwReadFile, ZwWriteFile, FILE_ATTRIBUTE_NORMAL,
+    FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OVERWRITE_IF, FILE_SHARE_READ,
+    FILE_STANDARD_INFORMATION_CLASS, FILE_SYNCHRONOUS_IO_NONALERT, GENERIC_READ, GENERIC_WRITE,
     NVWIN_POOL_TAG, OBJ_CASE_INSENSITIVE, OBJ_KERNEL_HANDLE, POOL_FLAG_NON_PAGED,
 };
 use nv_win_abi::NtStatus;
@@ -149,6 +150,68 @@ pub unsafe fn load_driver_store_named(name: &[u8]) -> Result<FirmwareBuffer, NtS
     let mut us = UnicodeString::empty();
     unsafe { RtlInitUnicodeString(&mut us, path.as_ptr()) };
     unsafe { load_firmware_file(&mut us) }
+}
+
+/// Creates or overwrites `\SystemRoot\System32\drivers\<name>` (ASCII, at most 64 bytes) with `data` (at most 64
+/// bytes) and returns whether the write completed. Used for the persisted display-kick safety lock. PASSIVE_LEVEL.
+#[inline(never)]
+pub unsafe fn store_driver_file_named(name: &[u8], data: &[u8]) -> bool {
+    const PREFIX: &[u8] = b"\\SystemRoot\\System32\\drivers\\";
+    let mut path = [0u16; 128];
+    if PREFIX.len() + name.len() + 1 > path.len() || name.len() > 64 || data.len() > 64 {
+        return false;
+    }
+    let mut n = 0usize;
+    for &b in PREFIX.iter().chain(name.iter()) {
+        path[n] = u16::from(b);
+        n += 1;
+    }
+    let mut us = UnicodeString::empty();
+    unsafe { RtlInitUnicodeString(&mut us, path.as_ptr()) };
+    let mut oa = ObjectAttributes {
+        length: core::mem::size_of::<ObjectAttributes>() as u32,
+        root_directory: core::ptr::null_mut(),
+        object_name: &mut us,
+        attributes: OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+        security_descriptor: core::ptr::null_mut(),
+        security_quality_of_service: core::ptr::null_mut(),
+    };
+    let mut handle: Handle = core::ptr::null_mut();
+    let mut iosb = IoStatusBlock::default();
+    let st = unsafe {
+        ZwCreateFile(
+            &mut handle,
+            GENERIC_WRITE,
+            &mut oa,
+            &mut iosb,
+            core::ptr::null(),
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ,
+            FILE_OVERWRITE_IF,
+            FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE,
+            core::ptr::null_mut(),
+            0,
+        )
+    };
+    if st < 0 || handle.is_null() {
+        return false;
+    }
+    let offset: i64 = 0;
+    let wst = unsafe {
+        ZwWriteFile(
+            handle,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            &mut iosb,
+            data.as_ptr() as Pvoid,
+            data.len() as u32,
+            &offset,
+            core::ptr::null(),
+        )
+    };
+    unsafe { ZwClose(handle) };
+    wst >= 0
 }
 
 /// Loads the DriverStore GSP firmware image (`gsp_ga10x.bin` or `gsp_tu10x.bin`) for `family`

@@ -67,6 +67,13 @@ if ($gate -ne 0) { exit $gate }
 exit $pkg
 PS
 )
+# Build-mode guard: an unset NV_FULL_WDDM silently builds the display-only KMDOD (builds #165-#167, HANDOFF 0a162).
+# Say which one this is, and require an explicit value (1 = full WDDM, 0 = display-only KMDOD).
+if [ -z "${NV_FULL_WDDM+x}" ]; then
+    echo "ERROR: NV_FULL_WDDM is unset. Use NV_FULL_WDDM=1 for the full WDDM miniport or NV_FULL_WDDM=0 for the display-only KMDOD." >&2
+    exit 2
+fi
+echo "BUILD MODE: $([ "$NV_FULL_WDDM" = 1 ] && echo 'FULL WDDM' || echo 'DISPLAY-ONLY KMDOD')"
 PS_SCRIPT="${PS_SCRIPT//__NV_FULL_WDDM__/${NV_FULL_WDDM:-0}}"
 PS_SCRIPT="${PS_SCRIPT//__NV_NO_UMD__/${NV_NO_UMD:-0}}"
 

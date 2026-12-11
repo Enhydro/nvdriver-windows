@@ -31,7 +31,12 @@ const FN_FREE: u32 = 10;
 /// monitor went black), so the default stays off.
 ///   1 = class list + display root + root caps readback only (no channel allocated)
 ///   2 = gate 1 + retain/register Core and ONE Window push buffer and allocate both channels, NO UPDATE submitted
+///   3 = gate 2 + one NOP dword kicked through the Core, then (if consumed) the Window channel (`EvoKick`)
+///   4 = gate 3 with NOP + bare UPDATE instead of the NOP alone
 ///   9 = legacy run #75/#82 experiment: gate 2 plus the bare Core/Window UPDATE probes
+///
+/// Gates 3 and above submit methods to the live display engine and are additionally protected (host-safety rule,
+/// 2026-12-10): see [`evo_kick_begin`].
 #[inline(never)]
 fn evo_gate() -> u8 {
     // SAFETY: PASSIVE_LEVEL (StartDevice); the buffer is freed when `buf` drops.
@@ -42,6 +47,52 @@ fn evo_gate() -> u8 {
         },
         Err(_) => 0,
     }
+}
+
+/// One display-kick run per driver load (persisted lock below handles the abrupt-boot case).
+static EVO_KICK_RUN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Safety interlock for gate >= 3 (`EvoSafe` klog; a = reason): a display-engine kick runs only when
+/// (1) the opt-in flag file `nvwin_evo_kick_ok.txt` starts with `'1'` (absent = OFF, the default),
+/// (2) the persisted lock `nvwin_evo_lock.txt` does not start with `'B'` (busy): the lock is written `'B'` before the
+///     kick and `'D'` after it, so a hang/bugcheck/host crash during a kick leaves `'B'` and every later boot
+///     refuses until a human deletes or rewrites the file, and
+/// (3) no kick run has happened in this driver load.
+/// Returns whether the caller may kick; on `true` the lock now holds `'B'` and `evo_kick_end` must be called.
+#[inline(never)]
+fn evo_kick_begin() -> bool {
+    use core::sync::atomic::Ordering;
+    let first = |name: &[u8]| -> Option<u8> {
+        match unsafe { load_driver_store_named(name) } {
+            Ok(b) => b.as_slice().first().copied(),
+            Err(_) => None,
+        }
+    };
+    if first(b"nvwin_evo_kick_ok.txt") != Some(b'1') {
+        klog::record(b"EvoSafe", 1, 0, 0, 0);
+        return false;
+    }
+    if first(b"nvwin_evo_lock.txt") == Some(b'B') {
+        klog::record(b"EvoSafe", 2, 0, 0, 0);
+        return false;
+    }
+    if EVO_KICK_RUN.swap(true, Ordering::AcqRel) {
+        klog::record(b"EvoSafe", 3, 0, 0, 0);
+        return false;
+    }
+    if !unsafe { crate::firmware::store_driver_file_named(b"nvwin_evo_lock.txt", b"B") } {
+        klog::record(b"EvoSafe", 4, 0, 0, 0);
+        return false;
+    }
+    klog::record(b"EvoSafe", 0, 0, 0, 0);
+    true
+}
+
+/// Marks the kick run finished (`'D'` in the lock file). Not reached after a hang/crash, which is the point.
+#[inline(never)]
+fn evo_kick_end() {
+    let ok = unsafe { crate::firmware::store_driver_file_named(b"nvwin_evo_lock.txt", b"D") };
+    klog::record(b"EvoSafe", 0x10, u64::from(ok), 0, 0);
 }
 const FN_GSP_RM_CONTROL: u32 = 76;
 const FN_GSP_RM_ALLOC: u32 = 103;
@@ -1603,7 +1654,7 @@ impl GspRuntimeSession {
         ic: u32,
         isub: u32,
         win_mask: u32,
-    ) {
+    ) -> Option<u32> {
         const CLASS: u32 = 0xc67e;
         const ROOT: u32 = 0xc670_0000;
         if self.disp_win_pb_dma.is_none() {
@@ -1611,7 +1662,7 @@ impl GspRuntimeSession {
         }
         let Some(pa) = self.disp_win_pb_dma.as_ref().map(|d| d.phys_addr()) else {
             klog::record(b"EvoAlloc", 0x20, 0xdead, 0, 0);
-            return;
+            return None;
         };
         let mut cand = if win_mask != 0 { win_mask } else { 1 };
         let mut tried = 0u32;
@@ -1656,7 +1707,7 @@ impl GspRuntimeSession {
                     u64::from(bar0.read32(user + 4)),
                     0,
                 );
-                return;
+                return Some(inst);
             }
             // Failure diagnostics: Core and this Window's control pages and the NvDisplay window mask/count registers.
             klog::record(
@@ -1667,10 +1718,93 @@ impl GspRuntimeSession {
                 (u64::from(bar0.read32(0x61_0064)) << 32) | u64::from(bar0.read32(0x61_0074)),
             );
         }
+        None
     }
 
-    /// Gates 1 and 2 (see [`evo_gate`]). Gate 1: class list, display root, root caps. Gate 2: Core + one Window channel
-    /// allocated, nothing submitted. The klog is flushed to the file after each phase (the ring is small).
+    /// Gate 3 / 3b (`EvoKick`): one bounded submission on an allocated, still-pristine channel. `words` are method
+    /// words written at ring offset 0 of the channel's registered push buffer (`PushRing` bookkeeping), then PUT (BAR0
+    /// control page `user`+0) is set to the byte length and GET (`user`+4) is polled for at most 200 ms. Record:
+    /// `a` = `stage` (`1` Core NOP, `2` Core UPDATE, `0x10|inst` Window NOP, `0x20|inst` Window UPDATE),
+    /// `b` = PUT<<32 | GET before, `c` = PUT<<32 | GET after the wait, `d` = polls | ring error code << 16 |
+    /// 1<<32 when GET reached PUT. Returns whether the channel consumed the stream. Refuses (records `d` bit 63) when
+    /// PUT/GET are not both equal on entry or the push buffer is missing.
+    #[inline(never)]
+    fn ampere_evo_kick(
+        &mut self,
+        bar0: &mut MappedBar0,
+        stage: u64,
+        user: u32,
+        window: bool,
+        words: &[u32],
+    ) -> bool {
+        use nv_win_core::gpu::display::evo_ring::{PushRing, RingWrite};
+        let (put0, get0) = (bar0.read32(user), bar0.read32(user + 4));
+        let before = (u64::from(put0) << 32) | u64::from(get0);
+        let dma = if window {
+            self.disp_win_pb_dma.as_mut()
+        } else {
+            self.disp_pb_dma.as_mut()
+        };
+        let Some(dma) = dma else {
+            klog::record(b"EvoKick", stage, before, 0, 1 << 63);
+            return false;
+        };
+        if put0 != get0 || put0 != 0 {
+            klog::record(b"EvoKick", stage, before, 0, 1 << 63);
+            return false;
+        }
+        let mut ring = PushRing::default();
+        let res = match ring.reserve(words.len() as u32) {
+            Ok(r) => r,
+            Err(e) => {
+                klog::record(b"EvoKick", stage, before, 0, (e as u64 + 1) << 16);
+                return false;
+            }
+        };
+        let RingWrite::Packet { byte_offset, .. } = res.write() else {
+            klog::record(b"EvoKick", stage, before, 0, 0x7f << 16);
+            return false;
+        };
+        {
+            let buf = unsafe { dma.as_bytes_mut() };
+            let mut i = 0usize;
+            while i < words.len() {
+                let at = byte_offset as usize + i * 4;
+                let Some(dst) = buf.get_mut(at..at + 4) else {
+                    klog::record(b"EvoKick", stage, before, 0, 0x7e << 16);
+                    return false;
+                };
+                dst.copy_from_slice(&words[i].to_le_bytes());
+                i += 1;
+            }
+        }
+        let Ok(put) = ring.publish(res) else {
+            klog::record(b"EvoKick", stage, before, 0, 0x7d << 16);
+            return false;
+        };
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        bar0.write32(user, put);
+        let mut n = 0u32;
+        let mut get = bar0.read32(user + 4);
+        while get != put && n < 200 {
+            sleep_us(1_000);
+            get = bar0.read32(user + 4);
+            n += 1;
+        }
+        let done = get == put;
+        let after = (u64::from(bar0.read32(user)) << 32) | u64::from(get);
+        klog::record(
+            b"EvoKick",
+            stage,
+            before,
+            after,
+            u64::from(n) | (u64::from(done) << 32),
+        );
+        done
+    }
+
+    /// Gates 1-4 (see [`evo_gate`]). Gate 1: class list, display root, root caps. Gate 2: Core + one Window channel
+    /// allocated, nothing submitted. Gate 3: NOP kick each. Gate 4: NOP + bare UPDATE each. The klog is flushed to the file after each phase (the ring is small).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn ampere_evo_gates(
@@ -1690,9 +1824,40 @@ impl GspRuntimeSession {
         if gate < 2 || !root_ok {
             return;
         }
-        if self.ampere_evo_core_alloc(bar0, client, ic, isub) {
-            self.ampere_evo_window_alloc(bar0, client, ic, isub, win_mask);
+        if !self.ampere_evo_core_alloc(bar0, client, ic, isub) {
+            unsafe { klog::flush_to_evo_file() };
+            return;
         }
+        let win = self.ampere_evo_window_alloc(bar0, client, ic, isub, win_mask);
+        unsafe { klog::flush_to_evo_file() };
+        if gate < 3 || !evo_kick_begin() {
+            unsafe { klog::flush_to_evo_file() };
+            return;
+        }
+        // Gate 3: one NOP dword (`NVC67x_DMA_DATA_NOP`, a count-0 method header) per channel. Gate 4: NOP followed by
+        // a bare UPDATE (`NVC67x_UPDATE` 0x200, data 1 = RELEASE_ELV, the encoding already consumed by Core in
+        // runs #81/#84). Core first; Window only if Core consumed its stream.
+        let upd = [0u32, (1 << 18) | 0x200, 1];
+        let (words, cs, ws): (&[u32], u64, u64) = if gate >= 4 {
+            (&upd, 2, 0x20)
+        } else {
+            (&upd[..1], 1, 0x10)
+        };
+        let core_ok = self.ampere_evo_kick(bar0, cs, 0x68_0000, false, words);
+        unsafe { klog::flush_to_evo_file() };
+        if core_ok {
+            if let Some(inst) = win {
+                self.ampere_evo_kick(
+                    bar0,
+                    ws | u64::from(inst),
+                    0x69_0000 + inst * 0x1000,
+                    true,
+                    words,
+                );
+                unsafe { klog::flush_to_evo_file() };
+            }
+        }
+        evo_kick_end();
         unsafe { klog::flush_to_evo_file() };
     }
 
