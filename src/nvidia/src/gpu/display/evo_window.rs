@@ -47,9 +47,11 @@ const WIN_SET_PARAMS: u32 = 0x022c;
 const WIN_SET_PLANAR_STORAGE_0: u32 = 0x0230;
 const WIN_SET_CTX_DMA_ISO_0: u32 = 0x0240;
 const WIN_SET_OFFSET_ISO_0: u32 = 0x0260;
-const WIN_SET_SURFACE_ADDR_HI_ISO_0: u32 = 0x0658;
-const WIN_SET_SURFACE_ADDR_LO_ISO_0: u32 = 0x0670;
 const WIN_UPDATE: u32 = 0x0200;
+
+// source: clca7e.h:NVCA7E_SET_SURFACE_ADDRESS_HI_ISO, NVCA7E_SET_SURFACE_ADDRESS_LO_ISO
+const CA7E_SET_SURFACE_ADDR_HI_ISO_0: u32 = 0x0658;
+const CA7E_SET_SURFACE_ADDR_LO_ISO_0: u32 = 0x0670;
 
 // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:DRM_FORMAT_XRGB8888, drm_fourcc_to_nvdisp_format
 const XRGB8888_NV_FORMAT: u32 = 0xe6;
@@ -58,10 +60,15 @@ const PITCH_STORAGE_C6_PLUS: u32 = 0;
 // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:pack_win_planar_storage
 const PLANAR_PITCH_SHIFT: u32 = 6;
 const PLANAR_PITCH_MAX: u32 = 0x1fff;
-// source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:pack_c9_surface_addr
-const C9_ADDR_VALID: u32 = 1;
-const C9_ADDR_LO_MASK: u32 = !0xf;
-const C9_APERTURE_MASK: u32 = 0xc;
+// source: clca7e.h:NVCA7E_SET_SURFACE_ADDRESS_LO_ISO_ADDRESS_LO, _KIND_PITCH, _ENABLE_ENABLE
+const CA7E_ADDR_LO_MASK: u32 = !0xf;
+const CA7E_ADDR_PITCH_ENABLED: u32 = 1;
+
+// source: clca7e.h:NVCA7E_SET_SURFACE_ADDRESS_LO_ISO_TARGET and its four enums (shifted into bits 3:2)
+pub const CA7E_APERTURE_IOVA: u32 = 0x0;
+pub const CA7E_APERTURE_PHYSICAL_NVM: u32 = 0x4;
+pub const CA7E_APERTURE_PHYSICAL_PCI: u32 = 0x8;
+pub const CA7E_APERTURE_PHYSICAL_PCI_COHERENT: u32 = 0xc;
 
 fn validate(surface: &XrgbSurface, out_words: usize, need: usize) -> Result<(), EncodeError> {
     if out_words < need {
@@ -146,10 +153,11 @@ pub fn encode_window_flip_pre_blackwell(
     Ok(n)
 }
 
-/// Encodes a Blackwell C9+ Window flip using a 64-bit surface address and aperture flags.
+/// Encodes a Blackwell CA7E Window flip using a resolved 64-bit display address.
 ///
-/// `aperture` must be one of the oracle's documented aperture encodings: VRAM `0x4`,
-/// coherent sysmem `0xc`, or noncoherent sysmem `0x0`. Other values fail closed.
+/// `aperture` takes the pre-shifted `CA7E_APERTURE_*` values. For coherent system
+/// memory on a discrete GPU, use `CA7E_APERTURE_PHYSICAL_PCI_COHERENT` with an
+/// address resolved for that target. The caller owns mapping and residency.
 pub fn encode_window_flip_blackwell(
     out: &mut [u32],
     surface: &XrgbSurface,
@@ -161,7 +169,13 @@ pub fn encode_window_flip_blackwell(
     if surface_address == 0 || surface_address & 0xf != 0 {
         return Err(EncodeError::InvalidAddress);
     }
-    if !matches!(aperture, 0x0 | 0x4 | 0xc) {
+    if !matches!(
+        aperture,
+        CA7E_APERTURE_IOVA
+            | CA7E_APERTURE_PHYSICAL_NVM
+            | CA7E_APERTURE_PHYSICAL_PCI
+            | CA7E_APERTURE_PHYSICAL_PCI_COHERENT
+    ) {
         return Err(EncodeError::InvalidAperture);
     }
     let pitch_units = surface.pitch_bytes >> PLANAR_PITCH_SHIFT;
@@ -191,14 +205,14 @@ pub fn encode_window_flip_blackwell(
     put(
         out,
         &mut n,
-        WIN_SET_SURFACE_ADDR_HI_ISO_0,
+        CA7E_SET_SURFACE_ADDR_HI_ISO_0,
         (surface_address >> 32) as u32,
     );
     put(
         out,
         &mut n,
-        WIN_SET_SURFACE_ADDR_LO_ISO_0,
-        (surface_address as u32 & C9_ADDR_LO_MASK) | (aperture & C9_APERTURE_MASK) | C9_ADDR_VALID,
+        CA7E_SET_SURFACE_ADDR_LO_ISO_0,
+        (surface_address as u32 & CA7E_ADDR_LO_MASK) | aperture | CA7E_ADDR_PITCH_ENABLED,
     );
     put(out, &mut n, WIN_UPDATE, surface.update_flags);
     Ok(n)
@@ -260,9 +274,15 @@ mod tests {
     }
 
     #[test]
-    fn blackwell_packet_matches_oracle_method_order() {
+    fn blackwell_packet_matches_ca7e_surface_fields() {
         let mut out = [0; 20];
-        let n = encode_window_flip_blackwell(&mut out, &sample(), 0x2_1234_5600, 0x4).unwrap();
+        let n = encode_window_flip_blackwell(
+            &mut out,
+            &sample(),
+            0x2_1234_5600,
+            CA7E_APERTURE_PHYSICAL_NVM,
+        )
+        .unwrap();
         assert_eq!(n, 20);
         assert_eq!(
             out,
@@ -292,6 +312,25 @@ mod tests {
     }
 
     #[test]
+    fn blackwell_encodes_all_four_ca7e_apertures() {
+        let mut out = [0; 20];
+        for (aperture, expected_low) in [
+            (CA7E_APERTURE_IOVA, 0x89ab_cdf1),
+            (CA7E_APERTURE_PHYSICAL_NVM, 0x89ab_cdf5),
+            (CA7E_APERTURE_PHYSICAL_PCI, 0x89ab_cdf9),
+            (CA7E_APERTURE_PHYSICAL_PCI_COHERENT, 0x89ab_cdfd),
+        ] {
+            encode_window_flip_blackwell(&mut out, &sample(), 0xfedc_ba98_89ab_cdf0, aperture)
+                .unwrap();
+            // The low dword carries address bits 31:4, target 3:2 and enable 0.
+            assert_eq!(
+                &out[14..18],
+                &[hdr(0x0658), 0xfedc_ba98, hdr(0x0670), expected_low]
+            );
+        }
+    }
+
+    #[test]
     fn errors_are_bounds_checked_and_do_not_write() {
         let mut tiny = [0xdead_beef; 19];
         assert_eq!(
@@ -300,11 +339,13 @@ mod tests {
         );
         assert!(tiny.iter().all(|x| *x == 0xdead_beef));
         let mut out = [0xdead_beef; 20];
-        assert_eq!(
-            encode_window_flip_blackwell(&mut out, &sample(), 0x100, 0x8),
-            Err(EncodeError::InvalidAperture)
-        );
-        assert!(out.iter().all(|x| *x == 0xdead_beef));
+        for aperture in [1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15, 0x10, 0x8000_000c] {
+            assert_eq!(
+                encode_window_flip_blackwell(&mut out, &sample(), 0x100, aperture),
+                Err(EncodeError::InvalidAperture)
+            );
+            assert_eq!(out, [0xdead_beef; 20]);
+        }
         assert_eq!(
             encode_window_flip_pre_blackwell(&mut out, &sample(), 1, 0x101),
             Err(EncodeError::InvalidAddress)

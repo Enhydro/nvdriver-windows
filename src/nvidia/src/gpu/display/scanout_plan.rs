@@ -13,7 +13,7 @@ pub enum ScanoutArch {
         context_dma_base: u64,
     },
     Blackwell {
-        /// Hardware aperture bits for the resolved scanout address.
+        /// Pre-shifted CA7E target bits. See the `evo_window::CA7E_APERTURE_*` constants.
         aperture: u32,
     },
 }
@@ -175,8 +175,10 @@ mod tests {
         context_dma_iso: 0xbeef_0001,
         context_dma_base: 0x1000_0000,
     };
-    // source: evo_window.rs:blackwell_packet_matches_oracle_method_order
-    const BLACKWELL: ScanoutArch = ScanoutArch::Blackwell { aperture: 0x4 };
+    // source: clca7e.h:NVCA7E_SET_SURFACE_ADDRESS_LO_ISO_TARGET_PHYSICAL_PCI_COHERENT
+    const BLACKWELL: ScanoutArch = ScanoutArch::Blackwell {
+        aperture: evo_window::CA7E_APERTURE_PHYSICAL_PCI_COHERENT,
+    };
 
     fn mode(generation: Generation) -> ModeTiming {
         ModeTiming {
@@ -302,9 +304,9 @@ mod tests {
         );
         let address_methods = match generation {
             Generation::Ampere => [(0x0240, 0xbeef_0001), (0x0260, 0x0212_3456)],
-            Generation::Blackwell => [(0x0658, 2), (0x0670, 0x1234_5605)],
+            Generation::Blackwell => [(0x0658, 2), (0x0670, 0x1234_560d)],
         };
-        // Same surface, pitch and address payloads as the existing Window goldens.
+        // The Blackwell low address dword combines the address, coherent PCI target and enable.
         assert_packet(
             &window[..plan.window_dwords],
             &[
@@ -485,7 +487,7 @@ mod tests {
             );
         }
         fails(
-            ScanoutArch::Blackwell { aperture: 8 },
+            ScanoutArch::Blackwell { aperture: 0x10 },
             b,
             s,
             full,
