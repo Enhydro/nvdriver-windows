@@ -30,9 +30,12 @@ struct FakeEvoPlatform {
     ambiguous: bool,
     transport_failure: bool,
     stalls: bool,
+    strict_pair: bool,
+    wrong_notifier: bool,
     suppress_notifier: bool,
     dmas: u32,
     put: [u32; 2],
+    get: [u32; 2],
     read_after_put: [bool; 2],
     records: [[u32; 4]; 2],
 }
@@ -132,15 +135,25 @@ impl EvoPlatform for FakeEvoPlatform {
         self.record(Call::ReadCtrl(channel.kind, off))?;
         let idx = channel.kind.index();
         let put = self.put[idx];
-        if put == 0 || self.stalls {
-            return Ok(0);
+        if put == 0 || self.stalls || (self.strict_pair && self.put.contains(&0)) {
+            return Ok(self.get[idx]);
         }
         if off == GET && !self.read_after_put[idx] {
             self.read_after_put[idx] = true;
-            return Ok(0);
+            return Ok(self.get[idx]);
         }
+        self.get[idx] = put;
         if !self.suppress_notifier {
-            self.records[idx] = [0x8000_0002, 0, 10, 2];
+            self.records[idx] = [
+                if self.wrong_notifier {
+                    0xc000_0000
+                } else {
+                    0x8000_0002
+                },
+                0,
+                10,
+                2,
+            ];
         }
         Ok(put)
     }
@@ -148,6 +161,7 @@ impl EvoPlatform for FakeEvoPlatform {
     fn write_ctrl_u32(&mut self, channel: Channel, off: u32, value: u32) -> Result<(), IoError> {
         self.record(Call::WriteCtrl(channel.kind, off, value))?;
         self.put[channel.kind.index()] = value;
+        self.read_after_put[channel.kind.index()] = false;
         Ok(())
     }
 
@@ -207,6 +221,17 @@ fn submit(
     machine: &mut EvoBringup<'_, FakeEvoPlatform>,
     family: Family,
 ) -> Result<(), BringupError> {
+    stage(machine, family, None)?;
+    assert_eq!(machine.kick(Kind::Core)?, State::CoreComplete);
+    assert_eq!(machine.kick(Kind::Window)?, State::Complete);
+    Ok(())
+}
+
+fn stage(
+    machine: &mut EvoBringup<'_, FakeEvoPlatform>,
+    family: Family,
+    timing: Option<RasterTiming>,
+) -> Result<(ScanoutArch, SurfaceDesc), BringupError> {
     let (generation, arch, core, window) = match family {
         Family::Ga104R570 => (
             Generation::Ampere,
@@ -242,7 +267,7 @@ fn submit(
             output_adjust_x: 0,
             output_adjust_y: 0,
             update_flags: 1,
-            timing: RasterTiming {
+            timing: timing.unwrap_or(RasterTiming {
                 active_width: 1920,
                 active_height: 1080,
                 total_width: 2200,
@@ -254,16 +279,16 @@ fn submit(
                 h_blank_start: 2111,
                 v_blank_start: 1120,
                 pixel_clock_khz: 148_500,
-            },
+            }),
         },
         window_control: 0,
         window_update_flags: 1,
     };
     let surface = SurfaceDesc {
         gpu_va: 0x8000,
-        pitch_bytes: 7680,
-        width: 1920,
-        height: 1080,
+        pitch_bytes: (u32::from(mode.core.timing.active_width) * 4).next_multiple_of(64),
+        width: mode.core.timing.active_width,
+        height: mode.core.timing.active_height,
         format: SurfaceFormat::Xrgb8888,
     };
     let request = ValidatedScanout {
@@ -288,9 +313,7 @@ fn submit(
         },
     };
     assert_eq!(machine.arm_notifiers(&request)?, State::NotifiersArmed);
-    assert_eq!(machine.kick(Kind::Core)?, State::CoreComplete);
-    assert_eq!(machine.kick(Kind::Window)?, State::Complete);
-    Ok(())
+    Ok((arch, surface))
 }
 
 fn run(machine: &mut EvoBringup<'_, FakeEvoPlatform>, family: Family) -> Result<(), BringupError> {
@@ -683,4 +706,261 @@ fn unconfirmed_registration_keeps_its_buffer_pinned_until_reset() {
     assert_eq!(machine.platform.calls, allocation_golden(family)[..5]);
     machine.release_after_confirmed_reset();
     assert_eq!(&fake.calls[5..], &[Call::FreeDma(1)]);
+}
+
+// Representative CEA-861 1080p60 separate-sync DTD. The archived AmpEdid summary
+// supplies the preferred size and clock, but this fixture is not a captured EDID.
+fn first_edid() -> [u8; 128] {
+    let mut edid = [0u8; 128];
+    edid[..8].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0]);
+    edid[24] = 2;
+    edid[54..72].copy_from_slice(&[
+        0x02, 0x3a, 0x80, 0x18, 0x71, 0x38, 0x2d, 0x40, 0x58, 0x2c, 0x45, 0, 0, 0, 0, 0, 0, 0x1e,
+    ]);
+    edid[127] = 0u8.wrapping_sub(edid.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)));
+    edid
+}
+
+const HBR2: evo_core::TrainedDpLink = evo_core::TrainedDpLink {
+    rate: evo_core::DpRate::Hbr2,
+    lanes: 1,
+};
+const RBR: evo_core::TrainedDpLink = evo_core::TrainedDpLink {
+    rate: evo_core::DpRate::Rbr,
+    lanes: 4,
+};
+
+#[test]
+fn first_mode_edid_geometry_link_budget_and_readback_fallback() {
+    use evo_core::{FirstDpMode, FirstModeError};
+    let mut bytes = first_edid();
+    let mode = FirstDpMode::from_edid(&bytes, HBR2).unwrap();
+    assert_eq!(mode, FirstDpMode::from_edid(&bytes, RBR).unwrap());
+    assert_eq!(
+        mode.timing,
+        RasterTiming {
+            active_width: 1920,
+            active_height: 1080,
+            total_width: 2200,
+            total_height: 1125,
+            h_sync_end: 43,
+            v_sync_end: 4,
+            h_blank_end: 191,
+            v_blank_end: 40,
+            h_blank_start: 2111,
+            v_blank_start: 1120,
+            pixel_clock_khz: 148_500,
+        }
+    );
+    assert!(!mode.hsync_negative && !mode.vsync_negative);
+    assert_eq!(
+        FirstDpMode::from_edid(&bytes, evo_core::TrainedDpLink { lanes: 2, ..RBR }),
+        Err(FirstModeError::InsufficientLink)
+    );
+    bytes[54] ^= 1;
+    assert_eq!(
+        FirstDpMode::from_edid(&bytes, HBR2),
+        Err(FirstModeError::InvalidEdid)
+    );
+    assert_eq!(
+        mode.inherited_1280x800(RBR),
+        Err(FirstModeError::UnsupportedTiming)
+    );
+    let fallback = FirstDpMode {
+        timing: RasterTiming {
+            active_width: 1280,
+            active_height: 800,
+            total_width: 1440,
+            total_height: 823,
+            h_sync_end: 31,
+            v_sync_end: 5,
+            h_blank_end: 111,
+            v_blank_end: 19,
+            h_blank_start: 1391,
+            v_blank_start: 819,
+            pixel_clock_khz: 71_107,
+        },
+        ..mode
+    };
+    assert_eq!(fallback.inherited_1280x800(RBR), Ok(fallback));
+    let mut fake = FakeEvoPlatform {
+        strict_pair: true,
+        ..FakeEvoPlatform::default()
+    };
+    let mut caps = [0; 1];
+    let mut scratch = [0; 56];
+    let classes = [0x73, 0xc670, 0xc67d, 0xc67e];
+    let family = Family::Ga104R570;
+    let mut machine = EvoBringup::new(&mut fake, config(family, &classes, &mut caps, &mut scratch));
+    initialize(&mut machine).unwrap();
+    let (_, surface) = stage(&mut machine, family, Some(fallback.timing)).unwrap();
+    assert_eq!((surface.width, surface.height), (1280, 800));
+    machine.kick_interlocked().unwrap();
+    assert!(machine.platform.calls.iter().any(|call| matches!(call,
+        Call::Write(2, _, words) if words.windows(2).any(|pair| pair == packet(&[(0x224, 0x0320_0500)])))));
+    machine.teardown(true).unwrap();
+}
+
+#[test]
+fn interlocked_first_modeset_replays_patterns_then_primary_on_both_families() {
+    use evo_core::{FirstDpMode, TestPattern};
+    use Call::*;
+    for family in [Family::Ga104R570, Family::Gb202] {
+        let mut fake = FakeEvoPlatform {
+            strict_pair: true,
+            ..FakeEvoPlatform::default()
+        };
+        let [root, core, window] = family.classes();
+        let classes = [0x73, root, core, window];
+        let mut caps = [0; 1];
+        let mut scratch = [0; 56];
+        let mut machine =
+            EvoBringup::new(&mut fake, config(family, &classes, &mut caps, &mut scratch));
+        initialize(&mut machine).unwrap();
+        assert_eq!(machine.platform.calls, allocation_golden(family));
+        let mode = FirstDpMode::from_edid(&first_edid(), HBR2).unwrap();
+        let mut first = [0; 4];
+        let mut second = [0; 4];
+        TestPattern::Vertical
+            .fill_row(&mode.timing, 0, 958, &mut first)
+            .unwrap();
+        TestPattern::Horizontal
+            .fill_row(&mode.timing, 0, 958, &mut second)
+            .unwrap();
+        assert_eq!(first, [0xff0000, 0xff0000, 0xff, 0xff]);
+        assert_eq!(second, [0xff00; 4]);
+        let (arch, mut surface) = stage(&mut machine, family, Some(mode.timing)).unwrap();
+        let start = machine.platform.calls.len();
+        machine.kick_interlocked().unwrap();
+        let calls = &machine.platform.calls[start..];
+        let ca = family == Family::Gb202;
+        let core_put = if ca { 216 } else { 192 };
+        let window_put = if ca { 120 } else { 112 };
+        assert_eq!(
+            &calls[2..5],
+            &[
+                Write(1, core_put - 24, packet(&[(0x218, 0), (0x21c, 1)])),
+                Write(1, core_put - 8, packet(&[(0x200, 1)])),
+                WriteCtrl(Kind::Core, 0, core_put),
+            ]
+        );
+        assert_eq!(
+            &calls[7..10],
+            &[
+                Write(2, window_put - 24, packet(&[(0x370, 1), (0x374, 1)])),
+                Write(2, window_put - 8, packet(&[(0x200, 1)])),
+                WriteCtrl(Kind::Window, 0, window_put),
+            ]
+        );
+        assert_eq!(
+            &calls[10..],
+            &[
+                ReadCtrl(Kind::Core, 4),
+                Read(3, 0, 4),
+                Delay(1),
+                ReadCtrl(Kind::Core, 4),
+                Read(3, 0, 4),
+                ReadCtrl(Kind::Window, 4),
+                Read(4, 0, 4),
+                Delay(1),
+                ReadCtrl(Kind::Window, 4),
+                Read(4, 0, 4),
+            ]
+        );
+
+        // Distinct test buffer, then a caller-resolved WDDM primary address.
+        surface.gpu_va = 0x9000;
+        machine.flip_window(arch, &surface).unwrap();
+        surface.gpu_va = 0x1_0000_a000;
+        if ca {
+            surface.format = SurfaceFormat::Xrgb8888BlockLinear(evo_window::BlockLinear {
+                log2_gob_height: 4,
+                pitch_blocks: 120,
+            });
+        }
+        if ca {
+            let mut invalid = surface;
+            invalid.format = SurfaceFormat::Xrgb8888BlockLinear(evo_window::BlockLinear {
+                log2_gob_height: 6,
+                pitch_blocks: 120,
+            });
+            let before = machine.platform.calls.len();
+            assert_eq!(
+                machine.flip_window(arch, &invalid),
+                Err(error(
+                    Step::Plan,
+                    ErrorDetail::Plan(ScanoutPlanError::WindowEncode(
+                        evo_window::EncodeError::InvalidPitch
+                    ))
+                ))
+            );
+            assert_eq!(machine.platform.calls.len(), before);
+            assert_eq!(machine.state(), State::Complete);
+        }
+        let start = machine.platform.calls.len();
+        machine.flip_window(arch, &surface).unwrap();
+        let calls = &machine.platform.calls[start..];
+        assert_eq!(&calls[..2], &[Read(4, 0, 4), Write(4, 0, vec![0, 0, 1, 0])]);
+        let Write(2, _, words) = &calls[3] else {
+            panic!("missing Window packet")
+        };
+        let expected = if ca {
+            [(0x658, 1), (0x670, 0xa00f)]
+        } else {
+            [(0x240, 0x103), (0x260, 0x0100_00a0)]
+        };
+        assert!(words.ends_with(&packet(&expected)));
+        if ca {
+            assert!(words.windows(2).any(|pair| pair == packet(&[(0x228, 4)])));
+        }
+        assert!(
+            matches!(&calls[4], Write(2, _, words) if *words == packet(&[(0x370, 0), (0x374, 0)]))
+        );
+        assert_eq!(machine.platform.put, [core_put, window_put * 3]);
+        assert_eq!(machine.platform.get, machine.platform.put);
+        machine.teardown(true).unwrap();
+        assert!(fake.calls.ends_with(&teardown_golden(family)));
+    }
+}
+
+#[test]
+fn interlocked_finishes_neither_on_timeout_or_bad_notifier() {
+    for bad_notifier in [false, true] {
+        let family = Family::Ga104R570;
+        let mut fake = FakeEvoPlatform {
+            strict_pair: true,
+            stalls: !bad_notifier,
+            wrong_notifier: bad_notifier,
+            ..FakeEvoPlatform::default()
+        };
+        let classes = [0x73, 0xc670, 0xc67d, 0xc67e];
+        let mut caps = [0; 1];
+        let mut scratch = [0; 56];
+        let mut machine =
+            EvoBringup::new(&mut fake, config(family, &classes, &mut caps, &mut scratch));
+        initialize(&mut machine).unwrap();
+        stage(&mut machine, family, None).unwrap();
+        let result = machine.kick_interlocked();
+        let detail = if bad_notifier {
+            ErrorDetail::Notifier(evo_notifier::NotifierError::InvalidStatus)
+        } else {
+            ErrorDetail::Timeout
+        };
+        assert_eq!(result, Err(error(Step::Wait(Kind::Core), detail)));
+        assert_eq!(machine.state(), State::Held);
+        assert_eq!(machine.platform.put, [192, 112]);
+        assert_eq!(
+            machine
+                .platform
+                .calls
+                .iter()
+                .filter(|call| **call == Call::Delay(1))
+                .count(),
+            1
+        );
+        assert_eq!(
+            machine.teardown(true),
+            Err(error(Step::Teardown, ErrorDetail::ResetRequired))
+        );
+    }
 }

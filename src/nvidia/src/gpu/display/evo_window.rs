@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Bounded EVO Window-channel XRGB8888 pitch-surface packet encoders.
+//! Bounded EVO Window-channel XRGB8888 packet encoders.
 //!
 //! REA evidence is from the sibling nvdriver method encoder. This is packet encoding only;
 //! it does not allocate RM objects, map a WDDM allocation, submit a channel, or prove scanout.
@@ -47,7 +47,19 @@ const WIN_SET_PARAMS: u32 = 0x022c;
 const WIN_SET_PLANAR_STORAGE_0: u32 = 0x0230;
 const WIN_SET_CTX_DMA_ISO_0: u32 = 0x0240;
 const WIN_SET_OFFSET_ISO_0: u32 = 0x0260;
-const WIN_UPDATE: u32 = 0x0200;
+// source: clc67e.h:53–56; clca7e.h:53–56
+const NVC67E_UPDATE: u32 = 0x0200;
+const NVCA7E_UPDATE: u32 = 0x0200;
+const NVC67E_UPDATE_RELEASE_ELV_TRUE: u32 = 1;
+const NVCA7E_UPDATE_RELEASE_ELV_TRUE: u32 = 1;
+
+pub(super) fn release_elv(blackwell: bool) -> u32 {
+    if blackwell {
+        NVCA7E_UPDATE_RELEASE_ELV_TRUE
+    } else {
+        NVC67E_UPDATE_RELEASE_ELV_TRUE
+    }
+}
 
 // source: clca7e.h:NVCA7E_SET_SURFACE_ADDRESS_HI_ISO, NVCA7E_SET_SURFACE_ADDRESS_LO_ISO
 const CA7E_SET_SURFACE_ADDR_HI_ISO_0: u32 = 0x0658;
@@ -69,6 +81,48 @@ pub const CA7E_APERTURE_IOVA: u32 = 0x0;
 pub const CA7E_APERTURE_PHYSICAL_NVM: u32 = 0x4;
 pub const CA7E_APERTURE_PHYSICAL_PCI: u32 = 0x8;
 pub const CA7E_APERTURE_PHYSICAL_PCI_COHERENT: u32 = 0xc;
+
+// source: clc67e.h:324–327,356; clca7e.h:344–347,376
+const NVC67E_SET_INTERLOCK_FLAGS: u32 = 0x0370;
+const NVC67E_SET_WINDOW_INTERLOCK_FLAGS: u32 = 0x0374;
+const NVCA7E_SET_INTERLOCK_FLAGS: u32 = 0x0370;
+const NVCA7E_SET_WINDOW_INTERLOCK_FLAGS: u32 = 0x0374;
+const NVCA7E_SET_INTERLOCK_FLAGS_INTERLOCK_WITH_CORE_ENABLE: u32 = 1;
+
+pub(super) fn interlock(blackwell: bool, selected_window: Option<u8>) -> Option<[u32; 4]> {
+    let (flags, windows) = if blackwell {
+        (
+            NVCA7E_SET_INTERLOCK_FLAGS,
+            NVCA7E_SET_WINDOW_INTERLOCK_FLAGS,
+        )
+    } else {
+        (
+            NVC67E_SET_INTERLOCK_FLAGS,
+            NVC67E_SET_WINDOW_INTERLOCK_FLAGS,
+        )
+    };
+    // source: nvkms-evo3.c:2865–2893. The paired mask includes the participating Window.
+    let (core, window) = match selected_window {
+        Some(index) => (
+            NVCA7E_SET_INTERLOCK_FLAGS_INTERLOCK_WITH_CORE_ENABLE,
+            1u32.checked_shl(u32::from(index))?,
+        ),
+        None => (0, 0),
+    };
+    Some([method_header(flags), core, method_header(windows), window])
+}
+
+/// CA7E log2 height in GOBs and plane pitch in block units supplied by the allocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockLinear {
+    pub log2_gob_height: u8,
+    pub pitch_blocks: u16,
+}
+
+// source: clca7e.h:872–874 (unshifted KIND field value)
+const NVCA7E_SET_SURFACE_ADDRESS_LO_ISO_KIND_BLOCKLINEAR: u32 = 1;
+// source: clca7e.h:127–133
+const NVCA7E_SET_STORAGE_BLOCK_HEIGHT_NVD_BLOCK_HEIGHT_THIRTYTWO_GOBS: u8 = 5;
 
 fn validate(surface: &XrgbSurface, out_words: usize, need: usize) -> Result<(), EncodeError> {
     if out_words < need {
@@ -149,7 +203,7 @@ pub fn encode_window_flip_pre_blackwell(
         WIN_SET_OFFSET_ISO_0,
         (surface_address >> 8) as u32,
     );
-    put(out, &mut n, WIN_UPDATE, surface.update_flags);
+    put(out, &mut n, NVC67E_UPDATE, surface.update_flags);
     Ok(n)
 }
 
@@ -163,6 +217,16 @@ pub fn encode_window_flip_blackwell(
     surface: &XrgbSurface,
     surface_address: u64,
     aperture: u32,
+) -> Result<usize, EncodeError> {
+    encode_ca_window(out, surface, surface_address, aperture, None)
+}
+
+pub(super) fn encode_ca_window(
+    out: &mut [u32],
+    surface: &XrgbSurface,
+    surface_address: u64,
+    aperture: u32,
+    block: Option<BlockLinear>,
 ) -> Result<usize, EncodeError> {
     const WORDS: usize = 20;
     validate(surface, out.len(), WORDS)?;
@@ -178,7 +242,26 @@ pub fn encode_window_flip_blackwell(
     ) {
         return Err(EncodeError::InvalidAperture);
     }
-    let pitch_units = surface.pitch_bytes >> PLANAR_PITCH_SHIFT;
+    // source: clca7e.h:127–133,172–173; nvkms-evo3.c:3894–3941.
+    let (storage, pitch_units, kind) = match block {
+        Some(block)
+            if block.log2_gob_height
+                <= NVCA7E_SET_STORAGE_BLOCK_HEIGHT_NVD_BLOCK_HEIGHT_THIRTYTWO_GOBS
+                && (1..=PLANAR_PITCH_MAX).contains(&u32::from(block.pitch_blocks)) =>
+        {
+            (
+                u32::from(block.log2_gob_height),
+                u32::from(block.pitch_blocks),
+                NVCA7E_SET_SURFACE_ADDRESS_LO_ISO_KIND_BLOCKLINEAR << 1,
+            )
+        }
+        Some(_) => return Err(EncodeError::InvalidPitch),
+        None => (
+            PITCH_STORAGE_C6_PLUS,
+            surface.pitch_bytes >> PLANAR_PITCH_SHIFT,
+            0,
+        ),
+    };
     let mut n = 0;
     put(out, &mut n, WIN_SET_CONTROL, surface.control);
     put(
@@ -199,7 +282,7 @@ pub fn encode_window_flip_blackwell(
         WIN_SET_SIZE_OUT,
         ((surface.output_height as u32) << 16) | surface.output_width as u32,
     );
-    put(out, &mut n, WIN_SET_STORAGE, PITCH_STORAGE_C6_PLUS);
+    put(out, &mut n, WIN_SET_STORAGE, storage);
     put(out, &mut n, WIN_SET_PARAMS, XRGB8888_NV_FORMAT);
     put(out, &mut n, WIN_SET_PLANAR_STORAGE_0, pitch_units);
     put(
@@ -212,9 +295,9 @@ pub fn encode_window_flip_blackwell(
         out,
         &mut n,
         CA7E_SET_SURFACE_ADDR_LO_ISO_0,
-        (surface_address as u32 & CA7E_ADDR_LO_MASK) | aperture | CA7E_ADDR_PITCH_ENABLED,
+        (surface_address as u32 & CA7E_ADDR_LO_MASK) | aperture | kind | CA7E_ADDR_PITCH_ENABLED,
     );
-    put(out, &mut n, WIN_UPDATE, surface.update_flags);
+    put(out, &mut n, NVCA7E_UPDATE, surface.update_flags);
     Ok(n)
 }
 

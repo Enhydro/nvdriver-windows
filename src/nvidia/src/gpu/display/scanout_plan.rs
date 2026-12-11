@@ -29,14 +29,16 @@ pub struct ModeTiming {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceFormat {
     Xrgb8888,
+    Xrgb8888BlockLinear(evo_window::BlockLinear),
     Other(u32),
 }
 
-/// A pitch-linear surface whose address the caller has resolved for display access.
+/// A surface whose address and layout the caller has resolved for display access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfaceDesc {
     /// The display-accessible address, in the address space selected by `arch`.
     pub gpu_va: u64,
+    /// Byte row stride for pitch-linear surfaces, or the logical row stride for block-linear.
     pub pitch_bytes: u32,
     pub width: u16,
     pub height: u16,
@@ -85,9 +87,6 @@ pub fn plan_scanout(
     if mode.core.generation != generation {
         return Err(ScanoutPlanError::GenerationMismatch);
     }
-    if surface.format != SurfaceFormat::Xrgb8888 {
-        return Err(ScanoutPlanError::UnsupportedFormat);
-    }
     let timing = mode.core.timing;
     if surface.width == 0
         || surface.height == 0
@@ -102,48 +101,11 @@ pub fn plan_scanout(
         return Err(ScanoutPlanError::InvalidAddress);
     }
 
-    let window = evo_window::XrgbSurface {
-        width: surface.width,
-        height: surface.height,
-        crop_width: surface.width,
-        crop_height: surface.height,
-        output_width: timing.active_width,
-        output_height: timing.active_height,
-        pitch_bytes: surface.pitch_bytes,
-        control: mode.window_control,
-        update_flags: mode.window_update_flags,
-    };
     let mut core = [0; MAX_CORE_DWORDS];
     let mut window_words = [0; MAX_WINDOW_DWORDS];
     let core_dwords = evo_core::encode_core_modeset(&mut core, &mode.core)
         .map_err(ScanoutPlanError::CoreEncode)?;
-    let window_dwords = match arch {
-        ScanoutArch::Ampere {
-            context_dma_iso,
-            context_dma_base,
-        } => {
-            if context_dma_iso == 0 {
-                return Err(ScanoutPlanError::InvalidContextDma);
-            }
-            let offset = surface
-                .gpu_va
-                .checked_sub(context_dma_base)
-                .ok_or(ScanoutPlanError::InvalidAddress)?;
-            evo_window::encode_window_flip_pre_blackwell(
-                &mut window_words,
-                &window,
-                context_dma_iso,
-                offset,
-            )
-        }
-        ScanoutArch::Blackwell { aperture } => evo_window::encode_window_flip_blackwell(
-            &mut window_words,
-            &window,
-            surface.gpu_va,
-            aperture,
-        ),
-    }
-    .map_err(ScanoutPlanError::WindowEncode)?;
+    let window_dwords = plan_window(arch, mode, surface, &mut window_words)?;
 
     let core = core
         .get(..core_dwords)
@@ -163,6 +125,67 @@ pub fn plan_scanout(
         core_dwords,
         window_dwords,
     })
+}
+
+pub(super) fn plan_window(
+    arch: ScanoutArch,
+    mode: &ModeTiming,
+    surface: &SurfaceDesc,
+    output: &mut [u32],
+) -> Result<usize, ScanoutPlanError> {
+    let timing = mode.core.timing;
+    let generation = match arch {
+        ScanoutArch::Ampere { .. } => evo_core::Generation::Ampere,
+        ScanoutArch::Blackwell { .. } => evo_core::Generation::Blackwell,
+    };
+    if generation != mode.core.generation {
+        return Err(ScanoutPlanError::GenerationMismatch);
+    }
+    if surface.width != timing.active_width || surface.height != timing.active_height {
+        return Err(ScanoutPlanError::InvalidDimensions);
+    }
+    if surface.gpu_va == 0 {
+        return Err(ScanoutPlanError::InvalidAddress);
+    }
+    let block = match surface.format {
+        SurfaceFormat::Xrgb8888 => None,
+        SurfaceFormat::Xrgb8888BlockLinear(block)
+            if generation == evo_core::Generation::Blackwell =>
+        {
+            Some(block)
+        }
+        _ => return Err(ScanoutPlanError::UnsupportedFormat),
+    };
+    let window = evo_window::XrgbSurface {
+        width: surface.width,
+        height: surface.height,
+        crop_width: surface.width,
+        crop_height: surface.height,
+        output_width: timing.active_width,
+        output_height: timing.active_height,
+        pitch_bytes: surface.pitch_bytes,
+        control: mode.window_control,
+        update_flags: mode.window_update_flags,
+    };
+    match arch {
+        ScanoutArch::Ampere {
+            context_dma_iso,
+            context_dma_base,
+        } => {
+            if context_dma_iso == 0 {
+                return Err(ScanoutPlanError::InvalidContextDma);
+            }
+            let offset = surface
+                .gpu_va
+                .checked_sub(context_dma_base)
+                .ok_or(ScanoutPlanError::InvalidAddress)?;
+            evo_window::encode_window_flip_pre_blackwell(output, &window, context_dma_iso, offset)
+        }
+        ScanoutArch::Blackwell { aperture } => {
+            evo_window::encode_ca_window(output, &window, surface.gpu_va, aperture, block)
+        }
+    }
+    .map_err(ScanoutPlanError::WindowEncode)
 }
 
 #[cfg(test)]

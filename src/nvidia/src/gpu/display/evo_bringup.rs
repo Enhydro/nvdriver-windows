@@ -7,9 +7,10 @@ use core::num::NonZeroU16;
 use nv_win_abi::NvStatus;
 
 use super::{
-    evo_core::Generation,
+    evo_core::{self, Generation},
     evo_notifier::{self, NotifierClass, NotifierStatus},
     evo_ring::{PushRing, RingError, RingWrite, DEFAULT_RING_BYTES},
+    evo_window,
     scanout_plan::{self, ModeTiming, ScanoutArch, ScanoutPlanError, SurfaceDesc},
 };
 
@@ -241,7 +242,7 @@ pub struct NotifierSlot<H> {
     pub address: NotifierAddress,
 }
 
-/// Caller attests the mode, link, surface residency and sequential UPDATE policy are validated.
+/// Caller attests the mode, link, surface residency and selected UPDATE policy are validated.
 pub struct ValidatedScanout<'a, H> {
     pub arch: ScanoutArch,
     pub mode: &'a ModeTiming,
@@ -291,6 +292,7 @@ struct Pending<H> {
     core: [u32; CORE_WORDS],
     window: [u32; WINDOW_WORDS],
     lengths: scanout_plan::ScanoutPlan,
+    mode: ModeTiming,
 }
 
 /// Keep this object and the caller's dependent allocations alive through teardown.
@@ -559,23 +561,14 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
             notifier_plan(self.config.family, Kind::Window, request.window_notifier)?,
         ];
         for kind in Kind::FORWARD {
-            let step = Step::Arm(kind);
-            let dma = slots[kind.index()].slot.dma;
-            let mut slot = [0; evo_notifier::NOTIFIER_DWORDS];
-            self.platform
-                .read_dwords(dma, 0, &mut slot)
-                .map_err(|e| error(step, ErrorDetail::Io(e)))?;
-            evo_notifier::arm_notifier(&mut slot)
-                .map_err(|e| error(step, ErrorDetail::Notifier(e)))?;
-            self.platform
-                .write_dwords(dma, 0, &slot)
-                .map_err(|e| error(step, ErrorDetail::Io(e)))?;
+            arm_slot(self.platform, slots[kind.index()].slot.dma, kind)?;
         }
         self.pending = Some(Pending {
             slots,
             core,
             window,
             lengths,
+            mode: *request.mode,
         });
         Ok(())
     }
@@ -588,10 +581,20 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
             (State::CoreComplete, Kind::Window) => State::Complete,
             _ => return Err(error(step, ErrorDetail::WrongState)),
         };
-        match self.submit(kind) {
+        let result = self.publish(kind, None).and_then(|()| self.poll(kind));
+        self.submit_result(result, next)?;
+        Ok(next)
+    }
+
+    fn submit_result(
+        &mut self,
+        result: Result<(), BringupError>,
+        next: State,
+    ) -> Result<(), BringupError> {
+        match result {
             Ok(()) => {
                 self.state = next;
-                Ok(next)
+                Ok(())
             }
             Err(failure) => {
                 self.state = if self.put_attempted {
@@ -604,7 +607,76 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
         }
     }
 
-    fn submit(&mut self, kind: Kind) -> Result<(), BringupError> {
+    /// Publishes both halves of the interlock before polling either channel.
+    /// The caller verifies the route and that no cursor, immediate channel
+    /// or flip-transition workaround participates in this update.
+    pub fn kick_interlocked(&mut self) -> Result<(), BringupError> {
+        if self.state != State::NotifiersArmed {
+            return Err(error(Step::Kick(Kind::Core), ErrorDetail::WrongState));
+        }
+        let plan = self
+            .pending
+            .as_ref()
+            .ok_or_else(|| error(Step::Plan, ErrorDetail::WrongState))?;
+        // source: clc67d.h:89–91, clc67e.h:53–56, clca7d.h:89–91, clca7e.h:53–56
+        if plan.mode.core.update_flags != evo_core::release_elv(plan.mode.core.generation)
+            || plan.mode.window_update_flags
+                != evo_window::release_elv(self.config.family == Family::Gb202)
+        {
+            return Err(error(Step::Plan, ErrorDetail::UnsupportedConfiguration));
+        }
+        let core = evo_core::window_interlock(plan.mode.core.generation, plan.mode.core.window)
+            .ok_or_else(|| error(Step::Plan, ErrorDetail::UnsupportedConfiguration))?;
+        let window = evo_window::interlock(
+            self.config.family == Family::Gb202,
+            Some(plan.mode.core.window),
+        )
+        .ok_or_else(|| error(Step::Plan, ErrorDetail::UnsupportedConfiguration))?;
+        let result = self
+            .publish(Kind::Core, Some(core))
+            .and_then(|()| self.publish(Kind::Window, Some(window)))
+            .and_then(|()| self.poll(Kind::Core))
+            .and_then(|()| self.poll(Kind::Window));
+        self.submit_result(result, State::Complete)
+    }
+
+    /// Reuses the committed mode and completes a Window-only flip. The caller
+    /// verifies residency, producer completion and any layout transition.
+    pub fn flip_window(
+        &mut self,
+        arch: ScanoutArch,
+        surface: &SurfaceDesc,
+    ) -> Result<(), BringupError> {
+        let kind = Kind::Window;
+        let step = Step::Kick(kind);
+        if self.state != State::Complete {
+            return Err(error(step, ErrorDetail::WrongState));
+        }
+        let plan = self
+            .pending
+            .as_mut()
+            .ok_or_else(|| error(step, ErrorDetail::WrongState))?;
+        if plan.mode.window_update_flags
+            != evo_window::release_elv(self.config.family == Family::Gb202)
+        {
+            return Err(error(Step::Plan, ErrorDetail::UnsupportedConfiguration));
+        }
+        plan.lengths.window_dwords =
+            scanout_plan::plan_window(arch, &plan.mode, surface, &mut plan.window)
+                .map_err(|e| error(Step::Plan, ErrorDetail::Plan(e)))?;
+        let dma = plan.slots[kind.index()].slot.dma;
+        let result = arm_slot(self.platform, dma, kind)
+            .and_then(|()| {
+                self.publish(
+                    kind,
+                    evo_window::interlock(self.config.family == Family::Gb202, None),
+                )
+            })
+            .and_then(|()| self.poll(kind));
+        self.submit_result(result, State::Complete)
+    }
+
+    fn publish(&mut self, kind: Kind, masks: Option<[u32; 4]>) -> Result<(), BringupError> {
         let step = Step::Kick(kind);
         let channel = self.channel_id(kind);
         let idx = kind.index();
@@ -619,32 +691,43 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
             Kind::Window => plan.window.get(..plan.lengths.window_dwords),
         }
         .ok_or_else(|| error(step, ErrorDetail::Wire))?;
+        let (before_update, update) = words
+            .split_at_checked(words.len().saturating_sub(2))
+            .ok_or_else(|| error(step, ErrorDetail::Wire))?;
+        if update.len() != 2 {
+            return Err(error(step, ErrorDetail::Wire));
+        }
+        let setup = notify
+            .setup
+            .get(..notify.setup_count)
+            .ok_or_else(|| error(step, ErrorDetail::Wire))?;
+        let masks = masks.as_ref().map_or(&[][..], |masks| &masks[..]);
         let ring = &mut self.rings[idx];
         let reservation = ring
-            .reserve((words.len() + notify.setup_count) as u32)
+            .reserve((words.len() + setup.len() + masks.len()) as u32)
             .map_err(|e| error(step, ErrorDetail::Ring(e)))?;
         let RingWrite::Packet { byte_offset, .. } = reservation.write() else {
-            // One INIT stream per fresh channel. Wrap is intentionally outside this experiment.
             return Err(error(step, ErrorDetail::InvalidControlState));
         };
-        self.platform
-            .write_dwords(push, byte_offset, &notify.setup[..notify.setup_count])
-            .and_then(|()| {
-                self.platform.write_dwords(
-                    push,
-                    byte_offset + (notify.setup_count as u32) * 4,
-                    words,
-                )
-            })
-            .map_err(|e| error(step, ErrorDetail::Io(e)))?;
+        let mut offset = byte_offset;
+        let parts = if masks.is_empty() {
+            [setup, words, &[], &[]]
+        } else {
+            [setup, before_update, masks, update]
+        };
+        for part in parts.into_iter().filter(|part| !part.is_empty()) {
+            self.platform
+                .write_dwords(push, offset, part)
+                .map_err(|e| error(step, ErrorDetail::Io(e)))?;
+            offset += (part.len() as u32) * 4;
+        }
         let put = ring
             .publish(reservation)
             .map_err(|e| error(step, ErrorDetail::Ring(e)))?;
         self.put_attempted = true;
         self.platform
             .write_ctrl_u32(channel, PUT, put)
-            .map_err(|e| error(step, ErrorDetail::Io(e)))?;
-        self.poll(kind)
+            .map_err(|e| error(step, ErrorDetail::Io(e)))
     }
 
     fn poll(&mut self, kind: Kind) -> Result<(), BringupError> {
@@ -758,6 +841,22 @@ impl<'a, T: EvoPlatform> EvoBringup<'a, T> {
         self.pending = None;
         self.state = State::TornDown;
     }
+}
+
+fn arm_slot<T: EvoPlatform>(
+    platform: &mut T,
+    dma: DmaBuf<T::DmaHandle>,
+    kind: Kind,
+) -> Result<(), BringupError> {
+    let step = Step::Arm(kind);
+    let mut slot = [0; evo_notifier::NOTIFIER_DWORDS];
+    platform
+        .read_dwords(dma, 0, &mut slot)
+        .map_err(|e| error(step, ErrorDetail::Io(e)))?;
+    evo_notifier::arm_notifier(&mut slot).map_err(|e| error(step, ErrorDetail::Notifier(e)))?;
+    platform
+        .write_dwords(dma, 0, &slot)
+        .map_err(|e| error(step, ErrorDetail::Io(e)))
 }
 
 fn error(step: Step, detail: ErrorDetail) -> BringupError {

@@ -96,9 +96,46 @@ const HEAD_RASTER_BLANK_START: u32 = 0x070;
 const HEAD_PIXEL_CLOCK_HI: u32 = 0x0c0;
 const HEAD_PIXEL_CLOCK_MAX_HI: u32 = 0x0c4;
 // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:CORE_UPDATE, pack_sor_set_control, OUTPUT_SCALER_TAPS_2
-const CORE_UPDATE: u32 = 0x0200;
+// source: clc67d.h:80,91; clca7d.h:80,91
+const NVC67D_UPDATE: u32 = 0x0200;
+const NVCA7D_UPDATE: u32 = 0x0200;
+const NVC67D_UPDATE_RELEASE_ELV_TRUE: u32 = 1;
+const NVCA7D_UPDATE_RELEASE_ELV_TRUE: u32 = 1;
+
+pub(super) fn release_elv(generation: Generation) -> u32 {
+    match generation {
+        Generation::Ampere => NVC67D_UPDATE_RELEASE_ELV_TRUE,
+        Generation::Blackwell => NVCA7D_UPDATE_RELEASE_ELV_TRUE,
+    }
+}
 const OUTPUT_SCALER_TAPS_2: u32 = 0x11;
 const PIXEL_CLOCK_CFG_DEFAULT: u32 = 0;
+
+// source: clc67d.h:153,185–186; clca7d.h:153,185–186
+const NVC67D_SET_INTERLOCK_FLAGS: u32 = 0x0218;
+const NVC67D_SET_WINDOW_INTERLOCK_FLAGS: u32 = 0x021c;
+const NVCA7D_SET_INTERLOCK_FLAGS: u32 = 0x0218;
+const NVCA7D_SET_WINDOW_INTERLOCK_FLAGS: u32 = 0x021c;
+
+pub(super) fn window_interlock(generation: Generation, window: u8) -> Option<[u32; 4]> {
+    let (flags, windows) = match generation {
+        Generation::Ampere => (
+            NVC67D_SET_INTERLOCK_FLAGS,
+            NVC67D_SET_WINDOW_INTERLOCK_FLAGS,
+        ),
+        Generation::Blackwell => (
+            NVCA7D_SET_INTERLOCK_FLAGS,
+            NVCA7D_SET_WINDOW_INTERLOCK_FLAGS,
+        ),
+    };
+    // Core owns the selected Window interlock and has no cursor or immediate participants.
+    Some([
+        header(flags),
+        0,
+        header(windows),
+        1u32.checked_shl(u32::from(window))?,
+    ])
+}
 
 fn push(out: &mut [u32], n: &mut usize, method: u32, value: u32) {
     out[*n] = header(method);
@@ -270,7 +307,12 @@ pub fn encode_core_modeset(out: &mut [u32], mode: &CoreModeset) -> Result<usize,
         xy16(mode.output_adjust_x, mode.output_adjust_y),
     );
     // source: nvdriver/src/nvidia/src/gpu/nvdisp_pushbuf.rs:CoreEncoder::update
-    push(out, &mut n, CORE_UPDATE, mode.update_flags);
+    let update = if is_blackwell {
+        NVCA7D_UPDATE
+    } else {
+        NVC67D_UPDATE
+    };
+    push(out, &mut n, update, mode.update_flags);
     Ok(n)
 }
 
@@ -420,5 +462,197 @@ mod tests {
             Err(EncodeError::InvalidProtocol)
         );
         assert!(out.iter().all(|x| *x == 0xdead_beef));
+    }
+}
+
+/// Rate of an already trained legacy DisplayPort link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DpRate {
+    Rbr,
+    Hbr2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrainedDpLink {
+    pub rate: DpRate,
+    pub lanes: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstModeError {
+    InvalidEdid,
+    UnsupportedTiming,
+    InsufficientLink,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirstDpMode {
+    pub timing: RasterTiming,
+    pub hsync_negative: bool,
+    pub vsync_negative: bool,
+}
+
+impl FirstDpMode {
+    /// Decode the first preferred DTD from the checksum-validated EDID base block.
+    /// Scope is the recorded 148.50 MHz 1080p60 progressive first-pixel mode.
+    pub fn from_edid(base: &[u8], link: TrainedDpLink) -> Result<Self, FirstModeError> {
+        let base = base
+            .first_chunk::<128>()
+            .ok_or(FirstModeError::InvalidEdid)?;
+        if base[..8] != [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]
+            || base.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)) != 0
+            || base[24] & 2 == 0
+        {
+            return Err(FirstModeError::InvalidEdid);
+        }
+        // VESA E-EDID base block DTD at byte 54. Accept progressive separate sync.
+        let dtd = &base[54..72];
+        if dtd[17] & 0x98 != 0x18 || dtd[15] != 0 || dtd[16] != 0 {
+            return Err(FirstModeError::UnsupportedTiming);
+        }
+        let pixel_clock_khz = u32::from(u16::from_le_bytes([dtd[0], dtd[1]])) * 10;
+        let width = u16::from(dtd[2]) | (u16::from(dtd[4] & 0xf0) << 4);
+        let height = u16::from(dtd[5]) | (u16::from(dtd[7] & 0xf0) << 4);
+        let h_blank = u16::from(dtd[3]) | (u16::from(dtd[4] & 0x0f) << 8);
+        let v_blank = u16::from(dtd[6]) | (u16::from(dtd[7] & 0x0f) << 8);
+        let h_front = u16::from(dtd[8]) | (u16::from(dtd[11] & 0xc0) << 2);
+        let h_sync = u16::from(dtd[9]) | (u16::from(dtd[11] & 0x30) << 4);
+        let v_front = u16::from(dtd[10] >> 4) | (u16::from(dtd[11] & 0x0c) << 2);
+        let v_sync = u16::from(dtd[10] & 0x0f) | (u16::from(dtd[11] & 3) << 4);
+        let total_width = width + h_blank;
+        let total_height = height + v_blank;
+        if (width, height, pixel_clock_khz) != (1920, 1080, 148_500)
+            || (total_width, total_height) != (2200, 1125)
+        {
+            return Err(FirstModeError::UnsupportedTiming);
+        }
+        let (h_sync_end, h_blank_end, h_blank_start) =
+            raster_axis(width, h_blank, h_front, h_sync)?;
+        let (v_sync_end, v_blank_end, v_blank_start) =
+            raster_axis(height, v_blank, v_front, v_sync)?;
+        validate_dp_payload(pixel_clock_khz, link)?;
+        Ok(Self {
+            timing: RasterTiming {
+                active_width: width,
+                active_height: height,
+                total_width,
+                total_height,
+                h_sync_end,
+                v_sync_end,
+                h_blank_end,
+                v_blank_end,
+                h_blank_start,
+                v_blank_start,
+                pixel_clock_khz,
+            },
+            hsync_negative: dtd[17] & 2 == 0,
+            vsync_negative: dtd[17] & 4 == 0,
+        })
+    }
+
+    /// Preserve independently read back 1280×800 head timing. A 1280×800
+    /// firmware Window alone cannot attest that the head has this timing.
+    pub fn inherited_1280x800(self, link: TrainedDpLink) -> Result<Self, FirstModeError> {
+        let t = self.timing;
+        if (t.active_width, t.active_height) != (1280, 800)
+            || !valid_inherited_axis(
+                t.active_width,
+                t.total_width,
+                t.h_sync_end,
+                t.h_blank_end,
+                t.h_blank_start,
+            )
+            || !valid_inherited_axis(
+                t.active_height,
+                t.total_height,
+                t.v_sync_end,
+                t.v_blank_end,
+                t.v_blank_start,
+            )
+            || t.pixel_clock_khz == 0
+        {
+            return Err(FirstModeError::UnsupportedTiming);
+        }
+        validate_dp_payload(t.pixel_clock_khz, link)?;
+        Ok(self)
+    }
+}
+
+fn valid_inherited_axis(
+    active: u16,
+    total: u16,
+    sync_end: u16,
+    blank_end: u16,
+    blank_start: u16,
+) -> bool {
+    sync_end <= blank_end
+        && blank_start < total
+        && blank_start.checked_sub(blank_end) == Some(active)
+}
+
+fn raster_axis(
+    active: u16,
+    blank: u16,
+    front: u16,
+    sync: u16,
+) -> Result<(u16, u16, u16), FirstModeError> {
+    // source: nvkms-evo.c:6081–6115. The hardware adds one to the position fields.
+    let after_front = blank
+        .checked_sub(front)
+        .filter(|blank| *blank >= sync && sync > 0)
+        .ok_or(FirstModeError::UnsupportedTiming)?;
+    Ok((sync - 1, after_front - 1, active + after_front - 1))
+}
+
+// source: ctrl0073dp.h:517,523. Legacy DP link rate units are 270 Mbit/s.
+const NV0073_CTRL_DP_DATA_SET_LINK_BW_1_62GBPS: u32 = 0x06;
+const NV0073_CTRL_DP_DATA_SET_LINK_BW_5_40GBPS: u32 = 0x14;
+
+fn validate_dp_payload(clock_khz: u32, link: TrainedDpLink) -> Result<(), FirstModeError> {
+    // source: ctrl0073dp.h:517,523 (RBR/HBR2 raw rates). Legacy DP uses 8b/10b.
+    let rate = match link.rate {
+        DpRate::Rbr => NV0073_CTRL_DP_DATA_SET_LINK_BW_1_62GBPS,
+        DpRate::Hbr2 => NV0073_CTRL_DP_DATA_SET_LINK_BW_5_40GBPS,
+    };
+    let raw_kbps = u64::from(rate) * 270_000;
+    if !matches!(link.lanes, 1 | 2 | 4)
+        || u64::from(clock_khz) * 24 > raw_kbps * u64::from(link.lanes) * 8 / 10
+    {
+        return Err(FirstModeError::InsufficientLink);
+    }
+    Ok(())
+}
+
+/// CPU-side XRGB8888 test rows. The caller owns upload, tiling and producer fences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestPattern {
+    Vertical,
+    Horizontal,
+}
+
+impl TestPattern {
+    pub fn fill_row(
+        self,
+        mode: &RasterTiming,
+        y: u16,
+        x: u16,
+        pixels: &mut [u32],
+    ) -> Result<(), FirstModeError> {
+        if y >= mode.active_height
+            || usize::from(x).saturating_add(pixels.len()) > usize::from(mode.active_width)
+        {
+            return Err(FirstModeError::UnsupportedTiming);
+        }
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            *pixel = match self {
+                Self::Vertical if usize::from(x) + i < usize::from(mode.active_width) / 2 => {
+                    0x00ff_0000
+                }
+                Self::Vertical => 0x0000_00ff,
+                Self::Horizontal if y < mode.active_height / 2 => 0x0000_ff00,
+                Self::Horizontal => 0x00ff_ffff,
+            };
+        }
+        Ok(())
     }
 }
