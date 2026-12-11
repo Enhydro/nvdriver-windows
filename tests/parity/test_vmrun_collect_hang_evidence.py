@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from vmrun.collect_hang_evidence import (  # noqa: E402
     collect_hang_evidence,
+    decode_klog_evidence,
     guest_collectors,
     parse_explorer_state,
     parse_video_controllers,
@@ -34,6 +35,8 @@ TOOL = ROOT / "tools" / "vmrun" / "collect_hang_evidence.py"
 KLOG_BYTES = (
     b"KdHpd a=0x00000100 b=0x00000001 c=0x0000000a d=0x00000000\n"
     b"EvoAlloc a=0x00000000 b=0x00000000 c=0x00000000 d=0x00000000\n"
+    b"ScanC a=0x00000002 b=0x00000003 c=0x00000004 d=0x00000005\n"
+    b"KdVsync a=0x00000010 b=0x00000000 c=0x00000000 d=0x00000000\n"
 )
 
 PROCESSES_HUNG = (
@@ -171,6 +174,9 @@ class CollectHangEvidenceTests(unittest.TestCase):
         self.assertTrue(capture["present"], capture)
         self.assertTrue(capture["hash_match"], capture)
         self.assertEqual(capture["bytes_captured"], len(KLOG_BYTES))
+        decode = report["guest"]["klog_decode"]
+        self.assertEqual(decode["highlight_tags"], {"KdVsync": 1, "ScanC": 1})
+        self.assertEqual(decode["vsync_event_records"], 1)
         dumps = report["guest"]["watchdog_dumps"]
         self.assertEqual(dumps[0]["name"], "WATCHDOG-20261211-0230.dmp")
         self.assertEqual(dumps[0]["size"], 123456)
@@ -201,6 +207,40 @@ class CollectHangEvidenceTests(unittest.TestCase):
         self.assertTrue(video["ours_present"])
         dumps = parse_watchdog_dumps("WATCHDOG-a.dmp|42|2026-01-01T00:00:00\njunk\n")
         self.assertEqual(dumps, [{"name": "WATCHDOG-a.dmp", "size": 42, "last_write": "2026-01-01T00:00:00"}])
+
+    def test_decode_klog_evidence_vm_evidence_semantics(self):
+        text = "\n".join(
+            [
+                "SetVis a=0x00000001 b=0x00000001 c=0x00000000 d=0x00000000",
+                "SetVis a=0x00000001 b=0x00000001 c=0x00000000 d=0x00000000",
+                "SetVis a=0x00000002 b=0x00000000 c=0x00000000 d=0x00000000",
+                "SetVisN a=0x000074e0 b=0x00000001 c=0x00000000 d=0x00000000",
+                "KdVsync a=0x00000010 b=0x00000000 c=0x00000000 d=0x00000000",
+                "KdVsync a=0x00000011 b=0x00000000 c=0x00000000 d=0x00000000",
+                "CtrlInt2 a=0x00000000 b=0x00000000 c=0x00000000 d=0x00000000",
+                "CtrlInt a=0x00000000 b=0x00000001 c=0x00000000 d=0x00000000",
+                "ScanC a=0x00000002 b=0x00000003 c=0x00000004 d=0x00000005",
+                "QcfC a=0x00000006 b=0x00000007 c=0x00000008 d=0x00000009",
+                "PresHwQ a=0x0000000a b=0x0000000b c=0x0000000c d=0x0000000d",
+            ]
+        )
+        decoded = decode_klog_evidence(text)
+        ddi = decoded["ddi_tags"]
+        self.assertEqual(ddi["SetVis"]["count"], 3)
+        self.assertEqual(ddi["SetVis"]["max_identical_run"], 2)
+        self.assertEqual(ddi["SetVis"]["last_fields"], [2, 0, 0, 0])
+        self.assertEqual(decoded["vsync_event_records"], 2)
+        self.assertEqual(decoded["control_interrupt_enable_calls"], 2)
+        self.assertEqual(
+            decoded["latest_visibility"], {"total": 0x74E0, "true": 1}
+        )
+        self.assertEqual(
+            decoded["highlight_tags"],
+            {"ScanC": 1, "QcfC": 1, "PresHwQ": 1, "KdVsync": 2},
+        )
+        self.assertEqual(
+            decoded["setvis_family_counts"], {"SetVis": 3, "SetVisN": 1}
+        )
 
     def test_guest_commands_are_read_only(self):
         joined = "\n".join(

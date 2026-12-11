@@ -13,7 +13,10 @@ Collects, in one pass and timestamped into an output directory
   adapter list, ``driverquery`` rows for our driver, kd.log tail
   plus Kd*/Evo* tag grep, deployed package hashes, gate/kick file
   presence/content, the on-guest klog file
-  (``C:\\Windows\\Temp\\nvwin_klog.txt``) copied out and hashed, and
+  (``C:\\Windows\\Temp\\nvwin_klog.txt``) copied out, hashed, and
+  decoded with vm_evidence-style DDI-tag semantics (counts,
+  last fields, identical-run maxima, KdVsync/ScanC/QcfC/PresHwQ
+  highlights), and
   WATCHDOG dump metadata (names/sizes/times only — dumps are never
   analyzed here).
 - Host (local reads only): ``journalctl -k -b`` vfio/AER/reset
@@ -52,6 +55,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import host_safety_report  # noqa: E402
+import klog_summary  # noqa: E402
 from vmrun.wait_and_collect import SubprocessRunner  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -275,6 +279,82 @@ def parse_watchdog_dumps(text: str) -> List[Dict[str, object]]:
     return dumps
 
 
+# Mirrors `is_ddi_tag` in src/nvidia/src/gpu/vm_evidence.rs (the Rust
+# decoder), plus the current DDI-adjacent tags ScanC/QcfC/PresHwQ/KdVsync
+# that the collector decodes for hang triage.
+VM_EVIDENCE_DDI_TAGS = {
+    "DdiCrDev", "DdiCrAlloc", "DdiOpenAl", "DdiRender", "DdiSubmit",
+    "DdiPres0", "PresFl", "DdiCrProc", "DdiCrCtx", "DdiEscape",
+    "DdiPower", "DdiQDEG", "DdiQEng", "KdDescAl", "SetVis", "SetVisN",
+    "FlipVis", "SetSrcMpo", "CommitVP", "SetTimng", "IsSupVPn",
+    "EnumCofn", "RecVidPn", "RecMonM", "QDevDesc", "ChildStat",
+    "ChildRel", "CtrlInt", "CtrlInt2", "CtrlInt3", "Preempt",
+    "UpdMonLI", "QryConnC", "GetScanL", "UpdActVP", "DdiPresent",
+    "ScanC", "QcfC", "PresHwQ", "KdVsync",
+}
+_FIELD_INDEX = {"a": 0, "b": 1, "c": 2, "d": 3}
+
+
+def decode_klog_evidence(text: str) -> Dict[str, object]:
+    """vm_evidence-style decode of a klog dump (subset, documented).
+
+    For DDI-classified tags: count, last a-d fields, and max run of
+    consecutive identical (tag, fields) records — mirroring
+    `update_ddi` in vm_evidence.rs. Also: KdVsync event records,
+    control-interrupt enable calls (CtrlInt with b!=0, CtrlInt2/3
+    with b==0), and the latest SetVisN visibility counters.
+    """
+    ddi_tags: Dict[str, Dict[str, object]] = {}
+    vsync_events = 0
+    enable_calls = 0
+    latest_visibility: Optional[Dict[str, Optional[int]]] = None
+
+    for line in text.splitlines():
+        parsed = klog_summary.parse_klog_line(line)
+        if not parsed:
+            continue
+        tag = str(parsed["tag"])
+        values: List[Optional[int]] = [None, None, None, None]
+        for letter, hexval in re.findall(r"\b([abcd])=0x([0-9a-fA-F]+)", line):
+            values[_FIELD_INDEX[letter]] = int(hexval, 16)
+        if tag == "KdVsync":
+            vsync_events += 1
+        if tag == "CtrlInt" and values[1]:
+            enable_calls += 1
+        elif tag in ("CtrlInt2", "CtrlInt3") and values[1] == 0:
+            enable_calls += 1
+        if tag == "SetVisN":
+            latest_visibility = {"total": values[0], "true": values[1]}
+        if tag not in VM_EVIDENCE_DDI_TAGS:
+            continue
+        entry = ddi_tags.setdefault(
+            tag, {"count": 0, "last_fields": values, "max_identical_run": 0}
+        )
+        if entry["last_fields"] == values and int(entry["count"]) > 0:  # type: ignore[arg-type]
+            entry["max_identical_run"] = int(entry["max_identical_run"]) + 1
+        else:
+            entry["max_identical_run"] = max(int(entry["max_identical_run"]), 1)
+        entry["count"] = int(entry["count"]) + 1
+        entry["last_fields"] = values
+
+    return {
+        "ddi_tags": ddi_tags,
+        "vsync_event_records": vsync_events,
+        "control_interrupt_enable_calls": enable_calls,
+        "latest_visibility": latest_visibility,
+        "setvis_family_counts": {
+            tag: info["count"]
+            for tag, info in sorted(ddi_tags.items())
+            if tag.startswith("SetVis")
+        },
+        "highlight_tags": {
+            tag: ddi_tags[tag]["count"]
+            for tag in ("ScanC", "QcfC", "PresHwQ", "KdVsync")
+            if tag in ddi_tags
+        },
+    }
+
+
 def count_kd_tags(text: str) -> Dict[str, int]:
     counts: Dict[str, int] = {}
     for tag in re.findall(r"\b(?:Kd|Evo)[A-Za-z][A-Za-z0-9]*\b", text):
@@ -406,6 +486,9 @@ def collect_hang_evidence(
                 raw_texts.get("kdlog_tail", "") + "\n" + raw_texts.get("kdlog_tags", "")
             ),
             "gate_kick": raw_texts.get("gate_kick_files", "").strip(),
+            "klog_decode": decode_klog_evidence(
+                raw_texts.get("guest_klog_copy", "")
+            ),
             "watchdog_dumps": parse_watchdog_dumps(raw_texts.get("watchdog_dumps", "")),
             "klog_capture": {
                 "guest_path": klog_guest_path,

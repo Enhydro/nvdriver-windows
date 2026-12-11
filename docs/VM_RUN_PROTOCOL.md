@@ -165,3 +165,26 @@ are the evidence files under `--out-dir`. Feed the bundle's
 `guest.klog_capture` copy into `tools/klog_summary.py` /
 `tools/analyze_vm_run.py` for tag-level analysis, and record the
 out-dir path in the HANDOFF result entry.
+
+## Post-sign-in one-command recipe
+
+After the user signs in to the target guest and the desktop is
+visible (the hang symptom window), the user runs exactly **one**
+read-only command on the host and pastes back its first line:
+
+```bash
+python3 tools/vmrun/collect_hang_evidence.py
+```
+
+That prints the `classification:` line (e.g.
+`classification: explorer_hung (collectors_ok=18/18) -> /home/.../VMs/logs/hang-20261211-033000`)
+and writes the full evidence bundle to that timestamped
+`~/VMs/logs/hang-<timestamp>` directory, including the copied and
+hash-verified on-guest klog with vm_evidence-style decoding
+(DDI-tag counts/last fields/identical-run maxima, `KdVsync`
+events, `ScanC`/`QcfC`/`PresHwQ` highlights, `SetVis*` visibility
+counters). The agent then analyzes the bundle read-only
+(`summary.json`, `raw/guest_klog_copy.txt` via
+`tools/analyze_vm_run.py --expect <change-id>`); the user never
+needs to improvise guest commands or restart anything for
+evidence collection.
