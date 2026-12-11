@@ -957,3 +957,29 @@ fn interlocked_finishes_neither_on_timeout_or_bad_notifier() {
         );
     }
 }
+
+#[test]
+fn platform_mut_mutates_the_owned_platform() {
+    let family = Family::Ga104R570;
+    let [root, core, window] = family.classes();
+    let classes = [0x73, root, core, window];
+    let mut fake = FakeEvoPlatform::default();
+    let mut caps = [0; 1];
+    let mut scratch = [0; 56];
+    let mut machine = EvoBringup::new(&mut fake, config(family, &classes, &mut caps, &mut scratch));
+    assert_eq!(machine.state(), State::Classes);
+    // Mutations through platform_mut() are the ones trait calls observe:
+    // fail the first recorded call and make its RM status TIMEOUT.
+    machine.platform_mut().fail = Some(0);
+    machine.platform_mut().ambiguous = true;
+    assert!(machine.platform_mut().ambiguous);
+    let err = machine
+        .platform_mut()
+        .rm_alloc(1, 2, 3, 4, &[])
+        .unwrap_err();
+    assert_eq!(err.transport, None);
+    assert_eq!(err.rm_status, Some(NvStatus::TIMEOUT));
+    assert_eq!(machine.platform_mut().calls.len(), 1);
+    // platform_mut itself advances no bringup stage.
+    assert_eq!(machine.state(), State::Classes);
+}

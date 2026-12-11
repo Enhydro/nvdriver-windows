@@ -962,3 +962,44 @@ fn scanout_power_budget_exhaustion_is_fail_closed() {
         Err(ScanoutPowerError::BudgetExhausted)
     );
 }
+
+#[test]
+fn on_vblank_gated_defers_latch_until_resident() {
+    let mut p = presenter_1080p();
+    p.request_flip(0, flip(1, 0x2_0000), 1).unwrap();
+    let vblank_before = p.vblank;
+    // Not resident: tick/vblank still advance and vsync notifies emit,
+    // but no scanout programs and nothing retires (queue preserved).
+    let plan = p.on_vblank_gated(0, false).unwrap();
+    assert_eq!(p.vblank, vblank_before + 1);
+    assert_eq!(plan.len, 2, "only NotifyVsync + NotifyDpc expected");
+    assert!(plan.ops[..plan.len].iter().all(|op| !matches!(
+        op,
+        Some(PresentOp::ProgramScanout { .. } | PresentOp::RetireFlip { .. })
+    )));
+    assert_eq!(p.take_completion(0), None);
+    // Resident on the next vblank: exactly that flip latches + retires.
+    let plan = p.on_vblank_gated(0, true).unwrap();
+    assert_eq!(plan.len, 4);
+    assert_eq!(p.take_completion(0), Some(1));
+    assert_eq!(p.take_completion(0), None);
+    // Unknown source id fails closed.
+    assert!(p.on_vblank_gated(99, true).is_err());
+}
+
+#[test]
+fn iso_program_matches_surface_contract() {
+    let iso = program_iso_params(0x1234, 0x2000, 7680, 1920, PresentFormat::X8R8G8B8).unwrap();
+    assert!(iso.matches_surface(1920, PresentFormat::X8R8G8B8));
+    // Width is not stored: a narrower surface the pitch still covers
+    // produces the same program dwords.
+    assert!(iso.matches_surface(800, PresentFormat::X8R8G8B8));
+    // Wider than the pitch covers -> the program would be rejected.
+    assert!(!iso.matches_surface(2560, PresentFormat::X8R8G8B8));
+    // Different format dword -> different program.
+    assert!(!iso.matches_surface(1920, PresentFormat::A8R8G8B8));
+    // Pitch-unit overflow fails closed instead of wrapping.
+    let mut overflow = iso;
+    overflow.pitch_units = u32::MAX;
+    assert!(!overflow.matches_surface(1920, PresentFormat::X8R8G8B8));
+}

@@ -1399,3 +1399,63 @@ fn gate5_post_lt_adjust_bounds_fail_closed() {
     assert_eq!(post_lt_rd(&mut sink, 0x101, 1)[0] & 0x20, 0);
     assert_eq!(sink.trained_link(), Some((LinkRate::Hbr2, 4)));
 }
+
+#[test]
+fn modeset_config_arch_maps_generation() {
+    let amp = ModesetConfig::panel_default();
+    assert_eq!(
+        amp.arch(),
+        ScanoutArch::Ampere {
+            context_dma_iso: 0xbeef_0001,
+            context_dma_base: 0x1000_0000,
+        }
+    );
+    let mut bw = amp;
+    bw.generation = Generation::Blackwell;
+    assert_eq!(bw.arch(), ScanoutArch::Blackwell { aperture: 0xc });
+}
+
+#[test]
+fn gate_ladder_with_edid_matches_canonical_and_rejects_blank_edid() {
+    let mut edid = [0u8; 128];
+    canonical_panel_edid(&mut edid);
+    let via = run_gate_ladder_with_edid(&happy_cfg(), &ScriptedSink::success(), &edid);
+    assert_eq!(via.outcome, LadderOutcome::Complete);
+    // The convenience wrapper delegates with the canonical panel EDID,
+    // so both entry points must produce byte-identical reports.
+    assert_eq!(via, run_gate_ladder(&happy_cfg(), &ScriptedSink::success()));
+    // A caller-supplied blank EDID cannot pick a mode: fail-closed,
+    // never Complete.
+    let blank = run_gate_ladder_with_edid(&happy_cfg(), &ScriptedSink::success(), &[0u8; 128]);
+    assert_ne!(blank.outcome, LadderOutcome::Complete);
+    assert_eq!(blank.gate5, None);
+}
+
+#[test]
+fn full_ladder_e2e_with_edid_matches_canonical_and_honors_fail_at() {
+    let mut edid = [0u8; 128];
+    canonical_panel_edid(&mut edid);
+    let via = run_full_ladder_e2e_with_edid(&happy_cfg(), &ScriptedSink::success(), &edid, None);
+    assert_eq!(
+        via,
+        run_full_ladder_e2e(&happy_cfg(), &ScriptedSink::success(), None)
+    );
+    assert_eq!(via.outcome, E2eOutcome::Complete);
+    assert!(via.flip_completed);
+    // Injected failure through the with-edid entry point surfaces at
+    // the same stage as the convenience wrapper.
+    let failed = run_full_ladder_e2e_with_edid(
+        &happy_cfg(),
+        &ScriptedSink::success(),
+        &edid,
+        Some(E2eStage::Aux),
+    );
+    assert_eq!(
+        failed.outcome,
+        E2eOutcome::Failed {
+            stage: E2eStage::Aux
+        }
+    );
+    assert!(!failed.flip_completed);
+    assert_eq!(failed.notify_ops, 0);
+}

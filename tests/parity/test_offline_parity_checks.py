@@ -16,6 +16,8 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -883,6 +885,55 @@ class SyntheticEventsAndGateIsolationEntryTests(unittest.TestCase):
         bad = dict(good, new_violations=[{"x": 1}])
         self.assertFalse(runner._debug_break_check_entry(bad, 1)["ok"])
         self.assertFalse(runner._debug_break_check_entry(dict(good, ok=False), 0)["ok"])
+
+
+class ParityTimeoutEnvTests(unittest.TestCase):
+    """Pin the ``NVDRIVER_PARITY_TIMEOUT_S`` override for parity_tests.
+
+    The nested parity suite timeout defaults to 300 s and can be
+    raised via the ``NVDRIVER_PARITY_TIMEOUT_S`` environment variable
+    (e.g. 1200 under heavy host load); unset, unparsable, or
+    non-positive values fall back to 300. No other check's timeout
+    changes.
+    """
+
+    def test_default_when_env_unset(self) -> None:
+        self.assertEqual(runner.DEFAULT_PARITY_TIMEOUT_S, 300)
+        self.assertEqual(runner._parity_timeout_s({}), 300)
+
+    def test_override_parsed(self) -> None:
+        env = {runner.PARITY_TIMEOUT_ENV: "1200"}
+        self.assertEqual(runner.PARITY_TIMEOUT_ENV, "NVDRIVER_PARITY_TIMEOUT_S")
+        self.assertEqual(runner._parity_timeout_s(env), 1200)
+
+    def test_invalid_or_nonpositive_falls_back_to_default(self) -> None:
+        for raw in ("abc", "", "0", "-5", "1.5"):
+            env = {runner.PARITY_TIMEOUT_ENV: raw}
+            self.assertEqual(runner._parity_timeout_s(env), 300, raw)
+
+    def test_check_unittest_suite_forwards_timeout(self) -> None:
+        captured = {}
+
+        def fake_run(argv, root, env_extra=None, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(
+                returncode=0, stdout="", stderr="Ran 3 tests in 0.1s"
+            )
+
+        with mock.patch.object(runner, "_run", fake_run):
+            entry = runner._check_unittest_suite(
+                ROOT, "parity_tests", "tests/parity", timeout=1200
+            )
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(captured.get("timeout"), 1200)
+
+        captured.clear()
+        with mock.patch.object(runner, "_run", fake_run):
+            entry = runner._check_unittest_suite(
+                ROOT, "pe_gate_tests", "tests/kernel-module-gate"
+            )
+        self.assertTrue(entry["ok"], entry)
+        self.assertNotIn("timeout", captured)
 
 
 if __name__ == "__main__":

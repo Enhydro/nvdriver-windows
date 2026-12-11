@@ -12,22 +12,22 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 567 pub fns in 42 files, 534 called from tests, 33 uncovered (33 baselined, 0 new, 0 stale baseline entries).
+Totals: 567 pub fns in 42 files, 567 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
-| `src/nvidia/src/gpu/display/child_model.rs` | 7 | 6 | child_uid |
+| `src/nvidia/src/gpu/display/child_model.rs` | 7 | 7 | - |
 | `src/nvidia/src/gpu/display/color_cursor_model.rs` | 17 | 17 | - |
-| `src/nvidia/src/gpu/display/dcb.rs` | 6 | 5 | from_u8 |
+| `src/nvidia/src/gpu/display/dcb.rs` | 6 | 6 | - |
 | `src/nvidia/src/gpu/display/dp_aux.rs` | 4 | 4 | - |
-| `src/nvidia/src/gpu/display/dp_aux_train.rs` | 14 | 7 | push_branch, push_cr_round, push_eq_round, push_link_config, push_pattern, push_sink_setup, push_verify |
-| `src/nvidia/src/gpu/display/dp_link_model.rs` | 19 | 17 | cr_progress, next_lower |
+| `src/nvidia/src/gpu/display/dp_aux_train.rs` | 14 | 14 | - |
+| `src/nvidia/src/gpu/display/dp_link_model.rs` | 19 | 19 | - |
 | `src/nvidia/src/gpu/display/dp_sink_eval.rs` | 5 | 5 | - |
 | `src/nvidia/src/gpu/display/dp_stream_params.rs` | 2 | 2 | - |
 | `src/nvidia/src/gpu/display/dp_train_sequence.rs` | 10 | 10 | - |
-| `src/nvidia/src/gpu/display/dwm_session_model.rs` | 13 | 11 | apply, for_wait |
-| `src/nvidia/src/gpu/display/edid.rs` | 7 | 6 | established_mode |
-| `src/nvidia/src/gpu/display/evo_bringup.rs` | 13 | 12 | platform_mut |
+| `src/nvidia/src/gpu/display/dwm_session_model.rs` | 13 | 13 | - |
+| `src/nvidia/src/gpu/display/edid.rs` | 7 | 7 | - |
+| `src/nvidia/src/gpu/display/evo_bringup.rs` | 13 | 13 | - |
 | `src/nvidia/src/gpu/display/evo_bringup/wire.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/evo_channel_model.rs` | 25 | 25 | - |
 | `src/nvidia/src/gpu/display/evo_core.rs` | 4 | 4 | - |
@@ -39,20 +39,20 @@ Totals: 567 pub fns in 42 files, 534 called from tests, 33 uncovered (33 baselin
 | `src/nvidia/src/gpu/display/evo_ring.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/evo_update_sequence.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/evo_window.rs` | 2 | 2 | - |
-| `src/nvidia/src/gpu/display/first_modeset_model.rs` | 39 | 36 | arch, run_full_ladder_e2e_with_edid, run_gate_ladder_with_edid |
+| `src/nvidia/src/gpu/display/first_modeset_model.rs` | 39 | 39 | - |
 | `src/nvidia/src/gpu/display/flip_chain_model.rs` | 29 | 29 | - |
 | `src/nvidia/src/gpu/display/gate5_budget_fit.rs` | 13 | 13 | - |
 | `src/nvidia/src/gpu/display/gate5_journal.rs` | 18 | 18 | - |
-| `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs` | 44 | 40 | apply_stream_params, dp_ctrl_train_words, dp_ctrl_words_full, tagged_assignments |
-| `src/nvidia/src/gpu/display/gate5_rollback_model.rs` | 29 | 25 | acquires, budget_ms, clears, cpu_only_plan |
+| `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs` | 44 | 44 | - |
+| `src/nvidia/src/gpu/display/gate5_rollback_model.rs` | 29 | 29 | - |
 | `src/nvidia/src/gpu/display/hdcp.rs` | 3 | 3 | - |
 | `src/nvidia/src/gpu/display/hdmi_audio_model.rs` | 15 | 15 | - |
-| `src/nvidia/src/gpu/display/head_readback.rs` | 28 | 26 | to_nv_status, unknown |
+| `src/nvidia/src/gpu/display/head_readback.rs` | 28 | 28 | - |
 | `src/nvidia/src/gpu/display/mode_list.rs` | 10 | 10 | - |
-| `src/nvidia/src/gpu/display/mpo_model.rs` | 10 | 8 | supports_format, supports_rotation |
-| `src/nvidia/src/gpu/display/mst_topology_model.rs` | 27 | 26 | is_direct |
+| `src/nvidia/src/gpu/display/mpo_model.rs` | 10 | 10 | - |
+| `src/nvidia/src/gpu/display/mst_topology_model.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/panel_edp_psr_model.rs` | 14 | 14 | - |
-| `src/nvidia/src/gpu/display/present_model.rs` | 40 | 38 | matches_surface, on_vblank_gated |
+| `src/nvidia/src/gpu/display/present_model.rs` | 40 | 40 | - |
 | `src/nvidia/src/gpu/display/scanout_plan.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/sim_dp_sink.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 25 | 25 | - |
@@ -61,39 +61,7 @@ Totals: 567 pub fns in 42 files, 534 called from tests, 33 uncovered (33 baselin
 
 ## Uncovered pub fns (baseline)
 
-- `src/nvidia/src/gpu/display/child_model.rs` :: `child_uid`
-- `src/nvidia/src/gpu/display/dcb.rs` :: `from_u8`
-- `src/nvidia/src/gpu/display/dp_aux_train.rs` :: `push_branch`
-- `src/nvidia/src/gpu/display/dp_aux_train.rs` :: `push_cr_round`
-- `src/nvidia/src/gpu/display/dp_aux_train.rs` :: `push_eq_round`
-- `src/nvidia/src/gpu/display/dp_aux_train.rs` :: `push_link_config`
-- `src/nvidia/src/gpu/display/dp_aux_train.rs` :: `push_pattern`
-- `src/nvidia/src/gpu/display/dp_aux_train.rs` :: `push_sink_setup`
-- `src/nvidia/src/gpu/display/dp_aux_train.rs` :: `push_verify`
-- `src/nvidia/src/gpu/display/dp_link_model.rs` :: `cr_progress`
-- `src/nvidia/src/gpu/display/dp_link_model.rs` :: `next_lower`
-- `src/nvidia/src/gpu/display/dwm_session_model.rs` :: `apply`
-- `src/nvidia/src/gpu/display/dwm_session_model.rs` :: `for_wait`
-- `src/nvidia/src/gpu/display/edid.rs` :: `established_mode`
-- `src/nvidia/src/gpu/display/evo_bringup.rs` :: `platform_mut`
-- `src/nvidia/src/gpu/display/first_modeset_model.rs` :: `arch`
-- `src/nvidia/src/gpu/display/first_modeset_model.rs` :: `run_full_ladder_e2e_with_edid`
-- `src/nvidia/src/gpu/display/first_modeset_model.rs` :: `run_gate_ladder_with_edid`
-- `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs` :: `apply_stream_params`
-- `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs` :: `dp_ctrl_train_words`
-- `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs` :: `dp_ctrl_words_full`
-- `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs` :: `tagged_assignments`
-- `src/nvidia/src/gpu/display/gate5_rollback_model.rs` :: `acquires`
-- `src/nvidia/src/gpu/display/gate5_rollback_model.rs` :: `budget_ms`
-- `src/nvidia/src/gpu/display/gate5_rollback_model.rs` :: `clears`
-- `src/nvidia/src/gpu/display/gate5_rollback_model.rs` :: `cpu_only_plan`
-- `src/nvidia/src/gpu/display/head_readback.rs` :: `to_nv_status`
-- `src/nvidia/src/gpu/display/head_readback.rs` :: `unknown`
-- `src/nvidia/src/gpu/display/mpo_model.rs` :: `supports_format`
-- `src/nvidia/src/gpu/display/mpo_model.rs` :: `supports_rotation`
-- `src/nvidia/src/gpu/display/mst_topology_model.rs` :: `is_direct`
-- `src/nvidia/src/gpu/display/present_model.rs` :: `matches_surface`
-- `src/nvidia/src/gpu/display/present_model.rs` :: `on_vblank_gated`
+- none
 
 ## New gaps
 

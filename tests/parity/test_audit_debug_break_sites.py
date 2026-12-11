@@ -7,7 +7,10 @@ unreachable break in dead code, the by-design panic-handler
 KeBugCheckEx, an ungated KeBugCheck call, DISPATCH-level DbgPrint,
 vmrun kd break-in templates (and journalctl -b false-positive
 control), baseline cover/shrink behaviour, and the CLI. The
-real-repository class asserts the single baselined QAI break site.
+real-repository class asserts the zero baseline after the QAI
+poll-12 break site was removed (D20/7bab756, baseline zeroed in
+6693df1): no violations, no stale baseline entries, and no
+``debug_break`` sites at all.
 """
 
 from __future__ import annotations
@@ -187,23 +190,18 @@ class SyntheticTreeTests(unittest.TestCase):
 
 
 class RealRepoTests(unittest.TestCase):
-    def test_real_repo_single_baselined_break_site(self) -> None:
+    def test_real_repo_no_break_site_baseline_zero(self) -> None:
         report = audit_debug_break_sites(ROOT)
         self.assertTrue(report["baseline_present"])
         self.assertTrue(report["ok"], report["totals"])
         self.assertEqual(report["new_violations"], [])
-        self.assertEqual(report["totals"]["violations"], 1)
+        self.assertEqual(report["violations"], [])
+        self.assertEqual(report["totals"]["violations"], 0)
+        self.assertEqual(report["totals"]["baselined_violations"], 0)
+        self.assertEqual(report["totals"]["baseline_stale"], 0)
         self.assertEqual(
-            report["violations"][0]["kind"], "debug_break"
+            [s for s in report["sites"] if s["kind"] == "debug_break"], []
         )
-        self.assertEqual(
-            report["violations"][0]["fn"], "dxgk_ddi_query_adapter_info"
-        )
-        site = [
-            s for s in report["sites"] if s["kind"] == "debug_break"
-        ][0]
-        self.assertTrue(site["reachable_from_ddi"])
-        self.assertIn("debugger-present-check", site["gates"])
 
 
 if __name__ == "__main__":
