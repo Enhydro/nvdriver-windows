@@ -6,25 +6,62 @@ fn test_builder(arena: &mut [u64]) -> V3PageTableBuilder<'_> {
 
 #[test]
 fn pte_bit_round_trips_match_gh100_header() {
-    // Hand-computed from gh100/dev_mmu.h: valid=1, aper=syscoh(2),
-    // PCF=0, kind=0x06, address 0x2_3456_7000, no peer id.
+    // Hand-computed from gh100/dev_mmu.h:131-188: valid=1, aper=syscoh(2),
+    // PCF=1 (REGULAR_RW_UNCACHED, the (priv=0,ro=0,vol=HOST) row of
+    // gh100_vmm_valid), kind=0x06 at 11:8, address 0x2_3456_7000, no peer id.
     let pte = V3Pte {
         valid: true,
         aperture: V3Aperture::SystemCoherent,
+        pcf: 1,
         kind: 0x06,
         address: 0x2_3456_7000,
     };
     let raw = encode_pte_v3(pte).unwrap();
     assert_eq!(raw & 0x1, 0x1);
     assert_eq!((raw >> 1) & 0x3, 0x2);
-    assert_eq!((raw >> 4) & 0xff, 0x06);
+    assert_eq!((raw >> 3) & 0x1f, 0x1);
+    assert_eq!((raw >> 8) & 0x0f, 0x06);
     assert_eq!((raw >> 12) & 0x0000_ffff_ffff, 0x0023_4567);
     assert_eq!(decode_pte_v3(raw).unwrap(), pte);
+
+    // VRAM (non-host) mappings take the CACHED row: PCF=0.
+    let vram = V3Pte {
+        valid: true,
+        aperture: V3Aperture::Video,
+        pcf: v3_pte_pcf_regular_rw(V3Aperture::Video),
+        kind: 0x06,
+        address: 0x2_3456_7000,
+    };
+    assert_eq!(vram.pcf, 0);
+    let vraw = encode_pte_v3(vram).unwrap();
+    assert_eq!((vraw >> 3) & 0x1f, 0x0);
+    assert_eq!((vraw >> 8) & 0x0f, 0x06);
+
+    // KIND is a 4-bit field: bit 12 of the id does not leak into PCF or
+    // the address field, and undefined PCF values fail closed.
+    let wide_kind = V3Pte {
+        valid: true,
+        aperture: V3Aperture::Video,
+        pcf: 0,
+        kind: 0x16,
+        address: 0x1000,
+    };
+    let wraw = encode_pte_v3(wide_kind).unwrap();
+    assert_eq!((wraw >> 8) & 0x0f, 0x06);
+    assert_eq!((wraw >> 3) & 0x1f, 0x0);
+    assert_eq!(
+        encode_pte_v3(V3Pte {
+            pcf: 8,
+            ..V3Pte::empty()
+        }),
+        Err(V3Error::InvalidArgument)
+    );
 
     // Peer aperture carries the 3-bit id at 63:61.
     let peer = V3Pte {
         valid: true,
         aperture: V3Aperture::Peer(5),
+        pcf: 0,
         kind: 0,
         address: 0x1000,
     };
@@ -45,6 +82,7 @@ fn pte_bit_round_trips_match_gh100_header() {
         encode_pte_v3(V3Pte {
             valid: true,
             aperture: V3Aperture::SystemCoherent,
+            pcf: 1,
             kind: 0,
             address: 1u64 << 52,
         }),
@@ -69,9 +107,13 @@ fn dual_pde_round_trip_matches_header_layout() {
     let [lo, hi] = encode_dual_pde_v3(dual).unwrap();
     assert_eq!(lo & 0x1, 1);
     assert_eq!((lo >> 1) & 0x3, 2);
+    // Sysmem-coherent tables: PCF_BIG (5:3) = VALID_UNCACHED_ATS_ALLOWED (1).
+    assert_eq!((lo >> 3) & 0x7, 0x1);
     assert_eq!((lo >> 8) & 0x00ff_ffff_ffff, 0x0100_0001);
     assert_eq!(hi & 0x1, 1);
     assert_eq!((hi >> 1) & 0x3, 1);
+    // VRAM tables: PCF_SMALL (69:67) = VALID_CACHED_ATS_NOT_ALLOWED (2).
+    assert_eq!((hi >> 3) & 0x7, 0x2);
     assert_eq!((hi >> 12) & 0xffff_ffff, 0x2);
     let back = decode_dual_pde_v3([lo, hi]);
     assert_eq!(back.big.address, 0x1_0000_0100);
@@ -117,6 +159,8 @@ fn map_walk_lookup_unmap_4k_round_trip() {
             assert_eq!(m.pa, 0x2_0000_0123);
             assert_eq!(m.pte.aperture, V3Aperture::SystemCoherent);
             assert_eq!(m.pte.kind, 0x06);
+            // Sysmem mapping: regular-RW row, host-resident -> UNCACHED (1).
+            assert_eq!(m.pte.pcf, 1);
         }
         V3WalkLeaf::Unmapped => panic!("expected mapping"),
     }

@@ -183,9 +183,13 @@ fn map_range_walk_lookup_unmap_round_trip() {
 }
 
 #[test]
-fn map_64k_big_page_round_trip() {
-    let mut arena = [0u64; V1_MIN_ARENA_WORDS + 2048];
-    let mut b = test_builder(&mut arena);
+fn map_64k_big_page_round_trip_desc16() {
+    // 64 KiB big pages only exist on Desc16 (PGD 14 + SPT 14, 64 KiB LPT
+    // stride, vmmgf100.c:167-175, vmmgm200.c:133-136).
+    let mut arena = [0u64; V1_MIN_ARENA_WORDS_DESC16 + 2048];
+    let mut b = Gm107PageTableBuilder::new_with_family(&mut arena, 0x1_0000_0000, V1Family::Desc16)
+        .unwrap();
+    assert_eq!(b.family(), V1Family::Desc16);
     let mut writes = [EntryWrite {
         offset: 0,
         value: 0,
@@ -205,6 +209,92 @@ fn map_64k_big_page_round_trip() {
         }
         V1WalkLeaf::Unmapped => panic!("expected mapping"),
     }
+    // A neighboring PGD entry gets its own LPT (1 PDE dual write + 1 PTE
+    // write pair); no aliasing across entries.
+    let n2 = b
+        .map_range(0x0C00_0000, 0x10_0020_0000, 65536, attr, &mut writes)
+        .unwrap();
+    assert_eq!(n2, 2 + 2);
+    let w2 = b.walk(0x0C00_0010).unwrap();
+    match w2.leaf {
+        V1WalkLeaf::Mapped(m) => assert_eq!(m.pa, 0x10_0020_0010),
+        V1WalkLeaf::Unmapped => panic!("expected mapping"),
+    }
+}
+
+#[test]
+fn map_128k_big_page_round_trip_desc17() {
+    // 128 KiB big pages only exist on Desc17 (PGD 13 + SPT 15, 128 KiB LPT
+    // stride, vmmgf100.c:153-165, vmmgm200.c:117-120).
+    let mut arena = [0u64; V1_MIN_ARENA_WORDS + 2048];
+    let mut b = test_builder(&mut arena);
+    assert_eq!(b.family(), V1Family::Desc17);
+    let mut writes = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 64];
+    let attr = V1MapAttr::vram(V1PageSize::K128);
+    let n = b
+        .map_range(0x0800_0000, 0x10_0000_0000, 131072, attr, &mut writes)
+        .unwrap();
+    assert_eq!(n, 2 + 2);
+    let walk = b.walk(0x0801_4321).unwrap();
+    match walk.leaf {
+        V1WalkLeaf::Mapped(m) => {
+            assert_eq!(m.page_size, V1PageSize::K128);
+            assert_eq!(m.pa, 0x10_0000_0000 + 0x14321);
+            assert_eq!(m.pte.aperture, V1PteAperture::Video);
+        }
+        V1WalkLeaf::Unmapped => panic!("expected mapping"),
+    }
+}
+
+#[test]
+fn cross_family_big_pages_fail_closed() {
+    let mut arena17 = [0u64; V1_MIN_ARENA_WORDS + 64];
+    let mut b17 = test_builder(&mut arena17);
+    let mut arena16 = [0u64; V1_MIN_ARENA_WORDS_DESC16 + 64];
+    let mut b16 =
+        Gm107PageTableBuilder::new_with_family(&mut arena16, 0x1_0000_0000, V1Family::Desc16)
+            .unwrap();
+    let mut writes = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 64];
+    // K64 on Desc17 and K128 on Desc16 are rejected before any write.
+    assert_eq!(
+        b17.map_range(
+            0x0800_0000,
+            0x10_0000_0000,
+            65536,
+            V1MapAttr::vram(V1PageSize::K64),
+            &mut writes
+        ),
+        Err(V1Error::InvalidArgument)
+    );
+    assert_eq!(
+        b16.map_range(
+            0x0800_0000,
+            0x10_0000_0000,
+            131072,
+            V1MapAttr::vram(V1PageSize::K128),
+            &mut writes
+        ),
+        Err(V1Error::InvalidArgument)
+    );
+    // Walk/unmap with the wrong family size is rejected too.
+    assert_eq!(
+        b17.unmap_range(0x0800_0000, 65536, V1PageSize::K64, &mut writes),
+        Err(V1Error::InvalidArgument)
+    );
+    // Desc16 builder rejects an undersized arena at construction (its PGD
+    // root alone needs twice the Desc17 words).
+    let mut small = [0u64; 1024];
+    assert!(small.len() < V1_MIN_ARENA_WORDS_DESC16);
+    assert_eq!(
+        Gm107PageTableBuilder::new_with_family(&mut small, 0x1_0000_0000, V1Family::Desc16).err(),
+        Some(V1Error::ArenaExhausted)
+    );
 }
 
 #[test]

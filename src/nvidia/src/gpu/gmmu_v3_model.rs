@@ -21,12 +21,15 @@
 //!   `APERTURE (66:65)`, `PCF (69:67)`, `ADDRESS (115:76)` at lines 80-127;
 //!   `PTE` valid bit 0, `APERTURE (2:1)`, `PCF (7:3)`, `KIND (11:8)`,
 //!   `ADDRESS (51:12)`, `PEER_ID (63:61)`, 8-byte entries at lines 131-188)
-//! - `linux-nouveau/.../nvkm/subdev/mmu/vmmgp100.c:290-299` (v2 dual-PDE0
-//!   16-byte write pattern `WO128`, carried into v3's dual PDE0)
+//! - `linux-nouveau/.../nvkm/subdev/mmu/vmmgp100.c:266`
+//!   (`VMM_WO128` 16-byte dual-PDE0 write, `pdei * 0x10` stride) and
+//!   `vmmgh100.c:113-133,138-151` (per-aperture PDE `PCF` incl. dual halves)
+//!   plus `vmmgh100.c:223-279` (PTE `(priv, ro, vol)` 8-row `PCF` table)
 //!
 //! Anything beyond the lines cited above — huge pages (`2M`/`512M`/`256G`),
-//! sparse descriptors, ATS/PCF tuning, live invalidate sequencing — is
-//! explicitly UNVERIFIED (`V3Error::UnsupportedSize` fail-closed).
+//! sparse descriptors, live invalidate sequencing, privileged/read-only
+//! `PCF` rows, and generic-mapping `KIND`-id semantics — is explicitly
+//! UNVERIFIED (`V3Error::UnsupportedSize` fail-closed).
 //!
 //! Note on the ticket premise: Pascal uses the v2 47-bit format
 //! (`vmmgp100.c:603`), not 49-bit; only Ampere uses 49-bit
@@ -153,6 +156,20 @@ pub struct V3Pde {
     pub address: u64,
 }
 
+/// PDE `PCF (5:3)` for a table resident in `aperture`, mirroring nouveau
+/// `gh100_vmm_pde` (`linux-nouveau/.../vmmgh100.c:113-133`): the field has no
+/// `VOL` bit on v3 (there is no `VOL` in `NV_MMU_VER3_PDE` /
+/// `NV_MMU_VER3_DUAL_PDE`, `gh100/dev_mmu.h:52-127`); sysmem-coherent
+/// tables select `VALID_UNCACHED_ATS_ALLOWED (1)`.
+pub const fn v3_table_pcf(aperture: V3PdeAperture) -> u64 {
+    match aperture {
+        V3PdeAperture::Video => 2,
+        V3PdeAperture::SystemCoherent => 1,
+        V3PdeAperture::SystemNonCoherent => 0,
+        V3PdeAperture::Invalid => 0,
+    }
+}
+
 impl V3Pde {
     pub const fn empty() -> Self {
         Self {
@@ -162,8 +179,10 @@ impl V3Pde {
     }
 }
 
-/// Encode one single v3 PDE: valid bit 0, aperture (2:1), PCF (5:3) = 0
-/// (`VALID_CACHED_ATS_ALLOWED`), address (51:12). `Invalid` encodes as zero.
+/// Encode one single v3 PDE: valid bit 0, aperture (2:1), `PCF (5:3)` from
+/// [`v3_table_pcf`], address (51:12) (`gh100/dev_mmu.h:52-79`). `Invalid`
+/// encodes as zero (which also reads as `PCF 0`, matching
+/// `INVALID_ATS_ALLOWED`, same lines).
 pub fn encode_pde_v3(pde: V3Pde) -> Result<u64, V3Error> {
     if pde.aperture == V3PdeAperture::Invalid {
         return Ok(0);
@@ -174,7 +193,9 @@ pub fn encode_pde_v3(pde: V3Pde) -> Result<u64, V3Error> {
     if pde.address >= (1u64 << 52) {
         return Err(V3Error::AddressOverflow);
     }
-    Ok(1 | (pde.aperture.encode_bits() << 1) | ((pde.address >> 12) << 12))
+    Ok(1 | (pde.aperture.encode_bits() << 1)
+        | (v3_table_pcf(pde.aperture) << 3)
+        | ((pde.address >> 12) << 12))
 }
 
 pub fn decode_pde_v3(raw: u64) -> V3Pde {
@@ -220,16 +241,22 @@ pub fn encode_dual_pde_v3(pde: V3DualPde) -> Result<[u64; 2], V3Error> {
         return Err(V3Error::AddressOverflow);
     }
     // Invalid halves encode as zero (valid bit clear), matching the
-    // all-zero root the builder starts from.
+    // all-zero root the builder starts from. `PCF_BIG (5:3)` /
+    // `PCF_SMALL (69:67)` come from [`v3_table_pcf`], same per-aperture
+    // mapping nouveau applies to each dual half (`vmmgh100.c:138-151`).
     let big = if pde.big.aperture == V3PdeAperture::Invalid {
         0
     } else {
-        1 | (pde.big.aperture.encode_bits() << 1) | ((pde.big.address >> 8) << 8)
+        1 | (pde.big.aperture.encode_bits() << 1)
+            | (v3_table_pcf(pde.big.aperture) << 3)
+            | ((pde.big.address >> 8) << 8)
     };
     let small = if pde.small.aperture == V3PdeAperture::Invalid {
         0
     } else {
-        1 | (pde.small.aperture.encode_bits() << 1) | ((pde.small.address >> 12) << 12)
+        1 | (pde.small.aperture.encode_bits() << 1)
+            | (v3_table_pcf(pde.small.aperture) << 3)
+            | ((pde.small.address >> 12) << 12)
     };
     Ok([big, small])
 }
@@ -254,13 +281,20 @@ pub fn decode_dual_pde_v3(raw: [u64; 2]) -> V3DualPde {
     V3DualPde { big, small }
 }
 
-/// v3 PTE (`gh100/dev_mmu.h:131-188`): valid, aperture, PCF, kind,
-/// address (51:12), peer id (63:61). PCF stays 0
-/// (`VALID_CACHED_ATS_ALLOWED`); peer id only with `Peer` aperture.
+/// v3 PTE (`gh100/dev_mmu.h:131-188`): valid bit 0, aperture (2:1),
+/// `PCF (7:3)`, `KIND (11:8)`, address (51:12), peer id (63:61). Only PCF
+/// values `0-7` are defined (`REGULAR/PRIVILEGE x RO/RW x CACHED/UNCACHED`,
+/// same lines); peer id only with `Peer` aperture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct V3Pte {
     pub valid: bool,
     pub aperture: V3Aperture,
+    /// PTE `PCF (7:3)`. Values `0-7` select the `(priv, ro, vol)` variant
+    /// from nouveau `gh100_vmm_valid` (`vmmgh100.c:223-279`); larger values
+    /// are rejected fail-closed.
+    pub pcf: u8,
+    /// PTE `KIND (11:8)`: 4-bit field. Which kind ids Hopper/Blackwell
+    /// accept for generic mappings is UNVERIFIED beyond the field width.
     pub kind: u8,
     pub address: u64,
 }
@@ -270,9 +304,22 @@ impl V3Pte {
         Self {
             valid: false,
             aperture: V3Aperture::Video,
+            pcf: 0,
             kind: 0,
             address: 0,
         }
+    }
+}
+
+/// Regular read-write mapping `PCF` for `aperture`, mirroring the
+/// `(priv=false, ro=false)` row of nouveau `gh100_vmm_valid`
+/// (`vmmgh100.c:246-270`, `vol = target == HOST` at line 227): sysmem-coherent
+/// mappings (host-resident) select `REGULAR_RW_ATOMIC_UNCACHED (1)`, everything
+/// else `REGULAR_RW_ATOMIC_CACHED (0)`.
+pub const fn v3_pte_pcf_regular_rw(aperture: V3Aperture) -> u8 {
+    match aperture {
+        V3Aperture::SystemCoherent => 1,
+        V3Aperture::Video | V3Aperture::SystemNonCoherent | V3Aperture::Peer(_) => 0,
     }
 }
 
@@ -283,10 +330,14 @@ pub fn encode_pte_v3(pte: V3Pte) -> Result<u64, V3Error> {
     if pte.address >= (1u64 << 52) {
         return Err(V3Error::AddressOverflow);
     }
+    if pte.pcf > 7 {
+        return Err(V3Error::InvalidArgument);
+    }
     // Single address field (51:12) for every aperture (`gh100/dev_mmu.h`
     // has no VID/SYS split unlike v1/v2); peer id rides at 63:61.
     let mut word = (pte.address >> 12) << 12;
-    word |= (u64::from(pte.kind) & 0xff) << 4;
+    word |= (u64::from(pte.kind) & 0x0f) << 8;
+    word |= (u64::from(pte.pcf) & 0x1f) << 3;
     if pte.valid {
         word |= 1;
     }
@@ -314,7 +365,8 @@ pub fn decode_pte_v3(raw: u64) -> Result<V3Pte, V3Error> {
     Ok(V3Pte {
         valid: (raw & 1) != 0,
         aperture,
-        kind: ((raw >> 4) & 0xff) as u8,
+        pcf: ((raw >> 3) & 0x1f) as u8,
+        kind: ((raw >> 8) & 0x0f) as u8,
         // 40-bit address field (51:12); kind/peer-id bits above are masked out.
         address: ((raw >> 12) & 0x0000_ffff_ffff) << 12,
     })
@@ -328,6 +380,11 @@ pub fn decode_pte_v3(raw: u64) -> Result<V3Pte, V3Error> {
 pub struct V3MapAttr {
     pub aperture: V3Aperture,
     pub page_size: V3PageSize,
+    /// PTE `KIND` id. The stock kind for generic Hopper/Blackwell mappings is
+    /// UNVERIFIED beyond the 4-bit field width (`gh100/dev_mmu.h:176`); the
+    /// constructors use `0x06` (`GENERIC_MEMORY` in the v1-format kind enum,
+    /// `tu102/dev_mmu.h:96-112`), which fits the field. Privileged/read-only
+    /// mappings (other `PCF` rows) are not modeled: fail closed.
     pub kind: u8,
 }
 
@@ -663,6 +720,7 @@ impl<'a> V3PageTableBuilder<'a> {
                     V3Aperture::SystemCoherent => V3Aperture::SystemCoherent,
                     V3Aperture::SystemNonCoherent => V3Aperture::SystemNonCoherent,
                 },
+                pcf: v3_pte_pcf_regular_rw(attr.aperture),
                 kind: attr.kind,
                 address: cur_pa,
             })?;

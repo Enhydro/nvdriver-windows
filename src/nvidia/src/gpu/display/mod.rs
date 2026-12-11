@@ -29,6 +29,7 @@ pub mod mpo_model;
 pub mod mst_topology_model;
 pub mod panel_edp_psr_model;
 pub mod present_model;
+pub mod scanout_backing;
 pub mod scanout_plan;
 pub mod vblank_notify_model;
 pub mod vidpn_model;

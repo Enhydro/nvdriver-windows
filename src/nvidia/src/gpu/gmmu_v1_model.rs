@@ -21,10 +21,15 @@
 //!   line 95, `NV_MMU_PTE_KIND` line 96)
 //! - `linux-nouveau/.../nvkm/subdev/mmu/vmmgf100.c` (v1 PTE word layout
 //!   `base = (addr >> 8) | type`, lines 32-57; dual-PDE halves with per-half
-//!   aperture + `VOL` bits, lines 106-139; 40-bit VA split `PGD 13` +
-//!   `SPT 15` + `12`, lines 153-157; sparse `SIZE` field left `FULL`)
-//! - `linux-nouveau/.../nvkm/subdev/mmu/vmmgm200.c:67-81` (GM200 small/big
-//!   page descriptors: `SPT` 4 KiB pages, `LPT` 64 KiB pages)
+//!   aperture + `VOL` bits, lines 106-139; families: `Desc17` = `PGD 13` +
+//!   `SPT 15` + `12` at lines 153-165, `Desc16` = `PGD 14` + `SPT 14` + `12`
+//!   at lines 167-175; family selected by `fb->page`, lines 408-413;
+//!   sparse `SIZE` field left `FULL`)
+//! - `linux-nouveau/.../nvkm/subdev/mmu/vmmgm200.c:111-136` (Maxwell
+//!   `Desc17`: root shift 27 `PGD 13`, shift 17 `LPT 10`, shift 12 `SPT 15`;
+//!   `Desc16`: root shift 27 `PGD 14`, shift 16 `LPT 10`, shift 12 `SPT 14`)
+//! - `linux-nouveau/.../nvkm/subdev/fb/base.c:278` + `fb/gm107.c:36`
+//!   (family source: `fb->page`, Maxwell-GeForce default 17)
 //!
 //! Anything beyond the lines cited above — exact per-SKU VA limits past
 //! 40 bits, fault-replay/compression behavior, live invalidate sequencing —
@@ -39,27 +44,119 @@ use super::gmmu_ga10x::EntryWrite;
 // Verified layout constants
 // ---------------------------------------------------------------------------
 
-/// v1 virtual address width (`13 + 15 + 12 = 40`, `vmmgf100.c:153-157`).
+/// v1 virtual address width (both families: `14 + 14 + 12 = 40` and
+/// `13 + 15 + 12 = 40`, `vmmgf100.c:153-157`, `vmmgm200.c:111-136`).
 pub const V1_VA_BITS: u8 = 40;
 /// Exclusive upper bound on valid v1 GPU virtual addresses.
 pub const V1_VA_LIMIT: u64 = 1u64 << V1_VA_BITS;
-/// PGD index width (`vmmgf100.c:156`: `PGD, 13`).
+/// Desc17 PGD index width (`vmmgf100.c:156` / `vmmgm200.c:119`: `PGD, 13`).
 pub const V1_PGD_BITS: u32 = 13;
-/// PGD entry count (8 KiB root).
+/// Desc17 PGD entry count (8 KiB root).
 pub const V1_PGD_ENTRIES: usize = 8192;
-/// Small-page table index width (`vmmgf100.c:153`: `SPT, 15`).
+/// Desc17 small-page table index width (`vmmgf100.c:153`: `SPT, 15`).
 pub const V1_SPT_BITS: u32 = 15;
-/// Small-page table entry count (256 KiB per table).
+/// Desc17 small-page table entry count (256 KiB per table).
 pub const V1_SPT_ENTRIES: usize = 32768;
-/// Large-page table index width (GM200 64 KiB pages, `vmmgm200.c:75-77`).
+/// Desc16 PGD index width (`vmmgf100.c:173` / `vmmgm200.c:134`: `PGD, 14`).
+pub const V1_PGD_BITS_DESC16: u32 = 14;
+/// Desc16 PGD entry count (16 KiB root).
+pub const V1_PGD_ENTRIES_DESC16: usize = 16384;
+/// Desc16 small-page table index width (`vmmgf100.c:168`: `SPT, 14`).
+pub const V1_SPT_BITS_DESC16: u32 = 14;
+/// Desc16 small-page table entry count (128 KiB per table).
+pub const V1_SPT_ENTRIES_DESC16: usize = 16384;
+/// Large-page table index width, both families (`vmmgm200.c:75-77,118,133`:
+/// `LPT, 10`).
 pub const V1_LPT_BITS: u32 = 10;
 /// Large-page table entry count (8 KiB per table).
 pub const V1_LPT_ENTRIES: usize = 1024;
-/// Minimum arena words: PGD root (8192 dual-PDE entries x 2 words) +
-/// one SPT (32768 PTEs x 2 words) + slack.
+/// Desc16 LPT page shift: 64 KiB big pages (`vmmgm200.c:133-136`).
+pub const V1_LPT_SHIFT_DESC16: u32 = 16;
+/// Desc17 LPT page shift: 128 KiB big pages (`vmmgm200.c:117-120`).
+pub const V1_LPT_SHIFT_DESC17: u32 = 17;
+/// Minimum arena words for Desc17: PGD root (8192 dual-PDE entries x 2
+/// words) + one SPT (32768 PTEs x 2 words) + slack.
 pub const V1_MIN_ARENA_WORDS: usize = 2 * V1_PGD_ENTRIES + 2 * V1_SPT_ENTRIES + 512;
+/// Minimum arena words for Desc16: PGD root (16384 dual-PDE entries x 2
+/// words) + one SPT (16384 PTEs x 2 words) + slack.
+pub const V1_MIN_ARENA_WORDS_DESC16: usize =
+    2 * V1_PGD_ENTRIES_DESC16 + 2 * V1_SPT_ENTRIES_DESC16 + 512;
 /// PTE/PDE shift (`gm107/dev_mmu.h:51,94`).
 pub const V1_ADDRESS_SHIFT: u32 = 12;
+
+/// v1 page-table family: which `fb->page` geometry the GPU uses
+/// (`linux-nouveau/.../nvkm/subdev/fb/base.c:278` selects `func_16` vs
+/// `func_17` via `mmu->subdev.device->fb->page`, `vmmgf100.c:408-413`).
+/// Fermi/Kepler/Maxwell-1 default to 17 (`fb/gm107.c:36`,
+/// `fb/gm200.c:64` is per-instance); no v1-GeForce open data point uses 16,
+/// so 16 stays available-but-UNVERIFIED on stock v1 silicon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum V1Family {
+    /// `PGD 14 + SPT 14 + 12`: 4 KiB pages, 64 KiB big pages
+    /// (`vmmgf100.c:167-175`).
+    Desc16,
+    /// `PGD 13 + SPT 15 + 12`: 4 KiB pages, 128 KiB big pages
+    /// (`vmmgf100.c:153-165`, `vmmgm200.c:117-120`).
+    Desc17,
+}
+
+impl V1Family {
+    /// PGD index width: 14 (`Desc16`) or 13 (`Desc17`).
+    pub const fn pgd_bits(self) -> u32 {
+        match self {
+            Self::Desc16 => V1_PGD_BITS_DESC16,
+            Self::Desc17 => V1_PGD_BITS,
+        }
+    }
+
+    /// PGD entry count: 16384 (`Desc16`) or 8192 (`Desc17`).
+    pub const fn pgd_entries(self) -> usize {
+        match self {
+            Self::Desc16 => V1_PGD_ENTRIES_DESC16,
+            Self::Desc17 => V1_PGD_ENTRIES,
+        }
+    }
+
+    /// SPT index width: 14 (`Desc16`) or 15 (`Desc17`).
+    pub const fn spt_bits(self) -> u32 {
+        match self {
+            Self::Desc16 => V1_SPT_BITS_DESC16,
+            Self::Desc17 => V1_SPT_BITS,
+        }
+    }
+
+    /// SPT entry count: 16384 (`Desc16`) or 32768 (`Desc17`).
+    pub const fn spt_entries(self) -> usize {
+        match self {
+            Self::Desc16 => V1_SPT_ENTRIES_DESC16,
+            Self::Desc17 => V1_SPT_ENTRIES,
+        }
+    }
+
+    /// LPT page shift: 16 (64 KiB, `Desc16`) or 17 (128 KiB, `Desc17`).
+    pub const fn lpt_shift(self) -> u32 {
+        match self {
+            Self::Desc16 => V1_LPT_SHIFT_DESC16,
+            Self::Desc17 => V1_LPT_SHIFT_DESC17,
+        }
+    }
+
+    /// Big-page size for this family: 64 KiB (`Desc16`) or 128 KiB (`Desc17`).
+    pub const fn big_page_size(self) -> V1PageSize {
+        match self {
+            Self::Desc16 => V1PageSize::K64,
+            Self::Desc17 => V1PageSize::K128,
+        }
+    }
+
+    /// Minimum arena words for this family.
+    pub const fn min_arena_words(self) -> usize {
+        match self {
+            Self::Desc16 => V1_MIN_ARENA_WORDS_DESC16,
+            Self::Desc17 => V1_MIN_ARENA_WORDS,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum V1Error {
@@ -73,11 +170,14 @@ pub enum V1Error {
     UnmappedVa,
 }
 
-/// v1 page sizes (small 4 KiB `SPT`, big 64 KiB `LPT` on GM20x).
+/// v1 page sizes: 4 KiB `SPT` pages plus the family big page — 64 KiB `LPT`
+/// on `Desc16`, 128 KiB `LPT` on `Desc17` (`V1Family::big_page_size`).
+/// Cross-family big pages fail closed in `map_range`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum V1PageSize {
     K4,
     K64,
+    K128,
 }
 
 impl V1PageSize {
@@ -85,6 +185,7 @@ impl V1PageSize {
         match self {
             Self::K4 => 4096,
             Self::K64 => 65536,
+            Self::K128 => 131072,
         }
     }
 
@@ -414,8 +515,10 @@ impl V1MapAttr {
 // Bounded builder over a caller-provided arena
 // ---------------------------------------------------------------------------
 
-/// PGD root occupies the first 128 KiB (8192 dual-PDE entries, 2 words each).
-const PGD_WORDS: usize = 2 * V1_PGD_ENTRIES;
+/// PGD root words for `family` (dual-PDE entries, 2 words each).
+const fn pgd_words(family: V1Family) -> usize {
+    2 * family.pgd_entries()
+}
 
 /// Bounded Maxwell GMMU-v1 builder: PGD root + lazily allocated SPT/LPT
 /// tables, bump-allocated from the caller arena (8-byte words).
@@ -423,17 +526,31 @@ pub struct Gm107PageTableBuilder<'a> {
     arena: &'a mut [u64],
     base_pa: u64,
     next_free_word: usize,
+    family: V1Family,
 }
 
 impl<'a> Gm107PageTableBuilder<'a> {
+    /// Desc17 builder (the Maxwell-GeForce default: `fb->page == 17`,
+    /// `fb/gm107.c:36`). Prefer `new_with_family` when the board's
+    /// family is known.
     pub fn new(arena: &'a mut [u64], base_pa: u64) -> Result<Self, V1Error> {
+        Self::new_with_family(arena, base_pa, V1Family::Desc17)
+    }
+
+    /// Builder for an explicit `family`.
+    pub fn new_with_family(
+        arena: &'a mut [u64],
+        base_pa: u64,
+        family: V1Family,
+    ) -> Result<Self, V1Error> {
         if (base_pa & 0xfff) != 0 {
             return Err(V1Error::Misaligned);
         }
-        if arena.len() < V1_MIN_ARENA_WORDS {
+        if arena.len() < family.min_arena_words() {
             return Err(V1Error::ArenaExhausted);
         }
-        if let Some(root) = arena.get_mut(..PGD_WORDS) {
+        let root_words = pgd_words(family);
+        if let Some(root) = arena.get_mut(..root_words) {
             root.fill(0);
         } else {
             return Err(V1Error::ArenaExhausted);
@@ -441,8 +558,14 @@ impl<'a> Gm107PageTableBuilder<'a> {
         Ok(Self {
             arena,
             base_pa,
-            next_free_word: PGD_WORDS,
+            next_free_word: root_words,
+            family,
         })
+    }
+
+    /// This builder's page-table family.
+    pub fn family(&self) -> V1Family {
+        self.family
     }
 
     fn alloc_table(&mut self, words: usize) -> Result<usize, V1Error> {
@@ -520,8 +643,8 @@ impl<'a> Gm107PageTableBuilder<'a> {
         let mut pde = decode_dual_pde_v1([lo, hi]);
         let (half, table_words) = match page_size {
             // Tables hold word-pair entries: 2 words per PTE.
-            V1PageSize::K4 => (&mut pde.small, 2 * V1_SPT_ENTRIES),
-            V1PageSize::K64 => (&mut pde.big, 2 * V1_LPT_ENTRIES),
+            V1PageSize::K4 => (&mut pde.small, 2 * self.family.spt_entries()),
+            V1PageSize::K64 | V1PageSize::K128 => (&mut pde.big, 2 * V1_LPT_ENTRIES),
         };
         if half.aperture != V1PdeAperture::Invalid {
             return self.word_base_from_pa(half.address);
@@ -574,6 +697,11 @@ impl<'a> Gm107PageTableBuilder<'a> {
         if size == 0 {
             return Err(V1Error::InvalidArgument);
         }
+        // Big pages are family-locked: 64 KiB only on Desc16, 128 KiB only
+        // on Desc17 (`V1Family::big_page_size`). Anything else fails closed.
+        if attr.page_size != V1PageSize::K4 && attr.page_size != self.family.big_page_size() {
+            return Err(V1Error::InvalidArgument);
+        }
         let ps_bytes = attr.page_size.bytes();
         let mask = attr.page_size.align_mask();
         if (va_start & mask) != 0 || (pa_start & mask) != 0 || (size & mask) != 0 {
@@ -587,12 +715,12 @@ impl<'a> Gm107PageTableBuilder<'a> {
         // Dry run: exact per-PGD-entry table accounting (one table per entry
         // at most — pages are contiguous), every target PTE invalid.
         let table_words = match attr.page_size {
-            V1PageSize::K4 => 2 * V1_SPT_ENTRIES,
-            V1PageSize::K64 => 2 * V1_LPT_ENTRIES,
+            V1PageSize::K4 => 2 * self.family.spt_entries(),
+            V1PageSize::K64 | V1PageSize::K128 => 2 * V1_LPT_ENTRIES,
         };
         let mut sim_next = self.next_free_word;
-        let first_pgd = pgd_index(va_start);
-        let last_pgd = pgd_index(va_end - 1);
+        let first_pgd = pgd_index(va_start, self.family);
+        let last_pgd = pgd_index(va_end - 1, self.family);
         let mut needed_writes = 0usize;
         let mut pgd = first_pgd;
         while pgd <= last_pgd {
@@ -613,7 +741,7 @@ impl<'a> Gm107PageTableBuilder<'a> {
                 };
                 match attr.page_size {
                     V1PageSize::K4 => pde.small = created,
-                    V1PageSize::K64 => pde.big = created,
+                    V1PageSize::K64 | V1PageSize::K128 => pde.big = created,
                 }
                 encode_dual_pde_v1(pde, pde.big.volatile)?;
                 sim_next = aligned
@@ -664,7 +792,12 @@ impl<'a> Gm107PageTableBuilder<'a> {
         while remaining > 0 {
             let (table_base, pte_idx) = self.table_for_va(cur_va, attr.page_size)?;
             let base = if table_base == usize::MAX {
-                self.ensure_table(pgd_index(cur_va), attr.page_size, out_writes, &mut written)?
+                self.ensure_table(
+                    pgd_index(cur_va, self.family),
+                    attr.page_size,
+                    out_writes,
+                    &mut written,
+                )?
             } else {
                 table_base
             };
@@ -684,11 +817,16 @@ impl<'a> Gm107PageTableBuilder<'a> {
         if va >= V1_VA_LIMIT {
             return Err(V1Error::AddressOutOfRange);
         }
-        self.table_for_va_pgd(pgd_index(va), page_size)
+        // Big pages are family-locked; reject cross-family sizes here too so
+        // walk/unmap cannot interpret a table with the wrong stride.
+        if page_size != V1PageSize::K4 && page_size != self.family.big_page_size() {
+            return Err(V1Error::InvalidArgument);
+        }
+        self.table_for_va_pgd(pgd_index(va, self.family), page_size)
             .map(|(base, _)| {
                 let pte_idx = match page_size {
-                    V1PageSize::K4 => spt_index(va),
-                    V1PageSize::K64 => lpt_index(va),
+                    V1PageSize::K4 => spt_index(va, self.family),
+                    V1PageSize::K64 | V1PageSize::K128 => lpt_index(va, self.family),
                 };
                 (base, pte_idx)
             })
@@ -700,7 +838,7 @@ impl<'a> Gm107PageTableBuilder<'a> {
         pgd_idx: usize,
         page_size: V1PageSize,
     ) -> Result<(usize, usize), V1Error> {
-        if pgd_idx >= V1_PGD_ENTRIES {
+        if pgd_idx >= self.family.pgd_entries() {
             return Err(V1Error::AddressOutOfRange);
         }
         let lo = self.read_word(pgd_idx * 2)?;
@@ -708,7 +846,7 @@ impl<'a> Gm107PageTableBuilder<'a> {
         let pde = decode_dual_pde_v1([lo, hi]);
         let half = match page_size {
             V1PageSize::K4 => &pde.small,
-            V1PageSize::K64 => &pde.big,
+            V1PageSize::K64 | V1PageSize::K128 => &pde.big,
         };
         if half.aperture == V1PdeAperture::Invalid {
             return Ok((usize::MAX, 0));
@@ -762,7 +900,7 @@ impl<'a> Gm107PageTableBuilder<'a> {
         if va >= V1_VA_LIMIT {
             return Err(V1Error::AddressOutOfRange);
         }
-        let pgd_idx = pgd_index(va);
+        let pgd_idx = pgd_index(va, self.family);
         let pde_raw = [
             self.read_word(pgd_idx * 2)?,
             self.read_word(pgd_idx * 2 + 1)?,
@@ -771,7 +909,7 @@ impl<'a> Gm107PageTableBuilder<'a> {
         // Small page first, then big (builder never maps both for one VA).
         if pde.small.aperture != V1PdeAperture::Invalid {
             let base = self.word_base_from_pa(pde.small.address)?;
-            let idx = spt_index(va);
+            let idx = spt_index(va, self.family);
             let raw = [
                 self.read_word(base + idx * 2)?,
                 self.read_word(base + idx * 2 + 1)?,
@@ -799,7 +937,7 @@ impl<'a> Gm107PageTableBuilder<'a> {
         }
         if pde.big.aperture != V1PdeAperture::Invalid {
             let base = self.word_base_from_pa(pde.big.address)?;
-            let idx = lpt_index(va);
+            let idx = lpt_index(va, self.family);
             let raw = [
                 self.read_word(base + idx * 2)?,
                 self.read_word(base + idx * 2 + 1)?,
@@ -811,14 +949,15 @@ impl<'a> Gm107PageTableBuilder<'a> {
                     leaf: V1WalkLeaf::Unmapped,
                 });
             }
+            let big = self.family.big_page_size();
             let pa = pte
                 .address
-                .checked_add(va & V1PageSize::K64.align_mask())
+                .checked_add(va & big.align_mask())
                 .ok_or(V1Error::AddressOverflow)?;
             return Ok(V1PageWalk {
                 va,
                 leaf: V1WalkLeaf::Mapped(V1MappedPage {
-                    page_size: V1PageSize::K64,
+                    page_size: big,
                     pa,
                     pte,
                     pte_raw: raw,
@@ -840,16 +979,31 @@ impl<'a> Gm107PageTableBuilder<'a> {
     }
 }
 
-const fn pgd_index(va: u64) -> usize {
-    ((va >> 27) & 0x1fff) as usize
+/// Desc17: `PGD [39:27]` (`vmmgm200.c:117-120`); Desc16: `PGD [39:26]`
+/// (`vmmgm200.c:133-136`).
+const fn pgd_index(va: u64, family: V1Family) -> usize {
+    match family {
+        V1Family::Desc16 => ((va >> 26) & 0x3fff) as usize,
+        V1Family::Desc17 => ((va >> 27) & 0x1fff) as usize,
+    }
 }
 
-const fn spt_index(va: u64) -> usize {
-    ((va >> 12) & 0x7fff) as usize
+/// Desc17: `SPT [26:12]`; Desc16: `SPT [25:12]` (`vmmgf100.c:153-175`).
+const fn spt_index(va: u64, family: V1Family) -> usize {
+    match family {
+        V1Family::Desc16 => ((va >> 12) & 0x3fff) as usize,
+        V1Family::Desc17 => ((va >> 12) & 0x7fff) as usize,
+    }
 }
 
-const fn lpt_index(va: u64) -> usize {
-    ((va >> 16) & 0x3ff) as usize
+/// Desc16: `LPT [25:16]` (64 KiB stride); Desc17: `LPT [26:17]` (128 KiB
+/// stride) (`vmmgm200.c:117-136`). The old shift-16-for-all geometry was a
+/// hybrid of the two and aliased the upper half of every Desc17 PGD entry.
+const fn lpt_index(va: u64, family: V1Family) -> usize {
+    match family {
+        V1Family::Desc16 => ((va >> V1_LPT_SHIFT_DESC16) & 0x3ff) as usize,
+        V1Family::Desc17 => ((va >> V1_LPT_SHIFT_DESC17) & 0x3ff) as usize,
+    }
 }
 
 // ---------------------------------------------------------------------------
