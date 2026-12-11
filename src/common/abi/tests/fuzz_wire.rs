@@ -20,6 +20,7 @@ use nv_win_abi::rm_display_ctrl::{
     ConnectorEntry, DfpGetInfo, DpAuxchCtrl, DpCtrl, DpGetCaps, DpGetLinkConfig, DscCaps,
     SpecificGetConnectorData, SpecificOrGetInfo, SystemGetActive,
 };
+use nv_win_abi::rm_intr_table::{KernelTableEntry, KernelTableParams};
 use nv_win_abi::umd_submit::{
     UmdAllocHandle, UmdAllocPrivate, UmdCapsBlob, UmdDevicePrivate, UmdPatchEntry, UmdSubmitDesc,
 };
@@ -205,6 +206,9 @@ fuzz_wire!(fuzz_dp_get_link_config, DpGetLinkConfig, 0xA0_0053);
 fuzz_wire!(fuzz_dp_ctrl, DpCtrl, 0xA0_0054);
 fuzz_wire!(fuzz_dp_auxch_ctrl, DpAuxchCtrl, 0xA0_0055);
 fuzz_wire!(fuzz_dp_get_caps, DpGetCaps, 0xA0_0056);
+// `rm_intr_table` NV2080 vector-table codecs (G5-4d): same treatment.
+fuzz_wire!(fuzz_intr_kernel_table_entry, KernelTableEntry, 0xA0_0057);
+fuzz_wire!(fuzz_intr_kernel_table_params, KernelTableParams, 0xA0_0058);
 
 /// Offset-based codecs (`ConnectorEntry`, `DscCaps`) are not `Wire`
 /// types: fuzz decode/encode at random offsets, truncations, huge

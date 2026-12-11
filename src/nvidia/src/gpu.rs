@@ -33,6 +33,7 @@ pub mod gsp_sequencer;
 pub mod gsp_split_turing;
 pub mod gsp_transport;
 pub mod hw_queue_model;
+pub mod intr_table_probe;
 pub mod irq_demux_model;
 pub mod nop_kick_model;
 pub mod nvlink;
