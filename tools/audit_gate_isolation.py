@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate-4a isolation proof for the EVO gate selector (stdlib only).
+"""Gate isolation proof for legacy EVO and the deny-only G5 selector (stdlib only).
 
 The EVO bring-up path in ``kernel-wddm/src/gsp_session/ampere.rs``
 is driven by a runtime gate byte (``nvwin_evo_gate.txt``):
@@ -257,6 +257,9 @@ def audit_gate_isolation(
     candidates: List[Dict[str, object]] = []
     alloc_dominated = kick_dominated = False
     gate_file_rel = ""
+    mutation_permit_dominated = False
+    gate9_closed = False
+    selectors_distinct = False
     if gate is None:
         violations.append(
             {
@@ -271,6 +274,93 @@ def audit_gate_isolation(
     else:
         gate_file_rel = gate.rel
         body, gates_line = gate.fns[GATES_FN]
+
+        def add_violation(kind: str, detail: str, fn: str, line: int = 1) -> None:
+            violations.append(
+                {
+                    "file": gate.rel,
+                    "line": line,
+                    "fn": fn,
+                    "kind": kind,
+                    "detail": detail,
+                    "text": fn,
+                }
+            )
+
+        probe = gate.fns.get("ampere_display_probe", ("", 1))[0]
+        permit = gate.fns.get("evo_mutation_permit", ("", 1))[0]
+        decision = gate.fns.get("hw_gate_decision", ("", 1))[0]
+        model_path = base / "src/nvidia/src/gpu/display/evo_gate_model.rs"
+        model = model_path.read_text(encoding="utf-8", errors="replace") if model_path.is_file() else ""
+        # Synthetic dominance fixtures intentionally omit the kernel policy
+        # and runtime dispatcher; apply the additional KMD integration proof
+        # only when that policy exists in the audited repository.
+        if model_path.is_file():
+            permit_pos = probe.find("evo_mutation_permit(gate)")
+            deny_pos = probe.find("if experimental && !mutation_allowed")
+            deny_return = probe.find("return", deny_pos) if deny_pos >= 0 else -1
+            mutating_sites = [
+                pos
+                for needle in ("ampere_display_instance_memory_setup", "ampere_evo_gates(")
+                if (pos := probe.find(needle)) >= 0
+            ]
+            mutation_permit_dominated = bool(
+                permit
+                and "hw_gate_decision(gate)" in permit
+                and "GateDecision::Deny" in permit
+                and "evaluate_gate(&GateInputs" in decision
+                and "opt_in_present: false" in decision
+                and permit_pos >= 0
+                and deny_pos > permit_pos
+                and deny_return > deny_pos
+                and mutating_sites
+                and all(deny_return < pos for pos in mutating_sites)
+            )
+            if not mutation_permit_dominated:
+                add_violation(
+                    "mutation_permit_not_dominating",
+                    "hw_gate deny-by-default must return before selector-controlled allocation/EVO paths",
+                    "ampere_display_probe",
+                    gate.fns.get("ampere_display_probe", ("", 1))[1],
+                )
+
+            gate9_closed = bool(
+                "ampere_core_channel_legacy" not in gate.fns
+                and "ampere_core_channel_legacy" not in probe
+                and re.search(r"9\s*=>\s*EvoGateAction::LegacyExperimentDenied", model)
+            )
+            if not gate9_closed:
+                add_violation(
+                    "legacy_gate9_reachable",
+                    "selector 9 must map to deny-only and have no legacy channel call path",
+                    "ampere_display_probe",
+                    gate.fns.get("ampere_display_probe", ("", 1))[1],
+                )
+
+            source_path = base / gate.rel
+            source = source_path.read_text(encoding="utf-8", errors="replace")
+            selectors_distinct = bool(
+                'b"nvwin_evo_gate.txt"' in source
+                and 'b"nvwin_g5_stage.txt"' in source
+                and "Gate5Selector::RmOnly" in source
+                and "Gate5Selector::FullModeset" in source
+                and "match buf.as_slice()" in source
+                and "struct G5MutationPermit" in source
+                and "fn gate5_deny_dispatch()" in source
+                and "Gate5Disposition::Denied" in source
+                and re.search(r"4\s*=>\s*EvoGateAction::LegacyBareUpdate", model)
+                and re.search(r"5\s*=>\s*EvoGateAction::DpTrainingDenied", model)
+                and re.search(r"9\s*=>\s*EvoGateAction::LegacyExperimentDenied", model)
+                and "ampere_gate5_dispatch" not in source
+            )
+            if not selectors_distinct:
+                add_violation(
+                    "g5_selector_alias_or_enabled",
+                    "G5 selector must be a separate deny-only file; legacy digit 4 remains distinct",
+                    "gate5_selector",
+                    1,
+                )
+
         alloc_dominated = bool(
             _guard_dominates(body, "gate < 2", ALLOC_CALL_RE)
         )
@@ -340,6 +430,11 @@ def audit_gate_isolation(
             "alloc_dominated_by_gate_lt_2": alloc_dominated,
             "kick_dominated_by_gate_lt_3": kick_dominated,
         },
+        "safety": {
+            "mutation_permit_dominated": mutation_permit_dominated,
+            "legacy_gate9_closed": gate9_closed,
+            "g5_selector_distinct_deny_only": selectors_distinct,
+        },
         "totals": {
             "violations": len(violations),
             "new_violations": len(new_violations),
@@ -381,6 +476,7 @@ def render_markdown(report: Dict[str, object]) -> str:
     totals = report["totals"]
     assert isinstance(totals, dict)
     dominance = report.get("dominance", {})
+    safety = report.get("safety", {})
     lines = [
         "<!-- generated by tools/audit_gate_isolation.py -->",
         "",
@@ -402,6 +498,9 @@ def render_markdown(report: Dict[str, object]) -> str:
         f"({totals['candidates']} candidate selector(s)).",
         f"Dominance: alloc-by-gate<2 = {str(dominance.get('alloc_dominated_by_gate_lt_2')).lower()}, "
         f"kick-by-gate<3 = {str(dominance.get('kick_dominated_by_gate_lt_3')).lower()}.",
+        f"Safety: hw_gate-before-mutation = {str(safety.get('mutation_permit_dominated')).lower()}, "
+        f"legacy gate 9 closed = {str(safety.get('legacy_gate9_closed')).lower()}, "
+        f"separate deny-only G5 selector = {str(safety.get('g5_selector_distinct_deny_only')).lower()}.",
         "",
         f"Totals: {totals['violations']} violations ({totals['baselined_violations']} baselined, "
         f"{totals['new_violations']} new, {totals['baseline_stale']} stale baseline entries).",

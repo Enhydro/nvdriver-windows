@@ -15,6 +15,7 @@ depth 4 — this check arms itself when such a branch lands.
 
 Gate file: `kernel-wddm/src/gsp_session/ampere.rs`. Gate-4a present: false (0 candidate selector(s)).
 Dominance: alloc-by-gate<2 = true, kick-by-gate<3 = true.
+Safety: hw_gate-before-mutation = true, legacy gate 9 closed = true, separate deny-only G5 selector = true.
 
 Totals: 0 violations (0 baselined, 0 new, 0 stale baseline entries).
 

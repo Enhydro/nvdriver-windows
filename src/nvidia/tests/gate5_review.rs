@@ -9,9 +9,8 @@
 //! - **Guards** (run by default): pin facts the review verified as correct
 //!   today, so a later edit cannot silently regress them.
 //! - **Defect tests** (`#[ignore = "G5-7 Dn ..."]`): encode the behaviour the
-//!   open references require. They FAIL on the current tree; the owner of the
-//!   fix removes the `#[ignore]` in the same commit as the fix. Run them with
-//!   `cargo test -p nv-win-core --test gate5_review -- --ignored`.
+//!   open references require and remain disabled until their specific fixes
+//!   land. Safety fixes completed in the kernel wiring suite run by default.
 
 use nv_win_core::gpu::display::dp_link_model::LinkRate;
 use nv_win_core::gpu::display::dp_train_sequence::{
@@ -20,6 +19,7 @@ use nv_win_core::gpu::display::dp_train_sequence::{
 use nv_win_core::gpu::display::evo_core::{
     encode_core_modeset, CoreModeset, DpRate, FirstDpMode, Generation, RasterTiming, TrainedDpLink,
 };
+use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
 use nv_win_core::gpu::display::evo_window::{encode_window_flip_pre_blackwell, XrgbSurface};
 use nv_win_core::gpu::display::first_modeset_model::{
     canonical_panel_edid, run_gate_ladder, run_modeset, ModesetConfig, ScriptedSink, StepTag, Trace,
@@ -264,7 +264,7 @@ fn guard_hw_gate_denies_without_opt_in() {
 }
 
 // ---------------------------------------------------------------------------
-// Defect tests (fail today; un-ignore together with the fix).
+// Gate hardening regression tests.
 // ---------------------------------------------------------------------------
 
 /// D1. `pbTargetAperture` must be PHYS_PCI_COHERENT = 3 for a snooped sysmem
@@ -273,7 +273,6 @@ fn guard_hw_gate_denies_without_opt_in() {
 /// (kern_disp_0300.c:416-419; nouveau r570/disp.c:51-54). The KMD writes 2
 /// (PHYS_PCI, non-snooped) while the buffer is MmCached (dma.rs:34).
 #[test]
-#[ignore = "G5-7 D1: pbTargetAperture 2 (PHYS_PCI) must be 3 (PHYS_PCI_COHERENT)"]
 fn d1_pb_target_aperture_is_phys_pci_coherent() {
     let mut sites = 0;
     for line in AMPERE_RS.lines() {
@@ -290,20 +289,46 @@ fn d1_pb_target_aperture_is_phys_pci_coherent() {
     assert!(sites >= 1);
 }
 
-/// D2. `nvwin_evo_gate.txt` = `9` runs `ampere_core_channel_legacy`, which
-/// submits a Core UPDATE (`ampere_core_push_probe`) and a Window UPDATE
-/// (`ampere_window_channel`) without the gate >= 3 interlock
-/// (`evo_kick_begin`: opt-in file, persisted 'B' lock, once per load).
+/// D2. Gate 9 is retired. Its legacy Core/Window channel path is removed;
+/// digit 4 retains its distinct legacy bare-UPDATE selector meaning.
 #[test]
-#[ignore = "G5-7 D2: gate 9 kicks Core/Window UPDATE without evo_kick_begin"]
-fn d2_gate9_legacy_kick_requires_interlock() {
-    let legacy = source_fn_body(AMPERE_RS, "ampere_core_channel_legacy");
-    let gated = legacy.contains("evo_kick_begin()")
-        || !AMPERE_RS.contains("self.ampere_core_channel_legacy(");
-    assert!(
-        gated,
-        "gate 9 path reaches a display UPDATE without the kick interlock"
-    );
+fn d2_gate9_legacy_update_path_is_closed() {
+    assert_eq!(action_for_gate(9), EvoGateAction::LegacyExperimentDenied);
+    assert_eq!(action_for_gate(4), EvoGateAction::LegacyBareUpdate);
+    assert!(!AMPERE_RS.contains("ampere_core_channel_legacy"));
+    assert!(!AMPERE_RS.contains("ampere_core_push_probe"));
+    assert!(!AMPERE_RS.contains("ampere_window_channel"));
+}
+
+/// D9/K1. The shared hw_gate denial must precede every selector-controlled
+/// allocation and method submission; the current KMD has no persisted opt-in.
+#[test]
+fn d9_hw_gate_denies_before_selector_mutations() {
+    let probe = source_fn_body(AMPERE_RS, "ampere_display_probe");
+    let permit = probe.find("evo_mutation_permit(gate)").unwrap();
+    let denied_return = probe.find("if experimental && !mutation_allowed").unwrap();
+    let alloc = probe.find("ampere_display_instance_memory_setup").unwrap();
+    let gated_calls = probe.find("self.ampere_evo_gates(").unwrap();
+    assert!(permit < denied_return);
+    assert!(denied_return < alloc);
+    assert!(denied_return < gated_calls);
+    assert!(AMPERE_RS.contains("opt_in_present: false"));
+    assert!(AMPERE_RS.contains("nv_win_core::hw_gate::{evaluate_gate, GateDecision, GateInputs}"));
+}
+
+/// X6. Gate 4 remains the legacy selector; future G5 uses its own exact-token
+/// file and is diagnostic-only until an executor and permit are reviewed.
+#[test]
+fn x6_gate5_selector_is_a_distinct_deny_only_namespace() {
+    assert_eq!(action_for_gate(4), EvoGateAction::LegacyBareUpdate);
+    assert_eq!(action_for_gate(5), EvoGateAction::DpTrainingDenied);
+    assert!(AMPERE_RS.contains("nvwin_evo_gate.txt"));
+    assert!(AMPERE_RS.contains("nvwin_g5_stage.txt"));
+    assert!(AMPERE_RS.contains("Gate5Selector::RmOnly"));
+    assert!(AMPERE_RS.contains("Gate5Selector::FullModeset"));
+    assert!(AMPERE_RS.contains("struct G5MutationPermit"));
+    assert!(AMPERE_RS.contains("fn gate5_deny_dispatch()"));
+    assert!(!AMPERE_RS.contains("ampere_gate5_dispatch"));
 }
 
 /// D3. The gate-4a slot is deny-by-default, yet `run_gate_ladder` only records

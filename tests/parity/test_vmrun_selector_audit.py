@@ -4,9 +4,7 @@
 ``tools/vmrun/selector_audit.py`` (runbook §2.1 D2 precondition).
 Synthetic source trees only — minimal `evo_gate_model.rs` /
 `ampere.rs` fixtures in temp directories, no real tree mutation.
-The real-tree smoke test asserts schema only, never a verdict
-(the current tree is honestly NO-GO on D2 until the KMD fixes
-digit 9; pinning that here would break when it is fixed).
+The real-tree smoke test asserts schema only, never a verdict.
 """
 
 from __future__ import annotations
@@ -41,7 +39,7 @@ def model_text(mapping: str) -> str:
     return (
         "pub enum EvoGateAction { Off, Probe, AllocateChannels, "
         "NopKick, LegacyBareUpdate, DpTrainingDenied, "
-        "LegacyExperiment, Unsupported }\n"
+        "LegacyExperiment, LegacyExperimentDenied, Unsupported }\n"
         "pub const fn action_for_gate(gate: u8) -> EvoGateAction {\n"
         "    match gate {\n"
         + mapping
@@ -58,7 +56,7 @@ GOOD_MAPPING = (
     "        3 => EvoGateAction::NopKick,\n"
     "        4 => EvoGateAction::LegacyBareUpdate,\n"
     "        5 => EvoGateAction::DpTrainingDenied,\n"
-    "        9 => EvoGateAction::LegacyExperiment,\n"
+    "        9 => EvoGateAction::LegacyExperimentDenied,\n"
 )
 
 
@@ -125,9 +123,15 @@ class SelectorAuditTests(unittest.TestCase):
 
     def test_absent_digit9_passes(self):
         mapping = GOOD_MAPPING.replace(
-            "        9 => EvoGateAction::LegacyExperiment,\n", "")
+            "        9 => EvoGateAction::LegacyExperimentDenied,\n", "")
         report = self.audit(model_text(mapping), ampere_text(""))
         self.assertTrue(report["ok"], report["findings"])
+        self.assertIn("D2_ARM_ABSENT", finding_ids(report))
+
+    def test_retired_digit9_passes_without_legacy_arm(self):
+        report = self.audit(model_text(GOOD_MAPPING), ampere_text(""))
+        self.assertTrue(report["ok"], report["findings"])
+        self.assertEqual(report["digit_semantics"].get("9"), "LegacyExperimentDenied")
         self.assertIn("D2_ARM_ABSENT", finding_ids(report))
 
     def test_semantics_drift_digit5_is_no_go(self):

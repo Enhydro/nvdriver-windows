@@ -8,10 +8,9 @@
 //! `docs/GATE5_READINESS_REVIEW.md` ("Cross-model findings") for citations.
 //!
 //! - **Guards** run by default and pin facts verified correct today.
-//! - **Defect tests** (`#[ignore = "G5-7 Xn ..."]`) FAIL on the current tree.
-//!   The owner of the fix removes the `#[ignore]` in the same commit as the
-//!   fix. Run them with
-//!   `cargo test -p nv-win-core --test gate5_cross_model -- --ignored`.
+//! - **Defect tests** (`#[ignore = "G5-7 Xn ..."]`) remain disabled until
+//!   their specific model fixes land. The KMD selector-namespace guard runs
+//!   by default because the separate deny-only selector is now wired.
 
 use nv_win_core::gpu::display::evo_channel_model::{
     IsoCtxDma, NotifierCtxDma, DMA_ACCESS_RDWR, DMA_TARGET_VRAM,
@@ -366,30 +365,22 @@ fn x5_g52_and_g55_agree_on_scanout_offset_alignment() {
     assert!(encode(&ok).is_ok());
 }
 
-/// X6: operator-facing gate numbers alias across three namespaces. In the KMD
-/// selector (`evo_gate_model::action_for_gate`) digit 4 is a MUTATING legacy
-/// bare UPDATE kick and digit 5 is the denied "4a" stub; in G5-3 the same
-/// numbers mean "Gate4a" (read-only/AUX tier) and "Gate5" (the full RM
-/// modeset); in `hw_gate` they are kick-count slots. Someone following the G5-3
-/// vocabulary ("write 4 for gate 4a") would arm a bare display UPDATE.
-/// Expected: the selector digit that reaches a mutating kick must not equal a
-/// number the RM-sequence ladder uses for a read-only tier.
+/// X6: legacy EVO digits and the future G5 stages must use separate selector
+/// namespaces. Digit 4 remains the legacy bare-UPDATE action (denied by the
+/// KMD hw_gate until persistence is wired); the G5 file has no executor and
+/// accepts only exact tokens 1/2 for deny-only logging.
 #[test]
-#[ignore = "G5-7 X6: KMD digit 4 = LegacyBareUpdate (mutating) but G5-3 Gate4a = 4; digit 5 aliases Gate5"]
 fn x6_operator_gate_numbers_do_not_alias_across_models() {
-    for gate in [Gate::Gate1, Gate::Gate4a, Gate::Gate5] {
-        let action = action_for_gate(gate.code());
-        assert!(
-            !matches!(
-                action,
-                EvoGateAction::LegacyBareUpdate
-                    | EvoGateAction::LegacyExperiment
-                    | EvoGateAction::DpTrainingDenied
-            ),
-            "G5-3 {gate:?} (code {}) aliases KMD selector action {action:?}",
-            gate.code()
-        );
-    }
+    assert_eq!(action_for_gate(4), EvoGateAction::LegacyBareUpdate);
+    assert_eq!(action_for_gate(5), EvoGateAction::DpTrainingDenied);
+    assert_eq!(action_for_gate(9), EvoGateAction::LegacyExperimentDenied);
+    assert!(AMPERE_RS.contains("nvwin_evo_gate.txt"));
+    assert!(AMPERE_RS.contains("nvwin_g5_stage.txt"));
+    assert!(AMPERE_RS.contains("Gate5Selector::RmOnly"));
+    assert!(AMPERE_RS.contains("Gate5Selector::FullModeset"));
+    assert!(AMPERE_RS.contains("struct G5MutationPermit"));
+    assert!(AMPERE_RS.contains("fn gate5_deny_dispatch()"));
+    assert!(!AMPERE_RS.contains("ampere_gate5_dispatch"));
 }
 
 /// X7: G5-6 forward steps 0 and 1 are raw AUX power (DPCD 0x600 = D0) and a raw

@@ -10,7 +10,7 @@ gate-escalation runbook requires before any VM run:
    KMD selector digits as pinned here: 0=Off, 1=Probe,
    2=AllocateChannels, 3=NopKick, 4=LegacyBareUpdate (mutating,
    never 4a), 5=DpTrainingDenied (deny-only 4a), 9=
-   LegacyExperiment if present at all. Unknown digits 6/7/8 must
+   LegacyExperimentDenied (retired/fail-closed). Unknown digits 6/7/8 must
    fall through to the Unsupported default. Any drift is a
    critical finding: the runbook's digit table (§0, X6) is only
    valid while this mapping holds.
@@ -26,9 +26,10 @@ gate-escalation runbook requires before any VM run:
    legacy, kick, or UPDATE paths.
 
 This tool only reads files under ``--root``; it never builds,
-deploys, or touches a VM or GPU. On the current tree it honestly
-reports NO-GO (digit 9 is bare) until the KMD removes or
-interlocks that path.
+deploys, or touches a VM or GPU. A safe tree maps digit 9 to
+``LegacyExperimentDenied`` and has no ``LegacyExperiment`` dispatch
+arm. Digit 4 remains the legacy bare-UPDATE selector; future G5 uses a
+separate deny-only selector namespace.
 
 Usage:
     python3 tools/vmrun/selector_audit.py [--root <dir>]
@@ -61,7 +62,7 @@ EXPECTED_SEMANTICS = {
     3: "NopKick",
     4: "LegacyBareUpdate",
     5: "DpTrainingDenied",
-    9: "LegacyExperiment",
+    9: "LegacyExperimentDenied",
 }
 FORBIDDEN_DIGITS = (6, 7, 8)
 ARM_RE = re.compile(r"(\d+)\s*=>\s*EvoGateAction::(\w+)")
