@@ -53,12 +53,20 @@ trained ladder and the KMD train the same caps.
   `bFECSupported`@25, `bAvoidHBR3`@30), `DSC`@36 (28 B).
 - `NV0073_CTRL_DP_AUXCH_CTRL_PARAMS`: 48 B; `bAddrOnly`@8, `cmd`@12,
   `addr`@16, `data[16]`@20, `size`@36, `replyType`@40.
-- Rate bitfield (`:1759-1763`): NONE=0, 1_62=1, 2_70=2, 5_40=3, 8_10=4 —
-  the bitfield defines are monotonic and authoritative. NOTE
-  (OQ-G5IN-1): the struct doc comment (`:1687-1689`) says
+- Rate bitfield (`:1759-1763`): NONE=0, 1_62=1, 2_70=2, 5_40=3, 8_10=4.
+  Arbitrated (was OQ-G5IN-1): the struct doc comment (`:1687-1689`) says
   "1 signifies 5.40(HBR2), 2 signifies 2.70(HBR), 3 signifies 1.62(RBR)",
-  contradicting the defines; the module follows the defines and the
-  live `EvoDpc` readback must arbitrate (UNVERIFIED, §6).
+  but the stock driver's own consumer settles it — DPLib
+  `dp_evoadapter.cpp:319-326` maps `_1_62/_2_70/_5_40/_8_10` to
+  1.62/2.70/5.40/8.10 Gbps. The comment is stale; the defines win.
+  Consequence: the abi consts `NV0073_CTRL_DP_GET_CAPS_MAX_RATE_HBR2/HBR/RBR
+  = 1/2/3` (`rm_display_ctrl.rs:651-653`) encode the stale comment, not the
+  defines — they are unused outside the abi's own test, but the ABI owner
+  should relabel them (out of scope for this additive ticket; `gate5_inputs`
+  uses its own `SRC_RATE_*` per the defines). Stock differs on fallback:
+  DPLib asserts + assumes RBR on unrecognized values; this module fails
+  closed (`SourceMaxLinkRateBad`). A live `EvoDpc` readback still confirms
+  the GA104 reports 4 (data check, §6).
 - AUXCH request (`:167-179`): `cmd = TYPE_AUX (3:3=1) | REQ_TYPE_READ
   (1:0=1)`, `addr` masked to `20:0`, `size` 0-indexed in / 1-indexed
   out; replies `ACK=0, NACK=1, DEFER=2, TIMEOUT=3, I2CNACK=4,
@@ -83,25 +91,33 @@ gate 2+ by construction (there is no write builder).
 
 ## 5. Klog counter proposal (for the KMD lead)
 
-Existing: `EvoDpc[displayId, status, maxLinkRate<<32|dpVersions,
-uhbr<<32|fec]` (`ampere.rs`, gate-1 probe). Proposed additions —
-same 6-field shape, one tag per readback class:
+Have (emitted by the current KMD probe): `EvoDpc[displayId, status,
+maxLinkRate<<32|dpVersions, uhbr<<32|fec]` (`ampere_evo_dp_caps_readback`)
+and `EvoDfp[tag, status, flags, uhbr_supported]`
+(`ampere_evo_connector_probe`: `EvoDfp` f2 already carries the full
+`DFP_GET_INFO` flags word, so board lanes are derivable without a new
+tag). Proposed additions — same 6-field shape, only where no tag covers
+the readback (adoption is the KMD lead's call within T-b's klog budget;
+this ticket adds zero kernel record sites, so no baseline grows here):
 
-| Tag | f0 | f1 | f2 | f3 |
-|---|---|---|---|---|
-| `EvoDpc` (have) | displayId | status | rate<<32\|versions | uhbr<<32\|fec |
-| `EvoDfp` (new) | displayId | status | flags (signal+lanes) | derived board lanes |
-| `EvoAux` (new) | displayId | addr<<32\|len | replyType<<32\|size | defers used |
-| `EvoEd` (new) | displayId | status | pixelClockkHz | 1080p60 match (1/0) |
-| `EvoG5i` (new) | displayId | `InputError` discriminant | failing step | selected rate<<32\|lanes on success |
+| Tag | f0 | f1 | f2 | f3 | State |
+|---|---|---|---|---|---|
+| `EvoDpc` | displayId | status | rate<<32\|versions | uhbr<<32\|fec | have |
+| `EvoDfp` | tag | status | flags (signal+lanes) | uhbr | have |
+| `EvoAux` | displayId | addr<<32\|len | replyType<<32\|size | defers used | proposed |
+| `EvoEd` | displayId | status | pixelClockkHz | 1080p60 match (1/0) | proposed |
+| `EvoG5i` | displayId | `InputError` discriminant | failing step | selected rate<<32\|lanes on success | proposed |
 
-`EvoAux` one record per request gives the VM trace that arbitrates the
-retry tuning (§6, item 4) and the OQ-G5IN-1 rate mapping.
+`EvoAux` one record per request gives the VM trace that confirms the
+retry tuning (§6, item 3). No `ts_ns` fields are proposed: these tags
+carry only readback bytes and counters, per the timestamp ruling (core
+time is monotonic ns `ts_ns` where time is recorded at all).
 
 ## 6. UNVERIFIED list (do not treat as fact)
 
-1. OQ-G5IN-1: `maxLinkRate` doc-comment vs bitfield mapping — needs a
-   live `EvoDpc` readback on a known-HBR3 source.
+1. OQ-G5IN-1 RESOLVED from open sources (defines + DPLib consumer agree;
+   §3): remaining VM check is data-only — confirm the GA104 `EvoDpc`
+   reports `maxLinkRate` 4 on the HBR3 panel.
 2. `OCT` DFP lane value on a DP DFP — fail-closed (`SourceLanesUnsupported`).
 3. DEFER retry budget (7/req) — driver policy, not measured RM tuning.
 4. I2C-over-AUX EDID packing (`encode_i2c_edid_read`) — matches only
@@ -121,16 +137,22 @@ retry tuning (§6, item 4) and the OQ-G5IN-1 rate mapping.
   AUX plan coverage + random-reply eval; flaky/timeout sink drives.
   Registered in `tools/run_fuzz_suite.sh`; see `docs/FUZZ_SUITE.md`.
 
-## 8. KMD hook (no kernel edits in this ticket)
+## 8. KMD wiring (design-only; no kernel edits in this ticket)
 
-1. Collect the eight readback slices (`Gate5Readbacks`; DPCD bytes via
-   `plan_dpcd_read` + `drive_aux_reads` with the real RM transport
-   mapping RM/AUX failures to `TransportError::{Defer, Failed}`).
-2. Fill `Gate5Policy` (displayId/head/sors from the existing probe,
-   bpc 8, `FullRmInternal`, `Normal`, zero packets).
-3. Call `build_sequence_inputs`; on `Ok(Gate5Inputs { sequence,
-   stream })` pass `sequence` to `plan_sequence_with_options` output
-   and `stream` (`timing`, `symbol_rate_hz_per_lane`, `lanes`,
-   `link_bw_code`, `params`) to the `DP_CONFIG_STREAM` sender.
-4. On `Err`, klog `EvoG5i` and abort the modeset — never substitute a
-   default link, rate, or timing.
+Seat list — where the pure-core calls attach to the existing G5-3 probe
+(all seats read-only; mutation stays behind gate 2+):
+
+| Step | KMD seat (verified name) | Pure-core call | Klog |
+|---|---|---|---|
+| a | `ampere_evo_connector_probe` after `EvoDfp`: same RM client/session, native-AUX reads for DPCD `0x000-0x00F` (+`0x090` FEC, `0x600` power) | `plan_dpcd_read` + `drive_aux_reads` with the real RM transport (RM/AUX failures → `TransportError::{Defer, Failed}`) | `EvoAux` per request (proposed) |
+| b | Same probe, EDID path (`ampere_log_edid` side): 128-byte base block | feed `edid_base` (no core call; bytes only) | `EvoEd` (proposed) |
+| c | G5-3 planning point, gate-5a stage (after all eight readback slices are collected into `Gate5Readbacks`; `Gate5Policy` from the existing probe: displayId/head/sors, bpc 8, `FullRmInternal`, `Normal`, zero packets) | `build_sequence_inputs` → `Ok(Gate5Inputs { sequence, stream })`: `sequence` to `plan_sequence_with_options`, `stream` (`timing`, `symbol_rate_hz_per_lane`, `lanes`, `link_bw_code`, `params`) to the `DP_CONFIG_STREAM` sender | `EvoG5i` on `Err` (proposed); abort the modeset, never substitute a default link, rate, or timing |
+| d | `ampere_evo_dp_caps_readback` (already emits `EvoDpc`; SOR index comes only from the `SPECIFIC_OR_GET_INFO` result, never inferred) | `decode_source_caps` on the reply bytes | have |
+
+Read-only character: step (a) emits only `REQ_READ`+`TYPE_AUX` (no write
+builder exists in `gate5_aux_read`); steps (b–d) consume reply bytes.
+Gate: collection (a–b) is RM-read-only like the gate-1 probe; the
+builder (c) runs at the gate-5a planning point. Budget: this ticket adds
+zero kernel record sites — klog/panic/stack/IRQL baselines do not grow
+here; `EvoAux`/`EvoEd`/`EvoG5i` adoption is the KMD lead's call within
+T-b's budget headroom. KMD lead (016dbb2f) adopts after the SHA clears.

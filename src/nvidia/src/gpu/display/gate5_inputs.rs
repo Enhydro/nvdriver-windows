@@ -48,12 +48,16 @@ use nv_win_abi::Wire;
 /// `NV0073_CTRL_CMD_DP_GET_CAPS` `maxLinkRate` bitfield (`ctrl0073dp.h:1755`):
 /// `2:0`, NONE/1_62/2_70/5_40/8_10 = 0..=4.
 ///
-/// NOTE (OQ-G5IN-1): the struct doc comment (`ctrl0073dp.h:1687-1689`) says
-/// "1 signifies 5.40(HBR2), 2 signifies 2.70(HBR), 3 signifies 1.62(RBR)",
-/// contradicting the bitfield defines directly below the struct. This module
-/// follows the bitfield defines (monotonic 1.62/2.70/5.40/8.10); the abi
-/// consts `NV0073_CTRL_DP_GET_CAPS_MAX_RATE_*` follow the stale comment. The
-/// live `EvoDpc` readback must arbitrate (UNVERIFIED until VM data).
+/// Arbitrated (was OQ-G5IN-1): the struct doc comment (`ctrl0073dp.h:1687-1689`)
+/// says "1 signifies 5.40(HBR2), 2 signifies 2.70(HBR), 3 signifies 1.62(RBR)",
+/// but TWO open sources agree on the defines: the bitfield defines themselves
+/// (monotonic 1.62/2.70/5.40/8.10) AND the stock driver's own consumer,
+/// DPLib `dp_evoadapter.cpp:319-326` (`FLD_TEST_DRF(..._MAX_LINK_RATE, _1_62..)`
+/// → 1.62/2.70/5.40/8.10 Gbps). The comment is stale; the defines win. Note the
+/// stock fallback differs from ours: on an unrecognized value DPLib asserts and
+/// assumes RBR, while this module fails closed (`SourceMaxLinkRateBad`) — the
+/// conservative reading for a from-scratch driver (never train on a guessed
+/// rate). A live `EvoDpc` readback still confirms the GA104 reports 4 (HBR3).
 pub const SRC_RATE_NONE: u32 = 0;
 pub const SRC_RATE_1_62: u32 = 1;
 pub const SRC_RATE_2_70: u32 = 2;
