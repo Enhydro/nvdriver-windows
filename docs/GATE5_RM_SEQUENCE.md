@@ -29,7 +29,7 @@ Head/SOR counts feeding the NVC670 params come from read-only queries: `SYSTEM_G
 | 5 | GetAllHeadMask | `0x730287` | 8 B: sub@0 headMask@4 | RO / 1 | — → head mask known |
 | 6 | DfpGetInfo | `0x731140` | 16 B: sub@0 displayId@4 flags@8 uhbr@12 | RO / 1 | — → signal bits 2:0 == 3 (DP) |
 | 7 | GetLinkConfigBaseline | `0x731360` | 24 B (abi codec) | RO / 1 | — → baseline (untrained: lane 0) |
-| 8 | GetActive | `0x73010c` | 20 B (abi codec) | RO / 1 | — → head active/stale known |
+| 8 | GetActive | `0x73010c` | 20 B (620.85 abi codec); R570 nouveau is 16 B — see [GET_ACTIVE_0X1F_ANALYSIS.md](GET_ACTIVE_0X1F_ANALYSIS.md) | RO / 1 | — → head active/stale known |
 | 9 | DpAudioMuteEnable | `0x731359` | 12 B: sub@0 displayId@4 mute@8 (=1) | Mut / 5 | audio → muted (`nvkms-hdmi.c:914`) |
 | 10 | DfpAudioDisable | `0x731150` | 12 B: sub@0 displayId@4 enable@8 (=0) | Mut / 5 | muted → audio disabled |
 | 11 | AssignSor | `0x731152` | 80 B: displayId@4 exclude@8 flags@76; out masks@24 | Mut / 5 | no SOR → SOR assigned; must precede modeset + LT (`ctrl0073dfp.h:545`) |

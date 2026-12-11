@@ -6,7 +6,7 @@
 
 **[A]** Every struct, size, and field offset below was verified by compiling the open NVIDIA headers with gcc and printing `sizeof`/`offsetof` (see `docs/RM_DISPLAY_CTRL.md` probe notes in each test). The crate's `Wire` trait enforces exact-size buffers; every short/truncated input returns `Err(WireError::Length)` — never a panic, never an out-of-bounds read. **[A]**
 
-**[A]** `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE (0x73010c)`: 20 bytes, offsets 0/4/8/12/16 (`ctrl0073system.h:660-670`; flags bit 0 = client scope, bit 1 = GOP-stale output). **[A]**
+**[A]** `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE (0x73010c)`: the 620.85 header defines **20 bytes**, offsets 0/4/8/12/16 (`ctrl0073system.h:660-670`; flags bit 0 = client scope, bit 1 = GOP-stale output). The R570 nouveau header defines **16 bytes** (`r570/nvrm/disp.h:213-219`, no `staleSorIndex`); our KMD uses the R570 GSP-RM, so the 16-vs-20 question is open. See [GET_ACTIVE_0X1F_ANALYSIS.md](GET_ACTIVE_0X1F_ANALYSIS.md). **[A]**
 
 **[A]** `NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO (0x73028b)`: 56 bytes, offsets 0/4/8/12/16/20/24/28/32/36 for the `u32` block, `vbiosAddress` u64 at 40 (8-aligned), `NvBool` flags at 48/49 (`ctrl0073specific.h:2035-2048`). **[A]**
 
@@ -90,7 +90,7 @@ readback to arbitrate).
 
 ## GET_ACTIVE audit note (guest 0x1f)
 
-**[A]** Both the REA path and the `ampere_log_output` diagnostic use `head_readback::encode_system_get_active` with a 20-byte buffer, matching the open header's offsets 0/4/8/12/16. The previous 16-byte diagnostic request was corrected. **[D]** The short buffer plausibly explains the earlier `NV_ERR_INVALID_ARGUMENT (0x1f)`; the causal link is analysis, not observed RM internals. **[A]**
+**[A]** Both the REA path and the `ampere_log_output` diagnostic currently use `head_readback::encode_system_get_active` with the 620.85 20-byte struct, matching that header's offsets 0/4/8/12/16. The R570 open client sends 16 bytes, so "20 is correct" is **not** established for our R570 GSP-RM; the earlier 16-byte diagnostic was not necessarily wrong. G1-B1 remains open: the leading hypothesis is the 20-vs-16 params size, and the discriminator is a read-only 16-vs-20 probe. See [GET_ACTIVE_0X1F_ANALYSIS.md](GET_ACTIVE_0X1F_ANALYSIS.md). **[A]**
 
 ## UNVERIFIED Items
 
