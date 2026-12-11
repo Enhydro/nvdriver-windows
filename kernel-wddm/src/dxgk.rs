@@ -8,9 +8,27 @@ use crate::admin::{
     clear_active_adapter_ctx, destroy_admin_device, ensure_admin_device_created,
     hook_major_functions, set_active_adapter_ctx,
 };
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 static LIVE_ADAPTER_COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// Change-only klog emission: records only when `key` differs from the
+/// slot's previous key, so repeated polls/moves never flood the bounded
+/// klog ring with duplicate lines (log-once-per-boot falls out of the
+/// initial sentinel values). The slot must be a dedicated static.
+fn record_if_changed(
+    slot: &core::sync::atomic::AtomicU64,
+    tag: &'static [u8],
+    key: u64,
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+) {
+    if slot.swap(key, Ordering::Relaxed) != key {
+        klog::record(tag, a, b, c, d);
+    }
+}
 
 pub(crate) struct GspLockGuard<'a> {
     lock: &'a AtomicU32,
@@ -2192,8 +2210,12 @@ unsafe extern "system" fn dxgk_ddi_query_child_relations(
     let rad_crc = nv_win_core::gpu::display::mst_topology_model::crc4_itu(
         rad_buf.get(..rad_len).unwrap_or(&[]),
     );
-    klog::record(
+    static MST_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let mst_key = (rad_len as u64) | ((rad_crc as u64) << 8) | ((rad.is_direct() as u64) << 16);
+    record_if_changed(
+        &MST_LAST,
         b"KdMstLp",
+        mst_key,
         u64::from(rad.is_direct()),
         rad_len as u64,
         u64::from(rad_crc),
@@ -2233,8 +2255,12 @@ unsafe extern "system" fn dxgk_ddi_query_child_status(
         nv_win_core::gpu::display::dp_link_model::HpdEvent::ShortPulse { irq_vector: 0 }
     };
     let hpd_action = nv_win_core::gpu::display::dp_link_model::handle_hpd(hpd_event, false);
-    klog::record(
+    static DPLINK_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let dplink_key = u64::from(uid) | ((present as u64) << 32) | ((hpd_action as u64) << 40);
+    record_if_changed(
+        &DPLINK_LAST,
         b"KdDpLink",
+        dplink_key,
         u64::from(uid),
         u64::from(present),
         hpd_action as u64,
@@ -5553,18 +5579,10 @@ unsafe extern "system" fn dxgk_ddi_patch(_adapter: Pvoid, _args: Pvoid) -> NtSta
 }
 
 unsafe extern "system" fn dxgk_ddi_set_palette(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
-    // UNVERIFIED arg layout (no palette struct in repo sources): nothing
-    // is read or programmed. Decision logged from `color_cursor_model`:
-    // with no bound palette source the ramp validates as Empty.
-    let decision = nv_win_core::gpu::display::color_cursor_model::validate_lut(&[], 3);
-    let code: u64 = match decision {
-        Ok(entries) => 100 + entries as u64,
-        Err(nv_win_core::gpu::display::color_cursor_model::LutError::Empty) => 1,
-        Err(nv_win_core::gpu::display::color_cursor_model::LutError::TooLong) => 2,
-        Err(nv_win_core::gpu::display::color_cursor_model::LutError::BadChannels) => 3,
-        Err(nv_win_core::gpu::display::color_cursor_model::LutError::NotMonotonic) => 4,
-    };
-    klog::record(b"KdPalette", code, 0, 0, 0);
+    // UNVERIFIED arg layout (no palette struct in repo sources): the
+    // handler stays an unwired no-op. No model call is made with
+    // invented inputs (see P-GLM-10 rework): color_cursor_model
+    // wiring waits for a measured palette-arg layout.
     NtStatus::SUCCESS.raw()
 }
 
@@ -5572,43 +5590,16 @@ unsafe extern "system" fn dxgk_ddi_set_pointer_position(
     _adapter: Pvoid,
     _args: Pvoid,
 ) -> NtStatusRaw {
-    // UNVERIFIED arg layout (no pointer-position struct in repo sources):
-    // nothing is read or programmed; there is no scanout cursor path.
-    // Decision logged from `color_cursor_model`: show with no bound
-    // pointer surface is NotVisible.
-    let mut state = nv_win_core::gpu::display::color_cursor_model::CursorState::new();
-    let decision = nv_win_core::gpu::display::color_cursor_model::plan_show(&mut state);
-    let code: u64 = match decision {
-        Ok(_) => 0,
-        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadSize) => 1,
-        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,
-        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,
-        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,
-    };
-    klog::record(b"KdPtrPos", code, 0, 0, 0);
+    // UNVERIFIED arg layout (no pointer-position struct in repo
+    // sources): unwired no-op, no scanout cursor path. No model call
+    // is made with invented inputs (see P-GLM-10 rework).
     NtStatus::SUCCESS.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_set_pointer_shape(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
     // UNVERIFIED arg layout (no pointer-shape struct in repo sources):
-    // nothing is read or programmed; no cursor surface can be bound.
-    // Decision logged from `color_cursor_model::validate_pointer` with a
-    // zero surface id (NoSurface), the state this KMD is always in today.
-    let decision = nv_win_core::gpu::display::color_cursor_model::validate_pointer(
-        256,
-        nv_win_core::gpu::display::color_cursor_model::CursorFormat::Argb8888,
-        0,
-        0,
-        0,
-    );
-    let code: u64 = match decision {
-        Ok(_) => 0,
-        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadSize) => 1,
-        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,
-        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,
-        Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,
-    };
-    klog::record(b"KdPtrShp", code, 256, 0, 0);
+    // unwired no-op, no cursor surface can be bound. No model call is
+    // made with invented inputs (see P-GLM-10 rework).
     NtStatus::SUCCESS.raw()
 }
 
@@ -5684,7 +5675,17 @@ unsafe extern "system" fn dxgk_ddi_query_vid_pn_hw_capability(
         Ok(_) => 0,
         Err(err) => err as u64,
     };
-    klog::record(b"KdMpoCap", mpo_code, u64::from(caps.supports_mpo3), 0, 0);
+    static MPOCAP_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let mpocap_key = mpo_code | ((u64::from(caps.supports_mpo3)) << 8);
+    record_if_changed(
+        &MPOCAP_LAST,
+        b"KdMpoCap",
+        mpocap_key,
+        mpo_code,
+        u64::from(caps.supports_mpo3),
+        0,
+        0,
+    );
     NtStatus::SUCCESS.raw()
 }
 
