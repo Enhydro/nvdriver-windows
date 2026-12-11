@@ -15,7 +15,7 @@ Overall: **PASS** (13/13 sections passing)
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
 | Docs Links | PASS | files=113 checked=601 broken=0 |
-| Klog Tags | PASS | unique=338 sites=434 violations=0 |
+| Klog Tags | PASS | unique=337 sites=433 violations=0 |
 | Generated Docs Freshness | PASS | checked=17 stale=0 |
 | Model-to-KMD Wiring | PASS | models=51 wired=2 partial=17 unwired=32 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
@@ -38,7 +38,7 @@ Status: **PASS** — arch_count=11 pci_matched=95
 ## WDDM DDI & Display Coverage
 
 Status: **PASS** — display slots wired=35/35 null=0
-- DDI handlers total=90 by_classification={'trivial_noop': 17, 'not_supported': 3, 'logging_or_partial': 8, 'implemented': 62}
+- DDI handlers total=90 by_classification={'trivial_noop': 16, 'not_supported': 3, 'logging_or_partial': 7, 'implemented': 64}
 - DxgkCbNotifyInterrupt call sites: 1
 - DxgkCbNotifyDpc call sites: 1
 - VSync timer-fallback sites: 0
@@ -73,7 +73,7 @@ Status: **PASS** — files=113 checked=601 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=338 sites=434 violations=0
+Status: **PASS** — unique=337 sites=433 violations=0
 - long_tags (>8 bytes, warnings): 65
 - 8-byte-prefix collisions (warnings): 4
 - unresolved param-tag calls: 3
