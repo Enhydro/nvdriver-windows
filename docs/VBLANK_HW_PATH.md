@@ -13,6 +13,14 @@ at. **[A]**
 Ticket: G5-4. Baseline: `main 8a2b5c7`. No `kernel-wddm` file is
 modified here; the proposed kernel wiring is listed for the KMD lead.
 
+Follow-up: [docs/VBLANK_KERNEL_WIRING_SPEC.md](VBLANK_KERNEL_WIRING_SPEC.md)
+precise ISR/DPC/register/auditor wiring spec (still no kernel
+edits), plus the modeled-but-dormant GSP-RM-event fallback
+(`DisplayIrqOwnership` / `DisplayIrqRouter` /
+`classify_rm_vblank_event` in `irq_demux_model.rs`): GA104
+resolves to `HostDirectPdisp`; `GspRmEvents` is never selected
+until OQ-1 closes with new open evidence.
+
 ## Verdict (read this first)
 
 **[D]** Three candidate mechanisms exist in the open sources. Only one

@@ -43,7 +43,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 78 | 42% | 42 |
 | `hw_gate` | `hw_gate` | WIRED | 5 | 80% | 13 |
 | `hw_queue_model` | `gpu::hw_queue_model` | UNWIRED | 63 | 0% | 0 |
-| `irq_demux_model` | `gpu::irq_demux_model` | UNWIRED | 75 | 0% | 0 |
+| `irq_demux_model` | `gpu::irq_demux_model` | UNWIRED | 94 | 0% | 0 |
 | `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
 | `mpo_model` | `gpu::display::mpo_model` | PARTIAL | 34 | 3% | 1 |
 | `mst_topology_model` | `gpu::display::mst_topology_model` | PARTIAL | 49 | 6% | 3 |
@@ -382,7 +382,7 @@ Totals: 49 models — WIRED 2, PARTIAL 17, UNWIRED 30.
 ## `irq_demux_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/irq_demux_model.rs` (`gpu::irq_demux_model`)
-- Public surface: 75 symbols; referenced: 0 (0%)
+- Public surface: 94 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
