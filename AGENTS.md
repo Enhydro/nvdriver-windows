@@ -25,6 +25,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/DISPLAY_READBACK_REA.md](docs/DISPLAY_READBACK_REA.md) — GA104 read-only RM/SOR/DP head-state REA and 12-field klog evidence set.
 - [docs/EVO_CONSTANTS_AUDIT.md](docs/EVO_CONSTANTS_AUDIT.md) — mechanical EVO constant cross-check against open headers.
 - [docs/GENERATED_DOCS_REFRESH.md](docs/GENERATED_DOCS_REFRESH.md) — generator-only refresh log for regenerated audit docs.
+- [docs/HOST_SAFETY_PREFLIGHT.md](docs/HOST_SAFETY_PREFLIGHT.md) — read-only host-safety preflight (abrupt-boot detection, opt-in flag, AER/link/IOMMU state) required before any passthrough VM launch.
 - [docs/INF_PCI_COVERAGE.md](docs/INF_PCI_COVERAGE.md) — INF PCI-ID coverage from core IDs and tracked template.
 - [docs/ORCHESTRATION_PLAN.md](docs/ORCHESTRATION_PLAN.md) — central orchestration control plane, thread roster, and fixed owners.
 - [docs/UMD_SLOT_AUDIT.md](docs/UMD_SLOT_AUDIT.md) — UMD slot-table baseline audit against the D3D11 contract.
