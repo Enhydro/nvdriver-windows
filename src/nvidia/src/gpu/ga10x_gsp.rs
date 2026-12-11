@@ -66,6 +66,15 @@ pub struct LibosInitArgsTable {
     pub entries: [LibosMemoryRegionInitArgument; 12],
 }
 
+/// Checked fixed-size write at `off`: fail-closed replacement for
+/// `out[off..off + bytes.len()].copy_from_slice(bytes)` indexing.
+fn put_bytes(out: &mut [u8], off: usize, bytes: &[u8]) -> Result<(), LayoutError> {
+    let end = off.checked_add(bytes.len()).ok_or(LayoutError::Truncated)?;
+    let dst = out.get_mut(off..end).ok_or(LayoutError::Truncated)?;
+    dst.copy_from_slice(bytes); // panic-audit: guarded(checked window length equals bytes length)
+    Ok(())
+}
+
 impl LibosInitArgsTable {
     pub const fn empty() -> Self {
         let z = LibosMemoryRegionInitArgument {
@@ -100,12 +109,12 @@ impl LibosInitArgsTable {
         }
         for (i, e) in self.entries.iter().enumerate().take(self.count) {
             let base = i * 32;
-            out[base..base + 8].copy_from_slice(&e.id8.to_le_bytes());
-            out[base + 8..base + 16].copy_from_slice(&e.pa.to_le_bytes());
-            out[base + 16..base + 24].copy_from_slice(&e.size.to_le_bytes());
-            out[base + 24] = e.kind;
-            out[base + 25] = e.loc;
-            out[base + 26..base + 32].copy_from_slice(&e.reserved);
+            put_bytes(out, base, &e.id8.to_le_bytes())?;
+            put_bytes(out, base + 8, &e.pa.to_le_bytes())?;
+            put_bytes(out, base + 16, &e.size.to_le_bytes())?;
+            put_bytes(out, base + 24, &[e.kind])?;
+            put_bytes(out, base + 25, &[e.loc])?;
+            put_bytes(out, base + 26, &e.reserved)?;
         }
         Ok(total)
     }
@@ -281,12 +290,12 @@ pub fn write_libos3_rmargs_r620_full(
             LibosMemoryRegionLoc::Sysmem,
         );
         let base = i * 32;
-        out[base..base + 8].copy_from_slice(&e.id8.to_le_bytes());
-        out[base + 8..base + 16].copy_from_slice(&e.pa.to_le_bytes());
-        out[base + 16..base + 24].copy_from_slice(&e.size.to_le_bytes());
-        out[base + 24] = e.kind;
-        out[base + 25] = e.loc;
-        out[base + 26..base + 32].copy_from_slice(&e.reserved);
+        put_bytes(out, base, &e.id8.to_le_bytes())?;
+        put_bytes(out, base + 8, &e.pa.to_le_bytes())?;
+        put_bytes(out, base + 16, &e.size.to_le_bytes())?;
+        put_bytes(out, base + 24, &[e.kind])?;
+        put_bytes(out, base + 25, &[e.loc])?;
+        put_bytes(out, base + 26, &e.reserved)?;
     }
     Ok(total)
 }
@@ -309,7 +318,7 @@ pub fn write_log_ptes(buf: &mut [u8], dma: u64, len: u64) -> Result<(), LayoutEr
         let phys = dma
             .checked_add(i.checked_mul(GSP_PAGE).ok_or(LayoutError::Truncated)?)
             .ok_or(LayoutError::Truncated)?;
-        buf[off..off + 8].copy_from_slice(&phys.to_le_bytes());
+        put_bytes(buf, off, &phys.to_le_bytes())?;
     }
     Ok(())
 }
@@ -376,7 +385,12 @@ impl Queues {
 
     /// Writes the `shm` PTE array and `cmdq` `msgqTxHeader` into the head of `shm` (R580 V0 layout).
     pub fn write_headers(&self, shm: &mut [u8], dma: u64) -> Result<(), LayoutError> {
-        let need = (self.cmdq + GSP_PAGE) as usize;
+        let need = usize::try_from(
+            self.cmdq
+                .checked_add(GSP_PAGE)
+                .ok_or(LayoutError::Truncated)?,
+        )
+        .map_err(|_| LayoutError::Truncated)?;
         if shm.len() < need || (dma & 0xfff) != 0 {
             return Err(LayoutError::Truncated);
         }
@@ -391,14 +405,14 @@ impl Queues {
             dst.copy_from_slice(&phys.to_le_bytes());
         }
         let tx = self.cmdq as usize;
-        shm[tx..tx + 4].copy_from_slice(&0u32.to_le_bytes()); // version
-        shm[tx + 4..tx + 8].copy_from_slice(&(self.queue_bytes as u32).to_le_bytes()); // size
-        shm[tx + 8..tx + 12].copy_from_slice(&(GSP_PAGE as u32).to_le_bytes()); // msgSize
-        shm[tx + 12..tx + 16].copy_from_slice(&self.count.to_le_bytes()); // msgCount
-        shm[tx + 16..tx + 20].copy_from_slice(&0u32.to_le_bytes()); // writePtr
-        shm[tx + 20..tx + 24].copy_from_slice(&1u32.to_le_bytes()); // flags
-        shm[tx + 24..tx + 28].copy_from_slice(&(MSGQ_TX_HEADER_BYTES as u32).to_le_bytes()); // rxHdrOff
-        shm[tx + 28..tx + 32].copy_from_slice(&(GSP_PAGE as u32).to_le_bytes()); // entryOff
+        put_bytes(shm, tx, &0u32.to_le_bytes())?; // version
+        put_bytes(shm, tx + 4, &(self.queue_bytes as u32).to_le_bytes())?; // size
+        put_bytes(shm, tx + 8, &(GSP_PAGE as u32).to_le_bytes())?; // msgSize
+        put_bytes(shm, tx + 12, &self.count.to_le_bytes())?; // msgCount
+        put_bytes(shm, tx + 16, &0u32.to_le_bytes())?; // writePtr
+        put_bytes(shm, tx + 20, &1u32.to_le_bytes())?; // flags
+        put_bytes(shm, tx + 24, &(MSGQ_TX_HEADER_BYTES as u32).to_le_bytes())?; // rxHdrOff
+        put_bytes(shm, tx + 28, &(GSP_PAGE as u32).to_le_bytes())?; // entryOff
         Ok(())
     }
 
@@ -407,7 +421,12 @@ impl Queues {
     /// Under R620 Version 2, head/tail pointers are monotonic `u32` BAR0 MMIO registers
     /// (`NV_PGSP_QUEUE_HEAD/TAIL`, verified in `621.01` `0x140284780` & live RTX 5090 `[H]`).
     pub fn write_headers_r620(&self, shm: &mut [u8], dma: u64) -> Result<(), LayoutError> {
-        let need = (self.cmdq + GSP_PAGE) as usize;
+        let need = usize::try_from(
+            self.cmdq
+                .checked_add(GSP_PAGE)
+                .ok_or(LayoutError::Truncated)?,
+        )
+        .map_err(|_| LayoutError::Truncated)?;
         if shm.len() < need || (dma & 0xfff) != 0 {
             return Err(LayoutError::Truncated);
         }
@@ -422,12 +441,12 @@ impl Queues {
             dst.copy_from_slice(&phys.to_le_bytes());
         }
         let tx = self.cmdq as usize;
-        shm[tx..tx + 32].fill(0);
-        shm[tx..tx + 4].copy_from_slice(&2u32.to_le_bytes()); // version = 2
-        shm[tx + 4..tx + 8].copy_from_slice(&(self.queue_bytes as u32).to_le_bytes()); // size
-        shm[tx + 8..tx + 12].copy_from_slice(&(GSP_PAGE as u32).to_le_bytes()); // msgSize
-        shm[tx + 12..tx + 16].copy_from_slice(&self.count.to_le_bytes()); // msgCount
-        shm[tx + 16..tx + 20].copy_from_slice(&(GSP_PAGE as u32).to_le_bytes()); // entryOff
+        put_bytes(shm, tx, &[0u8; 32])?;
+        put_bytes(shm, tx, &2u32.to_le_bytes())?; // version = 2
+        put_bytes(shm, tx + 4, &(self.queue_bytes as u32).to_le_bytes())?; // size
+        put_bytes(shm, tx + 8, &(GSP_PAGE as u32).to_le_bytes())?; // msgSize
+        put_bytes(shm, tx + 12, &self.count.to_le_bytes())?; // msgCount
+        put_bytes(shm, tx + 16, &(GSP_PAGE as u32).to_le_bytes())?; // entryOff
         Ok(())
     }
 
@@ -610,6 +629,28 @@ mod tests {
             queues.write_headers_r620(&mut shm, 0xffff_ffff_ffff_f000),
             Err(LayoutError::Truncated)
         );
+    }
+
+    #[test]
+    fn queue_headers_reject_overflowing_cmdq_and_short_buffers() {
+        // cmdq + GSP_PAGE overflow must fail closed, not wrap/panic.
+        let mut queues = Queues::new(0x4000);
+        queues.cmdq = u64::MAX - 0x800;
+        let mut shm = vec![0u8; 0x4000];
+        assert_eq!(
+            queues.write_headers(&mut shm, 0x1000),
+            Err(LayoutError::Truncated)
+        );
+        assert_eq!(
+            queues.write_headers_r620(&mut shm, 0x1000),
+            Err(LayoutError::Truncated)
+        );
+        // Short output buffers fail closed for table serialization.
+        let tbl = build_libos3_args(0x1000, 0x2000, 0x3000, 0x10000, 0x40000, 0x50000, 0x10000);
+        let mut short = [0u8; 64];
+        assert_eq!(tbl.write_le_bytes(&mut short), Err(LayoutError::Truncated));
+        let mut exact = vec![0u8; tbl.count * 32];
+        assert_eq!(tbl.write_le_bytes(&mut exact), Ok(tbl.count * 32));
     }
 
     #[test]

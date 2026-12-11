@@ -152,7 +152,9 @@ impl RmControlHeader {
         out[0x08..0x0c].copy_from_slice(&self.cmd.to_le_bytes());
         out[0x0c..0x10].copy_from_slice(&self.status.to_le_bytes());
         out[0x10..0x14].copy_from_slice(&self.params_size.to_le_bytes());
-        out[RM_CONTROL_HEADER_BYTES..total].copy_from_slice(params);
+        out.get_mut(RM_CONTROL_HEADER_BYTES..total)
+            .ok_or(Error::BufferTooSmall)?
+            .copy_from_slice(params); // panic-audit: guarded(checked window length equals params length)
         Ok(total)
     }
 
@@ -173,7 +175,12 @@ impl RmControlHeader {
         if total > bytes.len() {
             return Err(Error::BadLength);
         }
-        Ok((hdr, &bytes[RM_CONTROL_HEADER_BYTES..total]))
+        Ok((
+            hdr,
+            bytes
+                .get(RM_CONTROL_HEADER_BYTES..total)
+                .ok_or(Error::BadLength)?,
+        ))
     }
 }
 
@@ -205,7 +212,9 @@ impl RmAllocHeader {
         out[0x0c..0x10].copy_from_slice(&self.class.to_le_bytes());
         out[0x10..0x14].copy_from_slice(&self.status.to_le_bytes());
         out[0x14..0x18].copy_from_slice(&self.params_size.to_le_bytes());
-        out[RM_ALLOC_HEADER_BYTES..total].copy_from_slice(params);
+        out.get_mut(RM_ALLOC_HEADER_BYTES..total)
+            .ok_or(Error::BufferTooSmall)?
+            .copy_from_slice(params); // panic-audit: guarded(checked window length equals params length)
         Ok(total)
     }
 
@@ -227,7 +236,12 @@ impl RmAllocHeader {
         if total > bytes.len() {
             return Err(Error::BadLength);
         }
-        Ok((hdr, &bytes[RM_ALLOC_HEADER_BYTES..total]))
+        Ok((
+            hdr,
+            bytes
+                .get(RM_ALLOC_HEADER_BYTES..total)
+                .ok_or(Error::BadLength)?,
+        ))
     }
 }
 
@@ -528,21 +542,37 @@ pub fn pack_message_620(
     if frame.len() < total {
         return Err(Error::BufferTooSmall);
     }
-    frame[..hdr_bytes].fill(0);
+    frame
+        .get_mut(..hdr_bytes)
+        .ok_or(Error::BufferTooSmall)?
+        .fill(0);
     frame[0x00..0x04].copy_from_slice(&MCTP_MAGIC.to_le_bytes());
     frame[0x04..0x08].copy_from_slice(&(mctp_payload_size as u32).to_le_bytes());
     frame[0x08..0x0c].copy_from_slice(&mctp_create_transport_header(1, 1, 0, 0, 0).to_le_bytes());
     frame[0x0c..0x10].copy_from_slice(&mctp_create_nvdm_header(nvdm_type).to_le_bytes());
     if encrypted {
         if let Some(tag) = auth_tag {
-            frame[0x10..0x20].copy_from_slice(tag);
+            frame
+                .get_mut(0x10..0x20)
+                .ok_or(Error::BufferTooSmall)?
+                .copy_from_slice(tag); // panic-audit: guarded(fixed 16-byte tag into checked 16-byte window)
         }
         frame[0x20..0x24].copy_from_slice(&(rpc_len as u32).to_le_bytes());
     } else {
         frame[0x10..0x14].copy_from_slice(&(rpc_len as u32).to_le_bytes());
     }
-    rpc.encode(&mut frame[hdr_bytes..hdr_bytes + RPC_HEADER_BYTES])?;
-    frame[hdr_bytes + RPC_HEADER_BYTES..total].copy_from_slice(payload);
+    let rpc_end = hdr_bytes
+        .checked_add(RPC_HEADER_BYTES)
+        .ok_or(Error::BadLength)?;
+    rpc.encode(
+        frame
+            .get_mut(hdr_bytes..rpc_end)
+            .ok_or(Error::BufferTooSmall)?,
+    )?;
+    frame
+        .get_mut(rpc_end..total)
+        .ok_or(Error::BufferTooSmall)?
+        .copy_from_slice(payload); // panic-audit: guarded(window length equals payload length by rpc_len check)
     Ok((total, elem_count))
 }
 
@@ -574,7 +604,10 @@ pub fn pack_rpc_chunk_620(
     frame[0x0c..0x10].copy_from_slice(&mctp_create_nvdm_header(nvdm_type).to_le_bytes());
     frame[0x10..0x14].copy_from_slice(&(chunk_rpc_len as u32).to_le_bytes());
     rpc.encode(&mut frame[MSG_ELEM_HDR_620_NO_ENC..MSG_ELEM_HDR_620_NO_ENC + RPC_HEADER_BYTES])?;
-    frame[MSG_ELEM_HDR_620_NO_ENC + RPC_HEADER_BYTES..total].copy_from_slice(chunk);
+    frame
+        .get_mut(MSG_ELEM_HDR_620_NO_ENC + RPC_HEADER_BYTES..total)
+        .ok_or(Error::BufferTooSmall)?
+        .copy_from_slice(chunk); // panic-audit: guarded(window length equals chunk length by construction)
     Ok((total, elem_count))
 }
 
@@ -607,7 +640,10 @@ pub fn pack_gmcapi_620(
     header.encode(
         &mut frame[MSG_ELEM_HDR_620_NO_ENC..MSG_ELEM_HDR_620_NO_ENC + GMCAPI_HEADER_BYTES],
     )?;
-    frame[MSG_ELEM_HDR_620_NO_ENC + GMCAPI_HEADER_BYTES..total].copy_from_slice(payload);
+    frame
+        .get_mut(MSG_ELEM_HDR_620_NO_ENC + GMCAPI_HEADER_BYTES..total)
+        .ok_or(Error::BufferTooSmall)?
+        .copy_from_slice(payload); // panic-audit: guarded(window length equals payload length by construction)
     Ok((total, elem_count))
 }
 
@@ -647,7 +683,10 @@ pub fn unpack_raw_620(frame: &[u8], encrypted: bool) -> Result<(u8, &[u8]), Erro
     if end > frame.len() {
         return Err(Error::BadLength);
     }
-    Ok((nvdm_header_type(nvdm_hdr), &frame[hdr_bytes..end]))
+    Ok((
+        nvdm_header_type(nvdm_hdr),
+        frame.get(hdr_bytes..end).ok_or(Error::BadLength)?,
+    ))
 }
 
 /// Validates and unpacks an R620 MCTP+NVDM `GSP_MSG_QUEUE_ELEMENT` frame.
@@ -681,7 +720,7 @@ pub fn unpack_message_620(frame: &[u8], encrypted: bool) -> Result<(u8, RpcHeade
     }
     let nvdm_size_off = if encrypted { 0x20 } else { 0x10 };
     let nvdm_size = rd_u32(frame, nvdm_size_off)? as usize;
-    let rpc = RpcHeader::decode(&frame[hdr_bytes..])?;
+    let rpc = RpcHeader::decode(frame.get(hdr_bytes..).ok_or(Error::BufferTooSmall)?)?;
     let rpc_len = rpc.length as usize;
     let rpc_max = if encrypted {
         RPC_MAX_LENGTH_620_ENCRYPTED
@@ -695,10 +734,13 @@ pub fn unpack_message_620(frame: &[u8], encrypted: bool) -> Result<(u8, RpcHeade
     if total > frame.len() {
         return Err(Error::BadLength);
     }
+    let payload_start = hdr_bytes
+        .checked_add(RPC_HEADER_BYTES)
+        .ok_or(Error::BadLength)?;
     Ok((
         nvdm_header_type(nvdm_hdr),
         rpc,
-        &frame[hdr_bytes + RPC_HEADER_BYTES..total],
+        frame.get(payload_start..total).ok_or(Error::BadLength)?,
     ))
 }
 
@@ -1114,7 +1156,10 @@ impl GspStaticConfigInfo {
                     let base_off = wi * 8;
                     if tag == 0x2000 {
                         let n = byte_len.min(out.gpu_name.len());
-                        copy_slice(&mut out.gpu_name[..n], &bytes[base_off..base_off + n]);
+                        let src_end = base_off.checked_add(n).ok_or(Error::BadLength)?;
+                        let src = bytes.get(base_off..src_end).ok_or(Error::BadLength)?;
+                        let dst = out.gpu_name.get_mut(..n).ok_or(Error::BadLength)?;
+                        copy_slice(dst, src);
                     }
                     wi += extra_words;
                 }
@@ -1191,7 +1236,7 @@ pub fn encode_packed_registry(
     if out.len() < total {
         return Err(Error::BufferTooSmall);
     }
-    zero_slice(&mut out[..total]);
+    zero_slice(out.get_mut(..total).ok_or(Error::BufferTooSmall)?);
     wr_u32(out, 0x00, total as u32)?;
     wr_u32(out, 0x04, entries.len() as u32)?;
     let mut data_off = 8 + entries.len() * 16;
@@ -1199,30 +1244,50 @@ pub fn encode_packed_registry(
         let eoff = 8 + idx * 16;
         let name_bytes = entry.name.as_bytes();
         wr_u32(out, eoff, data_off as u32)?;
-        copy_slice(&mut out[data_off..data_off + name_bytes.len()], name_bytes);
-        out[data_off + name_bytes.len()] = 0;
+        let name_end = data_off
+            .checked_add(name_bytes.len())
+            .ok_or(Error::BadLength)?;
+        copy_slice(
+            out.get_mut(data_off..name_end)
+                .ok_or(Error::BufferTooSmall)?,
+            name_bytes,
+        );
+        *out.get_mut(name_end).ok_or(Error::BufferTooSmall)? = 0;
         data_off += name_bytes.len() + 1;
         match entry.value {
             RegistryValue::Dword(v) => {
-                out[eoff + 4] = RegistryEntryType::Dword as u8;
+                *out.get_mut(eoff + 4).ok_or(Error::BufferTooSmall)? =
+                    RegistryEntryType::Dword as u8;
                 wr_u32(out, eoff + 8, v)?;
                 wr_u32(out, eoff + 12, 4)?;
             }
             RegistryValue::Binary(b) => {
-                out[eoff + 4] = RegistryEntryType::Binary as u8;
+                *out.get_mut(eoff + 4).ok_or(Error::BufferTooSmall)? =
+                    RegistryEntryType::Binary as u8;
                 if !b.is_empty() {
                     wr_u32(out, eoff + 8, data_off as u32)?;
                     wr_u32(out, eoff + 12, b.len() as u32)?;
-                    copy_slice(&mut out[data_off..data_off + b.len()], b);
+                    let value_end = data_off.checked_add(b.len()).ok_or(Error::BadLength)?;
+                    copy_slice(
+                        out.get_mut(data_off..value_end)
+                            .ok_or(Error::BufferTooSmall)?,
+                        b,
+                    );
                     data_off += b.len();
                 }
             }
             RegistryValue::String(s) => {
-                out[eoff + 4] = RegistryEntryType::String as u8;
+                *out.get_mut(eoff + 4).ok_or(Error::BufferTooSmall)? =
+                    RegistryEntryType::String as u8;
                 if !s.is_empty() {
                     wr_u32(out, eoff + 8, data_off as u32)?;
                     wr_u32(out, eoff + 12, s.len() as u32)?;
-                    copy_slice(&mut out[data_off..data_off + s.len()], s);
+                    let value_end = data_off.checked_add(s.len()).ok_or(Error::BadLength)?;
+                    copy_slice(
+                        out.get_mut(data_off..value_end)
+                            .ok_or(Error::BufferTooSmall)?,
+                        s,
+                    );
                     data_off += s.len();
                 }
             }
@@ -1258,22 +1323,26 @@ pub fn pack_unlock_registry(cfg: GspUnlockRegistryConfig, out: &mut [u8]) -> Res
     }; 9];
     let mut n = 0usize;
     // Canonical base registry keys GSP-RM always boots with (matching `nvdriver` `REGISTRY`).
+    // panic-audit: guarded(n reaches at most index 8 of 9 slots)
     entries[n] = RegistryEntry {
         name: "RMSecBusResetEnable",
         value: RegistryValue::Dword(1),
     };
     n += 1;
+    // panic-audit: guarded(n reaches at most index 8 of 9 slots)
     entries[n] = RegistryEntry {
         name: "RMForcePcieConfigSave",
         value: RegistryValue::Dword(1),
     };
     n += 1;
+    // panic-audit: guarded(n reaches at most index 8 of 9 slots)
     entries[n] = RegistryEntry {
         name: "RMDevidCheckIgnore",
         value: RegistryValue::Dword(1),
     };
     n += 1;
     if cfg.enable_resizable_bar {
+        // panic-audit: guarded(n reaches at most index 8 of 9 slots)
         entries[n] = RegistryEntry {
             name: "EnableResizableBar",
             value: RegistryValue::Dword(1),
@@ -1281,16 +1350,19 @@ pub fn pack_unlock_registry(cfg: GspUnlockRegistryConfig, out: &mut [u8]) -> Res
         n += 1;
     }
     if cfg.enable_dyn_bar1_p2p {
+        // panic-audit: guarded(n reaches at most index 8 of 9 slots)
         entries[n] = RegistryEntry {
             name: "RMDynBar1P2PEnable",
             value: RegistryValue::Dword(1),
         };
         n += 1;
+        // panic-audit: guarded(n reaches at most index 8 of 9 slots)
         entries[n] = RegistryEntry {
             name: "RMDisableFeatureDisablement",
             value: RegistryValue::Dword(1),
         };
         n += 1;
+        // panic-audit: guarded(n reaches at most index 8 of 9 slots)
         entries[n] = RegistryEntry {
             name: "RMForceP2PType",
             value: RegistryValue::Dword(2),
@@ -1298,6 +1370,7 @@ pub fn pack_unlock_registry(cfg: GspUnlockRegistryConfig, out: &mut [u8]) -> Res
         n += 1;
     }
     if cfg.unpriv_profiling {
+        // panic-audit: guarded(n reaches at most index 8 of 9 slots)
         entries[n] = RegistryEntry {
             name: "RMRestrictProfilingToAdminUsers",
             value: RegistryValue::Dword(0),
@@ -1305,13 +1378,14 @@ pub fn pack_unlock_registry(cfg: GspUnlockRegistryConfig, out: &mut [u8]) -> Res
         n += 1;
     }
     if cfg.disable_ecc {
+        // panic-audit: guarded(n reaches at most index 8 of 9 slots)
         entries[n] = RegistryEntry {
             name: "RMEnableEcc",
             value: RegistryValue::Dword(0),
         };
         n += 1;
     }
-    encode_packed_registry(&entries[..n], out)
+    encode_packed_registry(&entries[..n], out) // panic-audit: guarded(n reaches at most index 8 of 9 slots)
 }
 
 /// Multi-page `CONTINUATION_RECORD` (`0x47`) fragmentation iterator matching `_nv013893rm`.
@@ -1362,7 +1436,7 @@ impl<'a> ContinuationSplitter<'a> {
         if !self.sent_primary {
             self.sent_primary = true;
             let take = self.payload.len().min(max_body);
-            let slice = &self.payload[..take];
+            let slice = self.payload.get(..take)?;
             self.offset = take;
             let seq = self.next_seq;
             self.next_seq = self.next_seq.wrapping_add(1);
@@ -1376,7 +1450,8 @@ impl<'a> ContinuationSplitter<'a> {
         }
         let rem = self.payload.len() - self.offset;
         let take = rem.min(max_body);
-        let slice = &self.payload[self.offset..self.offset + take];
+        let end = self.offset.checked_add(take)?;
+        let slice = self.payload.get(self.offset..end)?;
         self.offset += take;
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
@@ -1442,9 +1517,14 @@ impl ContinuationAssembler {
         if self.received_bytes + take > out.len() {
             return Err(Error::BufferTooSmall);
         }
+        let end = self
+            .received_bytes
+            .checked_add(take)
+            .ok_or(Error::BufferTooSmall)?;
         copy_slice(
-            &mut out[self.received_bytes..self.received_bytes + take],
-            &payload[..take],
+            out.get_mut(self.received_bytes..end)
+                .ok_or(Error::BufferTooSmall)?,
+            payload.get(..take).ok_or(Error::BufferTooSmall)?,
         );
         self.received_bytes += take;
         self.expected_seq = self.expected_seq.wrapping_add(1);
@@ -1478,6 +1558,64 @@ mod tests {
         );
         assert_eq!(RpcHeader::decode(&[0u8; 10]), Err(Error::BufferTooSmall));
         assert_eq!(unpack_raw_620(&[0u8; 8], false), Err(Error::BufferTooSmall));
+    }
+
+    #[test]
+    fn checked_pack_and_registry_paths_fail_closed_on_short_buffers() {
+        // Short frames fail closed in every pack path.
+        let rpc = RpcHeader::request(func::GSP_SET_SYSTEM_INFO, 40, 7, 0);
+        let mut tiny = [0u8; 16];
+        assert_eq!(
+            pack_message_620(&mut tiny, NVDM_TYPE_RM_RPC, &rpc, &[0u8; 8], false, None),
+            Err(Error::BufferTooSmall)
+        );
+        assert_eq!(
+            pack_rpc_chunk_620(&mut tiny, NVDM_TYPE_RM_RPC, &rpc, &[0u8; 8]),
+            Err(Error::BufferTooSmall)
+        );
+        let ghdr = GmcApiHeader::request(gmcapi_cmd::GSP_INIT, 0x40, 1, 0x100);
+        assert_eq!(
+            pack_gmcapi_620(&mut tiny, &ghdr, &[0u8; 8]),
+            Err(Error::BufferTooSmall)
+        );
+        // Encrypted pack with an auth tag into an exactly-sized frame
+        // succeeds (tag window copy is inside the checked total).
+        let mut enc_frame = [0u8; 0x28 + RPC_HEADER_BYTES];
+        let enc_rpc = RpcHeader::request(func::GSP_SET_SYSTEM_INFO, 0, 7, 0);
+        assert_eq!(
+            pack_message_620(
+                &mut enc_frame,
+                NVDM_TYPE_RM_RPC,
+                &enc_rpc,
+                &[],
+                true,
+                Some(&[7u8; 16]),
+            ),
+            Ok((0x28 + RPC_HEADER_BYTES, 1))
+        );
+        // Packed registry: output one byte short of the computed size.
+        let entries = [RegistryEntry {
+            name: "K",
+            value: RegistryValue::Dword(1),
+        }];
+        let total = packed_registry_size(&entries).expect("registry size");
+        let mut short = [0u8; 64];
+        assert_eq!(
+            encode_packed_registry(&entries, &mut short[..total - 1]),
+            Err(Error::BufferTooSmall)
+        );
+        let mut exact = [0u8; 64];
+        assert_eq!(
+            encode_packed_registry(&entries, &mut exact[..total]),
+            Ok(total)
+        );
+        // Assembler push into a too-small output buffer fails closed.
+        let mut assembler = ContinuationAssembler::new(func::GSP_SET_SYSTEM_INFO, 7, 8);
+        let mut tiny_out = [0u8; 4];
+        assert_eq!(
+            assembler.push(&rpc, &[0u8; 8], &mut tiny_out),
+            Err(Error::BufferTooSmall)
+        );
     }
 
     #[test]
