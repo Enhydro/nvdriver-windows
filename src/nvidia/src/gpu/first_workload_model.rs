@@ -1,0 +1,1151 @@
+//! Pure `#![no_std]`, `#![forbid(unsafe_code)]` end-to-end offline GPU workload
+//! scenario on the deterministic [`sim_gpu_model::SimGpuDevice`] oracle.
+//!
+//! Zero MMIO/I/O, zero heap, zero unchecked indexing. One deterministic
+//! `first_workload` pipeline composes, in the exact order the KMD will mirror
+//! when real submission lands:
+//!
+//! `vram_vaspace_model` (segment plan) -> `vidmm_model` + `gmmu_ga10x` (map an
+//! allocation) -> `channel_alloc_model` (GSP-RM channel) ->
+//! `engine_push_model` (Copy Engine transfer + minimal Compute/3D push
+//! builders) -> `submit_model` (GPFIFO submit + fence) ->
+//! `irq_demux_model` (fence interrupt -> DPC ring) -> `hw_queue_model`
+//! (monitored-fence signal) -> `dma_sg_iommu_model` (upload-path validation)
+//! -> teardown. Fault injection at any stage rolls back in reverse order, and
+//! a dedicated TDR path exercises `submit_model` timeout recovery plus the
+//! `power_lifecycle_model` reset transition.
+//!
+//! Clean-room provenance: this module introduces no new hardware facts; every
+//! register value, mask, and layout comes from the composed models listed
+//! above (each with its own open-source `file:line` provenance). Compute/3D
+//! push *execution* on a simulated Compute/Graphics engine is explicitly out
+//! of scope (UNVERIFIED); only their method-stream *encoding* is built and
+//! pinned. See `docs/FIRST_WORKLOAD_MODEL.md`.
+
+use super::channel_alloc_model::{
+    AdapterFacts, ChannelBringupPlan, ChannelReplyState, ChannelRequest, EngineCapMask,
+    GpuArchFamily, MemRole, TargetEngine, TeardownPlan, NV_VASPACE_BIG_PAGE_SIZE_64K,
+};
+use super::dma_sg_iommu_model::{
+    coalesce_sg_runs, lookup_sg_va, map_sg_into_gmmu, unmap_sg_spans, CoalescedSpan, DmaError,
+    DmaMask, ScatterGatherList, MAX_COALESCED_SPANS,
+};
+use super::engine_push_model::{
+    emit_compute_nop_sync, emit_graphics_sync, emit_paging_plan_pushbuffer, FenceReleaseParams,
+    GraphicsSyncDesc, MethodStreamWriter,
+};
+use super::gmmu_ga10x::{
+    EntryWrite, MapAttr, PageSize, PageTableBuilder, PdeAperture, PteAperture, PAGE_SIZE_4K,
+};
+use super::hw_queue_model::{HwQueueScheduler, PriorityBand};
+use super::irq_demux_model::{classify, IrqRing, IrqSnapshot, IrqWorkEvent};
+use super::power_lifecycle_model::{transition, LifecycleEvent, LifecycleState, LifecycleStep};
+use super::sim_gpu_model::{FakeGspRm, SimError, SimGpuDevice};
+use super::submit_model::{
+    ContextRingModel, DmaInterruptNotify, FenceWidth, NotificationList, SchedulerModel, SubmitPlan,
+};
+use super::vidmm_model::{
+    AllocRequest, PagingOpRequest, PagingPlan, SegmentConfig, SegmentKind, VidMmError, VidMmModel,
+};
+use super::vram_vaspace_model::{AllocAlign, AllocError, PhysicalMemory, PhysicalSegmentKind};
+
+// ---------------------------------------------------------------------------
+// Scenario constants (fixtures shared by every run; mirrored from the
+// P-GEM-5 oracle test)
+// ---------------------------------------------------------------------------
+
+pub const VRAM_BASE_PA: u64 = 0x0;
+pub const SYSMEM_BASE_PA: u64 = 0x1_0000_0000;
+pub const PT_ARENA_BASE_PA: u64 = 0x1_0000_0000;
+pub const STAGING_PT_PA: u64 = 0x1_1000_0000;
+pub const RING_VA_BASE: u64 = 0x0001_0000_0000;
+pub const UPLOAD_VA: u64 = 0x0002_0000_0000;
+pub const STAGE_VA: u64 = 0x0003_0000_0000;
+pub const UPLOAD_SYS_OFF: u64 = 0x2000;
+pub const UPLOAD_BYTES: u64 = 4096;
+pub const FILL_PATTERN: u32 = 0xA55A_1234;
+pub const FILL_VRAM_OFF: u64 = 0x3000;
+pub const FENCE_ID: u64 = 0x1001;
+pub const HW_FENCE_GPU_VA: u64 = 0x3000_0000;
+pub const HW_FENCE_CPU_VA: u64 = 0x4000_0000;
+pub const UPLOAD_ALLOC_ID: u64 = 7;
+
+/// Canonical pipeline order. The KMD will mirror this order when real
+/// submission lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkloadStage {
+    SegmentPlan,
+    VidmmAlloc,
+    ChannelBringup,
+    GmmuMap,
+    PushBuild,
+    GpfifoSubmit,
+    GpuStep,
+    IrqDispatch,
+    HwQueueSignal,
+    DmaUpload,
+}
+
+impl WorkloadStage {
+    pub const ORDER: [Self; 10] = [
+        Self::SegmentPlan,
+        Self::VidmmAlloc,
+        Self::ChannelBringup,
+        Self::GmmuMap,
+        Self::PushBuild,
+        Self::GpfifoSubmit,
+        Self::GpuStep,
+        Self::IrqDispatch,
+        Self::HwQueueSignal,
+        Self::DmaUpload,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::SegmentPlan => 0,
+            Self::VidmmAlloc => 1,
+            Self::ChannelBringup => 2,
+            Self::GmmuMap => 3,
+            Self::PushBuild => 4,
+            Self::GpfifoSubmit => 5,
+            Self::GpuStep => 6,
+            Self::IrqDispatch => 7,
+            Self::HwQueueSignal => 8,
+            Self::DmaUpload => 9,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkloadError {
+    FaultInjected(WorkloadStage),
+    Vram(AllocError),
+    Vidmm(VidMmError),
+    Gmmu(super::gmmu_ga10x::GmmuError),
+    Channel(super::channel_alloc_model::ChannelAllocError),
+    Push(super::engine_push_model::PushError),
+    Submit(super::submit_model::SubmitError),
+    Sim(SimError),
+    Hw(super::hw_queue_model::HwQueueError),
+    Dma(DmaError),
+    Power(super::power_lifecycle_model::LifecycleError),
+    IrqMismatch,
+    ByteMismatch,
+}
+
+impl From<AllocError> for WorkloadError {
+    fn from(e: AllocError) -> Self {
+        Self::Vram(e)
+    }
+}
+
+impl From<VidMmError> for WorkloadError {
+    fn from(e: VidMmError) -> Self {
+        Self::Vidmm(e)
+    }
+}
+
+impl From<super::gmmu_ga10x::GmmuError> for WorkloadError {
+    fn from(e: super::gmmu_ga10x::GmmuError) -> Self {
+        Self::Gmmu(e)
+    }
+}
+
+impl From<super::channel_alloc_model::ChannelAllocError> for WorkloadError {
+    fn from(e: super::channel_alloc_model::ChannelAllocError) -> Self {
+        Self::Channel(e)
+    }
+}
+
+impl From<super::engine_push_model::PushError> for WorkloadError {
+    fn from(e: super::engine_push_model::PushError) -> Self {
+        Self::Push(e)
+    }
+}
+
+impl From<super::submit_model::SubmitError> for WorkloadError {
+    fn from(e: super::submit_model::SubmitError) -> Self {
+        Self::Submit(e)
+    }
+}
+
+impl From<SimError> for WorkloadError {
+    fn from(e: SimError) -> Self {
+        Self::Sim(e)
+    }
+}
+
+impl From<super::hw_queue_model::HwQueueError> for WorkloadError {
+    fn from(e: super::hw_queue_model::HwQueueError) -> Self {
+        Self::Hw(e)
+    }
+}
+
+impl From<DmaError> for WorkloadError {
+    fn from(e: DmaError) -> Self {
+        Self::Dma(e)
+    }
+}
+
+impl From<super::power_lifecycle_model::LifecycleError> for WorkloadError {
+    fn from(e: super::power_lifecycle_model::LifecycleError) -> Self {
+        Self::Power(e)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Caller-owned buffers and deterministic reports
+// ---------------------------------------------------------------------------
+
+/// Caller-owned storage for one workload run (the only allocation site).
+pub struct WorkloadBuffers {
+    pub vram: [u8; 65536],
+    pub sysmem: [u8; 65536],
+    pub pt_arena: [u64; 4096],
+    pub staging_pt: [u64; 4096],
+}
+
+impl WorkloadBuffers {
+    pub const fn new() -> Self {
+        Self {
+            vram: [0; 65536],
+            sysmem: [0; 65536],
+            pt_arena: [0; 4096],
+            staging_pt: [0; 4096],
+        }
+    }
+}
+
+impl Default for WorkloadBuffers {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// What rollback left behind; all zeros on a clean reverse teardown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RollbackReport {
+    pub undone: [WorkloadStage; 10],
+    pub undone_len: usize,
+    pub gsp_handles_left: usize,
+    pub hw_queues_left: usize,
+    pub vidmm_alloc_live: bool,
+}
+
+impl RollbackReport {
+    pub const fn empty() -> Self {
+        Self {
+            undone: [WorkloadStage::SegmentPlan; 10],
+            undone_len: 0,
+            gsp_handles_left: 0,
+            hw_queues_left: 0,
+            vidmm_alloc_live: false,
+        }
+    }
+
+    pub fn undone_slice(&self) -> &[WorkloadStage] {
+        self.undone.get(..self.undone_len).unwrap_or(&[])
+    }
+}
+
+/// Deterministic summary of one `first_workload` run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkloadReport {
+    pub stage_count: usize,
+    pub bytes_copied: u64,
+    pub fill_verified: bool,
+    pub fence_id: u64,
+    pub gp_entries_executed: usize,
+    pub irq_dpc_events: usize,
+    pub hw_queue_handle: u32,
+    pub dma_spans: usize,
+    pub compute_words: usize,
+    pub graphics_words: usize,
+    pub rollback: RollbackReport,
+}
+
+impl WorkloadReport {
+    pub const fn empty() -> Self {
+        Self {
+            stage_count: 0,
+            bytes_copied: 0,
+            fill_verified: false,
+            fence_id: 0,
+            gp_entries_executed: 0,
+            irq_dpc_events: 0,
+            hw_queue_handle: 0,
+            dma_spans: 0,
+            compute_words: 0,
+            graphics_words: 0,
+            rollback: RollbackReport::empty(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkloadOutcome {
+    Completed(WorkloadReport),
+    FaultRolledBack {
+        stage: WorkloadStage,
+        rollback: RollbackReport,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TdrReport {
+    pub hung_detected: bool,
+    pub tdr_steps: usize,
+    pub recovered_fence: u64,
+    pub lifecycle_roundtrip: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Fixture builders (shared by the happy path, fault injection, and TDR)
+// ---------------------------------------------------------------------------
+
+fn make_facts() -> AdapterFacts {
+    AdapterFacts {
+        arch: GpuArchFamily::AmpereGa10x,
+        engines: EngineCapMask::ga10x_typical(),
+        vram_bytes: 64 * 1024,
+        small_page_size: 4096,
+        big_page_size: NV_VASPACE_BIG_PAGE_SIZE_64K,
+        va_size: 1u64 << 40,
+        device_id: 0,
+        subdevice_id: 0,
+    }
+}
+
+fn make_channel_req() -> ChannelRequest {
+    ChannelRequest {
+        target_engine: TargetEngine::Copy(0),
+        handle_seed: 0xD100_0001,
+        existing_client: None,
+        process_id: 77,
+        va_alloc_base: RING_VA_BASE,
+        gpfifo_entries: 16,
+        pushbuffer_bytes: 4096,
+        fence_width: FenceWidth::Bits64,
+        prefer_sysmem_ring: true,
+        node_ordinal: 0,
+        engine_ordinal: 0,
+        host_subchannel: 0,
+    }
+}
+
+fn sysmem_coherent_k4() -> MapAttr {
+    let mut attr = MapAttr::default_vram(PageSize::K4);
+    attr.aperture = PteAperture::SystemCoherent;
+    attr
+}
+
+fn check_fault(fault_at: Option<WorkloadStage>, stage: WorkloadStage) -> Result<(), WorkloadError> {
+    if fault_at == Some(stage) {
+        return Err(WorkloadError::FaultInjected(stage));
+    }
+    Ok(())
+}
+
+/// Internal per-run state: every model instance plus the handles needed to
+/// tear each stage back down in reverse order.
+struct Run<'x> {
+    phys: PhysicalMemory,
+    phys_handle: Option<super::vram_vaspace_model::AllocationHandle>,
+    vidmm: VidMmModel,
+    vidmm_alloc: bool,
+    upload_offset: u64,
+    sim: SimGpuDevice<'x>,
+    gsp: FakeGspRm,
+    bringup: ChannelBringupPlan,
+    channel_live: bool,
+    ring: ContextRingModel,
+    sched: SchedulerModel,
+    mapped: [(u64, u64, PageSize); 4],
+    mapped_len: usize,
+    irq: IrqRing,
+    hw: HwQueueScheduler,
+    hw_live: bool,
+    hw_queue: u32,
+    hw_context: u32,
+    chid: u16,
+    staging: PageTableBuilder<'x>,
+    staging_spans: [CoalescedSpan; MAX_COALESCED_SPANS],
+    staging_span_count: usize,
+    staging_mapped: bool,
+}
+
+impl<'x> Run<'x> {
+    /// Reverse-teardown for stages `[0, done)` in reverse order, recording
+    /// what was undone. Persistent state (RM handles, queues, allocations,
+    /// GMMU maps) is really released; sim-local transient state is dropped
+    /// with the context.
+    fn rollback(&mut self, done: usize, rep: &mut RollbackReport) {
+        for i in (0..done).rev() {
+            let stage = WorkloadStage::ORDER
+                .get(i)
+                .copied()
+                .unwrap_or(WorkloadStage::SegmentPlan);
+            match stage {
+                WorkloadStage::DmaUpload => {
+                    if self.staging_mapped {
+                        let mut w = [EntryWrite {
+                            offset: 0,
+                            value: 0,
+                        }; 64];
+                        let spans = self
+                            .staging_spans
+                            .get(..self.staging_span_count)
+                            .unwrap_or(&[]);
+                        let _ = unmap_sg_spans(&mut self.staging, STAGE_VA, spans, &mut w);
+                        self.staging_mapped = false;
+                    }
+                }
+                WorkloadStage::HwQueueSignal => {
+                    if self.hw_live {
+                        let _ = self.hw.destroy_queue(self.hw_queue);
+                        let _ = self.hw.destroy_context(self.hw_context);
+                        self.hw_live = false;
+                    }
+                }
+                WorkloadStage::IrqDispatch => while self.irq.dequeue_dpc().is_some() {},
+                WorkloadStage::GpfifoSubmit | WorkloadStage::GpuStep | WorkloadStage::PushBuild => {
+                }
+                WorkloadStage::GmmuMap => {
+                    let mut w = [EntryWrite {
+                        offset: 0,
+                        value: 0,
+                    }; 64];
+                    for k in (0..self.mapped_len).rev() {
+                        if let Some((va, size, ps)) = self.mapped.get(k).copied() {
+                            let _ = self.sim.unmap_va(va, size, ps, &mut w);
+                        }
+                    }
+                    self.mapped_len = 0;
+                }
+                WorkloadStage::ChannelBringup => {
+                    if self.channel_live {
+                        let mut td = TeardownPlan::empty();
+                        if self.bringup.build_teardown(&mut td).is_ok() {
+                            let _ = self.gsp.execute_teardown(&td);
+                        }
+                        let _ = self.sim.unregister_channel(self.ring_cfg_chid());
+                        self.channel_live = false;
+                    }
+                }
+                WorkloadStage::VidmmAlloc => {
+                    if self.vidmm_alloc {
+                        let _ = self.vidmm.free(UPLOAD_ALLOC_ID);
+                        self.vidmm_alloc = false;
+                    }
+                }
+                WorkloadStage::SegmentPlan => {
+                    if let Some(h) = self.phys_handle {
+                        if let Some(seg) = self.phys.segment_mut(PhysicalSegmentKind::VramVisible) {
+                            let _ = seg.free(h);
+                        }
+                        self.phys_handle = None;
+                    }
+                }
+            }
+            if let Some(slot) = rep.undone.get_mut(rep.undone_len) {
+                *slot = stage;
+                rep.undone_len += 1;
+            }
+        }
+        rep.gsp_handles_left = self.gsp.active_handle_count();
+        rep.hw_queues_left = self.hw.queue_count();
+        rep.vidmm_alloc_live = self.vidmm.allocation(UPLOAD_ALLOC_ID).is_some();
+    }
+
+    fn ring_cfg_chid(&self) -> u16 {
+        self.chid
+    }
+}
+
+/// Execute the deterministic `first_workload` pipeline.
+///
+/// `fault_at = Some(stage)` injects a failure at the start of `stage` (before
+/// it executes) and rolls back every completed stage in reverse order,
+/// returning [`WorkloadOutcome::FaultRolledBack`].
+pub fn run_workload(
+    buf: &mut WorkloadBuffers,
+    fault_at: Option<WorkloadStage>,
+) -> Result<WorkloadOutcome, WorkloadError> {
+    let mut report = WorkloadReport::empty();
+    let mut done = 0usize;
+
+    // Seed the simulated Sysmem source payload (fixture setup, not a stage).
+    for (i, b) in buf.sysmem.iter_mut().enumerate() {
+        *b = 0;
+        let _ = i;
+    }
+    for i in 0..UPLOAD_BYTES as usize {
+        if let Some(slot) = buf.sysmem.get_mut(UPLOAD_SYS_OFF as usize + i) {
+            *slot = ((i * 7) & 0xff) as u8;
+        }
+    }
+
+    let mut run = Run {
+        phys: PhysicalMemory::new(0, 65536, 16384, SYSMEM_BASE_PA, 65536)?,
+        phys_handle: None,
+        vidmm: VidMmModel::empty(),
+        vidmm_alloc: false,
+        upload_offset: 0,
+        sim: SimGpuDevice::new(
+            &mut buf.vram,
+            VRAM_BASE_PA,
+            &mut buf.sysmem,
+            SYSMEM_BASE_PA,
+            &mut buf.pt_arena,
+            PT_ARENA_BASE_PA,
+            PdeAperture::SystemCoherent,
+        )?,
+        gsp: FakeGspRm::new(),
+        bringup: ChannelBringupPlan::empty(),
+        channel_live: false,
+        ring: ContextRingModel::empty(),
+        sched: SchedulerModel::new(),
+        mapped: [(0, 0, PageSize::K4); 4],
+        mapped_len: 0,
+        irq: IrqRing::new(),
+        hw: HwQueueScheduler::new(),
+        hw_live: false,
+        hw_queue: 0,
+        hw_context: 0,
+        chid: 0,
+        staging: PageTableBuilder::new(
+            &mut buf.staging_pt,
+            STAGING_PT_PA,
+            PdeAperture::SystemCoherent,
+        )?,
+        staging_spans: [CoalescedSpan::new(0, PAGE_SIZE_4K, PageSize::K4); MAX_COALESCED_SPANS],
+        staging_span_count: 0,
+        staging_mapped: false,
+    };
+
+    // NOTE: an injected fault below converts into a rollback outcome in the
+    // match; real model errors propagate as `Err`.
+    let outcome = run_workload_inner(&mut run, &mut report, &mut done, fault_at);
+    match outcome {
+        Err(WorkloadError::FaultInjected(stage)) => {
+            let mut rb = RollbackReport::empty();
+            run.rollback(done, &mut rb);
+            Ok(WorkloadOutcome::FaultRolledBack {
+                stage,
+                rollback: rb,
+            })
+        }
+        Err(e) => Err(e),
+        Ok(()) => {
+            report.stage_count = done;
+            Ok(WorkloadOutcome::Completed(report))
+        }
+    }
+}
+
+fn run_workload_inner(
+    run: &mut Run<'_>,
+    report: &mut WorkloadReport,
+    done: &mut usize,
+    fault_at: Option<WorkloadStage>,
+) -> Result<(), WorkloadError> {
+    // -- Stage 0: segment plan -------------------------------------------
+    check_fault(fault_at, WorkloadStage::SegmentPlan)?;
+    {
+        let seg = run
+            .phys
+            .segment(PhysicalSegmentKind::VramVisible)
+            .ok_or(WorkloadError::ByteMismatch)?;
+        let before = seg.free_bytes();
+        let handle = run.phys.alloc(
+            PhysicalSegmentKind::VramVisible,
+            8192,
+            AllocAlign::Page4k,
+            false,
+            true,
+        )?;
+        let after = run
+            .phys
+            .segment(PhysicalSegmentKind::VramVisible)
+            .ok_or(WorkloadError::ByteMismatch)?
+            .free_bytes();
+        if before < after + 8192 {
+            return Err(WorkloadError::ByteMismatch);
+        }
+        run.phys_handle = Some(handle);
+    }
+    *done += 1;
+
+    // -- Stage 1: VidMm allocation ----------------------------------------
+    check_fault(fault_at, WorkloadStage::VidmmAlloc)?;
+    {
+        run.vidmm.init([
+            SegmentConfig {
+                kind: SegmentKind::Vram,
+                base_pa: VRAM_BASE_PA,
+                size_bytes: 65536,
+                page_size_bytes: 4096,
+            },
+            SegmentConfig {
+                kind: SegmentKind::CpuVisibleAperture,
+                base_pa: 0x8000_0000,
+                size_bytes: 16384,
+                page_size_bytes: 4096,
+            },
+            SegmentConfig {
+                kind: SegmentKind::SystemMemory,
+                base_pa: SYSMEM_BASE_PA,
+                size_bytes: 65536,
+                page_size_bytes: 4096,
+            },
+        ])?;
+        let rec = run.vidmm.allocate(
+            AllocRequest {
+                alloc_id: UPLOAD_ALLOC_ID,
+                size_bytes: UPLOAD_BYTES,
+                alignment: 4096,
+                preferred_segment: SegmentKind::Vram,
+                pinned: false,
+                evictable: true,
+                gpu_va: UPLOAD_VA,
+            },
+            false,
+            &mut PagingPlan::empty(),
+        )?;
+        run.upload_offset = rec.offset;
+        run.vidmm_alloc = true;
+    }
+    *done += 1;
+
+    // -- Stage 2: GSP-RM channel bring-up ----------------------------------
+    check_fault(fault_at, WorkloadStage::ChannelBringup)?;
+    let ring_cfg = {
+        let facts = make_facts();
+        let req = make_channel_req();
+        run.bringup.build(&facts, &req)?;
+        let replies: ChannelReplyState = run.gsp.execute_bringup(&run.bringup)?;
+        let cfg = run.bringup.to_ring_config(&replies)?;
+        run.sim.register_channel(&cfg)?;
+        run.ring.init(cfg)?;
+        run.sched
+            .set_node_fence_width(cfg.node_ordinal, cfg.fence_width)?;
+        run.channel_live = true;
+        run.chid = cfg.chid;
+        cfg
+    };
+    *done += 1;
+
+    // -- Stage 3: GMMU maps (ring + upload) ---------------------------------
+    check_fault(fault_at, WorkloadStage::GmmuMap)?;
+    {
+        let mut w = [EntryWrite {
+            offset: 0,
+            value: 0,
+        }; 64];
+        let attr = sysmem_coherent_k4();
+        let gpfifo = run
+            .bringup
+            .find_mem(MemRole::GpFifoRing)
+            .ok_or(WorkloadError::Sim(SimError::InvalidArgument))?;
+        let pb = run
+            .bringup
+            .find_mem(MemRole::PushbufferArena)
+            .ok_or(WorkloadError::Sim(SimError::InvalidArgument))?;
+        let sem = run
+            .bringup
+            .find_mem(MemRole::SemaphorePage)
+            .ok_or(WorkloadError::Sim(SimError::InvalidArgument))?;
+        // Ring backing pages live in the simulated Sysmem window.
+        let sys_off = SYSMEM_BASE_PA;
+        run.sim
+            .map_va(gpfifo.gpu_va, sys_off + 0x4000, PAGE_SIZE_4K, attr, &mut w)?;
+        run.sim
+            .map_va(pb.gpu_va, sys_off + 0x5000, PAGE_SIZE_4K, attr, &mut w)?;
+        run.sim
+            .map_va(sem.gpu_va, sys_off + 0x6000, PAGE_SIZE_4K, attr, &mut w)?;
+        // Upload destination: the VidMm allocation just created.
+        let mut vram_attr = MapAttr::default_vram(PageSize::K4);
+        vram_attr.atomic_disable = true;
+        run.sim.map_va(
+            UPLOAD_VA,
+            VRAM_BASE_PA + run.upload_offset,
+            UPLOAD_BYTES,
+            vram_attr,
+            &mut w,
+        )?;
+        run.mapped = [
+            (gpfifo.gpu_va, PAGE_SIZE_4K, PageSize::K4),
+            (pb.gpu_va, PAGE_SIZE_4K, PageSize::K4),
+            (sem.gpu_va, PAGE_SIZE_4K, PageSize::K4),
+            (UPLOAD_VA, UPLOAD_BYTES, PageSize::K4),
+        ];
+        run.mapped_len = 4;
+    }
+    *done += 1;
+
+    // -- Stage 4: pushbuffer build (CE copy + compute/3D encodings) ---------
+    check_fault(fault_at, WorkloadStage::PushBuild)?;
+    let (submit_dma_va, submit_dma_bytes);
+    {
+        let mut xfer = PagingPlan::empty();
+        // Source bytes were seeded at `UPLOAD_SYS_OFF` during fixture setup.
+        run.vidmm.translate_paging_op(
+            &PagingOpRequest::Transfer {
+                alloc_id: UPLOAD_ALLOC_ID,
+                src_segment: SegmentKind::SystemMemory,
+                src_offset: UPLOAD_SYS_OFF,
+                dst_segment: SegmentKind::Vram,
+                dst_offset: run.upload_offset,
+                size_bytes: UPLOAD_BYTES,
+            },
+            None,
+            &mut xfer,
+        )?;
+        let mut fill = PagingPlan::empty();
+        run.vidmm.translate_paging_op(
+            &PagingOpRequest::Fill {
+                alloc_id: UPLOAD_ALLOC_ID,
+                dst_segment: SegmentKind::Vram,
+                dst_offset: FILL_VRAM_OFF,
+                size_bytes: UPLOAD_BYTES,
+                pattern: FILL_PATTERN,
+            },
+            None,
+            &mut fill,
+        )?;
+        let mut combined = PagingPlan::empty();
+        for s in xfer.as_slice().iter().chain(fill.as_slice().iter()) {
+            combined.push(*s)?;
+        }
+        let sem_spec = run
+            .bringup
+            .find_mem(MemRole::SemaphorePage)
+            .ok_or(WorkloadError::Sim(SimError::InvalidArgument))?;
+        let fence = FenceReleaseParams {
+            sem_gpu_va: sem_spec.gpu_va,
+            payload: FENCE_ID,
+            width: FenceWidth::Bits64,
+            wfi: true,
+            timestamp: false,
+        };
+        let mut pb_words = [0u32; 96];
+        let emitted = {
+            let mut pw = MethodStreamWriter::new(&mut pb_words);
+            let stats = emit_paging_plan_pushbuffer(&mut pw, 1, 0, true, &combined, Some(&fence))?;
+            if stats.ce_launches != 2 {
+                return Err(WorkloadError::ByteMismatch);
+            }
+            pw.words_written()
+        };
+        // Minimal Compute NOP+WFI+sync and Graphics sync encodings (built and
+        // pinned here; execution on Compute/Graphics engines is UNVERIFIED).
+        let mut c_words = [0u32; 32];
+        let compute_words = {
+            let mut cw = MethodStreamWriter::new(&mut c_words);
+            emit_compute_nop_sync(&mut cw, 1, 0, true, None)?
+        };
+        let mut g_words = [0u32; 32];
+        let graphics_words = {
+            let mut gw = MethodStreamWriter::new(&mut g_words);
+            emit_graphics_sync(
+                &mut gw,
+                2,
+                0,
+                &GraphicsSyncDesc::minimal_nop_wfi(true),
+                None,
+            )?
+        };
+        report.compute_words = compute_words;
+        report.graphics_words = graphics_words;
+        if compute_words == 0 || graphics_words == 0 {
+            return Err(WorkloadError::ByteMismatch);
+        }
+        let pb_spec = run
+            .bringup
+            .find_mem(MemRole::PushbufferArena)
+            .ok_or(WorkloadError::Sim(SimError::InvalidArgument))?;
+        let dma_va = pb_spec.gpu_va + 2048;
+        let burst = pb_words.get(..emitted).ok_or(WorkloadError::ByteMismatch)?;
+        run.sim.write_pushbuffer_words(dma_va, burst)?;
+        submit_dma_va = dma_va;
+        submit_dma_bytes = (emitted as u32) * 4;
+    }
+    *done += 1;
+
+    // -- Stage 5: GPFIFO submit --------------------------------------------
+    check_fault(fault_at, WorkloadStage::GpfifoSubmit)?;
+    let chid = run.ring_cfg_chid();
+    {
+        let mut submit_plan = SubmitPlan::empty();
+        run.ring
+            .submit_dma(submit_dma_va, submit_dma_bytes, FENCE_ID, &mut submit_plan)?;
+        run.sched.note_submitted(0, FENCE_ID)?;
+        run.sim.apply_submit_plan(chid, &ring_cfg, &submit_plan)?;
+    }
+    *done += 1;
+
+    // -- Stage 6: fake-GPU step + poll/retire + byte verification ----------
+    check_fault(fault_at, WorkloadStage::GpuStep)?;
+    {
+        let step_report = run.sim.step(8)?;
+        if step_report.gp_entries_executed == 0 {
+            return Err(WorkloadError::ByteMismatch);
+        }
+        report.gp_entries_executed = step_report.gp_entries_executed;
+        let mut notifies = NotificationList::empty();
+        let (observed, retired) =
+            run.sim
+                .poll_and_retire_channel(chid, &mut run.sched, &mut run.ring, &mut notifies)?;
+        if observed != FENCE_ID || retired == 0 {
+            return Err(WorkloadError::ByteMismatch);
+        }
+        let expect_dma_completed = DmaInterruptNotify::DmaCompleted {
+            node_ordinal: ring_cfg.node_ordinal,
+            engine_ordinal: ring_cfg.engine_ordinal,
+            fence_id: FENCE_ID,
+        };
+        if !notifies.as_slice().contains(&expect_dma_completed) {
+            return Err(WorkloadError::IrqMismatch);
+        }
+        report.fence_id = FENCE_ID;
+        // Byte-exact copy verification: VRAM[dst] == Sysmem[src].
+        for i in 0..UPLOAD_BYTES {
+            let want = ((i * 7) & 0xff) as u8;
+            let got = run
+                .sim
+                .read_phys_u8(VRAM_BASE_PA + run.upload_offset + i, false)?;
+            if got != want {
+                return Err(WorkloadError::ByteMismatch);
+            }
+        }
+        // Fill-pattern verification.
+        for i in (0..UPLOAD_BYTES).step_by(4) {
+            let got = run
+                .sim
+                .read_phys_u32(VRAM_BASE_PA + FILL_VRAM_OFF + i, false)?;
+            if got != FILL_PATTERN {
+                return Err(WorkloadError::ByteMismatch);
+            }
+        }
+        report.bytes_copied = UPLOAD_BYTES;
+        report.fill_verified = true;
+    }
+    *done += 1;
+
+    // -- Stage 7: IRQ demux (fence interrupt -> DPC ring) -------------------
+    check_fault(fault_at, WorkloadStage::IrqDispatch)?;
+    {
+        let snapshot = IrqSnapshot {
+            nonstall_mask: 0x1,
+            node_ordinal: ring_cfg.node_ordinal,
+            engine_ordinal: ring_cfg.engine_ordinal,
+            fence_id: FENCE_ID,
+            ..IrqSnapshot::empty()
+        };
+        let (claim, _, _) = classify(&snapshot);
+        if claim != super::irq_demux_model::IrqClaim::Claimed {
+            return Err(WorkloadError::IrqMismatch);
+        }
+        let outcome = run.irq.enqueue_from_isr(&snapshot);
+        if outcome.enqueued != 1 {
+            return Err(WorkloadError::IrqMismatch);
+        }
+        match run.irq.dequeue_dpc() {
+            Some(IrqWorkEvent::NonstallNotify { fence_id, .. }) if fence_id == FENCE_ID => {
+                report.irq_dpc_events = 1;
+            }
+            _ => return Err(WorkloadError::IrqMismatch),
+        }
+    }
+    *done += 1;
+
+    // -- Stage 8: hardware-queue monitored-fence signal ---------------------
+    check_fault(fault_at, WorkloadStage::HwQueueSignal)?;
+    {
+        let ctx = run
+            .hw
+            .create_context(ring_cfg.node_ordinal, ring_cfg.engine_ordinal)?;
+        let q = run.hw.create_queue(
+            ctx,
+            ring_cfg.node_ordinal,
+            ring_cfg.engine_ordinal,
+            PriorityBand::Normal,
+            HW_FENCE_GPU_VA,
+            HW_FENCE_CPU_VA,
+        )?;
+        run.hw_context = ctx;
+        run.hw_queue = q;
+        run.hw_live = true;
+        report.hw_queue_handle = q;
+        run.hw.signal_monitored_fence(q, 512, FENCE_ID)?;
+        let mut out = super::hw_queue_model::HwNotificationList::empty();
+        let summary = run.hw.poll_queue_completion(q, FENCE_ID, 1, &mut out)?;
+        if !summary.advanced {
+            return Err(WorkloadError::IrqMismatch);
+        }
+    }
+    *done += 1;
+
+    // -- Stage 9: upload-path SG validation (host/IOMMU staging) -----------
+    check_fault(fault_at, WorkloadStage::DmaUpload)?;
+    {
+        let mut sg = ScatterGatherList::empty();
+        let mask = DmaMask::from_bits(48)?;
+        sg.push(
+            SYSMEM_BASE_PA + UPLOAD_SYS_OFF,
+            UPLOAD_BYTES,
+            super::chip_arch::ArchFamily::Ampere,
+            true,
+            mask,
+        )?;
+        let mut spans = [CoalescedSpan::new(0, PAGE_SIZE_4K, PageSize::K4); MAX_COALESCED_SPANS];
+        let n = coalesce_sg_runs(&sg, &mut spans)?;
+        if n == 0 {
+            return Err(WorkloadError::ByteMismatch);
+        }
+        let mut writes = [EntryWrite {
+            offset: 0,
+            value: 0,
+        }; 64];
+        let mapped = map_sg_into_gmmu(
+            &mut run.staging,
+            STAGE_VA,
+            spans.get(..n).ok_or(WorkloadError::ByteMismatch)?,
+            true,
+            &mut writes,
+        )?;
+        // Staging translation must agree with the GPU-side mapping: the same
+        // source page resolves to the same physical address.
+        let (pa, _) = lookup_sg_va(&run.staging, STAGE_VA)?;
+        if pa != SYSMEM_BASE_PA + UPLOAD_SYS_OFF {
+            return Err(WorkloadError::ByteMismatch);
+        }
+        run.staging_span_count = n;
+        for (i, s) in spans
+            .get(..n)
+            .ok_or(WorkloadError::ByteMismatch)?
+            .iter()
+            .enumerate()
+        {
+            if let Some(slot) = run.staging_spans.get_mut(i) {
+                *slot = *s;
+            }
+        }
+        run.staging_mapped = true;
+        report.dma_spans = mapped.span_count;
+    }
+    *done += 1;
+
+    // -- Complete: deterministic reverse teardown ---------------------------
+    {
+        // Drain DPC leftovers (none expected after stage 7).
+        while run.irq.dequeue_dpc().is_some() {}
+        // Hardware queue + context.
+        if run.hw_live {
+            run.hw.destroy_queue(run.hw_queue)?;
+            run.hw.destroy_context(run.hw_context)?;
+            run.hw_live = false;
+        }
+        // RM channel teardown.
+        let mut td = TeardownPlan::empty();
+        run.bringup.build_teardown(&mut td)?;
+        run.gsp.execute_teardown(&td)?;
+        run.sim.unregister_channel(chid)?;
+        run.channel_live = false;
+        // GMMU unmaps (staging + sim).
+        {
+            let mut w = [EntryWrite {
+                offset: 0,
+                value: 0,
+            }; 64];
+            let spans = run
+                .staging_spans
+                .get(..run.staging_span_count)
+                .ok_or(WorkloadError::ByteMismatch)?;
+            unmap_sg_spans(&mut run.staging, STAGE_VA, spans, &mut w)?;
+            run.staging_mapped = false;
+        }
+        {
+            let mut w = [EntryWrite {
+                offset: 0,
+                value: 0,
+            }; 64];
+            for k in (0..run.mapped_len).rev() {
+                let (va, size, ps) = run
+                    .mapped
+                    .get(k)
+                    .copied()
+                    .ok_or(WorkloadError::ByteMismatch)?;
+                run.sim.unmap_va(va, size, ps, &mut w)?;
+            }
+            run.mapped_len = 0;
+        }
+        // Allocations.
+        run.vidmm.free(UPLOAD_ALLOC_ID)?;
+        run.vidmm_alloc = false;
+        if let Some(h) = run.phys_handle {
+            if let Some(seg) = run.phys.segment_mut(PhysicalSegmentKind::VramVisible) {
+                seg.free(h)?;
+            }
+            run.phys_handle = None;
+        }
+    }
+    Ok(())
+}
+
+/// TDR path: run the pipeline through submit, stall the engine, detect the
+/// hang on injected ticks, recover via the `submit_model` TDR plan applied to
+/// the fake GPU, and round-trip the `power_lifecycle_model` reset transition.
+/// A post-recovery submit must complete to prove the channel is alive again.
+pub fn run_tdr_path(buf: &mut WorkloadBuffers) -> Result<TdrReport, WorkloadError> {
+    for (i, b) in buf.sysmem.iter_mut().enumerate() {
+        let _ = i;
+        *b = 0;
+    }
+    for i in 0..UPLOAD_BYTES as usize {
+        if let Some(slot) = buf.sysmem.get_mut(UPLOAD_SYS_OFF as usize + i) {
+            *slot = ((i * 7) & 0xff) as u8;
+        }
+    }
+    let mut sim = SimGpuDevice::new(
+        &mut buf.vram,
+        VRAM_BASE_PA,
+        &mut buf.sysmem,
+        SYSMEM_BASE_PA,
+        &mut buf.pt_arena,
+        PT_ARENA_BASE_PA,
+        PdeAperture::SystemCoherent,
+    )?;
+    let mut gsp = FakeGspRm::new();
+    let mut ring = ContextRingModel::empty();
+    let mut sched = SchedulerModel::new();
+
+    let facts = make_facts();
+    let req = make_channel_req();
+    let mut bringup = ChannelBringupPlan::empty();
+    bringup.build(&facts, &req)?;
+    let replies = gsp.execute_bringup(&bringup)?;
+    let cfg = bringup.to_ring_config(&replies)?;
+    sim.register_channel(&cfg)?;
+    ring.init(cfg)?;
+    sched.set_node_fence_width(cfg.node_ordinal, cfg.fence_width)?;
+
+    let mut w = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 64];
+    let attr = sysmem_coherent_k4();
+    let gpfifo = bringup
+        .find_mem(MemRole::GpFifoRing)
+        .ok_or(WorkloadError::Sim(SimError::InvalidArgument))?;
+    let pb = bringup
+        .find_mem(MemRole::PushbufferArena)
+        .ok_or(WorkloadError::Sim(SimError::InvalidArgument))?;
+    let sem = bringup
+        .find_mem(MemRole::SemaphorePage)
+        .ok_or(WorkloadError::Sim(SimError::InvalidArgument))?;
+    sim.map_va(
+        gpfifo.gpu_va,
+        SYSMEM_BASE_PA + 0x4000,
+        PAGE_SIZE_4K,
+        attr,
+        &mut w,
+    )?;
+    sim.map_va(
+        pb.gpu_va,
+        SYSMEM_BASE_PA + 0x5000,
+        PAGE_SIZE_4K,
+        attr,
+        &mut w,
+    )?;
+    sim.map_va(
+        sem.gpu_va,
+        SYSMEM_BASE_PA + 0x6000,
+        PAGE_SIZE_4K,
+        attr,
+        &mut w,
+    )?;
+
+    // Minimal submit so the ring has in-flight work when the engine stalls.
+    let mut pb_words = [0u32; 32];
+    let emitted = {
+        let mut pw = MethodStreamWriter::new(&mut pb_words);
+        emit_compute_nop_sync(&mut pw, 1, 0, true, None)?
+    };
+    if emitted == 0 {
+        return Err(WorkloadError::ByteMismatch);
+    }
+    // Stage the payload clear of the ring allocator's own semaphore area
+    // (the ring restarts at offset 0 after init/reinit; P-GEM-5 pattern).
+    let dma_va = pb.gpu_va + 2048;
+    let burst = pb_words.get(..emitted).ok_or(WorkloadError::ByteMismatch)?;
+    sim.write_pushbuffer_words(dma_va, burst)?;
+    let mut submit_plan = SubmitPlan::empty();
+    let fence = 0x2001u64;
+    ring.submit_dma(dma_va, (emitted as u32) * 4, fence, &mut submit_plan)?;
+    sched.note_submitted(cfg.node_ordinal, fence)?;
+    sim.apply_submit_plan(cfg.chid, &cfg, &submit_plan)?;
+
+    // Stall the engine: steps make no progress, hang detector fires.
+    sim.set_channel_stalled(cfg.chid, true)?;
+    let _ = sim.step(4)?;
+    let first = sim.check_hang_at_tick(cfg.chid, fence, 1000, 64, &mut sched)?;
+    if first != super::submit_model::HangVerdict::Healthy {
+        return Err(WorkloadError::ByteMismatch);
+    }
+    let verdict = sim.check_hang_at_tick(cfg.chid, fence, 1000 + 64, 64, &mut sched)?;
+    let hung_detected = verdict != super::submit_model::HangVerdict::Healthy;
+    if !hung_detected {
+        return Err(WorkloadError::ByteMismatch);
+    }
+
+    // Recover via the submit_model TDR plan + fake-GPU application.
+    let snap = sim.engine_snapshot(cfg.chid, fence)?;
+    let mut tdr_plan = super::submit_model::TdrResetPlan::empty();
+    sched.plan_tdr_reset(snap, &[fence], &mut tdr_plan)?;
+    let tdr_steps = tdr_plan.as_slice().len();
+    sim.apply_tdr_recovery(cfg.chid, &cfg, &tdr_plan, &mut ring, &mut sched)?;
+
+    // Power lifecycle reset round-trip around the recovery.
+    let (tdr_state, tdr_lifecycle_plan) =
+        transition(LifecycleState::RunningD0, LifecycleEvent::TdrReset)?;
+    if tdr_state != LifecycleState::TdrResetting {
+        return Err(WorkloadError::ByteMismatch);
+    }
+    if !tdr_lifecycle_plan
+        .steps
+        .contains(&Some(LifecycleStep::ResetGspRm))
+    {
+        return Err(WorkloadError::ByteMismatch);
+    }
+    let (back, _) = transition(LifecycleState::TdrResetting, LifecycleEvent::TdrRestart)?;
+    let lifecycle_roundtrip = back == LifecycleState::RunningD0;
+
+    // Post-recovery submit must complete: the channel is alive again.
+    sim.set_channel_stalled(cfg.chid, false)?;
+    let fence2 = fence + 1;
+    let mut submit_plan2 = SubmitPlan::empty();
+    ring.submit_dma(dma_va, (emitted as u32) * 4, fence2, &mut submit_plan2)?;
+    sched.note_submitted(cfg.node_ordinal, fence2)?;
+    sim.apply_submit_plan(cfg.chid, &cfg, &submit_plan2)?;
+    let _ = sim.step(8)?;
+    let mut notifies = NotificationList::empty();
+    let (observed, _) =
+        sim.poll_and_retire_channel(cfg.chid, &mut sched, &mut ring, &mut notifies)?;
+    if observed != fence2 {
+        return Err(WorkloadError::ByteMismatch);
+    }
+
+    // Teardown mirrors the happy path.
+    let mut td = TeardownPlan::empty();
+    bringup.build_teardown(&mut td)?;
+    gsp.execute_teardown(&td)?;
+    sim.unregister_channel(cfg.chid)?;
+
+    Ok(TdrReport {
+        hung_detected,
+        tdr_steps,
+        recovered_fence: fence2,
+        lifecycle_roundtrip,
+    })
+}

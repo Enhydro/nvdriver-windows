@@ -9,6 +9,7 @@ pub mod display;
 pub mod dma_sg_iommu_model;
 pub mod engine_push_model;
 pub mod fan_cooler;
+pub mod first_workload_model;
 pub mod fsp;
 pub mod ga10x_boot;
 pub mod ga10x_booter;
