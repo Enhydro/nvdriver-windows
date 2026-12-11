@@ -70,6 +70,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/IRQL_AUDIT.md](docs/IRQL_AUDIT.md) — generated IRQL documentation audit for `kernel-wddm/src/**` handlers/callbacks vs `tools/irql_baseline.json` (baseline may only shrink).
 - [docs/KERNEL_STACK_FRAMES.md](docs/KERNEL_STACK_FRAMES.md) — generated heuristic kernel stack-frame audit (`tools/audit_kernel_stack_frames.py`) vs `tools/stack_frame_baseline.json` (baseline may only shrink; WARN >768 B, FAIL class >1024 B).
 - [docs/UNSAFE_SAFETY_AUDIT.md](docs/UNSAFE_SAFETY_AUDIT.md) — generated unsafe-site SAFETY coverage audit for `kernel-wddm/src/**` (`tools/audit_unsafe_safety.py`, baseline `tools/unsafe_safety_baseline.json`); regenerate, never hand-edit.
+- [docs/TEST_COVERAGE_MATRIX.md](docs/TEST_COVERAGE_MATRIX.md) — generated per-module test-coverage matrix for `nv-win-core`/`nv-win-abi` (`tools/audit_test_coverage_matrix.py`, baseline `tools/test_coverage_baseline.json`); regenerate, never hand-edit.
 - [docs/FIRST_WORKLOAD_MODEL.md](docs/FIRST_WORKLOAD_MODEL.md) — end-to-end first-workload scenario on the SimGpuPlatform oracle, pre-GSP variant, per-arch matrix, v1 MMU, and arch engine classes.
 
 ---

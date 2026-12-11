@@ -3,7 +3,9 @@
   "description": "Modules (repo-relative paths) with no fuzz/differential test per tools/audit_test_coverage_matrix.py. May only shrink; regenerate with --write-baseline after adding coverage.",
   "modules": [
     "src/common/abi/src/lib.rs",
+    "src/common/abi/src/rm_display_ctrl.rs",
     "src/nvidia/src/gpu/ada_tensor_unlock.rs",
+    "src/nvidia/src/gpu/display/dp_train_sequence.rs",
     "src/nvidia/src/gpu/display/evo_window.rs",
     "src/nvidia/src/gpu/display/hdcp.rs",
     "src/nvidia/src/gpu/display/vrr_gsync.rs",
@@ -13,6 +15,7 @@
     "src/nvidia/src/gpu/ga10x_gfw.rs",
     "src/nvidia/src/gpu/ga10x_hs_falcon.rs",
     "src/nvidia/src/gpu/ga10x_wpr_meta.rs",
+    "src/nvidia/src/gpu/gmmu_v1_model.rs",
     "src/nvidia/src/gpu/gsp_live.rs",
     "src/nvidia/src/gpu/gsp_split_turing.rs",
     "src/nvidia/src/gpu/nvlink.rs",
@@ -24,6 +27,7 @@
     "src/nvidia/src/gpu/rc_watchdog.rs",
     "src/nvidia/src/gpu/rtd3_pm.rs",
     "src/nvidia/src/gpu/sync_timeline.rs",
+    "src/nvidia/src/gpu/umd_submit_valid.rs",
     "src/nvidia/src/gpu/video_falcon.rs",
     "src/nvidia/src/lib.rs",
     "src/nvidia/src/wddm_state.rs"

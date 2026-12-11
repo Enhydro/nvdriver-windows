@@ -732,6 +732,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "irql_docs_audit",
                 "kernel_stack_frames_audit",
                 "unsafe_safety_baseline",
+                "test_coverage_baseline",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")

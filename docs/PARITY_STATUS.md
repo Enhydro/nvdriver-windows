@@ -14,9 +14,9 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=83 checked=359 broken=0 |
+| Docs Links | PASS | files=84 checked=360 broken=0 |
 | Klog Tags | PASS | unique=340 sites=433 violations=0 |
-| Generated Docs Freshness | PASS | checked=12 stale=0 |
+| Generated Docs Freshness | PASS | checked=13 stale=0 |
 | Model-to-KMD Wiring | PASS | models=40 wired=1 partial=16 unwired=23 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
@@ -69,7 +69,7 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=83 checked=359 broken=0
+Status: **PASS** — files=84 checked=360 broken=0
 
 ## Klog Tags
 
@@ -80,7 +80,7 @@ Status: **PASS** — unique=340 sites=433 violations=0
 
 ## Generated Docs Freshness
 
-Status: **PASS** — checked=12 stale=0
+Status: **PASS** — checked=13 stale=0
 - uncheckable: docs/PARITY_STATUS.md
 - uncheckable: docs/HANDOFF_STRUCTURE_AUDIT.md
 

@@ -44,6 +44,9 @@ Runs the local, offline-only parity scorecard:
 - ``tools/audit_unsafe_safety.py --baseline tools/unsafe_safety_baseline.json``
   (check #28; every kernel-wddm ``unsafe`` site carries a SAFETY
   justification beyond the reviewed baseline, which may only shrink)
+- ``tools/audit_test_coverage_matrix.py --baseline tools/test_coverage_baseline.json``
+  (check #29; modules lacking fuzz/differential tests beyond the
+  reviewed baseline, which may only shrink)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
@@ -596,6 +599,31 @@ def _check_unsafe_safety_baseline(root: Path) -> Dict[str, object]:
         "tools/audit_unsafe_safety.py", _unsafe_safety_baseline_check_entry,
         extra_argv=[
             "--baseline", "tools/unsafe_safety_baseline.json",
+            "--root", str(root),
+        ],
+    )
+
+
+def _test_coverage_baseline_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the test-coverage baseline (check #29)."""
+    new_count = report.get("baseline_new_count", 0) if isinstance(report, dict) else 0
+    ok = exit_code == 0 and report.get("ok") is True and new_count == 0
+    return _entry(
+        "test_coverage_baseline", ok,
+        f"known={report.get('baseline_known')} new={new_count}",
+        exit_code,
+        baseline_known=report.get("baseline_known"),
+        new_count=new_count,
+        violation_count=new_count,
+    )
+
+
+def _check_test_coverage_baseline(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "test_coverage_baseline",
+        "tools/audit_test_coverage_matrix.py", _test_coverage_baseline_check_entry,
+        extra_argv=[
+            "--baseline", "tools/test_coverage_baseline.json",
             "--root", str(root),
         ],
     )
@@ -1159,6 +1187,8 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_kernel_stack_frames(repo),
         # Check #28: unsafe SAFETY-coverage baseline (may only shrink).
         _check_unsafe_safety_baseline(repo),
+        # Check #29: test-coverage baseline (modules without fuzz/diff tests).
+        _check_test_coverage_baseline(repo),
     ]
     return build_scorecard(checks)
 
