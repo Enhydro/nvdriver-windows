@@ -4,6 +4,30 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 0a170. PLANNED VM RUN (2026-12-11 ~01:57, before the gate file): gate 2 channel alloc, no UPDATE
+
+- Same installed image. Tree `25e01ffdad7b6c6526b1c936096a7a0fa3f5479c`. `nvdriver_wddm.sys` SHA-256 `119ab173275db3d25ffb17c953a21d8feff78f4c06532af6274c8704ca809d97`. Not a new build. The GET_ACTIVE / SOR-index fixes below are offline and are not in this boot.
+- Panel from the gate-1 readback: displayId `0x800`, DFP, SOR, protocol DP-A (`0x8`). `DFP_GET_INFO` flags `0x0208001b`: signal DisplayPort, HDMI capable false, DP link-BW code 4 (8.10 Gbps), link NONE. The link is untrained, so a modeset needs `DP_CTRL` `0x731343` before any UPDATE. That is gate 4/5 and stays DENY.
+- Preflight `--acknowledge-crash` PASS before this run (2026-12-11 02:04 EST; boot `126a2ead-1ab5-45bb-aee3-62bab082f079`, launch counter 10). The prior boot remains recorded abrupt at 2026-12-10 23:14:24 EST. Both functions remain `vfio-pci`, IOMMU group 16, link 2.5 GT/s x16, power `auto/active`, AER correctable/nonfatal/fatal 0/0/0. The preflight recorded this launch; do not start a second VM launch in this host boot.
+- ONE change: write `nvwin_evo_gate.txt` = `2`, kick flag stays absent, guest `shutdown /r /t 5`. Gate 2 registers the Core push buffer, allocates `NVC67D` inst 0 and one `NVC67E` from `windowPresentMask`, and returns before any kick. No method stream, no UPDATE. kd with `g`, 8 min poll, no `system_reset`. Stop on hang, bugcheck, a new AER/vfio error, or any nonzero RM status from the channel alloc (record the object/class/status, no second boot).
+- Rollback: delete the gate file.
+- **RESULT `[VM]` (2026-12-11 02:06 EST):** the single guest restart completed without bugcheck or TDR; KD reconnected and continued with `g`. Guest boot time `02:07:28`; RTX 3070 reports `OK`. Host journal shows the expected vfio-pci reset pair (plus one extra 08:00.0 reset), all `reset done`; no new vfio error. AER remains 0/0/0 on both functions, link 2.5 GT/s x16. Gate 2 ran on the same installed #170 (`119ab173…9d97`), kick flag absent, lock `D`.
+- `EvoAlloc` stage 1 Core push-buffer registration: RM status 0, PA `0x7f880000`. Stage 2 `NVC67D` alloc: RM status 0, 8 ms, attempt 0. Stage 3 Core PUT/GET `0/0`. Window instance 0 stage `0x20` push-buffer registration: status 0, PA `0x7f87f000`; stage `0x30` `NVC67E` allocation: status 0, 4 ms; stage `0x40` PUT/GET `0/0`. No method stream or UPDATE was submitted. This confirms the Core and one Window channel allocate successfully on #170; no kick completion was tested.
+- **Rollback complete:** removed `nvwin_evo_gate.txt` after copying/reading the gate log; kick flag remains absent and lock remains `D`.
+
+## 0a169. PLANNED VM RUN (2026-12-11 ~01:48, before deploy): read-only logging build, gate 1
+
+- Tree `25e01ffdad7b6c6526b1c936096a7a0fa3f5479c`. `NV_FULL_WDDM=1`, script printed `BUILD MODE: FULL WDDM`, gate PASSED, largest stack 952 B. `nvdriver_wddm.sys` 256,424 B SHA-256 `119ab173275db3d25ffb17c953a21d8feff78f4c06532af6274c8704ca809d97`. UMD packaged (`PACKAGE_UMD=1`).
+- Preflight `--acknowledge-crash` PASS (launches_this_boot was 8). AER 0/0/0 on `0000:08:00.0` and `0000:08:00.1`, both `vfio-pci`, link 2.5 GT/s x16, IOMMU group 16. Guest boot `2026-12-11T01:34:48`, 3070 `OK`, gate file absent, kick flag absent, lock `D`. kd pid 10352.
+- ONE change: `deploy-inplace.sh` of this package, then write `nvwin_evo_gate.txt` = `1` (kick flag stays absent) and guest `shutdown /r /t 5`. Expect `EvoAct`/`EvoSup`/`EvoHot`/`EvoTyp`/`EvoOr`/`EvoDfp`. No UPDATE. No `system_reset`. Poll 8 min. Restart `kdrun` once only if the new kd tail is waiting to reconnect. Stop on hang, bugcheck, or a new AER/vfio error. If `KdNoMon`/`KdSupChk`/`KdEnRet`/`QDevDesc` misbehave, stop and report those tags.
+- Rollback: delete the gate file. Same package stays installed unless the in-place load itself hangs.
+
+- **RESULT `[VM]` (deploy 01:48, gate file 01:50:16, `shutdown /r /t 5` exit 0):** in-place install hash matched `119ab173…9d97`. vfio reset done 01:50:45. New boot `2026-12-11T01:51:41`. kd pid 10352 already sent `g` (no kdrun restart). `StartDevice` `chip_id=0x174`. SSH back 01:54:51. 3070 `OK`. AER still 0/0/0. No bugcheck. Gate file deleted afterwards. Kick flag absent. Lock `D`.
+- `EvoAct` heads 0–3: RM status `0x1f` (`NV_ERR_INVALID_ARGUMENT`), raw displayId 0. Not the documented empty-head result (`NV_OK` + displayId 0).
+- `EvoSup` status 0, displayMask `0x7f00`, DDC mask `0x7f00` (displayIds `0x100,0x200,0x400,0x800,0x1000,0x2000,0x4000`). `EvoHot` status 0, connected mask `0x800` only, retry 0.
+- Connected `0x800`: `EvoTyp` DFP (2), `EvoOr` OR type 2 (SOR) protocol `0x8` (DP-A). SOR index was stored in the high half of field c and the 8-digit klog printer dropped it, so the index is not in this log. `EvoDfp` flags `0x0208001b`: signal DisplayPort (3), HDMI capable false, DP link-BW code 4 (8.10 Gbps), link NONE (not trained). The other six ids are DFPs too: `0x200`/`0x2000` are DP-B with the same DFP flags; `0x100`/`0x1000` are TMDS-A and `0x400`/`0x4000` are TMDS-B, flags `0x00105300` (signal TMDS, HDMI capable, single link).
+- Discovery tags, guest stayed up: `KdHpd` child `0x100` connected, tech 10. `QDevDesc` two successes then `0xC0262507` (`STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA`) at offset `0x80`. `KdNoMon` 1920×1080 (preferred mode, success, no extra modes). No `KdSupChk`, no `KdEnRet`. Not reverted.
+
 ## 0a168. Offline only (2026-12-11 ~01:45): log GET_ACTIVE status and connector discovery. Not deployed.
 
 - Direction: after a guest/vfio reset there is no firmware-lit head to restore. Gate 5 has to be a from-scratch modeset. This change does not submit one. `hw_gate` / the kick flag still block every UPDATE (`gate < 3` returns before `evo_kick_begin`).

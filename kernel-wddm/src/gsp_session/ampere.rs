@@ -1825,8 +1825,13 @@ impl GspRuntimeSession {
                 head,
                 flags: 0,
             };
-            // `ctrl0073system.h:646-647`: NV_OK with displayId 0 means no display is active.
-            // A nonzero RM status is not that case (documented failures are 0x1f and 0x3a).
+            // `ctrl0073system.h:646-647` and `nvkms-rm.c:1337-1345`: NV_OK with displayId 0
+            // means no display is active. nvkms sends this same 20-byte struct, subDeviceInstance 0,
+            // flags CLIENT_DISABLE (0). Our encoder matches that. `0x1f` is INVALID_ARGUMENT, not
+            // INVALID_PARAM_STRUCT (`0x3a`), so the size was accepted and an argument was not.
+            // The 2026 open `rpc_gsp_rm_control_v03_00` puts `params` 16 bytes later than this
+            // R570 wrapper's `0x18`. That wrapper is what returned the coherent `0x7f00` mask, so
+            // it is not retargeted here.
             let mut rm_status = 0xffff_ffffu32;
             let mut raw_id = 0u32;
             let mut raw_sor = 0u32;
@@ -2077,13 +2082,24 @@ impl GspRuntimeSession {
                 &mut ob[..n],
             ) {
                 Ok(status) => match hr::decode_or_get_info_reply(&ob[..n]) {
-                    Some(rep) => klog::record(
-                        b"EvoOr",
-                        id_tag,
-                        u64::from(status),
-                        (u64::from(rep.index) << 32) | u64::from(rep.or_type),
-                        u64::from(rep.protocol),
-                    ),
+                    Some(rep) => {
+                        // `record` prints 8 hex digits, so a value above 32 bits is truncated.
+                        // SOR index gets its own record instead of the high half of `EvoOr` c.
+                        klog::record(
+                            b"EvoOr",
+                            u64::from(display_id),
+                            u64::from(status),
+                            u64::from(rep.or_type),
+                            u64::from(rep.protocol),
+                        );
+                        klog::record(
+                            b"EvoIdx",
+                            u64::from(display_id),
+                            u64::from(status),
+                            u64::from(rep.index),
+                            u64::from(rep.dcb_index),
+                        );
+                    }
                     None => klog::record(b"EvoOr", id_tag, u64::from(status), 0, 0),
                 },
                 Err(err) => klog::record(b"EvoOr", id_tag, u64::from(err.0), 0, 0),
