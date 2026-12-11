@@ -12,6 +12,7 @@ pub mod dp_train_sequence;
 pub mod dwm_session_model;
 pub mod edid;
 pub mod evo_bringup;
+pub mod evo_channel_model;
 pub mod evo_core;
 pub mod evo_gate_model;
 pub mod evo_method_stream;
