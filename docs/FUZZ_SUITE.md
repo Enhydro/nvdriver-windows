@@ -93,6 +93,42 @@ deterministic-replay equality):
   RM-status, and ambiguous-timeout error modes): every error path
   returns `Err` and leaves the machine recoverable by teardown;
   stalled/suppressed/wrong-notifier kicks time out as errors.
+- `channel_alloc_model`: `ChannelBringupPlan::build` over randomized
+  adapter facts/requests (engine selection incl. out-of-range copy
+  indices, handle seeds incl. exhaustion bounds, capacity/page-size
+  edges); on success, step-index sequencing, `encode_step_params`
+  bounds at tiny/exact/large destinations, reverse-order teardown,
+  and `build_rollback_for_failed_step` at *every* failure index
+  (rollback refs only ever name steps before the failure);
+  deterministic rebuild equality; all reply decoders
+  (`decode_gsp_control_reply_header`, work-submit-token, channel
+  alloc, subdevice engines V2, FIFO channel count/mem-info/device
+  entry/get-info) over random and truncated buffers.
+- `engine_push_model`: `MethodStreamWriter` emission over random
+  tiny/exact/large caller buffers (subchannel/method/count/alignment
+  edges; written-word accounting always within the buffer);
+  `emit_ce_dma_desc` and `emit_paging_plan_pushbuffer` over random
+  `CopyEngineDmaDesc`/`PagingPlan` sequences into
+  `AMPERE_DMA_COPY_A`; Compute/Graphics sync and PCAS dispatch
+  builders over random descriptors (inline-QMD lengths 0/64/65,
+  unaligned and huge QMD/inline addresses); and
+  `submit_work_item_to_ring` integration against a real
+  `ChannelBringupPlan` + initialized `ContextRingModel` with random
+  offsets/emission sizes/fences (summary consistency when `Ok`,
+  fail-closed on zero emission and out-of-arena offsets).
+- `power_lifecycle_model`: exhaustive `(state, event)` transition
+  cross-product plus seeded random event sequences with replay
+  determinism; asserts the surprise-removal invariant (once
+  `SurpriseRemoved` is entered, no emitted step requires the GPU and
+  every further transition is rejected), plan capacity, submissions
+  allowed iff `RunningD0`, and the happy-path Start->D3->D0->Stop
+  chain.
+- `telemetry`: random/truncated/corrupt buffers into
+  `decode_repo_control_reply` for every command (incl. unknown),
+  `FbInfoList` / `BusInfoList` / `EngineLoadTimes` decoders (bounded
+  counts asserted), the FB/BUS request encoders round-tripping
+  through their decoders, `memory_usage` accounting, snapshot ->
+  `AdapterPerfData` conversion, and `set_engine_utilization` bounds.
 
 `umd/nvdriver-umd/tests/fuzz_cmdstream.rs` — NVCS cmdstream and the
 software reference executor:
