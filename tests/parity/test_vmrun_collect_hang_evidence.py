@@ -22,6 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
+from vmrun import g5_journal  # noqa: E402
 from vmrun.collect_hang_evidence import (  # noqa: E402
     collect_hang_evidence,
     decode_klog_evidence,
@@ -37,6 +38,17 @@ KLOG_BYTES = (
     b"EvoAlloc a=0x00000000 b=0x00000000 c=0x00000000 d=0x00000000\n"
     b"ScanC a=0x00000002 b=0x00000003 c=0x00000004 d=0x00000005\n"
     b"KdVsync a=0x00000010 b=0x00000000 c=0x00000000 d=0x00000000\n"
+    # G5Jnl intent for step 9 (a = step_id | status 0 << 16), never closed.
+    b"G5Jnl a=0x00000009 b=0x00000006 c=0x00000000 d=0x00000000\n"
+)
+# Synthetic binary journal: step 8 intent+Ok, step 9 intent unclosed
+# (hung at 9), built with the mirror encoder — fixtures only.
+G5_JOURNAL_BYTES = b"".join(
+    [
+        g5_journal.encode_entry(1, 8, "Intent", 0, 0),
+        g5_journal.encode_entry(2, 8, "Ok", 5, 0),
+        g5_journal.encode_entry(3, 9, "Intent", 6, 0),
+    ]
 )
 
 PROCESSES_HUNG = (
@@ -92,9 +104,10 @@ def make_sysfs(root: Path) -> Path:
 
 
 class FakeRunner:
-    def __init__(self, processes=PROCESSES_HUNG, failures=()):
+    def __init__(self, processes=PROCESSES_HUNG, failures=(), journal=G5_JOURNAL_BYTES):
         self.processes = processes
         self.failures = set(failures)
+        self.journal = journal
         self.calls: List[str] = []
 
     def __call__(self, argv):
@@ -120,8 +133,16 @@ class FakeRunner:
             return 0, VIDEO, ""
         if "driverquery" in joined:
             return 0, "nvdriver_wddm   Kernel   Running\n", ""
+        if "nvwin_g5_journal" in joined and "ToBase64String" in joined:
+            if self.journal is None:
+                return 0, "journal absent: C:\\Windows\\Temp\\nvwin_g5_journal.bin\n", ""
+            return 0, base64.b64encode(self.journal).decode() + "\n", ""
         if "ToBase64String" in joined:
             return 0, base64.b64encode(KLOG_BYTES).decode() + "\n", ""
+        if "Get-FileHash" in joined and "nvwin_g5_journal" in joined:
+            if self.journal is None:
+                return 0, "journal absent: C:\\Windows\\Temp\\nvwin_g5_journal.bin\n", ""
+            return 0, hashlib.sha256(self.journal).hexdigest().upper() + "\n", ""
         if "Get-FileHash" in joined and "nvwin_klog" in joined:
             return 0, hashlib.sha256(KLOG_BYTES).hexdigest().upper() + "\n", ""
         if "LiveKernelReports" in joined:
@@ -186,6 +207,37 @@ class CollectHangEvidenceTests(unittest.TestCase):
         self.assertGreaterEqual(report["guest"]["kdlog_tags"].get("KdHpd", 0), 1)
         self.assertEqual(report["host"]["launch_counter"]["launches"], 3)
         self.assertEqual(report["host"]["aer"]["0000:08:00.0"]["driver"], "vfio-pci")
+
+    def test_g5_journal_captured_and_bisects(self):
+        report = self.collect(FakeRunner())
+        self.assertTrue(report["ok"], report["collectors"])
+        g5 = report["guest"]["g5_journal"]
+        capture = g5["capture"]
+        self.assertTrue(capture["present"], capture)
+        self.assertTrue(capture["hash_match"], capture)
+        self.assertEqual(capture["bytes_captured"], len(G5_JOURNAL_BYTES))
+        self.assertEqual(
+            (self.out / "raw" / "guest_g5_journal_copy.bin").read_bytes(),
+            G5_JOURNAL_BYTES,
+        )
+        summary = g5["summary"]
+        self.assertEqual(summary["hung_step_id"], 9)
+        self.assertEqual(summary["hung_source"], "binary")
+        self.assertEqual(summary["binary"]["valid_entries"], 3)
+        self.assertIsNone(summary["sealed_status"])
+        names = [c["name"] for c in report["collectors"]]
+        self.assertIn("guest_g5_journal_copy", names)
+        self.assertIn("guest_g5_journal_hash", names)
+
+    def test_g5_journal_absent_falls_back_to_text(self):
+        report = self.collect(FakeRunner(journal=None))
+        g5 = report["guest"]["g5_journal"]
+        self.assertFalse(g5["capture"]["present"], g5["capture"])
+        self.assertFalse(g5["capture"]["hash_match"], g5["capture"])
+        summary = g5["summary"]
+        self.assertIsNone(summary["binary"])
+        self.assertEqual(summary["hung_step_id"], 9)
+        self.assertEqual(summary["hung_source"], "text")
 
     def test_explorer_responding_is_not_hung(self):
         report = self.collect(FakeRunner(processes=PROCESSES_OK))
@@ -263,6 +315,8 @@ class CliFakeSshTests(unittest.TestCase):
             fakebin.mkdir()
             klog_b64 = base64.b64encode(KLOG_BYTES).decode()
             klog_sha = hashlib.sha256(KLOG_BYTES).hexdigest().upper()
+            g5_b64 = base64.b64encode(G5_JOURNAL_BYTES).decode()
+            g5_sha = hashlib.sha256(G5_JOURNAL_BYTES).hexdigest().upper()
             (fakebin / "ssh").write_text(
                 "#!/bin/sh\n"
                 'for a in "$@"; do last=$a; done\n'
@@ -271,7 +325,9 @@ class CliFakeSshTests(unittest.TestCase):
                 "printf 'explorerr\\n'; "
                 "printf 'explorer 4242 False 12.3 12/11/2026 84\\n';;\n"
                 "  *LastBootUpTime*) echo '2026-12-11T01:34:48.0000000';;\n"
+                "  *nvwin_g5_journal*ToBase64String*) echo \"$FAKE_G5_B64\";;\n"
                 "  *ToBase64String*) echo \"$FAKE_KLOG_B64\";;\n"
+                "  *Get-FileHash*nvwin_g5_journal*) echo \"$FAKE_G5_SHA\";;\n"
                 "  *Get-FileHash*nvwin_klog*) echo \"$FAKE_KLOG_SHA\";;\n"
                 "  *LiveKernelReports*) "
                 "echo 'WATCHDOG-1.dmp|10|2026-12-11T02:00:00.0000000';;\n"
@@ -293,6 +349,8 @@ class CliFakeSshTests(unittest.TestCase):
             env["HOME"] = str(root)
             env["FAKE_KLOG_B64"] = klog_b64
             env["FAKE_KLOG_SHA"] = klog_sha
+            env["FAKE_G5_B64"] = g5_b64
+            env["FAKE_G5_SHA"] = g5_sha
             out = root / "evidence"
             proc = subprocess.run(
                 [sys.executable, str(TOOL), "--sysfs-root", str(sysfs),
@@ -307,6 +365,14 @@ class CliFakeSshTests(unittest.TestCase):
             report = json.loads(proc.stdout)
             self.assertEqual(report["classification"], "explorer_hung")
             self.assertTrue(report["guest"]["klog_capture"]["hash_match"], report["guest"]["klog_capture"])
+            g5 = report["guest"]["g5_journal"]
+            self.assertTrue(g5["capture"]["hash_match"], g5["capture"])
+            self.assertEqual(g5["summary"]["hung_step_id"], 9)
+            self.assertEqual(g5["summary"]["hung_source"], "binary")
+            self.assertEqual(
+                (out / "raw" / "guest_g5_journal_copy.bin").read_bytes(),
+                G5_JOURNAL_BYTES,
+            )
             self.assertTrue((out / "summary.json").is_file())
 
     def test_cli_help(self):
