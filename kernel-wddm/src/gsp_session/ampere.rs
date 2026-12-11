@@ -2715,7 +2715,13 @@ impl GspRuntimeSession {
         wi[8..16].copy_from_slice(&0x1_0000u64.to_le_bytes());
         wi[16..20].copy_from_slice(&2u32.to_le_bytes()); // ADDR_FBMEM
         wi[20..24].copy_from_slice(&2u32.to_le_bytes()); // NV_MEMORY_WRITECOMBINED
-        let r = self.ampere_rm_ctrl_r570(bar0, internal_client, internal_subdevice, 0x2080_0a49, &mut wi);
+        let r = self.ampere_rm_ctrl_r570(
+            bar0,
+            internal_client,
+            internal_subdevice,
+            0x2080_0a49,
+            &mut wi,
+        );
         klog::record(
             b"AmpDspIns",
             r.as_ref().copied().unwrap_or(0xe000_0000) as u64,
