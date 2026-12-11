@@ -366,6 +366,21 @@ fn vidmm_config_and_gmmu_map_seam() {
 }
 
 #[test]
+fn visible_invisible_split_geometry() {
+    // [V] ReBAR: bar1 == vram -> all visible. Small BAR: remainder invisible.
+    assert_eq!(
+        visible_invisible_sizes(32u64 << 30, 32u64 << 30),
+        (32u64 << 30, 0)
+    );
+    assert_eq!(
+        visible_invisible_sizes(8u64 << 30, 256u64 << 20),
+        (256u64 << 20, (8u64 << 30) - (256u64 << 20))
+    );
+    assert_eq!(visible_invisible_sizes(1024, 4096), (1024, 0));
+    assert_eq!(visible_invisible_sizes(1024, 0), (0, 1024));
+}
+
+#[test]
 fn deterministic_allocation_sequence() {
     // [V] Identical operation sequences produce identical handles.
     fn run() -> (AllocationHandle, AllocationHandle) {

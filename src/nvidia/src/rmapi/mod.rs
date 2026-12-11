@@ -1888,7 +1888,7 @@ pub fn fill_driver_caps_baseline(out: &mut [u8]) -> Result<(), NvStatus> {
     // +0x048: MemoryManagementCaps.PagingNode = 2 (dedicated paging node separate from user Copy node 1)
     out[0x048..0x04C].copy_from_slice(&2u32.to_le_bytes());
     // +0x04c: GpuEngineTopology.NbAsymetricProcessingNodes = 6 (3D, Copy, Paging, Compute, VideoDecode, VideoEncode)
-    out[0x04C..0x050].copy_from_slice(&4u32.to_le_bytes());
+    out[0x04C..0x050].copy_from_slice(&6u32.to_le_bytes());
     // +0x150: WDDMVersion = DXGKDDI_WDDMv2_6 (0x2600, enables AllowNotZeroed + ADAPTERPERFDATA)
     out[0x150..0x154].copy_from_slice(&0x2600u32.to_le_bytes());
     if out.len() >= 0x218 {
@@ -3389,7 +3389,7 @@ mod tests {
         );
         assert_eq!(
             u32::from_le_bytes(caps_raw[0x4c..0x50].try_into().unwrap()),
-            4
+            6
         );
         assert_eq!(
             u32::from_le_bytes(caps_raw[0x150..0x154].try_into().unwrap()),

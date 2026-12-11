@@ -473,6 +473,19 @@ impl SegmentAllocator {
 // ---------------------------------------------------------------------------
 // Physical memory planner (BAR1 visible window + invisible rest + GART)
 // ---------------------------------------------------------------------------
+/// Visible/invisible VRAM split for a BAR1 size: visible =
+/// `min(bar1_size, vram_size)`, invisible = the remainder. Pure
+/// arithmetic for kernel adapters that only need the geometry (no
+/// allocator state), e.g. `QueryAdapterInfo` segment reporting.
+pub const fn visible_invisible_sizes(vram_size: u64, bar1_size: u64) -> (u64, u64) {
+    let visible = if bar1_size < vram_size {
+        bar1_size
+    } else {
+        vram_size
+    };
+    (visible, vram_size - visible)
+}
+
 /// Caller-supplied physical geometry. `bar1_size` may equal
 /// `vram_size` (ReBAR): the visible segment then spans the full VRAM
 /// with no artificial cap. A zero BAR1 or GART size omits that segment.

@@ -2662,12 +2662,29 @@ unsafe extern "system" fn dxgk_ddi_query_engine_status(
     p_args: Pvoid,
 ) -> NtStatusRaw {
     ddi_count(9);
-    klog::record(b"DdiQEng", 0, 0, 0, 0);
+    // Responsive only for node ordinals the `submit_model` node table
+    // describes; unknown ordinals report not-responsive (status 0)
+    // instead of the previous unconditional 1. Responsiveness is not
+    // utilization: no fake engine usage is produced here.
     if !p_args.is_null() {
         // DXGKARG_QUERYENGINESTATUS: +0x00 NodeOrdinal, +0x04 EngineOrdinal, +0x08 EngineStatus (bit 0 = Responsive)
         let w = p_args.cast::<u32>();
-        unsafe { *w.add(2) = 1 };
+        let node_ordinal = unsafe { core::ptr::read_unaligned(w.add(0).cast::<u32>()) };
+        let engine_ordinal = unsafe { core::ptr::read_unaligned(w.add(1).cast::<u32>()) };
+        let responsive = u32::from(
+            nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16).is_some(),
+        );
+        unsafe { *w.add(2) = responsive };
+        klog::record(
+            b"DdiQEng",
+            u64::from(node_ordinal),
+            u64::from(engine_ordinal),
+            u64::from(responsive),
+            0,
+        );
+        return NtStatus::SUCCESS.raw();
     }
+    klog::record(b"DdiQEng", 0, 0, 0, 0);
     NtStatus::SUCCESS.raw()
 }
 unsafe extern "system" fn dxgk_ddi_reset_engine(
@@ -2830,6 +2847,21 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                 let desc_ptr = u64::from_le_bytes(out[0x08..0x10].try_into().unwrap()) as *mut u8;
                 let in_stride = u64::from_le_bytes(out[0x20..0x28].try_into().unwrap());
                 klog::record_u64x2(b"Seg4Arg", desc_ptr as u64, in_stride);
+                // Geometry cross-check via `vram_vaspace_model` (descriptor
+                // bytes themselves stay with the rmapi writers below).
+                let vram_total = ctx.rm_server.probed_vram().unwrap_or(ctx.adapter.bar1.size);
+                let (visible_size, invisible_size) =
+                    nv_win_core::gpu::vram_vaspace_model::visible_invisible_sizes(
+                        vram_total,
+                        ctx.adapter.bar1.size,
+                    );
+                klog::record(
+                    b"KdSegGeo",
+                    visible_size,
+                    invisible_size,
+                    ctx.adapter.bar1.size,
+                    vram_total,
+                );
                 match fill_query_segment4_header(out) {
                     Ok(()) => {
                         let stride =
@@ -2954,7 +2986,18 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                 };
                 out.fill(0);
                 // DXGK_NODE_PERFDATA: Frequency / MaxFrequency / MaxFrequencyOC (Hz)
-                let hz: u64 = 2_407_000_000;
+                // from the `nvml_policy_model` graphics ceiling. Utilization
+                // fields stay zero: no real submissions exist yet, so no
+                // utilization is fabricated (see TASKMGR_GPU_TELEMETRY.md).
+                let arch = ctx
+                    .adapter
+                    .identity
+                    .map_or(ArchFamily::Blackwell2, |id| id.arch_family);
+                let hz: u64 = u64::from(
+                    nv_win_core::gpu::nvml_policy_model::policy_for(arch)
+                        .clocks
+                        .graphics_max_khz,
+                ) * 1000;
                 out[0x00..0x08].copy_from_slice(&hz.to_le_bytes());
                 out[0x08..0x10].copy_from_slice(&hz.to_le_bytes());
                 out[0x10..0x18].copy_from_slice(&hz.to_le_bytes());
@@ -2966,7 +3009,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             if q.output_data.is_null() || q.output_data_size < 0x35 {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
-                let mut temp_deci_c: u32 = 0;
+                let mut temp_deci_c: Option<u32> = None;
                 if !ctx.gsp_session.is_null() {
                     const THERM_BUF_LEN: usize = 0xcfc;
                     let raw = unsafe {
@@ -2984,7 +3027,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                             if let Some(t) = unsafe {
                                 gsp.query_live_temp_deci_c(&mut ctx_mut.bar0_map, scratch)
                             } {
-                                temp_deci_c = t;
+                                temp_deci_c = Some(t);
                             }
                         }
                         drop(_gsp_guard);
@@ -2998,16 +3041,39 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     )
                 };
                 out.fill(0);
-                // DXGK_ADAPTER_PERFDATA (d3dkmdt.h, 0x38 B):
+                // DXGK_ADAPTER_PERFDATA (d3dkmdt.h, 0x38 B), filled from a
+                // `telemetry::GpuTelemetrySnapshot` via
+                // `telemetry::to_adapter_perfdata`: live GSP temperature when
+                // read, memory clocks from the `nvml_policy_model` row.
+                // Fan/power stay 0 (not available) — the previous fixed
+                // Power=73 placeholder is gone; no fake telemetry.
                 // +0x00 MemoryFrequency, +0x08 MaxMemoryFrequency, +0x10 MaxMemoryFrequencyOC,
                 // +0x28 FanRPM, +0x2c Power (0.1%), +0x30 Temperature (0.1 C)
-                let mem_hz: u64 = 14_000_000_000;
-                out[0x00..0x08].copy_from_slice(&mem_hz.to_le_bytes());
-                out[0x08..0x10].copy_from_slice(&mem_hz.to_le_bytes());
-                out[0x10..0x18].copy_from_slice(&mem_hz.to_le_bytes());
-                out[0x28..0x2c].copy_from_slice(&0u32.to_le_bytes());
-                out[0x2c..0x30].copy_from_slice(&73u32.to_le_bytes());
-                out[0x30..0x34].copy_from_slice(&temp_deci_c.to_le_bytes());
+                let arch = ctx
+                    .adapter
+                    .identity
+                    .map_or(ArchFamily::Blackwell2, |id| id.arch_family);
+                let policy = nv_win_core::gpu::nvml_policy_model::policy_for(arch);
+                let mem_hz = u64::from(policy.clocks.memory_max_khz) * 1000;
+                let snapshot = nv_win_core::gpu::telemetry::GpuTelemetrySnapshot {
+                    temperature_deci_c: temp_deci_c,
+                    memory_clock_khz: Some(policy.clocks.memory_max_khz),
+                    max_memory_frequency_hz: Some(mem_hz),
+                    max_memory_frequency_oc_hz: Some(mem_hz),
+                    ..nv_win_core::gpu::telemetry::GpuTelemetrySnapshot::default()
+                };
+                let perf = nv_win_core::gpu::telemetry::to_adapter_perfdata(&snapshot);
+                out[0x00..0x08]
+                    .copy_from_slice(&perf.memory_frequency_hz.unwrap_or(0).to_le_bytes());
+                out[0x08..0x10]
+                    .copy_from_slice(&perf.max_memory_frequency_hz.unwrap_or(0).to_le_bytes());
+                out[0x10..0x18]
+                    .copy_from_slice(&perf.max_memory_frequency_oc_hz.unwrap_or(0).to_le_bytes());
+                out[0x28..0x2c].copy_from_slice(&perf.fan_rpm.unwrap_or(0).to_le_bytes());
+                out[0x2c..0x30]
+                    .copy_from_slice(&perf.power_tenths_percent.unwrap_or(0).to_le_bytes());
+                out[0x30..0x34]
+                    .copy_from_slice(&perf.temperature_deci_c.unwrap_or(0).to_le_bytes());
                 NtStatus::SUCCESS.raw()
             }
         }
@@ -3022,6 +3088,21 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     )
                 };
                 out.fill(0);
+                // Static maxima decision logged from `nvml_policy_model`
+                // (thermal trips + memory ceiling); emitted caps bytes are
+                // unchanged (exact layout UNVERIFIED, see TASKMGR doc).
+                let arch_caps = ctx
+                    .adapter
+                    .identity
+                    .map_or(ArchFamily::Blackwell2, |id| id.arch_family);
+                let policy_caps = nv_win_core::gpu::nvml_policy_model::policy_for(arch_caps);
+                klog::record(
+                    b"KdAdpCap",
+                    u64::from(policy_caps.thermal.slowdown_deci_c),
+                    u64::from(policy_caps.thermal.shutdown_deci_c),
+                    u64::from(policy_caps.clocks.memory_max_khz),
+                    u64::from(policy_caps.clocks.graphics_max_khz),
+                );
                 // DXGK_ADAPTER_PERFDATACAPS (d3dkmdt.h, 0x1c B)
                 out[0x00..0x08].copy_from_slice(&1_792_000_000_000u64.to_le_bytes());
                 out[0x08..0x10].copy_from_slice(&64_000_000_000u64.to_le_bytes());
@@ -5560,9 +5641,21 @@ unsafe extern "system" fn dxgk_ddi_get_node_metadata(
     // Exact x64 WDK `sizeof(DXGK_NODEMETADATA) == 0x4a`.
     let out = unsafe { core::slice::from_raw_parts_mut(node_metadata.cast::<u8>(), 0x4a) };
     let node_ordinal = node_ordinal_and_adapter_index & 0xffff;
-    let st = match fill_node_metadata(node_ordinal, out) {
-        Ok(()) => NtStatus::SUCCESS.raw(),
-        Err(nv_err) => NtStatus::from_nv_status(nv_err).raw(),
+    // Node identity from `submit_model::AMPERE_WDDM_NODES` (lookup +
+    // payload encoder). Ordinals with no verified WDK code (OFA) keep
+    // the legacy rmapi bytes; out-of-range ordinals are rejected
+    // instead of being labeled Compute by the old fallback.
+    let st = match nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16) {
+        Some(meta) => {
+            match nv_win_core::gpu::submit_model::encode_node_metadata_payload(meta, out) {
+                Ok(()) => NtStatus::SUCCESS.raw(),
+                Err(_) => match fill_node_metadata(node_ordinal, out) {
+                    Ok(()) => NtStatus::SUCCESS.raw(),
+                    Err(nv_err) => NtStatus::from_nv_status(nv_err).raw(),
+                },
+            }
+        }
+        None => NtStatus::INVALID_PARAMETER.raw(),
     };
     klog::record(
         b"NodeMeta",
