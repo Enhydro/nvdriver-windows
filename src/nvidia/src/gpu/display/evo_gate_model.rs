@@ -45,6 +45,21 @@ mod tests {
     }
 
     #[test]
+    fn gate_4a_is_deny_only_and_evo_interlock_defaults_to_deny() {
+        use crate::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
+
+        assert_eq!(action_for_gate(5), EvoGateAction::DpTrainingDenied);
+        let gate = evaluate_gate(&GateInputs {
+            opt_in_present: false,
+            boot_kicks: 0,
+            prev_boot_abrupt: false,
+            ack_crash: false,
+            requested_gate: 0,
+        });
+        assert_eq!(gate.decision, GateDecision::Deny(DenyReason::NoOptIn));
+    }
+
+    #[test]
     fn unknown_selectors_fail_closed() {
         for gate in [6, 7, 8] {
             assert_eq!(action_for_gate(gate), EvoGateAction::Unsupported);

@@ -4,6 +4,9 @@
 //! decode, a link-training state machine over injected AUX results, link
 //! bandwidth selection, and HPD/short-pulse handling. The KMD owns every AUX
 //! transaction; this module only decides *what* to write and read next.
+//! The `TrainOp` set models sink-side AUX operations only; it does not
+//! configure or prove the GPU source PHY's training pattern/drive state.
+//! An `ok` sink-status sample alone is not proof of end-to-end link training.
 //!
 //! DPCD addresses below are cited to the read-only reference tree
 //! `~/nvdriver-ref/linux-nouveau` (`nvkm/engine/disp/dp.h`, `dp.c`) by

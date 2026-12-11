@@ -8,9 +8,9 @@
 
 ## Findings (repo code)
 
-**[A]** F1 — software timer reports full-WDDM `CRTC_VSYNC` with a constant bogus address. `kmdod/vsync.rs:44-64`: the 60 Hz timer DPC runs `sync_notify` at DIRQL, which calls `DxgkCbNotifyInterrupt` with interrupt type 3 (`INTERRUPT_CRTC_VSYNC`), `VidPnTargetId 0x100`, and a hardcoded `PhysicalAddress 0x1000` (`vsync.rs:51-55`). The `CRTC_VSYNC` contract is a real retrace carrying the latched flip address; a constant `0x1000` can never match a real flip. **[A]**
+**[A]** Historical F1 — the former full-WDDM software timer reported `CRTC_VSYNC` with a constant bogus address. In the earlier source, `kmdod/vsync.rs:44-64` called `DxgkCbNotifyInterrupt` with target `0x100` and `PhysicalAddress 0x1000`; that did not match a real flip. The timer-driven full-WDDM path was removed in the no-fake-vblank change; the display-only timer remains separate. **[A]**
 
-**[A]** F2 — the per-source interrupt path starts no timer at all. `dxgk_ddi_control_interrupt2` starts the software timer only for type 3; `dxgk_ddi_control_interrupt3` (`dxgk.rs`, `dxgk_ddi_control_interrupt3`) updates `wddm_state` plus the `present_gate` model mirror and returns, starting nothing; `dxgk_ddi_control_interrupt` (v1) never touches the timer either. If `dxgkrnl` drives enables down the v3 path, zero notifications of any kind are produced. **[A]**
+**[A]** F2 — full-WDDM currently has no real vblank notification path. ControlInterrupt v1/2/3 records enable state; none is backed by a hardware vblank source here. The former v2 timer fallback has been removed, so no full-WDDM CRTC_VSYNC is reported by the current candidate. This is honest but leaves waits pending until a real scanout/vblank path is implemented. **[A]**
 
 **[A]** F3 — flips are accepted but never queued, latched, or completed. `dxgk_ddi_set_vid_pn_source_address` runs `display.flip_primary` plus a deny-by-default `consult_kick` (no hardware kick, gate 5 owns it) and returns the mapped status. No flip enters the presenter's pending queue, no latch happens, and no completion path exists. `note_visibility` reports `NullAddress`/`NotVisible` model codes because no scanout address is ever latched (blink rule: never visible without an address). **[A]**
 
@@ -18,13 +18,13 @@
 
 **[A]** F5 — the real interrupt path is a stub. `dxgk_ddi_interrupt_routine` returns 0 unconditionally (no MSI-X claim, no ack); `dxgk_ddi_dpc_routine` drains the GSP message queue, records DPC completion, and calls `notify_dpc`. No path exists from an EVO head vblank status bit to `DxgkCbNotifyInterrupt`. **[A]**
 
-**[A]** F6 — the raster only moves on (fake) timer ticks. `DxgkDdiGetScanLine` reads `present_gate.scanline`, which advances only in `tick_vblank`, which runs only from the software timer DPC; the legacy `display.get_scanline` counter is compared via the transition-only `ScanDiv` log. A frozen raster therefore means no vblank arrived at all. **[A]**
+**[A]** F6 — `DxgkDdiGetScanLine` currently reports the presenter-model scanline, which remains frozen because no hardware event calls `tick_vblank`. `DisplayEngine::get_scanline` still increments its legacy internal counter per call, but the DDI uses that value only for `ScanDiv` comparison logging; it is not returned to dxgkrnl and does not report vblank. **[A]**
 
 **[A]** F7 — even model-side completions are dropped before the OS. `present_gate.tick_vblank` latches at most one pending flip and then drains `take_completion` in a loop that discards every id. This is deliberate (completions must not be faked outward; gate 5 owns the real latch + notify), but it means nothing model-side ever reaches `dxgkrnl` today. **[A]**
 
 ## Causal chain (deduction)
 
-**[D]** DWM composes through flips: `SetVidPnSourceAddress` returns success, so the flip is pending from the OS side, and its completion requires a `CRTC_VSYNC` notification carrying the flipped address. The only notification on the wire is the software timer's constant-`0x1000` report, which never matches a real flip address — so the flip fence never signals, the DWM present thread stalls, and the wait surfaces as Application Hang 1002 in `explorer.exe`. No GPU work pends, so no TDR fires. On the v3 enable path the stall is even simpler: no notification of any kind is produced, so any vertical-blank or flip wait is never satisfied. This chain is deduction from the code above, UNVERIFIED against a live trace — see UNVERIFIED Items. **[D]**
+**[D]** DWM may compose through flips: `SetVidPnSourceAddress` returns success, but only records metadata; no real scanout address is programmed and no flip is latched or completed. The former constant-address timer notification has been removed, and the current full-WDDM path has no hardware vblank notification. A DWM wait for a flip/vblank can therefore remain pending while the GPU has no submitted work for TDR to time out. This matches the reported AppHang/no-TDR signature, but remains a deduction until post-sign-in counters or a live trace confirm which DDI path is active. **[D]**
 
 ## No-scanout miniport obligations (contract answers)
 
@@ -46,7 +46,7 @@
 
 ## Kernel file-level plan (for the KMD lead; I touch none of these)
 
-**[A]** Ownership boundary: the ControlInterrupt kernel fix belongs to the KMD lead. No `kernel-wddm` file is modified in this ticket. Proposed hunks, for approval before anyone edits: **[A]**
+**[A]** The software timer removal and ControlInterrupt bookkeeping already landed in the current candidate. Remaining work is the hardware-sourced notification path below; no guest validation is implied. **[A]**
 
 - `kernel-wddm/src/dxgk/kmdod/vsync.rs`: stop reporting type 3 (`INTERRUPT_CRTC_VSYNC`) from the software timer; keep a timer-driven `DISPLAYONLY_VSYNC` only on a display-only path, if at all. Route a hardware vblank event (gate 5) into `sync_notify` with the caller-latched flip address instead of the `0x1000` constant.
 - `kernel-wddm/src/dxgk.rs` `dxgk_ddi_control_interrupt3`: record the per-source enable (as v2 does for its path) so the gate-5 ISR knows which sources may notify; do not start any software timer here.
