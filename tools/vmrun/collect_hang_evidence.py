@@ -16,7 +16,11 @@ Collects, in one pass and timestamped into an output directory
   (``C:\\Windows\\Temp\\nvwin_klog.txt``) copied out, hashed, and
   decoded with vm_evidence-style DDI-tag semantics (counts,
   last fields, identical-run maxima, KdVsync/ScanC/QcfC/PresHwQ
-  highlights), and
+  highlights), the on-guest gate-5 write-ahead journal dump
+  (``C:\\Windows\\Temp\\nvwin_g5_journal.bin``) copied out, hashed,
+  decoded with ``g5_journal.summarize`` (binary hung step wins,
+  G5 text fold is the fallback), and the combined bisect summary
+  embedded in the report, and
   WATCHDOG dump metadata (names/sizes/times only — dumps are never
   analyzed here).
 - Host (local reads only): ``journalctl -k -b`` vfio/AER/reset
@@ -53,7 +57,9 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import g5_journal  # noqa: E402
 import host_safety_report  # noqa: E402
 import klog_summary  # noqa: E402
 from vmrun.wait_and_collect import SubprocessRunner  # noqa: E402
@@ -63,6 +69,7 @@ DEFAULT_HOST = "vm-target"
 DEFAULT_DEVICES = ["0000:08:00.0", "0000:08:00.1"]
 DEFAULT_KDLOG_GUEST = r"C:\kd.log"
 DEFAULT_KLOG_GUEST = r"C:\Windows\Temp\nvwin_klog.txt"
+DEFAULT_G5_JOURNAL_GUEST = r"C:\Windows\Temp\nvwin_g5_journal.bin"
 DEFAULT_GATE_FILE = r"\SystemRoot\System32\drivers\nvwin_evo_gate.txt"
 DEFAULT_KICK_FILE = r"\SystemRoot\System32\drivers\nvwin_evo_kick_ok.txt"
 WATCHDOG_DIR_GUEST = r"C:\Windows\LiveKernelReports\WATCHDOG"
@@ -79,6 +86,7 @@ def guest_collectors(
     ssh_config: Path,
     kdlog_guest_path: str = DEFAULT_KDLOG_GUEST,
     klog_guest_path: str = DEFAULT_KLOG_GUEST,
+    g5_journal_guest_path: str = DEFAULT_G5_JOURNAL_GUEST,
     gate_file: str = DEFAULT_GATE_FILE,
     kick_file: str = DEFAULT_KICK_FILE,
 ) -> List[Tuple[str, List[str]]]:
@@ -205,6 +213,22 @@ def guest_collectors(
                 f"if (Test-Path '{klog_guest_path}') {{ "
                 f"(Get-FileHash '{klog_guest_path}').Hash }} "
                 f"else {{ 'klog absent: {klog_guest_path}' }}"
+            ),
+        ),
+        (
+            "guest_g5_journal_copy",
+            ps(
+                f"if (Test-Path '{g5_journal_guest_path}') {{ "
+                f"[Convert]::ToBase64String([System.IO.File]::ReadAllBytes('{g5_journal_guest_path}')) }} "
+                f"else {{ 'journal absent: {g5_journal_guest_path}' }}"
+            ),
+        ),
+        (
+            "guest_g5_journal_hash",
+            ps(
+                f"if (Test-Path '{g5_journal_guest_path}') {{ "
+                f"(Get-FileHash '{g5_journal_guest_path}').Hash }} "
+                f"else {{ 'journal absent: {g5_journal_guest_path}' }}"
             ),
         ),
         (
@@ -372,6 +396,7 @@ def collect_hang_evidence(
     devices: Optional[List[str]] = None,
     kdlog_guest_path: str = DEFAULT_KDLOG_GUEST,
     klog_guest_path: str = DEFAULT_KLOG_GUEST,
+    g5_journal_guest_path: str = DEFAULT_G5_JOURNAL_GUEST,
     gate_file: str = DEFAULT_GATE_FILE,
     kick_file: str = DEFAULT_KICK_FILE,
     counter_file: Optional[Path] = None,
@@ -389,11 +414,26 @@ def collect_hang_evidence(
     raw_texts: Dict[str, str] = {}
 
     captured_klog_bytes: Optional[bytes] = None
+    captured_g5_journal_bytes: Optional[bytes] = None
 
     def run_collector(name: str, argv: List[str]) -> None:
-        nonlocal captured_klog_bytes
+        nonlocal captured_klog_bytes, captured_g5_journal_bytes
         rc, stdout, stderr = runner(argv)
         raw_path = raw_dir / f"{name}.txt"
+        if name == "guest_g5_journal_copy" and not stdout.strip().startswith("journal absent:"):
+            try:
+                decoded = base64.b64decode("".join(stdout.split()), validate=True)
+            except (binascii.Error, ValueError):
+                decoded = None
+            if decoded is not None:
+                captured_g5_journal_bytes = decoded
+                (raw_dir / "guest_g5_journal_copy.bin").write_bytes(decoded)
+                stdout = (
+                    f"g5 journal captured: {len(decoded)} bytes "
+                    "(binary sidecar guest_g5_journal_copy.bin)\n"
+                )
+            else:
+                stdout = "g5 journal present but base64 decode failed\n"
         if name == "guest_klog_copy" and not stdout.strip().startswith("klog absent:"):
             try:
                 decoded = base64.b64decode("".join(stdout.split()), validate=True)
@@ -411,7 +451,8 @@ def collect_hang_evidence(
         )
 
     for name, argv in guest_collectors(
-        host, config, kdlog_guest_path, klog_guest_path, gate_file, kick_file
+        host, config, kdlog_guest_path, klog_guest_path, g5_journal_guest_path,
+        gate_file, kick_file
     ):
         run_collector(name, argv)
 
@@ -467,6 +508,22 @@ def collect_hang_evidence(
     if guest_klog_sha is not None and not re.fullmatch(r"[0-9a-f]{64}", guest_klog_sha):
         guest_klog_sha = None
 
+    g5_journal_sha = (
+        hashlib.sha256(captured_g5_journal_bytes).hexdigest()
+        if captured_g5_journal_bytes is not None
+        else None
+    )
+    guest_g5_journal_sha = (
+        raw_texts.get("guest_g5_journal_hash", "").strip().lower() or None
+    )
+    if guest_g5_journal_sha is not None and not re.fullmatch(
+        r"[0-9a-f]{64}", guest_g5_journal_sha
+    ):
+        guest_g5_journal_sha = None
+    g5_summary = g5_journal.summarize(
+        raw_texts.get("guest_klog_copy", ""), captured_g5_journal_bytes
+    )
+
     summary = {
         "ok": all(bool(c["ok"]) for c in collectors),
         "classification": "explorer_hung" if hung else "not",
@@ -503,6 +560,26 @@ def collect_hang_evidence(
                 ),
                 "raw_copy_path": str(raw_dir / "guest_klog_copy.txt"),
             },
+            "g5_journal": {
+                "summary": g5_summary,
+                "capture": {
+                    "guest_path": g5_journal_guest_path,
+                    "present": captured_g5_journal_bytes is not None,
+                    "bytes_captured": (
+                        len(captured_g5_journal_bytes)
+                        if captured_g5_journal_bytes is not None
+                        else 0
+                    ),
+                    "sha256_captured": g5_journal_sha,
+                    "sha256_guest": guest_g5_journal_sha,
+                    "hash_match": (
+                        g5_journal_sha is not None
+                        and guest_g5_journal_sha is not None
+                        and g5_journal_sha == guest_g5_journal_sha
+                    ),
+                    "raw_copy_path": str(raw_dir / "guest_g5_journal_copy.bin"),
+                },
+            },
         },
         "host": {
             "journal_vfio_aer_lines": len(vfio_lines),
@@ -537,6 +614,17 @@ def _print_text_report(report: Dict[str, object]) -> None:
             report["guest"]["klog_capture"]["hash_match"],
         )
     )
+    g5 = report["guest"].get("g5_journal") or {}
+    g5_summary = g5.get("summary") or {}
+    g5_capture = g5.get("capture") or {}
+    print(
+        "  g5 journal: captured={} hung_step={} source={} sealed={}".format(
+            g5_capture.get("present"),
+            g5_summary.get("hung_step_id"),
+            g5_summary.get("hung_source"),
+            g5_summary.get("sealed_status"),
+        )
+    )
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -552,6 +640,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="PCI device BDF for host AER reads (repeatable)")
     parser.add_argument("--kdlog-guest-path", default=DEFAULT_KDLOG_GUEST)
     parser.add_argument("--klog-guest-path", default=DEFAULT_KLOG_GUEST)
+    parser.add_argument("--g5-journal-guest-path", default=DEFAULT_G5_JOURNAL_GUEST)
     parser.add_argument("--gate-file", default=DEFAULT_GATE_FILE)
     parser.add_argument("--kick-file", default=DEFAULT_KICK_FILE)
     parser.add_argument("--sysfs-root", default="/sys")
@@ -575,6 +664,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             devices=args.device,
             kdlog_guest_path=args.kdlog_guest_path,
             klog_guest_path=args.klog_guest_path,
+            g5_journal_guest_path=args.g5_journal_guest_path,
             gate_file=args.gate_file,
             kick_file=args.kick_file,
             counter_file=Path(args.counter_file) if args.counter_file else None,

@@ -30,6 +30,11 @@
 //!   (`nouveau_dp.c:321-403`, which also bounds the outer retry at < 3).
 //! - The KMD executes: status poll -> completion check -> adjust read ->
 //!   program requested levels (source RM step, G5-3) -> re-poll, bounded.
+//! - Post-LT adjustment flag: `0x204` bit 1 =
+//!   `POST_LT_ADJ_REQ_IN_PROGRESS` (`dpcd.h:674`); the sink asserts it
+//!   after training when the source granted post-LT adjustment
+//!   (`0x101` bit 5, `dpcd.h:403`, granted only when caps `0x002` bit 5
+//!   reports support, `dpcd.h:50`).
 
 /// Active-lane ceiling (DPCD lane counts are 1/2/4; 3 is invalid).
 pub const MAX_SINK_LANES: usize = 4;
@@ -44,6 +49,9 @@ pub struct LaneStatus {
     pub eq_done: [bool; MAX_SINK_LANES],
     pub symbol_locked: [bool; MAX_SINK_LANES],
     pub interlane_align_done: bool,
+    /// `0x204` bit 1 (`POST_LT_ADJ_REQ_IN_PROGRESS`, `dpcd.h:674`):
+    /// sink wants post-LT drive-level changes (P-Spark-21).
+    pub post_lt_adj_req_in_progress: bool,
 }
 
 /// Decode 3 raw status bytes (`0x202`, `0x203`, `0x204`) in lib order.
@@ -53,6 +61,7 @@ pub fn decode_lane_status(raw: &[u8; 3]) -> LaneStatus {
         eq_done: [false; MAX_SINK_LANES],
         symbol_locked: [false; MAX_SINK_LANES],
         interlane_align_done: false,
+        post_lt_adj_req_in_progress: false,
     };
     let mut lane = 0;
     while lane < MAX_SINK_LANES {
@@ -81,6 +90,7 @@ pub fn decode_lane_status(raw: &[u8; 3]) -> LaneStatus {
     }
     if let Some(&b) = raw.get(2) {
         st.interlane_align_done = b & 0x01 != 0;
+        st.post_lt_adj_req_in_progress = b & 0x02 != 0;
     }
     st
 }

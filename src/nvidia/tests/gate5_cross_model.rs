@@ -28,11 +28,13 @@ use nv_win_core::gpu::display::first_modeset_model::{
     run_full_ladder_e2e, E2eOutcome, E2eStage, ModesetConfig, ScriptedSink,
 };
 use nv_win_core::gpu::display::gate5_rm_sequence_model::{
-    can_issue_at_code, plan_sequence, route_sor_and_protocol, step_class, DfpAssignSorParams, Gate,
-    SequenceInputs, StepClass, StepKind, SupervisorMode, TrainType, DFP_SIGNAL_DP, MAX_OD_PACKET,
-    SOR_TYPE_SINGLE,
+    can_issue_at_code, plan_sequence, rollback_plan, route_sor_and_protocol, step_class,
+    DfpAssignSorParams, Gate, SequenceInputs, StepClass, StepKind, SupervisorMode, TrainType,
+    DFP_SIGNAL_DP, MAX_OD_PACKET, MAX_STEPS, SOR_TYPE_SINGLE,
 };
-use nv_win_core::gpu::display::gate5_rollback_model::ForwardStep;
+use nv_win_core::gpu::display::gate5_rollback_model::{
+    plan_undo, prefix_mask, ForwardStep, UndoStep,
+};
 use nv_win_core::gpu::display::present_model::{
     nv_params_format, program_iso_params, IsoProgram, PresentFormat,
 };
@@ -334,6 +336,81 @@ fn x2_g53_plan_issues_dp_config_stream_after_training() {
         .position(|s| s.kind == StepKind::DpCtrlTrain)
         .expect("plan trains the link");
     assert!(train < cfg, "DP_CONFIG_STREAM must follow DP_CTRL training");
+}
+
+/// X9: the two rollback models must agree on where the stream-config
+/// disable sits in the link tail. G5-3's happy order is
+/// `DpCtrlTrain -> DpConfigStream -> MainLinkPowerUp`, so its strict
+/// reverse rollback runs `RbMainLinkPowerDown` (undo of the power-up)
+/// BEFORE `RbDpConfigStreamDisable`, and the stream disable before
+/// `RbDpCtrlDisableLinkConfig`. G5-6's pinned undo bundles the first
+/// two RM undos into `SorDpPowerDown` (releases the trained link) and
+/// places that bundle at the power-up-undo slot:
+/// `SorDpPowerDown -> ClearDpConfigStream -> ClearLinkConfig`. So
+/// both models clear the stream config after main-link power-down —
+/// but G5-6's DP_CTRL-disable half moves *earlier* than G5-3's strict
+/// reverse (before the stream clear instead of after it). That is a
+/// deliberate tier deviation of the same kind as the ISO frees (see
+/// `docs/GATE5_ROLLBACK.md`); X9 pins the relations the models share
+/// so the bundling cannot drift silently. REA over both open
+/// clients found no teardown ordering to copy (nouveau r535/r570 and
+/// nvkms DPLib only ever enable; `DP_CMD_DISABLE_LINK_CONFIG` is
+/// never set by any open client; `bEnableOverride=0` is inert per
+/// `ctrl0073dp.h`), so the bundling is kept and the hardware
+/// question stays UNVERIFIED — see `docs/GATE5_ROLLBACK.md` ([A]).
+#[test]
+fn x9_rollback_models_agree_on_link_tail_order() {
+    // G5-3 side: full-completion rollback order. (Two
+    // `RbMainLinkPowerDown` entries exist — power-up undo early,
+    // pre-train power-down undo last; `position` finds the former,
+    // which is the one adjacent to the stream disable.)
+    let happy = plan_sequence(&rm_inputs()).expect("good inputs plan");
+    let mut done = [false; MAX_STEPS];
+    for slot in done.iter_mut().take(happy.len) {
+        *slot = true;
+    }
+    let rb = rollback_plan(&happy, &done);
+    let rb_steps = &rb.steps[..rb.len];
+    let pos = |kind: StepKind| {
+        rb_steps
+            .iter()
+            .position(|s| s.kind == kind)
+            .unwrap_or_else(|| panic!("rollback plan must contain {kind:?}"))
+    };
+    let clear_stream = pos(StepKind::RbDpConfigStreamDisable);
+    assert!(
+        pos(StepKind::RbMainLinkPowerDown) < clear_stream,
+        "G5-3 rollback powers the main link down before clearing the \
+         stream config"
+    );
+    assert!(
+        clear_stream < pos(StepKind::RbDpCtrlDisableLinkConfig),
+        "G5-3 rollback clears the stream config before DP_CTRL disable"
+    );
+
+    // G5-6 side: power-down bundle before the stream clear, stream
+    // clear before the link-config clear.
+    let plan = plan_undo(prefix_mask(ForwardStep::COUNT));
+    let power_down = plan
+        .index_of(UndoStep::SorDpPowerDown)
+        .expect("undo plan powers the SOR/DP link down");
+    let clear = plan
+        .index_of(UndoStep::ClearDpConfigStream)
+        .expect("undo plan clears the stream config");
+    let link_cfg = plan
+        .index_of(UndoStep::ClearLinkConfig)
+        .expect("undo plan clears the link config");
+    assert!(
+        power_down < clear,
+        "SorDpPowerDown (plan index {power_down}) must precede \
+         ClearDpConfigStream (plan index {clear}), matching G5-3's \
+         power-up-undo slot"
+    );
+    assert!(
+        clear < link_cfg,
+        "ClearDpConfigStream (plan index {clear}) must precede \
+         ClearLinkConfig (plan index {link_cfg})"
+    );
 }
 
 /// X3: G5-6 `ForwardStep` order does all mutating link/RM/channel work

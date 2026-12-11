@@ -212,6 +212,84 @@ pub fn encode_1080p60(
     Ok(owner_words)
 }
 
+/// Caller-supplied runtime inputs that have crossed the RM/allocator boundary.
+/// The handle map must describe descriptors actually bound in display RAMHT;
+/// this API never allocates or fabricates those resources.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimeRequest<'a> {
+    pub edid: &'a [u8],
+    pub mode: FirstDpMode,
+    pub route: Route,
+    pub trained_link: TrainedDpLink,
+    pub surface: IsoProgram,
+    pub handle_map: super::evo_ctxdma_model::Gate5HandleMap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeRequestError {
+    Mode(FirstModeError),
+    ModeMismatch,
+    HandleMap(super::evo_ctxdma_model::HandleMapError),
+    RouteMismatch,
+    Encode(BuildError),
+}
+
+/// Output metadata for an encoded request and its caller-driven UPDATE
+/// completion sequencer. Method buffers remain caller-owned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimePlan {
+    pub owner_dwords: usize,
+    pub updates: super::evo_update_sequence::UpdateSequence,
+}
+
+/// Validate real resource descriptors, encode the method stream, and create
+/// the UPDATE sequencer from the same route ownership. On any error the output
+/// slices remain untouched.
+pub fn encode_runtime_request(
+    request: &RuntimeRequest<'_>,
+    supervisor: super::evo_update_sequence::SupervisorBackend,
+    owner: &mut [u32],
+    core: &mut [u32],
+    window: &mut [u32],
+) -> Result<RuntimePlan, RuntimeRequestError> {
+    let selected = FirstDpMode::from_edid(request.edid, request.trained_link)
+        .map_err(RuntimeRequestError::Mode)?;
+    if selected != request.mode {
+        return Err(RuntimeRequestError::ModeMismatch);
+    }
+    super::evo_ctxdma_model::verify_gate5_handle_map(&request.handle_map)
+        .map_err(RuntimeRequestError::HandleMap)?;
+    if request.route.window as u32 != request.handle_map.window_instance
+        || request.surface.ctx_dma != request.handle_map.iso.handle
+    {
+        return Err(RuntimeRequestError::RouteMismatch);
+    }
+
+    let config = FirstModeset {
+        route: request.route,
+        trained_link: request.trained_link,
+        surface: request.surface,
+        surface_dma: request.handle_map.iso,
+        core_notifier: NotifierSlot {
+            dma: request.handle_map.core_sync,
+            record_index: request.handle_map.core_record,
+        },
+        window_notifier: NotifierSlot {
+            dma: request.handle_map.window_sync,
+            record_index: request.handle_map.window_record,
+        },
+    };
+    let owner_dwords = encode_1080p60(&config, request.edid, owner, core, window)
+        .map_err(RuntimeRequestError::Encode)?;
+    Ok(RuntimePlan {
+        owner_dwords,
+        updates: super::evo_update_sequence::UpdateSequence::new(
+            request.route.window_ownership,
+            supervisor,
+        ),
+    })
+}
+
 fn valid_notifier_binding(slot: NotifierSlot) -> bool {
     let dma = slot.dma;
     let Some(offset) = u64::from(slot.record_index).checked_mul(16) else {

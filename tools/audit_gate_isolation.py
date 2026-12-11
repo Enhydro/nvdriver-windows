@@ -22,6 +22,14 @@ This audit proves that statically, against the current
    4a-like selector. Its branch body plus same-file callees to
    depth 4 must contain no channel-alloc call, no ``*_kick*`` call,
    and no ``*update*`` call.
+3. Gate-5 surface (when present): the ``nvwin_g5_stage.txt``
+   selector file may only be read inside ``gate5_selector()``, which
+   must parse by exact byte-slice tokens (``[b'1']`` / ``[b'2']``);
+   the legacy ``nvwin_evo_gate.txt`` may only be read inside
+   ``evo_gate()``. ``gate5_deny_dispatch()`` must consult
+   ``G5MutationPermit``/``hw_gate`` and must not reach any mutating
+   (alloc/kick/update) call within depth 4 — it is deny-only by
+   design until a future executor lands behind the permit.
 
 Findings are keyed by (file, fn, kind, detail) and diffed against
 ``tools/gate_isolation_baseline.json`` (shrink-only). When no
@@ -109,15 +117,32 @@ def _brace_block(text: str, open_brace: int) -> int:
 class GateFile:
     def __init__(self, root: Path, rel: str, raw: str, cleaned: str):
         self.rel = rel
+        self.raw = raw
         self.raw_lines = raw.splitlines()
         self.cleaned = cleaned
         self.fns: Dict[str, Tuple[str, int]] = {}
+        # (name, body_start, body_end) — offsets align raw<->cleaned
+        # because the stripper blanks in place without resizing.
+        self.spans: List[Tuple[str, int, int]] = []
         for match in FN_RE.finditer(raw):
             open_brace, body_end = _body_span(cleaned, match.end())
             if open_brace < 0:
                 continue
             line = cleaned.count("\n", 0, match.start()) + 1
             self.fns[match.group(1)] = (cleaned[open_brace:body_end], line)
+            self.spans.append((match.group(1), open_brace, body_end))
+
+    def enclosing_fn(self, offset: int) -> str:
+        for name, start, end in self.spans:
+            if start <= offset < end:
+                return name
+        return ""
+
+    def raw_body(self, fn_name: str) -> str:
+        for name, start, end in self.spans:
+            if name == fn_name:
+                return self.raw[start:end]
+        return ""
 
 
 def find_gate_file(root: Path) -> Optional[GateFile]:
@@ -260,6 +285,9 @@ def audit_gate_isolation(
     mutation_permit_dominated = False
     gate9_closed = False
     selectors_distinct = False
+    g5_present = False
+    selector_reads: List[Dict[str, object]] = []
+    deny_forbidden: List[str] = []
     if gate is None:
         violations.append(
             {
@@ -364,6 +392,84 @@ def audit_gate_isolation(
                     1,
                 )
 
+        # Gate-5 surface confinement (runs whenever the G5 selector
+        # surface is present in the gate file): selector files may
+        # only be read inside their exact-token parser fns, the G5
+        # parser must match whole-slice tokens, and the deny-only
+        # dispatch must consult the mutation permit without reaching
+        # any mutating alloc/kick/update call.
+        g5_present = (
+            "nvwin_g5_stage" in gate.raw or "gate5_selector" in gate.fns
+        )
+        selector_reads: List[Dict[str, object]] = []
+        deny_forbidden: List[str] = []
+        if g5_present:
+            read_re = re.compile(
+                r'load_driver_store_named\s*\(\s*b"(nvwin_g5_stage|nvwin_evo_gate)\.txt"'
+            )
+            parser_for = {
+                "nvwin_g5_stage": "gate5_selector",
+                "nvwin_evo_gate": "evo_gate",
+            }
+            for read_match in read_re.finditer(gate.raw):
+                selector_key = read_match.group(1)
+                enclosing = gate.enclosing_fn(read_match.start())
+                line_no = gate.raw.count("\n", 0, read_match.start()) + 1
+                selector_reads.append(
+                    {
+                        "selector": f"{selector_key}.txt",
+                        "parser": parser_for[selector_key],
+                        "enclosing_fn": enclosing,
+                        "line": line_no,
+                    }
+                )
+                if enclosing != parser_for[selector_key]:
+                    add_violation(
+                        "selector_read_outside_parser",
+                        f"{selector_key}.txt read in {enclosing or '<module>'}",
+                        enclosing or parser_for[selector_key],
+                        line_no,
+                    )
+            if "gate5_selector" not in gate.fns:
+                add_violation(
+                    "selector_parser_missing",
+                    "nvwin_g5_stage.txt referenced without gate5_selector()",
+                    "gate5_selector",
+                    1,
+                )
+            else:
+                raw_body = gate.raw_body("gate5_selector")
+                if not (
+                    re.search(r"\[\s*b'1'\s*\]", raw_body)
+                    and re.search(r"\[\s*b'2'\s*\]", raw_body)
+                ):
+                    add_violation(
+                        "selector_not_exact_token",
+                        "gate5_selector must match exact [b'1']/[b'2'] slice tokens",
+                        "gate5_selector",
+                        gate.fns["gate5_selector"][1],
+                    )
+            if "gate5_deny_dispatch" in gate.fns:
+                dispatch_body, dispatch_line = gate.fns["gate5_deny_dispatch"]
+                if "G5MutationPermit" not in dispatch_body and "hw_gate" not in dispatch_body:
+                    add_violation(
+                        "g5_dispatch_without_permit",
+                        "gate5_deny_dispatch must consult G5MutationPermit/hw_gate",
+                        "gate5_deny_dispatch",
+                        dispatch_line,
+                    )
+                reachable = _reachable_names(dispatch_body, gate)
+                deny_forbidden = sorted(
+                    n for n in reachable if _is_forbidden_call(n)
+                )
+                for forbidden in deny_forbidden:
+                    add_violation(
+                        "g5_dispatch_reaches_mutating",
+                        forbidden,
+                        "gate5_deny_dispatch",
+                        dispatch_line,
+                    )
+
         alloc_dominated = bool(
             _guard_dominates(body, "gate < 2", ALLOC_CALL_RE)
         )
@@ -438,6 +544,11 @@ def audit_gate_isolation(
             "legacy_gate9_closed": gate9_closed,
             "g5_selector_distinct_deny_only": selectors_distinct,
         },
+        "g5": {
+            "present": g5_present,
+            "selector_reads": selector_reads,
+            "deny_dispatch_forbidden_reachable": deny_forbidden,
+        },
         "totals": {
             "violations": len(violations),
             "new_violations": len(new_violations),
@@ -504,6 +615,10 @@ def render_markdown(report: Dict[str, object]) -> str:
         f"Safety: hw_gate-before-mutation = {str(safety.get('mutation_permit_dominated')).lower()}, "
         f"legacy gate 9 closed = {str(safety.get('legacy_gate9_closed')).lower()}, "
         f"separate deny-only G5 selector = {str(safety.get('g5_selector_distinct_deny_only')).lower()}.",
+        f"Gate-5 surface present: {str(report.get('g5', {}).get('present')).lower()}; "
+        f"selector reads confined to exact-token parsers (see below); "
+        f"deny-dispatch forbidden reachable: "
+        f"{report.get('g5', {}).get('deny_dispatch_forbidden_reachable') or 'none'}.",
         "",
         f"Totals: {totals['violations']} violations ({totals['baselined_violations']} baselined, "
         f"{totals['new_violations']} new, {totals['baseline_stale']} stale baseline entries).",
@@ -527,6 +642,15 @@ def render_markdown(report: Dict[str, object]) -> str:
         )
     if not report["gate4a_candidates"]:
         lines.append("- none present in the current tree (check arms itself when 4a lands)")
+    lines += ["", "## Gate-5 selector reads", ""]
+    g5_reads = report.get("g5", {}).get("selector_reads") or []
+    for read in g5_reads:
+        lines.append(
+            f"- line {read['line']}: `{read['selector']}` read in "
+            f"`{read['enclosing_fn'] or '<module>'}` (parser: `{read['parser']}`)"
+        )
+    if not g5_reads:
+        lines.append("- none")
     lines.append("")
     return "\n".join(lines)
 

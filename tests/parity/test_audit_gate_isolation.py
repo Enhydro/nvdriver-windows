@@ -209,6 +209,104 @@ class SyntheticTreeTests(unittest.TestCase):
         self.assertIn("gate4a_reaches_forbidden", text)
 
 
+G5_CLEAN = """\
+fn evo_gate() -> u8 {
+    match unsafe { load_driver_store_named(b"nvwin_evo_gate.txt") } {
+        Ok(_) => 1,
+        Err(_) => 0,
+    }
+}
+fn gate5_selector() -> u32 {
+    let Ok(buf) = unsafe { load_driver_store_named(b"nvwin_g5_stage.txt") } else {
+        return 0;
+    };
+    match buf.as_slice() {
+        [b'1'] => 1,
+        [b'2'] => 2,
+        _ => 0,
+    }
+}
+fn gate5_deny_dispatch() -> u32 {
+    G5MutationPermit::consult(1).decision_value()
+}
+fn ampere_evo_gates(bar0: u32, gate: u8) {
+    if gate < 2 {
+        return;
+    }
+    let _c = self.ampere_evo_core_alloc(bar0);
+    if gate < 3 {
+        return;
+    }
+    self.ampere_evo_kick(bar0, 1);
+}
+fn ampere_evo_core_alloc(_b: u32) -> bool { true }
+fn ampere_evo_kick(_b: u32, _x: u32) {}
+"""
+
+G5_BAD = """\
+fn rogue_read() {
+    let _ = unsafe { load_driver_store_named(b"nvwin_g5_stage.txt") };
+}
+fn gate5_selector() -> u32 {
+    let Ok(buf) = unsafe { load_driver_store_named(b"nvwin_g5_stage.txt") } else {
+        return 0;
+    };
+    match buf.as_slice() {
+        [b'1'] => 1,
+        _ => 0,
+    }
+}
+fn gate5_deny_dispatch() -> u32 {
+    self.ampere_evo_kick(0, 1)
+}
+fn ampere_evo_gates(bar0: u32, gate: u8) {
+    if gate < 2 {
+        return;
+    }
+    let _c = self.ampere_evo_core_alloc(bar0);
+    if gate < 3 {
+        return;
+    }
+    self.ampere_evo_kick(bar0, 1);
+}
+fn ampere_evo_core_alloc(_b: u32) -> bool { true }
+fn ampere_evo_kick(_b: u32, _x: u32) {}
+"""
+
+
+class Gate5SyntheticTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = make_root(Path(self.tmp.name), CURRENT_STRUCTURE)
+        self.baseline = self.root / "tools" / "gate_isolation_baseline.json"
+
+    def audit(self):
+        return audit_gate_isolation(self.root, self.baseline)
+
+    def test_g5_clean_surface_passes(self) -> None:
+        write(
+            self.root,
+            "kernel-wddm/src/gsp_session/ampere.rs",
+            G5_CLEAN,
+        )
+        report = self.audit()
+        self.assertTrue(report["ok"], report["violations"])
+        self.assertTrue(report["g5"]["present"])
+        self.assertEqual(len(report["g5"]["selector_reads"]), 2)
+        self.assertEqual(report["g5"]["deny_dispatch_forbidden_reachable"], [])
+
+    def test_g5_violations_flagged(self) -> None:
+        write(self.root, "kernel-wddm/src/gsp_session/ampere.rs", G5_BAD)
+        report = self.audit()
+        self.assertFalse(report["ok"])
+        kinds = [v["kind"] for v in report["violations"]]
+        self.assertIn("selector_read_outside_parser", kinds)
+        self.assertIn("selector_not_exact_token", kinds)
+        self.assertIn("g5_dispatch_without_permit", kinds)
+        self.assertIn("g5_dispatch_reaches_mutating", kinds)
+
+
 class RealRepoTests(unittest.TestCase):
     def test_real_repo_dominance_holds_no_candidate(self) -> None:
         report = audit_gate_isolation(ROOT)
@@ -218,6 +316,9 @@ class RealRepoTests(unittest.TestCase):
         self.assertTrue(report["dominance"]["alloc_dominated_by_gate_lt_2"])
         self.assertTrue(report["dominance"]["kick_dominated_by_gate_lt_3"])
         self.assertFalse(report["gate4a_present"], report["gate4a_candidates"])
+        self.assertTrue(report["g5"]["present"])
+        self.assertGreaterEqual(len(report["g5"]["selector_reads"]), 2)
+        self.assertEqual(report["g5"]["deny_dispatch_forbidden_reachable"], [])
 
 
 if __name__ == "__main__":

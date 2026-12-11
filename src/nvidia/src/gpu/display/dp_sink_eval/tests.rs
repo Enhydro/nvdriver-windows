@@ -54,6 +54,24 @@ fn bad_lane_counts_fail_closed() {
 }
 
 #[test]
+fn post_lt_in_progress_bit_decodes() {
+    // [A] 0x204 bit1 = POST_LT_ADJ_REQ_IN_PROGRESS (dpcd.h:674), bit0 =
+    // interlane align: the two bits decode independently.
+    let st = decode_lane_status(&[0x77, 0x77, 0x03]);
+    assert!(st.post_lt_adj_req_in_progress);
+    assert!(st.interlane_align_done);
+    let st = decode_lane_status(&[0x77, 0x77, 0x01]);
+    assert!(!st.post_lt_adj_req_in_progress);
+    assert!(st.interlane_align_done);
+    let st = decode_lane_status(&[0x77, 0x77, 0x02]);
+    assert!(st.post_lt_adj_req_in_progress);
+    assert!(!st.interlane_align_done);
+    let st = decode_lane_status(&[0x77, 0x77, 0x00]);
+    assert!(!st.post_lt_adj_req_in_progress);
+    assert!(!st.interlane_align_done);
+}
+
+#[test]
 fn adjust_nibbles_follow_lib_packing() {
     // [A] Byte0 0x65: lane0 VS=1 PE=1, lane1 VS=2 PE=1.
     // Byte1 0x1B: lane2 VS=3 PE=2, lane3 VS=1 PE=0.
@@ -143,6 +161,9 @@ fn byte_fuzz_never_panics_and_matches_bits() {
             lane += 1;
         }
         assert_eq!(eval_cr_done(&st, lanes), expect);
+        // Independent bit check for the post-LT in-progress flag (0x204.1).
+        assert_eq!(st.post_lt_adj_req_in_progress, raw[2] & 0x02 != 0);
+        assert_eq!(st.interlane_align_done, raw[2] & 0x01 != 0);
         // Drive decision is total and rail-clamped.
         let dl = next_drive_levels(&req, lanes, [0; MAX_SINK_LANES], [0; MAX_SINK_LANES]);
         lane = 0;

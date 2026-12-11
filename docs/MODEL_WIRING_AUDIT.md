@@ -105,15 +105,15 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 - Referenced symbols: `CursorError`, `CursorFormat`, `clip_cursor`, `validate_pointer`
 - KMD sites (9):
 
-  - `kernel-wddm/src/dxgk.rs:6850` [call] `clip_cursor`: `nv_win_core::gpu::display::color_cursor_model::clip_cursor(&timing, 64, parsed.x, parsed.y);`
-  - `kernel-wddm/src/dxgk.rs:6883` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::XorMask`
-  - `kernel-wddm/src/dxgk.rs:6885` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::PremulArgb8888`
-  - `kernel-wddm/src/dxgk.rs:6887` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::Argb8888`
-  - `kernel-wddm/src/dxgk.rs:6900` [call] `validate_pointer`: `let decision = nv_win_core::gpu::display::color_cursor_model::validate_pointer(`
-  - `kernel-wddm/src/dxgk.rs:6909` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadSize) => 1,`
-  - `kernel-wddm/src/dxgk.rs:6910` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,`
-  - `kernel-wddm/src/dxgk.rs:6911` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,`
-  - `kernel-wddm/src/dxgk.rs:6912` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,`
+  - `kernel-wddm/src/dxgk.rs:6905` [call] `clip_cursor`: `nv_win_core::gpu::display::color_cursor_model::clip_cursor(&timing, 64, parsed.x, parsed.y);`
+  - `kernel-wddm/src/dxgk.rs:6938` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::XorMask`
+  - `kernel-wddm/src/dxgk.rs:6940` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::PremulArgb8888`
+  - `kernel-wddm/src/dxgk.rs:6942` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::Argb8888`
+  - `kernel-wddm/src/dxgk.rs:6955` [call] `validate_pointer`: `let decision = nv_win_core::gpu::display::color_cursor_model::validate_pointer(`
+  - `kernel-wddm/src/dxgk.rs:6964` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadSize) => 1,`
+  - `kernel-wddm/src/dxgk.rs:6965` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,`
+  - `kernel-wddm/src/dxgk.rs:6966` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,`
+  - `kernel-wddm/src/dxgk.rs:6967` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,`
 
 ## `dma_sg_iommu_model` — UNWIRED
 
@@ -192,23 +192,23 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 - Referenced symbols: `EvoGateAction`, `action_for_gate`
 - KMD sites (17):
 
-  - `kernel-wddm/src/gsp_session/ampere.rs:22` [import] `EvoGateAction`: `use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};`
-  - `kernel-wddm/src/gsp_session/ampere.rs:22` [import] `action_for_gate`: `use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2515` [reference] `action_for_gate`: `let action = action_for_gate(gate);`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2518` [reference] `EvoGateAction`: `EvoGateAction::Probe`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2519` [reference] `EvoGateAction`: `| EvoGateAction::AllocateChannels`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2520` [reference] `EvoGateAction`: `| EvoGateAction::NopKick`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2521` [reference] `EvoGateAction`: `| EvoGateAction::LegacyBareUpdate`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2539` [reference] `EvoGateAction`: `EvoGateAction::AllocateChannels`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2540` [reference] `EvoGateAction`: `| EvoGateAction::NopKick`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2541` [reference] `EvoGateAction`: `| EvoGateAction::LegacyBareUpdate`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2626` [reference] `EvoGateAction`: `EvoGateAction::Probe`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2627` [reference] `EvoGateAction`: `| EvoGateAction::AllocateChannels`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2628` [reference] `EvoGateAction`: `| EvoGateAction::NopKick`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2629` [reference] `EvoGateAction`: `| EvoGateAction::LegacyBareUpdate => {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2632` [reference] `EvoGateAction`: `EvoGateAction::DpTrainingDenied => {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2637` [reference] `EvoGateAction`: `EvoGateAction::Off | EvoGateAction::Unsupported => {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2642` [reference] `EvoGateAction`: `EvoGateAction::LegacyExperimentDenied => {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:15` [import] `EvoGateAction`: `use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};`
+  - `kernel-wddm/src/gsp_session/ampere.rs:15` [import] `action_for_gate`: `use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2598` [reference] `action_for_gate`: `let action = action_for_gate(gate);`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2601` [reference] `EvoGateAction`: `EvoGateAction::Probe`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2602` [reference] `EvoGateAction`: `| EvoGateAction::AllocateChannels`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2603` [reference] `EvoGateAction`: `| EvoGateAction::NopKick`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2604` [reference] `EvoGateAction`: `| EvoGateAction::LegacyBareUpdate`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2622` [reference] `EvoGateAction`: `EvoGateAction::AllocateChannels`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2623` [reference] `EvoGateAction`: `| EvoGateAction::NopKick`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2624` [reference] `EvoGateAction`: `| EvoGateAction::LegacyBareUpdate`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2709` [reference] `EvoGateAction`: `EvoGateAction::Probe`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2710` [reference] `EvoGateAction`: `| EvoGateAction::AllocateChannels`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2711` [reference] `EvoGateAction`: `| EvoGateAction::NopKick`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2712` [reference] `EvoGateAction`: `| EvoGateAction::LegacyBareUpdate => {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2715` [reference] `EvoGateAction`: `EvoGateAction::DpTrainingDenied => {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2720` [reference] `EvoGateAction`: `EvoGateAction::Off | EvoGateAction::Unsupported => {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2725` [reference] `EvoGateAction`: `EvoGateAction::LegacyExperimentDenied => {`
 
 ## `evo_hang_model` — UNWIRED
 
@@ -231,10 +231,10 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 - Referenced symbols: `PushRing`, `RingWrite`
 - KMD sites (4):
 
-  - `kernel-wddm/src/gsp_session/ampere.rs:1913` [import] `PushRing`: `use nv_win_core::gpu::display::evo_ring::{PushRing, RingWrite};`
-  - `kernel-wddm/src/gsp_session/ampere.rs:1913` [import] `RingWrite`: `use nv_win_core::gpu::display::evo_ring::{PushRing, RingWrite};`
-  - `kernel-wddm/src/gsp_session/ampere.rs:1929` [reference] `PushRing`: `let mut ring = PushRing::default();`
-  - `kernel-wddm/src/gsp_session/ampere.rs:1937` [reference] `RingWrite`: `let RingWrite::Packet { byte_offset, .. } = res.write() else {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:1914` [import] `PushRing`: `use nv_win_core::gpu::display::evo_ring::{PushRing, RingWrite};`
+  - `kernel-wddm/src/gsp_session/ampere.rs:1914` [import] `RingWrite`: `use nv_win_core::gpu::display::evo_ring::{PushRing, RingWrite};`
+  - `kernel-wddm/src/gsp_session/ampere.rs:1930` [reference] `PushRing`: `let mut ring = PushRing::default();`
+  - `kernel-wddm/src/gsp_session/ampere.rs:1938` [reference] `RingWrite`: `let RingWrite::Packet { byte_offset, .. } = res.write() else {`
 
 ## `evo_window` — UNWIRED
 
@@ -253,8 +253,8 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
   - `kernel-wddm/src/dxgk.rs:81` [import] `NODES`: `use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};`
   - `kernel-wddm/src/dxgk.rs:81` [import] `NodeFences`: `use nv_win_core::fence_tracker::{NodeFences, NODES as FENCE_NODES};`
   - `kernel-wddm/src/dxgk.rs:278` [reference] `NodeFences`: `pub fences: NodeFences,`
-  - `kernel-wddm/src/dxgk.rs:4673` [reference] `NodeFences`: `fences: *const NodeFences,`
-  - `kernel-wddm/src/dxgk.rs:4698` [reference] `NODES`: `if node < FENCE_NODES {`
+  - `kernel-wddm/src/dxgk.rs:4728` [reference] `NodeFences`: `fences: *const NodeFences,`
+  - `kernel-wddm/src/dxgk.rs:4753` [reference] `NODES`: `if node < FENCE_NODES {`
 
 ## `first_modeset_model` — UNWIRED
 
@@ -319,52 +319,52 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 - Referenced symbols: `CONNECT_STATE_FLAGS_CACHED_NO_DDC`, `DfpGetInfoReq`, `DpLinkConfigReq`, `NV0073_CTRL_CMD_DFP_GET_INFO`, `NV0073_CTRL_CMD_DP_GET_LINK_CONFIG`, `NV0073_CTRL_CMD_SPECIFIC_GET_TYPE`, `NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO`, `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE`, `NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE`, `NV0073_CTRL_CMD_SYSTEM_GET_SCANLINE`, `NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED`, `NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_COUNTER`, `OrGetInfoReq`, `SYSTEM_GET_ACTIVE_SIZE`, `SystemGetActiveReq`, `decode_connect_state_reply`, `decode_dfp_get_info_reply`, `decode_dp_link_config_reply`, `decode_or_get_info_reply`, `decode_scanline_reply`, `decode_specific_get_type_reply`, `decode_system_get_active_reply`, `decode_system_get_supported_reply`, `decode_vblank_reply`, `encode_connect_state`, `encode_dfp_get_info_req`, `encode_dp_link_config_req`, `encode_or_get_info_req`, `encode_scanline_req`, `encode_specific_get_type`, `encode_system_get_active`, `encode_system_get_supported`, `encode_vblank_req`
 - KMD sites (46):
 
-  - `kernel-wddm/src/gsp_session/ampere.rs:1989` [import]: `use nv_win_core::gpu::display::head_readback as hr;`
-  - `kernel-wddm/src/gsp_session/ampere.rs:1997` [call] `SystemGetActiveReq`: `let req = hr::SystemGetActiveReq {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2014` [call] `encode_system_get_active`: `if let Some(n) = hr::encode_system_get_active(&req, &mut buf) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2019` [call] `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2024` [call] `decode_system_get_active_reply`: `if let Some(rep) = hr::decode_system_get_active_reply(&buf[..n]) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2052` [call] `OrGetInfoReq`: `let oreq = hr::OrGetInfoReq {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2056` [call] `encode_or_get_info_req`: `if let Some(n) = hr::encode_or_get_info_req(&oreq, &mut ob) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2061` [call] `NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO`: `hr::NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2065` [call] `decode_or_get_info_reply`: `if let Some(rep) = hr::decode_or_get_info_reply(&ob[..n]) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2082` [call] `DpLinkConfigReq`: `let lreq = hr::DpLinkConfigReq {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2086` [call] `encode_dp_link_config_req`: `if let Some(n) = hr::encode_dp_link_config_req(&lreq, &mut lb) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2091` [call] `NV0073_CTRL_CMD_DP_GET_LINK_CONFIG`: `hr::NV0073_CTRL_CMD_DP_GET_LINK_CONFIG,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2095` [call] `decode_dp_link_config_reply`: `if let Some(rep) = hr::decode_dp_link_config_reply(&lb[..n]) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2104` [call] `encode_scanline_req`: `if let Some(n) = hr::encode_scanline_req(0, head, &mut sb) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2109` [call] `NV0073_CTRL_CMD_SYSTEM_GET_SCANLINE`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_SCANLINE,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2113` [call] `decode_scanline_reply`: `if let Some(rep) = hr::decode_scanline_reply(&sb[..n]) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2119` [call] `encode_vblank_req`: `if let Some(n) = hr::encode_vblank_req(0, head, &mut vbuf) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2124` [call] `NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_COUNTER`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_COUNTER,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2128` [call] `decode_vblank_reply`: `if let Some(v) = hr::decode_vblank_reply(&vbuf[..n]) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2149` [import]: `use nv_win_core::gpu::display::head_readback as hr;`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2153` [call] `encode_system_get_supported`: `if let Some(n) = hr::encode_system_get_supported(0, &mut sup) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2158` [call] `NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2162` [call] `decode_system_get_supported_reply`: `let (m, ddc) = hr::decode_system_get_supported_reply(&sup[..n])`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2181` [call] `CONNECT_STATE_FLAGS_CACHED_NO_DDC`: `hr::encode_connect_state(0, hr::CONNECT_STATE_FLAGS_CACHED_NO_DDC, mask, &mut hot)`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2181` [call] `encode_connect_state`: `hr::encode_connect_state(0, hr::CONNECT_STATE_FLAGS_CACHED_NO_DDC, mask, &mut hot)`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2187` [call] `NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2191` [call] `decode_connect_state_reply`: `let (m, retry) = hr::decode_connect_state_reply(&hot[..n])`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2226` [import]: `use nv_win_core::gpu::display::head_readback as hr;`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2230` [call] `encode_specific_get_type`: `if let Some(n) = hr::encode_specific_get_type(0, display_id, &mut kind) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2235` [call] `NV0073_CTRL_CMD_SPECIFIC_GET_TYPE`: `hr::NV0073_CTRL_CMD_SPECIFIC_GET_TYPE,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2239` [call] `decode_specific_get_type_reply`: `let ty = hr::decode_specific_get_type_reply(&kind[..n]).unwrap_or(0);`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2246` [call] `OrGetInfoReq`: `let oreq = hr::OrGetInfoReq {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2250` [call] `encode_or_get_info_req`: `if let Some(n) = hr::encode_or_get_info_req(&oreq, &mut ob) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2255` [call] `NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO`: `hr::NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2258` [call] `decode_or_get_info_reply`: `Ok(status) => match hr::decode_or_get_info_reply(&ob[..n]) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2283` [call] `DfpGetInfoReq`: `let dreq = hr::DfpGetInfoReq {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2287` [call] `encode_dfp_get_info_req`: `if let Some(n) = hr::encode_dfp_get_info_req(&dreq, &mut dfp) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2292` [call] `NV0073_CTRL_CMD_DFP_GET_INFO`: `hr::NV0073_CTRL_CMD_DFP_GET_INFO,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2295` [call] `decode_dfp_get_info_reply`: `Ok(status) => match hr::decode_dfp_get_info_reply(&dfp[..n]) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2409` [import]: `use nv_win_core::gpu::display::head_readback as hr;`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2412` [call] `SYSTEM_GET_ACTIVE_SIZE`: `let mut ga = [0u8; hr::SYSTEM_GET_ACTIVE_SIZE];`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2413` [call] `SystemGetActiveReq`: `let req = hr::SystemGetActiveReq {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2418` [call] `encode_system_get_active`: `let encoded = hr::encode_system_get_active(&req, &mut ga);`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2419` [call] `SYSTEM_GET_ACTIVE_SIZE`: `let r = if encoded == Some(hr::SYSTEM_GET_ACTIVE_SIZE) {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2424` [call] `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2686` [reference] `CONNECT_STATE_FLAGS_CACHED_NO_DDC`: `&nv_win_core::gpu::display::head_readback::CONNECT_STATE_FLAGS_CACHED_NO_DDC`
+  - `kernel-wddm/src/gsp_session/ampere.rs:1990` [import]: `use nv_win_core::gpu::display::head_readback as hr;`
+  - `kernel-wddm/src/gsp_session/ampere.rs:1998` [call] `SystemGetActiveReq`: `let req = hr::SystemGetActiveReq {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2015` [call] `encode_system_get_active`: `if let Some(n) = hr::encode_system_get_active(&req, &mut buf) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2020` [call] `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2025` [call] `decode_system_get_active_reply`: `if let Some(rep) = hr::decode_system_get_active_reply(&buf[..n]) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2053` [call] `OrGetInfoReq`: `let oreq = hr::OrGetInfoReq {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2057` [call] `encode_or_get_info_req`: `if let Some(n) = hr::encode_or_get_info_req(&oreq, &mut ob) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2062` [call] `NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO`: `hr::NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2066` [call] `decode_or_get_info_reply`: `if let Some(rep) = hr::decode_or_get_info_reply(&ob[..n]) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2083` [call] `DpLinkConfigReq`: `let lreq = hr::DpLinkConfigReq {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2087` [call] `encode_dp_link_config_req`: `if let Some(n) = hr::encode_dp_link_config_req(&lreq, &mut lb) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2092` [call] `NV0073_CTRL_CMD_DP_GET_LINK_CONFIG`: `hr::NV0073_CTRL_CMD_DP_GET_LINK_CONFIG,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2096` [call] `decode_dp_link_config_reply`: `if let Some(rep) = hr::decode_dp_link_config_reply(&lb[..n]) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2105` [call] `encode_scanline_req`: `if let Some(n) = hr::encode_scanline_req(0, head, &mut sb) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2110` [call] `NV0073_CTRL_CMD_SYSTEM_GET_SCANLINE`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_SCANLINE,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2114` [call] `decode_scanline_reply`: `if let Some(rep) = hr::decode_scanline_reply(&sb[..n]) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2120` [call] `encode_vblank_req`: `if let Some(n) = hr::encode_vblank_req(0, head, &mut vbuf) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2125` [call] `NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_COUNTER`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_COUNTER,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2129` [call] `decode_vblank_reply`: `if let Some(v) = hr::decode_vblank_reply(&vbuf[..n]) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2150` [import]: `use nv_win_core::gpu::display::head_readback as hr;`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2154` [call] `encode_system_get_supported`: `if let Some(n) = hr::encode_system_get_supported(0, &mut sup) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2159` [call] `NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2163` [call] `decode_system_get_supported_reply`: `let (m, ddc) = hr::decode_system_get_supported_reply(&sup[..n])`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2182` [call] `CONNECT_STATE_FLAGS_CACHED_NO_DDC`: `hr::encode_connect_state(0, hr::CONNECT_STATE_FLAGS_CACHED_NO_DDC, mask, &mut hot)`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2182` [call] `encode_connect_state`: `hr::encode_connect_state(0, hr::CONNECT_STATE_FLAGS_CACHED_NO_DDC, mask, &mut hot)`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2188` [call] `NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2192` [call] `decode_connect_state_reply`: `let (m, retry) = hr::decode_connect_state_reply(&hot[..n])`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2227` [import]: `use nv_win_core::gpu::display::head_readback as hr;`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2231` [call] `encode_specific_get_type`: `if let Some(n) = hr::encode_specific_get_type(0, display_id, &mut kind) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2236` [call] `NV0073_CTRL_CMD_SPECIFIC_GET_TYPE`: `hr::NV0073_CTRL_CMD_SPECIFIC_GET_TYPE,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2240` [call] `decode_specific_get_type_reply`: `let ty = hr::decode_specific_get_type_reply(&kind[..n]).unwrap_or(0);`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2247` [call] `OrGetInfoReq`: `let oreq = hr::OrGetInfoReq {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2251` [call] `encode_or_get_info_req`: `if let Some(n) = hr::encode_or_get_info_req(&oreq, &mut ob) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2256` [call] `NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO`: `hr::NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2259` [call] `decode_or_get_info_reply`: `Ok(status) => match hr::decode_or_get_info_reply(&ob[..n]) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2297` [call] `DfpGetInfoReq`: `let dreq = hr::DfpGetInfoReq {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2301` [call] `encode_dfp_get_info_req`: `if let Some(n) = hr::encode_dfp_get_info_req(&dreq, &mut dfp) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2306` [call] `NV0073_CTRL_CMD_DFP_GET_INFO`: `hr::NV0073_CTRL_CMD_DFP_GET_INFO,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2309` [call] `decode_dfp_get_info_reply`: `Ok(status) => match hr::decode_dfp_get_info_reply(&dfp[..n]) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2492` [import]: `use nv_win_core::gpu::display::head_readback as hr;`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2495` [call] `SYSTEM_GET_ACTIVE_SIZE`: `let mut ga = [0u8; hr::SYSTEM_GET_ACTIVE_SIZE];`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2496` [call] `SystemGetActiveReq`: `let req = hr::SystemGetActiveReq {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2501` [call] `encode_system_get_active`: `let encoded = hr::encode_system_get_active(&req, &mut ga);`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2502` [call] `SYSTEM_GET_ACTIVE_SIZE`: `let r = if encoded == Some(hr::SYSTEM_GET_ACTIVE_SIZE) {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2507` [call] `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE`: `hr::NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2769` [reference] `CONNECT_STATE_FLAGS_CACHED_NO_DDC`: `&nv_win_core::gpu::display::head_readback::CONNECT_STATE_FLAGS_CACHED_NO_DDC`
 
 ## `hw_gate` — WIRED
 
@@ -390,34 +390,34 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:92` [reference] `DenyReason`: `GateDecision::Deny(DenyReason::CounterSaturated) => (1, 4),`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:92` [reference] `GateDecision`: `GateDecision::Deny(DenyReason::CounterSaturated) => (1, 4),`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:100` [reference] `evaluate_gate`: `let result = evaluate_gate(&self.gate_inputs());`
-  - `kernel-wddm/src/gsp_session/ampere.rs:23` [import] `Gate5Inputs`: `use nv_win_core::hw_gate::{`
-  - `kernel-wddm/src/gsp_session/ampere.rs:23` [import] `Gate5Stage`: `use nv_win_core::hw_gate::{`
-  - `kernel-wddm/src/gsp_session/ampere.rs:23` [import] `GateDecision`: `use nv_win_core::hw_gate::{`
-  - `kernel-wddm/src/gsp_session/ampere.rs:23` [import] `GateInputs`: `use nv_win_core::hw_gate::{`
-  - `kernel-wddm/src/gsp_session/ampere.rs:23` [import] `evaluate_gate`: `use nv_win_core::hw_gate::{`
-  - `kernel-wddm/src/gsp_session/ampere.rs:23` [import] `evaluate_gate5`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/gsp_session/ampere.rs:25` [import] `Gate5Inputs`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/gsp_session/ampere.rs:25` [import] `Gate5Stage`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/gsp_session/ampere.rs:25` [import] `GateDecision`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/gsp_session/ampere.rs:25` [import] `GateInputs`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/gsp_session/ampere.rs:25` [import] `evaluate_gate`: `use nv_win_core::hw_gate::{`
+  - `kernel-wddm/src/gsp_session/ampere.rs:25` [import] `evaluate_gate5`: `use nv_win_core::hw_gate::{`
   - `kernel-wddm/src/gsp_session/ampere.rs:91` [reference] `GateDecision`: `permit: GateDecision,`
   - `kernel-wddm/src/gsp_session/ampere.rs:101` [reference] `GateDecision`: `decision: GateDecision,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:108` [call] `DenyReason`: `decision: GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder),`
-  - `kernel-wddm/src/gsp_session/ampere.rs:108` [reference] `GateDecision`: `decision: GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder),`
-  - `kernel-wddm/src/gsp_session/ampere.rs:110` [reference] `Gate5Stage`: `Gate5Selector::RmOnly => HwGate5Stage::RmOnly,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:111` [reference] `Gate5Stage`: `Gate5Selector::FullModeset => HwGate5Stage::FullModeset,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:117` [reference] `Gate5Inputs`: `decision: evaluate_gate5(&Gate5Inputs {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:117` [reference] `evaluate_gate5`: `decision: evaluate_gate5(&Gate5Inputs {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:144` [reference] `GateDecision`: `fn hw_gate_decision(gate: u8) -> GateDecision {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:145` [reference] `GateInputs`: `evaluate_gate(&GateInputs {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:145` [reference] `evaluate_gate`: `evaluate_gate(&GateInputs {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:163` [reference] `GateDecision`: `GateDecision::Allow => true,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:164` [reference] `GateDecision`: `GateDecision::Deny(_) => {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2506` [reference] `GateDecision`: `GateDecision::Allow => 0,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2507` [call] `DenyReason`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::NoOptIn) => 1,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2507` [reference] `GateDecision`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::NoOptIn) => 1,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2508` [call] `DenyReason`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::NeedAckCrash) => 2,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2508` [reference] `GateDecision`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::NeedAckCrash) => 2,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2509` [call] `DenyReason`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder) => 3,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2509` [reference] `GateDecision`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder) => 3,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2510` [call] `DenyReason`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::CounterSaturated) => 4,`
-  - `kernel-wddm/src/gsp_session/ampere.rs:2510` [reference] `GateDecision`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::CounterSaturated) => 4,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:109` [call] `DenyReason`: `decision: GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder),`
+  - `kernel-wddm/src/gsp_session/ampere.rs:109` [reference] `GateDecision`: `decision: GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder),`
+  - `kernel-wddm/src/gsp_session/ampere.rs:112` [reference] `Gate5Stage`: `Gate5Selector::RmOnly => HwGate5Stage::RmOnly,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:113` [reference] `Gate5Stage`: `Gate5Selector::FullModeset => HwGate5Stage::FullModeset,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:119` [reference] `Gate5Inputs`: `decision: evaluate_gate5(&Gate5Inputs {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:119` [reference] `evaluate_gate5`: `decision: evaluate_gate5(&Gate5Inputs {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:145` [reference] `GateDecision`: `fn hw_gate_decision(gate: u8) -> GateDecision {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:146` [reference] `GateInputs`: `evaluate_gate(&GateInputs {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:146` [reference] `evaluate_gate`: `evaluate_gate(&GateInputs {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:164` [reference] `GateDecision`: `GateDecision::Allow => true,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:165` [reference] `GateDecision`: `GateDecision::Deny(_) => {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2589` [reference] `GateDecision`: `GateDecision::Allow => 0,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2590` [call] `DenyReason`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::NoOptIn) => 1,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2590` [reference] `GateDecision`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::NoOptIn) => 1,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2591` [call] `DenyReason`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::NeedAckCrash) => 2,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2591` [reference] `GateDecision`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::NeedAckCrash) => 2,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2592` [call] `DenyReason`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder) => 3,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2592` [reference] `GateDecision`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder) => 3,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2593` [call] `DenyReason`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::CounterSaturated) => 4,`
+  - `kernel-wddm/src/gsp_session/ampere.rs:2593` [reference] `GateDecision`: `GateDecision::Deny(nv_win_core::hw_gate::DenyReason::CounterSaturated) => 4,`
 
 ## `hw_queue_model` — UNWIRED
 
@@ -447,7 +447,7 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 - Referenced symbols: `DisplayTiming`
 - KMD sites (1):
 
-  - `kernel-wddm/src/dxgk.rs:6843` [reference] `DisplayTiming`: `let timing = nv_win_core::gpu::display::mpo_model::DisplayTiming {`
+  - `kernel-wddm/src/dxgk.rs:6898` [reference] `DisplayTiming`: `let timing = nv_win_core::gpu::display::mpo_model::DisplayTiming {`
 
 ## `mst_topology_model` — PARTIAL
 
@@ -474,9 +474,9 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 - Referenced symbols: `policy_for`
 - KMD sites (3):
 
-  - `kernel-wddm/src/dxgk.rs:3706` [call] `policy_for`: `nv_win_core::gpu::nvml_policy_model::policy_for(arch)`
-  - `kernel-wddm/src/dxgk.rs:3772` [call] `policy_for`: `let policy = nv_win_core::gpu::nvml_policy_model::policy_for(arch);`
-  - `kernel-wddm/src/dxgk.rs:3815` [call] `policy_for`: `let policy_caps = nv_win_core::gpu::nvml_policy_model::policy_for(arch_caps);`
+  - `kernel-wddm/src/dxgk.rs:3726` [call] `policy_for`: `nv_win_core::gpu::nvml_policy_model::policy_for(arch)`
+  - `kernel-wddm/src/dxgk.rs:3792` [call] `policy_for`: `let policy = nv_win_core::gpu::nvml_policy_model::policy_for(arch);`
+  - `kernel-wddm/src/dxgk.rs:3835` [call] `policy_for`: `let policy_caps = nv_win_core::gpu::nvml_policy_model::policy_for(arch_caps);`
 
 ## `panel_edp_psr_model` — UNWIRED
 
@@ -538,7 +538,7 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 - Referenced symbols: `InterruptKind`, `PresentError`, `Presenter`, `commit_ready`, `query_hw_caps`
 - KMD sites (17):
 
-  - `kernel-wddm/src/dxgk.rs:7168` [call] `query_hw_caps`: `let caps = nv_win_core::gpu::display::present_model::query_hw_caps();`
+  - `kernel-wddm/src/dxgk.rs:7223` [call] `query_hw_caps`: `let caps = nv_win_core::gpu::display::present_model::query_hw_caps();`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `InterruptKind`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `PresentError`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:1` [import] `Presenter`: `//! Present/flip/VSYNC/interrupt/power model gate (P-Spark-12).`
@@ -601,9 +601,9 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
   - `kernel-wddm/src/dxgk.rs:2410` [call] `StopPhase`: `nv_win_core::gpu::stop_budget_model::StopPhase::GspStop,`
   - `kernel-wddm/src/dxgk.rs:2418` [call] `StopPhase`: `nv_win_core::gpu::stop_budget_model::StopPhase::Cleanup,`
   - `kernel-wddm/src/dxgk.rs:2425` [call] `StopPhase`: `nv_win_core::gpu::stop_budget_model::StopPhase::Cleanup,`
-  - `kernel-wddm/src/dxgk.rs:5035` [call] `timeout_100ns_from_ms`: `let timeout_100ns = nv_win_core::gpu::stop_budget_model::timeout_100ns_from_ms(`
-  - `kernel-wddm/src/dxgk.rs:5036` [reference] `POLLER_JOIN_TIMEOUT_MS`: `nv_win_core::gpu::stop_budget_model::POLLER_JOIN_TIMEOUT_MS,`
-  - `kernel-wddm/src/dxgk.rs:5040` [call] `join_timed_out`: `if nv_win_core::gpu::stop_budget_model::join_timed_out(st) {`
+  - `kernel-wddm/src/dxgk.rs:5090` [call] `timeout_100ns_from_ms`: `let timeout_100ns = nv_win_core::gpu::stop_budget_model::timeout_100ns_from_ms(`
+  - `kernel-wddm/src/dxgk.rs:5091` [reference] `POLLER_JOIN_TIMEOUT_MS`: `nv_win_core::gpu::stop_budget_model::POLLER_JOIN_TIMEOUT_MS,`
+  - `kernel-wddm/src/dxgk.rs:5095` [call] `join_timed_out`: `if nv_win_core::gpu::stop_budget_model::join_timed_out(st) {`
   - `kernel-wddm/src/dxgk/stop_trace.rs:10` [import] `STOP_BUDGET_MS`: `use nv_win_core::gpu::stop_budget_model::{StopBudget, StopDecision, StopPhase, STOP_BUDGET_MS};`
   - `kernel-wddm/src/dxgk/stop_trace.rs:10` [import] `StopBudget`: `use nv_win_core::gpu::stop_budget_model::{StopBudget, StopDecision, StopPhase, STOP_BUDGET_MS};`
   - `kernel-wddm/src/dxgk/stop_trace.rs:10` [import] `StopDecision`: `use nv_win_core::gpu::stop_budget_model::{StopBudget, StopDecision, StopPhase, STOP_BUDGET_MS};`
@@ -628,12 +628,12 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 - Referenced symbols: `encode_node_metadata_payload`, `lookup_ampere_node`
 - KMD sites (6):
 
-  - `kernel-wddm/src/dxgk.rs:3347` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(arg.node_ordinal as u16).is_some();`
-  - `kernel-wddm/src/dxgk.rs:5444` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(arg.node_ordinal as u16).is_some();`
-  - `kernel-wddm/src/dxgk.rs:5858` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();`
-  - `kernel-wddm/src/dxgk.rs:6148` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();`
-  - `kernel-wddm/src/dxgk.rs:7294` [call] `lookup_ampere_node`: `let st = match nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16) {`
-  - `kernel-wddm/src/dxgk.rs:7296` [call] `encode_node_metadata_payload`: `match nv_win_core::gpu::submit_model::encode_node_metadata_payload(meta, out) {`
+  - `kernel-wddm/src/dxgk.rs:3367` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(arg.node_ordinal as u16).is_some();`
+  - `kernel-wddm/src/dxgk.rs:5499` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(arg.node_ordinal as u16).is_some();`
+  - `kernel-wddm/src/dxgk.rs:5913` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();`
+  - `kernel-wddm/src/dxgk.rs:6203` [call] `lookup_ampere_node`: `nv_win_core::gpu::submit_model::lookup_ampere_node(node_ord as u16).is_some();`
+  - `kernel-wddm/src/dxgk.rs:7349` [call] `lookup_ampere_node`: `let st = match nv_win_core::gpu::submit_model::lookup_ampere_node(node_ordinal as u16) {`
+  - `kernel-wddm/src/dxgk.rs:7351` [call] `encode_node_metadata_payload`: `match nv_win_core::gpu::submit_model::encode_node_metadata_payload(meta, out) {`
 
 ## `sync_timeline` — UNWIRED
 
@@ -649,9 +649,9 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 - Referenced symbols: `GpuTelemetrySnapshot`, `to_adapter_perfdata`
 - KMD sites (3):
 
-  - `kernel-wddm/src/dxgk.rs:3774` [reference] `GpuTelemetrySnapshot`: `let snapshot = nv_win_core::gpu::telemetry::GpuTelemetrySnapshot {`
-  - `kernel-wddm/src/dxgk.rs:3779` [call] `GpuTelemetrySnapshot`: `..nv_win_core::gpu::telemetry::GpuTelemetrySnapshot::default()`
-  - `kernel-wddm/src/dxgk.rs:3781` [call] `to_adapter_perfdata`: `let perf = nv_win_core::gpu::telemetry::to_adapter_perfdata(&snapshot);`
+  - `kernel-wddm/src/dxgk.rs:3794` [reference] `GpuTelemetrySnapshot`: `let snapshot = nv_win_core::gpu::telemetry::GpuTelemetrySnapshot {`
+  - `kernel-wddm/src/dxgk.rs:3799` [call] `GpuTelemetrySnapshot`: `..nv_win_core::gpu::telemetry::GpuTelemetrySnapshot::default()`
+  - `kernel-wddm/src/dxgk.rs:3801` [call] `to_adapter_perfdata`: `let perf = nv_win_core::gpu::telemetry::to_adapter_perfdata(&snapshot);`
 
 ## `vblank_notify_model` — UNWIRED
 
@@ -698,5 +698,5 @@ Totals: 52 models — WIRED 2, PARTIAL 17, UNWIRED 33.
 - Referenced symbols: `alignment_for_size`, `visible_invisible_sizes`
 - KMD sites (2):
 
-  - `kernel-wddm/src/dxgk.rs:3555` [call] `visible_invisible_sizes`: `nv_win_core::gpu::vram_vaspace_model::visible_invisible_sizes(`
-  - `kernel-wddm/src/dxgk.rs:4177` [call] `alignment_for_size`: `let align = nv_win_core::gpu::vram_vaspace_model::alignment_for_size(alloc_size);`
+  - `kernel-wddm/src/dxgk.rs:3575` [call] `visible_invisible_sizes`: `nv_win_core::gpu::vram_vaspace_model::visible_invisible_sizes(`
+  - `kernel-wddm/src/dxgk.rs:4198` [call] `alignment_for_size`: `let align = nv_win_core::gpu::vram_vaspace_model::alignment_for_size(alloc_size);`

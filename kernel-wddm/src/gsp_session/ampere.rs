@@ -12,6 +12,7 @@
 use super::*;
 use crate::firmware::load_driver_store_named;
 use crate::ga10x_frts::{boot_err_code, stage_fwsec};
+use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
 use nv_win_core::gpu::ga10x_boot::{bootstrap, BootPlan, StagedUcode};
 use nv_win_core::gpu::ga10x_falcon_ctl::{self as fctl, GSP as FGSP};
 use nv_win_core::gpu::ga10x_gfw::{gfw_boot_complete, wpr2_up};
@@ -19,13 +20,12 @@ use nv_win_core::gpu::ga10x_wpr_meta::{
     self as wm, clamp_heap_to_prescrubbed, compute_layout, fw_heap_size, fw_heap_size_r570,
     read_hw_fb_inputs, LayoutInputs, WprMetaV1,
 };
-use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
+use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
+use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 use nv_win_core::hw_gate::{
     evaluate_gate, evaluate_gate5, Gate5Inputs, Gate5Stage as HwGate5Stage, GateDecision,
     GateInputs,
 };
-use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
-use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
 
 const FN_GET_GSP_STATIC_INFO: u32 = 65;
 const FN_UNLOADING_GUEST_DRIVER: u32 = 47;
@@ -104,9 +104,11 @@ struct G5MutationPermit {
 impl G5MutationPermit {
     fn consult(stage: Gate5Selector) -> Self {
         let requested_stage = match stage {
-            Gate5Selector::Disabled => return Self {
-                decision: GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder),
-            },
+            Gate5Selector::Disabled => {
+                return Self {
+                    decision: GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder),
+                }
+            }
             Gate5Selector::RmOnly => HwGate5Stage::RmOnly,
             Gate5Selector::FullModeset => HwGate5Stage::FullModeset,
         };
@@ -125,7 +127,6 @@ impl G5MutationPermit {
             }),
         }
     }
-
 }
 
 /// Exact-token G5 selector dispatch. This has no executor by design: every
@@ -2273,6 +2274,19 @@ impl GspRuntimeSession {
                             u64::from(rep.index),
                             u64::from(rep.dcb_index),
                         );
+                        if status == 0
+                            && rep.or_type
+                                == nv_win_abi::rm_display_ctrl::NV0073_CTRL_SPECIFIC_OR_TYPE_SOR
+                            && rep.protocol
+                                == nv_win_abi::rm_display_ctrl::NV0073_CTRL_SPECIFIC_OR_PROTOCOL_DP_A
+                        {
+                            self.ampere_evo_dp_caps_readback(
+                                bar0,
+                                client,
+                                display_id,
+                                rep.index,
+                            );
+                        }
                     }
                     None => klog::record(b"EvoOr", id_tag, u64::from(status), 0, 0),
                 },
@@ -2304,6 +2318,75 @@ impl GspRuntimeSession {
                 },
                 Err(err) => klog::record(b"EvoDfp", id_tag, u64::from(err.0), 0, 0),
             }
+        }
+    }
+
+    /// Read-only DP source capability query. The SOR index comes only from the successful
+    /// `SPECIFIC_OR_GET_INFO` result above; do not infer it from connector order or a fixed value.
+    #[inline(never)]
+    fn ampere_evo_dp_caps_readback(
+        &mut self,
+        bar0: &mut MappedBar0,
+        client: u32,
+        display_id: u32,
+        sor_index: u32,
+    ) {
+        use nv_win_abi::rm_display_ctrl::{DpGetCaps, NV0073_CTRL_CMD_DP_GET_CAPS};
+        use nv_win_abi::Wire;
+
+        let mut wire = [0u8; DpGetCaps::SIZE];
+        let req = DpGetCaps {
+            subdevice: 0,
+            sor_index,
+            max_link_rate: 0,
+            dp_versions: 0,
+            uhbr_supported: 0,
+            multistream: false,
+            sc_enabled: false,
+            high_watermarks: false,
+            pc2_disabled: false,
+            single_head_mst: false,
+            fec_supported: false,
+            train_phy_repeater: false,
+            override_link_bw: false,
+            use_rg_flush: false,
+            support_downspread: false,
+            avoid_hbr3: false,
+            polling_dp_mst: false,
+            dp_tunneling_bug_war: false,
+            internal_dp_tunneling: false,
+            dsc: nv_win_abi::rm_display_ctrl::DscCaps {
+                supported: false,
+                format_mask: 0,
+                line_buf_kb: 0,
+                rate_buf_kb: 0,
+                bpp_precision: 0,
+                max_slices: 0,
+                line_buf_depth: 0,
+            },
+        };
+        if req.encode(&mut wire).is_err() {
+            klog::record(b"EvoDpc", u64::from(display_id), u64::MAX, 0, 0);
+            return;
+        }
+        match self.ampere_rm_ctrl_r570(
+            bar0,
+            client,
+            0x0073_0000,
+            NV0073_CTRL_CMD_DP_GET_CAPS,
+            &mut wire,
+        ) {
+            Ok(status) => match DpGetCaps::decode(&wire) {
+                Ok(rep) if status == 0 => klog::record(
+                    b"EvoDpc",
+                    u64::from(display_id),
+                    u64::from(status),
+                    (u64::from(rep.max_link_rate) << 32) | u64::from(rep.dp_versions),
+                    (u64::from(rep.uhbr_supported) << 32) | u64::from(rep.fec_supported),
+                ),
+                _ => klog::record(b"EvoDpc", u64::from(display_id), u64::from(status), 0, 0),
+            },
+            Err(err) => klog::record(b"EvoDpc", u64::from(display_id), u64::from(err.0), 0, 0),
         }
     }
 

@@ -9,6 +9,7 @@ program links, write display instance-memory registers, or submit display-engine
 | Control ID | Open header name | Gate-1 verdict |
 | --- | --- | --- |
 | `0x20800a01` | `NV2080_CTRL_CMD_INTERNAL_DISPLAY_GET_STATIC_INFO` (`ctrl2080internal.h`) | Read-only query |
+| `0x20800a5c` | `NV2080_CTRL_CMD_INTERNAL_INTR_GET_KERNEL_TABLE` (`ctrl2080internal.h:1480`) | Read-only query; zeroed 2128 B request, firmware fills the vector table (G5-4d probe; refusal `0x56`/`0x1b` is a clean non-fatal outcome, never retried) |
 | `0x00800292` | `NV0080_CTRL_CMD_GPU_GET_CLASSLIST_V2` (`ctrl0080gpu.h`) | Read-only query |
 | `0x50700709` | `NV5070_CTRL_CMD_SYSTEM_GET_CAPS_V2` (`ctrl5070.h`) | Read-only query |
 | `0x73010c` | `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE` (`ctrl0073system.h`) | Read-only query; 20-byte request |

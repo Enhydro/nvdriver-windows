@@ -287,6 +287,56 @@ source: the latch proof (`hardware_vblank_proven` notifier rule)
 still applies unchanged, since firmware delivery says nothing
 about which update latched. **[D]**
 
+## 9. Gate-1 vector-table probe (G5-4d; learns the OQ-2 vector safely)
+
+**[D]** Placement: `ampere_display_probe` (`gsp_session/ampere.rs`),
+PASSIVE_LEVEL, immediately after the internal client/subdevice
+handles exist (`ic, isub`), before any EN programming. It follows
+the existing read-only call shape exactly:
+
+```text
+buf = POOL 2128 B, zero-filled directly  // request has no inputs (`encode_probe_request` models the wire bytes for tests); NEVER materialize a 2128 B array on the stack
+status = ampere_rm_ctrl_r570(bar0, ic, isub, 0x2080_0a5c, buf)
+outcome = intr_table_probe::resolve_probe(status, buf)
+klog::record(b"KdIntTbl", status, table_len_or_0, 0, 0)
+match outcome {
+    Resolved { vector, leaf_reg, leaf_bit, .. } => {
+        stash (vector, leaf_reg, leaf_bit) in ctx for §2/§4
+        klog::record(b"KdIntVec", vector, leaf_reg, leaf_bit, 0)
+    }
+    Refused { status }        => klog::record(b"KdIntVec", status, u64::MAX, 0, 0) // clean, done
+    NoDisplayGrant { .. }     => klog::record(b"KdIntVec", 0x1BAD, table_len, 0, 0) // clean, done
+    UnexpectedStatus { .. }   => klog::record(b"KdIntVec", status, 0x1BAD, 0, 0)    // investigate, no retry
+    BadReply                  => klog::record(b"KdIntVec", 0x2BAD, 0, 0, 0)         // investigate, no retry
+}
+```
+
+Rules: (1) The 2128-byte buffer is pool-allocated (or a reused
+probe buffer), never a stack array — one frame may not hold 2 KiB
+under the 1024 B guidance. `resolve_probe` walks the reply bytes in
+place (no `KernelTableParams` decode copy), so the pool buffer is
+the only 2 KiB object. (2) Exactly one attempt per
+StartDevice; refusals and unexpected statuses are terminal for
+the boot (no retry loop — a refused INTERNAL control stays
+refused, and hammering GSP-RM from gate 1 is indistinguishable
+from a hang). (3) Every outcome leaves the driver fully working
+without display interrupts (honest stall per §4/§5); `Resolved`
+additionally arms §2's leaf-pending check and §4's EN path.
+(4) Gate-1 audit: `0x20800a5c` is absent from
+`MUTATING_IDS`, so `tools/audit_gate1_rm_controls.py` passes with
+the probe placed as above; the control is recorded with its
+READ-ONLY verdict + `ctrl2080internal.h:1480` citation in
+`docs/GATE1_RM_CONTROL_AUDIT.md` (hand table, not generated). The
+audit's instance-memory guard check recognizes both the literal
+`gate >= 2` spelling and the current `action_for_gate` dispatch
+(gates 2/3/4) plus mutation permit (G5-4d; the dispatch form
+landed in `1c87420` without an audit update, so the audit was
+red on main for that reason alone).
+(5) The e2e rehearsal (`first_modeset_model`) now drives the
+flip latch through `hardware_vblank_proven` with the window
+notifier record (G5-7c Y4: the old `hardware_vblank_latched`
+call echoed the programmed address as its own proof). **[D]**
+
 ## Open questions (wiring-level; hardware OQs live in `docs/VBLANK_HW_PATH.md`)
 
 - OQ-W1 (CRTC notify-arm layout): UNVERIFIED. Pin
@@ -307,8 +357,12 @@ decode/ack/ring (`irq_demux_model` tests + `fuzz_irq_...`
 including OQ-2 table/leaf oracles), ownership/router
 fail-closed, notify chain gates + proven latch
 (`vblank_notify_model` tests + extended `fuzz_vblank_notify`
-with notifier-word ops and frozen-on-error assertions). The KMD
-lead's post-wiring proof is mechanical: `python3
-tools/audit_synthetic_events.py --strict` must report the new
-site `hardware_sourced` with types `[3]` and zero new
-violations; any other verdict fails the wiring, not the audit.
+with notifier-word ops and frozen-on-error assertions), and the
+G5-4d gate-1 probe (`rm_intr_table` gcc-grounded wire tests +
+`fuzz_wire` entries; `intr_table_probe` status table, refusal
+never-decodes, resolved/no-grant/bad-reply, in-place vs
+converted differential). The KMD lead's post-wiring proof is
+mechanical: `python3 tools/audit_synthetic_events.py --strict`
+must report the new site `hardware_sourced` with types `[3]`
+and zero new violations; any other verdict fails the wiring,
+not the audit.

@@ -62,6 +62,35 @@ def normalize_id(text: str) -> int:
     return int(text.replace("_", ""), 16)
 
 
+def instance_memory_guarded(display_probe_body: str) -> bool:
+    """True when instance-memory setup is reachable only at gate >= 2.
+
+    Two accepted spellings: the original literal `if gate >= 2` guard,
+    and the current dispatch form, where `action_for_gate` maps gates
+    2/3/4 to `AllocateChannels`/`NopKick`/`LegacyBareUpdate`
+    (`evo_gate_model.rs`) and the call additionally requires the
+    deny-by-default `mutation_allowed` permit — equivalent or
+    stronger, never weaker.
+    """
+    if re.search(
+        r"if\s+gate\s*>=\s*2\s*\{\s*self\.ampere_display_instance_memory_setup\(",
+        display_probe_body,
+        re.S,
+    ):
+        return True
+    return bool(
+        re.search(
+            r"if\s+mutation_allowed\s+&&\s+matches!\(\s*action,\s*"
+            r"EvoGateAction::AllocateChannels\s*\|\s*"
+            r"EvoGateAction::NopKick\s*\|\s*"
+            r"EvoGateAction::LegacyBareUpdate\s*\)\s*\{"
+            r"\s*self\.ampere_display_instance_memory_setup\(",
+            display_probe_body,
+            re.S,
+        )
+    )
+
+
 def main() -> int:
     source = AMPERE.read_text(encoding="utf-8")
     failures: list[str] = []
@@ -77,11 +106,7 @@ def main() -> int:
                 )
 
     display_probe = function_body(source, "ampere_display_probe")
-    if not re.search(
-        r"if\s+gate\s*>=\s*2\s*\{\s*self\.ampere_display_instance_memory_setup\(",
-        display_probe,
-        re.S,
-    ):
+    if not instance_memory_guarded(display_probe):
         failures.append("display instance-memory setup is not guarded by gate >= 2")
 
     gates = function_body(source, "ampere_evo_gates")

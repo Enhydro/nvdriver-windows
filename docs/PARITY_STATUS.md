@@ -14,10 +14,10 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=115 checked=619 broken=0 |
+| Docs Links | PASS | files=116 checked=627 broken=0 |
 | Klog Tags | PASS | unique=337 sites=433 violations=0 |
 | Generated Docs Freshness | PASS | checked=17 stale=0 |
-| Model-to-KMD Wiring | PASS | models=51 wired=2 partial=17 unwired=32 |
+| Model-to-KMD Wiring | PASS | models=52 wired=2 partial=17 unwired=33 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
@@ -38,7 +38,7 @@ Status: **PASS** — arch_count=11 pci_matched=95
 ## WDDM DDI & Display Coverage
 
 Status: **PASS** — display slots wired=35/35 null=0
-- DDI handlers total=90 by_classification={'trivial_noop': 16, 'not_supported': 3, 'logging_or_partial': 7, 'implemented': 64}
+- DDI handlers total=90 by_classification={'trivial_noop': 16, 'not_supported': 3, 'logging_or_partial': 6, 'implemented': 65}
 - DxgkCbNotifyInterrupt call sites: 1
 - DxgkCbNotifyDpc call sites: 1
 - VSync timer-fallback sites: 0
@@ -69,7 +69,7 @@ Status: **PASS** — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=115 checked=619 broken=0
+Status: **PASS** — files=116 checked=627 broken=0
 
 ## Klog Tags
 
@@ -86,7 +86,7 @@ Status: **PASS** — checked=17 stale=0
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** — models=51 wired=2 partial=17 unwired=32
+Status: **PASS** — models=52 wired=2 partial=17 unwired=33
 - child_model: PARTIAL coverage=25% call_sites=8
 - color_cursor_model: PARTIAL coverage=8% call_sites=9
 - dp_link_model: PARTIAL coverage=3% call_sites=3

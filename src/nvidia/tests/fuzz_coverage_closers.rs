@@ -4216,3 +4216,143 @@ fn fuzz_scanout_iso_join_random_bindings() {
         assert!(vidmm.allocation(alloc_id).is_none());
     }
 }
+
+#[test]
+fn fuzz_intr_table_probe_status_and_replies() {
+    use nv_win_abi::rm_intr_table::{
+        encode_probe_request, KernelTableEntry as AbiEntry, KernelTableParams, MAX_TABLE_ENTRIES,
+        PARAMS_SIZE,
+    };
+    use nv_win_abi::Wire;
+    use nv_win_core::gpu::intr_table_probe::{
+        classify_status, resolve_probe, ProbeOutcome, StatusClass, NV_ERR_INSUFFICIENT_PERMISSIONS,
+        NV_ERR_INVALID_ARGUMENT, NV_ERR_NOT_SUPPORTED, NV_OK,
+    };
+    use nv_win_core::gpu::irq_demux_model::{MC_ENGINE_IDX_DISP, NV_INTR_VECTOR_INVALID};
+
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let mut log = Vec::new();
+        let mut i = 0;
+        while i < 256 {
+            // Random status: OK, known refusals, unexpected, hostile.
+            let status = match rng.below(8) {
+                0 | 1 => NV_OK,
+                2 => NV_ERR_NOT_SUPPORTED,
+                3 => NV_ERR_INSUFFICIENT_PERMISSIONS,
+                4 => NV_ERR_INVALID_ARGUMENT,
+                5 => rng.u32v(),
+                6 => 0x1,
+                _ => u32::MAX,
+            };
+            // Random reply: hostile lengths, or a structured table.
+            let shape = rng.below(6);
+            let hostile_len = rng.below(PARAMS_SIZE + 64);
+            let buf: Vec<u8> = match shape {
+                0 => rng.buffer(hostile_len),
+                1 => rng.buffer(PARAMS_SIZE),
+                2 => encode_probe_request().to_vec(),
+                _ => {
+                    let len = rng.below(9);
+                    let mut all = [AbiEntry {
+                        engine_idx: 0,
+                        pmc_mask: 0,
+                        vector_stall: 0,
+                        vector_nonstall: 0,
+                    }; MAX_TABLE_ENTRIES];
+                    let mut k = 0;
+                    while k < len {
+                        let engine = [0u16, 2, 2, 9, 181, 169, 200][rng.below(7)];
+                        let vector = match rng.below(4) {
+                            0 => NV_INTR_VECTOR_INVALID,
+                            1 => rng.u32v() % 512,
+                            2 => rng.u32v(),
+                            _ => 0,
+                        };
+                        if let Some(dst) = all.get_mut(k) {
+                            *dst = AbiEntry {
+                                engine_idx: engine,
+                                pmc_mask: rng.u32v(),
+                                vector_stall: vector,
+                                vector_nonstall: rng.u32v(),
+                            };
+                        }
+                        k += 1;
+                    }
+                    let params = KernelTableParams {
+                        table_len: len as u32,
+                        entries: all,
+                        subtree_masks: [rng.next_u64(); 8],
+                        disabled_gin_message: rng.u32v(),
+                    };
+                    let mut out = encode_probe_request();
+                    params.encode(&mut out).unwrap();
+                    // Sometimes corrupt the count or truncate.
+                    if rng.below(4) == 0 {
+                        out[0..4].copy_from_slice(&rng.u32v().to_le_bytes());
+                    }
+                    if rng.below(4) == 0 {
+                        out.to_vec()[..rng.below(PARAMS_SIZE + 1)].to_vec()
+                    } else {
+                        out.to_vec()
+                    }
+                }
+            };
+            let outcome = resolve_probe(status, &buf);
+            // Oracle 1: status class decides the family; nonzero
+            // statuses never resolve and never decode.
+            match classify_status(status) {
+                StatusClass::Ok => {}
+                StatusClass::KnownRefusal => {
+                    assert_eq!(outcome, ProbeOutcome::Refused { status });
+                }
+                StatusClass::Unexpected => {
+                    assert_eq!(outcome, ProbeOutcome::UnexpectedStatus { status });
+                }
+            }
+            // Oracle 2: resolved leaf math identity + grant bounds.
+            if let ProbeOutcome::Resolved {
+                vector,
+                leaf_reg,
+                leaf_bit,
+                table_len,
+            } = outcome
+            {
+                assert_eq!(status, NV_OK);
+                assert_eq!(leaf_reg, vector / 32);
+                assert_eq!(leaf_bit, vector % 32);
+                assert!(leaf_reg < 16);
+                assert!(table_len <= MAX_TABLE_ENTRIES);
+                // The grant must exist in the decoded reply.
+                let params = KernelTableParams::decode(&buf).unwrap();
+                let mut found = false;
+                let mut k = 0;
+                while k < params.valid_entries().len() {
+                    if let Some(e) = params.valid_entries().get(k) {
+                        if e.engine_idx == MC_ENGINE_IDX_DISP && e.vector_stall == vector {
+                            found = true;
+                        }
+                    }
+                    k += 1;
+                }
+                assert!(found, "resolved vector must be granted");
+                log.extend_from_slice(&vector.to_le_bytes());
+            }
+            // Oracle 3: every outcome is total (no panic possible by
+            // construction); log discriminants for replay equality.
+            let disc = match outcome {
+                ProbeOutcome::Resolved { .. } => 1u8,
+                ProbeOutcome::NoDisplayGrant { .. } => 2u8,
+                ProbeOutcome::Refused { .. } => 3u8,
+                ProbeOutcome::UnexpectedStatus { .. } => 4u8,
+                ProbeOutcome::BadReply => 5u8,
+            };
+            log.push(disc);
+            i += 1;
+        }
+        log
+    };
+    let first = run_once(0x1ABE_0001);
+    let second = run_once(0x1ABE_0001);
+    assert_eq!(first, second, "probe fuzz replay must be deterministic");
+}

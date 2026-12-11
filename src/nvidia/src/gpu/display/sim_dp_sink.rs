@@ -18,6 +18,15 @@
 //!   `0x100`/`0x101` link config, `0x102` training pattern,
 //!   `0x103-0x106` lane set, `0x202-0x205` lane/link status,
 //!   `0x206/0x207` adjust request, `0x200` sink count, `0x600` power).
+//! - Post-LT adjustment scripting (P-Spark-21): caps `0x002` bit 5 =
+//!   `POST_LT_ADJ_REQ_SUPPORT` (`dpcd.h:50`), source grant `0x101`
+//!   bit 5 (`dpcd.h:403`), sink request flag `0x204` bit 1
+//!   `POST_LT_ADJ_REQ_IN_PROGRESS` (`dpcd.h:674`). DPLib grants only
+//!   when the sink reports support (`dp_configcaps.cpp:398-402`) and
+//!   its loop (`postLTAdjustment`, `dp_connectorimpl.cpp:6950+`)
+//!   polls the flag, applies changed adjust requests, and clears the
+//!   grant on exit; bounds live in `gate5_rm_sequence_model`
+//!   (`POST_LT_ADJ_REQ_LIMIT`/`_TIMER_MS`).
 //! - Lane-status nibble packing (CR bit 0, EQ bit 1, lock bit 2),
 //!   lane-set byte packing (VS bits 1:0, MAX_SW bit 2, PE bits 4:3,
 //!   MAX_PE bit 5 per `dpcd.h:434-438`), and adjust-request packing
@@ -57,6 +66,21 @@ pub enum SinkProfile {
     /// Behaves clean until `reads` AUX reads have been served, then the
     /// link drops (status clears, link-updated flag set).
     LinkLossAfterReads(u32),
+    /// Trains clean, then (only when the source grants post-LT
+    /// adjustment via `0x101` bit 5 and caps bit 5 is reported)
+    /// presents one uniform-level post-LT adjust request: flag `0x204`
+    /// bit 1 set and adjust bytes carry (`vs`, `pe`) until the source
+    /// programs those levels on all active lanes, then the flag
+    /// clears (P-Spark-21 convergence script).
+    PostLtAdjustOnce { vs: u8, pe: u8 },
+    /// Trains clean, then cycles post-LT VS requests (1, 2, 3, 0, ...)
+    /// forever: each applied level advances the presentation to the
+    /// next, so the flag never clears (P-Spark-21 count-bound script).
+    PostLtAdjustCycle,
+    /// Trains clean, then requests (3, 3) but keeps `0x204` bit 1 set
+    /// even after the source applies them (P-Spark-21 stuck-flag
+    /// script: the driver's timer bound must terminate the loop).
+    PostLtAdjustStuck,
 }
 
 /// AUX transport failure (NOT an RM status; the KMD maps them).
@@ -110,6 +134,11 @@ pub struct SimDpSink {
     // Latched trained link (None until CR+EQ pass at a config).
     trained_rate: Option<LinkRate>,
     trained_lanes: u8,
+    // Post-LT adjustment state (P-Spark-21): source grant echoed from
+    // 0x101 bit 5, cycle-script position, and once-script completion.
+    post_lt_granted: bool,
+    post_lt_step: u8,
+    post_lt_done: bool,
     // EDID + E-DDC segment.
     edid: [u8; SIM_EDID_LEN],
     segment: u8,
@@ -138,6 +167,9 @@ impl SimDpSink {
             dropped: false,
             trained_rate: None,
             trained_lanes: 0,
+            post_lt_granted: false,
+            post_lt_step: 0,
+            post_lt_done: false,
             edid: [0u8; SIM_EDID_LEN],
             segment: 0,
         };
@@ -282,16 +314,94 @@ impl SimDpSink {
     /// lives with the driver (request-at-rail or unchanged-request
     /// counting). (The lane-SET byte `0x103` keeps echo bits — those
     /// exist per `dpcd.h:434-438` — but no driver decision reads them.)
-    fn adjust_nibble(&self, lane: usize) -> u8 {
-        let vs = match self.lane_vs.get(lane) {
-            Some(&v) => v & 0x03,
-            None => 0,
-        };
-        let pe = match self.lane_pe.get(lane) {
-            Some(&v) => v & 0x03,
-            None => 0,
+    fn adjust_nibble(&self, lane: usize, req: Option<(u8, u8)>) -> u8 {
+        let (vs, pe) = match req {
+            Some((v, p)) => (v & 0x03, p & 0x03),
+            None => (
+                self.lane_vs.get(lane).copied().unwrap_or(0) & 0x03,
+                self.lane_pe.get(lane).copied().unwrap_or(0) & 0x03,
+            ),
         };
         vs | (pe << 2)
+    }
+
+    /// Post-LT scripting active for the configured profile.
+    fn post_lt_scripted(&self) -> bool {
+        matches!(
+            self.profile,
+            SinkProfile::PostLtAdjustOnce { .. }
+                | SinkProfile::PostLtAdjustCycle
+                | SinkProfile::PostLtAdjustStuck
+        )
+    }
+
+    /// Uniform (vs, pe) this sink wants presented in the adjust bytes
+    /// (post-LT scripts only; other profiles never reach here).
+    fn post_lt_desired(&self) -> (u8, u8) {
+        // Cycle script: VS walks 1, 2, 3, 0, ... (PE held 0);
+        // consecutive steps always differ, so an applied level never
+        // equals the next presentation.
+        const CYCLE_VS: [u8; 4] = [1, 2, 3, 0];
+        match self.profile {
+            SinkProfile::PostLtAdjustOnce { vs, pe } => (vs & 0x03, pe & 0x03),
+            SinkProfile::PostLtAdjustCycle => (
+                CYCLE_VS
+                    .get((self.post_lt_step % 4) as usize)
+                    .copied()
+                    .unwrap_or(0),
+                0,
+            ),
+            SinkProfile::PostLtAdjustStuck => (3, 3),
+            _ => (0, 0),
+        }
+    }
+
+    /// True when every active lane already carries the desired levels.
+    fn post_lt_applied(&self) -> bool {
+        if self.active_lanes() == 0 {
+            return false;
+        }
+        let (vs, pe) = self.post_lt_desired();
+        let mut lane = 0;
+        while lane < self.active_lanes() as usize && lane < 4 {
+            match (self.lane_vs.get(lane), self.lane_pe.get(lane)) {
+                (Some(&v), Some(&p)) if v == vs && p == pe => {}
+                _ => return false,
+            }
+            lane += 1;
+        }
+        true
+    }
+
+    /// Whether a post-LT adjust request is in progress right now
+    /// (`0x204` bit 1). Evaluated lazily at poll reads (same style as
+    /// `poll_cr`/`poll_eq`): a fully applied once-script completes, a
+    /// cycle script advances to its next presentation, and a stuck
+    /// script never clears. Requests exist only after training,
+    /// only while powered/linked, and only under the source grant.
+    fn post_lt_pending(&mut self) -> bool {
+        if !self.post_lt_scripted()
+            || !self.post_lt_granted
+            || !self.powered
+            || self.dropped
+            || self.trained_rate.is_none()
+            || self.post_lt_done
+        {
+            return false;
+        }
+        if self.post_lt_applied() {
+            match self.profile {
+                SinkProfile::PostLtAdjustOnce { .. } => {
+                    self.post_lt_done = true;
+                    return false;
+                }
+                SinkProfile::PostLtAdjustCycle => {
+                    self.post_lt_step = self.post_lt_step.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+        true
     }
 
     fn maybe_inject(&mut self) -> Option<AuxError> {
@@ -334,11 +444,23 @@ impl SimDpSink {
         match addr {
             0x000 => self.dpcd_rev,
             0x001 => self.max_link_rate,
-            0x002 => self.max_lane_count,
+            // Caps bit 5 advertises post-LT adjust support on the
+            // post-LT scripts only (dpcd.h:50).
+            0x002 => {
+                if self.post_lt_scripted() {
+                    self.max_lane_count | 0x20
+                } else {
+                    self.max_lane_count
+                }
+            }
             0x003 => 0x01,
             0x00e => 0x01,
             0x100 => self.link_bw_set,
-            0x101 => self.lane_count_set,
+            0x101 => {
+                // Echo the grant bit the source last wrote (dpcd.h:403).
+                let g = if self.post_lt_granted { 0x20 } else { 0x00 };
+                self.lane_count_set | g
+            }
             0x102 => self.training_pattern,
             a @ 0x103..=0x106 => {
                 let lane = (a - 0x103) as usize;
@@ -368,9 +490,13 @@ impl SimDpSink {
                 (hi << 4) | lo
             }
             0x204 => {
+                let pending = self.post_lt_pending();
                 let mut b = 0u8;
                 if self.eq_done {
                     b |= 0x01;
+                }
+                if pending {
+                    b |= 0x02;
                 }
                 if self.link_updated {
                     b |= 0x80;
@@ -385,13 +511,26 @@ impl SimDpSink {
                 }
             }
             0x206 => {
-                let lo = self.adjust_nibble(0);
-                let hi = self.adjust_nibble(1);
+                // While a post-LT request is pending the adjust bytes
+                // present the sink's desired levels, not an echo of
+                // the programmed ones; otherwise they echo (above).
+                let req = if self.post_lt_pending() {
+                    Some(self.post_lt_desired())
+                } else {
+                    None
+                };
+                let lo = self.adjust_nibble(0, req);
+                let hi = self.adjust_nibble(1, req);
                 (hi << 4) | lo
             }
             0x207 => {
-                let lo = self.adjust_nibble(2);
-                let hi = self.adjust_nibble(3);
+                let req = if self.post_lt_pending() {
+                    Some(self.post_lt_desired())
+                } else {
+                    None
+                };
+                let lo = self.adjust_nibble(2, req);
+                let hi = self.adjust_nibble(3, req);
                 (hi << 4) | lo
             }
             0x600 if self.powered => 0x01,
@@ -406,11 +545,22 @@ impl SimDpSink {
                 self.link_bw_set = value;
                 self.trained_rate = None;
                 self.trained_lanes = 0;
+                self.post_lt_step = 0;
+                self.post_lt_done = false;
             }
             0x101 => {
-                self.lane_count_set = value & 0x1f;
-                self.trained_rate = None;
-                self.trained_lanes = 0;
+                // Lane count in the low bits, post-LT grant in bit 5
+                // (dpcd.h:403). DPLib clears the grant after training
+                // with a read-modify-write of this register
+                // (`setPostLtAdjustRequestGranted`), so a rewrite that
+                // keeps the lane count must not drop latched training.
+                let new_lanes = value & 0x1f;
+                self.post_lt_granted = value & 0x20 != 0;
+                if new_lanes != self.lane_count_set {
+                    self.trained_rate = None;
+                    self.trained_lanes = 0;
+                }
+                self.lane_count_set = new_lanes;
             }
             0x102 => {
                 // Re-entering TPS1 restarts clock recovery; advancing to

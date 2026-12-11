@@ -655,6 +655,57 @@ preference. A stage file containing anything but exactly `1`
 or `2` is a hard stop for evidence purposes (expected `G5Deny`
 absent ⇒ the boot proves nothing about stages).
 
+#### First deny-only stage run — user checklist (paste-ready)
+
+**[A]** This is the user-approved first run (procedure as being
+executed by the KMD lead for the current candidate; keep the two
+in sync — if the HANDOFF entry for the run differs, the HANDOFF
+entry wins and this checklist must be amended after). Honest
+scope: deny-only dispatch — the expected result is a `G5Deny`
+record and **zero** training/EVO evidence. All §2 preconditions
+apply first (preflight + §2.1a stability confirmation recorded,
+selector audit `ok=true` on the build tree, HANDOFF entry with
+source `.sys` SHA-256 written **before** touching the VM, KD
+attached with `g` verified, legacy gate/kick files absent,
+bounded waits, §3 stop signals).
+
+```text
+FIRST DENY-ONLY STAGE RUN — stage 1 (5a deny proof):
+1. Build the candidate from main tip (NV_FULL_WDDM=1 gate, §2.1);
+   run selector_audit.py on the build tree (must exit 0);
+   record source SHA + .sys SHA-256 in HANDOFF.
+2. In the guest (elevated PowerShell), create the stage file
+   with exactly one byte, no newline, and verify it:
+     Set-Content -NoNewline -Path C:\Windows\System32\drivers\nvwin_g5_stage.txt -Value '1'
+     (Get-Item C:\Windows\System32\drivers\nvwin_g5_stage.txt).Length   # must print 1
+     Format-Hex C:\Windows\System32\drivers\nvwin_g5_stage.txt          # must show 31
+3. Disable, install, enable — no VM restart:
+     $id = (Get-PnpDevice -Class Display | Where-Object FriendlyName -match 'nvdriver-windows').InstanceId
+     pnputil /disable-device "$id"
+     pnputil /add-driver C:\pkgtest\package\nvdriver_wddm.inf /install
+     pnputil /enable-device "$id"
+   (Host alternative for step 3's install: timeout 300s
+   tools/vfio/deploy-inplace.sh <run-id>, then enable-device.)
+4. Wait bounded (≤8 min after re-enable); collect per §2.5 and
+   run the decoder with --expect 5a. Expected: G5Deny a=0x1
+   b=0x1, zero EvoAlloc/EvoKick, verdict WARN (deny path).
+   If G5Deny is absent, STOP — do not loop disable/enable; a
+   guest restart is a user decision (§2.3), never an agent's.
+5. Only if stage 1 is clean: repeat with stage file '2'
+   (steps 2-4, decoder --expect 5b; expect G5Deny a=0x2 b=0x1).
+6. Cleanup: Remove-Item the stage file, confirm legacy
+   gate/kick files still absent, and record in HANDOFF whether
+   the previous driver state was restored or the new deny-only
+   driver left installed — say which, with hashes.
+```
+
+**[A]** If target SSH is unreachable at step 2, stop and give
+the user the console list instead of improvising access: sign
+in as `Makin` in the VM console, confirm the desktop responds,
+enable the OpenSSH Server feature/service if it is off, then
+report reachability. No QEMU reset, PCI reset, or host action
+at any point.
+
 **[A]** Umbrella preconditions, all mandatory before a future
 executor may replace deny-only dispatch: (a) gate 4a recorded
 as deny-confirmed `[VM]` on the exact build lineage (isolation
@@ -753,7 +804,10 @@ reports gate 5 (true) training
 sub-evidence (`EvoHeadLk` + `G5Jnl`/`G5Rb`/`G5Fail` census +
 last `G5Deny` stage/reason codes) under `--expect 5|5a|5b`,
 capped below PASS in all cases (5a strictly without journal
-evidence). One upstream
+evidence). The deny path is regression-pinned against a
+synthetic recorded-shape fixture from
+`tools/vmrun/gen_deny_boot_fixture.py` (gate-1 readbacks +
+`G5Deny`, no alloc/kick/journal — not a real boot). One upstream
 divergence is recorded, not hidden: the Rust decoder's
 `vsync_event_records` can never increment (`KdVsync` is absent
 from its `is_ddi_tag` list, so the counting branch is

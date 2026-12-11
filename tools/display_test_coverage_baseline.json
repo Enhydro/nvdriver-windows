@@ -1,0 +1,137 @@
+{
+  "gaps": [
+    {
+      "file": "src/nvidia/src/gpu/display/child_model.rs",
+      "fn": "child_uid"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/dcb.rs",
+      "fn": "from_u8"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/dp_aux_train.rs",
+      "fn": "push_branch"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/dp_aux_train.rs",
+      "fn": "push_cr_round"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/dp_aux_train.rs",
+      "fn": "push_eq_round"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/dp_aux_train.rs",
+      "fn": "push_link_config"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/dp_aux_train.rs",
+      "fn": "push_pattern"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/dp_aux_train.rs",
+      "fn": "push_sink_setup"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/dp_aux_train.rs",
+      "fn": "push_verify"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/dp_link_model.rs",
+      "fn": "cr_progress"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/dp_link_model.rs",
+      "fn": "next_lower"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/dwm_session_model.rs",
+      "fn": "apply"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/dwm_session_model.rs",
+      "fn": "for_wait"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/edid.rs",
+      "fn": "established_mode"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/evo_bringup.rs",
+      "fn": "platform_mut"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/first_modeset_model.rs",
+      "fn": "arch"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/first_modeset_model.rs",
+      "fn": "run_full_ladder_e2e_with_edid"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/first_modeset_model.rs",
+      "fn": "run_gate_ladder_with_edid"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs",
+      "fn": "apply_stream_params"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs",
+      "fn": "dp_ctrl_train_words"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs",
+      "fn": "dp_ctrl_words_full"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs",
+      "fn": "tagged_assignments"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/gate5_rollback_model.rs",
+      "fn": "acquires"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/gate5_rollback_model.rs",
+      "fn": "budget_ms"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/gate5_rollback_model.rs",
+      "fn": "clears"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/gate5_rollback_model.rs",
+      "fn": "cpu_only_plan"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/head_readback.rs",
+      "fn": "to_nv_status"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/head_readback.rs",
+      "fn": "unknown"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mpo_model.rs",
+      "fn": "supports_format"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mpo_model.rs",
+      "fn": "supports_rotation"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/mst_topology_model.rs",
+      "fn": "is_direct"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/present_model.rs",
+      "fn": "matches_surface"
+    },
+    {
+      "file": "src/nvidia/src/gpu/display/present_model.rs",
+      "fn": "on_vblank_gated"
+    }
+  ],
+  "version": 1
+}

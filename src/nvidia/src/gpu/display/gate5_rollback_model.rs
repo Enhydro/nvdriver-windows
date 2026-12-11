@@ -468,6 +468,10 @@ pub fn plan_undo(completed: u16) -> UndoPlan {
     if done(completed, ForwardStep::AllocRootCaps) {
         plan.push_new(UndoStep::FreeRootCaps);
     }
+    // `SorDpPowerDown` bundles G5-3's `RbMainLinkPowerDown` and
+    // `RbDpCtrlDisableLinkConfig` undos and sits at the former's
+    // (earlier) slot, before the stream clear — see the X9 note in
+    // `docs/GATE5_ROLLBACK.md`.
     if done(completed, ForwardStep::DpCtrlTrain) {
         plan.push_new(UndoStep::SorDpPowerDown);
     }

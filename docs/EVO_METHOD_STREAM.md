@@ -2,6 +2,14 @@
 
 **[A]** `evo_method_stream::encode_1080p60` builds C67D Core and C67E Window method batches for one progressive, unscaled, 24-bit RGB DisplayPort SST head with one linear X8R8G8B8 primary. It also accepts a WDDM B8G8R8A8 primary through C67E's A8R8G8B8 encoding `0xcf`. The target is display ID `0x800` on DP-A. The golden vector uses X8R8G8B8, HBR3 ×4 and illustrative head, SOR, Window and DMA identifiers. Supply the actual hardware route and a verified link configuration. The builder consumes G5-1 `NotifierCtxDma` descriptors through `evo_notifier::NotifierSlot`, G5-1 `IsoCtxDma`, and G5-5 `present_model::IsoProgram`. It checks the method payloads against the descriptors and retains no DMA resources. The caller retains the DMA resources and supplies validated channel and display state. [Builder](../src/nvidia/src/gpu/display/evo_method_stream.rs)
 
+## Typed runtime request
+
+**[A]** The additive `RuntimeRequest` API combines the EDID-selected `FirstDpMode`, trained link, route and ownership readback, resident surface program, and `evo_ctxdma_model::Gate5HandleMap`. `encode_runtime_request` re-decodes the request EDID and requires the selected mode to match, validates the handle map, checks window/ISO handle agreement, then calls the canonical encoder. It returns the ownership state’s `UpdateSequence` alongside the owner dword count, so the caller does not independently choose a different UPDATE starting state. The required map has no defaults: absent allocation/descriptor state cannot be represented as a successful request. **[A]**
+
+**[V]** Invalid maps, partial descriptors, mismatched EDID timing, and short output buffers leave every supplied output dword untouched. These are structural checks only: the pure core cannot establish that nonzero handles/descriptors correspond to live RM allocations or a hardware readback. That provenance remains a required caller-side gate; no hardware execution is implied. **[V]**
+
+**[A]** `evo_bringup::ValidatedScanout` remains source-compatible for existing callers, but its documentation deprecates it for the from-scratch GA104 path because it lacks trained-link, verified ctxdma-map, and window-ownership fields. The typed request does not wire or authorize any KMD hardware path by itself. **[A]**
+
 **[V]** The vectors use the open headers and source arithmetic. Verification is offline. [Golden vectors and differential tests](../src/nvidia/tests/evo_method_stream_diff.rs)
 
 ## [A] Open source provenance

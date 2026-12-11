@@ -518,9 +518,6 @@ unsafe extern "system" {
 #[link(name = "ntoskrnl")]
 unsafe extern "C" {
     pub fn DbgPrintEx(component_id: u32, level: u32, format: *const u8, ...) -> NtStatusRaw;
-    /// Returns nonzero when no kernel debugger is attached (re-checks the connection).
-    pub fn KdRefreshDebuggerNotPresent() -> u8;
-    pub fn DbgBreakPoint();
 }
 
 /// Checks whether `[user_va, user_va + len)` lies strictly inside canonical x64 user space.

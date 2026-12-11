@@ -26,11 +26,12 @@ Never run with sudo; no hardware is involved.
 
 ## Coverage
 
-`src/common/abi/tests/fuzz_wire.rs` — all 56 public `Wire` decoders
+`src/common/abi/tests/fuzz_wire.rs` — all 58 public `Wire` decoders
 (`PciInfo`, `RmControl`, `RmAlloc`, `RmFree`, the 38 WDDM wire
 types in `src/common/abi/src/wddm.rs` including the macro-generated
-one-dword/one-byte-state types, the 6 UMD-submit wire types, and the
-8 `rm_display_ctrl` NV0073 types added in P-Ember-B1), plus the
+one-dword/one-byte-state types, the 6 UMD-submit wire types, the
+8 `rm_display_ctrl` NV0073 types added in P-Ember-B1, and the 2
+`rm_intr_table` NV2080 vector-table types added in G5-4d), plus the
 offset-based `ConnectorEntry`/`DscCaps` codecs (random offsets incl.
 `usize::MAX`, truncations, round-trip, single-bit corruptions), and
 (P-Ember-B4) a `wddm_args` layout differential: hand-computed
@@ -147,6 +148,13 @@ deterministic-replay equality):
   success allocates `2 + channels` objects, teardown and every
   per-op-index rollback leave zero live handles, frees exactly reverse
   the completed prefix, and seeded runs replay byte-identically.
+- `gate5_budget_fit`: Gate5 undo plans of random prefixes under
+  random budgets replayed through both the fit oracle and the real
+  `simulate_rollback` executor (row-for-row `Ran`/`SkippedBudget`
+  agreement, identical final ticks, deterministic replay), plus
+  combined handle-space churn (G5-1 EVO + G5-5 RAMHT + G5-6 journal +
+  `channel_alloc` seeds) against a shadow set — collisions and
+  free-order refusals exact, never over/under-reported.
 - `evo_ctxdma_model`: instmem reservation over random bases (aligned
   VRAM reserves, the rest rejects), RAMHT insert/search/remove churn
   with carve-backed instance offsets (unique slots, probe termination,

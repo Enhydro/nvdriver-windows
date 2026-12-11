@@ -47,6 +47,13 @@ Runs the local, offline-only parity scorecard:
 - ``tools/audit_test_coverage_matrix.py --baseline tools/test_coverage_baseline.json``
   (check #29; modules lacking fuzz/differential tests beyond the
   reviewed baseline, which may only shrink)
+- ``tools/audit_debug_break_sites.py --root <root> --json`` (check #36;
+  debug-break/halt hazards beyond ``tools/debug_break_baseline.json``;
+  WARN-only while the baseline file is absent)
+- ``tools/audit_pci_bus_touch.py --root <root> --json`` (check #35;
+  outside-our-device PCI/bus-touch sites beyond
+  ``tools/pci_bus_touch_baseline.json``; WARN-only while the
+  baseline file is absent)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
@@ -769,6 +776,92 @@ def _check_gate_isolation(root: Path) -> Dict[str, object]:
     return entry
 
 
+def _display_test_coverage_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the display-model unit-test coverage audit (check #34)."""
+    new_gaps = report.get("new_gaps", []) if isinstance(report, dict) else []
+    ok = exit_code == 0 and report.get("ok") is True and not new_gaps
+    return _entry(
+        "display_test_coverage", ok,
+        f"baselined={len(report.get('baselined_gaps', []))} new={len(new_gaps)}",
+        exit_code,
+        new_count=len(new_gaps),
+        violation_count=len(new_gaps),
+    )
+
+
+def _check_display_test_coverage(root: Path) -> Dict[str, object]:
+    entry = _run_json_tool_check(
+        root, "display_test_coverage",
+        "tools/audit_display_test_coverage.py", _display_test_coverage_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+    if not (root / "tools" / "display_test_coverage_baseline.json").is_file():
+        entry["warn_only"] = True
+    return entry
+
+
+def _pci_bus_touch_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the outside-our-device PCI/bus-touch audit (check #35)."""
+    new_violations = report.get("new_violations", []) if isinstance(report, dict) else []
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    ok = exit_code == 0 and report.get("ok") is True and not new_violations
+    return _entry(
+        "pci_bus_touch_audit", ok,
+        f"sites={totals.get('sites')} violations={totals.get('violations')} "
+        f"baselined={totals.get('baselined_violations')} new={len(new_violations)}",
+        exit_code,
+        sites=totals.get("sites"),
+        violation_count=totals.get("violations"),
+        baselined_count=totals.get("baselined_violations"),
+        new_count=len(new_violations),
+        baseline_present=bool(report.get("baseline_present")) if isinstance(report, dict) else False,
+    )
+
+
+def _check_pci_bus_touch(root: Path) -> Dict[str, object]:
+    entry = _run_json_tool_check(
+        root, "pci_bus_touch_audit",
+        "tools/audit_pci_bus_touch.py", _pci_bus_touch_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+    if not (root / "tools" / "pci_bus_touch_baseline.json").is_file():
+        entry["warn_only"] = True
+    return entry
+
+
+def _debug_break_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the debug-break/halt-hazard audit (check #36)."""
+    new_violations = report.get("new_violations", []) if isinstance(report, dict) else []
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    ok = exit_code == 0 and report.get("ok") is True and not new_violations
+    return _entry(
+        "debug_break_audit", ok,
+        f"sites={totals.get('sites')} violations={totals.get('violations')} "
+        f"baselined={totals.get('baselined_violations')} new={len(new_violations)}",
+        exit_code,
+        sites=totals.get("sites"),
+        violation_count=totals.get("violations"),
+        baselined_count=totals.get("baselined_violations"),
+        new_count=len(new_violations),
+        baseline_present=bool(report.get("baseline_present")) if isinstance(report, dict) else False,
+    )
+
+
+def _check_debug_break(root: Path) -> Dict[str, object]:
+    entry = _run_json_tool_check(
+        root, "debug_break_audit",
+        "tools/audit_debug_break_sites.py", _debug_break_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+    if not (root / "tools" / "debug_break_baseline.json").is_file():
+        entry["warn_only"] = True
+    return entry
+
+
 def _docs_links_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
     """Scorecard entry for a parsed docs-links report."""
     broken = report.get("broken_links", []) if isinstance(report, dict) else []
@@ -1337,6 +1430,12 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_synthetic_events(repo),
         # Check #33: gate-4a isolation (no EVO alloc/kick/update reachable from 4a).
         _check_gate_isolation(repo),
+        # Check #34: display-model unit-test coverage (new gaps fail; baseline may only shrink).
+        _check_display_test_coverage(repo),
+        # Check #35: outside-our-device PCI/bus touch (new violations fail; baseline may only shrink).
+        _check_pci_bus_touch(repo),
+        # Check #36: debug-break & halt hazards (new violations fail; baseline may only shrink).
+        _check_debug_break(repo),
     ]
     return build_scorecard(checks)
 

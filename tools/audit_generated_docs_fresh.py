@@ -104,6 +104,21 @@ GENERATED_DOCS: List[Dict[str, object]] = [
         "mode": "file",
     },
     {
+        "doc": "docs/DISPLAY_TEST_COVERAGE_AUDIT.md",
+        "argv": ["tools/audit_display_test_coverage.py", "--markdown", "{out}"],
+        "mode": "file",
+    },
+    {
+        "doc": "docs/PCI_BUS_TOUCH_AUDIT.md",
+        "argv": ["tools/audit_pci_bus_touch.py", "--markdown", "{out}"],
+        "mode": "file",
+    },
+    {
+        "doc": "docs/DEBUG_BREAK_AUDIT.md",
+        "argv": ["tools/audit_debug_break_sites.py", "--markdown", "{out}"],
+        "mode": "file",
+    },
+    {
         "doc": "docs/KMD_WIRING_READINESS.md",
         "argv": ["tools/audit_kmd_readiness.py", "--markdown", "{out}"],
         "mode": "file",
