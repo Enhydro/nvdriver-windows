@@ -25,6 +25,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _arch_matrix_check_entry,
     _display_audit_check_entry,
     _docs_links_check_entry,
+    _evo_constants_check_entry,
     _generated_docs_freshness_check_entry,
     _klog_tags_check_entry,
     _provenance_check_entry,
@@ -279,6 +280,30 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertEqual(entry["stale_count"], 1)
         self.assertFalse(_generated_docs_freshness_check_entry(passing, 1)["ok"])
 
+    def test_evo_constants_entry_pass_and_fail(self):
+        passing = {"ok": True, "checked": 10, "mismatches": [], "ref_missing": False}
+        entry = _evo_constants_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "evo_constants_audit")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["mismatch_count"], 0)
+
+        # Ref-missing skip-clean also passes.
+        skipped = {"ok": True, "checked": 0, "mismatches": [], "ref_missing": True}
+        entry = _evo_constants_check_entry(skipped, 0)
+        self.assertTrue(entry["ok"], entry)
+        self.assertTrue(entry["ref_missing"])
+
+        failing = {
+            "ok": False,
+            "checked": 10,
+            "mismatches": [{"macro": "NV_FOO"}],
+            "ref_missing": False,
+        }
+        entry = _evo_constants_check_entry(failing, 1)
+        self.assertFalse(entry["ok"])
+        self.assertEqual(entry["mismatch_count"], 1)
+        self.assertFalse(_evo_constants_check_entry(passing, 1)["ok"])
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -317,6 +342,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "docs_links",
                 "klog_tags",
                 "generated_docs_freshness",
+                "evo_constants_audit",
                 "pe_gate_tests",
                 "parity_tests",
                 "clean_room_tracked_files",

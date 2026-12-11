@@ -26,6 +26,9 @@ Runs the local, offline-only parity scorecard:
   (``"ok": true`` enforced: klog tag charset invariants, zero violations)
 - ``tools/audit_generated_docs_fresh.py --root <root> --json``
   (``"ok": true`` enforced: generated docs match generator output)
+- ``tools/audit_evo_constants.py --json`` (``"ok": true`` enforced:
+  EVO/display constants match open reference headers; skip-clean
+  when the reference tree is absent)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — always invoked with the
   ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
@@ -451,6 +454,28 @@ def _check_generated_docs_freshness(root: Path) -> Dict[str, object]:
     )
 
 
+def _evo_constants_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed EVO-constants audit report."""
+    mismatches = report.get("mismatches", []) if isinstance(report, dict) else []
+    ok = exit_code == 0 and report.get("ok") is True
+    return _entry(
+        "evo_constants_audit", ok,
+        f"checked={report.get('checked')} mismatches={len(mismatches)} "
+        f"ref_missing={report.get('ref_missing', False)}",
+        exit_code,
+        checked_count=report.get("checked"),
+        mismatch_count=len(mismatches),
+        ref_missing=report.get("ref_missing", False),
+    )
+
+
+def _check_evo_constants_audit(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "evo_constants_audit",
+        "tools/audit_evo_constants.py", _evo_constants_check_entry,
+    )
+
+
 def _check_docs_links(root: Path) -> Dict[str, object]:
     try:
         proc = _run(
@@ -547,6 +572,7 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_docs_links(repo),
         _check_klog_tags(repo),
         _check_generated_docs_freshness(repo),
+        _check_evo_constants_audit(repo),
         _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
         # Recursion guard: the parity suite contains this runner's own
         # CLI test; the env guard makes it skip itself in nested runs.
