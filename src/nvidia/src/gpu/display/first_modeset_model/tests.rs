@@ -577,3 +577,95 @@ fn full_ladder_determinism_two_runs_identical() {
     );
     assert_eq!(a, b);
 }
+
+#[test]
+fn full_ladder_stream_params_match_dp_stream_vectors() {
+    // HBR2x1 trained: G5-3d hand-computed vector (wm clamp 20).
+    let rep = run_full_ladder_e2e(&happy_cfg(), &ScriptedSink::success(), None);
+    assert_eq!(rep.outcome, E2eOutcome::Complete);
+    assert_eq!(rep.stream_watermark, 20);
+    assert_eq!(rep.stream_hblank_sym, 9732);
+    assert_eq!(rep.stream_vblank_sym, 68323);
+}
+
+#[test]
+fn full_ladder_hbr3_sink_maps_and_streams() {
+    // bpp 36 forces the planner to HBR3x1; DpRate::Hbr3 must map (not
+    // only RBR/HBR2) and stream params must match the calculator.
+    let mut cfg = happy_cfg();
+    cfg.bpp = 36;
+    let rep = run_full_ladder_e2e(&cfg, &ScriptedSink::success(), None);
+    assert_eq!(rep.outcome, E2eOutcome::Complete);
+    assert_eq!(rep.trained.unwrap().rate, LinkRate::Hbr3);
+    let timing = crate::gpu::display::dp_stream_params::DpStreamTiming {
+        pixel_clock_hz: 148_500_000,
+        surface_width: 1920,
+        raster_width: 2200,
+        bits_per_component: 8,
+        enhanced_framing: true,
+        increased_watermark: false,
+    };
+    let want = crate::gpu::display::dp_stream_params::compute_dp_stream_watermark(
+        &timing,
+        8_100_000_000,
+        1,
+    )
+    .unwrap();
+    assert_eq!(rep.stream_watermark, want.watermark);
+    assert_eq!(rep.stream_hblank_sym, want.h_blank_sym);
+    assert_eq!(rep.stream_vblank_sym, want.v_blank_sym);
+}
+
+#[test]
+fn gate5a_only_stops_after_verify_with_no_evo() {
+    let rep = run_gate5a_only(&happy_cfg(), &ScriptedSink::success(), None);
+    assert_eq!(rep.outcome, E2eOutcome::Complete);
+    assert_eq!(
+        (rep.owner_dwords, rep.core_dwords, rep.window_dwords),
+        (0, 0, 0)
+    );
+    assert_eq!(rep.updates_finished, None);
+    assert_eq!(rep.notify_ops, 0);
+    assert!(!rep.flip_completed);
+    assert_eq!(rep.rollback, None);
+    let want_mask = ForwardStep::HwGateAllow.bit()
+        | ForwardStep::AllocRootCaps.bit()
+        | ForwardStep::AssignSor.bit()
+        | ForwardStep::DpCtrlTrain.bit()
+        | ForwardStep::ConfigStream.bit();
+    assert_eq!(rep.completed_mask, want_mask);
+    assert_eq!(rep.stream_hblank_sym, 9732);
+}
+
+#[test]
+fn gate5a_only_failures_roll_back_clean_to_deny() {
+    let rep = run_gate5a_only(
+        &happy_cfg(),
+        &ScriptedSink::success(),
+        Some(E2eStage::RmTrain),
+    );
+    assert_eq!(
+        rep.outcome,
+        E2eOutcome::Failed {
+            stage: E2eStage::RmTrain
+        }
+    );
+    assert!(rep.gate_deny_after);
+    assert_eq!(
+        rep.rollback.unwrap().terminal,
+        gate5_rollback_model::Terminal::Clean
+    );
+    let rep = run_gate5a_only(
+        &ModesetConfig::panel_default(),
+        &ScriptedSink::success(),
+        None,
+    );
+    assert_eq!(
+        rep.outcome,
+        E2eOutcome::Failed {
+            stage: E2eStage::HwGateDeny
+        }
+    );
+    assert_eq!(rep.completed_mask, 0);
+    assert!(rep.gate_deny_after);
+}

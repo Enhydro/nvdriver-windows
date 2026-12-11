@@ -33,7 +33,7 @@ Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
 | `evo_ring` | `gpu::display::evo_ring` | PARTIAL | 13 | 15% | 2 |
 | `evo_window` | `gpu::display::evo_window` | UNWIRED | 12 | 0% | 0 |
 | `fence_tracker` | `fence_tracker` | PARTIAL | 11 | 18% | 3 |
-| `first_modeset_model` | `gpu::display::first_modeset_model` | UNWIRED | 62 | 0% | 0 |
+| `first_modeset_model` | `gpu::display::first_modeset_model` | UNWIRED | 63 | 0% | 0 |
 | `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
 | `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | UNWIRED | 126 | 0% | 0 |
 | `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 61 | 0% | 0 |
@@ -251,7 +251,7 @@ Totals: 51 models — WIRED 2, PARTIAL 17, UNWIRED 32.
 ## `first_modeset_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/first_modeset_model.rs` (`gpu::display::first_modeset_model`)
-- Public surface: 62 symbols; referenced: 0 (0%)
+- Public surface: 63 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
