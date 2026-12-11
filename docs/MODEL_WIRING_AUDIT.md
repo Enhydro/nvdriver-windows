@@ -11,10 +11,11 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 33 models — WIRED 0, PARTIAL 3, UNWIRED 30.
+Totals: 34 models — WIRED 0, PARTIAL 3, UNWIRED 31.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
+| `bar_engine_init_model` | `gpu::bar_engine_init_model` | UNWIRED | 43 | 0% | 0 |
 | `channel_alloc_model` | `gpu::channel_alloc_model` | UNWIRED | 181 | 0% | 0 |
 | `child_model` | `gpu::display::child_model` | UNWIRED | 20 | 0% | 0 |
 | `dp_link_model` | `gpu::display::dp_link_model` | UNWIRED | 70 | 0% | 0 |
@@ -48,6 +49,13 @@ Totals: 33 models — WIRED 0, PARTIAL 3, UNWIRED 30.
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
 | `vidpn_model` | `gpu::display::vidpn_model` | UNWIRED | 24 | 0% | 0 |
 | `vram_vaspace_model` | `gpu::vram_vaspace_model` | UNWIRED | 39 | 0% | 0 |
+
+## `bar_engine_init_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/bar_engine_init_model.rs` (`gpu::bar_engine_init_model`)
+- Public surface: 43 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
 
 ## `channel_alloc_model` — UNWIRED
 
