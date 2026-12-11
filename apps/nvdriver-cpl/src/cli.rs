@@ -83,7 +83,7 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
             )
         }
         "policy" | "video" | "memory" | "bar-init" => Ok(offline_model_text(command)),
-        "taskmgr" => Ok(taskmgr_text()),
+        "taskmgr" => taskmgr_text(backend, filtered.get(1)),
         "display" => display(backend, &filtered[1..]),
         "profiles" => profiles(&filtered[1..], profile_file.as_deref()),
         "unlocks" => unlocks(backend, filtered.get(1)),
@@ -143,9 +143,19 @@ fn typed_json(
             command,
             &crate::gpu_status::offline_model_diagnostics(),
         )),
-        "taskmgr" => Ok(crate::json::taskmgr(
-            &crate::gpu_status::task_manager_diagnostics(),
-        )),
+        "taskmgr" => {
+            if args.len() > 1 {
+                return Err("usage: taskmgr [ADAPTER_ID] [--json]".to_owned());
+            }
+            let adapter_id = resolve_adapter(backend, args.first())?;
+            let telemetry = backend.telemetry(adapter_id).map_err(display_error)?;
+            Ok(crate::json::taskmgr(
+                &crate::gpu_status::task_manager_diagnostics(),
+                adapter_id,
+                telemetry,
+                backend.is_mock(),
+            ))
+        }
         "display" => {
             if args.first().is_some_and(|arg| arg == "models") {
                 if args.len() != 1 {
@@ -555,7 +565,7 @@ fn help() -> String {
         "  video                         show modeled NVENC/NVDEC/OFA capabilities",
         "  memory                        show synthetic VRAM/BAR1 layout examples",
         "  bar-init                      show a model cold-boot BAR/init plan summary",
-        "  taskmgr                       show modeled Task Manager data and unsupported N/A fields",
+        "  taskmgr [ADAPTER_ID]          show modeled WDDM data plus separate backend telemetry",
         "  vm-evidence FILE [--kd-log PATH] summarize klog plus optional kd.log text",
         "  display models                show synthetic EDID/VidPN/DP/readback model results",
         "  display [validate|check MODE] show CCD topology or validate a read-only mode plan",
@@ -601,7 +611,12 @@ fn offline_model_text(command: &str) -> String {
     }
 }
 
-fn taskmgr_text() -> String {
+fn taskmgr_text(
+    backend: &mut dyn GpuControlBackend,
+    adapter_arg: Option<&String>,
+) -> Result<String, String> {
+    let adapter_id = resolve_adapter(backend, adapter_arg)?;
+    let telemetry = backend.telemetry(adapter_id).map_err(display_error)?;
     let model = crate::gpu_status::task_manager_diagnostics();
     let mut output = format!(
         "Task Manager data model ({})\n  Local-visible segment capacity: {} MiB; used/budget: N/A\n  Local-invisible model region: {} MiB; usage: N/A\n  Shared segment capacity: {} MiB; used/budget: N/A\n  Driver-caps node-count model: {}; shared-core node candidates: {} (candidate ordinals beyond the count are not advertised)\n  Per-node utilization: N/A until submissions complete\n",
@@ -634,7 +649,20 @@ fn taskmgr_text() -> String {
     output.push_str(
         "  All capacities and nodes are synthetic offline model inputs, not detected hardware.\n",
     );
-    output
+    output.push_str(&format!(
+        "  Backend telemetry for adapter {adapter_id:#x} ({}): total GPU utilization: {}; memory utilization: {}; encode utilization: {}; decode utilization: {}; VRAM used/total: {} / {} MiB; temperature: {} C; clocks: SM {} MHz, memory {} MHz\n  These backend fields are separate from WDDM per-engine node utilization and VidMm segment usage.\n",
+        if backend.is_mock() { "mock" } else { "adapter query" },
+        optional_u32(telemetry.gpu_util_pct),
+        optional_u32(telemetry.mem_util_pct),
+        optional_u32(telemetry.enc_util_pct),
+        optional_u32(telemetry.dec_util_pct),
+        optional_u32(telemetry.vram_used_mb),
+        optional_u32(telemetry.vram_total_mb),
+        optional_u32(telemetry.temp_c),
+        optional_u32(telemetry.sm_clock_mhz),
+        optional_u32(telemetry.mem_clock_mhz),
+    ));
+    Ok(output)
 }
 
 fn optional_u32(value: Option<u32>) -> String {
@@ -1946,11 +1974,17 @@ mod tests {
         assert!(taskmgr.contains("\"perfdata\":{"));
         assert!(taskmgr.contains("\"runtime_utilization_available\":false"));
         assert!(taskmgr.contains("\"used_bytes\":null"));
+        assert!(taskmgr.contains("\"adapter_id\":1536"));
+        assert!(taskmgr.contains("\"source\":\"mock_backend\""));
+        assert!(taskmgr.contains("\"gpu_util_is_per_engine_vidsch\":false"));
+        assert!(taskmgr.contains("\"gpu_util_pct\":14"));
 
         let text = run(&["taskmgr".to_owned()], &mut backend).unwrap_or_default();
         assert!(text.contains("Driver-caps node-count model: 6"));
         assert!(
             text.contains("Node candidate 6: Copy 1; within driver-caps count: no (model-only)")
         );
+        assert!(text.contains("Backend telemetry for adapter 0x600 (mock)"));
+        assert!(text.contains("total GPU utilization: 14"));
     }
 }

@@ -585,7 +585,12 @@ pub fn display_models(model: &crate::gpu_status::DisplayModelDiagnostics) -> Str
     )
 }
 
-pub fn taskmgr(model: &crate::gpu_status::TaskManagerDiagnostics) -> String {
+pub fn taskmgr(
+    model: &crate::gpu_status::TaskManagerDiagnostics,
+    adapter_id: u32,
+    telemetry: Telemetry,
+    mock: bool,
+) -> String {
     let nodes = model
         .node_names
         .iter()
@@ -601,7 +606,7 @@ pub fn taskmgr(model: &crate::gpu_status::TaskManagerDiagnostics) -> String {
         .join(",");
     let perf = &model.perfdata;
     format!(
-        "{{\"command\":\"taskmgr\",\"ok\":true,\"source\":{},\"hardware_detected\":false,\"driver_caps_node_count_model\":{},\"node_candidate_count\":{},\"segments\":[{{\"kind\":\"local_visible\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}},{{\"kind\":\"local_invisible_model_region\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}},{{\"kind\":\"shared_system_memory\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}}],\"nodes\":[{}],\"perfdata\":{{\"memory_frequency_hz\":{},\"max_memory_frequency_hz\":{},\"max_memory_frequency_oc_hz\":{},\"memory_bandwidth_bytes\":{},\"pcie_bandwidth_bytes\":{},\"fan_rpm\":{},\"power_tenths_percent\":{},\"temperature_deci_c\":{},\"power_state_override\":null}},\"runtime_utilization_available\":false}}\n",
+        "{{\"command\":\"taskmgr\",\"ok\":true,\"source\":{},\"hardware_detected\":false,\"driver_caps_node_count_model\":{},\"node_candidate_count\":{},\"segments\":[{{\"kind\":\"local_visible\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}},{{\"kind\":\"local_invisible_model_region\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}},{{\"kind\":\"shared_system_memory\",\"capacity_bytes\":{},\"used_bytes\":null,\"budget_bytes\":null}}],\"nodes\":[{}],\"perfdata\":{{\"memory_frequency_hz\":{},\"max_memory_frequency_hz\":{},\"max_memory_frequency_oc_hz\":{},\"memory_bandwidth_bytes\":{},\"pcie_bandwidth_bytes\":{},\"fan_rpm\":{},\"power_tenths_percent\":{},\"temperature_deci_c\":{},\"power_state_override\":null}},\"runtime_utilization_available\":false,\"adapter_telemetry\":{{\"adapter_id\":{},\"source\":{},\"readings\":{},\"gpu_util_is_per_engine_vidsch\":false,\"vram_usage_is_vidmm_segment_usage\":false}}}}\n",
         quote(model.source), model.advertised_node_count_model, model.node_names.len(),
         model.local_segment_capacity_bytes, model.local_invisible_capacity_bytes, model.shared_segment_capacity_bytes,
         nodes,
@@ -610,7 +615,8 @@ pub fn taskmgr(model: &crate::gpu_status::TaskManagerDiagnostics) -> String {
         perf.max_memory_frequency_oc_hz.map_or_else(|| "null".to_owned(), |value| value.to_string()),
         perf.memory_bandwidth_bytes.map_or_else(|| "null".to_owned(), |value| value.to_string()),
         perf.pcie_bandwidth_bytes.map_or_else(|| "null".to_owned(), |value| value.to_string()),
-        number(perf.fan_rpm), number(perf.power_tenths_percent), number(perf.temperature_deci_c)
+        number(perf.fan_rpm), number(perf.power_tenths_percent), number(perf.temperature_deci_c),
+        adapter_id, quote(if mock { "mock_backend" } else { "backend_query" }), telemetry_object(telemetry)
     )
 }
 
