@@ -15,7 +15,7 @@ Overall: **PASS** (13/13 sections passing)
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
 | Docs Links | PASS | files=94 checked=435 broken=0 |
-| Klog Tags | PASS | unique=345 sites=439 violations=0 |
+| Klog Tags | PASS | unique=347 sites=441 violations=0 |
 | Generated Docs Freshness | PASS | checked=15 stale=0 |
 | Model-to-KMD Wiring | PASS | models=45 wired=1 partial=17 unwired=27 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
@@ -38,10 +38,10 @@ Status: **PASS** — arch_count=11 pci_matched=95
 ## WDDM DDI & Display Coverage
 
 Status: **PASS** — display slots wired=35/35 null=0
-- DDI handlers total=90 by_classification={'trivial_noop': 19, 'not_supported': 3, 'logging_or_partial': 10, 'implemented': 58}
+- DDI handlers total=90 by_classification={'trivial_noop': 18, 'not_supported': 3, 'logging_or_partial': 10, 'implemented': 59}
 - DxgkCbNotifyInterrupt call sites: 1
 - DxgkCbNotifyDpc call sites: 1
-- VSync timer-fallback sites: 1
+- VSync timer-fallback sites: 0
 
 ## Clean-Room UMD ABI
 
@@ -73,7 +73,7 @@ Status: **PASS** — files=94 checked=435 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=345 sites=439 violations=0
+Status: **PASS** — unique=347 sites=441 violations=0
 - long_tags (>8 bytes, warnings): 67
 - 8-byte-prefix collisions (warnings): 5
 - unresolved param-tag calls: 3
@@ -92,7 +92,7 @@ Status: **PASS** — models=45 wired=1 partial=17 unwired=27
 - dp_link_model: PARTIAL coverage=3% call_sites=3
 - edid: PARTIAL coverage=8% call_sites=2
 - evo_ring: PARTIAL coverage=15% call_sites=2
-- fence_tracker: PARTIAL coverage=18% call_sites=3
+- fence_tracker: PARTIAL coverage=27% call_sites=4
 - head_readback: PARTIAL coverage=42% call_sites=42
 - hw_gate: WIRED coverage=80% call_sites=13
 - mpo_model: PARTIAL coverage=3% call_sites=1
