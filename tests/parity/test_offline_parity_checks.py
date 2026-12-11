@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from run_offline_parity_checks import (  # noqa: E402
+    _clean_room_sources_check_entry,
     PARITY_RUNNER_ENV,
     _arch_matrix_check_entry,
     _display_audit_check_entry,
@@ -517,6 +518,53 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
             _docs_metadata_check_entry(dict(passing, ok=False), 0)["ok"]
         )
 
+    def test_clean_room_sources_entry_pass_and_fail(self):
+        # Check #23: zero violations/orphans; allowlisted paths are
+        # reported but do not fail when confined to the pinned files.
+        passing = {
+            "ok": True,
+            "totals": {
+                "files_scanned": 222,
+                "violations": 0,
+                "allowlisted": 4,
+                "orphan_modules": 0,
+            },
+            "violations": [],
+            "orphan_modules": [],
+            "allowlisted_firmware_test_paths": [
+                {"file": "src/nvidia/src/gpu/gsp_image.rs", "line": 228}
+            ]
+            * 4,
+        }
+        entry = _clean_room_sources_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "clean_room_sources_audit")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["files_scanned"], 222)
+        self.assertEqual(entry["violation_count"], 0)
+        self.assertEqual(entry["allowlisted_count"], 4)
+        self.assertEqual(entry["orphan_count"], 0)
+
+        dirty = dict(
+            passing,
+            ok=False,
+            violations=[{"file": "src/x.rs", "line": 1, "kind": "decompiler_artifact"}],
+        )
+        self.assertFalse(_clean_room_sources_check_entry(dirty, 0)["ok"])
+        orphan = dict(
+            passing,
+            ok=False,
+            orphan_modules=[{"file": "src/nvidia/src/gpu/ghost.rs"}],
+        )
+        self.assertFalse(_clean_room_sources_check_entry(orphan, 0)["ok"])
+        too_few = dict(
+            passing, totals=dict(passing["totals"], files_scanned=3)
+        )
+        self.assertFalse(_clean_room_sources_check_entry(too_few, 0)["ok"])
+        self.assertFalse(_clean_room_sources_check_entry(passing, 1)["ok"])
+        self.assertFalse(
+            _clean_room_sources_check_entry(dict(passing, ok=False), 0)["ok"]
+        )
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -566,6 +614,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "model_wiring_audit",
                 "kmd_readiness_audit",
                 "docs_metadata_audit",
+                "clean_room_sources_audit",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")
@@ -587,6 +636,13 @@ class RealCliInvocationTests(unittest.TestCase):
         self.assertGreaterEqual(metadata["model_docs"], 14)
         self.assertEqual(metadata["untagged_count"], 0)
         self.assertEqual(metadata["no_disclosure_count"], 0)
+        clean_room = next(
+            c for c in scorecard["checks"] if c["name"] == "clean_room_sources_audit"
+        )
+        self.assertTrue(clean_room["ok"], clean_room)
+        self.assertGreaterEqual(clean_room["files_scanned"], 100)
+        self.assertEqual(clean_room["violation_count"], 0)
+        self.assertEqual(clean_room["orphan_count"], 0)
 
 
 if __name__ == "__main__":

@@ -57,6 +57,10 @@ Runs the local, offline-only parity scorecard:
 - ``tools/audit_docs_metadata.py --root <root> --json`` (``"ok":
   true`` enforced: model docs carry evidence tags and UNVERIFIED
   disclosures; zero clean-room/generated-header violations).
+- ``tools/audit_clean_room_sources.py --root <root> --json``
+  (``"ok": true`` enforced: zero proprietary strings, decompiler
+  artifacts or dump paths outside the pinned firmware-test
+  allowlist, and zero orphan Rust modules in ``gpu/``).
 
 Usage:
     python3 tools/run_offline_parity_checks.py [--skip-cargo] [--json]
@@ -798,6 +802,54 @@ def _check_docs_metadata(root: Path) -> Dict[str, object]:
     )
 
 
+def _clean_room_sources_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed clean-room source audit report.
+
+    Pass condition (check #23): valid JSON with ``ok`` (zero
+    violations, allowlisted dump paths confined to the pinned
+    firmware-test files, zero orphan modules) and a non-trivial
+    number of files actually scanned.
+    """
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    violations = report.get("violations", []) if isinstance(report, dict) else []
+    orphans = report.get("orphan_modules", []) if isinstance(report, dict) else []
+    allowlisted = (
+        report.get("allowlisted_firmware_test_paths", [])
+        if isinstance(report, dict)
+        else []
+    )
+    files_scanned = totals.get("files_scanned", 0)
+    ok = (
+        exit_code == 0
+        and report.get("ok") is True
+        and isinstance(files_scanned, int)
+        and files_scanned >= 100
+        and not violations
+        and not orphans
+    )
+    return _entry(
+        "clean_room_sources_audit", ok,
+        f"files={files_scanned} violations={len(violations) if isinstance(violations, list) else totals.get('violations')} "
+        f"allowlisted={len(allowlisted) if isinstance(allowlisted, list) else totals.get('allowlisted')} "
+        f"orphans={len(orphans) if isinstance(orphans, list) else totals.get('orphan_modules')}",
+        exit_code,
+        files_scanned=files_scanned,
+        violation_count=len(violations) if isinstance(violations, list) else totals.get("violations"),
+        allowlisted_count=len(allowlisted) if isinstance(allowlisted, list) else totals.get("allowlisted"),
+        orphan_count=len(orphans) if isinstance(orphans, list) else totals.get("orphan_modules"),
+    )
+
+
+def _check_clean_room_sources(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "clean_room_sources_audit",
+        "tools/audit_clean_room_sources.py", _clean_room_sources_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+
+
 def _check_cargo(root: Path, skip_cargo: bool) -> Dict[str, object]:
     name = "cargo_test_workspace"
     if skip_cargo:
@@ -856,6 +908,8 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_kmd_readiness(repo),
         # Check #22: docs evidence-tag/disclosure parity gate.
         _check_docs_metadata(repo),
+        # Check #23: clean-room source audit + orphan module gate.
+        _check_clean_room_sources(repo),
     ]
     return build_scorecard(checks)
 
