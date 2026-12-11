@@ -39,6 +39,9 @@ Runs the local, offline-only parity scorecard:
 - Clean-room tracked-files check via read-only ``git ls-files -z``:
   zero tracked ``.sys`` / ``.exe`` / ``.dll`` / ``.bin`` / ``.fw`` /
   ``.cat`` / ``.pfx`` / ``.pvk`` files.
+- ``tools/audit_handoff_structure.py --root <root> --json``
+  (``"ok": true`` reported, but WARN-only for now: findings never
+  fail the scorecard while HANDOFF.md ordering is being fixed)
 - Optional ``cargo test --workspace`` (skipped with ``--skip-cargo``;
   also skipped if the workspace were to include ``apps/nvdriver-cpl``,
   which must never be cargo-built by this runner).
@@ -117,9 +120,16 @@ def list_tracked_files(root: Path) -> List[str]:
 # ---------------------------------------------------------------------------
 
 def summarize_checks(checks: List[Dict[str, object]]) -> Dict[str, object]:
-    """Aggregate check entries into {ok, summary}; skipped never fails."""
+    """Aggregate check entries into {ok, summary}; skipped never fails.
+
+    WARN-only entries (``warn_only``) report their real ok/fail state
+    but never fail the aggregate scorecard.
+    """
     passed = sum(1 for c in checks if not c.get("skipped") and c.get("ok"))
-    failed = sum(1 for c in checks if not c.get("skipped") and not c.get("ok"))
+    failed = sum(
+        1 for c in checks
+        if not c.get("skipped") and not c.get("ok") and not c.get("warn_only")
+    )
     skipped = sum(1 for c in checks if c.get("skipped"))
     return {
         "ok": failed == 0,
@@ -558,6 +568,53 @@ def _check_clean_room_tracked(root: Path) -> Dict[str, object]:
                   violations=violations)
 
 
+def _handoff_structure_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for a parsed HANDOFF-structure audit report.
+
+    WARN-only for now: the entry carries its real ok state plus
+    ``warn_only=True`` so findings (known HANDOFF ordering issues the
+    KMD lead is fixing) never fail the aggregate scorecard.
+    """
+    duplicates = report.get("duplicates", []) if isinstance(report, dict) else []
+    out_of_order = report.get("out_of_order", []) if isinstance(report, dict) else []
+    unnumbered = report.get("unnumbered", []) if isinstance(report, dict) else []
+    unresolved = report.get("unresolved_refs", []) if isinstance(report, dict) else []
+    unknown_tags = report.get("unknown_tags", []) if isinstance(report, dict) else []
+    vm_h_missing = report.get("vm_h_missing", []) if isinstance(report, dict) else []
+    weak_claims = report.get("weak_claims", []) if isinstance(report, dict) else []
+    violations = (
+        len(duplicates) + len(out_of_order) + len(unnumbered)
+        + len(unresolved) + len(unknown_tags) + len(vm_h_missing)
+    )
+    ok = exit_code == 0 and report.get("ok") is True
+    return _entry(
+        "handoff_structure", ok,
+        f"entries={report.get('entries')} duplicates={len(duplicates)} "
+        f"out_of_order={len(out_of_order)} unnumbered={len(unnumbered)} "
+        f"unresolved={len(unresolved)} unknown_tags={len(unknown_tags)} "
+        f"vm_h={len(vm_h_missing)} weak_claims={len(weak_claims)} (WARN only)",
+        exit_code,
+        warn_only=True,
+        entries=report.get("entries"),
+        duplicate_count=len(duplicates),
+        out_of_order_count=len(out_of_order),
+        unnumbered_count=len(unnumbered),
+        unresolved_count=len(unresolved),
+        unknown_tag_count=len(unknown_tags),
+        vm_h_count=len(vm_h_missing),
+        weak_claim_count=len(weak_claims),
+        violation_count=violations,
+    )
+
+
+def _check_handoff_structure(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "handoff_structure",
+        "tools/audit_handoff_structure.py", _handoff_structure_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+
+
 def _cargo_workspace_includes_guarded_member(root: Path) -> bool:
     cargo_toml = root / "Cargo.toml"
     try:
@@ -610,6 +667,8 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
             env_extra={PARITY_RUNNER_ENV: "1"},
         ),
         _check_clean_room_tracked(repo),
+        # Parity check 18 (WARN-only for now; see _handoff_structure_check_entry).
+        _check_handoff_structure(repo),
         _check_cargo(repo, skip_cargo),
     ]
     return build_scorecard(checks)
@@ -620,6 +679,8 @@ def _print_text_report(scorecard: Dict[str, object]) -> None:
     for entry in scorecard["checks"]:
         if entry.get("skipped"):
             status = "SKIP"
+        elif entry.get("warn_only") and not entry.get("ok"):
+            status = "WARN"
         elif entry.get("ok"):
             status = "PASS"
         else:

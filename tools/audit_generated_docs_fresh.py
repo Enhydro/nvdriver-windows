@@ -83,7 +83,15 @@ UNCHECKABLE_DOCS = [
             "whose own freshness section would have to compare against "
             "itself; excluded from the registry to avoid recursion"
         ),
-    }
+    },
+    {
+        "doc": "docs/HANDOFF_STRUCTURE_AUDIT.md",
+        "reason": (
+            "volatile snapshot: audits HANDOFF.md, which is edited "
+            "continuously; regenerate on demand with "
+            "tools/audit_handoff_structure.py --markdown"
+        ),
+    },
 ]
 
 VOLATILE_LINE_RE = re.compile(

@@ -27,6 +27,7 @@ from run_offline_parity_checks import (  # noqa: E402
     _docs_links_check_entry,
     _evo_constants_check_entry,
     _generated_docs_freshness_check_entry,
+    _handoff_structure_check_entry,
     _inf_pci_ids_check_entry,
     _klog_tags_check_entry,
     _provenance_check_entry,
@@ -103,6 +104,18 @@ class ScorecardAggregationTests(unittest.TestCase):
     def test_skipped_failure_does_not_fail_scorecard(self):
         checks = [{"name": "cargo", "ok": False, "skipped": True}]
         self.assertTrue(summarize_checks(checks)["ok"])
+
+    def test_warn_only_failure_does_not_fail_scorecard(self):
+        checks = [
+            {"name": "handoff_structure", "ok": False, "skipped": False,
+             "warn_only": True},
+            {"name": "a", "ok": True, "skipped": False},
+        ]
+        aggregate = summarize_checks(checks)
+        self.assertTrue(aggregate["ok"], aggregate)
+        self.assertEqual(aggregate["summary"]["failed"], 0)
+        self.assertEqual(aggregate["summary"]["passed"], 1)
+        self.assertEqual(aggregate["summary"]["total"], 2)
 
 
 class NewScorecardCheckEntryTests(unittest.TestCase):
@@ -329,6 +342,43 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
         self.assertEqual(entry["missing_count"], 1)
         self.assertFalse(_inf_pci_ids_check_entry(passing, 1)["ok"])
 
+    def test_handoff_structure_entry_pass_warn_and_fail(self):
+        passing = {
+            "ok": True,
+            "entries": 156,
+            "duplicates": [],
+            "out_of_order": [],
+            "unnumbered": [],
+            "unresolved_refs": [],
+            "unknown_tags": [],
+            "vm_h_missing": [],
+            "weak_claims": [],
+        }
+        entry = _handoff_structure_check_entry(passing, 0)
+        self.assertEqual(entry["name"], "handoff_structure")
+        self.assertTrue(entry["ok"], entry)
+        self.assertTrue(entry["warn_only"])
+        self.assertEqual(entry["violation_count"], 0)
+        self.assertEqual(entry["entries"], 156)
+
+        failing = dict(
+            passing,
+            ok=False,
+            out_of_order=[{"line": 60, "number": 155}],
+            weak_claims=[{"line": 33, "word": "passed"}],
+        )
+        entry = _handoff_structure_check_entry(failing, 1)
+        self.assertFalse(entry["ok"])
+        # WARN-only: the entry reports the failure but the aggregate
+        # scorecard never fails on it (known HANDOFF ordering issues).
+        self.assertTrue(entry["warn_only"])
+        self.assertEqual(entry["out_of_order_count"], 1)
+        self.assertEqual(entry["weak_claim_count"], 1)
+        self.assertEqual(entry["violation_count"], 1)
+        self.assertIn("out_of_order=1", entry["detail"])
+        self.assertTrue(summarize_checks([entry])["ok"])
+        self.assertFalse(_handoff_structure_check_entry(passing, 1)["ok"])
+
     def test_display_entry_fails_when_wired_mismatches_total(self):
         report = {"slot_summary": {"total": 35, "wired": 35, "null": 0}}
         self.assertFalse(_display_audit_check_entry(report, 1)["ok"])
@@ -372,6 +422,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "pe_gate_tests",
                 "parity_tests",
                 "clean_room_tracked_files",
+                "handoff_structure",
                 "cargo_test_workspace",
             },
         )

@@ -20,6 +20,7 @@ klog tag churn noted below, and docs-link growth from new docs.
 | `docs/ARCH_MATRIX_AUDIT.md` | `python3 tools/audit_arch_matrix.py --markdown` (stdout redirected to file) | PASS, 11/11 families, PCI 95/95 → identical | No — byte-identical regeneration |
 | `docs/CPL_ABI_COVERAGE.md` | `python3 tools/audit_cpl_abi.py --markdown docs/CPL_ABI_COVERAGE.md` | 41 IDs; codecs 13 → 13; CPL invokes 13 → 13; fully covered 11 → 11; kernel-handled 41 → 41; gaps codec_missing 28 → 28, cpl_missing 28 → 28, kernel_missing 0 → 0 | Yes — CPL invoke line refs only (+6 in `backend.rs`), counts unchanged |
 | `docs/KLOG_TAGS.md` | `python3 tools/audit_klog_tags.py --markdown docs/KLOG_TAGS.md` | Unique tags 311 → 310; sites 369 → 368; long (>8B) tags 69 → 67; 8B collisions 5 → 5; check violations 0 → 0 | Yes — tags `ForeignFl`/`ForeignPd` removed, `CtrlInt3` added (net −1 unique / −1 site) |
+| `docs/HANDOFF_STRUCTURE_AUDIT.md` | `python3 tools/audit_handoff_structure.py --markdown` (stdout redirected to file) | New: FAIL ordering (entries=157, duplicates=0, out_of_order=3, unnumbered=3), unresolved refs 22/26, unknown tags=1, `[VM]`/`[H]` violations=67, weak claims=41 | New file |
 | `docs/PARITY_STATUS.md` | `python3 tools/generate_parity_dashboard.py --write docs/PARITY_STATUS.md` | Overall PASS 10/10 → PASS 10/10; Docs Links files 26 checked 35 → files 30 checked 95, broken 0 → 0; Klog Tags unique 309 sites 367 → 310 / 368; other 8 section summaries unchanged | Yes — regenerated last, reflects all rows above |
 
 Notes:
