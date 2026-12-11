@@ -15,14 +15,14 @@ ControlInterrupt, QueryAdapterInfo polling, interrupt/DPC/vsync paths)
 and unguarded sites inside unbounded loops are violations (`hot_unguarded`,
 `loop_unguarded`), diffed against the reviewed baseline.
 
-Totals: 21 files scanned, 466 sites, 66 violations (66 baselined, 0 new, 1 stale baseline entries).
+Totals: 21 files scanned, 470 sites, 66 violations (66 baselined, 0 new, 0 stale baseline entries).
 
 | Cadence | Sites | Unguarded |
 |---|---:|---:|
 | helper | 209 | 198 |
 | init-once | 62 | 61 |
 | loop-body | 58 | 49 |
-| per-DDI-call | 120 | 59 |
+| per-DDI-call | 124 | 58 |
 | per-mouse-move | 2 | 0 |
 | per-poll | 14 | 5 |
 | per-vsync-tick | 1 | 0 |

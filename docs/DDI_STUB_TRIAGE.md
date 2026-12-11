@@ -18,6 +18,8 @@
 
 **[A]** 5. `dxgk_ddi_get_root_page_table_size` — VidMm paging path, but unreachable today (called only when `PageTableLevelCount==2` [D]; we advertise 4). Fixed anyway: pinned `DXGKARG_GETROOTPAGETABLESIZE` (8 B [D]), size rounded up to a GPU-page multiple (previous `n_pte*8` violated the multiple-of-page-size rule [D]), `NumberOfPte` written back as the actual entry count [D]. **[A]** **[D]**
 
+**[A]** 6–8. Implemented in P-GLM-18 (same honesty rules): `dxgk_ddi_close_allocation` validates the pinned `DXGKARG_CLOSEALLOCATION` (16 B [D]) and logs change-only (`KdCloseAl`); unbind is honest-null because `OpenAllocation` device-specific handles are pure functions of the allocation handle with no driver-side binding state. `dxgk_ddi_exchange_pre_start_info` writes the pinned `DXGK_PRE_START_INFO` (8 B [D]) Output word as 0 — deny-safe: neither boot-display preservation nor UEFI-framebuffer CPU accessibility is claimed. `dxgk_ddi_update_monitor_link_info` writes the pinned `DXGK_MONITORLINKINFO` (12 B [D]) output words as 0 (Capabilities and DitheringSupport; UsageHints preserved) and returns `INVALID_PARAMETER` for a null info pointer [D]. **[A]** **[D]**
+
 ## Remaining stubs, ranked for future tickets [A]
 
 **[A]** 6. `dxgk_ddi_close_allocation` (SUCCESS noop) — pairing leak only: `CreateAllocation` pool wrappers are freed at DestroyAllocation, so Close leaks nothing today; revisit if Close-time private data appears. Low hang risk. **[A]**
@@ -46,5 +48,5 @@
 
 - `DXGKARG_CANCELCOMMAND` trailing layout: Learn syntax omits a `Flags` member its `hContext` text references — full size ambiguous; only prefix offsets are read. OPEN.
 - `STATUS_GRAPHICS_NO_RECOMMENDED_VIDPN_TOPOLOGY` numeric (0xC01E031A): name/semantics [D] Learn; numeric corroborated by concordant public NTSTATUS mirrors, not read on a fetched Learn page (MS-ERREF fetch truncates before C01E03xx). Noted, not guessed silently.
-- Contracts not yet fetched: `DxgkDdiExchangePreStartInfo`, `DxgkDdiDispatchIoRequest`, `DxgkDdiCloseAllocation` return-code tables. OPEN.
+- Contract not yet fetched: `DxgkDdiDispatchIoRequest` (dispmprt page slug 404 on first try; believed unreachable for our single-child topology). OPEN.
 - Live behavior on Windows (`[VM]`/`[H]`) remains UNVERIFIED. UNVERIFIED.

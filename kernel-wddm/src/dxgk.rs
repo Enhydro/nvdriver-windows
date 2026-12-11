@@ -7069,7 +7069,54 @@ unsafe extern "system" fn dxgk_ddi_recommend_vid_pn_topology(
     STATUS_GRAPHICS_NO_RECOMMENDED_VIDPN_TOPOLOGY
 }
 
-unsafe extern "system" fn dxgk_ddi_close_allocation(_device: Pvoid, _args: Pvoid) -> NtStatusRaw {
+/// `DxgkDdiCloseAllocation`. IRQL: PASSIVE_LEVEL [D] (pageable).
+/// Unbinds OpenAllocation's device-specific handles; ours are pure
+/// functions of the allocation handle (no driver-side binding state
+/// is created by `dxgk_ddi_open_allocation`), so there is nothing to
+/// release — pool wrappers are freed at DestroyAllocation. The
+/// pinned args are validated and logged change-only.
+unsafe extern "system" fn dxgk_ddi_close_allocation(_device: Pvoid, args: Pvoid) -> NtStatusRaw {
+    if args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // SAFETY: args non-null; DXGKARG_CLOSEALLOCATION is the pinned
+    // 16-byte mirror; read_unaligned is alignment-safe.
+    let parsed = unsafe {
+        core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgCloseAllocation>())
+    };
+    static CLOSEAL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    if parsed.num_allocations > 0 && parsed.open_handle_list == 0 {
+        record_if_changed(
+            &CLOSEAL_LAST,
+            b"KdCloseAl",
+            u64::from(parsed.num_allocations) | (1 << 40),
+            u64::from(parsed.num_allocations),
+            0,
+            0,
+            0,
+        );
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    let first_nonzero = if parsed.num_allocations > 0 && parsed.open_handle_list != 0 {
+        // SAFETY: count > 0 and list pointer non-null checked above;
+        // list is a dxgkrnl-owned HANDLE array with that many entries.
+        let first = unsafe { core::ptr::read_unaligned(parsed.open_handle_list as *const u64) };
+        u64::from(first != 0)
+    } else {
+        0
+    };
+    let key = u64::from(parsed.num_allocations)
+        | (first_nonzero << 32)
+        | ((parsed.open_handle_list != 0) as u64) << 40;
+    record_if_changed(
+        &CLOSEAL_LAST,
+        b"KdCloseAl",
+        key,
+        u64::from(parsed.num_allocations),
+        first_nonzero,
+        u64::from(parsed.open_handle_list != 0),
+        0,
+    );
     NtStatus::SUCCESS.raw()
 }
 
@@ -7478,10 +7525,44 @@ unsafe extern "system" fn dxgk_ddi_query_connection_change(
     STATUS_ALREADY_COMPLETE
 }
 
+/// `DxgkDdiExchangePreStartInfo`. IRQL: PASSIVE_LEVEL [D] (always
+/// called at PASSIVE; pageable where possible). Deny-safe output:
+/// both documented capabilities are claimed FALSE — this driver
+/// does not preserve the firmware boot display across StartDevice
+/// (that promise belongs to the gate-5 executor) and does not
+/// maintain a CPU VA mapping of the UEFI framebuffer during
+/// startup. The Input word is preserved verbatim.
 unsafe extern "system" fn dxgk_ddi_exchange_pre_start_info(
     _adapter: Pvoid,
-    _args: Pvoid,
+    args: Pvoid,
 ) -> NtStatusRaw {
+    if args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // SAFETY: args non-null; DXGK_PRE_START_INFO is the pinned
+    // 8-byte mirror; read_unaligned is alignment-safe.
+    let mut parsed = unsafe {
+        core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkPreStartInfo>())
+    };
+    let in_word = parsed.input;
+    parsed.output = 0;
+    // SAFETY: same non-null pinned arg block as the read above.
+    unsafe {
+        core::ptr::write_unaligned(
+            args.cast::<nv_win_abi::wddm_args::DxgkPreStartInfo>(),
+            parsed,
+        )
+    };
+    static PREST_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    record_if_changed(
+        &PREST_LAST,
+        b"KdPreSt",
+        u64::from(in_word & 0xffff),
+        u64::from(in_word),
+        0,
+        0,
+        0,
+    );
     NtStatus::SUCCESS.raw()
 }
 
@@ -7515,17 +7596,60 @@ unsafe extern "system" fn dxgk_ddi_set_stable_power_state(_adapter: Pvoid, _args
 /// `DxgkDdiUpdateMonitorLinkInfo` (PASSIVE_LEVEL). dxgkrnl passes a small input-only argument (first dword = the
 /// child/target uid, 0x100 observed). The link carries no negotiated DP training state we need to publish yet, so
 /// report success; returning NOT_SUPPORTED makes dxgkrnl abort monitor creation.
+/// `DxgkDdiUpdateMonitorLinkInfo`. IRQL: PASSIVE_LEVEL [D]
+/// ("always called at PASSIVE level"). Writes the documented
+/// output words honestly: Capabilities = 0 (no link-tied extra
+/// capabilities claimed — stereo/HDR/VRR etc. are not wired) and
+/// DitheringSupport = 0 (no wire-format dithering preference
+/// claimed). UsageHints is input and preserved. A null info
+/// pointer is a parameter error [D].
 unsafe extern "system" fn dxgk_ddi_update_monitor_link_info(
     _adapter: Pvoid,
     args: Pvoid,
 ) -> NtStatusRaw {
-    let uid = if args.is_null() {
-        0
-    } else {
-        // SAFETY: args was null-checked in the enclosing branch; the first dword is the documented uid field
-        unsafe { core::ptr::read_unaligned(args.cast::<u32>()) }
+    if args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // SAFETY: args non-null; DXGKARG_UPDATEMONITORLINKINFO is the
+    // pinned 16-byte mirror; read_unaligned is alignment-safe.
+    let parsed = unsafe {
+        core::ptr::read_unaligned(
+            args.cast::<nv_win_abi::wddm_args::DxgkArgUpdateMonitorLinkInfo>(),
+        )
     };
-    klog::record(b"UpdMonLI", u64::from(uid), 0, 0, 0);
+    if parsed.monitor_link_info == 0 {
+        static MONLI_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        let key = u64::from(parsed.video_present_target_id) | (1 << 40);
+        record_if_changed(
+            &MONLI_LAST,
+            b"KdMonLI",
+            key,
+            u64::from(parsed.video_present_target_id),
+            0,
+            0,
+            0,
+        );
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    let info = parsed.monitor_link_info as *mut u8;
+    // SAFETY: info pointer non-null checked above; DXGK_MONITORLINKINFO
+    // is the pinned 12-byte mirror (UsageHints in @+0 preserved,
+    // Capabilities+DitheringSupport out @+4..+12 zeroed).
+    let hints = unsafe { core::ptr::read_unaligned(info.cast::<u32>()) };
+    // SAFETY: same non-null pinned info block as the read above;
+    // the 8-byte write covers exactly Capabilities..DitheringSupport.
+    unsafe { core::ptr::write_unaligned(info.add(4).cast::<u64>(), 0) };
+    static MONLI_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let key = u64::from(parsed.video_present_target_id) | ((hints as u64) << 32);
+    record_if_changed(
+        &MONLI_LAST,
+        b"KdMonLI",
+        key,
+        u64::from(parsed.video_present_target_id),
+        u64::from(hints),
+        0,
+        0,
+    );
     NtStatus::SUCCESS.raw()
 }
 

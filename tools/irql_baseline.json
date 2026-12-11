@@ -33,12 +33,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_close_allocation",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_commit_vid_pn",
       "kind": "missing_irql_doc"
     },
@@ -166,12 +160,6 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_escape",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_exchange_pre_start_info",
       "kind": "missing_irql_doc"
     },
     {
@@ -375,12 +363,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_set_stable_power_state",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_set_target_adjusted_colorimetry",
       "kind": "missing_irql_doc"
     },
@@ -484,12 +466,6 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_update_active_vid_pn_present_path",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_update_monitor_link_info",
       "kind": "missing_irql_doc"
     },
     {

@@ -2,8 +2,8 @@
 
 Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanical audit. klog.rs record/record_u64x2/record_str take tag: &[u8] and write the whole slice; no 8-byte limit or truncation exists in the writer or readback paths, so >8-byte tags and 8-byte-prefix collisions are warnings unless --strict-length is given.
 
-- Unique tags: 338
-- Call sites resolved: 434
+- Unique tags: 337
+- Call sites resolved: 433
 - Unresolved calls (parameter tags): 3
 - Tags longer than 8 bytes: 65
 - 8-byte-prefix collisions: 4
@@ -209,7 +209,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `ChildRel` | `kernel-wddm/src/dxgk.rs:2481` | record |  |
 | `ChildStat` | `kernel-wddm/src/dxgk.rs:2573` | record |  |
 | `CommitVP` | `kernel-wddm/src/dxgk.rs:3107` | record |  |
-| `CrHwCtx` | `kernel-wddm/src/dxgk.rs:7328` | record |  |
+| `CrHwCtx` | `kernel-wddm/src/dxgk.rs:7375` | record |  |
 | `CreateAl` | `kernel-wddm/src/dxgk.rs:4284` | record |  |
 | `CreateCtx` | `kernel-wddm/src/dxgk.rs:5522` | record |  |
 | `CreateDev` | `kernel-wddm/src/dxgk.rs:3983` | record |  |
@@ -449,7 +449,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `KdSupChk` | `kernel-wddm/src/dxgk.rs:2803` | record |  |
 | `KdVsCtl` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:108` | record |  |
 | `KdVsync` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:86` | record |  |
-| `NodeMeta` | `kernel-wddm/src/dxgk.rs:7259` | record |  |
+| `NodeMeta` | `kernel-wddm/src/dxgk.rs:7306` | record |  |
 | `PciLoc` | `kernel-wddm/src/pci.rs:479` | record |  |
 | `PgFlush` | `kernel-wddm/src/dxgk.rs:5750` | record |  |
 | `PgOps1` | `kernel-wddm/src/dxgk.rs:3903` | record |  |
@@ -476,13 +476,13 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `QDevDesc` | `kernel-wddm/src/dxgk.rs:2700` | record |  |
 | `QcfC` | `kernel-wddm/src/dxgk.rs:7018` | record |  |
 | `QcsC` | `kernel-wddm/src/dxgk.rs:2595` | record |  |
-| `QryConnC` | `kernel-wddm/src/dxgk.rs:7477` | record |  |
+| `QryConnC` | `kernel-wddm/src/dxgk.rs:7524` | record |  |
 | `RecMonM` | `kernel-wddm/src/dxgk.rs:2818` | record |  |
 | `RecVidPn` | `kernel-wddm/src/dxgk.rs:2714` | record |  |
 | `RemoveDevice` | `kernel-wddm/src/dxgk.rs:2334` | record |  |
 | `ResetEng` | `kernel-wddm/src/dxgk.rs:3417` | record |  |
 | `RootPtSz` | `kernel-wddm/src/dxgk.rs:4666` | record |  |
-| `RstHwEng` | `kernel-wddm/src/dxgk.rs:7367` | record |  |
+| `RstHwEng` | `kernel-wddm/src/dxgk.rs:7414` | record |  |
 | `ScanC` | `kernel-wddm/src/dxgk.rs:3182` | record |  |
 | `ScanDiv` | `kernel-wddm/src/dxgk.rs:3175` | record |  |
 | `Seg4Arg` | `kernel-wddm/src/dxgk.rs:3550` | record_u64x2 |  |
@@ -490,14 +490,14 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `SetRootPT` | `kernel-wddm/src/dxgk.rs:5082` | record |  |
 | `SetSrcAd` | `kernel-wddm/src/dxgk.rs:2858` | record |  |
 | `SetSrcMpo` | `kernel-wddm/src/dxgk.rs:2926` | record |  |
-| `SetTimng` | `kernel-wddm/src/dxgk.rs:7432` | record |  |
+| `SetTimng` | `kernel-wddm/src/dxgk.rs:7479` | record |  |
 | `SetVis` | `kernel-wddm/src/dxgk.rs:2964` | record |  |
 | `SetVisC` | `kernel-wddm/src/dxgk.rs:3047` | record |  |
 | `SetVisD` | `kernel-wddm/src/dxgk.rs:3054` | record |  |
 | `SetVisE` | `kernel-wddm/src/dxgk.rs:3061` | record |  |
 | `SetVisI` | `kernel-wddm/src/dxgk.rs:3068` | record |  |
 | `SetVisN` | `kernel-wddm/src/dxgk.rs:2979` | record |  |
-| `SrpPlan` | `kernel-wddm/src/dxgk.rs:7225` | record |  |
+| `SrpPlan` | `kernel-wddm/src/dxgk.rs:7272` | record |  |
 | `StartBAR0` | `kernel-wddm/src/dxgk.rs:1828` | record_u64x2 |  |
 | `StartBAR1` | `kernel-wddm/src/dxgk.rs:1831` | record_u64x2 |  |
 | `StartBAR2` | `kernel-wddm/src/dxgk.rs:1832` | record_u64x2 |  |
@@ -513,11 +513,10 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `TdrPlan` | `kernel-wddm/src/dxgk.rs:6750` | record |  |
 | `TdrRst` | `kernel-wddm/src/dxgk.rs:6700` | record |  |
 | `Unload` | `kernel-wddm/src/dxgk.rs:3429` | record |  |
-| `UpdMonLI` | `kernel-wddm/src/dxgk.rs:7528` | record |  |
 | `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:105` | record | // Usually STATUS_OBJECT_NAME_COLLISION: already dumped. The GPU has not been touched. |
 | `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:115` | record |  |
 | `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:178` | record |  |
-| `VidPnHW` | `kernel-wddm/src/dxgk.rs:7122` | record |  |
+| `VidPnHW` | `kernel-wddm/src/dxgk.rs:7169` | record |  |
 | `VsCtlMd` | `kernel-wddm/src/dxgk.rs:3225` | record |  |
 | `VsCtlMd` | `kernel-wddm/src/dxgk.rs:3265` | record |  |
 | `VsCtlMd` | `kernel-wddm/src/dxgk.rs:6203` | record |  |

@@ -3,13 +3,6 @@
     {
       "detail": "handler returns SUCCESS with no substantive calls",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_close_allocation",
-      "kind": "stub_success_no_signal",
-      "via": "dxgk_ddi_close_allocation"
-    },
-    {
-      "detail": "handler returns SUCCESS with no substantive calls",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_display_detect_control",
       "kind": "stub_success_no_signal",
       "via": "dxgk_ddi_display_detect_control"
@@ -20,13 +13,6 @@
       "handler": "dxgk_ddi_enum_vid_pn_cofunc_modality",
       "kind": "unbounded_loop",
       "via": "enum_vidpn_cofunc_modality"
-    },
-    {
-      "detail": "handler returns SUCCESS with no substantive calls",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_exchange_pre_start_info",
-      "kind": "stub_success_no_signal",
-      "via": "dxgk_ddi_exchange_pre_start_info"
     },
     {
       "detail": "handler returns SUCCESS with no substantive calls",

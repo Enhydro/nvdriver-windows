@@ -230,12 +230,6 @@
     },
     {
       "file": "kernel-wddm/src/gsp_session/ampere.rs",
-      "fn": "ampere_core_channel_legacy",
-      "kind": "loop_unguarded",
-      "tag": "AmpDspMs"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session/ampere.rs",
       "fn": "ampere_display_probe",
       "kind": "loop_unguarded",
       "tag": "AmpDspCon"
