@@ -40,6 +40,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/VIDMM_MODEL.md](docs/VIDMM_MODEL.md) — pure GA10x GMMU v2 page-table builder and WDDM VidMm paging model.
 - [docs/SUBMIT_MODEL.md](docs/SUBMIT_MODEL.md) — pure Ampere GPFIFO submission, interrupt, TDR, and node-metadata model.
 - [docs/CHANNEL_ALLOC_MODEL.md](docs/CHANNEL_ALLOC_MODEL.md) — pure GA10x GSP-RM channel allocation, control, rollback, and submit_model seam.
+- [docs/ENGINE_PUSH_MODEL.md](docs/ENGINE_PUSH_MODEL.md) — pure GA10x method-stream writer, Copy Engine paging emitter, minimal Compute/3D builders, and ring work-item seam.
 - [docs/POWER_LIFECYCLE_MODEL.md](docs/POWER_LIFECYCLE_MODEL.md) — pure GPU+display power/sleep/stop/TDR lifecycle model.
 - [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md) — deterministic decoder/model fuzz suites (`tools/run_fuzz_suite.sh`).
 - [docs/TASKMGR_GPU_TELEMETRY.md](docs/TASKMGR_GPU_TELEMETRY.md) — Task Manager GPU telemetry sources, WDDM contracts, and current KMD gaps.
