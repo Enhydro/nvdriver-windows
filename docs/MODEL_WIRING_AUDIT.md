@@ -11,13 +11,14 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 34 models — WIRED 0, PARTIAL 3, UNWIRED 31.
+Totals: 35 models — WIRED 0, PARTIAL 3, UNWIRED 32.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
 | `bar_engine_init_model` | `gpu::bar_engine_init_model` | UNWIRED | 43 | 0% | 0 |
 | `channel_alloc_model` | `gpu::channel_alloc_model` | UNWIRED | 181 | 0% | 0 |
 | `child_model` | `gpu::display::child_model` | UNWIRED | 20 | 0% | 0 |
+| `color_cursor_model` | `gpu::display::color_cursor_model` | UNWIRED | 49 | 0% | 0 |
 | `dp_link_model` | `gpu::display::dp_link_model` | UNWIRED | 70 | 0% | 0 |
 | `edid` | `gpu::display::edid` | UNWIRED | 25 | 0% | 0 |
 | `engine_push_model` | `gpu::engine_push_model` | UNWIRED | 58 | 0% | 0 |
@@ -68,6 +69,13 @@ Totals: 34 models — WIRED 0, PARTIAL 3, UNWIRED 31.
 
 - Source: `src/nvidia/src/gpu/display/child_model.rs` (`gpu::display::child_model`)
 - Public surface: 20 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `color_cursor_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/color_cursor_model.rs` (`gpu::display::color_cursor_model`)
+- Public surface: 49 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

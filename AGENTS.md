@@ -52,6 +52,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/MPO_MODEL.md](docs/MPO_MODEL.md) — pure MPO3 plane validation, HDR/colorimetry, and VRR flip-plan model.
 - [docs/HDMI_AUDIO_MODEL.md](docs/HDMI_AUDIO_MODEL.md) — pure HDMI/DP-audio InfoFrame, ELD, and AUX E-DDC model.
 - [docs/MST_TOPOLOGY_MODEL.md](docs/MST_TOPOLOGY_MODEL.md) — pure MST sideband, VCPI, and routing model.
+- [docs/COLOR_CURSOR_MODEL.md](docs/COLOR_CURSOR_MODEL.md) — pure display 1D LUT/CSC color pipeline and hardware cursor plane model.
 - [docs/SIM_GPU_MODEL.md](docs/SIM_GPU_MODEL.md) — pure deterministic offline fake-GPU / fake-GSP execution oracle (`SimGpuPlatform`).
 - [docs/PRE_GSP_EXEC_MODEL.md](docs/PRE_GSP_EXEC_MODEL.md) — pure Pre-GSP Maxwell..Turing channel, MMU, RAMFC, runlist, and unlock bring-up model.
 - [docs/VIDEO_ENGINE_MODEL.md](docs/VIDEO_ENGINE_MODEL.md) — pure NVENC/NVDEC/OFA capability matrix, session allocator, and unlock-parity model.
