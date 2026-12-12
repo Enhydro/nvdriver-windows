@@ -1777,6 +1777,14 @@ fn stageb_s2_skeleton_pinned() {
         "split helper must split a straddling range at the segment boundary"
     );
     assert!(
+        split_body.contains("ReservationHandle"),
+        "split helper must keep reservation handles for the undo release (G5-5)"
+    );
+    assert!(
+        ens_body.contains("release_reservation"),
+        "ensure_planner failure path must release each taken reservation (G5-5)"
+    );
+    assert!(
         GSP_SESSION_RS.contains("self.s2_planner = None"),
         "stop/restart teardown must drop the planner (fresh alloc ids)"
     );
@@ -1809,6 +1817,14 @@ fn stageb_s2_skeleton_pinned() {
     assert!(
         arch_body.contains("ScanoutArch::Ampere"),
         "GA10x (Ampere) session must bind the Ampere layout"
+    );
+    assert!(
+        arch_body.contains("_ => None"),
+        "unknown/unsupported ArchFamily must refuse (no scanout arch)"
+    );
+    assert!(
+        s1body.contains("planner.free(handle)"),
+        "bind failure must free the just-allocated tile (undo ladder)"
     );
     assert!(
         s1body.contains("PhysicalSegmentKind::VramInvisible"),
