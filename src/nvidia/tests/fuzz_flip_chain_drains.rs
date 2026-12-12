@@ -9,11 +9,8 @@
 //!   order, stamped with the drain `ts`, and NEVER emit `Flipped`
 //!   (successful flips come only from hardware vblank batches).
 //! - Drain kind mapping per token state at drain time: `Queued` ->
-//!   `Cancelled`, `CancelledPending` -> `Cancelled`,
-//!   `SupersededPending` -> `Superseded`. NOTE: the model has no
-//!   distinct `FailedHonest` completion kind (the T-c ticket lists
-//!   it as a possible drain kind); a queued flip retired by a drain
-//!   is the honest non-flip retirement and is reported `Cancelled`.
+//!   `FailedHonest` (A8 honest close), `CancelledPending` ->
+//!   `Cancelled`, `SupersededPending` -> `Superseded`.
 //! - Bounded drain call graph: `drain` loops
 //!   `emit_terminal_head` at most `queue_len <= MAX_PENDING_TOKENS`
 //!   (= `MAX_BUFFERS` = 4) times, each removing the FIFO head (strict
@@ -149,10 +146,10 @@ fn drain_kind_mapping_per_token_state() {
     let done = completes(&batch);
     assert_eq!(done.len(), 4);
     let expected = [
-        (t1, CompletionKind::Cancelled),
+        (t1, CompletionKind::FailedHonest),
         (t2, CompletionKind::Cancelled),
         (t3, CompletionKind::Superseded),
-        (t4, CompletionKind::Cancelled),
+        (t4, CompletionKind::FailedHonest),
     ];
     for (i, d) in done.iter().enumerate() {
         assert_eq!((d.token, d.kind), expected[i], "drain mapping at {i}");
@@ -167,7 +164,8 @@ fn drain_kind_mapping_per_token_state() {
     }
     let counters = c.counters();
     assert_eq!(counters.submitted, 4);
-    assert_eq!(counters.cancelled, 3);
+    assert_eq!(counters.cancelled, 1);
+    assert_eq!(counters.failed_honest, 2);
     assert_eq!(counters.superseded, 1);
     assert_eq!(counters.flipped, 0);
 }
@@ -241,7 +239,7 @@ fn tdr_disable_enable_cycle_rearms_only_via_restart() {
         Err(FlipChainError::Stopped)
     );
     assert_eq!(
-        c.flush_for_mode_change(timing()),
+        c.flush_for_mode_change(timing(), 999),
         Err(FlipChainError::Stopped)
     );
     assert_eq!(c.confirm_mode_change(), Err(FlipChainError::Stopped));
@@ -285,7 +283,7 @@ fn stop_is_terminal_fresh_chain_rearms() {
     let t1 = submit_ok(&mut c, 0);
     let done = completes(&c.drain(100, DrainReason::Stop).unwrap());
     assert_eq!(done.len(), 1);
-    assert_eq!(done[0].kind, CompletionKind::Cancelled);
+    assert_eq!(done[0].kind, CompletionKind::FailedHonest);
     assert_eq!(c.last_emitted_token(), t1);
 
     // Terminal: restart refuses; both drain reasons refuse with no
@@ -414,7 +412,7 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
     let mut issued_count: u64 = 0;
     let mut max_issued: u64 = 0;
     let mut last_emitted: u64 = 0;
-    let mut kind_counts = [0u64; 3]; // flipped, cancelled, superseded
+    let mut kind_counts = [0u64; 4]; // flipped, cancelled, superseded, failed_honest
     let mut ok_hw: u64 = 0;
     let mut expected_invalid: u64 = 0;
     let mut ts: u64 = 0;
@@ -508,6 +506,8 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
                                 CompletionKind::Flipped => kind_counts[0] += 1,
                                 CompletionKind::Cancelled => kind_counts[1] += 1,
                                 CompletionKind::Superseded => kind_counts[2] += 1,
+                                CompletionKind::FailedHonest => kind_counts[3] += 1,
+                                CompletionKind::FailedHonest => kind_counts[3] += 1,
                             }
                             log.push(format!("emit t={} k={:?}", done.token, done.kind));
                         }
@@ -525,7 +525,8 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
                 }
             }
             66..=70 => {
-                log.push(format!("flush -> {:?}", c.flush_for_mode_change(timing())));
+                ts += 1;
+                log.push(format!("flush -> {:?}", c.flush_for_mode_change(timing(), ts)));
             }
             71..=74 => {
                 log.push(format!("confirm -> {:?}", c.confirm_mode_change()));
@@ -556,6 +557,8 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
                                 CompletionKind::Flipped => kind_counts[0] += 1,
                                 CompletionKind::Cancelled => kind_counts[1] += 1,
                                 CompletionKind::Superseded => kind_counts[2] += 1,
+                                CompletionKind::FailedHonest => kind_counts[3] += 1,
+                                CompletionKind::FailedHonest => kind_counts[3] += 1,
                             }
                         }
                         if stopped_submitted.is_some() {
@@ -601,6 +604,8 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
                                 CompletionKind::Flipped => kind_counts[0] += 1,
                                 CompletionKind::Cancelled => kind_counts[1] += 1,
                                 CompletionKind::Superseded => kind_counts[2] += 1,
+                                CompletionKind::FailedHonest => kind_counts[3] += 1,
+                                CompletionKind::FailedHonest => kind_counts[3] += 1,
                             }
                         }
                         if stopped_submitted.is_none() {
