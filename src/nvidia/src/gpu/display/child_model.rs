@@ -39,13 +39,27 @@ pub enum HpdAwareness {
 /// 24..28) [D].
 pub const DISPLAYDETECTCONTROL_POLLONE: u32 = 1;
 pub const DISPLAYDETECTCONTROL_POLLALL: u32 = 2;
+pub const DISPLAYDETECTCONTROL_ENABLEHPD: u32 = 3;
+pub const DISPLAYDETECTCONTROL_DISABLEHPD: u32 = 4;
 
-/// Verdict for `DxgkDdiDisplayDetectControl` [D]: requesting a
-/// poll while HPD detection is not enabled is an OS error the
-/// driver may fail with `STATUS_INVALID_PARAMETER`. An
-/// AlwaysConnected child has no HPD polling to submit, so poll
-/// types refuse under that awareness; enable/disable/uninitialized
-/// keep the accept path.
+/// Verdict for `DxgkDdiDisplayDetectControl` [D], corrected after
+/// liverun1 (image 2a175985): dxgkrnl sends POLLALL during init
+/// even for AlwaysConnected children and treats poll failure as
+/// post-start failure (CM_PROB_FAILED_POST_START). The contract
+/// licenses INVALID_PARAMETER only when a poll cannot be serviced
+/// at all ("HPD is not enabled" + no known status); an
+/// AlwaysConnected child's status is known by construction, and
+/// an Interruptible child's poll is submittable ("return once
+/// submitted" [D]) — both Accept. Only undefined Type values
+/// (> DISABLEHPD) refuse.
+///
+/// Scope note (G5-7 F4): ENABLEHPD/DISABLEHPD accept without side
+/// effects — for today's AlwaysConnected child pending
+/// notifications are already indicated via IndicateChildStatus
+/// and QueryChildStatus reports known status; Interruptible polls
+/// likewise accept but are unreachable while
+/// `child_policy_always_connected()` is constant-true. Recorded
+/// no-ops, not implemented detection programming.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayDetectVerdict {
     Accept,
@@ -53,9 +67,9 @@ pub enum DisplayDetectVerdict {
 }
 
 pub const fn display_detect_verdict(word: u32, awareness: HpdAwareness) -> DisplayDetectVerdict {
+    let _ = awareness;
     let ty = (word >> 24) & 0xf;
-    let poll = ty == DISPLAYDETECTCONTROL_POLLONE || ty == DISPLAYDETECTCONTROL_POLLALL;
-    if poll && matches!(awareness, HpdAwareness::AlwaysConnected) {
+    if ty > DISPLAYDETECTCONTROL_DISABLEHPD {
         DisplayDetectVerdict::InvalidParameter
     } else {
         DisplayDetectVerdict::Accept

@@ -119,6 +119,30 @@ class RealRepoScanTests(unittest.TestCase):
         self.assertIn("FlipCaps", counts)
 
 
+    def test_glm_honest_return_needles(self):
+        # G5-7 F1/F3/F5/F7 handler-level pins (source needles; the
+        # kernel handlers themselves are compile-checked only):
+        # descriptor end-of-data status, visibility ID_ALL both
+        # directions, and DDC verdict-aware logging.
+        dxgk = (ROOT / "kernel-wddm" / "src" / "dxgk.rs").read_text(encoding="utf-8")
+        abi = (ROOT / "src" / "common" / "abi" / "src" / "lib.rs").read_text(encoding="utf-8")
+        child = (
+            ROOT / "src/nvidia/src/gpu/display/child_model.rs"
+        ).read_text(encoding="utf-8")
+        # F1: documented numeric, not the old Win32 PVP code.
+        self.assertIn("MONITOR_NO_MORE_DESCRIPTOR_DATA", abi)
+        self.assertIn("0xC01D_0008", abi)
+        self.assertIn("NtStatus::MONITOR_NO_MORE_DESCRIPTOR_DATA.raw()", dxgk)
+        self.assertNotIn("0xC026_2507", dxgk)
+        # F3: ID_ALL applies in both directions (no FALSE-only guard).
+        self.assertIn("vis_all = Some(u64::from(show))", dxgk)
+        self.assertNotIn("arg.vid_pn_source_id == u32::MAX && arg.visible == 0", dxgk)
+        # F7: KdDetCtl logs the post-verdict outcome.
+        self.assertIn("u64::from(!refused)", dxgk)
+        # F5: production verdict fn exists with the corrected rule.
+        self.assertIn("pub const fn display_detect_verdict", child)
+
+
 class SyntheticSlotTests(unittest.TestCase):
     def test_wired_vs_null_slots(self):
         slots = slots_by_name(SYNTHETIC_DXGK)

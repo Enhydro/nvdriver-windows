@@ -292,32 +292,29 @@ fn determinism_byte_identical() {
 }
 
 #[test]
-fn display_detect_verdict_polls_refused_when_always_connected() {
-    // [V] word layout [D]: TargetId bits 0..24, Type bits 24..28.
+fn display_detect_verdict_polls_accepted_both_awarenesses() {
+    // [V] Regression pin (liverun1, image 2a175985): dxgkrnl sends
+    // POLLALL during init for the AlwaysConnected child and treats
+    // refusal as post-start failure. Literal word pin (F5): the
+    // wire word for POLLALL/target 0 is exactly 0x0200_0000 [D].
+    assert_eq!(DISPLAYDETECTCONTROL_POLLALL << 24, 0x0200_0000u32);
     let poll_one = (DISPLAYDETECTCONTROL_POLLONE << 24) | 0x100;
-    let poll_all = DISPLAYDETECTCONTROL_POLLALL << 24;
-    let enable_hpd = 3u32 << 24;
-    let disable_hpd = 4u32 << 24;
-    assert_eq!(
-        display_detect_verdict(poll_one, HpdAwareness::AlwaysConnected),
-        DisplayDetectVerdict::InvalidParameter
-    );
-    assert_eq!(
-        display_detect_verdict(poll_all, HpdAwareness::AlwaysConnected),
-        DisplayDetectVerdict::InvalidParameter
-    );
-    assert_eq!(
-        display_detect_verdict(poll_one, HpdAwareness::Interruptible),
-        DisplayDetectVerdict::Accept
-    );
-    assert_eq!(
-        display_detect_verdict(poll_all, HpdAwareness::Interruptible),
-        DisplayDetectVerdict::Accept
-    );
-    for w in [0u32, enable_hpd, disable_hpd] {
+    let poll_all = 0x0200_0000u32;
+    for awareness in [HpdAwareness::AlwaysConnected, HpdAwareness::Interruptible] {
+        for w in [poll_one, poll_all, 0u32, 3u32 << 24, 4u32 << 24] {
+            assert_eq!(
+                display_detect_verdict(w, awareness),
+                DisplayDetectVerdict::Accept,
+                "word {w:#x} awareness {awareness:?}"
+            );
+        }
         assert_eq!(
-            display_detect_verdict(w, HpdAwareness::AlwaysConnected),
-            DisplayDetectVerdict::Accept
+            display_detect_verdict(5u32 << 24, awareness),
+            DisplayDetectVerdict::InvalidParameter
+        );
+        assert_eq!(
+            display_detect_verdict(15u32 << 24, awareness),
+            DisplayDetectVerdict::InvalidParameter
         );
     }
 }

@@ -90,6 +90,14 @@ impl NtStatus {
     pub const INSUFFICIENT_RESOURCES: Self = Self(0xC000_009A_u32 as i32);
     pub const NOT_SUPPORTED: Self = Self(0xC000_00BB_u32 as i32);
     pub const DEVICE_REMOVED: Self = Self(0xC000_02B6_u32 as i32);
+    /// `STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA` (Monitor facility):
+    /// no descriptor data at the specified (offset, size) [D].
+    /// Numeric pinned by MS-ERREF (0xC01D0008) and the WinSDK
+    /// generated ntstatus.h (microsoft/win32metadata), accessed
+    /// 2026-12-12. The previous in-repo value 0xC0262507 is
+    /// ERROR_GRAPHICS_PVP_DISPLAY_DEVICE_NOT_ATTACHED_TO_DESKTOP
+    /// (Win32), not this NTSTATUS — G5-7 F1.
+    pub const MONITOR_NO_MORE_DESCRIPTOR_DATA: Self = Self(0xC01D_0008_u32 as i32);
 
     pub const fn is_success(self) -> bool {
         self.0 >= 0
@@ -286,6 +294,17 @@ impl Wire for RmFree {
 mod tests {
     use super::*;
     use core::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn monitor_no_more_descriptor_data_numeric_pinned() {
+        // [V] G5-7 F1: MS-ERREF 2.3.1 + WinSDK ntstatus.h both pin
+        // 0xC01D0008 (accessed 2026-12-12).
+        assert_eq!(
+            NtStatus::MONITOR_NO_MORE_DESCRIPTOR_DATA.raw(),
+            0xC01D_0008_u32 as i32
+        );
+        assert!(!NtStatus::MONITOR_NO_MORE_DESCRIPTOR_DATA.is_success());
+    }
 
     #[test]
     fn rm_wire_layouts_match_nvdriver() {
