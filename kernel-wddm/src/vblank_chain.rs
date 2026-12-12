@@ -1211,6 +1211,8 @@ fn clear_readiness(state: &mut VblankChainState) {
     state.registration_ready = false;
     state.program_flip_ready = false;
     state.notifier_record_pa = 0;
+    state.notifier_valid = false;
+    state.notifier_words = [0; NOTIFIER_DWORDS];
 }
 
 /// Count one arm-seat failure (audit F-d). Sticky; read by the
@@ -1277,6 +1279,13 @@ pub fn note_notifier_snapshot(
 /// IRQL: PASSIVE_LEVEL under `state_lock`.
 pub(crate) fn note_notifier_binding(state: &mut VblankChainState, record_pa: u64) {
     state.notifier_record_pa = record_pa;
+    if record_pa == 0 {
+        // Unbind invalidates any stale snapshot so completion_ready
+        // cannot survive on pre-unbind words (audit F4).
+        state.notifier_valid = false;
+        state.notifier_words = [0; NOTIFIER_DWORDS];
+    }
+    publish(state);
 }
 
 /// Whether an S1b binding is currently published.
@@ -1293,8 +1302,12 @@ pub fn notifier_bound(state: &VblankChainState) -> bool {
 /// map publishes an invalid snapshot (fail-closed, never stale).
 /// Programs nothing and writes nothing through the mapping.
 ///
-/// IRQL: PASSIVE_LEVEL only (`MmMapIoSpaceEx`); bounded work (one
-/// 16 B map, four reads, one unmap), no allocation beyond the map.
+/// IRQL: DISPATCH_LEVEL under `state_lock` (C1 arm seat caller;
+/// `MmMapIoSpaceEx`/`MmUnmapIoSpace` are documented legal at
+/// <= DISPATCH_LEVEL). Bounded work justifies the spinlock hold:
+/// one 16 B map, four reads, one unmap, no waits, no allocation
+/// beyond the mapping. The future S2 executor stays PASSIVE and
+/// is NOT called under the lock (plan s10.1).
 ///
 /// # Safety
 /// `notifier_record_pa` is only ever written by
@@ -1309,7 +1322,7 @@ pub fn sample_notifier_snapshot(state: &mut VblankChainState) {
     }
     // SAFETY: pa is the executor-resolved BAR1 PA of the 16 B notifier record (see Safety above); mapping length 16 matches the record size.
     let base = unsafe {
-        crate::nt::MmMapIoSpaceEx(pa, 16, crate::nt::PAGE_READWRITE | crate::nt::PAGE_NOCACHE)
+        crate::nt::MmMapIoSpaceEx(pa, 16, crate::nt::PAGE_READONLY | crate::nt::PAGE_NOCACHE)
     };
     if base.is_null() {
         note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);

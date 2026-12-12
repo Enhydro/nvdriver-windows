@@ -17,6 +17,7 @@ pub const APC_LEVEL: Kirql = 1;
 pub const DISPATCH_LEVEL: Kirql = 2;
 
 pub const POOL_FLAG_NON_PAGED: u64 = 0x0000_0000_0000_0040;
+pub const PAGE_READONLY: u32 = 0x02;
 pub const PAGE_READWRITE: u32 = 0x04;
 pub const PAGE_NOCACHE: u32 = 0x200;
 

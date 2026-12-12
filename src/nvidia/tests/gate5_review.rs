@@ -1049,6 +1049,26 @@ fn stageb_s1b_sampler_pinned() {
         "sampler must unmap the 16 B record mapping"
     );
     assert!(
+        body.contains("PAGE_READONLY") && !body.contains("PAGE_READWRITE"),
+        "sampler must map PAGE_READONLY, never READWRITE (F2)"
+    );
+    let null_at = body
+        .find("if base.is_null()")
+        .expect("map-null fail-closed branch missing (F3)");
+    assert!(
+        body.contains("note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false)"),
+        "map-null must publish an invalid snapshot (F3)"
+    );
+    let first_read_at = body.find("read_volatile").expect("sampler reads missing");
+    assert!(
+        null_at < first_read_at,
+        "null check ({null_at}) must precede any read ({first_read_at})"
+    );
+    assert!(
+        VBLANK_RS.contains("IRQL: DISPATCH_LEVEL under `state_lock` (C1 arm seat caller;"),
+        "sampler IRQL doc must state the DISPATCH-under-lock contract (F1)"
+    );
+    assert!(
         !body.contains("write_volatile")
             && !body.contains(".write32(")
             && !body.contains(".write64("),
@@ -1065,6 +1085,25 @@ fn stageb_s1b_sampler_pinned() {
         arm_at < sample_at,
         "sampler must run inside the arm block after arm_head"
     );
+    // Containment (F5): the call must sit INSIDE the Allow+affected
+    // arm block, after the awake/running handling — the block must
+    // not have closed (8-space close) before the sampler call.
+    let consult_at = DXGK_RS
+        .find("consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)")
+        .expect("arm consult missing");
+    let cond_end = DXGK_RS[consult_at..]
+        .find("{\n")
+        .expect("arm block open missing")
+        + consult_at;
+    let segment = &DXGK_RS[cond_end..sample_at];
+    assert!(
+        segment.contains("set_head_running(&mut ctx.vblank_chain, 0, false)"),
+        "sampler must run after the awake/running handling"
+    );
+    assert!(
+        !segment.contains("\n        }\n"),
+        "sampler must be inside the arm block (block must not close before it)"
+    );
     // Default state: binding starts unbound; readiness clears it.
     let init_at = VBLANK_RS
         .find("notifier_record_pa), 0")
@@ -1078,5 +1117,20 @@ fn stageb_s1b_sampler_pinned() {
     assert!(
         clear_body[..clear_end].contains("notifier_record_pa = 0"),
         "readiness clear must unbind the sampler"
+    );
+    assert!(
+        clear_body[..clear_end].contains("notifier_valid = false"),
+        "readiness clear must invalidate any stale snapshot (F4)"
+    );
+    // Setter unbind must invalidate too (F4), not just zero the PA.
+    let set_at = VBLANK_RS
+        .find("pub(crate) fn note_notifier_binding(")
+        .expect("binding setter missing");
+    let set_rest = &VBLANK_RS[set_at..];
+    let set_end = set_rest.find("\n}\n").expect("setter close missing");
+    let set_body = &set_rest[..set_end];
+    assert!(
+        set_body.contains("record_pa == 0") && set_body.contains("notifier_valid = false"),
+        "unbind via setter must invalidate the snapshot (F4)"
     );
 }
