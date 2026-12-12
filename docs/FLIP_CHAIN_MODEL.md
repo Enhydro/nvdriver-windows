@@ -200,10 +200,20 @@ program-pending window through `note_program_refused` (which returns the
 `Complete{Cancelled}` + next-head `ProgramFlip` batch). A non-head token
 is acked after the drain-batch `ProgramFlip` is consumed. The facade's
 `on_vblank`/`drain_latch` no longer ack internally. Legacy `submit()`
-Accepted staging is retained for pre-adoption presenter/sim compatibility;
-removing it later requires deleting the legacy flag/batch branch, making
-`submit()` delegate to the ack-gated path (or removing it), and replacing
-the legacy golden test; no kernel path relies on it.
+Accepted staging is retained for pre-adoption presenter/sim compatibility
+and is **still the live kernel path on this tree**:
+`kernel-wddm/src/vblank_chain.rs:1004` (`note_flip`, S3) calls
+`fc.submit(req)`, while the S4 `feed_flip_chain` (`:820-822`) only counts
+`ProgramFlip` outcomes and does not program or ack the head. The
+pre-adoption source pins (`no_kernel_cp_adoption_yet`,
+`gate5_review.rs:1282`) enforce that no kernel file calls the ack APIs
+yet. Removing the legacy path therefore requires the KMD S3/S4 adoption
+to land first (kernel `submit_with_head` + caller-owned program/ack of
+the head), then deleting the legacy flag/batch branch, making `submit()`
+delegate to the ack-gated path (or removing it), replacing the legacy
+golden, and adding the inverse "kernel never calls `submit()`" pin; the
+caller census and sequencing are recorded in
+`docs/LEGACY_SUBMIT_REMOVAL.md`. **[A]**
 
 ## Presenter facade seam (G6-13)
 
