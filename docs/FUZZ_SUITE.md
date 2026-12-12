@@ -65,7 +65,10 @@ timestamp first/last/gap recomputed independently.
 round, main subset) — pins the F7 survivor: the completed-present
 fence (`last_retired_present_id`) never rewinds across
 `disarm`/re-arm after a proven retirement, in contrast to the ts
-anchor which deliberately clears on disarm.
+anchor which deliberately clears on disarm; plus a concurrent
+token-gated latch claim/drain coherence pin for the F6b ordering
+survivor class (Release retention by inspection, litmus tooling
+unavailable offline — see the file header).
 
 `src/nvidia/tests/fuzz_vblank_chain.rs` (mutation round on
 `a86dfd8`) — concurrent SPSC coherence pin for `HandoffRing`: a
