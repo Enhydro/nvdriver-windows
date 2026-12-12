@@ -516,12 +516,27 @@ impl ScanoutPresenter {
         })
     }
 
-    /// Hardware vblank entry (DPC, via `drain_latch` or directly):
-    /// with the gate closed this is a no-op empty batch (today's exact
-    /// no-vblank state — the event is dropped, counters frozen);
-    /// otherwise the chain's batch is returned verbatim for the KMD to
-    /// program (`ProgramFlip`) and notify (`Complete`/`NotifyVsync`).
-    pub fn on_vblank(&mut self, ev: HardwareVblank) -> Result<FlipChainBatch, PresenterError> {
+    /// Proven-vblank entry (A4 residual fix): the ONLY public
+    /// completion path besides `drain_latch`, and it requires an
+    /// unforgeable [`ProvenVblankToken`] minted by
+    /// [`accept_proven_vblank`]. There is no raw-event entry point:
+    /// a caller-supplied `HardwareVblank` struct can no longer
+    /// complete a flip through the facade. Gate-closed drops the
+    /// event (today's exact no-vblank state, counters frozen).
+    pub fn on_vblank(
+        &mut self,
+        token: &ProvenVblankToken,
+    ) -> Result<FlipChainBatch, PresenterError> {
+        self.on_hardware_vblank(HardwareVblank {
+            ts_ns: token.ts_ns,
+            vsync_boundary: token.vsync_boundary,
+            proven_address: token.proven_address,
+        })
+    }
+
+    /// Hardware vblank core, reached only from `on_vblank(token)` /
+    /// `drain_latch` (both token-bound). Private: no raw path.
+    fn on_hardware_vblank(&mut self, ev: HardwareVblank) -> Result<FlipChainBatch, PresenterError> {
         if !self.gate_allowed {
             return Ok(FlipChainBatch::empty());
         }
@@ -557,7 +572,7 @@ impl ScanoutPresenter {
                     vsync_boundary: l.vsync_boundary,
                     proven_address: l.proven_address,
                 };
-                Ok(Some(self.on_vblank(ev)?))
+                Ok(Some(self.on_hardware_vblank(ev)?))
             }
             None => Ok(None),
         }

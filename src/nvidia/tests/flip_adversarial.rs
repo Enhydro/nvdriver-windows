@@ -340,3 +340,82 @@ fn kernel_vsync_boundary_is_the_documented_constant() {
     assert!(src.contains("vsync_boundary: CRTC_VSYNC_IS_BOUNDARY"));
     assert!(!src.contains("vsync_boundary: true"));
 }
+
+/// ADV-4 residual (G5-7 re-audit): the facade's public raw
+/// `on_vblank(HardwareVblank)` path is gone — completion requires a
+/// `ProvenVblankToken`. A token minted for a DIFFERENT address is
+/// refused by the chain's proven-address gate; a genuine token for
+/// the staged flip completes exactly once.
+#[test]
+fn public_raw_on_vblank_must_not_complete_without_proof() {
+    let cfg = PresenterConfig {
+        opt_in_present: true,
+        prev_boot_abrupt: false,
+        ack_crash: false,
+        ctx_dma: 0x1234,
+        ctxdma_base: 0,
+    };
+    let mut p = ScanoutPresenter::new(0, 0, 0x100, 3, timing(), cfg).unwrap();
+    p.register_buffer(0, backing(1, VA0)).unwrap();
+    p.note_buffer_resident(0, true).unwrap();
+    p.set_primary_address(1, VA0).unwrap();
+    let g = p.consult_gate();
+    assert_eq!(g.decision, nv_win_core::hw_gate::GateDecision::Allow);
+    assert!(matches!(
+        p.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8),
+        SubmitOutcome::Programmed(_)
+    ));
+
+    // A token proven for VA1 (wrong address for the staged VA0 flip)
+    // is refused: no completion, fence unchanged.
+    let mut chain = VblankNotifyChain::new(0x100, 2200, 1125, 1080);
+    chain.arm_head(0).unwrap();
+    chain.set_head_running(0, true).unwrap();
+    chain.control_interrupt(InterruptKind::CrtcVsync, true);
+    chain
+        .queue_flip(FlipRequest {
+            present_id: 1,
+            address: VA1,
+            segment: 0,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+        })
+        .unwrap();
+    let finished = [0x8000_0301u32, 1, 0x1000, 0];
+    let wrong = accept_proven_vblank(
+        &mut chain,
+        0,
+        VA1,
+        NotifierClass::C67dCore,
+        &finished,
+        100,
+        true,
+    )
+    .unwrap();
+    assert!(p.on_vblank(&wrong).is_err());
+    assert_eq!(p.current_fence(), 0);
+
+    // The VA0 token completes the staged flip exactly once.
+    chain
+        .queue_flip(FlipRequest {
+            present_id: 2,
+            address: VA0,
+            segment: 0,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+        })
+        .unwrap();
+    let token = accept_proven_vblank(
+        &mut chain,
+        0,
+        VA0,
+        NotifierClass::C67dCore,
+        &finished,
+        200,
+        true,
+    )
+    .unwrap();
+    let batch = p.on_vblank(&token).unwrap();
+    assert_eq!(completions(&batch)[0], (1, CompletionKind::Flipped));
+    assert_eq!(p.current_fence(), 1);
+}

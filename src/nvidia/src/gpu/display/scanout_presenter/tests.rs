@@ -52,14 +52,6 @@ fn facade(opt_in: bool) -> ScanoutPresenter {
     f
 }
 
-fn hw(ts: u64, boundary: bool) -> HardwareVblank {
-    HardwareVblank {
-        ts_ns: ts,
-        vsync_boundary: boundary,
-        proven_address: VA0,
-    }
-}
-
 const FINISHED: [u32; 4] = [0x8000_0301, 1, 0x1000, 0];
 
 /// Mint a proven token the only legal way: queue a flip into a fresh
@@ -129,7 +121,7 @@ fn gate_closed_zero_completions() {
     assert!(latch.claim(&mint(1000, VA0)));
     let batch = f.drain_latch(&latch).unwrap().unwrap();
     assert_eq!(batch.len, 0);
-    let batch = f.on_vblank(hw(2000, true)).unwrap();
+    let batch = f.on_vblank(&mint(2000, VA0)).unwrap();
     assert_eq!(batch.len, 0);
     assert_eq!(f.current_fence(), 0);
     assert_eq!(f.chain().counters().hw_events, 0);
@@ -422,7 +414,7 @@ fn scanline_and_fence_consistency() {
         SubmitOutcome::Programmed(_)
     ));
     assert_eq!(f.get_scanline(1000), None);
-    f.on_vblank(hw(1000, true)).unwrap();
+    f.on_vblank(&mint(1000, VA0)).unwrap();
     let period = timing().frame_period_ns();
     assert_eq!(f.get_scanline(999), None);
     assert_eq!(f.get_scanline(1000), Some((0, false)));

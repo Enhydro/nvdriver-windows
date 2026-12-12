@@ -115,7 +115,11 @@ never a second wired path. Claim is token-gated (A4): only a
 `hardware_vblank_proven` accepts can enter the latch — there is no
 raw set, so no caller can synthesize a latch event. The DPC (single
 consumer) drains the latch and calls the facade under the adapter
-lock like `tick_vblank` today; DDI paths call the facade under the
+lock like `tick_vblank` today. The facade's public completion entry
+is token-only (`on_vblank(&ProvenVblankToken)` / `drain_latch`);
+the raw-event core is private — no caller-supplied
+`HardwareVblank` can complete a flip through the facade (A4
+residual, G5-7 re-audit). DDI paths call the facade under the
 same lock at PASSIVE_LEVEL. Gate rule mirrors
 `present_gate::consult_kick` deny-by-default: with the gate closed,
 submits stage nothing and hardware events are dropped by the facade —
