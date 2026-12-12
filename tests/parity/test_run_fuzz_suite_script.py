@@ -60,5 +60,20 @@ class RunFuzzSuiteScriptTests(unittest.TestCase):
         self.assertIn("set -euo pipefail", text)
 
 
+    def test_no_duplicate_suite_flags(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        flags = re.findall(r"--test\s+([A-Za-z0-9_]+)", text)
+        self.assertEqual(
+            len(flags),
+            len(set(flags)),
+            f"duplicate --test flags in run_fuzz_suite.sh: {flags}",
+        )
+
+    def test_exit_propagation_structure(self) -> None:
+        text = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("timeout 600", text)
+        self.assertRegex(text, r"&&\s*\\\n\s*cargo test --release --manifest-path umd/")
+
+
 if __name__ == "__main__":
     unittest.main()

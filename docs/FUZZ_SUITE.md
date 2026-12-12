@@ -532,6 +532,34 @@ surviving drain+restart — targeted tests plus seeded random streams
 asserting every invariant after every op, with deterministic replay.
 Registered in `tools/run_fuzz_suite.sh`.
 
+`src/nvidia/tests/fuzz_refused_into.rs` — `[V]` consistency
+differential for the scratch-batch refusal seam: twin chains driven
+through identical seeded random op sequences (submit/ack/vblank/
+refuse, 300 seeds x 80 steps), each refusal applied via the by-value
+`note_program_refused` on one twin and via `note_program_refused_into`
+with a poisoned multi-op stale scratch on the other. Asserts outcome
+equality, byte-equal batches on success, scratch untouched on
+validation error, and equal counters/pending lengths after every op
+(>500 legal refusals exercised across the seed set). Wrapper and
+`_into` share the emission core by design, so this pins the scratch
+discipline, not refusal legality. Registered in
+`tools/run_fuzz_suite.sh`.
+
+`src/nvidia/tests/fuzz_presenter_lifecycle.rs` — `[V]` spec-model
+sequence fuzz for the S2 `ScanoutPresenter` lifecycle
+(register/resident/submit/ack/refuse/unregister/proof-clear; 120
+seeds x 120 steps) against an independent mirror model encoding the
+contract order: occupied/format/proof-alias refusals at register
+(register clears residency), facade-ordered submit rejections
+(ProofPending quarantine, BadPitch, FormatMismatch, BufferInUse/
+BufferOnScreen, NotResident), head-only ack legality (double-ack and
+refusal-after-accept refuse), exactly-once completion with monotonic
+fence, unregister certificates (exact source/VA/alloc/PA fields,
+monotonic generation) quarantining the retired identity until
+`note_proof_cleared` consumes the exact certificate (stale, consumed,
+fabricated, and ts=0 clears refuse; fence advances only on valid
+clears). Registered in `tools/run_fuzz_suite.sh`.
+
 `src/nvidia/tests/fuzz_coverage_closers.rs` (P-Ember-B1) — seeded
 random + oracle-differential coverage for the modules that had no
 fuzz/differential suite (baseline `tools/test_coverage_baseline.json`

@@ -6,7 +6,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-echo "fuzz suites: fuzz_wire escape_diff fuzz_decoders fuzz_models fuzz_vm_evidence fuzz_vblank_chain flip_fold_seqlock fuzz_coverage_closers fuzz_stop_budget fuzz_evo_gate_model fuzz_flip_mutation_pins fuzz_flip_completion fuzz_proof_readiness fuzz_gate5_inputs fuzz_flip_chain_drains fuzz_display_gaps fuzz_dwm_session fuzz_evo_publish_ack fuzz_first_modeset fuzz_flip_chain fuzz_flip_vblank_integration fuzz_gate56_models fuzz_gate5_journal fuzz_gate5_rm_sequence fuzz_gate5_rollback fuzz_gate6_rehearsal fuzz_gmmu_v1 fuzz_isr_handoff fuzz_modeset_matrix evo_method_stream_diff scanout_power_e2e_diff fuzz_cmdstream (umd)"
+echo "fuzz suites: fuzz_wire escape_diff fuzz_decoders fuzz_models fuzz_vm_evidence fuzz_vblank_chain flip_fold_seqlock fuzz_coverage_closers fuzz_stop_budget fuzz_evo_gate_model fuzz_flip_mutation_pins fuzz_flip_completion fuzz_proof_readiness fuzz_gate5_inputs fuzz_flip_chain_drains fuzz_display_gaps fuzz_dwm_session fuzz_evo_publish_ack fuzz_first_modeset fuzz_flip_chain fuzz_flip_vblank_integration fuzz_gate56_models fuzz_gate5_journal fuzz_gate5_rm_sequence fuzz_gate5_rollback fuzz_gate6_rehearsal fuzz_gmmu_v1 fuzz_isr_handoff fuzz_modeset_matrix fuzz_refused_into fuzz_presenter_lifecycle evo_method_stream_diff scanout_power_e2e_diff fuzz_cmdstream (umd)"
 timeout 600 bash -c '
   cargo test --release -p nv-win-abi --test fuzz_wire --test escape_diff \
     -p nv-win-core --test fuzz_decoders --test fuzz_models --test fuzz_vm_evidence \
@@ -20,6 +20,7 @@ timeout 600 bash -c '
     --test fuzz_gate56_models --test fuzz_gate5_journal --test fuzz_gate5_rm_sequence \
     --test fuzz_gate5_rollback --test fuzz_gate6_rehearsal --test fuzz_gmmu_v1 \
     --test fuzz_isr_handoff --test fuzz_modeset_matrix \
+    --test fuzz_refused_into --test fuzz_presenter_lifecycle \
     --test evo_method_stream_diff --test scanout_power_e2e_diff && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream
 '
