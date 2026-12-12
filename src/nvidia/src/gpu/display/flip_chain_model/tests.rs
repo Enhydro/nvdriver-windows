@@ -339,15 +339,19 @@ fn mode_change_flush_supersedes_and_gates() {
     let mut c = chain3();
     submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
     submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
-    c.flush_for_mode_change(FlipTiming {
+    let flushed = c.flush_for_mode_change(FlipTiming {
         active_width: 1280,
         active_height: 720,
         htotal: 1650,
         vtotal: 750,
         vactive: 720,
         pixel_clock_khz: 74_250,
-    })
+    }, 100)
     .unwrap();
+    // A7: flush completes deterministically NOW, no vblank wait.
+    assert_eq!(completions(&flushed)[0], (1, CompletionKind::Superseded));
+    assert_eq!(completions(&flushed)[1], (2, CompletionKind::Superseded));
+    assert_eq!(c.pending_len(), 0);
     assert!(c.mode_change_pending());
     assert_eq!(c.programmed_buffer(), None);
     assert_eq!(
@@ -361,10 +365,8 @@ fn mode_change_flush_supersedes_and_gates() {
         }),
         Err(FlipChainError::ModeChangePending)
     );
-    let b = c.on_hardware_vblank(hw(100, true)).unwrap();
-    let done = completions(&b);
-    assert_eq!(done[0], (1, CompletionKind::Superseded));
-    assert_eq!(done[1], (2, CompletionKind::Superseded));
+    let b = c.on_hardware_vblank(hw(101, true)).unwrap();
+    assert_eq!(completions(&b)[0].0, 0, "flush already retired both tokens");
     c.confirm_mode_change().unwrap();
     assert!(!c.mode_change_pending());
 }

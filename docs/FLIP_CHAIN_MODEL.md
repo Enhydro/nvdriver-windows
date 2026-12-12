@@ -59,9 +59,11 @@ vsync boundary, emitting `ProgramFlip` then
 (head-of-line FIFO) and exactly-once: `submitted == emitted + pending`
 holds after every operation, including across drains. **[A]**
 
-**[A]** Mode-change flush supersedes every staged flip (emitted at the
-next proven event), blanks the programmed surface, retimes, and
-refuses submits until `confirm_mode_change`. TDR/stop `drain(ts_ns)`
+**[A]** Mode-change flush completes deterministically at flush time
+(A7): every staged flip retires immediately as `Superseded` stamped
+with the flush `ts_ns` (no dependence on a future vblank), the head
+blanks, timing retimes, and submits refuse until
+`confirm_mode_change`. TDR/stop `drain(ts_ns)`
 retires every staged token exactly once — caller-cancelled tokens as
 `Cancelled`, superseded as `Superseded`, still-queued flips as
 `FailedHonest` (A8 honest close: a terminal failure outcome closing

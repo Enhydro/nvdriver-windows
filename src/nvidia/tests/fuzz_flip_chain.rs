@@ -187,7 +187,11 @@ fn run_seed(seed: u64, ops: usize) -> Vec<String> {
                 }
             }
             85..=89 => {
-                log.push(format!("flush -> {:?}", c.flush_for_mode_change(timing())));
+                ts += 1;
+                match c.flush_for_mode_change(timing(), ts) {
+                    Ok(batch) => collect(&batch, false, &mut emitted, &mut log),
+                    Err(e) => log.push(format!("flush err {e:?}")),
+                }
             }
             90..=93 => {
                 log.push(format!("confirm -> {:?}", c.confirm_mode_change()));

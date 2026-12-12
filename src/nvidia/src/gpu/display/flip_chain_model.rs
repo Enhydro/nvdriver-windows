@@ -808,12 +808,27 @@ impl FlipChain {
     /// Mode-change flush: staged flips become superseded (emitted at
     /// the next hardware event), the head blanks, and submissions are
     /// refused until `confirm_mode_change`.
-    pub fn flush_for_mode_change(&mut self, timing: FlipTiming) -> Result<(), FlipChainError> {
+    /// Mode-change flush (A7): deterministic completion at flush
+    /// time — every staged token retires NOW as `Superseded`
+    /// (caller-cancelled keep `Cancelled`), stamped `ts_ns`; no
+    /// dependence on a future vblank that may never arrive. The
+    /// head blanks and submits stay refused until confirm.
+    pub fn flush_for_mode_change(
+        &mut self,
+        timing: FlipTiming,
+        ts_ns: u64,
+    ) -> Result<FlipChainBatch, FlipChainError> {
         if self.state != FlipChainState::Active {
             return Err(FlipChainError::Stopped);
         }
         if !timing.valid() {
             return Err(FlipChainError::BadTiming);
+        }
+        if let Some(last) = self.last_ts_ns {
+            if ts_ns < last {
+                self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
+                return Err(FlipChainError::NonMonotonicTimestamp);
+            }
         }
         self.timing = timing;
         let mut i = 0;
@@ -824,6 +839,10 @@ impl FlipChain {
                 }
             }
             i += 1;
+        }
+        let mut batch = FlipChainBatch::empty();
+        while self.queue_len > 0 {
+            self.emit_terminal_head(&mut batch, ts_ns)?;
         }
         let mut j = 0;
         while j < MAX_BUFFERS {
@@ -836,8 +855,9 @@ impl FlipChain {
         self.programmed_token = None;
         self.programmed_buffer = None;
         self.programmed_address = 0;
+        self.last_ts_ns = Some(ts_ns);
         self.mode_change_pending = true;
-        Ok(())
+        Ok(batch)
     }
 
     pub fn confirm_mode_change(&mut self) -> Result<(), FlipChainError> {

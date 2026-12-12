@@ -516,6 +516,16 @@ impl ScanoutPresenter {
         self.chain.last_emitted_token()
     }
 
+    /// Mode-change flush (A7): deterministic supersede completions
+    /// at flush time stamped `ts_ns`; gate state untouched.
+    pub fn flush_for_mode_change(
+        &mut self,
+        timing: FlipTiming,
+        ts_ns: u64,
+    ) -> Result<FlipChainBatch, PresenterError> {
+        Ok(self.chain.flush_for_mode_change(timing, ts_ns)?)
+    }
+
     /// Cancel a staged flip (completion at next hardware event).
     pub fn cancel_present(&mut self, token: u64) -> Result<(), PresenterError> {
         Ok(self.chain.cancel(token)?)
