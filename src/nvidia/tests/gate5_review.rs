@@ -37,6 +37,7 @@ const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/
 const VBLANK_RS: &str = include_str!("../../../kernel-wddm/src/vblank_chain.rs");
 const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
 const FLIP_CHAIN_RS: &str = include_str!("../src/gpu/display/flip_chain_model.rs");
+const SCANOUT_PRESENTER_RS: &str = include_str!("../src/gpu/display/scanout_presenter.rs");
 
 /// `NVC67D_DMA_METHOD_COUNT 27:18` / `NVC67D_DMA_METHOD_OFFSET 13:2`
 /// (clc67d.h:64-65): byte offset of an incrementing method header.
@@ -1335,6 +1336,29 @@ fn cp_symbols_survive_seam_merges() {
         assert!(
             FLIP_CHAIN_RS.contains(needle),
             "CP needle missing after seam merge: {needle}"
+        );
+    }
+}
+
+#[test]
+fn c3_s2_symbols_survive_core_merges() {
+    // S2-only source needle on the L1 layer: the guard logic for the
+    // certificate/alias/format/occupied-slot must survive merges.
+    for needle in [
+        "pub fn unregister_buffer",
+        "pub struct ProofInvalidation",
+        "pub source_id: u32",
+        "pub pa: u64",
+        "pub size_bytes: u64",
+        "AliasedBuffer",
+        "UnsupportedFormat",
+        "FormatMismatch",
+        "slot.backing.is_some()",
+        "ranges_overlap",
+    ] {
+        assert!(
+            FLIP_CHAIN_RS.contains(needle) || SCANOUT_PRESENTER_RS.contains(needle),
+            "S2 needle missing after merge: {needle}"
         );
     }
 }
