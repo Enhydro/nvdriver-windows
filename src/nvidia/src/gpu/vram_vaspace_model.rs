@@ -1160,15 +1160,18 @@ fn rollback_reserve_set(
             }
         }
     }
+    if failed {
+        // A live reservation may still hold one of the entry snapshot's
+        // ids. Rewinding now could reissue that id and strand the live
+        // reservation; report the honest rollback failure and leave the
+        // counters advanced.
+        return Err(AllocError::UnknownReservation);
+    }
     // A failed set is never returned to the caller, so its unused
     // reservation ids can be safely rewound: the planner is byte-identical
     // (including the monotonic id counters) to the entry state.
     restore_reservation_ids(planner, ids);
-    if failed {
-        Err(AllocError::UnknownReservation)
-    } else {
-        Ok(())
-    }
+    Ok(())
 }
 
 /// Apply `entries` atomically to `planner`:

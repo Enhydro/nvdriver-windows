@@ -1735,3 +1735,220 @@ fn reserve_set_property_rollback_and_release() {
         step += 1;
     }
 }
+
+#[test]
+fn rollback_release_failure_does_not_rewind_ids() {
+    // [V] F1: a failed rollback release leaves the id counters advanced
+    // (never reissuing a live id); RollbackFailed is honest.
+    let base = 0x1_0000_0000;
+    let mut memory = reserve_set_memory();
+    let ids = reservation_id_snapshot(&memory);
+    let live = memory
+        .reserve(ReserveKind::Other, base + 0x10000, 0x1000)
+        .unwrap();
+    assert_eq!(live.id, 1);
+    let stale = ReservationHandle {
+        id: 999,
+        kind: PhysicalSegmentKind::VramVisible,
+        reason: ReserveKind::Other,
+        base: base + 0x20000,
+        size: 0x1000,
+    };
+    let mut set = ReserveSet::empty();
+    set.handles[0] = Some(stale);
+    set.count = 1;
+    assert!(rollback_reserve_set(&mut memory, &set, ids).is_err());
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramVisible)
+            .unwrap()
+            .next_reservation_id,
+        2,
+        "failed rollback must not rewind ids"
+    );
+    memory.release_reservation(live).unwrap();
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramVisible)
+            .unwrap()
+            .reservation_count(),
+        0
+    );
+}
+
+#[test]
+fn release_reserve_set_continues_after_stale_handle() {
+    // [V] F2: reverse release hits a stale last handle first, but must
+    // still release the remaining live handle and report the first error.
+    let base = 0x1_0000_0000;
+    let mut memory = reserve_set_memory();
+    let entries = [
+        (ReserveKind::InstVram, base + 0x10000, 0x10000),
+        (ReserveKind::Vga, base + 0x20000, 0x10000),
+    ];
+    let set = apply_reserve_set(&mut memory, &entries).unwrap();
+    let last = set.get(1).unwrap();
+    memory.release_reservation(last).unwrap();
+    assert_eq!(
+        release_reserve_set(&mut memory, &set),
+        Err(AllocError::UnknownReservation)
+    );
+    let segment = memory.segment(PhysicalSegmentKind::VramVisible).unwrap();
+    assert_eq!(segment.reserved_bytes(), 0);
+    assert_eq!(segment.reservation_count(), 0);
+    assert_eq!(segment.free_bytes(), 16 << 20);
+}
+
+#[test]
+fn reserve_set_gart_rollback_rewinds_ids() {
+    // [V] F3: a GART reservation taken before a later failure is
+    // released and its id counter rewound (PartialEq covers the GART
+    // segment's next_reservation_id).
+    let base = 0x1_0000_0000;
+    let gart = 0x2_0000_0000;
+    let mut memory = PhysicalMemory::new(base, 64 << 20, 16 << 20, gart, 4 << 20).unwrap();
+    let pristine = PhysicalMemory::new(base, 64 << 20, 16 << 20, gart, 4 << 20).unwrap();
+    assert_eq!(
+        apply_reserve_set(
+            &mut memory,
+            &[
+                (ReserveKind::Other, gart + 0x1000, 0x1000),
+                (ReserveKind::Other, base + (64 << 20), 0x1000),
+            ]
+        ),
+        Err(ReserveSetError::Alloc(AllocError::OutOfRange))
+    );
+    assert_eq!(&memory, &pristine);
+}
+
+#[test]
+fn reserve_set_table_full_mid_apply_rolls_back() {
+    // [V] F3: a set whose second entry hits the per-segment reservation
+    // table cap rolls back the first entry byte-identically.
+    let base = 0x1_0000_0000;
+    let mut memory = reserve_set_memory();
+    let mut pristine = reserve_set_memory();
+    let mut i = 0u64;
+    while i < 7 {
+        let base_i = base + i * 0x10_0000;
+        memory.reserve(ReserveKind::Other, base_i, 0x1000).unwrap();
+        pristine
+            .reserve(ReserveKind::Other, base_i, 0x1000)
+            .unwrap();
+        i += 1;
+    }
+    assert_eq!(
+        apply_reserve_set(
+            &mut memory,
+            &[
+                (ReserveKind::InstVram, base + 0x80_0000, 0x1000),
+                (ReserveKind::Vga, base + 0x90_0000, 0x1000),
+            ]
+        ),
+        Err(ReserveSetError::Alloc(AllocError::TableFull))
+    );
+    assert_eq!(&memory, &pristine);
+}
+
+#[test]
+fn reserve_set_rebar_straddle_at_fb_end_rolls_back() {
+    // [V] F3: ReBAR full-visible segment, entry crossing FB end: first
+    // half reserves, second is OutOfRange, rollback is byte-identical.
+    let base = 0x1_0000_0000;
+    let mut memory = PhysicalMemory::new(base, 64 << 20, 64 << 20, 0, 0).unwrap();
+    let pristine = PhysicalMemory::new(base, 64 << 20, 64 << 20, 0, 0).unwrap();
+    assert_eq!(
+        apply_reserve_set(
+            &mut memory,
+            &[(ReserveKind::Other, base + (60 << 20), 8 << 20)]
+        ),
+        Err(ReserveSetError::Alloc(AllocError::OutOfRange))
+    );
+    assert_eq!(&memory, &pristine);
+}
+
+#[test]
+fn reserve_set_no_visible_segment_applies_invisible() {
+    // [V] F3: bar1=0 leaves only the invisible segment; a contained set
+    // still applies and releases.
+    let base = 0x1_0000_0000;
+    let mut memory = PhysicalMemory::new(base, 64 << 20, 0, 0, 0).unwrap();
+    let set = apply_reserve_set(
+        &mut memory,
+        &[(ReserveKind::InstVram, base + 0x10000, 0x1000)],
+    )
+    .unwrap();
+    assert_eq!(set.count(), 1);
+    assert_eq!(set.get(0).unwrap().kind, PhysicalSegmentKind::VramInvisible);
+    release_reserve_set(&mut memory, &set).unwrap();
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramInvisible)
+            .unwrap()
+            .free_bytes(),
+        64 << 20
+    );
+}
+
+#[test]
+fn release_reserve_set_pins_reverse_order_first_error() {
+    // [V] X1: reverse release sees the stale visible handle (index 1)
+    // before the unsupported GART handle (index 0), so the first error is
+    // UnknownReservation. A forward-order mutant would return
+    // UnsupportedSegment.
+    let base = 0x1_0000_0000;
+    let mut memory = reserve_set_memory();
+    let gart = ReservationHandle {
+        id: 1,
+        kind: PhysicalSegmentKind::SysmemGart,
+        reason: ReserveKind::Other,
+        base: 0x2_0000_0000,
+        size: 0x1000,
+    };
+    let stale = ReservationHandle {
+        id: 999,
+        kind: PhysicalSegmentKind::VramVisible,
+        reason: ReserveKind::Other,
+        base: base + 0x10000,
+        size: 0x1000,
+    };
+    let mut set = ReserveSet::empty();
+    set.handles[0] = Some(gart);
+    set.handles[1] = Some(stale);
+    set.count = 2;
+    assert_eq!(
+        release_reserve_set(&mut memory, &set),
+        Err(AllocError::UnknownReservation)
+    );
+}
+
+#[test]
+fn reserve_set_accepts_four_entries() {
+    // [V] X2: the entry cap is > 4, not >= 4; four disjoint entries must
+    // apply and release.
+    let base = 0x1_0000_0000;
+    let mut memory = reserve_set_memory();
+    let entries = [
+        (ReserveKind::InstVram, base + 0x10000, 0x1000),
+        (ReserveKind::Vga, base + 0x20000, 0x1000),
+        (ReserveKind::Other, base + 0x30000, 0x1000),
+        (ReserveKind::Other, base + 0x40000, 0x1000),
+    ];
+    let set = apply_reserve_set(&mut memory, &entries).unwrap();
+    assert_eq!(set.count(), 4);
+    release_reserve_set(&mut memory, &set).unwrap();
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramVisible)
+            .unwrap()
+            .reserved_bytes(),
+        0
+    );
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramVisible)
+            .unwrap()
+            .free_bytes(),
+        16 << 20
+    );
+}
