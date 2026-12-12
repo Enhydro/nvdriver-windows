@@ -1789,6 +1789,11 @@ fn stageb_s2_skeleton_pinned() {
         "step-1 must gate on the caller completeness attestation (P1)"
     );
     assert!(
+        s1body
+            .contains("if !request.caller_reserves_complete || request.caller_reserve_count > 4 {"),
+        "attestation gate condition must be exact (neutralization kills the gate)"
+    );
+    assert!(
         s1body.contains("note_s2_refusal"),
         "incomplete attestation must count on the CommitVP c field"
     );
