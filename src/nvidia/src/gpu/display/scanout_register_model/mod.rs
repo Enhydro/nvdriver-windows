@@ -211,6 +211,12 @@ pub enum UnwindAction {
     UndoStep1,
 }
 
+impl Default for S2SlotSteps {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl S2SlotSteps {
     /// Fresh slot: step 1 done, steps 2-3 not started.
     pub const fn new() -> Self {
