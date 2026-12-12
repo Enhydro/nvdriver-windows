@@ -399,7 +399,9 @@ fn now_ns(state: &VblankChainState) -> u64 {
 }
 
 /// Publish the proof snapshot for the lock-free ISR. Caller holds
-/// `state_lock`: this is the single writer of the seqlock.
+/// `state_lock`: this is the single writer of the seqlock. Writers
+/// run at PASSIVE..DISPATCH_LEVEL under the lock; DIRQL readers only
+/// consume the published snapshot lock-free and never call this.
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
 fn publish(state: &mut VblankChainState) {
@@ -408,6 +410,11 @@ fn publish(state: &mut VblankChainState) {
     // the authoritative replay can never disagree about which token is proven.
     let addr = proof_address(state);
     state.chain.set_head_latch_address(Some(addr));
+    // OQ-W1 feed: refresh flip-retire-pending from the flip chain
+    // truth BEFORE snapshotting (single source — every publish path
+    // (note_flip/register/resident/sampler/drain) passes here).
+    let pending = state.flip_chain.as_ref().is_some_and(|fc| fc.head_queued());
+    state.chain.set_flip_retire_pending(pending);
     let mut snap: ProofSnapshot = state
         .chain
         .proof_snapshot(state.notifier_class, &state.notifier_words);
@@ -722,6 +729,10 @@ fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: Handoff
     // (counted as divergence) instead of proven.
     let addr = proof_address(state);
     state.chain.set_head_latch_address(Some(addr));
+    // OQ-W1 per-entry refresh: pending must reflect the CURRENT head
+    // (which moves as earlier entries in this drain retire flips).
+    let pending = state.flip_chain.as_ref().is_some_and(|fc| fc.head_queued());
+    state.chain.set_flip_retire_pending(pending);
     let replay = state.chain.hardware_vblank_proven_ts(
         entry.head,
         entry.address,

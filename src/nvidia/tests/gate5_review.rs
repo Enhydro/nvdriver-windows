@@ -1159,3 +1159,52 @@ fn stageb_s1b_sampler_pinned() {
         "invalidation ({inval_at}) must precede publish ({publish_at})"
     );
 }
+
+#[test]
+fn stageb_pik2_feed_pinned() {
+    // OQ-W1 adoption (same-stack rule): the kernel feeds
+    // flip-retire-pending from FlipChain::head_queued() truth —
+    // in publish() BEFORE proof_snapshot(), and per-entry in
+    // drain_one BEFORE the replay. Dropping either feed, or
+    // feeding after the snapshot, must fail here.
+    let ps = VBLANK_RS
+        .find("\nfn publish(state: &mut VblankChainState)")
+        .expect("publish seat missing");
+    let prest = &VBLANK_RS[ps..];
+    let pe = prest.find("\n}\n").expect("publish close missing");
+    let pbody = &prest[..pe];
+    let feed_at = pbody
+        .find("set_flip_retire_pending(pending)")
+        .expect("publish must feed flip-retire-pending");
+    let snap_at = pbody
+        .find(".proof_snapshot(")
+        .expect("proof snapshot construction missing");
+    assert!(
+        feed_at < snap_at,
+        "feed ({feed_at}) must precede proof_snapshot ({snap_at})"
+    );
+    assert!(
+        pbody.contains("fc.head_queued()"),
+        "publish feed must derive from FlipChain::head_queued()"
+    );
+    let ds = VBLANK_RS
+        .find("fn drain_one(")
+        .expect("drain_one seat missing");
+    let drest = &VBLANK_RS[ds..];
+    let de = drest.find("\n}\n").expect("drain_one close missing");
+    let dbody = &drest[..de];
+    let dfeed_at = dbody
+        .find("set_flip_retire_pending(pending)")
+        .expect("drain_one must refresh flip-retire-pending per entry");
+    let replay_at = dbody
+        .find("hardware_vblank_proven_ts(")
+        .expect("drain replay missing");
+    assert!(
+        dfeed_at < replay_at,
+        "per-entry feed ({dfeed_at}) must precede replay ({replay_at})"
+    );
+    assert!(
+        dbody.contains("fc.head_queued()"),
+        "drain feed must derive from FlipChain::head_queued()"
+    );
+}
