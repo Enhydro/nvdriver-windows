@@ -376,8 +376,7 @@ def audit_gate_isolation(
                 and "struct G5MutationPermit" in source
                 and "fn gate5_deny_dispatch(" in source
                 and "Gate5Disposition::Denied" in source
-                and "evaluate_gate5(&Gate5Inputs" in source
-                and "completed_stage: 0" in source
+                and "consult_gate6" in source
                 and "requested_stage" in source
                 and re.search(r"4\s*=>\s*EvoGateAction::LegacyBareUpdate", model)
                 and re.search(r"5\s*=>\s*EvoGateAction::DpTrainingDenied", model)
