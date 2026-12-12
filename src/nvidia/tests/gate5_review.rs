@@ -1778,6 +1778,10 @@ fn stageb_s2_skeleton_pinned() {
         "step-1 must match requests against the live session caller set (F-A10)"
     );
     assert!(
+        s1n.contains("s2_caller_specs[..self.s2_caller_count]"),
+        "session-match must compare the full spec slice, not just count (R3)"
+    );
+    assert!(
         s1n.contains("ampere_s2_scanout_arch()"),
         "step-1 must bind with the session-detected arch, never a hardcoded constant"
     );
@@ -1862,6 +1866,10 @@ fn stageb_s2_skeleton_pinned() {
         "session must hold the caller reserve set (F-A10)"
     );
     assert!(
+        normalized_code(GSP_SESSION_RS).contains("s2_caller_live=false"),
+        "teardown must clear the live caller-set flag (R3)"
+    );
+    assert!(
         !normalized_code(GSP_SESSION_RS).contains("pubcaller_set:"),
         "slot must not hold per-slot caller reserves (session-once)"
     );
@@ -1944,6 +1952,10 @@ fn stageb_s2_skeleton_pinned() {
     assert!(
         !sampn.contains("MmMapIoSpaceEx"),
         "sampler must never map on demand in lock-held slices (F-A2/s11.4)"
+    );
+    assert!(
+        sampn.contains("[0;NOTIFIER_DWORDS],false"),
+        "unmapped sampler must publish an invalid snapshot, never stale-valid (R1)"
     );
     let paa_at = VBLANK_RS
         .find("pub fn program_and_ack_head(")
