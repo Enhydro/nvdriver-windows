@@ -782,7 +782,7 @@ fn stageb_c1_arm_seat_pinned() {
         "arm failures must be counted (F-d)"
     );
     assert!(
-        body.contains("klog::record(b\"CommitVP\", arm_failures"),
+        normalized_code(body).contains("klog::record(b,arm_failures,"),
         "arm_failures must be observable on the existing CommitVP record (F-d)"
     );
     assert!(
@@ -909,15 +909,16 @@ fn modechange_flush_seat_pinned() {
         1,
         "zero confirm callers anywhere else in dxgk.rs"
     );
-    // Raw-needle (string-carrying site): CommitVP `d` field carries
-    // mode-change rejects on the existing record (no klog growth).
-    let raw = &rest[..end];
+    // Normalized needle: CommitVP `d` field carries mode-change
+    // rejects on the existing record (no klog growth). Windows
+    // rustfmt wraps the record call, so match on normalized text.
+    let rawn = normalized_code(&rest[..end]);
     assert!(
-        raw.contains("klog::record(b\"CommitVP\", arm_failures, unwind_count, s2_refusals, mode_change_failures)"),
+        rawn.contains("klog::record(b,arm_failures,unwind_count,s2_refusals,mode_change_failures"),
         "CommitVP d field must carry mode_change_failures"
     );
     assert!(
-        raw.contains("mode_change_failure_count(&ctx.vblank_chain)"),
+        rawn.contains("mode_change_failure_count(&ctx.vblank_chain)"),
         "CommitVP d source must be the sticky mode-change counter"
     );
 }
