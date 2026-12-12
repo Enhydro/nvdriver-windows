@@ -17,6 +17,8 @@ timeout 600 bash -c '
     --test fuzz_coverage_closers --test fuzz_stop_budget --test fuzz_evo_gate_model \
     --test fuzz_vblank_chain --test flip_fold_seqlock \
     --test fuzz_flip_completion && \
+    --test fuzz_gate5_inputs && \
+    --test fuzz_flip_chain_drains && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream'
 ```
 
@@ -486,6 +488,23 @@ software-tick floods and TDR ticks past `TdrDelay`, no notify, no
 completion) and the healthy gate-5 path (armed+running+enabled
 every flip completes on the first matching retrace). Registered in
 `tools/run_fuzz_suite.sh`.
+
+`src/nvidia/tests/fuzz_flip_chain_drains.rs` (T-c/T-c2) — offline
+TDR/stop drain proofs for `flip_chain_model::FlipChain` consuming
+`HardwareVblank { ts_ns, vsync_boundary, proven_address }` events:
+per-token-state drain kind mapping (`Queued`/`CancelledPending` →
+`Cancelled`, `SupersededPending` → `Superseded`, never `Flipped` from
+a drain), bounded drain (≤ `MAX_PENDING_TOKENS` outcomes; batch-cap
+const proof), disable→enable discipline (drained-by-TDR refuses
+everything; re-entry only via `restart_after_tdr`), terminal Stop
+(`75e564b`: further drains/restart refuse `WrongState` with no
+counters moved; fresh `FlipChain::new` is the only re-arm), fence
+strictly increasing across restarts, sticky `FlipCounters`
+(restart moves none; all six monotone), and `ts_ns` monotonicity
+surviving drain+restart — targeted tests plus seeded random streams
+(6 × 400 ops, wrong-proven-address and non-monotonic-ts injections)
+asserting every invariant after every op, with deterministic replay.
+Registered in `tools/run_fuzz_suite.sh`.
 
 `src/nvidia/tests/fuzz_coverage_closers.rs` (P-Ember-B1) — seeded
 random + oracle-differential coverage for the modules that had no
