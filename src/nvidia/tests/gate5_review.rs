@@ -1985,6 +1985,14 @@ fn stageb_s2_skeleton_pinned() {
         "undo must check the slot free result (truthful counting)"
     );
     assert!(
+        undon.contains("cap.free_ctxdma("),
+        "undo must execute FreeCtxdma actions via the capability (Q5)"
+    );
+    assert!(
+        undon.contains("ampere_s2_zero_arena("),
+        "undo must execute UnmapGmmu actions via arena zeroing (Q5)"
+    );
+    assert!(
         AMPERE_RS.contains("pub caller_reserves:"),
         "request must carry the caller-supplied reserve list (P1)"
     );
