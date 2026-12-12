@@ -814,6 +814,14 @@ fn stageb_c1_arm_seat_pinned() {
             && !let_stmt.contains("false"),
         "gate_allows RHS must be the bare Allow comparison (no operator/literal weakening): {let_stmt}"
     );
+    // No shadow rebinding (Helper-5): a second `let gate_allows = true;`
+    // between the comparison and `if gate_allows` would evade every
+    // needle above while Rust shadowing gates the arm on a constant.
+    assert_eq!(
+        body.matches("let gate_allows").count(),
+        1,
+        "exactly one gate_allows binding in the commit handler (no shadow let)"
+    );
     let if_at = body[..affected_at]
         .rfind("if parsed")
         .expect("affected if header missing");
