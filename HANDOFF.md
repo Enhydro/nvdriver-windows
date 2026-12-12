@@ -2,6 +2,12 @@
 
 Running engineering log for `nvdriver-windows` (latest status at the top). Update this file before any live VFIO Windows VM or bare-metal hardware bring-up run so exact commit SHAs, test environments, and artifact digests are persisted on disk before any potential bugcheck.
 
+## 0a201. WINDOWS GATE (S3 adoption + Reviewer-3 fix-now, speculative) — attempt entry (2026-12-12)
+
+- **Tree `[A]`:** tip on `wt/kmd-s3adopt2` = gated `514d26d8` production tree + Reviewer-3 fix-now series (`a36112b5` F-A2 sampler mapped-only, F-A3 VA clear on rebind, F-A5 ack-fail refusal path counted, F-A6 submit-seat publish, F-A10 session-held caller set + F-A11 attestation-before-ensure; `7f1eae57` pins-first; `eceecf89` G5-5 reserve-set follow-up cherry-pick; `e9fda123` pin follow-ups). Mutants RED (F-A3 :1926, F-A10 :1769, F-A6 :1963), restored stageb 9/9 + full gate5_review 33/33. Prior package `fb2d87a5…` (514d26d8) preserved host-side before this run's wipe.
+- **Scope/claims:** Windows `validate_all` + PE hygiene at this exact tip `[V]` only; package stays on debugger, NOT deployed; stack lands only complete (C4+G5-2+S2) after reviews + final-tip gate. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt.
+- **Result:** PENDING at entry (amended after attempt).
+
 ## 0a200. WINDOWS GATE (S3 adoption + reserve-set glue, speculative) — attempt entry (2026-12-12)
 
 - **Tree `[A]`:** tip on `wt/kmd-s3adopt2` = gated `8d8e0042` production tree + P1/P3 fold-in (`0f52e9ff` attestation gate + slot handles, `979cc2ab` exact-condition needle, `66e452bf` cherry-picked G5-5 core reserve sets `apply_reserve_set`/`release_reserve_set` off `adb752c5` with behavioral rollback tests) + glue `7f27809a` (kernel split helpers deleted; cited set via core apply at ensure, caller set per-registration in slot `caller_set`, core release on alloc/bind failure + undo). Pin closure normalized + positional (`b311b479` RED :1750 -> green; swap-order mutant RED :1761, delete-apply mutant RED :1750, restored stageb 9/9). Prior package `6587f95f…` (8d8e0042) preserved host-side before this run's wipe.
