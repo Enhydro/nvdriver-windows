@@ -1084,6 +1084,29 @@ fn storm_shed_retry_does_not_burn_the_proof_r2() {
 }
 
 #[test]
+fn notifier_binding_epoch_bumps_on_rebind_and_zeroes_on_unbind() {
+    // C4 seam: bind and same-PA rebind bump the generation; unbind is
+    // epoch 0 (fail-closed in isr_admit). The snapshot carries it.
+    let mut c = running_chain();
+    assert_eq!(c.notifier_binding_epoch(), 0, "new chain is unbound");
+    assert_eq!(c.note_notifier_bound(), 1);
+    assert_eq!(c.note_notifier_bound(), 2, "same-PA rebind bumps");
+    let record = [0x8000_0000u32, 0, 9, 2];
+    assert_eq!(
+        c.proof_snapshot(NotifierClass::C67eWindow, &record)
+            .notifier_binding_epoch,
+        2
+    );
+    c.note_notifier_unbound();
+    assert_eq!(c.notifier_binding_epoch(), 0);
+    assert_eq!(
+        c.proof_snapshot(NotifierClass::C67eWindow, &record)
+            .notifier_binding_epoch,
+        0
+    );
+}
+
+#[test]
 fn notifier_rearm_resets_the_proof_epoch_r1() {
     // G5-7 R1: the S1b per-flip re-arm may restart PRESENT_COUNT at 0;
     // note_notifier_rearmed starts a new epoch so the first flip after

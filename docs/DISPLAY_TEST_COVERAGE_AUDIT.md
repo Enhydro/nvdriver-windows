@@ -12,7 +12,7 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 729 pub fns in 50 files, 729 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 749 pub fns in 51 files, 749 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
@@ -52,7 +52,7 @@ Totals: 729 pub fns in 50 files, 729 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/hdcp.rs` | 3 | 3 | - |
 | `src/nvidia/src/gpu/display/hdmi_audio_model.rs` | 15 | 15 | - |
 | `src/nvidia/src/gpu/display/head_readback.rs` | 35 | 35 | - |
-| `src/nvidia/src/gpu/display/isr_handoff_model.rs` | 14 | 14 | - |
+| `src/nvidia/src/gpu/display/isr_handoff_model.rs` | 17 | 17 | - |
 | `src/nvidia/src/gpu/display/mode_list.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/modeset_matrix_model.rs` | 11 | 11 | - |
 | `src/nvidia/src/gpu/display/modeset_transition_executor.rs` | 1 | 1 | - |
@@ -60,10 +60,11 @@ Totals: 729 pub fns in 50 files, 729 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/mst_topology_model.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/panel_edp_psr_model.rs` | 14 | 14 | - |
 | `src/nvidia/src/gpu/display/present_model.rs` | 41 | 41 | - |
+| `src/nvidia/src/gpu/display/proof_readiness.rs` | 14 | 14 | - |
 | `src/nvidia/src/gpu/display/scanout_plan.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/scanout_presenter.rs` | 33 | 33 | - |
 | `src/nvidia/src/gpu/display/sim_dp_sink.rs` | 4 | 4 | - |
-| `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 38 | 38 | - |
+| `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 41 | 41 | - |
 | `src/nvidia/src/gpu/display/vidpn_model.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/vrr_gsync.rs` | 4 | 4 | - |
 

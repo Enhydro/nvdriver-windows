@@ -60,6 +60,10 @@ fn isr_admission_matches_the_live_proven_gate_fuzz() {
     for seed in 0..400u64 {
         let mut rng = Lcg(seed.wrapping_mul(7919).wrapping_add(1));
         let mut chain = VblankNotifyChain::new(TARGET, 2200, 1125, 1080);
+        // C4: the ISR gate requires a live notifier-binding epoch
+        // (epoch 0 is unbound/fail-closed); the pure fuzz models a
+        // bound record.
+        chain.note_notifier_bound();
         let mut words = FINISHED;
         let mut count: u8 = 0;
         let mut ts: u64 = 0;

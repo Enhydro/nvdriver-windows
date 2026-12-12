@@ -275,7 +275,9 @@ Current anchors (`kernel-wddm/src/vblank_chain.rs`, main `6c16ec5`):
 No change to the C1 arm block or C2 disarm block is required by the
 core rule itself; the override is an additive input. The KMD lead and
 G5-5 should agree the exact publish points (the same-line risk is low:
-this change touches no kernel file).
+this change touches no kernel file). The binding generation and the
+readiness/clear struct are specified in
+[`PROOF_READINESS_SEAM.md`](PROOF_READINESS_SEAM.md).
 
 **Landing gate / fail-closed default (KMD lead condition, confirmed).**
 An unset feed is fail-closed: `presenter_has_pending_flip()` returns

@@ -499,6 +499,17 @@ completion) and the healthy gate-5 path (armed+running+enabled
 every flip completes on the first matching retrace). Registered in
 `tools/run_fuzz_suite.sh`.
 
+`src/nvidia/tests/fuzz_proof_readiness.rs` (C4 seam, Pi-K2) —
+`proof_readiness::ProofReadiness` under seeded random sequences
+(200 seeds x 200 ops: program/registration ready toggles, bind with
+epoch 0..=5, random/wrong-class snapshots, every clear reason, same-PA
+rebind, read-only observation). Per step: no panic; getters never
+mutate; `ready_to_program` implies both ready bits and a nonzero
+epoch; `proof_ready` implies a nonzero epoch and a valid sample; an
+unbound state never reports a valid sample, a sampled word, or either
+predicate; a sampled word exists only while valid; every clear reason
+is total. Registered in `tools/run_fuzz_suite.sh`.
+
 `src/nvidia/tests/fuzz_flip_chain_drains.rs` (T-c/T-c2) — offline
 TDR/stop drain proofs for `flip_chain_model::FlipChain` consuming
 `HardwareVblank { ts_ns, vsync_boundary, proven_address }` events:

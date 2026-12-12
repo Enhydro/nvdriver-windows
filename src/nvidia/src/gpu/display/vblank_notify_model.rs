@@ -234,6 +234,11 @@ pub struct ProofSnapshot {
     /// or regressed stack sheds a replayed record instead of admitting
     /// it for a real queued flip. Only an explicit idle claim is false.
     pub flip_retire_pending: bool,
+    /// Notifier-binding generation (0 = never bound/unbound). Bumped
+    /// on every bind and same-PA rebind, cleared on unbind (C4 seam
+    /// review): an in-flight ISR admit captured under an older epoch
+    /// must not retire a flip after the binding changed.
+    pub notifier_binding_epoch: u32,
 }
 
 /// The chain: source gate in front of a `Presenter`.
@@ -291,6 +296,12 @@ pub struct VblankNotifyChain {
     /// claims idle reuse; the pure model sets the exact truth on every
     /// proof.
     flip_retire_pending_override: Option<bool>,
+    /// Notifier-binding generation (0 = never bound/unbound). Bumped
+    /// by `note_notifier_bound` on bind and on every same-PA rebind;
+    /// cleared by `note_notifier_unbound`. The published snapshot
+    /// carries it so an in-flight ISR admit can be rejected after a
+    /// binding change.
+    notifier_binding_epoch: u32,
 }
 
 impl VblankNotifyChain {
@@ -308,6 +319,7 @@ impl VblankNotifyChain {
             completed_present_id: 0,
             head_latch_override: None,
             flip_retire_pending_override: None,
+            notifier_binding_epoch: 0,
         }
     }
 
@@ -340,6 +352,36 @@ impl VblankNotifyChain {
     pub fn note_notifier_rearmed(&mut self) {
         self.last_flip_proof_count = None;
         self.last_observed_proof_count = None;
+    }
+
+    /// Notifier binding generation bump (C4 seam review): call on every
+    /// bind and on **same-PA rebind** (the context/record identity
+    /// changed even if the address did not). Returns the new epoch;
+    /// 0 is reserved for unbound. An in-flight ISR admit captured
+    /// under an older epoch must be rejected at the DPC replay
+    /// (`isr_handoff_model::binding_is_current`).
+    pub fn note_notifier_bound(&mut self) -> u32 {
+        let next = self.notifier_binding_epoch.wrapping_add(1);
+        self.notifier_binding_epoch = if next == 0 { 1 } else { next };
+        // A new binding invalidates the serial proof epoch too: the
+        // record/base changed, so old counts are not comparable. Keep
+        // the pending override (the caller's claim is independent).
+        self.note_notifier_rearmed();
+        self.notifier_binding_epoch
+    }
+
+    /// Unbind the notifier (or stop/TDR/restart): epoch 0 = unbound,
+    /// so the published snapshot fails `isr_admit` and every in-flight
+    /// entry is stale. Serial baselines are cleared; the pending
+    /// override and fence are preserved.
+    pub fn note_notifier_unbound(&mut self) {
+        self.notifier_binding_epoch = 0;
+        self.note_notifier_rearmed();
+    }
+
+    /// Current notifier-binding generation (0 = unbound).
+    pub fn notifier_binding_epoch(&self) -> u32 {
+        self.notifier_binding_epoch
     }
 
     /// Arm a hardware head as the vblank source. Rejects heads the
@@ -420,6 +462,7 @@ impl VblankNotifyChain {
             notifier_finished,
             notifier_count_fresh,
             flip_retire_pending: self.presenter_has_pending_flip(),
+            notifier_binding_epoch: self.notifier_binding_epoch,
         }
     }
 

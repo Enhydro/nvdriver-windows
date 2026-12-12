@@ -9,8 +9,8 @@
 use super::super::present_model::{FlipRequest, PresentFormat};
 use super::super::vblank_notify_model::{ProofSnapshot, VblankNotifyChain, STORM_LIMIT};
 use super::{
-    isr_admit, HandoffEntry, HandoffKind, HandoffRing, IsrShed, IsrVerdict, ProofSeqlock,
-    HANDOFF_CAP,
+    binding_is_current, isr_admit, HandoffEntry, HandoffKind, HandoffRing, IsrShed, IsrVerdict,
+    ProofSeqlock, HANDOFF_CAP,
 };
 
 const TARGET: u32 = 0x100;
@@ -24,6 +24,7 @@ fn ok_snap() -> ProofSnapshot {
         notifier_finished: true,
         notifier_count_fresh: true,
         flip_retire_pending: false,
+        notifier_binding_epoch: 1,
     }
 }
 
@@ -91,6 +92,14 @@ fn admission_requires_armed_running_finished_address_and_monotonic_ts() {
     assert_eq!(
         isr_admit(&stopped, 0, 100, None, 0),
         IsrVerdict::Shed(IsrShed::HeadNotRunning)
+    );
+    let unbound = ProofSnapshot {
+        notifier_binding_epoch: 0,
+        ..s
+    };
+    assert_eq!(
+        isr_admit(&unbound, 0, 100, None, 0),
+        IsrVerdict::Shed(IsrShed::StaleBinding)
     );
     let torn = ProofSnapshot {
         notifier_finished: false,
@@ -182,6 +191,7 @@ fn seqlock_publishes_the_last_snapshot_and_unarmed_state_sheds() {
             notifier_finished: head != 2,
             notifier_count_fresh: head % 2 == 1,
             flip_retire_pending: head % 3 == 1,
+            notifier_binding_epoch: u32::from(head) + 1,
         };
         lock.publish(&s);
         assert_eq!(lock.read(), Some(s));
@@ -194,6 +204,7 @@ fn seqlock_publishes_the_last_snapshot_and_unarmed_state_sheds() {
         notifier_finished: false,
         notifier_count_fresh: false,
         flip_retire_pending: false,
+        notifier_binding_epoch: 0,
     };
     lock.publish(&none);
     assert_eq!(lock.read(), Some(none));
@@ -274,4 +285,34 @@ fn handoff_kind_notify_flags_and_chain_expected_address_track_latch() {
     assert_eq!(c.expected_address(), 0x9000);
     c.queue_flip(flip(7, 0xA000)).unwrap();
     assert_eq!(c.expected_address(), 0xA000);
+}
+
+#[test]
+fn binding_epoch_invalidates_in_flight_entries() {
+    // C4: an entry captured under epoch 1 is stale after a same-PA
+    // rebind (epoch 2); a zero/unbound epoch is never current.
+    let ring = HandoffRing::new();
+    let entry = HandoffEntry {
+        head: 0,
+        kind: HandoffKind::NotifiedInIsr,
+        ts_ns: 100,
+        address: 0x6000,
+    };
+    let s = ok_snap();
+    assert_eq!(s.notifier_binding_epoch, 1);
+    ring.try_push_with_binding(entry, s.notifier_binding_epoch)
+        .unwrap();
+    let (popped, captured) = ring.pop_with_binding().expect("entry");
+    assert_eq!(popped, entry);
+    assert_eq!(captured, 1);
+    assert!(binding_is_current(captured, 1));
+    assert!(
+        !binding_is_current(captured, 2),
+        "same-PA rebind must invalidate the in-flight entry"
+    );
+    assert!(!binding_is_current(0, 0), "unbound is never current");
+    // The legacy no-epoch push/pop still round-trips (kernel compiles
+    // unchanged until it adopts the with-binding pair).
+    ring.try_push(entry).unwrap();
+    assert_eq!(ring.pop(), Some(entry));
 }

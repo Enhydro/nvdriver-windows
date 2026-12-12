@@ -12,7 +12,7 @@ timeout 600 bash -c '
     --test fuzz_vblank_chain --test flip_fold_seqlock \
     --test fuzz_coverage_closers --test fuzz_stop_budget --test fuzz_evo_gate_model \
     --test fuzz_flip_mutation_pins \
-    --test fuzz_flip_completion && \
+    --test fuzz_flip_completion --test fuzz_proof_readiness && \
     --test fuzz_gate5_inputs && \
     --test fuzz_flip_chain_drains && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream
