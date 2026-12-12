@@ -426,6 +426,17 @@ fn into_batch_variants_match_wrappers() {
         .unwrap();
     assert_eq!(completions(&scratch)[0], (2, CompletionKind::FailedHonest));
     assert_eq!(c.pending_len(), 0);
+
+    // flush_into matches the by-value wrapper (PE *_into pattern).
+    let mut c2 = chain3();
+    submit(&mut c2, 0, VA0, SyncMode::VsyncLocked);
+    c2.flush_for_mode_change_into(timing(), 600, &mut scratch).unwrap();
+    assert_eq!(completions(&scratch)[0], (1, CompletionKind::Superseded));
+    assert_eq!(c2.pending_len(), 0);
+    let mut c3 = chain3();
+    submit(&mut c3, 0, VA0, SyncMode::VsyncLocked);
+    let wrapped = c3.flush_for_mode_change(timing(), 600).unwrap();
+    assert_eq!(completions(&wrapped)[0], (1, CompletionKind::Superseded));
 }
 
 #[test]
