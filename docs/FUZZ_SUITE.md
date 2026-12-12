@@ -13,13 +13,18 @@ tools/run_fuzz_suite.sh
 # equivalent to (single 600 s bound over both commands):
 timeout 600 bash -c '
   cargo test --release -p nv-win-abi --test fuzz_wire --test escape_diff \
-    -p nv-win-core --test fuzz_decoders --test fuzz_models \
+    -p nv-win-core --test fuzz_decoders --test fuzz_models --test fuzz_vm_evidence \
+    --test fuzz_vblank_chain --test flip_fold_seqlock \
     --test fuzz_coverage_closers --test fuzz_stop_budget --test fuzz_evo_gate_model \
     --test fuzz_flip_mutation_pins \
-    --test fuzz_vblank_chain --test flip_fold_seqlock \
-    --test fuzz_flip_completion && \
-    --test fuzz_gate5_inputs && \
-    --test fuzz_flip_chain_drains && \
+    --test fuzz_flip_completion --test fuzz_proof_readiness \
+    --test fuzz_gate5_inputs --test fuzz_flip_chain_drains \
+    --test fuzz_display_gaps --test fuzz_dwm_session --test fuzz_evo_publish_ack \
+    --test fuzz_first_modeset --test fuzz_flip_chain --test fuzz_flip_vblank_integration \
+    --test fuzz_gate56_models --test fuzz_gate5_journal --test fuzz_gate5_rm_sequence \
+    --test fuzz_gate5_rollback --test fuzz_gate6_rehearsal --test fuzz_gmmu_v1 \
+    --test fuzz_isr_handoff --test fuzz_modeset_matrix \
+    --test evo_method_stream_diff --test scanout_power_e2e_diff && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream'
 ```
 
