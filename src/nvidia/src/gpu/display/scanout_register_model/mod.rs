@@ -59,6 +59,7 @@ pub enum RegisterError {
     GmmuV3(crate::gpu::gmmu_v3_model::V3Error),
     VerifyMismatch,
     AlreadyMapped,
+    BadSlot,
     NotMapped,
     UnverifiedMap,
     AlreadyBound,
@@ -471,6 +472,188 @@ pub fn clear_gmmu_map(
         i += 1;
     }
     Ok(cleared)
+}
+
+/// Persistent-builder multi-slot registration session (roadmap
+/// s11.7 Item 2(a)): ONE builder over ONE shared arena, created
+/// once (root zeroed once at construction). Sequential slots
+/// coexist: shared intermediates (root + upper tables) are
+/// written once and never re-zeroed; each slot's leaf words are
+/// its own. Undo is leaf-only (`clear_slot` via the builder's
+/// `unmap_range` over that plan's VA range): intermediates are
+/// never zeroed, so no refcounting is needed; the arena is
+/// session-lifetime and cleared tables are not reclaimed.
+/// Exact leaf-entry double-map across slots refuses at map time
+/// (builder overlap). The builder owns the arena borrow for the
+/// session's lifetime; verify/clear go through the builder, so
+/// no second arena reference is needed.
+pub struct GmmuRegistrationSession<'a> {
+    arch: ScanoutArch,
+    arena_pa: u64,
+    builder: SessionBuilder<'a>,
+    plans: [Option<GmmuMapPlan>; 4],
+}
+
+enum SessionBuilder<'a> {
+    V2(PageTableBuilder<'a>),
+    V3(V3PageTableBuilder<'a>),
+}
+
+impl<'a> GmmuRegistrationSession<'a> {
+    /// Create the session over `arena` (root zeroed exactly once).
+    pub fn new(
+        arch: ScanoutArch,
+        arena: &'a mut [u64],
+        arena_pa: u64,
+    ) -> Result<Self, RegisterError> {
+        let builder = match arch {
+            ScanoutArch::Ampere => SessionBuilder::V2(
+                PageTableBuilder::new(arena, arena_pa, PdeAperture::SystemCoherent)
+                    .map_err(RegisterError::GmmuV2)?,
+            ),
+            ScanoutArch::Blackwell => SessionBuilder::V3(
+                V3PageTableBuilder::new(arena, arena_pa).map_err(RegisterError::GmmuV3)?,
+            ),
+        };
+        Ok(Self {
+            arch,
+            arena_pa,
+            builder,
+            plans: [None; 4],
+        })
+    }
+
+    pub const fn arch(&self) -> ScanoutArch {
+        self.arch
+    }
+
+    pub const fn arena_pa(&self) -> u64 {
+        self.arena_pa
+    }
+
+    /// The plan stored for `slot` (`None` if unmapped/bad slot).
+    pub fn plan(&self, slot: usize) -> Option<GmmuMapPlan> {
+        self.plans.get(slot).copied().flatten()
+    }
+
+    fn plan_mut(&mut self, slot: usize) -> Result<&mut Option<GmmuMapPlan>, RegisterError> {
+        self.plans.get_mut(slot).ok_or(RegisterError::BadSlot)
+    }
+
+    /// Map `plan` into `slot` on the persistent builder, then
+    /// verify every leaf by builder lookup. The builder writes
+    /// the arena directly; `scratch` records the writes for
+    /// callers that replay them. Refuses before any write on
+    /// bad slot, occupied slot, arch/scratch mismatch.
+    pub fn map_slot(
+        &mut self,
+        slot: usize,
+        plan: GmmuMapPlan,
+        scratch: WriteScratch,
+    ) -> Result<(), RegisterError> {
+        if self.plans.get(slot).is_none() {
+            return Err(RegisterError::BadSlot);
+        }
+        if self.plan(slot).is_some() {
+            return Err(RegisterError::AlreadyMapped);
+        }
+        if plan.arch != self.arch {
+            return Err(RegisterError::ArchMismatch);
+        }
+        match (&mut self.builder, scratch) {
+            (SessionBuilder::V2(builder), WriteScratch::V2(writes)) => {
+                builder
+                    .map_range(
+                        plan.va,
+                        plan.pa,
+                        plan.size_bytes,
+                        MapAttr::default_vram(PageSize::K4),
+                        writes,
+                    )
+                    .map_err(RegisterError::GmmuV2)?;
+            }
+            (SessionBuilder::V3(builder), WriteScratch::V3(writes)) => {
+                builder
+                    .map_range(
+                        plan.va,
+                        plan.pa,
+                        plan.size_bytes,
+                        V3MapAttr::vram(V3PageSize::K4),
+                        writes,
+                    )
+                    .map_err(RegisterError::GmmuV3)?;
+            }
+            _ => return Err(RegisterError::ArchMismatch),
+        }
+        *self.plan_mut(slot)? = Some(plan);
+        self.verify_slot(slot)
+    }
+
+    /// Prove every page of `slot`'s plan still walks to its PA
+    /// through the persistent builder.
+    pub fn verify_slot(&self, slot: usize) -> Result<(), RegisterError> {
+        let plan = self.plan(slot).ok_or(RegisterError::NotMapped)?;
+        let mut i = 0u64;
+        while i < plan.pages {
+            let va = plan.va + i * PAGE_BYTES;
+            let want = plan.pa + i * PAGE_BYTES;
+            let ok = match &self.builder {
+                SessionBuilder::V2(builder) => {
+                    let found = builder.lookup(va).map_err(RegisterError::GmmuV2)?;
+                    found.map(|m| m.pte.valid && m.pte.address == want)
+                }
+                SessionBuilder::V3(builder) => {
+                    let found = builder.lookup(va).map_err(RegisterError::GmmuV3)?;
+                    found.map(|m| m.pte.valid && m.pa == want)
+                }
+            };
+            if !ok.unwrap_or(false) {
+                return Err(RegisterError::VerifyMismatch);
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+
+    /// Leaf-only clear of `slot` (exact reverse of `map_slot`):
+    /// builder `unmap_range` over the plan VA range zeroes only
+    /// that slot's leaf words; shared intermediates untouched.
+    /// Returns the cleared page count; the plan is dropped only
+    /// after every leaf reads unmapped.
+    pub fn clear_slot(&mut self, slot: usize, scratch: WriteScratch) -> Result<u64, RegisterError> {
+        let plan = self.plan(slot).ok_or(RegisterError::NotMapped)?;
+        let cleared = match (&mut self.builder, scratch) {
+            (SessionBuilder::V2(builder), WriteScratch::V2(writes)) => builder
+                .unmap_range(plan.va, plan.size_bytes, PageSize::K4, writes)
+                .map_err(RegisterError::GmmuV2)?,
+            (SessionBuilder::V3(builder), WriteScratch::V3(writes)) => builder
+                .unmap_range(plan.va, plan.size_bytes, V3PageSize::K4, writes)
+                .map_err(RegisterError::GmmuV3)?,
+            _ => return Err(RegisterError::ArchMismatch),
+        } as u64;
+        let mut i = 0u64;
+        while i < plan.pages {
+            let va = plan.va + i * PAGE_BYTES;
+            let still = match &self.builder {
+                SessionBuilder::V2(builder) => builder
+                    .lookup(va)
+                    .map_err(RegisterError::GmmuV2)?
+                    .map(|m| m.pte.valid)
+                    .unwrap_or(false),
+                SessionBuilder::V3(builder) => builder
+                    .lookup(va)
+                    .map_err(RegisterError::GmmuV3)?
+                    .map(|m| m.pte.valid)
+                    .unwrap_or(false),
+            };
+            if still {
+                return Err(RegisterError::VerifyMismatch);
+            }
+            i += 1;
+        }
+        *self.plan_mut(slot)? = None;
+        Ok(cleared)
+    }
 }
 
 /// Step 2 (GMMU map): plan (refuse-before-write) -> mark state ->

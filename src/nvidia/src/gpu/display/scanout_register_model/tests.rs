@@ -602,3 +602,149 @@ fn multi_slot_undo_b_leaves_a_and_shared_intermediates_intact() {
         }
     }
 }
+
+fn fixture_alloc_at(id: u32, base: u64) -> ScanoutAlloc {
+    let geometry = ScanoutGeometry {
+        width: 64,
+        height: 64,
+        bytes_per_pixel: 4,
+        pitch_bytes: 256,
+        layout: ScanoutLayout::Pitch,
+    };
+    let handle = AllocationHandle {
+        id,
+        kind: PhysicalSegmentKind::VramInvisible,
+        base,
+        size: TILE_SIZE,
+        pinned: true,
+        evictable: false,
+    };
+    ScanoutAlloc::bind(ScanoutArch::Ampere, &handle, geometry).expect("fixture bind")
+}
+
+#[test]
+fn sequential_slots_coexist_on_persistent_builder() {
+    // Roadmap s11.7 Item 2(a): two slots mapped sequentially
+    // through ONE persistent-builder session (shared arena, one
+    // root) must BOTH stay walkable afterwards — the fresh-builder
+    // per-call step2 path re-zeros the root and cannot do this.
+    let alloc_a = fixture_alloc_at(7, FB_BASE);
+    let alloc_b = fixture_alloc_at(8, FB_BASE + TILE_SIZE);
+    let plan_a = plan_gmmu_map(&alloc_a, ScanoutArch::Ampere, FB_BASE, VA).unwrap();
+    let plan_b = plan_gmmu_map(
+        &alloc_b,
+        ScanoutArch::Ampere,
+        FB_BASE + TILE_SIZE,
+        VA + 0x20_0000,
+    )
+    .unwrap();
+    let mut arena = [0u64; 16384];
+    let mut writes = [V2Write {
+        offset: 0,
+        value: 0,
+    }; 512];
+    {
+        let mut session =
+            GmmuRegistrationSession::new(ScanoutArch::Ampere, &mut arena, 0x8000_0000).unwrap();
+        session
+            .map_slot(0, plan_a, WriteScratch::V2(&mut writes))
+            .unwrap();
+        session
+            .map_slot(1, plan_b, WriteScratch::V2(&mut writes))
+            .unwrap();
+        session.verify_slot(0).unwrap();
+        session.verify_slot(1).unwrap();
+        assert_eq!(session.plan(0), Some(plan_a));
+        assert_eq!(session.plan(1), Some(plan_b));
+    }
+    // Free-function cross-check on the same arena bytes.
+    verify_gmmu_map(&arena, 0x8000_0000, &plan_a).unwrap();
+    verify_gmmu_map(&arena, 0x8000_0000, &plan_b).unwrap();
+}
+
+#[test]
+fn session_clear_one_slot_leaves_other_byte_identical() {
+    let alloc_a = fixture_alloc_at(7, FB_BASE);
+    let alloc_b = fixture_alloc_at(8, FB_BASE + TILE_SIZE);
+    let plan_a = plan_gmmu_map(&alloc_a, ScanoutArch::Ampere, FB_BASE, VA).unwrap();
+    let plan_b = plan_gmmu_map(
+        &alloc_b,
+        ScanoutArch::Ampere,
+        FB_BASE + TILE_SIZE,
+        VA + 0x20_0000,
+    )
+    .unwrap();
+    let mut arena = [0u64; 16384];
+    let mut writes = [V2Write {
+        offset: 0,
+        value: 0,
+    }; 512];
+    {
+        let mut session =
+            GmmuRegistrationSession::new(ScanoutArch::Ampere, &mut arena, 0x8000_0000).unwrap();
+        session
+            .map_slot(0, plan_a, WriteScratch::V2(&mut writes))
+            .unwrap();
+        session
+            .map_slot(1, plan_b, WriteScratch::V2(&mut writes))
+            .unwrap();
+        assert_eq!(
+            session
+                .clear_slot(1, WriteScratch::V2(&mut writes))
+                .unwrap(),
+            plan_b.pages
+        );
+        session.verify_slot(0).expect("A intact after B clear");
+        assert!(session.verify_slot(1).is_err(), "B gone after clear");
+        assert_eq!(session.plan(1), None);
+        // Remap B's slot with a fresh plan on the same session.
+        session
+            .map_slot(1, plan_b, WriteScratch::V2(&mut writes))
+            .unwrap();
+        session.verify_slot(1).unwrap();
+    }
+    verify_gmmu_map(&arena, 0x8000_0000, &plan_a).expect("A verifies at end");
+    verify_gmmu_map(&arena, 0x8000_0000, &plan_b).expect("B remap verifies");
+}
+
+#[test]
+fn session_refuses_double_map_bad_slot_and_exact_overlap() {
+    let alloc_a = fixture_alloc_at(7, FB_BASE);
+    let alloc_b = fixture_alloc_at(8, FB_BASE + TILE_SIZE);
+    let plan_a = plan_gmmu_map(&alloc_a, ScanoutArch::Ampere, FB_BASE, VA).unwrap();
+    let plan_b = plan_gmmu_map(
+        &alloc_b,
+        ScanoutArch::Ampere,
+        FB_BASE + TILE_SIZE,
+        VA + 0x20_0000,
+    )
+    .unwrap();
+    let plan_overlap =
+        plan_gmmu_map(&alloc_b, ScanoutArch::Ampere, FB_BASE + TILE_SIZE, VA).unwrap();
+    let mut arena = [0u64; 16384];
+    let mut writes = [V2Write {
+        offset: 0,
+        value: 0,
+    }; 512];
+    let mut session =
+        GmmuRegistrationSession::new(ScanoutArch::Ampere, &mut arena, 0x8000_0000).unwrap();
+    session
+        .map_slot(0, plan_a, WriteScratch::V2(&mut writes))
+        .unwrap();
+    assert_eq!(
+        session.map_slot(0, plan_b, WriteScratch::V2(&mut writes)),
+        Err(RegisterError::AlreadyMapped)
+    );
+    assert_eq!(
+        session.map_slot(4, plan_b, WriteScratch::V2(&mut writes)),
+        Err(RegisterError::BadSlot)
+    );
+    assert!(
+        session
+            .map_slot(1, plan_overlap, WriteScratch::V2(&mut writes))
+            .is_err(),
+        "exact leaf double-map across slots must refuse at map time"
+    );
+    assert_eq!(session.plan(1), None, "refused map stores no plan");
+    session.verify_slot(0).unwrap();
+}
