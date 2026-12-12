@@ -141,6 +141,24 @@
 
 **[A]** SetVidPnSourceAddress flags: refusal verdicts land before any flip bookkeeping (`KdFlipFl` evidence); expected silent in normal operation (caps do not advertise Immediate; SharedPrimaryTransition only on genuine shared-primary switches). Abort condition in VM-5. **[A]**
 
+## Stage B seats audit: CommitVidPn arm + SetVidPnSourceAddress submit [A]
+
+**[A]** Read-only audit of the two seats the KMD-lead adoption design (HANDOFF `a3c4574`) wires next — CommitVidPn arming and the SetVidPnSourceAddress flip-chain submit — against public contracts (all accessed 2026-12-11; URLs in T-d/T-g addenda above plus DXGKARG_COMMITVIDPN_FLAGS <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_commitvidpn_flags>). Current handlers read at `kmdod/vidpn.rs` commit_vidpn + `dxgk.rs` address handler on this tree. **[A]** **[D]**
+
+| # | Contract clause [D] | Seat implication [A] | Verdict |
+|---|---|---|---|
+| B1 | CommitVidPn returns SUCCESS or STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY; MCC_ENFORCE + disconnected output → leave active VidPn + that code | A gate-denied arm must return INVALID_VIDPN_TOPOLOGY, never SUCCESS (SUCCESS claims "makes the VidPN active" [D]) | Recommendation for KMD-lead seat |
+| B2 | AffectedVidPnSourceId=D3DDDI_ID_ALL: entire VidPN as single transaction [D] | Arm is all-or-nothing: any affected source failing arm refuses the whole commit | Recommendation |
+| B3 | Flags.PathPowerTransition: presents may still arrive during power-down [D]; PathPoweredOff=TRUE: must not enable vertical syncs [D] | Arm seat must check power-lifecycle state before enabling vsync; submit seat must tolerate present-after-commit during transitions | Recommendation (note_power model exists) |
+| B4 | hPrimaryAllocation carries the affected source's primary allocation handle [D] | Candidate arm-time address source for OQ-C4, but allocation wrappers store no VA/address — handle alone cannot yield the scanout address offline | Unverifiable-offline; firmware latch read remains the likely source |
+| B5 | SetVidPnSourceAddress: SUCCESS or appropriate NTSTATUS [D] | Submit Err mapping recommendation: INVALID_PARAMETER (model validation) / INSUFFICIENT_RESOURCES (token queue full); SUCCESS-without-submit becomes a lie once armed — seat must submit-or-fail | Recommendation |
+| B6 | MMIO flips arrive at DIRQL [D]; ISR-path code non-pageable, bounded [D] | Submit seat work must be O(1)-bounded, no allocation; current handler shape (state_lock raise + metadata) is the ceiling for per-flip work | Flag for seat implementation |
+| B7 | Context[65] broadcast contexts in the arg struct [D] | Single-context submit drops broadcast association (DAC programmed once; scheduler accounting differs) | Limitation to record at seat |
+| B8 | Duration = 100ns units to next vblank, 0 = default [D] | Chain timings come from hardware events only (M1); ignoring Duration keeps SUCCESS honest | Compliant by omission |
+| B9 | SharedPrimaryTransition refusal is a documented INVALID_PARAMETER path [D]; FlipImmediate not advertised (M7) | T-d verdict guard already precedes flip bookkeeping — token allocation must stay after the guard so refused flips leak no token | Compliant ordering in current handler |
+
+**[A]** No code changes in this pass (seats are KMD-lead-owned); B1/B2/B5 are the load-bearing mapping decisions for the adoption diffs. **[A]**
+
 ## OPEN
 
 - Whether dxgkrnl sends `D3DDDI_ID_ALL` to SetVidPnSourceVisibility: `SetVisC` FAll bucket + `KdVisAll` discriminate in one run. OPEN.
