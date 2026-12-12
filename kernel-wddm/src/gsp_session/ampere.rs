@@ -2440,7 +2440,10 @@ impl GspRuntimeSession {
         // A kick (NopKick/LegacyBareUpdate actions) changes display
         // state: it needs an active head to compare against / restore.
         if gate < 3
-            || !matches!(action, EvoGateAction::NopKick | EvoGateAction::LegacyBareUpdate)
+            || !matches!(
+                action,
+                EvoGateAction::NopKick | EvoGateAction::LegacyBareUpdate
+            )
             || heads_before == 0
             || !evo_kick_begin()
         {
