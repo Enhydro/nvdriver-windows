@@ -12,7 +12,7 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 669 pub fns in 48 files, 669 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 670 pub fns in 49 files, 670 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
@@ -54,6 +54,7 @@ Totals: 669 pub fns in 48 files, 669 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/head_readback.rs` | 29 | 29 | - |
 | `src/nvidia/src/gpu/display/mode_list.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/modeset_matrix_model.rs` | 11 | 11 | - |
+| `src/nvidia/src/gpu/display/modeset_transition_executor.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/mpo_model.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/mst_topology_model.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/panel_edp_psr_model.rs` | 14 | 14 | - |

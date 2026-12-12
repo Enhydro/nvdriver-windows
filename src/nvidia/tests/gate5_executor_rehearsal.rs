@@ -845,7 +845,7 @@ fn transition_denied_issues_nothing() {
 
 use nv_win_core::gpu::display::gate5_rollback_model::{
     simulate_rollback, ForwardFailure, RollbackConfig, RollbackFault, StepOutcome, Terminal,
-    UndoStep,
+    UndoStep, MAX_UNDO_STEPS,
 };
 
 fn retrain_disconnect_mask() -> u16 {
@@ -915,4 +915,86 @@ fn rollback_quiesce_never_proves_holds() {
     assert_eq!(report.terminal, Terminal::Held);
     assert_eq!(report.journal.sealed(), Some(JournalStatus::SealedHeld));
     assert_ne!(report.terminal, Terminal::Clean);
+}
+
+// ---------------------------------------------------------------------------
+// G6-12 follow-up 2: SlowStep budget exhaustion inside rollback.
+// A slow undo step burns the shared StopBudget; every later bounded
+// step is SkippedBudget (never retried, never Clean), LocalAlways
+// steps (ReturnGateDeny/SealJournal) still run, terminal LeakedSafe.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rollback_slowstep_exhausts_budget_skips_rest_leaks() {
+    // Retrain completed train+config; failure arrives after ConfigStream.
+    let mask = ForwardStep::HwGateAllow.bit()
+        | ForwardStep::AllocRootCaps.bit()
+        | ForwardStep::AssignSor.bit()
+        | ForwardStep::SinkPowerD0.bit()
+        | ForwardStep::DpCtrlTrain.bit()
+        | ForwardStep::ConfigStream.bit();
+    let mut cfg = RollbackConfig::clean();
+    cfg.budget_ms = 500;
+    cfg.fault = RollbackFault::SlowStep(UndoStep::FreeRootCaps, 10_000);
+    let report = simulate_rollback(mask, None, &cfg);
+
+    assert_eq!(report.terminal, Terminal::LeakedSafe);
+    assert_ne!(report.terminal, Terminal::Clean);
+    assert_eq!(report.journal.sealed(), Some(JournalStatus::SealedLeaked));
+    assert_eq!(report.first_skipped_step, Some(UndoStep::SorDpPowerDown));
+    let skipped = report
+        .records
+        .iter()
+        .flatten()
+        .filter(|r| r.outcome == StepOutcome::SkippedBudget)
+        .count();
+    assert!(
+        skipped >= 2,
+        "bounded undo steps skipped after exhaustion: {skipped}"
+    );
+    for s in [UndoStep::ClearDpConfigStream, UndoStep::AuxPowerD3] {
+        assert_eq!(
+            report.record_for(s).map(|r| r.outcome),
+            Some(StepOutcome::SkippedBudget),
+            "{s:?} must be skipped, not attempted"
+        );
+    }
+    // LocalAlways steps are exempt from the budget: gate still returns
+    // to deny, and the slow step itself succeeded (it ran long).
+    assert!(report.gate_returns_deny);
+    assert_eq!(
+        report.record_for(UndoStep::FreeRootCaps).map(|r| r.outcome),
+        Some(StepOutcome::Ok)
+    );
+    // Bounded single pass.
+    assert!(report.records_len <= MAX_UNDO_STEPS);
+}
+
+#[test]
+fn rollback_slowstep_mid_plan_skips_only_later_steps() {
+    let mask = ForwardStep::HwGateAllow.bit()
+        | ForwardStep::AllocRootCaps.bit()
+        | ForwardStep::AssignSor.bit()
+        | ForwardStep::DpCtrlTrain.bit()
+        | ForwardStep::ConfigStream.bit();
+    let mut cfg = RollbackConfig::clean();
+    cfg.fault = RollbackFault::SlowStep(UndoStep::SorDpPowerDown, 10_000);
+    let report = simulate_rollback(mask, None, &cfg);
+    assert_eq!(report.terminal, Terminal::LeakedSafe);
+    assert_eq!(
+        report.first_skipped_step,
+        Some(UndoStep::ClearDpConfigStream)
+    );
+    // Steps before the slow one still ran Ok.
+    assert_eq!(
+        report.record_for(UndoStep::FreeRootCaps).map(|r| r.outcome),
+        Some(StepOutcome::Ok)
+    );
+    assert_eq!(
+        report
+            .record_for(UndoStep::SorDpPowerDown)
+            .map(|r| r.outcome),
+        Some(StepOutcome::Ok)
+    );
+    assert_eq!(report.journal.sealed(), Some(JournalStatus::SealedLeaked));
 }
