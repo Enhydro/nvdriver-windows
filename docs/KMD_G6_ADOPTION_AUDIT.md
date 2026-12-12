@@ -134,6 +134,28 @@ python3 tools/audit_blocking_calls.py --strict       # PASS, new=0 (does not see
 python3 -m unittest discover -s tests/parity -p 'test_audit_gate_isolation.py'  # 14 tests, gate-1 fixtures
 ```
 
+## Re-audit of 4f46c3f (rebase on main 1a26629)
+
+**Status `[V]`:** re-audited the KMD lead's tip `4f46c3f` with the K4 tool-side proof applied (`5692b70` in this branch). The K0 counterexamples now pass; K1/K2 review tests pass; the remaining notes are caveats, not blockers.
+
+**Content-equivalence check `[A]`:** `git diff 3b0c443 4f46c3f -- kernel-wddm` and `-- tools` are **empty**, so the KMD adoption code and the audit tools are byte-identical. `git diff 3b0c443 4f46c3f -- src/nvidia` is **not empty**: 12 files (flip_completion_model + tests, modeset_transition_executor, present_model/vblank_notify tests, fuzz suites, gate5_executor_rehearsal, gate6b_chain). Those are main's A1/A8/modeset/fuzz changes already present on `main`, not adoption edits; the orchestrator's "only generator docs differ" is accurate for `kernel-wddm`/`tools` but not for `src/nvidia`. Audit the 4f46c3f behavior as the combined tree.
+
+| Item | Status | Evidence |
+|---|---|---|
+| K0 | **PASS** | `gate5_review.rs` prefix fix; `kmd_adoption_audit` 2 tests pass `--ignored`; full workspace gate below |
+| K1 | **PASS** | `dxgk.rs:2380-2384`: Remove drains `stop_vblank(..., false)` before `stop_hw_completion_poller`; test passes |
+| K2 | **PASS** | `dxgk.rs:6920-6938`: `restart_after_tdr` only; no `VblankChainState::new` fallback; test passes |
+| K3 | **PASS (caveat)** | Stop `:2250` true, D3 `:3401` true, TDR `control_vblank(..., false, true)` `:6863` before `tdr_reset`, Surprise `:7466` false, Remove `:2384` false. `stop_vblank`/`control_vblank` write EN only when the source is `HardwareHead` (`vblank_chain.rs:932-940`, `:720`); with no source the driver cannot have set it. |
+| K4 | **PASS (tool side)** | `tools/audit_gate_isolation.py` structural `gate1_proof`; five allocations allowlisted with justifications; Probe in/out PASS; new mutating control/allocation FAIL; 14 parity tests; baseline empty |
+| K5 | **PASS (caveat)** | `ampere.rs:101-120`: single `present_gate.consult_gate6`; no `evaluate_gate5` in KMD; audit needle `76ba693`/`771179a` follows it. The needle no longer asserts the stage mapping or `consult_gate6`'s deny-default; the deny-only `Gate5Disposition`/`gate5_deny_dispatch` type is unchanged and no executor exists. Add a mapping test if the permit ever executes. |
+| K6 | **PASS (census caveat)** | `KLOG_CAP = 16384`; `flush_to_path` has the `at_or_above_dpc` guard, `FILE_SYNCHRONOUS_IO_NONALERT`, one `ZwWriteFile` of `min(total, KLOG_CAP)`; the K6 comment documents one <=16 KiB write. `tests/parity/test_gate1_flush_census.py` records the sites. The blocking audit still does not see the helper; this census is the tool-side visibility. |
+| K8 | **PASS** | `ampere.rs:2594-2600`: a presented G5 stage file returns immediately after `G5Deny`; no legacy path runs |
+| C-2 QueueDpc | **PASS** | `vblank_chain.rs:424`: `queue_dpc_at_dirql` runs after the admitted retrace loop and before `return 1`; `admit_one` may notify first, then the DPC is queued before TRUE |
+| A6 re-arm | **PASS** | `vblank_chain.rs:1075-1100`: `restart_after_tdr` arms the proof chain/control first, then `flip_chain.restart_after_tdr`; `tdr_head` remembers the armed head; notifier stays invalid; `dxgk.rs:6926-6937` restores control intent after success |
+| 6f8ac1e | **PASS** | `drain_to_notify` caps the pop loop at `HANDOFF_CAP`, the ring capacity (`isr_handoff_model.rs:42-43`); a quiescent ring drains identically, and a concurrent producer leaves the remainder for the next DPC instead of extending the loop. No behavioural loss. |
+
+The K4 fix is in this branch as `5692b70`; the KMD tip does not include it yet. The K5 audit needle (`76ba693`) does not weaken the deny-only isolation proof, but the stage mapping is now only in the code comment/`G5MutationPermit::consult`, not in the audit.
+
 ## What this audit does NOT claim
 
 - No VM, GPU or host run; gate 1 was not executed.
