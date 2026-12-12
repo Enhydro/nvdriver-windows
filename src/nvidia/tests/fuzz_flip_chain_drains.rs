@@ -363,9 +363,17 @@ fn nonmonotonic_ts_rejected_across_drain_and_restart() {
         Err(FlipChainError::NonMonotonicTimestamp)
     );
     assert_eq!(c.pending_len(), 1, "rejected event latches nothing");
+    // Equal ts (100) is a shed duplicate under the landed A3 ruling
+    // (duplicate_events, not hw_events); the next strictly-later event
+    // latches and counts.
     c.on_hardware_vblank(hw(100, VAS[1])).unwrap();
     assert_eq!(c.counters().invalid_events, 2);
+    assert_eq!(c.counters().duplicate_events, 1);
+    assert_eq!(c.counters().hw_events, 1);
+    assert_eq!(c.pending_len(), 1, "shed duplicate latches nothing");
+    c.on_hardware_vblank(hw(101, VAS[1])).unwrap();
     assert_eq!(c.counters().hw_events, 2);
+    assert_eq!(c.pending_len(), 0);
 }
 
 struct Lcg(u64);
