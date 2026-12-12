@@ -28,7 +28,7 @@
 
 **[A]** StartDevice/AddDevice — reports 1 video-present source, 1 child; consistent with child descriptor (DP external, AlwaysConnected, uid 0x100) and single-source wiring. PASSIVE. No activation hazard found. **[A]**
 
-**[A]** QueryChildRelations/Status/DeviceDescriptor — AlwaysConnected primary uid, stable Connected answer (no code path clears it); descriptor returns block 0 then `STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA` (0xC0262507, numeric UNVERIFIED/pre-existing). `QcsC` counters exist to prove stability in one run. **[A]**
+**[A]** QueryChildRelations/Status/DeviceDescriptor — AlwaysConnected primary uid, stable Connected answer (no code path clears it); descriptor returns block 0 then `STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA` (0xC01D0008 since the G5-7 F1 fix; previously the wrong Win32 code 0xC0262507 — see init-fatality section). `QcsC` counters exist to prove stability in one run. **[A]**
 
 **[A]** QueryAdapterInfo — DRIVERCAPS: see R1/R8 (FlipOnVSyncMmIo load-bearing claim with unmet notify obligation pre-gate-5; SchedulingCaps 0x1d backed by implemented Preempt/Cancel paths; MemoryManagementCaps 0x62 with dedicated paging node 2 served synchronously). WDDMDEVICECAPS writes version 0x2600 matching DRIVERCAPS.WDDMVersion. QUERYSEGMENT{,2,3,4}: 2 segments + implicit system paging. GpuMmuCaps/PageTableLevelDesc: level count 4 advertised, so GetRootPageTableSize is unreachable (fixed contractually anyway in P-GLM-17). UmDriverPrivate: WARP 12-byte shape answered from observed BRD behavior `[O]`. Clip: `DisplayDriverCapsExt`=0, colorimetry zeroed — honest non-claims. Perf-data types: tracked values, bounded poll logging (R9). Unhandled types: `NOT_SUPPORTED`. **[A]**
 
@@ -82,7 +82,9 @@
 
 **[A]** VM-2 PresentToHwQueue `STATUS_NOT_SUPPORTED` effect: READ-ONLY observation on the next approved run carrying G6-8. Expected outcome: dxgkrnl/DWM either falls back to DxgkDdiPresent (frames compose) or surfaces present failures visibly (app errors, no hang); `PresHwQ` count shows whether the path is reached at all. Abort condition: bugcheck 0x119, device-lost storm, or DWM crash loop correlated with PresHwQ records → revert to the previous SUCCESS-drop pending contract clarification. **[A]**
 
-**[A]** VM-3 DisplayDetectControl poll refusal (R-1): OBSERVE ON FIRST RUN. Expected outcome: dxgkrnl tolerates the documented `STATUS_INVALID_PARAMETER` for poll requests under AlwaysConnected (HpdAwareness never enables polling), adapter activation and DWM composition unaffected; `KdDetCtl` records show whether polls actually arrive. Abort condition: adapter start failure or monitor-loss/DWM loop correlated with `KdDetCtl` → revert the entry guard to the previous unconditional SUCCESS and re-open the contract question. **[A]**
+**[A]** VM-3 DisplayDetectControl poll refusal (R-1): **TRIGGERED on liverun1, FIXED (48742e1, verdict corrected)** — dxgkrnl sent POLLALL during init (`KdDetCtl a=0 b=2`), the refusal broke its init state machine, device stopped+removed (CM_PROB_FAILED_POST_START) within ~1 min. OBSERVE ON RERUN: expected outcome = boot proceeds past init with `KdDetCtl` recording accepted polls (field c=1); abort condition = recurrence of post-start removal correlated with `KdDetCtl` (would indict a different cause — re-open). Note (G5-7 F4): the old refusal was permitted by the docs' letter ("OS error to request polls if HPD not enabled… simply fail"); acceptance is justified empirically by the live stop plus the always-known-status reading, not by a strict contract mandate — EnableHpd/DisableHpd and Interruptible polls are accepted without side effects (today's child is AlwaysConnected-only, so pending notifications are already indicated via IndicateChildStatus/QueryChildStatus; the Interruptible-accept path is latent). **[A]**
+
+**[A]** VM-5 SetVidPnSourceAddress flag refusal (T-d): OBSERVE AT FIRST FLIP. Expected outcome: dxgkrnl sends neither FlipImmediate (not advertised) nor SharedPrimaryTransition on the first DWM flip, so `KdFlipFl` stays absent and flips proceed metadata-only. Abort condition: modeset failure or DWM flip loop correlated with `KdFlipFl` → downgrade refusal to log-only Accept pending contract clarification. **[A]**
 
 **[A]** VM-4 QueryDependentEngineGroup u64 mask (R-2): OBSERVE ON FIRST RUN. Expected outcome: TDR/reset behaviour unchanged for node ordinals 0..7 (self-bit mask previously truncated to the same low bits); `DdiQDEG` records show (node, engine, mask) per query. Abort condition: reset storms, under-broad resets (dependent engine left wedged), or over-broad resets correlated with `DdiQDEG` → revert to the previous u32 write pending dependency evidence. **[A]**
 
@@ -109,6 +111,35 @@
 | N13 | NotifyInterrupt must not be called reentrantly across IRQLs [D] | Single ISR level + sync routine serialization (existing DMA precedent) | Compliant by construction if C-1 fix follows the precedent |
 
 **[A]** No pure verdict helpers added: every field/seat in this path is owned by the KMD-lead `vblank_chain` (ruling M2 single owner); a GLM-side helper would fork the semantics the design just unified. Contradictions C-1…C-5 are design-level fixes for the KMD-lead adoption seats, each one-line actionable above; C-1/C-2 are the load-bearing ones (wrong-IRQL notify = scheduler corruption risk, missing QueueDpc = lost scheduler DPC processing). **[A]**
+
+## Init-fatality audit of GLM-chain returns (liverun1 correlation) [A]
+
+**[A]** Evidence: host copies `/tmp/nv-explorer-hang/liverun1/nvwin_klog.txt` (complete init sequence, ring unwrapped) + evo ring (no DetCtl/Stop hits); KMD-lead read-only `kd2.log` review corroborates (clean boot through QAI type 19 success, no failure prints after KdDetCtl). Sequence: StartDevice completes (GSP boot, EDID read, ChildRel/KdHpd) → QAI battery (NOT_SUPPORTED on types 47/10/20 tolerated, init continues) → CreateProcess/Device×2/Context → SetRootPT → **KdDetCtl a=0 b=2 (POLLALL refused)** → QDevDesc×3 (offset 0x80 → wrong 0xC0262507, see F1 row) → QAI 20 (NOT_SUPPORTED) → QAI 19 → RecMonM/KdMonLI/QryConnC (0xFF ALREADY_COMPLETE, documented no-change) → DestrCtx → **StopDevice → RemoveDevice → Unload**. No other GLM guard fired: zero KdCiUns/KdFlipFl/PresHwQ/SetSrcMpo/KdVisAll/KdCloseAl records; no CtrlInt/SetSrcAd records at all (gate-1 read-only run). **[A]**
+
+| DDI | GLM return | Init-time? | Verdict |
+|---|---|---|---|
+| DisplayDetectControl | was INVALID_PARAMETER on polls → **fixed ACCEPT** (48742e1; F4 wording: refusal was letter-permitted, acceptance is empirical + known-status reading) | Yes — POLLALL during init | **Was the in-window new-chain failure; fixed** |
+| QueryDeviceDescriptor | 0xC0262507 (wrong Win32 code) for end-of-descriptor → **fixed 0xC01D0008** (F1) | Yes — every run, EDID extension probe | **Wrong status, fixed**; toleration in prior boots (EDID block0 succeeded) makes it an equally plausible contributor until the rerun isolates variables — correlation, not proof |
+| ControlInterrupt2/3 | NOT_IMPLEMENTED for types outside {1,2,3,5,11} (documented [D] both pages) | Enables post-start in this ring (zero CtrlInt records); init-enables (DMA_COMPLETED=1) in supported set | Keep; next run KdCiUns absence = no fires |
+| QueryAdapterInfo (default arm) | NOT_SUPPORTED for unhandled types (47/10/20 observed) | Yes — init battery | Nonfatal in-run (init proceeded past each); pre-existing, not GLM-chain |
+| QueryConnectionChange | 0x000000FF STATUS_ALREADY_COMPLETE (documented no-change) | Yes | Nonfatal |
+| PresentToHwQueue | NOT_SUPPORTED (off-table [D]) | No — post-init presents only; zero PresHwQ in run | Keep + VM-2 |
+| SetVidPnSourceAddressMpo3 | INVALID_PARAMETER for PlaneCount ≠ 1 (on-table [D]) | No — present-time only; caps say max_planes=1 | Keep |
+| SetVidPnSourceAddress flags | INVALID_PARAMETER on FlipImmediate/SharedPrimaryTransition (documented path [D]) | Modeset/flip-time (post-start); zero SetSrcAd in gate-1 run | Keep + VM-5 |
+| QueryDependentEngineGroup | SUCCESS always, u64 mask [D must-succeed] | Reset-time only | No return-shape risk |
+| Render / Visibility ID_ALL / RecommendVidPnTopology / CancelCommand / CollectDbgInfo / QueryEngineStatus / GetRootPageTableSize / QueryVidPnHWCapability | SUCCESS / documented fallback / mandated SUCCESS / unchanged word 0 | Various | No new failure returns |
+| CloseAllocation / UpdateMonitorLinkInfo | INVALID_PARAMETER only on null args (valid in run; KdMonLI SUCCESS path observed) | No | Keep |
+| PresentDisplayOnly | INVALID_PARAMETER on bad args | KMDOD-only table; unreachable on full-WDDM | Keep |
+
+**[A]** Causality caveat (G5-7 F6): this is single-sample correlation. KdDetCtl is the only *new-chain* failure inside the window, but the descriptor wrong-status recurs every run and cannot be excluded as a contributor until the rerun isolates variables (both fixes land together, so a clean rerun validates the pair, not each individually). `kd2.log` ends at QAI type 19 with no dxgkrnl failure branch printed. **[A]**
+
+## Predicted next-DDI risks (post-DDC sequence) [A]
+
+**[A]** EnumVidPnCofuncModality: populate/interface errors propagate honestly (`KdEnRet` records the first failure status; null topology after success is INVALID_PARAMETER, never silent empty success). The blocking audit's unbounded-loop flag on the path iterator stands (display lane, kmdod/vidpn.rs). Watch `KdEnRet` nonzero in the next ring. **[A]**
+
+**[A]** SetVidPnSourceVisibility: ID_ALL now applies in both directions (F3 fix; `KdVisAll` d=0 blank / d=1 show discriminates which form dxgkrnl sends). Per-source TRUE still returns DisplayEngine SUCCESS with the presenter mirror log-only until gate-5 latch exists (R1 family, unchanged). **[A]**
+
+**[A]** SetVidPnSourceAddress flags: refusal verdicts land before any flip bookkeeping (`KdFlipFl` evidence); expected silent in normal operation (caps do not advertise Immediate; SharedPrimaryTransition only on genuine shared-primary switches). Abort condition in VM-5. **[A]**
 
 ## OPEN
 
