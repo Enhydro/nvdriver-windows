@@ -23,10 +23,7 @@ use nv_win_core::gpu::ga10x_wpr_meta::{
 };
 use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
 use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
-use nv_win_core::hw_gate::{
-    evaluate_gate, evaluate_gate5, Gate5Inputs, Gate5Stage as HwGate5Stage, Gate6Stage,
-    GateDecision, GateInputs,
-};
+use nv_win_core::hw_gate::{evaluate_gate, Gate6Stage, GateDecision, GateInputs};
 
 const FN_GET_GSP_STATIC_INFO: u32 = 65;
 const FN_UNLOADING_GUEST_DRIVER: u32 = 47;
@@ -104,34 +101,22 @@ struct G5MutationPermit {
 
 impl G5MutationPermit {
     fn consult(stage: Gate5Selector, present_gate: &PresentGate) -> Self {
-        let (requested6, requested_stage) = match stage {
+        let requested_stage = match stage {
             Gate5Selector::Disabled => {
                 return Self {
                     decision: GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder),
                 }
             }
-            // T-a delegation: G5 stages map onto the gate-6 predicate owned
-            // by PresentGate (6a static <- RmOnly, 6b flip <- FullModeset).
-            // Both predicates must Allow (AND-delegation, deny-by-default).
-            Gate5Selector::RmOnly => (Gate6Stage::StaticScanout, HwGate5Stage::RmOnly),
-            Gate5Selector::FullModeset => (Gate6Stage::FlipChain, HwGate5Stage::FullModeset),
+            // T-a single predicate (K5): G5 stages map onto the gate-6
+            // predicate owned by PresentGate (6a static <- RmOnly,
+            // 6b flip <- FullModeset). No second kernel-side policy: this
+            // consult is the only decision construction on this path, and
+            // it denies by default until opt-in persistence lands.
+            Gate5Selector::RmOnly => Gate6Stage::StaticScanout,
+            Gate5Selector::FullModeset => Gate6Stage::FlipChain,
         };
-        let g5 = evaluate_gate5(&Gate5Inputs {
-            opt_in_present: false,
-            lock_clear: false,
-            previous_boot_abrupt: false,
-            crash_acknowledged: false,
-            completed_stage: 0,
-            attempted_this_load: false,
-            requested_stage,
-        });
-        let g6 = present_gate.consult_gate6(requested6);
         Self {
-            decision: match (g5, g6) {
-                (GateDecision::Allow, GateDecision::Allow) => GateDecision::Allow,
-                (GateDecision::Deny(reason), _) => GateDecision::Deny(reason),
-                (_, GateDecision::Deny(reason)) => GateDecision::Deny(reason),
-            },
+            decision: present_gate.consult_gate6(requested_stage),
         }
     }
 }
@@ -2609,6 +2594,9 @@ impl GspRuntimeSession {
                     GateDecision::Deny(nv_win_core::hw_gate::DenyReason::CounterSaturated) => 4,
                 };
                 klog::record(b"G5Deny", stage_code, reason_code, 0, 0);
+                // K8 hard mask: a presented G5 stage file denies the whole
+                // probe — no legacy selector path runs alongside it.
+                return;
             }
         }
         let action = action_for_gate(gate);
@@ -2811,6 +2799,10 @@ impl GspRuntimeSession {
         // Retention seat: flush the full probe snapshot to the durable evo
         // file before post-enable DWM traffic wraps the small main ring
         // (2026-12-11 exception run: readbacks evicted before collection).
+        // Bound (K6): one synchronous <=16 KiB ZwWriteFile at PASSIVE_LEVEL,
+        // once per StartDevice, failure ignored by flush_to_path — the same
+        // unbounded-until-error file IO class as the multi-MB firmware loads
+        // above; it adds no new blocking surface to StartDevice.
         // SAFETY: called at StartDevice completion milestones; PASSIVE_LEVEL
         unsafe { klog::flush_to_evo_file() };
     }
