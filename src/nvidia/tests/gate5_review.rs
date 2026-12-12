@@ -30,8 +30,7 @@ use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
 
 /// Static sources scanned by the source-level checks (offline, read-only).
 const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/ampere.rs");
-const PRESENT_GATE_RS: &str =
-    include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
+const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
 
 /// `NVC67D_DMA_METHOD_COUNT 27:18` / `NVC67D_DMA_METHOD_OFFSET 13:2`
 /// (clc67d.h:64-65): byte offset of an incrementing method header.
