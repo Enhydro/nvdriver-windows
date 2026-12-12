@@ -1009,3 +1009,42 @@ is S1b/C4-seat work; steps 2-3 store PA/VA/size/handle only
 and never touch notifier binding fields. Kernel glue still
 waits the lead's integration-diff OK (capability trait shape +
 executor signature + slot growth + pin redesign).
+
+### Item 2(a) multi-slot session: persistent builder `[A][V]`
+
+Roadmap s11.7 Item 2(a) pick: **persistent builder** over one
+shared arena, as `GmmuRegistrationSession` in
+`scanout_register_model` (core-only; `step2_gmmu_map` single-shot
+path unchanged for current glue). One builder is constructed
+once (root zeroed once); slots map sequentially into per-slot
+plan records; verify/clear go through the builder's own
+lookup/unmap over each plan's VA range. Semantics unchanged
+from the landed multi-slot test: leaf-only clear, shared
+intermediates (root + upper tables) never zeroed on undo, no
+refcounting (arena is session-lifetime; cleared tables are not
+reclaimed), exact leaf-entry double-map refuses at map time,
+unwind stays exact-reverse in `S2SlotSteps`.
+
+Per-slot arena rejected: it multiplies roots (the future
+single-root install surface is already unidentified, Item
+2(b)), wastes arena memory per slot, and contradicts the
+single-VA-space model the shared-intermediate semantics were
+settled against. Persistent-cursor (resume) builders were
+also rejected for this ticket: they need new resume/accessor
+APIs in `gmmu_ga10x`/`gmmu_v3_model` (outside this module's
+scope), while the stored-builder session needs none — the
+builders' walk/lookup/unmap surface suffices.
+
+Glue enabling constraint (lead's diff, not this commit): the
+session builder owns the arena borrow for its lifetime, so
+the kernel DMA arena cannot live inside the same session
+struct that holds the builder. Adoption needs the arena
+owned outside the registration session (adapter/session-DMA
+split) or a per-registration session re-created over the
+persisted arena with plans replayed — decide at glue time;
+core semantics above are storage-independent.
+
+Mutant evidence `[V]`: fresh-builder simulation (prior slots
+torn down per map call) RED; clear-all-slots (intermediates
+destroyed) RED; slot-index aliasing to slot 0 RED — each
+restored byte-identical, module tests 16/16 green.
