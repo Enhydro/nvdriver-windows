@@ -143,3 +143,54 @@ synthetic-events audit must stay at the allowlisted display-only
 site plus hardware-sourced vblank (`types=[3]`); gate-isolation
 audit must still prove permit dominance over the new seats
 (update its needle set in the same commit, auditor-reviewed).
+
+## 8. C3 seat contract (S2 registration; with G5-5)
+
+Per-buffer order, PASSIVE_LEVEL under `state_lock`, permit =
+`consult_gate6(StaticScanout)` for steps 1–3 (6a) and chain
+bookkeeping after:
+
+1. **MUTATING allocator** — VRAM alloc+pin via the segment
+   planner (approval-gated stage description).
+2. **MUTATING GMMU map** — plan via core `back_scanout_surface`,
+   kernel writes page-table entries.
+3. **MUTATING ctxdma bind** — RM class `NV01_CONTEXT_DMA`
+   (cl0002.h:42, `0x02`), alloc params 32 B, bind via
+   `NV0002_CTRL_CMD_BIND_CONTEXTDMA` (`0x20102`, ctrl0002.h:147;
+   params `{hChannel}`, 4 B). Unbind exists (`0x20103`) but
+   open nvkms never sends it — teardown is bare ctxdma free.
+4. **Chain register (non-mutating)** — `register_buffer(state,
+   idx, ScanoutBacking)` (existing kernel API, codes 0/1/2).
+5. **`note_buffer_resident(state, idx, true)` only after**
+   map+ctxdma are live (existing API, codes 0/1/2; both now
+   `publish()` so the ISR proof snapshot refreshes at steps 4/5).
+6. **Session mirror** via `ScanoutPresenter` (G6-13 facade) where
+   the executor already drives through it.
+
+Allocator seat location: new gate-5 executor function in
+`gsp_session/ampere.rs` (called from the future
+`ampere_gate5_dispatch` executor path under the same
+`G5MutationPermit`/`consult_gate6` dominance as the S1 arm seat
+— never from a DDI directly). Registration format contract:
+only `B8G8R8A8` backings register until allocation-desc format
+decode lands; submit seat matches by exact `gpu_va` via
+`registered_buffer_at` (resident slots only) and passes that
+format to `note_flip`. Steps 1–3 stay approval-gated and
+unexecuted until the user-approved stage description exists.
+
+Snapshot interplay (S1b vs S2): S1b snapshot is taken at every
+successful CommitVidPn (arm seat); registration (steps 4–5)
+publishes again so the ISR proof source includes the new buffer
+set. Before any registration the chain proof is fail-closed
+(`!notifier_valid` sheds; no flip queued means
+`proof_address` falls back to tracked only with an empty queue).
+
+Teardown (reverse, after drain/flush settles tokens):
+`note_buffer_resident(false)` → unregister (core API, G5-5) →
+ctxdma free → GMMU unmap → unpin/free. Error codes stay 0/1/2
+on chain seats (no new codes without agreement). Klog: no new
+tags initially — reuse existing flip/vblank records + counters
+(HwVblank/FlipTokI/FlipTokR/DpcRuns already emitted by
+`vblank_chain`); a `KdRegBuf`-style record only if the C3
+executor seat needs registration evidence the counters cannot
+show, via the klog generator + budget check at that time.
