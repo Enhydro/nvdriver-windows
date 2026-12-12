@@ -648,7 +648,10 @@ fn run_trial(seed: u64, ops: usize) -> Vec<String> {
     assert_eq!(m.counters.submitted, m.next_token - 1);
     assert_eq!(
         m.counters.submitted,
-        m.counters.flipped + m.counters.cancelled + m.counters.superseded + m.counters.failed_honest,
+        m.counters.flipped
+            + m.counters.cancelled
+            + m.counters.superseded
+            + m.counters.failed_honest,
         "submitted != terminal outcomes after final drain (leak or loss)"
     );
     log
