@@ -2,6 +2,12 @@
 
 Running engineering log for `nvdriver-windows` (latest status at the top). Update this file before any live VFIO Windows VM or bare-metal hardware bring-up run so exact commit SHAs, test environments, and artifact digests are persisted on disk before any potential bugcheck.
 
+## 0a204. WINDOWS GATE (composite + coverage fuzz registration, speculative) — attempt entry (2026-12-12)
+
+- **Tree `[A]`:** tip on `wt/kmd-s3adopt2` = gated composite `c5dff092` + P2 correction (`1a166b00`/`4b051737`) + KMD-2 multi-slot test (`38cd8082`) + docs records (`e92c2e06`/`de2d1ec4`/`4b24388d`) + pin hardening (`261d16fa`) + fuzz suites (`a74f4f79` mode_change, `aef87a62` scanout_register) + G5-3 integration (`763aa10e` registration, `9e73d962` baseline back to main's 2 byte-identical + matrix regen). Baselines vs main `70a22247`: test_coverage_baseline.json byte-identical (0-line diff); only tools diff = run_fuzz_suite.sh registration. Freshness 20/20 (0 stale verified). Prior package `766ac005…` (c5dff092) preserved host-side before this run's wipe.
+- **Scope/claims:** Windows `validate_all` + PE hygiene at this exact tip `[V]` only; package stays on debugger, NOT deployed; stack lands only complete after reviews + ACK-LAND. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt.
+- **Result:** PENDING at entry (amended after attempt).
+
 ## 0a203. WINDOWS GATE (composite rebased stack + GLM C4 re-port, speculative) — attempt entry (2026-12-12)
 
 - **Tree `[A]`:** tip on `wt/kmd-s3adopt2` = gated `b206625a` tree + P2 correction (`1a166b00` clear_gmmu_map leaf walk + `4b051737` fmt) + KMD-2 multi-slot test (`38cd8082`) + docs records (`e92c2e06`/`de2d1ec4`/`4b24388d` M1/L1/L2) + GLM C4 re-port cherry-picks (`ca212635`/`29d47a79`/`bd426f62`/`a4b1c955`/`c6409359`, tree-identical to verified GLM tip `4a79a04c` before pointer) + MODE_CHANGE pointer (`2ca1916a`). Pre-gate: parity-seat 6/6, gate5 34/34, freshness 0 stale, docs index orphans=0. Prior package `a264efec…` (b206625a) preserved host-side before this run's wipe.
