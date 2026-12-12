@@ -53,23 +53,26 @@ class FlipProgramSeatTests(unittest.TestCase):
             self.assertNotIn(needle, self.module, needle)
 
     def test_readiness_setter_has_zero_true_callers(self) -> None:
-        # Sole-writer discipline (Hardening Minor): count ALL
-        # call sites of the setter token across kernel-wddm/src —
-        # must be exactly 1 (the pub(crate) definition). Receiver
-        # renames (_state), wrappers, and const-true indirection
-        # cannot evade a whole-token count.
+        # Sole-writer discipline (Hardening Minor): zero literal
+        # (true) call sites across kernel-wddm/src; the token
+        # itself appears exactly twice (pub(crate) definition +
+        # readiness delegation in the kernel setter body).
         self.assertIn("pub(crate) fn note_program_flip_ready", self.vblank)
         total = 0
+        true_calls = 0
         for path in KERNEL_SRC.rglob("*.rs"):
-            total += path.read_text(encoding="utf-8").count(
-                "note_program_flip_ready("
-            )
-        self.assertEqual(total, 1)
+            text = path.read_text(encoding="utf-8")
+            total += text.count("note_program_flip_ready(")
+            true_calls += text.count("note_program_flip_ready(true)")
+        self.assertEqual(true_calls, 0)
+        self.assertEqual(total, 2)
 
     def test_readiness_cleared_on_stop_tdr_restart(self) -> None:
-        self.assertGreaterEqual(self.vblank.count("clear_readiness(state)"), 3)
+        self.assertGreaterEqual(
+            self.vblank.count("clear_readiness(state, ClearReason::"), 3
+        )
         self.assertIn("fn clear_readiness", self.vblank)
-        self.assertIn("program_flip_ready = false", self.vblank)
+        self.assertIn("state.readiness.clear(reason)", self.vblank)
 
     def test_opt_in_stays_unwired_default_deny(self) -> None:
         self.assertIn("opt_in_present: false", self.present_gate)

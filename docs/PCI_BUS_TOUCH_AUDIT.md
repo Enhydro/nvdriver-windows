@@ -74,8 +74,8 @@ Totals: 25 files scanned, 57 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/vblank_chain.rs:972` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
 | `kernel-wddm/src/vblank_chain.rs:975` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
 | `kernel-wddm/src/vblank_chain.rs:978` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
-| `kernel-wddm/src/vblank_chain.rs:1612` | `sample_notifier_snapshot` | own_bar_mmio | MmMapIoSpaceEx(pa) | DISPATCH_LEVEL | no |
-| `kernel-wddm/src/vblank_chain.rs:1694` | `stop_vblank` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:1615` | `sample_notifier_snapshot` | own_bar_mmio | MmMapIoSpaceEx(pa) | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:1697` | `stop_vblank` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
 
 ## Violations
 
