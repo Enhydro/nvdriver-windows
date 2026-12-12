@@ -30,28 +30,33 @@ class FlipProgramSeatTests(unittest.TestCase):
         self.present_gate = _read("kernel-wddm/src/dxgk/kmdod/present_gate.rs")
 
     def test_consult_dominates_seat_body(self) -> None:
-        # Tightened dominance (F-A13): line comments are stripped
-        # first (comment-smuggled consults cannot satisfy the pin),
-        # then every statement before the consult must be an
-        # allowlisted pure binding: a `let` whose RHS contains no
-        # call at all (no `(`). Any other executable statement --
-        # expression call, assignment, return -- before the consult
-        # fails, naming the offending statement. Known limits of
-        # the textual class (recorded honestly): stripping is
-        # line-comment naive (a `//` inside a string literal in the
-        # pre-consult region would truncate it -- the seat body has
-        # none there today); allowlisted lets may still read fields
-        # (reads are side-effect free in this model); a mutating
-        # call hidden inside an allowlisted-looking macro invocation
-        # still contains `(` and is rejected. Behavioral proof
-        # remains the Windows-gate kernel tests, not this pin.
+        # Tightened dominance (F-A13 + Helper-5 evasions E1-E4):
+        # string literals are stripped first (so a "//" inside a
+        # string cannot truncate the rest of its line), then line
+        # comments (comment-smuggled consults cannot satisfy the
+        # pin). Every statement before the consult must then be an
+        # allowlisted pure binding: a `let` with exactly one `=`
+        # (the binding) and no `(`, `{`, `}`, `!`, or `return`
+        # anywhere in it -- rejected forms include calls, blocks,
+        # if-expressions, bracket/brace macros, second assignments
+        # or comparisons (`==`/`>=` included, by design strict:
+        # pre-consult pure lets needing them must update this pin
+        # deliberately), and returns nested in let blocks. Known
+        # limits (best-effort textual pin, NOT a dominance proof):
+        # string stripping is a naive regex (raw strings r#"..."#
+        # are not handled -- none exist pre-consult today); a
+        # dormant function-pointer copy/deref binding passes (no
+        # call executes without `(`); allowlisted lets may read
+        # fields (side-effect free in this model). Behavioral
+        # proof remains the Windows-gate kernel tests, not this pin.
         body = self.module
         entry = body.index("pub fn on_program_flip")
         raw_body = body[entry:]
         close = raw_body.index("\n}\n")
         fn_body = raw_body[:close]
+        no_strings = re.sub(r'"(?:\\.|[^"\\])*"', '""', fn_body)
         normalized = "\n".join(
-            line.split("//", 1)[0] for line in fn_body.splitlines()
+            line.split("//", 1)[0] for line in no_strings.splitlines()
         )
         consult = normalized.index("consult_gate6(Gate6Stage::FlipChain)")
         not_wired = normalized.index("SEAT_NOT_WIRED")
@@ -66,7 +71,13 @@ class FlipProgramSeatTests(unittest.TestCase):
             if not stmt:
                 continue
             self.assertTrue(
-                re.match(r"let\s+", stmt) and "(" not in stmt.split("=", 1)[-1],
+                re.match(r"let\s+", stmt)
+                and stmt.count("=") == 1
+                and "(" not in stmt
+                and "{" not in stmt
+                and "}" not in stmt
+                and "!" not in stmt
+                and not re.search(r"\breturn\b", stmt),
                 f"non-allowlisted statement before consult_gate6: {stmt!r}",
             )
 
