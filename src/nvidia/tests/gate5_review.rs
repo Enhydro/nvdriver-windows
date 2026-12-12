@@ -1437,3 +1437,47 @@ fn c3_s2_symbols_survive_core_merges() {
         );
     }
 }
+
+#[test]
+fn stageb_s2_skeleton_pinned() {
+    // S2 skeleton (plan s10.2): permit-first executor whose steps
+    // 1-3 are deny-stubbed and step 4 is a non-mutating validation
+    // shell. NOTHING reachable from the skeleton may call the
+    // mutating chain seats or touch hardware; real steps land
+    // per-stage with their own pins.
+    let s = AMPERE_RS
+        .find("fn ampere_s2_register_scanout(")
+        .expect("S2 skeleton executor missing");
+    let r = &AMPERE_RS[s..];
+    let e = r.find("\n    }\n").expect("S2 skeleton close missing");
+    let body = &r[..e];
+    let consult_at = body
+        .find("consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)")
+        .expect("skeleton must consult gate 6a first");
+    assert!(
+        body.contains("GateDecision::Allow"),
+        "skeleton must ride the Allow comparison"
+    );
+    let plan_at = body
+        .find("plan_registration_backing(")
+        .expect("step-4 validation shell missing");
+    assert!(
+        consult_at < plan_at,
+        "consult ({consult_at}) must precede the validation shell ({plan_at})"
+    );
+    for forbidden in [
+        "register_buffer(state",
+        "note_buffer_resident(state",
+        "note_registration_ready(",
+        "note_notifier_binding(",
+        "sample_notifier_snapshot(",
+        "MmMapIoSpaceEx",
+        ".write32(",
+        "write_volatile",
+    ] {
+        assert!(
+            !body.contains(forbidden),
+            "skeleton must never reach {forbidden} (deny-stubbed steps 1-3, shell-only step 4)"
+        );
+    }
+}

@@ -3136,3 +3136,52 @@ impl GspRuntimeSession {
         }
     }
 }
+
+/// S2 registration request (plan s10.2): one scanout buffer to
+/// register once the per-stage steps land. `alloc` is the
+/// segment-planner allocation bound by step 1 (future); in the
+/// skeleton it is carried opaquely for core-side validation only.
+pub struct S2RegisterRequest {
+    pub slot: usize,
+    pub alloc: nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc,
+    pub phys_base: u64,
+    pub backing_va: u64,
+}
+
+impl GspRuntimeSession {
+    /// S2 registration executor SKELETON (plan s10.2): permit-first,
+    /// steps 1–3 deny-stubbed fail-closed, step 4 as a non-mutating
+    /// validation shell (core backing planning only). Return 0 means
+    /// shell validation passed — nothing is registered, resident,
+    /// bound, or marked ready by this skeleton. Real steps land one
+    /// commit at a time under per-stage approvals; the sampler
+    /// refresh after every bind (plan s10 F4b) is part of step 3+.
+    ///
+    /// IRQL: PASSIVE_LEVEL (called without `state_lock` held; future
+    /// chain-bookkeeping calls acquire it briefly — plan s10.1).
+    /// Returns 0 = shell validation passed, 2 = deny/reject.
+    fn ampere_s2_register_scanout(
+        &mut self,
+        gate: &PresentGate,
+        _state: &mut crate::vblank_chain::VblankChainState,
+        request: &S2RegisterRequest,
+    ) -> u64 {
+        if gate.consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)
+            != nv_win_core::hw_gate::GateDecision::Allow
+        {
+            return 2;
+        }
+        // Steps 1-3 (alloc/pin, GMMU map, ctxdma bind): deny-stubbed
+        // until each lands under its own approved stage description.
+        // Step 4 shell (non-mutating): core-side backing validation.
+        match nv_win_core::gpu::display::scanout_presenter::ScanoutPresenter::plan_registration_backing(
+            &request.alloc,
+            request.phys_base,
+            request.backing_va,
+            nv_win_core::gpu::display::present_model::PresentFormat::B8G8R8A8,
+        ) {
+            Ok(_) => 0,
+            Err(_) => 2,
+        }
+    }
+}
