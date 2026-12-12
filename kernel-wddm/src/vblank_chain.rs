@@ -48,9 +48,10 @@ use nv_win_core::gpu::display::flip_chain_model::{
     HardwareVblank,
 };
 use nv_win_core::gpu::display::isr_handoff_model::{
-    isr_admit, HandoffEntry, HandoffKind, HandoffRing, IsrVerdict, ProofSeqlock,
+    binding_is_current, isr_admit, HandoffEntry, HandoffKind, HandoffRing, IsrVerdict, ProofSeqlock,
 };
 use nv_win_core::gpu::display::present_model::{InterruptKind, PresentFormat};
+use nv_win_core::gpu::display::proof_readiness::{ClearReason, ProofReadiness};
 use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
 use nv_win_core::gpu::display::vblank_notify_model::{
     qpc_counts_to_ns, ProofSnapshot, VblankNotifyChain, VblankSource,
@@ -175,28 +176,21 @@ pub struct VblankChainState {
     flip_batch_scratch: FlipChainBatch,
     /// Software-tracked scanout address (SetVidPnSourceAddress hook).
     tracked_address: u64,
-    /// Latest EVO UPDATE completion-notifier snapshot.
-    notifier_words: [u32; NOTIFIER_DWORDS],
-    notifier_class: NotifierClass,
-    notifier_valid: bool,
+    /// Readiness single source (Pi-K2 seam): registration/program
+    /// bits, binding epoch, and the sampled notifier record live
+    /// here only; kernel predicates delegate. Cleared wholesale
+    /// via `clear_readiness` on stop/TDR/restart/unbind.
+    readiness: ProofReadiness,
     /// Executor-resolved BAR1 PA of the core UPDATE notifier record
-    /// (S1b sampler source; 0 = unbound, sampler is a no-op). Written
-    /// only by the C3 executor via `note_notifier_binding` after the
-    /// GMMU map + ctxdma bind are live; cleared by `clear_readiness`.
+    /// (S1b on-demand sampler source; 0 = unbound). Written only by
+    /// the C3 executor via `note_notifier_binding` after the GMMU
+    /// map + ctxdma bind are live; cleared by `clear_readiness`.
     notifier_record_pa: u64,
-    /// C3 registration-ready flag (audit F-b): true only after the
-    /// gate-5 executor has registered + marked resident the scanout
-    /// buffers. The submit seat predicates on it so gate 6b cannot
-    /// submit before registration exists. Starts false; the C3 seat
-    /// is the only writer (via `note_registration_ready`).
-    registration_ready: bool,
-    /// C4 ProgramFlip-ready flag (audit F-b durable invariant): true
-    /// only after the C4 seat exists and can program EVO flips.
-    /// `completion_ready` (notifier proof) alone is NOT completion
-    /// capability — with S1b seated but C4 absent, the submit seat
-    /// must still not queue. Starts false; the C4 seat is the only
-    /// writer (via `note_program_flip_ready`).
-    program_flip_ready: bool,
+    /// Pre-mapped kernel VA of the notifier record page (0 = none;
+    /// sampler then uses the on-demand PA path at PASSIVE sites
+    /// only). Set by the C3 executor at bind (PASSIVE map), cleared
+    /// by `clear_readiness` before the PASSIVE unmap point.
+    notifier_mapped_va: usize,
     /// Head armed before the last TDR reset (A6): the re-arm source for
     /// `restart_after_tdr`. `None` when no head was armed or after stop.
     tdr_head: Option<u8>,
@@ -293,15 +287,12 @@ impl VblankChainState {
             Self::init_flip_field(dst, head, num_buffers, timing);
             Self::init_batch_scratch_field(dst);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).tracked_address), 0);
-            core::ptr::write_bytes(core::ptr::addr_of_mut!((*dst).notifier_words), 0, 1);
             core::ptr::write(
-                core::ptr::addr_of_mut!((*dst).notifier_class),
-                NotifierClass::C67eWindow,
+                core::ptr::addr_of_mut!((*dst).readiness),
+                ProofReadiness::new(),
             );
-            core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_valid), false);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_record_pa), 0);
-            core::ptr::write(core::ptr::addr_of_mut!((*dst).registration_ready), false);
-            core::ptr::write(core::ptr::addr_of_mut!((*dst).program_flip_ready), false);
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_mapped_va), 0);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).tdr_head), None);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_freq), qpc_freq);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_base), qpc_now_counts());
@@ -419,10 +410,11 @@ fn publish(state: &mut VblankChainState) {
     if let Some(fc) = state.flip_chain.as_ref() {
         state.chain.set_flip_retire_pending(fc.head_queued());
     }
+    let words = state.readiness.notifier_words();
     let mut snap: ProofSnapshot = state
         .chain
-        .proof_snapshot(state.notifier_class, &state.notifier_words);
-    if !state.notifier_valid {
+        .proof_snapshot(state.readiness.notifier_class(), &words);
+    if !state.readiness.notifier_valid() {
         snap.notifier_finished = false;
     }
     if addr == 0 {
@@ -622,7 +614,11 @@ fn admit_one(state: &VblankChainState, bar0: &MappedBar0, iface: &DxgkInterface,
                 ts_ns,
                 address,
             };
-            if state.ring.try_push(entry).is_err() {
+            if state
+                .ring
+                .try_push_with_binding(entry, state.chain.notifier_binding_epoch())
+                .is_err()
+            {
                 // Unreachable after `has_space` (sole producer); counted anyway.
                 state.hw_shed.fetch_add(1, Ordering::Relaxed);
             }
@@ -713,7 +709,16 @@ pub fn drain_to_notify(
     // Bounded by the SPSC ring capacity (pop returns None when empty);
     // the capped range-for keeps the blocking audit's finiteness proof.
     for _ in 0..nv_win_core::gpu::display::isr_handoff_model::HANDOFF_CAP {
-        let Some(entry) = state.ring.pop() else { break };
+        let Some((entry, epoch)) = state.ring.pop_with_binding() else {
+            break;
+        };
+        if !binding_is_current(epoch, state.chain.notifier_binding_epoch()) {
+            // Captured under an older binding epoch (rebind/unbind
+            // since): shed fail-closed, never replayed.
+            state.hw_shed.fetch_add(1, Ordering::Relaxed);
+            out.shed = out.shed.saturating_add(1);
+            continue;
+        }
         drain_one(state, gate, &mut out, entry);
     }
     publish(state);
@@ -746,11 +751,12 @@ fn drain_one(
     if let Some(fc) = state.flip_chain.as_ref() {
         state.chain.set_flip_retire_pending(fc.head_queued());
     }
+    let words = state.readiness.notifier_words();
     let replay = state.chain.hardware_vblank_proven_ts(
         entry.head,
         entry.address,
-        state.notifier_class,
-        &state.notifier_words,
+        state.readiness.notifier_class(),
+        &words,
         entry.ts_ns,
     );
     if replay.is_err() {
@@ -1200,9 +1206,12 @@ pub fn head_running(state: &VblankChainState, head: u8) -> bool {
 ///
 /// IRQL: any (pure read under the caller's lock).
 pub fn completion_ready(state: &VblankChainState) -> bool {
-    state.notifier_valid
+    state.readiness.proof_ready()
         && matches!(
-            decode_notifier(state.notifier_class, &state.notifier_words),
+            decode_notifier(
+                state.readiness.notifier_class(),
+                &state.readiness.notifier_words()
+            ),
             Ok(s) if s.status == NotifierStatus::Finished
         )
 }
@@ -1212,7 +1221,7 @@ pub fn completion_ready(state: &VblankChainState) -> bool {
 ///
 /// IRQL: any (pure read under the caller's lock).
 pub fn registration_ready(state: &VblankChainState) -> bool {
-    state.registration_ready
+    state.readiness.registration_ready()
 }
 
 /// C3 executor seat: publish registration readiness (the only writer
@@ -1220,7 +1229,7 @@ pub fn registration_ready(state: &VblankChainState) -> bool {
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
 pub(crate) fn note_registration_ready(state: &mut VblankChainState, ready: bool) {
-    state.registration_ready = ready;
+    state.readiness.note_registration_ready(ready);
 }
 
 /// Whether the C4 ProgramFlip seat is live (submit-seat predicate,
@@ -1229,7 +1238,7 @@ pub(crate) fn note_registration_ready(state: &mut VblankChainState, ready: bool)
 ///
 /// IRQL: any (pure read under the caller's lock).
 pub fn program_flip_ready(state: &VblankChainState) -> bool {
-    state.program_flip_ready
+    state.readiness.program_flip_ready()
 }
 
 /// C4 seat: publish ProgramFlip readiness (the only writer of the
@@ -1237,7 +1246,7 @@ pub fn program_flip_ready(state: &VblankChainState) -> bool {
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
 pub(crate) fn note_program_flip_ready(state: &mut VblankChainState, ready: bool) {
-    state.program_flip_ready = ready;
+    state.readiness.note_program_flip_ready(ready);
 }
 
 /// Clear both executor-readiness flags (audit F-b durable invariant):
@@ -1245,12 +1254,13 @@ pub(crate) fn note_program_flip_ready(state: &mut VblankChainState, ready: bool)
 /// reset the C3/C4 seats must re-run before the submit predicate can
 /// pass again. Called by `stop_vblank`, `tdr_reset`, and
 /// `restart_after_tdr` (entry, covering early-return paths).
-fn clear_readiness(state: &mut VblankChainState) {
-    state.registration_ready = false;
-    state.program_flip_ready = false;
+fn clear_readiness(state: &mut VblankChainState, reason: ClearReason, unbind_chain: bool) {
+    if unbind_chain {
+        state.chain.note_notifier_unbound();
+    }
+    state.readiness.clear(reason);
     state.notifier_record_pa = 0;
-    state.notifier_valid = false;
-    state.notifier_words = [0; NOTIFIER_DWORDS];
+    state.notifier_mapped_va = 0;
 }
 
 /// Count one arm-seat failure (audit F-d). Sticky; read by the
@@ -1303,9 +1313,7 @@ pub fn note_notifier_snapshot(
     words: [u32; NOTIFIER_DWORDS],
     valid: bool,
 ) {
-    state.notifier_words = words;
-    state.notifier_class = class;
-    state.notifier_valid = valid;
+    let _ = state.readiness.note_snapshot(class, words, valid);
     publish(state);
 }
 
@@ -1322,18 +1330,35 @@ pub fn note_notifier_snapshot(
 ///
 /// IRQL: PASSIVE_LEVEL under `state_lock`.
 pub(crate) fn note_notifier_binding(state: &mut VblankChainState, record_pa: u64) {
-    // Any binding CHANGE (including to a new nonzero PA) invalidates
-    // the old snapshot, so completion_ready can never survive on
-    // pre-change words (audit F4/F4b); unbind (0) invalidates too.
-    // The C3 executor must call sample_notifier_snapshot after
-    // binding a nonzero PA to refresh the proof.
-    let changed = record_pa != state.notifier_record_pa;
-    state.notifier_record_pa = record_pa;
-    if changed || record_pa == 0 {
-        state.notifier_valid = false;
-        state.notifier_words = [0; NOTIFIER_DWORDS];
+    // Epoch bridge (Pi-K2 seam): every bind/rebind bumps the chain
+    // epoch (same-PA included) and readiness clears the sampled
+    // record; unbind (0) unbinds the chain and fully clears
+    // readiness. The C3 executor must call
+    // sample_notifier_snapshot after binding a nonzero PA.
+    if record_pa == 0 {
+        state.chain.note_notifier_unbound();
+        state.readiness.clear(ClearReason::Unbind);
+        state.notifier_record_pa = 0;
+        state.notifier_mapped_va = 0;
+    } else {
+        let epoch = state.chain.note_notifier_bound();
+        state.notifier_record_pa = record_pa;
+        state.readiness.note_bound(NotifierClass::C67dCore, epoch);
     }
     publish(state);
+}
+
+/// C3 executor seat: publish the pre-mapped kernel VA of the
+/// notifier record page (sole writer; caller mapped the 4 KiB
+/// page at PASSIVE bind time and owns the matching unmap at
+/// PASSIVE rebind/stop points AFTER `clear_readiness`).
+/// `mapped_va == 0` clears the mapped path (sampler falls back
+/// to the on-demand PA path at PASSIVE sites).
+///
+/// IRQL: PASSIVE_LEVEL under `state_lock` (setter); the sampler
+/// reads the VA lock-held at any IRQL the caller holds.
+pub(crate) fn note_notifier_mapped(state: &mut VblankChainState, mapped_va: usize) {
+    state.notifier_mapped_va = mapped_va;
 }
 
 /// Whether an S1b binding is currently published.
@@ -1354,7 +1379,8 @@ pub fn notifier_bound(state: &VblankChainState) -> bool {
 /// `MmMapIoSpaceEx`/`MmUnmapIoSpace` are documented legal at
 /// <= DISPATCH_LEVEL). Bounded work justifies the spinlock hold:
 /// one 16 B map, four reads, one unmap, no waits, no allocation
-/// beyond the mapping. The future S2 executor stays PASSIVE and
+/// beyond the mapping. With a pre-mapped VA published, reads are
+/// plain volatile at any caller IRQL (no map call). The future S2 executor stays PASSIVE and
 /// is NOT called under the lock (plan s10.1).
 ///
 /// # Safety
@@ -1364,6 +1390,25 @@ pub fn notifier_bound(state: &VblankChainState) -> bool {
 /// mapping length matches `NV_DISP_NOTIFIER_SIZEOF`.
 #[inline(never)]
 pub fn sample_notifier_snapshot(state: &mut VblankChainState) {
+    if state.notifier_mapped_va != 0 {
+        // Pre-mapped path (DISPATCH-safe): plain volatile reads of
+        // the executor-mapped record page; validity additionally
+        // requires the binding epoch to still be current.
+        // SAFETY: mapped VA published by note_notifier_mapped after the executor's PASSIVE bind-time map; cleared by clear_readiness before any PASSIVE unmap, so the VA stays valid under the caller's lock. Volatile reads only.
+        let base = state.notifier_mapped_va as *const u32;
+        let words = unsafe {
+            [
+                core::ptr::read_volatile(base),
+                core::ptr::read_volatile(base.add(1)),
+                core::ptr::read_volatile(base.add(2)),
+                core::ptr::read_volatile(base.add(3)),
+            ]
+        };
+        let current = state.readiness.binding_epoch() == state.chain.notifier_binding_epoch();
+        let valid = current && decode_notifier(NotifierClass::C67dCore, &words).is_ok();
+        note_notifier_snapshot(state, NotifierClass::C67dCore, words, valid);
+        return;
+    }
     let pa = state.notifier_record_pa;
     if pa == 0 {
         return;
@@ -1465,8 +1510,7 @@ pub fn stop_vblank(state: &mut VblankChainState, bar0: &mut MappedBar0, hw_permi
     // A stop is not a TDR: nothing to re-arm on a later restart.
     state.tdr_head = None;
     state.chain.disarm();
-    state.notifier_valid = false;
-    clear_readiness(state);
+    clear_readiness(state, ClearReason::Stop, true);
     discard_handoff(state);
     publish(state);
 }
@@ -1488,8 +1532,7 @@ pub fn tdr_reset(state: &mut VblankChainState) {
         _ => None,
     };
     state.chain.disarm();
-    state.notifier_valid = false;
-    clear_readiness(state);
+    clear_readiness(state, ClearReason::TdrReset, true);
     discard_handoff(state);
     publish(state);
 }
@@ -1503,8 +1546,9 @@ pub fn tdr_reset(state: &mut VblankChainState) {
 pub fn restart_after_tdr(state: &mut VblankChainState) -> u64 {
     // Readiness never survives a restart attempt: C3/C4 seats must
     // re-run before the submit predicate can pass again (even on the
-    // early-return paths below).
-    clear_readiness(state);
+    // early-return paths below). Chain binding epoch is untouched
+    // here (TDR reset already unbound it; rebind re-earns it).
+    clear_readiness(state, ClearReason::Restart, false);
     // A6: re-arm BOTH chains, proof chain first. Re-arm at the head armed
     // before the reset; the notifier stays invalid until a fresh snapshot and
     // the head stays not-running until the OS observes it awake, so nothing is

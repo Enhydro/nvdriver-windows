@@ -981,16 +981,25 @@ fn stageb_readiness_lifecycle_pinned() {
     // call the shared clear; the setters must have no call sites yet
     // (sole-writer discipline until the C3/C4 seats land, which must
     // update this pin to their own file).
-    for seat in [
-        "pub fn stop_vblank(",
-        "pub fn tdr_reset(",
-        "pub fn restart_after_tdr(",
+    for (seat, call) in [
+        (
+            "pub fn stop_vblank(",
+            "\n    clear_readiness(state, ClearReason::Stop, true);\n",
+        ),
+        (
+            "pub fn tdr_reset(",
+            "\n    clear_readiness(state, ClearReason::TdrReset, true);\n",
+        ),
+        (
+            "pub fn restart_after_tdr(",
+            "\n    clear_readiness(state, ClearReason::Restart, false);\n",
+        ),
     ] {
         let s = VBLANK_RS.find(seat).expect("lifecycle seat missing");
         let r = &VBLANK_RS[s..];
         let e = r.find("\n}\n").expect("lifecycle seat close missing");
         assert!(
-            r[..e].contains("\n    clear_readiness(state);\n"),
+            r[..e].contains(call),
             "{seat} must clear executor readiness as a top-level statement (F-b invariant; dead-branch wraps fail)"
         );
     }
@@ -1034,8 +1043,15 @@ fn stageb_s1b_sampler_pinned() {
     );
     assert_eq!(
         body.matches("read_volatile").count(),
-        4,
-        "sampler must perform exactly four bounded reads"
+        8,
+        "sampler must perform exactly four bounded reads per path (mapped + on-demand)"
+    );
+    let mapped_at = body
+        .find("notifier_mapped_va != 0")
+        .expect("sampler must branch on the pre-mapped VA");
+    assert!(
+        mapped_at < map_at,
+        "mapped branch ({mapped_at}) must precede the on-demand map ({map_at})"
     );
     for off in ["add(1)", "add(2)", "add(3)"] {
         assert!(body.contains(off), "sampler must read dword offset {off}");
@@ -1065,10 +1081,13 @@ fn stageb_s1b_sampler_pinned() {
         ),
         "map-null must publish an invalid snapshot (F3)"
     );
-    let first_read_at = body.find("read_volatile").expect("sampler reads missing");
+    let first_read_at = body[map_at..]
+        .find("read_volatile")
+        .map(|i| i + map_at)
+        .expect("on-demand sampler reads missing");
     assert!(
         null_at < first_read_at,
-        "null check ({null_at}) must precede any read ({first_read_at})"
+        "null check ({null_at}) must precede the on-demand reads ({first_read_at})"
     );
     assert!(
         VBLANK_RS.contains("IRQL: DISPATCH_LEVEL under `state_lock` (C1 arm seat caller;"),
@@ -1125,8 +1144,8 @@ fn stageb_s1b_sampler_pinned() {
         "readiness clear must unbind the sampler"
     );
     assert!(
-        clear_body[..clear_end].contains("notifier_valid = false"),
-        "readiness clear must invalidate any stale snapshot (F4)"
+        clear_body[..clear_end].contains("state.readiness.clear(reason)"),
+        "readiness clear must delegate to the core clear (F4)"
     );
     // Setter unbind must invalidate too (F4), not just zero the PA.
     let set_at = VBLANK_RS
@@ -1136,31 +1155,24 @@ fn stageb_s1b_sampler_pinned() {
     let set_end = set_rest.find("\n}\n").expect("setter close missing");
     let set_body = &set_rest[..set_end];
     assert!(
-        set_body.contains("record_pa == 0") && set_body.contains("notifier_valid = false"),
-        "unbind via setter must invalidate the snapshot (F4)"
+        set_body.contains("state.chain.note_notifier_bound()")
+            && set_body.contains("state.readiness.note_bound(NotifierClass::C67dCore, epoch)"),
+        "bind must bridge the chain epoch into readiness (seam adoption)"
     );
     assert!(
-        set_body.contains("record_pa != state.notifier_record_pa"),
-        "any binding change must invalidate the old snapshot (F4b)"
+        set_body.contains("state.chain.note_notifier_unbound()")
+            && set_body.contains("ClearReason::Unbind"),
+        "unbind via setter must unbind the chain and clear readiness (F4)"
     );
-    // Control-flow form (delta review): the invalidation branch must
-    // be exactly `if changed || record_pa == 0` — a dummy-change
-    // mutant keeping the comparison as a dead let must fail here.
-    assert!(
-        set_body.contains("let changed = record_pa != state.notifier_record_pa;")
-            && set_body.contains("if changed || record_pa == 0 {")
-            && !set_body.contains("let _ = changed"),
-        "setter invalidation must be controlled by the change flag (F4b pin)"
-    );
-    let inval_at = set_body
-        .find("state.notifier_valid = false")
-        .expect("setter must invalidate on change");
+    let bound_at = set_body
+        .find("note_notifier_bound()")
+        .expect("setter must bump the chain epoch on bind");
     let publish_at = set_body
         .find("publish(state)")
-        .expect("setter must publish after invalidation");
+        .expect("setter must publish after bridging");
     assert!(
-        inval_at < publish_at,
-        "invalidation ({inval_at}) must precede publish ({publish_at})"
+        bound_at < publish_at,
+        "epoch bridge ({bound_at}) must precede publish ({publish_at})"
     );
 }
 
