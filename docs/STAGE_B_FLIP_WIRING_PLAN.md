@@ -217,7 +217,7 @@ initially — reuse existing flip/vblank records + counters
 executor seat needs registration evidence the counters cannot
 show, via the klog generator + budget check at that time.
 
-## 9. Refusal points (PROVISIONAL — G5-7 WDK verdict pending)
+## 9. Refusal points (G5-7 WDK verdicts landed)
 
 Which DDIs may refuse, where, per public docs [D] as audited in
 `ACTIVATION_FAILURE_AUDIT.md` B1–B9. **The B1/B2 fail-closed
@@ -233,7 +233,7 @@ after the G5-7 report; both are preserved in stack history.
 | DDI / seat | Documented refusal surface [D] | Stage B behavior (variant, current tip) |
 |---|---|---|
 | `DxgkDdiCommitVidPn` arm seat | SUCCESS or `STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY` (0xC01E0300) | **Never refuses.** Deny/non-head-0 → SUCCESS, no arm. (B1/B2 refusal form held in `5b196c9`.) |
-| `DxgkDdiSetVidPnSourceAddress` submit seat | SUCCESS or appropriate NTSTATUS | Submit-or-fail **inside the fully-ready predicate** (6b Allow + armed + running + completion-ready + C3-registered): miss/reject → `INVALID_PARAMETER`, busy/queue-full → `INSUFFICIENT_RESOURCES`. Predicate incomplete: latch-only SUCCESS (known pre-executor interim; refusal never fires in the deny-by-default state). |
+| `DxgkDdiSetVidPnSourceAddress` submit seat | SUCCESS or appropriate NTSTATUS | Submit-or-fail **inside the fully-ready predicate** (6b Allow + armed + running + completion-ready + C3-registered + C4 ProgramFlip-ready): miss/reject → `INVALID_PARAMETER`, busy/queue-full → `INSUFFICIENT_RESOURCES` (retryable resource status: busy = token slot unavailable this frame). Predicate incomplete: latch-only SUCCESS (G5-7 F-b ruling: no documented "not ready" status exists for this DDI; explicitly a known hang, never a live-run configuration). |
 | `DxgkDdiPresent` | documented flag refusals (landed) | Unchanged honest flag refusals before any bookkeeping (B9 ordering). |
 | `DxgkDdiPresentToHwQueue` | `NOT_SUPPORTED` acceptable (landed G6-8) | Unchanged until executor exists. |
 | ControlInterrupt / GetScanLine / QueryCurrentFence | no new refusal surface added | Unchanged by Stage B seats. |
@@ -244,3 +244,12 @@ path where dxgkrnl can retry on the next frame, while a
 first-commit refusal can prevent the adapter from lighting at
 all. Until G5-7's WDK citations settle CommitVidPn failure
 semantics, the safe default is refuse-at-flip, never at commit.
+G5-7 has since ruled both questions (CommitVidPn refusal =
+stop-class, keep B1/B2 out; SetVidPnSourceAddress readiness
+refusal = undocumented, keep latch-only SUCCESS). Durable
+invariant: C2's inertness does **not** depend on S1b staying
+unseated — `program_flip_ready` (C4 guard, default false, sole
+future writer the C4 seat) is a predicate conjunct, so S1b alone
+can never enable queuing flips hardware cannot complete. C2
+stays inert until C3 registration, S1b snapshot, and C4
+ProgramFlip are all seated.
