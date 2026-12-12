@@ -129,11 +129,16 @@ fn csc_identity_and_selection() {
         apply_csc(&CSC_IDENTITY, 0x10000, 0x20000, 0x30000),
         [0x10000, 0x20000, 0x30000]
     );
-    // Saturation clamps instead of wrapping.
+    // Saturation clamps instead of wrapping. Per-term saturating
+    // multiply makes extreme-input outputs implementation-pinned:
+    // R/B saturate to MAX, G lands on the deterministic partial sum.
     let hot = apply_csc(&CSC_709_LTD, i32::MAX, i32::MAX, i32::MAX);
-    assert_eq!(hot, [i32::MAX, i32::MAX, i32::MAX]);
+    assert_eq!(hot[0], i32::MAX);
+    assert_eq!(hot[2], i32::MAX);
+    assert_eq!(hot[1], 538_955_053);
     let cold = apply_csc(&CSC_709_LTD, i32::MIN, i32::MIN, i32::MIN);
-    assert_eq!(cold, [i32::MIN, i32::MIN, i32::MIN]);
+    assert_eq!(cold[0], i32::MIN);
+    assert_eq!(cold[2], i32::MIN);
 }
 
 #[test]
@@ -303,7 +308,7 @@ fn csc_validation_envelope_all_presets_and_boundaries() {
 }
 
 #[test]
-fn csc_identity_roundtrip_and_preset_characterization() {
+fn csc_identity_roundtrip_and_preset_white_black() {
     // Identity is an exact round-trip (apply twice == input) for
     // in-range samples, including negative components.
     let samples = [
@@ -317,20 +322,61 @@ fn csc_identity_roundtrip_and_preset_characterization() {
         let twice = apply_csc(&CSC_IDENTITY, once[0], once[1], once[2]);
         assert_eq!(twice, s);
     }
-    // Characterization (T-e finding, UNVERIFIED scaling): the preset
-    // tables as stored do NOT behave as uniform S3.16 under apply_csc —
-    // full-range white maps to ~0x21xxxx/0x40xxxx, dominated by the
-    // offset column. The exact hardware coefficient/offset scaling is
-    // therefore UNVERIFIED (see docs/COLOR_CURSOR_MODEL.md); pin the
-    // current deterministic outputs so any future scaling correction is
-    // a deliberate, visible test change. Values hand-derived from the
-    // table via the dot() definition above.
-    let w709 = apply_csc(&CSC_709_FULL_8, 0x10000, 0x10000, 0x10000);
-    assert_eq!(w709, [0x0021_CCEB, 0x0040_AC1C, 0x0021_F149]);
-    let b709 = apply_csc(&CSC_709_FULL_8, 0, 0, 0);
-    assert_eq!(b709, [0x001F_373A, 0x0000_5390, 0x001F_136E]);
-    let w601 = apply_csc(&CSC_601_FULL_8, 0x10000, 0x10000, 0x10000);
-    assert_eq!(w601, [0x0021_B68B, 0x0040_77F2, 0x0021_E675]);
+    // Resolved scaling (T-e follow-up, OGM 620 nvkms-evo3.c): presets are
+    // signed 21-bit S5.16 with FMT column order [Cr, Y, Cb]; apply_csc
+    // sign-extends accordingly. Full-range white (Cr=0.5, Y=1.0, Cb=0.5
+    // in code units (0x8000, 0x10000, 0x8000)) maps to ~1.0 and
+    // full-range black (0x8000, 0, 0x8000) to ~0, within table rounding.
+    let stds = [Colorimetry::Bt601, Colorimetry::Bt709, Colorimetry::Bt2020];
+    let bpcs = [CscBpc::Bpc8, CscBpc::Bpc10, CscBpc::Bpc12];
+    let mut i = 0;
+    while i < stds.len() {
+        let mut k = 0;
+        while k < bpcs.len() {
+            for input in [
+                CscInput::Yuv {
+                    std: stds[i],
+                    range: CscRange::Full,
+                    bpc: bpcs[k],
+                },
+                CscInput::Yuv {
+                    std: stds[i],
+                    range: CscRange::Limited,
+                    bpc: bpcs[k],
+                },
+            ] {
+                let m = select_csc(input);
+                let full = input
+                    == CscInput::Yuv {
+                        std: stds[i],
+                        range: CscRange::Full,
+                        bpc: bpcs[k],
+                    };
+                // FULL: white Y=1.0; LTD: white Y=235/255, black Y=16/255.
+                let (wy, by) = if full {
+                    (0x10000, 0)
+                } else {
+                    (60_416, 4_112) // round(235/255*65536), round(16/255*65536)
+                };
+                let white = apply_csc(m, 0x8000, wy, 0x8000);
+                let black = apply_csc(m, 0x8000, by, 0x8000);
+                for ch in white {
+                    assert!(
+                        (0x10000 - 0x1000..=0x10000 + 0x1000).contains(&ch),
+                        "white channel {ch:#x} out of tolerance"
+                    );
+                }
+                for ch in black {
+                    assert!(
+                        (-0x1000..=0x1000).contains(&ch),
+                        "black channel {ch:#x} out of tolerance"
+                    );
+                }
+            }
+            k += 1;
+        }
+        i += 1;
+    }
 }
 
 #[test]
@@ -427,4 +473,52 @@ fn cursor_position_plan_hotspot_edges() {
     let p = plan_cursor_position(&st, &mode, i32::MIN, i32::MIN).unwrap();
     assert_eq!(p.visibility, CursorVisibility::OffScreen);
     assert_eq!((p.clip.x0, p.clip.y0, p.clip.x1, p.clip.y1), (0, 0, 0, 0));
+}
+
+#[test]
+fn lut_hw_entry_format_and_packing() {
+    // OGM-confirmed shapes: 1025 HW entries, 4-entry VSS header, 8 B/entry.
+    assert_eq!(HW_LUT_ENTRIES, 1025);
+    assert_eq!(LUT_VSS_HEADER_ENTRIES, 4);
+    assert_eq!(LUT_HW_SURFACE_ENTRIES, 1029);
+    assert_eq!(LUT_ENTRY_BYTES, 8);
+    assert_eq!(4 * core::mem::size_of::<u16>(), LUT_ENTRY_BYTES);
+    // Surface validation: capacity bound is header + HW entries.
+    assert_eq!(validate_lut_hw_surface(1024), Ok(1028));
+    assert_eq!(validate_lut_hw_surface(1025), Ok(1029));
+    assert_eq!(validate_lut_hw_surface(0), Err(LutError::Empty));
+    assert_eq!(validate_lut_hw_surface(1026), Err(LutError::TooLong));
+    // WAR conversion exact formula ((v >> 2) & ~7) + 0x6000.
+    assert_eq!(unorm16_to_war14(0), 0x6000);
+    assert_eq!(unorm16_to_war14(0xFFFF), 0x9FF8);
+    assert_eq!(
+        unorm16_to_war14(0x8000),
+        ((0x8000u16 >> 2) & !7u16) + 0x6000
+    );
+    assert_eq!(
+        unorm16_to_war14(0x1234),
+        ((0x1234u16 >> 2) & !7u16) + 0x6000
+    );
+    // Planar -> HW quad packing with Unused=0.
+    let red = [0u16, 21845, 43690, 65535];
+    let green = [0u16, 100, 200, 65535];
+    let blue = [65535u16, 300, 400, 0];
+    let mut out = [9u16; 16];
+    assert_eq!(pack_lut_hw_entries(&red, &green, &blue, &mut out), Ok(4));
+    assert_eq!(&out[0..4], &[0, 0, 65535, 0]);
+    assert_eq!(&out[4..8], &[21845, 100, 300, 0]);
+    assert_eq!(&out[12..16], &[65535, 65535, 0, 0]);
+    // Mismatched planar lengths and short outputs reject.
+    assert_eq!(
+        pack_lut_hw_entries(&red, &green[..3], &blue, &mut out),
+        Err(LutError::BadChannels)
+    );
+    assert_eq!(
+        pack_lut_hw_entries(&red, &green, &blue, &mut out[..8]),
+        Err(LutError::TooLong)
+    );
+    assert_eq!(
+        pack_lut_hw_entries(&[], &[], &[], &mut out),
+        Err(LutError::Empty)
+    );
 }
