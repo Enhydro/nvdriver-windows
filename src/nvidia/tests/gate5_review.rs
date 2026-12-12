@@ -1139,4 +1139,23 @@ fn stageb_s1b_sampler_pinned() {
         set_body.contains("record_pa != state.notifier_record_pa"),
         "any binding change must invalidate the old snapshot (F4b)"
     );
+    // Control-flow form (delta review): the invalidation branch must
+    // be exactly `if changed || record_pa == 0` — a dummy-change
+    // mutant keeping the comparison as a dead let must fail here.
+    assert!(
+        set_body.contains("let changed = record_pa != state.notifier_record_pa;")
+            && set_body.contains("if changed || record_pa == 0 {")
+            && !set_body.contains("let _ = changed"),
+        "setter invalidation must be controlled by the change flag (F4b pin)"
+    );
+    let inval_at = set_body
+        .find("state.notifier_valid = false")
+        .expect("setter must invalidate on change");
+    let publish_at = set_body
+        .find("publish(state)")
+        .expect("setter must publish after invalidation");
+    assert!(
+        inval_at < publish_at,
+        "invalidation ({inval_at}) must precede publish ({publish_at})"
+    );
 }

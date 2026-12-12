@@ -1274,7 +1274,13 @@ pub fn note_notifier_snapshot(
 /// C3 executor seat: publish the resolved BAR1 PA of the core UPDATE
 /// notifier record (sole writer; called only after the GMMU map and
 /// ctxdma bind + notifier programming are live — plan section 10.1).
-/// `record_pa == 0` unbinds (sampler becomes a no-op).
+/// `record_pa == 0` unbinds (sampler becomes a no-op). Any binding
+/// change invalidates the old snapshot; a same-PA rebind is invisible
+/// here, so the caller MUST refresh via `sample_notifier_snapshot`
+/// (or unbind first) after every bind. Bounded concurrent-ISR note:
+/// a DIRQL reader holding the previously published snapshot may admit
+/// one old retrace before this publish lands; the DPC replay then
+/// sheds it against the invalid words — no false completion.
 ///
 /// IRQL: PASSIVE_LEVEL under `state_lock`.
 pub(crate) fn note_notifier_binding(state: &mut VblankChainState, record_pa: u64) {
