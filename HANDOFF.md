@@ -6,7 +6,7 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 - **Tree `[A]`:** tip on `wt/kmd-s3adopt2` = gated `da9e62bb` production tree + G5-5 check commits (`c7350e4c` pin-first RED :1764, `cac498fc` boundary-split cited reserves via `ampere_s2_reserve_split` — never shrink a straddling range — and fresh planner+slots cleared in `release_dma` on every stop/restart path, the only point alloc ids restart). Stop-clear mutant RED :1779, restored stageb 9/9. Prior package `71747130…` (da9e62bb) preserved host-side before this run's wipe.
 - **Scope/claims:** Windows `validate_all` + PE hygiene at this exact tip `[V]` only; package stays on debugger, NOT deployed; stack lands only complete (C4+G5-2+S2) after reviews + final-tip gate. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt.
-- **Result:** PENDING at entry (amended after attempt).
+- **Result: GATE PASSED `[V]` on tip `8d8e0042` (log `~/VMs/logs/gate-163716.log`):** GATE_EXIT=0, PACKAGE_EXIT=0; PE: machine `0x8664`, subsystem 1, `dll_characteristics 0x01e0`, imports only `ntoskrnl.exe`(44)+`HAL.dll`(2), `largest_stack` 952, `simd_instructions` 0, `"passed": true`. Signed package .sys 286,632 B SHA-256 `6587f95f17ec33a4c865fceb4f0ded384c78ec91cc20a312e261816e1e8d2637` (debugger only, NOT deployed; distinct from the unsigned validate-build artifact 285,184 B in the same log). Manifest 676/676 exact; dry-run green. G5-5 checks are in the gated tree; stack still lands only complete (C4+G5-2+S2) after reviews + final-tip gate.
 
 ## 0a198. WINDOWS GATE (S3 adoption + S2 step-1 real alloc, speculative) — attempt entry (2026-12-12)
 
