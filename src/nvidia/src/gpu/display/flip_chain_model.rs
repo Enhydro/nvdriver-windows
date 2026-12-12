@@ -673,12 +673,29 @@ impl FlipChain {
     /// with no NotifyVsync, then settles following terminal heads and
     /// asks the kernel to program the next queued head via
     /// `ProgramFlip`. Deterministic: no future vblank is required.
+    #[inline(never)]
     pub fn note_program_refused(
         &mut self,
         token: u64,
         ts_ns: u64,
     ) -> Result<FlipChainBatch, FlipChainError> {
         let mut batch = FlipChainBatch::empty();
+        self.note_program_refused_into(token, ts_ns, &mut batch)?;
+        Ok(batch)
+    }
+
+    /// `note_program_refused` writing into caller-provided batch
+    /// storage (the KMD passes a pool-resident scratch batch so no
+    /// 776 B batch value ever materializes on a kernel stack). `out`
+    /// is reset on entry to the emission phase; validation errors
+    /// leave it untouched. Semantics are identical to the wrapper.
+    #[inline(never)]
+    pub fn note_program_refused_into(
+        &mut self,
+        token: u64,
+        ts_ns: u64,
+        out: &mut FlipChainBatch,
+    ) -> Result<(), FlipChainError> {
         if self.state != FlipChainState::Active {
             return Err(FlipChainError::WrongState);
         }
@@ -711,15 +728,16 @@ impl FlipChain {
         self.last_emitted_token = head.token;
         self.counters.cancelled = self.counters.cancelled.saturating_add(1);
         self.counters.program_refused = self.counters.program_refused.saturating_add(1);
-        batch.push(FlipChainOutcome::Complete(FlipChainCompletion {
+        *out = FlipChainBatch::empty();
+        out.push(FlipChainOutcome::Complete(FlipChainCompletion {
             token: head.token,
             buffer: head.buffer,
             kind: CompletionKind::Cancelled,
             ts_ns,
             address: head.address,
         }))?;
-        self.settle_after_head(ts_ns, &mut batch)?;
-        Ok(batch)
+        self.settle_after_head(ts_ns, out)?;
+        Ok(())
     }
 
     /// Per-token program state (`None` once retired or never issued).

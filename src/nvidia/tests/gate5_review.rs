@@ -1329,6 +1329,7 @@ fn cp_symbols_survive_seam_merges() {
         "pub enum ProgramState",
         "pub fn note_program_accepted",
         "pub fn note_program_refused",
+        "pub fn note_program_refused_into",
         "program_state_invalid",
     ] {
         assert!(

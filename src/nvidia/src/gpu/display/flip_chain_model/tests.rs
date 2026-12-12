@@ -920,3 +920,65 @@ fn ack_after_stop_is_wrong_state() {
     );
     assert_eq!(c.counters().program_state_invalid, 0);
 }
+
+#[test]
+fn refused_into_matches_wrapper() {
+    // [V] The kernel scratch-batch variant is byte-identical to the
+    // by-value wrapper; a validation error leaves the scratch untouched.
+    let mut a = chain3();
+    let t = submit_raw(&mut a, 0, VA0, SyncMode::VsyncLocked);
+    let batch = a.note_program_refused(t, 100).unwrap();
+    let mut b = chain3();
+    let t2 = submit_raw(&mut b, 0, VA0, SyncMode::VsyncLocked);
+    let mut scratch = batch;
+    b.note_program_refused_into(t2, 100, &mut scratch).unwrap();
+    assert_eq!(batch, scratch);
+    let mut c = chain3();
+    let t3 = submit_raw(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    c.cancel(t3).unwrap();
+    let before = scratch;
+    assert_eq!(
+        c.note_program_refused_into(t3, 200, &mut scratch),
+        Err(FlipChainError::WrongState)
+    );
+    assert_eq!(scratch, before);
+}
+
+#[test]
+fn refused_into_resets_stale_scratch_and_matches_corpus() {
+    // [V] Differential over the refusal corpus: the by-value wrapper and
+    // the kernel scratch variant return identical batches, and a stale
+    // scratch batch is reset (never appended).
+    // Scenario 1: refuse the first head.
+    let mut a = chain3();
+    let a1 = submit_raw(&mut a, 0, VA0, SyncMode::VsyncLocked);
+    let wrapper = a.note_program_refused(a1, 100).unwrap();
+    let mut b = chain3();
+    let b1 = submit_raw(&mut b, 0, VA0, SyncMode::VsyncLocked);
+    let mut scratch = FlipChainBatch::empty();
+    // Fill scratch with a 3-op batch from an unrelated chain.
+    let mut fill = chain3();
+    let f1 = submit_raw(&mut fill, 0, VA0, SyncMode::VsyncLocked);
+    fill.note_program_accepted(f1).unwrap();
+    let f2 = submit_raw(&mut fill, 1, VA1, SyncMode::VsyncLocked);
+    scratch = fill.on_hardware_vblank(hw(50, true)).unwrap();
+    assert!(scratch.len > 1);
+    b.note_program_refused_into(b1, 100, &mut scratch).unwrap();
+    assert_eq!(wrapper, scratch);
+    // Scenario 2: refuse a PendingAck next head after a completed flip.
+    let mut c = chain3();
+    let c1 = submit_raw(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    c.note_program_accepted(c1).unwrap();
+    let c2 = submit_raw(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    let c_batch = c.on_hardware_vblank(hw(100, true)).unwrap();
+    let wrapper2 = c.note_program_refused(c2, 200).unwrap();
+    let mut d = chain3();
+    let d1 = submit_raw(&mut d, 0, VA0, SyncMode::VsyncLocked);
+    d.note_program_accepted(d1).unwrap();
+    let d2 = submit_raw(&mut d, 1, VA1, SyncMode::VsyncLocked);
+    let mut scratch2 = d.on_hardware_vblank(hw(100, true)).unwrap();
+    let d_batch = scratch2;
+    d.note_program_refused_into(d2, 200, &mut scratch2).unwrap();
+    assert_eq!(wrapper2, scratch2);
+    assert_eq!(c_batch, d_batch);
+}

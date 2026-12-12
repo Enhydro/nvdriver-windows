@@ -131,7 +131,11 @@ at submit-ahead or when the previous head completes.
   `FailedHonest`). A legal refusal retires `Complete{Cancelled}`
   immediately, emits **no** `NotifyVsync`, settles following terminal
   heads, and emits the next head's `ProgramFlip` — deterministic,
-  exactly-once, no wedge. Ack/refusal on a stopped/drained chain return
+  exactly-once, no wedge. `note_program_refused_into(token, ts_ns,
+  &mut FlipChainBatch)` writes the same batch into caller-provided
+  scratch (the kernel adoption uses its pool-resident scratch, so no
+  776 B batch value lands on a kernel stack); the by-value wrapper
+  delegates to it. Ack/refusal on a stopped/drained chain return
   `WrongState` (a terminal token), not `Stopped`. An event that reaches an
   unaccepted head sheds `NotifyVsync` only, keeps the token queued and
   counts `unacked_program_shed` (fail-closed). Drains retire
