@@ -1504,8 +1504,8 @@ fn normalized_code(src: &str) -> String {
 fn stageb_scratch_no_alias_pinned() {
     // P2/P3 (G5-7 delta, Orch A/B tickets): feed_flip_chain
     // iterates the vblank batch held in the feed scratch across
-    // program_and_ack_head; the refusal path must NEVER reference
-    // that scratch in any form (clobber => double-counted retires,
+    // program_and_ack_head; the refusal path must NEVER directly
+    // reference that scratch in its own body (clobber => double-counted retires,
     // duplicate pushes). Distinct wrapper newtypes per field +
     // comment-stripped normalized needles (exact-substring pins
     // were evadable via `(*state).field` + a needle comment).
@@ -1529,6 +1529,18 @@ fn stageb_scratch_no_alias_pinned() {
         whole.contains("addr_of_mut!((*dst).flip_refusal_scratch)"),
         "init_in_place must initialize the refusal scratch field"
     );
+    // P3 helper scan (whole file): owner-site counts are exact, so
+    // an out-of-body helper returning either scratch goes RED.
+    assert_eq!(
+        whole.matches("flip_batch_scratch.0").count(),
+        3,
+        "feed scratch .0 borrows must be exactly feed/drain/flush (P3)"
+    );
+    assert_eq!(
+        whole.matches("flip_refusal_scratch.0").count(),
+        1,
+        "refusal scratch .0 borrow must be exactly the consume site (P3)"
+    );
     let feed_at = VBLANK_RS
         .find("fn feed_flip_chain(")
         .expect("feed_flip_chain missing");
@@ -1543,7 +1555,7 @@ fn stageb_scratch_no_alias_pinned() {
     );
     assert!(
         !feed_norm.contains("flip_refusal_scratch"),
-        "feed must not touch the refusal scratch in any form"
+        "feed must not directly reference the refusal scratch in this body"
     );
     let cons_at = VBLANK_RS
         .find("fn consume_refusal_batch(")
@@ -1564,7 +1576,7 @@ fn stageb_scratch_no_alias_pinned() {
     );
     assert!(
         !cons_norm.contains("flip_batch_scratch"),
-        "refusal consumption must never reference the feed scratch (P2/P3, any alias form)"
+        "refusal consumption must never directly reference the feed scratch in this body (P2/P3)"
     );
 }
 
