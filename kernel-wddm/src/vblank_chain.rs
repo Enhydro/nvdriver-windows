@@ -1,47 +1,39 @@
-//! Hardware vblank ISR -> DPC -> notify chain (G6-11, the R1 flip fix).
+//! Hardware vblank ISR -> DPC chain (G6-11 R1 flip fix, WDK contract rev).
 //!
-//! Wires the pure models (`irq_demux_model` decode semantics,
-//! `vblank_notify_model::VblankNotifyChain` proven latch,
-//! `flip_chain_model` token lifecycle) to the WDDM interrupt
-//! surface under the gate-6 integration rulings (M1/M2/M3/M7):
-//! - M2 single owner: `VblankChainState.chain` is the ONLY
-//!   `VblankNotifyChain` instance in production wiring. The flip
-//!   chain never constructs, steps, or drains one (storm cadence
-//!   is kernel-owned, M13); Pi-K2 adoption seats step this chain
-//!   through the same kernel API only.
-//! - M1 single completion authority: the proven gate
-//!   (`hardware_vblank_proven_ts`: notifier `Finished` + latched
-//!   address + armed/running head + monotonic `ts_ns`) runs HERE
-//!   in the drain. Only its accepted plan becomes the single
-//!   `HardwareVblank{ts_ns, vsync_boundary, proven_address}` event
-//!   handed to `FlipChain::on_hardware_vblank` (the only
-//!   construction site is `drain_one` below).
-//! - M3 units: core timestamps are monotonic nanoseconds (`ts_ns`).
-//!   QPC counts exist ONLY at this kernel edge: `qpc_to_ns`
-//!   converts with the `KeQueryPerformanceCounter` frequency.
-//! - M7: Immediate flips are denied at the kernel edge
-//!   (`note_flip`) and in the flip chain; gate 6 is vsync-locked
-//!   only (`FlipOnVSyncMmIo` advertised, nothing else).
+//! Wires the pure models to the WDDM interrupt surface:
+//! - `isr_handoff_model` (admission + SPSC handoff + seqlock snapshot,
+//!   pure, host-tested),
+//! - `vblank_notify_model::VblankNotifyChain` (sole proof authority, M1,
+//!   sole owner, M2),
+//! - `flip_chain_model::FlipChain` (token lifecycle, fed only accepted
+//!   proven events).
 //!
-//! A real PDISP head-timing interrupt is claimed lock-free at
-//! DIRQL, handed to the DPC through a single-producer /
-//! single-consumer atomic ring, proven, and only then reported to
-//! dxgkrnl as `DXGK_INTERRUPT_CRTC_VSYNC` (type 3) from a
-//! `DxgkCbSynchronizeExecution` callback at DIRQL. There is NO
-//! timer in this file, and every gate fails closed (no claim
-//! without decoded PDISP bits, no EN write without the hw permit,
-//! no notify without an accepted proven retrace, nothing at all
-//! before gate 5 arms a head). Adoption seats (KMD lead,
-//! `kernel-wddm/src/dxgk.rs`) are tabled in
-//! `docs/VBLANK_KERNEL_WIRING_SPEC.md` §10.
+//! WDK contract (glm audit T-g rows N1/N2/N7/N13, public DXGK interrupt
+//! docs): the ISR dismisses the hardware interrupt, issues
+//! `DxgkCbNotifyInterrupt(CRTC_VSYNC)` at DIRQL, calls
+//! `DxgkCbQueueDpc`, and only then returns TRUE. The DPC drains the
+//! handoff, replays each admitted retrace through the owned chain under
+//! the state lock, mutates the flip chain, and leaves NotifyDpc and the
+//! fence publish to the caller after unlock.
 //!
-//! Concurrency contract: ring indices/slots and counters are
-//! atomic (ISR sole producer, DPC sole consumer, one display MSI
-//! vector). Plain fields (chain, flip chain, tracked address,
-//! notifier snapshot, QPC anchor) are touched only under the
-//! caller's `state_lock`; the ISR never touches them, so DIRQL
-//! claim stays lock-free. Evidence: [A] static in-repo analysis,
-//! [D] public WDK contract, [V] host-compiled — no VM/HW run yet.
+//! Order of one hardware retrace (C-1..C-5):
+//! 1. ISR (DIRQL, atomics + MMIO only, never `state_lock`):
+//!    decode PDISP -> dismiss every decoded head (C-5, before TRUE) ->
+//!    seqlock-read the proof snapshot -> `isr_admit` -> ring space ->
+//!    head-state MMIO re-read -> `DxgkCbNotifyInterrupt` (admitted,
+//!    VSYNC on, no DMA pending) or defer to the DPC (C-3: DMA pending)
+//!    -> ring push -> `DxgkCbQueueDpc` (C-2) -> return TRUE.
+//! 2. DPC (DISPATCH, under `state_lock`): pop every entry -> replay on
+//!    the owned chain (authority) -> flip chain `on_hardware_vblank`
+//!    (single `HardwareVblank` construction) -> counters -> publish.
+//! 3. DPC after unlock: deferred notifies at DIRQL via the synchronize
+//!    callback (DMA precedent), counters to klog.
+//!
+//! Non-negotiables: no synthetic notify (every notify follows a decoded
+//! PDISP bit AND an admitted proof), no notify with address 0 (C-4),
+//! shed never notifies, no timer, no EN write without the hw permit.
+//! Evidence: [A] in-repo analysis, [D] public WDK contract, [V]
+//! host-compiled only. No VM or hardware run.
 
 use crate::dxgk::{DxgkArgCbNotifyInterruptData, DxgkInterface, WddmAdapterContext};
 use crate::klog;
@@ -52,13 +44,18 @@ use nv_win_core::gpu::display::evo_notifier::{NotifierClass, NOTIFIER_DWORDS};
 use nv_win_core::gpu::display::flip_chain_model::{
     DrainReason, FlipChain, FlipChainOutcome, FlipSubmit, FlipTiming, HardwareVblank,
 };
+use nv_win_core::gpu::display::isr_handoff_model::{
+    isr_admit, HandoffEntry, HandoffKind, HandoffRing, IsrVerdict, ProofSeqlock,
+};
 use nv_win_core::gpu::display::present_model::{InterruptKind, PresentFormat};
 use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
-use nv_win_core::gpu::display::vblank_notify_model::{NotifyOp, VblankNotifyChain, VblankSource};
+use nv_win_core::gpu::display::vblank_notify_model::{
+    ProofSnapshot, VblankNotifyChain, VblankSource,
+};
 use nv_win_core::gpu::irq_demux_model::{
     ack_head_timing, classify_head_timing, head_state_is_awake, pdisp_enable_offset,
     pdisp_head_state_offset, pdisp_stat_offset, HeadTimingSnapshot, IrqClaim, IrqWorkEvent,
-    MAX_DISP_TIMING_HEADS, NV_PDISP_FE_RM_INTR_DISPATCH, PDISP_LAST_DATA_BIT, IRQ_RING_CAP,
+    MAX_DISP_TIMING_HEADS, NV_PDISP_FE_RM_INTR_DISPATCH, PDISP_LAST_DATA_BIT,
 };
 use nv_win_core::gpu::MmioAccess;
 
@@ -68,12 +65,12 @@ use nv_win_core::gpu::MmioAccess;
 pub const INTERRUPT_CRTC_VSYNC: u32 = 3;
 /// The single VidPn target this adapter reports (source 0 -> 0x100).
 pub const VIDPN_TARGET_ID: u32 = 0x100;
-/// Max notifies collected per DPC drain (the chain storm guard sheds
-/// beyond `STORM_LIMIT` undrained notifies, so a drain never produces
-/// more; the bound here is a hard collection cap, overflow is counted).
+/// Max deferred notifies collected per DPC drain (hard cap; overflow is
+/// counted as shed, never silent).
 pub const MAX_DRAIN_NOTIFIES: usize = 8;
+/// Seqlock retry budget is owned by `isr_handoff_model::PROOF_READ_RETRIES`.
 
-/// One collected CRTC_VSYNC notify for the post-unlock emit phase.
+/// One deferred CRTC_VSYNC notify for the post-unlock emit phase.
 // IRQL: DISPATCH_LEVEL (produced by the DPC drain, consumed after unlock).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VblankNotifyItem {
@@ -84,7 +81,7 @@ pub struct VblankNotifyItem {
     pub ts_ns: u64,
 }
 
-/// Outcome of one `drain_to_notify` pass: the notifies to emit after
+/// Outcome of one `drain_to_notify` pass.
 // IRQL: DISPATCH_LEVEL (returned from the DPC drain to the caller).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VblankDrain {
@@ -92,8 +89,13 @@ pub struct VblankDrain {
     pub len: usize,
     /// Flip tokens retired this drain (all completion kinds).
     pub retired: u64,
-    /// Events shed this drain (unproven / torn / storm / no snapshot).
+    /// Entries shed or rejected this drain (any reason).
     pub shed: u64,
+    /// Admitted-and-notified entries the replay then rejected (a
+    /// divergence between ISR admission and the authoritative gate).
+    pub divergence: u64,
+    /// `ProgramFlip` outcomes produced (EVO write is a gate-5 seat, OQ-P1).
+    pub program_flips: u64,
 }
 
 impl VblankDrain {
@@ -104,6 +106,8 @@ impl VblankDrain {
             len: 0,
             retired: 0,
             shed: 0,
+            divergence: 0,
+            program_flips: 0,
         }
     }
 }
@@ -111,90 +115,91 @@ impl VblankDrain {
 /// Per-adapter hardware-vblank chain state. One instance lives in
 /// `WddmAdapterContext::vblank_chain` (added by the KMD lead's hook).
 ///
-/// Field groups by concurrency domain (see module contract):
-/// - atomic ring + counters: ISR/DPC/PASSIVE-safe, lock-free;
-/// - plain fields: `state_lock`-protected, never touched at DIRQL.
+/// Concurrency domains:
+/// - `ring`, `proof`, `panel_replay`, `dma_pending` and every counter:
+///   atomic, readable and writable at DIRQL without `state_lock`;
+/// - `chain`, `flip_chain`, `tracked_address`, notifier fields: plain,
+///   touched only under the caller's `state_lock` (PASSIVE..DISPATCH).
 pub struct VblankChainState {
-    /// SPSC ring slots: 0 = empty (never written), else head+1.
-    ring_slots: [AtomicU32; IRQ_RING_CAP],
-    /// Producer index (ISR-owned monotonic count).
-    ring_head: AtomicU64,
-    /// Consumer index (DPC-owned monotonic count).
-    ring_tail: AtomicU64,
-    /// Events dropped because the ring was full (ISR-side, sticky).
-    ring_dropped: AtomicU64,
-    /// Panel-replay predicate for the head-timing decode (set by the
-    /// modeset hook; default false = LAST_DATA bit, GA104 desktop).
+    /// ISR -> DPC handoff (SPSC) with the storm counter.
+    ring: HandoffRing,
+    /// ISR-readable copy of the proof inputs (published under the lock).
+    proof: ProofSeqlock,
+    /// Panel-replay predicate for the head-timing decode.
     panel_replay: AtomicBool,
-    /// Accepted proven retraces (DPC-side).
+    /// DMA completions still awaiting their OS notify (C-3 ordering).
+    dma_pending: AtomicU32,
+    /// Replayed retraces the owned chain accepted (DPC-side).
     hw_accepted: AtomicU64,
     /// `ts_ns` of the last accepted retrace (DPC-side).
     hw_last_ts_ns: AtomicU64,
-    /// Retraces shed in the DPC (unproven/torn/storm/no snapshot).
+    /// Admissions shed by the ISR or replays shed without a notify.
     hw_shed: AtomicU64,
-    /// Enable requests that arrived without the hw permit (no EN
-    /// register was written for them; deny-by-default evidence).
+    /// Admitted-and-notified retraces the authoritative replay rejected.
+    divergence: AtomicU64,
+    /// CRTC_VSYNC notifies issued from the ISR body.
+    isr_notified: AtomicU64,
+    /// Enable requests that arrived without the hw permit.
     gate_denied: AtomicU64,
     /// Flip tokens issued into the flip chain (`note_flip` successes).
     flip_issued: AtomicU64,
-    /// Flip tokens retired (flip-chain `Complete` outcomes executed
-    /// across drains and TDR/stop drains).
+    /// Flip tokens retired (flip-chain `Complete` outcomes).
     flip_retired: AtomicU64,
+    /// `ProgramFlip` outcomes produced by accepted replays.
+    flip_programs: AtomicU64,
     /// DPC drain passes entered.
     dpc_runs: AtomicU64,
 
-    /// THE `VblankNotifyChain` (M2 sole owner): proven gate, storm
-    /// guard, scanline anchor, present-id fence. Stepped only here.
+    /// THE `VblankNotifyChain` (M2 sole owner): proven gate, scanline
+    /// anchor, present-id fence. Stepped only in `drain_one`.
     chain: VblankNotifyChain,
     /// Flip-token lifecycle (M1 consumer of accepted proven events).
-    /// `None` only when construction timing was invalid (deny by
-    /// default: vblank notifies still flow, flips never queue).
     flip_chain: Option<FlipChain>,
-    /// Software-tracked scanout address (SetVidPnSourceAddress hook):
-    /// the address the next retrace must prove latched. 0 = nothing
-    /// programmed (every drain event sheds until latched).
+    /// Software-tracked scanout address (SetVidPnSourceAddress hook).
     tracked_address: u64,
-    /// Latest EVO UPDATE completion-notifier snapshot (gate-5 hook
-    /// reads the DMA record; this module never dereferences it).
+    /// Latest EVO UPDATE completion-notifier snapshot.
     notifier_words: [u32; NOTIFIER_DWORDS],
     notifier_class: NotifierClass,
     notifier_valid: bool,
-    /// Cached QPC frequency (counts/sec); 0 = not yet queried.
+    /// QPC frequency and construction-time base count (M3: the ns
+    /// conversion is a pure function of these; no mutable anchor, so
+    /// the ISR and the DPC can never disagree on a conversion).
     qpc_freq: u64,
-    /// Last raw QPC sample (delta-conversion anchor, M3 edge state).
-    last_qpc_counts: u64,
-    /// Accumulated monotonic ns at `last_qpc_counts` (0 at anchor).
-    last_ts_ns: u64,
-    /// Whether the QPC anchor has been taken.
-    qpc_anchor_set: bool,
+    qpc_base: u64,
 }
 
 /// Throttle counter for the emit-phase klog records (budget guard).
 static EMIT_KLOG_CNT: AtomicU64 = AtomicU64::new(0);
 
 impl VblankChainState {
-    /// Fresh state for `head` (the gate-5 modeset head, normally 0)
-    /// with `num_buffers` flip buffers (2..=4) and the mode timing
-    /// (real pixel clock; all core timestamps are ns, M3). Everything
-    /// starts disarmed, disabled, and unpermitted: no interrupt can
-    /// be claimed or notified until the modeset + ControlInterrupt
-    /// hooks drive it. Invalid timing leaves `flip_chain` as `None`
-    /// (flips deny by default; vblank proof path still armed-able).
+    /// Fresh state for `head` (the gate-5 modeset head, normally 0) with
+    /// `num_buffers` flip buffers (2..=4) and the mode timing. Everything
+    /// starts disarmed, disabled, and unpermitted.
     ///
-    /// IRQL: PASSIVE_LEVEL (AddDevice construction).
+    /// IRQL: PASSIVE_LEVEL (AddDevice construction; queries the QPC).
     pub fn new(head: u8, num_buffers: usize, timing: FlipTiming) -> Self {
+        let mut freq: i64 = 0;
+        // SAFETY: KeQueryPerformanceCounter writes the frequency through the
+        // out pointer; `freq` is valid stack storage for the call.
+        unsafe {
+            KeQueryPerformanceCounter(&mut freq);
+        }
+        // Windows QPC frequency is never 0; 1 is the no-divide-by-zero guard.
+        let qpc_freq = if freq > 0 { freq as u64 } else { 1 };
         Self {
-            ring_slots: core::array::from_fn(|_| AtomicU32::new(0)),
-            ring_head: AtomicU64::new(0),
-            ring_tail: AtomicU64::new(0),
-            ring_dropped: AtomicU64::new(0),
+            ring: HandoffRing::new(),
+            proof: ProofSeqlock::new(),
             panel_replay: AtomicBool::new(false),
+            dma_pending: AtomicU32::new(0),
             hw_accepted: AtomicU64::new(0),
             hw_last_ts_ns: AtomicU64::new(0),
             hw_shed: AtomicU64::new(0),
+            divergence: AtomicU64::new(0),
+            isr_notified: AtomicU64::new(0),
             gate_denied: AtomicU64::new(0),
             flip_issued: AtomicU64::new(0),
             flip_retired: AtomicU64::new(0),
+            flip_programs: AtomicU64::new(0),
             dpc_runs: AtomicU64::new(0),
             chain: VblankNotifyChain::new(
                 VIDPN_TARGET_ID,
@@ -207,17 +212,15 @@ impl VblankChainState {
             notifier_words: [0; NOTIFIER_DWORDS],
             notifier_class: NotifierClass::C67eWindow,
             notifier_valid: false,
-            qpc_freq: 0,
-            last_qpc_counts: 0,
-            last_ts_ns: 0,
-            qpc_anchor_set: false,
+            qpc_freq,
+            qpc_base: qpc_now_counts(),
         }
     }
 }
 
-/// Monotonic QPC count (kernel-edge raw units, converted by `qpc_to_ns`).
+/// Monotonic QPC count (kernel-edge raw units, converted by `counts_to_ns`).
 ///
-/// IRQL: DISPATCH_LEVEL and above (counter read only).
+/// IRQL: any (counter read only).
 fn qpc_now_counts() -> u64 {
     // SAFETY: KeQueryPerformanceCounter with a null frequency pointer is
     // the documented count-only form; the count never goes backwards.
@@ -225,57 +228,113 @@ fn qpc_now_counts() -> u64 {
     count as u64
 }
 
-/// QPC counts -> monotonic ns (M3 edge conversion, the ONLY place
-/// QPC units enter core timestamps). Delta-accumulated from the
-/// first sample (anchor returns 0) so every multiply fits `u64`:
-/// `delta = whole*freq + rem`, `ns = whole*1e9 + rem*1e9/freq` with
-/// `rem < freq`, so no intermediate exceeds ~1e18 on any real freq.
+/// QPC counts -> monotonic ns (M3: the only place QPC units enter core
+/// timestamps). Exact integer math from a fixed base, so the same count
+/// always maps to the same ns on every IRQL and every call.
 ///
-/// IRQL: DISPATCH_LEVEL under `state_lock` (plain anchor fields).
-fn qpc_to_ns(state: &mut VblankChainState) -> u64 {
-    if state.qpc_freq == 0 {
-        let mut freq: i64 = 0;
-        // SAFETY: KeQueryPerformanceCounter writes the frequency through
-        // the out pointer; `freq` is valid stack storage for the call.
-        unsafe {
-            KeQueryPerformanceCounter(&mut freq);
-        }
-        // Windows QPC frequency is never 0; 1 is the no-divide-by-zero
-        // degenerate (ns == counts) documented guard.
-        state.qpc_freq = if freq > 0 { freq as u64 } else { 1 };
+/// IRQL: any (pure).
+fn counts_to_ns(freq: u64, base: u64, now: u64) -> u64 {
+    if freq == 0 {
+        return 0;
     }
-    let now = qpc_now_counts();
-    if !state.qpc_anchor_set {
-        state.last_qpc_counts = now;
-        state.qpc_anchor_set = true;
-        return state.last_ts_ns;
-    }
-    let delta = now.wrapping_sub(state.last_qpc_counts);
-    state.last_qpc_counts = now;
-    let freq = state.qpc_freq;
+    let delta = now.wrapping_sub(base);
     let whole = delta / freq;
     let rem = delta % freq;
-    let add_ns = whole
+    whole
         .saturating_mul(1_000_000_000)
-        .saturating_add(rem.saturating_mul(1_000_000_000) / freq);
-    state.last_ts_ns = state.last_ts_ns.saturating_add(add_ns);
-    state.last_ts_ns
+        .saturating_add(rem.saturating_mul(1_000_000_000) / freq)
 }
 
-/// ISR claim (seat 4): lock-free atomic snapshot + ack at DIRQL.
+/// Current monotonic ns for this adapter (read-only, no mutable anchor).
 ///
-/// Reads the PDISP dispatch word, latches STAT for pending heads,
-/// decodes with the pure `classify_head_timing` (both-bits rule),
-/// acks every decoded head (EVT write-1-to-clear, no RMW), and
-/// enqueues SPSC. Returns nonzero iff a display head-timing vblank
-/// was claimed (acked) — dxgkrnl then queues the DPC. Spurious or
-/// foreign snapshots return 0 with no ack and no ring write. Ring
-/// overflow still acks (storm must stop) but counts the drop.
+/// IRQL: any (one counter read + pure math).
+fn now_ns(state: &VblankChainState) -> u64 {
+    counts_to_ns(state.qpc_freq, state.qpc_base, qpc_now_counts())
+}
+
+/// Publish the proof snapshot for the lock-free ISR. Caller holds
+/// `state_lock`: this is the single writer of the seqlock.
+///
+/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
+fn publish(state: &VblankChainState) {
+    let mut snap: ProofSnapshot = state
+        .chain
+        .proof_snapshot(state.notifier_class, &state.notifier_words);
+    if !state.notifier_valid {
+        snap.notifier_finished = false;
+    }
+    if state.tracked_address == 0 {
+        snap.expected_address = 0;
+    }
+    state.proof.publish(&snap);
+}
+
+/// The DIRQL CRTC_VSYNC notify (ISR body or synchronize callback): re-reads
+/// the head's CORE state (living-head check, and the MMIO evidence inside
+/// this body), then calls `DxgkCbNotifyInterrupt`. Returns false with no
+/// notify when the head is no longer AWAKE or the callback is absent.
+///
+/// The zeroed 256 B buffer layout: type@+0x00, VidPnTargetId@+0x08 (proven
+/// by the display-only arm), PhysicalAddress@+0x10 (docs/PRESENT_HANG_AUDIT.md
+/// F1; residual OQ-W1: pin against dispmprt.h before any VM enable). Zeroed
+/// so every union arm and Flags read beyond the small struct sees 0 (the
+/// 0x119 truncation lesson).
+///
+/// IRQL: DIRQL (interrupt routine or `DxgkCbSynchronizeExecution` callback).
+fn notify_crtc_at_dirql(
+    bar0: &MappedBar0,
+    iface: &DxgkInterface,
+    head: u8,
+    target_id: u32,
+    address: u64,
+) -> bool {
+    let Some(state_off) = pdisp_head_state_offset(head) else {
+        return false;
+    };
+    if !head_state_is_awake(bar0.read32(state_off)) {
+        return false;
+    }
+    let Some(notify) = iface.dxgk_cb_notify_interrupt else {
+        return false;
+    };
+    let mut buf = [0u64; 32];
+    buf[0] = u64::from(INTERRUPT_CRTC_VSYNC);
+    buf[1] = u64::from(target_id);
+    buf[2] = address;
+    let data = buf.as_mut_ptr().cast::<DxgkArgCbNotifyInterruptData>();
+    // SAFETY: `notify` is the DxgkCbNotifyInterrupt callback from the copied
+    // DXGKRNL_INTERFACE (Some-checked above); `data` points at the zeroed
+    // 256 B stack buffer built above, alive until this call returns.
+    unsafe { notify(iface.device_handle, data) };
+    true
+}
+
+/// Call `DxgkCbQueueDpc` once before the ISR returns TRUE (WDK contract,
+/// glm N2): the DPC is what drains the handoff.
+///
+/// IRQL: DIRQL (interrupt routine).
+fn queue_dpc_at_dirql(iface: &DxgkInterface) {
+    if let Some(queue_dpc) = iface.dxgk_cb_queue_dpc {
+        // SAFETY: `queue_dpc` is the DxgkCbQueueDpc callback from the copied
+        // DXGKRNL_INTERFACE (Some-checked above), called at DIRQL from the ISR
+        // per the WDK contract, with the adapter's device handle.
+        let _ = unsafe { queue_dpc(iface.device_handle) };
+    }
+}
+
+/// ISR (seat 4): the WDDM interrupt routine body. Dismisses every decoded
+/// display head vblank BEFORE returning TRUE (C-5), admits each retrace
+/// through the lock-free proof, issues `CRTC_VSYNC` only for admitted and
+/// proven retraces (C-1), queues the DPC (C-2), and returns TRUE. Returns
+/// FALSE with no ack and no queue when the interrupt is not ours (N7).
 ///
 /// IRQL: DIRQL (interrupt routine). Never takes `state_lock`, never
-/// allocates, never logs (klog raises to DISPATCH — see module doc).
-///
-pub fn claim_vblank_atomic(state: &VblankChainState, bar0: &mut MappedBar0) -> u8 {
+/// allocates, never logs (klog raises to DISPATCH; see module doc).
+pub fn isr_claim_and_notify(
+    state: &VblankChainState,
+    bar0: &mut MappedBar0,
+    iface: &DxgkInterface,
+) -> u8 {
     let dispatch = bar0.read32(NV_PDISP_FE_RM_INTR_DISPATCH);
     if dispatch & 0xFF == 0 {
         return 0;
@@ -284,8 +343,7 @@ pub fn claim_vblank_atomic(state: &VblankChainState, bar0: &mut MappedBar0) -> u
     snapshot.dispatch = dispatch;
     let mut head = 0usize;
     while head < MAX_DISP_TIMING_HEADS {
-        let pending = (dispatch >> head) & 1 == 1;
-        if pending {
+        if (dispatch >> head) & 1 == 1 {
             if let Ok(head_u8) = u8::try_from(head) {
                 if let Some(off) = pdisp_stat_offset(head_u8) {
                     let word = bar0.read32(off);
@@ -302,178 +360,122 @@ pub fn claim_vblank_atomic(state: &VblankChainState, bar0: &mut MappedBar0) -> u
     if claim == IrqClaim::NotOurs {
         return 0;
     }
+    // C-5: dismiss every decoded head first; no notify and no TRUE before this.
+    let mut heads = [0u8; MAX_DISP_TIMING_HEADS];
+    let mut claimed = 0usize;
     let mut i = 0usize;
     while i < count {
-        match events.get(i) {
-            Some(Some(IrqWorkEvent::DisplayHeadVblank { head: h })) => {
-                if let Some(ack) = ack_head_timing(*h) {
-                    bar0.write32(ack.evt_offset, ack.clear_value);
-                }
-                ring_push(state, *h);
+        if let Some(Some(IrqWorkEvent::DisplayHeadVblank { head: h })) = events.get(i) {
+            if let Some(ack) = ack_head_timing(*h) {
+                bar0.write32(ack.evt_offset, ack.clear_value);
             }
-            _ => {}
+            if let Some(slot) = heads.get_mut(claimed) {
+                *slot = *h;
+                claimed += 1;
+            }
         }
         i += 1;
     }
+    if claimed == 0 {
+        return 0;
+    }
+    let mut j = 0usize;
+    while j < claimed {
+        if let Some(h) = heads.get(j) {
+            admit_one(state, bar0, iface, *h);
+        }
+        j += 1;
+    }
+    // C-2: the DPC is queued before TRUE, even when nothing was admitted
+    // (the dismissed interrupt still owes the DPC its counters).
+    queue_dpc_at_dirql(iface);
     1
 }
 
-/// SPSC enqueue (ISR producer). False = dropped (ring full, counted).
+/// One claimed head-timing retrace: lock-free proof, then notify and
+/// handoff. Every path that is not a proven admission sheds and counts.
 ///
-/// IRQL: DIRQL (called only from `claim_vblank_atomic`).
-fn ring_push(state: &VblankChainState, head: u8) -> bool {
-    let prod = state.ring_head.load(Ordering::Relaxed);
-    let cons = state.ring_tail.load(Ordering::Acquire);
-    if prod.wrapping_sub(cons) >= IRQ_RING_CAP as u64 {
-        state.ring_dropped.fetch_add(1, Ordering::Relaxed);
-        return false;
-    }
-    let idx = (prod % IRQ_RING_CAP as u64) as usize;
-    match state.ring_slots.get(idx) {
-        Some(slot) => slot.store(u32::from(head) + 1, Ordering::Relaxed),
-        None => return false,
-    }
-    state.ring_head.store(prod.wrapping_add(1), Ordering::Release);
-    true
-}
-
-/// DPC drain (seat 5, inside the caller's `lock_at_dpc` block): pop
-/// every queued head-timing event, run each through the proven gate
-/// on the kernel-owned chain, feed accepted events to the flip
-/// chain, COLLECT notify ops for the post-unlock emit phase, and
-/// reset the storm guard (`note_dpc_drained` — cadence owned here,
-/// M13). Never calls `DxgkCbNotifyInterrupt` under the lock.
-///
-/// IRQL: DISPATCH_LEVEL, caller holds `state_lock` (the existing
-/// `dxgk_ddi_dpc_routine` lock block).
-pub fn drain_to_notify(state: &mut VblankChainState) -> VblankDrain {
-    let _runs = state.dpc_runs.fetch_add(1, Ordering::Relaxed);
-    let mut out = VblankDrain::empty();
-    // One conversion per drain: all events in this batch share the
-    // anchor sample (equal ts_ns is accepted by every gate).
-    let ts_ns = qpc_to_ns(state);
-    let head_n = state.ring_head.load(Ordering::Acquire);
-    let mut idx = state.ring_tail.load(Ordering::Relaxed);
-    // Counter-bounded by the SPSC invariant: head_n - idx <= CAP.
-    while idx < head_n {
-        let slot_idx = (idx % IRQ_RING_CAP as u64) as usize;
-        let raw = match state.ring_slots.get(slot_idx) {
-            Some(slot) => slot.load(Ordering::Acquire),
-            None => 0,
-        };
-        if raw == 0 {
-            break;
-        }
-        let head = (raw - 1) as u8;
-        drain_one(state, &mut out, head, ts_ns);
-        idx += 1;
-        state.ring_tail.store(idx, Ordering::Relaxed);
-    }
-    state.ring_tail.store(idx, Ordering::Release);
-    state.chain.note_dpc_drained();
-    out
-}
-
-/// One drained event: proven gate (sole authority, M1) -> accepted
-/// `HardwareVblank` construction (only site) -> flip-chain feed ->
-/// canonical chain-plan notify collection.
-///
-/// IRQL: DISPATCH_LEVEL under `state_lock` (only from `drain_to_notify`).
-fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, head: u8, ts_ns: u64) {
-    if !state.notifier_valid || state.tracked_address == 0 {
+/// IRQL: DIRQL (called only from `isr_claim_and_notify`).
+fn admit_one(state: &VblankChainState, bar0: &MappedBar0, iface: &DxgkInterface, head: u8) {
+    let (prev, ts_ns) = state.ring.clamp_ts(now_ns(state));
+    let Some(snap) = state.proof.read() else {
         state.hw_shed.fetch_add(1, Ordering::Relaxed);
-        out.shed = out.shed.saturating_add(1);
         return;
-    }
-    let plan = match state.chain.hardware_vblank_proven_ts(
-        head,
-        state.tracked_address,
-        state.notifier_class,
-        &state.notifier_words,
-        ts_ns,
-    ) {
-        Ok(plan) => plan,
-        Err(_) => {
+    };
+    let pending = state.ring.pending();
+    match isr_admit(&snap, head, ts_ns, Some(prev), pending) {
+        IsrVerdict::Shed(_) => {
             state.hw_shed.fetch_add(1, Ordering::Relaxed);
-            out.shed = out.shed.saturating_add(1);
-            return;
         }
-    };
-    if plan.len == 0 {
-        // Storm shed inside the chain: counters already frozen there.
-        state.hw_shed.fetch_add(1, Ordering::Relaxed);
-        out.shed = out.shed.saturating_add(1);
-        return;
-    }
-    // Accepted proven event (M1): the ONLY HardwareVblank construction.
-    let ev = HardwareVblank {
-        ts_ns,
-        vsync_boundary: true,
-        proven_address: state.tracked_address,
-    };
-    if let Some(fc) = state.flip_chain.as_mut() {
-        if fc.head() == head {
-            if let Ok(batch) = fc.on_hardware_vblank(ev) {
-                let mut k = 0usize;
-                while k < batch.len {
-                    if let Some(FlipChainOutcome::Complete(_)) = batch.get(k) {
-                        state.flip_retired.fetch_add(1, Ordering::Relaxed);
-                        out.retired = out.retired.saturating_add(1);
-                    }
-                    k += 1;
-                }
+        IsrVerdict::Admit {
+            notify,
+            ts_ns,
+            address,
+        } => {
+            if !state.ring.has_space() {
+                state.hw_shed.fetch_add(1, Ordering::Relaxed);
+                return;
             }
-            // Err here = flip-chain state refusal (stopped/drained):
-            // the vblank itself was proven and notifies below; flip
-            // retirement simply does not happen (honest stall).
-        }
-    }
-    // Canonical notify collection from the chain plan (M6): the
-    // flip-chain NotifyVsync echo is never emitted in parallel.
-    let mut k = 0usize;
-    while k < plan.len {
-        match plan.ops.get(k) {
-            Some(Some(NotifyOp::NotifyInterrupt {
-                target_id,
+            let dma_waiting = state.dma_pending.load(Ordering::Relaxed) > 0;
+            let kind = if !notify {
+                HandoffKind::ReplayOnly
+            } else if dma_waiting {
+                // C-3: DMA completions first; the DPC emits this notify.
+                HandoffKind::DeferredNotify
+            } else {
+                HandoffKind::NotifiedInIsr
+            };
+            if kind == HandoffKind::NotifiedInIsr {
+                if !notify_crtc_at_dirql(bar0, iface, head, VIDPN_TARGET_ID, address) {
+                    state.hw_shed.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                state.isr_notified.fetch_add(1, Ordering::Relaxed);
+            }
+            let entry = HandoffEntry {
+                head,
+                kind,
+                ts_ns,
                 address,
-                ts_ns: ots,
-                ..
-            })) => {
-                state.hw_accepted.fetch_add(1, Ordering::Relaxed);
-                state.hw_last_ts_ns.store(*ots, Ordering::Relaxed);
-                match out.items.get_mut(out.len) {
-                    Some(slot) if out.len < MAX_DRAIN_NOTIFIES => {
-                        *slot = Some(VblankNotifyItem {
-                            head,
-                            target_id: *target_id,
-                            address: *address,
-                            ts_ns: *ots,
-                        });
-                        out.len += 1;
-                    }
-                    _ => {
-                        // Collection cap (storm guard makes this
-                        // unreachable in-spec; counted, never silent).
-                        state.hw_shed.fetch_add(1, Ordering::Relaxed);
-                        out.shed = out.shed.saturating_add(1);
-                    }
-                }
+            };
+            if state.ring.try_push(entry).is_err() {
+                // Unreachable after `has_space` (sole producer); counted anyway.
+                state.hw_shed.fetch_add(1, Ordering::Relaxed);
             }
-            Some(Some(NotifyOp::CompleteFlip { .. })) => {
-                // Chain-presenter retirements (only if a future seat
-                // queue_flips into the chain directly; kernel flip
-                // submits go to the flip chain above, never here).
-                state.flip_retired.fetch_add(1, Ordering::Relaxed);
-                out.retired = out.retired.saturating_add(1);
-            }
-            _ => {}
         }
-        k += 1;
     }
 }
 
-/// Payload for the DIRQL synchronous-notify callback.
-struct DirqlNotifyCtx {
+/// DIRQL synchronize callback for the deferred (C-3) notify, run from the
+/// DPC through `DxgkCbSynchronizeExecution` (the DMA precedent). Re-reads
+/// the head state in `notify_crtc_at_dirql`; no QueueDpc (we are already
+/// in the DPC).
+///
+/// IRQL: DIRQL (`DxgkCbSynchronizeExecution` callback).
+unsafe extern "system" fn dirql_notify_deferred(context: Pvoid) -> u8 {
+    if context.is_null() {
+        return 0;
+    }
+    // SAFETY: context is the DeferredNotifyCtx built by notify_one and kept
+    // alive on its stack until this synchronous callback returns.
+    let s = unsafe { &*context.cast::<DeferredNotifyCtx>() };
+    // SAFETY: s.bar0 points at the live adapter context's MappedBar0; it
+    // outlives this synchronous callback because notify_one holds the context.
+    let bar0 = unsafe { &*s.bar0 };
+    // SAFETY: s.dxgk_interface points at the copied DXGKRNL_INTERFACE of the
+    // same live adapter context, valid for the same synchronous callback.
+    let iface = unsafe { &*s.dxgk_interface };
+    u8::from(notify_crtc_at_dirql(
+        bar0,
+        iface,
+        s.head,
+        s.target_id,
+        s.address,
+    ))
+}
+
+/// Payload for the deferred DIRQL synchronize callback.
+struct DeferredNotifyCtx {
     bar0: *const MappedBar0,
     dxgk_interface: *const DxgkInterface,
     head: u8,
@@ -481,68 +483,14 @@ struct DirqlNotifyCtx {
     address: u64,
 }
 
-/// DIRQL callback: re-reads the head's CORE state (living-head double
-/// check + the auditor's depth-0 MMIO evidence in this body), then
-/// notifies `CRTC_VSYNC` with the proven target/address and queues
-/// the DPC. Refuses (returns 0, no notify) when the head is no
-/// longer AWAKE — the chain gate at drain time is re-checked against
-/// hardware at notify time.
-///
-/// IRQL: DIRQL (`DxgkCbSynchronizeExecution` callback).
-unsafe extern "system" fn dirql_notify_hw_vblank(context: Pvoid) -> u8 {
-    if context.is_null() {
-        return 0;
-    }
-    // SAFETY: context is the DirqlNotifyCtx built by notify_one and kept
-    // alive on its stack until this synchronous callback returns.
-    let s = unsafe { &*context.cast::<DirqlNotifyCtx>() };
-    let Some(state_off) = pdisp_head_state_offset(s.head) else {
-        return 0;
-    };
-    // SAFETY: bar0 points at the adapter's live MappedBar0 (stored by
-    // notify_one from the live WddmAdapterContext); read32 bounds-checks.
-    let bar0 = unsafe { &*s.bar0 };
-    if !head_state_is_awake(bar0.read32(state_off)) {
-        return 0;
-    }
-    // Zeroed 256 B buffer per the vsync.rs precedent (dxgkrnl reads
-    // union arms + Flags beyond the small struct; a truncated buffer
-    // bugchecked 0x119 in run #138). CRTC arm: type@+0x00, VidPnTargetId
-    // @+0x08 (proven by the display-only arm), PhysicalAddress @+0x10
-    // (former type-3 code layout, docs/PRESENT_HANG_AUDIT.md F1;
-    // residual OQ-W1: pin against dispmprt.h before VM enable).
-    let mut buf = [0u64; 32];
-    buf[0] = u64::from(INTERRUPT_CRTC_VSYNC);
-    buf[1] = u64::from(s.target_id);
-    buf[2] = s.address;
-    let data = buf.as_mut_ptr().cast::<DxgkArgCbNotifyInterruptData>();
-    // SAFETY: dxgk_interface is the copied DXGKRNL_INTERFACE pointer from
-    // the live adapter context (stored by notify_one); callbacks are
-    // Some-checked immediately below before invocation.
-    let iface = unsafe { &*s.dxgk_interface };
-    if let Some(notify) = iface.dxgk_cb_notify_interrupt {
-        // SAFETY: notify callback from the copied interface, Some-checked
-        // above; data is the zeroed 256 B stack buffer built above.
-        unsafe { notify(iface.device_handle, data) };
-    }
-    if let Some(queue_dpc) = iface.dxgk_cb_queue_dpc {
-        // SAFETY: queue-dpc callback from the copied interface, Some-checked
-        // above; per its contract at DIRQL.
-        unsafe { queue_dpc(iface.device_handle) };
-    }
-    1
-}
-
-/// Emit one collected notify at DIRQL (no-op without the synchronize
-/// callback — the OS simply is not told this retrace; the next
-/// retrace re-notifies unconditionally when enabled).
+/// Emit one deferred notify at DIRQL through the synchronize callback.
 ///
 /// IRQL: DISPATCH_LEVEL, caller NOT holding `state_lock`.
 fn notify_one(ctx: &WddmAdapterContext, item: &VblankNotifyItem) {
     let Some(sync_exec) = ctx.dxgk_interface.dxgk_cb_synchronize_execution else {
         return;
     };
-    let mut payload = DirqlNotifyCtx {
+    let mut payload = DeferredNotifyCtx {
         bar0: &ctx.bar0_map,
         dxgk_interface: &ctx.dxgk_interface,
         head: item.head,
@@ -550,35 +498,127 @@ fn notify_one(ctx: &WddmAdapterContext, item: &VblankNotifyItem) {
         address: item.address,
     };
     let mut ret: u8 = 0;
-    // SAFETY: sync_exec is the dxgk_cb_synchronize_execution callback from
-    // the copied DXGKRNL_INTERFACE (Some-checked above); payload is stack
-    // storage kept alive until the synchronous callback returns.
+    // SAFETY: sync_exec is the dxgk_cb_synchronize_execution callback from the
+    // copied DXGKRNL_INTERFACE (Some-checked above); payload is stack storage
+    // kept alive until the synchronous callback returns.
     unsafe {
         let _ = sync_exec(
             ctx.dxgk_interface.device_handle,
-            dirql_notify_hw_vblank,
-            (&mut payload as *mut DirqlNotifyCtx).cast(),
+            dirql_notify_deferred,
+            (&mut payload as *mut DeferredNotifyCtx).cast(),
             0,
             &mut ret,
         );
     }
 }
 
-/// Post-unlock emit phase (seat 5b): fire every collected notify at
-/// DIRQL, then record the guarded counters (HwVblank count/last-ts,
-/// FlipTokIssued/Retired, DpcRuns) — the ticket-named klog counters,
-/// throttled like the codebase's other hot counters (first emit +
-/// every 1024th) because klog takes its own lock and must never run
-/// under `state_lock`.
+/// DPC drain (seat 5, inside the caller's `lock_at_dpc` block): pop every
+/// handoff entry and replay it on the owned chain (authority), feed
+/// accepted retraces to the flip chain, collect deferred notifies for the
+/// post-unlock emit, and publish the proof snapshot. Never calls
+/// `DxgkCbNotifyInterrupt` under the lock.
+///
+/// IRQL: DISPATCH_LEVEL, caller holds `state_lock`.
+pub fn drain_to_notify(state: &mut VblankChainState) -> VblankDrain {
+    state.dpc_runs.fetch_add(1, Ordering::Relaxed);
+    let mut out = VblankDrain::empty();
+    while let Some(entry) = state.ring.pop() {
+        drain_one(state, &mut out, entry);
+    }
+    publish(state);
+    out
+}
+
+/// One handoff entry: authoritative replay -> flip-chain feed -> collect.
+///
+/// IRQL: DISPATCH_LEVEL under `state_lock` (only from `drain_to_notify`).
+fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: HandoffEntry) {
+    // The ISR storm gate owns the undrained-notify count (ring `pending`,
+    // settled by `pop`); this DPC has drained the entry, so the chain's own
+    // per-drain counter is reset before the replay. Chain storm sheds
+    // therefore cannot diverge from ISR admission.
+    state.chain.note_dpc_drained();
+    let replay = state.chain.hardware_vblank_proven_ts(
+        entry.head,
+        entry.address,
+        state.notifier_class,
+        &state.notifier_words,
+        entry.ts_ns,
+    );
+    if replay.is_err() {
+        if entry.kind.notifies() {
+            state.divergence.fetch_add(1, Ordering::Relaxed);
+            out.divergence = out.divergence.saturating_add(1);
+        } else {
+            state.hw_shed.fetch_add(1, Ordering::Relaxed);
+        }
+        out.shed = out.shed.saturating_add(1);
+        return;
+    }
+    // Accepted proven retrace (M1): the ONLY HardwareVblank construction.
+    state.hw_accepted.fetch_add(1, Ordering::Relaxed);
+    state.hw_last_ts_ns.store(entry.ts_ns, Ordering::Relaxed);
+    if entry.kind == HandoffKind::DeferredNotify {
+        match out.items.get_mut(out.len) {
+            Some(slot) if out.len < MAX_DRAIN_NOTIFIES => {
+                *slot = Some(VblankNotifyItem {
+                    head: entry.head,
+                    target_id: VIDPN_TARGET_ID,
+                    address: entry.address,
+                    ts_ns: entry.ts_ns,
+                });
+                out.len += 1;
+            }
+            _ => {
+                state.hw_shed.fetch_add(1, Ordering::Relaxed);
+                out.shed = out.shed.saturating_add(1);
+            }
+        }
+    }
+    let ev = HardwareVblank {
+        ts_ns: entry.ts_ns,
+        vsync_boundary: true,
+        proven_address: entry.address,
+    };
+    if let Some(fc) = state.flip_chain.as_mut() {
+        if fc.head() == entry.head {
+            if let Ok(batch) = fc.on_hardware_vblank(ev) {
+                let mut k = 0usize;
+                while k < batch.len {
+                    match batch.get(k) {
+                        Some(FlipChainOutcome::Complete(_)) => {
+                            state.flip_retired.fetch_add(1, Ordering::Relaxed);
+                            out.retired = out.retired.saturating_add(1);
+                        }
+                        Some(FlipChainOutcome::ProgramFlip { .. }) => {
+                            state.flip_programs.fetch_add(1, Ordering::Relaxed);
+                            out.program_flips = out.program_flips.saturating_add(1);
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+            }
+            // Err = flip-chain refusal (stopped/drained): the retrace was
+            // still proven and any notify still flows; no retirement here.
+        }
+    }
+}
+
+/// Post-unlock emit phase (seat 5b): fire every deferred notify at DIRQL
+/// (the caller must have emitted the DMA notifies first, C-3), then record
+/// the guarded counters (throttled: first emit + every 1024th).
 ///
 /// IRQL: DISPATCH_LEVEL, caller NOT holding `state_lock`.
-///
-pub fn emit_drain_notifies(ctx: &WddmAdapterContext, state: &VblankChainState, drain: &VblankDrain) {
+pub fn emit_drain_notifies(
+    ctx: &WddmAdapterContext,
+    state: &VblankChainState,
+    drain: &VblankDrain,
+) {
     let mut i = 0usize;
     while i < drain.len {
-        match drain.items.get(i) {
-            Some(Some(item)) => notify_one(ctx, item),
-            _ => {}
+        if let Some(Some(item)) = drain.items.get(i) {
+            notify_one(ctx, item);
         }
         i += 1;
     }
@@ -596,9 +636,9 @@ pub fn emit_drain_notifies(ctx: &WddmAdapterContext, state: &VblankChainState, d
         klog::record(
             b"DpcRuns",
             state.dpc_runs.load(Ordering::Relaxed),
-            state.ring_dropped.load(Ordering::Relaxed),
+            state.ring.dropped(),
             retired,
-            drain.len as u64,
+            state.divergence.load(Ordering::Relaxed),
         );
         klog::record(
             b"FlipTokI",
@@ -618,21 +658,15 @@ pub fn emit_drain_notifies(ctx: &WddmAdapterContext, state: &VblankChainState, d
 }
 
 /// ControlInterrupt arm/disarm (seats 3, inside the existing locked
-/// regions of `dxgk_ddi_control_interrupt{2,3}`). Mirrors the enable
-/// into the OWNED chain always (OS intent), but programs the PDISP
-/// EN bit ONLY under the caller's hw permit: enable = ack EVT (0x2)
-/// first, then RMW-set EN bit 1; disable = RMW-clear EN bit 1.
-/// Without the permit nothing is written and `gate_denied` counts it
-/// — strict deny-by-default (no unmask, no write, and no notify can
-/// follow because no interrupt fires). Non-CRTC_VSYNC kinds are
-/// ignored (display-only vsync stays with `kmdod::vsync`).
+/// regions of `dxgk_ddi_control_interrupt{2,3}`). Mirrors the enable into
+/// the OWNED chain always (OS intent), but programs the PDISP EN bit ONLY
+/// under the caller's hw permit. Without the permit nothing is written and
+/// `gate_denied` counts the enable. Non-CRTC_VSYNC kinds are ignored.
 ///
-/// Returns a stable code for the caller's VsCtlMd-style logging:
-/// 0 = applied, 1 = kind ignored, 2 = gate denied (enable intent
-/// recorded, nothing programmed), 3 = no head armed (recorded only).
+/// Returns 0 = applied, 1 = kind ignored, 2 = gate denied (intent recorded),
+/// 3 = no head armed (recorded only).
 ///
-/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock` (MMIO RMW is
-/// DIRQL-safe; the call sites hold the lock and are <= DISPATCH).
+/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
 pub fn control_vblank(
     state: &mut VblankChainState,
     bar0: &mut MappedBar0,
@@ -643,16 +677,20 @@ pub fn control_vblank(
     if kind != INTERRUPT_CRTC_VSYNC {
         return 1;
     }
-    state.chain.control_interrupt(InterruptKind::CrtcVsync, enable);
+    state
+        .chain
+        .control_interrupt(InterruptKind::CrtcVsync, enable);
     let head = match state.chain.source() {
         VblankSource::HardwareHead { head } => head,
         VblankSource::None => {
             if enable {
                 state.gate_denied.fetch_add(1, Ordering::Relaxed);
             }
+            publish(state);
             return 3;
         }
     };
+    publish(state);
     if !hw_permit {
         if enable {
             state.gate_denied.fetch_add(1, Ordering::Relaxed);
@@ -675,15 +713,13 @@ pub fn control_vblank(
     0
 }
 
-/// Address-latch seat (1): `DxgkDdiSetVidPnSourceAddress` pure
-/// consult inside the existing `note_address` lock block. Latches
-/// the software-tracked address the proven drain will compare
-/// against (source 0 only; other sources recorded nowhere — the
-/// single-path miniport has no head for them). Programs nothing.
+/// Address-latch seat (1): `DxgkDdiSetVidPnSourceAddress` pure consult
+/// inside the existing `note_address` lock block. Latches the software
+/// tracked address the proven drain compares against (source 0 only).
+/// Programs nothing.
 ///
-/// IRQL: any (pure consult; call sites run PASSIVE..DISPATCH under
-/// `state_lock`). Returns 0 = latched, 1 = bad source, 2 = model reject.
-///
+/// IRQL: any (under `state_lock`). Returns 0 = latched, 1 = bad source,
+/// 2 = model reject.
 pub fn note_source_address(
     state: &mut VblankChainState,
     source_id: u32,
@@ -696,24 +732,18 @@ pub fn note_source_address(
     match state.chain.latch_address(segment, address) {
         Ok(()) => {
             state.tracked_address = address;
+            publish(state);
             0
         }
         Err(_) => 2,
     }
 }
 
-/// Present consult seat (6): queue one flip token into the flip
-/// chain (M5: the flip chain is the single token allocator;
-/// `present_id` from the DDI is NOT used as a token — the kit
-/// returns the chain token in the drain accounting only). The
-/// caller supplies the decomposed request; Immediate requests are
-/// denied at this edge (M7, code 3) and again in the model. No
-/// completion can result from this call.
+/// Present consult seat (6): queue one flip token into the flip chain (M5).
+/// Immediate requests are denied at this edge (M7, code 3).
 ///
-/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock` (pure consult).
-/// Returns 0 = queued (token issued), 1 = model reject,
-/// 2 = no flip chain (misconfigured timing), 3 = Immediate denied.
-///
+/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 = queued,
+/// 1 = model reject, 2 = no flip chain, 3 = Immediate denied.
 pub fn note_flip(
     state: &mut VblankChainState,
     buffer: usize,
@@ -746,12 +776,10 @@ pub fn note_flip(
     }
 }
 
-/// Register a flip buffer's backing (modeset seat passthrough to the
-/// flip chain; backing layout validated there).
+/// Register a flip buffer's backing (modeset seat passthrough).
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
-///
 pub fn register_buffer(state: &mut VblankChainState, idx: usize, backing: ScanoutBacking) -> u64 {
     match state.flip_chain.as_mut() {
         Some(fc) => match fc.register_buffer(idx, backing) {
@@ -766,7 +794,6 @@ pub fn register_buffer(state: &mut VblankChainState, idx: usize, backing: Scanou
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
-///
 pub fn note_buffer_resident(state: &mut VblankChainState, idx: usize, resident: bool) -> u64 {
     match state.flip_chain.as_mut() {
         Some(fc) => match fc.note_buffer_resident(idx, resident) {
@@ -777,12 +804,10 @@ pub fn note_buffer_resident(state: &mut VblankChainState, idx: usize, resident: 
     }
 }
 
-/// Stage a flip cancellation (retires at the next accepted event, in
-/// token order; never a successful flip).
+/// Stage a flip cancellation (retires at the next accepted event).
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
-///
 pub fn cancel_flip(state: &mut VblankChainState, token: u64) -> u64 {
     match state.flip_chain.as_mut() {
         Some(fc) => match fc.cancel(token) {
@@ -797,7 +822,6 @@ pub fn cancel_flip(state: &mut VblankChainState, token: u64) -> u64 {
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
-///
 pub fn supersede_flip(state: &mut VblankChainState, token: u64) -> u64 {
     match state.flip_chain.as_mut() {
         Some(fc) => match fc.supersede(token) {
@@ -808,16 +832,14 @@ pub fn supersede_flip(state: &mut VblankChainState, token: u64) -> u64 {
     }
 }
 
-/// Scanline seat (2): flip-chain anchored estimate at the current
-/// converted ns time, falling back to the chain tick raster (which
-/// only moves on accepted retraces — never a software clock).
-/// Pure consult (plus the edge QPC read), no per-call logging.
+/// Scanline seat (2): flip-chain anchored estimate at the current ns time,
+/// falling back to the chain tick raster (moves only on accepted retraces).
 ///
-/// IRQL: DISPATCH_LEVEL under `state_lock` (converts QPC -> ns).
-pub fn scanline_at_now(state: &mut VblankChainState) -> (u32, bool) {
-    let now_ns = qpc_to_ns(state);
+/// IRQL: DISPATCH_LEVEL under `state_lock` (reads the QPC; no mutation).
+pub fn scanline_at_now(state: &VblankChainState) -> (u32, bool) {
+    let now = now_ns(state);
     if let Some(fc) = state.flip_chain.as_ref() {
-        if let Some(v) = fc.estimated_scanline_ns(now_ns) {
+        if let Some(v) = fc.estimated_scanline_ns(now) {
             return v;
         }
     }
@@ -831,19 +853,14 @@ pub fn scanline(state: &VblankChainState) -> (u32, bool) {
     state.chain.scanline()
 }
 
-/// Chain present-id fence (R-G611.4): last present id retired by the
-/// OWNED chain's presenter (present-id space). Distinct from the
-/// flip-chain token space (`flip_token_fence`); the QueryCurrentFence
-/// seat must not merge the two.
+/// Chain present-id fence (present-id space; R-G611.4).
 ///
 /// IRQL: any (pure read under the caller's lock discipline).
 pub fn completed_present_id(state: &VblankChainState) -> u64 {
     state.chain.last_retired_present_id()
 }
 
-/// Flip-chain token fence (R-G611.4): last emitted flip token
-/// (token space, the flip accounting `QueryCurrentFence` flip waits
-/// observe). 0 with no flip chain / before any retirement.
+/// Flip-chain token fence (token space; R-G611.4).
 ///
 /// IRQL: any (pure read under the caller's lock discipline).
 pub fn flip_token_fence(state: &VblankChainState) -> u64 {
@@ -853,39 +870,44 @@ pub fn flip_token_fence(state: &VblankChainState) -> u64 {
     }
 }
 
-/// Arm a head as the vblank source on the OWNED chain (gate-5
-/// modeset hook; starts NOT running — pair with `set_head_running`
-/// after observing AWAKE). The flip chain's head is fixed at
-/// construction; arming a different head must reconstruct state.
+/// DMA completions still awaiting their OS notify (C-3). The DMA path sets
+/// this before queueing its DPC notifies and clears it after. While nonzero,
+/// the ISR defers CRTC_VSYNC to the DPC so DMA notifies come first.
+///
+/// IRQL: any (atomic store).
+pub fn note_dma_pending(state: &VblankChainState, count: u32) {
+    state.dma_pending.store(count, Ordering::Relaxed);
+}
+
+/// Arm a head as the vblank source on the OWNED chain (gate-5 modeset hook;
+/// starts NOT running).
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok, 1 bad head.
-///
 pub fn arm_head(state: &mut VblankChainState, head: u8) -> u64 {
-    match state.chain.arm_head(head) {
+    let code = match state.chain.arm_head(head) {
         Ok(()) => 0,
         Err(_) => 1,
-    }
+    };
+    publish(state);
+    code
 }
 
-/// Record a head's running state from its latched CORE state word
-/// (gate-5 modeset/DPC hook; `head_state_is_awake` decides).
+/// Record a head's running state from its latched CORE state word.
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok, 1 bad head.
-///
 pub fn set_head_running(state: &mut VblankChainState, head: u8, running: bool) -> u64 {
-    match state.chain.set_head_running(head, running) {
+    let code = match state.chain.set_head_running(head, running) {
         Ok(()) => 0,
         Err(_) => 1,
-    }
+    };
+    publish(state);
+    code
 }
 
-/// Record the latest EVO UPDATE completion-notifier snapshot for the
-/// proven drain (gate-5 EVO hook reads the DMA record and calls
-/// this; words are copied by value, this module dereferences no DMA
-/// pointer). Invalid snapshots shed every drain event until replaced.
+/// Record the latest EVO UPDATE completion-notifier snapshot (words are
+/// copied by value; this module dereferences no DMA pointer).
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
-///
 pub fn note_notifier_snapshot(
     state: &mut VblankChainState,
     class: NotifierClass,
@@ -895,10 +917,10 @@ pub fn note_notifier_snapshot(
     state.notifier_words = words;
     state.notifier_class = class;
     state.notifier_valid = valid;
+    publish(state);
 }
 
-/// Record whether the armed panel uses replay (ISR predicate bit:
-/// STAT VBLANK instead of LAST_DATA). Atomic: readable at DIRQL.
+/// Record whether the armed panel uses replay (ISR predicate bit).
 ///
 /// IRQL: any (single atomic store).
 pub fn note_panel_replay(state: &VblankChainState, replay: bool) {
@@ -907,7 +929,7 @@ pub fn note_panel_replay(state: &VblankChainState, replay: bool) {
 
 /// Count `Complete` outcomes in a flip-chain batch (pure).
 ///
-/// IRQL: DISPATCH_LEVEL under `state_lock` (only from stop/tdr seats).
+/// IRQL: DISPATCH_LEVEL under `state_lock`.
 fn count_batch_retired(batch: &nv_win_core::gpu::display::flip_chain_model::FlipChainBatch) -> u64 {
     let mut n = 0u64;
     let mut k = 0usize;
@@ -920,13 +942,18 @@ fn count_batch_retired(batch: &nv_win_core::gpu::display::flip_chain_model::Flip
     n
 }
 
-/// StopDevice teardown (PASSIVE, under `state_lock`): drain every
-/// staged flip exactly once as a cancellation (never `Flipped`),
-/// disarm the chain, drop the notifier snapshot, drain the ring by
-/// advancing the consumer index, and — only under the hw permit —
-/// clear the PDISP EN bit for the armed head. The caller must
-/// quiesce interrupts first (StopDevice contract: no ISR in flight),
-/// same discipline as `kmdod::vsync::stop` flushing its DPC.
+/// Settle every queued handoff entry as a discard (teardown). Notify-bearing
+/// entries leave the storm counter through `pop`.
+///
+/// IRQL: under `state_lock`, with the ISR quiesced by the caller's contract.
+fn discard_handoff(state: &VblankChainState) {
+    let _ = state.ring.discard_all();
+}
+
+/// StopDevice teardown (PASSIVE, under `state_lock`): drain every staged
+/// flip exactly once as a cancellation, disarm the chain, drop the notifier
+/// snapshot, discard the handoff, and (only under the hw permit) clear the
+/// PDISP EN bit for the armed head. The caller must quiesce interrupts first.
 ///
 /// IRQL: PASSIVE_LEVEL.
 pub fn stop_vblank(state: &mut VblankChainState, bar0: &mut MappedBar0, hw_permit: bool) {
@@ -938,7 +965,7 @@ pub fn stop_vblank(state: &mut VblankChainState, bar0: &mut MappedBar0, hw_permi
             }
         }
     }
-    let ts_ns = qpc_to_ns(state);
+    let ts_ns = now_ns(state);
     let mut retired_now = 0u64;
     if let Some(fc) = state.flip_chain.as_mut() {
         if let Ok(batch) = fc.drain(ts_ns, DrainReason::Stop) {
@@ -946,23 +973,23 @@ pub fn stop_vblank(state: &mut VblankChainState, bar0: &mut MappedBar0, hw_permi
         }
     }
     state.flip_retired.fetch_add(retired_now, Ordering::Relaxed);
-    state.chain.control_interrupt(InterruptKind::CrtcVsync, false);
+    state
+        .chain
+        .control_interrupt(InterruptKind::CrtcVsync, false);
     state.chain.disarm();
     state.notifier_valid = false;
-    let produced = state.ring_head.load(Ordering::Relaxed);
-    state.ring_tail.store(produced, Ordering::Release);
+    discard_handoff(state);
+    publish(state);
 }
 
-/// TDR reset (DISPATCH, under `state_lock`): drain every staged flip
-/// exactly once as a cancellation (never `Flipped`), disarm the
-/// chain, drop the snapshot, discard queued ring events. Restart
-/// re-enters via `restart_after_tdr` at RestartFromTimeout; the
-/// fence never goes backwards.
+/// TDR reset (DISPATCH, under `state_lock`): drain every staged flip exactly
+/// once as a cancellation, disarm the chain, drop the snapshot, discard the
+/// handoff. Restart re-enters via `restart_after_tdr`; the fence never goes
+/// backwards.
 ///
 /// IRQL: DISPATCH_LEVEL under `state_lock`.
-///
 pub fn tdr_reset(state: &mut VblankChainState) {
-    let ts_ns = qpc_to_ns(state);
+    let ts_ns = now_ns(state);
     let mut retired_now = 0u64;
     if let Some(fc) = state.flip_chain.as_mut() {
         if let Ok(batch) = fc.drain(ts_ns, DrainReason::TdrReset) {
@@ -972,16 +999,15 @@ pub fn tdr_reset(state: &mut VblankChainState) {
     state.flip_retired.fetch_add(retired_now, Ordering::Relaxed);
     state.chain.disarm();
     state.notifier_valid = false;
-    let produced = state.ring_head.load(Ordering::Relaxed);
-    state.ring_tail.store(produced, Ordering::Release);
+    discard_handoff(state);
+    publish(state);
 }
 
-/// Restart after TDR (RestartFromTimeout seat): reopen flip submits
-/// with continuing token ids (flip-chain `restart_after_tdr`).
+/// Restart after TDR (RestartFromTimeout seat): reopen flip submits with
+/// continuing token ids (flip-chain `restart_after_tdr`).
 ///
-/// IRQL: DISPATCH_LEVEL under `state_lock`. Returns 0 ok, 1 = no
-/// flip chain, 2 = wrong state.
-///
+/// IRQL: DISPATCH_LEVEL under `state_lock`. Returns 0 ok, 1 = no flip
+/// chain, 2 = wrong state.
 pub fn restart_after_tdr(state: &mut VblankChainState) -> u64 {
     match state.flip_chain.as_mut() {
         Some(fc) => match fc.restart_after_tdr() {
@@ -992,13 +1018,10 @@ pub fn restart_after_tdr(state: &mut VblankChainState) -> u64 {
     }
 }
 
-/// Mode-change flush (modeset seat passthrough): staged flips become
-/// superseded (emitted at the next accepted event), submissions
-/// refused until `confirm_mode_change`.
+/// Mode-change flush (modeset seat passthrough).
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
-///
 pub fn flush_for_mode_change(state: &mut VblankChainState, timing: FlipTiming) -> u64 {
     match state.flip_chain.as_mut() {
         Some(fc) => match fc.flush_for_mode_change(timing) {
@@ -1013,7 +1036,6 @@ pub fn flush_for_mode_change(state: &mut VblankChainState, timing: FlipTiming) -
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
-///
 pub fn confirm_mode_change(state: &mut VblankChainState) -> u64 {
     match state.flip_chain.as_mut() {
         Some(fc) => match fc.confirm_mode_change() {

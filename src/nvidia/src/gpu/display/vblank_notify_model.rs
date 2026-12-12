@@ -145,6 +145,27 @@ pub enum ChainError {
     Present(PresentError),
 }
 
+/// Read-only copy of every input the proven gate consults (G6-11 ISR
+/// contract). The owned chain publishes one of these under the driver
+/// lock; the lock-free ISR admission (`isr_handoff_model::isr_admit`)
+/// decides on the copy and never touches the chain.
+///
+/// `expected_address == 0` means nothing is latched (fail closed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProofSnapshot {
+    /// Armed head (the only head whose retraces can be proven).
+    pub armed_head: Option<u8>,
+    /// Whether the armed head is observed running.
+    pub head_running: bool,
+    /// Whether CRTC_VSYNC notification is enabled (presenter gate).
+    pub vsync_enabled: bool,
+    /// Address the next proven retrace must latch (pending head or
+    /// programmed address, as `expected_latch_address`).
+    pub expected_address: u64,
+    /// The completion notifier decodes `Finished`.
+    pub notifier_finished: bool,
+}
+
 /// The chain: source gate in front of a `Presenter`.
 #[derive(Clone, Copy, Debug)]
 pub struct VblankNotifyChain {
@@ -218,6 +239,40 @@ impl VblankNotifyChain {
 
     pub fn source(&self) -> VblankSource {
         self.source
+    }
+
+    /// Whether CRTC_VSYNC notification is currently enabled (read-only).
+    pub fn vsync_enabled(&self) -> bool {
+        self.presenter.vsync_enabled
+    }
+
+    /// Address the next proven retrace must latch (read-only).
+    pub fn expected_address(&self) -> u64 {
+        self.expected_latch_address()
+    }
+
+    /// Read-only copy of every proven-gate input (see [`ProofSnapshot`]).
+    /// `class` and `words` are the current completion-notifier snapshot.
+    pub fn proof_snapshot(&self, class: NotifierClass, words: &[u32]) -> ProofSnapshot {
+        let armed_head = match self.source {
+            VblankSource::HardwareHead { head } => Some(head),
+            VblankSource::None => None,
+        };
+        let head_running = match armed_head {
+            Some(h) => self.head_running(h),
+            None => false,
+        };
+        let notifier_finished = matches!(
+            decode_notifier(class, words),
+            Ok(state) if state.status == NotifierStatus::Finished
+        );
+        ProofSnapshot {
+            armed_head,
+            head_running,
+            vsync_enabled: self.presenter.vsync_enabled,
+            expected_address: self.expected_latch_address(),
+            notifier_finished,
+        }
     }
 
     /// Record the head's running state from the latched CORE state

@@ -14,7 +14,7 @@ mandatory DDIs returning stub statuses, and stub handlers returning
 SUCCESS without signalling completion. Per-handler worst-case wall
 time sums bounded waits; ranked culprits drive the DWM-hang hunt.
 
-Totals: 116 handlers, 16 findings (16 baselined, 0 new, 0 stale baseline entries): infinite_wait=1, large_delay=2, stub_success_no_signal=9, unbounded_loop=4.
+Totals: 118 handlers, 16 findings (16 baselined, 0 new, 0 stale baseline entries): infinite_wait=1, large_delay=2, stub_success_no_signal=9, unbounded_loop=4.
 
 ## Ranked culprits (per-handler worst case)
 
