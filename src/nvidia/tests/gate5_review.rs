@@ -31,6 +31,8 @@ use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
 /// Static sources scanned by the source-level checks (offline, read-only).
 const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/ampere.rs");
 const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
+const VBLANK_RS: &str = include_str!("../../../kernel-wddm/src/vblank_chain.rs");
+const FLIP_CHAIN_RS: &str = include_str!("../src/gpu/display/flip_chain_model.rs");
 
 /// `NVC67D_DMA_METHOD_COUNT 27:18` / `NVC67D_DMA_METHOD_OFFSET 13:2`
 /// (clc67d.h:64-65): byte offset of an incrementing method header.
@@ -470,6 +472,36 @@ fn k5_gate6_mapping_and_deny_default_pinned() {
         evaluate_gate6(&stale_epoch),
         GateDecision::Deny(DenyReason::OutOfOrder)
     );
+}
+
+/// PE stack bound: frame-critical vblank/drain constructors and steps
+/// must stay outlined so by-value batch/state temps cannot re-enter
+/// caller frames (Windows PE gate caught 2488 B DriverEntry-attributed
+/// frames on the pre-fix build). Authoritative check remains the
+/// Windows PE gate; Linux asm guard: tools/check_driverentry_frames.py.
+#[test]
+fn frame_critical_vblank_fns_stay_outlined() {
+    for needle in [
+        "#[inline(never)]\n    pub unsafe fn init_in_place",
+        "#[inline(never)]\n    unsafe fn init_chain_field",
+        "#[inline(never)]\n    unsafe fn init_flip_field",
+        "#[inline(never)]\n    unsafe fn init_batch_scratch_field",
+        "#[inline(never)]\npub fn isr_claim_and_notify(",
+        "#[inline(never)]\npub fn drain_to_notify(",
+        "#[inline(never)]\nfn drain_one(",
+        "#[inline(never)]\nfn feed_flip_chain(",
+        "#[inline(never)]\nfn drain_flip_count(",
+        "#[inline(never)]\npub fn stop_vblank(",
+        "#[inline(never)]\npub fn tdr_reset(",
+    ] {
+        assert!(VBLANK_RS.contains(needle), "missing outline pin: {needle}");
+    }
+    for needle in ["pub fn on_hardware_vblank_into(", "pub fn drain_into("] {
+        assert!(
+            FLIP_CHAIN_RS.contains(needle),
+            "missing into-variant: {needle}"
+        );
+    }
 }
 
 /// D3. The gate-4a slot is deny-by-default, yet `run_gate_ladder` only records
