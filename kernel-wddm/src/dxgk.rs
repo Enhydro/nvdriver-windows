@@ -7840,8 +7840,8 @@ unsafe extern "system" fn dxgk_ddi_display_detect_control(
         nv_win_core::gpu::display::child_model::HpdAwareness::Interruptible
     };
     let verdict = nv_win_core::gpu::display::child_model::display_detect_verdict(word, awareness);
-    let refused = verdict
-        == nv_win_core::gpu::display::child_model::DisplayDetectVerdict::InvalidParameter;
+    let refused =
+        verdict == nv_win_core::gpu::display::child_model::DisplayDetectVerdict::InvalidParameter;
     let ty = (word >> 24) & 0xf;
     let is_poll = ty == nv_win_core::gpu::display::child_model::DISPLAYDETECTCONTROL_POLLONE
         || ty == nv_win_core::gpu::display::child_model::DISPLAYDETECTCONTROL_POLLALL;
