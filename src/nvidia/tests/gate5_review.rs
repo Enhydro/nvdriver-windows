@@ -1828,6 +1828,10 @@ fn stageb_s2_skeleton_pinned() {
         stepsn.contains("step3_ctxdma_bind("),
         "step3 impl must call core step3_ctxdma_bind"
     );
+    assert!(
+        stepsn.contains("clear_gmmu_map("),
+        "arena zeroing must walk plan leaves via core clear_gmmu_map (P2)"
+    );
     for forbidden in [
         "register_buffer(",
         "note_buffer_resident(",
@@ -2022,12 +2026,12 @@ fn stageb_s2_skeleton_pinned() {
         "undo must execute FreeCtxdma actions via the capability (Q5)"
     );
     assert!(
-        undon.contains("ampere_s2_zero_arena("),
-        "undo must execute UnmapGmmu actions via arena zeroing (Q5)"
+        undon.contains("ampere_s2_clear_arena("),
+        "undo must execute UnmapGmmu actions via plan-scoped clearing (Q5)"
     );
     assert!(
-        undon.contains("ampere_s2_zero_arena(plan)"),
-        "undo must zero only the failed slot's plan range, never the whole shared arena (P2)"
+        !undon.contains("zero_arena"),
+        "undo must never zero the whole shared arena (P2)"
     );
     assert!(
         AMPERE_RS.contains("pub caller_reserves:"),
