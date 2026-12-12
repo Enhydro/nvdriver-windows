@@ -2,6 +2,12 @@
 
 Running engineering log for `nvdriver-windows` (latest status at the top). Update this file before any live VFIO Windows VM or bare-metal hardware bring-up run so exact commit SHAs, test environments, and artifact digests are persisted on disk before any potential bugcheck.
 
+## 0a203. WINDOWS GATE (composite rebased stack + GLM C4 re-port, speculative) — attempt entry (2026-12-12)
+
+- **Tree `[A]`:** tip on `wt/kmd-s3adopt2` = gated `b206625a` tree + P2 correction (`1a166b00` clear_gmmu_map leaf walk + `4b051737` fmt) + KMD-2 multi-slot test (`38cd8082`) + docs records (`e92c2e06`/`de2d1ec4`/`4b24388d` M1/L1/L2) + GLM C4 re-port cherry-picks (`ca212635`/`29d47a79`/`bd426f62`/`a4b1c955`/`c6409359`, tree-identical to verified GLM tip `4a79a04c` before pointer) + MODE_CHANGE pointer (`2ca1916a`). Pre-gate: parity-seat 6/6, gate5 34/34, freshness 0 stale, docs index orphans=0. Prior package `a264efec…` (b206625a) preserved host-side before this run's wipe.
+- **Scope/claims:** Windows `validate_all` + PE hygiene at this exact tip `[V]` only; package stays on debugger, NOT deployed; stack lands only complete after reviews + ACK-LAND. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt.
+- **Result:** PENDING at entry (amended after attempt).
+
 ## 0a202. WINDOWS GATE (S3 adoption rebased + KMD-2 glue + KMD-3, speculative) — attempt entry (2026-12-12)
 
 - **Tree `[A]`:** tip on `wt/kmd-s3adopt2` rebased onto landed main `70a22247` (duplicate reserve picks dropped; C4 AGENTS pointer retained). Includes Reviewer-3 fix-now (F-A2/A3/A5/A6/A10/A11 + R1/R3), G5-2 receipt classification (core), KMD-2 steps2-3 core + kernel glue (SessionStepIo capability fail-closed, executor threading, undo walker, slot steps state), KMD-3 F-A7 mode-change flush/confirm + L1/L3 residuals, G5-7 P2/P3 pin closure. Pre-gate: parity 704 OK, freshness 20/20 (0 stale), unsafe 1182/1182 covered, panic index=0, blocking new=0 (regen commit). Prior package `44bc7d68…` (b45fdc4e) preserved host-side before this run's wipe.
