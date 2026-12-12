@@ -94,7 +94,7 @@ Status: **PASS** `[V]` — models=57 wired=2 partial=22 unwired=33
 - dp_link_model: PARTIAL coverage=3% call_sites=3
 - edid: PARTIAL coverage=8% call_sites=2
 - evo_gate_model: WIRED coverage=50% call_sites=14
-- evo_notifier: PARTIAL coverage=44% call_sites=7
+- evo_notifier: PARTIAL coverage=44% call_sites=14
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=18% call_sites=3
 - flip_chain_model: PARTIAL coverage=18% call_sites=24

@@ -22,9 +22,9 @@ Totals: 8 sites, 0 violations (0 baselined, 0 new, 0 stale baseline entries). bu
 | `kernel-wddm/src/dxgk.rs:1890` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
 | `kernel-wddm/src/dxgk.rs:1914` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
 | `kernel-wddm/src/dxgk.rs:2186` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
-| `kernel-wddm/src/dxgk.rs:4275` | `dxgk_ddi_query_adapter_info` | dbgprint | DbgPrintEx | yes | poll-counter | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:4279` | `dxgk_ddi_query_adapter_info` | dbgprint | DbgPrintEx | yes | poll-counter | - | passive_ok |
 | `kernel-wddm/src/lib.rs:39` | `kernel_panic` | bugcheck_panic_handler | NVWIN_PANIC_BUGCHECK | no | - | - | by_design_panic_handler |
-| `kernel-wddm/src/nt.rs:438` | `KeBugCheckEx` | bugcheck_declaration | KeBugCheckEx | no | - | - | declaration_only |
+| `kernel-wddm/src/nt.rs:439` | `KeBugCheckEx` | bugcheck_declaration | KeBugCheckEx | no | - | - | declaration_only |
 
 ## Violations
 
