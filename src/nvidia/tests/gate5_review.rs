@@ -351,7 +351,10 @@ fn d9_hw_gate_denies_before_selector_mutations() {
     assert!(denied_return < gated_calls);
     assert!(AMPERE_RS.contains("opt_in_present: false"));
     assert!(AMPERE_RS.contains("evaluate_gate(&GateInputs"));
-    assert!(AMPERE_RS.contains("evaluate_gate5(&Gate5Inputs"));
+    // K5: single-predicate delegation — the G5 permit now decides via
+    // PresentGate::consult_gate6 (owned state), not a second kernel-side
+    // evaluate_gate5 construction.
+    assert!(AMPERE_RS.contains("consult_gate6("));
 }
 
 /// X6. Gate 4 remains the legacy selector; future G5 uses its own exact-token
@@ -403,7 +406,8 @@ fn z1_gate5_permit_uses_independent_stage_progress() {
         }),
         GateDecision::Allow
     );
-    assert!(AMPERE_RS.contains("evaluate_gate5(&Gate5Inputs"));
+    // K5: kernel permit delegates to the single gate-6 predicate.
+    assert!(AMPERE_RS.contains("consult_gate6("));
     assert!(!AMPERE_RS.contains("decision: hw_gate_decision(requested_gate)"));
 }
 
