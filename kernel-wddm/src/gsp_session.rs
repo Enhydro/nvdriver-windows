@@ -44,6 +44,7 @@ use nv_win_core::gpu::{MmioAccess, ProbedIdentity};
 use nv_win_core::rmapi::{dispatch_escape_with_gsp, RmServer};
 
 mod ampere;
+mod ampere_s2_steps;
 pub use ampere::AmpereBootError;
 
 /// Per-queue shared memory size (`256 KiB` = 1 header page + 63 ring pages of 4 KiB).
@@ -159,6 +160,8 @@ enum Msg620 {
 pub struct S2SlotState {
     pub handle: nv_win_core::gpu::vram_vaspace_model::AllocationHandle,
     pub alloc: nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc,
+    /// Steps 2-3 state (core S2SlotSteps; None until step 2 marks).
+    pub steps: Option<nv_win_core::gpu::display::scanout_register_model::S2SlotSteps>,
 }
 
 /// NonPagedPool-allocated coherent DMA state for an active live `GB202` GSP-RM session.
@@ -208,6 +211,14 @@ pub struct GspRuntimeSession {
     pub s2_caller_specs: [(nv_win_core::gpu::vram_vaspace_model::ReserveKind, u64, u64); 4],
     pub s2_caller_count: usize,
     pub s2_caller_live: bool,
+    /// Retained window channel RM handle (set at Evo window
+    /// alloc; 0 = unknown: S2 step 3 refuses via capability).
+    pub window_channel: u32,
+    /// S2 step-2 page-table arena DMA (lazy; None = step 2 refuses).
+    pub s2_arena_dma: Option<DmaAllocation>,
+    /// Builder write scratch for step-2 arena builds (bounded;
+    /// insufficient scratch refuses fail-closed in core).
+    pub s2_scratch: [nv_win_core::gpu::gmmu_ga10x::EntryWrite; 1024],
     pub internal_subdevice: u32,
     pub shm_dma: Option<DmaAllocation>,
     pub rmargs_dma: Option<DmaAllocation>,
@@ -865,6 +876,10 @@ impl GspRuntimeSession {
         ); 4];
         self.s2_caller_count = 0;
         self.s2_caller_live = false;
+        self.window_channel = 0;
+        if let Some(mut d) = self.s2_arena_dma.take() {
+            d.free();
+        }
         self.cmdq_write_ptr = 0;
         self.msgq_read_ptr = 0;
         self.release_ucodes_dma();

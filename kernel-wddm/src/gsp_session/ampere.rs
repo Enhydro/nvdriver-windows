@@ -2437,6 +2437,7 @@ impl GspRuntimeSession {
             return;
         }
         let win = self.ampere_evo_window_alloc(bar0, client, ic, isub, win_mask);
+        self.window_channel = win.unwrap_or(0);
         // SAFETY: called at Evo gate milestones; flushes the initialized klog ring to the Evo dump file
         unsafe { klog::flush_to_evo_file() };
         // A kick (NopKick/LegacyBareUpdate actions) changes display
@@ -3191,6 +3192,7 @@ impl GspRuntimeSession {
         &mut self,
         gate: &PresentGate,
         state: &mut crate::vblank_chain::VblankChainState,
+        cap: &mut dyn nv_win_core::gpu::display::scanout_register_model::S2StepIo,
         request: &S2RegisterRequest,
     ) -> u64 {
         if gate.consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)
@@ -3202,24 +3204,24 @@ impl GspRuntimeSession {
         if code != 0 {
             return code;
         }
-        let code = self.ampere_s2_step2_gmmu_map(request);
+        let code = self.ampere_s2_step2_gmmu_map(cap, request);
         if code != 0 {
-            self.ampere_s2_step1_undo(state, request.slot);
+            self.ampere_s2_step1_undo(cap, state, request.slot);
             return code;
         }
-        let code = self.ampere_s2_step3_ctxdma_bind(request);
+        let code = self.ampere_s2_step3_ctxdma_bind(cap, request);
         if code != 0 {
-            self.ampere_s2_step1_undo(state, request.slot);
+            self.ampere_s2_step1_undo(cap, state, request.slot);
             return code;
         }
         let code = self.ampere_s2_step4_plan_shell(request);
         if code != 0 {
-            self.ampere_s2_step1_undo(state, request.slot);
+            self.ampere_s2_step1_undo(cap, state, request.slot);
             return code;
         }
         let code = self.ampere_s2_step5_resident_shell(state, request);
         if code != 0 {
-            self.ampere_s2_step1_undo(state, request.slot);
+            self.ampere_s2_step1_undo(cap, state, request.slot);
         }
         code
     }
@@ -3321,14 +3323,20 @@ impl GspRuntimeSession {
             let _ = planner.free(handle);
             return 2;
         };
-        self.s2_slots[request.slot] = Some(S2SlotState { handle, alloc });
+        self.s2_slots[request.slot] = Some(S2SlotState {
+            handle,
+            alloc,
+            steps: None,
+        });
         0
     }
 
     /// Session-detected scanout arch for `ScanoutAlloc::bind`:
     /// GA10x sessions bind Ampere, Blackwell1/2 sessions bind
     /// Blackwell; every other family is unsupported fail-closed.
-    fn ampere_s2_scanout_arch(&self) -> Option<nv_win_core::gpu::vram_vaspace_model::ScanoutArch> {
+    pub(crate) fn ampere_s2_scanout_arch(
+        &self,
+    ) -> Option<nv_win_core::gpu::vram_vaspace_model::ScanoutArch> {
         match self.arch_family {
             ArchFamily::Ampere => Some(nv_win_core::gpu::vram_vaspace_model::ScanoutArch::Ampere),
             ArchFamily::Blackwell1 | ArchFamily::Blackwell2 => {
@@ -3412,16 +3420,32 @@ impl GspRuntimeSession {
     /// downstream failure and count the unwind. Never evicts.
     fn ampere_s2_step1_undo(
         &mut self,
+        cap: &mut dyn nv_win_core::gpu::display::scanout_register_model::S2StepIo,
         state: &mut crate::vblank_chain::VblankChainState,
         slot: usize,
     ) {
+        use nv_win_core::gpu::display::scanout_register_model::UnwindAction;
         if slot < self.s2_slots.len() {
-            if let Some(taken) = self.s2_slots[slot].take() {
+            if let Some(mut taken) = self.s2_slots[slot].take() {
                 // Truthful counter (P3): count the unwind only
-                // when the slot free actually succeeded. Session
-                // caller reserves persist (F-A10) — only the
-                // slot tile frees here.
+                // when every unwind action succeeded. Session
+                // caller reserves persist (F-A10); steps 2-3
+                // state unwinds in exact reverse (Q5).
                 let mut ok = true;
+                if let Some(steps) = taken.steps.as_mut() {
+                    loop {
+                        match steps.unwind_next() {
+                            Some(UnwindAction::FreeCtxdma(h)) => {
+                                ok &= cap.free_ctxdma(h).is_ok();
+                            }
+                            Some(UnwindAction::UnmapGmmu(_plan)) => {
+                                ok &= self.ampere_s2_zero_arena();
+                            }
+                            Some(UnwindAction::UndoStep1) => {}
+                            None => break,
+                        }
+                    }
+                }
                 if let Some(planner) = self.s2_planner.as_mut() {
                     ok &= planner.free(taken.handle).is_ok();
                 } else {
@@ -3434,14 +3458,24 @@ impl GspRuntimeSession {
         }
     }
 
-    /// Step 2 (GMMU map): deny-stubbed until its approved stage.
-    fn ampere_s2_step2_gmmu_map(&mut self, _request: &S2RegisterRequest) -> u64 {
-        2
+    /// Step 2 (GMMU map): delegate to ampere_s2_steps impl
+    /// (core plan + capability; fail-closed today).
+    fn ampere_s2_step2_gmmu_map(
+        &mut self,
+        cap: &mut dyn nv_win_core::gpu::display::scanout_register_model::S2StepIo,
+        request: &S2RegisterRequest,
+    ) -> u64 {
+        self.ampere_s2_step2_impl(cap, request)
     }
 
-    /// Step 3 (ctxdma bind): deny-stubbed until its approved stage.
-    fn ampere_s2_step3_ctxdma_bind(&mut self, _request: &S2RegisterRequest) -> u64 {
-        2
+    /// Step 3 (ctxdma bind): delegate to ampere_s2_steps impl
+    /// (core plan + capability; fail-closed today).
+    fn ampere_s2_step3_ctxdma_bind(
+        &mut self,
+        cap: &mut dyn nv_win_core::gpu::display::scanout_register_model::S2StepIo,
+        request: &S2RegisterRequest,
+    ) -> u64 {
+        self.ampere_s2_step3_impl(cap, request)
     }
 
     /// Step 4 shell (non-mutating): core-side backing validation.
