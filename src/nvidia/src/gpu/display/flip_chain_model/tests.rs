@@ -955,13 +955,12 @@ fn refused_into_resets_stale_scratch_and_matches_corpus() {
     let wrapper = a.note_program_refused(a1, 100).unwrap();
     let mut b = chain3();
     let b1 = submit_raw(&mut b, 0, VA0, SyncMode::VsyncLocked);
-    let mut scratch = FlipChainBatch::empty();
     // Fill scratch with a 3-op batch from an unrelated chain.
     let mut fill = chain3();
     let f1 = submit_raw(&mut fill, 0, VA0, SyncMode::VsyncLocked);
     fill.note_program_accepted(f1).unwrap();
-    let f2 = submit_raw(&mut fill, 1, VA1, SyncMode::VsyncLocked);
-    scratch = fill.on_hardware_vblank(hw(50, true)).unwrap();
+    let _f2 = submit_raw(&mut fill, 1, VA1, SyncMode::VsyncLocked);
+    let mut scratch = fill.on_hardware_vblank(hw(50, true)).unwrap();
     assert!(scratch.len > 1);
     b.note_program_refused_into(b1, 100, &mut scratch).unwrap();
     assert_eq!(wrapper, scratch);
