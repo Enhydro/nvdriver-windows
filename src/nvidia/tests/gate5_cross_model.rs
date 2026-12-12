@@ -497,7 +497,7 @@ fn x6_operator_gate_numbers_do_not_alias_across_models() {
     assert!(AMPERE_RS.contains("Gate5Selector::RmOnly"));
     assert!(AMPERE_RS.contains("Gate5Selector::FullModeset"));
     assert!(AMPERE_RS.contains("struct G5MutationPermit"));
-    assert!(AMPERE_RS.contains("fn gate5_deny_dispatch()"));
+    assert!(AMPERE_RS.contains("fn gate5_deny_dispatch("));
     assert!(!AMPERE_RS.contains("ampere_gate5_dispatch"));
 }
 
