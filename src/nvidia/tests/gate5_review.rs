@@ -884,6 +884,11 @@ fn modechange_flush_seat_pinned() {
         body.contains("should_flush(&inputs)") && body.contains("should_confirm(&inputs,&outcome)"),
         "seat must execute the core mode-change decision table"
     );
+    assert_eq!(
+        body.matches("note_mode_change_failure(").count(),
+        3,
+        "flush-fail, no-timing flush-skip and confirm-fail must each count (L3)"
+    );
     let whole = normalized_code(DXGK_RS);
     assert_eq!(
         whole.matches("flush_for_mode_change(").count(),

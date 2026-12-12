@@ -228,6 +228,13 @@ fn sequence_flush_gates_then_confirm_reopens() {
     assert!(should_flush(&inputs));
     let flushed = c.flush_for_mode_change(c.timing(), 100).unwrap();
     assert_eq!(flushed.len, 1);
+    match flushed.get(0) {
+        Some(crate::gpu::display::flip_chain_model::FlipChainOutcome::Complete(done)) => {
+            assert_eq!(done.token, old);
+            assert_eq!(done.kind, CompletionKind::Superseded);
+        }
+        other => panic!("flush must complete the old token Superseded, got {other:?}"),
+    }
     assert!(c.mode_change_pending());
     assert_eq!(
         c.submit_with_head(FlipSubmit {
