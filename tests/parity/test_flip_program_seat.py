@@ -77,9 +77,42 @@ class FlipProgramSeatTests(unittest.TestCase):
                 and "{" not in stmt
                 and "}" not in stmt
                 and "!" not in stmt
-                and not re.search(r"\breturn\b", stmt),
+                and "||" not in stmt
+                and "&&" not in stmt
+                and not re.search(r"\breturn\b", stmt)
+                # Shadow-let rejection (A re-port mutant class): a
+                # pre-consult binding may not reuse a parameter name
+                # (gate/state/token/...); shadowing the consulted
+                # gate or token would defeat the dominance shape.
+                and not re.search(
+                    r"let\s+(?:mut\s+)?(gate|_state|state|token|_buffer|buffer|address|_segment|segment|pitch_bytes|format|binding)\s*=",
+                    stmt,
+                ),
                 f"non-allowlisted statement before consult_gate6: {stmt!r}",
             )
+        # Deny-condition shape (A re-port `|| true` mutant class):
+        # the consult must appear in the exact deny comparison
+        # `!= GateDecision::Allow {` -- a tampered condition such as
+        # `!= GateDecision::Allow || true {` REDs here even though
+        # the bare consult needle still matches.
+        self.assertRegex(
+            normalized,
+            r"consult_gate6\(Gate6Stage::FlipChain\)\s*!=\s*GateDecision::Allow\s*\{",
+        )
+        # GLM encode-order needles on the truncated normalized body
+        # (Helper-5 resolution): encode calls sit after the consult
+        # AND after the deny return; fn tail verdict stays
+        # SEAT_NOT_WIRED with no SEAT_OK return anywhere (Own2/Own3).
+        # Known textual limit: this pins call-site order, not
+        # dataflow -- the enabling commit must keep encode strictly
+        # inside the Some(binding) arm (pin comments + C4 KNOWN
+        # LIMITS; aliasing beyond needle reach is accepted).
+        deny_return = normalized.index("return SEAT_DENIED_BY_GATE")
+        for needle in ("program_flip_request(", "build_window_flip_stream("):
+            self.assertLess(consult, normalized.index(needle), needle)
+            self.assertLess(deny_return, normalized.index(needle), needle)
+        self.assertNotIn("return SEAT_OK", normalized)
+        self.assertTrue(normalized.rstrip().endswith("SEAT_NOT_WIRED"))
 
     def test_module_has_no_write_capable_calls(self) -> None:
         for needle in (
@@ -90,9 +123,12 @@ class FlipProgramSeatTests(unittest.TestCase):
             "ptr::write",
             "submit_interlocked_pair(",
             "publish_interlocked_pair(",
-            "build_window_flip_stream(",
         ):
             self.assertNotIn(needle, self.module, needle)
+        # Enabling prep (merged logics): pure encode is wired below
+        # the consult, verdict stays NOT_WIRED (no push/ack yet).
+        self.assertIn("program_flip_request(", self.module)
+        self.assertIn("build_window_flip_stream(", self.module)
 
     def test_readiness_setter_has_zero_true_callers(self) -> None:
         # Sole-writer discipline (Hardening Minor): zero literal
