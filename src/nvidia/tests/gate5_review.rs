@@ -30,6 +30,8 @@ use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
 
 /// Static sources scanned by the source-level checks (offline, read-only).
 const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/ampere.rs");
+const PRESENT_GATE_RS: &str =
+    include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
 
 /// `NVC67D_DMA_METHOD_COUNT 27:18` / `NVC67D_DMA_METHOD_OFFSET 13:2`
 /// (clc67d.h:64-65): byte offset of an incrementing method header.
@@ -422,10 +424,19 @@ fn k5_gate6_mapping_and_deny_default_pinned() {
     assert_eq!(Gate6Stage::FlipChain.code(), 2);
     assert_eq!(Gate6Stage::CursorGammaModeset.code(), 3);
     assert_eq!(Gate6Stage::Lifecycle.code(), 4);
-    // Kernel mapping needles (RmOnly -> 6a, FullModeset -> 6b).
-    assert!(AMPERE_RS.contains("Gate6Stage::StaticScanout"));
-    assert!(AMPERE_RS.contains("Gate6Stage::FlipChain"));
-    assert!(AMPERE_RS.contains("consult_gate6("));
+    // Kernel mapping pins (K5, G5-7 mutation-verified): exact arm text —
+    // swapping the two arms must fail this test.
+    assert!(AMPERE_RS.contains("Gate5Selector::RmOnly => Gate6Stage::StaticScanout"));
+    assert!(AMPERE_RS.contains("Gate5Selector::FullModeset => Gate6Stage::FlipChain"));
+    // Deny-default construction pin: consult_gate6's own body must keep
+    // opt_in_present: false (flipping it to true must fail here).
+    let start = PRESENT_GATE_RS.find("pub fn consult_gate6").unwrap();
+    let rest = &PRESENT_GATE_RS[start..];
+    let end = rest.find("\n    pub fn").unwrap_or(rest.len());
+    let consult_body = &rest[..end];
+    assert!(consult_body.contains("evaluate_gate6(&Gate6Inputs"));
+    assert!(consult_body.contains("opt_in_present: false"));
+    assert!(!consult_body.contains("opt_in_present: true"));
 
     let base = Gate6Inputs {
         opt_in_present: false,
