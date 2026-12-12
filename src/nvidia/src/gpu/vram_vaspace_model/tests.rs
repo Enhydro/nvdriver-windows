@@ -1416,3 +1416,322 @@ fn reservation_exact_segment_edges_emit_no_zero_size_tiles() {
     assert_eq!(segment.region_count(), 1);
     assert_eq!(segment.free_bytes(), size);
 }
+
+// ---------------------------------------------------------------------------
+// Atomic caller reserve sets (S2 step-1 core seam) tests [V]
+// ---------------------------------------------------------------------------
+
+fn reserve_set_memory() -> PhysicalMemory {
+    PhysicalMemory::new(0x1_0000_0000, 64u64 << 20, 16u64 << 20, 0, 0).unwrap()
+}
+
+fn assert_set_rejected(entries: &[ReserveSpec], expected: ReserveSetError) {
+    let mut memory = reserve_set_memory();
+    let pristine = reserve_set_memory();
+    let err = apply_reserve_set(&mut memory, entries).unwrap_err();
+    assert_eq!(err, expected);
+    assert_eq!(&memory, &pristine, "failed set must be byte-identical");
+}
+
+#[test]
+fn reserve_set_success_splits_straddle_and_releases() {
+    // [V] Two entries: one straddles visible/invisible (splits into two
+    // handles), one lands wholly invisible; release restores both
+    // segments to their entry state.
+    let base = 0x1_0000_0000;
+    let mut memory = reserve_set_memory();
+    let entries = [
+        (ReserveKind::InstVram, base + (8 << 20), 12 << 20),
+        (ReserveKind::Vga, base + (40 << 20), 4 << 20),
+    ];
+    let set = apply_reserve_set(&mut memory, &entries).unwrap();
+    assert_eq!(set.count(), 3);
+    assert_eq!(set.get(0).unwrap().kind, PhysicalSegmentKind::VramVisible);
+    assert_eq!(set.get(0).unwrap().base, base + (8 << 20));
+    assert_eq!(set.get(0).unwrap().size, 8 << 20);
+    assert_eq!(set.get(1).unwrap().kind, PhysicalSegmentKind::VramInvisible);
+    assert_eq!(set.get(1).unwrap().base, base + (16 << 20));
+    assert_eq!(set.get(1).unwrap().size, 4 << 20);
+    assert_eq!(set.get(2).unwrap().kind, PhysicalSegmentKind::VramInvisible);
+    assert_eq!(set.get(2).unwrap().base, base + (40 << 20));
+    assert_eq!(set.get(2).unwrap().size, 4 << 20);
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramVisible)
+            .unwrap()
+            .reserved_bytes(),
+        8 << 20
+    );
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramInvisible)
+            .unwrap()
+            .reserved_bytes(),
+        8 << 20
+    );
+    assert_reservation_accounting(memory.segment(PhysicalSegmentKind::VramVisible).unwrap());
+    assert_reservation_accounting(memory.segment(PhysicalSegmentKind::VramInvisible).unwrap());
+
+    release_reserve_set(&mut memory, &set).unwrap();
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramVisible)
+            .unwrap()
+            .free_bytes(),
+        16 << 20
+    );
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramInvisible)
+            .unwrap()
+            .free_bytes(),
+        48 << 20
+    );
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramVisible)
+            .unwrap()
+            .reservation_count(),
+        0
+    );
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramInvisible)
+            .unwrap()
+            .reservation_count(),
+        0
+    );
+    // A second release is stale and reported, without panic.
+    assert!(release_reserve_set(&mut memory, &set).is_err());
+}
+
+#[test]
+fn reserve_set_rejects_invalid_entries_before_mutation() {
+    // [V] Zero, misalignment, overflow, out-of-range, duplicate and
+    // overlap all fail closed; the planner equals its pristine twin.
+    let base = 0x1_0000_0000;
+    assert_set_rejected(
+        &[(ReserveKind::Other, base + 0x1000, 0)],
+        ReserveSetError::Alloc(AllocError::InvalidSize),
+    );
+    assert_set_rejected(
+        &[(ReserveKind::Other, base + 1, 0x1000)],
+        ReserveSetError::Alloc(AllocError::InvalidAlignment),
+    );
+    assert_set_rejected(
+        &[(ReserveKind::Other, base + 0x1000, 0x1001)],
+        ReserveSetError::Alloc(AllocError::InvalidAlignment),
+    );
+    assert_set_rejected(
+        &[(ReserveKind::Other, base + (64 << 20), 0x1000)],
+        ReserveSetError::Alloc(AllocError::OutOfRange),
+    );
+    assert_set_rejected(
+        &[(ReserveKind::Other, u64::MAX - 0xfff, 0x2000)],
+        ReserveSetError::Alloc(AllocError::Overflow),
+    );
+    assert_set_rejected(
+        &[
+            (ReserveKind::InstVram, base + 0x10000, 0x10000),
+            (ReserveKind::Vga, base + 0x10000, 0x10000),
+        ],
+        ReserveSetError::Duplicate,
+    );
+    assert_set_rejected(
+        &[
+            (ReserveKind::InstVram, base + 0x10000, 0x20000),
+            (ReserveKind::Vga, base + 0x20000, 0x10000),
+        ],
+        ReserveSetError::Overlap,
+    );
+    let mut too_many = [(ReserveKind::Other, 0u64, 0u64); MAX_RESERVE_SET_ENTRIES + 1];
+    let mut i = 0usize;
+    while i < too_many.len() {
+        too_many[i] = (ReserveKind::Other, base + (i as u64) * 0x10_0000, 0x1000);
+        i += 1;
+    }
+    assert_set_rejected(&too_many, ReserveSetError::TooManyEntries);
+}
+
+#[test]
+fn reserve_set_rollback_at_every_failure_point_is_byte_identical() {
+    // [V] Valid entries before a poisoned entry at every position,
+    // including a split first half followed by an overlapping second
+    // half, all restore the exact entry state (including id counters).
+    let base = 0x1_0000_0000;
+    let valid = [
+        (ReserveKind::InstVram, base + 0x10000, 0x10000),
+        (ReserveKind::Vga, base + 0x20000, 0x10000),
+    ];
+    let fail_at = valid.len() + 1;
+    let mut case = 0usize;
+    while case < fail_at {
+        let mut entries = [(ReserveKind::Other, 0u64, 0u64); MAX_RESERVE_SET_ENTRIES];
+        let mut count = 0usize;
+        let mut i = 0usize;
+        while i < valid.len() {
+            if i == case {
+                entries[count] = (ReserveKind::Other, base + (64 << 20), 0x1000);
+                count += 1;
+            }
+            entries[count] = valid[i];
+            count += 1;
+            i += 1;
+        }
+        if case == valid.len() {
+            entries[count] = (ReserveKind::Other, base + (64 << 20), 0x1000);
+            count += 1;
+        }
+        let mut memory = reserve_set_memory();
+        let pristine = reserve_set_memory();
+        assert_eq!(
+            apply_reserve_set(&mut memory, &entries[..count]),
+            Err(ReserveSetError::Alloc(AllocError::OutOfRange))
+        );
+        assert_eq!(&memory, &pristine, "case {case}");
+        case += 1;
+    }
+
+    // Split first half succeeds, second half overlaps a pristine
+    // reservation: rollback must undo the first handle and the id bump.
+    let mut memory = reserve_set_memory();
+    let mut pristine = reserve_set_memory();
+    memory
+        .reserve(ReserveKind::Other, base + (16 << 20), 4 << 20)
+        .unwrap();
+    pristine
+        .reserve(ReserveKind::Other, base + (16 << 20), 4 << 20)
+        .unwrap();
+    assert_eq!(
+        apply_reserve_set(
+            &mut memory,
+            &[(ReserveKind::InstVram, base + (12 << 20), 8 << 20)]
+        ),
+        Err(ReserveSetError::Alloc(AllocError::Overlap))
+    );
+    assert_eq!(&memory, &pristine);
+}
+
+#[test]
+fn reserve_set_refuses_live_allocation_or_reservation() {
+    // [V] A set entry overlapping a live allocation or an existing
+    // INST/VGA reservation is refused with no state change.
+    let base = 0x1_0000_0000;
+    let mut memory = reserve_set_memory();
+    let allocation = memory
+        .alloc(
+            PhysicalSegmentKind::VramVisible,
+            0x10000,
+            AllocAlign::Page4k,
+            false,
+            true,
+        )
+        .unwrap();
+    let before = memory.clone();
+    assert_eq!(
+        apply_reserve_set(
+            &mut memory,
+            &[(ReserveKind::InstVram, allocation.base, 0x1000)]
+        ),
+        Err(ReserveSetError::Alloc(AllocError::Overlap))
+    );
+    assert_eq!(&memory, &before);
+    memory.free(allocation).unwrap();
+
+    let reservation = memory
+        .reserve(ReserveKind::InstVram, base + 0x10000, 0x10000)
+        .unwrap();
+    let before = memory.clone();
+    assert_eq!(
+        apply_reserve_set(&mut memory, &[(ReserveKind::Vga, base + 0x10000, 0x1000)]),
+        Err(ReserveSetError::Alloc(AllocError::Overlap))
+    );
+    assert_eq!(&memory, &before);
+    memory.release_reservation(reservation).unwrap();
+}
+
+#[test]
+fn reserve_set_property_rollback_and_release() {
+    // [V] Deterministic random sets: success releases back to the entry
+    // accounting; any failure leaves the planner byte-identical.
+    let base = 0x1_0000_0000;
+    let size = 64u64 << 20;
+    let mut rng = TestRng(0x5eed_5e75_5e75_1234);
+    let mut memory = reserve_set_memory();
+    let mut step = 0usize;
+    while step < 600 {
+        let requested = rng.below(MAX_RESERVE_SET_ENTRIES + 2);
+        let mut entries = [(ReserveKind::Other, 0u64, 0u64); MAX_RESERVE_SET_ENTRIES + 1];
+        let mut i = 0usize;
+        while i < requested {
+            let reason = match rng.below(3) {
+                0 => ReserveKind::InstVram,
+                1 => ReserveKind::Vga,
+                _ => ReserveKind::Other,
+            };
+            let offset = (rng.below((size / 0x1000) as usize) as u64) * 0x1000;
+            let len = (1 + rng.below(64) as u64) * 0x1000;
+            entries[i] = (reason, base + offset, len);
+            i += 1;
+        }
+        let before = memory.clone();
+        let before_visible_free = memory
+            .segment(PhysicalSegmentKind::VramVisible)
+            .unwrap()
+            .free_bytes();
+        let before_invisible_free = memory
+            .segment(PhysicalSegmentKind::VramInvisible)
+            .unwrap()
+            .free_bytes();
+        let before_visible_count = memory
+            .segment(PhysicalSegmentKind::VramVisible)
+            .unwrap()
+            .reservation_count();
+        let before_invisible_count = memory
+            .segment(PhysicalSegmentKind::VramInvisible)
+            .unwrap()
+            .reservation_count();
+        match apply_reserve_set(&mut memory, &entries[..requested]) {
+            Ok(set) => {
+                assert!(set.count() <= MAX_RESERVE_SET_HANDLES);
+                assert_eq!(
+                    release_reserve_set(&mut memory, &set),
+                    Ok(()),
+                    "step {step} release"
+                );
+                assert_eq!(
+                    memory
+                        .segment(PhysicalSegmentKind::VramVisible)
+                        .unwrap()
+                        .free_bytes(),
+                    before_visible_free
+                );
+                assert_eq!(
+                    memory
+                        .segment(PhysicalSegmentKind::VramInvisible)
+                        .unwrap()
+                        .free_bytes(),
+                    before_invisible_free
+                );
+                assert_eq!(
+                    memory
+                        .segment(PhysicalSegmentKind::VramVisible)
+                        .unwrap()
+                        .reservation_count(),
+                    before_visible_count
+                );
+                assert_eq!(
+                    memory
+                        .segment(PhysicalSegmentKind::VramInvisible)
+                        .unwrap()
+                        .reservation_count(),
+                    before_invisible_count
+                );
+            }
+            Err(_) => assert_eq!(&memory, &before, "step {step} rollback"),
+        }
+        assert_reservation_accounting(memory.segment(PhysicalSegmentKind::VramVisible).unwrap());
+        assert_reservation_accounting(memory.segment(PhysicalSegmentKind::VramInvisible).unwrap());
+        step += 1;
+    }
+}

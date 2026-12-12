@@ -211,6 +211,106 @@ pub struct SegmentReservation {
     pub size: u64,
 }
 
+/// One caller reserve-set entry: `(reason, base, size)`. The tuple
+/// matches the kernel's fixed caller-reserve array; `reason` is the
+/// audit tag only and never derives a range.
+pub type ReserveSpec = (ReserveKind, u64, u64);
+
+/// Maximum entries per [`apply_reserve_set`] call (the kernel's caller
+/// array and the cited set both fit).
+pub const MAX_RESERVE_SET_ENTRIES: usize = 4;
+/// Maximum handles per [`ReserveSet`]: each entry may split once at the
+/// visible/invisible boundary.
+pub const MAX_RESERVE_SET_HANDLES: usize = 8;
+
+/// Fixed-capacity set returned by [`apply_reserve_set`]. It owns no
+/// storage and has no `Drop`: the caller releases it exactly once with
+/// [`release_reserve_set`] (cited set at planner lifetime, caller set at
+/// slot undo/failure).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReserveSet {
+    handles: [Option<ReservationHandle>; MAX_RESERVE_SET_HANDLES],
+    count: usize,
+}
+
+impl ReserveSet {
+    pub const fn empty() -> Self {
+        Self {
+            handles: [None; MAX_RESERVE_SET_HANDLES],
+            count: 0,
+        }
+    }
+
+    pub const fn count(&self) -> usize {
+        self.count
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub fn get(&self, idx: usize) -> Option<ReservationHandle> {
+        if idx < self.count {
+            self.handles.get(idx).copied().flatten()
+        } else {
+            None
+        }
+    }
+
+    pub fn iter(&self) -> ReserveSetIter<'_> {
+        ReserveSetIter { set: self, idx: 0 }
+    }
+}
+
+impl Default for ReserveSet {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+/// Iterator over the live handles of a [`ReserveSet`].
+#[derive(Clone, Copy, Debug)]
+pub struct ReserveSetIter<'a> {
+    set: &'a ReserveSet,
+    idx: usize,
+}
+
+impl Iterator for ReserveSetIter<'_> {
+    type Item = ReservationHandle;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let handle = self.set.get(self.idx)?;
+        self.idx += 1;
+        Some(handle)
+    }
+}
+
+/// Atomic reserve-set failures. Every variant is fail-closed; a failed
+/// [`apply_reserve_set`] restores the planner to its entry state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReserveSetError {
+    /// More than [`MAX_RESERVE_SET_ENTRIES`] entries.
+    TooManyEntries,
+    /// The worst-case split count exceeds [`MAX_RESERVE_SET_HANDLES`].
+    TooManyHandles,
+    /// Two entries repeat the same `(base, size)`.
+    Duplicate,
+    /// Two entries overlap without being identical.
+    Overlap,
+    /// Underlying reservation failure (zero/overflow/misaligned/
+    /// out-of-range/overlap with a live allocation or reservation).
+    Alloc(AllocError),
+    /// A rollback release failed (unreachable for valid entries; honest
+    /// failure instead of claiming byte-identical state).
+    RollbackFailed,
+}
+
+impl From<AllocError> for ReserveSetError {
+    fn from(err: AllocError) -> Self {
+        Self::Alloc(err)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RegionInfo {
     pub base: u64,
@@ -789,6 +889,7 @@ pub const fn alignment_for_size(size: u64) -> AllocAlign {
 /// Caller-supplied physical geometry. `bar1_size` may equal
 /// `vram_size` (ReBAR): the visible segment then spans the full VRAM
 /// with no artificial cap. A zero BAR1 or GART size omits that segment.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhysicalMemory {
     visible: Option<SegmentAllocator>,
     invisible: Option<SegmentAllocator>,
@@ -961,6 +1062,219 @@ impl PhysicalMemory {
             size_bytes: segment.size(),
             page_size_bytes,
         })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Atomic caller reserve sets
+// ---------------------------------------------------------------------------
+
+fn reservation_id_snapshot(memory: &PhysicalMemory) -> [Option<u32>; 3] {
+    [
+        memory
+            .visible
+            .as_ref()
+            .map(|segment| segment.next_reservation_id),
+        memory
+            .invisible
+            .as_ref()
+            .map(|segment| segment.next_reservation_id),
+        memory
+            .gart
+            .as_ref()
+            .map(|segment| segment.next_reservation_id),
+    ]
+}
+
+fn restore_reservation_ids(memory: &mut PhysicalMemory, snapshot: [Option<u32>; 3]) {
+    if let (Some(segment), Some(id)) = (memory.visible.as_mut(), snapshot[0]) {
+        segment.next_reservation_id = id;
+    }
+    if let (Some(segment), Some(id)) = (memory.invisible.as_mut(), snapshot[1]) {
+        segment.next_reservation_id = id;
+    }
+    if let (Some(segment), Some(id)) = (memory.gart.as_mut(), snapshot[2]) {
+        segment.next_reservation_id = id;
+    }
+}
+
+fn push_handle(
+    planner: &mut PhysicalMemory,
+    set: &mut ReserveSet,
+    handle: ReservationHandle,
+) -> Result<(), ReserveSetError> {
+    if let Some(slot) = set.handles.get_mut(set.count) {
+        *slot = Some(handle);
+        set.count += 1;
+        return Ok(());
+    }
+    // The worst-case precheck makes this unreachable; release the fresh
+    // handle rather than leak it if the invariant ever breaks.
+    if let Err(err) = planner.release_reservation(handle) {
+        return Err(ReserveSetError::Alloc(err));
+    }
+    Err(ReserveSetError::TooManyHandles)
+}
+
+fn apply_reserve_entry(
+    planner: &mut PhysicalMemory,
+    entry: ReserveSpec,
+    split_at: u64,
+    set: &mut ReserveSet,
+) -> Result<(), ReserveSetError> {
+    let (reason, base, size) = entry;
+    match planner.reserve(reason, base, size) {
+        Ok(handle) => push_handle(planner, set, handle),
+        Err(AllocError::OutOfRange) => {
+            let end = base
+                .checked_add(size)
+                .ok_or(ReserveSetError::Alloc(AllocError::Overflow))?;
+            if split_at <= base || split_at >= end {
+                return Err(ReserveSetError::Alloc(AllocError::OutOfRange));
+            }
+            let first = planner
+                .reserve(reason, base, split_at - base)
+                .map_err(ReserveSetError::Alloc)?;
+            push_handle(planner, set, first)?;
+            let second = planner
+                .reserve(reason, split_at, end - split_at)
+                .map_err(ReserveSetError::Alloc)?;
+            push_handle(planner, set, second)
+        }
+        Err(err) => Err(ReserveSetError::Alloc(err)),
+    }
+}
+
+fn rollback_reserve_set(
+    planner: &mut PhysicalMemory,
+    set: &ReserveSet,
+    ids: [Option<u32>; 3],
+) -> Result<(), AllocError> {
+    let mut failed = false;
+    let mut idx = set.count;
+    while idx > 0 {
+        idx -= 1;
+        if let Some(handle) = set.get(idx) {
+            if planner.release_reservation(handle).is_err() {
+                failed = true;
+            }
+        }
+    }
+    // A failed set is never returned to the caller, so its unused
+    // reservation ids can be safely rewound: the planner is byte-identical
+    // (including the monotonic id counters) to the entry state.
+    restore_reservation_ids(planner, ids);
+    if failed {
+        Err(AllocError::UnknownReservation)
+    } else {
+        Ok(())
+    }
+}
+
+/// Apply `entries` atomically to `planner`:
+///
+/// - at most [`MAX_RESERVE_SET_ENTRIES`] entries and
+///   [`MAX_RESERVE_SET_HANDLES`] handles (each entry may split once at
+///   the visible/invisible boundary);
+/// - duplicate entry ranges -> [`ReserveSetError::Duplicate`], other
+///   entry overlaps -> [`ReserveSetError::Overlap`], both before any
+///   reservation;
+/// - zero/overflow/misaligned/out-of-range/overlap with a live allocation
+///   or reservation -> [`ReserveSetError::Alloc`];
+/// - on any failure every taken handle is released in reverse and the
+///   planner's reservation id counters are rewound, leaving
+///   [`PhysicalMemory`] byte-identical to entry state.
+///
+/// The returned [`ReserveSet`] is caller-owned (no `Drop`); release it
+/// exactly once with [`release_reserve_set`]. The cited set is normally
+/// applied for the planner lifetime, while a slot's caller set is
+/// released on alloc/bind failure and slot undo.
+pub fn apply_reserve_set(
+    planner: &mut PhysicalMemory,
+    entries: &[ReserveSpec],
+) -> Result<ReserveSet, ReserveSetError> {
+    if entries.len() > MAX_RESERVE_SET_ENTRIES {
+        return Err(ReserveSetError::TooManyEntries);
+    }
+    if entries.len().saturating_mul(2) > MAX_RESERVE_SET_HANDLES {
+        return Err(ReserveSetError::TooManyHandles);
+    }
+    // Prevalidate every entry before any mutation: zero size, alignment,
+    // overflow, then spec-vs-spec duplicate/overlap.
+    let mut idx = 0usize;
+    while idx < entries.len() {
+        let (_, base, size) = entries[idx];
+        if size == 0 {
+            return Err(ReserveSetError::Alloc(AllocError::InvalidSize));
+        }
+        if !base.is_multiple_of(PAGE_SIZE_4K) || !size.is_multiple_of(PAGE_SIZE_4K) {
+            return Err(ReserveSetError::Alloc(AllocError::InvalidAlignment));
+        }
+        if base.checked_add(size).is_none() {
+            return Err(ReserveSetError::Alloc(AllocError::Overflow));
+        }
+        idx += 1;
+    }
+    let mut i = 0usize;
+    while i < entries.len() {
+        let (_, base, size) = entries[i];
+        let end = base.saturating_add(size);
+        let mut j = i + 1;
+        while j < entries.len() {
+            let (_, other_base, other_size) = entries[j];
+            let other_end = other_base.saturating_add(other_size);
+            if base == other_base && size == other_size {
+                return Err(ReserveSetError::Duplicate);
+            }
+            if base < other_end && other_base < end {
+                return Err(ReserveSetError::Overlap);
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+
+    let ids = reservation_id_snapshot(planner);
+    let split_at = planner
+        .segment(PhysicalSegmentKind::VramVisible)
+        .map(|segment| segment.base().saturating_add(segment.size()))
+        .unwrap_or(0);
+    let mut set = ReserveSet::empty();
+    let mut entry_idx = 0usize;
+    while entry_idx < entries.len() {
+        if let Err(err) = apply_reserve_entry(planner, entries[entry_idx], split_at, &mut set) {
+            return match rollback_reserve_set(planner, &set, ids) {
+                Ok(()) => Err(err),
+                Err(_) => Err(ReserveSetError::RollbackFailed),
+            };
+        }
+        entry_idx += 1;
+    }
+    Ok(set)
+}
+
+/// Release every handle in `set` in reverse order. Best-effort: all
+/// handles are attempted; the first error is returned. The set itself is
+/// caller-owned and is not modified.
+pub fn release_reserve_set(
+    planner: &mut PhysicalMemory,
+    set: &ReserveSet,
+) -> Result<(), AllocError> {
+    let mut first_err = None;
+    let mut idx = set.count;
+    while idx > 0 {
+        idx -= 1;
+        if let Some(handle) = set.get(idx) {
+            if let Err(err) = planner.release_reservation(handle) {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+    }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
     }
 }
 
