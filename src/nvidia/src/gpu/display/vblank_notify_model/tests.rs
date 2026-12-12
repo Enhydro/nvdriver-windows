@@ -505,6 +505,32 @@ fn storm_shed_sweep_model_vs_chain() {
     // freezes vblank/notified counters, increments storm_dropped,
     // and preserves the pending flip queue; note_dpc_drained resets
     // only pending_notifies (storm_dropped is sticky).
+    // Deterministic boundary block (C-22 mutation round 3): random
+    // trials alone rarely sit exactly at STORM_LIMIT when a drain or
+    // shed decision lands, so pin the boundary explicitly.
+    {
+        let mut c = running_chain();
+        c.queue_flip(flip(900, 0xA000)).unwrap();
+        for _ in 0..STORM_LIMIT {
+            let plan = c.hardware_vblank(0).unwrap();
+            assert!(has_notify(&plan));
+        }
+        assert_eq!(c.pending_notifies(), STORM_LIMIT);
+        assert_eq!(c.storm_dropped(), 0);
+        let v = c.vblank();
+        let plan = c.hardware_vblank(0).unwrap();
+        assert_eq!(plan.len, 0, "retrace at the limit must shed");
+        assert_eq!(c.vblank(), v, "shed freezes the vblank counter");
+        assert_eq!(c.storm_dropped(), 1);
+        c.note_dpc_drained();
+        assert_eq!(c.pending_notifies(), 0);
+        assert_eq!(c.storm_dropped(), 1, "drain must not reset storm_dropped");
+        let plan = c.hardware_vblank(0).unwrap();
+        assert!(
+            has_notify(&plan),
+            "first retrace after drain notifies again"
+        );
+    }
     let mut rng = Rng(0xc121_0002);
     let finished = [0x8000_0000u32, 0, 9, 2];
     let begun = [0x4000_0000u32, 0, 9, 2];
