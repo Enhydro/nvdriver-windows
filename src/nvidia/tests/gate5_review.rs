@@ -1832,6 +1832,16 @@ fn stageb_s2_skeleton_pinned() {
         stepsn.contains("clear_gmmu_map("),
         "arena zeroing must walk plan leaves via core clear_gmmu_map (P2)"
     );
+    assert!(
+        stepsn.contains("cleared==plan.pages"),
+        "clear success must require cleared == plan.pages (P2 count check)"
+    );
+    for forbidden in [".fill(", "write_bytes", "zero_arena", "copy_nonoverlapping"] {
+        assert!(
+            !stepsn.contains(forbidden),
+            "steps glue must never bulk-zero the shared arena: {forbidden} (P2)"
+        );
+    }
     for forbidden in [
         "register_buffer(",
         "note_buffer_resident(",
