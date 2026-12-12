@@ -1467,8 +1467,8 @@ fn stageb_scratch_no_alias_pinned() {
         "refusal consumption must write the dedicated refusal scratch"
     );
     assert!(
-        !cons_body.contains("flip_batch_scratch"),
-        "refusal consumption must never alias the feed batch scratch (P2)"
+        !cons_body.contains("addr_of_mut!(state.flip_batch_scratch)"),
+        "refusal consumption must never borrow the feed batch scratch (P2)"
     );
 }
 

@@ -177,6 +177,12 @@ pub struct VblankChainState {
     /// Caller-provided batch storage for flip-chain drains/feeds (PE
     /// stack bound: the 776 B batch lives in pool state, never on stack).
     flip_batch_scratch: FlipChainBatch,
+    /// Dedicated scratch for the refusal batch written by
+    /// `consume_refusal_batch` (P2: must NEVER alias
+    /// `flip_batch_scratch` — `feed_flip_chain` holds that batch
+    /// across `program_and_ack_head`, whose refusal path writes
+    /// here; sharing would clobber the outer in-flight batch).
+    flip_refusal_scratch: FlipChainBatch,
     /// Software-tracked scanout address (SetVidPnSourceAddress hook).
     tracked_address: u64,
     /// Readiness single source (Pi-K2 seam): registration/program
@@ -349,17 +355,22 @@ impl VblankChainState {
         FlipChain::new(head, num_buffers, timing).ok()
     }
 
-    /// Write only the batch-scratch field (outlined: 776 B temp stays here).
+    /// Write only the batch-scratch fields (outlined: 776 B temps
+    /// stay here; feed + refusal scratches are distinct fields, P2).
     ///
     /// # Safety
-    /// `dst` valid per `init_in_place` contract; field written exactly once.
+    /// `dst` valid per `init_in_place` contract; fields written exactly once.
     #[inline(never)]
-    // SAFETY: `dst` valid per `init_in_place` contract; field written once.
+    // SAFETY: `dst` valid per `init_in_place` contract; fields written once.
     unsafe fn init_batch_scratch_field(dst: *mut Self) {
-        // SAFETY: dst valid per contract; single field write
+        // SAFETY: dst valid per contract; single field writes
         unsafe {
             core::ptr::write(
                 core::ptr::addr_of_mut!((*dst).flip_batch_scratch),
+                FlipChainBatch::empty(),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).flip_refusal_scratch),
                 FlipChainBatch::empty(),
             );
         }
@@ -1176,10 +1187,11 @@ fn consume_refusal_batch(
     token: u64,
 ) -> (u64, Option<(u64, usize, u64, u32, u32, PresentFormat)>) {
     let ts = now_ns(state);
-    // SAFETY: flip_batch_scratch is a disjoint field of the same
-    // allocation; fc borrows only the flip_chain field (the
-    // feed_flip_chain precedent — no by-value batch temp).
-    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_batch_scratch) };
+    // SAFETY: flip_refusal_scratch is a disjoint field of the same
+    // allocation; fc borrows only the flip_chain field. It must
+    // NEVER be flip_batch_scratch (P2): the caller chain
+    // (feed_flip_chain) may still hold that batch across this call.
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_refusal_scratch) };
     match state.flip_chain.as_mut() {
         Some(fc) => {
             if fc.note_program_refused_into(token, ts, scratch).is_err() {

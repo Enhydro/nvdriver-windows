@@ -733,6 +733,16 @@ same-day fold of small kernel commits:
   Kernel uses `submit_with_head` only (zero `.submit(` calls,
   both-direction pinned); legacy staging remains solely for
   any remaining core/sim callers until G5-5's removal commit.
+- **P2 scratch-alias precondition (G5-7 delta ticket, Orch A/B
+  ruling — MUST hold at any C4 enabling commit):**
+  `feed_flip_chain` iterates the vblank batch in
+  `flip_batch_scratch` across `program_and_ack_head`; the refusal
+  path (`consume_refusal_batch`/`note_program_refused_into`)
+  writes its own `flip_refusal_scratch` field and must never
+  borrow the feed scratch (shared-scratch mutant RED). Unreachable
+  while the seat never returns `SEAT_OK`; becomes live exactly at
+  C4 wiring. Any enabling commit must keep
+  `stageb_scratch_no_alias_pinned` green and frames <= 1024 B.
 
 ### S2 step-1 rulings (Orch A, pre-coding)
 
