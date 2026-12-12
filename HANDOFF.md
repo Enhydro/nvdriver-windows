@@ -2,6 +2,12 @@
 
 Running engineering log for `nvdriver-windows` (latest status at the top). Update this file before any live VFIO Windows VM or bare-metal hardware bring-up run so exact commit SHAs, test environments, and artifact digests are persisted on disk before any potential bugcheck.
 
+## 0a195. WINDOWS GATE (S3 adoption rebased onto presenter-CP main, speculative) — attempt entry (2026-12-12)
+
+- **Tree `[A]`:** rebased `wt/kmd-s3adopt2` tip on main `4bc558c8` (presenter-CP: submit_with_head staging, caller-owned ack, _into, L1 scanout-surface/unregister lane) + GLM C4 merge + A1/A2 adoption + step-1 typed-refuse seam. Prior gate package (`9b5c6587…`, cd668311) preserved host-side before this run's wipe.
+- **Scope/claims:** Windows `validate_all` + PE hygiene at this exact tip `[V]` only; package stays on debugger, NOT deployed; stack lands only complete (C4+G5-2+S2) after reviews. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt.
+- **Result:** PENDING at entry (amended after attempt).
+
 ## 0a194. WINDOWS GATE (S3 adoption rebased tip cd668311, speculative) — PASSED (2026-12-12 15:39 EST)
 
 - **Tree `[A]`:** tip `cd668311` on `wt/kmd-s3adopt2` (merge of main `d9d96ef2` (L1/S2 core) + Pi-K2/G5-5 CP picks + GLM C4 + A1/A2 adoption + step-1 typed-refuse seam + _into consumption + fmt). Speculative stack gate per standing order; NOT a landing candidate alone.
