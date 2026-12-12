@@ -2,7 +2,7 @@
 
 Aggregated offline audit status. Evidence tags: `[A]` static mechanical audits, `[V]` offline test verification. Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
 
-Overall: **PASS** (13/13 sections passing)
+Overall: **FAIL** (12/13 sections passing)
 
 | Section | Status | Summary |
 |---|---|---|
@@ -14,15 +14,15 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=133 checked=712 broken=0 |
+| Docs Links | PASS | files=137 checked=723 broken=0 |
 | Klog Tags | PASS | unique=342 sites=442 violations=0 |
-| Generated Docs Freshness | PASS | checked=20 stale=0 |
+| Generated Docs Freshness | FAIL | checked=20 stale=1 |
 | Model-to-KMD Wiring | PASS | models=57 wired=2 partial=22 unwired=33 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
 
-Status: **PASS** — 5/5 hygiene checks passed
+Status: **PASS** `[V]` — 5/5 hygiene checks passed
 - clean_room: PASS
 - required_sections: PASS
 - driverver: PASS
@@ -31,13 +31,13 @@ Status: **PASS** — 5/5 hygiene checks passed
 
 ## Architecture & PCI Matrix
 
-Status: **PASS** — arch_count=11 pci_matched=95
+Status: **PASS** `[V]` — arch_count=11 pci_matched=95
 - architectures fully mapped: 11
 - PCI matched: 95 (wddm-stub auditor matched_count=95)
 
 ## WDDM DDI & Display Coverage
 
-Status: **PASS** — display slots wired=35/35 null=0 (slot wiring only; scanout [VM] pending)
+Status: **PASS** `[V]` — display slots wired=35/35 null=0 (slot wiring only; scanout [VM] pending)
 - DDI handlers total=90 by_classification={'trivial_noop': 16, 'not_supported': 3, 'logging_or_partial': 6, 'implemented': 65}
 - DxgkCbNotifyInterrupt call sites: 1
 - DxgkCbNotifyDpc call sites: 1
@@ -46,62 +46,63 @@ Status: **PASS** — display slots wired=35/35 null=0 (slot wiring only; scanout
 
 ## Clean-Room UMD ABI
 
-Status: **PASS** — device_func_slots=150 violations=0
+Status: **PASS** `[V]` — device_func_slots=150 violations=0
 
 ## Control Panel ABI Coverage
 
-Status: **PASS** — covered=14/41 codecs=16 cpl_invokes=14
+Status: **PASS** `[V]` — covered=14/41 codecs=16 cpl_invokes=14
 - kernel_handled=41
 - gap_counts={'codec_missing': 25, 'cpl_missing': 27}
 - highlighted: KMD_GET_PCI_LOCATION gaps=none, KMD_QUERY_NVENC_CAPS gaps=none, KMD_CUDA_GET_P2P_CAPS gaps=none
 
 ## Unlock Parity
 
-Status: **PASS** — violations=0
+Status: **PASS** `[V]` — violations=0
 
 ## Pure-Rust & Zero-External-Deps
 
-Status: **PASS** — c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0
+Status: **PASS** `[V]` — c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0
 - inventory checks: {'no_c_cpp_files': True, 'crate_root_attributes': True, 'kernel_panic_abort': True}
 
 ## Provenance & Host Safety
 
-Status: **PASS** — 6/6 provenance/script checks passed
+Status: **PASS** `[V]` — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** — files=133 checked=712 broken=0
+Status: **PASS** `[V]` — files=137 checked=723 broken=0
 
 ## Klog Tags
 
-Status: **PASS** — unique=342 sites=442 violations=0
+Status: **PASS** `[V]` — unique=342 sites=442 violations=0
 - long_tags (>8 bytes, warnings): 65
 - 8-byte-prefix collisions (warnings): 4
 - unresolved param-tag calls: 3
 
 ## Generated Docs Freshness
 
-Status: **PASS** — checked=20 stale=0
+Status: **FAIL** `[V]` — checked=20 stale=1
+- stale: docs/TEST_COVERAGE_MATRIX.md
 - uncheckable: docs/PARITY_STATUS.md
 - uncheckable: docs/HANDOFF_STRUCTURE_AUDIT.md
 - uncheckable: docs/GATE_LEDGER.md
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** — models=57 wired=2 partial=22 unwired=33
+Status: **PASS** `[V]` — models=57 wired=2 partial=22 unwired=33
 - child_model: PARTIAL coverage=25% call_sites=8
 - color_cursor_model: PARTIAL coverage=8% call_sites=9
 - dp_link_model: PARTIAL coverage=3% call_sites=3
 - edid: PARTIAL coverage=8% call_sites=2
-- evo_gate_model: WIRED coverage=50% call_sites=15
-- evo_notifier: PARTIAL coverage=22% call_sites=6
+- evo_gate_model: WIRED coverage=50% call_sites=14
+- evo_notifier: PARTIAL coverage=22% call_sites=5
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=18% call_sites=3
-- flip_chain_model: PARTIAL coverage=17% call_sites=13
+- flip_chain_model: PARTIAL coverage=16% call_sites=23
 - head_readback: PARTIAL coverage=37% call_sites=42
-- hw_gate: WIRED coverage=83% call_sites=40
+- hw_gate: WIRED coverage=58% call_sites=42
 - irq_demux_model: PARTIAL coverage=11% call_sites=17
-- isr_handoff_model: PARTIAL coverage=27% call_sites=14
+- isr_handoff_model: PARTIAL coverage=32% call_sites=15
 - mpo_model: PARTIAL coverage=3% call_sites=1
 - mst_topology_model: PARTIAL coverage=6% call_sites=3
 - nvml_policy_model: PARTIAL coverage=3% call_sites=3
@@ -117,7 +118,7 @@ Status: **PASS** — models=57 wired=2 partial=22 unwired=33
 
 ## KMD Wiring Readiness
 
-Status: **PASS** — items=40 ready=24 wdk_probe=11 hardware_gate=5
+Status: **PASS** `[V]` — items=40 ready=24 wdk_probe=11 hardware_gate=5
 - P0: 6 handlers (ready=4, wdk_probe=0, hardware_gate=2)
 - Counts are informational: blocked handlers are tracked work, not dashboard failures.
 
