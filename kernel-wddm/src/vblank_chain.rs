@@ -1572,7 +1572,8 @@ pub fn note_notifier_snapshot(
 /// C3 executor seat: publish the resolved BAR1 PA of the core UPDATE
 /// notifier record (sole writer; called only after the GMMU map and
 /// ctxdma bind + notifier programming are live — plan section 10.1).
-/// `record_pa == 0` unbinds (sampler becomes a no-op). Any binding
+/// `record_pa == 0` unbinds (sampler publishes invalid while
+/// unmapped). Any binding
 /// change invalidates the old snapshot; every (re)bind also
 /// clears the mapped VA (F-A3), so the executor MUST re-publish
 /// it via `note_notifier_mapped` after its PASSIVE map (the
