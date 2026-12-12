@@ -1587,8 +1587,9 @@ pub(crate) fn note_notifier_binding(state: &mut VblankChainState, record_pa: u64
     // Epoch bridge (Pi-K2 seam): every bind/rebind bumps the chain
     // epoch (same-PA included) and readiness clears the sampled
     // record; unbind (0) unbinds the chain and fully clears
-    // readiness. The C3 executor must call
-    // sample_notifier_snapshot after binding a nonzero PA.
+    // readiness. The C3 executor must publish the mapped VA via
+    // note_notifier_mapped after binding a nonzero PA (sampler is
+    // mapped-only, fail-closed until then).
     if record_pa == 0 {
         state.chain.note_notifier_unbound();
         state.readiness.clear(ClearReason::Unbind);
