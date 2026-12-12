@@ -211,17 +211,21 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
     let mut m = FlipCompletionModel::new(2200, 1125, 1080);
     let mut shadow = ShadowCount::default();
     let mut encode_buf = [0u8; 256];
-    // A1 freshness shadow, flip-scoped by OQ-W1: independently
-    // replicate the model's replay/older rejection (only while a flip
-    // is pending) so the recount only runs the chain when the model
-    // would forward to it.
+    // A1/R2 freshness shadow, flip-scoped by OQ-W1: independently
+    // replicate the model's two-baseline rule (only while a flip is
+    // pending) so the recount only runs the chain when the model
+    // would forward to it. `shadow_seen` = newest observed (sheds
+    // advance it); `shadow_accepted` = last proof that retired a flip
+    // (only a CompleteFlip advances it, R2).
     let mut shadow_seen: Option<u8> = None;
+    let mut shadow_accepted: Option<u8> = None;
 
     for op in ops {
-        // The model clears its freshness tracker on arm (new proof
-        // epoch, OQ-W1); mirror that before the retrace recount.
+        // The model clears both freshness baselines on arm (new proof
+        // epoch, OQ-W1/R1); mirror that before the retrace recount.
         if matches!(op, Op::Arm(_)) {
             shadow_seen = None;
+            shadow_accepted = None;
         }
         // Differential recount BEFORE the model steps (chain copies
         // diverge afterwards): run the same retrace through an
@@ -244,22 +248,20 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
                 true
             } else {
                 match decode_notifier(notifier_class, &notifier_words) {
-                    Ok(s) if s.status == NotifierStatus::Finished => match shadow_seen {
-                        None => {
-                            shadow_seen = Some(s.present_count);
+                    Ok(s) if s.status == NotifierStatus::Finished => {
+                        let count = s.present_count;
+                        let stale = shadow_accepted == Some(count)
+                            || shadow_seen.is_some_and(|last| count.wrapping_sub(last) >= 128);
+                        if stale {
+                            shadow.stale += 1;
+                            false
+                        } else {
+                            if shadow_seen != Some(count) {
+                                shadow_seen = Some(count);
+                            }
                             true
                         }
-                        Some(last) => {
-                            let delta = s.present_count.wrapping_sub(last);
-                            if delta == 0 || delta >= 128 {
-                                shadow.stale += 1;
-                                false
-                            } else {
-                                shadow_seen = Some(s.present_count);
-                                true
-                            }
-                        }
-                    },
+                    }
                     _ => true,
                 }
             };
@@ -268,6 +270,10 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
             // steps below (its own stale accounting must match).
             if fresh {
                 let mut chain_shadow = *m.chain();
+                // OQ-W1: the model claims its exact pending state to
+                // the chain before every proof; mirror it on the copy
+                // (the chain's unset default is fail-closed).
+                chain_shadow.set_flip_retire_pending(pending_before);
                 match chain_shadow.hardware_vblank_proven(
                     head,
                     hw_address,
@@ -276,6 +282,7 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
                 ) {
                     Ok(plan) => {
                         shadow.accepted += 1;
+                        let mut retired = false;
                         let mut i = 0;
                         while i < plan.len {
                             match plan.ops.get(i) {
@@ -286,10 +293,20 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
                                 }
                                 Some(Some(NotifyOp::CompleteFlip { .. })) => {
                                     shadow.completions += 1;
+                                    retired = true;
                                 }
                                 _ => {}
                             }
                             i += 1;
+                        }
+                        // R2: only the proof that retired a flip
+                        // advances the accepted baseline.
+                        if retired {
+                            if let Ok(s) = decode_notifier(notifier_class, &notifier_words) {
+                                if s.status == NotifierStatus::Finished {
+                                    shadow_accepted = Some(s.present_count);
+                                }
+                            }
                         }
                     }
                     Err(_) => {

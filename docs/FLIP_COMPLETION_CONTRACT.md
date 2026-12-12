@@ -254,25 +254,29 @@ seeded fuzz, `[V]`):
    recount: cumulative model counters == chain `NotifyInterrupt`/
    `CompleteFlip` op counts over the same stream.
 2. **No stale proof authorizes a flip (G5-7 A1, flip-scoped by
-   OQ-W1).** The `Finished` snapshot's `present_count` binds the
-   record to the flip it proves. The model gate runs only while a
-   `Pending` flip would latch/retire; the authoritative chain gate is
-   `VblankNotifyChain::last_flip_proof_count` /
-   `ChainError::StaleNotifier`
-   (`docs/OQ_W1_STALE_NOTIFIER_PROOF.md`). An accepted count is
-   RFC-1982-newer than the last consumed count (wrap-safe; same idiom
-   as `fence_tracker`) or the proof sheds as stale — counted in
-   `stale_proof_shed` for the model, `hw_vblank_shed` for direct chain
-   callers — WITHOUT completing a flip. Replays and older snapshots
-   can never complete a later flip, including on A→B→A chains where
-   the address repeats. Fresh counts the chain sheds for other
-   reasons still advance the tracker, so no false-stale verdict
-   follows a shed gap. Idle retraces may reuse the last record, so
-   enabled `CRTC_VSYNC` keeps flowing between presents (a per-retrace
-   rule would starve DWM's waits). `arm_head` starts a new proof
-   epoch; `disarm` never rewinds the tracker. Pinned by the
+   OQ-W1; shed-retry by R2).** The `Finished` snapshot's
+   `present_count` binds the record to the flip it proves. The model
+   gate runs only while a `Pending` flip would latch/retire; the
+   authoritative chain gate is `VblankNotifyChain`'s two serial
+   baselines (`ChainError::StaleNotifier`,
+   `docs/OQ_W1_STALE_NOTIFIER_PROOF.md`): **accepted** (only a proof
+   that actually retires a flip advances it; an equal record is a
+   replay and sheds) and **observed** (every fresh record seen while a
+   flip is pending advances it, including records later shed by the
+   address/timestamp/storm gates; a retry of the newest observed record
+   is fresh, so a shed does not burn the only proof). A count
+   serial-older than the observed record (distance ≥ 128) is stale.
+   Replays and older snapshots can never complete a later flip,
+   including on A→B→A chains where the address repeats. Fresh counts
+   the chain sheds for other reasons advance the observed tracker, so
+   no false-stale verdict follows a shed gap; the accepted baseline
+   stays put, so the shed record is retryable. Idle retraces may reuse
+   the last record, so enabled `CRTC_VSYNC` keeps flowing between
+   presents (a per-retrace rule would starve DWM's waits). `arm_head`
+   and the S1b `note_notifier_rearmed` hook clear both baselines (a new
+   proof epoch); `disarm` alone preserves them. Pinned by the
    un-ignored A1 and chain-level counterexamples plus
-   replay/older/wrap/shed-advance/steady-state unit tests.
+   replay/older/wrap/shed-retry/re-arm/steady-state unit tests.
 3. **No completion without scanout proven.** A shed retrace
    (`AddressMismatch`, `UpdateNotComplete`, `HeadNotRunning`,
    `NoVblankSource`, storm, stale-count) advances nothing; flips

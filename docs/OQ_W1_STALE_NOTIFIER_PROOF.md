@@ -44,8 +44,10 @@ Verdict:
   open source surveyed** (§2.2). If the hardware does not advance it as
   assumed, the gate fails closed (`StaleNotifier`, no completion) —
   never a fake completion — and S1b's arm/resample protocol (§6) must
-  become the primary binding. This is the first gate-5 readback to
-  probe (two consecutive `FINISHED` records after two UPDATEs).
+  become the primary binding. A candidate gate-5 readback is described
+  in §6.3 as a **deny-by-default proposal only**: it is a live/hardware
+  access, NOT approved, and must not be coded or scheduled without the
+  orchestrator's explicit per-stage approval request to the user.
 
 ## 2. What the open record actually guarantees
 
@@ -120,39 +122,59 @@ the steady state (same record still notifies when nothing is queued).
 
 In `VblankNotifyChain`:
 
-- New `last_flip_proof_count: Option<u8>`: the newest `PRESENT_COUNT`
-  consumed while a flip was pending. Cleared by `arm_head` (a re-armed
-  head starts a new proof epoch); `disarm` alone preserves it.
-- In `hardware_vblank_inner`, after the notifier decodes `Finished`:
-  if a flip is pending (`presenter_has_pending_flip()`), the count must
-  be RFC-1982-newer than `last_flip_proof_count`, else the retrace is
-  refused with the new `ChainError::StaleNotifier` **before any counter
-  advances or flip is consumed**. A fresh count is recorded immediately
-  (A1 discipline): even if a later gate (address, timestamp, storm)
-  sheds the retrace, the advance is kept, so a >127 run of
-  shed-but-genuine counts cannot make the next genuine proof look
-  older (false stale). This mirrors `proof_is_fresh`'s landed
-  behaviour.
-- If no flip is pending, the count is not consulted and the baseline is
-  not moved: idle retraces may reuse the last `Finished` record for the
-  `CRTC_VSYNC` notify. A per-retrace freshness rule would starve
-  DWM's vblank waits between presents.
-- `presenter_has_pending_flip()` is the chain's presenter queue for the
-  pure model, or the additive kernel override
-  `set_flip_retire_pending(bool)`. The KMD seat must feed it from
-  `FlipChain::head_queued()`; without that feed the kernel path's
-  flips live only in `FlipChain` and the chain sees "nothing pending"
-  (§6.2). This API is additive and source-compatible with the C1/C2
-  seats.
+- Two serial baselines (OQ-W1 + G5-7 R2):
+  - `last_flip_proof_count` (accepted): the `PRESENT_COUNT` of the last
+    record that actually retired a flip (the chain accepted the retrace
+    while a flip was pending). An equal record is a replay and sheds as
+    `StaleNotifier`.
+  - `last_observed_proof_count` (observed): the newest record seen while
+    a flip was pending, including records later shed by the address,
+    timestamp, or storm gates. A retry of the newest observed record is
+    **fresh** (a shed must not burn the only proof); a count serial-older
+    than it (distance ≥ 128) is stale. Advancing the observed baseline on
+    sheds also keeps a >127 run of shed-but-genuine counts from making
+    the next genuine proof look older.
+- Gate order in `hardware_vblank_inner`: head/source → notifier
+  `Finished` → (when pending) two-baseline freshness → address →
+  timestamp → storm. Stale/invalid evidence is refused **before any
+  counter advances or flip is consumed**. The accepted baseline moves
+  only after the retrace passes every gate and the presenter accepts it;
+  a shed leaves it unchanged and advances only the observed baseline.
+  In the kernel path the `FlipChain` retires the flip after that
+  acceptance (the chain's presenter is empty), so acceptance — not a
+  local `CompleteFlip` — is the proof-consumption point.
+- Both baselines are cleared by the new `note_notifier_rearmed()`
+  (G5-7 R1: the S1b per-flip re-arm may restart `PRESENT_COUNT` at 0)
+  and by `arm_head`; `disarm` alone preserves them. The pending
+  override, the timestamp anchor, and the completed fence survive a
+  re-arm.
+- No pending flip: the count is not consulted and neither baseline
+  moves. Idle retraces may reuse the last `Finished` record for the
+  `CRTC_VSYNC` notify; a per-retrace freshness rule would starve DWM's
+  vblank waits between presents.
+- `presenter_has_pending_flip()` is **fail-closed by default**: unless a
+  caller explicitly claims idle (`set_flip_retire_pending(false)`), the
+  serial rule applies. The pure model claims its exact `Pending` state
+  before every proof; the kernel seat claims
+  `FlipChain::head_queued()` on every publish/replay. An unset feed
+  (half-landed or regressed stack) therefore applies the serial rule
+  and sheds replayed records instead of admitting them for a real
+  queued flip — the KMD lead's defense-in-depth condition. This API is
+  additive and source-compatible with the C1/C2 seats.
 
-### 4.2 Serial order and wrap
+### 4.2 Serial order, wrap, and shed retry
 
-`count_is_newer(count, reference)` (`vblank_notify_model.rs`,
-`pub(crate)`; reused by `flip_completion_model`): wrapping distance
-1..=127 is newer, 0 is an exact replay, 128..=255 is older (the
-`fence_tracker` idiom). 255 → 0 is a forward step of 1. `None` accepts
-the first record of an epoch. Pinned by
-`count_serial_order_rejects_replay_and_older_accepts_wrap`,
+`proof_count_fresh(count, accepted, observed)` (`vblank_notify_model.rs`,
+`pub(crate)`; reused by `flip_completion_model`): a count equal to the
+**accepted** record is stale (replay); otherwise it is fresh when it is
+within the forward serial window of the **observed** record (distance
+< 128, including 0 = a retry of the newest observed/shed record).
+Distance ≥ 128 from the observed record is stale. 255 → 0 is a forward
+step of 1. `None` accepts the first record of an epoch. Pinned by
+`proof_count_fresh_rejects_replay_and_older_accepts_retry_and_wrap`,
+`shed_retry_does_not_burn_the_proof_r2`,
+`storm_shed_retry_does_not_burn_the_proof_r2`,
+`notifier_rearm_resets_the_proof_epoch_r1`,
 `rearm_starts_a_new_proof_epoch_and_wrap_is_forward`.
 
 ### 4.3 ISR pre-filter equivalence
@@ -161,7 +183,9 @@ the first record of an epoch. Pinned by
 `flip_retire_pending: bool`; `ProofSeqlock` publishes/reads both.
 `isr_admit` mirrors the chain: after `notifier_finished`, a
 `flip_retire_pending && !notifier_count_fresh` retrace sheds as
-`IsrShed::StaleNotifier`. Admission is still not completion: the DPC
+`IsrShed::StaleNotifier`. An unset feed publishes
+`flip_retire_pending = true` (fail-closed). Admission is still not
+completion: the DPC
 replay is the sole authority and consumes the record. A republish after
 each accepted completion keeps the pre-filter tight; without it the
 ISR may over-admit and the DPC sheds it as a counted divergence
@@ -169,26 +193,35 @@ ISR may over-admit and the DPC sheds it as a counted divergence
 
 ### 4.4 Model alignment
 
-`flip_completion_model::proof_is_fresh` was already the A1 gate; it is
-now flip-scoped identically: it runs only when a `Pending` flip would
-latch/retire, and its tracker clears on `arm_head`. The A1
-counterexample (`stale_finished_notifier_must_not_authorize_a_second_flip`)
-still passes; idle retraces with a reused record are no longer
-stale-shed in the model, matching the chain. The fuzz shadows
-(`fuzz_flip_completion`, `fuzz_isr_handoff`) were updated to the same
-rule and stay green.
+`flip_completion_model::proof_is_fresh` is flip-scoped identically and
+now uses the same two baselines: `last_seen_count` (observed, advances
+on fresh records including chain sheds) and `last_accepted_count`
+(advances only when the chain plan retires a flip). Before every proof
+the model claims its exact state to the chain
+(`set_flip_retire_pending(has_pending_flip())`), so the chain's
+fail-closed default never applies to the model. `note_notifier_rearmed()`
+clears both model baselines. The A1 counterexample
+(`stale_finished_notifier_must_not_authorize_a_second_flip`) still
+passes; the R2 shed-retry tests (`shed_retry_same_record_completes_r2`)
+and the two-queued-flip interleave pass; idle retraces with a reused
+record are not stale-shed in the model, matching the chain's
+explicit-idle path. The
+fuzz shadows (`fuzz_flip_completion`, `fuzz_isr_handoff`) were updated
+to the same rule and stay green.
 
 ### 4.5 Code map
 
 | File | Change |
 |---|---|
-| `src/nvidia/src/gpu/display/vblank_notify_model.rs` | `ChainError::StaleNotifier`, `count_is_newer`, `last_flip_proof_count`, `set_flip_retire_pending`, scoped gate in `hardware_vblank_inner`, `ProofSnapshot` fields + docs |
+| `src/nvidia/src/gpu/display/vblank_notify_model.rs` | `ChainError::StaleNotifier`, `proof_count_fresh` (two baselines), `last_flip_proof_count`/`last_observed_proof_count`, `set_flip_retire_pending`, `note_notifier_rearmed` (R1), scoped gate in `hardware_vblank_inner`, `ProofSnapshot` fields + docs |
 | `src/nvidia/src/gpu/display/isr_handoff_model.rs` | `IsrShed::StaleNotifier`, `isr_admit` mirror, `ProofSeqlock` fields |
-| `src/nvidia/src/gpu/display/flip_completion_model.rs` | shared helper, flip-scoped `proof_is_fresh`, tracker reset on `arm_head` |
-| `src/nvidia/src/gpu/display/vblank_notify_model/tests.rs` | rule, wrap, re-arm, kernel-override, steady-state tests |
+| `src/nvidia/src/gpu/display/flip_completion_model.rs` | shared `proof_count_fresh`, flip-scoped `proof_is_fresh` with observed/accepted baselines, `note_notifier_rearmed`, tracker reset on `arm_head` |
+| `src/nvidia/src/gpu/display/vblank_notify_model/tests.rs` | rule/wrap, shed-retry (R2), storm-retry, re-arm (R1), kernel-override, steady-state tests |
+| `src/nvidia/src/gpu/display/flip_completion_model/tests.rs` | shed-retry, model re-arm, two-queued-flip interleave with a shed, >127 observed gap |
 | `src/nvidia/src/gpu/display/isr_handoff_model/tests.rs` | snapshot literals + `StaleNotifier` admission case |
 | `src/nvidia/tests/flip_adversarial.rs` | un-ignored chain-level counterexample + guard |
-| `src/nvidia/tests/fuzz_flip_completion.rs`, `fuzz_isr_handoff.rs`, `flip_fold_seqlock.rs` | scoped shadow, advancing/replayed records, snapshot fields |
+| `src/nvidia/tests/fuzz_flip_completion.rs`, `fuzz_isr_handoff.rs`, `flip_fold_seqlock.rs` | two-baseline shadow, advancing/replayed records, snapshot fields |
+| `src/nvidia/tests/fuzz_flip_mutation_pins.rs` | explicit idle claim for the latch coherence producer |
 
 ## 5. Alternatives considered (and why not)
 
@@ -216,12 +249,16 @@ rule and stay green.
 
 The seat must make `Finished` belong to the current UPDATE: reset the
 notifier record before submitting each flip's UPDATE (`arm_notifier`
-precedent, `evo_notifier.rs:126-134`) and sample the record per retrace
-(the wiring spec §3 already prescribes a DIRQL read of the 16-byte
-record). That protocol alone is the open-code-proven binding. The
-count rule is the software sequence that additionally rejects a
-replayed *snapshot*; keep both: re-arm + resample is the primary
-defence, the count gate is the secondary.
+precedent, `evo_notifier.rs:126-134`), call the chain's new
+`note_notifier_rearmed()` (G5-7 R1: clears both serial baselines while
+keeping the pending override, timestamp anchor, and fence), and sample
+the record per retrace (the wiring spec §3 already prescribes a DIRQL
+read of the 16-byte record). That protocol alone is the open-code-proven
+binding. The count rule is the software sequence that additionally
+rejects a replayed *snapshot*; keep both: re-arm + resample is the
+primary defence, the count gate is the secondary. If open sources later
+show that `PRESENT_COUNT` survives a re-arm, `note_notifier_rearmed()`
+can be a no-op; until then it is the conservative call.
 
 ### 6.2 Wiring the scoped rule into `vblank_chain` (additive, no C1/C2 conflict)
 
@@ -229,10 +266,10 @@ Current anchors (`kernel-wddm/src/vblank_chain.rs`, main `6c16ec5`):
 
 | Hook | Anchor | Required action |
 |---|---|---|
-| `publish()` | `:375` | After `proof_snapshot`, set `snap.flip_retire_pending = state.flip_chain.as_ref().is_some_and(\|fc\| fc.head_queued())` and `state.chain.set_flip_retire_pending(...)` before publishing; also force `snap.notifier_count_fresh = false` when `!state.notifier_valid` (belt and braces; `isr_admit` checks `notifier_finished` first) |
+| `publish()` | `:375` | **Refresh the override BEFORE `proof_snapshot`** (single source): `state.chain.set_flip_retire_pending(state.flip_chain.as_ref().is_some_and(\|fc\| fc.head_queued()))`, then build the snapshot; it carries the same value (`ProofSnapshot.flip_retire_pending`). Do not overwrite the field after the snapshot (adopted `0a50259` order). The belt-and-braces `notifier_count_fresh = false` when `!notifier_valid` is not in the adoption and is harmless (`publish` forces `notifier_finished = false` and `isr_admit` checks it first). |
 | `drain_one()` | `:683` | Refresh the override per entry with the live `fc.head_queued()` (like the address refresh) so a flip completed earlier in the drain moves the expectation |
 | `note_flip()` / S3 Present seat | `:931`, `dxgk_ddi_present:4727` | After a successful `note_flip`, set the override true and republish; a refused submit leaves it unchanged |
-| `note_notifier_snapshot()` / S1b | `:1102`, `dxgk_ddi_commit_vid_pn:3227` | Resample/re-arm per §6.1; republish after every sample and after each accepted completion |
+| `note_notifier_snapshot()` / S1b | `:1102`, `dxgk_ddi_commit_vid_pn:3227` | Re-arm per §6.1: call `chain.note_notifier_rearmed()` before each flip's UPDATE kick, resample, republish after every sample and after each accepted completion |
 | DPC accept / `flip_chain.on_hardware_vblank` | `drain_one` outcome | Republish after the flip-chain batch so the ISR pre-filter sees the new baseline and `head_queued()` |
 
 No change to the C1 arm block or C2 disarm block is required by the
@@ -240,45 +277,93 @@ core rule itself; the override is an additive input. The KMD lead and
 G5-5 should agree the exact publish points (the same-line risk is low:
 this change touches no kernel file).
 
+**Landing gate / fail-closed default (KMD lead condition, confirmed).**
+An unset feed is fail-closed: `presenter_has_pending_flip()` returns
+`true`, so the serial rule applies and a replayed `Finished` sheds
+(`StaleNotifier`) instead of authorizing a real queued flip. Only an
+explicit `set_flip_retire_pending(false)` claims idle reuse. A
+half-landed or regressed stack therefore cannot admit a stale record
+for a real flip; the cost is that without the exact feed, vblank
+notifications may stop after the first same-count retrace (fail-closed,
+not a false completion). The same-stack rule still stands: ship the
+core and the feed (S1b/S3: `note_flip` sets pending true,
+`drain_one` refreshes it from `fc.head_queued()` before replay,
+completion republish clears it) as one stack, or land the feed first.
+The KMD lead's mutation pin (drop the feed => source needle red) is the
+enforcement, and the feed restores idle reuse by claiming false.
+
 ### 6.3 Counters, klog, audits
 
 - The chain and ISR now have a named stale shed
   (`ChainError::StaleNotifier` / `IsrShed::StaleNotifier`). Add a
   shrink-only-safe klog/atomic counter at the DPC replay rejection site
   (the existing `divergence` counter already captures the DPC side; an
-  explicit `stale_notifier_shed` makes the probe readable).
+  explicit `stale_notifier_shed` makes the probe readable). A
+  `StaleNotifier` shed mints no latch token and must never wedge the
+  queue (`accept_proven_vblank` already treats any `ChainError` as
+  "mint nothing").
 - No new notify site is added; `tools/audit_synthetic_events.py` and
   `tools/synthetic_events_baseline.json` are untouched (shrink-only
   rule preserved). `docs/SYNTHETIC_EVENTS_AUDIT.md` needs no
   regeneration.
-- Gate-5 probe (read-only, VM): after two consecutive UPDATE
-  completions, read the record twice and record
-  `PRESENT_COUNT`, `STATUS`, timestamp. Expected under this design: the
-  count advances; if it does not, file the finding and promote §6.1 as
-  the sole binding (the count gate then sheds every second flip —
-  fail-closed, bounded by TDR → `FailedHonest`, never a fake
-  completion).
+- **Candidate probe — NOT APPROVED, deny-by-default (specification
+  only; do not code or schedule).** A future gate-5/live probe could
+  read the record after two consecutive UPDATE completions and record
+  `PRESENT_COUNT`, `STATUS`, timestamp (twice). Expected under this
+  design: the count advances; if it does not, file the finding and
+  promote §6.1 as the sole binding (the count gate then sheds every
+  second flip — fail-closed, bounded by TDR → `FailedHonest`, never a
+  fake completion). This is a hardware access at the gate-5/live
+  level: it requires the orchestrator's explicit per-stage approval
+  request to the user with an exact description before any code,
+  scheduling, or execution. Until then it is documentation only.
+
+### 6.4 ISR capture vs DPC replay (G5-5 wiring notes)
+
+- `flip_retire_pending` is part of the **ISR-captured**
+  `ProofSnapshot` (published under `state_lock` before the ISR reads
+  it). Do not recompute it at DPC time for the admission decision: a
+  flip queued between capture and drain must not retroactively change
+  what the ISR admitted. The DPC replay is a separate, later proof:
+  `drain_one` refreshes the chain's override from the live
+  `fc.head_queued()` per entry (like the A2 address refresh), so the
+  authoritative replay proves the head as it is at replay time; a
+  mismatch is the existing counted divergence, never a false
+  completion.
+- The kernel must call `set_flip_retire_pending(FlipChain::head_queued())`
+  before the proven call on both the capture/publish path and the
+  reject path; a `StaleNotifier` shed is counted and mints nothing. It
+  must not wedge the queue: the flip stays pending and is bounded by
+  TDR/stop drains.
 
 ## 7. Residual / UNVERIFIED register
 
 1. **Hardware `PRESENT_COUNT` production rule** — UNVERIFIED (§2.2).
-   Probe in §6.3. The rule is `[D]` until then.
-2. **Wrap/reset semantics across a re-arm/mode change** — the chain
-   clears the baseline on `arm_head` so a reset count is accepted as a
-   new epoch; if the hardware instead continues the count, the first
-   proof of the epoch is still accepted (baseline `None`). No false
-   completion either way; a stale record could be accepted for the
-   first flip of an epoch if the record survived the re-arm — §6.1's
-   reset-before-update closes that (the record would be `NOT_BEGUN`).
+   The candidate probe in §6.3 is a deny-by-default proposal only (not
+   approved, not coded, not scheduled). The rule is `[D]` until then.
+2. **Wrap/reset semantics across a re-arm/mode change** — the S1b
+   per-flip re-arm calls `note_notifier_rearmed()`, which clears both
+   serial baselines while keeping the pending override; `arm_head`
+   clears them for a new source epoch. If the hardware instead
+   continues the count, the first proof of the epoch is still accepted
+   (baseline `None`). No false completion either way; a stale record
+   could be accepted for the first flip of an epoch if the record
+   survived the re-arm — §6.1's reset-before-update closes that (the
+   record would be `NOT_BEGUN`). If open sources later prove the count
+   survives re-arm, the hook can be a no-op.
 3. **Torn header reads** — `PRESENT_COUNT` shares dword 0 with
    `STATUS`; a torn read can pair `Finished` with an old count. Decode
    checks and timestamp monotonicity remain the backstops; the count
    gate rejects the replay, not a torn-but-newer header (no open
    evidence of such a combination; `[A]`).
 4. **Kernel path not yet fed** — until S1b/S3 publish the override,
-   the chain's presenter queue is empty in the KMD, so the kernel path
-   behaves as before (the residual remains for it). This ticket closes
-   the core-model/authority path; C1/C2 wiring is the KMD lead's.
+   the unset default is fail-closed: the serial rule applies and a
+   replayed record sheds, so no stale completion can be admitted for a
+   real flip. Without the exact pending feed, idle retraces may be
+   treated as flip-retiring and vblank notifications may stop after the
+   first same-count retrace; the same-stack feed restores idle reuse by
+   claiming false. This ticket closes the core-model/authority path;
+   C1/C2 wiring is the KMD lead's.
 5. **Multi-source/multi-head** — the count baseline is per chain
    (single source, one armed head). A future multi-source miniport
    needs a baseline per source/record; not modelled here.

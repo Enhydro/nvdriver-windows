@@ -534,7 +534,9 @@ fn completed_record_still_notifies_retraces_with_nothing_pending() {
     assert!(plan_completes(&first, 1, VA0));
 
     // Steady state: no flip queued, the record is still the last
-    // completed UPDATE. The retrace is real and must be notified.
+    // completed UPDATE. The pure-model caller explicitly claims idle
+    // (the chain's unset default is fail-closed).
+    c.set_flip_retire_pending(false);
     let idle = c
         .hardware_vblank_proven_ts(0, VA0, NotifierClass::Ca7eWindow, &record, 200)
         .expect("idle retrace on the current scanout address is proven");

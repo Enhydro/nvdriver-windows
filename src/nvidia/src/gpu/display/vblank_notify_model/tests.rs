@@ -280,10 +280,10 @@ fn proven_latch_requires_finished_notifier() {
     );
     assert_eq!(c.vblank(), 0);
     // Finished + matching address: notify + complete. The wrong-address
-    // record was consumed (OQ-W1), so use the next update's count.
-    let next = [0x8000_0001u32, 0, 9, 2];
+    // record was only observed, not accepted (R2), so the same record
+    // is retryable and completes.
     let plan = c
-        .hardware_vblank_proven(0, 0x6000, NotifierClass::C67eWindow, &next)
+        .hardware_vblank_proven(0, 0x6000, NotifierClass::C67eWindow, &finished)
         .unwrap();
     assert!(has_notify(&plan));
     assert!(has_complete(&plan, 5, 0x6000));
@@ -442,10 +442,6 @@ fn hardware_vblank_proven_sweep_reject_freezes_and_success_completes_once() {
             decode_notifier(NotifierClass::C67eWindow, &words),
             Ok(st) if st.status == NotifierStatus::Finished
         );
-        let consumed = match decode_notifier(NotifierClass::C67eWindow, &words) {
-            Ok(st) if st.status == NotifierStatus::Finished => Some(st.present_count),
-            _ => None,
-        };
         let v0 = c.vblank();
         let n0 = c.notified_vblank();
         let res = c.hardware_vblank_proven(0, hw, NotifierClass::C67eWindow, &words);
@@ -455,7 +451,9 @@ fn hardware_vblank_proven_sweep_reject_freezes_and_success_completes_once() {
             assert_eq!(c.vblank(), v0 + 1, "success advances exactly once");
             // Exactly-once completion: a repeat proven call (expected
             // address is now the latched one, no flip pending) emits
-            // no second CompleteFlip for the same id.
+            // no second CompleteFlip for the same id. The pure-model
+            // caller explicitly claims idle (fail-closed default).
+            c.set_flip_retire_pending(false);
             let plan2 = c
                 .hardware_vblank_proven(0, addr, NotifierClass::C67eWindow, &finished)
                 .unwrap();
@@ -478,12 +476,10 @@ fn hardware_vblank_proven_sweep_reject_freezes_and_success_completes_once() {
             // Rejection freezes every counter and preserves the flip.
             assert_eq!(c.vblank(), v0, "iter {iter}: reject advanced vblank");
             assert_eq!(c.notified_vblank(), n0, "iter {iter}: reject notified");
-            // OQ-W1: a Finished record that was shed for its address is
-            // consumed; the recovery proof needs the next update's count.
-            let recovery = match consumed {
-                Some(count) => [0x8000_0000u32 | u32::from(count.wrapping_add(1)), 0, 9, 2],
-                None => finished,
-            };
+            // OQ-W1/R2: a Finished record shed for its address is only
+            // observed, not accepted; retrying the same record at the
+            // right address must complete the flip (no count+1 needed).
+            let recovery = if oracle_finished { words } else { finished };
             let plan = c
                 .hardware_vblank_proven(0, addr, NotifierClass::C67eWindow, &recovery)
                 .unwrap();
@@ -559,9 +555,10 @@ fn storm_shed_sweep_model_vs_chain() {
         let mut vsync_enabled = true;
         let mut completed: Vec<u64> = Vec::new();
         let mut next_id: u64 = 1;
-        // OQ-W1: newest Finished count consumed while a flip was
-        // pending (the chain's `last_flip_proof_count`).
-        let mut last_count: Option<u8> = None;
+        // OQ-W1/R2: newest observed count (sheds advance it) and the
+        // last accepted count (only a retiring proof advances it).
+        let mut last_observed: Option<u8> = None;
+        let mut last_accepted: Option<u8> = None;
         let expected_addr = |queue: &std::collections::VecDeque<(u64, u64)>, programmed: u64| {
             queue.front().map(|(_, a)| *a).unwrap_or(programmed)
         };
@@ -654,17 +651,22 @@ fn storm_shed_sweep_model_vs_chain() {
                         Ok(st) if st.status == NotifierStatus::Finished => Some(st.present_count),
                         _ => None,
                     };
-                    // OQ-W1: a Finished record while a flip is pending
-                    // must be newer than the last consumed count; a
-                    // fresh one is consumed even if a later gate sheds.
+                    // OQ-W1/R2: an unset feed is fail-closed (pending =
+                    // true). A Finished record is stale only when it
+                    // replays the last accepted count or is serial-older
+                    // than an observed (possibly shed) record; a retry of
+                    // the newest observed record is fresh.
                     let stale = match (oracle_finished, oracle_count) {
-                        (true, Some(count)) if !queue.is_empty() => {
-                            if super::count_is_newer(count, last_count) {
-                                last_count = Some(count);
-                                false
-                            } else {
-                                true
+                        (true, Some(count)) => {
+                            let stale = last_accepted == Some(count)
+                                || last_observed
+                                    .is_some_and(|last| count.wrapping_sub(last) >= 128);
+                            if !stale {
+                                if last_observed != Some(count) {
+                                    last_observed = Some(count);
+                                }
                             }
+                            stale
                         }
                         _ => false,
                     };
@@ -681,6 +683,10 @@ fn storm_shed_sweep_model_vs_chain() {
                     } else {
                         let plan = res.unwrap();
                         let done = latch_step!();
+                        // Unset feed = fail-closed pending, so an
+                        // accepted retrace consumes the proof even when
+                        // no local flip retires (kernel-path model).
+                        last_accepted = oracle_count;
                         if let Some((qid, qaddr)) = done {
                             assert!(has_complete(&plan, qid, qaddr));
                         }
@@ -896,21 +902,22 @@ fn scanline_at_anchors_on_last_retrace() {
 }
 
 #[test]
-fn count_serial_order_rejects_replay_and_older_accepts_wrap() {
-    // OQ-W1: 8-bit serial order (RFC-1982). First record accepted;
-    // equal and older rejected; forward steps (incl. wrap) accepted;
-    // distance 128 is ambiguous and treated as older.
-    assert!(super::count_is_newer(7, None));
-    assert!(super::count_is_newer(8, Some(7)));
-    assert!(!super::count_is_newer(7, Some(7)));
-    assert!(!super::count_is_newer(6, Some(7)));
-    assert!(!super::count_is_newer(5, Some(7)));
+fn proof_count_fresh_rejects_replay_and_older_accepts_retry_and_wrap() {
+    // (count, accepted, observed) -> fresh. R2: a retry of the newest
+    // observed (shed) record is fresh; a replay of the accepted record
+    // is stale even when a newer record was observed.
+    assert!(super::proof_count_fresh(7, None, None));
+    assert!(!super::proof_count_fresh(7, Some(7), Some(7)));
+    assert!(!super::proof_count_fresh(6, Some(7), Some(7)));
+    assert!(super::proof_count_fresh(8, Some(7), Some(8)));
+    assert!(!super::proof_count_fresh(7, Some(7), Some(9)));
+    assert!(!super::proof_count_fresh(6, Some(7), Some(8)));
+    // Exactly 128 is the ambiguous half-way point: stale.
+    assert!(!super::proof_count_fresh(128, None, Some(0)));
     // 255 -> 0 is a forward step of 1.
-    assert!(super::count_is_newer(0, Some(255)));
-    assert!(super::count_is_newer(127, Some(0)));
-    // Exactly 128 is the ambiguous half-way point: reject (older).
-    assert!(!super::count_is_newer(128, Some(0)));
-    assert!(!super::count_is_newer(0, Some(128)));
+    assert!(super::proof_count_fresh(0, Some(255), Some(255)));
+    // A >127 shed gap does not false-stale the next genuine record.
+    assert!(super::proof_count_fresh(141, Some(7), Some(140)));
 }
 
 #[test]
@@ -928,6 +935,9 @@ fn stale_record_sheds_only_when_a_flip_retires() {
     assert_eq!(c.last_flip_proof_count(), Some(7));
 
     // Idle retrace: same record, no flip queued -> notify, no retire.
+    // The pure-model caller explicitly claims idle (the chain's unset
+    // default is fail-closed).
+    c.set_flip_retire_pending(false);
     let idle = c
         .hardware_vblank_proven_ts(0, 0x2000, NotifierClass::C67eWindow, &record, 150)
         .unwrap();
@@ -941,6 +951,7 @@ fn stale_record_sheds_only_when_a_flip_retires() {
 
     // New flip, same record: stale, rejected before any advance.
     c.queue_flip(flip(2, 0x3000)).unwrap();
+    c.set_flip_retire_pending(true);
     let v = c.vblank();
     assert_eq!(
         c.hardware_vblank_proven_ts(0, 0x3000, NotifierClass::C67eWindow, &record, 200),
@@ -1012,4 +1023,90 @@ fn rearm_starts_a_new_proof_epoch_and_wrap_is_forward() {
         .hardware_vblank_proven_ts(0, 0x4000, NotifierClass::C67eWindow, &epoch, 200)
         .unwrap();
     assert!(has_complete(&third, 3, 0x4000));
+}
+
+#[test]
+fn shed_retry_does_not_burn_the_proof_r2() {
+    // G5-7 R2: a duplicate-timestamp shed observes count 2 but must not
+    // accept it; retrying the same genuine record at a distinct vblank
+    // completes the flip. A replay after the acceptance is stale.
+    let rec = |count: u8| [0x8000_0000u32 | u32::from(count), 0, 9, 2];
+    let mut c = running_chain();
+    c.queue_flip(flip(1, 0x6000)).unwrap();
+    c.hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &rec(1), 500)
+        .unwrap();
+    c.queue_flip(flip(2, 0x7000)).unwrap();
+    assert_eq!(
+        c.hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &rec(2), 500),
+        Err(ChainError::NonMonotonicTimestamp)
+    );
+    let plan = c
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &rec(2), 501)
+        .unwrap();
+    assert!(
+        has_complete(&plan, 2, 0x7000),
+        "the shed record retry must complete"
+    );
+    // A replay of the accepted count is still stale for a new flip.
+    c.queue_flip(flip(3, 0x8000)).unwrap();
+    assert_eq!(
+        c.hardware_vblank_proven_ts(0, 0x8000, NotifierClass::C67eWindow, &rec(2), 502),
+        Err(ChainError::StaleNotifier)
+    );
+}
+
+#[test]
+fn storm_shed_retry_does_not_burn_the_proof_r2() {
+    // G5-7 R2 storm variant: the proof is observed but storm-shed (empty
+    // plan, nothing retired); after the drain the same record completes.
+    let rec = [0x8000_0001u32, 0, 9, 2]; // Finished, count 1
+    let mut c = running_chain();
+    // Fill the storm counter with idle retraces (nothing queued yet).
+    let mut n = 0;
+    while n < STORM_LIMIT {
+        assert!(has_notify(&c.hardware_vblank(0).unwrap()));
+        n += 1;
+    }
+    c.queue_flip(flip(1, 0x6000)).unwrap();
+    let plan = c
+        .hardware_vblank_proven(0, 0x6000, NotifierClass::C67eWindow, &rec)
+        .unwrap();
+    assert_eq!(plan.len, 0, "storm shed");
+    assert_eq!(c.last_retired_present_id(), 0);
+    c.note_dpc_drained();
+    let plan = c
+        .hardware_vblank_proven(0, 0x6000, NotifierClass::C67eWindow, &rec)
+        .unwrap();
+    assert!(
+        has_complete(&plan, 1, 0x6000),
+        "retry after storm completes"
+    );
+}
+
+#[test]
+fn notifier_rearm_resets_the_proof_epoch_r1() {
+    // G5-7 R1: the S1b per-flip re-arm may restart PRESENT_COUNT at 0;
+    // note_notifier_rearmed starts a new epoch so the first flip after
+    // the re-arm completes. Without it, 0 vs observed 7 is stale (the
+    // mutant this test kills).
+    let rec = |count: u8| [0x8000_0000u32 | u32::from(count), 0, 9, 2];
+    let mut c = running_chain();
+    c.queue_flip(flip(1, 0x6000)).unwrap();
+    c.hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &rec(7), 100)
+        .unwrap();
+    c.queue_flip(flip(2, 0x7000)).unwrap();
+    c.note_notifier_rearmed();
+    let plan = c
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &rec(0), 200)
+        .unwrap();
+    assert!(has_complete(&plan, 2, 0x7000), "post-rearm count 0 proves");
+    // Re-arm keeps the pending override (only the serial baselines
+    // reset); the published snapshot reports the explicit claim.
+    c.set_flip_retire_pending(false);
+    c.note_notifier_rearmed();
+    assert!(
+        !c.proof_snapshot(NotifierClass::C67eWindow, &rec(0))
+            .flip_retire_pending,
+        "re-arm must keep the explicit pending override"
+    );
 }

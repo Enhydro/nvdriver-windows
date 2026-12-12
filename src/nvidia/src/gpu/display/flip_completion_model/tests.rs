@@ -1345,10 +1345,12 @@ fn present_count_wrap_around_accepts() {
 }
 
 #[test]
-fn chain_sheds_advance_tracker_no_false_stale() {
-    // Genuine counts the chain sheds for other reasons (address)
-    // still advance the tracker: otherwise a >127-count shed gap
-    // would make the next genuine proof look "older" (false stale).
+fn chain_sheds_advance_observed_tracker_no_false_stale() {
+    // Genuine counts the chain sheds for other reasons (address) still
+    // advance the OBSERVED tracker: otherwise a >127-count shed gap
+    // would make the next genuine proof look "older" (false stale). The
+    // accepted baseline does not advance on a shed (R2), so the shed
+    // record itself remains retryable.
     let mut m = model();
     armed_running_enabled(&mut m);
     let mut tk = 1u64;
@@ -1357,15 +1359,74 @@ fn chain_sheds_advance_tracker_no_false_stale() {
     assert_eq!(r.completed, 1);
     assert_eq!(m.flip_outcome(a), Some(FlipOutcome::CompletedNotified));
     let (_r, b) = flip(&mut m, &mut tk, 0x0131_0000);
-    // 130 mismatched sheds advance the tracker 11..=140.
+    // 130 mismatched sheds observe 11..=140, none accepted.
     for count in 11u8..=140 {
         let r = m.step(vblank_with_count(0x09ee_0000, count));
         assert_eq!(r, StepReport::NONE);
     }
     assert_eq!(m.stale_proof_shed(), 0, "fresh counts, chain-shed");
     assert_eq!(m.hw_vblank_shed(), 130);
-    // Genuine proof past the gap is fresh (delta 1 from 140).
+    // Genuine proof past the gap is fresh (delta 1 from observed 140).
     let r = m.step(vblank_with_count(0x0131_0000, 141));
     assert_eq!(r.completed, 1);
+    assert_eq!(m.flip_outcome(b), Some(FlipOutcome::CompletedNotified));
+}
+
+#[test]
+fn shed_retry_same_record_completes_r2() {
+    // G5-7 R2: an address-mismatch shed observes count 2 but must not
+    // accept it; retrying the same region at the right address completes.
+    let mut m = model();
+    armed_running_enabled(&mut m);
+    let mut tk = 1u64;
+    let (_r, a) = flip(&mut m, &mut tk, 0x0140_0000);
+    let r = m.step(vblank_with_count(0x0141_0000, 2));
+    assert_eq!(r, StepReport::NONE);
+    assert_eq!(m.last_shed(), Some(ChainError::AddressMismatch));
+    assert_eq!(m.stale_proof_shed(), 0, "shed was not stale");
+    let r = m.step(vblank_with_count(0x0140_0000, 2));
+    assert_eq!(r.completed, 1, "the shed record retry must complete");
+    assert_eq!(m.flip_outcome(a), Some(FlipOutcome::CompletedNotified));
+}
+
+#[test]
+fn two_queued_flips_with_a_shed_retry_head_first_r4() {
+    // G5-7 R4 kernel-interleave analogue: two queued flips (A head,
+    // B behind). A wrong-address shed observes the count but accepts
+    // nothing; retrying the same record at the head completes A only,
+    // then a newer count completes B. No flip completes out of order.
+    let mut m = model();
+    armed_running_enabled(&mut m);
+    let mut tk = 1u64;
+    let (_r, a) = flip(&mut m, &mut tk, 0x0160_0000);
+    let (_r, b) = flip(&mut m, &mut tk, 0x0161_0000);
+    let r = m.step(vblank_with_count(0x9999_0000, 3));
+    assert_eq!(r, StepReport::NONE);
+    assert_eq!(m.last_shed(), Some(ChainError::AddressMismatch));
+    let r = m.step(vblank_with_count(0x0160_0000, 3));
+    assert_eq!(r.completed, 1, "retry proves the head");
+    assert_eq!(m.flip_outcome(a), Some(FlipOutcome::CompletedNotified));
+    assert_eq!(m.flip_outcome(b), Some(FlipOutcome::Completable));
+    let r = m.step(vblank_with_count(0x0161_0000, 4));
+    assert_eq!(r.completed, 1, "B completes on the next record");
+    assert_eq!(m.flip_outcome(b), Some(FlipOutcome::CompletedNotified));
+}
+
+#[test]
+fn notifier_rearm_resets_the_model_epoch_r1() {
+    // G5-7 R1: the S1b re-arm may reset PRESENT_COUNT; the model epoch
+    // reset lets the first post-rearm record (count 0) prove. Without
+    // it, 0 vs observed 7 would stale-shed and the flip would wait.
+    let mut m = model();
+    armed_running_enabled(&mut m);
+    let mut tk = 1u64;
+    let (_r, a) = flip(&mut m, &mut tk, 0x0150_0000);
+    let r = m.step(vblank_with_count(0x0150_0000, 7));
+    assert_eq!(r.completed, 1);
+    assert_eq!(m.flip_outcome(a), Some(FlipOutcome::CompletedNotified));
+    let (_r, b) = flip(&mut m, &mut tk, 0x0151_0000);
+    m.note_notifier_rearmed();
+    let r = m.step(vblank_with_count(0x0151_0000, 0));
+    assert_eq!(r.completed, 1, "post-rearm count 0 proves");
     assert_eq!(m.flip_outcome(b), Some(FlipOutcome::CompletedNotified));
 }

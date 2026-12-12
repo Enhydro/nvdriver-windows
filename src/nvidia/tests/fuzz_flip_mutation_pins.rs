@@ -112,6 +112,10 @@ fn latch_claim_drain_coherence_under_concurrency() {
             let mut i: u64 = 0;
             while i < N {
                 let ts = 1_000_000 + i * 1000;
+                // OQ-W1: the first accept retires the one queued flip;
+                // later accepts are idle reuse of the same record (the
+                // chain's unset default is fail-closed, so claim idle).
+                c.set_flip_retire_pending(i == 0);
                 let token = accept_proven_vblank(
                     &mut c,
                     0,
