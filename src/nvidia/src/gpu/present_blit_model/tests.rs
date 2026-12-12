@@ -454,6 +454,13 @@ fn ce_desc_for_row_matches_tiling_math() {
     assert_eq!(descs[0].src_addr, 0x0000_2000_0000 + 20 * 7680 + 40);
     assert_eq!(descs[0].dst_addr, 0x0000_1000_0000 + 20 * 7680 + 40);
     assert_eq!(descs[0].size_bytes, 400);
+    // Sysmem source must select coherent-sysmem phys mode (a bare
+    // PHYSICAL launch defaults to VRAM on both HW and the sim).
+    assert_eq!(
+        descs[0].src_phys_target,
+        Some(crate::gpu::vidmm_model::CePhysTarget::CoherentSysmem)
+    );
+    assert_eq!(descs[0].dst_phys_target, None);
     // Row 5 strides both sides by 5 pitches.
     let n = op.ce_row_descs(0xC6B5, 4, 5, &mut descs).unwrap();
     assert_eq!(n, 1);

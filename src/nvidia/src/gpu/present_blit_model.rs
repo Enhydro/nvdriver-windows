@@ -37,7 +37,7 @@
 mod tests;
 
 use super::submit_model::{fence_lt, FenceWidth};
-use super::vidmm_model::{CeAddrType, CopyEngineDmaDesc};
+use super::vidmm_model::{CeAddrType, CePhysTarget, CopyEngineDmaDesc};
 
 // ---------------------------------------------------------------------------
 // Geometry
@@ -539,7 +539,11 @@ impl BlitOp {
                 class_id,
                 src_addr: src_row_pa,
                 src_type: CeAddrType::Physical,
-                src_phys_target: None,
+                // WARP/system-memory source: the CE must address coherent
+                // sysmem (`NVC6B5_SET_SRC_PHYS_MODE = 1`); the sim and the HW
+                // both default an unset mode to LocalFb/VRAM (`0`), which
+                // would alias a sysmem PA into VRAM.
+                src_phys_target: Some(CePhysTarget::CoherentSysmem),
                 dst_addr: dst_row_pa,
                 dst_type: CeAddrType::Physical,
                 dst_phys_target: None,
