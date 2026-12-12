@@ -44,21 +44,26 @@ class FlipProgramSeatTests(unittest.TestCase):
             "write64(",
             "write_volatile(",
             "write_unaligned(",
-            "MmMapIoSpaceEx(",
+            "ptr::write",
+            "submit_interlocked_pair(",
+            "publish_interlocked_pair(",
             "build_window_flip_stream(",
         ):
             self.assertNotIn(needle, self.module, needle)
 
     def test_readiness_setter_has_zero_true_callers(self) -> None:
-        # Sole-writer discipline: the setter exists (pub(crate) in
-        # vblank_chain) but no caller publishes true yet.
+        # Sole-writer discipline (Hardening Minor): count ALL
+        # call sites of the setter token across kernel-wddm/src —
+        # must be exactly 1 (the pub(crate) definition). Receiver
+        # renames (_state), wrappers, and const-true indirection
+        # cannot evade a whole-token count.
         self.assertIn("pub(crate) fn note_program_flip_ready", self.vblank)
         total = 0
         for path in KERNEL_SRC.rglob("*.rs"):
             total += path.read_text(encoding="utf-8").count(
-                "note_program_flip_ready(state, true)"
+                "note_program_flip_ready("
             )
-        self.assertEqual(total, 0)
+        self.assertEqual(total, 1)
 
     def test_readiness_cleared_on_stop_tdr_restart(self) -> None:
         self.assertGreaterEqual(self.vblank.count("clear_readiness(state)"), 3)

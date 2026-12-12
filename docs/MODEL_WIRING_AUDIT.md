@@ -59,7 +59,7 @@ Totals: 57 models — WIRED 2, PARTIAL 22, UNWIRED 33.
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | PARTIAL | 19 | 26% | 28 |
 | `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
 | `present_blit_model` | `gpu::present_blit_model` | UNWIRED | 34 | 0% | 0 |
-| `present_model` | `gpu::display::present_model` | PARTIAL | 67 | 12% | 25 |
+| `present_model` | `gpu::display::present_model` | PARTIAL | 67 | 13% | 28 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
@@ -484,8 +484,8 @@ Totals: 57 models — WIRED 2, PARTIAL 22, UNWIRED 33.
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:145` [reference] `evaluate_gate6`: `evaluate_gate6(&Gate6Inputs {`
   - `kernel-wddm/src/flip_program.rs:12` [import] `Gate6Stage`: `use nv_win_core::hw_gate::{Gate6Stage, GateDecision};`
   - `kernel-wddm/src/flip_program.rs:12` [import] `GateDecision`: `use nv_win_core::hw_gate::{Gate6Stage, GateDecision};`
-  - `kernel-wddm/src/flip_program.rs:38` [reference] `Gate6Stage`: `if gate.consult_gate6(Gate6Stage::FlipChain) != GateDecision::Allow {`
-  - `kernel-wddm/src/flip_program.rs:38` [reference] `GateDecision`: `if gate.consult_gate6(Gate6Stage::FlipChain) != GateDecision::Allow {`
+  - `kernel-wddm/src/flip_program.rs:59` [reference] `Gate6Stage`: `if gate.consult_gate6(Gate6Stage::FlipChain) != GateDecision::Allow {`
+  - `kernel-wddm/src/flip_program.rs:59` [reference] `GateDecision`: `if gate.consult_gate6(Gate6Stage::FlipChain) != GateDecision::Allow {`
   - `kernel-wddm/src/gsp_session/ampere.rs:26` [import] `Gate6Stage`: `use nv_win_core::hw_gate::{evaluate_gate, Gate6Stage, GateDecision, GateInputs};`
   - `kernel-wddm/src/gsp_session/ampere.rs:26` [import] `GateDecision`: `use nv_win_core::hw_gate::{evaluate_gate, Gate6Stage, GateDecision, GateInputs};`
   - `kernel-wddm/src/gsp_session/ampere.rs:26` [import] `GateInputs`: `use nv_win_core::hw_gate::{evaluate_gate, Gate6Stage, GateDecision, GateInputs};`
@@ -701,9 +701,9 @@ Totals: 57 models — WIRED 2, PARTIAL 22, UNWIRED 33.
 ## `present_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/present_model.rs` (`gpu::display::present_model`)
-- Public surface: 67 symbols; referenced: 8 (12%)
-- Referenced symbols: `FlipFlagsVerdict`, `InterruptKind`, `PresentError`, `PresentFormat`, `Presenter`, `commit_ready`, `flip_flags_verdict`, `query_hw_caps`
-- KMD sites (31):
+- Public surface: 67 symbols; referenced: 9 (13%)
+- Referenced symbols: `FlipFlagsVerdict`, `InterruptKind`, `PresentError`, `PresentFormat`, `Presenter`, `commit_ready`, `flip_flags_verdict`, `nv_params_format`, `query_hw_caps`
+- KMD sites (34):
 
   - `kernel-wddm/src/dxgk.rs:2918` [call] `flip_flags_verdict`: `let verdict = nv_win_core::gpu::display::present_model::flip_flags_verdict(flip_flags);`
   - `kernel-wddm/src/dxgk.rs:2919` [call] `FlipFlagsVerdict`: `if verdict != nv_win_core::gpu::display::present_model::FlipFlagsVerdict::Accept {`
@@ -729,7 +729,10 @@ Totals: 57 models — WIRED 2, PARTIAL 22, UNWIRED 33.
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:396` [reference] `PresentError`: `Err(PresentError::NotVisible) => 5,`
   - `kernel-wddm/src/dxgk/kmdod/present_gate.rs:397` [reference] `PresentError`: `Err(PresentError::BadSource) => 6,`
   - `kernel-wddm/src/flip_program.rs:11` [import] `PresentFormat`: `use nv_win_core::gpu::display::present_model::PresentFormat;`
-  - `kernel-wddm/src/flip_program.rs:36` [reference] `PresentFormat`: `_format: PresentFormat,`
+  - `kernel-wddm/src/flip_program.rs:21` [reference] `PresentFormat`: `pub const fn flip_stream_format_code(format: PresentFormat) -> u32 {`
+  - `kernel-wddm/src/flip_program.rs:22` [call] `nv_params_format`: `nv_win_core::gpu::display::present_model::nv_params_format(format)`
+  - `kernel-wddm/src/flip_program.rs:31` [reference] `PresentFormat`: `pub const fn flip_format_matches(emitted_code: u32, registration: PresentFormat) -> bool {`
+  - `kernel-wddm/src/flip_program.rs:57` [reference] `PresentFormat`: `_format: PresentFormat,`
   - `kernel-wddm/src/vblank_chain.rs:53` [import] `InterruptKind`: `use nv_win_core::gpu::display::present_model::{InterruptKind, PresentFormat};`
   - `kernel-wddm/src/vblank_chain.rs:53` [import] `PresentFormat`: `use nv_win_core::gpu::display::present_model::{InterruptKind, PresentFormat};`
   - `kernel-wddm/src/vblank_chain.rs:918` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, enable);`

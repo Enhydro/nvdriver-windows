@@ -16,7 +16,7 @@ static LIVE_ADAPTER_COUNT: AtomicU32 = AtomicU32::new(0);
 /// slot's previous key, so repeated polls/moves never flood the bounded
 /// klog ring with duplicate lines (log-once-per-boot falls out of the
 /// initial sentinel values). The slot must be a dedicated static.
-fn record_if_changed(
+pub(crate) fn record_if_changed(
     slot: &core::sync::atomic::AtomicU64,
     tag: &'static [u8],
     key: u64,

@@ -85,6 +85,8 @@ facts; that each WDDM primary then shows correct colors on screen is
 UNVERIFIED until a VM run, as is the memory-order reasoning that
 DXGI B8G8R8A8 primaries take the A8R8G8B8 (0xCF) encoding. **[A]**
 
+**[A]** Cross-seat contract (G5-7/Hardening format resolution, 2026-12-12): flip streams program the `SET_PARAMS` format code **derived from that registration's `PresentFormat`** via `nv_params_format` (B8G8R8A8 -> 0xCF display-fetch A8R8G8B8; X8R8G8B8 -> 0xE6); the window format state persists across flips, so a flip stream must never program a divergent code, and the C4 seat validates the emitted stream against the registration mapping (`flip_format_matches`) rather than hardcoding it. Until the pure builder grows its format parameter (G5-2 follow-up), B8 flips fail that validation closed. **[A]**
+
 ## Placement: VRAM via the segment planner, BAR1/aperture notes
 
 **[A]** `ScanoutAlloc::bind` enforces the placement rule through
