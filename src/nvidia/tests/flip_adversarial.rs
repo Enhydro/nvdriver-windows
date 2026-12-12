@@ -22,7 +22,9 @@ use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
 use nv_win_core::gpu::display::scanout_presenter::{
     accept_proven_vblank, AtomicVblankLatch, PresenterConfig, ScanoutPresenter, SubmitOutcome,
 };
-use nv_win_core::gpu::display::vblank_notify_model::{VblankNotifyChain, VIDPN_TARGET_ID_SOURCE0};
+use nv_win_core::gpu::display::vblank_notify_model::{
+    NotifyOp, NotifyPlan, VblankNotifyChain, VIDPN_TARGET_ID_SOURCE0,
+};
 
 const VA0: u64 = 0x1000_2000;
 const VA1: u64 = 0x1008_2000;
@@ -420,4 +422,115 @@ fn public_raw_on_vblank_must_not_complete_without_proof() {
     let batch = p.on_vblank(&token).unwrap();
     assert_eq!(completions(&batch)[0], (1, CompletionKind::Flipped));
     assert_eq!(p.current_fence(), 1);
+}
+
+fn plan_has_notify(plan: &NotifyPlan) -> bool {
+    let mut i = 0;
+    while i < plan.len {
+        if let Some(Some(NotifyOp::NotifyInterrupt { .. })) = plan.ops.get(i) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn plan_completes(plan: &NotifyPlan, id: u64, addr: u64) -> bool {
+    let mut i = 0;
+    while i < plan.len {
+        if let Some(Some(NotifyOp::CompleteFlip {
+            present_id,
+            address,
+        })) = plan.ops.get(i)
+        {
+            if *present_id == id && *address == addr {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// OQ-W1 (HIGH, chain-level A1 residual): the authoritative
+/// `hardware_vblank_inner` proof gate accepts a stale FINISHED record
+/// for a *later* flip. The A1 freshness gate lives in
+/// `flip_completion_model`; the KMD DPC calls the chain directly, so
+/// direct chain callers are unprotected. Flip 2 targets a different
+/// address, so the address check cannot help: the admitted address is
+/// the software-tracked expectation, not a hardware readback tying the
+/// record to flip 2's UPDATE.
+#[test]
+#[ignore = "OQ-W1: hardware_vblank_inner checks only Finished+address+ts; bind the accepted record to the flip's present_count at the chain (chain-level A1)"]
+fn stale_finished_record_must_not_authorize_a_later_flip_at_the_chain() {
+    let mut c = VblankNotifyChain::new(VIDPN_TARGET_ID_SOURCE0, 2200, 1125, 1080);
+    c.arm_head(0).unwrap();
+    c.set_head_running(0, true).unwrap();
+    c.control_interrupt(InterruptKind::CrtcVsync, true);
+    // count 7: flip 1's UPDATE completion.
+    let record = finished_notifier_record(7);
+
+    c.queue_flip(FlipRequest {
+        present_id: 1,
+        address: VA0,
+        segment: 1,
+        pitch_bytes: PITCH,
+        format: PresentFormat::X8R8G8B8,
+    })
+    .unwrap();
+    let first = c
+        .hardware_vblank_proven_ts(0, VA0, NotifierClass::Ca7eWindow, &record, 100)
+        .expect("flip 1 proves on its own record");
+    assert!(plan_completes(&first, 1, VA0));
+
+    c.queue_flip(FlipRequest {
+        present_id: 2,
+        address: VA1,
+        segment: 1,
+        pitch_bytes: PITCH,
+        format: PresentFormat::X8R8G8B8,
+    })
+    .unwrap();
+    // The same record: present_count is still 7, so flip 2's UPDATE
+    // cannot have completed (a completion would advance/re-arm the
+    // record). Completing flip 2 here proves it from stale evidence.
+    let second = c.hardware_vblank_proven_ts(0, VA1, NotifierClass::Ca7eWindow, &record, 200);
+    assert!(
+        !matches!(&second, Ok(plan) if plan_completes(plan, 2, VA1)),
+        "stale Finished (present_count 7) must not complete flip 2"
+    );
+}
+
+/// OQ-W1 steady-state guard: with nothing queued, retraces may reuse
+/// the last Finished record for CRTC_VSYNC. A per-retrace freshness
+/// rule would starve DWM's vblank waits between presents, because the
+/// record only advances when a new UPDATE completes. This test must
+/// pass before and after the chain-level binding.
+#[test]
+fn completed_record_still_notifies_retraces_with_nothing_pending() {
+    let mut c = VblankNotifyChain::new(VIDPN_TARGET_ID_SOURCE0, 2200, 1125, 1080);
+    c.arm_head(0).unwrap();
+    c.set_head_running(0, true).unwrap();
+    c.control_interrupt(InterruptKind::CrtcVsync, true);
+    let record = finished_notifier_record(7);
+
+    c.queue_flip(FlipRequest {
+        present_id: 1,
+        address: VA0,
+        segment: 1,
+        pitch_bytes: PITCH,
+        format: PresentFormat::X8R8G8B8,
+    })
+    .unwrap();
+    let first = c
+        .hardware_vblank_proven_ts(0, VA0, NotifierClass::Ca7eWindow, &record, 100)
+        .expect("flip 1 proves on its own record");
+    assert!(plan_completes(&first, 1, VA0));
+
+    // Steady state: no flip queued, the record is still the last
+    // completed UPDATE. The retrace is real and must be notified.
+    let idle = c
+        .hardware_vblank_proven_ts(0, VA0, NotifierClass::Ca7eWindow, &record, 200)
+        .expect("idle retrace on the current scanout address is proven");
+    assert!(plan_has_notify(&idle), "idle retrace must still notify");
 }
