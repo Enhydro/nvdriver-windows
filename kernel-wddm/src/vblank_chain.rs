@@ -704,14 +704,17 @@ fn notify_one(ctx: &WddmAdapterContext, item: &VblankNotifyItem) {
 ///
 /// IRQL: DISPATCH_LEVEL, caller holds `state_lock`.
 #[inline(never)]
-pub fn drain_to_notify(state: &mut VblankChainState) -> VblankDrain {
+pub fn drain_to_notify(
+    state: &mut VblankChainState,
+    gate: &crate::dxgk::kmdod::present_gate::PresentGate,
+) -> VblankDrain {
     state.dpc_runs.fetch_add(1, Ordering::Relaxed);
     let mut out = VblankDrain::empty();
     // Bounded by the SPSC ring capacity (pop returns None when empty);
     // the capped range-for keeps the blocking audit's finiteness proof.
     for _ in 0..nv_win_core::gpu::display::isr_handoff_model::HANDOFF_CAP {
         let Some(entry) = state.ring.pop() else { break };
-        drain_one(state, &mut out, entry);
+        drain_one(state, gate, &mut out, entry);
     }
     publish(state);
     out
@@ -721,7 +724,12 @@ pub fn drain_to_notify(state: &mut VblankChainState) -> VblankDrain {
 ///
 /// IRQL: DISPATCH_LEVEL under `state_lock` (only from `drain_to_notify`).
 #[inline(never)]
-fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: HandoffEntry) {
+fn drain_one(
+    state: &mut VblankChainState,
+    gate: &crate::dxgk::kmdod::present_gate::PresentGate,
+    out: &mut VblankDrain,
+    entry: HandoffEntry,
+) {
     // The ISR storm gate owns the undrained-notify count (ring `pending`,
     // settled by `pop`); this DPC has drained the entry, so the chain's own
     // per-drain counter is reset before the replay. Chain storm sheds
@@ -783,7 +791,7 @@ fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: Handoff
     // N4: every refusal is counted. The retrace was still proven and any
     // notify still flows; only the retirement is withheld. With no flip chain
     // there is no flip to refuse, so that case is not a refusal.
-    if feed_flip_chain(state, out, entry.head, ev) {
+    if feed_flip_chain(state, gate, out, entry.head, ev) {
         state.flip_refused.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -797,6 +805,7 @@ fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: Handoff
 #[inline(never)]
 fn feed_flip_chain(
     state: &mut VblankChainState,
+    gate: &crate::dxgk::kmdod::present_gate::PresentGate,
     out: &mut VblankDrain,
     head: u8,
     ev: HardwareVblank,
@@ -817,9 +826,22 @@ fn feed_flip_chain(
                                 state.flip_retired.fetch_add(1, Ordering::Relaxed);
                                 out.retired = out.retired.saturating_add(1);
                             }
-                            Some(FlipChainOutcome::ProgramFlip { .. }) => {
+                            Some(FlipChainOutcome::ProgramFlip {
+                                token,
+                                buffer,
+                                address,
+                                segment,
+                                pitch_bytes,
+                                format,
+                            }) => {
                                 state.flip_programs.fetch_add(1, Ordering::Relaxed);
                                 out.program_flips = out.program_flips.saturating_add(1);
+                                // C4 seat (deny-by-default): verdict only this
+                                // landing — no encode, no push, no ready publish.
+                                let _ = crate::flip_program::on_program_flip(
+                                    gate, state, token, buffer, address, segment,
+                                    pitch_bytes, format,
+                                );
                             }
                             _ => {}
                         }

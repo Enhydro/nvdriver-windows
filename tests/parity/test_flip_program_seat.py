@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Pins for the C4 ProgramFlip seat (docs/C4_PROGRAMFLIP_SEAT.md).
+
+Source-needle dominance/isolation proofs for the deny-by-default
+seat module: gate consult dominates, no write-capable call exists
+in the module, the readiness setter has zero callers, readiness
+clears exist on stop/TDR/restart paths, and opt-in stays unwired.
+"""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+KERNEL_SRC = ROOT / "kernel-wddm" / "src"
+
+
+def _read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+class FlipProgramSeatTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.module = _read("kernel-wddm/src/flip_program.rs")
+        cls.vblank = _read("kernel-wddm/src/vblank_chain.rs")
+        cls.present_gate = _read("kernel-wddm/src/dxgk/kmdod/present_gate.rs")
+
+    def test_consult_dominates_seat_body(self) -> None:
+        body = self.module
+        entry = body.index("pub fn on_program_flip")
+        fn_body = body[entry:]
+        consult = fn_body.index("consult_gate6(Gate6Stage::FlipChain)")
+        not_wired = fn_body.index("SEAT_NOT_WIRED")
+        self.assertLess(consult, not_wired)
+        # Consult is the first executable statement of the entry fn.
+        first_call = fn_body.index("consult_gate6")
+        self.assertNotIn("return", fn_body[:first_call].split("-> u64 {", 1)[1])
+
+    def test_module_has_no_write_capable_calls(self) -> None:
+        for needle in (
+            "write32(",
+            "write64(",
+            "write_volatile(",
+            "write_unaligned(",
+            "MmMapIoSpaceEx(",
+            "build_window_flip_stream(",
+        ):
+            self.assertNotIn(needle, self.module, needle)
+
+    def test_readiness_setter_has_zero_true_callers(self) -> None:
+        # Sole-writer discipline: the setter exists (pub(crate) in
+        # vblank_chain) but no caller publishes true yet.
+        self.assertIn("pub(crate) fn note_program_flip_ready", self.vblank)
+        total = 0
+        for path in KERNEL_SRC.rglob("*.rs"):
+            total += path.read_text(encoding="utf-8").count(
+                "note_program_flip_ready(state, true)"
+            )
+        self.assertEqual(total, 0)
+
+    def test_readiness_cleared_on_stop_tdr_restart(self) -> None:
+        self.assertGreaterEqual(self.vblank.count("clear_readiness(state)"), 3)
+        self.assertIn("fn clear_readiness", self.vblank)
+        self.assertIn("program_flip_ready = false", self.vblank)
+
+    def test_opt_in_stays_unwired_default_deny(self) -> None:
+        self.assertIn("opt_in_present: false", self.present_gate)
+
+    def test_single_drain_call_site(self) -> None:
+        self.assertEqual(self.module.count("pub fn on_program_flip"), 1)
+        self.assertEqual(self.vblank.count("flip_program::on_program_flip("), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

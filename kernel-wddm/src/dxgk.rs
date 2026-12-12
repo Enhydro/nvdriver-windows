@@ -1481,7 +1481,7 @@ impl DriverInitializationData {
     }
 }
 
-mod kmdod;
+pub(crate) mod kmdod;
 
 /// Gate-6 single-predicate owner, re-exported for the GSP-session
 /// delegation seat (`gsp_session::ampere` consults it at StartDevice).
@@ -7090,7 +7090,7 @@ unsafe extern "system" fn dxgk_ddi_dpc_routine(miniport_device_context: Pvoid) {
         ctx.wddm_state.record_dpc_completed();
         // G6 DPC seat 5a: replay proven entries through the owned chain
         // (sole authority) and collect notifies; flip-chain mutation here.
-        crate::vblank_chain::drain_to_notify(&mut ctx.vblank_chain)
+        crate::vblank_chain::drain_to_notify(&mut ctx.vblank_chain, &ctx.present_gate)
     };
     // G6 DPC seat 5b: emit deferred CRTC notifies after unlock (DMA-notify
     // ordering via the dma_pending bracket), then existing NotifyDpc below.
