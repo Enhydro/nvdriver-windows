@@ -1757,7 +1757,7 @@ fn rollback_release_failure_does_not_rewind_ids() {
     let mut set = ReserveSet::empty();
     set.handles[0] = Some(stale);
     set.count = 1;
-    assert!(rollback_reserve_set(&mut memory, &set, ids).is_err());
+    assert!(rollback_reserve_set(&mut memory, &set, ids, true).is_err());
     assert_eq!(
         memory
             .segment(PhysicalSegmentKind::VramVisible)
@@ -1950,5 +1950,43 @@ fn reserve_set_accepts_four_entries() {
             .unwrap()
             .free_bytes(),
         16 << 20
+    );
+}
+
+#[test]
+fn push_handle_release_failure_poison_does_not_rewind_ids() {
+    // [V] Hardening (3): a failed nested compensating release returns
+    // RollbackFailed and the outer rollback must not rewind ids; the live
+    // reservation is stranded with no handle, consuming capacity until
+    // planner drop. RED against the old Alloc-error path.
+    let base = 0x1_0000_0000;
+    let mut memory = reserve_set_memory();
+    let ids = reservation_id_snapshot(&memory);
+    let live = memory
+        .reserve(ReserveKind::Other, base + 0x10000, 0x1000)
+        .unwrap();
+    assert_eq!(live.id, 1);
+    let stale = ReservationHandle {
+        id: 999,
+        kind: PhysicalSegmentKind::VramVisible,
+        reason: ReserveKind::Other,
+        base: base + 0x20000,
+        size: 0x1000,
+    };
+    let mut set = ReserveSet::empty();
+    set.count = MAX_RESERVE_SET_HANDLES;
+    assert_eq!(
+        push_handle(&mut memory, &mut set, stale),
+        Err(ReserveSetError::RollbackFailed)
+    );
+    // The outer apply would call rollback with rewind disabled.
+    assert_eq!(rollback_reserve_set(&mut memory, &set, ids, false), Ok(()));
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramVisible)
+            .unwrap()
+            .next_reservation_id,
+        2,
+        "poisoned rollback must not rewind ids"
     );
 }

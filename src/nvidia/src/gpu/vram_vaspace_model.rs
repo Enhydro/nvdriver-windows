@@ -286,7 +286,9 @@ impl Iterator for ReserveSetIter<'_> {
 }
 
 /// Atomic reserve-set failures. Every variant is fail-closed; a failed
-/// [`apply_reserve_set`] restores the planner to its entry state.
+/// [`apply_reserve_set`] restores the planner to its entry state except
+/// [`ReserveSetError::RollbackFailed`], where a live reservation may
+/// remain and ids stay advanced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReserveSetError {
     /// More than [`MAX_RESERVE_SET_ENTRIES`] entries.
@@ -300,8 +302,10 @@ pub enum ReserveSetError {
     /// Underlying reservation failure (zero/overflow/misaligned/
     /// out-of-range/overlap with a live allocation or reservation).
     Alloc(AllocError),
-    /// A rollback release failed (unreachable for valid entries; honest
-    /// failure instead of claiming byte-identical state).
+    /// A rollback or nested compensating release failed. The planner is
+    /// not claimed byte-identical: an unreleased live reservation may be
+    /// stranded with no returned handle, ids stay advanced, and it
+    /// consumes capacity until planner drop.
     RollbackFailed,
 }
 
@@ -1108,10 +1112,11 @@ fn push_handle(
         set.count += 1;
         return Ok(());
     }
-    // The worst-case precheck makes this unreachable; release the fresh
-    // handle rather than leak it if the invariant ever breaks.
-    if let Err(err) = planner.release_reservation(handle) {
-        return Err(ReserveSetError::Alloc(err));
+    // The worst-case precheck makes this unreachable. If it ever happens,
+    // try to compensate; a failed compensation is a poisoned rollback: the
+    // live reservation has no returned handle and ids must not rewind.
+    if planner.release_reservation(handle).is_err() {
+        return Err(ReserveSetError::RollbackFailed);
     }
     Err(ReserveSetError::TooManyHandles)
 }
@@ -1149,6 +1154,7 @@ fn rollback_reserve_set(
     planner: &mut PhysicalMemory,
     set: &ReserveSet,
     ids: [Option<u32>; 3],
+    rewind_ids: bool,
 ) -> Result<(), AllocError> {
     let mut failed = false;
     let mut idx = set.count;
@@ -1161,16 +1167,15 @@ fn rollback_reserve_set(
         }
     }
     if failed {
-        // A live reservation may still hold one of the entry snapshot's
-        // ids. Rewinding now could reissue that id and strand the live
-        // reservation; report the honest rollback failure and leave the
-        // counters advanced.
         return Err(AllocError::UnknownReservation);
     }
-    // A failed set is never returned to the caller, so its unused
-    // reservation ids can be safely rewound: the planner is byte-identical
-    // (including the monotonic id counters) to the entry state.
-    restore_reservation_ids(planner, ids);
+    if rewind_ids {
+        // A failed set is never returned to the caller, so its unused
+        // reservation ids can be safely rewound: the planner is
+        // byte-identical (including the monotonic id counters) to the
+        // entry state.
+        restore_reservation_ids(planner, ids);
+    }
     Ok(())
 }
 
@@ -1184,9 +1189,13 @@ fn rollback_reserve_set(
 ///   reservation;
 /// - zero/overflow/misaligned/out-of-range/overlap with a live allocation
 ///   or reservation -> [`ReserveSetError::Alloc`];
-/// - on any failure every taken handle is released in reverse and the
-///   planner's reservation id counters are rewound, leaving
-///   [`PhysicalMemory`] byte-identical to entry state.
+/// - on a reachable failure every taken handle is released in reverse and
+///   the planner's reservation id counters are rewound, leaving
+///   [`PhysicalMemory`] byte-identical to entry state. If a rollback or
+///   nested compensating release fails, [`ReserveSetError::RollbackFailed`]
+///   is returned instead: ids stay advanced and any unreleased live
+///   reservation is stranded with no returned handle, consuming capacity
+///   until planner drop.
 ///
 /// The returned [`ReserveSet`] is caller-owned (no `Drop`); release it
 /// exactly once with [`release_reserve_set`]. The cited set is normally
@@ -1246,7 +1255,8 @@ pub fn apply_reserve_set(
     let mut entry_idx = 0usize;
     while entry_idx < entries.len() {
         if let Err(err) = apply_reserve_entry(planner, entries[entry_idx], split_at, &mut set) {
-            return match rollback_reserve_set(planner, &set, ids) {
+            let rewind_ids = !matches!(err, ReserveSetError::RollbackFailed);
+            return match rollback_reserve_set(planner, &set, ids, rewind_ids) {
                 Ok(()) => Err(err),
                 Err(_) => Err(ReserveSetError::RollbackFailed),
             };
