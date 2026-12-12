@@ -440,6 +440,15 @@ amended C3 core lands. Shape:
   (G5-5 follow-up); its removal is a separate later core commit
   with its own review. The adoption stack lands complete only
   (C4 + G5-2 push/ack + S2) after reviews + Windows gate.
+- **Redundancy check on presenter-CP main (`4bc558c8`):** none
+  of A1/A2 becomes redundant — presenter adoption is core-model
+  side (facade ack), kernel seats still own submit/program/
+  sampler/ack plumbing. The `_into` API/ipins from G5-5's tip
+  are already in this tree's lineage (main + cherry-picks
+  unified by the rebase; flip_chain tests 38 incl. presenter).
+  Kernel uses `submit_with_head` only (zero `.submit(` calls,
+  both-direction pinned); legacy staging remains solely for
+  any remaining core/sim callers until G5-5's removal commit.
 
 ### S2 step-1 rulings (Orch A, pre-coding)
 
