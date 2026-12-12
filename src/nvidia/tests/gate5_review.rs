@@ -1768,7 +1768,10 @@ fn stageb_s2_skeleton_pinned() {
         prev = at;
     }
     for (step, needle) in [
-        ("fn ampere_s2_step2_gmmu_map(", "ampere_s2_step2_impl(cap,request)"),
+        (
+            "fn ampere_s2_step2_gmmu_map(",
+            "ampere_s2_step2_impl(cap,request)",
+        ),
         (
             "fn ampere_s2_step3_ctxdma_bind(",
             "ampere_s2_step3_impl(cap,request)",

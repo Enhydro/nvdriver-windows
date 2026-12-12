@@ -3347,9 +3347,7 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
             .present_gate
             .consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)
             == nv_win_core::hw_gate::GateDecision::Allow;
-        if parsed.affected_vid_pn_source_id == 0
-            || parsed.affected_vid_pn_source_id == u32::MAX
-        {
+        if parsed.affected_vid_pn_source_id == 0 || parsed.affected_vid_pn_source_id == u32::MAX {
             let awake = nv_win_core::gpu::irq_demux_model::pdisp_head_state_offset(0)
                 .map(|off| {
                     nv_win_core::gpu::irq_demux_model::head_state_is_awake(ctx.bar0_map.read32(off))
@@ -3366,8 +3364,7 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
             };
             let mut flush_ok = false;
             if nv_win_core::gpu::display::mode_change_model::should_flush(&inputs) {
-                if let Some(timing) = crate::vblank_chain::current_flip_timing(&ctx.vblank_chain)
-                {
+                if let Some(timing) = crate::vblank_chain::current_flip_timing(&ctx.vblank_chain) {
                     let flush_code =
                         crate::vblank_chain::flush_for_mode_change(&mut ctx.vblank_chain, timing);
                     if flush_code != 0 {
@@ -3389,7 +3386,9 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
                         crate::vblank_chain::note_arm_failure(&ctx.vblank_chain);
                     }
                     (arm_code == 0, run_code == 0)
-                } else if crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, false) != 0 {
+                } else if crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, false)
+                    != 0
+                {
                     crate::vblank_chain::note_arm_failure(&ctx.vblank_chain);
                     (false, false)
                 } else {
@@ -3430,7 +3429,13 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
                 crate::vblank_chain::mode_change_failure_count(&ctx.vblank_chain),
             )
         };
-    klog::record(b"CommitVP", arm_failures, unwind_count, s2_refusals, mode_change_failures);
+    klog::record(
+        b"CommitVP",
+        arm_failures,
+        unwind_count,
+        s2_refusals,
+        mode_change_failures,
+    );
     st
 }
 
