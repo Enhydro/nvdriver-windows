@@ -3479,18 +3479,39 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
 }
 
 unsafe extern "system" fn dxgk_ddi_reset_device(_miniport_device_context: Pvoid) {}
+/// `DxgkDdiQueryDependentEngineGroup`. IRQL: PASSIVE_LEVEL [D].
+/// Contract [D]: must return STATUS_SUCCESS; the mask is a
+/// ULONGLONG including the reset node itself. The previous u32
+/// write truncated the mask field and left its upper half
+/// untouched; now the full u64 verdict from
+/// `submit_model::dependent_node_mask` is written.
 unsafe extern "system" fn dxgk_ddi_query_dependent_engine_group(
     _miniport_device_context: Pvoid,
     p_args: Pvoid,
 ) -> NtStatusRaw {
-    klog::record(b"DdiQDEG", 0, 0, 0, 0);
     if !p_args.is_null() {
-        // DXGKARG_QUERYDEPENDENTENGINEGROUP: +0x00 NodeOrdinal, +0x04 EngineOrdinal, +0x08 DependentNodeOrdinalMask
-        let w = p_args.cast::<u32>();
-        // SAFETY: w is the dxgkrnl-owned result block for this call (DXGKARG_RESETENGINE/QUERYRESULT layout, >= 12 bytes); only the first three dwords are accessed
-        let node = unsafe { *w.add(0) };
-        // SAFETY: w is the dxgkrnl-owned result block for this call (DXGKARG_RESETENGINE/QUERYRESULT layout, >= 12 bytes); only the first three dwords are accessed
-        unsafe { *w.add(2) = 1u32.checked_shl(node).unwrap_or(0) };
+        // SAFETY: p_args non-null; DXGKARG_QUERYDEPENDENTENGINEGROUP
+        // prefix (NodeOrdinal@+0, EngineOrdinal@+4, mask@+8) is
+        // documented [D]; unaligned accesses are alignment-safe.
+        let (node, engine) = unsafe {
+            (
+                core::ptr::read_unaligned(p_args.cast::<u32>()),
+                core::ptr::read_unaligned(p_args.cast::<u8>().add(4).cast::<u32>()),
+            )
+        };
+        let mask = nv_win_core::gpu::submit_model::dependent_node_mask(node);
+        // SAFETY: same non-null documented block as the reads above;
+        // the u64 write covers exactly the mask field at +8.
+        unsafe {
+            core::ptr::write_unaligned(p_args.cast::<u8>().add(8).cast::<u64>(), mask)
+        };
+        klog::record(
+            b"DdiQDEG",
+            u64::from(node),
+            u64::from(engine),
+            mask,
+            0,
+        );
     }
     NtStatus::SUCCESS.raw()
 }

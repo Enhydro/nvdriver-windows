@@ -1734,6 +1734,21 @@ pub const AMPERE_WDDM_NODES: [WddmNodeMetadata; 8] = [
     },
 ];
 
+/// `DXGKARG_QUERYDEPENDENTENGINEGROUP.DependentNodeOrdinalMask`
+/// derivation [D]: bitmask of every node affected by a reset of
+/// `node_ordinal`, always including the reset node itself. This
+/// table encodes no cross-node reset dependencies, so the honest
+/// derivable mask is the self-bit only. Ordinals ≥ 64 cannot be
+/// represented in a `ULONGLONG` mask and yield 0 (no such node
+/// exists in `AMPERE_WDDM_NODES`).
+pub const fn dependent_node_mask(node_ordinal: u32) -> u64 {
+    if node_ordinal < 64 {
+        1u64 << node_ordinal
+    } else {
+        0
+    }
+}
+
 pub fn lookup_ampere_node(node_ordinal: u16) -> Option<&'static WddmNodeMetadata> {
     AMPERE_WDDM_NODES
         .iter()

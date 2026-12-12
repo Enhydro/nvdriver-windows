@@ -394,3 +394,22 @@ fn determinism_short_buffers_and_node_metadata_table() {
         Err(SubmitError::InvalidArgument)
     );
 }
+
+#[test]
+fn dependent_node_mask_pins_self_bit() {
+    // [V] G6-9 follow-up: mask always includes the reset node [D];
+    // table ordinals 0..7 map to single bits; unrepresentable
+    // ordinals yield 0 rather than wrapping.
+    assert_eq!(dependent_node_mask(0), 0x1);
+    assert_eq!(dependent_node_mask(1), 0x2);
+    assert_eq!(dependent_node_mask(7), 0x80);
+    assert_eq!(dependent_node_mask(63), 1u64 << 63);
+    assert_eq!(dependent_node_mask(64), 0);
+    assert_eq!(dependent_node_mask(u32::MAX), 0);
+    for n in AMPERE_WDDM_NODES {
+        assert_eq!(
+            dependent_node_mask(u32::from(n.node_ordinal)),
+            1u64 << n.node_ordinal
+        );
+    }
+}
