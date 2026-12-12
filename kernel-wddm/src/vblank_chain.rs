@@ -1222,10 +1222,11 @@ fn consume_refusal_batch(
     token: u64,
 ) -> (u64, Option<(u64, usize, u64, u32, u32, PresentFormat)>) {
     let ts = now_ns(state);
-    // SAFETY: the refusal scratch is a disjoint field of the same
+    // The refusal scratch is a disjoint field of the same
     // allocation; fc borrows only the flip_chain field. It must
     // NEVER be the feed batch scratch (P2): the caller chain
     // (feed_flip_chain) may still hold that batch across this call.
+    // SAFETY: disjoint-field borrow via raw pointer (see above).
     let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_refusal_scratch.0) };
     match state.flip_chain.as_mut() {
         Some(fc) => {
@@ -1684,6 +1685,7 @@ pub fn sample_notifier_snapshot(state: &mut VblankChainState) {
         // requires the binding epoch to still be current.
         // SAFETY: mapped VA published by note_notifier_mapped after the executor's PASSIVE bind-time map; cleared by clear_readiness before any PASSIVE unmap, so the VA stays valid under the caller's lock. Volatile reads only.
         let base = state.notifier_mapped_va as *const u32;
+        // SAFETY: VA valid under caller's lock per note_notifier_mapped contract (see above).
         let words = unsafe {
             [
                 core::ptr::read_volatile(base),
