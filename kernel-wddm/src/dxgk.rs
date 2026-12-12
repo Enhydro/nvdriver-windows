@@ -2655,10 +2655,11 @@ unsafe extern "system" fn dxgk_ddi_query_device_descriptor(
 ) -> NtStatusRaw {
     // `STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA`: tells dxgkrnl the EDID has no block at this offset (it asks
     // for extension blocks after block 0 and treats any other failure as an unusable monitor).
-    // UNVERIFIED: the numeric value 0xC0262507 is from memory of ntstatus.h (see
-    // docs/MONITOR_DISCOVERY_REA.md); no WDK ntstatus.h is available in the
-    // permitted offline sources, so the existing constant is kept unchanged.
-    const STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA: NtStatusRaw = 0xC026_2507_u32 as NtStatusRaw;
+    // Numeric pinned 2026-12-12 (G5-7 F1): MS-ERREF + WinSDK
+    // ntstatus.h give 0xC01D0008; the previous 0xC0262507 was an
+    // unverified memory value (actually a Win32 PVP error code).
+    const STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA: NtStatusRaw =
+        NtStatus::MONITOR_NO_MORE_DESCRIPTOR_DATA.raw();
     if miniport_device_context.is_null() || descriptor.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
@@ -3236,22 +3237,27 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
     // model code here is the expected gap evidence, not a failure
     // (blink rule: never visible without a programmed address; 0 = accept,
     // 2 = NullAddress, 5 = NotVisible). KMD behavior unchanged.
-    let mut vis_all_blank = false;
+    let mut vis_all: Option<u64> = None;
     let (st, req, model_ok) = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        if arg.vid_pn_source_id == u32::MAX && arg.visible == 0 {
-            // P-GLM-19: D3DDDI_ID_ALL blank-all. Recording every head
-            // invisible (metadata truth) and returning SUCCESS replaces
-            // the previous INVALID_PARAMETER (id >= MAX_DISPLAY_HEADS),
-            // which left dxgkrnl unable to confirm the blank and is a
-            // candidate driver for the FALSE retry loop. TRUE+ID_ALL
-            // keeps the previous error path (never unblank unsolicited).
+        if arg.vid_pn_source_id == u32::MAX {
+            // P-GLM-19/G5-7 F3: D3DDDI_ID_ALL applies to every head,
+            // both directions (the TRUE form was INVALID_PARAMETER
+            // until now — asymmetric failure surface with no
+            // documented basis; the struct page is silent on the
+            // sentinel). Recording every head's visibility is
+            // metadata truth either way. Direction is logged (KdVisAll
+            // d=0 blank / d=1 show) so first-run evidence shows which
+            // form dxgkrnl actually sends.
+            let show = arg.visible != 0;
             for head in 0..4u32 {
-                let _ = ctx.display.set_visibility(head, false);
+                let _ = ctx.display.set_visibility(head, show);
             }
-            let (req, ok) = ctx.present_gate.note_visibility(0, false);
-            vis_all_blank = true;
+            // Mirror covers source 0 only (single-source wiring);
+            // DisplayEngine heads 0..3 above are the metadata truth.
+            let (req, ok) = ctx.present_gate.note_visibility(0, show);
+            vis_all = Some(u64::from(show));
             (NtStatus::SUCCESS, req, ok)
         } else {
             let st = NtStatus::from_nv_status(
@@ -3264,9 +3270,17 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
             (st, req, ok)
         }
     };
-    if vis_all_blank {
+    if let Some(dir) = vis_all {
         static VISALL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
-        record_if_changed(&VISALL_LAST, b"KdVisAll", 1, u64::from(total), 0, 0, 0);
+        record_if_changed(
+            &VISALL_LAST,
+            b"KdVisAll",
+            1 | (dir << 8),
+            u64::from(total),
+            0,
+            0,
+            dir,
+        );
     }
     klog::record(
         b"FlipVis",
@@ -7954,19 +7968,27 @@ unsafe extern "system" fn dxgk_ddi_display_detect_control(
     } else {
         nv_win_core::gpu::display::child_model::HpdAwareness::Interruptible
     };
-    if nv_win_core::gpu::display::child_model::display_detect_verdict(word, awareness)
-        == nv_win_core::gpu::display::child_model::DisplayDetectVerdict::InvalidParameter
-    {
+    let verdict = nv_win_core::gpu::display::child_model::display_detect_verdict(word, awareness);
+    let refused =
+        verdict == nv_win_core::gpu::display::child_model::DisplayDetectVerdict::InvalidParameter;
+    let ty = (word >> 24) & 0xf;
+    let is_poll = ty == nv_win_core::gpu::display::child_model::DISPLAYDETECTCONTROL_POLLONE
+        || ty == nv_win_core::gpu::display::child_model::DISPLAYDETECTCONTROL_POLLALL;
+    if is_poll || refused {
+        // Logged AFTER the verdict (F7): field c = accepted (1) or
+        // refused (0), so the record distinguishes arrival from outcome.
         static DETCTL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
         record_if_changed(
             &DETCTL_LAST,
             b"KdDetCtl",
             u64::from(word),
             u64::from(word & 0x00ff_ffff),
-            u64::from((word >> 24) & 0xf),
-            0,
+            u64::from(ty),
+            u64::from(!refused),
             0,
         );
+    }
+    if refused {
         return NtStatus::INVALID_PARAMETER.raw();
     }
     NtStatus::SUCCESS.raw()
