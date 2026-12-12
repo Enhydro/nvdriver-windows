@@ -2,6 +2,12 @@
 
 Running engineering log for `nvdriver-windows` (latest status at the top). Update this file before any live VFIO Windows VM or bare-metal hardware bring-up run so exact commit SHAs, test environments, and artifact digests are persisted on disk before any potential bugcheck.
 
+## 0a193. WINDOWS GATE (S3 adoption stack tip e9d406c, speculative) — attempt entry (2026-12-12 01:54 EST)
+
+- **Tree `[A]`:** tip `e9d406c4490684e4023b3bf0fa518340ee03bd2b` on `wt/kmd-s3adopt` (base main `c8fa302` + Pi-K2 `_into` 5da761b merged; flip_chain tests 33/33 count-unified with G5-5 tip, clippy-hygiene fix included). Speculative kernel-touching gate per standing order; NOT a landing candidate alone (lands only as complete stack with C4/G5-2/S2 after reviews).
+- **Scope/claims:** Windows `validate_all` + PE hygiene at this tip `[V]` only; package stays on debugger, NOT deployed. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt. Previous packages preserved host-side.
+- **Result:** PENDING at entry (amended after attempt).
+
 ## 0a187. EXPLORER/DWM POST-ACTIVATION FAILURE INVESTIGATION — read-only evidence + KD stack capture (2026-12-11 15:46 EST)
 
 - **Authorization:** user directives via orchestrator (75ef0556): fix scanout; explorer/other processes fail as soon as driver activated; use multiple debuggers and disable/re-enable in place while debugging. Stage-1 G5Deny chase parked. Bounds: disposable target VM only, NO restart/reset (user restarts only), gate files absent, deny-only KMD stays, bounded timeouts, always re-issue `g` after any KD break-in.
