@@ -2,9 +2,7 @@
 //! ISR/DPC interleavings, no VM/H).
 use super::*;
 use crate::gpu::display::evo_notifier::NotifierClass;
-use crate::gpu::display::flip_chain_model::{
-    CompletionKind, FlipChainOutcome, FlipTiming, HardwareVblank,
-};
+use crate::gpu::display::flip_chain_model::{CompletionKind, FlipChainOutcome, FlipTiming};
 use crate::gpu::display::present_model::{FlipRequest, InterruptKind};
 use crate::hw_gate::{DenyReason, GateDecision};
 
