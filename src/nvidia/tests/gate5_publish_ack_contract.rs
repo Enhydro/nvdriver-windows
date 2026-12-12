@@ -1,0 +1,216 @@
+//! [V] G5-2 publisher/CP-3 contract composed with the corrected G5-5 API.
+//! The publisher model is pure; it performs no BAR, ring, DMA, WDDM, VM,
+//! or hardware operations.
+
+use nv_win_core::gpu::display::evo_notifier::NOTIFIER_DWORDS;
+use nv_win_core::gpu::display::evo_publish_ack::{
+    EvoPublishAck, PublishAckError, PublishEvent, PublishOutcome,
+    DEFAULT_GET_READ_CEILING_PER_CHANNEL,
+};
+use nv_win_core::gpu::display::flip_chain_model::{
+    FlipChain, FlipSubmit, FlipTiming, ProgramState, SyncMode,
+};
+use nv_win_core::gpu::display::present_model::PresentFormat;
+use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
+use nv_win_core::gpu::display::vblank_notify_model::VblankNotifyChain;
+
+const ADDRESS: u64 = 0x1_0000_0000;
+const PITCH: u32 = 7680;
+const FINISHED: [u32; NOTIFIER_DWORDS] = [0x8000_0001, 0, 1, 1];
+
+fn setup_chain() -> (FlipChain, u64) {
+    let timing = FlipTiming {
+        active_width: 1920,
+        active_height: 1080,
+        htotal: 2200,
+        vtotal: 1125,
+        vactive: 1080,
+        pixel_clock_khz: 148_500,
+    };
+    let mut chain = FlipChain::new(0, 2, timing).unwrap();
+    for buffer in 0..2 {
+        chain
+            .register_buffer(
+                buffer,
+                ScanoutBacking {
+                    alloc_id: 1 + buffer as u64,
+                    gpu_va: ADDRESS + buffer as u64 * 0x0100_0000,
+                    pa: 0x20_0000 + buffer as u64 * 0x0100_0000,
+                    size_bytes: 8_294_400,
+                    pitch_bytes: PITCH,
+                    format: PresentFormat::B8G8R8A8,
+                },
+            )
+            .unwrap();
+        chain.note_buffer_resident(buffer, true).unwrap();
+    }
+    let staged = chain
+        .submit_with_head(FlipSubmit {
+            buffer: 0,
+            address: ADDRESS,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::B8G8R8A8,
+            sync: SyncMode::VsyncLocked,
+        })
+        .unwrap();
+    assert!(staged.became_head);
+    (chain, staged.token)
+}
+
+fn arm() -> VblankNotifyChain {
+    let mut chain = VblankNotifyChain::new(0, 2200, 1125, 1080);
+    chain.note_notifier_rearmed();
+    chain
+}
+
+fn publish_finish_and_ack(chain: &mut FlipChain, token: u64, seq: &mut EvoPublishAck) {
+    seq.note_rearmed().unwrap();
+    assert_eq!(
+        seq.publish_pair(&[1, 2], &[3, 4]),
+        Ok(PublishOutcome::InProgress)
+    );
+    assert_eq!(seq.appended_dwords(), (2, 2));
+    assert_eq!(
+        seq.sample_gets(4, 4, true, true),
+        Ok(PublishOutcome::InProgress)
+    );
+    assert_eq!(
+        seq.note_program_accepted(chain, token),
+        Err(PublishAckError::WrongPhase),
+        "GET catch-up alone cannot ack before both FINISHED records"
+    );
+    assert_eq!(
+        seq.observe_finished_records(&FINISHED, &FINISHED),
+        Ok(PublishOutcome::InProgress)
+    );
+    assert_eq!(
+        seq.note_program_accepted(chain, token),
+        Ok(PublishOutcome::Accepted)
+    );
+}
+
+#[test]
+fn accepted_ack_follows_rearm_append_put_pair_bounded_gets_and_both_finished_records() {
+    let (mut chain, token) = setup_chain();
+    let _notifier_chain = arm();
+    let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+    publish_finish_and_ack(&mut chain, token, &mut seq);
+
+    assert_eq!(chain.program_state(token), Some(ProgramState::Accepted));
+    let trace = seq.trace();
+    let events: Vec<_> = trace.events[..trace.len]
+        .iter()
+        .map(|event| event.unwrap())
+        .collect();
+    assert_eq!(
+        events,
+        [
+            PublishEvent::Rearm,
+            PublishEvent::AppendCore,
+            PublishEvent::AppendWindow,
+            PublishEvent::PutCore,
+            PublishEvent::PutWindow,
+            PublishEvent::SampleCoreGets,
+            PublishEvent::SampleWindowGets,
+            PublishEvent::CoreFinished,
+            PublishEvent::WindowFinished,
+            PublishEvent::Ack,
+        ]
+    );
+    let core_put = events
+        .iter()
+        .position(|event| *event == PublishEvent::PutCore)
+        .unwrap();
+    let window_put = events
+        .iter()
+        .position(|event| *event == PublishEvent::PutWindow)
+        .unwrap();
+    assert_eq!(window_put, core_put + 1, "no GET/wait between PUTs");
+}
+
+#[test]
+fn get_budget_exhaustion_and_get_lag_never_ack_or_refuse() {
+    for (core_reads, caught_up, expected) in [
+        (4, false, PublishOutcome::PutUncertain),
+        (
+            DEFAULT_GET_READ_CEILING_PER_CHANNEL + 1,
+            false,
+            PublishOutcome::HoldForQuiescence,
+        ),
+    ] {
+        let (mut chain, token) = setup_chain();
+        let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+        seq.note_rearmed().unwrap();
+        seq.publish_pair(&[1], &[2]).unwrap();
+        assert_eq!(
+            seq.sample_gets(core_reads, 0, caught_up, true),
+            Ok(expected)
+        );
+        assert_eq!(seq.outcome(), Some(expected));
+        assert_eq!(
+            seq.note_program_accepted(&mut chain, token),
+            Err(PublishAckError::WrongPhase)
+        );
+        assert_eq!(
+            seq.note_program_refused(&mut chain, token, 1),
+            Err(PublishAckError::WrongPhase)
+        );
+        assert_eq!(chain.program_state(token), Some(ProgramState::Unprogrammed));
+    }
+}
+
+#[test]
+fn missing_or_malformed_finished_records_hold_without_ack() {
+    for (core, window) in [
+        ([0; NOTIFIER_DWORDS], FINISHED),
+        (FINISHED, [0xc000_0000; NOTIFIER_DWORDS]),
+    ] {
+        let (mut chain, token) = setup_chain();
+        let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+        seq.note_rearmed().unwrap();
+        seq.publish_pair(&[1], &[2]).unwrap();
+        seq.sample_gets(1, 1, true, true).unwrap();
+        assert_eq!(
+            seq.observe_finished_records(&core, &window),
+            Ok(PublishOutcome::HoldForQuiescence)
+        );
+        assert_eq!(
+            seq.note_program_accepted(&mut chain, token),
+            Err(PublishAckError::WrongPhase)
+        );
+        assert_eq!(chain.program_state(token), Some(ProgramState::Unprogrammed));
+    }
+}
+
+#[test]
+fn not_published_may_refuse_but_put_uncertainty_cannot() {
+    let (mut chain, token) = setup_chain();
+    let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+    seq.note_rearmed().unwrap();
+    assert_eq!(
+        seq.publish_pair(&[], &[1]),
+        Ok(PublishOutcome::NotPublished)
+    );
+    seq.note_program_refused(&mut chain, token, 1).unwrap();
+    assert_eq!(chain.program_state(token), None);
+
+    let (mut chain, token) = setup_chain();
+    let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+    seq.note_rearmed().unwrap();
+    seq.publish_pair(&[1], &[2]).unwrap();
+    seq.sample_gets(1, 1, false, true).unwrap();
+    assert_eq!(
+        seq.note_program_refused(&mut chain, token, 1),
+        Err(PublishAckError::WrongPhase)
+    );
+    assert_eq!(chain.program_state(token), Some(ProgramState::Unprogrammed));
+}
+
+#[test]
+fn zero_get_ceiling_is_rejected() {
+    assert_eq!(
+        EvoPublishAck::new(0),
+        Err(PublishAckError::InvalidGetCeiling)
+    );
+}

@@ -144,6 +144,32 @@ at submit-ahead or when the previous head completes.
   refusal. The notifier binding epoch (Pi-K2 seam) invalidates DPC
   entries captured under an older binding.
 
+### G5-2 publisher/ack integration contract
+
+**[A]** The pure `evo_publish_ack::EvoPublishAck` model composes the CP-3
+`submit_with_head`, `note_program_accepted`, and `note_program_refused`
+API with the publisher ordering required by the G5-5 contract. On the
+Allow path the order is re-arm, publisher-owned Core and Window ring
+append, Core PUT, Window PUT, bounded post-PUT GET sampling, FINISHED
+record evidence, then `note_program_accepted`. The Core and Window
+FINISHED records are decoded before the ack. The two PUTs are adjacent
+in the bounded trace: no GET, wait, or other operation may be inserted
+between them. Ring append belongs to the publisher transaction; its
+caller supplies encoded dword slices and cannot separately append
+through this seam.
+
+The model uses a numeric maximum of **8 GET reads per channel** for its
+bounded sampler. This is a test-contract ceiling, not a hardware-derived
+timing guarantee; the eventual publisher must pin its selected numeric
+ceiling and refuse when that budget is exhausted. `PutUncertain` and
+`HoldForQuiescence` remain unacked and unrefused: a possibly published
+pair is not converted into either acceptance or cancellation. A
+`NotPublished` result may use the CP-3 pre-accept refusal path. **[V]**
+The `gate5_publish_ack_contract` integration test exercises both API
+paths and the failure classifications. These assertions are offline
+contract evidence only; there is no live publisher integration, VM, or
+hardware verification.
+
 **[V]** The CP path is pinned by `submit_reports_became_head`,
 `two_queued_flips_program_next_head_only`,
 `refused_first_flip_cancels_without_notify`,
@@ -154,7 +180,8 @@ at submit-ahead or when the previous head completes.
 `unacked_completion_sheds_notify_only`,
 `drain_unaccepted_cancelled_accepted_failed_honest`, and
 `program_state_transitions_fail_closed`, plus the adapted gate6,
-gate6b, adversarial and fuzz harnesses and the
+gate6b, adversarial and fuzz harnesses, the G5-2
+`gate5_publish_ack_contract` ack-order/uncertainty contract, and the
 `no_kernel_cp_adoption_yet` source pin. `[V]`
 
 ## Presenter facade seam (G6-13)

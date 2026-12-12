@@ -4,6 +4,19 @@ Evidence tags: `[A]` static generator output, `[V]` offline test
 verification. Every regenerated doc below was produced by its
 generator script only — no hand edits to generated files.
 
+## 2026-12-12 — G5-2 publisher/ack model
+
+Regenerated the registered stack-frame, test-coverage, and display-test
+coverage reports after adding the pure `evo_publish_ack` model and its
+contract test. All three audits report zero new findings; freshness is
+clean (20/20 registered docs). **[A][V]**
+
+| Doc | Generator command | Result | Changed |
+|---|---|---|---|
+| `docs/KERNEL_STACK_FRAMES.md` | `python3 tools/audit_kernel_stack_frames.py --markdown docs/KERNEL_STACK_FRAMES.md` | 210 files, 0 findings, 0 new | Yes — line references only |
+| `docs/TEST_COVERAGE_MATRIX.md` | `python3 tools/audit_test_coverage_matrix.py --markdown docs/TEST_COVERAGE_MATRIX.md` | Coverage matrix regenerated; no new coverage gaps | Yes — new display model/test row |
+| `docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | `python3 tools/audit_display_test_coverage.py --markdown docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | 772/772 public functions covered, 0 new | Yes — display test inventory |
+
 Erratum (Helper-1, batch gate): `docs/GATE_LEDGER.md` moved from the
 freshness-checked registry to `UNCHECKABLE_DOCS` as a volatile
 snapshot — it audits HANDOFF.md evidence tags, which are edited

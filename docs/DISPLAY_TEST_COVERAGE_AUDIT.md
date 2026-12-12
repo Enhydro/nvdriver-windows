@@ -12,7 +12,7 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 753 pub fns in 51 files, 753 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 763 pub fns in 52 files, 763 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
@@ -36,6 +36,7 @@ Totals: 753 pub fns in 51 files, 753 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/evo_hang_model.rs` | 5 | 5 | - |
 | `src/nvidia/src/gpu/display/evo_method_stream.rs` | 6 | 6 | - |
 | `src/nvidia/src/gpu/display/evo_notifier.rs` | 3 | 3 | - |
+| `src/nvidia/src/gpu/display/evo_publish_ack.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/evo_ring.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/evo_update_sequence.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/evo_window.rs` | 2 | 2 | - |
