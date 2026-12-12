@@ -1309,11 +1309,7 @@ pub fn sample_notifier_snapshot(state: &mut VblankChainState) {
     }
     // SAFETY: pa is the executor-resolved BAR1 PA of the 16 B notifier record (see Safety above); mapping length 16 matches the record size.
     let base = unsafe {
-        crate::nt::MmMapIoSpaceEx(
-            pa,
-            16,
-            crate::nt::PAGE_READWRITE | crate::nt::PAGE_NOCACHE,
-        )
+        crate::nt::MmMapIoSpaceEx(pa, 16, crate::nt::PAGE_READWRITE | crate::nt::PAGE_NOCACHE)
     };
     if base.is_null() {
         note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);

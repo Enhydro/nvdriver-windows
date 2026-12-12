@@ -1049,7 +1049,9 @@ fn stageb_s1b_sampler_pinned() {
         "sampler must unmap the 16 B record mapping"
     );
     assert!(
-        !body.contains("write_volatile") && !body.contains(".write32(") && !body.contains(".write64("),
+        !body.contains("write_volatile")
+            && !body.contains(".write32(")
+            && !body.contains(".write64("),
         "sampler must never write through the mapping"
     );
     // Call site: inside the C1 arm block, after arm_head.
