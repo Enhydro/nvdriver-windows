@@ -1462,6 +1462,10 @@ impl DriverInitializationData {
 }
 
 mod kmdod;
+
+/// Gate-6 single-predicate owner, re-exported for the GSP-session
+/// delegation seat (`gsp_session::ampere` consults it at StartDevice).
+pub use kmdod::present_gate::PresentGate;
 mod stop_trace;
 mod umd_private;
 
@@ -7723,7 +7727,16 @@ unsafe fn ampere_boot_or_probe(
         // SAFETY: gsp_session is the live pool session allocated at AddDevice and non-null on the paths reaching here
         let gsp = unsafe { &mut *ctx.gsp_session };
         // SAFETY: per try_start_live's contract; gsp session, bar0_map and BARs are this adapter's validated StartDevice state
-        let r = unsafe { gsp.try_start_ampere(&mut ctx.bar0_map, bars.0, bars.1, bars.2, pci_bus) };
+        let r = unsafe {
+            gsp.try_start_ampere(
+                &mut ctx.bar0_map,
+                bars.0,
+                bars.1,
+                bars.2,
+                pci_bus,
+                &ctx.present_gate,
+            )
+        };
         frts_only = r == Err(crate::gsp_session::AmpereBootError::NoFirmware);
     }
     if frts_only {

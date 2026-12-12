@@ -10,6 +10,7 @@
 //! `analysis/ampere-ga10x-gsp-boot.md` 5n).
 
 use super::*;
+use crate::dxgk::PresentGate;
 use crate::firmware::load_driver_store_named;
 use crate::ga10x_frts::{boot_err_code, stage_fwsec};
 use nv_win_core::gpu::display::evo_gate_model::{action_for_gate, EvoGateAction};
@@ -22,10 +23,7 @@ use nv_win_core::gpu::ga10x_wpr_meta::{
 };
 use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
 use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
-use nv_win_core::hw_gate::{
-    evaluate_gate, evaluate_gate5, Gate5Inputs, Gate5Stage as HwGate5Stage, GateDecision,
-    GateInputs,
-};
+use nv_win_core::hw_gate::{evaluate_gate, Gate6Stage, GateDecision, GateInputs};
 
 const FN_GET_GSP_STATIC_INFO: u32 = 65;
 const FN_UNLOADING_GUEST_DRIVER: u32 = 47;
@@ -102,29 +100,21 @@ struct G5MutationPermit {
 }
 
 impl G5MutationPermit {
-    fn consult(stage: Gate5Selector) -> Self {
+    fn consult(stage: Gate5Selector, present_gate: &PresentGate) -> Self {
         let requested_stage = match stage {
             Gate5Selector::Disabled => {
                 return Self {
                     decision: GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder),
                 }
             }
-            Gate5Selector::RmOnly => HwGate5Stage::RmOnly,
-            Gate5Selector::FullModeset => HwGate5Stage::FullModeset,
+            // T-a delegation: G5 stages map onto the single gate-6 predicate
+            // owned by PresentGate (6a static <- RmOnly, 6b flip <- FullModeset).
+            // consult_gate6 denies by default until opt-in persistence lands.
+            Gate5Selector::RmOnly => Gate6Stage::StaticScanout,
+            Gate5Selector::FullModeset => Gate6Stage::FlipChain,
         };
         Self {
-            // Persistent opt-in/progress and the busy lock are not wired;
-            // these explicit defaults make every stage deny before writes.
-            // Gate-5 stage order is independent from legacy boot_kicks.
-            decision: evaluate_gate5(&Gate5Inputs {
-                opt_in_present: false,
-                lock_clear: false,
-                previous_boot_abrupt: false,
-                crash_acknowledged: false,
-                completed_stage: 0,
-                attempted_this_load: false,
-                requested_stage,
-            }),
+            decision: present_gate.consult_gate6(requested_stage),
         }
     }
 }
@@ -132,12 +122,12 @@ impl G5MutationPermit {
 /// Exact-token G5 selector dispatch. This has no executor by design: every
 /// selected stage returns Denied, even if the model decision changes later.
 #[inline(never)]
-fn gate5_deny_dispatch() -> Gate5Disposition {
+fn gate5_deny_dispatch(present_gate: &PresentGate) -> Gate5Disposition {
     match gate5_selector() {
         Gate5Selector::Disabled => Gate5Disposition::Disabled,
         stage => Gate5Disposition::Denied {
             stage,
-            permit: G5MutationPermit::consult(stage).decision,
+            permit: G5MutationPermit::consult(stage, present_gate).decision,
         },
     }
 }
@@ -423,6 +413,7 @@ impl GspRuntimeSession {
         bar1_info: PciResourceBar,
         bar2_info: PciResourceBar,
         pci_bus: u32,
+        present_gate: &PresentGate,
     ) -> Result<(), AmpereBootError> {
         self.release_dma();
         if crate::sync::SpinLock::at_or_above_dpc() {
@@ -487,7 +478,7 @@ impl GspRuntimeSession {
             }
             Ok(()) => {
                 // GSP-RM is running and reads the staged memory: never free it on a later failure.
-                match self.ampere_pump_ready(bar0) {
+                match self.ampere_pump_ready(bar0, present_gate) {
                     Ok(()) => Ok(()),
                     Err(st) => {
                         klog::record(TAG, 12, 0xf, u64::from(st.0), 0);
@@ -831,9 +822,13 @@ impl GspRuntimeSession {
     /// `GSP_RUN_CPU_SEQUENCER`; `Ready` is set only after a valid response (copy of the shared tail of
     /// `execute_fsp_and_gsp_handshake`, left untouched for the Blackwell path).
     #[inline(never)]
-    fn ampere_pump_ready(&mut self, bar0: &mut MappedBar0) -> Result<(), NvStatus> {
+    fn ampere_pump_ready(
+        &mut self,
+        bar0: &mut MappedBar0,
+        present_gate: &PresentGate,
+    ) -> Result<(), NvStatus> {
         if self.ampere_r570 {
-            return self.ampere_pump_ready_r570(bar0);
+            return self.ampere_pump_ready_r570(bar0, present_gate);
         }
         bar0.write32(NV_PGSP_MSGQ_TAIL_0, self.msgq_read_ptr);
         bar0.write32(NV_PGSP_QUEUE_HEAD_0, self.cmdq_write_ptr);
@@ -1387,7 +1382,11 @@ impl GspRuntimeSession {
     /// R570 status-queue pump: rings the doorbell, logs every message, handles `GSP_RUN_CPU_SEQUENCER`, returns on
     /// `GSP_INIT_DONE` (static info is not fetched yet).
     #[inline(never)]
-    fn ampere_pump_ready_r570(&mut self, bar0: &mut MappedBar0) -> Result<(), NvStatus> {
+    fn ampere_pump_ready_r570(
+        &mut self,
+        bar0: &mut MappedBar0,
+        present_gate: &PresentGate,
+    ) -> Result<(), NvStatus> {
         use nv_win_core::gpu::ga10x_r570 as r;
         bar0.write32(NV_PGSP_QUEUE_HEAD_0, 0);
         let t0 = now_us();
@@ -1522,7 +1521,7 @@ impl GspRuntimeSession {
             Ok(plen) => self.ampere_log_static_info(plen),
             Err(st) => klog::record(b"AmpStatErr", u64::from(st.0), 0, 0, 0),
         }
-        self.ampere_display_probe(bar0);
+        self.ampere_display_probe(bar0, present_gate);
         Ok(())
     }
 
@@ -2575,9 +2574,9 @@ impl GspRuntimeSession {
     /// First display look through GSP-RM (nouveau `r535_disp_oneinit` order): client / device / subdevice /
     /// `NV04_DISPLAY_COMMON`, then supported-display mask, head count and per-display connect state.
     #[inline(never)]
-    fn ampere_display_probe(&mut self, bar0: &mut MappedBar0) {
+    fn ampere_display_probe(&mut self, bar0: &mut MappedBar0, present_gate: &PresentGate) {
         let gate = evo_gate();
-        match gate5_deny_dispatch() {
+        match gate5_deny_dispatch(present_gate) {
             Gate5Disposition::Disabled => {}
             Gate5Disposition::Denied { stage, permit } => {
                 let stage_code = match stage {
