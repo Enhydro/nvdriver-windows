@@ -1539,7 +1539,6 @@ pub fn notifier_bound(state: &VblankChainState) -> bool {
 /// the bound ctxdma record (C3 steps 2–3 complete); the 16 B
 /// mapping length matches `NV_DISP_NOTIFIER_SIZEOF`.
 #[inline(never)]
-#[inline(never)]
 pub fn sample_notifier_snapshot(state: &mut VblankChainState) {
     if state.notifier_mapped_va != 0 {
         // Pre-mapped path (DISPATCH-safe): plain volatile reads of
