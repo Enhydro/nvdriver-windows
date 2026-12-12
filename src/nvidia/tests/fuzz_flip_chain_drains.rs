@@ -507,7 +507,6 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
                                 CompletionKind::Cancelled => kind_counts[1] += 1,
                                 CompletionKind::Superseded => kind_counts[2] += 1,
                                 CompletionKind::FailedHonest => kind_counts[3] += 1,
-                                CompletionKind::FailedHonest => kind_counts[3] += 1,
                             }
                             log.push(format!("emit t={} k={:?}", done.token, done.kind));
                         }
@@ -526,7 +525,10 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
             }
             66..=70 => {
                 ts += 1;
-                log.push(format!("flush -> {:?}", c.flush_for_mode_change(timing(), ts)));
+                log.push(format!(
+                    "flush -> {:?}",
+                    c.flush_for_mode_change(timing(), ts)
+                ));
             }
             71..=74 => {
                 log.push(format!("confirm -> {:?}", c.confirm_mode_change()));
@@ -557,7 +559,6 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
                                 CompletionKind::Flipped => kind_counts[0] += 1,
                                 CompletionKind::Cancelled => kind_counts[1] += 1,
                                 CompletionKind::Superseded => kind_counts[2] += 1,
-                                CompletionKind::FailedHonest => kind_counts[3] += 1,
                                 CompletionKind::FailedHonest => kind_counts[3] += 1,
                             }
                         }
@@ -604,7 +605,6 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
                                 CompletionKind::Flipped => kind_counts[0] += 1,
                                 CompletionKind::Cancelled => kind_counts[1] += 1,
                                 CompletionKind::Superseded => kind_counts[2] += 1,
-                                CompletionKind::FailedHonest => kind_counts[3] += 1,
                                 CompletionKind::FailedHonest => kind_counts[3] += 1,
                             }
                         }
