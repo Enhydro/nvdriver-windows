@@ -1080,13 +1080,25 @@ def _parity_timeout_s(env: Optional[Dict[str, str]] = None) -> int:
 
 def _check_unittest_suite(root: Path, name: str, start_dir: str,
                           env_extra: Optional[Dict[str, str]] = None,
-                          timeout: Optional[int] = None) -> Dict[str, object]:
+                          timeout: Optional[int] = None,
+                          parallel: bool = False) -> Dict[str, object]:
     try:
         kwargs = {} if timeout is None else {"timeout": timeout}
-        proc = _run(
-            [sys.executable, "-m", "unittest", "discover", "-s", start_dir],
-            root, env_extra=env_extra, **kwargs,
-        )
+        if parallel:
+            # Capped-parallel runner (tools/run_parity_tests.py): same
+            # discovered tests and summary contract, cap
+            # min(cores//2, 4) by default (NVDRIVER_PARITY_JOBS
+            # overrides; 1 = serial fallback inside the runner).
+            argv = [
+                sys.executable, str(root / "tools" / "run_parity_tests.py"),
+                "--start-dir", start_dir, "--top-level", start_dir,
+            ]
+            timing_json = os.environ.get("NVDRIVER_PARITY_TIMING_JSON")
+            if timing_json:
+                argv += ["--timing-json", timing_json]
+        else:
+            argv = [sys.executable, "-m", "unittest", "discover", "-s", start_dir]
+        proc = _run(argv, root, env_extra=env_extra, **kwargs)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return _entry(name, False, f"invocation failed: {exc}")
     return _entry(name, proc.returncode == 0, _unittest_detail(proc), proc.returncode)
@@ -1473,6 +1485,7 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
                 else {CASCADE_ENV: "1"}
             ),
             timeout=_parity_timeout_s(),
+            parallel=True,
         ),
         _check_clean_room_tracked(repo),
         # Parity check 18 (WARN-only for now; see _handoff_structure_check_entry).
