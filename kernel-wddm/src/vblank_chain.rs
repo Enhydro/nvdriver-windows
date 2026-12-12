@@ -1106,9 +1106,17 @@ pub fn restart_after_tdr(state: &mut VblankChainState) -> u64 {
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
 pub fn flush_for_mode_change(state: &mut VblankChainState, timing: FlipTiming) -> u64 {
+    // A7: the flush completes deterministically now, stamped with
+    // the seat's own monotonic ts (same now_ns edge as stop/TDR).
+    let ts_ns = now_ns(state);
     match state.flip_chain.as_mut() {
-        Some(fc) => match fc.flush_for_mode_change(timing) {
-            Ok(()) => 0,
+        Some(fc) => match fc.flush_for_mode_change(timing, ts_ns) {
+            Ok(batch) => {
+                state
+                    .flip_retired
+                    .fetch_add(count_batch_retired(&batch), Ordering::Relaxed);
+                0
+            }
             Err(_) => 2,
         },
         None => 1,
