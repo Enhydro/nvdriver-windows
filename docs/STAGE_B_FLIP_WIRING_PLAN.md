@@ -253,3 +253,11 @@ future writer the C4 seat) is a predicate conjunct, so S1b alone
 can never enable queuing flips hardware cannot complete. C2
 stays inert until C3 registration, S1b snapshot, and C4
 ProgramFlip are all seated.
+
+Follow-up proposal (with the C4 seat): a true host state test for
+the readiness lifecycle is blocked today (kernel cdylib vs std
+harness, E0152 duplicate lang item); the landed evidence is the
+lifecycle source pin + mutation proof. When the C4 seat gives
+`note_program_flip_ready` its first caller, consider moving the
+readiness flags into a small core-owned struct so the
+set/clear/reset lifecycle gets a real core state test.
