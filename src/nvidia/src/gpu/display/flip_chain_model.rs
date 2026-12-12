@@ -494,11 +494,14 @@ impl FlipChain {
     }
 
     /// Register a buffer's backing store (validated against the ISO
-    /// layout contract). Re-registering a free slot replaces it.
-    /// S2 alias rule: a registration must own a unique `gpu_va` and
-    /// `alloc_id`, and its physical range must not overlap another
-    /// slot's — otherwise core address resolution could disagree with
-    /// the kernel's first-match `registered_buffer_at`.
+    /// layout contract) into a free slot. S2 alias rule: a registration
+    /// must own a unique `gpu_va` and `alloc_id`, and its physical range
+    /// must not overlap another slot's — otherwise core address
+    /// resolution could disagree with the kernel's first-match
+    /// `registered_buffer_at`. A slot that still holds a backing is
+    /// refused (`BufferInUse`): unregister first so the certificate/
+    /// proof-clear path runs and residency is never inherited by a
+    /// replacement backing.
     pub fn register_buffer(
         &mut self,
         idx: usize,
@@ -536,11 +539,11 @@ impl FlipChain {
             other += 1;
         }
         let slot = self.slot_mut(idx)?;
-        if slot.in_flight_token.is_some() {
+        if slot.in_flight_token.is_some() || slot.backing.is_some() || slot.on_screen {
             return Err(FlipChainError::BufferInUse);
         }
         slot.backing = Some(backing);
-        slot.on_screen = false;
+        slot.resident = false;
         Ok(())
     }
 

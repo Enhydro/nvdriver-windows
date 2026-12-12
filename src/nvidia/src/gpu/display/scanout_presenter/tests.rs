@@ -470,21 +470,23 @@ fn registration_lifecycle_plan_register_resident_teardown() {
         ),
         Err(PresenterError::Chain(FlipChainError::NullAddress))
     );
-    let backing = ScanoutPresenter::plan_registration_backing(
+    let planned = ScanoutPresenter::plan_registration_backing(
         &alloc,
         handle.base,
         0x2000_0000,
         PresentFormat::B8G8R8A8,
     )
     .unwrap();
-    assert_eq!(backing.gpu_va, 0x2000_0000);
-    assert_eq!(backing.pa, handle.base);
-    assert_eq!(backing.size_bytes, PITCH as u64 * 1080);
-    assert_eq!(backing.alloc_id, handle.id as u64);
+    assert_eq!(planned.gpu_va, 0x2000_0000);
+    assert_eq!(planned.pa, handle.base);
+    assert_eq!(planned.size_bytes, PITCH as u64 * 1080);
+    assert_eq!(planned.alloc_id, handle.id as u64);
 
-    let mut f = facade(true);
+    let mut f = ScanoutPresenter::new(0, 0, 0x100, 2, timing(), config(true)).unwrap();
     f.consult_gate();
-    f.register_buffer(0, backing).unwrap();
+    f.register_buffer(1, backing(2, VA1)).unwrap();
+    f.note_buffer_resident(1, true).unwrap();
+    f.register_buffer(0, planned).unwrap();
     f.note_buffer_resident(0, false).unwrap();
     match f.submit_present(0x2000_0000, PITCH, PresentFormat::B8G8R8A8) {
         SubmitOutcome::Rejected(FlipChainError::NotResident) => {}
@@ -676,6 +678,9 @@ fn unregister_clears_session_and_quarantines_until_proof_clear() {
 
     let invalidation = f.unregister_buffer(0).unwrap().unwrap();
     assert_eq!(invalidation.gpu_va, VA0);
+    assert_eq!(invalidation.source_id, 0);
+    assert_eq!(invalidation.pa, backing(1, VA0).pa);
+    assert_eq!(invalidation.size_bytes, backing(1, VA0).size_bytes);
     assert_eq!(f.pending_proof_invalidations(), 1);
     assert_eq!(f.session.latched_address(0), None);
     assert!(!f.session.is_visible(0));
@@ -734,4 +739,146 @@ fn unregister_clears_session_and_quarantines_until_proof_clear() {
     let batch = f.on_vblank(&good).unwrap();
     assert_eq!(flipped_in(&batch)[0], (1, 1100));
     assert_eq!(f.current_fence(), 1);
+}
+
+#[test]
+fn facade_register_over_occupied_slot_refused() {
+    // [V] R1 probe: a live slot is BufferInUse (no certificate issued,
+    // no replacement), and a later replacement starts non-resident —
+    // residency can never be inherited across registrations.
+    let mut f = facade(true);
+    f.consult_gate();
+    let replacement = ScanoutBacking {
+        alloc_id: 5,
+        gpu_va: 0x2000_0000,
+        pa: 0x10_0000 + 5 * 0x0100_0000,
+        size_bytes: PITCH as u64 * 1080,
+        pitch_bytes: PITCH,
+        format: PresentFormat::B8G8R8A8,
+    };
+    assert_eq!(
+        f.register_buffer(0, replacement),
+        Err(PresenterError::Chain(FlipChainError::BufferInUse))
+    );
+    assert_eq!(f.pending_proof_invalidations(), 0);
+    assert_eq!(f.chain().slot(0).unwrap().backing.unwrap().gpu_va, VA0);
+    assert!(f.chain().slot(0).unwrap().resident);
+
+    // Unregister first (certificate path), then the replacement is
+    // accepted but starts non-resident.
+    let invalidation = f.unregister_buffer(0).unwrap().unwrap();
+    assert_eq!(invalidation.gpu_va, VA0);
+    f.register_buffer(0, replacement).unwrap();
+    assert!(!f.chain().slot(0).unwrap().resident);
+    match f.submit_present(0x2000_0000, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Rejected(FlipChainError::NotResident) => {}
+        other => panic!("expected NotResident, got {other:?}"),
+    }
+    f.note_buffer_resident(0, true).unwrap();
+    assert!(matches!(
+        f.submit_present(0x2000_0000, PITCH, PresentFormat::B8G8R8A8),
+        SubmitOutcome::Programmed(_)
+    ));
+}
+
+#[test]
+fn pending_proof_rejects_overlapping_pa_across_va() {
+    // [V] R2: the certificate carries the retired physical range; a new
+    // VA/alloc overlapping that PA stays quarantined until the clear.
+    let mut f = facade(true);
+    f.consult_gate();
+    let invalidation = f.unregister_buffer(0).unwrap().unwrap();
+    let overlapping = ScanoutBacking {
+        alloc_id: 9,
+        gpu_va: 0x2000_0000,
+        pa: invalidation.pa + 0x1000,
+        size_bytes: PITCH as u64 * 1080,
+        pitch_bytes: PITCH,
+        format: PresentFormat::B8G8R8A8,
+    };
+    assert_eq!(
+        f.register_buffer(0, overlapping),
+        Err(PresenterError::Chain(FlipChainError::ProofPending))
+    );
+    f.note_proof_cleared(invalidation, 1000).unwrap();
+    f.register_buffer(0, overlapping).unwrap();
+}
+
+#[test]
+fn proof_certificate_is_source_scoped() {
+    // [V] R3: equal VA/alloc/PA/range/generation certificates from two
+    // presenters are distinct; another source's clear cannot consume.
+    let mut a = ScanoutPresenter::new(0, 0, 0x100, 2, timing(), config(true)).unwrap();
+    let mut b = ScanoutPresenter::new(1, 0, 0x100, 2, timing(), config(true)).unwrap();
+    a.register_buffer(0, backing(1, VA0)).unwrap();
+    b.register_buffer(0, backing(1, VA0)).unwrap();
+    let ca = a.unregister_buffer(0).unwrap().unwrap();
+    let cb = b.unregister_buffer(0).unwrap().unwrap();
+    assert_eq!(ca.generation, cb.generation);
+    assert_eq!(ca.gpu_va, cb.gpu_va);
+    assert_eq!(ca.pa, cb.pa);
+    assert_eq!(ca.size_bytes, cb.size_bytes);
+    assert_ne!(ca.source_id, cb.source_id);
+    assert_eq!(
+        b.note_proof_cleared(ca, 1000),
+        Err(PresenterError::Chain(
+            FlipChainError::StaleProofInvalidation
+        ))
+    );
+    b.note_proof_cleared(cb, 1000).unwrap();
+    assert_eq!(b.pending_proof_invalidations(), 0);
+    assert_eq!(a.pending_proof_invalidations(), 1);
+}
+
+#[test]
+fn proof_pending_full_fails_closed() {
+    // [V] R5: the pending array is MAX_BUFFERS and fails closed; a lost
+    // clear blocks further unregister/registration at overlapping
+    // identities until a certificate is consumed (sole-consumer duty).
+    let mut f = ScanoutPresenter::new(0, 0, 0x100, 4, timing(), config(true)).unwrap();
+    let mut i = 0;
+    while i < 4 {
+        f.register_buffer(
+            i,
+            ScanoutBacking {
+                alloc_id: (i + 1) as u64,
+                gpu_va: 0x1000_0000 + i as u64 * 0x0100_0000,
+                pa: 0x1000_0000 + i as u64 * 0x0100_0000,
+                size_bytes: PITCH as u64 * 1080,
+                pitch_bytes: PITCH,
+                format: PresentFormat::B8G8R8A8,
+            },
+        )
+        .unwrap();
+        i += 1;
+    }
+    i = 0;
+    while i < 4 {
+        assert!(f.unregister_buffer(i).unwrap().is_some());
+        i += 1;
+    }
+    assert_eq!(f.pending_proof_invalidations(), 4);
+    f.register_buffer(
+        0,
+        ScanoutBacking {
+            alloc_id: 9,
+            gpu_va: 0x2000_0000,
+            pa: 0x9000_0000,
+            size_bytes: PITCH as u64 * 1080,
+            pitch_bytes: PITCH,
+            format: PresentFormat::B8G8R8A8,
+        },
+    )
+    .unwrap();
+    assert_eq!(f.pending_proof_invalidations(), 4);
+    assert!(
+        f.chain().slot(0).unwrap().backing.is_some(),
+        "post-register slot backing"
+    );
+    assert_eq!(
+        f.unregister_buffer(0),
+        Err(PresenterError::Chain(FlipChainError::ProofPending))
+    );
+    assert!(f.chain().slot(0).unwrap().backing.is_some());
+    assert_eq!(f.pending_proof_invalidations(), 4);
 }

@@ -1032,7 +1032,13 @@ fn register_rejects_aliased_backings() {
         c.register_buffer(0, overlap),
         Err(FlipChainError::AliasedBuffer)
     );
-    // Distinct backing replaces slot 0.
+    // A live slot must be unregistered before a distinct backing can
+    // register (certificate/residency path cannot be bypassed).
+    assert_eq!(
+        c.register_buffer(0, backing(9, 0x2000_0000)),
+        Err(FlipChainError::BufferInUse)
+    );
+    c.unregister_buffer(0).unwrap();
     c.register_buffer(0, backing(9, 0x2000_0000)).unwrap();
     assert_eq!(c.slot(0).unwrap().backing.unwrap().gpu_va, 0x2000_0000);
 }
@@ -1054,4 +1060,44 @@ fn submit_rejects_format_mismatch() {
         Err(FlipChainError::FormatMismatch)
     );
     submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+}
+
+#[test]
+fn register_over_occupied_slot_refused() {
+    // [V] R1: a live slot must be unregistered before replacement, so
+    // the certificate/proof path runs; the replacement starts
+    // non-resident (residency is never inherited).
+    let mut c = chain3();
+    let replacement = backing(9, 0x2000_0000);
+    assert_eq!(
+        c.register_buffer(0, replacement),
+        Err(FlipChainError::BufferInUse)
+    );
+    assert_eq!(c.slot(0).unwrap().backing.unwrap().gpu_va, VA0);
+    assert!(c.slot(0).unwrap().resident);
+    c.unregister_buffer(0).unwrap();
+    c.register_buffer(0, replacement).unwrap();
+    assert!(!c.slot(0).unwrap().resident);
+    assert_eq!(
+        c.submit(FlipSubmit {
+            buffer: 0,
+            address: 0x2000_0000,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
+        }),
+        Err(FlipChainError::NotResident)
+    );
+    c.note_buffer_resident(0, true).unwrap();
+    assert!(c
+        .submit(FlipSubmit {
+            buffer: 0,
+            address: 0x2000_0000,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
+        })
+        .is_ok());
 }

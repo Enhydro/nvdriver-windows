@@ -300,13 +300,19 @@ pub enum PresenterError {
 }
 
 /// S2 teardown certificate: the retired registration whose kernel
-/// proof must be cleared before the VA may be reused. `generation`
-/// makes the certificate single-use (a stale or double clear is
-/// rejected), so a retired VA can never alias a later registration.
+/// proof must be cleared before the identity may be reused. It carries
+/// the source id (single-consumer per presenter), the VA/alloc id, the
+/// retired physical range (cross-VA PA reuse must clear too), and a
+/// generation (single-use: a stale or double clear is rejected).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProofInvalidation {
+    /// Presenter/source identity: a certificate is single-consumer
+    /// per source (another presenter's clear cannot consume it).
+    pub source_id: u32,
     pub gpu_va: u64,
     pub alloc_id: u64,
+    pub pa: u64,
+    pub size_bytes: u64,
     pub generation: u64,
 }
 
@@ -326,6 +332,14 @@ impl From<AllocError> for PresenterError {
     fn from(err: AllocError) -> Self {
         Self::Alloc(err)
     }
+}
+
+/// Half-open physical-range overlap; overflow fails closed (treated
+/// as overlapping) so a malformed certificate can never be bypassed.
+fn ranges_overlap(a_pa: u64, a_size: u64, b_pa: u64, b_size: u64) -> bool {
+    let a_end = a_pa.saturating_add(a_size);
+    let b_end = b_pa.saturating_add(b_size);
+    a_pa < b_end && b_pa < a_end
 }
 
 /// The `present_gate` seam facade: owns the flip chain (tokens) and
@@ -421,20 +435,38 @@ impl ScanoutPresenter {
 
     /// Register a buffer backing in both models. S2 pin: only
     /// `B8G8R8A8` registers until allocation-desc format decode lands,
-    /// and a quarantined VA (unregistered, proof not yet cleared) is
-    /// refused. The chain enforces VA/alloc/phys-range uniqueness.
+    /// a live slot is `BufferInUse` (unregister first), and a
+    /// quarantined identity (same VA/alloc or overlapping retired PA,
+    /// proof not yet cleared) is refused. The chain enforces
+    /// VA/alloc/phys-range uniqueness.
     pub fn register_buffer(
         &mut self,
         idx: usize,
         backing: ScanoutBacking,
     ) -> Result<(), PresenterError> {
+        // R1: a live registration must be unregistered first, so the
+        // S2 certificate path cannot be bypassed and residency cannot
+        // be inherited by a replacement backing.
+        if let Some(slot) = self.chain.slot(idx) {
+            if slot.backing.is_some() || slot.on_screen || slot.in_flight_token.is_some() {
+                return Err(FlipChainError::BufferInUse.into());
+            }
+        }
         if backing.format != PresentFormat::B8G8R8A8 {
             return Err(FlipChainError::UnsupportedFormat.into());
         }
         let mut i = 0;
         while i < MAX_BUFFERS {
             if let Some(Some(pending)) = self.proof_pending.get(i) {
-                if pending.gpu_va == backing.gpu_va || pending.alloc_id == backing.alloc_id {
+                if pending.gpu_va == backing.gpu_va
+                    || pending.alloc_id == backing.alloc_id
+                    || ranges_overlap(
+                        pending.pa,
+                        pending.size_bytes,
+                        backing.pa,
+                        backing.size_bytes,
+                    )
+                {
                     return Err(FlipChainError::ProofPending.into());
                 }
             }
@@ -517,7 +549,8 @@ impl ScanoutPresenter {
 
     /// S2 teardown step (pure): drop residency, unregister, clear the
     /// session's latched address when it named this buffer, and
-    /// quarantine the VA behind a [`ProofInvalidation`] certificate.
+    /// quarantine the identity (VA/alloc + physical range) behind a
+    /// [`ProofInvalidation`] certificate.
     /// The kernel must clear/publish its proof chain for the retired
     /// VA and then call [`Self::note_proof_cleared`]; until then a
     /// same-VA registration/submit is refused (`ProofPending`), so an
@@ -544,8 +577,11 @@ impl ScanoutPresenter {
             .clear_latched_address(self.source_id, backing.gpu_va)?;
         self.proof_generation = self.proof_generation.saturating_add(1);
         let invalidation = ProofInvalidation {
+            source_id: self.source_id,
             gpu_va: backing.gpu_va,
             alloc_id: backing.alloc_id,
+            pa: backing.pa,
+            size_bytes: backing.size_bytes,
             generation: self.proof_generation,
         };
         let mut i = 0;
@@ -562,11 +598,12 @@ impl ScanoutPresenter {
     }
 
     /// S2 proof-clear acknowledgement: the kernel cleared/published the
-    /// proof chain for the retired VA at monotonic `ts_ns`. Consumes
-    /// the certificate (a stale/double clear is refused) and advances
-    /// the stale-event fence: proven events stamped at or before
-    /// `ts_ns` can never complete a flip afterwards. `ts_ns` is the
-    /// clear event time, never 0 (A9).
+    /// proof chain for the retired registration at monotonic `ts_ns`.
+    /// Consumes the exact source-scoped certificate (a stale/double
+    /// clear is refused) and advances the stale-event fence: proven
+    /// events stamped at or before `ts_ns` can never complete a flip
+    /// afterwards. `ts_ns` is the clear event time, never 0 (A9), and
+    /// must share the event clock (one monotonic domain).
     pub fn note_proof_cleared(
         &mut self,
         invalidation: ProofInvalidation,
