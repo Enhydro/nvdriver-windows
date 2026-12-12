@@ -994,10 +994,87 @@ fn stageb_readiness_lifecycle_pinned() {
         VBLANK_RS.contains("fn clear_readiness("),
         "shared readiness-clear helper missing"
     );
-    for setter in ["note_program_flip_ready(", "note_registration_ready("] {
+    for setter in [
+        "note_program_flip_ready(",
+        "note_registration_ready(",
+        "note_notifier_binding(",
+    ] {
         assert!(
             !DXGK_RS.contains(setter) && !AMPERE_RS.contains(setter),
             "{setter} must have no call sites until its C3/C4 seat lands"
         );
     }
+}
+
+#[test]
+fn stageb_s1b_sampler_pinned() {
+    // S1b sampler seat (plan s10/OQ-W1): bounded read-only BAR1
+    // snapshot. Bound-gate first (default no-op), exactly four
+    // volatile reads at dword offsets 0..4, validity from decode,
+    // no writes through the mapping, unmap exactly once-partnered.
+    let s = VBLANK_RS
+        .find("pub fn sample_notifier_snapshot(")
+        .expect("S1b sampler seat missing");
+    let r = &VBLANK_RS[s..];
+    let e = r.find("\n}\n").expect("S1b sampler close missing");
+    let body = &r[..e];
+    let bound_at = body
+        .find("if pa == 0")
+        .expect("sampler must early-return when unbound");
+    let map_at = body
+        .find("MmMapIoSpaceEx")
+        .expect("sampler must map the record");
+    assert!(
+        bound_at < map_at,
+        "unbound check ({bound_at}) must precede any mapping ({map_at})"
+    );
+    assert_eq!(
+        body.matches("read_volatile").count(),
+        4,
+        "sampler must perform exactly four bounded reads"
+    );
+    for off in ["add(1)", "add(2)", "add(3)"] {
+        assert!(body.contains(off), "sampler must read dword offset {off}");
+    }
+    assert!(
+        body.contains("decode_notifier(NotifierClass::C67dCore, &words).is_ok()"),
+        "snapshot validity must come from decode (stale-FINISHED guard)"
+    );
+    assert!(
+        body.contains("note_notifier_snapshot(state, NotifierClass::C67dCore, words, valid)"),
+        "sampler must publish via the snapshot seat"
+    );
+    assert!(
+        body.contains("MmUnmapIoSpace(base, 16)"),
+        "sampler must unmap the 16 B record mapping"
+    );
+    assert!(
+        !body.contains("write_volatile") && !body.contains(".write32(") && !body.contains(".write64("),
+        "sampler must never write through the mapping"
+    );
+    // Call site: inside the C1 arm block, after arm_head.
+    let arm_at = DXGK_RS
+        .find("arm_head(&mut ctx.vblank_chain, 0)")
+        .expect("arm seat missing");
+    let sample_at = DXGK_RS
+        .find("sample_notifier_snapshot(&mut ctx.vblank_chain)")
+        .expect("S1b call site missing");
+    assert!(
+        arm_at < sample_at,
+        "sampler must run inside the arm block after arm_head"
+    );
+    // Default state: binding starts unbound; readiness clears it.
+    let init_at = VBLANK_RS
+        .find("notifier_record_pa), 0")
+        .expect("binding must init unbound (default no-op)");
+    assert!(init_at > 0);
+    let clear_at = VBLANK_RS
+        .find("fn clear_readiness(")
+        .expect("clear_readiness missing");
+    let clear_body = &VBLANK_RS[clear_at..];
+    let clear_end = clear_body.find("\n}\n").expect("clear close missing");
+    assert!(
+        clear_body[..clear_end].contains("notifier_record_pa = 0"),
+        "readiness clear must unbind the sampler"
+    );
 }

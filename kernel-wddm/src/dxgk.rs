@@ -3345,6 +3345,10 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
             } else if crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, false) != 0 {
                 crate::vblank_chain::note_arm_failure(&ctx.vblank_chain);
             }
+            // S1b sampler (read-only snapshot refresh; no-op until the
+            // C3 executor publishes a notifier binding — default gates
+            // therefore never map or read hardware here).
+            crate::vblank_chain::sample_notifier_snapshot(&mut ctx.vblank_chain);
         }
     }
     // CommitVP `a` carries the cumulative arm-seat failure count

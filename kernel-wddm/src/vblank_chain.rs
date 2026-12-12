@@ -179,6 +179,11 @@ pub struct VblankChainState {
     notifier_words: [u32; NOTIFIER_DWORDS],
     notifier_class: NotifierClass,
     notifier_valid: bool,
+    /// Executor-resolved BAR1 PA of the core UPDATE notifier record
+    /// (S1b sampler source; 0 = unbound, sampler is a no-op). Written
+    /// only by the C3 executor via `note_notifier_binding` after the
+    /// GMMU map + ctxdma bind are live; cleared by `clear_readiness`.
+    notifier_record_pa: u64,
     /// C3 registration-ready flag (audit F-b): true only after the
     /// gate-5 executor has registered + marked resident the scanout
     /// buffers. The submit seat predicates on it so gate 6b cannot
@@ -294,6 +299,7 @@ impl VblankChainState {
                 NotifierClass::C67eWindow,
             );
             core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_valid), false);
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_record_pa), 0);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).registration_ready), false);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).program_flip_ready), false);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).tdr_head), None);
@@ -1204,6 +1210,7 @@ pub(crate) fn note_program_flip_ready(state: &mut VblankChainState, ready: bool)
 fn clear_readiness(state: &mut VblankChainState) {
     state.registration_ready = false;
     state.program_flip_ready = false;
+    state.notifier_record_pa = 0;
 }
 
 /// Count one arm-seat failure (audit F-d). Sticky; read by the
@@ -1260,6 +1267,71 @@ pub fn note_notifier_snapshot(
     state.notifier_class = class;
     state.notifier_valid = valid;
     publish(state);
+}
+
+/// C3 executor seat: publish the resolved BAR1 PA of the core UPDATE
+/// notifier record (sole writer; called only after the GMMU map and
+/// ctxdma bind + notifier programming are live — plan section 10.1).
+/// `record_pa == 0` unbinds (sampler becomes a no-op).
+///
+/// IRQL: PASSIVE_LEVEL under `state_lock`.
+pub(crate) fn note_notifier_binding(state: &mut VblankChainState, record_pa: u64) {
+    state.notifier_record_pa = record_pa;
+}
+
+/// Whether an S1b binding is currently published.
+///
+/// IRQL: any (pure read under the caller's lock).
+pub fn notifier_bound(state: &VblankChainState) -> bool {
+    state.notifier_record_pa != 0
+}
+
+/// S1b sampler seat (read-only): if the executor has published a
+/// notifier record PA, map the 16 B record, read four volatile
+/// dwords, and publish the snapshot with validity = words decode
+/// sanely. Unbound (`pa == 0`) is an early-return no-op; a failed
+/// map publishes an invalid snapshot (fail-closed, never stale).
+/// Programs nothing and writes nothing through the mapping.
+///
+/// IRQL: PASSIVE_LEVEL only (`MmMapIoSpaceEx`); bounded work (one
+/// 16 B map, four reads, one unmap), no allocation beyond the map.
+///
+/// # Safety
+/// `notifier_record_pa` is only ever written by
+/// `note_notifier_binding` from the executor-resolved BAR1 PA of
+/// the bound ctxdma record (C3 steps 2–3 complete); the 16 B
+/// mapping length matches `NV_DISP_NOTIFIER_SIZEOF`.
+#[inline(never)]
+pub fn sample_notifier_snapshot(state: &mut VblankChainState) {
+    let pa = state.notifier_record_pa;
+    if pa == 0 {
+        return;
+    }
+    // SAFETY: pa is the executor-resolved BAR1 PA of the 16 B notifier record (see Safety above); mapping length 16 matches the record size.
+    let base = unsafe {
+        crate::nt::MmMapIoSpaceEx(
+            pa,
+            16,
+            crate::nt::PAGE_READWRITE | crate::nt::PAGE_NOCACHE,
+        )
+    };
+    if base.is_null() {
+        note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);
+        return;
+    }
+    // SAFETY: base maps 16 B (null-checked above); volatile u32 reads at element offsets 0..4 stay in bounds. Reads only.
+    let words = unsafe {
+        [
+            core::ptr::read_volatile(base.cast::<u32>()),
+            core::ptr::read_volatile(base.cast::<u32>().add(1)),
+            core::ptr::read_volatile(base.cast::<u32>().add(2)),
+            core::ptr::read_volatile(base.cast::<u32>().add(3)),
+        ]
+    };
+    // SAFETY: base was created by the matching MmMapIoSpaceEx above and is unmapped exactly once here.
+    unsafe { crate::nt::MmUnmapIoSpace(base, 16) };
+    let valid = decode_notifier(NotifierClass::C67dCore, &words).is_ok();
+    note_notifier_snapshot(state, NotifierClass::C67dCore, words, valid);
 }
 
 /// Record whether the armed panel uses replay (ISR predicate bit).
