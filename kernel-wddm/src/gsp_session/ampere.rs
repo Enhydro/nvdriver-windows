@@ -418,6 +418,8 @@ impl GspRuntimeSession {
         present_gate: &PresentGate,
     ) -> Result<(), AmpereBootError> {
         self.release_dma();
+        self.bar1_size = bar1_info.size;
+        self.arch_family = ArchFamily::Ampere;
         if crate::sync::SpinLock::at_or_above_dpc() {
             return Err(AmpereBootError::Failed);
         }
@@ -3204,11 +3206,11 @@ impl GspRuntimeSession {
         code
     }
 
-    /// Step 1 (alloc/pin): typed-refuse seam until the G5-5 reserve
-    /// API lands (Orch A ruling (b)): geometry/layout is validated
-    /// purely, then the usable-window derivation refuses — no
-    /// planner exists without reserves, and whole-FB is never fed
-    /// to a planner. Alloc/bind/store land with the reserve API.
+    /// Step 1 (alloc/pin): occupied guard, pure geometry/layout
+    /// validation, then planner ensure (cited reserves into the
+    /// session planner), pinned alloc + scanout bind + slot
+    /// store. Every failure path refuses (2) with no slot stored;
+    /// a bind failure frees the just-allocated tile first.
     fn ampere_s2_step1_alloc_pin(&mut self, request: &S2RegisterRequest) -> u64 {
         if request.slot >= 4 || self.s2_slots[request.slot].is_some() {
             return 2;
@@ -3244,22 +3246,116 @@ impl GspRuntimeSession {
         {
             return 2;
         }
-        // RESERVE SEAM: usable-window derivation lands here with
-        // the G5-5 reserve API; until then this always refuses.
-        if self.ampere_s2_usable_window().is_none() {
+        if !self.ampere_s2_ensure_planner() {
             return 2;
         }
-        2
+        let Some(arch) = self.ampere_s2_scanout_arch() else {
+            return 2;
+        };
+        // Placement (fail-closed default): VramInvisible first —
+        // the display engine fetches scanout via the EVO path and
+        // no CPU write to the surface is assumed (present writes
+        // go CE-DMA/GSP, never BAR1 CPU writes).
+        let Some(planner) = self.s2_planner.as_mut() else {
+            return 2;
+        };
+        let kind = if planner.segment_size(nv_win_core::gpu::vram_vaspace_model::PhysicalSegmentKind::VramInvisible) > 0 {
+            nv_win_core::gpu::vram_vaspace_model::PhysicalSegmentKind::VramInvisible
+        } else {
+            nv_win_core::gpu::vram_vaspace_model::PhysicalSegmentKind::VramVisible
+        };
+        let Ok(handle) = planner.alloc(
+            kind,
+            size,
+            nv_win_core::gpu::vram_vaspace_model::AllocAlign::Page4k,
+            true,
+            false,
+        ) else {
+            return 2;
+        };
+        let Ok(alloc) =
+            nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc::bind(arch, &handle, geometry)
+        else {
+            let _ = planner.free(handle);
+            return 2;
+        };
+        self.s2_slots[request.slot] = Some(S2SlotState { handle, alloc });
+        0
     }
 
-    /// Derive the usable FB window (base, size) minus reserves.
-    /// FAIL-CLOSED until the G5-5 reserve API exists: no usable
-    /// window can be derived from reported values alone (the
-    /// planner models one contiguous window; middle holes such
-    /// as INST_VRAM need the reserve list).
-    fn ampere_s2_usable_window(&self) -> Option<(u64, u64)> {
-        let _fb_length = self.static_info.fb_length;
-        None
+    /// Session-detected scanout arch for `ScanoutAlloc::bind`:
+    /// GA10x sessions bind Ampere, Blackwell1/2 sessions bind
+    /// Blackwell; every other family is unsupported fail-closed.
+    fn ampere_s2_scanout_arch(
+        &self,
+    ) -> Option<nv_win_core::gpu::vram_vaspace_model::ScanoutArch> {
+        match self.arch_family {
+            ArchFamily::Ampere => {
+                Some(nv_win_core::gpu::vram_vaspace_model::ScanoutArch::Ampere)
+            }
+            ArchFamily::Blackwell1 | ArchFamily::Blackwell2 => {
+                Some(nv_win_core::gpu::vram_vaspace_model::ScanoutArch::Blackwell)
+            }
+            _ => None,
+        }
+    }
+
+    /// Create the session planner once (Orch A ruling (b)): FB
+    /// geometry from reported values only (`static_info.fb_length`,
+    /// runtime `bar1_size`), minus cited reserves:
+    /// - InstVram `[0x0200_0000, +0x1_0000)`: display instance
+    ///   memory carve as already programmed by
+    ///   `ampere_display_instance_memory_setup`; origin per core
+    ///   `ReserveKind::InstVram` (OGKM
+    ///   `generated/g_disp_inst_mem_nvoc.h` allocation base/size
+    ///   + setter).
+    /// - Vga at FB end, per-arch size: Ampere envelope
+    ///   `wm::PRAMIN_SIZE` covers both `compute_layout` branches
+    ///   (offset fb-VBIOS_WORKSPACE_SIZE with a valid register
+    ///   base, else fb-PRAMIN_SIZE; `ga10x_wpr_meta`); Blackwell
+    ///   `gsp_boot::GH100_VGA_WORKSPACE_SIZE` (Hopper/Blackwell
+    ///   WPR2 initializer, GB202).
+    ///
+    /// WPR/GFW/display-carve ranges are ACR-reported at runtime
+    /// and not parsed by this session yet: they stay
+    /// caller-supplied (documented seam), never guessed. Any
+    /// failure leaves `s2_planner` None (refuse, retryable).
+    fn ampere_s2_ensure_planner(&mut self) -> bool {
+        use nv_win_core::gpu::vram_vaspace_model::{PhysicalMemory, ReserveKind};
+        if self.s2_planner.is_some() {
+            return true;
+        }
+        let fb = self.static_info.fb_length;
+        let bar1 = self.bar1_size;
+        const INST_BASE: u64 = 0x0200_0000;
+        const INST_SIZE: u64 = 0x1_0000;
+        let vga_size = match self.arch_family {
+            ArchFamily::Ampere => wm::PRAMIN_SIZE,
+            ArchFamily::Blackwell1 | ArchFamily::Blackwell2 => {
+                nv_win_core::gpu::gsp_boot::GH100_VGA_WORKSPACE_SIZE
+            }
+            _ => return false,
+        };
+        if fb == 0 || bar1 == 0 {
+            return false;
+        }
+        let Some(inst_end) = INST_BASE.checked_add(INST_SIZE) else {
+            return false;
+        };
+        if fb < inst_end || fb < vga_size {
+            return false;
+        }
+        let Ok(mut planner) = PhysicalMemory::new(0, fb, bar1, 0, 0) else {
+            return false;
+        };
+        if planner.reserve(ReserveKind::InstVram, INST_BASE, INST_SIZE).is_err() {
+            return false;
+        }
+        if planner.reserve(ReserveKind::Vga, fb - vga_size, vga_size).is_err() {
+            return false;
+        }
+        self.s2_planner = Some(planner);
+        true
     }
 
     /// Step-1 undo (ladder): free the slot's tile after any
@@ -3272,9 +3368,7 @@ impl GspRuntimeSession {
         if slot < self.s2_slots.len() {
             if let Some(taken) = self.s2_slots[slot].take() {
                 if let Some(planner) = self.s2_planner.as_mut() {
-                    if let Some(seg) = planner.segment_mut(taken.handle.kind) {
-                        let _ = seg.free(taken.handle);
-                    }
+                    let _ = planner.free(taken.handle);
                 }
                 crate::vblank_chain::note_unwind(state);
             }

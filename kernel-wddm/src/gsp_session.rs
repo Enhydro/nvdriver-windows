@@ -190,6 +190,14 @@ pub struct GspRuntimeSession {
     /// S2 step-1 planner (created once after fb_length is known;
     /// None until the reserve API lands — step-1 then refuses).
     pub s2_planner: Option<nv_win_core::gpu::vram_vaspace_model::PhysicalMemory>,
+    /// Runtime BAR1 aperture size from the validated StartDevice
+    /// PCI resources (set in try_start_live/try_start_ampere);
+    /// sizes the planner's visible segment (small-BAR vs ReBAR).
+    pub bar1_size: u64,
+    /// Detected GPU family for this session (set at boot from the
+    /// probed identity / GA10x boot path; zero-init = Maxwell1,
+    /// which the S2 arch mapping refuses fail-closed).
+    pub arch_family: ArchFamily,
     /// S2 step-1 allocated scanout slots (handle + bound alloc).
     pub s2_slots: [Option<S2SlotState>; 4],
     pub internal_subdevice: u32,
@@ -958,6 +966,8 @@ impl GspRuntimeSession {
         pci_bus: u32,
     ) -> Result<(), NvStatus> {
         self.release_dma();
+        self.bar1_size = bar1_info.size;
+        self.arch_family = identity.arch_family;
 
         // Pre-flight WPR2 guard (`kgspIsWpr2Up_GH100`, `621.01` `0x140955850`): if WPR2 is
         // already locked from an abnormal prior shutdown, FSP will refuse a second CoT.

@@ -793,3 +793,22 @@ same-day fold of small kernel commits:
   on pinned); failure-at-every-step property test in gate-5
   rollback style; unwind count rides the existing `CommitVP`
   record `b` field (same site, zero growth).
+- **Step-1 implementation (reserve API on main `c5c8e246`):**
+  planner created once in the session from reported values
+  only (`static_info.fb_length`, runtime `bar1_size` from the
+  validated PCI resources — segment derivation correct for
+  small-BAR and ReBAR via the planner); cited reserves =
+  InstVram `[0x0200_0000, +0x1_0000)` (OGKM
+  `g_disp_inst_mem_nvoc.h` origin per core `ReserveKind` doc;
+  same consts as `ampere_display_instance_memory_setup`) +
+  Vga at FB end per-arch (Ampere: `PRAMIN_SIZE` envelope over
+  both `compute_layout` branches; Blackwell:
+  `GH100_VGA_WORKSPACE_SIZE`). WPR/GFW/display-carve ranges
+  are ACR-reported and not yet parsed by the session: they
+  stay caller-supplied (documented seam), never guessed.
+  Bind arch comes from the session-detected `ArchFamily`
+  (Ampere->Ampere, Blackwell1/2->Blackwell, else refuse);
+  placement is VramInvisible-first with no CPU write assumed
+  (CE-DMA present path). Failure at any step refuses with no
+  slot stored; bind failure frees the tile; downstream
+  failure runs the undo ladder (`PhysicalMemory::free`).
