@@ -127,12 +127,13 @@ fn no_completion_without_proven_latch() {
     assert_eq!(m.flip_outcome(present_id), Some(FlipOutcome::Completable));
 
     // Head not running: fail-closed even with perfect evidence.
+    // Fresh count (A1 binding): the earlier count-1 proof was consumed.
     m.set_head_running(0, false);
     let report = m.step(DdiEvent::HardwareVblank {
         head: 0,
         hw_address: 0x0050_0000,
         notifier_class: NotifierClass::Ca7eWindow,
-        notifier_words: FINISHED,
+        notifier_words: finished_notifier_record(2),
     });
     assert_eq!(report, StepReport::NONE);
     assert_eq!(m.hw_vblank_shed(), 3);
@@ -205,7 +206,7 @@ fn interrupts_disabled_latch_awaits_then_completes_on_enable() {
 
     // Re-enable: the contract says reporting resumes. The next retrace's
     // CRTC_VSYNC carries the effective scan address (the latched one) and
-    // completes the OS view of the flip.
+    // completes the OS view of the flip. Fresh count (A1 binding).
     m.step(DdiEvent::ControlInterrupt {
         source: VIDPN_SOURCE_ID,
         enable: true,
@@ -214,7 +215,7 @@ fn interrupts_disabled_latch_awaits_then_completes_on_enable() {
         head: 0,
         hw_address: 0x0050_0000,
         notifier_class: NotifierClass::Ca7eWindow,
-        notifier_words: FINISHED,
+        notifier_words: finished_notifier_record(2),
     });
     assert_eq!(report.notified, 1);
     assert_eq!(report.completed, 1);
@@ -313,7 +314,7 @@ fn healthy_gate5_progressing_then_complete() {
         head: 0,
         hw_address: 0x0051_0000,
         notifier_class: NotifierClass::Ca7eWindow,
-        notifier_words: FINISHED,
+        notifier_words: finished_notifier_record(2),
     });
     assert_eq!(report.completed, 1);
     assert_eq!(m.wait_verdict(), WaitVerdict::NoWaitOpen);
@@ -433,11 +434,13 @@ fn disarm_fails_pending_flips_honestly() {
     assert_eq!(m.flip_outcome(present_id), Some(FlipOutcome::FailedHonest));
     assert_eq!(m.failed_honest(), 1);
     assert_eq!(m.notify_emitted(), 0);
-    // The OS wait is still open (nothing told dxgkrnl) and named.
-    match m.wait_verdict() {
-        WaitVerdict::HeldSilentHang { reason, .. } => assert_eq!(reason, HeldReason::NoSourceArmed),
-        other => panic!("expected HeldSilentHang, got {other:?}"),
-    }
+    // A8: the reset abandoned the OS wait — terminal and counted,
+    // never a silent hang (agrees with the flip-chain close).
+    assert_eq!(
+        m.wait_verdict(),
+        WaitVerdict::AbandonedOnReset { failed: 1 }
+    );
+    assert!(!m.wait_verdict().held(), "abandoned wait is closed");
 }
 
 #[test]
@@ -480,12 +483,14 @@ fn storm_shed_keeps_flips_waiting_intact() {
     let (_, present_id) = flip(&mut m, &mut tk, 0x0050_0000);
     // Fill the DPC backlog to the storm limit with retraces that cannot
     // retire anything new (no second flip queued): each still notifies.
-    for _ in 0..super::super::vblank_notify_model::STORM_LIMIT {
+    for i in 0..super::super::vblank_notify_model::STORM_LIMIT {
         let report = m.step(DdiEvent::HardwareVblank {
             head: 0,
             hw_address: 0x0050_0000,
             notifier_class: NotifierClass::Ca7eWindow,
-            notifier_words: FINISHED,
+            // Advancing counts (A1 binding): identical snapshots would
+            // stale-shed instead of exercising the storm guard.
+            notifier_words: finished_notifier_record((i + 1) as u8),
         });
         assert_eq!(report.notified, 1);
     }
@@ -495,7 +500,9 @@ fn storm_shed_keeps_flips_waiting_intact() {
         head: 0,
         hw_address: 0x0050_0000,
         notifier_class: NotifierClass::Ca7eWindow,
-        notifier_words: FINISHED,
+        notifier_words: finished_notifier_record(
+            super::super::vblank_notify_model::STORM_LIMIT as u8 + 1,
+        ),
     });
     assert_eq!(report, StepReport::NONE);
     assert_eq!(m.chain().storm_dropped(), 1);
@@ -506,7 +513,9 @@ fn storm_shed_keeps_flips_waiting_intact() {
         head: 0,
         hw_address: 0x0050_0000,
         notifier_class: NotifierClass::Ca7eWindow,
-        notifier_words: FINISHED,
+        notifier_words: finished_notifier_record(
+            super::super::vblank_notify_model::STORM_LIMIT as u8 + 2,
+        ),
     });
     assert_eq!(report.notified, 1);
 }
@@ -561,10 +570,14 @@ fn differential_chain_ops_equal_model_counters() {
     armed_running_enabled(&mut m);
     let mut plan_notifies = 0u32;
     let mut plan_completions = 0u32;
+    let mut shadow_stale = 0u32;
+    let mut shadow_seen: Option<u8> = None;
 
     let drive = |m: &mut FlipCompletionModel,
                  plan_notifies: &mut u32,
                  plan_completions: &mut u32,
+                 shadow_stale: &mut u32,
+                 shadow_seen: &mut Option<u8>,
                  e: DdiEvent| {
         if let DdiEvent::HardwareVblank {
             head,
@@ -573,6 +586,32 @@ fn differential_chain_ops_equal_model_counters() {
             notifier_words,
         } = e
         {
+            // A1 freshness shadow: independently replicate the model's
+            // replay/older rejection so the recount stays aligned with
+            // what the model actually forwards to its chain.
+            let fresh = match decode_notifier(notifier_class, &notifier_words) {
+                Ok(s) if s.status == NotifierStatus::Finished => match *shadow_seen {
+                    None => {
+                        *shadow_seen = Some(s.present_count);
+                        true
+                    }
+                    Some(last) => {
+                        let delta = s.present_count.wrapping_sub(last);
+                        if delta == 0 || delta >= 128 {
+                            *shadow_stale += 1;
+                            false
+                        } else {
+                            *shadow_seen = Some(s.present_count);
+                            true
+                        }
+                    }
+                },
+                _ => true,
+            };
+            if !fresh {
+                m.step(e);
+                return;
+            }
             // Independent recount via a throwaway chain copy.
             let shadow = m.chain();
             let mut shadow = *shadow;
@@ -602,22 +641,29 @@ fn differential_chain_ops_equal_model_counters() {
     let (_, f1) = flip(&mut m, &mut tk, 0x0050_0000);
     let (_, f2) = flip(&mut m, &mut tk, 0x0051_0000);
     let _ = (f1, f2);
-    for hw in [0x0050_0000u64, 0x0051_0000, 0x0052_0000, 0x0053_0000] {
+    for (i, hw) in [0x0050_0000u64, 0x0051_0000, 0x0052_0000, 0x0053_0000]
+        .iter()
+        .enumerate()
+    {
         drive(
             &mut m,
             &mut plan_notifies,
             &mut plan_completions,
+            &mut shadow_stale,
+            &mut shadow_seen,
             DdiEvent::HardwareVblank {
                 head: 0,
-                hw_address: hw,
+                hw_address: *hw,
                 notifier_class: NotifierClass::Ca7eWindow,
-                notifier_words: FINISHED,
+                // Advancing counts (A1 binding).
+                notifier_words: finished_notifier_record((i + 1) as u8),
             },
         );
     }
     // Two sheds: 0x0052/0x0053 arrive with nothing queued, so the
     // expected latch is the programmed address 0x0051 (AddressMismatch).
     assert_eq!(m.hw_vblank_shed(), 2);
+    assert_eq!(m.stale_proof_shed(), shadow_stale);
     assert_eq!(m.notify_emitted(), plan_notifies);
     assert_eq!(
         m.completions_notified() + m.completions_latched_only(),
@@ -785,32 +831,33 @@ fn wait_verdict_truth_table_and_held_saturation() {
         head: 0,
         hw_address: 0x0061_0000,
         notifier_class: NotifierClass::Ca7eWindow,
-        notifier_words: FINISHED,
+        notifier_words: finished_notifier_record(2),
     });
     assert_eq!(report.completed, 1);
     assert_eq!(m.wait_verdict(), WaitVerdict::NoWaitOpen);
 }
 
 #[test]
-fn disarm_failed_only_wait_is_held_no_source() {
+fn disarm_failed_only_wait_is_abandoned_on_reset() {
     let mut m = model();
     let mut tk = 1u64;
     let (_r, id) = flip(&mut m, &mut tk, 0x0070_0000);
     m.disarm();
     assert_eq!(m.flip_outcome(id), Some(FlipOutcome::FailedHonest));
     assert_eq!(m.failed_honest(), 1);
-    // FailedHonest flips still hold the OS wait open (dxgkrnl was
-    // never told), now under NoSourceArmed.
+    // A8: reset abandons the OS wait explicitly (terminal + counted),
+    // instead of holding it open as a silent hang.
     assert_eq!(
         m.wait_verdict(),
-        WaitVerdict::HeldSilentHang {
-            reason: HeldReason::NoSourceArmed,
-            held_ms: 0,
-        }
+        WaitVerdict::AbandonedOnReset { failed: 1 }
     );
     // Disarming again does not double-count the failure.
     m.disarm();
     assert_eq!(m.failed_honest(), 1);
+    assert_eq!(
+        m.wait_verdict(),
+        WaitVerdict::AbandonedOnReset { failed: 1 }
+    );
 }
 
 #[test]
@@ -907,12 +954,13 @@ fn duplicate_token_aliasing_is_counted_exactly() {
     let tracked = m.flips();
     assert_eq!(tracked[0].unwrap().present_id, 42);
     assert_eq!(tracked[1].unwrap().present_id, 42);
-    for addr in [0x0090_0000u64, 0x0091_0000] {
+    for (i, addr) in [0x0090_0000u64, 0x0091_0000].iter().enumerate() {
         let r = m.step(DdiEvent::HardwareVblank {
             head: 0,
-            hw_address: addr,
+            hw_address: *addr,
             notifier_class: NotifierClass::Ca7eWindow,
-            notifier_words: FINISHED,
+            // Advancing counts (A1 binding).
+            notifier_words: finished_notifier_record((i + 1) as u8),
         });
         assert_eq!(r.completed, 1, "one retire per vblank addr={addr:#x}");
     }
@@ -990,7 +1038,7 @@ fn successful_eviction_only_completed_slots() {
         head: 0,
         hw_address: ids[1].1,
         notifier_class: NotifierClass::Ca7eWindow,
-        notifier_words: FINISHED,
+        notifier_words: finished_notifier_record(2),
     });
     let (_r, id5) = flip(&mut m, &mut tk, addr);
     assert_eq!(m.flip_outcome(ids[0].0), None, "oldest completed evicted");
@@ -1032,13 +1080,13 @@ fn push_flip_without_completed_slot_eviction_reproducer() {
     let mut tk = 1u64;
     let (_r, a) = flip(&mut m, &mut tk, 0x00c0_0000);
     let (_r, b) = flip(&mut m, &mut tk, 0x00c1_0000);
-    let proven = |addr: u64| DdiEvent::HardwareVblank {
+    let proven = |addr: u64, count: u8| DdiEvent::HardwareVblank {
         head: 0,
         hw_address: addr,
         notifier_class: NotifierClass::Ca7eWindow,
-        notifier_words: FINISHED,
+        notifier_words: finished_notifier_record(count),
     };
-    let r = m.step(proven(0x00c0_0000));
+    let r = m.step(proven(0x00c0_0000, 1));
     assert_eq!((r.latched, r.completed), (1, 0));
     assert_eq!(m.flip_outcome(a), Some(FlipOutcome::LatchedAwaitingNotify));
     let (_r, c) = flip(&mut m, &mut tk, 0x00c2_0000);
@@ -1046,7 +1094,7 @@ fn push_flip_without_completed_slot_eviction_reproducer() {
     // Slots: [A latched, B pending, C pending, D pending]; presenter
     // queue holds B,C,D. Latch B (latched-only), freeing a presenter
     // slot so the chain WOULD accept the next flip.
-    let r = m.step(proven(0x00c1_0000));
+    let r = m.step(proven(0x00c1_0000, 2));
     assert_eq!((r.latched, r.completed), (1, 0));
     // The fix: E is refused with typed back-pressure even though the
     // presenter has room — the tracker cannot hold it.
@@ -1073,7 +1121,7 @@ fn push_flip_without_completed_slot_eviction_reproducer() {
         source: VIDPN_SOURCE_ID,
         enable: true,
     });
-    let r = m.step(proven(0x00c2_0000));
+    let r = m.step(proven(0x00c2_0000, 3));
     assert_eq!((r.latched, r.completed), (0, 1));
     assert_eq!(m.flip_outcome(c), Some(FlipOutcome::CompletedNotified));
     assert_eq!(m.flip_outcome(e), None);
@@ -1097,7 +1145,8 @@ fn tracker_full_all_latched() {
             head: 0,
             hw_address: addr,
             notifier_class: NotifierClass::Ca7eWindow,
-            notifier_words: FINISHED,
+            // Advancing counts (A1 binding).
+            notifier_words: finished_notifier_record((i + 1) as u8),
         });
         assert_eq!((r.latched, r.completed), (1, 0));
     }
@@ -1136,12 +1185,12 @@ fn tracker_full_mixed_with_terminal_recycles() {
     let (_r, c) = flip(&mut m, &mut tk, 0x00e2_0000);
     let (_r, d) = flip(&mut m, &mut tk, 0x00e3_0000);
     // Latch B too (completes; frees a presenter slot): slots are now
-    // [A completed, B completed, C/D pending].
+    // [A completed, B completed, C/D pending]. Fresh count (A1 binding).
     let r = m.step(DdiEvent::HardwareVblank {
         head: 0,
         hw_address: 0x00e1_0000,
         notifier_class: NotifierClass::Ca7eWindow,
-        notifier_words: FINISHED,
+        notifier_words: finished_notifier_record(2),
     });
     assert_eq!((r.latched, r.completed), (0, 1));
     // E is accepted, recycling only the OLDEST terminal slot (A); both
@@ -1169,15 +1218,15 @@ fn tracker_full_failed_honest_recycles_no_deadlock() {
     let mut m = model();
     armed_running_enabled(&mut m);
     let mut tk = 1u64;
-    let proven = |addr: u64| DdiEvent::HardwareVblank {
+    let proven = |addr: u64, count: u8| DdiEvent::HardwareVblank {
         head: 0,
         hw_address: addr,
         notifier_class: NotifierClass::Ca7eWindow,
-        notifier_words: FINISHED,
+        notifier_words: finished_notifier_record(count),
     };
     // Fill: A completes, B/C/D stay pending (presenter depth is 3).
     let (_r, a) = flip(&mut m, &mut tk, 0x00f0_0000);
-    let r = m.step(proven(0x00f0_0000));
+    let r = m.step(proven(0x00f0_0000, 1));
     assert_eq!((r.latched, r.completed), (0, 1));
     let (_r, b) = flip(&mut m, &mut tk, 0x00f1_0000);
     let (_r, c) = flip(&mut m, &mut tk, 0x00f2_0000);
@@ -1195,8 +1244,9 @@ fn tracker_full_failed_honest_recycles_no_deadlock() {
         source: VIDPN_SOURCE_ID,
         enable: true,
     });
-    for addr in [0x00f1_0000, 0x00f2_0000, 0x00f3_0000] {
-        let r = m.step(proven(addr));
+    for (i, addr) in [0x00f1_0000, 0x00f2_0000, 0x00f3_0000].iter().enumerate() {
+        // Advancing counts (A1 binding); A already consumed count 1.
+        let r = m.step(proven(*addr, (i + 2) as u8));
         assert_eq!((r.latched, r.completed), (0, 0));
     }
     assert_eq!(m.flip_outcome(b), Some(FlipOutcome::FailedHonest));
@@ -1215,4 +1265,107 @@ fn tracker_full_failed_honest_recycles_no_deadlock() {
     assert_eq!(m.flip_outcome(d), Some(FlipOutcome::FailedHonest));
     assert_eq!(m.flip_outcome(e), Some(FlipOutcome::Completable));
     assert_eq!(m.flip_outcome(f), Some(FlipOutcome::Completable));
+}
+
+fn vblank_with_count(addr: u64, count: u8) -> DdiEvent {
+    DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: addr,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: finished_notifier_record(count),
+    }
+}
+
+#[test]
+fn stale_replay_sheds_counted_without_chain_advance() {
+    // G5-7 A1: the exact replay that used to complete flip 2 now sheds
+    // before the chain (counters frozen there), counted, flips intact.
+    let mut m = model();
+    armed_running_enabled(&mut m);
+    let mut tk = 1u64;
+    let (_r, a) = flip(&mut m, &mut tk, 0x0100_0000);
+    let r = m.step(vblank_with_count(0x0100_0000, 1));
+    assert_eq!((r.notified, r.completed), (1, 1));
+    assert_eq!(m.flip_outcome(a), Some(FlipOutcome::CompletedNotified));
+    let (_r, b) = flip(&mut m, &mut tk, 0x0101_0000);
+    let vblank_before = m.chain().vblank();
+    let r = m.step(vblank_with_count(0x0101_0000, 1));
+    assert_eq!(r, StepReport::NONE);
+    assert_eq!(m.hw_vblank_shed(), 1);
+    assert_eq!(m.stale_proof_shed(), 1);
+    assert_eq!(m.chain().vblank(), vblank_before, "chain untouched");
+    assert_eq!(m.flip_outcome(b), Some(FlipOutcome::Completable));
+    // A fresh count completes normally: the gate blocks replays, not
+    // genuine proofs.
+    let r = m.step(vblank_with_count(0x0101_0000, 2));
+    assert_eq!((r.notified, r.completed), (1, 1));
+    assert_eq!(m.flip_outcome(b), Some(FlipOutcome::CompletedNotified));
+}
+
+#[test]
+fn older_count_sheds_first_proof_accepts_any_count() {
+    // First proof ever: any count validates (tracker starts empty).
+    // Afterwards, an older count sheds even with a matching address.
+    let mut m = model();
+    armed_running_enabled(&mut m);
+    let mut tk = 1u64;
+    let (_r, a) = flip(&mut m, &mut tk, 0x0110_0000);
+    let r = m.step(vblank_with_count(0x0110_0000, 5));
+    assert_eq!(r.completed, 1);
+    assert_eq!(m.flip_outcome(a), Some(FlipOutcome::CompletedNotified));
+    let (_r, b) = flip(&mut m, &mut tk, 0x0111_0000);
+    let r = m.step(vblank_with_count(0x0111_0000, 3));
+    assert_eq!(r, StepReport::NONE, "older count must shed");
+    assert_eq!(m.stale_proof_shed(), 1);
+    assert_eq!(m.flip_outcome(b), Some(FlipOutcome::Completable));
+    let r = m.step(vblank_with_count(0x0111_0000, 6));
+    assert_eq!(r.completed, 1);
+}
+
+#[test]
+fn present_count_wrap_around_accepts() {
+    // u8 serial wrap (RFC-1982, fence_tracker idiom): 255 -> 0 is a
+    // forward step of 1, accepted; the pre-wrap count stays stale.
+    let mut m = model();
+    armed_running_enabled(&mut m);
+    let mut tk = 1u64;
+    let (_r, a) = flip(&mut m, &mut tk, 0x0120_0000);
+    let r = m.step(vblank_with_count(0x0120_0000, 255));
+    assert_eq!(r.completed, 1);
+    assert_eq!(m.flip_outcome(a), Some(FlipOutcome::CompletedNotified));
+    let (_r, b) = flip(&mut m, &mut tk, 0x0121_0000);
+    let r = m.step(vblank_with_count(0x0121_0000, 0));
+    assert_eq!(r.completed, 1, "wrap step accepted");
+    assert_eq!(m.flip_outcome(b), Some(FlipOutcome::CompletedNotified));
+    let (_r, c) = flip(&mut m, &mut tk, 0x0122_0000);
+    let r = m.step(vblank_with_count(0x0122_0000, 255));
+    assert_eq!(r, StepReport::NONE, "pre-wrap count is stale now");
+    assert_eq!(m.stale_proof_shed(), 1);
+    assert_eq!(m.flip_outcome(c), Some(FlipOutcome::Completable));
+}
+
+#[test]
+fn chain_sheds_advance_tracker_no_false_stale() {
+    // Genuine counts the chain sheds for other reasons (address)
+    // still advance the tracker: otherwise a >127-count shed gap
+    // would make the next genuine proof look "older" (false stale).
+    let mut m = model();
+    armed_running_enabled(&mut m);
+    let mut tk = 1u64;
+    let (_r, a) = flip(&mut m, &mut tk, 0x0130_0000);
+    let r = m.step(vblank_with_count(0x0130_0000, 10));
+    assert_eq!(r.completed, 1);
+    assert_eq!(m.flip_outcome(a), Some(FlipOutcome::CompletedNotified));
+    let (_r, b) = flip(&mut m, &mut tk, 0x0131_0000);
+    // 130 mismatched sheds advance the tracker 11..=140.
+    for count in 11u8..=140 {
+        let r = m.step(vblank_with_count(0x09ee_0000, count));
+        assert_eq!(r, StepReport::NONE);
+    }
+    assert_eq!(m.stale_proof_shed(), 0, "fresh counts, chain-shed");
+    assert_eq!(m.hw_vblank_shed(), 130);
+    // Genuine proof past the gap is fresh (delta 1 from 140).
+    let r = m.step(vblank_with_count(0x0131_0000, 141));
+    assert_eq!(r.completed, 1);
+    assert_eq!(m.flip_outcome(b), Some(FlipOutcome::CompletedNotified));
 }

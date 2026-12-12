@@ -253,14 +253,26 @@ seeded fuzz, `[V]`):
    `Finished` + address match + retrace timing anchor). Differential
    recount: cumulative model counters == chain `NotifyInterrupt`/
    `CompleteFlip` op counts over the same stream.
-2. **No completion without scanout proven.** A shed retrace
+2. **No stale proof authorizes a flip (G5-7 A1).** The `Finished`
+   snapshot's `present_count` is bound per proof: each count is
+   RFC-1982-newer than the last seen (wrap-safe; same idiom as
+   `fence_tracker`) or the proof sheds as stale — counted in
+   `stale_proof_shed` — WITHOUT reaching the chain. Replays and
+   older snapshots can never complete a later flip, including on
+   A→B→A chains where the address repeats. Fresh counts the chain
+   sheds for other reasons still advance the tracker, so no
+   false-stale verdict follows a shed gap; disarm never rewinds
+   the tracker. Pinned by the un-ignored A1 counterexample plus
+   replay/older/wrap/shed-advance unit tests.
+3. **No completion without scanout proven.** A shed retrace
    (`AddressMismatch`, `UpdateNotComplete`, `HeadNotRunning`,
-   `NoVblankSource`, storm) advances nothing; flips wait intact;
-   `hw_vblank_shed` + `last_shed` name it.
-3. **No synthetic events.** `SoftwareTimerTick` is asserted to change
+   `NoVblankSource`, storm, stale-count) advances nothing; flips
+   wait intact; `hw_vblank_shed` + `last_shed` (+ `stale_proof_shed`
+   for A1 sheds, which never reach the chain) name it.
+4. **No synthetic events.** `SoftwareTimerTick` is asserted to change
    nothing (counters, raster, flip states) — the R1 regression guard;
    `notify_emitted <= hw_vblank_accepted` at all times.
-4. **Bounded behaviour.** Every flip is always in a named state
+5. **Bounded behaviour.** Every flip is always in a named state
    (`Pending` / `LatchedAwaitingNotify` / `CompletedNotified` /
    `FailedHonest`) and every open wait in a named verdict:
    `Progressing` (hardware path exists) or
@@ -269,8 +281,11 @@ seeded fuzz, `[V]`):
    never simulated. `held_ms` saturates at `HELD_MS_SATURATION`; no
    unbounded/unnameable state exists. Disable-while-flipping latches
    hardware but keeps the OS wait (contract §1.1 resume rule);
-   re-enable + next retrace completes it.
-5. **No silent loss (C-23).** The model never accepts a flip it
+   re-enable + next retrace completes it. Reset-abandoned waits
+   report `AbandonedOnReset{failed}` (G5-7 A8: terminal, counted,
+   closed — agreeing with the flip-chain's
+   `CompletionKind::FailedHonest` close), never a silent hang.
+6. **No silent loss (C-23).** The model never accepts a flip it
    cannot track: when every slot holds a non-terminal flip, the
    program is refused with the typed back-pressure class
    `TrackerFull` (counted in `tracker_full_refusals`) BEFORE the
@@ -280,7 +295,7 @@ seeded fuzz, `[V]`):
    post-disarm re-arm never deadlocks. Pinned by the un-ignored
    C-23 reproducer plus all-latched, mixed-terminal, and
    failed-recycle neighbour tests.
-6. **Determinism.** Seeded replays are byte-identical
+7. **Determinism.** Seeded replays are byte-identical
    (`encode_state`).
 
 Guest-evidence rehearsal (`fuzz_flip_completion_...guest_evidence_holds`):

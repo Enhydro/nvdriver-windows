@@ -26,8 +26,9 @@ const PITCH: u32 = 7680;
 /// as proof for flip 2. `decode_notifier` exposes `present_count`, but
 /// `vblank_notify_model::hardware_vblank_inner` checks only `status`.
 /// The second flip completes without a fresh UPDATE proof.
+/// Fixed by the A1 freshness gate (`proof_is_fresh`): the replayed
+/// count-1 snapshot sheds as stale before the chain.
 #[test]
-#[ignore = "ADV-1: notifier proof is reusable; bind present_count/address to the queued flip"]
 fn stale_finished_notifier_must_not_authorize_a_second_flip() {
     let mut m = FlipCompletionModel::new(2200, 1125, 1080);
     m.arm_head(0);
