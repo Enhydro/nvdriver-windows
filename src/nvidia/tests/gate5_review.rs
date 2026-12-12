@@ -1421,23 +1421,116 @@ fn cp_symbols_survive_seam_merges() {
     }
 }
 
+/// Strip comments + string/char contents and all whitespace so
+/// source pins match code tokens only: comments/strings cannot
+/// smuggle needles, and alias spellings (`(*state).field`,
+/// spaced macro calls, casts) survive normalization.
+fn normalized_code(src: &str) -> String {
+    let bytes: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        let c = bytes[i];
+        let n = bytes.get(i + 1).copied();
+        if depth > 0 {
+            if c == '/' && n == Some('*') {
+                depth += 1;
+                i += 2;
+            } else if c == '*' && n == Some('/') {
+                depth -= 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && n == Some('/') {
+            while i < bytes.len() && bytes[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && n == Some('*') {
+            depth = 1;
+            i += 2;
+            continue;
+        }
+        if c == '"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == '\\' {
+                    i += 2;
+                } else if bytes[i] == '"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if c == '\'' {
+            // Char literal (incl. escapes) only when it really
+            // looks like one; lifetimes pass through untouched.
+            let looks_char = match (n, bytes.get(i + 2)) {
+                (Some('\\'), _) => true,
+                (_, Some('\'')) => true,
+                _ => false,
+            };
+            if looks_char {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == '\\' {
+                        i += 2;
+                    } else if bytes[i] == '\'' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if !c.is_whitespace() {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
 #[test]
 fn stageb_scratch_no_alias_pinned() {
-    // P2 latent (G5-7 delta, Orch A/B tickets): feed_flip_chain
-    // iterates the vblank batch held in flip_batch_scratch while
-    // program_and_ack_head's refusal path must NEVER write that
-    // same scratch (it would clobber the outer in-flight batch:
-    // double-counted retires, duplicate program pushes). The
-    // refusal batch lives in its own pool field. Kernel lib tests
-    // are E0152-blocked on host, so this source pin + mutant is
-    // the executable evidence; core refusal semantics are
-    // behaviorally covered by flip_chain_model tests.
+    // P2/P3 (G5-7 delta, Orch A/B tickets): feed_flip_chain
+    // iterates the vblank batch held in the feed scratch across
+    // program_and_ack_head; the refusal path must NEVER reference
+    // that scratch in any form (clobber => double-counted retires,
+    // duplicate pushes). Distinct wrapper newtypes per field +
+    // comment-stripped normalized needles (exact-substring pins
+    // were evadable via `(*state).field` + a needle comment).
+    // Kernel lib tests are E0152-blocked on host: this pin +
+    // mutant is the executable evidence; core refusal semantics
+    // are behaviorally covered by flip_chain_model tests.
     assert!(
-        VBLANK_RS.contains("flip_refusal_scratch: FlipChainBatch"),
-        "state must own a dedicated refusal-batch scratch field"
+        VBLANK_RS.contains("flip_batch_scratch: FlipBatchScratch"),
+        "feed scratch field must use the FlipBatchScratch newtype"
     );
     assert!(
-        VBLANK_RS.contains("addr_of_mut!((*dst).flip_refusal_scratch)"),
+        VBLANK_RS.contains("flip_refusal_scratch: FlipRefusalScratch"),
+        "refusal scratch field must use the FlipRefusalScratch newtype"
+    );
+    let whole = normalized_code(VBLANK_RS);
+    assert!(
+        whole.contains("addr_of_mut!((*dst).flip_batch_scratch)"),
+        "init_in_place must initialize the feed scratch field"
+    );
+    assert!(
+        whole.contains("addr_of_mut!((*dst).flip_refusal_scratch)"),
         "init_in_place must initialize the refusal scratch field"
     );
     let feed_at = VBLANK_RS
@@ -1447,14 +1540,14 @@ fn stageb_scratch_no_alias_pinned() {
     let feed_end = feed
         .find("\n/// Post-unlock emit phase")
         .expect("feed end missing");
-    let feed_body = &feed[..feed_end];
+    let feed_norm = normalized_code(&feed[..feed_end]);
     assert!(
-        feed_body.contains("addr_of_mut!(state.flip_batch_scratch)"),
-        "feed must read the vblank batch from flip_batch_scratch"
+        feed_norm.contains("state.flip_batch_scratch.0"),
+        "feed must read the vblank batch from the feed scratch"
     );
     assert!(
-        !feed_body.contains("flip_refusal_scratch"),
-        "feed must not touch the refusal scratch"
+        !feed_norm.contains("flip_refusal_scratch"),
+        "feed must not touch the refusal scratch in any form"
     );
     let cons_at = VBLANK_RS
         .find("fn consume_refusal_batch(")
@@ -1463,14 +1556,19 @@ fn stageb_scratch_no_alias_pinned() {
     let cons_end = cons
         .find("\n///")
         .expect("consume_refusal_batch end missing");
-    let cons_body = &cons[..cons_end];
+    let cons_norm = normalized_code(&cons[..cons_end]);
     assert!(
-        cons_body.contains("addr_of_mut!(state.flip_refusal_scratch)"),
+        cons_norm.contains("state.flip_refusal_scratch.0"),
         "refusal consumption must write the dedicated refusal scratch"
     );
+    assert_eq!(
+        cons_norm.matches("flip_refusal_scratch").count(),
+        1,
+        "refusal scratch token must appear exactly once (the borrow)"
+    );
     assert!(
-        !cons_body.contains("addr_of_mut!(state.flip_batch_scratch)"),
-        "refusal consumption must never borrow the feed batch scratch (P2)"
+        !cons_norm.contains("flip_batch_scratch"),
+        "refusal consumption must never reference the feed scratch (P2/P3, any alias form)"
     );
 }
 
