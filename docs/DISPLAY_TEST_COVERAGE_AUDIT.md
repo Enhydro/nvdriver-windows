@@ -12,7 +12,7 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 669 pub fns in 48 files, 669 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 675 pub fns in 48 files, 673 called from tests, 2 uncovered (0 baselined, 2 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
@@ -59,7 +59,7 @@ Totals: 669 pub fns in 48 files, 669 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/panel_edp_psr_model.rs` | 14 | 14 | - |
 | `src/nvidia/src/gpu/display/present_model.rs` | 40 | 40 | - |
 | `src/nvidia/src/gpu/display/scanout_plan.rs` | 1 | 1 | - |
-| `src/nvidia/src/gpu/display/scanout_presenter.rs` | 27 | 27 | - |
+| `src/nvidia/src/gpu/display/scanout_presenter.rs` | 33 | 31 | ts_ns, vsync_boundary |
 | `src/nvidia/src/gpu/display/sim_dp_sink.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 25 | 25 | - |
 | `src/nvidia/src/gpu/display/vidpn_model.rs` | 7 | 7 | - |
@@ -71,4 +71,5 @@ Totals: 669 pub fns in 48 files, 669 called from tests, 0 uncovered (0 baselined
 
 ## New gaps
 
-- none
+- `src/nvidia/src/gpu/display/scanout_presenter.rs` :: `ts_ns`
+- `src/nvidia/src/gpu/display/scanout_presenter.rs` :: `vsync_boundary`

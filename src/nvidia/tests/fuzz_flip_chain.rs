@@ -351,11 +351,39 @@ fn differential_facade_gate_and_latch() {
     // [V] G6-13 seam leg: ScanoutPresenter over the same chain —
     // gate-closed submits are Denied with zero completions; gate-open
     // submit programs, ISR latch + DPC drain completes exactly once.
+    use nv_win_core::gpu::display::evo_notifier::NotifierClass;
     use nv_win_core::gpu::display::flip_chain_model::FlipTiming;
     use nv_win_core::gpu::display::present_model::PresentFormat;
+    use nv_win_core::gpu::display::present_model::{FlipRequest, InterruptKind};
     use nv_win_core::gpu::display::scanout_presenter::{
-        AtomicVblankLatch, PresenterConfig, ScanoutPresenter, SubmitOutcome,
+        accept_proven_vblank, AtomicVblankLatch, PresenterConfig, ScanoutPresenter, SubmitOutcome,
     };
+    use nv_win_core::gpu::display::vblank_notify_model::VblankNotifyChain;
+
+    fn mint(ts: u64, addr: u64) -> nv_win_core::gpu::display::scanout_presenter::ProvenVblankToken {
+        let mut ch = VblankNotifyChain::new(0x100, 2200, 1125, 1080);
+        ch.arm_head(0).unwrap();
+        ch.set_head_running(0, true).unwrap();
+        ch.control_interrupt(InterruptKind::CrtcVsync, true);
+        ch.queue_flip(FlipRequest {
+            present_id: 1,
+            address: addr,
+            segment: 0,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+        })
+        .unwrap();
+        accept_proven_vblank(
+            &mut ch,
+            0,
+            addr,
+            NotifierClass::C67dCore,
+            &[0x8000_0301, 1, 0x1000, 0],
+            ts,
+            true,
+        )
+        .unwrap()
+    }
     use nv_win_core::hw_gate::GateDecision;
 
     let timing = FlipTiming {
@@ -384,8 +412,8 @@ fn differential_facade_gate_and_latch() {
         SubmitOutcome::Denied(GateDecision::Deny(_))
     ));
     let latch = AtomicVblankLatch::new();
-    latch.set(1000, true);
-    let batch = f.drain_latch(&latch, VAS[0]).unwrap().unwrap();
+    assert!(latch.claim(&mint(1000, VAS[0])));
+    let batch = f.drain_latch(&latch).unwrap().unwrap();
     assert_eq!(batch.len, 0);
     assert_eq!(f.current_fence(), 0);
 
@@ -399,8 +427,8 @@ fn differential_facade_gate_and_latch() {
         }
         other => panic!("expected Programmed, got {other:?}"),
     }
-    latch.set(2000, true);
-    let batch = f.drain_latch(&latch, VAS[0]).unwrap().unwrap();
+    assert!(latch.claim(&mint(2000, VAS[0])));
+    let batch = f.drain_latch(&latch).unwrap().unwrap();
     let mut flipped = 0;
     let mut i = 0;
     while i < batch.len {

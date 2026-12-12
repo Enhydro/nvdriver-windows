@@ -1,10 +1,10 @@
 //! Tests for `scanout_presenter` (`[A]` vectors + deterministic
 //! ISR/DPC interleavings, no VM/H).
 use super::*;
+use crate::gpu::display::evo_notifier::NotifierClass;
 use crate::gpu::display::flip_chain_model::{
     CompletionKind, FlipChainOutcome, FlipTiming, HardwareVblank,
 };
-use crate::gpu::display::evo_notifier::NotifierClass;
 use crate::gpu::display::present_model::{FlipRequest, InterruptKind};
 use crate::hw_gate::{DenyReason, GateDecision};
 
@@ -77,7 +77,16 @@ fn mint(ts: u64, addr: u64) -> ProvenVblankToken {
         format: PresentFormat::X8R8G8B8,
     })
     .unwrap();
-    accept_proven_vblank(&mut ch, 0, addr, NotifierClass::C67dCore, &FINISHED, ts, true).unwrap()
+    accept_proven_vblank(
+        &mut ch,
+        0,
+        addr,
+        NotifierClass::C67dCore,
+        &FINISHED,
+        ts,
+        true,
+    )
+    .unwrap()
 }
 
 fn flipped_in(batch: &FlipChainBatch) -> [(u64, u64); 4] {
@@ -175,7 +184,6 @@ fn latch_ring_fifo_and_full_shed() {
     assert!(latch.pending());
 }
 
-
 #[test]
 fn isr_dpc_interleavings_exactly_once_no_loss() {
     // [V] All 12 interleavings of {set@100, set@300, drain, drain}
@@ -228,8 +236,7 @@ fn isr_dpc_interleavings_exactly_once_no_loss() {
                                 // Ring is FIFO: completion stamps the
                                 // oldest undrained latch's ts.
                                 assert_eq!(
-                                    completions[before].1,
-                                    pending_ts[0],
+                                    completions[before].1, pending_ts[0],
                                     "pa={pa} pb={pb}: completion ts must be the drained latch ts"
                                 );
                                 pending_ts[0] = pending_ts[1];

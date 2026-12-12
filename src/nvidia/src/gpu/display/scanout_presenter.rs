@@ -29,13 +29,13 @@
 //! proven_address}`, constructed only from an accepted proven event
 //! (M1/R-G61); the KMD-owned chain remains the sole proof gate.
 
+use super::evo_notifier::NotifierClass;
 use super::flip_chain_model::{
     DrainReason, FlipChain, FlipChainBatch, FlipChainError, FlipChainOutcome, FlipSubmit,
     FlipTiming, HardwareVblank, SyncMode,
 };
 use super::present_model::{program_iso_params, PresentFormat, ScanoutError, ScanoutSession};
 use super::scanout_backing::ScanoutBacking;
-use super::evo_notifier::NotifierClass;
 use super::vblank_notify_model::{ChainError, VblankNotifyChain};
 use crate::gpu::irq_demux_model::IRQ_RING_CAP;
 use crate::hw_gate::{evaluate_gate, GateDecision, GateInputs, GateResult};
@@ -89,6 +89,7 @@ impl ProvenVblankToken {
 /// The ONLY mint site for [`ProvenVblankToken`]: run the consumed
 /// chain's proven gate (`hardware_vblank_proven`: notifier `Finished`
 /// + latched-address match + armed/running head) and mint on accept.
+///
 /// A storm-shed retrace (empty plan) is NOT an accept: it returns
 /// `NoVblankSource` and mints nothing.
 pub fn accept_proven_vblank(
@@ -174,7 +175,8 @@ impl AtomicVblankLatch {
         }
         slot.ts_ns.store(token.ts_ns, Ordering::Relaxed);
         slot.boundary.store(token.vsync_boundary, Ordering::Relaxed);
-        slot.proven_address.store(token.proven_address, Ordering::Relaxed);
+        slot.proven_address
+            .store(token.proven_address, Ordering::Relaxed);
         slot.seq.store(pos.wrapping_add(1), Ordering::Release);
         self.head.store(pos.wrapping_add(1), Ordering::Relaxed);
         self.claimed.fetch_add(1, Ordering::Relaxed);
@@ -196,7 +198,8 @@ impl AtomicVblankLatch {
             vsync_boundary: slot.boundary.load(Ordering::Relaxed),
             proven_address: slot.proven_address.load(Ordering::Relaxed),
         };
-        slot.seq.store(pos.wrapping_add(IRQ_RING_CAP as u64), Ordering::Release);
+        slot.seq
+            .store(pos.wrapping_add(IRQ_RING_CAP as u64), Ordering::Release);
         self.tail.store(pos.wrapping_add(1), Ordering::Relaxed);
         self.drained.fetch_add(1, Ordering::Relaxed);
         Some(snap)

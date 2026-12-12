@@ -339,15 +339,19 @@ fn mode_change_flush_supersedes_and_gates() {
     let mut c = chain3();
     submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
     submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
-    let flushed = c.flush_for_mode_change(FlipTiming {
-        active_width: 1280,
-        active_height: 720,
-        htotal: 1650,
-        vtotal: 750,
-        vactive: 720,
-        pixel_clock_khz: 74_250,
-    }, 100)
-    .unwrap();
+    let flushed = c
+        .flush_for_mode_change(
+            FlipTiming {
+                active_width: 1280,
+                active_height: 720,
+                htotal: 1650,
+                vtotal: 750,
+                vactive: 720,
+                pixel_clock_khz: 74_250,
+            },
+            100,
+        )
+        .unwrap();
     // A7: flush completes deterministically NOW, no vblank wait.
     assert_eq!(completions(&flushed)[0], (1, CompletionKind::Superseded));
     assert_eq!(completions(&flushed)[1], (2, CompletionKind::Superseded));

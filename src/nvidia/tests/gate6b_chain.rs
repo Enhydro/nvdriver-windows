@@ -461,8 +461,8 @@ fn gate6b_tdr_drain_mid_flight() {
     let (t1, _) = h.submit_ddi(0, PresentFormat::B8G8R8A8);
     let (t2, _) = h.submit_ddi(1, PresentFormat::B8G8R8A8);
     // TDR reset: every staged token completes exactly once as
-    // Cancelled (never Flipped), stamped with the drain ts, in
-    // token order.
+    // FailedHonest (A8 honest close for queued flips; never
+    // Flipped), stamped with the drain ts, in token order.
     h.now_ts_ns += h.frame_ns;
     let drain_ts = h.now_ts_ns;
     let batch = h.chain.drain(drain_ts, DrainReason::TdrReset).unwrap();
@@ -472,7 +472,7 @@ fn gate6b_tdr_drain_mid_flight() {
     assert_eq!([completes[0].token, completes[1].token], [t1, t2]);
     assert!(completes
         .iter()
-        .all(|c| c.kind == CompletionKind::Cancelled && c.ts_ns == drain_ts));
+        .all(|c| c.kind == CompletionKind::FailedHonest && c.ts_ns == drain_ts));
     assert_eq!(h.chain.last_emitted_token(), t2);
 
     // The verdict side mirrors the KMD source teardown on TDR: the
@@ -511,7 +511,7 @@ fn gate6b_stop_terminal() {
     let (_, completes, _) = split_batch(&batch);
     assert_eq!(completes.len(), 1);
     assert_eq!(completes[0].token, t1);
-    assert_eq!(completes[0].kind, CompletionKind::Cancelled);
+    assert_eq!(completes[0].kind, CompletionKind::FailedHonest);
 
     // Terminal: submit, vblank, and TDR-restart are all refused.
     let err = h

@@ -163,18 +163,41 @@ fn synthetic_latch_must_not_complete_a_flip() {
             format: PresentFormat::X8R8G8B8,
         })
         .unwrap();
-    assert!(accept_proven_vblank(&mut chain, 0, VA1, NotifierClass::C67dCore, &FINISHED, 100, true)
-        .is_err());
+    assert!(accept_proven_vblank(
+        &mut chain,
+        0,
+        VA1,
+        NotifierClass::C67dCore,
+        &FINISHED,
+        100,
+        true
+    )
+    .is_err());
     let begun = [0x4000_0301u32, 1, 0x1000, 0];
-    assert!(accept_proven_vblank(&mut chain, 0, VA0, NotifierClass::C67dCore, &begun, 100, true)
-        .is_err());
+    assert!(accept_proven_vblank(
+        &mut chain,
+        0,
+        VA0,
+        NotifierClass::C67dCore,
+        &begun,
+        100,
+        true
+    )
+    .is_err());
     assert_eq!(p.drain_latch(&latch).unwrap(), None);
     assert_eq!(p.current_fence(), 0, "no proven token, no completion");
 
     // Genuine accept mints; claim + drain completes the flip once.
-    let token =
-        accept_proven_vblank(&mut chain, 0, VA0, NotifierClass::C67dCore, &FINISHED, 100, true)
-            .unwrap();
+    let token = accept_proven_vblank(
+        &mut chain,
+        0,
+        VA0,
+        NotifierClass::C67dCore,
+        &FINISHED,
+        100,
+        true,
+    )
+    .unwrap();
     assert_eq!(token.proven_address(), VA0);
     assert!(latch.claim(&token));
     let batch = p.drain_latch(&latch).unwrap().expect("proven latch");
