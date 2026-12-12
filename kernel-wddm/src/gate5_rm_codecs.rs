@@ -7,7 +7,10 @@
 //! `nv-win-core` (open-header layouts, `docs/GATE5_RM_SEQUENCE.md`).
 //! Every encoder writes into a caller frame of at most
 //! [`MAX_FRAME_BYTES`] via the `*_into` pattern and fails closed on
-//! short/oversized buffers. Golden vectors live in the core codec
+//! short/oversized buffers. The `get_mut` copies below are
+//! unreachable-failure by construction (preceding `check_frame`);
+//! they return explicit errors instead of silently skipping.
+//! Golden vectors live in the core codec
 //! tests (executed there); the `cfg(test)` goldens below are
 //! source-pins until a Windows-side runner executes them ([A]).
 
@@ -67,8 +70,10 @@ pub fn encode_dp_config_stream_into(
     let mut buf = [0u8; DpConfigStreamParams::SIZE];
     p.encode(&mut buf);
     let n = DpConfigStreamParams::SIZE;
-    if let Some(dst) = out.get_mut(..n) {
-        dst.copy_from_slice(&buf);
+    // check_frame guarantees the slice exists; fail explicit, never skip.
+    match out.get_mut(..n) {
+        Some(dst) => dst.copy_from_slice(&buf),
+        None => return Err(CodecError::BufferTooSmall { needed: n, have: out.len() }),
     }
     Ok(n)
 }
@@ -80,8 +85,10 @@ pub fn encode_assign_sor_into(p: &DfpAssignSorParams, out: &mut [u8]) -> Result<
     let mut buf = [0u8; DfpAssignSorParams::SIZE];
     p.encode(&mut buf);
     let n = DfpAssignSorParams::SIZE;
-    if let Some(dst) = out.get_mut(..n) {
-        dst.copy_from_slice(&buf);
+    // check_frame guarantees the slice exists; fail explicit, never skip.
+    match out.get_mut(..n) {
+        Some(dst) => dst.copy_from_slice(&buf),
+        None => return Err(CodecError::BufferTooSmall { needed: n, have: out.len() }),
     }
     Ok(n)
 }
@@ -92,8 +99,10 @@ pub fn encode_notify_lt_into(p: &DpNotifyLtParams, out: &mut [u8]) -> Result<usi
     let mut buf = [0u8; DpNotifyLtParams::SIZE];
     p.encode(&mut buf);
     let n = DpNotifyLtParams::SIZE;
-    if let Some(dst) = out.get_mut(..n) {
-        dst.copy_from_slice(&buf);
+    // check_frame guarantees the slice exists; fail explicit, never skip.
+    match out.get_mut(..n) {
+        Some(dst) => dst.copy_from_slice(&buf),
+        None => return Err(CodecError::BufferTooSmall { needed: n, have: out.len() }),
     }
     Ok(n)
 }
@@ -107,8 +116,10 @@ pub fn encode_configure_fec_into(
     let mut buf = [0u8; ConfigureFecParams::SIZE];
     p.encode(&mut buf);
     let n = ConfigureFecParams::SIZE;
-    if let Some(dst) = out.get_mut(..n) {
-        dst.copy_from_slice(&buf);
+    // check_frame guarantees the slice exists; fail explicit, never skip.
+    match out.get_mut(..n) {
+        Some(dst) => dst.copy_from_slice(&buf),
+        None => return Err(CodecError::BufferTooSmall { needed: n, have: out.len() }),
     }
     Ok(n)
 }
@@ -163,6 +174,30 @@ mod tests {
         assert_eq!(encode_assign_sor_into(&a, &mut out), Ok(80));
         assert_eq!(&out[4..8], &0x800u32.to_le_bytes());
         assert_eq!(encode_assign_sor_into(&a, &mut out[..79]), Err(CodecError::BufferTooSmall { needed: 80, have: 79 }));
+    }
+
+    #[test]
+    fn exact_fit_buffers_accepted_and_one_short_refused() {
+        // Exact-size buffers must succeed (kills `<=` off-by-one in
+        // check_frame); one byte short must fail closed.
+        let dp = DpCtrl { subdevice: 0, display_id: 0x800, cmd: 1, data: 2, err: 3, retry_ms: 4, eight_lane_dpcd_base: 5 };
+        assert_eq!(encode_dp_ctrl_into(&dp, &mut [0u8; 28]), Ok(28));
+        assert!(encode_dp_ctrl_into(&dp, &mut [0u8; 27]).is_err());
+        let a = DfpAssignSorParams::new(0x800);
+        assert_eq!(encode_assign_sor_into(&a, &mut [0u8; 80]), Ok(80));
+        assert!(encode_assign_sor_into(&a, &mut [0u8; 79]).is_err());
+        let cs = DpConfigStreamParams::sst_default(0, 0, false);
+        assert_eq!(encode_dp_config_stream_into(&cs, &mut [0u8; 84]), Ok(84));
+        assert!(encode_dp_config_stream_into(&cs, &mut [0u8; 83]).is_err());
+        let lc = DpGetLinkConfig { subdevice: 0, display_id: 0x800, lane_count: 4, link_bw: 0x1e, dp2_link_bw: 0, fec_enabled: false };
+        assert_eq!(encode_get_link_config_into(&lc, &mut [0u8; 24]), Ok(24));
+        assert!(encode_get_link_config_into(&lc, &mut [0u8; 23]).is_err());
+        let n = DpNotifyLtParams { subdevice: 0, display_id: 0x800, lt_in_progress: true };
+        assert_eq!(encode_notify_lt_into(&n, &mut [0u8; 12]), Ok(12));
+        assert!(encode_notify_lt_into(&n, &mut [0u8; 11]).is_err());
+        let f = ConfigureFecParams { subdevice: 0, display_id: 0x800, enable: true };
+        assert_eq!(encode_configure_fec_into(&f, &mut [0u8; 12]), Ok(12));
+        assert!(encode_configure_fec_into(&f, &mut [0u8; 11]).is_err());
     }
 
     #[test]
