@@ -3289,12 +3289,13 @@ impl GspRuntimeSession {
         let Some(planner) = self.s2_planner.as_mut() else {
             return 2;
         };
-        let mut taken: [Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8] =
-            [None; 8];
-        if !Self::ampere_s2_apply_caller_reserves(planner, request, &mut taken) {
-            Self::ampere_s2_release_taken(planner, &taken);
-            return 2;
-        }
+        let caller_set = match nv_win_core::gpu::vram_vaspace_model::apply_reserve_set(
+            planner,
+            &request.caller_reserves[..request.caller_reserve_count],
+        ) {
+            Ok(set) => set,
+            Err(_) => return 2,
+        };
         let kind = if planner
             .segment_size(nv_win_core::gpu::vram_vaspace_model::PhysicalSegmentKind::VramInvisible)
             > 0
@@ -3310,20 +3311,20 @@ impl GspRuntimeSession {
             true,
             false,
         ) else {
-            Self::ampere_s2_release_taken(planner, &taken);
+            let _ = nv_win_core::gpu::vram_vaspace_model::release_reserve_set(planner, &caller_set);
             return 2;
         };
         let Ok(alloc) =
             nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc::bind(arch, &handle, geometry)
         else {
             let _ = planner.free(handle);
-            Self::ampere_s2_release_taken(planner, &taken);
+            let _ = nv_win_core::gpu::vram_vaspace_model::release_reserve_set(planner, &caller_set);
             return 2;
         };
         self.s2_slots[request.slot] = Some(S2SlotState {
             handle,
             alloc,
-            caller_reservations: taken,
+            caller_set,
         });
         0
     }
@@ -3387,131 +3388,15 @@ impl GspRuntimeSession {
         let Ok(mut planner) = PhysicalMemory::new(0, fb, bar1, 0, 0) else {
             return false;
         };
-        let boundary = bar1.min(fb);
-        let mut taken: [Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8] =
-            [None; 8];
-        let mut taken_count = 0usize;
-        let ok = Self::ampere_s2_reserve_split(
-            &mut planner,
-            ReserveKind::InstVram,
-            S2_INST_VRAM_BASE,
-            S2_INST_VRAM_SIZE,
-            boundary,
-            &mut taken,
-            &mut taken_count,
-        ) && Self::ampere_s2_reserve_split(
-            &mut planner,
-            ReserveKind::Vga,
-            fb - vga_size,
-            vga_size,
-            boundary,
-            &mut taken,
-            &mut taken_count,
-        );
-        if !ok {
-            for handle in taken.iter().flatten() {
-                let _ = planner.release_reservation(*handle);
-            }
+        let cited: [nv_win_core::gpu::vram_vaspace_model::ReserveSpec; 2] = [
+            (ReserveKind::InstVram, S2_INST_VRAM_BASE, S2_INST_VRAM_SIZE),
+            (ReserveKind::Vga, fb - vga_size, vga_size),
+        ];
+        if nv_win_core::gpu::vram_vaspace_model::apply_reserve_set(&mut planner, &cited).is_err() {
             return false;
         }
         self.s2_planner = Some(planner);
         true
-    }
-
-    /// Reserve `[base, base+size)`, splitting at the visible/
-    /// invisible segment boundary when the range straddles it
-    /// (`reserve` requires full containment in one segment;
-    /// never shrink the window). Every reservation handle is
-    /// kept in `taken` so the caller's failure path releases
-    /// each one (the planner is then discarded, never stored
-    /// with partial reserves).
-    fn ampere_s2_reserve_split(
-        planner: &mut nv_win_core::gpu::vram_vaspace_model::PhysicalMemory,
-        kind: nv_win_core::gpu::vram_vaspace_model::ReserveKind,
-        base: u64,
-        size: u64,
-        split_at: u64,
-        taken: &mut [Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8],
-        taken_count: &mut usize,
-    ) -> bool {
-        fn push(
-            taken: &mut [Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8],
-            taken_count: &mut usize,
-            handle: nv_win_core::gpu::vram_vaspace_model::ReservationHandle,
-        ) -> bool {
-            if *taken_count >= taken.len() {
-                return false;
-            }
-            taken[*taken_count] = Some(handle);
-            *taken_count += 1;
-            true
-        }
-        if let Ok(handle) = planner.reserve(kind, base, size) {
-            return push(taken, taken_count, handle);
-        }
-        let Some(end) = base.checked_add(size) else {
-            return false;
-        };
-        if split_at <= base || split_at >= end {
-            return false;
-        }
-        let Ok(first) = planner.reserve(kind, base, split_at - base) else {
-            return false;
-        };
-        if !push(taken, taken_count, first) {
-            return false;
-        }
-        match planner.reserve(kind, split_at, end - split_at) {
-            Ok(second) => push(taken, taken_count, second),
-            Err(_) => false,
-        }
-    }
-
-    /// Apply the caller's reserve list (P1) into `taken`
-    /// (handles kept in the slot for undo release). Entries are
-    /// boundary-split like the cited reserves; zero-size or
-    /// failed entries refuse (caller then releases `taken`).
-    fn ampere_s2_apply_caller_reserves(
-        planner: &mut nv_win_core::gpu::vram_vaspace_model::PhysicalMemory,
-        request: &S2RegisterRequest,
-        taken: &mut [Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8],
-    ) -> bool {
-        let split_at = planner
-            .segment(nv_win_core::gpu::vram_vaspace_model::PhysicalSegmentKind::VramVisible)
-            .map(|s| s.base() + s.size())
-            .unwrap_or(0);
-        let mut taken_count = 0usize;
-        let mut i = 0usize;
-        while i < request.caller_reserve_count {
-            let (kind, base, size) = request.caller_reserves[i];
-            if size == 0 {
-                return false;
-            }
-            if !Self::ampere_s2_reserve_split(
-                planner,
-                kind,
-                base,
-                size,
-                split_at,
-                taken,
-                &mut taken_count,
-            ) {
-                return false;
-            }
-            i += 1;
-        }
-        true
-    }
-
-    /// Release every taken caller reservation (best-effort per
-    /// handle; the caller decides the failure accounting).
-    fn ampere_s2_release_taken(
-        planner: &mut nv_win_core::gpu::vram_vaspace_model::PhysicalMemory,
-        taken: &[Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8],
-    ) {
-        for handle in taken.iter().flatten() {
-            let _ = planner.release_reservation(*handle);
-        }
     }
 
     /// Step-1 undo (ladder): free the slot's tile after any
@@ -3528,9 +3413,11 @@ impl GspRuntimeSession {
                 // slot free actually succeeded.
                 let mut ok = true;
                 if let Some(planner) = self.s2_planner.as_mut() {
-                    for handle in taken.caller_reservations.iter().flatten() {
-                        ok &= planner.release_reservation(*handle).is_ok();
-                    }
+                    ok &= nv_win_core::gpu::vram_vaspace_model::release_reserve_set(
+                        planner,
+                        &taken.caller_set,
+                    )
+                    .is_ok();
                     ok &= planner.free(taken.handle).is_ok();
                 } else {
                     ok = false;
