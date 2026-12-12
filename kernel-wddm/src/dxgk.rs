@@ -2979,10 +2979,19 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
         // NOT an error return in the default deny-by-default state;
         // refusal activates only inside the ready predicate, where
         // completion is possible and docs allow per-call NTSTATUS.
+        // (G5-7 F-b ruling: no documented "not ready" status exists
+        // for this DDI — latch-only SUCCESS is the defensible interim,
+        // explicitly a known hang, never a live-run configuration.
+        // Durable invariant: program_flip_ready (C4) is part of the
+        // predicate, so seating S1b alone can never enable queuing
+        // flips the hardware cannot be programmed to complete.)
         // Inside the predicate: exact registered-buffer hit required
         // (format pinned B8G8R8A8 by the C3 contract until desc
         // decode); lookup miss/model reject -> INVALID_PARAMETER,
-        // busy/queue-full (code 4) -> INSUFFICIENT_RESOURCES.
+        // busy/queue-full (code 4) -> INSUFFICIENT_RESOURCES: the
+        // retryable resource-exhausted status — a busy buffer means
+        // its one token slot is unavailable this frame, not that the
+        // request was malformed (F-e semantics, kept deliberately).
         // B6: O(1)-bounded (lookup <= num_buffers scan, queue
         // insert), no allocation. B7: single-context submit drops
         // broadcast Context[65] association (recorded limitation).
@@ -3000,6 +3009,7 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             && crate::vblank_chain::head_running(&ctx.vblank_chain, 0)
             && crate::vblank_chain::completion_ready(&ctx.vblank_chain)
             && crate::vblank_chain::registration_ready(&ctx.vblank_chain)
+            && crate::vblank_chain::program_flip_ready(&ctx.vblank_chain)
         {
             match crate::vblank_chain::registered_buffer_at(&ctx.vblank_chain, arg.primary_address)
             {
@@ -3272,7 +3282,18 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
     miniport_device_context: Pvoid,
     args: Pvoid,
 ) -> NtStatusRaw {
-    klog::record(b"CommitVP", 0, 0, 0, 0);
+    // CommitVP `a` carries the cumulative arm-seat failure count
+    // (F-d evidence path on this existing site: 0 in failure-free
+    // runs; lags one commit because the count updates in the arm
+    // seat below, after this record).
+    let arm_failures = if miniport_device_context.is_null() {
+        0
+    } else {
+        // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked above)
+        let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
+        crate::vblank_chain::arm_failures(&ctx.vblank_chain)
+    };
+    klog::record(b"CommitVP", arm_failures, 0, 0, 0);
     // SAFETY: per the kmdod vidpn contract; miniport context and args are the dxgkrnl DDI arguments validated at handler entry
     let st = unsafe { kmdod::vidpn::commit_vidpn(miniport_device_context, args) };
     // G6 arm seat (C1 VARIANT, read-only): arm head 0 only when gate

@@ -776,6 +776,27 @@ fn stageb_c1_arm_seat_pinned() {
         "arm failures must be counted (F-d)"
     );
     assert!(
+        body.contains("klog::record(b\"CommitVP\", arm_failures"),
+        "arm_failures must be observable on the existing CommitVP record (F-d)"
+    );
+    // Control-flow dominance (G5-7 (6)): Allow + affected terms must
+    // sit INSIDE the arm `if` header, not as loose statements.
+    let cond_end = body[consult_at..]
+        .find("{\n")
+        .expect("arm if-header close missing")
+        + consult_at;
+    let cond = &body[consult_at..cond_end];
+    for needle in [
+        "GateDecision::Allow",
+        "affected_vid_pn_source_id == 0",
+        "affected_vid_pn_source_id == u32::MAX",
+    ] {
+        assert!(
+            cond.contains(needle),
+            "arm predicate term {needle} must be inside the if condition"
+        );
+    }
+    assert!(
         !body.contains("note_flip("),
         "C1 arm seat must not submit flips (that is C2/S3)"
     );
@@ -817,6 +838,9 @@ fn stageb_c2_submit_seat_pinned() {
     let regready_at = body
         .find("registration_ready(&ctx.vblank_chain)")
         .expect("predicate must include registration-ready (F-b)");
+    let program_at = body
+        .find("program_flip_ready(&ctx.vblank_chain)")
+        .expect("predicate must include program-flip-ready C4 guard (F-b)");
     let lookup_at = body
         .find("registered_buffer_at(")
         .expect("submit seat must do exact registration lookup");
@@ -829,11 +853,33 @@ fn stageb_c2_submit_seat_pinned() {
             && armed_at < running_at
             && running_at < completion_at
             && completion_at < regready_at
-            && regready_at < lookup_at
+            && regready_at < program_at
+            && program_at < lookup_at
             && lookup_at < flip_at
             && flip_at < latch_at,
-        "submit order must be consult ({consult_at}) -> Allow ({allow_at}) -> armed ({armed_at}) -> running ({running_at}) -> completion ({completion_at}) -> regready ({regready_at}) -> lookup ({lookup_at}) -> note_flip ({flip_at}) -> latch ({latch_at})"
+        "submit order must be consult ({consult_at}) -> Allow ({allow_at}) -> armed ({armed_at}) -> running ({running_at}) -> completion ({completion_at}) -> regready ({regready_at}) -> programready ({program_at}) -> lookup ({lookup_at}) -> note_flip ({flip_at}) -> latch ({latch_at})"
     );
+    // Control-flow dominance (G5-7 (6)): every conjunct must sit
+    // INSIDE the `if` header slice — a mutant keeping the calls as
+    // statements behind `if true` must fail here.
+    let cond_end = body[consult_at..]
+        .find("{\n")
+        .expect("submit if-header close missing")
+        + consult_at;
+    let cond = &body[consult_at..cond_end];
+    for needle in [
+        "GateDecision::Allow",
+        "head_armed(",
+        "head_running(",
+        "completion_ready(",
+        "registration_ready(",
+        "program_flip_ready(",
+    ] {
+        assert!(
+            cond.contains(needle),
+            "submit predicate conjunct {needle} must be inside the if condition"
+        );
+    }
     assert!(
         body.contains("ret.raw()") && !body.contains("st.raw()"),
         "handler must return the submit-seat status (ret), not st (F-b)"
@@ -868,6 +914,7 @@ fn stageb_c2_submit_seat_pinned() {
         "pub fn head_running(",
         "pub fn completion_ready(",
         "pub fn registration_ready(",
+        "pub fn program_flip_ready(",
     ] {
         assert!(VBLANK_RS.contains(seat), "{seat} predicate seat missing");
     }

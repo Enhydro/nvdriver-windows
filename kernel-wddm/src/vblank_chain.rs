@@ -185,6 +185,13 @@ pub struct VblankChainState {
     /// submit before registration exists. Starts false; the C3 seat
     /// is the only writer (via `note_registration_ready`).
     registration_ready: bool,
+    /// C4 ProgramFlip-ready flag (audit F-b durable invariant): true
+    /// only after the C4 seat exists and can program EVO flips.
+    /// `completion_ready` (notifier proof) alone is NOT completion
+    /// capability — with S1b seated but C4 absent, the submit seat
+    /// must still not queue. Starts false; the C4 seat is the only
+    /// writer (via `note_program_flip_ready`).
+    program_flip_ready: bool,
     /// Head armed before the last TDR reset (A6): the re-arm source for
     /// `restart_after_tdr`. `None` when no head was armed or after stop.
     tdr_head: Option<u8>,
@@ -288,6 +295,7 @@ impl VblankChainState {
             );
             core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_valid), false);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).registration_ready), false);
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).program_flip_ready), false);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).tdr_head), None);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_freq), qpc_freq);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_base), qpc_now_counts());
@@ -1167,6 +1175,23 @@ pub fn registration_ready(state: &VblankChainState) -> bool {
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
 pub fn note_registration_ready(state: &mut VblankChainState, ready: bool) {
     state.registration_ready = ready;
+}
+
+/// Whether the C4 ProgramFlip seat is live (submit-seat predicate,
+/// audit F-b): without it a queued flip can never be programmed or
+/// completed, however valid the notifier proof is.
+///
+/// IRQL: any (pure read under the caller's lock).
+pub fn program_flip_ready(state: &VblankChainState) -> bool {
+    state.program_flip_ready
+}
+
+/// C4 seat: publish ProgramFlip readiness (the only writer of the
+/// flag). Called once when the ProgramFlip consumption seat lands.
+///
+/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
+pub fn note_program_flip_ready(state: &mut VblankChainState, ready: bool) {
+    state.program_flip_ready = ready;
 }
 
 /// Count one arm-seat failure (audit F-d). Sticky; read by the
