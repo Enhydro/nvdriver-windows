@@ -466,3 +466,139 @@ fn unwind_partial_indices_exact_reverse_and_idempotent() {
         "second drain empty"
     );
 }
+
+#[test]
+fn multi_slot_undo_b_leaves_a_and_shared_intermediates_intact() {
+    // Shared-intermediate semantics (P2 follow-up): A and B share
+    // the root PDE3 page and the PDE2/PDE1 table pages (VAs 2 MiB
+    // apart share bits 47:29); only PDE0/PTE tables and leaf words
+    // are per-slot. Undo of B must zero ONLY B's leaf PTE words
+    // (core `clear_gmmu_map`): shared intermediates stay
+    // byte-identical, A still walk-verifies, B's leaves read
+    // invalid. No refcounting: intermediates are never zeroed on
+    // undo, and the arena is session-lifetime (no reclamation).
+    let alloc_a = fixture_alloc(ScanoutArch::Ampere);
+    let handle_b = AllocationHandle {
+        id: 8,
+        kind: PhysicalSegmentKind::VramInvisible,
+        base: FB_BASE + TILE_SIZE,
+        size: TILE_SIZE,
+        pinned: true,
+        evictable: false,
+    };
+    let geometry = ScanoutGeometry {
+        width: 64,
+        height: 64,
+        bytes_per_pixel: 4,
+        pitch_bytes: 256,
+        layout: ScanoutLayout::Pitch,
+    };
+    let alloc_b = ScanoutAlloc::bind(ScanoutArch::Ampere, &handle_b, geometry).expect("fixture B");
+    let plan_a = plan_gmmu_map(&alloc_a, ScanoutArch::Ampere, FB_BASE, VA).unwrap();
+    let plan_b = plan_gmmu_map(
+        &alloc_b,
+        ScanoutArch::Ampere,
+        FB_BASE + TILE_SIZE,
+        VA + 0x20_0000,
+    )
+    .unwrap();
+
+    for bound_b in [false, true] {
+        let mut arena = [0u64; 8192];
+        let mut writes_a = [V2Write {
+            offset: 0,
+            value: 0,
+        }; 512];
+        let mut writes_b = [V2Write {
+            offset: 0,
+            value: 0,
+        }; 512];
+        let (na, nb) = {
+            let mut builder = crate::gpu::gmmu_ga10x::PageTableBuilder::new(
+                &mut arena,
+                0x8000_0000,
+                crate::gpu::gmmu_ga10x::PdeAperture::SystemCoherent,
+            )
+            .unwrap();
+            let attr =
+                crate::gpu::gmmu_ga10x::MapAttr::default_vram(crate::gpu::gmmu_ga10x::PageSize::K4);
+            let na = builder
+                .map_range(plan_a.va, plan_a.pa, plan_a.size_bytes, attr, &mut writes_a)
+                .unwrap();
+            let nb = builder
+                .map_range(plan_b.va, plan_b.pa, plan_b.size_bytes, attr, &mut writes_b)
+                .unwrap();
+            (na, nb)
+        };
+        apply_writes(
+            &mut arena,
+            0x8000_0000,
+            false,
+            writes_a.iter().take(na).map(|w| (w.offset, w.value)),
+        )
+        .unwrap();
+        apply_writes(
+            &mut arena,
+            0x8000_0000,
+            false,
+            writes_b.iter().take(nb).map(|w| (w.offset, w.value)),
+        )
+        .unwrap();
+        verify_gmmu_map(&arena, 0x8000_0000, &plan_a).expect("A verifies pre-undo");
+        verify_gmmu_map(&arena, 0x8000_0000, &plan_b).expect("B verifies pre-undo");
+        let snapshot = arena;
+
+        // B leaf word indices (pre-clear) for the byte-identical diff.
+        let mut b_leaves = [0usize; 8];
+        for (i, va) in (0..plan_b.pages)
+            .map(|i| plan_b.va + i * PAGE_BYTES)
+            .enumerate()
+        {
+            let (word, _) = walk_v2_leaf(&snapshot, 0x8000_0000, va).unwrap();
+            let slot = b_leaves.get_mut(i).unwrap();
+            *slot = word;
+        }
+
+        // Slot B fails: at index 2 (mapped only) or index 3 (bound).
+        // Drain B's unwind in exact reverse, executing UnmapGmmu
+        // via the plan-scoped core clear (the glue's required op).
+        let mut steps_b = S2SlotSteps::new();
+        steps_b.mark_mapped(plan_b).unwrap();
+        steps_b.mark_verified().unwrap();
+        if bound_b {
+            let mut io = MockIo::refusing_install();
+            step3_ctxdma_bind(&mut io, &mut steps_b, &alloc_b).expect("B bind");
+        }
+        let mut actions = [None, None, None, None];
+        for action in actions.iter_mut() {
+            *action = steps_b.unwind_next();
+            if let Some(UnwindAction::UnmapGmmu(plan)) = *action {
+                assert_eq!(plan, plan_b);
+                assert_eq!(
+                    clear_gmmu_map(&mut arena, 0x8000_0000, &plan).unwrap(),
+                    plan_b.pages,
+                    "every B leaf cleared"
+                );
+            }
+        }
+        if bound_b {
+            assert_eq!(
+                actions.first(),
+                Some(&Some(UnwindAction::FreeCtxdma(0xBEEF_0001)))
+            );
+        }
+        assert_eq!(actions.get(3), Some(&None));
+
+        // A intact: walk-verifies, and every arena word outside
+        // B's leaf set is byte-identical to the pre-undo snapshot
+        // (shared intermediates included). B leaves are zero.
+        verify_gmmu_map(&arena, 0x8000_0000, &plan_a).expect("A verifies post-undo");
+        for (i, (now, before)) in arena.iter().zip(snapshot.iter()).enumerate() {
+            if b_leaves.iter().take(plan_b.pages as usize).any(|&w| w == i) {
+                assert_eq!(*now, 0, "B leaf word {i} zeroed");
+            } else {
+                assert_eq!(now, before, "word {i} outside B leaves must be identical");
+            }
+        }
+    }
+}
