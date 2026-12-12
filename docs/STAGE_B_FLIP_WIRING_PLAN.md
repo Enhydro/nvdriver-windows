@@ -854,3 +854,116 @@ same-day fold of small kernel commits:
   beyond OK/NotPublished (PutUncertain/HoldForQuiescence)
   retain PendingAck — program_and_ack_head gains a Hold
   branch before consuming G5-2 receipt classifications.
+
+### S2 steps 2-3 design note (KMD-2, wt/kmd2-s2-steps23) `[A]`
+### interface-check draft — no kernel code until lead OK
+
+**Boundary (per lead contract).** Steps 2-3 are the slow executor
+steps: PASSIVE_LEVEL only, NOT under `state_lock` (brief-lock
+treatment, s10.1/s11.5; the s8 "under state_lock" wording is the
+recorded temporary divergence at s767). Publish to the seat is
+NOT steps 2-3: step 4 consumes the slot alloc, and the flip push
+(<=DISPATCH under `state_lock`) is the publish seat. Steps 2-3
+only map/bind and store per-slot state; failure returns typed
+code 2 and the executor's existing undo call unwinds. Step 1,
+reserve-set glue (G5-5/KMD lead), and push/ack seats (G5-2) are
+not touched.
+
+**Core (pure, host-tested; new module, no kernel edits).**
+`scanout_register_model` in nv-win-core, composing landed core
+only: `plan_registration_backing` (step-4 contract reused as the
+step-2 pre-validation), `validate_scanout_layout`, GA10x v2
+`PageTableBuilder` (Ampere) / v3 `V3PageTableBuilder`
+(Blackwell), `evo_ctxdma_model` encoders. Session-detected
+arch dispatch (Ampere->v2, Blackwell1/2->v3, else refuse);
+never hardcoded. Functions: (a) `plan_gmmu_map(arch, alloc,
+phys_base, backing_va)` — all checks (VA 4 KiB align, 1024-B
+offset <2^40, phys inside alloc, page count, arena size bound)
+BEFORE any arena word is written; (b) `apply_gmmu_map(arena,
+arena_pa, aperture, plan)` + `verify_gmmu_map` (decode
+first/last PTE == expected PA) + `plan_gmmu_unmap` (zero the
+range; arena must read back zero); (c) `plan_ctxdma_bind(
+h_memory, channel, limit)` — surface flags via
+`ctxdma_flags_surface`, both handles nonzero, limit ==
+inclusive surface end; alloc-params and bind-params encoded
+via the landed encoders; (d) `S2StepState` + `unwind_order` —
+a failure-at-step-k unwind list in exact reverse (free ctxdma
+bare -> unmap -> step-1 undo), property-tested. Kernel supplies
+only secrets it owns: arena DMA buffer + base PA, RM memory
+handle, window channel handle.
+
+**Kernel glue (new file only; existing-file edits gated).**
+Step bodies as a new inherent-impl file
+`gsp_session/ampere_s2_steps.rs` calling the core plans plus
+existing session seams (`ampere_rm_alloc_r570`,
+`ampere_rm_ctrl_r570`); the two deny stubs in `ampere.rs`
+become one-line delegates (ampere.rs edit — lead OK needed).
+Slot state grows in `gsp_session.rs` S2SlotState (`mapped:
+Option<{va,pa,size,arch}>`, `ctxdma: Option<u32>` — lead OK).
+Undo: prefer keeping the 4 executor undo sites and growing
+`ampere_s2_step1_undo` internally to unwind ctxdma->unmap->
+free in that order (rename only with pin update). Teardown:
+stop/release path clears bindings before planner drop
+(mirrors s8.3 reverse; surprise removal bookkeeping-only).
+
+**Pin redesign (coordinated, test-first).** The whole-skeleton
+denylist cannot survive real steps. Proposal: replace the
+stub assertion + whole-slice denylist with per-function
+normalized pins — executor/step1/step4/step5 keep every current
+needle (incl. exactly 4 undo sites); step2 body must contain
+core plan call BEFORE arena write, arch from
+`ampere_s2_scanout_arch()` (no hardcoded builder), no BAR
+`.write32(`/`ptr::write` (arena writes are plain slice stores
+into the DMA buffer, radix3 precedent); step3 body must
+contain `NV01_CONTEXT_DMA` alloc + `0x20102` bind via the
+landed encoders, no `register_buffer`/`note_buffer_resident`/
+`note_notifier_binding` anywhere in the slice (unchanged).
+KNOWN LIMIT: normalized-source pins are `[A]` text evidence,
+not behavior (E0152); core behavior is `[V]` host tests.
+
+**Interface checks for KMD lead (blocking before glue).** Q1:
+step signatures `(&mut self,&request)` carry no
+`&mut MappedBar0`, but RM alloc/ctrl helpers require it —
+propose executor+steps gain `bar0` (pin needles change in the
+same coordinated commit) or a session-stored alternative.
+Q2: GMMU root ownership — who installs the arena root into
+the GPU VA space on GSP-RM (no open RM map control identified;
+inventing one is refused)? Until answered, step 2 builds +
+verifies the arena and refuses at root install (fail-closed,
+code 2, unwind). Q3: `h_memory` source — step 1 allocates via
+the KMD planner, not an RM memory object; which RM handle
+backs the NV01_CONTEXT_DMA alloc (mirrored RM alloc of the
+tile, or is offset/limit against FB PA with a session memory
+handle)? Q4: window channel handle source in session for the
+bind target. Q5: confirm undo-grow (keep 4 sites) vs new
+unwind sites. Q6 (scope cut, confirm): s11.4 pre-mapped 4 KiB
+notifier record page at step 3 is S1b/C4-seat work, excluded
+here; steps 2-3 store PA/VA/size/handle only.
+
+**Tests.** Core host tests: both-arch happy map (decode
+verify), every refuse-before-write case (arena byte-identical
+after refusal), ctxdma zero-handle refuses, failure-at-every-
+step unwind property (reverse order, no leak: arena zeroed,
+handles cleared). Three named mutants run RED then restored:
+swap unwind order; drop VA-align check; accept zero channel.
+Evidence: core `[V]`, pins `[A]`; no `[VM]`/`[H]` claimed.
+
+**Rulings (KMD lead + Orch A, 2026-12-12) — design note
+accepted on this basis.** (1) No raw `MappedBar0` in step
+signatures: KMD-2 defines a narrow capability (trait in core,
+host-mockable; integrator builds the kernel impl wrapping
+BAR0 + session RM helpers). Executor signature change and its
+pin needles are the lead's integration diff, coordinated
+before anything applies to `ampere.rs`. (2) Root install keeps
+the fail-closed deny: step 2 builds + verifies the arena, then
+the capability's install refuses (typed code retained) until
+an identified RM/G5-3 map control exists — no invented control
+IDs; an OGKM/nouveau ownership write-up accompanies the core
+module. (3) `h_memory` is DERIVED from the step-1 slot tile
+range `[alloc.base, +size)` via the session RM layer, never
+from caller-echo `request.phys_base`; if the RM alloc is
+unavailable at this stage, step 3 refuses fail-closed (stub
+behavior retained) and the resulting handle is stored in slot
+state at integration. §11.4 pre-mapped notifier record page
+stays excluded (S1b/C4 seat). No kernel-wddm edits before the
+lead's explicit OK on the integration diff.
