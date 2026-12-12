@@ -1275,7 +1275,8 @@ fn stageb_pik2_feed_pinned() {
     );
     assert!(
         VBLANK_RS.contains("pop_with_binding()")
-            && VBLANK_RS.contains("binding_is_current(epoch, state.chain.notifier_binding_epoch())"),
+            && VBLANK_RS
+                .contains("binding_is_current(epoch, state.chain.notifier_binding_epoch())"),
         "drain pop must be epoch-aware with currency check"
     );
 }
@@ -1335,8 +1336,7 @@ fn kernel_cp_adoption_present() {
         "kernel adoption must call submit_with_head"
     );
     assert!(
-        VBLANK_RS.contains("note_program_accepted")
-            && VBLANK_RS.contains("note_program_refused"),
+        VBLANK_RS.contains("note_program_accepted") && VBLANK_RS.contains("note_program_refused"),
         "kernel adoption must call ack/refusal"
     );
     assert!(
