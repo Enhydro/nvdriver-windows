@@ -1565,6 +1565,18 @@ fn stageb_s2_skeleton_pinned() {
         occ_at < val_at && val_at < seam_at,
         "step-1 order must be occupied ({occ_at}) -> validate ({val_at}) -> usable seam ({seam_at})"
     );
+    // Typed-refuse terminal (Hardening joint-mutant gap): the
+    // usable-window gate must refuse, and the fallthrough must
+    // still refuse — a joint Some((0,0)) + fallthrough-0 mutant
+    // must fail here even though production double-refuses today.
+    assert!(
+        s1body.contains("ampere_s2_usable_window().is_none()"),
+        "step-1 must refuse when no usable window can be derived"
+    );
+    assert!(
+        s1body.trim_end().ends_with("        2"),
+        "step-1 must terminate in the typed refuse (2) until the reserve API lands"
+    );
     assert!(
         AMPERE_RS.contains("pub geometry: Option<"),
         "request must carry optional geometry for step-1"
