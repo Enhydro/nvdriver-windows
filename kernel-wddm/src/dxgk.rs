@@ -283,9 +283,29 @@ pub struct WddmAdapterContext {
     /// Present/flip/vsync/interrupt/power model gate (P-Spark-12 consult
     /// layer; executes no hardware itself).
     pub present_gate: kmdod::present_gate::PresentGate,
+    /// Hardware-vblank notify chain (G6-11): sole `VblankNotifyChain`
+    /// owner (M2); fed only by proven retraces (M1). Inert until the
+    /// gate-6 seats arm it under the hw permit.
+    pub vblank_chain: crate::vblank_chain::VblankChainState,
     /// UMD-private submission-envelope validator state (P-GLM-13;
     /// adapter-scoped in this wiring, see docs/UMD_KMD_SUBMIT_ABI.md).
     pub submit_validator: nv_win_core::gpu::umd_submit_valid::SubmitValidator,
+}
+
+/// Firmware-raster flip timing for chain construction (head 0, 1080p60
+/// totals from `present_gate` FW consts; pixel clock derived as
+/// 2200*1125*60/1000 = 148500 kHz). Replaced by the EDID timing at
+/// modeset flush (`flush_for_mode_change`); scanline estimation only —
+/// completion proof never depends on this value.
+const fn fw_flip_timing() -> nv_win_core::gpu::display::flip_chain_model::FlipTiming {
+    nv_win_core::gpu::display::flip_chain_model::FlipTiming {
+        active_width: 1920,
+        active_height: kmdod::present_gate::FW_VACTIVE,
+        htotal: kmdod::present_gate::FW_HTOTAL,
+        vtotal: kmdod::present_gate::FW_VTOTAL,
+        vactive: kmdod::present_gate::FW_VACTIVE,
+        pixel_clock_khz: 148_500,
+    }
 }
 
 /// NonPagedPool wrapper handed back to `dxgkrnl` as `hDevice` from `DxgkDdiCreateDevice`.
@@ -1757,6 +1777,7 @@ unsafe extern "system" fn dxgk_ddi_add_device(
         c.wddm_state.init_zeroed();
         c.display.init_zeroed();
         c.present_gate = kmdod::present_gate::PresentGate::new();
+        c.vblank_chain = crate::vblank_chain::VblankChainState::new(0, 4, fw_flip_timing());
         c.submit_validator =
             nv_win_core::gpu::umd_submit_valid::SubmitValidator::with_reference_caps();
         *miniport_device_context = raw;
@@ -2222,6 +2243,14 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
         ctx.present_gate.note_stop()
     };
     klog::record(b"StopPlan", stop_from, stop_len, stop_gpu, 0);
+    // Vblank drain seat (Stop): retire staged flips as cancellations and
+    // disarm before the poller join; EN clear only under the gate-6 permit
+    // (deny-by-default today). Drain failure never changes NTSTATUS.
+    let vb_permit = ctx
+        .present_gate
+        .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
+        == nv_win_core::hw_gate::GateDecision::Allow;
+    crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, vb_permit);
     // SAFETY: ctx is the null-checked live adapter context; the callee's # Safety contract (bounded join, no free on timeout) is upheld by the caller-side skip logic below
     let poller_stopped = unsafe { stop_hw_completion_poller(ctx) };
     stop_budget.set_poller_stopped(poller_stopped);
@@ -2900,6 +2929,14 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             arg.primary_segment,
             arg.primary_address,
         );
+        // Hardware-vblank latch seat (G6, pure consult under the same lock;
+        // programs nothing — the proven drain compares against this).
+        let _ = crate::vblank_chain::note_source_address(
+            &mut ctx.vblank_chain,
+            arg.vid_pn_source_id,
+            arg.primary_segment,
+            arg.primary_address,
+        );
         let key = u64::from(arg.vid_pn_source_id)
             | ((arg.primary_segment as u64) << 16)
             | ((arg.primary_address != 0) as u64) << 40;
@@ -3187,7 +3224,7 @@ unsafe extern "system" fn dxgk_ddi_get_scan_line(
     let (sl, vb, eq, changed) = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        let (sl, vb) = ctx.present_gate.scanline();
+        let (sl, vb) = crate::vblank_chain::scanline_at_now(&mut ctx.vblank_chain);
         let legacy_eq = match ctx.display.get_scanline(arg.vid_pn_target_id) {
             Ok((l, b)) => l == sl && b == vb,
             Err(_) => false,
@@ -3243,7 +3280,21 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt2(
     let (mapped, en, allowed) = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        ctx.present_gate.note_control(arg.interrupt_type, enable, 0)
+        let r = ctx.present_gate.note_control(arg.interrupt_type, enable, 0);
+        // Vblank arm seat (G6): EN write only under the gate-6 permit
+        // (deny-by-default today: intent recorded, nothing programmed).
+        let permit = ctx
+            .present_gate
+            .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
+            == nv_win_core::hw_gate::GateDecision::Allow;
+        let _ = crate::vblank_chain::control_vblank(
+            &mut ctx.vblank_chain,
+            &mut ctx.bar0_map,
+            arg.interrupt_type,
+            enable,
+            permit,
+        );
+        r
     };
     if mapped != 0 {
         klog::record(b"VsCtlMd", u64::from(arg.interrupt_type), en, allowed, 0);
@@ -3282,8 +3333,22 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt3(
     let (mapped, en, allowed) = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard2 = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        ctx.present_gate
-            .note_control(arg.interrupt_type, enable, arg.vid_pn_source_id)
+        let r = ctx
+            .present_gate
+            .note_control(arg.interrupt_type, enable, arg.vid_pn_source_id);
+        // Vblank arm seat (G6, per-source): same single predicate as CI2.
+        let permit = ctx
+            .present_gate
+            .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
+            == nv_win_core::hw_gate::GateDecision::Allow;
+        let _ = crate::vblank_chain::control_vblank(
+            &mut ctx.vblank_chain,
+            &mut ctx.bar0_map,
+            arg.interrupt_type,
+            enable,
+            permit,
+        );
+        r
     };
     if mapped != 0 {
         klog::record(
@@ -3326,6 +3391,17 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
         ctx.present_gate.note_power(device_power_state)
     } {
         klog::record(b"PwrPlan", from, to, plan_len, gpu_steps);
+    }
+    // Vblank power seats (G6): D3 (PowerDeviceD3=4) drains as Stop; D0 (1)
+    // installs a fresh chain. Drain never blocks the transition.
+    if device_power_state == 4 {
+        let vb_permit = ctx
+            .present_gate
+            .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
+            == nv_win_core::hw_gate::GateDecision::Allow;
+        crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, vb_permit);
+    } else if device_power_state == 1 {
+        ctx.vblank_chain = crate::vblank_chain::VblankChainState::new(0, 4, fw_flip_timing());
     }
     NtStatus::from_nv_status(ctx.wddm_state.set_power_state(device_power_state)).raw()
 }
@@ -6757,6 +6833,13 @@ unsafe extern "system" fn dxgk_ddi_reset_from_timeout(
     // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     klog::record(b"TdrRst", 0, 0, 0, 0);
+    // Vblank drain seat (TDR reset): retire staged flips exactly once as
+    // cancellations BEFORE the DMA-fence fixup loop below (checklist).
+    {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        crate::vblank_chain::tdr_reset(&mut ctx.vblank_chain);
+    }
     if !ctx.hw_exec.is_null() {
         // SAFETY: ctx.hw_exec is this adapter's live pool manager (non-null checked by the caller branch above)
         let hw = unsafe { &*ctx.hw_exec };
@@ -6804,7 +6887,13 @@ unsafe extern "system" fn dxgk_ddi_restart_from_timeout(
     let (tdr_to, tdr_len) = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        ctx.present_gate.note_tdr(false)
+        let r = ctx.present_gate.note_tdr(false);
+        // Vblank restart seat: reopen submits after a TDR drain only;
+        // wrong-state (or no chain) installs a fresh chain (checklist).
+        if crate::vblank_chain::restart_after_tdr(&mut ctx.vblank_chain) != 0 {
+            ctx.vblank_chain = crate::vblank_chain::VblankChainState::new(0, 4, fw_flip_timing());
+        }
+        r
     };
     klog::record(b"TdrPlan", tdr_to, tdr_len, 1, 0);
     // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
@@ -7329,6 +7418,9 @@ unsafe extern "system" fn dxgk_ddi_notify_surprise_removal(
             ctx.present_gate.note_surprise()
         };
         klog::record(b"SrpPlan", plan_len, gpu_steps, 0, 0);
+        // Vblank drain seat (surprise removal): permit=false — never touch
+        // MMIO on a surprise-removed device; software drain/disarm only.
+        crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, false);
         clear_active_adapter_ctx(miniport_device_context.cast::<WddmAdapterContext>());
     }
     NtStatus::SUCCESS.raw()
