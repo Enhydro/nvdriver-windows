@@ -1458,6 +1458,21 @@ fn stageb_s2_skeleton_pinned() {
         body.contains("GateDecision::Allow"),
         "skeleton must ride the Allow comparison"
     );
+    // Consult must be the FIRST executable statement (comments and
+    // blank lines only may precede it) — statement-prefix mutants
+    // that pre-run logic before the permit check must fail (P1).
+    let open_at = body.find("{\n").expect("executor body open missing");
+    let consult_line_at = body[..consult_at]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    for line in body[open_at + 2..consult_line_at].lines() {
+        let t = line.trim();
+        assert!(
+            t.is_empty() || t.starts_with("//"),
+            "consult must be the first executable statement, found: {t}"
+        );
+    }
     let mut prev = consult_at;
     for step in [
         "ampere_s2_step1_alloc_pin(request)",
@@ -1506,6 +1521,10 @@ fn stageb_s2_skeleton_pinned() {
         s5r[..s5e].contains("buffer_slot_valid(state, request.slot)"),
         "step-5 shell must validate slot without marking residency"
     );
+    // Forbidden scan covers the WHOLE skeleton (executor + all
+    // step bodies to EOF of the appended impl block), not just the
+    // executor body — tokens hidden in step bodies must fail (P2).
+    let whole = &AMPERE_RS[s..];
     for forbidden in [
         "register_buffer(state",
         "note_buffer_resident(state",
@@ -1517,8 +1536,8 @@ fn stageb_s2_skeleton_pinned() {
         "write_volatile",
     ] {
         assert!(
-            !body.contains(forbidden),
-            "executor must never reach {forbidden} (deny-stubbed steps 1-3, shell-only steps 4-5)"
+            !whole.contains(forbidden),
+            "skeleton must never reach {forbidden} (deny-stubbed steps 1-3, shell-only steps 4-5)"
         );
     }
 }
