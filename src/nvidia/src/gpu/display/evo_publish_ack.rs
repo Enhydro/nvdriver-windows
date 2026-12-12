@@ -44,6 +44,69 @@ pub enum PublishEvent {
     Ack,
 }
 
+/// Receipt for one publisher-owned pushbuffer append. `Partial(n)` means
+/// exactly `n` dwords were written before the append stopped; `Ambiguous`
+/// means the written count cannot be established. Neither can be CP-refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppendReceipt {
+    NotAttempted,
+    Partial(usize),
+    Ambiguous,
+    Complete,
+}
+
+/// Receipt for one channel PUT operation. `Issued` means the ordered write
+/// was issued; it does not prove that EVO consumed the ring. `Ambiguous`
+/// means the caller cannot prove whether the write reached the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutReceipt {
+    NotAttempted,
+    Issued,
+    Ambiguous,
+}
+
+/// Order observed around the two PUT operations. Only
+/// `CoreThenWindowAdjacent` satisfies the interlock contract; all other
+/// attempted orders remain uncertain and cannot advance to GET sampling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutOrder {
+    NotAttempted,
+    CoreOnly,
+    WindowOnly,
+    CoreThenWindowAdjacent,
+    WindowThenCore,
+    CoreThenWindowInterleaved,
+}
+
+/// Bounded summary of the four publisher operations. It contains no address,
+/// memory reference, or hardware capability and performs no IO itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublishReceipt {
+    pub core_append: AppendReceipt,
+    pub window_append: AppendReceipt,
+    pub core_put: PutReceipt,
+    pub window_put: PutReceipt,
+    pub put_order: PutOrder,
+}
+
+impl PublishReceipt {
+    pub const NO_WRITES: Self = Self {
+        core_append: AppendReceipt::NotAttempted,
+        window_append: AppendReceipt::NotAttempted,
+        core_put: PutReceipt::NotAttempted,
+        window_put: PutReceipt::NotAttempted,
+        put_order: PutOrder::NotAttempted,
+    };
+
+    pub const PAIRED_PUTS_ISSUED: Self = Self {
+        core_append: AppendReceipt::Complete,
+        window_append: AppendReceipt::Complete,
+        core_put: PutReceipt::Issued,
+        window_put: PutReceipt::Issued,
+        put_order: PutOrder::CoreThenWindowAdjacent,
+    };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Initial,
@@ -130,21 +193,75 @@ impl EvoPublishAck {
         core_dwords: &[u32],
         window_dwords: &[u32],
     ) -> Result<PublishOutcome, PublishAckError> {
+        let receipt = if core_dwords.is_empty() || window_dwords.is_empty() {
+            PublishReceipt::NO_WRITES
+        } else {
+            PublishReceipt::PAIRED_PUTS_ISSUED
+        };
+        self.publish_pair_with_receipt(core_dwords, window_dwords, receipt)
+    }
+
+    /// Classify the bounded append/PUT result of a real or simulated
+    /// publisher. Only a complete Core+Window append followed by both
+    /// ordered PUTs enters `Published`. A partial append with no PUT is held
+    /// because the ring state may need quiescence; any attempted/ambiguous
+    /// PUT is `PutUncertain` unless both PUTs were issued after both complete
+    /// appends. Only a no-PUT result with no partial append is `NotPublished`
+    /// and eligible for CP refusal.
+    pub fn publish_pair_with_receipt(
+        &mut self,
+        core_dwords: &[u32],
+        window_dwords: &[u32],
+        receipt: PublishReceipt,
+    ) -> Result<PublishOutcome, PublishAckError> {
         if self.phase != Phase::Rearmed {
             return Err(PublishAckError::WrongPhase);
         }
-        if core_dwords.is_empty() || window_dwords.is_empty() {
+        self.core_appended_dwords = append_count(receipt.core_append, core_dwords.len());
+        self.window_appended_dwords = append_count(receipt.window_append, window_dwords.len());
+
+        if receipt.core_append != AppendReceipt::NotAttempted {
+            self.trace.push(PublishEvent::AppendCore)?;
+        }
+        if receipt.window_append != AppendReceipt::NotAttempted {
+            self.trace.push(PublishEvent::AppendWindow)?;
+        }
+        if receipt.core_put != PutReceipt::NotAttempted {
+            self.trace.push(PublishEvent::PutCore)?;
+        }
+        if receipt.window_put != PutReceipt::NotAttempted {
+            self.trace.push(PublishEvent::PutWindow)?;
+        }
+
+        let both_streams_nonempty = !core_dwords.is_empty() && !window_dwords.is_empty();
+        let both_appends_complete = both_streams_nonempty
+            && receipt.core_append == AppendReceipt::Complete
+            && receipt.window_append == AppendReceipt::Complete;
+        let any_put_attempted = receipt.core_put != PutReceipt::NotAttempted
+            || receipt.window_put != PutReceipt::NotAttempted
+            || receipt.put_order != PutOrder::NotAttempted;
+        let both_puts_issued = receipt.core_put == PutReceipt::Issued
+            && receipt.window_put == PutReceipt::Issued
+            && receipt.put_order == PutOrder::CoreThenWindowAdjacent;
+
+        if any_put_attempted {
+            if both_appends_complete && both_puts_issued {
+                self.phase = Phase::Published;
+                return Ok(PublishOutcome::InProgress);
+            }
+            self.phase = Phase::PutUncertain;
+            return Ok(PublishOutcome::PutUncertain);
+        }
+
+        let no_append_attempted = receipt.core_append == AppendReceipt::NotAttempted
+            && receipt.window_append == AppendReceipt::NotAttempted;
+        if no_append_attempted || both_appends_complete {
             self.phase = Phase::NotPublished;
             return Ok(PublishOutcome::NotPublished);
         }
-        self.core_appended_dwords = core_dwords.len();
-        self.trace.push(PublishEvent::AppendCore)?;
-        self.window_appended_dwords = window_dwords.len();
-        self.trace.push(PublishEvent::AppendWindow)?;
-        self.trace.push(PublishEvent::PutCore)?;
-        self.trace.push(PublishEvent::PutWindow)?;
-        self.phase = Phase::Published;
-        Ok(PublishOutcome::InProgress)
+
+        self.phase = Phase::HoldForQuiescence;
+        Ok(PublishOutcome::HoldForQuiescence)
     }
 
     /// Separate bounded sampler; there is no API that samples between
@@ -249,6 +366,17 @@ impl EvoPublishAck {
     }
 
     pub const fn appended_dwords(&self) -> (usize, usize) {
+        // Ambiguous append counts are intentionally not fabricated; callers
+        // must use the HoldForQuiescence outcome to retain those rings.
         (self.core_appended_dwords, self.window_appended_dwords)
+    }
+}
+
+const fn append_count(receipt: AppendReceipt, stream_len: usize) -> usize {
+    match receipt {
+        AppendReceipt::NotAttempted => 0,
+        AppendReceipt::Partial(written) => written,
+        AppendReceipt::Ambiguous => 0,
+        AppendReceipt::Complete => stream_len,
     }
 }
