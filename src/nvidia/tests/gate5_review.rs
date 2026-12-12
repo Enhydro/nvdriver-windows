@@ -856,32 +856,51 @@ fn stageb_c2_submit_seat_pinned() {
     let running_at = body
         .find("head_running(&ctx.vblank_chain, 0)")
         .expect("predicate must include running head (F-b)");
-    let completion_at = body
-        .find("completion_ready(&ctx.vblank_chain)")
-        .expect("predicate must include completion-ready (F-b)");
-    let regready_at = body
-        .find("registration_ready(&ctx.vblank_chain)")
-        .expect("predicate must include registration-ready (F-b)");
-    let program_at = body
-        .find("program_flip_ready(&ctx.vblank_chain)")
-        .expect("predicate must include program-flip-ready C4 guard (F-b)");
     let lookup_at = body
         .find("registered_buffer_at(")
         .expect("submit seat must do exact registration lookup");
     let flip_at = body
-        .find("note_flip(")
-        .expect("submit seat must call note_flip");
+        .find("submit_flip(")
+        .expect("submit seat must call submit_flip (CP-1 queue-first)");
+    let became_at = body
+        .find("0 if out.became_head")
+        .expect("program-ahead must gate on became_head");
+    let program_at = body
+        .find("program_and_ack_head(")
+        .expect("became-head path must program ahead");
     assert!(
         consult_at < allow_at
             && allow_at < armed_at
             && armed_at < running_at
-            && running_at < completion_at
-            && completion_at < regready_at
-            && regready_at < program_at
-            && program_at < lookup_at
+            && running_at < lookup_at
             && lookup_at < flip_at
-            && flip_at < latch_at,
-        "submit order must be consult ({consult_at}) -> Allow ({allow_at}) -> armed ({armed_at}) -> running ({running_at}) -> completion ({completion_at}) -> regready ({regready_at}) -> programready ({program_at}) -> lookup ({lookup_at}) -> note_flip ({flip_at}) -> latch ({latch_at})"
+            && flip_at < became_at
+            && became_at < program_at
+            && program_at < latch_at,
+        "submit order must be consult ({consult_at}) -> Allow ({allow_at}) -> armed ({armed_at}) -> running ({running_at}) -> lookup ({lookup_at}) -> submit_flip ({flip_at}) -> became_head ({became_at}) -> program ({program_at}) -> latch ({latch_at})"
+    );
+    // Wrapper ordering (s11.4): push -> sample -> ack; refusal
+    // consumes the chain's synchronous batch at the seat.
+    let ws = VBLANK_RS
+        .find("pub fn program_and_ack_head(")
+        .expect("program_and_ack_head wrapper missing");
+    let wrest = &VBLANK_RS[ws..];
+    let we = wrest.find("\n}\n").expect("wrapper close missing");
+    let wbody = &wrest[..we];
+    let push_at = wbody.find("on_program_flip(").expect("wrapper must push");
+    let sample_at = wbody
+        .find("sample_notifier_snapshot(state)")
+        .expect("wrapper must sample after push");
+    let ack_at = wbody
+        .find("note_program_accepted(cur.0)")
+        .expect("wrapper must ack after sample");
+    assert!(
+        push_at < sample_at && sample_at < ack_at,
+        "wrapper order must be push ({push_at}) -> sample ({sample_at}) -> ack ({ack_at})"
+    );
+    assert!(
+        wbody.contains("note_program_refused(cur.0, ts)"),
+        "wrapper must refuse via the chain synchronous batch"
     );
     // Control-flow dominance (G5-7 (6)): every conjunct must sit
     // INSIDE the `if` header slice — a mutant keeping the calls as
@@ -907,19 +926,12 @@ fn stageb_c2_submit_seat_pinned() {
     // equal the expected conjunct chain — equality-negation, dropped
     // conjuncts, or operator swaps all change the normalized text.
     let normalized: String = cond.split_whitespace().collect::<Vec<_>>().join(" ");
-    let expected = "if ctx .present_gate .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain) == nv_win_core::hw_gate::GateDecision::Allow && crate::vblank_chain::head_armed(&ctx.vblank_chain, 0) && crate::vblank_chain::head_running(&ctx.vblank_chain, 0) && crate::vblank_chain::completion_ready(&ctx.vblank_chain) && crate::vblank_chain::registration_ready(&ctx.vblank_chain) && crate::vblank_chain::program_flip_ready(&ctx.vblank_chain)";
+    let expected = "if ctx .present_gate .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain) == nv_win_core::hw_gate::GateDecision::Allow && crate::vblank_chain::head_armed(&ctx.vblank_chain, 0) && crate::vblank_chain::head_running(&ctx.vblank_chain, 0)";
     assert_eq!(
         normalized, expected,
-        "submit condition must be exactly the 6-conjunct && chain"
+        "submit condition must be exactly the 3-conjunct && chain (head bypasses ready via became_head program path)"
     );
-    for needle in [
-        "GateDecision::Allow",
-        "head_armed(",
-        "head_running(",
-        "completion_ready(",
-        "registration_ready(",
-        "program_flip_ready(",
-    ] {
+    for needle in ["GateDecision::Allow", "head_armed(", "head_running("] {
         assert!(
             cond.contains(needle),
             "submit predicate conjunct {needle} must be inside the if condition"
@@ -1294,22 +1306,29 @@ fn gate9_allowlist_early_return_before_any_work() {
 }
 
 #[test]
-fn no_kernel_submit_with_head_caller_yet() {
-    // CP-1 adoption is a separate KMD seat: until it lands, the kernel
-    // must not call the program-ahead ack APIs (every token would be
-    // Unprogrammed and every proven vblank would shed fail-closed).
-    for src in [VBLANK_RS, DXGK_RS] {
-        assert!(!src.contains("submit_with_head"));
-        assert!(!src.contains("note_program_accepted"));
-        assert!(!src.contains("note_program_refused"));
-    }
+fn kernel_cp_adoption_present() {
+    // CP adoption landed (S3): the kernel seat now calls the
+    // program-ahead ack APIs (submit_with_head in vblank_chain,
+    // ack/refusal in the wrapper) instead of the legacy path.
+    assert!(
+        VBLANK_RS.contains("submit_with_head"),
+        "kernel adoption must call submit_with_head"
+    );
+    assert!(
+        VBLANK_RS.contains("note_program_accepted")
+            && VBLANK_RS.contains("note_program_refused"),
+        "kernel adoption must call ack/refusal"
+    );
+    assert!(
+        DXGK_RS.contains("program_and_ack_head("),
+        "dxgk submit seat must drive program-ahead"
+    );
 }
 
 #[test]
-fn no_kernel_cp_adoption_yet() {
-    // Option (a) landing gate: the kernel keeps the legacy submit()
-    // path until the KMD adoption commit flips note_flip and removes
-    // the legacy staging. No kernel-wddm source may call the ack APIs.
+fn kernel_cp_adoption_wired() {
+    // Adoption landed (S3): kernel-wddm sources now call the ack
+    // APIs (the pre-adoption absence gate inverts here).
     fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -1331,6 +1350,7 @@ fn no_kernel_cp_adoption_yet() {
         "kernel-wddm/src not found: {}",
         root.display()
     );
+    let mut found = 0usize;
     for file in files {
         let src = fs::read_to_string(&file).unwrap_or_default();
         for needle in [
@@ -1338,13 +1358,15 @@ fn no_kernel_cp_adoption_yet() {
             "note_program_accepted",
             "note_program_refused",
         ] {
-            assert!(
-                !src.contains(needle),
-                "{} contains {needle} before the KMD adoption",
-                file.display()
-            );
+            if src.contains(needle) {
+                found += 1;
+            }
         }
     }
+    assert!(
+        found >= 3,
+        "kernel adoption callers missing (submit_with_head + ack + refused)"
+    );
 }
 
 #[test]

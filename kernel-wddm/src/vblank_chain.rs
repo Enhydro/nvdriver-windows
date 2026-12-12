@@ -842,11 +842,12 @@ fn feed_flip_chain(
                             }) => {
                                 state.flip_programs.fetch_add(1, Ordering::Relaxed);
                                 out.program_flips = out.program_flips.saturating_add(1);
-                                // C4 seat (deny-by-default): verdict only this
-                                // landing — no encode, no push, no ready publish.
-                                let _ = crate::flip_program::on_program_flip(
-                                    gate, state, token, buffer, address, segment,
-                                    pitch_bytes, format,
+                                // C4 seat via the program-ahead wrapper:
+                                // sample-after-push then ack, or consume
+                                // the synchronous refusal batch (s11).
+                                let _ = program_and_ack_head(
+                                    state, gate, out, token, buffer, address,
+                                    segment, pitch_bytes, format,
                                 );
                             }
                             _ => {}
@@ -997,18 +998,31 @@ pub fn note_source_address(
     }
 }
 
-/// Present consult seat (6): queue one flip token into the flip chain (M5).
-/// Immediate requests are denied at this edge (M7, code 3).
+/// Kernel-side submit outcome (CP-1 adoption): queue code plus
+/// the chain's became-head bit driving the program-ahead seat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlipSubmitOutcome {
+    /// 0 = queued, 1 = model reject, 2 = no flip chain,
+    /// 3 = Immediate denied, 4 = buffer busy (retryable).
+    pub code: u64,
+    /// Chain token id when queued (0 otherwise).
+    pub token: u64,
+    /// True when this submit became the queue head (program-ahead).
+    pub became_head: bool,
+}
+
+/// Present consult seat (6): queue one flip token via the CP-1
+/// `submit_with_head` path (M5). Immediate requests are denied at
+/// this edge (M7, code 3).
 ///
-/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 = queued,
-/// 1 = model reject, 2 = no flip chain, 3 = Immediate denied,
-/// 4 = buffer busy (`BufferInUse` from the core submit's in-flight
+/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Code 4 =
+/// buffer busy (`BufferInUse` from the core submit's in-flight
 /// check — the reachable cause; core queue-full is unreachable with
 /// at most 4 buffers x 1 in-flight token each, and `BatchFull` belongs
 /// to outcome batches, never submit). Audit B5 maps 4 to
 /// INSUFFICIENT_RESOURCES as the retryable busy status (code 4 means
 /// "slot busy, retry next retrace", never a malformed request).
-pub fn note_flip(
+pub fn submit_flip(
     state: &mut VblankChainState,
     buffer: usize,
     address: u64,
@@ -1016,9 +1030,13 @@ pub fn note_flip(
     pitch_bytes: u32,
     format: PresentFormat,
     immediate: bool,
-) -> u64 {
+) -> FlipSubmitOutcome {
     if immediate {
-        return 3;
+        return FlipSubmitOutcome {
+            code: 3,
+            token: 0,
+            became_head: false,
+        };
     }
     let req = FlipSubmit {
         buffer,
@@ -1028,20 +1046,117 @@ pub fn note_flip(
         format,
         sync: nv_win_core::gpu::display::flip_chain_model::SyncMode::VsyncLocked,
     };
-    let code = match state.flip_chain.as_mut() {
-        Some(fc) => match fc.submit(req) {
-            Ok(_token) => {
+    let out = match state.flip_chain.as_mut() {
+        Some(fc) => match fc.submit_with_head(req) {
+            Ok(res) => {
                 state.flip_issued.fetch_add(1, Ordering::Relaxed);
-                0
+                FlipSubmitOutcome {
+                    code: 0,
+                    token: res.token,
+                    became_head: res.became_head,
+                }
             }
-            Err(nv_win_core::gpu::display::flip_chain_model::FlipChainError::BufferInUse) => 4,
-            Err(_) => 1,
+            Err(nv_win_core::gpu::display::flip_chain_model::FlipChainError::BufferInUse) => {
+                FlipSubmitOutcome {
+                    code: 4,
+                    token: 0,
+                    became_head: false,
+                }
+            }
+            Err(_) => FlipSubmitOutcome {
+                code: 1,
+                token: 0,
+                became_head: false,
+            },
         },
-        None => 2,
+        None => FlipSubmitOutcome {
+            code: 2,
+            token: 0,
+            became_head: false,
+        },
     };
     // A2: a submit can create the queue head; republish the proof source.
     publish(state);
-    code
+    out
+}
+
+/// Program-ahead seat (plan s11): drive one head token through the
+/// C4 seat, sample, then ack — or, on refusal, consume the chain's
+/// synchronous refusal batch and program the next head it names.
+/// Loop is bounded by queue depth (each refusal removes at least
+/// one token; fuel 8 covers any queue the chain can hold).
+///
+/// Returns 0 = accepted+acked, 4 = program refused (token retired
+/// Cancelled by the chain), 1 = chain error.
+///
+/// IRQL: DISPATCH_LEVEL under `state_lock` (push path bounded
+/// non-waiting per s11.5; sampler reads mapped VA inline).
+pub fn program_and_ack_head(
+    state: &mut VblankChainState,
+    gate: &crate::dxgk::kmdod::present_gate::PresentGate,
+    out: &mut VblankDrain,
+    token: u64,
+    buffer: usize,
+    address: u64,
+    segment: u32,
+    pitch_bytes: u32,
+    format: PresentFormat,
+) -> u64 {
+    let mut cur = (token, buffer, address, segment, pitch_bytes, format);
+    for _ in 0..8 {
+        let verdict = crate::flip_program::on_program_flip(
+            gate, state, cur.0, cur.1, cur.2, cur.3, cur.4, cur.5,
+        );
+        if verdict == crate::flip_program::SEAT_OK {
+            sample_notifier_snapshot(state);
+            return match state.flip_chain.as_mut() {
+                Some(fc) => match fc.note_program_accepted(cur.0) {
+                    Ok(()) => 0,
+                    Err(_) => 1,
+                },
+                None => 1,
+            };
+        }
+        let ts = now_ns(state);
+        let batch = match state.flip_chain.as_mut() {
+            Some(fc) => match fc.note_program_refused(cur.0, ts) {
+                Ok(b) => b,
+                Err(_) => return 1,
+            },
+            None => return 1,
+        };
+        let mut next = None;
+        let mut k = 0usize;
+        while k < batch.len {
+            match batch.get(k) {
+                Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::Complete(
+                    _,
+                )) => {
+                    state.flip_retired.fetch_add(1, Ordering::Relaxed);
+                    out.retired = out.retired.saturating_add(1);
+                }
+                Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::ProgramFlip {
+                    token: t2,
+                    buffer: b2,
+                    address: a2,
+                    segment: s2,
+                    pitch_bytes: p2,
+                    format: f2,
+                }) => {
+                    state.flip_programs.fetch_add(1, Ordering::Relaxed);
+                    out.program_flips = out.program_flips.saturating_add(1);
+                    next = Some((t2, b2, a2, s2, p2, f2));
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        match next {
+            Some(n) => cur = n,
+            None => return 4,
+        }
+    }
+    1
 }
 
 /// Exact registered-buffer lookup for the submit seat: the resident

@@ -2971,36 +2971,19 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             arg.primary_segment,
             arg.primary_address,
         );
-        // G6 submit seat (C2, pure queue; ACTIVATION_FAILURE_AUDIT
-        // B5/B6/B7 + G5-7 F-b/F-c): consult 6b, then submit only when
-        // the executor is fully ready (armed + running +
-        // completion-ready snapshot + C3 registration). Predicate
-        // incomplete -> latch-only no-op: that is the known
-        // pre-executor interim (SUCCESS-without-submit), deliberately
-        // NOT an error return in the default deny-by-default state;
-        // refusal activates only inside the ready predicate, where
-        // completion is possible and docs allow per-call NTSTATUS.
-        // (G5-7 F-b ruling: no documented "not ready" status exists
-        // for this DDI — latch-only SUCCESS is the defensible interim,
-        // explicitly a known hang, never a live-run configuration.
-        // Durable invariant: program_flip_ready (C4) is part of the
-        // predicate, so seating S1b alone can never enable queuing
-        // flips the hardware cannot be programmed to complete.)
-        // Inside the predicate: exact registered-buffer hit required
-        // (format pinned B8G8R8A8 by the C3 contract until desc
-        // decode); lookup miss/model reject -> INVALID_PARAMETER,
-        // busy/queue-full (code 4) -> INSUFFICIENT_RESOURCES: the
-        // retryable resource-exhausted status — a busy buffer means
-        // its one token slot is unavailable this frame, not that the
-        // request was malformed (F-e semantics, kept deliberately).
-        // B6: O(1)-bounded (lookup <= num_buffers scan, queue
-        // insert), no allocation. B7: single-context submit drops
-        // broadcast Context[65] association (recorded limitation).
-        // F-c: this seat runs BEFORE the vblank latch below; on
-        // submit failure the latch is not advanced (ret carries the
-        // error). flip_primary above already advanced presenter
-        // metadata — accepted: metadata-only, error return informs
-        // dxgkrnl, next address-set overwrites.
+        // G6 submit seat (C2/S3, CP-1 queue-first; plan s11.2):
+        // consult 6b + armed + running, exact registered hit, then
+        // submit_with_head queues first; became_head programs ahead
+        // (re-arm -> push -> sample -> ack) or consumes the refusal
+        // batch; non-head requires ready_to_program (invariant: a
+        // queued head exists only if its program was accepted).
+        // Errors: submit model reject -> INVALID_PARAMETER,
+        // busy/queue-full/program-refused -> INSUFFICIENT_RESOURCES
+        // (retryable; F-e semantics). Predicate incomplete ->
+        // latch-only no-op (known interim hang, never error in
+        // deny-by-default state; G5-7 F-b ruling). B6 bounded
+        // (lookup scan + queue insert + bounded push). B7 single-
+        // context limitation stands. F-c latch ordering unchanged.
         // IRQL: PASSIVE..DISPATCH under state_lock (same block as latch).
         if ctx
             .present_gate
@@ -3008,14 +2991,11 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             == nv_win_core::hw_gate::GateDecision::Allow
             && crate::vblank_chain::head_armed(&ctx.vblank_chain, 0)
             && crate::vblank_chain::head_running(&ctx.vblank_chain, 0)
-            && crate::vblank_chain::completion_ready(&ctx.vblank_chain)
-            && crate::vblank_chain::registration_ready(&ctx.vblank_chain)
-            && crate::vblank_chain::program_flip_ready(&ctx.vblank_chain)
         {
             match crate::vblank_chain::registered_buffer_at(&ctx.vblank_chain, arg.primary_address)
             {
                 Some((idx, pitch)) => {
-                    match crate::vblank_chain::note_flip(
+                    let out = crate::vblank_chain::submit_flip(
                         &mut ctx.vblank_chain,
                         idx,
                         arg.primary_address,
@@ -3023,8 +3003,35 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
                         pitch,
                         nv_win_core::gpu::display::present_model::PresentFormat::B8G8R8A8,
                         false,
-                    ) {
-                        0 => {}
+                    );
+                    match out.code {
+                        0 if out.became_head => {
+                            let mut drain = crate::vblank_chain::VblankDrain::empty();
+                            match crate::vblank_chain::program_and_ack_head(
+                                &mut ctx.vblank_chain,
+                                &ctx.present_gate,
+                                &mut drain,
+                                out.token,
+                                idx,
+                                arg.primary_address,
+                                arg.primary_segment,
+                                pitch,
+                                nv_win_core::gpu::display::present_model::PresentFormat::B8G8R8A8,
+                            ) {
+                                0 => {}
+                                4 => ret = NtStatus::INSUFFICIENT_RESOURCES,
+                                _ => ret = NtStatus::INVALID_PARAMETER,
+                            }
+                        }
+                        0 => {
+                            if !crate::vblank_chain::program_flip_ready(&ctx.vblank_chain) {
+                                let _ = crate::vblank_chain::cancel_flip(
+                                    &mut ctx.vblank_chain,
+                                    out.token,
+                                );
+                                ret = NtStatus::INSUFFICIENT_RESOURCES;
+                            }
+                        }
                         4 => ret = NtStatus::INSUFFICIENT_RESOURCES,
                         _ => ret = NtStatus::INVALID_PARAMETER,
                     }
