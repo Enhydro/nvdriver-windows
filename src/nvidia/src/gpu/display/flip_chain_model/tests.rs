@@ -981,3 +981,29 @@ fn refused_into_resets_stale_scratch_and_matches_corpus() {
     assert_eq!(wrapper2, scratch2);
     assert_eq!(c_batch, d_batch);
 }
+
+#[test]
+fn unregister_refuses_in_flight_and_on_screen() {
+    // [V] S2 teardown: unregister refuses while in flight (queued)
+    // and while on screen; after the next latch frees the slot it
+    // succeeds and submits see BufferNotRegistered.
+    let mut c = chain3();
+    submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    assert_eq!(c.unregister_buffer(0), Err(FlipChainError::BufferInUse));
+    c.on_hardware_vblank(hw(10, true)).unwrap();
+    assert_eq!(c.unregister_buffer(0), Err(FlipChainError::BufferInUse));
+    submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    c.on_hardware_vblank(hw_at(20, true, VA1)).unwrap();
+    assert_eq!(c.unregister_buffer(0), Ok(()));
+    assert_eq!(
+        c.submit(FlipSubmit {
+            buffer: 0,
+            address: VA0,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
+        }),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+}

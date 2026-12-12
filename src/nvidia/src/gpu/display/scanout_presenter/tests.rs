@@ -421,3 +421,114 @@ fn scanline_and_fence_consistency() {
     assert_eq!(f.current_fence(), 1);
     assert_eq!(f.chain().last_emitted_token(), 1);
 }
+
+#[test]
+fn registration_lifecycle_plan_register_resident_teardown() {
+    // [V] S2 core contract: plan backing from a bound allocation ->
+    // register (not resident) -> resident -> submit/latch ->
+    // unregister refused while on screen -> frees after next latch.
+    use crate::gpu::vram_vaspace_model::{
+        AllocAlign, PhysicalMemory, PhysicalSegmentKind, ScanoutAlloc, ScanoutArch,
+        ScanoutGeometry, ScanoutLayout,
+    };
+    let mut mem = PhysicalMemory::new(
+        0x1_0000_0000,
+        1u64 << 30,
+        256u64 << 20,
+        0x2_0000_0000,
+        1u64 << 30,
+    )
+    .unwrap();
+    let handle = mem
+        .alloc(
+            PhysicalSegmentKind::VramInvisible,
+            9u64 << 20,
+            AllocAlign::Page4k,
+            true,
+            false,
+        )
+        .unwrap();
+    let alloc = ScanoutAlloc::bind(
+        ScanoutArch::Ampere,
+        &handle,
+        ScanoutGeometry {
+            width: 1920,
+            height: 1080,
+            bytes_per_pixel: 4,
+            pitch_bytes: PITCH,
+            layout: ScanoutLayout::Pitch,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        ScanoutPresenter::plan_registration_backing(&alloc, handle.base, 0),
+        Err(PresenterError::Chain(FlipChainError::NullAddress))
+    );
+    let backing =
+        ScanoutPresenter::plan_registration_backing(&alloc, handle.base, 0x2000_0000).unwrap();
+    assert_eq!(backing.gpu_va, 0x2000_0000);
+    assert_eq!(backing.pa, handle.base);
+    assert_eq!(backing.size_bytes, PITCH as u64 * 1080);
+    assert_eq!(backing.alloc_id, handle.id as u64);
+
+    let mut f = facade(true);
+    f.consult_gate();
+    f.register_buffer(0, backing).unwrap();
+    f.note_buffer_resident(0, false).unwrap();
+    match f.submit_present(0x2000_0000, PITCH, PresentFormat::X8R8G8B8) {
+        SubmitOutcome::Rejected(FlipChainError::NotResident) => {}
+        other => panic!("expected NotResident rejection, got {other:?}"),
+    }
+    f.note_buffer_resident(0, true).unwrap();
+    assert!(matches!(
+        f.submit_present(0x2000_0000, PITCH, PresentFormat::X8R8G8B8),
+        SubmitOutcome::Programmed(_)
+    ));
+    // In flight: unregister refuses.
+    assert_eq!(
+        f.unregister_buffer(0),
+        Err(PresenterError::Chain(FlipChainError::BufferInUse))
+    );
+    let latch = AtomicVblankLatch::new();
+    assert!(latch.claim(&mint(100, 0x2000_0000)));
+    let batch = f.drain_latch(&latch).unwrap().unwrap();
+    assert_eq!(flipped_in(&batch)[0], (1, 100));
+    // On screen: still refuses.
+    assert_eq!(
+        f.unregister_buffer(0),
+        Err(PresenterError::Chain(FlipChainError::BufferInUse))
+    );
+    // Next flip on buffer 1 frees buffer 0 for teardown.
+    assert!(matches!(
+        f.submit_present(VA1, PITCH, PresentFormat::X8R8G8B8),
+        SubmitOutcome::Programmed(_)
+    ));
+    assert!(latch.claim(&mint(200, VA1)));
+    f.drain_latch(&latch).unwrap().unwrap();
+    assert_eq!(f.unregister_buffer(0), Ok(()));
+    // Facade resolution precedes the chain: unregistered address
+    // rejects AddressMismatch before any chain slot check.
+    match f.submit_present(0x2000_0000, PITCH, PresentFormat::X8R8G8B8) {
+        SubmitOutcome::Rejected(FlipChainError::AddressMismatch) => {}
+        other => panic!("expected AddressMismatch, got {other:?}"),
+    }
+}
+
+#[test]
+fn unregister_last_buffer_drops_session_residency() {
+    // [V] S2 teardown: the session gate is the OR over chain slots,
+    // so dropping the last resident registration must recompute it
+    // to non-resident (no stale programmable session after teardown).
+    // FlipChain requires 2..=4 buffers, so register/unregister both.
+    let mut f = ScanoutPresenter::new(0, 0, 0x100, 2, timing(), config(true)).unwrap();
+    f.consult_gate();
+    f.register_buffer(0, backing(1, VA0)).unwrap();
+    f.register_buffer(1, backing(2, VA1)).unwrap();
+    f.note_buffer_resident(0, true).unwrap();
+    f.note_buffer_resident(1, true).unwrap();
+    assert!(f.session.is_resident(0));
+    assert_eq!(f.unregister_buffer(0), Ok(()));
+    assert!(f.session.is_resident(0));
+    assert_eq!(f.unregister_buffer(1), Ok(()));
+    assert!(!f.session.is_resident(0));
+}

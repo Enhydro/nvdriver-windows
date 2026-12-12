@@ -498,6 +498,20 @@ impl FlipChain {
         Ok(())
     }
 
+    /// Remove a buffer registration (S2 teardown step, after the
+    /// buffer is drained/non-resident). Refuses while a flip is in
+    /// flight or the buffer is on screen — drains/flush settle
+    /// tokens first. Frees the slot for a fresh registration.
+    pub fn unregister_buffer(&mut self, idx: usize) -> Result<(), FlipChainError> {
+        let slot = self.slot_mut(idx)?;
+        if slot.in_flight_token.is_some() || slot.on_screen {
+            return Err(FlipChainError::BufferInUse);
+        }
+        slot.backing = None;
+        slot.resident = false;
+        Ok(())
+    }
+
     /// Mirror VidMm/session residency for a buffer (the session-side
     /// `note_resident` seam). Submissions require this flag.
     pub fn note_buffer_resident(

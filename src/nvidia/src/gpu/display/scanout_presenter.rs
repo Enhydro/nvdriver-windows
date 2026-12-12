@@ -38,6 +38,7 @@ use super::present_model::{program_iso_params, PresentFormat, ScanoutError, Scan
 use super::scanout_backing::ScanoutBacking;
 use super::vblank_notify_model::{ChainError, VblankNotifyChain};
 use crate::gpu::irq_demux_model::IRQ_RING_CAP;
+use crate::gpu::vram_vaspace_model::{scanout_frame_bytes, AllocError, ScanoutAlloc};
 use crate::hw_gate::{evaluate_gate, GateDecision, GateInputs, GateResult};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -293,6 +294,7 @@ pub enum SubmitOutcome {
 pub enum PresenterError {
     Chain(FlipChainError),
     Session(ScanoutError),
+    Alloc(AllocError),
 }
 
 impl From<FlipChainError> for PresenterError {
@@ -304,6 +306,12 @@ impl From<FlipChainError> for PresenterError {
 impl From<ScanoutError> for PresenterError {
     fn from(err: ScanoutError) -> Self {
         Self::Session(err)
+    }
+}
+
+impl From<AllocError> for PresenterError {
+    fn from(err: AllocError) -> Self {
+        Self::Alloc(err)
     }
 }
 
@@ -404,6 +412,10 @@ impl ScanoutPresenter {
         resident: bool,
     ) -> Result<(), PresenterError> {
         self.chain.note_buffer_resident(idx, resident)?;
+        self.mirror_session_residency()
+    }
+
+    fn mirror_session_residency(&mut self) -> Result<(), PresenterError> {
         let mut any = false;
         let mut i = 0;
         while i < self.chain.num_buffers() {
@@ -414,6 +426,38 @@ impl ScanoutPresenter {
         }
         self.session.note_resident(self.source_id, any)?;
         Ok(())
+    }
+
+    /// S2 registration planning (pure): derive the chain backing
+    /// record for a bound scanout allocation. `backing_va` is the
+    /// GMMU-mapped aperture VA the kernel seat programs (nonzero);
+    /// `phys_base` is the FB physical base. No residency is implied:
+    /// `note_buffer_resident(true)` follows only after the GMMU map
+    /// and ISO ctxdma are live (contract order in FLIP_CHAIN_MODEL).
+    pub fn plan_registration_backing(
+        alloc: &ScanoutAlloc,
+        phys_base: u64,
+        backing_va: u64,
+    ) -> Result<ScanoutBacking, PresenterError> {
+        if backing_va == 0 {
+            return Err(PresenterError::Chain(FlipChainError::NullAddress));
+        }
+        Ok(ScanoutBacking {
+            alloc_id: alloc.id as u64,
+            gpu_va: backing_va,
+            pa: phys_base,
+            size_bytes: scanout_frame_bytes(alloc.geometry)?,
+            pitch_bytes: alloc.geometry.pitch_bytes,
+        })
+    }
+
+    /// S2 teardown step (pure): drop residency, then unregister.
+    /// Refuses (chain `BufferInUse`) while a flip is in flight or
+    /// the buffer is on screen — drains must settle tokens first.
+    /// IRQL: PASSIVE..DISPATCH under `state_lock` (facade discipline).
+    pub fn unregister_buffer(&mut self, idx: usize) -> Result<(), PresenterError> {
+        self.chain.unregister_buffer(idx)?;
+        self.mirror_session_residency()
     }
 
     /// `DxgkDdiSetVidPnSourceAddress` bookkeeping: latch the primary
