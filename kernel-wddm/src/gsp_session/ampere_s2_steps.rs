@@ -152,15 +152,33 @@ impl GspRuntimeSession {
         }
     }
 
-    /// Zero the step-2 arena (unwind UnmapGmmu execution):
-    /// bounded fill plus read-back verify. No arena = false.
-    pub(crate) fn ampere_s2_zero_arena(&mut self) -> bool {
+    /// Zero only the failed slot's plan range in the step-2
+    /// arena (unwind UnmapGmmu execution, P2 plan-scoped): bounded
+    /// fill plus read-back verify over `[plan.pa, plan.pa+size)`.
+    /// No arena or out-of-arena range = false (fail-closed).
+    pub(crate) fn ampere_s2_zero_arena(
+        &mut self,
+        plan: nv_win_core::gpu::display::scanout_register_model::GmmuMapPlan,
+    ) -> bool {
         if let Some(dma) = self.s2_arena_dma.as_mut() {
+            let arena_pa = dma.phys_addr();
+            let Some(start) = plan.pa.checked_sub(arena_pa) else {
+                return false;
+            };
+            let Some(end) = start.checked_add(plan.size_bytes) else {
+                return false;
+            };
             // SAFETY: arena DMA owned by the session; exclusive
             // zeroing of its own buffer under the executor discipline.
             let bytes = unsafe { dma.as_bytes_mut() };
-            bytes.fill(0);
-            bytes.iter().all(|b| *b == 0)
+            if end > bytes.len() as u64 {
+                return false;
+            }
+            let Some(slice) = bytes.get_mut(start as usize..end as usize) else {
+                return false;
+            };
+            slice.fill(0);
+            slice.iter().all(|b| *b == 0)
         } else {
             false
         }

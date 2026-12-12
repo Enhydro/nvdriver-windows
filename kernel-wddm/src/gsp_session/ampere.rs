@@ -3438,8 +3438,8 @@ impl GspRuntimeSession {
                             Some(UnwindAction::FreeCtxdma(h)) => {
                                 ok &= cap.free_ctxdma(h).is_ok();
                             }
-                            Some(UnwindAction::UnmapGmmu(_plan)) => {
-                                ok &= self.ampere_s2_zero_arena();
+                            Some(UnwindAction::UnmapGmmu(plan)) => {
+                                ok &= self.ampere_s2_zero_arena(plan);
                             }
                             Some(UnwindAction::UndoStep1) => {}
                             None => break,
