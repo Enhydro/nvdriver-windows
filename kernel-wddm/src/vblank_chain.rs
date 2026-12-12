@@ -1278,10 +1278,14 @@ pub fn note_notifier_snapshot(
 ///
 /// IRQL: PASSIVE_LEVEL under `state_lock`.
 pub(crate) fn note_notifier_binding(state: &mut VblankChainState, record_pa: u64) {
+    // Any binding CHANGE (including to a new nonzero PA) invalidates
+    // the old snapshot, so completion_ready can never survive on
+    // pre-change words (audit F4/F4b); unbind (0) invalidates too.
+    // The C3 executor must call sample_notifier_snapshot after
+    // binding a nonzero PA to refresh the proof.
+    let changed = record_pa != state.notifier_record_pa;
     state.notifier_record_pa = record_pa;
-    if record_pa == 0 {
-        // Unbind invalidates any stale snapshot so completion_ready
-        // cannot survive on pre-unbind words (audit F4).
+    if changed || record_pa == 0 {
         state.notifier_valid = false;
         state.notifier_words = [0; NOTIFIER_DWORDS];
     }

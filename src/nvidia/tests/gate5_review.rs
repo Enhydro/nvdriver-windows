@@ -1135,4 +1135,8 @@ fn stageb_s1b_sampler_pinned() {
         set_body.contains("record_pa == 0") && set_body.contains("notifier_valid = false"),
         "unbind via setter must invalidate the snapshot (F4)"
     );
+    assert!(
+        set_body.contains("record_pa != state.notifier_record_pa"),
+        "any binding change must invalidate the old snapshot (F4b)"
+    );
 }
