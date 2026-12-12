@@ -969,6 +969,8 @@ mod tests {
         assert_eq!(SYSTEM_GET_ACTIVE_SIZE, 20);
         assert_eq!(GetActiveWireFormat::R570.size(), 16);
         assert_eq!(GetActiveWireFormat::R620.size(), 20);
+        assert!(!GetActiveWireFormat::R570.has_stale_sor());
+        assert!(GetActiveWireFormat::R620.has_stale_sor());
 
         let req = SystemGetActiveReq {
             subdevice: 0,

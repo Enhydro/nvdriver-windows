@@ -44,7 +44,7 @@ Totals: 57 models — WIRED 2, PARTIAL 22, UNWIRED 33.
 | `gmmu_v1_model` | `gpu::gmmu_v1_model` | UNWIRED | 35 | 0% | 0 |
 | `gmmu_v3_model` | `gpu::gmmu_v3_model` | UNWIRED | 31 | 0% | 0 |
 | `hdmi_audio_model` | `gpu::display::hdmi_audio_model` | UNWIRED | 47 | 0% | 0 |
-| `head_readback` | `gpu::display::head_readback` | PARTIAL | 80 | 41% | 42 |
+| `head_readback` | `gpu::display::head_readback` | PARTIAL | 90 | 37% | 42 |
 | `hw_gate` | `hw_gate` | WIRED | 12 | 83% | 40 |
 | `hw_queue_model` | `gpu::hw_queue_model` | UNWIRED | 63 | 0% | 0 |
 | `irq_demux_model` | `gpu::irq_demux_model` | PARTIAL | 105 | 11% | 17 |
@@ -363,7 +363,7 @@ Totals: 57 models — WIRED 2, PARTIAL 22, UNWIRED 33.
 ## `head_readback` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/head_readback.rs` (`gpu::display::head_readback`)
-- Public surface: 80 symbols; referenced: 33 (41%)
+- Public surface: 90 symbols; referenced: 33 (37%)
 - Referenced symbols: `CONNECT_STATE_FLAGS_CACHED_NO_DDC`, `DfpGetInfoReq`, `DpLinkConfigReq`, `NV0073_CTRL_CMD_DFP_GET_INFO`, `NV0073_CTRL_CMD_DP_GET_LINK_CONFIG`, `NV0073_CTRL_CMD_SPECIFIC_GET_TYPE`, `NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO`, `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE`, `NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE`, `NV0073_CTRL_CMD_SYSTEM_GET_SCANLINE`, `NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED`, `NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_COUNTER`, `OrGetInfoReq`, `SYSTEM_GET_ACTIVE_SIZE`, `SystemGetActiveReq`, `decode_connect_state_reply`, `decode_dfp_get_info_reply`, `decode_dp_link_config_reply`, `decode_or_get_info_reply`, `decode_scanline_reply`, `decode_specific_get_type_reply`, `decode_system_get_active_reply`, `decode_system_get_supported_reply`, `decode_vblank_reply`, `encode_connect_state`, `encode_dfp_get_info_req`, `encode_dp_link_config_req`, `encode_or_get_info_req`, `encode_scanline_req`, `encode_specific_get_type`, `encode_system_get_active`, `encode_system_get_supported`, `encode_vblank_req`
 - KMD sites (46):
 
