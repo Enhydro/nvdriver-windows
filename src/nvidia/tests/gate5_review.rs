@@ -817,9 +817,21 @@ fn stageb_c1_arm_seat_pinned() {
     // No shadow rebinding (Helper-5): a second `let gate_allows = true;`
     // between the comparison and `if gate_allows` would evade every
     // needle above while Rust shadowing gates the arm on a constant.
+    // Count binding PATTERNS (text before the let's `=`), so `let mut`,
+    // tuple destructures, and any position all count — literal-token
+    // needles miss those shadow forms (Helper-5 S2/S3).
+    let mut gate_bindings = 0usize;
+    for (idx, _) in body.match_indices("let") {
+        let pat = body[idx + 3..].split('=').next().unwrap_or("");
+        if pat
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|t| t == "gate_allows")
+        {
+            gate_bindings += 1;
+        }
+    }
     assert_eq!(
-        body.matches("let gate_allows").count(),
-        1,
+        gate_bindings, 1,
         "exactly one gate_allows binding in the commit handler (no shadow let)"
     );
     let if_at = body[..affected_at]

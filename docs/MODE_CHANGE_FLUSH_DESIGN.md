@@ -195,7 +195,10 @@ tables remain the executable branch evidence. Runtime counter
 behavior is likewise not text-pinned (a gate-denied flush wrongly
 counted in `CommitVP` d, or a confirm placed under a dead
 `false && should_confirm` branch, both survive the pins); the
-behavioral proof for counting/reachability is the Windows gate. A `SetTimingsFromVidPn` flush is **out of
+behavioral proof for counting/reachability is the Windows gate.
+The gate binding scan likewise cannot see rebinding via macros or
+non-`let` patterns (e.g. match/if-let bindings or closures
+capturing a shadow); behavioral proof is the Windows gate. A `SetTimingsFromVidPn` flush is **out of
 scope** here: that DDI's per-path feedback semantics differ and its
 handler decodes no timing today; flagged as follow-up if the lead
 wants it (§7 Q3).
