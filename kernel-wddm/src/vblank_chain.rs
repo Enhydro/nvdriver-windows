@@ -257,10 +257,7 @@ impl VblankChainState {
                 core::ptr::addr_of_mut!((*dst).flip_programs),
                 AtomicU64::new(0),
             );
-            core::ptr::write(
-                core::ptr::addr_of_mut!((*dst).dpc_runs),
-                AtomicU64::new(0),
-            );
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).dpc_runs), AtomicU64::new(0));
             core::ptr::write(
                 core::ptr::addr_of_mut!((*dst).flip_refused),
                 AtomicU64::new(0),
@@ -277,10 +274,7 @@ impl VblankChainState {
             core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_valid), false);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).tdr_head), None);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_freq), qpc_freq);
-            core::ptr::write(
-                core::ptr::addr_of_mut!((*dst).qpc_base),
-                qpc_now_counts(),
-            );
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_base), qpc_now_counts());
         }
     }
 
@@ -770,21 +764,21 @@ fn feed_flip_chain(
                     let mut k = 0usize;
                     while k < scratch.len {
                         match scratch.get(k) {
-                        Some(FlipChainOutcome::Complete(_)) => {
-                            state.flip_retired.fetch_add(1, Ordering::Relaxed);
-                            out.retired = out.retired.saturating_add(1);
+                            Some(FlipChainOutcome::Complete(_)) => {
+                                state.flip_retired.fetch_add(1, Ordering::Relaxed);
+                                out.retired = out.retired.saturating_add(1);
+                            }
+                            Some(FlipChainOutcome::ProgramFlip { .. }) => {
+                                state.flip_programs.fetch_add(1, Ordering::Relaxed);
+                                out.program_flips = out.program_flips.saturating_add(1);
+                            }
+                            _ => {}
                         }
-                        Some(FlipChainOutcome::ProgramFlip { .. }) => {
-                            state.flip_programs.fetch_add(1, Ordering::Relaxed);
-                            out.program_flips = out.program_flips.saturating_add(1);
-                        }
-                        _ => {}
+                        k += 1;
                     }
-                    k += 1;
+                    false
                 }
-                false
-            }
-            Err(_) => true,
+                Err(_) => true,
             }
         }
     }
