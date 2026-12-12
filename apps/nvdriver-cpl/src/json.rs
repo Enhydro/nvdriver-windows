@@ -426,6 +426,138 @@ pub fn scanout_status(report: &crate::diagnostics::ScanoutReport) -> String {
     )
 }
 
+pub fn display_status(report: &crate::diagnostics::DisplayStatusReport) -> String {
+    let paths = report
+        .scanout
+        .paths
+        .as_ref()
+        .into_iter()
+        .flat_map(|adapters| adapters.iter())
+        .flat_map(|(luid, paths)| paths.iter().map(move |path| (*luid, path)))
+        .map(|(luid, path)| {
+            format!(
+                "{{\"target_luid\":{},\"source_luid\":{},\"source_id\":{},\"target_id\":{},\"active\":{},\"target_available\":{},\"monitor_name\":{},\"path_flags\":{},\"source_status_flags\":{},\"target_status_flags\":{}}}",
+                quote(&format!("{luid:#018x}")),
+                quote(&format!("{:#018x}", path.source_luid)),
+                path.source_id,
+                path.target_id,
+                path.active(),
+                path.target_available,
+                path.monitor_name.as_deref().map_or_else(|| "null".to_owned(), quote),
+                path.flags,
+                path.source_status_flags,
+                path.target_status_flags,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let modes = report
+        .active_modes
+        .iter()
+        .map(|source| {
+            format!(
+                "{{\"source_id\":{},\"target_id\":{},\"name\":{},\"width\":{},\"height\":{},\"refresh_num\":{},\"refresh_den\":{},\"pixel_format\":{}}}",
+                source.source_id,
+                source.target_id,
+                quote(&source.name),
+                source.mode.width,
+                source.mode.height,
+                source.mode.refresh_num,
+                source.mode.refresh_den,
+                quote(match source.mode.format {
+                    PixelFormat::Rgb8 => "Rgb8",
+                    PixelFormat::Rgb10 => "Rgb10",
+                    PixelFormat::ScRgb16Float => "ScRgb16Float",
+                    PixelFormat::Other(_) => "unknown",
+                }),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let edid = report.edid.as_ref().map_or_else(
+        || "null".to_owned(),
+        |edid| {
+            let preferred = edid.preferred_mode.map_or_else(
+                || "null".to_owned(),
+                |mode| format!(
+                    "{{\"width\":{},\"height\":{},\"refresh_hz\":{},\"pixel_format\":\"unknown\"}}",
+                    mode.width,
+                    mode.height,
+                    mode.refresh_num / mode.refresh_den.max(1),
+                ),
+            );
+            format!(
+                "{{\"source\":{},\"manufacturer\":{},\"monitor_name\":{},\"product_code\":{},\"serial\":{},\"extension_count\":{},\"base_mode_count\":{},\"preferred_mode\":{}}}",
+                quote(edid.source),
+                edid.manufacturer.as_deref().map_or_else(|| "null".to_owned(), quote),
+                edid.monitor_name.as_deref().map_or_else(|| "null".to_owned(), quote),
+                edid.product_code.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+                edid.serial.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+                edid.extension_count.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+                edid.base_mode_count.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+                preferred,
+            )
+        },
+    );
+    let evidence = report.evidence.as_ref();
+    let display_id = evidence.and_then(|evidence| evidence.active_display_id);
+    let head_evidence = evidence.and_then(|evidence| {
+        evidence
+            .heads
+            .iter()
+            .take(evidence.head_len)
+            .filter(|head| head.display_id == display_id)
+            .max_by_key(|head| head.phase.unwrap_or(0))
+    });
+    let tag_count = |name: &str| {
+        evidence.and_then(|evidence| {
+            evidence
+                .tags
+                .iter()
+                .take(evidence.tag_len)
+                .find(|tag| tag.name() == name)
+                .map(|tag| tag.count)
+        })
+    };
+    let klog_edid = evidence.map_or_else(
+        || "null".to_owned(),
+        |evidence| {
+            format!(
+                "{{\"probe_records\":{},\"probe_bit\":{},\"transport_status\":{},\"rm_status\":{},\"reported_bytes\":{},\"validation_records\":{},\"checksum_valid\":{},\"checksum_sum\":{}}}",
+                evidence.edid.probe_records,
+                number(evidence.edid.probe_bit),
+                number(evidence.edid.transport_status),
+                number(evidence.edid.rm_status),
+                number(evidence.edid.reported_bytes),
+                evidence.edid.validation_records,
+                evidence.edid.checksum_valid.map_or_else(|| "null".to_owned(), |v| v.to_string()),
+                number(evidence.edid.checksum_sum),
+            )
+        },
+    );
+    let error_values = report.scanout.errors.clone();
+    format!(
+        "{{\"command\":\"display\",\"action\":\"status\",\"ok\":true,\"source\":\"read_only_ccd_and_optional_klog\",\"expected_display_id\":{},\"kmd_active_display_id\":{},\"scanout_gate_reached\":{},\"state_machine_phase\":null,\"monitor_paths\":[{}],\"active_modes\":[{}],\"edid_file_summary\":{},\"edid_klog_summary\":{},\"link\":{{\"bandwidth_code\":{},\"lane_count\":null,\"trained_state\":null}},\"vblank\":{{\"counter\":{},\"last_hardware_timestamp\":null}},\"flip_tokens\":{{\"issued\":null,\"retired\":null}},\"hang_counters\":{{\"app_hang\":null,\"tdr_reset_records\":{},\"tdr_plan_records\":{}}},\"klog_health\":{{\"parsed_records\":{},\"malformed_records\":{},\"ring_saturated\":{},\"wraparound_suspected\":{}}},\"edid_error\":{},\"errors\":{}}}\n",
+        report.expected_display_id,
+        number(display_id),
+        evidence.and_then(|evidence| evidence.gate_reached).map_or_else(|| "null".to_owned(), |gate| gate.to_string()),
+        paths,
+        modes,
+        edid,
+        klog_edid,
+        number(head_evidence.and_then(|head| head.link_bandwidth)),
+        number(head_evidence.and_then(|head| head.vblank_counter)),
+        tag_count("TdrRst").map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        tag_count("TdrPlan").map_or_else(|| "null".to_owned(), |v| v.to_string()),
+        evidence.map_or_else(|| "null".to_owned(), |evidence| evidence.parsed_records.to_string()),
+        evidence.map_or_else(|| "null".to_owned(), |evidence| evidence.malformed_records.to_string()),
+        evidence.map_or_else(|| "null".to_owned(), |evidence| evidence.ring_saturated.to_string()),
+        evidence.map_or_else(|| "null".to_owned(), |evidence| evidence.wraparound_suspected.to_string()),
+        report.edid_error.as_deref().map_or_else(|| "null".to_owned(), quote),
+        strings(&error_values),
+    )
+}
+
 pub fn display_mpo_check(
     plan: crate::display::DisplayModePlan,
     validation: &crate::display::MpoDiagnostic,

@@ -15,7 +15,7 @@
 //! storm shed, TDR drain mid-flight, Stop terminal, token reuse
 //! refusal, wrong-format refusal.
 
-use nv_win_core::gpu::display::evo_notifier::NotifierClass;
+use nv_win_core::gpu::display::evo_notifier::{NotifierClass, NOTIFIER_DWORDS};
 use nv_win_core::gpu::display::flip_chain_model::{
     CompletionKind, DrainReason, FlipChain, FlipChainBatch, FlipChainCompletion, FlipChainError,
     FlipChainOutcome, FlipChainTokenState, FlipSubmit, FlipTiming, HardwareVblank, SyncMode,
@@ -101,6 +101,9 @@ struct Chain6b<'a> {
     now_ts_ns: u64,
     frame_ns: u64,
     forwarded: u32,
+    /// Next notifier present_count to mint (A1 binding: every
+    /// retrace carries a fresh count; replays shed as stale).
+    next_count: u8,
 }
 
 impl<'a> Chain6b<'a> {
@@ -114,6 +117,7 @@ impl<'a> Chain6b<'a> {
             now_ts_ns: TS_START_NS,
             frame_ns: timing.frame_period_ns(),
             forwarded: 0,
+            next_count: 1,
         };
         assert!(h.frame_ns > 0);
         // Oracle backing: map every scanout surface on the sim GMMU and
@@ -216,12 +220,19 @@ impl<'a> Chain6b<'a> {
     /// CRTC_VSYNC reporting enabled; the reporting-disabled path needs
     /// the kernel's enabled gate before any forward, because the chain
     /// emits `NotifyVsync` unconditionally per event.
+    fn fresh_words(&mut self) -> [u32; NOTIFIER_DWORDS] {
+        let words = finished_notifier_record(self.next_count);
+        self.next_count = self.next_count.wrapping_add(1);
+        words
+    }
+
     fn prove_vblank(&mut self, va: u64) -> Option<FlipChainBatch> {
+        let words = self.fresh_words();
         let report = self.verdict.step(DdiEvent::HardwareVblank {
             head: 0,
             hw_address: va,
             notifier_class: NotifierClass::Ca7eWindow,
-            notifier_words: finished_notifier_record(1),
+            notifier_words: words,
         });
         if report.notified == 0 {
             // Shed or storm-shed: the chain must never hear about it.
@@ -410,11 +421,14 @@ fn gate6b_storm_shed() {
     // (`prove_vblank` drains, so drive the DDI layer directly here,
     // forwarding exactly like the bridge: notify iff notified > 0.)
     for _ in 0..STORM_LIMIT + 2 {
+        // Fresh count per retrace (A1 binding); the storm guard (not
+        // the freshness gate) must be what sheds the tail.
+        let words = h.fresh_words();
         let report = h.verdict.step(DdiEvent::HardwareVblank {
             head: 0,
             hw_address: buf_va(0),
             notifier_class: NotifierClass::Ca7eWindow,
-            notifier_words: finished_notifier_record(1),
+            notifier_words: words,
         });
         if report.notified == 0 {
             assert_eq!(report, StepReport::NONE);
@@ -436,6 +450,7 @@ fn gate6b_storm_shed() {
     // No `Err` sheds happened: storm sheds are chain-level empty
     // accepts, all counted above; nothing bypassed the bridge.
     assert_eq!(h.verdict.hw_vblank_shed(), 0);
+    assert_eq!(h.verdict.stale_proof_shed(), 0);
     // The flip retired exactly once (first accepted retrace); the
     // storm added notifies, never a second completion.
     assert_eq!(h.chain.last_emitted_token(), t1);
@@ -476,9 +491,17 @@ fn gate6b_tdr_drain_mid_flight() {
     assert_eq!(h.chain.last_emitted_token(), t2);
 
     // The verdict side mirrors the KMD source teardown on TDR: the
-    // orphaned flips fail honestly, then the source re-arms.
+    // orphaned flips fail honestly, then the source re-arms. Cross-model
+    // agreement (A8): chain terminal completions pair with an abandoned
+    // (closed, counted) verdict — never a silent hang. (Kinds converge
+    // when G5-5's `CompletionKind::FailedHonest` lands; main still
+    // emits `Cancelled` here.)
     h.verdict.disarm();
     assert_eq!(h.verdict.flip_outcome(t1), Some(FlipOutcome::FailedHonest));
+    assert_eq!(
+        h.verdict.wait_verdict(),
+        WaitVerdict::AbandonedOnReset { failed: 2 }
+    );
     h.chain.restart_after_tdr().unwrap();
     h.verdict.arm_head(0);
     h.verdict.set_head_running(0, true);
@@ -541,6 +564,12 @@ fn gate6b_stop_terminal() {
         FlipChainError::WrongState
     );
     assert_eq!(h.chain.last_emitted_token(), t1);
+    // Verdict side mirrors the teardown: abandoned, closed, counted.
+    h.verdict.disarm();
+    assert_eq!(
+        h.verdict.wait_verdict(),
+        WaitVerdict::AbandonedOnReset { failed: 1 }
+    );
     // `75e564b` (Stop gate, lands via G5-5) additionally refuses a
     // second drain after Stop with WrongState; that stricter refusal
     // is pinned by that lane's own unit tests. Stable across both:

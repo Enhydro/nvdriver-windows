@@ -323,6 +323,79 @@ must land in one commit or the kernel tree will not type-check.
 4. **[A]** M13: who owns `note_dpc_drained` cadence in the final wiring —
    kernel drain only, per M13 fix.
 
+## H2-5 re-review (2026-12-11, lane tips as landed)
+
+**[A]** Rerun against: G5-5 `54ba592` (Stop-terminal `75e564b`, G6-13
+`ScanoutPresenter`+`AtomicVblankLatch` facade `461fd35`), G6-11
+`08c9c74` (kernel `vblank_chain` committed; KMD adoption design
+HANDOFF `a3c4574`), G6-14 `wt/pi2` `f4c0722` (adapter swap,
+Stop-terminal scenarios), Pi-K2 `2ade6a3` (+ uncommitted
+`gate6b_chain.rs` cross-model test). M1–M7 verdicts:
+
+- **M1 PASS.** Kernel `drain_one` is the sole production
+  `HardwareVblank{ts_ns, vsync_boundary, proven_address}` construction
+  site, built only after `hardware_vblank_proven_ts` accepts;
+  `FlipChain::on_hardware_vblank` validates `proven_address` against
+  its head. Pi-K2's test harness has the same single-site discipline
+  (`prove_vblank`). Rehearsal construction is `[V]` harness-only.
+- **M2 PASS.** Kernel `VblankChainState` is the sole `VblankNotifyChain`
+  owner; `FlipChain` owns no chain (R-G61); the G6-13 facade composes
+  `FlipChain`+`ScanoutSession` without a second chain.
+- **M3 FAIL (one site, N1 below).** Kernel edge converts QPC→ns only;
+  core/kernel fields are `ts_ns`; Pi-K2 harness is ns-consistent. The
+  G6-14 rehearsal adapter passes microseconds into `ts_ns`.
+- **M4 PASS.** `FlipChain*` prefixes landed; kernel accessor is
+  `completed_present_id`; chain `last_emitted_token()` distinct.
+- **M5 PASS.** `FlipChain::next_token_id()` is the single allocator;
+  Pi-K2 adopts `flip_token`; facade/kernel mint via the inner chain.
+- **M7 PASS.** `ImmediateNotAdvertised` deny in chain submit; kernel
+  submits VsyncLocked only; Pi-K2 refuses `flip_immediate`.
+- **Drain/Stop PASS.** Post-`Stop` drain and `restart_after_tdr`
+  refuse with no counters moved (fresh `FlipChain::new` re-arms);
+  kernel `stop_vblank`/`tdr_reset` call `fc.drain(Stop|TdrReset)`;
+  facade `drain_for_stop`/`drain_for_tdr` mirror; rehearsal +
+  Pi-K2 gate6b scenarios pin Stop-terminal exactly-once.
+
+### New ranked mismatches
+
+- **N1 HIGH — rehearsal adapter unit bug (M3 recurrence).** G6-14
+  `gate6_rehearsal.rs` (`wt/pi2` `f4c0722`): trait
+  `on_hardware_vblank(&mut self, ts_us: u64)` feeds
+  `HardwareVblank { ts_ns: ts_us, .. }` at both construction sites —
+  microseconds (16.667 ms harness cadence) stored in the ns field,
+  silently breaking `estimated_scanline_ns` (≈1000× error) while
+  monotonicity still passes. **Fix:** rename the seam parameter to
+  `ts_ns` and convert µs→ns once at the harness edge (or carry ns
+  throughout); pin with a scanline-estimate assertion. **Owner:** G6-14.
+- **N2 HIGH — two ISR→DPC mechanisms with contradictory contracts.**
+  Kernel `vblank_chain` claims via SPSC atomic ring
+  (`claim_vblank_atomic`, IRQ_RING_CAP slots) while the G6-13 facade
+  contract says the ISR path is `AtomicVblankLatch::set` ONLY
+  (single-slot generation latch; overwrites counted, not queued).
+  Burst behavior differs (queue vs drop-overwrite). **Fix:** KMD lead
+  picks one mechanism for the dxgk seats; the other is deleted or
+  demoted to test-only mirror. **Owner:** KMD lead + G5-5 + G6-11.
+- **N3 MED — kernel asserts `vsync_boundary: true` unconditionally.**
+  Every proven retrace feeds the flip chain as a vsync boundary;
+  PDISP decode does not classify retrace vs mid-frame here. Bounded
+  impact while M7 denies Immediate submits. **Fix:** derive the flag
+  from the ISR decode classification. **Owner:** G6-11.
+- **N4 MED — kernel swallows `on_hardware_vblank` refusals.** Err
+  paths (stopped/drained/non-monotonic/batch-full) are uncounted; the
+  vblank still notifies (honest stall) but no counter records why
+  retirement stopped. **Fix:** count refusals (existing `hw_shed` or a
+  dedicated counter + klog). **Owner:** G6-11.
+- **N5 LOW — facade doc stale.** `scanout_presenter.rs` header still
+  says the chain is "consumed inside the flip chain" (pre-R-G61
+  wording). **Owner:** G5-5.
+- **N6 LOW — Pi-K2 stale duplicate tip.** `8367dd9` duplicates
+  `2ade6a3` on an old base (−4426 lines vs live tip); retire it so
+  merges cannot pick the wrong copy. **Owner:** Pi-K2 / Helper-1.
+
+**[A]** Open (not a mismatch): dxgk.rs adoption seats from HANDOFF
+`a3c4574` are unwired (0 `vblank_chain` refs in `dxgk.rs`) — by design
+until `08c9c74` landed; now unblocked. **Owner:** KMD lead.
+
 ## See also
 
 - [`ACTIVATION_FAILURE_AUDIT.md`](ACTIVATION_FAILURE_AUDIT.md) — R1 root

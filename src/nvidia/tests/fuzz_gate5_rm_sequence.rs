@@ -463,3 +463,102 @@ fn fuzz_modeset_matrix_never_panics() {
         }
     }
 }
+
+#[test]
+fn fuzz_modeset_transition_executor_never_panics() {
+    use nv_win_core::gpu::display::gate5_rm_sequence_model::Step;
+    use nv_win_core::gpu::display::gate5_rollback_model::RollbackJournal;
+    use nv_win_core::gpu::display::modeset_matrix_model::{
+        modes_from_dtds, plan_transition, TrainedLink,
+    };
+    use nv_win_core::gpu::display::modeset_transition_executor::{
+        execute_transition, ModesetOutcome, RmLink, StepReply, TrainReply,
+    };
+    use nv_win_core::gpu::display::{dp_link_model::LinkRate, edid::DetailedTiming};
+    use nv_win_core::hw_gate::GateInputs;
+
+    struct CountingRm {
+        rng: XorShift,
+    }
+    impl RmLink for CountingRm {
+        fn issue(&mut self, _step: &Step) -> StepReply {
+            StepReply {
+                ok: self.rng.next_u64() & 1 == 1,
+                elapsed_ms: (self.rng.next_u64() % 3000) as u32,
+            }
+        }
+        fn train_attempt(&mut self, _cmd: u32, _data: u32) -> TrainReply {
+            TrainReply {
+                status_ok: self.rng.next_u64() & 1 == 1,
+                retry_ms: (self.rng.next_u64() % 100) as u32,
+                err: (self.rng.next_u64() as u32) & 0xe000_00f7,
+            }
+        }
+    }
+
+    let mut rng = XorShift::new(0x5452_414e);
+    let mk = |rng: &mut XorShift| DetailedTiming {
+        pixel_clock_khz: 50_000 + (rng.next_u64() % 600_000) as u32,
+        hactive: 640 + (rng.next_u64() % 3200) as u32,
+        hblank: 100 + (rng.next_u64() % 600) as u32,
+        hsync_offset: 40,
+        hsync_width: 44,
+        hsync_positive: true,
+        vactive: 480 + (rng.next_u64() % 2000) as u32,
+        vblank: 30 + (rng.next_u64() % 100) as u32,
+        vsync_offset: 4,
+        vsync_width: 5,
+        vsync_positive: true,
+        interlaced: false,
+        hsize_mm: 0,
+        vsize_mm: 0,
+    };
+    for _ in 0..300 {
+        let (da, db) = (mk(&mut rng), mk(&mut rng));
+        let ma = modes_from_dtds(&[da]);
+        let mb = modes_from_dtds(&[db]);
+        if let (Some(Some(a)), Some(Some(b))) = (ma.first(), mb.first()) {
+            if let Ok(plan) = plan_transition(
+                &TrainedLink {
+                    rate: LinkRate::Hbr2,
+                    lanes: 2,
+                },
+                a,
+                b,
+                Some(&db),
+                0x800,
+                0,
+                0,
+            ) {
+                let mut rm = CountingRm {
+                    rng: XorShift::new(rng.next_u64()),
+                };
+                let mut journal = RollbackJournal::new();
+                let gate = GateInputs {
+                    opt_in_present: rng.next_u64() & 1 == 1,
+                    boot_kicks: 0,
+                    prev_boot_abrupt: false,
+                    ack_crash: false,
+                    requested_gate: 0,
+                };
+                let rep = execute_transition(
+                    &mut rm,
+                    &plan,
+                    &gate,
+                    &mut journal,
+                    TrainType::Normal,
+                    false,
+                    None,
+                );
+                assert!(matches!(
+                    rep.outcome,
+                    ModesetOutcome::Applied
+                        | ModesetOutcome::RolledBack
+                        | ModesetOutcome::Denied
+                        | ModesetOutcome::Failed(_)
+                ));
+                assert!(journal.sealed().is_some());
+            }
+        }
+    }
+}

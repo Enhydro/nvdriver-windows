@@ -189,23 +189,55 @@ fn cancel_supersede_head_of_line_order() {
 }
 
 #[test]
-fn equal_timestamp_event_latches_nothing() {
-    // [V] A3: a second event at the same ts_ns completes nothing
-    // (invalid counter only); the next strictly-later event latches.
+fn equal_ts_is_a_counted_duplicate_not_a_second_latch() {
+    // A3: the second event at the same timestamp is a duplicate of the vblank
+    // already consumed. It is shed as an empty batch: no latch, no state
+    // change, and the shed is counted.
     let mut c = chain3();
-    submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
-    submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
-    let b1 = c.on_hardware_vblank(hw(100, true)).unwrap();
-    assert_eq!(completions(&b1)[0], (1, CompletionKind::Flipped));
-    let invalid_before = c.counters().invalid_events;
-    let hw_before = c.counters().hw_events;
+    let t1 = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    let t2 = submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    let b1 = c.on_hardware_vblank(hw_at(100, true, VA0)).unwrap();
+    assert_eq!(completions(&b1)[0].0, t1);
     let b2 = c.on_hardware_vblank(hw_at(100, true, VA1)).unwrap();
-    assert_eq!(b2.len, 0, "equal ts must not emit (no second latch)");
-    assert_eq!(c.counters().invalid_events, invalid_before + 1);
-    assert_eq!(c.counters().hw_events, hw_before);
-    assert_eq!(c.last_emitted_token(), 1);
-    let b3 = c.on_hardware_vblank(hw_at(101, true, VA1)).unwrap();
-    assert_eq!(completions(&b3)[0], (2, CompletionKind::Flipped));
+    assert_eq!(b2.len, 0);
+    assert_eq!(c.token_state(t2), Some(FlipChainTokenState::Queued));
+    assert_eq!(c.counters().duplicate_events, 1);
+    assert_eq!(c.counters().flipped, 1);
+}
+
+#[test]
+fn zero_ts_is_invalid_evidence_without_state_change() {
+    // A9: timestamp 0 is the unset sentinel; refused before any state moves.
+    let mut c = chain3();
+    let t1 = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    assert_eq!(
+        c.on_hardware_vblank(hw_at(0, true, VA0)),
+        Err(FlipChainError::InvalidTimestamp)
+    );
+    assert_eq!(c.token_state(t1), Some(FlipChainTokenState::Queued));
+    assert_eq!(c.counters().invalid_events, 1);
+}
+
+#[test]
+fn non_boundary_event_never_latches_a_queued_head() {
+    // N3: a retrace that is not a vblank boundary cannot latch the head, so a
+    // constant boundary flag can never mask a missed one.
+    let mut c = chain3();
+    let t1 = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    let b = c.on_hardware_vblank(hw_at(100, false, VA0)).unwrap();
+    assert_eq!(b.len, 1, "only the NotifyVsync outcome, no completion");
+    assert_eq!(c.token_state(t1), Some(FlipChainTokenState::Queued));
+}
+
+#[test]
+fn head_queued_tracks_the_head_token_for_the_proof_address() {
+    // A2 fallback rule: the proof address is the queued head's only while a
+    // flip waits. An empty chain has no queued head.
+    let mut c = chain3();
+    assert!(!c.head_queued());
+    let _t1 = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    assert!(c.head_queued());
+    assert_eq!(c.next_latch_address(), VA0);
 }
 
 #[test]
@@ -333,9 +365,9 @@ fn submit_validation_failures() {
 
 #[test]
 fn mode_change_flush_supersedes_and_gates() {
-    // [V] Flush marks queued flips superseded (emitted at the next
-    // hardware event), blanks the head, refuses submits until confirm,
-    // and retimes scanline estimates.
+    // [V] Flush completes deterministically NOW (A7): queued flips
+    // retire as Superseded stamped ts_ns, head blanks, submits
+    // refused until confirm; a later hardware event emits nothing.
     let mut c = chain3();
     submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
     submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
@@ -352,7 +384,6 @@ fn mode_change_flush_supersedes_and_gates() {
             100,
         )
         .unwrap();
-    // A7: flush completes deterministically NOW, no vblank wait.
     assert_eq!(completions(&flushed)[0], (1, CompletionKind::Superseded));
     assert_eq!(completions(&flushed)[1], (2, CompletionKind::Superseded));
     assert_eq!(c.pending_len(), 0);
@@ -377,8 +408,9 @@ fn mode_change_flush_supersedes_and_gates() {
 
 #[test]
 fn tdr_drain_exactly_once_and_restart() {
-    // [V] TDR drain completes every staged token exactly once as
-    // cancellations (never flips), fence reaches the last token, a
+    // [V] TDR drain completes every staged token exactly once
+    // (queued -> FailedHonest, cancelled -> Cancelled; never flips),
+    // fence reaches the last token, a
     // second drain is empty, restart reopens submits with continuing
     // token ids.
     let mut c = chain3();
@@ -413,7 +445,7 @@ fn tdr_drain_exactly_once_and_restart() {
 
 #[test]
 fn stop_drain_is_terminal() {
-    // [V] Stop drain: same exactly-once cancellations, then terminal —
+    // [V] Stop drain: same exactly-once honest close, then terminal —
     // no restart, no hardware acceptance.
     let mut c = chain3();
     submit(&mut c, 0, VA0, SyncMode::VsyncLocked);

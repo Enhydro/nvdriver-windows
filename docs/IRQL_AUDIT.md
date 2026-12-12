@@ -12,7 +12,7 @@ callback and interrupt/DPC function in `kernel-wddm/src/**` must carry an
 or above (and all ISR/DPC paths) must not call pageable helpers
 (paged pool, ERESOURCE/FAST_MUTEX/ExAcquire, KeWaitFor*, KeDelayExecutionThread).
 
-Totals: 21 files scanned, 90 gaps (90 baselined, 0 new, 0 stale baseline entries). missing_irql_doc=90.
+Totals: 22 files scanned, 90 gaps (90 baselined, 0 new, 0 stale baseline entries). missing_irql_doc=90.
 
 | File | Line | Handler | Kind | Call | Documented IRQL |
 |---|---|---|---|---|---|
@@ -100,7 +100,7 @@ Totals: 21 files scanned, 90 gaps (90 baselined, 0 new, 0 stale baseline entries
 | `kernel-wddm/src/dxgk/kmdod.rs` | 156 | `kmdod_noop_success` | missing_irql_doc | - | - |
 | `kernel-wddm/src/dxgk/kmdod.rs` | 161 | `kmdod_set_pointer_shape` | missing_irql_doc | - | - |
 | `kernel-wddm/src/dxgk/kmdod.rs` | 167 | `kmdod_control_interrupt` | missing_irql_doc | - | - |
-| `kernel-wddm/src/lib.rs` | 26 | `DriverEntry` | missing_irql_doc | - | - |
+| `kernel-wddm/src/lib.rs` | 27 | `DriverEntry` | missing_irql_doc | - | - |
 | `kernel-wddm/src/pci.rs` | 154 | `sync_query_iface_completion` | missing_irql_doc | - | - |
 | `kernel-wddm/src/pci.rs` | 172 | `flr_reset_completion` | missing_irql_doc | - | - |
 | `kernel-wddm/src/sync.rs` | 42 | `lock_raise_to_dpc` | missing_irql_doc | - | - |

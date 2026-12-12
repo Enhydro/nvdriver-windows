@@ -3,10 +3,15 @@
 //! armed AND running hardware head, software ticks frozen, completion
 //! only on address match, storm shed without losing flips.
 
+extern crate std;
+
+use std::vec::Vec;
+
+use super::super::evo_notifier::NotifierClass;
 use super::super::present_model::{FlipRequest, InterruptKind, PresentFormat};
 use super::{
-    encode_notify_plan, target_for_source, ChainError, NotifyOp, VblankNotifyChain, VblankSource,
-    STORM_LIMIT, VIDPN_TARGET_ID_SOURCE0,
+    encode_notify_plan, qpc_counts_to_ns, target_for_source, ChainError, NotifyOp,
+    VblankNotifyChain, VblankSource, STORM_LIMIT, VIDPN_TARGET_ID_SOURCE0,
 };
 
 const TARGET: u32 = 0x100;
@@ -79,6 +84,7 @@ fn armed_hw_vblank_notifies_with_latched_address() {
             kind,
             target_id,
             address,
+            ts_ns: _,
         })) = plan.ops.get(i)
         {
             assert_eq!(*kind, InterruptKind::CrtcVsync);
@@ -392,4 +398,459 @@ fn notify_plans_are_deterministic() {
         assert_eq!(ea[i], eb[i]);
         i += 1;
     }
+}
+
+#[test]
+fn hardware_vblank_proven_sweep_reject_freezes_and_success_completes_once() {
+    use super::super::evo_notifier::{decode_notifier, NotifierClass, NotifierStatus};
+    // Deterministic xorshift64 (no external crates).
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next_u64() % n
+        }
+    }
+    let mut rng = Rng(0xc121_0001);
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    for iter in 0..250u64 {
+        let mut c = running_chain();
+        let addr = 0x6000 + (iter % 3) * 0x1000;
+        let id = 100 + iter;
+        c.queue_flip(flip(id, addr)).unwrap();
+        let mut words = [
+            (rng.next_u64() >> 32) as u32,
+            (rng.next_u64() >> 32) as u32,
+            (rng.next_u64() >> 32) as u32,
+            (rng.next_u64() >> 32) as u32,
+        ];
+        if rng.below(3) == 0 {
+            // Force the Finished status bits (31:30 = 2) sometimes.
+            words[0] = (words[0] & 0x3fff_ffff) | 0x8000_0000;
+        }
+        let hw = [addr, addr + 0x1000, 0][rng.below(3) as usize];
+        let oracle_finished = matches!(
+            decode_notifier(NotifierClass::C67eWindow, &words),
+            Ok(st) if st.status == NotifierStatus::Finished
+        );
+        let v0 = c.vblank();
+        let n0 = c.notified_vblank();
+        let res = c.hardware_vblank_proven(0, hw, NotifierClass::C67eWindow, &words);
+        if oracle_finished && hw == addr {
+            let plan = res.unwrap();
+            assert!(has_complete(&plan, id, addr), "iter {iter}");
+            assert_eq!(c.vblank(), v0 + 1, "success advances exactly once");
+            // Exactly-once completion: a repeat proven call (expected
+            // address is now the latched one, no flip pending) emits
+            // no second CompleteFlip for the same id.
+            let plan2 = c
+                .hardware_vblank_proven(0, addr, NotifierClass::C67eWindow, &finished)
+                .unwrap();
+            assert!(
+                !has_complete(&plan2, id, addr),
+                "iter {iter}: double completion"
+            );
+            assert_eq!(c.vblank(), v0 + 2, "vblank monotonic +1 per success");
+        } else {
+            let want = if oracle_finished {
+                ChainError::AddressMismatch
+            } else {
+                ChainError::UpdateNotComplete
+            };
+            assert_eq!(
+                res.unwrap_err(),
+                want,
+                "iter {iter} hw={hw:#x} words={words:?}"
+            );
+            // Rejection freezes every counter and preserves the flip.
+            assert_eq!(c.vblank(), v0, "iter {iter}: reject advanced vblank");
+            assert_eq!(c.notified_vblank(), n0, "iter {iter}: reject notified");
+            let plan = c
+                .hardware_vblank_proven(0, addr, NotifierClass::C67eWindow, &finished)
+                .unwrap();
+            assert!(
+                has_complete(&plan, id, addr),
+                "iter {iter}: flip lost after reject"
+            );
+            assert_eq!(c.vblank(), v0 + 1);
+        }
+    }
+}
+
+#[test]
+fn storm_shed_sweep_model_vs_chain() {
+    use super::super::evo_notifier::{decode_notifier, NotifierClass, NotifierStatus};
+    // Deterministic xorshift64 (no external crates).
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next_u64() % n
+        }
+    }
+    // Model state mirroring the documented chain semantics:
+    // reject checks (address/decode) precede the storm shed; a shed
+    // freezes vblank/notified counters, increments storm_dropped,
+    // and preserves the pending flip queue; note_dpc_drained resets
+    // only pending_notifies (storm_dropped is sticky).
+    // Deterministic boundary block (C-22 mutation round 3): random
+    // trials alone rarely sit exactly at STORM_LIMIT when a drain or
+    // shed decision lands, so pin the boundary explicitly.
+    {
+        let mut c = running_chain();
+        c.queue_flip(flip(900, 0xA000)).unwrap();
+        for _ in 0..STORM_LIMIT {
+            let plan = c.hardware_vblank(0).unwrap();
+            assert!(has_notify(&plan));
+        }
+        assert_eq!(c.pending_notifies(), STORM_LIMIT);
+        assert_eq!(c.storm_dropped(), 0);
+        let v = c.vblank();
+        let plan = c.hardware_vblank(0).unwrap();
+        assert_eq!(plan.len, 0, "retrace at the limit must shed");
+        assert_eq!(c.vblank(), v, "shed freezes the vblank counter");
+        assert_eq!(c.storm_dropped(), 1);
+        c.note_dpc_drained();
+        assert_eq!(c.pending_notifies(), 0);
+        assert_eq!(c.storm_dropped(), 1, "drain must not reset storm_dropped");
+        let plan = c.hardware_vblank(0).unwrap();
+        assert!(
+            has_notify(&plan),
+            "first retrace after drain notifies again"
+        );
+    }
+    let mut rng = Rng(0xc121_0002);
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let begun = [0x4000_0000u32, 0, 9, 2];
+    for _trial in 0..40 {
+        let mut c = running_chain();
+        let mut queue: std::collections::VecDeque<(u64, u64)> = std::collections::VecDeque::new();
+        let mut programmed: u64 = 0;
+        let mut vblank_cnt: u32 = 0;
+        let mut notified_cnt: u32 = 0;
+        let mut pending_notifies: u32 = 0;
+        let mut storm_dropped: u64 = 0;
+        let mut vsync_enabled = true;
+        let mut completed: Vec<u64> = Vec::new();
+        let mut next_id: u64 = 1;
+        let expected_addr = |queue: &std::collections::VecDeque<(u64, u64)>, programmed: u64| {
+            queue.front().map(|(_, a)| *a).unwrap_or(programmed)
+        };
+        for _op in 0..300 {
+            // Shared latch-step prediction (after reject/shed gates).
+            macro_rules! latch_step {
+                () => {{
+                    vblank_cnt += 1;
+                    let mut done: Option<(u64, u64)> = None;
+                    if let Some((qid, qaddr)) = queue.pop_front() {
+                        programmed = qaddr;
+                        completed.push(qid);
+                        done = Some((qid, qaddr));
+                    }
+                    if vsync_enabled {
+                        notified_cnt = vblank_cnt;
+                        pending_notifies += 1;
+                    }
+                    done
+                }};
+            }
+            match rng.below(20) {
+                0..=4 => {
+                    // queue_flip (capacity 3 in the presenter)
+                    let addr = 0x6000 + (next_id % 5) * 0x1000;
+                    let res = c.queue_flip(flip(next_id, addr));
+                    if queue.len() >= 3 {
+                        assert!(res.is_err(), "queue full must reject");
+                    } else {
+                        res.unwrap();
+                        queue.push_back((next_id, addr));
+                    }
+                    next_id += 1;
+                }
+                5..=10 => {
+                    let res = c.hardware_vblank(0);
+                    if vsync_enabled && pending_notifies >= STORM_LIMIT {
+                        storm_dropped += 1;
+                        let plan = res.unwrap();
+                        assert_eq!(plan.len, 0, "shed plan must be empty");
+                    } else {
+                        let plan = res.unwrap();
+                        let done = latch_step!();
+                        match done {
+                            Some((qid, qaddr)) => assert!(has_complete(&plan, qid, qaddr)),
+                            None => assert!(!plan.ops[..plan.len]
+                                .iter()
+                                .any(|o| matches!(o, Some(NotifyOp::CompleteFlip { .. })))),
+                        }
+                        assert_eq!(has_notify(&plan), vsync_enabled);
+                    }
+                }
+                11..=14 => {
+                    let want_addr = expected_addr(&queue, programmed);
+                    let addr = [want_addr, want_addr + 0x1000, 0][rng.below(3) as usize];
+                    let res = c.hardware_vblank_latched(0, addr);
+                    if addr != want_addr {
+                        assert_eq!(res.unwrap_err(), ChainError::AddressMismatch);
+                    } else if vsync_enabled && pending_notifies >= STORM_LIMIT {
+                        storm_dropped += 1;
+                        assert_eq!(res.unwrap().len, 0, "shed plan must be empty");
+                    } else {
+                        let plan = res.unwrap();
+                        let done = latch_step!();
+                        if let Some((qid, qaddr)) = done {
+                            assert!(has_complete(&plan, qid, qaddr));
+                        }
+                        assert_eq!(has_notify(&plan), vsync_enabled);
+                    }
+                }
+                15..=17 => {
+                    let want_addr = expected_addr(&queue, programmed);
+                    let addr = [want_addr, want_addr + 0x1000][rng.below(2) as usize];
+                    let words: [u32; 4] = match rng.below(3) {
+                        0 => finished,
+                        1 => begun,
+                        _ => [
+                            (rng.next_u64() >> 32) as u32,
+                            (rng.next_u64() >> 32) as u32,
+                            (rng.next_u64() >> 32) as u32,
+                            (rng.next_u64() >> 32) as u32,
+                        ],
+                    };
+                    let oracle_finished = matches!(
+                        decode_notifier(NotifierClass::C67eWindow, &words),
+                        Ok(st) if st.status == NotifierStatus::Finished
+                    );
+                    let res = c.hardware_vblank_proven(0, addr, NotifierClass::C67eWindow, &words);
+                    if !oracle_finished {
+                        assert_eq!(res.unwrap_err(), ChainError::UpdateNotComplete);
+                    } else if addr != want_addr {
+                        assert_eq!(res.unwrap_err(), ChainError::AddressMismatch);
+                    } else if vsync_enabled && pending_notifies >= STORM_LIMIT {
+                        storm_dropped += 1;
+                        assert_eq!(res.unwrap().len, 0, "shed plan must be empty");
+                    } else {
+                        let plan = res.unwrap();
+                        let done = latch_step!();
+                        if let Some((qid, qaddr)) = done {
+                            assert!(has_complete(&plan, qid, qaddr));
+                        }
+                        assert_eq!(has_notify(&plan), vsync_enabled);
+                    }
+                }
+                18 => {
+                    c.note_dpc_drained();
+                    pending_notifies = 0;
+                }
+                _ => {
+                    vsync_enabled = !vsync_enabled;
+                    c.control_interrupt(InterruptKind::CrtcVsync, vsync_enabled);
+                }
+            }
+            assert_eq!(c.vblank(), vblank_cnt, "vblank counter drift");
+            assert_eq!(c.notified_vblank(), notified_cnt, "notified counter drift");
+            assert_eq!(c.pending_notifies(), pending_notifies, "pending drift");
+            assert_eq!(
+                c.storm_dropped(),
+                storm_dropped,
+                "storm_dropped drift (must be sticky/monotonic)"
+            );
+        }
+        // Exactly-once FIFO: completions are a prefix of queued ids in
+        // submission order with no duplicates.
+        let mut sorted = completed.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), completed.len(), "flip completed twice");
+        assert!(
+            completed.windows(2).all(|w| w[0] < w[1]),
+            "completions must be FIFO increasing"
+        );
+    }
+}
+
+#[test]
+fn proven_ts_stamps_notify_and_advances_fence() {
+    // G6-11: the timestamped proven path stamps its NotifyInterrupt
+    // op with the retrace ts, and a retired flip advances the fence.
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let mut c = running_chain();
+    c.queue_flip(flip(42, 0x6000)).unwrap();
+    assert_eq!(c.last_retired_present_id(), 0);
+    assert_eq!(c.last_hw_ts_ns(), None);
+    let plan = c
+        .hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 1_000)
+        .unwrap();
+    let mut saw_ts = None;
+    let mut i = 0;
+    while i < plan.len {
+        if let Some(Some(NotifyOp::NotifyInterrupt { ts_ns, .. })) = plan.ops.get(i) {
+            saw_ts = Some(*ts_ns);
+        }
+        i += 1;
+    }
+    assert_eq!(saw_ts, Some(1_000));
+    assert!(has_complete(&plan, 42, 0x6000));
+    assert_eq!(c.last_retired_present_id(), 42);
+    assert_eq!(c.last_hw_ts_ns(), Some(1_000));
+    // Legacy entry points stamp the last anchor, never a new clock.
+    let plan2 = c.hardware_vblank(0).unwrap();
+    let mut saw_ts2 = None;
+    let mut i = 0;
+    while i < plan2.len {
+        if let Some(Some(NotifyOp::NotifyInterrupt { ts_ns, .. })) = plan2.ops.get(i) {
+            saw_ts2 = Some(*ts_ns);
+        }
+        i += 1;
+    }
+    assert_eq!(saw_ts2, Some(1_000));
+    assert_eq!(c.last_hw_ts_ns(), Some(1_000));
+}
+
+#[test]
+fn proven_ts_backwards_rejects_frozen() {
+    // A backwards ts is torn evidence: reject before anything moves.
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let mut c = running_chain();
+    c.queue_flip(flip(1, 0x6000)).unwrap();
+    c.hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 500)
+        .unwrap();
+    c.queue_flip(flip(2, 0x7000)).unwrap();
+    let v_before = c.vblank();
+    let err = c
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 499)
+        .unwrap_err();
+    assert_eq!(err, ChainError::NonMonotonicTimestamp);
+    assert_eq!(c.vblank(), v_before);
+    assert_eq!(c.last_hw_ts_ns(), Some(500));
+    assert_eq!(c.last_retired_present_id(), 1);
+    // A3: an equal ts is a duplicate of the vblank already consumed. It is
+    // refused with the state frozen, so it can never latch a second flip.
+    let err = c
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 500)
+        .unwrap_err();
+    assert_eq!(err, ChainError::NonMonotonicTimestamp);
+    assert_eq!(c.last_retired_present_id(), 1);
+    assert_eq!(c.last_hw_ts_ns(), Some(500));
+    // The next distinct vblank completes flip 2.
+    let plan = c
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 501)
+        .unwrap();
+    assert!(has_complete(&plan, 2, 0x7000));
+    assert_eq!(c.last_retired_present_id(), 2);
+}
+
+#[test]
+fn proven_ts_zero_is_invalid_evidence() {
+    // A9: 0 is the unset sentinel, never a valid retrace timestamp.
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let mut c = running_chain();
+    c.queue_flip(flip(1, 0x6000)).unwrap();
+    let v_before = c.vblank();
+    let err = c
+        .hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 0)
+        .unwrap_err();
+    assert_eq!(err, ChainError::InvalidTimestamp);
+    assert_eq!(c.vblank(), v_before);
+    assert_eq!(c.last_hw_ts_ns(), None);
+    assert_eq!(c.last_retired_present_id(), 0);
+}
+
+#[test]
+fn head_latch_override_is_the_single_proof_address() {
+    // A2: once the head's address is installed, a retrace proves exactly that
+    // address. A stale or other-token address is refused with the state frozen.
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let mut c = running_chain();
+    c.queue_flip(flip(1, 0x6000)).unwrap();
+    c.queue_flip(flip(2, 0x7000)).unwrap();
+    c.set_head_latch_address(Some(0x6000));
+    assert_eq!(
+        c.proof_snapshot(NotifierClass::C67eWindow, &finished)
+            .expected_address,
+        0x6000
+    );
+    let v_before = c.vblank();
+    let err = c
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 100)
+        .unwrap_err();
+    assert_eq!(err, ChainError::AddressMismatch);
+    assert_eq!(c.vblank(), v_before);
+    assert_eq!(c.last_retired_present_id(), 0);
+    // The head's own address proves the head.
+    let plan = c
+        .hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 100)
+        .unwrap();
+    assert!(has_complete(&plan, 1, 0x6000));
+    // Once flip 1 retires, the head is flip 2: its address proves it, and
+    // the retired flip's address no longer does.
+    c.set_head_latch_address(Some(0x7000));
+    let stale = c
+        .hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 101)
+        .unwrap_err();
+    assert_eq!(stale, ChainError::AddressMismatch);
+    let plan = c
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 101)
+        .unwrap();
+    assert!(has_complete(&plan, 2, 0x7000));
+}
+
+#[test]
+fn qpc_counts_to_ns_is_exact_total_and_saturating() {
+    // M3/A9: exact conversion from a fixed base; a backwards count or the
+    // base-equal (unset) count maps to 0; a zero frequency never divides.
+    assert_eq!(
+        qpc_counts_to_ns(10_000_000, 100, 100 + 10_000_000),
+        1_000_000_000
+    );
+    assert_eq!(qpc_counts_to_ns(10_000_000, 100, 100), 0);
+    assert_eq!(qpc_counts_to_ns(10_000_000, 100, 99), 0);
+    assert_eq!(qpc_counts_to_ns(0, 0, 5), 0);
+    // Fractional: 3 ticks from base at 2 Hz is 1.5 s.
+    assert_eq!(qpc_counts_to_ns(2, 0, 3), 1_500_000_000);
+    // Whole-term saturation, never wrap.
+    assert_eq!(qpc_counts_to_ns(1, 0, u64::MAX), u64::MAX);
+}
+
+#[test]
+fn scanline_at_anchors_on_last_retrace() {
+    // G6-11: anchored interpolation is monotonic and hardware-derived.
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let mut c = running_chain();
+    // Before any accepted timestamped retrace: no anchor.
+    assert_eq!(c.scanline_at(0, 16_666_667), None);
+    c.hardware_vblank_proven_ts(0, 0, NotifierClass::C67eWindow, &finished, 10_000)
+        .unwrap();
+    // At the anchor the beam is at the first blank line (vactive).
+    assert_eq!(c.scanline_at(10_000, 16_666_667), Some((1080, true)));
+    // Zero period and backwards queries have no raster.
+    assert_eq!(c.scanline_at(10_000, 0), None);
+    assert_eq!(c.scanline_at(9_999, 16_666_667), None);
+    // One full frame later the same line returns.
+    assert_eq!(
+        c.scanline_at(10_000 + 16_666_667, 16_666_667),
+        Some((1080, true))
+    );
+    // Quarter frame: vactive + vtotal/4 = 1080 + 281 (1125/4 trunc).
+    assert_eq!(
+        c.scanline_at(10_000 + 16_666_667 / 4, 16_666_667),
+        Some(((1080 + 281) % 1125, (1080 + 281) % 1125 >= 1080))
+    );
+    // Disarm clears the anchor but never the fence.
+    c.disarm();
+    assert_eq!(c.scanline_at(20_000, 16_666_667), None);
+    assert_eq!(c.last_hw_ts_ns(), None);
 }

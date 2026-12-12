@@ -3825,6 +3825,10 @@ fn fuzz_vblank_notify_differential_shadow() {
                                 kind: shadow.kind,
                                 target_id: shadow.target_id,
                                 address: shadow.programmed,
+                                // Shadow drives legacy entry points only:
+                                // no timestamped retrace was accepted, so
+                                // the stamp is the pre-anchor 0 (G6-11).
+                                ts_ns: 0,
                             });
                             want.push(NotifyOp::NotifyDpc);
                             shadow.notified_vblank = shadow.vblank;
@@ -3847,6 +3851,7 @@ fn fuzz_vblank_notify_differential_shadow() {
                                     kind,
                                     target_id,
                                     address,
+                                    ts_ns: _,
                                 } => (1u32, kind.wdk_type(), target_id, address as u32),
                                 NotifyOp::NotifyDpc => (2, 0, 0, 0),
                                 NotifyOp::CompleteFlip {
@@ -4355,4 +4360,141 @@ fn fuzz_intr_table_probe_status_and_replies() {
     let first = run_once(0x1ABE_0001);
     let second = run_once(0x1ABE_0001);
     assert_eq!(first, second, "probe fuzz replay must be deterministic");
+}
+
+#[test]
+fn fuzz_vblank_proven_ts_monotonic_and_anchored() {
+    // G6-11: timestamped proven path under hostile ts/address/notifier
+    // mixes. Oracles: any Err freezes (vblank, fence, anchor); an
+    // accepted event stamps its NotifyInterrupt with the input ts and
+    // moves the anchor; a storm-shed empty plan moves nothing;
+    // scanline_at unwrapped position is monotonic in now_ts.
+    use nv_win_core::gpu::display::evo_notifier::NotifierClass;
+    use nv_win_core::gpu::display::present_model::{FlipRequest, InterruptKind, PresentFormat};
+    use nv_win_core::gpu::display::vblank_notify_model::{ChainError, NotifyOp, VblankNotifyChain};
+
+    let run_once = |seed: u64| -> Vec<u8> {
+        let mut rng = XorShift::new(seed);
+        let mut log: Vec<u8> = Vec::new();
+        let mut c = VblankNotifyChain::new(0x100, 2200, 1125, 1080);
+        c.arm_head(0).unwrap();
+        c.set_head_running(0, true).unwrap();
+        c.control_interrupt(InterruptKind::CrtcVsync, true);
+        let finished = [0x8000_0000u32, 0, 9, 2];
+        let beguned = [0x4000_0000u32, 0, 9, 2];
+        let mut programmed: u64 = 0;
+        let mut queue: Vec<(u64, u64)> = Vec::new(); // (present_id, address)
+        let mut next_id: u64 = 1;
+        let mut anchor: Option<u64> = None;
+        let mut fence: u64 = 0;
+        let mut now: u64 = 1_000_000;
+        let period: u64 = 16_666_667;
+        let mut i = 0;
+        while i < 512 {
+            // Occasionally queue a flip (FIFO head determines expected).
+            if rng.below(3) == 0 && queue.len() < 3 {
+                let addr = [0x6000u64, 0x7000, 0x8000][rng.below(3)];
+                let req = FlipRequest {
+                    present_id: next_id,
+                    address: addr,
+                    segment: 1,
+                    pitch_bytes: 7680,
+                    format: PresentFormat::X8R8G8B8,
+                };
+                if c.queue_flip(req).is_ok() {
+                    queue.push((next_id, addr));
+                    next_id += 1;
+                }
+            }
+            let expected = match queue.first() {
+                Some(&(_, a)) => a,
+                None => programmed,
+            };
+            let addr = match rng.below(4) {
+                0 => expected,
+                1 => expected ^ 0x1000,
+                _ => expected,
+            };
+            let words = if rng.below(4) == 0 { beguned } else { finished };
+            // Ts usually advances; sometimes hostile-backwards/equal.
+            let ts = match rng.below(6) {
+                0 => anchor.map_or(now, |a| a.wrapping_sub(1)),
+                1 => anchor.unwrap_or(now),
+                _ => {
+                    now = now.saturating_add(1 + (rng.next_u64() % 20_000_000));
+                    now
+                }
+            };
+            let (v_before, fence_before, anchor_before) =
+                (c.vblank(), c.last_retired_present_id(), c.last_hw_ts_ns());
+            assert_eq!(anchor_before, anchor);
+            assert_eq!(c.last_retired_present_id(), fence);
+            match c.hardware_vblank_proven_ts(0, addr, NotifierClass::C67eWindow, &words, ts) {
+                Err(e) => {
+                    // Frozen: nothing moved, flip queue intact.
+                    assert_eq!(c.vblank(), v_before);
+                    assert_eq!(c.last_retired_present_id(), fence_before);
+                    assert_eq!(c.last_hw_ts_ns(), anchor_before);
+                    let _ = e;
+                    log.push(0xE0);
+                }
+                Ok(plan) => {
+                    if plan.len == 0 {
+                        // Storm shed: anchor and vblank frozen.
+                        assert_eq!(c.last_hw_ts_ns(), anchor_before);
+                        assert_eq!(c.vblank(), v_before);
+                        log.push(0x50);
+                    } else {
+                        // Accepted: anchor == ts, stamps match.
+                        assert_eq!(c.last_hw_ts_ns(), Some(ts));
+                        anchor = Some(ts);
+                        let mut saw_notify = false;
+                        let mut k = 0;
+                        while k < plan.len {
+                            match plan.ops.get(k) {
+                                Some(Some(NotifyOp::NotifyInterrupt {
+                                    ts_ns: ots,
+                                    address,
+                                    ..
+                                })) => {
+                                    assert_eq!(*ots, ts, "notify must carry input ts");
+                                    // Notify address is the post-latch
+                                    // programmed address == expected at
+                                    // event start (head addr or previous).
+                                    assert_eq!(*address, expected);
+                                    saw_notify = true;
+                                }
+                                Some(Some(NotifyOp::CompleteFlip { present_id, .. })) => {
+                                    let (id, a) = queue.remove(0);
+                                    assert_eq!(*present_id, id);
+                                    programmed = a;
+                                    fence = id;
+                                }
+                                _ => {}
+                            }
+                            k += 1;
+                        }
+                        assert!(saw_notify, "enabled accepted event must notify");
+                        assert_eq!(c.last_retired_present_id(), fence);
+                        log.push(0xA0);
+                    }
+                }
+            }
+            // Scanline anchoring oracle (when anchored).
+            if let Some(a) = anchor {
+                let probe_now = a.saturating_add(rng.next_u64() % 40_000_000);
+                let got = c.scanline_at(probe_now, period);
+                let into = (probe_now - a) as u128 * 1125u128 / period as u128;
+                let want_line = ((1080u128 + into) % 1125u128) as u32;
+                assert_eq!(got, Some((want_line, want_line >= 1080)));
+                assert_eq!(c.scanline_at(a.wrapping_sub(1), period), None);
+            }
+            i += 1;
+        }
+        log
+    };
+    let first = run_once(0x9B1A_0001);
+    let second = run_once(0x9B1A_0001);
+    assert_eq!(first, second, "proven-ts fuzz replay must be deterministic");
+    let _ = ChainError::NonMonotonicTimestamp;
 }

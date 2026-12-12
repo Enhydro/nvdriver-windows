@@ -202,6 +202,9 @@ pub struct FlipCounters {
     pub failed_honest: u64,
     pub hw_events: u64,
     pub invalid_events: u64,
+    /// Same-timestamp events shed as duplicates of the vblank already
+    /// consumed (A3): counted, never latched, never an error.
+    pub duplicate_events: u64,
 }
 
 /// Chain failures. Fail-closed: an `Err` never mutates chain state.
@@ -220,6 +223,8 @@ pub enum FlipChainError {
     BadToken,
     TokenNotQueued,
     NonMonotonicTimestamp,
+    /// Timestamp 0 is the unset sentinel, never valid evidence (A9).
+    InvalidTimestamp,
     NotHardwareVblank,
     ModeChangePending,
     Stopped,
@@ -382,6 +387,13 @@ impl FlipChain {
 
     /// Address the next latch must prove: the head queued flip's
     /// address, else the currently programmed address (0 if none).
+    /// Whether the head record is a queued flip (the address the next
+    /// retrace must prove, A2). `false` when the head is pending-terminal
+    /// or nothing is queued.
+    pub fn head_queued(&self) -> bool {
+        matches!(self.queue_get(0), Some(r) if r.state == FlipChainTokenState::Queued)
+    }
+
     pub fn next_latch_address(&self) -> u64 {
         match self.queue_get(0) {
             Some(r) if r.state == FlipChainTokenState::Queued => r.address,
@@ -609,12 +621,11 @@ impl FlipChain {
             Some(r) => r,
             None => return Ok(()),
         };
-        // Queued-at-drain flips close as FailedHonest (A8): never
-        // caller-cancelled, never latched — terminal honest failure.
         let kind = match rec.state {
             FlipChainTokenState::CancelledPending => CompletionKind::Cancelled,
-            FlipChainTokenState::SupersededPending => CompletionKind::Superseded,
+            // Queued-at-drain flips close as FailedHonest (A8).
             FlipChainTokenState::Queued => CompletionKind::FailedHonest,
+            FlipChainTokenState::SupersededPending => CompletionKind::Superseded,
         };
         self.queue_remove_at(0);
         self.last_emitted_token = rec.token;
@@ -666,18 +677,20 @@ impl FlipChain {
         if self.state != FlipChainState::Active {
             return Err(FlipChainError::Stopped);
         }
+        if ev.ts_ns == 0 {
+            self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
+            return Err(FlipChainError::InvalidTimestamp);
+        }
         if let Some(last) = self.last_ts_ns {
             if ev.ts_ns < last {
                 self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
                 return Err(FlipChainError::NonMonotonicTimestamp);
             }
             if ev.ts_ns == last {
-                // A3: one flip per vblank. An equal-timestamp event
-                // (coalesced DPC drain sampling one QPC for several
-                // retraces) must not latch or emit anything: counted
-                // invalid, no state change. Later completions remain
-                // available to the next strictly-later event.
-                self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
+                // A3: a second event at the same timestamp is a duplicate of
+                // a vblank already consumed. Shed it: no latch, no state
+                // change, counted.
+                self.counters.duplicate_events = self.counters.duplicate_events.saturating_add(1);
                 return Ok(FlipChainBatch::empty());
             }
         }
@@ -746,11 +759,9 @@ impl FlipChain {
         Ok(batch)
     }
 
-    /// TDR/stop drain: every staged token completes exactly once,
-    /// stamped with the drain event `ts_ns` (never `Flipped`):
-    /// caller-cancelled tokens keep `Cancelled`, superseded keep
-    /// `Superseded`, and still-queued flips close `FailedHonest`
-    /// (A8 honest close). Idempotent on an empty queue.
+    /// TDR/stop drain: every staged token completes exactly once as a
+    /// cancellation-kind completion stamped with the drain event `ts`
+    /// (never `Flipped`). Idempotent on an empty queue.
     pub fn drain(
         &mut self,
         ts_ns: u64,

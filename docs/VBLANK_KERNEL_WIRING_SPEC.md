@@ -58,6 +58,11 @@ OQ-4). **[A]**
 
 ## 2. ISR: `dxgk_ddi_interrupt_routine` (DIRQL, no locks)
 
+> **Superseded for CRTC_VSYNC placement (§10.1, rows C-1/C-2):** the
+> notify is now issued from the ISR body and followed by QueueDpc. The
+> DPC `SynchronizeExecution` notify below is used only for the deferred
+> case (C-3, DMA pending). Other content in this section stands.
+
 **[D]** Current state (`dxgk.rs:6433-6443`) returns 0
 unconditionally. Prescribed replacement (full-WDDM adapter only;
 display-only KMDOD keeps its timer, §7):
@@ -96,6 +101,11 @@ auditor-compliant shape notifies from the DPC; both keep the
 hardware latch as the source of truth). **[D]**
 
 ## 3. DPC: `dxgk_ddi_dpc_routine` (DISPATCH_LEVEL)
+
+> **Superseded for CRTC_VSYNC placement (§10.1, rows C-1/C-2):** the
+> notify is now issued from the ISR body and followed by QueueDpc. The
+> DPC `SynchronizeExecution` notify below is used only for the deferred
+> case (C-3, DMA pending). Other content in this section stands.
 
 **[D]** Current state (`dxgk.rs:6445-6467`) drains the GSP message
 queue and calls `dxgk_cb_notify_dpc`. Prescribed insertion AFTER
@@ -337,6 +347,208 @@ flip latch through `hardware_vblank_proven` with the window
 notifier record (G5-7c Y4: the old `hardware_vblank_latched`
 call echoed the programmed address as its own proof). **[D]**
 
+## 10. G6-11 implementation and WDK contract rev (`kernel-wddm/src/vblank_chain.rs`)
+
+**[D]** Implemented offline (host-compiled and host-tested only; no VM,
+no hardware run). Pure decision logic lives in core:
+`isr_handoff_model` (`isr_admit` verdict, `ProofSeqlock`, `HandoffRing`)
+and `vblank_notify_model` (`ProofSnapshot`, `proof_snapshot()`,
+`vsync_enabled()`, `expected_address()`). The kernel file only wires
+MMIO, the WDK callbacks, klog, and the locks.
+
+### 10.1 Contract resolution (glm T-g rows N1-N13, [D])
+
+| Row | Requirement | This rev |
+| --- | --- | --- |
+| N1 / C-1 | CRTC_VSYNC notify from DIRQL (ISR) | Issued from the ISR body via `DxgkCbNotifyInterrupt` for admitted, VSYNC-on retraces. The DPC synchronize callback is used only for the deferred case (C-3), the DMA precedent. |
+| N2 / C-2 | `DxgkCbQueueDpc` before the ISR returns TRUE | Always called before returning TRUE, once per claimed interrupt. |
+| C-3 | DMA completions notified before CRTC_VSYNC in the same round | While `dma_pending > 0` (KMD seat `note_dma_pending`), the ISR does not notify; it queues the retrace as `DeferredNotify`, and the DPC emits it after the DMA notifies. |
+| N4 / C-4 | PhysicalAddress non-NULL, even pre-first-flip | Admission refuses `expected_address == 0` (`AddressUnset`); nothing is ever notified with 0. The arm-time inherited scanout address is NOT implemented (no verified register offset): OQ-C4. |
+| N6 | NotifyDpc after the DPC work | Unchanged: the KMD calls NotifyDpc after unlock. |
+| N7 / C-5 | Dismiss before TRUE; FALSE when not ours | Every decoded head is dismissed (EVT write-1-to-clear) before any notify and before TRUE. Not-ours returns FALSE with no ack and no queue. |
+| N11 | Fence publish after the notify | Unchanged: KMD publishes after NotifyDpc. |
+| N13 | No reentrant notify across IRQLs | ISR-only producer; the DPC notify path is the only other site, and it runs at DISPATCH outside the lock. |
+
+### 10.2 Lock-free proof (why the ISR may decide)
+
+The full gate (`hardware_vblank_proven_ts`) mutates presenter state and
+must run under `state_lock`, which the ISR may never take (0x119 race).
+So:
+
+1. The locked mutators (`arm_head`, `set_head_running`,
+   `control_vblank`, `note_source_address`, `note_notifier_snapshot`,
+   `drain_to_notify`, `stop_vblank`, `tdr_reset`) call `publish()`,
+   which writes a `ProofSnapshot` through a seqlock (single writer under
+   the lock).
+2. The ISR reads it lock-free (bounded retries, then fail closed) and
+   runs `isr_admit`, which mirrors the chain's gate in the same order:
+   armed head, running head, notifier `Finished`, address (the
+   snapshot's, see point 7), strictly increasing timestamp with ts 0
+   invalid, storm (`pending >= STORM_LIMIT` with VSYNC on). The timestamp
+   is ns from a fixed QPC base (`qpc_counts_to_ns`, pure core, total and
+   saturating: a backwards or base-equal count is 0 and sheds), clamped by
+   `HandoffRing::clamp_ts`.
+7. **Address binding (single proof source, A2).** `isr_admit` takes no
+   address argument. The address it admits is the snapshot's
+   `expected_address`, which `publish()` sets from the flip-chain HEAD
+   token while a flip is queued (`next_latch_address`), and from the latest
+   tracked address only when nothing is queued. `publish()` and the
+   per-entry refresh in `drain_one` both install that same value as the
+   owned chain's gate (`set_head_latch_address`). A stale or other-token
+   address therefore cannot be proven: the DPC replay refuses it with
+   `AddressMismatch` and counts it as divergence. Test:
+   `head_latch_override_is_the_single_proof_address` ([V]).
+3. Admission is NOT completion. An admitted entry goes into the SPSC
+   ring; the DPC replays every entry through the owned chain (sole
+   authority, M1/M2) under the lock, and only an accepted replay feeds
+   the flip chain (the single `HardwareVblank` construction).
+4. Equivalence is fuzzed: 400 random histories of the live chain check,
+   on every retrace, that admit <=> accepted, the notify flag <=> the
+   VSYNC gate, storm <=> empty Ok plan, and every other shed <=> error
+   (`src/nvidia/tests/fuzz_isr_handoff.rs`, [V]; moved out of the module
+   test file so the coverage matrix sees a `fuzz_*` suite).
+5. The storm guard's count is the ring's `pending` (OS notifies not
+   yet drained by the DPC). The DPC resets the chain's own per-drain
+   counter before each replay, so the chain never storm-sheds an entry
+   the ISR admitted.
+6. A replay rejection of an entry that was already notified or deferred
+   is a DIVERGENCE: counted (`DpcRuns` klog, 4th field), the flip
+   retirement is withheld (fail closed), and no second notify is sent.
+
+### 10.3 Hook table (`dxgk.rs` seats, re-grep on main before adoption)
+
+| Seat | Call (one line) | IRQL | Lock rule |
+| --- | --- | --- | --- |
+| AddDevice field init (~1755) | `c.vblank_chain = crate::vblank_chain::VblankChainState::new(0, 4, timing);` | PASSIVE | construction (queries QPC frequency) |
+| 4. ISR `dxgk_ddi_interrupt_routine` (~6708) | `return crate::vblank_chain::isr_claim_and_notify(&ctx.vblank_chain, &mut ctx.bar0_map, &ctx.dxgk_interface);` | DIRQL | LOCK-FREE: atomics and MMIO only; NEVER `state_lock`. Issues the notify and QueueDpc itself; TRUE only after the dismiss. |
+| 5a. DPC `dxgk_ddi_dpc_routine` (~6722), inside `lock_at_dpc` | `let drain = crate::vblank_chain::drain_to_notify(&mut ctx.vblank_chain);` | DISPATCH | caller holds `state_lock` |
+| 5-pre. DMA notify path (`notify_dma_completed*`, ~4762 / ~5018) | `crate::vblank_chain::note_dma_pending(&ctx.vblank_chain, n);` set before its notifies, `note_dma_pending(&ctx.vblank_chain, 0);` after | any | atomic store |
+| 5b. DPC after unlock, AFTER the DMA notifies | `crate::vblank_chain::emit_drain_notifies(ctx, &ctx.vblank_chain, &drain);` then existing `NotifyDpc` and fence publish | DISPATCH | NOT holding `state_lock` |
+| 3. `control_interrupt2` (~3213) / `control_interrupt3` (~3250) | `crate::vblank_chain::control_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, kind, enable, permit);` | PASSIVE..DISPATCH | caller holds `state_lock`; no permit = EN untouched |
+| 1. `set_vid_pn_source_address` (~2847), in `note_address` block | `crate::vblank_chain::note_source_address(&mut ctx.vblank_chain, arg.vid_pn_source_id, arg.primary_segment, arg.primary_address);` | PASSIVE | caller holds `state_lock` |
+| 6. `present` (~4531) | `crate::vblank_chain::note_flip(&mut ctx.vblank_chain, buffer, address, segment, pitch, format, immediate);` (3 when Immediate, M7) | PASSIVE | caller holds `state_lock` |
+| 2. `get_scan_line` (~3164) | `let (sl, vb) = crate::vblank_chain::scanline_at_now(&ctx.vblank_chain);` | PASSIVE..DISPATCH | caller holds `state_lock`; pure read, no klog |
+| QueryCurrentFence (~7040) | `flip_token_fence(&ctx.vblank_chain)` (token space) / `completed_present_id(&ctx.vblank_chain)` (present-id space) | any | pure read; never merged into DMA `last_completed_fence` |
+| Modeset (gate-5, future) | `arm_head`, `set_head_running`, `register_buffer`, `note_buffer_resident`, `note_notifier_snapshot`, `flush_for_mode_change`, `confirm_mode_change` | PASSIVE..DISPATCH | caller holds `state_lock`; each proof-input change publishes the snapshot |
+| StopDevice (~2191) | `crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, permit);` | PASSIVE | caller holds `state_lock`; ISR quiesced by the StopDevice contract |
+| Reset (~6747) / RestartFromTimeout (~6768) | `crate::vblank_chain::tdr_reset(&mut ctx.vblank_chain);` / `crate::vblank_chain::restart_after_tdr(&mut ctx.vblank_chain);` | DISPATCH | caller holds `state_lock` |
+
+Drains and TDR/stop discards cancel tokens only; they never report a
+flip as `Flipped`.
+
+### 10.4 Counters (klog, emit phase, throttled)
+
+`HwVblank` (accepted, last ts ns, shed, gate denied), `DpcRuns` (runs,
+ring dropped, retired, divergence), `FlipTokI` / `FlipTokR` (issued,
+retired, fences). No new klog tags or sites were added in this rev (a new
+site would grow the shrink-only klog budget). The ISR-notify count is kept
+in-state (`isr_notified`) for the next klog revision.
+
+Added in the G5-4 fold, in-state and sticky:
+
+- `flip_refused` (`vblank_chain::flip_refused(state)`, H2-5 N4): every
+  accepted retrace the flip chain did not take (a refused event or a head
+  mismatch). Counted, never swallowed. Not yet emitted to klog; the
+  evidence path reads it through the accessor.
+- `FlipCounters::duplicate_events` (A3): same-timestamp events shed as
+  duplicates. `FlipCounters::invalid_events` also counts `InvalidTimestamp`
+  (ts 0, A9).
+
+### 10.5 Open questions (unverified, never guessed)
+
+- **OQ-W1** (unchanged): CRTC notify buffer offsets (type@0x00,
+  VidPnTargetId@0x08, PhysicalAddress@0x10) must be pinned against
+  `dispmprt.h` / the WDK before any VM enable.
+- **OQ-C4**: the arm-time inherited scanout address (before the first
+  flip) is not latched. Until it is, no notify is issued before
+  SetVidPnSourceAddress, by design (fail closed, C-4).
+- **OQ-R1**: the admission snapshot can go stale between the ISR decision
+  and the DPC replay if a PASSIVE mutation changes the expected address
+  or the armed head in that window. The replay then rejects, which is
+  counted as a divergence and withholds the flip retirement; the OS
+  notify already reflects the hardware latch at admission. Expected rare;
+  needs hardware counts to confirm.
+- **OQ-R2** (new, G5-4 fold): two retraces admitted in one ISR round
+  against the same head, with a flip completing between them in the DPC,
+  make the second replay refuse (the head moved). That is counted as
+  divergence and never proven at a stale address. Whether real delayed
+  DPCs produce this often enough to matter needs hardware counts.
+- **OQ-A4** (open, other lane): `AtomicVblankLatch` (scanout_presenter)
+  is still an unauthenticated latch (ADV-4). See §10.8.
+- **OQ-P1**: `ProgramFlip` outcomes are produced and counted under the
+  lock (`VblankDrain::program_flips`), but the EVO surface write is not
+  wired (no verified head-surface register path offline). Gate-5 seat.
+- **OQ-D1**: `DxgkCbNotifyInterrupt` and `DxgkCbQueueDpc` called from
+  the DIRQL interrupt routine is the contract rev in glm T-g [D]; not
+  exercised on a VM or on silicon.
+- **OQ-W2** (unchanged): routing of `message_number` if dxgkrnl grants
+  multiple messages.
+
+### 10.6 Evidence
+
+**[V]** Core, `cargo test --workspace` (1220 passed, 0 failed, 9 ignored;
+no stack overflow): `isr_handoff_model/tests.rs` (admission branches
+including duplicate and zero timestamps, VSYNC-off replay, seqlock
+publish/unarmed read, ring FIFO/storm/wrap, timestamp clamp, handoff
+kind flags); `src/nvidia/tests/fuzz_isr_handoff.rs` (live-chain
+equivalence fuzz, 400 histories); `src/nvidia/tests/flip_fold_seqlock.rs`
+(two-thread torn-publish coherence test, host only); the
+`vblank_notify_model` and `flip_chain_model` fold tests (§10.7).
+`src/nvidia/tests/flip_adversarial.rs` (G5-7 file, unchanged except as
+noted in §10.7): ADV-3 and ADV-5 active and passing; ADV-1, ADV-2 and ADV-4
+ignored with reasons. Kernel: `vblank_chain.rs` host-checked (full and
+display-only features; known unwinding only). Strict and baseline audits
+(IRQL, stack frames, klog budget, blocking calls, synthetic events, gate
+isolation, PCI bus touch, debug break, unsafe SAFETY, display test
+coverage, test-coverage matrix baseline with `new = 0`, generated-doc
+freshness) pass. The ISR notify site still classifies `hardware_sourced`
+with types `[3]`.
+**[A]** Kernel re-arm (A6), N3 constant and N4 counter are not host-tested:
+`kernel-wddm` is only type-checked on the host. Their behavior is [A] until
+a VM run.
+
+### 10.7 Adversarial fold (G5-7 A2/A3/A6/A9; H2-5 N3/N4)
+
+| Finding | Fix (this rev) | Tests |
+| --- | --- | --- |
+| A2 (HIGH) proof on latest DDI address | Single proof source (§10.2 point 7): flip-chain head while queued, else tracked. | `head_latch_override_is_the_single_proof_address`; `retrace_for_the_latest_address_must_not_complete_the_queued_head` (ADV-2 corrected, see below); ADV-5 source audit (passing) |
+| A3 (HIGH) equal timestamps double-latch | Timestamps strictly increasing at all three layers: ISR sheds equal (`NonMonotonic`); owned chain refuses equal (`NonMonotonicTimestamp`, counted as divergence on replay); flip chain sheds equal as an empty batch and counts `duplicate_events`. A distinct vblank at real cadence never shares a timestamp. | ADV-3 (passing); `equal_ts_is_a_counted_duplicate_not_a_second_latch`; `isr_refuses_duplicate_and_zero_timestamps...`; `proven_ts_backwards_rejects_frozen` (its equal-ts assertion is now a refusal) |
+| A6 (MED/HIGH) TDR restart does not re-arm | `tdr_reset` records the armed head (`tdr_head`) and disarms as before. `restart_after_tdr` re-arms BOTH chains: the proof chain first (head re-armed, CRTC_VSYNC enabled, head not running until the OS observes it awake, notifier invalid until a fresh snapshot), then the flip chain reopens. Returns 3 when no head was armed before the reset; a stop clears `tdr_head`. | [A] host check only (kernel code) |
+| A9 (LOW) QPC first sample 0, wrap on backwards | ts 0 is the unset sentinel and invalid at all three layers (`InvalidTimestamp`). `qpc_counts_to_ns` is checked (backwards or base-equal -> 0), saturating, total. | `qpc_counts_to_ns_is_exact_total_and_saturating`; `proven_ts_zero_is_invalid_evidence`; `zero_ts_is_invalid_evidence_without_state_change`; the ISR zero-ts case in `isr_refuses_duplicate_and_zero_timestamps...` |
+| H2-5 N3 (MED) `vsync_boundary` always true | `CRTC_VSYNC_IS_BOUNDARY` is the documented constant and the single construction site. Only the CRTC_VSYNC retrace reaches the ring (C-1), so no other event can be a boundary. A non-boundary event never latches (model). | `non_boundary_event_never_latches_a_queued_head`; `kernel_vsync_boundary_is_the_documented_constant` (source audit) |
+| H2-5 N4 (MED) silent refusals | Every flip-chain refusal and head mismatch in `drain_one` increments `flip_refused` (§10.4). | [A] host check only |
+
+Seqlock coherence (orchestrator point 4): the torn-read check is a threaded
+test (`flip_fold_seqlock.rs`), because a single-threaded test cannot observe
+a torn publish. It is host-only evidence ([V]), not a claim about silicon
+ordering.
+
+ADV-2 correction: the original `multi_flip_queue_must_prove_the_head_address`
+expects a retrace that proves VA1 to complete the queued head VA0. That
+contradicts the proven-address gate (`flip_chain_model.rs`, the head address
+check), which correctly refuses it. It stays `#[ignore]` with that reason.
+The corrected expectation is the new test above. Orchestrator ruling on
+replacing G5-7's test body is pending; it was not rewritten.
+
+### 10.8 Single mechanism (H2-5 N2 ruling)
+
+There is ONE ISR-to-DPC mechanism: the kernel `vblank_chain` SPSC ring plus
+the owned `VblankNotifyChain`. The core `AtomicVblankLatch` (scanout_presenter
+facade, G5-5 lane) is only a pure model of this contract and must match it
+exactly: one event per vblank; strictly increasing timestamps with ts 0
+invalid; a single producer (ISR admission) and a single authority (DPC
+replay); a latch consumed only through the authoritative replay; every
+refusal counted.
+
+Split: the ISR decides notify (lock-free, DIRQL: dismiss, then
+`DxgkCbNotifyInterrupt`, then `DxgkCbQueueDpc`, all before TRUE). The DPC
+decides completion (replay on the owned chain, then the flip chain, under
+`state_lock`; then the deferred notifies after unlock).
+
+Alignment of `AtomicVblankLatch` with this contract is G5-5's change. It is
+NOT verified on this branch, and ADV-4 (unauthenticated latch) stays open
+until it lands.
+
 ## Open questions (wiring-level; hardware OQs live in `docs/VBLANK_HW_PATH.md`)
 
 - OQ-W1 (CRTC notify-arm layout): UNVERIFIED. Pin
@@ -361,7 +573,12 @@ with notifier-word ops and frozen-on-error assertions), and the
 G5-4d gate-1 probe (`rm_intr_table` gcc-grounded wire tests +
 `fuzz_wire` entries; `intr_table_probe` status table, refusal
 never-decodes, resolved/no-grant/bad-reply, in-place vs
-converted differential). The KMD lead's post-wiring proof is
+converted differential), and the G6-11 extension
+(`hardware_vblank_proven_ts` stamp/monotonic/fence/anchor unit
+tests + `fuzz_vblank_proven_ts_monotonic_and_anchored`; kernel
+`vblank_chain.rs` host-checked + IRQL/klog-budget/blocking/stack/
+unsafe/synthetic audits `new=0` with the site at
+`hardware_sourced types=[3]`). The KMD lead's post-wiring proof is
 mechanical: `python3 tools/audit_synthetic_events.py --strict`
 must report the new site `hardware_sourced` with types `[3]`
 and zero new violations; any other verdict fails the wiring,

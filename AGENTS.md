@@ -76,6 +76,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/BLOCKING_CALLS_AUDIT.md](docs/BLOCKING_CALLS_AUDIT.md) — generated static blocking-behavior audit (`tools/audit_blocking_calls.py`) of KMD DDI paths vs `tools/blocking_baseline.json` (baseline may only shrink); feeds the explorer/DWM hang investigation.
 - [docs/FIRST_WORKLOAD_MODEL.md](docs/FIRST_WORKLOAD_MODEL.md) — end-to-end first-workload scenario on the SimGpuPlatform oracle, pre-GSP/GSP-arch variants, per-arch matrix, v1/v3 MMU, and arch engine classes.
 - [docs/FIRST_MODESET_MODEL.md](docs/FIRST_MODESET_MODEL.md) — pure gate-5 first-modeset rehearsal (displayId 0x800, 1080p60, scripted DPCD sink, hw_gate deny-by-default trace).
+- [docs/FIRST_VM_RUN_PROPOSAL.md](docs/FIRST_VM_RUN_PROPOSAL.md) — consolidated read-only first-VM-run proposal (PROPOSED, not approved; flip-fix deploy gate and preconditions).
 - [docs/DWM_SESSION_MODEL.md](docs/DWM_SESSION_MODEL.md) — DWM session hang audit: kernel notification truth table, first-stall simulation, ranked minimal fixes.
 - [docs/SETVIS_LOOP_ANALYSIS.md](docs/SETVIS_LOOP_ANALYSIS.md) — guest SetVidPnSourceVisibility(FALSE) retry-loop diagnosis: ranked causes, contract citations, and the one-run klog counters (SetVisC/D/E/I, QcsC, KdAddrGt/KdCommitR/KdUpdPath) that discriminate them.
 - [docs/UMD_HANG_AUDIT.md](docs/UMD_HANG_AUDIT.md) — UMD/INF-side explorer AppHang audit: GetScanLine nested-spinlock deadlock fix, PresentToHwQueue stub, deployment fragility, no-UMD INF recommendation.

@@ -27,7 +27,9 @@
 //! - deterministic replay: the same seeded event list run twice produces
 //!   byte-identical `encode_state`.
 
-use nv_win_core::gpu::display::evo_notifier::{NotifierClass, NOTIFIER_DWORDS};
+use nv_win_core::gpu::display::evo_notifier::{
+    decode_notifier, NotifierClass, NotifierStatus, NOTIFIER_DWORDS,
+};
 use nv_win_core::gpu::display::flip_completion_model::{
     finished_notifier_record, DdiEvent, FlipCompletionModel, FlipModelError, FlipOutcome,
     FlipState, StepReport, WaitVerdict, MAX_TRACKED_FLIPS, TDR_DELAY_MS, VIDPN_SOURCE_ID,
@@ -200,6 +202,7 @@ struct ShadowCount {
     completions: u32,
     accepted: u32,
     shed: u32,
+    stale: u32,
 }
 
 /// One instrumented run: replay `ops` through a fresh model, asserting
@@ -208,6 +211,10 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
     let mut m = FlipCompletionModel::new(2200, 1125, 1080);
     let mut shadow = ShadowCount::default();
     let mut encode_buf = [0u8; 256];
+    // A1 freshness shadow: independently replicate the model's
+    // replay/older rejection so the recount only runs the chain when
+    // the model would forward to it.
+    let mut shadow_seen: Option<u8> = None;
 
     for op in ops {
         // Differential recount BEFORE the model steps (chain copies
@@ -220,33 +227,57 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
             notifier_words,
         }) = *op
         {
-            let mut chain_shadow = *m.chain();
-            match chain_shadow.hardware_vblank_proven(
-                head,
-                hw_address,
-                notifier_class,
-                &notifier_words,
-            ) {
-                Ok(plan) => {
-                    shadow.accepted += 1;
-                    let mut i = 0;
-                    while i < plan.len {
-                        match plan.ops.get(i) {
-                            Some(Some(NotifyOp::NotifyInterrupt { kind, .. }))
-                                if *kind == InterruptKind::CrtcVsync =>
-                            {
-                                shadow.notifies += 1;
-                            }
-                            Some(Some(NotifyOp::CompleteFlip { .. })) => {
-                                shadow.completions += 1;
-                            }
-                            _ => {}
-                        }
-                        i += 1;
+            let fresh = match decode_notifier(notifier_class, &notifier_words) {
+                Ok(s) if s.status == NotifierStatus::Finished => match shadow_seen {
+                    None => {
+                        shadow_seen = Some(s.present_count);
+                        true
                     }
-                }
-                Err(_) => {
-                    shadow.shed += 1;
+                    Some(last) => {
+                        let delta = s.present_count.wrapping_sub(last);
+                        if delta == 0 || delta >= 128 {
+                            shadow.stale += 1;
+                            false
+                        } else {
+                            shadow_seen = Some(s.present_count);
+                            true
+                        }
+                    }
+                },
+                _ => true,
+            };
+            // Stale proofs never reach the chain (model sheds first);
+            // recount only what the model forwards. The model still
+            // steps below (its own stale accounting must match).
+            if fresh {
+                let mut chain_shadow = *m.chain();
+                match chain_shadow.hardware_vblank_proven(
+                    head,
+                    hw_address,
+                    notifier_class,
+                    &notifier_words,
+                ) {
+                    Ok(plan) => {
+                        shadow.accepted += 1;
+                        let mut i = 0;
+                        while i < plan.len {
+                            match plan.ops.get(i) {
+                                Some(Some(NotifyOp::NotifyInterrupt { kind, .. }))
+                                    if *kind == InterruptKind::CrtcVsync =>
+                                {
+                                    shadow.notifies += 1;
+                                }
+                                Some(Some(NotifyOp::CompleteFlip { .. })) => {
+                                    shadow.completions += 1;
+                                }
+                                _ => {}
+                            }
+                            i += 1;
+                        }
+                    }
+                    Err(_) => {
+                        shadow.shed += 1;
+                    }
                 }
             }
         }
@@ -343,6 +374,27 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
                 );
             }
             WaitVerdict::HeldSilentHang { .. } => {}
+            WaitVerdict::AbandonedOnReset { failed } => {
+                // A8: abandoned means closed — no Pending/Latched
+                // context flip remains, and the count names exactly
+                // the FailedHonest ones.
+                assert!(
+                    !m.flips().iter().flatten().any(|f| f.is_flip
+                        && matches!(
+                            f.state,
+                            FlipState::Pending | FlipState::LatchedAwaitingNotify
+                        )),
+                    "AbandonedOnReset with an open flip"
+                );
+                let failed_now = m
+                    .flips()
+                    .iter()
+                    .flatten()
+                    .filter(|f| f.is_flip && f.state == FlipState::FailedHonest)
+                    .count() as u32;
+                assert_eq!(failed, failed_now, "abandoned count mismatch");
+                assert!(failed > 0, "abandoned verdict with no failed flip");
+            }
         }
         if m.vsync_enabled() {
             // Enabling reporting never creates completes out of thin air.
@@ -357,6 +409,7 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
                     | FlipModelError::BadPitch
                     | FlipModelError::QueueFull
                     | FlipModelError::FlipImmediateNotAdvertised
+                    | FlipModelError::TrackerFull
             ));
         }
     }
@@ -374,7 +427,13 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
         shadow.accepted,
         "accepted differential"
     );
-    assert_eq!(m.hw_vblank_shed(), shadow.shed, "shed differential");
+    // Model shed counter covers both chain sheds and A1 stale sheds.
+    assert_eq!(
+        m.hw_vblank_shed(),
+        shadow.shed + shadow.stale,
+        "shed differential"
+    );
+    assert_eq!(m.stale_proof_shed(), shadow.stale, "stale differential");
     // Bounded held-time accounting is checked per step (monotonic,
     // saturating); the bound itself is `HELD_MS_SATURATION`.
 
@@ -382,7 +441,7 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
     (shadow, encode_buf, len)
 }
 
-fn snapshot(m: &FlipCompletionModel) -> [u32; 12] {
+fn snapshot(m: &FlipCompletionModel) -> [u32; 16] {
     [
         m.chain().vblank(),
         m.chain().notified_vblank(),
@@ -390,10 +449,14 @@ fn snapshot(m: &FlipCompletionModel) -> [u32; 12] {
         m.completions_notified(),
         m.completions_latched_only(),
         m.failed_honest(),
+        m.tracker_full_refusals(),
+        m.stale_proof_shed(),
         m.scanline_queries(),
         m.scanline_frozen_ticks(),
         m.hw_vblank_accepted(),
         m.hw_vblank_shed(),
+        m.wait_held_ms(),
+        m.silent_ticks(),
         m.last_scanline().0,
         m.last_scanline().1 as u32,
     ]
@@ -523,7 +586,8 @@ fn fuzz_flip_completion_healthy_path_holds() {
             head: 0,
             hw_address: addr,
             notifier_class: NotifierClass::Ca7eWindow,
-            notifier_words: finished_notifier_record(1),
+            // Advancing counts (A1 binding).
+            notifier_words: finished_notifier_record((k + 1) as u8),
         });
         assert_eq!(report.notified, 1);
         assert_eq!(report.completed, 1);

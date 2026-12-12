@@ -45,11 +45,7 @@ fn main() {
 #[cfg(windows)]
 fn run_gui(use_mock: bool) -> Result<(), String> {
     let mut state = nvdriver_cpl::gui::GuiState::default();
-    if use_mock {
-        state.refresh(&mut MockBackend::default());
-    } else {
-        state.refresh(&mut nvdriver_cpl::backend::WinBackend::for_diagnostics());
-    }
+    state.mock_backend = use_mock;
     nvdriver_cpl::gui::run_native(state)
 }
 

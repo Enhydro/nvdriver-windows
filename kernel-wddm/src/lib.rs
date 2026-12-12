@@ -16,6 +16,7 @@ pub mod nt;
 pub mod pci;
 pub mod sync;
 pub mod vbios_dump;
+pub mod vblank_chain;
 
 use core::panic::PanicInfo;
 use dxgk::initialize_miniport_driver;

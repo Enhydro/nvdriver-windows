@@ -21,11 +21,21 @@
 //! Head-to-source-to-target mapping is the single `head -> 0 -> 0x100`
 //! path (`head_to_vidpn_source`, `target_for_source`).
 //!
-//! The KMD keeps every WDK callback, BAR/MMIO access, and ISR/DPC hookup
-//! (gate 5); this module decides the ordered notify operations. It composes
-//! `present_model::Presenter` (flip queue, blink rules, scanline math) and
-//! adds the source gate in front of it. WDK numeric interrupt values live
-//! only in `present_model::InterruptKind::wdk_type`, reused here.
+//! G6-11 (R1 flip fix): the proven path also carries the hardware
+//! event timestamp (`hardware_vblank_proven_ts`): a backwards
+//! timestamp rejects BEFORE anything advances, an accepted retrace
+//! stamps its `NotifyInterrupt` op and re-anchors `scanline_at`
+//! (monotonic, hardware-derived raster interpolation between
+//! retraces), and every retired flip advances `completed_fence` —
+//! the value the KMD reports for flip-token accounting. Legacy
+//! entry points without a timestamp stamp the last anchored
+//! timestamp (or 0 before the first): never a fabricated advancing
+//! clock. The KMD keeps every WDK callback, BAR/MMIO access, and
+//! ISR/DPC hookup (gate 5); this module decides the ordered notify
+//! operations. It composes `present_model::Presenter` (flip queue,
+//! blink rules, scanline math) and adds the source gate in front of
+//! it. WDK numeric interrupt values live only in
+//! `present_model::InterruptKind::wdk_type`, reused here.
 
 use super::evo_notifier::{decode_notifier, NotifierClass, NotifierStatus};
 use super::present_model::{
@@ -71,6 +81,13 @@ pub enum NotifyOp {
         kind: InterruptKind,
         target_id: u32,
         address: u64,
+        /// Hardware timestamp of the retrace that produced this op
+        /// (G6-11): the `ts` given to `hardware_vblank_proven_ts`, or
+        /// the last anchored timestamp on legacy entry points (0
+        /// before the first timestamped retrace). Never a software
+        /// timer's claim of a retrace — the op exists only because a
+        /// hardware retrace was accepted.
+        ts_ns: u64,
     },
     NotifyDpc,
     CompleteFlip {
@@ -120,7 +137,54 @@ pub enum ChainError {
     /// `Finished` (or its snapshot is torn/unreadable): the update
     /// carrying the address is not proven applied.
     UpdateNotComplete,
+    /// A timestamped retrace arrived with a timestamp behind the
+    /// last accepted anchor (G6-11): stale/torn evidence, rejected
+    /// BEFORE any counter advances (frozen-state discipline, like
+    /// `AddressMismatch`).
+    NonMonotonicTimestamp,
+    /// Timestamp 0 is the unset sentinel (A9): not valid evidence.
+    InvalidTimestamp,
     Present(PresentError),
+}
+
+/// QPC counts -> monotonic ns from a fixed base (M3). Pure and total:
+/// a zero frequency, a count before the base (a backwards sample), or a
+/// base-equal count (which yields the unset value 0) is never wrapped into
+/// a forward jump; the caller sheds 0 as invalid (A9). The conversion
+/// saturates; it never wraps.
+pub fn qpc_counts_to_ns(freq: u64, base: u64, now: u64) -> u64 {
+    if freq == 0 {
+        return 0;
+    }
+    let Some(delta) = now.checked_sub(base) else {
+        return 0;
+    };
+    let whole = delta / freq;
+    let rem = delta % freq;
+    whole
+        .saturating_mul(1_000_000_000)
+        .saturating_add(rem.saturating_mul(1_000_000_000) / freq)
+}
+
+/// Read-only copy of every input the proven gate consults (G6-11 ISR
+/// contract). The owned chain publishes one of these under the driver
+/// lock; the lock-free ISR admission (`isr_handoff_model::isr_admit`)
+/// decides on the copy and never touches the chain.
+///
+/// `expected_address == 0` means nothing is latched (fail closed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProofSnapshot {
+    /// Armed head (the only head whose retraces can be proven).
+    pub armed_head: Option<u8>,
+    /// Whether the armed head is observed running.
+    pub head_running: bool,
+    /// Whether CRTC_VSYNC notification is enabled (presenter gate).
+    pub vsync_enabled: bool,
+    /// Address the next proven retrace must latch (pending head or
+    /// programmed address, as `expected_latch_address`).
+    pub expected_address: u64,
+    /// The completion notifier decodes `Finished`.
+    pub notifier_finished: bool,
 }
 
 /// The chain: source gate in front of a `Presenter`.
@@ -142,6 +206,21 @@ pub struct VblankNotifyChain {
     /// Retraces shed by the storm guard (sticky; never cleared by
     /// `note_dpc_drained`, only by constructing a new chain).
     storm_dropped: u64,
+    /// Timestamp anchor of the last ACCEPTED timestamped retrace
+    /// (G6-11). `None` until the first `hardware_vblank_proven_ts`
+    /// accepts; cleared by `disarm` (a re-armed head re-anchors on
+    /// its first retrace). Storm-shed retraces never move it.
+    last_hw_ts_ns: Option<u64>,
+    /// Present id of the last retired flip (G6-11 fence): advances
+    /// only when a `CompleteFlip` op is emitted, in latch order.
+    /// Sticky across `disarm` (a fence must never go backwards);
+    /// 0 before any retire.
+    completed_present_id: u64,
+    /// The single proof address source (A2): the flip-chain HEAD token's
+    /// address when a flip is queued, else the latest tracked address. The
+    /// kernel sets it on every head change; `None` falls back to the
+    /// presenter-derived expectation (presenter-only callers and tests).
+    head_latch_override: Option<u64>,
 }
 
 impl VblankNotifyChain {
@@ -153,7 +232,18 @@ impl VblankNotifyChain {
             head_running: [false; MAX_VBLANK_HEADS as usize],
             pending_notifies: 0,
             storm_dropped: 0,
+            last_hw_ts_ns: None,
+            completed_present_id: 0,
+            head_latch_override: None,
         }
+    }
+
+    /// Set the proof address source (A2). The kernel passes the flip-chain
+    /// head's address when a flip is queued, else the tracked address; a
+    /// stale or other-token address is then refused by the gate
+    /// (`AddressMismatch`) instead of being proven.
+    pub fn set_head_latch_address(&mut self, addr: Option<u64>) {
+        self.head_latch_override = addr;
     }
 
     /// Arm a hardware head as the vblank source. Rejects heads the
@@ -176,10 +266,48 @@ impl VblankNotifyChain {
         self.source = VblankSource::None;
         self.head_running = [false; MAX_VBLANK_HEADS as usize];
         self.pending_notifies = 0;
+        // The raster anchor belongs to the armed head's retraces; a
+        // re-armed head re-anchors on its first accepted retrace.
+        // The completed fence deliberately survives (never backwards).
+        self.last_hw_ts_ns = None;
     }
 
     pub fn source(&self) -> VblankSource {
         self.source
+    }
+
+    /// Whether CRTC_VSYNC notification is currently enabled (read-only).
+    pub fn vsync_enabled(&self) -> bool {
+        self.presenter.vsync_enabled
+    }
+
+    /// Address the next proven retrace must latch (read-only).
+    pub fn expected_address(&self) -> u64 {
+        self.expected_latch_address()
+    }
+
+    /// Read-only copy of every proven-gate input (see [`ProofSnapshot`]).
+    /// `class` and `words` are the current completion-notifier snapshot.
+    pub fn proof_snapshot(&self, class: NotifierClass, words: &[u32]) -> ProofSnapshot {
+        let armed_head = match self.source {
+            VblankSource::HardwareHead { head } => Some(head),
+            VblankSource::None => None,
+        };
+        let head_running = match armed_head {
+            Some(h) => self.head_running(h),
+            None => false,
+        };
+        let notifier_finished = matches!(
+            decode_notifier(class, words),
+            Ok(state) if state.status == NotifierStatus::Finished
+        );
+        ProofSnapshot {
+            armed_head,
+            head_running,
+            vsync_enabled: self.presenter.vsync_enabled,
+            expected_address: self.expected_latch_address(),
+            notifier_finished,
+        }
     }
 
     /// Record the head's running state from the latched CORE state
@@ -235,6 +363,17 @@ impl VblankNotifyChain {
             .map_err(ChainError::Present)
     }
 
+    /// Software-track the address a mode program (or
+    /// `SetVidPnSourceAddress` without a flip token) latched into
+    /// the DAC — the address later proven-retrace checks compare
+    /// against (`expected_latch_address`). Source 0 only (the
+    /// presenter enforces it); pure bookkeeping, programs nothing.
+    pub fn latch_address(&mut self, segment: u32, address: u64) -> Result<(), ChainError> {
+        self.presenter
+            .latch_address(0, segment, address)
+            .map_err(ChainError::Present)
+    }
+
     /// Visibility follows the blink rule (never visible without a
     /// programmed address) enforced inside the presenter.
     pub fn set_visibility(&mut self, visible: bool) -> Result<(), ChainError> {
@@ -253,6 +392,9 @@ impl VblankNotifyChain {
     /// Address the next `on_vblank` would latch: the head of the
     /// pending queue when one waits, else the programmed address.
     fn expected_latch_address(&self) -> u64 {
+        if let Some(addr) = self.head_latch_override {
+            return addr;
+        }
         match self.presenter.sources.first() {
             Some(s) if s.pending_len > 0 => match s.pending.first() {
                 Some(Some(req)) => req.address,
@@ -290,10 +432,18 @@ impl VblankNotifyChain {
     /// latched entry point has already proven equal to the hardware
     /// latch). Returns whether a `NotifyInterrupt` was emitted so the
     /// storm guard can count it.
-    fn map_plan(&mut self, plan: &PresentPlan) -> Result<(NotifyPlan, bool), ChainError> {
+    fn map_plan(
+        &mut self,
+        plan: &PresentPlan,
+        ts: Option<u64>,
+    ) -> Result<(NotifyPlan, bool), ChainError> {
         let mut out = NotifyPlan::empty();
         let mut notified = false;
         let address = self.programmed_address();
+        // Timestamped retraces stamp their own `ts`; legacy entry
+        // points stamp the last anchor (0 before the first), never a
+        // fabricated advancing clock.
+        let stamp = ts.or(self.last_hw_ts_ns).unwrap_or(0);
         let mut i = 0;
         while i < plan.len {
             match plan.ops.get(i) {
@@ -305,6 +455,7 @@ impl VblankNotifyChain {
                         kind: self.presenter.interrupt,
                         target_id: *target_id,
                         address,
+                        ts_ns: stamp,
                     })?;
                     self.notified_vblank = self.presenter.vblank;
                     notified = true;
@@ -316,6 +467,7 @@ impl VblankNotifyChain {
                 // the latched address in `address` but never emits it.
                 Some(Some(PresentOp::ProgramScanout { .. })) => {}
                 Some(Some(PresentOp::RetireFlip { present_id })) => {
+                    self.completed_present_id = *present_id;
                     out.push(NotifyOp::CompleteFlip {
                         present_id: *present_id,
                         address,
@@ -352,16 +504,7 @@ impl VblankNotifyChain {
     /// rehearsal); the KMD fast path uses `hardware_vblank_latched`
     /// with the ISR-latched address instead.
     pub fn hardware_vblank(&mut self, head: u8) -> Result<NotifyPlan, ChainError> {
-        self.check_head(head)?;
-        if self.shed_storm() {
-            return Ok(NotifyPlan::empty());
-        }
-        let plan = self.presenter.on_vblank(0).map_err(ChainError::Present)?;
-        let (out, notified) = self.map_plan(&plan)?;
-        if notified {
-            self.pending_notifies = self.pending_notifies.saturating_add(1);
-        }
-        Ok(out)
+        self.hardware_vblank_inner(head, None, None, None)
     }
 
     /// Gate-5 KMD fast path: one real retrace with the ISR-latched
@@ -378,19 +521,7 @@ impl VblankNotifyChain {
         head: u8,
         hw_address: u64,
     ) -> Result<NotifyPlan, ChainError> {
-        self.check_head(head)?;
-        if hw_address != self.expected_latch_address() {
-            return Err(ChainError::AddressMismatch);
-        }
-        if self.shed_storm() {
-            return Ok(NotifyPlan::empty());
-        }
-        let plan = self.presenter.on_vblank(0).map_err(ChainError::Present)?;
-        let (out, notified) = self.map_plan(&plan)?;
-        if notified {
-            self.pending_notifies = self.pending_notifies.saturating_add(1);
-        }
-        Ok(out)
+        self.hardware_vblank_inner(head, Some(hw_address), None, None)
     }
 
     /// Gate-5 proven latch (OQ-3 resolution, G5-4c): no surveyed
@@ -417,21 +548,87 @@ impl VblankNotifyChain {
         notifier_class: NotifierClass,
         notifier_words: &[u32],
     ) -> Result<NotifyPlan, ChainError> {
+        self.hardware_vblank_inner(
+            head,
+            Some(hw_address),
+            Some((notifier_class, notifier_words)),
+            None,
+        )
+    }
+
+    /// Timestamped proven latch (G6-11, the gate-5/6 KMD path): as
+    /// `hardware_vblank_proven`, plus the retrace's hardware
+    /// timestamp `ts` (monotonic counter units of the caller's
+    /// choice — QPC counts in the KMD). A `ts` behind the last
+    /// accepted anchor rejects with `NonMonotonicTimestamp` BEFORE
+    /// any counter advances or flip is consumed (frozen-state
+    /// discipline, like the address check); an accepted retrace
+    /// stamps its `NotifyInterrupt` op with `ts` and re-anchors
+    /// `scanline_at`. Storm-shed retraces do not move the anchor.
+    pub fn hardware_vblank_proven_ts(
+        &mut self,
+        head: u8,
+        hw_address: u64,
+        notifier_class: NotifierClass,
+        notifier_words: &[u32],
+        ts_ns: u64,
+    ) -> Result<NotifyPlan, ChainError> {
+        self.hardware_vblank_inner(
+            head,
+            Some(hw_address),
+            Some((notifier_class, notifier_words)),
+            Some(ts_ns),
+        )
+    }
+
+    /// Shared gated core of every hardware-vblank entry point. All
+    /// rejections happen BEFORE the presenter advances: head/source
+    /// gate, notifier proof (when given), address match (when
+    /// given), timestamp monotonicity (when given). The storm shed
+    /// returns an empty plan without touching the anchor.
+    fn hardware_vblank_inner(
+        &mut self,
+        head: u8,
+        hw_address: Option<u64>,
+        proof: Option<(NotifierClass, &[u32])>,
+        ts: Option<u64>,
+    ) -> Result<NotifyPlan, ChainError> {
         self.check_head(head)?;
-        match decode_notifier(notifier_class, notifier_words) {
-            Ok(state) if state.status == NotifierStatus::Finished => {}
-            _ => return Err(ChainError::UpdateNotComplete),
+        if let Some((class, words)) = proof {
+            match decode_notifier(class, words) {
+                Ok(state) if state.status == NotifierStatus::Finished => {}
+                _ => return Err(ChainError::UpdateNotComplete),
+            }
         }
-        if hw_address != self.expected_latch_address() {
-            return Err(ChainError::AddressMismatch);
+        if let Some(addr) = hw_address {
+            if addr != self.expected_latch_address() {
+                return Err(ChainError::AddressMismatch);
+            }
+        }
+        if let Some(ts) = ts {
+            // A9: 0 is the unset sentinel, never valid evidence.
+            if ts == 0 {
+                return Err(ChainError::InvalidTimestamp);
+            }
+            // A3: timestamps are strictly increasing. An equal timestamp is
+            // a duplicate of a vblank already consumed; it is refused (and
+            // counted by the caller), never replayed into a second flip.
+            if let Some(last) = self.last_hw_ts_ns {
+                if ts <= last {
+                    return Err(ChainError::NonMonotonicTimestamp);
+                }
+            }
         }
         if self.shed_storm() {
             return Ok(NotifyPlan::empty());
         }
         let plan = self.presenter.on_vblank(0).map_err(ChainError::Present)?;
-        let (out, notified) = self.map_plan(&plan)?;
+        let (out, notified) = self.map_plan(&plan, ts)?;
         if notified {
             self.pending_notifies = self.pending_notifies.saturating_add(1);
+        }
+        if let Some(ts) = ts {
+            self.last_hw_ts_ns = Some(ts);
         }
         Ok(out)
     }
@@ -464,6 +661,43 @@ impl VblankNotifyChain {
         self.presenter.scanline()
     }
 
+    /// Hardware-anchored raster at `now_ts` (G6-11): interpolates
+    /// the beam position between accepted retraces from the last
+    /// anchor (`last_hw_ts_ns`, the START of vertical blanking, line
+    /// `vactive`) at `frame_period_ns` per frame. `now_ts` must use
+    /// the same monotonic units as the `ts` given to
+    /// `hardware_vblank_proven_ts`; `frame_period_ns` is the mode's
+    /// frame period in those units. Returns `None` before the first
+    /// accepted timestamped retrace, for a zero period, or for a
+    /// backwards `now_ts` — callers fall back to `scanline()` then.
+    /// Successive calls with non-decreasing `now_ts` never move the
+    /// unwrapped position backwards (monotonic by construction).
+    pub fn scanline_at(&self, now_ts_ns: u64, frame_period_ns: u64) -> Option<(u32, bool)> {
+        let anchor = self.last_hw_ts_ns?;
+        if frame_period_ns == 0 || self.presenter.vtotal == 0 {
+            return None;
+        }
+        let elapsed = now_ts_ns.checked_sub(anchor)?;
+        let into_frame = elapsed as u128 * self.presenter.vtotal as u128 / frame_period_ns as u128;
+        let line128 = (self.presenter.vactive as u128 + into_frame) % self.presenter.vtotal as u128;
+        let line = line128 as u32;
+        Some((line, line >= self.presenter.vactive))
+    }
+
+    /// Timestamp anchor of the last accepted timestamped retrace
+    /// (`None` before the first, or after `disarm`).
+    pub fn last_hw_ts_ns(&self) -> Option<u64> {
+        self.last_hw_ts_ns
+    }
+
+    /// Present id of the last retired flip: the flip fence the KMD
+    /// reports for flip-token accounting (G6-11). Advances only
+    /// when a `CompleteFlip` op is emitted; 0 before any retire;
+    /// never goes backwards, including across `disarm`.
+    pub fn last_retired_present_id(&self) -> u64 {
+        self.completed_present_id
+    }
+
     pub fn vblank(&self) -> u32 {
         self.presenter.vblank
     }
@@ -475,7 +709,9 @@ impl VblankNotifyChain {
 
 /// Stable byte encoding of a notify plan (determinism checks). Four words
 /// per op; interrupt addresses above 4 GiB are truncated to the low word
-/// (test vectors stay below it; the KMD uses the full `u64`).
+/// (test vectors stay below it; the KMD uses the full `u64`). The G6-11
+/// timestamp is likewise excluded (lossy test encoding, like the address
+/// high word); determinism checks compare encodings of identical inputs.
 pub fn encode_notify_plan(plan: &NotifyPlan, out: &mut [u8]) -> usize {
     let mut pos = 0usize;
     let mut i = 0;
@@ -500,6 +736,7 @@ fn op_code(op: &NotifyOp) -> (u32, u32, u32, u32) {
             kind,
             target_id,
             address,
+            ts_ns: _,
         } => (1, kind.wdk_type(), target_id, address as u32),
         NotifyOp::NotifyDpc => (2, 0, 0, 0),
         NotifyOp::CompleteFlip {

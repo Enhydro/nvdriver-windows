@@ -1,4 +1,6 @@
 #[cfg(windows)]
+use nv_win_abi::escape_params::IOCTL_NV_ADMIN_READ_KLOG;
+#[cfg(windows)]
 use nv_win_abi::wddm::{
     esc_id, KmdAdapterInfo, KmdCudaApiVersion, KmdCudaP2pCaps, KmdCudaUvaRange, KmdFeatureMask,
     KmdNvencCaps, KmdNvmlPowerState, KmdNvmlTelemetry, KmdNvmlUtilization, KmdPciLocation,
@@ -117,6 +119,11 @@ pub trait GpuControlBackend {
     fn set_tuning(&mut self, adapter_id: u32, state: TuningState) -> Result<(), BackendError>;
     fn display_topology(&mut self) -> Result<crate::display::DisplayTopology, BackendError>;
     fn scanout_paths(&mut self) -> Result<crate::win_ccd::ScanoutPaths, BackendError>;
+    fn read_klog(&mut self) -> Result<Vec<u8>, BackendError> {
+        Err(BackendError(
+            "read-only KMD klog query is unavailable".to_owned(),
+        ))
+    }
     fn display_backend_status(&self) -> &'static str;
     fn unlock_status(&mut self, adapter_id: u32) -> Result<Vec<String>, BackendError>;
 }
@@ -359,7 +366,7 @@ impl WinBackend {
         Ok(handle)
     }
 
-    fn ioctl(&mut self, code: u32, buffer: &mut [u8]) -> Result<(), BackendError> {
+    fn ioctl(&mut self, code: u32, buffer: &mut [u8]) -> Result<usize, BackendError> {
         let handle = *self.handle.as_ref().map_err(Clone::clone)?;
         let mut returned = 0u32;
         // SAFETY: buffer is valid for the synchronous in/out operation and the driver owns no pointer into it after return.
@@ -387,7 +394,7 @@ impl WinBackend {
                 "driver returned an oversized byte count".to_owned(),
             ));
         }
-        Ok(())
+        Ok(returned as usize)
     }
 
     fn query_escape(
@@ -719,6 +726,13 @@ impl GpuControlBackend for WinBackend {
 
     fn scanout_paths(&mut self) -> Result<crate::win_ccd::ScanoutPaths, BackendError> {
         crate::win_ccd::query_scanout_paths().map_err(BackendError)
+    }
+
+    fn read_klog(&mut self) -> Result<Vec<u8>, BackendError> {
+        let mut bytes = vec![0; nv_win_core::gpu::vm_evidence::KLOG_RING_BYTES];
+        let written = self.ioctl(IOCTL_NV_ADMIN_READ_KLOG, &mut bytes)?;
+        bytes.truncate(written);
+        Ok(bytes)
     }
 
     fn unlock_status(&mut self, adapter_id: u32) -> Result<Vec<String>, BackendError> {

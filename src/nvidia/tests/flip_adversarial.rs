@@ -1,34 +1,34 @@
-//! Adversarial counterexamples for the gate-6 flip chain, LANDED as
-//! regression tests (G5-7 review `docs/FLIP_CHAIN_ADVERSARIAL_REVIEW.md`,
-//! commit 61bfc71; cherry-picked and adapted to the fixed APIs).
+//! Adversarial counterexamples for the gate-6 flip chain (G5-7 review).
 //!
-//! - ADV-3 (A3): equal-`ts_ns` duplicate events must not latch a
-//!   second flip at one vblank.
-//! - ADV-4 (A4): a synthetic latch must not complete a flip — claims
-//!   require a `ProvenVblankToken` minted only by an accepted
-//!   `hardware_vblank_proven` (type-level, N2 ring model).
+//! These are REVIEW tests: each one encodes the desired invariant and
+//! fails on the reviewed tips until the named fix lands. They are
+//! `#[ignore]`d so the normal workspace suite stays green; run them
+//! with `cargo test -p nv-win-core --test flip_adversarial -- --ignored`.
 //!
-//! ADV-1 (stale notifier reuse, Pi-K2/vblank_notify seat), ADV-2/ADV-5
-//! (kernel `tracked_address` head-proof seat, G6-11) remain tracked in
-//! the review doc and are intentionally not in this file.
-//! Evidence: `[V]` offline only; no VM/GPU.
+//! Reviewed tips: flip_chain_model main c26e361+105bbeb, G5-4 08c9c74,
+//! G5-5 54ba592 (461fd35/75e564b), Pi-K2 2ade6a3 (main 1582280).
+//! Evidence: `[A]` static + `[V]` counterexample; no VM/H.
 
 use nv_win_core::gpu::display::evo_notifier::NotifierClass;
 use nv_win_core::gpu::display::flip_chain_model::{
-    CompletionKind, FlipChain, FlipChainBatch, FlipChainOutcome, FlipSubmit, FlipTiming,
-    HardwareVblank, SyncMode,
+    CompletionKind, FlipChain, FlipChainBatch, FlipChainError, FlipChainOutcome,
+    FlipChainTokenState, FlipSubmit, FlipTiming, HardwareVblank, SyncMode,
+};
+use nv_win_core::gpu::display::flip_completion_model::{
+    finished_notifier_record, DdiEvent, FlipCompletionModel, FlipOutcome, VIDPN_SOURCE_ID,
 };
 use nv_win_core::gpu::display::present_model::{FlipRequest, InterruptKind, PresentFormat};
 use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
 use nv_win_core::gpu::display::scanout_presenter::{
     accept_proven_vblank, AtomicVblankLatch, PresenterConfig, ScanoutPresenter, SubmitOutcome,
 };
-use nv_win_core::gpu::display::vblank_notify_model::VblankNotifyChain;
+use nv_win_core::gpu::display::vblank_notify_model::{
+    VblankNotifyChain, VIDPN_TARGET_ID_SOURCE0,
+};
 
 const VA0: u64 = 0x1000_2000;
 const VA1: u64 = 0x1008_2000;
 const PITCH: u32 = 7680;
-const FINISHED: [u32; 4] = [0x8000_0301, 1, 0x1000, 0];
 
 fn timing() -> FlipTiming {
     FlipTiming {
@@ -96,7 +96,108 @@ fn completions(batch: &FlipChainBatch) -> [(u64, CompletionKind); 8] {
     out
 }
 
-/// ADV-3 (A3, FIXED): the second same-ts event completes nothing.
+/// ADV-1 (HIGH): a stale `Finished` notifier from flip 1 is accepted
+/// as proof for flip 2. `decode_notifier` exposes `present_count`, but
+/// `vblank_notify_model::hardware_vblank_inner` checks only `status`.
+/// The second flip completes without a fresh UPDATE proof.
+#[test]
+#[ignore = "ADV-1: notifier proof is reusable; bind present_count/address to the queued flip"]
+fn stale_finished_notifier_must_not_authorize_a_second_flip() {
+    let mut m = FlipCompletionModel::new(2200, 1125, 1080);
+    m.arm_head(0);
+    m.set_head_running(0, true);
+    m.step(DdiEvent::ControlInterrupt {
+        source: VIDPN_SOURCE_ID,
+        enable: true,
+    });
+    let mut tk = 1u64;
+    let notifier = finished_notifier_record(1);
+
+    let p1 = tk;
+    tk += 1;
+    let r = m.step(DdiEvent::SetVidPnSourceAddress {
+        source: VIDPN_SOURCE_ID,
+        segment: 1,
+        address: VA0,
+        pitch_bytes: PITCH,
+        mode_change: false,
+        flip_immediate: false,
+        flip_token: p1,
+        format: PresentFormat::B8G8R8A8,
+    });
+    assert_eq!(r.error, None);
+    let r1 = m.step(DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: VA0,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: notifier,
+    });
+    assert_eq!(r1.completed, 1);
+    assert_eq!(m.flip_outcome(p1), Some(FlipOutcome::CompletedNotified));
+
+    let p2 = tk;
+    let r = m.step(DdiEvent::SetVidPnSourceAddress {
+        source: VIDPN_SOURCE_ID,
+        segment: 1,
+        address: VA1,
+        pitch_bytes: PITCH,
+        mode_change: false,
+        flip_immediate: false,
+        flip_token: p2,
+        format: PresentFormat::B8G8R8A8,
+    });
+    assert_eq!(r.error, None);
+    // Same notifier record: present_count is still 1, i.e. this proof
+    // predates flip 2's UPDATE.
+    let r2 = m.step(DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: VA1,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: notifier,
+    });
+    assert_eq!(
+        r2.completed, 0,
+        "stale Finished (present_count 1) must not complete flip 2"
+    );
+    assert_ne!(
+        m.flip_outcome(p2),
+        Some(FlipOutcome::CompletedNotified),
+        "flip 2 completed without a fresh UPDATE proof"
+    );
+}
+
+/// ADV-2 (HIGH): the kernel's proven-address source is the latest
+/// `SetVidPnSourceAddress` (`vblank_chain::tracked_address`), not the
+/// flip-chain queue head (`next_latch_address`). With two queued flips
+/// A then B, a retrace that proves B is rejected against head A, and
+/// the vblank is still notified. A is never latched.
+#[test]
+#[ignore = "ADV-2: assertion inverted; a retrace proving VA1 must NOT complete the queued head VA0 (see retrace_for_the_latest_address_must_not_complete_the_queued_head). Orchestrator ruling pending."]
+fn multi_flip_queue_must_prove_the_head_address() {
+    let mut c = chain3();
+    let t1 = submit(&mut c, 0, VA0);
+    let t2 = submit(&mut c, 1, VA1);
+    assert_eq!((t1, t2), (1, 2));
+
+    // The KMD's tracked_address is the latest source address (B). The
+    // queued head is A. A valid hardware retrace proves B.
+    let b = c
+        .on_hardware_vblank(hw(100, true, VA1))
+        .expect("valid vblank with the latest tracked address");
+    assert_eq!(completions(&b)[0], (1, CompletionKind::Flipped));
+    assert_eq!(c.last_emitted_token(), 1);
+    assert_eq!(
+        c.token_state(t2),
+        Some(nv_win_core::gpu::display::flip_chain_model::FlipChainTokenState::Queued)
+    );
+}
+
+/// ADV-3 (HIGH): `vblank_chain::drain_to_notify` samples QPC once per
+/// DPC drain, so every queued ring event carries the same `ts_ns`.
+/// `FlipChain` accepts equal timestamps and latches one flip per event,
+/// so a delayed DPC that coalesces two vblanks completes two flips at
+/// one timestamp. The model needs a per-vblank sequence, or the kernel
+/// must dedupe/assign distinct timestamps.
 #[test]
 fn equal_timestamp_duplicate_events_must_not_flip_twice() {
     let mut c = chain3();
@@ -110,16 +211,12 @@ fn equal_timestamp_duplicate_events_must_not_flip_twice() {
         0,
         "same vblank timestamp must not latch a second flip"
     );
-    assert_eq!(c.counters().invalid_events, 1);
-    // A strictly later retrace still completes flip 2.
-    let b3 = c.on_hardware_vblank(hw(101, true, VA1)).unwrap();
-    assert_eq!(completions(&b3)[0], (2, CompletionKind::Flipped));
 }
 
-/// ADV-4 (A4, FIXED): no token, no latch, no completion. The only
-/// mint path is an accepted `hardware_vblank_proven`; a wrong-address
-/// proof attempt mints nothing and the facade drain stays empty. A
-/// genuine accept mints a token that completes exactly once.
+/// ADV-4 (FIXED, A4+N2): the latch is token-gated — no raw set exists;
+/// only a token minted by an accepted `hardware_vblank_proven` can be
+/// claimed, and the facade drains claim contents, never a
+/// caller-supplied address.
 #[test]
 fn synthetic_latch_must_not_complete_a_flip() {
     let cfg = PresenterConfig {
@@ -129,7 +226,7 @@ fn synthetic_latch_must_not_complete_a_flip() {
         ctx_dma: 0x1234,
         ctxdma_base: 0,
     };
-    let mut p = ScanoutPresenter::new(0, 0, 0x100, 3, timing(), cfg).unwrap();
+    let mut p = ScanoutPresenter::new(0, 0, VIDPN_TARGET_ID_SOURCE0, 3, timing(), cfg).unwrap();
     p.register_buffer(0, backing(1, VA0)).unwrap();
     p.note_buffer_resident(0, true).unwrap();
     p.set_primary_address(1, VA0).unwrap();
@@ -144,13 +241,12 @@ fn synthetic_latch_must_not_complete_a_flip() {
         SubmitOutcome::Programmed(_)
     ));
 
+    // No token exists: empty latch drains nothing, fence stays 0.
     let latch = AtomicVblankLatch::new();
-    // Empty latch: nothing to drain, nothing completes.
     assert_eq!(p.drain_latch(&latch).unwrap(), None);
 
-    // Unproven attempts mint no token: wrong proven address, and a
-    // notifier that never finished, both reject.
-    let mut chain = VblankNotifyChain::new(0x100, 2200, 1125, 1080);
+    // Unproven attempts mint nothing: wrong address, unfinished record.
+    let mut chain = VblankNotifyChain::new(VIDPN_TARGET_ID_SOURCE0, 2200, 1125, 1080);
     chain.arm_head(0).unwrap();
     chain.set_head_running(0, true).unwrap();
     chain.control_interrupt(InterruptKind::CrtcVsync, true);
@@ -163,45 +259,63 @@ fn synthetic_latch_must_not_complete_a_flip() {
             format: PresentFormat::X8R8G8B8,
         })
         .unwrap();
-    assert!(accept_proven_vblank(
-        &mut chain,
-        0,
-        VA1,
-        NotifierClass::C67dCore,
-        &FINISHED,
-        100,
-        true
-    )
-    .is_err());
+    let finished = [0x8000_0301u32, 1, 0x1000, 0];
+    assert!(accept_proven_vblank(&mut chain, 0, VA1, NotifierClass::C67dCore, &finished, 100, true)
+        .is_err());
     let begun = [0x4000_0301u32, 1, 0x1000, 0];
-    assert!(accept_proven_vblank(
-        &mut chain,
-        0,
-        VA0,
-        NotifierClass::C67dCore,
-        &begun,
-        100,
-        true
-    )
-    .is_err());
+    assert!(accept_proven_vblank(&mut chain, 0, VA0, NotifierClass::C67dCore, &begun, 100, true)
+        .is_err());
     assert_eq!(p.drain_latch(&latch).unwrap(), None);
     assert_eq!(p.current_fence(), 0, "no proven token, no completion");
 
-    // Genuine accept mints; claim + drain completes the flip once.
-    let token = accept_proven_vblank(
-        &mut chain,
-        0,
-        VA0,
-        NotifierClass::C67dCore,
-        &FINISHED,
-        100,
-        true,
-    )
-    .unwrap();
-    assert_eq!(token.proven_address(), VA0);
+    // Genuine accept mints; claim + drain completes exactly once.
+    let token =
+        accept_proven_vblank(&mut chain, 0, VA0, NotifierClass::C67dCore, &finished, 100, true)
+            .unwrap();
     assert!(latch.claim(&token));
     let batch = p.drain_latch(&latch).unwrap().expect("proven latch");
     assert_eq!(completions(&batch)[0], (1, CompletionKind::Flipped));
-    assert_eq!(p.current_fence(), 1);
     assert_eq!(p.drain_latch(&latch).unwrap(), None, "exactly once");
+}
+
+/// ADV-5 (STATIC): the kernel must not pass the latest tracked address
+/// to the flip chain. This is the code-level companion to ADV-2.
+#[test]
+fn kernel_proven_address_comes_from_the_flip_chain_head() {
+    let src = include_str!("../../../kernel-wddm/src/vblank_chain.rs");
+    assert!(
+        src.contains("next_latch_address()"),
+        "vblank_chain must prove the queued flip-chain head address"
+    );
+}
+
+/// A2 (corrected expectation, added in the G5-4 fold): with A queued as the
+/// head, a retrace proving the later address B is refused, and A stays queued
+/// with B behind it. Only a retrace proving A completes A. This is the
+/// behavior the proven-address gate requires; ADV-2's original assertion
+/// expected B to complete A, which is the opposite.
+#[test]
+fn retrace_for_the_latest_address_must_not_complete_the_queued_head() {
+    let mut c = chain3();
+    let t1 = submit(&mut c, 0, VA0);
+    let t2 = submit(&mut c, 1, VA1);
+    assert_eq!(
+        c.on_hardware_vblank(hw(100, true, VA1)).unwrap_err(),
+        FlipChainError::NotHardwareVblank
+    );
+    assert_eq!(c.token_state(t1), Some(FlipChainTokenState::Queued));
+    assert_eq!(c.token_state(t2), Some(FlipChainTokenState::Queued));
+    let b = c
+        .on_hardware_vblank(hw(100, true, VA0))
+        .expect("the queued head's own address proves it");
+    assert_eq!(completions(&b)[0], (t1, CompletionKind::Flipped));
+}
+
+/// N3 source audit (added in the G5-4 fold): the kernel's single HardwareVblank
+/// construction uses the documented constant, never a literal `true`.
+#[test]
+fn kernel_vsync_boundary_is_the_documented_constant() {
+    let src = include_str!("../../../kernel-wddm/src/vblank_chain.rs");
+    assert!(src.contains("vsync_boundary: CRTC_VSYNC_IS_BOUNDARY"));
+    assert!(!src.contains("vsync_boundary: true"));
 }

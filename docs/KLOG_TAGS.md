@@ -2,8 +2,8 @@
 
 Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanical audit. klog.rs record/record_u64x2/record_str take tag: &[u8] and write the whole slice; no 8-byte limit or truncation exists in the writer or readback paths, so >8-byte tags and 8-byte-prefix collisions are warnings unless --strict-length is given.
 
-- Unique tags: 338
-- Call sites resolved: 438
+- Unique tags: 342
+- Call sites resolved: 442
 - Unresolved calls (parameter tags): 3
 - Tags longer than 8 bytes: 65
 - 8-byte-prefix collisions: 4
@@ -239,6 +239,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `DdiSubmit` | `kernel-wddm/src/dxgk.rs:5869` | record |  |
 | `DestrCtx` | `kernel-wddm/src/dxgk.rs:5593` | record |  |
 | `DgkEsErr` | `kernel-wddm/src/dxgk.rs:6694` | record |  |
+| `DpcRuns` | `kernel-wddm/src/vblank_chain.rs:683` | record |  |
 | `DxgkInit` | `kernel-wddm/src/dxgk.rs:1685` | record |  |
 | `EnumCofn` | `kernel-wddm/src/dxgk.rs:2842` | record |  |
 | `Evo4a` | `kernel-wddm/src/gsp_session/ampere.rs:2718` | record | // This branch is before channel allocation and has no EVO method or RM write path. |
@@ -297,6 +298,8 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `EvoTyp` | `kernel-wddm/src/gsp_session/ampere.rs:2243` | record |  |
 | `EvoWinDg` | `kernel-wddm/src/gsp_session/ampere.rs:1887` | record | // Failure diagnostics: Core and this Window's control pages and the NvDisplay window mask/count registers. |
 | `FbSize` | `kernel-wddm/src/dxgk.rs:1924` | record |  |
+| `FlipTokI` | `kernel-wddm/src/vblank_chain.rs:690` | record |  |
+| `FlipTokR` | `kernel-wddm/src/vblank_chain.rs:697` | record |  |
 | `FlipVis` | `kernel-wddm/src/dxgk.rs:3113` | record |  |
 | `FlrBus` | `kernel-wddm/src/pci.rs:299` | record |  |
 | `FlrDone` | `kernel-wddm/src/pci.rs:364` | record |  |
@@ -428,6 +431,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `HwTsg` | `kernel-wddm/src/hw_exec.rs:1492` | record |  |
 | `HwVaAl` | `kernel-wddm/src/hw_exec.rs:1340` | record |  |
 | `HwVaPd` | `kernel-wddm/src/hw_exec.rs:1378` | record |  |
+| `HwVblank` | `kernel-wddm/src/vblank_chain.rs:676` | record |  |
 | `IndChild` | `kernel-wddm/src/dxgk.rs:3913` | record |  |
 | `IsSupVPn` | `kernel-wddm/src/dxgk.rs:2729` | record |  |
 | `KdAdpCap` | `kernel-wddm/src/dxgk.rs:3836` | record |  |

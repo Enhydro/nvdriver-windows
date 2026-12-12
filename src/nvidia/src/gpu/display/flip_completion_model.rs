@@ -48,7 +48,7 @@
 //! verdicts). IRQL/WDK pointer work stays KMD wiring
 //! (`docs/FLIP_COMPLETION_CONTRACT.md` §5).
 
-use super::evo_notifier::{NotifierClass, NOTIFIER_DWORDS};
+use super::evo_notifier::{decode_notifier, NotifierClass, NotifierStatus, NOTIFIER_DWORDS};
 use super::present_model::{FlipRequest, InterruptKind, PresentFormat};
 use super::vblank_notify_model::{ChainError, NotifyOp, VblankNotifyChain, VblankSource};
 
@@ -157,6 +157,14 @@ pub enum WaitVerdict {
         reason: HeldReason,
         held_ms: u32,
     },
+    /// No wait is open anymore, but `failed` context flips died at a
+    /// reset (`disarm`) instead of completing: the OS waits they held
+    /// were abandoned, explicitly and counted (G5-7 A8). Agrees with
+    /// the flip-chain's terminal `CompletionKind::FailedHonest` close:
+    /// terminal, counted, never a silent hang.
+    AbandonedOnReset {
+        failed: u32,
+    },
 }
 
 /// DDI-visible rejections (stable classes, never numeric NTSTATUS; the
@@ -173,6 +181,12 @@ pub enum FlipModelError {
     /// advertised (`DXGK_FLIPCAPS` bit 1 = 0x2, the load-bearing
     /// `[VM]` #153 cap): not advertised, refused.
     FlipImmediateNotAdvertised,
+    /// Back-pressure: every tracking slot holds a non-terminal flip
+    /// (`Pending` / `LatchedAwaitingNotify`), so this program is
+    /// refused rather than silently dropping a tracked flip (C-23).
+    /// Refused BEFORE the chain queues anything, so the two layers
+    /// cannot diverge. Counted in `tracker_full_refusals`.
+    TrackerFull,
 }
 
 /// Per-step report (what the KMD would have done outward).
@@ -257,10 +271,22 @@ pub struct FlipCompletionModel {
     // Counters.
     hw_vblank_accepted: u32,
     hw_vblank_shed: u32,
+    /// Present-count of the newest `Finished` snapshot this model has
+    /// accepted as fresh (G5-7 A1 binding). A `Finished` proof is fresh
+    /// only when its count is RFC-1982-newer than this (or this is
+    /// `None`); replays and older snapshots shed as stale WITHOUT
+    /// reaching the chain. Updated on every fresh `Finished` decode —
+    /// including chain-shed ones, so genuine counts that the chain
+    /// shed for other reasons (address, storm) still advance the
+    /// tracker and cannot cause false staleness later. Never reset:
+    /// disarm does not rewind hardware evidence.
+    last_seen_count: Option<u8>,
+    stale_proof_shed: u32,
     notify_emitted: u32,
     completions_notified: u32,
     completions_latched_only: u32,
     failed_honest: u32,
+    tracker_full_refusals: u32,
     software_ticks_ignored: u32,
     scanline_queries: u32,
     scanline_frozen_ticks: u32,
@@ -280,10 +306,13 @@ impl FlipCompletionModel {
             last_error: None,
             hw_vblank_accepted: 0,
             hw_vblank_shed: 0,
+            last_seen_count: None,
+            stale_proof_shed: 0,
             notify_emitted: 0,
             completions_notified: 0,
             completions_latched_only: 0,
             failed_honest: 0,
+            tracker_full_refusals: 0,
             software_ticks_ignored: 0,
             scanline_queries: 0,
             scanline_frozen_ticks: 0,
@@ -417,6 +446,17 @@ impl FlipCompletionModel {
             self.last_error = report.error;
             return report;
         }
+        // C-23 back-pressure: never accept a flip the tracker cannot
+        // hold. When every slot is non-terminal, refuse BEFORE the
+        // chain queues anything, so the two layers cannot diverge
+        // (the KMD maps the class to a DDI error status and retries
+        // or fails the present; it never invents a completion).
+        if self.flips.iter().all(|s| s.is_some()) && self.evictable_pos().is_none() {
+            report.error = Some(FlipModelError::TrackerFull);
+            self.last_error = report.error;
+            self.tracker_full_refusals = self.tracker_full_refusals.saturating_add(1);
+            return report;
+        }
         // Ruling M5: the id is the flip-chain allocator's `flip_token`
         // carried on the event; this model never mints ids.
         let present_id = flip_token;
@@ -458,27 +498,37 @@ impl FlipCompletionModel {
         }
     }
 
+    /// First terminal slot (`CompletedNotified` / `FailedHonest`),
+    /// if any. Only terminal entries are ever evicted: both are
+    /// counted (`completions_notified` / `failed_honest`) so recycling
+    /// their slots loses no unaccounted outcome (C-23).
+    fn evictable_pos(&self) -> Option<usize> {
+        self.flips.iter().position(|s| {
+            matches!(
+                s,
+                Some(f) if f.state == FlipState::CompletedNotified
+                    || f.state == FlipState::FailedHonest
+            )
+        })
+    }
+
     fn push_flip(&mut self, flip: TrackedFlip) {
-        // Pack: shift out the oldest completed entry when full. Completed
-        // entries are terminal; evicting one loses nothing observable
-        // (its completion was already counted and reported).
+        // Pack: shift out the oldest terminal entry when full.
+        // `set_address` refuses with `TrackerFull` before queueing
+        // when no terminal slot exists, so `evict` below always finds
+        // one; the `if let` keeps this total without indexing even if
+        // that ever changed (then the flip is simply not stored — the
+        // chain already queued it, so callers must keep the pre-check).
         if self.flips.iter().all(|s| s.is_some()) {
-            let mut evict = 0usize;
-            for (i, slot) in self.flips.iter().enumerate() {
-                if let Some(f) = *slot {
-                    if f.state == FlipState::CompletedNotified {
-                        evict = i;
-                        break;
-                    }
+            if let Some(evict) = self.evictable_pos() {
+                // Compact the slot out (keep FIFO order of the rest).
+                // `evict` is an enumerated in-bounds index, so both the
+                // shift source and the tail clear are in bounds by
+                // construction; no indexing is used.
+                self.flips.copy_within(evict.saturating_add(1).., evict);
+                if let Some(tail) = self.flips.iter_mut().last() {
+                    *tail = None;
                 }
-            }
-            // Compact the slot out (keep FIFO order of the rest).
-            // `evict` always names a real slot (0 or an enumerated
-            // index), so both the shift source and the tail clear are
-            // in bounds by construction; no indexing is used.
-            self.flips.copy_within(evict.saturating_add(1).., evict);
-            if let Some(tail) = self.flips.iter_mut().last() {
-                *tail = None;
             }
         }
         for slot in self.flips.iter_mut() {
@@ -504,6 +554,37 @@ impl FlipCompletionModel {
         StepReport::NONE
     }
 
+    /// G5-7 A1 freshness gate: a `Finished` snapshot authorizes at
+    /// most one proof. Returns false (stale) when the decoded count is
+    /// a replay of, or older than, the newest count already seen, in
+    /// RFC-1982 u8 serial order (same idiom as `fence_tracker`); the
+    /// caller then sheds WITHOUT consulting the chain. Non-`Finished`
+    /// and undecodable snapshots are not this gate's business — they
+    /// fall through to the chain, which sheds them as before.
+    fn proof_is_fresh(&mut self, notifier_class: NotifierClass, notifier_words: &[u32]) -> bool {
+        let state = match decode_notifier(notifier_class, notifier_words) {
+            Ok(s) if s.status == NotifierStatus::Finished => s,
+            _ => return true,
+        };
+        match self.last_seen_count {
+            None => {
+                self.last_seen_count = Some(state.present_count);
+                true
+            }
+            Some(last) => {
+                // Wrapping distance 1..=127: strictly newer, wrap-safe.
+                // Distance 0 is an exact replay; 128..=255 is older.
+                let delta = state.present_count.wrapping_sub(last);
+                if delta == 0 || delta >= 128 {
+                    false
+                } else {
+                    self.last_seen_count = Some(state.present_count);
+                    true
+                }
+            }
+        }
+    }
+
     fn hardware_vblank(
         &mut self,
         head: u8,
@@ -511,6 +592,14 @@ impl FlipCompletionModel {
         notifier_class: NotifierClass,
         notifier_words: &[u32],
     ) -> StepReport {
+        // A1 binding first: a stale `Finished` snapshot (replay or
+        // older count) sheds here, counted, before the chain can
+        // complete anything on evidence that predates this flip.
+        if !self.proof_is_fresh(notifier_class, notifier_words) {
+            self.hw_vblank_shed = self.hw_vblank_shed.saturating_add(1);
+            self.stale_proof_shed = self.stale_proof_shed.saturating_add(1);
+            return StepReport::NONE;
+        }
         match self
             .chain
             .hardware_vblank_proven(head, hw_address, notifier_class, notifier_words)
@@ -660,14 +749,16 @@ impl FlipCompletionModel {
     }
 
     pub fn wait_verdict(&self) -> WaitVerdict {
-        // The OS wait is open while any context flip is not (yet) known
-        // complete: `Pending`, `LatchedAwaitingNotify`, or `FailedHonest`
-        // (dxgkrnl was never told the flip failed — it still waits).
-        let open = self
-            .flips
-            .iter()
-            .any(|s| matches!(s, Some(f) if f.is_flip && f.state != FlipState::CompletedNotified));
-        let resumable = self.flips.iter().any(|s| {
+        // The OS wait is open while any context flip can still complete
+        // or is still awaited: `Pending` / `LatchedAwaitingNotify`.
+        // `FailedHonest` is TERMINAL (G5-7 A8, aligned with the
+        // flip-chain's `CompletionKind::FailedHonest` close): the reset
+        // abandoned the wait, so it reports `AbandonedOnReset`, never a
+        // silent hang — the KMD maps the terminal outcome to an OS-wait
+        // failure. (`disarm` is the model's reset entry; distinct
+        // TDR/stop/D3 DDI events are a follow-up once the KMD consult
+        // order fixes which DDI maps to disarm.)
+        let open = self.flips.iter().any(|s| {
             matches!(
                 s,
                 Some(f) if f.is_flip
@@ -675,20 +766,27 @@ impl FlipCompletionModel {
                         || f.state == FlipState::LatchedAwaitingNotify)
             )
         });
-        let completable = resumable && self.completion_path_open().is_none();
-        if !open {
-            WaitVerdict::NoWaitOpen
-        } else if completable {
+        let completable = open && self.completion_path_open().is_none();
+        if open && completable {
             WaitVerdict::Progressing
-        } else {
+        } else if open {
             WaitVerdict::HeldSilentHang {
-                // Only `disarm` creates `FailedHonest`, and it closes the
-                // path too, so the fallback below is unreachable today:
-                // a named reason always exists when nothing is resumable.
                 reason: self
                     .completion_path_open()
                     .unwrap_or(HeldReason::NoSourceArmed),
                 held_ms: self.wait_held_ms,
+            }
+        } else {
+            let failed = self
+                .flips
+                .iter()
+                .flatten()
+                .filter(|f| f.is_flip && f.state == FlipState::FailedHonest)
+                .count() as u32;
+            if failed > 0 {
+                WaitVerdict::AbandonedOnReset { failed }
+            } else {
+                WaitVerdict::NoWaitOpen
             }
         }
     }
@@ -729,6 +827,14 @@ impl FlipCompletionModel {
 
     pub fn failed_honest(&self) -> u32 {
         self.failed_honest
+    }
+
+    pub fn tracker_full_refusals(&self) -> u32 {
+        self.tracker_full_refusals
+    }
+
+    pub fn stale_proof_shed(&self) -> u32 {
+        self.stale_proof_shed
     }
 
     pub fn software_ticks_ignored(&self) -> u32 {
@@ -799,10 +905,17 @@ impl FlipCompletionModel {
         push(&mut pos, u32::from(self.vsync_enabled), out);
         push(&mut pos, self.hw_vblank_accepted, out);
         push(&mut pos, self.hw_vblank_shed, out);
+        push(&mut pos, self.stale_proof_shed, out);
+        push(
+            &mut pos,
+            self.last_seen_count.map_or(u32::MAX, u32::from),
+            out,
+        );
         push(&mut pos, self.notify_emitted, out);
         push(&mut pos, self.completions_notified, out);
         push(&mut pos, self.completions_latched_only, out);
         push(&mut pos, self.failed_honest, out);
+        push(&mut pos, self.tracker_full_refusals, out);
         push(&mut pos, self.software_ticks_ignored, out);
         push(&mut pos, self.scanline_queries, out);
         push(&mut pos, self.scanline_frozen_ticks, out);

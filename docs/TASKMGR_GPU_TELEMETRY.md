@@ -131,3 +131,24 @@ bounded:
   and cumulative snapshots. Missing records are therefore inconclusive and may also reflect ring
   overwrite. In full-WDDM mode the analyzer marks zero `KdVsync` records as expected; a positive
   count is flagged as unexpected display-only timer evidence, not as proof of a hardware VSync.
+
+## Gate-6 display-state telemetry notes
+
+- **[A]** The CPL `display status` view reads the existing NvAdmin klog IOCTL
+  (`IOCTL_NV_ADMIN_READ_KLOG`, `0x08DE00F0`; typed in `src/common/abi/src/escape_params.rs`)
+  and the existing Windows CCD read-only topology APIs. It does not add a KMD escape or issue a
+  display mutation. A caller may also provide a saved klog and EDID file for offline analysis.
+- **[A]** `EvoHeadLk.a` identifies a phase/head pair and is associated to the `displayId` from the
+  matching `EvoHead` row. It records the low 32-bit link-bandwidth code and low 32-bit vblank counter in
+  the current text ring. `record()` prints only eight hex digits per argument, so packed lane count
+  and scanline high halves are lost. The logger does not record a hardware-vblank timestamp or
+  issued/retired flip-token totals. Those fields must remain `UNKNOWN` until a reviewed diagnostic
+  source exposes them.
+- **[A]** `AmpEdid`/`AmpEdOk` retain probe transport/RM status, reported byte count, checksum
+  result, and checksum sum, but not the EDID bytes or a parsed panel identity. Monitor names come
+  from CCD; manufacturer/product/name/mode summaries require explicit EDID input. `TdrRst` and
+  `TdrPlan` tag counts can be counted from the supplied/current ring. AppHang is a Windows event
+  log/debugger observation, not a current KMD klog counter.
+- **[V]** CPL tests use mock paths and hand-built klog/EDID fixtures to confirm known fields are
+  surfaced and missing fields stay null/`UNKNOWN`. They do not establish live scanout, vblank, or
+  Task Manager utilization.
