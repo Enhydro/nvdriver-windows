@@ -234,6 +234,8 @@ fn typed_runtime_request_matches_first_modeset_planner_batches() {
         .filter_map(|index| rehearsal.trace.get(index))
         .find(|step| step.action == TraceAction::EvoPlanScanout)
         .unwrap();
+    // Both paths share encode_1080p60; this checks typed-request plumbing
+    // against the rehearsal trace, not an independent correctness oracle.
     assert_eq!(dword_digest(&runtime_core), stream_trace.detail);
     assert_eq!(dword_digest(&runtime_window), stream_trace.expected);
 }
