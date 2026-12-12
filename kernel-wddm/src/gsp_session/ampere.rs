@@ -2634,7 +2634,10 @@ impl GspRuntimeSession {
         {
             self.ampere_display_instance_memory_setup(bar0, ic, isub);
         } else {
-            klog::record(b"AmpDspIns", u64::MAX, 0, 0, 0);
+            // b=1 marks the skipped sentinel (setup path records b=0 with
+            // a=status): u64::MAX low32 (0xffffffff) is otherwise ambiguous
+            // with an RM failure status in the 8-digit klog rendering.
+            klog::record(b"AmpDspIns", u64::MAX, 1, 0, 0);
         }
         // R570 `NV2080_CTRL_INTERNAL_DISPLAY_GET_STATIC_INFO_PARAMS` (nouveau r570/nvrm/disp.h): feHwSysCap +0,
         // windowPresentMask +4, bFbRemapperEnabled +8, numHeads +12, i2cPort +16, internalDispActiveMask +20,
