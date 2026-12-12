@@ -14,10 +14,10 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=141 checked=735 broken=0 |
+| Docs Links | PASS | files=142 checked=736 broken=0 |
 | Klog Tags | PASS | unique=342 sites=443 violations=0 |
 | Generated Docs Freshness | PASS | checked=20 stale=0 |
-| Model-to-KMD Wiring | PASS | models=57 wired=2 partial=22 unwired=33 |
+| Model-to-KMD Wiring | PASS | models=57 wired=2 partial=23 unwired=32 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
 ## INF Hygiene
@@ -70,7 +70,7 @@ Status: **PASS** `[V]` — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** `[V]` — files=141 checked=735 broken=0
+Status: **PASS** `[V]` — files=142 checked=736 broken=0
 
 ## Klog Tags
 
@@ -88,16 +88,17 @@ Status: **PASS** `[V]` — checked=20 stale=0
 
 ## Model-to-KMD Wiring
 
-Status: **PASS** `[V]` — models=57 wired=2 partial=22 unwired=33
+Status: **PASS** `[V]` — models=57 wired=2 partial=23 unwired=32
 - child_model: PARTIAL coverage=38% call_sites=14
 - color_cursor_model: PARTIAL coverage=6% call_sites=10
 - dp_link_model: PARTIAL coverage=3% call_sites=3
 - edid: PARTIAL coverage=8% call_sites=2
-- evo_gate_model: WIRED coverage=50% call_sites=14
+- evo_gate_model: WIRED coverage=50% call_sites=22
 - evo_notifier: PARTIAL coverage=44% call_sites=14
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=18% call_sites=3
 - flip_chain_model: PARTIAL coverage=18% call_sites=24
+- gate5_rm_sequence_model: PARTIAL coverage=4% call_sites=18
 - head_readback: PARTIAL coverage=37% call_sites=42
 - hw_gate: WIRED coverage=58% call_sites=46
 - irq_demux_model: PARTIAL coverage=11% call_sites=19
