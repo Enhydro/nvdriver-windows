@@ -1777,7 +1777,14 @@ unsafe extern "system" fn dxgk_ddi_add_device(
         c.wddm_state.init_zeroed();
         c.display.init_zeroed();
         c.present_gate = kmdod::present_gate::PresentGate::new();
-        c.vblank_chain = crate::vblank_chain::VblankChainState::new(0, 4, fw_flip_timing());
+        // SAFETY: c is the zeroed pool context; vblank_chain field storage
+        // is valid and uninitialized (in-place construction, no stack temp)
+        crate::vblank_chain::VblankChainState::init_in_place(
+            core::ptr::addr_of_mut!((*c).vblank_chain),
+            0,
+            4,
+            fw_flip_timing(),
+        );
         c.submit_validator =
             nv_win_core::gpu::umd_submit_valid::SubmitValidator::with_reference_caps();
         *miniport_device_context = raw;
@@ -3473,7 +3480,17 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
         // EN clear unconditional (de-init, K3 ruling; D3 is stop-like).
         crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, true);
     } else if device_power_state == 1 {
-        ctx.vblank_chain = crate::vblank_chain::VblankChainState::new(0, 4, fw_flip_timing());
+        // Fresh chain at D0 (plain-data state: overwrite in place).
+        // SAFETY: ctx.vblank_chain holds expired plain-data state with no
+        // Drop obligations; init_in_place rewrites every field.
+        unsafe {
+            crate::vblank_chain::VblankChainState::init_in_place(
+                core::ptr::addr_of_mut!((*ctx).vblank_chain),
+                0,
+                4,
+                fw_flip_timing(),
+            );
+        }
     }
     NtStatus::from_nv_status(ctx.wddm_state.set_power_state(device_power_state)).raw()
 }
@@ -7018,25 +7035,14 @@ unsafe extern "system" fn dxgk_ddi_restart_from_timeout(
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let r = ctx.present_gate.note_tdr(false);
-        // Vblank restart seat: restart_after_tdr ONLY (K2 ruling). On
-        // wrong-state the chain stays Stopped (honest failed/no-flip
+        // Vblank restart seat: restart_after_tdr ONLY (K2 ruling). The
+        // final vblank_chain API re-arms BOTH chains internally (A6 fold:
+        // proof chain first, then flip chain; 3 = no head was armed).
+        // Any nonzero leaves the chain Stopped (honest failed/no-flip
         // state) — never silently replace it: a fresh chain would reset
         // token ids/fence/counters and could reopen a Stop-terminal
-        // chain. Fresh chains are built only at StartDevice/D0. On
-        // success also restore vblank control intent (A6).
-        if crate::vblank_chain::restart_after_tdr(&mut ctx.vblank_chain) == 0 {
-            let permit = ctx
-                .present_gate
-                .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
-                == nv_win_core::hw_gate::GateDecision::Allow;
-            let _ = crate::vblank_chain::control_vblank(
-                &mut ctx.vblank_chain,
-                &mut ctx.bar0_map,
-                crate::vblank_chain::INTERRUPT_CRTC_VSYNC,
-                true,
-                permit,
-            );
-        }
+        // chain. Fresh chains are built only at StartDevice/D0.
+        let _ = crate::vblank_chain::restart_after_tdr(&mut ctx.vblank_chain);
         r
     };
     klog::record(b"TdrPlan", tdr_to, tdr_len, 1, 0);

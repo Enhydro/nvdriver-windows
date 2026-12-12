@@ -42,7 +42,8 @@ use crate::pci::MappedBar0;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use nv_win_core::gpu::display::evo_notifier::{NotifierClass, NOTIFIER_DWORDS};
 use nv_win_core::gpu::display::flip_chain_model::{
-    DrainReason, FlipChain, FlipChainOutcome, FlipSubmit, FlipTiming, HardwareVblank,
+    DrainReason, FlipChain, FlipChainBatch, FlipChainOutcome, FlipSubmit, FlipTiming,
+    HardwareVblank,
 };
 use nv_win_core::gpu::display::isr_handoff_model::{
     isr_admit, HandoffEntry, HandoffKind, HandoffRing, IsrVerdict, ProofSeqlock,
@@ -164,6 +165,9 @@ pub struct VblankChainState {
     chain: VblankNotifyChain,
     /// Flip-token lifecycle (M1 consumer of accepted proven events).
     flip_chain: Option<FlipChain>,
+    /// Caller-provided batch storage for flip-chain drains/feeds (PE
+    /// stack bound: the 776 B batch lives in pool state, never on stack).
+    flip_batch_scratch: FlipChainBatch,
     /// Software-tracked scanout address (SetVidPnSourceAddress hook).
     tracked_address: u64,
     /// Latest EVO UPDATE completion-notifier snapshot.
@@ -185,11 +189,18 @@ static EMIT_KLOG_CNT: AtomicU64 = AtomicU64::new(0);
 
 impl VblankChainState {
     /// Fresh state for `head` (the gate-5 modeset head, normally 0) with
-    /// `num_buffers` flip buffers (2..=4) and the mode timing. Everything
-    /// starts disarmed, disabled, and unpermitted.
+    /// `num_buffers` flip buffers (2..=4) and the mode timing, constructed
+    /// in place into caller-owned storage. Everything starts disarmed,
+    /// disabled, and unpermitted. In-place construction keeps the whole
+    /// state ( >1 KiB) out of any caller's stack frame (PE gate bound).
     ///
-    /// IRQL: PASSIVE_LEVEL (AddDevice construction; queries the QPC).
-    pub fn new(head: u8, num_buffers: usize, timing: FlipTiming) -> Self {
+    /// IRQL: PASSIVE_LEVEL (queries the QPC frequency).
+    ///
+    /// # Safety
+    /// `dst` must point to valid, aligned, uninitialized storage, or to
+    /// expired plain-data state with no Drop obligations.
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self, head: u8, num_buffers: usize, timing: FlipTiming) {
         let mut freq: i64 = 0;
         // SAFETY: KeQueryPerformanceCounter writes the frequency through the
         // out pointer; `freq` is valid stack storage for the call.
@@ -198,36 +209,132 @@ impl VblankChainState {
         }
         // Windows QPC frequency is never 0; 1 is the no-divide-by-zero guard.
         let qpc_freq = if freq > 0 { freq as u64 } else { 1 };
-        Self {
-            ring: HandoffRing::new(),
-            proof: ProofSeqlock::new(),
-            panel_replay: AtomicBool::new(false),
-            dma_pending: AtomicU32::new(0),
-            hw_accepted: AtomicU64::new(0),
-            hw_last_ts_ns: AtomicU64::new(0),
-            hw_shed: AtomicU64::new(0),
-            divergence: AtomicU64::new(0),
-            isr_notified: AtomicU64::new(0),
-            gate_denied: AtomicU64::new(0),
-            flip_issued: AtomicU64::new(0),
-            flip_retired: AtomicU64::new(0),
-            flip_programs: AtomicU64::new(0),
-            dpc_runs: AtomicU64::new(0),
-            flip_refused: AtomicU64::new(0),
-            chain: VblankNotifyChain::new(
-                VIDPN_TARGET_ID,
-                timing.htotal,
-                timing.vtotal,
-                timing.vactive,
-            ),
-            flip_chain: FlipChain::new(head, num_buffers, timing).ok(),
-            tracked_address: 0,
-            notifier_words: [0; NOTIFIER_DWORDS],
-            notifier_class: NotifierClass::C67eWindow,
-            notifier_valid: false,
-            tdr_head: None,
-            qpc_freq,
-            qpc_base: qpc_now_counts(),
+        // SAFETY: dst valid per contract; every field written exactly once
+        // below before any read.
+        unsafe {
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).ring), HandoffRing::new());
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).proof), ProofSeqlock::new());
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).panel_replay),
+                AtomicBool::new(false),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).dma_pending),
+                AtomicU32::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).hw_accepted),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).hw_last_ts_ns),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).hw_shed), AtomicU64::new(0));
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).divergence),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).isr_notified),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).gate_denied),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).flip_issued),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).flip_retired),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).flip_programs),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).dpc_runs),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).flip_refused),
+                AtomicU64::new(0),
+            );
+            Self::init_chain_field(dst, timing);
+            Self::init_flip_field(dst, head, num_buffers, timing);
+            Self::init_batch_scratch_field(dst);
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).tracked_address), 0);
+            core::ptr::write_bytes(core::ptr::addr_of_mut!((*dst).notifier_words), 0, 1);
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).notifier_class),
+                NotifierClass::C67eWindow,
+            );
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_valid), false);
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).tdr_head), None);
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_freq), qpc_freq);
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).qpc_base),
+                qpc_now_counts(),
+            );
+        }
+    }
+
+    /// Write only the owned chain field (outlined: 416 B temp stays in
+    /// this frame, never in `init_in_place` callers).
+    ///
+    /// # Safety
+    /// `dst` valid per `init_in_place` contract; field written exactly once.
+    #[inline(never)]
+    unsafe fn init_chain_field(dst: *mut Self, timing: FlipTiming) {
+        // SAFETY: dst valid per contract; single field write
+        unsafe {
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).chain),
+                VblankNotifyChain::new(
+                    VIDPN_TARGET_ID,
+                    timing.htotal,
+                    timing.vtotal,
+                    timing.vactive,
+                ),
+            );
+        }
+    }
+
+    /// Write only the flip-chain field (outlined: 640 B temp stays here).
+    ///
+    /// # Safety
+    /// `dst` valid per `init_in_place` contract; field written exactly once.
+    #[inline(never)]
+    unsafe fn init_flip_field(dst: *mut Self, head: u8, num_buffers: usize, timing: FlipTiming) {
+        let fc = Self::make_flip_chain(head, num_buffers, timing);
+        // SAFETY: dst valid per contract; single field write
+        unsafe {
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).flip_chain), fc);
+        }
+    }
+
+    /// Construct the flip chain in its own frame (outlined constructor:
+    /// the 632 B return slot must not land in `init_flip_field`).
+    #[inline(never)]
+    fn make_flip_chain(head: u8, num_buffers: usize, timing: FlipTiming) -> Option<FlipChain> {
+        FlipChain::new(head, num_buffers, timing).ok()
+    }
+
+    /// Write only the batch-scratch field (outlined: 776 B temp stays here).
+    ///
+    /// # Safety
+    /// `dst` valid per `init_in_place` contract; field written exactly once.
+    #[inline(never)]
+    unsafe fn init_batch_scratch_field(dst: *mut Self) {
+        // SAFETY: dst valid per contract; single field write
+        unsafe {
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).flip_batch_scratch),
+                FlipChainBatch::empty(),
+            );
         }
     }
 }
@@ -363,6 +470,7 @@ fn queue_dpc_at_dirql(iface: &DxgkInterface) {
 ///
 /// IRQL: DIRQL (interrupt routine). Never takes `state_lock`, never
 /// allocates, never logs (klog raises to DISPATCH; see module doc).
+#[inline(never)]
 pub fn isr_claim_and_notify(
     state: &VblankChainState,
     bar0: &mut MappedBar0,
@@ -552,6 +660,7 @@ fn notify_one(ctx: &WddmAdapterContext, item: &VblankNotifyItem) {
 /// `DxgkCbNotifyInterrupt` under the lock.
 ///
 /// IRQL: DISPATCH_LEVEL, caller holds `state_lock`.
+#[inline(never)]
 pub fn drain_to_notify(state: &mut VblankChainState) -> VblankDrain {
     state.dpc_runs.fetch_add(1, Ordering::Relaxed);
     let mut out = VblankDrain::empty();
@@ -568,6 +677,7 @@ pub fn drain_to_notify(state: &mut VblankChainState) -> VblankDrain {
 /// One handoff entry: authoritative replay -> flip-chain feed -> collect.
 ///
 /// IRQL: DISPATCH_LEVEL under `state_lock` (only from `drain_to_notify`).
+#[inline(never)]
 fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: HandoffEntry) {
     // The ISR storm gate owns the undrained-notify count (ring `pending`,
     // settled by `pop`); this DPC has drained the entry, so the chain's own
@@ -625,14 +735,36 @@ fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: Handoff
     // N4: every refusal is counted. The retrace was still proven and any
     // notify still flows; only the retirement is withheld. With no flip chain
     // there is no flip to refuse, so that case is not a refusal.
-    let refused = match state.flip_chain.as_mut() {
+    if feed_flip_chain(state, out, entry.head, ev) {
+        state.flip_refused.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Feed one accepted proven event to the flip chain and account the
+/// batch. Outlined so the by-value `FlipChainBatch` (776 B) lives only
+/// in this frame (PE stack bound). Returns true iff refused (any
+/// refusal, including wrong-head and model error).
+///
+/// IRQL: DISPATCH_LEVEL under `state_lock` (only from `drain_one`).
+#[inline(never)]
+fn feed_flip_chain(
+    state: &mut VblankChainState,
+    out: &mut VblankDrain,
+    head: u8,
+    ev: HardwareVblank,
+) -> bool {
+    match state.flip_chain.as_mut() {
         None => false,
-        Some(fc) if fc.head() != entry.head => true,
-        Some(fc) => match fc.on_hardware_vblank(ev) {
-            Ok(batch) => {
-                let mut k = 0usize;
-                while k < batch.len {
-                    match batch.get(k) {
+        Some(fc) if fc.head() != head => true,
+        Some(fc) => {
+            // SAFETY: flip_batch_scratch is a disjoint field of the same
+            // allocation; fc borrows only the flip_chain field.
+            let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_batch_scratch) };
+            match fc.on_hardware_vblank_into(ev, scratch) {
+                Ok(()) => {
+                    let mut k = 0usize;
+                    while k < scratch.len {
+                        match scratch.get(k) {
                         Some(FlipChainOutcome::Complete(_)) => {
                             state.flip_retired.fetch_add(1, Ordering::Relaxed);
                             out.retired = out.retired.saturating_add(1);
@@ -648,10 +780,8 @@ fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: Handoff
                 false
             }
             Err(_) => true,
-        },
-    };
-    if refused {
-        state.flip_refused.fetch_add(1, Ordering::Relaxed);
+            }
+        }
     }
 }
 
@@ -660,6 +790,7 @@ fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: Handoff
 /// the guarded counters (throttled: first emit + every 1024th).
 ///
 /// IRQL: DISPATCH_LEVEL, caller NOT holding `state_lock`.
+#[inline(never)]
 pub fn emit_drain_notifies(
     ctx: &WddmAdapterContext,
     state: &VblankChainState,
@@ -717,6 +848,7 @@ pub fn emit_drain_notifies(
 /// 3 = no head armed (recorded only).
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
+#[inline(never)]
 pub fn control_vblank(
     state: &mut VblankChainState,
     bar0: &mut MappedBar0,
@@ -1007,12 +1139,32 @@ fn discard_handoff(state: &VblankChainState) {
     let _ = state.ring.discard_all();
 }
 
+/// Drain the flip chain and count retirements. Outlined so the by-value
+/// `FlipChainBatch` (776 B) lives only in this frame, not in every
+/// teardown caller's (PE stack bound).
+///
+/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock` (callers' discipline).
+#[inline(never)]
+fn drain_flip_count(state: &mut VblankChainState, ts_ns: u64, reason: DrainReason) -> u64 {
+    let mut retired_now = 0u64;
+    if let Some(fc) = state.flip_chain.as_mut() {
+        // SAFETY: flip_batch_scratch is a disjoint field of the same
+        // allocation; fc borrows only the flip_chain field.
+        let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_batch_scratch) };
+        if fc.drain_into(ts_ns, reason, scratch).is_ok() {
+            retired_now = count_batch_retired(scratch);
+        }
+    }
+    retired_now
+}
+
 /// StopDevice teardown (PASSIVE, under `state_lock`): drain every staged
 /// flip exactly once as a cancellation, disarm the chain, drop the notifier
 /// snapshot, discard the handoff, and (only under the hw permit) clear the
 /// PDISP EN bit for the armed head. The caller must quiesce interrupts first.
 ///
 /// IRQL: PASSIVE_LEVEL.
+#[inline(never)]
 pub fn stop_vblank(state: &mut VblankChainState, bar0: &mut MappedBar0, hw_permit: bool) {
     if hw_permit {
         if let VblankSource::HardwareHead { head } = state.chain.source() {
@@ -1023,12 +1175,7 @@ pub fn stop_vblank(state: &mut VblankChainState, bar0: &mut MappedBar0, hw_permi
         }
     }
     let ts_ns = now_ns(state);
-    let mut retired_now = 0u64;
-    if let Some(fc) = state.flip_chain.as_mut() {
-        if let Ok(batch) = fc.drain(ts_ns, DrainReason::Stop) {
-            retired_now = count_batch_retired(&batch);
-        }
-    }
+    let retired_now = drain_flip_count(state, ts_ns, DrainReason::Stop);
     state.flip_retired.fetch_add(retired_now, Ordering::Relaxed);
     state
         .chain
@@ -1047,14 +1194,10 @@ pub fn stop_vblank(state: &mut VblankChainState, bar0: &mut MappedBar0, hw_permi
 /// backwards.
 ///
 /// IRQL: DISPATCH_LEVEL under `state_lock`.
+#[inline(never)]
 pub fn tdr_reset(state: &mut VblankChainState) {
     let ts_ns = now_ns(state);
-    let mut retired_now = 0u64;
-    if let Some(fc) = state.flip_chain.as_mut() {
-        if let Ok(batch) = fc.drain(ts_ns, DrainReason::TdrReset) {
-            retired_now = count_batch_retired(&batch);
-        }
-    }
+    let retired_now = drain_flip_count(state, ts_ns, DrainReason::TdrReset);
     state.flip_retired.fetch_add(retired_now, Ordering::Relaxed);
     // A6: remember the armed head so `restart_after_tdr` can re-arm it.
     state.tdr_head = match state.chain.source() {
@@ -1072,6 +1215,7 @@ pub fn tdr_reset(state: &mut VblankChainState) {
 ///
 /// IRQL: DISPATCH_LEVEL under `state_lock`. Returns 0 ok, 1 = no flip
 /// chain, 2 = wrong state.
+#[inline(never)]
 pub fn restart_after_tdr(state: &mut VblankChainState) -> u64 {
     // A6: re-arm BOTH chains, proof chain first. Re-arm at the head armed
     // before the reset; the notifier stays invalid until a fresh snapshot and
