@@ -780,12 +780,21 @@ fn stageb_c1_arm_seat_pinned() {
         "arm_failures must be observable on the existing CommitVP record (F-d)"
     );
     // Control-flow dominance (G5-7 (6)): Allow + affected terms must
-    // sit INSIDE the arm `if` header, not as loose statements.
+    // sit INSIDE the arm `if` header, not as loose statements. The
+    // slice is anchored at the `if` keyword and must contain no
+    // statement terminator — statement-let mutants fail either way.
+    let if_at = body[..consult_at]
+        .rfind("if ctx")
+        .expect("arm if header missing");
     let cond_end = body[consult_at..]
         .find("{\n")
         .expect("arm if-header close missing")
         + consult_at;
-    let cond = &body[consult_at..cond_end];
+    let cond = &body[if_at..cond_end];
+    assert!(
+        !cond.contains(';'),
+        "arm predicate must be one if condition, not statements"
+    );
     for needle in [
         "GateDecision::Allow",
         "affected_vid_pn_source_id == 0",
@@ -861,12 +870,20 @@ fn stageb_c2_submit_seat_pinned() {
     );
     // Control-flow dominance (G5-7 (6)): every conjunct must sit
     // INSIDE the `if` header slice — a mutant keeping the calls as
-    // statements behind `if true` must fail here.
+    // statements behind `if true` must fail here. Anchored at the
+    // `if` keyword; any statement terminator inside fails the pin.
+    let if_at = body[..consult_at]
+        .rfind("if ctx")
+        .expect("submit if header missing");
     let cond_end = body[consult_at..]
         .find("{\n")
         .expect("submit if-header close missing")
         + consult_at;
-    let cond = &body[consult_at..cond_end];
+    let cond = &body[if_at..cond_end];
+    assert!(
+        !cond.contains(';'),
+        "submit predicate must be one if condition, not statements"
+    );
     for needle in [
         "GateDecision::Allow",
         "head_armed(",
