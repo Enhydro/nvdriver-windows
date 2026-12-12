@@ -357,6 +357,7 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
                     | FlipModelError::BadPitch
                     | FlipModelError::QueueFull
                     | FlipModelError::FlipImmediateNotAdvertised
+                    | FlipModelError::TrackerFull
             ));
         }
     }

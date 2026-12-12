@@ -1017,14 +1017,13 @@ fn successful_eviction_only_completed_slots() {
 }
 
 #[test]
-#[ignore = "C-23 suspected bug: push_flip (flip_completion_model.rs:461-490) evicts slot 0 by default when no CompletedNotified entry exists (evict stays 0 at :466, copy_within at :479), silently dropping a LatchedAwaitingNotify flip: crafted sequence (interrupts disabled; latch A, latch B, slots full) leaves flip_outcome(A) == None with no completion counted. Fix direction: refuse the push or evict only terminal slots and surface the loss honestly."]
 fn push_flip_without_completed_slot_eviction_reproducer() {
-    // Crafted probe (see C-23 report): with interrupts disabled, two
-    // latched-awaiting flips + two pending fill all 4 slots with NO
-    // CompletedNotified entry. The next accepted flip's push_flip
-    // then evicts slot 0 by default (flip_completion_model.rs
-    // push_flip: evict stays 0 when no completed slot is found),
-    // silently dropping the latched flip's tracking.
+    // C-23 reproducer (fix: typed back-pressure refusal). With
+    // interrupts disabled, two latched-awaiting flips + two pending
+    // fill all 4 slots with NO terminal entry. The next program must
+    // be REFUSED with `TrackerFull` before the chain queues anything
+    // — never accepted by silently evicting slot 0 (the old bug left
+    // `flip_outcome(A) == None` with no completion counted).
     let mut m = model();
     m.arm_head(0);
     m.set_head_running(0, true);
@@ -1046,17 +1045,17 @@ fn push_flip_without_completed_slot_eviction_reproducer() {
     let (_r, d) = flip(&mut m, &mut tk, 0x00c3_0000);
     // Slots: [A latched, B pending, C pending, D pending]; presenter
     // queue holds B,C,D. Latch B (latched-only), freeing a presenter
-    // slot so the next flip is chain-accepted.
+    // slot so the chain WOULD accept the next flip.
     let r = m.step(proven(0x00c1_0000));
     assert_eq!((r.latched, r.completed), (1, 0));
+    // The fix: E is refused with typed back-pressure even though the
+    // presenter has room — the tracker cannot hold it.
     let (report_e, e) = flip(&mut m, &mut tk, 0x00c4_0000);
-    assert_eq!(report_e.error, None, "chain accepts E (presenter had room)");
-    // The bug: A vanished without ever completing or failing honestly.
-    assert_eq!(
-        m.flip_outcome(a),
-        Some(FlipOutcome::LatchedAwaitingNotify),
-        "latched flip A must remain tracked after push_flip eviction"
-    );
+    assert_eq!(report_e.error, Some(FlipModelError::TrackerFull));
+    assert_eq!(m.last_error(), Some(FlipModelError::TrackerFull));
+    assert_eq!(m.tracker_full_refusals(), 1);
+    // Nothing tracked was lost; the refused id was never stored.
+    assert_eq!(m.flip_outcome(a), Some(FlipOutcome::LatchedAwaitingNotify));
     assert_eq!(m.flip_outcome(b), Some(FlipOutcome::LatchedAwaitingNotify));
     assert_eq!(
         m.flip_outcome(c),
@@ -1066,8 +1065,154 @@ fn push_flip_without_completed_slot_eviction_reproducer() {
         m.flip_outcome(d),
         Some(FlipOutcome::Held(HeldReason::InterruptsDisabled))
     );
+    assert_eq!(m.flip_outcome(e), None, "refused flip is untracked");
+    assert_eq!(m.flips().iter().flatten().count(), 4);
+    // No chain divergence: the refused flip never reached the
+    // presenter — re-enable and latch C, and exactly C completes.
+    m.step(DdiEvent::ControlInterrupt {
+        source: VIDPN_SOURCE_ID,
+        enable: true,
+    });
+    let r = m.step(proven(0x00c2_0000));
+    assert_eq!((r.latched, r.completed), (0, 1));
+    assert_eq!(m.flip_outcome(c), Some(FlipOutcome::CompletedNotified));
+    assert_eq!(m.flip_outcome(e), None);
+}
+
+#[test]
+fn tracker_full_all_latched() {
+    // All 4 slots LatchedAwaitingNotify (reporting disabled throughout):
+    // the 5th program refuses; every latched flip stays tracked.
+    let mut m = model();
+    m.arm_head(0);
+    m.set_head_running(0, true);
+    let mut tk = 1u64;
+    let mut ids = [0u64; 4];
+    for (i, id) in ids.iter_mut().enumerate() {
+        let addr = 0x00d0_0000 + 0x1_0000 * i as u64;
+        let (report, token) = flip(&mut m, &mut tk, addr);
+        assert_eq!(report.error, None);
+        *id = token;
+        let r = m.step(DdiEvent::HardwareVblank {
+            head: 0,
+            hw_address: addr,
+            notifier_class: NotifierClass::Ca7eWindow,
+            notifier_words: FINISHED,
+        });
+        assert_eq!((r.latched, r.completed), (1, 0));
+    }
+    for id in ids {
+        assert_eq!(m.flip_outcome(id), Some(FlipOutcome::LatchedAwaitingNotify));
+    }
+    let (report, refused) = flip(&mut m, &mut tk, 0x00d4_0000);
+    assert_eq!(report.error, Some(FlipModelError::TrackerFull));
+    assert_eq!(m.tracker_full_refusals(), 1);
+    assert_eq!(m.flip_outcome(refused), None);
+    for id in ids {
+        assert_eq!(
+            m.flip_outcome(id),
+            Some(FlipOutcome::LatchedAwaitingNotify),
+            "no latched flip lost to back-pressure"
+        );
+    }
+}
+
+#[test]
+fn tracker_full_mixed_with_terminal_recycles() {
+    // Full table WITH a terminal entry: the next program is accepted
+    // and evicts only the terminal slot (counted outcome preserved).
+    let mut m = model();
+    armed_running_enabled(&mut m);
+    let mut tk = 1u64;
+    let (_r, a) = flip(&mut m, &mut tk, 0x00e0_0000);
+    let r = m.step(DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: 0x00e0_0000,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: FINISHED,
+    });
+    assert_eq!((r.latched, r.completed), (0, 1));
+    let (_r, b) = flip(&mut m, &mut tk, 0x00e1_0000);
+    let (_r, c) = flip(&mut m, &mut tk, 0x00e2_0000);
+    let (_r, d) = flip(&mut m, &mut tk, 0x00e3_0000);
+    // Latch B too (completes; frees a presenter slot): slots are now
+    // [A completed, B completed, C/D pending].
+    let r = m.step(DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: 0x00e1_0000,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: FINISHED,
+    });
+    assert_eq!((r.latched, r.completed), (0, 1));
+    // E is accepted, recycling only the OLDEST terminal slot (A); both
+    // completions stay counted and B's history survives.
+    let (report, e) = flip(&mut m, &mut tk, 0x00e4_0000);
+    assert_eq!(report.error, None);
+    assert_eq!(m.tracker_full_refusals(), 0);
+    assert_eq!(m.flip_outcome(a), None, "oldest terminal slot recycled");
+    assert_eq!(m.completions_notified(), 2, "outcomes stayed counted");
     assert_eq!(
-        m.flip_outcome(e),
-        Some(FlipOutcome::Held(HeldReason::InterruptsDisabled))
+        m.flip_outcome(b),
+        Some(FlipOutcome::CompletedNotified),
+        "newer terminal history survives"
     );
+    assert_eq!(m.flip_outcome(c), Some(FlipOutcome::Completable));
+    assert_eq!(m.flip_outcome(d), Some(FlipOutcome::Completable));
+    assert_eq!(m.flip_outcome(e), Some(FlipOutcome::Completable));
+}
+
+#[test]
+fn tracker_full_failed_honest_recycles_no_deadlock() {
+    // Disarm turns pending flips FailedHonest (terminal + counted);
+    // re-armed programs recycle those slots instead of refusing
+    // forever — no post-disarm deadlock.
+    let mut m = model();
+    armed_running_enabled(&mut m);
+    let mut tk = 1u64;
+    let proven = |addr: u64| DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: addr,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: FINISHED,
+    };
+    // Fill: A completes, B/C/D stay pending (presenter depth is 3).
+    let (_r, a) = flip(&mut m, &mut tk, 0x00f0_0000);
+    let r = m.step(proven(0x00f0_0000));
+    assert_eq!((r.latched, r.completed), (0, 1));
+    let (_r, b) = flip(&mut m, &mut tk, 0x00f1_0000);
+    let (_r, c) = flip(&mut m, &mut tk, 0x00f2_0000);
+    let (_r, d) = flip(&mut m, &mut tk, 0x00f3_0000);
+    // Disarm: B/C/D fail honestly (A already completed).
+    m.disarm();
+    assert_eq!(m.failed_honest(), 3);
+    assert_eq!(m.flip_outcome(a), Some(FlipOutcome::CompletedNotified));
+    // Re-arm. The chain keeps its stale presenter queue across
+    // disarm, so latch B/C/D out first (their model slots are
+    // FailedHonest, so the model ignores the retirements).
+    m.arm_head(0);
+    m.set_head_running(0, true);
+    m.step(DdiEvent::ControlInterrupt {
+        source: VIDPN_SOURCE_ID,
+        enable: true,
+    });
+    for addr in [0x00f1_0000, 0x00f2_0000, 0x00f3_0000] {
+        let r = m.step(proven(addr));
+        assert_eq!((r.latched, r.completed), (0, 0));
+    }
+    assert_eq!(m.flip_outcome(b), Some(FlipOutcome::FailedHonest));
+    // E recycles the oldest terminal slot (A, completed); F recycles
+    // a FailedHonest slot — terminal recycling, no deadlock, and the
+    // failure count is preserved.
+    let (report, e) = flip(&mut m, &mut tk, 0x00f4_0000);
+    assert_eq!(report.error, None);
+    let (report, f) = flip(&mut m, &mut tk, 0x00f5_0000);
+    assert_eq!(report.error, None);
+    assert_eq!(m.tracker_full_refusals(), 0);
+    assert_eq!(m.failed_honest(), 3, "failures stayed counted");
+    assert_eq!(m.flip_outcome(a), None, "oldest terminal recycled");
+    assert_eq!(m.flip_outcome(b), None, "failed slot recycled");
+    assert_eq!(m.flip_outcome(c), Some(FlipOutcome::FailedHonest));
+    assert_eq!(m.flip_outcome(d), Some(FlipOutcome::FailedHonest));
+    assert_eq!(m.flip_outcome(e), Some(FlipOutcome::Completable));
+    assert_eq!(m.flip_outcome(f), Some(FlipOutcome::Completable));
 }

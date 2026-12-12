@@ -173,6 +173,12 @@ pub enum FlipModelError {
     /// advertised (`DXGK_FLIPCAPS` bit 1 = 0x2, the load-bearing
     /// `[VM]` #153 cap): not advertised, refused.
     FlipImmediateNotAdvertised,
+    /// Back-pressure: every tracking slot holds a non-terminal flip
+    /// (`Pending` / `LatchedAwaitingNotify`), so this program is
+    /// refused rather than silently dropping a tracked flip (C-23).
+    /// Refused BEFORE the chain queues anything, so the two layers
+    /// cannot diverge. Counted in `tracker_full_refusals`.
+    TrackerFull,
 }
 
 /// Per-step report (what the KMD would have done outward).
@@ -261,6 +267,7 @@ pub struct FlipCompletionModel {
     completions_notified: u32,
     completions_latched_only: u32,
     failed_honest: u32,
+    tracker_full_refusals: u32,
     software_ticks_ignored: u32,
     scanline_queries: u32,
     scanline_frozen_ticks: u32,
@@ -284,6 +291,7 @@ impl FlipCompletionModel {
             completions_notified: 0,
             completions_latched_only: 0,
             failed_honest: 0,
+            tracker_full_refusals: 0,
             software_ticks_ignored: 0,
             scanline_queries: 0,
             scanline_frozen_ticks: 0,
@@ -417,6 +425,17 @@ impl FlipCompletionModel {
             self.last_error = report.error;
             return report;
         }
+        // C-23 back-pressure: never accept a flip the tracker cannot
+        // hold. When every slot is non-terminal, refuse BEFORE the
+        // chain queues anything, so the two layers cannot diverge
+        // (the KMD maps the class to a DDI error status and retries
+        // or fails the present; it never invents a completion).
+        if self.flips.iter().all(|s| s.is_some()) && self.evictable_pos().is_none() {
+            report.error = Some(FlipModelError::TrackerFull);
+            self.last_error = report.error;
+            self.tracker_full_refusals = self.tracker_full_refusals.saturating_add(1);
+            return report;
+        }
         // Ruling M5: the id is the flip-chain allocator's `flip_token`
         // carried on the event; this model never mints ids.
         let present_id = flip_token;
@@ -458,27 +477,37 @@ impl FlipCompletionModel {
         }
     }
 
+    /// First terminal slot (`CompletedNotified` / `FailedHonest`),
+    /// if any. Only terminal entries are ever evicted: both are
+    /// counted (`completions_notified` / `failed_honest`) so recycling
+    /// their slots loses no unaccounted outcome (C-23).
+    fn evictable_pos(&self) -> Option<usize> {
+        self.flips.iter().position(|s| {
+            matches!(
+                s,
+                Some(f) if f.state == FlipState::CompletedNotified
+                    || f.state == FlipState::FailedHonest
+            )
+        })
+    }
+
     fn push_flip(&mut self, flip: TrackedFlip) {
-        // Pack: shift out the oldest completed entry when full. Completed
-        // entries are terminal; evicting one loses nothing observable
-        // (its completion was already counted and reported).
+        // Pack: shift out the oldest terminal entry when full.
+        // `set_address` refuses with `TrackerFull` before queueing
+        // when no terminal slot exists, so `evict` below always finds
+        // one; the `if let` keeps this total without indexing even if
+        // that ever changed (then the flip is simply not stored — the
+        // chain already queued it, so callers must keep the pre-check).
         if self.flips.iter().all(|s| s.is_some()) {
-            let mut evict = 0usize;
-            for (i, slot) in self.flips.iter().enumerate() {
-                if let Some(f) = *slot {
-                    if f.state == FlipState::CompletedNotified {
-                        evict = i;
-                        break;
-                    }
+            if let Some(evict) = self.evictable_pos() {
+                // Compact the slot out (keep FIFO order of the rest).
+                // `evict` is an enumerated in-bounds index, so both the
+                // shift source and the tail clear are in bounds by
+                // construction; no indexing is used.
+                self.flips.copy_within(evict.saturating_add(1).., evict);
+                if let Some(tail) = self.flips.iter_mut().last() {
+                    *tail = None;
                 }
-            }
-            // Compact the slot out (keep FIFO order of the rest).
-            // `evict` always names a real slot (0 or an enumerated
-            // index), so both the shift source and the tail clear are
-            // in bounds by construction; no indexing is used.
-            self.flips.copy_within(evict.saturating_add(1).., evict);
-            if let Some(tail) = self.flips.iter_mut().last() {
-                *tail = None;
             }
         }
         for slot in self.flips.iter_mut() {
@@ -731,6 +760,10 @@ impl FlipCompletionModel {
         self.failed_honest
     }
 
+    pub fn tracker_full_refusals(&self) -> u32 {
+        self.tracker_full_refusals
+    }
+
     pub fn software_ticks_ignored(&self) -> u32 {
         self.software_ticks_ignored
     }
@@ -803,6 +836,7 @@ impl FlipCompletionModel {
         push(&mut pos, self.completions_notified, out);
         push(&mut pos, self.completions_latched_only, out);
         push(&mut pos, self.failed_honest, out);
+        push(&mut pos, self.tracker_full_refusals, out);
         push(&mut pos, self.software_ticks_ignored, out);
         push(&mut pos, self.scanline_queries, out);
         push(&mut pos, self.scanline_frozen_ticks, out);
