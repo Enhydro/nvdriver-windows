@@ -2,6 +2,12 @@
 
 Running engineering log for `nvdriver-windows` (latest status at the top). Update this file before any live VFIO Windows VM or bare-metal hardware bring-up run so exact commit SHAs, test environments, and artifact digests are persisted on disk before any potential bugcheck.
 
+## 0a196. WINDOWS GATE (S3 adoption + P2 scratch fix, speculative) — attempt entry (2026-12-12)
+
+- **Tree `[A]`:** tip on `wt/kmd-s3adopt2` (base main `4bc558c8`) = gated `dcd66c8b` production tree + P2 fix commits (`cdc0251e` pin-first RED, `fd508a2c` dedicated `flip_refusal_scratch` pool field + refusal-path borrow switch + plan precondition, `b1954251` Windows fmt wrap). Only production delta vs `dcd66c8b`: refusal batch writes its own 776 B pool scratch field; feed batch can no longer be clobbered by the refusal path (G5-7 P2 ticket, Orch A/B ruling; unreachable today, live at C4 wiring). Mutant RED :1465, restored stageb 9/9; frames max 952/over_limit 0 host-side. Prior package `4824fb06…` (dcd66c8b) preserved host-side before this run's wipe.
+- **Scope/claims:** Windows `validate_all` + PE hygiene at this exact tip `[V]` only; package stays on debugger, NOT deployed; stack lands only complete (C4+G5-2+S2) after reviews + final-tip gate. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt.
+- **Result:** PENDING at entry (amended after attempt).
+
 ## 0a195. WINDOWS GATE (S3 adoption rebased onto presenter-CP main, speculative) — attempt entry (2026-12-12)
 
 - **Tree `[A]`:** rebased `wt/kmd-s3adopt2` tip on main `4bc558c8` (presenter-CP: submit_with_head staging, caller-owned ack, _into, L1 scanout-surface/unregister lane) + GLM C4 merge + A1/A2 adoption + step-1 typed-refuse seam. Prior gate package (`9b5c6587…`, cd668311) preserved host-side before this run's wipe.
