@@ -1349,3 +1349,70 @@ fn reserve_alloc_free_release_property() {
     assert_eq!(segment.reservation_count(), 0);
     assert_reservation_accounting(segment);
 }
+
+#[test]
+fn reservation_exact_segment_edges_emit_no_zero_size_tiles() {
+    // [V] A reservation ending exactly at the segment end (or starting
+    // exactly at the segment base) must not create a zero-size
+    // prefix/suffix tile. Mutating has_suffix to `<=` or has_prefix to
+    // `>=` must fail this test.
+    let base = 0x1_0000_0000;
+    let size = 1u64 << 20;
+
+    let mut segment = SegmentAllocator::new(PhysicalSegmentKind::VramVisible, base, size).unwrap();
+    let tail = segment.reserve(base + size - 0x4000, 0x4000).unwrap();
+    assert_eq!(tail.base, base + size - 0x4000);
+    assert_eq!(tail.size, 0x4000);
+    assert_eq!(segment.reservation_count(), 1);
+    assert_eq!(segment.reserved_bytes(), 0x4000);
+    assert_eq!(
+        segment.region_count(),
+        2,
+        "free prefix + reserved; no zero-size suffix"
+    );
+    let (tiles, count) = tiles_of(&segment);
+    assert_eq!(count, 2);
+    assert_eq!(tiles[0].base, base);
+    assert_eq!(tiles[0].size, size - 0x4000);
+    assert!(!tiles[0].reserved && !tiles[0].allocated);
+    assert_eq!(tiles[1].base, base + size - 0x4000);
+    assert_eq!(tiles[1].size, 0x4000);
+    assert!(tiles[1].reserved);
+    assert_reservation_accounting(&segment);
+    segment.release_reservation(tail).unwrap();
+    assert_eq!(segment.region_count(), 1);
+    assert_eq!(segment.free_bytes(), size);
+
+    let head = segment.reserve(base, 0x4000).unwrap();
+    assert_eq!(head.base, base);
+    assert_eq!(head.size, 0x4000);
+    assert_eq!(
+        segment.region_count(),
+        2,
+        "reserved + free suffix; no zero-size prefix"
+    );
+    let (tiles, count) = tiles_of(&segment);
+    assert_eq!(count, 2);
+    assert!(tiles[0].reserved);
+    assert_eq!(tiles[0].base, base);
+    assert_eq!(tiles[0].size, 0x4000);
+    assert_eq!(tiles[1].base, base + 0x4000);
+    assert_eq!(tiles[1].size, size - 0x4000);
+    assert!(!tiles[1].reserved && !tiles[1].allocated);
+    assert_reservation_accounting(&segment);
+    segment.release_reservation(head).unwrap();
+    assert_eq!(segment.region_count(), 1);
+    assert_eq!(segment.free_bytes(), size);
+
+    let full = segment.reserve(base, size).unwrap();
+    assert_eq!(segment.region_count(), 1);
+    assert_eq!(segment.reservation_count(), 1);
+    let (tiles, count) = tiles_of(&segment);
+    assert_eq!(count, 1);
+    assert!(tiles[0].reserved);
+    assert_eq!((tiles[0].base, tiles[0].size), (base, size));
+    assert_reservation_accounting(&segment);
+    segment.release_reservation(full).unwrap();
+    assert_eq!(segment.region_count(), 1);
+    assert_eq!(segment.free_bytes(), size);
+}
