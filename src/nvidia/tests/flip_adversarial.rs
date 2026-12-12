@@ -62,7 +62,6 @@ fn chain3() -> FlipChain {
 }
 
 fn submit(c: &mut FlipChain, buffer: usize, va: u64) -> u64 {
-fn submit(c: &mut FlipChain, buffer: usize, va: u64) -> u64 {
     let result = c
         .submit_with_head(FlipSubmit {
             buffer,
