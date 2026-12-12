@@ -374,7 +374,7 @@ def audit_gate_isolation(
                 and "Gate5Selector::FullModeset" in source
                 and "match buf.as_slice()" in source
                 and "struct G5MutationPermit" in source
-                and "fn gate5_deny_dispatch()" in source
+                and "fn gate5_deny_dispatch(" in source
                 and "Gate5Disposition::Denied" in source
                 and "evaluate_gate5(&Gate5Inputs" in source
                 and "completed_stage: 0" in source
