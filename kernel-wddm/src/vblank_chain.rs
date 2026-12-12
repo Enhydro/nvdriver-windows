@@ -200,6 +200,8 @@ impl VblankChainState {
     /// `dst` must point to valid, aligned, uninitialized storage, or to
     /// expired plain-data state with no Drop obligations.
     #[inline(never)]
+    // SAFETY: caller guarantees `dst` valid/aligned/uninitialized (or expired
+    // plain data with no Drop obligations) per the Safety contract above.
     pub unsafe fn init_in_place(dst: *mut Self, head: u8, num_buffers: usize, timing: FlipTiming) {
         let mut freq: i64 = 0;
         // SAFETY: KeQueryPerformanceCounter writes the frequency through the
@@ -288,6 +290,7 @@ impl VblankChainState {
     /// # Safety
     /// `dst` valid per `init_in_place` contract; field written exactly once.
     #[inline(never)]
+    // SAFETY: `dst` valid per `init_in_place` contract; field written once.
     unsafe fn init_chain_field(dst: *mut Self, timing: FlipTiming) {
         // SAFETY: dst valid per contract; single field write
         unsafe {
@@ -308,6 +311,7 @@ impl VblankChainState {
     /// # Safety
     /// `dst` valid per `init_in_place` contract; field written exactly once.
     #[inline(never)]
+    // SAFETY: `dst` valid per `init_in_place` contract; field written once.
     unsafe fn init_flip_field(dst: *mut Self, head: u8, num_buffers: usize, timing: FlipTiming) {
         let fc = Self::make_flip_chain(head, num_buffers, timing);
         // SAFETY: dst valid per contract; single field write
@@ -328,6 +332,7 @@ impl VblankChainState {
     /// # Safety
     /// `dst` valid per `init_in_place` contract; field written exactly once.
     #[inline(never)]
+    // SAFETY: `dst` valid per `init_in_place` contract; field written once.
     unsafe fn init_batch_scratch_field(dst: *mut Self) {
         // SAFETY: dst valid per contract; single field write
         unsafe {
