@@ -1744,8 +1744,8 @@ fn stageb_s2_skeleton_pinned() {
     let mut prev = consult_at;
     for step in [
         "ampere_s2_step1_alloc_pin(state, request)",
-        "ampere_s2_step2_gmmu_map(request)",
-        "ampere_s2_step3_ctxdma_bind(request)",
+        "ampere_s2_step2_gmmu_map(cap, request)",
+        "ampere_s2_step3_ctxdma_bind(cap, request)",
         "ampere_s2_step4_plan_shell(request)",
         "ampere_s2_step5_resident_shell(state, request)",
     ] {
@@ -1758,18 +1758,64 @@ fn stageb_s2_skeleton_pinned() {
         );
         prev = at;
     }
-    for step in [
-        "fn ampere_s2_step2_gmmu_map(",
-        "fn ampere_s2_step3_ctxdma_bind(",
+    for (step, needle) in [
+        ("fn ampere_s2_step2_gmmu_map(", "ampere_s2_step2_impl(cap,request)"),
+        (
+            "fn ampere_s2_step3_ctxdma_bind(",
+            "ampere_s2_step3_impl(cap,request)",
+        ),
     ] {
-        let ss = AMPERE_RS.find(step).expect("step stub missing");
+        let ss = AMPERE_RS.find(step).expect("step delegate missing");
         let sr = &AMPERE_RS[ss..];
-        let se = sr.find("\n    }\n").expect("stub close missing");
+        let se = sr.find("\n    }\n").expect("delegate close missing");
+        let srn = normalized_code(&sr[..se]);
         assert!(
-            sr[..se].contains("{\n        2"),
-            "{step} must be a pure deny stub returning 2"
+            srn.contains(needle),
+            "{step} must delegate to the impl in ampere_s2_steps.rs"
         );
     }
+    let steps_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../kernel-wddm/src/gsp_session/ampere_s2_steps.rs");
+    let steps_src = fs::read_to_string(&steps_path)
+        .unwrap_or_else(|_| panic!("ampere_s2_steps.rs missing: {}", steps_path.display()));
+    let stepsn = normalized_code(&steps_src);
+    assert!(
+        stepsn.contains("fninstall_gmmu_root"),
+        "capability must define install_gmmu_root"
+    );
+    assert!(
+        stepsn.contains("CapabilityRefused"),
+        "capability must refuse fail-closed at this stage"
+    );
+    assert!(
+        stepsn.contains("step2_gmmu_map("),
+        "step2 impl must call core step2_gmmu_map"
+    );
+    assert!(
+        stepsn.contains("step3_ctxdma_bind("),
+        "step3 impl must call core step3_ctxdma_bind"
+    );
+    for forbidden in [
+        "register_buffer(",
+        "note_buffer_resident(",
+        "note_notifier_binding(",
+        "MmMapLockedPages",
+        ".write32(",
+        "ptr::write",
+    ] {
+        assert!(
+            !stepsn.contains(forbidden),
+            "steps file must never reach {forbidden}"
+        );
+    }
+    assert!(
+        normalized_code(GSP_SESSION_RS).contains("pubwindow_channel:"),
+        "session must retain the window channel handle"
+    );
+    assert!(
+        normalized_code(GSP_SESSION_RS).contains("pubsteps:"),
+        "slot must carry S2SlotSteps state"
+    );
     // Step-1: occupied guard, then pure layout validation, then
     // ensure-planner — in that order, before any allocator
     // contact. Code needles run on normalized source (comments/
@@ -1976,7 +2022,7 @@ fn stageb_s2_skeleton_pinned() {
         "request must carry optional geometry for step-1"
     );
     assert_eq!(
-        body.matches("ampere_s2_step1_undo(state, request.slot)")
+        body.matches("ampere_s2_step1_undo(cap, state, request.slot)")
             .count(),
         4,
         "every downstream failure branch must run the step-1 undo ladder"
