@@ -225,8 +225,9 @@ pub const MAX_RESERVE_SET_HANDLES: usize = 8;
 
 /// Fixed-capacity set returned by [`apply_reserve_set`]. It owns no
 /// storage and has no `Drop`: the caller releases it exactly once with
-/// [`release_reserve_set`] (cited set at planner lifetime, caller set at
-/// slot undo/failure).
+/// [`release_reserve_set`] (cited set at planner lifetime; caller set
+/// at its owner's release point — per-request sets on failure/undo,
+/// session-held sets at planner drop).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReserveSet {
     handles: [Option<ReservationHandle>; MAX_RESERVE_SET_HANDLES],
@@ -1199,8 +1200,9 @@ fn rollback_reserve_set(
 ///
 /// The returned [`ReserveSet`] is caller-owned (no `Drop`); release it
 /// exactly once with [`release_reserve_set`]. The cited set is normally
-/// applied for the planner lifetime, while a slot's caller set is
-/// released on alloc/bind failure and slot undo.
+/// applied for the planner lifetime, while a caller set is released
+/// exactly once by its owner (per-request sets on failure/undo;
+/// session-held sets at planner drop).
 pub fn apply_reserve_set(
     planner: &mut PhysicalMemory,
     entries: &[ReserveSpec],

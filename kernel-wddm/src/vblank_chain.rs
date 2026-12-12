@@ -203,13 +203,14 @@ pub struct VblankChainState {
     /// via `clear_readiness` on stop/TDR/restart/unbind.
     readiness: ProofReadiness,
     /// Executor-resolved BAR1 PA of the core UPDATE notifier record
-    /// (S1b on-demand sampler source; 0 = unbound). Written only by
+    /// (binding identity for epoch checks; 0 = unbound — the
+    /// sampler reads only the pre-mapped VA, never this PA). Written only by
     /// the C3 executor via `note_notifier_binding` after the GMMU
     /// map + ctxdma bind are live; cleared by `clear_readiness`.
     notifier_record_pa: u64,
     /// Pre-mapped kernel VA of the notifier record page (0 = none;
-    /// sampler then uses the on-demand PA path at PASSIVE sites
-    /// only). Set by the C3 executor at bind (PASSIVE map), cleared
+    /// sampler publishes invalid while unmapped, fail-closed).
+    /// Set by the C3 executor at bind (PASSIVE map), cleared
     /// by `clear_readiness` before the PASSIVE unmap point.
     notifier_mapped_va: usize,
     /// Head armed before the last TDR reset (A6): the re-arm source for
@@ -1572,9 +1573,10 @@ pub fn note_notifier_snapshot(
 /// notifier record (sole writer; called only after the GMMU map and
 /// ctxdma bind + notifier programming are live — plan section 10.1).
 /// `record_pa == 0` unbinds (sampler becomes a no-op). Any binding
-/// change invalidates the old snapshot; a same-PA rebind is invisible
-/// here, so the caller MUST refresh via `sample_notifier_snapshot`
-/// (or unbind first) after every bind. Bounded concurrent-ISR note:
+/// change invalidates the old snapshot; every (re)bind also
+/// clears the mapped VA (F-A3), so the executor MUST re-publish
+/// it via `note_notifier_mapped` after its PASSIVE map (the
+/// sampler fails closed until then). Bounded concurrent-ISR note:
 /// a DIRQL reader holding the previously published snapshot may admit
 /// one old retrace before this publish lands; the DPC replay then
 /// sheds it against the invalid words — no false completion.
@@ -1608,13 +1610,18 @@ pub(crate) fn note_notifier_binding(state: &mut VblankChainState, record_pa: u64
 /// notifier record page (sole writer; caller mapped the 4 KiB
 /// page at PASSIVE bind time and owns the matching unmap at
 /// PASSIVE rebind/stop points AFTER `clear_readiness`).
-/// `mapped_va == 0` clears the mapped path (sampler falls back
-/// to the on-demand PA path at PASSIVE sites).
+/// `mapped_va == 0` clears the mapped path and publishes an
+/// invalid snapshot immediately (no stale-valid window).
 ///
 /// IRQL: PASSIVE_LEVEL under `state_lock` (setter); the sampler
 /// reads the VA lock-held at any IRQL the caller holds.
 pub(crate) fn note_notifier_mapped(state: &mut VblankChainState, mapped_va: usize) {
     state.notifier_mapped_va = mapped_va;
+    if mapped_va == 0 {
+        // R1 timing: invalidate immediately at clear, not at the
+        // next sampler call — no stale-valid window for replay.
+        note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);
+    }
 }
 
 /// Whether an S1b binding is currently published.

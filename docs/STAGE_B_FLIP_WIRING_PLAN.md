@@ -817,9 +817,10 @@ same-day fold of small kernel commits:
   klog site) unless the caller attests its reserve list
   complete for {WPR, GFW, display carve}; caller ranges are
   sourced from GSP boot results by display bring-up — never
-  guessed. Caller reservation handles live in the slot and
-  are released by the undo ladder (unwind counted only when
-  every release/free succeeds). Enabling checklist: caller
+  guessed. Caller reserves are session-held (applied once at
+  planner creation, matched exactly per request); per-slot
+  undo frees only the slot tile (unwind counted only when the
+  free succeeds). Enabling checklist: caller
   sources WPR/GFW/carve ranges from GSP boot results; a
   behavioral failure-at-every-step property test replaces
   the static pins before enabling (E0152 today). Reserve
@@ -828,18 +829,28 @@ same-day fold of small kernel commits:
   behavioral property tests (overlap/duplicate/out-of-range/
   zero-size and failure-at-every-step rollback leaving the
   planner byte-identical); kernel glue is pinned on normalized
-  source (apply before alloc, release on alloc/bind failure
-  and undo). Multi-slot semantics, precisely: caller ranges
-  are applied per registration and held in the slot; a second
-  slot re-supplying ranges already held live overlaps and
-  refuses fail-closed (globals are registered once; later
-  slots attest complete with an empty list). Ranges outside
-  FB, overlapping each other or INST_VRAM/VGA, duplicates and
-  zero sizes all refuse via core rollback — nothing trusted
-  blindly beyond the attestation contract itself. Residuals
+  source (cited+caller sets applied at creation; core rollback
+  on failure). Multi-slot semantics, precisely: caller ranges
+  are session-global, applied once at planner creation from
+  the first complete request; every later request must match
+  the live set exactly (count + specs) or refuse counted.
+  Ranges outside FB, overlapping each other or INST_VRAM/VGA,
+  duplicates and zero sizes all refuse via core rollback at
+  creation — nothing trusted blindly beyond the attestation
+  contract itself. Residuals
   tracked for enabling (Reviewer-3 R2/R4): sampler-skip
   observability (unmapped now publishes invalid, distinguishing
   unmapped from unfinished; a dedicated skip counter joins the
   enabling klog design — CommitVP a/b/c/d allocated); the
   flip_refused counter mixes ack-failures with feed refusals
   (distinct ack-fail counter at enabling klog design).
+  Enabling-commit checklist (no code yet, Reviewer-3):
+  F-A4 TDR residency invalidation for registered slots;
+  F-A8 non-head guard uses full ready_to_program predicate +
+  cancel_flip result handling; F-A9 program_flip_ready(true)
+  setter-after-push in the C4 Allow branch (sole-writer pin
+  flips 0->1 callers); F-A12 submit-seat source/segment/format
+  identity match (reject source!=0); push/ack seam: verdicts
+  beyond OK/NotPublished (PutUncertain/HoldForQuiescence)
+  retain PendingAck — program_and_ack_head gains a Hold
+  branch before consuming G5-2 receipt classifications.
