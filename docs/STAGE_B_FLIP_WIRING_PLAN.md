@@ -140,9 +140,15 @@ wrong-head refusal, equal-ts duplicate shed) in
 seats (signature + permit dominance); `check_driverentry_frames`
 run per commit (≤1024 hard, ≤768 target for new seats);
 synthetic-events audit must stay at the allowlisted display-only
-site plus hardware-sourced vblank (`types=[3]`); gate-isolation
-audit must still prove permit dominance over the new seats
-(update its needle set in the same commit, auditor-reviewed).
+site plus hardware-sourced vblank (`types=[3]`). Permit dominance
+for the new DDI seats is proven by the `gate5_review` pins
+(`stageb_c1`/`stageb_c2`), NOT by the gate-isolation audit: that
+audit's scope is the EVO bring-up path in `ampere.rs` (selector
+dominance + candidate-selector isolation; verified PASS unchanged
+on this stack, `gate4a_present=false`, 0 violations) and it
+deliberately does not scan dxgk.rs chain seats, which program no
+EVO state. Extending it to the DDI seats was considered and is
+hereby retracted; the shrink-only baseline stays EVO-path-only.
 
 ## 8. C3 seat contract (S2 registration; with G5-5)
 
@@ -227,7 +233,7 @@ after the G5-7 report; both are preserved in stack history.
 | DDI / seat | Documented refusal surface [D] | Stage B behavior (variant, current tip) |
 |---|---|---|
 | `DxgkDdiCommitVidPn` arm seat | SUCCESS or `STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY` (0xC01E0300) | **Never refuses.** Deny/non-head-0 → SUCCESS, no arm. (B1/B2 refusal form held in `5b196c9`.) |
-| `DxgkDdiSetVidPnSourceAddress` submit seat | SUCCESS or appropriate NTSTATUS | Submit-or-fail **once armed**: miss/reject → `INVALID_PARAMETER`, queue full → `INSUFFICIENT_RESOURCES`. Unarmed: latch-only SUCCESS. |
+| `DxgkDdiSetVidPnSourceAddress` submit seat | SUCCESS or appropriate NTSTATUS | Submit-or-fail **inside the fully-ready predicate** (6b Allow + armed + running + completion-ready + C3-registered): miss/reject → `INVALID_PARAMETER`, busy/queue-full → `INSUFFICIENT_RESOURCES`. Predicate incomplete: latch-only SUCCESS (known pre-executor interim; refusal never fires in the deny-by-default state). |
 | `DxgkDdiPresent` | documented flag refusals (landed) | Unchanged honest flag refusals before any bookkeeping (B9 ordering). |
 | `DxgkDdiPresentToHwQueue` | `NOT_SUPPORTED` acceptable (landed G6-8) | Unchanged until executor exists. |
 | ControlInterrupt / GetScanLine / QueryCurrentFence | no new refusal surface added | Unchanged by Stage B seats. |
