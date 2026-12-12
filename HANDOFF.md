@@ -6,7 +6,7 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 - **Tree `[A]`:** tip on `wt/kmd-s3adopt2` rebased onto landed main `70a22247` (duplicate reserve picks dropped; C4 AGENTS pointer retained). Includes Reviewer-3 fix-now (F-A2/A3/A5/A6/A10/A11 + R1/R3), G5-2 receipt classification (core), KMD-2 steps2-3 core + kernel glue (SessionStepIo capability fail-closed, executor threading, undo walker, slot steps state), KMD-3 F-A7 mode-change flush/confirm + L1/L3 residuals, G5-7 P2/P3 pin closure. Pre-gate: parity 704 OK, freshness 20/20 (0 stale), unsafe 1182/1182 covered, panic index=0, blocking new=0 (regen commit). Prior package `44bc7d68…` (b45fdc4e) preserved host-side before this run's wipe.
 - **Scope/claims:** Windows `validate_all` + PE hygiene at this exact tip `[V]` only; package stays on debugger, NOT deployed; stack lands only complete (C4+G5-2+S2) after reviews + final-tip gate. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt.
-- **Result:** PENDING at entry (amended after attempt).
+- **Result:** PENDING at entry (amended after attempt). Note: first attempt on `0cec33a6` aborted at dry-run on Windows rustfmt diffs (dxgk seat wraps + pin tuple) pre-attempt, no attempt consumed; final tip adds those wraps, KMD-3 pin iterations (`414c58e7` exclusivity, `8d55e530` shadow count, `02a5b0ca` token-level binding scan), and final regen (`30fb2957`, freshness 20/20, parity 704 OK).
 
 ## 0a201. WINDOWS GATE (S3 adoption + Reviewer-3 fix-now, speculative) — attempt entry (2026-12-12)
 
