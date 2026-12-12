@@ -3138,20 +3138,23 @@ impl GspRuntimeSession {
 }
 
 /// S2 registration request (plan s10.2): one scanout buffer to
-/// register once the per-stage steps land. `alloc` is the
-/// segment-planner allocation bound by step 1 (future); in the
-/// skeleton it is carried opaquely for core-side validation only.
+/// register once the per-stage steps land. `alloc` is carried
+/// for the step-4 validation shell until step 1 produces it
+/// (reserve API pending); `geometry` feeds step-1 validation.
 pub struct S2RegisterRequest {
     pub slot: usize,
     pub alloc: nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc,
     pub phys_base: u64,
     pub backing_va: u64,
+    pub geometry: Option<nv_win_core::gpu::vram_vaspace_model::ScanoutGeometry>,
 }
 
 impl GspRuntimeSession {
     /// S2 registration executor SKELETON (plan s10.2): permit-first,
-    /// steps 1–3 deny-stubbed fail-closed, steps 4–5 non-mutating
-    /// validation shells (core planning + slot validation only).
+    /// step 1 typed-refuse seam (reserve API pending), steps 2–3
+    /// deny-stubbed fail-closed, steps 4–5 non-mutating validation
+    /// shells (core planning + slot validation only). Downstream
+    /// failure after step-1 success runs the step-1 undo ladder.
     /// Return 0 means both shells passed — nothing is allocated,
     /// mapped, bound, registered, resident, or marked ready by
     /// this skeleton. Real steps land one commit at a time under
@@ -3181,22 +3184,102 @@ impl GspRuntimeSession {
         }
         let code = self.ampere_s2_step2_gmmu_map(request);
         if code != 0 {
+            self.ampere_s2_step1_undo(state, request.slot);
             return code;
         }
         let code = self.ampere_s2_step3_ctxdma_bind(request);
         if code != 0 {
+            self.ampere_s2_step1_undo(state, request.slot);
             return code;
         }
         let code = self.ampere_s2_step4_plan_shell(request);
         if code != 0 {
+            self.ampere_s2_step1_undo(state, request.slot);
             return code;
         }
-        self.ampere_s2_step5_resident_shell(state, request)
+        let code = self.ampere_s2_step5_resident_shell(state, request);
+        if code != 0 {
+            self.ampere_s2_step1_undo(state, request.slot);
+        }
+        code
     }
 
-    /// Step 1 (alloc/pin): deny-stubbed until its approved stage.
-    fn ampere_s2_step1_alloc_pin(&mut self, _request: &S2RegisterRequest) -> u64 {
+    /// Step 1 (alloc/pin): typed-refuse seam until the G5-5 reserve
+    /// API lands (Orch A ruling (b)): geometry/layout is validated
+    /// purely, then the usable-window derivation refuses — no
+    /// planner exists without reserves, and whole-FB is never fed
+    /// to a planner. Alloc/bind/store land with the reserve API.
+    fn ampere_s2_step1_alloc_pin(&mut self, request: &S2RegisterRequest) -> u64 {
+        if request.slot >= 4 || self.s2_slots[request.slot].is_some() {
+            return 2;
+        }
+        let Some(geometry) = request.geometry else {
+            return 2;
+        };
+        if geometry.bytes_per_pixel != 4
+            || geometry.layout != nv_win_core::gpu::vram_vaspace_model::ScanoutLayout::Pitch
+        {
+            return 2;
+        }
+        let (w, h) = match (
+            u16::try_from(geometry.width),
+            u16::try_from(geometry.height),
+        ) {
+            (Ok(w), Ok(h)) => (w, h),
+            _ => return 2,
+        };
+        let Ok(frame) = nv_win_core::gpu::vram_vaspace_model::scanout_frame_bytes(geometry)
+        else {
+            return 2;
+        };
+        let Some(size) = frame.checked_add(4095).map(|v| v & !4095u64) else {
+            return 2;
+        };
+        if nv_win_core::gpu::display::scanout_backing::validate_scanout_layout(
+            geometry.pitch_bytes,
+            w,
+            h,
+            size,
+        )
+        .is_err()
+        {
+            return 2;
+        }
+        // RESERVE SEAM: usable-window derivation lands here with
+        // the G5-5 reserve API; until then this always refuses.
+        if self.ampere_s2_usable_window().is_none() {
+            return 2;
+        }
         2
+    }
+
+    /// Derive the usable FB window (base, size) minus reserves.
+    /// FAIL-CLOSED until the G5-5 reserve API exists: no usable
+    /// window can be derived from reported values alone (the
+    /// planner models one contiguous window; middle holes such
+    /// as INST_VRAM need the reserve list).
+    fn ampere_s2_usable_window(&self) -> Option<(u64, u64)> {
+        let _fb_length = self.static_info.fb_length;
+        None
+    }
+
+    /// Step-1 undo (ladder): free the slot's tile after any
+    /// downstream failure and count the unwind. Never evicts.
+    fn ampere_s2_step1_undo(
+        &mut self,
+        state: &mut crate::vblank_chain::VblankChainState,
+        slot: usize,
+    ) {
+        if slot < self.s2_slots.len() {
+            if let Some(taken) = self.s2_slots[slot].take() {
+                if let Some(planner) = self.s2_planner.as_mut() {
+                    if let Some(seg) = planner.segment_mut(taken.handle.kind) {
+                        let _ = seg.free(taken.handle);
+                    }
+                }
+                crate::vblank_chain::note_unwind(state);
+            }
+        }
     }
 
     /// Step 2 (GMMU map): deny-stubbed until its approved stage.

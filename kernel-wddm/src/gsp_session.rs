@@ -155,6 +155,12 @@ enum Msg620 {
     GmcApi(GmcApiHeader, usize),
 }
 
+/// One step-1-allocated scanout slot (planner handle + bound alloc).
+pub struct S2SlotState {
+    pub handle: nv_win_core::gpu::vram_vaspace_model::AllocationHandle,
+    pub alloc: nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc,
+}
+
 /// NonPagedPool-allocated coherent DMA state for an active live `GB202` GSP-RM session.
 /// Kept strictly off the kernel stack to preserve `largest_stack <= 1024`.
 pub struct GspRuntimeSession {
@@ -181,6 +187,11 @@ pub struct GspRuntimeSession {
     pub log_cursor: LibosLogCursor,
     pub cc_state: ConfidentialComputeState,
     pub static_info: GspStaticConfigInfo,
+    /// S2 step-1 planner (created once after fb_length is known;
+    /// None until the reserve API lands — step-1 then refuses).
+    pub s2_planner: Option<nv_win_core::gpu::vram_vaspace_model::PhysicalMemory>,
+    /// S2 step-1 allocated scanout slots (handle + bound alloc).
+    pub s2_slots: [Option<S2SlotState>; 4],
     pub internal_subdevice: u32,
     pub shm_dma: Option<DmaAllocation>,
     pub rmargs_dma: Option<DmaAllocation>,

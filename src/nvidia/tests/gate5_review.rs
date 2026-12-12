@@ -37,6 +37,7 @@ const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/
 const VBLANK_RS: &str = include_str!("../../../kernel-wddm/src/vblank_chain.rs");
 const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
 const PERMIT_IO_RS: &str = include_str!("../../../kernel-wddm/src/permit_io.rs");
+const GSP_SESSION_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session.rs");
 const FLIP_CHAIN_RS: &str = include_str!("../src/gpu/display/flip_chain_model.rs");
 const SCANOUT_PRESENTER_RS: &str = include_str!("../src/gpu/display/scanout_presenter.rs");
 
@@ -784,6 +785,10 @@ fn stageb_c1_arm_seat_pinned() {
         body.contains("klog::record(b\"CommitVP\", arm_failures"),
         "arm_failures must be observable on the existing CommitVP record (F-d)"
     );
+    assert!(
+        body.contains("crate::vblank_chain::unwind_count(&ctx.vblank_chain)"),
+        "unwind count must ride the CommitVP b field (existing site)"
+    );
     // Control-flow dominance (G5-7 (6)): Allow + affected terms must
     // sit INSIDE the arm `if` header, not as loose statements. The
     // slice is anchored at the `if` keyword and must contain no
@@ -1489,7 +1494,6 @@ fn stageb_s2_skeleton_pinned() {
         prev = at;
     }
     for step in [
-        "fn ampere_s2_step1_alloc_pin(",
         "fn ampere_s2_step2_gmmu_map(",
         "fn ampere_s2_step3_ctxdma_bind(",
     ] {
@@ -1501,6 +1505,43 @@ fn stageb_s2_skeleton_pinned() {
             "{step} must be a pure deny stub returning 2"
         );
     }
+    // Step-1 (typed-refuse seam): occupied guard, then pure
+    // layout validation, then the usable-window seam — in that
+    // order, before any allocator contact.
+    let s1 = AMPERE_RS
+        .find("fn ampere_s2_step1_alloc_pin(")
+        .expect("step-1 body missing");
+    let s1r = &AMPERE_RS[s1..];
+    let s1e = s1r.find("\n    }\n").expect("step-1 close missing");
+    let s1body = &s1r[..s1e];
+    let occ_at = s1body
+        .find("s2_slots[request.slot].is_some()")
+        .expect("step-1 must guard occupied slots");
+    let val_at = s1body
+        .find("validate_scanout_layout(")
+        .expect("step-1 must validate layout before reserving");
+    let seam_at = s1body
+        .find("ampere_s2_usable_window()")
+        .expect("step-1 must pass through the usable-window seam");
+    assert!(
+        occ_at < val_at && val_at < seam_at,
+        "step-1 order must be occupied ({occ_at}) -> validate ({val_at}) -> usable seam ({seam_at})"
+    );
+    assert!(
+        AMPERE_RS.contains("pub geometry: Option<"),
+        "request must carry optional geometry for step-1"
+    );
+    assert_eq!(
+        body.matches("ampere_s2_step1_undo(state, request.slot)")
+            .count(),
+        4,
+        "every downstream failure branch must run the step-1 undo ladder"
+    );
+    assert!(
+        GSP_SESSION_RS.contains("pub s2_planner: Option<")
+            && GSP_SESSION_RS.contains("pub s2_slots: [Option<S2SlotState>; 4]"),
+        "session must own the step-1 planner + slots"
+    );
     let s4 = AMPERE_RS
         .find("fn ampere_s2_step4_plan_shell(")
         .expect("step-4 shell missing");

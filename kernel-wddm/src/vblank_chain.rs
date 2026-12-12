@@ -165,6 +165,9 @@ pub struct VblankChainState {
     /// Arm-seat failures (arm_head/set_head_running nonzero codes at the
     /// CommitVidPn seat; audit F-d). Counted, never swallowed; sticky.
     arm_failures: AtomicU64,
+    /// S2 step-1 unwinds (slot freed after downstream failure).
+    /// Counted, sticky; emitted on the CommitVP record `b` field.
+    unwind_count: AtomicU64,
 
     /// THE `VblankNotifyChain` (M2 sole owner): proven gate, scanline
     /// anchor, present-id fence. Stepped only in `drain_one`.
@@ -281,6 +284,10 @@ impl VblankChainState {
             );
             core::ptr::write(
                 core::ptr::addr_of_mut!((*dst).arm_failures),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).unwind_count),
                 AtomicU64::new(0),
             );
             Self::init_chain_field(dst, timing);
@@ -1448,6 +1455,21 @@ pub fn note_arm_failure(state: &VblankChainState) {
 /// IRQL: any (atomic read).
 pub fn arm_failures(state: &VblankChainState) -> u64 {
     state.arm_failures.load(Ordering::Relaxed)
+}
+
+/// Count one S2 step-1 unwind (slot freed after downstream
+/// failure). Sticky; emitted on the CommitVP record `b` field.
+///
+/// IRQL: any (atomic increment).
+pub fn note_unwind(state: &VblankChainState) {
+    state.unwind_count.fetch_add(1, Ordering::Relaxed);
+}
+
+/// S2 step-1 unwinds counted (CommitVP `b` field source).
+///
+/// IRQL: any (atomic read).
+pub fn unwind_count(state: &VblankChainState) -> u64 {
+    state.unwind_count.load(Ordering::Relaxed)
 }
 
 /// Arm a head as the vblank source on the OWNED chain (gate-5 modeset hook;
