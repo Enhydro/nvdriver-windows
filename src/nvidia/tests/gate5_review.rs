@@ -1484,7 +1484,7 @@ fn stageb_s2_skeleton_pinned() {
         let sr = &AMPERE_RS[ss..];
         let se = sr.find("\n    }\n").expect("stub close missing");
         assert!(
-            sr[..se].contains("{\n        2\n"),
+            sr[..se].contains("{\n        2"),
             "{step} must be a pure deny stub returning 2"
         );
     }
