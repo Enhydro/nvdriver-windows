@@ -1062,34 +1062,24 @@ fn stageb_s1b_sampler_pinned() {
     // S1b sampler seat (plan s10/OQ-W1): bounded read-only BAR1
     // snapshot. Bound-gate first (default no-op), exactly four
     // volatile reads at dword offsets 0..4, validity from decode,
-    // no writes through the mapping, unmap exactly once-partnered.
+    // no writes through the mapping, pre-mapped VA only (F-A2).
     let s = VBLANK_RS
         .find("pub fn sample_notifier_snapshot(")
         .expect("S1b sampler seat missing");
     let r = &VBLANK_RS[s..];
     let e = r.find("\n}\n").expect("S1b sampler close missing");
     let body = &r[..e];
-    let bound_at = body
-        .find("if pa == 0")
-        .expect("sampler must early-return when unbound");
-    let map_at = body
-        .find("MmMapIoSpaceEx")
-        .expect("sampler must map the record");
-    assert!(
-        bound_at < map_at,
-        "unbound check ({bound_at}) must precede any mapping ({map_at})"
-    );
-    assert_eq!(
-        body.matches("read_volatile").count(),
-        8,
-        "sampler must perform exactly four bounded reads per path (mapped + on-demand)"
-    );
     let mapped_at = body
         .find("notifier_mapped_va != 0")
         .expect("sampler must branch on the pre-mapped VA");
     assert!(
-        mapped_at < map_at,
-        "mapped branch ({mapped_at}) must precede the on-demand map ({map_at})"
+        !body.contains("MmMapIoSpaceEx") && !body.contains("MmUnmapIoSpace"),
+        "sampler must never map on demand in lock-held slices (F-A2/s11.4)"
+    );
+    assert_eq!(
+        body.matches("read_volatile").count(),
+        4,
+        "sampler must perform exactly four bounded reads on the mapped path"
     );
     for off in ["add(1)", "add(2)", "add(3)"] {
         assert!(body.contains(off), "sampler must read dword offset {off}");
@@ -1103,32 +1093,7 @@ fn stageb_s1b_sampler_pinned() {
         "sampler must publish via the snapshot seat"
     );
     assert!(
-        body.contains("MmUnmapIoSpace(base, 16)"),
-        "sampler must unmap the 16 B record mapping"
-    );
-    assert!(
-        body.contains("PAGE_READONLY") && !body.contains("PAGE_READWRITE"),
-        "sampler must map PAGE_READONLY, never READWRITE (F2)"
-    );
-    let null_at = body
-        .find("if base.is_null()")
-        .expect("map-null fail-closed branch missing (F3)");
-    assert!(
-        body.contains(
-            "note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false)"
-        ),
-        "map-null must publish an invalid snapshot (F3)"
-    );
-    let first_read_at = body[map_at..]
-        .find("read_volatile")
-        .map(|i| i + map_at)
-        .expect("on-demand sampler reads missing");
-    assert!(
-        null_at < first_read_at,
-        "null check ({null_at}) must precede the on-demand reads ({first_read_at})"
-    );
-    assert!(
-        VBLANK_RS.contains("IRQL: DISPATCH_LEVEL under `state_lock` (C1 arm seat caller;"),
+        VBLANK_RS.contains("IRQL: DISPATCH_LEVEL under `state_lock` (C1 arm seat and"),
         "sampler IRQL doc must state the DISPATCH-under-lock contract (F1)"
     );
     assert!(
@@ -1226,7 +1191,7 @@ fn stageb_pik2_feed_pinned() {
     // drain_one BEFORE the replay. Dropping either feed, or
     // feeding after the snapshot, must fail here.
     let ps = VBLANK_RS
-        .find("\nfn publish(state: &mut VblankChainState)")
+        .find("\npub(crate) fn publish(state: &mut VblankChainState)")
         .expect("publish seat missing");
     let prest = &VBLANK_RS[ps..];
     let pe = prest.find("\n}\n").expect("publish close missing");
@@ -1737,7 +1702,7 @@ fn stageb_s2_skeleton_pinned() {
         .find("validate_scanout_layout(")
         .expect("step-1 must validate layout before reserving");
     let seam_at = s1n
-        .find("ampere_s2_ensure_planner()")
+        .find("ampere_s2_ensure_planner(request)")
         .expect("step-1 must pass through the planner ensure seam");
     assert!(
         occ_at < val_at && val_at < seam_at,
@@ -1800,6 +1765,10 @@ fn stageb_s2_skeleton_pinned() {
     assert!(
         s1n.contains("note_s2_refusal"),
         "incomplete attestation must count on the CommitVP c field"
+    );
+    assert!(
+        s1n.contains("s2_caller_live"),
+        "step-1 must match requests against the live session caller set (F-A10)"
     );
     assert!(
         s1n.contains("ampere_s2_scanout_arch()"),
