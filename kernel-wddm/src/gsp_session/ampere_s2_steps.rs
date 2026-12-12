@@ -9,7 +9,7 @@
 use super::ampere::S2RegisterRequest;
 use super::GspRuntimeSession;
 use nv_win_core::gpu::display::scanout_register_model::{
-    step2_gmmu_map, step3_ctxdma_bind, RegisterError, S2StepIo, S2SlotSteps, WriteScratch,
+    step2_gmmu_map, step3_ctxdma_bind, RegisterError, S2SlotSteps, S2StepIo, WriteScratch,
 };
 
 /// Narrow hardware capability over the live session: window
