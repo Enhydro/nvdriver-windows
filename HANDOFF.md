@@ -2,6 +2,12 @@
 
 Running engineering log for `nvdriver-windows` (latest status at the top). Update this file before any live VFIO Windows VM or bare-metal hardware bring-up run so exact commit SHAs, test environments, and artifact digests are persisted on disk before any potential bugcheck.
 
+## 0a199. WINDOWS GATE (S3 adoption + step-1 G5-5 checks, speculative) — attempt entry (2026-12-12)
+
+- **Tree `[A]`:** tip on `wt/kmd-s3adopt2` = gated `da9e62bb` production tree + G5-5 check commits (`c7350e4c` pin-first RED :1764, `cac498fc` boundary-split cited reserves via `ampere_s2_reserve_split` — never shrink a straddling range — and fresh planner+slots cleared in `release_dma` on every stop/restart path, the only point alloc ids restart). Stop-clear mutant RED :1779, restored stageb 9/9. Prior package `71747130…` (da9e62bb) preserved host-side before this run's wipe.
+- **Scope/claims:** Windows `validate_all` + PE hygiene at this exact tip `[V]` only; package stays on debugger, NOT deployed; stack lands only complete (C4+G5-2+S2) after reviews + final-tip gate. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt.
+- **Result:** PENDING at entry (amended after attempt).
+
 ## 0a198. WINDOWS GATE (S3 adoption + S2 step-1 real alloc, speculative) — attempt entry (2026-12-12)
 
 - **Tree `[A]`:** tip on `wt/kmd-s3adopt2` rebased onto main `c5c8e246` (reserve API landed) = gated `61899b0f` production tree + step-1 commits (`51ed773d` pin-first RED :1737, `39aada11` real alloc wiring, `6248ea7c` Windows fmt wraps; P2/P3 pin/docs folds from `084276e0`/`b0bcd6d2`/`f4ef47c3` included via rebase). Step-1: session planner from reported `fb_length` + runtime `bar1_size` (set in both boot paths) + session `arch_family`; cited reserves InstVram + per-arch Vga; session-arch bind (Ampere->Ampere, Blackwell1/2->Blackwell, else refuse); VramInvisible-first, no CPU write assumed. Mutants RED (hardcode-Blackwell :1798, reserve-kind swap :1768), restored stageb 9/9. Prior package `f94b4953…` (61899b0f) preserved host-side before this run's wipe.
