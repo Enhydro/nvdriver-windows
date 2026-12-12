@@ -77,9 +77,16 @@ fn mint(ts: u64, addr: u64) -> ProvenVblankToken {
         format: PresentFormat::X8R8G8B8,
     })
     .unwrap();
-    let token =
-        accept_proven_vblank(&mut ch, 0, addr, NotifierClass::C67dCore, &FINISHED, ts, true)
-            .unwrap();
+    let token = accept_proven_vblank(
+        &mut ch,
+        0,
+        addr,
+        NotifierClass::C67dCore,
+        &FINISHED,
+        ts,
+        true,
+    )
+    .unwrap();
     assert_eq!(token.ts_ns(), ts);
     assert!(token.vsync_boundary());
     assert_eq!(token.proven_address(), addr);

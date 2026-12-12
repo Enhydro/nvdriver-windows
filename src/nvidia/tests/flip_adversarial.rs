@@ -22,9 +22,7 @@ use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
 use nv_win_core::gpu::display::scanout_presenter::{
     accept_proven_vblank, AtomicVblankLatch, PresenterConfig, ScanoutPresenter, SubmitOutcome,
 };
-use nv_win_core::gpu::display::vblank_notify_model::{
-    VblankNotifyChain, VIDPN_TARGET_ID_SOURCE0,
-};
+use nv_win_core::gpu::display::vblank_notify_model::{VblankNotifyChain, VIDPN_TARGET_ID_SOURCE0};
 
 const VA0: u64 = 0x1000_2000;
 const VA1: u64 = 0x1008_2000;
@@ -260,18 +258,41 @@ fn synthetic_latch_must_not_complete_a_flip() {
         })
         .unwrap();
     let finished = [0x8000_0301u32, 1, 0x1000, 0];
-    assert!(accept_proven_vblank(&mut chain, 0, VA1, NotifierClass::C67dCore, &finished, 100, true)
-        .is_err());
+    assert!(accept_proven_vblank(
+        &mut chain,
+        0,
+        VA1,
+        NotifierClass::C67dCore,
+        &finished,
+        100,
+        true
+    )
+    .is_err());
     let begun = [0x4000_0301u32, 1, 0x1000, 0];
-    assert!(accept_proven_vblank(&mut chain, 0, VA0, NotifierClass::C67dCore, &begun, 100, true)
-        .is_err());
+    assert!(accept_proven_vblank(
+        &mut chain,
+        0,
+        VA0,
+        NotifierClass::C67dCore,
+        &begun,
+        100,
+        true
+    )
+    .is_err());
     assert_eq!(p.drain_latch(&latch).unwrap(), None);
     assert_eq!(p.current_fence(), 0, "no proven token, no completion");
 
     // Genuine accept mints; claim + drain completes exactly once.
-    let token =
-        accept_proven_vblank(&mut chain, 0, VA0, NotifierClass::C67dCore, &finished, 100, true)
-            .unwrap();
+    let token = accept_proven_vblank(
+        &mut chain,
+        0,
+        VA0,
+        NotifierClass::C67dCore,
+        &finished,
+        100,
+        true,
+    )
+    .unwrap();
     assert!(latch.claim(&token));
     let batch = p.drain_latch(&latch).unwrap().expect("proven latch");
     assert_eq!(completions(&batch)[0], (1, CompletionKind::Flipped));
