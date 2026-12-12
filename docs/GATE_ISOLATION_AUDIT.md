@@ -40,5 +40,5 @@ Totals: 0 violations (0 baselined, 0 new, 0 stale baseline entries).
 
 ## Gate-5 selector reads
 
-- line 48: `nvwin_evo_gate.txt` read in `evo_gate` (parser: `evo_gate`)
-- line 76: `nvwin_g5_stage.txt` read in `gate5_selector` (parser: `gate5_selector`)
+- line 46: `nvwin_evo_gate.txt` read in `evo_gate` (parser: `evo_gate`)
+- line 74: `nvwin_g5_stage.txt` read in `gate5_selector` (parser: `gate5_selector`)

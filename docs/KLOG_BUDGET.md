@@ -31,24 +31,24 @@ Violation kinds: hot_unguarded=17, loop_unguarded=49. NOISY intrinsic caps parse
 
 | File | Line | Fn | Kind | Tag | Cadence | Text |
 |---|---|---|---|---|---|---|
-| `kernel-wddm/src/dxgk.rs` | 2858 | `dxgk_ddi_set_vid_pn_source_address` | hot_unguarded | SetSrcAd | per-DDI-call | `klog::record(` |
-| `kernel-wddm/src/dxgk.rs` | 2882 | `dxgk_ddi_set_vid_pn_source_address` | hot_unguarded | GateKick | per-DDI-call | `klog::record(b"GateKick", decision, kicks, reason, 0);` |
-| `kernel-wddm/src/dxgk.rs` | 2926 | `dxgk_ddi_set_vid_pn_source_address_mpo3` | hot_unguarded | SetSrcMpo | per-DDI-call | `klog::record(` |
-| `kernel-wddm/src/dxgk.rs` | 2947 | `dxgk_ddi_set_vid_pn_source_address_mpo3` | hot_unguarded | GateKick | per-DDI-call | `klog::record(b"GateKick", decision, kicks, reason, 1);` |
-| `kernel-wddm/src/dxgk.rs` | 3195 | `dxgk_ddi_get_scan_line` | hot_unguarded | ScanDiv | per-DDI-call | `klog::record(b"ScanDiv", eq, u64::from(sl), u64::from(vb), 0);` |
-| `kernel-wddm/src/dxgk.rs` | 3245 | `dxgk_ddi_control_interrupt2` | hot_unguarded | VsCtlMd | per-DDI-call | `klog::record(b"VsCtlMd", u64::from(arg.interrupt_type), en, allowed, 0);` |
-| `kernel-wddm/src/dxgk.rs` | 3261 | `dxgk_ddi_control_interrupt3` | hot_unguarded | CtrlInt3 | per-DDI-call | `klog::record(` |
-| `kernel-wddm/src/dxgk.rs` | 3285 | `dxgk_ddi_control_interrupt3` | hot_unguarded | VsCtlMd | per-DDI-call | `klog::record(` |
-| `kernel-wddm/src/dxgk.rs` | 3488 | `dxgk_ddi_query_adapter_info` | hot_unguarded | WarpQai0 | per-poll | `klog::record(b"WarpQai0", 12, 0, 0, 0);` |
-| `kernel-wddm/src/dxgk.rs` | 3570 | `dxgk_ddi_query_adapter_info` | hot_unguarded | Seg4Arg | per-poll | `klog::record_u64x2(b"Seg4Arg", desc_ptr as u64, in_stride);` |
-| `kernel-wddm/src/dxgk.rs` | 3579 | `dxgk_ddi_query_adapter_info` | hot_unguarded | KdSegGeo | per-poll | `klog::record(` |
-| `kernel-wddm/src/dxgk.rs` | 3668 | `dxgk_ddi_query_adapter_info` | hot_unguarded | PhysAdpH | per-poll | `klog::record_u64x2(b"PhysAdpH", in_handle, dev_handle);` |
-| `kernel-wddm/src/dxgk.rs` | 3836 | `dxgk_ddi_query_adapter_info` | hot_unguarded | KdAdpCap | per-poll | `klog::record(` |
-| `kernel-wddm/src/dxgk.rs` | 4259 | `dxgk_ddi_create_allocation` | loop_unguarded | StdCrAl | loop-body | `klog::record(` |
-| `kernel-wddm/src/dxgk.rs` | 4305 | `dxgk_ddi_create_allocation` | loop_unguarded | CreateAl | loop-body | `klog::record(` |
-| `kernel-wddm/src/dxgk.rs` | 4501 | `dxgk_ddi_render` | hot_unguarded | DdiRender | per-DDI-call | `klog::record(` |
-| `kernel-wddm/src/dxgk.rs` | 6231 | `dxgk_ddi_control_interrupt` | hot_unguarded | CtrlInt | per-DDI-call | `klog::record(` |
-| `kernel-wddm/src/dxgk.rs` | 6258 | `dxgk_ddi_control_interrupt` | hot_unguarded | VsCtlMd | per-DDI-call | `klog::record(b"VsCtlMd", u64::from(interrupt_type), en, allowed, 0);` |
+| `kernel-wddm/src/dxgk.rs` | 2896 | `dxgk_ddi_set_vid_pn_source_address` | hot_unguarded | SetSrcAd | per-DDI-call | `klog::record(` |
+| `kernel-wddm/src/dxgk.rs` | 2920 | `dxgk_ddi_set_vid_pn_source_address` | hot_unguarded | GateKick | per-DDI-call | `klog::record(b"GateKick", decision, kicks, reason, 0);` |
+| `kernel-wddm/src/dxgk.rs` | 2972 | `dxgk_ddi_set_vid_pn_source_address_mpo3` | hot_unguarded | SetSrcMpo | per-DDI-call | `klog::record(` |
+| `kernel-wddm/src/dxgk.rs` | 2993 | `dxgk_ddi_set_vid_pn_source_address_mpo3` | hot_unguarded | GateKick | per-DDI-call | `klog::record(b"GateKick", decision, kicks, reason, 1);` |
+| `kernel-wddm/src/dxgk.rs` | 3241 | `dxgk_ddi_get_scan_line` | hot_unguarded | ScanDiv | per-DDI-call | `klog::record(b"ScanDiv", eq, u64::from(sl), u64::from(vb), 0);` |
+| `kernel-wddm/src/dxgk.rs` | 3305 | `dxgk_ddi_control_interrupt2` | hot_unguarded | VsCtlMd | per-DDI-call | `klog::record(b"VsCtlMd", u64::from(arg.interrupt_type), en, allowed, 0);` |
+| `kernel-wddm/src/dxgk.rs` | 3321 | `dxgk_ddi_control_interrupt3` | hot_unguarded | CtrlInt3 | per-DDI-call | `klog::record(` |
+| `kernel-wddm/src/dxgk.rs` | 3359 | `dxgk_ddi_control_interrupt3` | hot_unguarded | VsCtlMd | per-DDI-call | `klog::record(` |
+| `kernel-wddm/src/dxgk.rs` | 3570 | `dxgk_ddi_query_adapter_info` | hot_unguarded | WarpQai0 | per-poll | `klog::record(b"WarpQai0", 12, 0, 0, 0);` |
+| `kernel-wddm/src/dxgk.rs` | 3652 | `dxgk_ddi_query_adapter_info` | hot_unguarded | Seg4Arg | per-poll | `klog::record_u64x2(b"Seg4Arg", desc_ptr as u64, in_stride);` |
+| `kernel-wddm/src/dxgk.rs` | 3661 | `dxgk_ddi_query_adapter_info` | hot_unguarded | KdSegGeo | per-poll | `klog::record(` |
+| `kernel-wddm/src/dxgk.rs` | 3750 | `dxgk_ddi_query_adapter_info` | hot_unguarded | PhysAdpH | per-poll | `klog::record_u64x2(b"PhysAdpH", in_handle, dev_handle);` |
+| `kernel-wddm/src/dxgk.rs` | 3918 | `dxgk_ddi_query_adapter_info` | hot_unguarded | KdAdpCap | per-poll | `klog::record(` |
+| `kernel-wddm/src/dxgk.rs` | 4341 | `dxgk_ddi_create_allocation` | loop_unguarded | StdCrAl | loop-body | `klog::record(` |
+| `kernel-wddm/src/dxgk.rs` | 4387 | `dxgk_ddi_create_allocation` | loop_unguarded | CreateAl | loop-body | `klog::record(` |
+| `kernel-wddm/src/dxgk.rs` | 4583 | `dxgk_ddi_render` | hot_unguarded | DdiRender | per-DDI-call | `klog::record(` |
+| `kernel-wddm/src/dxgk.rs` | 6317 | `dxgk_ddi_control_interrupt` | hot_unguarded | CtrlInt | per-DDI-call | `klog::record(` |
+| `kernel-wddm/src/dxgk.rs` | 6344 | `dxgk_ddi_control_interrupt` | hot_unguarded | VsCtlMd | per-DDI-call | `klog::record(b"VsCtlMd", u64::from(interrupt_type), en, allowed, 0);` |
 | `kernel-wddm/src/dxgk/kmdod.rs` | 168 | `kmdod_control_interrupt` | hot_unguarded | KdCtlInt | helper | `klog::record(b"KdCtlInt", u64::from(kind), u64::from(enable), 0, 0);` |
 | `kernel-wddm/src/dxgk/kmdod/vidpn.rs` | 552 | `enum_vidpn_cofunc_modality` | loop_unguarded | KdEnRet | loop-body | `klog::record(` |
 | `kernel-wddm/src/gsp_session.rs` | 754 | `stop_live` | loop_unguarded | GspUnlRx | loop-body | `klog::record(` |
@@ -69,31 +69,31 @@ Violation kinds: hot_unguarded=17, loop_unguarded=49. NOISY intrinsic caps parse
 | `kernel-wddm/src/gsp_session.rs` | 2345 | `drain_events_to_klog` | loop_unguarded | GspFlt | loop-body | `klog::record(` |
 | `kernel-wddm/src/gsp_session.rs` | 2352 | `drain_events_to_klog` | loop_unguarded | GspFlt2 | loop-body | `klog::record(` |
 | `kernel-wddm/src/gsp_session.rs` | 2362 | `drain_events_to_klog` | loop_unguarded | GspGmc | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 853 | `ampere_pump_ready` | loop_unguarded | AmpLogUp | loop-body | `klog::record(b"AmpLogUp", put, now_us().saturating_sub(t0) / 1000, 0, 0);` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 872 | `ampere_pump_ready` | loop_unguarded | AmpSeqDn | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 880 | `ampere_pump_ready` | loop_unguarded | AmpInitDn | loop-body | `klog::record(b"AmpInitDn", u64::from(rpc.rpc_result), 0, 0, 0);` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 887 | `ampere_pump_ready` | loop_unguarded | AmpGmcRx | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 909 | `ampere_pump_ready` | loop_unguarded | AmpStat0 | loop-body | `klog::record_u64x2(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 914 | `ampere_pump_ready` | loop_unguarded | AmpStat1 | loop-body | `klog::record_u64x2(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 1406 | `ampere_pump_ready_r570` | loop_unguarded | AmpLogUp | loop-body | `klog::record(b"AmpLogUp", put, now_us().saturating_sub(t0) / 1000, 0, 0);` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 1441 | `ampere_pump_ready_r570` | loop_unguarded | AmpMsgBad | loop-body | `klog::record(b"AmpMsgBad", u64::from(rptr), u64::from(wptr), 0, 0);` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 1464 | `ampere_pump_ready_r570` | loop_unguarded | AmpMsg | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 1492 | `ampere_pump_ready_r570` | loop_unguarded | AmpSeqDn | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 1500 | `ampere_pump_ready_r570` | loop_unguarded | AmpInitDn | loop-body | `klog::record(b"AmpInitDn", u64::from(h.rpc_result), u64::from(nmsg), 0, 0);` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 1793 | `ampere_evo_core_alloc` | loop_unguarded | EvoAlloc | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 1849 | `ampere_evo_window_alloc` | loop_unguarded | EvoAlloc | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 1869 | `ampere_evo_window_alloc` | loop_unguarded | EvoAlloc | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 1877 | `ampere_evo_window_alloc` | loop_unguarded | EvoAlloc | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 1887 | `ampere_evo_window_alloc` | loop_unguarded | EvoWinDg | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 1949 | `ampere_evo_kick` | loop_unguarded | EvoKick | loop-body | `klog::record(b"EvoKick", stage, before, 0, 0x7e << 16);` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 2038 | `ampere_evo_head_readback` | loop_unguarded | EvoAct | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 2046 | `ampere_evo_head_readback` | loop_unguarded | EvoHead | loop-body | `klog::record(b"EvoHead", id_tag, 0, u64::from(sor) << 32, st);` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 2074 | `ampere_evo_head_readback` | loop_unguarded | EvoHead | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 2134 | `ampere_evo_head_readback` | loop_unguarded | EvoHeadLk | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 2513 | `ampere_log_output` | loop_unguarded | AmpOutAct | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 2570 | `ampere_log_edid` | loop_unguarded | AmpEdRaw | loop-body | `klog::record_u64x2(b"AmpEdRaw", a, b);` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 2775 | `ampere_display_probe` | loop_unguarded | AmpDspCon | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 3026 | `ampere_rpc_r570` | loop_unguarded | AmpRpcRsp | loop-body | `klog::record(` |
-| `kernel-wddm/src/gsp_session/ampere.rs` | 3091 | `ampere_dump_scratch` | loop_unguarded | - | loop-body | `klog::record_u64x2(tag, u64::from_le_bytes(a), u64::from_le_bytes(b));` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 850 | `ampere_pump_ready` | loop_unguarded | AmpLogUp | loop-body | `klog::record(b"AmpLogUp", put, now_us().saturating_sub(t0) / 1000, 0, 0);` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 869 | `ampere_pump_ready` | loop_unguarded | AmpSeqDn | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 877 | `ampere_pump_ready` | loop_unguarded | AmpInitDn | loop-body | `klog::record(b"AmpInitDn", u64::from(rpc.rpc_result), 0, 0, 0);` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 884 | `ampere_pump_ready` | loop_unguarded | AmpGmcRx | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 906 | `ampere_pump_ready` | loop_unguarded | AmpStat0 | loop-body | `klog::record_u64x2(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 911 | `ampere_pump_ready` | loop_unguarded | AmpStat1 | loop-body | `klog::record_u64x2(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 1407 | `ampere_pump_ready_r570` | loop_unguarded | AmpLogUp | loop-body | `klog::record(b"AmpLogUp", put, now_us().saturating_sub(t0) / 1000, 0, 0);` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 1442 | `ampere_pump_ready_r570` | loop_unguarded | AmpMsgBad | loop-body | `klog::record(b"AmpMsgBad", u64::from(rptr), u64::from(wptr), 0, 0);` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 1465 | `ampere_pump_ready_r570` | loop_unguarded | AmpMsg | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 1493 | `ampere_pump_ready_r570` | loop_unguarded | AmpSeqDn | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 1501 | `ampere_pump_ready_r570` | loop_unguarded | AmpInitDn | loop-body | `klog::record(b"AmpInitDn", u64::from(h.rpc_result), u64::from(nmsg), 0, 0);` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 1794 | `ampere_evo_core_alloc` | loop_unguarded | EvoAlloc | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 1850 | `ampere_evo_window_alloc` | loop_unguarded | EvoAlloc | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 1870 | `ampere_evo_window_alloc` | loop_unguarded | EvoAlloc | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 1878 | `ampere_evo_window_alloc` | loop_unguarded | EvoAlloc | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 1888 | `ampere_evo_window_alloc` | loop_unguarded | EvoWinDg | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 1950 | `ampere_evo_kick` | loop_unguarded | EvoKick | loop-body | `klog::record(b"EvoKick", stage, before, 0, 0x7e << 16);` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 2039 | `ampere_evo_head_readback` | loop_unguarded | EvoAct | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 2047 | `ampere_evo_head_readback` | loop_unguarded | EvoHead | loop-body | `klog::record(b"EvoHead", id_tag, 0, u64::from(sor) << 32, st);` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 2075 | `ampere_evo_head_readback` | loop_unguarded | EvoHead | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 2135 | `ampere_evo_head_readback` | loop_unguarded | EvoHeadLk | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 2514 | `ampere_log_output` | loop_unguarded | AmpOutAct | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 2571 | `ampere_log_edid` | loop_unguarded | AmpEdRaw | loop-body | `klog::record_u64x2(b"AmpEdRaw", a, b);` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 2783 | `ampere_display_probe` | loop_unguarded | AmpDspCon | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 3043 | `ampere_rpc_r570` | loop_unguarded | AmpRpcRsp | loop-body | `klog::record(` |
+| `kernel-wddm/src/gsp_session/ampere.rs` | 3108 | `ampere_dump_scratch` | loop_unguarded | - | loop-body | `klog::record_u64x2(tag, u64::from_le_bytes(a), u64::from_le_bytes(b));` |
 | `kernel-wddm/src/hw_exec.rs` | 624 | `ensure_gr_global_ctx` | loop_unguarded | GrOom | loop-body | `klog::record(b"GrOom", g as u64, gsz[g] as u64, 0, 0);` |
 | `kernel-wddm/src/hw_exec.rs` | 2025 | `submit_and_wait` | loop_unguarded | CePb | loop-body | `klog::record(` |
