@@ -3347,20 +3347,53 @@ impl GspRuntimeSession {
         let Ok(mut planner) = PhysicalMemory::new(0, fb, bar1, 0, 0) else {
             return false;
         };
-        if planner
-            .reserve(ReserveKind::InstVram, INST_BASE, INST_SIZE)
-            .is_err()
-        {
+        let boundary = bar1.min(fb);
+        if !Self::ampere_s2_reserve_split(
+            &mut planner,
+            ReserveKind::InstVram,
+            INST_BASE,
+            INST_SIZE,
+            boundary,
+        ) {
             return false;
         }
-        if planner
-            .reserve(ReserveKind::Vga, fb - vga_size, vga_size)
-            .is_err()
-        {
+        if !Self::ampere_s2_reserve_split(
+            &mut planner,
+            ReserveKind::Vga,
+            fb - vga_size,
+            vga_size,
+            boundary,
+        ) {
             return false;
         }
         self.s2_planner = Some(planner);
         true
+    }
+
+    /// Reserve `[base, base+size)`, splitting at the visible/
+    /// invisible segment boundary when the range straddles it
+    /// (`reserve` requires full containment in one segment;
+    /// never shrink the window). On failure the caller discards
+    /// the planner, releasing every reservation it holds — no
+    /// planner with partial reserves is ever stored.
+    fn ampere_s2_reserve_split(
+        planner: &mut nv_win_core::gpu::vram_vaspace_model::PhysicalMemory,
+        kind: nv_win_core::gpu::vram_vaspace_model::ReserveKind,
+        base: u64,
+        size: u64,
+        split_at: u64,
+    ) -> bool {
+        if planner.reserve(kind, base, size).is_ok() {
+            return true;
+        }
+        let Some(end) = base.checked_add(size) else {
+            return false;
+        };
+        if split_at <= base || split_at >= end {
+            return false;
+        }
+        planner.reserve(kind, base, split_at - base).is_ok()
+            && planner.reserve(kind, split_at, end - split_at).is_ok()
     }
 
     /// Step-1 undo (ladder): free the slot's tile after any

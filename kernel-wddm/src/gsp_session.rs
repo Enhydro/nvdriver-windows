@@ -843,6 +843,12 @@ impl GspRuntimeSession {
         self.ready = false;
         self.fsp_sent = false;
         self.phase = BootPhase::Reset;
+        // S2 step-1: fresh planner on stop/restart (the only point
+        // alloc ids may restart); reservations die with the planner.
+        self.s2_planner = None;
+        for slot in &mut self.s2_slots {
+            *slot = None;
+        }
         self.cmdq_write_ptr = 0;
         self.msgq_read_ptr = 0;
         self.release_ucodes_dma();
