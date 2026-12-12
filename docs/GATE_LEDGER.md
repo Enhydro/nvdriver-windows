@@ -14,7 +14,7 @@ gate-6 stage claims without a `packet:PASS` reference are
 violations unless baselined. HANDOFF is scanned for the
 phrase/tag checks only (primary evidence, not claims).
 
-Totals: 34 sites, 7 violations (7 baselined, 0 new, 0 stale baseline entries); HANDOFF sections=186 with_vm_or_h=150. h_claim=11, h_claim_on_vm_run=11, hardware_phrase=1, on_hardware_without_h=6, pass_claim=3, pass_without_vm_h_evidence=2.
+Totals: 34 sites, 6 violations (6 baselined, 0 new, 0 stale baseline entries); HANDOFF sections=186 with_vm_or_h=150. h_claim=11, h_claim_on_vm_run=11, hardware_phrase=1, on_hardware_without_h=5, pass_claim=4, pass_without_vm_h_evidence=2.
 
 ## Violations
 
@@ -22,9 +22,8 @@ Totals: 34 sites, 7 violations (7 baselined, 0 new, 0 stale baseline entries); H
 - `HANDOFF.md:93` [on_hardware_without_h] on_hardware_no_H — `- **Base / scope:** worktree `wt/kmd` rebased onto reported main `d04c81b`. Offline only: no VM/GPU/host actions, no deployment, no gate or `
 - `docs/GATE_ACCEPTANCE_AUDIT.md:13` [h_claim_on_vm_run] H_tag_with_vm_context — `3. **Several repo docs overstate evidence.** The largest are the `[H]` tags on VFIO-VM runs in `PARITY_AND_UNLOCKS.md`, the `on hardware` wo`
 - `docs/GATE_ACCEPTANCE_AUDIT.md:91` [on_hardware_without_h] on_hardware_no_H — `**(c) Overstatements:** `GATE_STATUS.md:13` says "#167 interlock pass `EvoSafe a=0` **on hardware** `[VM]`". The run was a VFIO guest, not b`
-- `docs/GATE_STATUS.md:13` [on_hardware_without_h] on_hardware_no_H — `| 3 — NOP kick + interlock | `evo_ring` kick bookkeeping; `hw_gate` kick interlock model `[A]` | #166 NOP consumed both channels, GET=PUT=4 `
-- `docs/GATE_STATUS.md:7` [pass_without_vm_h_evidence] 0a177 — `Ladder `[A]` — offline existence, VM evidence, and blockers per gate. The only VM-verified items are the historical gate runs recorded in HA`
-- `docs/GATE_STATUS.md:7` [pass_without_vm_h_evidence] 0a179 — `Ladder `[A]` — offline existence, VM evidence, and blockers per gate. The only VM-verified items are the historical gate runs recorded in HA`
+- `docs/GATE_STATUS.md:9` [pass_without_vm_h_evidence] 0a177 — `Ladder `[A]` — offline existence, VM evidence, and blockers per gate. The only VM-verified items are the historical gate runs recorded in HA`
+- `docs/GATE_STATUS.md:9` [pass_without_vm_h_evidence] 0a179 — `Ladder `[A]` — offline existence, VM evidence, and blockers per gate. The only VM-verified items are the historical gate runs recorded in HA`
 
 ## Sites
 
@@ -52,15 +51,15 @@ Totals: 34 sites, 7 violations (7 baselined, 0 new, 0 stale baseline entries); H
 | `docs/GATE_ACCEPTANCE_AUDIT.md:13` | hardware_phrase | on_hardware_with_H | hardware_phrase_ok |
 | `docs/GATE_ACCEPTANCE_AUDIT.md:46` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
 | `docs/GATE_ACCEPTANCE_AUDIT.md:91` | on_hardware_without_h | on_hardware_no_H | hardware_phrase_no_H |
-| `docs/GATE_ACCEPTANCE_AUDIT.md:165` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
-| `docs/GATE_ACCEPTANCE_AUDIT.md:169` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
-| `docs/GATE_ACCEPTANCE_AUDIT.md:170` | on_hardware_without_h | on_hardware_no_H | hardware_phrase_no_H |
-| `docs/GATE_ACCEPTANCE_AUDIT.md:170` | pass_claim | 0a159 | cited_section_has_vm_or_h |
-| `docs/GATE_ACCEPTANCE_AUDIT.md:173` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
+| `docs/GATE_ACCEPTANCE_AUDIT.md:166` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
+| `docs/GATE_ACCEPTANCE_AUDIT.md:170` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
+| `docs/GATE_ACCEPTANCE_AUDIT.md:171` | on_hardware_without_h | on_hardware_no_H | hardware_phrase_no_H |
+| `docs/GATE_ACCEPTANCE_AUDIT.md:171` | pass_claim | 0a159 | cited_section_has_vm_or_h |
 | `docs/GATE_ACCEPTANCE_AUDIT.md:174` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
-| `docs/GATE_ACCEPTANCE_AUDIT.md:211` | pass_claim | 0a184 | cited_section_has_vm_or_h |
-| `docs/GATE_ACCEPTANCE_AUDIT.md:232` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
-| `docs/GATE_STATUS.md:7` | pass_without_vm_h_evidence | 0a177 | cited_section_no_vm_h |
-| `docs/GATE_STATUS.md:7` | pass_without_vm_h_evidence | 0a179 | cited_section_no_vm_h |
-| `docs/GATE_STATUS.md:13` | on_hardware_without_h | on_hardware_no_H | hardware_phrase_no_H |
-| `docs/GATE_STATUS.md:13` | pass_claim | 0a159 | cited_section_has_vm_or_h |
+| `docs/GATE_ACCEPTANCE_AUDIT.md:175` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
+| `docs/GATE_ACCEPTANCE_AUDIT.md:213` | pass_claim | 0a185 | cited_section_has_vm_or_h |
+| `docs/GATE_ACCEPTANCE_AUDIT.md:213` | pass_claim | 0a187 | cited_section_has_vm_or_h |
+| `docs/GATE_ACCEPTANCE_AUDIT.md:236` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
+| `docs/GATE_STATUS.md:9` | pass_without_vm_h_evidence | 0a177 | cited_section_no_vm_h |
+| `docs/GATE_STATUS.md:9` | pass_without_vm_h_evidence | 0a179 | cited_section_no_vm_h |
+| `docs/GATE_STATUS.md:15` | pass_claim | 0a159 | cited_section_has_vm_or_h |
