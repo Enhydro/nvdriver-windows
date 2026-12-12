@@ -1220,7 +1220,10 @@ fn consume_refusal_batch(
 ///
 /// IRQL: any (pure read under the caller's lock).
 pub fn buffer_slot_valid(state: &VblankChainState, idx: usize) -> bool {
-    state.flip_chain.as_ref().is_some_and(|fc| idx < fc.num_buffers())
+    state
+        .flip_chain
+        .as_ref()
+        .is_some_and(|fc| idx < fc.num_buffers())
 }
 
 /// Exact registered-buffer lookup for the submit seat: the resident

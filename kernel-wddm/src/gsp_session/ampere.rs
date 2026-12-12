@@ -3228,8 +3228,7 @@ impl GspRuntimeSession {
             (Ok(w), Ok(h)) => (w, h),
             _ => return 2,
         };
-        let Ok(frame) = nv_win_core::gpu::vram_vaspace_model::scanout_frame_bytes(geometry)
-        else {
+        let Ok(frame) = nv_win_core::gpu::vram_vaspace_model::scanout_frame_bytes(geometry) else {
             return 2;
         };
         let Some(size) = frame.checked_add(4095).map(|v| v & !4095u64) else {
