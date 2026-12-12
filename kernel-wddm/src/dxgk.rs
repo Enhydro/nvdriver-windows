@@ -3312,6 +3312,23 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt2(
     // `[A]` WDK: DXGK_INTERRUPT_STATE / DXGK_CRTC_VSYNC_STATE both use 0 = ENABLE (1 = disable keep phase,
     // 2 = disable no phase); the old code read nonzero as enable.
     let enable = arg.interrupt_state == 0;
+    // Honest type gate (T-g/N8): unsupported types return the
+    // documented STATUS_NOT_IMPLEMENTED [D] instead of claiming
+    // an enable that never happens. Guard sits before the locked
+    // region so KMD-lead arm wiring inside it is untouched.
+    if !nv_win_core::wddm_state::WddmState::control_interrupt_supported(arg.interrupt_type) {
+        static CIUNS2_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        record_if_changed(
+            &CIUNS2_LAST,
+            b"KdCiUns",
+            u64::from(arg.interrupt_type),
+            u64::from(arg.interrupt_type),
+            u64::from(enable),
+            0,
+            0,
+        );
+        return NtStatus::NOT_IMPLEMENTED.raw();
+    }
     let st = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
@@ -3364,6 +3381,22 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt3(
     );
     // `[A]` d3dkmddi.h (10.0.26100): DXGK_INTERRUPT_ENABLE = 0, DXGK_INTERRUPT_DISABLE = 1 (was inverted, `!= 0`).
     let enable = arg.interrupt_state == 0;
+    // Honest type gate (T-g/N8): same documented
+    // STATUS_NOT_IMPLEMENTED refusal as CI2, before the locked
+    // region (arm wiring inside stays untouched).
+    if !nv_win_core::wddm_state::WddmState::control_interrupt_supported(arg.interrupt_type) {
+        static CIUNS3_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        record_if_changed(
+            &CIUNS3_LAST,
+            b"KdCiUns",
+            u64::from(arg.interrupt_type) | (1 << 40),
+            u64::from(arg.interrupt_type),
+            u64::from(enable),
+            u64::from(arg.vid_pn_source_id),
+            0,
+        );
+        return NtStatus::NOT_IMPLEMENTED.raw();
+    }
     // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     let _ = ctx.display.control_vsync(arg.vid_pn_source_id, enable);
