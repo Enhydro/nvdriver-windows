@@ -365,7 +365,10 @@ fn x6_gate5_selector_is_a_distinct_deny_only_namespace() {
     assert!(AMPERE_RS.contains("Gate5Selector::RmOnly"));
     assert!(AMPERE_RS.contains("Gate5Selector::FullModeset"));
     assert!(AMPERE_RS.contains("struct G5MutationPermit"));
-    assert!(AMPERE_RS.contains("fn gate5_deny_dispatch()"));
+    // T-a step 3b changed the signature to take the PresentGate permit;
+    // match the prefix, not the old no-arg form (the deny-only body is
+    // still checked by the audit).
+    assert!(AMPERE_RS.contains("fn gate5_deny_dispatch("));
     assert!(!AMPERE_RS.contains("ampere_gate5_dispatch"));
 }
 
