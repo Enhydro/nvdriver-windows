@@ -190,6 +190,20 @@ fn missing_or_malformed_finished_records_hold_without_ack() {
 }
 
 #[test]
+fn finished_records_cannot_be_observed_before_get_sampling() {
+    let (chain, token) = setup_chain();
+    let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+    seq.note_rearmed().unwrap();
+    seq.publish_pair(&[1], &[2]).unwrap();
+
+    assert_eq!(
+        seq.observe_finished_records(&FINISHED, &FINISHED),
+        Err(PublishAckError::WrongPhase)
+    );
+    assert_eq!(chain.program_state(token), Some(ProgramState::Unprogrammed));
+}
+
+#[test]
 fn not_published_may_refuse_but_put_uncertainty_cannot() {
     let (mut chain, token) = setup_chain();
     let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
