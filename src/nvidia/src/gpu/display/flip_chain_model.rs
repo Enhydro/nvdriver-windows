@@ -476,6 +476,13 @@ impl FlipChain {
         self.mode_change_pending
     }
 
+    /// Current raster timing (construction timing, replaced by each
+    /// successful `flush_for_mode_change`). Scanline estimation only;
+    /// completion proof never depends on this value.
+    pub const fn timing(&self) -> FlipTiming {
+        self.timing
+    }
+
     pub fn slot(&self, idx: usize) -> Option<FlipChainBufferSlot> {
         if idx >= self.num_buffers {
             return None;

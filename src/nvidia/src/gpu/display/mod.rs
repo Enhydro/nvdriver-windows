@@ -39,6 +39,7 @@ pub mod hdcp;
 pub mod hdmi_audio_model;
 pub mod head_readback;
 pub mod isr_handoff_model;
+pub mod mode_change_model;
 pub mod mode_list;
 pub mod modeset_matrix_model;
 pub mod modeset_transition_executor;
