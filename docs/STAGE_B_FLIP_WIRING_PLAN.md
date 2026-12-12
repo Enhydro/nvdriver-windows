@@ -743,6 +743,15 @@ same-day fold of small kernel commits:
   while the seat never returns `SEAT_OK`; becomes live exactly at
   C4 wiring. Any enabling commit must keep
   `stageb_scratch_no_alias_pinned` green and frames <= 1024 B.
+  P3 hardening (closed before C4): the pin normalizes source
+  (comments/strings stripped, whitespace removed) and checks
+  whole-token negatives scoped to `consume_refusal_batch`, so
+  alias spellings (`addr_of_mut!((*state).field)`, casts,
+  needle-smuggling comments) go RED; fields are type-distinct
+  newtypes (`FlipBatchScratch`/`FlipRefusalScratch`). The pin
+  is `[V]` source-text evidence (E0152 blocks kernel lib tests
+  on host); a behavioral kernel test replaces it when E0152
+  unblocks.
 
 ### S2 step-1 rulings (Orch A, pre-coding)
 

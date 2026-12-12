@@ -122,6 +122,14 @@ impl VblankDrain {
     }
 }
 
+/// Feed-batch scratch newtype (P3): type-distinct from the refusal
+/// scratch so each field's role is visible at every site; the
+/// inner batch is reached only via the owning field's `.0`.
+pub(crate) struct FlipBatchScratch(pub FlipChainBatch);
+
+/// Refusal-batch scratch newtype (P3, see `FlipBatchScratch`).
+pub(crate) struct FlipRefusalScratch(pub FlipChainBatch);
+
 /// Per-adapter hardware-vblank chain state. One instance lives in
 /// `WddmAdapterContext::vblank_chain` (added by the KMD lead's hook).
 ///
@@ -176,13 +184,13 @@ pub struct VblankChainState {
     flip_chain: Option<FlipChain>,
     /// Caller-provided batch storage for flip-chain drains/feeds (PE
     /// stack bound: the 776 B batch lives in pool state, never on stack).
-    flip_batch_scratch: FlipChainBatch,
+    flip_batch_scratch: FlipBatchScratch,
     /// Dedicated scratch for the refusal batch written by
     /// `consume_refusal_batch` (P2: must NEVER alias
     /// `flip_batch_scratch` — `feed_flip_chain` holds that batch
     /// across `program_and_ack_head`, whose refusal path writes
     /// here; sharing would clobber the outer in-flight batch).
-    flip_refusal_scratch: FlipChainBatch,
+    flip_refusal_scratch: FlipRefusalScratch,
     /// Software-tracked scanout address (SetVidPnSourceAddress hook).
     tracked_address: u64,
     /// Readiness single source (Pi-K2 seam): registration/program
@@ -367,11 +375,11 @@ impl VblankChainState {
         unsafe {
             core::ptr::write(
                 core::ptr::addr_of_mut!((*dst).flip_batch_scratch),
-                FlipChainBatch::empty(),
+                FlipBatchScratch(FlipChainBatch::empty()),
             );
             core::ptr::write(
                 core::ptr::addr_of_mut!((*dst).flip_refusal_scratch),
-                FlipChainBatch::empty(),
+                FlipRefusalScratch(FlipChainBatch::empty()),
             );
         }
     }
@@ -840,7 +848,7 @@ fn feed_flip_chain(
         Some(fc) => {
             // SAFETY: flip_batch_scratch is a disjoint field of the same
             // allocation; fc borrows only the flip_chain field.
-            let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_batch_scratch) };
+            let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_batch_scratch.0) };
             match fc.on_hardware_vblank_into(ev, scratch) {
                 Ok(()) => {
                     let mut k = 0usize;
@@ -1187,11 +1195,11 @@ fn consume_refusal_batch(
     token: u64,
 ) -> (u64, Option<(u64, usize, u64, u32, u32, PresentFormat)>) {
     let ts = now_ns(state);
-    // SAFETY: flip_refusal_scratch is a disjoint field of the same
+    // SAFETY: the refusal scratch is a disjoint field of the same
     // allocation; fc borrows only the flip_chain field. It must
-    // NEVER be flip_batch_scratch (P2): the caller chain
+    // NEVER be the feed batch scratch (P2): the caller chain
     // (feed_flip_chain) may still hold that batch across this call.
-    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_refusal_scratch) };
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_refusal_scratch.0) };
     match state.flip_chain.as_mut() {
         Some(fc) => {
             if fc.note_program_refused_into(token, ts, scratch).is_err() {
@@ -1686,7 +1694,7 @@ fn drain_flip_count(state: &mut VblankChainState, ts_ns: u64, reason: DrainReaso
     if let Some(fc) = state.flip_chain.as_mut() {
         // SAFETY: flip_batch_scratch is a disjoint field of the same
         // allocation; fc borrows only the flip_chain field.
-        let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_batch_scratch) };
+        let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_batch_scratch.0) };
         if fc.drain_into(ts_ns, reason, scratch).is_ok() {
             retired_now = count_batch_retired(scratch);
         }
@@ -1802,7 +1810,7 @@ pub fn flush_for_mode_change(state: &mut VblankChainState, timing: FlipTiming) -
             // SAFETY: flip_batch_scratch is a disjoint field of the
             // same allocation; fc borrows only the flip_chain field.
             // Outlined *_into: the 776 B batch never rides this frame.
-            let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_batch_scratch) };
+            let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_batch_scratch.0) };
             match fc.flush_for_mode_change_into(timing, ts_ns, scratch) {
                 Ok(()) => {
                     state
