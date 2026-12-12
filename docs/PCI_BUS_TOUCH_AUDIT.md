@@ -57,7 +57,7 @@ Totals: 23 files scanned, 57 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/gsp_session/ampere.rs:1031` | `ampere_icd` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session/ampere.rs:1389` | `ampere_pump_ready_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session/ampere.rs:1955` | `ampere_evo_kick` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:3007` | `ampere_rpc_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:3010` | `ampere_rpc_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/hw_exec.rs:110` | `flush_tlb_gb202` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/hw_exec.rs:1226` | `ring_sibling_slice` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/hw_exec.rs:1447` | `ensure_channel_live` | own_bar_mmio | MmMapIoSpaceEx(rpd2) | - | no |
