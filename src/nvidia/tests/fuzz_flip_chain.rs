@@ -222,6 +222,7 @@ fn run_seed(seed: u64, ops: usize) -> Vec<String> {
         let mut flipped = 0u64;
         let mut cancelled = 0u64;
         let mut superseded = 0u64;
+        let mut failed_honest = 0u64;
         for done in &emitted {
             assert!(issued.contains(&done.token), "emission of unissued token");
             assert!(done.token > prev, "emissions strictly token-ordered");
@@ -231,6 +232,7 @@ fn run_seed(seed: u64, ops: usize) -> Vec<String> {
                 CompletionKind::Flipped => flipped += 1,
                 CompletionKind::Cancelled => cancelled += 1,
                 CompletionKind::Superseded => superseded += 1,
+                CompletionKind::FailedHonest => failed_honest += 1,
             }
         }
         assert_eq!(
@@ -245,6 +247,7 @@ fn run_seed(seed: u64, ops: usize) -> Vec<String> {
         assert_eq!(counters.flipped, flipped);
         assert_eq!(counters.cancelled, cancelled);
         assert_eq!(counters.superseded, superseded);
+        assert_eq!(counters.failed_honest, failed_honest);
         assert_eq!(counters.hw_events, ok_hw);
         assert_eq!(c.counters().hw_events, ok_hw);
     }

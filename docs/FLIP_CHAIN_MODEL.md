@@ -62,8 +62,12 @@ holds after every operation, including across drains. **[A]**
 **[A]** Mode-change flush supersedes every staged flip (emitted at the
 next proven event), blanks the programmed surface, retimes, and
 refuses submits until `confirm_mode_change`. TDR/stop `drain(ts_ns)`
-retires every staged token exactly once — as `Cancelled`/`Superseded`,
-never `Flipped` — stamped with the drain event; TDR drain then allows
+retires every staged token exactly once — caller-cancelled tokens as
+`Cancelled`, superseded as `Superseded`, still-queued flips as
+`FailedHonest` (A8 honest close: a terminal failure outcome closing
+the token exactly once, which the KMD maps to an OS-wait failure —
+never a silent hang), never `Flipped` — stamped with the drain
+event; TDR drain then allows
 `restart_after_tdr` with monotonically continuing token ids. Stop
 drain is TERMINAL (hardening ruling): any further drain or
 `restart_after_tdr` refuses `WrongState` with no counters moved and

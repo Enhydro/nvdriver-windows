@@ -46,13 +46,18 @@ pub enum SyncMode {
     Immediate,
 }
 
-/// Terminal kind of an emitted completion. Only `Flipped` is a success;
-/// `Cancelled`/`Superseded` are honest non-flip retirements.
+/// Terminal kind of an emitted completion. Only `Flipped` is a success.
+/// `Cancelled` is a caller-requested cancellation, `Superseded` a
+/// mode-change/replacement retirement, and `FailedHonest` the honest
+/// close for a queued flip retired by a TDR/stop drain: a terminal
+/// failure outcome that closes the token exactly once (A8) — the KMD
+/// maps it to an OS-wait failure, never a silent hang.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompletionKind {
     Flipped,
     Cancelled,
     Superseded,
+    FailedHonest,
 }
 
 /// One retired token. `ts` is the hardware event timestamp that
@@ -194,6 +199,7 @@ pub struct FlipCounters {
     pub flipped: u64,
     pub cancelled: u64,
     pub superseded: u64,
+    pub failed_honest: u64,
     pub hw_events: u64,
     pub invalid_events: u64,
 }
@@ -603,11 +609,12 @@ impl FlipChain {
             Some(r) => r,
             None => return Ok(()),
         };
+        // Queued-at-drain flips close as FailedHonest (A8): never
+        // caller-cancelled, never latched — terminal honest failure.
         let kind = match rec.state {
-            FlipChainTokenState::CancelledPending | FlipChainTokenState::Queued => {
-                CompletionKind::Cancelled
-            }
+            FlipChainTokenState::CancelledPending => CompletionKind::Cancelled,
             FlipChainTokenState::SupersededPending => CompletionKind::Superseded,
+            FlipChainTokenState::Queued => CompletionKind::FailedHonest,
         };
         self.queue_remove_at(0);
         self.last_emitted_token = rec.token;
@@ -617,6 +624,9 @@ impl FlipChain {
             }
             CompletionKind::Superseded => {
                 self.counters.superseded = self.counters.superseded.saturating_add(1);
+            }
+            CompletionKind::FailedHonest => {
+                self.counters.failed_honest = self.counters.failed_honest.saturating_add(1);
             }
             CompletionKind::Flipped => {}
         }
@@ -736,9 +746,11 @@ impl FlipChain {
         Ok(batch)
     }
 
-    /// TDR/stop drain: every staged token completes exactly once as a
-    /// cancellation-kind completion stamped with the drain event `ts`
-    /// (never `Flipped`). Idempotent on an empty queue.
+    /// TDR/stop drain: every staged token completes exactly once,
+    /// stamped with the drain event `ts_ns` (never `Flipped`):
+    /// caller-cancelled tokens keep `Cancelled`, superseded keep
+    /// `Superseded`, and still-queued flips close `FailedHonest`
+    /// (A8 honest close). Idempotent on an empty queue.
     pub fn drain(
         &mut self,
         ts_ns: u64,

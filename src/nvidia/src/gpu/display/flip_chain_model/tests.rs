@@ -381,7 +381,7 @@ fn tdr_drain_exactly_once_and_restart() {
     c.cancel(t2).unwrap();
     let b = c.drain(5000, DrainReason::TdrReset).unwrap();
     let done = completions(&b);
-    assert_eq!(done[0], (1, CompletionKind::Cancelled));
+    assert_eq!(done[0], (1, CompletionKind::FailedHonest));
     assert_eq!(done[1], (2, CompletionKind::Cancelled));
     assert_eq!(c.last_emitted_token(), 2);
     assert_eq!(c.pending_len(), 0);
@@ -412,7 +412,7 @@ fn stop_drain_is_terminal() {
     let mut c = chain3();
     submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
     let b = c.drain(42, DrainReason::Stop).unwrap();
-    assert_eq!(completions(&b)[0], (1, CompletionKind::Cancelled));
+    assert_eq!(completions(&b)[0], (1, CompletionKind::FailedHonest));
     assert_eq!(c.restart_after_tdr(), Err(FlipChainError::WrongState));
     assert_eq!(
         c.on_hardware_vblank(hw(100, true)).map(|_| ()),
@@ -429,7 +429,7 @@ fn stop_drain_is_terminal_no_reactivation() {
     let mut c = chain3();
     submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
     let b = c.drain(42, DrainReason::Stop).unwrap();
-    assert_eq!(completions(&b)[0], (1, CompletionKind::Cancelled));
+    assert_eq!(completions(&b)[0], (1, CompletionKind::FailedHonest));
     let counters_before = c.counters();
     let fence_before = c.last_emitted_token();
 

@@ -255,7 +255,7 @@ fn tdr_and_stop_drains_close_gate() {
         }
         i += 1;
     }
-    assert_eq!(kinds[0], CompletionKind::Cancelled);
+    assert_eq!(kinds[0], CompletionKind::FailedHonest);
     assert_eq!(f.current_fence(), 1);
     assert!(!f.gate_allowed());
     assert!(matches!(
