@@ -553,6 +553,7 @@ fn x8_assign_sor_readback_glues_to_route_sor_and_protocol() {
 
 /// KMD source scanned by the tripwires (offline, read-only).
 const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/ampere.rs");
+const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
 
 /// Independent transcription of nouveau's RAMHT hash and bind context
 /// (`nvkm/core/ramht.c:30-41`, `r535/disp.c:150-155`, `addr = -9`) for the GA102
@@ -944,8 +945,13 @@ fn guard_gate5_stage_policy_is_independent_and_ordered() {
 
     // KMD join: the permit delegates to the stage predicate, not the legacy
     // boot_kicks predicate. (The selector -> 1/2 strings elsewhere in the KMD
-    // are the `G5Deny` klog stage codes, not the permit mapping.)
-    assert!(AMPERE_RS.contains("evaluate_gate5(&Gate5Inputs"));
-    assert!(AMPERE_RS.contains("HwGate5Stage::RmOnly"));
-    assert!(AMPERE_RS.contains("HwGate5Stage::FullModeset"));
+    // are the `G5Deny` klog stage codes, not the permit mapping.) Since the
+    // KMD adoption stack (768f394), delegation is single-predicate: ampere
+    // maps RmOnly->StaticScanout (6a) / FullModeset->FlipChain (6b) and
+    // consults PresentGate, which calls evaluate_gate6 — the core policy
+    // asserted directly above remains the authority.
+    assert!(AMPERE_RS.contains("Gate5Selector::RmOnly => Gate6Stage::StaticScanout"));
+    assert!(AMPERE_RS.contains("Gate5Selector::FullModeset => Gate6Stage::FlipChain"));
+    assert!(AMPERE_RS.contains("present_gate.consult_gate6(requested_stage)"));
+    assert!(PRESENT_GATE_RS.contains("evaluate_gate6(&Gate6Inputs"));
 }
