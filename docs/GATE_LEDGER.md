@@ -18,8 +18,8 @@ Totals: 34 sites, 6 violations (6 baselined, 0 new, 0 stale baseline entries); H
 
 ## Violations
 
-- `HANDOFF.md:319` [h_claim_on_vm_run] H_tag_with_vm_context — `## 0a157. INCIDENT 2026-12-10 23:14 - HOST hard-hung/rebooted during GPU-passthrough VM work  `[H]` `[A]``
-- `HANDOFF.md:98` [on_hardware_without_h] on_hardware_no_H — `- **Base / scope:** worktree `wt/kmd` rebased onto reported main `d04c81b`. Offline only: no VM/GPU/host actions, no deployment, no gate or `
+- `HANDOFF.md:325` [h_claim_on_vm_run] H_tag_with_vm_context — `## 0a157. INCIDENT 2026-12-10 23:14 - HOST hard-hung/rebooted during GPU-passthrough VM work  `[H]` `[A]``
+- `HANDOFF.md:104` [on_hardware_without_h] on_hardware_no_H — `- **Base / scope:** worktree `wt/kmd` rebased onto reported main `d04c81b`. Offline only: no VM/GPU/host actions, no deployment, no gate or `
 - `docs/GATE_ACCEPTANCE_AUDIT.md:13` [h_claim_on_vm_run] H_tag_with_vm_context — `3. **Several repo docs overstate evidence.** The largest are the `[H]` tags on VFIO-VM runs in `PARITY_AND_UNLOCKS.md`, the `on hardware` wo`
 - `docs/GATE_ACCEPTANCE_AUDIT.md:91` [on_hardware_without_h] on_hardware_no_H — `**(c) Overstatements:** `GATE_STATUS.md:13` says "#167 interlock pass `EvoSafe a=0` **on hardware** `[VM]`". The run was a VFIO guest, not b`
 - `docs/GATE_STATUS.md:9` [pass_without_vm_h_evidence] 0a177 — `Ladder `[A]` — offline existence, VM evidence, and blockers per gate. The only VM-verified items are the historical gate runs recorded in HA`
@@ -29,24 +29,24 @@ Totals: 34 sites, 6 violations (6 baselined, 0 new, 0 stale baseline entries); H
 
 | File:line | Kind | Detail | Verdict |
 |---|---|---|---|
-| `HANDOFF.md:98` | on_hardware_without_h | on_hardware_no_H | hardware_phrase_no_H |
-| `HANDOFF.md:299` | on_hardware_without_h | on_hardware_no_H | hardware_phrase_no_H |
-| `HANDOFF.md:309` | on_hardware_without_h | on_hardware_no_H | hardware_phrase_no_H |
-| `HANDOFF.md:319` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
-| `HANDOFF.md:1526` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
-| `HANDOFF.md:1568` | h_claim | bare_metal_tag | h_claim_unflagged |
-| `HANDOFF.md:1583` | h_claim | bare_metal_tag | h_claim_unflagged |
-| `HANDOFF.md:1594` | h_claim | bare_metal_tag | h_claim_unflagged |
-| `HANDOFF.md:1607` | h_claim | bare_metal_tag | h_claim_unflagged |
-| `HANDOFF.md:1609` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
-| `HANDOFF.md:1611` | h_claim | bare_metal_tag | h_claim_unflagged |
-| `HANDOFF.md:1616` | h_claim | bare_metal_tag | h_claim_unflagged |
-| `HANDOFF.md:1619` | h_claim | bare_metal_tag | h_claim_unflagged |
-| `HANDOFF.md:1632` | h_claim | bare_metal_tag | h_claim_unflagged |
-| `HANDOFF.md:1634` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
-| `HANDOFF.md:1636` | h_claim | bare_metal_tag | h_claim_unflagged |
-| `HANDOFF.md:1639` | h_claim | bare_metal_tag | h_claim_unflagged |
+| `HANDOFF.md:104` | on_hardware_without_h | on_hardware_no_H | hardware_phrase_no_H |
+| `HANDOFF.md:305` | on_hardware_without_h | on_hardware_no_H | hardware_phrase_no_H |
+| `HANDOFF.md:315` | on_hardware_without_h | on_hardware_no_H | hardware_phrase_no_H |
+| `HANDOFF.md:325` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
+| `HANDOFF.md:1532` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
+| `HANDOFF.md:1574` | h_claim | bare_metal_tag | h_claim_unflagged |
+| `HANDOFF.md:1589` | h_claim | bare_metal_tag | h_claim_unflagged |
+| `HANDOFF.md:1600` | h_claim | bare_metal_tag | h_claim_unflagged |
+| `HANDOFF.md:1613` | h_claim | bare_metal_tag | h_claim_unflagged |
+| `HANDOFF.md:1615` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
+| `HANDOFF.md:1617` | h_claim | bare_metal_tag | h_claim_unflagged |
+| `HANDOFF.md:1622` | h_claim | bare_metal_tag | h_claim_unflagged |
+| `HANDOFF.md:1625` | h_claim | bare_metal_tag | h_claim_unflagged |
+| `HANDOFF.md:1638` | h_claim | bare_metal_tag | h_claim_unflagged |
+| `HANDOFF.md:1640` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
 | `HANDOFF.md:1642` | h_claim | bare_metal_tag | h_claim_unflagged |
+| `HANDOFF.md:1645` | h_claim | bare_metal_tag | h_claim_unflagged |
+| `HANDOFF.md:1648` | h_claim | bare_metal_tag | h_claim_unflagged |
 | `docs/GATE_ACCEPTANCE_AUDIT.md:13` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |
 | `docs/GATE_ACCEPTANCE_AUDIT.md:13` | hardware_phrase | on_hardware_with_H | hardware_phrase_ok |
 | `docs/GATE_ACCEPTANCE_AUDIT.md:46` | h_claim_on_vm_run | H_tag_with_vm_context | h_on_vm_run |

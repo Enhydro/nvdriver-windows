@@ -3519,16 +3519,8 @@ unsafe extern "system" fn dxgk_ddi_query_dependent_engine_group(
         let mask = nv_win_core::gpu::submit_model::dependent_node_mask(node);
         // SAFETY: same non-null documented block as the reads above;
         // the u64 write covers exactly the mask field at +8.
-        unsafe {
-            core::ptr::write_unaligned(p_args.cast::<u8>().add(8).cast::<u64>(), mask)
-        };
-        klog::record(
-            b"DdiQDEG",
-            u64::from(node),
-            u64::from(engine),
-            mask,
-            0,
-        );
+        unsafe { core::ptr::write_unaligned(p_args.cast::<u8>().add(8).cast::<u64>(), mask) };
+        klog::record(b"DdiQDEG", u64::from(node), u64::from(engine), mask, 0);
     }
     NtStatus::SUCCESS.raw()
 }
@@ -7435,8 +7427,7 @@ unsafe extern "system" fn dxgk_ddi_query_vid_pn_hw_capability(
     // `vidpn_model::vidpn_hw_capability_word` + tests. `mpo_model`
     // stays unwired here: no MPO planes exist to validate (see
     // P-GLM-10 rework); calling it with constants would pad the audit.
-    let caps_word =
-        nv_win_core::gpu::display::vidpn_model::vidpn_hw_capability_word(0);
+    let caps_word = nv_win_core::gpu::display::vidpn_model::vidpn_hw_capability_word(0);
     if !args.is_null() {
         // SAFETY: args was null-checked at handler entry; read_unaligned of the fixed-layout argument struct
         let parsed = unsafe {
@@ -7829,12 +7820,11 @@ unsafe extern "system" fn dxgk_ddi_display_detect_control(
     // SAFETY: args non-null; DXGKARG_DISPLAYDETECTCONTROL is one
     // documented bitfield word at +0 [D]; unaligned read is safe.
     let word = unsafe { core::ptr::read_unaligned(args.cast::<u32>()) };
-    let awareness =
-        if nv_win_core::gpu::display::vidpn_model::child_policy_always_connected() {
-            nv_win_core::gpu::display::child_model::HpdAwareness::AlwaysConnected
-        } else {
-            nv_win_core::gpu::display::child_model::HpdAwareness::Interruptible
-        };
+    let awareness = if nv_win_core::gpu::display::vidpn_model::child_policy_always_connected() {
+        nv_win_core::gpu::display::child_model::HpdAwareness::AlwaysConnected
+    } else {
+        nv_win_core::gpu::display::child_model::HpdAwareness::Interruptible
+    };
     if nv_win_core::gpu::display::child_model::display_detect_verdict(word, awareness)
         == nv_win_core::gpu::display::child_model::DisplayDetectVerdict::InvalidParameter
     {

@@ -15,7 +15,10 @@ timeout 600 bash -c '
   cargo test --release -p nv-win-abi --test fuzz_wire --test escape_diff \
     -p nv-win-core --test fuzz_decoders --test fuzz_models \
     --test fuzz_coverage_closers --test fuzz_stop_budget --test fuzz_evo_gate_model \
+    --test fuzz_vblank_chain --test flip_fold_seqlock \
     --test fuzz_flip_completion && \
+    --test fuzz_gate5_inputs && \
+    --test fuzz_flip_chain_drains && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream'
 ```
 
@@ -56,6 +59,39 @@ log. Accounting identities asserted throughout (parsed+malformed
 bounds on every table), gate-verdict and hang-signature rules
 restated as oracles, kd-log per-line DDI-name counts and
 timestamp first/last/gap recomputed independently.
+
+`src/nvidia/tests/fuzz_vblank_chain.rs` (mutation round on
+`a86dfd8`) — concurrent SPSC coherence pin for `HandoffRing`: a
+producer thread publishes 200k notify entries encoding the sequence
+index in every field while the consumer asserts strict in-order,
+field-paired retirement and a settled storm counter. Written after
+the Release→Relaxed publish-ordering mutant (H9) survived every
+single-threaded suite on x86-64; see the file header for the honest
+weak-memory limitation.
+
+### Mutation-round survivors without a host oracle (a86dfd8)
+
+**[A]** Two kernel-seat mutants from the `a86dfd8` mutation round
+compile clean and have **no host oracle** — review-only, no host
+oracle. Recorded here for the G5-7 re-audit and the VM-run
+observation list, the first places either can be observed:
+
+- **K3 — QueueDpc-before-TRUE dropped** (`isr_claim_and_notify`):
+  deleting the `queue_dpc_at_dirql` call still compiles, but admitted
+  retraces strand in the handoff ring because no DPC ever replays
+  them. VM observation: `DpcRuns` increments once per claimed
+  interrupt and retired-flip counters advance after claims.
+- **K4 — A6 proof-chain re-arm dropped** (`restart_after_tdr`):
+  deleting `arm_head` still compiles, but reopens the flip chain
+  behind a disarmed proof chain where no retrace can be proven
+  again. VM observation: after ResetFromTimeout +
+  RestartFromTimeout, retraces are admitted again (`HwVblank`
+  accepted increments) and flips retire via the proven path.
+
+Cross-reference: the core ordering survivor H9 (produce publish
+`Release`→`Relaxed`) is likewise unobservable on x86-64 offline —
+Release retention by inspection, litmus tooling unavailable
+offline; see the `fuzz_vblank_chain.rs` header. **[A]**
 
 `src/common/abi/tests/escape_diff.rs` (P-Muse-16) — differential
 tests for the pure decoders extracted from the kernel admin/hw_exec
@@ -452,6 +488,23 @@ software-tick floods and TDR ticks past `TdrDelay`, no notify, no
 completion) and the healthy gate-5 path (armed+running+enabled
 every flip completes on the first matching retrace). Registered in
 `tools/run_fuzz_suite.sh`.
+
+`src/nvidia/tests/fuzz_flip_chain_drains.rs` (T-c/T-c2) — offline
+TDR/stop drain proofs for `flip_chain_model::FlipChain` consuming
+`HardwareVblank { ts_ns, vsync_boundary, proven_address }` events:
+per-token-state drain kind mapping (`Queued`/`CancelledPending` →
+`Cancelled`, `SupersededPending` → `Superseded`, never `Flipped` from
+a drain), bounded drain (≤ `MAX_PENDING_TOKENS` outcomes; batch-cap
+const proof), disable→enable discipline (drained-by-TDR refuses
+everything; re-entry only via `restart_after_tdr`), terminal Stop
+(`75e564b`: further drains/restart refuse `WrongState` with no
+counters moved; fresh `FlipChain::new` is the only re-arm), fence
+strictly increasing across restarts, sticky `FlipCounters`
+(restart moves none; all six monotone), and `ts_ns` monotonicity
+surviving drain+restart — targeted tests plus seeded random streams
+(6 × 400 ops, wrong-proven-address and non-monotonic-ts injections)
+asserting every invariant after every op, with deterministic replay.
+Registered in `tools/run_fuzz_suite.sh`.
 
 `src/nvidia/tests/fuzz_coverage_closers.rs` (P-Ember-B1) — seeded
 random + oracle-differential coverage for the modules that had no
