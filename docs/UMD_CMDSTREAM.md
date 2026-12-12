@@ -1,6 +1,6 @@
 # UMD command stream
 
-Hand-written. Not generated. Host tests in `umd/nvdriver-umd/src/cmdstream.rs` encode and decode this format. Nothing here was submitted to a GPU. Draw and Present records are **NOT-GPU-VERIFIED**.
+Hand-written. Not generated. Host tests `[V]` in `umd/nvdriver-umd/src/cmdstream.rs` encode and decode this format. Nothing here was submitted to a GPU. Draw and Present records are **NOT-GPU-VERIFIED**.
 
 The buffer is fixed-capacity and does not allocate. The bytes are little-endian.
 
@@ -68,12 +68,12 @@ Each record is a `u16` type, a `u16` payload length, then the payload. A truncat
 | 45 | map upload (v2) | `i32` x, `i32` y, `u32` width, `u32` height, `u32` blob offset, `u32` byte length. Length must equal width times height times the surface stride of one pixel. Bytes are copied from the caller blob. A rectangle outside the surface is rejected. |
 | 46 | present flip (v2) | `u32` backbuffer subresource (0), `u32` sync interval 0..=4, `u32` flags (0). Packs the color surface into the caller UAV when that buffer is large enough. The host framebuffer checksum is the FNV-1a of those packed bytes. |
 
-`refexec` rasterizes into the caller framebuffer only. A non-finite or huge coordinate does not panic and does not write outside that rectangle. The fill rule is top-left: a boundary pixel belongs to the triangle that walks that edge downward, or leftward when the edge is horizontal. Back-face culling uses the cull record. Depth, blend, and sampling above are **NOT-GPU-VERIFIED**.
+**[V]** `refexec` rasterizes into the caller framebuffer only. A non-finite or huge coordinate does not panic and does not write outside that rectangle. The fill rule is top-left: a boundary pixel belongs to the triangle that walks that edge downward, or leftward when the edge is horizontal. Back-face culling uses the cull record. Depth, blend, and sampling above are **NOT-GPU-VERIFIED**.
 
-`umd/nvdriver-umd/src/refexec.rs` replays a stream into a caller-owned framebuffer. Vertex and index scratch are caller-provided slices, not a heap allocation. The same path is **NOT-GPU-VERIFIED**.
+**[V]** `umd/nvdriver-umd/src/refexec.rs` replays a stream into a caller-owned framebuffer. Vertex and index scratch are caller-provided slices, not a heap allocation. The same path is **NOT-GPU-VERIFIED**.
 
 Stages are VS 0, HS 1, DS 2, GS 3, PS 4, CS 5. Replay applies the version-1 records to a fresh pipeline tracker. Draw and present increment counters there and do not submit work. Pixel tests live in the reference executor.
 
 `CreateBlendState`, `CreateDepthStencilState`, `CreateRasterizerState`, `CreateSampler`, `CreateElementLayout`, and `CreateQuery` stay `E_NOTIMPL`. Their argument structs are not in the measured create-resource probe. See [UMD_STATE_TRACKER.md](UMD_STATE_TRACKER.md). `Present1` stays `E_NOTIMPL` as well. `DXGI_DDI_ARG_PRESENT` is the measured 0x38-byte record from [UMD_D3D11_CONTRACT.md](UMD_D3D11_CONTRACT.md) section 11.
 
-The device, allocation, capability, and submission envelopes that carry a recorded stream to the miniport are versioned wire structs in `src/common/abi/src/umd_submit.rs`, validated fail-closed by `src/nvidia/src/gpu/umd_submit_valid.rs`. See [UMD_KMD_SUBMIT_ABI.md](UMD_KMD_SUBMIT_ABI.md). That contract is **NOT-GPU-VERIFIED**.
+**[V]** The device, allocation, capability, and submission envelopes that carry a recorded stream to the miniport are versioned wire structs in `src/common/abi/src/umd_submit.rs`, validated fail-closed by `src/nvidia/src/gpu/umd_submit_valid.rs`. See [UMD_KMD_SUBMIT_ABI.md](UMD_KMD_SUBMIT_ABI.md). That contract is **NOT-GPU-VERIFIED**.

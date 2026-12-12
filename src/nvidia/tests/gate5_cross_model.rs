@@ -39,7 +39,9 @@ use nv_win_core::gpu::display::present_model::{
     nv_params_format, program_iso_params, IsoProgram, PresentFormat,
 };
 use nv_win_core::gpu::vram_vaspace_model::SCANOUT_OFFSET_ALIGN;
-use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
+use nv_win_core::hw_gate::{
+    evaluate_gate, evaluate_gate5, DenyReason, Gate5Inputs, Gate5Stage, GateDecision, GateInputs,
+};
 
 /// `NV0073_CTRL_CMD_DP_CONFIG_STREAM` (`ctrl0073dp.h`; nouveau programs it
 /// between DP training and the core update, `nvkm/engine/disp/dp.c`).
@@ -495,7 +497,7 @@ fn x6_operator_gate_numbers_do_not_alias_across_models() {
     assert!(AMPERE_RS.contains("Gate5Selector::RmOnly"));
     assert!(AMPERE_RS.contains("Gate5Selector::FullModeset"));
     assert!(AMPERE_RS.contains("struct G5MutationPermit"));
-    assert!(AMPERE_RS.contains("fn gate5_deny_dispatch()"));
+    assert!(AMPERE_RS.contains("fn gate5_deny_dispatch("));
     assert!(!AMPERE_RS.contains("ampere_gate5_dispatch"));
 }
 
@@ -551,6 +553,7 @@ fn x8_assign_sor_readback_glues_to_route_sor_and_protocol() {
 
 /// KMD source scanned by the tripwires (offline, read-only).
 const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/ampere.rs");
+const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
 
 /// Independent transcription of nouveau's RAMHT hash and bind context
 /// (`nvkm/core/ramht.c:30-41`, `r535/disp.c:150-155`, `addr = -9`) for the GA102
@@ -852,31 +855,103 @@ fn z2_dp_stream_symbols_never_exceed_the_blanking_interval() {
     }
 }
 
-/// Z1: the KMD permit maps the stage selector to `hw_gate`'s `requested_gate`
-/// (`RmOnly => 1`, `FullModeset => 2`, and the legacy digits 1-4 the same way)
-/// and `evaluate_gate` only ADVANCES when `requested == boot_kicks`. On a fresh
-/// boot (`boot_kicks == 0`) every slot above 0 is `OutOfOrder` even with the
-/// opt-in present, so once persistence is wired the first allowed request can
-/// only be slot 0, which no stage or digit maps to. The permit as designed can
-/// never `Allow` stage 1/2 or gate digits 1-4 on a fresh boot.
+/// Guard (G-ACC-3, replaces the stale Z1 defect test): the gate-5 stage
+/// policy is independent of the legacy `evaluate_gate`/`boot_kicks` counter,
+/// enforces exact 5a→5b ordering, and the KMD permit consults it. Stage 1
+/// (`RmOnly`) can be allowed on a fresh boot when the opt-in and lock apply;
+/// the old Z1 mapping (`RmOnly => requested_gate 1` against `boot_kicks 0`)
+/// is gone.
 #[test]
-#[ignore = "G5-7 Z1: permit slot mapping (stage 1/2, digits 1-4) is OutOfOrder at boot_kicks 0 even with opt-in"]
-fn z1_permit_slot_mapping_can_allow_the_first_stage_on_a_fresh_boot() {
-    for slot_for_stage in [1u8, 2u8] {
-        let r = evaluate_gate(&GateInputs {
-            opt_in_present: true,
-            boot_kicks: 0,
-            prev_boot_abrupt: false,
-            ack_crash: false,
-            requested_gate: slot_for_stage,
-        });
-        assert_eq!(
-            r.decision,
-            GateDecision::Allow,
-            "stage slot {slot_for_stage} can never be allowed on a fresh boot"
-        );
-    }
-    // The mapping under test is the one in the KMD source.
-    assert!(AMPERE_RS.contains("Gate5Selector::RmOnly => 1"));
-    assert!(AMPERE_RS.contains("Gate5Selector::FullModeset => 2"));
+fn guard_gate5_stage_policy_is_independent_and_ordered() {
+    let base = Gate5Inputs {
+        opt_in_present: true,
+        lock_clear: true,
+        previous_boot_abrupt: false,
+        crash_acknowledged: false,
+        completed_stage: 0,
+        attempted_this_load: false,
+        requested_stage: Gate5Stage::RmOnly,
+    };
+
+    // 5a (RmOnly) is the first allowed stage on a fresh boot. The legacy
+    // boot_kicks counter is not an input to this predicate.
+    assert_eq!(evaluate_gate5(&base), GateDecision::Allow);
+    assert_eq!(Gate5Stage::RmOnly.code(), 1);
+    assert_eq!(Gate5Stage::FullModeset.code(), 2);
+
+    // 5b cannot skip 5a; after 5a it is allowed.
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            requested_stage: Gate5Stage::FullModeset,
+            ..base
+        }),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            completed_stage: 1,
+            requested_stage: Gate5Stage::FullModeset,
+            ..base
+        }),
+        GateDecision::Allow
+    );
+    // Regression 5b -> 5a is out of order.
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            completed_stage: 2,
+            requested_stage: Gate5Stage::RmOnly,
+            ..base
+        }),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+
+    // Fail-closed inputs.
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            opt_in_present: false,
+            ..base
+        }),
+        GateDecision::Deny(DenyReason::NoOptIn)
+    );
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            lock_clear: false,
+            ..base
+        }),
+        GateDecision::Deny(DenyReason::NeedAckCrash)
+    );
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            previous_boot_abrupt: true,
+            ..base
+        }),
+        GateDecision::Deny(DenyReason::NeedAckCrash)
+    );
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            attempted_this_load: true,
+            ..base
+        }),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            completed_stage: u8::MAX,
+            requested_stage: Gate5Stage::FullModeset,
+            ..base
+        }),
+        GateDecision::Deny(DenyReason::CounterSaturated)
+    );
+
+    // KMD join: the permit delegates to the stage predicate, not the legacy
+    // boot_kicks predicate. (The selector -> 1/2 strings elsewhere in the KMD
+    // are the `G5Deny` klog stage codes, not the permit mapping.) Since the
+    // KMD adoption stack (768f394), delegation is single-predicate: ampere
+    // maps RmOnly->StaticScanout (6a) / FullModeset->FlipChain (6b) and
+    // consults PresentGate, which calls evaluate_gate6 — the core policy
+    // asserted directly above remains the authority.
+    assert!(AMPERE_RS.contains("Gate5Selector::RmOnly => Gate6Stage::StaticScanout"));
+    assert!(AMPERE_RS.contains("Gate5Selector::FullModeset => Gate6Stage::FlipChain"));
+    assert!(AMPERE_RS.contains("present_gate.consult_gate6(requested_stage)"));
+    assert!(PRESENT_GATE_RS.contains("evaluate_gate6(&Gate6Inputs"));
 }

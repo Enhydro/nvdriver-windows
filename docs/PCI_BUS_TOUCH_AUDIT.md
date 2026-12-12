@@ -19,11 +19,11 @@ Totals: 22 files scanned, 56 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 
 | File:line | Fn | Classification | Detail | IRQL | hw_gate-gated |
 |---|---|---|---|---|---|
-| `kernel-wddm/src/dxgk.rs:1767` | `dxgk_ddi_start_device` | own_function_config | pci.sys reset interface on own PDO | - | no |
-| `kernel-wddm/src/dxgk.rs:2105` | `dxgk_ddi_start_device` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/dxgk.rs:2106` | `dxgk_ddi_start_device` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/dxgk.rs:2118` | `dxgk_ddi_start_device` | own_bar_mmio | MmMapIoSpaceEx(bar1.physical_address + 0x0010_0000) | - | no |
-| `kernel-wddm/src/dxgk.rs:4946` | `hw_completion_poller` | own_bar_mmio | MmMapIoSpaceEx(pa) | - | no |
+| `kernel-wddm/src/dxgk.rs:1792` | `dxgk_ddi_start_device` | own_function_config | pci.sys reset interface on own PDO | - | no |
+| `kernel-wddm/src/dxgk.rs:2130` | `dxgk_ddi_start_device` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/dxgk.rs:2131` | `dxgk_ddi_start_device` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/dxgk.rs:2143` | `dxgk_ddi_start_device` | own_bar_mmio | MmMapIoSpaceEx(bar1.physical_address + 0x0010_0000) | - | no |
+| `kernel-wddm/src/dxgk.rs:5032` | `hw_completion_poller` | own_bar_mmio | MmMapIoSpaceEx(pa) | - | no |
 | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:820` | `present_display_only` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
 | `kernel-wddm/src/gsp_session.rs:131` | `write32` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session.rs:348` | `enqueue_scratch_cmdq` | own_bar_mmio | write32 via mapped BAR window | - | no |
@@ -38,26 +38,26 @@ Totals: 22 files scanned, 56 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/gsp_session.rs:1750` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session.rs:1766` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session.rs:1767` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:284` | `write32` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:291` | `falcon_start` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:293` | `falcon_start` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:301` | `core_resume` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:303` | `core_resume` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:329` | `core_resume` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:366` | `core_op` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:367` | `core_op` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:385` | `core_op` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:386` | `core_op` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:768` | `ampere_program_flush_page` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:769` | `ampere_program_flush_page` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:838` | `ampere_pump_ready` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:839` | `ampere_pump_ready` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:276` | `write32` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:283` | `falcon_start` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:285` | `falcon_start` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:293` | `core_resume` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:295` | `core_resume` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:321` | `core_resume` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:358` | `core_op` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:359` | `core_op` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:377` | `core_op` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:378` | `core_op` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:761` | `ampere_program_flush_page` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:762` | `ampere_program_flush_page` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:831` | `ampere_pump_ready` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:832` | `ampere_pump_ready` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:964` | `fb_peek` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session/ampere.rs:967` | `fb_peek` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:970` | `fb_peek` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:1034` | `ampere_icd` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:1392` | `ampere_pump_ready_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:1954` | `ampere_evo_kick` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:2967` | `ampere_rpc_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:1031` | `ampere_icd` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:1389` | `ampere_pump_ready_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:1955` | `ampere_evo_kick` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:2984` | `ampere_rpc_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/hw_exec.rs:110` | `flush_tlb_gb202` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/hw_exec.rs:1226` | `ring_sibling_slice` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/hw_exec.rs:1447` | `ensure_channel_live` | own_bar_mmio | MmMapIoSpaceEx(rpd2) | - | no |
@@ -71,10 +71,10 @@ Totals: 22 files scanned, 56 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/pci.rs:458` | `query_pci_location` | own_function_config | config/device-property read IoGetDeviceProperty | - | no |
 | `kernel-wddm/src/pci.rs:468` | `query_pci_location` | own_function_config | config/device-property read IoGetDeviceProperty | - | no |
 | `kernel-wddm/src/vblank_chain.rs:399` | `isr_claim_and_notify` | own_bar_mmio | write32 via mapped BAR window | DIRQL | no |
-| `kernel-wddm/src/vblank_chain.rs:746` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
 | `kernel-wddm/src/vblank_chain.rs:749` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
 | `kernel-wddm/src/vblank_chain.rs:752` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
-| `kernel-wddm/src/vblank_chain.rs:1018` | `stop_vblank` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:755` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:1021` | `stop_vblank` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
 
 ## Violations
 

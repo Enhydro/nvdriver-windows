@@ -52,7 +52,15 @@ pub const NV_MAX_HEADS: usize = 4;
 // source: ctrl/ctrl0073/ctrl0073specific.h:147
 pub const NV0073_CTRL_SPECIFIC_GET_EDID_MAX_EDID_BYTES: usize = 2048;
 
-pub const SYSTEM_GET_ACTIVE_SIZE: usize = 20;
+/// R620 open-gpu layout: 5 x u32 with `staleSorIndex`
+/// (`ctrl0073system.h:660-670`). Kept as the default for existing callers.
+pub const SYSTEM_GET_ACTIVE_SIZE_R620: usize = 20;
+/// R570 nouveau layout: 4 x u32, no `staleSorIndex`
+/// (`r570/nvrm/disp.h:213-219`). The KMD's GSP-RM is R570; the 16-byte
+/// variant is a probe candidate, not the default.
+pub const SYSTEM_GET_ACTIVE_SIZE_R570: usize = 16;
+/// Default (R620) layout used by the current codec; no default change.
+pub const SYSTEM_GET_ACTIVE_SIZE: usize = SYSTEM_GET_ACTIVE_SIZE_R620;
 pub const SYSTEM_GET_SUPPORTED_SIZE: usize = 12;
 /// `NV0073_CTRL_SYSTEM_GET_NUM_HEADS_PARAMS` (`ctrl0073system.h:137-141`):
 /// 12 B = subDeviceInstance + flags + numHeads.
@@ -175,6 +183,133 @@ pub fn decode_system_get_active_reply(buf: &[u8]) -> Option<SystemGetActiveReply
         display_id: u32_at(buf, 12)?,
         stale_sor_index: u32_at(buf, 16)?,
     })
+}
+
+/// `SYSTEM_GET_ACTIVE` wire layout. R570 is the KMD's GSP-RM generation;
+/// R620 adds the GOP-stale `staleSorIndex` output. This is a probe API:
+/// the default encoder/decoder above stay on R620.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GetActiveWireFormat {
+    R570,
+    R620,
+}
+
+impl GetActiveWireFormat {
+    pub const fn size(self) -> usize {
+        match self {
+            Self::R570 => SYSTEM_GET_ACTIVE_SIZE_R570,
+            Self::R620 => SYSTEM_GET_ACTIVE_SIZE_R620,
+        }
+    }
+
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::R570 => 0,
+            Self::R620 => 1,
+        }
+    }
+
+    pub const fn has_stale_sor(self) -> bool {
+        match self {
+            Self::R570 => false,
+            Self::R620 => true,
+        }
+    }
+}
+
+/// One `SYSTEM_GET_ACTIVE` probe result. `reply_len` is the caller's exact
+/// RPC reply slice length, so the first run can distinguish "16-byte request
+/// returned 0x1f" from "20-byte request returned 0x1f" without guessing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GetActiveProbeResult {
+    pub format: GetActiveWireFormat,
+    pub head: u32,
+    pub status: u32,
+    pub reply_len: u16,
+    pub display_id: u32,
+    pub stale_sor_index: u32,
+    pub decoded: bool,
+}
+
+impl GetActiveProbeResult {
+    /// Evidence words for a change-only klog record (four u64 fields):
+    /// `a = format<<56 | head<<48 | reply_len<<32 | status`,
+    /// `b = display_id`, `c = stale_sor_index`,
+    /// `d = decoded | expected_size<<8`.
+    pub const fn klog_words(&self) -> [u64; 4] {
+        let a = ((self.format.code() as u64) << 56)
+            | (((self.head & 0xff) as u64) << 48)
+            | ((self.reply_len as u64) << 32)
+            | (self.status as u64);
+        let d = (self.decoded as u64) | ((self.format.size() as u64) << 8);
+        [a, self.display_id as u64, self.stale_sor_index as u64, d]
+    }
+}
+
+/// Encode the request in the selected wire layout. R570 is 16 bytes, R620 is
+/// 20 bytes; both zero the output-only fields. A short buffer fails closed.
+pub fn encode_system_get_active_variant(
+    req: &SystemGetActiveReq,
+    format: GetActiveWireFormat,
+    out: &mut [u8],
+) -> Option<usize> {
+    let size = format.size();
+    if out.len() < size {
+        return None;
+    }
+    if !write_u32_le(out, 0, req.subdevice) {
+        return None;
+    }
+    if !write_u32_le(out, 4, req.head) {
+        return None;
+    }
+    if !write_u32_le(out, 8, req.flags) {
+        return None;
+    }
+    if !write_u32_le(out, 12, 0) {
+        return None;
+    }
+    if format.has_stale_sor() && !write_u32_le(out, 16, 0) {
+        return None;
+    }
+    Some(size)
+}
+
+/// Decode one probe reply and record the layout, status, reply length and
+/// decoded fields. A short reply is not guessed: `decoded=false`, the status
+/// is preserved, and `display_id`/`stale_sor_index` stay zero.
+pub fn decode_system_get_active_probe(
+    format: GetActiveWireFormat,
+    head: u32,
+    status: u32,
+    reply: &[u8],
+) -> GetActiveProbeResult {
+    let required = format.size();
+    let decoded = reply.len() >= required;
+    let display_id = if decoded {
+        u32_at(reply, 12).unwrap_or(0)
+    } else {
+        0
+    };
+    let stale_sor_index = if decoded && format.has_stale_sor() {
+        u32_at(reply, 16).unwrap_or(0)
+    } else {
+        0
+    };
+    let reply_len = if reply.len() > u16::MAX as usize {
+        u16::MAX
+    } else {
+        reply.len() as u16
+    };
+    GetActiveProbeResult {
+        format,
+        head,
+        status,
+        reply_len,
+        display_id,
+        stale_sor_index,
+        decoded,
+    }
 }
 
 /// `ctrl0073system.h:405-416`. `METHOD` bits 1:0 = CACHED (1), `DDC` bit 4 = DISABLE,
@@ -828,6 +963,81 @@ mod tests {
     }
 
     #[test]
+    fn system_get_active_variant_layouts() {
+        assert_eq!(SYSTEM_GET_ACTIVE_SIZE_R570, 16);
+        assert_eq!(SYSTEM_GET_ACTIVE_SIZE_R620, 20);
+        assert_eq!(SYSTEM_GET_ACTIVE_SIZE, 20);
+        assert_eq!(GetActiveWireFormat::R570.size(), 16);
+        assert_eq!(GetActiveWireFormat::R620.size(), 20);
+        assert!(!GetActiveWireFormat::R570.has_stale_sor());
+        assert!(GetActiveWireFormat::R620.has_stale_sor());
+
+        let req = SystemGetActiveReq {
+            subdevice: 0,
+            head: 3,
+            flags: 0,
+        };
+        let mut b16 = [0u8; 16];
+        assert_eq!(
+            encode_system_get_active_variant(&req, GetActiveWireFormat::R570, &mut b16),
+            Some(16)
+        );
+        assert_eq!(u32_at(&b16, 4), Some(3));
+        let mut short = [0u8; 15];
+        assert_eq!(
+            encode_system_get_active_variant(&req, GetActiveWireFormat::R570, &mut short),
+            None
+        );
+
+        let mut b20 = [0u8; 20];
+        assert_eq!(
+            encode_system_get_active_variant(&req, GetActiveWireFormat::R620, &mut b20),
+            Some(20)
+        );
+        assert_eq!(u32_at(&b20, 16), Some(0));
+    }
+
+    #[test]
+    fn system_get_active_probe_records_size_and_status() {
+        // R570 16-byte reply: displayId at 12, no stale field.
+        let mut reply16 = [0u8; 16];
+        write_u32_le(&mut reply16, 12, 0x800);
+        let p16 = decode_system_get_active_probe(GetActiveWireFormat::R570, 2, 0, &reply16);
+        assert_eq!(p16.reply_len, 16);
+        assert!(p16.decoded);
+        assert_eq!(p16.display_id, 0x800);
+        assert_eq!(p16.stale_sor_index, 0);
+        let w = p16.klog_words();
+        assert_eq!(w[0] >> 56, 0); // R570
+        assert_eq!((w[0] >> 48) & 0xff, 2); // head
+        assert_eq!((w[0] >> 32) & 0xffff, 16); // reply length
+        assert_eq!(w[0] & 0xffff_ffff, 0); // status
+        assert_eq!(w[1], 0x800);
+        assert_eq!(w[3] & 0xff, 1); // decoded
+        assert_eq!((w[3] >> 8) & 0xff, 16); // expected size
+
+        // R620 20-byte reply: stale SOR at 16.
+        let mut reply20 = [0u8; 20];
+        write_u32_le(&mut reply20, 12, 0x800);
+        write_u32_le(&mut reply20, 16, 3);
+        let p20 = decode_system_get_active_probe(GetActiveWireFormat::R620, 0, 0x1f, &reply20);
+        assert_eq!(p20.reply_len, 20);
+        assert!(p20.decoded);
+        assert_eq!(p20.status, 0x1f);
+        assert_eq!(p20.stale_sor_index, 3);
+        assert_eq!(p20.klog_words()[0] >> 56, 1); // R620
+
+        // A short reply records the status and the short length, no guess.
+        let p_short =
+            decode_system_get_active_probe(GetActiveWireFormat::R570, 1, 0x1f, &reply16[..15]);
+        assert!(!p_short.decoded);
+        assert_eq!(p_short.reply_len, 15);
+        assert_eq!(p_short.status, 0x1f);
+        assert_eq!(p_short.display_id, 0);
+        assert_eq!(p_short.stale_sor_index, 0);
+    }
+
+    #[test]
     fn supported_and_connect_state_round_trip() {
         let mut buf = [0u8; SYSTEM_GET_SUPPORTED_SIZE];
         assert_eq!(encode_system_get_supported(0, &mut buf), Some(12));
@@ -1046,6 +1256,8 @@ mod tests {
     #[test]
     fn all_sizes_match_header_layouts() {
         assert_eq!(SYSTEM_GET_ACTIVE_SIZE, 20);
+        assert_eq!(SYSTEM_GET_ACTIVE_SIZE_R620, 20);
+        assert_eq!(SYSTEM_GET_ACTIVE_SIZE_R570, 16);
         assert_eq!(SPECIFIC_CONNECTOR_DATA_SIZE, 72);
         assert_eq!(DP_GET_LINK_CONFIG_SIZE, 24);
         assert_eq!(SPECIFIC_OR_GET_INFO_SIZE, 56);

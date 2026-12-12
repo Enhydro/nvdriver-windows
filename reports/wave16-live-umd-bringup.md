@@ -1,9 +1,11 @@
 # Wave 16 — Live RTX 5090 UMD Bring-Up (`nvidia-smi`, Live CUDA 13.5 Discovery, WDDM 2.4 & Vulkan ICD Init)
 
+**Evidence-tag note (G-ACC-2):** this run used a KVM/QEMU VM with the RTX 5090 passed through. Per `AGENTS.md`, that is `[VM]` (VFIO VM), not `[H]` (bare metal); the former `[H]` tags in this report were corrected. See [docs/GATE_ACCEPTANCE_AUDIT.md](../docs/GATE_ACCEPTANCE_AUDIT.md) O1.
+
 - **Date:** 2026-12-05
 - **Driver:** `nvdriver_wddm.sys` (`DriverVer = 12/05/2026,0.5.1.5`, installed as `oem21.inf`, 100% pure `#![no_std]` Rust, zero C/C++ driver code)
 - **Canonical Artifact:** `target/wddm/nvdriver_wddm.sys` (`111,616` bytes, SHA-256 `d9e2db2a7d27b1ee42920eba7c2b314ee8dd9ec779a1929c836986c459b9d373`)
-- **Target Hardware (`[H]`):** VFIO-attached NVIDIA GeForce RTX 5090 (`GB202`, `PCI\VEN_10DE&DEV_2B85&SUBSYS_176119DA&REV_A1\4&253C4BB5&0&0015`, PCI Bus `6`, Windows 11 Build `26300` KVM/QEMU VM with `Red Hat VirtIO GPU DOD controller` active as fallback display; stock `621.01` intact on `oem68.inf`)
+- **Target Hardware (`[VM]`):** VFIO-attached NVIDIA GeForce RTX 5090 (`GB202`, `PCI\VEN_10DE&DEV_2B85&SUBSYS_176119DA&REV_A1\4&253C4BB5&0&0015`, PCI Bus `6`, Windows 11 Build `26300` KVM/QEMU VM with `Red Hat VirtIO GPU DOD controller` active as fallback display; stock `621.01` intact on `oem68.inf`)
 - **Safety Record:** **ZERO BSODs, ZERO VM reboots** across all Wave 16 iterations.
 
 ---
@@ -13,7 +15,7 @@
 - `[A]` Static clean-room reverse-engineering / WDK specification audit
 - `[O]` Live runtime observation against stock NVIDIA `621.01` driver
 - `[V]` Offline automated validation (`cargo fmt`, `cargo clippy -D warnings`, `cargo test`, PE32+ kernel hygiene gate)
-- `[H]` Live execution on VFIO-attached NVIDIA GeForce RTX 5090 silicon running `nvdriver_wddm.sys`
+- `[VM]` Live execution on VFIO-attached NVIDIA GeForce RTX 5090 silicon running `nvdriver_wddm.sys`
 
 ---
 
@@ -21,10 +23,10 @@
 
 Wave 16 brings up stock NVIDIA user-mode components directly on our pure-Rust WDDM miniport (`nvdriver_wddm.sys`) over live RTX 5090 GSP-RM (`620.67.01`):
 
-1. **Live `nvidia-smi` & `nvml.dll` over `\\.\NvAdminDevice` + WDDM 2.4 (`[H]`):**
+1. **Live `nvidia-smi` & `nvml.dll` over `\\.\NvAdminDevice` + WDDM 2.4 (`[VM]`):**
    - `nvidia-smi` exits `0` with **zero `ERR!` cells**: reports live **`NVIDIA GeForce RTX 5090`**, **`WDDM`**, **`28–29 C`** live GPU silicon temperature (`28.30–29.40 C` in `nvidia-smi -q`), **`P0`**, **`41–43W / 575W`** (`Average 3.26 W`, `Instantaneous 6.28 W`), **`0MiB / 32607MiB`** VRAM, **`CUDA UMD Version: 13.5`**, **`GPU UUID: GPU-a169f577-172e-bbb9-ce7b-db1b7929cfa2`**, **`GPU Part Number: 2B85-300-A1`**, **`GSP Firmware Version: 620.67.01`**, and live **`GPU Current T.Limit Temp: 61–62 C`**.
    - Up-leveled `nvdriver_wddm.sys` to **WDDM 2.4** (`DXGKDDI_INTERFACE_VERSION_WDDM2_4 = 0x9006`, `DXGK_DRIVERCAPS.WDDMVersion = 0x2400`, **64** compile-time `offset_of!`-proven WDDM DDI slots) and wired `DXGKQAITYPE_ADAPTERPERFDATA (25)` (`0x35`-byte `#pragma pack(1)` struct) directly to live RTX 5090 GSP-RM thermal telemetry (`NV2080_CTRL_CMD_THERM_POLICY_GET_STATUS` `0x2080_852b`).
-2. **Live CUDA 13.5 (`nvcuda.dll` -> `nvcuda64.dll` -> `nvdxgdmal64.dll`) Bring-Up (`[H]`):**
+2. **Live CUDA 13.5 (`nvcuda.dll` -> `nvcuda64.dll` -> `nvdxgdmal64.dll`) Bring-Up (`[VM]`):**
    - Stock NVIDIA CUDA driver DLL (`621.01`, CUDA 13.5) initializes and enumerates our RTX 5090 cleanly over `D3DKMTQueryAdapterInfo(UMDRIVERPRIVATE)` + `D3DKMTEscape` + live GSP-RM:
      - `cuInit(0) == 0` (`CUDA_SUCCESS`)
      - `cuDriverGetVersion == 13050` (CUDA 13.5)
@@ -32,7 +34,7 @@ Wave 16 brings up stock NVIDIA user-mode components directly on our pure-Rust WD
      - `cuDeviceGetName == "NVIDIA GeForce RTX 5090"`
      - `cuDeviceTotalMem_v2 == 32607 MiB`
      - Compute Capability `12.0` (`sm_120`), **`170` SMs** (queried live from RTX 5090 GSP-RM via 10,332-byte `NV2080_CTRL_CMD_GR_GET_GLOBAL_SM_ORDER` `0x2080_121b` over `D3DKMTEscape`), `PCI_BUS = 6`, `UUID = a169f577172ebbb9ce7bdb1b7929cfa2`, `MAX_THREADS_PER_BLOCK = 1024`, `WARP_SIZE = 32`, `MAX_THREADS_PER_MP = 1536`, `VMM = 1`.
-3. **Live Vulkan ICD (`nvoglv64.dll`) Initialization Progress (`[H]`):**
+3. **Live Vulkan ICD (`nvoglv64.dll`) Initialization Progress (`[VM]`):**
    - `vulkan-1.dll` discovers `nv-vk64.json` and loads `nvoglv64.dll`; `nvoglv64.dll` completes `UMDRIVERPRIVATE (0xCDF8)`, `KMD_QUERY_REGISTRY (0x0100_0003)`, `COMMON_DRS_QUERY (0x0200_000c)`, `KMD_QUERY_CAPS_69 (0x0100_0069)`, `CreateProcess`, `CreateDevice`, `KMD_GET_DEVICE_CONTEXT_HANDLE (0x0100_0057)`, and loads `nvgpucomp64.dll` cleanly with zero unhandled escapes during ICD init.
 
 ---
@@ -67,7 +69,7 @@ Wave 16 brings up stock NVIDIA user-mode components directly on our pure-Rust WD
 
 ---
 
-## 4. Live Verification Results (`[H]` on `v0.5.1.5`, `oem21.inf`)
+## 4. Live Verification Results (`[VM]` on `v0.5.1.5`, `oem21.inf`)
 
 ### 4.1 `nvidia-smi` (`rc = 0`, zero `ERR!` cells)
 ```text
@@ -84,7 +86,7 @@ Wave 16 brings up stock NVIDIA user-mode components directly on our pure-Rust WD
 +-----------------------------------------+------------------------+----------------------+
 ```
 
-Selected live `nvidia-smi -q` fields (`[H]`):
+Selected live `nvidia-smi -q` fields (`[VM]`):
 - `Product Name`: `NVIDIA GeForce RTX 5090`
 - `GPU UUID`: `GPU-a169f577-172e-bbb9-ce7b-db1b7929cfa2`
 - `GPU Part Number`: `2B85-300-A1`
@@ -116,7 +118,7 @@ cuCtxCreate_v2=101
 
 ## 6. Known Boundaries & Wave 17 Targets
 
-Observed honestly on live `v0.5.1.5` (`[H]`):
+Observed honestly on live `v0.5.1.5` (`[VM]`):
 - **CUDA context creation & kernel launch:** `cuCtxCreate_v2` currently returns `101` (`CUDA_ERROR_INVALID_DEVICE`) cleanly without crashing; Wave 17 will populate the remaining `UMDRIVERPRIVATE` engine/channel metadata (`+0x77ff`), per-client GSP shadow handles (`GSP_RM_ALLOC` / `FREE`), and live VidMm paging/GPFIFO command submission.
 - **Vulkan physical device enumeration:** `nvoglv64.dll` completes ICD initialization and loads `nvgpucomp64.dll`, but `vk_icdEnumerateAdapterPhysicalDevices` currently reports `0` physical devices (`0xa80(%rcx) == 0`); Wave 17 will populate the OpenGL/Vulkan adapter capability block in `UMDRIVERPRIVATE` and `CreateDevice`/`CreateContext` private data.
 - **Minor `nvidia-smi` polish:** `Bus-Id` in `nvidia-smi` displays `00000000:00:00.0` (while CUDA reports `PCI_BUS = 6`), and `KMD Version` displays `000.0` because `nvml.dll` parses the last 5 digits of `DriverVersion` (`0.5.1.5` vs NVIDIA's `32.0.16.2101`).

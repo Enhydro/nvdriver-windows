@@ -13,17 +13,20 @@ Reference NVIDIA Windows packages audited via REA:
 - **Artificial NVIDIA restrictions unlocked**: GeForce concurrent NVENC session cap (`0x0100_0128` -> `1`), P2P / NVLink read/write/atomics (`0x0000_0293` -> `0x7`), Resizable BAR, VFIO passthrough, Ada Tensor / FP64 / product-tier gates.
 
 ## 2. Subsystem Parity Matrix
+
+Evidence: `[A]` = static REA against the audited packages, `[V]` = offline unit/layout tests, `[VM]` = live run of `nvdriver_wddm.sys` on the RTX 5090 inside the VFIO VM. "Live Verified" below is always `[VM]`; no bare-metal `[H]` run is claimed.
+
 | Subsystem | 582.78 (R580 Desk) | 582.99 (R580 DC) | 621.14 (R620 DC) | 621.47 (R620 Desk) | Linux `nvdriver` | Status |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| WDDM 3.3 `DRIVER_INITIALIZATION_DATA` (89 named DDIs incl. HAGS `CreateHwContext`/`CreateHwQueue`/`SubmitCommandToHwQueue`/`SignalMonitoredFence`) | Yes | Yes | Yes | Yes | N/A | **Implemented + Verified** |
-| `DxgkDdiQueryAdapterInfo` (`UMDRIVERPRIVATE` `0x040D`/`0xCB70`/`0xCDF8`, `AdapterLuid` `+0xCCAC`, NVML clocks `+0xA8/+0xAC/+0xB0`, Segments, GpuMmu, Perf, Caps) | Yes | Yes | Yes | Yes | N/A | **Implemented + Live Verified** |
-| `D3DKMTEscape` (`0x0100_xxxx` KMD incl. `0x0100_000F`/`0128`/`0119`/`013F`, `0x0500_0024` out-of-line & `0x0500_002B` inline RM, `0x0600_xxxx`, `0x0700_xxxx`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified** |
-| `\\.\NvAdminDevice` IOCTL dispatch (IRQL-safe `state_lock -> gsp_lock`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified** |
-| CUDA 13.5 / cuDNN 9 / `llama.cpp` / ORT CUDA (`sm_120`, FlashAttention, CUDA Graphs, `cuDeviceGetLuid`) | Yes | Yes | Yes | Yes | Parity | **Live Verified (`57.58 tok/s`, `2.996 ms`)** |
-| D3D12 / DirectML / Inbox WinML / D3D11 / DXGI + `CTXSW_ZCULL_BIND` (`0x2080_1207`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified (`31.65 ms` DML)** |
-| Vulkan 1.4 & OpenGL 4.6 + `NV_MEMORY_MAPPER` (`0x00fe_0101`/`0102`, PR #838) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified** |
-| NVDEC (`nvcuvid.dll` H.264/HEVC/AV1) & Unlocked NVENC (`nvEncodeAPI64.dll` 10/10 concurrent) | Yes | Yes | Yes | Yes | Parity | **Live Verified (3/3 NVDEC, 10/10 NVENC)** |
-| `nvidia-smi` / NVML (`KMD Version`, `Bus-Id` `0x0000_021B`, Clocks, Temp, Power, VRAM, `0 ERR!`) | Yes | Yes | Yes | Yes | Parity | **Live Verified (`621.70`, `00000000:06:00.0`, `0 ERR!`)** |
-| Datacenter / Tesla (`0x0000_0293` P2P Matrix, `0x2080_3003..3006` NVLink, `0x2080_3402..3403` ECC, `0x2080_3701..3703` MIG, `0x0000_027C` Persistence, `0x0080_028A` TCC) | N/A | Yes | Yes | N/A | Parity | **Implemented + Unit Tested** |
-| Display / VidPn / MPO3 / VRR / HDR / DP-AUX / HDCP / EDID 1.2 (`PR #828`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Unit Tested** |
-| Multi-Gen GPU Support (`GM107`, `GP100`/`GP104`, `GV100`, `TU10x`, `GA100`/`GA102`, `AD10x`, `GH100`, `GB100`, `GB20x`, `Rubin` + PRs `#654`, `#772`, `#776`, `#791`, `#795`, `#796`, `#797`, `#809`, `#820`, `#824`, `#828`, `#838`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Unit Tested (Live on GB202)** |
+| WDDM 3.3 `DRIVER_INITIALIZATION_DATA` (89 named DDIs incl. HAGS `CreateHwContext`/`CreateHwQueue`/`SubmitCommandToHwQueue`/`SignalMonitoredFence`) | Yes | Yes | Yes | Yes | N/A | **Implemented + Verified** `[A]` |
+| `DxgkDdiQueryAdapterInfo` (`UMDRIVERPRIVATE` `0x040D`/`0xCB70`/`0xCDF8`, `AdapterLuid` `+0xCCAC`, NVML clocks `+0xA8/+0xAC/+0xB0`, Segments, GpuMmu, Perf, Caps) | Yes | Yes | Yes | Yes | N/A | **Implemented + Live Verified** `[A][VM]` |
+| `D3DKMTEscape` (`0x0100_xxxx` KMD incl. `0x0100_000F`/`0128`/`0119`/`013F`, `0x0500_0024` out-of-line & `0x0500_002B` inline RM, `0x0600_xxxx`, `0x0700_xxxx`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified** `[A][VM]` |
+| `\\.\NvAdminDevice` IOCTL dispatch (IRQL-safe `state_lock -> gsp_lock`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified** `[A][VM]` |
+| CUDA 13.5 / cuDNN 9 / `llama.cpp` / ORT CUDA (`sm_120`, FlashAttention, CUDA Graphs, `cuDeviceGetLuid`) | Yes | Yes | Yes | Yes | Parity | **Live Verified (`57.58 tok/s`, `2.996 ms`)** `[VM]` |
+| D3D12 / DirectML / Inbox WinML / D3D11 / DXGI + `CTXSW_ZCULL_BIND` (`0x2080_1207`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified (`31.65 ms` DML)** `[A][VM]` |
+| Vulkan 1.4 & OpenGL 4.6 + `NV_MEMORY_MAPPER` (`0x00fe_0101`/`0102`, PR #838) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified** `[A][VM]` |
+| NVDEC (`nvcuvid.dll` H.264/HEVC/AV1) & Unlocked NVENC (`nvEncodeAPI64.dll` 10/10 concurrent) | Yes | Yes | Yes | Yes | Parity | **Live Verified (3/3 NVDEC, 10/10 NVENC)** `[VM]` |
+| `nvidia-smi` / NVML (`KMD Version`, `Bus-Id` `0x0000_021B`, Clocks, Temp, Power, VRAM, `0 ERR!`) | Yes | Yes | Yes | Yes | Parity | **Live Verified (`621.70`, `00000000:06:00.0`, `0 ERR!`)** `[VM]` |
+| Datacenter / Tesla (`0x0000_0293` P2P Matrix, `0x2080_3003..3006` NVLink, `0x2080_3402..3403` ECC, `0x2080_3701..3703` MIG, `0x0000_027C` Persistence, `0x0080_028A` TCC) | N/A | Yes | Yes | N/A | Parity | **Implemented + Unit Tested** `[V]` |
+| Display / VidPn / MPO3 / VRR / HDR / DP-AUX / HDCP / EDID 1.2 (`PR #828`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Unit Tested** `[V]` |
+| Multi-Gen GPU Support (`GM107`, `GP100`/`GP104`, `GV100`, `TU10x`, `GA100`/`GA102`, `AD10x`, `GH100`, `GB100`, `GB20x`, `Rubin` + PRs `#654`, `#772`, `#776`, `#791`, `#795`, `#796`, `#797`, `#809`, `#820`, `#824`, `#828`, `#838`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Unit Tested (Live on GB202)** `[V][VM]` |

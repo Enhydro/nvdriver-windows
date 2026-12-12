@@ -30,6 +30,7 @@ use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
 
 /// Static sources scanned by the source-level checks (offline, read-only).
 const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/ampere.rs");
+const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
 
 /// `NVC67D_DMA_METHOD_COUNT 27:18` / `NVC67D_DMA_METHOD_OFFSET 13:2`
 /// (clc67d.h:64-65): byte offset of an incrementing method header.
@@ -351,7 +352,10 @@ fn d9_hw_gate_denies_before_selector_mutations() {
     assert!(denied_return < gated_calls);
     assert!(AMPERE_RS.contains("opt_in_present: false"));
     assert!(AMPERE_RS.contains("evaluate_gate(&GateInputs"));
-    assert!(AMPERE_RS.contains("evaluate_gate5(&Gate5Inputs"));
+    // K5: single-predicate delegation — the G5 permit now decides via
+    // PresentGate::consult_gate6 (owned state), not a second kernel-side
+    // evaluate_gate5 construction.
+    assert!(AMPERE_RS.contains("consult_gate6("));
 }
 
 /// X6. Gate 4 remains the legacy selector; future G5 uses its own exact-token
@@ -365,7 +369,10 @@ fn x6_gate5_selector_is_a_distinct_deny_only_namespace() {
     assert!(AMPERE_RS.contains("Gate5Selector::RmOnly"));
     assert!(AMPERE_RS.contains("Gate5Selector::FullModeset"));
     assert!(AMPERE_RS.contains("struct G5MutationPermit"));
-    assert!(AMPERE_RS.contains("fn gate5_deny_dispatch()"));
+    // T-a step 3b changed the signature to take the PresentGate permit;
+    // match the prefix, not the old no-arg form (the deny-only body is
+    // still checked by the audit).
+    assert!(AMPERE_RS.contains("fn gate5_deny_dispatch("));
     assert!(!AMPERE_RS.contains("ampere_gate5_dispatch"));
 }
 
@@ -400,8 +407,69 @@ fn z1_gate5_permit_uses_independent_stage_progress() {
         }),
         GateDecision::Allow
     );
-    assert!(AMPERE_RS.contains("evaluate_gate5(&Gate5Inputs"));
+    // K5: kernel permit delegates to the single gate-6 predicate.
+    assert!(AMPERE_RS.contains("consult_gate6("));
     assert!(!AMPERE_RS.contains("decision: hw_gate_decision(requested_gate)"));
+}
+
+/// K5 follow-up: the kernel G5 permit delegates to the single gate-6
+/// predicate with an exact stage mapping, and that predicate denies by
+/// default (no opt-in / wrong authorized stage / stale epoch).
+#[test]
+fn k5_gate6_mapping_and_deny_default_pinned() {
+    use nv_win_core::hw_gate::{evaluate_gate6, Gate6Inputs, Gate6Stage};
+
+    assert_eq!(Gate6Stage::StaticScanout.code(), 1);
+    assert_eq!(Gate6Stage::FlipChain.code(), 2);
+    assert_eq!(Gate6Stage::CursorGammaModeset.code(), 3);
+    assert_eq!(Gate6Stage::Lifecycle.code(), 4);
+    // Kernel mapping pins (K5, G5-7 mutation-verified): exact arm text —
+    // swapping the two arms must fail this test.
+    assert!(AMPERE_RS.contains("Gate5Selector::RmOnly => Gate6Stage::StaticScanout"));
+    assert!(AMPERE_RS.contains("Gate5Selector::FullModeset => Gate6Stage::FlipChain"));
+    // Deny-default construction pin: consult_gate6's own body must keep
+    // opt_in_present: false (flipping it to true must fail here).
+    let start = PRESENT_GATE_RS.find("pub fn consult_gate6").unwrap();
+    let rest = &PRESENT_GATE_RS[start..];
+    let end = rest.find("\n    pub fn").unwrap_or(rest.len());
+    let consult_body = &rest[..end];
+    assert!(consult_body.contains("evaluate_gate6(&Gate6Inputs"));
+    assert!(consult_body.contains("opt_in_present: false"));
+    assert!(!consult_body.contains("opt_in_present: true"));
+
+    let base = Gate6Inputs {
+        opt_in_present: false,
+        lock_clear: true,
+        previous_boot_abrupt: false,
+        crash_acknowledged: false,
+        authorized_stage: Gate6Stage::StaticScanout.code(),
+        permit_epoch: 0,
+        current_epoch: 0,
+        requested_stage: Gate6Stage::StaticScanout,
+    };
+    assert_eq!(
+        evaluate_gate6(&base),
+        GateDecision::Deny(DenyReason::NoOptIn)
+    );
+    let wrong_stage = Gate6Inputs {
+        opt_in_present: true,
+        authorized_stage: Gate6Stage::FlipChain.code(),
+        ..base
+    };
+    assert_eq!(
+        evaluate_gate6(&wrong_stage),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+    let stale_epoch = Gate6Inputs {
+        opt_in_present: true,
+        permit_epoch: 0,
+        current_epoch: 1,
+        ..base
+    };
+    assert_eq!(
+        evaluate_gate6(&stale_epoch),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
 }
 
 /// D3. The gate-4a slot is deny-by-default, yet `run_gate_ladder` only records

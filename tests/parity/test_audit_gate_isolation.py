@@ -323,3 +323,99 @@ class RealRepoTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Gate1StructuralTests(unittest.TestCase):
+    """K4: structural gate-1 proof over a copy of the real gate file."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for rel in (
+            "kernel-wddm/src/gsp_session/ampere.rs",
+            "src/nvidia/src/gpu/display/evo_gate_model.rs",
+        ):
+            write(self.root, rel, (ROOT / rel).read_text(encoding="utf-8"))
+        write(
+            self.root,
+            "tools/gate_isolation_baseline.json",
+            '{"gaps": [], "version": 1}\n',
+        )
+        self.baseline = self.root / "tools" / "gate_isolation_baseline.json"
+
+    def audit(self):
+        return audit_gate_isolation(self.root, self.baseline)
+
+    def source(self) -> Path:
+        return self.root / "kernel-wddm/src/gsp_session/ampere.rs"
+
+    def test_probe_out_of_experimental_passes_and_allowlists_root(self) -> None:
+        report = self.audit()
+        self.assertTrue(report["ok"], report["violations"])
+        proof = report["gate1_proof"]
+        self.assertTrue(proof["present"])
+        self.assertTrue(proof["ok"], proof["violations"])
+        classes = {(a["fn"], a["class"]) for a in proof["allocations"]}
+        self.assertIn(("ampere_evo_root", "0xc670"), classes)
+        self.assertTrue(proof["allocations"][0]["justification"])
+        self.assertTrue(all(a["allowed"] for a in proof["allocations"]))
+        self.assertEqual(report["new_violations"], [])
+        self.assertEqual(report["baseline_stale_keys"], [])
+
+    def test_probe_in_experimental_still_passes_readonly_proof(self) -> None:
+        text = self.source().read_text(encoding="utf-8")
+        text = text.replace(
+            "            EvoGateAction::AllocateChannels\n",
+            "            EvoGateAction::Probe\n"
+            "                | EvoGateAction::AllocateChannels\n",
+            1,
+        )
+        self.source().write_text(text, encoding="utf-8")
+        report = self.audit()
+        self.assertTrue(report["ok"], report["violations"])
+        self.assertTrue(report["gate1_proof"]["ok"])
+
+    def test_readded_old_dispatch_fails(self) -> None:
+        text = self.source().read_text(encoding="utf-8")
+        text += "\nfn ampere_gate5_dispatch() {}\n"
+        self.source().write_text(text, encoding="utf-8")
+        report = self.audit()
+        self.assertFalse(report["ok"])
+        kinds = [v["kind"] for v in report["violations"]]
+        self.assertIn("g5_selector_alias_or_enabled", kinds)
+
+    def test_new_mutating_control_below_gate2_fails(self) -> None:
+        text = self.source().read_text(encoding="utf-8")
+        old = (
+            "    fn ampere_log_output(&mut self, bar0: &mut MappedBar0, "
+            "client: u32, disp: u32, bit: u32) {\n"
+        )
+        self.assertIn(old, text)
+        text = text.replace(
+            old,
+            old + "        let _bad = 0x731152u32;\n",
+            1,
+        )
+        self.source().write_text(text, encoding="utf-8")
+        report = self.audit()
+        self.assertFalse(report["ok"])
+        kinds = [v["kind"] for v in report["violations"]]
+        self.assertIn("gate1_mutating_control", kinds)
+
+    def test_new_allocation_below_gate2_fails(self) -> None:
+        text = self.source().read_text(encoding="utf-8")
+        old = "        const ROOT: u32 = 0xc670_0000;\n"
+        self.assertIn(old, text)
+        text = text.replace(
+            old,
+            old
+            + "        let _bad = self.ampere_rm_alloc_r570("
+            "bar0, [client, device, ROOT, 0x1234], &[]);\n",
+            1,
+        )
+        self.source().write_text(text, encoding="utf-8")
+        report = self.audit()
+        self.assertFalse(report["ok"])
+        kinds = [v["kind"] for v in report["violations"]]
+        self.assertIn("gate1_allocation_not_allowlisted", kinds)

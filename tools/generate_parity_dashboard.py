@@ -185,12 +185,13 @@ def collect_section_payloads(root: Optional[Path] = None) -> List[Dict[str, obje
         return make_section(
             "WDDM DDI & Display Coverage", bool(ok),
             f"display slots wired={slots.get('wired')}/{slots.get('total')} "
-            f"null={slots.get('null')}",
+            f"null={slots.get('null')} (slot wiring only; scanout [VM] pending)",
             details=[
                 f"DDI handlers total={wddm.get('ddi', {}).get('total')} by_classification={by_class}",
                 f"DxgkCbNotifyInterrupt call sites: {callbacks.get('notify_interrupt_call_count')}",
                 f"DxgkCbNotifyDpc call sites: {callbacks.get('notify_dpc_call_count')}",
                 f"VSync timer-fallback sites: {callbacks.get('vsync_timer_fallback_count')}",
+                "Slot wiring is a code-coverage metric; scanout/presentation remains [VM] pending (GATE_ACCEPTANCE_AUDIT.md O11)",
             ],
             data={
                 "ddi_total": wddm.get("ddi", {}).get("total"),
@@ -445,7 +446,9 @@ def render_markdown(report: Dict[str, object]) -> str:
         lines.append("")
         lines.append(f"## {section['name']}")
         lines.append("")
-        lines.append(f"Status: **{section['status']}** — {section['summary']}")
+        lines.append(
+            f"Status: **{section['status']}** `[V]` — {section['summary']}"
+        )
         for detail in section.get("details", []):
             lines.append(f"- {detail}")
     lines.append("")

@@ -1330,9 +1330,9 @@ def _clean_room_sources_check_entry(report: Dict[str, object], exit_code: Option
     """Scorecard entry for a parsed clean-room source audit report.
 
     Pass condition (check #23): valid JSON with ``ok`` (zero
-    violations, allowlisted dump paths confined to the pinned
-    firmware-test files, zero orphan modules) and a non-trivial
-    number of files actually scanned.
+    violations, every dump-path hit backed by a current shrink-only
+    baseline entry with no stale entries, zero orphan modules) and a
+    non-trivial number of files actually scanned.
     """
     totals = report.get("totals", {}) if isinstance(report, dict) else {}
     if not isinstance(totals, dict):

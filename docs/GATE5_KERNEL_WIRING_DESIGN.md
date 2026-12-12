@@ -13,8 +13,10 @@ Related specifications: [G5 readiness review](GATE5_READINESS_REVIEW.md),
 [RM sequence](GATE5_RM_SEQUENCE.md), [EVO channel allocation](EVO_CHANNEL_MODEL.md),
 [EVO method stream](EVO_METHOD_STREAM.md),
 [scanout session and surface](SCANOUT_KERNEL_WIRING_SPEC.md),
-[hardware-vblank path](VBLANK_KERNEL_WIRING_SPEC.md), and
-[rollback journal](GATE5_ROLLBACK.md).
+[hardware-vblank path](VBLANK_KERNEL_WIRING_SPEC.md),
+[rollback journal](GATE5_ROLLBACK.md), the focused
+[Gate-5a RM-only dispatcher/permit design](GATE5A_DISPATCHER_DESIGN.md), and
+[GET_ACTIVE 0x1f analysis](GET_ACTIVE_0X1F_ANALYSIS.md).
 
 ## Safety boundary and selector
 

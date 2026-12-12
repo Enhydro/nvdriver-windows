@@ -164,8 +164,19 @@ class FixtureTests(unittest.TestCase):
 
 
 class RealRepoTests(unittest.TestCase):
+    # The real-repo scan is the expensive part of this module; both tests
+    # assert read-only properties of the same deterministic report, so it is
+    # computed once per process instead of once per test.
+    _report = None
+
+    @classmethod
+    def real_report(cls):
+        if cls._report is None:
+            cls._report = audit_test_coverage(ROOT)
+        return cls._report
+
     def test_internal_consistency(self) -> None:
-        report = audit_test_coverage(ROOT)
+        report = self.real_report()
         rows = report["modules"]
         totals = report["totals"]
         self.assertEqual(totals["modules"], len(rows))
@@ -190,7 +201,7 @@ class RealRepoTests(unittest.TestCase):
         baseline_path = ROOT / "tools/test_coverage_baseline.json"
         if not baseline_path.exists():
             self.skipTest("baseline not yet generated")
-        report = audit_test_coverage(ROOT)
+        report = self.real_report()
         known = load_baseline(baseline_path)
         self.assertEqual(new_gaps(report, known), [])
 

@@ -2,16 +2,16 @@
 
 **Evidence class of this document: `[A]` static reading of repo docs and code, plus `[V]` existing offline test results cited from the repo. This audit ran no VM, no GPU and no host action. Every `[VM]` and `[O]` item below is quoted from the cited HANDOFF or doc entry; nothing here was re-observed.**
 
-- Tree audited: branch `wt/g-acc-1` from `wt/g5-7-review` `5a7662f` (= `main` `97c6c70` plus the G5-7d review commit). Kernel source reviewed at `kernel-wddm/` on that tree. Main moved to `3ce1d0f` after the snapshot; that commit touches only `tests/parity/test_audit_debug_break_sites.py` (no driver or kernel source), so the audit still applies.
+- Tree audited (G-ACC-1): `wt/g-acc-1` from `wt/g5-7-review` `5a7662f` (= `main` `97c6c70` plus the G5-7d review commit). **G-ACC-2 re-audit:** `wt/g-acc-2` on `main` `661a24d` (G-ACC-1 cherry-picked as `224ab01`); kernel source re-read there. `HANDOFF.md` now records the 17:13/17:25 facts in `§0a187`; the blocker table below is updated to current main.
 - Evidence tags: `[VM]` = disposable VFIO Windows VM run (physical GPU passed through, not bare metal). `[O]` = observed or reported by a human or the orchestrator, not independently captured. `[H]` = bare-metal physical silicon, **as AGENTS.md §1 defines it**. `[A]` = static analysis. `[V]` = offline test. `[HOST]` = host-side preflight or journal.
 - **Nothing mutating is approved by this document.** It is an audit and a go/no-go checklist only.
 
 ## 0. Headline
 
 1. **Gate 1 and gate 2 have `[VM]` evidence on the RTX 3070 `GA104` VFIO guest (gate 1 #165 and #170, gate 2 #165 and repeated on #170).** Gate 3 has `[VM]` evidence (build #166 NOP consumed, build #167 interlock). Gate 4 has `[VM]` evidence but it is a **mutating legacy bare-UPDATE run** that the runbook now forbids. Gate 4a has no run at all. Gate 5 has no run and no KMD executor. Gate 6 does not exist as a runbook gate.
-2. **The desktop is not presentable yet.** The latest `[VM]` observations (orchestrator-reported, see §5) show Explorer `AppHang` 1002 about 2m20s after enable, with DWM's token thread blocked and zero `nvdriver_umd64`/`D3DKMT` frames. That points at **no hardware flip or vblank-token completion** (R1). Nothing in the repo proves hardware-sourced flip completion today; the only vblank path that exists is a software or inferred one (§4).
+2. **The desktop is not presentable yet.** The latest `[VM]` observations (recorded in HANDOFF `§0a187`, consolidated in §5) show Explorer `AppHang` 1002 about 2m20s after enable, with DWM's token thread blocked and zero `nvdriver_umd64`/`D3DKMT` frames. That points at **no hardware flip or vblank-token completion** (R1). Nothing in the repo proves hardware-sourced flip completion today; the only vblank path that exists is a software or inferred one (§4).
 3. **Several repo docs overstate evidence.** The largest are the `[H]` tags on VFIO-VM runs in `PARITY_AND_UNLOCKS.md`, the `on hardware` wording in `GATE_STATUS.md`, and an unreproducible "16-byte `GET_ACTIVE` buffer" defect in `GATE_STATUS.md`. §3 lists them with corrected tags.
-4. **Both 5a and 5b are NO-GO.** For 5a the blocking items are a missing gate 4a deny-confirmation `[VM]`, no KMD dispatcher for the exact-token stage selector, Z1/Z2/Z3 in the models, and an unexplained `GET_ACTIVE` `0x1f`. 5b inherits every 5a blocker plus the hardware-vblank source (OQ-2), scanout/alignment, notifier and rollback gaps. See §6 and §7.
+4. **Both 5a and 5b are NO-GO.** For 5a the blocking items are a missing gate 4a deny-confirmation `[VM]`, no KMD dispatcher for the exact-token stage selector, the permit's persistent state not wired, and an unexplained `GET_ACTIVE` `0x1f`. **Z1, Z2, Z3 and Z4 are fixed on current main** (Z1 by the independent `evaluate_gate5` policy, `6077c54`; Z2/Z3 by `4cf90ba`/`b4146e9`, vectors `(20, 947, 6796)`; Z4 by `22e1e00`/`b4146e9`, e2e uses `hardware_vblank_proven`). 5b inherits every 5a blocker plus the hardware-vblank source (OQ-2), scanout/alignment, notifier and rollback gaps. See §6 and §7.
 5. **Gate 6 as proposed needs tightening** (§2). The most important changes: separate "scanout" from "presentation", name the observer evidence and the counter budgets before the run, and rename the gate because "gate 6" already means the PE hygiene gate in `GPU_BRINGUP_GUIDE.md` and HANDOFF.
 
 ## 1. Gate definitions in force
@@ -66,8 +66,8 @@ The proposal (6a scanout, 6b flip chain with hardware flip tokens, 6c cursor/gam
 **(c) Overstatements:** see §4 rows O3 and O4 (the "16-byte" boot-probe claim).
 
 **(d) Gate 1 blockers:**
-- G1-B1 (`0x1f` unexplained): the residual cause is open. The code comment at `ampere.rs:1990-1993` names a suspect: the R570 wrapper's params offset (`0x18`) versus the 2026 open header's offset (16 bytes later) — **UNVERIFIED `[A]`**. Offline artefact: an REA-only derivation of the `rpc_gsp_rm_control` params offset from the open sources, plus a `[V]` test that the wrapper's offset agrees with it. Do not retarget without the derivation.
-- G1-B2: `RM_DISPLAY_CTRL.md:73` says the diagnostic and REA paths both use the 20-byte buffer. `GATE_STATUS.md:37` says the boot-probe path uses 16 bytes. These cannot both describe `main`. Offline artefact: a `[V]` test pinning the buffer length on every `GET_ACTIVE` call site.
+- G1-B1 (`0x1f` unexplained): **open**, but G-ACC-3 re-ranked the leading hypothesis. The R570 nouveau header defines a **16-byte** `NV0073_CTRL_SYSTEM_GET_ACTIVE_PARAMS` (`NV: r570/nvrm/disp.h:213-219`), while our codec uses the 620.85 **20-byte** struct with `staleSorIndex` (`head_readback.rs:17,55`). The command ID (`0x73010c`) and the 0x18 RPC relay match R570; the params size does not. A 16-vs-20-byte read-only probe is the discriminator; the params-offset suspect (`0x18` vs `0x28`) remains secondary. See [GET_ACTIVE_0X1F_ANALYSIS.md](GET_ACTIVE_0X1F_ANALYSIS.md). Offline artefact: the 16-byte codec variant is added in `head_readback.rs` (not wired, default unchanged) and the exact read-only stage is [GET_ACTIVE_PROBE_STAGE.md](GET_ACTIVE_PROBE_STAGE.md); the KMD call site must not change until the probe returns.
+- G1-B2 (**fixed in G-ACC-2**): `RM_DISPLAY_CTRL.md:73` says the diagnostic and REA paths both use the 20-byte buffer; `GATE_STATUS.md:37` said the boot-probe path used 16 bytes. That claim was removed: the encoder is 20 bytes at `ampere.rs:1984`–`2007`, and `head_readback.rs:1027` pins `SYSTEM_GET_ACTIVE_SIZE == 20` `[V]`. The only remaining `GET_ACTIVE` issue is G1-B1.
 
 ### 3.2 Gate 2 — channel allocation, no UPDATE (digit `2`)
 
@@ -123,7 +123,7 @@ The proposal (6a scanout, 6b flip chain with hardware flip tokens, 6c cursor/gam
 
 **(a) Acceptance:** `SYSTEM_GET_ACTIVE` read and "no boot display active" recorded; `ASSIGN_SOR` (`0x731152`) readback gives SOR and protocol; `DP_CTRL` train (`0x731343`) with `NOTIFY_LT` (`0x73138f`); `DP_CONFIG_STREAM` (`0x731362`) with **computed** watermark and symbols; verify (`DP_GET_LINK_CONFIG` `0x731360` equals requested; DPCD `0x202`–`0x204` lane status CR, EQ, symbol lock and align on every active lane; payload ≥ 3564 Mbps); undo path (`DP_CTRL` lane count 0, stream disable, link down) at least planned. No EVO channel allocation, no kick, no UPDATE. Decoder `--expect 5a` FAILs on any `EvoAlloc`/`EvoKick`.
 
-**(b) Evidence:** no `[VM]` run. The plan is `[A]` (`GATE5_RM_SEQUENCE.md`, `gate5_rm_sequence_model.rs`), the order and codecs are `[V]` (`GATE5_READINESS_REVIEW.md` Review 3 "Verified correct" list, carried into Review 4).
+**(b) Evidence:** no `[VM]` run. The plan is `[A]` (`GATE5_RM_SEQUENCE.md`, `gate5_rm_sequence_model.rs`), the order and codecs are `[V]` (`GATE5_READINESS_REVIEW.md` Review 3 "Verified correct" list, carried into Review 4). Z1/Z2/Z3/Z4 are fixed on current main `[V]`; they are no longer 5a blockers. The remaining 5a blockers are §6 rows 1–3 and 6–13. The focused dispatcher/permit spec is [GATE5A_DISPATCHER_DESIGN.md](GATE5A_DISPATCHER_DESIGN.md).
 
 **(c) Overstatements:** none found in the gate 5 docs; they say "NO-GO" and "not runnable" explicitly. `GATE5_READINESS_REVIEW.md` Review 4 rows 7 and 3 (computed values, permit) are the honest status.
 
@@ -133,11 +133,11 @@ The proposal (6a scanout, 6b flip chain with hardware flip tokens, 6c cursor/gam
 
 **(a) Acceptance:** after 5a evidence, Core and Window allocated under `NVC670`, the G5-2 method stream encoded, the G5-5 scanout session programmed (pinned VRAM, 1024-byte aligned, one format), the G5-4 latched vblank armed and proven (ISR-latched address matches before any counter advances), flip. Journal records `G5Jnl`/`G5Rb`/`G5Fail` present. Decoder caps at **WARN**. A PASS exists only as the runbook §8 conjunction: decoder not-FAIL, no hard stop, and a human `[VM]` observation of the panel at 1920×1080@60.
 
-**(b) Evidence:** no run. Models and tests only `[V]` (G5-2, G5-4, G5-5, G5-6, `run_full_ladder_e2e` Y1–Y5 fixed, Z2/Z3 open). The KMD does not issue any of it.
+**(b) Evidence:** no run. Models and tests only `[V]` (G5-2, G5-4, G5-5, G5-6, `run_full_ladder_e2e` Y1–Y5 fixed; Z1–Z4 fixed on main `661a24d`; GET_ACTIVE `0x1f` open). The KMD does not issue any of it.
 
-**(c) Overstatements:** `GATE5_READINESS_REVIEW.md` review 4 says "the e2e rehearsal ... is the path that replaced the legacy rehearsal" in places; the e2e does **not** call the watermark calculator and uses a tautological latch API (Z3, Z4). Keep "rehearsal" wording.
+**(c) Overstatements:** O9 has been resolved in G-ACC-2: the e2e now calls the watermark calculator and uses `hardware_vblank_proven`; the wording was corrected to "new e2e path; the legacy rehearsal is unchanged and not wired" in `GATE5_READINESS_REVIEW.md`.
 
-**(d) Gate 5b blockers:** N1 (hard-coded `INST_VRAM = 0x0200_0000` at `kernel-wddm/src/gsp_session/ampere.rs:2702`), X5 alignment (256 B in G5-2 vs 1024 B in G5-5, UNVERIFIED which hardware needs), OQ-2 probe, Z4, X9 handle agreement, K2 for HPD/`DP_IRQ`.
+**(d) Gate 5b blockers:** N1 (hard-coded `INST_VRAM = 0x0200_0000` at `kernel-wddm/src/gsp_session/ampere.rs:2702`), X5 alignment (256 B in G5-2 vs 1024 B in G5-5, UNVERIFIED which hardware needs), OQ-2 probe, X9 handle agreement, K2 for HPD/`DP_IRQ`.
 
 ### 3.8 Gate 6 — desktop presents through full WDDM
 
@@ -147,7 +147,8 @@ The proposal (6a scanout, 6b flip chain with hardware flip tokens, 6c cursor/gam
 - Candidate deploys `[VM]`: GetScanLine self-deadlock fix (`§0a176`–`§0a177`) and no-fake-vblank / `QueryCurrentFence` (`§0a178`–`§0a179`). Both deployed in place; post-sign-in result not captured at the time of those entries.
 - Synthetic 60 Hz timer removed from full WDDM `[A]` (`§0a178`, "Removed the `ControlInterrupt2` path"); the display-only `DISPLAYONLY_VSYNC` remains as the single allowlisted synthetic source (`SYNTHETIC_EVENTS_AUDIT.md`) `[A]` `[V]`.
 - `§0a179` read-only events: Application 1002 count 0, System 1001 count 0, System 4101 count 0 over 20 minutes, with `CtrlInt2` ×4 and no `KdVsync` `[VM]` — this window ended at sign-in, before any Explorer session existed, so it proves nothing about presentation.
-- Orchestrator-reported `[VM]`/`[O]` (§5): Explorer 1002 about 2m20s after enable (17:13), DWM Token thread blocked in `NtTokenManagerThread` waiting for kernel flip tokens, zero `nvdriver_umd64`/`D3DKMT` frames. Not yet in HANDOFF.
+- Recorded in HANDOFF `§0a187` (17:13–17:20) `[VM]`: Explorer 1002 about 2m20s after enable, DWM Token thread blocked in `NtTokenManagerThread` waiting for kernel flip tokens, zero `nvdriver_umd64`/`D3DKMT` frames. Consolidated in §5 and `HANDOFF_PENDING_ENTRIES.md`.
+- Recorded in HANDOFF `§0a187` (17:25–17:26) `[VM]`: build `1f7a96e5` (DbgBreakPoint-free, **no flip fix**) was enabled and Explorer AppHung/respawned within ~63 s; the user then set the standing rule **"only deploy with the flip fix"** `[O]`.
 
 **(c) Overstatements:** `DWM_HANG_INVESTIGATION.md:48` says "Fixed offline (`1ab0dba`)". That is `[A]` `[V]` for the offline fix only; the in-place deploy result is unobserved. Correct wording: "fixed offline `[V]`; deployed in place `[VM]`; effect on presentation not observed `[VM]`".
 
@@ -156,37 +157,38 @@ The proposal (6a scanout, 6b flip chain with hardware flip tokens, 6c cursor/gam
 2. **G6-B2: no 5a/5b evidence.** Gate 6 inherits §6.
 3. **G6-B3: counter design.** Thresholded counters (C4). Offline artefact: exact per-DDI call counts for the 6-P set, plus a `[V]` test that the counters are not throttled.
 4. **G6-B4: observation path.** Basic Display black when enabled from start (C6). Offline artefact: a preflight that records which path is observable before a run; no offline fix for the panel itself.
-5. **G6-B5: post-sign-in evidence missing for every candidate deploy** (`§0a177`, `§0a179`). Process blocker: needs an observed sign-in run, `[VM]` + `[O]`.
+5. **G6-B5: no post-sign-in evidence for a flip-fixed build.** The `0a179` lineage now has post-sign-in hang evidence (`§0a187`: 17:13 AppHang, R1), but no build with the flip fix exists to observe. Process blocker: needs a flip-fixed build plus an observed sign-in run, `[VM]` + `[O]`.
 6. **G6-B6: shutdown hang on #169** (single #170 sample did not recur; `GATE_STATUS.md` "Known defects"). Not a gate-6 blocker by itself, but a 6-L blocker.
 7. **G6-B7: restart poll** (9m11s, §3.2). Affects every run's evidence.
 
-## 4. Overstatement register (documentation, to fix in a follow-up)
+## 4. Overstatement register (corrected in G-ACC-2; kept as the audit trail)
 
-Corrected tags follow §0 (`[VM]` for VFIO runs; `[H]` only for bare metal).
+Corrected tags follow §0 (`[VM]` for VFIO runs; `[H]` only for bare metal). File:line is the audit-time location; corrected docs may shift lines. The Status column records where each item was corrected; no item is left for a follow-up except the owner's HANDOFF consolidation.
 
-| ID | File:line | Quote (abridged) | Problem | Corrected evidence tag / wording |
-|---|---|---|---|---|
-| O1 | `docs/PARITY_AND_UNLOCKS.md:29` | Blackwell 2 "Wave 16 Live Silicon Verified `[H]` (`0x2b85` RTX 5090)" | `reports/wave16-live-umd-bringup.md:6` describes a KVM/QEMU VM with the GPU passed through, so this is `[VM]`. | `[VM]` ("live silicon" = real GPU, VM run). |
-| O2 | `docs/GATE_STATUS.md:13` | "#167 interlock pass `EvoSafe a=0` on hardware `[VM]`" | `on hardware` contradicts the `[VM]` tag and the VFIO setup. | "...in a VFIO VM `[VM]` (`§0a159`)". |
-| O3 | `docs/GATE_STATUS.md:37` | "The boot-probe path sends a 16-byte buffer (`kernel-wddm/src/gsp_session/ampere.rs:2464`)" | Line 2464 is a scratch-copy loop. On `main` the boot probe uses the 20-byte encoder into a 64-byte buffer (`ampere.rs:1984`–`2007`). `RM_DISPLAY_CTRL.md:73` also says 20 bytes. Unreproducible on this tree; may describe an earlier build. | Remove the claim, or re-tag as `[A]` against a named build with the exact line. Keep the G1-B1 suspect (params offset). |
-| O4 | `docs/GATE_STATUS.md:37` | "The 16-byte path explains the boot-probe failure `[A]`" | Causal claim with no `[V]` test and no build identified. | Downgrade to "possible cause, UNVERIFIED `[A]`". |
-| O5 | `docs/PARITY_AND_UNLOCKS.md:39`–`45`, `:51`, `:55`–`:60` | Many rows tagged `[H]` for VFIO runs (e.g. `:55` "Live Verified `[H]` on RTX 5090 ... 0 BSODs") | Same definition conflict as O1. | `[VM]` throughout, unless a bare-metal run is documented. |
-| O6 | `docs/PARITY_AND_UNLOCKS.md:59` | "WDDM 2.4 display DDIs live started `[H]`" | Display DDIs started in a VFIO VM. | `[VM]`. Also keep "live monitor scanout is Wave 17" (this is accurate). |
-| O7 | `docs/PARITY_AND_UNLOCKS.md` "Waves 21–27" section | "Live RTX 5090 silicon parity verified for Vulkan 1.4, OpenGL 4.6, D3D12 ..." (no tag) | Untagged "verified" claim; no run ID; no tag. | Add `[VM]` and the run/report reference, or mark `[A]` until a report exists. |
-| O8 | `docs/DWM_HANG_INVESTIGATION.md:48` | "Fixed offline (`1ab0dba`) and deployed in place (§0a177)" | "Fixed" overstates an offline commit whose presentation effect is unobserved. | "Fixed offline `[V]`; deployed in place `[VM]`; presentation effect not observed `[VM]`." |
-| O9 | `docs/GATE5_READINESS_REVIEW.md:143` (Review 3, Y1 row) | "... on the path that replaced the legacy rehearsal" | Z3/Z4: the e2e does not call the calculator and uses the tautological latch, so "replaced" overstates what the new path does. | Keep as "new offline rehearsal `[V]`; legacy rehearsal unchanged and not wired". |
-| O10 | `HANDOFF.md` | No entry for the 17:13 AppHang / R1 observations (last entry is `§0a184` at 12:41) | Recorded only in the orchestrator message. The runbook §2.2 requires a HANDOFF entry before a guest change. | A HANDOFF entry must be added by the owner (not by this audit; standing rule: no HANDOFF edits here). |
-| O11 | `docs/PARITY_STATUS.md:11` | "WDDM DDI & Display Coverage | PASS | display slots wired=35/35 null=0" | "PASS" is a mechanical slot-wiring metric, not a working display. A reader can take it as display readiness while gates 5b/6 have no run. The dashboard's own caveat (`:117`) says offline green is not runtime verification. | Keep the metric; label the row "slot wiring `[V]`; scanout/presentation `[VM]` pending", or add that footnote inline. |
+| ID | File:line | Quote (abridged) | Problem | Corrected evidence tag / wording | Status (G-ACC-2) |
+|---|---|---|---|---|---|
+| O1 | `docs/PARITY_AND_UNLOCKS.md:29` | Blackwell 2 "Wave 16 Live Silicon Verified `[H]` (`0x2b85` RTX 5090)" | `reports/wave16-live-umd-bringup.md:6` describes a KVM/QEMU VM with the GPU passed through, so this is `[VM]`. | `[VM]` ("live silicon" = real GPU, VM run). | **Fixed**: all 21 `[H]` occurrences in the document → `[VM]`, with an evidence-tag note. |
+| O2 | `docs/GATE_STATUS.md:13` | "#167 interlock pass `EvoSafe a=0` on hardware `[VM]`" | `on hardware` contradicts the `[VM]` tag and the VFIO setup. | "...in a VFIO VM `[VM]` (`§0a159`)". | **Fixed** at `GATE_STATUS.md:13`; pointer to this audit added. |
+| O3 | `docs/GATE_STATUS.md:37` | "The boot-probe path sends a 16-byte buffer (`kernel-wddm/src/gsp_session/ampere.rs:2464`)" | Line 2464 is a scratch-copy loop. On `main` the encoder is 20 bytes (`ampere.rs:1984`–`2007`) into a 64-byte buffer. `RM_DISPLAY_CTRL.md:73` also says 20 bytes. Unreproducible on this tree. | Remove the claim; keep the G1-B1 suspect. | **Fixed (citation)**: the claim was removed from `GATE_STATUS.md:37`. G-ACC-3 re-opened the *size* question: R570 expects 16 B, our codec sends 20 B — see [GET_ACTIVE_0X1F_ANALYSIS.md](GET_ACTIVE_0X1F_ANALYSIS.md). |
+| O4 | `docs/GATE_STATUS.md:37` | "The 16-byte path explains the boot-probe failure `[A]`" | Causal claim with no `[V]` test and no build identified. | Downgrade to "possible cause, UNVERIFIED `[A]`". | **Fixed**: paragraph rewritten; residual `0x1f` cause explicitly UNVERIFIED. |
+| O5 | `docs/PARITY_AND_UNLOCKS.md:39`–`45`, `:51`, `:55`–`:60` | Many rows tagged `[H]` for VFIO runs (e.g. `:55` "Live Verified `[H]` on RTX 5090 ... 0 BSODs") | Same definition conflict as O1. | `[VM]` throughout, unless a bare-metal run is documented. | **Fixed**: `[H]` → `[VM]` throughout; no bare-metal run is documented. |
+| O6 | `docs/PARITY_AND_UNLOCKS.md:59` | "WDDM 2.4 display DDIs live started `[H]`" | Display DDIs started in a VFIO VM. | `[VM]`. Keep "live monitor scanout is Wave 17" (accurate). | **Fixed**: row is now `[VM]`. |
+| O7 | `docs/PARITY_AND_UNLOCKS.md` "Waves 21–27" section | "Live RTX 5090 silicon parity verified for Vulkan 1.4, OpenGL 4.6, D3D12 ..." (no tag) | Untagged "verified" claim; no run ID; no tag. | `[VM]` and the run/report reference. | **Fixed**: sentence now says `[VM]` and cites `reports/wave17-20-cuda-winml-strata-qwen4.md`. |
+| O8 | `docs/DWM_HANG_INVESTIGATION.md:48` | "Fixed offline (`1ab0dba`) and deployed in place (§0a177)" | "Fixed" overstates an offline commit whose presentation effect is unobserved. | "Offline fix `[V]`; deployed in place `[VM]`; presentation effect not observed `[VM]`." | **Fixed** at `DWM_HANG_INVESTIGATION.md:48`; pointer to this audit added. |
+| O9 | `docs/GATE5_READINESS_REVIEW.md:143` (Review 3, Y1 row) | "... on the path that replaced the legacy rehearsal" | At audit time Z3/Z4 were open, so "replaced" overstated the new path. Z3/Z4 are now fixed on main. | "New e2e path; the legacy rehearsal is unchanged and not wired." | **Fixed**: wording corrected, pointer added; Z3/Z4 fixed by `22e1e00`/`b4146e9`. |
+| O10 | `HANDOFF.md` | No entry for the 17:13 AppHang / R1 observations (last entry was `§0a184` at 12:41) | Recorded only in the orchestrator message at audit time. | Owner adds a HANDOFF entry before a guest change. | **Recorded**: HANDOFF `§0a187` now has the 17:13–17:20 and 17:25–17:26 bullets. Paste-ready consolidation in [HANDOFF_PENDING_ENTRIES.md](HANDOFF_PENDING_ENTRIES.md). |
+| O11 | `docs/PARITY_STATUS.md:11` | "WDDM DDI & Display Coverage | PASS | display slots wired=35/35 null=0" | "PASS" is a mechanical slot-wiring metric, not a working display; gates 5b/6 have no run. The dashboard's own caveat (`:117`) says offline green is not runtime verification. | Label the summary "slot wiring only; scanout/presentation `[VM]` pending". | **Fixed** in the generator input `tools/generate_parity_dashboard.py` and `docs/PARITY_STATUS.md` regenerated. |
 
 Not overstated, checked: `GATE_STATUS.md` rows 1, 2, 4, 4a and 5 (their own blocker text is accurate); `PARITY_CHECKLIST.md:30` ("live monitor scanout still pending"); `GATE5_READINESS_REVIEW.md` Review 4 go/no-go verdicts; `PARITY_STATUS.md:3` and `:117` carry the correct offline-only caveat (O11 is about the row label, not the caveat).
 
-## 5. Current `[VM]` and `[O]` facts that must be reflected (orchestrator-supplied)
+## 5. Current `[VM]` and `[O]` facts (recorded in HANDOFF `§0a187`)
 
-These come from the orchestrator. They are **not yet recorded in HANDOFF** (O10), so treat them as `[O]` until the owner records them.
+These are the facts the owner recorded; the consolidated paste-ready text is in [HANDOFF_PENDING_ENTRIES.md](HANDOFF_PENDING_ENTRIES.md).
 
-- Boot to LogonUI and hot-enable at the desktop are clean on the new USB3 enclosure, 0 storage events `[VM]` `[O]`. Earlier USB2-era storage resets were a separate masking cause (`project_host-root-drive-usb-disconnect` memory).
-- Explorer `AppHang` 1002 recurs about 2m20s after enable (17:13) `[VM]` `[O]`. DWM Token thread blocked in `NtTokenManagerThread` awaiting kernel flip tokens; zero `nvdriver_umd64`/`D3DKMT` frames in the stack `[VM]` `[O]`. Reading: **R1, no hardware flip or vblank-token completion, is the hang mechanism** `[A]` (a hypothesis until a discriminating counter run).
-- Basic Display stays black when enabled from start, so sign-in cannot be seen `[O]`.
+- Boot to LogonUI and hot-enable at the desktop are clean on the USB3 enclosure, 0 storage events `[VM]` `[O]`. Earlier USB2-era storage resets were a separate masking cause.
+- Explorer `AppHang` 1002 recurs about 2m20s after enable (17:13:14) `[VM]`. DWM Token thread blocked in `win32u!NtTokenManagerThread ← dwmcore!ProcessKernelTokens` awaiting kernel flip tokens; zero `nvdriver_umd64` and zero `D3DKMT` frames in the captured stacks `[VM]`. Reading: **R1, no hardware flip or vblank-token completion, is the hang mechanism** `[A]`, now the working attribution.
+- The 17:25 post-deploy freeze: candidate `1f7a96e5` (without the flip fix) was enabled at 17:25:34; Explorer AppHung and respawned by 17:26:37 `[VM]`. **User rule: "only deploy with the flip fix"** — no further `.sys` deploys until the flip-completion chain is implemented and offline-verified `[O]`.
+- Basic Display is black when the adapter is enabled from start, so sign-in cannot be seen `[O]`. The practical path is disable-at-login → visible sign-in → enable at desktop `[VM]` `[O]`; the adapter is currently disabled at the desktop.
 
 ## 6. Go / no-go for the next mutating VM step (5a RM-only)
 
@@ -194,7 +196,7 @@ These come from the orchestrator. They are **not yet recorded in HANDOFF** (O10)
 
 | Stage | Scope | Verdict | Why (ranked in §7) |
 |---|---|---|---|
-| **5a** | RM-only: `ASSIGN_SOR`, `DP_CTRL` train, `DP_CONFIG_STREAM`, verify, undo. No EVO allocation or kick. | **NO-GO** | Gate 4a deny-confirmation missing; no KMD stage dispatcher; Z1/Z2/Z3 open; `GET_ACTIVE 0x1f` unresolved; restart poll and preflight evidence |
+| **5a** | RM-only: `ASSIGN_SOR`, `DP_CTRL` train, `DP_CONFIG_STREAM`, verify, undo. No EVO allocation or kick. | **NO-GO** | Gate 4a deny-confirmation missing; no KMD stage dispatcher; persistent permit state not wired (Z1–Z4 fixed); `GET_ACTIVE 0x1f` unresolved; restart poll and preflight evidence |
 | **5b** | EVO modeset: root/channels, G5-2 stream, G5-5 scanout, G5-4 hardware vblank, flip | **NO-GO** | All 5a blockers, plus no named/probed hardware vblank source (OQ-2), N1 instance memory, X5 alignment, X9 handle agreement, K2 HPD/RPC, no run |
 | **Gate 6** | Desktop presentation, flip chain, mode changes, lifecycle, evidence packet | **NO-GO** | Inherits 5a/5b; R1 flip-token completion missing; observation path black; no post-sign-in evidence |
 
@@ -202,38 +204,41 @@ These come from the orchestrator. They are **not yet recorded in HANDOFF** (O10)
 |---|---|---|---|
 | 1 | Gate 4a deny-confirmed `[VM]` on the exact build lineage (runbook §6 precondition a) | **not run** | yes |
 | 2 | Exact-token stage selector `nvwin_g5_stage.txt` parsed and dispatched (KMD) | parser and deny-only namespace present; **no dispatcher** (tripwire `tripwire_kmd_has_no_gate5_dispatcher_yet` still in force) | yes |
-| 3 | Permit ordering: one `G5MutationPermit` before any mutation; deny ⇒ zero mutating calls | ordering correct; permit is a deny-all stub (`ampere.rs` `hw_gate_decision`) | yes |
-| 4 | Permit slot mapping valid on a fresh boot (Z1) | **wrong**: stage slots 1 and 2 are `OutOfOrder` at `boot_kicks 0` | yes |
-| 5 | Watermark and blank symbols computed with the nouveau unit (Z2) and used by the e2e (Z3) | **wrong unit**, not called | yes |
-| 6 | `GET_ACTIVE` `0x1f` root cause resolved (G1-B1) | UNVERIFIED | yes (runbook §6 5a precondition: "no boot display active" read) |
-| 7 | `GET_ACTIVE` / buffer length consistent across call sites (G1-B2, O3) | conflicting docs | yes |
+| 3 | Permit ordering: one `G5MutationPermit` before any mutation; deny ⇒ zero mutating calls | ordering correct; `G5MutationPermit::consult` is a deny-all stub (`opt_in_present: false`); persistent state not wired | yes |
+| 4 | Permit slot mapping valid on a fresh boot (Z1) | **fixed in code**: independent `evaluate_gate5`/`Gate5Stage` policy (`6077c54`); the old `z1` test is stale/ignored | no (persistence is row 3) |
+| 5 | Watermark and blank symbols computed with the nouveau unit (Z2) and used by the e2e (Z3) | **fixed**: vectors `(20, 947, 6796)`; e2e calls `compute_dp_stream_watermark` + `apply_stream_params` (`4cf90ba`/`b4146e9`) | no |
+| 6 | `GET_ACTIVE` `0x1f` root cause resolved (G1-B1) | **open**; leading hypothesis is the R570 16-byte vs our 620.85 20-byte params struct ([GET_ACTIVE_0X1F_ANALYSIS.md](GET_ACTIVE_0X1F_ANALYSIS.md)); the 16-vs-20 read-only probe is the discriminator | yes (runbook §6 5a precondition: "no boot display active" read) |
+| 7 | `GET_ACTIVE` / buffer length consistent across call sites (G1-B2, O3) | **fixed**: code is 20 B at `ampere.rs:1984`–`2007`; the 16-byte doc claim was removed | no |
 | 8 | Restart poll keyed on boot marker (§3.2) | defect open | yes (evidence hygiene) |
-| 9 | Host preflight (`tools/vfio/preflight_host_safety.sh`) PASS, AER 0/0/0, IOMMU group 16, both functions on `vfio-pci` | last PASS `§0a184` (12:33) `[HOST]`; must be redone for any run | yes, per run |
-| 10 | HANDOFF entry written before the guest change (runbook §2.2) | required; cannot be written from this audit | yes |
-| 11 | Abrupt-boot and dirty-disk checks (runbook §2.1a, §2.1b) | the 12:12 boot was abrupt; `qemu-img check` clean at 12:33 `[HOST]` | yes |
+| 9 | Host preflight (`tools/vfio/preflight_host_safety.sh`) PASS, AER 0/0/0, IOMMU group 16, both functions on `vfio-pci` | last recorded PASS `§0a185` (15:20) `[HOST]`; the `§0a187` 16:47 relaunch used it again; must be redone for any run | yes, per run |
+| 10 | HANDOFF entry written before the guest change (runbook §2.2) | `§0a187` records the 17:13/17:25 facts; a new entry is still required before a gate run | yes |
+| 11 | Abrupt-boot and dirty-disk checks (runbook §2.1a, §2.1b) | latest host reset 16:03 (CF9); `qemu-img check` clean at 15:51 `[HOST]` (`§0a187`); redo per run | yes |
 | 12 | Gate file and kick flag absent; no restart without user action (runbook §2.3) | standing rule | yes |
 | 13 | Rollback path §2.4 rehearsed with the user | not done | yes |
 | 14 | Observation path for the human (C6) | Basic Display black from start | yes for any 5b, not for 5a's SSH-only evidence |
 
 ## 7. Ranked open blockers and the offline artefact that closes each
 
-| Rank | Blocker | Offline artefact that closes it | Closes a VM run? |
-|---|---|---|---|
-| 1 | No hardware flip/vblank-token completion (R1) | `[V]` completion state machine (notifier FINISHED + hardware-latched address; OQ-2 named as source) and the KMD wiring commit | no, a VM run must observe it |
-| 2 | Gate 4a deny-confirmation never run | deny-only build, `[V]` gate run, deploy plan for orchestrator review | yes (one VM run) |
-| 3 | Z1 permit slot mapping | `[V]` test for slots on fresh boot, mapping change in model and KMD stub | no |
-| 4 | Z2 watermark unit | `[V]` nouveau-unit vectors; blanking-interval sanity check (the defect test `z2` stays ignored until fixed) | no |
-| 5 | Z3 e2e does not use values | e2e calls calculator and `apply_stream_params` `[V]` | no |
-| 6 | `GET_ACTIVE` `0x1f` | REA derivation of `rpc_gsp_rm_control` params offset from open sources; `[V]` offset test | no, then one VM read |
-| 7 | Exact per-DDI counters (C4) | unthrottled call counts for the 6-P set, `[V]` test | no |
-| 8 | Restart poll | `[V]` poll state machine test | no |
-| 9 | Shutdown hang (#169, single sample) | repro plan and counter set; no offline fix known | no |
-| 10 | Scanout alignment 256 vs 1024 B (X5) | REA: which alignment the hardware needs; record the programmed offset | no |
-| 11 | `[H]` vs `[VM]` tag conflation (O1, O5–O7) | doc fix | no |
-| 12 | "gate 6" name collision (C9) | rename in runbook proposal | no |
-| 13 | Basic Display black from start (C6) | preflight for an observable path; no offline panel fix | no |
+| Rank | Blocker | Status on main `661a24d` | Offline artefact that closes it | Closes a VM run? |
+|---|---|---|---|---|
+| 1 | No hardware flip/vblank-token completion (R1) | **OPEN**: `hardware_vblank_proven` is offline; the KMD has no display-vblank/flip-completion wiring | `[V]` completion state machine (notifier FINISHED + hardware-latched address; OQ-2 named as source) and the KMD wiring commit | no, a VM run must observe it |
+| 2 | Gate 4a deny-confirmation never run | **OPEN**: no `[VM]` run; AUX-only 4a cannot train the source (see §3.5) | deny-only build, `[V]` gate run, deploy plan for orchestrator review | yes (one VM run) |
+| 3 | `GET_ACTIVE` `0x1f` | **OPEN**: leading hypothesis is R570 16-byte params vs our 620.85 20-byte codec; command/RPC header match R570; no new VM read | 16-byte codec + read-only 16-vs-20 probe; record status/reply per head ([GET_ACTIVE_0X1F_ANALYSIS.md](GET_ACTIVE_0X1F_ANALYSIS.md)) | no, then one read-only VM read |
+| 4 | Exact per-DDI counters (C4) | **OPEN**: thresholded counters still do not prove an absent DDI | unthrottled call counts for the 6-P set, `[V]` test | no |
+| 5 | Restart poll | **OPEN**: the 9m11s deadline defect is unchanged | `[V]` poll state machine test | no |
+| 6 | Shutdown hang (#169, single sample) | **OPEN**: no repro plan yet | repro plan and counter set; no offline fix known | no |
+| 7 | Scanout alignment 256 vs 1024 B (X5) | **OPEN**: UNVERIFIED which alignment the hardware needs | REA: record the programmed offset and required alignment | no |
+| 8 | N1 hard-coded display instance memory | **OPEN**: `INST_VRAM = 0x0200_0000` at `kernel-wddm/src/gsp_session/ampere.rs:2702`; no RAMHT/ctxdma builder | carve-out and RAMHT/ctxdma producer (G5-1 design) | no |
+| 9 | KMD stage dispatcher + persistent permit | **OPEN**: exact-token parser and deny-all `G5MutationPermit` exist; nothing can `Allow` | dispatcher + persistence per `G5_KERNEL_WIRING_DESIGN.md` | no |
+| 10 | Z1 permit slot mapping | **FIXED** (`6077c54`/`7da1799`): independent `evaluate_gate5`/`Gate5Stage` policy; the old `z1` test is stale and still `#[ignore]`d | replace the stale `z1` test with a stage-policy guard; no code fix needed | no |
+| 11 | Z2 watermark unit | **FIXED** (`4cf90ba`/`b4146e9`): nouveau symbol-rate unit, vectors `(20, 947, 6796)`; `z2` passes `[V]` | none | no |
+| 12 | Z3/Z4 e2e values and latch | **FIXED** (`22e1e00`/`b4146e9`): e2e calls the calculator + `apply_stream_params` and uses `hardware_vblank_proven` | none | no |
+| 13 | `[H]` vs `[VM]` tag conflation (O1, O5–O7) | **FIXED** in G-ACC-2: `[H]` → `[VM]` in `PARITY_AND_UNLOCKS.md` and the wave16 report, with notes | none | no |
+| 14 | "gate 6" name collision (C9) | **OPEN**: proposal only | rename in the runbook | no |
+| 15 | Basic Display black from start (C6) | **OPEN**: observation path is disable-at-login | preflight for an observable path; no offline panel fix | no |
 
 ## 8. Process notes
 
-- The G-ACC-1 ticket asked for this doc to be registered in the `AGENTS.md` docs pointer map; the pointer line was added there in the same commit. `HANDOFF.md` was not edited (standing rule; the missing 17:13 entry is O10 and belongs to the owner).
-- The `[VM]` counts in this document come from the cited HANDOFF sections, not from a re-run.
+- G-ACC-1 registered this doc in the `AGENTS.md` docs pointer map. G-ACC-2 corrected the overstatement register in place and added [HANDOFF_PENDING_ENTRIES.md](HANDOFF_PENDING_ENTRIES.md) with paste-ready text for the KMD lead; `HANDOFF.md` itself was not edited.
+- G-ACC-3 added the test-only gate-5 stage guard (replacing the stale Z1 test), the [Gate-5a dispatcher/permit design](GATE5A_DISPATCHER_DESIGN.md), and the [GET_ACTIVE 0x1f analysis](GET_ACTIVE_0X1F_ANALYSIS.md). G1-B1 now carries the R570 16-byte vs 620.85 20-byte hypothesis. No driver logic changed.
+- The `[VM]` counts in this document come from the cited HANDOFF sections, not from a re-run. Current status was re-verified against `main` `661a24d`: Z1–Z4 fixed in code/tests, `GET_ACTIVE` `0x1f` still open, gate 4a still unrun, and no KMD gate-5 dispatcher.

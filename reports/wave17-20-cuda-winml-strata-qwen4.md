@@ -4,7 +4,8 @@
 **Target Hardware:** Live VFIO-attached NVIDIA GeForce RTX 5090 (`GB202`, `PCI\VEN_10DE&DEV_2B85&SUBSYS_176119DA&REV_A1`), 32 GiB GDDR7 (`30,720 MiB` DXGI / `32,607 MiB` CUDA), 170 SMs (`CC 12.0` / `sm_120`), Windows 11 x64 VM (`win10`).  
 **Driver Build:** Pure `#![no_std]` Rust WDDM 3.3 miniport `nvdriver_wddm.sys` (`DriverVer = 12/06/2026,0.5.7.155`, installed as `oem188.inf`, `158,720` bytes, SHA-256 `9824208552b94ba6028faddcc52020f4c9673a2c257b02c669d64d7a25425536`).  
 **Validation Gate (`tools/validate_all.ps1`):** **6/6 PASS** (`ntoskrnl.exe`: 42 imports, `HAL.dll`: 1 import, `largest_stack`: 616 bytes, `simd_instructions`: 0, `FORCE_INTEGRITY` `0x01e0`, 46/46 Rust unit tests + 7/7 PE gate self-tests).  
-**Linux Reference Sync:** `nvdriver/nvdriver` checked at `cf955f97`.
+**Linux Reference Sync:** `nvdriver/nvdriver` checked at `cf955f97`.  
+**Evidence (`[VM]`):** every live result below was produced in the KVM/QEMU VM with the RTX 5090 passed through. Per `AGENTS.md` that is `[VM]`; no bare-metal `[H]` run is claimed. See [docs/GATE_ACCEPTANCE_AUDIT.md](../docs/GATE_ACCEPTANCE_AUDIT.md) O1.
 
 ---
 
@@ -14,10 +15,10 @@ All four target end-to-end GPU workloads now execute and pass numerically and fu
 
 | Stage | Workload | Measured Result on `nvdriver_wddm.sys` v0.5.7.155 (`oem188.inf`) | Status |
 |---|---|---|---|
-| **Stage 1** | CUDA 13.5 Wire & RM Surface (`live-wire-probe.exe`) | All `\\.\NvAdminDevice` IOCTLs (`0x08DE0004`, `0x08DE0008`), `D3DKMTEscape` KMD/RM/NVML controls, and `UMDRIVERPRIVATE (0xCDF8)` scans return `0x00000000` | **PASS `[H]`** |
-| **Stage 2** | `llama.cpp` CUDA 13.5 (`sm_120`, FlashAttention, CUDA Graphs) + `Qwen4-35B-A3B-UD-Q4_K_XL` | Prompt eval `57.59 tok/s` (`451.45 ms / 26 tok`), generation **`62.06 tok/s`** (`1417.92 ms / 88 tok`), **87 CUDA Graphs reused**, `0` reallocs, coherent output | **PASS `[H]`** |
-| **Stage 3** | Windows ML & DirectML Suite (`verify_all_gpu.ps1` x2 back-to-back, `NVIDIA_TF32_OVERRIDE=0`) | **[1/4]** DXGI RTX 5090 `30720 MiB`; **[2/4]** ORT DirectML EP `min=31.594 ms`, `max_abs_err=1.430511e-06`, `cos_sim=1.00000000`; **[3/4]** Inbox `Windows.AI.MachineLearning.dll` `min=47.352 ms`, `max_abs_err=1.430511e-06`; **[4/4]** ORT CUDA EP (546/546 nodes) `min=2.920 ms`, `max_abs_err=1.668930e-06`, `cos_sim=1.00000000` (2/2 back-to-back runs) | **PASS 4/4 `[H]`** |
-| **Stage 4** | `strata` (`strata-q4-lite.exe` + `serve.server`) + `Qwen4-35B-A3B-Balanced` + Direct NVMe Engrams (`--ple-io direct`) + MTP (`--spec 2`) + INT8 KV | 100% experts in VRAM (`18.20 GiB`), 160M-row `IQ4_NL` PLE table, `GET /health` HTTP 200, `POST /v1/chat/completions` HTTP 200: prompt **`185.4 tok/s`**, generation **`75.2 tok/s`** (`51/73` = 69.9% MTP acceptance) | **PASS `[H]`** |
+| **Stage 1** | CUDA 13.5 Wire & RM Surface (`live-wire-probe.exe`) | All `\\.\NvAdminDevice` IOCTLs (`0x08DE0004`, `0x08DE0008`), `D3DKMTEscape` KMD/RM/NVML controls, and `UMDRIVERPRIVATE (0xCDF8)` scans return `0x00000000` | **PASS `[VM]`** |
+| **Stage 2** | `llama.cpp` CUDA 13.5 (`sm_120`, FlashAttention, CUDA Graphs) + `Qwen4-35B-A3B-UD-Q4_K_XL` | Prompt eval `57.59 tok/s` (`451.45 ms / 26 tok`), generation **`62.06 tok/s`** (`1417.92 ms / 88 tok`), **87 CUDA Graphs reused**, `0` reallocs, coherent output | **PASS `[VM]`** |
+| **Stage 3** | Windows ML & DirectML Suite (`verify_all_gpu.ps1` x2 back-to-back, `NVIDIA_TF32_OVERRIDE=0`) | **[1/4]** DXGI RTX 5090 `30720 MiB`; **[2/4]** ORT DirectML EP `min=31.594 ms`, `max_abs_err=1.430511e-06`, `cos_sim=1.00000000`; **[3/4]** Inbox `Windows.AI.MachineLearning.dll` `min=47.352 ms`, `max_abs_err=1.430511e-06`; **[4/4]** ORT CUDA EP (546/546 nodes) `min=2.920 ms`, `max_abs_err=1.668930e-06`, `cos_sim=1.00000000` (2/2 back-to-back runs) | **PASS 4/4 `[VM]`** |
+| **Stage 4** | `strata` (`strata-q4-lite.exe` + `serve.server`) + `Qwen4-35B-A3B-Balanced` + Direct NVMe Engrams (`--ple-io direct`) + MTP (`--spec 2`) + INT8 KV | 100% experts in VRAM (`18.20 GiB`), 160M-row `IQ4_NL` PLE table, `GET /health` HTTP 200, `POST /v1/chat/completions` HTTP 200: prompt **`185.4 tok/s`**, generation **`75.2 tok/s`** (`51/73` = 69.9% MTP acceptance) | **PASS `[VM]`** |
 
 ---
 

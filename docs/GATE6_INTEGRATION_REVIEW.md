@@ -406,3 +406,6 @@ until `08c9c74` landed; now unblocked. **Owner:** KMD lead.
   [`VBLANK_HW_PATH.md`](VBLANK_HW_PATH.md),
   [`SCANOUT_KERNEL_WIRING_SPEC.md`](SCANOUT_KERNEL_WIRING_SPEC.md) —
   ground-truth models in `main`. **[A]**
+- [`KMD_G6_ADOPTION_AUDIT.md`](KMD_G6_ADOPTION_AUDIT.md) — G5-7 pre-run
+  audit of the KMD adoption stack (K0–K9; Remove/Restart/EN-clear/Probe/flush)
+  and the 4f46c3f re-audit. **[A]**

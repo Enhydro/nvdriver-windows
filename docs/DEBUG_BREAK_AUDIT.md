@@ -17,12 +17,12 @@ Totals: 8 sites, 0 violations (0 baselined, 0 new, 0 stale baseline entries). bu
 
 | File:line | Fn | Kind | Detail | Reachable | Gates | IRQL | Verdict |
 |---|---|---|---|---|---|---|---|
-| `kernel-wddm/src/dxgk.rs:1691` | `initialize_miniport_driver` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
-| `kernel-wddm/src/dxgk.rs:1829` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
-| `kernel-wddm/src/dxgk.rs:1858` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
-| `kernel-wddm/src/dxgk.rs:1882` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
-| `kernel-wddm/src/dxgk.rs:2154` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
-| `kernel-wddm/src/dxgk.rs:3950` | `dxgk_ddi_query_adapter_info` | dbgprint | DbgPrintEx | yes | poll-counter | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:1715` | `initialize_miniport_driver` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:1854` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:1883` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:1907` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:2179` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:4032` | `dxgk_ddi_query_adapter_info` | dbgprint | DbgPrintEx | yes | poll-counter | - | passive_ok |
 | `kernel-wddm/src/lib.rs:39` | `kernel_panic` | bugcheck_panic_handler | NVWIN_PANIC_BUGCHECK | no | - | - | by_design_panic_handler |
 | `kernel-wddm/src/nt.rs:438` | `KeBugCheckEx` | bugcheck_declaration | KeBugCheckEx | no | - | - | declaration_only |
 

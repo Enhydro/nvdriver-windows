@@ -4,14 +4,16 @@
 
 Target: true gate 5 = a from-scratch 1920x1080@60 DP SST modeset on GA104 (displayId `0x800`, DP-A, HBR3-capable sink, untrained link, no active head), scanning out a driver surface with hardware-sourced vblank. Full WDDM, nothing faked.
 
-Reviewed trees: **review 1** `8a2b5c7` (findings D1–N3). **Review 2** `86baf4a` (G5-2/3/4/5/6/8 merged; cross-model findings X1–X9). **Review 3 (G5-7c)** `13c029e` = `main` with the first-modeset adaptation, G5-3b, G5-6b, G5-2c, G5-4c, G5-1 ctxdma/RAMHT, G5-9 runbook and the scanout ISO join merged. **Review 4 (current, G5-7d)** `97c6c70` = `main` with the KMD safety batch (`bd17b0d`), the Pi-2 e2e fixes (Y1–Y5, `3228db7`/`f0cb138`) and the G5-3d stream calculator (`48d3ce4`) merged. Review 4 is the authoritative status and go/no-go; the earlier tables are kept as history.
+Reviewed trees: **review 1** `8a2b5c7` (findings D1–N3). **Review 2** `86baf4a` (G5-2/3/4/5/6/8 merged; cross-model findings X1–X9). **Review 3 (G5-7c)** `13c029e` = `main` with the first-modeset adaptation, G5-3b, G5-6b, G5-2c, G5-4c, G5-1 ctxdma/RAMHT, G5-9 runbook and the scanout ISO join merged. **Review 4 (G5-7d)** `97c6c70` = `main` with the KMD safety batch (`bd17b0d`), the Pi-2 e2e fixes (Y1–Y5, `3228db7`/`f0cb138`) and the G5-3d stream calculator (`48d3ce4`) merged. Review 4 is the authoritative status and go/no-go **for that tree**; the Review 3/4 tables are kept as history.
+
+**G-ACC-2 status update (main `661a24d`, current):** Z1 is fixed in code — `G5MutationPermit::consult` now uses the independent `evaluate_gate5` / `Gate5Stage` policy (`6077c54`, `7da1799`), not `evaluate_gate`'s `boot_kicks`; the old `z1` test still asserts the removed mapping and is stale/ignored. Z2 is fixed (`4cf90ba`, `b4146e9`): the calculator takes nouveau's symbol rate and the vectors are `(20, 947, 6796)`. Z3 and Z4 are fixed (`22e1e00`, `b4146e9`): the e2e calls `compute_dp_stream_watermark` + `apply_stream_params` and uses `hardware_vblank_proven`. `GET_ACTIVE` `0x1f` remains open. Current gate status and the ranked blocker table are in [GATE_ACCEPTANCE_AUDIT.md](GATE_ACCEPTANCE_AUDIT.md) §6–§7.
 
 **Headline of review 3: `git diff 86baf4a 13c029e -- kernel-wddm` was empty.** Every merge since review 2 is a pure model, test or document. The KMD is unchanged, so every KMD-side finding (D1, D2, K1–K4, N1's hard-coded instance memory) is still open, and none of the models is wired. A tripwire test (`tripwire_kmd_has_no_gate5_dispatcher_yet`) fails when the dispatcher from `GATE5_KERNEL_WIRING_DESIGN.md` lands, to force a re-review of the wired code. **Review 4 headline: the KMD diff `13c029e..97c6c70` only removes or denies hardware writes; it enables none, and the Gate-5 dispatcher is still absent.** The e2e and calculator findings are in "Review 4" below.
 
-Regression tests, two files (guards pass; `#[ignore = "G5-7 …"]` defect tests **fail on the current tree**; each fix commit removes its own `#[ignore]`):
+Regression tests, two files (guards pass; the remaining `#[ignore = "G5-7 …"]` entries are N1 and the stale Z1 mapping, which fail or assert removed code; each fix commit removes its own `#[ignore]`):
 
 - [`src/nvidia/tests/gate5_review.rs`](../src/nvidia/tests/gate5_review.rs): review 1, 6 guards + defects D1–D9. D1 and D2 were fixed by `bd17b0d` and are un-ignored (D2 is rewritten as `d2_gate9_legacy_update_path_is_closed`); D3–D9 target only the legacy `run_modeset`/`run_gate_ladder` rehearsal and stay ignored with that stated. Run with `-- --ignored`.
-- [`src/nvidia/tests/gate5_cross_model.rs`](../src/nvidia/tests/gate5_cross_model.rs): reviews 2–3. X1–X5, X7, X8 and Y1–Y6 were fixed by their owners and are un-ignored guards; open defects are N1, Z1, Z2 (X6 is now a presence check). Run `cargo test -p nv-win-core --test gate5_cross_model -- --ignored`.
+- [`src/nvidia/tests/gate5_cross_model.rs`](../src/nvidia/tests/gate5_cross_model.rs): reviews 2–3. X1–X5, X7, X8 and Y1–Y6 were fixed by their owners and are un-ignored guards; N1 remains open, and the old Z1/Z2 entries are stale on current main (see the G-ACC-2 status update above). Run `cargo test -p nv-win-core --test gate5_cross_model -- --ignored`.
 
 ## Gate numbering (read first)
 
@@ -140,7 +142,7 @@ Either way the KMD needs a **new** selector value (X6) and the model's `GATE4A_S
 
 | # | Sev | Finding | Test |
 |---|---|---|---|
-| Y1 | HIGH (model) | `run_full_ladder_e2e` evaluates `hw_gate` after the AUX, RM-train, scanout-bind and method-encode stages. With **no opt-in**, its own rollback report lists eight completed mutating steps (`completed_mask = 0x03de`: root alloc, SOR assign, sink power, DP train, push-buffer registration, channel alloc, ISO resources, notifier arm) before the gate says no. D9 reproduced on the path that replaced the legacy rehearsal, and it contradicts the G5-6b order (gate = step 0) that it imports. | `y1` |
+| Y1 | HIGH (model) | `run_full_ladder_e2e` evaluates `hw_gate` after the AUX, RM-train, scanout-bind and method-encode stages. With **no opt-in**, its own rollback report lists eight completed mutating steps (`completed_mask = 0x03de`: root alloc, SOR assign, sink power, DP train, push-buffer registration, channel alloc, ISO resources, notifier arm) before the gate says no. D9 reproduced on the new e2e path (the legacy rehearsal is unchanged and not wired), and it contradicts the G5-6b order (gate = step 0) that it imports; see [GATE_ACCEPTANCE_AUDIT.md](GATE_ACCEPTANCE_AUDIT.md) O9. | `y1` |
 | Y2 | MED (model) | The e2e builds its failure prefix with the `AuxPowerD0` / `WriteLinkConfig` / `TrainLink` compatibility aliases, which now name `SinkPowerD0` / `AssignSor` / `DpCtrlTrain`. The AUX-only probe is therefore recorded as an RM SOR assignment and sink power-up, and no failure prefix contains the gate bit. The rollback tests pass (`Clean`) because the simulator accepts any mask, not because the prefixes are valid. | `y2` |
 | Y3 | MED | Invalid head `0x100` completes: `u8::try_from(cfg.head).unwrap_or(0)` appears twice in the e2e (D6). | `y3` |
 | Y4 | MED (model) | The e2e passes the encoded Core/Window **method words** to `updates_finished`, which takes the **notifier** snapshots. The happy path reports `updates_finished == Some(false)` and still completes the flip. The "update finished" proof the design requires before arming the head is not exercised. | `y4` `[V]` |
@@ -178,6 +180,8 @@ Question asked: does anything in the diff **enable** a new hardware write? Answe
 
 ### Status of every finding
 
+**This table is the Review 4 snapshot (`97c6c70`). Current status is in the G-ACC-2 update above and in [GATE_ACCEPTANCE_AUDIT.md](GATE_ACCEPTANCE_AUDIT.md).**
+
 | ID | Status on `97c6c70` | Evidence |
 |---|---|---|
 | D1 aperture | **Fixed** (aperture 3, unreachable today). | `d1` passes `[V]` |
@@ -185,9 +189,9 @@ Question asked: does anything in the diff **enable** a new hardware write? Answe
 | D3/D9 mutating steps before the gate | **Fixed** in the e2e (gate = step 0) and in the KMD (`d9_hw_gate_denies_before_selector_mutations`). The legacy rehearsal is unchanged and stays ignored. | `y1`, `d9_…` pass `[V]` |
 | D4–D8 | Legacy rehearsal only; ignored with that stated. | — |
 | Y1–Y5 | **Fixed** by `f0cb138`; tests un-ignored and passing. | `y1`–`y5` `[V]` |
-| Y6 | **Partly fixed**: the calculator exists and is un-ignored, but its input unit is wrong (Z2) and the e2e does not call it (Z3). | `y6`, `z2` |
+| Y6 | **Fixed on current main** (Z2/Z3); see the G-ACC-2 update. | `y6`, `z2` pass `[V]` |
 | X6 | Resolved: separate exact-token namespace, implemented as deny-only. | `x6_…` passes `[V]` |
-| K1 | **Open**, now a design problem (Z1). | `z1` |
+| K1 | **Fixed on current main** (Z1: independent `evaluate_gate5`/`Gate5Stage` policy); see the G-ACC-2 update. | `z1` is stale/ignored |
 | K2, K3, K4, N1, N3 | **Open** (KMD). | `n1` fails |
 | X9, OQ-2, OQ-3 | Unchanged from review 3. | — |
 

@@ -144,7 +144,8 @@ through `D3DDDICB_QUERYADAPTERINFO` (our `DxgkDdiQueryAdapterInfo` `KMTQAITYPE_U
 1. Branch B is selected on the evidence above: scaffold a clean-room, pure `#![no_std]`-where-possible Rust
    `nvdriver_umd64.dll` (user-mode: `std` is allowed there, but zero C/C++ and no NVIDIA binaries/headers copied).
 2. First deliverable should be the smallest UMD for which `D3D11CreateDevice(our adapter)` returns `S_OK` at
-   feature level 10_0/11_0, verified with the `dwm` dump harness: `dwm.exe` must stay alive and `SetDisplayConfig`
+   feature level 10_0/11_0, with the `dwm` dump harness as the
+   acceptance check: `dwm.exe` must stay alive and `SetDisplayConfig`
    re-submission must stop. Rendering correctness comes afterwards.
 3. Register it in the INF via `UserModeDriverName`/`InstalledDisplayDrivers` (already referenced as `nvwgf2umx.dll`;
    rename or provide that file name) and verify `D3DKMTQueryAdapterInfo(UMDRIVERNAME)` returns it.

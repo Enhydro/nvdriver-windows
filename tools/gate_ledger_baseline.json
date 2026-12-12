@@ -21,11 +21,6 @@
       "kind": "on_hardware_without_h"
     },
     {
-      "detail": "on_hardware_no_H",
-      "file": "docs/GATE_STATUS.md",
-      "kind": "on_hardware_without_h"
-    },
-    {
       "detail": "0a177",
       "file": "docs/GATE_STATUS.md",
       "kind": "pass_without_vm_h_evidence"

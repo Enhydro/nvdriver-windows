@@ -2,10 +2,14 @@
 """Unit tests for the clean-room source auditor + orphan gate.
 
 Synthetic trees cover a clean pass, decompiler artifacts, proprietary
-strings (with the MIT-context exemption), a ``stock-windows`` path in
-a non-allowlisted file vs the pinned firmware-test allowlist, and
+strings (with the MIT-context exemption), dump-path classes
+(Windows host path, bare ``stock-windows``, home-relative
+``nvdriver-ref/{stock-windows,ghidra-*,vbios,firmware-linux}`` joins
+vs open-source provenance trees), the shrink-only baseline (listed
+hit passes, new path in the same file fails, stale entry fails), and
 orphan Rust modules. The real-repository class asserts the committed
-tree passes with allowlisted paths confined to the pinned files.
+tree passes with every allowlisted hit backed by a justified
+baseline entry.
 """
 
 from __future__ import annotations
@@ -22,8 +26,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from audit_clean_room_sources import (  # noqa: E402
-    ALLOWLISTED_FIRMWARE_TEST_FILES,
+    BASELINE_REL,
     audit_clean_room_sources,
+    load_path_baseline,
     main,
 )
 
@@ -33,6 +38,10 @@ def write(root: Path, rel: str, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def write_baseline(root: Path, entries: list) -> None:
+    write(root, BASELINE_REL, json.dumps({"version": 1, "entries": entries}))
 
 
 def clean_root(base: Path) -> Path:
@@ -62,7 +71,8 @@ class SyntheticTreeTests(unittest.TestCase):
         self.assertTrue(report["ok"], report)
         self.assertEqual(report["violations"], [])
         self.assertEqual(report["orphan_modules"], [])
-        self.assertEqual(report["allowlisted_firmware_test_paths"], [])
+        self.assertEqual(report["allowlisted_reference_paths"], [])
+        self.assertEqual(report["stale_baseline_entries"], [])
         self.assertGreater(report["totals"]["files_scanned"], 0)
 
     def test_decompiler_artifacts_fail(self) -> None:
@@ -105,7 +115,7 @@ class SyntheticTreeTests(unittest.TestCase):
             all(v["file"] == "src/nvidia/src/gpu/alpha.rs" for v in proprietary)
         )
 
-    def test_stock_windows_path_non_allowlisted_fails_allowlisted_ok(self) -> None:
+    def test_dump_path_classes_fail_without_baseline(self) -> None:
         write(
             self.root,
             "kernel-wddm/src/lib.rs",
@@ -113,21 +123,121 @@ class SyntheticTreeTests(unittest.TestCase):
         )
         write(
             self.root,
+            "src/nvidia/src/gpu/alpha.rs",
+            'pub fn alpha() { let _ = "nvdriver-ref/vbios/card.rom"; }\n',
+        )
+        write(
+            self.root,
+            "src/nvidia/src/gpu/display/beta.rs",
+            'pub fn beta() { let _ = "nvdriver-ref/ghidra-projects/x.gpr"; }\n',
+        )
+        write(
+            self.root,
+            "tools/gen.py",
+            '# read ~/nvdriver-ref/firmware-linux/ga102-bootloader.bin\n',
+        )
+        report = audit_clean_room_sources(self.root)
+        self.assertFalse(report["ok"])
+        hits = {
+            (v["file"], v["pattern"])
+            for v in report["violations"]
+            if v["kind"] == "proprietary_path"
+        }
+        self.assertEqual(
+            hits,
+            {
+                ("kernel-wddm/src/lib.rs", "nvdriver-ref/stock-windows/x.bin"),
+                ("src/nvidia/src/gpu/alpha.rs", "nvdriver-ref/vbios/card.rom"),
+                (
+                    "src/nvidia/src/gpu/display/beta.rs",
+                    "nvdriver-ref/ghidra-projects/x.gpr",
+                ),
+                (
+                    "tools/gen.py",
+                    "~/nvdriver-ref/firmware-linux/ga102-bootloader.bin",
+                ),
+            },
+        )
+        self.assertEqual(report["allowlisted_reference_paths"], [])
+
+    def test_open_source_reference_trees_stay_allowed(self) -> None:
+        for rel, line in (
+            ("src/nvidia/src/gpu/alpha.rs",
+             'pub fn a() { let _ = "~/nvdriver-ref/open-gpu-kernel-modules"; }\n'),
+            ("src/nvidia/src/gpu/display/beta.rs",
+             'pub fn b() { let _ = "nvdriver-ref/linux-nouveau/dp.c"; }\n'),
+            ("kernel-wddm/src/lib.rs",
+             'pub fn c() { let _ = "nvdriver-ref/nvdriver/docs"; }\n'),
+        ):
+            write(self.root, rel, line)
+        report = audit_clean_room_sources(self.root)
+        self.assertTrue(report["ok"], report["violations"])
+        self.assertEqual(report["violations"], [])
+
+    def test_baseline_entry_allows_exact_hit_and_new_path_still_fails(self) -> None:
+        write_baseline(
+            self.root,
+            [
+                {
+                    "file": "src/nvidia/src/gpu/gsp_image.rs",
+                    "match": "nvdriver-ref/stock-windows/x.bin",
+                    "justification": "optional host-dev test; skipped when absent",
+                }
+            ],
+        )
+        write(
+            self.root,
             "src/nvidia/src/gpu/gsp_image.rs",
             'pub fn image() { let _ = "nvdriver-ref/stock-windows/x.bin"; }\n',
+        )
+        report = audit_clean_room_sources(self.root)
+        self.assertTrue(report["ok"], report["violations"])
+        self.assertEqual(len(report["allowlisted_reference_paths"]), 1)
+        self.assertEqual(report["stale_baseline_entries"], [])
+
+        # A different path in the same (allowlisted) file is still a failure.
+        write(
+            self.root,
+            "src/nvidia/src/gpu/gsp_image.rs",
+            'pub fn image() { let _ = "nvdriver-ref/stock-windows/y.bin"; }\n',
         )
         report = audit_clean_room_sources(self.root)
         self.assertFalse(report["ok"])
         self.assertEqual(len(report["violations"]), 1)
         self.assertEqual(
-            report["violations"][0]["file"], "kernel-wddm/src/lib.rs"
+            report["violations"][0]["kind"], "proprietary_path"
         )
-        self.assertEqual(report["violations"][0]["kind"], "proprietary_path")
-        self.assertEqual(len(report["allowlisted_firmware_test_paths"]), 1)
-        self.assertEqual(
-            report["allowlisted_firmware_test_paths"][0]["file"],
+        # The allowlisted path is gone, so its baseline entry is now stale.
+        self.assertEqual(len(report["stale_baseline_entries"]), 1)
+
+    def test_stale_baseline_entry_fails_strict(self) -> None:
+        write_baseline(
+            self.root,
+            [
+                {
+                    "file": "src/nvidia/src/gpu/gsp_image.rs",
+                    "match": "nvdriver-ref/stock-windows/gone.bin",
+                    "justification": "pruned candidate",
+                }
+            ],
+        )
+        report = audit_clean_room_sources(self.root)
+        self.assertFalse(report["ok"])
+        self.assertEqual(len(report["stale_baseline_entries"]), 1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["--root", str(self.root), "--strict"]), 1)
+
+    def test_unparsable_baseline_fails_closed(self) -> None:
+        write(self.root, BASELINE_REL, "{not json")
+        write(
+            self.root,
             "src/nvidia/src/gpu/gsp_image.rs",
+            'pub fn image() { let _ = "nvdriver-ref/vbios/card.rom"; }\n',
         )
+        report = audit_clean_room_sources(self.root)
+        self.assertEqual(load_path_baseline(self.root), [])
+        self.assertFalse(report["ok"])
+        self.assertEqual(len(report["violations"]), 1)
 
     def test_orphan_modules_fail(self) -> None:
         write(self.root, "src/nvidia/src/gpu/ghost.rs", "pub fn ghost() {}\n")
@@ -169,20 +279,35 @@ class SyntheticTreeTests(unittest.TestCase):
 
 
 class RealRepoTests(unittest.TestCase):
-    def test_real_repo_passes_with_confined_allowlist(self) -> None:
-        report = audit_clean_room_sources(ROOT)
+    # One whole-tree scan serves both read-only assertions; the determinism
+    # test below still runs its own two fresh scans.
+    _report = None
+
+    @classmethod
+    def real_report(cls):
+        if cls._report is None:
+            cls._report = audit_clean_room_sources(ROOT)
+        return cls._report
+
+    def test_real_repo_passes_with_justified_baseline(self) -> None:
+        report = self.real_report()
         self.assertTrue(report["ok"], report["totals"])
         self.assertEqual(report["violations"], [])
         self.assertEqual(report["orphan_modules"], [])
+        self.assertEqual(report["stale_baseline_entries"], [])
         self.assertGreaterEqual(report["totals"]["files_scanned"], 200)
-        allowlisted_files = {
-            a["file"] for a in report["allowlisted_firmware_test_paths"]
-        }
+        baseline = load_path_baseline(ROOT)
+        self.assertTrue(baseline)
         self.assertTrue(
-            allowlisted_files <= ALLOWLISTED_FIRMWARE_TEST_FILES,
-            allowlisted_files,
+            all(entry["justification"] for entry in baseline),
+            "every baseline entry needs a one-line justification",
         )
-        self.assertGreaterEqual(len(report["allowlisted_firmware_test_paths"]), 1)
+        allowlisted = report["allowlisted_reference_paths"]
+        self.assertGreaterEqual(len(allowlisted), 1)
+        keys = {(entry["file"], entry["match"]) for entry in baseline}
+        self.assertEqual(
+            {(a["file"], a["match"]) for a in allowlisted}, keys
+        )
 
     def test_real_repo_deterministic(self) -> None:
         first = json.dumps(audit_clean_room_sources(ROOT), sort_keys=True)

@@ -6,34 +6,35 @@
 **Stock Reference Retained:** NVIDIA `621.01` (`oem68.inf`) preserved intact in DriverStore for one-command rollback  
 
 > **Evidence Tags:**
-> - `[H]` = Directly verified live on real VFIO RTX 5090 (`GB202`) silicon running `nvdriver_wddm.sys` (`0` BSODs, `0` minidumps).
+> - `[VM]` = Directly verified live on real VFIO RTX 5090 (`GB202`) silicon running `nvdriver_wddm.sys` inside the KVM/QEMU VM (`0` BSODs, `0` minidumps).
+> - `[H]` = bare-metal silicon only; not used anywhere in this report.
 > - `[A]` = Static clean-room REA verified against reference `621.01` (`nvlddmkm.sys` / `rm.elf`).
 > - `[O]` = Directly observed live against stock `621.01` (`Wave 14` baseline).
 > - `[V]` = Verified offline by `tools/validate_all.ps1` **6/6 PASS** (`43/43` Rust tests + `7/7` PE gate self-tests).
 
 ---
 
-## 1. Executive Summary (`[H]`)
+## 1. Executive Summary (`[VM]`)
 
 Wave 15 achieved full live hardware bring-up of `nvdriver_wddm.sys` (`v0.4.0.0`) on a live **NVIDIA GeForce RTX 5090 (`GB202`, `0x2b85`)**:
 
-1. **Full Live R620 (`621.01`) GSP-RM Silicon Boot to `GspReady` (`[H]`):**
+1. **Full Live R620 (`621.01`) GSP-RM Silicon Boot to `GspReady` (`[VM]`):**
    - `DxgkDdiStartDevice` enumerated PCI BAR0 (`64 MiB`), BAR1 (`32 GiB` ReBAR), BAR2 (`32 MiB`), verified `PMC_BOOT_0 = 0x1b2000a1` / `PMC_BOOT_42 = 0x1b2a1000` (`GB202`), loaded DriverStore firmware (`gsp_ga10x.bin`, `fmc_gb202.bin`, `bootloader_gb202.bin`), executed FSP Chain-of-Trust (`NVDM_TYPE_COT`), booted GSP BootROM -> GSP-FMC -> WPR2 (`0x07f11200..0x07f5d000`) -> LibOS3 -> R620 V2 `msgq`, completed `GMCAPI_CMD_GSP_INIT (0x0001_0001)` with **`NV_OK` (`0`)** and a **`1,112`-byte (`0x458`) live TLV response**, decoded live `GspStaticConfigInfo`, and transitioned to **`GspReady` (`GspDone ready=1, status=NV_OK, bus=6`)**.
-2. **Clean R620 Unload & Zero-SBR Re-Boot Cycle (`[H]`):**
+2. **Clean R620 Unload & Zero-SBR Re-Boot Cycle (`[VM]`):**
    - `Disable-PnpDevice` sends R620 `GMCAPI_CMD_GSP_UNLOAD (0x0001_0004)` -> GSP-RM cleanly tears down WPR2 (`0x7ffffe00..0x0`) and halts (`CPUCTL = 0x410`, `halted = 1`, zero leaked DMA buffers).
    - `Enable-PnpDevice` immediately cold-boots FSP -> GSP-FMC -> `GspReady` in `0 ms` wait (`FspWait = 0`) with **zero Secondary Bus Reset (SBR)** and **zero VM reboots**.
-3. **Automatic Zero-Reboot WPR2 Recovery (`[H]`):**
+3. **Automatic Zero-Reboot WPR2 Recovery (`[VM]`):**
    - Sanctioned Windows `pci.sys` V2 `SecondaryBusReset` (`GUID_DEVICE_RESET_INTERFACE_STANDARD`) is wired in `kernel-wddm/src/pci.rs` + `kernel-wddm/src/gsp_session.rs` as automatic recovery whenever a prior abnormal driver exit leaves WPR2 locked, verified across 5 consecutive zero-reboot live installs.
-4. **Live `\\.\NvAdminDevice`, `D3DKMTEscape`, `UMDRIVERPRIVATE`, & Live VRAM Telemetry (`[H]`):**
+4. **Live `\\.\NvAdminDevice`, `D3DKMTEscape`, `UMDRIVERPRIVATE`, & Live VRAM Telemetry (`[VM]`):**
    - `tools/live_wire_probe` passed **100%** live against `nvdriver_wddm.sys` `v0.4.0.0` across `\\.\NvAdminDevice` (`0x08DE0004` + `0x08DE0008` + AllocRoot/Device/Subdevice/Free + all 19 RM controls returning `"NVIDIA GeForce RTX 5090"` and `"GB202-A"`), `D3DKMTEscape` KMD/Common/RM escapes (with `KMD_NVML_GET_TELEMETRY` reporting live GSP-decoded `32,607 MiB` VRAM), and `KMTQAITYPE_UMDRIVERPRIVATE (0xCDF8)`.
-5. **Zero BSODs & Clean PE Hygiene (`[V][H]`):**
+5. **Zero BSODs & Clean PE Hygiene (`[V][VM]`):**
    - Canonical `target/wddm/nvdriver_wddm.sys`: **`102,400` bytes**, SHA-256 `5e702c24519bd4d74aa248d4900d6dd379c6adb5597f2c8e4234602b4e6f8a8e`, **`ntoskrnl.exe` only (37 imports)**, **`largest_stack = 552` bytes** (`<= 1024`), **`simd_instructions = 0`**, **0 Rust/clippy warnings**, `43/43` Rust tests + `7/7` PE gate self-tests passing.
 
 ---
 
-## 2. Live RTX 5090 GSP-RM Boot & Telemetry Evidence (`[H]`)
+## 2. Live RTX 5090 GSP-RM Boot & Telemetry Evidence (`[VM]`)
 
-| Stage / Metric | Live RTX 5090 (`GB202`) Observation (`[H]`) |
+| Stage / Metric | Live RTX 5090 (`GB202`) Observation (`[VM]`) |
 |---|---|
 | PnP Instance & Status | `PCI\VEN_10DE&DEV_2B85&SUBSYS_176119DA&REV_A1\4&253C4BB5&0&0015`, `Status: OK`, `Problem: CM_PROB_NONE`, `oem88.inf` (`v0.4.0.0`) |
 | FSP Chain-of-Trust | `NVDM_TYPE_COT` (`868 B`) accepted (`error = 0`), GSP BootROM `BR_RETCODE = 3`, GSP-FMC verified & locked live WPR2 |
@@ -49,9 +50,9 @@ Wave 15 achieved full live hardware bring-up of `nvdriver_wddm.sys` (`v0.4.0.0`)
 
 ---
 
-## 3. Root Causes Solved During Live Silicon Bring-Up (`[A][H]`)
+## 3. Root Causes Solved During Live Silicon Bring-Up (`[A][VM]`)
 
-| # | Symptom on Live RTX 5090 | Root Cause (`[A]`) | Fix Implemented (`[H]`) |
+| # | Symptom on Live RTX 5090 | Root Cause (`[A]`) | Fix Implemented (`[VM]`) |
 |---|---|---|---|
 | **1** | R620 GSP-RM rejected R580-era `GSP_ARGUMENTS_CACHED` / LibOS2 layout | R620 `621.01` requires `"GSP "` (`0x00c8` B) shifted queue geometry, LibOS3 `OOMRPT` (`0x4000` B), `GspFwWprMeta` `crash_report_dma`, and `GB20X_PMU_RESERVED = 0x0090_0000` | Updated `ga10x_gsp.rs`, `gsp_boot.rs`, and `gsp_session.rs` to exact R620 `621.01` layouts |
 | **2** | Stale WPR2 lock after abnormal teardown required manual VM reboot | GSP-FMC refuses boot when WPR2 is already locked; cold reset needed PCIe Secondary Bus Reset | Wired sanctioned `pci.sys` `GUID_DEVICE_RESET_INTERFACE_STANDARD` V2 `SecondaryBusReset` (`kernel-wddm/src/pci.rs`) as automatic recovery |
@@ -63,9 +64,9 @@ Wave 15 achieved full live hardware bring-up of `nvdriver_wddm.sys` (`v0.4.0.0`)
 
 ---
 
-## 4. Live Wire Probe & Parity Suite Results (`[H]`)
+## 4. Live Wire Probe & Parity Suite Results (`[VM]`)
 
-### 4.1 Clean-Room Wire Probe (`tools/live_wire_probe`) — **100% PASS (`[H]`)**
+### 4.1 Clean-Room Wire Probe (`tools/live_wire_probe`) — **100% PASS (`[VM]`)**
 - **`\\.\NvAdminDevice`:**
   - `IOCTL 0x08DE0004` (`mode 1` WDDM -> `count = 1`, `adapter_id = 0x600`; `mode 2` TCC -> `count = 0`).
   - `IOCTL 0x08DE0008` full lifecycle: `NV01_ROOT_CLIENT` (`0x05000003`) -> `NV01_DEVICE_0` & `NV20_SUBDEVICE_0` (`0x0500002a`) -> **19 RM controls (`0x0500002b`)** returning `NV_OK` (`"NVIDIA GeForce RTX 5090"`, `"GB202-A"`, `GB202` arch/PCI/BARs/P-state/GID/GSP telemetry) -> `RM_FREE` (`0x0500000c`).
@@ -73,7 +74,7 @@ Wave 15 achieved full live hardware bring-up of `nvdriver_wddm.sys` (`v0.4.0.0`)
   - `KMTQAITYPE_UMDRIVERPRIVATE (0xCDF8)` -> `NTSTATUS = 0x0`.
   - `KMD_ADAPTER_INFO (0x01000001)`, `KMD_GET_VRAM_MEMORY_INFO (0x01000012)`, `KMD_NVML_GET_TELEMETRY` (**live `32,607` MiB VRAM** from GSP-RM), Common escapes, and RM escapes -> `NTSTATUS = 0x0`, `hdr+0x2c = 1`, `rm_status = 0x0`.
 
-### 4.2 Wave 15 Parity Scorecard (`tools/replay_parity_suite.ps1`) (`[H]`)
+### 4.2 Wave 15 Parity Scorecard (`tools/replay_parity_suite.ps1`) (`[VM]`)
 Ran against the Wave 14 stock baseline (`target/captures/stock-621.01-rtx5090/` -> `target/captures/nvdriver-wave15-rtx5090/parity_scorecard.json`, excluded from git):
 - `stock_gpu_count: 6`, `nvdriver_gpu_count: 6` (PnP device enumeration matches).
 - **Honest Remaining Gaps (Wave 16 Scope):**
