@@ -1462,10 +1462,7 @@ fn stageb_s2_skeleton_pinned() {
     // blank lines only may precede it) — statement-prefix mutants
     // that pre-run logic before the permit check must fail (P1).
     let open_at = body.find("{\n").expect("executor body open missing");
-    let consult_line_at = body[..consult_at]
-        .rfind('\n')
-        .map(|i| i + 1)
-        .unwrap_or(0);
+    let consult_line_at = body[..consult_at].rfind('\n').map(|i| i + 1).unwrap_or(0);
     for line in body[open_at + 2..consult_line_at].lines() {
         let t = line.trim();
         assert!(
