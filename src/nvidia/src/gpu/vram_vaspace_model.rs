@@ -1205,6 +1205,21 @@ pub fn apply_reserve_set(
     planner: &mut PhysicalMemory,
     entries: &[ReserveSpec],
 ) -> Result<ReserveSet, ReserveSetError> {
+    apply_reserve_set_with(planner, entries, apply_reserve_entry)
+}
+
+fn should_rewind_ids(err: ReserveSetError) -> bool {
+    !matches!(err, ReserveSetError::RollbackFailed)
+}
+
+fn apply_reserve_set_with<F>(
+    planner: &mut PhysicalMemory,
+    entries: &[ReserveSpec],
+    mut apply_entry: F,
+) -> Result<ReserveSet, ReserveSetError>
+where
+    F: FnMut(&mut PhysicalMemory, ReserveSpec, u64, &mut ReserveSet) -> Result<(), ReserveSetError>,
+{
     if entries.len() > MAX_RESERVE_SET_ENTRIES {
         return Err(ReserveSetError::TooManyEntries);
     }
@@ -1213,9 +1228,7 @@ pub fn apply_reserve_set(
     }
     // Prevalidate every entry before any mutation: zero size, alignment,
     // overflow, then spec-vs-spec duplicate/overlap.
-    let mut idx = 0usize;
-    while idx < entries.len() {
-        let (_, base, size) = entries[idx];
+    for &(_, base, size) in entries {
         if size == 0 {
             return Err(ReserveSetError::Alloc(AllocError::InvalidSize));
         }
@@ -1225,15 +1238,10 @@ pub fn apply_reserve_set(
         if base.checked_add(size).is_none() {
             return Err(ReserveSetError::Alloc(AllocError::Overflow));
         }
-        idx += 1;
     }
-    let mut i = 0usize;
-    while i < entries.len() {
-        let (_, base, size) = entries[i];
+    for (i, &(_, base, size)) in entries.iter().enumerate() {
         let end = base.saturating_add(size);
-        let mut j = i + 1;
-        while j < entries.len() {
-            let (_, other_base, other_size) = entries[j];
+        for &(_, other_base, other_size) in entries.iter().skip(i + 1) {
             let other_end = other_base.saturating_add(other_size);
             if base == other_base && size == other_size {
                 return Err(ReserveSetError::Duplicate);
@@ -1241,9 +1249,7 @@ pub fn apply_reserve_set(
             if base < other_end && other_base < end {
                 return Err(ReserveSetError::Overlap);
             }
-            j += 1;
         }
-        i += 1;
     }
 
     let ids = reservation_id_snapshot(planner);
@@ -1252,16 +1258,14 @@ pub fn apply_reserve_set(
         .map(|segment| segment.base().saturating_add(segment.size()))
         .unwrap_or(0);
     let mut set = ReserveSet::empty();
-    let mut entry_idx = 0usize;
-    while entry_idx < entries.len() {
-        if let Err(err) = apply_reserve_entry(planner, entries[entry_idx], split_at, &mut set) {
-            let rewind_ids = !matches!(err, ReserveSetError::RollbackFailed);
+    for &entry in entries {
+        if let Err(err) = apply_entry(planner, entry, split_at, &mut set) {
+            let rewind_ids = should_rewind_ids(err);
             return match rollback_reserve_set(planner, &set, ids, rewind_ids) {
                 Ok(()) => Err(err),
                 Err(_) => Err(ReserveSetError::RollbackFailed),
             };
         }
-        entry_idx += 1;
     }
     Ok(set)
 }

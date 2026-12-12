@@ -1990,3 +1990,52 @@ fn push_handle_release_failure_poison_does_not_rewind_ids() {
         "poisoned rollback must not rewind ids"
     );
 }
+
+#[test]
+fn should_rewind_ids_table() {
+    // [V] The apply-level rewind decision is false only for
+    // RollbackFailed; every other error keeps the normal rewind path.
+    for err in [
+        ReserveSetError::TooManyEntries,
+        ReserveSetError::TooManyHandles,
+        ReserveSetError::Duplicate,
+        ReserveSetError::Overlap,
+        ReserveSetError::Alloc(AllocError::InvalidSize),
+        ReserveSetError::Alloc(AllocError::InvalidAlignment),
+        ReserveSetError::Alloc(AllocError::Overflow),
+        ReserveSetError::Alloc(AllocError::OutOfRange),
+        ReserveSetError::Alloc(AllocError::Overlap),
+        ReserveSetError::Alloc(AllocError::TableFull),
+    ] {
+        assert!(should_rewind_ids(err), "rewind expected for {err:?}");
+    }
+    assert!(!should_rewind_ids(ReserveSetError::RollbackFailed));
+}
+
+#[test]
+fn apply_level_rollback_failure_does_not_rewind_ids() {
+    // [V] Seam test for the real apply-level wiring: the injected
+    // RollbackFailed path must reach should_rewind_ids(err)==false, so the
+    // id counter stays advanced. Forcing rewind_ids=true must RED here.
+    let base = 0x1_0000_0000;
+    let mut memory = reserve_set_memory();
+    let result = apply_reserve_set_with(
+        &mut memory,
+        &[(ReserveKind::Other, base + 0x10000, 0x1000)],
+        |planner, _entry, _split_at, _set| {
+            let _stranded = planner
+                .reserve(ReserveKind::Other, base + 0x20000, 0x1000)
+                .map_err(ReserveSetError::Alloc)?;
+            Err(ReserveSetError::RollbackFailed)
+        },
+    );
+    assert_eq!(result, Err(ReserveSetError::RollbackFailed));
+    assert_eq!(
+        memory
+            .segment(PhysicalSegmentKind::VramVisible)
+            .unwrap()
+            .next_reservation_id,
+        2,
+        "apply-level RollbackFailed must not rewind ids"
+    );
+}
