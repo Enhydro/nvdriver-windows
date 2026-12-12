@@ -853,7 +853,13 @@ same-day fold of small kernel commits:
   identity match (reject source!=0); push/ack seam: verdicts
   beyond OK/NotPublished (PutUncertain/HoldForQuiescence)
   retain PendingAck — program_and_ack_head gains a Hold
-  branch before consuming G5-2 receipt classifications.
+  branch before consuming G5-2 receipt classifications;
+  M1 (Reviewer-3 integrated pass): S2 session teardown seat —
+  slots/steps/planner/arena/window handle currently persist
+  across mode-change/TDR/D3-D0 (only release_dma clears);
+  executor re-drive refuses occupied fail-closed today, but a
+  mode-change/TDR slot teardown-or-reuse seat is required
+  before executor dispatch is wired.
 
 ### S2 steps 2-3 design note (KMD-2, wt/kmd2-s2-steps23) `[A]`
 ### interface-check draft — no kernel code until lead OK
