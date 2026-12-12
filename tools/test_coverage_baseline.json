@@ -3,8 +3,6 @@
   "description": "Modules (repo-relative paths) with no fuzz/differential test per tools/audit_test_coverage_matrix.py. May only shrink; regenerate with --write-baseline after adding coverage.",
   "modules": [
     "src/common/abi/src/lib.rs",
-    "src/nvidia/src/gpu/display/mode_change_model.rs",
-    "src/nvidia/src/gpu/display/scanout_register_model/mod.rs",
     "src/nvidia/src/lib.rs"
   ]
 }
