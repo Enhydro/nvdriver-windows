@@ -836,4 +836,10 @@ same-day fold of small kernel commits:
   slots attest complete with an empty list). Ranges outside
   FB, overlapping each other or INST_VRAM/VGA, duplicates and
   zero sizes all refuse via core rollback — nothing trusted
-  blindly beyond the attestation contract itself.
+  blindly beyond the attestation contract itself. Residuals
+  tracked for enabling (Reviewer-3 R2/R4): sampler-skip
+  observability (unmapped now publishes invalid, distinguishing
+  unmapped from unfinished; a dedicated skip counter joins the
+  enabling klog design — CommitVP a/b/c/d allocated); the
+  flip_refused counter mixes ack-failures with feed refusals
+  (distinct ack-fail counter at enabling klog design).
