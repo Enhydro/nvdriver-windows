@@ -1752,6 +1752,16 @@ fn stageb_s2_skeleton_pinned() {
         1,
         "step-1 must apply the caller reserve set exactly once, before alloc (P1)"
     );
+    let apply_at = s1n
+        .find("apply_reserve_set(")
+        .expect("step-1 must apply the caller reserve set");
+    let alloc_at = s1n
+        .find("planner.alloc(")
+        .expect("step-1 must allocate from the session planner");
+    assert!(
+        apply_at < alloc_at,
+        "caller reserve set must be applied before alloc ({apply_at} < {alloc_at}) (P1)"
+    );
     assert_eq!(
         s1n.matches("release_reserve_set(").count(),
         2,
