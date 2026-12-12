@@ -13,8 +13,8 @@
 //! relaxed store is rarely reordered observably, and LLVM may or may
 //! not reorder the slot stores around it; this pin is deterministic
 //! on correct code and is the strongest host-side statement
-//! available. The `Release` publish remains required by inspection
-//! for weakly-ordered targets.
+//! available. Orchestrator ruling: Release retention by inspection,
+//! litmus tooling unavailable offline.
 
 use nv_win_core::gpu::display::isr_handoff_model::{HandoffEntry, HandoffKind, HandoffRing};
 use std::sync::Arc;
