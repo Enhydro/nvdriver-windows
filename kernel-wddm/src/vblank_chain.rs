@@ -927,7 +927,8 @@ pub fn note_source_address(
 /// Immediate requests are denied at this edge (M7, code 3).
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 = queued,
-/// 1 = model reject, 2 = no flip chain, 3 = Immediate denied.
+/// 1 = model reject, 2 = no flip chain, 3 = Immediate denied,
+/// 4 = token queue full (BatchFull; audit B5 maps to INSUFFICIENT_RESOURCES).
 pub fn note_flip(
     state: &mut VblankChainState,
     buffer: usize,
@@ -954,6 +955,7 @@ pub fn note_flip(
                 state.flip_issued.fetch_add(1, Ordering::Relaxed);
                 0
             }
+            Err(nv_win_core::gpu::display::flip_chain_model::FlipChainError::BatchFull) => 4,
             Err(_) => 1,
         },
         None => 2,
@@ -1096,6 +1098,17 @@ pub fn flip_token_fence(state: &VblankChainState) -> u64 {
 /// IRQL: any (atomic store).
 pub fn note_dma_pending(state: &VblankChainState, count: u32) {
     state.dma_pending.store(count, Ordering::Relaxed);
+}
+
+/// Whether `head` is currently armed as the vblank source (submit-seat
+/// submit-or-fail predicate, audit B5).
+///
+/// IRQL: any (reads chain source under the caller's lock).
+pub fn head_armed(state: &VblankChainState, head: u8) -> bool {
+    matches!(
+        state.chain.source(),
+        VblankSource::HardwareHead { head: armed } if armed == head
+    )
 }
 
 /// Arm a head as the vblank source on the OWNED chain (gate-5 modeset hook;

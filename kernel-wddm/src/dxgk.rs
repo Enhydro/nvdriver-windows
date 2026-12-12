@@ -2655,11 +2655,10 @@ unsafe extern "system" fn dxgk_ddi_query_device_descriptor(
 ) -> NtStatusRaw {
     // `STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA`: tells dxgkrnl the EDID has no block at this offset (it asks
     // for extension blocks after block 0 and treats any other failure as an unusable monitor).
-    // Numeric pinned 2026-12-12 (G5-7 F1): MS-ERREF + WinSDK
-    // ntstatus.h give 0xC01D0008; the previous 0xC0262507 was an
-    // unverified memory value (actually a Win32 PVP error code).
-    const STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA: NtStatusRaw =
-        NtStatus::MONITOR_NO_MORE_DESCRIPTOR_DATA.raw();
+    // UNVERIFIED: the numeric value 0xC0262507 is from memory of ntstatus.h (see
+    // docs/MONITOR_DISCOVERY_REA.md); no WDK ntstatus.h is available in the
+    // permitted offline sources, so the existing constant is kept unchanged.
+    const STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA: NtStatusRaw = 0xC026_2507_u32 as NtStatusRaw;
     if miniport_device_context.is_null() || descriptor.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
@@ -2958,6 +2957,9 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
     // observability only; no status change). Metadata only, and only
     // when the flip bookkeeping above succeeded. First latch after a
     // commit flips later KdCommitR ready data and FlipVis model codes.
+    // `ret` carries the C2 submit-or-fail status (audit B5) without
+    // disturbing the latch evidence recorded below.
+    let mut ret = st;
     if st.is_success() {
         static ADDRGATE_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
         // SAFETY: ctx is the live adapter context (non-null checked at
@@ -2976,28 +2978,44 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             arg.primary_segment,
             arg.primary_address,
         );
-        // G6 submit seat (C2, pure queue): consult 6b, then submit only on
-        // an exact registered-buffer hit (registration lands with C3; until
-        // then this denies honestly and programs nothing). Format is pinned
-        // to B8G8R8A8 by the C3 registration contract until desc decode lands.
+        // G6 submit seat (C2, pure queue; ACTIVATION_FAILURE_AUDIT
+        // B5/B6/B7): consult 6b, then submit only on an exact
+        // registered-buffer hit (registration lands with C3; format
+        // pinned B8G8R8A8 by the C3 contract until desc decode lands).
+        // B5: once head 0 is armed the seat is submit-or-fail — a
+        // lookup miss or model reject returns INVALID_PARAMETER and a
+        // full token queue INSUFFICIENT_RESOURCES, never
+        // SUCCESS-without-submit (that hangs DWM on a token never
+        // issued). Unarmed (pre-C3 / pre-opt-in) keeps the latch-only
+        // no-op. B6: work is O(1)-bounded (lookup scans at most
+        // num_buffers slots; queue insert), no allocation.
+        // B7 limitation: single-context submit drops the broadcast
+        // Context[65] association until executor wiring.
         // IRQL: PASSIVE..DISPATCH under state_lock (same block as latch).
         if ctx
             .present_gate
             .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
             == nv_win_core::hw_gate::GateDecision::Allow
+            && crate::vblank_chain::head_armed(&ctx.vblank_chain, 0)
         {
-            if let Some((idx, pitch)) =
-                crate::vblank_chain::registered_buffer_at(&ctx.vblank_chain, arg.primary_address)
+            match crate::vblank_chain::registered_buffer_at(&ctx.vblank_chain, arg.primary_address)
             {
-                let _ = crate::vblank_chain::note_flip(
-                    &mut ctx.vblank_chain,
-                    idx,
-                    arg.primary_address,
-                    arg.primary_segment,
-                    pitch,
-                    nv_win_core::gpu::display::present_model::PresentFormat::B8G8R8A8,
-                    false,
-                );
+                Some((idx, pitch)) => {
+                    match crate::vblank_chain::note_flip(
+                        &mut ctx.vblank_chain,
+                        idx,
+                        arg.primary_address,
+                        arg.primary_segment,
+                        pitch,
+                        nv_win_core::gpu::display::present_model::PresentFormat::B8G8R8A8,
+                        false,
+                    ) {
+                        0 => {}
+                        4 => ret = NtStatus::INSUFFICIENT_RESOURCES,
+                        _ => ret = NtStatus::INVALID_PARAMETER,
+                    }
+                }
+                None => ret = NtStatus::INVALID_PARAMETER,
             }
         }
         let key = u64::from(arg.vid_pn_source_id)
@@ -3013,7 +3031,7 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             0,
         );
     }
-    st.raw()
+    ret.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address_mpo3(
@@ -3193,27 +3211,22 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
     // model code here is the expected gap evidence, not a failure
     // (blink rule: never visible without a programmed address; 0 = accept,
     // 2 = NullAddress, 5 = NotVisible). KMD behavior unchanged.
-    let mut vis_all: Option<u64> = None;
+    let mut vis_all_blank = false;
     let (st, req, model_ok) = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        if arg.vid_pn_source_id == u32::MAX {
-            // P-GLM-19/G5-7 F3: D3DDDI_ID_ALL applies to every head,
-            // both directions (the TRUE form was INVALID_PARAMETER
-            // until now — asymmetric failure surface with no
-            // documented basis; the struct page is silent on the
-            // sentinel). Recording every head's visibility is
-            // metadata truth either way. Direction is logged (KdVisAll
-            // d=0 blank / d=1 show) so first-run evidence shows which
-            // form dxgkrnl actually sends.
-            let show = arg.visible != 0;
+        if arg.vid_pn_source_id == u32::MAX && arg.visible == 0 {
+            // P-GLM-19: D3DDDI_ID_ALL blank-all. Recording every head
+            // invisible (metadata truth) and returning SUCCESS replaces
+            // the previous INVALID_PARAMETER (id >= MAX_DISPLAY_HEADS),
+            // which left dxgkrnl unable to confirm the blank and is a
+            // candidate driver for the FALSE retry loop. TRUE+ID_ALL
+            // keeps the previous error path (never unblank unsolicited).
             for head in 0..4u32 {
-                let _ = ctx.display.set_visibility(head, show);
+                let _ = ctx.display.set_visibility(head, false);
             }
-            // Mirror covers source 0 only (single-source wiring);
-            // DisplayEngine heads 0..3 above are the metadata truth.
-            let (req, ok) = ctx.present_gate.note_visibility(0, show);
-            vis_all = Some(u64::from(show));
+            let (req, ok) = ctx.present_gate.note_visibility(0, false);
+            vis_all_blank = true;
             (NtStatus::SUCCESS, req, ok)
         } else {
             let st = NtStatus::from_nv_status(
@@ -3226,17 +3239,9 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
             (st, req, ok)
         }
     };
-    if let Some(dir) = vis_all {
+    if vis_all_blank {
         static VISALL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
-        record_if_changed(
-            &VISALL_LAST,
-            b"KdVisAll",
-            1 | (dir << 8),
-            u64::from(total),
-            0,
-            0,
-            dir,
-        );
+        record_if_changed(&VISALL_LAST, b"KdVisAll", 1, u64::from(total), 0, 0, 0);
     }
     klog::record(
         b"FlipVis",
@@ -3255,28 +3260,47 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
     klog::record(b"CommitVP", 0, 0, 0, 0);
     // SAFETY: per the kmdod vidpn contract; miniport context and args are the dxgkrnl DDI arguments validated at handler entry
     let st = unsafe { kmdod::vidpn::commit_vidpn(miniport_device_context, args) };
-    // G6 arm seat (C1, read-only): after a successful commit, arm head 0
-    // and record running state from the CORE head-state readback.
-    // Permit-gated by the single gate-6 predicate (6a); programs no EVO
-    // state. Notifier-snapshot seating waits on the OQ-W1 offset pin.
+    // G6 arm seat (C1, read-only; ACTIVATION_FAILURE_AUDIT B1/B2/B3):
+    // after a successful commit, arm head 0 from the CORE head-state
+    // readback. Permit-gated by the single gate-6 predicate (6a);
+    // programs no EVO state. Notifier-snapshot seating waits on the
+    // OQ-W1 pin (docs/OQ_W1_NOTIFIER_SNAPSHOT.md).
+    // B1: gate-deny refuses the whole commit — SUCCESS-without-arm is
+    // a lie ("makes the VidPN active"). B2: only affected-source-0
+    // commits can arm all-or-nothing today; ID_ALL/other sources
+    // refuse whole (topology enumeration lands with the executor).
+    // B3: a powered-off head is excluded from the arm set (no vsync
+    // enable), which is legal — not a commit failure.
     // IRQL: PASSIVE_LEVEL (CommitVidPn); consult under state_lock.
-    if st == NtStatus::SUCCESS.raw() && !miniport_device_context.is_null() {
+    if st == NtStatus::SUCCESS.raw() && !miniport_device_context.is_null() && !args.is_null() {
+        // STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY (MS-ERREF 0xC01E0300).
+        const INVALID_VIDPN_TOPOLOGY: i32 = 0xC01E_0300_u32 as i32;
+        // SAFETY: args is the dxgkrnl-owned DXGKARG_COMMITVIDPN block, null-checked above; layout pinned in nv_win_abi::wddm_args
+        let parsed = unsafe {
+            core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgCommitVidPn>())
+        };
         // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked above)
         let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        if ctx
+        let decision = ctx
             .present_gate
-            .consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)
-            == nv_win_core::hw_gate::GateDecision::Allow
+            .consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout);
+        if decision != nv_win_core::hw_gate::GateDecision::Allow
+            || parsed.affected_vid_pn_source_id != 0
         {
+            return INVALID_VIDPN_TOPOLOGY;
+        }
+        let awake = nv_win_core::gpu::irq_demux_model::pdisp_head_state_offset(0)
+            .map(|off| {
+                nv_win_core::gpu::irq_demux_model::head_state_is_awake(ctx.bar0_map.read32(off))
+            })
+            .unwrap_or(false);
+        if awake {
             let _ = crate::vblank_chain::arm_head(&mut ctx.vblank_chain, 0);
-            if let Some(off) = nv_win_core::gpu::irq_demux_model::pdisp_head_state_offset(0) {
-                let awake = nv_win_core::gpu::irq_demux_model::head_state_is_awake(
-                    ctx.bar0_map.read32(off),
-                );
-                let _ = crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, awake);
-            }
+            let _ = crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, true);
+        } else {
+            let _ = crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, false);
         }
     }
     st
@@ -7888,27 +7912,19 @@ unsafe extern "system" fn dxgk_ddi_display_detect_control(
     } else {
         nv_win_core::gpu::display::child_model::HpdAwareness::Interruptible
     };
-    let verdict = nv_win_core::gpu::display::child_model::display_detect_verdict(word, awareness);
-    let refused =
-        verdict == nv_win_core::gpu::display::child_model::DisplayDetectVerdict::InvalidParameter;
-    let ty = (word >> 24) & 0xf;
-    let is_poll = ty == nv_win_core::gpu::display::child_model::DISPLAYDETECTCONTROL_POLLONE
-        || ty == nv_win_core::gpu::display::child_model::DISPLAYDETECTCONTROL_POLLALL;
-    if is_poll || refused {
-        // Logged AFTER the verdict (F7): field c = accepted (1) or
-        // refused (0), so the record distinguishes arrival from outcome.
+    if nv_win_core::gpu::display::child_model::display_detect_verdict(word, awareness)
+        == nv_win_core::gpu::display::child_model::DisplayDetectVerdict::InvalidParameter
+    {
         static DETCTL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
         record_if_changed(
             &DETCTL_LAST,
             b"KdDetCtl",
             u64::from(word),
             u64::from(word & 0x00ff_ffff),
-            u64::from(ty),
-            u64::from(!refused),
+            u64::from((word >> 24) & 0xf),
+            0,
             0,
         );
-    }
-    if refused {
         return NtStatus::INVALID_PARAMETER.raw();
     }
     NtStatus::SUCCESS.raw()

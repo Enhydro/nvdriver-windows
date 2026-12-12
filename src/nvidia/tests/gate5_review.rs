@@ -725,7 +725,9 @@ fn stageb_c1_arm_seat_pinned() {
         .find("fn dxgk_ddi_commit_vid_pn(")
         .expect("commit handler missing");
     let rest = &DXGK_RS[start..];
-    let end = rest.find("\nunsafe extern").expect("commit handler close missing");
+    let end = rest
+        .find("\nunsafe extern")
+        .expect("commit handler close missing");
     let body = &rest[..end];
     let success_at = body
         .find("NtStatus::SUCCESS.raw()")
@@ -774,6 +776,9 @@ fn stageb_c2_submit_seat_pinned() {
     let consult_at = body
         .find("consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)")
         .expect("submit seat must consult gate 6b");
+    let armed_at = body
+        .find("head_armed(&ctx.vblank_chain, 0)")
+        .expect("submit-or-fail must predicate on armed head (B5)");
     let lookup_at = body
         .find("registered_buffer_at(")
         .expect("submit seat must do exact registration lookup");
@@ -781,8 +786,16 @@ fn stageb_c2_submit_seat_pinned() {
         .find("note_flip(")
         .expect("submit seat must call note_flip");
     assert!(
-        latch_at < consult_at && consult_at < lookup_at && lookup_at < flip_at,
-        "submit order must be latch ({latch_at}) -> consult ({consult_at}) -> lookup ({lookup_at}) -> note_flip ({flip_at})"
+        latch_at < consult_at
+            && consult_at < armed_at
+            && armed_at < lookup_at
+            && lookup_at < flip_at,
+        "submit order must be latch ({latch_at}) -> consult ({consult_at}) -> armed ({armed_at}) -> lookup ({lookup_at}) -> note_flip ({flip_at})"
+    );
+    assert!(
+        body.contains("NtStatus::INSUFFICIENT_RESOURCES")
+            && body.contains("NtStatus::INVALID_PARAMETER"),
+        "submit-or-fail must map errors (B5), never SUCCESS-without-submit"
     );
     assert!(
         body.contains("PresentFormat::B8G8R8A8"),
@@ -796,6 +809,14 @@ fn stageb_c2_submit_seat_pinned() {
     assert!(
         VBLANK_RS.contains("pub fn registered_buffer_at("),
         "registered_buffer_at seat missing"
+    );
+    assert!(
+        VBLANK_RS.contains("pub fn head_armed("),
+        "head_armed seat missing (B5 predicate)"
+    );
+    assert!(
+        VBLANK_RS.contains("FlipChainError::BatchFull"),
+        "note_flip must distinguish queue-full (B5 mapping)"
     );
     for seat in ["pub fn register_buffer(", "pub fn note_buffer_resident("] {
         let s = VBLANK_RS.find(seat).expect("registration seat missing");
