@@ -66,36 +66,46 @@ fn legacy_digit_5_is_deny_only_in_every_combination() {
 fn policy_code_4_issues_no_mutating_step() {
     // Every step in the canonical GSP_RM plan (forward + full rollback)
     // is unissuable at policy code 4 (Gate4a tier).
-    let plan = plan_sequence_with_options(&rm_inputs(), &SequenceOptions::GSP_RM).unwrap();
-    let mut done = [false; MAX_STEPS];
-    for s in done.iter_mut().take(plan.len) {
-        *s = true;
-    }
-    let rb = rollback_plan(&plan, &done);
-    for step in plan
-        .steps
-        .iter()
-        .take(plan.len)
-        .chain(rb.steps.iter().take(rb.len))
-    {
-        if step_class(step.kind) == StepClass::Mutating {
-            assert!(
-                !can_issue_at_code(step.kind, Gate::Gate4a.code()),
-                "{:?} at 4a",
-                step.kind
-            );
-            assert!(
-                !can_issue_at_code(step.kind, 4),
-                "{:?} at code 4",
+    // Variants (Hardening minor): attached-head (flush pair), FEC +
+    // post-LT + sink-power plans must also issue nothing at code 4.
+    let mut v_flush = rm_inputs();
+    v_flush.head_active = true;
+    let mut v_fec = rm_inputs();
+    v_fec.fec_requested = true;
+    v_fec.post_lt_adjust_supported = true;
+    v_fec.sink_power_on_before_lt = true;
+    for inp in [rm_inputs(), v_flush, v_fec] {
+        let plan = plan_sequence_with_options(&inp, &SequenceOptions::GSP_RM).unwrap();
+        let mut done = [false; MAX_STEPS];
+        for s in done.iter_mut().take(plan.len) {
+            *s = true;
+        }
+        let rb = rollback_plan(&plan, &done);
+        for step in plan
+            .steps
+            .iter()
+            .take(plan.len)
+            .chain(rb.steps.iter().take(rb.len))
+        {
+            if step_class(step.kind) == StepClass::Mutating {
+                assert!(
+                    !can_issue_at_code(step.kind, Gate::Gate4a.code()),
+                    "{:?} at 4a",
+                    step.kind
+                );
+                assert!(
+                    !can_issue_at_code(step.kind, 4),
+                    "{:?} at code 4",
+                    step.kind
+                );
+            }
+            assert_eq!(
+                step.min_gate() == Gate::Gate4a,
+                false,
+                "{:?} is Gate4a-tiered",
                 step.kind
             );
         }
-        assert_eq!(
-            step.min_gate() == Gate::Gate4a,
-            false,
-            "{:?} is Gate4a-tiered",
-            step.kind
-        );
     }
 }
 
@@ -134,44 +144,76 @@ fn hw_gate_and_gate5_cross_product_without_optin_always_deny() {
         requested_stage: Gate5Stage::RmOnly,
     };
     assert_eq!(evaluate_gate5(&base), GateDecision::Allow);
-    for completed in [1u8, 2, 3, 255] {
+    // Exact DenyReason per deviation (cause-swap mutants must die).
+    for completed in [1u8, 2, 3] {
         let i = Gate5Inputs {
             completed_stage: completed,
             ..base
         };
-        assert_ne!(
+        assert_eq!(
             evaluate_gate5(&i),
-            GateDecision::Allow,
+            GateDecision::Deny(DenyReason::OutOfOrder),
             "completed={completed}"
         );
     }
-    let devs = [
-        Gate5Inputs {
-            opt_in_present: false,
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            completed_stage: 255,
             ..base
-        },
-        Gate5Inputs {
-            lock_clear: false,
-            ..base
-        },
-        Gate5Inputs {
-            previous_boot_abrupt: true,
-            ..base
-        },
-        Gate5Inputs {
-            attempted_this_load: true,
-            ..base
-        },
-        Gate5Inputs {
+        }),
+        GateDecision::Deny(DenyReason::CounterSaturated)
+    );
+    // The one other Allow cell: FullModeset after completed RmOnly.
+    assert_eq!(
+        evaluate_gate5(&Gate5Inputs {
+            completed_stage: 1,
             requested_stage: Gate5Stage::FullModeset,
             ..base
-        },
+        }),
+        GateDecision::Allow
+    );
+    let devs: [(Gate5Inputs, DenyReason); 5] = [
+        (
+            Gate5Inputs {
+                opt_in_present: false,
+                ..base
+            },
+            DenyReason::NoOptIn,
+        ),
+        (
+            Gate5Inputs {
+                lock_clear: false,
+                ..base
+            },
+            DenyReason::NeedAckCrash,
+        ),
+        (
+            Gate5Inputs {
+                previous_boot_abrupt: true,
+                ..base
+            },
+            DenyReason::NeedAckCrash,
+        ),
+        (
+            Gate5Inputs {
+                attempted_this_load: true,
+                ..base
+            },
+            DenyReason::OutOfOrder,
+        ),
+        (
+            Gate5Inputs {
+                requested_stage: Gate5Stage::FullModeset,
+                ..base
+            },
+            DenyReason::OutOfOrder,
+        ),
     ];
-    for i in devs {
-        assert_ne!(
+    for (i, want) in devs {
+        assert_eq!(
             evaluate_gate5(&i),
-            GateDecision::Allow,
-            "deviation must deny: {i:?}"
+            GateDecision::Deny(want),
+            "deviation cause must be exact: {i:?}"
         );
     }
 }
