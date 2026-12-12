@@ -789,6 +789,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "pci_bus_touch_audit",
                 "debug_break_audit",
                 "gate_ledger_audit",
+                "display_test_coverage",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")
