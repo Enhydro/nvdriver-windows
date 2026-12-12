@@ -84,8 +84,11 @@ raster from the last proven anchor (wrapping by frame period). **[A]**
 
 ## Verification (`[V]`)
 
-**[V]** Thirteen unit tests pin vsync-locked eligibility, Immediate
-denial, no-completion-without-proven-event, cancel/supersede FIFO
+**[V]** The `flip_chain_model` unit suite (38 `#[test]`s on main
+`6d388029`; re-derive with
+`grep -c '^#\[test\]' src/nvidia/src/gpu/display/flip_chain_model/tests.rs`)
+pins vsync-locked eligibility, Immediate denial,
+no-completion-without-proven-event, cancel/supersede FIFO
 order, wrong-proven-address and backwards-timestamp rejection with no
 state change, buffer reuse, submit validation, mode flush, TDR/stop
 exactly-once drains, scanline anchoring, and the ISO seam against
