@@ -191,7 +191,10 @@ class RealRepoTests(unittest.TestCase):
         self.assertEqual(report["new_gaps"], [])
         # Floor lowered 90 -> 89 in P-GLM-19/G6-8: dxgk_ddi_render
         # gained its PASSIVE_LEVEL IRQL doc, shrinking the gap set.
-        self.assertGreaterEqual(report["totals"]["gaps"], 89)
+        # Floor lowered 89 -> 85 in the GLM G6-8/G6-9/CI2-3/R-1/R-2
+        # chain: present_to_hw_queue, display_detect_control,
+        # query_dependent_engine_group (+2) gained IRQL docs.
+        self.assertGreaterEqual(report["totals"]["gaps"], 85)
         self.assertGreaterEqual(report["totals"]["files_scanned"], 18)
 
 
