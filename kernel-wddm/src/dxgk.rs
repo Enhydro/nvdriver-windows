@@ -2244,13 +2244,10 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
     };
     klog::record(b"StopPlan", stop_from, stop_len, stop_gpu, 0);
     // Vblank drain seat (Stop): retire staged flips as cancellations and
-    // disarm before the poller join; EN clear only under the gate-6 permit
-    // (deny-by-default today). Drain failure never changes NTSTATUS.
-    let vb_permit = ctx
-        .present_gate
-        .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
-        == nv_win_core::hw_gate::GateDecision::Allow;
-    crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, vb_permit);
+    // disarm before the poller join. EN clear is de-init: unconditional
+    // on Stop/TDR, never permit-gated, never sampled after note_stop
+    // cleared permits (K3 ruling). Drain failure never changes NTSTATUS.
+    crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, true);
     // SAFETY: ctx is the null-checked live adapter context; the callee's # Safety contract (bounded join, no free on timeout) is upheld by the caller-side skip logic below
     let poller_stopped = unsafe { stop_hw_completion_poller(ctx) };
     stop_budget.set_poller_stopped(poller_stopped);
@@ -2380,6 +2377,11 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
     clear_active_adapter_ctx(ctx_ptr);
     // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *ctx_ptr };
+    // Vblank drain seat (Remove, K1): retire staged flips and disarm
+    // before the poller join/free below, matching the Surprise seat.
+    // permit=false: no MMIO on the remove path (device may be gone);
+    // EN clear unconditional applies to Stop/TDR only (K3 ruling).
+    crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, false);
     // Bounded stop budget, same phases as StopDevice (the vsync timer is
     // stopped above, before the budget begins, like StopDevice phase 0).
     let mut stop_budget = stop_trace::begin();
@@ -3395,11 +3397,8 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
     // Vblank power seats (G6): D3 (PowerDeviceD3=4) drains as Stop; D0 (1)
     // installs a fresh chain. Drain never blocks the transition.
     if device_power_state == 4 {
-        let vb_permit = ctx
-            .present_gate
-            .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
-            == nv_win_core::hw_gate::GateDecision::Allow;
-        crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, vb_permit);
+        // EN clear unconditional (de-init, K3 ruling; D3 is stop-like).
+        crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, true);
     } else if device_power_state == 1 {
         ctx.vblank_chain = crate::vblank_chain::VblankChainState::new(0, 4, fw_flip_timing());
     }
@@ -6859,6 +6858,15 @@ unsafe extern "system" fn dxgk_ddi_reset_from_timeout(
     {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        // K3: EN clear is de-init — unconditional on TDR (never sampled
+        // after note_tdr cleared permits; never on Surprise below).
+        let _ = crate::vblank_chain::control_vblank(
+            &mut ctx.vblank_chain,
+            &mut ctx.bar0_map,
+            crate::vblank_chain::INTERRUPT_CRTC_VSYNC,
+            false,
+            true,
+        );
         crate::vblank_chain::tdr_reset(&mut ctx.vblank_chain);
     }
     if !ctx.hw_exec.is_null() {
@@ -6909,15 +6917,13 @@ unsafe extern "system" fn dxgk_ddi_restart_from_timeout(
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let r = ctx.present_gate.note_tdr(false);
-        // Vblank restart seat: reopen submits after a TDR drain only;
-        // wrong-state (or no chain) installs a fresh chain (checklist).
-        // On success also restore the vblank control intent (A6: flip
-        // chain reopened behind a disarmed proof chain stalls silently);
-        // EN write stays permit-gated, notifier proof resumes at the
-        // modeset snapshot seat.
-        if crate::vblank_chain::restart_after_tdr(&mut ctx.vblank_chain) != 0 {
-            ctx.vblank_chain = crate::vblank_chain::VblankChainState::new(0, 4, fw_flip_timing());
-        } else {
+        // Vblank restart seat: restart_after_tdr ONLY (K2 ruling). On
+        // wrong-state the chain stays Stopped (honest failed/no-flip
+        // state) — never silently replace it: a fresh chain would reset
+        // token ids/fence/counters and could reopen a Stop-terminal
+        // chain. Fresh chains are built only at StartDevice/D0. On
+        // success also restore vblank control intent (A6).
+        if crate::vblank_chain::restart_after_tdr(&mut ctx.vblank_chain) == 0 {
             let permit = ctx
                 .present_gate
                 .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
