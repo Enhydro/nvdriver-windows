@@ -812,3 +812,14 @@ same-day fold of small kernel commits:
   (CE-DMA present path). Failure at any step refuses with no
   slot stored; bind failure frees the tile; downstream
   failure runs the undo ladder (`PhysicalMemory::free`).
+- **P1 enabling gate (G5-7/Hardening/Orch A fold-in):** step-1
+  refuses (typed code 2 + CommitVP `c`-field counter, existing
+  klog site) unless the caller attests its reserve list
+  complete for {WPR, GFW, display carve}; caller ranges are
+  sourced from GSP boot results by display bring-up — never
+  guessed. Caller reservation handles live in the slot and
+  are released by the undo ladder (unwind counted only when
+  every release/free succeeds). Enabling checklist: caller
+  sources WPR/GFW/carve ranges from GSP boot results; a
+  behavioral failure-at-every-step property test replaces
+  the static pins before enabling (E0152 today).

@@ -176,6 +176,10 @@ pub struct VblankChainState {
     /// S2 step-1 unwinds (slot freed after downstream failure).
     /// Counted, sticky; emitted on the CommitVP record `b` field.
     unwind_count: AtomicU64,
+    /// S2 step-1 completeness-attestation refusals (P1: caller
+    /// reserve list incomplete). Counted, sticky; emitted on the
+    /// CommitVP record `c` field (existing site, no klog growth).
+    s2_refusals: AtomicU64,
 
     /// THE `VblankNotifyChain` (M2 sole owner): proven gate, scanline
     /// anchor, present-id fence. Stepped only in `drain_one`.
@@ -302,6 +306,10 @@ impl VblankChainState {
             );
             core::ptr::write(
                 core::ptr::addr_of_mut!((*dst).unwind_count),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).s2_refusals),
                 AtomicU64::new(0),
             );
             Self::init_chain_field(dst, timing);
@@ -1493,6 +1501,22 @@ pub fn note_unwind(state: &VblankChainState) {
 /// IRQL: any (atomic read).
 pub fn unwind_count(state: &VblankChainState) -> u64 {
     state.unwind_count.load(Ordering::Relaxed)
+}
+
+/// Count one S2 step-1 completeness-attestation refusal (P1).
+/// Sticky; emitted on the CommitVP record `c` field (existing
+/// site — no new klog record, baseline does not grow).
+///
+/// IRQL: any (atomic increment).
+pub fn note_s2_refusal(state: &VblankChainState) {
+    state.s2_refusals.fetch_add(1, Ordering::Relaxed);
+}
+
+/// S2 completeness refusals counted (CommitVP `c` field source).
+///
+/// IRQL: any (atomic read).
+pub fn s2_refusal_count(state: &VblankChainState) -> u64 {
+    state.s2_refusals.load(Ordering::Relaxed)
 }
 
 /// Arm a head as the vblank source on the OWNED chain (gate-5 modeset hook;

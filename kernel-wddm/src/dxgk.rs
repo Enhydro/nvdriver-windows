@@ -3362,17 +3362,18 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
     // (F-d evidence on this existing site: 0 in failure-free runs;
     // emitted at exit, after the arm seat, so this call's failure
     // is visible even if it is the last commit before Stop).
-    let (arm_failures, unwind_count) = if miniport_device_context.is_null() {
-        (0, 0)
+    let (arm_failures, unwind_count, s2_refusals) = if miniport_device_context.is_null() {
+        (0, 0, 0)
     } else {
         // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked above)
         let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
         (
             crate::vblank_chain::arm_failures(&ctx.vblank_chain),
             crate::vblank_chain::unwind_count(&ctx.vblank_chain),
+            crate::vblank_chain::s2_refusal_count(&ctx.vblank_chain),
         )
     };
-    klog::record(b"CommitVP", arm_failures, unwind_count, 0, 0);
+    klog::record(b"CommitVP", arm_failures, unwind_count, s2_refusals, 0);
     st
 }
 

@@ -2844,10 +2844,9 @@ impl GspRuntimeSession {
         internal_client: u32,
         internal_subdevice: u32,
     ) {
-        const INST_VRAM: u64 = 0x0200_0000;
         let mut wi = [0u8; 24];
-        wi[0..8].copy_from_slice(&INST_VRAM.to_le_bytes());
-        wi[8..16].copy_from_slice(&0x1_0000u64.to_le_bytes());
+        wi[0..8].copy_from_slice(&S2_INST_VRAM_BASE.to_le_bytes());
+        wi[8..16].copy_from_slice(&S2_INST_VRAM_SIZE.to_le_bytes());
         wi[16..20].copy_from_slice(&2u32.to_le_bytes()); // ADDR_FBMEM
         wi[20..24].copy_from_slice(&2u32.to_le_bytes()); // NV_MEMORY_WRITECOMBINED
         let r = self.ampere_rm_ctrl_r570(
@@ -3139,29 +3138,48 @@ impl GspRuntimeSession {
     }
 }
 
+/// Display instance-memory carve, single cited source (P3):
+/// base/size as programmed by
+/// `ampere_display_instance_memory_setup`; origin per core
+/// `ReserveKind::InstVram` (OGKM
+/// `generated/g_disp_inst_mem_nvoc.h` allocation base/size +
+/// setter, via public ctrl2080internal.h control 0x20800a49).
+const S2_INST_VRAM_BASE: u64 = 0x0200_0000;
+const S2_INST_VRAM_SIZE: u64 = 0x1_0000;
+
 /// S2 registration request (plan s10.2): one scanout buffer to
-/// register once the per-stage steps land. `alloc` is carried
-/// for the step-4 validation shell until step 1 produces it
-/// (reserve API pending); `geometry` feeds step-1 validation.
+/// register once the per-stage steps land. `alloc` is the
+/// caller-carried handle retained for the step-4 shell's
+/// fallback identity only — step 4 validates the step-1 bound
+/// slot alloc (authoritative); `geometry` feeds step-1.
 pub struct S2RegisterRequest {
     pub slot: usize,
     pub alloc: nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc,
     pub phys_base: u64,
     pub backing_va: u64,
     pub geometry: Option<nv_win_core::gpu::vram_vaspace_model::ScanoutGeometry>,
+    /// Caller-supplied fixed reservations (kind, base, size):
+    /// WPR/GFW/display-carve ranges sourced from GSP boot
+    /// results by the display bring-up caller — never guessed
+    /// (P1). Applied before alloc; handles released on undo.
+    pub caller_reserves: [(nv_win_core::gpu::vram_vaspace_model::ReserveKind, u64, u64); 4],
+    pub caller_reserve_count: usize,
+    /// Completeness attestation: the caller asserts the list
+    /// covers every required kind {Wpr, Gfw, DisplayCarve} or
+    /// that a kind is not present on this arch. False refuses.
+    pub caller_reserves_complete: bool,
 }
 
 impl GspRuntimeSession {
-    /// S2 registration executor SKELETON (plan s10.2): permit-first,
-    /// step 1 typed-refuse seam (reserve API pending), steps 2–3
-    /// deny-stubbed fail-closed, steps 4–5 non-mutating validation
-    /// shells (core planning + slot validation only). Downstream
-    /// failure after step-1 success runs the step-1 undo ladder.
-    /// Return 0 means both shells passed — nothing is allocated,
-    /// mapped, bound, registered, resident, or marked ready by
-    /// this skeleton. Real steps land one commit at a time under
-    /// per-stage approvals; the sampler refresh after every bind
-    /// (plan s10 F4b) is part of step 3+.
+    /// S2 registration executor (plan s10.2): permit-first,
+    /// step 1 real alloc/bind/store (cited reserves + caller
+    /// attestation gate), steps 2–3 deny-stubbed fail-closed,
+    /// steps 4–5 non-mutating validation shells (step 4 consumes
+    /// the step-1 bound slot alloc). Downstream failure after
+    /// step-1 success runs the step-1 undo ladder. Return 0
+    /// means step 1 bound a slot and both shells passed —
+    /// nothing is GMMU-mapped, ctxdma-bound, registered,
+    /// resident, or marked ready until steps 2–3+ land.
     ///
     /// Lock/IRQL: caller holds `state_lock` for the consult (gate
     /// fields are written under the lock — Hardening minor);
@@ -3180,7 +3198,7 @@ impl GspRuntimeSession {
         {
             return 2;
         }
-        let code = self.ampere_s2_step1_alloc_pin(request);
+        let code = self.ampere_s2_step1_alloc_pin(state, request);
         if code != 0 {
             return code;
         }
@@ -3211,7 +3229,11 @@ impl GspRuntimeSession {
     /// session planner), pinned alloc + scanout bind + slot
     /// store. Every failure path refuses (2) with no slot stored;
     /// a bind failure frees the just-allocated tile first.
-    fn ampere_s2_step1_alloc_pin(&mut self, request: &S2RegisterRequest) -> u64 {
+    fn ampere_s2_step1_alloc_pin(
+        &mut self,
+        state: &crate::vblank_chain::VblankChainState,
+        request: &S2RegisterRequest,
+    ) -> u64 {
         if request.slot >= 4 || self.s2_slots[request.slot].is_some() {
             return 2;
         }
@@ -3252,6 +3274,14 @@ impl GspRuntimeSession {
         let Some(arch) = self.ampere_s2_scanout_arch() else {
             return 2;
         };
+        // P1 completeness gate: the caller attests its reserve
+        // list covers {WPR, GFW, display carve} (or a kind is
+        // absent on this arch). Incomplete refuses before any
+        // caller reserve is applied or allocation is made.
+        if !request.caller_reserves_complete || request.caller_reserve_count > 4 {
+            crate::vblank_chain::note_s2_refusal(state);
+            return 2;
+        }
         // Placement (fail-closed default): VramInvisible first —
         // the display engine fetches scanout via the EVO path and
         // no CPU write to the surface is assumed (present writes
@@ -3259,6 +3289,12 @@ impl GspRuntimeSession {
         let Some(planner) = self.s2_planner.as_mut() else {
             return 2;
         };
+        let mut taken: [Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8] =
+            [None; 8];
+        if !Self::ampere_s2_apply_caller_reserves(planner, request, &mut taken) {
+            Self::ampere_s2_release_taken(planner, &taken);
+            return 2;
+        }
         let kind = if planner
             .segment_size(nv_win_core::gpu::vram_vaspace_model::PhysicalSegmentKind::VramInvisible)
             > 0
@@ -3274,15 +3310,21 @@ impl GspRuntimeSession {
             true,
             false,
         ) else {
+            Self::ampere_s2_release_taken(planner, &taken);
             return 2;
         };
         let Ok(alloc) =
             nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc::bind(arch, &handle, geometry)
         else {
             let _ = planner.free(handle);
+            Self::ampere_s2_release_taken(planner, &taken);
             return 2;
         };
-        self.s2_slots[request.slot] = Some(S2SlotState { handle, alloc });
+        self.s2_slots[request.slot] = Some(S2SlotState {
+            handle,
+            alloc,
+            caller_reservations: taken,
+        });
         0
     }
 
@@ -3326,8 +3368,6 @@ impl GspRuntimeSession {
         }
         let fb = self.static_info.fb_length;
         let bar1 = self.bar1_size;
-        const INST_BASE: u64 = 0x0200_0000;
-        const INST_SIZE: u64 = 0x1_0000;
         let vga_size = match self.arch_family {
             ArchFamily::Ampere => wm::PRAMIN_SIZE,
             ArchFamily::Blackwell1 | ArchFamily::Blackwell2 => {
@@ -3338,7 +3378,7 @@ impl GspRuntimeSession {
         if fb == 0 || bar1 == 0 {
             return false;
         }
-        let Some(inst_end) = INST_BASE.checked_add(INST_SIZE) else {
+        let Some(inst_end) = S2_INST_VRAM_BASE.checked_add(S2_INST_VRAM_SIZE) else {
             return false;
         };
         if fb < inst_end || fb < vga_size {
@@ -3348,22 +3388,30 @@ impl GspRuntimeSession {
             return false;
         };
         let boundary = bar1.min(fb);
-        if !Self::ampere_s2_reserve_split(
+        let mut taken: [Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8] =
+            [None; 8];
+        let mut taken_count = 0usize;
+        let ok = Self::ampere_s2_reserve_split(
             &mut planner,
             ReserveKind::InstVram,
-            INST_BASE,
-            INST_SIZE,
+            S2_INST_VRAM_BASE,
+            S2_INST_VRAM_SIZE,
             boundary,
-        ) {
-            return false;
-        }
-        if !Self::ampere_s2_reserve_split(
+            &mut taken,
+            &mut taken_count,
+        ) && Self::ampere_s2_reserve_split(
             &mut planner,
             ReserveKind::Vga,
             fb - vga_size,
             vga_size,
             boundary,
-        ) {
+            &mut taken,
+            &mut taken_count,
+        );
+        if !ok {
+            for handle in taken.iter().flatten() {
+                let _ = planner.release_reservation(*handle);
+            }
             return false;
         }
         self.s2_planner = Some(planner);
@@ -3373,18 +3421,33 @@ impl GspRuntimeSession {
     /// Reserve `[base, base+size)`, splitting at the visible/
     /// invisible segment boundary when the range straddles it
     /// (`reserve` requires full containment in one segment;
-    /// never shrink the window). On failure the caller discards
-    /// the planner, releasing every reservation it holds — no
-    /// planner with partial reserves is ever stored.
+    /// never shrink the window). Every reservation handle is
+    /// kept in `taken` so the caller's failure path releases
+    /// each one (the planner is then discarded, never stored
+    /// with partial reserves).
     fn ampere_s2_reserve_split(
         planner: &mut nv_win_core::gpu::vram_vaspace_model::PhysicalMemory,
         kind: nv_win_core::gpu::vram_vaspace_model::ReserveKind,
         base: u64,
         size: u64,
         split_at: u64,
+        taken: &mut [Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8],
+        taken_count: &mut usize,
     ) -> bool {
-        if planner.reserve(kind, base, size).is_ok() {
-            return true;
+        fn push(
+            taken: &mut [Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8],
+            taken_count: &mut usize,
+            handle: nv_win_core::gpu::vram_vaspace_model::ReservationHandle,
+        ) -> bool {
+            if *taken_count >= taken.len() {
+                return false;
+            }
+            taken[*taken_count] = Some(handle);
+            *taken_count += 1;
+            true
+        }
+        if let Ok(handle) = planner.reserve(kind, base, size) {
+            return push(taken, taken_count, handle);
         }
         let Some(end) = base.checked_add(size) else {
             return false;
@@ -3392,8 +3455,63 @@ impl GspRuntimeSession {
         if split_at <= base || split_at >= end {
             return false;
         }
-        planner.reserve(kind, base, split_at - base).is_ok()
-            && planner.reserve(kind, split_at, end - split_at).is_ok()
+        let Ok(first) = planner.reserve(kind, base, split_at - base) else {
+            return false;
+        };
+        if !push(taken, taken_count, first) {
+            return false;
+        }
+        match planner.reserve(kind, split_at, end - split_at) {
+            Ok(second) => push(taken, taken_count, second),
+            Err(_) => false,
+        }
+    }
+
+    /// Apply the caller's reserve list (P1) into `taken`
+    /// (handles kept in the slot for undo release). Entries are
+    /// boundary-split like the cited reserves; zero-size or
+    /// failed entries refuse (caller then releases `taken`).
+    fn ampere_s2_apply_caller_reserves(
+        planner: &mut nv_win_core::gpu::vram_vaspace_model::PhysicalMemory,
+        request: &S2RegisterRequest,
+        taken: &mut [Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8],
+    ) -> bool {
+        let split_at = planner
+            .segment(nv_win_core::gpu::vram_vaspace_model::PhysicalSegmentKind::VramVisible)
+            .map(|s| s.base() + s.size())
+            .unwrap_or(0);
+        let mut taken_count = 0usize;
+        let mut i = 0usize;
+        while i < request.caller_reserve_count {
+            let (kind, base, size) = request.caller_reserves[i];
+            if size == 0 {
+                return false;
+            }
+            if !Self::ampere_s2_reserve_split(
+                planner,
+                kind,
+                base,
+                size,
+                split_at,
+                taken,
+                &mut taken_count,
+            ) {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
+    /// Release every taken caller reservation (best-effort per
+    /// handle; the caller decides the failure accounting).
+    fn ampere_s2_release_taken(
+        planner: &mut nv_win_core::gpu::vram_vaspace_model::PhysicalMemory,
+        taken: &[Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8],
+    ) {
+        for handle in taken.iter().flatten() {
+            let _ = planner.release_reservation(*handle);
+        }
     }
 
     /// Step-1 undo (ladder): free the slot's tile after any
@@ -3405,10 +3523,21 @@ impl GspRuntimeSession {
     ) {
         if slot < self.s2_slots.len() {
             if let Some(taken) = self.s2_slots[slot].take() {
+                // Truthful counter (P3): count the unwind only
+                // when every caller-reservation release and the
+                // slot free actually succeeded.
+                let mut ok = true;
                 if let Some(planner) = self.s2_planner.as_mut() {
-                    let _ = planner.free(taken.handle);
+                    for handle in taken.caller_reservations.iter().flatten() {
+                        ok &= planner.release_reservation(*handle).is_ok();
+                    }
+                    ok &= planner.free(taken.handle).is_ok();
+                } else {
+                    ok = false;
                 }
-                crate::vblank_chain::note_unwind(state);
+                if ok {
+                    crate::vblank_chain::note_unwind(state);
+                }
             }
         }
     }
@@ -3425,8 +3554,13 @@ impl GspRuntimeSession {
 
     /// Step 4 shell (non-mutating): core-side backing validation.
     fn ampere_s2_step4_plan_shell(&mut self, request: &S2RegisterRequest) -> u64 {
+        // Authoritative alloc = the step-1 bound slot alloc (the
+        // caller-carried alloc is never validated here).
+        let Some(slot) = self.s2_slots.get(request.slot).and_then(|s| s.as_ref()) else {
+            return 2;
+        };
         match nv_win_core::gpu::display::scanout_presenter::ScanoutPresenter::plan_registration_backing(
-            &request.alloc,
+            &slot.alloc,
             request.phys_base,
             request.backing_va,
             nv_win_core::gpu::display::present_model::PresentFormat::B8G8R8A8,

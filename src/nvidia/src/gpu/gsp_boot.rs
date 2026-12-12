@@ -15,6 +15,12 @@ pub const GSP_FW_WPR_META_FLAG_SRIOV_ENABLED: u8 = 1 << 2;
 pub const GSP_FW_WPR_META_FLAG_MULTI_GPU_NVLE: u8 = 1 << 3;
 
 pub const DEFAULT_VGA_WORKSPACE_SIZE: u64 = 0x10_0000;
+/// VGA workspace size for Hopper/Blackwell (GH100+): 128 KiB
+/// (`VGA_WORKSPACE_SIZE`, OGKM `generated/g_mem_mgr_nvoc.h:149`;
+/// applied by the Hopper/Blackwell WPR2 initializer
+/// `init_wpr_meta_gh100` below). Not applicable to GA10x, whose
+/// workspace size derives from `compute_layout` (PRAMIN
+/// envelope) in `ga10x_wpr_meta`.
 pub const GH100_VGA_WORKSPACE_SIZE: u64 = 0x2_0000;
 pub const WPR2_META_GUARD_SIZE: u64 = 0x10_0000;
 /// `kpmuReservedMemorySizeGet` (`KernelPmu + 0x120`) on GB202..GB207 in R620 (`621.01`

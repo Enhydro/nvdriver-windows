@@ -159,6 +159,10 @@ enum Msg620 {
 pub struct S2SlotState {
     pub handle: nv_win_core::gpu::vram_vaspace_model::AllocationHandle,
     pub alloc: nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc,
+    /// Caller reservation handles applied for this slot (P1;
+    /// released by the step-1 undo ladder, never leaked).
+    pub caller_reservations:
+        [Option<nv_win_core::gpu::vram_vaspace_model::ReservationHandle>; 8],
 }
 
 /// NonPagedPool-allocated coherent DMA state for an active live `GB202` GSP-RM session.

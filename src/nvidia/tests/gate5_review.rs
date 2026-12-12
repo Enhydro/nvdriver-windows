@@ -1690,7 +1690,7 @@ fn stageb_s2_skeleton_pinned() {
     }
     let mut prev = consult_at;
     for step in [
-        "ampere_s2_step1_alloc_pin(request)",
+        "ampere_s2_step1_alloc_pin(state, request)",
         "ampere_s2_step2_gmmu_map(request)",
         "ampere_s2_step3_ctxdma_bind(request)",
         "ampere_s2_step4_plan_shell(request)",
