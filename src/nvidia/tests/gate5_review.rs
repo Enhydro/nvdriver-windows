@@ -735,20 +735,23 @@ fn stageb_c1_arm_seat_pinned() {
     let consult_at = body
         .find("consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)")
         .expect("arm seat must consult gate 6a");
+    let affected_at = body
+        .find("affected_vid_pn_source_id == 0")
+        .expect("variant arms only single-head-0 commits");
     let arm_at = body
         .find("arm_head(&mut ctx.vblank_chain, 0)")
         .expect("arm seat must arm head 0");
-    let running_at = body
-        .find("set_head_running(&mut ctx.vblank_chain, 0, awake)")
-        .expect("arm seat must record running from readback");
     let awake_at = body
         .find("head_state_is_awake(")
-        .expect("running must come from CORE head_state_is_awake");
+        .expect("arm must be readback-sourced (B3)");
     assert!(
-        success_at < consult_at && consult_at < arm_at && arm_at < running_at,
-        "arm order must be SUCCESS ({success_at}) -> consult ({consult_at}) -> arm ({arm_at}) -> running ({running_at})"
+        !body.contains("return INVALID_VIDPN_TOPOLOGY"),
+        "variant must never refuse CommitVidPn (B1/B2 held pending G5-7)"
     );
-    assert!(awake_at < running_at, "readback must precede set_head_running");
+    assert!(
+        success_at < consult_at && consult_at < affected_at && affected_at < awake_at && awake_at < arm_at,
+        "variant arm order must be SUCCESS ({success_at}) -> consult ({consult_at}) -> affected ({affected_at}) -> readback ({awake_at}) -> arm ({arm_at})"
+    );
     assert!(
         !body.contains("note_flip("),
         "C1 arm seat must not submit flips (that is C2/S3)"

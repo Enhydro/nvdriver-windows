@@ -3260,21 +3260,19 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
     klog::record(b"CommitVP", 0, 0, 0, 0);
     // SAFETY: per the kmdod vidpn contract; miniport context and args are the dxgkrnl DDI arguments validated at handler entry
     let st = unsafe { kmdod::vidpn::commit_vidpn(miniport_device_context, args) };
-    // G6 arm seat (C1, read-only; ACTIVATION_FAILURE_AUDIT B1/B2/B3):
-    // after a successful commit, arm head 0 from the CORE head-state
-    // readback. Permit-gated by the single gate-6 predicate (6a);
-    // programs no EVO state. Notifier-snapshot seating waits on the
-    // OQ-W1 pin (docs/OQ_W1_NOTIFIER_SNAPSHOT.md).
-    // B1: gate-deny refuses the whole commit — SUCCESS-without-arm is
-    // a lie ("makes the VidPN active"). B2: only affected-source-0
-    // commits can arm all-or-nothing today; ID_ALL/other sources
-    // refuse whole (topology enumeration lands with the executor).
-    // B3: a powered-off head is excluded from the arm set (no vsync
-    // enable), which is legal — not a commit failure.
+    // G6 arm seat (C1 VARIANT, read-only): arm head 0 only when gate
+    // 6a allows; deny returns SUCCESS without arming. The B1/B2
+    // fail-closed form (5b196c9: refuse commit on deny / non-head-0
+    // affected source) is HELD out of image candidates pending the
+    // G5-7 CommitVidPn-failure-semantics verdict — a refused first
+    // commit may stop the adapter (liverun1 DDC-refusal class).
+    // Honest refusal lives at the submit seat (B5), where the docs
+    // allow per-call NTSTATUS. B3 retained: readback precedes arm;
+    // powered-off head excluded (no vsync enable). Programs no EVO
+    // state; notifier snapshot waits on the OQ-W1 pin
+    // (docs/OQ_W1_NOTIFIER_SNAPSHOT.md).
     // IRQL: PASSIVE_LEVEL (CommitVidPn); consult under state_lock.
     if st == NtStatus::SUCCESS.raw() && !miniport_device_context.is_null() && !args.is_null() {
-        // STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY (MS-ERREF 0xC01E0300).
-        const INVALID_VIDPN_TOPOLOGY: i32 = 0xC01E_0300_u32 as i32;
         // SAFETY: args is the dxgkrnl-owned DXGKARG_COMMITVIDPN block, null-checked above; layout pinned in nv_win_abi::wddm_args
         let parsed = unsafe {
             core::ptr::read_unaligned(args.cast::<nv_win_abi::wddm_args::DxgkArgCommitVidPn>())
@@ -3283,24 +3281,23 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
         let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        let decision = ctx
+        if ctx
             .present_gate
-            .consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout);
-        if decision != nv_win_core::hw_gate::GateDecision::Allow
-            || parsed.affected_vid_pn_source_id != 0
+            .consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)
+            == nv_win_core::hw_gate::GateDecision::Allow
+            && parsed.affected_vid_pn_source_id == 0
         {
-            return INVALID_VIDPN_TOPOLOGY;
-        }
-        let awake = nv_win_core::gpu::irq_demux_model::pdisp_head_state_offset(0)
-            .map(|off| {
-                nv_win_core::gpu::irq_demux_model::head_state_is_awake(ctx.bar0_map.read32(off))
-            })
-            .unwrap_or(false);
-        if awake {
-            let _ = crate::vblank_chain::arm_head(&mut ctx.vblank_chain, 0);
-            let _ = crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, true);
-        } else {
-            let _ = crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, false);
+            let awake = nv_win_core::gpu::irq_demux_model::pdisp_head_state_offset(0)
+                .map(|off| {
+                    nv_win_core::gpu::irq_demux_model::head_state_is_awake(ctx.bar0_map.read32(off))
+                })
+                .unwrap_or(false);
+            if awake {
+                let _ = crate::vblank_chain::arm_head(&mut ctx.vblank_chain, 0);
+                let _ = crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, true);
+            } else {
+                let _ = crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, false);
+            }
         }
     }
     st
