@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
+Totals: 58 models — WIRED 2, PARTIAL 23, UNWIRED 33.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -62,6 +62,7 @@ Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
 | `present_model` | `gpu::display::present_model` | PARTIAL | 67 | 13% | 28 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
+| `scanout_register_model` | `gpu::display::scanout_register_model::scanout_register_model` | UNWIRED | 19 | 0% | 0 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
 | `stop_budget_model` | `gpu::stop_budget_model` | PARTIAL | 19 | 37% | 32 |
 | `submit_model` | `gpu::submit_model` | PARTIAL | 133 | 2% | 7 |
@@ -782,6 +783,13 @@ Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
 
 - Source: `src/nvidia/src/gpu/display/scanout_plan.rs` (`gpu::display::scanout_plan`)
 - Public surface: 10 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `scanout_register_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/scanout_register_model/mod.rs` (`gpu::display::scanout_register_model::scanout_register_model`)
+- Public surface: 19 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
