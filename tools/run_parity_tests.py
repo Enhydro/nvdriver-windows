@@ -116,20 +116,26 @@ def _worker_init(top_level: str) -> None:
 
 
 def _run_class(task):
-    _key, test_ids = task
-    records = []
+    (module_name, qualname), test_ids = task
+    # Run the class as a real TestSuite: unittest invokes class fixtures
+    # (setUpClass/tearDownClass) only through TestSuite, never through
+    # per-test __call__. Invoking tests individually skipped setUpClass
+    # entirely (GLM seat pins: 6 errors parallel vs green serial).
+    try:
+        obj = __import__(module_name, fromlist=["*"])
+        for part in qualname.split("."):
+            obj = getattr(obj, part)
+        suite = unittest.TestLoader().loadTestsFromTestCase(obj)
+    except Exception as exc:  # resolution failure counts as error
+        return [
+            (test_id, "error", f"load failed: {exc!r}", 0.0) for test_id in test_ids
+        ]
+    result = _CollectResult(io.StringIO())
+    suite.run(result)
+    records = [(tid, outcome, err, 0.0) for tid, outcome, err in result.records]
+    seen = {tid for tid, _outcome, _err in result.records}
     for test_id in test_ids:
-        started = time.perf_counter()
-        try:
-            test = _load_test(test_id)
-        except Exception as exc:  # resolution failure counts as error
-            records.append((test_id, "error", f"load failed: {exc!r}", 0.0))
-            continue
-        result = _CollectResult(io.StringIO())
-        test(result)
-        for tid, outcome, err in result.records:
-            records.append((tid, outcome, err, time.perf_counter() - started))
-        if not result.records:
+        if test_id not in seen:
             records.append((test_id, "error", "test produced no outcome", 0.0))
     return records
 
