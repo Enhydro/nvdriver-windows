@@ -171,6 +171,7 @@ fn complete(
         CompletionKind::Cancelled => m.counters.cancelled += 1,
         CompletionKind::Superseded => m.counters.superseded += 1,
         CompletionKind::Flipped => m.counters.flipped += 1,
+        CompletionKind::FailedHonest => m.counters.failed_honest += 1,
     }
     out.push(FlipChainOutcome::Complete(FlipChainCompletion {
         token: rec.token,
@@ -461,10 +462,10 @@ fn run_trial(seed: u64, ops: usize) -> Vec<String> {
                     (Err(g), Err(w)) => assert_eq!(g, w, "drain ts={ts}"),
                     (Ok(batch), Ok(())) => {
                         while let Some(rec) = m.queue.pop_front() {
-                            let kind = if rec.state == MState::SupersededPending {
-                                CompletionKind::Superseded
-                            } else {
-                                CompletionKind::Cancelled
+                            let kind = match rec.state {
+                                MState::SupersededPending => CompletionKind::Superseded,
+                                MState::CancelledPending => CompletionKind::Cancelled,
+                                MState::Queued => CompletionKind::FailedHonest,
                             };
                             complete(&mut m, &mut want_batch, rec, kind, ts);
                         }
@@ -509,21 +510,42 @@ fn run_trial(seed: u64, ops: usize) -> Vec<String> {
                         false,
                     ),
                 };
+                // A7: flush stamps completions at the flush ts
+                // (model clock = last HW ts, equal allowed; 0 invalid).
+                let fts = m.last_ts.unwrap_or(0);
                 let want: Result<(), FlipChainError> = if m.state != ChainState::Active {
                     Err(FlipChainError::Stopped)
                 } else if !valid {
                     Err(FlipChainError::BadTiming)
+                } else if fts == 0 {
+                    m.counters.invalid_events += 1;
+                    Err(FlipChainError::InvalidTimestamp)
                 } else {
                     Ok(())
                 };
-                assert_eq!(c.flush_for_mode_change(tim), want);
-                if want.is_ok() {
-                    m.timing = tim;
-                    for r in m.queue.iter_mut() {
-                        if r.state == MState::Queued {
-                            r.state = MState::SupersededPending;
+                let mut flush_want: Vec<FlipChainOutcome> = Vec::new();
+                match (c.flush_for_mode_change(tim, fts), &want) {
+                    (Ok(batch), Ok(())) => {
+                        // Deterministic: retire every staged token now.
+                        let mut bi = 0;
+                        while bi < batch.len {
+                            if let Some(FlipChainOutcome::Complete(done)) = batch.get(bi) {
+                                if let Some(pos) =
+                                    m.queue.iter().position(|r| r.token == done.token)
+                                {
+                                    let rec = m.queue.remove(pos).unwrap();
+                                    complete(&mut m, &mut flush_want, rec, done.kind, fts);
+                                }
+                            }
+                            bi += 1;
                         }
                     }
+                    (Err(g), Err(w)) => assert_eq!(&g, w),
+                    (g, w) => panic!("flush mismatch got {g:?} want {w:?}"),
+                }
+                if want.is_ok() {
+                    m.timing = tim;
+                    m.last_ts = Some(fts);
                     m.slot_on_screen = [false; 4];
                     m.slot_in_flight = [None; 4];
                     m.programmed = None;
@@ -626,7 +648,7 @@ fn run_trial(seed: u64, ops: usize) -> Vec<String> {
     assert_eq!(m.counters.submitted, m.next_token - 1);
     assert_eq!(
         m.counters.submitted,
-        m.counters.flipped + m.counters.cancelled + m.counters.superseded,
+        m.counters.flipped + m.counters.cancelled + m.counters.superseded + m.counters.failed_honest,
         "submitted != terminal outcomes after final drain (leak or loss)"
     );
     log

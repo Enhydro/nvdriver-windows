@@ -256,7 +256,10 @@ fn counts_to_ns(freq: u64, base: u64, now: u64) -> u64 {
 ///
 /// IRQL: any (one counter read + pure math).
 fn now_ns(state: &VblankChainState) -> u64 {
-    counts_to_ns(state.qpc_freq, state.qpc_base, qpc_now_counts())
+    // A9: base-equal/backwards QPC reads stamp 0, which is invalid
+    // evidence at every layer (chain HW events reject ts_ns==0);
+    // clamp the seat clock to >= 1 so stamps are always valid.
+    counts_to_ns(state.qpc_freq, state.qpc_base, qpc_now_counts()).max(1)
 }
 
 /// Publish the proof snapshot for the lock-free ISR. Caller holds
@@ -1112,7 +1115,7 @@ pub fn flush_for_mode_change(state: &mut VblankChainState, timing: FlipTiming) -
     // A7: the flush completes deterministically now, stamped with
     // the seat's own monotonic ts (same now_ns edge as stop/TDR).
     let ts_ns = now_ns(state);
-    match state.flip_chain.as_mut() {
+    let code = match state.flip_chain.as_mut() {
         Some(fc) => match fc.flush_for_mode_change(timing, ts_ns) {
             Ok(batch) => {
                 state
@@ -1123,7 +1126,11 @@ pub fn flush_for_mode_change(state: &mut VblankChainState, timing: FlipTiming) -
             Err(_) => 2,
         },
         None => 1,
-    }
+    };
+    // The flush cleared the flip chain: refresh the proof snapshot
+    // now (mirror stop/TDR seats) instead of leaving it stale.
+    publish(state);
+    code
 }
 
 /// Confirm a mode change (modeset seat passthrough; reopens submits).

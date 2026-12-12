@@ -104,7 +104,7 @@ merged tree; no kernel edits in this ticket): **[A]**
 | `DxgkDdiPresentDisplayOnly` (flip path) | `kmdod/vidpn.rs:756` `present_display_only` | `submit_present(address, pitch, format)` → `Programmed` payloads (or `Denied`/`Rejected`, nothing staged) |
 | `DxgkDdiGetScanLine` | `dxgk.rs:3164`, `present_gate.scanline:3186` | `get_scanline(now_ts_ns)` |
 | `DxgkDdiQueryCurrentFence` | `dxgk.rs:7040` | `current_fence()` |
-| Vblank DPC | `present_gate::tick_vblank` (`present_gate.rs:201`), called from `kmdod/vsync.rs:99` | `drain_latch(latch, proven_address)` after the kernel chain's `hardware_vblank_proven` accepts (replaces the software-timer tick on the hardware path) |
+| Vblank DPC | `present_gate::tick_vblank` (`present_gate.rs:201`), called from `kmdod/vsync.rs:99` | `drain_latch(latch)` after the kernel chain's `hardware_vblank_proven` accepts (replaces the software-timer tick on the hardware path) |
 
 **[A]** Lock-rule contract (N2): G5-4's kernel `vblank_chain` ring is
 the ONE wired ISR->DPC mechanism. `AtomicVblankLatch` is a pure
@@ -113,7 +113,11 @@ model of that ring with identical claim/drain/shed semantics
 never a second wired path. Claim is token-gated (A4): only a
 `ProvenVblankToken` minted by `accept_proven_vblank` after
 `hardware_vblank_proven` accepts can enter the latch — there is no
-raw set, so no caller can synthesize a latch event. The DPC (single
+raw set. Caveat stated plainly: "unforgeable" is API-level only
+within safe Rust; `accept_proven_vblank` trusts the
+caller-supplied notifier-words snapshot exactly as the kernel
+proven path trusts its DMA snapshot. The guarantee is that no
+completion path exists without going through the accept function. The DPC (single
 consumer) drains the latch and calls the facade under the adapter
 lock like `tick_vblank` today. The facade's public completion entry
 is token-only (`on_vblank(&ProvenVblankToken)` / `drain_latch`);

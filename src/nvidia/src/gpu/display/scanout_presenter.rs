@@ -88,6 +88,13 @@ impl ProvenVblankToken {
 
 /// The ONLY mint site for [`ProvenVblankToken`]: run the consumed
 /// chain's proven gate (`hardware_vblank_proven`: notifier `Finished`
+///
+/// Caveat (plainly): "unforgeable" is API-level only within safe
+/// Rust — this helper TRUSTS the caller-supplied notifier words /
+/// address snapshot, exactly as the kernel proven path trusts its
+/// DMA snapshot. A caller that fabricates words can mint a token;
+/// the guarantee is that no completion path exists WITHOUT going
+/// through this accept function.
 /// + latched-address match + armed/running head) and mint on accept.
 ///
 /// A storm-shed retrace (empty plan) is NOT an accept: it returns

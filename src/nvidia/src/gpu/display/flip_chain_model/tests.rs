@@ -371,6 +371,11 @@ fn mode_change_flush_supersedes_and_gates() {
     let mut c = chain3();
     submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
     submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    // A9: ts_ns == 0 is invalid evidence at every layer.
+    assert_eq!(
+        c.flush_for_mode_change(timing(), 0).map(|_| ()),
+        Err(FlipChainError::InvalidTimestamp)
+    );
     let flushed = c
         .flush_for_mode_change(
             FlipTiming {

@@ -835,6 +835,11 @@ impl FlipChain {
         if !timing.valid() {
             return Err(FlipChainError::BadTiming);
         }
+        if ts_ns == 0 {
+            // A9: 0 is invalid evidence at every layer.
+            self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
+            return Err(FlipChainError::InvalidTimestamp);
+        }
         if let Some(last) = self.last_ts_ns {
             if ts_ns < last {
                 self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
