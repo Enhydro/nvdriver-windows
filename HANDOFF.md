@@ -6,7 +6,7 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 - **Tree `[A]`:** rebased `wt/kmd-s3adopt2` tip on main `4bc558c8` (presenter-CP: submit_with_head staging, caller-owned ack, _into, L1 scanout-surface/unregister lane) + GLM C4 merge + A1/A2 adoption + step-1 typed-refuse seam. Prior gate package (`9b5c6587…`, cd668311) preserved host-side before this run's wipe.
 - **Scope/claims:** Windows `validate_all` + PE hygiene at this exact tip `[V]` only; package stays on debugger, NOT deployed; stack lands only complete (C4+G5-2+S2) after reviews. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt.
-- **Result:** PENDING at entry (amended after attempt).
+- **Result: GATE PASSED `[V]` (log `~/VMs/logs/gate-154716.log`):** GATE_EXIT=0, PACKAGE_EXIT=0; PE: machine `0x8664`, subsystem 1, `dll_characteristics 0x01e0`, imports only `ntoskrnl.exe`(44)+`HAL.dll`(2), `largest_stack` 952, `simd_instructions` 0, `"passed": true`. Signed .sys 286,632 B SHA-256 `4824fb066d834cd0b84b0ca4e495cb8fc46bf432004cd36cb9f251065baae257` (debugger only, NOT deployed). Manifest 675/675 exact; dry-run green. Claims bounded to `[V]` at this speculative tip; stack lands only complete after reviews.
 
 ## 0a194. WINDOWS GATE (S3 adoption rebased tip cd668311, speculative) — PASSED (2026-12-12 15:39 EST)
 
