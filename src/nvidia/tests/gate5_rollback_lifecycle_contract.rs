@@ -1,7 +1,7 @@
 use nv_win_core::gpu::display::evo_notifier::NotifierClass;
 use nv_win_core::gpu::display::flip_completion_model::{
     finished_notifier_record, DdiEvent, FlipCompletionModel, FlipModelError, FlipOutcome,
-    WaitVerdict, VIDPN_SOURCE_ID,
+    WaitVerdict, MAX_TRACKED_FLIPS, VIDPN_SOURCE_ID,
 };
 use nv_win_core::gpu::display::gate5_rollback_model::{
     plan_for_event, prefix_mask, simulate_rollback, ExternalEvent, ForwardStep, RollbackConfig,
@@ -12,6 +12,7 @@ use nv_win_core::gpu::display::vblank_notify_model::ChainError;
 use nv_win_core::gpu::power_lifecycle_model::LifecycleState;
 
 const ADDR_A: u64 = 0x0050_0000;
+const ADDR_B: u64 = 0x0060_0000;
 
 fn accepted_flip_model() -> FlipCompletionModel {
     let mut model = FlipCompletionModel::new(2200, 1125, 1080);
@@ -25,16 +26,35 @@ fn accepted_flip_model() -> FlipCompletionModel {
 }
 
 fn flip_event(source: u32, token: u64) -> DdiEvent {
+    flip_event_at(source, token, ADDR_A)
+}
+
+fn flip_event_at(source: u32, token: u64, address: u64) -> DdiEvent {
     DdiEvent::SetVidPnSourceAddress {
         source,
         segment: 1,
-        address: ADDR_A,
+        address,
         pitch_bytes: 7680,
         mode_change: false,
         flip_immediate: false,
         flip_token: token,
         format: PresentFormat::B8G8R8A8,
     }
+}
+
+/// Decode the documented `encode_state` last-seen PRESENT_COUNT field.
+/// Each occupied flip record emits five u32s; each empty slot emits one,
+/// then vsync/accepted/shed/stale-shed counters precede the observed
+/// count (`u32::MAX` means None).
+fn observed_proof_count(model: &FlipCompletionModel) -> Option<u8> {
+    let mut bytes = [0u8; 128];
+    let len = model.encode_state(&mut bytes);
+    let occupied = model.flips().iter().flatten().count();
+    let slot_words = MAX_TRACKED_FLIPS + occupied * 4;
+    let offset = (slot_words + 4) * core::mem::size_of::<u32>();
+    assert!(len >= offset + core::mem::size_of::<u32>());
+    let field = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    (field != u32::MAX).then_some(field as u8)
 }
 
 #[test]
@@ -60,10 +80,27 @@ fn accepted_head_proof_shed_then_tdr_closes_failed_honest_after_quiesce() {
     assert_eq!(shed.error, None);
     assert_eq!(model.last_shed(), Some(ChainError::AddressMismatch));
     assert_eq!(model.flip_outcome(1), Some(FlipOutcome::Completable));
-    // R2 shed-retry (landed a8e962d): a shed retrace does NOT consume
-    // the pending flip's proof baseline, so the count stays None until
-    // a successful latch (pre-followup semantics asserted Some(1)).
+    // R2 shed-retry (landed a8e962d): the shed advances the observed
+    // baseline to Some(1), but does NOT consume the accepted baseline.
+    assert_eq!(observed_proof_count(&model), Some(1));
     assert_eq!(model.chain().last_flip_proof_count(), None);
+
+    // Retry the newest observed record successfully for token 1, while
+    // token 2 remains pending so TDR still exercises FailedHonest.
+    let second = model.step(flip_event_at(VIDPN_SOURCE_ID, 2, ADDR_B));
+    assert_eq!(second.error, None);
+    assert_eq!(model.flip_outcome(2), Some(FlipOutcome::Completable));
+    let retried = model.step(DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: ADDR_A,
+        notifier_class: NotifierClass::C67eWindow,
+        notifier_words: finished_notifier_record(1),
+    });
+    assert_eq!(retried.error, None);
+    assert_eq!(model.flip_outcome(1), Some(FlipOutcome::CompletedNotified));
+    assert_eq!(model.flip_outcome(2), Some(FlipOutcome::Completable));
+    assert_eq!(observed_proof_count(&model), Some(1));
+    assert_eq!(model.chain().last_flip_proof_count(), Some(1));
 
     let mask = prefix_mask(ForwardStep::COUNT);
     let plan = plan_for_event(
@@ -98,16 +135,18 @@ fn accepted_head_proof_shed_then_tdr_closes_failed_honest_after_quiesce() {
     // never a post-acceptance refusal. Disarm fails the accepted wait
     // honestly, and re-arm starts a fresh notifier proof epoch.
     model.disarm();
-    assert_eq!(model.flip_outcome(1), Some(FlipOutcome::FailedHonest));
+    assert_eq!(model.flip_outcome(1), Some(FlipOutcome::CompletedNotified));
+    assert_eq!(model.flip_outcome(2), Some(FlipOutcome::FailedHonest));
     assert_eq!(
         model.wait_verdict(),
         WaitVerdict::AbandonedOnReset { failed: 1 }
     );
-    // R2 shed-retry: baseline was never consumed by the shed (see above).
-    assert_eq!(model.chain().last_flip_proof_count(), None);
+    assert_eq!(observed_proof_count(&model), Some(1));
+    assert_eq!(model.chain().last_flip_proof_count(), Some(1));
     model.arm_head(0);
+    assert_eq!(observed_proof_count(&model), None);
     assert_eq!(model.chain().last_flip_proof_count(), None);
-    assert_eq!(model.flip_outcome(1), Some(FlipOutcome::FailedHonest));
+    assert_eq!(model.flip_outcome(2), Some(FlipOutcome::FailedHonest));
 
     // The rollback simulator confirms no vblank survives the complete
     // TDR unwind. The publisher-ack type itself is integrated after the
