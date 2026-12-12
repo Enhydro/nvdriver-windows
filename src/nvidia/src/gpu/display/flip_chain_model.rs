@@ -661,6 +661,15 @@ impl FlipChain {
                 self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
                 return Err(FlipChainError::NonMonotonicTimestamp);
             }
+            if ev.ts_ns == last {
+                // A3: one flip per vblank. An equal-timestamp event
+                // (coalesced DPC drain sampling one QPC for several
+                // retraces) must not latch or emit anything: counted
+                // invalid, no state change. Later completions remain
+                // available to the next strictly-later event.
+                self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
+                return Ok(FlipChainBatch::empty());
+            }
         }
         // Proven-address gate for a latchable head: the accepted
         // event must name the head flip's address.

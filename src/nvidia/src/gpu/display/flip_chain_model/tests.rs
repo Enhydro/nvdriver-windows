@@ -189,6 +189,26 @@ fn cancel_supersede_head_of_line_order() {
 }
 
 #[test]
+fn equal_timestamp_event_latches_nothing() {
+    // [V] A3: a second event at the same ts_ns completes nothing
+    // (invalid counter only); the next strictly-later event latches.
+    let mut c = chain3();
+    submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    let b1 = c.on_hardware_vblank(hw(100, true)).unwrap();
+    assert_eq!(completions(&b1)[0], (1, CompletionKind::Flipped));
+    let invalid_before = c.counters().invalid_events;
+    let hw_before = c.counters().hw_events;
+    let b2 = c.on_hardware_vblank(hw_at(100, true, VA1)).unwrap();
+    assert_eq!(b2.len, 0, "equal ts must not emit (no second latch)");
+    assert_eq!(c.counters().invalid_events, invalid_before + 1);
+    assert_eq!(c.counters().hw_events, hw_before);
+    assert_eq!(c.last_emitted_token(), 1);
+    let b3 = c.on_hardware_vblank(hw_at(101, true, VA1)).unwrap();
+    assert_eq!(completions(&b3)[0], (2, CompletionKind::Flipped));
+}
+
+#[test]
 fn fake_events_rejected_without_state_change() {
     // [V] An event whose proven_address does not match the queued head
     // flip is not an accepted proven event for this chain: rejected
