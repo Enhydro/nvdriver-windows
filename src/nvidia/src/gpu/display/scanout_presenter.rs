@@ -275,6 +275,11 @@ impl PresenterConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProgrammedFlip {
     pub token: u64,
+    /// CP-1: this token became the queue head and is the submit-ahead
+    /// program candidate. The caller/seat programs it, then calls
+    /// `note_program_accepted`; non-head tokens are programmed when the
+    /// drain-batch `ProgramFlip` names them.
+    pub became_head: bool,
     pub buffer: usize,
     pub address: u64,
     pub pitch_bytes: u32,
@@ -740,7 +745,7 @@ impl ScanoutPresenter {
             Ok(v) => v,
             Err(e) => return SubmitOutcome::Rejected(FlipChainError::Iso(e)),
         };
-        let token = match self.chain.submit_with_head(FlipSubmit {
+        let submitted = match self.chain.submit_with_head(FlipSubmit {
             buffer,
             address,
             segment: 0,
@@ -748,24 +753,37 @@ impl ScanoutPresenter {
             format,
             sync: SyncMode::VsyncLocked,
         }) {
-            Ok(result) => {
-                if result.became_head {
-                    if let Err(e) = self.chain.note_program_accepted(result.token) {
-                        return SubmitOutcome::Rejected(e);
-                    }
-                }
-                result.token
-            }
+            Ok(result) => result,
             Err(e) => return SubmitOutcome::Rejected(e),
         };
         SubmitOutcome::Programmed(ProgrammedFlip {
-            token,
+            token: submitted.token,
+            became_head: submitted.became_head,
             buffer,
             address,
             pitch_bytes,
             format,
             iso,
         })
+    }
+
+    /// CP-3 ack: the caller/seat pushed the program for the current
+    /// queued head. The facade owns no ack policy; it delegates to the
+    /// chain. Head submits return `ProgrammedFlip.became_head`; non-head
+    /// tokens are acked after the drain-batch `ProgramFlip` names them.
+    pub fn note_program_accepted(&mut self, token: u64) -> Result<(), PresenterError> {
+        Ok(self.chain.note_program_accepted(token)?)
+    }
+
+    /// CP-3 refusal: legal only in the program-pending window. Returns
+    /// the `Complete{Cancelled}` (+ next-head `ProgramFlip`) batch for
+    /// the seat to consume; no synthetic notify, never a flip.
+    pub fn note_program_refused(
+        &mut self,
+        token: u64,
+        ts_ns: u64,
+    ) -> Result<FlipChainBatch, PresenterError> {
+        Ok(self.chain.note_program_refused(token, ts_ns)?)
     }
 
     /// Proven-vblank entry (A4 residual fix): the ONLY public
@@ -799,14 +817,9 @@ impl ScanoutPresenter {
             return Err(FlipChainError::StaleProof.into());
         }
         let batch = self.chain.on_hardware_vblank(ev)?;
-        // Model the C4 seat's program ack for every next-head ProgramFlip.
-        let mut i = 0;
-        while i < batch.len {
-            if let Some(FlipChainOutcome::ProgramFlip { token, .. }) = batch.get(i) {
-                self.chain.note_program_accepted(token)?;
-            }
-            i += 1;
-        }
+        // The caller/seat owns the program ack: a head submit acks
+        // `ProgrammedFlip.became_head`; a non-head is acked after the
+        // drain-batch `ProgramFlip` is consumed. No auto-ack here.
         // Mirror the latch into the session bookkeeping (best effort:
         // the chain is authoritative for tokens; a residency race
         // here must not fail the DPC notify path).

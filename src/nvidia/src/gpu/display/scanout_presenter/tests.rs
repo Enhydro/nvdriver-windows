@@ -84,6 +84,12 @@ fn mint(ts: u64, addr: u64) -> ProvenVblankToken {
     token
 }
 
+fn ack_head(f: &mut ScanoutPresenter, p: ProgrammedFlip) {
+    if p.became_head {
+        f.note_program_accepted(p.token).unwrap();
+    }
+}
+
 fn flipped_in(batch: &FlipChainBatch) -> [(u64, u64); 4] {
     let mut out = [(0u64, 0u64); 4];
     let mut n = 0;
@@ -137,10 +143,12 @@ fn gate_open_program_latch_fence() {
     match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
         SubmitOutcome::Programmed(p) => {
             assert_eq!(p.token, 1);
+            assert!(p.became_head);
             assert_eq!(p.buffer, 0);
             assert_eq!(p.iso.pitch_units, 120);
             assert_eq!(p.iso.format, 0xcf);
             assert_eq!(p.iso.offset_units, (VA0 >> 8) as u32);
+            f.note_program_accepted(p.token).unwrap();
         }
         other => panic!("expected Programmed, got {other:?}"),
     }
@@ -193,10 +201,11 @@ fn isr_dpc_interleavings_exactly_once_no_loss() {
                 // ops: 0..4, A at pa, B at pb, D elsewhere.
                 let mut f = facade(true);
                 f.consult_gate();
-                assert!(matches!(
-                    f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
-                    SubmitOutcome::Programmed(_)
-                ));
+                let p = match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
+                    SubmitOutcome::Programmed(p) => p,
+                    other => panic!("expected Programmed, got {other:?}"),
+                };
+                ack_head(&mut f, p);
                 let latch = AtomicVblankLatch::new();
                 let mut completions = [(0u64, 0u64); 4];
                 let mut ncomp = 0usize;
@@ -278,10 +287,11 @@ fn tdr_and_stop_drains_close_gate() {
     // Dx-disable is a terminal stop drain.
     let mut f = facade(true);
     f.consult_gate();
-    assert!(matches!(
-        f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
-        SubmitOutcome::Programmed(_)
-    ));
+    let p = match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Programmed(p) => p,
+        other => panic!("expected Programmed, got {other:?}"),
+    };
+    ack_head(&mut f, p);
     let batch = f.drain_for_tdr(5000).unwrap();
     let mut kinds = [CompletionKind::Flipped; 2];
     let mut n = 0;
@@ -307,7 +317,10 @@ fn tdr_and_stop_drains_close_gate() {
     f.consult_gate();
     assert!(f.gate_allowed());
     match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
-        SubmitOutcome::Programmed(p) => assert_eq!(p.token, 2),
+        SubmitOutcome::Programmed(p) => {
+            assert_eq!(p.token, 2);
+            f.note_program_accepted(p.token).unwrap();
+        }
         other => panic!("expected Programmed token 2, got {other:?}"),
     }
     // Token 2 is still staged: dx-disable retires it as a cancellation.
@@ -394,10 +407,11 @@ fn accessor_and_cancel_paths() {
     // Stop drain path on a fresh staged flip.
     let mut f = facade(true);
     f.consult_gate();
-    assert!(matches!(
-        f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
-        SubmitOutcome::Programmed(_)
-    ));
+    let p = match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Programmed(p) => p,
+        other => panic!("expected Programmed, got {other:?}"),
+    };
+    ack_head(&mut f, p);
     let batch = f.drain_for_stop(777).unwrap();
     assert_eq!(batch.len, 1);
     assert!(!f.gate_allowed());
@@ -408,10 +422,11 @@ fn scanline_and_fence_consistency() {
     // [V] Fence == completed token; scanline anchored at the latch ts.
     let mut f = facade(true);
     f.consult_gate();
-    assert!(matches!(
-        f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
-        SubmitOutcome::Programmed(_)
-    ));
+    let p = match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Programmed(p) => p,
+        other => panic!("expected Programmed, got {other:?}"),
+    };
+    ack_head(&mut f, p);
     assert_eq!(f.get_scanline(1000), None);
     f.on_vblank(&mint(1000, VA0)).unwrap();
     let period = timing().frame_period_ns();
@@ -493,10 +508,11 @@ fn registration_lifecycle_plan_register_resident_teardown() {
         other => panic!("expected NotResident rejection, got {other:?}"),
     }
     f.note_buffer_resident(0, true).unwrap();
-    assert!(matches!(
-        f.submit_present(0x2000_0000, PITCH, PresentFormat::B8G8R8A8),
-        SubmitOutcome::Programmed(_)
-    ));
+    let p = match f.submit_present(0x2000_0000, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Programmed(p) => p,
+        other => panic!("expected Programmed, got {other:?}"),
+    };
+    ack_head(&mut f, p);
     // In flight: unregister refuses.
     assert_eq!(
         f.unregister_buffer(0),
@@ -512,10 +528,11 @@ fn registration_lifecycle_plan_register_resident_teardown() {
         Err(PresenterError::Chain(FlipChainError::BufferInUse))
     );
     // Next flip on buffer 1 frees buffer 0 for teardown.
-    assert!(matches!(
-        f.submit_present(VA1, PITCH, PresentFormat::B8G8R8A8),
-        SubmitOutcome::Programmed(_)
-    ));
+    let p1 = match f.submit_present(VA1, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Programmed(p) => p,
+        other => panic!("expected Programmed, got {other:?}"),
+    };
+    ack_head(&mut f, p1);
     assert!(latch.claim(&mint(200, VA1)));
     f.drain_latch(&latch).unwrap().unwrap();
     assert!(f.unregister_buffer(0).unwrap().is_some());
@@ -724,10 +741,11 @@ fn unregister_clears_session_and_quarantines_until_proof_clear() {
 
     // A retrace minted before the clear cannot complete the new
     // same-VA token (ABA guard).
-    assert!(matches!(
-        f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
-        SubmitOutcome::Programmed(_)
-    ));
+    let p = match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Programmed(p) => p,
+        other => panic!("expected Programmed, got {other:?}"),
+    };
+    ack_head(&mut f, p);
     let stale = mint(900, VA0);
     assert_eq!(
         f.on_vblank(&stale),
@@ -881,4 +899,79 @@ fn proof_pending_full_fails_closed() {
     );
     assert!(f.chain().slot(0).unwrap().backing.is_some());
     assert_eq!(f.pending_proof_invalidations(), 4);
+}
+
+#[test]
+fn presenter_accepted_flips_exactly_once() {
+    // [V] Caller-owned ack: accepted head -> one Flipped completion.
+    let mut f = facade(true);
+    f.consult_gate();
+    let p = match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Programmed(p) => p,
+        other => panic!("expected Programmed, got {other:?}"),
+    };
+    assert!(p.became_head);
+    f.note_program_accepted(p.token).unwrap();
+    let batch = f.on_vblank(&mint(1000, VA0)).unwrap();
+    assert_eq!(flipped_in(&batch)[0], (p.token, 1000));
+    assert_eq!(f.current_fence(), p.token);
+    let again = f.on_vblank(&mint(2000, VA0)).unwrap();
+    assert_eq!(flipped_in(&again)[0].0, 0, "no second flip");
+    assert_eq!(f.current_fence(), p.token);
+}
+
+#[test]
+fn presenter_refused_cancels_without_flip() {
+    // [V] Caller-owned refusal: Complete{Cancelled}, no NotifyVsync,
+    // never Flipped, no wedge.
+    let mut f = facade(true);
+    f.consult_gate();
+    let p = match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Programmed(p) => p,
+        other => panic!("expected Programmed, got {other:?}"),
+    };
+    let batch = f.note_program_refused(p.token, 100).unwrap();
+    let mut notifies = 0;
+    let mut cancels = 0;
+    let mut flips = 0;
+    let mut i = 0;
+    while i < batch.len {
+        match batch.get(i) {
+            Some(FlipChainOutcome::NotifyVsync { .. }) => notifies += 1,
+            Some(FlipChainOutcome::Complete(done)) if done.kind == CompletionKind::Cancelled => {
+                cancels += 1
+            }
+            Some(FlipChainOutcome::Complete(done)) if done.kind == CompletionKind::Flipped => {
+                flips += 1
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    assert_eq!(notifies, 0);
+    assert_eq!(cancels, 1);
+    assert_eq!(flips, 0);
+    assert_eq!(f.current_fence(), p.token);
+    let later = f.on_vblank(&mint(1000, VA0)).unwrap();
+    assert_eq!(flipped_in(&later)[0].0, 0);
+}
+
+#[test]
+fn presenter_unacked_sheds_notify_only() {
+    // [V] Fail-closed: an unaccepted head sheds NotifyVsync-only and
+    // stays queued; the ack then lets the next proof complete it once.
+    let mut f = facade(true);
+    f.consult_gate();
+    let p = match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Programmed(p) => p,
+        other => panic!("expected Programmed, got {other:?}"),
+    };
+    let shed = f.on_vblank(&mint(1000, VA0)).unwrap();
+    assert_eq!(flipped_in(&shed)[0].0, 0);
+    assert_eq!(f.current_fence(), 0);
+    assert_eq!(f.chain().pending_len(), 1);
+    f.note_program_accepted(p.token).unwrap();
+    let batch = f.on_vblank(&mint(2000, VA0)).unwrap();
+    assert_eq!(flipped_in(&batch)[0], (p.token, 2000));
+    assert_eq!(f.current_fence(), p.token);
 }

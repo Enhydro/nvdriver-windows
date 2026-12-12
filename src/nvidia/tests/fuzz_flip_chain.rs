@@ -431,6 +431,9 @@ fn differential_facade_gate_and_latch() {
         SubmitOutcome::Programmed(p) => {
             assert_eq!(p.token, 1);
             assert_eq!(p.iso.pitch_units, 120);
+            if p.became_head {
+                f.note_program_accepted(p.token).unwrap();
+            }
         }
         other => panic!("expected Programmed, got {other:?}"),
     }

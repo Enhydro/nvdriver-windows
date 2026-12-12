@@ -244,10 +244,13 @@ fn synthetic_latch_must_not_complete_a_flip() {
         nv_win_core::hw_gate::GateDecision::Allow,
         "test setup: opt-in gate must open"
     );
-    assert!(matches!(
-        p.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
-        SubmitOutcome::Programmed(_)
-    ));
+    let prog = match p.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Programmed(p) => p,
+        other => panic!("expected Programmed, got {other:?}"),
+    };
+    if prog.became_head {
+        p.note_program_accepted(prog.token).unwrap();
+    }
 
     // No token exists: empty latch drains nothing, fence stays 0.
     let latch = AtomicVblankLatch::new();
@@ -374,10 +377,13 @@ fn public_raw_on_vblank_must_not_complete_without_proof() {
     p.set_primary_address(1, VA0).unwrap();
     let g = p.consult_gate();
     assert_eq!(g.decision, nv_win_core::hw_gate::GateDecision::Allow);
-    assert!(matches!(
-        p.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
-        SubmitOutcome::Programmed(_)
-    ));
+    let prog = match p.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Programmed(p) => p,
+        other => panic!("expected Programmed, got {other:?}"),
+    };
+    if prog.became_head {
+        p.note_program_accepted(prog.token).unwrap();
+    }
 
     // A token proven for VA1 (wrong address for the staged VA0 flip)
     // is refused: no completion, fence unchanged.

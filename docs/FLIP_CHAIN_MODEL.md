@@ -192,6 +192,19 @@ gate6b, adversarial and fuzz harnesses, the G5-2
 `gate5_publish_ack_contract` ack-order/uncertainty contract, and the
 `no_kernel_cp_adoption_yet` source pin. `[V]`
 
+**[A]** Presenter CP-ack adoption: `ScanoutPresenter::submit_present`
+stages through `submit_with_head` and returns `ProgrammedFlip.became_head`
+(no auto-ack); the caller/seat programs the head and calls
+`ScanoutPresenter::note_program_accepted`, or refuses in the
+program-pending window through `note_program_refused` (which returns the
+`Complete{Cancelled}` + next-head `ProgramFlip` batch). A non-head token
+is acked after the drain-batch `ProgramFlip` is consumed. The facade's
+`on_vblank`/`drain_latch` no longer ack internally. Legacy `submit()`
+Accepted staging is retained for pre-adoption presenter/sim compatibility;
+removing it later requires deleting the legacy flag/batch branch, making
+`submit()` delegate to the ack-gated path (or removing it), and replacing
+the legacy golden test; no kernel path relies on it.
+
 ## Presenter facade seam (G6-13)
 
 **[A]** [`scanout_presenter.rs`](../src/nvidia/src/gpu/display/scanout_presenter.rs)
