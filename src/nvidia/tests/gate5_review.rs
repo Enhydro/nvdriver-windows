@@ -1542,3 +1542,42 @@ fn stageb_s2_skeleton_pinned() {
         );
     }
 }
+
+#[test]
+fn stageb_w1_seat_pinned() {
+    // W1 kernel I/O seat (deny-stubbed): the trait covers the pure
+    // model's whole op sequence and the stub performs zero real
+    // file I/O — every op denies. Real Zw* bodies land only with
+    // the approved W1 commit, which must update this pin.
+    assert!(
+        PERMIT_IO_RS.contains("pub trait PermitFileIo"),
+        "PermitFileIo trait missing"
+    );
+    for op in [
+        "fn create_temp(",
+        "fn write_all(",
+        "fn flush_temp(",
+        "fn rename_replace(",
+        "fn read_record(",
+        "fn close(",
+    ] {
+        assert!(PERMIT_IO_RS.contains(op), "PermitFileIo op {op} missing");
+    }
+    assert_eq!(
+        PERMIT_IO_RS.matches("Err(PermitIoError::Denied)").count(),
+        5,
+        "every ops except close must deny in the stub"
+    );
+    for forbidden in [
+        "ZwCreateFile",
+        "ZwWriteFile",
+        "ZwFlushFileBuffers",
+        "ZwSetInformationFile",
+        "MmMapIoSpace",
+    ] {
+        assert!(
+            !PERMIT_IO_RS.contains(forbidden),
+            "stub must contain no real file I/O primitive: {forbidden}"
+        );
+    }
+}
