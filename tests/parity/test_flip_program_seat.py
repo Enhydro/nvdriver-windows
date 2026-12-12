@@ -21,11 +21,12 @@ def _read(rel: str) -> str:
 
 
 class FlipProgramSeatTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.module = _read("kernel-wddm/src/flip_program.rs")
-        cls.vblank = _read("kernel-wddm/src/vblank_chain.rs")
-        cls.present_gate = _read("kernel-wddm/src/dxgk/kmdod/present_gate.rs")
+    def setUp(self) -> None:
+        # Per-test setup (not setUpClass): the parallel parity
+        # runner invokes cases without class fixtures.
+        self.module = _read("kernel-wddm/src/flip_program.rs")
+        self.vblank = _read("kernel-wddm/src/vblank_chain.rs")
+        self.present_gate = _read("kernel-wddm/src/dxgk/kmdod/present_gate.rs")
 
     def test_consult_dominates_seat_body(self) -> None:
         body = self.module
