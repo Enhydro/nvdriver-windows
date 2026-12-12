@@ -196,14 +196,16 @@ permutation test asserts after every event. **[A]**
 ## S2 registration/residency contract (joint with Stage B plan section 8)
 
 **[A]** The joint kernel-side text lives in the Stage B flip-wiring plan
-section 8 (branch `wt/kmd-stageb-plan`, commit `dfe3ac3`); this section
-records the core-side obligations it relies on and is kept aligned with
-it. Per-buffer order, PASSIVE_LEVEL under the kernel `state_lock`:
-(1) MUTATING VRAM alloc+pin via the segment planner; (2) MUTATING GMMU
-map; (3) MUTATING ISO context-DMA bind; (4) non-mutating core planning
-plus chain register; (5) `note_buffer_resident(true)` only after the map
-and ctxdma are live; (6) session mirror. Steps 1-3 stay approval-gated
-and unexecuted; this ticket is offline only. **[A]**
+section 8 (branch `wt/kmd-stageb-plan`; reconciled at `dfe3ac3`, proof/
+registration-ready updates at `dedebda`/`d9bd451`/`820daa6`); this
+section records the core-side obligations it relies on and is kept
+aligned with it. Per-buffer order, PASSIVE_LEVEL under the kernel
+`state_lock`: (1) MUTATING VRAM alloc+pin via the segment planner;
+(2) MUTATING GMMU map; (3) MUTATING ISO context-DMA bind; (4)
+non-mutating core planning plus chain register; (5)
+`note_buffer_resident(true)` only after the map and ctxdma are live;
+(6) session mirror. Steps 1-3 stay approval-gated and unexecuted; this
+ticket is offline only. **[A]**
 
 **[A]** Context-DMA facts from the open headers: class `NV01_CONTEXT_DMA`
 is `0x02` (`cl0002.h:42`), alloc params 32 B, bind via
@@ -214,37 +216,65 @@ the WDDM/GSP-RM path uses exactly this object shape, which control
 allocates it, and what map-for-display-access equivalent accompanies it
 remain open (question 1). **[A]**
 
-**[A]** Core side: `ScanoutPresenter::plan_registration_backing(alloc,
-phys_base, backing_va)` derives the chain `ScanoutBacking` (`alloc_id`,
-`gpu_va`, `pa`, `size_bytes`, `pitch_bytes`) from a bound `ScanoutAlloc`
-and rejects a zero GMMU VA (`NullAddress`); it implies no residency.
-`register_buffer` then re-validates pitch/frame against the chain timing
-(`BadPitch`/size rejects) and refuses a slot with an in-flight token
-(`BufferInUse`). Residency enters only through `note_buffer_resident`,
-and the facade mirrors the OR over registered slots into the
-single-source `ScanoutSession` gate on both register and teardown.
-Registration format is pinned to `B8G8R8A8` until allocation-desc format
-decode lands; the kernel submit seat matches by exact `gpu_va`
-(`registered_buffer_at`, resident slots only). **[A]**
+**[A]** Core side: `plan_registration_backing(alloc, phys_base,
+backing_va, format)` derives the chain `ScanoutBacking` (`alloc_id`,
+`gpu_va`, `pa`, `size_bytes`, `pitch_bytes`, `format`) from a bound
+`ScanoutAlloc`. It pins `format` to `B8G8R8A8` (anything else is
+`UnsupportedFormat` until allocation-desc decode lands), rejects a zero
+or non-1024-byte-aligned `backing_va` (`NullAddress`/`InvalidAlignment`),
+and validates that `phys_base` is 1024-byte-aligned and holds the whole
+frame inside the allocation (`OutOfRange`/`Overflow`). Registration is
+unique: duplicate `gpu_va`, duplicate `alloc_id`, or overlapping physical
+ranges are `AliasedBuffer`, so core first-match resolution and the
+kernel's first-match `registered_buffer_at` cannot disagree.
+`register_buffer` re-validates pitch/frame, refuses an in-flight slot
+(`BufferInUse`) and refuses a submit whose format diverges from the
+registration (`FormatMismatch`). Residency enters only through
+`note_buffer_resident`, and the facade mirrors the OR over registered
+slots into the single-source `ScanoutSession` gate on register and
+teardown. **[A]**
 
-**[A]** Snapshot interplay (S1b vs S2): the S1a arm seat arms at every
-successful `CommitVidPn`, but the S1b notifier snapshot is NOT seated yet
-— it waits on the OQ-W1 offset pin, and this model does not assume it.
-Registration and residency refresh the kernel ISR proof snapshot; before
-a valid snapshot the proof is fail-closed, and submits complete only with
-both arm and snapshot live. `note_source_address` stays bookkeeping-only
-(the proof address is the flip-chain head, A2). A mode flush supersedes
-staged flips deterministically (A7); registration survives flush/confirm.
-**[A]**
+**[A]** Proof/VA ABA: `unregister_buffer` returns a
+`ProofInvalidation { gpu_va, alloc_id, generation }` certificate for the
+retired VA. It clears the session's latched address when that address
+named the buffer (forcing the source invisible) and quarantines the VA:
+same-VA registration and submit answer `ProofPending` until the kernel
+clears/publishes its proof chain and calls
+`note_proof_cleared(invalidation, ts_ns)` (ts 0 is invalid; stale or
+already-consumed certificates answer `StaleProofInvalidation`). The clear
+advances a fence: proven events stamped at or before it answer
+`StaleProof` and complete nothing, so unregister + same-VA reuse cannot
+let a stale retrace complete the NEW token. The kernel-only
+`registration_ready` flag on `VblankChainState`
+(`note_registration_ready`; sole writer the C3 executor after steps 4-5,
+cleared in reverse teardown) is consumed by the KMD submit predicate; it
+is kernel-owned and needs no core API. **[A]**
 
-**[A]** Teardown, every path (Stop/TDR/flush seats drain first, exactly
-once, stop terminal): `note_buffer_resident(false)` → `unregister_buffer`
-(refuses `BufferInUse` while in flight or on screen) → ctxdma free → GMMU
-unmap → unpin/free. Failed start replays the same reverse for completed
-steps after channel teardown step 5 (gate-5 rollback); surprise removal is
+**[A]** Snapshot interplay (S1b vs S2): the S1a arm seat arms only at a
+successful `CommitVidPn` when the 6a gate allows, the affected source is
+0/`D3DDDI_ID_ALL`, and `head_state_is_awake` reads awake — not at every
+successful commit. The S1b notifier snapshot is NOT seated yet — it waits
+on the OQ-W1 offset pin, and this model does not assume it. Registration
+and residency refresh the kernel ISR proof snapshot; before a valid
+snapshot the proof is fail-closed, and submits complete only with arm,
+snapshot, and `registration_ready` live. `note_source_address` stays
+bookkeeping-only (the proof address is the flip-chain head, A2). A mode
+flush supersedes staged flips deterministically (A7); registration
+survives flush/confirm. **[A]**
+
+**[A]** Teardown, every path (drains first, exactly once, stop terminal):
+`note_buffer_resident(false)` → `unregister_buffer` (refuses
+`BufferInUse` in flight/on screen; returns the `ProofInvalidation`,
+clears the session address, quarantines the VA) → kernel clears/publishes
+the proof chain (`note_source_address(0)` plus clearing the tracked/
+published snapshot) → `note_proof_cleared(invalidation, now_ns)` →
+`note_registration_ready(false)` → ctxdma free → GMMU unmap →
+unpin/free. Failed start replays the same reverse for completed steps
+after channel teardown step 5 (gate-5 rollback); surprise removal is
 bookkeeping-only and defers physical frees to RemoveDevice. Chain error
-codes stay 0/1/2 (no new codes); no new klog tags initially — the
-existing flip/vblank records and counters suffice. **[A]**
+codes stay 0/1/2 (new core rejects map behind 2, with no new NTSTATUS
+codes); no new klog tags initially — existing flip/vblank records and
+counters suffice. **[A]**
 
 ## Verification (`[V]`)
 
@@ -271,14 +301,22 @@ geometry validation, the ISO offset contract, and free-to-single-tile
 teardown coalescing, and the G5-5d `ScanoutPower` join (D0→D3→D0 for all sleep
 kinds, TDR reset/restart, stop/remove matrix, fail-mid-modeset at all 14
 forward steps, fail-closed budgets). The S2 core path adds:
-`registration_lifecycle_plan_register_resident_teardown` (plan backing
-from a bound 1080p allocation, null-VA reject, register non-resident,
-submit `NotResident`, resident, submit/latch, unregister refused in
-flight and on screen, success after the next latch, stale address
-`AddressMismatch`), `unregister_refuses_in_flight_and_on_screen`
-(chain-level refusal then slot reuse), and
-`unregister_last_buffer_drops_session_residency` (session gate recomputed
-to non-resident after the last teardown). `[V]`
+`registration_lifecycle_plan_register_resident_teardown` (plan a B8
+backing from a bound 1080p allocation, null-VA reject, register
+non-resident, submit `NotResident`, resident, submit/latch, unregister
+refused in flight and on screen, success after the next latch, retired
+VA `ProofPending`), `plan_rejects_non_b8_and_bad_phys_base` (format pin,
+misaligned VA/PA, below/above-allocation rejects),
+`register_rejects_alias_and_non_b8_format` (duplicate VA/alloc/phys
+range, non-B8), `submit_rejects_format_mismatch`,
+`unregister_clears_session_and_quarantines_until_proof_clear` (session
+address cleared and source hidden, same-VA registration/submit refused,
+wrong/zero-ts/double certificate refused, stale pre-clear vblank
+`StaleProof` with the fence unchanged, post-clear vblank completes
+once), `unregister_refuses_in_flight_and_on_screen` (chain-level refusal
+then slot reuse), `unregister_last_buffer_drops_session_residency`, and
+the chain-level `register_rejects_aliased_backings` /
+`submit_rejects_format_mismatch`. `[V]`
 
 ## UNVERIFIED items and open questions (never guess)
 
@@ -315,6 +353,11 @@ to non-resident after the last teardown). `[V]`
     UNVERIFIED which one matches GA104 hardware.
 11. Live `[VM]`/`[H]` execution of any of the above: none performed;
     offline `[A]`/`[V]` only. UNVERIFIED.
+12. Kernel-side mapping of the S2 proof-clear certificate and
+    `registration_ready` (the exact `note_source_address(0)`/snapshot
+    clear/publish ordering and the C3 executor's write points) is
+    UNVERIFIED until the C3b seat lands; the core model and tests define
+    only the required semantics. UNVERIFIED.
 
 ## See also
 
