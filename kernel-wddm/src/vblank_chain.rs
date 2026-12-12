@@ -1080,6 +1080,24 @@ pub fn submit_flip(
     out
 }
 
+/// Outlined call shim for the C4 seat (PE frame bound: the seat's
+/// encode body must not inline into program_and_ack_head callers).
+#[inline(never)]
+fn call_program_seat(
+    gate: &crate::dxgk::kmdod::present_gate::PresentGate,
+    state: &mut VblankChainState,
+    token: u64,
+    buffer: usize,
+    address: u64,
+    segment: u32,
+    pitch_bytes: u32,
+    format: PresentFormat,
+) -> u64 {
+    crate::flip_program::on_program_flip(
+        gate, state, token, buffer, address, segment, pitch_bytes, format,
+    )
+}
+
 /// Program-ahead seat (plan s11): drive one head token through the
 /// C4 seat, sample, then ack — or, on refusal, consume the chain's
 /// synchronous refusal batch and program the next head it names.
@@ -1091,6 +1109,9 @@ pub fn submit_flip(
 ///
 /// IRQL: DISPATCH_LEVEL under `state_lock` (push path bounded
 /// non-waiting per s11.5; sampler reads mapped VA inline).
+/// Outlined: the refusal-batch loop must not inflate caller frames
+/// (feed_flip_chain PE bound).
+#[inline(never)]
 pub fn program_and_ack_head(
     state: &mut VblankChainState,
     gate: &crate::dxgk::kmdod::present_gate::PresentGate,
@@ -1104,9 +1125,7 @@ pub fn program_and_ack_head(
 ) -> u64 {
     let mut cur = (token, buffer, address, segment, pitch_bytes, format);
     for _ in 0..8 {
-        let verdict = crate::flip_program::on_program_flip(
-            gate, state, cur.0, cur.1, cur.2, cur.3, cur.4, cur.5,
-        );
+        let verdict = call_program_seat(gate, state, cur.0, cur.1, cur.2, cur.3, cur.4, cur.5);
         if verdict == crate::flip_program::SEAT_OK {
             sample_notifier_snapshot(state);
             return match state.flip_chain.as_mut() {
@@ -1117,46 +1136,62 @@ pub fn program_and_ack_head(
                 None => 1,
             };
         }
-        let ts = now_ns(state);
-        let batch = match state.flip_chain.as_mut() {
-            Some(fc) => match fc.note_program_refused(cur.0, ts) {
-                Ok(b) => b,
-                Err(_) => return 1,
-            },
-            None => return 1,
-        };
-        let mut next = None;
-        let mut k = 0usize;
-        while k < batch.len {
-            match batch.get(k) {
-                Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::Complete(
-                    _,
-                )) => {
-                    state.flip_retired.fetch_add(1, Ordering::Relaxed);
-                    out.retired = out.retired.saturating_add(1);
-                }
-                Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::ProgramFlip {
-                    token: t2,
-                    buffer: b2,
-                    address: a2,
-                    segment: s2,
-                    pitch_bytes: p2,
-                    format: f2,
-                }) => {
-                    state.flip_programs.fetch_add(1, Ordering::Relaxed);
-                    out.program_flips = out.program_flips.saturating_add(1);
-                    next = Some((t2, b2, a2, s2, p2, f2));
-                }
-                _ => {}
-            }
-            k += 1;
-        }
+        let (code, next) = consume_refusal_batch(state, out, cur.0);
         match next {
             Some(n) => cur = n,
-            None => return 4,
+            None => return code,
         }
     }
     1
+}
+
+/// Outlined refusal consumption (PE frame bound: the by-value
+/// batch temp lives only in this frame). Returns (4, next-head)
+/// when the refusal batch was consumed, (1, None) on chain error.
+#[inline(never)]
+fn consume_refusal_batch(
+    state: &mut VblankChainState,
+    out: &mut VblankDrain,
+    token: u64,
+) -> (u64, Option<(u64, usize, u64, u32, u32, PresentFormat)>) {
+    let ts = now_ns(state);
+    // SAFETY: flip_batch_scratch is a disjoint field of the same
+    // allocation; fc borrows only the flip_chain field (the
+    // feed_flip_chain precedent — no by-value batch temp).
+    let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_batch_scratch) };
+    match state.flip_chain.as_mut() {
+        Some(fc) => {
+            if fc.note_program_refused_into(token, ts, scratch).is_err() {
+                return (1, None);
+            }
+        }
+        None => return (1, None),
+    }
+    let mut next = None;
+    let mut k = 0usize;
+    while k < scratch.len {
+        match scratch.get(k) {
+            Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::Complete(_)) => {
+                state.flip_retired.fetch_add(1, Ordering::Relaxed);
+                out.retired = out.retired.saturating_add(1);
+            }
+            Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::ProgramFlip {
+                token: t2,
+                buffer: b2,
+                address: a2,
+                segment: s2,
+                pitch_bytes: p2,
+                format: f2,
+            }) => {
+                state.flip_programs.fetch_add(1, Ordering::Relaxed);
+                out.program_flips = out.program_flips.saturating_add(1);
+                next = Some((t2, b2, a2, s2, p2, f2));
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    (4, next)
 }
 
 /// Exact registered-buffer lookup for the submit seat: the resident
@@ -1503,6 +1538,7 @@ pub fn notifier_bound(state: &VblankChainState) -> bool {
 /// `note_notifier_binding` from the executor-resolved BAR1 PA of
 /// the bound ctxdma record (C3 steps 2–3 complete); the 16 B
 /// mapping length matches `NV_DISP_NOTIFIER_SIZEOF`.
+#[inline(never)]
 #[inline(never)]
 pub fn sample_notifier_snapshot(state: &mut VblankChainState) {
     if state.notifier_mapped_va != 0 {

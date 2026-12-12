@@ -887,7 +887,9 @@ fn stageb_c2_submit_seat_pinned() {
     let wrest = &VBLANK_RS[ws..];
     let we = wrest.find("\n}\n").expect("wrapper close missing");
     let wbody = &wrest[..we];
-    let push_at = wbody.find("on_program_flip(").expect("wrapper must push");
+    let push_at = wbody
+        .find("call_program_seat(")
+        .expect("wrapper must push via the outlined C4 seat shim");
     let sample_at = wbody
         .find("sample_notifier_snapshot(state)")
         .expect("wrapper must sample after push");
@@ -899,8 +901,26 @@ fn stageb_c2_submit_seat_pinned() {
         "wrapper order must be push ({push_at}) -> sample ({sample_at}) -> ack ({ack_at})"
     );
     assert!(
-        wbody.contains("note_program_refused(cur.0, ts)"),
-        "wrapper must refuse via the chain synchronous batch"
+        wbody.contains("consume_refusal_batch(state, out, cur.0)"),
+        "wrapper must refuse via the outlined batch consumer"
+    );
+    let cs = VBLANK_RS
+        .find("fn consume_refusal_batch(")
+        .expect("refusal consumer missing");
+    let crest = &VBLANK_RS[cs..];
+    let ce = crest.find("\n}\n").expect("consumer close missing");
+    assert!(
+        crest[..ce].contains("note_program_refused_into(token, ts, scratch)"),
+        "consumer must use the scratch-batch _into refusal API"
+    );
+    let shim_at = VBLANK_RS
+        .find("fn call_program_seat(")
+        .expect("outlined C4 seat shim missing");
+    let shim_rest = &VBLANK_RS[shim_at..];
+    let shim_end = shim_rest.find("\n}\n").expect("shim close missing");
+    assert!(
+        shim_rest[..shim_end].contains("on_program_flip("),
+        "shim must call the C4 seat"
     );
     // Control-flow dominance (G5-7 (6)): every conjunct must sit
     // INSIDE the `if` header slice — a mutant keeping the calls as
