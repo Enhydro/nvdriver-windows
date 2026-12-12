@@ -88,3 +88,7 @@ This is a plan, not a run. The exact stage description for the first user-approv
 - **Codec prep (G-ACC-4, in the tree, not wired):** `GetActiveWireFormat::{R570, R620}`, `encode_system_get_active_variant`, `decode_system_get_active_probe`, and `GetActiveProbeResult::klog_words` are added in `head_readback.rs`; layout/round-trip tests cover 16/20 and short replies. The 20-byte default and all existing callers are unchanged. The KMD call site is still the only code needed before the probe.
 - **Tests still owed with the fix:** a source test that the KMD's `GET_ACTIVE` call site uses the chosen version. The current `head_readback.rs:1027` test pins `SYSTEM_GET_ACTIVE_SIZE == 20`; it must be versioned or changed with the fix.
 - **No driver logic is changed by this document.** G-ACC-3 changed only the test guard; G-ACC-4 adds the pure codec variant and its tests, with no KMD call site and no default change.
+
+## 5. Item-4 landing (G5-3, offline)
+
+Additive codec in `nv-win-abi`: `SystemGetActive16` (16 B, R570 form: sub@0 head@4 flags@8 displayId@12), `decode_get_active_reply` dispatching V16/V20 by length, and the classification const `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE_IS_READ_ONLY = true` (read-only query, gate-1 eligible — nothing about either generation mutates state). The discriminator probe now has both wire forms available; sending the 16-byte form remains a read-only VM step for the orchestrator-approved run (H1 test), not executed here. Classification does not change with generation: both forms are the same command `0x73010c`.

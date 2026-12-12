@@ -157,6 +157,72 @@ impl Wire for SystemGetActive {
     }
 }
 
+/// `SYSTEM_GET_ACTIVE` classification: READ-ONLY query (gate-1
+/// eligible, `docs/GATE1_RM_CONTROL_AUDIT.md` row `0x73010c`). It
+/// returns the active displayId for a head and mutates nothing.
+pub const NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE_IS_READ_ONLY: bool = true;
+
+/// R570-generation `GET_ACTIVE` params (16 B): the same command
+/// `0x73010c` without the 620.85 `staleSorIndex` tail field
+/// (nouveau `r570/nvrm/disp.h:213-219`). The leading explanation for
+/// the guest `0x1f` (`NV_ERR_INVALID_ARGUMENT`) is the size mismatch
+/// (20 B sent to an R570 RM expecting 16 B) — see
+/// `docs/GET_ACTIVE_0X1F_ANALYSIS.md` hypothesis H1. Additive codec
+/// for the read-only discriminator probe; the 20 B codec above
+/// remains the 620.85 form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SystemGetActive16 {
+    pub subdevice: u32,
+    pub head: u32,
+    pub flags: u32,
+    pub display_id: u32,
+}
+
+impl Wire for SystemGetActive16 {
+    const SIZE: usize = 16;
+
+    fn decode(bytes: &[u8]) -> Result<Self, WireError> {
+        check(bytes, Self::SIZE)?;
+        Ok(Self {
+            subdevice: checked_read(u32_at(bytes, 0), bytes, Self::SIZE)?,
+            head: checked_read(u32_at(bytes, 4), bytes, Self::SIZE)?,
+            flags: checked_read(u32_at(bytes, 8), bytes, Self::SIZE)?,
+            display_id: checked_read(u32_at(bytes, 12), bytes, Self::SIZE)?,
+        })
+    }
+
+    fn encode(&self, bytes: &mut [u8]) -> Result<(), WireError> {
+        check(bytes, Self::SIZE)?;
+        put_u32(bytes, 0, self.subdevice, Self::SIZE)?;
+        put_u32(bytes, 4, self.head, Self::SIZE)?;
+        put_u32(bytes, 8, self.flags, Self::SIZE)?;
+        put_u32(bytes, 12, self.display_id, Self::SIZE)?;
+        Ok(())
+    }
+}
+
+/// Either generation of `GET_ACTIVE` reply, by length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GetActiveReply {
+    /// R570 16 B form (no staleSorIndex).
+    V16(SystemGetActive16),
+    /// 620.85 20 B form.
+    V20(SystemGetActive),
+}
+
+/// Decode a `GET_ACTIVE` reply of either generation (16 or 20 B);
+/// any other length is `WireError::Length`.
+pub fn decode_get_active_reply(bytes: &[u8]) -> Result<GetActiveReply, WireError> {
+    match bytes.len() {
+        SystemGetActive16::SIZE => Ok(GetActiveReply::V16(SystemGetActive16::decode(bytes)?)),
+        SystemGetActive::SIZE => Ok(GetActiveReply::V20(SystemGetActive::decode(bytes)?)),
+        other => Err(WireError::Length {
+            expected: SystemGetActive16::SIZE,
+            actual: other,
+        }),
+    }
+}
+
 /// `NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO (0x73028b)`
 /// (`ctrl0073specific.h:2035`). 56 bytes; `vbiosAddress` is 8-aligned.
 pub const NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO: u32 = 0x73028b;
@@ -777,6 +843,46 @@ mod tests {
         assert!(SystemGetActive::decode(&[]).is_err());
         let mut short = [0u8; 16];
         assert!(req.encode(&mut short).is_err());
+    }
+
+    #[test]
+    fn system_get_active_16_r570_form_and_dispatch() {
+        // R570 16-byte form (nouveau r570/nvrm/disp.h:213-219): same
+        // command, no staleSorIndex tail. READ-ONLY either generation.
+        const { assert!(NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE_IS_READ_ONLY) }
+        assert_eq!(SystemGetActive16::SIZE, 16);
+        let req = SystemGetActive16 {
+            subdevice: 0,
+            head: 1,
+            flags: 0,
+            display_id: 0x800,
+        };
+        let mut buf = [0u8; SystemGetActive16::SIZE];
+        req.encode(&mut buf).unwrap();
+        assert_eq!(&buf[4..8], &[1, 0, 0, 0]);
+        assert_eq!(&buf[12..16], &0x800u32.to_le_bytes());
+        assert_eq!(SystemGetActive16::decode(&buf).unwrap(), req);
+        assert!(SystemGetActive16::decode(&buf[..15]).is_err());
+        // Length dispatch: 16 -> V16, 20 -> V20, anything else Err.
+        assert_eq!(
+            decode_get_active_reply(&buf).unwrap(),
+            GetActiveReply::V16(req)
+        );
+        let mut buf20 = [0u8; SystemGetActive::SIZE];
+        let req20 = SystemGetActive {
+            subdevice: 0,
+            head: 1,
+            flags: 0,
+            display_id: 0x800,
+            stale_sor: 3,
+        };
+        req20.encode(&mut buf20).unwrap();
+        assert_eq!(
+            decode_get_active_reply(&buf20).unwrap(),
+            GetActiveReply::V20(req20)
+        );
+        assert!(decode_get_active_reply(&buf[..15]).is_err());
+        assert!(decode_get_active_reply(&[0u8; 24]).is_err());
     }
 
     #[test]
