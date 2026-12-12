@@ -6,7 +6,7 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 - **Tree `[A]`:** tip `e9d406c4490684e4023b3bf0fa518340ee03bd2b` on `wt/kmd-s3adopt` (base main `c8fa302` + Pi-K2 `_into` 5da761b merged; flip_chain tests 33/33 count-unified with G5-5 tip, clippy-hygiene fix included). Speculative kernel-touching gate per standing order; NOT a landing candidate alone (lands only as complete stack with C4/G5-2/S2 after reviews).
 - **Scope/claims:** Windows `validate_all` + PE hygiene at this tip `[V]` only; package stays on debugger, NOT deployed. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt. Previous packages preserved host-side.
-- **Result:** PENDING at entry (amended after attempt).
+- **Result: GATE PASSED `[V]` (log `~/VMs/logs/gate-015553.log`):** GATE_EXIT=0, PACKAGE_EXIT=0; PE: machine `0x8664`, subsystem 1, `dll_characteristics 0x01e0`, imports only `ntoskrnl.exe`(44)+`HAL.dll`(2), `largest_stack` 952, `simd_instructions` 0, `"passed": true`. Signed .sys 286,632 B SHA-256 `9c4cc2ca4134cb3bacbf2107202420514e232fc5b431f61173339df8fc7f19db` (debugger only, NOT deployed). Manifest 671/671 exact; dry-run green. Claims bounded to `[V]` at this speculative tip; stack lands only complete (C4+G5-2+S2) after reviews.
 
 ## 0a187. EXPLORER/DWM POST-ACTIVATION FAILURE INVESTIGATION — read-only evidence + KD stack capture (2026-12-11 15:46 EST)
 
