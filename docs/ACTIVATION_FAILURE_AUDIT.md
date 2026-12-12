@@ -82,6 +82,10 @@
 
 **[A]** VM-2 PresentToHwQueue `STATUS_NOT_SUPPORTED` effect: READ-ONLY observation on the next approved run carrying G6-8. Expected outcome: dxgkrnl/DWM either falls back to DxgkDdiPresent (frames compose) or surfaces present failures visibly (app errors, no hang); `PresHwQ` count shows whether the path is reached at all. Abort condition: bugcheck 0x119, device-lost storm, or DWM crash loop correlated with PresHwQ records → revert to the previous SUCCESS-drop pending contract clarification. **[A]**
 
+**[A]** VM-3 DisplayDetectControl poll refusal (R-1): OBSERVE ON FIRST RUN. Expected outcome: dxgkrnl tolerates the documented `STATUS_INVALID_PARAMETER` for poll requests under AlwaysConnected (HpdAwareness never enables polling), adapter activation and DWM composition unaffected; `KdDetCtl` records show whether polls actually arrive. Abort condition: adapter start failure or monitor-loss/DWM loop correlated with `KdDetCtl` → revert the entry guard to the previous unconditional SUCCESS and re-open the contract question. **[A]**
+
+**[A]** VM-4 QueryDependentEngineGroup u64 mask (R-2): OBSERVE ON FIRST RUN. Expected outcome: TDR/reset behaviour unchanged for node ordinals 0..7 (self-bit mask previously truncated to the same low bits); `DdiQDEG` records show (node, engine, mask) per query. Abort condition: reset storms, under-broad resets (dependent engine left wedged), or over-broad resets correlated with `DdiQDEG` → revert to the previous u32 write pending dependency evidence. **[A]**
+
 **[A]** G6-9 note (QueryVidPnHWCapability): the word-0 deviation is resolved as *correct steady state*, now derived by the tested pure verdict `vidpn_hw_capability_word` (vidpn_model) instead of a hardcoded 0. Docs are unambiguous [D]: a set bit means software/graphics-engine emulation, clear means pipeline-hardware generation, Reserved must be 0, and the function reports hardware capability — EVO-native transforms + on-device display ⇒ 0. No behavior change. **[A]** **[D]**
 
 ## T-g addendum: vblank/flip-completion notify-path clause audit [A]
