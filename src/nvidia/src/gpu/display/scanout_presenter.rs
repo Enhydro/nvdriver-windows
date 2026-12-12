@@ -32,13 +32,15 @@
 use super::evo_notifier::NotifierClass;
 use super::flip_chain_model::{
     DrainReason, FlipChain, FlipChainBatch, FlipChainError, FlipChainOutcome, FlipSubmit,
-    FlipTiming, HardwareVblank, SyncMode,
+    FlipTiming, HardwareVblank, SyncMode, MAX_BUFFERS,
 };
 use super::present_model::{program_iso_params, PresentFormat, ScanoutError, ScanoutSession};
 use super::scanout_backing::ScanoutBacking;
 use super::vblank_notify_model::{ChainError, VblankNotifyChain};
 use crate::gpu::irq_demux_model::IRQ_RING_CAP;
-use crate::gpu::vram_vaspace_model::{scanout_frame_bytes, AllocError, ScanoutAlloc};
+use crate::gpu::vram_vaspace_model::{
+    scanout_frame_bytes, AllocError, ScanoutAlloc, SCANOUT_OFFSET_ALIGN,
+};
 use crate::hw_gate::{evaluate_gate, GateDecision, GateInputs, GateResult};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -297,6 +299,17 @@ pub enum PresenterError {
     Alloc(AllocError),
 }
 
+/// S2 teardown certificate: the retired registration whose kernel
+/// proof must be cleared before the VA may be reused. `generation`
+/// makes the certificate single-use (a stale or double clear is
+/// rejected), so a retired VA can never alias a later registration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProofInvalidation {
+    pub gpu_va: u64,
+    pub alloc_id: u64,
+    pub generation: u64,
+}
+
 impl From<FlipChainError> for PresenterError {
     fn from(err: FlipChainError) -> Self {
         Self::Chain(err)
@@ -329,6 +342,15 @@ pub struct ScanoutPresenter {
     gate_allowed: bool,
     last_gate: Option<GateDecision>,
     active_width: u16,
+    /// Unregistered VAs awaiting the kernel's proof clear. A
+    /// registration/submit at one of these is refused until
+    /// `note_proof_cleared` consumes the certificate.
+    proof_pending: [Option<ProofInvalidation>; MAX_BUFFERS],
+    /// Monotonic certificate id (saturating; uniqueness per unregister).
+    proof_generation: u64,
+    /// Newest proof-clear timestamp; proven events stamped at or
+    /// before it are stale and cannot complete a flip.
+    proof_clear_fence_ts: u64,
 }
 
 impl ScanoutPresenter {
@@ -351,6 +373,9 @@ impl ScanoutPresenter {
             gate_allowed: false,
             last_gate: None,
             active_width: timing.active_width as u16,
+            proof_pending: [None; MAX_BUFFERS],
+            proof_generation: 0,
+            proof_clear_fence_ts: 0,
         })
     }
 
@@ -394,12 +419,27 @@ impl ScanoutPresenter {
         }
     }
 
-    /// Register a buffer backing in both models.
+    /// Register a buffer backing in both models. S2 pin: only
+    /// `B8G8R8A8` registers until allocation-desc format decode lands,
+    /// and a quarantined VA (unregistered, proof not yet cleared) is
+    /// refused. The chain enforces VA/alloc/phys-range uniqueness.
     pub fn register_buffer(
         &mut self,
         idx: usize,
         backing: ScanoutBacking,
     ) -> Result<(), PresenterError> {
+        if backing.format != PresentFormat::B8G8R8A8 {
+            return Err(FlipChainError::UnsupportedFormat.into());
+        }
+        let mut i = 0;
+        while i < MAX_BUFFERS {
+            if let Some(Some(pending)) = self.proof_pending.get(i) {
+                if pending.gpu_va == backing.gpu_va || pending.alloc_id == backing.alloc_id {
+                    return Err(FlipChainError::ProofPending.into());
+                }
+            }
+            i += 1;
+        }
         self.chain.register_buffer(idx, backing)?;
         Ok(())
     }
@@ -430,34 +470,133 @@ impl ScanoutPresenter {
 
     /// S2 registration planning (pure): derive the chain backing
     /// record for a bound scanout allocation. `backing_va` is the
-    /// GMMU-mapped aperture VA the kernel seat programs (nonzero);
-    /// `phys_base` is the FB physical base. No residency is implied:
+    /// GMMU-mapped aperture VA the kernel seat programs (nonzero,
+    /// 1024-byte aligned like the ISO offset contract); `phys_base` is
+    /// the FB physical base, validated to lie inside the allocation
+    /// with the whole frame. `format` is pinned to `B8G8R8A8` until
+    /// allocation-desc format decode lands. No residency is implied:
     /// `note_buffer_resident(true)` follows only after the GMMU map
     /// and ISO ctxdma are live (contract order in FLIP_CHAIN_MODEL).
     pub fn plan_registration_backing(
         alloc: &ScanoutAlloc,
         phys_base: u64,
         backing_va: u64,
+        format: PresentFormat,
     ) -> Result<ScanoutBacking, PresenterError> {
+        if format != PresentFormat::B8G8R8A8 {
+            return Err(FlipChainError::UnsupportedFormat.into());
+        }
         if backing_va == 0 {
-            return Err(PresenterError::Chain(FlipChainError::NullAddress));
+            return Err(FlipChainError::NullAddress.into());
+        }
+        if !backing_va.is_multiple_of(SCANOUT_OFFSET_ALIGN)
+            || !phys_base.is_multiple_of(SCANOUT_OFFSET_ALIGN)
+        {
+            return Err(AllocError::InvalidAlignment.into());
+        }
+        let size_bytes = scanout_frame_bytes(alloc.geometry)?;
+        let alloc_end = alloc
+            .base
+            .checked_add(alloc.size)
+            .ok_or(AllocError::Overflow)?;
+        let surface_end = phys_base
+            .checked_add(size_bytes)
+            .ok_or(AllocError::Overflow)?;
+        if phys_base < alloc.base || surface_end > alloc_end {
+            return Err(AllocError::OutOfRange.into());
         }
         Ok(ScanoutBacking {
             alloc_id: alloc.id as u64,
             gpu_va: backing_va,
             pa: phys_base,
-            size_bytes: scanout_frame_bytes(alloc.geometry)?,
+            size_bytes,
             pitch_bytes: alloc.geometry.pitch_bytes,
+            format,
         })
     }
 
-    /// S2 teardown step (pure): drop residency, then unregister.
-    /// Refuses (chain `BufferInUse`) while a flip is in flight or
-    /// the buffer is on screen — drains must settle tokens first.
+    /// S2 teardown step (pure): drop residency, unregister, clear the
+    /// session's latched address when it named this buffer, and
+    /// quarantine the VA behind a [`ProofInvalidation`] certificate.
+    /// The kernel must clear/publish its proof chain for the retired
+    /// VA and then call [`Self::note_proof_cleared`]; until then a
+    /// same-VA registration/submit is refused (`ProofPending`), so an
+    /// unregister + reuse cannot alias a stale retrace (ABA).
+    /// Refuses (chain `BufferInUse`) while a flip is in flight or the
+    /// buffer is on screen — drains must settle tokens first.
     /// IRQL: PASSIVE..DISPATCH under `state_lock` (facade discipline).
-    pub fn unregister_buffer(&mut self, idx: usize) -> Result<(), PresenterError> {
+    pub fn unregister_buffer(
+        &mut self,
+        idx: usize,
+    ) -> Result<Option<ProofInvalidation>, PresenterError> {
+        let slot = self.chain.slot(idx).ok_or(FlipChainError::BadBuffer)?;
+        let backing = slot.backing;
+        if backing.is_some() && self.proof_pending.iter().all(|p| p.is_some()) {
+            return Err(FlipChainError::ProofPending.into());
+        }
         self.chain.unregister_buffer(idx)?;
-        self.mirror_session_residency()
+        self.mirror_session_residency()?;
+        let backing = match backing {
+            Some(b) => b,
+            None => return Ok(None),
+        };
+        self.session
+            .clear_latched_address(self.source_id, backing.gpu_va)?;
+        self.proof_generation = self.proof_generation.saturating_add(1);
+        let invalidation = ProofInvalidation {
+            gpu_va: backing.gpu_va,
+            alloc_id: backing.alloc_id,
+            generation: self.proof_generation,
+        };
+        let mut i = 0;
+        while i < MAX_BUFFERS {
+            if let Some(slot) = self.proof_pending.get_mut(i) {
+                if slot.is_none() {
+                    *slot = Some(invalidation);
+                    return Ok(Some(invalidation));
+                }
+            }
+            i += 1;
+        }
+        Err(FlipChainError::ProofPending.into())
+    }
+
+    /// S2 proof-clear acknowledgement: the kernel cleared/published the
+    /// proof chain for the retired VA at monotonic `ts_ns`. Consumes
+    /// the certificate (a stale/double clear is refused) and advances
+    /// the stale-event fence: proven events stamped at or before
+    /// `ts_ns` can never complete a flip afterwards. `ts_ns` is the
+    /// clear event time, never 0 (A9).
+    pub fn note_proof_cleared(
+        &mut self,
+        invalidation: ProofInvalidation,
+        ts_ns: u64,
+    ) -> Result<(), PresenterError> {
+        if ts_ns == 0 {
+            return Err(FlipChainError::InvalidTimestamp.into());
+        }
+        let mut i = 0;
+        while i < MAX_BUFFERS {
+            if let Some(slot) = self.proof_pending.get_mut(i) {
+                if *slot == Some(invalidation) {
+                    *slot = None;
+                    self.proof_clear_fence_ts = self.proof_clear_fence_ts.max(ts_ns);
+                    return Ok(());
+                }
+            }
+            i += 1;
+        }
+        Err(FlipChainError::StaleProofInvalidation.into())
+    }
+
+    /// Newest proof-clear fence (`0` when no clear has landed).
+    pub const fn proof_clear_fence_ts(&self) -> u64 {
+        self.proof_clear_fence_ts
+    }
+
+    /// Number of unregister certificates still awaiting a proof clear.
+    pub fn pending_proof_invalidations(&self) -> usize {
+        self.proof_pending.iter().filter(|p| p.is_some()).count()
     }
 
     /// `DxgkDdiSetVidPnSourceAddress` bookkeeping: latch the primary
@@ -503,34 +642,52 @@ impl ScanoutPresenter {
         if !self.gate_allowed {
             return SubmitOutcome::Denied(self.denied_decision());
         }
-        // Resolve the buffer by address first, then pitch, so the
-        // rejection names the actual mismatch.
-        let mut addr_buffer: Option<usize> = None;
-        let mut buffer: Option<usize> = None;
+        // A retired VA stays quarantined until the kernel proof clear;
+        // no submission may name it (stale-latch ABA guard).
+        let mut pending = 0;
+        while pending < MAX_BUFFERS {
+            if let Some(Some(p)) = self.proof_pending.get(pending) {
+                if p.gpu_va == address {
+                    return SubmitOutcome::Rejected(FlipChainError::ProofPending);
+                }
+            }
+            pending += 1;
+        }
+        // First-match resolution, matching the kernel's
+        // `registered_buffer_at` discipline (uniqueness is enforced at
+        // registration, so at most one slot can match).
+        let mut saw_address = false;
+        let mut resolved: Option<(usize, ScanoutBacking)> = None;
         let mut i = 0;
         while i < self.chain.num_buffers() {
             if let Some(s) = self.chain.slot(i) {
                 if let Some(b) = s.backing {
                     if b.gpu_va == address {
-                        addr_buffer = Some(i);
+                        saw_address = true;
                         if b.pitch_bytes == pitch_bytes {
-                            buffer = Some(i);
+                            resolved = Some((i, b));
                         }
+                        break;
                     }
                 }
             }
             i += 1;
         }
-        let buffer = match buffer {
-            Some(b) => b,
+        let (buffer, backing) = match resolved {
+            Some(v) => v,
             None => {
-                return SubmitOutcome::Rejected(if addr_buffer.is_some() {
+                return SubmitOutcome::Rejected(if saw_address {
                     FlipChainError::BadPitch
                 } else {
                     FlipChainError::AddressMismatch
                 });
             }
         };
+        // The submitted format must be the registered one: metadata
+        // divergence would program the wrong SET_PARAMS word.
+        if format != backing.format {
+            return SubmitOutcome::Rejected(FlipChainError::FormatMismatch);
+        }
         // ISO precheck so a staged token never lacks payloads.
         let offset = match address.checked_sub(self.config.ctxdma_base) {
             Some(o) => o,
@@ -597,6 +754,12 @@ impl ScanoutPresenter {
     fn on_hardware_vblank(&mut self, ev: HardwareVblank) -> Result<FlipChainBatch, PresenterError> {
         if !self.gate_allowed {
             return Ok(FlipChainBatch::empty());
+        }
+        // Stale-proof fence: an event stamped at or before the newest
+        // proof clear predates the current registrations and can never
+        // latch a new same-VA token (ABA guard).
+        if self.proof_clear_fence_ts != 0 && ev.ts_ns <= self.proof_clear_fence_ts {
+            return Err(FlipChainError::StaleProof.into());
         }
         let batch = self.chain.on_hardware_vblank(ev)?;
         // Model the C4 seat's program ack for every next-head ProgramFlip.

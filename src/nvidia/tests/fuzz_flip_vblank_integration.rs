@@ -52,9 +52,10 @@ fn backing(id: u64, va: u64) -> ScanoutBacking {
     ScanoutBacking {
         alloc_id: id,
         gpu_va: va,
-        pa: va,
+        pa: 0x10_0000 + id * 0x0100_0000,
         size_bytes: u64::from(PITCH) * 1080,
         pitch_bytes: PITCH,
+        format: PresentFormat::X8R8G8B8,
     }
 }
 

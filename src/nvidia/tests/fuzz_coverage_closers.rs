@@ -3909,7 +3909,7 @@ fn fuzz_vblank_notify_differential_shadow() {
 
 #[test]
 fn fuzz_scanout_backing_residency_oracle() {
-    use nv_win_core::gpu::display::present_model::ScanoutSession;
+    use nv_win_core::gpu::display::present_model::{PresentFormat, ScanoutSession};
     use nv_win_core::gpu::display::scanout_backing::{
         back_scanout_surface, is_scanout_resident, release_scanout_surface, MapError,
         ScanoutBackingError, SCANOUT_OFFSET_ALIGN, SCANOUT_VA_ALIGN,
@@ -4001,6 +4001,7 @@ fn fuzz_scanout_backing_residency_oracle() {
             w,
             h,
             size,
+            PresentFormat::B8G8R8A8,
             &mut plan,
             &mut mapper,
         );
@@ -4063,7 +4064,7 @@ fn fuzz_scanout_backing_residency_oracle() {
 #[test]
 fn fuzz_scanout_iso_join_random_bindings() {
     use nv_win_core::gpu::display::evo_channel_model::{IsoCtxDma, DMA_TARGET_VRAM};
-    use nv_win_core::gpu::display::present_model::ScanoutSession;
+    use nv_win_core::gpu::display::present_model::{PresentFormat, ScanoutSession};
     use nv_win_core::gpu::display::scanout_backing::{
         back_scanout_surface, release_scanout_surface,
     };
@@ -4128,6 +4129,7 @@ fn fuzz_scanout_iso_join_random_bindings() {
             w,
             h,
             size,
+            PresentFormat::B8G8R8A8,
             &mut plan,
             &mut mapper,
         );

@@ -785,6 +785,53 @@ impl ScanoutSession {
         Ok(())
     }
 
+    /// Current latched scanout address for one source (`None` when no
+    /// nonzero address is latched). Read-only bookkeeping accessor.
+    pub fn latched_address(&self, id: u32) -> Option<u64> {
+        let idx = Self::resolve(id).ok()?;
+        let source = self.presenter.sources.get(idx)?;
+        if source.programmed_address == 0 {
+            None
+        } else {
+            Some(source.programmed_address)
+        }
+    }
+
+    /// Visibility flag for one source (the invariant is visible implies
+    /// a nonzero latched address).
+    pub fn is_visible(&self, id: u32) -> bool {
+        match Self::resolve(id) {
+            Ok(idx) => self
+                .presenter
+                .sources
+                .get(idx)
+                .map(|s| s.visible)
+                .unwrap_or(false),
+            Err(_) => false,
+        }
+    }
+
+    /// S2 teardown: clear the latched address when it names the
+    /// unregistered buffer and force the source invisible, so the head
+    /// never keeps a stale address for a freed surface. Returns whether
+    /// the address matched. The kernel blanks/drains first; this is the
+    /// core fail-closed backstop, not a substitute for the DDI blank.
+    pub fn clear_latched_address(&mut self, id: u32, address: u64) -> Result<bool, ScanoutError> {
+        let idx = Self::resolve(id)?;
+        match self.presenter.sources.get_mut(idx) {
+            Some(source) => {
+                if source.programmed_address != address {
+                    return Ok(false);
+                }
+                source.programmed_address = 0;
+                source.programmed_segment = 0;
+                source.visible = false;
+                Ok(true)
+            }
+            None => Err(ScanoutError::Present(PresentError::BadSource)),
+        }
+    }
+
     /// `DxgkDdiSetVidPnSourceVisibility`: FALSE always succeeds and is an
     /// idempotent sink (blanking terminates; repeats are no-ops). TRUE
     /// needs a resident backing allocation plus a latched nonzero address.

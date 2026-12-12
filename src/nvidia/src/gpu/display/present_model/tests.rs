@@ -1053,3 +1053,21 @@ fn iso_program_matches_surface_contract() {
     alias.pitch_units += 1 << 26;
     assert!(!alias.matches_surface(1920, PresentFormat::X8R8G8B8));
 }
+
+#[test]
+fn session_clear_latched_address_only_matches() {
+    // [V] S2 teardown: clearing a retired surface address is exact —
+    // a non-match leaves the latch untouched, a match clears it and
+    // forces the source invisible so check_invariants holds.
+    let mut s = ScanoutSession::new(0x100, 2200, 1125, 1080);
+    s.note_resident(0, true).unwrap();
+    s.set_address(0, 1, 0x2000_0000).unwrap();
+    s.set_visibility(0, true).unwrap();
+    assert_eq!(s.clear_latched_address(0, 0x3000_0000), Ok(false));
+    assert_eq!(s.latched_address(0), Some(0x2000_0000));
+    assert!(s.is_visible(0));
+    assert_eq!(s.clear_latched_address(0, 0x2000_0000), Ok(true));
+    assert_eq!(s.latched_address(0), None);
+    assert!(!s.is_visible(0));
+    assert!(s.check_invariants(0));
+}

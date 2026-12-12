@@ -1,4 +1,4 @@
-use super::super::present_model::{ScanoutError, ScanoutSession};
+use super::super::present_model::{PresentFormat, ScanoutError, ScanoutSession};
 use super::*;
 use crate::gpu::gmmu_ga10x::{
     EntryWrite, MapAttr, PageSize, PageTableBuilder, PdeAperture, PteAperture,
@@ -88,6 +88,7 @@ fn scanout_backing_happy_path_vram_pinned_mapped() {
         WIDTH,
         HEIGHT,
         FRAME,
+        PresentFormat::B8G8R8A8,
         &mut plan,
         &mut mapper,
     )
@@ -127,6 +128,7 @@ fn scanout_backing_layout_rejections_fail_closed() {
             WIDTH,
             HEIGHT,
             FRAME,
+            PresentFormat::B8G8R8A8,
             &mut plan,
             &mut mapper
         ),
@@ -145,6 +147,7 @@ fn scanout_backing_layout_rejections_fail_closed() {
             WIDTH,
             HEIGHT,
             FRAME,
+            PresentFormat::B8G8R8A8,
             &mut plan,
             &mut mapper
         ),
@@ -163,6 +166,7 @@ fn scanout_backing_layout_rejections_fail_closed() {
             WIDTH,
             HEIGHT,
             4096,
+            PresentFormat::B8G8R8A8,
             &mut plan,
             &mut mapper
         ),
@@ -181,6 +185,7 @@ fn scanout_backing_layout_rejections_fail_closed() {
             WIDTH,
             HEIGHT,
             100,
+            PresentFormat::B8G8R8A8,
             &mut plan,
             &mut mapper
         ),
@@ -198,6 +203,7 @@ fn scanout_backing_layout_rejections_fail_closed() {
             WIDTH,
             HEIGHT,
             FRAME,
+            PresentFormat::B8G8R8A8,
             &mut plan,
             &mut mapper
         ),
@@ -215,6 +221,7 @@ fn scanout_backing_layout_rejections_fail_closed() {
             WIDTH,
             HEIGHT,
             FRAME,
+            PresentFormat::B8G8R8A8,
             &mut plan,
             &mut mapper
         ),
@@ -234,6 +241,7 @@ fn scanout_backing_layout_rejections_fail_closed() {
             0,
             HEIGHT,
             FRAME,
+            PresentFormat::B8G8R8A8,
             &mut plan,
             &mut mapper
         ),
@@ -252,6 +260,7 @@ fn scanout_backing_layout_rejections_fail_closed() {
             WIDTH,
             HEIGHT,
             FRAME,
+            PresentFormat::B8G8R8A8,
             &mut plan,
             &mut mapper
         ),
@@ -297,6 +306,7 @@ fn scanout_backing_survives_eviction_pressure() {
         WIDTH,
         HEIGHT,
         FRAME,
+        PresentFormat::B8G8R8A8,
         &mut plan,
         &mut mapper,
     )
@@ -331,6 +341,7 @@ fn scanout_backing_mapper_failure_frees_allocation() {
             WIDTH,
             HEIGHT,
             FRAME,
+            PresentFormat::B8G8R8A8,
             &mut plan,
             &mut mapper
         ),
@@ -358,6 +369,7 @@ fn scanout_backing_release_unmaps_and_clears_residency() {
         WIDTH,
         HEIGHT,
         FRAME,
+        PresentFormat::B8G8R8A8,
         &mut plan,
         &mut mapper,
     )
@@ -402,6 +414,7 @@ fn scanout_backing_evict_and_reresident_retry_path() {
         WIDTH,
         HEIGHT,
         FRAME,
+        PresentFormat::B8G8R8A8,
         &mut plan,
         &mut mapper,
     )

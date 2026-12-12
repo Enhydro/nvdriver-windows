@@ -443,7 +443,7 @@ pub struct Gate6Rehearsal<P: RehearsalPlatform, F: FlipChainSeam> {
     flip_chain: F,
     vidmm: VidMmModel,
     session: ScanoutSession,
-    backing: Option<ScanoutBacking>,
+    backings: [Option<ScanoutBacking>; 2],
     waiter_token: Option<u64>,
     next_buffer: usize,
     flips_submitted: u32,
@@ -462,12 +462,52 @@ pub struct Gate6Rehearsal<P: RehearsalPlatform, F: FlipChainSeam> {
     cursor_dropped: u32,
 }
 
+/// Allocate+mapped one scanout backing for the rehearsal (X8R8G8B8,
+/// matching the adapter's submit format). Each chain slot gets its own
+/// distinct backing so the S2 registration alias rule holds.
+#[allow(clippy::too_many_arguments)]
+fn allocate_backing<P: RehearsalPlatform>(
+    vidmm: &mut VidMmModel,
+    session: &mut ScanoutSession,
+    platform: &mut P,
+    alloc_id: u64,
+    gpu_va: u64,
+    iso_base: u64,
+    pitch_bytes: u32,
+    width_px: u16,
+    height_px: u16,
+    size_bytes: u64,
+) -> Result<ScanoutBacking, ScanoutBackingError> {
+    let mut paging = PagingPlan::empty();
+    let mut mapper = |va: u64, pa: u64, size: u64| {
+        platform
+            .map_surface(va, pa, size)
+            .map_err(|_| super::scanout_backing::MapError::OutOfRange)
+    };
+    back_scanout_surface(
+        vidmm,
+        session,
+        0,
+        alloc_id,
+        gpu_va,
+        iso_base,
+        pitch_bytes,
+        width_px,
+        height_px,
+        size_bytes,
+        PresentFormat::X8R8G8B8,
+        &mut paging,
+        &mut mapper,
+    )
+}
+
 impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
-    /// Boot: register the sim channel and back the scanout surface
-    /// (pinned VRAM + platform GMMU map + session residency), then
-    /// register the same backing in flip-chain slots 0 and 1 (the
-    /// rehearsal alternates slots so the on-screen slot can retire).
-    /// Any failure leaves nothing held.
+    /// Boot: register the sim channel and back two distinct scanout
+    /// surfaces (pinned VRAM + platform GMMU map + session residency),
+    /// then register one backing per flip-chain slot (the rehearsal
+    /// alternates slots so the on-screen slot can retire; distinct
+    /// backings satisfy the S2 registration alias rule). Any failure
+    /// leaves nothing held.
     #[allow(clippy::too_many_arguments)]
     pub fn boot(
         mut platform: P,
@@ -485,78 +525,92 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
             .init(seg_configs)
             .map_err(ScanoutBackingError::VidMm)?;
         let mut session = ScanoutSession::new(PANEL_DISPLAY_ID, 2200, 1125, 1080);
-        let mut paging = PagingPlan::empty();
         platform
             .register_channel()
             .map_err(|_| ScanoutBackingError::InvalidSize)?;
-        let backing = {
-            let mut mapper = |va: u64, pa: u64, size: u64| {
-                platform
-                    .map_surface(va, pa, size)
-                    .map_err(|_| super::scanout_backing::MapError::OutOfRange)
-            };
-            back_scanout_surface(
-                &mut vidmm,
-                &mut session,
-                0,
-                1,
+        let first = allocate_backing(
+            &mut vidmm,
+            &mut session,
+            &mut platform,
+            1,
+            surface_va,
+            iso_base,
+            pitch_bytes,
+            width_px,
+            height_px,
+            size_bytes,
+        );
+        let b0 = match first {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = platform.unregister_channel();
+                return Err(e);
+            }
+        };
+        let second = allocate_backing(
+            &mut vidmm,
+            &mut session,
+            &mut platform,
+            2,
+            surface_va + size_bytes,
+            iso_base,
+            pitch_bytes,
+            width_px,
+            height_px,
+            size_bytes,
+        );
+        let b1 = match second {
+            Ok(b) => b,
+            Err(e) => {
+                let mut unmapper = |va: u64, size: u64| {
+                    platform
+                        .unmap_surface(va, size)
+                        .map_err(|_| super::scanout_backing::MapError::OutOfRange)
+                };
+                let _ = release_scanout_surface(&mut vidmm, &mut session, 0, &b0, &mut unmapper);
+                let _ = platform.unregister_channel();
+                return Err(e);
+            }
+        };
+        let reg = flip_chain
+            .register_buffer(0, b0)
+            .and_then(|()| flip_chain.register_buffer(1, b1))
+            .and_then(|()| flip_chain.note_resident(0, true))
+            .and_then(|()| flip_chain.note_resident(1, true));
+        match reg {
+            Ok(()) => Ok(Self {
+                platform,
+                flip_chain,
+                vidmm,
+                session,
+                backings: [Some(b0), Some(b1)],
+                waiter_token: None,
+                next_buffer: 0,
+                flips_submitted: 0,
+                flips_completed: 0,
+                notify_ops: 0,
+                vblank_ticks: 0,
+                virtual_time_us: 0,
                 surface_va,
                 iso_base,
                 pitch_bytes,
                 width_px,
                 height_px,
                 size_bytes,
-                &mut paging,
-                &mut mapper,
-            )
-        };
-        match backing {
-            Ok(b) => {
-                let reg = flip_chain
-                    .register_buffer(0, b)
-                    .and_then(|()| flip_chain.register_buffer(1, b))
-                    .and_then(|()| flip_chain.note_resident(0, true))
-                    .and_then(|()| flip_chain.note_resident(1, true));
-                match reg {
-                    Ok(()) => Ok(Self {
-                        platform,
-                        flip_chain,
-                        vidmm,
-                        session,
-                        backing: Some(b),
-                        waiter_token: None,
-                        next_buffer: 0,
-                        flips_submitted: 0,
-                        flips_completed: 0,
-                        notify_ops: 0,
-                        vblank_ticks: 0,
-                        virtual_time_us: 0,
-                        surface_va,
-                        iso_base,
-                        pitch_bytes,
-                        width_px,
-                        height_px,
-                        size_bytes,
-                        cursor_pending: false,
-                        cursor_applied: 0,
-                        cursor_dropped: 0,
-                    }),
-                    Err(_) => {
-                        let mut unmapper = |va: u64, size: u64| {
-                            platform
-                                .unmap_surface(va, size)
-                                .map_err(|_| super::scanout_backing::MapError::OutOfRange)
-                        };
-                        let _ =
-                            release_scanout_surface(&mut vidmm, &mut session, 0, &b, &mut unmapper);
-                        let _ = platform.unregister_channel();
-                        Err(ScanoutBackingError::InvalidSize)
-                    }
-                }
-            }
-            Err(e) => {
+                cursor_pending: false,
+                cursor_applied: 0,
+                cursor_dropped: 0,
+            }),
+            Err(_) => {
+                let mut unmapper = |va: u64, size: u64| {
+                    platform
+                        .unmap_surface(va, size)
+                        .map_err(|_| super::scanout_backing::MapError::OutOfRange)
+                };
+                let _ = release_scanout_surface(&mut vidmm, &mut session, 0, &b0, &mut unmapper);
+                let _ = release_scanout_surface(&mut vidmm, &mut session, 0, &b1, &mut unmapper);
                 let _ = platform.unregister_channel();
-                Err(e)
+                Err(ScanoutBackingError::InvalidSize)
             }
         }
     }
@@ -616,9 +670,10 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
                         break;
                     }
                     let buffer = self.next_buffer;
+                    let address = self.surface_va + buffer as u64 * self.size_bytes;
                     match self
                         .flip_chain
-                        .submit_flip(buffer, self.surface_va, self.pitch_bytes)
+                        .submit_flip(buffer, address, self.pitch_bytes)
                     {
                         Ok(token) => {
                             self.next_buffer = 1 - buffer;
@@ -767,6 +822,7 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
         if !hang {
             self.teardown();
         }
+        let held = self.backings.iter().any(|b| b.is_some());
         RehearsalReport {
             outcome,
             flips_submitted: self.flips_submitted,
@@ -775,9 +831,9 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
             vblank_ticks: self.vblank_ticks,
             virtual_time_us: self.virtual_time_us,
             outstanding_token: self.waiter_token,
-            backing_held: self.backing.is_some(),
+            backing_held: held,
             channels_live_end: self.platform.channels_live(),
-            vram_alloc_live_end: self.backing.is_some(),
+            vram_alloc_live_end: held,
             rollback_terminal,
             gate_deny_after: rollback_terminal.is_some(),
             cursor_applied: self.cursor_applied,
@@ -787,68 +843,119 @@ impl<P: RehearsalPlatform, F: FlipChainSeam> Gate6Rehearsal<P, F> {
         }
     }
 
-    /// Re-establish channel + backing after teardown (D3 -> D0).
+    /// Re-establish channel + backings after teardown (D3 -> D0).
     fn reboot(&mut self) -> Result<(), ScanoutBackingError> {
-        let mut paging = PagingPlan::empty();
         self.platform
             .register_channel()
             .map_err(|_| ScanoutBackingError::InvalidSize)?;
-        let backing = {
-            let mut mapper = |va: u64, pa: u64, size: u64| {
-                self.platform
-                    .map_surface(va, pa, size)
-                    .map_err(|_| super::scanout_backing::MapError::OutOfRange)
-            };
-            back_scanout_surface(
-                &mut self.vidmm,
-                &mut self.session,
-                0,
-                1,
-                self.surface_va,
-                self.iso_base,
-                self.pitch_bytes,
-                self.width_px,
-                self.height_px,
-                self.size_bytes,
-                &mut paging,
-                &mut mapper,
-            )
-        };
-        match backing {
-            Ok(b) => {
-                let reg = self
-                    .flip_chain
-                    .register_buffer(0, b)
-                    .and_then(|()| self.flip_chain.register_buffer(1, b))
-                    .and_then(|()| self.flip_chain.note_resident(0, true))
-                    .and_then(|()| self.flip_chain.note_resident(1, true));
-                match reg {
-                    Ok(()) => {
-                        self.backing = Some(b);
-                        self.next_buffer = 0;
-                        Ok(())
-                    }
-                    Err(_) => Err(ScanoutBackingError::InvalidSize),
-                }
+        let first = allocate_backing(
+            &mut self.vidmm,
+            &mut self.session,
+            &mut self.platform,
+            1,
+            self.surface_va,
+            self.iso_base,
+            self.pitch_bytes,
+            self.width_px,
+            self.height_px,
+            self.size_bytes,
+        );
+        let b0 = match first {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = self.platform.unregister_channel();
+                return Err(e);
             }
-            Err(e) => Err(e),
+        };
+        let second = allocate_backing(
+            &mut self.vidmm,
+            &mut self.session,
+            &mut self.platform,
+            2,
+            self.surface_va + self.size_bytes,
+            self.iso_base,
+            self.pitch_bytes,
+            self.width_px,
+            self.height_px,
+            self.size_bytes,
+        );
+        let b1 = match second {
+            Ok(b) => b,
+            Err(e) => {
+                let mut unmapper = |va: u64, size: u64| {
+                    self.platform
+                        .unmap_surface(va, size)
+                        .map_err(|_| super::scanout_backing::MapError::OutOfRange)
+                };
+                let _ = release_scanout_surface(
+                    &mut self.vidmm,
+                    &mut self.session,
+                    0,
+                    &b0,
+                    &mut unmapper,
+                );
+                let _ = self.platform.unregister_channel();
+                return Err(e);
+            }
+        };
+        let reg = self
+            .flip_chain
+            .register_buffer(0, b0)
+            .and_then(|()| self.flip_chain.register_buffer(1, b1))
+            .and_then(|()| self.flip_chain.note_resident(0, true))
+            .and_then(|()| self.flip_chain.note_resident(1, true));
+        match reg {
+            Ok(()) => {
+                self.backings = [Some(b0), Some(b1)];
+                self.next_buffer = 0;
+                Ok(())
+            }
+            Err(_) => {
+                let mut unmapper = |va: u64, size: u64| {
+                    self.platform
+                        .unmap_surface(va, size)
+                        .map_err(|_| super::scanout_backing::MapError::OutOfRange)
+                };
+                let _ = release_scanout_surface(
+                    &mut self.vidmm,
+                    &mut self.session,
+                    0,
+                    &b0,
+                    &mut unmapper,
+                );
+                let _ = release_scanout_surface(
+                    &mut self.vidmm,
+                    &mut self.session,
+                    0,
+                    &b1,
+                    &mut unmapper,
+                );
+                Err(ScanoutBackingError::InvalidSize)
+            }
         }
     }
 
     fn teardown(&mut self) {
-        if let Some(backing) = self.backing.take() {
-            let mut unmapper = |va: u64, size: u64| {
-                self.platform
-                    .unmap_surface(va, size)
-                    .map_err(|_| super::scanout_backing::MapError::OutOfRange)
+        let mut i = 0;
+        while i < 2 {
+            let Some(slot) = self.backings.get_mut(i) else {
+                break;
             };
-            let _ = release_scanout_surface(
-                &mut self.vidmm,
-                &mut self.session,
-                0,
-                &backing,
-                &mut unmapper,
-            );
+            if let Some(backing) = slot.take() {
+                let mut unmapper = |va: u64, size: u64| {
+                    self.platform
+                        .unmap_surface(va, size)
+                        .map_err(|_| super::scanout_backing::MapError::OutOfRange)
+                };
+                let _ = release_scanout_surface(
+                    &mut self.vidmm,
+                    &mut self.session,
+                    0,
+                    &backing,
+                    &mut unmapper,
+                );
+            }
+            i += 1;
         }
         let _ = self.platform.unregister_channel();
     }

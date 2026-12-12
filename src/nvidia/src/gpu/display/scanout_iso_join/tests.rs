@@ -1,5 +1,5 @@
 use super::super::evo_channel_model::{IsoCtxDma, DMA_TARGET_VRAM};
-use super::super::present_model::ScanoutSession;
+use super::super::present_model::{PresentFormat, ScanoutSession};
 use super::super::scanout_backing::{
     back_scanout_surface, is_scanout_resident, release_scanout_surface, MapError,
 };
@@ -103,6 +103,7 @@ fn iso_join_binds_pinned_scanout_through_sim_platform() {
         WIDTH,
         HEIGHT,
         FRAME,
+        PresentFormat::B8G8R8A8,
         &mut plan,
         &mut mapper,
     )
@@ -196,6 +197,7 @@ fn iso_join_rejects_aperture_and_range_mismatch() {
         WIDTH,
         HEIGHT,
         FRAME,
+        PresentFormat::B8G8R8A8,
         &mut plan,
         &mut mapper,
     )
@@ -394,6 +396,7 @@ fn scanout_ce_fill_completes_before_session_latch() {
         WIDTH,
         HEIGHT,
         FRAME,
+        PresentFormat::B8G8R8A8,
         &mut plan,
         &mut mapper,
     )
@@ -660,6 +663,7 @@ fn blit_end_to_end_cpu_and_ce_with_fence_gate_and_rollback() {
         WIDTH,
         HEIGHT,
         FRAME,
+        PresentFormat::B8G8R8A8,
         &mut plan,
         &mut video_mapper,
     )

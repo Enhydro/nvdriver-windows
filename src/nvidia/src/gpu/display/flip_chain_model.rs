@@ -267,6 +267,26 @@ pub enum FlipChainError {
     /// `SyncMode::Immediate` while `FlipImmediateMmIo` is not
     /// advertised (M7): gate 6 is VsyncLocked only.
     ImmediateNotAdvertised,
+    /// S2 registration alias: another slot already owns this
+    /// `gpu_va`/`alloc_id`, or the physical ranges overlap. Uniqueness
+    /// keeps core resolution identical to the kernel's first-match
+    /// `registered_buffer_at`.
+    AliasedBuffer,
+    /// S2 proof quarantine: the VA was unregistered and its kernel
+    /// proof has not been cleared (`note_proof_cleared`) yet.
+    ProofPending,
+    /// S2 stale proof: a proven event stamped at or before the
+    /// proof-clear fence, so it cannot name the current registration.
+    StaleProof,
+    /// S2 proof-clear mismatch: unknown or already-consumed
+    /// invalidation (wrong VA/alloc/gen or double clear).
+    StaleProofInvalidation,
+    /// S2 registration format pin: only `B8G8R8A8` registers until
+    /// allocation-desc format decode lands.
+    UnsupportedFormat,
+    /// Submit format does not match the registered backing format
+    /// (metadata divergence would program the wrong `SET_PARAMS`).
+    FormatMismatch,
     Layout(ScanoutBackingError),
     Iso(ScanoutError),
 }
@@ -475,6 +495,10 @@ impl FlipChain {
 
     /// Register a buffer's backing store (validated against the ISO
     /// layout contract). Re-registering a free slot replaces it.
+    /// S2 alias rule: a registration must own a unique `gpu_va` and
+    /// `alloc_id`, and its physical range must not overlap another
+    /// slot's — otherwise core address resolution could disagree with
+    /// the kernel's first-match `registered_buffer_at`.
     pub fn register_buffer(
         &mut self,
         idx: usize,
@@ -488,6 +512,28 @@ impl FlipChain {
         )?;
         if backing.gpu_va == 0 {
             return Err(FlipChainError::NullAddress);
+        }
+        let mut other = 0;
+        while other < self.num_buffers {
+            if other != idx {
+                if let Some(existing) = self.slots.get(other).and_then(|s| s.backing) {
+                    let pa_end = backing
+                        .pa
+                        .checked_add(backing.size_bytes)
+                        .ok_or(FlipChainError::AliasedBuffer)?;
+                    let existing_end = existing
+                        .pa
+                        .checked_add(existing.size_bytes)
+                        .ok_or(FlipChainError::AliasedBuffer)?;
+                    if existing.gpu_va == backing.gpu_va
+                        || existing.alloc_id == backing.alloc_id
+                        || (backing.pa < existing_end && existing.pa < pa_end)
+                    {
+                        return Err(FlipChainError::AliasedBuffer);
+                    }
+                }
+            }
+            other += 1;
         }
         let slot = self.slot_mut(idx)?;
         if slot.in_flight_token.is_some() {
@@ -616,6 +662,9 @@ impl FlipChain {
         }
         if req.pitch_bytes != backing.pitch_bytes {
             return Err(FlipChainError::BadPitch);
+        }
+        if req.format != backing.format {
+            return Err(FlipChainError::FormatMismatch);
         }
         if self.queue_len >= MAX_PENDING_TOKENS {
             return Err(FlipChainError::BufferInUse);

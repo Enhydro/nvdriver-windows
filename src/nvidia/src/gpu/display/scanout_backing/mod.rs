@@ -17,7 +17,7 @@
 //! (presence, aperture intent, alignment, residency handshake). Nothing here
 //! touches MMIO or hardware.
 
-use super::present_model::{ScanoutError, ScanoutSession};
+use super::present_model::{PresentFormat, ScanoutError, ScanoutSession};
 use crate::gpu::vidmm_model::{AllocRequest, PagingPlan, SegmentKind, VidMmError, VidMmModel};
 
 /// Scanout surface geometry limits restated from `program_iso_params`
@@ -74,6 +74,9 @@ pub struct ScanoutBacking {
     pub pa: u64,
     pub size_bytes: u64,
     pub pitch_bytes: u32,
+    /// Pixel format of the registered surface. The S2 registration
+    /// pin is `B8G8R8A8` until allocation-desc format decode lands.
+    pub format: PresentFormat,
 }
 
 /// Validate pitch/size against the ISO contract before allocating anything.
@@ -136,6 +139,7 @@ pub fn back_scanout_surface(
     width_px: u16,
     height_px: u16,
     size_bytes: u64,
+    format: PresentFormat,
     paging_plan: &mut PagingPlan,
     mapper: &mut dyn FnMut(u64, u64, u64) -> Result<(), MapError>,
 ) -> Result<ScanoutBacking, ScanoutBackingError> {
@@ -180,6 +184,7 @@ pub fn back_scanout_surface(
         pa,
         size_bytes,
         pitch_bytes,
+        format,
     })
 }
 

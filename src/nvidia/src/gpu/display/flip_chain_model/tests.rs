@@ -22,9 +22,10 @@ fn backing(id: u64, va: u64) -> ScanoutBacking {
     ScanoutBacking {
         alloc_id: id,
         gpu_va: va,
-        pa: va,
+        pa: 0x10_0000 + id * 0x0100_0000,
         size_bytes: PITCH as u64 * 1080,
         pitch_bytes: PITCH,
+        format: PresentFormat::X8R8G8B8,
     }
 }
 
@@ -1006,4 +1007,51 @@ fn unregister_refuses_in_flight_and_on_screen() {
         }),
         Err(FlipChainError::BufferNotRegistered)
     );
+}
+
+#[test]
+fn register_rejects_aliased_backings() {
+    // [V] F2: duplicate VA / alloc id / overlapping phys range is an
+    // alias, so core resolution can never disagree with the kernel's
+    // first-match registered_buffer_at.
+    let mut c = chain3();
+    let mut dup_va = backing(9, VA1);
+    dup_va.pa = 0x10_0000 + 9 * 0x0100_0000;
+    assert_eq!(
+        c.register_buffer(0, dup_va),
+        Err(FlipChainError::AliasedBuffer)
+    );
+    let dup_alloc = backing(2, 0x2000_0000);
+    assert_eq!(
+        c.register_buffer(0, dup_alloc),
+        Err(FlipChainError::AliasedBuffer)
+    );
+    let mut overlap = backing(9, 0x2000_0000);
+    overlap.pa = 0x10_0000 + 2 * 0x0100_0000;
+    assert_eq!(
+        c.register_buffer(0, overlap),
+        Err(FlipChainError::AliasedBuffer)
+    );
+    // Distinct backing replaces slot 0.
+    c.register_buffer(0, backing(9, 0x2000_0000)).unwrap();
+    assert_eq!(c.slot(0).unwrap().backing.unwrap().gpu_va, 0x2000_0000);
+}
+
+#[test]
+fn submit_rejects_format_mismatch() {
+    // [V] F3: the chain refuses a submit whose format diverges from
+    // the registered backing (no wrong SET_PARAMS can be staged).
+    let mut c = chain3();
+    assert_eq!(
+        c.submit(FlipSubmit {
+            buffer: 0,
+            address: VA0,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::B8G8R8A8,
+            sync: SyncMode::VsyncLocked,
+        }),
+        Err(FlipChainError::FormatMismatch)
+    );
+    submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
 }

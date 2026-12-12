@@ -7941,6 +7941,7 @@ fn fuzz_scanout_iso_join_precedence() {
             pa: [base, base + 0x1000, 0][rng.below(3)],
             size_bytes: [size, size + 0x1000, size / 2][rng.below(3)],
             pitch_bytes: [alloc_pitch, alloc_pitch + 64, 100][rng.below(3)],
+            format: PresentFormat::B8G8R8A8,
         };
         let iso = IsoCtxDma {
             handle: [0u32, 7, u32::MAX][rng.below(3)],

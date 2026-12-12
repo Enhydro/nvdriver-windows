@@ -45,9 +45,10 @@ fn backing(id: u64, va: u64) -> ScanoutBacking {
     ScanoutBacking {
         alloc_id: id,
         gpu_va: va,
-        pa: va,
+        pa: 0x10_0000 + id * 0x0100_0000,
         size_bytes: PITCH as u64 * 1080,
         pitch_bytes: PITCH,
+        format: PresentFormat::B8G8R8A8,
     }
 }
 
@@ -61,13 +62,14 @@ fn chain3() -> FlipChain {
 }
 
 fn submit(c: &mut FlipChain, buffer: usize, va: u64) -> u64 {
+fn submit(c: &mut FlipChain, buffer: usize, va: u64) -> u64 {
     let result = c
         .submit_with_head(FlipSubmit {
             buffer,
             address: va,
             segment: 1,
             pitch_bytes: PITCH,
-            format: PresentFormat::X8R8G8B8,
+            format: PresentFormat::B8G8R8A8,
             sync: SyncMode::VsyncLocked,
         })
         .unwrap();
@@ -244,7 +246,7 @@ fn synthetic_latch_must_not_complete_a_flip() {
         "test setup: opt-in gate must open"
     );
     assert!(matches!(
-        p.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8),
+        p.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
         SubmitOutcome::Programmed(_)
     ));
 
@@ -263,7 +265,7 @@ fn synthetic_latch_must_not_complete_a_flip() {
             address: VA0,
             segment: 0,
             pitch_bytes: PITCH,
-            format: PresentFormat::X8R8G8B8,
+            format: PresentFormat::B8G8R8A8,
         })
         .unwrap();
     let finished = [0x8000_0301u32, 1, 0x1000, 0];
@@ -374,7 +376,7 @@ fn public_raw_on_vblank_must_not_complete_without_proof() {
     let g = p.consult_gate();
     assert_eq!(g.decision, nv_win_core::hw_gate::GateDecision::Allow);
     assert!(matches!(
-        p.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8),
+        p.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
         SubmitOutcome::Programmed(_)
     ));
 
@@ -390,7 +392,7 @@ fn public_raw_on_vblank_must_not_complete_without_proof() {
             address: VA1,
             segment: 0,
             pitch_bytes: PITCH,
-            format: PresentFormat::X8R8G8B8,
+            format: PresentFormat::B8G8R8A8,
         })
         .unwrap();
     let finished = [0x8000_0301u32, 1, 0x1000, 0];
@@ -416,7 +418,7 @@ fn public_raw_on_vblank_must_not_complete_without_proof() {
             address: VA0,
             segment: 0,
             pitch_bytes: PITCH,
-            format: PresentFormat::X8R8G8B8,
+            format: PresentFormat::B8G8R8A8,
         })
         .unwrap();
     let next = [0x8000_0302u32, 1, 0x1000, 0];

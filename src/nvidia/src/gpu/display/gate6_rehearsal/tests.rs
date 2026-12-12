@@ -349,6 +349,7 @@ fn stop_drain_is_terminal_fresh_chain_required() {
         pa: 0x10_0000,
         size_bytes: 8294400,
         pitch_bytes: 7680,
+        format: PresentFormat::X8R8G8B8,
     };
     a.register_buffer(0, backing).unwrap();
     a.note_resident(0, true).unwrap();
@@ -393,6 +394,7 @@ fn timestamps_convert_us_to_ns_at_adapter_edge() {
         pa: 0x10_0000,
         size_bytes: 8294400,
         pitch_bytes: 7680,
+        format: PresentFormat::X8R8G8B8,
     };
     a.register_buffer(0, backing).unwrap();
     a.note_resident(0, true).unwrap();
@@ -401,9 +403,17 @@ fn timestamps_convert_us_to_ns_at_adapter_edge() {
     assert_eq!(a.last_completion_ts_ns(), 16_667_000);
     assert_eq!(a.poll_completed(), Some((token, true)));
     // Drain timestamps convert too (second frame drained at 33_334us).
-    a.register_buffer(1, backing).unwrap();
+    let backing1 = crate::gpu::display::scanout_backing::ScanoutBacking {
+        alloc_id: 2,
+        gpu_va: 0x1_0000_0000 + 8294400,
+        pa: 0x10_0000 + 8294400,
+        size_bytes: 8294400,
+        pitch_bytes: 7680,
+        format: PresentFormat::X8R8G8B8,
+    };
+    a.register_buffer(1, backing1).unwrap();
     a.note_resident(1, true).unwrap();
-    let token2 = a.submit_flip(1, 0x1_0000_0000, 7680).unwrap();
+    let token2 = a.submit_flip(1, 0x1_0000_0000 + 8294400, 7680).unwrap();
     let _ = token2;
     assert!(a
         .drain(

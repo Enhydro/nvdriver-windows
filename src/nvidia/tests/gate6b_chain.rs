@@ -145,6 +145,7 @@ impl<'a> Chain6b<'a> {
                         pa: buf_pa(i),
                         size_bytes: FRAME,
                         pitch_bytes: PITCH,
+                        format: PresentFormat::B8G8R8A8,
                     },
                 )
                 .unwrap();
@@ -602,6 +603,7 @@ fn gate6b_stop_terminal() {
                 pa: buf_pa(0),
                 size_bytes: FRAME,
                 pitch_bytes: PITCH,
+                format: PresentFormat::B8G8R8A8,
             },
         )
         .unwrap();
@@ -648,5 +650,47 @@ fn gate6b_token_reuse_refused() {
         h.chain.cancel(t2).unwrap_err(),
         FlipChainError::TokenNotQueued
     );
+    h.teardown();
+}
+
+#[test]
+fn gate6b_wrong_format_refused() {
+    let mut vram = vec![0u8; VRAM_BYTES];
+    let mut sysmem = vec![0u8; 64 * 1024];
+    let mut pt_arena = vec![0u64; 8192];
+    let mut h = Chain6b::boot(new_sim(&mut vram, &mut sysmem, &mut pt_arena));
+
+    // Submit the good flip FIRST so the queue head latches cleanly.
+    let (t_ok, _) = h.submit_ddi(1, PresentFormat::B8G8R8A8);
+    // The S2 format pin refuses a divergent submit at the chain, so a
+    // wrong-format token can never be staged or programmed at all.
+    let err = h
+        .chain
+        .submit(FlipSubmit {
+            buffer: 0,
+            address: buf_va(0),
+            segment: SEGMENT,
+            pitch_bytes: PITCH,
+            format: PresentFormat::Fp16,
+            sync: SyncMode::VsyncLocked,
+        })
+        .unwrap_err();
+    assert!(
+        matches!(err, FlipChainError::FormatMismatch),
+        "divergent format must refuse at submit, got {err:?}"
+    );
+    // Positive control: the matching 32-bit format programs fine and
+    // the ProgramFlip outcome carries the registered format.
+    assert!(h.chain.iso_program_for(t_ok, 1, 0).is_ok());
+    let b = h.prove_vblank(buf_va(1)).expect("proof accepts");
+    let (programs, completes, _) = split_batch(&b);
+    // CP-2: no next head, so the completion batch carries no ProgramFlip.
+    assert!(programs.is_empty());
+    assert_eq!(completes.len(), 1);
+    assert_eq!(completes[0].token, t_ok);
+    assert_eq!(completes[0].kind, CompletionKind::Flipped);
+    // The wrong-format submit was refused before staging: no token
+    // exists and the chain queues nothing extra.
+    assert_eq!(h.chain.pending_len(), 0);
     h.teardown();
 }

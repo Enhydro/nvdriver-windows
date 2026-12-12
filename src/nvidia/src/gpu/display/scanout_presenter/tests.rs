@@ -25,9 +25,10 @@ fn backing(id: u64, va: u64) -> ScanoutBacking {
     ScanoutBacking {
         alloc_id: id,
         gpu_va: va,
-        pa: va,
+        pa: 0x10_0000 + id * 0x0100_0000,
         size_bytes: PITCH as u64 * 1080,
         pitch_bytes: PITCH,
+        format: PresentFormat::B8G8R8A8,
     }
 }
 
@@ -64,7 +65,7 @@ fn mint(ts: u64, addr: u64) -> ProvenVblankToken {
         address: addr,
         segment: 0,
         pitch_bytes: PITCH,
-        format: PresentFormat::X8R8G8B8,
+        format: PresentFormat::B8G8R8A8,
     })
     .unwrap();
     let token = accept_proven_vblank(
@@ -106,13 +107,13 @@ fn gate_closed_zero_completions() {
     // no-vblank state.
     let mut f = facade(false);
     assert_eq!(
-        f.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8),
+        f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
         SubmitOutcome::Denied(GateDecision::Deny(DenyReason::NoOptIn))
     );
     let r = f.consult_gate();
     assert_eq!(r.decision, GateDecision::Deny(DenyReason::NoOptIn));
     assert_eq!(
-        f.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8),
+        f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
         SubmitOutcome::Denied(GateDecision::Deny(DenyReason::NoOptIn))
     );
     let latch = AtomicVblankLatch::new();
@@ -133,12 +134,12 @@ fn gate_open_program_latch_fence() {
     let mut f = facade(true);
     let r = f.consult_gate();
     assert_eq!(r.decision, GateDecision::Allow);
-    match f.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8) {
+    match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
         SubmitOutcome::Programmed(p) => {
             assert_eq!(p.token, 1);
             assert_eq!(p.buffer, 0);
             assert_eq!(p.iso.pitch_units, 120);
-            assert_eq!(p.iso.format, 0xe6);
+            assert_eq!(p.iso.format, 0xcf);
             assert_eq!(p.iso.offset_units, (VA0 >> 8) as u32);
         }
         other => panic!("expected Programmed, got {other:?}"),
@@ -193,7 +194,7 @@ fn isr_dpc_interleavings_exactly_once_no_loss() {
                 let mut f = facade(true);
                 f.consult_gate();
                 assert!(matches!(
-                    f.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8),
+                    f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
                     SubmitOutcome::Programmed(_)
                 ));
                 let latch = AtomicVblankLatch::new();
@@ -278,7 +279,7 @@ fn tdr_and_stop_drains_close_gate() {
     let mut f = facade(true);
     f.consult_gate();
     assert!(matches!(
-        f.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8),
+        f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
         SubmitOutcome::Programmed(_)
     ));
     let batch = f.drain_for_tdr(5000).unwrap();
@@ -298,14 +299,14 @@ fn tdr_and_stop_drains_close_gate() {
     assert_eq!(f.current_fence(), 1);
     assert!(!f.gate_allowed());
     assert!(matches!(
-        f.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8),
+        f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
         SubmitOutcome::Denied(_)
     ));
     f.restart_after_tdr().unwrap();
     assert!(!f.gate_allowed(), "restart does not reopen the gate");
     f.consult_gate();
     assert!(f.gate_allowed());
-    match f.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8) {
+    match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
         SubmitOutcome::Programmed(p) => assert_eq!(p.token, 2),
         other => panic!("expected Programmed token 2, got {other:?}"),
     }
@@ -318,7 +319,7 @@ fn tdr_and_stop_drains_close_gate() {
         "no successful flip at disable"
     );
     assert!(matches!(
-        f.submit_present(VA1, PITCH, PresentFormat::X8R8G8B8),
+        f.submit_present(VA1, PITCH, PresentFormat::B8G8R8A8),
         SubmitOutcome::Denied(_)
     ));
 }
@@ -360,14 +361,14 @@ fn accessor_and_cancel_paths() {
     assert!(latch.pending());
     assert_eq!(latch.len(), 1);
 
-    match f.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8) {
+    match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
         SubmitOutcome::Programmed(p) => {
             assert_eq!(p.token, 1);
             f.supersede_present(p.token).unwrap();
         }
         other => panic!("expected Programmed, got {other:?}"),
     }
-    match f.submit_present(VA1, PITCH, PresentFormat::X8R8G8B8) {
+    match f.submit_present(VA1, PITCH, PresentFormat::B8G8R8A8) {
         SubmitOutcome::Programmed(p) => {
             assert_eq!(p.token, 2);
             f.cancel_present(p.token).unwrap();
@@ -394,7 +395,7 @@ fn accessor_and_cancel_paths() {
     let mut f = facade(true);
     f.consult_gate();
     assert!(matches!(
-        f.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8),
+        f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
         SubmitOutcome::Programmed(_)
     ));
     let batch = f.drain_for_stop(777).unwrap();
@@ -408,7 +409,7 @@ fn scanline_and_fence_consistency() {
     let mut f = facade(true);
     f.consult_gate();
     assert!(matches!(
-        f.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8),
+        f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
         SubmitOutcome::Programmed(_)
     ));
     assert_eq!(f.get_scanline(1000), None);
@@ -461,11 +462,21 @@ fn registration_lifecycle_plan_register_resident_teardown() {
     )
     .unwrap();
     assert_eq!(
-        ScanoutPresenter::plan_registration_backing(&alloc, handle.base, 0),
+        ScanoutPresenter::plan_registration_backing(
+            &alloc,
+            handle.base,
+            0,
+            PresentFormat::B8G8R8A8
+        ),
         Err(PresenterError::Chain(FlipChainError::NullAddress))
     );
-    let backing =
-        ScanoutPresenter::plan_registration_backing(&alloc, handle.base, 0x2000_0000).unwrap();
+    let backing = ScanoutPresenter::plan_registration_backing(
+        &alloc,
+        handle.base,
+        0x2000_0000,
+        PresentFormat::B8G8R8A8,
+    )
+    .unwrap();
     assert_eq!(backing.gpu_va, 0x2000_0000);
     assert_eq!(backing.pa, handle.base);
     assert_eq!(backing.size_bytes, PITCH as u64 * 1080);
@@ -475,13 +486,13 @@ fn registration_lifecycle_plan_register_resident_teardown() {
     f.consult_gate();
     f.register_buffer(0, backing).unwrap();
     f.note_buffer_resident(0, false).unwrap();
-    match f.submit_present(0x2000_0000, PITCH, PresentFormat::X8R8G8B8) {
+    match f.submit_present(0x2000_0000, PITCH, PresentFormat::B8G8R8A8) {
         SubmitOutcome::Rejected(FlipChainError::NotResident) => {}
         other => panic!("expected NotResident rejection, got {other:?}"),
     }
     f.note_buffer_resident(0, true).unwrap();
     assert!(matches!(
-        f.submit_present(0x2000_0000, PITCH, PresentFormat::X8R8G8B8),
+        f.submit_present(0x2000_0000, PITCH, PresentFormat::B8G8R8A8),
         SubmitOutcome::Programmed(_)
     ));
     // In flight: unregister refuses.
@@ -500,17 +511,17 @@ fn registration_lifecycle_plan_register_resident_teardown() {
     );
     // Next flip on buffer 1 frees buffer 0 for teardown.
     assert!(matches!(
-        f.submit_present(VA1, PITCH, PresentFormat::X8R8G8B8),
+        f.submit_present(VA1, PITCH, PresentFormat::B8G8R8A8),
         SubmitOutcome::Programmed(_)
     ));
     assert!(latch.claim(&mint(200, VA1)));
     f.drain_latch(&latch).unwrap().unwrap();
-    assert_eq!(f.unregister_buffer(0), Ok(()));
-    // Facade resolution precedes the chain: unregistered address
-    // rejects AddressMismatch before any chain slot check.
-    match f.submit_present(0x2000_0000, PITCH, PresentFormat::X8R8G8B8) {
-        SubmitOutcome::Rejected(FlipChainError::AddressMismatch) => {}
-        other => panic!("expected AddressMismatch, got {other:?}"),
+    assert!(f.unregister_buffer(0).unwrap().is_some());
+    // The retired VA is quarantined until the kernel proof clear:
+    // submit is refused before any chain slot/address resolution.
+    match f.submit_present(0x2000_0000, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Rejected(FlipChainError::ProofPending) => {}
+        other => panic!("expected ProofPending, got {other:?}"),
     }
 }
 
@@ -527,8 +538,200 @@ fn unregister_last_buffer_drops_session_residency() {
     f.note_buffer_resident(0, true).unwrap();
     f.note_buffer_resident(1, true).unwrap();
     assert!(f.session.is_resident(0));
-    assert_eq!(f.unregister_buffer(0), Ok(()));
+    assert!(f.unregister_buffer(0).unwrap().is_some());
     assert!(f.session.is_resident(0));
-    assert_eq!(f.unregister_buffer(1), Ok(()));
+    assert!(f.unregister_buffer(1).unwrap().is_some());
     assert!(!f.session.is_resident(0));
+}
+
+#[test]
+fn plan_rejects_non_b8_and_bad_phys_base() {
+    // [V] F3/F5: the C3 registration plan pins B8G8R8A8 and derives
+    // the backing only from a valid physical base inside the bound
+    // allocation (range + 1024-byte alignment both ends).
+    use crate::gpu::vram_vaspace_model::{
+        AllocAlign, AllocError, PhysicalMemory, PhysicalSegmentKind, ScanoutAlloc, ScanoutArch,
+        ScanoutGeometry, ScanoutLayout,
+    };
+    let mut mem = PhysicalMemory::new(
+        0x1_0000_0000,
+        1u64 << 30,
+        256u64 << 20,
+        0x2_0000_0000,
+        1u64 << 30,
+    )
+    .unwrap();
+    let handle = mem
+        .alloc(
+            PhysicalSegmentKind::VramInvisible,
+            9u64 << 20,
+            AllocAlign::Page4k,
+            true,
+            false,
+        )
+        .unwrap();
+    let alloc = ScanoutAlloc::bind(
+        ScanoutArch::Ampere,
+        &handle,
+        ScanoutGeometry {
+            width: 1920,
+            height: 1080,
+            bytes_per_pixel: 4,
+            pitch_bytes: PITCH,
+            layout: ScanoutLayout::Pitch,
+        },
+    )
+    .unwrap();
+    let plan = |pa: u64, va: u64, format: PresentFormat| {
+        ScanoutPresenter::plan_registration_backing(&alloc, pa, va, format)
+    };
+    assert_eq!(
+        plan(handle.base, 0x2000_0000, PresentFormat::X8R8G8B8),
+        Err(PresenterError::Chain(FlipChainError::UnsupportedFormat))
+    );
+    assert_eq!(
+        plan(handle.base - 0x1000, 0x2000_0000, PresentFormat::B8G8R8A8),
+        Err(PresenterError::Alloc(AllocError::OutOfRange))
+    );
+    assert_eq!(
+        plan(
+            handle.base + alloc.size,
+            0x2000_0000,
+            PresentFormat::B8G8R8A8
+        ),
+        Err(PresenterError::Alloc(AllocError::OutOfRange))
+    );
+    assert_eq!(
+        plan(handle.base + 0x200, 0x2000_0000, PresentFormat::B8G8R8A8),
+        Err(PresenterError::Alloc(AllocError::InvalidAlignment))
+    );
+    assert_eq!(
+        plan(handle.base, 0x2000_0200, PresentFormat::B8G8R8A8),
+        Err(PresenterError::Alloc(AllocError::InvalidAlignment))
+    );
+    let backing = plan(handle.base, 0x2000_0000, PresentFormat::B8G8R8A8).unwrap();
+    assert_eq!(backing.format, PresentFormat::B8G8R8A8);
+    assert_eq!(backing.pa, handle.base);
+    assert_eq!(backing.alloc_id, handle.id as u64);
+}
+
+#[test]
+fn register_rejects_alias_and_non_b8_format() {
+    // [V] F2/F3: registration uniqueness (VA, alloc id, phys range)
+    // keeps core resolution identical to the kernel's first match;
+    // non-B8 backings are refused at the facade.
+    let mut f = ScanoutPresenter::new(0, 0, 0x100, 2, timing(), config(true)).unwrap();
+    f.consult_gate();
+    f.register_buffer(0, backing(1, VA0)).unwrap();
+    assert_eq!(
+        f.register_buffer(1, backing(2, VA0)),
+        Err(PresenterError::Chain(FlipChainError::AliasedBuffer))
+    );
+    assert_eq!(
+        f.register_buffer(1, backing(1, VA1)),
+        Err(PresenterError::Chain(FlipChainError::AliasedBuffer))
+    );
+    let mut overlap = backing(9, VA1);
+    overlap.pa = 0x10_0000 + 0x0100_0000;
+    assert_eq!(
+        f.register_buffer(1, overlap),
+        Err(PresenterError::Chain(FlipChainError::AliasedBuffer))
+    );
+    let mut x8 = backing(9, VA1);
+    x8.format = PresentFormat::X8R8G8B8;
+    assert_eq!(
+        f.register_buffer(1, x8),
+        Err(PresenterError::Chain(FlipChainError::UnsupportedFormat))
+    );
+    f.register_buffer(1, backing(2, VA1)).unwrap();
+}
+
+#[test]
+fn submit_rejects_format_mismatch() {
+    // [V] F3: a submit may not diverge from the registered format.
+    let mut f = facade(true);
+    f.consult_gate();
+    match f.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8) {
+        SubmitOutcome::Rejected(FlipChainError::FormatMismatch) => {}
+        other => panic!("expected FormatMismatch, got {other:?}"),
+    }
+    assert!(matches!(
+        f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
+        SubmitOutcome::Programmed(_)
+    ));
+}
+
+#[test]
+fn unregister_clears_session_and_quarantines_until_proof_clear() {
+    // [V] F1/F4: unregister clears the latched session address and
+    // hides the source, quarantines the VA (same-VA reuse refused),
+    // and fences stale retraces; only after the kernel proof clear
+    // can the VA be reused, and only post-fence vblanks complete.
+    let mut f = facade(true);
+    f.consult_gate();
+    f.set_primary_address(1, VA0).unwrap();
+    f.session.set_visibility(0, true).unwrap();
+    assert_eq!(f.session.latched_address(0), Some(VA0));
+    assert!(f.session.is_visible(0));
+
+    let invalidation = f.unregister_buffer(0).unwrap().unwrap();
+    assert_eq!(invalidation.gpu_va, VA0);
+    assert_eq!(f.pending_proof_invalidations(), 1);
+    assert_eq!(f.session.latched_address(0), None);
+    assert!(!f.session.is_visible(0));
+    assert!(f.session.check_invariants(0));
+
+    // Same-VA registration and submit are refused until the clear.
+    assert_eq!(
+        f.register_buffer(0, backing(3, VA0)),
+        Err(PresenterError::Chain(FlipChainError::ProofPending))
+    );
+    match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Rejected(FlipChainError::ProofPending) => {}
+        other => panic!("expected ProofPending, got {other:?}"),
+    }
+    // Wrong generation and ts=0 do not unlock the VA.
+    let mut wrong = invalidation;
+    wrong.generation = wrong.generation.saturating_add(1);
+    assert_eq!(
+        f.note_proof_cleared(wrong, 900),
+        Err(PresenterError::Chain(
+            FlipChainError::StaleProofInvalidation
+        ))
+    );
+    assert_eq!(
+        f.note_proof_cleared(invalidation, 0),
+        Err(PresenterError::Chain(FlipChainError::InvalidTimestamp))
+    );
+
+    f.note_proof_cleared(invalidation, 1000).unwrap();
+    assert_eq!(f.pending_proof_invalidations(), 0);
+    assert_eq!(f.proof_clear_fence_ts(), 1000);
+    assert_eq!(
+        f.note_proof_cleared(invalidation, 1000),
+        Err(PresenterError::Chain(
+            FlipChainError::StaleProofInvalidation
+        ))
+    );
+
+    f.register_buffer(0, backing(3, VA0)).unwrap();
+    f.note_buffer_resident(0, true).unwrap();
+
+    // A retrace minted before the clear cannot complete the new
+    // same-VA token (ABA guard).
+    assert!(matches!(
+        f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8),
+        SubmitOutcome::Programmed(_)
+    ));
+    let stale = mint(900, VA0);
+    assert_eq!(
+        f.on_vblank(&stale),
+        Err(PresenterError::Chain(FlipChainError::StaleProof))
+    );
+    assert_eq!(f.current_fence(), 0);
+    // A genuine post-clear retrace completes exactly once.
+    let good = mint(1100, VA0);
+    let batch = f.on_vblank(&good).unwrap();
+    assert_eq!(flipped_in(&batch)[0], (1, 1100));
+    assert_eq!(f.current_fence(), 1);
 }

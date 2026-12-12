@@ -43,9 +43,10 @@ fn backing(id: u64, va: u64) -> ScanoutBacking {
     ScanoutBacking {
         alloc_id: id,
         gpu_va: va,
-        pa: va,
+        pa: 0x10_0000 + id * 0x0100_0000,
         size_bytes: PITCH as u64 * 1080,
         pitch_bytes: PITCH,
+        format: PresentFormat::B8G8R8A8,
     }
 }
 
@@ -142,7 +143,7 @@ fn run_seed(seed: u64, ops: usize) -> Vec<String> {
                     address: VAS[buffer],
                     segment: 1,
                     pitch_bytes: PITCH,
-                    format: PresentFormat::X8R8G8B8,
+                    format: PresentFormat::B8G8R8A8,
                     sync,
                 });
                 match r {
@@ -288,7 +289,7 @@ fn differential_vs_scanout_session_latch_order() {
                     address: va,
                     segment: 1,
                     pitch_bytes: PITCH,
-                    format: PresentFormat::X8R8G8B8,
+                    format: PresentFormat::B8G8R8A8,
                 },
                 1,
             )
@@ -313,7 +314,7 @@ fn differential_vs_scanout_session_latch_order() {
             address: VAS[0],
             segment: 1,
             pitch_bytes: PITCH,
-            format: PresentFormat::X8R8G8B8,
+            format: PresentFormat::B8G8R8A8,
             sync: SyncMode::VsyncLocked,
         })
         .unwrap();
@@ -327,7 +328,7 @@ fn differential_vs_scanout_session_latch_order() {
         address: VAS[1],
         segment: 1,
         pitch_bytes: PITCH,
-        format: PresentFormat::X8R8G8B8,
+        format: PresentFormat::B8G8R8A8,
         sync: SyncMode::VsyncLocked,
     })
     .unwrap();
@@ -376,7 +377,7 @@ fn differential_facade_gate_and_latch() {
             address: addr,
             segment: 0,
             pitch_bytes: PITCH,
-            format: PresentFormat::X8R8G8B8,
+            format: PresentFormat::B8G8R8A8,
         })
         .unwrap();
         accept_proven_vblank(
@@ -414,7 +415,7 @@ fn differential_facade_gate_and_latch() {
     }
     // Gate closed: denied, nothing staged, latch drain completes none.
     assert!(matches!(
-        f.submit_present(VAS[0], PITCH, PresentFormat::X8R8G8B8),
+        f.submit_present(VAS[0], PITCH, PresentFormat::B8G8R8A8),
         SubmitOutcome::Denied(GateDecision::Deny(_))
     ));
     let latch = AtomicVblankLatch::new();
@@ -426,7 +427,7 @@ fn differential_facade_gate_and_latch() {
     // Gate open: submit programs, latch completes exactly once.
     f.set_gate_opt_in(true);
     assert_eq!(f.consult_gate().decision, GateDecision::Allow);
-    match f.submit_present(VAS[0], PITCH, PresentFormat::X8R8G8B8) {
+    match f.submit_present(VAS[0], PITCH, PresentFormat::B8G8R8A8) {
         SubmitOutcome::Programmed(p) => {
             assert_eq!(p.token, 1);
             assert_eq!(p.iso.pitch_units, 120);
