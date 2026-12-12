@@ -1,0 +1,145 @@
+# Stage B flip wiring plan — missing seats between DDIs and the landed chain `[A]`
+
+**Status: PLAN ONLY. Nothing here is implemented by this document;
+every mutating step below needs its own exact user-approved stage
+description before execution. Evidence tags: `[A]` static analysis
+of the tree at main `9a87206` (plus landed adoption seats),
+`[V]` offline tests cited, `[VM]` guest observations to date.**
+
+## 0. Where things stand (verified on main `9a87206`)
+
+Landed and wired: hardware vblank chain (`vblank_chain.rs`, sole
+`VblankNotifyChain` owner), ISR claim+notify+`QueueDpc`, DPC drain,
+flip-chain consumption, address latch (`note_source_address`),
+scanline source swap (`scanline_at_now`), control arm seats
+(`control_vblank` under `consult_gate6`), and Stop/TDR/power/
+surprise drains. The chain is **fed by nothing**: there are zero
+kernel callers for `note_flip`, `arm_head`, `set_head_running`,
+`note_notifier_snapshot`, `register_buffer`,
+`note_buffer_resident`, or `ScanoutPresenter` outside
+`vblank_chain.rs` itself (grep-verified, 2026-12-11). A first DWM
+flip is therefore **not completable** today: even a retained
+retrace would find no armed head, no valid notifier snapshot, no
+registered buffers, and no queued tokens. This is gate-5 executor
+scope (finding F2), not a defect in the landed chain.
+
+Consequence for any live run before seats S1–S4 below: the device
+should start and probe durably (liverun1 proved the retention
+path), but once DWM presents to the NVIDIA adapter its flip waits
+still stall (token thread waits for kernel tokens that are never
+issued) and the known AppHang recurrence ~2–3 min after enable is
+still expected. That outcome would be evidence about the missing
+seats, not a regression.
+
+## 1. Missing seats
+
+Line numbers are main `9a87206`, `kernel-wddm/src/dxgk.rs` unless
+stated. "Mutating" = writes hardware-visible state beyond chain
+bookkeeping and needs an exact approved stage description.
+
+| Seat | Location | Calls | IRQL / lock | Mutating? | Prerequisites |
+|---|---|---|---|---|---|
+| S1a Arm at modeset | `dxgk_ddi_commit_vid_pn:3213` (after `kmdod::vidpn::commit_vidpn` SUCCESS) | `arm_head(state, 0)` + `set_head_running(state, 0, awake)` after a STATE readback via `head_state_is_awake` | PASSIVE (CommitVidPn) / `state_lock` | No (chain state + MMIO reads only) | OQ-W1 notifier offsets pinned first for S1b |
+| S1b Notifier snapshot | same site, after S1a | `note_notifier_snapshot(state, …)` from EVO notifier register readback (F1 precedent offsets: target @+0x08, address @+0x10 — pin vs `dispmprt.h` before any VM run) | PASSIVE (MMIO reads) / `state_lock` | No (reads) | OQ-W1 pin; without snapshot every drain sheds (`!notifier_valid`) |
+| S2 Buffer registration | gate-5 modeset executor (new seat; no DDI today) | `register_buffer(state, idx, ScanoutBacking)` + `note_buffer_resident(state, idx, true)` per scanout buffer | PASSIVE / `state_lock` | **Yes** — backing allocation/pin is VRAM state (approval per stage) | Kernel scanout allocator seat (gate-5 `ScanoutBacking` allocation/pin wiring; core model landed, kernel allocator unwired) |
+| S3 Submit at Present | `dxgk_ddi_present:4713` (after existing pinned-offset decode, before `advance_dma_nop`) | `consult_gate6(FlipChain)` → `note_flip(state, buffer, address, segment, pitch, format, immediate)` | PASSIVE / `state_lock` for consult+submit | No (pure queue; programs nothing) | Allocation→buffer identity decode (allocation-list entry → registered index; today only first-6 diagnostic reads exist); format/pitch from allocation desc |
+| S4 ProgramFlip consumption | DPC drain outcome routing (`dxgk_ddi_dpc_routine`, after `drain_to_notify`) | `iso_program_for(...)` EVO window flip stream push for each `ProgramFlip` outcome | DISPATCH / lock released (emit phase) | **Yes** — EVO method writes (approval per stage) | G5-2 window flip stream builder at kernel seat; EVO channel/ctxdma executor (gate-5) |
+| S5 Fence publish | `dxgk_ddi_query_current_fence:7279` + DPC Complete handling | `flip_token_fence` / `completed_present_id` reads (never merged into DMA fence space); publish via existing fence-notify discipline | QueryCurrentFence: caller's IRQL (pure read) | No (read) / publish is dxgkrnl-visible state (with S4 approval) | S3/S4 live tokens |
+| S6 Mode-change flush/confirm | `dxgk_ddi_commit_vid_pn:3213` topology-change edge | `flush_for_mode_change(state, timing)` on topology change; `confirm_mode_change(state)` at modeset completion | PASSIVE / `state_lock` | No (chain bookkeeping; emits superseded completions at next event per A7 — flush-time emission is the A7 fix option, still pure) | S1 arm state present |
+
+Notes on existing landed seats that stay as-is: address latch
+(`note_source_address`, tracks latest address only — proof source
+is the flip-chain head address per A2, handled inside
+`drain_one`), scanline swap, control arms, ISR claim, DPC drain/
+emit, DMA-pending bracket, and all drains. `PresentToHwQueue`
+stays `NOT_SUPPORTED` (honest, G6-8) until an executor exists;
+no seat proposes changing it in this plan.
+
+## 2. Honest-failure interim (until S1–S4 land)
+
+No code-only no-hang interim exists without synthetic events
+(forbidden) or breaking start:
+
+- `FlipCaps` keeps `FlipOnVSyncMmIo` (0x2): clearing it failed
+  adapter start in VM `#153` `[VM]` — un-advertising is not a
+  safe interim.
+- `PresentToHwQueue` already refuses cleanly (`NOT_SUPPORTED`),
+  forcing the `DxgkDdiPresent` fallback whose CDD blits complete
+  via the DMA-sync path; DWM composition flips targeting the
+  NVIDIA source still wait on CRTC_VSYNC tokens that cannot be
+  issued pre-S3/S4. The honest symptom is the observed AppHang,
+  not a silent black frame — acceptable and diagnosable, and the
+  operational interim remains the proven workflow (adapter
+  disabled → BasicDisplay desktop).
+- Flag refusals (`FlipImmediate`/`SharedPrimaryTransition`),
+  MPO3 plane guard, and similar honest returns are already in
+  place and must stay: they prevent accepted-and-never-completed
+  work from being queued by corruption of the return contract.
+
+## 3. Pure-seat wiring possible now (no hardware mutation)
+
+S1a/S1b (arm + snapshot at CommitVidPn success, reads only),
+S3 submit seat (queues tokens; denies cleanly with
+`BufferNotRegistered` until S2 registers buffers — the denial
+itself is testable offline), S6 flush/confirm bookkeeping, and
+the S5 query reads can all land offline-gated with **zero EVO
+writes**: the chain would arm, accept proven retraces, queue
+tokens, and shed/deny submissions honestly — still no completed
+flip, but every bookkeeping path exercised. S2 (registration
+allocator) is the first mutating step; S4 (EVO program) is the
+first hardware-visible flip. Neither needs to precede S1/S3.
+
+## 4. Commit breakdown (each ≤50 touched lines, frames ≤1024 B)
+
+| Commit | Contents | Gate |
+|---|---|---|
+| C1 | S1a+S1b+S6 seats (CommitVidPn arm/snapshot/flush) + `note_power`-style outline discipline retained | fmt/clippy/test/kernel-check/audits/asm-guard (≤768 pref.) |
+| C2 | S3 Present submit seat (pinned decode + consult + `note_flip`; identity decode behind registration map) | same + cross-model submit/deny tests |
+| C3a | S2 kernel scanout allocator seat (backing alloc/pin; no chain calls yet) | same + allocator model diff tests |
+| C3b | S2 registration calls in modeset executor (register/resident) | same |
+| C4 | S4 ProgramFlip consumption + S5 fence publish — **mutating; needs approved stage description before any VM enable with it** | same + drain/complete property tests |
+| C5 | S4-adjacent cleanup (dead presenter seams, docs) | slim gate |
+
+Windows rustfmt is authoritative for `kernel-wddm` formatting
+(local rustfmt diverges on import order/line-wrap — format only
+the hunks you touch, verify on the debugger before landing).
+
+## 5. Ranked proposal + ETA (lane-days, loaded host)
+
+1. **C1 arm/snapshot/flush seats** — KMD lane, ~0.5 day. Unblocks
+   proof acceptance end-to-end (ISR/DPC exercise against a live
+   armed chain with zero EVO writes).
+2. **C2 Present submit seat** — KMD lane, ~0.5–1 day (identity
+   decode is the risk; fallback: submit only when allocation
+   identity matches a registration record, else honest deny).
+3. **C3 allocator + registration** — KMD + G5-5 model owners,
+   ~1–2 days. First mutating-adjacent step (VRAM pinning).
+4. **C4 ProgramFlip + fence** — KMD lane, ~0.5–1 day + approval
+   stage design (exact EVO writes enumerated before any run).
+5. **C5 cleanup** — ~0.5 day, opportunistic.
+
+Critical path C1→C2→C3→C4 ≈ **3–5 lane-days** to a first
+completable flip (offline-verified). Anything claiming flip
+completion before C4 is necessarily synthetic or guessed and
+must not ship.
+
+## 6. Rollback
+
+Per-commit revert (each seat is additive and independently
+revertible; C4 revert restores today's honest-stall behavior).
+Runtime rollback at any point: adapter disable → BasicDisplay
+(proven recovery, used in every abort so far). Image rollback:
+reinstall the snapshot-staged previous package (see
+FIRST_VM_RUN_PROPOSAL Decision summary step 6).
+
+## 7. Offline coverage to add per commit
+
+Cross-model sequence tests (submit→proven→complete ordering,
+wrong-head refusal, equal-ts duplicate shed) in
+`gate5_cross_model`-style suites; source-needle pins for new
+seats (signature + permit dominance); `check_driverentry_frames`
+run per commit (≤1024 hard, ≤768 target for new seats);
+synthetic-events audit must stay at the allowlisted display-only
+site plus hardware-sourced vblank (`types=[3]`); gate-isolation
+audit must still prove permit dominance over the new seats
+(update its needle set in the same commit, auditor-reviewed).
