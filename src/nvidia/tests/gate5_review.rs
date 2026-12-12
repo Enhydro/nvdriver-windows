@@ -1216,3 +1216,48 @@ fn stageb_pik2_feed_pinned() {
         "drain feed must derive from FlipChain::head_queued()"
     );
 }
+
+/// Gate-9 allowlist needle (Hardening minor, S2/C4 source-pin style):
+/// `ampere_evo_gates` must fail closed on the action domain BEFORE
+/// any work — the allowlist `matches!` sits before the first
+/// `ampere_evo_classes` call in the function body, and
+/// LegacyExperimentDenied is NOT in it. Mutants: M1 (delete early
+/// return) and M3 (add LegacyExperimentDenied to allowlist) both
+/// break these needles.
+#[test]
+fn gate9_allowlist_early_return_before_any_work() {
+    let body_start = AMPERE_RS
+        .find("fn ampere_evo_gates(")
+        .expect("ampere_evo_gates present");
+    let body = &AMPERE_RS[body_start..];
+    let allowlist_at = body
+        .find("EvoGateAction::Probe")
+        .expect("allowlist present");
+    let classes_at = body
+        .find("self.ampere_evo_classes(")
+        .expect("classes call present");
+    assert!(
+        allowlist_at < classes_at,
+        "allowlist guard must precede ampere_evo_classes (placement pin)"
+    );
+    let guard = &body[..classes_at];
+    for allowed in [
+        "EvoGateAction::Probe",
+        "EvoGateAction::AllocateChannels",
+        "EvoGateAction::NopKick",
+        "EvoGateAction::LegacyBareUpdate",
+    ] {
+        assert!(guard.contains(allowed), "allowlist missing {allowed}");
+    }
+    assert!(
+        !guard.contains("EvoGateAction::LegacyExperimentDenied"),
+        "LegacyExperimentDenied must NOT be allowlisted (M3 mutant)"
+    );
+    assert!(
+        guard.contains("return;"),
+        "early return present (M1 mutant)"
+    );
+    // Kick/word choices keyed on action, not raw gate thresholds.
+    assert!(body.contains("action == EvoGateAction::LegacyBareUpdate"));
+    assert!(body.contains("EvoGateAction::NopKick | EvoGateAction::LegacyBareUpdate"));
+}
