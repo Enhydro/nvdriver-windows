@@ -191,7 +191,11 @@ prove normalized source ORDER and single call sites, not brace
 nesting or dominance — dedenting the arm call below the
 `if gate_allows` block, or wrapping the flush call in a dead
 branch, would keep the order needles passing; the core decision
-tables remain the executable branch evidence. A `SetTimingsFromVidPn` flush is **out of
+tables remain the executable branch evidence. Runtime counter
+behavior is likewise not text-pinned (a gate-denied flush wrongly
+counted in `CommitVP` d, or a confirm placed under a dead
+`false && should_confirm` branch, both survive the pins); the
+behavioral proof for counting/reachability is the Windows gate. A `SetTimingsFromVidPn` flush is **out of
 scope** here: that DDI's per-path feedback semantics differ and its
 handler decodes no timing today; flagged as follow-up if the lead
 wants it (§7 Q3).

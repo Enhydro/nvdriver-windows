@@ -805,6 +805,15 @@ fn stageb_c1_arm_seat_pinned() {
         let_stmt.contains("== nv_win_core::hw_gate::GateDecision::Allow"),
         "gate_allows must be bound by the Allow comparison: {let_stmt}"
     );
+    // Exclusivity (Helper-5 O1): the RHS must be the bare comparison —
+    // `== Allow || true` keeps the contains() needles above green.
+    assert!(
+        !let_stmt.contains("||")
+            && !let_stmt.contains("&&")
+            && !let_stmt.contains("true")
+            && !let_stmt.contains("false"),
+        "gate_allows RHS must be the bare Allow comparison (no operator/literal weakening): {let_stmt}"
+    );
     let if_at = body[..affected_at]
         .rfind("if parsed")
         .expect("affected if header missing");
