@@ -30,3 +30,26 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+### Fast gate vs full gate (binding lane rule, 2026-12-11)
+
+**[A]** Lanes do **not** run the full parity scorecard per ticket
+under load — it takes 15–20 min when several lanes share the
+host, and the landing helpers run one full gate per batch.
+Use the fast gate on your lane; run the scorecard only as
+follows:
+
+| Gate | Command | When |
+|---|---|---|
+| Fast (lane, required) | `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` (grep output for stack overflow); audits relevant to touched files; docs freshness/links if docs touched | every ticket, before reporting |
+| Skip-cargo scorecard | `NVDRIVER_PARITY_TIMEOUT_S=1800 python3 tools/run_offline_parity_checks.py --skip-cargo` | lane changed `tools/` or `tests/parity/` and a scorecard-shaped check is needed (landing gate still runs the full one) |
+| Full gate (landing) | `python3 tools/run_offline_parity_checks.py` (or `tools/validate_all.ps1` on the Windows builder) | landing helpers, per batch |
+
+**[A]** Timing context (loaded-host measurements, DS-W2 J4):
+full discover was 634 tests / 1139.1 s before the G6-6 cascade
+split (dashboard cascade trio alone 697 s); default discover
+after the split measured 640 tests / ~286 s with cascades
+skipped. Seconds budgets flap under concurrent lanes — that is
+why cascades are env-gated (`NVDRIVER_PARITY_RUN_CASCADE=1`,
+set by the scorecard path) instead of thresholded. Report what
+you did **not** run alongside every SHA.

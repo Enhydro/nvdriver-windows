@@ -170,7 +170,11 @@ record the three values as the run baseline, IOMMU group and
 printed (per `tools/vfio/README-gate.md`; if the log lacks the
 `Compiling nvdriver-wddm` line, the build was stale and the run is
 void). The `timeout 1800s` bound is the outer guard only; the
-script's own gate is authoritative.
+script's own gate is authoritative. (Lane fast gate vs landing
+full gate, incl. the `--skip-cargo` scorecard path: see
+[OFFLINE_TESTING.md](OFFLINE_TESTING.md) "Fast gate vs full
+gate" — lanes do not run the 15–20 min full scorecard per
+ticket; landing helpers run one full gate per batch.)
 
 **[A] D2 precondition (blocks any VM run, G5-7):** digit `9`
 formerly reached `ampere_core_channel_legacy` (Core+Window
