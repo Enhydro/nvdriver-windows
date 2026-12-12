@@ -468,7 +468,6 @@ fn plan_completes(plan: &NotifyPlan, id: u64, addr: u64) -> bool {
 /// record to flip 2's UPDATE. Fixed by the chain-level, flip-scoped
 /// `last_flip_proof_count` binding (`ChainError::StaleNotifier`).
 #[test]
-#[ignore = "OQ-W1: fixed by the chain-level flip-scoped count binding in the next commit"]
 fn stale_finished_record_must_not_authorize_a_later_flip_at_the_chain() {
     let mut c = VblankNotifyChain::new(VIDPN_TARGET_ID_SOURCE0, 2200, 1125, 1080);
     c.arm_head(0).unwrap();
