@@ -2,6 +2,12 @@
 
 Running engineering log for `nvdriver-windows` (latest status at the top). Update this file before any live VFIO Windows VM or bare-metal hardware bring-up run so exact commit SHAs, test environments, and artifact digests are persisted on disk before any potential bugcheck.
 
+## 0a200. WINDOWS GATE (S3 adoption + reserve-set glue, speculative) — attempt entry (2026-12-12)
+
+- **Tree `[A]`:** tip on `wt/kmd-s3adopt2` = gated `8d8e0042` production tree + P1/P3 fold-in (`0f52e9ff` attestation gate + slot handles, `979cc2ab` exact-condition needle, `66e452bf` cherry-picked G5-5 core reserve sets `apply_reserve_set`/`release_reserve_set` off `adb752c5` with behavioral rollback tests) + glue `7f27809a` (kernel split helpers deleted; cited set via core apply at ensure, caller set per-registration in slot `caller_set`, core release on alloc/bind failure + undo). Pin closure normalized + positional (`b311b479` RED :1750 -> green; swap-order mutant RED :1761, delete-apply mutant RED :1750, restored stageb 9/9). Prior package `6587f95f…` (8d8e0042) preserved host-side before this run's wipe.
+- **Scope/claims:** Windows `validate_all` + PE hygiene at this exact tip `[V]` only; package stays on debugger, NOT deployed; stack lands only complete (C4+G5-2+S2) after reviews + final-tip gate. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt.
+- **Result:** PENDING at entry (amended after attempt).
+
 ## 0a199. WINDOWS GATE (S3 adoption + step-1 G5-5 checks, speculative) — attempt entry (2026-12-12)
 
 - **Tree `[A]`:** tip on `wt/kmd-s3adopt2` = gated `da9e62bb` production tree + G5-5 check commits (`c7350e4c` pin-first RED :1764, `cac498fc` boundary-split cited reserves via `ampere_s2_reserve_split` — never shrink a straddling range — and fresh planner+slots cleared in `release_dma` on every stop/restart path, the only point alloc ids restart). Stop-clear mutant RED :1779, restored stageb 9/9. Post-gate fold-in (no re-gate per Orch A; folds into next gated tip): Hardening minors + G5-7 P1/P3 closed test-first — attestation gate with CommitVP-c refusal counter, caller handles released on undo (truthful unwind counting), step-4 authoritative slot alloc, INST_VRAM const dedupe, GH100 provenance comment. Prior package `71747130…` (da9e62bb) preserved host-side before this run's wipe.
