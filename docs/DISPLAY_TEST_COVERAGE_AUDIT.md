@@ -12,12 +12,12 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 704 pub fns in 50 files, 704 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 716 pub fns in 50 files, 716 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
-| `src/nvidia/src/gpu/display/child_model.rs` | 7 | 7 | - |
-| `src/nvidia/src/gpu/display/color_cursor_model.rs` | 17 | 17 | - |
+| `src/nvidia/src/gpu/display/child_model.rs` | 8 | 8 | - |
+| `src/nvidia/src/gpu/display/color_cursor_model.rs` | 26 | 26 | - |
 | `src/nvidia/src/gpu/display/dcb.rs` | 6 | 6 | - |
 | `src/nvidia/src/gpu/display/dp_aux.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/dp_aux_train.rs` | 14 | 14 | - |
@@ -59,12 +59,12 @@ Totals: 704 pub fns in 50 files, 704 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/mpo_model.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/mst_topology_model.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/panel_edp_psr_model.rs` | 14 | 14 | - |
-| `src/nvidia/src/gpu/display/present_model.rs` | 40 | 40 | - |
+| `src/nvidia/src/gpu/display/present_model.rs` | 41 | 41 | - |
 | `src/nvidia/src/gpu/display/scanout_plan.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/scanout_presenter.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/sim_dp_sink.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 35 | 35 | - |
-| `src/nvidia/src/gpu/display/vidpn_model.rs` | 7 | 7 | - |
+| `src/nvidia/src/gpu/display/vidpn_model.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/vrr_gsync.rs` | 4 | 4 | - |
 
 ## Uncovered pub fns (baseline)

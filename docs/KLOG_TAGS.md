@@ -3,7 +3,7 @@
 Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanical audit. klog.rs record/record_u64x2/record_str take tag: &[u8] and write the whole slice; no 8-byte limit or truncation exists in the writer or readback paths, so >8-byte tags and 8-byte-prefix collisions are warnings unless --strict-length is given.
 
 - Unique tags: 342
-- Call sites resolved: 442
+- Call sites resolved: 443
 - Unresolved calls (parameter tags): 3
 - Tags longer than 8 bytes: 65
 - 8-byte-prefix collisions: 4
@@ -70,7 +70,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `GspShmOom` | 9 | 2 |
 | `GspUnload` | 9 | 1 |
 | `GspUnpErr` | 9 | 1 |
-| `KdPresBad` | 9 | 1 |
+| `KdPresBad` | 9 | 2 |
 | `RemoveDevice` | 12 | 1 |
 | `SetRootPT` | 9 | 1 |
 | `SetSrcMpo` | 9 | 1 |
@@ -204,41 +204,41 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `AmpWpr2` | `kernel-wddm/src/gsp_session/ampere.rs:958` | record_u64x2 |  |
 | `Bar1Blk` | `kernel-wddm/src/hw_exec.rs:1739` | record |  |
 | `Bar1Cfg` | `kernel-wddm/src/dxgk.rs:2169` | record |  |
-| `BuildPg` | `kernel-wddm/src/dxgk.rs:5932` | record |  |
+| `BuildPg` | `kernel-wddm/src/dxgk.rs:6030` | record |  |
 | `CePb` | `kernel-wddm/src/hw_exec.rs:2025` | record |  |
 | `ChildRel` | `kernel-wddm/src/dxgk.rs:2519` | record |  |
 | `ChildStat` | `kernel-wddm/src/dxgk.rs:2611` | record |  |
-| `CommitVP` | `kernel-wddm/src/dxgk.rs:3173` | record |  |
-| `CrHwCtx` | `kernel-wddm/src/dxgk.rs:7572` | record |  |
-| `CreateAl` | `kernel-wddm/src/dxgk.rs:4387` | record |  |
-| `CreateCtx` | `kernel-wddm/src/dxgk.rs:5663` | record |  |
-| `CreateDev` | `kernel-wddm/src/dxgk.rs:4086` | record |  |
-| `CreateProc` | `kernel-wddm/src/dxgk.rs:4747` | record |  |
-| `CtrlInt` | `kernel-wddm/src/dxgk.rs:6317` | record |  |
-| `CtrlInt2` | `kernel-wddm/src/dxgk.rs:3263` | record |  |
-| `CtrlInt3` | `kernel-wddm/src/dxgk.rs:3321` | record |  |
-| `D3dSub` | `kernel-wddm/src/dxgk.rs:6119` | record_u64x2 |  |
-| `DdiCnt1` | `kernel-wddm/src/dxgk.rs:4002` | record |  |
-| `DdiCnt2` | `kernel-wddm/src/dxgk.rs:4003` | record |  |
-| `DdiCnt3` | `kernel-wddm/src/dxgk.rs:4004` | record |  |
-| `DdiCrAlloc` | `kernel-wddm/src/dxgk.rs:4117` | record |  |
-| `DdiCrCtx` | `kernel-wddm/src/dxgk.rs:5547` | record |  |
-| `DdiCrDev` | `kernel-wddm/src/dxgk.rs:4054` | record |  |
-| `DdiCrProc` | `kernel-wddm/src/dxgk.rs:4707` | record |  |
-| `DdiEscape` | `kernel-wddm/src/dxgk.rs:6388` | record |  |
-| `DdiOpenAl` | `kernel-wddm/src/dxgk.rs:4487` | record |  |
-| `DdiPower` | `kernel-wddm/src/dxgk.rs:3376` | record |  |
-| `DdiPres0` | `kernel-wddm/src/dxgk.rs:4621` | record |  |
-| `DdiPres1` | `kernel-wddm/src/dxgk.rs:4622` | record |  |
-| `DdiPres2` | `kernel-wddm/src/dxgk.rs:4623` | record |  |
-| `DdiPres3` | `kernel-wddm/src/dxgk.rs:4624` | record |  |
-| `DdiQDEG` | `kernel-wddm/src/dxgk.rs:3416` | record |  |
-| `DdiQEng` | `kernel-wddm/src/dxgk.rs:3462` | record |  |
-| `DdiQEng` | `kernel-wddm/src/dxgk.rs:3471` | record |  |
-| `DdiRender` | `kernel-wddm/src/dxgk.rs:4583` | record |  |
-| `DdiSubmit` | `kernel-wddm/src/dxgk.rs:5955` | record |  |
-| `DestrCtx` | `kernel-wddm/src/dxgk.rs:5679` | record |  |
-| `DgkEsErr` | `kernel-wddm/src/dxgk.rs:6780` | record |  |
+| `CommitVP` | `kernel-wddm/src/dxgk.rs:3210` | record |  |
+| `CrHwCtx` | `kernel-wddm/src/dxgk.rs:7677` | record |  |
+| `CreateAl` | `kernel-wddm/src/dxgk.rs:4478` | record |  |
+| `CreateCtx` | `kernel-wddm/src/dxgk.rs:5761` | record |  |
+| `CreateDev` | `kernel-wddm/src/dxgk.rs:4177` | record |  |
+| `CreateProc` | `kernel-wddm/src/dxgk.rs:4845` | record |  |
+| `CtrlInt` | `kernel-wddm/src/dxgk.rs:6415` | record |  |
+| `CtrlInt2` | `kernel-wddm/src/dxgk.rs:3300` | record |  |
+| `CtrlInt3` | `kernel-wddm/src/dxgk.rs:3375` | record |  |
+| `D3dSub` | `kernel-wddm/src/dxgk.rs:6217` | record_u64x2 |  |
+| `DdiCnt1` | `kernel-wddm/src/dxgk.rs:4093` | record |  |
+| `DdiCnt2` | `kernel-wddm/src/dxgk.rs:4094` | record |  |
+| `DdiCnt3` | `kernel-wddm/src/dxgk.rs:4095` | record |  |
+| `DdiCrAlloc` | `kernel-wddm/src/dxgk.rs:4208` | record |  |
+| `DdiCrCtx` | `kernel-wddm/src/dxgk.rs:5645` | record |  |
+| `DdiCrDev` | `kernel-wddm/src/dxgk.rs:4145` | record |  |
+| `DdiCrProc` | `kernel-wddm/src/dxgk.rs:4805` | record |  |
+| `DdiEscape` | `kernel-wddm/src/dxgk.rs:6486` | record |  |
+| `DdiOpenAl` | `kernel-wddm/src/dxgk.rs:4578` | record |  |
+| `DdiPower` | `kernel-wddm/src/dxgk.rs:3446` | record |  |
+| `DdiPres0` | `kernel-wddm/src/dxgk.rs:4712` | record |  |
+| `DdiPres1` | `kernel-wddm/src/dxgk.rs:4713` | record |  |
+| `DdiPres2` | `kernel-wddm/src/dxgk.rs:4714` | record |  |
+| `DdiPres3` | `kernel-wddm/src/dxgk.rs:4715` | record |  |
+| `DdiQDEG` | `kernel-wddm/src/dxgk.rs:3508` | record |  |
+| `DdiQEng` | `kernel-wddm/src/dxgk.rs:3553` | record |  |
+| `DdiQEng` | `kernel-wddm/src/dxgk.rs:3562` | record |  |
+| `DdiRender` | `kernel-wddm/src/dxgk.rs:4674` | record |  |
+| `DdiSubmit` | `kernel-wddm/src/dxgk.rs:6053` | record |  |
+| `DestrCtx` | `kernel-wddm/src/dxgk.rs:5777` | record |  |
+| `DgkEsErr` | `kernel-wddm/src/dxgk.rs:6878` | record |  |
 | `DpcRuns` | `kernel-wddm/src/vblank_chain.rs:686` | record |  |
 | `DxgkInit` | `kernel-wddm/src/dxgk.rs:1709` | record |  |
 | `EnumCofn` | `kernel-wddm/src/dxgk.rs:2880` | record |  |
@@ -300,7 +300,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `FbSize` | `kernel-wddm/src/dxgk.rs:1949` | record |  |
 | `FlipTokI` | `kernel-wddm/src/vblank_chain.rs:693` | record |  |
 | `FlipTokR` | `kernel-wddm/src/vblank_chain.rs:700` | record |  |
-| `FlipVis` | `kernel-wddm/src/dxgk.rs:3159` | record |  |
+| `FlipVis` | `kernel-wddm/src/dxgk.rs:3196` | record |  |
 | `FlrBus` | `kernel-wddm/src/pci.rs:299` | record |  |
 | `FlrDone` | `kernel-wddm/src/pci.rs:364` | record |  |
 | `FlrDone` | `kernel-wddm/src/pci.rs:411` | record |  |
@@ -310,8 +310,8 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `FlrPost` | `kernel-wddm/src/dxgk.rs:2045` | record |  |
 | `FlrQry` | `kernel-wddm/src/pci.rs:263` | record |  |
 | `FlrTrig` | `kernel-wddm/src/dxgk.rs:2014` | record |  |
-| `ForeignAl` | `kernel-wddm/src/dxgk.rs:4264` | record |  |
-| `ForeignEs` | `kernel-wddm/src/dxgk.rs:6464` | record |  |
+| `ForeignAl` | `kernel-wddm/src/dxgk.rs:4355` | record |  |
+| `ForeignEs` | `kernel-wddm/src/dxgk.rs:6562` | record |  |
 | `FrtsDmaA` | `kernel-wddm/src/ga10x_frts.rs:198` | record_u64x2 |  |
 | `FrtsDmaB` | `kernel-wddm/src/ga10x_frts.rs:203` | record_u64x2 |  |
 | `FrtsDmaC` | `kernel-wddm/src/ga10x_frts.rs:208` | record_u64x2 |  |
@@ -338,8 +338,8 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `FrtsRaw2` | `kernel-wddm/src/ga10x_frts.rs:169` | record_u64x2 |  |
 | `FspWait` | `kernel-wddm/src/dxgk.rs:2000` | record |  |
 | `G5Deny` | `kernel-wddm/src/gsp_session/ampere.rs:2596` | record |  |
-| `GateKick` | `kernel-wddm/src/dxgk.rs:2920` | record |  |
-| `GateKick` | `kernel-wddm/src/dxgk.rs:2993` | record |  |
+| `GateKick` | `kernel-wddm/src/dxgk.rs:2946` | record |  |
+| `GateKick` | `kernel-wddm/src/dxgk.rs:3030` | record |  |
 | `GetDevInf` | `kernel-wddm/src/dxgk.rs:1838` | record |  |
 | `GrBuf0` | `kernel-wddm/src/hw_exec.rs:603` | record |  |
 | `GrBuf1` | `kernel-wddm/src/hw_exec.rs:610` | record |  |
@@ -417,24 +417,24 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `HwCh` | `kernel-wddm/src/hw_exec.rs:1530` | record |  |
 | `HwEng` | `kernel-wddm/src/hw_exec.rs:1624` | record | // sending SET_OBJECT(subch 4, 0xcab5) on GR0 runlist causes Xid 32! |
 | `HwEng` | `kernel-wddm/src/hw_exec.rs:1667` | record |  |
-| `HwHgp0` | `kernel-wddm/src/dxgk.rs:4990` | record_u64x2 |  |
-| `HwHgp1` | `kernel-wddm/src/dxgk.rs:4995` | record_u64x2 |  |
-| `HwHsib` | `kernel-wddm/src/dxgk.rs:5017` | record |  |
-| `HwHung` | `kernel-wddm/src/dxgk.rs:4978` | record |  |
+| `HwHgp0` | `kernel-wddm/src/dxgk.rs:5088` | record_u64x2 |  |
+| `HwHgp1` | `kernel-wddm/src/dxgk.rs:5093` | record_u64x2 |  |
+| `HwHsib` | `kernel-wddm/src/dxgk.rs:5115` | record |  |
+| `HwHung` | `kernel-wddm/src/dxgk.rs:5076` | record |  |
 | `HwInst` | `kernel-wddm/src/hw_exec.rs:1732` | record |  |
-| `HwNoCh` | `kernel-wddm/src/dxgk.rs:6199` | record |  |
+| `HwNoCh` | `kernel-wddm/src/dxgk.rs:6297` | record |  |
 | `HwSch` | `kernel-wddm/src/hw_exec.rs:1714` | record |  |
 | `HwSelf` | `kernel-wddm/src/hw_exec.rs:1840` | record |  |
-| `HwSgp` | `kernel-wddm/src/dxgk.rs:4985` | record_u64x2 |  |
+| `HwSgp` | `kernel-wddm/src/dxgk.rs:5083` | record_u64x2 |  |
 | `HwSibs` | `kernel-wddm/src/hw_exec.rs:1161` | record |  |
 | `HwTout` | `kernel-wddm/src/hw_exec.rs:1999` | record |  |
 | `HwTsg` | `kernel-wddm/src/hw_exec.rs:1492` | record |  |
 | `HwVaAl` | `kernel-wddm/src/hw_exec.rs:1340` | record |  |
 | `HwVaPd` | `kernel-wddm/src/hw_exec.rs:1378` | record |  |
 | `HwVblank` | `kernel-wddm/src/vblank_chain.rs:679` | record |  |
-| `IndChild` | `kernel-wddm/src/dxgk.rs:3995` | record |  |
+| `IndChild` | `kernel-wddm/src/dxgk.rs:4086` | record |  |
 | `IsSupVPn` | `kernel-wddm/src/dxgk.rs:2767` | record |  |
-| `KdAdpCap` | `kernel-wddm/src/dxgk.rs:3918` | record |  |
+| `KdAdpCap` | `kernel-wddm/src/dxgk.rs:4009` | record |  |
 | `KdCommit` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:657` | record |  |
 | `KdCtlInt` | `kernel-wddm/src/dxgk/kmdod.rs:168` | record |  |
 | `KdEnRet` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:552` | record |  |
@@ -447,90 +447,91 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `KdIsSup` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:213` | record |  |
 | `KdMonMd` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:351` | record |  |
 | `KdNoMon` | `kernel-wddm/src/dxgk.rs:2868` | record |  |
-| `KdPres` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:829` | record |  |
-| `KdPresBad` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:777` | record |  |
+| `KdPres` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:837` | record |  |
+| `KdPresBad` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:781` | record |  |
+| `KdPresBad` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:785` | record |  |
 | `KdQai` | `kernel-wddm/src/dxgk/kmdod.rs:109` | record |  |
 | `KdRecFn` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:282` | record |  |
-| `KdSegGeo` | `kernel-wddm/src/dxgk.rs:3661` | record |  |
+| `KdSegGeo` | `kernel-wddm/src/dxgk.rs:3752` | record |  |
 | `KdSet` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:475` | record |  |
 | `KdStopP` | `kernel-wddm/src/dxgk/stop_trace.rs:48` | record |  |
 | `KdSupChk` | `kernel-wddm/src/dxgk.rs:2841` | record |  |
 | `KdVsCtl` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:108` | record |  |
 | `KdVsync` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:86` | record |  |
-| `NodeMeta` | `kernel-wddm/src/dxgk.rs:7503` | record |  |
+| `NodeMeta` | `kernel-wddm/src/dxgk.rs:7608` | record |  |
 | `PciLoc` | `kernel-wddm/src/pci.rs:476` | record |  |
-| `PgFlush` | `kernel-wddm/src/dxgk.rs:5891` | record |  |
-| `PgOps1` | `kernel-wddm/src/dxgk.rs:4006` | record |  |
-| `PgOps2` | `kernel-wddm/src/dxgk.rs:4007` | record |  |
-| `PgOps3` | `kernel-wddm/src/dxgk.rs:4008` | record |  |
-| `PgOps4` | `kernel-wddm/src/dxgk.rs:4009` | record |  |
-| `PgUpd0` | `kernel-wddm/src/dxgk.rs:5770` | record |  |
-| `PgUpd1` | `kernel-wddm/src/dxgk.rs:5777` | record |  |
-| `PgXfer` | `kernel-wddm/src/dxgk.rs:5921` | record |  |
-| `PhysAdpH` | `kernel-wddm/src/dxgk.rs:3750` | record_u64x2 |  |
-| `Preempt` | `kernel-wddm/src/dxgk.rs:6279` | record |  |
-| `PresAd` | `kernel-wddm/src/dxgk.rs:4674` | record |  |
-| `PresAd0` | `kernel-wddm/src/dxgk.rs:4672` | record | // Entry 0 too (P1-9): confirms whether the CDD Blt destination VA (0x30000?) is entry 0 or entry 2. |
-| `PresAl0` | `kernel-wddm/src/dxgk.rs:4660` | record |  |
-| `PresAl1` | `kernel-wddm/src/dxgk.rs:4662` | record |  |
-| `PresAs` | `kernel-wddm/src/dxgk.rs:4673` | record |  |
-| `PresFl` | `kernel-wddm/src/dxgk.rs:4633` | record |  |
-| `PresHwQ` | `kernel-wddm/src/dxgk.rs:4698` | record |  |
-| `PresRc` | `kernel-wddm/src/dxgk.rs:4640` | record |  |
+| `PgFlush` | `kernel-wddm/src/dxgk.rs:5989` | record |  |
+| `PgOps1` | `kernel-wddm/src/dxgk.rs:4097` | record |  |
+| `PgOps2` | `kernel-wddm/src/dxgk.rs:4098` | record |  |
+| `PgOps3` | `kernel-wddm/src/dxgk.rs:4099` | record |  |
+| `PgOps4` | `kernel-wddm/src/dxgk.rs:4100` | record |  |
+| `PgUpd0` | `kernel-wddm/src/dxgk.rs:5868` | record |  |
+| `PgUpd1` | `kernel-wddm/src/dxgk.rs:5875` | record |  |
+| `PgXfer` | `kernel-wddm/src/dxgk.rs:6019` | record |  |
+| `PhysAdpH` | `kernel-wddm/src/dxgk.rs:3841` | record_u64x2 |  |
+| `Preempt` | `kernel-wddm/src/dxgk.rs:6377` | record |  |
+| `PresAd` | `kernel-wddm/src/dxgk.rs:4765` | record |  |
+| `PresAd0` | `kernel-wddm/src/dxgk.rs:4763` | record | // Entry 0 too (P1-9): confirms whether the CDD Blt destination VA (0x30000?) is entry 0 or entry 2. |
+| `PresAl0` | `kernel-wddm/src/dxgk.rs:4751` | record |  |
+| `PresAl1` | `kernel-wddm/src/dxgk.rs:4753` | record |  |
+| `PresAs` | `kernel-wddm/src/dxgk.rs:4764` | record |  |
+| `PresFl` | `kernel-wddm/src/dxgk.rs:4724` | record |  |
+| `PresHwQ` | `kernel-wddm/src/dxgk.rs:4796` | record |  |
+| `PresRc` | `kernel-wddm/src/dxgk.rs:4731` | record |  |
 | `ProbeErr` | `kernel-wddm/src/dxgk.rs:1886` | record |  |
 | `ProbeOK` | `kernel-wddm/src/dxgk.rs:1903` | record |  |
-| `PwrPlan` | `kernel-wddm/src/dxgk.rs:3398` | record |  |
-| `QAI` | `kernel-wddm/src/dxgk.rs:3977` | record | // 2026-12-11 16:57). Fail-closed: log only, never break. |
-| `QAI` | `kernel-wddm/src/dxgk.rs:4023` | record |  |
+| `PwrPlan` | `kernel-wddm/src/dxgk.rs:3468` | record |  |
+| `QAI` | `kernel-wddm/src/dxgk.rs:4068` | record | // 2026-12-11 16:57). Fail-closed: log only, never break. |
+| `QAI` | `kernel-wddm/src/dxgk.rs:4114` | record |  |
 | `QDevDesc` | `kernel-wddm/src/dxgk.rs:2738` | record |  |
-| `QcfC` | `kernel-wddm/src/dxgk.rs:7212` | record |  |
+| `QcfC` | `kernel-wddm/src/dxgk.rs:7314` | record |  |
 | `QcsC` | `kernel-wddm/src/dxgk.rs:2633` | record |  |
-| `QryConnC` | `kernel-wddm/src/dxgk.rs:7721` | record |  |
+| `QryConnC` | `kernel-wddm/src/dxgk.rs:7858` | record |  |
 | `RecMonM` | `kernel-wddm/src/dxgk.rs:2856` | record |  |
 | `RecVidPn` | `kernel-wddm/src/dxgk.rs:2752` | record |  |
 | `RemoveDevice` | `kernel-wddm/src/dxgk.rs:2367` | record |  |
-| `ResetEng` | `kernel-wddm/src/dxgk.rs:3519` | record |  |
-| `RootPtSz` | `kernel-wddm/src/dxgk.rs:4803` | record |  |
-| `RstHwEng` | `kernel-wddm/src/dxgk.rs:7611` | record |  |
-| `ScanC` | `kernel-wddm/src/dxgk.rs:3248` | record |  |
-| `ScanDiv` | `kernel-wddm/src/dxgk.rs:3241` | record |  |
-| `Seg4Arg` | `kernel-wddm/src/dxgk.rs:3652` | record_u64x2 |  |
-| `SetPwr` | `kernel-wddm/src/dxgk.rs:3377` | record |  |
-| `SetRootPT` | `kernel-wddm/src/dxgk.rs:5223` | record |  |
+| `ResetEng` | `kernel-wddm/src/dxgk.rs:3610` | record |  |
+| `RootPtSz` | `kernel-wddm/src/dxgk.rs:4901` | record |  |
+| `RstHwEng` | `kernel-wddm/src/dxgk.rs:7716` | record |  |
+| `ScanC` | `kernel-wddm/src/dxgk.rs:3285` | record |  |
+| `ScanDiv` | `kernel-wddm/src/dxgk.rs:3278` | record |  |
+| `Seg4Arg` | `kernel-wddm/src/dxgk.rs:3743` | record_u64x2 |  |
+| `SetPwr` | `kernel-wddm/src/dxgk.rs:3447` | record |  |
+| `SetRootPT` | `kernel-wddm/src/dxgk.rs:5321` | record |  |
 | `SetSrcAd` | `kernel-wddm/src/dxgk.rs:2896` | record |  |
-| `SetSrcMpo` | `kernel-wddm/src/dxgk.rs:2972` | record |  |
-| `SetTimng` | `kernel-wddm/src/dxgk.rs:7676` | record |  |
-| `SetVis` | `kernel-wddm/src/dxgk.rs:3010` | record |  |
-| `SetVisC` | `kernel-wddm/src/dxgk.rs:3093` | record |  |
-| `SetVisD` | `kernel-wddm/src/dxgk.rs:3100` | record |  |
-| `SetVisE` | `kernel-wddm/src/dxgk.rs:3107` | record |  |
-| `SetVisI` | `kernel-wddm/src/dxgk.rs:3114` | record |  |
-| `SetVisN` | `kernel-wddm/src/dxgk.rs:3025` | record |  |
-| `SrpPlan` | `kernel-wddm/src/dxgk.rs:7466` | record |  |
+| `SetSrcMpo` | `kernel-wddm/src/dxgk.rs:2998` | record |  |
+| `SetTimng` | `kernel-wddm/src/dxgk.rs:7781` | record |  |
+| `SetVis` | `kernel-wddm/src/dxgk.rs:3047` | record |  |
+| `SetVisC` | `kernel-wddm/src/dxgk.rs:3130` | record |  |
+| `SetVisD` | `kernel-wddm/src/dxgk.rs:3137` | record |  |
+| `SetVisE` | `kernel-wddm/src/dxgk.rs:3144` | record |  |
+| `SetVisI` | `kernel-wddm/src/dxgk.rs:3151` | record |  |
+| `SetVisN` | `kernel-wddm/src/dxgk.rs:3062` | record |  |
+| `SrpPlan` | `kernel-wddm/src/dxgk.rs:7571` | record |  |
 | `StartBAR0` | `kernel-wddm/src/dxgk.rs:1853` | record_u64x2 |  |
 | `StartBAR1` | `kernel-wddm/src/dxgk.rs:1856` | record_u64x2 |  |
 | `StartBAR2` | `kernel-wddm/src/dxgk.rs:1857` | record_u64x2 |  |
-| `StdAlBad` | `kernel-wddm/src/dxgk.rs:5485` | record |  |
-| `StdAlloc` | `kernel-wddm/src/dxgk.rs:5532` | record |  |
-| `StdCrAl` | `kernel-wddm/src/dxgk.rs:4341` | record |  |
+| `StdAlBad` | `kernel-wddm/src/dxgk.rs:5583` | record |  |
+| `StdAlloc` | `kernel-wddm/src/dxgk.rs:5630` | record |  |
+| `StdCrAl` | `kernel-wddm/src/dxgk.rs:4432` | record |  |
 | `StopDevice` | `kernel-wddm/src/dxgk.rs:2217` | record |  |
 | `StopPlan` | `kernel-wddm/src/dxgk.rs:2245` | record |  |
-| `SubGp` | `kernel-wddm/src/dxgk.rs:6141` | record |  |
-| `SubOth` | `kernel-wddm/src/dxgk.rs:6130` | record | // non-GPFIFO metadata into the GB202 host engine. |
-| `Submit` | `kernel-wddm/src/dxgk.rs:6013` | record |  |
-| `TdrPlan` | `kernel-wddm/src/dxgk.rs:6903` | record |  |
-| `TdrPlan` | `kernel-wddm/src/dxgk.rs:6944` | record |  |
-| `TdrRst` | `kernel-wddm/src/dxgk.rs:6858` | record |  |
-| `Unload` | `kernel-wddm/src/dxgk.rs:3531` | record |  |
+| `SubGp` | `kernel-wddm/src/dxgk.rs:6239` | record |  |
+| `SubOth` | `kernel-wddm/src/dxgk.rs:6228` | record | // non-GPFIFO metadata into the GB202 host engine. |
+| `Submit` | `kernel-wddm/src/dxgk.rs:6111` | record |  |
+| `TdrPlan` | `kernel-wddm/src/dxgk.rs:7001` | record |  |
+| `TdrPlan` | `kernel-wddm/src/dxgk.rs:7042` | record |  |
+| `TdrRst` | `kernel-wddm/src/dxgk.rs:6956` | record |  |
+| `Unload` | `kernel-wddm/src/dxgk.rs:3622` | record |  |
 | `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:105` | record | // Usually STATUS_OBJECT_NAME_COLLISION: already dumped. The GPU has not been touched. |
 | `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:115` | record |  |
 | `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:178` | record |  |
-| `VidPnHW` | `kernel-wddm/src/dxgk.rs:7363` | record |  |
-| `VsCtlMd` | `kernel-wddm/src/dxgk.rs:3305` | record |  |
+| `VidPnHW` | `kernel-wddm/src/dxgk.rs:7468` | record |  |
 | `VsCtlMd` | `kernel-wddm/src/dxgk.rs:3359` | record |  |
-| `VsCtlMd` | `kernel-wddm/src/dxgk.rs:6344` | record |  |
-| `WarpEsc` | `kernel-wddm/src/dxgk.rs:6374` | record |  |
-| `WarpQai0` | `kernel-wddm/src/dxgk.rs:3570` | record |  |
-| `Wlk0` | `kernel-wddm/src/dxgk.rs:5055` | record_u64x2 |  |
-| `Wlk1` | `kernel-wddm/src/dxgk.rs:5056` | record_u64x2 |  |
-| `Wlk2` | `kernel-wddm/src/dxgk.rs:5057` | record_u64x2 |  |
+| `VsCtlMd` | `kernel-wddm/src/dxgk.rs:3429` | record |  |
+| `VsCtlMd` | `kernel-wddm/src/dxgk.rs:6442` | record |  |
+| `WarpEsc` | `kernel-wddm/src/dxgk.rs:6472` | record |  |
+| `WarpQai0` | `kernel-wddm/src/dxgk.rs:3661` | record |  |
+| `Wlk0` | `kernel-wddm/src/dxgk.rs:5153` | record_u64x2 |  |
+| `Wlk1` | `kernel-wddm/src/dxgk.rs:5154` | record_u64x2 |  |
+| `Wlk2` | `kernel-wddm/src/dxgk.rs:5155` | record_u64x2 |  |
