@@ -346,14 +346,22 @@ Resolved from the current tree (2026-12-11):
   its CommitVidPn form (ctx already in hand there); the executor
   refresh form reuses the same explicit-parameter path.
 - **Lock order:** `state_lock` stays outermost (caller-held at
-  every DDI seat today); the executor introduces no new locks and
-  follows the existing ampere call convention under it. No lock
+  every DDI seat today). The S2 executor is called **without**
+  `state_lock` held (PASSIVE, per IRQL bullet) and introduces no
+  new locks; only its brief chain-bookkeeping calls take
+  `state_lock`, following existing seat discipline. No lock
   inversion surface is added.
-- **IRQL:** sampler and executor are **PASSIVE_LEVEL only**
-  (`MmMapIoSpaceEx`/RM RPCs/allocation are PASSIVE-bound). The
-  ISR/DIRQL path never samples — snapshots refresh only at commit
-  and executor points, keeping the DIRQL bounded-work proof
-  untouched.
+- **IRQL:** the S1b sampler runs at **DISPATCH_LEVEL under
+  `state_lock`** (its only call site is inside the C1 arm block,
+  which holds the lock via `KeAcquireSpinLockRaiseToDpc`):
+  `MmMapIoSpaceEx`/`MmUnmapIoSpace` are documented legal at
+  ≤DISPATCH, and the bounded work (16 B map, four reads, one
+  unmap, no waits) justifies the hold; sampler and IRQL docs say
+  so explicitly (recheck F1). The future S2 executor stays
+  **PASSIVE_LEVEL and is NOT called under the lock** — only its
+  brief chain-bookkeeping calls take `state_lock`. The ISR/DIRQL
+  path never samples; snapshots refresh only at commit and
+  executor points.
 - **BAR1 read path:** no persistent BAR1 mapping type exists;
   the precedent is on-demand `MmMapIoSpaceEx` page mapping
   (`pci.rs`, `hw_exec.rs`). The sampler therefore maps the 16 B
@@ -364,3 +372,8 @@ Resolved from the current tree (2026-12-11):
   no aperture arithmetic of its own. (If C3 later keeps a
   persistent aperture mapping, the sampler can switch to it as a
   simplification — recorded, not assumed.)
+- **Sole-writer discipline (recheck F6):** the three readiness/
+  binding setters are `pub(crate)` with zero call sites today;
+  the pin checks `dxgk.rs`/`ampere.rs`. When the S2 executor
+  lands, extend the sole-writer pin to all kernel-wddm files or
+  privatize the setters into the C3 module.
