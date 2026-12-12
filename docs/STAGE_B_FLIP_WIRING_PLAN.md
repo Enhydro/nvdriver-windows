@@ -377,3 +377,44 @@ Resolved from the current tree (2026-12-11):
   the pin checks `dxgk.rs`/`ampere.rs`. When the S2 executor
   lands, extend the sole-writer pin to all kernel-wddm files or
   privatize the setters into the C3 module.
+- **F4b status:** rebinding invalidation (invalidate valid/words
+  on ANY `note_notifier_binding` change, not only unbind) landed
+  in the S1b stack with pin + mutant proof, ahead of the S2
+  skeleton. Remaining S2 obligation: the executor must call
+  `sample_notifier_snapshot` after every bind before
+  `note_registration_ready(true)` — ordering pin lands with the
+  skeleton's first real steps.
+
+### 10.2 S2 skeleton design (Step 2, awaiting C3 core + ping)
+
+Design only; no code until the orchestrator pings after G5-5's
+amended C3 core lands. Shape:
+
+- **Seat:** `ampere_s2_register_scanout` executor function in
+  `gsp_session/ampere.rs`, explicit-parameter form (s10.1):
+  `(session, state: &mut VblankChainState, bar0: &mut MappedBar0,
+  request) -> u64` with seat codes 0 ok / 1 no-chain / 2 deny-or-
+  reject (mirrors the chain-seat discipline; RM statuses from
+  real steps collapse to 2 at this boundary, detail kept in
+  session-side logs/counters only).
+- **Dominance:** first statement consults
+  `consult_gate6(StaticScanout)`; deny returns 2 before anything
+  else. PASSIVE_LEVEL, called WITHOUT `state_lock` held;
+  chain-bookkeeping calls (steps 4–5, binding setter, sampler
+  publish) acquire it briefly per call.
+- **Skeleton behavior (first landing):** steps 1–3 are
+  fail-closed deny stubs returning 2 (nothing reachable writes
+  PTEs, ctxdma, or GPU state under any selector); steps 4–5
+  exist as non-mutating shells — input validation via core
+  planning APIs only, **no** `register_buffer`/
+  `note_buffer_resident` calls yet. Pins assert the skeleton
+  body contains no RM-control, PT-write, or BAR-write call
+  needles and that the consult dominates the stub returns
+  (exact-header slice pin, house style).
+- **Real steps thereafter:** one commit + per-stage explicit
+  approval each, in section 8 order (alloc/pin → GMMU map →
+  ctxdma bind → register → resident → binding+sampler refresh →
+  registration-ready), each with its own pin set and rollback
+  path exercised in the same commit. Teardown mirrors section
+  8.3 through existing stop/TDR seats (readiness already cleared
+  there, including the sampler binding).
