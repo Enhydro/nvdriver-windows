@@ -9,6 +9,7 @@ cd "$(dirname "$0")/.."
 timeout 600 bash -c '
   cargo test --release -p nv-win-abi --test fuzz_wire --test escape_diff \
     -p nv-win-core --test fuzz_decoders --test fuzz_models --test fuzz_vm_evidence \
+    --test fuzz_vblank_chain \
     --test fuzz_coverage_closers --test fuzz_stop_budget --test fuzz_evo_gate_model \
     --test fuzz_flip_completion && \
     --test fuzz_gate5_inputs && \
