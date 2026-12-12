@@ -1444,7 +1444,9 @@ fn stageb_scratch_no_alias_pinned() {
         .find("fn feed_flip_chain(")
         .expect("feed_flip_chain missing");
     let feed = &VBLANK_RS[feed_at..];
-    let feed_end = feed.find("\n/// Post-unlock emit phase").expect("feed end missing");
+    let feed_end = feed
+        .find("\n/// Post-unlock emit phase")
+        .expect("feed end missing");
     let feed_body = &feed[..feed_end];
     assert!(
         feed_body.contains("addr_of_mut!(state.flip_batch_scratch)"),
