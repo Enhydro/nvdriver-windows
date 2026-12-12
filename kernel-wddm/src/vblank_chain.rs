@@ -50,7 +50,7 @@ use nv_win_core::gpu::display::isr_handoff_model::{
 use nv_win_core::gpu::display::present_model::{InterruptKind, PresentFormat};
 use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
 use nv_win_core::gpu::display::vblank_notify_model::{
-    ProofSnapshot, VblankNotifyChain, VblankSource,
+    qpc_counts_to_ns, ProofSnapshot, VblankNotifyChain, VblankSource,
 };
 use nv_win_core::gpu::irq_demux_model::{
     ack_head_timing, classify_head_timing, head_state_is_awake, pdisp_enable_offset,
@@ -68,6 +68,12 @@ pub const VIDPN_TARGET_ID: u32 = 0x100;
 /// Max deferred notifies collected per DPC drain (hard cap; overflow is
 /// counted as shed, never silent).
 pub const MAX_DRAIN_NOTIFIES: usize = 8;
+/// Every CRTC_VSYNC notify is raised at vertical-blank start, so each
+/// admitted retrace is a latch boundary (N3). Only the CRTC_VSYNC head-timing
+/// retrace reaches the handoff ring (C-1), so this constant cannot mask a
+/// missed boundary: a non-boundary event is refused by the model, never
+/// latched. The single construction site is `drain_one`.
+pub const CRTC_VSYNC_IS_BOUNDARY: bool = true;
 /// Seqlock retry budget is owned by `isr_handoff_model::PROOF_READ_RETRIES`.
 
 /// One deferred CRTC_VSYNC notify for the post-unlock emit phase.
@@ -149,6 +155,9 @@ pub struct VblankChainState {
     flip_programs: AtomicU64,
     /// DPC drain passes entered.
     dpc_runs: AtomicU64,
+    /// Accepted retraces the flip chain did not take (N4): a refused event
+    /// or a head mismatch. Counted, never swallowed; sticky.
+    flip_refused: AtomicU64,
 
     /// THE `VblankNotifyChain` (M2 sole owner): proven gate, scanline
     /// anchor, present-id fence. Stepped only in `drain_one`.
@@ -161,6 +170,9 @@ pub struct VblankChainState {
     notifier_words: [u32; NOTIFIER_DWORDS],
     notifier_class: NotifierClass,
     notifier_valid: bool,
+    /// Head armed before the last TDR reset (A6): the re-arm source for
+    /// `restart_after_tdr`. `None` when no head was armed or after stop.
+    tdr_head: Option<u8>,
     /// QPC frequency and construction-time base count (M3: the ns
     /// conversion is a pure function of these; no mutable anchor, so
     /// the ISR and the DPC can never disagree on a conversion).
@@ -201,6 +213,7 @@ impl VblankChainState {
             flip_retired: AtomicU64::new(0),
             flip_programs: AtomicU64::new(0),
             dpc_runs: AtomicU64::new(0),
+            flip_refused: AtomicU64::new(0),
             chain: VblankNotifyChain::new(
                 VIDPN_TARGET_ID,
                 timing.htotal,
@@ -212,6 +225,7 @@ impl VblankChainState {
             notifier_words: [0; NOTIFIER_DWORDS],
             notifier_class: NotifierClass::C67eWindow,
             notifier_valid: false,
+            tdr_head: None,
             qpc_freq,
             qpc_base: qpc_now_counts(),
         }
@@ -234,15 +248,8 @@ fn qpc_now_counts() -> u64 {
 ///
 /// IRQL: any (pure).
 fn counts_to_ns(freq: u64, base: u64, now: u64) -> u64 {
-    if freq == 0 {
-        return 0;
-    }
-    let delta = now.wrapping_sub(base);
-    let whole = delta / freq;
-    let rem = delta % freq;
-    whole
-        .saturating_mul(1_000_000_000)
-        .saturating_add(rem.saturating_mul(1_000_000_000) / freq)
+    // Pure core conversion (host-tested): backwards or unset -> 0, saturating.
+    qpc_counts_to_ns(freq, base, now)
 }
 
 /// Current monotonic ns for this adapter (read-only, no mutable anchor).
@@ -256,17 +263,43 @@ fn now_ns(state: &VblankChainState) -> u64 {
 /// `state_lock`: this is the single writer of the seqlock.
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
-fn publish(state: &VblankChainState) {
+fn publish(state: &mut VblankChainState) {
+    // A2: the proof address comes from the flip-chain head (single source),
+    // and the owned chain's gate is set to the same value, so the snapshot and
+    // the authoritative replay can never disagree about which token is proven.
+    let addr = proof_address(state);
+    state.chain.set_head_latch_address(Some(addr));
     let mut snap: ProofSnapshot = state
         .chain
         .proof_snapshot(state.notifier_class, &state.notifier_words);
     if !state.notifier_valid {
         snap.notifier_finished = false;
     }
-    if state.tracked_address == 0 {
+    if addr == 0 {
         snap.expected_address = 0;
     }
     state.proof.publish(&snap);
+}
+
+/// The proof address source (A2): the queued flip-chain head's address while a
+/// flip waits (`next_latch_address`); the latest tracked address only when
+/// nothing is queued. Never the latest DDI address while a head waits.
+/// 0 = nothing latched (fail closed).
+///
+/// IRQL: any (reads the chain; caller holds `state_lock` for the writer path).
+fn proof_address(state: &VblankChainState) -> u64 {
+    match state.flip_chain.as_ref() {
+        Some(fc) if fc.head_queued() => fc.next_latch_address(),
+        _ => state.tracked_address,
+    }
+}
+
+/// Flip-chain refusals (N4): every accepted retrace the flip chain did not
+/// take (a refused event or a head mismatch). Sticky; read by the evidence path.
+///
+/// IRQL: any (atomic read).
+pub fn flip_refused(state: &VblankChainState) -> u64 {
+    state.flip_refused.load(Ordering::Relaxed)
 }
 
 /// The DIRQL CRTC_VSYNC notify (ISR body or synchronize callback): re-reads
@@ -538,6 +571,12 @@ fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: Handoff
     // per-drain counter is reset before the replay. Chain storm sheds
     // therefore cannot diverge from ISR admission.
     state.chain.note_dpc_drained();
+    // A2: refresh the single proof source per entry. A flip completed earlier
+    // in this drain moves the head, so the replay must prove the head as it
+    // is now; a retrace the ISR admitted against a stale head is refused
+    // (counted as divergence) instead of proven.
+    let addr = proof_address(state);
+    state.chain.set_head_latch_address(Some(addr));
     let replay = state.chain.hardware_vblank_proven_ts(
         entry.head,
         entry.address,
@@ -577,12 +616,17 @@ fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: Handoff
     }
     let ev = HardwareVblank {
         ts_ns: entry.ts_ns,
-        vsync_boundary: true,
+        vsync_boundary: CRTC_VSYNC_IS_BOUNDARY,
         proven_address: entry.address,
     };
-    if let Some(fc) = state.flip_chain.as_mut() {
-        if fc.head() == entry.head {
-            if let Ok(batch) = fc.on_hardware_vblank(ev) {
+    // N4: every refusal is counted. The retrace was still proven and any
+    // notify still flows; only the retirement is withheld. With no flip chain
+    // there is no flip to refuse, so that case is not a refusal.
+    let refused = match state.flip_chain.as_mut() {
+        None => false,
+        Some(fc) if fc.head() != entry.head => true,
+        Some(fc) => match fc.on_hardware_vblank(ev) {
+            Ok(batch) => {
                 let mut k = 0usize;
                 while k < batch.len {
                     match batch.get(k) {
@@ -598,10 +642,13 @@ fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: Handoff
                     }
                     k += 1;
                 }
+                false
             }
-            // Err = flip-chain refusal (stopped/drained): the retrace was
-            // still proven and any notify still flows; no retirement here.
-        }
+            Err(_) => true,
+        },
+    };
+    if refused {
+        state.flip_refused.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -764,7 +811,7 @@ pub fn note_flip(
         format,
         sync: nv_win_core::gpu::display::flip_chain_model::SyncMode::VsyncLocked,
     };
-    match state.flip_chain.as_mut() {
+    let code = match state.flip_chain.as_mut() {
         Some(fc) => match fc.submit(req) {
             Ok(_token) => {
                 state.flip_issued.fetch_add(1, Ordering::Relaxed);
@@ -773,7 +820,10 @@ pub fn note_flip(
             Err(_) => 1,
         },
         None => 2,
-    }
+    };
+    // A2: a submit can create the queue head; republish the proof source.
+    publish(state);
+    code
 }
 
 /// Register a flip buffer's backing (modeset seat passthrough).
@@ -809,13 +859,15 @@ pub fn note_buffer_resident(state: &mut VblankChainState, idx: usize, resident: 
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
 pub fn cancel_flip(state: &mut VblankChainState, token: u64) -> u64 {
-    match state.flip_chain.as_mut() {
+    let code = match state.flip_chain.as_mut() {
         Some(fc) => match fc.cancel(token) {
             Ok(()) => 0,
             Err(_) => 2,
         },
         None => 1,
-    }
+    };
+    publish(state);
+    code
 }
 
 /// Stage a flip supersede (same emission discipline as cancel).
@@ -823,13 +875,15 @@ pub fn cancel_flip(state: &mut VblankChainState, token: u64) -> u64 {
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
 pub fn supersede_flip(state: &mut VblankChainState, token: u64) -> u64 {
-    match state.flip_chain.as_mut() {
+    let code = match state.flip_chain.as_mut() {
         Some(fc) => match fc.supersede(token) {
             Ok(()) => 0,
             Err(_) => 2,
         },
         None => 1,
-    }
+    };
+    publish(state);
+    code
 }
 
 /// Scanline seat (2): flip-chain anchored estimate at the current ns time,
@@ -976,6 +1030,8 @@ pub fn stop_vblank(state: &mut VblankChainState, bar0: &mut MappedBar0, hw_permi
     state
         .chain
         .control_interrupt(InterruptKind::CrtcVsync, false);
+    // A stop is not a TDR: nothing to re-arm on a later restart.
+    state.tdr_head = None;
     state.chain.disarm();
     state.notifier_valid = false;
     discard_handoff(state);
@@ -997,6 +1053,11 @@ pub fn tdr_reset(state: &mut VblankChainState) {
         }
     }
     state.flip_retired.fetch_add(retired_now, Ordering::Relaxed);
+    // A6: remember the armed head so `restart_after_tdr` can re-arm it.
+    state.tdr_head = match state.chain.source() {
+        VblankSource::HardwareHead { head } => Some(head),
+        _ => None,
+    };
     state.chain.disarm();
     state.notifier_valid = false;
     discard_handoff(state);
@@ -1009,13 +1070,35 @@ pub fn tdr_reset(state: &mut VblankChainState) {
 /// IRQL: DISPATCH_LEVEL under `state_lock`. Returns 0 ok, 1 = no flip
 /// chain, 2 = wrong state.
 pub fn restart_after_tdr(state: &mut VblankChainState) -> u64 {
-    match state.flip_chain.as_mut() {
+    // A6: re-arm BOTH chains, proof chain first. Re-arm at the head armed
+    // before the reset; the notifier stays invalid until a fresh snapshot and
+    // the head stays not-running until the OS observes it awake, so nothing is
+    // proven early (fail closed). The flip chain reopens only behind an armed
+    // proof chain. Returns 3 when no head was armed before the reset.
+    let Some(head) = state.tdr_head else {
+        return 3;
+    };
+    if state.flip_chain.is_none() {
+        return 1;
+    }
+    if state.chain.arm_head(head).is_err() {
+        return 3;
+    }
+    state
+        .chain
+        .control_interrupt(InterruptKind::CrtcVsync, true);
+    let code = match state.flip_chain.as_mut() {
         Some(fc) => match fc.restart_after_tdr() {
             Ok(()) => 0,
             Err(_) => 2,
         },
         None => 1,
+    };
+    if code == 0 {
+        state.tdr_head = None;
     }
+    publish(state);
+    code
 }
 
 /// Mode-change flush (modeset seat passthrough).

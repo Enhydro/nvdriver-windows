@@ -196,6 +196,9 @@ pub struct FlipCounters {
     pub superseded: u64,
     pub hw_events: u64,
     pub invalid_events: u64,
+    /// Same-timestamp events shed as duplicates of the vblank already
+    /// consumed (A3): counted, never latched, never an error.
+    pub duplicate_events: u64,
 }
 
 /// Chain failures. Fail-closed: an `Err` never mutates chain state.
@@ -214,6 +217,8 @@ pub enum FlipChainError {
     BadToken,
     TokenNotQueued,
     NonMonotonicTimestamp,
+    /// Timestamp 0 is the unset sentinel, never valid evidence (A9).
+    InvalidTimestamp,
     NotHardwareVblank,
     ModeChangePending,
     Stopped,
@@ -376,6 +381,13 @@ impl FlipChain {
 
     /// Address the next latch must prove: the head queued flip's
     /// address, else the currently programmed address (0 if none).
+    /// Whether the head record is a queued flip (the address the next
+    /// retrace must prove, A2). `false` when the head is pending-terminal
+    /// or nothing is queued.
+    pub fn head_queued(&self) -> bool {
+        matches!(self.queue_get(0), Some(r) if r.state == FlipChainTokenState::Queued)
+    }
+
     pub fn next_latch_address(&self) -> u64 {
         match self.queue_get(0) {
             Some(r) if r.state == FlipChainTokenState::Queued => r.address,
@@ -656,10 +668,21 @@ impl FlipChain {
         if self.state != FlipChainState::Active {
             return Err(FlipChainError::Stopped);
         }
+        if ev.ts_ns == 0 {
+            self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
+            return Err(FlipChainError::InvalidTimestamp);
+        }
         if let Some(last) = self.last_ts_ns {
             if ev.ts_ns < last {
                 self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
                 return Err(FlipChainError::NonMonotonicTimestamp);
+            }
+            if ev.ts_ns == last {
+                // A3: a second event at the same timestamp is a duplicate of
+                // a vblank already consumed. Shed it: no latch, no state
+                // change, counted.
+                self.counters.duplicate_events = self.counters.duplicate_events.saturating_add(1);
+                return Ok(FlipChainBatch::empty());
             }
         }
         // Proven-address gate for a latchable head: the accepted

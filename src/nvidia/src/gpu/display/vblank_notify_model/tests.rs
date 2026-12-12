@@ -10,8 +10,8 @@ use std::vec::Vec;
 use super::super::evo_notifier::NotifierClass;
 use super::super::present_model::{FlipRequest, InterruptKind, PresentFormat};
 use super::{
-    encode_notify_plan, target_for_source, ChainError, NotifyOp, VblankNotifyChain, VblankSource,
-    STORM_LIMIT, VIDPN_TARGET_ID_SOURCE0,
+    encode_notify_plan, qpc_counts_to_ns, target_for_source, ChainError, NotifyOp,
+    VblankNotifyChain, VblankSource, STORM_LIMIT, VIDPN_TARGET_ID_SOURCE0,
 };
 
 const TARGET: u32 = 0x100;
@@ -737,12 +737,92 @@ fn proven_ts_backwards_rejects_frozen() {
     assert_eq!(c.vblank(), v_before);
     assert_eq!(c.last_hw_ts_ns(), Some(500));
     assert_eq!(c.last_retired_present_id(), 1);
-    // Equal ts is accepted (same QPC tick on a coarse counter).
-    let plan = c
+    // A3: an equal ts is a duplicate of the vblank already consumed. It is
+    // refused with the state frozen, so it can never latch a second flip.
+    let err = c
         .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 500)
+        .unwrap_err();
+    assert_eq!(err, ChainError::NonMonotonicTimestamp);
+    assert_eq!(c.last_retired_present_id(), 1);
+    assert_eq!(c.last_hw_ts_ns(), Some(500));
+    // The next distinct vblank completes flip 2.
+    let plan = c
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 501)
         .unwrap();
     assert!(has_complete(&plan, 2, 0x7000));
     assert_eq!(c.last_retired_present_id(), 2);
+}
+
+#[test]
+fn proven_ts_zero_is_invalid_evidence() {
+    // A9: 0 is the unset sentinel, never a valid retrace timestamp.
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let mut c = running_chain();
+    c.queue_flip(flip(1, 0x6000)).unwrap();
+    let v_before = c.vblank();
+    let err = c
+        .hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 0)
+        .unwrap_err();
+    assert_eq!(err, ChainError::InvalidTimestamp);
+    assert_eq!(c.vblank(), v_before);
+    assert_eq!(c.last_hw_ts_ns(), None);
+    assert_eq!(c.last_retired_present_id(), 0);
+}
+
+#[test]
+fn head_latch_override_is_the_single_proof_address() {
+    // A2: once the head's address is installed, a retrace proves exactly that
+    // address. A stale or other-token address is refused with the state frozen.
+    let finished = [0x8000_0000u32, 0, 9, 2];
+    let mut c = running_chain();
+    c.queue_flip(flip(1, 0x6000)).unwrap();
+    c.queue_flip(flip(2, 0x7000)).unwrap();
+    c.set_head_latch_address(Some(0x6000));
+    assert_eq!(
+        c.proof_snapshot(NotifierClass::C67eWindow, &finished)
+            .expected_address,
+        0x6000
+    );
+    let v_before = c.vblank();
+    let err = c
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 100)
+        .unwrap_err();
+    assert_eq!(err, ChainError::AddressMismatch);
+    assert_eq!(c.vblank(), v_before);
+    assert_eq!(c.last_retired_present_id(), 0);
+    // The head's own address proves the head.
+    let plan = c
+        .hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 100)
+        .unwrap();
+    assert!(has_complete(&plan, 1, 0x6000));
+    // Once flip 1 retires, the head is flip 2: its address proves it, and
+    // the retired flip's address no longer does.
+    c.set_head_latch_address(Some(0x7000));
+    let stale = c
+        .hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 101)
+        .unwrap_err();
+    assert_eq!(stale, ChainError::AddressMismatch);
+    let plan = c
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 101)
+        .unwrap();
+    assert!(has_complete(&plan, 2, 0x7000));
+}
+
+#[test]
+fn qpc_counts_to_ns_is_exact_total_and_saturating() {
+    // M3/A9: exact conversion from a fixed base; a backwards count or the
+    // base-equal (unset) count maps to 0; a zero frequency never divides.
+    assert_eq!(
+        qpc_counts_to_ns(10_000_000, 100, 100 + 10_000_000),
+        1_000_000_000
+    );
+    assert_eq!(qpc_counts_to_ns(10_000_000, 100, 100), 0);
+    assert_eq!(qpc_counts_to_ns(10_000_000, 100, 99), 0);
+    assert_eq!(qpc_counts_to_ns(0, 0, 5), 0);
+    // Fractional: 3 ticks from base at 2 Hz is 1.5 s.
+    assert_eq!(qpc_counts_to_ns(2, 0, 3), 1_500_000_000);
+    // Whole-term saturation, never wrap.
+    assert_eq!(qpc_counts_to_ns(1, 0, u64::MAX), u64::MAX);
 }
 
 #[test]

@@ -189,6 +189,58 @@ fn cancel_supersede_head_of_line_order() {
 }
 
 #[test]
+fn equal_ts_is_a_counted_duplicate_not_a_second_latch() {
+    // A3: the second event at the same timestamp is a duplicate of the vblank
+    // already consumed. It is shed as an empty batch: no latch, no state
+    // change, and the shed is counted.
+    let mut c = chain3();
+    let t1 = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    let t2 = submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    let b1 = c.on_hardware_vblank(hw_at(100, true, VA0)).unwrap();
+    assert_eq!(completions(&b1)[0].0, t1);
+    let b2 = c.on_hardware_vblank(hw_at(100, true, VA1)).unwrap();
+    assert_eq!(b2.len, 0);
+    assert_eq!(c.token_state(t2), Some(FlipChainTokenState::Queued));
+    assert_eq!(c.counters().duplicate_events, 1);
+    assert_eq!(c.counters().flipped, 1);
+}
+
+#[test]
+fn zero_ts_is_invalid_evidence_without_state_change() {
+    // A9: timestamp 0 is the unset sentinel; refused before any state moves.
+    let mut c = chain3();
+    let t1 = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    assert_eq!(
+        c.on_hardware_vblank(hw_at(0, true, VA0)),
+        Err(FlipChainError::InvalidTimestamp)
+    );
+    assert_eq!(c.token_state(t1), Some(FlipChainTokenState::Queued));
+    assert_eq!(c.counters().invalid_events, 1);
+}
+
+#[test]
+fn non_boundary_event_never_latches_a_queued_head() {
+    // N3: a retrace that is not a vblank boundary cannot latch the head, so a
+    // constant boundary flag can never mask a missed one.
+    let mut c = chain3();
+    let t1 = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    let b = c.on_hardware_vblank(hw_at(100, false, VA0)).unwrap();
+    assert_eq!(b.len, 1, "only the NotifyVsync outcome, no completion");
+    assert_eq!(c.token_state(t1), Some(FlipChainTokenState::Queued));
+}
+
+#[test]
+fn head_queued_tracks_the_head_token_for_the_proof_address() {
+    // A2 fallback rule: the proof address is the queued head's only while a
+    // flip waits. An empty chain has no queued head.
+    let mut c = chain3();
+    assert!(!c.head_queued());
+    let _t1 = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    assert!(c.head_queued());
+    assert_eq!(c.next_latch_address(), VA0);
+}
+
+#[test]
 fn fake_events_rejected_without_state_change() {
     // [V] An event whose proven_address does not match the queued head
     // flip is not an accepted proven event for this chain: rejected

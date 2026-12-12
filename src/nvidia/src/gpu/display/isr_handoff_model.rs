@@ -56,8 +56,11 @@ pub enum IsrShed {
     NotifierIncomplete,
     /// No address is programmed (non-NULL PhysicalAddress contract, C-4).
     AddressUnset,
-    /// Timestamp behind the last admitted retrace.
+    /// Timestamp equal to or behind the last admitted retrace (A3: the
+    /// timestamps are strictly increasing; an equal one is a duplicate).
     NonMonotonic,
+    /// Timestamp 0 is the unset sentinel, never valid evidence (A9).
+    InvalidTimestamp,
     /// `STORM_LIMIT` OS notifies are still awaiting the DPC.
     StormLimit,
 }
@@ -99,8 +102,11 @@ pub fn isr_admit(
     if snap.expected_address == 0 {
         return IsrVerdict::Shed(IsrShed::AddressUnset);
     }
+    if ts_ns == 0 {
+        return IsrVerdict::Shed(IsrShed::InvalidTimestamp);
+    }
     if let Some(last) = last_ts_ns {
-        if ts_ns < last {
+        if ts_ns <= last {
             return IsrVerdict::Shed(IsrShed::NonMonotonic);
         }
     }

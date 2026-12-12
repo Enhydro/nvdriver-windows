@@ -142,7 +142,28 @@ pub enum ChainError {
     /// BEFORE any counter advances (frozen-state discipline, like
     /// `AddressMismatch`).
     NonMonotonicTimestamp,
+    /// Timestamp 0 is the unset sentinel (A9): not valid evidence.
+    InvalidTimestamp,
     Present(PresentError),
+}
+
+/// QPC counts -> monotonic ns from a fixed base (M3). Pure and total:
+/// a zero frequency, a count before the base (a backwards sample), or a
+/// base-equal count (which yields the unset value 0) is never wrapped into
+/// a forward jump; the caller sheds 0 as invalid (A9). The conversion
+/// saturates; it never wraps.
+pub fn qpc_counts_to_ns(freq: u64, base: u64, now: u64) -> u64 {
+    if freq == 0 {
+        return 0;
+    }
+    let Some(delta) = now.checked_sub(base) else {
+        return 0;
+    };
+    let whole = delta / freq;
+    let rem = delta % freq;
+    whole
+        .saturating_mul(1_000_000_000)
+        .saturating_add(rem.saturating_mul(1_000_000_000) / freq)
 }
 
 /// Read-only copy of every input the proven gate consults (G6-11 ISR
@@ -195,6 +216,11 @@ pub struct VblankNotifyChain {
     /// Sticky across `disarm` (a fence must never go backwards);
     /// 0 before any retire.
     completed_present_id: u64,
+    /// The single proof address source (A2): the flip-chain HEAD token's
+    /// address when a flip is queued, else the latest tracked address. The
+    /// kernel sets it on every head change; `None` falls back to the
+    /// presenter-derived expectation (presenter-only callers and tests).
+    head_latch_override: Option<u64>,
 }
 
 impl VblankNotifyChain {
@@ -208,7 +234,16 @@ impl VblankNotifyChain {
             storm_dropped: 0,
             last_hw_ts_ns: None,
             completed_present_id: 0,
+            head_latch_override: None,
         }
+    }
+
+    /// Set the proof address source (A2). The kernel passes the flip-chain
+    /// head's address when a flip is queued, else the tracked address; a
+    /// stale or other-token address is then refused by the gate
+    /// (`AddressMismatch`) instead of being proven.
+    pub fn set_head_latch_address(&mut self, addr: Option<u64>) {
+        self.head_latch_override = addr;
     }
 
     /// Arm a hardware head as the vblank source. Rejects heads the
@@ -357,6 +392,9 @@ impl VblankNotifyChain {
     /// Address the next `on_vblank` would latch: the head of the
     /// pending queue when one waits, else the programmed address.
     fn expected_latch_address(&self) -> u64 {
+        if let Some(addr) = self.head_latch_override {
+            return addr;
+        }
         match self.presenter.sources.first() {
             Some(s) if s.pending_len > 0 => match s.pending.first() {
                 Some(Some(req)) => req.address,
@@ -567,9 +605,18 @@ impl VblankNotifyChain {
                 return Err(ChainError::AddressMismatch);
             }
         }
-        if let (Some(ts), Some(last)) = (ts, self.last_hw_ts_ns) {
-            if ts < last {
-                return Err(ChainError::NonMonotonicTimestamp);
+        if let Some(ts) = ts {
+            // A9: 0 is the unset sentinel, never valid evidence.
+            if ts == 0 {
+                return Err(ChainError::InvalidTimestamp);
+            }
+            // A3: timestamps are strictly increasing. An equal timestamp is
+            // a duplicate of a vblank already consumed; it is refused (and
+            // counted by the caller), never replayed into a second flip.
+            if let Some(last) = self.last_hw_ts_ns {
+                if ts <= last {
+                    return Err(ChainError::NonMonotonicTimestamp);
+                }
             }
         }
         if self.shed_storm() {
