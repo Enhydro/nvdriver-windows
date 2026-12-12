@@ -1717,22 +1717,26 @@ fn stageb_s2_skeleton_pinned() {
             "{step} must be a pure deny stub returning 2"
         );
     }
-    // Step-1 (typed-refuse seam): occupied guard, then pure
-    // layout validation, then the usable-window seam — in that
-    // order, before any allocator contact.
+    // Step-1: occupied guard, then pure layout validation, then
+    // ensure-planner — in that order, before any allocator
+    // contact. Code needles run on normalized source (comments/
+    // strings stripped) so smuggled text cannot satisfy them
+    // (G5-7 P2); the placement comment needle stays raw by
+    // design (it pins the documented contract text itself).
     let s1 = AMPERE_RS
         .find("fn ampere_s2_step1_alloc_pin(")
         .expect("step-1 body missing");
     let s1r = &AMPERE_RS[s1..];
     let s1e = s1r.find("\n    }\n").expect("step-1 close missing");
     let s1body = &s1r[..s1e];
-    let occ_at = s1body
+    let s1n = normalized_code(s1body);
+    let occ_at = s1n
         .find("s2_slots[request.slot].is_some()")
         .expect("step-1 must guard occupied slots");
-    let val_at = s1body
+    let val_at = s1n
         .find("validate_scanout_layout(")
         .expect("step-1 must validate layout before reserving");
-    let seam_at = s1body
+    let seam_at = s1n
         .find("ampere_s2_ensure_planner()")
         .expect("step-1 must pass through the planner ensure seam");
     assert!(
@@ -1740,62 +1744,118 @@ fn stageb_s2_skeleton_pinned() {
         "step-1 order must be occupied ({occ_at}) -> validate ({val_at}) -> ensure planner ({seam_at})"
     );
     assert!(
-        s1body.contains("planner.alloc("),
+        s1n.contains("planner.alloc("),
         "step-1 must allocate from the session planner"
     );
+    assert_eq!(
+        s1n.matches("apply_reserve_set(").count(),
+        1,
+        "step-1 must apply the caller reserve set exactly once, before alloc (P1)"
+    );
+    assert_eq!(
+        s1n.matches("release_reserve_set(").count(),
+        2,
+        "alloc/bind failure paths must each release the caller reserve set (P1)"
+    );
     assert!(
-        s1body.contains("ScanoutAlloc::bind("),
+        s1n.contains("ScanoutAlloc::bind("),
         "step-1 must bind the allocation as scanout before storing"
     );
     assert!(
-        s1body.contains("s2_slots[request.slot] = Some("),
+        s1n.contains("s2_slots[request.slot]=Some("),
         "step-1 must store the bound slot on success"
+    );
+    assert!(
+        s1n.contains("planner.free(handle)"),
+        "bind failure must free the just-allocated tile (undo ladder)"
+    );
+    assert!(
+        s1n.contains("PhysicalSegmentKind::VramInvisible"),
+        "step-1 must prefer VramInvisible placement"
+    );
+    assert!(
+        s1body.contains("no CPU write"),
+        "placement contract must state no CPU write is assumed (CE-DMA path)"
+    );
+    assert!(
+        s1n.contains("caller_reserves_complete"),
+        "step-1 must gate on the caller completeness attestation (P1)"
+    );
+    assert!(
+        s1n.contains("if!request.caller_reserves_complete||request.caller_reserve_count>4{"),
+        "attestation gate condition must be exact on normalized code (P1)"
+    );
+    assert!(
+        s1n.contains("note_s2_refusal"),
+        "incomplete attestation must count on the CommitVP c field"
+    );
+    assert!(
+        s1n.contains("ampere_s2_scanout_arch()"),
+        "step-1 must bind with the session-detected arch, never a hardcoded constant"
+    );
+    assert!(
+        !s1n.contains("ScanoutArch::Blackwell"),
+        "step-1 body must not hardcode Blackwell (session arch only)"
     );
     let ens_at = AMPERE_RS
         .find("fn ampere_s2_ensure_planner(")
         .expect("ensure_planner missing");
     let ens = &AMPERE_RS[ens_at..];
     let ens_end = ens.find("\n    }").expect("ensure_planner close missing");
-    let ens_body = &ens[..ens_end];
+    let ensn = normalized_code(&ens[..ens_end]);
     assert!(
-        ens_body.contains("PhysicalMemory::new("),
+        ensn.contains("PhysicalMemory::new("),
         "ensure_planner must construct the session planner"
     );
     assert_eq!(
-        ens_body.matches("ampere_s2_reserve_split(").count(),
-        2,
-        "ensure_planner must reserve both cited ranges via the boundary-split helper (G5-5)"
-    );
-    let split_at = AMPERE_RS
-        .find("fn ampere_s2_reserve_split(")
-        .expect("reserve split helper missing");
-    let split = &AMPERE_RS[split_at..];
-    let split_end = split.find("\n    }").expect("reserve split close missing");
-    let split_body = &split[..split_end];
-    assert!(
-        split_body.contains("split_at"),
-        "split helper must split a straddling range at the segment boundary"
+        ensn.matches("apply_reserve_set(").count(),
+        1,
+        "ensure_planner must apply the cited reserve set once (P1)"
     );
     assert!(
-        split_body.contains("ReservationHandle"),
-        "split helper must keep reservation handles for the undo release (G5-5)"
+        ensn.contains("wm::PRAMIN_SIZE"),
+        "Ampere VGA reserve must use the cited PRAMIN envelope size"
     );
     assert!(
-        ens_body.contains("release_reservation"),
-        "ensure_planner failure path must release each taken reservation (G5-5)"
+        ensn.contains("gsp_boot::GH100_VGA_WORKSPACE_SIZE"),
+        "Blackwell VGA reserve must use the cited GH100 workspace size"
+    );
+    assert_eq!(
+        ensn.matches("self.s2_planner=Some(planner)").count(),
+        1,
+        "planner must be stored exactly once, after all reserves succeed"
+    );
+    let arch_at = AMPERE_RS
+        .find("fn ampere_s2_scanout_arch(")
+        .expect("scanout arch mapping missing");
+    let arch = &AMPERE_RS[arch_at..];
+    let arch_end = arch.find("\n    }").expect("scanout arch close missing");
+    let archn = normalized_code(&arch[..arch_end]);
+    assert!(
+        archn.contains("ArchFamily::Ampere"),
+        "arch mapping must key on the session ArchFamily"
     );
     assert!(
-        s1body.contains("caller_reserves_complete"),
-        "step-1 must gate on the caller completeness attestation (P1)"
+        archn.contains("ScanoutArch::Ampere"),
+        "GA10x (Ampere) session must bind the Ampere layout"
     );
     assert!(
-        s1body
-            .contains("if !request.caller_reserves_complete || request.caller_reserve_count > 4 {"),
-        "attestation gate condition must be exact (neutralization kills the gate)"
+        archn.contains("_=>None"),
+        "unknown/unsupported ArchFamily must refuse (no scanout arch)"
+    );
+    let undo_at = AMPERE_RS
+        .find("fn ampere_s2_step1_undo(")
+        .expect("undo missing");
+    let undo = &AMPERE_RS[undo_at..];
+    let undo_end = undo.find("\n    }\n").expect("undo close missing");
+    let undon = normalized_code(&undo[..undo_end]);
+    assert!(
+        undon.contains("release_reserve_set("),
+        "undo must release the slot caller reserve set (P1)"
     );
     assert!(
-        s1body.contains("note_s2_refusal"),
-        "incomplete attestation must count on the CommitVP c field"
+        undon.contains("planner.free(taken.handle).is_ok()"),
+        "undo must check the slot free result (truthful counting)"
     );
     assert!(
         AMPERE_RS.contains("pub caller_reserves:"),
@@ -1810,8 +1870,8 @@ fn stageb_s2_skeleton_pinned() {
         "CommitVP c field must carry the S2 refusal count (existing site)"
     );
     assert!(
-        GSP_SESSION_RS.contains("caller_reservations"),
-        "slot must keep caller reservation handles for undo release (P1)"
+        normalized_code(GSP_SESSION_RS).contains("pubcaller_set:"),
+        "slot must keep the caller reserve set for undo release (P1)"
     );
     assert_eq!(
         AMPERE_RS.matches("const S2_INST_VRAM_BASE").count(),
@@ -1821,57 +1881,6 @@ fn stageb_s2_skeleton_pinned() {
     assert!(
         GSP_SESSION_RS.contains("self.s2_planner = None"),
         "stop/restart teardown must drop the planner (fresh alloc ids)"
-    );
-    assert!(
-        ens_body.contains("wm::PRAMIN_SIZE"),
-        "Ampere VGA reserve must use the cited PRAMIN envelope size"
-    );
-    assert!(
-        ens_body.contains("gsp_boot::GH100_VGA_WORKSPACE_SIZE"),
-        "Blackwell VGA reserve must use the cited GH100 workspace size"
-    );
-    assert!(
-        s1body.contains("ampere_s2_scanout_arch()"),
-        "step-1 must bind with the session-detected arch, never a hardcoded constant"
-    );
-    assert!(
-        !s1body.contains("ScanoutArch::Blackwell"),
-        "step-1 body must not hardcode Blackwell (session arch only)"
-    );
-    let arch_at = AMPERE_RS
-        .find("fn ampere_s2_scanout_arch(")
-        .expect("scanout arch mapping missing");
-    let arch = &AMPERE_RS[arch_at..];
-    let arch_end = arch.find("\n    }").expect("scanout arch close missing");
-    let arch_body = &arch[..arch_end];
-    assert!(
-        arch_body.contains("ArchFamily::Ampere"),
-        "arch mapping must key on the session ArchFamily"
-    );
-    assert!(
-        arch_body.contains("ScanoutArch::Ampere"),
-        "GA10x (Ampere) session must bind the Ampere layout"
-    );
-    assert!(
-        arch_body.contains("_ => None"),
-        "unknown/unsupported ArchFamily must refuse (no scanout arch)"
-    );
-    assert!(
-        s1body.contains("planner.free(handle)"),
-        "bind failure must free the just-allocated tile (undo ladder)"
-    );
-    assert!(
-        s1body.contains("PhysicalSegmentKind::VramInvisible"),
-        "step-1 must prefer VramInvisible placement"
-    );
-    assert!(
-        s1body.contains("no CPU write"),
-        "placement contract must state no CPU write is assumed (CE-DMA path)"
-    );
-    assert_eq!(
-        ens_body.matches("self.s2_planner = Some(planner)").count(),
-        1,
-        "planner must be stored exactly once, after all reserves succeed"
     );
     assert!(
         AMPERE_RS.contains("pub geometry: Option<"),
@@ -1901,16 +1910,17 @@ fn stageb_s2_skeleton_pinned() {
         .expect("step-4 shell missing");
     let s4r = &AMPERE_RS[s4..];
     let s4e = s4r.find("\n    }\n").expect("step-4 close missing");
+    let s4n = normalized_code(&s4r[..s4e]);
     assert!(
-        s4r[..s4e].contains("plan_registration_backing("),
+        s4n.contains("plan_registration_backing("),
         "step-4 shell must validate via core planning"
     );
     assert!(
-        s4r[..s4e].contains("s2_slots"),
+        s4n.contains("s2_slots"),
         "step-4 must consume the step-1 bound slot alloc (authoritative)"
     );
     assert!(
-        !s4r[..s4e].contains("request.alloc"),
+        !s4n.contains("request.alloc"),
         "step-4 must not validate the caller-carried alloc"
     );
     let s5 = AMPERE_RS
