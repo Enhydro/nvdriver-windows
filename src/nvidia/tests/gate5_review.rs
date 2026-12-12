@@ -1174,8 +1174,12 @@ fn stageb_pik2_feed_pinned() {
     let pe = prest.find("\n}\n").expect("publish close missing");
     let pbody = &prest[..pe];
     let feed_at = pbody
-        .find("set_flip_retire_pending(pending)")
+        .find("set_flip_retire_pending(fc.head_queued())")
         .expect("publish must feed flip-retire-pending");
+    assert!(
+        pbody.contains("if let Some(fc) = state.flip_chain.as_ref()"),
+        "publish must feed only when the flip chain exists (Hardening minor)"
+    );
     let snap_at = pbody
         .find(".proof_snapshot(")
         .expect("proof snapshot construction missing");
@@ -1194,8 +1198,12 @@ fn stageb_pik2_feed_pinned() {
     let de = drest.find("\n}\n").expect("drain_one close missing");
     let dbody = &drest[..de];
     let dfeed_at = dbody
-        .find("set_flip_retire_pending(pending)")
+        .find("set_flip_retire_pending(fc.head_queued())")
         .expect("drain_one must refresh flip-retire-pending per entry");
+    assert!(
+        dbody.contains("if let Some(fc) = state.flip_chain.as_ref()"),
+        "drain feed must apply only when the flip chain exists (Hardening minor)"
+    );
     let replay_at = dbody
         .find("hardware_vblank_proven_ts(")
         .expect("drain replay missing");

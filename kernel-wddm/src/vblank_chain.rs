@@ -413,8 +413,12 @@ fn publish(state: &mut VblankChainState) {
     // OQ-W1 feed: refresh flip-retire-pending from the flip chain
     // truth BEFORE snapshotting (single source — every publish path
     // (note_flip/register/resident/sampler/drain) passes here).
-    let pending = state.flip_chain.as_ref().is_some_and(|fc| fc.head_queued());
-    state.chain.set_flip_retire_pending(pending);
+    // Setter only when the flip chain exists: with no chain, the
+    // core presenter fallback applies instead of a forced false
+    // (defense-in-depth, Hardening minor).
+    if let Some(fc) = state.flip_chain.as_ref() {
+        state.chain.set_flip_retire_pending(fc.head_queued());
+    }
     let mut snap: ProofSnapshot = state
         .chain
         .proof_snapshot(state.notifier_class, &state.notifier_words);
@@ -731,8 +735,9 @@ fn drain_one(state: &mut VblankChainState, out: &mut VblankDrain, entry: Handoff
     state.chain.set_head_latch_address(Some(addr));
     // OQ-W1 per-entry refresh: pending must reflect the CURRENT head
     // (which moves as earlier entries in this drain retire flips).
-    let pending = state.flip_chain.as_ref().is_some_and(|fc| fc.head_queued());
-    state.chain.set_flip_retire_pending(pending);
+    if let Some(fc) = state.flip_chain.as_ref() {
+        state.chain.set_flip_retire_pending(fc.head_queued());
+    }
     let replay = state.chain.hardware_vblank_proven_ts(
         entry.head,
         entry.address,
