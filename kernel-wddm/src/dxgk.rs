@@ -2986,10 +2986,9 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
             == nv_win_core::hw_gate::GateDecision::Allow
         {
-            if let Some((idx, pitch)) = crate::vblank_chain::registered_buffer_at(
-                &ctx.vblank_chain,
-                arg.primary_address,
-            ) {
+            if let Some((idx, pitch)) =
+                crate::vblank_chain::registered_buffer_at(&ctx.vblank_chain, arg.primary_address)
+            {
                 let _ = crate::vblank_chain::note_flip(
                     &mut ctx.vblank_chain,
                     idx,
