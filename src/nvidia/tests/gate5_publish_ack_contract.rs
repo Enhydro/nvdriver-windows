@@ -38,6 +38,7 @@ fn setup_chain() -> (FlipChain, u64) {
                     pa: 0x20_0000 + buffer as u64 * 0x0100_0000,
                     size_bytes: 8_294_400,
                     pitch_bytes: PITCH,
+                    format: PresentFormat::B8G8R8A8,
                 },
             )
             .unwrap();
