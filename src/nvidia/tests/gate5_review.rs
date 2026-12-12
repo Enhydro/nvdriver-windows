@@ -1147,6 +1147,10 @@ fn stageb_s1b_sampler_pinned() {
         clear_body[..clear_end].contains("state.readiness.clear(reason)"),
         "readiness clear must delegate to the core clear (F4)"
     );
+    assert!(
+        clear_body[..clear_end].contains("state.chain.note_notifier_unbound()"),
+        "readiness clear must unbind the chain epoch when requested (seam)"
+    );
     // Setter unbind must invalidate too (F4), not just zero the PA.
     let set_at = VBLANK_RS
         .find("pub(crate) fn note_notifier_binding(")
@@ -1230,6 +1234,17 @@ fn stageb_pik2_feed_pinned() {
     assert!(
         dbody.contains("fc.head_queued()"),
         "drain feed must derive from FlipChain::head_queued()"
+    );
+    // Epoch-aware ring (seam adoption): ISR pushes carry the chain
+    // binding epoch and the drain pops with epoch + currency check.
+    assert!(
+        VBLANK_RS.contains("try_push_with_binding(entry, state.chain.notifier_binding_epoch())"),
+        "ISR push must carry the binding epoch"
+    );
+    assert!(
+        VBLANK_RS.contains("pop_with_binding()")
+            && VBLANK_RS.contains("binding_is_current(epoch, state.chain.notifier_binding_epoch())"),
+        "drain pop must be epoch-aware with currency check"
     );
 }
 
