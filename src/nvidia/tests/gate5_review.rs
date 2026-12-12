@@ -1072,6 +1072,13 @@ fn stageb_s1b_sampler_pinned() {
     let mapped_at = body
         .find("notifier_mapped_va != 0")
         .expect("sampler must branch on the pre-mapped VA");
+    let first_read_at = body
+        .find("read_volatile")
+        .expect("sampler must perform volatile reads on the mapped path");
+    assert!(
+        mapped_at < first_read_at,
+        "mapped branch ({mapped_at}) must precede the reads ({first_read_at})"
+    );
     assert!(
         !body.contains("MmMapIoSpaceEx") && !body.contains("MmUnmapIoSpace"),
         "sampler must never map on demand in lock-held slices (F-A2/s11.4)"
