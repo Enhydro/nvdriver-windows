@@ -1942,7 +1942,9 @@ fn stageb_s2_skeleton_pinned() {
         .find("pub fn program_and_ack_head(")
         .expect("program_and_ack_head missing");
     let paa_r = &VBLANK_RS[paa_at..];
-    let paa_e = paa_r.find("\n}\n").expect("program_and_ack_head close missing");
+    let paa_e = paa_r
+        .find("\n}\n")
+        .expect("program_and_ack_head close missing");
     let paan = normalized_code(&paa_r[..paa_e]);
     assert_eq!(
         paan.matches("consume_refusal_batch(").count(),
