@@ -1541,6 +1541,21 @@ fn stageb_scratch_no_alias_pinned() {
         1,
         "refusal scratch .0 borrow must be exactly the consume site (P3)"
     );
+    // Accessor-split scan (P3 residual): total field-token counts
+    // are exact too, so a helper that splits field from `.0`
+    // (addr_of_mut!(state.flip_batch_scratch) then .0 via a temp)
+    // still adds a token and goes RED. Claim scope: helpers that
+    // add an owner site — not a runtime aliasing proof.
+    assert_eq!(
+        whole.matches("flip_batch_scratch").count(),
+        5,
+        "feed scratch token owner sites must be exactly: field decl, init_in_place, feed_flip_chain, drain_flip_count, flush_for_mode_change (P3)"
+    );
+    assert_eq!(
+        whole.matches("flip_refusal_scratch").count(),
+        3,
+        "refusal scratch token owner sites must be exactly: field decl, init_in_place, consume_refusal_batch (P3)"
+    );
     let feed_at = VBLANK_RS
         .find("fn feed_flip_chain(")
         .expect("feed_flip_chain missing");

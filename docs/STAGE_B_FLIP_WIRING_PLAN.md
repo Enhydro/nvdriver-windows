@@ -756,7 +756,13 @@ same-day fold of small kernel commits:
   broader guarantee is claimed. The pin is `[V]` source-text
   evidence (E0152 blocks kernel lib tests on host); a
   behavioral/runtime kernel test replaces it when E0152
-  unblocks.
+  unblocks. FINAL DISPOSITION (Orch A): text pin = best-effort
+  static guard; residual evasion by accessor-split helpers is
+  a KNOWN LIMIT; authoritative closure = runtime/behavioral
+  pin when E0152 is unblocked or a compile-time-distinct
+  scratch type. Enabling-commit checklist: the reviewer
+  re-checks the scratch owner sites by hand at C4 wiring
+  (decl/init/feed/drain/flush/consume).
 
 ### S2 step-1 rulings (Orch A, pre-coding)
 
