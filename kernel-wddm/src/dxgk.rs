@@ -6890,8 +6890,24 @@ unsafe extern "system" fn dxgk_ddi_restart_from_timeout(
         let r = ctx.present_gate.note_tdr(false);
         // Vblank restart seat: reopen submits after a TDR drain only;
         // wrong-state (or no chain) installs a fresh chain (checklist).
+        // On success also restore the vblank control intent (A6: flip
+        // chain reopened behind a disarmed proof chain stalls silently);
+        // EN write stays permit-gated, notifier proof resumes at the
+        // modeset snapshot seat.
         if crate::vblank_chain::restart_after_tdr(&mut ctx.vblank_chain) != 0 {
             ctx.vblank_chain = crate::vblank_chain::VblankChainState::new(0, 4, fw_flip_timing());
+        } else {
+            let permit = ctx
+                .present_gate
+                .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
+                == nv_win_core::hw_gate::GateDecision::Allow;
+            let _ = crate::vblank_chain::control_vblank(
+                &mut ctx.vblank_chain,
+                &mut ctx.bar0_map,
+                crate::vblank_chain::INTERRUPT_CRTC_VSYNC,
+                true,
+                permit,
+            );
         }
         r
     };
