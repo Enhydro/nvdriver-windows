@@ -1761,13 +1761,24 @@ fn stageb_s2_skeleton_pinned() {
         ens_body.contains("PhysicalMemory::new("),
         "ensure_planner must construct the session planner"
     );
+    assert_eq!(
+        ens_body.matches("ampere_s2_reserve_split(").count(),
+        2,
+        "ensure_planner must reserve both cited ranges via the boundary-split helper (G5-5)"
+    );
+    let split_at = AMPERE_RS
+        .find("fn ampere_s2_reserve_split(")
+        .expect("reserve split helper missing");
+    let split = &AMPERE_RS[split_at..];
+    let split_end = split.find("\n    }").expect("reserve split close missing");
+    let split_body = &split[..split_end];
     assert!(
-        ens_body.contains(".reserve(ReserveKind::InstVram"),
-        "ensure_planner must reserve the display instance carve"
+        split_body.contains("split_at"),
+        "split helper must split a straddling range at the segment boundary"
     );
     assert!(
-        ens_body.contains(".reserve(ReserveKind::Vga"),
-        "ensure_planner must reserve the VGA workspace"
+        GSP_SESSION_RS.contains("self.s2_planner = None"),
+        "stop/restart teardown must drop the planner (fresh alloc ids)"
     );
     assert!(
         ens_body.contains("wm::PRAMIN_SIZE"),
