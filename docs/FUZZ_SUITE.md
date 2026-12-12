@@ -15,6 +15,7 @@ timeout 600 bash -c '
   cargo test --release -p nv-win-abi --test fuzz_wire --test escape_diff \
     -p nv-win-core --test fuzz_decoders --test fuzz_models \
     --test fuzz_coverage_closers --test fuzz_stop_budget --test fuzz_evo_gate_model \
+    --test fuzz_flip_mutation_pins \
     --test fuzz_vblank_chain --test flip_fold_seqlock \
     --test fuzz_flip_completion && \
     --test fuzz_gate5_inputs && \
@@ -59,6 +60,12 @@ log. Accounting identities asserted throughout (parsed+malformed
 bounds on every table), gate-verdict and hang-signature rules
 restated as oracles, kd-log per-line DDI-name counts and
 timestamp first/last/gap recomputed independently.
+
+`src/nvidia/tests/fuzz_flip_mutation_pins.rs` (flip-chain mutation
+round, main subset) — pins the F7 survivor: the completed-present
+fence (`last_retired_present_id`) never rewinds across
+`disarm`/re-arm after a proven retirement, in contrast to the ts
+anchor which deliberately clears on disarm.
 
 `src/nvidia/tests/fuzz_vblank_chain.rs` (mutation round on
 `a86dfd8`) — concurrent SPSC coherence pin for `HandoffRing`: a

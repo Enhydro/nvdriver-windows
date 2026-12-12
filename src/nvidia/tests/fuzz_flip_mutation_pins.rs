@@ -1,0 +1,75 @@
+//! Mutation-round pins for the flip-chain side (hardening lane).
+//!
+//! Origin: the main-subset mutation round (F1/F1b/F4/F4b/F5/F5b/F7
+//! against current main) killed 6/7 mutants through the existing
+//! suites. The sole survivor was F7 — `disarm()` rewinding
+//! `completed_present_id` to 0 — which no existing test observed
+//! because none asserted fence stickiness across a disarm with a
+//! retired flip. This pin drives one flip to retirement, then
+//! asserts the fence never goes backwards across disarm/re-arm
+//! (contrast: the ts anchor deliberately clears on disarm).
+
+use nv_win_core::gpu::display::evo_notifier::NotifierClass;
+use nv_win_core::gpu::display::present_model::{FlipRequest, InterruptKind, PresentFormat};
+use nv_win_core::gpu::display::vblank_notify_model::{NotifyOp, VblankNotifyChain};
+
+#[test]
+fn completed_fence_never_rewinds_across_disarm() {
+    const ADDR: u64 = 0x6000;
+    const FINISHED: [u32; 4] = [0x8000_0000, 0, 9, 2];
+
+    let mut c = VblankNotifyChain::new(0x100, 2200, 1125, 1080);
+    c.arm_head(0).unwrap();
+    c.set_head_running(0, true).unwrap();
+    c.control_interrupt(InterruptKind::CrtcVsync, true);
+    c.queue_flip(FlipRequest {
+        present_id: 41,
+        address: ADDR,
+        segment: 1,
+        pitch_bytes: 7680,
+        format: PresentFormat::X8R8G8B8,
+    })
+    .unwrap();
+
+    // Drive proven retraces until the flip retires (fence == 41).
+    let mut ts: u64 = 1_000_000;
+    let mut retired = false;
+    for _ in 0..4 {
+        let plan = c
+            .hardware_vblank_proven_ts(0, ADDR, NotifierClass::C67eWindow, &FINISHED, ts)
+            .unwrap();
+        let mut i = 0;
+        while i < plan.len {
+            if let Some(Some(NotifyOp::CompleteFlip { present_id, .. })) = plan.ops.get(i) {
+                assert_eq!(*present_id, 41);
+                retired = true;
+            }
+            i += 1;
+        }
+        ts += 1_000_000;
+        if retired {
+            break;
+        }
+    }
+    assert!(retired, "flip 41 must retire via proven events");
+    assert_eq!(c.last_retired_present_id(), 41);
+    assert!(c.last_hw_ts_ns().is_some());
+
+    // F7 pin: disarm clears the ts anchor but NEVER the fence.
+    c.disarm();
+    assert_eq!(
+        c.last_hw_ts_ns(),
+        None,
+        "anchor clears on disarm (by design)"
+    );
+    assert_eq!(
+        c.last_retired_present_id(),
+        41,
+        "completed fence is sticky across disarm (never backwards)"
+    );
+
+    // Re-arm does not rewind either; the fence waits for the next retire.
+    c.arm_head(0).unwrap();
+    c.set_head_running(0, true).unwrap();
+    assert_eq!(c.last_retired_present_id(), 41);
+}

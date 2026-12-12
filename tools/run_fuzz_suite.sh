@@ -11,6 +11,7 @@ timeout 600 bash -c '
     -p nv-win-core --test fuzz_decoders --test fuzz_models --test fuzz_vm_evidence \
     --test fuzz_vblank_chain --test flip_fold_seqlock \
     --test fuzz_coverage_closers --test fuzz_stop_budget --test fuzz_evo_gate_model \
+    --test fuzz_flip_mutation_pins \
     --test fuzz_flip_completion && \
     --test fuzz_gate5_inputs && \
     --test fuzz_flip_chain_drains && \
