@@ -34,7 +34,7 @@
 | Failure | Seat behavior | State left behind |
 |---|---|---|
 | Gate deny (today, always) | Return 1; token NOT completed by seat | Next queued head is **cancelled exactly once** at the program decision (M5 cancel-on-refusal, FLIP_COMPLETION_CONTRACT.md:336 — retires `Cancelled`, never `Flipped`, never silently queued); current head's already-completed retirement unaffected |
-| Submit-ahead refusal (future armed seat) | Program runs before queueing; refusal ⇒ token **never queues** | No retirement can exist; submit returns mapped error (§11.3/§12) |
+| Submit-ahead refusal (future armed seat, CP-1 ordering) | Pre-validate full set → submit queues → `became_head` known → program; refusal ⇒ `note_program_refused(token)` exactly once | Token retires `ProgramRefused` (never `Flipped`); submit returns mapped error (§11.3/§12); ready publish only after a successful push-ack |
 | Program denied after Complete produced (R3) | Seat deny arrives in the same batch that produced `Complete{Flipped}` for the *current* head | Current-head completion stands (it was programmed last boundary); the denied *next* head cancels per row above — no Flipped fence is ever published for an unprogrammed token |
 | Encode validation error (future Allow branch) | Return reject code; no push | Same cancel path as deny; ready stays false |
 | Push NotWired (this landing, Allow branch) | Return 2; encode discarded | Same cancel path as deny |
