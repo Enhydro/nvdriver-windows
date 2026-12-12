@@ -89,7 +89,7 @@ Status: **PASS** `[V]` — checked=20 stale=0
 ## Model-to-KMD Wiring
 
 Status: **PASS** `[V]` — models=57 wired=2 partial=22 unwired=33
-- child_model: PARTIAL coverage=31% call_sites=12
+- child_model: PARTIAL coverage=38% call_sites=14
 - color_cursor_model: PARTIAL coverage=6% call_sites=10
 - dp_link_model: PARTIAL coverage=3% call_sites=3
 - edid: PARTIAL coverage=8% call_sites=2
