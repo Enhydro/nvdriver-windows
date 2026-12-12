@@ -4,6 +4,8 @@ use super::*;
 use crate::gpu::display::flip_chain_model::{
     CompletionKind, FlipChainOutcome, FlipTiming, HardwareVblank,
 };
+use crate::gpu::display::evo_notifier::NotifierClass;
+use crate::gpu::display::present_model::{FlipRequest, InterruptKind};
 use crate::hw_gate::{DenyReason, GateDecision};
 
 const VA0: u64 = 0x1000_2000;
@@ -58,6 +60,26 @@ fn hw(ts: u64, boundary: bool) -> HardwareVblank {
     }
 }
 
+const FINISHED: [u32; 4] = [0x8000_0301, 1, 0x1000, 0];
+
+/// Mint a proven token the only legal way: queue a flip into a fresh
+/// chain and run the proven accept path (A4).
+fn mint(ts: u64, addr: u64) -> ProvenVblankToken {
+    let mut ch = VblankNotifyChain::new(0x100, 2200, 1125, 1080);
+    ch.arm_head(0).unwrap();
+    ch.set_head_running(0, true).unwrap();
+    ch.control_interrupt(InterruptKind::CrtcVsync, true);
+    ch.queue_flip(FlipRequest {
+        present_id: 1,
+        address: addr,
+        segment: 0,
+        pitch_bytes: PITCH,
+        format: PresentFormat::X8R8G8B8,
+    })
+    .unwrap();
+    accept_proven_vblank(&mut ch, 0, addr, NotifierClass::C67dCore, &FINISHED, ts, true).unwrap()
+}
+
 fn flipped_in(batch: &FlipChainBatch) -> [(u64, u64); 4] {
     let mut out = [(0u64, 0u64); 4];
     let mut n = 0;
@@ -91,8 +113,8 @@ fn gate_closed_zero_completions() {
         SubmitOutcome::Denied(GateDecision::Deny(DenyReason::NoOptIn))
     );
     let latch = AtomicVblankLatch::new();
-    latch.set(1000, true);
-    let batch = f.drain_latch(&latch, VA0).unwrap().unwrap();
+    assert!(latch.claim(&mint(1000, VA0)));
+    let batch = f.drain_latch(&latch).unwrap().unwrap();
     assert_eq!(batch.len, 0);
     let batch = f.on_vblank(hw(2000, true)).unwrap();
     assert_eq!(batch.len, 0);
@@ -120,32 +142,39 @@ fn gate_open_program_latch_fence() {
     }
     assert_eq!(f.current_fence(), 0, "no completion before hardware latch");
     let latch = AtomicVblankLatch::new();
-    latch.set(1000, true);
-    let batch = f.drain_latch(&latch, VA0).unwrap().unwrap();
+    assert!(latch.claim(&mint(1000, VA0)));
+    let batch = f.drain_latch(&latch).unwrap().unwrap();
     assert_eq!(flipped_in(&batch)[0], (1, 1000));
     assert_eq!(f.current_fence(), 1);
     assert_eq!(f.get_scanline(1000), Some((0, false)));
 }
 
 #[test]
-fn latch_overwrite_counts_dropped_latest_wins() {
-    // [V] Two ISR sets before any drain: exactly one dropped
-    // overwrite, drain yields the latest generation once.
+fn latch_ring_fifo_and_full_shed() {
+    // [V] N2 ring semantics: FIFO drain, claim sheds (counted) only
+    // when the 64-deep ring is full; drained slots reuse in order.
     let latch = AtomicVblankLatch::new();
-    assert_eq!(latch.set(100, true), 1);
-    assert_eq!(latch.set(200, false), 2);
+    let mut i = 0u64;
+    while i < 65 {
+        let ok = latch.claim(&mint(100 + i, VA0));
+        assert_eq!(ok, i < 64, "claim {i}");
+        i += 1;
+    }
     let stats = latch.stats();
-    assert_eq!(stats.sets, 2);
-    assert_eq!(stats.dropped_overwritten, 1);
-    let got = latch.drain().unwrap();
-    assert_eq!(got.generation, 2);
-    assert_eq!(got.ts_ns, 200);
-    assert!(!got.vsync_boundary);
-    assert!(latch.drain().is_none());
-    let stats = latch.stats();
-    assert_eq!(stats.drained, 1);
-    assert!(!latch.pending());
+    assert_eq!(stats.claimed, 64);
+    assert_eq!(stats.dropped_ring_full, 1);
+    assert_eq!(latch.len(), 64);
+    let first = latch.drain_one().unwrap();
+    assert_eq!(first.generation, 1);
+    assert_eq!(first.ts_ns, 100);
+    assert_eq!(first.proven_address, VA0);
+    let second = latch.drain_one().unwrap();
+    assert_eq!(second.ts_ns, 101);
+    assert_eq!(latch.stats().drained, 2);
+    assert_eq!(latch.len(), 62);
+    assert!(latch.pending());
 }
+
 
 #[test]
 fn isr_dpc_interleavings_exactly_once_no_loss() {
@@ -169,19 +198,24 @@ fn isr_dpc_interleavings_exactly_once_no_loss() {
                 let mut completions = [(0u64, 0u64); 4];
                 let mut ncomp = 0usize;
                 let mut successful_drains = 0u64;
-                let mut last_set_ts: Option<u64> = None;
+                // FIFO of claimed ts values awaiting drain (ring order).
+                let mut pending_ts = [0u64; 2];
+                let mut pending_n = 0usize;
                 let mut sets_done = 0u64;
                 let mut step = 0usize;
                 while step < 4 {
                     if step == pa || step == pb {
                         // Hardware timestamps increase with set order.
                         let ts = if sets_done == 0 { 100 } else { 300 };
-                        latch.set(ts, true);
-                        last_set_ts = Some(ts);
+                        assert!(latch.claim(&mint(ts, VA0)));
+                        if pending_n < 2 {
+                            pending_ts[pending_n] = ts;
+                            pending_n += 1;
+                        }
                         sets_done += 1;
                     } else {
                         let before = ncomp;
-                        let batch = f.drain_latch(&latch, VA0).unwrap();
+                        let batch = f.drain_latch(&latch).unwrap();
                         if let Some(b) = batch {
                             successful_drains += 1;
                             for (token, ts) in flipped_in(&b) {
@@ -191,11 +225,15 @@ fn isr_dpc_interleavings_exactly_once_no_loss() {
                                 }
                             }
                             if ncomp > before {
+                                // Ring is FIFO: completion stamps the
+                                // oldest undrained latch's ts.
                                 assert_eq!(
-                                    Some(completions[before].1),
-                                    last_set_ts,
+                                    completions[before].1,
+                                    pending_ts[0],
                                     "pa={pa} pb={pb}: completion ts must be the drained latch ts"
                                 );
+                                pending_ts[0] = pending_ts[1];
+                                pending_n -= 1;
                             }
                         }
                     }
@@ -218,10 +256,10 @@ fn isr_dpc_interleavings_exactly_once_no_loss() {
                     f.current_fence()
                 );
                 let stats = latch.stats();
-                assert_eq!(stats.sets, 2);
+                assert_eq!(stats.claimed, 2);
                 assert_eq!(
-                    stats.sets,
-                    stats.drained + stats.dropped_overwritten + latch.pending() as u64,
+                    stats.claimed,
+                    stats.drained + stats.dropped_ring_full + latch.len(),
                     "pa={pa} pb={pb}: latch accounting must balance"
                 );
             }
@@ -317,10 +355,9 @@ fn accessor_and_cancel_paths() {
     assert!(f.gate_allowed());
 
     let latch = AtomicVblankLatch::new();
-    latch.set(100, true);
-    let peeked = latch.peek().unwrap();
-    assert_eq!(peeked.ts_ns, 100);
-    assert!(latch.pending(), "peek must not consume");
+    assert!(latch.claim(&mint(100, VA0)));
+    assert!(latch.pending());
+    assert_eq!(latch.len(), 1);
 
     match f.submit_present(VA0, PITCH, PresentFormat::X8R8G8B8) {
         SubmitOutcome::Programmed(p) => {
@@ -336,7 +373,7 @@ fn accessor_and_cancel_paths() {
         }
         other => panic!("expected Programmed, got {other:?}"),
     }
-    let batch = f.drain_latch(&latch, VA0).unwrap().unwrap();
+    let batch = f.drain_latch(&latch).unwrap().unwrap();
     let mut kinds = [CompletionKind::Flipped; 2];
     let mut n = 0;
     let mut i = 0;

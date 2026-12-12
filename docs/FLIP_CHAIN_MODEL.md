@@ -106,19 +106,24 @@ merged tree; no kernel edits in this ticket): **[A]**
 | `DxgkDdiQueryCurrentFence` | `dxgk.rs:7040` | `current_fence()` |
 | Vblank DPC | `present_gate::tick_vblank` (`present_gate.rs:201`), called from `kmdod/vsync.rs:99` | `drain_latch(latch, proven_address)` after the kernel chain's `hardware_vblank_proven` accepts (replaces the software-timer tick on the hardware path) |
 
-**[A]** Lock-rule contract: the ISR at DIRQL calls only
-`AtomicVblankLatch::set` (single-writer, lock-free, no allocation, no
-`state_lock`). The DPC (single consumer) drains the latch and calls the
-facade under the adapter lock like `tick_vblank` today. DDI paths call
-the facade under the same lock at PASSIVE_LEVEL. Gate rule mirrors
+**[A]** Lock-rule contract (N2): G5-4's kernel `vblank_chain` ring is
+the ONE wired ISR->DPC mechanism. `AtomicVblankLatch` is a pure
+model of that ring with identical claim/drain/shed semantics
+(SPSC ring of `IRQ_RING_CAP` slots, full claims shed and counted),
+never a second wired path. Claim is token-gated (A4): only a
+`ProvenVblankToken` minted by `accept_proven_vblank` after
+`hardware_vblank_proven` accepts can enter the latch — there is no
+raw set, so no caller can synthesize a latch event. The DPC (single
+consumer) drains the latch and calls the facade under the adapter
+lock like `tick_vblank` today; DDI paths call the facade under the
+same lock at PASSIVE_LEVEL. Gate rule mirrors
 `present_gate::consult_kick` deny-by-default: with the gate closed,
 submits stage nothing and hardware events are dropped by the facade —
 behavior is exactly today's honest no-vblank state, zero completions.
-The single latch/event type remains `flip_chain_model::HardwareVblank{ts_ns, vsync_boundary, proven_address}`
-(M1/R-G61: built only from an accepted `hardware_vblank_proven`
-event; G5-4's kernel `vblank_chain` is the sole chain owner, M2);
-the latch snapshot + caller-supplied proven address are converted
-to that type at `drain_latch`. **[A]**
+The single latch/event type remains
+`flip_chain_model::HardwareVblank{ts_ns, vsync_boundary,
+proven_address}` (M1/R-G61), converted from the drained latch
+snapshot inside `drain_latch`. **[A]**
 
 **[V]** Property tests (`scanout_presenter/tests.rs`): gate-closed =
 zero completions with frozen counters; all 12 ISR/DPC interleavings of

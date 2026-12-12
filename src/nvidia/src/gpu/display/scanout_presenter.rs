@@ -4,9 +4,14 @@
 //! `DxgkDdiSetVidPnSourceAddress`, `DxgkDdiGetScanLine`, and
 //! `DxgkDdiQueryCurrentFence`, plus the lock-free ISR->DPC latch.
 //!
-//! Lock-rule contract (KMD lead):
-//! - The ISR path is `AtomicVblankLatch::set` ONLY: single-writer,
-//!   lock-free, no allocation, no `state_lock`, safe at DIRQL.
+//! Lock-rule contract (KMD lead, N2): the kernel `vblank_chain` ring
+//! is the ONE wired ISR->DPC mechanism. `AtomicVblankLatch` here is a
+//! pure MODEL of that ring with identical claim/drain/shed semantics
+//! (SPSC ring, full sheds counted), never a second wired path.
+//! - Producer claim is token-gated (A4): only a
+//!   [`ProvenVblankToken`] minted by [`accept_proven_vblank`] after
+//!   `hardware_vblank_proven` accepts can be claimed — there is no
+//!   raw set, so no caller can synthesize a latch event.
 //! - The DPC path single-consumer drains the latch and calls
 //!   `ScanoutPresenter::drain_latch` / `on_vblank` under the adapter
 //!   lock (the existing `present_gate::tick_vblank` pattern at
@@ -20,8 +25,9 @@
 //! gate closed behavior is exactly today's honest no-vblank state: no
 //! submit stages, no hardware event advances the chain, zero
 //! completions. The single latch/event type is
-//! `flip_chain_model::HardwareVblank` (G5-4's chain is
-//! `vblank_notify_model`, consumed inside the flip chain).
+//! `flip_chain_model::HardwareVblank{ts_ns, vsync_boundary,
+//! proven_address}`, constructed only from an accepted proven event
+//! (M1/R-G61); the KMD-owned chain remains the sole proof gate.
 
 use super::flip_chain_model::{
     DrainReason, FlipChain, FlipChainBatch, FlipChainError, FlipChainOutcome, FlipSubmit,
@@ -29,144 +35,193 @@ use super::flip_chain_model::{
 };
 use super::present_model::{program_iso_params, PresentFormat, ScanoutError, ScanoutSession};
 use super::scanout_backing::ScanoutBacking;
+use super::evo_notifier::NotifierClass;
+use super::vblank_notify_model::{ChainError, VblankNotifyChain};
+use crate::gpu::irq_demux_model::IRQ_RING_CAP;
 use crate::hw_gate::{evaluate_gate, GateDecision, GateInputs, GateResult};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// One latched hardware vblank snapshot (ISR-written, DPC-drained).
+/// One drained latch snapshot (kernel-ring FIFO order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LatchedVblank {
     pub generation: u64,
     pub ts_ns: u64,
     pub vsync_boundary: bool,
+    pub proven_address: u64,
 }
 
-/// Latch accounting snapshot. Under concurrent ISR/DPC use the
-/// counters are diagnostic; under sequential schedules they are exact:
-/// `sets == drained + dropped_overwritten + (1 if pending else 0)`.
+/// Latch accounting snapshot (N2: same counters as the kernel ring —
+/// claimed/drained/shed-full).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LatchStats {
-    pub sets: u64,
+    pub claimed: u64,
     pub drained: u64,
-    pub dropped_overwritten: u64,
-    pub torn_retries: u64,
+    /// Claims shed because the ring was full (kernel `ring_dropped`).
+    pub dropped_ring_full: u64,
 }
 
-/// Fixed-size single-writer/multi-reader latch between the display ISR
-/// and the DPC. `set` is the ONLY ISR-safe call (no locks, no loops
-/// over caller-provided data, bounded stores). `drain` is
-/// single-consumer (the DPC): it revalidates the generation sequence
-/// around the payload so a racing `set` yields a bounded retry or a
-/// clean `None`, never a torn snapshot.
+/// Unforgeable proof token (A4): minted ONLY by
+/// [`accept_proven_vblank`] after `hardware_vblank_proven` accepts a
+/// retrace. Fields are private and there is no public constructor, so
+/// safe callers cannot fabricate a latch event; the latch can only be
+/// claimed with a token an accepted proof produced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProvenVblankToken {
+    ts_ns: u64,
+    vsync_boundary: bool,
+    proven_address: u64,
+}
+
+impl ProvenVblankToken {
+    pub const fn ts_ns(&self) -> u64 {
+        self.ts_ns
+    }
+
+    pub const fn vsync_boundary(&self) -> bool {
+        self.vsync_boundary
+    }
+
+    pub const fn proven_address(&self) -> u64 {
+        self.proven_address
+    }
+}
+
+/// The ONLY mint site for [`ProvenVblankToken`]: run the consumed
+/// chain's proven gate (`hardware_vblank_proven`: notifier `Finished`
+/// + latched-address match + armed/running head) and mint on accept.
+/// A storm-shed retrace (empty plan) is NOT an accept: it returns
+/// `NoVblankSource` and mints nothing.
+pub fn accept_proven_vblank(
+    chain: &mut VblankNotifyChain,
+    head: u8,
+    hw_address: u64,
+    notifier_class: NotifierClass,
+    notifier_words: &[u32],
+    ts_ns: u64,
+    vsync_boundary: bool,
+) -> Result<ProvenVblankToken, ChainError> {
+    let plan = chain.hardware_vblank_proven(head, hw_address, notifier_class, notifier_words)?;
+    if plan.len == 0 {
+        return Err(ChainError::NoVblankSource);
+    }
+    Ok(ProvenVblankToken {
+        ts_ns,
+        vsync_boundary,
+        proven_address: hw_address,
+    })
+}
+
+#[derive(Debug)]
+struct LatchSlot {
+    seq: AtomicU64,
+    ts_ns: AtomicU64,
+    boundary: AtomicBool,
+    proven_address: AtomicU64,
+}
+
+/// Pure model of the kernel SPSC vblank ring (N2: G5-4's
+/// `vblank_chain` ring is authoritative in production; this is its
+/// core-side semantic twin, never a second wired path). Semantics
+/// mirror the kernel ring: single producer `claim` (here gated by a
+/// [`ProvenVblankToken`], A4), FIFO `drain_one` by the single
+/// consumer, full ring sheds at claim (counted
+/// `dropped_ring_full`, kernel `ring_dropped`), generation-stamped
+/// slots so a racing claim/drain can never tear a snapshot.
 #[derive(Debug)]
 pub struct AtomicVblankLatch {
-    seq: AtomicU64,
-    ts: AtomicU64,
-    boundary: AtomicBool,
-    drained_seq: AtomicU64,
-    sets: AtomicU64,
-    drained_count: AtomicU64,
-    dropped: AtomicU64,
-    torn_retries: AtomicU64,
+    slots: [LatchSlot; IRQ_RING_CAP],
+    head: AtomicU64,
+    tail: AtomicU64,
+    ring_dropped: AtomicU64,
+    claimed: AtomicU64,
+    drained: AtomicU64,
 }
 
-/// Bounded drain revalidations before giving up for this DPC round.
-const MAX_DRAIN_ATTEMPTS: usize = 8;
-
 impl AtomicVblankLatch {
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
-            seq: AtomicU64::new(0),
-            ts: AtomicU64::new(0),
-            boundary: AtomicBool::new(false),
-            drained_seq: AtomicU64::new(0),
-            sets: AtomicU64::new(0),
-            drained_count: AtomicU64::new(0),
-            dropped: AtomicU64::new(0),
-            torn_retries: AtomicU64::new(0),
+            slots: core::array::from_fn(|i| LatchSlot {
+                seq: AtomicU64::new(i as u64),
+                ts_ns: AtomicU64::new(0),
+                boundary: AtomicBool::new(false),
+                proven_address: AtomicU64::new(0),
+            }),
+            head: AtomicU64::new(0),
+            tail: AtomicU64::new(0),
+            ring_dropped: AtomicU64::new(0),
+            claimed: AtomicU64::new(0),
+            drained: AtomicU64::new(0),
         }
     }
 
-    /// ISR entry (single writer): publish one hardware vblank.
-    /// Returns the new generation. An undrained previous generation is
-    /// counted as dropped-overwritten (the DPC will see only the
-    /// latest latch — a vblank, never a torn mix).
-    pub fn set(&self, ts_ns: u64, vsync_boundary: bool) -> u64 {
-        let drained_before = self.drained_seq.load(Ordering::Relaxed);
-        let prev_gen = self.seq.load(Ordering::Relaxed);
-        self.ts.store(ts_ns, Ordering::Relaxed);
-        self.boundary.store(vsync_boundary, Ordering::Relaxed);
-        let generation = prev_gen.wrapping_add(1);
-        self.seq.store(generation, Ordering::Release);
-        self.sets.fetch_add(1, Ordering::Relaxed);
-        if prev_gen != 0 && prev_gen > drained_before {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-        }
-        generation
+    fn slot_at(&self, pos: u64) -> Option<&LatchSlot> {
+        self.slots.get((pos % IRQ_RING_CAP as u64) as usize)
     }
 
-    /// True when an undrained generation exists (hint only; `drain`
-    /// is authoritative).
+    /// Producer claim (single producer): publish one proven event.
+    /// Returns false (shed, counted) when the ring is full — the
+    /// kernel ring's full behavior. Requires a
+    /// [`ProvenVblankToken`]; there is no raw set.
+    pub fn claim(&self, token: &ProvenVblankToken) -> bool {
+        let pos = self.head.load(Ordering::Relaxed);
+        let slot = match self.slot_at(pos) {
+            Some(s) => s,
+            None => return false,
+        };
+        if slot.seq.load(Ordering::Acquire) != pos {
+            self.ring_dropped.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        slot.ts_ns.store(token.ts_ns, Ordering::Relaxed);
+        slot.boundary.store(token.vsync_boundary, Ordering::Relaxed);
+        slot.proven_address.store(token.proven_address, Ordering::Relaxed);
+        slot.seq.store(pos.wrapping_add(1), Ordering::Release);
+        self.head.store(pos.wrapping_add(1), Ordering::Relaxed);
+        self.claimed.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    /// Consumer drain (single consumer): pop the FIFO head exactly
+    /// once, or `None` when empty. The slot frees for reuse at
+    /// `pos + CAP` (kernel ring_tail discipline).
+    pub fn drain_one(&self) -> Option<LatchedVblank> {
+        let pos = self.tail.load(Ordering::Relaxed);
+        let slot = self.slot_at(pos)?;
+        if slot.seq.load(Ordering::Acquire) != pos.wrapping_add(1) {
+            return None;
+        }
+        let snap = LatchedVblank {
+            generation: pos.wrapping_add(1),
+            ts_ns: slot.ts_ns.load(Ordering::Relaxed),
+            vsync_boundary: slot.boundary.load(Ordering::Relaxed),
+            proven_address: slot.proven_address.load(Ordering::Relaxed),
+        };
+        slot.seq.store(pos.wrapping_add(IRQ_RING_CAP as u64), Ordering::Release);
+        self.tail.store(pos.wrapping_add(1), Ordering::Relaxed);
+        self.drained.fetch_add(1, Ordering::Relaxed);
+        Some(snap)
+    }
+
+    /// Events currently staged in the ring.
+    pub fn len(&self) -> u64 {
+        self.head
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.tail.load(Ordering::Relaxed))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub fn pending(&self) -> bool {
-        self.seq.load(Ordering::Acquire) != self.drained_seq.load(Ordering::Relaxed)
-    }
-
-    /// Consistent payload snapshot without consuming (generation-
-    /// checked; `None` if a set raced the read).
-    pub fn peek(&self) -> Option<LatchedVblank> {
-        let g1 = self.seq.load(Ordering::Acquire);
-        let drained = self.drained_seq.load(Ordering::Relaxed);
-        if g1 == drained {
-            return None;
-        }
-        let ts = self.ts.load(Ordering::Relaxed);
-        let boundary = self.boundary.load(Ordering::Relaxed);
-        if self.seq.load(Ordering::Acquire) != g1 {
-            self.torn_retries.fetch_add(1, Ordering::Relaxed);
-            return None;
-        }
-        Some(LatchedVblank {
-            generation: g1,
-            ts_ns: ts,
-            vsync_boundary: boundary,
-        })
-    }
-
-    /// DPC entry (single consumer): consume the latest latch exactly
-    /// once. Bounded revalidation; `None` when empty or when the bound
-    /// is exhausted by racing sets (retry next DPC round — the newest
-    /// generation remains pending, never lost).
-    pub fn drain(&self) -> Option<LatchedVblank> {
-        let mut attempt = 0usize;
-        while attempt < MAX_DRAIN_ATTEMPTS {
-            attempt += 1;
-            let g1 = self.seq.load(Ordering::Acquire);
-            let drained = self.drained_seq.load(Ordering::Relaxed);
-            if g1 == drained {
-                return None;
-            }
-            let ts = self.ts.load(Ordering::Relaxed);
-            let boundary = self.boundary.load(Ordering::Relaxed);
-            if self.seq.load(Ordering::Acquire) != g1 {
-                self.torn_retries.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
-            self.drained_seq.store(g1, Ordering::Release);
-            self.drained_count.fetch_add(1, Ordering::Relaxed);
-            return Some(LatchedVblank {
-                generation: g1,
-                ts_ns: ts,
-                vsync_boundary: boundary,
-            });
-        }
-        None
+        !self.is_empty()
     }
 
     pub fn stats(&self) -> LatchStats {
         LatchStats {
-            sets: self.sets.load(Ordering::Relaxed),
-            drained: self.drained_count.load(Ordering::Relaxed),
-            dropped_overwritten: self.dropped.load(Ordering::Relaxed),
-            torn_retries: self.torn_retries.load(Ordering::Relaxed),
+            claimed: self.claimed.load(Ordering::Relaxed),
+            drained: self.drained.load(Ordering::Relaxed),
+            dropped_ring_full: self.ring_dropped.load(Ordering::Relaxed),
         }
     }
 }
@@ -484,20 +539,20 @@ impl ScanoutPresenter {
         Ok(batch)
     }
 
-    /// DPC drain: consume at most one ISR latch and run it through
-    /// `on_vblank`. `None` when the latch is empty (or its bounded
-    /// revalidation lost a race — retry next DPC round).
+    /// DPC drain: pop at most one proven latch and run it through
+    /// `on_vblank` as the single `HardwareVblank` type. The proven
+    /// address comes from the token stored in the latch by `claim`
+    /// (never caller-supplied, A4).
     pub fn drain_latch(
         &mut self,
         latch: &AtomicVblankLatch,
-        proven_address: u64,
     ) -> Result<Option<FlipChainBatch>, PresenterError> {
-        match latch.drain() {
+        match latch.drain_one() {
             Some(l) => {
                 let ev = HardwareVblank {
                     ts_ns: l.ts_ns,
                     vsync_boundary: l.vsync_boundary,
-                    proven_address,
+                    proven_address: l.proven_address,
                 };
                 Ok(Some(self.on_vblank(ev)?))
             }
