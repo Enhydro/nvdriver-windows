@@ -822,4 +822,18 @@ same-day fold of small kernel commits:
   every release/free succeeds). Enabling checklist: caller
   sources WPR/GFW/carve ranges from GSP boot results; a
   behavioral failure-at-every-step property test replaces
-  the static pins before enabling (E0152 today).
+  the static pins before enabling (E0152 today). Reserve
+  application/release moves to pure core functions
+  (`apply_reserve_set`/`release_reserve_set`, G5-5) with host
+  behavioral property tests (overlap/duplicate/out-of-range/
+  zero-size and failure-at-every-step rollback leaving the
+  planner byte-identical); kernel glue is pinned on normalized
+  source (apply before alloc, release on alloc/bind failure
+  and undo). Multi-slot semantics, precisely: caller ranges
+  are applied per registration and held in the slot; a second
+  slot re-supplying ranges already held live overlaps and
+  refuses fail-closed (globals are registered once; later
+  slots attest complete with an empty list). Ranges outside
+  FB, overlapping each other or INST_VRAM/VGA, duplicates and
+  zero sizes all refuse via core rollback — nothing trusted
+  blindly beyond the attestation contract itself.
