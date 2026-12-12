@@ -129,6 +129,31 @@ Parity claim rule: **a UI control, a public constant, and an unlocked policy sta
 - **[A]** Backend refresh and diagnostic collection/export run on a worker thread. Results return through a pointer-free window message; a 15-second UI timeout invalidates late results. Auto-refresh starts worker requests and does not query the backend on the UI thread. Windows GUI execution is not part of offline verification.
 - **[V]** Linux tests exercise page rendering, unavailable-value labels, profile schema validation, worker timeout/late-result rejection, and diagnostics view-model behavior. The Windows-only shell remains subject to Windows-target compilation; no GUI was launched against a display or adapter.
 
+## Page availability and first Windows run
+
+| GUI page | Available behavior | Explicitly unavailable / limit |
+|---|---|---|
+| System Info | **[A]** Queries the existing read-only NvAdmin adapter information and typed capability escapes when the Windows backend is available. | Query failures stay unavailable; values are not hardware-validated by host tests. |
+| Live Telemetry | **[A]** Displays fields returned by the existing NVML telemetry escape. | These are backend-reported readings, not Task Manager VidSch engine counters or VidMm process usage. |
+| GPU Status | **[V]** Shows adapter telemetry and clearly labeled shared-core policy/status diagnostics. | Offline models do not assert current adapter state. |
+| Display | **[D]/[A]** Shows CCD-enumerated displays and OS-enumerated resolution/refresh modes. Apply is guarded by `CDS_TEST`, explicit user action, and a 15-second Keep/Revert interval. | Only modes enumerated by Windows are selectable. This does not prove the nvdriver adapter is driving the active panel. |
+| Scanout Status | **[A]** Reports CCD paths and any returned KMD klog/readback fields. | Missing link, head, vblank, flip, or scanout evidence remains UNKNOWN; a configured path is not proof of displayed pixels. |
+| Manage 3D Settings | **[V]** Edits validated global/per-app values in the local versioned profile file. | All settings are NOT AVAILABLE IN DRIVER BUILD for live application; none are APPLIED, and no registry values are written. |
+| Video & Unlocked Features | **[A]** Shows supported read-only capability queries and reports raw values conservatively. | No encode/decode workload, unlock mutation, or feature enable action is exposed. |
+| Tuning | **[A]** Explains that live tuning writes are disabled. | Fan, power, and clock writes are fail-closed. |
+| Task Manager (WDDM) | **[V]** Shows segment/node/performance models, separated from backend telemetry. | Real VidMm usage, process attribution, per-engine utilization, and unsupported perfdata remain N/A/UNKNOWN. |
+| About & Diagnostics | **[A]** Shows available driver identity, bounded klog excerpt, and a diagnostics export action. | Unqueried device state and Windows Event Viewer/AppHang data remain UNKNOWN/not included. |
+
+First-run manual checklist for a Windows machine (not executed by host tests):
+
+1. Launch `nvdriver-cpl gui` without `--mock`; confirm the window opens when the NVIDIA adapter is absent or disabled and labels unavailable data instead of failing.
+2. Use Tab, arrow keys, Enter, and the sidebar to reach every page; check text scaling at the active display DPI and ensure refresh/export does not freeze the window.
+3. On Display, compare each listed mode and refresh rate with Windows Settings for the selected display. Select only an enumerated entry; verify a rejected `CDS_TEST` request leaves the current mode unchanged.
+4. If intentionally testing a mode change, ensure the current mode is recoverable, press Apply, and verify that Keep retains the tested mode while timeout, Revert, or closing the app restores the captured mode. This is a manual Windows display action; it is not part of automated validation.
+5. On Manage 3D Settings, edit and save one local test profile, reload it, and verify the page continues to say NOT AVAILABLE IN DRIVER BUILD rather than APPLIED. Confirm the app did not create vendor registry settings.
+6. Compare Task Manager fields with Windows Task Manager: only separately labeled backend telemetry may contain readings; WDDM utilization, VidMm usage, and process attribution must remain N/A until sourced.
+7. Export diagnostics and inspect the JSON for source labels, bounded klog excerpt, and null/UNKNOWN values wherever the backend has no data.
+
 ```text
 nvdriver-cpl [--mock] [--profile-file PATH] info
 nvdriver-cpl [--mock] [--profile-file PATH] telemetry [ADAPTER_ID]
