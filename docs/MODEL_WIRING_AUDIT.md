@@ -59,7 +59,7 @@ Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | PARTIAL | 19 | 26% | 28 |
 | `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
 | `present_blit_model` | `gpu::present_blit_model` | UNWIRED | 34 | 0% | 0 |
-| `present_model` | `gpu::display::present_model` | PARTIAL | 67 | 12% | 24 |
+| `present_model` | `gpu::display::present_model` | PARTIAL | 70 | 11% | 24 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
@@ -728,7 +728,7 @@ Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
 ## `present_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/present_model.rs` (`gpu::display::present_model`)
-- Public surface: 67 symbols; referenced: 8 (12%)
+- Public surface: 70 symbols; referenced: 8 (11%)
 - Referenced symbols: `FlipFlagsVerdict`, `InterruptKind`, `PresentError`, `PresentFormat`, `Presenter`, `commit_ready`, `flip_flags_verdict`, `query_hw_caps`
 - KMD sites (29):
 

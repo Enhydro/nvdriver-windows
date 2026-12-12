@@ -14,7 +14,7 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=143 checked=738 broken=0 |
+| Docs Links | PASS | files=143 checked=739 broken=0 |
 | Klog Tags | PASS | unique=342 sites=443 violations=0 |
 | Generated Docs Freshness | PASS | checked=20 stale=0 |
 | Model-to-KMD Wiring | PASS | models=57 wired=2 partial=23 unwired=32 |
@@ -70,7 +70,7 @@ Status: **PASS** `[V]` — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** `[V]` — files=143 checked=738 broken=0
+Status: **PASS** `[V]` — files=143 checked=739 broken=0
 
 ## Klog Tags
 
@@ -107,7 +107,7 @@ Status: **PASS** `[V]` — models=57 wired=2 partial=23 unwired=32
 - mst_topology_model: PARTIAL coverage=6% call_sites=3
 - nvml_policy_model: PARTIAL coverage=3% call_sites=3
 - power_lifecycle_model: PARTIAL coverage=26% call_sites=28
-- present_model: PARTIAL coverage=12% call_sites=24
+- present_model: PARTIAL coverage=11% call_sites=24
 - stop_budget_model: PARTIAL coverage=37% call_sites=32
 - submit_model: PARTIAL coverage=2% call_sites=7
 - telemetry: PARTIAL coverage=6% call_sites=3
