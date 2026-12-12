@@ -752,6 +752,29 @@ fn stageb_c1_arm_seat_pinned() {
         success_at < consult_at && consult_at < affected_at && affected_at < awake_at && awake_at < arm_at,
         "variant arm order must be SUCCESS ({success_at}) -> consult ({consult_at}) -> affected ({affected_at}) -> readback ({awake_at}) -> arm ({arm_at})"
     );
+    // Dominance (G5-7 (6)): the arm block must sit inside the Allow
+    // comparison branch — replacing the condition with `true` while
+    // keeping the consult call as a statement must fail here.
+    let allow_at = body
+        .find("== nv_win_core::hw_gate::GateDecision::Allow")
+        .expect("arm must ride the Allow comparison, not a bare call");
+    assert!(
+        consult_at < allow_at && allow_at < arm_at,
+        "Allow comparison ({allow_at}) must gate arm ({arm_at})"
+    );
+    assert!(
+        body.contains("affected_vid_pn_source_id == u32::MAX"),
+        "ID_ALL must arm like source 0 (F-a)"
+    );
+    assert!(
+        body.contains("set_head_running(&mut ctx.vblank_chain, 0, true)")
+            && body.contains("set_head_running(&mut ctx.vblank_chain, 0, false)"),
+        "both running arms must exist (B3)"
+    );
+    assert!(
+        body.contains("note_arm_failure(&ctx.vblank_chain)"),
+        "arm failures must be counted (F-d)"
+    );
     assert!(
         !body.contains("note_flip("),
         "C1 arm seat must not submit flips (that is C2/S3)"
@@ -779,9 +802,21 @@ fn stageb_c2_submit_seat_pinned() {
     let consult_at = body
         .find("consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)")
         .expect("submit seat must consult gate 6b");
+    let allow_at = body
+        .find("== nv_win_core::hw_gate::GateDecision::Allow")
+        .expect("submit must ride the Allow comparison (dominance pin)");
     let armed_at = body
         .find("head_armed(&ctx.vblank_chain, 0)")
         .expect("submit-or-fail must predicate on armed head (B5)");
+    let running_at = body
+        .find("head_running(&ctx.vblank_chain, 0)")
+        .expect("predicate must include running head (F-b)");
+    let completion_at = body
+        .find("completion_ready(&ctx.vblank_chain)")
+        .expect("predicate must include completion-ready (F-b)");
+    let regready_at = body
+        .find("registration_ready(&ctx.vblank_chain)")
+        .expect("predicate must include registration-ready (F-b)");
     let lookup_at = body
         .find("registered_buffer_at(")
         .expect("submit seat must do exact registration lookup");
@@ -789,11 +824,19 @@ fn stageb_c2_submit_seat_pinned() {
         .find("note_flip(")
         .expect("submit seat must call note_flip");
     assert!(
-        latch_at < consult_at
-            && consult_at < armed_at
-            && armed_at < lookup_at
-            && lookup_at < flip_at,
-        "submit order must be latch ({latch_at}) -> consult ({consult_at}) -> armed ({armed_at}) -> lookup ({lookup_at}) -> note_flip ({flip_at})"
+        consult_at < allow_at
+            && allow_at < armed_at
+            && armed_at < running_at
+            && running_at < completion_at
+            && completion_at < regready_at
+            && regready_at < lookup_at
+            && lookup_at < flip_at
+            && flip_at < latch_at,
+        "submit order must be consult ({consult_at}) -> Allow ({allow_at}) -> armed ({armed_at}) -> running ({running_at}) -> completion ({completion_at}) -> regready ({regready_at}) -> lookup ({lookup_at}) -> note_flip ({flip_at}) -> latch ({latch_at})"
+    );
+    assert!(
+        body.contains("ret.raw()") && !body.contains("st.raw()"),
+        "handler must return the submit-seat status (ret), not st (F-b)"
     );
     assert!(
         body.contains("NtStatus::INSUFFICIENT_RESOURCES")
@@ -818,9 +861,16 @@ fn stageb_c2_submit_seat_pinned() {
         "head_armed seat missing (B5 predicate)"
     );
     assert!(
-        VBLANK_RS.contains("FlipChainError::BatchFull"),
-        "note_flip must distinguish queue-full (B5 mapping)"
+        VBLANK_RS.contains("FlipChainError::BufferInUse"),
+        "note_flip must map busy/queue-full to code 4 (B5; BatchFull is unreachable in submit)"
     );
+    for seat in [
+        "pub fn head_running(",
+        "pub fn completion_ready(",
+        "pub fn registration_ready(",
+    ] {
+        assert!(VBLANK_RS.contains(seat), "{seat} predicate seat missing");
+    }
     for seat in ["pub fn register_buffer(", "pub fn note_buffer_resident("] {
         let s = VBLANK_RS.find(seat).expect("registration seat missing");
         let r = &VBLANK_RS[s..];

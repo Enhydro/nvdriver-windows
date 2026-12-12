@@ -2970,33 +2970,36 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             arg.primary_segment,
             arg.primary_address,
         );
-        // Hardware-vblank latch seat (G6, pure consult under the same lock;
-        // programs nothing — the proven drain compares against this).
-        let _ = crate::vblank_chain::note_source_address(
-            &mut ctx.vblank_chain,
-            arg.vid_pn_source_id,
-            arg.primary_segment,
-            arg.primary_address,
-        );
         // G6 submit seat (C2, pure queue; ACTIVATION_FAILURE_AUDIT
-        // B5/B6/B7): consult 6b, then submit only on an exact
-        // registered-buffer hit (registration lands with C3; format
-        // pinned B8G8R8A8 by the C3 contract until desc decode lands).
-        // B5: once head 0 is armed the seat is submit-or-fail — a
-        // lookup miss or model reject returns INVALID_PARAMETER and a
-        // full token queue INSUFFICIENT_RESOURCES, never
-        // SUCCESS-without-submit (that hangs DWM on a token never
-        // issued). Unarmed (pre-C3 / pre-opt-in) keeps the latch-only
-        // no-op. B6: work is O(1)-bounded (lookup scans at most
-        // num_buffers slots; queue insert), no allocation.
-        // B7 limitation: single-context submit drops the broadcast
-        // Context[65] association until executor wiring.
+        // B5/B6/B7 + G5-7 F-b/F-c): consult 6b, then submit only when
+        // the executor is fully ready (armed + running +
+        // completion-ready snapshot + C3 registration). Predicate
+        // incomplete -> latch-only no-op: that is the known
+        // pre-executor interim (SUCCESS-without-submit), deliberately
+        // NOT an error return in the default deny-by-default state;
+        // refusal activates only inside the ready predicate, where
+        // completion is possible and docs allow per-call NTSTATUS.
+        // Inside the predicate: exact registered-buffer hit required
+        // (format pinned B8G8R8A8 by the C3 contract until desc
+        // decode); lookup miss/model reject -> INVALID_PARAMETER,
+        // busy/queue-full (code 4) -> INSUFFICIENT_RESOURCES.
+        // B6: O(1)-bounded (lookup <= num_buffers scan, queue
+        // insert), no allocation. B7: single-context submit drops
+        // broadcast Context[65] association (recorded limitation).
+        // F-c: this seat runs BEFORE the vblank latch below; on
+        // submit failure the latch is not advanced (ret carries the
+        // error). flip_primary above already advanced presenter
+        // metadata — accepted: metadata-only, error return informs
+        // dxgkrnl, next address-set overwrites.
         // IRQL: PASSIVE..DISPATCH under state_lock (same block as latch).
         if ctx
             .present_gate
             .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
             == nv_win_core::hw_gate::GateDecision::Allow
             && crate::vblank_chain::head_armed(&ctx.vblank_chain, 0)
+            && crate::vblank_chain::head_running(&ctx.vblank_chain, 0)
+            && crate::vblank_chain::completion_ready(&ctx.vblank_chain)
+            && crate::vblank_chain::registration_ready(&ctx.vblank_chain)
         {
             match crate::vblank_chain::registered_buffer_at(&ctx.vblank_chain, arg.primary_address)
             {
@@ -3017,6 +3020,18 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
                 }
                 None => ret = NtStatus::INVALID_PARAMETER,
             }
+        }
+        // Hardware-vblank latch seat (G6, pure consult under the same
+        // lock; programs nothing — the proven drain compares against
+        // this). F-c: skipped when the submit seat failed above, so a
+        // failed submit never advances the tracked address.
+        if ret.is_success() {
+            let _ = crate::vblank_chain::note_source_address(
+                &mut ctx.vblank_chain,
+                arg.vid_pn_source_id,
+                arg.primary_segment,
+                arg.primary_address,
+            );
         }
         let key = u64::from(arg.vid_pn_source_id)
             | ((arg.primary_segment as u64) << 16)
@@ -3270,7 +3285,11 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
     // allow per-call NTSTATUS. B3 retained: readback precedes arm;
     // powered-off head excluded (no vsync enable). Programs no EVO
     // state; notifier snapshot waits on the OQ-W1 pin
-    // (docs/OQ_W1_NOTIFIER_SNAPSHOT.md).
+    // (docs/OQ_W1_NOTIFIER_SNAPSHOT.md). F-a: D3DDDI_ID_ALL
+    // (u32::MAX) is the entire VidPN = source 0 on this
+    // single-source miniport, so it arms like affected==0
+    // (skipping it would be SUCCESS-no-arm = R1 hang). F-d:
+    // nonzero arm/running codes are counted (note_arm_failure).
     // IRQL: PASSIVE_LEVEL (CommitVidPn); consult under state_lock.
     if st == NtStatus::SUCCESS.raw() && !miniport_device_context.is_null() && !args.is_null() {
         // SAFETY: args is the dxgkrnl-owned DXGKARG_COMMITVIDPN block, null-checked above; layout pinned in nv_win_abi::wddm_args
@@ -3285,7 +3304,8 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
             .present_gate
             .consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)
             == nv_win_core::hw_gate::GateDecision::Allow
-            && parsed.affected_vid_pn_source_id == 0
+            && (parsed.affected_vid_pn_source_id == 0
+                || parsed.affected_vid_pn_source_id == u32::MAX)
         {
             let awake = nv_win_core::gpu::irq_demux_model::pdisp_head_state_offset(0)
                 .map(|off| {
@@ -3293,10 +3313,14 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
                 })
                 .unwrap_or(false);
             if awake {
-                let _ = crate::vblank_chain::arm_head(&mut ctx.vblank_chain, 0);
-                let _ = crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, true);
-            } else {
-                let _ = crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, false);
+                let arm_code = crate::vblank_chain::arm_head(&mut ctx.vblank_chain, 0);
+                let run_code =
+                    crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, true);
+                if arm_code != 0 || run_code != 0 {
+                    crate::vblank_chain::note_arm_failure(&ctx.vblank_chain);
+                }
+            } else if crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, false) != 0 {
+                crate::vblank_chain::note_arm_failure(&ctx.vblank_chain);
             }
         }
     }
