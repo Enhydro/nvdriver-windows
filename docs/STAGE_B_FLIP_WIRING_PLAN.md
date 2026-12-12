@@ -383,7 +383,18 @@ Resolved from the current tree (2026-12-11):
   skeleton. Remaining S2 obligation: the executor must call
   `sample_notifier_snapshot` after every bind before
   `note_registration_ready(true)` — ordering pin lands with the
-  skeleton's first real steps.
+  skeleton's first real steps. Evidence label for the F4b commit
+  is `[A]` + pins (not behavioral `[V]`) until the core state-test
+  seam exists. Two recorded residuals: (a) a same-PA rebind is
+  invisible to the setter — the executor obligation above is the
+  mitigation; (b) a bounded concurrent-ISR window: a DIRQL reader
+  holding the previously published valid snapshot can admit ONE
+  old retrace before the seqlock write lands (no false flip
+  completion — DPC replay sheds/diverges against the invalid
+  words; at worst a spurious CRTC_VSYNC notify). A binding
+  generation/epoch checked in `isr_admit` (or quiesce/drain) is a
+  **required follow-up before C3/C4 are enabled on any live
+  image**, tracked in the S2 pin list; not implemented now.
 
 ### 10.2 S2 skeleton design (Step 2, awaiting C3 core + ping)
 
