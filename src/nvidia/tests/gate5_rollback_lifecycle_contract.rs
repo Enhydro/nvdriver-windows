@@ -60,7 +60,10 @@ fn accepted_head_proof_shed_then_tdr_closes_failed_honest_after_quiesce() {
     assert_eq!(shed.error, None);
     assert_eq!(model.last_shed(), Some(ChainError::AddressMismatch));
     assert_eq!(model.flip_outcome(1), Some(FlipOutcome::Completable));
-    assert_eq!(model.chain().last_flip_proof_count(), Some(1));
+    // R2 shed-retry (landed a8e962d): a shed retrace does NOT consume
+    // the pending flip's proof baseline, so the count stays None until
+    // a successful latch (pre-followup semantics asserted Some(1)).
+    assert_eq!(model.chain().last_flip_proof_count(), None);
 
     let mask = prefix_mask(ForwardStep::COUNT);
     let plan = plan_for_event(
@@ -100,7 +103,8 @@ fn accepted_head_proof_shed_then_tdr_closes_failed_honest_after_quiesce() {
         model.wait_verdict(),
         WaitVerdict::AbandonedOnReset { failed: 1 }
     );
-    assert_eq!(model.chain().last_flip_proof_count(), Some(1));
+    // R2 shed-retry: baseline was never consumed by the shed (see above).
+    assert_eq!(model.chain().last_flip_proof_count(), None);
     model.arm_head(0);
     assert_eq!(model.chain().last_flip_proof_count(), None);
     assert_eq!(model.flip_outcome(1), Some(FlipOutcome::FailedHonest));
