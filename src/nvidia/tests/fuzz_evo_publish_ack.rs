@@ -1,7 +1,9 @@
-//! Seeded differential fuzz for the publisher ack sequencer:
-//! random op streams must never ack before re-arm + published pair +
-//! bounded caught-up sampling + both FINISHED records, and a legal
-//! ack lands exactly once. Fixed-seed xorshift, no external crates.
+//! Seeded robustness fuzz for the publisher ack sequencer: random op
+//! streams exercise exactly-once ack semantics, sequencer<->chain
+//! state agreement, and no-panic/no-stuck invariants. Ack LEGALITY
+//! (phase ordering) is pinned by gate5_publish_ack_contract, NOT by
+//! this fuzz — its oracle mirrors sequencer outcomes by design.
+//! Fixed-seed xorshift, no external crates.
 
 use nv_win_core::gpu::display::evo_notifier::NOTIFIER_DWORDS;
 use nv_win_core::gpu::display::evo_publish_ack::{
@@ -70,7 +72,7 @@ fn staged_chain() -> (FlipChain, u64) {
 }
 
 #[test]
-fn ack_only_after_full_sequence_under_random_ops() {
+fn ack_robustness_exactly_once_under_random_ops() {
     for seed in [1u64, 7, 0x5eed, 0xabcd_1234, 99_991] {
         let mut rng = Lcg(seed ^ 0x9E37_79B9_7F4A_7C15);
         let (mut chain, token) = staged_chain();
@@ -110,9 +112,9 @@ fn ack_only_after_full_sequence_under_random_ops() {
                     }
                 }
             }
-            // Ack legality is proven by the sequencer itself: an Ok ack
-            // may only happen once, and never while still Unprogrammed
-            // afterwards.
+            // Robustness/agreement only (legality is pinned by
+            // gate5_publish_ack_contract): an Ok ack may happen at
+            // most once and must leave the token Accepted.
             if acked {
                 assert_eq!(
                     chain.program_state(token),
