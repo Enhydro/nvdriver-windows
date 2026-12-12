@@ -1,13 +1,6 @@
 {
   "gaps": [
     {
-      "detail": "handler returns SUCCESS with no substantive calls",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_display_detect_control",
-      "kind": "stub_success_no_signal",
-      "via": "dxgk_ddi_display_detect_control"
-    },
-    {
       "detail": "while loop in enum_vidpn_cofunc_modality",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_enum_vid_pn_cofunc_modality",

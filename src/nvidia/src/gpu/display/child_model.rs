@@ -34,6 +34,34 @@ pub enum HpdAwareness {
     Interruptible,
 }
 
+/// `DXGK_DISPLAYDETECTCONTROLTYPE` values in the
+/// `DXGKARG_DISPLAYDETECTCONTROL` bitfield word (Type at bits
+/// 24..28) [D].
+pub const DISPLAYDETECTCONTROL_POLLONE: u32 = 1;
+pub const DISPLAYDETECTCONTROL_POLLALL: u32 = 2;
+
+/// Verdict for `DxgkDdiDisplayDetectControl` [D]: requesting a
+/// poll while HPD detection is not enabled is an OS error the
+/// driver may fail with `STATUS_INVALID_PARAMETER`. An
+/// AlwaysConnected child has no HPD polling to submit, so poll
+/// types refuse under that awareness; enable/disable/uninitialized
+/// keep the accept path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayDetectVerdict {
+    Accept,
+    InvalidParameter,
+}
+
+pub const fn display_detect_verdict(word: u32, awareness: HpdAwareness) -> DisplayDetectVerdict {
+    let ty = (word >> 24) & 0xf;
+    let poll = ty == DISPLAYDETECTCONTROL_POLLONE || ty == DISPLAYDETECTCONTROL_POLLALL;
+    if poll && matches!(awareness, HpdAwareness::AlwaysConnected) {
+        DisplayDetectVerdict::InvalidParameter
+    } else {
+        DisplayDetectVerdict::Accept
+    }
+}
+
 /// Connection answer with the unknown-yet state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectAnswer {

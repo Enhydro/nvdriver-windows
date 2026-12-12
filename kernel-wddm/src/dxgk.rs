@@ -7804,10 +7804,42 @@ unsafe extern "system" fn dxgk_ddi_set_target_adjusted_colorimetry(
     NtStatus::SUCCESS.raw()
 }
 
+/// `DxgkDdiDisplayDetectControl`. IRQL: PASSIVE_LEVEL [D].
+/// Poll requests refuse with INVALID_PARAMETER while the child
+/// awareness is AlwaysConnected (HPD polling not enabled) per
+/// the documented contract [D]; other actions keep the previous
+/// SUCCESS path (no detection programming exists pre-gate-5).
 unsafe extern "system" fn dxgk_ddi_display_detect_control(
     _adapter: Pvoid,
-    _args: Pvoid,
+    args: Pvoid,
 ) -> NtStatusRaw {
+    if args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // SAFETY: args non-null; DXGKARG_DISPLAYDETECTCONTROL is one
+    // documented bitfield word at +0 [D]; unaligned read is safe.
+    let word = unsafe { core::ptr::read_unaligned(args.cast::<u32>()) };
+    let awareness =
+        if nv_win_core::gpu::display::vidpn_model::child_policy_always_connected() {
+            nv_win_core::gpu::display::child_model::HpdAwareness::AlwaysConnected
+        } else {
+            nv_win_core::gpu::display::child_model::HpdAwareness::Interruptible
+        };
+    if nv_win_core::gpu::display::child_model::display_detect_verdict(word, awareness)
+        == nv_win_core::gpu::display::child_model::DisplayDetectVerdict::InvalidParameter
+    {
+        static DETCTL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        record_if_changed(
+            &DETCTL_LAST,
+            b"KdDetCtl",
+            u64::from(word),
+            u64::from(word & 0x00ff_ffff),
+            u64::from((word >> 24) & 0xf),
+            0,
+            0,
+        );
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
     NtStatus::SUCCESS.raw()
 }
 

@@ -290,3 +290,34 @@ fn determinism_byte_identical() {
     assert_eq!(n1, n2);
     assert_eq!(&e1[..n1], &e2[..n2]);
 }
+
+#[test]
+fn display_detect_verdict_polls_refused_when_always_connected() {
+    // [V] word layout [D]: TargetId bits 0..24, Type bits 24..28.
+    let poll_one = (DISPLAYDETECTCONTROL_POLLONE << 24) | 0x100;
+    let poll_all = DISPLAYDETECTCONTROL_POLLALL << 24;
+    let enable_hpd = 3u32 << 24;
+    let disable_hpd = 4u32 << 24;
+    assert_eq!(
+        display_detect_verdict(poll_one, HpdAwareness::AlwaysConnected),
+        DisplayDetectVerdict::InvalidParameter
+    );
+    assert_eq!(
+        display_detect_verdict(poll_all, HpdAwareness::AlwaysConnected),
+        DisplayDetectVerdict::InvalidParameter
+    );
+    assert_eq!(
+        display_detect_verdict(poll_one, HpdAwareness::Interruptible),
+        DisplayDetectVerdict::Accept
+    );
+    assert_eq!(
+        display_detect_verdict(poll_all, HpdAwareness::Interruptible),
+        DisplayDetectVerdict::Accept
+    );
+    for w in [0u32, enable_hpd, disable_hpd] {
+        assert_eq!(
+            display_detect_verdict(w, HpdAwareness::AlwaysConnected),
+            DisplayDetectVerdict::Accept
+        );
+    }
+}
