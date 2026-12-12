@@ -159,8 +159,12 @@ bookkeeping after:
    `NV0002_CTRL_CMD_BIND_CONTEXTDMA` (`0x20102`, ctrl0002.h:147;
    params `{hChannel}`, 4 B). Unbind exists (`0x20103`) but
    open nvkms never sends it — teardown is bare ctxdma free.
-4. **Chain register (non-mutating)** — `register_buffer(state,
-   idx, ScanoutBacking)` (existing kernel API, codes 0/1/2).
+4. **Chain register (non-mutating)** — core plans the backing via
+   `plan_registration_backing(alloc, phys_base, backing_va)`
+   (G5-5), then `register_buffer(state, idx, backing)` seat
+   (existing kernel API, codes 0/1/2; core rejects behind 2:
+   BadBuffer, BufferNotRegistered, BufferInUse, NullAddress,
+   AddressMismatch, BadPitch, layout rejects).
 5. **`note_buffer_resident(state, idx, true)` only after**
    map+ctxdma are live (existing API, codes 0/1/2; both now
    `publish()` so the ISR proof snapshot refreshes at steps 4/5).
@@ -178,18 +182,30 @@ decode lands; submit seat matches by exact `gpu_va` via
 format to `note_flip`. Steps 1–3 stay approval-gated and
 unexecuted until the user-approved stage description exists.
 
-Snapshot interplay (S1b vs S2): S1b snapshot is taken at every
-successful CommitVidPn (arm seat); registration (steps 4–5)
-publishes again so the ISR proof source includes the new buffer
-set. Before any registration the chain proof is fail-closed
-(`!notifier_valid` sheds; no flip queued means
+Snapshot interplay (S1b vs S2): the S1a arm seat (C1) arms and
+records running state at every successful CommitVidPn, but the
+S1b notifier snapshot is **not seated yet** — it waits on the
+OQ-W1 offset pin (docs note in progress; do not implement S1b
+until pinned). Registration (steps 4–5) publishes so the ISR
+proof snapshot refreshes with the new buffer set. S1 arm/snapshot
+may precede or follow registration; submits complete only with
+both live. Before any valid snapshot the chain proof is
+fail-closed (`!notifier_valid` sheds; no flip queued means
 `proof_address` falls back to tracked only with an empty queue).
+`note_source_address` stays bookkeeping-only (proof = flip-chain
+head, A2). Mode flush (S6) supersedes deterministically (A7);
+registration survives flush/confirm.
 
-Teardown (reverse, after drain/flush settles tokens):
-`note_buffer_resident(false)` → unregister (core API, G5-5) →
-ctxdma free → GMMU unmap → unpin/free. Error codes stay 0/1/2
-on chain seats (no new codes without agreement). Klog: no new
-tags initially — reuse existing flip/vblank records + counters
+Teardown/rollback (reverse, every path; drains first — Stop/TDR/
+flush seats settle tokens exactly once, stop terminal):
+`note_buffer_resident(false)` → unregister (core refuses
+BufferInUse in-flight/on-screen) → ctxdma free → GMMU unmap →
+unpin/free. Failed-start: same reverse for completed steps
+(gate-5 rollback 7/9 after channel teardown 5; session never
+frees). Surprise removal: bookkeeping-only unregister; physical
+frees deferred to RemoveDevice. Error codes stay 0/1/2 on chain
+seats (no new codes without agreement). Klog: no new tags
+initially — reuse existing flip/vblank records + counters
 (HwVblank/FlipTokI/FlipTokR/DpcRuns already emitted by
 `vblank_chain`); a `KdRegBuf`-style record only if the C3
 executor seat needs registration evidence the counters cannot
