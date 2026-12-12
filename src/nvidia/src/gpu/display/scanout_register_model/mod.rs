@@ -278,20 +278,21 @@ impl S2SlotSteps {
     /// Snapshot of the full unwind sequence for `self` (test and
     /// pin use; does not mutate).
     pub fn unwind_order(&self) -> [Option<UnwindAction>; 3] {
-        let mut out = [None; 3];
-        let mut i = 0;
-        if let Some(handle) = self.ctxdma {
-            out[i] = Some(UnwindAction::FreeCtxdma(handle));
-            i += 1;
+        // Index-free construction (panic-site audit): the three
+        // optional actions compact in exact reverse order.
+        let free = self.ctxdma.map(UnwindAction::FreeCtxdma);
+        let unmap = self.map.map(UnwindAction::UnmapGmmu);
+        let undo = if self.step1_live {
+            Some(UnwindAction::UndoStep1)
+        } else {
+            None
+        };
+        match (free, unmap, undo) {
+            (Some(f), Some(u), o) => [Some(f), Some(u), o],
+            (Some(f), None, o) => [Some(f), o, None],
+            (None, Some(u), o) => [Some(u), o, None],
+            (None, None, o) => [o, None, None],
         }
-        if let Some(plan) = self.map {
-            out[i] = Some(UnwindAction::UnmapGmmu(plan));
-            i += 1;
-        }
-        if self.step1_live {
-            out[i] = Some(UnwindAction::UndoStep1);
-        }
-        out
     }
 }
 
@@ -485,7 +486,7 @@ pub fn step2_gmmu_map(
                     )
                     .map_err(RegisterError::GmmuV2)?
             };
-            let pairs = writes[..n].iter().map(|w| (w.offset, w.value));
+            let pairs = writes.iter().take(n).map(|w| (w.offset, w.value));
             apply_writes(arena, arena_pa, false, pairs)?;
         }
         (ScanoutArch::Blackwell, WriteScratch::V3(writes)) => {
@@ -502,7 +503,7 @@ pub fn step2_gmmu_map(
                     )
                     .map_err(RegisterError::GmmuV3)?
             };
-            let pairs = writes[..n].iter().map(|w| (w.offset, w.value));
+            let pairs = writes.iter().take(n).map(|w| (w.offset, w.value));
             apply_writes(arena, arena_pa, true, pairs)?;
         }
         _ => return Err(RegisterError::ArchMismatch),
