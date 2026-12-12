@@ -9,6 +9,7 @@ clears exist on stop/TDR/restart paths, and opt-in stays unwired.
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -29,15 +30,45 @@ class FlipProgramSeatTests(unittest.TestCase):
         self.present_gate = _read("kernel-wddm/src/dxgk/kmdod/present_gate.rs")
 
     def test_consult_dominates_seat_body(self) -> None:
+        # Tightened dominance (F-A13): line comments are stripped
+        # first (comment-smuggled consults cannot satisfy the pin),
+        # then every statement before the consult must be an
+        # allowlisted pure binding: a `let` whose RHS contains no
+        # call at all (no `(`). Any other executable statement --
+        # expression call, assignment, return -- before the consult
+        # fails, naming the offending statement. Known limits of
+        # the textual class (recorded honestly): stripping is
+        # line-comment naive (a `//` inside a string literal in the
+        # pre-consult region would truncate it -- the seat body has
+        # none there today); allowlisted lets may still read fields
+        # (reads are side-effect free in this model); a mutating
+        # call hidden inside an allowlisted-looking macro invocation
+        # still contains `(` and is rejected. Behavioral proof
+        # remains the Windows-gate kernel tests, not this pin.
         body = self.module
         entry = body.index("pub fn on_program_flip")
-        fn_body = body[entry:]
-        consult = fn_body.index("consult_gate6(Gate6Stage::FlipChain)")
-        not_wired = fn_body.index("SEAT_NOT_WIRED")
+        raw_body = body[entry:]
+        close = raw_body.index("\n}\n")
+        fn_body = raw_body[:close]
+        normalized = "\n".join(
+            line.split("//", 1)[0] for line in fn_body.splitlines()
+        )
+        consult = normalized.index("consult_gate6(Gate6Stage::FlipChain)")
+        not_wired = normalized.index("SEAT_NOT_WIRED")
         self.assertLess(consult, not_wired)
-        # Consult is the first executable statement of the entry fn.
-        first_call = fn_body.index("consult_gate6")
-        self.assertNotIn("return", fn_body[:first_call].split("-> u64 {", 1)[1])
+        open_end = normalized.index("-> u64 {") + len("-> u64 {")
+        pre = normalized[open_end:consult]
+        # Drop the consult statement's own `if gate.` prefix; what
+        # remains must be allowlisted pure bindings only.
+        pre = re.sub(r"if\s+gate\s*\.\s*$", "", pre.rstrip())
+        for stmt in pre.split(";"):
+            stmt = stmt.strip()
+            if not stmt:
+                continue
+            self.assertTrue(
+                re.match(r"let\s+", stmt) and "(" not in stmt.split("=", 1)[-1],
+                f"non-allowlisted statement before consult_gate6: {stmt!r}",
+            )
 
     def test_module_has_no_write_capable_calls(self) -> None:
         for needle in (
