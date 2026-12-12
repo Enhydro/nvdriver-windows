@@ -40,7 +40,7 @@ _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
-from audit_commit_refs import extract_refs, resolve_sha  # noqa: E402
+from audit_commit_refs import extract_refs, resolve_sha, resolve_shas_batch  # noqa: E402
 from audit_handoff_structure import DATE_RE, ENTRY_SHA_RE  # noqa: E402
 
 REPO_ROOT = _TOOLS_DIR.parent
@@ -169,8 +169,10 @@ def unresolved_refs(root: Path, text: str) -> List[Dict[str, object]]:
     """Unresolved commit references in ``text`` with suggestion metadata."""
     commits = commit_list(root)
     cache: Dict[str, bool] = {}
+    refs = extract_refs(text, HANDOFF_NAME)
+    cache.update(resolve_shas_batch(root, {str(r["sha"]) for r in refs}))
     unresolved: List[Dict[str, object]] = []
-    for ref in extract_refs(text, HANDOFF_NAME):
+    for ref in refs:
         sha = str(ref["sha"])
         if sha not in cache:
             cache[sha] = resolve_sha(root, sha)

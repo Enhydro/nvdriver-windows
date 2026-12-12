@@ -46,7 +46,7 @@ _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
-from audit_commit_refs import _strip_fences, extract_refs, resolve_sha  # noqa: E402
+from audit_commit_refs import _strip_fences, extract_refs, resolve_sha, resolve_shas_batch  # noqa: E402
 from audit_evidence_tags import STRONG_WORD_RE, UNVERIFIED_RE  # noqa: E402
 
 REPO_ROOT = _TOOLS_DIR.parent
@@ -173,6 +173,8 @@ def audit_handoff_structure(
         return cache[sha]
 
     refs = extract_refs(text, "HANDOFF.md")
+    if resolver is None:
+        cache.update(resolve_shas_batch(repo, {str(r["sha"]) for r in refs}))
     unresolved_refs = [
         {"line": ref["line"], "sha": ref["sha"]}
         for ref in refs

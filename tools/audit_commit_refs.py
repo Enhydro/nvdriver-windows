@@ -130,6 +130,39 @@ def resolve_sha(root: Path, sha: str) -> bool:
     return proc.returncode == 0
 
 
+def resolve_shas_batch(root: Path, shas) -> Dict[str, bool]:
+    """Resolve many SHAs via one `git cat-file --batch-check` process.
+
+    Order-preserving: line i answers input i. Any spawn failure or
+    line-count mismatch falls back to per-SHA `resolve_sha`, so the
+    result is identical to resolving one by one (fail-open to the
+    slow path, never to a wrong answer).
+    """
+    uniq = list(dict.fromkeys(str(s) for s in shas))
+    if not uniq:
+        return {}
+    try:
+        proc = subprocess.run(
+            ["git", "--no-optional-locks", "cat-file", "--batch-check"],
+            cwd=str(root),
+            input="".join(f"{sha}^{{commit}}\n" for sha in uniq),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {sha: resolve_sha(root, sha) for sha in uniq}
+    lines = proc.stdout.splitlines()
+    if len(lines) != len(uniq):
+        return {sha: resolve_sha(root, sha) for sha in uniq}
+    resolved: Dict[str, bool] = {}
+    for sha, line in zip(uniq, lines):
+        parts = line.split()
+        resolved[sha] = len(parts) >= 2 and parts[1] == "commit"
+    return resolved
+
+
 def scanned_files(root: Path) -> List[Path]:
     """Default scan set: docs/*.md, HANDOFF.md, board-claude.md."""
     files = sorted((root / "docs").glob("*.md")) if (root / "docs").is_dir() else []
@@ -157,6 +190,8 @@ def audit_commit_refs(root: Optional[Path] = None) -> Dict[str, object]:
         rel = _relative(path, repo)
         text = path.read_text(encoding="utf-8", errors="replace")
         refs.extend(extract_refs(text, rel))
+
+    cache.update(resolve_shas_batch(repo, {str(r["sha"]) for r in refs}))
 
     unresolved: List[Dict[str, object]] = []
     for ref in refs:

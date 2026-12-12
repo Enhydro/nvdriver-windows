@@ -90,6 +90,60 @@ def last_commit_date(root: Path, rel_path: str) -> Optional[str]:
     return date or None
 
 
+def last_commit_dates(root: Path, rel_paths: List[str]) -> Dict[str, Optional[str]]:
+    """Batched last-commit dates for many paths in one `git log` walk.
+
+    Streams newest-first `--name-only` output and records the first
+    (newest) commit date touching each wanted path, stopping as soon
+    as every path has been seen. Paths never committed map to None,
+    matching per-file `git log -1` semantics on this tree. Any git
+    failure degrades to all-None (same failure shape as the per-file
+    helper) rather than raising.
+    """
+    wanted = set(rel_paths)
+    dates: Dict[str, Optional[str]] = {rel: None for rel in wanted}
+    if not wanted:
+        return dates
+    try:
+        proc = subprocess.Popen(
+            [
+                "git",
+                "--no-optional-locks",
+                "log",
+                "--format=%x1f%cs",
+                "--name-only",
+            ],
+            cwd=str(root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+    except OSError:
+        return dates
+    remaining = set(wanted)
+    try:
+        assert proc.stdout is not None
+        current: Optional[str] = None
+        for line in proc.stdout:
+            line = line.rstrip("\n")
+            if line.startswith("\x1f"):
+                current = line[1:].strip()
+            elif line and current is not None and line in remaining:
+                dates[line] = current
+                remaining.discard(line)
+                if not remaining:
+                    break
+    finally:
+        if proc.poll() is None:
+            proc.stdout.close()  # type: ignore[union-attr]
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+    return dates
+
+
 def _link_targets(source_rel: str, text: str) -> Set[str]:
     """Root-relative paths this source's Markdown links resolve to."""
     targets: Set[str] = set()
@@ -165,6 +219,8 @@ def audit_docs_index(root: Optional[Path] = None) -> Dict[str, object]:
         texts[rel] = text
         link_targets[rel] = _link_targets(rel, text)
 
+    dates = last_commit_dates(repo, [_relative(path, repo) for path in docs])
+
     entries: List[Dict[str, object]] = []
     orphans: List[str] = []
     for path in docs:
@@ -185,7 +241,7 @@ def audit_docs_index(root: Optional[Path] = None) -> Dict[str, object]:
             {
                 "file": rel,
                 "lines": len(text.splitlines()),
-                "last_commit": last_commit_date(repo, rel),
+                "last_commit": dates.get(rel),
                 "inbound": inbound,
                 "generated": generated,
                 "generator": generator,
