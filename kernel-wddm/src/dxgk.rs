@@ -4885,6 +4885,9 @@ unsafe fn notify_dma_completed_sync(
         },
     };
     let mut ret: u8 = 0;
+    // G6 seat 5-pre (C-3): bracket the DMA notify so the ISR defers any
+    // CRTC_VSYNC notify until DMA completions have been reported first.
+    crate::vblank_chain::note_dma_pending(&ctx.vblank_chain, 1);
     // SAFETY: sync_exec is the dxgk_cb_synchronize_execution callback from the copied DXGKRNL_INTERFACE obtained above; payload is stack SyncNotifyCtx storage kept alive until the callback returns
     unsafe {
         let _ = sync_exec(
@@ -4895,6 +4898,7 @@ unsafe fn notify_dma_completed_sync(
             &mut ret,
         );
     }
+    crate::vblank_chain::note_dma_pending(&ctx.vblank_chain, 0);
 }
 
 /// Dedicated PASSIVE_LEVEL kernel thread that polls asynchronous GPU channel semaphores
@@ -6786,17 +6790,28 @@ unsafe extern "system" fn dxgk_ddi_escape(
 }
 
 unsafe extern "system" fn dxgk_ddi_interrupt_routine(
-    _miniport_device_context: Pvoid,
+    miniport_device_context: Pvoid,
     _message_number: u32,
 ) -> u8 {
     ddi_count(6);
-    // All DMA_COMPLETED notifications are serialized at DIRQL through
-    // `notify_dma_completed_sync` (`DxgkCbSynchronizeExecution`) with monotonic
-    // `ctx.fences` tracking. Do not pop `wddm_state`'s synthetic
-    // queue here -- doing so at DIRQL races with `state_lock` (DISPATCH_LEVEL)
-    // and can report a fence already notified via `notify_dma_completed_sync`,
-    // triggering BUGCHECK 0x119 (Arg1=1, Arg2==Arg3).
-    0
+    if miniport_device_context.is_null() {
+        return 0;
+    }
+    // SAFETY: miniport_device_context is the WddmAdapterContext stored by
+    // AddDevice for this adapter (null-checked above).
+    let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+    // G6 ISR seat (DIRQL, lock-free): dismisses decoded PDISP heads, admits
+    // proven retraces, issues CRTC_VSYNC NotifyInterrupt + QueueDpc, and
+    // returns TRUE only after the dismiss (C-1/C-2/C-5). Never takes
+    // `state_lock` here: doing so races the DISPATCH_LEVEL lock and can
+    // trigger BUGCHECK 0x119 (the DMA serialization discipline below is
+    // unchanged — DMA_COMPLETED still flows only through
+    // `notify_dma_completed_sync`).
+    crate::vblank_chain::isr_claim_and_notify(
+        &ctx.vblank_chain,
+        &mut ctx.bar0_map,
+        &ctx.dxgk_interface,
+    )
 }
 
 unsafe extern "system" fn dxgk_ddi_dpc_routine(miniport_device_context: Pvoid) {
@@ -6806,7 +6821,7 @@ unsafe extern "system" fn dxgk_ddi_dpc_routine(miniport_device_context: Pvoid) {
     }
     // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
-    {
+    let drain = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_at_dpc() };
         if !ctx.gsp_session.is_null() {
@@ -6817,7 +6832,13 @@ unsafe extern "system" fn dxgk_ddi_dpc_routine(miniport_device_context: Pvoid) {
             }
         }
         ctx.wddm_state.record_dpc_completed();
-    }
+        // G6 DPC seat 5a: replay proven entries through the owned chain
+        // (sole authority) and collect notifies; flip-chain mutation here.
+        crate::vblank_chain::drain_to_notify(&mut ctx.vblank_chain)
+    };
+    // G6 DPC seat 5b: emit deferred CRTC notifies after unlock (DMA-notify
+    // ordering via the dma_pending bracket), then existing NotifyDpc below.
+    crate::vblank_chain::emit_drain_notifies(ctx, &ctx.vblank_chain, &drain);
     if let Some(notify_dpc) = ctx.dxgk_interface.dxgk_cb_notify_dpc {
         // SAFETY: per notify_dpc's contract; device_handle comes from the copied DXGKRNL_INTERFACE
         unsafe { notify_dpc(ctx.dxgk_interface.device_handle) };
