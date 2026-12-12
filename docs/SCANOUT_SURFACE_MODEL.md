@@ -226,29 +226,40 @@ and validates that `phys_base` is 1024-byte-aligned and holds the whole
 frame inside the allocation (`OutOfRange`/`Overflow`). Registration is
 unique: duplicate `gpu_va`, duplicate `alloc_id`, or overlapping physical
 ranges are `AliasedBuffer`, so core first-match resolution and the
-kernel's first-match `registered_buffer_at` cannot disagree.
-`register_buffer` re-validates pitch/frame, refuses an in-flight slot
-(`BufferInUse`) and refuses a submit whose format diverges from the
-registration (`FormatMismatch`). Residency enters only through
-`note_buffer_resident`, and the facade mirrors the OR over registered
-slots into the single-source `ScanoutSession` gate on register and
-teardown. **[A]**
+kernel's first-match `registered_buffer_at` cannot disagree. A slot
+that still holds a backing (or is on screen/in flight) is `BufferInUse`:
+a replacement must `unregister_buffer` first, so the certificate/proof
+path runs and residency is never inherited by the new backing.
+`register_buffer` re-validates pitch/frame and refuses a submit whose
+format diverges from the registration (`FormatMismatch`). Residency
+enters only through `note_buffer_resident` (registration clears it), and
+the facade mirrors the OR over registered slots into the single-source
+`ScanoutSession` gate on register and teardown. **[A]**
 
 **[A]** Proof/VA ABA: `unregister_buffer` returns a
-`ProofInvalidation { gpu_va, alloc_id, generation }` certificate for the
-retired VA. It clears the session's latched address when that address
-named the buffer (forcing the source invisible) and quarantines the VA:
-same-VA registration and submit answer `ProofPending` until the kernel
-clears/publishes its proof chain and calls
+`ProofInvalidation { source_id, gpu_va, alloc_id, pa, size_bytes,
+generation }` certificate for the retired registration. It clears the
+session's latched address when that address named the buffer (forcing
+the source invisible) and quarantines the identity: same-VA, same-alloc,
+or overlapping-PA registration and same-VA submit answer `ProofPending`
+until the kernel clears/publishes its proof chain and calls
 `note_proof_cleared(invalidation, ts_ns)` (ts 0 is invalid; stale or
-already-consumed certificates answer `StaleProofInvalidation`). The clear
-advances a fence: proven events stamped at or before it answer
-`StaleProof` and complete nothing, so unregister + same-VA reuse cannot
-let a stale retrace complete the NEW token. The kernel-only
-`registration_ready` flag on `VblankChainState`
-(`note_registration_ready`; sole writer the C3 executor after steps 4-5,
-cleared in reverse teardown) is consumed by the KMD submit predicate; it
-is kernel-owned and needs no core API. **[A]**
+already-consumed certificates answer `StaleProofInvalidation`). The
+source id makes the certificate single-consumer per presenter, and the
+PA range covers cross-VA physical reuse (the kernel proof key is the
+notifier record PA). The clear advances a fence: proven events stamped
+at or before it answer `StaleProof` and complete nothing, so unregister
++ same-VA reuse cannot let a stale retrace complete the NEW token. Fence
+and event timestamps must come from ONE monotonic clock: `max()` keeps
+the fence from regressing, but a future/skewed clear timestamp would
+shed legitimate events. `proof_pending` is a `MAX_BUFFERS` array and
+fails closed: a lost clear blocks further unregister/registration at
+overlapping identities, so the kernel teardown is the sole consumer and
+must replay/ack every certificate. The kernel-only `registration_ready`
+flag on `VblankChainState` (`note_registration_ready`; sole writer the
+C3 executor after steps 4-5, cleared in reverse teardown) is consumed by
+the KMD submit predicate; it is kernel-owned and needs no core API.
+**[A]**
 
 **[A]** Snapshot interplay (S1b vs S2): the S1a arm seat arms only at a
 successful `CommitVidPn` when the 6a gate allows, the affected source is
@@ -313,9 +324,15 @@ range, non-B8), `submit_rejects_format_mismatch`,
 address cleared and source hidden, same-VA registration/submit refused,
 wrong/zero-ts/double certificate refused, stale pre-clear vblank
 `StaleProof` with the fence unchanged, post-clear vblank completes
-once), `unregister_refuses_in_flight_and_on_screen` (chain-level refusal
-then slot reuse), `unregister_last_buffer_drops_session_residency`, and
-the chain-level `register_rejects_aliased_backings` /
+once), `facade_register_over_occupied_slot_refused` /
+`register_over_occupied_slot_refused` (R1 occupied-slot refusal at both
+layers, no certificate, replacement starts non-resident),
+`pending_proof_rejects_overlapping_pa_across_va` (R2 PA-range
+quarantine), `proof_certificate_is_source_scoped` (R3),
+`proof_pending_full_fails_closed` (R5), plus
+`unregister_refuses_in_flight_and_on_screen` (chain-level refusal then
+slot reuse), `unregister_last_buffer_drops_session_residency`, and the
+chain-level `register_rejects_aliased_backings` /
 `submit_rejects_format_mismatch`. `[V]`
 
 ## UNVERIFIED items and open questions (never guess)
