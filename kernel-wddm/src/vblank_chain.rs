@@ -846,8 +846,15 @@ fn feed_flip_chain(
                                 // sample-after-push then ack, or consume
                                 // the synchronous refusal batch (s11).
                                 let _ = program_and_ack_head(
-                                    state, gate, out, token, buffer, address,
-                                    segment, pitch_bytes, format,
+                                    state,
+                                    gate,
+                                    out,
+                                    token,
+                                    buffer,
+                                    address,
+                                    segment,
+                                    pitch_bytes,
+                                    format,
                                 );
                             }
                             _ => {}
@@ -1094,7 +1101,14 @@ fn call_program_seat(
     format: PresentFormat,
 ) -> u64 {
     crate::flip_program::on_program_flip(
-        gate, state, token, buffer, address, segment, pitch_bytes, format,
+        gate,
+        state,
+        token,
+        buffer,
+        address,
+        segment,
+        pitch_bytes,
+        format,
     )
 }
 
