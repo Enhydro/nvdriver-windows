@@ -1747,25 +1747,27 @@ fn stageb_s2_skeleton_pinned() {
         s1n.contains("planner.alloc("),
         "step-1 must allocate from the session planner"
     );
-    assert_eq!(
-        s1n.matches("apply_reserve_set(").count(),
-        1,
-        "step-1 must apply the caller reserve set exactly once, before alloc (P1)"
+    assert!(
+        !s1n.contains("apply_reserve_set("),
+        "caller reserves are session-once (applied in ensure), never per-request (F-A10)"
     );
-    let apply_at = s1n
-        .find("apply_reserve_set(")
-        .expect("step-1 must apply the caller reserve set");
     let alloc_at = s1n
         .find("planner.alloc(")
         .expect("step-1 must allocate from the session planner");
     assert!(
-        apply_at < alloc_at,
-        "caller reserve set must be applied before alloc ({apply_at} < {alloc_at}) (P1)"
+        seam_at < alloc_at,
+        "planner ensure (with reserve sets) must precede alloc ({seam_at} < {alloc_at}) (P1)"
     );
-    assert_eq!(
-        s1n.matches("release_reserve_set(").count(),
-        2,
-        "alloc/bind failure paths must each release the caller reserve set (P1)"
+    let att_at = s1n
+        .find("if!request.caller_reserves_complete||request.caller_reserve_count>4{")
+        .expect("attestation gate missing");
+    assert!(
+        att_at < seam_at,
+        "attestation must gate before planner ensure ({att_at} < {seam_at}) (F-A11)"
+    );
+    assert!(
+        !s1n.contains("release_reserve_set("),
+        "step-1 failure paths must not release session caller reserves (F-A10)"
     );
     assert!(
         s1n.contains("ScanoutAlloc::bind("),
@@ -1819,8 +1821,8 @@ fn stageb_s2_skeleton_pinned() {
     );
     assert_eq!(
         ensn.matches("apply_reserve_set(").count(),
-        1,
-        "ensure_planner must apply the cited reserve set once (P1)"
+        2,
+        "ensure_planner must apply cited + caller reserve sets at creation (P1/F-A10)"
     );
     assert!(
         ensn.contains("wm::PRAMIN_SIZE"),
@@ -1860,8 +1862,8 @@ fn stageb_s2_skeleton_pinned() {
     let undo_end = undo.find("\n    }\n").expect("undo close missing");
     let undon = normalized_code(&undo[..undo_end]);
     assert!(
-        undon.contains("release_reserve_set("),
-        "undo must release the slot caller reserve set (P1)"
+        !undon.contains("release_reserve_set("),
+        "undo must not release session caller reserves (F-A10)"
     );
     assert!(
         undon.contains("planner.free(taken.handle).is_ok()"),
@@ -1880,8 +1882,12 @@ fn stageb_s2_skeleton_pinned() {
         "CommitVP c field must carry the S2 refusal count (existing site)"
     );
     assert!(
-        normalized_code(GSP_SESSION_RS).contains("pubcaller_set:"),
-        "slot must keep the caller reserve set for undo release (P1)"
+        normalized_code(GSP_SESSION_RS).contains("pubs2_caller_set:"),
+        "session must hold the caller reserve set (F-A10)"
+    );
+    assert!(
+        !normalized_code(GSP_SESSION_RS).contains("pubcaller_set:"),
+        "slot must not hold per-slot caller reserves (session-once)"
     );
     assert_eq!(
         AMPERE_RS.matches("const S2_INST_VRAM_BASE").count(),
@@ -1941,6 +1947,54 @@ fn stageb_s2_skeleton_pinned() {
     assert!(
         s5r[..s5e].contains("buffer_slot_valid(state, request.slot)"),
         "step-5 shell must validate slot without marking residency"
+    );
+    let bind_at = VBLANK_RS
+        .find("pub(crate) fn note_notifier_binding(")
+        .expect("binding setter missing");
+    let bind_r = &VBLANK_RS[bind_at..];
+    let bind_e = bind_r.find("\n}\n").expect("binding close missing");
+    let bindn = normalized_code(&bind_r[..bind_e]);
+    assert_eq!(
+        bindn.matches("notifier_mapped_va=0").count(),
+        2,
+        "every binding branch must clear the mapped VA (F-A3 false-proof)"
+    );
+    let samp_at = VBLANK_RS
+        .find("pub fn sample_notifier_snapshot(")
+        .expect("sampler missing");
+    let samp_r = &VBLANK_RS[samp_at..];
+    let samp_e = samp_r.find("\n}\n").expect("sampler close missing");
+    let sampn = normalized_code(&samp_r[..samp_e]);
+    assert!(
+        !sampn.contains("MmMapIoSpaceEx"),
+        "sampler must never map on demand in lock-held slices (F-A2/s11.4)"
+    );
+    let paa_at = VBLANK_RS
+        .find("pub fn program_and_ack_head(")
+        .expect("program_and_ack_head missing");
+    let paa_r = &VBLANK_RS[paa_at..];
+    let paa_e = paa_r.find("\n}\n").expect("program_and_ack_head close missing");
+    let paan = normalized_code(&paa_r[..paa_e]);
+    assert_eq!(
+        paan.matches("consume_refusal_batch(").count(),
+        2,
+        "seat-refusal and ack-failure must both consume the refusal batch (F-A5)"
+    );
+    let seat_at = DXGK_RS
+        .find("0 if out.became_head")
+        .expect("dxgk became_head seat missing");
+    let seat_r = &DXGK_RS[seat_at..];
+    let seat_w = &seat_r[..1200.min(seat_r.len())];
+    let seatn = normalized_code(seat_w);
+    let paa_dx = seatn
+        .find("program_and_ack_head(")
+        .expect("dxgk seat must call program_and_ack_head");
+    let pub_dx = seatn
+        .find("publish(")
+        .expect("dxgk seat must publish after program_and_ack_head");
+    assert!(
+        paa_dx < pub_dx,
+        "submit-seat refusal path must publish fresh proof after ack handling (F-A6)"
     );
     // Forbidden scan covers the WHOLE skeleton (executor + all
     // step bodies to EOF of the appended impl block), not just the
