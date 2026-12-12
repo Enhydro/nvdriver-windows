@@ -210,3 +210,31 @@ initially — reuse existing flip/vblank records + counters
 `vblank_chain`); a `KdRegBuf`-style record only if the C3
 executor seat needs registration evidence the counters cannot
 show, via the klog generator + budget check at that time.
+
+## 9. Refusal points (PROVISIONAL — G5-7 WDK verdict pending)
+
+Which DDIs may refuse, where, per public docs [D] as audited in
+`ACTIVATION_FAILURE_AUDIT.md` B1–B9. **The B1/B2 fail-closed
+CommitVidPn form (commit `5b196c9`) is HELD out of all image
+candidates** until G5-7 cites CommitVidPn failure semantics from
+WDK: a refused first commit may stop the adapter (the liverun1
+DisplayDetectControl-refusal failure class), so "honest refusal"
+there is not assumed harmless. The Stage B branch tip carries the
+**variant instead**: arm only when gate 6a allows, SUCCESS without
+arming on deny. Choice between the two forms is the orchestrator's
+after the G5-7 report; both are preserved in stack history.
+
+| DDI / seat | Documented refusal surface [D] | Stage B behavior (variant, current tip) |
+|---|---|---|
+| `DxgkDdiCommitVidPn` arm seat | SUCCESS or `STATUS_GRAPHICS_INVALID_VIDPN_TOPOLOGY` (0xC01E0300) | **Never refuses.** Deny/non-head-0 → SUCCESS, no arm. (B1/B2 refusal form held in `5b196c9`.) |
+| `DxgkDdiSetVidPnSourceAddress` submit seat | SUCCESS or appropriate NTSTATUS | Submit-or-fail **once armed**: miss/reject → `INVALID_PARAMETER`, queue full → `INSUFFICIENT_RESOURCES`. Unarmed: latch-only SUCCESS. |
+| `DxgkDdiPresent` | documented flag refusals (landed) | Unchanged honest flag refusals before any bookkeeping (B9 ordering). |
+| `DxgkDdiPresentToHwQueue` | `NOT_SUPPORTED` acceptable (landed G6-8) | Unchanged until executor exists. |
+| ControlInterrupt / GetScanLine / QueryCurrentFence | no new refusal surface added | Unchanged by Stage B seats. |
+
+Rationale recorded for the choice: refusal risk is
+asymmetric — a per-flip address refusal (B5) fails one present
+path where dxgkrnl can retry on the next frame, while a
+first-commit refusal can prevent the adapter from lighting at
+all. Until G5-7's WDK citations settle CommitVidPn failure
+semantics, the safe default is refuse-at-flip, never at commit.
