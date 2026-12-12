@@ -3230,7 +3230,32 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
 ) -> NtStatusRaw {
     klog::record(b"CommitVP", 0, 0, 0, 0);
     // SAFETY: per the kmdod vidpn contract; miniport context and args are the dxgkrnl DDI arguments validated at handler entry
-    unsafe { kmdod::vidpn::commit_vidpn(miniport_device_context, args) }
+    let st = unsafe { kmdod::vidpn::commit_vidpn(miniport_device_context, args) };
+    // G6 arm seat (C1, read-only): after a successful commit, arm head 0
+    // and record running state from the CORE head-state readback.
+    // Permit-gated by the single gate-6 predicate (6a); programs no EVO
+    // state. Notifier-snapshot seating waits on the OQ-W1 offset pin.
+    // IRQL: PASSIVE_LEVEL (CommitVidPn); consult under state_lock.
+    if st == NtStatus::SUCCESS.raw() && !miniport_device_context.is_null() {
+        // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked above)
+        let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        if ctx
+            .present_gate
+            .consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)
+            == nv_win_core::hw_gate::GateDecision::Allow
+        {
+            let _ = crate::vblank_chain::arm_head(&mut ctx.vblank_chain, 0);
+            if let Some(off) = nv_win_core::gpu::irq_demux_model::pdisp_head_state_offset(0) {
+                let awake = nv_win_core::gpu::irq_demux_model::head_state_is_awake(
+                    ctx.bar0_map.read32(off),
+                );
+                let _ = crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, awake);
+            }
+        }
+    }
+    st
 }
 
 unsafe extern "system" fn dxgk_ddi_update_active_vid_pn_present_path(

@@ -32,6 +32,7 @@ use nv_win_core::hw_gate::{evaluate_gate, DenyReason, GateDecision, GateInputs};
 const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/ampere.rs");
 const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
 const VBLANK_RS: &str = include_str!("../../../kernel-wddm/src/vblank_chain.rs");
+const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
 const FLIP_CHAIN_RS: &str = include_str!("../src/gpu/display/flip_chain_model.rs");
 
 /// `NVC67D_DMA_METHOD_COUNT 27:18` / `NVC67D_DMA_METHOD_OFFSET 13:2`
@@ -711,5 +712,43 @@ fn seat_flush_publishes_after_clear() {
     assert!(
         into_at < count_at && count_at < publish_at,
         "flush order must be into ({into_at}) -> count ({count_at}) -> publish ({publish_at})"
+    );
+}
+
+#[test]
+fn stageb_c1_arm_seat_pinned() {
+    // Stage B C1 (S1a): DxgkDdiCommitVidPn arms head 0 — only after the
+    // commit returned SUCCESS, only under the single gate-6 predicate at
+    // 6a, running state from the CORE head-state readback. Read-only:
+    // no EVO writes may appear in this handler body.
+    let start = DXGK_RS
+        .find("fn dxgk_ddi_commit_vid_pn(")
+        .expect("commit handler missing");
+    let rest = &DXGK_RS[start..];
+    let end = rest.find("\nunsafe extern").expect("commit handler close missing");
+    let body = &rest[..end];
+    let success_at = body
+        .find("NtStatus::SUCCESS.raw()")
+        .expect("arm seat must gate on commit SUCCESS");
+    let consult_at = body
+        .find("consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)")
+        .expect("arm seat must consult gate 6a");
+    let arm_at = body
+        .find("arm_head(&mut ctx.vblank_chain, 0)")
+        .expect("arm seat must arm head 0");
+    let running_at = body
+        .find("set_head_running(&mut ctx.vblank_chain, 0, awake)")
+        .expect("arm seat must record running from readback");
+    let awake_at = body
+        .find("head_state_is_awake(")
+        .expect("running must come from CORE head_state_is_awake");
+    assert!(
+        success_at < consult_at && consult_at < arm_at && arm_at < running_at,
+        "arm order must be SUCCESS ({success_at}) -> consult ({consult_at}) -> arm ({arm_at}) -> running ({running_at})"
+    );
+    assert!(awake_at < running_at, "readback must precede set_head_running");
+    assert!(
+        !body.contains("note_flip("),
+        "C1 arm seat must not submit flips (that is C2/S3)"
     );
 }
