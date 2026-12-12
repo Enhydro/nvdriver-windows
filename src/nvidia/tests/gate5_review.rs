@@ -1422,6 +1422,44 @@ fn cp_symbols_survive_seam_merges() {
 }
 
 #[test]
+fn stageb_rearm_site_pinned() {
+    // Re-arm single-call-site rule (Orch A ruling): exactly ONE
+    // `note_notifier_rearmed(` call site in kernel-wddm, in the
+    // publish/ack path. Zero today (push seat not yet stacked);
+    // the wiring commit flips this assert to == 1 at its site.
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel-wddm/src");
+    let mut files = Vec::new();
+    walk(&root, &mut files);
+    assert!(
+        !files.is_empty(),
+        "kernel-wddm/src not found: {}",
+        root.display()
+    );
+    let mut sites = 0usize;
+    for file in files {
+        let src = fs::read_to_string(&file).unwrap_or_default();
+        sites += src.matches("note_notifier_rearmed(").count();
+    }
+    assert_eq!(
+        sites, 0,
+        "re-arm call site must land only in the publish/ack wiring commit (exactly one site)"
+    );
+}
+
+#[test]
 fn c3_s2_symbols_survive_core_merges() {
     // S2-only source needle on the L1 layer: the guard logic for the
     // certificate/alias/format/occupied-slot must survive merges.

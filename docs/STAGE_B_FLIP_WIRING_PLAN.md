@@ -430,6 +430,290 @@ amended C3 core lands. Shape:
   8.3 through existing stop/TDR seats (readiness already cleared
   there, including the sampler binding).
 
+## 11. Program-ahead lifecycle (co-authored with GLM C4 lane)
+
+**Problem (G5-7):** the chain emits `ProgramFlip` and
+`Complete{Flipped}` for the same token in the same proven-vblank
+batch (`flip_chain_model.rs:823` + `:831`), yet the notifier
+proof that admitted the retrace proves an UPDATE that must
+already have been programmed. As designed, the first flip is
+never programmed before its "completion", later flips program a
+frame late, and a refused program still retires `Flipped`
+(fence published with no EVO write). The C4 seat's drain-side
+consumption (GLM design §2) inherits the inversion. Resolution:
+
+### 11.1 Program-ahead rule
+
+- **P-HEAD:** a token is programmed exactly once, when it
+  **becomes head**: at submit time if the queue was empty (S3
+  seat), or when the previous head completes (S4 drain seat
+  programs the next head immediately, before the next retrace
+  proof). The completing token is never the one programmed in
+  its own completion batch.
+- **Seat consumption:** one routine,
+  `flip_program::on_program_flip` (GLM C4 module), called from
+  both sites with the token's (buffer, address, segment, pitch,
+  format). Internally: consult (Allow only) → re-arm hook (§11.4)
+  → encode → push (executor). No polling; completion evidence
+  remains the next hardware retrace + notifier proof.
+- **Chain-side proposal to Pi-K2 (CP):** CP-1 `submit` also
+  returns whether the token became head; CP-2 drain-batch
+  `ProgramFlip` semantics become "program the NEXT head"
+  (emitted only when a next head exists at completion);
+  CP-3 (optional, Pi-K2's choice): chain tracks per-token
+  programmed state and defers `Complete{Flipped}` until a
+  kernel program-ack. Recommendation: CP-1+CP-2 minimal;
+  CP-3 only if Pi-K2 prefers chain-side gating.
+  **Pi-K2 verdict (cd15484 + seam): CP-1/CP-2/CP-3 all ACCEPTED**
+  — `submit` returns `FlipSubmitOutcome{token, became_head}`;
+  drain `ProgramFlip` = next head only; per-token
+  `ProgramState{NotProgrammed,PendingAck,Accepted,Refused}`
+  with `note_program_accepted`/`note_program_refused` (refusal
+  retires `Complete{ProgramRefused}`, never Flipped);
+  fail-closed unknown-pending default implemented. Kernel
+  adoption follows the seam tip same-stack (became_head plumbing
+  at S3, drain refused-kind handling, sampler-after-push).
+  Pi-K2 final verdict aligns to G5-5's additive shapes
+  (`submit_with_head` wrapper, synchronous refusal batch,
+  Cancelled kind; fail-closed unknown-pending in `cd15484`);
+  same-token Accepted→Refused is out of scope (refusal is a
+  program-time instead-of-acceptance outcome; post-Accepted
+  failures are proof-shed/TDR, never Flipped) — G5-7 CONFIRMED
+  this intent (later-flip refusal; Accepted-at-drain =>
+  FailedHonest, never Flipped; no Accepted→Refused edge), and
+  ACCEPTed CP-1/CP-2/CP-3 as specified + `cd15484` recheck PASS.
+
+### 11.2 Readiness bootstrap (breaks the circularity)
+
+`program_flip_ready` today is settable only by the C4 seat after
+a program, while the C2 submit predicate requires it before
+submit. Resolution: the ready conjunct applies **only to
+non-head submits**; the head path bypasses it for the first
+program and sets it (G5-7 condition 4 — the landed exact-conjunct
+`stageb_c2` pin and the no-call-site readiness pin are updated
+in the S3 commit that restructures the predicate, not before):
+
+- **Submit algorithm (CP-1 queue-first, single `state_lock`
+  hold):** consult Allow → registration lookup hit →
+  `submit_with_head` queues the token (error ⇒ mapped return,
+  **nothing programmed** — the push-ok/queue-fail ordering
+  hazard cannot exist under queue-first) → `became_head`?
+  program-ahead (`on_program_flip`: re-arm → encode → push;
+  success ⇒ `note_program_accepted` + set
+  `program_flip_ready=true` (sole writer, inside Allow branch,
+  **after push — never after encode alone**; encode-only
+  readiness is the false-ready bug and is dropped as an
+  alternative); refusal ⇒ `note_program_refused` synchronous
+  batch consumption (§11.3), mapped error returned) → sampler
+  refresh (§11.4). Non-head (`became_head=false`): token
+  already queued by `submit_with_head`; requires ready=true
+  (invariant: a queued head exists only if its program was
+  accepted, which sets ready — defensive violation ⇒ staged
+  cancel of the just-queued token + `INSUFFICIENT_RESOURCES`).
+  Enumeration source of truth remains the core
+  `FlipChainError` set in `flip_chain_model.rs` (submit errors
+  map per B5; the S3 pin asserts the mapping covers every
+  variant so plan and enum cannot drift).
+- **Non-head submits** require ready=true already (set by the
+  current head's program); after stop/TDR clears readiness, the
+  next head submit re-runs the bootstrap path above.
+- **Failure rows (queue-first):** submit error ⇒ nothing
+  queued, nothing programmed, mapped error returned (queue-full
+  reachable here for non-head submits → `INSUFFICIENT_RESOURCES`
+  per B5 mapping). Became-head push refusal ⇒
+  `note_program_refused` synchronous batch (Cancelled, never
+  Flipped), mapped error returned; ready unchanged. Push ok ⇒
+  ack cannot fail for the just-queued head in PendingAck under
+  the same hold (duplicate/non-head ack is impossible by
+  construction; defensive WrongState ⇒ treat as refusal path).
+  **S3 pin obligation:** exact-header slice pin asserting
+  program call gated on `became_head` outcome + error-mapping
+  needles per variant; mutants: program-on-non-head, drop
+  submit-error mapping, drop became_head gate ⇒ each RED.
+- **Provisional until CP-2:** the drain-batch `ProgramFlip`
+  consumption shape (single drain call site in GLM's skeleton)
+  is provisional until Pi-K2's CP-2 semantics land (condition
+  7); §11.2/§11.3 text describes the target contract, and no
+  S3/S4 code is written before CP-2.
+
+### 11.3 Refusal path (no `Flipped` without a successful program)
+
+Primary mechanism is CP-3 ack gating (Pi-K2 approval + chain
+test/pin that `Complete{Flipped}` cannot fire without
+ProgramAccepted, exactly-once, gate6b/fuzz green — G5-7
+condition 3); the kernel mechanisms below remain as
+belt-and-braces under the ack.
+
+- **At submit-ahead (CP-1 queue-first):** program refusal ⇒
+  `note_program_refused` removes the just-queued token
+  synchronously (Complete{Cancelled} batch consumed at the seat)
+  ⇒ no `Flipped` retirement can exist. Error mapping per B5
+  (`INVALID_PARAMETER` validation / `INSUFFICIENT_RESOURCES`
+  push-unavailable).
+- **At drain-next:** the next head is already queued when its
+  program is refused ⇒ kernel calls chain
+  `note_program_refused(token, ts_ns)` (G5-5 CP implementation;
+  legal ONLY from Unprogrammed/PendingAck — from Accepted it
+  returns WrongState with no state change and no terminal
+  outcome, per G5-7 CONFIRM; Accepted-at-drain retires
+  FailedHonest, never Flipped) and consumes the returned batch
+  synchronously (Complete{Cancelled} + terminal settles +
+  next-head ProgramFlip) through existing emit/fence paths;
+  the token retires `Cancelled`, never `Flipped`. Kernel
+  staged-cancel (`cancel_flip`) remains only for caller-cancel
+  paths, not program refusal. CP-3 ack gating is the primary
+  guarantee; this refusal path is the enforcement.
+- **Program succeeds, UPDATE never lands:** token stays queued,
+  proofs shed (`NotifierIncomplete`/`StaleNotifier`) until
+  TDR/stop drains settle it as cancellation — fail-closed,
+  already the landed behavior for unproven tokens.
+
+### 11.4 Notifier re-arm ownership
+
+Single owner (Orch A ruling): the **kernel publish/ack path** —
+the point where `ProgramFlip` is accepted for the head — calls
+`note_notifier_rearmed()` exactly once, NOT the C4 encoder and
+NOT S2. Sequence: **re-arm → publisher Core/Window appends →
+adjacent PUTs → bounded GET sampling → decode both FINISHED →
+ack** (G5-2 publish/ack model). Guarded by the `ProofReadiness`
+single source + epoch-aware ring check; never in ISR/DPC at
+>= DISPATCH unless the seat's IRQL doc says so (publish/ack
+seat doc: <= DISPATCH under `state_lock`). Source pin: exactly
+one re-arm call site in kernel-wddm (flips 0 -> 1 at the wiring
+commit, which lands after the push seat is on the stack).
+**Sampler-after-push (IRQL restructure):** the on-demand BAR1
+map must never run under `state_lock` at DISPATCH in the new
+lifecycle (the landed sampler's ≤DISPATCH justification covered
+only the CommitVidPn refresh, not post-push sampling in drain).
+Primary design — **pre-mapped record:** the C3 executor maps
+the 4 KiB record page once at bind time (PASSIVE, step 3) and
+publishes the mapped kernel VA in the binding; sampler reads
+then are plain volatile reads, DISPATCH-safe inline at both
+submit-ahead and drain-next (no map/unmap under the lock, ever;
+unmap only at PASSIVE rebind/stop points). **Mapping lifetime
+(G5-7 condition 1):** the 4 KiB map covers the 16 B record;
+unmap happens only after readiness is cleared under the lock
+and drain is quiesced (all sampler sites are lock-held, so no
+reader can reach the VA after unmap); the binding carries a
+generation incremented on every bind/unbind, checked at the
+sample site (closes the same-PA rebind residual).
+**Ordering (condition 3):** re-arm → UPDATE kick (push) →
+sampler → ack, all in the same seat sequence; sampler reads
+and notifier_valid/words semantics pinned at landing with the
+four audits covering the mapped-read path. Binding epoch
+(Pi-K2 seam): `note_notifier_bound()` bumps epoch on bind and
+same-PA rebind, `note_notifier_unbound()` clears to 0 — the
+kernel sample site checks `binding_is_current` before
+publishing a valid snapshot (epoch mismatch ⇒ valid=false),
+and DPC replay rejects entries captured under an older epoch. The deferred-sample
+fallback remains the rejected alternative. Invariant:
+`program_flip_ready` cannot be true before the mapped binding
+exists (C3 completes map+bind before C4 readiness), so
+drain-next always has the inline path — no deferral window, no
+static-desktop wedge. Fallback if pre-mapping is rejected in
+review: submit-ahead unlock→sample(PASSIVE)→reacquire publish;
+drain-next marks stale-invalid + defers to a **guaranteed**
+PASSIVE sample (queued work item, not next-submit-dependent),
+recovery bound = one work-item latency, proofs shed
+fail-closed in the window. IRQL table row: sampler reads =
+any IRQL on mapped VA (volatile, bounded 4); on-demand
+map/unmap = PASSIVE only, outside `state_lock` (CommitVidPn
+refresh path, pre-C3). Pins at S3/C4 landing:
+`MmMapIoSpaceEx` absent from every lock-held slice; mapped-VA
+read path contains no map call; all four audits cover the
+sampler path with bounded hold. Re-arm + epoch reset land in
+the same Pi-K2 core commit (condition 6).
+Skeleton impact: none today (deny-stubbed; no UPDATE exists to
+precede). This section supersedes the drain-consume assumption
+in GLM C4 design §2; S3/S4 code waits for this section's review.
+
+### 11.5 Executor IRQL split (proposed resolution, pending G5-7 ruling)
+
+The flip push needs no waiting by design (EVO method stream: two
+PUT writes published without polling between them; completion is
+proven later by the notifier at vblank), so the executors split
+by wait profile, not by lane:
+
+| Executor | IRQL | Context | Operations |
+|---|---|---|---|
+| Flip push (per-flip) | ≤ DISPATCH_LEVEL, non-waiting, under `state_lock` | `on_program_flip` from submit-ahead (S3) + drain-next (DPC) | push-buffer dword writes, Core PUT write, Window PUT write, at most bounded GET reads (documented bound, no stall loops beyond it), no pageable code/data, no allocation, no waits |
+| Slow executor (channel alloc, modeset core push, timeout polling) | PASSIVE_LEVEL only, NOT under `state_lock` | S2 ampere executor steps 1–3, modeset paths | RM RPCs, allocations, polling waits (G5-2 design) |
+| Sampler refresh (post-push) | mapped-VA volatile reads any IRQL (no map under lock); on-demand map/unmap PASSIVE only outside `state_lock`; publish ≤DISPATCH brief | submit-ahead + drain-next inline on mapped VA (§11.4 primary); CommitVidPn on-demand pre-C3 | 4 volatile reads, decode validity, publish (§11.4) |
+
+Consequences: push refusal is **synchronous** — the flip-push
+executor returns ProgramAccepted/ProgramRefused to the chain
+before `Complete{Flipped}` may fire (Pi-K2 CP-3 ack gating
+adopted as the primary mechanism; kernel cancel-on-refusal
+(§11.3) remains as belt-and-braces for drain-next). This avoids
+async deferral entirely and keeps §11.2 bootstrap ordering
+intact (ready set on synchronous push success). If any reviewer
+holds that the PUT/GET path must wait (e.g. GET must be polled
+before the second PUT), cite the open source in review;
+otherwise G5-2/GLM align interfaces to this split.
+
+**Non-waiting audit coverage (condition 1, at C4 landing):** the
+executor must document its numeric GET-read bound (full ⇒ refuse,
+never spin); the push path must contain no allocation, no
+pageable access, no RM/GSP call, and no
+`KeStallExecutionProcessor` — pinned by needle absence in the
+seat slice; the blocking-calls, IRQL-docs, stack-frame, and
+synthetic-events audits must all cover the new path (new sites
+classified, baselines shrink-only). `state_lock` hold time stays
+bounded by the same bounded-work argument as the sampler.
+
+### 11.6 S3/S4 adoption notes (call-site plan only, no code yet)
+
+When CP-2 (G5-5) + seam (Pi-K2) tips land, adoption is a
+same-day fold of small kernel commits:
+
+- **S3 submit seat:** `note_flip` switches to
+  `submit_with_head`; on `became_head` the seat calls
+  `on_program_flip` (re-arm → encode → push), samples the mapped
+  record, then `note_program_accepted`; push refusal →
+  `note_program_refused` + synchronous batch consumption.
+  Non-head path unchanged (ready-gated). The landed
+  `stageb_c2` exact-conjunct pin is restructured in this commit
+  (head/non-head split, condition 4) — never edited ahead.
+  G5-5's pre-adoption pins (`no_kernel_cp_adoption_yet`,
+  `no_kernel_submit_with_head_caller_yet`) invert in this same
+  commit to assert the new kernel callers exist (and the legacy
+  `submit()` bypass reliance is removed).
+- **S4 drain-next:** drain `ProgramFlip` outcome (next-head
+  semantics per CP-2) → `on_program_flip` → sampler → ack;
+  refusal batch consumed at the seat. `Complete{Cancelled}`
+  fence handling reuses landed rules; Accepted-at-drain
+  `FailedHonest` needs no kernel change (existing drain kind
+  routing — verify at adoption).
+- **Epoch:** sampler checks `binding_is_current` before
+  publishing validity (§11.4); bind/unbind sequencing owned by
+  the C3 executor + `clear_readiness` (already clears binding
+  state with readiness). No S3/S4 code before CP-2 lands.
+- **Seam adoption conditions (G5-7 PASS on `6d6aeb6`):** kernel
+  switches to the epoch-aware ring (`try_push/pop_with_binding`)
+  and `ProofReadiness` as the single readiness source (existing
+  kernel readiness bits become thin callers, not a parallel
+  source); S1b bind/unbind calls pass through
+  `note_notifier_bound/unbound`; sampler checks epoch currency
+  at the sample site; ack after push. Legacy-stage note: while
+  CP core is unadopted, legacy `submit()` stages Accepted
+  (G5-5/Pi-K2 differential fix) so landed main behavior is
+  bit-identical; the S3 adoption commit flips `note_flip` to
+  `submit_with_head` and removes reliance on legacy staging,
+  pinned by a no-`submit_with_head`-caller source assert until
+  that commit.
+- **Real steps thereafter:** one commit + per-stage explicit
+  approval each, in section 8 order (alloc/pin → GMMU map →
+  ctxdma bind → register → resident → binding+sampler refresh →
+  registration-ready), each with its own pin set and rollback
+  path exercised in the same commit. Teardown mirrors section
+  8.3 through existing stop/TDR seats (readiness already cleared
+  there, including the sampler binding), and must execute the
+  proof-clear sequence before any same-VA reuse:
+  `note_source_address(0)` + snapshot clear →
+  `note_proof_cleared(invalidation, now_ns)` →
+  `note_registration_ready(false)`, with the submit predicate
+  rejecting tokens at/before the clear fence (section 8).
+
 ### S3 adoption landing notes (wt/kmd-s3adopt)
 
 - Kernel off legacy path: `note_flip` now calls
