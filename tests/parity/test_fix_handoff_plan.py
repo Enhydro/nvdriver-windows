@@ -11,6 +11,7 @@ determinism. The real HANDOFF.md is never opened by these tests.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -31,9 +32,17 @@ from fix_handoff_plan import (  # noqa: E402
 TOOL = ROOT / "tools" / "fix_handoff_plan.py"
 
 
-def run_git(repo: Path, *args: str) -> str:
+def run_git(repo: Path, *args: str, env_extra=None) -> str:
+    env = dict(os.environ)
+    if env_extra:
+        env.update(env_extra)
     proc = subprocess.run(
-        ["git", *args], cwd=str(repo), capture_output=True, text=True, check=True
+        ["git", *args],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
     )
     return proc.stdout.strip()
 
@@ -46,17 +55,32 @@ def write_file(root: Path, rel: str, text: str) -> Path:
 
 
 def make_repo(root: Path) -> str:
-    """Two-commit repo; returns the first commit's full SHA."""
+    """Two-commit repo; returns the first commit's full SHA.
+
+    Commit dates are pinned so the first SHA is deterministic across
+    runs: with wall-clock dates the 8-char fixture prefix randomly
+    (~2%) is all digits, which ENTRY_SHA_RE rejects as an entry SHA
+    (it requires an a-f letter to avoid date false-positives), making
+    test_plan_findings flake independently of parallelism.
+    """
     run_git(root, "init", "-q")
     run_git(root, "config", "user.email", "test@example.com")
     run_git(root, "config", "user.name", "Test")
     write_file(root, "a.txt", "one\n")
     run_git(root, "add", "a.txt")
-    run_git(root, "commit", "-q", "-m", "first")
+    day1 = {
+        "GIT_AUTHOR_DATE": "2026-12-08T00:00:00Z",
+        "GIT_COMMITTER_DATE": "2026-12-08T00:00:00Z",
+    }
+    day2 = {
+        "GIT_AUTHOR_DATE": "2026-12-09T00:00:00Z",
+        "GIT_COMMITTER_DATE": "2026-12-09T00:00:00Z",
+    }
+    run_git(root, "commit", "-q", "-m", "first", env_extra=day1)
     first = run_git(root, "rev-parse", "HEAD")
     write_file(root, "b.txt", "two\n")
     run_git(root, "add", "b.txt")
-    run_git(root, "commit", "-q", "-m", "second")
+    run_git(root, "commit", "-q", "-m", "second", env_extra=day2)
     return first
 
 
