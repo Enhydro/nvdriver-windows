@@ -205,6 +205,26 @@ class RealRepoTests(unittest.TestCase):
         known = load_baseline(baseline_path)
         self.assertEqual(new_gaps(report, known), [])
 
+    def test_committed_baseline_equals_gap_set(self) -> None:
+        # Shrink-only enforcement, growth side (G5-3 hardening): the
+        # committed baseline must be EXACTLY the current gap set
+        # (generator output), so baseline growth without a
+        # corresponding gap (re-adding a covered module) is RED just
+        # like a dropped real gap. new_gaps alone is growth-blind by
+        # construction (gaps - baseline).
+        baseline_path = ROOT / "tools/test_coverage_baseline.json"
+        if not baseline_path.exists():
+            self.skipTest("baseline not yet generated")
+        report = self.real_report()
+        known = load_baseline(baseline_path)
+        gaps = gap_keys(report)
+        self.assertEqual(
+            sorted(known),
+            sorted(gaps),
+            "committed baseline must equal generator gap set exactly: "
+            f"extra={sorted(known - gaps)} missing={sorted(gaps - known)}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
