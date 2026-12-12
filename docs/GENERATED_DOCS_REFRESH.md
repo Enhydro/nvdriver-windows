@@ -4,6 +4,15 @@ Evidence tags: `[A]` static generator output, `[V]` offline test
 verification. Every regenerated doc below was produced by its
 generator script only — no hand edits to generated files.
 
+Erratum (Helper-1, batch gate): `docs/GATE_LEDGER.md` moved from the
+freshness-checked registry to `UNCHECKABLE_DOCS` as a volatile
+snapshot — it audits HANDOFF.md evidence tags, which are edited
+continuously, so every handoff commit stale-dated it (same precedent
+as `HANDOFF_STRUCTURE_AUDIT.md`). Regenerate on demand with
+`python3 tools/audit_gate_ledger.py --markdown docs/GATE_LEDGER.md`;
+scorecard check #37 still validates the tree vs
+`tools/gate_ledger_baseline.json` independently. **[A][V]**
+
 ## 2026-12-11 — Gate parity/acceptance ledger (H2-3)
 
 Registered `docs/GATE_LEDGER.md` (new in H2-3, Orch-Helper-2): generated

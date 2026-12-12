@@ -140,7 +140,7 @@ class RealRepoTests(unittest.TestCase):
         report = check_generated_docs_fresh(ROOT)
         self.assertTrue(report["ok"], report)
         self.assertEqual(report["stale"], [])
-        self.assertGreaterEqual(report["checked_count"], 21)
+        self.assertGreaterEqual(report["checked_count"], 20)
         self.assertIn("docs/MODEL_WIRING_AUDIT.md", report["fresh"])
         self.assertIn("docs/KMD_WIRING_READINESS.md", report["fresh"])
         self.assertIn("docs/IRQL_AUDIT.md", report["fresh"])
@@ -148,9 +148,13 @@ class RealRepoTests(unittest.TestCase):
         self.assertIn("docs/GATE_ISOLATION_AUDIT.md", report["fresh"])
         self.assertIn("docs/PCI_BUS_TOUCH_AUDIT.md", report["fresh"])
         self.assertIn("docs/DEBUG_BREAK_AUDIT.md", report["fresh"])
-        self.assertIn("docs/GATE_LEDGER.md", report["fresh"])
         uncheckable_docs = {u["doc"] for u in report["uncheckable"]}
         self.assertIn("docs/PARITY_STATUS.md", uncheckable_docs)
+        # GATE_LEDGER audits HANDOFF.md (edited continuously): volatile
+        # snapshot like HANDOFF_STRUCTURE_AUDIT, not freshness-checked;
+        # scorecard #37 still validates the tree vs baseline.
+        self.assertIn("docs/GATE_LEDGER.md", uncheckable_docs)
+        self.assertNotIn("docs/GATE_LEDGER.md", report["fresh"])
 
     def test_cli_json_real_repo(self):
         proc = subprocess.run(

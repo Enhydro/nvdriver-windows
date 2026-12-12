@@ -138,11 +138,6 @@ GENERATED_DOCS: List[Dict[str, object]] = [
         "argv": ["tools/audit_gate_isolation.py", "--markdown", "{out}"],
         "mode": "file",
     },
-    {
-        "doc": "docs/GATE_LEDGER.md",
-        "argv": ["tools/audit_gate_ledger.py", "--markdown", "{out}"],
-        "mode": "file",
-    },
 ]
 
 UNCHECKABLE_DOCS = [
@@ -160,6 +155,17 @@ UNCHECKABLE_DOCS = [
             "volatile snapshot: audits HANDOFF.md, which is edited "
             "continuously; regenerate on demand with "
             "tools/audit_handoff_structure.py --markdown"
+        ),
+    },
+    {
+        "doc": "docs/GATE_LEDGER.md",
+        "reason": (
+            "volatile snapshot: audits HANDOFF.md evidence tags "
+            "(edited continuously, so every handoff commit would "
+            "stale-date it); regenerate on demand with "
+            "tools/audit_gate_ledger.py --markdown. Scorecard check "
+            "#37 still validates the tree against "
+            "tools/gate_ledger_baseline.json independently."
         ),
     },
 ]
