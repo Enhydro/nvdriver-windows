@@ -36,6 +36,7 @@ const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/amper
 const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
 const VBLANK_RS: &str = include_str!("../../../kernel-wddm/src/vblank_chain.rs");
 const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
+const PERMIT_IO_RS: &str = include_str!("../../../kernel-wddm/src/permit_io.rs");
 const FLIP_CHAIN_RS: &str = include_str!("../src/gpu/display/flip_chain_model.rs");
 const SCANOUT_PRESENTER_RS: &str = include_str!("../src/gpu/display/scanout_presenter.rs");
 

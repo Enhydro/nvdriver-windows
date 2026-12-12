@@ -16,6 +16,7 @@ mod intrinsics;
 pub mod klog;
 pub mod nt;
 pub mod pci;
+pub mod permit_io;
 pub mod sync;
 pub mod vbios_dump;
 pub mod vblank_chain;
