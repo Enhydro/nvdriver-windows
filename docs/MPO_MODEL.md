@@ -23,6 +23,13 @@ Those names identify the public integration surface; no binary layout is asserte
 `D3DDDIFORMAT`, color-space, EOTF, rotation/scaling, flip-flag, and NTSTATUS mappings are
 **UNVERIFIED** by this model and intentionally absent. The enums in Rust are logical names only.
 
+**[A]** Cursor-plane boundary (T-e): `PlaneKind::Cursor` in `mpo_model` is a logical plane
+classification only — the hardware cursor is a per-head cursor channel, not an MPO window
+plane, and its planning (sizes 64/128/256, formats, pitch, hotspot positioning, clipping)
+lives in `color_cursor_model` (see `docs/COLOR_CURSOR_MODEL.md`). MPO plane/format checks
+must not be applied to cursor surfaces, and cursor plans must not be encoded as window
+flips. **[A]**
+
 ## Model behavior [A]
 
 `check_mpo3_support(planes, timing, caps)` validates a nonempty fixed-size plane list against

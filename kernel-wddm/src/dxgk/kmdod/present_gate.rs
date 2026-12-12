@@ -271,6 +271,7 @@ impl PresentGate {
     /// The KMD executes power waits synchronously inside the DDI, so an
     /// intermediate state is immediately completed to quiescence and the
     /// merged plan is reported. Returns `(from, to, plan_len, gpu_steps)`.
+    #[inline(never)]
     pub fn note_power(&mut self, device_power_state: u32) -> Option<(u64, u64, u64, u64)> {
         let event = match device_power_state {
             1 => LifecycleEvent::SetPowerD0,

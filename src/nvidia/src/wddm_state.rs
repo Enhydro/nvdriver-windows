@@ -439,6 +439,18 @@ impl WddmState {
         NvStatus::OK
     }
 
+    /// Whether this driver supports enabling/disabling the given
+    /// `DXGK_INTERRUPT_TYPE` [D]. Supported = types with a real
+    /// notify path in-tree: DMA_COMPLETED(1), DMA_PREEMPTED(2),
+    /// CRTC_VSYNC(3), DISPLAYONLY_VSYNC(5),
+    /// MONITORED_FENCE_SIGNALED(11). Everything else is
+    /// unsupported; `DxgkDdiControlInterrupt{2,3}` then return
+    /// `STATUS_NOT_IMPLEMENTED` per contract [D] instead of the
+    /// previous unconditional SUCCESS.
+    pub const fn control_interrupt_supported(interrupt_type: u32) -> bool {
+        matches!(interrupt_type, 1 | 2 | 3 | 5 | 11)
+    }
+
     #[inline(never)]
     pub fn control_interrupt(&mut self, interrupt_type: u32, enable: bool) -> NvStatus {
         let bit = 1u32.checked_shl(interrupt_type & 31).unwrap_or(0);
@@ -749,6 +761,19 @@ impl Default for WddmState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_interrupt_supported_set_is_pinned() {
+        // [V] T-g/N8: exactly the notify-backed types are supported;
+        // reserved (0, 4), MPO-vsync variants (7, 10, 18), miracast
+        // (8), page-fault (9, 12), and out-of-range values are not.
+        for t in [1u32, 2, 3, 5, 11] {
+            assert!(WddmState::control_interrupt_supported(t), "type {t}");
+        }
+        for t in [0u32, 4, 6, 7, 8, 9, 10, 12, 13, 18, 20, 21, u32::MAX] {
+            assert!(!WddmState::control_interrupt_supported(t), "type {t}");
+        }
+    }
 
     #[test]
     fn wddm_device_alloc_context_paging_submit_interrupt_lifecycle() {

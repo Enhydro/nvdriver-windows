@@ -754,6 +754,7 @@ unsafe fn blit_rect(
 }
 
 /// `DxgkDdiPresentDisplayOnly`: copies moved/dirty regions (or the whole frame) of `pSource` into the scanout surface.
+/// IRQL: PASSIVE_LEVEL [D] (zero-level synchronization).
 pub unsafe extern "system" fn present_display_only(ctx: Pvoid, args: Pvoid) -> Status {
     if ctx.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
@@ -773,9 +774,16 @@ pub unsafe extern "system" fn present_display_only(ctx: Pvoid, args: Pvoid) -> S
             ptr::read_unaligned(a.add(0x30).cast::<*const i32>()),
         )
     };
+    // Honest returns (T-d): the contract reserves SUCCESS for a
+    // completed present [D]; unusable args are INVALID_PARAMETER,
+    // not a fake success (the KdPresBad record is retained).
     if src.is_null() || bpp != 4 {
         klog::record(b"KdPresBad", src as u64, u64::from(bpp), 0, 0);
-        return NtStatus::SUCCESS.raw();
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    if (n_moves > 0 && moves.is_null()) || (n_dirty > 0 && dirty.is_null()) {
+        klog::record(b"KdPresBad", u64::from(n_moves), u64::from(n_dirty), 2, 0);
+        return NtStatus::INVALID_PARAMETER.raw();
     }
     let mut freq = 0i64;
     // SAFETY: kernel API contract: safe at this IRQL; freq is stack storage written by the call

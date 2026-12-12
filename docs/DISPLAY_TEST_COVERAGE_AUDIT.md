@@ -12,12 +12,12 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 710 pub fns in 50 files, 710 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 725 pub fns in 50 files, 724 called from tests, 1 uncovered (0 baselined, 1 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
-| `src/nvidia/src/gpu/display/child_model.rs` | 7 | 7 | - |
-| `src/nvidia/src/gpu/display/color_cursor_model.rs` | 17 | 17 | - |
+| `src/nvidia/src/gpu/display/child_model.rs` | 8 | 8 | - |
+| `src/nvidia/src/gpu/display/color_cursor_model.rs` | 26 | 26 | - |
 | `src/nvidia/src/gpu/display/dcb.rs` | 6 | 6 | - |
 | `src/nvidia/src/gpu/display/dp_aux.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/dp_aux_train.rs` | 14 | 14 | - |
@@ -40,7 +40,7 @@ Totals: 710 pub fns in 50 files, 710 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/evo_update_sequence.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/evo_window.rs` | 2 | 2 | - |
 | `src/nvidia/src/gpu/display/first_modeset_model.rs` | 39 | 39 | - |
-| `src/nvidia/src/gpu/display/flip_chain_model.rs` | 31 | 31 | - |
+| `src/nvidia/src/gpu/display/flip_chain_model.rs` | 34 | 33 | flush_for_mode_change_into |
 | `src/nvidia/src/gpu/display/flip_completion_model.rs` | 29 | 29 | - |
 | `src/nvidia/src/gpu/display/gate5_aux_read.rs` | 7 | 7 | - |
 | `src/nvidia/src/gpu/display/gate5_budget_fit.rs` | 13 | 13 | - |
@@ -59,12 +59,12 @@ Totals: 710 pub fns in 50 files, 710 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/mpo_model.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/mst_topology_model.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/panel_edp_psr_model.rs` | 14 | 14 | - |
-| `src/nvidia/src/gpu/display/present_model.rs` | 40 | 40 | - |
+| `src/nvidia/src/gpu/display/present_model.rs` | 41 | 41 | - |
 | `src/nvidia/src/gpu/display/scanout_plan.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/scanout_presenter.rs` | 33 | 33 | - |
 | `src/nvidia/src/gpu/display/sim_dp_sink.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 35 | 35 | - |
-| `src/nvidia/src/gpu/display/vidpn_model.rs` | 7 | 7 | - |
+| `src/nvidia/src/gpu/display/vidpn_model.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/vrr_gsync.rs` | 4 | 4 | - |
 
 ## Uncovered pub fns (baseline)
@@ -73,4 +73,4 @@ Totals: 710 pub fns in 50 files, 710 called from tests, 0 uncovered (0 baselined
 
 ## New gaps
 
-- none
+- `src/nvidia/src/gpu/display/flip_chain_model.rs` :: `flush_for_mode_change_into`

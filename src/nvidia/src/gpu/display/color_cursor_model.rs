@@ -6,11 +6,16 @@
 //! the ordered cursor steps the KMD executes.
 //!
 //! Open-source provenance (clean-room; no proprietary code, no binaries):
-//! - 3x4 S3.16 row-major CSC (`C' = M x [R,G,B,1]`,
-//!   `nvkms-api-types.h:325-335`) and the FMT coefficient tables for
-//!   Rec.601/709/2020 limited/full (`nvkms-evo3.c:82-101` selector enum,
-//!   `:111-237` matrices). Exact values are reproduced as data, never as
-//!   copied code.
+//! - 3x4 CSC (`C' = M x [in0,in1,in2,1]`): the API struct is documented
+//!   S3.16 (`nvkms-api-types.h`, `NvKmsCscMatrix`), but the hardware
+//!   path is S5.16 — `nvkms-evo3.c` programs FMT/OCSC coefficients
+//!   verbatim via `DRF_NUM` truncation into 21-bit fields ("generic 3x4
+//!   S5.16 coefficient matrix that SW must explicitly configure"), and
+//!   the FMT preset table (`nvkms-evo3.c:111-237` in the 620 tree) fits
+//!   the signed 21-bit range exactly. FMT preset columns are
+//!   `[Cr, Y, Cb, 1]`. Exact values are reproduced as data, never as
+//!   copied code. (Resolved T-e follow-up from public OGM 620.85.02
+//!   sources; generic-override field width remains UNVERIFIED.)
 //! - LUT hardware state shape (`lutEntries`, `vssSegments`,
 //!   `nvkms-types.h:594-601`) and cursor HW state (`x, y` + composition
 //!   params, `nvkms-types.h:603-608`).
@@ -198,9 +203,113 @@ pub fn build_srgb_lut(out: &mut [u16], entries: usize, channels: usize) -> Resul
     Ok(entries)
 }
 
-/// 3x4 row-major CSC matrix, signed 2's-complement fixed point with
-/// 3 integer bits and 16 fractional bits (`nvkms-api-types.h:325-335`).
-/// Output color C' = M x [R, G, B, 1].
+/// Hardware LUT entries per stage (`NV_NUM_EVO_LUT_ENTRIES`,
+/// `nvkms-types.h`): the HW surface holds 1025 entries (API ramps are
+/// `NVKMS_LUT_ARRAY_SIZE = 1024`, `nvkms-api-types.h`).
+pub const HW_LUT_ENTRIES: usize = 1025;
+/// VSS header size in LUT entries (`NV_LUT_VSS_HEADER_SIZE`).
+pub const LUT_VSS_HEADER_ENTRIES: usize = 4;
+/// Total entries in one HW LUT stage array (header + entries).
+pub const LUT_HW_SURFACE_ENTRIES: usize = LUT_VSS_HEADER_ENTRIES + HW_LUT_ENTRIES;
+/// Bytes per HW LUT entry (`NVKMS_LUT_CAPS_LUT_ENTRY_SIZE`): one
+/// `{Red, Green, Blue, Unused}` u16 quad (`NVEvoLutEntryRec`).
+pub const LUT_ENTRY_BYTES: usize = 8;
+
+/// LUT entry formats (`NvKmsLUTFormat`, `nvkms-api-types.h`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LutEntryFormat {
+    /// Normalized fixed point mapping [0,1] to [0x0000, 0xFFFF].
+    Unorm16,
+    /// Half-precision float entries (kept typed; no FP16 math here).
+    Fp16,
+    /// 14-bit workaround format for HW bug 813188 (see conversion).
+    Unorm14War813188,
+}
+
+/// UNORM16 → UNORM14_WAR_813188 conversion, exact open formula:
+/// `((unorm16 >> 2) & ~7) + 0x6000` (`nvkms-api-types.h`).
+pub const fn unorm16_to_war14(v: u16) -> u16 {
+    ((v >> 2) & !7u16).saturating_add(0x6000)
+}
+
+/// Pack planar per-component API ramps (`NvKmsLutRamps`: separate
+/// red/green/blue arrays of at most [`MAX_LUT_ENTRIES`] u16 each) into
+/// HW surface entries `{R, G, B, Unused=0}` interleaved quads.
+/// Returns the entry count written.
+pub fn pack_lut_hw_entries(
+    red: &[u16],
+    green: &[u16],
+    blue: &[u16],
+    out: &mut [u16],
+) -> Result<usize, LutError> {
+    let entries = red.len();
+    if entries == 0 {
+        return Err(LutError::Empty);
+    }
+    if green.len() != entries || blue.len() != entries {
+        return Err(LutError::BadChannels);
+    }
+    if entries > MAX_LUT_ENTRIES {
+        return Err(LutError::TooLong);
+    }
+    match entries.checked_mul(4) {
+        Some(n) if n <= out.len() => {}
+        _ => return Err(LutError::TooLong),
+    }
+    let mut i = 0;
+    while i < entries {
+        let base = i * 4;
+        let r = match red.get(i) {
+            Some(&v) => v,
+            None => return Err(LutError::Empty),
+        };
+        let g = match green.get(i) {
+            Some(&v) => v,
+            None => return Err(LutError::Empty),
+        };
+        let b = match blue.get(i) {
+            Some(&v) => v,
+            None => return Err(LutError::Empty),
+        };
+        match out.get_mut(base) {
+            Some(o) => *o = r,
+            None => return Err(LutError::TooLong),
+        }
+        match out.get_mut(base + 1) {
+            Some(o) => *o = g,
+            None => return Err(LutError::TooLong),
+        }
+        match out.get_mut(base + 2) {
+            Some(o) => *o = b,
+            None => return Err(LutError::TooLong),
+        }
+        match out.get_mut(base + 3) {
+            Some(o) => *o = 0,
+            None => return Err(LutError::TooLong),
+        }
+        i += 1;
+    }
+    Ok(entries)
+}
+
+/// Validate an HW LUT surface entry count against the stage array
+/// capacity (header + [`HW_LUT_ENTRIES`]). Returns total surface
+/// entries including the VSS header. VSS segment-count bounds are
+/// capability-reported (`NvKmsLUTCaps`) and **UNVERIFIED** here.
+pub const fn validate_lut_hw_surface(lut_entries: usize) -> Result<usize, LutError> {
+    if lut_entries == 0 {
+        Err(LutError::Empty)
+    } else if lut_entries > HW_LUT_ENTRIES {
+        Err(LutError::TooLong)
+    } else {
+        Ok(lut_entries + LUT_VSS_HEADER_ENTRIES)
+    }
+}
+
+/// 3x4 row-major CSC matrix. Stored entries are signed 21-bit S5.16
+/// field values (see module header for the S3.16-API-comment vs S5.16-HW
+/// discrepancy). Output C' = M x [in0, in1, in2, 1]; for the FMT presets
+/// the input vector is `[Cr, Y, Cb, 1]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CscMatrix {
     pub m: [[i32; 4]; 3],
@@ -435,16 +544,72 @@ const fn sat_i32(v: i64) -> i32 {
     }
 }
 
-const fn mul_s316(a: i32, b: i32) -> i32 {
+/// Sign-extend a stored 21-bit S5.16 field value (HW programming
+/// truncates via `DRF_NUM`; presets use the full 21-bit range,
+/// including negative coefficients encoded above `0x10_0000`).
+const fn sx21(v: i32) -> i32 {
+    let x = v & 0x001F_FFFF;
+    if x & 0x0010_0000 != 0 {
+        x - 0x0020_0000
+    } else {
+        x
+    }
+}
+
+const fn mul_s5_16(a: i32, b: i32) -> i32 {
     sat_i32(((a as i64 * b as i64) + 0x8000) >> 16)
 }
 
 const fn dot(a0: i32, a1: i32, a2: i32, a3: i32, r: i32, g: i32, b: i32) -> i32 {
-    let acc = mul_s316(a0, r) as i64 + mul_s316(a1, g) as i64 + mul_s316(a2, b) as i64 + a3 as i64;
+    let acc = mul_s5_16(sx21(a0), r) as i64
+        + mul_s5_16(sx21(a1), g) as i64
+        + mul_s5_16(sx21(a2), b) as i64
+        + sx21(a3) as i64;
     sat_i32(acc)
 }
 
-/// Apply a matrix to S3.16 `(r, g, b)`. Saturating; panic-free.
+/// CSC coefficient envelope = the signed 21-bit S5.16 field range
+/// `[-0x20_0000, 0x1F_FFFF]` ([-32.0, 32.0) at 16 fractional bits):
+/// every entry of the open FMT preset tables lies inside it, and HW
+/// programming truncates to this field (`DRF_NUM` in `nvkms-evo3.c`).
+/// The API header's S3.16 comment does not describe the FMT/HW path
+/// (see module header); generic-override field width is UNVERIFIED.
+pub const CSC_COEF_MIN: i32 = -0x0020_0000;
+/// See [`CSC_COEF_MIN`].
+pub const CSC_COEF_MAX: i32 = 0x001F_FFFF;
+
+/// CSC validation failures (NOT numeric status; KMD maps them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CscError {
+    CoefOutOfRange,
+}
+
+/// Validate all 12 entries (3x3 coefficients + offset column) against the
+/// [`CSC_COEF_MIN`]..=[`CSC_COEF_MAX`] envelope. All 13 preset matrices
+/// (identity + 12 YUV tables) pass by construction.
+pub fn validate_csc(m: &CscMatrix) -> Result<(), CscError> {
+    let mut r = 0;
+    while r < 3 {
+        let mut c = 0;
+        while c < 4 {
+            let v = match m.m.get(r).and_then(|row| row.get(c)) {
+                Some(&v) => v,
+                None => return Err(CscError::CoefOutOfRange),
+            };
+            if !(CSC_COEF_MIN..=CSC_COEF_MAX).contains(&v) {
+                return Err(CscError::CoefOutOfRange);
+            }
+            c += 1;
+        }
+        r += 1;
+    }
+    Ok(())
+}
+
+/// Apply a matrix to coded inputs `(in0, in1, in2)` in matrix column
+/// order (for the FMT presets: `(Cr, Y, Cb)`), with `1.0 = 0x10000` and
+/// coefficients/offsets decoded as signed 21-bit S5.16. Saturating;
+/// panic-free.
 pub const fn apply_csc(m: &CscMatrix, r: i32, g: i32, b: i32) -> [i32; 3] {
     let [[a00, a01, a02, a03], [a10, a11, a12, a13], [a20, a21, a22, a23]] = m.m;
     [
@@ -508,6 +673,7 @@ pub enum CursorError {
     BadHotspot,
     NoSurface,
     NotVisible,
+    BadPitch,
 }
 
 /// Validate a pointer: known size, hotspot strictly inside (`< size`),
@@ -598,6 +764,97 @@ pub fn clip_cursor(
             y1: cy1 as u32,
         },
     )
+}
+
+/// Bytes per cursor pixel for a format (ARGB/premul = 4 B stored;
+/// XorMask = 1 bpp legacy path, UNVERIFIED on current silicon).
+pub const fn cursor_bytes_per_pixel(format: CursorFormat) -> u32 {
+    match format {
+        CursorFormat::Argb8888 | CursorFormat::PremulArgb8888 => 4,
+        CursorFormat::XorMask => 1,
+    }
+}
+
+/// Minimum row pitch in bytes for a cursor surface of `size_px` in
+/// `format`: `width * bpp` for byte formats, `ceil(width / 8)` for the
+/// 1 bpp XorMask. Strides above the minimum (padding) are accepted by
+/// [`validate_cursor_pitch`]; the hardware maximum pitch cited in the
+/// module header (`nvkms-evo3.c:3198`) is **UNVERIFIED** here and is
+/// deliberately not invented.
+pub const fn cursor_min_pitch_bytes(size: CursorSize, format: CursorFormat) -> u32 {
+    let w = size.pixels() as u32;
+    match format {
+        CursorFormat::XorMask => w.div_ceil(8),
+        _ => w.saturating_mul(cursor_bytes_per_pixel(format)),
+    }
+}
+
+/// Validate a cursor row pitch: must be at least the format minimum for
+/// the pointer size. Returns the accepted pitch.
+pub const fn validate_cursor_pitch(
+    size: CursorSize,
+    format: CursorFormat,
+    pitch_bytes: u32,
+) -> Result<u32, CursorError> {
+    if pitch_bytes < cursor_min_pitch_bytes(size, format) {
+        Err(CursorError::BadPitch)
+    } else {
+        Ok(pitch_bytes)
+    }
+}
+
+/// Cursor top-left coordinate for a hotspot position: `pos - hotspot`,
+/// saturating (panic-free for `i32::MIN`/`MAX` positions).
+pub const fn cursor_top_left(pos: i32, hot: u16) -> i32 {
+    pos.saturating_sub(hot as i32)
+}
+
+/// Semantic cursor position plan (T-e): raw screen point plus its
+/// hotspot-derived top-left and visibility/clip classification. The
+/// single EVO word encoder (`evo_method_stream::build_cursor_hotspot_
+/// stream`, G5-2 owned — this module deliberately contains no second
+/// word encoder) consumes the **raw** point (`pos_x`/`pos_y`) with no
+/// hotspot adjustment, per G5-2's Nouveau trail
+/// (`dispnv50/wndw.c:365-368`, `cursc37a.c:41-45`); whether that point
+/// is semantically top-left or hotspot anchor is **UNVERIFIED** in the
+/// open sources, so both values travel explicitly and the KMD picks —
+/// never a second offset inside the encoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorPositionPlan {
+    pub pos_x: i32,
+    pub pos_y: i32,
+    pub top_left_x: i32,
+    pub top_left_y: i32,
+    pub visibility: CursorVisibility,
+    pub clip: ClipRect,
+}
+
+/// Plan a cursor position for the currently programmed pointer: applies
+/// the pointer's hotspot offset, then clips against `mode`. Requires a
+/// programmed pointer (else `NotVisible`, blink-rule style); does not
+/// mutate `state` (the KMD applies the plan, then records via
+/// [`plan_move`]).
+pub fn plan_cursor_position(
+    state: &CursorState,
+    mode: &DisplayTiming,
+    pos_x: i32,
+    pos_y: i32,
+) -> Result<CursorPositionPlan, CursorError> {
+    let pointer = match state.pointer {
+        Some(p) => p,
+        None => return Err(CursorError::NotVisible),
+    };
+    let top_left_x = cursor_top_left(pos_x, pointer.hot_x);
+    let top_left_y = cursor_top_left(pos_y, pointer.hot_y);
+    let (visibility, clip) = clip_cursor(mode, pointer.size.pixels(), top_left_x, top_left_y);
+    Ok(CursorPositionPlan {
+        pos_x,
+        pos_y,
+        top_left_x,
+        top_left_y,
+        visibility,
+        clip,
+    })
 }
 
 /// Ordered cursor operations for the KMD (Evo cursor programming happens

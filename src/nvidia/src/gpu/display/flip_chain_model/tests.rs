@@ -412,6 +412,23 @@ fn mode_change_flush_supersedes_and_gates() {
 }
 
 #[test]
+fn into_batch_variants_match_wrappers() {
+    // [V] Caller-storage variants (PE frame fix) emit the same outcomes
+    // as the by-value wrappers into a reused scratch batch.
+    let mut c = chain3();
+    submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    let mut scratch = FlipChainBatch::empty();
+    c.on_hardware_vblank_into(hw_at(100, true, VA0), &mut scratch)
+        .unwrap();
+    assert_eq!(completions(&scratch)[0], (1, CompletionKind::Flipped));
+    c.drain_into(5000, DrainReason::TdrReset, &mut scratch)
+        .unwrap();
+    assert_eq!(completions(&scratch)[0], (2, CompletionKind::FailedHonest));
+    assert_eq!(c.pending_len(), 0);
+}
+
+#[test]
 fn tdr_drain_exactly_once_and_restart() {
     // [V] TDR drain completes every staged token exactly once
     // (queued -> FailedHonest, cancelled -> Cancelled; never flips),

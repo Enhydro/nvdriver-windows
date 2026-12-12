@@ -1777,7 +1777,14 @@ unsafe extern "system" fn dxgk_ddi_add_device(
         c.wddm_state.init_zeroed();
         c.display.init_zeroed();
         c.present_gate = kmdod::present_gate::PresentGate::new();
-        c.vblank_chain = crate::vblank_chain::VblankChainState::new(0, 4, fw_flip_timing());
+        // SAFETY: c is the zeroed pool context; vblank_chain field storage
+        // is valid and uninitialized (in-place construction, no stack temp)
+        crate::vblank_chain::VblankChainState::init_in_place(
+            core::ptr::addr_of_mut!((*c).vblank_chain),
+            0,
+            4,
+            fw_flip_timing(),
+        );
         c.submit_validator =
             nv_win_core::gpu::umd_submit_valid::SubmitValidator::with_reference_caps();
         *miniport_device_context = raw;
@@ -2900,6 +2907,32 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
         arg.primary_address as u64,
         0,
     );
+    // T-d honest flag refusal (ruling M7: gate 6 is VsyncLocked
+    // only; FlipImmediateMmIo bit3 is not advertised in FlipCaps).
+    // Flags sits at +552 in the documented layout (Context[65] at
+    // +32, D3DDDI_MAX_BROADCAST_CONTEXT = 64 [D]).
+    // SAFETY: args non-null checked above; dxgkrnl passes the full
+    // documented DXGKARG_SETVIDPNSOURCEADDRESS, so +552 is in-bounds.
+    let flip_flags = unsafe { core::ptr::read_unaligned(args.cast::<u8>().add(552).cast::<u32>()) };
+    let verdict = nv_win_core::gpu::display::present_model::flip_flags_verdict(flip_flags);
+    if verdict != nv_win_core::gpu::display::present_model::FlipFlagsVerdict::Accept {
+        static FLIPFL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        let vcode = match verdict {
+            nv_win_core::gpu::display::present_model::FlipFlagsVerdict::RefuseImmediate => 1u64,
+            nv_win_core::gpu::display::present_model::FlipFlagsVerdict::RefuseSharedPrimary => 2u64,
+            nv_win_core::gpu::display::present_model::FlipFlagsVerdict::Accept => 0u64,
+        };
+        record_if_changed(
+            &FLIPFL_LAST,
+            b"KdFlipFl",
+            u64::from(flip_flags & 0xffff) | (vcode << 32),
+            u64::from(flip_flags),
+            vcode,
+            u64::from(arg.vid_pn_source_id),
+            0,
+        );
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
     let st = NtStatus::from_nv_status(ctx.display.flip_primary(
         arg.vid_pn_source_id,
         arg.primary_segment,
@@ -2976,6 +3009,17 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address_mpo3(
         u64::from(arg.plane_count),
         0,
     );
+    // Honest plane bound (G6-8): hardware caps report a single
+    // plane (`query_hw_caps`: max_planes = 1, supports_mpo3 =
+    // false), and `flip_primary` only records metadata — it does
+    // not reject multi-plane sets (the previous comment claiming
+    // rejection there was wrong). `STATUS_INVALID_PARAMETER` is
+    // the documented return for an unprocessable flip request in
+    // the hardware flip queue model [D]. PlaneCount == 1 keeps
+    // the previous single-plane metadata path unchanged.
+    if arg.plane_count != 1 {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
     let st = NtStatus::from_nv_status(ctx.display.flip_primary(
         arg.vid_pn_source_id,
         2,
@@ -2983,8 +3027,8 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address_mpo3(
         arg.plane_count,
         Some(&mut ctx.bar0_map),
     ));
-    // Same interlock consult as the base flip path (MPO planes are capped
-    // to one by `query_hw_caps`; multi-plane sets stay rejected there).
+    // Same interlock consult as the base flip path (single-plane
+    // only; multi-plane sets are rejected by the guard above).
     {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
@@ -3275,6 +3319,23 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt2(
     // `[A]` WDK: DXGK_INTERRUPT_STATE / DXGK_CRTC_VSYNC_STATE both use 0 = ENABLE (1 = disable keep phase,
     // 2 = disable no phase); the old code read nonzero as enable.
     let enable = arg.interrupt_state == 0;
+    // Honest type gate (T-g/N8): unsupported types return the
+    // documented STATUS_NOT_IMPLEMENTED [D] instead of claiming
+    // an enable that never happens. Guard sits before the locked
+    // region so KMD-lead arm wiring inside it is untouched.
+    if !nv_win_core::wddm_state::WddmState::control_interrupt_supported(arg.interrupt_type) {
+        static CIUNS2_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        record_if_changed(
+            &CIUNS2_LAST,
+            b"KdCiUns",
+            u64::from(arg.interrupt_type),
+            u64::from(arg.interrupt_type),
+            u64::from(enable),
+            0,
+            0,
+        );
+        return NtStatus::NOT_IMPLEMENTED.raw();
+    }
     let st = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
@@ -3327,6 +3388,22 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt3(
     );
     // `[A]` d3dkmddi.h (10.0.26100): DXGK_INTERRUPT_ENABLE = 0, DXGK_INTERRUPT_DISABLE = 1 (was inverted, `!= 0`).
     let enable = arg.interrupt_state == 0;
+    // Honest type gate (T-g/N8): same documented
+    // STATUS_NOT_IMPLEMENTED refusal as CI2, before the locked
+    // region (arm wiring inside stays untouched).
+    if !nv_win_core::wddm_state::WddmState::control_interrupt_supported(arg.interrupt_type) {
+        static CIUNS3_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        record_if_changed(
+            &CIUNS3_LAST,
+            b"KdCiUns",
+            u64::from(arg.interrupt_type) | (1 << 40),
+            u64::from(arg.interrupt_type),
+            u64::from(enable),
+            u64::from(arg.vid_pn_source_id),
+            0,
+        );
+        return NtStatus::NOT_IMPLEMENTED.raw();
+    }
     // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
     let _ = ctx.display.control_vsync(arg.vid_pn_source_id, enable);
@@ -3403,24 +3480,55 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
         // EN clear unconditional (de-init, K3 ruling; D3 is stop-like).
         crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, true);
     } else if device_power_state == 1 {
-        ctx.vblank_chain = crate::vblank_chain::VblankChainState::new(0, 4, fw_flip_timing());
+        // Fresh chain at D0 (plain-data state: overwrite in place).
+        // SAFETY: ctx.vblank_chain holds expired plain-data state with no
+        // Drop obligations; init_in_place rewrites every field.
+        unsafe {
+            crate::vblank_chain::VblankChainState::init_in_place(
+                core::ptr::addr_of_mut!((*ctx).vblank_chain),
+                0,
+                4,
+                fw_flip_timing(),
+            );
+        }
     }
     NtStatus::from_nv_status(ctx.wddm_state.set_power_state(device_power_state)).raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_reset_device(_miniport_device_context: Pvoid) {}
+/// `DxgkDdiQueryDependentEngineGroup`. IRQL: PASSIVE_LEVEL [D].
+/// Contract [D]: must return STATUS_SUCCESS; the mask is a
+/// ULONGLONG including the reset node itself. The previous u32
+/// write truncated the mask field and left its upper half
+/// untouched; now the full u64 verdict from
+/// `submit_model::dependent_node_mask` is written.
 unsafe extern "system" fn dxgk_ddi_query_dependent_engine_group(
     _miniport_device_context: Pvoid,
     p_args: Pvoid,
 ) -> NtStatusRaw {
-    klog::record(b"DdiQDEG", 0, 0, 0, 0);
     if !p_args.is_null() {
-        // DXGKARG_QUERYDEPENDENTENGINEGROUP: +0x00 NodeOrdinal, +0x04 EngineOrdinal, +0x08 DependentNodeOrdinalMask
-        let w = p_args.cast::<u32>();
-        // SAFETY: w is the dxgkrnl-owned result block for this call (DXGKARG_RESETENGINE/QUERYRESULT layout, >= 12 bytes); only the first three dwords are accessed
-        let node = unsafe { *w.add(0) };
-        // SAFETY: w is the dxgkrnl-owned result block for this call (DXGKARG_RESETENGINE/QUERYRESULT layout, >= 12 bytes); only the first three dwords are accessed
-        unsafe { *w.add(2) = 1u32.checked_shl(node).unwrap_or(0) };
+        // SAFETY: p_args non-null; DXGKARG_QUERYDEPENDENTENGINEGROUP
+        // prefix (NodeOrdinal@+0, EngineOrdinal@+4, mask@+8) is
+        // documented [D]; unaligned accesses are alignment-safe.
+        let (node, engine) = unsafe {
+            (
+                core::ptr::read_unaligned(p_args.cast::<u32>()),
+                core::ptr::read_unaligned(p_args.cast::<u8>().add(4).cast::<u32>()),
+            )
+        };
+        let mask = nv_win_core::gpu::submit_model::dependent_node_mask(node);
+        // SAFETY: same non-null documented block as the reads above;
+        // the u64 write covers exactly the mask field at +8.
+        unsafe {
+            core::ptr::write_unaligned(p_args.cast::<u8>().add(8).cast::<u64>(), mask)
+        };
+        klog::record(
+            b"DdiQDEG",
+            u64::from(node),
+            u64::from(engine),
+            mask,
+            0,
+        );
     }
     NtStatus::SUCCESS.raw()
 }
@@ -4679,6 +4787,14 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
     NtStatus::SUCCESS.raw()
 }
 
+/// `DxgkDdiPresentToHwQueue`. IRQL: PASSIVE_LEVEL [D]. Honest
+/// refusal (G6-8): the previous SUCCESS claimed "successfully
+/// copied the content" [D] while dropping the present and its
+/// fence unsignalled. STATUS_NOT_SUPPORTED is not in the
+/// documented return table (noted in ACTIVATION_FAILURE_AUDIT.md);
+/// it is chosen over a fake copy so the failure is visible to
+/// dxgkrnl/DWM instead of a silent black frame or a fence wait.
+/// `CreateHwQueue`/submit-to-queue are unchanged.
 unsafe extern "system" fn dxgk_ddi_present_to_hw_queue(
     h_hw_queue: Pvoid,
     args: Pvoid,
@@ -4686,9 +4802,8 @@ unsafe extern "system" fn dxgk_ddi_present_to_hw_queue(
     if h_hw_queue.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
-    // Diagnostic (P-Pi-05 audit): this stub drops hw-queue presents
-    // without flip/fence work. Record the first calls so a guest klog
-    // shows whether DWM/WARP presents take this path at all.
+    // Diagnostic (P-Pi-05 audit): record the first calls so a guest
+    // klog shows whether DWM/WARP presents take this path at all.
     static PRES_HWQ_LOG: AtomicU32 = AtomicU32::new(0);
     if PRES_HWQ_LOG.fetch_add(1, Ordering::Relaxed) < 6 {
         // Layout of DXGKARG_PRESENTTOHWQUEUE is not mirrored in nv-win-abi;
@@ -4697,7 +4812,7 @@ unsafe extern "system" fn dxgk_ddi_present_to_hw_queue(
         let q = |o: usize| unsafe { args.cast::<u8>().add(o).cast::<u64>().read_unaligned() };
         klog::record(b"PresHwQ", q(0x00), q(0x08), q(0x10), q(0x18));
     }
-    NtStatus::SUCCESS.raw()
+    NtStatus::NOT_SUPPORTED.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_create_process(
@@ -6920,25 +7035,14 @@ unsafe extern "system" fn dxgk_ddi_restart_from_timeout(
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
         let r = ctx.present_gate.note_tdr(false);
-        // Vblank restart seat: restart_after_tdr ONLY (K2 ruling). On
-        // wrong-state the chain stays Stopped (honest failed/no-flip
+        // Vblank restart seat: restart_after_tdr ONLY (K2 ruling). The
+        // final vblank_chain API re-arms BOTH chains internally (A6 fold:
+        // proof chain first, then flip chain; 3 = no head was armed).
+        // Any nonzero leaves the chain Stopped (honest failed/no-flip
         // state) — never silently replace it: a fresh chain would reset
         // token ids/fence/counters and could reopen a Stop-terminal
-        // chain. Fresh chains are built only at StartDevice/D0. On
-        // success also restore vblank control intent (A6).
-        if crate::vblank_chain::restart_after_tdr(&mut ctx.vblank_chain) == 0 {
-            let permit = ctx
-                .present_gate
-                .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
-                == nv_win_core::hw_gate::GateDecision::Allow;
-            let _ = crate::vblank_chain::control_vblank(
-                &mut ctx.vblank_chain,
-                &mut ctx.bar0_map,
-                crate::vblank_chain::INTERRUPT_CRTC_VSYNC,
-                true,
-                permit,
-            );
-        }
+        // chain. Fresh chains are built only at StartDevice/D0.
+        let _ = crate::vblank_chain::restart_after_tdr(&mut ctx.vblank_chain);
         r
     };
     klog::record(b"TdrPlan", tdr_to, tdr_len, 1, 0);
@@ -7104,6 +7208,10 @@ unsafe extern "system" fn dxgk_ddi_set_pointer_shape(_adapter: Pvoid, args: Pvoi
                 Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadHotspot) => 2,
                 Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,
                 Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,
+                // BadPitch is unreachable from validate_pointer (pitch is
+                // validated separately via validate_cursor_pitch); map it
+                // to its own code so the match stays exhaustive.
+                Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadPitch) => 5,
             }
         }
     };
@@ -7319,13 +7427,16 @@ unsafe extern "system" fn dxgk_ddi_query_vid_pn_hw_capability(
     args: Pvoid,
 ) -> NtStatusRaw {
     // Layout pinned [D] (nv_win_abi::wddm_args::DxgkArgQueryVidPnHwCapability):
-    // real SourceId/TargetId are read and logged change-only, and the
-    // VidPnHWCaps word is explicitly written 0 (no driver-emulation
-    // claims: rotation/scaling/cloning/color-convert bits all clear,
-    // matching the present_model caps logged below). `mpo_model` stays
-    // unwired here: no MPO planes exist to validate (see P-GLM-10
-    // rework); calling it with constants would only pad the audit.
-    let caps_word: u32 = 0;
+    // real SourceId/TargetId are read and logged change-only. The
+    // VidPnHWCaps word is DERIVED (G6-9): no transform is software-
+    // emulated (the EVO pipeline generates rotation/scaling/cloning
+    // directly and the display is on-device), so the documented
+    // hardware-capability word is 0 — see
+    // `vidpn_model::vidpn_hw_capability_word` + tests. `mpo_model`
+    // stays unwired here: no MPO planes exist to validate (see
+    // P-GLM-10 rework); calling it with constants would pad the audit.
+    let caps_word =
+        nv_win_core::gpu::display::vidpn_model::vidpn_hw_capability_word(0);
     if !args.is_null() {
         // SAFETY: args was null-checked at handler entry; read_unaligned of the fixed-layout argument struct
         let parsed = unsafe {
@@ -7703,10 +7814,42 @@ unsafe extern "system" fn dxgk_ddi_set_target_adjusted_colorimetry(
     NtStatus::SUCCESS.raw()
 }
 
+/// `DxgkDdiDisplayDetectControl`. IRQL: PASSIVE_LEVEL [D].
+/// Poll requests refuse with INVALID_PARAMETER while the child
+/// awareness is AlwaysConnected (HPD polling not enabled) per
+/// the documented contract [D]; other actions keep the previous
+/// SUCCESS path (no detection programming exists pre-gate-5).
 unsafe extern "system" fn dxgk_ddi_display_detect_control(
     _adapter: Pvoid,
-    _args: Pvoid,
+    args: Pvoid,
 ) -> NtStatusRaw {
+    if args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // SAFETY: args non-null; DXGKARG_DISPLAYDETECTCONTROL is one
+    // documented bitfield word at +0 [D]; unaligned read is safe.
+    let word = unsafe { core::ptr::read_unaligned(args.cast::<u32>()) };
+    let awareness =
+        if nv_win_core::gpu::display::vidpn_model::child_policy_always_connected() {
+            nv_win_core::gpu::display::child_model::HpdAwareness::AlwaysConnected
+        } else {
+            nv_win_core::gpu::display::child_model::HpdAwareness::Interruptible
+        };
+    if nv_win_core::gpu::display::child_model::display_detect_verdict(word, awareness)
+        == nv_win_core::gpu::display::child_model::DisplayDetectVerdict::InvalidParameter
+    {
+        static DETCTL_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        record_if_changed(
+            &DETCTL_LAST,
+            b"KdDetCtl",
+            u64::from(word),
+            u64::from(word & 0x00ff_ffff),
+            u64::from((word >> 24) & 0xf),
+            0,
+            0,
+        );
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
     NtStatus::SUCCESS.raw()
 }
 

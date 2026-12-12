@@ -146,6 +146,38 @@ pub const fn commit_ready(sources: &[SourceState; MAX_SOURCES], affected: u32) -
     }
 }
 
+/// `DXGK_SETVIDPNSOURCEADDRESS_FLAGS` bits (d3dkmddi.h):
+/// ModeChange=bit0, FlipImmediate=bit1, FlipOnNextVSync=bit2,
+/// SharedPrimaryTransition=bit6.
+pub const SETVIDPNSOURCEADDRESS_FLAG_MODE_CHANGE: u32 = 1 << 0;
+pub const SETVIDPNSOURCEADDRESS_FLAG_FLIP_IMMEDIATE: u32 = 1 << 1;
+pub const SETVIDPNSOURCEADDRESS_FLAG_FLIP_ON_NEXT_VSYNC: u32 = 1 << 2;
+pub const SETVIDPNSOURCEADDRESS_FLAG_SHARED_PRIMARY_TRANSITION: u32 = 1 << 6;
+
+/// Verdict for `DXGKARG_SETVIDPNSOURCEADDRESS.Flags` under the
+/// gate-6 caps reality (orchestrator ruling M7): immediate flips
+/// are modeled but DENIED and not advertised
+/// (`DXGK_FLIPCAPS.FlipImmediateMmIo` bit3 stays 0; only
+/// FlipOnVSyncMmIo/VsyncLocked is claimed). Shared-primary
+/// transitions cannot be validated seamless pre-gate-5, which is
+/// the documented `STATUS_INVALID_PARAMETER` refusal path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlipFlagsVerdict {
+    Accept,
+    RefuseImmediate,
+    RefuseSharedPrimary,
+}
+
+pub const fn flip_flags_verdict(flags: u32) -> FlipFlagsVerdict {
+    if flags & SETVIDPNSOURCEADDRESS_FLAG_SHARED_PRIMARY_TRANSITION != 0 {
+        FlipFlagsVerdict::RefuseSharedPrimary
+    } else if flags & SETVIDPNSOURCEADDRESS_FLAG_FLIP_IMMEDIATE != 0 {
+        FlipFlagsVerdict::RefuseImmediate
+    } else {
+        FlipFlagsVerdict::Accept
+    }
+}
+
 pub const fn query_hw_caps() -> MpoCaps {
     MpoCaps {
         max_planes: 1,

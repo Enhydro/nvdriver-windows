@@ -220,6 +220,24 @@ pub const fn child_policy_always_connected() -> bool {
     true
 }
 
+/// The six documented `D3DKMDT_VIDPN_HW_CAPABILITY` bits
+/// (rotation/scaling/cloning/color-convert/linked-output/remote);
+/// Reserved bits must be zero [D].
+pub const VIDPN_HW_CAP_KNOWN_MASK: u32 = 0x3f;
+
+/// Derive the `DxgkDdiQueryVidPnHwCapability` answer word [D]:
+/// a SET bit means the driver emulates that transform in software
+/// via the graphics engine; CLEAR means display-pipeline hardware
+/// generates it directly. The function reports *hardware*
+/// capability, so on this adapter (EVO pipeline generates
+/// rotation/scaling/cloning natively, display on-device) the
+/// honest word for the implemented emulation set (empty) is 0.
+/// Reserved input bits are masked out so the word can never
+/// violate the Reserved=0 rule [D].
+pub const fn vidpn_hw_capability_word(emulated_mask: u32) -> u32 {
+    emulated_mask & VIDPN_HW_CAP_KNOWN_MASK
+}
+
 /// Fix (5): decode timing-request inputs (activity/update kinds travel in
 /// `input_flags`; exact WDK bit masks UNVERIFIED, echoed opaquely).
 pub const fn decode_timing_request(target_id: u32, input_flags: u32) -> PlanOp {

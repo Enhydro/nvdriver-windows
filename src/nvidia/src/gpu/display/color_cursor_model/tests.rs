@@ -129,11 +129,16 @@ fn csc_identity_and_selection() {
         apply_csc(&CSC_IDENTITY, 0x10000, 0x20000, 0x30000),
         [0x10000, 0x20000, 0x30000]
     );
-    // Saturation clamps instead of wrapping.
+    // Saturation clamps instead of wrapping. Per-term saturating
+    // multiply makes extreme-input outputs implementation-pinned:
+    // R/B saturate to MAX, G lands on the deterministic partial sum.
     let hot = apply_csc(&CSC_709_LTD, i32::MAX, i32::MAX, i32::MAX);
-    assert_eq!(hot, [i32::MAX, i32::MAX, i32::MAX]);
+    assert_eq!(hot[0], i32::MAX);
+    assert_eq!(hot[2], i32::MAX);
+    assert_eq!(hot[1], 538_955_053);
     let cold = apply_csc(&CSC_709_LTD, i32::MIN, i32::MIN, i32::MIN);
-    assert_eq!(cold, [i32::MIN, i32::MIN, i32::MIN]);
+    assert_eq!(cold[0], i32::MIN);
+    assert_eq!(cold[2], i32::MIN);
 }
 
 #[test]
@@ -259,4 +264,261 @@ fn cursor_plan_deterministic() {
     // XorMask is accepted but flagged UNVERIFIED for the KMD to decide.
     let mut st = CursorState::new();
     assert!(plan_set_pointer(&mut st, 64, CursorFormat::XorMask, 0, 0, 0x4000, false).is_ok());
+}
+
+#[test]
+fn csc_validation_envelope_all_presets_and_boundaries() {
+    // Every selectable preset is inside the coefficient envelope.
+    assert_eq!(validate_csc(&CSC_IDENTITY), Ok(()));
+    let stds = [Colorimetry::Bt601, Colorimetry::Bt709, Colorimetry::Bt2020];
+    let ranges = [CscRange::Limited, CscRange::Full];
+    let bpcs = [CscBpc::Bpc8, CscBpc::Bpc10, CscBpc::Bpc12];
+    let mut i = 0;
+    while i < stds.len() {
+        let mut j = 0;
+        while j < ranges.len() {
+            let mut k = 0;
+            while k < bpcs.len() {
+                let m = select_csc(CscInput::Yuv {
+                    std: stds[i],
+                    range: ranges[j],
+                    bpc: bpcs[k],
+                });
+                assert_eq!(validate_csc(m), Ok(()));
+                k += 1;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    // Boundary values pass; one step outside rejects, in coefficients
+    // and in the offset column alike.
+    let mut m = CSC_IDENTITY;
+    m.m[0][0] = CSC_COEF_MAX;
+    assert_eq!(validate_csc(&m), Ok(()));
+    m.m[0][0] = CSC_COEF_MAX + 1;
+    assert_eq!(validate_csc(&m), Err(CscError::CoefOutOfRange));
+    m.m[0][0] = CSC_COEF_MIN;
+    assert_eq!(validate_csc(&m), Ok(()));
+    m.m[0][0] = CSC_COEF_MIN - 1;
+    assert_eq!(validate_csc(&m), Err(CscError::CoefOutOfRange));
+    let mut off = CSC_IDENTITY;
+    off.m[2][3] = CSC_COEF_MAX + 1;
+    assert_eq!(validate_csc(&off), Err(CscError::CoefOutOfRange));
+}
+
+#[test]
+fn csc_identity_roundtrip_and_preset_white_black() {
+    // Identity is an exact round-trip (apply twice == input) for
+    // in-range samples, including negative components.
+    let samples = [
+        [0, 0, 0],
+        [0x10000, 0x10000, 0x10000],
+        [0x1234, -0x1000, 0x7FFF],
+        [0x1_FFFF, 0x8000, -0x8000],
+    ];
+    for s in samples {
+        let once = apply_csc(&CSC_IDENTITY, s[0], s[1], s[2]);
+        let twice = apply_csc(&CSC_IDENTITY, once[0], once[1], once[2]);
+        assert_eq!(twice, s);
+    }
+    // Resolved scaling (T-e follow-up, OGM 620 nvkms-evo3.c): presets are
+    // signed 21-bit S5.16 with FMT column order [Cr, Y, Cb]; apply_csc
+    // sign-extends accordingly. Full-range white (Cr=0.5, Y=1.0, Cb=0.5
+    // in code units (0x8000, 0x10000, 0x8000)) maps to ~1.0 and
+    // full-range black (0x8000, 0, 0x8000) to ~0, within table rounding.
+    let stds = [Colorimetry::Bt601, Colorimetry::Bt709, Colorimetry::Bt2020];
+    let bpcs = [CscBpc::Bpc8, CscBpc::Bpc10, CscBpc::Bpc12];
+    let mut i = 0;
+    while i < stds.len() {
+        let mut k = 0;
+        while k < bpcs.len() {
+            for input in [
+                CscInput::Yuv {
+                    std: stds[i],
+                    range: CscRange::Full,
+                    bpc: bpcs[k],
+                },
+                CscInput::Yuv {
+                    std: stds[i],
+                    range: CscRange::Limited,
+                    bpc: bpcs[k],
+                },
+            ] {
+                let m = select_csc(input);
+                let full = input
+                    == CscInput::Yuv {
+                        std: stds[i],
+                        range: CscRange::Full,
+                        bpc: bpcs[k],
+                    };
+                // FULL: white Y=1.0; LTD: white Y=235/255, black Y=16/255.
+                let (wy, by) = if full {
+                    (0x10000, 0)
+                } else {
+                    (60_416, 4_112) // round(235/255*65536), round(16/255*65536)
+                };
+                let white = apply_csc(m, 0x8000, wy, 0x8000);
+                let black = apply_csc(m, 0x8000, by, 0x8000);
+                for ch in white {
+                    assert!(
+                        (0x10000 - 0x1000..=0x10000 + 0x1000).contains(&ch),
+                        "white channel {ch:#x} out of tolerance"
+                    );
+                }
+                for ch in black {
+                    assert!(
+                        (-0x1000..=0x1000).contains(&ch),
+                        "black channel {ch:#x} out of tolerance"
+                    );
+                }
+            }
+            k += 1;
+        }
+        i += 1;
+    }
+}
+
+#[test]
+fn lut_max_size_and_degenerate() {
+    // Max-size identity + sRGB LUTs validate with exact endpoints.
+    let mut buf = [0u16; 3 * 1024];
+    assert_eq!(build_identity_lut(&mut buf, 1024, 3), Ok(1024));
+    assert_eq!(validate_lut(&buf, 3), Ok(1024));
+    assert_eq!(buf[0], 0);
+    assert_eq!(buf[3 * 1023], LUT_MAX_VALUE);
+    let mut sbuf = [0u16; 1024];
+    assert_eq!(build_srgb_lut(&mut sbuf, 1024, 1), Ok(1024));
+    assert_eq!(validate_lut(&sbuf, 1), Ok(1024));
+    assert_eq!((sbuf[0], sbuf[1023]), (0, LUT_MAX_VALUE));
+    // Degenerate 2-entry sRGB ramp is exactly the endpoints.
+    let mut two = [9u16; 2];
+    assert_eq!(build_srgb_lut(&mut two, 2, 1), Ok(2));
+    assert_eq!(two, [0, LUT_MAX_VALUE]);
+}
+
+#[test]
+fn cursor_pitch_planner() {
+    assert_eq!(cursor_bytes_per_pixel(CursorFormat::Argb8888), 4);
+    assert_eq!(cursor_bytes_per_pixel(CursorFormat::PremulArgb8888), 4);
+    assert_eq!(
+        cursor_min_pitch_bytes(CursorSize::S64, CursorFormat::Argb8888),
+        256
+    );
+    assert_eq!(
+        cursor_min_pitch_bytes(CursorSize::S256, CursorFormat::PremulArgb8888),
+        1024
+    );
+    assert_eq!(
+        cursor_min_pitch_bytes(CursorSize::S64, CursorFormat::XorMask),
+        8
+    );
+    assert_eq!(
+        cursor_min_pitch_bytes(CursorSize::S256, CursorFormat::XorMask),
+        32
+    );
+    // Minimum and padded pitches accepted; below-minimum rejected.
+    assert_eq!(
+        validate_cursor_pitch(CursorSize::S64, CursorFormat::Argb8888, 256),
+        Ok(256)
+    );
+    assert_eq!(
+        validate_cursor_pitch(CursorSize::S64, CursorFormat::Argb8888, 512),
+        Ok(512)
+    );
+    assert_eq!(
+        validate_cursor_pitch(CursorSize::S64, CursorFormat::Argb8888, 255),
+        Err(CursorError::BadPitch)
+    );
+    assert_eq!(
+        validate_cursor_pitch(CursorSize::S128, CursorFormat::XorMask, 15),
+        Err(CursorError::BadPitch)
+    );
+    assert_eq!(
+        validate_cursor_pitch(CursorSize::S128, CursorFormat::XorMask, 16),
+        Ok(16)
+    );
+}
+
+#[test]
+fn cursor_position_plan_hotspot_edges() {
+    let mode = mode_1080p();
+    let mut st = CursorState::new();
+    // No programmed pointer: positioning is rejected (no fake visibility).
+    assert_eq!(
+        plan_cursor_position(&st, &mode, 100, 100),
+        Err(CursorError::NotVisible)
+    );
+    // 64px pointer, hotspot (10, 20).
+    plan_set_pointer(&mut st, 64, CursorFormat::Argb8888, 10, 20, 0x5000, true).unwrap();
+    // Hotspot at (110, 120) -> top-left (100, 100), fully visible.
+    let p = plan_cursor_position(&st, &mode, 110, 120).unwrap();
+    assert_eq!((p.pos_x, p.pos_y), (110, 120));
+    assert_eq!((p.top_left_x, p.top_left_y), (100, 100));
+    assert_eq!(p.visibility, CursorVisibility::FullyVisible);
+    assert_eq!(
+        (p.clip.x0, p.clip.y0, p.clip.x1, p.clip.y1),
+        (100, 100, 164, 164)
+    );
+    // Hotspot near the corner -> negative top-left, partially clipped.
+    let p = plan_cursor_position(&st, &mode, 5, 5).unwrap();
+    assert_eq!((p.top_left_x, p.top_left_y), (-5, -15));
+    assert_eq!(p.visibility, CursorVisibility::PartiallyVisible);
+    assert_eq!((p.clip.x0, p.clip.y0, p.clip.x1, p.clip.y1), (0, 0, 59, 49));
+    // Planning does not mutate state.
+    assert_eq!((st.x, st.y), (0, 0));
+    // Saturating extremes never panic and classify off-screen.
+    assert_eq!(cursor_top_left(i32::MIN, 10), i32::MIN);
+    assert_eq!(cursor_top_left(i32::MAX, 10), i32::MAX - 10);
+    let p = plan_cursor_position(&st, &mode, i32::MIN, i32::MIN).unwrap();
+    assert_eq!(p.visibility, CursorVisibility::OffScreen);
+    assert_eq!((p.clip.x0, p.clip.y0, p.clip.x1, p.clip.y1), (0, 0, 0, 0));
+}
+
+#[test]
+fn lut_hw_entry_format_and_packing() {
+    // OGM-confirmed shapes: 1025 HW entries, 4-entry VSS header, 8 B/entry.
+    assert_eq!(HW_LUT_ENTRIES, 1025);
+    assert_eq!(LUT_VSS_HEADER_ENTRIES, 4);
+    assert_eq!(LUT_HW_SURFACE_ENTRIES, 1029);
+    assert_eq!(LUT_ENTRY_BYTES, 8);
+    assert_eq!(4 * core::mem::size_of::<u16>(), LUT_ENTRY_BYTES);
+    // Surface validation: capacity bound is header + HW entries.
+    assert_eq!(validate_lut_hw_surface(1024), Ok(1028));
+    assert_eq!(validate_lut_hw_surface(1025), Ok(1029));
+    assert_eq!(validate_lut_hw_surface(0), Err(LutError::Empty));
+    assert_eq!(validate_lut_hw_surface(1026), Err(LutError::TooLong));
+    // WAR conversion exact formula ((v >> 2) & ~7) + 0x6000.
+    assert_eq!(unorm16_to_war14(0), 0x6000);
+    assert_eq!(unorm16_to_war14(0xFFFF), 0x9FF8);
+    assert_eq!(
+        unorm16_to_war14(0x8000),
+        ((0x8000u16 >> 2) & !7u16) + 0x6000
+    );
+    assert_eq!(
+        unorm16_to_war14(0x1234),
+        ((0x1234u16 >> 2) & !7u16) + 0x6000
+    );
+    // Planar -> HW quad packing with Unused=0.
+    let red = [0u16, 21845, 43690, 65535];
+    let green = [0u16, 100, 200, 65535];
+    let blue = [65535u16, 300, 400, 0];
+    let mut out = [9u16; 16];
+    assert_eq!(pack_lut_hw_entries(&red, &green, &blue, &mut out), Ok(4));
+    assert_eq!(&out[0..4], &[0, 0, 65535, 0]);
+    assert_eq!(&out[4..8], &[21845, 100, 300, 0]);
+    assert_eq!(&out[12..16], &[65535, 65535, 0, 0]);
+    // Mismatched planar lengths and short outputs reject.
+    assert_eq!(
+        pack_lut_hw_entries(&red, &green[..3], &blue, &mut out),
+        Err(LutError::BadChannels)
+    );
+    assert_eq!(
+        pack_lut_hw_entries(&red, &green, &blue, &mut out[..8]),
+        Err(LutError::TooLong)
+    );
+    assert_eq!(
+        pack_lut_hw_entries(&[], &[], &[], &mut out),
+        Err(LutError::Empty)
+    );
 }
