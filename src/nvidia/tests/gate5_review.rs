@@ -1733,23 +1733,84 @@ fn stageb_s2_skeleton_pinned() {
         .find("validate_scanout_layout(")
         .expect("step-1 must validate layout before reserving");
     let seam_at = s1body
-        .find("ampere_s2_usable_window()")
-        .expect("step-1 must pass through the usable-window seam");
+        .find("ampere_s2_ensure_planner()")
+        .expect("step-1 must pass through the planner ensure seam");
     assert!(
         occ_at < val_at && val_at < seam_at,
-        "step-1 order must be occupied ({occ_at}) -> validate ({val_at}) -> usable seam ({seam_at})"
-    );
-    // Typed-refuse terminal (Hardening joint-mutant gap): the
-    // usable-window gate must refuse, and the fallthrough must
-    // still refuse — a joint Some((0,0)) + fallthrough-0 mutant
-    // must fail here even though production double-refuses today.
-    assert!(
-        s1body.contains("ampere_s2_usable_window().is_none()"),
-        "step-1 must refuse when no usable window can be derived"
+        "step-1 order must be occupied ({occ_at}) -> validate ({val_at}) -> ensure planner ({seam_at})"
     );
     assert!(
-        s1body.trim_end().ends_with("        2"),
-        "step-1 must terminate in the typed refuse (2) until the reserve API lands"
+        s1body.contains("planner.alloc("),
+        "step-1 must allocate from the session planner"
+    );
+    assert!(
+        s1body.contains("ScanoutAlloc::bind("),
+        "step-1 must bind the allocation as scanout before storing"
+    );
+    assert!(
+        s1body.contains("s2_slots[request.slot] = Some("),
+        "step-1 must store the bound slot on success"
+    );
+    let ens_at = AMPERE_RS
+        .find("fn ampere_s2_ensure_planner(")
+        .expect("ensure_planner missing");
+    let ens = &AMPERE_RS[ens_at..];
+    let ens_end = ens.find("\n    }").expect("ensure_planner close missing");
+    let ens_body = &ens[..ens_end];
+    assert!(
+        ens_body.contains("PhysicalMemory::new("),
+        "ensure_planner must construct the session planner"
+    );
+    assert!(
+        ens_body.contains(".reserve(ReserveKind::InstVram"),
+        "ensure_planner must reserve the display instance carve"
+    );
+    assert!(
+        ens_body.contains(".reserve(ReserveKind::Vga"),
+        "ensure_planner must reserve the VGA workspace"
+    );
+    assert!(
+        ens_body.contains("wm::PRAMIN_SIZE"),
+        "Ampere VGA reserve must use the cited PRAMIN envelope size"
+    );
+    assert!(
+        ens_body.contains("gsp_boot::GH100_VGA_WORKSPACE_SIZE"),
+        "Blackwell VGA reserve must use the cited GH100 workspace size"
+    );
+    assert!(
+        s1body.contains("ampere_s2_scanout_arch()"),
+        "step-1 must bind with the session-detected arch, never a hardcoded constant"
+    );
+    assert!(
+        !s1body.contains("ScanoutArch::Blackwell"),
+        "step-1 body must not hardcode Blackwell (session arch only)"
+    );
+    let arch_at = AMPERE_RS
+        .find("fn ampere_s2_scanout_arch(")
+        .expect("scanout arch mapping missing");
+    let arch = &AMPERE_RS[arch_at..];
+    let arch_end = arch.find("\n    }").expect("scanout arch close missing");
+    let arch_body = &arch[..arch_end];
+    assert!(
+        arch_body.contains("ArchFamily::Ampere"),
+        "arch mapping must key on the session ArchFamily"
+    );
+    assert!(
+        arch_body.contains("ScanoutArch::Ampere"),
+        "GA10x (Ampere) session must bind the Ampere layout"
+    );
+    assert!(
+        s1body.contains("PhysicalSegmentKind::VramInvisible"),
+        "step-1 must prefer VramInvisible placement"
+    );
+    assert!(
+        s1body.contains("no CPU write"),
+        "placement contract must state no CPU write is assumed (CE-DMA path)"
+    );
+    assert_eq!(
+        ens_body.matches("self.s2_planner = Some(planner)").count(),
+        1,
+        "planner must be stored exactly once, after all reserves succeed"
     );
     assert!(
         AMPERE_RS.contains("pub geometry: Option<"),
@@ -1763,8 +1824,16 @@ fn stageb_s2_skeleton_pinned() {
     );
     assert!(
         GSP_SESSION_RS.contains("pub s2_planner: Option<")
-            && GSP_SESSION_RS.contains("pub s2_slots: [Option<S2SlotState>; 4]"),
-        "session must own the step-1 planner + slots"
+            && GSP_SESSION_RS.contains("pub s2_slots: [Option<S2SlotState>; 4]")
+            && GSP_SESSION_RS.contains("pub bar1_size: u64")
+            && GSP_SESSION_RS.contains("self.bar1_size = bar1_info.size")
+            && GSP_SESSION_RS.contains("pub arch_family: ArchFamily")
+            && GSP_SESSION_RS.contains("self.arch_family = identity.arch_family"),
+        "session must own the step-1 planner + slots + runtime bar1_size + arch"
+    );
+    assert!(
+        AMPERE_RS.contains("self.arch_family = ArchFamily::Ampere"),
+        "GA10x boot path must record the Ampere session arch"
     );
     let s4 = AMPERE_RS
         .find("fn ampere_s2_step4_plan_shell(")
