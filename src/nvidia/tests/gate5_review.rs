@@ -1371,6 +1371,7 @@ fn kernel_cp_adoption_wired() {
         root.display()
     );
     let mut found = 0usize;
+    let mut legacy_calls = 0usize;
     for file in files {
         let src = fs::read_to_string(&file).unwrap_or_default();
         for needle in [
@@ -1382,7 +1383,12 @@ fn kernel_cp_adoption_wired() {
                 found += 1;
             }
         }
+        legacy_calls += src.matches(".submit(").count();
     }
+    assert_eq!(
+        legacy_calls, 0,
+        "kernel must not call legacy FlipChain::submit() (adoption uses submit_with_head only)"
+    );
     assert!(
         found >= 3,
         "kernel adoption callers missing (submit_with_head + ack + refused)"

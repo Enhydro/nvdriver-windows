@@ -429,3 +429,14 @@ amended C3 core lands. Shape:
   path exercised in the same commit. Teardown mirrors section
   8.3 through existing stop/TDR seats (readiness already cleared
   there, including the sampler binding).
+
+### S3 adoption landing notes (wt/kmd-s3adopt)
+
+- Kernel off legacy path: `note_flip` now calls
+  `submit_with_head` only; the wired pin asserts zero
+  `.submit(` calls in kernel-wddm (both-direction mutants).
+- **Open item (Orch A ruling):** core legacy `Accepted` staging
+  stays on main for the presenter until presenter ack adoption
+  (G5-5 follow-up); its removal is a separate later core commit
+  with its own review. The adoption stack lands complete only
+  (C4 + G5-2 push/ack + S2) after reviews + Windows gate.
