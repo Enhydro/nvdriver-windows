@@ -60,6 +60,7 @@ pub enum RegisterError {
     VerifyMismatch,
     AlreadyMapped,
     NotMapped,
+    UnverifiedMap,
     AlreadyBound,
     ZeroHandle,
     ZeroChannel,
@@ -199,6 +200,9 @@ pub fn plan_ctxdma_bind(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct S2SlotSteps {
     pub map: Option<GmmuMapPlan>,
+    /// Set only after `step2_gmmu_map`'s walk-verify passes.
+    /// Step 3 refuses to bind from an unverified walk.
+    pub map_verified: bool,
     pub ctxdma: Option<u32>,
     pub channel: Option<u32>,
     step1_live: bool,
@@ -222,6 +226,7 @@ impl S2SlotSteps {
     pub const fn new() -> Self {
         Self {
             map: None,
+            map_verified: false,
             ctxdma: None,
             channel: None,
             step1_live: true,
@@ -235,6 +240,18 @@ impl S2SlotSteps {
             return Err(RegisterError::AlreadyMapped);
         }
         self.map = Some(plan);
+        self.map_verified = false;
+        Ok(())
+    }
+
+    /// Record that the arena walk-verify passed for the marked
+    /// plan. Only `step2_gmmu_map` calls this, after
+    /// `verify_gmmu_map` succeeds; step 3 requires it.
+    pub fn mark_verified(&mut self) -> Result<(), RegisterError> {
+        if self.map.is_none() {
+            return Err(RegisterError::NotMapped);
+        }
+        self.map_verified = true;
         Ok(())
     }
 
@@ -243,6 +260,9 @@ impl S2SlotSteps {
     pub fn mark_bound(&mut self, handle: u32, channel: u32) -> Result<(), RegisterError> {
         if self.map.is_none() {
             return Err(RegisterError::NotMapped);
+        }
+        if !self.map_verified {
+            return Err(RegisterError::UnverifiedMap);
         }
         if self.ctxdma.is_some() {
             return Err(RegisterError::AlreadyBound);
@@ -266,6 +286,7 @@ impl S2SlotSteps {
             return Some(UnwindAction::FreeCtxdma(handle));
         }
         if let Some(plan) = self.map.take() {
+            self.map_verified = false;
             return Some(UnwindAction::UnmapGmmu(plan));
         }
         if self.step1_live {
@@ -509,6 +530,7 @@ pub fn step2_gmmu_map(
         _ => return Err(RegisterError::ArchMismatch),
     }
     verify_gmmu_map(arena, arena_pa, &plan)?;
+    steps.mark_verified()?;
     io.install_gmmu_root(arena_pa)?;
     Ok(())
 }
@@ -525,6 +547,9 @@ pub fn step3_ctxdma_bind(
 ) -> Result<(), RegisterError> {
     if steps.map.is_none() {
         return Err(RegisterError::NotMapped);
+    }
+    if !steps.map_verified {
+        return Err(RegisterError::UnverifiedMap);
     }
     let plan = plan_ctxdma_bind(alloc, io.window_channel())?;
     let handle =

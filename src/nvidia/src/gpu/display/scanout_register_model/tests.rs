@@ -237,6 +237,15 @@ fn step3_requires_map_and_known_channel() {
     steps
         .mark_mapped(plan_gmmu_map(&alloc, ScanoutArch::Ampere, FB_BASE, VA).unwrap())
         .unwrap();
+    assert_eq!(
+        step3_ctxdma_bind(&mut io, &mut steps, &alloc),
+        Err(RegisterError::UnverifiedMap)
+    );
+    assert_eq!(
+        io.alloc_calls, 0,
+        "unverified walk must refuse before RM alloc"
+    );
+    steps.mark_verified().unwrap();
     io.channel = 0;
     assert_eq!(
         step3_ctxdma_bind(&mut io, &mut steps, &alloc),
@@ -257,6 +266,7 @@ fn step3_happy_path_marks_bound() {
     steps
         .mark_mapped(plan_gmmu_map(&alloc, ScanoutArch::Ampere, FB_BASE, VA).unwrap())
         .unwrap();
+    steps.mark_verified().unwrap();
     step3_ctxdma_bind(&mut io, &mut steps, &alloc).expect("bind");
     assert_eq!(steps.ctxdma, Some(0xBEEF_0001));
     assert_eq!(steps.channel, Some(0xC67E_0000));
@@ -276,6 +286,7 @@ fn step3_alloc_refused_is_fail_closed_unmarked() {
     steps
         .mark_mapped(plan_gmmu_map(&alloc, ScanoutArch::Ampere, FB_BASE, VA).unwrap())
         .unwrap();
+    steps.mark_verified().unwrap();
     assert_eq!(
         step3_ctxdma_bind(&mut io, &mut steps, &alloc),
         Err(RegisterError::CapabilityRefused)
@@ -307,6 +318,7 @@ fn unwind_failure_at_every_step_exact_reverse() {
     let mut io = MockIo::refusing_install();
     io.bind_ok = false;
     s.mark_mapped(plan).unwrap();
+    s.mark_verified().unwrap();
     assert_eq!(
         step3_ctxdma_bind(&mut io, &mut s, &alloc),
         Err(RegisterError::CapabilityRefused)
@@ -343,4 +355,114 @@ fn arch_mismatch_refuses_before_write() {
     .unwrap_err();
     assert_eq!(err, RegisterError::ArchMismatch);
     assert!(arena.iter().all(|&w| w == 0));
+}
+
+#[test]
+fn step3_never_binds_from_unverified_walk() {
+    // M5 invariant: a marked-but-never-verified plan (step 2
+    // bypassed or failed before walk-verify) can never reach the
+    // RM alloc/bind calls, via either entry point.
+    let alloc = fixture_alloc(ScanoutArch::Ampere);
+    let mut steps = S2SlotSteps::new();
+    let mut io = MockIo::refusing_install();
+    steps
+        .mark_mapped(plan_gmmu_map(&alloc, ScanoutArch::Ampere, FB_BASE, VA).unwrap())
+        .unwrap();
+    assert!(!steps.map_verified);
+    assert_eq!(
+        step3_ctxdma_bind(&mut io, &mut steps, &alloc),
+        Err(RegisterError::UnverifiedMap)
+    );
+    assert_eq!(
+        steps.mark_bound(0xBEEF_0001, 0xC67E_0000),
+        Err(RegisterError::UnverifiedMap)
+    );
+    assert_eq!(io.alloc_calls, 0);
+    assert_eq!(io.bind_calls, 0);
+    assert_eq!(steps.ctxdma, None);
+    // After verify, the same bind proceeds.
+    steps.mark_verified().unwrap();
+    step3_ctxdma_bind(&mut io, &mut steps, &alloc).expect("verified bind");
+    assert_eq!(steps.ctxdma, Some(0xBEEF_0001));
+}
+
+#[test]
+fn unwind_partial_indices_exact_reverse_and_idempotent() {
+    // M4 invariant: at every partial-failure index the drain is
+    // the exact reverse sequence, each action exactly once, and
+    // a second drain is empty (walker clears as it emits).
+    let alloc = fixture_alloc(ScanoutArch::Ampere);
+    let plan = plan_gmmu_map(&alloc, ScanoutArch::Ampere, FB_BASE, VA).unwrap();
+    let drain = |s: &mut S2SlotSteps| {
+        let mut out = [None, None, None, None];
+        for slot in out.iter_mut() {
+            *slot = s.unwind_next();
+        }
+        out
+    };
+
+    // Index 0: step 1 only.
+    let mut s = S2SlotSteps::new();
+    assert_eq!(
+        drain(&mut s),
+        [Some(UnwindAction::UndoStep1), None, None, None]
+    );
+    assert_eq!(
+        drain(&mut s),
+        [None, None, None, None],
+        "second drain empty"
+    );
+
+    // Index 1: mapped (verified or not), step 3 never ran.
+    let mut s = S2SlotSteps::new();
+    s.mark_mapped(plan).unwrap();
+    s.mark_verified().unwrap();
+    assert_eq!(
+        drain(&mut s),
+        [
+            Some(UnwindAction::UnmapGmmu(plan)),
+            Some(UnwindAction::UndoStep1),
+            None,
+            None
+        ]
+    );
+    assert_eq!(
+        drain(&mut s),
+        [None, None, None, None],
+        "second drain empty"
+    );
+    assert!(!s.map_verified, "unmap clears verified");
+
+    // Index 2: bound. Mid-drain snapshot must agree with the walker.
+    let mut s = S2SlotSteps::new();
+    let mut io = MockIo::refusing_install();
+    s.mark_mapped(plan).unwrap();
+    s.mark_verified().unwrap();
+    step3_ctxdma_bind(&mut io, &mut s, &alloc).expect("bind");
+    assert_eq!(
+        s.unwind_order(),
+        [
+            Some(UnwindAction::FreeCtxdma(0xBEEF_0001)),
+            Some(UnwindAction::UnmapGmmu(plan)),
+            Some(UnwindAction::UndoStep1)
+        ]
+    );
+    assert_eq!(s.unwind_next(), Some(UnwindAction::FreeCtxdma(0xBEEF_0001)));
+    assert_eq!(
+        s.unwind_order(),
+        [
+            Some(UnwindAction::UnmapGmmu(plan)),
+            Some(UnwindAction::UndoStep1),
+            None
+        ],
+        "snapshot after first action shows the remaining reverse tail"
+    );
+    assert_eq!(s.unwind_next(), Some(UnwindAction::UnmapGmmu(plan)));
+    assert_eq!(s.unwind_next(), Some(UnwindAction::UndoStep1));
+    assert_eq!(s.unwind_next(), None);
+    assert_eq!(
+        drain(&mut s),
+        [None, None, None, None],
+        "second drain empty"
+    );
 }
