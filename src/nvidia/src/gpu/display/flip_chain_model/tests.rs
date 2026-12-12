@@ -121,7 +121,7 @@ fn notify_count(batch: &FlipChainBatch) -> usize {
 }
 
 fn submit_raw(c: &mut FlipChain, buffer: usize, va: u64, sync: SyncMode) -> u64 {
-    c.submit(FlipSubmit {
+    c.submit_with_head(FlipSubmit {
         buffer,
         address: va,
         segment: 1,
@@ -130,6 +130,7 @@ fn submit_raw(c: &mut FlipChain, buffer: usize, va: u64, sync: SyncMode) -> u64 
         sync,
     })
     .unwrap()
+    .token
 }
 
 #[test]
@@ -615,4 +616,307 @@ fn iso_seam_matches_program_iso_params() {
     assert_eq!(via_chain, direct);
     assert_eq!(via_chain.pitch_units, 120);
     assert_eq!(via_chain.format, 0xe6);
+}
+
+#[test]
+fn submit_reports_became_head() {
+    // [V] CP-1: only a submit into an empty queue becomes head.
+    let mut c = chain3();
+    let a = c
+        .submit_with_head(FlipSubmit {
+            buffer: 0,
+            address: VA0,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
+        })
+        .unwrap();
+    assert!(a.became_head);
+    let b = c
+        .submit_with_head(FlipSubmit {
+            buffer: 1,
+            address: VA1,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
+        })
+        .unwrap();
+    assert!(!b.became_head);
+    c.note_program_accepted(a.token).unwrap();
+    let batch = c.on_hardware_vblank(hw(10, true)).unwrap();
+    let next = program_flips(&batch);
+    assert_eq!(next[0], b.token, "next head is programmed at completion");
+    assert_eq!(next[1], 0, "no second program");
+}
+
+#[test]
+fn two_queued_flips_program_next_head_only() {
+    // [V] CP-2: the completing token is never ProgramFlip'ed in its own
+    // completion batch; the next queued head is. Acking it completes
+    // the second token exactly once.
+    let mut c = chain3();
+    let a = submit_raw(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    c.note_program_accepted(a).unwrap();
+    let b = submit_raw(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    let batch = c.on_hardware_vblank(hw(100, true)).unwrap();
+    assert_eq!(completions(&batch)[0], (a, CompletionKind::Flipped));
+    let programs = program_flips(&batch);
+    assert_eq!(programs[0], b);
+    assert_eq!(programs[1], 0);
+    c.note_program_accepted(b).unwrap();
+    let batch = c.on_hardware_vblank(hw_at(200, true, VA1)).unwrap();
+    assert_eq!(completions(&batch)[0], (b, CompletionKind::Flipped));
+    assert_eq!(program_flips(&batch)[0], 0, "no next head");
+    assert_eq!(c.counters().flipped, 2);
+}
+
+#[test]
+fn refused_first_flip_cancels_without_notify() {
+    // [V] CP-3: a refused head retires Complete{Cancelled} immediately,
+    // with no NotifyVsync and no Flipped; no future vblank is needed.
+    let mut c = chain3();
+    let t = submit_raw(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    let batch = c.note_program_refused(t, 100).unwrap();
+    assert_eq!(notify_count(&batch), 0);
+    assert_eq!(completions(&batch)[0], (t, CompletionKind::Cancelled));
+    assert_eq!(program_flips(&batch)[0], 0);
+    assert_eq!(c.pending_len(), 0);
+    assert_eq!(c.last_emitted_token(), t);
+    assert_eq!(c.counters().flipped, 0);
+    assert_eq!(c.counters().program_refused, 1);
+    let later = c.on_hardware_vblank(hw_at(200, true, 0)).unwrap();
+    assert_eq!(notify_count(&later), 1);
+    assert_eq!(c.counters().flipped, 0);
+}
+
+#[test]
+fn refused_after_accepted_rejected() {
+    // [V] CP-3 ruling: a late refusal after ProgramAccepted is a
+    // counted no-op error. The token stays Accepted and queued; its
+    // next proven vblank completes Flipped exactly once, never a
+    // second terminal and never an un-flip.
+    let mut c = chain3();
+    let t = submit_raw(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    c.note_program_accepted(t).unwrap();
+    assert_eq!(
+        c.note_program_refused(t, 100),
+        Err(FlipChainError::WrongState)
+    );
+    assert_eq!(c.program_state(t), Some(ProgramState::Accepted));
+    assert_eq!(c.pending_len(), 1);
+    assert_eq!(c.counters().program_state_invalid, 1);
+    assert_eq!(c.counters().program_refused, 0);
+    assert_eq!(c.counters().cancelled, 0);
+    assert_eq!(c.counters().flipped, 0);
+    let batch = c.on_hardware_vblank(hw(200, true)).unwrap();
+    assert_eq!(completions(&batch)[0], (t, CompletionKind::Flipped));
+    assert_eq!(c.counters().flipped, 1);
+    assert_eq!(c.query_current_fence(), t);
+}
+
+#[test]
+fn refused_after_cancel_rejected() {
+    // [V] CP-3/ML2: a refusal on an already-cancelled (terminal-pending)
+    // token is a counted no-op error — no state change, no second
+    // terminal, program_refused unchanged; the staged cancel still
+    // completes exactly once.
+    let mut c = chain3();
+    let t = submit_raw(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    c.cancel(t).unwrap();
+    let before = c.counters();
+    assert_eq!(
+        c.note_program_refused(t, 100),
+        Err(FlipChainError::WrongState)
+    );
+    assert_eq!(c.counters(), before);
+    assert_eq!(
+        c.token_state(t),
+        Some(FlipChainTokenState::CancelledPending)
+    );
+    let batch = c.on_hardware_vblank(hw(200, true)).unwrap();
+    assert_eq!(completions(&batch)[0], (t, CompletionKind::Cancelled));
+    assert_eq!(c.counters().cancelled, before.cancelled + 1);
+    assert_eq!(c.counters().program_refused, before.program_refused);
+}
+
+#[test]
+fn double_ack_and_non_head_ack_refused() {
+    // [V] CP-3 exactly-once: double ack and ack for a non-head are
+    // WrongState with no state change.
+    let mut c = chain3();
+    let a = submit_raw(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    c.note_program_accepted(a).unwrap();
+    assert_eq!(c.note_program_accepted(a), Err(FlipChainError::WrongState));
+    let b = submit_raw(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    assert_eq!(c.note_program_accepted(b), Err(FlipChainError::WrongState));
+    let batch = c.on_hardware_vblank(hw(100, true)).unwrap();
+    assert_eq!(program_flips(&batch)[0], b);
+    c.note_program_accepted(b).unwrap();
+}
+
+#[test]
+fn ack_after_cancel_refused() {
+    // [V] CP-3: a token staged for cancellation is terminal-pending, so
+    // an ack refuses and the cancel still emits exactly once.
+    let mut c = chain3();
+    let t = submit_raw(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    c.cancel(t).unwrap();
+    assert_eq!(c.note_program_accepted(t), Err(FlipChainError::WrongState));
+    let batch = c.on_hardware_vblank(hw(100, true)).unwrap();
+    assert_eq!(completions(&batch)[0], (t, CompletionKind::Cancelled));
+    assert_eq!(c.counters().flipped, 0);
+    assert_eq!(
+        c.note_program_refused(t, 200),
+        Err(FlipChainError::WrongState)
+    );
+}
+
+#[test]
+fn unacked_completion_sheds_notify_only() {
+    // [V] CP-3 fail-closed: a proven event reaching an unaccepted head
+    // emits NotifyVsync only, keeps the token queued and is counted;
+    // a later ack lets the next proof complete it.
+    let mut c = chain3();
+    let a = submit_raw(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    let _b = submit_raw(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    let batch = c.on_hardware_vblank(hw(100, true)).unwrap();
+    assert_eq!(notify_count(&batch), 1);
+    assert_eq!(completions(&batch)[0].0, 0);
+    assert_eq!(program_flips(&batch)[0], 0);
+    assert_eq!(c.pending_len(), 2);
+    assert_eq!(c.counters().unacked_program_shed, 1);
+    assert_eq!(c.counters().flipped, 0);
+    c.note_program_accepted(a).unwrap();
+    let batch = c.on_hardware_vblank(hw(200, true)).unwrap();
+    assert_eq!(completions(&batch)[0], (a, CompletionKind::Flipped));
+}
+
+#[test]
+fn drain_unaccepted_cancelled_accepted_failed_honest() {
+    // [V] CP-3 drain split: an unaccepted queued flip retires Cancelled;
+    // an accepted queued-at-drain flip keeps FailedHonest (A8).
+    let mut c = chain3();
+    let a = submit_raw(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    c.note_program_accepted(a).unwrap();
+    let b = submit_raw(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    let batch = c.on_hardware_vblank(hw(100, true)).unwrap();
+    assert_eq!(program_flips(&batch)[0], b);
+    // b is PendingAck (not accepted): drain cancels it.
+    let drained = c.drain(500, DrainReason::Stop).unwrap();
+    assert_eq!(completions(&drained)[0], (b, CompletionKind::Cancelled));
+
+    let mut c2 = chain3();
+    let a2 = submit_raw(&mut c2, 0, VA0, SyncMode::VsyncLocked);
+    c2.note_program_accepted(a2).unwrap();
+    let b2 = submit_raw(&mut c2, 1, VA1, SyncMode::VsyncLocked);
+    let batch = c2.on_hardware_vblank(hw(100, true)).unwrap();
+    assert_eq!(program_flips(&batch)[0], b2);
+    c2.note_program_accepted(b2).unwrap();
+    let drained = c2.drain(500, DrainReason::TdrReset).unwrap();
+    assert_eq!(completions(&drained)[0], (b2, CompletionKind::FailedHonest));
+}
+
+#[test]
+fn program_state_transitions_fail_closed() {
+    // [V] CP-3 state machine: Unprogrammed -> PendingAck -> Accepted;
+    // a non-head stays Unprogrammed; a retired token has no state.
+    let mut c = chain3();
+    let a = submit_raw(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    assert_eq!(c.program_state(a), Some(ProgramState::Unprogrammed));
+    let b = submit_raw(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    assert_eq!(c.program_state(b), Some(ProgramState::Unprogrammed));
+    c.note_program_accepted(a).unwrap();
+    assert_eq!(c.program_state(a), Some(ProgramState::Accepted));
+    let _batch = c.on_hardware_vblank(hw(100, true)).unwrap();
+    assert_eq!(c.program_state(b), Some(ProgramState::PendingAck));
+    c.note_program_accepted(b).unwrap();
+    assert_eq!(c.program_state(b), Some(ProgramState::Accepted));
+    let batch = c.on_hardware_vblank(hw_at(200, true, VA1)).unwrap();
+    assert_eq!(completions(&batch)[0], (b, CompletionKind::Flipped));
+    assert_eq!(c.program_state(b), None);
+    assert_eq!(
+        c.note_program_refused(b, 300),
+        Err(FlipChainError::WrongState)
+    );
+}
+
+#[test]
+fn legacy_submit_matches_pre_cp_golden() {
+    // [V] Option (a): legacy submit() is bit-identical to main c017c09.
+    // It stages Accepted and the batch is ProgramFlip(completing) then
+    // Complete; submit_with_head remains the fail-closed ack-gated path.
+    let mut c = chain3();
+    let a = c
+        .submit(FlipSubmit {
+            buffer: 0,
+            address: VA0,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
+        })
+        .unwrap();
+    let b = c
+        .submit(FlipSubmit {
+            buffer: 1,
+            address: VA1,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
+        })
+        .unwrap();
+    assert_eq!(c.program_state(a), Some(ProgramState::Accepted));
+    assert_eq!(c.program_state(b), Some(ProgramState::Accepted));
+    let batch = c.on_hardware_vblank(hw(100, true)).unwrap();
+    assert_eq!(batch.len, 3, "notify + program(completing) + complete");
+    assert!(matches!(
+        batch.get(0),
+        Some(FlipChainOutcome::NotifyVsync { ts_ns: 100 })
+    ));
+    assert!(matches!(
+        batch.get(1),
+        Some(FlipChainOutcome::ProgramFlip { token, .. }) if token == a
+    ));
+    assert!(matches!(
+        batch.get(2),
+        Some(FlipChainOutcome::Complete(FlipChainCompletion {
+            token,
+            kind: CompletionKind::Flipped,
+            ..
+        })) if token == a
+    ));
+    let batch = c.on_hardware_vblank(hw_at(200, true, VA1)).unwrap();
+    assert_eq!(batch.len, 3);
+    assert!(matches!(
+        batch.get(1),
+        Some(FlipChainOutcome::ProgramFlip { token, .. }) if token == b
+    ));
+    assert!(matches!(
+        batch.get(2),
+        Some(FlipChainOutcome::Complete(FlipChainCompletion {
+            token,
+            kind: CompletionKind::Flipped,
+            ..
+        })) if token == b
+    ));
+    assert_eq!(c.counters().flipped, 2);
+    assert_eq!(c.counters().unacked_program_shed, 0);
+}
+
+#[test]
+fn ack_after_stop_is_wrong_state() {
+    // [V] V3: ack/refusal on a stopped/drained chain are terminal-token
+    // WrongState (not Stopped), with no counter/state change.
+    let mut c = chain3();
+    let t = submit_raw(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    c.drain(100, DrainReason::Stop).unwrap();
+    assert_eq!(c.note_program_accepted(t), Err(FlipChainError::WrongState));
+    assert_eq!(
+        c.note_program_refused(t, 200),
+        Err(FlipChainError::WrongState)
+    );
+    assert_eq!(c.counters().program_state_invalid, 0);
 }

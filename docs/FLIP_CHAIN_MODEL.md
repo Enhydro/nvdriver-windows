@@ -46,12 +46,8 @@ allocator; `next_token_id()` is exposed for Pi-K2/KMD adoption. **[A]**
 ## Lifecycle
 
 **[A]** `submit` stages a token against a registered, resident,
-not-in-flight, not-on-screen buffer whose address/pitch/format match
-its backing (a divergent format is `FormatMismatch`; registration
-rejects duplicate `gpu_va`, duplicate `alloc_id`, and overlapping
-physical ranges as `AliasedBuffer`, and a slot that still holds a
-backing is `BufferInUse` until unregistered). `SyncMode::Immediate`
-submits are DENIED
+not-in-flight, not-on-screen buffer whose address/pitch match its
+backing. `SyncMode::Immediate` submits are DENIED
 (`ImmediateNotAdvertised`, M7: gate 6 is VsyncLocked only; the variant
 stays modeled for when the cap is advertised). `cancel`/`supersede`
 stage terminal outcomes. None emit completions. `on_hardware_vblank`
@@ -177,33 +173,6 @@ merged tree; no kernel edits in this ticket): **[A]**
 | `DxgkDdiQueryCurrentFence` | `dxgk.rs:7040` | `current_fence()` |
 | Vblank DPC | `present_gate::tick_vblank` (`present_gate.rs:201`), called from `kmdod/vsync.rs:99` | `drain_latch(latch)` after the kernel chain's `hardware_vblank_proven` accepts (replaces the software-timer tick on the hardware path) |
 
-**[A]** S2 registration (Stage B plan section 8, branch
-`wt/kmd-stageb-plan`; reconciled at `dfe3ac3`, proof/registration-ready
-updates at `dedebda`/`d9bd451`/`820daa6`): the facade owns the
-non-mutating half of the seat. `plan_registration_backing(alloc,
-phys_base, backing_va, format)` derives the chain backing from a bound
-`ScanoutAlloc`, pins `B8G8R8A8`, validates the physical base/range, and
-rejects a zero or misaligned GMMU VA. `register_buffer` re-validates
-pitch/frame/format, refuses an occupied/in-flight slot (`BufferInUse`),
-duplicate VA/alloc/phys-range aliases (`AliasedBuffer`), and a
-quarantined identity (`ProofPending` for same VA/alloc or overlapping
-retired PA). `note_buffer_resident(true)` is called only after the
-kernel's GMMU map and ISO ctxdma are live. `unregister_buffer` refuses
-in-flight/on-screen slots, clears the session's latched address when it
-named the buffer (forcing the source invisible), recomputes the
-session-residency mirror, and returns a source-scoped
-`ProofInvalidation { source_id, gpu_va, alloc_id, pa, size_bytes,
-generation }`; same-VA reuse waits for
-`note_proof_cleared(invalidation, ts_ns)`, and retraces stamped at or
-before that fence are `StaleProof`. The fence and events share one
-monotonic clock; a lost clear fails closed (the pending array is
-`MAX_BUFFERS`, and the kernel teardown is its sole consumer). Kernel-side
-`registration_ready` (C3 executor sole writer after steps 4-5, cleared
-on teardown) gates the KMD submit predicate. Full teardown, format,
-alias, and S1b text lives in
-[`SCANOUT_SURFACE_MODEL.md`](SCANOUT_SURFACE_MODEL.md) ("S2
-registration/residency contract"). **[A]**
-
 **[A]** Lock-rule contract (N2): G5-4's kernel `vblank_chain` ring is
 the ONE wired ISR->DPC mechanism. `AtomicVblankLatch` is a pure
 model of that ring with identical claim/drain/shed semantics
@@ -235,15 +204,7 @@ snapshot inside `drain_latch`. **[A]**
 zero completions with frozen counters; all 12 ISR/DPC interleavings of
 {set, set, drain, drain} preserve exactly-once + no-loss latch
 accounting (`sets == drained + dropped + pending`); TDR/stop/dx-disable
-drains close the gate until re-consult. S2 adds the registration
-lifecycle (plan, register, resident, submit, latch, teardown, in-flight
-and on-screen `BufferInUse` refusals), alias/format rejects, session
-address clear + VA quarantine, the stale-retrace fence, occupied-slot
-and PA-range/source-scoped certificate refusals, the full-array
-fail-closed behaviour, and the last-buffer session residency drop. The
-CP-1/CP-2/CP-3 program-ahead tests (head reporting, next-head-only
-programming, legal refusal and late/terminal refusal rejection, legacy-submit golden, ack exactly-once, unacked shed, drain
-split, state transitions) are listed in the CP section above. `[V]`
+drains close the gate until re-consult. `[V]`
 
 ## UNVERIFIED items / open questions
 
@@ -273,11 +234,6 @@ split, state transitions) are listed in the CP section above. `[V]`
 8. Latch `dropped` accounting under true ISR/DPC concurrency is
    diagnostic (single-writer pre-load races the DPC's drained store);
    sequential schedules are exact. UNVERIFIED on hardware timing.
-9. Kernel-side implementation of the S2 proof-clear certificate and
-   `registration_ready` (the C3 executor's exact `note_source_address(0)`
-   /snapshot publish/clear ordering and teardown write points) is
-   UNVERIFIED until the C3b seat lands; the core model defines the
-   required semantics only.
 
 ## See also
 
