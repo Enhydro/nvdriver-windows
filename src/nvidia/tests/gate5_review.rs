@@ -1785,6 +1785,35 @@ fn stageb_s2_skeleton_pinned() {
         "ensure_planner failure path must release each taken reservation (G5-5)"
     );
     assert!(
+        s1body.contains("caller_reserves_complete"),
+        "step-1 must gate on the caller completeness attestation (P1)"
+    );
+    assert!(
+        s1body.contains("note_s2_refusal"),
+        "incomplete attestation must count on the CommitVP c field"
+    );
+    assert!(
+        AMPERE_RS.contains("pub caller_reserves:"),
+        "request must carry the caller-supplied reserve list (P1)"
+    );
+    assert!(
+        VBLANK_RS.contains("pub fn note_s2_refusal"),
+        "vblank chain must expose the S2 refusal counter"
+    );
+    assert!(
+        DXGK_RS.contains("s2_refusal_count(&ctx.vblank_chain)"),
+        "CommitVP c field must carry the S2 refusal count (existing site)"
+    );
+    assert!(
+        GSP_SESSION_RS.contains("caller_reservations"),
+        "slot must keep caller reservation handles for undo release (P1)"
+    );
+    assert_eq!(
+        AMPERE_RS.matches("const S2_INST_VRAM_BASE").count(),
+        1,
+        "InstVram base must have exactly one cited definition (P3 dedupe)"
+    );
+    assert!(
         GSP_SESSION_RS.contains("self.s2_planner = None"),
         "stop/restart teardown must drop the planner (fresh alloc ids)"
     );
@@ -1870,6 +1899,14 @@ fn stageb_s2_skeleton_pinned() {
     assert!(
         s4r[..s4e].contains("plan_registration_backing("),
         "step-4 shell must validate via core planning"
+    );
+    assert!(
+        s4r[..s4e].contains("s2_slots"),
+        "step-4 must consume the step-1 bound slot alloc (authoritative)"
+    );
+    assert!(
+        !s4r[..s4e].contains("request.alloc"),
+        "step-4 must not validate the caller-carried alloc"
     );
     let s5 = AMPERE_RS
         .find("fn ampere_s2_step5_resident_shell(")
