@@ -1440,11 +1440,11 @@ fn c3_s2_symbols_survive_core_merges() {
 
 #[test]
 fn stageb_s2_skeleton_pinned() {
-    // S2 skeleton (plan s10.2): permit-first executor whose steps
-    // 1-3 are deny-stubbed and step 4 is a non-mutating validation
-    // shell. NOTHING reachable from the skeleton may call the
-    // mutating chain seats or touch hardware; real steps land
-    // per-stage with their own pins.
+    // S2 skeleton (plan s10.2): permit-first executor; steps 1-3
+    // deny-stubbed (sole `2` return), steps 4-5 non-mutating
+    // validation shells. NOTHING reachable may call the mutating
+    // chain seats or touch hardware; real steps land per-stage
+    // with their own pins and replace the stubs one at a time.
     let s = AMPERE_RS
         .find("fn ampere_s2_register_scanout(")
         .expect("S2 skeleton executor missing");
@@ -1458,12 +1458,53 @@ fn stageb_s2_skeleton_pinned() {
         body.contains("GateDecision::Allow"),
         "skeleton must ride the Allow comparison"
     );
-    let plan_at = body
-        .find("plan_registration_backing(")
-        .expect("step-4 validation shell missing");
+    let mut prev = consult_at;
+    for step in [
+        "ampere_s2_step1_alloc_pin(request)",
+        "ampere_s2_step2_gmmu_map(request)",
+        "ampere_s2_step3_ctxdma_bind(request)",
+        "ampere_s2_step4_plan_shell(request)",
+        "ampere_s2_step5_resident_shell(state, request)",
+    ] {
+        let at = body
+            .find(step)
+            .unwrap_or_else(|| panic!("executor must call {step} in order"));
+        assert!(
+            at > prev,
+            "step order violated at {step} ({at} after {prev})"
+        );
+        prev = at;
+    }
+    for step in [
+        "fn ampere_s2_step1_alloc_pin(",
+        "fn ampere_s2_step2_gmmu_map(",
+        "fn ampere_s2_step3_ctxdma_bind(",
+    ] {
+        let ss = AMPERE_RS.find(step).expect("step stub missing");
+        let sr = &AMPERE_RS[ss..];
+        let se = sr.find("\n    }\n").expect("stub close missing");
+        assert!(
+            sr[..se].contains("{\n        2\n"),
+            "{step} must be a pure deny stub returning 2"
+        );
+    }
+    let s4 = AMPERE_RS
+        .find("fn ampere_s2_step4_plan_shell(")
+        .expect("step-4 shell missing");
+    let s4r = &AMPERE_RS[s4..];
+    let s4e = s4r.find("\n    }\n").expect("step-4 close missing");
     assert!(
-        consult_at < plan_at,
-        "consult ({consult_at}) must precede the validation shell ({plan_at})"
+        s4r[..s4e].contains("plan_registration_backing("),
+        "step-4 shell must validate via core planning"
+    );
+    let s5 = AMPERE_RS
+        .find("fn ampere_s2_step5_resident_shell(")
+        .expect("step-5 shell missing");
+    let s5r = &AMPERE_RS[s5..];
+    let s5e = s5r.find("\n    }\n").expect("step-5 close missing");
+    assert!(
+        s5r[..s5e].contains("buffer_slot_valid(state, request.slot)"),
+        "step-5 shell must validate slot without marking residency"
     );
     for forbidden in [
         "register_buffer(state",
@@ -1477,7 +1518,7 @@ fn stageb_s2_skeleton_pinned() {
     ] {
         assert!(
             !body.contains(forbidden),
-            "skeleton must never reach {forbidden} (deny-stubbed steps 1-3, shell-only step 4)"
+            "executor must never reach {forbidden} (deny-stubbed steps 1-3, shell-only steps 4-5)"
         );
     }
 }

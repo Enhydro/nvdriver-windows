@@ -1208,6 +1208,14 @@ fn consume_refusal_batch(
     (4, next)
 }
 
+/// Whether `idx` addresses an existing flip-chain buffer slot
+/// (S2 step-5 validation shell; read-only).
+///
+/// IRQL: any (pure read under the caller's lock).
+pub fn buffer_slot_valid(state: &VblankChainState, idx: usize) -> bool {
+    state.flip_chain.as_ref().is_some_and(|fc| idx < fc.num_buffers())
+}
+
 /// Exact registered-buffer lookup for the submit seat: the resident
 /// slot whose backing `gpu_va` equals `address`. Returns
 /// `(index, pitch_bytes)`; `None` on no exact hit (honest deny —

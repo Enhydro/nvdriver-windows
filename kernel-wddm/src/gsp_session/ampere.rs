@@ -3150,20 +3150,24 @@ pub struct S2RegisterRequest {
 
 impl GspRuntimeSession {
     /// S2 registration executor SKELETON (plan s10.2): permit-first,
-    /// steps 1–3 deny-stubbed fail-closed, step 4 as a non-mutating
-    /// validation shell (core backing planning only). Return 0 means
-    /// shell validation passed — nothing is registered, resident,
-    /// bound, or marked ready by this skeleton. Real steps land one
-    /// commit at a time under per-stage approvals; the sampler
-    /// refresh after every bind (plan s10 F4b) is part of step 3+.
+    /// steps 1–3 deny-stubbed fail-closed, steps 4–5 non-mutating
+    /// validation shells (core planning + slot validation only).
+    /// Return 0 means both shells passed — nothing is allocated,
+    /// mapped, bound, registered, resident, or marked ready by
+    /// this skeleton. Real steps land one commit at a time under
+    /// per-stage approvals; the sampler refresh after every bind
+    /// (plan s10 F4b) is part of step 3+.
     ///
-    /// IRQL: PASSIVE_LEVEL (called without `state_lock` held; future
-    /// chain-bookkeeping calls acquire it briefly — plan s10.1).
-    /// Returns 0 = shell validation passed, 2 = deny/reject.
+    /// Lock/IRQL: caller holds `state_lock` for the consult (gate
+    /// fields are written under the lock — Hardening minor);
+    /// logic is PASSIVE_LEVEL, no waiting, no allocation beyond
+    /// step-1's future implementation. Future chain-bookkeeping
+    /// calls run under the same held lock per seat discipline.
+    /// Returns 0 = shells passed, 2 = deny/reject.
     fn ampere_s2_register_scanout(
         &mut self,
         gate: &PresentGate,
-        _state: &mut crate::vblank_chain::VblankChainState,
+        state: &mut crate::vblank_chain::VblankChainState,
         request: &S2RegisterRequest,
     ) -> u64 {
         if gate.consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)
@@ -3171,9 +3175,42 @@ impl GspRuntimeSession {
         {
             return 2;
         }
-        // Steps 1-3 (alloc/pin, GMMU map, ctxdma bind): deny-stubbed
-        // until each lands under its own approved stage description.
-        // Step 4 shell (non-mutating): core-side backing validation.
+        let code = self.ampere_s2_step1_alloc_pin(request);
+        if code != 0 {
+            return code;
+        }
+        let code = self.ampere_s2_step2_gmmu_map(request);
+        if code != 0 {
+            return code;
+        }
+        let code = self.ampere_s2_step3_ctxdma_bind(request);
+        if code != 0 {
+            return code;
+        }
+        let code = self.ampere_s2_step4_plan_shell(request);
+        if code != 0 {
+            return code;
+        }
+        self.ampere_s2_step5_resident_shell(state, request)
+    }
+
+    /// Step 1 (alloc/pin): deny-stubbed until its approved stage.
+    fn ampere_s2_step1_alloc_pin(&mut self, _request: &S2RegisterRequest) -> u64 {
+        2
+    }
+
+    /// Step 2 (GMMU map): deny-stubbed until its approved stage.
+    fn ampere_s2_step2_gmmu_map(&mut self, _request: &S2RegisterRequest) -> u64 {
+        2
+    }
+
+    /// Step 3 (ctxdma bind): deny-stubbed until its approved stage.
+    fn ampere_s2_step3_ctxdma_bind(&mut self, _request: &S2RegisterRequest) -> u64 {
+        2
+    }
+
+    /// Step 4 shell (non-mutating): core-side backing validation.
+    fn ampere_s2_step4_plan_shell(&mut self, request: &S2RegisterRequest) -> u64 {
         match nv_win_core::gpu::display::scanout_presenter::ScanoutPresenter::plan_registration_backing(
             &request.alloc,
             request.phys_base,
@@ -3182,6 +3219,20 @@ impl GspRuntimeSession {
         ) {
             Ok(_) => 0,
             Err(_) => 2,
+        }
+    }
+
+    /// Step 5 shell (non-mutating): slot validation only — no
+    /// residency marking until the real step lands per-stage.
+    fn ampere_s2_step5_resident_shell(
+        &mut self,
+        state: &crate::vblank_chain::VblankChainState,
+        request: &S2RegisterRequest,
+    ) -> u64 {
+        if crate::vblank_chain::buffer_slot_valid(state, request.slot) {
+            0
+        } else {
+            2
         }
     }
 }
