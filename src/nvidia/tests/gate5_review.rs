@@ -669,3 +669,47 @@ fn d9_no_mutating_step_before_gate_decision() {
         "mutating steps before deny: {mutating:?}"
     );
 }
+
+/// A7/A9 seat guards (G5-7 re-check on 9ddec11): the kernel flush
+/// seat's two safety lines survived mutation because no host test
+/// invokes the seat. Pin them as exact source needles (K5 style):
+/// `now_ns` must clamp to >= 1 so a base-equal QPC read cannot stamp
+/// ts_ns == 0, and the flush seat must `publish(state)` after
+/// clearing the flip chain (flush_into -> retire count -> publish).
+#[test]
+fn seat_now_ns_clamps_nonzero() {
+    let lines: Vec<&str> = VBLANK_RS.lines().collect();
+    let idx = lines
+        .iter()
+        .position(|l| l.contains("fn now_ns("))
+        .expect("now_ns seat clock missing");
+    let body: String = lines[idx..(idx + 6).min(lines.len())].join("\n");
+    assert!(
+        body.contains(".max(1)"),
+        "now_ns must clamp stamps to >= 1 (A9): {body}"
+    );
+}
+
+#[test]
+fn seat_flush_publishes_after_clear() {
+    let start = VBLANK_RS
+        .find("pub fn flush_for_mode_change(")
+        .expect("flush seat missing");
+    // Slice to the closing brace at column 0 of the seat fn.
+    let rest = &VBLANK_RS[start..];
+    let end = rest.find("\n}\n").expect("flush seat close missing");
+    let body = &rest[..end];
+    let into_at = body
+        .find("flush_for_mode_change_into")
+        .expect("flush seat must use the *_into variant");
+    let count_at = body
+        .find("count_batch_retired")
+        .expect("flush seat must count retirements");
+    let publish_at = body
+        .find("publish(state)")
+        .expect("flush seat must publish after clearing");
+    assert!(
+        into_at < count_at && count_at < publish_at,
+        "flush order must be into ({into_at}) -> count ({count_at}) -> publish ({publish_at})"
+    );
+}
