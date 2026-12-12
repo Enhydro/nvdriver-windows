@@ -9278,6 +9278,8 @@ fn fuzz_present_blit_oracle() {
         .unwrap();
         assert_eq!(plan.ops_slice(), plan2.ops_slice());
     }
+}
+
 #[test]
 fn fuzz_gate6_multi_surface_lifecycle() {
     use nv_win_core::gpu::display::evo_channel_model::NotifierCtxDma;

@@ -421,10 +421,7 @@ fn stop_drain_is_terminal_no_reactivation() {
         c.drain(200, DrainReason::Stop),
         Err(FlipChainError::WrongState)
     );
-    assert_eq!(
-        c.restart_after_tdr(),
-        Err(FlipChainError::WrongState)
-    );
+    assert_eq!(c.restart_after_tdr(), Err(FlipChainError::WrongState));
     assert_eq!(c.counters(), counters_before, "refusals move no counters");
     assert_eq!(c.last_emitted_token(), fence_before);
     assert_eq!(c.pending_len(), 0);
