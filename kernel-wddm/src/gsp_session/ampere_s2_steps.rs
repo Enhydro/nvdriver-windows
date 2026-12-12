@@ -152,33 +152,36 @@ impl GspRuntimeSession {
         }
     }
 
-    /// Zero only the failed slot's plan range in the step-2
-    /// arena (unwind UnmapGmmu execution, P2 plan-scoped): bounded
-    /// fill plus read-back verify over `[plan.pa, plan.pa+size)`.
-    /// No arena or out-of-arena range = false (fail-closed).
-    pub(crate) fn ampere_s2_zero_arena(
+    /// Clear only the failed slot's leaf PTEs in the step-2
+    /// arena (unwind UnmapGmmu execution, P2): core
+    /// `clear_gmmu_map` walks `plan.va` leaves; success requires
+    /// cleared == plan.pages. Shared intermediates remain
+    /// (enabling refcount item). No arena = false (fail-closed).
+    pub(crate) fn ampere_s2_clear_arena(
         &mut self,
-        plan: nv_win_core::gpu::display::scanout_register_model::GmmuMapPlan,
+        plan: &nv_win_core::gpu::display::scanout_register_model::GmmuMapPlan,
     ) -> bool {
         if let Some(dma) = self.s2_arena_dma.as_mut() {
             let arena_pa = dma.phys_addr();
-            let Some(start) = plan.pa.checked_sub(arena_pa) else {
-                return false;
-            };
-            let Some(end) = start.checked_add(plan.size_bytes) else {
-                return false;
-            };
             // SAFETY: arena DMA owned by the session; exclusive
-            // zeroing of its own buffer under the executor discipline.
+            // access under the executor discipline.
             let bytes = unsafe { dma.as_bytes_mut() };
-            if end > bytes.len() as u64 {
-                return false;
-            }
-            let Some(slice) = bytes.get_mut(start as usize..end as usize) else {
-                return false;
+            // SAFETY: byte length is a multiple of 8 and the
+            // allocation outlives this call.
+            let arena: &mut [u64] = unsafe {
+                core::slice::from_raw_parts_mut(
+                    bytes.as_mut_ptr().cast::<u64>(),
+                    bytes.len() / 8,
+                )
             };
-            slice.fill(0);
-            slice.iter().all(|b| *b == 0)
+            match nv_win_core::gpu::display::scanout_register_model::clear_gmmu_map(
+                arena,
+                arena_pa,
+                plan,
+            ) {
+                Ok(cleared) => cleared == plan.pages,
+                Err(_) => false,
+            }
         } else {
             false
         }

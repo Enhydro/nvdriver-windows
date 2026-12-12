@@ -855,10 +855,10 @@ same-day fold of small kernel commits:
   retain PendingAck — program_and_ack_head gains a Hold
   branch before consuming G5-2 receipt classifications;
   P2-arena (G5-7 integrated): UnmapGmmu undo must be
-  plan-scoped (zero only the failed slot's table pages —
-  landed plan-scoped; shared-intermediate refcounting and a
-  multi-slot undo test (slot A bound, slot B fails, A's tables
-  intact) remain required before steps 2/3 are wired);
+  plan-scoped (clear only the failed slot's leaf PTEs via core
+  clear_gmmu_map — landed; shared-intermediate refcounting and
+  a multi-slot undo test (slot A bound, slot B fails, A's
+  tables intact) remain required before steps 2/3 are wired);
   M1 (Reviewer-3 integrated pass): S2 session teardown seat —
   slots/steps/planner/arena/window handle currently persist
   across mode-change/TDR/D3-D0 (only release_dma clears);
