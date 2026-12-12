@@ -1529,8 +1529,12 @@ fn stageb_s2_skeleton_pinned() {
         "note_notifier_binding(",
         "sample_notifier_snapshot(",
         "MmMapIoSpaceEx",
+        "MmMapLockedPages",
         ".write32(",
+        ".write64(",
+        "ptr::write",
         "write_volatile",
+        "read_volatile",
     ] {
         assert!(
             !whole.contains(forbidden),
