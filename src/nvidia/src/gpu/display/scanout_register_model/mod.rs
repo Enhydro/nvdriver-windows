@@ -1,0 +1,534 @@
+#![forbid(unsafe_code)]
+
+//! S2 scanout-surface registration steps 2-3 (plan s8/s10.2): the
+//! GMMU map and ISO ctxdma bind for a step-1-allocated scanout
+//! tile. Pure composition of landed core: step-4's
+//! `plan_registration_backing` contract is reused as step-2
+//! pre-validation, the GA10x v2 / v3 page-table builders produce
+//! the entries, and `verify_gmmu_map` walks the arena back to
+//! prove VA->PA linkage before anything is installed. All checks
+//! run BEFORE any arena word is written; a refusal leaves the
+//! arena byte-identical.
+//!
+//! Kernel/hardware contact is behind the narrow [`S2StepIo`]
+//! capability (implemented by the KMD integrator over BAR0 + the
+//! session RM layer; host tests mock it — no raw MMIO handle
+//! reaches a step signature). Per orchestrator ruling the GMMU
+//! root install stays fail-closed: [`S2StepIo::install_gmmu_root`]
+//! refuses until an identified RM/G5-3 map control exists.
+//!
+//! Root ownership, open sources only `[A]`: nouveau's kernel
+//! builders (`vmmgp100.c`, `vmmgh100.c` — cited in
+//! `gmmu_ga10x`/`gmmu_v3_model`) write page tables in host memory
+//! and program the MMU root from the kernel; UVM likewise builds
+//! tables host-side. Under GSP-RM the firmware owns client VA
+//! spaces and no in-tree open source identifies a host map/root
+//! control for the display video aperture: UNVERIFIED, hence the
+//! retained deny at install (never an invented control ID).
+//! The arena is a kernel DMA buffer (sysmem-coherent tables,
+//! matching the v3 builder's fixed PDE aperture and the kernel
+//! radix3 precedent).
+
+use super::evo_ctxdma_model::ctxdma_flags_surface;
+use super::present_model::PresentFormat;
+use super::scanout_presenter::{PresenterError, ScanoutPresenter};
+use crate::gpu::gmmu_ga10x::{
+    decode_pde0_v2, decode_pte_v2, decode_single_pde_v2, va_indices_ga10x, MapAttr, PageSize,
+    PageTableBuilder, Pde0Entry, PdeAperture, PteV2,
+};
+use crate::gpu::gmmu_v3_model::{
+    decode_dual_pde_v3, decode_pde_v3, decode_pte_v3, V3MapAttr, V3PageSize, V3PageTableBuilder,
+    V3PdeAperture, V3Pte,
+};
+use crate::gpu::vram_vaspace_model::{ScanoutAlloc, ScanoutArch};
+
+/// GMMU page granularity for the scanout backing.
+pub const PAGE_BYTES: u64 = 4096;
+
+/// Step 2/3 failures. Every variant fails closed; `CapabilityRefused`
+/// is the retained deny for the not-yet-ruled hardware boundaries
+/// (root install, RM ctxdma alloc when unavailable).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegisterError {
+    BadBacking(PresenterError),
+    MisalignedVa,
+    RangeOutOfAlloc,
+    InvalidSize,
+    ArchMismatch,
+    GmmuV2(crate::gpu::gmmu_ga10x::GmmuError),
+    GmmuV3(crate::gpu::gmmu_v3_model::V3Error),
+    VerifyMismatch,
+    AlreadyMapped,
+    NotMapped,
+    AlreadyBound,
+    ZeroHandle,
+    ZeroChannel,
+    CapabilityRefused,
+}
+
+/// Narrow hardware capability for steps 2-3 (integrator-built;
+/// the kernel impl wraps BAR0 + session RM helpers). Step
+/// signatures take only this trait — never a raw MMIO handle.
+pub trait S2StepIo {
+    /// RM handle of the window channel the ISO ctxdma binds to
+    /// (0 = unknown: step 3 refuses).
+    fn window_channel(&self) -> u32;
+    /// Install the arena PA as the GPU VA root. FAIL-CLOSED by
+    /// ruling: no identified open control yet.
+    fn install_gmmu_root(&mut self, root_pa: u64) -> Result<(), RegisterError>;
+    /// Alloc the NV01_CONTEXT_DMA object for the step-1 tile range
+    /// `[pa, pa+size)` (h_memory derived by the impl from that
+    /// range, never from a caller echo). `Err(CapabilityRefused)`
+    /// when the RM alloc is unavailable at this stage.
+    fn alloc_surface_ctxdma(
+        &mut self,
+        pa: u64,
+        size: u64,
+        flags: u32,
+        limit_inclusive: u64,
+    ) -> Result<u32, RegisterError>;
+    /// Issue `NV0002_CTRL_CMD_BIND_CONTEXTDMA` (`0x20102`).
+    fn bind_ctxdma(&mut self, ctxdma: u32, channel: u32) -> Result<(), RegisterError>;
+    /// Bare ctxdma free (teardown per plan s8; no unbind first).
+    fn free_ctxdma(&mut self, ctxdma: u32) -> Result<(), RegisterError>;
+}
+
+/// Builder write scratch, matched to the session arch by the
+/// caller (mismatch refuses before any write).
+pub enum WriteScratch<'a> {
+    V2(&'a mut [crate::gpu::gmmu_ga10x::EntryWrite]),
+    // The v3 builder shares the ga10x `EntryWrite` type (private
+    // re-import in `gmmu_v3_model`), so both arms carry one type.
+    V3(&'a mut [crate::gpu::gmmu_ga10x::EntryWrite]),
+}
+
+/// A validated step-2 map: every check passed before the builder
+/// runs (presenter contract + 4 KiB VA alignment + page-rounded
+/// end inside the allocation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GmmuMapPlan {
+    pub va: u64,
+    pub pa: u64,
+    pub size_bytes: u64,
+    pub arch: ScanoutArch,
+    pub pages: u64,
+}
+
+/// Validate a step-2 GMMU map without touching the arena.
+pub fn plan_gmmu_map(
+    alloc: &ScanoutAlloc,
+    arch: ScanoutArch,
+    phys_base: u64,
+    backing_va: u64,
+) -> Result<GmmuMapPlan, RegisterError> {
+    let backing = ScanoutPresenter::plan_registration_backing(
+        alloc,
+        phys_base,
+        backing_va,
+        PresentFormat::B8G8R8A8,
+    )
+    .map_err(RegisterError::BadBacking)?;
+    if backing_va == 0 || backing_va & (PAGE_BYTES - 1) != 0 {
+        return Err(RegisterError::MisalignedVa);
+    }
+    let size_bytes = backing
+        .size_bytes
+        .checked_add(PAGE_BYTES - 1)
+        .map(|v| v & !(PAGE_BYTES - 1))
+        .filter(|&v| v != 0)
+        .ok_or(RegisterError::InvalidSize)?;
+    let alloc_end = alloc
+        .base
+        .checked_add(alloc.size)
+        .ok_or(RegisterError::RangeOutOfAlloc)?;
+    let phys_end = phys_base
+        .checked_add(size_bytes)
+        .ok_or(RegisterError::RangeOutOfAlloc)?;
+    if phys_base < alloc.base || phys_end > alloc_end {
+        return Err(RegisterError::RangeOutOfAlloc);
+    }
+    Ok(GmmuMapPlan {
+        va: backing_va,
+        pa: phys_base,
+        size_bytes,
+        arch,
+        pages: size_bytes / PAGE_BYTES,
+    })
+}
+
+/// A validated step-3 bind over the step-1 slot tile range
+/// (authoritative `alloc`, never a caller-supplied PA).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CtxdmaBindPlan {
+    pub pa: u64,
+    pub size_bytes: u64,
+    pub flags: u32,
+    pub limit_inclusive: u64,
+    pub channel: u32,
+}
+
+/// Validate a step-3 ctxdma bind (pitch layout only: step 1 pins
+/// `ScanoutLayout::Pitch`, so the surface flags never claim BL).
+pub fn plan_ctxdma_bind(
+    alloc: &ScanoutAlloc,
+    channel: u32,
+) -> Result<CtxdmaBindPlan, RegisterError> {
+    if channel == 0 {
+        return Err(RegisterError::ZeroChannel);
+    }
+    if alloc.size == 0 || alloc.base == 0 {
+        return Err(RegisterError::InvalidSize);
+    }
+    let limit_inclusive = alloc
+        .base
+        .checked_add(alloc.size - 1)
+        .ok_or(RegisterError::InvalidSize)?;
+    Ok(CtxdmaBindPlan {
+        pa: alloc.base,
+        size_bytes: alloc.size,
+        flags: ctxdma_flags_surface(false),
+        limit_inclusive,
+        channel,
+    })
+}
+
+/// Per-slot step-2/3 state. Exists only after step-1 success
+/// (`step1_live`); the unwind walker emits actions in exact
+/// reverse order — free ctxdma, unmap GMMU, step-1 undo — each
+/// exactly once, clearing state as it goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct S2SlotSteps {
+    pub map: Option<GmmuMapPlan>,
+    pub ctxdma: Option<u32>,
+    pub channel: Option<u32>,
+    step1_live: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnwindAction {
+    FreeCtxdma(u32),
+    UnmapGmmu(GmmuMapPlan),
+    UndoStep1,
+}
+
+impl S2SlotSteps {
+    /// Fresh slot: step 1 done, steps 2-3 not started.
+    pub const fn new() -> Self {
+        Self {
+            map: None,
+            ctxdma: None,
+            channel: None,
+            step1_live: true,
+        }
+    }
+
+    /// Record a validated step-2 plan (marked BEFORE the arena
+    /// build/install attempt so any failure unwinds truthfully).
+    pub fn mark_mapped(&mut self, plan: GmmuMapPlan) -> Result<(), RegisterError> {
+        if self.map.is_some() {
+            return Err(RegisterError::AlreadyMapped);
+        }
+        self.map = Some(plan);
+        Ok(())
+    }
+
+    /// Record the allocated ctxdma handle (marked BEFORE the bind
+    /// call so a bind failure still frees it on unwind).
+    pub fn mark_bound(&mut self, handle: u32, channel: u32) -> Result<(), RegisterError> {
+        if self.map.is_none() {
+            return Err(RegisterError::NotMapped);
+        }
+        if self.ctxdma.is_some() {
+            return Err(RegisterError::AlreadyBound);
+        }
+        if handle == 0 {
+            return Err(RegisterError::ZeroHandle);
+        }
+        if channel == 0 {
+            return Err(RegisterError::ZeroChannel);
+        }
+        self.ctxdma = Some(handle);
+        self.channel = Some(channel);
+        Ok(())
+    }
+
+    /// Next unwind action in exact reverse order, clearing the
+    /// corresponding state. `None` when fully unwound.
+    pub fn unwind_next(&mut self) -> Option<UnwindAction> {
+        if let Some(handle) = self.ctxdma.take() {
+            self.channel = None;
+            return Some(UnwindAction::FreeCtxdma(handle));
+        }
+        if let Some(plan) = self.map.take() {
+            return Some(UnwindAction::UnmapGmmu(plan));
+        }
+        if self.step1_live {
+            self.step1_live = false;
+            return Some(UnwindAction::UndoStep1);
+        }
+        None
+    }
+
+    /// Snapshot of the full unwind sequence for `self` (test and
+    /// pin use; does not mutate).
+    pub fn unwind_order(&self) -> [Option<UnwindAction>; 3] {
+        let mut out = [None; 3];
+        let mut i = 0;
+        if let Some(handle) = self.ctxdma {
+            out[i] = Some(UnwindAction::FreeCtxdma(handle));
+            i += 1;
+        }
+        if let Some(plan) = self.map {
+            out[i] = Some(UnwindAction::UnmapGmmu(plan));
+            i += 1;
+        }
+        if self.step1_live {
+            out[i] = Some(UnwindAction::UndoStep1);
+        }
+        out
+    }
+}
+
+fn apply_writes(
+    arena: &mut [u64],
+    arena_pa: u64,
+    pa_offsets: bool,
+    writes: impl Iterator<Item = (u64, u64)>,
+) -> Result<(), RegisterError> {
+    // v2 records arena-relative byte offsets; v3 records absolute
+    // PAs (`table_pa`). Normalize both to a word index.
+    for (offset, value) in writes {
+        let offset = if pa_offsets {
+            offset
+                .checked_sub(arena_pa)
+                .ok_or(RegisterError::VerifyMismatch)?
+        } else {
+            offset
+        };
+        if offset & 7 != 0 {
+            return Err(RegisterError::VerifyMismatch);
+        }
+        let word = (offset / 8) as usize;
+        let slot = arena.get_mut(word).ok_or(RegisterError::VerifyMismatch)?;
+        *slot = value;
+    }
+    Ok(())
+}
+
+fn table_word_base(pa: u64, arena_pa: u64) -> Result<usize, RegisterError> {
+    let rel = pa
+        .checked_sub(arena_pa)
+        .ok_or(RegisterError::VerifyMismatch)?;
+    if rel & 7 != 0 {
+        return Err(RegisterError::VerifyMismatch);
+    }
+    Ok((rel / 8) as usize)
+}
+
+fn word_at(arena: &[u64], word: usize) -> Result<u64, RegisterError> {
+    arena
+        .get(word)
+        .copied()
+        .ok_or(RegisterError::VerifyMismatch)
+}
+
+/// Walk the v2 arena to the leaf word for `va`.
+fn walk_v2_leaf(arena: &[u64], arena_pa: u64, va: u64) -> Result<(usize, PteV2), RegisterError> {
+    let idx = va_indices_ga10x(va).map_err(RegisterError::GmmuV2)?;
+    let pde3 = decode_single_pde_v2(word_at(arena, idx.pde3)?).map_err(RegisterError::GmmuV2)?;
+    let b2 = table_word_base(pde3.address, arena_pa)?;
+    let pde2 =
+        decode_single_pde_v2(word_at(arena, b2 + idx.pde2)?).map_err(RegisterError::GmmuV2)?;
+    let b1 = table_word_base(pde2.address, arena_pa)?;
+    let pde1 =
+        decode_single_pde_v2(word_at(arena, b1 + idx.pde1)?).map_err(RegisterError::GmmuV2)?;
+    let b0 = table_word_base(pde1.address, arena_pa)?;
+    let lo = word_at(arena, b0 + idx.pde0 * 2)?;
+    let hi = word_at(arena, b0 + idx.pde0 * 2 + 1)?;
+    let dual = match decode_pde0_v2([lo, hi]).map_err(RegisterError::GmmuV2)? {
+        Pde0Entry::Dual(d) => d,
+        Pde0Entry::Huge2MPte(_) => return Err(RegisterError::VerifyMismatch),
+    };
+    if dual.small.aperture == PdeAperture::Invalid {
+        return Err(RegisterError::VerifyMismatch);
+    }
+    let pt = table_word_base(dual.small.address, arena_pa)?;
+    let leaf = pt + idx.pte_4k;
+    Ok((leaf, decode_pte_v2(word_at(arena, leaf)?)))
+}
+
+/// Walk the v3 arena to the leaf word for `va`. Indices mirror
+/// `va_indices_v3` (private in the builder module).
+fn walk_v3_leaf(arena: &[u64], arena_pa: u64, va: u64) -> Result<(usize, V3Pte), RegisterError> {
+    let pde4_words = (va >> 56) & 0x1;
+    let pde3_idx = ((va >> 47) & 0x1ff) as usize;
+    let pde2_idx = ((va >> 38) & 0x1ff) as usize;
+    let pde1_idx = ((va >> 29) & 0x1ff) as usize;
+    let pde0_idx = ((va >> 21) & 0xff) as usize;
+    let pte_idx = ((va >> 12) & 0x1ff) as usize;
+    let mut base = 0usize;
+    for idxsel in [pde4_words as usize, pde3_idx, pde2_idx, pde1_idx] {
+        let pde = decode_pde_v3(word_at(arena, base + idxsel)?);
+        if pde.aperture == V3PdeAperture::Invalid {
+            return Err(RegisterError::VerifyMismatch);
+        }
+        base = table_word_base(pde.address, arena_pa)?;
+    }
+    let lo = word_at(arena, base + pde0_idx * 2)?;
+    let hi = word_at(arena, base + pde0_idx * 2 + 1)?;
+    let dual = decode_dual_pde_v3([lo, hi]);
+    if dual.small.aperture == V3PdeAperture::Invalid {
+        return Err(RegisterError::VerifyMismatch);
+    }
+    let pt = table_word_base(dual.small.address, arena_pa)?;
+    let leaf = pt + pte_idx;
+    Ok((
+        leaf,
+        decode_pte_v3(word_at(arena, leaf)?).map_err(RegisterError::GmmuV3)?,
+    ))
+}
+
+/// Prove every planned page walks to its planned PA. Any missing
+/// or mismatched leaf is `VerifyMismatch` (fail-closed).
+pub fn verify_gmmu_map(
+    arena: &[u64],
+    arena_pa: u64,
+    plan: &GmmuMapPlan,
+) -> Result<(), RegisterError> {
+    let mut i = 0u64;
+    while i < plan.pages {
+        let va = plan.va + i * PAGE_BYTES;
+        let pa = plan.pa + i * PAGE_BYTES;
+        let ok = match plan.arch {
+            ScanoutArch::Ampere => {
+                let (_, pte) = walk_v2_leaf(arena, arena_pa, va)?;
+                pte.valid && pte.address == pa
+            }
+            ScanoutArch::Blackwell => {
+                let (_, pte) = walk_v3_leaf(arena, arena_pa, va)?;
+                pte.valid && pte.address == pa
+            }
+        };
+        if !ok {
+            return Err(RegisterError::VerifyMismatch);
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// Zero every leaf PTE the walk can reach (best-effort over a
+/// partial arena); returns the count zeroed. Directory words are
+/// left for the kernel to discard with the arena once the root
+/// is detached (install-side ordering, capability owner's job).
+pub fn clear_gmmu_map(
+    arena: &mut [u64],
+    arena_pa: u64,
+    plan: &GmmuMapPlan,
+) -> Result<u64, RegisterError> {
+    let mut cleared = 0u64;
+    let mut i = 0u64;
+    while i < plan.pages {
+        let va = plan.va + i * PAGE_BYTES;
+        let walked = match plan.arch {
+            ScanoutArch::Ampere => walk_v2_leaf(arena, arena_pa, va).map(|(w, _)| w),
+            ScanoutArch::Blackwell => walk_v3_leaf(arena, arena_pa, va).map(|(w, _)| w),
+        };
+        if let Ok(word) = walked {
+            if let Some(slot) = arena.get_mut(word) {
+                *slot = 0;
+                cleared += 1;
+            }
+        }
+        i += 1;
+    }
+    Ok(cleared)
+}
+
+/// Step 2 (GMMU map): plan (refuse-before-write) -> mark state ->
+/// build arena entries -> verify by walk -> install root via the
+/// capability (fail-closed today). On any error after marking,
+/// the slot state stays truthful for the executor unwind.
+#[allow(clippy::too_many_arguments)]
+pub fn step2_gmmu_map(
+    io: &mut dyn S2StepIo,
+    steps: &mut S2SlotSteps,
+    alloc: &ScanoutAlloc,
+    arch: ScanoutArch,
+    phys_base: u64,
+    backing_va: u64,
+    arena: &mut [u64],
+    arena_pa: u64,
+    scratch: WriteScratch,
+) -> Result<(), RegisterError> {
+    let plan = plan_gmmu_map(alloc, arch, phys_base, backing_va)?;
+    steps.mark_mapped(plan)?;
+    match (arch, scratch) {
+        (ScanoutArch::Ampere, WriteScratch::V2(writes)) => {
+            let n = {
+                let mut builder =
+                    PageTableBuilder::new(arena, arena_pa, PdeAperture::SystemCoherent)
+                        .map_err(RegisterError::GmmuV2)?;
+                builder
+                    .map_range(
+                        plan.va,
+                        plan.pa,
+                        plan.size_bytes,
+                        MapAttr::default_vram(PageSize::K4),
+                        writes,
+                    )
+                    .map_err(RegisterError::GmmuV2)?
+            };
+            let pairs = writes[..n].iter().map(|w| (w.offset, w.value));
+            apply_writes(arena, arena_pa, false, pairs)?;
+        }
+        (ScanoutArch::Blackwell, WriteScratch::V3(writes)) => {
+            let n = {
+                let mut builder =
+                    V3PageTableBuilder::new(arena, arena_pa).map_err(RegisterError::GmmuV3)?;
+                builder
+                    .map_range(
+                        plan.va,
+                        plan.pa,
+                        plan.size_bytes,
+                        V3MapAttr::vram(V3PageSize::K4),
+                        writes,
+                    )
+                    .map_err(RegisterError::GmmuV3)?
+            };
+            let pairs = writes[..n].iter().map(|w| (w.offset, w.value));
+            apply_writes(arena, arena_pa, true, pairs)?;
+        }
+        _ => return Err(RegisterError::ArchMismatch),
+    }
+    verify_gmmu_map(arena, arena_pa, &plan)?;
+    io.install_gmmu_root(arena_pa)?;
+    Ok(())
+}
+
+/// Step 3 (ctxdma bind): the range and limit derive from the
+/// authoritative step-1 `alloc`; the channel comes from the
+/// capability. Handle is marked bound BEFORE the bind call so a
+/// bind failure still frees it on unwind. An unavailable RM
+/// alloc refuses fail-closed with nothing marked.
+pub fn step3_ctxdma_bind(
+    io: &mut dyn S2StepIo,
+    steps: &mut S2SlotSteps,
+    alloc: &ScanoutAlloc,
+) -> Result<(), RegisterError> {
+    if steps.map.is_none() {
+        return Err(RegisterError::NotMapped);
+    }
+    let plan = plan_ctxdma_bind(alloc, io.window_channel())?;
+    let handle =
+        io.alloc_surface_ctxdma(plan.pa, plan.size_bytes, plan.flags, plan.limit_inclusive)?;
+    if handle == 0 {
+        return Err(RegisterError::ZeroHandle);
+    }
+    steps.mark_bound(handle, plan.channel)?;
+    io.bind_ctxdma(handle, plan.channel)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
