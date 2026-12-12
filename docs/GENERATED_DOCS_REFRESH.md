@@ -4,6 +4,38 @@ Evidence tags: `[A]` static generator output, `[V]` offline test
 verification. Every regenerated doc below was produced by its
 generator script only — no hand edits to generated files.
 
+Erratum (Helper-1, batch gate): `docs/GATE_LEDGER.md` moved from the
+freshness-checked registry to `UNCHECKABLE_DOCS` as a volatile
+snapshot — it audits HANDOFF.md evidence tags, which are edited
+continuously, so every handoff commit stale-dated it (same precedent
+as `HANDOFF_STRUCTURE_AUDIT.md`). Regenerate on demand with
+`python3 tools/audit_gate_ledger.py --markdown docs/GATE_LEDGER.md`;
+scorecard check #37 still validates the tree vs
+`tools/gate_ledger_baseline.json` independently. **[A][V]**
+
+## 2026-12-11 — Gate ledger packet hook (H2-4)
+
+Regenerated `docs/GATE_LEDGER.md` after adding the
+`gate6_claim_without_packet` check (H2-4): baseline unchanged at 7
+registration debts (zero gate-6 done-claims in the scanned docs
+today). **[A][V]**
+
+| Doc | Generator command | Before → After (key numbers) | Changed |
+|---|---|---|---|
+| `docs/GATE_LEDGER.md` | `python3 tools/audit_gate_ledger.py --markdown docs/GATE_LEDGER.md` | 34 sites / 7 violations baselined → 34 sites / 7 violations baselined (new check dormant until a packet-backed claim exists) | Yes — check description only |
+
+## 2026-12-11 — Gate parity/acceptance ledger (H2-3)
+
+Registered `docs/GATE_LEDGER.md` (new in H2-3, Orch-Helper-2): generated
+by `tools/audit_gate_ledger.py` (gate-claim docs vs HANDOFF evidence
+tags; baseline `tools/gate_ledger_baseline.json`, shrink-only, 7
+existing debts baselined at registration). Fresh at registration —
+regeneration byte-identical after the baseline write. **[A][V]**
+
+| Doc | Generator command | Before → After (key numbers) | Changed |
+|---|---|---|---|
+| `docs/GATE_LEDGER.md` | `python3 tools/audit_gate_ledger.py --markdown docs/GATE_LEDGER.md` | New in H2-3 (34 sites, 7 violations all baselined: `pass_without_vm_h_evidence` §0a177/§0a179, `h_claim_on_vm_run` ×2 docs, `on_hardware_without_h` ×3 docs); registered in the freshness gate in H2-3 | Fresh at registration — regeneration byte-identical |
+
 ## 2026-12-11 — Gate-selector isolation and pushbuffer aperture
 
 Regenerated `KLOG_TAGS.md`, `MODEL_WIRING_AUDIT.md`, `KLOG_BUDGET.md`,

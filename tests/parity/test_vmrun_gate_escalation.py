@@ -309,6 +309,112 @@ class Gate5SplitTests(unittest.TestCase):
             "5a" in r for r in report["result"]["reasons"]))
 
 
+CLEAN_EVENTS = "2026-12-11 Application 1001 explorer.exe information\n"
+HANG_EVENTS = "2026-12-11 Application Hang 1002 explorer.exe faulting\n"
+
+HW_FLIP_LOG = (
+    "HwVblank a=0x1 b=0x3e8 c=0x0 d=0x0\n"
+    "HwVblank a=0x2 b=0x7d0 c=0x0 d=0x0\n"
+    "HwVblank a=0x3 b=0xbb8 c=0x0 d=0x0\n"
+    "FlipTok a=0x1 b=0x0 c=0x2a d=0x0\n"
+    "FlipTok a=0x2 b=0x1 c=0x2a d=0x0\n"
+    "ScanC a=0x400 b=0x0 c=0x100 d=0x0\n"
+    "ScanC a=0x800 b=0x0 c=0x200 d=0x1\n"
+    "ScanC a=0xc00 b=0x0 c=0x38 d=0x0\n"
+)
+
+
+class Stage6Tests(unittest.TestCase):
+    def test_6a_pass_and_warn_without_events(self):
+        log = GATE1_OK + "SetVisN a=0x10 b=0x1 c=0x0 d=0x0\n"
+        ok = decode_gate_evidence(
+            log, expect="6a", guest_events_text=CLEAN_EVENTS,
+            panel_observed_minutes=2.0)
+        self.assertEqual(ok["overall"], "PASS")
+        warn = decode_gate_evidence(log, expect="6a")
+        self.assertEqual(warn["overall"], "WARN")
+
+    def test_6a_fail_when_never_visible(self):
+        log = GATE1_OK + "SetVisN a=0x10 b=0x0 c=0x0 d=0x0\n"
+        report = decode_gate_evidence(
+            log, expect="6a", guest_events_text=CLEAN_EVENTS,
+            panel_observed_minutes=2.0)
+        self.assertEqual(report["overall"], "FAIL")
+
+    def test_6b_pass_conjunction(self):
+        report = decode_gate_evidence(
+            GATE1_OK + HW_FLIP_LOG, expect="6b",
+            guest_events_text=CLEAN_EVENTS,
+            panel_observed_minutes=10.0)
+        self.assertEqual(report["overall"], "PASS")
+        sub = report["result"]["stage6_sub_evidence"]
+        self.assertEqual(sub["flip_tokens"]["paired"], 1)
+        self.assertFalse(sub["synthetic_vblank_only"])
+
+    def test_6b_fail_synthetic_vblank_only(self):
+        log = (GATE1_OK
+               + "KdVsCtl a=0x1 b=0x5 c=0x0 d=0x0\n"
+               + "KdVsync a=0x1 b=0x0 c=0x0 d=0x0\n"
+               + "FlipTok a=0x1 b=0x0 c=0x2a d=0x0\n"
+               + "FlipTok a=0x2 b=0x1 c=0x2a d=0x0\n")
+        report = decode_gate_evidence(
+            log, expect="6b", guest_events_text=CLEAN_EVENTS,
+            panel_observed_minutes=10.0)
+        self.assertEqual(report["overall"], "FAIL")
+
+    def test_6b_fail_apphang_and_token_wait(self):
+        hang = decode_gate_evidence(
+            GATE1_OK + HW_FLIP_LOG, expect="6b",
+            guest_events_text=HANG_EVENTS,
+            panel_observed_minutes=10.0)
+        self.assertEqual(hang["overall"], "FAIL")
+        wait_log = (GATE1_OK + HW_FLIP_LOG
+                    + "FlipTok a=0x3 b=0x0 c=0x99 d=0x0\n")
+        # paired still 1 from id 0x2a; unretired extra token alone
+        # is not FAIL — a pure token-wait fixture must have none paired
+        wait_only = (
+            GATE1_OK
+            + "HwVblank a=0x1 b=0x3e8 c=0x0 d=0x0\n"
+            + "HwVblank a=0x2 b=0x7d0 c=0x0 d=0x0\n"
+            + "FlipTok a=0x1 b=0x0 c=0x99 d=0x0\n")
+        wait = decode_gate_evidence(
+            wait_only, expect="6b", guest_events_text=CLEAN_EVENTS,
+            panel_observed_minutes=10.0)
+        self.assertEqual(wait["overall"], "FAIL")
+        self.assertEqual(hang["overall"], "FAIL")
+        self.assertEqual(
+            decode_gate_evidence(
+                wait_log, expect="6b",
+                guest_events_text=CLEAN_EVENTS,
+                panel_observed_minutes=10.0)["overall"], "PASS")
+
+    def test_6b_warn_short_panel_observation(self):
+        report = decode_gate_evidence(
+            GATE1_OK + HW_FLIP_LOG, expect="6b",
+            guest_events_text=CLEAN_EVENTS, panel_observed_minutes=5.0)
+        self.assertEqual(report["overall"], "WARN")
+
+    def test_6c_inconclusive_without_emitter(self):
+        report = decode_gate_evidence(
+            GATE1_OK, expect="6c", guest_events_text=CLEAN_EVENTS,
+            panel_observed_minutes=2.0)
+        self.assertEqual(report["overall"], "WARN")
+        self.assertEqual(
+            report["result"]["stage6_sub_evidence"]
+            ["proposed_6c_records"], 0)
+
+    def test_6d_pass_and_warn(self):
+        log = GATE1_OK + "KdStopP a=0x1 b=0x0 c=0x0 d=0x0\n"
+        ok = decode_gate_evidence(
+            log, expect="6d", guest_events_text=CLEAN_EVENTS,
+            panel_observed_minutes=2.0)
+        self.assertEqual(ok["overall"], "PASS")
+        warn = decode_gate_evidence(
+            GATE1_OK, expect="6d", guest_events_text=CLEAN_EVENTS,
+            panel_observed_minutes=2.0)
+        self.assertEqual(warn["overall"], "WARN")
+
+
 class CliTests(unittest.TestCase):
     def run_cli(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(

@@ -258,6 +258,59 @@ alloc, MMIO methods, UPDATE, or interrupt enable. The init-time carve
 itself (pure arithmetic + reporting) is stage-independent and always
 on. **[A]**
 
+## Gate-6 additions: multi-surface flip chains (G6-3)
+
+**[A]** Gate 6 flips among N scanout buffers (plus one cursor surface)
+on the already-allocated Window channel. Two ISO strategies are
+modelled (`evo_ctxdma_model::IsoStrategy`); the KMD picks one at
+bind time and never mixes them per surface:
+
+| Aspect | `SharedWholeVram` (recommended) | `PerBuffer` |
+|---|---|---|
+| Descriptors carved | 1 (whole-VRAM range) | N (one per buffer) |
+| RAMHT entries | 1 (window chid, shared handle) | N (window chid, distinct handles) |
+| Per-flip reprogram | `SET_OFFSET` + pitch only (`OffsetOnly`) | `SET_CONTEXT_DMA_ISO` + offset + pitch (`RebindHandle`) |
+| Instmem cost at N=8 | 8 KiB table + 32 B | 8 KiB table + 256 B |
+
+Capacity proof (fail-closed bounds, not vibes): the 64 KiB carve
+holds the 8 KiB RAMHT plus `(65536-8192)/32 = 1792` descriptor slots
+(24 B at 16 B alignment); the RAMHT holds 1024 entries. A full
+gate-6 chain (8 buffers + core/window sync binds + cursor-on-core)
+uses ≤ 10 entries and ≤ 8.25 KiB — two orders of magnitude inside
+both bounds, so exhaustion is unreachable at the model cap
+`MAX_FLIP_BUFFERS = 8`; the sequencer still checks both allocations
+and aborts phase 5 on overflow rather than wrapping. The cursor
+surface rides the **core channel's whole-VRAM ctxdma** (nouveau
+`curs507a_prepare`: handle = `core->chan.vram.handle`, offset via
+the core batch, `lock_core = true`) — zero descriptors, zero RAMHT
+entries, offset-only flips (`flip_cursor`); `clc67a.h` defines no
+cursor surface-address method, confirming the core-batch route.
+Blackwell needs no ISO ctxdma at all (resolved 64-bit addresses);
+this lifecycle is Ampere-only. **[A]**
+
+Lifecycle (`Gate6Lifecycle`): `bring_up` = zero RAMHT →
+`WRITE_INST_MEM` → descriptors + RAMHT inserts → cursor record →
+handle-map verify; any failure rolls back exactly the inserted
+prefix in reverse (carve reset, zero live handles — failure-at-every
+-step property-tested). `flip(idx)` returns what must be reprogrammed
+and validates pitch/alignment; `disable(proof)` retains bindings
+with `current = None`; `enable()` re-enters `Bound` (next flip
+reprograms). Stop/TDR mapping: stop/remove drain = `Quiesced`
+required (unproven ⇒ `Held`, nothing freed); TDR = 
+`ConfirmedReset` release with no transport writes; disable→enable
+retains descriptors/RAMHT (only the current flip retires).
+Teardown is idempotent (`TornDown`/`Empty` teardown is a no-op
+success; re-bring-up from `TornDown` re-carves from offset `0x2000`).
+Counters (≤8 B, collision-free vs `KdG5*`): `KdG6Iso` bind
+(a=buffer, b=handle, c=desc_off, d=cookie), `KdG6Flip` (a=buffer,
+b=action 0=offset-only/1=rebind, c=offset_units, d=pitch_units),
+`KdG6Drn` drain outcome (a=proof 0=quiesced/1=reset/2=unproven,
+b=drained buffers, c=held bits, d=0), `KdG6Tdn` teardown phase
+(a=phase 0=channels/1=RAMHT/2=carve, b=freed, c=0, d=0). Everything
+in this section is **5b-only** (the 5a RM-only executor must not
+reach instmem/RAMHT/descriptor writes, per the gate-isolation
+rule in §Cross-checks). **[A]**
+
 ## UNVERIFIED / open questions
 
 - GSP-RM firmware's RAMHT lookup semantics (hash/chid/context

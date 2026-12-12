@@ -74,6 +74,20 @@
 
 **[V]** P-Spark-21 adds the post-LT adjust rehearsal (additive). `dp_sink_eval::LaneStatus` now decodes `0x204` bit 1 `POST_LT_ADJ_REQ_IN_PROGRESS` (`dpcd.h:674`, independently bit-checked in the seeded fuzz). `sim_dp_sink` gains three script profiles — `PostLtAdjustOnce{vs,pe}`, `PostLtAdjustCycle`, `PostLtAdjustStuck` — which train clean, advertise caps `0x002` bit 5 (`dpcd.h:50`), honor the source grant in `0x101` bit 5 (`dpcd.h:403`), and present desired levels in the adjust bytes while the flag is set; a same-lane-count `0x101` rewrite (DPLib's grant-clear read-modify-write, `setPostLtAdjustRequestGranted`) no longer drops latched training. In `first_modeset_model/tests.rs`, `gate5_post_lt_adjust_converges_with_live_eval` asserts the planner shape (`AuxPostLtAdjust` between `NotifyLtEnd` and `DpConfigStream`, 200 ms budget, absent when unsupported), trains HBR2x4 with the grant set, applies the sink's (1, 2) request in one bounded round, and re-checks grant/training/watermark agreement; `gate5_post_lt_adjust_bounds_fail_closed` proves a cycling sink stops at exactly `POST_LT_ADJ_REQ_LIMIT` applied requests and a stuck-flag sink stops at the 200 ms timer (one 2 ms poll step of slack), grant cleared and training latched in both. The rehearsal driver is a strict-total-timer variant of DPLib's `postLTAdjustment` loop (which resets its timer per applied change); the stricter bound is executor policy, documented in the test. **[V]**
 
+## Gate-5 readback provenance (`gate5_inputs` + `gate5_aux_read`)
+
+The G5-3 `SequenceInputs` provenance seam lives in
+`src/nvidia/src/gpu/display/gate5_inputs.rs` (decoders, validators,
+`build_sequence_inputs`) and `gate5_aux_read.rs` (bounded read-only
+DPCD reader over `DP_AUXCH_CTRL`). Full map, gcc-verified layouts,
+klog proposal, and UNVERIFIED list:
+[docs/GATE5_INPUT_READBACKS.md](GATE5_INPUT_READBACKS.md). Two facts
+that refine this file: `DP_GET_CAPS` carries no lane-count field
+(board lanes come from `DFP_GET_INFO` flags `LANE (5:3)`), and the
+`maxLinkRate` bitfield defines (monotonic 1.62/2.70/5.40/8.10) disagree
+with the header's stale doc comment (OQ-G5IN-1, needs a live `EvoDpc`
+readback to arbitrate).
+
 ## GET_ACTIVE audit note (guest 0x1f)
 
 **[A]** Both the REA path and the `ampere_log_output` diagnostic use `head_readback::encode_system_get_active` with a 20-byte buffer, matching the open header's offsets 0/4/8/12/16. The previous 16-byte diagnostic request was corrected. **[D]** The short buffer plausibly explains the earlier `NV_ERR_INVALID_ARGUMENT (0x1f)`; the causal link is analysis, not observed RM internals. **[A]**

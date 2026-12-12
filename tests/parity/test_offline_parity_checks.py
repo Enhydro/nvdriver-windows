@@ -2,10 +2,13 @@
 """Unit tests for the unified offline parity runner.
 
 Covers the clean-room tracked-file checker, scorecard aggregation,
-and a real ``--skip-cargo --json`` CLI invocation. The CLI test is
-guarded by ``NVDRIVER_OFFLINE_PARITY_RUNNER=1``: when the runner
-invokes the parity suite itself, this test skips instead of
-recursing.
+and a real ``--skip-cargo --json`` CLI invocation. The CLI test
+is a cascade (it runs the whole nested scorecard, ~410 s on the
+DS-W2 J4 loaded-host timing): it is opt-in via
+``NVDRIVER_PARITY_RUN_CASCADE=1`` (G6-6 split — default discover
+skips it, the scorecard path sets the env), and its nested run
+pops the opt-in and sets ``NVDRIVER_OFFLINE_PARITY_RUNNER=1``
+so recursion depth stays bounded at one nested scorecard.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import run_offline_parity_checks as runner  # noqa: E402
 from run_offline_parity_checks import (  # noqa: E402
     _clean_room_sources_check_entry,
+    CASCADE_ENV,
     PARITY_RUNNER_ENV,
     _arch_matrix_check_entry,
     _display_audit_check_entry,
@@ -717,15 +721,29 @@ class NewScorecardCheckEntryTests(unittest.TestCase):
 
 class RealCliInvocationTests(unittest.TestCase):
     def test_cli_skip_cargo_json_exits_zero_without_recursion(self):
-        if os.environ.get(PARITY_RUNNER_ENV) == "1":
-            self.skipTest("inside offline parity runner (recursion guard)")
+        # G6-6 split: this cascade runs a full nested scorecard
+        # (~410 s, DS-W2 J4 loaded-host timing). Default discover
+        # skips it; the scorecard path sets CASCADE_ENV=1. The
+        # nested run pops the opt-in and sets the recursion guard.
+        if os.environ.get(CASCADE_ENV) != "1" or (
+            os.environ.get(PARITY_RUNNER_ENV) == "1"
+        ):
+            self.skipTest(
+                "cascade nested parity run is opt-in in default "
+                "discover (G6-6); scorecard sets "
+                + CASCADE_ENV
+                + "=1, set it manually to run standalone"
+            )
+        env = {k: v for k, v in os.environ.items() if k != CASCADE_ENV}
+        env[PARITY_RUNNER_ENV] = "1"
         proc = subprocess.run(
             [sys.executable, str(TOOL), "--skip-cargo", "--json"],
             cwd=str(ROOT),
             capture_output=True,
             text=True,
             check=False,
-            timeout=600,
+            timeout=900,
+            env=env,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr)
         scorecard = json.loads(proc.stdout)
@@ -770,6 +788,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "gate_isolation_audit",
                 "pci_bus_touch_audit",
                 "debug_break_audit",
+                "gate_ledger_audit",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")

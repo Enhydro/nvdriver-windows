@@ -50,15 +50,22 @@ Runs the local, offline-only parity scorecard:
 - ``tools/audit_debug_break_sites.py --root <root> --json`` (check #36;
   debug-break/halt hazards beyond ``tools/debug_break_baseline.json``;
   WARN-only while the baseline file is absent)
+- ``tools/audit_gate_ledger.py --root <root> --json`` (check #37;
+  gate-claim docs vs HANDOFF evidence tags beyond
+  ``tools/gate_ledger_baseline.json``; WARN-only while the baseline
+  file is absent)
 - ``tools/audit_pci_bus_touch.py --root <root> --json`` (check #35;
   outside-our-device PCI/bus-touch sites beyond
   ``tools/pci_bus_touch_baseline.json``; WARN-only while the
   baseline file is absent)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
-- ``tests/parity/`` unittest suite — always invoked with the
-  ``NVDRIVER_OFFLINE_PARITY_RUNNER=1`` environment guard so the
-  runner's own parity test skips itself inside the nested run and
-  ``--skip-cargo --json`` never recurses. Its timeout defaults to
+- ``tests/parity/`` unittest suite — invoked with
+  ``NVDRIVER_PARITY_RUN_CASCADE=1`` so cascade tests that spawn a
+  nested full parity/dashboard run execute on the scorecard path;
+  default discover skips them (G6-6 timing split, DS-W2 J4:
+  dashboard trio 697 s of an 1139 s loaded-host suite). Nested
+  cascades pop the opt-in and set ``NVDRIVER_OFFLINE_PARITY_RUNNER=1``
+  so ``--skip-cargo --json`` never recurses. Its timeout defaults to
   300 s and can be raised via ``NVDRIVER_PARITY_TIMEOUT_S`` (e.g.
   ``NVDRIVER_PARITY_TIMEOUT_S=1200`` under heavy host load); unset,
   unparsable, or non-positive values fall back to 300. No other
@@ -113,6 +120,13 @@ from typing import Dict, Iterable, List, Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PARITY_RUNNER_ENV = "NVDRIVER_OFFLINE_PARITY_RUNNER"
+# Opt-in for cascade tests that spawn a full nested parity/dashboard
+# run inside unittest discover (G6-6 timing split, DS-W2 J4 numbers:
+# dashboard trio alone 697 s of an 1139 s loaded-host suite). Default
+# discover skips them; the parity_tests check below sets this to "1"
+# so the scorecard path still runs them. Nested runs pop it and set
+# PARITY_RUNNER_ENV=1 as the recursion marker.
+CASCADE_ENV = "NVDRIVER_PARITY_RUN_CASCADE"
 # Env override for the nested parity_tests suite timeout (seconds);
 # see _parity_timeout_s. Default stays 300.
 PARITY_TIMEOUT_ENV = "NVDRIVER_PARITY_TIMEOUT_S"
@@ -870,6 +884,37 @@ def _check_debug_break(root: Path) -> Dict[str, object]:
     return entry
 
 
+def _gate_ledger_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the gate parity/acceptance ledger audit (check #37)."""
+    new_violations = report.get("new_violations", []) if isinstance(report, dict) else []
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    ok = exit_code == 0 and report.get("ok") is True and not new_violations
+    return _entry(
+        "gate_ledger_audit", ok,
+        f"sites={totals.get('sites')} violations={totals.get('violations')} "
+        f"baselined={totals.get('baselined_violations')} new={len(new_violations)}",
+        exit_code,
+        sites=totals.get("sites"),
+        violation_count=totals.get("violations"),
+        baselined_count=totals.get("baselined_violations"),
+        new_count=len(new_violations),
+        baseline_present=bool(report.get("baseline_present")) if isinstance(report, dict) else False,
+    )
+
+
+def _check_gate_ledger(root: Path) -> Dict[str, object]:
+    entry = _run_json_tool_check(
+        root, "gate_ledger_audit",
+        "tools/audit_gate_ledger.py", _gate_ledger_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+    if not (root / "tools" / "gate_ledger_baseline.json").is_file():
+        entry["warn_only"] = True
+    return entry
+
+
 def _docs_links_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
     """Scorecard entry for a parsed docs-links report."""
     broken = report.get("broken_links", []) if isinstance(report, dict) else []
@@ -1414,11 +1459,19 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_evo_constants_audit(repo),
         _check_inf_pci_ids(repo),
         _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
-        # Recursion guard: the parity suite contains this runner's own
-        # CLI test; the env guard makes it skip itself in nested runs.
+        # Cascade opt-in (G6-6): nested-parity/dashboard cascade tests
+        # skip in default discover; the scorecard path enables them
+        # here — unless already nested (PARITY_RUNNER_ENV set by a
+        # cascade test's subprocess), where cascades stay off so
+        # depth is bounded at one nested scorecard (DS-W2 J4 timing:
+        # dashboard trio alone is 697 s under load).
         _check_unittest_suite(
             repo, "parity_tests", "tests/parity",
-            env_extra={PARITY_RUNNER_ENV: "1"},
+            env_extra=(
+                {}
+                if os.environ.get(PARITY_RUNNER_ENV) == "1"
+                else {CASCADE_ENV: "1"}
+            ),
             timeout=_parity_timeout_s(),
         ),
         _check_clean_room_tracked(repo),
@@ -1467,6 +1520,8 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_pci_bus_touch(repo),
         # Check #36: debug-break & halt hazards (new violations fail; baseline may only shrink).
         _check_debug_break(repo),
+        # Check #37: gate-claim docs vs HANDOFF evidence tags (new violations fail; baseline may only shrink).
+        _check_gate_ledger(repo),
     ]
     return build_scorecard(checks)
 

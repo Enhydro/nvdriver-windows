@@ -150,6 +150,11 @@ class RealRepoTests(unittest.TestCase):
         self.assertIn("docs/DEBUG_BREAK_AUDIT.md", report["fresh"])
         uncheckable_docs = {u["doc"] for u in report["uncheckable"]}
         self.assertIn("docs/PARITY_STATUS.md", uncheckable_docs)
+        # GATE_LEDGER audits HANDOFF.md (edited continuously): volatile
+        # snapshot like HANDOFF_STRUCTURE_AUDIT, not freshness-checked;
+        # scorecard #37 still validates the tree vs baseline.
+        self.assertIn("docs/GATE_LEDGER.md", uncheckable_docs)
+        self.assertNotIn("docs/GATE_LEDGER.md", report["fresh"])
 
     def test_cli_json_real_repo(self):
         proc = subprocess.run(

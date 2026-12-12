@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 54 models — WIRED 2, PARTIAL 17, UNWIRED 35.
+Totals: 56 models — WIRED 2, PARTIAL 17, UNWIRED 37.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -27,7 +27,7 @@ Totals: 54 models — WIRED 2, PARTIAL 17, UNWIRED 35.
 | `evo_bringup` | `gpu::display::evo_bringup` | UNWIRED | 30 | 0% | 0 |
 | `evo_channel_model` | `gpu::display::evo_channel_model` | UNWIRED | 80 | 0% | 0 |
 | `evo_core` | `gpu::display::evo_core` | UNWIRED | 17 | 0% | 0 |
-| `evo_ctxdma_model` | `gpu::display::evo_ctxdma_model` | UNWIRED | 68 | 0% | 0 |
+| `evo_ctxdma_model` | `gpu::display::evo_ctxdma_model` | UNWIRED | 97 | 0% | 0 |
 | `evo_gate_model` | `gpu::display::evo_gate_model` | WIRED | 4 | 50% | 15 |
 | `evo_hang_model` | `gpu::display::evo_hang_model` | UNWIRED | 11 | 0% | 0 |
 | `evo_notifier` | `gpu::display::evo_notifier` | UNWIRED | 9 | 0% | 0 |
@@ -37,13 +37,14 @@ Totals: 54 models — WIRED 2, PARTIAL 17, UNWIRED 35.
 | `first_modeset_model` | `gpu::display::first_modeset_model` | UNWIRED | 64 | 0% | 0 |
 | `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
 | `flip_chain_model` | `gpu::display::flip_chain_model` | UNWIRED | 47 | 0% | 0 |
+| `flip_completion_model` | `gpu::display::flip_completion_model` | UNWIRED | 43 | 0% | 0 |
 | `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | UNWIRED | 142 | 0% | 0 |
 | `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 61 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | UNWIRED | 124 | 0% | 0 |
 | `gmmu_v1_model` | `gpu::gmmu_v1_model` | UNWIRED | 35 | 0% | 0 |
 | `gmmu_v3_model` | `gpu::gmmu_v3_model` | UNWIRED | 31 | 0% | 0 |
 | `hdmi_audio_model` | `gpu::display::hdmi_audio_model` | UNWIRED | 47 | 0% | 0 |
-| `head_readback` | `gpu::display::head_readback` | PARTIAL | 78 | 42% | 42 |
+| `head_readback` | `gpu::display::head_readback` | PARTIAL | 80 | 41% | 42 |
 | `hw_gate` | `hw_gate` | WIRED | 12 | 83% | 40 |
 | `hw_queue_model` | `gpu::hw_queue_model` | UNWIRED | 63 | 0% | 0 |
 | `irq_demux_model` | `gpu::irq_demux_model` | UNWIRED | 105 | 0% | 0 |
@@ -56,6 +57,7 @@ Totals: 54 models — WIRED 2, PARTIAL 17, UNWIRED 35.
 | `panel_edp_psr_model` | `gpu::display::panel_edp_psr_model` | UNWIRED | 41 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | PARTIAL | 19 | 26% | 28 |
 | `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
+| `present_blit_model` | `gpu::present_blit_model` | UNWIRED | 34 | 0% | 0 |
 | `present_model` | `gpu::display::present_model` | PARTIAL | 61 | 8% | 14 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
@@ -183,7 +185,7 @@ Totals: 54 models — WIRED 2, PARTIAL 17, UNWIRED 35.
 ## `evo_ctxdma_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/evo_ctxdma_model.rs` (`gpu::display::evo_ctxdma_model`)
-- Public surface: 68 symbols; referenced: 0 (0%)
+- Public surface: 97 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -279,6 +281,13 @@ Totals: 54 models — WIRED 2, PARTIAL 17, UNWIRED 35.
 - KMD sites (0):
   - none
 
+## `flip_completion_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/flip_completion_model.rs` (`gpu::display::flip_completion_model`)
+- Public surface: 43 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
 ## `gate5_rm_sequence_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs` (`gpu::display::gate5_rm_sequence_model`)
@@ -324,7 +333,7 @@ Totals: 54 models — WIRED 2, PARTIAL 17, UNWIRED 35.
 ## `head_readback` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/head_readback.rs` (`gpu::display::head_readback`)
-- Public surface: 78 symbols; referenced: 33 (42%)
+- Public surface: 80 symbols; referenced: 33 (41%)
 - Referenced symbols: `CONNECT_STATE_FLAGS_CACHED_NO_DDC`, `DfpGetInfoReq`, `DpLinkConfigReq`, `NV0073_CTRL_CMD_DFP_GET_INFO`, `NV0073_CTRL_CMD_DP_GET_LINK_CONFIG`, `NV0073_CTRL_CMD_SPECIFIC_GET_TYPE`, `NV0073_CTRL_CMD_SPECIFIC_OR_GET_INFO`, `NV0073_CTRL_CMD_SYSTEM_GET_ACTIVE`, `NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE`, `NV0073_CTRL_CMD_SYSTEM_GET_SCANLINE`, `NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED`, `NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_COUNTER`, `OrGetInfoReq`, `SYSTEM_GET_ACTIVE_SIZE`, `SystemGetActiveReq`, `decode_connect_state_reply`, `decode_dfp_get_info_reply`, `decode_dp_link_config_reply`, `decode_or_get_info_reply`, `decode_scanline_reply`, `decode_specific_get_type_reply`, `decode_system_get_active_reply`, `decode_system_get_supported_reply`, `decode_vblank_reply`, `encode_connect_state`, `encode_dfp_get_info_req`, `encode_dp_link_config_req`, `encode_or_get_info_req`, `encode_scanline_req`, `encode_specific_get_type`, `encode_system_get_active`, `encode_system_get_supported`, `encode_vblank_req`
 - KMD sites (46):
 
@@ -552,6 +561,13 @@ Totals: 54 models — WIRED 2, PARTIAL 17, UNWIRED 35.
 
 - Source: `src/nvidia/src/gpu/pre_gsp_exec_model.rs` (`gpu::pre_gsp_exec_model`)
 - Public surface: 48 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `present_blit_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/present_blit_model.rs` (`gpu::present_blit_model`)
+- Public surface: 34 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

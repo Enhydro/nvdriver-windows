@@ -30,7 +30,9 @@ gate-escalation runbook requires before any VM run:
    ``gate5_selector()``, and `gate5_deny_dispatch()` must stay
    deny-only today: no EVO allocation/kick/UPDATE reachability,
    and the shared permit must still construct deny
-   (`opt_in_present: false`, never a hardcoded Allow).
+   (`opt_in_present: false`, never a hardcoded Allow). Proposed
+   6x tokens (`3`-`6` in the same file, runbook §6) must fail
+   closed today: no arm may map them anywhere but Disabled.
 
 This tool only reads files under ``--root``; it never builds,
 deploys, or touches a VM or GPU. A safe tree maps digit 9 to
@@ -294,6 +296,7 @@ def audit_source(root: Path, source_sha: Optional[str] = None) -> Dict[str, obje
         "token_1": None, "token_2": None,
     }
     stage_clear = False
+    stage6_denied = False
     if ampere_text:
         if "nvwin_g5_stage.txt" not in ampere_text:
             findings.append(_finding(
@@ -358,6 +361,28 @@ def audit_source(root: Path, source_sha: Optional[str] = None) -> Dict[str, obje
                     "hw_gate_decision does not construct deny "
                     "(opt_in_present must be false today)",
                     AMPERE_REL))
+            # Proposed 6x tokens must fail closed today: no
+            # [b'3']..[b'6'] arm may map anywhere but Disabled.
+            granted_6x = []
+            for tok in "3456":
+                m6 = re.search(
+                    r"\[\s*b'" + tok + r"'\s*\]\s*=>\s*Gate5Selector::(\w+)",
+                    sel_body)
+                if m6 and m6.group(1) != "Disabled":
+                    granted_6x.append(f"{tok}->{m6.group(1)}")
+            if granted_6x:
+                findings.append(_finding(
+                    "STAGE6_TOKEN_GRANTED", "critical",
+                    "proposed 6x stage token(s) already map to an "
+                    "executor variant today: " + ", ".join(granted_6x)
+                    + " (6x must fail closed until an executor "
+                    "ticket lands)", AMPERE_REL))
+            stage6_denied = not granted_6x
+            if stage6_denied and stage_info["exact_token"]:
+                findings.append(_finding(
+                    "STAGE6_DENIED", "info",
+                    "proposed 6x tokens 3-6 fail closed (Disabled) "
+                    "on this build", AMPERE_REL))
             stage_info["deny_only"] = bool(
                 stage_info["exact_token"] and dispatch_body
                 and not forbidden_stage and permit_ok)
@@ -374,6 +399,7 @@ def audit_source(root: Path, source_sha: Optional[str] = None) -> Dict[str, obje
         "ok": not critical,
         "d2_clear": d2_clear,
         "stage_clear": stage_clear,
+        "stage6_denied": stage6_denied,
         "stage_selector": stage_info,
         "root": str(root),
         "source_sha": source_sha,

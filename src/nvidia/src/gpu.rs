@@ -42,6 +42,7 @@ pub mod ofa_nvjpg;
 pub mod power_lifecycle_model;
 pub mod pre_gsp;
 pub mod pre_gsp_exec_model;
+pub mod present_blit_model;
 pub mod rc_watchdog;
 pub mod rtd3_pm;
 pub mod sim_gpu_model;

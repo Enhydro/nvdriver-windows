@@ -1,0 +1,40 @@
+{
+  "gaps": [
+    {
+      "detail": "H_tag_with_vm_context",
+      "file": "HANDOFF.md",
+      "kind": "h_claim_on_vm_run"
+    },
+    {
+      "detail": "on_hardware_no_H",
+      "file": "HANDOFF.md",
+      "kind": "on_hardware_without_h"
+    },
+    {
+      "detail": "H_tag_with_vm_context",
+      "file": "docs/GATE_ACCEPTANCE_AUDIT.md",
+      "kind": "h_claim_on_vm_run"
+    },
+    {
+      "detail": "on_hardware_no_H",
+      "file": "docs/GATE_ACCEPTANCE_AUDIT.md",
+      "kind": "on_hardware_without_h"
+    },
+    {
+      "detail": "on_hardware_no_H",
+      "file": "docs/GATE_STATUS.md",
+      "kind": "on_hardware_without_h"
+    },
+    {
+      "detail": "0a177",
+      "file": "docs/GATE_STATUS.md",
+      "kind": "pass_without_vm_h_evidence"
+    },
+    {
+      "detail": "0a179",
+      "file": "docs/GATE_STATUS.md",
+      "kind": "pass_without_vm_h_evidence"
+    }
+  ],
+  "version": 1
+}

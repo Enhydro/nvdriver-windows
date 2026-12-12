@@ -157,6 +157,17 @@ UNCHECKABLE_DOCS = [
             "tools/audit_handoff_structure.py --markdown"
         ),
     },
+    {
+        "doc": "docs/GATE_LEDGER.md",
+        "reason": (
+            "volatile snapshot: audits HANDOFF.md evidence tags "
+            "(edited continuously, so every handoff commit would "
+            "stale-date it); regenerate on demand with "
+            "tools/audit_gate_ledger.py --markdown. Scorecard check "
+            "#37 still validates the tree against "
+            "tools/gate_ledger_baseline.json independently."
+        ),
+    },
 ]
 
 VOLATILE_LINE_RE = re.compile(

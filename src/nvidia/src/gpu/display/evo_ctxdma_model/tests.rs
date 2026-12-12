@@ -406,3 +406,350 @@ fn property_ramht_no_panic_unique_slots_bounded_probes() {
         assert_eq!(ht.len(), live.len());
     }
 }
+
+// ---------------------------------------------------------------------------
+// Gate-6 multi-surface lifecycle
+// ---------------------------------------------------------------------------
+
+use crate::gpu::display::evo_channel_model::NotifierCtxDma;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum G6Op {
+    Zero(u32, u32),
+    Control(Vec<u8>),
+    Write(u32, Vec<u8>),
+}
+
+struct FakeGate6 {
+    ops: Vec<G6Op>,
+    fail_at: Option<usize>,
+}
+
+impl FakeGate6 {
+    fn new() -> Self {
+        Self {
+            ops: Vec::new(),
+            fail_at: None,
+        }
+    }
+    fn record(&mut self, op: G6Op) -> Result<(), u32> {
+        let idx = self.ops.len();
+        self.ops.push(op);
+        if self.fail_at == Some(idx) {
+            Err(0xF00D)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Gate6Transport for FakeGate6 {
+    type Error = u32;
+    fn write_instmem(&mut self, byte_off: u32, bytes: &[u8]) -> Result<(), u32> {
+        self.record(G6Op::Write(byte_off, bytes.to_vec()))
+    }
+    fn zero_instmem(&mut self, byte_off: u32, len: u32) -> Result<(), u32> {
+        self.record(G6Op::Zero(byte_off, len))
+    }
+    fn write_inst_mem_control(&mut self, params: &mut [u8]) -> Result<(), u32> {
+        self.record(G6Op::Control(params.to_vec()))
+    }
+}
+
+fn g6_config() -> Gate6Config {
+    let carve = carve_instmem_from_reported(0x1000_0000, 0xC000_0000).unwrap();
+    Gate6Config {
+        inst: DisplayInstMem::reserve(carve.inst_phys_addr, 0x1_0000, ADDR_FBMEM).unwrap(),
+        window_chid: 3,
+        window_instance: 2,
+        core_channel: 0xC67D_0000,
+        window_channel: 0xC67E_0002,
+        core_sync: NotifierCtxDma::for_slot(0xF000_0000, 0x1_0000_0000, 0).unwrap(),
+        core_record: 0,
+        window_sync: NotifierCtxDma::for_slot(0xF000_0000, 0x1_0000_0000, 1).unwrap(),
+        window_record: 1,
+        rm_client: 0x42,
+        cursor_handle: 0xF000_0001,
+        iso_handle_base: 0xFB00_0004,
+        vram_bytes: 0x1000_0000,
+    }
+}
+
+fn g6_buffers(n: usize) -> Vec<FlipBuffer> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        out.push(FlipBuffer {
+            phys_addr: 0x0100_0000 + (i as u64) * 0x800_000,
+            size_bytes: 0x800_000,
+            pitch_bytes: 7680,
+            block_linear: false,
+        });
+        i += 1;
+    }
+    out
+}
+
+fn g6_cursor() -> FlipBuffer {
+    FlipBuffer {
+        phys_addr: 0x0800_0000,
+        size_bytes: 0x10_000,
+        pitch_bytes: 1024,
+        block_linear: false,
+    }
+}
+
+#[test]
+fn gate6_shared_bring_up_golden_and_offset_only_flips() {
+    let mut t = FakeGate6::new();
+    let mut lc = Gate6Lifecycle::new(&mut t, g6_config());
+    assert_eq!(
+        lc.bring_up(
+            &g6_buffers(3),
+            IsoStrategy::SharedWholeVram,
+            Some(g6_cursor())
+        ),
+        Ok(3)
+    );
+    assert_eq!(lc.state(), Gate6State::Bound);
+    assert_eq!(lc.live_handles(), 2); // 1 shared RAMHT entry + cursor
+    assert_eq!(lc.ramht_len(), 1);
+    // Golden ops: zero, WRITE_INST_MEM, one descriptor write at 0x2000.
+    assert_eq!(lc.transport_mut().ops.len(), 3);
+    match &lc.transport_mut().ops[0] {
+        G6Op::Zero(off, len) => assert_eq!((*off, *len), (0, 0x2000)),
+        other => panic!("unexpected {other:?}"),
+    }
+    match &lc.transport_mut().ops[2] {
+        G6Op::Write(off, desc) => {
+            assert_eq!(*off, 0x2000);
+            assert_eq!(&desc[0..4], &0x45u32.to_le_bytes()); // rw|VRAM|page
+            assert_eq!(&desc[4..12], &0u64.to_le_bytes()); // start 0
+            assert_eq!(&desc[12..20], &((0x1000_0000u64 - 1) >> 8).to_le_bytes());
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    // Flips: offset-only, units = phys/256, pitch units = pitch/64.
+    assert_eq!(
+        lc.flip(1),
+        Ok(FlipAction::OffsetOnly {
+            offset_units: (0x0180_0000 / 256) as u32,
+            pitch_units: 120,
+        })
+    );
+    assert_eq!(lc.current(), Some(1));
+    // Cursor flip: offset-only through core, no rebind.
+    assert_eq!(lc.flip_cursor(&g6_cursor()), Ok((0x0800_0000 / 256) as u32));
+    assert_eq!(lc.binding(2).unwrap().handle, 0xFB00_0004);
+    let cur = lc.cursor_binding().expect("cursor bound");
+    assert_eq!(cur.handle, 0xF000_0001);
+    assert_eq!(cur.phys_addr, 0x0800_0000);
+}
+
+#[test]
+fn gate6_per_buffer_bring_up_golden_and_rebind_flips() {
+    let mut t = FakeGate6::new();
+    let mut lc = Gate6Lifecycle::new(&mut t, g6_config());
+    assert_eq!(
+        lc.bring_up(&g6_buffers(3), IsoStrategy::PerBuffer, None),
+        Ok(3)
+    );
+    assert_eq!(lc.ramht_len(), 3);
+    // Writes at carved offsets 0x2000/0x2020/0x2040, handles base+i.
+    let writes: Vec<u32> = lc
+        .transport_mut()
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            G6Op::Write(off, _) => Some(*off),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(writes, std::vec![0x2000, 0x2020, 0x2040]);
+    assert_eq!(
+        lc.flip(2),
+        Ok(FlipAction::RebindHandle {
+            handle: 0xFB00_0006,
+            offset_units: 0,
+            pitch_units: 120,
+        })
+    );
+    assert_eq!(lc.binding(0).unwrap().handle, 0xFB00_0004);
+    assert_eq!(
+        lc.flip(9).unwrap_err().fault,
+        Gate6Fault::Plan(Gate6PlanError::BadIndex)
+    );
+}
+
+#[test]
+fn gate6_failure_at_every_step_leaks_nothing() {
+    for strategy in [IsoStrategy::SharedWholeVram, IsoStrategy::PerBuffer] {
+        // Golden op count for 3 buffers.
+        let op_count = match strategy {
+            IsoStrategy::SharedWholeVram => 3,
+            IsoStrategy::PerBuffer => 5,
+        };
+        for fail_at in 0..op_count {
+            let mut t = FakeGate6 {
+                ops: Vec::new(),
+                fail_at: Some(fail_at),
+            };
+            let mut lc = Gate6Lifecycle::new(&mut t, g6_config());
+            let err = lc
+                .bring_up(&g6_buffers(3), strategy, Some(g6_cursor()))
+                .unwrap_err();
+            assert_eq!(
+                err.fault,
+                Gate6Fault::Transport(0xF00D),
+                "fail_at={fail_at}"
+            );
+            assert!(!err.rollback_failed, "fail_at={fail_at}");
+            assert_eq!(lc.live_handles(), 0, "fail_at={fail_at} leaked");
+            assert_eq!(lc.ramht_len(), 0, "fail_at={fail_at}");
+            assert_eq!(lc.live_buffers(), 0, "fail_at={fail_at}");
+            assert_eq!(lc.state(), Gate6State::Empty, "fail_at={fail_at}");
+            // rolled_back counts RAMHT entries freed: Shared never
+            // inserted before its single write; PerBuffer inserts
+            // after each write.
+            let expected_rb = match strategy {
+                IsoStrategy::SharedWholeVram => 0,
+                IsoStrategy::PerBuffer => fail_at.saturating_sub(2).min(2) as u32,
+            };
+            assert_eq!(err.rolled_back, expected_rb, "fail_at={fail_at}");
+        }
+    }
+    // VerifyMap failure (ISO base collides with window sync handle):
+    // full rollback, zero live.
+    let mut cfg = g6_config();
+    cfg.iso_handle_base = cfg.window_sync.handle;
+    let mut t = FakeGate6::new();
+    let mut lc = Gate6Lifecycle::new(&mut t, cfg);
+    let err = lc
+        .bring_up(&g6_buffers(2), IsoStrategy::SharedWholeVram, None)
+        .unwrap_err();
+    assert_eq!(
+        err.fault,
+        Gate6Fault::HandleMap(HandleMapError::WindowHandleCollision)
+    );
+    assert_eq!(err.rolled_back, 1);
+    assert_eq!(lc.live_handles(), 0);
+    assert_eq!(lc.state(), Gate6State::Empty);
+}
+
+#[test]
+fn gate6_validation_rejects_bad_chains_before_any_io() {
+    let mut cases: Vec<Vec<FlipBuffer>> = Vec::new();
+    cases.push(Vec::new());
+    cases.push(g6_buffers(MAX_FLIP_BUFFERS + 1));
+    let mut bad_pitch = g6_buffers(1);
+    bad_pitch[0].pitch_bytes = 63;
+    cases.push(bad_pitch);
+    let mut unaligned = g6_buffers(1);
+    unaligned[0].phys_addr = 0x0100_0080;
+    cases.push(unaligned);
+    let mut beyond = g6_buffers(1);
+    beyond[0].phys_addr = 0x0FF8_0000;
+    cases.push(beyond);
+    for bufs in cases {
+        let mut t = FakeGate6::new();
+        let mut lc = Gate6Lifecycle::new(&mut t, g6_config());
+        assert!(lc.bring_up(&bufs, IsoStrategy::PerBuffer, None).is_err());
+        assert!(
+            lc.transport_mut().ops.is_empty(),
+            "validation must not touch transport"
+        );
+        assert_eq!(lc.live_handles(), 0);
+    }
+    // Zero handle base and cursor-without-handle also fail pre-I/O.
+    let mut cfg = g6_config();
+    cfg.iso_handle_base = 0;
+    let mut t = FakeGate6::new();
+    let mut lc = Gate6Lifecycle::new(&mut t, cfg);
+    assert_eq!(
+        lc.bring_up(&g6_buffers(1), IsoStrategy::PerBuffer, None)
+            .unwrap_err()
+            .fault,
+        Gate6Fault::Plan(Gate6PlanError::ZeroHandle)
+    );
+    assert!(lc.transport_mut().ops.is_empty());
+    let mut cfg = g6_config();
+    cfg.cursor_handle = 0;
+    let mut t = FakeGate6::new();
+    let mut lc = Gate6Lifecycle::new(&mut t, cfg);
+    assert_eq!(
+        lc.bring_up(
+            &g6_buffers(1),
+            IsoStrategy::SharedWholeVram,
+            Some(g6_cursor())
+        )
+        .unwrap_err()
+        .fault,
+        Gate6Fault::Plan(Gate6PlanError::CursorHandleZero)
+    );
+    assert!(lc.transport_mut().ops.is_empty());
+}
+
+#[test]
+fn gate6_teardown_idempotent_and_held_semantics() {
+    let mut t = FakeGate6::new();
+    let mut lc = Gate6Lifecycle::new(&mut t, g6_config());
+    assert_eq!(lc.teardown(DrainProof::Quiesced), Ok(0)); // Empty: no-op
+    lc.bring_up(&g6_buffers(2), IsoStrategy::PerBuffer, Some(g6_cursor()))
+        .unwrap();
+    assert_eq!(lc.live_handles(), 3);
+    // Unproven drain refuses and goes Held without freeing anything.
+    assert!(lc.teardown(DrainProof::Unproven).is_err());
+    assert_eq!(lc.state(), Gate6State::Held);
+    assert_eq!(lc.live_handles(), 3);
+    assert!(lc.flip(0).is_err());
+    // Confirmed-reset release clears everything, idempotently.
+    lc.release_after_confirmed_reset();
+    assert_eq!(lc.state(), Gate6State::TornDown);
+    assert_eq!(lc.live_handles(), 0);
+    lc.release_after_confirmed_reset();
+    assert_eq!(lc.teardown(DrainProof::Quiesced), Ok(0));
+    // Happy path: quiesced teardown frees all, second call is no-op.
+    let mut t2 = FakeGate6::new();
+    let mut lc2 = Gate6Lifecycle::new(&mut t2, g6_config());
+    lc2.bring_up(
+        &g6_buffers(2),
+        IsoStrategy::SharedWholeVram,
+        Some(g6_cursor()),
+    )
+    .unwrap();
+    assert_eq!(lc2.teardown(DrainProof::Quiesced), Ok(1));
+    assert_eq!(lc2.live_handles(), 0);
+    assert_eq!(lc2.teardown(DrainProof::Quiesced), Ok(0));
+    // Re-bring-up from TornDown works (fresh carve/RAMHT).
+    assert_eq!(
+        lc2.bring_up(&g6_buffers(1), IsoStrategy::PerBuffer, None),
+        Ok(1)
+    );
+    assert_eq!(lc2.binding(0).unwrap().desc_off, 0x2000);
+}
+
+#[test]
+fn gate6_disable_enable_cycle_retains_bindings() {
+    let mut t = FakeGate6::new();
+    let mut lc = Gate6Lifecycle::new(&mut t, g6_config());
+    lc.bring_up(&g6_buffers(2), IsoStrategy::SharedWholeVram, None)
+        .unwrap();
+    lc.flip(1).unwrap();
+    lc.disable(DrainProof::Quiesced).unwrap();
+    assert_eq!(lc.state(), Gate6State::Disabled);
+    assert_eq!(lc.current(), None);
+    assert_eq!(lc.live_handles(), 1); // retained across disable
+    assert!(matches!(
+        lc.flip(0),
+        Err(Gate6Error {
+            fault: Gate6Fault::Plan(Gate6PlanError::NotBound),
+            ..
+        })
+    ));
+    lc.enable().unwrap();
+    assert_eq!(lc.state(), Gate6State::Bound);
+    assert!(lc.flip(0).is_ok());
+    // Unproven disable goes Held.
+    assert!(lc.disable(DrainProof::Unproven).is_err());
+    assert_eq!(lc.state(), Gate6State::Held);
+}

@@ -14,7 +14,8 @@ tools/run_fuzz_suite.sh
 timeout 600 bash -c '
   cargo test --release -p nv-win-abi --test fuzz_wire --test escape_diff \
     -p nv-win-core --test fuzz_decoders --test fuzz_models \
-    --test fuzz_coverage_closers --test fuzz_stop_budget --test fuzz_evo_gate_model && \
+    --test fuzz_coverage_closers --test fuzz_stop_budget --test fuzz_evo_gate_model \
+    --test fuzz_flip_completion && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream'
 ```
 
@@ -148,6 +149,12 @@ deterministic-replay equality):
   success allocates `2 + channels` objects, teardown and every
   per-op-index rollback leave zero live handles, frees exactly reverse
   the completed prefix, and seeded runs replay byte-identically.
+- `gate6` multi-surface: random flip chains (1..8 buffers + cursor,
+  both ISO strategies) against a fault-injecting transport — success
+  binds with in-carve descriptors (< 64 KiB) and correct
+  offset-only/rebind flip actions, every failure point rolls back to
+  zero live handles in `Empty`, disable/enable retains bindings,
+  teardown idempotent, seeded replay deterministic.
 - `gate5_budget_fit`: Gate5 undo plans of random prefixes under
   random budgets replayed through both the fit oracle and the real
   `simulate_rollback` executor (row-for-row `Ran`/`SkippedBudget`
@@ -424,6 +431,28 @@ software reference executor:
   `t0..t3`/`s0..s3` sample/sample_l/sample_b/ld under bounded
   budgets (unbound/out-of-range slots, random bound flags).
 
+`src/nvidia/tests/fuzz_flip_completion.rs` (flip-completion contract,
+Pi-K2) — `flip_completion_model` (composing `vblank_notify_model`) under
+seeded random op sequences (2048 runs x up to ~44 ops: head
+arm/disarm/running toggles, `SetVidPnSourceAddress` programs and
+refusals, `ControlInterrupt` toggles, hardware vblanks with valid,
+not-begun, or invalid-status latch evidence, software ticks, scanline
+queries, DPC drains, TDR ticks). Per step: every flip stays in a named
+state and every open wait in a named verdict (`Progressing` or
+`HeldSilentHang{reason}`); `notify_emitted <= hw_vblank_accepted`;
+OS-visible completions only through the CRTC_VSYNC notify;
+`SoftwareTimerTick` provably changes nothing (R1 fake-vblank guard);
+held-time saturates. Differential recount: an independent chain shadow
+replays the same hardware vblanks and its `NotifyInterrupt`/
+`CompleteFlip` op counts and Ok/Err outcomes must equal the model's
+notify/completion/accepted/shed accounting. Deterministic replay is
+byte-identical via `encode_state`. Fixed rehearsals: the guest-evidence
+silent hang (flips into a source-less adapter stay named-held through
+software-tick floods and TDR ticks past `TdrDelay`, no notify, no
+completion) and the healthy gate-5 path (armed+running+enabled
+every flip completes on the first matching retrace). Registered in
+`tools/run_fuzz_suite.sh`.
+
 `src/nvidia/tests/fuzz_coverage_closers.rs` (P-Ember-B1) — seeded
 random + oracle-differential coverage for the modules that had no
 fuzz/differential suite (baseline `tools/test_coverage_baseline.json`
@@ -454,6 +483,19 @@ parse fail-closed before MMIO), `wddm_state` (seeded random op
 sequences, counter monotonicity, replay equality), and
 `first_modeset_model` (random config/sink/EDID runs, trace bounds,
 rollback accounting, `hw_gate` differential at the gate stage).
+
+`src/nvidia/tests/fuzz_gate5_inputs.rs` (gate-5 readback provenance,
+registered in `tools/run_fuzz_suite.sh`) — seeded fuzz for
+`gate5_inputs` + `gate5_aux_read`: garbage/truncated readback bytes
+never panic (wrong-length replies map to the typed `Short` errors;
+`build_sequence_inputs` without a trained readback can only fail with
+a provenance variant), `select_link` lane monotonicity in the board
+cap plus payload-carrying re-proof (`available_mbps >= required_mbps`),
+exhaustive `source_lane_limit` lane-field nibble, AUX plan chunking
+bounds/coverage, reply-eval failure ordering over random bytes, and
+`drive_aux_reads` against scripted sinks (`CleanHbr3x4` caps block,
+`PostLtAdjustOnce` post-LT bit, `FlakyAux` defer-retry convergence and
+`DeferExhausted`/nack/timeout fail-closed).
 
 ## Panics found and fixed
 

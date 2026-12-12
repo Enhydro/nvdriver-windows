@@ -21,7 +21,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tools" / "vmrun"))
 
 from gate_escalation import decode_gate_evidence  # noqa: E402
-from gen_deny_boot_fixture import generate_deny_boot_klog  # noqa: E402
+from gen_deny_boot_fixture import (  # noqa: E402
+    generate_deny_boot_klog,
+    generate_recorded_shape_0a186,
+)
 
 TOOL = ROOT / "tools" / "vmrun" / "gen_deny_boot_fixture.py"
 
@@ -70,6 +73,30 @@ class DenyPathDecodingTests(unittest.TestCase):
         report = decode_gate_evidence(
             generate_deny_boot_klog(stage=1), expect="5")
         self.assertEqual(report["overall"], "WARN")
+
+
+class RecordedShapeTests(unittest.TestCase):
+    """HANDOFF 0a186 recorded ring shape (no G5Deny retained)."""
+
+    def test_shape_census_and_absence(self):
+        text = generate_recorded_shape_0a186()
+        self.assertEqual(text.count("DdiEscape"), 44)
+        self.assertEqual(text.count("SetRootPT"), 6)
+        self.assertIn("a=0xc000000c", text)
+        for absent in ("G5Deny", "EvoAlloc", "EvoKick"):
+            self.assertNotIn(absent, text)
+
+    def test_decodes_inconclusive_no_g5deny(self):
+        report = decode_gate_evidence(
+            generate_recorded_shape_0a186(), expect="5a")
+        self.assertEqual(report["overall"], "WARN")
+        self.assertFalse(report["hang_signature"]["signature"])
+        sub = report["result"]["training_sub_evidence"]
+        self.assertEqual(sub["g5deny_records"], 0)
+        self.assertFalse(sub["journal_present"])
+        reasons = " ".join(report["result"]["reasons"])
+        self.assertNotIn("stage 1 selected and denied", reasons)
+        self.assertIn("without the journal", reasons)
 
 
 class CliTests(unittest.TestCase):

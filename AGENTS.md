@@ -92,6 +92,8 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/DEBUG_BREAK_AUDIT.md](docs/DEBUG_BREAK_AUDIT.md) — generated debug-break & halt-hazard audit (`tools/audit_debug_break_sites.py`, baseline `tools/debug_break_baseline.json`, shrink-only); regenerate, never hand-edit.
 - [docs/GATE5_READINESS_REVIEW.md](docs/GATE5_READINESS_REVIEW.md) — adversarial gate-5 readiness review against open sources: ranked mismatches and go/no-go checklist for gates 4a and 5.
 - [docs/GATE_ACCEPTANCE_AUDIT.md](docs/GATE_ACCEPTANCE_AUDIT.md) — hand-written gate 1–6 acceptance audit: per-gate criteria and evidence, overstatement register, ranked blockers, and the 5a RM-only go/no-go checklist.
+- [docs/GATE_LEDGER.md](docs/GATE_LEDGER.md) — generated gate parity/acceptance ledger (`tools/audit_gate_ledger.py`, baseline `tools/gate_ledger_baseline.json`, shrink-only; scorecard check #37): GATE_STATUS/GATE_ACCEPTANCE claims vs HANDOFF `[VM]`/`[H]` tags — PASS-without-evidence, `[H]`-on-VM-run, "on hardware" without `[H]`; regenerate, never hand-edit.
+- [docs/GATE6_EVIDENCE_PACKET.md](docs/GATE6_EVIDENCE_PACKET.md) — hand-written gate-6e evidence-packet spec (H2-4): required artifacts per stage 6a–6d with evidence tags and non-substitutes; validated fail-closed by `tools/audit_gate6_packet.py` (reuses G5-8 decoder), enforced by the gate ledger's `packet:PASS` hook.
 - [docs/GATE6_INTEGRATION_REVIEW.md](docs/GATE6_INTEGRATION_REVIEW.md) — hand-written gate-6 lane integration review: flip-chain ↔ vblank-chain ↔ EVO-stream interface compatibility, timestamp/token/fence collisions, and ranked mismatches with owners (Orch-Helper-2; rerun when lanes land).
 - [docs/VM_RUN_PROTOCOL.md](docs/VM_RUN_PROTOCOL.md) — VM run protocol with the read-only `wait_and_collect` poller and hang-evidence collector (host side, no guest restart).
 - [docs/GATE5_ROLLBACK.md](docs/GATE5_ROLLBACK.md) — pure gate-5 rollback safety-net model: undo order with bounded budgets, failure-at-every-step property tests, write-ahead klog journal design, BasicDisplay recovery runbook. Host-tested, not hardware-verified.
@@ -105,6 +107,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/GATE5_KERNEL_WIRING_DESIGN.md](docs/GATE5_KERNEL_WIRING_DESIGN.md) — offline kernel wiring design for gate 5 (design only, NO-GO pending listed blockers: legacy gate-9 bypass, permit/audit integration, RM sequence/rollback mismatches, ctxdma/RAMHT, scanout backing, hardware vblank vector/latch).
 - [docs/NOP_KICK_MODEL.md](docs/NOP_KICK_MODEL.md) — pure gate-2→gate-3 NOP-kick handoff model: exit checklist, dense-fence kick plan, rollback. Host-tested, not GPU-verified.
 - [docs/SCANOUT_BACKING_MODEL.md](docs/SCANOUT_BACKING_MODEL.md) — pure gate-5 scanout backing model: pinned VRAM + arch-GMMU video-aperture mapping with ScanoutSession residency. Host-tested, not GPU-verified.
+- [docs/PRESENT_BLIT_MODEL.md](docs/PRESENT_BLIT_MODEL.md) — pure gate-6 present-blit path model: WARP/desktop sysmem to VRAM scanout via BAR1 write-combine or CE DMA, dirty-rect coalescing, tiling math, fence-gated flip, fail-closed rollback. Host-tested, not GPU-verified.
 
 ---
 
