@@ -23,7 +23,7 @@ Totals: 22 files scanned, 56 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/dxgk.rs:2137` | `dxgk_ddi_start_device` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/dxgk.rs:2138` | `dxgk_ddi_start_device` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/dxgk.rs:2150` | `dxgk_ddi_start_device` | own_bar_mmio | MmMapIoSpaceEx(bar1.physical_address + 0x0010_0000) | - | no |
-| `kernel-wddm/src/dxgk.rs:5151` | `hw_completion_poller` | own_bar_mmio | MmMapIoSpaceEx(pa) | - | no |
+| `kernel-wddm/src/dxgk.rs:5153` | `hw_completion_poller` | own_bar_mmio | MmMapIoSpaceEx(pa) | - | no |
 | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:828` | `present_display_only` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
 | `kernel-wddm/src/gsp_session.rs:131` | `write32` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session.rs:348` | `enqueue_scratch_cmdq` | own_bar_mmio | write32 via mapped BAR window | - | no |
@@ -57,7 +57,7 @@ Totals: 22 files scanned, 56 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/gsp_session/ampere.rs:1031` | `ampere_icd` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session/ampere.rs:1389` | `ampere_pump_ready_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session/ampere.rs:1955` | `ampere_evo_kick` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session/ampere.rs:2984` | `ampere_rpc_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session/ampere.rs:2987` | `ampere_rpc_r570` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/hw_exec.rs:110` | `flush_tlb_gb202` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/hw_exec.rs:1226` | `ring_sibling_slice` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/hw_exec.rs:1447` | `ensure_channel_live` | own_bar_mmio | MmMapIoSpaceEx(rpd2) | - | no |

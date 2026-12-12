@@ -2,7 +2,7 @@
 
 Aggregated offline audit status. Evidence tags: `[A]` static mechanical audits, `[V]` offline test verification. Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
 
-Overall: **PASS** (13/13 sections passing)
+Overall: **FAIL** (12/13 sections passing)
 
 | Section | Status | Summary |
 |---|---|---|
@@ -14,9 +14,9 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=138 checked=732 broken=0 |
+| Docs Links | PASS | files=139 checked=733 broken=0 |
 | Klog Tags | PASS | unique=342 sites=443 violations=0 |
-| Generated Docs Freshness | PASS | checked=20 stale=0 |
+| Generated Docs Freshness | FAIL | checked=20 stale=7 |
 | Model-to-KMD Wiring | PASS | models=57 wired=2 partial=22 unwired=33 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
@@ -70,7 +70,7 @@ Status: **PASS** `[V]` — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** `[V]` — files=138 checked=732 broken=0
+Status: **PASS** `[V]` — files=139 checked=733 broken=0
 
 ## Klog Tags
 
@@ -81,7 +81,14 @@ Status: **PASS** `[V]` — unique=342 sites=443 violations=0
 
 ## Generated Docs Freshness
 
-Status: **PASS** `[V]` — checked=20 stale=0
+Status: **FAIL** `[V]` — checked=20 stale=7
+- stale: docs/WDDM_STUB_INVENTORY.md
+- stale: docs/DISPLAY_DDI_AUDIT.md
+- stale: docs/BLOCKING_CALLS_AUDIT.md
+- stale: docs/DEBUG_BREAK_AUDIT.md
+- stale: docs/KMD_WIRING_READINESS.md
+- stale: docs/IRQL_AUDIT.md
+- stale: docs/SYNTHETIC_EVENTS_AUDIT.md
 - uncheckable: docs/PARITY_STATUS.md
 - uncheckable: docs/HANDOFF_STRUCTURE_AUDIT.md
 - uncheckable: docs/GATE_LEDGER.md
@@ -89,7 +96,7 @@ Status: **PASS** `[V]` — checked=20 stale=0
 ## Model-to-KMD Wiring
 
 Status: **PASS** `[V]` — models=57 wired=2 partial=22 unwired=33
-- child_model: PARTIAL coverage=33% call_sites=12
+- child_model: PARTIAL coverage=38% call_sites=14
 - color_cursor_model: PARTIAL coverage=6% call_sites=10
 - dp_link_model: PARTIAL coverage=3% call_sites=3
 - edid: PARTIAL coverage=8% call_sites=2
