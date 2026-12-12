@@ -94,6 +94,64 @@ The owner decision is the cascade gating in §5.
 
 ## 6. Re-run
 
+## 7. Addendum 2026-12-11 — parity-speed branch (`wt/parity-speed`, `[V]`)
+
+Re-measured on base `56651c5` (688 tests; host loadavg ~4–6 from
+concurrent lanes during runs, 16 cores; repo on btrfs
+`/dev/mapper/root`, `/tmp` is tmpfs with ~27 GiB free). Profile of
+the serial baseline: wall 123.6 s, user CPU 119.4 s / sys 2.9 s
+(CPU-bound, not I/O- or spawn-wait-bound); 859 subprocess spawns
+totalling 67.5 s of wait, dominated by 151 `python3` tool
+invocations (64.9 s); `git log` was 152 spawns / 0.8 s, `git
+cat-file` 433 / 0.6 s, `cargo` 4 / 1.0 s; full discover+import of
+all 688 tests costs 0.16 s once per process.
+
+### Before / after
+
+| Run | Wall | Tests | Result |
+|---|---:|---:|---|
+| Serial baseline (`56651c5`) | 123.6 s | 688 | OK (4 skipped) |
+| Serial after steps A+C | 122.0 s | 688 | OK (4 skipped) |
+| Parallel cap 4, run 1 | 52.2 s | 688 | OK (4 skipped) |
+| Parallel cap 4, run 2 | 52.3 s | 688 | OK (4 skipped) |
+| Parallel cap 4, run 3 | 51.6 s | 688 | OK (4 skipped) |
+| Parallel cap 4, +4 CPU hogs | 62.6 s | 688 | OK (4 skipped) |
+
+Steps: **A** batched git snapshot — one streaming `git log` walk
+for all doc dates in `audit_docs_index` (0.73 s → 0.04 s, 0
+mismatches vs per-file calls) and one `cat-file --batch-check`
+for all SHA resolutions in `audit_commit_refs` (+ handoff callers;
+0/241 mismatches), `--no-optional-locks` on new read-only calls.
+**C** capped parallel runner `tools/run_parity_tests.py` (cap
+`min(cores/2, 4)`, class-grouped tasks, dynamic scheduling with
+optional slowest-first hints, niced workers, fail-open to serial
+on any pool anomaly), wired into the scorecard `parity_tests`
+check. **B** assessed with no safe wins left (coverage-matrix
+already shares one report; remaining duplicates are distinct
+CLI-vs-API and determinism paths). **D** already landed upstream
+(hermetic one-report dashboard write test, G6-6). **E/F**
+assessed no-ops here: `/tmp` is already tmpfs, cargo spawns are
+1.0 s total (no `CARGO_TARGET_DIR` needed), content-hash caching
+unnecessary at this wall time. `git commit-graph write` remains a
+proposal only (shared `.git` writes contend with concurrent
+lanes). Proposal only: scorecard stages (fmt/clippy/cargo/
+parity/freshness) could overlap as independent subprocesses, but
+are not overlapped here to keep failure attribution identical.
+
+Remaining slowest (serial durations after A+C): freshness pair
+25.5 s + 25.2 s (in-process and CLI regeneration paths — both
+assertions kept), docs-index shape 17.9 s, coverage-matrix
+baseline 6.9 s, display-coverage baselined 6.3 s; everything
+else ≤3.2 s. Under the parallel runner these overlap.
+
+Equivalence: test names and outcomes identical before/after
+(688/688, serial and parallel vs baseline JSON). Mutation proofs
+all went RED as required: stale generated doc, all-None batched
+dates (serial and through the parallel runner), broken md link.
+Cascade gating unchanged (fail-open opt-in already in tree);
+no test, assertion, or baseline was removed or weakened.
+**[V]** offline only; no VM/hardware execution. **[A]**
+
 ```sh
 python3 - <<'PY'   # per-test timing, suite semantics preserved
 import unittest, time
