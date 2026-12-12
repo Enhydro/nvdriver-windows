@@ -23,7 +23,10 @@ use nv_win_core::gpu::ga10x_wpr_meta::{
 };
 use nv_win_core::gpu::gsp_sequencer::opcode as seqop;
 use nv_win_core::gpu::{ga10x_booter, ga10x_bootloader};
-use nv_win_core::hw_gate::{evaluate_gate, Gate6Stage, GateDecision, GateInputs};
+use nv_win_core::hw_gate::{
+    evaluate_gate, evaluate_gate5, Gate5Inputs, Gate5Stage as HwGate5Stage, Gate6Stage,
+    GateDecision, GateInputs,
+};
 
 const FN_GET_GSP_STATIC_INFO: u32 = 65;
 const FN_UNLOADING_GUEST_DRIVER: u32 = 47;
@@ -101,20 +104,34 @@ struct G5MutationPermit {
 
 impl G5MutationPermit {
     fn consult(stage: Gate5Selector, present_gate: &PresentGate) -> Self {
-        let requested_stage = match stage {
+        let (requested6, requested_stage) = match stage {
             Gate5Selector::Disabled => {
                 return Self {
                     decision: GateDecision::Deny(nv_win_core::hw_gate::DenyReason::OutOfOrder),
                 }
             }
-            // T-a delegation: G5 stages map onto the single gate-6 predicate
-            // owned by PresentGate (6a static <- RmOnly, 6b flip <- FullModeset).
-            // consult_gate6 denies by default until opt-in persistence lands.
-            Gate5Selector::RmOnly => Gate6Stage::StaticScanout,
-            Gate5Selector::FullModeset => Gate6Stage::FlipChain,
+            // T-a delegation: G5 stages map onto the gate-6 predicate owned
+            // by PresentGate (6a static <- RmOnly, 6b flip <- FullModeset).
+            // Both predicates must Allow (AND-delegation, deny-by-default).
+            Gate5Selector::RmOnly => (Gate6Stage::StaticScanout, HwGate5Stage::RmOnly),
+            Gate5Selector::FullModeset => (Gate6Stage::FlipChain, HwGate5Stage::FullModeset),
         };
+        let g5 = evaluate_gate5(&Gate5Inputs {
+            opt_in_present: false,
+            lock_clear: false,
+            previous_boot_abrupt: false,
+            crash_acknowledged: false,
+            completed_stage: 0,
+            attempted_this_load: false,
+            requested_stage,
+        });
+        let g6 = present_gate.consult_gate6(requested6);
         Self {
-            decision: present_gate.consult_gate6(requested_stage),
+            decision: match (g5, g6) {
+                (GateDecision::Allow, GateDecision::Allow) => GateDecision::Allow,
+                (GateDecision::Deny(reason), _) => GateDecision::Deny(reason),
+                (_, GateDecision::Deny(reason)) => GateDecision::Deny(reason),
+            },
         }
     }
 }
@@ -2595,10 +2612,14 @@ impl GspRuntimeSession {
             }
         }
         let action = action_for_gate(gate);
+        // Probe (gate 1) is read-only end to end: ampere_evo_gates returns
+        // before any channel allocation at gate < 2, and the diagnostic
+        // setup below is the same RM query path selector 0 always runs.
+        // It therefore needs no mutation permit; AllocateChannels/NopKick/
+        // LegacyBareUpdate stay experimental and permit-dominated.
         let experimental = matches!(
             action,
-            EvoGateAction::Probe
-                | EvoGateAction::AllocateChannels
+            EvoGateAction::AllocateChannels
                 | EvoGateAction::NopKick
                 | EvoGateAction::LegacyBareUpdate
         );
@@ -2787,6 +2808,11 @@ impl GspRuntimeSession {
             bit += 1;
         }
         klog::record(b"AmpDspAll", u64::from(connected), 0, 0, 0);
+        // Retention seat: flush the full probe snapshot to the durable evo
+        // file before post-enable DWM traffic wraps the small main ring
+        // (2026-12-11 exception run: readbacks evicted before collection).
+        // SAFETY: called at StartDevice completion milestones; PASSIVE_LEVEL
+        unsafe { klog::flush_to_evo_file() };
     }
 
     /// Stateful display initialization for gate 2 and above. Public `ctrl2080internal.h` documents
