@@ -319,6 +319,7 @@ impl FlipChain {
     /// valid timing. The chain owns NO `VblankNotifyChain` (M2: the
     /// kernel `vblank_chain` is the sole owner); proven events arrive
     /// pre-accepted from that owner.
+    #[inline(never)]
     pub fn new(head: u8, num_buffers: usize, timing: FlipTiming) -> Result<Self, FlipChainError> {
         if !(2..=MAX_BUFFERS).contains(&num_buffers) {
             return Err(FlipChainError::BadBufferCount);
@@ -606,6 +607,7 @@ impl FlipChain {
 
     /// Emit one terminal-pending record (FIFO head). Caller guarantees
     /// the head record is terminal-pending.
+    #[inline(never)]
     fn emit_terminal_head(
         &mut self,
         batch: &mut FlipChainBatch,
@@ -661,10 +663,27 @@ impl FlipChain {
     /// Terminal-pending heads emit without a latch claim. At most one
     /// flip latches per event; `Immediate` cannot exist (denied at
     /// submit, M7), so latching requires `vsync_boundary`.
+    #[inline(never)]
     pub fn on_hardware_vblank(
         &mut self,
         ev: HardwareVblank,
     ) -> Result<FlipChainBatch, FlipChainError> {
+        let mut batch = FlipChainBatch::empty();
+        self.on_hardware_vblank_into(ev, &mut batch)?;
+        Ok(batch)
+    }
+
+    /// `on_hardware_vblank` writing into caller-provided batch storage
+    /// (the KMD passes a pool-resident scratch batch so no 776 B batch
+    /// value ever materializes on a kernel stack). `out` is reset to
+    /// empty on entry to the emission phase; error exits before that
+    /// point leave it untouched except the duplicate-event empty case.
+    #[inline(never)]
+    pub fn on_hardware_vblank_into(
+        &mut self,
+        ev: HardwareVblank,
+        out: &mut FlipChainBatch,
+    ) -> Result<(), FlipChainError> {
         if self.state != FlipChainState::Active {
             return Err(FlipChainError::Stopped);
         }
@@ -682,7 +701,8 @@ impl FlipChain {
                 // a vblank already consumed. Shed it: no latch, no state
                 // change, counted.
                 self.counters.duplicate_events = self.counters.duplicate_events.saturating_add(1);
-                return Ok(FlipChainBatch::empty());
+                *out = FlipChainBatch::empty();
+                return Ok(());
             }
         }
         // Proven-address gate for a latchable head: the accepted
@@ -698,13 +718,13 @@ impl FlipChain {
         self.last_ts_ns = Some(ev.ts_ns);
         self.counters.hw_events = self.counters.hw_events.saturating_add(1);
 
-        let mut batch = FlipChainBatch::empty();
-        batch.push(FlipChainOutcome::NotifyVsync { ts_ns: ev.ts_ns })?;
+        *out = FlipChainBatch::empty();
+        out.push(FlipChainOutcome::NotifyVsync { ts_ns: ev.ts_ns })?;
         let mut latched = false;
         while let Some(rec) = self.queue_get(0) {
             match rec.state {
                 FlipChainTokenState::CancelledPending | FlipChainTokenState::SupersededPending => {
-                    self.emit_terminal_head(&mut batch, ev.ts_ns)?;
+                    self.emit_terminal_head(out, ev.ts_ns)?;
                 }
                 FlipChainTokenState::Queued => {
                     if latched || !ev.vsync_boundary {
@@ -728,7 +748,7 @@ impl FlipChain {
                     self.programmed_format = rec.format;
                     self.last_emitted_token = rec.token;
                     self.counters.flipped = self.counters.flipped.saturating_add(1);
-                    batch.push(FlipChainOutcome::ProgramFlip {
+                    out.push(FlipChainOutcome::ProgramFlip {
                         token: rec.token,
                         buffer: rec.buffer,
                         address: rec.address,
@@ -736,7 +756,7 @@ impl FlipChain {
                         pitch_bytes: rec.pitch_bytes,
                         format: rec.format,
                     })?;
-                    batch.push(FlipChainOutcome::Complete(FlipChainCompletion {
+                    out.push(FlipChainOutcome::Complete(FlipChainCompletion {
                         token: rec.token,
                         buffer: rec.buffer,
                         kind: CompletionKind::Flipped,
@@ -747,17 +767,32 @@ impl FlipChain {
                 }
             }
         }
-        Ok(batch)
+        Ok(())
     }
 
     /// TDR/stop drain: every staged token completes exactly once as a
     /// cancellation-kind completion stamped with the drain event `ts`
     /// (never `Flipped`). Idempotent on an empty queue.
+    #[inline(never)]
     pub fn drain(
         &mut self,
         ts_ns: u64,
         reason: DrainReason,
     ) -> Result<FlipChainBatch, FlipChainError> {
+        let mut batch = FlipChainBatch::empty();
+        self.drain_into(ts_ns, reason, &mut batch)?;
+        Ok(batch)
+    }
+
+    /// `drain` writing into caller-provided batch storage (see
+    /// `on_hardware_vblank_into`); `out` is reset on entry to emission.
+    #[inline(never)]
+    pub fn drain_into(
+        &mut self,
+        ts_ns: u64,
+        reason: DrainReason,
+        out: &mut FlipChainBatch,
+    ) -> Result<(), FlipChainError> {
         // Stop is terminal (hardening ruling): once stopped, every
         // further drain refuses with no counters moved and no
         // outputs. Only a fresh `FlipChain::new` re-arms (the KMD
@@ -772,9 +807,9 @@ impl FlipChain {
                 return Err(FlipChainError::NonMonotonicTimestamp);
             }
         }
-        let mut batch = FlipChainBatch::empty();
+        *out = FlipChainBatch::empty();
         while self.queue_len > 0 {
-            self.emit_terminal_head(&mut batch, ts_ns)?;
+            self.emit_terminal_head(out, ts_ns)?;
         }
         let mut i = 0;
         while i < MAX_BUFFERS {
@@ -792,7 +827,7 @@ impl FlipChain {
             DrainReason::TdrReset => FlipChainState::DrainedByTdr,
             DrainReason::Stop => FlipChainState::Stopped,
         };
-        Ok(batch)
+        Ok(())
     }
 
     /// Restart after a TDR drain: fresh Active chain (token counter,
