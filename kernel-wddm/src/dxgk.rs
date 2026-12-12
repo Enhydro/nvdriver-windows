@@ -2976,6 +2976,31 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             arg.primary_segment,
             arg.primary_address,
         );
+        // G6 submit seat (C2, pure queue): consult 6b, then submit only on
+        // an exact registered-buffer hit (registration lands with C3; until
+        // then this denies honestly and programs nothing). Format is pinned
+        // to B8G8R8A8 by the C3 registration contract until desc decode lands.
+        // IRQL: PASSIVE..DISPATCH under state_lock (same block as latch).
+        if ctx
+            .present_gate
+            .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
+            == nv_win_core::hw_gate::GateDecision::Allow
+        {
+            if let Some((idx, pitch)) = crate::vblank_chain::registered_buffer_at(
+                &ctx.vblank_chain,
+                arg.primary_address,
+            ) {
+                let _ = crate::vblank_chain::note_flip(
+                    &mut ctx.vblank_chain,
+                    idx,
+                    arg.primary_address,
+                    arg.primary_segment,
+                    pitch,
+                    nv_win_core::gpu::display::present_model::PresentFormat::B8G8R8A8,
+                    false,
+                );
+            }
+        }
         let key = u64::from(arg.vid_pn_source_id)
             | ((arg.primary_segment as u64) << 16)
             | ((arg.primary_address != 0) as u64) << 40;

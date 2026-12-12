@@ -752,3 +752,58 @@ fn stageb_c1_arm_seat_pinned() {
         "C1 arm seat must not submit flips (that is C2/S3)"
     );
 }
+
+#[test]
+fn stageb_c2_submit_seat_pinned() {
+    // Stage B C2 (S3): SetVidPnSourceAddress submits to the flip chain —
+    // only under the single gate-6 predicate at 6b, only on an exact
+    // registered-buffer hit (never the latest tracked address, A2),
+    // format pinned B8G8R8A8 by the C3 contract. Pure queue: no EVO
+    // programming (C4) may appear in this handler.
+    let start = DXGK_RS
+        .find("fn dxgk_ddi_set_vid_pn_source_address(")
+        .expect("address handler missing");
+    let rest = &DXGK_RS[start..];
+    let end = rest
+        .find("\nunsafe extern")
+        .expect("address handler close missing");
+    let body = &rest[..end];
+    let latch_at = body
+        .find("note_source_address(")
+        .expect("latch seat missing");
+    let consult_at = body
+        .find("consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)")
+        .expect("submit seat must consult gate 6b");
+    let lookup_at = body
+        .find("registered_buffer_at(")
+        .expect("submit seat must do exact registration lookup");
+    let flip_at = body
+        .find("note_flip(")
+        .expect("submit seat must call note_flip");
+    assert!(
+        latch_at < consult_at && consult_at < lookup_at && lookup_at < flip_at,
+        "submit order must be latch ({latch_at}) -> consult ({consult_at}) -> lookup ({lookup_at}) -> note_flip ({flip_at})"
+    );
+    assert!(
+        body.contains("PresentFormat::B8G8R8A8"),
+        "C2 format must stay pinned B8G8R8A8 until C3 desc decode"
+    );
+    assert!(
+        !body.contains("iso_program_for("),
+        "C2 submit seat must not program EVO (that is C4)"
+    );
+    // Lookup + publish discipline in the chain module.
+    assert!(
+        VBLANK_RS.contains("pub fn registered_buffer_at("),
+        "registered_buffer_at seat missing"
+    );
+    for seat in ["pub fn register_buffer(", "pub fn note_buffer_resident("] {
+        let s = VBLANK_RS.find(seat).expect("registration seat missing");
+        let r = &VBLANK_RS[s..];
+        let e = r.find("\n}\n").expect("registration seat close missing");
+        assert!(
+            r[..e].contains("publish(state)"),
+            "{seat} must publish so the ISR proof snapshot refreshes"
+        );
+    }
+}

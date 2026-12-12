@@ -963,18 +963,44 @@ pub fn note_flip(
     code
 }
 
+/// Exact registered-buffer lookup for the submit seat: the resident
+/// slot whose backing `gpu_va` equals `address`. Returns
+/// `(index, pitch_bytes)`; `None` on no exact hit (honest deny —
+/// never substitute the latest tracked address, A2).
+///
+/// IRQL: any (pure read under the caller's lock).
+pub fn registered_buffer_at(state: &VblankChainState, address: u64) -> Option<(usize, u32)> {
+    let fc = state.flip_chain.as_ref()?;
+    let mut idx = 0usize;
+    while idx < fc.num_buffers() {
+        if let Some(slot) = fc.slot(idx) {
+            if slot.resident {
+                if let Some(backing) = slot.backing.as_ref() {
+                    if backing.gpu_va == address {
+                        return Some((idx, backing.pitch_bytes));
+                    }
+                }
+            }
+        }
+        idx += 1;
+    }
+    None
+}
+
 /// Register a flip buffer's backing (modeset seat passthrough).
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
 pub fn register_buffer(state: &mut VblankChainState, idx: usize, backing: ScanoutBacking) -> u64 {
-    match state.flip_chain.as_mut() {
+    let code = match state.flip_chain.as_mut() {
         Some(fc) => match fc.register_buffer(idx, backing) {
             Ok(()) => 0,
             Err(_) => 2,
         },
         None => 1,
-    }
+    };
+    publish(state);
+    code
 }
 
 /// Mirror buffer residency into the flip chain (modeset/VidMm seat).
@@ -982,13 +1008,15 @@ pub fn register_buffer(state: &mut VblankChainState, idx: usize, backing: Scanou
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
 pub fn note_buffer_resident(state: &mut VblankChainState, idx: usize, resident: bool) -> u64 {
-    match state.flip_chain.as_mut() {
+    let code = match state.flip_chain.as_mut() {
         Some(fc) => match fc.note_buffer_resident(idx, resident) {
             Ok(()) => 0,
             Err(_) => 2,
         },
         None => 1,
-    }
+    };
+    publish(state);
+    code
 }
 
 /// Stage a flip cancellation (retires at the next accepted event).
