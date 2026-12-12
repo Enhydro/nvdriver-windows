@@ -38,7 +38,6 @@ fn setup_chain() -> (FlipChain, u64) {
                     pa: 0x20_0000 + buffer as u64 * 0x0100_0000,
                     size_bytes: 8_294_400,
                     pitch_bytes: PITCH,
-                    format: PresentFormat::B8G8R8A8,
                 },
             )
             .unwrap();
@@ -70,6 +69,12 @@ fn publish_finish_and_ack(chain: &mut FlipChain, token: u64, seq: &mut EvoPublis
         seq.publish_pair(&[1, 2], &[3, 4]),
         Ok(PublishOutcome::InProgress)
     );
+    assert_eq!(
+        seq.note_program_accepted(chain, token),
+        Err(PublishAckError::WrongPhase),
+        "published PUT pair is not ackable until GET sampling and both FINISHED records"
+    );
+    assert_eq!(chain.program_state(token), Some(ProgramState::Unprogrammed));
     assert_eq!(seq.appended_dwords(), (2, 2));
     assert_eq!(
         seq.sample_gets(4, 4, true, true),

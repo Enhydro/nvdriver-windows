@@ -15,7 +15,7 @@ clean (20/20 registered docs). **[A][V]**
 |---|---|---|---|
 | `docs/KERNEL_STACK_FRAMES.md` | `python3 tools/audit_kernel_stack_frames.py --markdown docs/KERNEL_STACK_FRAMES.md` | 210 files, 0 findings, 0 new | Yes — line references only |
 | `docs/TEST_COVERAGE_MATRIX.md` | `python3 tools/audit_test_coverage_matrix.py --markdown docs/TEST_COVERAGE_MATRIX.md` | Coverage matrix regenerated; no new coverage gaps | Yes — new display model/test row |
-| `docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | `python3 tools/audit_display_test_coverage.py --markdown docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | 772/772 public functions covered, 0 new | Yes — display test inventory |
+| `docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | `python3 tools/audit_display_test_coverage.py --markdown docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | 763/763 public functions covered on the CP-only base, 0 new | Yes — display test inventory |
 
 Erratum (Helper-1, batch gate): `docs/GATE_LEDGER.md` moved from the
 freshness-checked registry to `UNCHECKABLE_DOCS` as a volatile
