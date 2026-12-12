@@ -2,7 +2,7 @@
 
 Aggregated offline audit status. Evidence tags: `[A]` static mechanical audits, `[V]` offline test verification. Offline `[A]`/`[V]` green checks do not constitute `[VM]`/`[H]` runtime verification on any live adapter or VM.
 
-Overall: **FAIL** (12/13 sections passing)
+Overall: **PASS** (13/13 sections passing)
 
 | Section | Status | Summary |
 |---|---|---|
@@ -16,7 +16,7 @@ Overall: **FAIL** (12/13 sections passing)
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
 | Docs Links | PASS | files=139 checked=733 broken=0 |
 | Klog Tags | PASS | unique=342 sites=443 violations=0 |
-| Generated Docs Freshness | FAIL | checked=20 stale=7 |
+| Generated Docs Freshness | PASS | checked=20 stale=0 |
 | Model-to-KMD Wiring | PASS | models=57 wired=2 partial=22 unwired=33 |
 | KMD Wiring Readiness | PASS | items=40 ready=24 wdk_probe=11 hardware_gate=5 |
 
@@ -81,14 +81,7 @@ Status: **PASS** `[V]` — unique=342 sites=443 violations=0
 
 ## Generated Docs Freshness
 
-Status: **FAIL** `[V]` — checked=20 stale=7
-- stale: docs/WDDM_STUB_INVENTORY.md
-- stale: docs/DISPLAY_DDI_AUDIT.md
-- stale: docs/BLOCKING_CALLS_AUDIT.md
-- stale: docs/DEBUG_BREAK_AUDIT.md
-- stale: docs/KMD_WIRING_READINESS.md
-- stale: docs/IRQL_AUDIT.md
-- stale: docs/SYNTHETIC_EVENTS_AUDIT.md
+Status: **PASS** `[V]` — checked=20 stale=0
 - uncheckable: docs/PARITY_STATUS.md
 - uncheckable: docs/HANDOFF_STRUCTURE_AUDIT.md
 - uncheckable: docs/GATE_LEDGER.md
