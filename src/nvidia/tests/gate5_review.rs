@@ -411,6 +411,57 @@ fn z1_gate5_permit_uses_independent_stage_progress() {
     assert!(!AMPERE_RS.contains("decision: hw_gate_decision(requested_gate)"));
 }
 
+/// K5 follow-up: the kernel G5 permit delegates to the single gate-6
+/// predicate with an exact stage mapping, and that predicate denies by
+/// default (no opt-in / wrong authorized stage / stale epoch).
+#[test]
+fn k5_gate6_mapping_and_deny_default_pinned() {
+    use nv_win_core::hw_gate::{evaluate_gate6, Gate6Inputs, Gate6Stage};
+
+    assert_eq!(Gate6Stage::StaticScanout.code(), 1);
+    assert_eq!(Gate6Stage::FlipChain.code(), 2);
+    assert_eq!(Gate6Stage::CursorGammaModeset.code(), 3);
+    assert_eq!(Gate6Stage::Lifecycle.code(), 4);
+    // Kernel mapping needles (RmOnly -> 6a, FullModeset -> 6b).
+    assert!(AMPERE_RS.contains("Gate6Stage::StaticScanout"));
+    assert!(AMPERE_RS.contains("Gate6Stage::FlipChain"));
+    assert!(AMPERE_RS.contains("consult_gate6("));
+
+    let base = Gate6Inputs {
+        opt_in_present: false,
+        lock_clear: true,
+        previous_boot_abrupt: false,
+        crash_acknowledged: false,
+        authorized_stage: Gate6Stage::StaticScanout.code(),
+        permit_epoch: 0,
+        current_epoch: 0,
+        requested_stage: Gate6Stage::StaticScanout,
+    };
+    assert_eq!(
+        evaluate_gate6(&base),
+        GateDecision::Deny(DenyReason::NoOptIn)
+    );
+    let wrong_stage = Gate6Inputs {
+        opt_in_present: true,
+        authorized_stage: Gate6Stage::FlipChain.code(),
+        ..base
+    };
+    assert_eq!(
+        evaluate_gate6(&wrong_stage),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+    let stale_epoch = Gate6Inputs {
+        opt_in_present: true,
+        permit_epoch: 0,
+        current_epoch: 1,
+        ..base
+    };
+    assert_eq!(
+        evaluate_gate6(&stale_epoch),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+}
+
 /// D3. The gate-4a slot is deny-by-default, yet `run_gate_ladder` only records
 /// that decision and still runs the Mutating DP steps (DPCD 0x600 power,
 /// DPCD 0x100/0x101 writes, `DP_CTRL`) with no opt-in.
