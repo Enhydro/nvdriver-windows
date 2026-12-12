@@ -967,3 +967,24 @@ behavior retained) and the resulting handle is stored in slot
 state at integration. §11.4 pre-mapped notifier record page
 stays excluded (S1b/C4 seat). No kernel-wddm edits before the
 lead's explicit OK on the integration diff.
+
+**Rulings round 2 (KMD lead, 2026-12-12).** Q4 window channel
+source = session display state, passed via the capability at
+integration — never from the request, never a literal; no live
+window channel refuses step 3 fail-closed. Exact-field check
+`[A]`: the live alloc is `ampere_evo_window_alloc`
+(`ampere.rs:1827`, class `0xC67E`, instance from
+`windowPresentMask`) returning `Some(inst)`; its only caller
+(`ampere.rs:2439`) keeps `win` as a local — **no session field
+persists the window instance/handle today**. Integration must
+retain it in session state (lead's diff); until then the
+capability's `window_channel()` returns 0 and step 3 refuses.
+Handle form at the RM layer is `(0xC67E << 16) | inst` per the
+alloc site. Q5 CONFIRMED: exactly 4 executor undo sites stay;
+`ampere_s2_step1_undo` grows internally (ctxdma free -> unmap
+-> slot free), rename only with the lead's pin update. Q6
+CONFIRMED excluded: the s11.4 pre-mapped notifier record page
+is S1b/C4-seat work; steps 2-3 store PA/VA/size/handle only
+and never touch notifier binding fields. Kernel glue still
+waits the lead's integration-diff OK (capability trait shape +
+executor signature + slot growth + pin redesign).
