@@ -3375,6 +3375,9 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
                     } else {
                         flush_ok = true;
                     }
+                } else {
+                    // No timing to flush against (no live chain): counted (L3).
+                    crate::vblank_chain::note_mode_change_failure(&ctx.vblank_chain);
                 }
             }
             if gate_allows {
