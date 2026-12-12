@@ -45,6 +45,13 @@ pub const PANEL_DISPLAY_ID: u32 = 0x800;
 pub const VBLANK_PERIOD_US: u64 = 16_667;
 /// Max recorded flip completions.
 pub const MAX_COMPLETED: usize = 64;
+
+/// Microseconds -> nanoseconds (saturating widening). The flip chain's
+/// `HardwareVblank.ts_ns` is nanoseconds (R-G61 M3); the rehearsal
+/// driver works in microseconds and converts only here, at the edge.
+pub const fn us_to_ns(us: u64) -> u64 {
+    us.saturating_mul(1000)
+}
 /// Window flip stream buffer (G6-2 encoder writes 20 dwords).
 pub const WINDOW_FLIP_DWORDS: usize = 20;
 
@@ -94,6 +101,8 @@ pub trait FlipChainSeam {
     /// Mode change at new raster totals (no flip outstanding).
     fn retime(&mut self, timing: FlipTiming) -> Result<(), FlipChainError>;
     fn invalid_events(&self) -> u64;
+    /// `ts_ns` of the most recent completion (0 if none yet).
+    fn last_completion_ts_ns(&self) -> u64;
     /// Restart a TDR-drained chain (refused after Stop: fresh chain only).
     fn restart_after_tdr(&mut self) -> Result<(), FlipChainError>;
     /// Replace with a fresh chain (D3 power-cycle D0 re-entry).
@@ -118,6 +127,7 @@ pub struct FlipChainAdapter {
     completed: [Option<(u64, bool)>; MAX_COMPLETED],
     completed_len: usize,
     last_program_dwords: usize,
+    last_completion_ts_ns: u64,
 }
 
 impl FlipChainAdapter {
@@ -138,6 +148,7 @@ impl FlipChainAdapter {
             completed: [None; MAX_COMPLETED],
             completed_len: 0,
             last_program_dwords: 0,
+            last_completion_ts_ns: 0,
         })
     }
 
@@ -150,6 +161,7 @@ impl FlipChainAdapter {
                     notifies = notifies.saturating_add(1);
                 }
                 Some(FlipChainOutcome::Complete(c)) => {
+                    self.last_completion_ts_ns = c.ts_ns;
                     if self.completed_len < MAX_COMPLETED {
                         if let Some(slot) = self.completed.get_mut(self.completed_len) {
                             *slot = Some((
@@ -229,7 +241,7 @@ impl FlipChainSeam for FlipChainAdapter {
             return Ok(0);
         }
         let batch = self.chain.on_hardware_vblank(HardwareVblank {
-            ts_ns: ts_us,
+            ts_ns: us_to_ns(ts_us),
             vsync_boundary: true,
             proven_address: self.expected_address,
         })?;
@@ -245,7 +257,7 @@ impl FlipChainSeam for FlipChainAdapter {
             return Err(FlipChainError::NotHardwareVblank);
         }
         let batch = self.chain.on_hardware_vblank(HardwareVblank {
-            ts_ns: ts_us,
+            ts_ns: us_to_ns(ts_us),
             vsync_boundary: true,
             proven_address: self.expected_address,
         })?;
@@ -283,7 +295,7 @@ impl FlipChainSeam for FlipChainAdapter {
     }
 
     fn drain(&mut self, ts_us: u64, reason: DrainReason) -> Result<u32, FlipChainError> {
-        let batch = self.chain.drain(ts_us, reason)?;
+        let batch = self.chain.drain(us_to_ns(ts_us), reason)?;
         Ok(self.process_batch(&batch))
     }
 
@@ -300,6 +312,10 @@ impl FlipChainSeam for FlipChainAdapter {
             .saturating_add(self.local_invalid)
     }
 
+    fn last_completion_ts_ns(&self) -> u64 {
+        self.last_completion_ts_ns
+    }
+
     fn restart_after_tdr(&mut self) -> Result<(), FlipChainError> {
         self.chain.restart_after_tdr()
     }
@@ -309,6 +325,7 @@ impl FlipChainSeam for FlipChainAdapter {
         self.completed = [None; MAX_COMPLETED];
         self.completed_len = 0;
         self.expected_address = 0;
+        self.last_completion_ts_ns = 0;
         Ok(())
     }
 

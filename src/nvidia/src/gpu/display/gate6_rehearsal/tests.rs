@@ -377,3 +377,38 @@ fn stop_drain_is_terminal_fresh_chain_required() {
     assert_eq!(a.on_hardware_vblank(300), Ok(1));
     assert_eq!(a.poll_completed(), Some((token2, true)));
 }
+
+#[test]
+fn timestamps_convert_us_to_ns_at_adapter_edge() {
+    // R-G61 M3 / H2-5 N1: driver time is microseconds, the chain is
+    // nanoseconds. A completion stamped from a vblank injected at
+    // ts_us=16_667 must read back exactly 16_667_000 ns — this fails
+    // on the old direct passthrough (would read 16_667).
+    assert_eq!(us_to_ns(16_667), 16_667_000);
+    assert_eq!(us_to_ns(u64::MAX), u64::MAX); // saturating, never wraps
+    let mut a = adapter();
+    let backing = crate::gpu::display::scanout_backing::ScanoutBacking {
+        alloc_id: 1,
+        gpu_va: 0x1_0000_0000,
+        pa: 0x10_0000,
+        size_bytes: 8294400,
+        pitch_bytes: 7680,
+    };
+    a.register_buffer(0, backing).unwrap();
+    a.note_resident(0, true).unwrap();
+    let token = a.submit_flip(0, 0x1_0000_0000, 7680).unwrap();
+    assert_eq!(a.on_hardware_vblank(16_667), Ok(1));
+    assert_eq!(a.last_completion_ts_ns(), 16_667_000);
+    assert_eq!(a.poll_completed(), Some((token, true)));
+    // Drain timestamps convert too (second frame drained at 33_334us).
+    a.register_buffer(1, backing).unwrap();
+    a.note_resident(1, true).unwrap();
+    let token2 = a.submit_flip(1, 0x1_0000_0000, 7680).unwrap();
+    let _ = token2;
+    assert!(a
+        .drain(
+            33_334,
+            crate::gpu::display::flip_chain_model::DrainReason::Stop
+        )
+        .is_ok());
+}
