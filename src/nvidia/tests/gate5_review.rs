@@ -1473,11 +1473,7 @@ fn normalized_code(src: &str) -> String {
         if c == '\'' {
             // Char literal (incl. escapes) only when it really
             // looks like one; lifetimes pass through untouched.
-            let looks_char = match (n, bytes.get(i + 2)) {
-                (Some('\\'), _) => true,
-                (_, Some('\'')) => true,
-                _ => false,
-            };
+            let looks_char = matches!((n, bytes.get(i + 2)), (Some('\\'), _) | (_, Some('\'')));
             if looks_char {
                 i += 1;
                 while i < bytes.len() {
