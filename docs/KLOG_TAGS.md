@@ -239,7 +239,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `DdiSubmit` | `kernel-wddm/src/dxgk.rs:6209` | record |  |
 | `DestrCtx` | `kernel-wddm/src/dxgk.rs:5933` | record |  |
 | `DgkEsErr` | `kernel-wddm/src/dxgk.rs:7034` | record |  |
-| `DpcRuns` | `kernel-wddm/src/vblank_chain.rs:865` | record |  |
+| `DpcRuns` | `kernel-wddm/src/vblank_chain.rs:887` | record |  |
 | `DxgkInit` | `kernel-wddm/src/dxgk.rs:1709` | record |  |
 | `EnumCofn` | `kernel-wddm/src/dxgk.rs:2888` | record |  |
 | `Evo4a` | `kernel-wddm/src/gsp_session/ampere.rs:2752` | record | // This branch is before channel allocation and has no EVO method or RM write path. |
@@ -298,8 +298,8 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `EvoTyp` | `kernel-wddm/src/gsp_session/ampere.rs:2244` | record |  |
 | `EvoWinDg` | `kernel-wddm/src/gsp_session/ampere.rs:1888` | record | // Failure diagnostics: Core and this Window's control pages and the NvDisplay window mask/count registers. |
 | `FbSize` | `kernel-wddm/src/dxgk.rs:1956` | record |  |
-| `FlipTokI` | `kernel-wddm/src/vblank_chain.rs:872` | record |  |
-| `FlipTokR` | `kernel-wddm/src/vblank_chain.rs:879` | record |  |
+| `FlipTokI` | `kernel-wddm/src/vblank_chain.rs:894` | record |  |
+| `FlipTokR` | `kernel-wddm/src/vblank_chain.rs:901` | record |  |
 | `FlipVis` | `kernel-wddm/src/dxgk.rs:3285` | record |  |
 | `FlrBus` | `kernel-wddm/src/pci.rs:299` | record |  |
 | `FlrDone` | `kernel-wddm/src/pci.rs:364` | record |  |
@@ -431,7 +431,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `HwTsg` | `kernel-wddm/src/hw_exec.rs:1492` | record |  |
 | `HwVaAl` | `kernel-wddm/src/hw_exec.rs:1340` | record |  |
 | `HwVaPd` | `kernel-wddm/src/hw_exec.rs:1378` | record |  |
-| `HwVblank` | `kernel-wddm/src/vblank_chain.rs:858` | record |  |
+| `HwVblank` | `kernel-wddm/src/vblank_chain.rs:880` | record |  |
 | `IndChild` | `kernel-wddm/src/dxgk.rs:4242` | record |  |
 | `IsSupVPn` | `kernel-wddm/src/dxgk.rs:2775` | record |  |
 | `KdAdpCap` | `kernel-wddm/src/dxgk.rs:4165` | record |  |
