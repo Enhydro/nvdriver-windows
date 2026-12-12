@@ -41,6 +41,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/PRESENT_MODEL.md](docs/PRESENT_MODEL.md) — pure present/flip/VSYNC decision model and blink rules.
 - [docs/FLIP_CHAIN_MODEL.md](docs/FLIP_CHAIN_MODEL.md) — pure gate-6 flip-chain lifecycle: hardware-vblank-only token completion (R1), in-order exactly-once retirement, TDR/stop drains.
 - [docs/FLIP_CHAIN_ADVERSARIAL_REVIEW.md](docs/FLIP_CHAIN_ADVERSARIAL_REVIEW.md) — hand-written gate-6 flip-chain adversarial review (G5-7): A1–A9 counterexample verdicts against reviewed tips; A4 raw `on_vblank` partial pending G5-5 token-only facade.
+- [docs/OQ_W1_STALE_NOTIFIER_PROOF.md](docs/OQ_W1_STALE_NOTIFIER_PROOF.md) — OQ-W1 stale `Finished` notifier evaluation and core tightening: open-source record semantics (incl. UNVERIFIED `PRESENT_COUNT` production), chain-level flip-scoped count binding (`ChainError::StaleNotifier`), counterexample/steady-state tests, and the KMD seat spec. Host-tested, not GPU-verified.
 - [docs/DP_LINK_MODEL.md](docs/DP_LINK_MODEL.md) — pure DP link-training, bandwidth, and HPD model.
 - [docs/CHILD_MODEL.md](docs/CHILD_MODEL.md) — pure child/discovery decision model with hotplug rules.
 - [docs/VIDMM_MODEL.md](docs/VIDMM_MODEL.md) — pure GA10x GMMU v2 page-table builder and WDDM VidMm paging model.

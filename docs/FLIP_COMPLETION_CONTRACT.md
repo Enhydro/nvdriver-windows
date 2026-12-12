@@ -253,17 +253,26 @@ seeded fuzz, `[V]`):
    `Finished` + address match + retrace timing anchor). Differential
    recount: cumulative model counters == chain `NotifyInterrupt`/
    `CompleteFlip` op counts over the same stream.
-2. **No stale proof authorizes a flip (G5-7 A1).** The `Finished`
-   snapshot's `present_count` is bound per proof: each count is
-   RFC-1982-newer than the last seen (wrap-safe; same idiom as
-   `fence_tracker`) or the proof sheds as stale — counted in
-   `stale_proof_shed` — WITHOUT reaching the chain. Replays and
-   older snapshots can never complete a later flip, including on
-   A→B→A chains where the address repeats. Fresh counts the chain
-   sheds for other reasons still advance the tracker, so no
-   false-stale verdict follows a shed gap; disarm never rewinds
-   the tracker. Pinned by the un-ignored A1 counterexample plus
-   replay/older/wrap/shed-advance unit tests.
+2. **No stale proof authorizes a flip (G5-7 A1, flip-scoped by
+   OQ-W1).** The `Finished` snapshot's `present_count` binds the
+   record to the flip it proves. The model gate runs only while a
+   `Pending` flip would latch/retire; the authoritative chain gate is
+   `VblankNotifyChain::last_flip_proof_count` /
+   `ChainError::StaleNotifier`
+   (`docs/OQ_W1_STALE_NOTIFIER_PROOF.md`). An accepted count is
+   RFC-1982-newer than the last consumed count (wrap-safe; same idiom
+   as `fence_tracker`) or the proof sheds as stale — counted in
+   `stale_proof_shed` for the model, `hw_vblank_shed` for direct chain
+   callers — WITHOUT completing a flip. Replays and older snapshots
+   can never complete a later flip, including on A→B→A chains where
+   the address repeats. Fresh counts the chain sheds for other
+   reasons still advance the tracker, so no false-stale verdict
+   follows a shed gap. Idle retraces may reuse the last record, so
+   enabled `CRTC_VSYNC` keeps flowing between presents (a per-retrace
+   rule would starve DWM's waits). `arm_head` starts a new proof
+   epoch; `disarm` never rewinds the tracker. Pinned by the
+   un-ignored A1 and chain-level counterexamples plus
+   replay/older/wrap/shed-advance/steady-state unit tests.
 3. **No completion without scanout proven.** A shed retrace
    (`AddressMismatch`, `UpdateNotComplete`, `HeadNotRunning`,
    `NoVblankSource`, storm, stale-count) advances nothing; flips
@@ -334,6 +343,7 @@ numbers (read-only anchors):
 | FlipCaps | `src/nvidia/src/rmapi/mod.rs:1878-1883` (`fill_driver_caps_baseline`) | `0x2` only; revisit only with a real DIRQL flip + null-DMA present (per the in-file comment and `[VM]` #153). |
 | `DxgkDdiPresentToHwQueue` | (submit lane, R6) | Must not signal work it did not do (`docs/ACTIVATION_FAILURE_AUDIT.md` R6). |
 | Back-pressure (`TrackerFull`, C-23) | model consult before queue | KMD maps the class to a DDI error status (retry or fail the present; never invent a completion). Ordering: if the flip-chain staged a token first (M5 mint order), the KMD MUST cancel it on a verdict refusal so no token sits queued-but-untracked (it retires `Cancelled`, never silently). KMD-lead wiring; e2e pin is a follow-up once the consult order is fixed. |
+| Notifier proof binding (OQ-W1) | `kernel-wddm/src/vblank_chain.rs` `publish()`, `drain_one()`, `note_flip()`, `note_notifier_snapshot()` | Surface `FlipChain::head_queued()` through `VblankNotifyChain::set_flip_retire_pending` and the published `ProofSnapshot.flip_retire_pending`; resample the completion record per retrace and re-arm before each flip's UPDATE. Without this feed the KMD path stays status-only (the core rule only sees the pure model's presenter queue). Spec: `docs/OQ_W1_STALE_NOTIFIER_PROOF.md` §6. |
 
 **Auditor rule (unchanged, shrink-only):** the new notify site must
 classify `hardware_sourced` with types `[3]` under
