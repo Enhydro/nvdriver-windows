@@ -70,12 +70,12 @@ Totals: 25 files scanned, 57 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/pci.rs:191` | `try_function_level_reset` | own_function_config | pci.sys reset interface on own PDO | - | no |
 | `kernel-wddm/src/pci.rs:458` | `query_pci_location` | own_function_config | config/device-property read IoGetDeviceProperty | - | no |
 | `kernel-wddm/src/pci.rs:468` | `query_pci_location` | own_function_config | config/device-property read IoGetDeviceProperty | - | no |
-| `kernel-wddm/src/vblank_chain.rs:549` | `isr_claim_and_notify` | own_bar_mmio | write32 via mapped BAR window | DIRQL | no |
-| `kernel-wddm/src/vblank_chain.rs:972` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
-| `kernel-wddm/src/vblank_chain.rs:975` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
-| `kernel-wddm/src/vblank_chain.rs:978` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
-| `kernel-wddm/src/vblank_chain.rs:1615` | `sample_notifier_snapshot` | own_bar_mmio | MmMapIoSpaceEx(pa) | DISPATCH_LEVEL | no |
-| `kernel-wddm/src/vblank_chain.rs:1697` | `stop_vblank` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:560` | `isr_claim_and_notify` | own_bar_mmio | write32 via mapped BAR window | DIRQL | no |
+| `kernel-wddm/src/vblank_chain.rs:983` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:986` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:989` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:1627` | `sample_notifier_snapshot` | own_bar_mmio | MmMapIoSpaceEx(pa) | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:1709` | `stop_vblank` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
 
 ## Violations
 
