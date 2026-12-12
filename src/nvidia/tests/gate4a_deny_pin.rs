@@ -99,9 +99,8 @@ fn policy_code_4_issues_no_mutating_step() {
                     step.kind
                 );
             }
-            assert_eq!(
-                step.min_gate() == Gate::Gate4a,
-                false,
+            assert!(
+                step.min_gate() != Gate::Gate4a,
                 "{:?} is Gate4a-tiered",
                 step.kind
             );
