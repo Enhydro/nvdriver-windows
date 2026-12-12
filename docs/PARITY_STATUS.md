@@ -97,7 +97,7 @@ Status: **PASS** `[V]` — models=57 wired=2 partial=23 unwired=32
 - evo_notifier: PARTIAL coverage=44% call_sites=14
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=18% call_sites=3
-- flip_chain_model: PARTIAL coverage=16% call_sites=24
+- flip_chain_model: PARTIAL coverage=15% call_sites=24
 - gate5_rm_sequence_model: PARTIAL coverage=4% call_sites=18
 - head_readback: PARTIAL coverage=37% call_sites=42
 - hw_gate: WIRED coverage=58% call_sites=46
