@@ -1152,6 +1152,7 @@ fn call_program_seat(
         segment,
         pitch_bytes,
         format,
+        None,
     )
 }
 

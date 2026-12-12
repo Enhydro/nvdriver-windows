@@ -167,6 +167,85 @@ fn determinism_byte_identical() {
     assert_eq!(&ea[..na], &eb[..nb]);
 }
 
+fn test_binding() -> ProgramFlipBinding {
+    ProgramFlipBinding {
+        iso_dma: crate::gpu::display::evo_channel_model::IsoCtxDma {
+            handle: 0x1234,
+            target: crate::gpu::display::evo_channel_model::DMA_TARGET_VRAM,
+            access: crate::gpu::display::evo_channel_model::DMA_ACCESS_RDWR,
+            start: 0,
+            limit: 0x3fff_ffff,
+        },
+        semaphore_dma: crate::gpu::display::evo_channel_model::NotifierCtxDma::for_slot(
+            0x4567, 0x4000, 0,
+        )
+        .unwrap(),
+        semaphore_offset_dwords: 1,
+        pitch_bytes: 7680,
+        width: 1920,
+        height: 1080,
+        surface_offset: 0x20_0000,
+        surface_bytes: 1920 * 1080 * 4,
+        window: 0,
+    }
+}
+
+#[test]
+fn program_flip_request_validates_and_derives_code() {
+    use crate::gpu::display::evo_method_stream::{build_window_flip_stream, PresentBeginMode};
+    let binding = test_binding();
+    // B8 registration: code 0xCF, builder must ALSO emit it once it
+    // grows the format input (today it hardcodes 0xE6, so only the
+    // request/code half is pinned here; stream-word validation is
+    // the seat's flip_format_matches gate).
+    let (req, code) = program_flip_request(
+        PresentFormat::B8G8R8A8,
+        7680,
+        &binding,
+        PresentBeginMode::NonTearing,
+        7,
+    )
+    .unwrap();
+    assert_eq!(code, 0xcf);
+    assert_eq!(req.pitch_bytes, 7680);
+    assert_eq!(req.release.value, 7);
+    assert_eq!(req.begin_mode, PresentBeginMode::NonTearing);
+    let _ = build_window_flip_stream(&req);
+
+    let (_, code_x8) = program_flip_request(
+        PresentFormat::X8R8G8B8,
+        7680,
+        &binding,
+        PresentBeginMode::NonTearing,
+        7,
+    )
+    .unwrap();
+    assert_eq!(code_x8, 0xe6);
+
+    // Immediate refused at the translator (M7).
+    assert_eq!(
+        program_flip_request(
+            PresentFormat::B8G8R8A8,
+            7680,
+            &binding,
+            PresentBeginMode::Immediate,
+            7,
+        ),
+        Err(ProgramFlipBuildError::Immediate)
+    );
+    // Pitch must match the registered binding exactly.
+    assert_eq!(
+        program_flip_request(
+            PresentFormat::B8G8R8A8,
+            4096,
+            &binding,
+            PresentBeginMode::NonTearing,
+            7,
+        ),
+        Err(ProgramFlipBuildError::PitchMismatch)
+    );
+}
+
 #[test]
 fn latch_address_enables_visibility_and_commit_data() {
     // [V] Fresh presenter: no latched address (commit data false) and

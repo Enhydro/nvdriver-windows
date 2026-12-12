@@ -21,6 +21,10 @@
 use super::gate5_rollback_model::{
     plan_budget_ms, simulate_rollback, ForwardStep, RollbackConfig, Terminal, UndoStep,
 };
+use crate::gpu::display::evo_channel_model::{IsoCtxDma, NotifierCtxDma};
+use crate::gpu::display::evo_method_stream::{
+    FlipBuildError, PresentBeginMode, WindowFlipRequest, WindowSemaphoreRelease, WindowStorage,
+};
 use crate::gpu::power_lifecycle_model::{self, LifecycleError, LifecycleEvent, LifecycleState};
 use crate::gpu::stop_budget_model::STOP_BUDGET_MS;
 
@@ -546,6 +550,88 @@ const NVC67E_SET_PARAMS_FORMAT_X8R8G8B8: u32 = 0xe6; // clc67e.h:145
 /// WDDM B8G8R8A8/A8R8G8B8 = 0xCF, X8R8G8B8 = 0xE6, A8B8G8R8 = 0xD5,
 /// A2R10G10B10 = 0xDF, RF16_GF16_BF16_AF16 = 0xCA. The header values are facts; correct
 /// on-screen color for each WDDM primary is UNVERIFIED until a VM run.
+/// Binding record for one registered scanout buffer at the C4
+/// ProgramFlip seat: ISO ctxdma + release-semaphore descriptors
+/// and the registered pitch. Supplied by the C3 registration
+/// seat; the flip seat never invents any field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgramFlipBinding {
+    pub iso_dma: IsoCtxDma,
+    pub semaphore_dma: NotifierCtxDma,
+    pub semaphore_offset_dwords: u8,
+    pub pitch_bytes: u32,
+    /// Active scanout dimensions from the committed mode.
+    pub width: u16,
+    pub height: u16,
+    /// DMA-object-relative surface offset + byte size (registration).
+    pub surface_offset: u64,
+    pub surface_bytes: u64,
+    /// Window instance programmed by this flip.
+    pub window: u8,
+}
+
+/// Errors from [`program_flip_request`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramFlipBuildError {
+    /// `PresentBeginMode::Immediate` — denied at the translator
+    /// (gate 6 is VsyncLocked only, ruling M7).
+    Immediate,
+    /// Request pitch differs from the registered binding pitch.
+    PitchMismatch,
+    /// The pure stream builder rejected the request.
+    Builder(FlipBuildError),
+}
+
+/// Build + validate the pure flip request for one ProgramFlip.
+/// Returns the request and the expected `SET_PARAMS_FORMAT_*`
+/// code derived from the registration format (single-source via
+/// [`nv_params_format`]); the seat validates the emitted stream
+/// word against this code before any push (fail-closed while
+/// the builder hardcodes the X8 code).
+pub fn program_flip_request(
+    format: PresentFormat,
+    pitch_bytes: u32,
+    binding: &ProgramFlipBinding,
+    begin_mode: PresentBeginMode,
+    release_value: u32,
+) -> Result<(WindowFlipRequest, u32), ProgramFlipBuildError> {
+    let (width, height) = (binding.width, binding.height);
+    let (surface_offset, surface_bytes, window) = (
+        binding.surface_offset,
+        binding.surface_bytes,
+        binding.window,
+    );
+    if begin_mode == PresentBeginMode::Immediate {
+        return Err(ProgramFlipBuildError::Immediate);
+    }
+    if pitch_bytes != binding.pitch_bytes {
+        return Err(ProgramFlipBuildError::PitchMismatch);
+    }
+    // Validate through the pure builder first (reject-before-write
+    // semantics stay in one place); the emitted SET_PARAMS word is
+    // checked by the seat against this same derived code.
+    let request = WindowFlipRequest {
+        window,
+        width,
+        height,
+        iso_dma: binding.iso_dma,
+        surface_offset,
+        surface_bytes,
+        pitch_bytes,
+        storage: WindowStorage::Pitch,
+        present_interval: 1,
+        begin_mode,
+        release: WindowSemaphoreRelease {
+            dma: binding.semaphore_dma,
+            offset_dwords: binding.semaphore_offset_dwords,
+            value: release_value,
+        },
+    };
+    crate::gpu::display::evo_method_stream::build_window_flip_stream(&request)
+        .map_err(ProgramFlipBuildError::Builder)?;
+    Ok((request, nv_params_format(format)))
+}
+
 pub const fn nv_params_format(format: PresentFormat) -> u32 {
     match format {
         PresentFormat::B8G8R8A8 => 0xcf,

@@ -8,7 +8,7 @@
 
 use crate::dxgk::kmdod::present_gate::PresentGate;
 use crate::vblank_chain::VblankChainState;
-use nv_win_core::gpu::display::present_model::PresentFormat;
+use nv_win_core::gpu::display::present_model::{PresentFormat, ProgramFlipBinding};
 use nv_win_core::hw_gate::{Gate6Stage, GateDecision};
 
 /// `SET_PARAMS_FORMAT_*` code a flip stream must program for a
@@ -51,10 +51,11 @@ pub fn on_program_flip(
     _state: &mut VblankChainState,
     token: u64,
     _buffer: usize,
-    _address: u64,
+    address: u64,
     _segment: u32,
-    _pitch_bytes: u32,
-    _format: PresentFormat,
+    pitch_bytes: u32,
+    format: PresentFormat,
+    binding: Option<&ProgramFlipBinding>,
 ) -> u64 {
     if gate.consult_gate6(Gate6Stage::FlipChain) != GateDecision::Allow {
         // Deny evidence (change-only by verdict: first deny logs,
@@ -74,10 +75,25 @@ pub fn on_program_flip(
         return SEAT_DENIED_BY_GATE;
     }
     // Unreachable today: consult_gate6 hardwires opt_in_present=false.
-    // The enabling landing must, in this branch only: validate a
-    // NonTearing begin mode, encode via the pure stream builder,
-    // push through the executor seat, and only then publish
-    // readiness via the vblank_chain setter with `true`.
+    // Allow-branch wiring (prep stack): with a binding record the
+    // pure request is built + validated and the stream encoded
+    // (pure builder call); the verdict stays SEAT_NOT_WIRED until
+    // the executor push + ack landing — no push, no ack, no
+    // readiness publish happens here (KMD-lead condition 2:
+    // return semantics byte-identical until enabling).
+    if let Some(b) = binding {
+        let _ = address;
+        let release_value = u32::try_from(token).unwrap_or(u32::MAX);
+        if let Ok((req, _code)) = nv_win_core::gpu::display::present_model::program_flip_request(
+            format,
+            pitch_bytes,
+            b,
+            nv_win_core::gpu::display::evo_method_stream::PresentBeginMode::NonTearing,
+            release_value,
+        ) {
+            let _ = nv_win_core::gpu::display::evo_method_stream::build_window_flip_stream(&req);
+        }
+    }
     static PROGFL_LAST: core::sync::atomic::AtomicU64 =
         core::sync::atomic::AtomicU64::new(u64::MAX);
     crate::dxgk::record_if_changed(
