@@ -2,6 +2,11 @@
 
 Running engineering log for `nvdriver-windows` (latest status at the top). Update this file before any live VFIO Windows VM or bare-metal hardware bring-up run so exact commit SHAs, test environments, and artifact digests are persisted on disk before any potential bugcheck.
 
+## 0a194. WINDOWS GATE (S3 adoption rebased tip cd668311, speculative) — PASSED (2026-12-12 15:39 EST)
+
+- **Tree `[A]`:** tip `cd668311` on `wt/kmd-s3adopt2` (merge of main `d9d96ef2` (L1/S2 core) + Pi-K2/G5-5 CP picks + GLM C4 + A1/A2 adoption + step-1 typed-refuse seam + _into consumption + fmt). Speculative stack gate per standing order; NOT a landing candidate alone.
+- **Result: GATE PASSED `[V]` (log `~/VMs/logs/gate-153926.log`):** GATE_EXIT=0, PACKAGE_EXIT=0; PE: machine `0x8664`, subsystem 1, `dll_characteristics 0x01e0`, imports only `ntoskrnl.exe`(44)+`HAL.dll`(2), `largest_stack` 952, `simd_instructions` 0, `"passed": true`. Signed .sys 286,632 B SHA-256 `9b5c65872006030df704a0cbfb4357061667910a886c01f5a64202bb172c12c4` (debugger only, NOT deployed). Manifest 675/675 exact; dry-run green (fmt WS/KMD 0, clippy 0, test-build 0). Claims bounded to `[V]` at this tip; stack lands only complete (C4+G5-2+S2) after reviews.
+
 ## 0a193. WINDOWS GATE (S3 adoption stack tip e9d406c, speculative) — attempt entry (2026-12-12 01:54 EST)
 
 - **Tree `[A]`:** tip `e9d406c4490684e4023b3bf0fa518340ee03bd2b` on `wt/kmd-s3adopt` (base main `c8fa302` + Pi-K2 `_into` 5da761b merged; flip_chain tests 33/33 count-unified with G5-5 tip, clippy-hygiene fix included). Speculative kernel-touching gate per standing order; NOT a landing candidate alone (lands only as complete stack with C4/G5-2/S2 after reviews).
