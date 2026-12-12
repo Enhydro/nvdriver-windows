@@ -63,7 +63,7 @@ Totals: 59 models — WIRED 3, PARTIAL 25, UNWIRED 31.
 | `present_model` | `gpu::display::present_model` | PARTIAL | 73 | 15% | 35 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
-| `scanout_register_model` | `gpu::display::scanout_register_model::scanout_register_model` | PARTIAL | 20 | 35% | 24 |
+| `scanout_register_model` | `gpu::display::scanout_register_model::scanout_register_model` | PARTIAL | 20 | 45% | 26 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
 | `stop_budget_model` | `gpu::stop_budget_model` | PARTIAL | 19 | 37% | 32 |
 | `submit_model` | `gpu::submit_model` | PARTIAL | 133 | 2% | 7 |
@@ -819,16 +819,16 @@ Totals: 59 models — WIRED 3, PARTIAL 25, UNWIRED 31.
 ## `scanout_register_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/scanout_register_model/mod.rs` (`gpu::display::scanout_register_model::scanout_register_model`)
-- Public surface: 20 symbols; referenced: 7 (35%)
-- Referenced symbols: `RegisterError`, `S2SlotSteps`, `S2StepIo`, `UnwindAction`, `WriteScratch`, `step2_gmmu_map`, `step3_ctxdma_bind`
-- KMD sites (31):
+- Public surface: 20 symbols; referenced: 9 (45%)
+- Referenced symbols: `GmmuMapPlan`, `RegisterError`, `S2SlotSteps`, `S2StepIo`, `UnwindAction`, `WriteScratch`, `clear_gmmu_map`, `step2_gmmu_map`, `step3_ctxdma_bind`
+- KMD sites (33):
 
   - `kernel-wddm/src/gsp_session.rs:164` [reference] `S2SlotSteps`: `pub steps: Option<nv_win_core::gpu::display::scanout_register_model::S2SlotSteps>,`
   - `kernel-wddm/src/gsp_session/ampere.rs:3195` [reference] `S2StepIo`: `cap: &mut dyn nv_win_core::gpu::display::scanout_register_model::S2StepIo,`
   - `kernel-wddm/src/gsp_session/ampere.rs:3423` [reference] `S2StepIo`: `cap: &mut dyn nv_win_core::gpu::display::scanout_register_model::S2StepIo,`
   - `kernel-wddm/src/gsp_session/ampere.rs:3427` [import] `UnwindAction`: `use nv_win_core::gpu::display::scanout_register_model::UnwindAction;`
   - `kernel-wddm/src/gsp_session/ampere.rs:3438` [reference] `UnwindAction`: `Some(UnwindAction::FreeCtxdma(h)) => {`
-  - `kernel-wddm/src/gsp_session/ampere.rs:3441` [reference] `UnwindAction`: `Some(UnwindAction::UnmapGmmu(_plan)) => {`
+  - `kernel-wddm/src/gsp_session/ampere.rs:3441` [reference] `UnwindAction`: `Some(UnwindAction::UnmapGmmu(plan)) => {`
   - `kernel-wddm/src/gsp_session/ampere.rs:3444` [reference] `UnwindAction`: `Some(UnwindAction::UndoStep1) => {}`
   - `kernel-wddm/src/gsp_session/ampere.rs:3465` [reference] `S2StepIo`: `cap: &mut dyn nv_win_core::gpu::display::scanout_register_model::S2StepIo,`
   - `kernel-wddm/src/gsp_session/ampere.rs:3475` [reference] `S2StepIo`: `cap: &mut dyn nv_win_core::gpu::display::scanout_register_model::S2StepIo,`
@@ -854,6 +854,8 @@ Totals: 59 models — WIRED 3, PARTIAL 25, UNWIRED 31.
   - `kernel-wddm/src/gsp_session/ampere_s2_steps.rs:114` [reference] `step2_gmmu_map`: `match step2_gmmu_map(`
   - `kernel-wddm/src/gsp_session/ampere_s2_steps.rs:134` [reference] `S2StepIo`: `cap: &mut dyn S2StepIo,`
   - `kernel-wddm/src/gsp_session/ampere_s2_steps.rs:149` [reference] `step3_ctxdma_bind`: `match step3_ctxdma_bind(cap, steps, &alloc) {`
+  - `kernel-wddm/src/gsp_session/ampere_s2_steps.rs:162` [reference] `GmmuMapPlan`: `plan: &nv_win_core::gpu::display::scanout_register_model::GmmuMapPlan,`
+  - `kernel-wddm/src/gsp_session/ampere_s2_steps.rs:174` [call] `clear_gmmu_map`: `match nv_win_core::gpu::display::scanout_register_model::clear_gmmu_map(`
 
 ## `sim_gpu_model` — UNWIRED
 
