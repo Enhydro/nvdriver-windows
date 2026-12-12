@@ -1123,6 +1123,18 @@ fn notifier_rearm_resets_the_proof_epoch_r1() {
         .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &rec(0), 200)
         .unwrap();
     assert!(has_complete(&plan, 2, 0x7000), "post-rearm count 0 proves");
+    // Same-count retry after a second re-arm pins the ACCEPTED baseline
+    // reset specifically: a partial reset that clears only `observed`
+    // leaves accepted=0 and would shed this as a replay.
+    c.queue_flip(flip(3, 0x8000)).unwrap();
+    c.note_notifier_rearmed();
+    let plan = c
+        .hardware_vblank_proven_ts(0, 0x8000, NotifierClass::C67eWindow, &rec(0), 250)
+        .unwrap();
+    assert!(
+        has_complete(&plan, 3, 0x8000),
+        "same-count re-arm retry proves (accepted baseline cleared)"
+    );
     // Re-arm keeps the pending override (only the serial baselines
     // reset); the published snapshot reports the explicit claim.
     c.set_flip_retire_pending(false);

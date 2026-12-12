@@ -1429,4 +1429,12 @@ fn notifier_rearm_resets_the_model_epoch_r1() {
     let r = m.step(vblank_with_count(0x0151_0000, 0));
     assert_eq!(r.completed, 1, "post-rearm count 0 proves");
     assert_eq!(m.flip_outcome(b), Some(FlipOutcome::CompletedNotified));
+    // Same-count retry after a second re-arm pins the ACCEPTED baseline
+    // reset: a partial reset that clears only the observed tracker
+    // would stale-shed this as a replay of the accepted count.
+    let (_r, c) = flip(&mut m, &mut tk, 0x0152_0000);
+    m.note_notifier_rearmed();
+    let r = m.step(vblank_with_count(0x0152_0000, 0));
+    assert_eq!(r.completed, 1, "same-count re-arm retry proves");
+    assert_eq!(m.flip_outcome(c), Some(FlipOutcome::CompletedNotified));
 }
