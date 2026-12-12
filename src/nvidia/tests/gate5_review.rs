@@ -1056,7 +1056,9 @@ fn stageb_s1b_sampler_pinned() {
         .find("if base.is_null()")
         .expect("map-null fail-closed branch missing (F3)");
     assert!(
-        body.contains("note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false)"),
+        body.contains(
+            "note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false)"
+        ),
         "map-null must publish an invalid snapshot (F3)"
     );
     let first_read_at = body.find("read_volatile").expect("sampler reads missing");
