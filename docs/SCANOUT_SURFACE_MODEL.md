@@ -61,6 +61,16 @@ be 64-byte aligned with units in 1..=0x1fff covering the row; anything else
 fails closed (`BadPitch` / `InvalidAlignment`). The 64-byte granularity and
 `>> 6` encoding are the [A] nvkms pitch path cited above. **[A]**
 
+**[A]** The format-independent part of that contract is
+`ScanoutGeometry::validate()` (u32 dimensions and bytes-per-pixel): nonzero
+width/height/bpp/pitch, 64-byte pitch alignment, and pitch covering
+`width * bytes_per_pixel`. `ScanoutAlloc::bind`, the S2 registration planner
+(`plan_registration_backing`), and the 4-Bpp
+`scanout_backing::validate_scanout_layout` wrapper all share it. The wrapper
+keeps the display-programming limits (pitch units in 1..=0x1fff and a
+nonzero 4 KiB-aligned allocation size) and is pinned to the pre-refactor
+contract by a bounded-grid differential test. **[A]**
+
 **[A]** Tiling: Ampere scanout in this model is pitch-only. `clc67e.h`
 exposes a `BLOCK_HEIGHT` field, but whether a GA104 window can fetch
 block-linear memory (and which memory-layout gate selects it) is UNVERIFIED,
@@ -309,7 +319,10 @@ base). `vram_vaspace_model/tests.rs` adds: 1080p pitch/frame sizing with
 zero/overflow fail-closed, the arch/layout support matrix, placement rules
 (VRAM pinned both segments, GART/flag/alignment rejections), bind-time
 geometry validation, the ISO offset contract, and free-to-single-tile
-teardown coalescing, and the G5-5d `ScanoutPower` join (D0→D3→D0 for all sleep
+teardown coalescing, plus the shared `ScanoutGeometry::validate` contract
+(bind and planner re-validation) and the bounded-grid differential that
+keeps `validate_scanout_layout` byte-identical to its pre-refactor 4-Bpp
+behavior, and the G5-5d `ScanoutPower` join (D0→D3→D0 for all sleep
 kinds, TDR reset/restart, stop/remove matrix, fail-mid-modeset at all 14
 forward steps, fail-closed budgets). The S2 core path adds:
 `registration_lifecycle_plan_register_resident_teardown` (plan a B8

@@ -442,3 +442,61 @@ fn scanout_backing_evict_and_reresident_retry_path() {
     sess.set_address(0, 0, GPU_VA).unwrap();
     assert!(is_scanout_resident(&vidmm, &sess, 0, ALLOC_ID));
 }
+
+/// Pre-refactor 4-Bpp contract, kept verbatim for the differential pin.
+fn legacy_validate_scanout_layout(
+    pitch_bytes: u32,
+    width_px: u16,
+    height_px: u16,
+    size_bytes: u64,
+) -> Result<(), ScanoutBackingError> {
+    if width_px == 0 || height_px == 0 {
+        return Err(ScanoutBackingError::InvalidSize);
+    }
+    if pitch_bytes & (SCANOUT_PITCH_ALIGN - 1) != 0 {
+        return Err(ScanoutBackingError::InvalidPitch);
+    }
+    let units = pitch_bytes >> 6;
+    if units == 0 || units > SCANOUT_PITCH_UNITS_MAX {
+        return Err(ScanoutBackingError::InvalidPitch);
+    }
+    let row = (width_px as u32)
+        .checked_mul(4)
+        .ok_or(ScanoutBackingError::InvalidPitch)?;
+    if pitch_bytes < row {
+        return Err(ScanoutBackingError::InvalidPitch);
+    }
+    if size_bytes == 0 || size_bytes & (SCANOUT_VA_ALIGN - 1) != 0 {
+        return Err(ScanoutBackingError::InvalidSize);
+    }
+    let frame = (pitch_bytes as u64)
+        .checked_mul(height_px as u64)
+        .ok_or(ScanoutBackingError::InvalidSize)?;
+    if size_bytes < frame {
+        return Err(ScanoutBackingError::InvalidSize);
+    }
+    Ok(())
+}
+
+#[test]
+fn validate_scanout_layout_matches_legacy_differential_grid() {
+    // [V] The ScanoutGeometry::validate wrapper preserves the exact old
+    // 4-Bpp contract (same Ok/Err variant) over a bounded grid.
+    let widths = [0u16, 1, 2, 63, 64, 1920, u16::MAX];
+    let heights = [0u16, 1, 2, 1080, u16::MAX];
+    let pitches = [0u32, 64, 128, 7680, 0x1fff * 64, 0x2000 * 64, u32::MAX];
+    let sizes = [0u64, 4096, 8192, 8_294_400, u64::MAX];
+    for &width in &widths {
+        for &height in &heights {
+            for &pitch in &pitches {
+                for &size in &sizes {
+                    assert_eq!(
+                        validate_scanout_layout(pitch, width, height, size),
+                        legacy_validate_scanout_layout(pitch, width, height, size),
+                        "pitch={pitch} width={width} height={height} size={size}"
+                    );
+                }
+            }
+        }
+    }
+}

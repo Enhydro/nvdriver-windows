@@ -1281,6 +1281,32 @@ pub struct ScanoutGeometry {
     pub layout: ScanoutLayout,
 }
 
+impl ScanoutGeometry {
+    /// Shared geometry contract: nonzero width/height/bytes-per-pixel/
+    /// pitch, 64-byte pitch alignment, and pitch covering
+    /// `width * bytes_per_pixel`; overflow fails closed. `ScanoutAlloc::bind`,
+    /// the S2 registration planner, and the 4-Bpp ISO wrapper
+    /// (`scanout_backing::validate_scanout_layout`) all use this. The
+    /// wrapper adds its own pitch-unit and allocation-size limits; this
+    /// method keeps the geometry contract independent of a pixel format.
+    pub fn validate(&self) -> Result<(), AllocError> {
+        if self.width == 0 || self.height == 0 || self.bytes_per_pixel == 0 || self.pitch_bytes == 0
+        {
+            return Err(AllocError::InvalidSize);
+        }
+        if !(self.pitch_bytes as u64).is_multiple_of(SCANOUT_PITCH_ALIGN) {
+            return Err(AllocError::InvalidAlignment);
+        }
+        let min_pitch = (self.width as u64)
+            .checked_mul(self.bytes_per_pixel as u64)
+            .ok_or(AllocError::Overflow)?;
+        if (self.pitch_bytes as u64) < min_pitch {
+            return Err(AllocError::InvalidSize);
+        }
+        Ok(())
+    }
+}
+
 /// Minimal pitch for a row: `width * bytes_per_pixel` rounded up to the
 /// 64-byte display granularity. Overflow and zero inputs fail closed.
 pub fn scanout_pitch_for_width(width: u32, bytes_per_pixel: u64) -> Result<u32, AllocError> {
@@ -1355,22 +1381,7 @@ impl ScanoutAlloc {
             return Err(AllocError::UnsupportedLayout);
         }
         validate_scanout_placement(handle)?;
-        if geometry.width == 0
-            || geometry.height == 0
-            || geometry.bytes_per_pixel == 0
-            || geometry.pitch_bytes == 0
-        {
-            return Err(AllocError::InvalidSize);
-        }
-        if !(geometry.pitch_bytes as u64).is_multiple_of(SCANOUT_PITCH_ALIGN) {
-            return Err(AllocError::InvalidAlignment);
-        }
-        let min_pitch = (geometry.width as u64)
-            .checked_mul(geometry.bytes_per_pixel as u64)
-            .ok_or(AllocError::Overflow)?;
-        if (geometry.pitch_bytes as u64) < min_pitch {
-            return Err(AllocError::InvalidSize);
-        }
+        geometry.validate()?;
         let need = scanout_frame_bytes(geometry)?;
         if handle.size < need {
             return Err(AllocError::InvalidSize);

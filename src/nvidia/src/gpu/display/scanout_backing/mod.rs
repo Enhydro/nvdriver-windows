@@ -19,6 +19,7 @@
 
 use super::present_model::{PresentFormat, ScanoutError, ScanoutSession};
 use crate::gpu::vidmm_model::{AllocRequest, PagingPlan, SegmentKind, VidMmError, VidMmModel};
+use crate::gpu::vram_vaspace_model::{ScanoutGeometry, ScanoutLayout};
 
 /// Scanout surface geometry limits restated from `program_iso_params`
 /// (`present_model.rs:541-561`).
@@ -99,10 +100,16 @@ pub fn validate_scanout_layout(
     if units == 0 || units > SCANOUT_PITCH_UNITS_MAX {
         return Err(ScanoutBackingError::InvalidPitch);
     }
-    let row = (width_px as u32)
-        .checked_mul(4)
-        .ok_or(ScanoutBackingError::InvalidPitch)?;
-    if pitch_bytes < row {
+    let geometry = ScanoutGeometry {
+        width: width_px as u32,
+        height: height_px as u32,
+        bytes_per_pixel: 4,
+        pitch_bytes,
+        layout: ScanoutLayout::Pitch,
+    };
+    if geometry.validate().is_err() {
+        // After the zero-dimension and pitch-unit checks above, the only
+        // reachable shared failure is a pitch short of `width * 4`.
         return Err(ScanoutBackingError::InvalidPitch);
     }
     if size_bytes == 0 || size_bytes & (SCANOUT_VA_ALIGN - 1) != 0 {

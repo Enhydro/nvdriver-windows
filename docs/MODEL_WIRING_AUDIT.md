@@ -71,7 +71,7 @@ Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
 | `video_engine_model` | `gpu::video_engine_model` | UNWIRED | 36 | 0% | 0 |
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
 | `vidpn_model` | `gpu::display::vidpn_model` | PARTIAL | 26 | 23% | 11 |
-| `vram_vaspace_model` | `gpu::vram_vaspace_model` | PARTIAL | 58 | 3% | 2 |
+| `vram_vaspace_model` | `gpu::vram_vaspace_model` | PARTIAL | 67 | 3% | 2 |
 
 ## `bar_engine_init_model` — UNWIRED
 
@@ -917,7 +917,7 @@ Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
 ## `vram_vaspace_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/vram_vaspace_model.rs` (`gpu::vram_vaspace_model`)
-- Public surface: 58 symbols; referenced: 2 (3%)
+- Public surface: 67 symbols; referenced: 2 (3%)
 - Referenced symbols: `alignment_for_size`, `visible_invisible_sizes`
 - KMD sites (2):
 

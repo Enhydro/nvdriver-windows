@@ -636,6 +636,113 @@ fn scanout_bind_validates_geometry() {
 }
 
 #[test]
+fn scanout_geometry_validate_is_shared_with_bind_and_planner() {
+    // [V] The u32/bpp geometry contract rejects the same shapes in
+    // `validate()`, `bind()`, and the S2 registration planner; the
+    // planner re-validates a bypassed literal record.
+    let good = geometry_1080p_pitch();
+    assert_eq!(good.validate(), Ok(()));
+    assert_eq!(
+        ScanoutGeometry { width: 0, ..good }.validate(),
+        Err(AllocError::InvalidSize)
+    );
+    assert_eq!(
+        ScanoutGeometry { height: 0, ..good }.validate(),
+        Err(AllocError::InvalidSize)
+    );
+    assert_eq!(
+        ScanoutGeometry {
+            bytes_per_pixel: 0,
+            ..good
+        }
+        .validate(),
+        Err(AllocError::InvalidSize)
+    );
+    assert_eq!(
+        ScanoutGeometry {
+            pitch_bytes: 0,
+            ..good
+        }
+        .validate(),
+        Err(AllocError::InvalidSize)
+    );
+    assert_eq!(
+        ScanoutGeometry {
+            pitch_bytes: 7681,
+            ..good
+        }
+        .validate(),
+        Err(AllocError::InvalidAlignment)
+    );
+    assert_eq!(
+        ScanoutGeometry {
+            pitch_bytes: 64,
+            ..good
+        }
+        .validate(),
+        Err(AllocError::InvalidSize)
+    );
+
+    let mut memory = memory_1g();
+    let handle = memory
+        .alloc(
+            PhysicalSegmentKind::VramVisible,
+            9u64 << 20,
+            AllocAlign::Page4k,
+            true,
+            false,
+        )
+        .unwrap();
+    assert!(ScanoutAlloc::bind(ScanoutArch::Ampere, &handle, good).is_ok());
+    assert_eq!(
+        ScanoutAlloc::bind(
+            ScanoutArch::Ampere,
+            &handle,
+            ScanoutGeometry {
+                pitch_bytes: 64,
+                ..good
+            }
+        ),
+        Err(AllocError::InvalidSize)
+    );
+    assert_eq!(
+        ScanoutAlloc::bind(
+            ScanoutArch::Ampere,
+            &handle,
+            ScanoutGeometry {
+                pitch_bytes: 7681,
+                ..good
+            }
+        ),
+        Err(AllocError::InvalidAlignment)
+    );
+
+    // A literal record can bypass `bind`; the planner must re-validate.
+    let bypass = ScanoutAlloc {
+        id: 1,
+        kind: handle.kind,
+        base: handle.base,
+        size: handle.size,
+        geometry: ScanoutGeometry {
+            pitch_bytes: 64,
+            ..good
+        },
+        resident: false,
+    };
+    let err = crate::gpu::display::scanout_presenter::ScanoutPresenter::plan_registration_backing(
+        &bypass,
+        handle.base,
+        0x2000_0000,
+        crate::gpu::display::present_model::PresentFormat::B8G8R8A8,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        crate::gpu::display::scanout_presenter::PresenterError::Alloc(AllocError::InvalidSize)
+    );
+}
+
+#[test]
 fn scanout_iso_offset_contract() {
     // [V] The ISO byte offset is surface base minus the RM-owned
     // context-DMA base, still honoring the 1024-byte alignment and the

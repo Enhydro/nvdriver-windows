@@ -523,6 +523,7 @@ impl ScanoutPresenter {
         if format != PresentFormat::B8G8R8A8 {
             return Err(FlipChainError::UnsupportedFormat.into());
         }
+        alloc.geometry.validate()?;
         if backing_va == 0 {
             return Err(FlipChainError::NullAddress.into());
         }
