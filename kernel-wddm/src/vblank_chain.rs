@@ -1628,8 +1628,9 @@ pub fn notifier_bound(state: &VblankChainState) -> bool {
 /// through the executor-prefmapped VA only (F-A2, plan s11.4 —
 /// no on-demand mapping in lock-held DISPATCH slices; the S2
 /// executor maps at PASSIVE bind time and publishes via
-/// `note_notifier_mapped`). Unmapped is fail-closed: no sample
-/// is published (never stale-valid). Programs nothing and
+/// `note_notifier_mapped`). Unmapped publishes an invalid
+/// snapshot (fail-closed, never stale-valid — R1). Programs
+/// nothing and
 /// writes nothing through the mapping.
 ///
 /// IRQL: DISPATCH_LEVEL under `state_lock` (C1 arm seat and
@@ -1664,7 +1665,9 @@ pub fn sample_notifier_snapshot(state: &mut VblankChainState) {
     }
     // No on-demand mapping (F-A2, plan s11.4): the sampler reads
     // only the executor-prefmapped VA from the branch above.
-    // Unmapped is fail-closed: publish nothing, never stale-valid.
+    // Unmapped publishes an invalid snapshot (R1): a direct VA
+    // clear must never leave stale-valid words behind.
+    note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);
 }
 
 /// Record whether the armed panel uses replay (ISR predicate bit).
