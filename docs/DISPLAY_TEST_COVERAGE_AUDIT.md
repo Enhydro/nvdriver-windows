@@ -12,7 +12,7 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 704 pub fns in 50 files, 704 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 710 pub fns in 50 files, 710 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
