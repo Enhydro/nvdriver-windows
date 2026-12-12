@@ -327,3 +327,40 @@ confirmation.
   own approved stage description. C4 (ProgramFlip consumption +
   `note_program_flip_ready(true)`) remains a separate later seat
   and its own approval — nothing here enables it.
+
+### 10.1 Access-path resolution (executor → ctx/BAR1)
+
+Resolved from the current tree (2026-12-11):
+
+- **Ownership direction today:** `WddmAdapterContext` owns
+  `*mut GspRuntimeSession` + `vblank_chain` state + `bar0_map` +
+  `bar1_pa`/`bar1_size`. `GspRuntimeSession` has **no** ctx
+  back-pointer (DMA allocations + RM handles only). Adding one
+  was rejected: lifetime/teardown-order risk for zero benefit.
+- **Chosen path (no new global state):** the future S2 executor
+  is a free function in `ampere.rs` taking explicit parameters —
+  `&mut MappedBar0` (existing `ampere_*` calling convention) plus
+  `&mut VblankChainState`/`&mut WddmAdapterContext` threaded from
+  the future dxgk-side dispatch seat, which holds the ctx and
+  `state_lock`. The S1b sampler needs no executor path at all in
+  its CommitVidPn form (ctx already in hand there); the executor
+  refresh form reuses the same explicit-parameter path.
+- **Lock order:** `state_lock` stays outermost (caller-held at
+  every DDI seat today); the executor introduces no new locks and
+  follows the existing ampere call convention under it. No lock
+  inversion surface is added.
+- **IRQL:** sampler and executor are **PASSIVE_LEVEL only**
+  (`MmMapIoSpaceEx`/RM RPCs/allocation are PASSIVE-bound). The
+  ISR/DIRQL path never samples — snapshots refresh only at commit
+  and executor points, keeping the DIRQL bounded-work proof
+  untouched.
+- **BAR1 read path:** no persistent BAR1 mapping type exists;
+  the precedent is on-demand `MmMapIoSpaceEx` page mapping
+  (`pci.rs`, `hw_exec.rs`). The sampler therefore maps the 16 B
+  record on demand at the executor-resolved physical address,
+  reads 4 volatile dwords, unmaps — bounded, no writes through
+  the mapping. The executor (C3 step 2, which creates the GMMU
+  mapping) resolves and stores the record PA; the sampler does
+  no aperture arithmetic of its own. (If C3 later keeps a
+  persistent aperture mapping, the sampler can switch to it as a
+  simplification — recorded, not assumed.)
