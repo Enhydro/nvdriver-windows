@@ -3795,6 +3795,7 @@ fn fuzz_vram_vaspace_geometry_and_allocators() {
                             base: 0,
                             size: 0,
                             allocated: false,
+                            reserved: false,
                             id: None,
                             pinned: false,
                             evictable: false,

@@ -31,6 +31,10 @@ use super::gmmu_ga10x::{
 use super::vidmm_model::{SegmentConfig as VidMmSegmentConfig, SegmentKind as VidMmSegmentKind};
 
 pub const MAX_SEGMENT_REGIONS: usize = 32;
+/// Fixed-capacity table of caller-declared physical reservations per
+/// segment. Reservation tiles share `MAX_SEGMENT_REGIONS` with
+/// allocations; this table bounds how many reservations exist at once.
+pub const MAX_SEGMENT_RESERVATIONS: usize = 8;
 pub const MAX_VA_RANGES: usize = 32;
 /// Default low VA guard end (model default; callers may configure).
 pub const DEFAULT_VA_GUARD_END: u64 = 1 << 30;
@@ -44,6 +48,7 @@ pub enum AllocError {
     TableFull,
     DoubleFree,
     UnknownAllocation,
+    UnknownReservation,
     Pinned,
     UnsupportedSegment,
     UnsupportedLayout,
@@ -66,6 +71,12 @@ const fn align_up(value: u64, align: u64) -> Result<u64, AllocError> {
         Some(sum) => Ok(sum & !mask),
         None => Err(AllocError::Overflow),
     }
+}
+
+/// A tile is allocatable only when neither an allocation nor a fixed
+/// reservation owns it.
+const fn is_free(region: Region) -> bool {
+    region.alloc.is_none() && region.reserved.is_none()
 }
 
 // ---------------------------------------------------------------------------
@@ -96,6 +107,49 @@ impl PhysicalSegmentKind {
             Self::SysmemGart => VidMmSegmentKind::SystemMemory,
         }
     }
+}
+
+/// Caller-declared class of a fixed physical reservation. The core never
+/// turns these tags into bases or sizes: [`PhysicalMemory::reserve`] always
+/// takes explicit caller values, so no platform constant is guessed here.
+/// The citations identify where the corresponding range is reported or
+/// sized in open sources; "caller-supplied" means the open source has no
+/// fixed FB range to encode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReserveKind {
+    /// GSP-RM WPR2 carveout. Open sources report `wprCarveoutOffset` /
+    /// `wprCarveoutSize` in the ACR boot parameters
+    /// (`open-gpu-kernel-modules/src/nvidia/arch/nvalloc/common/inc/gsp/gspifpub.h:77-79`)
+    /// and place the carveout `GSP_CARVEOUT_SIZE` bytes from the end of FB
+    /// (`.../gsp/gsp_fw_wpr_meta.h:58`). Caller-supplied; no constant in core.
+    Wpr,
+    /// Legacy VGA workspace at the end of FB: `VGA_WORKSPACE_SIZE` is
+    /// 128 KiB
+    /// (`open-gpu-kernel-modules/src/nvidia/generated/g_mem_mgr_nvoc.h:149`),
+    /// reported as `vgaWorkspaceOffset`/`vgaWorkspaceSize`
+    /// (`.../gsp/gsp_fw_wpr_meta_v1.h:84-85`) and laid out as
+    /// `FRTS | PMU | VGA workspace || END`
+    /// (`.../src/kernel/gpu/fsp/arch/hopper/kern_fsp_gh100.c:1458-1461`).
+    /// Caller-supplied; no constant in core.
+    Vga,
+    /// GFW boot region. Open sources expose boot progress/status
+    /// (`.../src/kernel/gpu/arch/turing/kern_gpu_tu102.c:394-453`) but no
+    /// fixed FB range, so base/size are caller-supplied.
+    Gfw,
+    /// Display instance-memory VRAM carve. Open sources expose the
+    /// allocation base/size
+    /// (`.../generated/g_disp_inst_mem_nvoc.h:129-133`) and its setter
+    /// (`:219-225`), not a fixed FB offset; the `0x02000000` address used
+    /// by the caller is evidence, not a core constant. Caller-supplied.
+    InstVram,
+    /// Display-engine carve. FB usable/heap quantities are reported
+    /// (`NV2080_CTRL_FB_INFO_INDEX_HEAP_SIZE`,
+    /// `.../common/sdk/nvidia/inc/ctrl/ctrl2080/ctrl2080fb.h:90-94`;
+    /// `NV2080_CTRL_FB_INFO_INDEX_USABLE_RAM_SIZE`, `:256-261`), but no
+    /// fixed carve address is. Caller-supplied.
+    DisplayCarve,
+    /// Any other platform-reported reserved range. Caller-supplied.
+    Other,
 }
 
 /// Alignment classes, mirroring `gmmu_ga10x::PageSize` granularities.
@@ -134,11 +188,37 @@ pub struct AllocationHandle {
     pub evictable: bool,
 }
 
+/// Caller-owned identity of one fixed reservation created by
+/// [`PhysicalMemory::reserve`]. The id is monotonic within its segment and
+/// is never reused, so a stale handle fails `release_reservation` instead
+/// of freeing a newer range. `reason` is the caller's audit tag; the
+/// allocator itself only tracks the id/range exclusion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReservationHandle {
+    pub id: u32,
+    pub kind: PhysicalSegmentKind,
+    pub reason: ReserveKind,
+    pub base: u64,
+    pub size: u64,
+}
+
+/// Segment-local reservation record used by [`SegmentAllocator`] and
+/// carried inside a [`ReservationHandle`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SegmentReservation {
+    pub id: u32,
+    pub base: u64,
+    pub size: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RegionInfo {
     pub base: u64,
     pub size: u64,
     pub allocated: bool,
+    /// True when this tile is a fixed reservation (`reserved == true` and
+    /// `allocated == false`); `id` then carries the reservation id.
+    pub reserved: bool,
     pub id: Option<u32>,
     pub pinned: bool,
     pub evictable: bool,
@@ -156,11 +236,16 @@ struct Region {
     base: u64,
     size: u64,
     alloc: Option<AllocMeta>,
+    /// Fixed reservation id. Mutually exclusive with `alloc`; both `None`
+    /// means the tile is free.
+    reserved: Option<u32>,
 }
 
 /// Address-ordered tile allocator over one physical segment. Tiles
 /// always cover `[base, base + size)` contiguously, sorted by base;
 /// allocation splits tiles, freeing coalesces with free neighbors.
+/// Fixed reservations split free tiles too, are skipped by `alloc`, and
+/// are removed only by `release_reservation`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SegmentAllocator {
     kind: PhysicalSegmentKind,
@@ -169,6 +254,9 @@ pub struct SegmentAllocator {
     regions: [Option<Region>; MAX_SEGMENT_REGIONS],
     count: usize,
     next_id: u32,
+    reservations: [Option<SegmentReservation>; MAX_SEGMENT_RESERVATIONS],
+    reservation_count: usize,
+    next_reservation_id: u32,
 }
 
 impl SegmentAllocator {
@@ -188,6 +276,7 @@ impl SegmentAllocator {
                 base,
                 size,
                 alloc: None,
+                reserved: None,
             });
         }
         Ok(Self {
@@ -197,6 +286,9 @@ impl SegmentAllocator {
             regions,
             count: 1,
             next_id: 1,
+            reservations: [None; MAX_SEGMENT_RESERVATIONS],
+            reservation_count: 0,
+            next_reservation_id: 1,
         })
     }
 
@@ -267,7 +359,7 @@ impl SegmentAllocator {
                 idx += 1;
                 continue;
             };
-            if region.alloc.is_some() {
+            if region.alloc.is_some() || region.reserved.is_some() {
                 idx += 1;
                 continue;
             }
@@ -297,6 +389,7 @@ impl SegmentAllocator {
                     pinned,
                     evictable,
                 }),
+                reserved: None,
             };
             let mut pieces: [Option<Region>; 3] = [None; 3];
             let mut piece_count = 0usize;
@@ -306,6 +399,7 @@ impl SegmentAllocator {
                         base: region.base,
                         size: aligned - region.base,
                         alloc: None,
+                        reserved: None,
                     });
                     piece_count += 1;
                 }
@@ -320,6 +414,7 @@ impl SegmentAllocator {
                         base: end,
                         size: region_end - end,
                         alloc: None,
+                        reserved: None,
                     });
                 }
             }
@@ -368,13 +463,21 @@ impl SegmentAllocator {
         if let Some(Some(region)) = self.regions.get_mut(idx) {
             region.alloc = None;
         }
+        self.coalesce_free_at(idx);
+        Ok(())
+    }
+
+    /// Merge a free tile with free neighbors on both sides. Callers must
+    /// have already cleared the allocation/reservation marker at `idx`.
+    fn coalesce_free_at(&mut self, idx: usize) {
         // Coalesce with the next tile when it is free.
         if let (Some(current), Some(next)) = (self.region_at(idx), self.region_at(idx + 1)) {
-            if next.alloc.is_none() {
+            if is_free(current) && is_free(next) {
                 let merged = Region {
                     base: current.base,
                     size: current.size + next.size,
                     alloc: None,
+                    reserved: None,
                 };
                 if let Some(slot) = self.regions.get_mut(idx) {
                     *slot = Some(merged);
@@ -385,11 +488,12 @@ impl SegmentAllocator {
         // Coalesce with the previous tile when it is free.
         if idx > 0 {
             if let (Some(prev), Some(current)) = (self.region_at(idx - 1), self.region_at(idx)) {
-                if prev.alloc.is_none() {
+                if is_free(prev) && is_free(current) {
                     let merged = Region {
                         base: prev.base,
                         size: prev.size + current.size,
                         alloc: None,
+                        reserved: None,
                     };
                     if let Some(slot) = self.regions.get_mut(idx - 1) {
                         *slot = Some(merged);
@@ -398,7 +502,6 @@ impl SegmentAllocator {
                 }
             }
         }
-        Ok(())
     }
 
     /// Free an allocation previously returned by [`Self::alloc`].
@@ -418,12 +521,193 @@ impl SegmentAllocator {
         self.free_by_id(handle.id, true)
     }
 
+    /// Reserve `[base, base + size)` as a fixed, non-allocatable range
+    /// (e.g. a platform FB carveout). The range must be 4 KiB aligned,
+    /// lie inside this segment, and overlap neither a live allocation nor
+    /// another reservation. Every failure leaves the allocator unchanged.
+    /// Reservations consume `MAX_SEGMENT_REGIONS` tiles and are bounded by
+    /// `MAX_SEGMENT_RESERVATIONS`.
+    pub fn reserve(&mut self, base: u64, size: u64) -> Result<SegmentReservation, AllocError> {
+        if size == 0 {
+            return Err(AllocError::InvalidSize);
+        }
+        if !base.is_multiple_of(PAGE_SIZE_4K) || !size.is_multiple_of(PAGE_SIZE_4K) {
+            return Err(AllocError::InvalidAlignment);
+        }
+        let end = base.checked_add(size).ok_or(AllocError::Overflow)?;
+        let segment_end = self
+            .base
+            .checked_add(self.size)
+            .ok_or(AllocError::Overflow)?;
+        if base < self.base || end > segment_end {
+            return Err(AllocError::OutOfRange);
+        }
+        if self.reservation_count >= MAX_SEGMENT_RESERVATIONS {
+            return Err(AllocError::TableFull);
+        }
+        let slot = self
+            .reservations
+            .iter()
+            .position(|entry| entry.is_none())
+            .ok_or(AllocError::TableFull)?;
+        let id = self.next_reservation_id;
+        let next_id = id.checked_add(1).ok_or(AllocError::Overflow)?;
+
+        let mut first = None;
+        let mut last = None;
+        let mut covered = 0usize;
+        for idx in 0..self.count {
+            let Some(region) = self.region_at(idx) else {
+                continue;
+            };
+            let region_end = region.base + region.size;
+            if region.base < end && base < region_end {
+                if !is_free(region) {
+                    return Err(AllocError::Overlap);
+                }
+                if first.is_none() {
+                    first = Some(idx);
+                }
+                last = Some(idx);
+                covered += 1;
+            }
+        }
+        let (Some(first), Some(last)) = (first, last) else {
+            return Err(AllocError::OutOfRange);
+        };
+        let first_region = self.region_at(first).ok_or(AllocError::OutOfRange)?;
+        let last_region = self.region_at(last).ok_or(AllocError::OutOfRange)?;
+        let has_prefix = base > first_region.base;
+        let has_suffix = end < last_region.base + last_region.size;
+        let new_count = self.count - covered + 1 + (has_prefix as usize) + (has_suffix as usize);
+        if new_count > MAX_SEGMENT_REGIONS {
+            return Err(AllocError::TableFull);
+        }
+
+        // Every check above passed; mutate. The capacity check guarantees
+        // `insert_at` cannot fail.
+        for _ in 0..covered {
+            self.remove_at(first);
+        }
+        let mut at = first;
+        if has_prefix {
+            self.insert_at(
+                at,
+                Region {
+                    base: first_region.base,
+                    size: base - first_region.base,
+                    alloc: None,
+                    reserved: None,
+                },
+            )?;
+            at += 1;
+        }
+        self.insert_at(
+            at,
+            Region {
+                base,
+                size,
+                alloc: None,
+                reserved: Some(id),
+            },
+        )?;
+        at += 1;
+        if has_suffix {
+            self.insert_at(
+                at,
+                Region {
+                    base: end,
+                    size: last_region.base + last_region.size - end,
+                    alloc: None,
+                    reserved: None,
+                },
+            )?;
+        }
+        if let Some(entry) = self.reservations.get_mut(slot) {
+            *entry = Some(SegmentReservation { id, base, size });
+        }
+        self.reservation_count += 1;
+        self.next_reservation_id = next_id;
+        Ok(SegmentReservation { id, base, size })
+    }
+
+    /// Release a reservation created by [`Self::reserve`]. The id, base,
+    /// and size must match a live reservation; any mismatch (including a
+    /// double release) is `UnknownReservation` and leaves state unchanged.
+    pub fn release_reservation(
+        &mut self,
+        reservation: SegmentReservation,
+    ) -> Result<(), AllocError> {
+        let mut found = None;
+        for idx in 0..self.reservation_count {
+            if let Some(entry) = self.reservations.get(idx).copied().flatten() {
+                if entry.id == reservation.id {
+                    found = Some((idx, entry));
+                    break;
+                }
+            }
+        }
+        let Some((slot, entry)) = found else {
+            return Err(AllocError::UnknownReservation);
+        };
+        if entry.base != reservation.base || entry.size != reservation.size {
+            return Err(AllocError::UnknownReservation);
+        }
+        let mut tile_idx = None;
+        for idx in 0..self.count {
+            if let Some(region) = self.region_at(idx) {
+                if region.reserved == Some(entry.id) {
+                    tile_idx = Some(idx);
+                    break;
+                }
+            }
+        }
+        let Some(idx) = tile_idx else {
+            return Err(AllocError::UnknownReservation);
+        };
+        if let Some(Some(region)) = self.regions.get_mut(idx) {
+            region.reserved = None;
+        }
+        self.remove_reservation_at(slot);
+        self.coalesce_free_at(idx);
+        Ok(())
+    }
+
+    /// Number of live fixed reservations (0..=`MAX_SEGMENT_RESERVATIONS`).
+    pub const fn reservation_count(&self) -> usize {
+        self.reservation_count
+    }
+
+    /// Total bytes covered by live fixed reservations.
+    pub fn reserved_bytes(&self) -> u64 {
+        self.reservations
+            .iter()
+            .take(self.reservation_count)
+            .flatten()
+            .fold(0u64, |total, entry| total.saturating_add(entry.size))
+    }
+
+    fn remove_reservation_at(&mut self, idx: usize) {
+        let mut cursor = idx;
+        while cursor + 1 < self.reservation_count {
+            let next = self.reservations.get(cursor + 1).copied().flatten();
+            if let Some(slot) = self.reservations.get_mut(cursor) {
+                *slot = next;
+            }
+            cursor += 1;
+        }
+        if let Some(slot) = self.reservations.get_mut(cursor) {
+            *slot = None;
+        }
+        self.reservation_count -= 1;
+    }
+
     pub fn free_bytes(&self) -> u64 {
         self.regions
             .iter()
             .take(self.count)
             .flatten()
-            .filter(|region| region.alloc.is_none())
+            .filter(|region| is_free(**region))
             .fold(0u64, |total, region| total.saturating_add(region.size))
     }
 
@@ -432,7 +716,7 @@ impl SegmentAllocator {
             .iter()
             .take(self.count)
             .flatten()
-            .filter(|region| region.alloc.is_none())
+            .filter(|region| is_free(**region))
             .map(|region| region.size)
             .fold(0u64, u64::max)
     }
@@ -461,7 +745,8 @@ impl SegmentAllocator {
                 base: region.base,
                 size: region.size,
                 allocated: region.alloc.is_some(),
-                id: region.alloc.map(|meta| meta.id),
+                reserved: region.reserved.is_some(),
+                id: region.alloc.map(|meta| meta.id).or(region.reserved),
                 pinned: region.alloc.is_some_and(|meta| meta.pinned),
                 evictable: region.alloc.is_some_and(|meta| meta.evictable),
             };
@@ -603,6 +888,63 @@ impl PhysicalMemory {
     ) -> Result<AllocationHandle, AllocError> {
         match self.segment_mut(kind) {
             Some(segment) => segment.alloc(size, align, pinned, evictable),
+            None => Err(AllocError::UnsupportedSegment),
+        }
+    }
+
+    /// Reserve a fixed physical range in whichever segment fully contains
+    /// it (visible, invisible, then GART). A range crossing a segment
+    /// boundary is `OutOfRange`; the caller splits it. `reason` is the
+    /// audit tag carried back in the handle; it is never used to derive a
+    /// base or size.
+    pub fn reserve(
+        &mut self,
+        reason: ReserveKind,
+        base: u64,
+        size: u64,
+    ) -> Result<ReservationHandle, AllocError> {
+        if size == 0 {
+            return Err(AllocError::InvalidSize);
+        }
+        let end = base.checked_add(size).ok_or(AllocError::Overflow)?;
+        for kind in PhysicalSegmentKind::ALL {
+            let contained = self.segment(kind).is_some_and(|segment| {
+                base >= segment.base() && end <= segment.base().saturating_add(segment.size())
+            });
+            if contained {
+                let reservation = self
+                    .segment_mut(kind)
+                    .ok_or(AllocError::UnsupportedSegment)?
+                    .reserve(base, size)?;
+                return Ok(ReservationHandle {
+                    id: reservation.id,
+                    kind,
+                    reason,
+                    base: reservation.base,
+                    size: reservation.size,
+                });
+            }
+        }
+        Err(AllocError::OutOfRange)
+    }
+
+    /// Release a fixed reservation created by [`Self::reserve`].
+    pub fn release_reservation(&mut self, handle: ReservationHandle) -> Result<(), AllocError> {
+        let segment = self
+            .segment_mut(handle.kind)
+            .ok_or(AllocError::UnsupportedSegment)?;
+        segment.release_reservation(SegmentReservation {
+            id: handle.id,
+            base: handle.base,
+            size: handle.size,
+        })
+    }
+
+    /// Free an allocation previously returned by [`Self::alloc`]. Thin
+    /// segment wrapper for the error/undo path.
+    pub fn free(&mut self, handle: AllocationHandle) -> Result<(), AllocError> {
+        match self.segment_mut(handle.kind) {
+            Some(segment) => segment.free(handle),
             None => Err(AllocError::UnsupportedSegment),
         }
     }
