@@ -169,15 +169,10 @@ impl GspRuntimeSession {
             // SAFETY: byte length is a multiple of 8 and the
             // allocation outlives this call.
             let arena: &mut [u64] = unsafe {
-                core::slice::from_raw_parts_mut(
-                    bytes.as_mut_ptr().cast::<u64>(),
-                    bytes.len() / 8,
-                )
+                core::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<u64>(), bytes.len() / 8)
             };
             match nv_win_core::gpu::display::scanout_register_model::clear_gmmu_map(
-                arena,
-                arena_pa,
-                plan,
+                arena, arena_pa, plan,
             ) {
                 Ok(cleared) => cleared == plan.pages,
                 Err(_) => false,
