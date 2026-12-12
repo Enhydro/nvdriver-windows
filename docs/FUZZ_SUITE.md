@@ -67,6 +67,30 @@ the Release→Relaxed publish-ordering mutant (H9) survived every
 single-threaded suite on x86-64; see the file header for the honest
 weak-memory limitation.
 
+### Mutation-round survivors without a host oracle (a86dfd8)
+
+**[A]** Two kernel-seat mutants from the `a86dfd8` mutation round
+compile clean and have **no host oracle** — review-only, no host
+oracle. Recorded here for the G5-7 re-audit and the VM-run
+observation list, the first places either can be observed:
+
+- **K3 — QueueDpc-before-TRUE dropped** (`isr_claim_and_notify`):
+  deleting the `queue_dpc_at_dirql` call still compiles, but admitted
+  retraces strand in the handoff ring because no DPC ever replays
+  them. VM observation: `DpcRuns` increments once per claimed
+  interrupt and retired-flip counters advance after claims.
+- **K4 — A6 proof-chain re-arm dropped** (`restart_after_tdr`):
+  deleting `arm_head` still compiles, but reopens the flip chain
+  behind a disarmed proof chain where no retrace can be proven
+  again. VM observation: after ResetFromTimeout +
+  RestartFromTimeout, retraces are admitted again (`HwVblank`
+  accepted increments) and flips retire via the proven path.
+
+Cross-reference: the core ordering survivor H9 (produce publish
+`Release`→`Relaxed`) is likewise unobservable on x86-64 offline —
+Release retention by inspection, litmus tooling unavailable
+offline; see the `fuzz_vblank_chain.rs` header. **[A]**
+
 `src/common/abi/tests/escape_diff.rs` (P-Muse-16) — differential
 tests for the pure decoders extracted from the kernel admin/hw_exec
 paths into `nv_win_abi::{escape_params, rpc_reply, user_range}`
