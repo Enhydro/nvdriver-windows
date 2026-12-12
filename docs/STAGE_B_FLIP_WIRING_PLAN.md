@@ -257,7 +257,10 @@ ProgramFlip are all seated.
 Follow-up proposal (with the C4 seat): a true host state test for
 the readiness lifecycle is blocked today (kernel cdylib vs std
 harness, E0152 duplicate lang item); the landed evidence is the
-lifecycle source pin + mutation proof. When the C4 seat gives
+lifecycle source pin + mutation proof. That evidence is
+`[A]` + pins, explicitly NOT a behavioral `[V]` — the reset's
+execution is proven only when the core test seam exists, and no
+live-run image is claimed before then. When the C4 seat gives
 `note_program_flip_ready` its first caller, consider moving the
 readiness flags into a small core-owned struct so the
 set/clear/reset lifecycle gets a real core state test.

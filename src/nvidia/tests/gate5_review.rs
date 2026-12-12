@@ -800,6 +800,12 @@ fn stageb_c1_arm_seat_pinned() {
             && cond.contains("|| parsed.affected_vid_pn_source_id == u32::MAX"),
         "arm predicate's only disjunction must be the ID_ALL term (no || bypass)"
     );
+    let normalized: String = cond.split_whitespace().collect::<Vec<_>>().join(" ");
+    let expected = "if ctx .present_gate .consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout) == nv_win_core::hw_gate::GateDecision::Allow && (parsed.affected_vid_pn_source_id == 0 || parsed.affected_vid_pn_source_id == u32::MAX)";
+    assert_eq!(
+        normalized, expected,
+        "arm condition must be exactly the Allow + affected chain"
+    );
     for needle in [
         "GateDecision::Allow",
         "affected_vid_pn_source_id == 0",
@@ -893,6 +899,15 @@ fn stageb_c2_submit_seat_pinned() {
         !cond.contains("||") && !cond.contains("!crate::vblank_chain::"),
         "submit predicate must be a pure && chain (no || bypass, no negated conjunct)"
     );
+    // Positive form (recheck #3): the WHOLE normalized condition must
+    // equal the expected conjunct chain — equality-negation, dropped
+    // conjuncts, or operator swaps all change the normalized text.
+    let normalized: String = cond.split_whitespace().collect::<Vec<_>>().join(" ");
+    let expected = "if ctx .present_gate .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain) == nv_win_core::hw_gate::GateDecision::Allow && crate::vblank_chain::head_armed(&ctx.vblank_chain, 0) && crate::vblank_chain::head_running(&ctx.vblank_chain, 0) && crate::vblank_chain::completion_ready(&ctx.vblank_chain) && crate::vblank_chain::registration_ready(&ctx.vblank_chain) && crate::vblank_chain::program_flip_ready(&ctx.vblank_chain)";
+    assert_eq!(
+        normalized, expected,
+        "submit condition must be exactly the 6-conjunct && chain"
+    );
     for needle in [
         "GateDecision::Allow",
         "head_armed(",
@@ -971,8 +986,8 @@ fn stageb_readiness_lifecycle_pinned() {
         let r = &VBLANK_RS[s..];
         let e = r.find("\n}\n").expect("lifecycle seat close missing");
         assert!(
-            r[..e].contains("clear_readiness(state)"),
-            "{seat} must clear executor readiness (F-b invariant)"
+            r[..e].contains("\n    clear_readiness(state);\n"),
+            "{seat} must clear executor readiness as a top-level statement (F-b invariant; dead-branch wraps fail)"
         );
     }
     assert!(
