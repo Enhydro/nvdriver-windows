@@ -159,9 +159,6 @@ enum Msg620 {
 pub struct S2SlotState {
     pub handle: nv_win_core::gpu::vram_vaspace_model::AllocationHandle,
     pub alloc: nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc,
-    /// Caller reserve set applied for this slot (P1; released
-    /// by the step-1 undo ladder via release_reserve_set).
-    pub caller_set: nv_win_core::gpu::vram_vaspace_model::ReserveSet,
 }
 
 /// NonPagedPool-allocated coherent DMA state for an active live `GB202` GSP-RM session.
@@ -203,6 +200,14 @@ pub struct GspRuntimeSession {
     pub arch_family: ArchFamily,
     /// S2 step-1 allocated scanout slots (handle + bound alloc).
     pub s2_slots: [Option<S2SlotState>; 4],
+    /// Session-global caller reserve set (F-A10): applied once at
+    /// planner creation from the first complete request; later
+    /// requests must match exactly. Released only by planner
+    /// drop in release_dma, never by per-slot undo.
+    pub s2_caller_set: nv_win_core::gpu::vram_vaspace_model::ReserveSet,
+    pub s2_caller_specs: [(nv_win_core::gpu::vram_vaspace_model::ReserveKind, u64, u64); 4],
+    pub s2_caller_count: usize,
+    pub s2_caller_live: bool,
     pub internal_subdevice: u32,
     pub shm_dma: Option<DmaAllocation>,
     pub rmargs_dma: Option<DmaAllocation>,
@@ -852,6 +857,14 @@ impl GspRuntimeSession {
         for slot in &mut self.s2_slots {
             *slot = None;
         }
+        self.s2_caller_set = nv_win_core::gpu::vram_vaspace_model::ReserveSet::empty();
+        self.s2_caller_specs = [(
+            nv_win_core::gpu::vram_vaspace_model::ReserveKind::Other,
+            0,
+            0,
+        ); 4];
+        self.s2_caller_count = 0;
+        self.s2_caller_live = false;
         self.cmdq_write_ptr = 0;
         self.msgq_read_ptr = 0;
         self.release_ucodes_dma();

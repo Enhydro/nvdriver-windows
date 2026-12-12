@@ -429,7 +429,7 @@ fn now_ns(state: &VblankChainState) -> u64 {
 /// consume the published snapshot lock-free and never call this.
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
-fn publish(state: &mut VblankChainState) {
+pub(crate) fn publish(state: &mut VblankChainState) {
     // A2: the proof address comes from the flip-chain head (single source),
     // and the owned chain's gate is set to the same value, so the snapshot and
     // the authoritative replay can never disagree about which token is proven.
@@ -1176,13 +1176,23 @@ pub fn program_and_ack_head(
         let verdict = call_program_seat(gate, state, cur.0, cur.1, cur.2, cur.3, cur.4, cur.5);
         if verdict == crate::flip_program::SEAT_OK {
             sample_notifier_snapshot(state);
-            return match state.flip_chain.as_mut() {
-                Some(fc) => match fc.note_program_accepted(cur.0) {
-                    Ok(()) => 0,
-                    Err(_) => 1,
-                },
-                None => 1,
+            // Defensive ack failure (plan s11.2): treat as a
+            // refusal (counted) — never leave the token stuck
+            // PendingAck (F-A5).
+            let acked = match state.flip_chain.as_mut() {
+                Some(fc) => fc.note_program_accepted(cur.0).is_ok(),
+                None => false,
             };
+            if acked {
+                return 0;
+            }
+            state.flip_refused.fetch_add(1, Ordering::Relaxed);
+            let (code, next) = consume_refusal_batch(state, out, cur.0);
+            match next {
+                Some(n) => cur = n,
+                None => return code,
+            }
+            continue;
         }
         let (code, next) = consume_refusal_batch(state, out, cur.0);
         match next {
@@ -1584,6 +1594,11 @@ pub(crate) fn note_notifier_binding(state: &mut VblankChainState, record_pa: u64
     } else {
         let epoch = state.chain.note_notifier_bound();
         state.notifier_record_pa = record_pa;
+        // F-A3: the mapped VA belongs to the PREVIOUS binding —
+        // clear it so the sampler can never publish stale words
+        // as valid for the new binding. The executor re-publishes
+        // via note_notifier_mapped after its PASSIVE map.
+        state.notifier_mapped_va = 0;
         state.readiness.note_bound(NotifierClass::C67dCore, epoch);
     }
     publish(state);
@@ -1609,26 +1624,23 @@ pub fn notifier_bound(state: &VblankChainState) -> bool {
     state.notifier_record_pa != 0
 }
 
-/// S1b sampler seat (read-only): if the executor has published a
-/// notifier record PA, map the 16 B record, read four volatile
-/// dwords, and publish the snapshot with validity = words decode
-/// sanely. Unbound (`pa == 0`) is an early-return no-op; a failed
-/// map publishes an invalid snapshot (fail-closed, never stale).
-/// Programs nothing and writes nothing through the mapping.
+/// S1b sampler seat (read-only): reads the 16 B notifier record
+/// through the executor-prefmapped VA only (F-A2, plan s11.4 —
+/// no on-demand mapping in lock-held DISPATCH slices; the S2
+/// executor maps at PASSIVE bind time and publishes via
+/// `note_notifier_mapped`). Unmapped is fail-closed: no sample
+/// is published (never stale-valid). Programs nothing and
+/// writes nothing through the mapping.
 ///
-/// IRQL: DISPATCH_LEVEL under `state_lock` (C1 arm seat caller;
-/// `MmMapIoSpaceEx`/`MmUnmapIoSpace` are documented legal at
-/// <= DISPATCH_LEVEL). Bounded work justifies the spinlock hold:
-/// one 16 B map, four reads, one unmap, no waits, no allocation
-/// beyond the mapping. With a pre-mapped VA published, reads are
-/// plain volatile at any caller IRQL (no map call). The future S2 executor stays PASSIVE and
-/// is NOT called under the lock (plan s10.1).
+/// IRQL: DISPATCH_LEVEL under `state_lock` (C1 arm seat and
+/// ack-sample callers). Bounded work: four volatile reads when
+/// mapped, no mapping, no waits.
 ///
 /// # Safety
-/// `notifier_record_pa` is only ever written by
-/// `note_notifier_binding` from the executor-resolved BAR1 PA of
-/// the bound ctxdma record (C3 steps 2–3 complete); the 16 B
-/// mapping length matches `NV_DISP_NOTIFIER_SIZEOF`.
+/// `notifier_mapped_va` is published only by
+/// `note_notifier_mapped` after the executor's PASSIVE bind-time
+/// map and cleared on every (re)bind/unbind, so the VA is valid
+/// for the current binding epoch under the caller's lock.
 #[inline(never)]
 pub fn sample_notifier_snapshot(state: &mut VblankChainState) {
     if state.notifier_mapped_va != 0 {
@@ -1650,31 +1662,9 @@ pub fn sample_notifier_snapshot(state: &mut VblankChainState) {
         note_notifier_snapshot(state, NotifierClass::C67dCore, words, valid);
         return;
     }
-    let pa = state.notifier_record_pa;
-    if pa == 0 {
-        return;
-    }
-    // SAFETY: pa is the executor-resolved BAR1 PA of the 16 B notifier record (see Safety above); mapping length 16 matches the record size.
-    let base = unsafe {
-        crate::nt::MmMapIoSpaceEx(pa, 16, crate::nt::PAGE_READONLY | crate::nt::PAGE_NOCACHE)
-    };
-    if base.is_null() {
-        note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);
-        return;
-    }
-    // SAFETY: base maps 16 B (null-checked above); volatile u32 reads at element offsets 0..4 stay in bounds. Reads only.
-    let words = unsafe {
-        [
-            core::ptr::read_volatile(base.cast::<u32>()),
-            core::ptr::read_volatile(base.cast::<u32>().add(1)),
-            core::ptr::read_volatile(base.cast::<u32>().add(2)),
-            core::ptr::read_volatile(base.cast::<u32>().add(3)),
-        ]
-    };
-    // SAFETY: base was created by the matching MmMapIoSpaceEx above and is unmapped exactly once here.
-    unsafe { crate::nt::MmUnmapIoSpace(base, 16) };
-    let valid = decode_notifier(NotifierClass::C67dCore, &words).is_ok();
-    note_notifier_snapshot(state, NotifierClass::C67dCore, words, valid);
+    // No on-demand mapping (F-A2, plan s11.4): the sampler reads
+    // only the executor-prefmapped VA from the branch above.
+    // Unmapped is fail-closed: publish nothing, never stale-valid.
 }
 
 /// Record whether the armed panel uses replay (ISR predicate bit).

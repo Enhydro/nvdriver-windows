@@ -3268,33 +3268,35 @@ impl GspRuntimeSession {
         {
             return 2;
         }
-        if !self.ampere_s2_ensure_planner() {
+        // P1 completeness gate BEFORE planner creation (F-A11):
+        // the caller attests its reserve list covers {WPR, GFW,
+        // display carve} (or a kind is absent on this arch).
+        if !request.caller_reserves_complete || request.caller_reserve_count > 4 {
+            crate::vblank_chain::note_s2_refusal(state);
+            return 2;
+        }
+        // F-A10 session-global caller set: once live, every
+        // request must match it exactly (count + specs).
+        if self.s2_caller_live
+            && (request.caller_reserve_count != self.s2_caller_count
+                || request.caller_reserves[..request.caller_reserve_count]
+                    != self.s2_caller_specs[..self.s2_caller_count])
+        {
+            crate::vblank_chain::note_s2_refusal(state);
+            return 2;
+        }
+        if !self.ampere_s2_ensure_planner(request) {
             return 2;
         }
         let Some(arch) = self.ampere_s2_scanout_arch() else {
             return 2;
         };
-        // P1 completeness gate: the caller attests its reserve
-        // list covers {WPR, GFW, display carve} (or a kind is
-        // absent on this arch). Incomplete refuses before any
-        // caller reserve is applied or allocation is made.
-        if !request.caller_reserves_complete || request.caller_reserve_count > 4 {
-            crate::vblank_chain::note_s2_refusal(state);
-            return 2;
-        }
         // Placement (fail-closed default): VramInvisible first —
         // the display engine fetches scanout via the EVO path and
         // no CPU write to the surface is assumed (present writes
         // go CE-DMA/GSP, never BAR1 CPU writes).
         let Some(planner) = self.s2_planner.as_mut() else {
             return 2;
-        };
-        let caller_set = match nv_win_core::gpu::vram_vaspace_model::apply_reserve_set(
-            planner,
-            &request.caller_reserves[..request.caller_reserve_count],
-        ) {
-            Ok(set) => set,
-            Err(_) => return 2,
         };
         let kind = if planner
             .segment_size(nv_win_core::gpu::vram_vaspace_model::PhysicalSegmentKind::VramInvisible)
@@ -3311,21 +3313,15 @@ impl GspRuntimeSession {
             true,
             false,
         ) else {
-            let _ = nv_win_core::gpu::vram_vaspace_model::release_reserve_set(planner, &caller_set);
             return 2;
         };
         let Ok(alloc) =
             nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc::bind(arch, &handle, geometry)
         else {
             let _ = planner.free(handle);
-            let _ = nv_win_core::gpu::vram_vaspace_model::release_reserve_set(planner, &caller_set);
             return 2;
         };
-        self.s2_slots[request.slot] = Some(S2SlotState {
-            handle,
-            alloc,
-            caller_set,
-        });
+        self.s2_slots[request.slot] = Some(S2SlotState { handle, alloc });
         0
     }
 
@@ -3362,7 +3358,7 @@ impl GspRuntimeSession {
     /// and not parsed by this session yet: they stay
     /// caller-supplied (documented seam), never guessed. Any
     /// failure leaves `s2_planner` None (refuse, retryable).
-    fn ampere_s2_ensure_planner(&mut self) -> bool {
+    fn ampere_s2_ensure_planner(&mut self, request: &S2RegisterRequest) -> bool {
         use nv_win_core::gpu::vram_vaspace_model::{PhysicalMemory, ReserveKind};
         if self.s2_planner.is_some() {
             return true;
@@ -3395,6 +3391,19 @@ impl GspRuntimeSession {
         if nv_win_core::gpu::vram_vaspace_model::apply_reserve_set(&mut planner, &cited).is_err() {
             return false;
         }
+        // F-A10: caller set is session-global, applied once here
+        // (planner lifetime); core rollback leaves no partial state.
+        let caller_set = match nv_win_core::gpu::vram_vaspace_model::apply_reserve_set(
+            &mut planner,
+            &request.caller_reserves[..request.caller_reserve_count],
+        ) {
+            Ok(set) => set,
+            Err(_) => return false,
+        };
+        self.s2_caller_set = caller_set;
+        self.s2_caller_specs = request.caller_reserves;
+        self.s2_caller_count = request.caller_reserve_count;
+        self.s2_caller_live = true;
         self.s2_planner = Some(planner);
         true
     }
@@ -3409,15 +3418,11 @@ impl GspRuntimeSession {
         if slot < self.s2_slots.len() {
             if let Some(taken) = self.s2_slots[slot].take() {
                 // Truthful counter (P3): count the unwind only
-                // when every caller-reservation release and the
-                // slot free actually succeeded.
+                // when the slot free actually succeeded. Session
+                // caller reserves persist (F-A10) — only the
+                // slot tile frees here.
                 let mut ok = true;
                 if let Some(planner) = self.s2_planner.as_mut() {
-                    ok &= nv_win_core::gpu::vram_vaspace_model::release_reserve_set(
-                        planner,
-                        &taken.caller_set,
-                    )
-                    .is_ok();
                     ok &= planner.free(taken.handle).is_ok();
                 } else {
                     ok = false;

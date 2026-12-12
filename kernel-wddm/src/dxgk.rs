@@ -3022,6 +3022,10 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
                                 4 => ret = NtStatus::INSUFFICIENT_RESOURCES,
                                 _ => ret = NtStatus::INVALID_PARAMETER,
                             }
+                            // F-A6: refusal paths do not publish; refresh
+                            // the proof snapshot so it never names a
+                            // retired/cancelled head.
+                            crate::vblank_chain::publish(&mut ctx.vblank_chain);
                         }
                         0 => {
                             if !crate::vblank_chain::program_flip_ready(&ctx.vblank_chain) {
