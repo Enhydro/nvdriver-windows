@@ -12,7 +12,7 @@ The gate-1 **control** set is still read-only per `tools/audit_gate1_rm_controls
 | K1 | `DxgkDdiRemoveDevice` never drains `vblank_chain` before the poller join/free; Stop and Surprise do | HIGH: pending flips/EN state survive remove-without-stop | `dxgk.rs:2366-2387`; `[V]` test |
 | K2 | `DxgkDdiRestartFromTimeout` installs a fresh `VblankChainState` when `restart_after_tdr` refuses; checklist says restart_after_tdr only | HIGH: token/fence reset, can reopen a terminal chain | `dxgk.rs:6891-6895`; `[V]` test |
 | K3 | Stop/TDR/Surprise clear the gate-6 permit before the drain seat consults it, so `stop_vblank(..., hw_permit)` can never clear the PDISP EN bit on those paths | HIGH (latent): an EN bit set under a gate-6 allow is never cleared by teardown | `present_gate.rs:290-350`; `dxgk.rs:2243-2253`, `:6833-6841`, `:7418-7423` |
-| K4 | Gate-1 Probe is no longer in `experimental`, so it reaches `ampere_evo_gates`/`EvoRoot` without `G5MutationPermit`; the isolation audit's `mutation_permit_dominated` is text-order-only and passes for both Probe placements `[A]` | MED: audit-proof gap; functional gate-1 control audit still PASS | `ampere.rs:2612-2625`, `:2695`, `:2413-2430`; `audit_gate_isolation.py:330-350` |
+| K4 | Gate-1 Probe is no longer in `experimental`, so it reaches `ampere_evo_gates`/`EvoRoot` without `G5MutationPermit`; the isolation audit's `mutation_permit_dominated` was text-order-only and passed for both Probe placements `[A]` | **FIXED tool-side in G5-7b**: structural `gate1_proof`; five allocations explicit/justified; new control/allocation fixtures fail; baseline empty | `audit_gate_isolation.py`; `tests/parity/test_audit_gate_isolation.py` |
 | K5 | AND-delegation is strictly deny-more (safe) but not the single predicate: `evaluate_gate5` inputs are hard-coded false, so it will still deny after gate-6 persistence lands | MED (latent): duplicated policy, future deadlock | `ampere.rs:104-135` |
 | K6 | The new flush-on-probe-complete is synchronous PASSIVE file I/O (`ZwCreateFile`/`ZwWriteFile`) with no timeout; it can extend StartDevice, and the blocking audit does not see through the helper `[A]` | MED: claim "cannot block StartDevice" is not proven | `ampere.rs:2815`; `klog.rs:188-230` |
 | K7 | Gate 0 is not literally inert: it still runs the pre-existing display client/device/subdevice/display-common allocation + read-only discovery; it does not call `ampere_evo_gates` | LOW: wording ambiguity; no new mutation | `ampere.rs:2594-2700` |
@@ -53,7 +53,7 @@ The gate-1 **control** set is still read-only per `tools/audit_gate1_rm_controls
 
 **Fix `[A]`:** treat EN clear as a de-initialization, not a gate-6 mutation: clear it unconditionally on Stop/TDR (never on Surprise, where MMIO is forbidden), or sample the permit **before** `note_stop`/`note_tdr`/`note_surprise`. Add a klog field for "EN clear attempted/succeeded."
 
-## K4 — Probe is not permit-dominated; the isolation audit cannot see it (MED)
+## K4 — Probe is not permit-dominated; the isolation audit cannot see it (MED, fixed tool-side)
 
 **Code `[A]`:** `bac8b20` removes `EvoGateAction::Probe` from the `experimental` set (`ampere.rs:2612-2625`). The `if experimental && !mutation_allowed` return no longer covers Probe; the gate-1 path proceeds to the display client/device/subdevice/display-common allocations and `ampere_evo_gates` (`:2695`), which allocates the `0xc670` display root (`:2413-2430`, `:1668-1700`). The strict gate-1 audit still PASSes because its `MUTATING_IDS` list contains instance memory, channel pushbuffer, DFP/DP/EVO controls — not RM object allocations; `ampere_evo_root` is explicitly an audited gate-1 function.
 
@@ -62,6 +62,14 @@ The gate-1 **control** set is still read-only per `tools/audit_gate1_rm_controls
 **Impact `[A]`:** if root/display-object allocation is allowed at gate 1 (the gate-1 audit's policy), there is no functional mutation; if the intent is "no RM allocation before the permit," it is a high gate-1 isolation regression. The audit must state which it is. The first real run's gate-1 readbacks therefore rely on the gate-1 control audit, not the isolation dominance check.
 
 **Fix `[A]`:** either (a) keep Probe in `experimental` and accept that gate-1 readbacks do not run (contradicts `bac8b20`), or (b) split `ampere_evo_gates` into a read-only gate-1 prefix and a permit-gated gate-2 body, and make the isolation audit assert the prefix cannot reach a mutating call. Do not leave the textual check as the proof.
+
+**G5-7b resolution `[V]`:** `tools/audit_gate_isolation.py` now carries a structural `gate1_proof`:
+- It imports the gate-1 control audit's `GATE1_FUNCTIONS` and `MUTATING_IDS`, checks every 0x... literal in those functions, and rejects any control in the mutating set.
+- It parses every `ampere_rm_alloc_r570` call in the gate-1 function set and requires an exact `(function, class)` entry in `GATE1_ALLOWED_ALLOCS`, with a justification. The five entries are the four display-discovery setup objects and the `0xc670` display root; the root is the only display-class allocation.
+- It checks the instance-memory guard and the `gate<2`/`gate<3` dominance.
+- It walks the probe's same-file reachable set and requires every named function to be in `GATE1_FUNCTIONS` or an explicit `GATE1_REACHABLE_ALLOW` entry with a reason; a new helper is a failure until reviewed.
+- Fixtures: Probe in/out of `experimental` both PASS (the path is read-only either way); re-adding `ampere_gate5_dispatch` FAILS; a new mutating control in `ampere_log_output` FAILS; a new allocation in `ampere_evo_root` FAILS. The baseline stays `{"gaps": []}`.
+- The KMD code is unchanged; the root/setup allocations are now explicitly allowlisted instead of being invisible to the proof.
 
 ## K5 — AND-delegation is safe but not the single predicate (MED, latent)
 
@@ -100,7 +108,7 @@ The gate-1 **control** set is still read-only per `tools/audit_gate1_rm_controls
 - The audit still requires the separate selector file, `Gate5Selector` RmOnly/FullModeset, `evaluate_gate5(&Gate5Inputs`, `completed_stage: 0`, `requested_stage`, `G5Disposition::Denied`, and `ampere_gate5_dispatch` absent. Re-adding the old dispatch name in a temporary worktree produced `[NEW] g5_selector_alias_or_enabled` and exit 1; the current tip PASSes with `gate4a_present=False candidates=0 violations=0 new=0`.
 - The 4a-selector unreachability is still proven by the selector mapping/model checks; no executor path was added. `[A]`
 
-**Caveat:** the `mutation_permit_dominated` check is the K4 gap; it is not caused by `ac60d10`, but `bac8b20` makes it semantically stale.
+**Caveat:** the legacy `mutation_permit_dominated` text-order check remains, but it is no longer the only proof; the structural `gate1_proof` closes the K4 gap. `ac60d10` itself is not the cause.
 
 ## Drain-seat order vs the hardening checklist
 
@@ -123,6 +131,7 @@ cargo test -p nv-win-core --test kmd_adoption_audit
 python3 tools/audit_gate1_rm_controls.py --strict   # PASS (9 functions)
 python3 tools/audit_gate_isolation.py --strict       # PASS, baseline empty
 python3 tools/audit_blocking_calls.py --strict       # PASS, new=0 (does not see the flush helper)
+python3 -m unittest discover -s tests/parity -p 'test_audit_gate_isolation.py'  # 14 tests, gate-1 fixtures
 ```
 
 ## What this audit does NOT claim

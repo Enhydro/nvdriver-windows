@@ -18,6 +18,8 @@ Dominance: alloc-by-gate<2 = true, kick-by-gate<3 = true.
 Safety: hw_gate-before-mutation = true, legacy gate 9 closed = true, separate deny-only G5 selector = true.
 Gate-5 surface present: true; selector reads confined to exact-token parsers (see below); deny-dispatch forbidden reachable: none.
 
+Gate-1 structural proof: present=true, read-only functions=9, allowlisted allocations=5.
+
 Totals: 0 violations (0 baselined, 0 new, 0 stale baseline entries).
 
 ## Violations
@@ -27,6 +29,14 @@ Totals: 0 violations (0 baselined, 0 new, 0 stale baseline entries).
 ## Gate-4a candidates
 
 - none present in the current tree (check arms itself when 4a lands)
+
+## Gate-1 structural proof
+
+- allocation `ampere_display_probe` class `0x0`: allowlisted — RM client object for the read-only discovery path
+- allocation `ampere_display_probe` class `0x80`: allowlisted — RM device object for the read-only discovery path
+- allocation `ampere_display_probe` class `0x2080`: allowlisted — RM subdevice object for the read-only discovery path
+- allocation `ampere_display_probe` class `0x73`: allowlisted — NV04_DISPLAY_COMMON object for the read-only queries
+- allocation `ampere_evo_root` class `0xc670`: allowlisted — GA102_DISPLAY root for the NV5070 caps readback; the only display-class allocation
 
 ## Gate-5 selector reads
 

@@ -61,6 +61,7 @@ from typing import Dict, List, Optional, Set, Tuple
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import audit_gate1_rm_controls as gate1_audit  # noqa: E402
 import audit_model_wiring  # noqa: E402
 
 KMD_SRC = Path("kernel-wddm/src")
@@ -80,6 +81,49 @@ GATE_CMP_RE = re.compile(
 ALLOC_CALL_RE = re.compile(r"\b(self\.)?(ampere_evo_\w*alloc\w*)\s*\(")
 KICK_CALL_RE = re.compile(r"\b(self\.)?(ampere_evo_kick)\s*\(")
 MAX_TEXT_CHARS = 140
+
+# Explicit gate-1 allocation allowlist. Every entry needs a justification;
+# a new allocation (or a new class) reachable below gate 2 fails the proof.
+GATE1_ALLOWED_ALLOCS = {
+    ("ampere_display_probe", 0x0000): "RM client object for the read-only discovery path",
+    ("ampere_display_probe", 0x0080): "RM device object for the read-only discovery path",
+    ("ampere_display_probe", 0x2080): "RM subdevice object for the read-only discovery path",
+    ("ampere_display_probe", 0x0073): "NV04_DISPLAY_COMMON object for the read-only queries",
+    ("ampere_evo_root", 0xC670): "GA102_DISPLAY root for the NV5070 caps readback; the only display-class allocation",
+}
+
+# Functions reachable from ampere_display_probe that are not in the gate-1
+# control audit's read-only function list. Each is justified below; adding a
+# new reachable function without updating this set fails the proof.
+GATE1_REACHABLE_ALLOW = {
+    "ampere_rm_alloc_r570": "RM allocation relay; every call site/class is checked against GATE1_ALLOWED_ALLOCS",
+    "ampere_rm_ctrl_r570": "RM control relay; every 0x... control ID is checked against the gate-1 READ-ONLY set",
+    "ampere_rm_ctrl_r570_raw": "RM control relay (raw reply); control IDs are checked at the gate-1 call sites",
+    "ampere_rpc_r570": "transport relay; issues no control of its own",
+    "ampere_push_r570": "transport relay; stages only caller-built bytes",
+    "ampere_display_instance_memory_setup": "mutating setup; guarded by the gate-1 instance-memory check below",
+    "ampere_evo_register_pb": "mutating channel setup; reached only through ampere_evo_core_alloc behind the gate<2/permit guard",
+    "ampere_evo_core_alloc": "gate<2 dominance checked in ampere_evo_gates",
+    "ampere_evo_window_alloc": "gate<2 dominance checked in ampere_evo_gates",
+    "ampere_evo_kick": "gate<3 dominance checked in ampere_evo_gates",
+    "evo_kick_begin": "kick interlock bookkeeping; no hardware write",
+    "evo_kick_end": "kick lock bookkeeping; no hardware write",
+    "evo_mutation_permit": "permit consult; deny-by-default",
+    "hw_gate_decision": "permit consult; deny-by-default",
+    "gate5_deny_dispatch": "G5 deny-only dispatch; no executor",
+    "gate5_selector": "exact-token selector parser",
+    "evo_gate": "legacy selector parser",
+    "consult": "G5 permit consult; deny-by-default",
+    "fail": "error-return helper; no hardware write",
+    "alloc": "local buffer helper; no RM class allocation",
+    "read32": "BAR0 read helper",
+    "write32": "BAR0 write helper; reached only through the guarded paths above",
+    "scratch_u32": "scratch read helper",
+}
+
+ALLOC_CLASS_RE = re.compile(
+    r"ampere_rm_alloc_r570\s*\(\s*bar0\s*,\s*\[([^\]]*)\]"
+)
 
 
 def _body_span(cleaned: str, sig_end: int) -> Tuple[int, int]:
@@ -266,6 +310,127 @@ def load_baseline(path: Path) -> Set[str]:
     data = json.loads(path.read_text(encoding="utf-8"))
     entries = data.get("gaps", []) if isinstance(data, dict) else []
     return {gap_key(e) for e in entries if isinstance(e, dict)}
+
+
+def _normalize_hex(text: str) -> Optional[int]:
+    try:
+        return int(text.replace("_", ""), 16)
+    except ValueError:
+        return None
+
+
+def _gate1_probe_proof(gate: GateFile) -> Dict[str, object]:
+    """Structural gate-1 read-only proof.
+
+    The gate-1 control audit owns the READ-ONLY control-ID list and the
+    function allowlist. This proof closes the text-order gap: every function
+    reachable from ``ampere_display_probe`` below gate 2 must either be in
+    that allowlist or in ``GATE1_REACHABLE_ALLOW`` (with justification), every
+    RM control literal must be outside ``MUTATING_IDS``, every allocation must
+    match ``GATE1_ALLOWED_ALLOCS``, and the instance-memory/alloc/kick guards
+    must dominate. Synthetic fixtures without ``ampere_display_probe`` skip.
+    """
+    result: Dict[str, object] = {
+        "present": False,
+        "functions": [],
+        "reachable": [],
+        "allocations": [],
+        "violations": [],
+    }
+    if "ampere_display_probe" not in gate.fns:
+        return result
+    result["present"] = True
+    present = [name for name in gate1_audit.GATE1_FUNCTIONS if name in gate.fns]
+    result["functions"] = present
+    violations: List[Dict[str, object]] = result["violations"]  # type: ignore[assignment]
+
+    def add(kind: str, detail: str, fn: str) -> None:
+        line = gate.fns.get(fn, ("", 1))[1]
+        violations.append(
+            {
+                "file": gate.rel,
+                "line": line,
+                "fn": fn,
+                "kind": kind,
+                "detail": detail,
+                "text": fn,
+            }
+        )
+
+    for name in present:
+        body = gate.fns[name][0]
+        for literal in re.findall(
+            r"0x(?=[0-9a-fA-F_]*[0-9a-fA-F])[0-9a-fA-F_]+", body
+        ):
+            control_id = _normalize_hex(literal)
+            if control_id in gate1_audit.MUTATING_IDS:
+                add(
+                    "gate1_mutating_control",
+                    f"{name} reaches mutating RM control {literal} "
+                    f"({gate1_audit.MUTATING_IDS[control_id]})",
+                    name,
+                )
+        for match in ALLOC_CLASS_RE.finditer(body):
+            parts = [part.strip() for part in match.group(1).split(",")]
+            if len(parts) < 4:
+                add("gate1_allocation_shape", f"{name} has an unparseable allocation handles list", name)
+                continue
+            class_id = _normalize_hex(parts[3])
+            allowed = GATE1_ALLOWED_ALLOCS.get((name, class_id if class_id is not None else -1))
+            allocations = result["allocations"]  # type: ignore[assignment]
+            allocations.append(
+                {
+                    "fn": name,
+                    "class": f"0x{class_id:x}" if class_id is not None else parts[3],
+                    "allowed": bool(allowed),
+                    "justification": allowed or "",
+                }
+            )
+            if not allowed:
+                add(
+                    "gate1_allocation_not_allowlisted",
+                    f"{name} allocates class {parts[3]} without a gate-1 allowlist entry",
+                    name,
+                )
+
+    probe_body = gate.fns["ampere_display_probe"][0]
+    if not gate1_audit.instance_memory_guarded(probe_body):
+        add(
+            "gate1_instance_memory_unguarded",
+            "display instance-memory setup is not gated below gate 2",
+            "ampere_display_probe",
+        )
+    gates_body = gate.fns.get(GATES_FN, ("", 1))[0]
+    if not _guard_dominates(gates_body, "gate < 2", ALLOC_CALL_RE):
+        add(
+            "gate1_alloc_not_dominated",
+            "channel allocation is not dominated by the gate<2 return",
+            GATES_FN,
+        )
+    if not _guard_dominates(gates_body, "gate < 3", KICK_CALL_RE):
+        add(
+            "gate1_kick_not_dominated",
+            "EVO kick is not dominated by the gate<3 return",
+            GATES_FN,
+        )
+
+    reachable = sorted(
+        name
+        for name in _reachable_names(probe_body, gate)
+        if name in gate.fns and name != "ampere_display_probe"
+    )
+    result["reachable"] = reachable
+    for name in reachable:
+        if name in gate1_audit.GATE1_FUNCTIONS or name in GATE1_REACHABLE_ALLOW:
+            continue
+        add(
+            "gate1_unlisted_reachable_function",
+            f"{name} is reachable from the gate-1 probe but is not in the "
+            "read-only function allowlist",
+            name,
+        )
+    result["ok"] = not violations
+    return result
 
 
 def audit_gate_isolation(
@@ -469,6 +634,10 @@ def audit_gate_isolation(
                         dispatch_line,
                     )
 
+        gate1_proof = _gate1_probe_proof(gate)
+        for violation in gate1_proof.get("violations", []):
+            violations.append(violation)
+
         alloc_dominated = bool(
             _guard_dominates(body, "gate < 2", ALLOC_CALL_RE)
         )
@@ -543,6 +712,7 @@ def audit_gate_isolation(
             "legacy_gate9_closed": gate9_closed,
             "g5_selector_distinct_deny_only": selectors_distinct,
         },
+        "gate1_proof": gate1_proof,
         "g5": {
             "present": g5_present,
             "selector_reads": selector_reads,
@@ -619,6 +789,10 @@ def render_markdown(report: Dict[str, object]) -> str:
         f"deny-dispatch forbidden reachable: "
         f"{report.get('g5', {}).get('deny_dispatch_forbidden_reachable') or 'none'}.",
         "",
+        f"Gate-1 structural proof: present={str(report.get('gate1_proof', {}).get('present')).lower()}, "
+        f"read-only functions={len(report.get('gate1_proof', {}).get('functions') or [])}, "
+        f"allowlisted allocations={sum(1 for a in (report.get('gate1_proof', {}).get('allocations') or []) if a.get('allowed'))}.",
+        "",
         f"Totals: {totals['violations']} violations ({totals['baselined_violations']} baselined, "
         f"{totals['new_violations']} new, {totals['baseline_stale']} stale baseline entries).",
         "",
@@ -641,6 +815,20 @@ def render_markdown(report: Dict[str, object]) -> str:
         )
     if not report["gate4a_candidates"]:
         lines.append("- none present in the current tree (check arms itself when 4a lands)")
+    lines += ["", "## Gate-1 structural proof", ""]
+    gate1 = report.get("gate1_proof", {})
+    if not gate1.get("present"):
+        lines.append("- not present in this fixture (synthetic trees without ampere_display_probe)")
+    else:
+        for alloc in gate1.get("allocations") or []:
+            justification = alloc.get("justification") or ""
+            lines.append(
+                f"- allocation `{alloc['fn']}` class `{alloc['class']}`: "
+                f"{'allowlisted' if alloc.get('allowed') else 'NOT ALLOWLISTED'}"
+                f"{(' — ' + justification) if justification else ''}"
+            )
+        if not gate1.get("allocations"):
+            lines.append("- no allocation call sites in the gate-1 function set")
     lines += ["", "## Gate-5 selector reads", ""]
     g5_reads = report.get("g5", {}).get("selector_reads") or []
     for read in g5_reads:
