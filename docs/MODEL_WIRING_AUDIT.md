@@ -37,7 +37,7 @@ Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
 | `first_modeset_model` | `gpu::display::first_modeset_model` | UNWIRED | 64 | 0% | 0 |
 | `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
 | `flip_chain_model` | `gpu::display::flip_chain_model` | PARTIAL | 51 | 18% | 24 |
-| `flip_completion_model` | `gpu::display::flip_completion_model` | UNWIRED | 45 | 0% | 0 |
+| `flip_completion_model` | `gpu::display::flip_completion_model` | UNWIRED | 46 | 0% | 0 |
 | `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | PARTIAL | 142 | 4% | 18 |
 | `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 61 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | UNWIRED | 124 | 0% | 0 |
@@ -48,7 +48,7 @@ Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
 | `hw_gate` | `hw_gate` | WIRED | 12 | 58% | 46 |
 | `hw_queue_model` | `gpu::hw_queue_model` | UNWIRED | 63 | 0% | 0 |
 | `irq_demux_model` | `gpu::irq_demux_model` | PARTIAL | 105 | 11% | 19 |
-| `isr_handoff_model` | `gpu::display::isr_handoff_model` | PARTIAL | 22 | 32% | 15 |
+| `isr_handoff_model` | `gpu::display::isr_handoff_model` | PARTIAL | 25 | 28% | 15 |
 | `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
 | `modeset_matrix_model` | `gpu::display::modeset_matrix_model` | UNWIRED | 25 | 0% | 0 |
 | `mpo_model` | `gpu::display::mpo_model` | PARTIAL | 34 | 3% | 1 |
@@ -67,7 +67,7 @@ Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
 | `submit_model` | `gpu::submit_model` | PARTIAL | 133 | 2% | 7 |
 | `sync_timeline` | `gpu::sync_timeline` | UNWIRED | 6 | 0% | 0 |
 | `telemetry` | `gpu::telemetry` | PARTIAL | 35 | 6% | 3 |
-| `vblank_notify_model` | `gpu::display::vblank_notify_model` | PARTIAL | 48 | 8% | 9 |
+| `vblank_notify_model` | `gpu::display::vblank_notify_model` | PARTIAL | 52 | 8% | 9 |
 | `video_engine_model` | `gpu::video_engine_model` | UNWIRED | 36 | 0% | 0 |
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
 | `vidpn_model` | `gpu::display::vidpn_model` | PARTIAL | 26 | 23% | 11 |
@@ -350,7 +350,7 @@ Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
 ## `flip_completion_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/flip_completion_model.rs` (`gpu::display::flip_completion_model`)
-- Public surface: 45 symbols; referenced: 0 (0%)
+- Public surface: 46 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -587,7 +587,7 @@ Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
 ## `isr_handoff_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/isr_handoff_model.rs` (`gpu::display::isr_handoff_model`)
-- Public surface: 22 symbols; referenced: 7 (32%)
+- Public surface: 25 symbols; referenced: 7 (28%)
 - Referenced symbols: `HANDOFF_CAP`, `HandoffEntry`, `HandoffKind`, `HandoffRing`, `IsrVerdict`, `ProofSeqlock`, `isr_admit`
 - KMD sites (21):
 
@@ -863,7 +863,7 @@ Totals: 57 models — WIRED 2, PARTIAL 23, UNWIRED 32.
 ## `vblank_notify_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/vblank_notify_model.rs` (`gpu::display::vblank_notify_model`)
-- Public surface: 48 symbols; referenced: 4 (8%)
+- Public surface: 52 symbols; referenced: 4 (8%)
 - Referenced symbols: `ProofSnapshot`, `VblankNotifyChain`, `VblankSource`, `qpc_counts_to_ns`
 - KMD sites (13):
 
