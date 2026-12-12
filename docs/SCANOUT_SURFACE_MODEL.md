@@ -193,6 +193,59 @@ the VidPn topology gate. `check_invariants` (visible implies a latched
 address, queues bounded) is the terminal-consistency predicate the
 permutation test asserts after every event. **[A]**
 
+## S2 registration/residency contract (joint with Stage B plan section 8)
+
+**[A]** The joint kernel-side text lives in the Stage B flip-wiring plan
+section 8 (branch `wt/kmd-stageb-plan`, commit `dfe3ac3`); this section
+records the core-side obligations it relies on and is kept aligned with
+it. Per-buffer order, PASSIVE_LEVEL under the kernel `state_lock`:
+(1) MUTATING VRAM alloc+pin via the segment planner; (2) MUTATING GMMU
+map; (3) MUTATING ISO context-DMA bind; (4) non-mutating core planning
+plus chain register; (5) `note_buffer_resident(true)` only after the map
+and ctxdma are live; (6) session mirror. Steps 1-3 stay approval-gated
+and unexecuted; this ticket is offline only. **[A]**
+
+**[A]** Context-DMA facts from the open headers: class `NV01_CONTEXT_DMA`
+is `0x02` (`cl0002.h:42`), alloc params 32 B, bind via
+`NV0002_CTRL_CMD_BIND_CONTEXTDMA` (`0x20102`, `ctrl0002.h:147`) with
+`{hChannel}` 4 B; `NV0002_CTRL_CMD_UNBIND_CONTEXTDMA` (`0x20103`) exists
+but open nvkms never sends it, so teardown is a bare ctxdma free. Whether
+the WDDM/GSP-RM path uses exactly this object shape, which control
+allocates it, and what map-for-display-access equivalent accompanies it
+remain open (question 1). **[A]**
+
+**[A]** Core side: `ScanoutPresenter::plan_registration_backing(alloc,
+phys_base, backing_va)` derives the chain `ScanoutBacking` (`alloc_id`,
+`gpu_va`, `pa`, `size_bytes`, `pitch_bytes`) from a bound `ScanoutAlloc`
+and rejects a zero GMMU VA (`NullAddress`); it implies no residency.
+`register_buffer` then re-validates pitch/frame against the chain timing
+(`BadPitch`/size rejects) and refuses a slot with an in-flight token
+(`BufferInUse`). Residency enters only through `note_buffer_resident`,
+and the facade mirrors the OR over registered slots into the
+single-source `ScanoutSession` gate on both register and teardown.
+Registration format is pinned to `B8G8R8A8` until allocation-desc format
+decode lands; the kernel submit seat matches by exact `gpu_va`
+(`registered_buffer_at`, resident slots only). **[A]**
+
+**[A]** Snapshot interplay (S1b vs S2): the S1a arm seat arms at every
+successful `CommitVidPn`, but the S1b notifier snapshot is NOT seated yet
+— it waits on the OQ-W1 offset pin, and this model does not assume it.
+Registration and residency refresh the kernel ISR proof snapshot; before
+a valid snapshot the proof is fail-closed, and submits complete only with
+both arm and snapshot live. `note_source_address` stays bookkeeping-only
+(the proof address is the flip-chain head, A2). A mode flush supersedes
+staged flips deterministically (A7); registration survives flush/confirm.
+**[A]**
+
+**[A]** Teardown, every path (Stop/TDR/flush seats drain first, exactly
+once, stop terminal): `note_buffer_resident(false)` → `unregister_buffer`
+(refuses `BufferInUse` while in flight or on screen) → ctxdma free → GMMU
+unmap → unpin/free. Failed start replays the same reverse for completed
+steps after channel teardown step 5 (gate-5 rollback); surprise removal is
+bookkeeping-only and defers physical frees to RemoveDevice. Chain error
+codes stay 0/1/2 (no new codes); no new klog tags initially — the
+existing flip/vblank records and counters suffice. **[A]**
+
 ## Verification (`[V]`)
 
 **[V]** Host unit tests only (no VM, no hardware). `present_model/tests.rs`
@@ -217,13 +270,23 @@ zero/overflow fail-closed, the arch/layout support matrix, placement rules
 geometry validation, the ISO offset contract, and free-to-single-tile
 teardown coalescing, and the G5-5d `ScanoutPower` join (D0→D3→D0 for all sleep
 kinds, TDR reset/restart, stop/remove matrix, fail-mid-modeset at all 14
-forward steps, fail-closed budgets). `[V]`
+forward steps, fail-closed budgets). The S2 core path adds:
+`registration_lifecycle_plan_register_resident_teardown` (plan backing
+from a bound 1080p allocation, null-VA reject, register non-resident,
+submit `NotResident`, resident, submit/latch, unregister refused in
+flight and on screen, success after the next latch, stale address
+`AddressMismatch`), `unregister_refuses_in_flight_and_on_screen`
+(chain-level refusal then slot reuse), and
+`unregister_last_buffer_drops_session_residency` (session gate recomputed
+to non-resident after the last teardown). `[V]`
 
 ## UNVERIFIED items and open questions (never guess)
 
-1. Which RM object classes and controls allocate and bind the ISO
-   context-DMA for a WDDM primary on GSP-RM (class id, create/map
-   controls, the map-for-display-access equivalent, cleanup order)?
+1. ISO context-DMA for a WDDM primary on GSP-RM. The RM naming is known
+   from the open headers (class `NV01_CONTEXT_DMA` `0x02`, bind control
+   `0x20102`, 32 B alloc params; see the S2 section), but whether the
+   WDDM/GSP-RM path uses exactly this object, which control allocates it,
+   and what map-for-display-access equivalent accompanies it remain
    UNVERIFIED.
 2. How `DXGKARG_SETVIDPNSOURCEADDRESS` (`PrimarySegment`,
    `PrimaryAddress`, `hAllocation`) translates to the ISO context-DMA base

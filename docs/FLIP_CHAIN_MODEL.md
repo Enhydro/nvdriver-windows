@@ -204,6 +204,19 @@ merged tree; no kernel edits in this ticket): **[A]**
 | `DxgkDdiQueryCurrentFence` | `dxgk.rs:7040` | `current_fence()` |
 | Vblank DPC | `present_gate::tick_vblank` (`present_gate.rs:201`), called from `kmdod/vsync.rs:99` | `drain_latch(latch)` after the kernel chain's `hardware_vblank_proven` accepts (replaces the software-timer tick on the hardware path) |
 
+**[A]** S2 registration (Stage B plan section 8, branch
+`wt/kmd-stageb-plan` at `dfe3ac3`): the facade owns the non-mutating
+half of the seat. `plan_registration_backing(alloc, phys_base,
+backing_va)` derives the chain backing from a bound `ScanoutAlloc` and
+rejects a zero GMMU VA; `register_buffer` re-validates pitch/frame and
+refuses an in-flight slot; `note_buffer_resident(true)` is called only
+after the kernel's GMMU map and ISO ctxdma are live; `unregister_buffer`
+refuses in-flight/on-screen slots and recomputes the session-residency
+mirror. The teardown order, format pin (`B8G8R8A8`), and the S1b
+snapshot caveat are stated in
+[`SCANOUT_SURFACE_MODEL.md`](SCANOUT_SURFACE_MODEL.md) ("S2
+registration/residency contract"). **[A]**
+
 **[A]** Lock-rule contract (N2): G5-4's kernel `vblank_chain` ring is
 the ONE wired ISR->DPC mechanism. `AtomicVblankLatch` is a pure
 model of that ring with identical claim/drain/shed semantics
@@ -235,7 +248,10 @@ snapshot inside `drain_latch`. **[A]**
 zero completions with frozen counters; all 12 ISR/DPC interleavings of
 {set, set, drain, drain} preserve exactly-once + no-loss latch
 accounting (`sets == drained + dropped + pending`); TDR/stop/dx-disable
-drains close the gate until re-consult. `[V]`
+drains close the gate until re-consult. S2 adds the registration
+lifecycle (plan, register, resident, submit, latch, teardown, in-flight
+and on-screen `BufferInUse` refusals) and the last-buffer session
+residency drop. `[V]`
 
 ## UNVERIFIED items / open questions
 
