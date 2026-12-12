@@ -151,3 +151,98 @@ fn edid_mode_mismatch_and_short_buffers_never_emit_words() {
     assert_eq!(short_core, [0xdead_beef; CORE_DWORDS - 1]);
     assert_eq!(window, [0x5a5a_5a5a; WINDOW_DWORDS]);
 }
+
+#[test]
+fn typed_runtime_request_matches_first_modeset_planner_batches() {
+    use nv_win_core::gpu::display::dp_link_model::LinkRate;
+    use nv_win_core::gpu::display::first_modeset_model::{
+        canonical_panel_edid, run_modeset, ModesetConfig, ScriptedSink, TraceAction,
+    };
+
+    let cfg = ModesetConfig::panel_opted_in();
+    let mut edid = [0u8; 128];
+    canonical_panel_edid(&mut edid);
+    let trained_link = TrainedDpLink {
+        rate: DpRate::Hbr2,
+        lanes: 1,
+    };
+    let iso = IsoCtxDma::whole_vram(cfg.context_dma_iso, 0x1_0000_0000).unwrap();
+    let surface = program_iso_params(
+        iso.handle,
+        cfg.surface_gpu_va - cfg.context_dma_base,
+        cfg.surface_pitch_bytes,
+        1920,
+        PresentFormat::X8R8G8B8,
+    )
+    .unwrap();
+    let route = Route {
+        display_id: cfg.display_id,
+        head: cfg.head as u8,
+        sor: cfg.sor,
+        window: cfg.window,
+        protocol: DpProtocol::A,
+        window_ownership: WindowOwnership::Unassigned,
+    };
+    let request = RuntimeRequest {
+        edid: &edid,
+        mode: FirstDpMode::from_edid(&edid, trained_link).unwrap(),
+        route,
+        trained_link,
+        surface,
+        handle_map: Gate5HandleMap {
+            core_channel: channel_handle(NVC67D_CORE_CHANNEL_DMA, 0),
+            window_channel: channel_handle(NVC67E_WINDOW_CHANNEL_DMA, 0),
+            window_instance: u32::from(cfg.window),
+            core_sync: NotifierCtxDma::for_slot(0x1001, 0x20_0000, 0).unwrap(),
+            core_record: 0,
+            window_sync: NotifierCtxDma::for_slot(0x1002, 0x20_1000, 0).unwrap(),
+            window_record: 0,
+            iso,
+        },
+    };
+
+    let mut runtime_owner = [0u32; OWNER_DWORDS];
+    let mut runtime_core = [0u32; CORE_DWORDS];
+    let mut runtime_window = [0u32; WINDOW_DWORDS];
+    let runtime_plan = encode_runtime_request(
+        &request,
+        SupervisorBackend::RmInternal,
+        &mut runtime_owner,
+        &mut runtime_core,
+        &mut runtime_window,
+    )
+    .unwrap();
+
+    assert_eq!(runtime_plan.owner_dwords, OWNER_DWORDS);
+    assert_eq!(runtime_plan.updates.step(), Step::ArmOwnershipNotifier);
+
+    let rehearsal = run_modeset(&cfg, &ScriptedSink::success());
+    assert_eq!(
+        rehearsal.outcome,
+        nv_win_core::gpu::display::first_modeset_model::Outcome::Complete
+    );
+    assert_eq!(rehearsal.trained.unwrap().rate, LinkRate::Hbr2);
+    assert_eq!(rehearsal.trained.unwrap().lanes, 1);
+    let picked = rehearsal.mode.unwrap();
+    assert_eq!(
+        (picked.width, picked.height, picked.pixel_clock_khz),
+        (1920, 1080, 148_500)
+    );
+    assert_eq!(request.mode.timing.total_width, 2200);
+    assert_eq!(request.mode.timing.total_height, 1125);
+    let stream_trace = (0..rehearsal.trace.len)
+        .filter_map(|index| rehearsal.trace.get(index))
+        .find(|step| step.action == TraceAction::EvoPlanScanout)
+        .unwrap();
+    assert_eq!(dword_digest(&runtime_core), stream_trace.detail);
+    assert_eq!(dword_digest(&runtime_window), stream_trace.expected);
+}
+
+fn dword_digest(words: &[u32]) -> u32 {
+    words
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .fold(0x811c_9dc5u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        })
+}
