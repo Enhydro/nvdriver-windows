@@ -117,11 +117,16 @@ at submit-ahead or when the previous head completes.
   `Complete{Flipped}`. `note_program_accepted(token)` is legal for the
   current queued head in `Unprogrammed`/`PendingAck` (double ack and
   non-head answer `WrongState`). `note_program_refused(token, ts_ns)`
-  is legal from `Unprogrammed`, `PendingAck`, and a late `Accepted`
-  before completion; `ts_ns` 0 is invalid. It retires
-  `Complete{Cancelled}` immediately, emits **no** `NotifyVsync`, settles
-  following terminal heads, and emits the next head's `ProgramFlip` —
-  deterministic, exactly-once, no wedge. An event that reaches an
+  is legal ONLY in the program-pending window (`Unprogrammed`/
+  `PendingAck`); `ts_ns` 0 is invalid. From `Accepted` (or a terminal
+  token) it returns `WrongState`, increments `program_state_invalid`,
+  and changes nothing: the token stays accepted/queued, its next proven
+  vblank may complete `Flipped` exactly once, and a post-Accepted
+  failure takes the proof-shed/TDR path (accepted-at-drain retires
+  `FailedHonest`). A legal refusal retires `Complete{Cancelled}`
+  immediately, emits **no** `NotifyVsync`, settles following terminal
+  heads, and emits the next head's `ProgramFlip` — deterministic,
+  exactly-once, no wedge. An event that reaches an
   unaccepted head sheds `NotifyVsync` only, keeps the token queued and
   counts `unacked_program_shed` (fail-closed). Drains retire
   unaccepted tokens `Cancelled` (never `FailedHonest`/`Flipped`);
@@ -136,7 +141,7 @@ at submit-ahead or when the previous head completes.
 **[V]** The CP path is pinned by `submit_reports_became_head`,
 `two_queued_flips_program_next_head_only`,
 `refused_first_flip_cancels_without_notify`,
-`refused_after_accepted_is_late_cancel`,
+`refused_after_accepted_rejected`,
 `double_ack_and_non_head_ack_refused`, `ack_after_cancel_refused`,
 `unacked_completion_sheds_notify_only`,
 `drain_unaccepted_cancelled_accepted_failed_honest`, and
@@ -224,7 +229,7 @@ address clear + VA quarantine, the stale-retrace fence, occupied-slot
 and PA-range/source-scoped certificate refusals, the full-array
 fail-closed behaviour, and the last-buffer session residency drop. The
 CP-1/CP-2/CP-3 program-ahead tests (head reporting, next-head-only
-programming, refusal/late-refusal, ack exactly-once, unacked shed, drain
+programming, refusal and late-refusal rejection, ack exactly-once, unacked shed, drain
 split, state transitions) are listed in the CP section above. `[V]`
 
 ## UNVERIFIED items / open questions

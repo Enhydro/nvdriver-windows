@@ -233,6 +233,10 @@ pub struct FlipCounters {
     /// CP-3: program refusals that retired a token as `Cancelled`
     /// (deterministic, exactly-once, never `Flipped`).
     pub program_refused: u64,
+    /// CP-3: late refusals after `ProgramAccepted` rejected as a
+    /// counted no-op (the token stays accepted/queued; no second
+    /// terminal, never un-Flips).
+    pub program_state_invalid: u64,
     /// CP-3: proven events that reached an unaccepted head and were
     /// shed NotifyVsync-only (fail-closed; the token stays queued).
     pub unacked_program_shed: u64,
@@ -643,12 +647,17 @@ impl FlipChain {
     }
 
     /// CP-3 refusal: the kernel could not push the program for the
-    /// current queued head. Legal from `Unprogrammed`, `PendingAck`,
-    /// and a late `Accepted` (never after the token is terminal).
-    /// Retires the token NOW as `Cancelled` (never `Flipped`) with no
-    /// NotifyVsync, then settles following terminal heads and asks
-    /// the kernel to program the next queued head via `ProgramFlip`.
-    /// Deterministic: no future vblank is required and no wedge.
+    /// current queued head. Legal ONLY in the program-pending window
+    /// (`Unprogrammed`/`PendingAck`). From `Accepted` (or a terminal
+    /// token) it returns `WrongState`, increments
+    /// `program_state_invalid`, and changes nothing: the token stays
+    /// accepted/queued, its next proven vblank may complete `Flipped`
+    /// exactly once, and a post-Accepted failure takes the proof-shed/
+    /// TDR path (accepted-at-drain retires `FailedHonest`). A legal
+    /// refusal retires the token NOW as `Cancelled` (never `Flipped`)
+    /// with no NotifyVsync, then settles following terminal heads and
+    /// asks the kernel to program the next queued head via
+    /// `ProgramFlip`. Deterministic: no future vblank is required.
     pub fn note_program_refused(
         &mut self,
         token: u64,
@@ -667,6 +676,11 @@ impl FlipChain {
             _ => return Err(FlipChainError::WrongState),
         };
         if head.state != FlipChainTokenState::Queued || head.program == ProgramState::Refused {
+            return Err(FlipChainError::WrongState);
+        }
+        if head.program == ProgramState::Accepted {
+            self.counters.program_state_invalid =
+                self.counters.program_state_invalid.saturating_add(1);
             return Err(FlipChainError::WrongState);
         }
         self.queue_remove_at(0);
