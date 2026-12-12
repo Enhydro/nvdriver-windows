@@ -38,15 +38,30 @@ fn chain3() -> FlipChain {
 }
 
 fn submit(c: &mut FlipChain, buffer: usize, va: u64, sync: SyncMode) -> u64 {
-    c.submit(FlipSubmit {
-        buffer,
-        address: va,
-        segment: 1,
-        pitch_bytes: PITCH,
-        format: PresentFormat::X8R8G8B8,
-        sync,
-    })
-    .unwrap()
+    let result = c
+        .submit_with_head(FlipSubmit {
+            buffer,
+            address: va,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync,
+        })
+        .unwrap();
+    if result.became_head {
+        c.note_program_accepted(result.token).unwrap();
+    }
+    result.token
+}
+
+fn ack_programmed(c: &mut FlipChain, batch: &FlipChainBatch) {
+    let mut i = 0;
+    while i < batch.len {
+        if let Some(FlipChainOutcome::ProgramFlip { token, .. }) = batch.get(i) {
+            c.note_program_accepted(token).unwrap();
+        }
+        i += 1;
+    }
 }
 
 fn hw(ts: u64, boundary: bool) -> HardwareVblank {
@@ -75,6 +90,46 @@ fn completions(batch: &FlipChainBatch) -> [(u64, CompletionKind); 8] {
         i += 1;
     }
     out
+}
+
+fn program_flips(batch: &FlipChainBatch) -> [u64; 8] {
+    let mut out = [0u64; 8];
+    let mut n = 0;
+    let mut i = 0;
+    while i < batch.len {
+        if let Some(FlipChainOutcome::ProgramFlip { token, .. }) = batch.get(i) {
+            if n < 8 {
+                out[n] = token;
+                n += 1;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn notify_count(batch: &FlipChainBatch) -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while i < batch.len {
+        if let Some(FlipChainOutcome::NotifyVsync { .. }) = batch.get(i) {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+}
+
+fn submit_raw(c: &mut FlipChain, buffer: usize, va: u64, sync: SyncMode) -> u64 {
+    c.submit(FlipSubmit {
+        buffer,
+        address: va,
+        segment: 1,
+        pitch_bytes: PITCH,
+        format: PresentFormat::X8R8G8B8,
+        sync,
+    })
+    .unwrap()
 }
 
 #[test]
@@ -114,6 +169,7 @@ fn vsync_locked_flips_complete_in_order_at_boundaries() {
     assert_eq!(c.last_emitted_token(), 1);
     assert_eq!(c.programmed_buffer(), Some(0));
     assert_eq!(c.programmed_address(), VA0);
+    ack_programmed(&mut c, &b);
 
     let b = c.on_hardware_vblank(hw_at(300, true, VA1)).unwrap();
     assert_eq!(completions(&b)[0], (2, CompletionKind::Flipped));
@@ -422,6 +478,7 @@ fn into_batch_variants_match_wrappers() {
     c.on_hardware_vblank_into(hw_at(100, true, VA0), &mut scratch)
         .unwrap();
     assert_eq!(completions(&scratch)[0], (1, CompletionKind::Flipped));
+    ack_programmed(&mut c, &scratch);
     c.drain_into(5000, DrainReason::TdrReset, &mut scratch)
         .unwrap();
     assert_eq!(completions(&scratch)[0], (2, CompletionKind::FailedHonest));

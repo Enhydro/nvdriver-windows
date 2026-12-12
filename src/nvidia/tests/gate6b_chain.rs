@@ -181,9 +181,9 @@ impl<'a> Chain6b<'a> {
     /// token (M5 single allocator); the same token rides the DDI event
     /// into the verdict model.
     fn submit_ddi(&mut self, buffer: usize, format: PresentFormat) -> (u64, StepReport) {
-        let token = self
+        let submitted = self
             .chain
-            .submit(FlipSubmit {
+            .submit_with_head(FlipSubmit {
                 buffer,
                 address: buf_va(buffer),
                 segment: SEGMENT,
@@ -192,6 +192,10 @@ impl<'a> Chain6b<'a> {
                 sync: SyncMode::VsyncLocked,
             })
             .unwrap();
+        if submitted.became_head {
+            self.chain.note_program_accepted(submitted.token).unwrap();
+        }
+        let token = submitted.token;
         let report = self.verdict.step(DdiEvent::SetVidPnSourceAddress {
             source: VIDPN_SOURCE_ID,
             segment: SEGMENT,
@@ -248,6 +252,14 @@ impl<'a> Chain6b<'a> {
                 proven_address: va,
             })
             .unwrap();
+        // CP-2: the seat programs the next head named by ProgramFlip.
+        let mut i = 0;
+        while i < batch.len {
+            if let Some(FlipChainOutcome::ProgramFlip { token, .. }) = batch.get(i) {
+                self.chain.note_program_accepted(token).unwrap();
+            }
+            i += 1;
+        }
         self.forwarded += 1;
         // The KMD DPC drains every vblank; mirror it so the storm
         // guard only trips when a scenario deliberately skips drains.
@@ -334,7 +346,9 @@ fn gate6b_happy_flip_pair() {
     // completion + vsync notify, all stamped with the event ts.
     let b1 = h.prove_vblank(buf_va(0)).expect("proof accepts");
     let (programs, completes, notifies) = split_batch(&b1);
-    assert_eq!(programs, vec![t1]);
+    // CP-2: the completion batch programs the NEXT head (t2), not the
+    // completing token.
+    assert_eq!(programs, vec![t2]);
     assert_eq!(completes.len(), 1);
     assert_eq!(completes[0].token, t1);
     assert_eq!(completes[0].kind, CompletionKind::Flipped);
@@ -350,7 +364,7 @@ fn gate6b_happy_flip_pair() {
     // Second retrace retires the pair; the OS wait closes.
     let b2 = h.prove_vblank(buf_va(1)).expect("proof accepts");
     let (programs, completes, notifies) = split_batch(&b2);
-    assert_eq!(programs, vec![t2]);
+    assert!(programs.is_empty(), "no next head to program");
     assert_eq!(completes.len(), 1);
     assert_eq!(completes[0].token, t2);
     assert_eq!(completes[0].kind, CompletionKind::Flipped);
@@ -485,9 +499,12 @@ fn gate6b_tdr_drain_mid_flight() {
     assert!(programs.is_empty());
     assert_eq!(completes.len(), 2);
     assert_eq!([completes[0].token, completes[1].token], [t1, t2]);
-    assert!(completes
-        .iter()
-        .all(|c| c.kind == CompletionKind::FailedHonest && c.ts_ns == drain_ts));
+    // CP-3 drain split: t1 was the accepted head (FailedHonest); t2
+    // never became head, so its program was never accepted and it
+    // retires Cancelled. Both are terminal OS-wait failures.
+    assert_eq!(completes[0].kind, CompletionKind::FailedHonest);
+    assert_eq!(completes[1].kind, CompletionKind::Cancelled);
+    assert!(completes.iter().all(|c| c.ts_ns == drain_ts));
     assert_eq!(h.chain.last_emitted_token(), t2);
 
     // The verdict side mirrors the KMD source teardown on TDR: the
@@ -657,14 +674,8 @@ fn gate6b_wrong_format_refused() {
     assert!(h.chain.iso_program_for(t_ok, 1, 0).is_ok());
     let b = h.prove_vblank(buf_va(1)).expect("proof accepts");
     let (programs, completes, _) = split_batch(&b);
-    assert_eq!(programs, vec![t_ok]);
-    assert!(matches!(
-        b.get(1),
-        Some(FlipChainOutcome::ProgramFlip {
-            format: PresentFormat::B8G8R8A8,
-            ..
-        })
-    ));
+    // CP-2: no next head, so the completion batch carries no ProgramFlip.
+    assert!(programs.is_empty());
     assert_eq!(completes.len(), 1);
     assert_eq!(completes[0].token, t_ok);
     assert_eq!(completes[0].kind, CompletionKind::Flipped);

@@ -61,15 +61,20 @@ fn chain3() -> FlipChain {
 }
 
 fn submit(c: &mut FlipChain, buffer: usize, va: u64) -> u64 {
-    c.submit(FlipSubmit {
-        buffer,
-        address: va,
-        segment: 1,
-        pitch_bytes: PITCH,
-        format: PresentFormat::X8R8G8B8,
-        sync: SyncMode::VsyncLocked,
-    })
-    .unwrap()
+    let result = c
+        .submit_with_head(FlipSubmit {
+            buffer,
+            address: va,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
+        })
+        .unwrap();
+    if result.became_head {
+        c.note_program_accepted(result.token).unwrap();
+    }
+    result.token
 }
 
 fn hw(ts: u64, boundary: bool, proven_address: u64) -> HardwareVblank {
@@ -125,7 +130,7 @@ fn stale_finished_notifier_must_not_authorize_a_second_flip() {
         mode_change: false,
         flip_immediate: false,
         flip_token: p1,
-        format: PresentFormat::B8G8R8A8,
+        format: PresentFormat::X8R8G8B8,
     });
     assert_eq!(r.error, None);
     let r1 = m.step(DdiEvent::HardwareVblank {
@@ -146,7 +151,7 @@ fn stale_finished_notifier_must_not_authorize_a_second_flip() {
         mode_change: false,
         flip_immediate: false,
         flip_token: p2,
-        format: PresentFormat::B8G8R8A8,
+        format: PresentFormat::X8R8G8B8,
     });
     assert_eq!(r.error, None);
     // Same notifier record: present_count is still 1, i.e. this proof

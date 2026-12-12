@@ -89,6 +89,7 @@ struct Rec {
     buffer: usize,
     address: u64,
     state: MState,
+    program_accepted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -254,11 +255,19 @@ fn run_trial(seed: u64, ops: usize) -> Vec<String> {
                 } else {
                     Ok(m.next_token)
                 };
-                let got = c.submit(req);
-                assert_eq!(
-                    got, want,
-                    "submit buf={buffer} addr={address:#x} pitch={pitch} sync={sync:?} model={m:?}"
-                );
+                let became_head = m.queue.is_empty();
+                let got = c.submit_with_head(req);
+                match (got, want) {
+                    (Ok(result), Ok(tok)) => {
+                        assert_eq!(result.token, tok, "submit token");
+                        assert_eq!(result.became_head, became_head, "became_head");
+                        if became_head {
+                            c.note_program_accepted(tok).unwrap();
+                        }
+                    }
+                    (Err(g), Err(w)) => assert_eq!(g, w, "submit error"),
+                    (g, w) => panic!("submit mismatch got={g:?} want={w:?}"),
+                }
                 if let Ok(tok) = want {
                     m.next_token += 1;
                     m.counters.submitted += 1;
@@ -268,6 +277,7 @@ fn run_trial(seed: u64, ops: usize) -> Vec<String> {
                         buffer,
                         address,
                         state: MState::Queued,
+                        program_accepted: became_head,
                     });
                     issued.push(tok);
                     log.push(format!("submit tok={tok} buf={buffer}"));
@@ -381,6 +391,7 @@ fn run_trial(seed: u64, ops: usize) -> Vec<String> {
                             m.counters.hw_events += 1;
                             want_batch.push(FlipChainOutcome::NotifyVsync { ts_ns: ts });
                             let mut latched = false;
+                            let mut head_retired = false;
                             while let Some(head) = m.queue.front().copied() {
                                 match head.state {
                                     MState::CancelledPending | MState::SupersededPending => {
@@ -391,9 +402,14 @@ fn run_trial(seed: u64, ops: usize) -> Vec<String> {
                                             CompletionKind::Cancelled
                                         };
                                         complete(&mut m, &mut want_batch, rec, kind, ts);
+                                        head_retired = true;
                                     }
                                     MState::Queued => {
                                         if latched || !boundary {
+                                            break;
+                                        }
+                                        if !head.program_accepted {
+                                            m.counters.unacked_program_shed += 1;
                                             break;
                                         }
                                         let rec = m.queue.pop_front().unwrap();
@@ -403,14 +419,6 @@ fn run_trial(seed: u64, ops: usize) -> Vec<String> {
                                         m.slot_on_screen[rec.buffer] = true;
                                         m.slot_in_flight[rec.buffer] = None;
                                         m.programmed = Some((rec.token, rec.buffer, rec.address));
-                                        want_batch.push(FlipChainOutcome::ProgramFlip {
-                                            token: rec.token,
-                                            buffer: rec.buffer,
-                                            address: rec.address,
-                                            segment: 1,
-                                            pitch_bytes: PITCH,
-                                            format: PresentFormat::X8R8G8B8,
-                                        });
                                         complete(
                                             &mut m,
                                             &mut want_batch,
@@ -419,11 +427,34 @@ fn run_trial(seed: u64, ops: usize) -> Vec<String> {
                                             ts,
                                         );
                                         latched = true;
+                                        head_retired = true;
+                                    }
+                                }
+                            }
+                            // CP-2: program the NEXT queued head, never the
+                            // completing token; the seat acks it below.
+                            if head_retired {
+                                if let Some(next) = m.queue.front_mut() {
+                                    if next.state == MState::Queued {
+                                        next.program_accepted = true;
+                                        want_batch.push(FlipChainOutcome::ProgramFlip {
+                                            token: next.token,
+                                            buffer: next.buffer,
+                                            address: next.address,
+                                            segment: 1,
+                                            pitch_bytes: PITCH,
+                                            format: PresentFormat::X8R8G8B8,
+                                        });
                                     }
                                 }
                             }
                         }
                         assert_eq!(batch_vec(&batch), want_batch, "batch ts={ts}");
+                        for o in &want_batch {
+                            if let FlipChainOutcome::ProgramFlip { token, .. } = o {
+                                c.note_program_accepted(*token).unwrap();
+                            }
+                        }
                         for o in &want_batch {
                             log.push(format!("{o:?}"));
                         }
@@ -465,7 +496,13 @@ fn run_trial(seed: u64, ops: usize) -> Vec<String> {
                             let kind = match rec.state {
                                 MState::SupersededPending => CompletionKind::Superseded,
                                 MState::CancelledPending => CompletionKind::Cancelled,
-                                MState::Queued => CompletionKind::FailedHonest,
+                                MState::Queued => {
+                                    if rec.program_accepted {
+                                        CompletionKind::FailedHonest
+                                    } else {
+                                        CompletionKind::Cancelled
+                                    }
+                                }
                             };
                             complete(&mut m, &mut want_batch, rec, kind, ts);
                         }
@@ -678,8 +715,8 @@ fn flip_vblank_integration_proven_event_contract() {
         c.note_buffer_resident(i, true).unwrap();
     }
     let period = timing().frame_period_ns();
-    let tok = c
-        .submit(FlipSubmit {
+    let submitted = c
+        .submit_with_head(FlipSubmit {
             buffer: 0,
             address: VAS[0],
             segment: 1,
@@ -688,6 +725,9 @@ fn flip_vblank_integration_proven_event_contract() {
             sync: SyncMode::VsyncLocked,
         })
         .unwrap();
+    assert!(submitted.became_head);
+    c.note_program_accepted(submitted.token).unwrap();
+    let tok = submitted.token;
     assert_eq!(tok, 1);
     // Non-boundary event: notify only, no latch.
     let b = c
@@ -740,7 +780,11 @@ fn flip_vblank_integration_proven_event_contract() {
         })
         .unwrap();
     let kinds: Vec<FlipChainOutcome> = batch_vec(&b);
-    assert_eq!(kinds.len(), 3, "notify + program + complete");
+    assert_eq!(
+        kinds.len(),
+        2,
+        "notify + complete (no completing ProgramFlip)"
+    );
     assert_eq!(c.query_current_fence(), tok);
     assert_eq!(c.programmed_address(), VAS[0]);
     assert_eq!(c.counters().flipped, 1);

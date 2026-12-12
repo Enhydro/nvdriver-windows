@@ -502,7 +502,7 @@ impl ScanoutPresenter {
             Ok(v) => v,
             Err(e) => return SubmitOutcome::Rejected(FlipChainError::Iso(e)),
         };
-        let token = match self.chain.submit(FlipSubmit {
+        let token = match self.chain.submit_with_head(FlipSubmit {
             buffer,
             address,
             segment: 0,
@@ -510,7 +510,14 @@ impl ScanoutPresenter {
             format,
             sync: SyncMode::VsyncLocked,
         }) {
-            Ok(t) => t,
+            Ok(result) => {
+                if result.became_head {
+                    if let Err(e) = self.chain.note_program_accepted(result.token) {
+                        return SubmitOutcome::Rejected(e);
+                    }
+                }
+                result.token
+            }
             Err(e) => return SubmitOutcome::Rejected(e),
         };
         SubmitOutcome::Programmed(ProgrammedFlip {
@@ -548,6 +555,14 @@ impl ScanoutPresenter {
             return Ok(FlipChainBatch::empty());
         }
         let batch = self.chain.on_hardware_vblank(ev)?;
+        // Model the C4 seat's program ack for every next-head ProgramFlip.
+        let mut i = 0;
+        while i < batch.len {
+            if let Some(FlipChainOutcome::ProgramFlip { token, .. }) = batch.get(i) {
+                self.chain.note_program_accepted(token)?;
+            }
+            i += 1;
+        }
         // Mirror the latch into the session bookkeeping (best effort:
         // the chain is authoritative for tokens; a residency race
         // here must not fail the DPC notify path).

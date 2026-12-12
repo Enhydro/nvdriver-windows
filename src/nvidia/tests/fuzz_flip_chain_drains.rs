@@ -98,15 +98,20 @@ fn chain4() -> FlipChain {
 }
 
 fn submit_ok(c: &mut FlipChain, buffer: usize) -> u64 {
-    c.submit(FlipSubmit {
-        buffer,
-        address: VAS[buffer],
-        segment: 1,
-        pitch_bytes: PITCH,
-        format: PresentFormat::X8R8G8B8,
-        sync: SyncMode::VsyncLocked,
-    })
-    .unwrap()
+    let result = c
+        .submit_with_head(FlipSubmit {
+            buffer,
+            address: VAS[buffer],
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
+        })
+        .unwrap();
+    if result.became_head {
+        c.note_program_accepted(result.token).unwrap();
+    }
+    result.token
 }
 
 fn hw(ts_ns: u64, proven_address: u64) -> HardwareVblank {
@@ -145,11 +150,13 @@ fn drain_kind_mapping_per_token_state() {
     assert!(batch.len <= MAX_PENDING_TOKENS);
     let done = completes(&batch);
     assert_eq!(done.len(), 4);
+    // CP-3: t1 is the accepted head (FailedHonest); t4 never became
+    // head, so its program was never accepted and it retires Cancelled.
     let expected = [
         (t1, CompletionKind::FailedHonest),
         (t2, CompletionKind::Cancelled),
         (t3, CompletionKind::Superseded),
-        (t4, CompletionKind::FailedHonest),
+        (t4, CompletionKind::Cancelled),
     ];
     for (i, d) in done.iter().enumerate() {
         assert_eq!((d.token, d.kind), expected[i], "drain mapping at {i}");
@@ -164,8 +171,8 @@ fn drain_kind_mapping_per_token_state() {
     }
     let counters = c.counters();
     assert_eq!(counters.submitted, 4);
-    assert_eq!(counters.cancelled, 1);
-    assert_eq!(counters.failed_honest, 2);
+    assert_eq!(counters.cancelled, 2);
+    assert_eq!(counters.failed_honest, 1);
     assert_eq!(counters.superseded, 1);
     assert_eq!(counters.flipped, 0);
 }
@@ -525,10 +532,26 @@ fn run_stream(seed: u64, ops: usize) -> Vec<String> {
             }
             66..=70 => {
                 ts += 1;
-                log.push(format!(
-                    "flush -> {:?}",
-                    c.flush_for_mode_change(timing(), ts)
-                ));
+                match c.flush_for_mode_change(timing(), ts) {
+                    Ok(batch) => {
+                        for d in completes(&batch) {
+                            assert!(issued.contains(&d.token));
+                            assert!(d.token > last_emitted);
+                            last_emitted = d.token;
+                            let n = emit_counts.entry(d.token).or_insert(0);
+                            *n += 1;
+                            assert_eq!(*n, 1, "exactly-once at flush");
+                            match d.kind {
+                                CompletionKind::Flipped => kind_counts[0] += 1,
+                                CompletionKind::Cancelled => kind_counts[1] += 1,
+                                CompletionKind::Superseded => kind_counts[2] += 1,
+                                CompletionKind::FailedHonest => kind_counts[3] += 1,
+                            }
+                        }
+                        log.push(format!("flush ts={ts} n={}", batch.len));
+                    }
+                    Err(e) => log.push(format!("flush err {e:?}")),
+                }
             }
             71..=74 => {
                 log.push(format!("confirm -> {:?}", c.confirm_mode_change()));

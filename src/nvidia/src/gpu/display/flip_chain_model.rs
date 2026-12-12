@@ -185,6 +185,31 @@ pub struct FlipSubmit {
     pub sync: SyncMode,
 }
 
+/// Result of staging one flip (CP-1): the token id and whether it became
+/// the queue head immediately (an empty queue at submit). A head submit
+/// is programmed by the S3 seat before/around queueing; a non-head is
+/// programmed later when the drain-batch `ProgramFlip` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubmitResult {
+    pub token: u64,
+    pub became_head: bool,
+}
+
+/// Per-token kernel program state (CP-3). `Unprogrammed` is the
+/// fail-closed default: no `Complete{Flipped}` can fire until
+/// `note_program_accepted` for that token. `PendingAck` is set when a
+/// drain-batch `ProgramFlip` asks the kernel to program the next head;
+/// `Accepted` is the only state that permits a successful completion.
+/// `Refused` is transient: `note_program_refused` retires the token as
+/// `Cancelled` immediately (never `Flipped`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramState {
+    Unprogrammed,
+    PendingAck,
+    Accepted,
+    Refused,
+}
+
 /// Why a drain was invoked (completion kinds differ: drains never flip).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrainReason {
@@ -205,6 +230,12 @@ pub struct FlipCounters {
     /// Same-timestamp events shed as duplicates of the vblank already
     /// consumed (A3): counted, never latched, never an error.
     pub duplicate_events: u64,
+    /// CP-3: program refusals that retired a token as `Cancelled`
+    /// (deterministic, exactly-once, never `Flipped`).
+    pub program_refused: u64,
+    /// CP-3: proven events that reached an unaccepted head and were
+    /// shed NotifyVsync-only (fail-closed; the token stays queued).
+    pub unacked_program_shed: u64,
 }
 
 /// Chain failures. Fail-closed: an `Err` never mutates chain state.
@@ -266,6 +297,7 @@ struct TokenRecord {
     pitch_bytes: u32,
     format: PresentFormat,
     state: FlipChainTokenState,
+    program: ProgramState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -509,9 +541,11 @@ impl FlipChain {
         None
     }
 
-    /// Stage one flip. Returns its token; stages nothing else. No
-    /// completion can result from this call.
-    pub fn submit(&mut self, req: FlipSubmit) -> Result<u64, FlipChainError> {
+    /// Stage one flip and report whether it became the queue head
+    /// (CP-1). `became_head` is true only when the queue was empty at
+    /// the successful submit; that head is the S3 submit-ahead program
+    /// candidate. Stages nothing else; no completion results.
+    pub fn submit_with_head(&mut self, req: FlipSubmit) -> Result<SubmitResult, FlipChainError> {
         if self.state != FlipChainState::Active {
             return Err(FlipChainError::Stopped);
         }
@@ -548,6 +582,7 @@ impl FlipChain {
         if self.queue_len >= MAX_PENDING_TOKENS {
             return Err(FlipChainError::BufferInUse);
         }
+        let became_head = self.queue_len == 0;
         let token = self.next_token;
         self.next_token = self.next_token.saturating_add(1);
         let rec = TokenRecord {
@@ -559,6 +594,7 @@ impl FlipChain {
             pitch_bytes: req.pitch_bytes,
             format: req.format,
             state: FlipChainTokenState::Queued,
+            program: ProgramState::Unprogrammed,
         };
         match self.queue.get_mut(self.queue_len) {
             Some(slotq) => *slotq = Some(rec),
@@ -569,7 +605,127 @@ impl FlipChain {
             s.in_flight_token = Some(token);
         }
         self.counters.submitted = self.counters.submitted.saturating_add(1);
-        Ok(token)
+        Ok(SubmitResult { token, became_head })
+    }
+
+    /// Stage one flip, token-only wrapper (unchanged for landed
+    /// callers). The seat uses `submit_with_head` for CP-1.
+    pub fn submit(&mut self, req: FlipSubmit) -> Result<u64, FlipChainError> {
+        Ok(self.submit_with_head(req)?.token)
+    }
+
+    /// CP-3 ack: the kernel successfully pushed the program for the
+    /// current queued head. Only `Unprogrammed`/`PendingAck` can be
+    /// accepted; a double ack, a non-head token, or a terminal token
+    /// refuses `WrongState`. This is the only transition that permits
+    /// a later `Complete{Flipped}`.
+    pub fn note_program_accepted(&mut self, token: u64) -> Result<(), FlipChainError> {
+        if self.state != FlipChainState::Active {
+            return Err(FlipChainError::Stopped);
+        }
+        let head = match self.queue_get(0) {
+            Some(rec) if rec.token == token => rec,
+            _ => return Err(FlipChainError::WrongState),
+        };
+        if head.state != FlipChainTokenState::Queued {
+            return Err(FlipChainError::WrongState);
+        }
+        match head.program {
+            ProgramState::Unprogrammed | ProgramState::PendingAck => {
+                match self.queue.get_mut(0) {
+                    Some(Some(rec)) => rec.program = ProgramState::Accepted,
+                    _ => return Err(FlipChainError::WrongState),
+                }
+                Ok(())
+            }
+            ProgramState::Accepted | ProgramState::Refused => Err(FlipChainError::WrongState),
+        }
+    }
+
+    /// CP-3 refusal: the kernel could not push the program for the
+    /// current queued head. Legal from `Unprogrammed`, `PendingAck`,
+    /// and a late `Accepted` (never after the token is terminal).
+    /// Retires the token NOW as `Cancelled` (never `Flipped`) with no
+    /// NotifyVsync, then settles following terminal heads and asks
+    /// the kernel to program the next queued head via `ProgramFlip`.
+    /// Deterministic: no future vblank is required and no wedge.
+    pub fn note_program_refused(
+        &mut self,
+        token: u64,
+        ts_ns: u64,
+    ) -> Result<FlipChainBatch, FlipChainError> {
+        let mut batch = FlipChainBatch::empty();
+        if self.state != FlipChainState::Active {
+            return Err(FlipChainError::Stopped);
+        }
+        if ts_ns == 0 {
+            self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
+            return Err(FlipChainError::InvalidTimestamp);
+        }
+        let head = match self.queue_get(0) {
+            Some(rec) if rec.token == token => rec,
+            _ => return Err(FlipChainError::WrongState),
+        };
+        if head.state != FlipChainTokenState::Queued || head.program == ProgramState::Refused {
+            return Err(FlipChainError::WrongState);
+        }
+        self.queue_remove_at(0);
+        if let Ok(slot) = self.slot_mut(head.buffer) {
+            slot.in_flight_token = None;
+        }
+        self.last_emitted_token = head.token;
+        self.counters.cancelled = self.counters.cancelled.saturating_add(1);
+        self.counters.program_refused = self.counters.program_refused.saturating_add(1);
+        batch.push(FlipChainOutcome::Complete(FlipChainCompletion {
+            token: head.token,
+            buffer: head.buffer,
+            kind: CompletionKind::Cancelled,
+            ts_ns,
+            address: head.address,
+        }))?;
+        self.settle_after_head(ts_ns, &mut batch)?;
+        Ok(batch)
+    }
+
+    /// Per-token program state (`None` once retired or never issued).
+    pub fn program_state(&self, token: u64) -> Option<ProgramState> {
+        let pos = self.find_token_pos(token)?;
+        self.queue_get(pos).map(|rec| rec.program)
+    }
+
+    /// After a head retires outside the vblank loop: emit terminal
+    /// heads in FIFO order and ask the kernel to program the next
+    /// queued head (if any). `ProgramFlip` is emitted at most once per
+    /// head transition (only an `Unprogrammed` next head).
+    fn settle_after_head(
+        &mut self,
+        ts_ns: u64,
+        out: &mut FlipChainBatch,
+    ) -> Result<(), FlipChainError> {
+        while let Some(rec) = self.queue_get(0) {
+            match rec.state {
+                FlipChainTokenState::CancelledPending | FlipChainTokenState::SupersededPending => {
+                    self.emit_terminal_head(out, ts_ns)?;
+                }
+                FlipChainTokenState::Queued => {
+                    if rec.program == ProgramState::Unprogrammed {
+                        if let Some(Some(slot)) = self.queue.get_mut(0) {
+                            slot.program = ProgramState::PendingAck;
+                        }
+                        out.push(FlipChainOutcome::ProgramFlip {
+                            token: rec.token,
+                            buffer: rec.buffer,
+                            address: rec.address,
+                            segment: rec.segment,
+                            pitch_bytes: rec.pitch_bytes,
+                            format: rec.format,
+                        })?;
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Stage a cancellation: the token's completion (kind `Cancelled`)
@@ -625,8 +781,16 @@ impl FlipChain {
         };
         let kind = match rec.state {
             FlipChainTokenState::CancelledPending => CompletionKind::Cancelled,
-            // Queued-at-drain flips close as FailedHonest (A8).
-            FlipChainTokenState::Queued => CompletionKind::FailedHonest,
+            // Queued-at-drain flips close as FailedHonest (A8) only
+            // when the program was accepted; an unaccepted program was
+            // never a flip, so it retires Cancelled (CP-3 drain rule).
+            FlipChainTokenState::Queued => {
+                if rec.program == ProgramState::Accepted {
+                    CompletionKind::FailedHonest
+                } else {
+                    CompletionKind::Cancelled
+                }
+            }
             FlipChainTokenState::SupersededPending => CompletionKind::Superseded,
         };
         self.queue_remove_at(0);
@@ -730,13 +894,23 @@ impl FlipChain {
         *out = FlipChainBatch::empty();
         out.push(FlipChainOutcome::NotifyVsync { ts_ns: ev.ts_ns })?;
         let mut latched = false;
+        let mut head_retired = false;
         while let Some(rec) = self.queue_get(0) {
             match rec.state {
                 FlipChainTokenState::CancelledPending | FlipChainTokenState::SupersededPending => {
                     self.emit_terminal_head(out, ev.ts_ns)?;
+                    head_retired = true;
                 }
                 FlipChainTokenState::Queued => {
                     if latched || !ev.vsync_boundary {
+                        break;
+                    }
+                    // CP-3 fail-closed: an unaccepted program cannot
+                    // complete. Shed the proof (NotifyVsync stays), keep
+                    // the token queued; a later proof may retry.
+                    if rec.program != ProgramState::Accepted {
+                        self.counters.unacked_program_shed =
+                            self.counters.unacked_program_shed.saturating_add(1);
                         break;
                     }
                     self.queue_remove_at(0);
@@ -757,14 +931,8 @@ impl FlipChain {
                     self.programmed_format = rec.format;
                     self.last_emitted_token = rec.token;
                     self.counters.flipped = self.counters.flipped.saturating_add(1);
-                    out.push(FlipChainOutcome::ProgramFlip {
-                        token: rec.token,
-                        buffer: rec.buffer,
-                        address: rec.address,
-                        segment: rec.segment,
-                        pitch_bytes: rec.pitch_bytes,
-                        format: rec.format,
-                    })?;
+                    // CP-2: the completing token is NEVER the one
+                    // programmed in its own completion batch.
                     out.push(FlipChainOutcome::Complete(FlipChainCompletion {
                         token: rec.token,
                         buffer: rec.buffer,
@@ -773,8 +941,12 @@ impl FlipChain {
                         address: rec.address,
                     }))?;
                     latched = true;
+                    head_retired = true;
                 }
             }
+        }
+        if head_retired {
+            self.settle_after_head(ev.ts_ns, out)?;
         }
         Ok(())
     }

@@ -307,15 +307,21 @@ fn differential_vs_scanout_session_latch_order() {
     }
 
     let mut c = chain4();
-    c.submit(FlipSubmit {
-        buffer: 0,
-        address: VAS[0],
-        segment: 1,
-        pitch_bytes: PITCH,
-        format: PresentFormat::X8R8G8B8,
-        sync: SyncMode::VsyncLocked,
-    })
-    .unwrap();
+    let first = c
+        .submit_with_head(FlipSubmit {
+            buffer: 0,
+            address: VAS[0],
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
+        })
+        .unwrap();
+    c.note_program_accepted(first.token).unwrap();
+    // CP-1/CP-2: the first head is programmed at submit-ahead, the next
+    // head at the previous completion; together they match the session's
+    // per-vblank ProgramScanout order.
+    let mut chain_addrs: Vec<u64> = vec![VAS[0]];
     c.submit(FlipSubmit {
         buffer: 1,
         address: VAS[1],
@@ -325,7 +331,6 @@ fn differential_vs_scanout_session_latch_order() {
         sync: SyncMode::VsyncLocked,
     })
     .unwrap();
-    let mut chain_addrs: Vec<u64> = Vec::new();
     for ts in [100u64, 200] {
         let batch = c
             .on_hardware_vblank(HardwareVblank {
@@ -336,8 +341,9 @@ fn differential_vs_scanout_session_latch_order() {
             .unwrap();
         let mut i = 0;
         while i < batch.len {
-            if let Some(FlipChainOutcome::ProgramFlip { address, .. }) = batch.get(i) {
+            if let Some(FlipChainOutcome::ProgramFlip { token, address, .. }) = batch.get(i) {
                 chain_addrs.push(address);
+                c.note_program_accepted(token).unwrap();
             }
             i += 1;
         }

@@ -181,32 +181,50 @@ impl FlipChainAdapter {
                     pitch_bytes,
                     ..
                 }) => {
-                    // G6-2 real window flip stream encode.
-                    let surface = XrgbSurface {
-                        width: u16::try_from(self.timing.active_width).unwrap_or(0),
-                        height: u16::try_from(self.timing.active_height).unwrap_or(0),
-                        crop_width: u16::try_from(self.timing.active_width).unwrap_or(0),
-                        crop_height: u16::try_from(self.timing.active_height).unwrap_or(0),
-                        output_width: u16::try_from(self.timing.active_width).unwrap_or(0),
-                        output_height: u16::try_from(self.timing.active_height).unwrap_or(0),
-                        pitch_bytes,
-                        control: 0,
-                        update_flags: evo_window::release_elv(false),
-                    };
-                    let mut words = [0u32; WINDOW_FLIP_DWORDS];
-                    self.last_program_dwords = evo_window::encode_window_flip_pre_blackwell(
-                        &mut words,
-                        &surface,
-                        self.iso_ctx_dma,
-                        address,
-                    )
-                    .unwrap_or(0);
+                    self.encode_program(pitch_bytes, address);
                 }
                 None => {}
             }
             i += 1;
         }
         notifies
+    }
+}
+
+impl FlipChainAdapter {
+    /// G6-2 real window flip stream encode (a program-ahead push).
+    fn encode_program(&mut self, pitch_bytes: u32, address: u64) {
+        let surface = XrgbSurface {
+            width: u16::try_from(self.timing.active_width).unwrap_or(0),
+            height: u16::try_from(self.timing.active_height).unwrap_or(0),
+            crop_width: u16::try_from(self.timing.active_width).unwrap_or(0),
+            crop_height: u16::try_from(self.timing.active_height).unwrap_or(0),
+            output_width: u16::try_from(self.timing.active_width).unwrap_or(0),
+            output_height: u16::try_from(self.timing.active_height).unwrap_or(0),
+            pitch_bytes,
+            control: 0,
+            update_flags: evo_window::release_elv(false),
+        };
+        let mut words = [0u32; WINDOW_FLIP_DWORDS];
+        self.last_program_dwords = evo_window::encode_window_flip_pre_blackwell(
+            &mut words,
+            &surface,
+            self.iso_ctx_dma,
+            address,
+        )
+        .unwrap_or(0);
+    }
+
+    /// Model the C4 seat: ack every next-head ProgramFlip after the
+    /// batch is produced (the adapter treats the push as successful).
+    fn ack_programmed(&mut self, batch: &FlipChainBatch) {
+        let mut i = 0;
+        while i < batch.len {
+            if let Some(FlipChainOutcome::ProgramFlip { token, .. }) = batch.get(i) {
+                let _ = self.chain.note_program_accepted(token);
+            }
+            i += 1;
+        }
     }
 }
 
@@ -230,14 +248,19 @@ impl FlipChainSeam for FlipChainAdapter {
         pitch_bytes: u32,
     ) -> Result<u64, FlipChainError> {
         self.expected_address = address;
-        self.chain.submit(FlipSubmit {
+        let result = self.chain.submit_with_head(FlipSubmit {
             buffer,
             address,
             segment: 0,
             pitch_bytes,
             format: PresentFormat::X8R8G8B8,
             sync: SyncMode::VsyncLocked,
-        })
+        })?;
+        if result.became_head {
+            self.chain.note_program_accepted(result.token)?;
+            self.encode_program(pitch_bytes, address);
+        }
+        Ok(result.token)
     }
 
     fn on_hardware_vblank(&mut self, ts_us: u64) -> Result<u32, FlipChainError> {
@@ -250,6 +273,7 @@ impl FlipChainSeam for FlipChainAdapter {
             vsync_boundary: true,
             proven_address: self.expected_address,
         })?;
+        self.ack_programmed(&batch);
         Ok(self.process_batch(&batch))
     }
 
@@ -267,6 +291,7 @@ impl FlipChainSeam for FlipChainAdapter {
             vsync_boundary: true,
             proven_address: self.expected_address,
         })?;
+        self.ack_programmed(&batch);
         Ok(self.process_batch(&batch))
     }
 
