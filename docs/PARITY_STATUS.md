@@ -14,7 +14,7 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=140 checked=734 broken=0 |
+| Docs Links | PASS | files=141 checked=735 broken=0 |
 | Klog Tags | PASS | unique=342 sites=443 violations=0 |
 | Generated Docs Freshness | PASS | checked=20 stale=0 |
 | Model-to-KMD Wiring | PASS | models=57 wired=2 partial=22 unwired=33 |
@@ -70,7 +70,7 @@ Status: **PASS** `[V]` — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** `[V]` — files=140 checked=734 broken=0
+Status: **PASS** `[V]` — files=141 checked=735 broken=0
 
 ## Klog Tags
 
@@ -110,7 +110,7 @@ Status: **PASS** `[V]` — models=57 wired=2 partial=22 unwired=33
 - stop_budget_model: PARTIAL coverage=37% call_sites=32
 - submit_model: PARTIAL coverage=2% call_sites=7
 - telemetry: PARTIAL coverage=6% call_sites=3
-- vblank_notify_model: PARTIAL coverage=9% call_sites=9
+- vblank_notify_model: PARTIAL coverage=8% call_sites=9
 - vidpn_model: PARTIAL coverage=23% call_sites=11
 - vram_vaspace_model: PARTIAL coverage=3% call_sites=2
 - UNWIRED models are offline-only by design until wired into kernel-wddm; counts are informational, not a failure.
