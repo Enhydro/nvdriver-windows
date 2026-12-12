@@ -228,12 +228,14 @@ fn sequence_flush_gates_then_confirm_reopens() {
     assert!(should_flush(&inputs));
     let flushed = c.flush_for_mode_change(c.timing(), 100).unwrap();
     assert_eq!(flushed.len, 1);
+    // L1 locality: the flush batch itself retires `old` as Superseded
+    // (not vacuous post-flush loops over an empty hw batch).
     match flushed.get(0) {
         Some(crate::gpu::display::flip_chain_model::FlipChainOutcome::Complete(done)) => {
             assert_eq!(done.token, old);
             assert_eq!(done.kind, CompletionKind::Superseded);
         }
-        other => panic!("flush must complete the old token Superseded, got {other:?}"),
+        other => panic!("flush batch[0] must be Complete(Superseded), got {other:?}"),
     }
     assert!(c.mode_change_pending());
     assert_eq!(
@@ -248,15 +250,19 @@ fn sequence_flush_gates_then_confirm_reopens() {
         .map(|_| ()),
         Err(FlipChainError::ModeChangePending)
     );
-    // A retrace arriving while pending completes nothing for `old`.
+    // A retrace arriving while pending completes nothing for `old`:
+    // it already retired at flush. The hw batch carries one
+    // non-Complete outcome; assert over every outcome present.
     let batch = c.on_hardware_vblank(hw(101)).unwrap();
+    assert_eq!(batch.len, 1, "one non-completion outcome expected");
     for i in 0..batch.len {
-        if let Some(crate::gpu::display::flip_chain_model::FlipChainOutcome::Complete(done)) =
-            batch.get(i)
-        {
-            assert_ne!(done.token, old, "old-mode token must not complete Flipped");
-            assert_eq!(done.kind, CompletionKind::Superseded);
-        }
+        assert!(
+            !matches!(
+                batch.get(i),
+                Some(crate::gpu::display::flip_chain_model::FlipChainOutcome::Complete(_))
+            ),
+            "no token may complete after flush retired it"
+        );
     }
     assert!(should_confirm(&inputs, &ok()));
     c.confirm_mode_change().unwrap();
