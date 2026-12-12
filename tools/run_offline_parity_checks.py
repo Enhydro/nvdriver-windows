@@ -1461,11 +1461,17 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_unittest_suite(repo, "pe_gate_tests", "tests/kernel-module-gate"),
         # Cascade opt-in (G6-6): nested-parity/dashboard cascade tests
         # skip in default discover; the scorecard path enables them
-        # here. Nested cascades pop this env and set the recursion
-        # guard instead, bounding depth at one nested scorecard.
+        # here — unless already nested (PARITY_RUNNER_ENV set by a
+        # cascade test's subprocess), where cascades stay off so
+        # depth is bounded at one nested scorecard (DS-W2 J4 timing:
+        # dashboard trio alone is 697 s under load).
         _check_unittest_suite(
             repo, "parity_tests", "tests/parity",
-            env_extra={CASCADE_ENV: "1"},
+            env_extra=(
+                {}
+                if os.environ.get(PARITY_RUNNER_ENV) == "1"
+                else {CASCADE_ENV: "1"}
+            ),
             timeout=_parity_timeout_s(),
         ),
         _check_clean_room_tracked(repo),

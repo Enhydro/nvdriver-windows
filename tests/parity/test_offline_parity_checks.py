@@ -742,7 +742,7 @@ class RealCliInvocationTests(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
-            timeout=600,
+            timeout=900,
             env=env,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr)
