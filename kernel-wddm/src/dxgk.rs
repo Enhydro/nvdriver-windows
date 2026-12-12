@@ -3334,50 +3334,100 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
         let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        if ctx
+        // F-A7 mode-change flush/confirm (S6): on a successful
+        // head-0/ID_ALL commit, flush BEFORE re-arming so queued
+        // old-mode tokens retire deterministically and submits stay
+        // ModeChangePending until confirm as the last seat step. The
+        // core decision table (mode_change_model) owns flush/confirm
+        // gating; commit_success is true by the outer SUCCESS guard.
+        // Same single lock hold as the arm seat: no allocation (flush
+        // uses pool scratch), no waits, no map/unmap under the lock.
+        // IRQL: PASSIVE_LEVEL entry, brief DISPATCH hold.
+        let gate_allows = ctx
             .present_gate
             .consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)
-            == nv_win_core::hw_gate::GateDecision::Allow
-            && (parsed.affected_vid_pn_source_id == 0
-                || parsed.affected_vid_pn_source_id == u32::MAX)
+            == nv_win_core::hw_gate::GateDecision::Allow;
+        if parsed.affected_vid_pn_source_id == 0
+            || parsed.affected_vid_pn_source_id == u32::MAX
         {
             let awake = nv_win_core::gpu::irq_demux_model::pdisp_head_state_offset(0)
                 .map(|off| {
                     nv_win_core::gpu::irq_demux_model::head_state_is_awake(ctx.bar0_map.read32(off))
                 })
                 .unwrap_or(false);
-            if awake {
-                let arm_code = crate::vblank_chain::arm_head(&mut ctx.vblank_chain, 0);
-                let run_code =
-                    crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, true);
-                if arm_code != 0 || run_code != 0 {
-                    crate::vblank_chain::note_arm_failure(&ctx.vblank_chain);
+            let inputs = nv_win_core::gpu::display::mode_change_model::CommitSeatInputs {
+                commit_success: true,
+                affected_is_head0_or_all: true,
+                gate_allows,
+                path_powered_off: (parsed.flags
+                    & nv_win_abi::wddm_args::COMMITVIDPN_FLAG_PATH_POWERED_OFF)
+                    != 0,
+                head_awake: awake,
+            };
+            let mut flush_ok = false;
+            if nv_win_core::gpu::display::mode_change_model::should_flush(&inputs) {
+                if let Some(timing) = crate::vblank_chain::current_flip_timing(&ctx.vblank_chain)
+                {
+                    let flush_code =
+                        crate::vblank_chain::flush_for_mode_change(&mut ctx.vblank_chain, timing);
+                    if flush_code != 0 {
+                        crate::vblank_chain::note_mode_change_failure(&ctx.vblank_chain);
+                    } else {
+                        flush_ok = true;
+                    }
                 }
-            } else if crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, false) != 0 {
-                crate::vblank_chain::note_arm_failure(&ctx.vblank_chain);
             }
-            // S1b sampler (read-only snapshot refresh; no-op until the
-            // C3 executor publishes a notifier binding — default gates
-            // therefore never map or read hardware here).
-            crate::vblank_chain::sample_notifier_snapshot(&mut ctx.vblank_chain);
+            if gate_allows {
+                let (arm_ok, run_ok) = if awake {
+                    let arm_code = crate::vblank_chain::arm_head(&mut ctx.vblank_chain, 0);
+                    let run_code =
+                        crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, true);
+                    if arm_code != 0 || run_code != 0 {
+                        crate::vblank_chain::note_arm_failure(&ctx.vblank_chain);
+                    }
+                    (arm_code == 0, run_code == 0)
+                } else if crate::vblank_chain::set_head_running(&mut ctx.vblank_chain, 0, false) != 0 {
+                    crate::vblank_chain::note_arm_failure(&ctx.vblank_chain);
+                    (false, false)
+                } else {
+                    (false, false)
+                };
+                // S1b sampler (read-only snapshot refresh; no-op until the
+                // C3 executor publishes a notifier binding — default gates
+                // therefore never map or read hardware here).
+                crate::vblank_chain::sample_notifier_snapshot(&mut ctx.vblank_chain);
+                let outcome = nv_win_core::gpu::display::mode_change_model::FlushArmOutcome {
+                    flush_ok,
+                    arm_ok,
+                    run_ok,
+                };
+                if nv_win_core::gpu::display::mode_change_model::should_confirm(&inputs, &outcome)
+                    && crate::vblank_chain::confirm_mode_change(&mut ctx.vblank_chain) != 0
+                {
+                    crate::vblank_chain::note_mode_change_failure(&ctx.vblank_chain);
+                }
+            }
         }
     }
     // CommitVP `a` carries the cumulative arm-seat failure count
     // (F-d evidence on this existing site: 0 in failure-free runs;
     // emitted at exit, after the arm seat, so this call's failure
     // is visible even if it is the last commit before Stop).
-    let (arm_failures, unwind_count, s2_refusals) = if miniport_device_context.is_null() {
-        (0, 0, 0)
-    } else {
-        // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked above)
-        let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
-        (
-            crate::vblank_chain::arm_failures(&ctx.vblank_chain),
-            crate::vblank_chain::unwind_count(&ctx.vblank_chain),
-            crate::vblank_chain::s2_refusal_count(&ctx.vblank_chain),
-        )
-    };
-    klog::record(b"CommitVP", arm_failures, unwind_count, s2_refusals, 0);
+    // `d` carries mode-change flush/confirm rejects (F-A7).
+    let (arm_failures, unwind_count, s2_refusals, mode_change_failures) =
+        if miniport_device_context.is_null() {
+            (0, 0, 0, 0)
+        } else {
+            // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked above)
+            let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
+            (
+                crate::vblank_chain::arm_failures(&ctx.vblank_chain),
+                crate::vblank_chain::unwind_count(&ctx.vblank_chain),
+                crate::vblank_chain::s2_refusal_count(&ctx.vblank_chain),
+                crate::vblank_chain::mode_change_failure_count(&ctx.vblank_chain),
+            )
+        };
+    klog::record(b"CommitVP", arm_failures, unwind_count, s2_refusals, mode_change_failures);
     st
 }
 

@@ -180,6 +180,10 @@ pub struct VblankChainState {
     /// reserve list incomplete). Counted, sticky; emitted on the
     /// CommitVP record `c` field (existing site, no klog growth).
     s2_refusals: AtomicU64,
+    /// Mode-change flush/confirm rejects at the CommitVidPn seat
+    /// (F-A7). Counted, sticky; emitted on the CommitVP record `d`
+    /// field (existing site, no klog growth).
+    mode_change_failures: AtomicU64,
 
     /// THE `VblankNotifyChain` (M2 sole owner): proven gate, scanline
     /// anchor, present-id fence. Stepped only in `drain_one`.
@@ -311,6 +315,10 @@ impl VblankChainState {
             );
             core::ptr::write(
                 core::ptr::addr_of_mut!((*dst).s2_refusals),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).mode_change_failures),
                 AtomicU64::new(0),
             );
             Self::init_chain_field(dst, timing);
@@ -1530,6 +1538,23 @@ pub fn s2_refusal_count(state: &VblankChainState) -> u64 {
     state.s2_refusals.load(Ordering::Relaxed)
 }
 
+/// Count one mode-change flush/confirm reject at the CommitVidPn
+/// seat (F-A7). Sticky; emitted on the CommitVP record `d` field
+/// (existing site — no new klog record, baseline does not grow).
+///
+/// IRQL: any (atomic increment).
+pub fn note_mode_change_failure(state: &VblankChainState) {
+    state.mode_change_failures.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Mode-change flush/confirm rejects counted (CommitVP `d` field
+/// source).
+///
+/// IRQL: any (atomic read).
+pub fn mode_change_failure_count(state: &VblankChainState) -> u64 {
+    state.mode_change_failures.load(Ordering::Relaxed)
+}
+
 /// Arm a head as the vblank source on the OWNED chain (gate-5 modeset hook;
 /// starts NOT running).
 ///
@@ -1821,6 +1846,16 @@ pub fn restart_after_tdr(state: &mut VblankChainState) -> u64 {
     }
     publish(state);
     code
+}
+
+/// Current flip-chain timing, for the CommitVidPn modeset flush
+/// (F-A7): the flush passes the chain's own timing until the gate-5
+/// modeset executor supplies EDID timing at this seat. `None` when
+/// no flip chain exists (flush/confirm are then inert).
+///
+/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
+pub fn current_flip_timing(state: &VblankChainState) -> Option<FlipTiming> {
+    state.flip_chain.as_ref().map(|fc| fc.timing())
 }
 
 /// Mode-change flush (modeset seat passthrough).

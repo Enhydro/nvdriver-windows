@@ -1,7 +1,9 @@
 # Mode-change flush wiring (F-A7) — design note `[A]`
 
-**Status: DESIGN ONLY, awaiting KMD-lead interface OK before any code
-touch.** Evidence: `[A]` static analysis of this tree
+**Status: INTERFACE OK (KMD lead rulings: Q1 current-timing getter,
+Q2 confirm last after sampler, Q3 CommitVidPn-only, Q4 CommitVP `d`
+counter, Q5 flush-on-deny); implementing core-first, then separated
+kernel glue. Stack-only; lead rebases + runs the sole Windows gate.** Evidence: `[A]` static analysis of this tree
 (`wt/kmd3-modechange` at `f812c120`) plus public Microsoft Learn WDK
 docs `[D]` (fetched 2026-12-12, URLs below). No kernel file is touched
 by this note. Stack-only; needs the KMD lead's Windows gate on the

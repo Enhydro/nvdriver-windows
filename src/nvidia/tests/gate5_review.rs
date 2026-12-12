@@ -789,46 +789,122 @@ fn stageb_c1_arm_seat_pinned() {
         body.contains("crate::vblank_chain::unwind_count(&ctx.vblank_chain)"),
         "unwind count must ride the CommitVP b field (existing site)"
     );
-    // Control-flow dominance (G5-7 (6)): Allow + affected terms must
-    // sit INSIDE the arm `if` header, not as loose statements. The
-    // slice is anchored at the `if` keyword and must contain no
-    // statement terminator — statement-let mutants fail either way.
-    let if_at = body[..consult_at]
-        .rfind("if ctx")
-        .expect("arm if header missing");
-    let cond_end = body[consult_at..]
-        .find("{\n")
-        .expect("arm if-header close missing")
+    // Control-flow dominance (G5-7 (6), F-A7 seat shape): the Allow
+    // verdict must be bound by the exact `consult == Allow`
+    // comparison in its let statement (never a bare consult call),
+    // the affected predicate must be one if condition (head 0 /
+    // ID_ALL, no other disjunction), and the arm must sit inside
+    // `if gate_allows` after that header. Replacing the comparison
+    // with `true` must fail here.
+    let let_end = body[consult_at..]
+        .find(';')
+        .expect("gate_allows let statement missing")
         + consult_at;
+    let let_stmt = &body[consult_at..let_end];
+    assert!(
+        let_stmt.contains("== nv_win_core::hw_gate::GateDecision::Allow"),
+        "gate_allows must be bound by the Allow comparison: {let_stmt}"
+    );
+    let if_at = body[..affected_at]
+        .rfind("if parsed")
+        .expect("affected if header missing");
+    let cond_end = body[affected_at..]
+        .find("{\n")
+        .expect("affected if-header close missing")
+        + affected_at;
     let cond = &body[if_at..cond_end];
     assert!(
         !cond.contains(';'),
-        "arm predicate must be one if condition, not statements"
+        "affected predicate must be one if condition, not statements"
     );
     assert!(
         cond.matches("||").count() == 1
             && cond.contains("|| parsed.affected_vid_pn_source_id == u32::MAX"),
-        "arm predicate's only disjunction must be the ID_ALL term (no || bypass)"
+        "affected predicate's only disjunction must be the ID_ALL term (no || bypass)"
     );
-    let normalized: String = cond.split_whitespace().collect::<Vec<_>>().join(" ");
-    let expected = "if ctx .present_gate .consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout) == nv_win_core::hw_gate::GateDecision::Allow && (parsed.affected_vid_pn_source_id == 0 || parsed.affected_vid_pn_source_id == u32::MAX)";
-    assert_eq!(
-        normalized, expected,
-        "arm condition must be exactly the Allow + affected chain"
+    let gate_if_at = body.find("if gate_allows").expect("arm gate if missing");
+    assert!(
+        consult_at < gate_if_at && gate_if_at < arm_at,
+        "Allow comparison ({consult_at}) must gate arm ({arm_at}) via if gate_allows ({gate_if_at})"
     );
     for needle in [
-        "GateDecision::Allow",
         "affected_vid_pn_source_id == 0",
         "affected_vid_pn_source_id == u32::MAX",
     ] {
         assert!(
             cond.contains(needle),
-            "arm predicate term {needle} must be inside the if condition"
+            "affected predicate term {needle} must be inside the if condition"
         );
     }
     assert!(
         !body.contains("note_flip("),
         "C1 arm seat must not submit flips (that is C2/S3)"
+    );
+}
+
+#[test]
+fn modechange_flush_seat_pinned() {
+    // F-A7 (S6): DxgkDdiCommitVidPn flushes queued old-mode tokens
+    // BEFORE re-arming head 0 and confirms only after arm + sampler
+    // succeed (core decision table in mode_change_model owns the
+    // gating). Flips the pre-fix "zero callers" state to exactly one
+    // flush and one confirm call site, in this handler only.
+    // KNOWN LIMITS: text pins are best-effort — normalization strips
+    // comments/strings so needles cannot hide there, but aliasing or
+    // indirection could evade them, and source order proves call-site
+    // placement, not runtime reachability (the core decision tests
+    // own the branch table).
+    let start = DXGK_RS
+        .find("fn dxgk_ddi_commit_vid_pn(")
+        .expect("commit handler missing");
+    let rest = &DXGK_RS[start..];
+    let end = rest
+        .find("\nunsafe extern")
+        .expect("commit handler close missing");
+    let body = normalized_code(&rest[..end]);
+    assert_eq!(
+        body.matches("flush_for_mode_change(").count(),
+        1,
+        "exactly one flush call site in the commit handler"
+    );
+    assert_eq!(
+        body.matches("confirm_mode_change(").count(),
+        1,
+        "exactly one confirm call site in the commit handler"
+    );
+    let flush_at = body.find("flush_for_mode_change(").unwrap();
+    let arm_at = body.find("arm_head(&mutctx.vblank_chain,0)").unwrap();
+    let sample_at = body.find("sample_notifier_snapshot(").unwrap();
+    let confirm_at = body.find("confirm_mode_change(").unwrap();
+    assert!(
+        flush_at < arm_at && arm_at < sample_at && sample_at < confirm_at,
+        "seat order must be flush ({flush_at}) -> arm ({arm_at}) -> sample ({sample_at}) -> confirm ({confirm_at})"
+    );
+    assert!(
+        body.contains("should_flush(&inputs)") && body.contains("should_confirm(&inputs,&outcome)"),
+        "seat must execute the core mode-change decision table"
+    );
+    let whole = normalized_code(DXGK_RS);
+    assert_eq!(
+        whole.matches("flush_for_mode_change(").count(),
+        1,
+        "zero flush callers anywhere else in dxgk.rs"
+    );
+    assert_eq!(
+        whole.matches("confirm_mode_change(").count(),
+        1,
+        "zero confirm callers anywhere else in dxgk.rs"
+    );
+    // Raw-needle (string-carrying site): CommitVP `d` field carries
+    // mode-change rejects on the existing record (no klog growth).
+    let raw = &rest[..end];
+    assert!(
+        raw.contains("klog::record(b\"CommitVP\", arm_failures, unwind_count, s2_refusals, mode_change_failures)"),
+        "CommitVP d field must carry mode_change_failures"
+    );
+    assert!(
+        raw.contains("mode_change_failure_count(&ctx.vblank_chain)"),
+        "CommitVP d source must be the sticky mode-change counter"
     );
 }
 
