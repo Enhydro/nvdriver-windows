@@ -1781,6 +1781,14 @@ fn stageb_s2_skeleton_pinned() {
         s1n.contains("s2_caller_specs[..self.s2_caller_count]"),
         "session-match must compare the full spec slice, not just count (R3)"
     );
+    assert_eq!(
+        s1n.matches(
+            "ifself.s2_caller_live&&(request.caller_reserve_count!=self.s2_caller_count||request.caller_reserves[..request.caller_reserve_count]!=self.s2_caller_specs[..self.s2_caller_count]){"
+        )
+        .count(),
+        1,
+        "session-match guard must be the exact condition (neutralization kills it)"
+    );
     assert!(
         s1n.contains("ampere_s2_scanout_arch()"),
         "step-1 must bind with the session-detected arch, never a hardcoded constant"
@@ -1943,6 +1951,16 @@ fn stageb_s2_skeleton_pinned() {
         2,
         "every binding branch must clear the mapped VA (F-A3 false-proof)"
     );
+    let set_at = VBLANK_RS
+        .find("pub(crate) fn note_notifier_mapped(")
+        .expect("mapped setter missing");
+    let set_r = &VBLANK_RS[set_at..];
+    let set_e = set_r.find("\n}\n").expect("mapped setter close missing");
+    let setn = normalized_code(&set_r[..set_e]);
+    assert!(
+        setn.contains("[0;NOTIFIER_DWORDS],false"),
+        "VA clear must publish an invalid snapshot immediately (R1 timing)"
+    );
     let samp_at = VBLANK_RS
         .find("pub fn sample_notifier_snapshot(")
         .expect("sampler missing");
@@ -1969,6 +1987,10 @@ fn stageb_s2_skeleton_pinned() {
         paan.matches("consume_refusal_batch(").count(),
         2,
         "seat-refusal and ack-failure must both consume the refusal batch (F-A5)"
+    );
+    assert!(
+        paan.contains("flip_refused.fetch_add"),
+        "ack-failure path must count flip_refused (F-A5 diagnostics)"
     );
     let seat_at = DXGK_RS
         .find("0 if out.became_head")
