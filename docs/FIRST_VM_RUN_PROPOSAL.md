@@ -22,6 +22,39 @@ acts only after explicit user approval of this exact scope.**
    [read-only `wait_and_collect` poller](VM_RUN_PROTOCOL.md) is staged.
    Every test below is bounded by an explicit timeout.
 
+**Landed-state ledger (2026-12-11, `[A]` static check vs main `1a26629`
+and the unlanded adoption stack):**
+
+- **Hardware vblank chain: LANDED on main** (G6-11/G6-11b/G6-11c =
+  `87820ec`/`d7d2f4c`/`1a26629`, equivalent to the audited `a86dfd8`
+  stack): ISR claim+notify, DPC drain, proven gate, flip-chain feed.
+- **KMD adoption seats: NOT landed.** The adoption stack
+  (`wt/kmd-g6-adopt`, rebased on `1a26629`) is pending the landing
+  helper's full gate; precondition 2 is **not met** for the deployed
+  image until it lands and a flip-fix image is built from it.
+- **Item (a) GET_ACTIVE probe call site: PARTIAL.** A single-variant
+  (20-byte R620) `SYSTEM_GET_ACTIVE` call site exists (head readback +
+  connector probe, `AmpOutAct` records, heads 0–3); the dual-variant
+  16 B/20 B `GtActPrb` probe as specified is **not wired**.
+  Precondition 2 is not met for item (a) as written.
+- **Item (b) readbacks: PARTIAL.** `DFP_GET_INFO`,
+  `SPECIFIC_OR_GET_INFO`, `DP_GET_CAPS`, `SYSTEM_GET_SUPPORTED`,
+  `SYSTEM_GET_NUM_HEADS`, and EDID call sites exist in the diagnostic
+  probe; the native-AUX DPCD read path is **not wired** (Pi-K1
+  ticket). The flush-on-probe-complete retention fix exists only in
+  the unlanded adoption stack.
+- **Flip-fix-verified image: NOT MET.** The installed image
+  (`1f7a96e5`) contains no flip fix; no flip-fix image has been built
+  or deployed. Standing user rule remains: only deploy with the flip
+  fix. Precondition 1 is not met.
+- **Preflight: NOT MET for a future run.** Last PASS was the 18:1x
+  exception run; the host has rebooted since. Precondition 3 must
+  pass fresh at run time.
+- **KD: PARTIAL.** A `g`-only KD session from the exception run
+  remains attached on the DbgBreakPoint-free installed image (no
+  poll-12 halt observed); the run protocol's boot-break attach at
+  the next guest boot is still required for a clean run record.
+
 Evidence discipline: outcomes observed in the VM earn `[VM]` only —
 never `[H]`. A failed/aborted item earns no tag beyond the abort record.
 
@@ -129,9 +162,11 @@ set; the repo currently reports `FlipCaps = 0x2`).
 
 ## (d) Hardware vblank counter observation (no completion wired)
 
-Constraint: G5-4's latched-vblank design is proposal-only
-(`GATE_ACCEPTANCE_AUDIT` §3.7: NO-GO; OQ-2 hardware vector UNVERIFIED).
-This item observes the counter; it wires nothing.
+Constraint (updated): the hardware vblank chain has since landed
+offline on main (G6-11/11b/11c); OQ-2 vector routing remains
+UNVERIFIED for silicon. This item still observes only — it wires
+nothing, and its counters do not by themselves prove the landed
+chain on this guest.
 
 - **Exact operations:** `SYSTEM_GET_VBLANK_COUNTER (0x730105)`
   read-only polls on the active head — N=16 samples, 100 ms apart

@@ -2246,7 +2246,10 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
     // Vblank drain seat (Stop): retire staged flips as cancellations and
     // disarm before the poller join. EN clear is de-init: unconditional
     // on Stop/TDR, never permit-gated, never sampled after note_stop
-    // cleared permits (K3 ruling). Drain failure never changes NTSTATUS.
+    // cleared permits (K3 ruling). Caveat: the EN write itself only
+    // happens when a HardwareHead source is armed (stop_vblank/
+    // control_vblank guard); with no head armed there is no EN bit set
+    // to clear. Drain failure never changes NTSTATUS.
     crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, true);
     // SAFETY: ctx is the null-checked live adapter context; the callee's # Safety contract (bounded join, no free on timeout) is upheld by the caller-side skip logic below
     let poller_stopped = unsafe { stop_hw_completion_poller(ctx) };
