@@ -3186,6 +3186,8 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_visibility(
             for head in 0..4u32 {
                 let _ = ctx.display.set_visibility(head, show);
             }
+            // Mirror covers source 0 only (single-source wiring);
+            // DisplayEngine heads 0..3 above are the metadata truth.
             let (req, ok) = ctx.present_gate.note_visibility(0, show);
             vis_all = Some(u64::from(show));
             (NtStatus::SUCCESS, req, ok)

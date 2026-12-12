@@ -140,7 +140,14 @@ class RealRepoScanTests(unittest.TestCase):
         # F7: KdDetCtl logs the post-verdict outcome.
         self.assertIn("u64::from(!refused)", dxgk)
         # F5: production verdict fn exists with the corrected rule.
+        # Rule-body needle (G5-7 re-check): the old AlwaysConnected
+        # poll-refusal must not be reintroducible by silent revert.
         self.assertIn("pub const fn display_detect_verdict", child)
+        self.assertIn("ty > DISPLAYDETECTCONTROL_DISABLEHPD", child)
+        self.assertNotIn(
+            "poll && matches!(awareness, HpdAwareness::AlwaysConnected)", child
+        )
+        self.assertIn("display_detect_verdict(word, awareness)", dxgk)
 
 
 class SyntheticSlotTests(unittest.TestCase):
