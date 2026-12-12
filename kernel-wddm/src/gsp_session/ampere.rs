@@ -2406,12 +2406,27 @@ impl GspRuntimeSession {
         win_mask: u32,
         nheads: u32,
     ) {
+        // DENY-MORE (gate-9 bypass closure): this function used to trust
+        // raw `gate >= 3` / `gate >= 4` numeric thresholds, so any caller
+        // passing 5..=9 reached kick + bare UPDATE. Fail closed on the
+        // action mapping instead: only Probe/Allocate/NopKick/BareUpdate
+        // may proceed at all; every other digit returns before any work.
+        let action = action_for_gate(gate);
+        if !matches!(
+            action,
+            EvoGateAction::Probe
+                | EvoGateAction::AllocateChannels
+                | EvoGateAction::NopKick
+                | EvoGateAction::LegacyBareUpdate
+        ) {
+            return;
+        }
         self.ampere_evo_classes(bar0, client, device, win_mask, nheads);
         let root_ok = self.ampere_evo_root(bar0, client, device);
         let heads_before = self.ampere_evo_head_readback(bar0, client, 0);
         // SAFETY: called at Evo gate milestones; flushes the initialized klog ring to the Evo dump file
         unsafe { klog::flush_to_evo_file() };
-        if gate < 2 || !root_ok {
+        if gate < 2 || action == EvoGateAction::Probe || !root_ok {
             return;
         }
         if !self.ampere_evo_core_alloc(bar0, client, ic, isub) {
@@ -2422,8 +2437,13 @@ impl GspRuntimeSession {
         let win = self.ampere_evo_window_alloc(bar0, client, ic, isub, win_mask);
         // SAFETY: called at Evo gate milestones; flushes the initialized klog ring to the Evo dump file
         unsafe { klog::flush_to_evo_file() };
-        // A kick (gate >= 3) changes display state: it needs an active head to compare against / restore.
-        if gate < 3 || heads_before == 0 || !evo_kick_begin() {
+        // A kick (NopKick/LegacyBareUpdate actions) changes display
+        // state: it needs an active head to compare against / restore.
+        if gate < 3
+            || !matches!(action, EvoGateAction::NopKick | EvoGateAction::LegacyBareUpdate)
+            || heads_before == 0
+            || !evo_kick_begin()
+        {
             if gate >= 3 && heads_before == 0 {
                 klog::record(b"EvoSafe", 5, 0, 0, 0);
             }
@@ -2435,7 +2455,7 @@ impl GspRuntimeSession {
         // a bare UPDATE (`NVC67x_UPDATE` 0x200, data 1 = RELEASE_ELV, the encoding already consumed by Core in
         // runs #81/#84). Core first; Window only if Core consumed its stream.
         let upd = [0u32, (1 << 18) | 0x200, 1];
-        let (words, cs, ws): (&[u32], u64, u64) = if gate >= 4 {
+        let (words, cs, ws): (&[u32], u64, u64) = if action == EvoGateAction::LegacyBareUpdate {
             (&upd, 2, 0x20)
         } else {
             (&upd[..1], 1, 0x10)
