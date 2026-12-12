@@ -1318,3 +1318,22 @@ fn no_kernel_cp_adoption_yet() {
         }
     }
 }
+
+#[test]
+fn cp_symbols_survive_seam_merges() {
+    // CP-only source needle (no S2 symbols): the program-ahead API and
+    // the legacy/option-(a) path must survive seam rebases.
+    for needle in [
+        "pub fn submit_with_head",
+        "pub struct SubmitResult",
+        "pub enum ProgramState",
+        "pub fn note_program_accepted",
+        "pub fn note_program_refused",
+        "program_state_invalid",
+    ] {
+        assert!(
+            FLIP_CHAIN_RS.contains(needle),
+            "CP needle missing after seam merge: {needle}"
+        );
+    }
+}
