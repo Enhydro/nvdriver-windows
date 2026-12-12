@@ -627,3 +627,447 @@ fn differential_chain_ops_equal_model_counters() {
     assert!(m.notify_emitted() <= m.hw_vblank_accepted());
     assert!(m.completions_notified() <= m.notify_emitted());
 }
+
+// ---------------------------------------------------------------------
+// C-23 property sweeps (malformed-input / invariant hardening).
+// ---------------------------------------------------------------------
+
+#[test]
+fn invalid_heads_never_panic_and_never_open_path() {
+    // Every possible head byte: arm/set_running must be total, and
+    // only head 0 opens the completion path (completion_path_open
+    // names head 0 as the single-source head).
+    for head in 0u32..=255 {
+        let head = head as u8;
+        let mut m = model();
+        let mut tk = 1u64;
+        m.arm_head(head);
+        m.set_head_running(head, true);
+        m.step(DdiEvent::ControlInterrupt {
+            source: VIDPN_SOURCE_ID,
+            enable: true,
+        });
+        let (report, id) = flip(&mut m, &mut tk, 0x0050_0000);
+        assert_eq!(report.error, None, "queue must work head={head}");
+        if head == 0 {
+            assert_eq!(m.wait_verdict(), WaitVerdict::Progressing, "head 0");
+            assert_eq!(m.flip_outcome(id), Some(FlipOutcome::Completable));
+        } else {
+            assert_eq!(
+                m.wait_verdict(),
+                WaitVerdict::HeldSilentHang {
+                    reason: HeldReason::NoSourceArmed,
+                    held_ms: 0,
+                },
+                "head {head} must not open the path"
+            );
+            assert_eq!(
+                m.flip_outcome(id),
+                Some(FlipOutcome::Held(HeldReason::NoSourceArmed))
+            );
+        }
+        // Recovery: arming the real head 0 always opens the path.
+        m.arm_head(0);
+        m.set_head_running(0, true);
+        assert_eq!(
+            m.wait_verdict(),
+            WaitVerdict::Progressing,
+            "recover head={head}"
+        );
+    }
+}
+
+#[test]
+fn wait_verdict_truth_table_and_held_saturation() {
+    let mut m = model();
+    let mut tk = 1u64;
+    assert_eq!(m.wait_verdict(), WaitVerdict::NoWaitOpen);
+    // A mode-change program alone opens no OS wait (is_flip=false),
+    // even though a tracked flip is pending.
+    let (_r, mode_id) = flip_kind(&mut m, &mut tk, 0x0060_0000, true);
+    assert_eq!(m.wait_verdict(), WaitVerdict::NoWaitOpen);
+    assert_eq!(
+        m.flip_outcome(mode_id),
+        Some(FlipOutcome::Held(HeldReason::NoSourceArmed))
+    );
+    // A real flip opens the wait; priority: source > head > interrupts.
+    let (_r, id) = flip(&mut m, &mut tk, 0x0061_0000);
+    assert_eq!(
+        m.wait_verdict(),
+        WaitVerdict::HeldSilentHang {
+            reason: HeldReason::NoSourceArmed,
+            held_ms: 0,
+        }
+    );
+    m.step(DdiEvent::TdrTick { elapsed_ms: 500 });
+    assert_eq!(m.wait_held_ms(), 500);
+    assert_eq!(m.silent_ticks(), 1);
+    // Wrong head armed+running: still NoSourceArmed (head 0 is the path).
+    m.arm_head(1);
+    m.set_head_running(1, true);
+    m.step(DdiEvent::ControlInterrupt {
+        source: VIDPN_SOURCE_ID,
+        enable: true,
+    });
+    assert_eq!(
+        m.wait_verdict(),
+        WaitVerdict::HeldSilentHang {
+            reason: HeldReason::NoSourceArmed,
+            held_ms: 500,
+        }
+    );
+    // Right head armed but not running beats disabled interrupts.
+    m.arm_head(0);
+    m.step(DdiEvent::ControlInterrupt {
+        source: VIDPN_SOURCE_ID,
+        enable: false,
+    });
+    assert_eq!(
+        m.wait_verdict(),
+        WaitVerdict::HeldSilentHang {
+            reason: HeldReason::HeadNotRunning,
+            held_ms: 500,
+        }
+    );
+    m.set_head_running(0, true);
+    assert_eq!(
+        m.wait_verdict(),
+        WaitVerdict::HeldSilentHang {
+            reason: HeldReason::InterruptsDisabled,
+            held_ms: 500,
+        }
+    );
+    // Path open: Progressing; TDR ticks no longer accumulate held time.
+    m.step(DdiEvent::ControlInterrupt {
+        source: VIDPN_SOURCE_ID,
+        enable: true,
+    });
+    assert_eq!(m.wait_verdict(), WaitVerdict::Progressing);
+    assert_eq!(m.flip_outcome(id), Some(FlipOutcome::Completable));
+    m.step(DdiEvent::TdrTick { elapsed_ms: 700 });
+    assert_eq!(
+        m.wait_held_ms(),
+        500,
+        "held_ms must freeze while progressing"
+    );
+    assert_eq!(m.silent_ticks(), 1);
+    // Held again: saturation at u32::MAX, never wraps.
+    m.step(DdiEvent::ControlInterrupt {
+        source: VIDPN_SOURCE_ID,
+        enable: false,
+    });
+    m.step(DdiEvent::TdrTick {
+        elapsed_ms: u32::MAX,
+    });
+    assert_eq!(m.wait_held_ms(), u32::MAX);
+    assert_eq!(m.silent_ticks(), 2);
+    m.step(DdiEvent::TdrTick {
+        elapsed_ms: u32::MAX,
+    });
+    assert_eq!(m.wait_held_ms(), u32::MAX, "held_ms saturates, never wraps");
+    assert_eq!(m.silent_ticks(), 3);
+    // Completing the flip closes the wait (held_ms retained as record).
+    m.step(DdiEvent::ControlInterrupt {
+        source: VIDPN_SOURCE_ID,
+        enable: true,
+    });
+    let report = m.step(DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: 0x0060_0000,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: FINISHED,
+    });
+    assert_eq!(report.completed, 1);
+    // The second flip (0x0061_0000) is still pending behind the mode
+    // change, so the wait remains open and progressing.
+    assert_eq!(m.wait_verdict(), WaitVerdict::Progressing);
+    let report = m.step(DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: 0x0061_0000,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: FINISHED,
+    });
+    assert_eq!(report.completed, 1);
+    assert_eq!(m.wait_verdict(), WaitVerdict::NoWaitOpen);
+}
+
+#[test]
+fn disarm_failed_only_wait_is_held_no_source() {
+    let mut m = model();
+    let mut tk = 1u64;
+    let (_r, id) = flip(&mut m, &mut tk, 0x0070_0000);
+    m.disarm();
+    assert_eq!(m.flip_outcome(id), Some(FlipOutcome::FailedHonest));
+    assert_eq!(m.failed_honest(), 1);
+    // FailedHonest flips still hold the OS wait open (dxgkrnl was
+    // never told), now under NoSourceArmed.
+    assert_eq!(
+        m.wait_verdict(),
+        WaitVerdict::HeldSilentHang {
+            reason: HeldReason::NoSourceArmed,
+            held_ms: 0,
+        }
+    );
+    // Disarming again does not double-count the failure.
+    m.disarm();
+    assert_eq!(m.failed_honest(), 1);
+}
+
+#[test]
+fn scanline_accounting_frozen_until_tick_advances() {
+    let mut m = model();
+    let mut tk = 1u64;
+    // Initial raster (0,false) equals the model's initial last_scanline,
+    // so even the first query counts as frozen.
+    for _ in 0..3 {
+        m.step(DdiEvent::GetScanLine);
+    }
+    assert_eq!(m.scanline_queries(), 3);
+    assert_eq!(m.scanline_frozen_ticks(), 3);
+    assert_eq!(m.last_scanline(), (0, false));
+    armed_running_enabled(&mut m);
+    let (_r, _id) = flip(&mut m, &mut tk, 0x0080_0000);
+    m.step(DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: 0x0080_0000,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: FINISHED,
+    });
+    m.step(DdiEvent::GetScanLine);
+    assert_eq!(
+        m.last_scanline(),
+        (1, false),
+        "one accepted retrace = tick 1"
+    );
+    assert_eq!(
+        m.scanline_frozen_ticks(),
+        3,
+        "advanced raster is not frozen"
+    );
+    m.step(DdiEvent::GetScanLine);
+    assert_eq!(m.scanline_frozen_ticks(), 4);
+    // Software ticks never advance the raster.
+    for _ in 0..5 {
+        m.step(DdiEvent::SoftwareTimerTick);
+    }
+    m.step(DdiEvent::GetScanLine);
+    assert_eq!(m.last_scanline(), (1, false));
+    assert_eq!(m.scanline_frozen_ticks(), 5);
+    assert_eq!(m.scanline_queries(), 6);
+}
+
+#[test]
+fn finished_notifier_record_sweep() {
+    use super::super::evo_notifier::{decode_notifier, NotifierStatus};
+    // finished_notifier_record: header = 2<<30 | present_count (bits
+    // 7:0), reserved word 0, timestamp halves 0x89ab_cdef/0x0000_0002.
+    // Field/immediate bits are NOT set by the record builder.
+    for count in 0u32..=255 {
+        let rec = finished_notifier_record(count as u8);
+        assert_eq!(rec.len(), NOTIFIER_DWORDS);
+        assert_eq!(rec[0], 0x8000_0000 | count);
+        assert_eq!(rec[1], 0);
+        assert_eq!(rec[2], 0x89ab_cdef);
+        assert_eq!(rec[3], 0x0000_0002);
+        for class in [
+            NotifierClass::C67dCore,
+            NotifierClass::C67eWindow,
+            NotifierClass::Ca7dCore,
+            NotifierClass::Ca7eWindow,
+        ] {
+            let st = decode_notifier(class, &rec).unwrap();
+            assert_eq!(st.status, NotifierStatus::Finished, "count {count}");
+            assert_eq!(st.present_count, count as u8);
+            assert!(!st.field);
+            assert!(!st.immediate_flip);
+            assert_eq!(st.timestamp, Some(0x0000_0002_89ab_cdef));
+        }
+    }
+}
+
+#[test]
+fn duplicate_token_aliasing_is_counted_exactly() {
+    // M5 promises unique allocator tokens; a duplicated token is
+    // malformed input. The model must stay total and count each
+    // retire op once (matching is by present_id AND address).
+    let mut m = model();
+    armed_running_enabled(&mut m);
+    let ev = |address: u64| DdiEvent::SetVidPnSourceAddress {
+        source: VIDPN_SOURCE_ID,
+        segment: 1,
+        address,
+        pitch_bytes: 7680,
+        mode_change: false,
+        flip_immediate: false,
+        flip_token: 42,
+        format: PresentFormat::B8G8R8A8,
+    };
+    assert_eq!(m.step(ev(0x0090_0000)).error, None);
+    assert_eq!(m.step(ev(0x0091_0000)).error, None);
+    let tracked = m.flips();
+    assert_eq!(tracked[0].unwrap().present_id, 42);
+    assert_eq!(tracked[1].unwrap().present_id, 42);
+    for addr in [0x0090_0000u64, 0x0091_0000] {
+        let r = m.step(DdiEvent::HardwareVblank {
+            head: 0,
+            hw_address: addr,
+            notifier_class: NotifierClass::Ca7eWindow,
+            notifier_words: FINISHED,
+        });
+        assert_eq!(r.completed, 1, "one retire per vblank addr={addr:#x}");
+    }
+    assert_eq!(m.completions_notified(), 2);
+    assert_eq!(m.flip_outcome(42), Some(FlipOutcome::CompletedNotified));
+    assert!(m
+        .flips()
+        .iter()
+        .flatten()
+        .all(|f| f.state == FlipState::CompletedNotified));
+}
+
+#[test]
+fn encode_state_truncation_prefix_property() {
+    let mut m = model();
+    let mut tk = 1u64;
+    armed_running_enabled(&mut m);
+    let (_r, _a) = flip(&mut m, &mut tk, 0x00a0_0000);
+    let (_r, _b) = flip(&mut m, &mut tk, 0x00a1_0000);
+    m.step(DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: 0x00a0_0000,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: FINISHED,
+    });
+    m.step(DdiEvent::SoftwareTimerTick);
+    m.step(DdiEvent::GetScanLine);
+    m.step(DdiEvent::TdrTick { elapsed_ms: 42 });
+    let mut full = [0u8; 512];
+    let full_len = m.encode_state(&mut full);
+    assert!(full_len >= 68);
+    for len in 0..=(full_len + 16) {
+        let mut out = [0xaau8; 600];
+        let n = m.encode_state(&mut out[..len]);
+        let want_n = core::cmp::min(full_len, (len / 4) * 4);
+        assert_eq!(n, want_n, "len {len}");
+        assert_eq!(&out[..n], &full[..n], "prefix property len {len}");
+        assert!(
+            out[n..len].iter().all(|&b| b == 0xaa),
+            "bytes past returned pos must be untouched (len {len})"
+        );
+    }
+}
+
+#[test]
+fn successful_eviction_only_completed_slots() {
+    // Normal eviction path: a full table evicts the oldest
+    // CompletedNotified slot (compacting FIFO order); the evicted
+    // completion remains counted.
+    let mut m = model();
+    armed_running_enabled(&mut m);
+    let mut tk = 1u64;
+    let mut addr = 0x00b0_0000u64;
+    let mut ids = [(0u64, 0u64); 3];
+    for slot in ids.iter_mut() {
+        let (_r, id) = flip(&mut m, &mut tk, addr);
+        *slot = (id, addr);
+        addr += 0x10000;
+    }
+    // Complete the head flip; queue a fourth to fill all slots.
+    m.step(DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: ids[0].1,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: FINISHED,
+    });
+    let (_r, id4) = flip(&mut m, &mut tk, addr);
+    addr += 0x10000;
+    assert_eq!(
+        m.flip_outcome(ids[0].0),
+        Some(FlipOutcome::CompletedNotified)
+    );
+    // Complete the second; queue a fifth -> evicts the first completed.
+    m.step(DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: ids[1].1,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: FINISHED,
+    });
+    let (_r, id5) = flip(&mut m, &mut tk, addr);
+    assert_eq!(m.flip_outcome(ids[0].0), None, "oldest completed evicted");
+    assert_eq!(
+        m.flip_outcome(ids[1].0),
+        Some(FlipOutcome::CompletedNotified)
+    );
+    assert_eq!(
+        m.completions_notified(),
+        2,
+        "evicted completion stays counted"
+    );
+    let mut slot_ids = [0u64; 4];
+    for (i, f) in m.flips().iter().flatten().enumerate() {
+        slot_ids[i] = f.present_id;
+    }
+    assert_eq!(
+        slot_ids,
+        [ids[1].0, ids[2].0, id4, id5],
+        "FIFO order preserved"
+    );
+    assert_eq!(m.flip_outcome(ids[2].0), Some(FlipOutcome::Completable));
+    assert_eq!(m.flip_outcome(id4), Some(FlipOutcome::Completable));
+}
+
+#[test]
+#[ignore = "C-23 suspected bug: push_flip (flip_completion_model.rs:461-490) evicts slot 0 by default when no CompletedNotified entry exists (evict stays 0 at :466, copy_within at :479), silently dropping a LatchedAwaitingNotify flip: crafted sequence (interrupts disabled; latch A, latch B, slots full) leaves flip_outcome(A) == None with no completion counted. Fix direction: refuse the push or evict only terminal slots and surface the loss honestly."]
+fn push_flip_without_completed_slot_eviction_reproducer() {
+    // Crafted probe (see C-23 report): with interrupts disabled, two
+    // latched-awaiting flips + two pending fill all 4 slots with NO
+    // CompletedNotified entry. The next accepted flip's push_flip
+    // then evicts slot 0 by default (flip_completion_model.rs
+    // push_flip: evict stays 0 when no completed slot is found),
+    // silently dropping the latched flip's tracking.
+    let mut m = model();
+    m.arm_head(0);
+    m.set_head_running(0, true);
+    // vsync reporting stays DISABLED (default): latches retire to
+    // LatchedAwaitingNotify, never CompletedNotified.
+    let mut tk = 1u64;
+    let (_r, a) = flip(&mut m, &mut tk, 0x00c0_0000);
+    let (_r, b) = flip(&mut m, &mut tk, 0x00c1_0000);
+    let proven = |addr: u64| DdiEvent::HardwareVblank {
+        head: 0,
+        hw_address: addr,
+        notifier_class: NotifierClass::Ca7eWindow,
+        notifier_words: FINISHED,
+    };
+    let r = m.step(proven(0x00c0_0000));
+    assert_eq!((r.latched, r.completed), (1, 0));
+    assert_eq!(m.flip_outcome(a), Some(FlipOutcome::LatchedAwaitingNotify));
+    let (_r, c) = flip(&mut m, &mut tk, 0x00c2_0000);
+    let (_r, d) = flip(&mut m, &mut tk, 0x00c3_0000);
+    // Slots: [A latched, B pending, C pending, D pending]; presenter
+    // queue holds B,C,D. Latch B (latched-only), freeing a presenter
+    // slot so the next flip is chain-accepted.
+    let r = m.step(proven(0x00c1_0000));
+    assert_eq!((r.latched, r.completed), (1, 0));
+    let (report_e, e) = flip(&mut m, &mut tk, 0x00c4_0000);
+    assert_eq!(report_e.error, None, "chain accepts E (presenter had room)");
+    // The bug: A vanished without ever completing or failing honestly.
+    assert_eq!(
+        m.flip_outcome(a),
+        Some(FlipOutcome::LatchedAwaitingNotify),
+        "latched flip A must remain tracked after push_flip eviction"
+    );
+    assert_eq!(m.flip_outcome(b), Some(FlipOutcome::LatchedAwaitingNotify));
+    assert_eq!(
+        m.flip_outcome(c),
+        Some(FlipOutcome::Held(HeldReason::InterruptsDisabled))
+    );
+    assert_eq!(
+        m.flip_outcome(d),
+        Some(FlipOutcome::Held(HeldReason::InterruptsDisabled))
+    );
+    assert_eq!(
+        m.flip_outcome(e),
+        Some(FlipOutcome::Held(HeldReason::InterruptsDisabled))
+    );
+}
