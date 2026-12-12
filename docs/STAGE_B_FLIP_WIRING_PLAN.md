@@ -440,3 +440,33 @@ amended C3 core lands. Shape:
   (G5-5 follow-up); its removal is a separate later core commit
   with its own review. The adoption stack lands complete only
   (C4 + G5-2 push/ack + S2) after reviews + Windows gate.
+
+### S2 step-1 rulings (Orch A, pre-coding)
+
+- **Segment kind:** derive CPU-visible aperture from runtime
+  BAR1 size/layout via the `VRAM_VASPACE_MODEL` planner (reuse,
+  cite WDK segment flags + open-source BAR1 behaviour); step-1
+  correct + unit-tested for BOTH small-BAR and ReBAR configs.
+  Where visibility is UNVERIFIED, fail-closed default: surface
+  placed via the CE-DMA path, no CPU-visible reliance `[A]`;
+  no BAR1 WC present-blit assumed until `PRESENT_BLIT_MODEL`
+  gate says so.
+- **Usable FB base:** planner base = RM-reported FB size minus
+  explicitly reserved ranges (VGA, WPR/GFW, INST_VRAM, display
+  instance carve), each with an open-source citation; use the
+  G5-5 reserve API if it exists (asked 2026-12-12). If a reserve
+  cannot be derived from reported values/open sources, step-1
+  **refuses** (typed error + klog line), never a guessed
+  constant. Whole-FB is never fed to the planner.
+- **Locks (step-1 only, confirmed):** lock-held consult +
+  bounded pure planner mutation under the same lock at
+  PASSIVE_LEVEL with entry assert; bound explicit and pinned
+  by test (max iterations/ranges); no waits/blocking allocs
+  under the lock; `blocking_baseline.json` must not grow.
+  Steps 2–3 keep the brief-lock executor treatment (§10.1) —
+  recorded divergence, temporary by design.
+- **Undo ladder:** downstream failure after step-1 success
+  frees the tile via the step-1 undo path (never `try_evict`
+  on pinned); failure-at-every-step property test in gate-5
+  rollback style; unwind count rides the existing `CommitVP`
+  record `b` field (same site, zero growth).
