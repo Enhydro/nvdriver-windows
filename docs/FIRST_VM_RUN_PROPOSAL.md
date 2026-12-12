@@ -4,6 +4,70 @@
 any VM, deploy, enable, or restart action. The user decides; the agent
 acts only after explicit user approval of this exact scope.**
 
+## Decision summary (landed state, 2026-12-11)
+
+**MET `[V]`/`[A]`:** hardware vblank chain + flip chain + KMD adoption
+seats landed on main (`1a26629` lineage + G5-5 final `6d7f1a1`);
+adversarial items A1–A9 and adoption audit K0–K8 closed by lane
+re-audits; Windows build gate **PASS at `6d7f1a1`**
+(`.sys` 282,024 B, SHA-256 `2a175985…507a`, `largest_stack=952`,
+log `gate-220022.log`) — `[V]` build evidence only.
+
+**NOT MET / unverified:** no load/StartDevice/display evidence exists
+for the `2a175985` image (never installed); the target still has the
+old `1f7a96e5` image (no flip fix) in DriverStore with the adapter
+disabled; the GET_ACTIVE dual-variant probe (item (a)) and native-AUX
+DPCD reads (item (b)) call sites are not wired; OQ-C4 (arm-time
+address source) and N3 ordering gaps remain open in the model;
+the R1 "fix" is offline-verified only — on this guest it has never
+run. Fresh preflight has not been run for this run.
+
+**Exact proposed run (enable-only, no selectors):**
+
+1. Fresh host preflight **with user-acknowledged `--acknowledge-crash`**
+   (required — the 20:43 abrupt host reboot cause is unknown; this is
+   approval (a) below). PASS required or no run. Target launch is
+   `VM_TIMEOUT=0`; KD already attached `g`-only is re-verified or
+   re-attached at boot break (no break-in/NMI ever).
+2. Verify target boot state: adapter **disabled** (persisted), SSH
+   healthy, selector files absent (`nvwin_evo_gate.txt`,
+   `nvwin_g5_stage.txt`, kick flag). Snapshot the staged rollback
+   package (`C:\pkgtest\package` hash) before touching anything.
+3. Install image `2a175985…` in place from a clean worktree at
+   `6d7f1a1` via `tools/vfio/deploy-inplace.sh` (hash-verified
+   debugger→target staging, cert import, `pnputil /add-driver
+   /install`; **no guest restart**). Adapter stays disabled during
+   install. — approval (b) below.
+4. Enable the adapter (`pnputil /enable-device`). **No selector
+   files are written** — the gate-0 diagnostic path plus the new
+   flush retention capture the readbacks; items (a)/(b) above stay
+   deferred until their call sites land. Clock starts at enable.
+5. **Watch window: 10 minutes.** Success = zero `Application Hang`
+   1002 events, taskbar present on screendump at +2 min and +10 min,
+   Explorer/DWM responding at +10 min, storage events (129/153/157/
+   51) zero (VM_RUN_OBSERVATIONS rows VM-2/R-1 also scored:
+   `PresHwQ` count, `KdDetCtl` records). Baseline for comparison:
+   previous image hung at **+43 s** (exception run) / +2m20s.
+6. **Abort:** first AppHang/bugcheck/TDR/storage-reset or a frozen
+   desktop persisting >2 min → disable the adapter immediately
+   (BasicDisplay recovery, proven), then collect (hash-verified
+   klog + evo-klog copies, event counts since enable, screendump;
+   comsvcs MiniDump only if still hung and SSH responsive).
+   **Rollback:** adapter-disable is the immediate recovery; image
+   rollback = reinstall the snapshot-staged `1f7a96e5` package from
+   step 2 if present, else remain disabled on BasicDisplay — both
+   recorded, neither automatic.
+7. Post-run: adapter **disabled again**, selector files absent,
+   HANDOFF result entry with exact counts/timeline and what the
+   run does/does not prove. `[VM]` only for boot/display outcomes;
+   never `[H]`.
+
+**User approvals needed:** (a) `--acknowledge-crash` + target VM
+launch after the abrupt 20:43 host reboot; (b) install of image
+`2a175985…` and the one adapter enable in step 4. Anything beyond
+this exact scope (selector files, gate ≥1, a second enable, any
+restart) needs separate approval.
+
 **Preconditions (all must hold before the run; if any fails, there is no run):**
 
 1. The flip fix is verified and the deployed test image contains it —
@@ -28,10 +92,11 @@ and the unlanded adoption stack):**
 - **Hardware vblank chain: LANDED on main** (G6-11/G6-11b/G6-11c =
   `87820ec`/`d7d2f4c`/`1a26629`, equivalent to the audited `a86dfd8`
   stack): ISR claim+notify, DPC drain, proven gate, flip-chain feed.
-- **KMD adoption seats: NOT landed.** The adoption stack
-  (`wt/kmd-g6-adopt`, rebased on `1a26629`) is pending the landing
-  helper's full gate; precondition 2 is **not met** for the deployed
-  image until it lands and a flip-fix image is built from it.
+- **KMD adoption seats: LANDED on main** (adoption stack +
+  G5-5 final, frozen at `6d7f1a1`; Windows build gate PASS there).
+  Precondition 2 is met for the *code*; the deployed-image half
+  still requires the install step in the Decision summary above —
+  no flip-fix image is installed on the target yet.
 - **Item (a) GET_ACTIVE probe call site: PARTIAL.** A single-variant
   (20-byte R620) `SYSTEM_GET_ACTIVE` call site exists (head readback +
   connector probe, `AmpOutAct` records, heads 0–3); the dual-variant
@@ -43,10 +108,11 @@ and the unlanded adoption stack):**
   probe; the native-AUX DPCD read path is **not wired** (Pi-K1
   ticket). The flush-on-probe-complete retention fix exists only in
   the unlanded adoption stack.
-- **Flip-fix-verified image: NOT MET.** The installed image
-  (`1f7a96e5`) contains no flip fix; no flip-fix image has been built
-  or deployed. Standing user rule remains: only deploy with the flip
-  fix. Precondition 1 is not met.
+- **Flip-fix-verified image: BUILT, NOT INSTALLED.** Image `2a175985…`
+  (@`6d7f1a1`) passed the Windows build gate and sits on the debugger
+  only; the target still runs the old `1f7a96e5` (no flip fix).
+  Precondition 1 is met for the artifact, **not** for the target,
+  until the Decision-summary install step is approved and run.
 - **Preflight: NOT MET for a future run.** Last PASS was the 18:1x
   exception run; the host has rebooted since. Precondition 3 must
   pass fresh at run time.
