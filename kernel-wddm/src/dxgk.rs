@@ -7363,13 +7363,16 @@ unsafe extern "system" fn dxgk_ddi_query_vid_pn_hw_capability(
     args: Pvoid,
 ) -> NtStatusRaw {
     // Layout pinned [D] (nv_win_abi::wddm_args::DxgkArgQueryVidPnHwCapability):
-    // real SourceId/TargetId are read and logged change-only, and the
-    // VidPnHWCaps word is explicitly written 0 (no driver-emulation
-    // claims: rotation/scaling/cloning/color-convert bits all clear,
-    // matching the present_model caps logged below). `mpo_model` stays
-    // unwired here: no MPO planes exist to validate (see P-GLM-10
-    // rework); calling it with constants would only pad the audit.
-    let caps_word: u32 = 0;
+    // real SourceId/TargetId are read and logged change-only. The
+    // VidPnHWCaps word is DERIVED (G6-9): no transform is software-
+    // emulated (the EVO pipeline generates rotation/scaling/cloning
+    // directly and the display is on-device), so the documented
+    // hardware-capability word is 0 — see
+    // `vidpn_model::vidpn_hw_capability_word` + tests. `mpo_model`
+    // stays unwired here: no MPO planes exist to validate (see
+    // P-GLM-10 rework); calling it with constants would pad the audit.
+    let caps_word =
+        nv_win_core::gpu::display::vidpn_model::vidpn_hw_capability_word(0);
     if !args.is_null() {
         // SAFETY: args was null-checked at handler entry; read_unaligned of the fixed-layout argument struct
         let parsed = unsafe {

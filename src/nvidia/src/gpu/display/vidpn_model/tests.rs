@@ -236,3 +236,38 @@ fn topology_gate_rules() {
         Err(VidPnError::NullTopology)
     );
 }
+
+#[test]
+fn hw_capability_word_derivation() {
+    // [V] G6-9: word 0 = all transforms pipeline-hardware-direct
+    // (this adapter's honest steady state); each emulated bit maps
+    // to exactly its documented position; Reserved input bits can
+    // never leak into the word (Reserved must be 0 [D]).
+    assert_eq!(vidpn_hw_capability_word(0), 0);
+    assert_eq!(
+        vidpn_hw_capability_word(nv_win_abi::wddm_args::VIDPN_HW_CAP_DRIVER_ROTATION),
+        1 << 0
+    );
+    assert_eq!(
+        vidpn_hw_capability_word(nv_win_abi::wddm_args::VIDPN_HW_CAP_DRIVER_SCALING),
+        1 << 1
+    );
+    assert_eq!(
+        vidpn_hw_capability_word(nv_win_abi::wddm_args::VIDPN_HW_CAP_DRIVER_CLONING),
+        1 << 2
+    );
+    assert_eq!(
+        vidpn_hw_capability_word(nv_win_abi::wddm_args::VIDPN_HW_CAP_DRIVER_COLOR_CONVERT),
+        1 << 3
+    );
+    assert_eq!(
+        vidpn_hw_capability_word(nv_win_abi::wddm_args::VIDPN_HW_CAP_DRIVER_LINKED_ADAPTER_OUTPUT),
+        1 << 4
+    );
+    assert_eq!(
+        vidpn_hw_capability_word(nv_win_abi::wddm_args::VIDPN_HW_CAP_DRIVER_REMOTE_DISPLAY),
+        1 << 5
+    );
+    assert_eq!(vidpn_hw_capability_word(u32::MAX), 0x3f);
+    assert_eq!(vidpn_hw_capability_word(0xFFFF_FFC0), 0);
+}

@@ -76,6 +76,14 @@
 
 **[A]** Reachability note: PresentDisplayOnly is a KMDOD-only DDI (display-only table slot); the full-WDDM adapter never receives it, so P6's fix affects display-only-build honesty only. S2/S3 fixes are inert unless dxgkrnl sends those flag bits (it should not, given caps) — `KdFlipFl` one-shot accounting discriminates in one run. **[A]**
 
+## VM-run observational items (recorded, not acted on) [A]
+
+**[A]** VM-1 `FlipIndependent` caps bit4 (0x1→0x12): READ-ONLY candidate — build with only that bit changed, boot once. Expected outcome: adapter starts OK (no CM_PROB_FAILED_POST_START) and DWM composition tolerates independent-flip requests through the metadata path. Abort condition: start failure, bugcheck, or TDR within the first boot → revert caps to 0x2 (known-good per VM #153) and do not retry without new evidence. **[A]**
+
+**[A]** VM-2 PresentToHwQueue `STATUS_NOT_SUPPORTED` effect: READ-ONLY observation on the next approved run carrying G6-8. Expected outcome: dxgkrnl/DWM either falls back to DxgkDdiPresent (frames compose) or surfaces present failures visibly (app errors, no hang); `PresHwQ` count shows whether the path is reached at all. Abort condition: bugcheck 0x119, device-lost storm, or DWM crash loop correlated with PresHwQ records → revert to the previous SUCCESS-drop pending contract clarification. **[A]**
+
+**[A]** G6-9 note (QueryVidPnHWCapability): the word-0 deviation is resolved as *correct steady state*, now derived by the tested pure verdict `vidpn_hw_capability_word` (vidpn_model) instead of a hardcoded 0. Docs are unambiguous [D]: a set bit means software/graphics-engine emulation, clear means pipeline-hardware generation, Reserved must be 0, and the function reports hardware capability — EVO-native transforms + on-device display ⇒ 0. No behavior change. **[A]** **[D]**
+
 ## OPEN
 
 - Whether dxgkrnl sends `D3DDDI_ID_ALL` to SetVidPnSourceVisibility: `SetVisC` FAll bucket + `KdVisAll` discriminate in one run. OPEN.
