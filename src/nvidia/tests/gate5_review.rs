@@ -12,6 +12,9 @@
 //!   open references require and remain disabled until their specific fixes
 //!   land. Safety fixes completed in the kernel wiring suite run by default.
 
+use std::fs;
+use std::path::Path;
+
 use nv_win_core::gpu::display::dp_link_model::LinkRate;
 use nv_win_core::gpu::display::dp_train_sequence::{
     dp_train_sequence, LinkCaps, TrainInputs, TrainStep,
@@ -1260,4 +1263,58 @@ fn gate9_allowlist_early_return_before_any_work() {
     // Kick/word choices keyed on action, not raw gate thresholds.
     assert!(body.contains("action == EvoGateAction::LegacyBareUpdate"));
     assert!(body.contains("EvoGateAction::NopKick | EvoGateAction::LegacyBareUpdate"));
+}
+
+#[test]
+fn no_kernel_submit_with_head_caller_yet() {
+    // CP-1 adoption is a separate KMD seat: until it lands, the kernel
+    // must not call the program-ahead ack APIs (every token would be
+    // Unprogrammed and every proven vblank would shed fail-closed).
+    for src in [VBLANK_RS, DXGK_RS] {
+        assert!(!src.contains("submit_with_head"));
+        assert!(!src.contains("note_program_accepted"));
+        assert!(!src.contains("note_program_refused"));
+    }
+}
+
+#[test]
+fn no_kernel_cp_adoption_yet() {
+    // Option (a) landing gate: the kernel keeps the legacy submit()
+    // path until the KMD adoption commit flips note_flip and removes
+    // the legacy staging. No kernel-wddm source may call the ack APIs.
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel-wddm/src");
+    let mut files = Vec::new();
+    walk(&root, &mut files);
+    assert!(
+        !files.is_empty(),
+        "kernel-wddm/src not found: {}",
+        root.display()
+    );
+    for file in files {
+        let src = fs::read_to_string(&file).unwrap_or_default();
+        for needle in [
+            "submit_with_head",
+            "note_program_accepted",
+            "note_program_refused",
+        ] {
+            assert!(
+                !src.contains(needle),
+                "{} contains {needle} before the KMD adoption",
+                file.display()
+            );
+        }
+    }
 }

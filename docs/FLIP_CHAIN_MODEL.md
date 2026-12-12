@@ -112,9 +112,18 @@ at submit-ahead or when the previous head completes.
   `ProgramFlip` for the next queued head when one exists. The
   completing token has no `ProgramFlip`; the next head's program is the
   only program-ahead signal.
+- **Legacy submit (pre-adoption, option a):** `submit()` remains
+  bit-identical to pre-CP main. It stages the token `Accepted` and its
+  completion batch programs the completing token then completes
+  (`ProgramFlip` then `Complete`), so the live kernel `note_flip` keeps
+  completing exactly as on main until the KMD adoption. Only
+  `submit_with_head` stages `Unprogrammed` and enters the ack-gated path;
+  a source pin holds the kernel on `submit()` and forbids
+  `submit_with_head`/`note_program_*` until the adoption commit flips it.
 - **CP-3:** every token carries `ProgramState` (`Unprogrammed` default,
-  `PendingAck`, `Accepted`, `Refused`); only `Accepted` permits
-  `Complete{Flipped}`. `note_program_accepted(token)` is legal for the
+  `PendingAck`, `Accepted`); only `Accepted` permits
+  `Complete{Flipped}`. A refusal is terminal immediately
+  (`Complete{Cancelled}`), so there is no persistent `Refused` state. `note_program_accepted(token)` is legal for the
   current queued head in `Unprogrammed`/`PendingAck` (double ack and
   non-head answer `WrongState`). `note_program_refused(token, ts_ns)`
   is legal ONLY in the program-pending window (`Unprogrammed`/
@@ -126,7 +135,8 @@ at submit-ahead or when the previous head completes.
   `FailedHonest`). A legal refusal retires `Complete{Cancelled}`
   immediately, emits **no** `NotifyVsync`, settles following terminal
   heads, and emits the next head's `ProgramFlip` — deterministic,
-  exactly-once, no wedge. An event that reaches an
+  exactly-once, no wedge. Ack/refusal on a stopped/drained chain return
+  `WrongState` (a terminal token), not `Stopped`. An event that reaches an
   unaccepted head sheds `NotifyVsync` only, keeps the token queued and
   counts `unacked_program_shed` (fail-closed). Drains retire
   unaccepted tokens `Cancelled` (never `FailedHonest`/`Flipped`);
@@ -142,11 +152,14 @@ at submit-ahead or when the previous head completes.
 `two_queued_flips_program_next_head_only`,
 `refused_first_flip_cancels_without_notify`,
 `refused_after_accepted_rejected`,
+`refused_after_cancel_rejected`, `ack_after_stop_is_wrong_state`,
+`legacy_submit_matches_pre_cp_golden`,
 `double_ack_and_non_head_ack_refused`, `ack_after_cancel_refused`,
 `unacked_completion_sheds_notify_only`,
 `drain_unaccepted_cancelled_accepted_failed_honest`, and
 `program_state_transitions_fail_closed`, plus the adapted gate6,
-gate6b, adversarial and fuzz harnesses. `[V]`
+gate6b, adversarial and fuzz harnesses and the
+`no_kernel_cp_adoption_yet` source pin. `[V]`
 
 ## Presenter facade seam (G6-13)
 
@@ -229,7 +242,7 @@ address clear + VA quarantine, the stale-retrace fence, occupied-slot
 and PA-range/source-scoped certificate refusals, the full-array
 fail-closed behaviour, and the last-buffer session residency drop. The
 CP-1/CP-2/CP-3 program-ahead tests (head reporting, next-head-only
-programming, refusal and late-refusal rejection, ack exactly-once, unacked shed, drain
+programming, legal refusal and late/terminal refusal rejection, legacy-submit golden, ack exactly-once, unacked shed, drain
 split, state transitions) are listed in the CP section above. `[V]`
 
 ## UNVERIFIED items / open questions

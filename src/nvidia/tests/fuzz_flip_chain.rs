@@ -322,7 +322,7 @@ fn differential_vs_scanout_session_latch_order() {
     // head at the previous completion; together they match the session's
     // per-vblank ProgramScanout order.
     let mut chain_addrs: Vec<u64> = vec![VAS[0]];
-    c.submit(FlipSubmit {
+    c.submit_with_head(FlipSubmit {
         buffer: 1,
         address: VAS[1],
         segment: 1,

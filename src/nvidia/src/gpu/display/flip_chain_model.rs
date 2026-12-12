@@ -200,14 +200,13 @@ pub struct SubmitResult {
 /// `note_program_accepted` for that token. `PendingAck` is set when a
 /// drain-batch `ProgramFlip` asks the kernel to program the next head;
 /// `Accepted` is the only state that permits a successful completion.
-/// `Refused` is transient: `note_program_refused` retires the token as
-/// `Cancelled` immediately (never `Flipped`).
+/// A refusal is terminal immediately (`Complete{Cancelled}`), so there
+/// is no persistent `Refused` state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProgramState {
     Unprogrammed,
     PendingAck,
     Accepted,
-    Refused,
 }
 
 /// Why a drain was invoked (completion kinds differ: drains never flip).
@@ -302,6 +301,9 @@ struct TokenRecord {
     format: PresentFormat,
     state: FlipChainTokenState,
     program: ProgramState,
+    /// `true` for legacy `submit()` tokens: pre-CP staging (Accepted)
+    /// and the pre-CP `ProgramFlip`-then-`Complete` batch shape.
+    legacy: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -545,11 +547,29 @@ impl FlipChain {
         None
     }
 
-    /// Stage one flip and report whether it became the queue head
-    /// (CP-1). `became_head` is true only when the queue was empty at
-    /// the successful submit; that head is the S3 submit-ahead program
-    /// candidate. Stages nothing else; no completion results.
+    /// Stage one flip on the CP-3 ack-gated path (CP-1). The token
+    /// starts `Unprogrammed` (fail-closed) and reports whether it
+    /// became the queue head; `became_head` is true only when the
+    /// queue was empty at the successful submit. The S3 seat programs
+    /// that head and calls `note_program_accepted`.
     pub fn submit_with_head(&mut self, req: FlipSubmit) -> Result<SubmitResult, FlipChainError> {
+        self.stage_flip(req, ProgramState::Unprogrammed, false)
+    }
+
+    /// Stage one flip on the legacy path (pre-CP, bit-identical): the
+    /// token is staged `Accepted` and needs no ack, so the live kernel
+    /// `note_flip` keeps completing exactly as on main until the KMD
+    /// adoption switches to `submit_with_head`. Returns the token.
+    pub fn submit(&mut self, req: FlipSubmit) -> Result<u64, FlipChainError> {
+        Ok(self.stage_flip(req, ProgramState::Accepted, true)?.token)
+    }
+
+    fn stage_flip(
+        &mut self,
+        req: FlipSubmit,
+        program: ProgramState,
+        legacy: bool,
+    ) -> Result<SubmitResult, FlipChainError> {
         if self.state != FlipChainState::Active {
             return Err(FlipChainError::Stopped);
         }
@@ -598,7 +618,8 @@ impl FlipChain {
             pitch_bytes: req.pitch_bytes,
             format: req.format,
             state: FlipChainTokenState::Queued,
-            program: ProgramState::Unprogrammed,
+            program,
+            legacy,
         };
         match self.queue.get_mut(self.queue_len) {
             Some(slotq) => *slotq = Some(rec),
@@ -612,12 +633,6 @@ impl FlipChain {
         Ok(SubmitResult { token, became_head })
     }
 
-    /// Stage one flip, token-only wrapper (unchanged for landed
-    /// callers). The seat uses `submit_with_head` for CP-1.
-    pub fn submit(&mut self, req: FlipSubmit) -> Result<u64, FlipChainError> {
-        Ok(self.submit_with_head(req)?.token)
-    }
-
     /// CP-3 ack: the kernel successfully pushed the program for the
     /// current queued head. Only `Unprogrammed`/`PendingAck` can be
     /// accepted; a double ack, a non-head token, or a terminal token
@@ -625,7 +640,7 @@ impl FlipChain {
     /// a later `Complete{Flipped}`.
     pub fn note_program_accepted(&mut self, token: u64) -> Result<(), FlipChainError> {
         if self.state != FlipChainState::Active {
-            return Err(FlipChainError::Stopped);
+            return Err(FlipChainError::WrongState);
         }
         let head = match self.queue_get(0) {
             Some(rec) if rec.token == token => rec,
@@ -642,7 +657,7 @@ impl FlipChain {
                 }
                 Ok(())
             }
-            ProgramState::Accepted | ProgramState::Refused => Err(FlipChainError::WrongState),
+            ProgramState::Accepted => Err(FlipChainError::WrongState),
         }
     }
 
@@ -665,7 +680,7 @@ impl FlipChain {
     ) -> Result<FlipChainBatch, FlipChainError> {
         let mut batch = FlipChainBatch::empty();
         if self.state != FlipChainState::Active {
-            return Err(FlipChainError::Stopped);
+            return Err(FlipChainError::WrongState);
         }
         if ts_ns == 0 {
             self.counters.invalid_events = self.counters.invalid_events.saturating_add(1);
@@ -675,12 +690,18 @@ impl FlipChain {
             Some(rec) if rec.token == token => rec,
             _ => return Err(FlipChainError::WrongState),
         };
-        if head.state != FlipChainTokenState::Queued || head.program == ProgramState::Refused {
-            return Err(FlipChainError::WrongState);
-        }
-        if head.program == ProgramState::Accepted {
-            self.counters.program_state_invalid =
-                self.counters.program_state_invalid.saturating_add(1);
+        if head.state != FlipChainTokenState::Queued
+            || !matches!(
+                head.program,
+                ProgramState::Unprogrammed | ProgramState::PendingAck
+            )
+        {
+            // A late refusal after acceptance is counted but changes
+            // nothing; a terminal/cancelled token is a plain no-op.
+            if head.state == FlipChainTokenState::Queued && head.program == ProgramState::Accepted {
+                self.counters.program_state_invalid =
+                    self.counters.program_state_invalid.saturating_add(1);
+            }
             return Err(FlipChainError::WrongState);
         }
         self.queue_remove_at(0);
@@ -722,7 +743,7 @@ impl FlipChain {
                     self.emit_terminal_head(out, ts_ns)?;
                 }
                 FlipChainTokenState::Queued => {
-                    if rec.program == ProgramState::Unprogrammed {
+                    if !rec.legacy && rec.program == ProgramState::Unprogrammed {
                         if let Some(Some(slot)) = self.queue.get_mut(0) {
                             slot.program = ProgramState::PendingAck;
                         }
@@ -945,8 +966,20 @@ impl FlipChain {
                     self.programmed_format = rec.format;
                     self.last_emitted_token = rec.token;
                     self.counters.flipped = self.counters.flipped.saturating_add(1);
-                    // CP-2: the completing token is NEVER the one
-                    // programmed in its own completion batch.
+                    // Legacy submit() keeps the pre-CP batch shape:
+                    // ProgramFlip for the completing token, then the
+                    // completion. The CP path never programs the
+                    // completing token (CP-2).
+                    if rec.legacy {
+                        out.push(FlipChainOutcome::ProgramFlip {
+                            token: rec.token,
+                            buffer: rec.buffer,
+                            address: rec.address,
+                            segment: rec.segment,
+                            pitch_bytes: rec.pitch_bytes,
+                            format: rec.format,
+                        })?;
+                    }
                     out.push(FlipChainOutcome::Complete(FlipChainCompletion {
                         token: rec.token,
                         buffer: rec.buffer,
