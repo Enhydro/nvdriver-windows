@@ -35,9 +35,13 @@ permit != Allow     => log G5Deny; return // zero mutating calls, lock untouched
 
 write lock 'B'                            // write-ahead
 journal intent (stage=1, epoch)
-attempted_this_load = true                // in-memory latch, set BEFORE first mutation
+attempted_this_load = true                // in-memory latch, set BEFORE first mutation;
+                                            // excluded from per-step re-checks (see below)
 for step in Gate5aRm-filtered plan:
-    re-consult permit before EVERY step   // epoch/stop may have advanced it
+    re-check epoch/stop against the CAPTURED initial Allow before EVERY
+    step (attempted_this_load excluded from re-consult: evaluate_gate5
+    denies attempted loads with OutOfOrder, so a literal re-evaluation
+    would halt after step 1 — Hardening minor on fdbc10a)
     journal intent(step)
     issue(step) within step_budget
     journal result(step, status, elapsed)
@@ -63,10 +67,10 @@ Stage 2 (`FullModeset`) is the same machine with `completed_stage` required == 1
 
 ## Open questions (not guessed)
 
-- **Atomic write primitive:** rename-overwrite vs write-through+CRC-last at PASSIVE_LEVEL with non-paged bounded buffers — exact WDK primitive UNVERIFIED in open docs available here; KMD lead to confirm against public WDK `ZwCreateFile`/`ZwWriteFile` semantics before implementation. Requirement either way: a torn progress file can never validate (CRC covers magic+version+stage+epoch; write CRC last or rename a complete temp).
+- **Atomic write primitive: RULED (KMD lead).** Temp-file + rename-overwrite: `ZwCreateFile(nvwin_g5_progress.tmp, GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS)` → write fixed record (≤64 B stack buffer) → `ZwFlushFileBuffers` → close → `ZwSetInformationFile(FileRenameInformation, ReplaceIfExists=TRUE, same-directory)` (classic class 10). NTFS directory-entry swap is atomic: the name resolves to fully-written new or untouched old, never torn. CRC32 then guards corruption/bitrot (keep magic+version+exact-size+CRC validation on read). CRC-last in-place (option b) is rejected: it destroys the last-good record including the epoch high-water mark on exactly the crash case. Dual-slot (c) rejected as unnecessary complexity for a single-record file. Progress record: single-record replace (latest epoch/stage only); journal: single-record replace unless audit history is later required (then fixed ring, e.g. 64×64 B, per-record CRC+seq, torn slot malformed-skip, never unbounded append). First-ever boot: epoch=1 in memory, deny-all (no record validates), first authorization writes epoch=1 via rename; epoch 0 never validates.
 - **Journal file growth:** bounded ring in file vs fixed-size records with wrap marker — dispatcher §2 says bounded append; exact capacity/rotation is a KMD storage decision (recommendation: fixed record size, wrap = new epoch segment, never overwrite unsealed tail).
 - **Ack UX:** who writes `nvwin_g5_ack.txt` after an abrupt boot (operator via debugger share?) — process decision for the orchestrator, not code.
-- `current_epoch` initialization on first-ever boot (progress absent ⇒ epoch 0 vs random): recommend epoch starts at 1 and only advances; absent progress then always denies stages >0 while stage-1 cell remains reachable — confirm with KMD lead.
+- `current_epoch` initialization: RULED epoch=1 first-ever boot (absent progress denies all; epoch 0 never validates). Remaining: epoch advance triggers at clear seats (stop/TDR/surprise/restart) per dispatcher §1 — no further ruling needed.
 
 ## Verification owed when implemented
 
