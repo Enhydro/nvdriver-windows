@@ -3259,7 +3259,10 @@ impl GspRuntimeSession {
         let Some(planner) = self.s2_planner.as_mut() else {
             return 2;
         };
-        let kind = if planner.segment_size(nv_win_core::gpu::vram_vaspace_model::PhysicalSegmentKind::VramInvisible) > 0 {
+        let kind = if planner
+            .segment_size(nv_win_core::gpu::vram_vaspace_model::PhysicalSegmentKind::VramInvisible)
+            > 0
+        {
             nv_win_core::gpu::vram_vaspace_model::PhysicalSegmentKind::VramInvisible
         } else {
             nv_win_core::gpu::vram_vaspace_model::PhysicalSegmentKind::VramVisible
@@ -3286,13 +3289,9 @@ impl GspRuntimeSession {
     /// Session-detected scanout arch for `ScanoutAlloc::bind`:
     /// GA10x sessions bind Ampere, Blackwell1/2 sessions bind
     /// Blackwell; every other family is unsupported fail-closed.
-    fn ampere_s2_scanout_arch(
-        &self,
-    ) -> Option<nv_win_core::gpu::vram_vaspace_model::ScanoutArch> {
+    fn ampere_s2_scanout_arch(&self) -> Option<nv_win_core::gpu::vram_vaspace_model::ScanoutArch> {
         match self.arch_family {
-            ArchFamily::Ampere => {
-                Some(nv_win_core::gpu::vram_vaspace_model::ScanoutArch::Ampere)
-            }
+            ArchFamily::Ampere => Some(nv_win_core::gpu::vram_vaspace_model::ScanoutArch::Ampere),
             ArchFamily::Blackwell1 | ArchFamily::Blackwell2 => {
                 Some(nv_win_core::gpu::vram_vaspace_model::ScanoutArch::Blackwell)
             }
@@ -3348,10 +3347,16 @@ impl GspRuntimeSession {
         let Ok(mut planner) = PhysicalMemory::new(0, fb, bar1, 0, 0) else {
             return false;
         };
-        if planner.reserve(ReserveKind::InstVram, INST_BASE, INST_SIZE).is_err() {
+        if planner
+            .reserve(ReserveKind::InstVram, INST_BASE, INST_SIZE)
+            .is_err()
+        {
             return false;
         }
-        if planner.reserve(ReserveKind::Vga, fb - vga_size, vga_size).is_err() {
+        if planner
+            .reserve(ReserveKind::Vga, fb - vga_size, vga_size)
+            .is_err()
+        {
             return false;
         }
         self.s2_planner = Some(planner);
