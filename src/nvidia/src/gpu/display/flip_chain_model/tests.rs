@@ -1101,3 +1101,36 @@ fn register_over_occupied_slot_refused() {
         })
         .is_ok());
 }
+
+#[test]
+fn register_clears_stale_residency() {
+    // [V] MR1b: a resident bit set before registration must not survive
+    // the registration; the first submit is NotResident until the
+    // caller re-notes residency. Deleting the register-side clear is RED.
+    let mut c = FlipChain::new(0, 3, timing()).unwrap();
+    c.note_buffer_resident(0, true).unwrap();
+    c.register_buffer(0, backing(1, VA0)).unwrap();
+    assert!(!c.slot(0).unwrap().resident);
+    assert_eq!(
+        c.submit(FlipSubmit {
+            buffer: 0,
+            address: VA0,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
+        }),
+        Err(FlipChainError::NotResident)
+    );
+    c.note_buffer_resident(0, true).unwrap();
+    assert!(c
+        .submit(FlipSubmit {
+            buffer: 0,
+            address: VA0,
+            segment: 1,
+            pitch_bytes: PITCH,
+            format: PresentFormat::X8R8G8B8,
+            sync: SyncMode::VsyncLocked,
+        })
+        .is_ok());
+}
