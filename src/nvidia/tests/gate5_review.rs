@@ -481,20 +481,32 @@ fn k5_gate6_mapping_and_deny_default_pinned() {
 /// Windows PE gate; Linux asm guard: tools/check_driverentry_frames.py.
 #[test]
 fn frame_critical_vblank_fns_stay_outlined() {
-    for needle in [
-        "#[inline(never)]\n    pub unsafe fn init_in_place",
-        "#[inline(never)]\n    unsafe fn init_chain_field",
-        "#[inline(never)]\n    unsafe fn init_flip_field",
-        "#[inline(never)]\n    unsafe fn init_batch_scratch_field",
-        "#[inline(never)]\npub fn isr_claim_and_notify(",
-        "#[inline(never)]\npub fn drain_to_notify(",
-        "#[inline(never)]\nfn drain_one(",
-        "#[inline(never)]\nfn feed_flip_chain(",
-        "#[inline(never)]\nfn drain_flip_count(",
-        "#[inline(never)]\npub fn stop_vblank(",
-        "#[inline(never)]\npub fn tdr_reset(",
+    // Each frame-critical fn must carry #[inline(never)] within the few
+    // lines above its signature. The init_* helpers intentionally interpose
+    // `// SAFETY:` lines between the attribute and the fn (unsafe-audit
+    // adjacency), so this is a proximity pin, not an exact-adjacency pin.
+    let lines: Vec<&str> = VBLANK_RS.lines().collect();
+    for sig in [
+        "pub unsafe fn init_in_place",
+        "unsafe fn init_chain_field",
+        "unsafe fn init_flip_field",
+        "unsafe fn init_batch_scratch_field",
+        "pub fn isr_claim_and_notify(",
+        "pub fn drain_to_notify(",
+        "fn drain_one(",
+        "fn feed_flip_chain(",
+        "fn drain_flip_count(",
+        "pub fn stop_vblank(",
+        "pub fn tdr_reset(",
     ] {
-        assert!(VBLANK_RS.contains(needle), "missing outline pin: {needle}");
+        let idx = lines
+            .iter()
+            .position(|l| l.contains(sig))
+            .unwrap_or_else(|| panic!("missing fn: {sig}"));
+        let outlined = lines[idx.saturating_sub(6)..idx]
+            .iter()
+            .any(|l| l.contains("#[inline(never)]"));
+        assert!(outlined, "missing outline pin above: {sig}");
     }
     for needle in ["pub fn on_hardware_vblank_into(", "pub fn drain_into("] {
         assert!(
