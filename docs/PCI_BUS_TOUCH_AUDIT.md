@@ -15,7 +15,7 @@ writes, secondary-bus-reset reachability, literal-address mappings,
 command-register touches, and reset selections missing the
 FlrBus/FlrDone klog correlation records.
 
-Totals: 24 files scanned, 57 sites, 0 violations (0 baselined, 0 new, 0 stale baseline entries). own_bar_mmio=53, own_function_config=4.
+Totals: 25 files scanned, 57 sites, 0 violations (0 baselined, 0 new, 0 stale baseline entries). own_bar_mmio=53, own_function_config=4.
 
 | File:line | Fn | Classification | Detail | IRQL | hw_gate-gated |
 |---|---|---|---|---|---|
@@ -23,21 +23,21 @@ Totals: 24 files scanned, 57 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/dxgk.rs:2137` | `dxgk_ddi_start_device` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/dxgk.rs:2138` | `dxgk_ddi_start_device` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/dxgk.rs:2150` | `dxgk_ddi_start_device` | own_bar_mmio | MmMapIoSpaceEx(bar1.physical_address + 0x0010_0000) | - | no |
-| `kernel-wddm/src/dxgk.rs:5286` | `hw_completion_poller` | own_bar_mmio | MmMapIoSpaceEx(pa) | - | no |
+| `kernel-wddm/src/dxgk.rs:5296` | `hw_completion_poller` | own_bar_mmio | MmMapIoSpaceEx(pa) | - | no |
 | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:828` | `present_display_only` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
 | `kernel-wddm/src/gsp_session.rs:131` | `write32` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session.rs:348` | `enqueue_scratch_cmdq` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session.rs:522` | `recv_msg_620` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session.rs:530` | `recv_msg_620` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session.rs:658` | `log_hw_state` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session.rs:1651` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session.rs:1652` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session.rs:1653` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session.rs:1654` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session.rs:1655` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session.rs:1750` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session.rs:1766` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/gsp_session.rs:1767` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session.rs:359` | `enqueue_scratch_cmdq` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session.rs:533` | `recv_msg_620` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session.rs:541` | `recv_msg_620` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session.rs:669` | `log_hw_state` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session.rs:1662` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session.rs:1663` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session.rs:1664` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session.rs:1665` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session.rs:1666` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session.rs:1761` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session.rs:1777` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/gsp_session.rs:1778` | `execute_fsp_and_gsp_handshake` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session/ampere.rs:276` | `write32` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session/ampere.rs:283` | `falcon_start` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session/ampere.rs:285` | `falcon_start` | own_bar_mmio | write32 via mapped BAR window | - | no |
@@ -70,12 +70,12 @@ Totals: 24 files scanned, 57 sites, 0 violations (0 baselined, 0 new, 0 stale ba
 | `kernel-wddm/src/pci.rs:191` | `try_function_level_reset` | own_function_config | pci.sys reset interface on own PDO | - | no |
 | `kernel-wddm/src/pci.rs:458` | `query_pci_location` | own_function_config | config/device-property read IoGetDeviceProperty | - | no |
 | `kernel-wddm/src/pci.rs:468` | `query_pci_location` | own_function_config | config/device-property read IoGetDeviceProperty | - | no |
-| `kernel-wddm/src/vblank_chain.rs:550` | `isr_claim_and_notify` | own_bar_mmio | write32 via mapped BAR window | DIRQL | no |
-| `kernel-wddm/src/vblank_chain.rs:951` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
-| `kernel-wddm/src/vblank_chain.rs:954` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
-| `kernel-wddm/src/vblank_chain.rs:957` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
-| `kernel-wddm/src/vblank_chain.rs:1373` | `sample_notifier_snapshot` | own_bar_mmio | MmMapIoSpaceEx(pa) | DISPATCH_LEVEL | no |
-| `kernel-wddm/src/vblank_chain.rs:1455` | `stop_vblank` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:549` | `isr_claim_and_notify` | own_bar_mmio | write32 via mapped BAR window | DIRQL | no |
+| `kernel-wddm/src/vblank_chain.rs:972` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:975` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:978` | `control_vblank` | own_bar_mmio | write32 via mapped BAR window | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:1612` | `sample_notifier_snapshot` | own_bar_mmio | MmMapIoSpaceEx(pa) | DISPATCH_LEVEL | no |
+| `kernel-wddm/src/vblank_chain.rs:1694` | `stop_vblank` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
 
 ## Violations
 
