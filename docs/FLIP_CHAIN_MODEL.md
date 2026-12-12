@@ -215,8 +215,8 @@ to land first (kernel `submit_with_head` + caller-owned program/ack of
 the head), then deleting the legacy flag/batch branch, making `submit()`
 delegate to the ack-gated path (or removing it), replacing the legacy
 golden, and adding the inverse "kernel never calls `submit()`" pin; the
-caller census and sequencing are recorded in
-`docs/LEGACY_SUBMIT_REMOVAL.md`. **[A]**
+caller census and sequencing will be recorded in the legacy-removal
+design note once it lands. **[A]**
 
 ## Presenter facade seam (G6-13)
 
