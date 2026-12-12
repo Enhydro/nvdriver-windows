@@ -795,6 +795,11 @@ fn stageb_c1_arm_seat_pinned() {
         !cond.contains(';'),
         "arm predicate must be one if condition, not statements"
     );
+    assert!(
+        cond.matches("||").count() == 1
+            && cond.contains("|| parsed.affected_vid_pn_source_id == u32::MAX"),
+        "arm predicate's only disjunction must be the ID_ALL term (no || bypass)"
+    );
     for needle in [
         "GateDecision::Allow",
         "affected_vid_pn_source_id == 0",
@@ -884,6 +889,10 @@ fn stageb_c2_submit_seat_pinned() {
         !cond.contains(';'),
         "submit predicate must be one if condition, not statements"
     );
+    assert!(
+        !cond.contains("||") && !cond.contains("!crate::vblank_chain::"),
+        "submit predicate must be a pure && chain (no || bypass, no negated conjunct)"
+    );
     for needle in [
         "GateDecision::Allow",
         "head_armed(",
@@ -942,6 +951,38 @@ fn stageb_c2_submit_seat_pinned() {
         assert!(
             r[..e].contains("publish(state)"),
             "{seat} must publish so the ISR proof snapshot refreshes"
+        );
+    }
+}
+
+#[test]
+fn stageb_readiness_lifecycle_pinned() {
+    // Audit F-b durable invariant: registration/program-flip readiness
+    // must not survive Stop/TDR/restart. Each lifecycle seat body must
+    // call the shared clear; the setters must have no call sites yet
+    // (sole-writer discipline until the C3/C4 seats land, which must
+    // update this pin to their own file).
+    for seat in [
+        "pub fn stop_vblank(",
+        "pub fn tdr_reset(",
+        "pub fn restart_after_tdr(",
+    ] {
+        let s = VBLANK_RS.find(seat).expect("lifecycle seat missing");
+        let r = &VBLANK_RS[s..];
+        let e = r.find("\n}\n").expect("lifecycle seat close missing");
+        assert!(
+            r[..e].contains("clear_readiness(state)"),
+            "{seat} must clear executor readiness (F-b invariant)"
+        );
+    }
+    assert!(
+        VBLANK_RS.contains("fn clear_readiness("),
+        "shared readiness-clear helper missing"
+    );
+    for setter in ["note_program_flip_ready(", "note_registration_ready("] {
+        assert!(
+            !DXGK_RS.contains(setter) && !AMPERE_RS.contains(setter),
+            "{setter} must have no call sites until its C3/C4 seat lands"
         );
     }
 }

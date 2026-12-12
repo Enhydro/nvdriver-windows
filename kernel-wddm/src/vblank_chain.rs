@@ -952,10 +952,12 @@ pub fn note_source_address(
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 = queued,
 /// 1 = model reject, 2 = no flip chain, 3 = Immediate denied,
-/// 4 = buffer busy / token queue full (`BufferInUse` — the core submit
-/// conflates in-flight-busy and queue-full under this one error; the
-/// `BatchFull` variant belongs to outcome batches, never submit).
-/// Audit B5 maps 4 to INSUFFICIENT_RESOURCES.
+/// 4 = buffer busy (`BufferInUse` from the core submit's in-flight
+/// check — the reachable cause; core queue-full is unreachable with
+/// at most 4 buffers x 1 in-flight token each, and `BatchFull` belongs
+/// to outcome batches, never submit). Audit B5 maps 4 to
+/// INSUFFICIENT_RESOURCES as the retryable busy status (code 4 means
+/// "slot busy, retry next retrace", never a malformed request).
 pub fn note_flip(
     state: &mut VblankChainState,
     buffer: usize,
@@ -1173,7 +1175,7 @@ pub fn registration_ready(state: &VblankChainState) -> bool {
 /// of the flag). Called once per modeset registration lifecycle.
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
-pub fn note_registration_ready(state: &mut VblankChainState, ready: bool) {
+pub(crate) fn note_registration_ready(state: &mut VblankChainState, ready: bool) {
     state.registration_ready = ready;
 }
 
@@ -1190,8 +1192,18 @@ pub fn program_flip_ready(state: &VblankChainState) -> bool {
 /// flag). Called once when the ProgramFlip consumption seat lands.
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
-pub fn note_program_flip_ready(state: &mut VblankChainState, ready: bool) {
+pub(crate) fn note_program_flip_ready(state: &mut VblankChainState, ready: bool) {
     state.program_flip_ready = ready;
+}
+
+/// Clear both executor-readiness flags (audit F-b durable invariant):
+/// Stop/TDR/restart must never leave a stale ready behind — after a
+/// reset the C3/C4 seats must re-run before the submit predicate can
+/// pass again. Called by `stop_vblank`, `tdr_reset`, and
+/// `restart_after_tdr` (entry, covering early-return paths).
+fn clear_readiness(state: &mut VblankChainState) {
+    state.registration_ready = false;
+    state.program_flip_ready = false;
 }
 
 /// Count one arm-seat failure (audit F-d). Sticky; read by the
@@ -1325,6 +1337,7 @@ pub fn stop_vblank(state: &mut VblankChainState, bar0: &mut MappedBar0, hw_permi
     state.tdr_head = None;
     state.chain.disarm();
     state.notifier_valid = false;
+    clear_readiness(state);
     discard_handoff(state);
     publish(state);
 }
@@ -1347,6 +1360,7 @@ pub fn tdr_reset(state: &mut VblankChainState) {
     };
     state.chain.disarm();
     state.notifier_valid = false;
+    clear_readiness(state);
     discard_handoff(state);
     publish(state);
 }
@@ -1358,6 +1372,10 @@ pub fn tdr_reset(state: &mut VblankChainState) {
 /// chain, 2 = wrong state.
 #[inline(never)]
 pub fn restart_after_tdr(state: &mut VblankChainState) -> u64 {
+    // Readiness never survives a restart attempt: C3/C4 seats must
+    // re-run before the submit predicate can pass again (even on the
+    // early-return paths below).
+    clear_readiness(state);
     // A6: re-arm BOTH chains, proof chain first. Re-arm at the head armed
     // before the reset; the notifier stays invalid until a fresh snapshot and
     // the head stays not-running until the OS observes it awake, so nothing is

@@ -3282,18 +3282,6 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
     miniport_device_context: Pvoid,
     args: Pvoid,
 ) -> NtStatusRaw {
-    // CommitVP `a` carries the cumulative arm-seat failure count
-    // (F-d evidence path on this existing site: 0 in failure-free
-    // runs; lags one commit because the count updates in the arm
-    // seat below, after this record).
-    let arm_failures = if miniport_device_context.is_null() {
-        0
-    } else {
-        // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked above)
-        let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
-        crate::vblank_chain::arm_failures(&ctx.vblank_chain)
-    };
-    klog::record(b"CommitVP", arm_failures, 0, 0, 0);
     // SAFETY: per the kmdod vidpn contract; miniport context and args are the dxgkrnl DDI arguments validated at handler entry
     let st = unsafe { kmdod::vidpn::commit_vidpn(miniport_device_context, args) };
     // G6 arm seat (C1 VARIANT, read-only): arm head 0 only when gate
@@ -3345,6 +3333,18 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
             }
         }
     }
+    // CommitVP `a` carries the cumulative arm-seat failure count
+    // (F-d evidence on this existing site: 0 in failure-free runs;
+    // emitted at exit, after the arm seat, so this call's failure
+    // is visible even if it is the last commit before Stop).
+    let arm_failures = if miniport_device_context.is_null() {
+        0
+    } else {
+        // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked above)
+        let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
+        crate::vblank_chain::arm_failures(&ctx.vblank_chain)
+    };
+    klog::record(b"CommitVP", arm_failures, 0, 0, 0);
     st
 }
 
