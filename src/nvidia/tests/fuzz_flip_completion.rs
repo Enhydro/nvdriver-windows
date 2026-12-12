@@ -211,12 +211,18 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
     let mut m = FlipCompletionModel::new(2200, 1125, 1080);
     let mut shadow = ShadowCount::default();
     let mut encode_buf = [0u8; 256];
-    // A1 freshness shadow: independently replicate the model's
-    // replay/older rejection so the recount only runs the chain when
-    // the model would forward to it.
+    // A1 freshness shadow, flip-scoped by OQ-W1: independently
+    // replicate the model's replay/older rejection (only while a flip
+    // is pending) so the recount only runs the chain when the model
+    // would forward to it.
     let mut shadow_seen: Option<u8> = None;
 
     for op in ops {
+        // The model clears its freshness tracker on arm (new proof
+        // epoch, OQ-W1); mirror that before the retrace recount.
+        if matches!(op, Op::Arm(_)) {
+            shadow_seen = None;
+        }
         // Differential recount BEFORE the model steps (chain copies
         // diverge afterwards): run the same retrace through an
         // independent copy of the chain.
@@ -227,24 +233,35 @@ fn run_checked(ops: &[Op]) -> (ShadowCount, [u8; 256], usize) {
             notifier_words,
         }) = *op
         {
-            let fresh = match decode_notifier(notifier_class, &notifier_words) {
-                Ok(s) if s.status == NotifierStatus::Finished => match shadow_seen {
-                    None => {
-                        shadow_seen = Some(s.present_count);
-                        true
-                    }
-                    Some(last) => {
-                        let delta = s.present_count.wrapping_sub(last);
-                        if delta == 0 || delta >= 128 {
-                            shadow.stale += 1;
-                            false
-                        } else {
+            let pending_before = m
+                .flips()
+                .iter()
+                .flatten()
+                .any(|f| f.state == FlipState::Pending);
+            let fresh = if !pending_before {
+                // Idle retrace: the gate is not consulted; the last
+                // record may be reused for the notify.
+                true
+            } else {
+                match decode_notifier(notifier_class, &notifier_words) {
+                    Ok(s) if s.status == NotifierStatus::Finished => match shadow_seen {
+                        None => {
                             shadow_seen = Some(s.present_count);
                             true
                         }
-                    }
-                },
-                _ => true,
+                        Some(last) => {
+                            let delta = s.present_count.wrapping_sub(last);
+                            if delta == 0 || delta >= 128 {
+                                shadow.stale += 1;
+                                false
+                            } else {
+                                shadow_seen = Some(s.present_count);
+                                true
+                            }
+                        }
+                    },
+                    _ => true,
+                }
             };
             // Stale proofs never reach the chain (model sheds first);
             // recount only what the model forwards. The model still

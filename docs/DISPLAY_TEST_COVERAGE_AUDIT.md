@@ -12,7 +12,7 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 725 pub fns in 50 files, 725 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 727 pub fns in 50 files, 727 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
@@ -63,7 +63,7 @@ Totals: 725 pub fns in 50 files, 725 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/scanout_plan.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/scanout_presenter.rs` | 33 | 33 | - |
 | `src/nvidia/src/gpu/display/sim_dp_sink.rs` | 4 | 4 | - |
-| `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 35 | 35 | - |
+| `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 37 | 37 | - |
 | `src/nvidia/src/gpu/display/vidpn_model.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/vrr_gsync.rs` | 4 | 4 | - |
 

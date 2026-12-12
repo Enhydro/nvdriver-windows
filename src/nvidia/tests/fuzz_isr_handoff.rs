@@ -61,6 +61,7 @@ fn isr_admission_matches_the_live_proven_gate_fuzz() {
         let mut rng = Lcg(seed.wrapping_mul(7919).wrapping_add(1));
         let mut chain = VblankNotifyChain::new(TARGET, 2200, 1125, 1080);
         let mut words = FINISHED;
+        let mut count: u8 = 0;
         let mut ts: u64 = 0;
         let mut next_id: u64 = 1;
         let mut step = 0;
@@ -101,6 +102,16 @@ fn isr_admission_matches_the_live_proven_gate_fuzz() {
                     }
                 }
                 _ => {
+                    // OQ-W1: a retrace that would retire a queued flip
+                    // needs a finished record newer than the previous
+                    // flip's. Advance the count on most retraces;
+                    // occasionally replay the previous record so the
+                    // scoped stale shed is exercised by both the ISR
+                    // snapshot and the chain (they must agree).
+                    if words[0] >> 30 == 2 && rng.below(4) != 0 {
+                        count = count.wrapping_add(1);
+                        words = [0x8000_0000 | u32::from(count), 0, 9, 2];
+                    }
                     let head = if rng.below(5) == 0 { 1 } else { 0 };
                     ts = if rng.below(16) == 0 {
                         ts.saturating_sub(rng.below(50))

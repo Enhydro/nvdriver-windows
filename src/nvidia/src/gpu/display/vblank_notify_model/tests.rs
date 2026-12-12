@@ -279,9 +279,11 @@ fn proven_latch_requires_finished_notifier() {
         ChainError::AddressMismatch
     );
     assert_eq!(c.vblank(), 0);
-    // Finished + matching address: notify + complete.
+    // Finished + matching address: notify + complete. The wrong-address
+    // record was consumed (OQ-W1), so use the next update's count.
+    let next = [0x8000_0001u32, 0, 9, 2];
     let plan = c
-        .hardware_vblank_proven(0, 0x6000, NotifierClass::C67eWindow, &finished)
+        .hardware_vblank_proven(0, 0x6000, NotifierClass::C67eWindow, &next)
         .unwrap();
     assert!(has_notify(&plan));
     assert!(has_complete(&plan, 5, 0x6000));
@@ -440,6 +442,10 @@ fn hardware_vblank_proven_sweep_reject_freezes_and_success_completes_once() {
             decode_notifier(NotifierClass::C67eWindow, &words),
             Ok(st) if st.status == NotifierStatus::Finished
         );
+        let consumed = match decode_notifier(NotifierClass::C67eWindow, &words) {
+            Ok(st) if st.status == NotifierStatus::Finished => Some(st.present_count),
+            _ => None,
+        };
         let v0 = c.vblank();
         let n0 = c.notified_vblank();
         let res = c.hardware_vblank_proven(0, hw, NotifierClass::C67eWindow, &words);
@@ -472,8 +478,14 @@ fn hardware_vblank_proven_sweep_reject_freezes_and_success_completes_once() {
             // Rejection freezes every counter and preserves the flip.
             assert_eq!(c.vblank(), v0, "iter {iter}: reject advanced vblank");
             assert_eq!(c.notified_vblank(), n0, "iter {iter}: reject notified");
+            // OQ-W1: a Finished record that was shed for its address is
+            // consumed; the recovery proof needs the next update's count.
+            let recovery = match consumed {
+                Some(count) => [0x8000_0000u32 | u32::from(count.wrapping_add(1)), 0, 9, 2],
+                None => finished,
+            };
             let plan = c
-                .hardware_vblank_proven(0, addr, NotifierClass::C67eWindow, &finished)
+                .hardware_vblank_proven(0, addr, NotifierClass::C67eWindow, &recovery)
                 .unwrap();
             assert!(
                 has_complete(&plan, id, addr),
@@ -547,6 +559,9 @@ fn storm_shed_sweep_model_vs_chain() {
         let mut vsync_enabled = true;
         let mut completed: Vec<u64> = Vec::new();
         let mut next_id: u64 = 1;
+        // OQ-W1: newest Finished count consumed while a flip was
+        // pending (the chain's `last_flip_proof_count`).
+        let mut last_count: Option<u8> = None;
         let expected_addr = |queue: &std::collections::VecDeque<(u64, u64)>, programmed: u64| {
             queue.front().map(|(_, a)| *a).unwrap_or(programmed)
         };
@@ -630,13 +645,34 @@ fn storm_shed_sweep_model_vs_chain() {
                             (rng.next_u64() >> 32) as u32,
                         ],
                     };
+                    let decoded = decode_notifier(NotifierClass::C67eWindow, &words);
                     let oracle_finished = matches!(
-                        decode_notifier(NotifierClass::C67eWindow, &words),
+                        decoded,
                         Ok(st) if st.status == NotifierStatus::Finished
                     );
+                    let oracle_count = match decoded {
+                        Ok(st) if st.status == NotifierStatus::Finished => Some(st.present_count),
+                        _ => None,
+                    };
+                    // OQ-W1: a Finished record while a flip is pending
+                    // must be newer than the last consumed count; a
+                    // fresh one is consumed even if a later gate sheds.
+                    let stale = match (oracle_finished, oracle_count) {
+                        (true, Some(count)) if !queue.is_empty() => {
+                            if super::count_is_newer(count, last_count) {
+                                last_count = Some(count);
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                        _ => false,
+                    };
                     let res = c.hardware_vblank_proven(0, addr, NotifierClass::C67eWindow, &words);
                     if !oracle_finished {
                         assert_eq!(res.unwrap_err(), ChainError::UpdateNotComplete);
+                    } else if stale {
+                        assert_eq!(res.unwrap_err(), ChainError::StaleNotifier);
                     } else if addr != want_addr {
                         assert_eq!(res.unwrap_err(), ChainError::AddressMismatch);
                     } else if vsync_enabled && pending_notifies >= STORM_LIMIT {
@@ -723,15 +759,17 @@ fn proven_ts_stamps_notify_and_advances_fence() {
 #[test]
 fn proven_ts_backwards_rejects_frozen() {
     // A backwards ts is torn evidence: reject before anything moves.
-    let finished = [0x8000_0000u32, 0, 9, 2];
+    // OQ-W1: distinct counts so each flip-pending retrace passes the
+    // record-freshness gate and reaches the timestamp gate.
+    let next = |count: u8| [0x8000_0000u32 | u32::from(count), 0, 9, 2];
     let mut c = running_chain();
     c.queue_flip(flip(1, 0x6000)).unwrap();
-    c.hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 500)
+    c.hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &next(0), 500)
         .unwrap();
     c.queue_flip(flip(2, 0x7000)).unwrap();
     let v_before = c.vblank();
     let err = c
-        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 499)
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &next(1), 499)
         .unwrap_err();
     assert_eq!(err, ChainError::NonMonotonicTimestamp);
     assert_eq!(c.vblank(), v_before);
@@ -740,14 +778,14 @@ fn proven_ts_backwards_rejects_frozen() {
     // A3: an equal ts is a duplicate of the vblank already consumed. It is
     // refused with the state frozen, so it can never latch a second flip.
     let err = c
-        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 500)
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &next(2), 500)
         .unwrap_err();
     assert_eq!(err, ChainError::NonMonotonicTimestamp);
     assert_eq!(c.last_retired_present_id(), 1);
     assert_eq!(c.last_hw_ts_ns(), Some(500));
     // The next distinct vblank completes flip 2.
     let plan = c
-        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 501)
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &next(3), 501)
         .unwrap();
     assert!(has_complete(&plan, 2, 0x7000));
     assert_eq!(c.last_retired_present_id(), 2);
@@ -773,7 +811,9 @@ fn proven_ts_zero_is_invalid_evidence() {
 fn head_latch_override_is_the_single_proof_address() {
     // A2: once the head's address is installed, a retrace proves exactly that
     // address. A stale or other-token address is refused with the state frozen.
+    // OQ-W1: each flip-pending retrace needs a newer Finished record.
     let finished = [0x8000_0000u32, 0, 9, 2];
+    let next = |count: u8| [0x8000_0000u32 | u32::from(count), 0, 9, 2];
     let mut c = running_chain();
     c.queue_flip(flip(1, 0x6000)).unwrap();
     c.queue_flip(flip(2, 0x7000)).unwrap();
@@ -785,25 +825,25 @@ fn head_latch_override_is_the_single_proof_address() {
     );
     let v_before = c.vblank();
     let err = c
-        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 100)
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &next(0), 100)
         .unwrap_err();
     assert_eq!(err, ChainError::AddressMismatch);
     assert_eq!(c.vblank(), v_before);
     assert_eq!(c.last_retired_present_id(), 0);
     // The head's own address proves the head.
     let plan = c
-        .hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 100)
+        .hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &next(1), 100)
         .unwrap();
     assert!(has_complete(&plan, 1, 0x6000));
     // Once flip 1 retires, the head is flip 2: its address proves it, and
     // the retired flip's address no longer does.
     c.set_head_latch_address(Some(0x7000));
     let stale = c
-        .hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &finished, 101)
+        .hardware_vblank_proven_ts(0, 0x6000, NotifierClass::C67eWindow, &next(2), 101)
         .unwrap_err();
     assert_eq!(stale, ChainError::AddressMismatch);
     let plan = c
-        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &finished, 101)
+        .hardware_vblank_proven_ts(0, 0x7000, NotifierClass::C67eWindow, &next(3), 101)
         .unwrap();
     assert!(has_complete(&plan, 2, 0x7000));
 }
@@ -853,4 +893,123 @@ fn scanline_at_anchors_on_last_retrace() {
     c.disarm();
     assert_eq!(c.scanline_at(20_000, 16_666_667), None);
     assert_eq!(c.last_hw_ts_ns(), None);
+}
+
+#[test]
+fn count_serial_order_rejects_replay_and_older_accepts_wrap() {
+    // OQ-W1: 8-bit serial order (RFC-1982). First record accepted;
+    // equal and older rejected; forward steps (incl. wrap) accepted;
+    // distance 128 is ambiguous and treated as older.
+    assert!(super::count_is_newer(7, None));
+    assert!(super::count_is_newer(8, Some(7)));
+    assert!(!super::count_is_newer(7, Some(7)));
+    assert!(!super::count_is_newer(6, Some(7)));
+    assert!(!super::count_is_newer(5, Some(7)));
+    // 255 -> 0 is a forward step of 1.
+    assert!(super::count_is_newer(0, Some(255)));
+    assert!(super::count_is_newer(127, Some(0)));
+    // Exactly 128 is the ambiguous half-way point: reject (older).
+    assert!(!super::count_is_newer(128, Some(0)));
+    assert!(!super::count_is_newer(0, Some(128)));
+}
+
+#[test]
+fn stale_record_sheds_only_when_a_flip_retires() {
+    // OQ-W1: the record that proved flip 1 cannot prove flip 2. With
+    // nothing queued the same record still notifies (steady state).
+    let mut c = running_chain();
+    let record = [0x8000_0007u32, 0, 9, 2]; // Finished, present_count 7
+    c.queue_flip(flip(1, 0x2000)).unwrap();
+    let first = c
+        .hardware_vblank_proven_ts(0, 0x2000, NotifierClass::C67eWindow, &record, 100)
+        .unwrap();
+    assert!(has_complete(&first, 1, 0x2000));
+    assert!(has_notify(&first));
+    assert_eq!(c.last_flip_proof_count(), Some(7));
+
+    // Idle retrace: same record, no flip queued -> notify, no retire.
+    let idle = c
+        .hardware_vblank_proven_ts(0, 0x2000, NotifierClass::C67eWindow, &record, 150)
+        .unwrap();
+    assert!(has_notify(&idle));
+    assert!(!has_complete(&idle, 0, 0));
+    assert_eq!(
+        c.last_flip_proof_count(),
+        Some(7),
+        "idle reuse keeps baseline"
+    );
+
+    // New flip, same record: stale, rejected before any advance.
+    c.queue_flip(flip(2, 0x3000)).unwrap();
+    let v = c.vblank();
+    assert_eq!(
+        c.hardware_vblank_proven_ts(0, 0x3000, NotifierClass::C67eWindow, &record, 200),
+        Err(ChainError::StaleNotifier)
+    );
+    assert_eq!(c.vblank(), v, "counters frozen on stale proof");
+    assert_eq!(c.last_retired_present_id(), 1, "no retire on stale proof");
+
+    // The next UPDATE's record (count 8) proves flip 2.
+    let fresh = [0x8000_0008u32, 0, 9, 2];
+    let done = c
+        .hardware_vblank_proven_ts(0, 0x3000, NotifierClass::C67eWindow, &fresh, 250)
+        .unwrap();
+    assert!(has_complete(&done, 2, 0x3000));
+    assert_eq!(c.last_flip_proof_count(), Some(8));
+}
+
+#[test]
+fn kernel_flip_pending_override_applies_the_scoped_rule() {
+    // OQ-W1 kernel path: the KMD's queued flips live in FlipChain, not
+    // this chain's presenter. The seat surfaces head_queued(), and the
+    // same one-shot freshness rule applies; clearing it restores idle
+    // reuse for the notify.
+    let mut c = running_chain();
+    c.set_flip_retire_pending(true);
+    let record = [0x8000_0007u32, 0, 9, 2]; // Finished, present_count 7
+    let first = c
+        .hardware_vblank_proven_ts(0, 0, NotifierClass::C67eWindow, &record, 100)
+        .unwrap();
+    assert!(has_notify(&first));
+    assert!(!has_complete(&first, 0, 0), "kernel completes in FlipChain");
+    assert_eq!(c.last_flip_proof_count(), Some(7));
+    assert_eq!(
+        c.hardware_vblank_proven_ts(0, 0, NotifierClass::C67eWindow, &record, 150),
+        Err(ChainError::StaleNotifier)
+    );
+    // No kernel flip queued: the same record still notifies (idle).
+    c.set_flip_retire_pending(false);
+    let idle = c
+        .hardware_vblank_proven_ts(0, 0, NotifierClass::C67eWindow, &record, 200)
+        .unwrap();
+    assert!(has_notify(&idle));
+}
+
+#[test]
+fn rearm_starts_a_new_proof_epoch_and_wrap_is_forward() {
+    let mut c = running_chain();
+    let pre_wrap = [0x8000_00ffu32, 0, 9, 2]; // count 255
+    c.queue_flip(flip(1, 0x2000)).unwrap();
+    let first = c
+        .hardware_vblank_proven_ts(0, 0x2000, NotifierClass::C67eWindow, &pre_wrap, 100)
+        .unwrap();
+    assert!(has_complete(&first, 1, 0x2000));
+    c.queue_flip(flip(2, 0x3000)).unwrap();
+    let wrapped = [0x8000_0000u32, 0, 9, 2]; // count 0
+    let done = c
+        .hardware_vblank_proven_ts(0, 0x3000, NotifierClass::C67eWindow, &wrapped, 150)
+        .unwrap();
+    assert!(has_complete(&done, 2, 0x3000), "255 -> 0 is forward");
+
+    // Re-arm: the executor re-programs the record; any first count of
+    // the new epoch is accepted.
+    c.arm_head(0).unwrap();
+    assert_eq!(c.last_flip_proof_count(), None);
+    c.set_head_running(0, true).unwrap();
+    c.queue_flip(flip(3, 0x4000)).unwrap();
+    let epoch = [0x8000_0003u32, 0, 9, 2]; // count 3 (not newer than 0)
+    let third = c
+        .hardware_vblank_proven_ts(0, 0x4000, NotifierClass::C67eWindow, &epoch, 200)
+        .unwrap();
+    assert!(has_complete(&third, 3, 0x4000));
 }

@@ -286,13 +286,16 @@ fn synthetic_latch_must_not_complete_a_flip() {
     assert_eq!(p.drain_latch(&latch).unwrap(), None);
     assert_eq!(p.current_fence(), 0, "no proven token, no completion");
 
-    // Genuine accept mints; claim + drain completes exactly once.
+    // Genuine accept mints; claim + drain completes exactly once. The
+    // wrong-address record above was consumed (OQ-W1), so this proof
+    // carries the next update's count.
+    let genuine = [0x8000_0302u32, 1, 0x1000, 0];
     let token = accept_proven_vblank(
         &mut chain,
         0,
         VA0,
         NotifierClass::C67dCore,
-        &finished,
+        &genuine,
         100,
         true,
     )
@@ -399,7 +402,9 @@ fn public_raw_on_vblank_must_not_complete_without_proof() {
     assert!(p.on_vblank(&wrong).is_err());
     assert_eq!(p.current_fence(), 0);
 
-    // The VA0 token completes the staged flip exactly once.
+    // The VA0 token completes the staged flip exactly once. The first
+    // record was consumed by the VA1 proof (OQ-W1), so this proof
+    // carries the next update's count.
     chain
         .queue_flip(FlipRequest {
             present_id: 2,
@@ -409,12 +414,13 @@ fn public_raw_on_vblank_must_not_complete_without_proof() {
             format: PresentFormat::X8R8G8B8,
         })
         .unwrap();
+    let next = [0x8000_0302u32, 1, 0x1000, 0];
     let token = accept_proven_vblank(
         &mut chain,
         0,
         VA0,
         NotifierClass::C67dCore,
-        &finished,
+        &next,
         200,
         true,
     )
@@ -453,15 +459,16 @@ fn plan_completes(plan: &NotifyPlan, id: u64, addr: u64) -> bool {
 }
 
 /// OQ-W1 (HIGH, chain-level A1 residual): the authoritative
-/// `hardware_vblank_inner` proof gate accepts a stale FINISHED record
+/// `hardware_vblank_inner` proof gate accepted a stale FINISHED record
 /// for a *later* flip. The A1 freshness gate lives in
 /// `flip_completion_model`; the KMD DPC calls the chain directly, so
-/// direct chain callers are unprotected. Flip 2 targets a different
+/// direct chain callers were unprotected. Flip 2 targets a different
 /// address, so the address check cannot help: the admitted address is
 /// the software-tracked expectation, not a hardware readback tying the
-/// record to flip 2's UPDATE.
+/// record to flip 2's UPDATE. Fixed by the chain-level, flip-scoped
+/// `last_flip_proof_count` binding (`ChainError::StaleNotifier`).
 #[test]
-#[ignore = "OQ-W1: hardware_vblank_inner checks only Finished+address+ts; bind the accepted record to the flip's present_count at the chain (chain-level A1)"]
+#[ignore = "OQ-W1: fixed by the chain-level flip-scoped count binding in the next commit"]
 fn stale_finished_record_must_not_authorize_a_later_flip_at_the_chain() {
     let mut c = VblankNotifyChain::new(VIDPN_TARGET_ID_SOURCE0, 2200, 1125, 1080);
     c.arm_head(0).unwrap();

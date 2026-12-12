@@ -50,6 +50,7 @@
 
 use super::evo_notifier::{decode_notifier, NotifierClass, NotifierStatus, NOTIFIER_DWORDS};
 use super::present_model::{FlipRequest, InterruptKind, PresentFormat};
+use super::vblank_notify_model::count_is_newer;
 use super::vblank_notify_model::{ChainError, NotifyOp, VblankNotifyChain, VblankSource};
 
 /// Documented `DXGK_INTERRUPT_CRTC_VSYNC` numeric (public Learn page
@@ -272,14 +273,18 @@ pub struct FlipCompletionModel {
     hw_vblank_accepted: u32,
     hw_vblank_shed: u32,
     /// Present-count of the newest `Finished` snapshot this model has
-    /// accepted as fresh (G5-7 A1 binding). A `Finished` proof is fresh
-    /// only when its count is RFC-1982-newer than this (or this is
-    /// `None`); replays and older snapshots shed as stale WITHOUT
-    /// reaching the chain. Updated on every fresh `Finished` decode —
-    /// including chain-shed ones, so genuine counts that the chain
-    /// shed for other reasons (address, storm) still advance the
-    /// tracker and cannot cause false staleness later. Never reset:
-    /// disarm does not rewind hardware evidence.
+    /// accepted as fresh (G5-7 A1 binding; flip-scoped by OQ-W1). A
+    /// `Finished` proof is fresh only when its count is RFC-1982-newer
+    /// than this (or this is `None`); replays and older snapshots shed
+    /// as stale WITHOUT reaching the chain. Consulted only when a flip
+    /// is pending (the retrace would latch/retire it): idle retraces
+    /// may reuse the last record so enabled VSYNC keeps notifying
+    /// between updates. Updated on every fresh `Finished` decode made
+    /// while a flip is pending — including chain-shed ones, so genuine
+    /// counts that the chain shed for other reasons (address, storm)
+    /// still advance the tracker and cannot cause false staleness
+    /// later. Cleared by `arm_head` (a new proof epoch); `disarm`
+    /// alone preserves it.
     last_seen_count: Option<u8>,
     stale_proof_shed: u32,
     notify_emitted: u32,
@@ -332,6 +337,10 @@ impl FlipCompletionModel {
         // the chain exactly and ignore the impossible (fail-closed already
         // held before this call).
         let _ = self.chain.arm_head(head);
+        // A re-armed source starts a new proof epoch (OQ-W1): the
+        // executor re-arms/re-programs the completion record, so the
+        // previous epoch's count is no longer the reference.
+        self.last_seen_count = None;
     }
 
     /// Record the head's running state (`FE_CORE_HEAD_STATE` AWAKE latch).
@@ -554,10 +563,11 @@ impl FlipCompletionModel {
         StepReport::NONE
     }
 
-    /// G5-7 A1 freshness gate: a `Finished` snapshot authorizes at
-    /// most one proof. Returns false (stale) when the decoded count is
-    /// a replay of, or older than, the newest count already seen, in
-    /// RFC-1982 u8 serial order (same idiom as `fence_tracker`); the
+    /// G5-7 A1 freshness gate, flip-scoped (OQ-W1): a `Finished`
+    /// snapshot authorizes at most one flip latch/retirement. Returns
+    /// false (stale) when the decoded count is a replay of, or older
+    /// than, the newest count already seen while a flip was pending,
+    /// in RFC-1982 u8 serial order (same idiom as `fence_tracker`); the
     /// caller then sheds WITHOUT consulting the chain. Non-`Finished`
     /// and undecodable snapshots are not this gate's business — they
     /// fall through to the chain, which sheds them as before.
@@ -566,23 +576,23 @@ impl FlipCompletionModel {
             Ok(s) if s.status == NotifierStatus::Finished => s,
             _ => return true,
         };
-        match self.last_seen_count {
-            None => {
-                self.last_seen_count = Some(state.present_count);
-                true
-            }
-            Some(last) => {
-                // Wrapping distance 1..=127: strictly newer, wrap-safe.
-                // Distance 0 is an exact replay; 128..=255 is older.
-                let delta = state.present_count.wrapping_sub(last);
-                if delta == 0 || delta >= 128 {
-                    false
-                } else {
-                    self.last_seen_count = Some(state.present_count);
-                    true
-                }
-            }
+        if count_is_newer(state.present_count, self.last_seen_count) {
+            self.last_seen_count = Some(state.present_count);
+            true
+        } else {
+            false
         }
+    }
+
+    /// Whether a queued flip would latch/retire on the next retrace
+    /// (`Pending` in the tracker; the chain's presenter queue holds
+    /// exactly these). `LatchedAwaitingNotify` flips already consumed
+    /// their proof and only need the notify.
+    fn has_pending_flip(&self) -> bool {
+        self.flips
+            .iter()
+            .flatten()
+            .any(|f| f.state == FlipState::Pending)
     }
 
     fn hardware_vblank(
@@ -592,10 +602,12 @@ impl FlipCompletionModel {
         notifier_class: NotifierClass,
         notifier_words: &[u32],
     ) -> StepReport {
-        // A1 binding first: a stale `Finished` snapshot (replay or
-        // older count) sheds here, counted, before the chain can
-        // complete anything on evidence that predates this flip.
-        if !self.proof_is_fresh(notifier_class, notifier_words) {
+        // A1 binding first, flip-scoped (OQ-W1): a stale `Finished`
+        // snapshot (replay or older count) sheds here, counted, before
+        // the chain can complete anything on evidence that predates
+        // this flip. Retraces with nothing queued skip the gate so the
+        // last record keeps notifying (steady-state CRTC_VSYNC).
+        if self.has_pending_flip() && !self.proof_is_fresh(notifier_class, notifier_words) {
             self.hw_vblank_shed = self.hw_vblank_shed.saturating_add(1);
             self.stale_proof_shed = self.stale_proof_shed.saturating_add(1);
             return StepReport::NONE;

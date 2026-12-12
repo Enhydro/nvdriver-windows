@@ -20,6 +20,8 @@ fn snap(n: u64) -> ProofSnapshot {
         vsync_enabled: odd,
         expected_address: 0x1000_0000 + n,
         notifier_finished: true,
+        notifier_count_fresh: odd,
+        flip_retire_pending: !odd,
     }
 }
 

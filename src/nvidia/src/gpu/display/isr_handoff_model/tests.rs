@@ -22,6 +22,8 @@ fn ok_snap() -> ProofSnapshot {
         vsync_enabled: true,
         expected_address: 0x6000,
         notifier_finished: true,
+        notifier_count_fresh: true,
+        flip_retire_pending: false,
     }
 }
 
@@ -98,6 +100,21 @@ fn admission_requires_armed_running_finished_address_and_monotonic_ts() {
         isr_admit(&torn, 0, 100, None, 0),
         IsrVerdict::Shed(IsrShed::NotifierIncomplete)
     );
+    // OQ-W1: a flip-retiring retrace on a replayed record sheds;
+    // an idle retrace with the same record is admitted.
+    let stale_flip = ProofSnapshot {
+        flip_retire_pending: true,
+        notifier_count_fresh: false,
+        ..s
+    };
+    assert_eq!(
+        isr_admit(&stale_flip, 0, 100, None, 0),
+        IsrVerdict::Shed(IsrShed::StaleNotifier)
+    );
+    assert!(matches!(
+        isr_admit(&s, 0, 100, None, 0),
+        IsrVerdict::Admit { .. }
+    ));
     let unset = ProofSnapshot {
         expected_address: 0,
         ..s
@@ -163,6 +180,8 @@ fn seqlock_publishes_the_last_snapshot_and_unarmed_state_sheds() {
             vsync_enabled: head % 3 == 0,
             expected_address: 0x1000 * (u64::from(head) + 1),
             notifier_finished: head != 2,
+            notifier_count_fresh: head % 2 == 1,
+            flip_retire_pending: head % 3 == 1,
         };
         lock.publish(&s);
         assert_eq!(lock.read(), Some(s));
@@ -173,6 +192,8 @@ fn seqlock_publishes_the_last_snapshot_and_unarmed_state_sheds() {
         vsync_enabled: false,
         expected_address: 0,
         notifier_finished: false,
+        notifier_count_fresh: false,
+        flip_retire_pending: false,
     };
     lock.publish(&none);
     assert_eq!(lock.read(), Some(none));

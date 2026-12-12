@@ -23,7 +23,8 @@
 //!   completion closed.
 //!
 //! Admission reproduces the chain's gate ordering exactly
-//! (`check_head`, notifier, address, monotonic timestamp, storm); the
+//! (`check_head`, notifier `Finished`, flip-scoped freshness (OQ-W1),
+//! address, monotonic timestamp, storm); the
 //! equivalence property is fuzzed against the live chain in
 //! `isr_handoff_model/tests.rs`. Storm accounting: the ring's `pending`
 //! counter is the count of OS-facing notifies not yet drained by the DPC
@@ -54,6 +55,11 @@ pub enum IsrShed {
     HeadNotRunning,
     /// EVO completion notifier does not decode `Finished`.
     NotifierIncomplete,
+    /// A queued flip would retire on this retrace, but the `Finished`
+    /// record's `PRESENT_COUNT` is not newer than the record that
+    /// proved the previous flip (OQ-W1, flip-scoped A1). A replayed
+    /// snapshot cannot authorize another flip.
+    StaleNotifier,
     /// No address is programmed (non-NULL PhysicalAddress contract, C-4).
     AddressUnset,
     /// Timestamp equal to or behind the last admitted retrace (A3: the
@@ -99,6 +105,11 @@ pub fn isr_admit(
     if !snap.notifier_finished {
         return IsrVerdict::Shed(IsrShed::NotifierIncomplete);
     }
+    // OQ-W1: mirrors the chain's flip-scoped freshness gate. Idle
+    // retraces (nothing to retire) may reuse the last record.
+    if snap.flip_retire_pending && !snap.notifier_count_fresh {
+        return IsrVerdict::Shed(IsrShed::StaleNotifier);
+    }
     if snap.expected_address == 0 {
         return IsrVerdict::Shed(IsrShed::AddressUnset);
     }
@@ -134,6 +145,8 @@ pub struct ProofSeqlock {
     vsync: AtomicBool,
     address: AtomicU64,
     notifier: AtomicBool,
+    notifier_fresh: AtomicBool,
+    flip_pending: AtomicBool,
 }
 
 impl ProofSeqlock {
@@ -148,6 +161,8 @@ impl ProofSeqlock {
             vsync: AtomicBool::new(false),
             address: AtomicU64::new(0),
             notifier: AtomicBool::new(false),
+            notifier_fresh: AtomicBool::new(false),
+            flip_pending: AtomicBool::new(false),
         }
     }
 
@@ -168,6 +183,10 @@ impl ProofSeqlock {
         self.address.store(snap.expected_address, Ordering::Relaxed);
         self.notifier
             .store(snap.notifier_finished, Ordering::Relaxed);
+        self.notifier_fresh
+            .store(snap.notifier_count_fresh, Ordering::Relaxed);
+        self.flip_pending
+            .store(snap.flip_retire_pending, Ordering::Relaxed);
         self.seq.store(s0.wrapping_add(2), Ordering::Release);
     }
 
@@ -185,6 +204,8 @@ impl ProofSeqlock {
                 let vsync = self.vsync.load(Ordering::Relaxed);
                 let address = self.address.load(Ordering::Relaxed);
                 let notifier = self.notifier.load(Ordering::Relaxed);
+                let notifier_fresh = self.notifier_fresh.load(Ordering::Relaxed);
+                let flip_pending = self.flip_pending.load(Ordering::Relaxed);
                 fence(Ordering::Acquire);
                 if self.seq.load(Ordering::Relaxed) == s1 {
                     let armed_head = if armed == 0 {
@@ -198,6 +219,8 @@ impl ProofSeqlock {
                         vsync_enabled: vsync,
                         expected_address: address,
                         notifier_finished: notifier,
+                        notifier_count_fresh: notifier_fresh,
+                        flip_retire_pending: flip_pending,
                     });
                 }
             }

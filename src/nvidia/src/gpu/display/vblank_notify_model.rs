@@ -14,7 +14,13 @@
 //! EVO UPDATE completion-notifier snapshot to decode `Finished`:
 //! with no address-readback register in open code, the latch is
 //! proven by notifier + tracked address + retrace, never by one
-//! read. A storm
+//! read. OQ-W1 binds that record to the flip it proves: a retrace
+//! that would latch/retire a queued flip must carry a `Finished`
+//! record whose `PRESENT_COUNT` is strictly newer (u8 serial order)
+//! than the newest record consumed while a flip was pending, so a
+//! replayed snapshot cannot authorize a later flip. Retraces with
+//! nothing to retire may reuse the last record, keeping CRTC_VSYNC
+//! flowing between updates. A storm
 //! guard sheds whole retraces once `STORM_LIMIT` notifies await the
 //! DPC (`note_dpc_drained` resets it; `storm_dropped` stays sticky),
 //! so a stalled DPC freezes counters instead of spamming the OS.
@@ -137,6 +143,12 @@ pub enum ChainError {
     /// `Finished` (or its snapshot is torn/unreadable): the update
     /// carrying the address is not proven applied.
     UpdateNotComplete,
+    /// The notifier's `PRESENT_COUNT` is not strictly newer than the
+    /// newest record consumed while a flip was pending (OQ-W1, the
+    /// flip-scoped form of G5-7 A1): a replayed/stale snapshot cannot
+    /// authorize another flip's latch or retirement. Rejected BEFORE
+    /// any counter advances or flip is consumed.
+    StaleNotifier,
     /// A timestamped retrace arrived with a timestamp behind the
     /// last accepted anchor (G6-11): stale/torn evidence, rejected
     /// BEFORE any counter advances (frozen-state discipline, like
@@ -145,6 +157,22 @@ pub enum ChainError {
     /// Timestamp 0 is the unset sentinel (A9): not valid evidence.
     InvalidTimestamp,
     Present(PresentError),
+}
+
+/// RFC-1982 serial order for the 8-bit notifier `PRESENT_COUNT`
+/// (`clc67d.h:37`, dword 0 bits 7:0; `evo_notifier.rs`):
+/// wrapping distance 1..=127 is strictly newer; 0 is an exact replay
+/// and 128..=255 is older (the `fence_tracker` idiom). `None` accepts
+/// the first record of a proof epoch. A replay of the record that
+/// proved the previous flip is never fresh.
+pub(crate) fn count_is_newer(count: u8, reference: Option<u8>) -> bool {
+    match reference {
+        None => true,
+        Some(last) => {
+            let delta = count.wrapping_sub(last);
+            delta != 0 && delta < 128
+        }
+    }
 }
 
 /// QPC counts -> monotonic ns from a fixed base (M3). Pure and total:
@@ -185,6 +213,16 @@ pub struct ProofSnapshot {
     pub expected_address: u64,
     /// The completion notifier decodes `Finished`.
     pub notifier_finished: bool,
+    /// That `Finished` record's `PRESENT_COUNT` is strictly newer
+    /// than the newest record consumed while a flip was pending
+    /// (OQ-W1). Only consulted when `flip_retire_pending` is true;
+    /// retraces with nothing to retire may reuse the last record.
+    pub notifier_count_fresh: bool,
+    /// A queued flip would latch/retire on this retrace (the chain's
+    /// presenter queue is non-empty). The kernel path must set this
+    /// from the flip chain's `head_queued()` (OQ-W1 seat note): the
+    /// chain's own queue is populated by the pure model only.
+    pub flip_retire_pending: bool,
 }
 
 /// The chain: source gate in front of a `Presenter`.
@@ -211,6 +249,18 @@ pub struct VblankNotifyChain {
     /// accepts; cleared by `disarm` (a re-armed head re-anchors on
     /// its first retrace). Storm-shed retraces never move it.
     last_hw_ts_ns: Option<u64>,
+    /// `PRESENT_COUNT` of the newest `Finished` record observed while
+    /// a flip was pending (OQ-W1 flip-scoped A1 binding). A retrace
+    /// that would retire another flip must present a record whose
+    /// count is strictly newer; retraces that retire nothing may
+    /// reuse the last record (per-retrace freshness would starve
+    /// enabled VSYNC notifications between updates). A fresh count is
+    /// kept even when a later gate sheds the retrace, so a long (more
+    /// than 127) run of shed-but-genuine counts cannot cause false
+    /// staleness. Cleared by `arm_head` (a re-armed head starts a new
+    /// proof epoch); `disarm` alone preserves it like the completed
+    /// fence.
+    last_flip_proof_count: Option<u8>,
     /// Present id of the last retired flip (G6-11 fence): advances
     /// only when a `CompleteFlip` op is emitted, in latch order.
     /// Sticky across `disarm` (a fence must never go backwards);
@@ -221,6 +271,12 @@ pub struct VblankNotifyChain {
     /// kernel sets it on every head change; `None` falls back to the
     /// presenter-derived expectation (presenter-only callers and tests).
     head_latch_override: Option<u64>,
+    /// Kernel path override for [`Self::presenter_has_pending_flip`]
+    /// (OQ-W1): the KMD's queued flips live in `FlipChain`, not this
+    /// chain's presenter, so the seat surfaces `head_queued()` here
+    /// before publishing/replaying. `None` falls back to the presenter
+    /// queue (pure-model callers and tests).
+    flip_retire_pending_override: Option<bool>,
 }
 
 impl VblankNotifyChain {
@@ -233,8 +289,10 @@ impl VblankNotifyChain {
             pending_notifies: 0,
             storm_dropped: 0,
             last_hw_ts_ns: None,
+            last_flip_proof_count: None,
             completed_present_id: 0,
             head_latch_override: None,
+            flip_retire_pending_override: None,
         }
     }
 
@@ -244,6 +302,14 @@ impl VblankNotifyChain {
     /// (`AddressMismatch`) instead of being proven.
     pub fn set_head_latch_address(&mut self, addr: Option<u64>) {
         self.head_latch_override = addr;
+    }
+
+    /// Kernel path (OQ-W1): surface `FlipChain::head_queued()` so the
+    /// flip-scoped freshness rule applies to flips the kernel completes
+    /// through `FlipChain`, whose queue is not this chain's presenter.
+    /// The pure model and its tests leave this unset (presenter queue).
+    pub fn set_flip_retire_pending(&mut self, pending: bool) {
+        self.flip_retire_pending_override = Some(pending);
     }
 
     /// Arm a hardware head as the vblank source. Rejects heads the
@@ -259,6 +325,11 @@ impl VblankNotifyChain {
         if let Some(slot) = self.head_running.get_mut(head as usize) {
             *slot = false;
         }
+        // A re-armed head starts a new proof epoch: the executor
+        // re-arms/re-programs the completion record, so the previous
+        // epoch's count is no longer the reference (OQ-W1).
+        self.last_flip_proof_count = None;
+        self.flip_retire_pending_override = None;
         Ok(())
     }
 
@@ -297,16 +368,38 @@ impl VblankNotifyChain {
             Some(h) => self.head_running(h),
             None => false,
         };
+        let decoded = decode_notifier(class, words).ok();
         let notifier_finished = matches!(
-            decode_notifier(class, words),
-            Ok(state) if state.status == NotifierStatus::Finished
+            decoded,
+            Some(state) if state.status == NotifierStatus::Finished
         );
+        let notifier_count_fresh = match decoded {
+            Some(state) if state.status == NotifierStatus::Finished => {
+                count_is_newer(state.present_count, self.last_flip_proof_count)
+            }
+            _ => false,
+        };
         ProofSnapshot {
             armed_head,
             head_running,
             vsync_enabled: self.presenter.vsync_enabled,
             expected_address: self.expected_latch_address(),
             notifier_finished,
+            notifier_count_fresh,
+            flip_retire_pending: self.presenter_has_pending_flip(),
+        }
+    }
+
+    /// Whether this retrace would latch/retire a queued flip. The kernel
+    /// path overrides this with `FlipChain::head_queued()` (OQ-W1); the
+    /// pure model uses its own presenter queue.
+    fn presenter_has_pending_flip(&self) -> bool {
+        if let Some(pending) = self.flip_retire_pending_override {
+            return pending;
+        }
+        match self.presenter.sources.first() {
+            Some(source) => source.pending_len > 0,
+            None => false,
         }
     }
 
@@ -583,9 +676,10 @@ impl VblankNotifyChain {
 
     /// Shared gated core of every hardware-vblank entry point. All
     /// rejections happen BEFORE the presenter advances: head/source
-    /// gate, notifier proof (when given), address match (when
-    /// given), timestamp monotonicity (when given). The storm shed
-    /// returns an empty plan without touching the anchor.
+    /// gate, notifier proof (when given), OQ-W1 flip-scoped freshness
+    /// (when a flip would retire), address match (when given),
+    /// timestamp monotonicity (when given). The storm shed returns an
+    /// empty plan without touching the anchor or the proof baseline.
     fn hardware_vblank_inner(
         &mut self,
         head: u8,
@@ -594,10 +688,29 @@ impl VblankNotifyChain {
         ts: Option<u64>,
     ) -> Result<NotifyPlan, ChainError> {
         self.check_head(head)?;
-        if let Some((class, words)) = proof {
+        let proof_count = if let Some((class, words)) = proof {
             match decode_notifier(class, words) {
-                Ok(state) if state.status == NotifierStatus::Finished => {}
+                Ok(state) if state.status == NotifierStatus::Finished => Some(state.present_count),
                 _ => return Err(ChainError::UpdateNotComplete),
+            }
+        } else {
+            None
+        };
+        // OQ-W1: a retrace that would latch/retire a queued flip must
+        // carry a completion record newer than the newest record seen
+        // while a flip was pending. Idle retraces (nothing to retire)
+        // may reuse the last record, so enabled VSYNC keeps notifying
+        // between updates; a per-retrace rule would starve DWM's waits.
+        // A fresh record is consumed even when a later gate (address,
+        // timestamp) sheds this retrace (A1 discipline): otherwise a
+        // run of >127 genuinely-advancing but shed counts would make
+        // the next genuine proof look older (false stale).
+        if let Some(count) = proof_count {
+            if self.presenter_has_pending_flip() {
+                if !count_is_newer(count, self.last_flip_proof_count) {
+                    return Err(ChainError::StaleNotifier);
+                }
+                self.last_flip_proof_count = Some(count);
             }
         }
         if let Some(addr) = hw_address {
@@ -696,6 +809,13 @@ impl VblankNotifyChain {
     /// never goes backwards, including across `disarm`.
     pub fn last_retired_present_id(&self) -> u64 {
         self.completed_present_id
+    }
+
+    /// `PRESENT_COUNT` of the newest record consumed while a flip was
+    /// pending (OQ-W1); `None` before the first such record or after
+    /// `arm_head`.
+    pub fn last_flip_proof_count(&self) -> Option<u8> {
+        self.last_flip_proof_count
     }
 
     pub fn vblank(&self) -> u32 {
