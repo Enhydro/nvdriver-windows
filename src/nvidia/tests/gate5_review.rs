@@ -1422,6 +1422,57 @@ fn cp_symbols_survive_seam_merges() {
 }
 
 #[test]
+fn stageb_scratch_no_alias_pinned() {
+    // P2 latent (G5-7 delta, Orch A/B tickets): feed_flip_chain
+    // iterates the vblank batch held in flip_batch_scratch while
+    // program_and_ack_head's refusal path must NEVER write that
+    // same scratch (it would clobber the outer in-flight batch:
+    // double-counted retires, duplicate program pushes). The
+    // refusal batch lives in its own pool field. Kernel lib tests
+    // are E0152-blocked on host, so this source pin + mutant is
+    // the executable evidence; core refusal semantics are
+    // behaviorally covered by flip_chain_model tests.
+    assert!(
+        VBLANK_RS.contains("flip_refusal_scratch: FlipChainBatch"),
+        "state must own a dedicated refusal-batch scratch field"
+    );
+    assert!(
+        VBLANK_RS.contains("addr_of_mut!((*dst).flip_refusal_scratch)"),
+        "init_in_place must initialize the refusal scratch field"
+    );
+    let feed_at = VBLANK_RS
+        .find("fn feed_flip_chain(")
+        .expect("feed_flip_chain missing");
+    let feed = &VBLANK_RS[feed_at..];
+    let feed_end = feed.find("\n/// Post-unlock emit phase").expect("feed end missing");
+    let feed_body = &feed[..feed_end];
+    assert!(
+        feed_body.contains("addr_of_mut!(state.flip_batch_scratch)"),
+        "feed must read the vblank batch from flip_batch_scratch"
+    );
+    assert!(
+        !feed_body.contains("flip_refusal_scratch"),
+        "feed must not touch the refusal scratch"
+    );
+    let cons_at = VBLANK_RS
+        .find("fn consume_refusal_batch(")
+        .expect("consume_refusal_batch missing");
+    let cons = &VBLANK_RS[cons_at..];
+    let cons_end = cons
+        .find("\n///")
+        .expect("consume_refusal_batch end missing");
+    let cons_body = &cons[..cons_end];
+    assert!(
+        cons_body.contains("addr_of_mut!(state.flip_refusal_scratch)"),
+        "refusal consumption must write the dedicated refusal scratch"
+    );
+    assert!(
+        !cons_body.contains("flip_batch_scratch"),
+        "refusal consumption must never alias the feed batch scratch (P2)"
+    );
+}
+
+#[test]
 fn stageb_rearm_site_pinned() {
     // Re-arm single-call-site rule (Orch A ruling): exactly ONE
     // `note_notifier_rearmed(` call site in kernel-wddm, in the
