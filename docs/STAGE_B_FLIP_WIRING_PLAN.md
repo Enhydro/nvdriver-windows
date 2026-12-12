@@ -859,7 +859,12 @@ same-day fold of small kernel commits:
   across mode-change/TDR/D3-D0 (only release_dma clears);
   executor re-drive refuses occupied fail-closed today, but a
   mode-change/TDR slot teardown-or-reuse seat is required
-  before executor dispatch is wired.
+  before executor dispatch is wired. L1 (recorded, fail-closed
+  by layering): stale notifier carryover across flush completes
+  nothing (retire_pending false post-flush; address match and
+  CP-3 Accepted still required) — C4 enabling must keep the
+  re-arm ownership explicit (s11.4). L2 is R4 above
+  (flip_refused mixing; distinct ack-fail counter deferred).
 
 ### S2 steps 2-3 design note (KMD-2, wt/kmd2-s2-steps23) `[A]`
 ### interface-check draft — no kernel code until lead OK
