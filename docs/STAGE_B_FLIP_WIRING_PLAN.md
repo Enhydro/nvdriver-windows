@@ -264,3 +264,66 @@ live-run image is claimed before then. When the C4 seat gives
 `note_program_flip_ready` its first caller, consider moving the
 readiness flags into a small core-owned struct so the
 set/clear/reset lifecycle gets a real core state test.
+
+## 10. S1b snapshot seat + S2 registration executor — offline design scope
+
+Design only. No code in this section mutates hardware; the
+mutating C3 steps 1–3 remain approval-gated per stage (section 8)
+and C4 is untouched. Implementation order awaits orchestrator
+confirmation.
+
+### S1b sampler seat (non-mutating; reads only)
+
+- **What:** sample the core-channel UPDATE completion record and
+  feed `note_notifier_snapshot(C67dCore, words, valid)` per the
+  OQ-W1 pin (`docs/OQ_W1_NOTIFIER_SNAPSHOT.md`): VA =
+  `core_sync.start + core_record * 16` via the BAR1 aperture,
+  4 volatile 32-bit reads, `valid` only when the ctxdma is bound,
+  `SET_CONTEXT_DMA_NOTIFIER`/`SET_NOTIFIER_CONTROL` are programmed,
+  and the words decode sanely (status enum + nvkms-sync timestamp
+  rule); otherwise `valid=false` (fail-closed, today's default).
+- **Where:** (a) inside the C1 arm block in
+  `dxgk_ddi_commit_vid_pn` after `set_head_running`, same SUCCESS +
+  6a dominance; (b) refreshed by the C3 executor after steps 2–3
+  complete (bind/program live). IRQL PASSIVE under `state_lock`.
+- **Open wiring question:** the sampler needs the executor's
+  stored slot coordinates (handle-map `core_sync`/`core_record`)
+  and a path from `ampere.rs` executor context to
+  `WddmAdapterContext.vblank_chain`. Options: executor fn takes
+  `&mut WddmAdapterContext` explicitly, or the session stores a
+  ctx pointer set at StartDevice. Decide at C3 adoption; either
+  way the seat stays read-only and permit-dominated.
+- **Tests to add with the seat:** source pin (sampler inside 6a
+  branch, `valid` computed from decode, no write calls in slice);
+  cross-model sequence test (snapshot Finished + armed + running
+  admits proof; invalid snapshot sheds `NotifierIncomplete`).
+
+### S2 registration executor (steps per section 8 contract)
+
+- **Where:** new executor function in
+  `gsp_session/ampere.rs`, called only from the future
+  `ampere_gate5_dispatch` executor path — never from a DDI.
+  Permit: `consult_gate6(StaticScanout)` Allow required before
+  step 1; chain bookkeeping (steps 4–5) after.
+- **Order (per buffer):** (1) alloc+pin via segment planner;
+  (2) GMMU map (core plan, kernel PT writes); (3) ctxdma bind
+  (`NV01_CONTEXT_DMA`, `0x20102`); (4) `register_buffer`;
+  (5) `note_buffer_resident(true)`, then
+  `note_registration_ready(true)` (merely enables the submit
+  predicate's registration conjunct — allocation-exact lookup in
+  C2 still gates every submit). Rollback/teardown exactly per
+  section 8.3 (reverse; failed-start after channel teardown 5;
+  surprise bookkeeping-only).
+- **Open items for C3 adoption:** exact segment-planner call
+  shape (`PhysicalMemory::alloc` per G5-5 section 8.1), PT-write
+  seat naming, handle-map source for `core_record`, executor→ctx
+  access path (shared with S1b above), and whether any
+  registration evidence beyond existing counters is needed
+  (`KdRegBuf` deferred; no new tags assumed).
+- **Commit shape when approved (each ≤50 lines, own stage
+  approval for mutating steps):** S1b sampler seat + pins;
+  S2-executor skeleton (steps 4–5 calls behind existing APIs,
+  steps 1–3 stubbed deny) + pin; then each mutating step as its
+  own approved stage description. C4 (ProgramFlip consumption +
+  `note_program_flip_ready(true)`) remains a separate later seat
+  and its own approval — nothing here enables it.
