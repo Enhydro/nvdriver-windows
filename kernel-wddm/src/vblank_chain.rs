@@ -40,7 +40,9 @@ use crate::klog;
 use crate::nt::{KeQueryPerformanceCounter, Pvoid};
 use crate::pci::MappedBar0;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use nv_win_core::gpu::display::evo_notifier::{NotifierClass, NOTIFIER_DWORDS};
+use nv_win_core::gpu::display::evo_notifier::{
+    decode_notifier, NotifierClass, NotifierStatus, NOTIFIER_DWORDS,
+};
 use nv_win_core::gpu::display::flip_chain_model::{
     DrainReason, FlipChain, FlipChainBatch, FlipChainOutcome, FlipSubmit, FlipTiming,
     HardwareVblank,
@@ -159,6 +161,9 @@ pub struct VblankChainState {
     /// Accepted retraces the flip chain did not take (N4): a refused event
     /// or a head mismatch. Counted, never swallowed; sticky.
     flip_refused: AtomicU64,
+    /// Arm-seat failures (arm_head/set_head_running nonzero codes at the
+    /// CommitVidPn seat; audit F-d). Counted, never swallowed; sticky.
+    arm_failures: AtomicU64,
 
     /// THE `VblankNotifyChain` (M2 sole owner): proven gate, scanline
     /// anchor, present-id fence. Stepped only in `drain_one`.
@@ -174,6 +179,12 @@ pub struct VblankChainState {
     notifier_words: [u32; NOTIFIER_DWORDS],
     notifier_class: NotifierClass,
     notifier_valid: bool,
+    /// C3 registration-ready flag (audit F-b): true only after the
+    /// gate-5 executor has registered + marked resident the scanout
+    /// buffers. The submit seat predicates on it so gate 6b cannot
+    /// submit before registration exists. Starts false; the C3 seat
+    /// is the only writer (via `note_registration_ready`).
+    registration_ready: bool,
     /// Head armed before the last TDR reset (A6): the re-arm source for
     /// `restart_after_tdr`. `None` when no head was armed or after stop.
     tdr_head: Option<u8>,
@@ -262,6 +273,10 @@ impl VblankChainState {
                 core::ptr::addr_of_mut!((*dst).flip_refused),
                 AtomicU64::new(0),
             );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).arm_failures),
+                AtomicU64::new(0),
+            );
             Self::init_chain_field(dst, timing);
             Self::init_flip_field(dst, head, num_buffers, timing);
             Self::init_batch_scratch_field(dst);
@@ -272,6 +287,7 @@ impl VblankChainState {
                 NotifierClass::C67eWindow,
             );
             core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_valid), false);
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).registration_ready), false);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).tdr_head), None);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_freq), qpc_freq);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_base), qpc_now_counts());
@@ -928,7 +944,10 @@ pub fn note_source_address(
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 = queued,
 /// 1 = model reject, 2 = no flip chain, 3 = Immediate denied,
-/// 4 = token queue full (BatchFull; audit B5 maps to INSUFFICIENT_RESOURCES).
+/// 4 = buffer busy / token queue full (`BufferInUse` — the core submit
+/// conflates in-flight-busy and queue-full under this one error; the
+/// `BatchFull` variant belongs to outcome batches, never submit).
+/// Audit B5 maps 4 to INSUFFICIENT_RESOURCES.
 pub fn note_flip(
     state: &mut VblankChainState,
     buffer: usize,
@@ -955,7 +974,7 @@ pub fn note_flip(
                 state.flip_issued.fetch_add(1, Ordering::Relaxed);
                 0
             }
-            Err(nv_win_core::gpu::display::flip_chain_model::FlipChainError::BatchFull) => 4,
+            Err(nv_win_core::gpu::display::flip_chain_model::FlipChainError::BufferInUse) => 4,
             Err(_) => 1,
         },
         None => 2,
@@ -1109,6 +1128,60 @@ pub fn head_armed(state: &VblankChainState, head: u8) -> bool {
         state.chain.source(),
         VblankSource::HardwareHead { head: armed } if armed == head
     )
+}
+
+/// Whether `head` is recorded running (CORE head-state readback latched
+/// via `set_head_running`; submit-seat predicate, audit F-b — an armed
+/// but not-running head sheds every retrace `HeadNotRunning`).
+///
+/// IRQL: any (pure read under the caller's lock).
+pub fn head_running(state: &VblankChainState, head: u8) -> bool {
+    state.chain.head_running(head)
+}
+
+/// Whether the completion proof is currently satisfiable: a valid
+/// notifier snapshot decoding to `Finished` (submit-seat predicate,
+/// audit F-b). Until the S1b seat lands this stays false, keeping
+/// the submit seat inert rather than queueing uncompletable tokens.
+///
+/// IRQL: any (pure read under the caller's lock).
+pub fn completion_ready(state: &VblankChainState) -> bool {
+    state.notifier_valid
+        && matches!(
+            decode_notifier(state.notifier_class, &state.notifier_words),
+            Ok(s) if s.status == NotifierStatus::Finished
+        )
+}
+
+/// Whether the C3 executor has registered the scanout buffers
+/// (submit-seat predicate, audit F-b).
+///
+/// IRQL: any (pure read under the caller's lock).
+pub fn registration_ready(state: &VblankChainState) -> bool {
+    state.registration_ready
+}
+
+/// C3 executor seat: publish registration readiness (the only writer
+/// of the flag). Called once per modeset registration lifecycle.
+///
+/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
+pub fn note_registration_ready(state: &mut VblankChainState, ready: bool) {
+    state.registration_ready = ready;
+}
+
+/// Count one arm-seat failure (audit F-d). Sticky; read by the
+/// evidence path via [`arm_failures`].
+///
+/// IRQL: any (atomic increment).
+pub fn note_arm_failure(state: &VblankChainState) {
+    state.arm_failures.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Arm-seat failures counted at the CommitVidPn seat (audit F-d).
+///
+/// IRQL: any (atomic read).
+pub fn arm_failures(state: &VblankChainState) -> u64 {
+    state.arm_failures.load(Ordering::Relaxed)
 }
 
 /// Arm a head as the vblank source on the OWNED chain (gate-5 modeset hook;
