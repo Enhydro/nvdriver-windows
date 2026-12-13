@@ -1050,3 +1050,235 @@ Mutant evidence `[V]`: fresh-builder simulation (prior slots
 torn down per map call) RED; clear-all-slots (intermediates
 destroyed) RED; slot-index aliasing to slot 0 RED — each
 restored byte-identical, module tests 16/16 green.
+
+---
+
+## 12. Composite census delta + probe prerequisites `[A]`
+
+Delta over the item-7 census (plan s11.7, branch
+`wt/kmd-enable-roadmap`) for the landed composite image
+(`.sys b2fdbe1e…`, gate tip `dee399b2`). Static analysis
+only; reachability at default config (opt-in false):
+
+- **S2 glue** (`ampere_s2_steps.rs`, executor/undo in
+  `ampere.rs`, slot/session fields in `gsp_session.rs`):
+  `ampere_s2_register_scanout` has ZERO callers (definition
+  only, `ampere.rs:3191`) — unreachable today regardless of
+  gates. Even if called: step 1 writes only in-memory
+  planner state; step 2 refuses at `s2_arena_dma == None`
+  before any arena access (the field is never allocated in
+  the landed code); capability install/alloc/bind/free all
+  return `CapabilityRefused` (no MMIO issued); `clear_arena`
+  is unreachable behind step-2 refusal. Window-channel
+  retention is a plain session-field store at the existing
+  Evo alloc site. Verdict: **unreachable (no caller) +
+  gated-off (capability refuses)** — zero new MMIO/PCI
+  writes reachable by default.
+- **G5-5 write path** (`present_blit_model.rs`
+  `estimate_write_paths`/`WriteSequence`): pure core model,
+  **zero references from kernel-wddm** (grep-verified).
+  Verdict: **unreachable from the kernel image**; no writes.
+- **G5-4 notifier executor** (`notifier_bind_model.rs`):
+  pure core model; kernel binding/mapped setters still have
+  zero callers (grep-verified), sampler remains mapped-only
+  reads. Verdict: **unreachable**; no new writes.
+
+Net delta: the composite adds **no newly reachable MMIO or
+PCI-config writes** at default config over the old pinned
+image census. The old image (`0f48ce4e…`, results labeled
+0b9d10ca-equivalent) therefore remains the minimum-write
+probe candidate; the composite image inherits the old
+census unchanged **until** a caller wires the S2 executor
+or PresentDisplayOnly-class paths are exercised.
+
+**Composite probe prerequisites** (in addition to the
+item-7 text): (i) bind the composite's own hashes — .sys
+`b2fdbe1eec13955647df4bf53e88ff4644b3da1be94a244d0d7d917fbe9a4660`,
+.cat `61093aa541d4831cf29fe8e3e5ec035a14a431b1a974ce75ecd8e0e79dd6d819`,
+.inf/.cer same as before (`904cb974…`, `d6b87837…`) —
+verify on host and in guest, abort on mismatch; (ii) the
+allowlist is unchanged from the item-7 census (this delta
+adds no reachable writes, and FLR/PresentDisplayOnly remain
+excluded by the same static proof + KD guards); (iii) the
+composite's own signed package must be the one installed —
+never mix old-image text with composite binaries. A
+composite probe still needs its own single-run approval
+text; this section does not approve anything.
+
+### 11.7 Enabling roadmap (ranked, parallel lanes) `[A]`
+
+Goal: turn the deny-only stack (landed composite `0b9d10ca`)
+into a flippable image. Ranked by dependency order; lanes that
+touch disjoint files may run in parallel. Every lane keeps the
+discipline: test-first pins/tests, mutants RED, fresh Windows
+gate per kernel-touching landing, evidence honestly tagged
+(`[V]` offline/Windows-build, `[VM]` disposable guest only,
+never `[H]` for VFIO). Clean-room citations only: in-tree
+recorded open-source origins (OGKM headers cited in core docs,
+nouveau, public WDK/Windows Learn contracts).
+
+**Item 1 — C4 real enabling (critical path, sequential core).**
+Owner: GLM (seat) + G5-2 (executor) + KMD lead (integrator).
+Content: (a) `consult_gate6` Allow path — `opt_in_present`
+(`present_gate.rs:88,146`, both hardwired `false` today) becomes
+additively opt-in per gate-5a/5b/6 selectors (never a bare
+flip of the constant); (b) real push via G5-2 executor
+(`merge/h4-g52push` @ `1ad7b8a4` held): receipt classification
+already landed — kernel consumption adds the Hold branch in
+`program_and_ack_head` (NotPublished -> refusal consume;
+Published + bounded GET + both FINISHED -> sample + ack;
+PutUncertain/HoldForQuiescence -> retain PendingAck, no
+ack/refusal); (c) setter-after-push `note_program_flip_ready(true)`
+in the Allow branch only after push success (F-A9; sole-writer
+pin flips 0->1 true-callers, total token count +1 by design);
+(d) guards F-A4 (TDR residency invalidation), F-A8 (non-head
+full `ready_to_program` + cancel result handling), F-A12
+(source/segment/format identity at submit seat); (e) `_code`/
+format validation before push (C4 conditions; builder still
+discards today).
+Citations: WDK `DxgkDdiPresent`/`DxgkDdiFlipVidPnSource`
+contracts (in-tree WDK_COMPAT), `ctrl2080internal`/EVO method
+encoders already recorded in `evo_method_stream` docs.
+Offline proof `[V]`: seat dominance/exclusivity pins (landed
+pre-port form), G5-2 receipt contract (landed), CP-3 ack-gating
+core tests, new Hold-branch normalized pins + swap mutants.
+VM-only `[VM]`: actual hardware flip completion, scanout
+visible on attached display, DWM token throughput.
+Prereqs: none outstanding (all pieces landed deny-only).
+Parallel: executor consumption (G5-2 lane) can proceed against
+deny seat in parallel with (a) opt-in design; (c)/(d) follow (b).
+
+**Item 2 — S2 steps 2-3 enabling (critical path, sequential core).**
+Owner: KMD-2 (core) + KMD lead (glue/pins) + G5-3 (RM surface).
+Content: (a) persistent-builder or per-slot arena design
+(fresh builder per call re-zeros root — sequential slots
+cannot coexist today; multi-slot test landed core-side is
+single-builder); (b) GMMU root install RM control —
+**identified** `NV0080_CTRL_CMD_DMA_SET_PAGE_DIRECTORY`
+0x801813 (nouveau r535 `nvrm/vmm.h:96,99-107` params +
+`vmm.c:136-148` callsite; OGKM
+`deviceCtrlCmdDmaSetPageDirectory_IMPL` + RPC params,
+cited in G5-3's report): capability stays fail-closed
+until the S2 enabling approval, then issuance goes through
+the RmLink transport (Item 4) under that cited control
+only — inventing variants is prohibited; (c) M1 teardown seat (slots/steps/planner/
+arena/window handle across mode-change/TDR/D3->D0; F-A4 class)
+before executor dispatch; (d) caller sourcing of WPR/GFW/
+display-carve ranges from GSP boot results (session WPR meta
+already built at boot — plumb reported ranges into the caller
+reserve list; attestation then verifies vs reported values,
+not trust alone); (e) shared-intermediate semantics settled
+by landed multi-slot test (leaf-only clear; refcounting not
+needed; exact leaf-entry double-map refused at map time).
+Offline proof `[V]`: core register model 13/13 incl.
+multi-slot + fresh-builder constraint tests, glue pins,
+failure-at-every-step property tests.
+VM-only `[VM]`: GMMU walk on real hardware, ctxdma fetch of
+flip params, scanout of the bound surface.
+Parallel: (a) core design can start NOW (disjoint files);
+(d) session WPR-meta plumbing is parallel (gsp_session
+boot path, disjoint from executor); (b) blocked on G5-3
+research; (c) follows (a).
+
+**Item 3 — Hardware vblank vector/latch + notifier binding executor.**
+Owner: G5-4 (IRQ/vblank) + KMD lead (seats).
+Content: wire `note_notifier_binding`/`note_notifier_mapped`
+callers (zero today) from the S2/C3 executor at PASSIVE bind:
+map 4 KiB record page, publish PA+VA atomically per F-A3
+clear-on-rebind, sampler already mapped-only + invalid-on-clear.
+Vblank latch/vector source for `HardwareVblank` events must be
+the real IRQ path (ISR->DPC ring landed core-side; kernel
+demux seats exist) — no synthetic timers.
+Citations: OGKM CLC67D notifier record layout (pinned in
+`OQ_W1_NOTIFIER_SNAPSHOT.md`), WDK interrupt contract.
+Offline `[V]`: sampler/binding pins (landed), epoch-shed tests.
+VM-only `[VM]`: real VIRQs arriving, record FINISHED cadence.
+Parallel: binding-executor design NOW (disjoint from C4 seat
+files except vblank_chain setter region — sequence vs Item 1
+by file); latch wiring follows Item 2's arena/GMMU landing.
+
+**Item 4 — RmLink kernel transport / gate-5a RM executor.**
+Owner: G5-3 + KMD lead (review).
+Content: real `RmLink` impl behind the agreed deny-stub trait
+delta (alloc_object default fail-closed until approved stage;
+EpochSource re-read per step; journal errors fail closed),
+display-control RM calls (SOR assign, DP power, supervisors
+per GATE5_RM_SEQUENCE) over GSP RPC transport.
+Citations: OGKM RM control IDs already recorded in-tree
+(`ctrl2080` headers per RM_DISPLAY_CTRL docs).
+Offline `[V]`: transport contract tests with fake GSP,
+deny-stub pin flips staged per gate (5a read-only first).
+VM-only `[VM]`: real GSP-RM responses, AUX/DP transactions.
+Parallel: transport skeleton NOW (new files); RM display
+sequence follows Item 3 binding executor.
+
+**Item 5 — Scanout surface actually written (present path).**
+Owner: G5-5 (presenter) + G5-2 (CE) / KMD lead (BAR1 seat).
+Content: choose and prove the sysmem->VRAM surface write path
+per `PRESENT_BLIT_MODEL.md`: BAR1 write-combine vs Copy-Engine
+DMA — both UNVERIFIED `[A]` today (bandwidth numbers are
+estimates). EVO method-stream push already encodable (GLM
+port); the missing piece is a real data path + fence-gated
+flip into the S2-bound surface.
+Offline `[V]`: blit model tests, presenter lifecycle fuzz
+(landed), fence ordering pins.
+VM-only `[VM]`: measured BAR1 WC throughput, CE scheduling,
+tiled-vs-pitch fetch correctness on silicon.
+Parallel: CE-side design NOW (core only); BAR1 seat decision
+needs Item 7 probe data (first VM read-only measurements).
+
+**Item 6 — Gate-6 evidence packet.**
+Owner: Orch-Helper-2 (spec) + KMD lead (artifacts).
+Content: assemble per `GATE6_EVIDENCE_PACKET.md` stages
+6a-6d: klog counters (SetVis/Qcs/Kd*), flip-chain traces,
+vblank cadence, TDR/stop drain proofs — each item tagged
+`[VM]` only from real guest runs, never inferred from `[V]`.
+Offline `[V]`: packet validator (`audit_gate6_packet.py`,
+landed), counter presence pins.
+VM-only `[VM]`: every packet artifact itself.
+Parallel: validator/counter audit NOW (docs/tools only).
+
+**Item 7 — First Start/stop smoke probe (prep now, run gated).**
+Owner: KMD lead (protocol) + A/B (approval).
+Minimal image: old pinned image only (`.sys 0f48ce4e…` from
+gate tip `63dd5b3c`; kernel+core diff empty across
+63dd5b3c -> 0b9d10ca -> main, results labeled
+0b9d10ca-equivalent). **The consumable stage text lives on
+branch `wt/kmd-enable-roadmap` (unapproved, NO-GO) and is
+deliberately not reproduced here** — that branch holds the
+exact single-run text, wrapper, and prerequisites; nothing
+in this landing approves or enables any run.
+
+Old-image census `[A]` (default config, condensed):
+AddDevice writes nothing. StartDevice: FLR via pci.sys only
+inside the Blackwell2-only live-boot gate (statically
+unreachable on GA104 — both sites in `live_gsp_boot_supported`
+block, `dxgk.rs:2025,2099`); Blackwell2 `try_start_live` and
+GA104 `try_start_ampere` boot clusters write BAR0/falcon/
+queue registers + DMA firmware by default on their archs;
+BAR1 mode words and BAR1 probe word are gsp.ready-gated;
+no direct PCI-config writes anywhere. CommitVidPn and
+SetVidPnSourceVisibility write no MMIO. PresentDisplayOnly
+(unconditional DDI slot) writes BAR0 `0x1700` + BAR1
+aperture pixels whenever dxgkrnl presents — excluded from
+the probe by a KDNET entry-breakpoint guard (zero callbacks
+required, abort-before-write on hit). Stop/D3 PDISP enable
+clear only when a hardware head is armed; Remove is
+explicitly no-MMIO; ResetDevice is empty (TDR recovery is
+the dxgkrnl Stop/Start cycle). Composite delta: §12 (zero
+new reachable writes). Prerequisites before any approval:
+baseline term accepted (hash-pinned current-state image,
+snapshot not applied), literal UUID/clone binding,
+wrapper `tools/vfio/probe-vm.sh` on the roadmap branch
+(GA104 identity check, atomic state claim, free-space
+floor, git run-record binding), KDNET PDB/breakpoint
+procedure, and explicit single-run user approval.
+
+**Sequencing summary.** Parallel now: Item 2(a) core design,
+Item 4 transport skeleton, Item 5 CE design, Item 6 packet
+audit, Item 7 prep, Item 3 binding-executor design.
+Sequential spine: Item 4 (RM transport) -> Item 2(b)/(d)
+(RM root + reported reserves) -> Item 3 binding executor ->
+Item 1 (opt-in + push + setter) -> Item 5 surface write ->
+gate-6 packet `[VM]` runs -> Item 7 probe may jump ahead of
+the spine (read-only, any time after approval).
