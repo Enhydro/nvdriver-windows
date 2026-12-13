@@ -99,10 +99,7 @@ fn seeded_teardown_sequences_hold_order_oracle() {
         let fail_at = rng.below(20) as usize;
         let mut last_phase = 0u32;
         let mut step = 0usize;
-        loop {
-            let Some(action) = next_teardown_action(&state, event) else {
-                break;
-            };
+        while let Some(action) = next_teardown_action(&state, event) {
             assert!(step < 24, "walker must terminate (iter {iter})");
             assert!(
                 phase(action) >= last_phase,
