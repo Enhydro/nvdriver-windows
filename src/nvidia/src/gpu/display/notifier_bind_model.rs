@@ -225,8 +225,10 @@ impl NotifierBinder {
 
     /// `state_lock` held (DPC). Refreshes the sampled record for one tick.
     /// Reads happen only for a published binding whose epoch matches the
-    /// readiness mirror (I4, I5). Any other state publishes an invalid
-    /// sample; a non-hardware source is refused before any read.
+    /// readiness mirror (I4, I5) — the epoch check runs BEFORE any record
+    /// read, so a mismatched epoch never touches the record at all. Any
+    /// other state publishes an invalid (zeroed) sample; a non-hardware
+    /// source is refused before any read.
     pub fn refresh_on_tick(
         &self,
         source: TickSource,
@@ -239,12 +241,22 @@ impl NotifierBinder {
         }
         let sample = match self.phase {
             Phase::Bound { va, .. } => {
-                let words = reader.read_record(va);
+                // Epoch currency BEFORE any record read (review fix):
+                // a stale/mismatched binding is refused with zero reads
+                // and a zeroed invalid sample, never a read-then-discard.
                 let epoch = chain.notifier_binding_epoch();
                 let current = epoch != 0 && readiness.binding_epoch() == epoch;
-                TickSample {
-                    words,
-                    valid: current && decode_notifier(NotifierClass::C67dCore, &words).is_ok(),
+                if !current {
+                    TickSample {
+                        words: [0; NOTIFIER_DWORDS],
+                        valid: false,
+                    }
+                } else {
+                    let words = reader.read_record(va);
+                    TickSample {
+                        words,
+                        valid: decode_notifier(NotifierClass::C67dCore, &words).is_ok(),
+                    }
                 }
             }
             Phase::Unbound | Phase::Staged { .. } => TickSample {

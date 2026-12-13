@@ -409,7 +409,17 @@ fn a_chain_epoch_moved_without_the_readiness_mirror_fails_closed() {
         .refresh_on_tick(TickSource::CrtcVsyncIrq, &reader, &c, &mut r)
         .unwrap();
     assert!(!s.valid, "epoch mismatch is invalid, never stale-valid");
+    assert_eq!(
+        reader.reads.get(),
+        0,
+        "epoch is checked BEFORE any record read (review regression)"
+    );
+    assert_eq!(
+        s.words, [0; NOTIFIER_DWORDS],
+        "mismatch publishes a zeroed sample, never read-then-discard words"
+    );
     assert!(!r.proof_ready());
+    assert_eq!(r.notifier_words(), [0; NOTIFIER_DWORDS]);
 }
 
 #[test]
