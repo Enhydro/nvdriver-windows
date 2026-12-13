@@ -1083,6 +1083,40 @@ only; reachability at default config (opt-in false):
   zero callers (grep-verified), sampler remains mapped-only
   reads. Verdict: **unreachable**; no new writes.
 
+Correction (pre-existing on both images): **both earlier
+census passes — the old-image item-7 census and the §12
+composite delta above — missed `bind_vaspace_live`.** The
+SET_PAGE_DIRECTORY issue is a live GSP RM control write
+(msgq doorbell + shared-memory params via
+`forward_rm_control_obj_live`), NOT an MMIO register write.
+It has NO architecture gate — only `gsp.ready` inside the
+callee; `dxgk_ddi_set_root_page_table` is registered
+unconditionally (`dxgk.rs:1451`; definition `dxgk.rs:5517`)
+and `hw_exec` is allocated unconditionally in AddDevice
+(`dxgk.rs:1774`). The earlier "deny-only" statements in
+this plan cover ONLY the flip seat (consult/opt-in/C4);
+this SetRootPageTable path is LIVE on main and in the old
+pinned image `0f48ce4e…`.
+`hw_exec::bind_vaspace_live` (`hw_exec.rs:1257`, call site
+`dxgk_ddi_set_root_page_table` `dxgk.rs:5567`) issues
+`NV0080_CTRL_CMD_DMA_SET_PAGE_DIRECTORY` (0x801813) via
+`forward_rm_control_obj_live` with a hand-packed 32-byte
+frame (zero_slice then +0x00 physAddress, +0x08 numEntries=2,
++0x0c flags 0x19 SYSMEM_COH|ALL_CHANNELS|IGNORE_CHANNEL_BUSY,
++0x10 hVASpace; chId/subDeviceId/pasid zero — layout matches
+the G5-3 codec offsets 0/8/12/16/20/24/28, zeros are the
+codec defaults under ALL_CHANNELS). Reachable on GA104:
+`try_start_ampere` sets `gsp.ready` (`ampere.rs:922`), and
+SetRootPageTable (dxgkrnl-driven on UMD context creation)
+reaches it when `segment_offset != 0`; gated only by
+`gsp.ready` inside the callee — NOT by
+`live_gsp_boot_supported` (Blackwell2-only boot gate does
+not apply). Classification: reachable-when-called (a) on
+both images; a smoke probe that never creates a UMD context
+never invokes it. Follow-up: route this call site through
+the G5-3 codec + RmLink epoch/journal path (single encoding
+source) as an enabling-series item.
+
 Net delta: the composite adds **no newly reachable MMIO or
 PCI-config writes** at default config over the old pinned
 image census. The old image (`0f48ce4e…`, results labeled
