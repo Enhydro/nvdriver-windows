@@ -55,6 +55,7 @@ pub mod scanout_iso_join;
 pub mod scanout_plan;
 pub mod scanout_presenter;
 pub mod scanout_register_model;
+pub mod scanout_teardown_model;
 pub mod sim_dp_sink;
 pub mod vblank_notify_model;
 pub mod vidpn_model;

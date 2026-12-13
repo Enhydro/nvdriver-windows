@@ -40,7 +40,10 @@ use crate::gpu::gmmu_v3_model::{
     decode_dual_pde_v3, decode_pde_v3, decode_pte_v3, V3MapAttr, V3PageSize, V3PageTableBuilder,
     V3PdeAperture, V3Pte,
 };
-use crate::gpu::vram_vaspace_model::{ScanoutAlloc, ScanoutArch};
+use crate::gpu::vram_vaspace_model::{
+    ReserveKind, ReserveSpec, ScanoutAlloc, ScanoutArch, MAX_RESERVE_SET_ENTRIES,
+    MAX_SEGMENT_RESERVATIONS,
+};
 
 /// GMMU page granularity for the scanout backing.
 pub const PAGE_BYTES: u64 = 4096;
@@ -192,6 +195,147 @@ pub fn plan_ctxdma_bind(
         limit_inclusive,
         channel,
     })
+}
+
+/// Ranges reported by the GSP boot results (Item 2(d)): the
+/// values the caller attestation is verified AGAINST, never
+/// trusted from the caller alone. `wpr` sources from the session
+/// WPR meta (`gsp_fw_wpr_start`/`gsp_fw_wpr_end`, the WPR2
+/// carveout reported by ACR boot parameters per
+/// `ReserveKind::Wpr`'s open-source citation); `gfw` and
+/// `display_carve` have no identified fixed FB range in the
+/// in-tree open sources (`ReserveKind::Gfw`/`DisplayCarve`
+/// citations) — **unidentified** until boot-result parsing
+/// sources them, so they stay `None` and caller entries for
+/// those kinds refuse as unverified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportedReserves {
+    pub fb_size: u64,
+    pub wpr: Option<(u64, u64)>,
+    pub gfw: Option<(u64, u64)>,
+    pub display_carve: Option<(u64, u64)>,
+}
+
+impl ReportedReserves {
+    /// Source the reported set from the boot-built WPR meta.
+    /// `gfw`/`display_carve` pass through from boot-result
+    /// parsing when identified; `None` until then.
+    pub fn from_wpr_meta(
+        meta: &crate::gpu::ga10x_wpr_meta::WprMetaV1,
+        gfw: Option<(u64, u64)>,
+        display_carve: Option<(u64, u64)>,
+    ) -> Self {
+        let wpr = if meta.gsp_fw_wpr_start == 0 && meta.gsp_fw_wpr_end == 0 {
+            None
+        } else {
+            Some((
+                meta.gsp_fw_wpr_start,
+                meta.gsp_fw_wpr_end.saturating_sub(meta.gsp_fw_wpr_start),
+            ))
+        };
+        Self {
+            fb_size: meta.fb_size,
+            wpr,
+            gfw,
+            display_carve,
+        }
+    }
+}
+
+/// Caller-reserve attestation failures (Item 2(d)). Fail-closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReserveAttestError {
+    AttestationMissing,
+    TooManyEntries,
+    ZeroSize,
+    OutOfFb,
+    Overlap,
+    Duplicate,
+    Mismatch,
+    UnverifiedCallerRange,
+}
+
+fn ranges_overlap(a: (u64, u64), b: (u64, u64)) -> bool {
+    a.0 < b.0.saturating_add(b.1) && b.0 < a.0.saturating_add(a.1)
+}
+
+fn check_range(fb_size: u64, range: (u64, u64)) -> Result<(), ReserveAttestError> {
+    if range.1 == 0 {
+        return Err(ReserveAttestError::ZeroSize);
+    }
+    match range.0.checked_add(range.1) {
+        Some(end) if end <= fb_size => Ok(()),
+        _ => Err(ReserveAttestError::OutOfFb),
+    }
+}
+
+/// Verify the caller reserve list AGAINST the reported boot
+/// ranges (not caller trust alone): the caller must attest
+/// completeness, every reported required range must appear in
+/// the caller list exactly once with identical base/size, and
+/// no caller entry may invent a required-kind range the boot
+/// results did not report. Generic validity (nonzero, in-FB,
+/// disjoint, within entry bounds) is enforced on both sides.
+/// Non-required kinds pass through generic validation only;
+/// they are not attested (cited reserves are session-internal).
+pub fn attest_reserve_set(
+    reported: &ReportedReserves,
+    caller: &[ReserveSpec],
+    attested_complete: bool,
+) -> Result<(), ReserveAttestError> {
+    if !attested_complete {
+        return Err(ReserveAttestError::AttestationMissing);
+    }
+    if caller.len() > MAX_RESERVE_SET_ENTRIES || caller.len() > MAX_SEGMENT_RESERVATIONS {
+        return Err(ReserveAttestError::TooManyEntries);
+    }
+    let required = [
+        (ReserveKind::Wpr, reported.wpr),
+        (ReserveKind::Gfw, reported.gfw),
+        (ReserveKind::DisplayCarve, reported.display_carve),
+    ];
+    for (_, range) in required {
+        if let Some(range) = range {
+            check_range(reported.fb_size, range)?;
+        }
+    }
+    let [(_, ra), (_, rb), (_, rc)] = required;
+    for (a, b) in [(ra, rb), (ra, rc), (rb, rc)] {
+        if let (Some(a), Some(b)) = (a, b) {
+            if ranges_overlap(a, b) {
+                return Err(ReserveAttestError::Overlap);
+            }
+        }
+    }
+    for entry in caller {
+        check_range(reported.fb_size, (entry.1, entry.2))?;
+    }
+    for (i, entry) in caller.iter().enumerate() {
+        if caller.iter().skip(i + 1).any(|other| other == entry) {
+            return Err(ReserveAttestError::Duplicate);
+        }
+        for other in caller.iter().skip(i + 1) {
+            if ranges_overlap((entry.1, entry.2), (other.1, other.2)) {
+                return Err(ReserveAttestError::Overlap);
+            }
+        }
+    }
+    for (kind, range) in required {
+        let mut matches = 0usize;
+        let mut exact = false;
+        for entry in caller {
+            if entry.0 == kind {
+                matches += 1;
+                exact = range == Some((entry.1, entry.2));
+            }
+        }
+        match range {
+            Some(_) if matches != 1 || !exact => return Err(ReserveAttestError::Mismatch),
+            None if matches != 0 => return Err(ReserveAttestError::UnverifiedCallerRange),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Per-slot step-2/3 state. Exists only after step-1 success

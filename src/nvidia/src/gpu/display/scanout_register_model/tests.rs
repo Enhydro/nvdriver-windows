@@ -782,3 +782,124 @@ fn verify_slot_catches_corrupted_leaf() {
         "verify_slot must walk leaves, not trust the stored plan"
     );
 }
+
+fn reported_fixture() -> ReportedReserves {
+    ReportedReserves {
+        fb_size: 0x1000_0000,
+        wpr: Some((0x0C00_0000, 0x0400_0000)),
+        gfw: Some((0x0800_0000, 0x0100_0000)),
+        display_carve: Some((0x0200_0000, 0x0010_0000)),
+    }
+}
+
+fn caller_fixture() -> [ReserveSpec; 3] {
+    [
+        (ReserveKind::Wpr, 0x0C00_0000, 0x0400_0000),
+        (ReserveKind::Gfw, 0x0800_0000, 0x0100_0000),
+        (ReserveKind::DisplayCarve, 0x0200_0000, 0x0010_0000),
+    ]
+}
+
+#[test]
+fn attest_happy_and_from_wpr_meta() {
+    let reported = reported_fixture();
+    attest_reserve_set(&reported, &caller_fixture(), true).expect("exact attestation");
+    // Unattested completeness never passes, even with exact ranges.
+    assert_eq!(
+        attest_reserve_set(&reported, &caller_fixture(), false),
+        Err(ReserveAttestError::AttestationMissing)
+    );
+    // WPR range sourced from the boot WPR meta (gsp_fw_wpr_start/end).
+    let mut meta = crate::gpu::ga10x_wpr_meta::WprMetaV1::default();
+    meta.fb_size = 0x1000_0000;
+    meta.gsp_fw_wpr_start = 0x0C00_0000;
+    meta.gsp_fw_wpr_end = 0x1000_0000;
+    let reported = ReportedReserves::from_wpr_meta(&meta, None, None);
+    assert_eq!(reported.wpr, Some((0x0C00_0000, 0x0400_0000)));
+    assert_eq!(reported.fb_size, 0x1000_0000);
+    assert_eq!(reported.gfw, None);
+    assert_eq!(reported.display_carve, None);
+    // Caller inventing a GFW range with no reported source refuses.
+    let caller = [
+        (ReserveKind::Wpr, 0x0C00_0000, 0x0400_0000),
+        (ReserveKind::Gfw, 0x0800_0000, 0x0100_0000),
+    ];
+    assert_eq!(
+        attest_reserve_set(&reported, &caller, true),
+        Err(ReserveAttestError::UnverifiedCallerRange)
+    );
+}
+
+#[test]
+fn attest_rejects_mismatch_overlap_oob_zero_and_too_many() {
+    let reported = reported_fixture();
+    // Trust-caller-only mutant target: caller range differs from reported.
+    let mut caller = caller_fixture();
+    caller[0].1 -= 0x1000;
+    assert_eq!(
+        attest_reserve_set(&reported, &caller, true),
+        Err(ReserveAttestError::Mismatch)
+    );
+    // Missing a required kind entirely.
+    assert_eq!(
+        attest_reserve_set(&reported, &caller_fixture()[..2], true),
+        Err(ReserveAttestError::Mismatch)
+    );
+    // Overlapping-range mutant target: caller GFW overlaps WPR.
+    let overlap = [
+        (ReserveKind::Wpr, 0x0C00_0000, 0x0400_0000),
+        (ReserveKind::Gfw, 0x0E00_0000, 0x0100_0000),
+        (ReserveKind::DisplayCarve, 0x0200_0000, 0x0010_0000),
+    ];
+    assert_eq!(
+        attest_reserve_set(&reported, &overlap, true),
+        Err(ReserveAttestError::Overlap)
+    );
+    // Zero-length and out-of-FB caller ranges.
+    let zero = [
+        (ReserveKind::Wpr, 0x0C00_0000, 0),
+        (ReserveKind::Gfw, 0x0800_0000, 0x0100_0000),
+        (ReserveKind::DisplayCarve, 0x0200_0000, 0x0010_0000),
+    ];
+    assert_eq!(
+        attest_reserve_set(&reported, &zero, true),
+        Err(ReserveAttestError::ZeroSize)
+    );
+    let oob = [
+        (ReserveKind::Wpr, 0x0F00_0000, 0x0200_0000),
+        (ReserveKind::Gfw, 0x0800_0000, 0x0100_0000),
+        (ReserveKind::DisplayCarve, 0x0200_0000, 0x0010_0000),
+    ];
+    assert_eq!(
+        attest_reserve_set(&reported, &oob, true),
+        Err(ReserveAttestError::OutOfFb)
+    );
+    // Reported-side overlap refuses even if the caller mirrors it.
+    let mut bad_reported = reported_fixture();
+    bad_reported.gfw = Some((0x0E00_0000, 0x0100_0000));
+    assert_eq!(
+        attest_reserve_set(&bad_reported, &overlap, true),
+        Err(ReserveAttestError::Overlap)
+    );
+    // Exceeding the reserve-set entry bound refuses.
+    let five = [
+        (ReserveKind::Wpr, 0x0C00_0000, 0x0400_0000),
+        (ReserveKind::Gfw, 0x0800_0000, 0x0100_0000),
+        (ReserveKind::DisplayCarve, 0x0200_0000, 0x0010_0000),
+        (ReserveKind::Other, 0x0100_0000, 0x0010_0000),
+        (ReserveKind::Other, 0x0110_0000, 0x0010_0000),
+    ];
+    assert_eq!(
+        attest_reserve_set(&reported, &five, true),
+        Err(ReserveAttestError::TooManyEntries)
+    );
+    // Exact duplicate caller entries refuse.
+    let dup = [
+        (ReserveKind::Wpr, 0x0C00_0000, 0x0400_0000),
+        (ReserveKind::Wpr, 0x0C00_0000, 0x0400_0000),
+    ];
+    assert_eq!(
+        attest_reserve_set(&reported, &dup, true),
+        Err(ReserveAttestError::Duplicate)
+    );
+}
