@@ -187,7 +187,44 @@ fn test_binding() -> ProgramFlipBinding {
         surface_offset: 0x20_0000,
         surface_bytes: 1920 * 1080 * 4,
         window: 0,
+        source_id: 0,
+        segment: 2,
+        format: PresentFormat::B8G8R8A8,
     }
+}
+
+#[test]
+fn binding_identity_matches_variants() {
+    // [V] F-A12: registration identity (source/segment/format) must
+    // match the seat's submission identity before any encode.
+    let binding = test_binding();
+    assert_eq!(
+        binding_identity_matches(&binding, 2, PresentFormat::B8G8R8A8),
+        Ok(())
+    );
+    let mut wrong_source = binding;
+    wrong_source.source_id = 1;
+    assert_eq!(
+        binding_identity_matches(&wrong_source, 2, PresentFormat::B8G8R8A8),
+        Err(FlipIdentityError::SourceMismatch)
+    );
+    assert_eq!(
+        binding_identity_matches(&binding, 3, PresentFormat::B8G8R8A8),
+        Err(FlipIdentityError::SegmentMismatch)
+    );
+    assert_eq!(
+        binding_identity_matches(&binding, 2, PresentFormat::X8R8G8B8),
+        Err(FlipIdentityError::FormatMismatch)
+    );
+    // Check order is pinned: source, then segment, then format.
+    assert_eq!(
+        binding_identity_matches(&wrong_source, 3, PresentFormat::X8R8G8B8),
+        Err(FlipIdentityError::SourceMismatch)
+    );
+    assert_eq!(
+        binding_identity_matches(&binding, 3, PresentFormat::X8R8G8B8),
+        Err(FlipIdentityError::SegmentMismatch)
+    );
 }
 
 #[test]

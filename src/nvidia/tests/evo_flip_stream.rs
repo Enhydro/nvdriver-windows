@@ -2,9 +2,9 @@ use nv_win_core::gpu::display::evo_channel_model::{
     IsoCtxDma, NotifierCtxDma, DMA_ACCESS_RDWR, DMA_TARGET_VRAM,
 };
 use nv_win_core::gpu::display::evo_method_stream::{
-    build_cursor_hotspot_stream, build_window_flip_stream, PresentBeginMode, WindowFlipRequest,
-    WindowSemaphoreRelease, WindowStorage, CURSOR_CHANNEL_DWORDS, FLIP_CORE_DWORDS,
-    FLIP_WINDOW_DWORDS,
+    build_cursor_hotspot_stream, build_window_flip_stream, flip_stream_set_params_format,
+    PresentBeginMode, WindowFlipRequest, WindowSemaphoreRelease, WindowStorage,
+    CURSOR_CHANNEL_DWORDS, FLIP_CORE_DWORDS, FLIP_WINDOW_DWORDS,
 };
 
 const H: u32 = 1 << 18;
@@ -166,4 +166,24 @@ fn c67a_cursor_hotspot_golden_vector() {
     let words = build_cursor_hotspot_stream(0x12, 0x34);
     assert_eq!(words, [H | 0x208, 0x0034_0012, H | 0x200, 1]);
     assert_eq!(words.len(), CURSOR_CHANNEL_DWORDS);
+}
+
+#[test]
+fn flip_stream_set_params_format_extraction() {
+    // [V] (e): the emitted SET_PARAMS format field is extractable
+    // from the built stream (builder hardcodes X8 0xE6 today; the
+    // seat validates this emitted word before any push).
+    let stream = build_window_flip_stream(&request(WindowStorage::Pitch)).unwrap();
+    assert_eq!(flip_stream_set_params_format(&stream), Some(0xe6));
+    // A stream with no SET_PARAMS header extracts None.
+    let blank = nv_win_core::gpu::display::evo_method_stream::WindowFlipStream {
+        core: [0; FLIP_CORE_DWORDS],
+        window: [0; FLIP_WINDOW_DWORDS],
+    };
+    assert_eq!(flip_stream_set_params_format(&blank), None);
+    // Only the low format byte is read: upper field bits in the
+    // params word do not leak into the extracted code.
+    let mut tweaked = stream;
+    tweaked.window[7] |= 1 << 18;
+    assert_eq!(flip_stream_set_params_format(&tweaked), Some(0xe6));
 }

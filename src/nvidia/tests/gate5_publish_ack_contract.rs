@@ -4,7 +4,7 @@
 
 use nv_win_core::gpu::display::evo_notifier::NOTIFIER_DWORDS;
 use nv_win_core::gpu::display::evo_publish_ack::{
-    EvoPublishAck, PublishAckError, PublishEvent, PublishOutcome,
+    ack_action, EvoPublishAck, PublishAckAction, PublishAckError, PublishEvent, PublishOutcome,
     DEFAULT_GET_READ_CEILING_PER_CHANNEL,
 };
 use nv_win_core::gpu::display::flip_chain_model::{
@@ -232,5 +232,30 @@ fn zero_get_ceiling_is_rejected() {
     assert_eq!(
         EvoPublishAck::new(0),
         Err(PublishAckError::InvalidGetCeiling)
+    );
+}
+
+#[test]
+fn ack_action_classifies_every_outcome() {
+    // [V] Hold-branch groundwork: Accepted (both FINISHED sampled)
+    // -> sample+ack; NotPublished -> refusal consumed; uncertain /
+    // quiescence / in-progress -> retain PendingAck (no ack, no
+    // refusal) until a later pass classifies them.
+    assert_eq!(ack_action(PublishOutcome::Accepted), PublishAckAction::SampleAndAck);
+    assert_eq!(
+        ack_action(PublishOutcome::NotPublished),
+        PublishAckAction::ConsumeRefusal
+    );
+    assert_eq!(
+        ack_action(PublishOutcome::PutUncertain),
+        PublishAckAction::HoldRetainPendingAck
+    );
+    assert_eq!(
+        ack_action(PublishOutcome::HoldForQuiescence),
+        PublishAckAction::HoldRetainPendingAck
+    );
+    assert_eq!(
+        ack_action(PublishOutcome::InProgress),
+        PublishAckAction::HoldRetainPendingAck
     );
 }

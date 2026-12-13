@@ -580,6 +580,22 @@ impl FlipChain {
         Ok(())
     }
 
+    /// F-A4: invalidate residency on every registered slot (the TDR
+    /// seat calls this on reset so a stale pre-TDR residency flag can
+    /// never authorize a post-TDR submit). Registrations/backings and
+    /// the on-screen/in-flight mirrors are preserved; the caller
+    /// re-drives residency per buffer via `note_buffer_resident`
+    /// before submissions resume. Idempotent.
+    pub fn invalidate_all_residency(&mut self) {
+        let mut i = 0;
+        while i < MAX_BUFFERS {
+            if let Some(s) = self.slots.get_mut(i) {
+                s.resident = false;
+            }
+            i += 1;
+        }
+    }
+
     fn queue_get(&self, pos: usize) -> Option<TokenRecord> {
         match self.queue.get(pos) {
             Some(Some(r)) => Some(*r),
@@ -811,6 +827,25 @@ impl FlipChain {
         }))?;
         self.settle_after_head(ts_ns, out)?;
         Ok(())
+    }
+
+    /// F-A8 seat guard predicate: `token` is the queue head, still
+    /// `Queued`, and its program state is `Unprogrammed` or
+    /// `PendingAck` -- the only states a ProgramFlip may encode/push
+    /// for. `Accepted` heads, non-heads, terminal/cancelled and
+    /// unknown tokens are all refuse-before-encode at the seat.
+    pub fn is_programmable_head(&self, token: u64) -> bool {
+        match self.queue_get(0) {
+            Some(head) => {
+                head.token == token
+                    && head.state == FlipChainTokenState::Queued
+                    && matches!(
+                        head.program,
+                        ProgramState::Unprogrammed | ProgramState::PendingAck
+                    )
+            }
+            None => false,
+        }
     }
 
     /// Per-token program state (`None` once retired or never issued).

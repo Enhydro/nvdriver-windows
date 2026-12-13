@@ -22,6 +22,30 @@ pub enum PublishOutcome {
     Accepted,
 }
 
+/// What the program-and-ack seat does with one publish outcome
+/// (Hold-branch groundwork for `program_and_ack_head`): only
+/// `Accepted` (bounded GET sampled, both channels FINISHED) may
+/// sample-and-ack; `NotPublished` consumes the refusal batch;
+/// every uncertain outcome retains `PendingAck` -- no ack and no
+/// refusal -- until a later pass classifies it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishAckAction {
+    SampleAndAck,
+    ConsumeRefusal,
+    HoldRetainPendingAck,
+}
+
+/// Classify one [`PublishOutcome`] into its seat action (pure).
+pub const fn ack_action(outcome: PublishOutcome) -> PublishAckAction {
+    match outcome {
+        PublishOutcome::Accepted => PublishAckAction::SampleAndAck,
+        PublishOutcome::NotPublished => PublishAckAction::ConsumeRefusal,
+        PublishOutcome::PutUncertain
+        | PublishOutcome::HoldForQuiescence
+        | PublishOutcome::InProgress => PublishAckAction::HoldRetainPendingAck,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublishAckError {
     InvalidGetCeiling,

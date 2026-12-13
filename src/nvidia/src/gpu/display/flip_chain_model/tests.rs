@@ -1134,3 +1134,64 @@ fn register_clears_stale_residency() {
         })
         .is_ok());
 }
+
+fn submit_req(buffer: usize, va: u64) -> FlipSubmit {
+    FlipSubmit {
+        buffer,
+        address: va,
+        segment: 1,
+        pitch_bytes: PITCH,
+        format: PresentFormat::X8R8G8B8,
+        sync: SyncMode::VsyncLocked,
+    }
+}
+
+#[test]
+fn programmable_head_predicate_covers_states() {
+    // [V] F-A8: the seat guard predicate -- queue head, still
+    // Queued, and program state Unprogrammed|PendingAck only.
+    let mut c = chain3();
+    assert!(!c.is_programmable_head(0));
+    assert!(!c.is_programmable_head(999));
+    let t1 = c.submit_with_head(submit_req(0, VA0)).unwrap().token;
+    assert!(c.is_programmable_head(t1), "head + Unprogrammed");
+    c.note_program_accepted(t1).unwrap();
+    assert!(!c.is_programmable_head(t1), "Accepted is not programmable");
+    let t2 = c.submit_with_head(submit_req(1, VA1)).unwrap().token;
+    assert!(!c.is_programmable_head(t2), "non-head is not programmable");
+    // Head completes Flipped; t2 becomes head in PendingAck.
+    let b = c.on_hardware_vblank(hw(7000, true)).unwrap();
+    assert_eq!(completions(&b)[0], (t1, CompletionKind::Flipped));
+    assert_eq!(c.program_state(t2), Some(ProgramState::PendingAck));
+    assert!(c.is_programmable_head(t2), "head + PendingAck");
+    // Cancelled-pending is no longer Queued.
+    c.cancel(t2).unwrap();
+    assert!(!c.is_programmable_head(t2), "cancelled is not programmable");
+}
+
+#[test]
+fn invalidate_all_residency_blocks_submit_until_renoted() {
+    // [V] F-A4: TDR residency invalidation -- registrations stay,
+    // residency flags clear, submissions refuse NotResident until
+    // the caller re-drives residency per buffer.
+    let mut c = chain3();
+    c.invalidate_all_residency();
+    for i in 0..3 {
+        let s = c.slot(i).unwrap();
+        assert!(!s.resident, "slot {i} residency cleared");
+        assert!(s.backing.is_some(), "slot {i} registration preserved");
+    }
+    assert_eq!(
+        c.submit_with_head(submit_req(0, VA0)),
+        Err(FlipChainError::NotResident)
+    );
+    // Idempotent: a second invalidation changes nothing.
+    c.invalidate_all_residency();
+    assert_eq!(
+        c.submit_with_head(submit_req(1, VA1)),
+        Err(FlipChainError::NotResident)
+    );
+    c.note_buffer_resident(0, true).unwrap();
+    assert!(c.submit_with_head(submit_req(0, VA0)).is_ok());
+    assert!(!c.slot(1).unwrap().resident, "other slots stay invalidated");
+}

@@ -852,6 +852,23 @@ fn write_interlock(out: &mut [u32], words: [u32; 4]) {
     }
 }
 
+/// Extract the emitted `SET_PARAMS_FORMAT_*` code from a built flip
+/// stream: scans the window batch's (header, value) pairs for the
+/// `SET_PARAMS` header and returns the format field (bits 7:0) of
+/// its value word. `None` when no SET_PARAMS pair is present. The
+/// C4 seat validates this emitted word against the registration
+/// format (via `nv_params_format`) before any push (item (e)).
+pub fn flip_stream_set_params_format(stream: &WindowFlipStream) -> Option<u32> {
+    let mut pairs = stream.window.as_chunks::<2>().0.iter();
+    while let Some([header, value]) = pairs.next() {
+        if *header == evo_core::header(NVC67E_SET_PARAMS) {
+            // FORMAT_FIELD is (7, 0): the code occupies bits 7:0.
+            return Some(value & 0xff);
+        }
+    }
+    None
+}
+
 /// Decode synchronized snapshots from the freshly armed final UPDATE slots.
 /// A false result means at least one channel still has a pending update.
 pub fn updates_finished(core: &[u32], window: &[u32]) -> Result<bool, NotifierError> {

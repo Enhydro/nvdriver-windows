@@ -568,6 +568,15 @@ pub struct ProgramFlipBinding {
     pub surface_bytes: u64,
     /// Window instance programmed by this flip.
     pub window: u8,
+    /// Registered source identity (F-A12). The kernel seat is
+    /// single-source today: only source 0 registrations validate.
+    pub source_id: u8,
+    /// Registered VRAM segment identity (F-A12).
+    pub segment: u32,
+    /// Registered surface format (F-A12; modeset and flip program
+    /// the identical `SET_PARAMS_FORMAT_*` code via
+    /// [`nv_params_format`]).
+    pub format: PresentFormat,
 }
 
 /// Errors from [`program_flip_request`].
@@ -580,6 +589,39 @@ pub enum ProgramFlipBuildError {
     PitchMismatch,
     /// The pure stream builder rejected the request.
     Builder(FlipBuildError),
+}
+
+/// F-A12 identity mismatches, checked in declaration order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlipIdentityError {
+    /// Registration source is not the seat's single source (0).
+    SourceMismatch,
+    /// Submission segment differs from the registered segment.
+    SegmentMismatch,
+    /// Submission format differs from the registered format.
+    FormatMismatch,
+}
+
+/// Validate a ProgramFlip submission's identity against the
+/// registration record before any encode (F-A12). `source_id` is
+/// registration-side only until multi-source kernel wiring lands:
+/// the single-source seat contract requires the registered source
+/// to be 0. Segment/format come from the live submission.
+pub fn binding_identity_matches(
+    binding: &ProgramFlipBinding,
+    segment: u32,
+    format: PresentFormat,
+) -> Result<(), FlipIdentityError> {
+    if binding.source_id != 0 {
+        return Err(FlipIdentityError::SourceMismatch);
+    }
+    if binding.segment != segment {
+        return Err(FlipIdentityError::SegmentMismatch);
+    }
+    if binding.format != format {
+        return Err(FlipIdentityError::FormatMismatch);
+    }
+    Ok(())
 }
 
 /// Build + validate the pure flip request for one ProgramFlip.
