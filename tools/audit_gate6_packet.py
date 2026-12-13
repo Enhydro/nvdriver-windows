@@ -37,6 +37,11 @@ STAGES = ("6a", "6b", "6c", "6d")
 STAGE_TOKENS = {"6a": "3", "6b": "4", "6c": "5", "6d": "6"}
 STAGE_PANEL_MIN_MINUTES = {"6a": 1, "6b": 10, "6c": 1, "6d": 1}
 PRIOR_STAGE = {"6b": "6a", "6c": "6b", "6d": "6c"}
+# klog.rs retains only the first 10 SetVis records over the driver's
+# lifetime. The counter is not reset with the ring, and there is no drop
+# marker, so any retained SetVis tail can be stale.
+SETVIS_KLOG_CAP = 10
+KLOG_RING_CAP_BYTES = 16384
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 APPHANG_RE = re.compile(r"(?i)\b1002\b")
 APPHANG_PROC_RE = re.compile(r"(?i)\b(explorer|dwm)\b")
@@ -181,6 +186,10 @@ def validate_packet(packet_dir: Path) -> Dict[str, object]:
 
     # Substrate via the reused G5-8 decoder (never forked).
     klog_text = _read_optional(packet, "klog.txt")
+    klog_ring_saturated = (
+        klog_text is not None
+        and len(klog_text.encode("utf-8")) >= KLOG_RING_CAP_BYTES
+    )
     substrate_overall: Optional[str] = None
     substrate_hard_stops: List[str] = []
     census: Dict[str, int] = {}
@@ -222,7 +231,7 @@ def validate_packet(packet_dir: Path) -> Dict[str, object]:
     # The kernel's per-call visible flag is SetVis b (arg.visible);
     # SetVisN b is the cumulative TRUE count and is not a boolean.
     setvis = _events("SetVis")
-    latest_visible = _field(setvis[-1], "b") if setvis else None
+    setvis_cap_reached = len(setvis) >= SETVIS_KLOG_CAP
     synthetic_only = (
         census.get("KdVsync", 0) > 0
         and census.get("KdVsCtl", 0) > 0
@@ -268,6 +277,10 @@ def validate_packet(packet_dir: Path) -> Dict[str, object]:
 
         if klog_text is None:
             failures.append("klog.txt missing")
+        elif klog_ring_saturated:
+            failures.append(
+                "klog ring reached 16384-byte capacity; older records may be missing"
+            )
         if substrate_overall == "FAIL":
             failures.append(
                 f"substrate 5b verdict FAIL ({'; '.join(substrate_hard_stops)})"
@@ -298,12 +311,14 @@ def validate_packet(packet_dir: Path) -> Dict[str, object]:
             )
 
         if stage == "6a":
-            if latest_visible is None:
-                failures.append("SetVis records missing")
-            elif latest_visible == 0:
-                failures.append("latest SetVis b=0 (visible-false)")
-            elif latest_visible != 1:
-                failures.append(f"latest SetVis b={latest_visible} != 1")
+            failures.append(
+                "SetVis klog is capped at 10 per driver lifetime without a "
+                "dropped-record marker; latest visibility cannot be proven"
+            )
+            if setvis_cap_reached:
+                failures.append(
+                    "10 retained SetVis records confirm the logging cap was reached"
+                )
         elif stage == "6b":
             if synthetic_only:
                 failures.append(

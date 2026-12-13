@@ -24,7 +24,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from audit_gate6_packet import main, validate_packet  # noqa: E402
+from audit_gate6_packet import (  # noqa: E402
+    KLOG_RING_CAP_BYTES,
+    SETVIS_KLOG_CAP,
+    main,
+    validate_packet,
+)
 
 SHA = "a" * 64
 
@@ -126,23 +131,22 @@ class PacketVerdictTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
 
-    def test_full_6a_6b_packet_passes(self) -> None:
+    def test_6a_claim_fails_without_uncapped_visibility_trace(self) -> None:
         packet = make_packet(
             self.base,
-            stages={"6a": {"claimed": True}, "6b": {"claimed": True}},
-            token="4",
+            stages={"6a": {"claimed": True}},
+            token="3",
         )
         report = validate_packet(packet)
-        self.assertEqual(report["overall"], "PASS", report)
-        self.assertEqual(report["stages"]["6a"]["verdict"], "PASS")
-        self.assertEqual(report["stages"]["6b"]["verdict"], "PASS")
-        self.assertNotEqual(report["substrate"]["overall"], "FAIL")
+        self.assertEqual(report["overall"], "FAIL", report)
+        self.assertEqual(report["stages"]["6a"]["verdict"], "FAIL")
+        reasons = " ".join(report["stages"]["6a"]["reasons"])
+        self.assertIn("latest visibility cannot be proven", reasons)
 
     def test_setvis_visible_flag_not_setvisn_count(self) -> None:
         # The kernel SetVis b is the per-call visible flag; SetVisN b is
         # a cumulative TRUE count and must not be read as a boolean.
-        # A real packet can have SetVisN b>1 while the latest visibility
-        # call is visible=TRUE.
+        # SetVisN's cumulative count cannot repair the capped SetVis trace.
         klog = KLOG_6B_OK.replace(
             "SetVisN a=0x0 b=0x1 c=0x0 d=0x0",
             "SetVisN a=0x0 b=0x5 c=0x0 d=0x0",
@@ -154,8 +158,47 @@ class PacketVerdictTests(unittest.TestCase):
             klog=klog,
         )
         report = validate_packet(packet)
-        self.assertEqual(report["overall"], "PASS", report)
-        self.assertEqual(report["stages"]["6a"]["verdict"], "PASS")
+        self.assertEqual(report["overall"], "FAIL", report)
+        reasons = " ".join(report["stages"]["6a"]["reasons"])
+        self.assertIn("latest visibility cannot be proven", reasons)
+
+    def test_setvis_log_cap_fails_closed_when_latest_may_be_dropped(self) -> None:
+        # The kernel retains only the first ten SetVis records over the
+        # driver lifetime. Later false calls can be absent even if the ring
+        # has fewer than ten retained SetVis records.
+        visible = "SetVis a=0x0 b=0x1 c=0x0 d=0x0\n"
+        klog = KLOG_6B_OK.replace(visible, "", 1).replace(
+            "SetVisN a=0x0 b=0x1 c=0x0 d=0x0\n", "", 1
+        )
+        klog += visible * SETVIS_KLOG_CAP
+        packet = make_packet(
+            self.base,
+            stages={"6a": {"claimed": True}},
+            token="3",
+            klog=klog,
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["overall"], "FAIL", report)
+        reasons = " ".join(report["stages"]["6a"]["reasons"])
+        self.assertIn("SetVis klog is capped at 10 per driver lifetime", reasons)
+        self.assertIn("logging cap was reached", reasons)
+
+    def test_full_klog_ring_fails_closed_for_claimed_stage(self) -> None:
+        # read_into returns only the most recent bytes after ring wrap and
+        # exposes no truncation marker; a full-sized artifact is ambiguous.
+        klog = KLOG_6B_OK + " " * (
+            KLOG_RING_CAP_BYTES - len(KLOG_6B_OK.encode("utf-8"))
+        )
+        packet = make_packet(
+            self.base,
+            stages={"6a": {"claimed": True}},
+            token="3",
+            klog=klog,
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["overall"], "FAIL", report)
+        reasons = " ".join(report["stages"]["6a"]["reasons"])
+        self.assertIn("klog ring reached 16384-byte capacity", reasons)
 
     def test_synthetic_only_vblank_fails_6b(self) -> None:
         packet = make_packet(
@@ -307,7 +350,7 @@ class PacketVerdictTests(unittest.TestCase):
     def test_panel_o_artifact_is_allowed(self) -> None:
         packet = make_packet(
             self.base,
-            stages={"6a": {"claimed": True}, "6b": {"claimed": True}},
+            stages={"6b": {"claimed": True, "prior_packet_pass": True}},
             token="4",
             artifact_tags=[
                 {"name": "panel_attestation.json", "tag": "[O]"}
@@ -319,7 +362,7 @@ class PacketVerdictTests(unittest.TestCase):
     def test_bare_metal_h_artifact_is_allowed(self) -> None:
         packet = make_packet(
             self.base,
-            stages={"6a": {"claimed": True}, "6b": {"claimed": True}},
+            stages={"6b": {"claimed": True, "prior_packet_pass": True}},
             token="4",
             run_kind="bare_metal",
             artifact_tags=[{"name": "klog.txt", "tag": "[H]"}],
@@ -335,7 +378,7 @@ class PacketVerdictTests(unittest.TestCase):
     def test_cli_exit_codes(self) -> None:
         packet = make_packet(
             self.base,
-            stages={"6a": {"claimed": True}, "6b": {"claimed": True}},
+            stages={"6b": {"claimed": True, "prior_packet_pass": True}},
             token="4",
         )
         out = io.StringIO()
@@ -440,6 +483,26 @@ class KlogCounterSourceTests(unittest.TestCase):
             ),
             "SetVisN b=SETVIS_TRUE is a cumulative count, not a boolean",
         )
+
+    def test_setvis_logger_cap_matches_validator_limit(self) -> None:
+        src = self._source("klog.rs")
+        ring_cap = re.search(r"const KLOG_CAP:\s*usize\s*=\s*(\d+)", src)
+        self.assertIsNotNone(ring_cap, "klog ring capacity must be present")
+        self.assertEqual(int(ring_cap.group(1)), KLOG_RING_CAP_BYTES)
+        noisy = re.search(
+            r"const NOISY:\s*\[&\[u8\];\s*\d+\]\s*=\s*\[(.*?)\];",
+            src,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(noisy, "klog NOISY tag list must be present")
+        self.assertIn('b"SetVis"', noisy.group(1))
+        cap = re.search(
+            r"NOISY_CNT\[i\]\.fetch_add\(1,\s*"
+            r"core::sync::atomic::Ordering::Relaxed\)\s*>=\s*(\d+)",
+            src,
+        )
+        self.assertIsNotNone(cap, "klog noisy-record cap must be present")
+        self.assertEqual(int(cap.group(1)), SETVIS_KLOG_CAP)
 
     def test_flip_tok_packet_shape_has_no_source(self) -> None:
         # The packet spec's per-token FlipTok issued/retired shape

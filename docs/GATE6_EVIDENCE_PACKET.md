@@ -49,7 +49,7 @@ bugcheck, transport drop, host-journal hard stops, or hang signature).
 
 | Stage | Required legs (evidence tag if produced by a real run) | FAIL triggers |
 |---|---|---|
-| 6a static scanout | klog `SetVis` latest `b=1` (per-call visible flag; `SetVisN` `b=` is a cumulative TRUE count, not a boolean); guest-events AppHang(explorer/dwm) = 0 in window; panel attested ≥ 1 min at 1920×1080@60; selector token `3`; approvals present `[VM]` + `[O]` (panel) | latest-visible FALSE; any AppHang > 0; token mismatch |
+| 6a static scanout | Complete, uncapped per-call visibility trace with latest `visible=TRUE` (the current `SetVis` klog is diagnostic only and cannot satisfy this leg); klog artifact smaller than the 16 KiB ring capacity; guest-events AppHang(explorer/dwm) = 0 in window; panel attested ≥ 1 min at 1920×1080@60; selector token `3`; approvals present `[VM]` + `[O]` (panel) | current capped `SetVis` klog used as the visibility proof; latest-visible FALSE or unknown; full klog ring (completeness unknown); any AppHang > 0; token mismatch |
 | 6b flip chain + hw vblank | `HwVblank` ≥ 2 records, counter `a=` strictly monotonic, ts `b=` non-decreasing in declared unit; `FlipTok` issued (`b=0`) with ≥ 1 retired (`b=1`) same flip id `c=`; `ScanC` ≥ 2 distinct scanlines `c=`; AppHang = 0 over `window_minutes` ≥ 10; panel attested ≥ 10 min; dump absence-of-hang summary present; token `4` `[VM]` + `[O]` | synthetic-only vblank (`KdVsync`+`KdVsCtl` present, no `HwVblank`); issued-never-retired; AppHang > 0; window < 10 min |
 | 6c cursor/gamma/mode | `CursorSet`/`GammaSet`/`ModeTok` records from a real emitter (none exists today ⇒ INCONCLUSIVE max); AppHang = 0; panel ≥ 1 min; token `5` `[VM]` | any PASS claim while no emitter records exist |
 | 6d lifecycle | `KdStopP` records present; AppHang = 0; panel ≥ 1 min; token `6`; stop/restart/disable–enable sequence recorded in approvals + klog `[VM]` | single stop record alone without the other legs; hard stops |
@@ -61,7 +61,14 @@ mutating/deploy action in the run; `g5_journal` substrate present
 (decoder summary non-empty); prior-stage chain: 6b requires 6a PASS,
 6c requires 6b, 6d requires 6c — satisfied inside the packet or by
 `prior_packet_pass: true` referencing an earlier PASS packet (checker
-verifies the reference field, not the foreign packet).
+verifies the reference field, not the foreign packet). A claimed stage
+also fails if `klog.txt` reaches the 16 KiB ring capacity: the ring
+reader returns only recent bytes and supplies no truncation marker.
+The current kernel does not provide an uncapped per-call visibility
+trace: its `SetVis` log cap is driver-lifetime-wide, is not reset when
+the ring is cleared, and has no dropped-record marker. Therefore a 6a
+claim fails closed until an independent complete visibility trace is
+added to the packet and validator.
 
 ## Counter/source audit (`[A]`, 2026-12-12)
 
@@ -73,7 +80,9 @@ are not substitutes for a stage leg.
 
 | Packet counter / field | Kernel klog source | Audit note |
 |---|---|---|
-| `SetVis` `b=` (6a visible) | `dxgk.rs:3135` | per-call `arg.visible`; the checker uses this |
+| `SetVis` `b=` (6a visible) | `dxgk.rs:3135` | per-call `arg.visible`; diagnostic value alone cannot prove latest state |
+| `SetVis` record cap | `klog.rs:72-95` | first 10 per driver lifetime; cap is not reset with the ring and has no drop marker |
+| Klog ring capacity | `klog.rs:13,148-170` | 16 KiB; full ring has no truncation marker, so stage evidence is incomplete |
 | `SetVisN` | `dxgk.rs:3150` | `b=SETVIS_TRUE` cumulative count, not a boolean |
 | `SetVisC/D/E/I` | `dxgk.rs:3218/3225/3232/3239` | diagnostic counters; not packet legs |
 | `QcsC` | `dxgk.rs:2641` | diagnostic |
@@ -94,7 +103,12 @@ are not substitutes for a stage leg.
 `dumps/` (raw excerpts). The exact per-token `FlipTok` shape and the
 `CursorSet`/`GammaSet`/`ModeTok` records have no kernel emitter either.
 The 6a `SetVisN b=1` wording was a count/shape mismatch and is
-corrected to the per-call `SetVis b=` flag; the future G6-5
+corrected to the per-call `SetVis b=` flag. However, `SetVis` itself is
+capped at ten records over the driver lifetime, while `klog::clear`
+resets only the ring; there is no dropped-record marker. A packet with
+fewer than ten retained records can still omit a later visibility call.
+The checker therefore fails every 6a claim until an uncapped complete
+visibility trace is added. The future G6-5
 `FlipTok` emitter must emit the packet shape exactly or the spec and
 checker versions move together. `HwVblank` and `ScanC` field roles
 align with the packet legs.
