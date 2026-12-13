@@ -2,6 +2,12 @@
 
 Running engineering log for `nvdriver-windows` (latest status at the top). Update this file before any live VFIO Windows VM or bare-metal hardware bring-up run so exact commit SHAs, test environments, and artifact digests are persisted on disk before any potential bugcheck.
 
+## 0a205. WINDOWS GATE (final composite: KMD-2 + G5-3 + G5-5 successor + G5-7 + G5-4 fix) — attempt entry (2026-12-12)
+
+- **Tree `[A]`:** tip on `wt/kmd-composite-enable` off main `fcdb95a8` = KMD-2 persistent-builder (`6e5a5ec5`/`d8316bf6`/`e1d7e05f`) + G5-3 RmLink skeleton (`217f429c`) + G5-5 scanout write path + CE pin (`4eb913bb` content + `7490df0a` successor pin) + G5-7 packet validator (`cbb87e14`/`ced6cf0e`/`53afa75c`) + G5-4 notifier-bind executor + epoch fix (`5be77885`/`9f22f35e`) + regen (`50fe3420`). Pre-gate: cargo workspace 0 failed (61 suites), fuzz suite exit 0 (38 groups), scorecard --skip-cargo PASSED 36/0/1, freshness 0 stale, panic index=0, unsafe 1183/1183, coverage baseline == main (2). Prior package `0f48ce4e…` (63dd5b3c) preserved host-side before this run's wipe.
+- **Scope/claims:** Windows `validate_all` + PE hygiene at this exact tip `[V]` only; package stays on debugger, NOT deployed, no GPU install/enable, target VM untouched. Procedure: git-archive full tree → wiped clean dir → manifest hash → dry-run → ONE attempt.
+- **Result:** PENDING at entry (amended after attempt).
+
 ## 0a204. WINDOWS GATE (composite + coverage fuzz registration, speculative) — attempt entry (2026-12-12)
 
 - **Tree `[A]`:** tip on `wt/kmd-s3adopt2` = gated composite `c5dff092` + P2 correction (`1a166b00`/`4b051737`) + KMD-2 multi-slot test (`38cd8082`) + docs records (`e92c2e06`/`de2d1ec4`/`4b24388d`) + pin hardening (`261d16fa`) + fuzz suites (`a74f4f79` mode_change, `aef87a62` scanout_register) + G5-3 integration (`763aa10e` registration, `9e73d962` baseline back to main's 2 byte-identical + matrix regen). Baselines vs main `70a22247`: test_coverage_baseline.json byte-identical (0-line diff); only tools diff = run_fuzz_suite.sh registration. Freshness 20/20 (0 stale verified). Prior package `766ac005…` (c5dff092) preserved host-side before this run's wipe.
