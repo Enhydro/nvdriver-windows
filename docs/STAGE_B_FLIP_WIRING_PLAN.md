@@ -570,6 +570,10 @@ belt-and-braces under the ack.
 
 ### 11.4 Notifier re-arm ownership
 
+**G5-7 rulings:** [`G5_7_DESIGN_RULINGS.md`](G5_7_DESIGN_RULINGS.md)
+resolves the refresh/IRQL/PRESENT_COUNT/generation questions and lists
+the required text changes in this plan. **[A]**
+
 Single owner (Orch A ruling): the **kernel publish/ack path** —
 the point where `ProgramFlip` is accepted for the head — calls
 `note_notifier_rearmed()` exactly once, NOT the C4 encoder and

@@ -21,6 +21,12 @@ the binding rules it must satisfy are the ones already pinned in
 (record pin). Where those sources conflict, the conflict is
 named below, not papered over.
 
+**G5-7 rulings:** the four §6 open questions are ruled in
+[`G5_7_DESIGN_RULINGS.md`](G5_7_DESIGN_RULINGS.md) — PRESENT_COUNT
+required as a secondary proof gate, §11.4 pre-mapped sampler refresh
+primary with CommitVidPn as the pre-C3 fallback, §11.5 IRQL split
+accepted, and a monotonic binding-generation follow-up. **[A]**
+
 ## 1. Record pin (cited, not re-derived)
 
 - 16-byte record, `NV_DISP_NOTIFIER_SIZEOF = 0x10`; dword 0:
