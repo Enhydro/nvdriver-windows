@@ -1055,6 +1055,43 @@ torn down per map call) RED; clear-all-slots (intermediates
 destroyed) RED; slot-index aliasing to slot 0 RED — each
 restored byte-identical, module tests 16/16 green.
 
+### Items 2(c)/2(d): reserve attestation `[A][V]` + M1 teardown seat `[A][V]`
+
+Item 2(d) (core adapter in `scanout_register_model`):
+`ReportedReserves` carries the boot-reported ranges the caller
+attestation is verified against — WPR from the session WPR
+meta (`gsp_fw_wpr_start`..`gsp_fw_wpr_end`, ACR-reported WPR2
+carveout per the `ReserveKind::Wpr` open-source citation in
+`vram_vaspace_model`). GFW and display-carve sources are
+**unidentified** in the in-tree open sources (no fixed FB
+range; `ReserveKind::Gfw`/`DisplayCarve` citations), so they
+remain `None` until boot-result parsing sources them, and any
+caller entry inventing them refuses as unverified.
+`attest_reserve_set` fails closed on: unattested completeness,
+entries over `MAX_RESERVE_SET_ENTRIES`/`MAX_SEGMENT_RESERVATIONS`,
+zero-size, out-of-FB (checked end), overlaps or exact
+duplicates on either side, missing/mismatched required kinds.
+Output is a validated predicate over the caller's
+`[ReserveSpec]` list, which the glue then hands to the landed
+`apply_reserve_set`; no planner semantics change.
+
+Item 2(c) (new core module `scanout_teardown_model`): pure
+seat teardown order over slots/steps/planner/arena-session/
+window-handle. Mode-change flush inverts residency only
+(F-A4 class: registrations survive flush, proof does not);
+TDR/power-down run the full exact reverse — invalidate
+residency, unbind ctxdma, leaf-only unmap, free slots, drop
+planner, end arena session, clear window handle — composing
+inside the gate-5 rollback tiers (channel teardown precedes
+seat frees; see `docs/GATE5_ROLLBACK.md`). `apply` refuses any
+action but the exact next required one, so every failure
+prefix is safe and resumable. The arena-borrow constraint is
+stated in the module doc for the glue: `DropArenaSession`
+ends the builder borrow; the DMA arena itself is freed by
+glue ownership afterward. Mutants `[V]`: trust-caller-only
+attestation RED; overlapping range accepted RED; teardown
+skipping a slot RED — each restored byte-identical.
+
 ---
 
 ## 12. Composite census delta + probe prerequisites `[A]`
