@@ -748,3 +748,37 @@ fn session_refuses_double_map_bad_slot_and_exact_overlap() {
     assert_eq!(session.plan(1), None, "refused map stores no plan");
     session.verify_slot(0).unwrap();
 }
+
+#[test]
+fn verify_slot_catches_corrupted_leaf() {
+    // Pins verify_slot's builder-lookup walk (Helper 5 O3b
+    // surviving mutant): corrupting one leaf through the
+    // session's own builder must make verify_slot fail, not
+    // trust the stored plan.
+    let alloc = fixture_alloc_at(7, FB_BASE);
+    let plan = plan_gmmu_map(&alloc, ScanoutArch::Ampere, FB_BASE, VA).unwrap();
+    let mut arena = [0u64; 16384];
+    let mut writes = [V2Write {
+        offset: 0,
+        value: 0,
+    }; 512];
+    let mut session =
+        GmmuRegistrationSession::new(ScanoutArch::Ampere, &mut arena, 0x8000_0000).unwrap();
+    session
+        .map_slot(0, plan, WriteScratch::V2(&mut writes))
+        .unwrap();
+    session.verify_slot(0).unwrap();
+    match &mut session.builder {
+        SessionBuilder::V2(builder) => {
+            builder
+                .unmap_range(plan.va, PAGE_BYTES, PageSize::K4, &mut writes)
+                .unwrap();
+        }
+        SessionBuilder::V3(_) => panic!("Ampere session expected"),
+    }
+    assert_eq!(
+        session.verify_slot(0),
+        Err(RegisterError::VerifyMismatch),
+        "verify_slot must walk leaves, not trust the stored plan"
+    );
+}
