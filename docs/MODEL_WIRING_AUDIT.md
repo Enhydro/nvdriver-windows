@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 60 models — WIRED 3, PARTIAL 25, UNWIRED 32.
+Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -64,7 +64,8 @@ Totals: 60 models — WIRED 3, PARTIAL 25, UNWIRED 32.
 | `present_model` | `gpu::display::present_model` | PARTIAL | 73 | 15% | 35 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
-| `scanout_register_model` | `gpu::display::scanout_register_model::scanout_register_model` | PARTIAL | 27 | 33% | 26 |
+| `scanout_register_model` | `gpu::display::scanout_register_model::scanout_register_model` | PARTIAL | 31 | 29% | 26 |
+| `scanout_teardown_model` | `gpu::display::scanout_teardown_model::scanout_teardown_model` | UNWIRED | 8 | 0% | 0 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
 | `stop_budget_model` | `gpu::stop_budget_model` | PARTIAL | 19 | 37% | 32 |
 | `submit_model` | `gpu::submit_model` | PARTIAL | 133 | 2% | 7 |
@@ -827,7 +828,7 @@ Totals: 60 models — WIRED 3, PARTIAL 25, UNWIRED 32.
 ## `scanout_register_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/scanout_register_model/mod.rs` (`gpu::display::scanout_register_model::scanout_register_model`)
-- Public surface: 27 symbols; referenced: 9 (33%)
+- Public surface: 31 symbols; referenced: 9 (29%)
 - Referenced symbols: `GmmuMapPlan`, `RegisterError`, `S2SlotSteps`, `S2StepIo`, `UnwindAction`, `WriteScratch`, `clear_gmmu_map`, `step2_gmmu_map`, `step3_ctxdma_bind`
 - KMD sites (33):
 
@@ -864,6 +865,13 @@ Totals: 60 models — WIRED 3, PARTIAL 25, UNWIRED 32.
   - `kernel-wddm/src/gsp_session/ampere_s2_steps.rs:149` [reference] `step3_ctxdma_bind`: `match step3_ctxdma_bind(cap, steps, &alloc) {`
   - `kernel-wddm/src/gsp_session/ampere_s2_steps.rs:162` [reference] `GmmuMapPlan`: `plan: &nv_win_core::gpu::display::scanout_register_model::GmmuMapPlan,`
   - `kernel-wddm/src/gsp_session/ampere_s2_steps.rs:174` [call] `clear_gmmu_map`: `match nv_win_core::gpu::display::scanout_register_model::clear_gmmu_map(`
+
+## `scanout_teardown_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/scanout_teardown_model/mod.rs` (`gpu::display::scanout_teardown_model::scanout_teardown_model`)
+- Public surface: 8 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
 
 ## `sim_gpu_model` — UNWIRED
 
