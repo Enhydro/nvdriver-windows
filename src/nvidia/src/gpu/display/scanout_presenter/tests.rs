@@ -975,3 +975,79 @@ fn presenter_unacked_sheds_notify_only() {
     assert_eq!(flipped_in(&batch)[0], (p.token, 2000));
     assert_eq!(f.current_fence(), p.token);
 }
+
+#[test]
+fn presenter_flip_waits_for_surface_write_fence() {
+    // [V] Presenter lifecycle ordering: no flip is submitted before the
+    // surface write sequence reaches fence retirement; a failed sequence
+    // can never release a flip; after the fence the presenter accepts.
+    use crate::gpu::present_blit_model::{
+        plan_blit, BlitBudget, BlitEndpoints, BlitPlan, BlitSurface, DirtyRect, ScanTiling,
+        WriteSequence, WriteSequenceError, WriteStep,
+    };
+
+    let mut f = facade(true);
+    assert_eq!(f.consult_gate().decision, GateDecision::Allow);
+    let surface = BlitSurface {
+        width_px: 1920,
+        height_px: 1080,
+        pitch_bytes: PITCH,
+        bytes_per_pixel: 4,
+    };
+    let endpoints = BlitEndpoints {
+        src_sysmem_va: 0x1000_0000,
+        src_sysmem_pa: 0x2000_0000,
+        dst_scanout_va: VA0,
+        dst_scanout_pa: 0x10_0000,
+    };
+    let dirty = [DirtyRect {
+        x: 0,
+        y: 0,
+        w: 64,
+        h: 16,
+    }];
+    let mut plan = BlitPlan::empty();
+    plan_blit(
+        &surface,
+        ScanTiling::PitchLinear,
+        PITCH as u64,
+        &endpoints,
+        &dirty,
+        &BlitBudget::default_1080p60(),
+        false,
+        0x501,
+        &mut plan,
+    )
+    .unwrap();
+    let mut seq = WriteSequence::begin(&plan).unwrap();
+    assert!(!seq.flip_allowed());
+    assert_eq!(
+        f.chain().pending_len(),
+        0,
+        "no flip submitted before the fence"
+    );
+
+    let mut failed = seq;
+    failed.abort(WriteStep::Copy);
+    assert!(!failed.flip_allowed());
+    assert_eq!(
+        failed.program_flip(),
+        Err(WriteSequenceError::Failed(WriteStep::Copy))
+    );
+
+    seq.note_copy_complete().unwrap();
+    seq.flush_dirty().unwrap();
+    seq.submit_fence().unwrap();
+    assert!(!seq.flip_allowed(), "fence submitted but not retired");
+    seq.note_fence_complete().unwrap();
+    assert!(seq.flip_allowed());
+    seq.program_flip().unwrap();
+
+    match f.submit_present(VA0, PITCH, PresentFormat::B8G8R8A8) {
+        SubmitOutcome::Programmed(p) => {
+            assert!(p.became_head);
+            f.note_program_accepted(p.token).unwrap();
+        }
+        other => panic!("expected Programmed after fence, got {other:?}"),
+    }
+}

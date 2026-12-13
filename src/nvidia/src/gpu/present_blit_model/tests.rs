@@ -659,3 +659,165 @@ fn hang_detector_fires_only_on_stalled_progress() {
     // Stalled but inside the grace window: still OK.
     assert_eq!(check_blit_hang(prog, &st, 1000 + 999, 1000), Ok(()));
 }
+
+#[test]
+fn estimate_write_paths_uses_caller_estimates() {
+    // [V] Both transports are estimated from the caller's bandwidth
+    // numbers only; the full-frame CE estimate is below the WC estimate,
+    // while a small dirty rect still selects the WC path.
+    let budget = BlitBudget::default_1080p60();
+    let full_frame = 1920u64 * 1080 * 4;
+    let est = estimate_write_paths(full_frame, &budget);
+    assert_eq!(est[0].path, BlitPath::CpuWriteCombine);
+    assert_eq!(est[1].path, BlitPath::CopyEngineDma);
+    assert!(est[0].transfer_us > est[1].transfer_us);
+    assert!(est[0].fits_budget && est[1].fits_budget);
+    assert_eq!(
+        choose_blit_path(full_frame, &budget, false),
+        BlitPath::CopyEngineDma
+    );
+    assert_eq!(
+        choose_blit_path(64 * 1024, &budget, false),
+        BlitPath::CpuWriteCombine
+    );
+    let unknown = BlitBudget {
+        bar1_wc_write_bw_bps: 0,
+        ce_copy_bw_bps: 0,
+        ..budget
+    };
+    let est = estimate_write_paths(4096, &unknown);
+    assert_eq!(est[0].transfer_us, WRITE_PATH_ESTIMATE_UNKNOWN);
+    assert_eq!(est[1].transfer_us, WRITE_PATH_ESTIMATE_UNKNOWN);
+    assert!(!est[0].fits_budget && !est[1].fits_budget);
+}
+
+fn write_plan() -> BlitPlan {
+    let mut plan = BlitPlan::empty();
+    let rects = [
+        DirtyRect {
+            x: 0,
+            y: 0,
+            w: 64,
+            h: 16,
+        },
+        DirtyRect {
+            x: 128,
+            y: 0,
+            w: 64,
+            h: 16,
+        },
+    ];
+    plan_blit(
+        &surf_1080p(),
+        ScanTiling::PitchLinear,
+        7680,
+        &endpoints(),
+        &rects,
+        &BlitBudget::default_1080p60(),
+        false,
+        0x401,
+        &mut plan,
+    )
+    .unwrap();
+    plan
+}
+
+#[test]
+fn write_sequence_orders_copy_flush_fence_flip() {
+    // [V] Copy ops -> dirty flush -> fence submit -> fence retire ->
+    // flip program; the flip gate opens only after retirement.
+    let plan = write_plan();
+    let mut seq = WriteSequence::begin(&plan).unwrap();
+    assert_eq!(seq.path(), BlitPath::CpuWriteCombine);
+    assert_eq!(seq.fence_id(), 0x401);
+    assert_eq!(seq.copy_total(), 2);
+    assert_eq!(seq.copy_done(), 0);
+    assert!(!seq.flip_allowed());
+    assert_eq!(seq.program_flip(), Err(WriteSequenceError::FlipBeforeFence));
+    assert_eq!(seq.submit_fence(), Err(WriteSequenceError::DirtyNotFlushed));
+    assert_eq!(seq.flush_dirty(), Err(WriteSequenceError::CopiesIncomplete));
+    seq.note_copy_complete().unwrap();
+    seq.note_copy_complete().unwrap();
+    assert_eq!(seq.note_copy_complete(), Err(WriteSequenceError::WrongStep));
+    assert_eq!(seq.flush_dirty(), Ok(()));
+    assert_eq!(
+        seq.note_fence_complete(),
+        Err(WriteSequenceError::FenceNotSubmitted)
+    );
+    assert_eq!(seq.submit_fence(), Ok(()));
+    assert_eq!(seq.state(), WriteSequenceState::FencePending);
+    assert!(!seq.flip_allowed());
+    assert_eq!(seq.note_fence_complete(), Ok(()));
+    assert_eq!(seq.state(), WriteSequenceState::FenceRetired);
+    assert!(seq.flip_allowed());
+    assert_eq!(seq.program_flip(), Ok(()));
+    assert_eq!(seq.state(), WriteSequenceState::FlipProgrammed);
+    assert!(!seq.flip_allowed());
+}
+
+#[test]
+fn write_sequence_failure_at_every_step_keeps_flip_closed() {
+    // [V] A failure injected at each step leaves the flip gate closed
+    // and every later action returns Failed(step).
+    let plan = write_plan();
+    for step in [
+        WriteStep::Copy,
+        WriteStep::DirtyFlush,
+        WriteStep::FenceSubmit,
+        WriteStep::FenceRetire,
+        WriteStep::FlipProgram,
+    ] {
+        let mut seq = WriteSequence::begin(&plan).unwrap();
+        match step {
+            WriteStep::Copy => {}
+            WriteStep::DirtyFlush => {
+                seq.note_copy_complete().unwrap();
+                seq.note_copy_complete().unwrap();
+            }
+            WriteStep::FenceSubmit => {
+                seq.note_copy_complete().unwrap();
+                seq.note_copy_complete().unwrap();
+                seq.flush_dirty().unwrap();
+            }
+            WriteStep::FenceRetire => {
+                seq.note_copy_complete().unwrap();
+                seq.note_copy_complete().unwrap();
+                seq.flush_dirty().unwrap();
+                seq.submit_fence().unwrap();
+            }
+            WriteStep::FlipProgram => {
+                seq.note_copy_complete().unwrap();
+                seq.note_copy_complete().unwrap();
+                seq.flush_dirty().unwrap();
+                seq.submit_fence().unwrap();
+                seq.note_fence_complete().unwrap();
+            }
+        }
+        seq.abort(step);
+        assert_eq!(seq.state(), WriteSequenceState::Failed(step));
+        assert!(!seq.flip_allowed());
+        assert_eq!(
+            seq.program_flip(),
+            Err(WriteSequenceError::Failed(step)),
+            "step {step:?}"
+        );
+    }
+}
+
+#[test]
+fn write_sequence_dirty_flush_and_fence_are_mandatory() {
+    // [V] Skipping the dirty flush cannot submit a fence; skipping fence
+    // retirement cannot program a flip.
+    let plan = write_plan();
+    let mut seq = WriteSequence::begin(&plan).unwrap();
+    seq.note_copy_complete().unwrap();
+    seq.note_copy_complete().unwrap();
+    assert_eq!(seq.submit_fence(), Err(WriteSequenceError::DirtyNotFlushed));
+    seq.flush_dirty().unwrap();
+    assert_eq!(seq.program_flip(), Err(WriteSequenceError::FlipBeforeFence));
+    seq.submit_fence().unwrap();
+    assert_eq!(seq.program_flip(), Err(WriteSequenceError::FlipBeforeFence));
+    assert_eq!(seq.note_fence_complete(), Ok(()));
+    assert!(seq.flip_allowed());
+    assert_eq!(seq.program_flip(), Ok(()));
+}

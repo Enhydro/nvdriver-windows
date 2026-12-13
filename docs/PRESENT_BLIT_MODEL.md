@@ -30,3 +30,7 @@
 - The exact stock GOB layout match and compressed-kind tiling are UNVERIFIED beyond bijectivity. **[A]**
 - The D1 aperture lesson applies to the KMD lowering: cached+snooped sysmem sources must ride `PHYS_PCI_COHERENT` (3), never `PHYS_PCI` (2) — the model marks `src_coherent` per op so the KMD programs the right aperture/PCF. **[A]**
 - Live GSP-RM, runlist, interrupt, and per-SKU firmware behavior are UNVERIFIED (`[VM]`/`[H]`). **[A]**
+
+## See also
+
+- [`SCANOUT_WRITE_PATH.md`](SCANOUT_WRITE_PATH.md) — CE-side write-path comparison and fence-gated `WriteSequence` ordering design. **[A]**

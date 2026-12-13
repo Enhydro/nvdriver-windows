@@ -859,3 +859,221 @@ pub enum BlitError {
     CopyFailed,
     TdrHung,
 }
+
+// ---------------------------------------------------------------------------
+// CE-side write-path comparison and fence-gated sequence
+// ---------------------------------------------------------------------------
+
+/// Sentinel for an unusable bandwidth estimate (zero rate).
+pub const WRITE_PATH_ESTIMATE_UNKNOWN: u64 = u64::MAX;
+
+/// One transport estimate for the same byte count. `transfer_us` is a
+/// pure arithmetic estimate from caller-supplied bandwidth; it is not a
+/// measured stock number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WritePathEstimate {
+    pub path: BlitPath,
+    pub transfer_us: u64,
+    pub fits_budget: bool,
+}
+
+/// Estimate both transports for `bytes` under `budget`. The rates are
+/// caller-supplied estimates (the 1080p60 defaults are documented as
+/// UNVERIFIED in `BlitBudget`); this function invents no hardware number.
+pub fn estimate_write_paths(bytes: u64, budget: &BlitBudget) -> [WritePathEstimate; 2] {
+    [
+        WritePathEstimate {
+            path: BlitPath::CpuWriteCombine,
+            transfer_us: BlitBudget::transfer_us(bytes, budget.bar1_wc_write_bw_bps)
+                .unwrap_or(WRITE_PATH_ESTIMATE_UNKNOWN),
+            fits_budget: budget.fits(bytes, BlitPath::CpuWriteCombine),
+        },
+        WritePathEstimate {
+            path: BlitPath::CopyEngineDma,
+            transfer_us: BlitBudget::transfer_us(bytes, budget.ce_copy_bw_bps)
+                .unwrap_or(WRITE_PATH_ESTIMATE_UNKNOWN),
+            fits_budget: budget.fits(bytes, BlitPath::CopyEngineDma),
+        },
+    ]
+}
+
+/// Ordered write step for the fence-gated sequence. The contract is
+/// copy ops -> dirty flush -> fence submit -> fence retire -> flip
+/// program; only the last step may release a flip to the presenter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteStep {
+    Copy,
+    DirtyFlush,
+    FenceSubmit,
+    FenceRetire,
+    FlipProgram,
+}
+
+/// State of one surface-write sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteSequenceState {
+    Copying,
+    DirtyFlushed,
+    FencePending,
+    FenceRetired,
+    FlipProgrammed,
+    Failed(WriteStep),
+}
+
+/// Fail-closed sequence errors; no path returns an "allowed" signal
+/// after a step failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteSequenceError {
+    NoCopies,
+    InvalidFence,
+    CopiesIncomplete,
+    DirtyNotFlushed,
+    FenceNotSubmitted,
+    FlipBeforeFence,
+    WrongStep,
+    Failed(WriteStep),
+}
+
+/// Pure fence-gated order for one `BlitPlan`: all copy ops complete, the
+/// dirty flush commits, the fence is submitted and retired, and only then
+/// may the flip be programmed. The presenter caller must gate its
+/// `submit_present` on `flip_allowed()`/`program_flip()`; a failed or
+/// aborted sequence keeps the old frame and never signals a flip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteSequence {
+    path: BlitPath,
+    fence_id: u64,
+    copy_total: usize,
+    copy_done: usize,
+    state: WriteSequenceState,
+}
+
+impl WriteSequence {
+    /// Start a sequence from a non-empty plan with a real fence.
+    pub fn begin(plan: &BlitPlan) -> Result<Self, WriteSequenceError> {
+        if plan.fence_id == 0 {
+            return Err(WriteSequenceError::InvalidFence);
+        }
+        let mut copy_total = 0usize;
+        for op in plan.ops_slice() {
+            match op {
+                BlitOp::CpuWcCopy { .. } | BlitOp::CeDmaCopy { .. } => copy_total += 1,
+                BlitOp::FenceSignal { .. } => {}
+            }
+        }
+        if copy_total == 0 {
+            return Err(WriteSequenceError::NoCopies);
+        }
+        Ok(Self {
+            path: plan.path,
+            fence_id: plan.fence_id,
+            copy_total,
+            copy_done: 0,
+            state: WriteSequenceState::Copying,
+        })
+    }
+
+    pub const fn path(&self) -> BlitPath {
+        self.path
+    }
+
+    pub const fn fence_id(&self) -> u64 {
+        self.fence_id
+    }
+
+    pub const fn copy_total(&self) -> usize {
+        self.copy_total
+    }
+
+    pub const fn copy_done(&self) -> usize {
+        self.copy_done
+    }
+
+    pub const fn state(&self) -> WriteSequenceState {
+        self.state
+    }
+
+    /// True only when the fence retired and the flip has not yet been
+    /// programmed. The caller must not submit a present before this.
+    pub const fn flip_allowed(&self) -> bool {
+        matches!(self.state, WriteSequenceState::FenceRetired)
+    }
+
+    fn failed(&self) -> Option<WriteSequenceError> {
+        match self.state {
+            WriteSequenceState::Failed(step) => Some(WriteSequenceError::Failed(step)),
+            _ => None,
+        }
+    }
+
+    /// Mark one copy op complete; bounded by the plan's copy count.
+    pub fn note_copy_complete(&mut self) -> Result<(), WriteSequenceError> {
+        if let Some(err) = self.failed() {
+            return Err(err);
+        }
+        if self.state != WriteSequenceState::Copying || self.copy_done >= self.copy_total {
+            return Err(WriteSequenceError::WrongStep);
+        }
+        self.copy_done += 1;
+        Ok(())
+    }
+
+    /// Commit the dirty-rect flush; only legal after every copy op.
+    pub fn flush_dirty(&mut self) -> Result<(), WriteSequenceError> {
+        if let Some(err) = self.failed() {
+            return Err(err);
+        }
+        if self.state != WriteSequenceState::Copying || self.copy_done != self.copy_total {
+            return Err(WriteSequenceError::CopiesIncomplete);
+        }
+        self.state = WriteSequenceState::DirtyFlushed;
+        Ok(())
+    }
+
+    /// Submit the closing fence; only legal after the dirty flush.
+    pub fn submit_fence(&mut self) -> Result<(), WriteSequenceError> {
+        if let Some(err) = self.failed() {
+            return Err(err);
+        }
+        if self.state != WriteSequenceState::DirtyFlushed {
+            return Err(if self.state == WriteSequenceState::Copying {
+                WriteSequenceError::DirtyNotFlushed
+            } else {
+                WriteSequenceError::WrongStep
+            });
+        }
+        self.state = WriteSequenceState::FencePending;
+        Ok(())
+    }
+
+    /// Record fence retirement; only legal after submission.
+    pub fn note_fence_complete(&mut self) -> Result<(), WriteSequenceError> {
+        if let Some(err) = self.failed() {
+            return Err(err);
+        }
+        if self.state != WriteSequenceState::FencePending {
+            return Err(WriteSequenceError::FenceNotSubmitted);
+        }
+        self.state = WriteSequenceState::FenceRetired;
+        Ok(())
+    }
+
+    /// Program the flip; only legal after the fence retires. This is the
+    /// sole transition that permits the presenter to submit the new frame.
+    pub fn program_flip(&mut self) -> Result<(), WriteSequenceError> {
+        if let Some(err) = self.failed() {
+            return Err(err);
+        }
+        if self.state != WriteSequenceState::FenceRetired {
+            return Err(WriteSequenceError::FlipBeforeFence);
+        }
+        self.state = WriteSequenceState::FlipProgrammed;
+        Ok(())
+    }
+
+    /// Fail the sequence at `step`; every later action returns
+    /// `Failed(step)` and the flip stays closed.
+    pub const fn abort(&mut self, step: WriteStep) {
+        self.state = WriteSequenceState::Failed(step);
+    }
+}

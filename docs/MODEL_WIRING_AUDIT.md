@@ -59,7 +59,7 @@ Totals: 59 models — WIRED 3, PARTIAL 25, UNWIRED 31.
 | `panel_edp_psr_model` | `gpu::display::panel_edp_psr_model` | UNWIRED | 41 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | PARTIAL | 19 | 26% | 28 |
 | `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
-| `present_blit_model` | `gpu::present_blit_model` | UNWIRED | 34 | 0% | 0 |
+| `present_blit_model` | `gpu::present_blit_model` | UNWIRED | 53 | 0% | 0 |
 | `present_model` | `gpu::display::present_model` | PARTIAL | 73 | 15% | 35 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
@@ -748,7 +748,7 @@ Totals: 59 models — WIRED 3, PARTIAL 25, UNWIRED 31.
 ## `present_blit_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/present_blit_model.rs` (`gpu::present_blit_model`)
-- Public surface: 34 symbols; referenced: 0 (0%)
+- Public surface: 53 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
