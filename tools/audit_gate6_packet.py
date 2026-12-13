@@ -184,11 +184,17 @@ def validate_packet(packet_dir: Path) -> Dict[str, object]:
                     "panel_attestation.json"
                 )
 
-    # Substrate via the reused G5-8 decoder (never forked).
-    klog_text = _read_optional(packet, "klog.txt")
+    # Keep the raw size for ring saturation: read_text() would normalize
+    # CRLF and could make a full-sized artifact look smaller than KLOG_CAP.
+    klog_path = packet / "klog.txt"
+    klog_bytes = klog_path.read_bytes() if klog_path.is_file() else None
+    klog_text = (
+        klog_bytes.decode("utf-8", errors="replace")
+        if klog_bytes is not None
+        else None
+    )
     klog_ring_saturated = (
-        klog_text is not None
-        and len(klog_text.encode("utf-8")) >= KLOG_RING_CAP_BYTES
+        klog_bytes is not None and len(klog_bytes) >= KLOG_RING_CAP_BYTES
     )
     substrate_overall: Optional[str] = None
     substrate_hard_stops: List[str] = []

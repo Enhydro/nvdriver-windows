@@ -62,8 +62,10 @@ mutating/deploy action in the run; `g5_journal` substrate present
 6c requires 6b, 6d requires 6c — satisfied inside the packet or by
 `prior_packet_pass: true` referencing an earlier PASS packet (checker
 verifies the reference field, not the foreign packet). A claimed stage
-also fails if `klog.txt` reaches the 16 KiB ring capacity: the ring
-reader returns only recent bytes and supplies no truncation marker.
+also fails if the raw on-disk byte length of `klog.txt` reaches the
+16 KiB ring capacity: the ring reader returns only recent bytes and
+supplies no truncation marker. The checker measures raw bytes before
+text decoding or newline normalization.
 The current kernel does not provide an uncapped per-call visibility
 trace: its `SetVis` log cap is driver-lifetime-wide, is not reset when
 the ring is cleared, and has no dropped-record marker. Therefore a 6a
@@ -82,7 +84,7 @@ are not substitutes for a stage leg.
 |---|---|---|
 | `SetVis` `b=` (6a visible) | `dxgk.rs:3135` | per-call `arg.visible`; diagnostic value alone cannot prove latest state |
 | `SetVis` record cap | `klog.rs:72-95` | first 10 per driver lifetime; cap is not reset with the ring and has no drop marker |
-| Klog ring capacity | `klog.rs:13,148-170` | 16 KiB; full ring has no truncation marker, so stage evidence is incomplete |
+| Klog ring capacity | `klog.rs:13,148-170` | 16 KiB; checker measures raw artifact bytes; a full ring has no truncation marker, so stage evidence is incomplete |
 | `SetVisN` | `dxgk.rs:3150` | `b=SETVIS_TRUE` cumulative count, not a boolean |
 | `SetVisC/D/E/I` | `dxgk.rs:3218/3225/3232/3239` | diagnostic counters; not packet legs |
 | `QcsC` | `dxgk.rs:2641` | diagnostic |

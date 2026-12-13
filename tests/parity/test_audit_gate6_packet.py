@@ -5,9 +5,10 @@ Synthetic packet fixtures only — no VM, guest, kd session, or
 hardware access. The 5b substrate verdict is produced by the reused
 G5-8 decoder (``decode_gate_evidence``); fixtures use gate-2-shaped
 klog lines (substrate WARN, never FAIL) plus packet-specific legs.
-Covers: full 6a+6b PASS, synthetic-only vblank FAIL, missing
-artifact FAIL, chain-rule INCONCLUSIVE, 6c-no-emitter INCONCLUSIVE,
-unreadable packet, and the CLI exit codes.
+Covers: claimed 6a fail-closed on capped visibility evidence, 6b
+validation with a prior-stage reference, synthetic-only vblank FAIL,
+missing artifact FAIL, chain-rule INCONCLUSIVE, 6c-no-emitter
+INCONCLUSIVE, unreadable packet, and the CLI exit codes.
 """
 
 from __future__ import annotations
@@ -183,21 +184,29 @@ class PacketVerdictTests(unittest.TestCase):
         self.assertIn("SetVis klog is capped at 10 per driver lifetime", reasons)
         self.assertIn("logging cap was reached", reasons)
 
-    def test_full_klog_ring_fails_closed_for_claimed_stage(self) -> None:
-        # read_into returns only the most recent bytes after ring wrap and
-        # exposes no truncation marker; a full-sized artifact is ambiguous.
-        klog = KLOG_6B_OK + " " * (
-            KLOG_RING_CAP_BYTES - len(KLOG_6B_OK.encode("utf-8"))
+    def test_crlf_full_klog_ring_fails_closed_for_claimed_6b(self) -> None:
+        # Measure on-disk bytes, not decoded text: universal-newline
+        # translation would shrink this saturated CRLF artifact below cap.
+        klog_lf = KLOG_6B_OK + " " * (
+            KLOG_RING_CAP_BYTES - len(KLOG_6B_OK.encode("utf-8")) - 1
+        )
+        klog_bytes = klog_lf.encode("utf-8").replace(b"\n", b"\r\n")
+        self.assertGreaterEqual(len(klog_bytes), KLOG_RING_CAP_BYTES)
+        self.assertLess(
+            len(klog_bytes.decode("utf-8").replace("\r\n", "\n").encode()),
+            KLOG_RING_CAP_BYTES,
         )
         packet = make_packet(
             self.base,
-            stages={"6a": {"claimed": True}},
-            token="3",
-            klog=klog,
+            stages={"6b": {"claimed": True, "prior_packet_pass": True}},
+            token="4",
+            klog=KLOG_6B_OK,
         )
+        (packet / "klog.txt").write_bytes(klog_bytes)
         report = validate_packet(packet)
         self.assertEqual(report["overall"], "FAIL", report)
-        reasons = " ".join(report["stages"]["6a"]["reasons"])
+        self.assertEqual(report["stages"]["6b"]["verdict"], "FAIL")
+        reasons = " ".join(report["stages"]["6b"]["reasons"])
         self.assertIn("klog ring reached 16384-byte capacity", reasons)
 
     def test_synthetic_only_vblank_fails_6b(self) -> None:
