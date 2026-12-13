@@ -111,6 +111,28 @@ class FlipProgramSeatTests(unittest.TestCase):
         for needle in ("program_flip_request(", "build_window_flip_stream("):
             self.assertLess(consult, normalized.index(needle), needle)
             self.assertLess(deny_return, normalized.index(needle), needle)
+        # Enabling guards (roadmap s11.7 Item 1(d)/(e)): F-A8 head +
+        # full-readiness + F-A4 residency + F-A12 identity checks sit
+        # after the deny return and BEFORE the encode request; the
+        # (e) emitted-format validation sits after the build.
+        for needle in (
+            "flip_head_programmable(",
+            "readiness_ready_to_program(",
+            "flip_buffer_resident(",
+            "binding_identity_matches(",
+        ):
+            self.assertIn(needle, normalized, needle)
+            self.assertLess(deny_return, normalized.index(needle), needle)
+            self.assertLess(
+                normalized.index(needle),
+                normalized.index("program_flip_request("),
+                needle,
+            )
+        build_at = normalized.index("build_window_flip_stream(")
+        extract_at = normalized.index("flip_stream_set_params_format(")
+        matches_at = normalized.index("flip_format_matches(")
+        self.assertLess(build_at, extract_at)
+        self.assertLess(extract_at, matches_at)
         self.assertNotIn("return SEAT_OK", normalized)
         self.assertTrue(normalized.rstrip().endswith("SEAT_NOT_WIRED"))
 

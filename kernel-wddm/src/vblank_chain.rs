@@ -1472,6 +1472,39 @@ pub fn program_flip_ready(state: &VblankChainState) -> bool {
     state.readiness.program_flip_ready()
 }
 
+/// F-A8 seat guard read: the FULL `ready_to_program` predicate
+/// (both ready bits + live binding epoch), unlike the single-bit
+/// submit-seat predicate above.
+///
+/// IRQL: DISPATCH_LEVEL under `state_lock` (pure read by the caller;
+/// no state change).
+pub(crate) fn readiness_ready_to_program(state: &VblankChainState) -> bool {
+    state.readiness.ready_to_program()
+}
+
+/// F-A8 seat guard read: `token` is the flip-chain head in a
+/// programmable state (head + Queued + Unprogrammed|PendingAck).
+/// Pure read; no chain (`None`) is never programmable.
+///
+/// IRQL: DISPATCH_LEVEL under `state_lock` (pure read).
+pub(crate) fn flip_head_programmable(state: &VblankChainState, token: u64) -> bool {
+    match state.flip_chain.as_ref() {
+        Some(fc) => fc.is_programmable_head(token),
+        None => false,
+    }
+}
+
+/// F-A4 seat guard read: the flip-chain residency mirror for
+/// `buffer` (false when no chain or no such slot). Pure read.
+///
+/// IRQL: DISPATCH_LEVEL under `state_lock` (pure read).
+pub(crate) fn flip_buffer_resident(state: &VblankChainState, buffer: usize) -> bool {
+    match state.flip_chain.as_ref() {
+        Some(fc) => fc.slot(buffer).map(|s| s.resident).unwrap_or(false),
+        None => false,
+    }
+}
+
 /// C4 seat: publish ProgramFlip readiness (the only writer of the
 /// flag). Called once when the ProgramFlip consumption seat lands.
 ///

@@ -48,11 +48,11 @@ pub const SEAT_NOT_WIRED: u64 = 2;
 /// textually below it (pinned by tests/parity/test_flip_program_seat.py).
 pub fn on_program_flip(
     gate: &PresentGate,
-    _state: &mut VblankChainState,
+    state: &mut VblankChainState,
     token: u64,
-    _buffer: usize,
+    buffer: usize,
     address: u64,
-    _segment: u32,
+    segment: u32,
     pitch_bytes: u32,
     format: PresentFormat,
     binding: Option<&ProgramFlipBinding>,
@@ -83,15 +83,42 @@ pub fn on_program_flip(
     // return semantics byte-identical until enabling).
     if let Some(b) = binding {
         let _ = address;
-        let release_value = u32::try_from(token).unwrap_or(u32::MAX);
-        if let Ok((req, _code)) = nv_win_core::gpu::display::present_model::program_flip_request(
-            format,
-            pitch_bytes,
-            b,
-            nv_win_core::gpu::display::evo_method_stream::PresentBeginMode::NonTearing,
-            release_value,
-        ) {
-            let _ = nv_win_core::gpu::display::evo_method_stream::build_window_flip_stream(&req);
+        // Enabling guards (all must pass before any encode; verdict
+        // unchanged -- prep only): F-A8 full head/readiness predicate,
+        // F-A4 buffer residency, F-A12 registration identity.
+        let head_ready = crate::vblank_chain::flip_head_programmable(state, token)
+            && crate::vblank_chain::readiness_ready_to_program(state)
+            && crate::vblank_chain::flip_buffer_resident(state, buffer);
+        let identity_ok = nv_win_core::gpu::display::present_model::binding_identity_matches(
+            b, segment, format,
+        )
+        .is_ok();
+        if head_ready && identity_ok {
+            let release_value = u32::try_from(token).unwrap_or(u32::MAX);
+            if let Ok((req, _code)) =
+                nv_win_core::gpu::display::present_model::program_flip_request(
+                    format,
+                    pitch_bytes,
+                    b,
+                    nv_win_core::gpu::display::evo_method_stream::PresentBeginMode::NonTearing,
+                    release_value,
+                )
+            {
+                if let Ok(stream) =
+                    nv_win_core::gpu::display::evo_method_stream::build_window_flip_stream(&req)
+                {
+                    // (e) Validate the emitted SET_PARAMS word before
+                    // any future push (fail-closed while the builder
+                    // hardcodes the X8 code; result discarded in prep).
+                    if let Some(emitted) =
+                        nv_win_core::gpu::display::evo_method_stream::flip_stream_set_params_format(
+                            &stream,
+                        )
+                    {
+                        let _ = flip_format_matches(emitted, format);
+                    }
+                }
+            }
         }
     }
     static PROGFL_LAST: core::sync::atomic::AtomicU64 =

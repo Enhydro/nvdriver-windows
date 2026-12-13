@@ -3029,10 +3029,18 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
                         }
                         0 => {
                             if !crate::vblank_chain::program_flip_ready(&ctx.vblank_chain) {
-                                let _ = crate::vblank_chain::cancel_flip(
+                                let cancel_code = crate::vblank_chain::cancel_flip(
                                     &mut ctx.vblank_chain,
                                     out.token,
                                 );
+                                if cancel_code != 0 {
+                                    // F-A8: cancel refused (no chain or
+                                    // model reject) -- refresh the proof
+                                    // snapshot so it never names a stale
+                                    // head (F-A6 pattern above). Ret code
+                                    // is unchanged below.
+                                    crate::vblank_chain::publish(&mut ctx.vblank_chain);
+                                }
                                 ret = NtStatus::INSUFFICIENT_RESOURCES;
                             }
                         }
