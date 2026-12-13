@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 59 models — WIRED 3, PARTIAL 25, UNWIRED 31.
+Totals: 60 models — WIRED 3, PARTIAL 25, UNWIRED 32.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -55,6 +55,7 @@ Totals: 59 models — WIRED 3, PARTIAL 25, UNWIRED 31.
 | `mpo_model` | `gpu::display::mpo_model` | PARTIAL | 34 | 3% | 1 |
 | `mst_topology_model` | `gpu::display::mst_topology_model` | PARTIAL | 49 | 6% | 3 |
 | `nop_kick_model` | `gpu::nop_kick_model` | UNWIRED | 15 | 0% | 0 |
+| `notifier_bind_model` | `gpu::display::notifier_bind_model` | UNWIRED | 19 | 0% | 0 |
 | `nvml_policy_model` | `gpu::nvml_policy_model` | PARTIAL | 33 | 3% | 3 |
 | `panel_edp_psr_model` | `gpu::display::panel_edp_psr_model` | UNWIRED | 41 | 0% | 0 |
 | `power_lifecycle_model` | `gpu::power_lifecycle_model` | PARTIAL | 19 | 26% | 28 |
@@ -678,6 +679,13 @@ Totals: 59 models — WIRED 3, PARTIAL 25, UNWIRED 31.
 
 - Source: `src/nvidia/src/gpu/nop_kick_model.rs` (`gpu::nop_kick_model`)
 - Public surface: 15 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `notifier_bind_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/notifier_bind_model.rs` (`gpu::display::notifier_bind_model`)
+- Public surface: 19 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

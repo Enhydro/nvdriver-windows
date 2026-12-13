@@ -644,3 +644,13 @@ outside this ticket's ownership):
 - This suite proves absence of panics on the sampled inputs only;
   it is not a proof for all inputs, and it makes no hardware or
   VM claims.
+
+`src/nvidia/tests/fuzz_notifier_bind.rs` (Item 3) —
+`notifier_bind_model::NotifierBinder` under seeded random
+stage/publish/withdraw/release/tick streams (6 seeds x 600 ops,
+bad PAs, failing maps, synthetic/display-only tick sources,
+garbage records): invariants asserted after every op (published
+VA implies mirrored nonzero epoch and never an unmapped VA;
+staged/pending VAs never sampler-visible; refused sources never
+read and never mutate readiness; unmaps never exceed maps) with
+deterministic replay. Registered in `tools/run_fuzz_suite.sh`.

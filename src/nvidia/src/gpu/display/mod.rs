@@ -45,6 +45,7 @@ pub mod modeset_matrix_model;
 pub mod modeset_transition_executor;
 pub mod mpo_model;
 pub mod mst_topology_model;
+pub mod notifier_bind_model;
 pub mod panel_edp_psr_model;
 pub mod present_model;
 pub mod proof_readiness;
