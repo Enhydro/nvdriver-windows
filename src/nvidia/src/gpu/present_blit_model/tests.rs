@@ -821,3 +821,54 @@ fn write_sequence_dirty_flush_and_fence_are_mandatory() {
     assert!(seq.flip_allowed());
     assert_eq!(seq.program_flip(), Ok(()));
 }
+
+#[test]
+fn plan_force_ce_over_budget_is_rejected() {
+    // [V] Hardening pin: force_ce cannot bypass the CE frame budget; an
+    // oversized CE plan must fail closed before emitting ops.
+    let budget = BlitBudget {
+        bar1_wc_write_bw_bps: 2 * 1024 * 1024 * 1024,
+        ce_copy_bw_bps: 1,
+        frame_budget_us: 1,
+        cpu_max_bytes: 256 * 1024,
+    };
+    let rects = [DirtyRect {
+        x: 0,
+        y: 0,
+        w: 1920,
+        h: 1080,
+    }];
+    let mut plan = BlitPlan::empty();
+    assert_eq!(
+        plan_blit(
+            &surf_1080p(),
+            ScanTiling::PitchLinear,
+            7680,
+            &endpoints(),
+            &rects,
+            &budget,
+            true,
+            0x501,
+            &mut plan,
+        ),
+        Err(BlitError::BudgetExceeded)
+    );
+    assert_eq!(plan.len, 0, "rejected plan emits nothing");
+
+    // Auto-selected CE path (bytes > cpu_max) has the same byte bound.
+    assert_eq!(
+        plan_blit(
+            &surf_1080p(),
+            ScanTiling::PitchLinear,
+            7680,
+            &endpoints(),
+            &rects,
+            &budget,
+            false,
+            0x502,
+            &mut plan,
+        ),
+        Err(BlitError::BudgetExceeded)
+    );
+    assert_eq!(plan.len, 0, "auto-CE rejection emits nothing");
+}
