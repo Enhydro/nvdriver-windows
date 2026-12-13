@@ -48,6 +48,7 @@ pub mod mst_topology_model;
 pub mod panel_edp_psr_model;
 pub mod present_model;
 pub mod proof_readiness;
+pub mod rm_link_transport;
 pub mod scanout_backing;
 pub mod scanout_iso_join;
 pub mod scanout_plan;
