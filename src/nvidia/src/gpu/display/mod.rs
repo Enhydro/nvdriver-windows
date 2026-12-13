@@ -35,6 +35,7 @@ pub mod gate5_journal;
 pub mod gate5_rm_sequence_model;
 pub mod gate5_rollback_model;
 pub mod gate6_rehearsal;
+pub mod gmmu_root_install;
 pub mod hdcp;
 pub mod hdmi_audio_model;
 pub mod head_readback;

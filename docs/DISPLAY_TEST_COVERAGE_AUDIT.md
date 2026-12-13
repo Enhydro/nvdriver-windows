@@ -12,7 +12,7 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 796 pub fns in 55 files, 796 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 801 pub fns in 56 files, 801 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
@@ -50,6 +50,7 @@ Totals: 796 pub fns in 55 files, 796 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/gate5_rm_sequence_model.rs` | 44 | 44 | - |
 | `src/nvidia/src/gpu/display/gate5_rollback_model.rs` | 29 | 29 | - |
 | `src/nvidia/src/gpu/display/gate6_rehearsal.rs` | 4 | 4 | - |
+| `src/nvidia/src/gpu/display/gmmu_root_install.rs` | 5 | 5 | - |
 | `src/nvidia/src/gpu/display/hdcp.rs` | 3 | 3 | - |
 | `src/nvidia/src/gpu/display/hdmi_audio_model.rs` | 15 | 15 | - |
 | `src/nvidia/src/gpu/display/head_readback.rs` | 35 | 35 | - |
