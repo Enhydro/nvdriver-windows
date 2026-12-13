@@ -1026,8 +1026,10 @@ reclaimed), exact leaf-entry double-map refuses at map time,
 unwind stays exact-reverse in `S2SlotSteps`.
 
 Per-slot arena rejected: it multiplies roots (the future
-single-root install surface is already unidentified, Item
-2(b)), wastes arena memory per slot, and contradicts the
+single-root install surface is identified — Item 2(b):
+NV0080_CTRL_CMD_DMA_SET_PAGE_DIRECTORY 0x801813, nouveau
+r535 + OGKM cites; S2 issuance needs its own approval),
+wastes arena memory per slot, and contradicts the
 single-VA-space model the shared-intermediate semantics were
 settled against. Persistent-cursor (resume) builders were
 also rejected for this ticket: they need new resume/accessor
