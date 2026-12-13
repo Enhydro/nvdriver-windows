@@ -241,7 +241,10 @@ fn ack_action_classifies_every_outcome() {
     // -> sample+ack; NotPublished -> refusal consumed; uncertain /
     // quiescence / in-progress -> retain PendingAck (no ack, no
     // refusal) until a later pass classifies them.
-    assert_eq!(ack_action(PublishOutcome::Accepted), PublishAckAction::SampleAndAck);
+    assert_eq!(
+        ack_action(PublishOutcome::Accepted),
+        PublishAckAction::SampleAndAck
+    );
     assert_eq!(
         ack_action(PublishOutcome::NotPublished),
         PublishAckAction::ConsumeRefusal
