@@ -29,9 +29,12 @@ packet/
 `sys_sha256` (64-hex), `gate_selector_token` (exact single byte/token for
 the highest claimed stage), `ts_unit` (`"ns"` — kernel-edge QPC is
 converted before klog emission per ruling M3; the counter `b=` fields
-are monotonic in the declared unit), `stages` (object keyed
-`6a`/`6b`/`6c`/`6d`, each with `claimed: true` and `prior_packet_pass`
-for chained stages), `approvals` (array of
+are monotonic in the declared unit), `run_kind` (`"vfio"` or
+`"bare_metal"`), `stages` (object keyed
+`6a`/`6b`/`6c`/`6d`, each with `claimed: true`, `evidence_tag: "[VM]"`
+for the run evidence, and `prior_packet_pass` for chained stages),
+optional `artifact_tags` (array of `{name, tag}` evidence-class tags;
+`[O]` is reserved for the panel record), `approvals` (array of
 `{role, action, when}` — the user-approval audit trail for deploy,
 enable, and mutating steps), `window_minutes` (observation window for
 the AppHang count).
@@ -46,7 +49,7 @@ bugcheck, transport drop, host-journal hard stops, or hang signature).
 
 | Stage | Required legs (evidence tag if produced by a real run) | FAIL triggers |
 |---|---|---|
-| 6a static scanout | klog `SetVisN` latest `b=1`; guest-events AppHang(explorer/dwm) = 0 in window; panel attested ≥ 1 min at 1920×1080@60; selector token `3`; approvals present `[VM]` + `[O]` (panel) | latest-visible FALSE; any AppHang > 0; token mismatch |
+| 6a static scanout | klog `SetVis` latest `b=1` (per-call visible flag; `SetVisN` `b=` is a cumulative TRUE count, not a boolean); guest-events AppHang(explorer/dwm) = 0 in window; panel attested ≥ 1 min at 1920×1080@60; selector token `3`; approvals present `[VM]` + `[O]` (panel) | latest-visible FALSE; any AppHang > 0; token mismatch |
 | 6b flip chain + hw vblank | `HwVblank` ≥ 2 records, counter `a=` strictly monotonic, ts `b=` non-decreasing in declared unit; `FlipTok` issued (`b=0`) with ≥ 1 retired (`b=1`) same flip id `c=`; `ScanC` ≥ 2 distinct scanlines `c=`; AppHang = 0 over `window_minutes` ≥ 10; panel attested ≥ 10 min; dump absence-of-hang summary present; token `4` `[VM]` + `[O]` | synthetic-only vblank (`KdVsync`+`KdVsCtl` present, no `HwVblank`); issued-never-retired; AppHang > 0; window < 10 min |
 | 6c cursor/gamma/mode | `CursorSet`/`GammaSet`/`ModeTok` records from a real emitter (none exists today ⇒ INCONCLUSIVE max); AppHang = 0; panel ≥ 1 min; token `5` `[VM]` | any PASS claim while no emitter records exist |
 | 6d lifecycle | `KdStopP` records present; AppHang = 0; panel ≥ 1 min; token `6`; stop/restart/disable–enable sequence recorded in approvals + klog `[VM]` | single stop record alone without the other legs; hard stops |
@@ -59,6 +62,42 @@ mutating/deploy action in the run; `g5_journal` substrate present
 6c requires 6b, 6d requires 6c — satisfied inside the packet or by
 `prior_packet_pass: true` referencing an earlier PASS packet (checker
 verifies the reference field, not the foreign packet).
+
+## Counter/source audit (`[A]`, 2026-12-12)
+
+**[A]** Static audit of the packet's required counters against the
+landed `kernel-wddm/src` klog emitters (no VM; line numbers as of this
+audit commit). The checker consumes the stage legs; the extra
+diagnostic counters exist for the SETVIS-loop/TDR/stop analysis and
+are not substitutes for a stage leg.
+
+| Packet counter / field | Kernel klog source | Audit note |
+|---|---|---|
+| `SetVis` `b=` (6a visible) | `dxgk.rs:3135` | per-call `arg.visible`; the checker uses this |
+| `SetVisN` | `dxgk.rs:3150` | `b=SETVIS_TRUE` cumulative count, not a boolean |
+| `SetVisC/D/E/I` | `dxgk.rs:3218/3225/3232/3239` | diagnostic counters; not packet legs |
+| `QcsC` | `dxgk.rs:2641` | diagnostic |
+| `KdAddrGt` | `dxgk.rs:3063` | diagnostic |
+| `KdCommitR` | `dxgk/kmdod/vidpn.rs:649` | diagnostic |
+| `KdUpdPath` | `dxgk.rs:3464` | diagnostic |
+| `CommitVP` `d=` | `dxgk.rs:3433` | `d=mode_change_failures` (F-A7) |
+| `HwVblank` `a=/b=` | `vblank_chain.rs:938` | `a=hw_accepted`, `b=ts`; `c=shed`, `d=gate_denied` |
+| `FlipTok` per-token `b=/c=` | **no source** | kernel emits cumulative `FlipTokI`/`FlipTokR` (`vblank_chain.rs:952/959`); packet shape is pending an emitter |
+| `ScanC` `c=` | `dxgk.rs:3513` | `c=scanline`; `a=count`, `b=target` |
+| `KdStopP` | `dxgk/stop_trace.rs:49` | phase/elapsed/code |
+| `KdVsync` / `KdVsCtl` | `dxgk/kmdod/vsync.rs:86/109` | synthetic-vblank discriminator |
+| `CursorSet`/`GammaSet`/`ModeTok` | **no source** | 6c stays INCONCLUSIVE until an emitter lands |
+
+**[A]** Packet artifacts with **no klog source**: `guest_events.txt`
+(guest Application-eventlog), `panel_attestation.json` (human `[O]`),
+`dump_summary.txt` (kd -z), `manifest.json` (build/approvals), and
+`dumps/` (raw excerpts). The exact per-token `FlipTok` shape and the
+`CursorSet`/`GammaSet`/`ModeTok` records have no kernel emitter either.
+The 6a `SetVisN b=1` wording was a count/shape mismatch and is
+corrected to the per-call `SetVis b=` flag; the future G6-5
+`FlipTok` emitter must emit the packet shape exactly or the spec and
+checker versions move together. `HwVblank` and `ScanC` field roles
+align with the packet legs.
 
 ## What may NOT substitute
 
@@ -89,6 +128,14 @@ carries `stage6_sub_evidence` (G5-8 additive key) it is consumed,
 otherwise the same counters are computed from the census/events the
 decoder already parsed. The checker never invents evidence: absent
 legs are reported, not defaulted.
+
+**[A]** Evidence-class tags are checked fail-closed: every claimed
+stage must carry `evidence_tag: "[VM]"`; `[V]`, `[A]`, or a missing tag
+fails that stage. Optional `artifact_tags` may use `[VM]`, or `[O]`
+only for `panel_attestation.json`; `[V]`/`[A]` fail, and `[H]` is
+rejected when `run_kind` is `"vfio"` (never `[H]` for a VFIO run);
+`[H]` is allowed only on a bare-metal packet. A missing or unknown
+`run_kind` fails every claimed stage.
 
 **[A]** Ledger hook: `tools/audit_gate_ledger.py` flags
 `gate6_claim_without_packet` — a gate-6 stage claimed PASS/done/

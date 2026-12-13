@@ -133,6 +133,52 @@ def validate_packet(packet_dir: Path) -> Dict[str, object]:
     highest_token = manifest.get("gate_selector_token")
     window_minutes = manifest.get("window_minutes")
 
+    # Evidence-class tags (fail-closed): packet artifacts are real-run
+    # [VM] evidence; [V]/[A] are not substitutes, and [H] is never
+    # valid on a VFIO run. [O] is reserved for the human panel record.
+    run_kind = manifest.get("run_kind")
+    if run_kind not in ("vfio", "bare_metal"):
+        manifest_failures.append("run_kind missing or not vfio/bare_metal")
+    artifact_tags = manifest.get("artifact_tags", [])
+    if artifact_tags is None:
+        artifact_tags = []
+    if not isinstance(artifact_tags, list):
+        manifest_failures.append("artifact_tags must be a list")
+        artifact_tags = []
+    else:
+        for entry in artifact_tags:
+            if (
+                not isinstance(entry, dict)
+                or not entry.get("name")
+                or not entry.get("tag")
+            ):
+                manifest_failures.append(
+                    "artifact_tags entry missing name/tag"
+                )
+                continue
+            name = entry["name"]
+            tag = entry["tag"]
+            if tag in ("[V]", "[A]"):
+                manifest_failures.append(
+                    f"artifact_tags[{name}] tag {tag} is not [VM] "
+                    "packet evidence"
+                )
+            elif tag == "[H]" and run_kind == "vfio":
+                manifest_failures.append(
+                    f"artifact_tags[{name}] tag [H] is invalid on a "
+                    "VFIO run"
+                )
+            elif tag not in ("[VM]", "[O]", "[H]"):
+                manifest_failures.append(
+                    f"artifact_tags[{name}] has unknown evidence tag "
+                    f"{tag!r}"
+                )
+            elif tag == "[O]" and name != "panel_attestation.json":
+                manifest_failures.append(
+                    f"artifact_tags[{name}] tag [O] is reserved for "
+                    "panel_attestation.json"
+                )
+
     # Substrate via the reused G5-8 decoder (never forked).
     klog_text = _read_optional(packet, "klog.txt")
     substrate_overall: Optional[str] = None
@@ -173,8 +219,10 @@ def validate_packet(packet_dir: Path) -> Dict[str, object]:
     flip_retired.discard(None)
     scan_values = {_field(e, "c") for e in _events("ScanC")}
     scan_values.discard(None)
-    setvisn = _events("SetVisN")
-    latest_visible = _field(setvisn[-1], "b") if setvisn else None
+    # The kernel's per-call visible flag is SetVis b (arg.visible);
+    # SetVisN b is the cumulative TRUE count and is not a boolean.
+    setvis = _events("SetVis")
+    latest_visible = _field(setvis[-1], "b") if setvis else None
     synthetic_only = (
         census.get("KdVsync", 0) > 0
         and census.get("KdVsCtl", 0) > 0
@@ -212,6 +260,11 @@ def validate_packet(packet_dir: Path) -> Dict[str, object]:
         result = stage_result(stage)
         reasons: List[str] = result["reasons"]  # type: ignore[assignment]
         failures: List[str] = list(manifest_failures)
+        evidence_tag = claim.get("evidence_tag")
+        if evidence_tag != "[VM]":
+            failures.append(
+                f"stage {stage} evidence_tag {evidence_tag!r} != [VM]"
+            )
 
         if klog_text is None:
             failures.append("klog.txt missing")
@@ -246,11 +299,11 @@ def validate_packet(packet_dir: Path) -> Dict[str, object]:
 
         if stage == "6a":
             if latest_visible is None:
-                failures.append("SetVisN records missing")
+                failures.append("SetVis records missing")
             elif latest_visible == 0:
-                failures.append("latest SetVisN b=0 (visible-false)")
+                failures.append("latest SetVis b=0 (visible-false)")
             elif latest_visible != 1:
-                failures.append(f"latest SetVisN b={latest_visible} != 1")
+                failures.append(f"latest SetVis b={latest_visible} != 1")
         elif stage == "6b":
             if synthetic_only:
                 failures.append(

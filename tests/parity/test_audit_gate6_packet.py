@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -35,6 +36,7 @@ KLOG_BASE = (
     "EvoAlloc a=0x20 b=0x0 c=0x7ec44000 d=0x0\n"
     "EvoAlloc a=0x30 b=0x0 c=0x4 d=0x0\n"
     "EvoAlloc a=0x40 b=0x0 c=0x0 d=0x0\n"
+    "SetVis a=0x0 b=0x1 c=0x0 d=0x0\n"
     "SetVisN a=0x0 b=0x1 c=0x0 d=0x0\n"
 )
 
@@ -68,20 +70,33 @@ def make_packet(
     panel_minutes: int = 12,
     dump_summary: str = "DWM token thread: not waiting (kd -z)\n",
     window_minutes: int = 12,
+    run_kind: str | None = "vfio",
+    evidence_tag: str | None = "[VM]",
+    artifact_tags: list | None = None,
 ) -> Path:
     packet = base / "packet"
     packet.mkdir(parents=True, exist_ok=True)
+    tagged_stages: dict = {}
+    for stage, claim in stages.items():
+        if isinstance(claim, dict) and evidence_tag is not None:
+            claim = dict(claim)
+            claim.setdefault("evidence_tag", evidence_tag)
+        tagged_stages[stage] = claim
     manifest = {
         "build_id": "gate-000000",
         "sys_sha256": SHA,
         "gate_selector_token": token,
         "ts_unit": "ns",
         "window_minutes": window_minutes,
-        "stages": stages,
+        "stages": tagged_stages,
         "approvals": [
             {"role": "user", "action": "enable", "when": "2026-12-11T00:00Z"}
         ],
     }
+    if run_kind is not None:
+        manifest["run_kind"] = run_kind
+    if artifact_tags is not None:
+        manifest["artifact_tags"] = artifact_tags
     (packet / "manifest.json").write_text(
         json.dumps(manifest), encoding="utf-8"
     )
@@ -122,6 +137,25 @@ class PacketVerdictTests(unittest.TestCase):
         self.assertEqual(report["stages"]["6a"]["verdict"], "PASS")
         self.assertEqual(report["stages"]["6b"]["verdict"], "PASS")
         self.assertNotEqual(report["substrate"]["overall"], "FAIL")
+
+    def test_setvis_visible_flag_not_setvisn_count(self) -> None:
+        # The kernel SetVis b is the per-call visible flag; SetVisN b is
+        # a cumulative TRUE count and must not be read as a boolean.
+        # A real packet can have SetVisN b>1 while the latest visibility
+        # call is visible=TRUE.
+        klog = KLOG_6B_OK.replace(
+            "SetVisN a=0x0 b=0x1 c=0x0 d=0x0",
+            "SetVisN a=0x0 b=0x5 c=0x0 d=0x0",
+        )
+        packet = make_packet(
+            self.base,
+            stages={"6a": {"claimed": True}},
+            token="3",
+            klog=klog,
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["overall"], "PASS", report)
+        self.assertEqual(report["stages"]["6a"]["verdict"], "PASS")
 
     def test_synthetic_only_vblank_fails_6b(self) -> None:
         packet = make_packet(
@@ -181,6 +215,118 @@ class PacketVerdictTests(unittest.TestCase):
         self.assertEqual(report["overall"], "FAIL", report)
         self.assertEqual(report["stages"]["6a"]["verdict"], "FAIL")
 
+    def test_stage_tag_v_is_rejected(self) -> None:
+        packet = make_packet(
+            self.base,
+            stages={
+                "6a": {"claimed": True, "evidence_tag": "[V]"}
+            },
+            token="3",
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["overall"], "FAIL", report)
+        reasons = " ".join(report["stages"]["6a"]["reasons"])
+        self.assertIn("evidence_tag", reasons)
+
+    def test_stage_tag_a_is_rejected(self) -> None:
+        packet = make_packet(
+            self.base,
+            stages={
+                "6a": {"claimed": True, "evidence_tag": "[A]"}
+            },
+            token="3",
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["overall"], "FAIL", report)
+        reasons = " ".join(report["stages"]["6a"]["reasons"])
+        self.assertIn("evidence_tag", reasons)
+
+    def test_missing_evidence_tag_is_rejected(self) -> None:
+        packet = make_packet(
+            self.base,
+            stages={"6a": {"claimed": True}},
+            token="3",
+            evidence_tag=None,
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["overall"], "FAIL", report)
+        reasons = " ".join(report["stages"]["6a"]["reasons"])
+        self.assertIn("evidence_tag", reasons)
+
+    def test_missing_run_kind_is_rejected(self) -> None:
+        packet = make_packet(
+            self.base,
+            stages={"6a": {"claimed": True}},
+            token="3",
+            run_kind=None,
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["overall"], "FAIL", report)
+        reasons = " ".join(report["stages"]["6a"]["reasons"])
+        self.assertIn("run_kind", reasons)
+
+    def test_vfio_h_stage_tag_is_rejected(self) -> None:
+        packet = make_packet(
+            self.base,
+            stages={
+                "6a": {"claimed": True, "evidence_tag": "[H]"}
+            },
+            token="3",
+            run_kind="vfio",
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["overall"], "FAIL", report)
+        reasons = " ".join(report["stages"]["6a"]["reasons"])
+        self.assertIn("evidence_tag", reasons)
+
+    def test_vfio_h_artifact_tag_is_rejected(self) -> None:
+        packet = make_packet(
+            self.base,
+            stages={"6a": {"claimed": True}, "6b": {"claimed": True}},
+            token="4",
+            run_kind="vfio",
+            artifact_tags=[{"name": "klog.txt", "tag": "[H]"}],
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["overall"], "FAIL", report)
+        reasons = " ".join(report["stages"]["6a"]["reasons"])
+        self.assertIn("artifact_tags", reasons)
+
+    def test_artifact_v_tag_is_rejected(self) -> None:
+        packet = make_packet(
+            self.base,
+            stages={"6a": {"claimed": True}, "6b": {"claimed": True}},
+            token="4",
+            artifact_tags=[{"name": "klog.txt", "tag": "[V]"}],
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["overall"], "FAIL", report)
+        reasons = " ".join(report["stages"]["6a"]["reasons"])
+        self.assertIn("artifact_tags", reasons)
+
+    def test_panel_o_artifact_is_allowed(self) -> None:
+        packet = make_packet(
+            self.base,
+            stages={"6a": {"claimed": True}, "6b": {"claimed": True}},
+            token="4",
+            artifact_tags=[
+                {"name": "panel_attestation.json", "tag": "[O]"}
+            ],
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["overall"], "PASS", report)
+
+    def test_bare_metal_h_artifact_is_allowed(self) -> None:
+        packet = make_packet(
+            self.base,
+            stages={"6a": {"claimed": True}, "6b": {"claimed": True}},
+            token="4",
+            run_kind="bare_metal",
+            artifact_tags=[{"name": "klog.txt", "tag": "[H]"}],
+        )
+        report = validate_packet(packet)
+        self.assertEqual(report["overall"], "PASS", report)
+
     def test_unreadable_packet_is_inconclusive(self) -> None:
         report = validate_packet(self.base / "does-not-exist")
         self.assertEqual(report["overall"], "INCONCLUSIVE")
@@ -212,6 +358,104 @@ class RealRepoTests(unittest.TestCase):
             self.assertEqual(
                 report["stages"][stage]["verdict"], "INCONCLUSIVE"
             )
+
+
+KERNEL = ROOT / "kernel-wddm" / "src"
+
+COUNTER_SOURCES = {
+    "SetVisN": "dxgk.rs",
+    "SetVisC": "dxgk.rs",
+    "SetVisD": "dxgk.rs",
+    "SetVisE": "dxgk.rs",
+    "SetVisI": "dxgk.rs",
+    "QcsC": "dxgk.rs",
+    "KdAddrGt": "dxgk.rs",
+    "KdCommitR": "dxgk/kmdod/vidpn.rs",
+    "KdUpdPath": "dxgk.rs",
+    "CommitVP": "dxgk.rs",
+    "HwVblank": "vblank_chain.rs",
+    "ScanC": "dxgk.rs",
+    "KdStopP": "dxgk/stop_trace.rs",
+    "KdVsync": "dxgk/kmdod/vsync.rs",
+    "KdVsCtl": "dxgk/kmdod/vsync.rs",
+}
+
+
+class KlogCounterSourceTests(unittest.TestCase):
+    """Counter presence pins for GATE6_EVIDENCE_PACKET.md [A]/[V].
+
+    The packet spec requires these counters to exist in the kernel klog
+    before a packet can be assembled. This class reads the landed
+    kernel-wddm sources (no kernel edits) and pins the tags/fields and
+    the known no-source / shape-mismatch artifacts.
+    """
+
+    @staticmethod
+    def _source(rel: str) -> str:
+        return (KERNEL / rel).read_text(encoding="utf-8")
+
+    @staticmethod
+    def _all_source() -> str:
+        return "\n".join(
+            path.read_text(encoding="utf-8", errors="replace")
+            for path in sorted(KERNEL.rglob("*.rs"))
+        )
+
+    def test_required_klog_tags_present(self) -> None:
+        for tag, rel in COUNTER_SOURCES.items():
+            with self.subTest(tag=tag):
+                self.assertIn(
+                    f'b"{tag}"',
+                    self._source(rel),
+                    f"{tag} klog tag missing from {rel}",
+                )
+
+    def test_commit_vp_d_field_present(self) -> None:
+        src = self._source("dxgk.rs")
+        match = re.search(
+            r'b"CommitVP",\s*arm_failures,\s*unwind_count,\s*'
+            r"s2_refusals,\s*mode_change_failures,",
+            src,
+        )
+        self.assertIsNotNone(
+            match,
+            "CommitVP must carry d=mode_change_failures (F-A7)",
+        )
+
+    def test_setvis_visible_flag_and_setvisn_count_shape(self) -> None:
+        src = self._source("dxgk.rs")
+        self.assertIsNotNone(
+            re.search(
+                r'b"SetVis",\s*u64::from\(arg\.vid_pn_source_id\),\s*'
+                r"u64::from\(arg\.visible\),",
+                src,
+            ),
+            "SetVis b=arg.visible is the per-call visible flag",
+        )
+        self.assertIsNotNone(
+            re.search(
+                r'b"SetVisN",\s*u64::from\(total\),\s*'
+                r"u64::from\(SETVIS_TRUE\.load\(Ordering::Relaxed\)\),",
+                src,
+            ),
+            "SetVisN b=SETVIS_TRUE is a cumulative count, not a boolean",
+        )
+
+    def test_flip_tok_packet_shape_has_no_source(self) -> None:
+        # The packet spec's per-token FlipTok issued/retired shape
+        # (b=0/1, c=flip id) has no kernel emitter today; the kernel
+        # emits cumulative FlipTokI/FlipTokR snapshots instead.
+        self.assertNotIn('b"FlipTok"', self._all_source())
+        vblank = self._source("vblank_chain.rs")
+        self.assertIn('b"FlipTokI"', vblank)
+        self.assertIn('b"FlipTokR"', vblank)
+
+    def test_no_emitter_tags_have_no_source(self) -> None:
+        # GATE6_EVIDENCE_PACKET.md 6c: CursorSet/GammaSet/ModeTok have
+        # no emitter today; 6c stays INCONCLUSIVE until one lands.
+        all_source = self._all_source()
+        for tag in ("CursorSet", "GammaSet", "ModeTok"):
+            self.assertNotIn(f'b"{tag}"', all_source)
 
 
 if __name__ == "__main__":
