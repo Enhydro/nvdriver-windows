@@ -810,10 +810,12 @@ fn attest_happy_and_from_wpr_meta() {
         Err(ReserveAttestError::AttestationMissing)
     );
     // WPR range sourced from the boot WPR meta (gsp_fw_wpr_start/end).
-    let mut meta = crate::gpu::ga10x_wpr_meta::WprMetaV1::default();
-    meta.fb_size = 0x1000_0000;
-    meta.gsp_fw_wpr_start = 0x0C00_0000;
-    meta.gsp_fw_wpr_end = 0x1000_0000;
+    let meta = crate::gpu::ga10x_wpr_meta::WprMetaV1 {
+        fb_size: 0x1000_0000,
+        gsp_fw_wpr_start: 0x0C00_0000,
+        gsp_fw_wpr_end: 0x1000_0000,
+        ..Default::default()
+    };
     let reported = ReportedReserves::from_wpr_meta(&meta, None, None);
     assert_eq!(reported.wpr, Some((0x0C00_0000, 0x0400_0000)));
     assert_eq!(reported.fb_size, 0x1000_0000);
