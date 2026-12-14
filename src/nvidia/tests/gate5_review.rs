@@ -1281,7 +1281,7 @@ fn stageb_s1b_sampler_pinned() {
     let set_body = &set_rest[..set_end];
     assert!(
         set_body.contains("state.chain.note_notifier_bound()")
-            && set_body.contains("state.readiness.note_bound(NotifierClass::C67dCore, epoch)"),
+            && set_body.contains("state.readiness.note_bound(NotifierClass::C67dCore, generation)"),
         "bind must bridge the chain epoch into readiness (seam adoption)"
     );
     assert!(
@@ -1356,26 +1356,27 @@ fn stageb_pik2_feed_pinned() {
         dbody.contains("fc.head_queued()"),
         "drain feed must derive from FlipChain::head_queued()"
     );
-    // Epoch-aware ring (seam adoption): ISR pushes carry the chain
-    // binding epoch and the drain pops with epoch + currency check.
+    // Generation-aware ring (seam adoption + G5-7 Ruling 4): ISR
+    // pushes carry the chain u64 binding generation and the drain
+    // pops with generation + currency check.
     assert!(
-        VBLANK_RS.contains("try_push_with_binding(entry, state.chain.notifier_binding_epoch())"),
-        "ISR push must carry the binding epoch"
+        VBLANK_RS.contains("try_push_with_binding(entry, state.chain.current_binding_generation())"),
+        "ISR push must carry the binding generation"
     );
     assert!(
         VBLANK_RS.contains("pop_with_binding()")
-            && VBLANK_RS
-                .contains("binding_is_current(epoch, state.chain.notifier_binding_epoch())"),
-        "drain pop must be epoch-aware with currency check"
+            && VBLANK_RS.contains(
+                "binding_is_current(generation, state.chain.current_binding_generation())"
+            ),
+        "drain pop must be generation-aware with currency check"
     );
 }
 
 /// G5-7 Ruling 4 kernel pin: the kernel seats must carry the full u64
 /// binding generation (never-reset counter + current-generation view),
-/// not the legacy u32 epoch alias. Disabled until the kernel lane lands
-/// the `vblank_chain.rs` switch (E1 follow-up; core generation is live).
+/// not the legacy u32 epoch alias (E1 kernel adaptation landed with
+/// the core widening; this pin guards against regressing to the alias).
 #[test]
-#[ignore = "E1 kernel follow-up: vblank_chain still uses the u32 epoch alias; switch ISR push / DPC pop / sampler gate to current_binding_generation"]
 fn vblank_chain_binding_generation_needles() {
     assert!(
         VBLANK_RS

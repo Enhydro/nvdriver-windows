@@ -659,7 +659,7 @@ fn admit_one(state: &VblankChainState, bar0: &MappedBar0, iface: &DxgkInterface,
             };
             if state
                 .ring
-                .try_push_with_binding(entry, state.chain.notifier_binding_epoch())
+                .try_push_with_binding(entry, state.chain.current_binding_generation())
                 .is_err()
             {
                 // Unreachable after `has_space` (sole producer); counted anyway.
@@ -752,12 +752,12 @@ pub fn drain_to_notify(
     // Bounded by the SPSC ring capacity (pop returns None when empty);
     // the capped range-for keeps the blocking audit's finiteness proof.
     for _ in 0..nv_win_core::gpu::display::isr_handoff_model::HANDOFF_CAP {
-        let Some((entry, epoch)) = state.ring.pop_with_binding() else {
+        let Some((entry, generation)) = state.ring.pop_with_binding() else {
             break;
         };
-        if !binding_is_current(epoch, state.chain.notifier_binding_epoch()) {
-            // Captured under an older binding epoch (rebind/unbind
-            // since): shed fail-closed, never replayed.
+        if !binding_is_current(generation, state.chain.current_binding_generation()) {
+            // Captured under an older binding generation (rebind/
+            // unbind since): shed fail-closed, never replayed.
             state.hw_shed.fetch_add(1, Ordering::Relaxed);
             out.shed = out.shed.saturating_add(1);
             continue;
@@ -1611,8 +1611,8 @@ pub fn note_notifier_snapshot(
 ///
 /// IRQL: PASSIVE_LEVEL under `state_lock`.
 pub(crate) fn note_notifier_binding(state: &mut VblankChainState, record_pa: u64) {
-    // Epoch bridge (Pi-K2 seam): every bind/rebind bumps the chain
-    // epoch (same-PA included) and readiness clears the sampled
+    // Generation bridge (Pi-K2 seam): every bind/rebind issues the
+    // next chain u64 generation (same-PA included) and readiness clears the sampled
     // record; unbind (0) unbinds the chain and fully clears
     // readiness. The C3 executor must publish the mapped VA via
     // note_notifier_mapped after binding a nonzero PA (sampler is
@@ -1623,14 +1623,14 @@ pub(crate) fn note_notifier_binding(state: &mut VblankChainState, record_pa: u64
         state.notifier_record_pa = 0;
         state.notifier_mapped_va = 0;
     } else {
-        let epoch = state.chain.note_notifier_bound();
+        let generation = state.chain.note_notifier_bound();
         state.notifier_record_pa = record_pa;
         // F-A3: the mapped VA belongs to the PREVIOUS binding —
         // clear it so the sampler can never publish stale words
         // as valid for the new binding. The executor re-publishes
         // via note_notifier_mapped after its PASSIVE map.
         state.notifier_mapped_va = 0;
-        state.readiness.note_bound(NotifierClass::C67dCore, epoch);
+        state.readiness.note_bound(NotifierClass::C67dCore, generation);
     }
     publish(state);
 }
@@ -1683,7 +1683,7 @@ pub fn sample_notifier_snapshot(state: &mut VblankChainState) {
     if state.notifier_mapped_va != 0 {
         // Pre-mapped path (DISPATCH-safe): plain volatile reads of
         // the executor-mapped record page; validity additionally
-        // requires the binding epoch to still be current.
+        // requires the binding generation to still be current.
         // SAFETY: mapped VA published by note_notifier_mapped after the executor's PASSIVE bind-time map; cleared by clear_readiness before any PASSIVE unmap, so the VA stays valid under the caller's lock. Volatile reads only.
         let base = state.notifier_mapped_va as *const u32;
         // SAFETY: VA valid under caller's lock per note_notifier_mapped contract (see above).
@@ -1695,7 +1695,8 @@ pub fn sample_notifier_snapshot(state: &mut VblankChainState) {
                 core::ptr::read_volatile(base.add(3)),
             ]
         };
-        let current = state.readiness.binding_epoch() == state.chain.notifier_binding_epoch();
+        let current = state.chain.current_binding_generation() != 0
+            && state.readiness.binding_generation() == state.chain.current_binding_generation();
         let valid = current && decode_notifier(NotifierClass::C67dCore, &words).is_ok();
         note_notifier_snapshot(state, NotifierClass::C67dCore, words, valid);
         return;
