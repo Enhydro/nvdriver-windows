@@ -859,8 +859,7 @@ fn write_interlock(out: &mut [u32], words: [u32; 4]) {
 /// C4 seat validates this emitted word against the registration
 /// format (via `nv_params_format`) before any push (item (e)).
 pub fn flip_stream_set_params_format(stream: &WindowFlipStream) -> Option<u32> {
-    let mut pairs = stream.window.as_chunks::<2>().0.iter();
-    while let Some([header, value]) = pairs.next() {
+    for [header, value] in stream.window.as_chunks::<2>().0.iter() {
         if *header == evo_core::header(NVC67E_SET_PARAMS) {
             // FORMAT_FIELD is (7, 0): the code occupies bits 7:0.
             return Some(value & 0xff);
