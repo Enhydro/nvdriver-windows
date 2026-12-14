@@ -108,7 +108,11 @@ fn publish_exposes_exactly_the_mapped_va_and_binds_both_epochs() {
     assert_eq!(b.published_va(), Some(va));
     assert_eq!(b.published_pa(), Some(PA_A));
     assert_eq!(c.current_binding_generation(), 1);
-    assert_eq!(r.binding_generation(), 1, "readiness mirrors the chain epoch");
+    assert_eq!(
+        r.binding_generation(),
+        1,
+        "readiness mirrors the chain epoch"
+    );
 }
 
 #[test]

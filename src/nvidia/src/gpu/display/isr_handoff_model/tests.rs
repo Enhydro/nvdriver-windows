@@ -361,15 +361,20 @@ fn isr_admit_old_generation_shed() {
     c.latch_address(1, 0x6000).unwrap();
     let g1 = c.note_notifier_bound();
     let record = [0x8000_0000u32, 0, 9, 2];
-    let live = c.proof_snapshot(super::super::evo_notifier::NotifierClass::C67eWindow, &record);
+    let live = c.proof_snapshot(
+        super::super::evo_notifier::NotifierClass::C67eWindow,
+        &record,
+    );
     assert_eq!(live.binding_generation, g1);
     assert!(matches!(
         isr_admit(&live, 0, 100, None, 0),
         IsrVerdict::Admit { .. }
     ));
     c.note_notifier_unbound();
-    let unbound =
-        c.proof_snapshot(super::super::evo_notifier::NotifierClass::C67eWindow, &record);
+    let unbound = c.proof_snapshot(
+        super::super::evo_notifier::NotifierClass::C67eWindow,
+        &record,
+    );
     assert_eq!(unbound.binding_generation, 0);
     assert_eq!(
         isr_admit(&unbound, 0, 101, None, 0),

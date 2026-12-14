@@ -1214,7 +1214,10 @@ fn snapshot_carries_full_binding_generation() {
     let record = [0x8000_0000u32, 0, 9, 2];
     let snap = c.proof_snapshot(NotifierClass::C67eWindow, &record);
     assert_eq!(snap.binding_generation, 0x0000_0001_0000_0001);
-    assert_ne!(snap.binding_generation, 1, "full u64 width, not u32-truncated");
+    assert_ne!(
+        snap.binding_generation, 1,
+        "full u64 width, not u32-truncated"
+    );
 }
 
 #[test]

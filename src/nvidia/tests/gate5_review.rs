@@ -1378,18 +1378,21 @@ fn stageb_pik2_feed_pinned() {
 #[ignore = "E1 kernel follow-up: vblank_chain still uses the u32 epoch alias; switch ISR push / DPC pop / sampler gate to current_binding_generation"]
 fn vblank_chain_binding_generation_needles() {
     assert!(
-        VBLANK_RS.contains("try_push_with_binding(entry, state.chain.current_binding_generation())"),
+        VBLANK_RS
+            .contains("try_push_with_binding(entry, state.chain.current_binding_generation())"),
         "ISR push must carry the full u64 binding generation"
     );
     assert!(
         VBLANK_RS.contains("binding_is_current(epoch, state.chain.current_binding_generation())")
-            || VBLANK_RS
-                .contains("binding_is_current(generation, state.chain.current_binding_generation())"),
+            || VBLANK_RS.contains(
+                "binding_is_current(generation, state.chain.current_binding_generation())"
+            ),
         "DPC pop must check the full u64 generation"
     );
     assert!(
-        VBLANK_RS
-            .contains("state.readiness.binding_generation() == state.chain.current_binding_generation()"),
+        VBLANK_RS.contains(
+            "state.readiness.binding_generation() == state.chain.current_binding_generation()"
+        ),
         "sampler gate must compare full u64 generations"
     );
     assert!(

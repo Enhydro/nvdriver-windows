@@ -256,8 +256,7 @@ impl NotifierBinder {
                 // a stale/mismatched binding is refused with zero reads
                 // and a zeroed invalid sample, never a read-then-discard.
                 let generation = chain.current_binding_generation();
-                let current =
-                    generation != 0 && readiness.binding_generation() == generation;
+                let current = generation != 0 && readiness.binding_generation() == generation;
                 if !current {
                     TickSample {
                         words: [0; NOTIFIER_DWORDS],
