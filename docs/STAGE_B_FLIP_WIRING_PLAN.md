@@ -1092,6 +1092,21 @@ glue ownership afterward. Mutants `[V]`: trust-caller-only
 attestation RED; overlapping range accepted RED; teardown
 skipping a slot RED — each restored byte-identical.
 
+**Known limitations / follow-ups (E5 adversarial, latent).**
+F1/F2/F4 (WPR carveout base, incoherent-state drain, vacuous
+attestation) are fixed core-side above. Open by design, NOT
+implemented here: F3 two-phase begin/complete teardown (the
+current walker commits on apply with no execute/confirm split;
+failure between hardware free and apply is unmodeled) is an
+open design requirement before any live use of the teardown
+walker; F5 GMMU codec semantic validation (`gmmu_root_install`
+accepts misaligned/huge/reserved-bit inputs, transport
+rejects but callers are unguarded); F6 pre-shifted flag
+constants vs unshifted header encodings; F7 defensive
+empty-payload `issue_*` fallback. None are reachable today
+(deny-only, no live dispatch); do not wire live teardown
+execution on the walker until F3 lands.
+
 ---
 
 ## 12. Composite census delta + probe prerequisites `[A]`

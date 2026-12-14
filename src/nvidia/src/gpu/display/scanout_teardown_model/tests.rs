@@ -167,3 +167,50 @@ fn apply_rejects_skip_and_bad_slot() {
     );
     assert_eq!(state, before);
 }
+
+#[test]
+fn incoherent_unoccupied_slot_drains_to_default() {
+    // F2 (E5): a slot with live flags but occupied=false must
+    // still drain every flag before DropPlanner — never torn
+    // down under a leaked mapping.
+    let mut state = S2TeardownState::new();
+    state.slots[0] = SlotTeardownState {
+        occupied: false,
+        mapped: true,
+        map_verified: true,
+        ctxdma_bound: true,
+        resident: true,
+    };
+    state.planner_live = true;
+    state.arena_session_live = true;
+    state.window_handle_live = true;
+    let seq = drain(&mut state, TeardownEvent::TdrReset);
+    for slot in &state.slots {
+        assert_eq!(*slot, SlotTeardownState::default());
+    }
+    assert!(seq
+        .iter()
+        .filter_map(|a| *a)
+        .any(|a| a == TeardownAction::UnmapSlot(0)));
+}
+
+#[test]
+fn free_slot_clears_leftover_verified_flag() {
+    // F2 (E5) second input: occupied with map_verified but not
+    // mapped — FreeSlot must leave the slot fully default.
+    let mut state = S2TeardownState::new();
+    state.slots[1] = SlotTeardownState {
+        occupied: true,
+        mapped: false,
+        map_verified: true,
+        ctxdma_bound: false,
+        resident: false,
+    };
+    state.planner_live = true;
+    state.arena_session_live = true;
+    state.window_handle_live = true;
+    let _ = drain(&mut state, TeardownEvent::PowerDown);
+    for slot in &state.slots {
+        assert_eq!(*slot, SlotTeardownState::default());
+    }
+}

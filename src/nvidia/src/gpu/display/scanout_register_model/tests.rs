@@ -809,9 +809,11 @@ fn attest_happy_and_from_wpr_meta() {
         attest_reserve_set(&reported, &caller_fixture(), false),
         Err(ReserveAttestError::AttestationMissing)
     );
-    // WPR range sourced from the boot WPR meta (gsp_fw_wpr_start/end).
+    // WPR range sourced from the boot WPR meta carveout base
+    // (gsp_fw_rsvd_start .. fb_size per OGKM; see F1 test below).
     let meta = crate::gpu::ga10x_wpr_meta::WprMetaV1 {
         fb_size: 0x1000_0000,
+        gsp_fw_rsvd_start: 0x0C00_0000,
         gsp_fw_wpr_start: 0x0C00_0000,
         gsp_fw_wpr_end: 0x1000_0000,
         ..Default::default()
@@ -903,5 +905,101 @@ fn attest_rejects_mismatch_overlap_oob_zero_and_too_many() {
     assert_eq!(
         attest_reserve_set(&reported, &dup, true),
         Err(ReserveAttestError::Duplicate)
+    );
+}
+
+#[test]
+fn reported_wpr_covers_rsvd_start_below_wpr_start() {
+    // F1 (E5): OGKM reserves [gspFwRsvdStart, fbSize) where
+    // gspFwRsvdStart == nonWprHeapOffset sits BELOW gspFwWprStart
+    // (kernel_gsp_tu102.c:675,1345; gsp_fw_wpr_meta.h diagram).
+    // Reporting only [gspFwWprStart, ...) leaves the non-WPR heap
+    // allocatable as scanout.
+    let meta = crate::gpu::ga10x_wpr_meta::WprMetaV1 {
+        fb_size: 0x1000_0000,
+        gsp_fw_rsvd_start: 0x0B00_0000,
+        non_wpr_heap_offset: 0x0B00_0000,
+        gsp_fw_wpr_start: 0x0C00_0000,
+        gsp_fw_wpr_end: 0x1000_0000,
+        ..Default::default()
+    };
+    let reported = ReportedReserves::from_wpr_meta(&meta, None, None);
+    assert_eq!(reported.wpr, Some((0x0B00_0000, 0x0500_0000)));
+    // A caller reserving only the old undercovered range mismatches.
+    let undercovered = [(ReserveKind::Wpr, 0x0C00_0000, 0x0400_0000)];
+    assert_eq!(
+        attest_reserve_set(&reported, &undercovered, true),
+        Err(ReserveAttestError::Mismatch)
+    );
+    let exact = [(ReserveKind::Wpr, 0x0B00_0000, 0x0500_0000)];
+    attest_reserve_set(&reported, &exact, true).expect("full carveout attests");
+}
+
+#[test]
+fn attest_rejects_vacuous_unsourced_and_zero_fb() {
+    // F4 (E5): empty caller + complete=true against an unsourced
+    // set (or zero FB) must never attest Ok.
+    let unsourced = ReportedReserves {
+        fb_size: 0x1000_0000,
+        wpr: None,
+        gfw: None,
+        display_carve: None,
+    };
+    assert_eq!(
+        attest_reserve_set(&unsourced, &[], true),
+        Err(ReserveAttestError::AttestationMissing)
+    );
+    let zero_fb = ReportedReserves {
+        fb_size: 0,
+        wpr: None,
+        gfw: None,
+        display_carve: None,
+    };
+    assert_eq!(
+        attest_reserve_set(&zero_fb, &[], true),
+        Err(ReserveAttestError::OutOfFb)
+    );
+    let zero_fb_sourced = ReportedReserves {
+        fb_size: 0,
+        wpr: Some((0x1000, 0x1000)),
+        gfw: None,
+        display_carve: None,
+    };
+    assert_eq!(
+        attest_reserve_set(&zero_fb_sourced, &[], true),
+        Err(ReserveAttestError::OutOfFb)
+    );
+}
+
+#[test]
+fn reported_gfw_overlapping_non_wpr_heap_refuses() {
+    // B/E5 follow-up: with the carveout reported from
+    // gspFwRsvdStart, a sourced GFW or display-carve range that
+    // overlaps the non-WPR heap span [rsvd_start, wpr_start)
+    // overlaps the reported WPR carveout and must refuse.
+    let reported = ReportedReserves {
+        fb_size: 0x1000_0000,
+        wpr: Some((0x0B00_0000, 0x0500_0000)),
+        gfw: Some((0x0B80_0000, 0x0010_0000)),
+        display_carve: None,
+    };
+    let caller = [
+        (ReserveKind::Wpr, 0x0B00_0000, 0x0500_0000),
+        (ReserveKind::Gfw, 0x0B80_0000, 0x0010_0000),
+    ];
+    assert_eq!(
+        attest_reserve_set(&reported, &caller, true),
+        Err(ReserveAttestError::Overlap)
+    );
+    let mut reported_carve = reported;
+    reported_carve.gfw = None;
+    reported_carve.display_carve = Some((0x0B80_0000, 0x0010_0000));
+    let caller_carve = [
+        (ReserveKind::Wpr, 0x0B00_0000, 0x0500_0000),
+        (ReserveKind::DisplayCarve, 0x0B80_0000, 0x0010_0000),
+    ];
+    assert_eq!(
+        attest_reserve_set(&reported_carve, &caller_carve, true),
+        Err(ReserveAttestError::Overlap)
     );
 }

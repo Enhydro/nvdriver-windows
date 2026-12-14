@@ -112,7 +112,10 @@ pub enum TeardownError {
 /// The next required action for `event` from `state`, or `None`
 /// when the teardown for that event is complete. Pure and
 /// resumable: applying `None` is a no-op in `apply` terms (the
-/// walker has converged, idempotent by construction).
+/// walker has converged, idempotent by construction). Flag
+/// phases are independent of `occupied` (E5 F2): an incoherent
+/// slot drains residency/binding/mapping before any free, and
+/// `FreeSlot` leaves the slot fully default.
 pub fn next_teardown_action(
     state: &S2TeardownState,
     event: TeardownEvent,
@@ -131,7 +134,10 @@ pub fn next_teardown_action(
         }
     }
     for (slot, s) in state.slots.iter().enumerate() {
-        if s.occupied && s.mapped {
+        // Mapped alone gates unmap (E5 F2): an incoherent slot
+        // (mapped but not occupied) must still drain its mapping
+        // before the planner/arena drop.
+        if s.mapped {
             return Some(TeardownAction::UnmapSlot(slot));
         }
     }
@@ -192,8 +198,10 @@ pub fn apply_teardown_action(
             }
         }
         TeardownAction::FreeSlot(slot) => {
+            // Freeing leaves the slot fully default (E5 F2):
+            // no flag may survive its slot's free.
             if let Some(s) = state.slots.get_mut(slot) {
-                s.occupied = false;
+                *s = SlotTeardownState::default();
             }
         }
         TeardownAction::DropPlanner => state.planner_live = false,

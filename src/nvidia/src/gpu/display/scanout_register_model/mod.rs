@@ -225,12 +225,22 @@ impl ReportedReserves {
         gfw: Option<(u64, u64)>,
         display_carve: Option<(u64, u64)>,
     ) -> Self {
-        let wpr = if meta.gsp_fw_wpr_start == 0 && meta.gsp_fw_wpr_end == 0 {
+        // OGKM reserves [gspFwRsvdStart, fbSize): the carveout
+        // base is gspFwRsvdStart (= nonWprHeapOffset, BELOW
+        // gspFwWprStart by the non-WPR heap) and the size is
+        // fbSize - gspFwRsvdStart (kernel_gsp_tu102.c:675,1345;
+        // gsp_fw_wpr_meta.h layout diagram). Deriving from
+        // gspFwWprStart would leave the non-WPR heap allocatable.
+        // The single Wpr-kind carveout entry subsumes the WPR
+        // proper range; `apply_reserve_set` refuses a second
+        // entry of the same kind, so no separate WPR reserve
+        // can (or needs to) ride alongside it.
+        let wpr = if meta.gsp_fw_rsvd_start == 0 {
             None
         } else {
             Some((
-                meta.gsp_fw_wpr_start,
-                meta.gsp_fw_wpr_end.saturating_sub(meta.gsp_fw_wpr_start),
+                meta.gsp_fw_rsvd_start,
+                meta.fb_size.saturating_sub(meta.gsp_fw_rsvd_start),
             ))
         };
         Self {
@@ -284,6 +294,14 @@ pub fn attest_reserve_set(
     attested_complete: bool,
 ) -> Result<(), ReserveAttestError> {
     if !attested_complete {
+        return Err(ReserveAttestError::AttestationMissing);
+    }
+    if reported.fb_size == 0 {
+        return Err(ReserveAttestError::OutOfFb);
+    }
+    if reported.wpr.is_none() && reported.gfw.is_none() && reported.display_carve.is_none() {
+        // Nothing sourced to attest against: an empty caller
+        // list must not pass vacuously (E5 F4).
         return Err(ReserveAttestError::AttestationMissing);
     }
     if caller.len() > MAX_RESERVE_SET_ENTRIES || caller.len() > MAX_SEGMENT_RESERVATIONS {
