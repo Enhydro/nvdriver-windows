@@ -25,7 +25,7 @@
 //! - I3: `withdraw` unpublishes and clears readiness in one locked step, so
 //!   a failed rebind is fail-closed (unbound), never stale-bound.
 //! - I4: the sampler never reads a staged, withdrawn, or released VA.
-//! - I5: the chain epoch and the readiness mirror are equal whenever bound.
+//! - I5: the chain generation and the readiness mirror are equal whenever bound.
 //!
 //! Evidence: `[A]` ordering derived from the existing kernel seats and the
 //! OQ-W1 pin; `[V]` host tests only. No `[VM]` or `[H]` claim.
@@ -73,6 +73,9 @@ pub enum BindError {
     UnmapPending,
     /// Release requested with nothing pending.
     NothingPending,
+    /// The chain's u64 binding generation is exhausted (`u64::MAX`
+    /// issued); publish refused fail-closed, executor stays staged.
+    GenerationExhausted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,8 +179,10 @@ impl NotifierBinder {
     }
 
     /// `state_lock` held (DISPATCH). Publishes the staged PA and VA together:
-    /// the chain bumps its binding epoch, readiness binds that epoch and
-    /// clears the sampled record, then the VA becomes visible to the sampler.
+    /// the chain issues its next u64 binding generation, readiness binds
+    /// that generation and clears the sampled record, then the VA becomes
+    /// visible to the sampler. Generation exhaustion (`u64::MAX`) refuses
+    /// fail-closed: readiness is cleared and the executor stays staged.
     pub fn publish(
         &mut self,
         chain: &mut VblankNotifyChain,
@@ -186,14 +191,19 @@ impl NotifierBinder {
         let Phase::Staged { pa, va } = self.phase else {
             return Err(BindError::NotStaged);
         };
-        let epoch = chain.note_notifier_bound();
-        let _ = readiness.note_bound(NotifierClass::C67dCore, epoch);
+        let generation = chain.note_notifier_bound();
+        if generation == 0 {
+            readiness.clear(ClearReason::Unbind);
+            return Err(BindError::GenerationExhausted);
+        }
+        let _ = readiness.note_bound(NotifierClass::C67dCore, generation);
         self.phase = Phase::Bound { pa, va };
         Ok(())
     }
 
     /// `state_lock` held. Unpublishes whatever is staged or bound, unbinds
-    /// the chain (epoch 0), and clears readiness in full. The VA moves to
+    /// the chain (current generation 0; counter retained), and clears
+    /// readiness in full. The VA moves to
     /// `pending_unmap` for a PASSIVE release after the lock is dropped.
     /// Safe from every phase, including after a failed rebind (I3).
     pub fn withdraw(
@@ -224,9 +234,10 @@ impl NotifierBinder {
     }
 
     /// `state_lock` held (DPC). Refreshes the sampled record for one tick.
-    /// Reads happen only for a published binding whose epoch matches the
-    /// readiness mirror (I4, I5) — the epoch check runs BEFORE any record
-    /// read, so a mismatched epoch never touches the record at all. Any
+    /// Reads happen only for a published binding whose generation matches
+    /// the readiness mirror (I4, I5) — the generation check runs BEFORE
+    /// any record read, so a mismatched generation never touches the
+    /// record at all. Any
     /// other state publishes an invalid (zeroed) sample; a non-hardware
     /// source is refused before any read.
     pub fn refresh_on_tick(
@@ -241,11 +252,12 @@ impl NotifierBinder {
         }
         let sample = match self.phase {
             Phase::Bound { va, .. } => {
-                // Epoch currency BEFORE any record read (review fix):
+                // Generation currency BEFORE any record read (review fix):
                 // a stale/mismatched binding is refused with zero reads
                 // and a zeroed invalid sample, never a read-then-discard.
-                let epoch = chain.notifier_binding_epoch();
-                let current = epoch != 0 && readiness.binding_epoch() == epoch;
+                let generation = chain.current_binding_generation();
+                let current =
+                    generation != 0 && readiness.binding_generation() == generation;
                 if !current {
                     TickSample {
                         words: [0; NOTIFIER_DWORDS],
@@ -269,16 +281,16 @@ impl NotifierBinder {
     }
 
     /// Gate for raising `program_flip_ready`: only a published binding whose
-    /// epoch is mirrored in readiness. A staged VA never opens the gate.
+    /// generation is mirrored in readiness. A staged VA never opens the gate.
     pub fn may_set_program_ready(
         &self,
         chain: &VblankNotifyChain,
         readiness: &ProofReadiness,
     ) -> bool {
-        let epoch = chain.notifier_binding_epoch();
+        let generation = chain.current_binding_generation();
         matches!(self.phase, Phase::Bound { .. })
-            && epoch != 0
-            && readiness.binding_epoch() == epoch
+            && generation != 0
+            && readiness.binding_generation() == generation
     }
 }
 

@@ -24,7 +24,7 @@ fn ok_snap() -> ProofSnapshot {
         notifier_finished: true,
         notifier_count_fresh: true,
         flip_retire_pending: false,
-        notifier_binding_epoch: 1,
+        binding_generation: 1,
     }
 }
 
@@ -94,7 +94,7 @@ fn admission_requires_armed_running_finished_address_and_monotonic_ts() {
         IsrVerdict::Shed(IsrShed::HeadNotRunning)
     );
     let unbound = ProofSnapshot {
-        notifier_binding_epoch: 0,
+        binding_generation: 0,
         ..s
     };
     assert_eq!(
@@ -191,7 +191,7 @@ fn seqlock_publishes_the_last_snapshot_and_unarmed_state_sheds() {
             notifier_finished: head != 2,
             notifier_count_fresh: head % 2 == 1,
             flip_retire_pending: head % 3 == 1,
-            notifier_binding_epoch: u32::from(head) + 1,
+            binding_generation: u64::from(head) + 1,
         };
         lock.publish(&s);
         assert_eq!(lock.read(), Some(s));
@@ -204,7 +204,7 @@ fn seqlock_publishes_the_last_snapshot_and_unarmed_state_sheds() {
         notifier_finished: false,
         notifier_count_fresh: false,
         flip_retire_pending: false,
-        notifier_binding_epoch: 0,
+        binding_generation: 0,
     };
     lock.publish(&none);
     assert_eq!(lock.read(), Some(none));
@@ -299,8 +299,8 @@ fn binding_epoch_invalidates_in_flight_entries() {
         address: 0x6000,
     };
     let s = ok_snap();
-    assert_eq!(s.notifier_binding_epoch, 1);
-    ring.try_push_with_binding(entry, s.notifier_binding_epoch)
+    assert_eq!(s.binding_generation, 1);
+    ring.try_push_with_binding(entry, s.binding_generation)
         .unwrap();
     let (popped, captured) = ring.pop_with_binding().expect("entry");
     assert_eq!(popped, entry);
@@ -315,4 +315,159 @@ fn binding_epoch_invalidates_in_flight_entries() {
     // unchanged until it adopts the with-binding pair).
     ring.try_push(entry).unwrap();
     assert_eq!(ring.pop(), Some(entry));
+}
+
+// --- G5-7 Ruling 4: u64 binding generation through ring/seqlock/admit ---
+
+#[test]
+fn same_pa_withdraw_rebind_stale_ring_entry_shed_by_generation() {
+    // The Ruling-4 hole: epoch 1 entry, unbind (old epoch -> 0), same-PA
+    // rebind (old epoch -> 1 again). Generation must shed the stale entry.
+    let ring = HandoffRing::new();
+    let mut c = VblankNotifyChain::new(TARGET, 2200, 1125, 1080);
+    let g1 = c.note_notifier_bound();
+    let entry = HandoffEntry {
+        head: 0,
+        kind: HandoffKind::NotifiedInIsr,
+        ts_ns: 100,
+        address: 0x6000,
+    };
+    ring.try_push_with_binding(entry, g1).unwrap();
+    c.note_notifier_unbound();
+    let g2 = c.note_notifier_bound();
+    assert!(g2 > g1, "same-PA rebind issues a new generation");
+    let (popped, captured) = ring.pop_with_binding().expect("entry");
+    assert_eq!(popped, entry);
+    assert_eq!(captured, g1);
+    assert!(
+        !binding_is_current(captured, c.current_binding_generation()),
+        "stale same-PA ring entry sheds by generation"
+    );
+    // A fresh entry under the new generation is current.
+    ring.try_push_with_binding(entry, g2).unwrap();
+    let (_, fresh) = ring.pop_with_binding().expect("entry");
+    assert!(binding_is_current(fresh, c.current_binding_generation()));
+}
+
+#[test]
+fn isr_admit_old_generation_shed() {
+    // After unbind the published snapshot carries generation 0 and the
+    // ISR sheds StaleBinding; a snapshot captured under the prior
+    // generation is not current against the rebind generation.
+    let mut c = VblankNotifyChain::new(TARGET, 2200, 1125, 1080);
+    c.arm_head(0).unwrap();
+    c.set_head_running(0, true).unwrap();
+    c.control_interrupt(super::super::present_model::InterruptKind::CrtcVsync, true);
+    c.latch_address(1, 0x6000).unwrap();
+    let g1 = c.note_notifier_bound();
+    let record = [0x8000_0000u32, 0, 9, 2];
+    let live = c.proof_snapshot(super::super::evo_notifier::NotifierClass::C67eWindow, &record);
+    assert_eq!(live.binding_generation, g1);
+    assert!(matches!(
+        isr_admit(&live, 0, 100, None, 0),
+        IsrVerdict::Admit { .. }
+    ));
+    c.note_notifier_unbound();
+    let unbound =
+        c.proof_snapshot(super::super::evo_notifier::NotifierClass::C67eWindow, &record);
+    assert_eq!(unbound.binding_generation, 0);
+    assert_eq!(
+        isr_admit(&unbound, 0, 101, None, 0),
+        IsrVerdict::Shed(IsrShed::StaleBinding),
+        "old-generation/unbound snapshot sheds at ISR admit"
+    );
+    let g2 = c.note_notifier_bound();
+    assert!(
+        !binding_is_current(g1, g2),
+        "the pre-unbind generation is not current after rebind"
+    );
+}
+
+#[test]
+fn dpc_replay_old_generation_is_counted_shed() {
+    // DPC drain shape (kernel `drain_to_notify` counts `out.shed`):
+    // a stale-generation entry is counted and never replayed.
+    let ring = HandoffRing::new();
+    let mut c = VblankNotifyChain::new(TARGET, 2200, 1125, 1080);
+    let g1 = c.note_notifier_bound();
+    let entry = HandoffEntry {
+        head: 0,
+        kind: HandoffKind::NotifiedInIsr,
+        ts_ns: 100,
+        address: 0x6000,
+    };
+    ring.try_push_with_binding(entry, g1).unwrap();
+    c.note_notifier_unbound();
+    let _g2 = c.note_notifier_bound();
+    let vblank_before = c.vblank();
+    let (mut shed, mut replayed) = (0u32, 0u32);
+    while let Some((_, captured)) = ring.pop_with_binding() {
+        if binding_is_current(captured, c.current_binding_generation()) {
+            replayed += 1;
+        } else {
+            shed += 1;
+        }
+    }
+    assert_eq!(shed, 1, "stale entry counted as shed");
+    assert_eq!(replayed, 0, "stale entry never replayed");
+    assert_eq!(c.vblank(), vblank_before, "shed moved no chain state");
+}
+
+#[test]
+fn two_buffer_address_alias_with_stale_finished_sheds() {
+    // Two-buffer ping-pong returns to the same PA: the stale Finished
+    // entry's address matches the new binding's expected address, so
+    // only the generation separates them.
+    let ring = HandoffRing::new();
+    let mut c = VblankNotifyChain::new(TARGET, 2200, 1125, 1080);
+    c.latch_address(1, 0x6000).unwrap();
+    let g1 = c.note_notifier_bound();
+    let stale = HandoffEntry {
+        head: 0,
+        kind: HandoffKind::NotifiedInIsr,
+        ts_ns: 100,
+        address: 0x6000,
+    };
+    ring.try_push_with_binding(stale, g1).unwrap();
+    // Withdraw + same-PA rebind; the other buffer was programmed in
+    // between and the alias returns the expected address to 0x6000.
+    c.note_notifier_unbound();
+    let _g2 = c.note_notifier_bound();
+    c.latch_address(1, 0x6000).unwrap();
+    assert_eq!(
+        c.expected_address(),
+        stale.address,
+        "address alias: stale entry matches the new expected address"
+    );
+    let (popped, captured) = ring.pop_with_binding().expect("entry");
+    assert_eq!(popped.address, c.expected_address());
+    assert!(
+        !binding_is_current(captured, c.current_binding_generation()),
+        "stale Finished sheds by generation despite the address alias"
+    );
+}
+
+#[test]
+fn ring_push_pop_binding_generation_full_width() {
+    let ring = HandoffRing::new();
+    let entry = HandoffEntry {
+        head: 0,
+        kind: HandoffKind::NotifiedInIsr,
+        ts_ns: 100,
+        address: 0x6000,
+    };
+    let big: u64 = 0x0000_0001_0000_0001;
+    ring.try_push_with_binding(entry, big).unwrap();
+    let (_, captured) = ring.pop_with_binding().expect("entry");
+    assert_eq!(captured, big, "ring carries the full u64 generation");
+    assert!(
+        !binding_is_current(captured, 1),
+        "u32-truncated generations would falsely match here"
+    );
+    assert!(binding_is_current(captured, big));
+    let near_max = u64::MAX - 1;
+    ring.try_push_with_binding(entry, near_max).unwrap();
+    let (_, captured) = ring.pop_with_binding().expect("entry");
+    assert_eq!(captured, near_max);
+    assert!(!binding_is_current(captured, 0xFFFF_FFFF));
 }

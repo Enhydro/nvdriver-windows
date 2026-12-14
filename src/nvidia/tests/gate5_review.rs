@@ -1370,6 +1370,34 @@ fn stageb_pik2_feed_pinned() {
     );
 }
 
+/// G5-7 Ruling 4 kernel pin: the kernel seats must carry the full u64
+/// binding generation (never-reset counter + current-generation view),
+/// not the legacy u32 epoch alias. Disabled until the kernel lane lands
+/// the `vblank_chain.rs` switch (E1 follow-up; core generation is live).
+#[test]
+#[ignore = "E1 kernel follow-up: vblank_chain still uses the u32 epoch alias; switch ISR push / DPC pop / sampler gate to current_binding_generation"]
+fn vblank_chain_binding_generation_needles() {
+    assert!(
+        VBLANK_RS.contains("try_push_with_binding(entry, state.chain.current_binding_generation())"),
+        "ISR push must carry the full u64 binding generation"
+    );
+    assert!(
+        VBLANK_RS.contains("binding_is_current(epoch, state.chain.current_binding_generation())")
+            || VBLANK_RS
+                .contains("binding_is_current(generation, state.chain.current_binding_generation())"),
+        "DPC pop must check the full u64 generation"
+    );
+    assert!(
+        VBLANK_RS
+            .contains("state.readiness.binding_generation() == state.chain.current_binding_generation()"),
+        "sampler gate must compare full u64 generations"
+    );
+    assert!(
+        !VBLANK_RS.contains("state.chain.notifier_binding_epoch()"),
+        "no legacy u32 epoch alias remains in the kernel seats"
+    );
+}
+
 /// Gate-9 allowlist needle (Hardening minor, S2/C4 source-pin style):
 /// `ampere_evo_gates` must fail closed on the action domain BEFORE
 /// any work — the allowlist `matches!` sits before the first

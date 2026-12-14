@@ -174,8 +174,8 @@ fn run_seed(seed: u64, ops: usize) -> Vec<String> {
                 // Program-ready probe: must agree with bound+epoch state.
                 let gate = b.may_set_program_ready(&c, &r);
                 let expect = b.published_va().is_some()
-                    && c.notifier_binding_epoch() != 0
-                    && r.binding_epoch() == c.notifier_binding_epoch();
+                    && c.current_binding_generation() != 0
+                    && r.binding_generation() == c.current_binding_generation();
                 assert_eq!(gate, expect);
                 log.push(format!("gate={gate}"));
             }
@@ -185,11 +185,11 @@ fn run_seed(seed: u64, ops: usize) -> Vec<String> {
         let published = b.published_va();
         if let Some(va) = published {
             assert!(b.published_pa().is_some());
-            assert!(c.notifier_binding_epoch() != 0);
+            assert!(c.current_binding_generation() != 0);
             assert_eq!(
-                r.binding_epoch(),
-                c.notifier_binding_epoch(),
-                "I5: epochs agree whenever bound"
+                r.binding_generation(),
+                c.current_binding_generation(),
+                "I5: generations agree whenever bound"
             );
             assert!(
                 !m.unmapped.contains(&va),
@@ -227,6 +227,99 @@ fn run_seed(seed: u64, ops: usize) -> Vec<String> {
         let _ = NotifierClass::C67dCore;
     }
     log
+}
+
+/// G5-7 Ruling 4 seeded fuzz: the u64 binding generation is monotonic
+/// (never resets, +1 per bind, 0 only before the first bind), and a ring
+/// entry captured under a prior generation sheds at replay while an
+/// entry under the current generation passes.
+#[test]
+fn fuzz_binding_generation_monotonicity_and_shed() {
+    use nv_win_core::gpu::display::isr_handoff_model::{
+        binding_is_current, HandoffEntry, HandoffKind, HandoffRing,
+    };
+    for seed in [1u64, 7, 42, 1337, 0xB1D2_0001, 0xDEAD_BEEF] {
+        let mut rng = Lcg(seed | 1);
+        let mut c = VblankNotifyChain::new(0x100, 2200, 1125, 1080);
+        let ring = HandoffRing::new();
+        let mut last_counter: u64 = 0;
+        let mut binds: u64 = 0;
+        let mut sheds: u64 = 0;
+        let mut passes: u64 = 0;
+        let entry = HandoffEntry {
+            head: 0,
+            kind: HandoffKind::NotifiedInIsr,
+            ts_ns: 100,
+            address: 0x6000,
+        };
+        for _ in 0..600 {
+            match rng.below(5) {
+                0 => {
+                    let g = c.note_notifier_bound();
+                    binds += 1;
+                    assert_eq!(g, last_counter + 1, "bind issues counter+1");
+                    assert_eq!(c.binding_generation(), g);
+                    assert_eq!(c.current_binding_generation(), g);
+                }
+                1 => {
+                    c.note_notifier_unbound();
+                    assert_eq!(c.binding_generation(), last_counter);
+                    assert_eq!(c.current_binding_generation(), 0);
+                }
+                2 => {
+                    let cur = c.current_binding_generation();
+                    if cur != 0 {
+                        let _ = ring.try_push_with_binding(entry, cur);
+                    }
+                }
+                3 => {
+                    if let Some((_, captured)) = ring.pop_with_binding() {
+                        if binding_is_current(captured, c.current_binding_generation()) {
+                            passes += 1;
+                            assert_eq!(captured, c.current_binding_generation());
+                        } else {
+                            sheds += 1;
+                            assert_ne!(captured, c.current_binding_generation());
+                        }
+                    }
+                }
+                _ => {
+                    c.note_notifier_rearmed();
+                    assert_eq!(
+                        c.binding_generation(),
+                        last_counter,
+                        "rearm never resets the generation"
+                    );
+                }
+            }
+            let counter = c.binding_generation();
+            assert!(counter >= last_counter, "generation never decreases");
+            if binds == 0 {
+                assert_eq!(counter, 0, "zero only before the first bind");
+            } else {
+                assert_ne!(counter, 0);
+            }
+            last_counter = counter;
+        }
+        // Deterministic stale-entry scenario per seed: bind, push, cycle
+        // the binding, then the queued entry must shed by generation.
+        let g_old = c.note_notifier_bound();
+        let _ = ring.try_push_with_binding(entry, g_old);
+        c.note_notifier_unbound();
+        let g_new = c.note_notifier_bound();
+        assert!(g_new > g_old);
+        let mut saw_shed = false;
+        while let Some((_, captured)) = ring.pop_with_binding() {
+            if binding_is_current(captured, c.current_binding_generation()) {
+                passes += 1;
+            } else {
+                sheds += 1;
+                saw_shed = true;
+            }
+        }
+        assert!(saw_shed, "seed {seed}: stale generation entry shed");
+        assert!(sheds > 0 && (passes > 0 || binds > 0));
+    }
 }
 
 #[test]

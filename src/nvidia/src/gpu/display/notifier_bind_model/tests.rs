@@ -107,8 +107,8 @@ fn publish_exposes_exactly_the_mapped_va_and_binds_both_epochs() {
     b.publish(&mut c, &mut r).unwrap();
     assert_eq!(b.published_va(), Some(va));
     assert_eq!(b.published_pa(), Some(PA_A));
-    assert_eq!(c.notifier_binding_epoch(), 1);
-    assert_eq!(r.binding_epoch(), 1, "readiness mirrors the chain epoch");
+    assert_eq!(c.current_binding_generation(), 1);
+    assert_eq!(r.binding_generation(), 1, "readiness mirrors the chain epoch");
 }
 
 #[test]
@@ -116,8 +116,8 @@ fn publish_refuses_without_a_completed_stage_and_changes_no_epoch() {
     let (mut c, mut r) = (chain(), ProofReadiness::new());
     let mut b = NotifierBinder::new();
     assert_eq!(b.publish(&mut c, &mut r), Err(BindError::NotStaged));
-    assert_eq!(c.notifier_binding_epoch(), 0);
-    assert_eq!(r.binding_epoch(), 0);
+    assert_eq!(c.current_binding_generation(), 0);
+    assert_eq!(r.binding_generation(), 0);
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn a_second_publish_without_a_new_stage_is_refused() {
     let before = b;
     assert_eq!(b.publish(&mut c, &mut r), Err(BindError::NotStaged));
     assert_eq!(b, before);
-    assert_eq!(c.notifier_binding_epoch(), 1);
+    assert_eq!(c.current_binding_generation(), 1);
 }
 
 #[test]
@@ -196,12 +196,12 @@ fn release_before_any_withdraw_is_nothing_pending() {
 }
 
 #[test]
-fn same_pa_rebind_after_withdraw_restarts_at_epoch_one_with_cleared_snapshot() {
-    // Landed chain semantics (`vblank_notify_model`): unbind zeroes
-    // the epoch, the next bind restarts at 1. Generation safety does
-    // NOT come from monotonic epochs across a withdraw; it comes
-    // from `withdraw` clearing the sampled record in the same locked
-    // step, so no pre-withdraw snapshot can alias the new binding.
+fn same_pa_rebind_after_withdraw_issues_a_new_generation_with_cleared_snapshot() {
+    // G5-7 Ruling 4 chain semantics (`vblank_notify_model`): unbind
+    // retains the monotonic u64 counter (current generation 0 while
+    // unbound), and the next bind issues generation 2 — never 1
+    // again. Withdraw also clears the sampled record in the same
+    // locked step, so no pre-withdraw snapshot alias survives.
     let (mut m, mut c, mut r) = (FakeMapper::default(), chain(), ProofReadiness::new());
     let mut b = bound(PA_A, &mut m, &mut c, &mut r);
     let reader = FakeReader::with(FINISHED);
@@ -209,8 +209,9 @@ fn same_pa_rebind_after_withdraw_restarts_at_epoch_one_with_cleared_snapshot() {
         .unwrap();
     assert!(r.notifier_valid());
     b.withdraw(&mut c, &mut r, ClearReason::Unbind);
-    assert_eq!(c.notifier_binding_epoch(), 0);
-    assert_eq!(r.binding_epoch(), 0);
+    assert_eq!(c.current_binding_generation(), 0);
+    assert_eq!(c.binding_generation(), 1, "counter retained, never reset");
+    assert_eq!(r.binding_generation(), 0);
     assert!(
         !r.notifier_valid(),
         "pre-withdraw snapshot cannot alias the next binding"
@@ -220,11 +221,11 @@ fn same_pa_rebind_after_withdraw_restarts_at_epoch_one_with_cleared_snapshot() {
     b.stage(PA_A, &mut m).unwrap();
     b.publish(&mut c, &mut r).unwrap();
     assert_eq!(
-        r.binding_epoch(),
-        1,
-        "epoch restarts at 1 after unbind zeroed it"
+        r.binding_generation(),
+        2,
+        "same-PA rebind issues generation 2, never 1 again"
     );
-    assert_eq!(r.binding_epoch(), c.notifier_binding_epoch());
+    assert_eq!(r.binding_generation(), c.current_binding_generation());
     assert!(!r.notifier_valid(), "no sample yet under the new binding");
 }
 
@@ -245,8 +246,8 @@ fn a_failed_first_map_leaves_the_executor_unbound() {
     assert_eq!(b.published_va(), None);
     assert_eq!(b.staged_va(), None);
     assert_eq!(b.publish(&mut c, &mut r), Err(BindError::NotStaged));
-    assert_eq!(c.notifier_binding_epoch(), 0);
-    assert_eq!(r.binding_epoch(), 0);
+    assert_eq!(c.current_binding_generation(), 0);
+    assert_eq!(r.binding_generation(), 0);
 }
 
 #[test]
@@ -262,8 +263,8 @@ fn a_failed_rebind_map_is_fail_closed_because_the_old_binding_was_withdrawn() {
         None,
         "no stale binding survives a failed rebind"
     );
-    assert_eq!(c.notifier_binding_epoch(), 0);
-    assert_eq!(r.binding_epoch(), 0);
+    assert_eq!(c.current_binding_generation(), 0);
+    assert_eq!(r.binding_generation(), 0);
 }
 
 // --- withdraw (stop / TDR / unbind) clears publication and readiness at once ---
@@ -280,8 +281,8 @@ fn withdraw_unpublishes_and_fully_clears_readiness_in_one_step() {
     b.withdraw(&mut c, &mut r, ClearReason::Stop);
     assert_eq!(b.published_va(), None);
     assert_eq!(b.pending_unmap(), Some(va));
-    assert_eq!(c.notifier_binding_epoch(), 0);
-    assert_eq!(r.binding_epoch(), 0);
+    assert_eq!(c.current_binding_generation(), 0);
+    assert_eq!(r.binding_generation(), 0);
     assert!(!r.program_flip_ready() && !r.registration_ready());
     assert!(!r.notifier_valid());
     assert_eq!(r.notifier_words(), [0; NOTIFIER_DWORDS]);
@@ -293,7 +294,7 @@ fn withdraw_from_unbound_is_a_harmless_full_clear() {
     let mut b = NotifierBinder::new();
     b.withdraw(&mut c, &mut r, ClearReason::TdrReset);
     assert_eq!(b, NotifierBinder::new());
-    assert_eq!(c.notifier_binding_epoch(), 0);
+    assert_eq!(c.current_binding_generation(), 0);
 }
 
 // --- program gate: closed until a bound publish ---

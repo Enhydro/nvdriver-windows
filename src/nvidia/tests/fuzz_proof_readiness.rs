@@ -68,8 +68,8 @@ fn proof_readiness_random_sequences_hold_invariants() {
                 0 => r.note_program_flip_ready(rng.below(2) == 1),
                 1 => r.note_registration_ready(rng.below(2) == 1),
                 2 | 3 => {
-                    let epoch = rng.below(6) as u32; // includes 0 = unbind
-                    r.note_bound(class(&mut rng), epoch);
+                    let generation = rng.below(6); // includes 0 = unbind
+                    r.note_bound(class(&mut rng), generation);
                 }
                 4 | 5 => {
                     let words = [
@@ -85,7 +85,7 @@ fn proof_readiness_random_sequences_hold_invariants() {
                     // A same-PA rebind: the class is unchanged, the
                     // epoch must still bump via the chain.
                     let c = r.notifier_class();
-                    let e = r.binding_epoch().wrapping_add(1).max(1);
+                    let e = r.binding_generation().wrapping_add(1).max(1);
                     r.note_bound(c, e);
                 }
                 _ => {
@@ -94,7 +94,7 @@ fn proof_readiness_random_sequences_hold_invariants() {
                     let _ = (
                         r.program_flip_ready(),
                         r.registration_ready(),
-                        r.binding_epoch(),
+                        r.binding_generation(),
                         r.notifier_valid(),
                         r.notifier_words(),
                         r.notifier_class(),
@@ -107,20 +107,20 @@ fn proof_readiness_random_sequences_hold_invariants() {
             // Invariants.
             if r.ready_to_program() {
                 assert!(r.program_flip_ready() && r.registration_ready());
-                assert_ne!(r.binding_epoch(), 0);
+                assert_ne!(r.binding_generation(), 0);
             }
             if r.proof_ready() {
-                assert_ne!(r.binding_epoch(), 0);
+                assert_ne!(r.binding_generation(), 0);
                 assert!(r.notifier_valid());
             }
-            if r.binding_epoch() == 0 {
+            if r.binding_generation() == 0 {
                 assert!(!r.notifier_valid());
                 assert_eq!(r.notifier_words(), [0; 4]);
                 assert!(!r.ready_to_program());
                 assert!(!r.proof_ready());
             }
             if r.notifier_valid() {
-                assert_ne!(r.binding_epoch(), 0);
+                assert_ne!(r.binding_generation(), 0);
             }
             // A sampled record is never present without validity.
             if !r.notifier_valid() {
@@ -143,14 +143,14 @@ fn proof_readiness_clear_is_total_for_every_reason() {
             let mut r = ProofReadiness::new();
             r.note_program_flip_ready(true);
             r.note_registration_ready(true);
-            let e = 1 + (rng.below(5) as u32);
+            let e = 1 + rng.below(5);
             assert!(r.note_bound(class(&mut rng), e));
             let words = [rng.next_u64() as u32, 0, 1, 2];
             assert!(r.note_snapshot(r.notifier_class(), words, true));
             r.clear(reason);
             assert!(!r.program_flip_ready());
             assert!(!r.registration_ready());
-            assert_eq!(r.binding_epoch(), 0);
+            assert_eq!(r.binding_generation(), 0);
             assert!(!r.notifier_valid());
             assert_eq!(r.notifier_words(), [0; 4]);
             assert!(!r.ready_to_program());

@@ -24,7 +24,7 @@
 //!
 //! Admission reproduces the chain's gate ordering exactly
 //! (`check_head`, notifier `Finished`, flip-scoped freshness (OQ-W1),
-//! address, monotonic timestamp, storm) plus the binding-epoch check
+//! address, monotonic timestamp, storm) plus the binding-generation check
 //! (0/unbound sheds; in-flight entries are re-checked at replay with
 //! [`binding_is_current`]); the
 //! equivalence property is fuzzed against the live chain in
@@ -57,7 +57,7 @@ pub enum IsrShed {
     HeadNotRunning,
     /// EVO completion notifier does not decode `Finished`.
     NotifierIncomplete,
-    /// No notifier binding epoch is published (0 = unbound) or the
+    /// No notifier binding generation is published (0 = unbound) or the
     /// admission's binding was invalidated: fail closed.
     StaleBinding,
     /// A queued flip would retire on this retrace, but the `Finished`
@@ -107,11 +107,12 @@ pub fn isr_admit(
     if !snap.head_running {
         return IsrVerdict::Shed(IsrShed::HeadNotRunning);
     }
-    // C4 in-flight invalidation: a snapshot with no binding epoch
-    // (0 = unbound) is not provable. The DPC replay additionally
-    // rejects entries whose captured epoch no longer matches
+    // C4 in-flight invalidation: a snapshot with no binding
+    // generation (0 = unbound) is not provable. The DPC replay
+    // additionally rejects entries whose captured generation no
+    // longer matches
     // (`binding_is_current`).
-    if snap.notifier_binding_epoch == 0 {
+    if snap.binding_generation == 0 {
         return IsrVerdict::Shed(IsrShed::StaleBinding);
     }
     if !snap.notifier_finished {
@@ -143,15 +144,17 @@ pub fn isr_admit(
     }
 }
 
-/// Whether an ISR-captured binding epoch still matches the current
-/// chain epoch. The DPC replay must shed (counted, no flip feed) when
-/// this is false: the notifier binding changed (bind, same-PA rebind,
-/// or unbind) between the DIRQL admit and the replay. 0 (unbound) is
-/// never current.
+/// Whether an ISR-captured binding generation still matches the
+/// current chain generation (full `u64`, G5-7 Ruling 4). The DPC
+/// replay must shed (counted, no flip feed) when this is false: the
+/// notifier binding changed (bind, same-PA rebind, or unbind)
+/// between the DIRQL admit and the replay. Generations are monotonic
+/// and never reused, so a stale same-PA entry can never match a
+/// rebind. 0 (unbound) is never current.
 ///
 /// IRQL: any (pure).
-pub const fn binding_is_current(entry_epoch: u32, current_epoch: u32) -> bool {
-    entry_epoch != 0 && entry_epoch == current_epoch
+pub const fn binding_is_current(entry_generation: u64, current_generation: u64) -> bool {
+    entry_generation != 0 && entry_generation == current_generation
 }
 
 /// Seqlock-published copy of [`ProofSnapshot`] (single writer under the
@@ -170,7 +173,7 @@ pub struct ProofSeqlock {
     notifier: AtomicBool,
     notifier_fresh: AtomicBool,
     flip_pending: AtomicBool,
-    binding_epoch: AtomicU32,
+    binding_generation: AtomicU64,
 }
 
 impl ProofSeqlock {
@@ -187,7 +190,7 @@ impl ProofSeqlock {
             notifier: AtomicBool::new(false),
             notifier_fresh: AtomicBool::new(false),
             flip_pending: AtomicBool::new(false),
-            binding_epoch: AtomicU32::new(0),
+            binding_generation: AtomicU64::new(0),
         }
     }
 
@@ -212,8 +215,8 @@ impl ProofSeqlock {
             .store(snap.notifier_count_fresh, Ordering::Relaxed);
         self.flip_pending
             .store(snap.flip_retire_pending, Ordering::Relaxed);
-        self.binding_epoch
-            .store(snap.notifier_binding_epoch, Ordering::Relaxed);
+        self.binding_generation
+            .store(snap.binding_generation, Ordering::Relaxed);
         self.seq.store(s0.wrapping_add(2), Ordering::Release);
     }
 
@@ -233,7 +236,7 @@ impl ProofSeqlock {
                 let notifier = self.notifier.load(Ordering::Relaxed);
                 let notifier_fresh = self.notifier_fresh.load(Ordering::Relaxed);
                 let flip_pending = self.flip_pending.load(Ordering::Relaxed);
-                let binding_epoch = self.binding_epoch.load(Ordering::Relaxed);
+                let binding_generation = self.binding_generation.load(Ordering::Relaxed);
                 fence(Ordering::Acquire);
                 if self.seq.load(Ordering::Relaxed) == s1 {
                     let armed_head = if armed == 0 {
@@ -249,7 +252,7 @@ impl ProofSeqlock {
                         notifier_finished: notifier,
                         notifier_count_fresh: notifier_fresh,
                         flip_retire_pending: flip_pending,
-                        notifier_binding_epoch: binding_epoch,
+                        binding_generation,
                     });
                 }
             }
@@ -317,7 +320,7 @@ struct Slot {
     kind: AtomicU32,
     ts_ns: AtomicU64,
     address: AtomicU64,
-    binding_epoch: AtomicU32,
+    binding_generation: AtomicU64,
 }
 
 /// SPSC handoff ring with the storm counter and the ISR timestamp clamp.
@@ -343,7 +346,7 @@ impl HandoffRing {
                 kind: AtomicU32::new(0),
                 ts_ns: AtomicU64::new(0),
                 address: AtomicU64::new(0),
-                binding_epoch: AtomicU32::new(0),
+                binding_generation: AtomicU64::new(0),
             }),
             produced: AtomicU64::new(0),
             consumed: AtomicU64::new(0),
@@ -401,7 +404,7 @@ impl HandoffRing {
 
     /// Enqueue from the ISR. `Err(entry)` when full (counted in `dropped`).
     /// Notify-bearing entries increment the storm counter. The legacy
-    /// form carries epoch 0 (no binding check); the C4 seat uses
+    /// form carries generation 0 (no binding check); the C4 seat uses
     /// [`Self::try_push_with_binding`].
     ///
     /// IRQL: DIRQL (ISR, sole producer).
@@ -409,16 +412,17 @@ impl HandoffRing {
         self.try_push_with_binding(entry, 0)
     }
 
-    /// Enqueue an admitted retrace with the notifier-binding epoch the
-    /// ISR captured. The DPC pairs this with
-    /// [`Self::pop_with_binding`] and [`binding_is_current`]; an entry
-    /// captured under an older epoch is shed (in-flight invalidation).
+    /// Enqueue an admitted retrace with the notifier-binding
+    /// generation the ISR captured (full `u64`). The DPC pairs this
+    /// with [`Self::pop_with_binding`] and [`binding_is_current`]; an
+    /// entry captured under an older generation is shed (in-flight
+    /// invalidation, G5-7 Ruling 4).
     ///
     /// IRQL: DIRQL (ISR, sole producer).
     pub fn try_push_with_binding(
         &self,
         entry: HandoffEntry,
-        binding_epoch: u32,
+        binding_generation: u64,
     ) -> Result<(), HandoffEntry> {
         if !self.has_space() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -431,7 +435,8 @@ impl HandoffRing {
             slot.kind.store(entry.kind.code(), Ordering::Relaxed);
             slot.ts_ns.store(entry.ts_ns, Ordering::Relaxed);
             slot.address.store(entry.address, Ordering::Relaxed);
-            slot.binding_epoch.store(binding_epoch, Ordering::Relaxed);
+            slot.binding_generation
+                .store(binding_generation, Ordering::Relaxed);
         } else {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return Err(entry);
@@ -451,12 +456,12 @@ impl HandoffRing {
         self.pop_with_binding().map(|(entry, _)| entry)
     }
 
-    /// Dequeue with the notifier-binding epoch the ISR captured for
-    /// this entry. The DPC must reject it when
+    /// Dequeue with the notifier-binding generation the ISR captured
+    /// for this entry (full `u64`). The DPC must reject it when
     /// [`binding_is_current`] is false (C4 in-flight invalidation).
     ///
     /// IRQL: DISPATCH_LEVEL under the state lock (consumer).
-    pub fn pop_with_binding(&self) -> Option<(HandoffEntry, u32)> {
+    pub fn pop_with_binding(&self) -> Option<(HandoffEntry, u64)> {
         let p = self.produced.load(Ordering::Acquire);
         let c = self.consumed.load(Ordering::Relaxed);
         if c == p {
@@ -468,7 +473,7 @@ impl HandoffRing {
         let kind = HandoffKind::from_code(slot.kind.load(Ordering::Relaxed))?;
         let ts_ns = slot.ts_ns.load(Ordering::Relaxed);
         let address = slot.address.load(Ordering::Relaxed);
-        let binding_epoch = slot.binding_epoch.load(Ordering::Relaxed);
+        let binding_generation = slot.binding_generation.load(Ordering::Relaxed);
         self.consumed.store(c.wrapping_add(1), Ordering::Release);
         if kind.notifies() {
             // Single decrementer (the DPC pop), and the only concurrent
@@ -485,7 +490,7 @@ impl HandoffRing {
                 ts_ns,
                 address,
             },
-            binding_epoch,
+            binding_generation,
         ))
     }
 

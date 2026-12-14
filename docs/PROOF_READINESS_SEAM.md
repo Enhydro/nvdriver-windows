@@ -27,36 +27,48 @@ Two gaps remained after OQ-W1:
    which the host cannot behavior-test. A missed clear or a partial
    clear is a silent proof-path bug.
 
-## 2. Notifier binding epoch (core)
+## 2. Notifier binding generation (core, G5-7 Ruling 4)
 
-`VblankNotifyChain` owns a nonzero generation:
+`VblankNotifyChain` owns a monotonic, never-resetting `u64` binding
+generation (the legacy `u32` epoch zeroed on unbind and restarted at
+1, so a stale ring entry could match a same-PA rebind; the compat
+`u32` aliases `notifier_binding_epoch()` / `binding_epoch()` remain
+only as deprecated truncations of the current generation):
 
-- `note_notifier_bound() -> u32` — bind and **every same-PA rebind**
+- `note_notifier_bound() -> u64` — bind and **every same-PA rebind**
   (the class/PA may be identical; the record/base identity changed).
-  Bumps the epoch (wraps 0 to 1; 0 is reserved for unbound), clears
-  both OQ-W1 serial baselines via `note_notifier_rearmed()`, and keeps
-  the pending override, timestamp anchor, and completed fence.
-- `note_notifier_unbound()` — epoch 0, baselines cleared. The published
-  snapshot then fails `isr_admit` (fail-closed).
-- `notifier_binding_epoch() -> u32` — current value (0 = unbound).
+  Issues the next generation (1, 2, 3, ...; never reset, never
+  reused; at `u64::MAX` the bind is refused fail-closed with 0, no
+  wrap), clears both OQ-W1 serial baselines via
+  `note_notifier_rearmed()`, and keeps the pending override,
+  timestamp anchor, and completed fence.
+- `note_notifier_unbound()` — current generation 0 (binding inactive),
+  baselines cleared, counter retained. The published snapshot then
+  fails `isr_admit` (fail-closed).
+- `binding_generation() -> u64` — last issued generation (0 only
+  before the first bind). `current_binding_generation() -> u64` —
+  the live generation, or 0 while unbound.
 - `note_notifier_rearmed()` (per-flip R1) does **not** change the
-  epoch: the binding is unchanged, only the record was re-armed. This
-  keeps the two concepts separate: binding generation vs. per-flip
-  serial epoch.
+  generation: the binding is unchanged, only the record was re-armed.
+  This keeps the two concepts separate: binding generation vs.
+  per-flip serial epoch.
 
-`ProofSnapshot.notifier_binding_epoch` carries the value; the seqlock
-publishes/reads it. `isr_admit` sheds `IsrShed::StaleBinding` when the
-snapshot epoch is 0. For the queued entry, `HandoffRing` gained a
-parallel epoch word and additive methods:
+`ProofSnapshot.binding_generation` carries the current generation;
+the seqlock publishes/reads it. `isr_admit` sheds
+`IsrShed::StaleBinding` when the snapshot generation is 0. For the
+queued entry, `HandoffRing` gained a parallel `u64` generation word
+and additive methods:
 
-- `try_push_with_binding(entry, epoch)` / `pop_with_binding() ->
-  Option<(HandoffEntry, u32)>` (the legacy `try_push`/`pop` remain for
-  source compatibility; they carry/ignore epoch 0).
-- `binding_is_current(entry_epoch, current_epoch)` — true only when
-  both are nonzero and equal. The DPC replay must shed (counted, no
-  flip feed) when false: the binding changed between admit and replay.
-  A same-PA rebind bumps the epoch, so an in-flight entry from before
-  the rebind is rejected even though the class/PA is unchanged.
+- `try_push_with_binding(entry, generation)` /
+  `pop_with_binding() -> Option<(HandoffEntry, u64)>` (the legacy
+  `try_push`/`pop` remain for source compatibility; they
+  carry/ignore generation 0).
+- `binding_is_current(entry_generation, current_generation)` — true
+  only when both are nonzero and equal (full `u64` width). The DPC
+  replay must shed (counted, no flip feed) when false: the binding
+  changed between admit and replay. A same-PA rebind issues a fresh
+  generation, so an in-flight entry from before the rebind is
+  rejected even though the class/PA is unchanged.
 
 Adoption ordering (kernel seat): bind/rebind → `note_notifier_bound()`
 (store the returned epoch in `ProofReadiness::note_bound`) → publish →
@@ -70,16 +82,16 @@ binding-stale shed.
 
 ```text
 ProofReadiness { program_flip_ready, registration_ready,
-                 binding_epoch, notifier_valid, notifier_words,
+                 binding_generation, notifier_valid, notifier_words,
                  notifier_class }   // all fields private
 ```
 
 | Method | Semantics |
 |---|---|
-| `new()` | power-on: all false, epoch 0, record zeroed |
+| `new()` | power-on: all false, generation 0, record zeroed |
 | `note_program_flip_ready(bool)` | S3/S4 program gate bit |
 | `note_registration_ready(bool)` | S2 registration/residency bit |
-| `note_bound(class, epoch) -> bool` | records the **chain-owned** epoch; every call clears the sampled record (same-PA rebind included); epoch 0 performs a full unbind |
+| `note_bound(class, generation: u64) -> bool` | records the **chain-owned** generation; every call clears the sampled record (same-PA rebind included); generation 0 performs a full unbind |
 | `note_snapshot(class, words, valid) -> bool` | accepted only while bound and for the bound class; `valid=false` or a mismatch clears the sample |
 | `clear(reason)` | full zero for `Stop`, `TdrReset`, `Restart`, `Unbind`; never partial |
 | `ready_to_program()` | both ready bits + nonzero binding (the sampler runs after the push, so no valid record required) |
@@ -118,8 +130,11 @@ epoch/readiness inputs and the clear rules; it does not edit
   (`vblank_notify_model/tests.rs`): bind 1, same-PA rebind 2, unbind 0;
   the snapshot carries each.
 - `isr_admit` unbound snapshot → `Shed(StaleBinding)`; the
-  `binding_epoch_invalidates_in_flight_entries` ring test captures an
-  entry under epoch 1 and asserts `binding_is_current(1, 2) == false`,
+  `binding_generation_*` tests (Ruling 4 list): monotonic across
+  bind/withdraw/rebind, zero only before first bind, exhaustion
+  refusal, same-PA stale shed, full-width snapshot/ring carry; the
+  `binding_epoch_invalidates_in_flight_entries` ring test captures
+  an entry under generation 1 and asserts `binding_is_current(1, 2) == false`,
   including the legacy no-epoch round-trip.
 - `proof_readiness/tests.rs`: unbound fail-closed; both ready bits +
   binding for the push gate; same-PA rebind clears the sample; wrong

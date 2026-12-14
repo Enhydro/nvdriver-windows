@@ -234,11 +234,12 @@ pub struct ProofSnapshot {
     /// or regressed stack sheds a replayed record instead of admitting
     /// it for a real queued flip. Only an explicit idle claim is false.
     pub flip_retire_pending: bool,
-    /// Notifier-binding generation (0 = never bound/unbound). Bumped
-    /// on every bind and same-PA rebind, cleared on unbind (C4 seam
-    /// review): an in-flight ISR admit captured under an older epoch
-    /// must not retire a flip after the binding changed.
-    pub notifier_binding_epoch: u32,
+    /// Current notifier-binding generation (G5-7 Ruling 4): the live
+    /// binding's monotonic `u64` generation, or 0 while unbound. Never
+    /// resets and never reuses a value, so an in-flight ISR admit
+    /// captured under an older generation must not retire a flip after
+    /// a withdraw/rebind (even at the same PA).
+    pub binding_generation: u64,
 }
 
 /// The chain: source gate in front of a `Presenter`.
@@ -296,12 +297,15 @@ pub struct VblankNotifyChain {
     /// claims idle reuse; the pure model sets the exact truth on every
     /// proof.
     flip_retire_pending_override: Option<bool>,
-    /// Notifier-binding generation (0 = never bound/unbound). Bumped
-    /// by `note_notifier_bound` on bind and on every same-PA rebind;
-    /// cleared by `note_notifier_unbound`. The published snapshot
-    /// carries it so an in-flight ISR admit can be rejected after a
-    /// binding change.
-    notifier_binding_epoch: u32,
+    /// Monotonic binding generation counter (G5-7 Ruling 4): the last
+    /// generation issued by `note_notifier_bound`. 0 only before the
+    /// first bind; never reset by unbind/rearm (only chain recreation
+    /// restarts it), never wraps (bind at `u64::MAX` is refused).
+    binding_generation_counter: u64,
+    /// Whether a binding is currently live. The snapshot/ring currency
+    /// view is `current_binding_generation()` (counter while active,
+    /// else 0); unbind clears only this flag, never the counter.
+    binding_active: bool,
 }
 
 impl VblankNotifyChain {
@@ -319,7 +323,8 @@ impl VblankNotifyChain {
             completed_present_id: 0,
             head_latch_override: None,
             flip_retire_pending_override: None,
-            notifier_binding_epoch: 0,
+            binding_generation_counter: 0,
+            binding_active: false,
         }
     }
 
@@ -348,40 +353,77 @@ impl VblankNotifyChain {
     /// keeps the pending override, the timestamp anchor, and the
     /// completed fence. A no-op when the record is not re-armed; the
     /// S1b seat must call it exactly once per re-arm, before the
-    /// UPDATE kick.
+    /// UPDATE kick. Never touches the binding generation (Ruling 4):
+    /// re-arm resets only the PRESENT_COUNT serial baselines.
     pub fn note_notifier_rearmed(&mut self) {
         self.last_flip_proof_count = None;
         self.last_observed_proof_count = None;
     }
 
-    /// Notifier binding generation bump (C4 seam review): call on every
+    /// Issue the next binding generation (G5-7 Ruling 4): call on every
     /// bind and on **same-PA rebind** (the context/record identity
-    /// changed even if the address did not). Returns the new epoch;
-    /// 0 is reserved for unbound. An in-flight ISR admit captured
-    /// under an older epoch must be rejected at the DPC replay
-    /// (`isr_handoff_model::binding_is_current`).
-    pub fn note_notifier_bound(&mut self) -> u32 {
-        let next = self.notifier_binding_epoch.wrapping_add(1);
-        self.notifier_binding_epoch = if next == 0 { 1 } else { next };
-        // A new binding invalidates the serial proof epoch too: the
-        // record/base changed, so old counts are not comparable. Keep
-        // the pending override (the caller's claim is independent).
-        self.note_notifier_rearmed();
-        self.notifier_binding_epoch
+    /// changed even if the address did not). Returns the new `u64`
+    /// generation (1, 2, 3, ...; never reset, never reused). At
+    /// `u64::MAX` the bind is refused fail-closed: returns 0 and leaves
+    /// the chain unbound (no wrap, no skip-to-1 reuse). An in-flight
+    /// ISR admit captured under an older generation must be rejected
+    /// at the DPC replay (`isr_handoff_model::binding_is_current`).
+    pub fn note_notifier_bound(&mut self) -> u64 {
+        match self.binding_generation_counter.checked_add(1) {
+            Some(next) => {
+                self.binding_generation_counter = next;
+                self.binding_active = true;
+                // A new binding invalidates the serial proof epoch too:
+                // the record/base changed, so old counts are not
+                // comparable. Keep the pending override (the caller's
+                // claim is independent).
+                self.note_notifier_rearmed();
+                next
+            }
+            None => {
+                // Exhausted: refuse fail-closed, never wrap/reuse.
+                self.binding_active = false;
+                0
+            }
+        }
     }
 
-    /// Unbind the notifier (or stop/TDR/restart): epoch 0 = unbound,
-    /// so the published snapshot fails `isr_admit` and every in-flight
-    /// entry is stale. Serial baselines are cleared; the pending
-    /// override and fence are preserved.
+    /// Unbind the notifier (or stop/TDR/restart): the binding goes
+    /// inactive (current generation 0), so the published snapshot
+    /// fails `isr_admit` and every in-flight entry is stale. The
+    /// generation counter is deliberately NOT reset (Ruling 4): the
+    /// next bind issues a fresh generation above every prior one, so
+    /// a stale same-PA ring entry can never match again. Serial
+    /// baselines are cleared; the pending override and fence are
+    /// preserved.
     pub fn note_notifier_unbound(&mut self) {
-        self.notifier_binding_epoch = 0;
+        self.binding_active = false;
         self.note_notifier_rearmed();
     }
 
-    /// Current notifier-binding generation (0 = unbound).
+    /// Last issued binding generation: 0 only before the first bind;
+    /// retained across unbind (never resets except chain recreation).
+    pub const fn binding_generation(&self) -> u64 {
+        self.binding_generation_counter
+    }
+
+    /// The live binding's generation, or 0 while unbound. This is the
+    /// currency view carried by `ProofSnapshot`, the handoff ring, and
+    /// the seqlock.
+    pub const fn current_binding_generation(&self) -> u64 {
+        if self.binding_active {
+            self.binding_generation_counter
+        } else {
+            0
+        }
+    }
+
+    /// Legacy compatibility alias: the current generation truncated to
+    /// `u32` (0 while unbound). Deprecated (Ruling 4): generations past
+    /// `u32::MAX` alias/truncate here; new sites must use
+    /// [`Self::current_binding_generation`] (full `u64`).
     pub fn notifier_binding_epoch(&self) -> u32 {
-        self.notifier_binding_epoch
+        self.current_binding_generation() as u32
     }
 
     /// Arm a hardware head as the vblank source. Rejects heads the
@@ -462,7 +504,7 @@ impl VblankNotifyChain {
             notifier_finished,
             notifier_count_fresh,
             flip_retire_pending: self.presenter_has_pending_flip(),
-            notifier_binding_epoch: self.notifier_binding_epoch,
+            binding_generation: self.current_binding_generation(),
         }
     }
 

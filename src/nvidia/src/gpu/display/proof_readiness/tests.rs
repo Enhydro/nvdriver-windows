@@ -117,6 +117,49 @@ fn unbind_and_every_clear_reason_zero_everything() {
 }
 
 #[test]
+fn sampler_invalid_on_withdraw_and_not_stale_valid() {
+    // G5-7 Ruling 4: withdraw invalidates the sampled record, and a
+    // post-withdraw sample can never be recorded as stale-valid.
+    let mut r = ProofReadiness::new();
+    assert!(r.note_bound(NotifierClass::C67dCore, 1));
+    assert!(r.note_snapshot(NotifierClass::C67dCore, WORDS, true));
+    assert!(r.proof_ready());
+    r.clear(ClearReason::Unbind);
+    assert!(!r.notifier_valid(), "withdraw invalidates the sample");
+    assert!(!r.proof_ready());
+    assert_eq!(r.binding_generation(), 0);
+    // Not stale-valid: a fresh valid-looking record while unbound is refused.
+    assert!(!r.note_snapshot(NotifierClass::C67dCore, WORDS, true));
+    assert!(!r.notifier_valid());
+    assert_eq!(r.notifier_words(), [0; NOTIFIER_DWORDS]);
+}
+
+#[test]
+fn readiness_binding_generation_matches_chain() {
+    use super::super::vblank_notify_model::VblankNotifyChain;
+    let mut c = VblankNotifyChain::new(0x100, 2200, 1125, 1080);
+    let mut r = ProofReadiness::new();
+    assert_eq!(r.binding_generation(), c.current_binding_generation());
+    let g1 = c.note_notifier_bound();
+    assert!(r.note_bound(NotifierClass::C67dCore, g1));
+    assert_eq!(r.binding_generation(), g1);
+    assert_eq!(r.binding_generation(), c.current_binding_generation());
+    // Same-PA rebind: both move to the new generation together.
+    c.note_notifier_unbound();
+    r.clear(ClearReason::Unbind);
+    let g2 = c.note_notifier_bound();
+    assert!(g2 > g1);
+    assert!(r.note_bound(NotifierClass::C67dCore, g2));
+    assert_eq!(r.binding_generation(), c.current_binding_generation());
+    // Unbind: readiness current clears; the chain counter is retained.
+    c.note_notifier_unbound();
+    r.clear(ClearReason::Unbind);
+    assert_eq!(r.binding_generation(), 0);
+    assert_eq!(c.current_binding_generation(), 0);
+    assert_eq!(c.binding_generation(), g2, "chain counter never resets");
+}
+
+#[test]
 fn proof_ready_requires_a_valid_sample() {
     let mut r = ProofReadiness::new();
     assert!(r.note_bound(NotifierClass::C67dCore, 3));

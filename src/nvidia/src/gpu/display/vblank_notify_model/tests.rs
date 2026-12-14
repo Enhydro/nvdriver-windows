@@ -1085,8 +1085,9 @@ fn storm_shed_retry_does_not_burn_the_proof_r2() {
 
 #[test]
 fn notifier_binding_epoch_bumps_on_rebind_and_zeroes_on_unbind() {
-    // C4 seam: bind and same-PA rebind bump the generation; unbind is
-    // epoch 0 (fail-closed in isr_admit). The snapshot carries it.
+    // Legacy alias view (Ruling 4): bind and same-PA rebind bump the
+    // u64 generation; the deprecated u32 alias reads 0 while unbound
+    // (fail-closed in isr_admit) while the counter itself is retained.
     let mut c = running_chain();
     assert_eq!(c.notifier_binding_epoch(), 0, "new chain is unbound");
     assert_eq!(c.note_notifier_bound(), 1);
@@ -1094,16 +1095,126 @@ fn notifier_binding_epoch_bumps_on_rebind_and_zeroes_on_unbind() {
     let record = [0x8000_0000u32, 0, 9, 2];
     assert_eq!(
         c.proof_snapshot(NotifierClass::C67eWindow, &record)
-            .notifier_binding_epoch,
+            .binding_generation,
         2
     );
     c.note_notifier_unbound();
-    assert_eq!(c.notifier_binding_epoch(), 0);
+    assert_eq!(c.notifier_binding_epoch(), 0, "alias is 0 while unbound");
+    assert_eq!(c.binding_generation(), 2, "counter retained after unbind");
     assert_eq!(
         c.proof_snapshot(NotifierClass::C67eWindow, &record)
-            .notifier_binding_epoch,
+            .binding_generation,
         0
     );
+}
+
+// --- G5-7 Ruling 4: monotonic u64 binding generation (never resets) ---
+
+#[test]
+fn binding_generation_monotonic_across_bind_withdraw_rebind() {
+    let mut c = running_chain();
+    let g1 = c.note_notifier_bound();
+    assert_eq!(g1, 1);
+    c.note_notifier_unbound();
+    assert_eq!(
+        c.binding_generation(),
+        g1,
+        "unbind must not reset the generation counter"
+    );
+    assert_eq!(
+        c.current_binding_generation(),
+        0,
+        "no current generation while unbound"
+    );
+    let g2 = c.note_notifier_bound();
+    assert_eq!(g2, 2, "rebind issues a fresh generation, never 1 again");
+    assert!(g2 > g1);
+    c.note_notifier_unbound();
+    let g3 = c.note_notifier_bound();
+    assert_eq!(g3, 3);
+    assert!(g3 > g2);
+}
+
+#[test]
+fn binding_generation_zero_only_before_first_bind() {
+    let mut c = running_chain();
+    let record = [0x8000_0000u32, 0, 9, 2];
+    assert_eq!(c.binding_generation(), 0, "never bound yet");
+    assert_eq!(c.current_binding_generation(), 0);
+    assert_eq!(
+        c.proof_snapshot(NotifierClass::C67eWindow, &record)
+            .binding_generation,
+        0
+    );
+    assert_eq!(c.note_notifier_bound(), 1);
+    assert_ne!(c.binding_generation(), 0);
+    c.note_notifier_unbound();
+    assert_ne!(
+        c.binding_generation(),
+        0,
+        "counter stays nonzero after first bind even while unbound"
+    );
+    assert_eq!(
+        c.current_binding_generation(),
+        0,
+        "current is 0 only while unbound"
+    );
+    assert_eq!(
+        c.proof_snapshot(NotifierClass::C67eWindow, &record)
+            .binding_generation,
+        0,
+        "snapshot carries the current (unbound) generation"
+    );
+}
+
+#[test]
+fn binding_generation_exhaustion_refuses_bind() {
+    let mut c = running_chain();
+    assert_eq!(c.note_notifier_bound(), 1);
+    c.binding_generation_counter = u64::MAX;
+    assert_eq!(
+        c.note_notifier_bound(),
+        0,
+        "bind at u64::MAX is refused (fail closed, no wrap to 1)"
+    );
+    assert_eq!(c.binding_generation_counter, u64::MAX, "no wrap/reset");
+    assert_eq!(c.current_binding_generation(), 0, "refused bind is unbound");
+    let record = [0x8000_0000u32, 0, 9, 2];
+    assert_eq!(
+        c.proof_snapshot(NotifierClass::C67eWindow, &record)
+            .binding_generation,
+        0
+    );
+    assert_eq!(c.note_notifier_bound(), 0, "exhaustion stays refused");
+}
+
+#[test]
+fn rearm_does_not_reset_binding_generation() {
+    let mut c = running_chain();
+    let g = c.note_notifier_bound();
+    c.note_notifier_rearmed();
+    assert_eq!(c.binding_generation(), g, "re-arm keeps the counter");
+    assert_eq!(
+        c.current_binding_generation(),
+        g,
+        "re-arm keeps the live binding"
+    );
+    c.note_notifier_unbound();
+    c.note_notifier_rearmed();
+    assert_eq!(c.binding_generation(), g, "re-arm never resets the counter");
+    assert_eq!(c.current_binding_generation(), 0);
+}
+
+#[test]
+fn snapshot_carries_full_binding_generation() {
+    let mut c = running_chain();
+    assert_eq!(c.note_notifier_bound(), 1);
+    // Past the u32 range: a truncating store would read back as 1.
+    c.binding_generation_counter = 0x0000_0001_0000_0001;
+    let record = [0x8000_0000u32, 0, 9, 2];
+    let snap = c.proof_snapshot(NotifierClass::C67eWindow, &record);
+    assert_eq!(snap.binding_generation, 0x0000_0001_0000_0001);
+    assert_ne!(snap.binding_generation, 1, "full u64 width, not u32-truncated");
 }
 
 #[test]

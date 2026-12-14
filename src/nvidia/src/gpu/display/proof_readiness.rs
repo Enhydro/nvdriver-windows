@@ -12,18 +12,20 @@
 //!
 //! Rules encoded here (C4 seam review, G5-7 condition 6):
 //!
-//! - `bind_notifier` records the **chain-owned** epoch returned by
-//!   `VblankNotifyChain::note_notifier_bound()`; bind and every
-//!   same-PA rebind pass a new epoch and therefore clear the sampled
-//!   record (valid/words). A rebind invalidates any in-flight ISR
-//!   admit at the chain layer (`binding_is_current`).
+//! - `bind_notifier` records the **chain-owned** u64 generation
+//!   returned by `VblankNotifyChain::note_notifier_bound()` (G5-7
+//!   Ruling 4: monotonic, never resets); bind and every same-PA rebind
+//!   pass a new generation and therefore clear the sampled record
+//!   (valid/words). A rebind invalidates any in-flight ISR admit at
+//!   the chain layer (`binding_is_current`).
 //! - `note_snapshot` accepts a record only while bound and only for
 //!   the bound class; `valid == false` clears it.
 //! - `clear` (stop / TDR reset / restart / unbind) zeroes every field:
-//!   ready bits false, epoch 0, record invalid/zeroed. There is no
-//!   partial clear.
+//!   ready bits false, current generation 0, record invalid/zeroed.
+//!   There is no partial clear. (The chain's generation counter is not
+//!   reset here; readiness only mirrors the current generation.)
 //! - `ready_to_program` requires the two ready bits and a nonzero
-//!   binding epoch; `proof_ready` additionally requires a valid
+//!   binding generation; `proof_ready` additionally requires a valid
 //!   sampled record. The program push happens before the sampler, so
 //!   the seat uses `ready_to_program` for the push and `proof_ready`
 //!   for the proof path.
@@ -48,7 +50,7 @@ pub enum ClearReason {
 pub struct ProofReadiness {
     program_flip_ready: bool,
     registration_ready: bool,
-    binding_epoch: u32,
+    binding_generation: u64,
     notifier_valid: bool,
     notifier_words: [u32; NOTIFIER_DWORDS],
     notifier_class: NotifierClass,
@@ -59,12 +61,12 @@ impl ProofReadiness {
     /// (OQ-W1 pin). The class is documentary for the record layout.
     pub const DEFAULT_CLASS: NotifierClass = NotifierClass::C67dCore;
 
-    /// Power-on/unbound state: nothing ready, epoch 0, record zeroed.
+    /// Power-on/unbound state: nothing ready, generation 0, record zeroed.
     pub const fn new() -> Self {
         Self {
             program_flip_ready: false,
             registration_ready: false,
-            binding_epoch: 0,
+            binding_generation: 0,
             notifier_valid: false,
             notifier_words: [0; NOTIFIER_DWORDS],
             notifier_class: Self::DEFAULT_CLASS,
@@ -82,18 +84,19 @@ impl ProofReadiness {
         self.registration_ready = ready;
     }
 
-    /// Record a notifier binding generation. `epoch` is the value the
-    /// chain returned from `note_notifier_bound()`; 0 means unbound and
-    /// is recorded as a full unbind (fail-closed). Every call clears the
+    /// Record a notifier binding generation. `generation` is the `u64`
+    /// value the chain returned from `note_notifier_bound()` (G5-7
+    /// Ruling 4, never-reset monotonic); 0 means unbound/refused and is
+    /// recorded as a full unbind (fail-closed). Every call clears the
     /// sampled record because the binding may have changed even when the
     /// PA/class is identical (same-PA rebind). Returns whether a bound
-    /// epoch was recorded.
-    pub fn note_bound(&mut self, class: NotifierClass, epoch: u32) -> bool {
-        if epoch == 0 {
+    /// generation was recorded.
+    pub fn note_bound(&mut self, class: NotifierClass, generation: u64) -> bool {
+        if generation == 0 {
             self.clear(ClearReason::Unbind);
             return false;
         }
-        self.binding_epoch = epoch;
+        self.binding_generation = generation;
         self.notifier_class = class;
         self.notifier_valid = false;
         self.notifier_words = [0; NOTIFIER_DWORDS];
@@ -109,7 +112,7 @@ impl ProofReadiness {
         words: [u32; NOTIFIER_DWORDS],
         valid: bool,
     ) -> bool {
-        if !valid || self.binding_epoch == 0 || class != self.notifier_class {
+        if !valid || self.binding_generation == 0 || class != self.notifier_class {
             self.notifier_valid = false;
             self.notifier_words = [0; NOTIFIER_DWORDS];
             return false;
@@ -124,7 +127,7 @@ impl ProofReadiness {
     pub fn clear(&mut self, _reason: ClearReason) {
         self.program_flip_ready = false;
         self.registration_ready = false;
-        self.binding_epoch = 0;
+        self.binding_generation = 0;
         self.notifier_valid = false;
         self.notifier_words = [0; NOTIFIER_DWORDS];
         self.notifier_class = Self::DEFAULT_CLASS;
@@ -138,9 +141,16 @@ impl ProofReadiness {
         self.registration_ready
     }
 
-    /// Binding generation (0 = unbound); mirrors the chain's epoch.
+    /// Current binding generation (0 = unbound); mirrors the chain's
+    /// current u64 generation (full width, Ruling 4).
+    pub const fn binding_generation(&self) -> u64 {
+        self.binding_generation
+    }
+
+    /// Legacy compatibility alias: the generation truncated to `u32`.
+    /// Deprecated; new sites must use [`Self::binding_generation`].
     pub const fn binding_epoch(&self) -> u32 {
-        self.binding_epoch
+        self.binding_generation as u32
     }
 
     pub const fn notifier_valid(&self) -> bool {
@@ -159,13 +169,13 @@ impl ProofReadiness {
     /// The sampler runs after the push, so this does not require a
     /// valid record.
     pub const fn ready_to_program(&self) -> bool {
-        self.program_flip_ready && self.registration_ready && self.binding_epoch != 0
+        self.program_flip_ready && self.registration_ready && self.binding_generation != 0
     }
 
     /// May the seat publish/consume a proof? A live binding and a valid
     /// sampled record. (`ready_to_program` is the push gate.)
     pub const fn proof_ready(&self) -> bool {
-        self.binding_epoch != 0 && self.notifier_valid
+        self.binding_generation != 0 && self.notifier_valid
     }
 }
 

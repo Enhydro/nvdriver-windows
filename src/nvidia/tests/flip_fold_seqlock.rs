@@ -22,7 +22,7 @@ fn snap(n: u64) -> ProofSnapshot {
         notifier_finished: true,
         notifier_count_fresh: odd,
         flip_retire_pending: !odd,
-        notifier_binding_epoch: (n as u32).wrapping_add(1),
+        binding_generation: n.wrapping_add(1),
     }
 }
 
