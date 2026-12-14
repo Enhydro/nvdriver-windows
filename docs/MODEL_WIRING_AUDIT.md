@@ -71,7 +71,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `submit_model` | `gpu::submit_model` | PARTIAL | 133 | 2% | 7 |
 | `sync_timeline` | `gpu::sync_timeline` | UNWIRED | 6 | 0% | 0 |
 | `telemetry` | `gpu::telemetry` | PARTIAL | 35 | 6% | 3 |
-| `vblank_notify_model` | `gpu::display::vblank_notify_model` | PARTIAL | 52 | 8% | 9 |
+| `vblank_notify_model` | `gpu::display::vblank_notify_model` | PARTIAL | 54 | 7% | 9 |
 | `video_engine_model` | `gpu::video_engine_model` | UNWIRED | 36 | 0% | 0 |
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
 | `vidpn_model` | `gpu::display::vidpn_model` | PARTIAL | 26 | 23% | 11 |
@@ -960,7 +960,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 ## `vblank_notify_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/vblank_notify_model.rs` (`gpu::display::vblank_notify_model`)
-- Public surface: 52 symbols; referenced: 4 (8%)
+- Public surface: 54 symbols; referenced: 4 (7%)
 - Referenced symbols: `ProofSnapshot`, `VblankNotifyChain`, `VblankSource`, `qpc_counts_to_ns`
 - KMD sites (13):
 
