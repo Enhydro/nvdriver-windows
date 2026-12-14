@@ -89,21 +89,18 @@ pub fn on_program_flip(
         let head_ready = crate::vblank_chain::flip_head_programmable(state, token)
             && crate::vblank_chain::readiness_ready_to_program(state)
             && crate::vblank_chain::flip_buffer_resident(state, buffer);
-        let identity_ok = nv_win_core::gpu::display::present_model::binding_identity_matches(
-            b, segment, format,
-        )
-        .is_ok();
+        let identity_ok =
+            nv_win_core::gpu::display::present_model::binding_identity_matches(b, segment, format)
+                .is_ok();
         if head_ready && identity_ok {
             let release_value = u32::try_from(token).unwrap_or(u32::MAX);
-            if let Ok((req, _code)) =
-                nv_win_core::gpu::display::present_model::program_flip_request(
-                    format,
-                    pitch_bytes,
-                    b,
-                    nv_win_core::gpu::display::evo_method_stream::PresentBeginMode::NonTearing,
-                    release_value,
-                )
-            {
+            if let Ok((req, _code)) = nv_win_core::gpu::display::present_model::program_flip_request(
+                format,
+                pitch_bytes,
+                b,
+                nv_win_core::gpu::display::evo_method_stream::PresentBeginMode::NonTearing,
+                release_value,
+            ) {
                 if let Ok(stream) =
                     nv_win_core::gpu::display::evo_method_stream::build_window_flip_stream(&req)
                 {
