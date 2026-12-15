@@ -26,7 +26,7 @@
 //! modes carry no DTD totals and stay list-only, and `plan_transition`
 //! only returns step *data* whose execution still passes `hw_gate`.
 
-use nv_win_core::gpu::display::dp_link_model::LinkRate;
+use nv_win_core::gpu::display::dp_link_model::{available_mbps, required_mbps, LinkRate};
 use nv_win_core::gpu::display::edid::{
     parse_base_block, parse_extension, validated_extent, BaseBlock, CtaBlock, Descriptor,
     DetailedTiming, Extension, EDID_BLOCK_LEN, EDID_HEADER_MAGIC,
@@ -38,7 +38,7 @@ use nv_win_core::gpu::display::mode_list::{
 };
 use nv_win_core::gpu::display::modeset_matrix_model::{
     evaluate_mode_link, feasibility_matrix, modes_from_dtds, plan_transition, InfeasibleReason,
-    MatrixMode, TrainedLink, TransitionKind, DEFAULT_BPP, MAX_MATRIX_MODES,
+    MatrixError, MatrixMode, TrainedLink, TransitionKind, DEFAULT_BPP, MAX_MATRIX_MODES,
 };
 use nv_win_core::gpu::display::modeset_transition_executor::{
     execute_transition, ModesetOutcome, RmLink, StepReply, TrainReply,
@@ -578,4 +578,111 @@ fn parse_and_plan_are_inert_until_gate_allows() {
     );
     assert_eq!(report.outcome, ModesetOutcome::Applied);
     assert!(rm.issues > 0);
+}
+
+// ---------------------------------------------------------------------
+// Helper-5 survivor coverage (not prod defects): (1) the interlaced
+// rejection in `evaluate_mode_link`, (2) the strict `>` in
+// `required > available` (exact fit must be feasible).
+// ---------------------------------------------------------------------
+
+/// Blob whose CTA block carries one interlaced 1080i60 DTD
+/// (74250 kHz over 2200x1125 totals; field rate 60 Hz).
+/// [A] VESA DTD byte 17 bit 7 set = interlaced.
+fn blob_interlaced_1080i() -> Vec<u8> {
+    let mut cta = cta_block(&[], false, &[(74_250, 1920, 1080, 280, 45)]);
+    // Data-block offset is 4 (no data blocks); DTD flags at 4+17.
+    cta[4 + 17] = 0x86; // interlaced + +hsync/+vsync
+    fix_sum(&mut cta);
+    blob(&[&base_block(1), &cta])
+}
+
+#[test]
+fn interlaced_dtd_rejected_by_matrix() {
+    // [V] An interlaced EDID mode reaches `evaluate_mode_link` and
+    // is rejected with reason Interlaced — even on HBR3x4, where
+    // bandwidth is ample, so the rejection is the interlace rule
+    // itself (kills the drop-the-interlaced-check mutant).
+    let raw = blob_interlaced_1080i();
+    let list = build_from_edid_blocks(&raw).expect("validates");
+    let mut found_interlaced = false;
+    let mut i = 0;
+    while i < list.len() {
+        if let Some(m) = list.get(i) {
+            if m.interlaced && m.width == 1920 && m.height == 1080 {
+                found_interlaced = true;
+            }
+        }
+        i += 1;
+    }
+    assert!(found_interlaced, "1080i mode listed as interlaced");
+    // Preferred/pick stay on the progressive base DTD. [V]
+    assert_eq!(
+        list.preferred().map(|m| (m.width, m.height, m.interlaced)),
+        Some((1920, 1080, false))
+    );
+
+    let (dtds, owned) = matrix_for(&raw);
+    assert_eq!(owned.len(), 2);
+    assert!(owned[1].interlaced, "matrix mode carries interlaced flag");
+    let e = evaluate_mode_link(1, &owned[1], Some(&dtds[1]), LinkRate::Hbr3, 4, BPP);
+    assert_eq!(e.reason, Some(InfeasibleReason::Interlaced));
+    assert!(!e.feasible());
+    assert!(e.required_mbps <= e.available_mbps, "bandwidth was ample");
+
+    // Transition planning refuses an interlaced target outright. [V]
+    let current = TrainedLink {
+        rate: LinkRate::Hbr3,
+        lanes: 4,
+    };
+    let err = plan_transition(&current, &owned[0], &owned[1], Some(&dtds[1]), 0x800, 0, 0)
+        .expect_err("interlaced target refused");
+    assert_eq!(err, MatrixError::SourceOrTargetInterlaced);
+}
+
+/// Blob whose CTA block carries one 1920x1080 DTD at `pclk_khz`
+/// over 2000x1250 totals (hb=80, vb=170).
+fn blob_exact_fit(pclk_khz: u32) -> Vec<u8> {
+    blob(&[
+        &base_block(1),
+        &cta_block(&[], false, &[(pclk_khz, 1920, 1080, 80, 170)]),
+    ])
+}
+
+#[test]
+fn exact_fit_feasible_and_one_over_infeasible() {
+    // [A] Payload oracle: required = pclk*bpp/1000; HBR2x1 capacity
+    // = 5400*1*4/5 = 4320 Mbps. pclk 180000 kHz -> required 4320,
+    // an exact fit. The matrix bandwidth gate is strict (`>`), so
+    // the exact fit PASSES that gate (kills the `>=` mutant, which
+    // would report InsufficientBandwidth here). It then fails the
+    // downstream stream calculator, whose own condition is
+    // `pclk*depth >= 8*minRate*lanes` (nouveau watermark port,
+    // `dp_stream_params`): at payload equality that is also an
+    // equality, so no payload-exact mode can be stream-feasible
+    // in this model. [V] Asserted outcome: StreamCalcFailed /
+    // BandwidthTooSmall, explicitly NOT InsufficientBandwidth.
+    // pclk 180050 kHz -> required 4321, one over -> infeasible.
+    assert_eq!(available_mbps(LinkRate::Hbr2, 1), 4320);
+    assert_eq!(required_mbps(180_000, BPP), 4320);
+    assert_eq!(required_mbps(180_050, BPP), 4321);
+
+    let raw_fit = blob_exact_fit(180_000);
+    let (dtds, owned) = matrix_for(&raw_fit);
+    assert_eq!(owned.len(), 2);
+    let fit = evaluate_mode_link(1, &owned[1], Some(&dtds[1]), LinkRate::Hbr2, 1, BPP);
+    assert_eq!(fit.required_mbps, fit.available_mbps);
+    assert_eq!(
+        fit.reason,
+        Some(InfeasibleReason::StreamCalcFailed),
+        "exact fit passes the bandwidth gate, fails stream calc: {fit:?}"
+    );
+    assert!(!fit.feasible());
+
+    let raw_over = blob_exact_fit(180_050);
+    let (dtds2, owned2) = matrix_for(&raw_over);
+    let over = evaluate_mode_link(1, &owned2[1], Some(&dtds2[1]), LinkRate::Hbr2, 1, BPP);
+    assert_eq!(over.required_mbps, over.available_mbps + 1);
+    assert_eq!(over.reason, Some(InfeasibleReason::InsufficientBandwidth));
+    assert!(!over.feasible());
 }
