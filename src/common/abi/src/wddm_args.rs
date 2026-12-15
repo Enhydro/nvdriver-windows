@@ -336,6 +336,26 @@ pub struct DxgkAllocationInfo {
     pub flags2: u32,
 }
 
+/// `DXGK_NODE_PERFDATA` — Frequency, MaxFrequency, MaxFrequencyOC
+/// (`ULONGLONG`, Hz); Voltage, VoltageMax, VoltageMaxOC (`ULONG`, mV);
+/// MaxTransitionLatency (`ULONGLONG`, unit unstated on the page).
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmdt/ns-d3dkmdt-_dxgk_node_perfdata
+///
+/// Natural alignment gives size 0x30 with `MaxTransitionLatency` at
+/// +0x28 (3x8 + 3x4, pad to 8, +8); asserted below.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkNodePerfData {
+    pub frequency: u64,
+    pub max_frequency: u64,
+    pub max_frequency_oc: u64,
+    pub voltage: u32,
+    pub voltage_max: u32,
+    pub voltage_max_oc: u32,
+    pub _pad: u32,
+    pub max_transition_latency: u64,
+}
+
 /// `DXGKARG_CREATEALLOCATION` (d3dkmddi.h) — pPrivateDriverData,
 /// PrivateDriverDataSize, NumAllocations, pAllocationInfo (array of
 /// `DXGK_ALLOCATIONINFO`, pinned above), hResource, Flags.
@@ -1303,6 +1323,10 @@ const _: () =
 const _: () = assert!(
     core::mem::offset_of!(DxgkArgCancelCommandPrefix, dma_buffer_umd_private_data_size) == 104
 );
+const _: () = assert!(core::mem::size_of::<DxgkNodePerfData>() == 0x30);
+const _: () = assert!(core::mem::offset_of!(DxgkNodePerfData, frequency) == 0x00);
+const _: () = assert!(core::mem::offset_of!(DxgkNodePerfData, voltage) == 0x18);
+const _: () = assert!(core::mem::offset_of!(DxgkNodePerfData, max_transition_latency) == 0x28);
 
 #[cfg(test)]
 mod tests {
@@ -1696,6 +1720,17 @@ mod tests {
             offset_of!(DxgkBuildPagingBufferNotifyResidency, resident),
             24
         );
+
+        // DXGK_NODE_PERFDATA natural size derived from the Learn syntax
+        // block (3x ULONGLONG + 3x ULONG + pad + ULONGLONG): the KMD
+        // NodePerfData guard must reject buffers below this size.
+        assert_eq!(size_of::<DxgkNodePerfData>(), 0x30);
+        assert_eq!(offset_of!(DxgkNodePerfData, frequency), 0x00);
+        assert_eq!(offset_of!(DxgkNodePerfData, max_frequency), 0x08);
+        assert_eq!(offset_of!(DxgkNodePerfData, max_frequency_oc), 0x10);
+        assert_eq!(offset_of!(DxgkNodePerfData, voltage), 0x18);
+        assert_eq!(offset_of!(DxgkNodePerfData, voltage_max_oc), 0x20);
+        assert_eq!(offset_of!(DxgkNodePerfData, max_transition_latency), 0x28);
     }
 
     #[test]

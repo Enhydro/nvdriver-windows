@@ -863,39 +863,21 @@ impl RmServer {
                 if payload.len() < KmdNvmlTelemetry::SIZE {
                     return Err(NvStatus::INVALID_ARGUMENT);
                 }
-                let tel = KmdNvmlTelemetry {
-                    temp_c: 38,
-                    power_mw: 42_000,
-                    fan_pct: 30,
-                    sm_clock_mhz: if chip_id == 0x1b2 { 2407 } else { 1530 },
-                    mem_clock_mhz: if chip_id == 0x1b2 { 14000 } else { 877 },
-                    power_limit_mw: if chip_id == 0x1b2 { 575_000 } else { 300_000 },
-                    pcie_gen: if chip_id == 0x1b2 { 5 } else { 3 },
-                    pcie_width: 16,
-                    vram_used_mb: (self.vram_used >> 20) as u32,
-                    vram_total_mb: (self.vram_total >> 20) as u32,
-                    pstate: 0,
-                    ecc_errors: 0,
-                    reserved: [0; 6],
-                };
-                tel.encode(&mut payload[..KmdNvmlTelemetry::SIZE])
-                    .map_err(|_| NvStatus::INVALID_ARGUMENT)
+                // T5 (docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md §6): the
+                // local dispatcher has no live sensor source for any of
+                // these fields (the one real path is the KMD's live GSP
+                // temperature read). Refuse without writing the payload
+                // instead of reporting fabricated constants as NVML data.
+                Err(NvStatus::NOT_SUPPORTED)
             }
             esc_id::KMD_NVML_GET_UTILIZATION => {
                 if payload.len() < KmdNvmlUtilization::SIZE {
                     return Err(NvStatus::INVALID_ARGUMENT);
                 }
-                let util = KmdNvmlUtilization {
-                    gpu_pct: 1,
-                    mem_pct: 0,
-                    enc_pct: 0,
-                    dec_pct: 0,
-                    nvenc_sessions_max: controls::NVENC_SESSIONS_UNLIMITED,
-                    status: NvStatus::OK.0,
-                    reserved: [0; 2],
-                };
-                util.encode(&mut payload[..KmdNvmlUtilization::SIZE])
-                    .map_err(|_| NvStatus::INVALID_ARGUMENT)
+                // T5 (spec §6): utilization requires real
+                // submission/completion accounting (T6); no fabricated
+                // idle percentage. Refuse without writing the payload.
+                Err(NvStatus::NOT_SUPPORTED)
             }
             esc_id::COMMON_GET_PROCESS_ADAPTER_INFO => {
                 if payload.len() < CommonProcessAdapterInfo::SIZE {
@@ -2975,14 +2957,19 @@ mod tests {
         run_ctrl(&mut srv, gb202, 0x2080_1213, &mut tpc);
         assert_eq!(u32::from_le_bytes(tpc[4..8].try_into().unwrap()), 0x00ff);
 
-        let mut therm = [0u8; 8];
-        run_ctrl(
-            &mut srv,
-            gv100,
-            cmd::NV2080_CTRL_CMD_THERMAL_GET_TEMPERATURE,
-            &mut therm,
+        // T5: the local dispatcher has no live thermal source (the real
+        // path is the KMD live GSP read), so it must refuse instead of
+        // reporting a fabricated temperature, leaving params untouched.
+        let mut therm = [0xaau8; 8];
+        assert_eq!(
+            controls::dispatch_rm_control(
+                Some(gv100),
+                cmd::NV2080_CTRL_CMD_THERMAL_GET_TEMPERATURE,
+                &mut therm,
+            ),
+            NvStatus::NOT_SUPPORTED
         );
-        assert_eq!(u32::from_le_bytes(therm[4..8].try_into().unwrap()), 38);
+        assert_eq!(therm, [0xaau8; 8]);
     }
 
     #[test]
@@ -3196,7 +3183,7 @@ mod tests {
 
     #[test]
     fn wave10_replay_nvidia_smi_nvml_and_cuda_kernel_lifecycle() {
-        use controls::{cmd, NVENC_SESSIONS_UNLIMITED, P2P_CAPS_UNLOCKED_MASK};
+        use controls::{cmd, P2P_CAPS_UNLOCKED_MASK};
 
         let mut srv = RmServer::new();
         let boot42 = (0x1b2 << 20) | (0xa << 16) | (0x1 << 12);
@@ -3220,23 +3207,30 @@ mod tests {
         assert!(mem.usable_vram_kb < mem.total_vram_kb);
         assert_eq!(mem.free_vram_kb, mem.usable_vram_kb);
 
+        // T5: NVML telemetry/utilization escapes have no live sensor or
+        // scheduler-accounting source in the local dispatcher, so they
+        // must refuse with NOT_SUPPORTED and write no payload values
+        // (the payload area stays zero-filled) instead of fabricated
+        // constants presented as measurements.
         let mut tel_pkt = [0u8; 0x78];
         make_nvl_hdr(esc_id::KMD_NVML_GET_TELEMETRY, 0x78)
             .encode(&mut tel_pkt[..0x30])
             .unwrap();
-        srv.dispatch_nvl_escape(Some(gb202), &mut tel_pkt).unwrap();
-        let tel = KmdNvmlTelemetry::decode(&tel_pkt[0x30..0x78]).unwrap();
-        assert_eq!(tel.temp_c, 38);
-        assert_eq!(tel.vram_total_mb, 32768);
-        assert_eq!(tel.pcie_gen, 5);
+        assert_eq!(
+            srv.dispatch_nvl_escape(Some(gb202), &mut tel_pkt),
+            Err(NvStatus::NOT_SUPPORTED)
+        );
+        assert_eq!(tel_pkt[0x30..0x78], [0u8; 0x48]);
 
         let mut util_pkt = [0u8; 0x50];
         make_nvl_hdr(esc_id::KMD_NVML_GET_UTILIZATION, 0x50)
             .encode(&mut util_pkt[..0x30])
             .unwrap();
-        srv.dispatch_nvl_escape(Some(gb202), &mut util_pkt).unwrap();
-        let util = KmdNvmlUtilization::decode(&util_pkt[0x30..0x50]).unwrap();
-        assert_eq!(util.nvenc_sessions_max, NVENC_SESSIONS_UNLIMITED);
+        assert_eq!(
+            srv.dispatch_nvl_escape(Some(gb202), &mut util_pkt),
+            Err(NvStatus::NOT_SUPPORTED)
+        );
+        assert_eq!(util_pkt[0x30..0x50], [0u8; 0x20]);
 
         // --- Part 2: cuInit -> cuCtxCreate -> cuMemAlloc -> cuLaunchKernel -> cuCtxSynchronize ---
         let mut proc_pkt = [0u8; 0xdc];
@@ -3285,11 +3279,11 @@ mod tests {
         srv.dispatch_nvl_escape(Some(gb202), &mut root).unwrap();
         let h_client = u32::from_le_bytes(root[0x48..0x4c].try_into().unwrap());
 
+        // T5: PMGR power and fan status have no live source in the local
+        // dispatcher and are asserted NOT_SUPPORTED separately below.
         for (c, len) in [
             (cmd::NV2080_CTRL_CMD_GPU_GET_GID_INFO, 32usize),
             (cmd::NV2080_CTRL_CMD_CLK_GET_INFO, 12),
-            (cmd::NV2080_CTRL_CMD_PMGR_PWR_MONITOR_GET_STATUS, 12),
-            (cmd::NV2080_CTRL_CMD_FAN_COOLER_GET_STATUS, 8),
             (cmd::NV2080_CTRL_CMD_NVLINK_GET_NVLINK_CAPS, 48),
             (cmd::NV2080_CTRL_CMD_BUS_GET_PCIE_SUPPORTED_GPU_ATOMICS, 4),
             (cmd::NV90F1_CTRL_CMD_VASPACE_GET_GMMU_FORMAT, 4),
@@ -3311,6 +3305,43 @@ mod tests {
             srv.dispatch_nvl_escape(Some(gb202), &mut pkt).unwrap();
             let rsp = RmControlInlineHeader::decode(&pkt[0x30..0x44]).unwrap();
             assert_eq!(rsp.status, NvStatus::OK.0, "control {c:#x} failed");
+        }
+
+        // T5: fabricated-constant telemetry controls now refuse through
+        // the inline RM-control path with NOT_SUPPORTED in the header.
+        for (c, len) in [
+            (cmd::NV2080_CTRL_CMD_PMGR_PWR_MONITOR_GET_STATUS, 12usize),
+            (cmd::NV2080_CTRL_CMD_PMGR_PWR_POLICY_LIMIT_GET, 12),
+            (cmd::NV2080_CTRL_CMD_FAN_COOLER_GET_STATUS, 8),
+            (cmd::NV2080_CTRL_CMD_PERF_GET_UTILIZATION, 16),
+            (cmd::NV2080_CTRL_CMD_ECC_GET_AGGREGATE_ERROR_COUNTS, 16),
+        ] {
+            let total = 0x30 + RmControlInlineHeader::SIZE + len;
+            let mut pkt = vec![0xaa; total];
+            make_nvl_hdr(esc_id::RM_CONTROL_INLINE, total as u32)
+                .encode(&mut pkt[..0x30])
+                .unwrap();
+            RmControlInlineHeader {
+                h_client,
+                h_object: h_client,
+                cmd: c,
+                params_size: len as u32,
+                status: 0,
+            }
+            .encode(&mut pkt[0x30..0x44])
+            .unwrap();
+            srv.dispatch_nvl_escape(Some(gb202), &mut pkt).unwrap();
+            let rsp = RmControlInlineHeader::decode(&pkt[0x30..0x44]).unwrap();
+            assert_eq!(
+                rsp.status,
+                NvStatus::NOT_SUPPORTED.0,
+                "control {c:#x} must refuse without a live source"
+            );
+            assert_eq!(
+                pkt[0x44..],
+                vec![0xaa; len],
+                "control {c:#x} must not write fabricated params"
+            );
         }
     }
 
@@ -3549,16 +3580,18 @@ mod tests {
             32768
         );
 
-        let mut pstate = [0u8; 4];
+        // T5: P-state encoding is a bitmask, but with no live source the
+        // local dispatcher must refuse rather than report constant P0.
+        let mut pstate = [0xaau8; 4];
         assert_eq!(
             controls::dispatch_rm_control(
                 Some(gb202),
                 cmd::NV2080_CTRL_CMD_PERF_GET_CURRENT_PSTATE,
                 &mut pstate
             ),
-            NvStatus::OK
+            NvStatus::NOT_SUPPORTED
         );
-        assert_eq!(u32::from_le_bytes(pstate), 0x0000_0001); // Bitmask 1 << 0 (P0)
+        assert_eq!(pstate, [0xaau8; 4]);
 
         let mut gid = [0u8; 268];
         gid[4..8].copy_from_slice(&1u32.to_le_bytes()); // ASCII format

@@ -2,6 +2,13 @@
 //!
 //! This module does not issue RM calls. Callers own the GSP-RM transport and provide reply
 //! buffers. Parsers reject truncated replies; variable pointer payloads remain borrowed views.
+//!
+//! T1 (`docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md` §6): values with no
+//! validated source are `None` here and become wire zero only at the KMD
+//! boundary, never a hard-coded stand-in.
+
+use super::nvml_policy_model::{NvmlPolicy, PcieGen};
+use nv_win_abi::NvStatus;
 
 /// Fixed control IDs present in this repository's RM dispatcher.
 ///
@@ -183,6 +190,111 @@ pub const fn to_adapter_perfdata(snapshot: &GpuTelemetrySnapshot) -> AdapterPerf
     }
 }
 
+/// Logical values for `DXGK_ADAPTER_PERFDATACAPS` (public layout:
+/// `MaxMemoryBandwidth`, `MaxPCIEBandwidth` in bytes per second;
+/// `MaxFanRPM`; `TemperatureMax`/`TemperatureWarning` in deci-Celsius).
+///
+/// Every field is optional: `None` means no validated source backs the
+/// value, and the KMD seat must emit wire zero for it (the struct has
+/// no validity bits) while still treating it as unavailable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AdapterPerfDataCaps {
+    pub max_memory_bandwidth_bytes: Option<u64>,
+    pub max_pcie_bandwidth_bytes: Option<u64>,
+    pub max_fan_rpm: Option<u32>,
+    pub temperature_max_deci_c: Option<u32>,
+    pub temperature_warning_deci_c: Option<u32>,
+}
+
+/// T1 builder: derive adapter-perf caps from policy plus a live-probed
+/// PCIe link, per the telemetry wiring spec §6/T1.
+///
+/// - `TemperatureMax`/`TemperatureWarning` pass through the policy
+///   thermal trips (`shutdown_deci_c`/`slowdown_deci_c`). These are
+///   labelled POLICY values (generation defaults, UNVERIFIED per SKU),
+///   never measurements.
+/// - `MaxPCIEBandwidth` converts `PcieGen::bandwidth_gbit_s(lanes)`
+///   from Gbit/s to bytes/s only when both the generation and the lane
+///   count are known live/probed by the caller. The policy row's
+///   `max_pcie_gen` ceiling alone never produces a value.
+/// - `MaxMemoryBandwidth` and `MaxFanRPM` stay `None`: `policy_for`
+///   carries no validated memory bus width or fan maximum, and
+///   deriving either from a clock alone would be a fabrication.
+/// - A zeroed policy row (no power policy present, e.g. Rubin) yields
+///   all `None`: the shared helper's thermal defaults are not a
+///   validated row for such an architecture.
+pub fn caps_from_policy(
+    policy: &NvmlPolicy,
+    pcie_gen: Option<PcieGen>,
+    lanes: Option<u8>,
+) -> AdapterPerfDataCaps {
+    if !policy.power.present() {
+        return AdapterPerfDataCaps::default();
+    }
+    let nonzero = |value: u32| (value != 0).then_some(value);
+    let max_pcie_bandwidth_bytes = match (pcie_gen, lanes) {
+        (Some(pcie_gen), Some(lanes)) if lanes != 0 => {
+            let gbit_s = u64::from(pcie_gen.bandwidth_gbit_s(lanes));
+            // Gbit/s -> B/s; checked, so an overflowing rate is unavailable.
+            gbit_s
+                .checked_mul(1_000_000_000)
+                .map(|bits| bits / 8)
+                .filter(|bytes| *bytes != 0)
+        }
+        _ => None,
+    };
+    AdapterPerfDataCaps {
+        max_memory_bandwidth_bytes: None,
+        max_pcie_bandwidth_bytes,
+        max_fan_rpm: None,
+        temperature_max_deci_c: nonzero(policy.thermal.shutdown_deci_c),
+        temperature_warning_deci_c: nonzero(policy.thermal.slowdown_deci_c),
+    }
+}
+
+/// Outcome of the pointer-bearing BUS_GET_INFO escape branch, decided
+/// purely so the KMD seat stays a thin transporter (spec §2.4.1 as
+/// corrected by adversary-4 F2): forwarded data is REAL only when a
+/// GSP session was live and the forward returned `OK`. Every other
+/// path refuses with a non-OK status and must not copy anything back
+/// to the caller buffer — never masked as OK over zero-filled data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BusEscapeOutcome {
+    /// RM status to report in the escape reply header.
+    pub status: NvStatus,
+    /// True only when the live-forwarded buffer may be copied back.
+    pub copy_back_live_data: bool,
+}
+
+/// Map (session live?, forward result status) to the escape outcome.
+///
+/// `forward` is the status value the live forward produced (`Ok` and
+/// `Err` collapse to the same value here): only `Some(OK)` from a live
+/// session counts as live data. No session always refuses with
+/// `NOT_SUPPORTED`, even if a stale status claims OK.
+pub const fn bus_escape_outcome(session_live: bool, forward: Option<NvStatus>) -> BusEscapeOutcome {
+    if !session_live {
+        return BusEscapeOutcome {
+            status: NvStatus::NOT_SUPPORTED,
+            copy_back_live_data: false,
+        };
+    }
+    match forward {
+        Some(status) if status.0 == NvStatus::OK.0 => BusEscapeOutcome {
+            status: NvStatus::OK,
+            copy_back_live_data: true,
+        },
+        Some(status) => BusEscapeOutcome {
+            status,
+            copy_back_live_data: false,
+        },
+        None => BusEscapeOutcome {
+            status: NvStatus::NOT_SUPPORTED,
+            copy_back_live_data: false,
+        },
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeError {
     Truncated,
@@ -258,11 +370,13 @@ fn write_u32(bytes: &mut [u8], offset: usize, value: u32) -> Result<(), DecodeEr
     Ok(())
 }
 
-/// Decodes fixed or indexed-list replies emitted by this repository's RM dispatcher.
+/// Decodes fixed or indexed-list replies in this repository's control shapes.
 ///
-/// `CLK_GET_INFO`, thermal, PMGR, fan, and PERF layouts here are backed by the local dispatcher
-/// handlers, not asserted as universal NVIDIA SDK ABI layouts. Unknown and pointer-bearing replies
-/// are not guessed.
+/// `CLK_GET_INFO`, thermal, PMGR, fan, and PERF layouts here are the repo
+/// shapes, not asserted as universal NVIDIA SDK ABI layouts. The local
+/// dispatcher refuses thermal/PMGR/fan/PERF controls without a live
+/// source (T5), so those replies can only arrive via a live GSP-RM
+/// forward. Unknown and pointer-bearing replies are not guessed.
 pub fn decode_repo_control_reply(
     command: u32,
     bytes: &[u8],
@@ -686,6 +800,179 @@ mod tests {
             ),
             Err(MemoryAccountingError::UsageExceedsBudget)
         );
+    }
+
+    #[test]
+    fn caps_from_policy_never_emits_fabricated_constants_for_any_arch() {
+        use crate::gpu::chip_arch::ArchFamily;
+        use crate::gpu::nvml_policy_model::policy_for;
+
+        // The pre-T1 KMD seat emitted these for every SKU; none may be
+        // reachable from the builder for any architecture.
+        const FABRICATED_MEM_BW: u64 = 1_792_000_000_000;
+        const FABRICATED_PCIE_BW: u64 = 64_000_000_000;
+        const FABRICATED_FAN_RPM: u32 = 3200;
+        const FABRICATED_TEMP_MAX: u32 = 900;
+        const FABRICATED_TEMP_WARN: u32 = 880;
+
+        for arch in [
+            ArchFamily::Maxwell1,
+            ArchFamily::Maxwell2,
+            ArchFamily::Pascal,
+            ArchFamily::Volta,
+            ArchFamily::Turing,
+            ArchFamily::Ampere,
+            ArchFamily::Hopper,
+            ArchFamily::Ada,
+            ArchFamily::Blackwell1,
+            ArchFamily::Blackwell2,
+            ArchFamily::Rubin,
+        ] {
+            let policy = policy_for(arch);
+            // No live-probed PCIe link in this call: PCIe stays unavailable
+            // even though the policy row carries a generation ceiling.
+            let caps = caps_from_policy(&policy, None, None);
+            assert_ne!(
+                caps.max_memory_bandwidth_bytes,
+                Some(FABRICATED_MEM_BW),
+                "{arch:?}"
+            );
+            assert_ne!(
+                caps.max_pcie_bandwidth_bytes,
+                Some(FABRICATED_PCIE_BW),
+                "{arch:?}"
+            );
+            assert_ne!(caps.max_fan_rpm, Some(FABRICATED_FAN_RPM), "{arch:?}");
+            assert_ne!(
+                caps.temperature_max_deci_c,
+                Some(FABRICATED_TEMP_MAX),
+                "{arch:?}"
+            );
+            assert_ne!(
+                caps.temperature_warning_deci_c,
+                Some(FABRICATED_TEMP_WARN),
+                "{arch:?}"
+            );
+            if policy.power.present() {
+                assert_eq!(caps.max_memory_bandwidth_bytes, None, "{arch:?}");
+                assert_eq!(caps.max_pcie_bandwidth_bytes, None, "{arch:?}");
+                assert_eq!(caps.max_fan_rpm, None, "{arch:?}");
+                // Thermal trips pass through from the model's own rows.
+                assert_eq!(
+                    caps.temperature_max_deci_c,
+                    Some(policy.thermal.shutdown_deci_c),
+                    "{arch:?}"
+                );
+                assert_eq!(
+                    caps.temperature_warning_deci_c,
+                    Some(policy.thermal.slowdown_deci_c),
+                    "{arch:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn caps_from_policy_rubin_zero_row_is_all_unavailable() {
+        use crate::gpu::chip_arch::ArchFamily;
+        use crate::gpu::nvml_policy_model::{policy_for, PcieGen};
+
+        let policy = policy_for(ArchFamily::Rubin);
+        assert!(!policy.power.present());
+        assert_eq!(
+            caps_from_policy(&policy, None, None),
+            AdapterPerfDataCaps::default()
+        );
+        // Even a supplied link cannot resurrect a zeroed policy row.
+        assert_eq!(
+            caps_from_policy(&policy, Some(PcieGen::Gen5), Some(16)),
+            AdapterPerfDataCaps::default()
+        );
+    }
+
+    #[test]
+    fn caps_from_policy_pcie_bandwidth_requires_gen_and_lanes() {
+        use crate::gpu::chip_arch::ArchFamily;
+        use crate::gpu::nvml_policy_model::{policy_for, PcieGen};
+
+        let policy = policy_for(ArchFamily::Ampere);
+        // Gen4 x16 = 256 Gbit/s = 32_000_000_000 B/s (derived, checked).
+        assert_eq!(
+            caps_from_policy(&policy, Some(PcieGen::Gen4), Some(16)).max_pcie_bandwidth_bytes,
+            Some(32_000_000_000)
+        );
+        // Gen5 x16 = 512 Gbit/s = 64_000_000_000 B/s by arithmetic, not
+        // by the old all-SKU constant (Ampere policy above differs).
+        assert_eq!(
+            caps_from_policy(
+                &policy_for(ArchFamily::Blackwell2),
+                Some(PcieGen::Gen5),
+                Some(16)
+            )
+            .max_pcie_bandwidth_bytes,
+            Some(64_000_000_000)
+        );
+        // Missing either live input, or zero lanes, stays unavailable.
+        for (pcie_gen, lanes) in [
+            (None, Some(16)),
+            (Some(PcieGen::Gen4), None),
+            (Some(PcieGen::Gen4), Some(0)),
+            (None, None),
+        ] {
+            assert_eq!(
+                caps_from_policy(&policy, pcie_gen, lanes).max_pcie_bandwidth_bytes,
+                None,
+                "pcie_gen={pcie_gen:?} lanes={lanes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bus_escape_outcome_only_live_ok_copies_back() {
+        use nv_win_abi::NvStatus;
+
+        // Live session + forward OK: the one REAL path.
+        assert_eq!(
+            bus_escape_outcome(true, Some(NvStatus::OK)),
+            BusEscapeOutcome {
+                status: NvStatus::OK,
+                copy_back_live_data: true,
+            }
+        );
+        // Forward failure statuses pass through and copy nothing back;
+        // they must never be masked as OK over zero-filled entries.
+        for failure in [
+            NvStatus::TIMEOUT,
+            NvStatus::NOT_SUPPORTED,
+            NvStatus::INVALID_ARGUMENT,
+        ] {
+            assert_eq!(
+                bus_escape_outcome(true, Some(failure)),
+                BusEscapeOutcome {
+                    status: failure,
+                    copy_back_live_data: false,
+                },
+                "forward={failure:?}"
+            );
+        }
+        assert_eq!(
+            bus_escape_outcome(true, None),
+            BusEscapeOutcome {
+                status: NvStatus::NOT_SUPPORTED,
+                copy_back_live_data: false,
+            }
+        );
+        // No GSP session: refuse even if a stale status claims OK.
+        for forward in [None, Some(NvStatus::OK), Some(NvStatus::TIMEOUT)] {
+            assert_eq!(
+                bus_escape_outcome(false, forward),
+                BusEscapeOutcome {
+                    status: NvStatus::NOT_SUPPORTED,
+                    copy_back_live_data: false,
+                },
+                "forward={forward:?}"
+            );
+        }
     }
 
     #[test]

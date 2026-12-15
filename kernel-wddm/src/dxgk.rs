@@ -4113,7 +4113,16 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             }
         }
         Some(QueryAdapterInfoType::NodePerfData) => {
-            if q.output_data.is_null() || q.output_data_size < 0x20 {
+            // F4: guard at the full documented struct size, derived from
+            // the Learn syntax block (3x ULONGLONG + 3x ULONG + pad +
+            // ULONGLONG = 0x30 natural) and pinned by the
+            // `DxgkNodePerfData` layout asserts in nv-win-abi — not the
+            // former 0x20, which accepted undersized buffers.
+            // IRQL: PASSIVE_LEVEL (DxgkDdiQueryAdapterInfo contract).
+            if q.output_data.is_null()
+                || q.output_data_size
+                    < core::mem::size_of::<nv_win_abi::wddm_args::DxgkNodePerfData>() as u32
+            {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
                 // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
@@ -4145,6 +4154,13 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
         }
         Some(QueryAdapterInfoType::AdapterPerfData) => {
             // Packed `#pragma pack(push, 1)` in `d3dkmdt.h:1493..2501` -> `sizeof(DXGK_ADAPTER_PERFDATA) == 0x35`.
+            // T1 measurement note (spec §6/T1, §8 item 1): natural-alignment
+            // size is 0x38 per the public struct; field offsets this handler
+            // writes (<= +0x33) agree under both packings. The 0x35 guard is
+            // kept until targeted-WDK `sizeof` evidence is recorded; do not
+            // change the wire boundary on spec text alone.
+            // IRQL: PASSIVE_LEVEL (DxgkDdiQueryAdapterInfo contract; the
+            // live-temperature RPC below already requires PASSIVE).
             if q.output_data.is_null() || q.output_data_size < 0x35 {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
@@ -4220,6 +4236,25 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     .copy_from_slice(&perf.power_tenths_percent.unwrap_or(0).to_le_bytes());
                 out[0x30..0x34]
                     .copy_from_slice(&perf.temperature_deci_c.unwrap_or(0).to_le_bytes());
+                // The wire has no validity bit, so a failed live read and a
+                // real 0.0 C both emit zero above. Distinguish them in the
+                // klog (spec §3 rule 2): KdTempNA records availability
+                // transitions only (a=1 unavailable, a=0 recovered, b=deci-C
+                // at the transition). The live GSP temperature read above
+                // remains the one real source; no fallback value is invented.
+                {
+                    static TEMP_AVAIL_LAST: core::sync::atomic::AtomicU64 =
+                        core::sync::atomic::AtomicU64::new(u64::MAX);
+                    record_if_changed(
+                        &TEMP_AVAIL_LAST,
+                        b"KdTempNA",
+                        u64::from(temp_deci_c.is_none()),
+                        u64::from(temp_deci_c.is_none()),
+                        u64::from(temp_deci_c.unwrap_or(0)),
+                        0,
+                        0,
+                    );
+                }
                 NtStatus::SUCCESS.raw()
             }
         }
@@ -4235,9 +4270,15 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     )
                 };
                 out.fill(0);
-                // Static maxima decision logged from `nvml_policy_model`
-                // (thermal trips + memory ceiling); emitted caps bytes are
-                // unchanged (exact layout UNVERIFIED, see TASKMGR doc).
+                // Static maxima from `telemetry::caps_from_policy` (T1,
+                // docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md §6): thermal
+                // trips pass through as labelled POLICY values; every
+                // field with no validated source is `None` here and
+                // emitted as wire zero (unavailable), never a constant.
+                // No probed PCIe generation/lane source is seated in
+                // this handler yet, so MaxPCIEBandwidth stays
+                // unavailable instead of a policy-ceiling guess.
+                // IRQL: PASSIVE_LEVEL (DxgkDdiQueryAdapterInfo contract).
                 let arch_caps = ctx
                     .adapter
                     .identity
@@ -4250,12 +4291,20 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     u64::from(policy_caps.clocks.memory_max_khz),
                     u64::from(policy_caps.clocks.graphics_max_khz),
                 );
-                // DXGK_ADAPTER_PERFDATACAPS (d3dkmdt.h, 0x1c B)
-                out[0x00..0x08].copy_from_slice(&1_792_000_000_000u64.to_le_bytes());
-                out[0x08..0x10].copy_from_slice(&64_000_000_000u64.to_le_bytes());
-                out[0x10..0x14].copy_from_slice(&3200u32.to_le_bytes());
-                out[0x14..0x18].copy_from_slice(&900u32.to_le_bytes());
-                out[0x18..0x1c].copy_from_slice(&880u32.to_le_bytes());
+                let caps = nv_win_core::gpu::telemetry::caps_from_policy(&policy_caps, None, None);
+                // DXGK_ADAPTER_PERFDATACAPS (public layout, 0x1c B):
+                // MaxMemoryBandwidth +0x00, MaxPCIEBandwidth +0x08,
+                // MaxFanRPM +0x10, TemperatureMax +0x14,
+                // TemperatureWarning +0x18.
+                out[0x00..0x08]
+                    .copy_from_slice(&caps.max_memory_bandwidth_bytes.unwrap_or(0).to_le_bytes());
+                out[0x08..0x10]
+                    .copy_from_slice(&caps.max_pcie_bandwidth_bytes.unwrap_or(0).to_le_bytes());
+                out[0x10..0x14].copy_from_slice(&caps.max_fan_rpm.unwrap_or(0).to_le_bytes());
+                out[0x14..0x18]
+                    .copy_from_slice(&caps.temperature_max_deci_c.unwrap_or(0).to_le_bytes());
+                out[0x18..0x1c]
+                    .copy_from_slice(&caps.temperature_warning_deci_c.unwrap_or(0).to_le_bytes());
                 NtStatus::SUCCESS.raw()
             }
         }
@@ -6925,42 +6974,65 @@ unsafe extern "system" fn dxgk_ddi_escape(
                         );
                     }
                     let pci_bus = (ctx.rm_server.gpu_id() >> 8) & 0xff;
-                    let rm_st = {
+                    // F2/T5: failure must not be masked as OK over the
+                    // zero-filled bounce buffer. The pure
+                    // `telemetry::bus_escape_outcome` decides: only a
+                    // live session whose forward returned OK may copy
+                    // back; every other path reports its real status
+                    // (NOT_SUPPORTED when there is no session) and
+                    // leaves the caller buffer untouched.
+                    // IRQL: PASSIVE_LEVEL (escape marshaling contract).
+                    let outcome = {
                         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
                         let _state_guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
                         let _gsp_guard = GspLockGuard::acquire(&ctx.gsp_lock);
                         if !ctx.gsp_session.is_null() {
                             // SAFETY: gsp_session is the live pool session allocated at AddDevice and non-null on the paths reaching here
                             let gsp = unsafe { &mut *ctx.gsp_session };
-                            gsp.forward_rm_control_live(&mut ctx.bar0_map, 0x2080_1823, vslice)
-                                .unwrap_or(nv_win_abi::NvStatus::OK)
+                            let fwd_status = match gsp.forward_rm_control_live(
+                                &mut ctx.bar0_map,
+                                0x2080_1823,
+                                vslice,
+                            ) {
+                                Ok(st) | Err(st) => st,
+                            };
+                            nv_win_core::gpu::telemetry::bus_escape_outcome(
+                                true,
+                                Some(fwd_status),
+                            )
                         } else {
-                            nv_win_abi::NvStatus::OK
+                            nv_win_core::gpu::telemetry::bus_escape_outcome(false, None)
                         }
                     };
-                    for i in 0..cnt {
-                        let base = 4 + i * 8;
-                        let idx = u32_at(vslice, base).unwrap_or(0);
-                        let val = u32_at(vslice, base + 4).unwrap_or(0);
-                        if idx == 0x00 && val == 0 {
-                            vslice[base + 4..base + 8].copy_from_slice(&3u32.to_le_bytes());
-                        } else if idx == 0x0d && val == 0 {
-                            vslice[base + 4..base + 8]
-                                .copy_from_slice(&0x0001_0000u32.to_le_bytes());
-                        } else if idx == 0x0f && val == 0 {
-                            vslice[base + 4..base + 8].copy_from_slice(&pci_bus.to_le_bytes());
+                    if outcome.copy_back_live_data {
+                        // T5 patch inventory (spec §6/T5, §8 item 8): only
+                        // the idx 0x0f patch stays — `pci_bus` is derived
+                        // from the probed GPU id above (REAL). The former
+                        // idx 0x00 -> 3 and idx 0x0d -> 0x10000 patches had
+                        // no pinned source, so zero entries stay as the
+                        // live forward returned them (unavailable).
+                        for i in 0..cnt {
+                            let base = 4 + i * 8;
+                            let idx = u32_at(vslice, base).unwrap_or(0);
+                            let val = u32_at(vslice, base + 4).unwrap_or(0);
+                            if idx == 0x0f && val == 0 {
+                                vslice[base + 4..base + 8]
+                                    .copy_from_slice(&pci_bus.to_le_bytes());
+                            }
+                        }
+                        // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                vslice[4..4 + cnt * 8].as_ptr(),
+                                uptr as *mut u8,
+                                cnt * 8,
+                            );
                         }
                     }
-                    // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            vslice[4..4 + cnt * 8].as_ptr(),
-                            uptr as *mut u8,
-                            cnt * 8,
-                        );
-                        ExFreePoolWithTag(vp, NVWIN_POOL_TAG);
-                    }
-                    buf[status_off..status_off + 4].copy_from_slice(&rm_st.0.to_le_bytes());
+                    // SAFETY: vp is the matching ExAllocatePool2 block freed exactly once here
+                    unsafe { ExFreePoolWithTag(vp, NVWIN_POOL_TAG) };
+                    buf[status_off..status_off + 4]
+                        .copy_from_slice(&outcome.status.0.to_le_bytes());
                     buf[0x2c..0x30].copy_from_slice(&0u32.to_le_bytes());
                     return NtStatus::SUCCESS.raw();
                 }

@@ -765,9 +765,12 @@ fn handle_thermal_temp(params: &mut [u8]) -> NvStatus {
     if params.len() < 8 {
         return NvStatus::INVALID_ARGUMENT;
     }
-    // Baseline 38 C (unthrottled telemetry)
-    wr32(params, 0x04, 38);
-    NvStatus::OK
+    // T5 (docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md §6): the local
+    // dispatcher has no live sensor source — the real temperature path
+    // is the KMD's live GSP-RM thermal read (kernel-wddm
+    // `query_live_temp_deci_c`). Report unavailable instead of a
+    // fabricated constant; params are left untouched.
+    NvStatus::NOT_SUPPORTED
 }
 
 #[inline(never)]
@@ -835,19 +838,15 @@ fn handle_clk_info(specs: &ChipSpecs, params: &mut [u8]) -> NvStatus {
 }
 
 #[inline(never)]
-fn handle_pmgr_power(specs: &ChipSpecs, params: &mut [u8]) -> NvStatus {
+fn handle_pmgr_power(params: &mut [u8]) -> NvStatus {
     if params.len() < 12 {
         return NvStatus::INVALID_ARGUMENT;
     }
-    let (draw_mw, limit_mw) = if specs.pci_device_id == 0x2b85 {
-        (42_000, 575_000)
-    } else {
-        (38_000, 300_000)
-    };
-    wr32(params, 0x00, draw_mw);
-    wr32(params, 0x04, limit_mw);
-    wr32(params, 0x08, limit_mw);
-    NvStatus::OK
+    // T5 (spec §6): no live PMGR sensor read exists in the local
+    // dispatcher (live forwarding is the T3 KMD seat). Report
+    // unavailable instead of per-chip fabricated draw/limit values;
+    // params are left untouched.
+    NvStatus::NOT_SUPPORTED
 }
 
 #[inline(never)]
@@ -1084,33 +1083,39 @@ pub fn dispatch_rm_control_with_gpu_id(
             if params.len() < 4 {
                 return NvStatus::INVALID_ARGUMENT;
             }
-            // Live-verified [O] on RTX 5090 621.01: P-state is a bitmask (1 << N; 0x01 = P0, 0x100 = P8).
-            wr32(params, 0, 1 << 0); // P0
-            NvStatus::OK
+            // T5 (spec §6): the P-state *encoding* is a bitmask (1 << N),
+            // but the local dispatcher has no live P-state source, so the
+            // value itself is unavailable — never a constant P0.
+            NvStatus::NOT_SUPPORTED
         }
         cmd::NV2080_CTRL_CMD_PERF_GET_UTILIZATION => {
             if params.len() < 16 {
                 return NvStatus::INVALID_ARGUMENT;
             }
-            params.fill(0);
-            wr32(params, 0, 1); // 1% idle GPU util
-            NvStatus::OK
+            // T5 (spec §6): utilization requires real submission/completion
+            // accounting (T6); no fabricated idle percentage.
+            NvStatus::NOT_SUPPORTED
         }
         cmd::NV2080_CTRL_CMD_PMGR_PWR_MONITOR_GET_STATUS
-        | cmd::NV2080_CTRL_CMD_PMGR_PWR_POLICY_LIMIT_GET => handle_pmgr_power(&specs, params),
+        | cmd::NV2080_CTRL_CMD_PMGR_PWR_POLICY_LIMIT_GET => handle_pmgr_power(params),
         cmd::NV2080_CTRL_CMD_FAN_COOLER_GET_STATUS => {
             if params.len() < 8 {
                 return NvStatus::INVALID_ARGUMENT;
             }
-            wr32(params, 0, 30); // 30% duty
-            wr32(params, 4, 1200); // 1200 RPM
-            NvStatus::OK
+            // T5 (spec §6): no live fan sensor read in the local
+            // dispatcher; report unavailable, params untouched.
+            NvStatus::NOT_SUPPORTED
         }
         cmd::NV2080_CTRL_CMD_NVLINK_GET_NVLINK_CAPS => handle_nvlink_caps(identity, params),
-        cmd::NV2080_CTRL_CMD_NVLINK_GET_NVLINK_STATUS
-        | cmd::NV2080_CTRL_CMD_ECC_GET_AGGREGATE_ERROR_COUNTS => {
+        cmd::NV2080_CTRL_CMD_NVLINK_GET_NVLINK_STATUS => {
             params.fill(0);
             NvStatus::OK
+        }
+        cmd::NV2080_CTRL_CMD_ECC_GET_AGGREGATE_ERROR_COUNTS => {
+            // T5 (spec §6): zero-filled counts with OK read as a healthy
+            // ECC state, which no live read backs. Report unavailable;
+            // params are left untouched.
+            NvStatus::NOT_SUPPORTED
         }
         cmd::NV90F1_CTRL_CMD_VASPACE_GET_GMMU_FORMAT => {
             if params.len() < 4 {
@@ -1366,6 +1371,53 @@ mod chip_specs_tests {
             (8 * 1024, 256, 46)
         );
         assert_eq!((s.cc_major, s.cc_minor), (8, 6));
+    }
+
+    #[test]
+    fn t5_telemetry_controls_refuse_without_live_source() {
+        // T5 (spec §6): every telemetry control with no live source in
+        // the local dispatcher must return NOT_SUPPORTED and leave the
+        // params untouched, for any identity (including none). The
+        // pre-T5 handlers wrote fabricated constants here (38 C, 1 %
+        // util, P0, per-chip power, 30 %/1200 RPM fan, ECC OK zeros);
+        // the sentinel fill proves no value is written now.
+        let cases: &[(u32, usize)] = &[
+            (cmd::NV2080_CTRL_CMD_THERMAL_GET_TEMPERATURE, 8),
+            (cmd::NV2080_CTRL_CMD_THERMAL_SYSTEM_EXECUTE_V2, 8),
+            (cmd::NV2080_CTRL_CMD_PERF_GET_CURRENT_PSTATE, 4),
+            (cmd::NV2080_CTRL_CMD_PERF_GET_UTILIZATION, 16),
+            (cmd::NV2080_CTRL_CMD_PMGR_PWR_MONITOR_GET_STATUS, 12),
+            (cmd::NV2080_CTRL_CMD_PMGR_PWR_POLICY_LIMIT_GET, 12),
+            (cmd::NV2080_CTRL_CMD_FAN_COOLER_GET_STATUS, 8),
+            (cmd::NV2080_CTRL_CMD_ECC_GET_AGGREGATE_ERROR_COUNTS, 16),
+        ];
+        for identity in [ampere(0x174a_1000), None] {
+            for &(control, len) in cases {
+                let mut params = [0xaau8; 16];
+                assert_eq!(
+                    dispatch_rm_control(identity, control, &mut params[..len]),
+                    NvStatus::NOT_SUPPORTED,
+                    "control {control:#010x} identity={identity:?}"
+                );
+                assert_eq!(
+                    params, [0xaau8; 16],
+                    "control {control:#010x} must not write fabricated params"
+                );
+            }
+        }
+        // Undersized params still fail closed on shape, not data (the
+        // ECC arm has no minimum-length check and refuses at any size).
+        for &(control, len) in cases {
+            let mut short = [0xaau8; 16];
+            if len <= 4 || control == cmd::NV2080_CTRL_CMD_ECC_GET_AGGREGATE_ERROR_COUNTS {
+                continue;
+            }
+            assert_eq!(
+                dispatch_rm_control(ampere(0x174a_1000), control, &mut short[..4]),
+                NvStatus::INVALID_ARGUMENT,
+                "control {control:#010x} short params"
+            );
+        }
     }
 
     #[test]
