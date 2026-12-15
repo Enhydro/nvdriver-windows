@@ -22,6 +22,17 @@ unsafe extern "system" fn ddi_unsupported() -> usize {
     E_NOTIMPL as u32 as usize
 }
 
+/// `RecycleCreateCommandList` (slot 147) and `RecycleCreateDeferredContext`
+/// (slot 148) return `HRESULT`; the public pages for
+/// `PFND3D11DDI_RECYCLECREATECOMMANDLIST` and
+/// `PFND3D11DDI_RECYCLECREATEDEFERREDCONTEXT` list only `S_OK` (created) and
+/// `E_OUTOFMEMORY` (could not allocate required memory). This UMD creates no
+/// command list or deferred context, so `S_OK` (the old `ddi_stub` 0) would be
+/// fake success. `E_OUTOFMEMORY` is the documented failure for "cannot create".
+unsafe extern "system" fn recycle_create_unsupported() -> i32 {
+    E_OUTOFMEMORY
+}
+
 #[cfg(test)]
 pub(crate) fn all_device_slots_present(functions: &D3D11DdiDeviceFuncs) -> bool {
     let pointers = unsafe {
@@ -261,6 +272,8 @@ fn make_device_functions() -> D3D11DdiDeviceFuncs {
     functions.pfnQueryGetData = crate::ddi_state::query_get_data as *const () as DdiFn;
     functions.pfnResourceIsStagingBusy =
         crate::ddi_state::resource_is_staging_busy as *const () as DdiFn;
+    functions.pfnRecycleCreateCommandList = recycle_create_unsupported as *const () as DdiFn;
+    functions.pfnRecycleCreateDeferredContext = recycle_create_unsupported as *const () as DdiFn;
     for handler in [
         &mut functions.pfnResourceMap,
         &mut functions.pfnOpenResource,
@@ -505,6 +518,31 @@ mod tests {
             DecoderBufferType: 0,
             TextureLayout: 0,
         }
+    }
+
+    #[test]
+    fn recycle_create_slots_fail_honestly_instead_of_fake_s_ok() {
+        // Documented returns are only S_OK/E_OUTOFMEMORY; nothing is created,
+        // so both slots must report the documented failure, never S_OK (0).
+        assert_eq!(unsafe { recycle_create_unsupported() }, E_OUTOFMEMORY);
+        assert_ne!(unsafe { recycle_create_unsupported() }, S_OK);
+        let functions = make_device_functions();
+        assert_eq!(
+            functions.pfnRecycleCreateCommandList,
+            recycle_create_unsupported as *const () as DdiFn
+        );
+        assert_eq!(
+            functions.pfnRecycleCreateDeferredContext,
+            recycle_create_unsupported as *const () as DdiFn
+        );
+        assert_ne!(
+            functions.pfnRecycleCreateCommandList,
+            ddi_stub as *const () as DdiFn
+        );
+        assert_ne!(
+            functions.pfnRecycleCreateDeferredContext,
+            ddi_stub as *const () as DdiFn
+        );
     }
 
     #[test]

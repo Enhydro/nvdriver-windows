@@ -273,7 +273,7 @@ Host-testable logic lives in `umd/nvdriver-umd/src/logic.rs`. The DDI wrappers o
 | Query `Begin`/`End`/`GetData` (slots 36, 37, 47) | `returns 0` | `partial`: per-object completion latch in the device store. Pending data returns `S_FALSE` (poll again, never block); completed data is zeroed into the caller buffer, `S_OK`. Unknown/freed/tampered blobs and bad flags are `E_INVALIDARG`. |
 | `ResourceIsStagingBusy` (slot 54) | `returns 0` | `no-op`: always BOOL FALSE. No GPU work is ever outstanding, so nothing can be in flight; a nonzero code would read as busy-forever to a waiter. |
 
-Device-slot counts after the slice: `returns 0` 102, `E_NOTIMPL` 22, constant-size `CalcPrivate*` 17, `partial` 5, counter-info write 1, counter unsupported 1, `no-op` 2.
+Device-slot counts after the slice: `returns 0` 102, `E_NOTIMPL` 22, constant-size `CalcPrivate*` 17, `partial` 5, counter-info write 1, counter unsupported 1, `no-op` 2. (Follow-up honest-failure slice: `RecycleCreateCommandList` and `RecycleCreateDeferredContext` no longer count as `returns 0`; both now return `E_OUTOFMEMORY`, the only documented failure for those `HRESULT` slots, instead of fake `S_OK`.)
 
 `CheckFormatSupport` advertises only the formats named for a desktop compositor. Other feature-level 11_0 formats (for example `R32G32B32A32_FLOAT`, format 2) return `DXGI_ERROR_UNSUPPORTED`. That is this table's limit, not a claim that the feature level forbids them. Format numbers outside `1..=99` return `E_FAIL` ("does not exist" on the DDI page). Enumerators past `BC7_UNORM_SRGB` are **UNVERIFIED** and take that path today. A null output pointer returns `E_INVALIDARG`.
 
