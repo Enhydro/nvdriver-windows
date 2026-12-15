@@ -385,3 +385,363 @@ fn determinism_byte_identical() {
     assert_eq!(n1, n2);
     assert_eq!(&e1[..n1], &e2[..n2]);
 }
+
+fn lcg_nibbles(seed: u8, n: usize) -> Rad {
+    let mut r = Rad::direct();
+    r.len = n;
+    let mut s = seed;
+    let mut i = 0;
+    while i < n && i < MAX_RAD_NIBBLES {
+        s = s.wrapping_mul(31).wrapping_add(17);
+        r.nibbles[i] = (s >> 4) & 0x0f;
+        i += 1;
+    }
+    r
+}
+
+#[test]
+fn request_code_table_round_trip() {
+    // [A] All ten model request codes are sequential 1..=10 and
+    // round-trip; codes outside the table are unknown.
+    let all = [
+        SbRequest::LinkAddress,
+        SbRequest::EnumPathResources,
+        SbRequest::AllocatePayload,
+        SbRequest::QueryPayload,
+        SbRequest::ClearPayloadTable,
+        SbRequest::ConnStatusNotify,
+        SbRequest::RemoteDpcdRead,
+        SbRequest::RemoteDpcdWrite,
+        SbRequest::PowerUpPhy,
+        SbRequest::PowerDownPhy,
+    ];
+    let mut i = 0;
+    while i < all.len() {
+        assert_eq!(all[i].code(), (i + 1) as u8);
+        assert_eq!(SbRequest::from_code(all[i].code()), Some(all[i]));
+        i += 1;
+    }
+    for bad in [0u8, 0x0b, 0x40, 0xff] {
+        assert_eq!(SbRequest::from_code(bad), None);
+    }
+}
+
+#[test]
+fn rad_property_round_trip_and_truncation() {
+    // [A] Every RAD length 0..=7 round-trips (deterministic nibble
+    // sweep); a short output buffer or truncated input fails with
+    // its own class; odd lengths zero-pad the low nibble.
+    let mut n = 0usize;
+    while n <= MAX_RAD_NIBBLES {
+        let r = lcg_nibbles(0x5a, n);
+        let mut buf = [0u8; 8];
+        let used = encode_rad(&r, &mut buf).unwrap();
+        assert_eq!(used, 1 + n.div_ceil(2));
+        if n % 2 == 1 {
+            assert_eq!(buf[used - 1] & 0x0f, 0, "pad nibble for n={n}");
+        }
+        let (back, consumed) = decode_rad(&buf[..used]).unwrap();
+        assert_eq!((back, consumed), (r, used));
+        // One byte short of the encoded form is truncated.
+        if used > 1 {
+            assert_eq!(decode_rad(&buf[..used - 1]), Err(SbError::Truncated));
+        }
+        // Output buffer one byte too small is BadLength.
+        assert_eq!(
+            encode_rad(&r, &mut buf[..used - 1]),
+            Err(SbError::BadLength)
+        );
+        n += 1;
+    }
+    // Direct (empty) RAD encodes to the bare count byte.
+    let mut one = [0u8; 1];
+    assert_eq!(encode_rad(&Rad::direct(), &mut one), Ok(1));
+    assert_eq!(one[0], 0);
+}
+
+#[test]
+fn crc_properties() {
+    // [A] CRC-8/SMBUS check value for "123456789" is 0xF4; appending
+    // the CRC to a message folds back to zero residue; CRC-4 stays
+    // in its nibble and is zero on empty input.
+    assert_eq!(crc8_smbus(b"123456789"), 0xf4);
+    assert_eq!(crc8_smbus(&[]), 0);
+    assert_eq!(crc4_itu(&[]), 0);
+    let cases: [&[u8]; 4] = [
+        b"a",
+        b"hello",
+        &[0xff, 0x00, 0x7f],
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    ];
+    let mut ci = 0;
+    while ci < cases.len() {
+        let data = cases[ci];
+        let c8 = crc8_smbus(data);
+        let mut extended = [0u8; 16];
+        extended[..data.len()].copy_from_slice(data);
+        extended[data.len()] = c8;
+        assert_eq!(crc8_smbus(&extended[..data.len() + 1]), 0, "case {ci}");
+        assert!(crc4_itu(data) < 16);
+        ci += 1;
+    }
+}
+
+#[test]
+fn pack_unpack_boundaries() {
+    // [A] Empty and maximum bodies round-trip for every request;
+    // length-field tampering is BadLength, header tampering BadCrc,
+    // and an unknown request code (CRC repaired) is UnknownRequest.
+    let all = [
+        SbRequest::LinkAddress,
+        SbRequest::EnumPathResources,
+        SbRequest::AllocatePayload,
+        SbRequest::QueryPayload,
+        SbRequest::ClearPayloadTable,
+        SbRequest::ConnStatusNotify,
+        SbRequest::RemoteDpcdRead,
+        SbRequest::RemoteDpcdWrite,
+        SbRequest::PowerUpPhy,
+        SbRequest::PowerDownPhy,
+    ];
+    let mut i = 0;
+    while i < all.len() {
+        let pkt = pack_message(all[i], &[]).unwrap();
+        assert_eq!(pkt.len, 5);
+        assert_eq!(unpack_message(&pkt), Ok((all[i], 4, 0)));
+        i += 1;
+    }
+    let big = [0xabu8; MAX_SB_BODY];
+    let pkt = pack_message(SbRequest::AllocatePayload, &big).unwrap();
+    assert_eq!(pkt.len, 4 + MAX_SB_BODY + 1);
+    assert_eq!(
+        unpack_message(&pkt),
+        Ok((SbRequest::AllocatePayload, 4, MAX_SB_BODY))
+    );
+    // Length-field tampering (declared vs actual) is BadLength.
+    let mut short = pkt;
+    short.len -= 1;
+    assert_eq!(unpack_message(&short), Err(SbError::BadLength));
+    let mut tiny = pkt;
+    tiny.len = 4;
+    assert_eq!(unpack_message(&tiny), Err(SbError::BadLength));
+    // Header byte tamper breaks the header CRC.
+    let mut badh = pkt;
+    badh.bytes[0] ^= 0x01;
+    assert_eq!(unpack_message(&badh), Err(SbError::BadCrc));
+    // Unknown request code with the body CRC repaired.
+    let mut unk = pack_message(SbRequest::LinkAddress, &[1, 2, 3]).unwrap();
+    unk.bytes[3] = 0x7f;
+    let end = 4 + 3;
+    unk.bytes[end] = crc8_smbus(&unk.bytes[3..end]);
+    assert_eq!(unpack_message(&unk), Err(SbError::UnknownRequest));
+}
+
+#[test]
+fn codec_truncation_boundaries() {
+    // [A] Every decoder fails Truncated below its exact size and
+    // every encoder fails BadLength into a short buffer; flag bits
+    // outside the defined masks are ignored on decode.
+    let port = SbPort {
+        port_number: 0xff,
+        peer_mst_capable: true,
+        ddps: true,
+        guid: [9u8; 8],
+    };
+    let mut pb = [0u8; 16];
+    assert_eq!(
+        encode_sb_port(&port, &mut pb[..10]),
+        Err(SbError::BadLength)
+    );
+    assert_eq!(encode_sb_port(&port, &mut pb), Ok(11));
+    let mut len = 0usize;
+    while len < 11 {
+        assert_eq!(decode_sb_port(&pb[..len]), Err(SbError::Truncated));
+        len += 1;
+    }
+    let mut dirty_flags = pb;
+    dirty_flags[1] = 0xff;
+    let decoded = decode_sb_port(&dirty_flags[..11]).unwrap();
+    assert!(decoded.peer_mst_capable && decoded.ddps);
+    let pr = PathResources {
+        full_pbn: 0xffff,
+        avail_pbn: 0,
+    };
+    let mut b4 = [0u8; 4];
+    assert_eq!(
+        encode_path_resources(&pr, &mut b4[..3]),
+        Err(SbError::BadLength)
+    );
+    assert_eq!(encode_path_resources(&pr, &mut b4), Ok(4));
+    assert_eq!(decode_path_resources(&b4[..3]), Err(SbError::Truncated));
+    assert_eq!(decode_path_resources(&b4).unwrap(), pr);
+    let ap = AllocatePayloadReq {
+        port: 2,
+        vcpi: 0,
+        pbn: 1,
+    };
+    assert_eq!(
+        encode_allocate_payload(&ap, &mut b4),
+        Err(SbError::BadLength)
+    );
+    assert_eq!(decode_allocate_payload(&b4[..3]), Err(SbError::Truncated));
+    let cs = ConnStatusNotify {
+        guid: [3u8; 8],
+        port: 7,
+        connected: false,
+        legacy: true,
+    };
+    let mut b10 = [0u8; 10];
+    assert_eq!(
+        encode_conn_status(&cs, &mut b10[..9]),
+        Err(SbError::BadLength)
+    );
+    assert_eq!(decode_conn_status(&b10[..9]), Err(SbError::Truncated));
+    assert_eq!(encode_conn_status(&cs, &mut b10), Ok(10));
+    assert_eq!(decode_conn_status(&b10).unwrap(), cs);
+    // Undefined flag bits in the notify byte are ignored.
+    let mut dirty = b10;
+    dirty[9] |= 0xfc;
+    assert_eq!(decode_conn_status(&dirty).unwrap(), cs);
+}
+
+#[test]
+fn stream_pbn_exact_and_monotonic() {
+    // [A] PBN = ceil(need*64/avail): 1080p60 on HBR2x4 is exactly 14,
+    // 4K60 exactly 53; a zero-need stream floors to 1; PBN never
+    // decreases as pixel clock grows.
+    assert_eq!(stream_pbn(148_500, 24, LinkRate::Hbr2, 4, false), 14);
+    assert_eq!(stream_pbn(594_000, 24, LinkRate::Hbr2, 4, false), 53);
+    assert_eq!(stream_pbn(1, 1, LinkRate::Rbr, 1, false), 1);
+    assert_eq!(stream_pbn(0, 24, LinkRate::Hbr2, 4, false), 1);
+    let mut prev = 0u64;
+    let mut pclk = 0u32;
+    while pclk <= 594_000 {
+        let pbn = stream_pbn(pclk, 24, LinkRate::Hbr2, 4, false);
+        assert!(pbn >= prev, "pclk {pclk}: {pbn} < {prev}");
+        prev = pbn;
+        pclk += 74_250;
+    }
+}
+
+#[test]
+fn vcpi_allocator_boundaries() {
+    // [A] Error ordering (bad PBN before stream-count), VCPI ids are
+    // monotonic and never reused after free, double-free fails, and
+    // first-fit skips holes that are too small.
+    let mut t = VcpiTable::new();
+    let a = t.allocate(1, 10).unwrap();
+    let b = t.allocate(1, 10).unwrap();
+    assert_eq!((a.vcpi, b.vcpi), (1, 2));
+    t.free(a.vcpi).unwrap();
+    assert_eq!(t.free(a.vcpi), Err(MstError::UnknownVcpi));
+    assert_eq!(t.free(0), Err(MstError::UnknownVcpi));
+    // Hole of 10 at slot 1..11 cannot fit 15: first-fit lands at 21.
+    let c = t.allocate(1, 15).unwrap();
+    assert_eq!(c.start, 21);
+    assert_eq!(c.vcpi, 3, "vcpi ids never reuse a freed id");
+    // Fill the stream table, then bad-PBN still reports SlotsExhausted.
+    let mut full = VcpiTable::new();
+    let mut k = 0u8;
+    while k < MAX_VCPI_ALLOCS as u8 {
+        full.allocate(k, 1).unwrap();
+        k += 1;
+    }
+    assert_eq!(full.allocate(9, 0), Err(MstError::SlotsExhausted));
+    assert_eq!(full.allocate(9, 64), Err(MstError::SlotsExhausted));
+    assert_eq!(full.allocate(9, 1), Err(MstError::TooManyStreams));
+    // Exact-fit allocation of all 63 slots.
+    let mut exact = VcpiTable::new();
+    let whole = exact.allocate(1, 63).unwrap();
+    assert_eq!((whole.start, whole.len), (1, 63));
+    assert_eq!(exact.used_slots(), 63);
+    assert_eq!(exact.allocate(2, 1), Err(MstError::SlotsExhausted));
+}
+
+#[test]
+fn plan_routes_validation_order() {
+    // [A] Checks run in order: head count, head id, endpoint
+    // presence, RAD depth — each before any allocation for that
+    // request. Absent endpoints and over-deep RADs fail closed.
+    let eps = [Endpoint {
+        id: 0,
+        rad: Rad::direct(),
+        sor: 0,
+        present: true,
+    }];
+    let good = HeadRequest {
+        head: 0,
+        endpoint: 0,
+        pixel_clock_khz: 148_500,
+        bpp: 24,
+    };
+    // Five requests: TooManyHeads beats the bad endpoint inside.
+    let bad_ep = HeadRequest {
+        endpoint: 9,
+        ..good
+    };
+    let five = [bad_ep, good, good, good, good];
+    let mut t = VcpiTable::new();
+    assert_eq!(
+        plan_routes(&five, &eps, &mut t, LinkRate::Hbr2, 4, false),
+        Err(MstError::TooManyHeads)
+    );
+    assert_eq!(t.used_slots(), 0);
+    // Head id out of range.
+    let head4 = [HeadRequest { head: 4, ..good }];
+    assert_eq!(
+        plan_routes(&head4, &eps, &mut t, LinkRate::Hbr2, 4, false),
+        Err(MstError::TooManyHeads)
+    );
+    // Endpoint present=false is unknown, not routable.
+    let absent = [Endpoint {
+        id: 0,
+        rad: Rad::direct(),
+        sor: 0,
+        present: false,
+    }];
+    assert_eq!(
+        plan_routes(&[good], &absent, &mut t, LinkRate::Hbr2, 4, false),
+        Err(MstError::UnknownEndpoint)
+    );
+    assert_eq!(t.used_slots(), 0);
+    // RAD deeper than the model bound.
+    let mut deep_rad = Rad::direct();
+    deep_rad.len = MAX_RAD_NIBBLES + 1;
+    let deep = [Endpoint {
+        id: 0,
+        rad: deep_rad,
+        sor: 0,
+        present: true,
+    }];
+    assert_eq!(
+        plan_routes(&[good], &deep, &mut t, LinkRate::Hbr2, 4, false),
+        Err(MstError::DepthExceeded)
+    );
+    assert_eq!(t.used_slots(), 0);
+}
+
+#[test]
+fn release_endpoint_multiple_and_short_freed_buf() {
+    // [A] Release frees every allocation of the endpoint; a freed-id
+    // buffer shorter than the id list truncates the report (not the
+    // freeing); released slots are reusable from slot 1.
+    let mut t = VcpiTable::new();
+    let a = t.allocate(5, 5).unwrap();
+    let b = t.allocate(5, 7).unwrap();
+    let _other = t.allocate(6, 3).unwrap();
+    let mut freed = [0u8; 8];
+    let n = release_endpoint(&mut t, 5, &mut freed);
+    assert_eq!(n, 2);
+    assert_eq!(&freed[..n], &[a.vcpi, b.vcpi]);
+    assert_eq!(t.used_slots(), 3);
+    let again = t.allocate(5, 5).unwrap();
+    assert_eq!(again.start, 1);
+    // Short report buffer: both ids freed, only one reported.
+    let mut t2 = VcpiTable::new();
+    t2.allocate(5, 5).unwrap();
+    t2.allocate(5, 5).unwrap();
+    let mut one = [0u8; 1];
+    assert_eq!(release_endpoint(&mut t2, 5, &mut one), 1);
+    assert_eq!(t2.used_slots(), 0);
+    assert_eq!(t2.alloc_len, 0);
+}
