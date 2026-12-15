@@ -1079,4 +1079,359 @@ mod tests {
         // Declared 2 extensions but only 1 supplied fails closed.
         assert!(validated_extent(&blob(&[base2, cta])[..256]).is_err());
     }
+
+    #[test]
+    fn base_error_ordering_short_checksum_header_version() {
+        // [A] Precedence in parse_base_block: length, checksum, magic,
+        // version. A fault fixed in isolation surfaces its own class.
+        let short = [0xffu8; 10];
+        assert_eq!(
+            parse_base_block(&short),
+            Err(EdidError::ShortBuffer { offset: 10 })
+        );
+        // Bad magic AND bad checksum -> checksum wins.
+        let mut both_bad = base_1080p60();
+        both_bad[1] = 0x00;
+        assert_eq!(
+            parse_base_block(&both_bad),
+            Err(EdidError::BadChecksum { block: 0 })
+        );
+        // Bad magic with the checksum repaired -> BadHeader at byte 1.
+        fix_checksum(&mut both_bad);
+        assert_eq!(
+            parse_base_block(&both_bad),
+            Err(EdidError::BadHeader { offset: 1 })
+        );
+        // Bad version with the checksum repaired -> BadVersion at 18.
+        let mut bad_ver = base_1080p60();
+        bad_ver[18] = 2;
+        fix_checksum(&mut bad_ver);
+        assert_eq!(
+            parse_base_block(&bad_ver),
+            Err(EdidError::BadVersion { offset: 18 })
+        );
+        // Every magic position is checked: corrupt each in turn.
+        for pos in 0usize..8 {
+            let mut b = base_1080p60();
+            b[pos] ^= 0xff;
+            fix_checksum(&mut b);
+            assert_eq!(
+                parse_base_block(&b),
+                Err(EdidError::BadHeader { offset: pos }),
+                "magic byte {pos}"
+            );
+        }
+    }
+
+    #[test]
+    fn established_mode_boundaries() {
+        // [A] Bits 0..=16 map to the VESA table; 17..=255 are None.
+        assert_eq!(established_mode(0), Some((720, 400, 70)));
+        assert_eq!(established_mode(2), Some((640, 480, 60)));
+        assert_eq!(established_mode(16), Some((1152, 870, 75)));
+        let mut bit = 17u8;
+        loop {
+            assert_eq!(established_mode(bit), None, "bit {bit}");
+            if bit == 255 {
+                break;
+            }
+            bit += 1;
+        }
+    }
+
+    #[test]
+    fn vendor_basic_decode_boundaries() {
+        let base = parse_base_block(&base_1080p60()).unwrap();
+        assert_eq!(&base.vendor.manuf_chars, b"ABC");
+        assert_eq!(base.vendor.week, 1);
+        assert_eq!(base.vendor.year, 2020);
+        assert!(base.basic.digital);
+        // 0xa5 = 1010_0101: bit depth 2 (8 bpc), interface 5.
+        assert_eq!(base.basic.bit_depth, 2);
+        assert_eq!(base.basic.video_interface, 5);
+        // gamma byte 120 -> 100 + 120*100/128 = 193.
+        assert_eq!(base.basic.gamma_x100, 193);
+        // Analog input: depth/interface forced to 0; gamma 0xff -> 0.
+        let mut analog = base_1080p60();
+        analog[20] = 0x7f;
+        analog[23] = 0xff;
+        fix_checksum(&mut analog);
+        let ab = parse_base_block(&analog).unwrap();
+        assert!(!ab.basic.digital);
+        assert_eq!(ab.basic.bit_depth, 0);
+        assert_eq!(ab.basic.video_interface, 0);
+        assert_eq!(ab.basic.gamma_x100, 0);
+    }
+
+    #[test]
+    fn standard_timing_unused_slots_and_aspects() {
+        // [A] (0,0) and (1,1) slots are unused; aspect bits 7..6 pick
+        // the height ratio on width (b0+31)*8.
+        let mut b = base_1080p60();
+        for i in 0..8 {
+            b[38 + i * 2] = 0x01;
+            b[38 + i * 2 + 1] = 0x01;
+        }
+        fix_checksum(&mut b);
+        let base = parse_base_block(&b).unwrap();
+        assert!(base.standard.iter().all(|s| s.is_none()));
+        // Width 1920 (b0=0xd1): aspects give 1200/1440/1536/1080.
+        let expect_h = [1200u32, 1440, 1536, 1080];
+        let mut aspect = 0u8;
+        while aspect < 4 {
+            let mut blk = base_1080p60();
+            blk[38] = 0xd1;
+            blk[39] = aspect << 6;
+            fix_checksum(&mut blk);
+            let base = parse_base_block(&blk).unwrap();
+            let st = base.standard[0].unwrap();
+            assert_eq!(
+                (st.width, st.height, st.refresh_hz),
+                (1920, expect_h[aspect as usize], 60)
+            );
+            aspect += 1;
+        }
+    }
+
+    #[test]
+    fn descriptor_kinds_and_absent_preferred() {
+        // [A] Serial 0xFF, range-limits 0xFD, reserved shapes, and the
+        // no-DTD / no-name absence paths.
+        let mut b = base_1080p60();
+        // Slot 0: monitor serial "SN-123" at off 54.
+        for i in 0..18 {
+            b[54 + i] = 0;
+        }
+        b[54 + 3] = 0xff;
+        let serial = b"SN-123       ";
+        let mut i = 0;
+        while i < 13 {
+            b[54 + 5 + i] = serial[i];
+            i += 1;
+        }
+        // Slot 1: range limits at off 72.
+        for i in 0..18 {
+            b[72 + i] = 0;
+        }
+        b[72 + 3] = 0xfd;
+        b[72 + 5] = 48;
+        b[72 + 6] = 75;
+        b[72 + 7] = 83;
+        b[72 + 8] = 160;
+        b[72 + 9] = 60; // 600 MHz in 10 MHz units
+                        // Slot 2: nonzero byte 2 with zero clock -> Reserved.
+        for i in 0..18 {
+            b[90 + i] = 0;
+        }
+        b[90 + 2] = 1;
+        // Slot 3: keep the name? No: zero it so name lookup is absent
+        // only if slot order says so -- slot 1 here replaces the name.
+        fix_checksum(&mut b);
+        let base = parse_base_block(&b).unwrap();
+        assert_eq!(base.descriptors[0], Descriptor::MonitorSerial(*serial));
+        assert_eq!(
+            base.descriptors[1],
+            Descriptor::RangeLimits(RangeLimits {
+                min_v_hz: 48,
+                max_v_hz: 75,
+                min_h_khz: 83,
+                max_h_khz: 160,
+                max_pclk_mhz: 60,
+            })
+        );
+        assert_eq!(base.descriptors[2], Descriptor::Reserved);
+        assert!(monitor_name(&base).is_none());
+        // Minimal block: no DTD, no name, no standard timings.
+        let mut minb = [0u8; 128];
+        minb[0..8].copy_from_slice(&EDID_HEADER_MAGIC);
+        minb[18] = 1;
+        minb[19] = 4;
+        for i in 0..8 {
+            minb[38 + i * 2] = 0;
+            minb[38 + i * 2 + 1] = 0;
+        }
+        fix_checksum(&mut minb);
+        let minbase = parse_base_block(&minb).unwrap();
+        assert!(preferred_dtd(&minbase).is_none());
+        assert!(monitor_name(&minbase).is_none());
+    }
+
+    #[test]
+    fn cta_dtd_offset_boundaries() {
+        // [A] dtd_off must satisfy 4 <= dtd_off <= 127 (doc: DTDs sit
+        // after the data-block collection, checksum at 127).
+        for off in [0u8, 1, 2, 3, 128, 255] {
+            let mut b = [0u8; 128];
+            b[0] = CTA_TAG;
+            b[1] = 3;
+            b[2] = off;
+            fix_checksum(&mut b);
+            assert_eq!(
+                parse_cta_block(&b),
+                Err(EdidError::BadCta { offset: 2 }),
+                "dtd_off {off}"
+            );
+        }
+        for off in [4u8, 127] {
+            let mut b = [0u8; 128];
+            b[0] = CTA_TAG;
+            b[1] = 3;
+            b[2] = off;
+            fix_checksum(&mut b);
+            let cta = parse_cta_block(&b).unwrap();
+            assert_eq!(cta.vic_count, 0);
+            assert_eq!(cta.dtd_count, 0);
+        }
+        // Wrong tag beats everything in the CTA parser.
+        let base = base_1080p60();
+        assert_eq!(parse_cta_block(&base), Err(EdidError::BadCta { offset: 0 }));
+        assert_eq!(
+            parse_cta_block(&base[..64]),
+            Err(EdidError::ShortBuffer { offset: 64 })
+        );
+    }
+
+    #[test]
+    fn cta_datablock_crossing_and_short_vsdb_rejected() {
+        // [A] Doc: overlong data blocks crossing the DTD offset are
+        // rejected; a VSDB shorter than its 3-byte OUI is rejected.
+        let mut cross = [0u8; 128];
+        cross[0] = CTA_TAG;
+        cross[1] = 3;
+        cross[2] = 6; // collection ends at 6
+        cross[4] = (2 << 5) | 31; // VDB claims 31 body bytes
+        fix_checksum(&mut cross);
+        assert_eq!(
+            parse_cta_block(&cross),
+            Err(EdidError::BadDataBlock { offset: 4 })
+        );
+        let mut short_vsdb = [0u8; 128];
+        short_vsdb[0] = CTA_TAG;
+        short_vsdb[1] = 3;
+        short_vsdb[2] = 7; // header + 2 body bytes
+        short_vsdb[4] = (3 << 5) | 2;
+        fix_checksum(&mut short_vsdb);
+        assert_eq!(
+            parse_cta_block(&short_vsdb),
+            Err(EdidError::BadDataBlock { offset: 5 })
+        );
+        // Zero-length extended-tag block is also rejected.
+        let mut empty_ext = [0u8; 128];
+        empty_ext[0] = CTA_TAG;
+        empty_ext[1] = 3;
+        empty_ext[2] = 5;
+        empty_ext[4] = 7 << 5;
+        fix_checksum(&mut empty_ext);
+        assert_eq!(
+            parse_cta_block(&empty_ext),
+            Err(EdidError::BadDataBlock { offset: 4 })
+        );
+    }
+
+    #[test]
+    fn cta_vsdb_ouis_and_extended_tags() {
+        // [A] HDMI VSDB OUI 00-0C-03 and HDMI Forum VSDB OUI C4-5D-D8
+        // set their presence bits; other OUIs set neither. Extended
+        // tags record payload length (colorimetry / HDR static).
+        let mut b = [0u8; 128];
+        b[0] = CTA_TAG;
+        b[1] = 3;
+        // VSDB HDMI: header 4, len 3 -> off 4..8.
+        b[4] = (3 << 5) | 3;
+        b[5] = 0x03;
+        b[6] = 0x0c;
+        b[7] = 0x00;
+        // VSDB Forum: header 8, len 3 -> off 8..12.
+        b[8] = (3 << 5) | 3;
+        b[9] = 0xd8;
+        b[10] = 0x5d;
+        b[11] = 0xc4;
+        // Extended tag 4 (colorimetry), payload 2: header 12, len 3.
+        b[12] = (7 << 5) | 3;
+        b[13] = 4;
+        b[16] = (7 << 5) | 2;
+        b[17] = 6;
+        b[2] = 20; // dtd_offset
+        fix_checksum(&mut b);
+        let cta = parse_cta_block(&b).unwrap();
+        assert!(cta.hdmi_vsdb);
+        assert!(cta.hdmi_forum_vsdb);
+        assert_eq!(cta.colorimetry, 2);
+        assert_eq!(cta.hdr_static, 1);
+        // Unknown OUI sets neither presence bit.
+        let mut u = [0u8; 128];
+        u[0] = CTA_TAG;
+        u[1] = 3;
+        u[2] = 8;
+        u[4] = (3 << 5) | 3;
+        u[5] = 0xaa;
+        u[6] = 0xbb;
+        u[7] = 0xcc;
+        fix_checksum(&mut u);
+        let cta2 = parse_cta_block(&u).unwrap();
+        assert!(!cta2.hdmi_vsdb);
+        assert!(!cta2.hdmi_forum_vsdb);
+    }
+
+    #[test]
+    fn cta_vic_zero_skipped_native_mask_boundaries() {
+        // [A] VIC 0 (native bit set or not) is dropped; VIC 127 marks
+        // the top bit of word 1 in the 256-bit mask; VIC 1 word 0.
+        let mut b = [0u8; 128];
+        b[0] = CTA_TAG;
+        b[1] = 3;
+        b[2] = 9; // header(4) + VDB(1 + 4)
+        b[4] = (2 << 5) | 4;
+        b[5] = 0x00;
+        b[6] = 0x80;
+        b[7] = 0x80 | 1;
+        b[8] = 0x80 | 0x7f;
+        fix_checksum(&mut b);
+        let cta = parse_cta_block(&b).unwrap();
+        assert_eq!(cta.vic_count, 2);
+        assert_eq!(cta.vics[0], 1);
+        assert_eq!(cta.vics[1], 127);
+        assert_eq!(cta.native_vic_mask[0] & 0b10, 0b10);
+        assert_eq!((cta.native_vic_mask[1] >> (127 - 64)) & 1, 1);
+    }
+
+    #[test]
+    fn validate_edid_short_and_unknown_extension() {
+        // [A] Fewer blocks than the base extension count -> ShortBuffer;
+        // an unknown tag with a good checksum is reported, with a bad
+        // checksum rejected at its block index.
+        let mut base = base_1080p60();
+        base[126] = 2;
+        fix_checksum(&mut base);
+        assert_eq!(
+            validate_edid(&base),
+            Err(EdidError::ShortBuffer { offset: 128 })
+        );
+        let mut full = [0u8; 256];
+        full[0..128].copy_from_slice(&base);
+        // Only 1 of 2 extensions present.
+        assert!(validate_edid(&full).is_err());
+        let mut ext = [0u8; 128];
+        ext[0] = 0x6d;
+        ext[1] = 0x01;
+        fix_checksum(&mut ext);
+        assert_eq!(
+            parse_extension(&ext, 3),
+            Ok(Extension::Unknown { tag: 0x6d })
+        );
+        ext[10] = ext[10].wrapping_add(1);
+        assert_eq!(
+            parse_extension(&ext, 3),
+            Err(EdidError::BadChecksum { block: 3 })
+        );
+        // DisplayID with a bad checksum is rejected, not unsupported.
+        let mut did = [0u8; 128];
+        did[0] = DISPLAYID_TAG;
+        did[1] = 0x12;
+        did[5] = 0x01;
+        assert_eq!(
+            parse_extension(&did, 1),
+            Err(EdidError::BadChecksum { block: 1 })
+        );
+    }
 }
