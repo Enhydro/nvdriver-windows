@@ -549,6 +549,240 @@ fn transition_requires_modeset_when_timing_color_or_vrr_changes() {
 }
 
 #[test]
+fn flip_duration_edges_zero_general_and_vrr() {
+    // Range 40..144 Hz: shortest = floor(10^10 / 144_000) = 69_444
+    // (100-ns units), longest = 10^10 / 40_000 = 250_000 exactly.
+    let range = VrrRange {
+        min_refresh_millihz: 40_000,
+        max_refresh_millihz: 144_000,
+    };
+    // Zero is rejected by the explicit-duration validator (it is the
+    // Learn "default mode rate" sentinel); classify maps it instead.
+    assert_eq!(
+        validate_flip_duration_100ns(0, None),
+        Err(MpoError::InvalidFrameTime)
+    );
+    assert_eq!(
+        validate_flip_duration_100ns(0, Some(range)),
+        Err(MpoError::InvalidFrameTime)
+    );
+    assert_eq!(
+        classify_flip_duration_100ns(0, None),
+        Ok(FlipDuration::DefaultRate)
+    );
+    assert_eq!(
+        classify_flip_duration_100ns(0, Some(range)),
+        Ok(FlipDuration::DefaultRate)
+    );
+    // VRR-range bounds (only applied because a range was supplied).
+    assert_eq!(validate_flip_duration_100ns(69_444, Some(range)), Ok(6_945));
+    assert_eq!(
+        validate_flip_duration_100ns(69_443, Some(range)),
+        Err(MpoError::FlipDurationOutOfRange)
+    );
+    assert_eq!(
+        validate_flip_duration_100ns(250_000, Some(range)),
+        Ok(25_000)
+    );
+    assert_eq!(
+        validate_flip_duration_100ns(250_001, Some(range)),
+        Err(MpoError::FlipDurationOutOfRange)
+    );
+    assert_eq!(
+        validate_flip_duration_100ns(1, Some(range)),
+        Err(MpoError::FlipDurationOutOfRange)
+    );
+    // General (non-VRR) flips: no range supplied, so the same values
+    // are accepted — Duration is not a VRR-only signal [A].
+    assert_eq!(validate_flip_duration_100ns(1, None), Ok(1));
+    assert_eq!(validate_flip_duration_100ns(166_667, None), Ok(16_667));
+    assert_eq!(
+        validate_flip_duration_100ns(166_667, Some(range)),
+        Ok(16_667)
+    );
+    assert_eq!(
+        classify_flip_duration_100ns(166_667, None),
+        Ok(FlipDuration::ExplicitUs(16_667))
+    );
+    // Method form delegates to the free function with its own range.
+    assert_eq!(range.validate_flip_duration_100ns(69_444), Ok(6_945));
+    assert_eq!(
+        range.validate_flip_duration_100ns(250_001),
+        Err(MpoError::FlipDurationOutOfRange)
+    );
+    // Overflow: microsecond conversion must never wrap into acceptance.
+    assert_eq!(
+        validate_flip_duration_100ns(u64::MAX, None),
+        Err(MpoError::DurationOverflow)
+    );
+    assert_eq!(
+        validate_flip_duration_100ns(u64::MAX - 5, None),
+        Err(MpoError::DurationOverflow)
+    );
+    assert_eq!(
+        validate_flip_duration_100ns(42_949_672_950, None),
+        Ok(u32::MAX)
+    );
+    assert_eq!(
+        validate_flip_duration_100ns(42_949_672_951, None),
+        Err(MpoError::DurationOverflow)
+    );
+    // Invalid ranges are rejected (after zero/overflow) when supplied.
+    for bad in [
+        VrrRange {
+            min_refresh_millihz: 0,
+            max_refresh_millihz: 100_000,
+        },
+        VrrRange {
+            min_refresh_millihz: 200_000,
+            max_refresh_millihz: 100_000,
+        },
+        VrrRange {
+            min_refresh_millihz: 1,
+            max_refresh_millihz: 540_001,
+        },
+    ] {
+        assert_eq!(
+            validate_flip_duration_100ns(100_000, Some(bad)),
+            Err(MpoError::InvalidVrrRange)
+        );
+    }
+}
+
+#[test]
+fn flip_duration_vrr_head_state_adapter() {
+    use crate::gpu::display::vrr_gsync::VrrHeadState;
+    use nv_win_abi::NvStatus;
+
+    let mut head = VrrHeadState::new();
+    // Never configured: not a VRR-enabled target, no default fallback.
+    assert_eq!(
+        head.validate_flip_duration_100ns(166_667),
+        Err(MpoError::InvalidVrrRange)
+    );
+    assert_eq!(head.configure(0, 144, None), NvStatus::INVALID_ARGUMENT);
+    assert_eq!(
+        head.validate_flip_duration_100ns(166_667),
+        Err(MpoError::InvalidVrrRange)
+    );
+    assert_eq!(head.configure(40, 144, None), NvStatus::OK);
+    assert_eq!(head.validate_flip_duration_100ns(69_444), Ok(6_945));
+    assert_eq!(
+        head.validate_flip_duration_100ns(250_001),
+        Err(MpoError::FlipDurationOutOfRange)
+    );
+    assert_eq!(
+        head.validate_flip_duration_100ns(0),
+        Err(MpoError::InvalidFrameTime)
+    );
+}
+
+/// Deterministic xorshift64 (no RNG crate; `no_std` core).
+struct XorShift64(u64);
+
+impl XorShift64 {
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next_u64() % n
+    }
+}
+
+#[test]
+fn flip_duration_property_never_panics_and_matches_oracle() {
+    // Independent oracle, recomputed with u128/rational arithmetic:
+    // zero -> InvalidFrameTime; ceil-to-us overflows u32 ->
+    // DurationOverflow; supplied range invalid -> InvalidVrrRange;
+    // supplied range bounds are floor(10^10/max) ..= ceil(10^10/min)
+    // in 100-ns units; no range -> no bounds check.
+    let mut rng = XorShift64(0x9E37_79B9_7F4A_7C15);
+    for _ in 0..20_000 {
+        let min_millihz = 1 + rng.below(200_000);
+        let max_millihz = min_millihz + rng.below(540_001 - min_millihz);
+        let valid_range = VrrRange {
+            min_refresh_millihz: u32::try_from(min_millihz).expect("bounded"),
+            max_refresh_millihz: u32::try_from(max_millihz).expect("bounded"),
+        };
+        let range = match rng.below(4) {
+            0 => None,
+            1 => Some(valid_range),
+            2 => Some(VrrRange {
+                min_refresh_millihz: u32::try_from(rng.below(600_000)).expect("bounded"),
+                max_refresh_millihz: u32::try_from(rng.below(600_000)).expect("bounded"),
+            }),
+            _ => Some(VrrRange {
+                min_refresh_millihz: 40_000,
+                max_refresh_millihz: 144_000,
+            }),
+        };
+        let duration_100ns = match rng.below(6) {
+            0 => rng.below(400_000),
+            1 => {
+                let lo = 10_000_000_000u64 / u64::from(valid_range.max_refresh_millihz);
+                let hi = (10_000_000_000u64 + u64::from(valid_range.min_refresh_millihz) - 1)
+                    / u64::from(valid_range.min_refresh_millihz);
+                let base = if rng.below(2) == 0 { lo } else { hi };
+                base.saturating_add(rng.below(7))
+                    .saturating_sub(rng.below(7))
+            }
+            2 => 42_949_672_950u64
+                .saturating_add(rng.below(21))
+                .saturating_sub(rng.below(21)),
+            3 => rng.next_u64(),
+            4 => u64::MAX - rng.below(20),
+            _ => rng.below(20),
+        };
+        let ceil_us = u128::from(duration_100ns).div_ceil(10);
+        let expected: Result<u32, MpoError> = if duration_100ns == 0 {
+            Err(MpoError::InvalidFrameTime)
+        } else if ceil_us > u128::from(u32::MAX) {
+            Err(MpoError::DurationOverflow)
+        } else {
+            match range {
+                None => Ok(u32::try_from(ceil_us).expect("fits")),
+                Some(r) => {
+                    if r.min_refresh_millihz == 0
+                        || r.max_refresh_millihz < r.min_refresh_millihz
+                        || r.max_refresh_millihz > 540_000
+                    {
+                        Err(MpoError::InvalidVrrRange)
+                    } else {
+                        let lo = 10_000_000_000u64 / u64::from(r.max_refresh_millihz);
+                        let hi = (10_000_000_000u64 + u64::from(r.min_refresh_millihz) - 1)
+                            / u64::from(r.min_refresh_millihz);
+                        if duration_100ns < lo || duration_100ns > hi {
+                            Err(MpoError::FlipDurationOutOfRange)
+                        } else {
+                            Ok(u32::try_from(ceil_us).expect("fits"))
+                        }
+                    }
+                }
+            }
+        };
+        let got = validate_flip_duration_100ns(duration_100ns, range);
+        assert_eq!(got, expected, "duration={duration_100ns} range={range:?}");
+        if let Ok(us) = got {
+            // Ceiling conversion never understates the request.
+            assert!(u64::from(us) * 10 >= duration_100ns);
+            assert!(duration_100ns > (u64::from(us) - 1) * 10);
+        }
+        let classified = classify_flip_duration_100ns(duration_100ns, range);
+        if duration_100ns == 0 {
+            assert_eq!(classified, Ok(FlipDuration::DefaultRate));
+        } else {
+            assert_eq!(classified, expected.map(FlipDuration::ExplicitUs));
+        }
+    }
+}
+
+#[test]
 fn requires_exactly_one_primary_plane() {
     let mut overlay = primary();
     overlay.kind = PlaneKind::Overlay;

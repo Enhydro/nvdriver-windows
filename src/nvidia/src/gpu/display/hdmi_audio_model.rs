@@ -57,6 +57,19 @@ pub enum InfoFrameError {
     BadLength,
     BadVic,
     BadPayload,
+    /// HDR-shaped frame rejected: the sink did not declare support.
+    UnsupportedBySink,
+}
+
+/// HDR support *as decoded by the caller* from the sink's EDID CTA
+/// block / DisplayPort DPCD. This module invents no bit layout: the
+/// KMD fills this fact from the measured sink fields (which fields,
+/// per sink, remain UNVERIFIED — see `docs/MPO_HDR_VRR_KERNEL_WIRING_SPEC.md`
+/// OQ-5/OQ-10) and owns every register write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinkHdrSupport {
+    /// The sink declares static-metadata (HDR10-class) support.
+    pub hdr10_static: bool,
 }
 
 /// Packed InfoFrame: 4 header bytes + payload, with used length.
@@ -299,6 +312,26 @@ pub fn encode_drm(p: &DrmParams) -> Result<InfoPacket, InfoFrameError> {
         return Err(InfoFrameError::BadPayload);
     }
     pack_infoframe(INFOFRAME_DRM, 1, &db)
+}
+
+/// Encode a DRM InfoFrame only for a sink that declares HDR support.
+///
+/// Honesty gate, checked before payload validation: an HDR-shaped
+/// frame (`eotf != 0`; `0` is the SDR/traditional value) is rejected
+/// with [`InfoFrameError::UnsupportedBySink`] when `sink` does not
+/// declare static-metadata support, so HDR metadata is never silently
+/// framed for a sink that cannot consume it. An `eotf == 0` frame is
+/// not HDR-shaped and passes this gate (payload validation in
+/// [`encode_drm`] still applies). When the sink declares support the
+/// result is byte-identical to [`encode_drm`].
+pub fn encode_drm_for_sink(
+    p: &DrmParams,
+    sink: SinkHdrSupport,
+) -> Result<InfoPacket, InfoFrameError> {
+    if p.eotf != 0 && !sink.hdr10_static {
+        return Err(InfoFrameError::UnsupportedBySink);
+    }
+    encode_drm(p)
 }
 
 /// One CTA-861 Short Audio Descriptor (public 3-byte SAD layout).

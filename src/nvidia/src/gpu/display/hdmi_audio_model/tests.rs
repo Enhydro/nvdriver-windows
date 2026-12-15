@@ -252,3 +252,72 @@ fn eddc_segments_and_determinism() {
     // Zero-block read is immediately done with no ops.
     assert!(EddcReader::new(0).next_op().is_none());
 }
+
+fn drm_for_eotf(eotf: u8) -> DrmParams {
+    DrmParams {
+        eotf,
+        metadata_type: 0,
+        primaries: [34000, 16000, 13250, 34500, 7500, 3000],
+        white_point: [15635, 16450],
+        max_luminance: 1000,
+        min_luminance: 1,
+    }
+}
+
+#[test]
+fn drm_rejected_when_sink_declares_no_hdr() {
+    let no_hdr = SinkHdrSupport {
+        hdr10_static: false,
+    };
+    let hdr = SinkHdrSupport { hdr10_static: true };
+    // HDR-shaped frames (any nonzero EOTF) are rejected outright.
+    for eotf in [1u8, 2, 255] {
+        assert_eq!(
+            encode_drm_for_sink(&drm_for_eotf(eotf), no_hdr),
+            Err(InfoFrameError::UnsupportedBySink)
+        );
+    }
+    // SDR-shaped (eotf 0) passes the gate and encodes unchanged.
+    assert_eq!(
+        encode_drm_for_sink(&drm_for_eotf(0), no_hdr).unwrap(),
+        encode_drm(&drm_for_eotf(0)).unwrap()
+    );
+    // Declared support: byte-identical to the ungated encoder.
+    assert_eq!(
+        encode_drm_for_sink(&drm_for_eotf(1), hdr).unwrap(),
+        encode_drm(&drm_for_eotf(1)).unwrap()
+    );
+    // Sink gate precedes payload validation: unsupported sink plus a
+    // bad payload still reports the sink, never a framed packet.
+    let mut bad = drm_for_eotf(1);
+    bad.primaries[0] = 60_000;
+    assert_eq!(
+        encode_drm_for_sink(&bad, no_hdr),
+        Err(InfoFrameError::UnsupportedBySink)
+    );
+    assert_eq!(
+        encode_drm_for_sink(&bad, hdr),
+        Err(InfoFrameError::BadPayload)
+    );
+}
+
+#[test]
+fn drm_sink_gate_exhaustive_over_eotf_and_support() {
+    // Every EOTF byte value × both sink facts, valid payload:
+    // rejected iff HDR-shaped and unsupported.
+    let mut eotf = 0u32;
+    while eotf <= 255 {
+        for supported in [false, true] {
+            let sink = SinkHdrSupport {
+                hdr10_static: supported,
+            };
+            let got = encode_drm_for_sink(&drm_for_eotf(eotf as u8), sink);
+            if eotf != 0 && !supported {
+                assert_eq!(got, Err(InfoFrameError::UnsupportedBySink));
+            } else {
+                assert_eq!(got.unwrap(), encode_drm(&drm_for_eotf(eotf as u8)).unwrap());
+            }
+        }
+        eotf += 1;
+    }
+}

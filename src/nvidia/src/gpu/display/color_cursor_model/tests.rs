@@ -522,3 +522,44 @@ fn lut_hw_entry_format_and_packing() {
         Err(LutError::Empty)
     );
 }
+
+#[test]
+fn hdr_metadata_blob_rejected_when_sink_declares_no_hdr() {
+    let no_hdr = SinkHdrSupport { hdr_static: false };
+    let hdr = SinkHdrSupport { hdr_static: true };
+    let blob = [0xdeu8, 0xad, 0xbe, 0xef];
+    // Unsupported sink: rejected regardless of blob contents/length.
+    assert_eq!(
+        validate_hdr_metadata_blob_for_sink(&blob, no_hdr),
+        Err(HdrMetadataError::UnsupportedBySink)
+    );
+    assert_eq!(
+        validate_hdr_metadata_blob_for_sink(&[], no_hdr),
+        Err(HdrMetadataError::UnsupportedBySink)
+    );
+    // Supported sink: a present blob passes (contents never parsed);
+    // a present-but-empty blob is still malformed.
+    assert_eq!(validate_hdr_metadata_blob_for_sink(&blob, hdr), Ok(()));
+    assert_eq!(
+        validate_hdr_metadata_blob_for_sink(&[], hdr),
+        Err(HdrMetadataError::EmptyBlob)
+    );
+    // Full length × support matrix.
+    let full = [0xffu8; 32];
+    for len in [0usize, 1, 4, 32] {
+        for supported in [false, true] {
+            let sink = SinkHdrSupport {
+                hdr_static: supported,
+            };
+            let got = validate_hdr_metadata_blob_for_sink(&full[..len], sink);
+            let expected = if !supported {
+                Err(HdrMetadataError::UnsupportedBySink)
+            } else if len == 0 {
+                Err(HdrMetadataError::EmptyBlob)
+            } else {
+                Ok(())
+            };
+            assert_eq!(got, expected, "len={len} supported={supported}");
+        }
+    }
+}

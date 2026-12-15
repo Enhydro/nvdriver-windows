@@ -2,6 +2,7 @@
 //!
 //! Ported from `nvdriver/src/nvidia/src/gpu/vrr_gsync.rs` (`#![no_std]`, `#![forbid(unsafe_code)]`).
 
+use super::mpo_model::{validate_flip_duration_100ns, MpoError, VrrRange};
 use crate::gpu::MmioAccess;
 use nv_win_abi::NvStatus;
 
@@ -51,6 +52,23 @@ impl VrrHeadState {
         self.max_refresh_hz = max_hz;
         self.max_frame_delta_us = max_delta_override_us.unwrap_or(1_000_000 / u32::from(min_hz));
         NvStatus::OK
+    }
+
+    /// Validate an explicit flip `Duration` (100-ns units, see
+    /// `mpo_model::validate_flip_duration_100ns`) against this head's
+    /// configured VRR range. A head that was never configured is not a
+    /// VRR-enabled target, so `InvalidVrrRange` is returned rather
+    /// than falling back to the `new()` defaults. Never enables or
+    /// configures anything: enabling stays a separate, gated step.
+    pub fn validate_flip_duration_100ns(&self, duration_100ns: u64) -> Result<u32, MpoError> {
+        if !self.enabled {
+            return Err(MpoError::InvalidVrrRange);
+        }
+        let range = VrrRange {
+            min_refresh_millihz: u32::from(self.min_refresh_hz) * 1_000,
+            max_refresh_millihz: u32::from(self.max_refresh_hz) * 1_000,
+        };
+        validate_flip_duration_100ns(duration_100ns, Some(range))
     }
 
     pub fn release_frame(&mut self, io: &mut impl MmioAccess, head: u8) -> Result<(), NvStatus> {

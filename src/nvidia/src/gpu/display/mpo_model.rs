@@ -129,6 +129,104 @@ impl VrrRange {
         let longest = div_ceil(1_000_000_000, self.min_refresh_millihz)?;
         Ok(frame_time_us.clamp(shortest, longest))
     }
+
+    /// Validate an explicit flip `Duration` against this VRR range.
+    ///
+    /// This is the range-applying form: call it only when the flip
+    /// targets a VRR-enabled path with a sink-derived range. Use
+    /// [`validate_flip_duration_100ns`] with `None` for a general
+    /// (fixed-refresh) flip, where no VRR range applies.
+    pub fn validate_flip_duration_100ns(self, duration_100ns: u64) -> Result<u32, MpoError> {
+        validate_flip_duration_100ns(duration_100ns, Some(self))
+    }
+}
+
+/// 100-ns units per microsecond (the `Duration` unit below).
+pub const FLIP_DURATION_100NS_PER_US: u64 = 10;
+/// 100-ns units per second.
+const FLIP_DURATION_100NS_PER_SEC: u64 = 10_000_000_000;
+
+/// A flip `Duration` after the general-flip classification of
+/// [`classify_flip_duration_100ns`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlipDuration {
+    /// `Duration == 0`: the default mode rate (Learn:
+    /// `DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3.Duration`).
+    DefaultRate,
+    /// Explicit duration, validated and converted to microseconds
+    /// (ceiling division, so the result never understates the request).
+    ExplicitUs(u32),
+}
+
+fn flip_duration_us_checked(duration_100ns: u64) -> Result<u32, MpoError> {
+    if duration_100ns == 0 {
+        return Err(MpoError::InvalidFrameTime);
+    }
+    let frame_time_us = duration_100ns
+        .checked_add(FLIP_DURATION_100NS_PER_US - 1)
+        .ok_or(MpoError::DurationOverflow)?
+        / FLIP_DURATION_100NS_PER_US;
+    u32::try_from(frame_time_us).map_err(|_| MpoError::DurationOverflow)
+}
+
+/// Validate an explicit flip `Duration` and convert it to microseconds.
+///
+/// `Duration` is the general flip-timing member of
+/// `DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3` (Microsoft
+/// Learn, `d3dkmddi.h`): the time in 100-ns units between this flip
+/// and the next vblank. It is *not* VRR-only — the OS supplies it for
+/// ordinary fixed-refresh flips too — so this validator does not
+/// blanket-reject nonzero values: it rejects `0` (the "default mode
+/// rate" sentinel; use [`classify_flip_duration_100ns`] to map `0`
+/// instead), duration values whose microsecond conversion overflows
+/// `u32`, and — only when `vrr_range` is `Some`, i.e. the caller has
+/// determined this flip targets a VRR-enabled path with a sink-derived
+/// range — values outside that range. `None` means no VRR range
+/// applies and any nonzero, non-overflowing duration is accepted.
+/// Check order is zero, overflow, range validity, range bounds.
+/// Panic-free for every `u64` input.
+///
+/// The KMD widens the wire `UINT Duration` to `u64` before calling; a
+/// wire value can therefore never trip the overflow arm, which exists
+/// for the model's own callers and property tests.
+pub fn validate_flip_duration_100ns(
+    duration_100ns: u64,
+    vrr_range: Option<VrrRange>,
+) -> Result<u32, MpoError> {
+    let frame_time_us = flip_duration_us_checked(duration_100ns)?;
+    if let Some(range) = vrr_range {
+        range.validate()?;
+        // Exact range check in 100-ns units. `validate` bounds the
+        // millihz fields (min >= 1, max <= 540_000), so neither
+        // division can hit zero and the additions cannot overflow.
+        let shortest_100ns = FLIP_DURATION_100NS_PER_SEC / u64::from(range.max_refresh_millihz);
+        let longest_100ns = FLIP_DURATION_100NS_PER_SEC
+            .checked_add(u64::from(range.min_refresh_millihz) - 1)
+            .ok_or(MpoError::DurationOverflow)?
+            / u64::from(range.min_refresh_millihz);
+        if duration_100ns < shortest_100ns || duration_100ns > longest_100ns {
+            return Err(MpoError::FlipDurationOutOfRange);
+        }
+    }
+    Ok(frame_time_us)
+}
+
+/// Classify a flip `Duration`: `0` maps to [`FlipDuration::DefaultRate`]
+/// per Learn; any nonzero value is validated by
+/// [`validate_flip_duration_100ns`] (with the same `vrr_range` rule:
+/// apply the VRR range only for a VRR-enabled target path).
+pub fn classify_flip_duration_100ns(
+    duration_100ns: u64,
+    vrr_range: Option<VrrRange>,
+) -> Result<FlipDuration, MpoError> {
+    if duration_100ns == 0 {
+        Ok(FlipDuration::DefaultRate)
+    } else {
+        Ok(FlipDuration::ExplicitUs(validate_flip_duration_100ns(
+            duration_100ns,
+            vrr_range,
+        )?))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,6 +303,8 @@ pub enum MpoError {
     InvalidSdrWhiteLevel,
     InvalidVrrRange,
     InvalidFrameTime,
+    DurationOverflow,
+    FlipDurationOutOfRange,
     TooManyDirtyRects,
     ModesetRequired,
 }

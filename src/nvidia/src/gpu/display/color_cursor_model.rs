@@ -88,6 +88,49 @@ pub fn validate_lut(samples: &[u16], channels: usize) -> Result<usize, LutError>
     Ok(entries)
 }
 
+/// HDR support *as decoded by the caller* from the sink's EDID CTA
+/// block / DisplayPort DPCD. This module invents no bit layout: the
+/// KMD fills this fact from the measured sink fields (which fields,
+/// per sink, remain UNVERIFIED — see `docs/MPO_HDR_VRR_KERNEL_WIRING_SPEC.md`
+/// OQ-5/OQ-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinkHdrSupport {
+    /// The sink declares static-metadata (HDR10-class) support.
+    pub hdr_static: bool,
+}
+
+/// HDR metadata blob gate failures (NOT numeric status; KMD maps them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HdrMetadataError {
+    /// The sink did not declare HDR support; the blob is rejected.
+    UnsupportedBySink,
+    /// A present blob with zero length (absence of metadata is the
+    /// caller's `None`/NULL case, never an empty blob).
+    EmptyBlob,
+}
+
+/// Gate an HDR metadata blob for a sink before any colour-pipeline use.
+///
+/// Honesty gate, checked first: when `sink` does not declare HDR
+/// support the blob is rejected with
+/// [`HdrMetadataError::UnsupportedBySink`] regardless of its contents,
+/// so HDR metadata is never silently applied to a sink that cannot
+/// consume it. The blob's per-type layout is UNVERIFIED (OQ-5), so
+/// this gate deliberately never parses blob fields; it only requires
+/// a present, non-empty blob (`EmptyBlob` otherwise).
+pub fn validate_hdr_metadata_blob_for_sink(
+    blob: &[u8],
+    sink: SinkHdrSupport,
+) -> Result<(), HdrMetadataError> {
+    if !sink.hdr_static {
+        return Err(HdrMetadataError::UnsupportedBySink);
+    }
+    if blob.is_empty() {
+        return Err(HdrMetadataError::EmptyBlob);
+    }
+    Ok(())
+}
+
 /// Build an identity ramp (`0..0xFFFF` linear) into `out`.
 /// Returns the entry count written.
 pub fn build_identity_lut(
