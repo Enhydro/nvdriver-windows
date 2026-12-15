@@ -139,6 +139,9 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/INF_PACKAGING_REVIEW.md](docs/INF_PACKAGING_REVIEW.md) — INF packaging review vs public Microsoft requirements. Static `[A]`, not GPU-verified.
 - [docs/TDR_RECOVERY_KERNEL_SPEC.md](docs/TDR_RECOVERY_KERNEL_SPEC.md) — WDDM TDR kernel spec: QueryEngineStatus/ResetEngine/ResetFromTimeout/RestartFromTimeout/CollectDbgInfo/PreemptCommand contracts vs current seats on main, pure-model decisions (present_gate note_tdr, submit/hw-queue TDR plans, flip-chain drain), exact drain order, GSP/FLR exclusion on GA104, post-mortem klog/WinDbg data, ranked wiring commits R1–R7. Design only [A], not GPU-verified.
 - [docs/HVCI_VBS_COMPAT_SPEC.md](docs/HVCI_VBS_COMPAT_SPEC.md) — HVCI/VBS/Secure Boot/Kernel DMA Protection/CFG/CET requirements vs the Rust build and PE gate; ranked offline PE-gate additions (RWX sections, alignment, import functions), OPEN questions. Design only `[A]`, not GPU-verified.
+- [docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md](docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md) — telemetry/NVML kernel wiring spec: QueryAdapterInfo perf data, Task Manager, escape diagnostics, ECC/clock/power policy (ranks 8/9). Design `[A]`, not GPU-verified.
+- [docs/PROBE_TEARDOWN_AUDIT.md](docs/PROBE_TEARDOWN_AUDIT.md) — probe teardown audit: end-of-run paths, partial-init unwind, ranked hang risks in `kernel-wddm`. Static `[A]`, not GPU-verified.
+- [docs/ESCAPE_SECURITY_REVIEW.md](docs/ESCAPE_SECURITY_REVIEW.md) — escape/user-reachable DDI security review (F1–F12) at `53cb4966`. Static `[A]`, not GPU-verified.
 
 ---
 
