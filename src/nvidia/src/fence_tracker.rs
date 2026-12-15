@@ -260,6 +260,39 @@ mod tests {
     }
 
     #[test]
+    fn serial_tracker_and_plain_fetch_max_mirror_agree_pre_wrap_and_diverge_at_wrap() {
+        // C1 pin for the QueryCurrentFence source swap (spec
+        // FENCE_TIMELINE_QUEUE_KERNEL_WIRING_SPEC.md C1): the kernel's
+        // plain `fetch_max` mirror (`last_completed_fence`) and this
+        // serial tracker agree on ordinary monotonic fences, so
+        // dual-reading them changes nothing observable pre-wrap. They
+        // diverge across the u32 wrap, where serial order advances to
+        // small values but plain max stays at the pre-wrap maximum.
+        // The mirror is reproduced here as `max(mirror, fence)`, the
+        // exact semantics of `fetch_max` on the completion stream.
+        let f = NodeFences::new();
+        let mut mirror: u32 = 0;
+        // Node 2: pre-wrap agreement.
+        for fence in [5u32, 7] {
+            f.note_submitted(2, fence);
+            assert!(f.accept_completion(2, fence));
+            mirror = mirror.max(fence);
+            assert_eq!(f.last_notified(2), mirror);
+        }
+        // Node 1: wrap crossing. Serial tracker follows 0xfffffffe ->
+        // 0xffffffff -> 0 -> 1; the plain mirror sticks at 0xffffffff.
+        let mut mirror: u32 = 0;
+        for fence in [0xffff_fffeu32, 0xffff_ffff, 0, 1] {
+            f.note_submitted(1, fence);
+            assert!(f.accept_completion(1, fence), "fence {fence:#x}");
+            mirror = mirror.max(fence);
+        }
+        assert_eq!(f.last_notified(1), 1);
+        assert_eq!(mirror, 0xffff_ffff);
+        assert_ne!(f.last_notified(1), mirror);
+    }
+
+    #[test]
     fn reset_clears_everything() {
         let f = NodeFences::new();
         f.accept_completion(4, 9);
