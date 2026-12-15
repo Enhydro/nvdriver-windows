@@ -3,14 +3,17 @@
 //! Create* for blend/depth/rasterizer/sampler/layout/query stays `E_NOTIMPL`:
 //! those argument structs are not in `create_resource_probe.measured.txt`.
 //! Destroy* uses the 16-byte private blob written by `state::create_*`.
-//! Draw and Present record a command and return `S_OK` when the stream accepts
-//! it. Nothing is submitted to a GPU.
+//! Draw records a command and returns `S_OK` when the stream accepts it.
+//! Present returns `E_NOTIMPL`: nothing is submitted to a GPU and no DXGI
+//! present callback is stored, so `S_OK` would fake a displayed frame.
 
-use crate::abi::{DxgiDdiArgPresent, HDevice, E_FAIL, E_INVALIDARG, E_OUTOFMEMORY, S_FALSE, S_OK};
+use crate::abi::{
+    DxgiDdiArgPresent, HDevice, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, S_FALSE, S_OK,
+};
 use crate::cmdstream::{
     CmdStream, StreamError, REC_CONSTANT_BUFFERS, REC_DRAW, REC_DRAW_INDEXED, REC_INDEX_BUFFER,
-    REC_PRESENT, REC_RENDER_TARGETS, REC_SAMPLERS, REC_SCISSORS, REC_SHADER_RESOURCES,
-    REC_TOPOLOGY, REC_VERTEX_BUFFERS, REC_VIEWPORTS,
+    REC_RENDER_TARGETS, REC_SAMPLERS, REC_SCISSORS, REC_SHADER_RESOURCES, REC_TOPOLOGY,
+    REC_VERTEX_BUFFERS, REC_VIEWPORTS,
 };
 use crate::state::{
     destroy_blend, destroy_depth, destroy_layout, destroy_query, destroy_rasterizer,
@@ -716,16 +719,22 @@ pub(crate) unsafe extern "system" fn draw_indexed(
     record_simple(device, REC_DRAW_INDEXED, &payload, |_| S_OK)
 }
 
-/// Records a present. Does not submit to a GPU. NOT-GPU-VERIFIED.
+/// Fails honestly instead of faking a displayed frame. NOT-GPU-VERIFIED.
 ///
-/// The flip interval is the public DXGI 0..=4 range; anything above fails
-/// closed before the record is written.
+/// `pfnPresent` in `DXGI_DDI_BASE_FUNCTIONS` is an `HRESULT` DDI: the driver
+/// must submit rendered data (`pfnRenderCb`) and copy/flip to the destination
+/// (`pfnPresentCbDXGI`, slot 0 of `DXGI_DDI_BASE_CALLBACKS`), returning
+/// `S_OK` only when the frame reached the display. This UMD stores no DXGI
+/// callbacks (`create_device` drops `pDXGIBaseCallbacks`) and submits nothing
+/// to a GPU or to the KMD, so the old behaviour — append a record to the
+/// in-memory stream and return `S_OK` — told DWM/explorer a frame was on
+/// screen when it was not (see `docs/UMD_HANG_AUDIT.md` H4).
 ///
-/// The per-device stream is fixed capacity and nothing drains it, so a busy
-/// DWM would eventually wedge every present on `E_OUTOFMEMORY`. When the
-/// stream is full, drop the unsubmitted history (stream + tracker; created
-/// objects are kept) and record the newest present exactly once. Bounded:
-/// one reset plus one retry, no loops.
+/// Argument validation is preserved (null args and a flip interval above the
+/// public DXGI 0..=4 range are `E_INVALIDARG`); every well-formed present then
+/// returns `E_NOTIMPL`, exactly like `Present1`/`Blt`/`Blt1` in the same
+/// table. Nothing is recorded: a stream entry for a present that did not
+/// happen would replay as if it had.
 pub(crate) unsafe extern "system" fn dxgi_present(args: *const DxgiDdiArgPresent) -> i32 {
     let Some(args) = (unsafe { args.as_ref() }) else {
         return E_INVALIDARG;
@@ -733,23 +742,7 @@ pub(crate) unsafe extern "system" fn dxgi_present(args: *const DxgiDdiArgPresent
     if args.FlipInterval > 4 {
         return E_INVALIDARG;
     }
-    let mut payload = [0u8; 12];
-    payload[0..4].copy_from_slice(&args.SrcSubResourceIndex.to_le_bytes());
-    payload[4..8].copy_from_slice(&args.DstSubResourceIndex.to_le_bytes());
-    payload[8..12].copy_from_slice(&args.FlipInterval.to_le_bytes());
-    match record_simple(args.hDevice, REC_PRESENT, &payload, |_| S_OK) {
-        E_OUTOFMEMORY => {
-            let reset = with_runtime(args.hDevice, |runtime| {
-                runtime.stream.reset();
-                runtime.tracker.clear();
-            });
-            if reset.is_err() {
-                return E_OUTOFMEMORY;
-            }
-            record_simple(args.hDevice, REC_PRESENT, &payload, |_| S_OK)
-        }
-        status => status,
-    }
+    E_NOTIMPL
 }
 
 fn record_simple(
@@ -818,7 +811,9 @@ mod tests {
             Flags: 1,
             FlipInterval: 1,
         };
-        assert_eq!(unsafe { dxgi_present(&present) }, S_OK);
+        // Present submits nothing and stores no PresentCb, so it must fail
+        // honestly (E_NOTIMPL) instead of the old record-only S_OK.
+        assert_eq!(unsafe { dxgi_present(&present) }, E_NOTIMPL);
         let _ = &mut present;
         let mut raw = [0u8; STREAM];
         let len = copy_stream(device, &mut raw).unwrap();
@@ -827,13 +822,13 @@ mod tests {
         assert_eq!(summary.topology, 4);
         assert_eq!(summary.viewports, 1);
         assert_eq!(summary.draws, 1);
-        assert_eq!(summary.presents, 1);
+        assert_eq!(summary.presents, 0);
         assert_eq!(fresh.viewport(0).unwrap().width, 64.0);
         unregister(device);
     }
 
     #[test]
-    fn present_wraps_when_stream_is_full() {
+    fn present_fails_honestly_instead_of_fake_success() {
         let mut memory = [0u8; 16];
         let device = memory.as_mut_ptr().cast();
         assert_eq!(register(device), S_OK);
@@ -849,21 +844,24 @@ mod tests {
             Flags: 0,
             FlipInterval: 1,
         };
-        // A 1024-byte stream holds 64 bare presents; a busy DWM laps it in
-        // about a second. Every present must keep succeeding.
+        // No PresentCb is stored and nothing is submitted, at any volume:
+        // every well-formed present fails E_NOTIMPL, never the old fake S_OK.
+        // (The former stream-wrap behaviour existed only to keep the fake
+        // success going once the fixed-capacity stream filled.)
         for _ in 0..200 {
-            assert_eq!(unsafe { dxgi_present(&present) }, S_OK);
+            assert_eq!(unsafe { dxgi_present(&present) }, E_NOTIMPL);
         }
-        // Flip intervals above the public DXGI 0..=4 range fail closed.
+        // Argument validation still fails closed first.
         present.FlipInterval = 5;
         assert_eq!(unsafe { dxgi_present(&present) }, E_INVALIDARG);
-        // The retained tail still replays: newest present survived the wraps.
+        assert_eq!(unsafe { dxgi_present(core::ptr::null()) }, E_INVALIDARG);
+        // No failed present was recorded into the stream.
         let mut raw = [0u8; STREAM];
         let len = copy_stream(device, &mut raw).unwrap();
         assert!(len <= STREAM);
         let mut fresh = PipelineTracker::new();
         let summary = replay(&raw[..len], &mut fresh).unwrap();
-        assert!(summary.presents >= 1);
+        assert_eq!(summary.presents, 0);
         unregister(device);
     }
 

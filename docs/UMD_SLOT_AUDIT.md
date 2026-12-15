@@ -212,7 +212,7 @@ Every `CalcPrivate*` device slot returns 0, including resource, view, shader, an
 
 | Index | Offset | Name | Behavior | Priority | Why |
 |---|---|---|---|---|---|
-| 0 | `0x00` | `Present` | real | P1 | Records the present into the device stream; rejects flip intervals above 4. Windowed swapchain present. `[A]` contract section 3. Hang analysis: [CAPS_HANDSHAKE_AUDIT.md](CAPS_HANDSHAKE_AUDIT.md). |
+| 0 | `0x00` | `Present` | E_NOTIMPL (honest failure) | P1 | Validates args/flip interval, then returns `E_NOTIMPL` like the other 17 slots: no `PresentCb` is stored and nothing is submitted, so the earlier record-only `S_OK` faked a displayed frame ([UMD_HANG_AUDIT.md](UMD_HANG_AUDIT.md) H4) and is withdrawn. `[A]` contract section 3. |
 | 1 | `0x08` | `GetGammaCaps` | E_NOTIMPL | P3 | Fullscreen gamma. Not the windowed path. |
 | 2 | `0x10` | `SetDisplayMode` | E_NOTIMPL | P3 | Fullscreen mode set. Windowed Present does not require it. **UNVERIFIED** for exclusive flip. |
 | 3 | `0x18` | `SetResourcePriority` | E_NOTIMPL | P3 | Eviction hint. Not required to Present once. |
