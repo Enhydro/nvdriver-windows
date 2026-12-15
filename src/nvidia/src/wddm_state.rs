@@ -800,6 +800,15 @@ mod tests {
 
         assert_eq!(st.signal_monitored_fence(50), 0);
         assert_eq!(st.sync_timeline.current_value, 100);
+        // Current-behaviour pin (DS1 note): a stale signal still
+        // enqueues its pending fence even though it advances and
+        // signals nothing, so the queue is NOT empty here. If the
+        // spec C2 reorder ever suppresses stale enqueues, this assert
+        // must flip deliberately with that change.
+        let ev50 = st.take_pending_interrupt().unwrap();
+        assert_eq!(ev50.monitored_value, 50);
+        assert!(ev50.is_hw_queue);
+        assert_eq!(st.take_pending_interrupt(), None);
         assert!(st.sync_timeline.register_waiter(80, 0xCAFE).unwrap());
     }
 
