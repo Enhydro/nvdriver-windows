@@ -244,3 +244,387 @@ fn hpd_rules() {
         HpdAction::Ignore
     );
 }
+
+#[test]
+fn link_rate_table_boundaries() {
+    // [A] Rates are totally ordered RBR < HBR < HBR2 < HBR3 with the
+    // documented per-lane payloads and DPCD codes; next_lower walks
+    // the chain and bottoms out at RBR.
+    let rates = [LinkRate::Rbr, LinkRate::Hbr, LinkRate::Hbr2, LinkRate::Hbr3];
+    let raw = [1620u32, 2700, 5400, 8100];
+    let codes = [0x06u8, 0x0a, 0x14, 0x1e];
+    let mut i = 0;
+    while i < 4 {
+        assert_eq!(rates[i].raw_mbps_per_lane(), raw[i]);
+        assert_eq!(rates[i].dpcd_code(), codes[i]);
+        if i > 0 {
+            assert!(rates[i - 1] < rates[i]);
+            assert_eq!(rates[i].next_lower(), Some(rates[i - 1]));
+        }
+        i += 1;
+    }
+    assert_eq!(LinkRate::Rbr.next_lower(), None);
+    assert_eq!(LinkRate::max(), LinkRate::Hbr3);
+}
+
+#[test]
+fn receiver_caps_decode_boundaries() {
+    // [A] Every rate code maps; lane counts outside {1,2,4} (after the
+    // 0x1f mask) fail; flags default off; the AUX interval keeps only
+    // the low 7 bits at 4 ms per unit.
+    for (code, want) in [
+        (0x06u8, LinkRate::Rbr),
+        (0x0a, LinkRate::Hbr),
+        (0x14, LinkRate::Hbr2),
+        (0x1e, LinkRate::Hbr3),
+    ] {
+        let d = dpcd_caps(code, 2);
+        assert_eq!(parse_receiver_caps(&d).unwrap().max_rate, want);
+    }
+    let mut lc = 0u8;
+    while lc < 32 {
+        let mut d = dpcd_caps(0x1e, 4);
+        d[DPCD_MAX_LANE_COUNT] = lc;
+        let r = parse_receiver_caps(&d);
+        if lc == 1 || lc == 2 || lc == 4 {
+            assert_eq!(r.unwrap().max_lanes, lc);
+        } else {
+            assert_eq!(
+                r,
+                Err(DpcdError::BadLaneCount {
+                    offset: DPCD_MAX_LANE_COUNT
+                }),
+                "lc {lc}"
+            );
+        }
+        lc += 1;
+    }
+    // No flag bits set anywhere.
+    let mut plain = dpcd_caps(0x06, 1);
+    plain[DPCD_MAX_LANE_COUNT] = 1;
+    plain[DPCD_MAX_DOWNSPREAD_TPS4] = 0;
+    let caps = parse_receiver_caps(&plain).unwrap();
+    assert!(!caps.enhanced_framing && !caps.tps3 && !caps.tps4 && !caps.downspread);
+    // Interval mask: 0xff -> 127 units; 0 -> 0 us.
+    let mut iv = dpcd_caps(0x06, 1);
+    iv[DPCD_AUX_RD_INTERVAL] = 0xff;
+    assert_eq!(
+        parse_receiver_caps(&iv).unwrap().aux_interval_us,
+        127 * AUX_RD_INTERVAL_US
+    );
+    iv[DPCD_AUX_RD_INTERVAL] = 0;
+    assert_eq!(parse_receiver_caps(&iv).unwrap().aux_interval_us, 0);
+    // Bad rate is reported before bad lane count (decode order).
+    let mut both = dpcd_caps(0x42, 4);
+    both[DPCD_MAX_LANE_COUNT] = 3;
+    assert_eq!(
+        parse_receiver_caps(&both),
+        Err(DpcdError::BadRate {
+            offset: DPCD_MAX_LINK_RATE
+        })
+    );
+    // Truncation reports the first missing address in read order.
+    let full = dpcd_caps(0x1e, 4);
+    for (len, off) in [
+        (0usize, DPCD_REV),
+        (1, DPCD_MAX_LINK_RATE),
+        (2, DPCD_MAX_LANE_COUNT),
+        (3, DPCD_MAX_DOWNSPREAD_TPS4),
+        (14, DPCD_AUX_RD_INTERVAL),
+    ] {
+        assert_eq!(
+            parse_receiver_caps(&full[..len]),
+            Err(DpcdError::ShortBlock { offset: off }),
+            "len {len}"
+        );
+    }
+    assert!(parse_receiver_caps(&full[..15]).is_ok());
+}
+
+#[test]
+fn lane_status_active_mask_and_flags() {
+    // [A] Only active lanes contribute masks; each lane owns one nibble
+    // (CR bit0, EQ bit1, LOCK bit2); 0x204 bits decode independently.
+    let mut d = dpcd_caps(0x14, 4);
+    d[DPCD_LANE_STATUS_BASE] = 0xff;
+    d[DPCD_LANE_STATUS_BASE + 1] = 0xff;
+    let v1 = parse_lane_status(&d, 1).unwrap();
+    assert_eq!(
+        (v1.cr_done_mask, v1.eq_done_mask, v1.symbol_lock_mask),
+        (1, 1, 1)
+    );
+    let v2 = parse_lane_status(&d, 2).unwrap();
+    assert_eq!((v2.cr_done_mask, v2.eq_done_mask), (0x03, 0x03));
+    // Single CR bit per lane, swept over lanes 0..4.
+    let mut lane = 0u8;
+    while lane < 4 {
+        let mut one = dpcd_caps(0x14, 4);
+        one[DPCD_LANE_STATUS_BASE] = 0;
+        one[DPCD_LANE_STATUS_BASE + 1] = 0;
+        if lane < 2 {
+            one[DPCD_LANE_STATUS_BASE] = 1 << (lane * 4);
+        } else {
+            one[DPCD_LANE_STATUS_BASE + 1] = 1 << ((lane - 2) * 4);
+        }
+        let v = parse_lane_status(&one, 4).unwrap();
+        assert_eq!(v.cr_done_mask, 1 << lane, "lane {lane}");
+        assert_eq!((v.eq_done_mask, v.symbol_lock_mask), (0, 0));
+        lane += 1;
+    }
+    // 0x204 flag independence.
+    for (bits, want_upd, want_align) in [
+        (0x00u8, false, false),
+        (0x80, true, false),
+        (0x01, false, true),
+        (0xff, true, true),
+    ] {
+        let mut f = dpcd_caps(0x14, 4);
+        f[DPCD_LANE_ALIGN_STATUS] = bits;
+        let v = parse_lane_status(&f, 4).unwrap();
+        assert_eq!(
+            (v.link_status_updated, v.interlane_align),
+            (want_upd, want_align)
+        );
+    }
+    for bad_lanes in [0u8, 3, 5, 255] {
+        assert_eq!(
+            parse_lane_status(&d, bad_lanes),
+            Err(DpcdError::BadLaneCount { offset: 0 })
+        );
+    }
+}
+
+#[test]
+fn adjust_decode_nibble_sweep() {
+    // [A] Adjust bytes pack two lane nibbles each (LS06 = lanes 0/1,
+    // LS07 = lanes 2/3); VS = bits 0..2, PE = bits 3..4, max flags
+    // share the nibble.
+    let mut a = [0u8; DPCD_ADJUST_REQUEST_BASE + 2];
+    a[DPCD_ADJUST_REQUEST_BASE] = 0x2d; // lane0 nibble 0xd, lane1 0x2
+    a[DPCD_ADJUST_REQUEST_BASE + 1] = 0x38; // lane2 nibble 0x8, lane3 0x3
+    let l0 = parse_adjust(&a, 0).unwrap();
+    assert_eq!((l0.vs, l0.pe, l0.max_vs, l0.max_pe), (1, 1, true, false));
+    let l1 = parse_adjust(&a, 1).unwrap();
+    assert_eq!((l1.vs, l1.pe, l1.max_vs, l1.max_pe), (2, 0, false, false));
+    let l2 = parse_adjust(&a, 2).unwrap();
+    assert_eq!((l2.vs, l2.pe, l2.max_vs, l2.max_pe), (0, 1, false, false));
+    let l3 = parse_adjust(&a, 3).unwrap();
+    assert_eq!((l3.vs, l3.pe, l3.max_vs, l3.max_pe), (3, 0, false, false));
+    // Truncation reports the missing adjust register address.
+    assert_eq!(
+        parse_adjust(&a[..DPCD_ADJUST_REQUEST_BASE], 0),
+        Err(DpcdError::ShortBlock {
+            offset: DPCD_ADJUST_REQUEST_BASE
+        })
+    );
+    assert_eq!(
+        parse_adjust(&a[..DPCD_ADJUST_REQUEST_BASE + 1], 2),
+        Err(DpcdError::ShortBlock {
+            offset: DPCD_ADJUST_REQUEST_BASE + 1
+        })
+    );
+}
+
+#[test]
+fn bandwidth_boundaries_and_choose_link_minimality() {
+    // [A] Required payload floors at pclk*bpp/1000; availability is
+    // rate*lanes*8/10; choose_link is fewest-lanes then lowest-rate,
+    // and an exactly-equal payload fits.
+    assert_eq!(required_mbps(999, 24), 23);
+    assert_eq!(required_mbps(0, 24), 0);
+    assert_eq!(available_mbps(LinkRate::Rbr, 1), 1296);
+    assert_eq!(available_mbps(LinkRate::Hbr, 1), 2160);
+    assert_eq!(available_mbps(LinkRate::Hbr2, 1), 4320);
+    assert_eq!(available_mbps(LinkRate::Hbr3, 1), 6480);
+    assert_eq!(available_mbps(LinkRate::Hbr3, 0), 0);
+    // Exact fit: need 1296 == RBR x1 availability.
+    assert_eq!(
+        choose_link(54_000, 24, LinkRate::Hbr3, 4),
+        Some((LinkRate::Rbr, 1))
+    );
+    // One payload step over (need 1297) bumps to HBR x1.
+    assert_eq!(
+        choose_link(54_042, 24, LinkRate::Hbr3, 4),
+        Some((LinkRate::Hbr, 1))
+    );
+    // 1080p60 minimal pick is HBR2 x1 (fewest lanes first).
+    assert_eq!(
+        choose_link(148_500, 24, LinkRate::Hbr3, 4),
+        Some((LinkRate::Hbr2, 1))
+    );
+    // Lane cap 2 cannot reach 4K60 payload even at HBR3.
+    assert_eq!(choose_link(594_000, 24, LinkRate::Hbr3, 2), None);
+    // A 3-lane cap behaves as 2 (3 is skipped, 4 exceeds the cap).
+    assert_eq!(choose_link(594_000, 24, LinkRate::Hbr3, 3), None);
+    // Rate cap RBR still fits 1080p60 at 4 lanes.
+    assert_eq!(
+        choose_link(148_500, 24, LinkRate::Rbr, 4),
+        Some((LinkRate::Rbr, 4))
+    );
+    // Zero pixel clock needs nothing: smallest config wins.
+    assert_eq!(
+        choose_link(0, 24, LinkRate::Hbr3, 4),
+        Some((LinkRate::Rbr, 1))
+    );
+}
+
+#[test]
+fn training_cr_retry_boundaries() {
+    // [A] Doc: 5 iterations at the same voltage swing before fallback.
+    // Five stuck samples still train (Incomplete); the sixth falls
+    // back a rate at the same lanes. Changing swing resets the count.
+    let cfg = TrainConfig {
+        rate: LinkRate::Hbr3,
+        lanes: 4,
+    };
+    let five = [StatusSample::cr_progress(0); 5];
+    let (out5, _) = run_training(cfg, LinkRate::Hbr3, &five, 4000);
+    assert_eq!(out5, TrainOutcome::Incomplete);
+    let six = [StatusSample::cr_progress(0); 6];
+    let (out6, log6) = run_training(cfg, LinkRate::Hbr3, &six, 4000);
+    assert_eq!(
+        out6,
+        TrainOutcome::Fallback {
+            config: TrainConfig {
+                rate: LinkRate::Hbr2,
+                lanes: 4
+            }
+        }
+    );
+    // AUX wait ops carry the injected interval while retrying.
+    let mut saw_wait = false;
+    let mut i = 0;
+    while i < log6.len {
+        if let Some(TrainOp::WaitUs { micros: 4000 }) = log6.ops[i] {
+            saw_wait = true;
+        }
+        i += 1;
+    }
+    assert!(saw_wait);
+    // Alternating swing never accumulates 5 at the same swing.
+    let alt = [
+        StatusSample::cr_progress(0),
+        StatusSample::cr_progress(1),
+        StatusSample::cr_progress(0),
+        StatusSample::cr_progress(1),
+        StatusSample::cr_progress(0),
+        StatusSample::cr_progress(1),
+    ];
+    let (out_alt, _) = run_training(cfg, LinkRate::Hbr3, &alt, 0);
+    assert_eq!(out_alt, TrainOutcome::Incomplete);
+}
+
+#[test]
+fn training_fallback_chains() {
+    // [A] CR at the lowest rate restarts at max rate with fewer lanes
+    // (4->2->1); EQ at 1 lane lowers the rate; EQ at RBR x1 fails.
+    let samples = [StatusSample::cr_max_vs()];
+    let (o4, _) = run_training(
+        TrainConfig {
+            rate: LinkRate::Rbr,
+            lanes: 4,
+        },
+        LinkRate::Hbr3,
+        &samples,
+        0,
+    );
+    assert_eq!(
+        o4,
+        TrainOutcome::Fallback {
+            config: TrainConfig {
+                rate: LinkRate::Hbr3,
+                lanes: 2
+            }
+        }
+    );
+    let (o2, _) = run_training(
+        TrainConfig {
+            rate: LinkRate::Rbr,
+            lanes: 2,
+        },
+        LinkRate::Hbr3,
+        &samples,
+        0,
+    );
+    assert_eq!(
+        o2,
+        TrainOutcome::Fallback {
+            config: TrainConfig {
+                rate: LinkRate::Hbr3,
+                lanes: 1
+            }
+        }
+    );
+    // EQ failure at 1 lane lowers the rate instead of dropping lanes.
+    let eq_samples = [
+        StatusSample::all_done(),
+        StatusSample::eq_progress(),
+        StatusSample::eq_progress(),
+        StatusSample::eq_progress(),
+        StatusSample::eq_progress(),
+        StatusSample::eq_progress(),
+    ];
+    let (oeq, _) = run_training(
+        TrainConfig {
+            rate: LinkRate::Hbr,
+            lanes: 1,
+        },
+        LinkRate::Hbr3,
+        &eq_samples,
+        0,
+    );
+    assert_eq!(
+        oeq,
+        TrainOutcome::Fallback {
+            config: TrainConfig {
+                rate: LinkRate::Rbr,
+                lanes: 1
+            }
+        }
+    );
+    let (ofail, _) = run_training(
+        TrainConfig {
+            rate: LinkRate::Rbr,
+            lanes: 1,
+        },
+        LinkRate::Hbr3,
+        &eq_samples,
+        0,
+    );
+    assert_eq!(ofail, TrainOutcome::LinkFailed);
+}
+
+#[test]
+fn training_partial_cr_and_eq_gates() {
+    // [A] CR needs every active lane; EQ needs EQ-done + symbol lock +
+    // interlane align together. Missing any one keeps training open,
+    // and running out of samples is Incomplete (never a false Done).
+    let cfg = TrainConfig {
+        rate: LinkRate::Hbr2,
+        lanes: 2,
+    };
+    let (empty_out, empty_log) = run_training(cfg, LinkRate::Hbr3, &[], 0);
+    assert_eq!(empty_out, TrainOutcome::Incomplete);
+    assert_eq!(empty_log.len, 2);
+    assert_eq!(empty_log.ops[0], Some(TrainOp::WritePattern { pattern: 1 }));
+    // Lane 1 CR missing on the first sample; completes afterwards.
+    let mut partial = StatusSample::cr_progress(1);
+    partial.status.cr_done_mask = 0x01;
+    let samples = [partial, StatusSample::all_done(), StatusSample::all_done()];
+    let (out, _) = run_training(cfg, LinkRate::Hbr3, &samples, 0);
+    assert_eq!(out, TrainOutcome::Done { config: cfg });
+    // EQ without interlane align does not finish the link.
+    let mut noalign = StatusSample::all_done();
+    noalign.status.interlane_align = false;
+    let samples = [StatusSample::all_done(), noalign, StatusSample::all_done()];
+    let (out, _) = run_training(cfg, LinkRate::Hbr3, &samples, 0);
+    assert_eq!(out, TrainOutcome::Done { config: cfg });
+    let (short_out, _) = run_training(cfg, LinkRate::Hbr3, &samples[..2], 0);
+    assert_eq!(short_out, TrainOutcome::Incomplete);
+    // EQ without symbol lock does not finish either.
+    let mut nolock = StatusSample::all_done();
+    nolock.status.symbol_lock_mask = 0x00;
+    let samples = [StatusSample::all_done(), nolock, StatusSample::all_done()];
+    let (out, _) = run_training(cfg, LinkRate::Hbr3, &samples, 0);
+    assert_eq!(out, TrainOutcome::Done { config: cfg });
+}
