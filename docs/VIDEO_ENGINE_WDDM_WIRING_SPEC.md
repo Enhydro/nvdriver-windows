@@ -71,9 +71,11 @@ copied from the generation matrix.
 value, create a decoder with `CreateVideoDecoder`, and submit
 `DecodeFrame` on a video decode command queue; encode has its own
 command list and encoder-codec feature query:
-<https://learn.microsoft.com/en-us/windows/win32/medfound/direct3d-12-video-overview>,
-enumerations at
-<https://learn.microsoft.com/en-us/windows/win32/medfound/direct3d-12-video-enumerations>.
+<https://learn.microsoft.com/en-us/windows/win32/medfound/direct3d-12-video-overview>.
+(The "Direct3D 12 Video Enumerations" index page was fetched as a
+near-empty stub during review and is not relied on for any claim here;
+encode-feature detail below is sourced from the public DirectX
+encoding spec instead.)
 This repo's UMD is D3D11-only at base (supported versions
 `D3D11_0`/`D3D10_1`/`D3D10_0` at `umd/nvdriver-umd/src/adapter.rs:50-54`),
 so D3D12 video ranks after the D3D11 path (§10, S8).
@@ -134,9 +136,14 @@ is treated as proven:
    while `DxgkDdiGetNodeMetadata` happily answers ordinals 6 and 7 from
    the 8-row table. Microsoft defines the count as "the number of
    parallel engines that the GPU supports"
-   (<https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_gpuenginetopology>),
-   so count and enumerable set must be the same number, derived from
-   one source table, not two constants.
+   (<https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_gpuenginetopology>).
+   Equating that count with the `GetNodeMetadata` ordinal range is
+   this spec's inference **[A]** (the topology page does not itself
+   state the equivalence, and notes the count is ignored when the
+   `MultiEngineAware` SchedulingCaps bit is clear — this repo sets it,
+   `0x1d` at `src/nvidia/src/rmapi/mod.rs:1884-1885`). The inference is
+   adopted as the design rule: count and enumerable set are the same
+   number, derived from one source table, not two constants.
 3. **`FriendlyName` is written for every node.**
    `encode_node_metadata_payload` always copies the name
    (`src/nvidia/src/gpu/submit_model.rs:1775-1781`), and the legacy
@@ -183,15 +190,29 @@ unaffected because both orders agree there. This is OPEN Q2.
 **[A]** Node *presence* truth is per-SKU, not per-generation. The pure
 model's instance counts are generation maxima
 (`src/nvidia/src/gpu/video_engine_model.rs:170-172`); runtime presence
-comes from `NV2080_CTRL_CMD_GPU_GET_ENGINES_V2` (`0x20800170`), whose
-decoder exists in the core (`src/nvidia/src/gpu/channel_alloc_model.rs:2611`
-`decode` of the `0x154`-byte params, size pinned at
-`src/nvidia/src/gpu/channel_alloc_model.rs:163`) and whose RM handler
-`handle_gpu_engines` is registered at
-`src/nvidia/src/rmapi/controls.rs:1032` (definition
-`src/nvidia/src/rmapi/controls.rs:516`). Node rows 4/5 (and any future
-instance rows) must be built from that bitmask intersected with the
-model matrix, never from `caps_for(arch)` alone (§9 rule 2).
+comes from `NV2080_CTRL_CMD_GPU_GET_ENGINES_V2` (`0x20800170`). The
+reply is a **count-plus-list**, not a bitmask:
+`decode_subdevice_engines_v2_reply`
+(`src/nvidia/src/gpu/channel_alloc_model.rs:2611-2632`) reads a `u32`
+count at `+0x00` then that many `u32` engine-type entries
+(`src/nvidia/src/gpu/channel_alloc_model.rs:2618-2630`); the params
+size `0x154` is pinned at `src/nvidia/src/gpu/channel_alloc_model.rs:163`.
+(The inherited "bitmask" wording in `docs/VIDEO_ENGINE_MODEL.md:28,78`
+and `src/nvidia/src/gpu/video_engine_model.rs:172` is wrong and is
+superseded by this paragraph.) Worse, the two engine-ID spaces in-tree
+are **unreconciled**: the existing handler's fixed reply list uses
+`NVDEC0=0x0d, NVENC0..2=0x0e..0x10`
+(`src/nvidia/src/rmapi/controls.rs:520-521`), while the
+`NV2080_ENGINE_TYPE_*` numbering used by both
+`src/nvidia/src/gpu/video_engine_model.rs:45-49` (`NVDEC0=0x13`,
+`NVENC0=0x1b`) and `src/nvidia/src/gpu/channel_alloc_model.rs:95-96`
+is a different space. S2 (§10) cannot intersect the reply list with
+the model matrix until the space `GET_ENGINES_V2` actually returns is
+pinned against `ctrl2080gpu.h:766-769` and `controls.rs:520-521` is
+reconciled against those constants — that reconciliation is a stated
+S2 precondition, not an assumption. Node rows 4/5 (and any future
+instance rows) must be built from that list intersected with the model
+matrix, never from `caps_for(arch)` alone (§9 rule 2).
 
 ## 3. D3D11 video and DXVA2 decode wiring
 
@@ -200,24 +221,35 @@ decoder MFT) calls `ID3D11VideoDevice::GetVideoDecoderProfileCount` /
 `GetVideoDecoderProfile` to enumerate GUIDs,
 `CheckVideoDecoderFormat` for output formats, and `CreateVideoDecoder`
 with a `D3D11_VIDEO_DECODER_DESC` GUID plus a `D3D11_VIDEO_DECODER_CONFIG`
-(ARG it select-mode, bitstream, and related config bits). The runtime
+(decoder config: profile guidance, bitstream/entropy mode, and related config bits). The runtime
 forwards each call into the UMD's D3D11 video device function table
 (`pfnCreateVideoDecoder` etc.,<https://learn.microsoft.com/en-us/windows-hardware/drivers/display/d3d11-video-playback-improvements>).
-The UMD then turns a create into (a) a private allocation/context on
-the decode node and (b) bitstream/DPB buffers, submitted through the
-normal escape/context machinery. GUID semantics never reach the KMD:
+The UMD then turns a create into (a) private allocation/context data
+on the decode node and (b) bitstream/DPB buffers. That flow is **not
+escape-only**: it also takes the D3D11 video private-size seat
+(`CalcPrivateVideoDecoderSize` family), `CreateAllocation` private
+driver data, `CreateContext` private driver data, and decoder-buffer
+queries — all listed on the playback-improvements page cited above,
+and the validating-private-data page in §6 expressly covers
+`DxgkDdiCreateAllocation` `pPrivateDriverData` as well as escapes.
+The repo seats already exist in skeleton form: allocation private-data
+inspection at `kernel-wddm/src/dxgk.rs:4432` (handler) with the
+envelope check at `kernel-wddm/src/dxgk.rs:4463-4466`, and context
+private-data inspection at `kernel-wddm/src/dxgk.rs:5890-5931`. S3
+(§10) is scoped to escapes **plus** these allocation/context seats. GUID semantics never reach the KMD:
 GUID-to-(codec, profile, level, chroma, bit depth) translation is a
 UMD/runtime property, and the KMD receives only validated private
 envelopes. That keeps the KMD surface small and matches this repo's
 existing fail-closed envelope discipline (§6).
 
 **[A]** Repo state at base: *none of this exists.* The UMD device
-function table (`umd/nvdriver-umd/src/abi.rs`, device-funcs region
-around lines 132-220) contains render-state/bilt/present slots and no
-`pfn*Video*` slot; a repo-wide grep for `pfn.*Video`,
-`ID3D11Video`, `D3D11_VIDEO`, `D3D12_VIDEO`, `DXVA`, and
+function table (`D3D11DdiDeviceFuncs` at
+`umd/nvdriver-umd/src/abi.rs:187`) contains render-state/
+bilt/present slots and no `pfn*Video*` slot; a repo-wide grep for
+`pfn.*Video`, `ID3D11Video`, `D3D11_VIDEO`, `D3D12_VIDEO`, `DXVA`, and
 `MediaFoundation` over `umd/`, `src/`, `kernel-wddm/`, and `packaging/`
-returns no video-API hits (only the node-type names in §2). `get_caps`
+returns **zero** hits for those patterns (re-run at base; the §2
+node-type names do not match them). `get_caps`
 answers only THREADING/SHADER/3DPIPELINESUPPORT
 (`umd/nvdriver-umd/src/adapter.rs:81-87`), and the INF points
 `UserModeDriverName` at the stock UMD (`packaging/inf/nvdriver_wddm.inf:156`).
@@ -247,8 +279,11 @@ coding — this spec deliberately does not guess the GUID bytes).
 
 **[A]** D3D12 video splits caps from submission: capabilities are
 queried feature-by-feature (`D3D12_FEATURE_VIDEO` values for decode
-profile/format/range/bit-depth, hardware/conformance motion
-estimation, and encode codec/rate-control/frame-size-limit families),
+profile/format/range/bit-depth and the encode codec/rate-control/
+frame-size-limit families; motion-estimation capability is reported
+as a precision field (`MaxMotionEstimationPrecision`) inside the
+encoder-support structs in the encoding spec, not as a separate
+`D3D12_FEATURE_VIDEO` value),
 and work is submitted on dedicated command queues
 (`D3D12_COMMAND_LIST_TYPE_VIDEO_DECODE`, `..._VIDEO_PROCESS`,
 `..._VIDEO_ENCODE`). The overview and migration guidance are at
@@ -314,8 +349,11 @@ entry checks at `kernel-wddm/src/dxgk.rs:6716-6723`), answers foreign
 escapes with a defined `STATUS_NOT_SUPPORTED`
 (`kernel-wddm/src/dxgk.rs:6798`), and only then dispatches
 NVIDIA-signature packets to `dispatch_escape`
-(`src/nvidia/src/rmapi/mod.rs:2148-2155`). Video work must ride exactly
-this path: new versioned, checksummed UMD-private envelopes (same
+(`src/nvidia/src/rmapi/mod.rs:2148-2155`). Video work rides this escape
+path **plus** the allocation/context private-data seats of §3 — the
+validating-private-data contract covers all three, and an escape-only
+design would miss where decoder buffers and contexts are actually
+created: new versioned, checksummed UMD-private envelopes (same
 pattern as `UmdDevicePrivate.engine_type` at
 `docs/UMD_KMD_SUBMIT_ABI.md:74`, whose `2`=VideoDecode / `3`=VideoEncode
 values already match §2), validated before the pure caps/session model
@@ -330,16 +368,26 @@ is the open RM controls `NV0080_CTRL_CMD_NVENC_GET_CAPS` (`0x801b01`,
 6-byte table, V2 `0x801b02`) and `NV0080_CTRL_CMD_NVDEC_GET_CAPS`
 (`0x801c01`, 8-byte table, V2 `0x801c02`), mirrored at
 `src/nvidia/src/gpu/video_engine_model.rs:89-100`. Two routing facts
-matter. First, both controls are listed in `POINTER_CONTROLS`
-(`src/nvidia/src/gpu/gsp_pointer_controls.rs:131` for NVENC,
-`:139` for BSP/NVDEC) — controls that stock CPU-RM does *not* send flat
-to GSP-RM — so forwarding them verbatim down the GSP-RM control path
-would be wrong; they are answered on the CPU-RM side from probed
-engine state (the `GET_ENGINES_V2` handler above) plus the generation
-matrix, until a pinned handling is established. Second, the existing
-`RM_CONTROL_INLINE` (`0x0500_002b`) forwarding seam
-(`kernel-wddm/src/dxgk.rs:6800-6804`) proves controls can reach the
-session layer, but dispatching a *user-supplied* NVENC/NVDEC caps
+matter. First, the **V1** IDs of both controls are listed in
+`POINTER_CONTROLS` (`src/nvidia/src/gpu/gsp_pointer_controls.rs:131`
+for NVENC `0x0080_1b01`, `:139` for BSP/NVDEC `0x0080_1c01`). The list's
+rationale — "controls that stock CPU-RM never sends flat to GSP-RM"
+(`src/nvidia/src/gpu/gsp_pointer_controls.rs:128-129`) — is an
+**unsourced in-tree assertion**, repeated here only as a hypothesis to
+pin, not as established fact. The **V2** IDs (`0x801b02`/`0x801c02`,
+`src/nvidia/src/gpu/video_engine_model.rs:96,99`) are *not* in the
+list, and their forwarding status is unpinned; V2 must not be assumed
+to share V1's routing. Until the handling is pinned from open sources,
+forwarding either verbatim down the GSP-RM control path is unjustified;
+they are answered on the CPU-RM side from probed engine state (the
+`GET_ENGINES_V2` handler above) plus the generation matrix. Second,
+controls demonstrably reach the session layer through the general
+`dispatch_escape` path (call sites `kernel-wddm/src/dxgk.rs:7045` and
+`:7103`, definition `src/nvidia/src/rmapi/mod.rs:2148-2155`) — the
+`RM_CONTROL_INLINE` PASSIVE_LEVEL pre-handling at
+`kernel-wddm/src/dxgk.rs:6800-6804` is only the pointer-bearing
+`GR_GET_INFO` special case and does not by itself prove general
+forwarding. But dispatching a *user-supplied* NVENC/NVDEC caps
 control as if it were a query result would invert the trust direction:
 the KMD issues these controls itself; the UMD receives the *answer*
 through its own caps envelope. Context creation already accepts any
@@ -400,6 +448,13 @@ where their codec rows are complete.
   an open header (`docs/VIDEO_ENGINE_MODEL.md:76`).
 - Per-SKU instance discovery wiring into nodes (§2, last paragraph):
   the decoder exists; no KMD seat consumes it to build node rows.
+- Engine-ID space reconciliation for `GET_ENGINES_V2` (§2): the
+  handler's reply IDs (`src/nvidia/src/rmapi/controls.rs:520-521`) and
+  the `NV2080_ENGINE_TYPE_*` constants
+  (`src/nvidia/src/gpu/video_engine_model.rs:45-49`,
+  `src/nvidia/src/gpu/channel_alloc_model.rs:95-96`) disagree; which
+  space the reply carries must be pinned before S2 intersects it with
+  the model matrix.
 - Any UMD video DDI, MF encode MFT, or D3D12 UMD (§§3-5).
 - Video-node power/TDR/reset semantics beyond the self-bit mask
   (`src/nvidia/src/gpu/submit_model.rs:1744-1750`); a hung NVDEC wedges
@@ -461,8 +516,14 @@ one encode node/session space, from `GET_ENGINES_V2`, not two
    reachable from a Windows video API).
 4. **Fail closed with the surface's own error.** Unsupported profile:
    do not list it (D3D11/DXVA2 enumeration), `E_INVALIDARG`/
-   `DXGI_ERROR_UNSUPPORTED` on create (D3D11 UMD), feature struct left
-   zeroed with the query failing (D3D12), `MF_E_UNSUPPORTED_D3D_TYPE`
+   `DXGI_ERROR_UNSUPPORTED` on create (D3D11 UMD), a **successful**
+   `CheckFeatureSupport` returning `IsSupported = FALSE` (D3D12: the
+   encoding spec's codec query is the out-parameter struct
+   `D3D12_FEATURE_DATA_VIDEO_ENCODER_CODEC { NodeIndex, Codec,
+   IsSupported }`, DirectX encoding spec §3.1.3 — an unsupported codec
+   is a successful query with `IsSupported=FALSE`, never a failing
+   query with a zeroed struct; query failure is reserved for
+   malformed or unknown feature enums), `MF_E_UNSUPPORTED_D3D_TYPE`
    on incompatible MF media types (MF), `STATUS_NOT_SUPPORTED` on
    unhandled escapes and `STATUS_INVALID_PARAMETER` on malformed
    envelopes (KMD). Never `S_OK`/`STATUS_SUCCESS` with zeroed caps.
@@ -494,19 +555,33 @@ separately approved stage and is *not* claimed by any step here.
   rejection for ordinals >= row count, and count == enumerable rows
   for every arch table; existing `submit_model` tests updated, not
   weakened.
-- **S2. Pure caps-decision model.** New pure function
-  `(caps_for(arch), engines_v2_bitmask, get_caps_bytes, class_id) ->
+- **S2. Pure caps-decision model.** *Precondition (V1):* reconcile the
+  `GET_ENGINES_V2` engine-ID space first — pin against
+  `ctrl2080gpu.h:766-769` which numbering the reply list carries and
+  fix `src/nvidia/src/rmapi/controls.rs:520-521` or the consumers so
+  exactly one space survives; S2 does not start until the reply list
+  (`decode_subdevice_engines_v2_reply`,
+  `src/nvidia/src/gpu/channel_alloc_model.rs:2611-2632`: count at
+  `+0x00` plus `u32` entries, **not** a bitmask) can be intersected
+  with the model matrix in one space. New pure function
+  `(caps_for(arch), engines_v2_list, get_caps_bytes, class_id) ->
   AdvertisedVideoCaps { decode_profiles, encode_profiles, nodes }`
   returning empty whenever any input is missing/unpinned. Until the
   `GET_CAPS` bit semantics are pinned (§7), the model treats the
   tables as opaque presence-unknown and advertises only from
-  generation ∩ engine-bitmask ∩ class, with the bit check as an
-  explicit `UnverifiedBits` deny. *Offline proof:* property tests —
-  advertised ⊆ model row; empty when `class_id` is `None`, when the
-  bitmask bit is clear, when arch is Rubin; determinism.
-- **S3. KMD caps/session escapes.** Versioned UMD-private envelopes
-  (NVDU-pattern, §6) for "query video caps" and "create/destroy video
-  session", validated fail-closed, mapping `VideoSessionTable`
+  generation ∩ engine-list ∩ class, with the bit check as an explicit
+  `UnverifiedBits` deny. *Offline proof:* property tests — advertised
+  ⊆ model row; empty when `class_id` is `None`, when the instance is
+  absent from the engine list, when arch is Rubin; determinism.
+- **S3. KMD caps/session seats (escapes + allocation/context).**
+  Versioned UMD-private envelopes (NVDU-pattern, §6) for "query video
+  caps" and "create/destroy video session" on the escape path, **and**
+  the matching private-data validation on the allocation/context seats
+  (§3: `CalcPrivateVideoDecoderSize` family in the UMD,
+  `kernel-wddm/src/dxgk.rs:4432` allocation handler with envelope check
+  at `:4463-4466`, context private data at `:5890-5931`) so decoder
+  buffers and contexts cannot be created for unadvertised profiles.
+  All seats validated fail-closed, mapping `VideoSessionTable`
   allocate/submit/complete onto the answering path with the §3 gate
   enforced in the KMD, not trusted from the UMD. *Offline proof:*
   envelope fuzz + validator tests mirroring the existing
@@ -538,8 +613,9 @@ separately approved stage and is *not* claimed by any step here.
   separate user-mode deliverable (§5). Whichever is chosen, the first
   advertised encode codec is H.264, gated by the §3 rule with
   `class_id(Encode)` required — which today excludes Blackwell1
-  (§8). *Offline proof:* encoder-codec query returns unsupported for
-  every codec until the chosen surface exists.
+  (§8). *Offline proof:* encoder-codec query answers
+  `IsSupported=FALSE` for every codec until the chosen surface exists
+  (§9 rule 4).
 - **S9. OFA internal-only.** OFA is used, if at all, as an internal
   motion-estimation resource of encode sessions (and the D3D12 encode
   motion-estimation features, §4). It gets no node row, no profile, and
@@ -618,8 +694,6 @@ separately approved stage and is *not* claimed by any step here.
   <https://learn.microsoft.com/en-us/windows/win32/medfound/direct3d-12-video-overview>
 - Migrating to Direct3D 12 video:
   <https://learn.microsoft.com/en-us/windows/win32/medfound/direct3d-12-video-migration>
-- Direct3D 12 Video Enumerations:
-  <https://learn.microsoft.com/en-us/windows/win32/medfound/direct3d-12-video-enumerations>
 - D3D12 Video Encoding H264/HEVC (DirectX spec):
   <https://microsoft.github.io/DirectX-Specs/d3d/D3D12_Video_Encoding_H264_HEVC.html>
 - Direct3D-aware MFTs:
