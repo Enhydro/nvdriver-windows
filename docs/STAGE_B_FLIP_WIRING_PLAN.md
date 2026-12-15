@@ -1053,15 +1053,21 @@ core semantics above are storage-independent.
 Mutant evidence `[V]`: fresh-builder simulation (prior slots
 torn down per map call) RED; clear-all-slots (intermediates
 destroyed) RED; slot-index aliasing to slot 0 RED — each
-restored byte-identical, module tests 16/16 green.
+restored byte-identical, module tests 24/24 green
+(re-run at this tip; the count covers the module's full
+`#[test]` set in `scanout_register_model/tests.rs`).
 
 ### Items 2(c)/2(d): reserve attestation `[A][V]` + M1 teardown seat `[A][V]`
 
 Item 2(d) (core adapter in `scanout_register_model`):
 `ReportedReserves` carries the boot-reported ranges the caller
 attestation is verified against — WPR from the session WPR
-meta (`gsp_fw_wpr_start`..`gsp_fw_wpr_end`, ACR-reported WPR2
-carveout per the `ReserveKind::Wpr` open-source citation in
+meta as the carveout `[gsp_fw_rsvd_start, fb_size)`
+(`ReportedReserves::from_wpr_meta` in
+`scanout_register_model`: OGKM reserves from
+`gspFwRsvdStart` = `nonWprHeapOffset`, below
+`gspFwWprStart`, through FB end — the E5 F1 fix; the WPR2
+carveout citation is `ReserveKind::Wpr` in
 `vram_vaspace_model`). GFW and display-carve sources are
 **unidentified** in the in-tree open sources (no fixed FB
 range; `ReserveKind::Gfw`/`DisplayCarve` citations), so they
