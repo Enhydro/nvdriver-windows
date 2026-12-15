@@ -662,6 +662,17 @@ entry list for all 16 flag combinations, and
 refusal pins (wrong seq/function, tiny output, overshoot drop).
 Registered in `tools/run_fuzz_suite.sh`.
 
+`src/common/abi/tests/fuzz_rm_umd_wire.rs` — RM/UMD wire paths with
+no prior fuzz target: `decode_get_active_reply` length dispatch
+(16 B V16 vs 20 B V20, other lengths `WireError::Length`) against a
+manual field oracle, `umd_submit::checksum_of` against an
+independent FNV-1a oracle (incl. the one-step extension property),
+`is_known_engine_type` / `is_known_format` / `is_known_bind_flags`
+discriminant oracles, and NVDU/NVSA/NVSB/NVSC `build`+`verify`:
+valid encodings verify, every single-bit flip fails verification,
+and `verify()` agrees with the magic/version[/size]+FNV oracle on
+random buffers. Registered in `tools/run_fuzz_suite.sh`.
+
 `src/nvidia/tests/fuzz_notifier_bind.rs` (Item 3) —
 `notifier_bind_model::NotifierBinder` under seeded random
 stage/publish/withdraw/release/tick streams (6 seeds x 600 ops,
