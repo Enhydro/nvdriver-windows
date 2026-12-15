@@ -1253,6 +1253,9 @@ fn decode_allocation_exact_identity_only() {
         c2.decode_allocation(7, VA0),
         Err(FlipChainError::BufferNotRegistered)
     );
+}
+
+#[test]
 fn flip_token_fence_tracks_emitted_tokens_s5() {
     // S5 (impl/s5-flip-token-fence): the flip-token fence is
     // the last EMITTED (completed) token id in TOKEN space —
