@@ -645,6 +645,23 @@ outside this ticket's ownership):
   it is not a proof for all inputs, and it makes no hardware or
   VM claims.
 
+`src/nvidia/tests/fuzz_gsp_rpc_codecs.rs` — GSP-RPC codec paths with
+no prior fuzz target: `pack_rpc_chunk_620` (declared-full-length
+primary frames) and `pack_gmcapi_620` round-tripped through
+`unpack_raw_620` plus manual header decodes, `pack_message_620`
+refusals leaving the frame untouched, MCTP/NVDM header-helper and
+doorbell-register oracles, `message_checksum` lane-XOR oracle,
+`QueueRing` free/reserve/consume accounting (incl. hostile raw
+pointers), `BootPhase` transition oracle, R620 `GSP_INIT` TLV
+encoder field checks plus encode->decode differential,
+`GspSystemInfo`/`GspStaticConfigInfo` round-trips (zero-field
+normalization), packed-registry encode vs a manual decoder,
+`pack_unlock_registry` byte-identical to the restated canonical
+entry list for all 16 flag combinations, and
+`ContinuationSplitter`/`ContinuationAssembler` round-trips with
+refusal pins (wrong seq/function, tiny output, overshoot drop).
+Registered in `tools/run_fuzz_suite.sh`.
+
 `src/nvidia/tests/fuzz_notifier_bind.rs` (Item 3) —
 `notifier_bind_model::NotifierBinder` under seeded random
 stage/publish/withdraw/release/tick streams (6 seeds x 600 ops,
