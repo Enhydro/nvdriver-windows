@@ -118,8 +118,8 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Checklist: `docs/PARITY_CHECKLIST.md:60`
 - dxgk.rs: `kernel-wddm/src/dxgk.rs:8172`
 - Models: dp_link_model, child_model
-- Reason: primary model `dp_link_model` exists with offline tests; only kernel-wddm glue remains (4 UNVERIFIED exclusion(s) in docs/DP_LINK_MODEL.md stay out of the wiring)
-  - `dp_link_model`: exists=true wiring=PARTIAL tests=true doc=docs/DP_LINK_MODEL.md wdk_probe=false unverified=4
+- Reason: primary model `dp_link_model` exists with offline tests; only kernel-wddm glue remains (3 UNVERIFIED exclusion(s) in docs/DP_LINK_MODEL.md stay out of the wiring)
+  - `dp_link_model`: exists=true wiring=PARTIAL tests=true doc=docs/DP_LINK_MODEL.md wdk_probe=false unverified=3
   - `child_model`: exists=true wiring=PARTIAL tests=true doc=docs/CHILD_MODEL.md wdk_probe=false unverified=3
 
 ## `dxgk_ddi_query_vid_pn_hw_capability` — READY_TO_WIRE
@@ -173,7 +173,7 @@ Totals: 40 items — READY_TO_WIRE 24, NEEDS_WDK_PROBE 11, NEEDS_HARDWARE_GATE 5
 - Models: child_model, dp_link_model
 - Reason: primary model `child_model` exists with offline tests; only kernel-wddm glue remains (3 UNVERIFIED exclusion(s) in docs/CHILD_MODEL.md stay out of the wiring)
   - `child_model`: exists=true wiring=PARTIAL tests=true doc=docs/CHILD_MODEL.md wdk_probe=false unverified=3
-  - `dp_link_model`: exists=true wiring=PARTIAL tests=true doc=docs/DP_LINK_MODEL.md wdk_probe=false unverified=4
+  - `dp_link_model`: exists=true wiring=PARTIAL tests=true doc=docs/DP_LINK_MODEL.md wdk_probe=false unverified=3
 
 ## `dxgk_ddi_set_palette` — NEEDS_WDK_PROBE
 
