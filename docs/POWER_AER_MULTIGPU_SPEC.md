@@ -6,7 +6,7 @@ against that tree for this spec. The h4 power-wiring spec on branch
 `h4-power-wiring-spec` at `39978f89`
 (`docs/POWER_LIFECYCLE_KERNEL_WIRING_SPEC.md`, not on this base) is
 mapped in §5; nothing here assumes it has landed. Clean-room sources
-only: this repository, public Microsoft Learn pages (every URL in §7),
+only: this repository, public Microsoft Learn pages (every URL in §10),
 and `AGENTS.md` §2 safety rules. No proprietary NVIDIA code, binary,
 or header was consulted.
 
@@ -23,7 +23,11 @@ KMD handling (the OS `pci.sys`/WHEA path owns it, §4), and there is no
 linked-adapter (LDA) formation code — but per-adapter contexts plus
 `SupportNonVGA=TRUE` make plain multi-GPU coexistence (our RTX 3070
 plus any other vendor's GPU) the designed case, with one singleton
-hazard in the admin-device active-adapter pointer (§6).
+hazard in the admin-device active-adapter pointer (§6). Two contract
+corrections from adversarial review bound everything below: the
+installed surprise-removal handler is OS-gated off by the caps this
+tree writes (§4), and the D0 entry seat (post-display ownership +
+visibility-false) is entirely absent from the handler (§§1–2).
 
 ## 1. `DxgkDdiSetPowerState` and D-state transitions
 
@@ -38,8 +42,9 @@ hazard in the admin-device active-adapter pointer (§6).
   `POWER_ACTION` (`PowerActionSleep`, `PowerActionHibernate`,
   `PowerActionShutdown`, …). For D1/D2/D3 the driver saves the context
   needed to return to D0, then enters the state; for D0 it restores
-  that context. It "should never fail". On D0, do not rely on
-  `ActionType`. For a VGA-enabled adapter entering hibernation it
+  that context. It "should never fail"; it may return only an NTSTATUS
+  passing `NT_SUCCESS` (Requirements: `PASSIVE_LEVEL`). On D0, do not
+  rely on `ActionType`. For a VGA-enabled adapter entering hibernation it
   should save context and let the bus driver power the adapter down so
   hibernation progress stays displayable
   ([`DXGKDDI_SET_POWER_STATE`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkddi_set_power_state),
@@ -48,8 +53,26 @@ hazard in the admin-device active-adapter pointer (§6).
   Start/Stop/TDR) is called single-threaded with the hardware idle, no
   DMA in flight, and video memory evicted — except
   `DxgkDdiQueryAdapterInfo`, which may run concurrently with
-  SetPowerState and must be synchronized accordingly
+  SetPowerState **or `DxgkDdiQueryChildRelations`** and must be
+  synchronized accordingly
   ([Threading and Synchronization Level Three](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/threading-and-synchronization-third-level)).
+- **D0 entry seat (WDDM 1.2+).** On a `PowerDeviceD0` SetPowerState
+  request the driver *should* call `DxgkCbAcquirePostDisplayOwnership`
+  (IRQL `<= APC_LEVEL`); on PnP start it *must* call it from within
+  `DxgkDdiStartDevice`, and when resuming D0 after hibernation it
+  *must* call it from within `DxgkDdiSetPowerState` — while the same
+  page also says the KMD "can optionally call" it. That
+  must/should/optional spread is real and must be surfaced, not
+  flattened. During both SetPowerState-to-D0 and StartDevice the
+  driver must set every active VidPN source visibility to FALSE:
+  sync signals continue, the pipeline sends black pixels, and the OS
+  sets visibility true at the first rendered frame. After hibernation
+  the OS resumes the adapter via SetPowerState with
+  `DeviceUid == DISPLAY_ADAPTER_HW_ID`
+  ([`DXGKDDI_SET_POWER_STATE`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkddi_set_power_state),
+  [`DXGKCB_ACQUIRE_POST_DISPLAY_OWNERSHIP`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkcb_acquire_post_display_ownership),
+  [Plug and Play in WDDM 1.2 and Later](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/plug-and-play--pnp--start-and-stop-cases),
+  [Seamless State Transitions](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/seamless-state-transitions-in-wddm-1-2-and-later)).
 - Since Windows 8, D3 splits into D3hot (still detectable on the bus,
   software-commandable) and D3cold (main power removed, bus cannot
   detect the device); a device may enter/exit D3cold in S0 only with
@@ -82,10 +105,10 @@ Consequences, stated plainly `[A]`:
    requires save-context-then-enter for D1/D2/D3 alike; today a D1/D2
    request followed by D0 would restore nothing because nothing was
    saved. Whether dxgkrnl ever sends D1/D2 to a display adapter is
-   **OPEN-Q1** (§8); the safe offline fix is an explicit logged deny or
-   a D3-equivalent seat, never silent success — but choosing between
-   them needs the KMD lead, because Learn says the DDI "should never
-   fail".
+   **OPEN-Q1** (§8). The Learn-consistent options are narrower than
+   they look: a logged internal deny still returning SUCCESS, or a
+   D3-equivalent seat — an error return is not a free option because
+   the DDI "should never fail" (§1.1). Choosing needs the KMD lead.
 2. **`DeviceUid` and `ActionType` are discarded** (`_hardware_uid`,
    `_action_type` at `dxgk.rs:3669,3671`; only klogged at `:3674-3680`).
    Child-device power requests therefore hit the adapter seat, and
@@ -107,9 +130,13 @@ consistent: `DXGKQAITYPE_NumPowerComponents` returns `0`
 advertised and the OS has nothing to idle-transition. Do not install
 a stub returning SUCCESS for F-state requests the model cannot
 represent; absent slot plus zero components is the honest deny
-(h4 spec §2/C6). **OPEN-Q2:** confirm on the F-state DDI page whether
-an absent slot vs an explicit deny handler matters once components
-stay zero.
+(h4 spec §2/C6). The page also gates the call itself: the OS calls
+F-state only if `DXGK_DRIVERCAPS.SupportRuntimePowerManagement` is
+TRUE (zero-filled here, §6.1), requires `<= DISPATCH_LEVEL`, warns
+the callback may arrive simultaneously on multiple threads (zero
+level), and returns `STATUS_INVALID_PARAMETER` on failure
+([`DXGKDDISETPOWERCOMPONENTFSTATE`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddisetpowercomponentfstate)).
+**OPEN-Q2** (§8) stands for the absent-slot question only.
 
 ## 2. System sleep/resume: S3, S4, and fast startup
 
@@ -139,19 +166,22 @@ stay zero.
 
 | Transition | What reaches the KMD | Tree behaviour today |
 |---|---|---|
-| S3 sleep → resume | SetPowerState D3 (`PowerActionSleep`), later D0 | D3: model logs quiesce+save/blank plan, vblank drained as stop (`dxgk.rs:3699-3701`). D0: fresh vblank chain overwrite (`:3702-3714`); `present_model::wake` (`present_model.rs:1285`) requires nothing queued while asleep, else `SessionDirty` |
-| S4 hibernate → resume | SetPowerState D3 (`PowerActionHibernate`), later Stop/Start or D0 on the resume boot | **Indistinguishable from S3** — `_action_type` discarded (`dxgk.rs:3671`). Learn says a VGA adapter entering hibernation must not power itself down (bus driver does it, §1.1); this handler's D3 seat is a vblank software drain only (no BAR/GPU power poke found by grep), so it plausibly complies, but nothing pins that `[A]` |
-| Fast-startup shutdown → boot | SetPowerState with hybrid-shutdown action (effective S4, target S5) at shutdown; StartDevice (or D0) at boot with driver state restored from the hibernation file | Shutdown leg is the same blind D3 seat. Boot leg re-runs full StartDevice bring-up (`dxgk.rs:1799`); there is no "resume vs cold start" discrimination in the handler, and `note_power`'s fresh-chain-at-D0 overwrite (`dxgk.rs:3703-3713`) assumes expired plain-data state — true after Stop, **not** obviously true after a hibernated-session restore where StopDevice may not have run. **OPEN-Q3** |
-| S5 shutdown | StopDevice/RemoveDevice (`dxgk.rs:2223` / `:2373`), not SetPowerState | Stop path is budget-bounded with poller-alive skip (§5); fast startup's S4-effective leg may bypass StopDevice entirely, which is exactly why Q3 matters |
+| S3 sleep → resume | SetPowerState D3 (`PowerActionSleep`), later D0 | D3: model logs quiesce+save/blank plan, vblank drained as stop (`dxgk.rs:3699-3701`). D0: fresh vblank chain overwrite (`:3702-3714`); `present_model::wake` (`present_model.rs:1285`) requires nothing queued while asleep, else `SessionDirty`. Missing on every D0 leg: the §1.1 visibility-FALSE/black seat and post-display Acquire — grep finds no `AcquirePostDisplayOwnership` in `kernel-wddm/src`/`src` `[A]` |
+| S4 hibernate → resume | Shutdown leg: SetPowerState D3 (`PowerActionHibernate`). Resume leg: **SetPowerState D0 with `DeviceUid == DISPLAY_ADAPTER_HW_ID`** (seamless-transitions page, §1.1) — not an undecided Stop/Start-or-D0 | **Indistinguishable from S3** — `_action_type` and `_hardware_uid` discarded (`dxgk.rs:3669,3671`), so the HW_ID trigger the Acquire seat keys on is thrown away. Learn says a VGA adapter entering hibernation must not power itself down (bus driver does it, §1.1). The D3 seat is *not* MMIO-free: `stop_vblank(permit=true)` clears the PDISP enable bit with a `bar0.read32/write32` on a `HardwareHead` source (`kernel-wddm/src/vblank_chain.rs:1766-1775`). That is an interrupt-enable poke, not a power-plane/BAR-remap poke, so the VGA-hibernate conclusion may still hold — but the pin must say so in those words, per source kind (contrast the surprise seat `permit=false`, `dxgk.rs:7791`, which genuinely skips MMIO) `[A]` |
+| Fast-startup shutdown → boot | Shutdown leg: SetPowerState D3 with hybrid-shutdown semantics (target S5, effective S4; §2.1). Boot leg: hibernation resume, i.e. SetPowerState D0 (`DeviceUid == DISPLAY_ADAPTER_HW_ID`) with driver state restored, not a PnP StartDevice cold start | Shutdown leg is the same blind D3 seat. Resume leg hits the same fresh-chain overwrite (`dxgk.rs:3703-3713`), which assumes expired plain-data state — true after a D3 drain, unproven when the vblank chain was hibernated live; and the must-from-within-SetPowerState Acquire call (§1.1) has no seat at all. **OPEN-Q3** |
+| S5 shutdown | SetPowerState D3 with `PowerActionShutdown` **in addition to** StopDevice/RemoveDevice sequencing (`dxgk.rs:2223` / `:2373`) — the miniport sees both legs | Stop path is budget-bounded with poller-alive skip (§5). The earlier draft of this row ("Stop/Remove, not SetPowerState") was wrong and is corrected here: the shutdown action arrives through the same discarded `_action_type` (`dxgk.rs:3671`), so a true S5 leg and a fast-startup hybrid leg are indistinguishable in the handler today `[A]` |
 
 The pure model already encodes the right shape: `SleepKind::{D3Hot,S3,S4}`
 share one mechanics pin at the `present_model` level
 (`present_model.rs:1040-1050`), and `power_lifecycle_model` collapses
 all of them to `SetPowerD3`/`SetPowerD0` (`power_lifecycle_model.rs:44-45`).
-What is missing is (a) logging the discarded `ActionType`/`DeviceUid`
-as decision inputs rather than klog trivia, and (b) a ruling on
-whether the D0 fresh-chain overwrite is safe on a hibernate-restore
-return. Both are offline-provable as pins once ruled (§7 P3/P4).
+What is missing is (a) discriminating on the discarded
+`ActionType`/`DeviceUid` (the `DISPLAY_ADAPTER_HW_ID` D0 trigger,
+§1.1) as decision inputs rather than klog trivia, (b) the D0 seat
+itself — visibility FALSE/black plus Acquire from within
+SetPowerState on hibernation resume (§1.1) — and (c) a ruling on
+whether the D0 fresh-chain overwrite is safe when the chain was
+hibernated live. Offline-provable as pins once ruled (§7 P3/P4).
 
 `rtd3_pm` (`src/nvidia/src/gpu/rtd3_pm.rs:1-13`) models runtime D3hot/
 D3cold and S3 VRAM preservation (`SelfRefresh` vs `EvacuateToSysmem`,
@@ -180,10 +210,15 @@ setting — which is the correct ownership split:
   `L1EntryEnabled` / `L0sAndL1EntryEnabled`
   ([`PCI_EXPRESS_LINK_CAPABILITIES_REGISTER`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/miniport/ns-miniport-_pci_express_link_capabilities_register),
   [`_PCI_EXPRESS_LINK_CONTROL_REGISTER`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/ns-ntddk-_pci_express_link_control_register)).
-- `pci.sys` arbitrates ASPM during enumeration/power transitions;
-  a function driver poking Link Control directly can desynchronize
-  the root port shared with other devices — including the other GPU
-  in a multi-GPU host (§6). PCIe L1 substates (L1.1/L1.2, CLKREQ#)
+- **[A] design judgement (not stated on the two register pages
+  above):** `pci.sys` is treated as the ASPM arbiter during
+  enumeration/power transitions, and a function driver poking Link
+  Control directly could desynchronize a root port shared with other
+  devices — including the other GPU in a multi-GPU host (§6). The
+  register pages define the fields only; they say nothing about
+  arbitration or shared-root-port hazards, so this ownership claim
+  stays tagged `[A]` until an arbitration page is cited. PCIe L1
+  substates (L1.1/L1.2, CLKREQ#)
   are a PCIe-spec mechanism below this register interface; Windows
   exposes no supported public per-driver API in the cited pages to
   force substate entry, so this spec makes no substate claim.
@@ -246,21 +281,52 @@ guest KMD feature, and must not be conflated with one.
   [`DXGKDDI_RESTARTFROMTIMEOUT`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_restartfromtimeout)).
   Surprise removal is the PnP-side terminal path
   ([`DXGKDDI_NOTIFY_SURPRISE_REMOVAL`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkddi_notify_surprise_removal)).
+- **Surprise-removal gating and returns.** The OS calls
+  `DxgkDdiNotifySurpriseRemoval` **only if**
+  `DXGK_DRIVERCAPS.SupportSurpriseRemovalInHibernation` is set to 1.
+  It is a *level-zero* DDI (IRQL `PASSIVE_LEVEL`): it may be called
+  with pending GPU workload and while the driver is inside other DDI
+  functions, and hardware access after it may hard-hang. Returns are
+  per `DXGK_SURPRISE_REMOVAL_TYPE`
+  ([`_DXGK_SURPRISE_REMOVAL_TYPE`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/ne-dispmprt-_dxgk_surprise_removal_type)):
+
+  | RemovalType | Return contract (Learn) |
+  |---|---|
+  | `DxgkRemovalPnPNotify` (removed while running) | Mark the device gone in own context, touch no hardware, return `STATUS_SUCCESS`; OS continues cleanup DDIs. Any failure → **immediate bugcheck** |
+  | `DxgkRemovalHibernation` (detected at resume) | `STATUS_SUCCESS` expected. POST device: graceful reboot regardless of status. Non-POST, only `SupportSurpriseRemovalInHibernation` set: failure → graceful reboot. Also `SupportSurpriseRemoval` set: status ignored, OS continues stopping the device |
+  | Error return / gating cap unset / handler absent (any type) | dxgkrnl calls no further `DxgkDdiXxx` functions and attempts a reboot; precall allocations are not released |
+
+  ([`DXGKDDI_NOTIFY_SURPRISE_REMOVAL`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkddi_notify_surprise_removal)).
 
 ### 4.2 What the KMD may and must not do `[A]`
 
-Tree state: grep for `AER`, `_AER`, correctable/uncorrectable handling,
-and WHEA registration over `kernel-wddm/src` returns **no handler**
-(the only mixed-case hit in the tree is an unrelated test import,
-`src/common/abi/src/wddm.rs:1699`).
+Tree state: `git grep AER` over `kernel-wddm/src`, `src/nvidia/src`,
+and `src/common/abi/src` returns **zero hits** — no AER handler, no
+WHEA registration `[A]` (an earlier draft cited a `wddm.rs:1699`
+parenthetical that does not reproduce; the conclusion stands).
 That absence is correct by default and must stay the default until a
-seat is deliberately designed:
+seat is deliberately designed. Separately, the surprise-removal
+handler itself is **unreachable per Learn today**: the caps blob is
+zero-filled (`src/nvidia/src/rmapi/mod.rs:1866`) and only
+`SupportSurpriseRemoval` at `+0x238` is set (`:1905`); the gating
+`SupportSurpriseRemovalInHibernation` member stays 0 and is written
+nowhere in the tree (grep zero hits), so per §4.1 the OS never calls
+`dxgk.rs:7773`. And if it ever were called, the handler takes
+`state_lock` via `lock_raise_to_dpc()` (`dxgk.rs:7785`) inside a
+level-zero callback that may arrive while other DDIs hold that same
+lock — re-entrant acquisition is unanalysed and unpinned. Enabling
+surprise removal (set the gating cap, pin the caps offset from the
+WDK layout, audit the level-zero lock path) is **OPEN-Q10** and is
+the first item of P4 (§7), ahead of any poller fix — the poller is in
+fact stopped only in Stop/Remove (`dxgk.rs:2262`, `:2399`), not in
+the surprise handler, but that fix is moot until the handler is
+reachable at all `[A]`:
 
 | Error class | KMD may | KMD must never |
 |---|---|---|
 | Correctable (replayed/tolerated by hardware) | Optionally count/log own-function AER status in a *diagnostic* read at a quiesced seat (StartDevice/D0/TDR), attributed to this function only | Clear root-port or bridge AER registers; assert/error-inject; treat as TDR; run any reset |
 | Nonfatal uncorrectable | Log; let `pci.sys`/WHEA own completion/recovery; if dxgkrnl calls TDR/surprise paths, follow §5 ordering | Secondary-bus reset the downstream bus (resets every sibling function — the other GPU included); FLR a function it does not own |
-| Fatal uncorrectable / device missing | CPU-only bookkeeping via the surprise-removal invariant (§5): no MMIO/BAR reads to a missing device; return honest failure upward | Touch BAR0/MMIO after removal; rebind/reset the shared GPU hoping it returns; silently fabricate completions |
+| Fatal uncorrectable / device missing | Distinguish two states. *AER-fatal, no DDI yet:* log only; the OS/WHEA decides — there is no KMD return to give, "honest failure upward" does not exist at this point. *Surprise-notified:* CPU-only bookkeeping per the §4.1 per-type table (PnPNotify → mark gone, no hardware touch, `STATUS_SUCCESS`, because failure bugchecks immediately; Hibernation → `STATUS_SUCCESS`, because failure paths reboot) | Touch BAR0/MMIO after removal; rebind/reset the shared GPU hoping it returns; silently fabricate completions; return failure from a PnPNotify surprise call expecting a graceful path |
 
 The one reset primitive the tree already uses is the sanctioned one,
 and its constraints are exactly the §4.1 contract: `try_function_level_reset`
@@ -334,8 +400,8 @@ Current mapping `[A]` (the consult-vs-authority gap, per seat):
 | StopDevice (`dxgk.rs:2223`) | `note_stop` → `StopPlan` (`present_gate.rs:313-323`) | `stop_trace` phases: vsync stop → vblank drain → bounded poller join → channel/GSP teardown → BAR unmap → `reset_for_restart` | Correspondence of phase order to model teardown order `[5,4,3,2,1,1]` is by construction, unpinned (h4 C4) |
 | RemoveDevice (`dxgk.rs:2373`) | same skeleton via `stop_vblank(permit=false)` | as Stop, then frees context | EN-clear permit differs; no MMIO on remove path must stay pinned |
 | Reset/RestartFromTimeout (`dxgk.rs:7177`/`:7236`) | `note_tdr` → `TdrPlan` c=0/1 (`present_gate.rs:339-353`) | retire staged flips **before** fence fixups; restart failure leaves chain Stopped (honest, no silent fresh chain) | Retire-before-announce and K3 EN-clear-before-permit-clear unpinned (h4 C5); `BadTransition`→`0xFFFF` (`present_gate.rs:351`) |
-| NotifySurpriseRemoval (`dxgk.rs:7773`) | `note_surprise` → `SrpPlan` (plan_len, gpu_steps) (`present_gate.rs:327-336`) | `stop_vblank(permit=false)` software-only, `clear_active_adapter_ctx`, SUCCESS | `gpu_steps=0` invariant logged but not asserted in KMD (core-asserted only) |
-| StartDevice (`dxgk.rs:1799`) | **none** — no `note_start` on this tree | full hand bring-up; lifecycle re-anchored by `reset_for_restart` at Stop end | Model `StartDevice→StartComplete` events (`power_lifecycle_model.rs:42-43`) have no KMD driver; anchoring is **OPEN-Q6** (h4 §5) |
+| NotifySurpriseRemoval (`dxgk.rs:7773`) | `note_surprise` → `SrpPlan` (plan_len, gpu_steps) (`present_gate.rs:327-336`) | `stop_vblank(permit=false)` software-only, `clear_active_adapter_ctx`, SUCCESS; `_removal_type` discarded (`:7775`) | **Unreachable per Learn (§4.2): gating cap `SupportSurpriseRemovalInHibernation` never set.** Level-zero re-entry vs `lock_raise_to_dpc` (`:7785`) unanalysed; per-type returns (§4.1) unencoded (handler returns SUCCESS unconditionally, which happens to be the safe shape for both types); poller not stopped here (only Stop/Remove, `:2262`/`:2399`); `gpu_steps=0` logged, not asserted in KMD (core-asserted only) |
+| StartDevice (`dxgk.rs:1799`) | **none** — no `note_start` on this tree | full hand bring-up; lifecycle re-anchored by `reset_for_restart` at Stop end | Model `StartDevice→StartComplete` events (`power_lifecycle_model.rs:42-43`) have no KMD driver; anchoring is **OPEN-Q6** (h4 §5). Also missing: must-call AcquirePostDisplayOwnership from within StartDevice and visibility-FALSE/black (§1.1) — grep zero hits `[A]` |
 
 Hook points for the two deferred power models, per h4 §5 (re-stated so
 this spec stands alone): `panel_edp_psr_model` sequencing belongs
@@ -379,7 +445,10 @@ inherits that prohibition.
   `fill_driver_caps_baseline` sets `SupportNonVGA=TRUE` at `+0x218`
   ("secondary GPU alongside VirtIO fallback display",
   `src/nvidia/src/rmapi/mod.rs:1901-1903`) and `SupportSurpriseRemoval=TRUE`
-  at `+0x238` (`:1905`). `QueryAdapterInfo(NumPowerComponents)` returns
+  at `+0x238` (`:1905`) — with the §4.2 caveat that the gating
+  `SupportSurpriseRemovalInHibernation` member stays 0, so the
+  surprise handler is unreachable per Learn despite this bit.
+  `QueryAdapterInfo(NumPowerComponents)` returns
   0 (`dxgk.rs:3944-3951`), so a second GPU's power policy cannot be
   disturbed through our F-state surface (there is none, §1.3).
 - **Power is per-context.** `note_power`, vblank seats, and stop
@@ -429,8 +498,9 @@ the KMD lead rules which.
   pure `vidpn_model` capability-word helper and its tests
   (`src/nvidia/src/gpu/display/vidpn_model.rs:237`,
   `tests.rs:264`) — i.e. "driver emulates linked-adapter output in
-  software" is representable in the model but never wired to a KMD
-  caps writer. `fill_driver_caps_baseline` zeroes the whole blob
+  software" is representable in the model, and the KMD handler is
+  wired with a constant-zero mask: `vidpn_hw_capability_word(0)`
+  always (`kernel-wddm/src/dxgk.rs:7650`). `fill_driver_caps_baseline` zeroes the whole blob
   first (`src/nvidia/src/rmapi/mod.rs:1862-1867`), so no LDA claim
   leaks into `DXGK_DRIVERCAPS` accidentally.
 - Mixed-vendor LDA is doubly out: LDA links form inside one vendor's
@@ -472,11 +542,11 @@ additions.
 | P1 | **Pin the power markers.** `PwrPlan.to=0xFFFF` ⇔ model `BadTransition`; D1/D2 produce no `PwrPlan` line today (documented absence, h4 C3); `SrpPlan.gpu_steps=0` from every live state | Parity/pin tests RED under marker-swap mutants; existing core lifecycle vectors (`power_lifecycle_model/tests.rs`) stay green |
 | P2 | **Pin submit gating.** `submissions_allowed` false in every non-`RunningD0` state × every submit-seat call site (h4 C2) | Harness enumerates all `LifecycleState` values against the seat predicate; fuzz model already asserts the predicate (`src/nvidia/tests/fuzz_models.rs:1240`) |
 | P3 | **Surface discarded inputs.** Log `DeviceUid`/`ActionType` as decision fields in `note_power` (still no behaviour change) so S3/S4/fast-startup legs become distinguishable in klog | Pin: klog record present with decoded action on D3; `wddm_state` range behaviour unchanged (`wddm_state.rs:466-473` tests) |
-| P4 | **Rule + pin D1/D2 and hibernate seats.** After KMD-lead ruling (Q1/Q3): either explicit logged D1/D2 seat or D3-equivalent; pin that the D3 seat performs no GPU power poke (VGA-hibernate rule, §2.2) and that D0 fresh-chain overwrite only follows Stop/D3-drained states | Text pins over `dxgk.rs:3667-3716`; model transition vectors for `SetPowerD1/D2` if added |
+| P4 | **First: surprise reachability + level-zero lock audit (§4.2, Q10). Then rule + pin D1/D2, hibernate/D0, and Start seats.** (a) Set-the-gating-cap decision with WDK-pinned `DXGK_DRIVERCAPS` offset, or record unreachable-by-design; audit `lock_raise_to_dpc` (`dxgk.rs:7785`) re-entry under level-zero surprise, encode the §4.1 per-type returns, stop the poller or pin why not. (b) D1/D2: logged internal deny still returning SUCCESS, or D3-equivalent seat (never a free error return, §1.2). (c) D0 seat: discriminate `DeviceUid == DISPLAY_ADAPTER_HW_ID`, visibility-FALSE/black during SetPowerState-D0 and StartDevice, AcquirePostDisplayOwnership must-from-within-SetPowerState on hibernation resume (`<=APC_LEVEL`; surface the must/should/optional spread, §1.1). (d) Pin the D3 seat as *no power-plane/BAR-remap poke; PDISP EN-clear expected on `HardwareHead`* (`vblank_chain.rs:1766-1775`, §2.2), and D0 fresh-chain overwrite only after Stop/D3-drained states | Text pins over `dxgk.rs:3667-3716` and `:7773-7795`; caps-offset layout test; model transition vectors for `SetPowerD1/D2` if added; grep pin: no stale "no BAR poke" wording |
 | P5 | **ASPM/AER read-only decoders (pure model).** ASPM capabilities/control word decoder recording negotiated level; AER capability/status word decoder classifying correctable/nonfatal/fatal for logging only. Zero register writes, zero new DDIs | Host unit tests over synthetic register words (all ASPM levels, each AER class, malformed lengths); grep pin: no `PCI_EXPRESS_LINK_CONTROL` write path, no secondary-bus-reset selection (`pci.rs:306-323` unchanged) |
 | P6 | **De-singleton or demote the admin active pointer.** Key `ACTIVE_ADAPTER_CTX` (`admin.rs:40`) by per-context LUID (`dxgk.rs:1817-1818`), or re-document it as last-started diagnostic-only (Q8 ruling first) | Two-context host harness: start A, start B, clear A → B still reported; audit script pass |
 | P7 | **Stop/reset ordering pins + GPU-step assertion in KMD log path** (h4 C4/C5): `stop_trace` phase order = model teardown order; TDR retire-before-announce; surprise `gpu_steps=0` asserted at the seat, not only in core tests | Text pins RED if a phase is hoisted/dropped (mutant-checked) |
-| P8 | **Authoritative flip (largest, last, h4 C7).** Model decides; `BadTransition` blocks with the verified NTSTATUS mapping (Q7); D3 executes or explicitly pins-sufficient the poller/kick drain | Full offline gates on the exact SHA; KMD-lane Windows gate before any landing claim — never from this spec |
+| P8 | **Authoritative flip (largest, last, h4 C7).** Model decides; `BadTransition` blocks with the verified NTSTATUS mapping (Q7); D3 executes or explicitly pins-sufficient the poller/kick drain. Precondition: pin the IRQL/return table from the cited pages (§9) — SetPowerState/Reset/Restart `PASSIVE_LEVEL` ("should be made pageable" where stated), FState `<=DISPATCH_LEVEL`, surprise `PASSIVE_LEVEL` + level-zero, Acquire `<=APC_LEVEL`; SetPowerState returns bounded to `NT_SUCCESS`-passing values | Full offline gates on the exact SHA; KMD-lane Windows gate before any landing claim — never from this spec |
 
 LDA work is intentionally **not** in this ranking: it needs a caps
 design (VA-bit-count clamp, per-physical queries, logical-adapter
@@ -487,16 +557,20 @@ weakest evidence.
 ## 8. OPEN questions (never guessed)
 
 - **Q1.** Does dxgkrnl ever send D1/D2 to a display adapter, and if
-  so must the seat save context (Learn §1.1) or deny? Decides P4.
-- **Q2.** Once `NumPowerComponents=0`, is the absent F-state slot
-  (`dxgk.rs:1038`, unassigned) contract-complete, or must an explicit
-  deny handler be installed (h4 C6)? Verify on the F-state page (§10
-  URL list) before touching the table.
-- **Q3.** On hibernate/fast-startup resume, is the D0 entry a
-  SetPowerState D0 with live plain-data vblank state (making the
-  overwrite at `dxgk.rs:3703-3713` a state-destroying bug), or a full
-  Stop/Start cycle (making it safe)? Needs the OS-visible sequence
-  pinned by the KMD lane — decides P4.
+  so must the seat save context (Learn §1.1), logged-deny-while-
+  returning-SUCCESS, or go D3-equivalent? Decides P4.
+- **Q2.** Once `NumPowerComponents=0` and `SupportRuntimePowerManagement`
+  stays 0 (§1.3), is the absent F-state slot (`dxgk.rs:1038`,
+  unassigned) contract-complete, or must an explicit deny handler be
+  installed (h4 C6)? Verify on the F-state page (§10 URL list)
+  before touching the table.
+- **Q3.** Hibernate/fast-startup resume *is* SetPowerState D0 with
+  `DeviceUid == DISPLAY_ADAPTER_HW_ID` (§§1.1, 2.2) — settled. What
+  remains: (a) is the vblank chain live at that D0 (making the
+  overwrite at `dxgk.rs:3703-3713` state-destroying) or drained;
+  (b) KMD-lead ruling on the Acquire must/should/optional spread
+  (§1.1) and its `<=APC_LEVEL` seat inside a handler that currently
+  raises to DISPATCH under `state_lock` (`dxgk.rs:3692`). Decides P4.
 - **Q4.** Does Windows expose any supported per-driver ASPM/L1-substate
   control beyond `pci.sys` arbitration (§3)? Assumed no; verify
   against the Link Control register page before any ASPM write design.
@@ -512,15 +586,30 @@ weakest evidence.
 - **Q9.** D3 drain sufficiency: is submit-gate flip + vblank drain
   enough, or must the poller/kick drain on D3 (h4 §1/§8.5)? Needs
   KMD-lead ruling plus `docs/STOP_DEVICE_LATENCY.md` evidence.
+- **Q10.** Surprise removal: set `SupportSurpriseRemovalInHibernation`
+  (offset pinned from the WDK `DXGK_DRIVERCAPS` layout, not guessed)
+  and audit the level-zero `state_lock` path (`dxgk.rs:7785`), or
+  keep the handler unreachable-by-design and say so? Decides P4(a).
 
 ## 9. Not verified
 
 - No VM run, no hardware run, no sleep/resume cycle was executed for
   this spec. Every hardware-adjacent sentence is `[A]` (static) or a
   cited public contract; host tests cited were read, not re-run here.
-- Numeric WDK NTSTATUS/IRQL values for the power DDIs are not asserted
-  (in-tree evidence only: entry tolerates `lock_raise_to_dpc` at
-  `dxgk.rs:3692`; exact per-DDI IRQL stays OPEN per h4 §1/§6).
+- IRQL/return contracts pinned from the cited pages' Requirements
+  tables (§10), not left wholesale OPEN: StartDevice/StopDevice/
+  RemoveDevice/SetPowerState/ResetFromTimeout/RestartFromTimeout at
+  `PASSIVE_LEVEL` (Restart "should be made pageable"),
+  `SetPowerComponentFState` at `<=DISPATCH_LEVEL` + zero-level,
+  NotifySurpriseRemoval at `PASSIVE_LEVEL` + level-zero, Acquire at
+  `<=APC_LEVEL`. Returns: SetPowerState bounded to `NT_SUCCESS`-
+  passing values (§1.1); FState `STATUS_INVALID_PARAMETER` on
+  failure (§1.3); surprise per-type table (§4.1); Restart failure
+  bugchecks (§4.1). Numeric NTSTATUS *values* beyond those the pages
+  name are still not asserted; the in-tree `lock_raise_to_dpc` scopes
+  (`dxgk.rs:3692`, `:7785`) must be re-checked against these entry
+  IRQLs at P4/P8 — the surprise scope in particular sits inside a
+  level-zero callback (§4.2).
 - D3cold/RTD3, ASPM enablement, AER recovery beyond FLR, LDA
   formation, and two-adapter admin reporting are all **unimplemented**
   (§§2–4, §6); their absence is documented, not papered over.
@@ -553,6 +642,10 @@ Accessed 2026-12-14 for this spec (public pages only):
 - DXGKDDI_RESETFROMTIMEOUT: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_resetfromtimeout
 - DXGKDDI_RESTARTFROMTIMEOUT: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_restartfromtimeout
 - DXGKDDI_NOTIFY_SURPRISE_REMOVAL: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkddi_notify_surprise_removal
+- _DXGK_SURPRISE_REMOVAL_TYPE: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/ne-dispmprt-_dxgk_surprise_removal_type
+- DXGKCB_ACQUIRE_POST_DISPLAY_OWNERSHIP: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkcb_acquire_post_display_ownership
+- Plug and Play in WDDM 1.2 and Later: https://learn.microsoft.com/en-us/windows-hardware/drivers/display/plug-and-play--pnp--start-and-stop-cases
+- Seamless State Transitions in WDDM 1.2 and Later: https://learn.microsoft.com/en-us/windows-hardware/drivers/display/seamless-state-transitions-in-wddm-1-2-and-later
 - DXGKDDI_START_DEVICE: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkddi_start_device
 - DXGKDDI_STOP_DEVICE: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkddi_stop_device
 - Linked Display Adapter: https://learn.microsoft.com/en-us/windows-hardware/drivers/display/linked-display-adapter
