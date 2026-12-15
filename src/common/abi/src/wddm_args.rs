@@ -201,9 +201,89 @@ pub struct DxgkAdapterPerfData {
     pub _pad: [u8; 3],
 }
 
+/// `DXGK_SEGMENTBANKPREFERENCE` (d3dkmddi.h) — bitfield word, in order:
+/// Bank0 bits0..7 (7 bits), Direction0 bit7 (1), Bank1 bits8..15 (7),
+/// Direction1 bit15 (1), Bank2 bits16..23 (7), Direction2 bit23 (1),
+/// Bank3 bits24..31 (7), Direction3 bit31 (1); union `Value` word.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_segmentbankpreference
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkSegmentBankPreference {
+    pub value: u32,
+}
+
+/// `DXGK_SEGMENTBANKPREFERENCE` field masks [D].
+pub const SEGMENT_BANK0_MASK: u32 = 0x0000_007f;
+pub const SEGMENT_BANK_DIRECTION0: u32 = 1 << 7;
+pub const SEGMENT_BANK1_MASK: u32 = 0x0000_7f00;
+pub const SEGMENT_BANK_DIRECTION1: u32 = 1 << 15;
+pub const SEGMENT_BANK2_MASK: u32 = 0x007f_0000;
+pub const SEGMENT_BANK_DIRECTION2: u32 = 1 << 23;
+pub const SEGMENT_BANK3_MASK: u32 = 0x7f00_0000;
+pub const SEGMENT_BANK_DIRECTION3: u32 = 1 << 31;
+
+/// `DXGK_SEGMENTPREFERENCE` (d3dukmdt.h `D3DDDI_SEGMENTPREFERENCE`) —
+/// bitfield word, in order: SegmentId0 bits0..5 (5), Direction0 bit5 (1),
+/// SegmentId1 bits6..11 (5), Direction1 bit11 (1), SegmentId2 bits12..17
+/// (5), Direction2 bit17 (1), SegmentId3 bits18..23 (5), Direction3
+/// bit23 (1), SegmentId4 bits24..29 (5), Direction4 bit29 (1),
+/// Reserved bits30..32 (2); union `Value` word.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dukmdt/ns-d3dukmdt-_d3dddi_segmentpreference
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkSegmentPreference {
+    pub value: u32,
+}
+
+/// `DXGK_SEGMENTPREFERENCE` field masks [D].
+pub const SEGMENT_PREFERENCE_ID0_MASK: u32 = 0x0000_001f;
+pub const SEGMENT_PREFERENCE_DIRECTION0: u32 = 1 << 5;
+pub const SEGMENT_PREFERENCE_ID1_MASK: u32 = 0x0000_07c0;
+pub const SEGMENT_PREFERENCE_DIRECTION1: u32 = 1 << 11;
+pub const SEGMENT_PREFERENCE_ID2_MASK: u32 = 0x0001_f000;
+pub const SEGMENT_PREFERENCE_DIRECTION2: u32 = 1 << 17;
+pub const SEGMENT_PREFERENCE_ID3_MASK: u32 = 0x007c_0000;
+pub const SEGMENT_PREFERENCE_DIRECTION3: u32 = 1 << 23;
+pub const SEGMENT_PREFERENCE_ID4_MASK: u32 = 0x1f00_0000;
+pub const SEGMENT_PREFERENCE_DIRECTION4: u32 = 1 << 29;
+pub const SEGMENT_PREFERENCE_RESERVED_MASK: u32 = 0xc000_0000;
+
+/// `DXGK_ALLOCATIONINFO` (d3dkmddi.h) — pPrivateDriverData,
+/// PrivateDriverDataSize, Alignment union word (alias struct
+/// MinimumPageSize `UINT16` + RecommendedPageSize `UINT16` at the same
+/// offset), Size, PitchAlignedSize (both `SIZE_T`), HintedBank,
+/// PreferredSegment, SupportedReadSegmentSet/MmuSet union word,
+/// SupportedWriteSegmentSet, EvictionSegmentSet,
+/// MaximumRenamingListLength/PhysicalAdapterIndex union word,
+/// hAllocation, Flags/FlagsWddm2 union word, pAllocationUsageHint,
+/// AllocationPriority, Flags2 (`DXGK_ALLOCATIONINFOFLAGS2` word);
+/// x64 size 88.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_allocationinfo
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkAllocationInfo {
+    pub private_driver_data: u64,
+    pub private_driver_data_size: u32,
+    pub alignment: u32,
+    pub size: u64,
+    pub pitch_aligned_size: u64,
+    pub hinted_bank: DxgkSegmentBankPreference,
+    pub preferred_segment: DxgkSegmentPreference,
+    pub supported_read_segment_set: u32,
+    pub supported_write_segment_set: u32,
+    pub eviction_segment_set: u32,
+    pub maximum_renaming_list_length: u32,
+    pub allocation: u64,
+    pub flags: u32,
+    pub _pad0: u32,
+    pub allocation_usage_hint: u64,
+    pub allocation_priority: u32,
+    pub flags2: u32,
+}
+
 /// `DXGKARG_CREATEALLOCATION` (d3dkmddi.h) — pPrivateDriverData,
-/// PrivateDriverDataSize, NumAllocations, pAllocationInfo, hResource,
-/// Flags. Nested `DXGK_ALLOCATIONINFO` layout: OPEN (see doc).
+/// PrivateDriverDataSize, NumAllocations, pAllocationInfo (array of
+/// `DXGK_ALLOCATIONINFO`, pinned above), hResource, Flags.
 /// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_createallocation
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +469,23 @@ pub struct DxgkArgDescribeAllocation {
     pub private_driver_format_attribute: u32,
     pub flags: u32,
     pub rotation: u32,
+}
+
+/// `DXGK_OPENALLOCATIONINFO` (d3dkmddi.h) — hAllocation
+/// (`D3DKMT_HANDLE`, carried as `u32` + pad per the repo kernel mirror;
+/// every later offset is identical under either handle width),
+/// pPrivateDriverData, PrivateDriverDataSize,
+/// hDeviceSpecificAllocation; x64 size 32.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_openallocationinfo
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkOpenAllocationInfo {
+    pub allocation: u32,
+    pub _pad0: u32,
+    pub private_driver_data: u64,
+    pub private_driver_data_size: u32,
+    pub _pad1: u32,
+    pub device_specific_allocation: u64,
 }
 
 /// `DXGKARG_OPENALLOCATION` (d3dkmddi.h) — NumAllocations,
@@ -616,6 +713,19 @@ const _: () = assert!(core::mem::size_of::<DxgkContextInfoCaps>() == 4);
 const _: () = assert!(core::mem::size_of::<DxgkContextInfo>() == 32);
 const _: () = assert!(core::mem::offset_of!(DxgkContextInfo, caps) == 24);
 const _: () = assert!(core::mem::offset_of!(DxgkContextInfo, paging_companion_node_id) == 28);
+const _: () = assert!(core::mem::size_of::<DxgkSegmentBankPreference>() == 4);
+const _: () = assert!(core::mem::size_of::<DxgkSegmentPreference>() == 4);
+const _: () = assert!(core::mem::size_of::<DxgkAllocationInfo>() == 88);
+const _: () = assert!(core::mem::offset_of!(DxgkAllocationInfo, size) == 16);
+const _: () = assert!(core::mem::offset_of!(DxgkAllocationInfo, preferred_segment) == 36);
+const _: () = assert!(core::mem::offset_of!(DxgkAllocationInfo, supported_read_segment_set) == 40);
+const _: () = assert!(core::mem::offset_of!(DxgkAllocationInfo, allocation) == 56);
+const _: () = assert!(core::mem::offset_of!(DxgkAllocationInfo, flags) == 64);
+const _: () = assert!(core::mem::offset_of!(DxgkAllocationInfo, allocation_usage_hint) == 72);
+const _: () = assert!(core::mem::offset_of!(DxgkAllocationInfo, allocation_priority) == 80);
+const _: () = assert!(core::mem::size_of::<DxgkOpenAllocationInfo>() == 32);
+const _: () =
+    assert!(core::mem::offset_of!(DxgkOpenAllocationInfo, device_specific_allocation) == 24);
 
 #[cfg(test)]
 mod tests {
@@ -761,6 +871,47 @@ mod tests {
             20
         );
         assert_eq!(offset_of!(DxgkArgDescribeAllocation, refresh_rate), 28);
+
+        assert_eq!(size_of::<DxgkSegmentBankPreference>(), 4);
+        assert_eq!(size_of::<DxgkSegmentPreference>(), 4);
+
+        assert_eq!(size_of::<DxgkAllocationInfo>(), 88);
+        assert_eq!(offset_of!(DxgkAllocationInfo, private_driver_data), 0);
+        assert_eq!(offset_of!(DxgkAllocationInfo, alignment), 12);
+        assert_eq!(offset_of!(DxgkAllocationInfo, size), 16);
+        assert_eq!(offset_of!(DxgkAllocationInfo, pitch_aligned_size), 24);
+        assert_eq!(offset_of!(DxgkAllocationInfo, hinted_bank), 32);
+        assert_eq!(offset_of!(DxgkAllocationInfo, preferred_segment), 36);
+        assert_eq!(
+            offset_of!(DxgkAllocationInfo, supported_read_segment_set),
+            40
+        );
+        assert_eq!(
+            offset_of!(DxgkAllocationInfo, supported_write_segment_set),
+            44
+        );
+        assert_eq!(offset_of!(DxgkAllocationInfo, eviction_segment_set), 48);
+        assert_eq!(
+            offset_of!(DxgkAllocationInfo, maximum_renaming_list_length),
+            52
+        );
+        assert_eq!(offset_of!(DxgkAllocationInfo, allocation), 56);
+        assert_eq!(offset_of!(DxgkAllocationInfo, flags), 64);
+        assert_eq!(offset_of!(DxgkAllocationInfo, allocation_usage_hint), 72);
+        assert_eq!(offset_of!(DxgkAllocationInfo, allocation_priority), 80);
+        assert_eq!(offset_of!(DxgkAllocationInfo, flags2), 84);
+
+        assert_eq!(size_of::<DxgkOpenAllocationInfo>(), 32);
+        assert_eq!(offset_of!(DxgkOpenAllocationInfo, allocation), 0);
+        assert_eq!(offset_of!(DxgkOpenAllocationInfo, private_driver_data), 8);
+        assert_eq!(
+            offset_of!(DxgkOpenAllocationInfo, private_driver_data_size),
+            16
+        );
+        assert_eq!(
+            offset_of!(DxgkOpenAllocationInfo, device_specific_allocation),
+            24
+        );
     }
 
     #[test]
@@ -786,5 +937,13 @@ mod tests {
         assert_eq!(CONTEXTINFO_CAPS_NO_PATCHING_REQUIRED, 0x1);
         assert_eq!(CONTEXTINFO_CAPS_DRIVER_MANAGES_RESIDENCY, 0x2);
         assert_eq!(CONTEXTINFO_CAPS_USE_IO_MMU, 0x4);
+        assert_eq!(SEGMENT_BANK0_MASK, 0x0000_007f);
+        assert_eq!(SEGMENT_BANK_DIRECTION1, 1 << 15);
+        assert_eq!(SEGMENT_BANK3_MASK, 0x7f00_0000);
+        assert_eq!(SEGMENT_BANK_DIRECTION3, 1 << 31);
+        assert_eq!(SEGMENT_PREFERENCE_ID0_MASK, 0x1f);
+        assert_eq!(SEGMENT_PREFERENCE_DIRECTION2, 1 << 17);
+        assert_eq!(SEGMENT_PREFERENCE_ID4_MASK, 0x1f00_0000);
+        assert_eq!(SEGMENT_PREFERENCE_RESERVED_MASK, 0xc000_0000);
     }
 }
