@@ -784,12 +784,15 @@ fn verify_slot_catches_corrupted_leaf() {
 }
 
 fn reported_fixture() -> ReportedReserves {
-    ReportedReserves {
-        fb_size: 0x1000_0000,
-        wpr: Some((0x0C00_0000, 0x0400_0000)),
-        gfw: Some((0x0800_0000, 0x0100_0000)),
-        display_carve: Some((0x0200_0000, 0x0010_0000)),
-    }
+    ReportedReserves::new(
+        0x1000_0000,
+        Some((0x0C00_0000, 0x0400_0000)),
+        Some((0x0800_0000, 0x0100_0000)),
+        Some((0x0200_0000, 0x0010_0000)),
+        None,
+        None,
+    )
+    .expect("fixture ranges valid")
 }
 
 fn caller_fixture() -> [ReserveSpec; 3] {
@@ -818,11 +821,13 @@ fn attest_happy_and_from_wpr_meta() {
         gsp_fw_wpr_end: 0x1000_0000,
         ..Default::default()
     };
-    let reported = ReportedReserves::from_wpr_meta(&meta, None, None);
-    assert_eq!(reported.wpr, Some((0x0C00_0000, 0x0400_0000)));
-    assert_eq!(reported.fb_size, 0x1000_0000);
-    assert_eq!(reported.gfw, None);
-    assert_eq!(reported.display_carve, None);
+    let reported = ReportedReserves::from_wpr_meta(&meta, None, None, None, None);
+    assert_eq!(reported.wpr(), Some((0x0C00_0000, 0x0400_0000)));
+    assert_eq!(reported.fb_size(), 0x1000_0000);
+    assert_eq!(reported.gfw(), None);
+    assert_eq!(reported.display_carve(), None);
+    assert_eq!(reported.vga(), None);
+    assert_eq!(reported.inst_vram(), None);
     // Caller inventing a GFW range with no reported source refuses.
     let caller = [
         (ReserveKind::Wpr, 0x0C00_0000, 0x0400_0000),
@@ -923,8 +928,8 @@ fn reported_wpr_covers_rsvd_start_below_wpr_start() {
         gsp_fw_wpr_end: 0x1000_0000,
         ..Default::default()
     };
-    let reported = ReportedReserves::from_wpr_meta(&meta, None, None);
-    assert_eq!(reported.wpr, Some((0x0B00_0000, 0x0500_0000)));
+    let reported = ReportedReserves::from_wpr_meta(&meta, None, None, None, None);
+    assert_eq!(reported.wpr(), Some((0x0B00_0000, 0x0500_0000)));
     // A caller reserving only the old undercovered range mismatches.
     let undercovered = [(ReserveKind::Wpr, 0x0C00_0000, 0x0400_0000)];
     assert_eq!(
@@ -944,6 +949,8 @@ fn attest_rejects_vacuous_unsourced_and_zero_fb() {
         wpr: None,
         gfw: None,
         display_carve: None,
+        vga: None,
+        inst_vram: None,
     };
     assert_eq!(
         attest_reserve_set(&unsourced, &[], true),
@@ -954,6 +961,8 @@ fn attest_rejects_vacuous_unsourced_and_zero_fb() {
         wpr: None,
         gfw: None,
         display_carve: None,
+        vga: None,
+        inst_vram: None,
     };
     assert_eq!(
         attest_reserve_set(&zero_fb, &[], true),
@@ -964,6 +973,8 @@ fn attest_rejects_vacuous_unsourced_and_zero_fb() {
         wpr: Some((0x1000, 0x1000)),
         gfw: None,
         display_carve: None,
+        vga: None,
+        inst_vram: None,
     };
     assert_eq!(
         attest_reserve_set(&zero_fb_sourced, &[], true),
@@ -982,6 +993,8 @@ fn reported_gfw_overlapping_non_wpr_heap_refuses() {
         wpr: Some((0x0B00_0000, 0x0500_0000)),
         gfw: Some((0x0B80_0000, 0x0010_0000)),
         display_carve: None,
+        vga: None,
+        inst_vram: None,
     };
     let caller = [
         (ReserveKind::Wpr, 0x0B00_0000, 0x0500_0000),
@@ -1002,4 +1015,97 @@ fn reported_gfw_overlapping_non_wpr_heap_refuses() {
         attest_reserve_set(&reported_carve, &caller_carve, true),
         Err(ReserveAttestError::Overlap)
     );
+}
+
+#[test]
+fn reported_new_validates_ranges() {
+    // R2: the validated constructor refuses zero FB, zero-size,
+    // out-of-FB, and overlapping reported ranges.
+    assert!(ReportedReserves::new(0, None, None, None, None, None).is_none());
+    assert!(ReportedReserves::new(0x1000, Some((0, 0)), None, None, None, None).is_none());
+    assert!(ReportedReserves::new(0x1000, Some((0x800, 0x1000)), None, None, None, None).is_none());
+    assert!(ReportedReserves::new(
+        0x10000,
+        Some((0, 0x8000)),
+        Some((0x4000, 0x8000)),
+        None,
+        None,
+        None,
+    )
+    .is_none());
+    let ok = ReportedReserves::new(
+        0x10000,
+        Some((0, 0x8000)),
+        None,
+        None,
+        Some((0x8000, 0x8000)),
+        None,
+    )
+    .expect("disjoint in-FB ranges construct");
+    assert_eq!(ok.fb_size(), 0x10000);
+    assert_eq!(ok.vga(), Some((0x8000, 0x8000)));
+}
+
+#[test]
+fn attest_vga_and_inst_vram_are_required_kinds() {
+    // R3: the live cited set (Vga at fb - vga_size, InstVram at
+    // its fixed base/size, kernel ampere.rs) is attested, not
+    // generic-only. Caller omitting or misranging either kind
+    // mismatches; inventing Vga against an unsourced reported
+    // range refuses unverified.
+    let reported = ReportedReserves::new(
+        0x1000_0000,
+        Some((0x0C00_0000, 0x0400_0000)),
+        None,
+        None,
+        Some((0x0FFE_0000, 0x0002_0000)),
+        Some((0x0200_0000, 0x0001_0000)),
+    )
+    .expect("cited ranges valid");
+    let exact = [
+        (ReserveKind::Wpr, 0x0C00_0000, 0x0400_0000),
+        (ReserveKind::Vga, 0x0FFE_0000, 0x0002_0000),
+        (ReserveKind::InstVram, 0x0200_0000, 0x0001_0000),
+    ];
+    attest_reserve_set(&reported, &exact, true).expect("exact cited set attests");
+    // Missing Vga (the pre-R3 permissive case) now mismatches.
+    assert_eq!(
+        attest_reserve_set(&reported, &exact[..1], true),
+        Err(ReserveAttestError::Mismatch)
+    );
+    // Missing InstVram mismatches.
+    let no_inst = [exact[0], exact[1]];
+    assert_eq!(
+        attest_reserve_set(&reported, &no_inst, true),
+        Err(ReserveAttestError::Mismatch)
+    );
+    // Wrong-range Vga mismatches.
+    let wrong_vga = [
+        exact[0],
+        (ReserveKind::Vga, 0x0F00_0000, 0x0002_0000),
+        exact[2],
+    ];
+    assert_eq!(
+        attest_reserve_set(&reported, &wrong_vga, true),
+        Err(ReserveAttestError::Mismatch)
+    );
+    // Invented Vga against an unsourced reported range refuses.
+    let wpr_only = ReportedReserves::new(
+        0x1000_0000,
+        Some((0x0C00_0000, 0x0400_0000)),
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("wpr-only valid");
+    let invented = [exact[0], exact[1]];
+    assert_eq!(
+        attest_reserve_set(&wpr_only, &invented, true),
+        Err(ReserveAttestError::UnverifiedCallerRange)
+    );
+    // Other passes generic validation only (documented scope):
+    // a disjoint in-FB Other entry attests alongside exact kinds.
+    let with_other = [exact[0], (ReserveKind::Other, 0x0100_0000, 0x0010_0000)];
+    attest_reserve_set(&wpr_only, &with_other, true).expect("Other is generic-only");
 }

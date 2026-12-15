@@ -200,30 +200,109 @@ pub fn plan_ctxdma_bind(
 /// Ranges reported by the GSP boot results (Item 2(d)): the
 /// values the caller attestation is verified AGAINST, never
 /// trusted from the caller alone. `wpr` sources from the session
-/// WPR meta (`gsp_fw_wpr_start`/`gsp_fw_wpr_end`, the WPR2
-/// carveout reported by ACR boot parameters per
-/// `ReserveKind::Wpr`'s open-source citation); `gfw` and
-/// `display_carve` have no identified fixed FB range in the
-/// in-tree open sources (`ReserveKind::Gfw`/`DisplayCarve`
-/// citations) — **unidentified** until boot-result parsing
-/// sources them, so they stay `None` and caller entries for
-/// those kinds refuse as unverified.
+/// WPR meta carveout `[gsp_fw_rsvd_start, fb_size)` (E5 F1;
+/// see `from_wpr_meta`); `gfw` and `display_carve` have no
+/// identified fixed FB range in the in-tree open sources
+/// (`ReserveKind::Gfw`/`DisplayCarve` citations) —
+/// **unidentified** until boot-result parsing sources them, so
+/// they stay `None` and caller entries for those kinds refuse
+/// as unverified. `vga` and `inst_vram` are the live cited
+/// session ranges (kernel `ampere.rs` cited set: Vga at
+/// `fb - vga_size` per-arch, InstVram fixed base/size) and are
+/// attested like the other named kinds (R3).
+///
+/// Trust boundary (R2): fields are private. Outside this
+/// module the only constructions are [`ReportedReserves::new`]
+/// (range-validated) and [`ReportedReserves::from_wpr_meta`]
+/// (boot-meta sourced); glue must build the reported set from
+/// boot/session results, never from the caller buffer it is
+/// about to attest. A fabricated reported set voids the
+/// predicate — `attested_complete` likewise remains a caller
+/// assertion, so glue must set it only from a completed boot
+/// parse, never unconditionally.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReportedReserves {
-    pub fb_size: u64,
-    pub wpr: Option<(u64, u64)>,
-    pub gfw: Option<(u64, u64)>,
-    pub display_carve: Option<(u64, u64)>,
+    fb_size: u64,
+    wpr: Option<(u64, u64)>,
+    gfw: Option<(u64, u64)>,
+    display_carve: Option<(u64, u64)>,
+    vga: Option<(u64, u64)>,
+    inst_vram: Option<(u64, u64)>,
 }
 
 impl ReportedReserves {
+    /// Validated constructor for session-sourced reported
+    /// ranges. Refuses (`None`) a zero framebuffer, any
+    /// zero-size or out-of-FB range, and any pairwise overlap
+    /// among the named ranges.
+    pub fn new(
+        fb_size: u64,
+        wpr: Option<(u64, u64)>,
+        gfw: Option<(u64, u64)>,
+        display_carve: Option<(u64, u64)>,
+        vga: Option<(u64, u64)>,
+        inst_vram: Option<(u64, u64)>,
+    ) -> Option<Self> {
+        if fb_size == 0 {
+            return None;
+        }
+        let ranges = [wpr, gfw, display_carve, vga, inst_vram];
+        for range in ranges.iter().flatten() {
+            check_range(fb_size, *range).ok()?;
+        }
+        for (i, a) in ranges.iter().flatten().enumerate() {
+            for b in ranges.iter().flatten().skip(i + 1) {
+                if ranges_overlap(*a, *b) {
+                    return None;
+                }
+            }
+        }
+        Some(Self {
+            fb_size,
+            wpr,
+            gfw,
+            display_carve,
+            vga,
+            inst_vram,
+        })
+    }
+
+    /// Framebuffer size the reported ranges are checked against.
+    pub const fn fb_size(&self) -> u64 {
+        self.fb_size
+    }
+    /// Reported WPR carveout range `(base, size)`, if sourced.
+    pub const fn wpr(&self) -> Option<(u64, u64)> {
+        self.wpr
+    }
+    /// Reported GFW range `(base, size)`, if sourced.
+    pub const fn gfw(&self) -> Option<(u64, u64)> {
+        self.gfw
+    }
+    /// Reported display-carve range `(base, size)`, if sourced.
+    pub const fn display_carve(&self) -> Option<(u64, u64)> {
+        self.display_carve
+    }
+    /// Reported VGA workspace range `(base, size)`, if sourced.
+    pub const fn vga(&self) -> Option<(u64, u64)> {
+        self.vga
+    }
+    /// Reported display instance-VRAM range `(base, size)`.
+    pub const fn inst_vram(&self) -> Option<(u64, u64)> {
+        self.inst_vram
+    }
+
     /// Source the reported set from the boot-built WPR meta.
     /// `gfw`/`display_carve` pass through from boot-result
-    /// parsing when identified; `None` until then.
+    /// parsing when identified; `None` until then. `vga` and
+    /// `inst_vram` pass through from the session's cited set
+    /// (Vga at `fb - vga_size`, InstVram fixed base/size).
     pub fn from_wpr_meta(
         meta: &crate::gpu::ga10x_wpr_meta::WprMetaV1,
         gfw: Option<(u64, u64)>,
         display_carve: Option<(u64, u64)>,
+        vga: Option<(u64, u64)>,
+        inst_vram: Option<(u64, u64)>,
     ) -> Self {
         // OGKM reserves [gspFwRsvdStart, fbSize): the carveout
         // base is gspFwRsvdStart (= nonWprHeapOffset, BELOW
@@ -248,6 +327,8 @@ impl ReportedReserves {
             wpr,
             gfw,
             display_carve,
+            vga,
+            inst_vram,
         }
     }
 }
@@ -284,10 +365,15 @@ fn check_range(fb_size: u64, range: (u64, u64)) -> Result<(), ReserveAttestError
 /// completeness, every reported required range must appear in
 /// the caller list exactly once with identical base/size, and
 /// no caller entry may invent a required-kind range the boot
-/// results did not report. Generic validity (nonzero, in-FB,
-/// disjoint, within entry bounds) is enforced on both sides.
-/// Non-required kinds pass through generic validation only;
-/// they are not attested (cited reserves are session-internal).
+/// results did not report. Required kinds are Wpr, Gfw,
+/// DisplayCarve, Vga, and InstVram (R3: the live cited set
+/// needs Vga at `fb - vga_size` and InstVram at its fixed
+/// base/size attested, not generic-only). Generic validity
+/// (nonzero, in-FB, disjoint, within entry bounds) is enforced
+/// on both sides. `Other` entries pass generic validation
+/// only — an attestation of completeness covers the named
+/// kinds above, never `Other` ranges, so glue must not read
+/// `Ok` as covering them.
 pub fn attest_reserve_set(
     reported: &ReportedReserves,
     caller: &[ReserveSpec],
@@ -299,7 +385,12 @@ pub fn attest_reserve_set(
     if reported.fb_size == 0 {
         return Err(ReserveAttestError::OutOfFb);
     }
-    if reported.wpr.is_none() && reported.gfw.is_none() && reported.display_carve.is_none() {
+    if reported.wpr.is_none()
+        && reported.gfw.is_none()
+        && reported.display_carve.is_none()
+        && reported.vga.is_none()
+        && reported.inst_vram.is_none()
+    {
         // Nothing sourced to attest against: an empty caller
         // list must not pass vacuously (E5 F4).
         return Err(ReserveAttestError::AttestationMissing);
@@ -311,17 +402,20 @@ pub fn attest_reserve_set(
         (ReserveKind::Wpr, reported.wpr),
         (ReserveKind::Gfw, reported.gfw),
         (ReserveKind::DisplayCarve, reported.display_carve),
+        (ReserveKind::Vga, reported.vga),
+        (ReserveKind::InstVram, reported.inst_vram),
     ];
     for (_, range) in required {
         if let Some(range) = range {
             check_range(reported.fb_size, range)?;
         }
     }
-    let [(_, ra), (_, rb), (_, rc)] = required;
-    for (a, b) in [(ra, rb), (ra, rc), (rb, rc)] {
-        if let (Some(a), Some(b)) = (a, b) {
-            if ranges_overlap(a, b) {
-                return Err(ReserveAttestError::Overlap);
+    for (i, (_, a)) in required.iter().enumerate() {
+        for (_, b) in required.iter().skip(i + 1) {
+            if let (Some(a), Some(b)) = (a, b) {
+                if ranges_overlap(*a, *b) {
+                    return Err(ReserveAttestError::Overlap);
+                }
             }
         }
     }
