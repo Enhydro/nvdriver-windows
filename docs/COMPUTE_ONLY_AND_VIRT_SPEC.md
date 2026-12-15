@@ -58,6 +58,13 @@ requirements"):
   `ComputeOnly`=3) per the struct definition, supported starting Windows 10
   version 1901 (WDDM 2.6) ([DXGK_DRIVERCAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_drivercaps)).
 - `HybridDiscrete = FALSE`, `HybridIntegrated = FALSE`.
+- `SupportRuntimePowerManagement` set as appropriate;
+  `SupportSurpriseRemovalInHibernation` TRUE if surprise removal in
+  hibernation is supported, otherwise as appropriate;
+  `SupportSurpriseRemoval` likewise as appropriate;
+  `InternalGpuVirtualAddressRangeStart/End` set as appropriate — zero if
+  GPUVA is not supported; if both are zero the OS uses the entire available
+  VA range for internal resources.
 
 Must be zero / FALSE (MCDM guidelines): `MaxAllocationListSlotId`,
 `ApertureSegmentCommitLimit`, `MaxPointerWidth/Height`, `PointerCaps`,
@@ -100,7 +107,9 @@ Must support ([MCDM implementation guidelines](https://learn.microsoft.com/en-us
 `DXGKQAITYPE_NUMPOWERCOMPONENTS`, `DXGKQAITYPE_HISTORYBUFFERPRECISION`,
 `DXGKQAITYPE_QUERYSEGMENT4`. Conditional musts: `GPUMMUCAPS` +
 `PAGETABLELEVELDESC` if GPUVA; `POWERCOMPONENTINFO` if power components > 0;
-`FRAMEBUFFERSAVESIZE` + `HARDWARERESERVEDRANGES` if `IoMmuSecureModeSupported`.
+`FRAMEBUFFERSAVESIZE` + `HARDWARERESERVEDRANGES` if `IoMmuSecureModeSupported`;
+`DXGKQAITYPE_SEGMENTMEMORYSTATE` if one or more invalid memory blocks were
+reported.
 
 Must **not** support: `DEVICE_TYPE_CAPS`, `DISPLAY_DRIVERCAPS_EXTENSION`,
 `DISPLAYID_DESCRIPTOR`, `INTEGRATED_DISPLAY_DESCRIPTOR[2]`,
@@ -188,7 +197,7 @@ not, because no such interface is published. What exists in-tree today:
   `KMD_QUERY_TCC_MODE | KMD_NVML_QUERY_POWER_STATE`
   (`src/nvidia/src/rmapi/mod.rs:805-810`).
 - RM persistent-mode/TCC controls `0x0000_027c | 0x0080_028a` return `OK`
-  with no state change (`src/nvidia/src/rmapi/controls.rs:1274`).
+  with no state change (`src/nvidia/src/rmapi/controls.rs:1274-1275`).
 - Control panel displays the raw byte read-only, explicitly "No
   mode-switch action" (`docs/CONTROL_PANEL_SPEC.md:38`, surfaced at
   `apps/nvdriver-cpl/src/backend.rs:768`).
@@ -220,6 +229,16 @@ SchedulingCaps `0x1d` (`:1885`), MemoryManagementCaps `0x62` =
 Against §1.1's MCDM must-zero list this conflicts on at least:
 `MaxAllocationListSlotId`, pointer fields, `MaxQueuedFlipOnVSync`,
 `FlipCaps`, `SupportNonVGA`, `DedicatedPagingEngine` (bit 1 of `0x62`).
+The SchedulingCaps byte conflicts too: `0x1d` decoded against
+`DXGK_VIDSCHCAPS` order (MultiEngineAware0, VSyncPowerSaveAware1,
+PreemptionAware2, NoDmaPatching3, CancelCommandAware4, No64BitAtomics5,
+LowIrqlPreemptCommand6 — [DXGK_VIDSCHCAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_vidschcaps))
+is MultiEngineAware|PreemptionAware|**NoDmaPatching=1**|CancelCommandAware
+with **LowIrqlPreemptCommand=0**, against MCDM's `NoDmaPatching=FALSE` and
+`LowIrqlPreemptCommand=TRUE` (§1.1). The repo comment at
+`src/nvidia/src/rmapi/mod.rs:1884` decodes `0x1d` correctly; this spec now
+carries that decode into the conflict list. (`ApertureSegmentCommitLimit`
+at `:1872` is likewise must-zero and covered by the "at least" hedge.)
 `MiscCaps` is never written, so `ComputeOnly` and `VirtualGpuOnly` are 0
 (`out.fill(0)` at `:1866`; no other write in the function). Host test pinning
 today's bytes: `src/nvidia/src/rmapi/mod.rs:3385-3398`.
@@ -282,8 +301,9 @@ available starting Windows 10 version 1803 / WDDM 2.4):
   `dxgkrnl`; guest `dxgkrnl` marshals thunks to the host over VM bus
   channels. No VidMm/VidSch in the guest.
 - Guest UMD is largely unchanged but must know its KMD calls cross the VM
-  boundary, must not embed process-context data (pointers/handles) in
-  private driver data, cannot share memory with the host KMD, and must read
+  boundary, "**shouldn't** use any process context-related data (pointers,
+  handles) in the private driver data" (guideline wording, not a hard
+  must), cannot share memory with the host KMD, and must read
   host registry values via `pfnQueryAdapterInfoCb2` /
   `D3DKMTQueryAdapterInfo(KMTQAITYPE_QUERYREGISTRY)` because host KMD keys
   are not reflected into the guest.
@@ -361,7 +381,8 @@ DDA ([Plan for deploying devices using DDA](https://learn.microsoft.com/en-us/wi
   ships one (absent one, dismount needs `-Force`, trusted-tenants-only).
 - Platform requirements: server-class hardware, native PCIe control, PCIe
   Root Complex **ACS** so traffic is forced through the IOMMU; devices using
-  legacy INTx interrupts are **not supported** (MSI required).
+  legacy INTx interrupts are **not supported** (MSI required `[A]` —
+  inference from the INTx exclusion, not stated verbatim on the page).
 - MMIO: default VM low 128 MB / high 512 MB is usually insufficient for a
   GPU; raise via `Set-VM -LowMemoryMappedIoSpace/-HighMemoryMappedIoSpace`
   (examples 3 GB / 33280 MB) sized from the SurveyDDA script plus buffer;
@@ -428,7 +449,7 @@ IOMMU-group GPU, virtual display kept attached during compute bring-up
 (`:24-26`); `docs/HOST_SAFETY_PREFLIGHT.md:1-40` gates launches on IOMMU
 group membership, AER/link state, prior-boot cleanliness. Every live result
 in `docs/PARITY_AND_UNLOCKS.md` is tagged `[VM]` precisely because it ran in
-such a guest (its evidence-tag note, lines 11-13).
+such a guest (its evidence-tag note, line 10).
 
 Implications, stated carefully:
 
@@ -464,7 +485,8 @@ claim-unblocking value per effort. None of them, alone or together, upgrades
 any claim to `[VM]`/`[H]`.
 
 1. **Pin the unwritten caps offsets.** Add `offset_of!`-style asserts for
-   `InterruptMessageNumber` (+0x024 candidate) and `MiscCaps.Value` in
+   `InterruptMessageNumber` (+0x024 candidate), `SupportPerEngineTDR`
+   (+0x21A derived — see OPEN-3) and `MiscCaps.Value` (+0x240 derived) in
    `fill_driver_caps_baseline`'s module, derived from a compiler record-layout
    dump of the public WDK header (the method already used in
    `docs/UMD_D3D11_CONTRACT.md` §3/§6). Until pinned, do not write
@@ -521,7 +543,7 @@ under Orchestrator/user gates — out of scope here.
 | "GPU-PV / vGPU capable", "ParavirtualizationSupported" | **Must stay unclaimed** | Bit 10 = 0, no `SetVirtualMachineData`, no VM-process handling (§2.1) |
 | "Hyper-V DDA verified" | **Must stay unclaimed** (VFIO `[VM]` ≠ Hyper-V host verification) | §2.3(1) |
 | "VirtualGpuOnly partitioning support" | **Must stay unclaimed** | Bit never written; hint ≠ implementation (§2.1) |
-| "Headless-system support" as a driver feature | **Must stay unclaimed** — it is a firmware/OS-boot property (§1.4), and the repo's driver has never been run display-less by design (virtual display attached, `GPU_BRINGUP_GUIDE.md:25`) | §1.4 |
+| "Headless-system support" as a driver feature | **Must stay unclaimed** — it is a firmware/OS-boot property (§1.4), and the repo's driver has never been run display-less by design (virtual display attached, `GPU_BRINGUP_GUIDE.md:26`) | §1.4 |
 
 ---
 
@@ -537,10 +559,16 @@ under Orchestrator/user gates — out of scope here.
   (§1.6). Is bit 0 the intended honest answer today, and which reset paths
   does `dxgkrnl` then actually call? Affects both full-WDDM and any MCDM
   variant (MCDM mandates TRUE).
-- **OPEN-3 (MiscCaps/InterruptMessageNumber offsets):** Byte offsets inside
-  `DXGK_DRIVERCAPS` for `MiscCaps.Value` and `InterruptMessageNumber` are
-  derived from struct order, not compiler-pinned in-tree. Step 1 of §3 must
-  pin them before any bit is written. Size note: in-tree writer accepts
+- **OPEN-3 (MiscCaps/InterruptMessageNumber/SupportPerEngineTDR offsets):**
+  Byte offsets inside `DXGK_DRIVERCAPS` for `MiscCaps.Value`,
+  `InterruptMessageNumber` and `SupportPerEngineTDR` are derived from struct
+  order, not compiler-pinned in-tree. Derivations `[A]`, anchored by
+  repo-verified writes (`SupportNonVGA` BOOLEAN at `+0x218`,
+  `src/nvidia/src/rmapi/mod.rs:1901-1902`; `SupportSurpriseRemoval` at
+  `+0x238`, `:1905-1906`): `SupportSmoothRotation +0x219`,
+  **`SupportPerEngineTDR +0x21A`**, and **`MiscCaps.Value +0x240`** (after
+  `MaxQueuedMultiPlaneOverlayFlipVSync` UINT at `+0x23C`). Step 1 of §3 must
+  pin all three before any bit is written. Size note: in-tree writer accepts
   `0x23c..0x250` B buffers (`src/nvidia/src/rmapi/mod.rs:1860`); the variant
   must re-check minimum-size behaviour for older `dxgkrnl` expectations.
 - **OPEN-4 (MCDM `ParavirtualizationSupported` rule):** MCDM guidelines'
@@ -573,6 +601,7 @@ under Orchestrator/user gates — out of scope here.
 
 - [DXGK_DRIVERCAPS (d3dkmddi.h)](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_drivercaps)
 - [DXGK_VIDMMCAPS (d3dkmddi.h)](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_vidmmcaps)
+- [DXGK_VIDSCHCAPS (d3dkmddi.h)](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_vidschcaps)
 - [Microsoft Compute Driver Model overview](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/mcdm)
 - [MCDM architecture](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/mcdm-architecture)
 - [MCDM kernel-mode driver implementation guidelines](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/mcdm-implementation-guidelines)
