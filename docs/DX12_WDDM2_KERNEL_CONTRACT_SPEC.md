@@ -43,17 +43,24 @@ replacement contract directly:
    device residency requirement list (`MakeResident` / `Evict` / `TrimResidency`
    UMD callbacks), not by per-command-buffer allocation lists [A].
    Source: [Residency Overview](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/residency-overview).
-3. **Virtual contexts and submission (WDDM 2.0).** A virtual-addressing context
-   is created and submitted through dedicated DDIs so a DMA buffer can be
-   referenced by GPUVA (`DmaBufferVirtualAddress`) with no patch-location list [A].
-   Sources: [DXGKARG_SUBMITCOMMANDVIRTUAL](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_submitcommandvirtual),
+3. **Virtual contexts and submission (WDDM 2.0).** There is **no**
+   `DxgkDdiCreateContextVirtual` KMD DDI. A virtual-addressing context is an
+   ordinary `DxgkDdiCreateContext` created with
+   `DXGK_CREATECONTEXTFLAGS.VirtualAddressing` set; submission uses
+   `DxgkDdiSubmitCommandVirtual` with a DMA buffer referenced by GPUVA
+   (`DmaBufferVirtualAddress`) and no patch-location list. The `hContext` in
+   `DXGKARG_SUBMITCOMMANDVIRTUAL` is the handle returned from
+   `DxgkDdiCreateContext` [A].
+   Sources: [DXGK_CREATECONTEXTFLAGS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_createcontextflags),
+   [DXGKARG_SUBMITCOMMANDVIRTUAL](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_submitcommandvirtual),
    [GPU Virtual Memory in WDDM 2.0](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/gpu-virtual-memory-in-wddm-2-0).
 4. **Paging-buffer protocol (WDDM 2.0).** VidMm drives page-table updates,
    TLB flushes, and segment↔system transfers through `DxgkDdiBuildPagingBuffer`;
    the KMD writes real GPU instructions into the paging DMA buffer (or, for
    CPU-virtual page tables, writes the entries directly) [A].
    Source: [DXGKDDI_BUILDPAGINGBUFFER](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_buildpagingbuffer).
-5. **Hardware scheduling (WDDM 2.2+ queues, 2.4 HwQueue DDIs).** The GPU
+5. **Hardware scheduling (HwQueue DDIs from WDDM 2.2; `PresentToHwQueue`
+   WDDM 2.5).** The GPU
    schedules queues itself; submission is `DxgkDdiSubmitCommandToHwQueue` and
    progress is reported by monitored fences, not by CPU-side batching [A].
    Sources: [DXGKDDI_CREATEHWQUEUE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_createhwqueue),
@@ -84,10 +91,13 @@ below [A]. Sources: [GpuMmu Model](https://learn.microsoft.com/en-us/windows-har
 
 ### 2.1 Required contract [A]
 
-- Opt in by setting **`VirtualAddressingSupported` plus exactly one of
-  `GpuMmuSupported` / `IoMmuSupported`** in `DXGK_VIDMMCAPS`
-  (`DXGK_DRIVERCAPS.MemoryManagementCaps`); the two MMU bits must not both be
-  set for a node. Supported from WDDM 2.0.
+- Opt in by setting **`VirtualAddressingSupported` plus `GpuMmuSupported`
+  or `IoMmuSupported`** in `DXGK_VIDMMCAPS`
+  (`DXGK_DRIVERCAPS.MemoryManagementCaps`). This spec follows the struct
+  page, which says the two MMU bits "cannot be set at the same time"; note
+  the GPUVM overview page conflicts ("opt in to either or both", "a single
+  GPU node can support both modes simultaneously") — recorded as a source
+  conflict, not resolved here [A]. Supported from WDDM 2.0.
   Source: [DXGK_VIDMMCAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_vidmmcaps).
 - **GpuMmu model:** the GPU has its own MMU and per-process page tables; VidMm
   allocates/grows/frees page tables but the *hardware format is abstracted
@@ -166,7 +176,7 @@ below [A]. Sources: [GpuMmu Model](https://learn.microsoft.com/en-us/windows-har
   teardown ordering vs in-flight DMA, is not modelled in `wddm_state`.
 - `PageTableUpdateRequireAddressSpaceIdle` is clear while updates are applied
   synchronously in `BuildPagingBuffer` (§4); whether that is safe for a busy
-  address space is **OPEN-Q3**.
+  address space is **OPEN-Q2**.
 - 47-bit (caps) vs 49-bit (`gmmu_ga10x`) VA width divergence is undocumented
   in one place; D3D12 `MaxGPUVirtualAddressBitsPerProcess/PerResource` must
   ultimately be derived from the *claimed* 47-bit caps, not the model const.
@@ -175,12 +185,20 @@ below [A]. Sources: [GpuMmu Model](https://learn.microsoft.com/en-us/windows-har
 
 ### 3.1 Required contract [A]
 
-- **Virtual context:** `DxgkDdiCreateContextVirtual` creates a context that
-  supports virtual addressing; `DxgkDdiSubmitCommandVirtual` submits a DMA
+- **Virtual context:** `DxgkDdiCreateContext` with
+  `DXGK_CREATECONTEXTFLAGS.VirtualAddressing` set (bit 2; "Specifies whether
+  the contexts that a driver's DxgkDdiCreateContext function creates use
+  virtual addressing", Windows 10+) creates a VA context — there is no
+  separate virtual-create KMD DDI or slot (`CreateContextVirtual` exists only
+  user-mode-side: `D3DKMTCreateContextVirtual` /
+  `pfnCreateContextVirtualCb`). `DxgkDdiSubmitCommandVirtual` submits a DMA
   buffer referenced by `DmaBufferVirtualAddress` with `SubmissionFenceId`,
-  node/engine ordinals, and flip flags. The UMD private-data size is reported
-  back in the create call and honoured at submit.
-  Sources: [DXGKARG_SUBMITCOMMANDVIRTUAL](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_submitcommandvirtual),
+  node/engine ordinals, and flip flags; its `hContext` is the handle returned
+  from `DxgkDdiCreateContext`, and `DmaBufferUmdPrivateDataSize` is the size
+  the KMD reported in that create call's `DXGK_CONTEXTINFO`
+  (`DmaBufferPrivateDataSize`) [A].
+  Sources: [DXGK_CREATECONTEXTFLAGS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_createcontextflags),
+  [DXGKARG_SUBMITCOMMANDVIRTUAL](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_submitcommandvirtual),
   [GPU Virtual Memory in WDDM 2.0](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/gpu-virtual-memory-in-wddm-2-0).
 - **Hardware queues (WDDM 2.2 DDI presence, 2.4 surface):**
   `DxgkDdiCreateHwQueue` / `DestroyHwQueue` / `SubmitCommandToHwQueue`
@@ -202,13 +220,16 @@ below [A]. Sources: [GpuMmu Model](https://learn.microsoft.com/en-us/windows-har
   (`:1461-1462`, handlers `:7848`/`:7904`), `CreateHwQueue`/`DestroyHwQueue`/
   `SubmitCommandToHwQueue` (`:1463-1465`, handlers `:5631`/`:5682`/`:5700`),
   `Render` (`:1432`, handler `:4879`), `Patch` (`:1404`, handler `:7280`).
-- **Missing slot entirely:** `DxgkDdiCreateContextVirtual` /
-  `DestroyContextVirtual` have **no field** in `DriverInitializationData`
-  (slots `:1080-1098` carry `SubmitCommandVirtual`, `SetRootPageTable`,
-  `GetRootPageTableSize`, `MapCpuHostAperture` only) and no handler exists
-  (the only textual occurrence is a WARP-path comment at
-  `kernel-wddm/src/dxgk.rs:3882`). Today a virtual-addressing context can only
-  be approximated by the classic `CreateContext` + virtual submit pairing.
+- **VirtualAddressing flag read, then discarded:** `dxgk_ddi_create_context`
+  computes `is_va = (arg.flags & 0x4) != 0` (bit 2 =
+  `DXGK_CREATECONTEXTFLAGS.VirtualAddressing`, `kernel-wddm/src/dxgk.rs:5951`)
+  and then discards it (`let _ = is_va;`, `:5977`): every context, VA or not,
+  gets the same legacy `DXGK_CONTEXTINFO` (segment-2 DMA buffer, allocation
+  list, `caps = 1` NoPatchingRequired, `:5979-5988`) under a comment stating
+  the legacy values are given to every context (`:5973-5976`). There is no
+  `CreateContextVirtual` slot to add — the gap is honouring the flag (R3).
+  Per-process VA ownership rides on `DxgkDdiCreateProcess`/`DestroyProcess`,
+  registered at `kernel-wddm/src/dxgk.rs:1455-1456` (handler `:5030`).
 - `SubmitCommandVirtual` (`kernel-wddm/src/dxgk.rs:6359ff`) decodes pre-encoded
   GPFIFO entries from UMD private data and is kept non-blocking by a PASSIVE
   poller thread (`hw_completion_poller`, `:5233-5236`); completion is by
@@ -220,7 +241,7 @@ below [A]. Sources: [GpuMmu Model](https://learn.microsoft.com/en-us/windows-har
 - `DxgkDdiPatch` (`kernel-wddm/src/dxgk.rs:7280-7282`) is a no-op `SUCCESS`.
   That is honest **only** under a `NoDmaPatching` claim with zero patch
   locations; combined with the classic `Render` path (§3.3) it needs the
-  consistency argument in OPEN-Q5.
+  consistency argument in OPEN-Q4.
 - `DxgkDdiRender` (`kernel-wddm/src/dxgk.rs:4879-4902`) writes 16 zero bytes
   and advances the DMA pointer — a behaviour-preserving stub for the
   physical-mode path, correctly not used by the virtual path.
@@ -238,11 +259,14 @@ below [A]. Sources: [GpuMmu Model](https://learn.microsoft.com/en-us/windows-har
 
 ### 3.4 Missing / partial [A]
 
-- `CreateContextVirtual` slot+handler (R3). Without it, dxgkrnl cannot create
-  a VA context through the documented route; any D3D12 path that requires one
-  must fail closed, not fall back silently.
-- `DxgkDdiUpdateHwQueue` / `SwitchToHwContextList`: slot 115 is reserved
-  (`kernel-wddm/src/dxgk.rs:1136-1137`) and no update handler exists [A].
+- `VirtualAddressing` flag honoured in `CreateContext` (R3): VA contexts
+  need VA-appropriate `DXGK_CONTEXTINFO` (no allocation/patch lists,
+  `DmaBufferPrivateDataSize` honoured at virtual submit), not the legacy
+  values every context gets today.
+- `DxgkDdiSwitchToHwContextList`: slot 115 (`+0x398`) is reserved
+  (`kernel-wddm/src/dxgk.rs:1136-1137`) with no handler [A]. No public
+  `DxgkDdiUpdateHwQueue` DDI name exists; the analogous public DDI is
+  `DxgkDdiUpdateHwContextState` (R6).
 - HwQueue creation does not validate the progress-fence GPUVA against the
   context VA space in the handler (`:5652` passes it through to state only);
   a bogus VA would be stored, not rejected.
@@ -266,6 +290,19 @@ enum [A]. Source: [DXGK_BUILDPAGINGBUFFER_OPERATION](https://learn.microsoft.com
 With `PageTableUpdateMode = CPU_VIRTUAL` (this driver's claim), page-table
 updates are written by the CPU directly into the page-table pages rather than
 as GPU DMA — the mode the repo implements [A].
+
+**Progress rule (load-bearing for R2):** `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER`
+means VidMm acquires a *new* paging buffer and calls again; the driver records
+progress in `MultipassOffset` (initialised to zero, unmodified between
+iterations — e.g. last page transferred), and each retry resumes from it.
+`STATUS_GRAPHICS_ALLOCATION_BUSY` means VidMm waits for idle and calls again
+with `AllocationIsIdle` set. Therefore an `INSUFFICIENT_DMA_BUFFER` return is
+honest **only if progress was made** (bytes/pages already emitted into prior
+buffers and recorded in `MultipassOffset`, or the whole op fits the new
+buffer); a zero-progress repeat loops forever. Likewise `ALLOCATION_BUSY`
+with `AllocationIsIdle` set has no documented terminal code — the documented
+flow expects the driver to proceed once idle [A].
+Source: [DXGKDDI_BUILDPAGINGBUFFER](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_buildpagingbuffer).
 Source: [DXGK_GPUMMUCAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_gpummucaps).
 
 ### 4.2 What the repo does today [A]
@@ -286,15 +323,24 @@ Every path then calls `wddm_state::build_paging_op`
 `UPDATE_PAGE_TABLE` with a process handle the kernel passes as `0`) and
 returns `NtStatus::SUCCESS` (`kernel-wddm/src/dxgk.rs:6269-6274`).
 
-**Honesty defects to fix (R4):**
+**Honesty defects to fix (R2/R4), split by form:**
 
-1. `SUCCESS` is returned for operations that wrote nothing into `pDmaBuffer`
-   and did not advance it — a silent-drop success, exactly what §0 forbids.
-   Correct returns per the documented table are
-   `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER` / `ALLOCATION_BUSY`, or real
-   CE/DMA emission.
-2. `pDmaBuffer` advance semantics are never performed on any path.
-3. `PAGING_OPS` counting (`:6058`) masks `operation & 15`, so ops ≥16 alias.
+1. *DMA-form ops* (transfer/fill/discard/physical/map — everything except
+   CPU-virtual `UPDATE_PAGE_TABLE`): `SUCCESS` is returned although nothing
+   was written into `pDmaBuffer` and it was never advanced — a silent-drop
+   success, exactly what §0 forbids. The documented advance rule ("update
+   `pDmaBuffer` to point past the last byte written, then return
+   `STATUS_SUCCESS`") applies to this form [A].
+2. *CPU_VIRTUAL `UPDATE_PAGE_TABLE`*: entries are written CPU-side
+   (`:6112-6210`) and zero DMA bytes is legitimate in this mode, so defect 1
+   does **not** apply to the v3 path — the §7 "OK" row and this defect list
+   are consistent once the forms are split. (A CPU-virtual op that needs
+   more room than the buffer has is not expected: no DMA is emitted.)
+3. A bare code swap to `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER` for ops the
+   driver cannot emit at all would **loop forever** (VidMm retries with a new
+   buffer; zero progress in `MultipassOffset`). R2 therefore lands only
+   together with the progress rule in §4.1 or remains blocked-on-R4.
+4. `PAGING_OPS` counting (`:6058`) masks `operation & 15`, so ops ≥16 alias.
 
 ### 4.3 Pure model [A]
 
@@ -313,9 +359,11 @@ discipline in the handler.
 
 ### 5.1 Required contract [A]
 
-- A monitored fence object (64-bit value) is created by the runtime via the
-  UMD `pfnCreateSynchronizationObject2Cb`; the KMD-facing halves are: GPU
-  signal adds an instruction to a DMA buffer (`DxgkDdiSignalMonitoredFence`,
+- A monitored fence object (64-bit value, WDDM 2.0 feature) is created by the
+  runtime via the UMD `pfnCreateSynchronizationObject2Cb`; the KMD-facing
+  halves are: GPU signal adds an instruction to a DMA buffer
+  (`DxgkDdiSignalMonitoredFence`, whose args page lists a Windows 10 1809
+  minimum — version the DDI, not the fence-object concept, accordingly),
   args carry `hHwQueue`, monitored-fence GPUVA/value/CPUVA), CPU signal and
   waits go through runtime callbacks, and fence progress must be observable
   at the CPUVA for polling [A].
@@ -332,7 +380,7 @@ discipline in the handler.
   (`:5768-5770`; `signal_monitored_fence`, `src/nvidia/src/wddm_state.rs:699-712`).
   It does **not** add a GPU instruction to a DMA buffer — the documented KMD
   duty. The CPUVA write makes CPU polling work even when no GPU work ran,
-  which masks missing GPU-side signalling (see OPEN-Q6).
+  which masks missing GPU-side signalling (see OPEN-Q5).
 - `dxgk_ddi_query_current_fence` (`kernel-wddm/src/dxgk.rs:7499ff`, registered
   `:1415`) exists.
 - No `DxgkDdiCreateSynchronizationObject` / `SignalSynchronizationObject` /
@@ -367,7 +415,10 @@ discipline in the handler.
 - `DXGK_DRIVERCAPS` must be internally consistent: `WDDMVersion` gates which
   DDIs dxgkrnl will call; `SchedulingCaps` bits gate preemption/cancel calls
   (`CancelCommandAware` ⇒ dxgkrnl may call `DxgkDdiCancelCommand`);
-  `MemoryManagementCaps.PagingNode` must name a real paging node [A].
+  `DXGK_PHYSICALADAPTERCAPS.PagingNodeIndex` must name a real paging node —
+  note `DXGK_VIDMMCAPS.PagingNode` is WDDM 1.x-only ("In WDDM 2.x,
+  PagingNode was moved to DXGK_PHYSICALADAPTERCAPS"), so auditing the
+  VIDMMCAPS field at claimed WDDM 2.6 audits a dead field [A].
   Sources: [DXGK_DRIVERCAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_drivercaps),
   [DXGK_VIDSCHCAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_vidschcaps),
   [DXGKDDI_CANCELCOMMAND](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_cancelcommand).
@@ -384,9 +435,13 @@ discipline in the handler.
 - `fill_driver_caps_baseline` (`src/nvidia/src/rmapi/mod.rs:1862-1909`):
   `SchedulingCaps = 0x1d` (`:1884-1885` = MultiEngineAware | PreemptionAware |
   NoDmaPatching | CancelCommandAware), `MemoryManagementCaps = 0x62`
-  (`:1886-1887`, §2.2 mismatch), `PagingNode = 2` (`:1888-1889`),
-  `FlipCaps = 0x2 FlipOnVSyncMmIo` (`:1883`, with a recorded VM failure when
-  this was 0, `:1877-1881`), `WDDMVersion = 0x2600` (`:1892-1893`),
+  (`:1886-1887`, §2.2 mismatch), `PagingNode = 2` (`:1888-1889`, dead field
+  at WDDM 2.x per §6.1 — the live surface `PagingNodeIndex = 2` is already
+  set in `PhysicalAdapterCaps` at `kernel-wddm/src/dxgk.rs:4073-4074`, so
+  R1's audit targets that handler, not the VIDMMCAPS field),
+  `FlipCaps = 0x2 FlipOnVSyncMmIo` (`:1883`; the `:1877-1881` comment
+  records a VM failure with `FlipCaps = 0` — a repo-record claim this `[A]`
+  spec does not re-verify), `WDDMVersion = 0x2600` (`:1892-1893`),
   preemption granularity DMA-buffer-boundary (`:1894-1899`),
   `SupportNonVGA`/`SupportSurpriseRemoval` (`:1900-1907`).
   `PreemptionAware`/`CancelCommandAware` are claimed while
@@ -396,7 +451,9 @@ discipline in the handler.
   preemption behaviour before any D3D12 enablement (R2).
 - Extended caps: `fill_wddm_ext_caps` (`src/nvidia/src/rmapi/mod.rs:1819-1826`,
   returns `0xb`) exists but has **no caller** in `dxgk.rs` (grep: definition
-  only); `KmdWddmCaps` wire type exists
+  only); its `0xb` value rests on a base comment claiming live `[O]`
+  verification on stock hardware (`rmapi/mod.rs:1817-1818`) — an inherited
+  repo-record tag this `[A]` spec does not re-verify (see OPEN-Q3); `KmdWddmCaps` wire type exists
   (`src/common/abi/src/wddm.rs:1382-1383,2010`) unwired. Hardware-scheduling
   extended caps are therefore neither claimed nor denied cleanly today.
 - Query surface: `QueryAdapterInfoType` enum
@@ -436,10 +493,10 @@ discards work; `MISSING` = absent (must stay unclaimed).
 | TLB maintenance | `BuildPagingBuffer FLUSH_TLB` | PARTIAL (sync flush call only) |
 | VA transfers/fills | `BuildPagingBuffer VIRTUAL_TRANSFER/FILL`, `TRANSFER` | STUB (logs, returns SUCCESS) |
 | Root page table | `SetRootPageTable`/`GetRootPageTableSize` | PARTIAL (single-root state) |
-| Virtual contexts | `DxgkDdiCreateContextVirtual` slot+handler | MISSING (no slot) |
+| Virtual contexts | `CreateContext` + `DXGK_CREATECONTEXTFLAGS.VirtualAddressing` | PARTIAL (flag read+discarded, dxgk.rs:5951) |
 | Virtual submit | `DxgkDdiSubmitCommandVirtual` | PARTIAL (poller completion) |
 | Classic submit/patch | `SubmitCommand` + `Patch` | STUB (`Patch` no-op SUCCESS) |
-| Hardware queues | `Create/Destroy/SubmitToHwQueue`, `CreateHwContext` | PARTIAL (no `UpdateHwQueue`) |
+| Hardware queues | `Create/Destroy/SubmitToHwQueue`, `CreateHwContext` | PARTIAL (no `UpdateHwContextState`) |
 | HwQueue present | `DxgkDdiPresentToHwQueue` | MISSING (honest NOT_SUPPORTED) |
 | Monitored fences (GPU signal) | `DxgkDdiSignalMonitoredFence` adds DMA instruction | PARTIAL (direct CPUVA write instead) |
 | Fence query | `DxgkDdiQueryCurrentFence` | OK |
@@ -457,17 +514,32 @@ Ranked steps (smallest first; each keeps caps honest until it lands):
   re-audit `SchedulingCaps 0x1d` bits against handler reality and clear any
   bit whose DDI cannot honour it. Proof: existing caps unit test at
   `src/nvidia/src/rmapi/mod.rs:3367-3417` updated + `cargo test` caps tests.
-- **R2 — Fail-closed paging ops (small).** In `dxgk_ddi_build_paging_buffer`,
-  ops with no emission return `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER`
-  (never bare `SUCCESS`); count ops without `& 15` aliasing. Proof: host test
-  over a fake arg block asserting per-op status (mirror existing
+- **R2 — Fail-closed paging ops, only with progress (small, blocked-on-R4
+  for DMA-form ops).** In `dxgk_ddi_build_paging_buffer`, a DMA-form op that
+  cannot emit must **not** return bare `SUCCESS`. But
+  `STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER` alone loops forever (VidMm
+  retries with a new buffer): per §4.1 it may only be returned after making
+  progress recorded in `MultipassOffset` (or when the whole op fits the new
+  buffer), and `ALLOCATION_BUSY` only when the allocation is genuinely busy
+  (never when `AllocationIsIdle` is set — no documented terminal code).
+  So R2 lands as: (a) now — count ops without `& 15` aliasing and restrict
+  `SUCCESS` to ops actually emitted (CPU-virtual `UPDATE_PAGE_TABLE`
+  exempt, §4.2); (b) with R4 — real emission + `MultipassOffset` progress,
+  after which `INSUFFICIENT_DMA_BUFFER` becomes reachable honestly. Proof:
+  host test over a fake arg block asserting per-op status *and*
+  `MultipassOffset` progression across simulated retries (mirror existing
   `wddm_state` tests, `src/nvidia/src/wddm_state.rs:891ff`).
-- **R3 — `CreateContextVirtual` slot (small-medium).** Add the
-  `DRIVER_INITIALIZATION_DATA` field at the WDDM 2.0 slot with
-  `offset_of!` assertion (pattern at `kernel-wddm/src/dxgk.rs:1292`), handler
-  returning `STATUS_NOT_SUPPORTED` initially — an honest missing pointer is
-  better than absence-by-omission only if dxgkrnl tolerates it (OPEN-Q1);
-  otherwise leave null and document. Proof: layout asserts + registration test.
+- **R3 — Honour `VirtualAddressing` in `CreateContext` (small-medium).**
+  No new DDI/slot exists to add. In `dxgk_ddi_create_context`
+  (`kernel-wddm/src/dxgk.rs:5869ff`): stop discarding `is_va` (`:5951`,
+  `:5977`); for VA contexts return a `DXGK_CONTEXTINFO` without legacy
+  allocation/patch lists (`caps` bits per the public `DXGK_CONTEXTINFO`
+  page) and with a `DmaBufferPrivateDataSize` that `SubmitCommandVirtual`
+  honours; per-process ownership via the already-registered
+  `CreateProcess`/`DestroyProcess` (`:1455-1456`). Until this lands, VA
+  contexts silently get legacy physical-mode context info — the current
+  PARTIAL. Proof: host test asserting `context_info` differs by flag bit;
+  existing `DxgkArgCreateContext` layout asserts (`:424-428`).
 - **R4 — Wire `vidmm_model` plans into the paging handler (medium).** Consume
   `translate_paging_op` output: emit CE transfer/fill descriptors into
   `pDmaBuffer`, advance it, honour insufficient-buffer. Proof:
@@ -478,9 +550,10 @@ Ranked steps (smallest first; each keeps caps honest until it lands):
   `src/nvidia/src/gpu/hw_queue_model.rs:711-714`) and keep the CPUVA write as
   the GPU-visible store only. Proof: `hw_queue_model` tests
   (`tests.rs:30`) + fuzz sequence (`src/nvidia/tests/fuzz_models.rs:3270ff`).
-- **R6 — HwQueue validation + `UpdateHwQueue` (medium).** Validate
-  progress-fence GPUVA at create; add update handler or keep slot null.
-  Proof: `hw_queue_model` hostile-sequence fuzz.
+- **R6 — HwQueue validation + `UpdateHwContextState` (medium).** Validate
+  progress-fence GPUVA at create; wire `DxgkDdiUpdateHwContextState`
+  (the public WDDM 2.3+ DDI; there is no `DxgkDdiUpdateHwQueue`) or keep
+  its slot null. Proof: `hw_queue_model` hostile-sequence fuzz.
 - **R7 — UMD residency surface (large, UMD-owned).** `MakeResident`/`Evict`/
   `TrimResidency` with refcounting per Residency Overview; only then may
   D3D12 residency be claimed. Proof: UMD state-tracker tests (`docs/UMD_STATE_TRACKER.md`).
@@ -506,30 +579,26 @@ Ranked steps (smallest first; each keeps caps honest until it lands):
 
 ## 9. OPEN questions (never guess; each blocks its rank until answered)
 
-- **OPEN-Q1:** Does dxgkrnl treat a null `CreateContextVirtual` slot as
-  "no VA contexts" (clean) or as a consistency failure at WDDMVersion 2.6?
-  (Blocks R3 shape.) Public answer needed from WDDM version/DDI consistency
-  docs or an HLK-style test matrix — not yet found in the pages above.
-- **OPEN-Q2:** Is bit1 `DedicatedPagingEngine` in `0x62`
+- **OPEN-Q1:** Is bit1 `DedicatedPagingEngine` in `0x62`
   (`rmapi/mod.rs:1886-1887`) load-bearing for current dxgkrnl behaviour
   (like the recorded `FlipCaps` case at `:1877-1881`), or a stale reserved
   bit that can simply be cleared (R1)?
-- **OPEN-Q3:** With `PageTableUpdateRequireAddressSpaceIdle` clear, is
+- **OPEN-Q2:** With `PageTableUpdateRequireAddressSpaceIdle` clear, is
   synchronous CPU-virtual `UpdatePageTable` + immediate flush safe while
   engines execute in that address space, or must the bit be set (letting
   VidMm idle the space)? See [DXGK_GPUMMUCAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_gpummucaps).
-- **OPEN-Q4:** Which `DXGKQAITYPE_*` numbers carry the WDDM 2.7+/3.x extended
+- **OPEN-Q3:** Which `DXGKQAITYPE_*` numbers carry the WDDM 2.7+/3.x extended
   caps (`fill_wddm_ext_caps` returns `0xb` with no caller,
   `rmapi/mod.rs:1817-1826`)? Do not wire until the public query-type page
   confirms numbering and layout.
-- **OPEN-Q5:** Is no-op `DxgkDdiPatch` (`dxgk.rs:7280-7282`) consistent with
+- **OPEN-Q4:** Is no-op `DxgkDdiPatch` (`dxgk.rs:7280-7282`) consistent with
   `NoDmaPatching` on *all* paths dxgkrnl can still take (classic `Render`
   writes a real DMA pointer at `:4894-4899`), or must `NoDmaPatching` be
   cleared until the classic path is retired?
-- **OPEN-Q6:** Does any current consumer depend on the handler-side CPUVA
+- **OPEN-Q5:** Does any current consumer depend on the handler-side CPUVA
   write in `SignalMonitoredFence` (`dxgk.rs:5756-5764`) succeeding before GPU
   execution? R5 must preserve observable polling semantics or consumers break.
-- **OPEN-Q7:** What is the correct page-table hierarchy source of truth per
+- **OPEN-Q6:** What is the correct page-table hierarchy source of truth per
   arch — 47-bit/4-level caps writers (GB202) vs 49-bit/5-level
   `gmmu_ga10x` (GA10x) — and which encoders may the shared
   `BuildPagingBuffer` handler call per arch without silent mis-encoding?
@@ -546,6 +615,10 @@ Ranked steps (smallest first; each keeps caps honest until it lands):
 - [DXGKDDI_BUILDPAGINGBUFFER](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_buildpagingbuffer)
 - [DXGK_BUILDPAGINGBUFFER_OPERATION](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ne-d3dkmddi-_dxgk_buildpagingbuffer_operation)
 - [DXGKARG_SUBMITCOMMANDVIRTUAL](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_submitcommandvirtual)
+- [DXGK_CREATECONTEXTFLAGS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_createcontextflags)
+- [DXGK_PHYSICALADAPTERCAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_physicaladaptercaps)
+- [DXGKDDI_CREATECONTEXT](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_createcontext)
+- [DXGKDDI_UPDATEHWCONTEXTSTATE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_updatehwcontextstate)
 - [DXGKDDI_CREATEHWQUEUE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_createhwqueue)
 - [DXGKDDI_SUBMITCOMMANDTOHWQUEUE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_submitcommandtohwqueue)
 - [DXGKARG_SIGNALMONITOREDFENCE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_signalmonitoredfence)
