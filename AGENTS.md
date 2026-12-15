@@ -25,6 +25,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - `docs/WDK_COMPAT.md` & `docs/KERNEL_COMPAT.md` — Windows 10/11 WDDM 2.x–3.3, `displib`/`\Device\DxgKrnl`, WDK compatibility rules, and IRQL constraints (read before adding OS-version checks or kernel DDI bindings).
 - `docs/PARITY_AND_UNLOCKS.md` — target architecture coverage, Windows verification status, and unlocked hardware capabilities (read before claiming any parity).
 - `docs/GPU_BRINGUP_GUIDE.md` — disposable VFIO Windows VM testing, WinDbg/KDNET kernel debugging, and hardware safety procedures.
+- [docs/WINDOWS_HOST_RESUME_GUIDE.md](docs/WINDOWS_HOST_RESUME_GUIDE.md) — resuming the project on a Windows PC: verified prerequisites (rustup/WDK/LLVM/`cargo-wdk` status), `tools/validate_all.ps1` gate, VFIO→Windows-host mapping (Hyper-V DDA OPEN/unproven, Linux-only scripts), safety rules, and copy checklist from the handoff folder. Static guide `[A]`, not GPU/VM-verified.
 - [docs/DISPLAY_READBACK_REA.md](docs/DISPLAY_READBACK_REA.md) — GA104 read-only RM/SOR/DP head-state REA and 12-field klog evidence set.
 - [docs/EVO_CONSTANTS_AUDIT.md](docs/EVO_CONSTANTS_AUDIT.md) — mechanical EVO constant cross-check against open headers.
 - [docs/GENERATED_DOCS_REFRESH.md](docs/GENERATED_DOCS_REFRESH.md) — generator-only refresh log for regenerated audit docs.
