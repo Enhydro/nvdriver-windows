@@ -12,12 +12,12 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 811 pub fns in 56 files, 811 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 817 pub fns in 56 files, 817 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
 | `src/nvidia/src/gpu/display/child_model.rs` | 8 | 8 | - |
-| `src/nvidia/src/gpu/display/color_cursor_model.rs` | 26 | 26 | - |
+| `src/nvidia/src/gpu/display/color_cursor_model.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/dcb.rs` | 6 | 6 | - |
 | `src/nvidia/src/gpu/display/dp_aux.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/dp_aux_train.rs` | 14 | 14 | - |
@@ -52,14 +52,14 @@ Totals: 811 pub fns in 56 files, 811 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/gate6_rehearsal.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/gmmu_root_install.rs` | 5 | 5 | - |
 | `src/nvidia/src/gpu/display/hdcp.rs` | 3 | 3 | - |
-| `src/nvidia/src/gpu/display/hdmi_audio_model.rs` | 15 | 15 | - |
+| `src/nvidia/src/gpu/display/hdmi_audio_model.rs` | 16 | 16 | - |
 | `src/nvidia/src/gpu/display/head_readback.rs` | 35 | 35 | - |
 | `src/nvidia/src/gpu/display/isr_handoff_model.rs` | 17 | 17 | - |
 | `src/nvidia/src/gpu/display/mode_change_model.rs` | 2 | 2 | - |
 | `src/nvidia/src/gpu/display/mode_list.rs` | 11 | 11 | - |
 | `src/nvidia/src/gpu/display/modeset_matrix_model.rs` | 11 | 11 | - |
 | `src/nvidia/src/gpu/display/modeset_transition_executor.rs` | 1 | 1 | - |
-| `src/nvidia/src/gpu/display/mpo_model.rs` | 10 | 10 | - |
+| `src/nvidia/src/gpu/display/mpo_model.rs` | 13 | 13 | - |
 | `src/nvidia/src/gpu/display/mst_topology_model.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/notifier_bind_model.rs` | 11 | 11 | - |
 | `src/nvidia/src/gpu/display/panel_edp_psr_model.rs` | 14 | 14 | - |
@@ -71,7 +71,7 @@ Totals: 811 pub fns in 56 files, 811 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/sim_dp_sink.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 43 | 43 | - |
 | `src/nvidia/src/gpu/display/vidpn_model.rs` | 8 | 8 | - |
-| `src/nvidia/src/gpu/display/vrr_gsync.rs` | 4 | 4 | - |
+| `src/nvidia/src/gpu/display/vrr_gsync.rs` | 5 | 5 | - |
 
 ## Uncovered pub fns (baseline)
 
