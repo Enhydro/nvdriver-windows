@@ -7,10 +7,11 @@ open-header-derived models — no proprietary NVIDIA code or binaries were
 read. Repository state audited: `main` at `53cb4966`. Line numbers below
 are on that tree unless stated otherwise. **[A]**
 
-Scope: the six timeout-related DDIs — `DxgkDdiQueryEngineStatus`,
-`DxgkDdiResetEngine`, `DxgkDdiResetFromTimeout`,
-`DxgkDdiRestartFromTimeout`, `DxgkDdiCollectDbgInfo`,
-`DxgkDdiPreemptCommand` — plus the adjacent `DxgkDdiResetHwEngine` seat,
+Scope: the seven timeout-related DDIs — `DxgkDdiQueryDependentEngineGroup`,
+`DxgkDdiQueryEngineStatus`, `DxgkDdiResetEngine`,
+`DxgkDdiResetFromTimeout`, `DxgkDdiRestartFromTimeout`,
+`DxgkDdiCollectDbgInfo`, `DxgkDdiPreemptCommand` — plus the adjacent
+`DxgkDdiResetHwEngine` seat,
 the pure-model decisions behind them, the exact drain order a correct
 wiring must follow, the GSP/FLR exclusion, post-mortem logging, and ranked
 smallest honest wiring commits. **[A]**
@@ -133,7 +134,8 @@ All statements in this section are from public Microsoft Learn pages
   must be pageable at PASSIVE_LEVEL with **synchronization level zero**.
   **[D]**
 - Newer WDDM 3.2 (Windows 11 24H2+) adds `DxgkDdiCollectDbgInfo2` with
-  `DXGK_TDR_TYPE` reasons: 0 Unknown, 1 Forced, 2 PreemptTimeout, 3
+  `DXGK_TDR_TYPE` reasons: 0 Unknown (reserved — a `CollectDbgInfo2`
+  implementation shouldn't receive it), 1 Forced, 2 PreemptTimeout, 3
   VsyncTimeout, 4 DodPresentForced, 5 DodPresentTimeout, 6 EngineTimeout,
   7 DodVsyncForced, 8 DodVsyncTimeout, **9 EngineTimeoutPromoted**, 10
   PageFault, 11 InvalidFence, 12 EnginePageFault, 13 DisplayEngineFault.
@@ -143,10 +145,10 @@ All statements in this section are from public Microsoft Learn pages
 
 | Code | Meaning [D] | Cause relevant to this KMD |
 |---|---|---|
-| `0x116` VIDEO_TDR_FAILURE | Reset/recovery attempt failed (real bugcheck) | Threads do not leave the driver within `TdrDdiDelay` (5 s default); or >5 TDRs in 60 s. Params: 1=TDR_RECOVERY_CONTEXT, 2=driver-module/owner pointer, 3=last failed NTSTATUS, 4=internal data. |
-| `0x117` VIDEO_TDR_TIMEOUT_DETECTED | Driver failed to respond in time (**live dump only, never a real bugcheck**) | Param 1=context, 2=owner, 3=driver bucketing key, 4=internal. |
-| `0x141` VIDEO_ENGINE_TIMEOUT_DETECTED | One engine failed to respond (live dump only) | Same shape as 0x117; secondary tag `{270A33FD-3DA6-460D-BA89-3C1BAE21E39B}` holds extra TDR data (`.enumtag`). |
-| `0x119` VIDEO_SCHEDULER_INTERNAL_ERROR | Fatal scheduler-detected driver violation; param 1 identifies it | 0x1 invalid fence ID; **0x2 failed submit/preempt** (non-success from `DxgkDdiPreemptCommand`); 0x5 failed system/paging command; 0x9 failed cancel; **0xA invalid aborted fence** (ResetEngine range violation); 0x10 unexpected interrupt after engine reset before OS resumes engine; 0x11 incorrect suspend fence; 0x12/0x13 monitored/current fence update failures. High values (0x400+) are internal OS state errors. |
+| `0x116` VIDEO_TDR_FAILURE | Reset/recovery attempt failed (real bugcheck) | Threads do not leave the driver within `TdrDdiDelay` (5 s default); or >5 TDRs in 60 s. Params: 1=TDR_RECOVERY_CONTEXT (if available), 2=driver-module/owner pointer, 3=last failed NTSTATUS (if available), 4=internal data (if available). |
+| `0x117` VIDEO_TDR_TIMEOUT_DETECTED | Driver failed to respond in time (**live dump only, never a real bugcheck**) | Param 1=context (if available), 2=owner, 3=driver bucketing key, 4=internal data (if available). |
+| `0x141` VIDEO_ENGINE_TIMEOUT_DETECTED | One engine failed to respond (live dump only) | Same shape as 0x117 (params 1/4 "if available"); secondary tag `{270A33FD-3DA6-460D-BA89-3C1BAE21E39B}` holds extra TDR data (`.enumtag`). |
+| `0x119` VIDEO_SCHEDULER_INTERNAL_ERROR | Fatal scheduler-detected driver violation; param 1 identifies it | 0x1 invalid fence ID; **0x2 failed submit/preempt** (non-success from `DxgkDdiPreemptCommand`); 0x5 failed system/paging command; 0x9 failed cancel; **0xA invalid aborted fence** (ResetEngine range violation); 0x10 unexpected interrupt after engine reset before OS resumes engine; 0x11 incorrect suspend fence; 0x12/0x13 monitored/current fence update failures. 0x400/0x1000/0xA000/0x10000 are internal OS state errors (typically corruption/bad hardware); **0xE00 is separate** — the OS ran out of memory for pre-allocated packets handling passive flip requests. |
 
 WinDbg entry points [D]: `!analyze -v`;
 `dt dxgkrnl!_TDR_RECOVERY_CONTEXT <arg1>` exposes `TimeoutReason`
@@ -157,10 +159,11 @@ DXGADAPTER::Reset → TdrResetFromTimeout → VidSchiRecoverFromTDR`.
 
 ## 2. What this repo does today on `53cb4966` [A]
 
-All six DDIs are registered in the driver initialization table
+All seven DDIs are registered in the driver initialization table
 (`kernel-wddm/src/dxgk.rs`): PreemptCommand `:1406`, ResetFromTimeout
 `:1411`, RestartFromTimeout `:1412`, CollectDbgInfo `:1414`,
-QueryEngineStatus `:1439`, ResetEngine `:1440`. Slot offsets are
+QueryDependentEngineGroup `:1437-1438`, QueryEngineStatus `:1439`,
+ResetEngine `:1440`. Slot offsets are
 compile-time asserted for PreemptCommand (`+0x0d8`, `:1218`),
 Reset/RestartFromTimeout (`+0x100`/`+0x108`, `:1223`/`:1224`),
 CollectDbgInfo (`+0x118`, `:1226`), and the adjacent ResetHwEngine
@@ -174,19 +177,36 @@ zero-fills `DXGK_DRIVERCAPS`, writes
 `GpuEngineTopology.NbAsymetricProcessingNodes = 6` (`:1890-1891`) and
 `WDDMVersion = 0x2600` (`:1892-1893`), and never writes
 `SupportPerEngineTDR` (no occurrence of that name anywhere in
-`kernel-wddm/src`). **[A]** Per §1.3 the OS should therefore take the
-adapter-wide path and not call Query/ResetEngine at all; the registered
-engine handlers are currently unreachable-by-caps. This inference is
-**OPEN O1/O2** (§8): the `SupportPerEngineTDR` field offset in the repo's
-WDK header snapshot (`10.0.28000.0`, per `:1861`) was not verified here,
-and whether *dxgkrnl* ever calls the engine DDIs with the bit clear must
-be confirmed by VM probe (the `DdiQEng`/`ResetEng` klog tags below make
-that observable). Do not set the bit by guessing an offset.
+`kernel-wddm/src`). **[A]** The fetched Learn pages state the converse
+direction only — bit set ⇒ the three engine DDIs must be implemented
+(§1.3); they do **not** state bit-clear ⇒ never called. The working
+inference "bit clear ⇒ OS takes the adapter-wide path and the registered
+engine handlers are unreachable" is therefore **OPEN O1/O2** (§8), to be
+settled by VM probe (the `DdiQEng`/`ResetEng` klog tags below make any
+engine-DDI call observable). Do not set the bit by guessing an offset —
+but the offset is narrowable from in-repo anchors (O1).
 
 Node-count inconsistency to resolve before any advertizing: caps say 6
 nodes; `AMPERE_WDDM_NODES` has 8 entries
 (`src/nvidia/src/gpu/submit_model.rs:1662`) and `fill_node_metadata`
 defaults ordinals ≥6 to Compute (`rmapi/mod.rs:1836-1844`). **[A]**
+
+### 2.1b QueryDependentEngineGroup (`dxgk.rs:3719-3746`) [A]
+
+The third per-engine handler required by §1.3 **is** implemented and
+registered (`:1437-1438`). PASSIVE_LEVEL documented (`:3719`); contract
+noted in-tree as "must return STATUS_SUCCESS; mask is a ULONGLONG
+including the reset node itself" (`:3720-3724`). It writes the full u64
+verdict of `submit_model::dependent_node_mask(node)` at mask offset +8
+(`:3739-3742`, klog `DdiQDEG` `:3743`) and returns SUCCESS including on
+null args. The mask is honestly **self-bit only** (`1u64 << node` for
+node < 64, else 0; rationale comment `submit_model.rs:1740-1743`, fn
+`:1744-1750`) — i.e. it asserts no cross-node reset dependencies exist.
+That is a claim R7 must re-examine before advertizing (a dependent
+paging/display engine reset propagating only to self would be wrong);
+for today, with the caps bit clear, the handler is dormant like its two
+siblings. Slot offset has no `offset_of!` assert (same gap as §2.2/§2.3;
+field docs at `dxgk.rs:1040-1042`). **[A]**
 
 ### 2.2 QueryEngineStatus (`dxgk.rs:3749-3793`) [A]
 
@@ -230,10 +250,14 @@ defaults ordinals ≥6 to Compute (`rmapi/mod.rs:1836-1844`). **[A]**
   then emits the DMA-preempted notify via `DxgkCbSynchronizeExecution`
   after unlocking (`:6635`, helper `:6555-6591`).
 - The core step (`src/nvidia/src/wddm_state.rs:436-440`) only increments
-  a counter and sets `last_completed_fence = preemption_fence_id`. It
-  always returns `NvStatus::OK`, so the handler always returns SUCCESS
-  and the mandatory-success contract (§1.4) holds trivially today; the
-  0x119/0x2 path is unreachable. No hardware preempt is submitted — the
+  a counter and sets `last_completed_fence = preemption_fence_id`. On the
+  non-null path it always returns `NvStatus::OK`, so the handler returns
+  SUCCESS and the mandatory-success contract (§1.4) holds today; the
+  0x119/0x2 path is unreachable **except** via the null check above:
+  null ctx/args returns `INVALID_PARAMETER` (`:6596-6598`) — precisely
+  the error-return shape that triggers 0x119 p1=0x2 (§1.4). Unreachable
+  if *dxgkrnl* honours its side, but "always SUCCESS" would be wrong as
+  written. No hardware preempt is submitted — the
   notify is synthesized from bookkeeping. That is the documented
   "already finished" shortcut shape (§1.4), but it is taken
   unconditionally, including when work is genuinely still queued; on the
@@ -267,7 +291,9 @@ defaults ordinals ≥6 to Compute (`rmapi/mod.rs:1836-1844`). **[A]**
    `watchdog.begin_tdr_reset()` (`wddm_state.rs:739-745`,
    `src/nvidia/src/gpu/rc_watchdog.rs:86-90`).
 
-Returns the `wddm_state` status (always OK today). Gaps vs §1.2/§1.3:
+Returns the mapped `wddm_state` status (always OK today on the non-null
+path; null context returns `INVALID_PARAMETER`, `:7180-7182`). Gaps vs
+§1.2/§1.3:
 no CollectDbgInfo is consumed (OS-side, fine); step 3 synthesizes
 completion for **all** channels/nodes without doorbell disable, channel
 halt, preempt, or engine reset — for the adapter-wide path the
@@ -287,8 +313,11 @@ Under one lock hold: `present_gate.note_tdr(false)` (`:7249`), then
 (`:7260`) — the restart code (0 ok / 1 no chain / 2 wrong state / 3 no
 head armed) is **neither propagated nor logged**. Then
 `wddm_state.restart_from_timeout()` (`:7261-7263`) clears the watchdog
-flag. Per §1.2 the DDI must return SUCCESS (it does, unconditionally),
-so discarding is contract-safe — but a refused re-arm (e.g. code 3: TDR
+flag. Per §1.2 the DDI must return SUCCESS — on the non-null path it does
+(mapped `wddm_state` status, always OK today, `:7263`); null context
+returns `INVALID_PARAMETER` (`:7239-7241`). Discarding the
+`restart_after_tdr` code is therefore contract-safe on the non-null
+path — but a refused re-arm (e.g. code 3: TDR
 before any head was armed, or code 2) then leaves a silently stopped
 chain, which is the DWM-hang shape, not a bugcheck. `restart_after_tdr`
 itself re-arms proof chain first, flip chain second, clearing readiness
@@ -298,7 +327,11 @@ Ranked commit R1 logs the code. No IRQL doc
 
 ### 2.7 CollectDbgInfo (`dxgk.rs:7452-7497`) [A]
 
-Lock-free, bounded 32 B write into the OS buffer: magic
+Null args return `INVALID_PARAMETER` (`:7453-7455`) — **not** among
+Learn's three documented returns (`STATUS_SUCCESS`/`STATUS_NO_MEMORY`/
+`STATUS_UNSUCCESSFUL`, §1.5); unreachable if *dxgkrnl* honours its side,
+but a real deviation to fold into R5. Otherwise lock-free, bounded 32 B
+write into the OS buffer: magic
 `0x4E56_4442_4731_3031`, `Reason`, zero, `BufferSize`, and a monotonic
 call counter (`:7461-7484`); `pExtension` left untouched; changed-only
 `KdDbgInf` klog (reason, buffer_size, written, call_no, `:7485-7495`).
@@ -320,10 +353,11 @@ caller/IRQL contract is not in-tree (`irql_baseline.json:294`
 `missing_irql_doc`); whether *dxgkrnl* reaches it via the
 QueryDependentEngineGroup family or a distinct path is **OPEN O3**.
 
-## 3. What the pure models decide [V] (decide ≠ execute)
+## 3. What the pure models decide [A] ([V] where a test is cited; decide ≠ execute)
 
-Nothing in this section has executed on hardware; tests are offline
-(`[V]`). The recurring pattern: **models decide and the KMD logs; only
+Nothing in this section has executed on hardware; offline tests are cited
+per-subsection where they exist (`[V]`), everything else here is an `[A]`
+code read. The recurring pattern: **models decide and the KMD logs; only
 the seats named in §2 execute.** **[A]**
 
 ### 3.1 Lifecycle: `present_gate::note_tdr` + `power_lifecycle_model`
@@ -334,14 +368,28 @@ clears gate-6 permits and advances the permit epoch
 transitions the lifecycle: `RunningD0 --TdrReset--> TdrResetting`
 (`power_lifecycle_model.rs:311-314`) and `TdrResetting --TdrRestart-->
 RunningD0` with `UnblankHeads`+`ResumeSubmissions` (`:315-319`).
-Submissions are allowed **only** in `RunningD0` (`:260-262`), so the
-permits/epoch clear is what actually closes the kick/present gates
-during reset. The reset plan itself is
+Submissions are allowed **only** in `RunningD0` (`:260-262`) — but be
+precise about what the permits/epoch clear does **today**: it does
+**not** close the kick/present paths, because no live DDI path consumes
+the lifecycle decision. `consult_kick` is a log-only consult invoked
+*after* the flip already executed (its own doc: "Never kicks on its
+own; the KMD must still gate the real write", `present_gate.rs:106-108`;
+seats log the decision only on change, `dxgk.rs:2952-2955` and
+`:3115-3118`, the latter after `flip_primary` at `:3103-3109`), and
+`note_present` — the only `submissions_allowed(lifecycle)` consumer in
+`present_gate` — is explicitly "NOT YET CALLED" (`present_gate.rs:161-165`).
+The seats that *do* enforce a decision (`consult_gate6` callers) deny by
+default independent of `note_tdr` (`opt_in_present: false`,
+`present_gate.rs:144-154`). So `note_tdr` today advances lifecycle/epoch
+state and logs a plan; actually gating flips on it is future wiring
+(§4 step 1, R2 as restated). The reset plan itself is
 `ForcePreempt, AbandonFences, ResetGspRm, ReinitializeChannels,
 RestoreHeadState` (`plan_tdr_reset`, `:249-256`) — **log-only in the KMD**
 (`TdrPlan` carries only `to_state`/`plan_len`). A bad transition yields
 `(0xFFFF, 0)`, which the KMD logs but does not act on. State codes:
-`TdrResetting = 9` (`present_gate.rs:382`). **[V]**
+`TdrResetting = 9` (`present_gate.rs:382`). **[A]** (no test pin for
+`note_tdr` semantics is cited in-tree; the transition table itself is
+exercised via `power_lifecycle_model` tests.)
 
 ### 3.2 Watchdog + `wddm_state`
 
@@ -360,7 +408,9 @@ live channel progress from the KMD polling paths today. **[V]**
 - `submit_model::SchedulerModel::check_hang` (`:1415-1454`): work pending
   (`gp_get != gp_put` or submitted > completed) with neither GPGET nor
   completed-fence advancing for `timeout_ticks` ⇒ `HangVerdict::Hung`.
-- `plan_tdr_reset` (`:1457-1506`) emits the model order:
+  `[V]` unit tests: `submit_model/tests.rs:269-287`.
+- `plan_tdr_reset` (`:1457-1506`) emits the model order (`[V]` unit tests
+  `submit_model/tests.rs:305-317`):
   `DisableRunlistDoorbell → StopChannel → PreemptRunlist → ResetEngine
   → FailFence* → SynthesizeCompletion → ReinitChannelRing →
   MarkRestartReady` (steps enum `:1174-1202`); restart just clears
@@ -389,25 +439,29 @@ is structural (`clear_readiness` zeroes notifier PA/VA,
 ## 4. Exact drain order: required vs today [A]
 
 Normative order for any wiring commit. "Today" cites §2; deltas are the
-ranked commits in §7. **[A]**
+ranked commits in §7. Source class per row: **[D]** = Microsoft contract
+step; **[A]** = repo design synthesis (the MS 9-step engine sequence in
+§1.3 contains no permit-gate step and does not number `CollectDbgInfo`
+among its steps — that call is debug-report-triggered, §1.5). **[A]**
 
 | # | Step | Required semantics | Today |
 |---|---|---|---|
-| 0 | OS pre-stage | `CollectDbgInfo` (report), fence snapshot, timed-out-engine interrupts ignored, DPCs flushed (§1.3 steps 3–5) | OS-owned; KMD records only reason/call# |
-| 1 | **Close gates first** | `note_tdr(true)`: permits cleared, epoch advanced, lifecycle→`TdrResetting`; new submits/kicks rejected | **Late**: after fence fixup (`dxgk.rs:7225`) — R2 |
-| 2 | EN clear | CRTC_VSYNC EN cleared unconditionally (de-init/K3; never on surprise) | Correct, `:7193-7199` |
-| 3 | Flip drain | `drain(TdrReset)` exactly-once, before DMA fence fixup while buffers still owned | Correct order, `:7200`; count unlogged — R1 |
-| 4 | Notifier unbind | Binding epoch invalidated, readiness cleared, snapshot PA/VA zeroed | Inside `tdr_reset` via `clear_readiness(...,true)` |
-| 5 | Channel/engine quiesce | Model order: doorbell off → stop channel → preempt runlist → reset engine (node scope) | **Absent** — semaphore writes only |
-| 6 | Fence disposition | Adapter: advance last-completed to last-submitted on all nodes (§1.3). Engine: `LastAbortedFenceId` clamped to [last-completed, last-submitted]. Pending fences failed distinctly where the OS distinguishes them | Adapter semantics approximated (`:7202-7220`); engine path unclamped (§2.3) — R4 |
-| 7 | Core state flip | `wddm_state.reset_from_timeout` (watchdog begin + clear pending interrupts) | Same result, but a *separate later* lock hold (`:7232`) — fold into step-1 hold (R2) |
-| 8 | Rebuild | Reinit channel rings, restore head state, `MarkRestartReady` | Rings/heads not rebuilt; `restart_after_tdr` re-arms proof+flip chains only |
+| 0 | OS pre-stage **[D]** | Fence snapshot, timed-out-engine interrupts ignored, DPCs flushed (§1.3 steps 3–5). `CollectDbgInfo` may precede TDR work as a debug-report call (§1.5) but is not one of the numbered engine-reset steps | OS-owned; KMD records only reason/call# |
+| 1 | **Lifecycle flip first** **[A]** | `note_tdr(true)`: permits cleared, epoch advanced, lifecycle→`TdrResetting` — model intent is "new submits/kicks rejected", but today no DDI path consumes that decision (§3.1 correction), so this step's value is state coherence + single-lock discipline, not gate closure | **Late**: after fence fixup (`dxgk.rs:7225`) — R2 |
+| 2 | EN clear **[A]** | CRTC_VSYNC EN cleared unconditionally (de-init/K3 repo rule; never on surprise) | Correct, `:7193-7199` |
+| 3 | Flip drain **[A]** | `drain(TdrReset)` exactly-once, before DMA fence fixup while buffers still owned | Correct order, `:7200`; count unlogged — R1 |
+| 4 | Notifier unbind **[A]** | Binding epoch invalidated, readiness cleared, snapshot PA/VA zeroed | Inside `tdr_reset` via `clear_readiness(...,true)` |
+| 5 | Channel/engine quiesce **[A]** | Model order (§3.3): doorbell off → stop channel → preempt runlist → reset engine (node scope) | **Absent** — semaphore writes only |
+| 6 | Fence disposition **[D]** | Adapter: advance last-completed to last-submitted on all nodes (§1.3). Engine: `LastAbortedFenceId` clamped to [last-completed, last-submitted]. Pending fences failed distinctly where the OS distinguishes them | Adapter semantics approximated (`:7202-7220`); engine path unclamped (§2.3) — R4 |
+| 7 | Core state flip **[A]** | `wddm_state.reset_from_timeout` (watchdog begin + clear pending interrupts) | Same result, but a *separate later* lock hold (`:7232`) — fold into step-1 hold (R2) |
+| 8 | Rebuild **[A]** | Reinit channel rings, restore head state, `MarkRestartReady` (model plan, §3.1) | Rings/heads not rebuilt; `restart_after_tdr` re-arms proof+flip chains only |
 
 Restart order (required = today except logging): `note_tdr(false)` →
 `restart_after_tdr` (proof chain re-armed first, flip chain reopened
 second, readiness cleared at entry) → `wddm_state.restart_from_timeout`;
-return `STATUS_SUCCESS` unconditionally (§1.2), but **log the
-`restart_after_tdr` code** (R1).
+return `STATUS_SUCCESS` on the non-null path (§1.2; null context returns
+`INVALID_PARAMETER` today, §2.6), but **log the `restart_after_tdr`
+code** (R1).
 
 Concurrency discipline during reset [D][A]: interrupts/DPCs continue
 during `ResetFromTimeout` (§1.2). The DPC takes `state_lock`
@@ -419,9 +473,13 @@ design (`isr_claim_and_notify`, `:7139-7143`, with the 0x119 warning at
 (`note_dma_pending`, `:5219-5230`) so DMA notifies stay ordered ahead of
 CRTC notifies. The driver-owned poller thread is the one unguaranteed
 actor: spec requires a transient TDR pause gate checked by the poller
-before step 6 (R6; **OPEN O4**). The `kick` seats
-(`consult_kick`, `:2952`/`:3115`) are already permit-gated, so step 1
-closes them without new wiring.
+before step 6 (R6; **OPEN O4**). Honest limit (F1 correction): the
+`kick` seats (`consult_kick`, `:2952`/`:3115`) are **log-only consults
+after the flip**, not permit-gated enforcement (§3.1) — step 1 does not
+close them, and no new wiring is avoided: actually gating a kick
+requires moving the consult (or a lifecycle check) *before* the flip
+write and honouring a Deny. That is a separate, larger commit than R2's
+reordering and is not claimed by it.
 
 ## 5. GSP / FLR: allowed paths and the hard exclusion [A]
 
@@ -491,7 +549,7 @@ halt/reset register sequence.
 | `KdDbgInf` | `dxgk.rs:7487` | reason, buffer_size, written, call_no |
 | `RstHwEng` | `dxgk.rs:7933` | node, 0,0,0 |
 | `HwTout` | `hw_exec.rs:1999` | gp_get, gp_put_rd, pb_get, node (+ `CePb` pushbuffer dump, `:2025`) |
-| `FlrBus`/`FlrDone`/`FlrTrig`/`FlrPend`/`FlrPost`/`GspFlr` | `pci.rs:299`, `:364`; `dxgk.rs:2021/2029/2052/2095` | FLR selection/result bookkeeping (boot path only) |
+| `FlrBus`/`FlrDone`/`FlrTrig`/`FlrPend`/`FlrPost`/`GspFlr` | `pci.rs:299`, `:364` and `:412` (second `FlrDone` site, legacy reset-iface path); `dxgk.rs:2021/2029/2052/2095` | FLR selection/result bookkeeping (boot path only) |
 
 `HwTout` is the one existing hang snapshot (USERD GP_GET/GPPUT + PB_GET
 read at `hw_exec.rs:1989-1996`); `HwChannel` has no `gp_get` field —
@@ -538,13 +596,20 @@ an offline proof. None touches hardware, FLR, or caps advertizing.
   computes, `vblank_chain.rs:1798-1799`). Proof: kernel host type-check
   (`docs/KERNEL_WDDM_HOST_CHECK.md` gate) + a `gate5_review`-style
   source pin asserting the assignment exists. Effort: trivial.
-- **R2 — close gates first, one lock hold.** Move `note_tdr(true)` to the
-  top of `ResetFromTimeout`, merging steps 1–4+7 (§4) into the existing
-  first `state_lock` hold; keep EN-clear→flip-drain order inside it.
+- **R2 — lifecycle flip first, one lock hold (ordering hygiene, NOT gate
+  closure).** Move `note_tdr(true)` to the top of `ResetFromTimeout`,
+  merging steps 1–4+7 (§4) into the existing first `state_lock` hold;
+  keep EN-clear→flip-drain order inside it. Honest benefit, restated
+  after F1: lifecycle/epoch state advances before any completion is
+  synthesized and the DPC is serialized against the whole drain under
+  one hold. It does **not** close kick/present paths — `consult_kick`
+  is log-only post-flip and `note_present` is not called (§3.1), so an
+  order pin alone would pin a near-no-op ordering if claimed as gate
+  closure. Real closure (consult/check *before* the flip write, honour
+  Deny) is a separate larger commit, deliberately not folded into R2.
   Proof: host check + existing flip/vblank test suites green + source-
-  order pin (note_tdr precedes the `hw_exec` loop). Effort: small;
-  behavior change is ordering-only (permits close earlier — the honest
-  semantics).
+  order pin (note_tdr precedes the `hw_exec` loop) — pinning ordering
+  only. Effort: small; behavior change is ordering-only.
 - **R3 — honest engine responsiveness.** `QueryEngineStatus`: report
   not-responsive when `present_gate` lifecycle is `TdrResetting` (state
   already in ctx), keeping the static-table rule otherwise; also log
@@ -561,7 +626,8 @@ an offline proof. None touches hardware, FLR, or caps advertizing.
 - **R5 — CollectDbgInfo payload.** Add lock-free atomic mirrors written
   at Reset/Restart/Preempt seats; encode reason+counters+fence triple
   into the existing 32 B. Put the encoder in pure core with unit tests
-  (`[V]`), kernel seat stays a bounded copy. Proof: core unit tests +
+  (`[V]`), kernel seat stays a bounded copy. Also fix the null-args
+  return (§2.7) to a Learn-documented code. Proof: core unit tests +
   `wddm_args` layout tests stay green.
 - **R6 — poller pause during reset.** Add a `tdr_active` atomic on the
   adapter ctx; poller skips notify while set; `ResetFromTimeout` sets it
@@ -571,17 +637,25 @@ an offline proof. None touches hardware, FLR, or caps advertizing.
 - **R7 — decide advertizing, last.** Only after O1 (caps offset) and O2
   (VM-observed call pattern) are resolved and R3/R4 have landed: either
   set `SupportPerEngineTDR` (+ node-count reconciliation) as its own
-  reviewed commit, or remove the engine-slot registrations. Never set
-  the bit silently. Proof: caps unit tests in `rmapi` + VM probe stage.
+  reviewed commit, or remove the engine-slot registrations. Prerequisites
+  include evaluating **all three** required handlers (§1.3): QDEG's
+  self-bit-only mask (§2.1b) must be re-examined for cross-node
+  dependencies, QES responsiveness (R3) and ResetEngine clamping (R4)
+  must land first. Never set the bit silently. Proof: caps unit tests in
+  `rmapi` + VM probe stage.
 - **Non-goals:** no doorbell/channel-halt MMIO wiring, no GSP-RM reset
   RPCs, no FLR from any TDR path (§5) — each needs its own open-source
   REA spec + VM stage approval.
 
 ## 8. OPEN questions [A]
 
-- **O1** `DXGK_DRIVERCAPS.SupportPerEngineTDR` offset in WDK
-  `10.0.28000.0/d3dkmddi.h` (`rmapi/mod.rs:1861` cites that header for
-  neighboring offsets; this field's offset was not verified). Also
+- **O1** `DXGK_DRIVERCAPS.SupportPerEngineTDR` offset — narrowable, not
+  wholly open: repo pins `SupportNonVGA` at `+0x218`
+  (`rmapi/mod.rs:1901-1902`, under the header-verified comment `:1861`),
+  and Learn's `DXGK_DRIVERCAPS` order after `PreemptionCaps` is
+  `SupportNonVGA, SupportSmoothRotation, SupportPerEngineTDR` consecutive
+  BOOLEANs — candidate `+0x21A`, pending a header confirm (count from
+  the anchor; do not write the bit on the candidate alone). Also
   reconcile nodes=6 (caps) vs 8-entry table (§2.1).
 - **O2** Does *dxgkrnl* call Query/ResetEngine with the caps bit clear?
   Decidable in one VM probe from `DdiQEng`/`ResetEng` counts
@@ -622,6 +696,7 @@ Microsoft Learn [D] (accessed for this spec):
 - `DxgkDdiPreemptCommand`: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_preemptcommand
 - `DxgkDdiCollectDbgInfo`: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_collectdbginfo
 - `DXGK_TDR_TYPE`: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ne-d3dkmddi-dxgk_tdr_type
+- `DXGK_DRIVERCAPS` (field order for O1): https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_drivercaps
 - BugCheck 0x116: https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x116---video-tdr-failure
 - BugCheck 0x117: https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x117---video-tdr-timeout-detected
 - BugCheck 0x119: https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x119---video-scheduler-internal-error
