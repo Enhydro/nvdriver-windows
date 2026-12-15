@@ -1,8 +1,10 @@
 //! Deterministic fuzz for the UMD D3D11 logic validators that had no
 //! fuzz target yet (evidence `[V]`, offline only):
 //! `query_format` totality over the DXGI format domain,
-//! `multisample_quality_levels` against a `query_format`-derived
-//! oracle, `counter_info` / `check_counter_hresult`,
+//! `multisample_quality_levels` against the honest
+//! stop-advertising oracle (only sample count 1 reports a level;
+//! reviewed lane commit e8859cfa), `counter_info` /
+//! `check_counter_hresult`,
 //! `private_object_bytes` invariants, `validate_resource` (shape
 //! refusals are `E_INVALIDARG` before any format logic, capability
 //! refusals are `DXGI_ERROR_UNSUPPORTED`, legal shapes are `S_OK`),
@@ -150,18 +152,14 @@ fn fuzz_multisample_quality_levels_oracle() {
     let samples = [0u32, 1, 2, 3, 4, 5, 8, 16, 32, 33, 100, u32::MAX];
     for &f in &formats {
         for &s in &samples {
+            // Post-MSAA-honest-fix semantics (reviewed lane commit e8859cfa,
+            // chain ..2f545661): this UMD creates no multisampled resource,
+            // so only sample count 1 reports a level; every other supported
+            // format/count reports Levels(0).
             let want = if f == 0 || f > 99 {
                 MsaaQuery::FormatDoesNotExist
-            } else if s == 0 || s > 32 {
-                MsaaQuery::Levels(0)
             } else if s == 1 {
                 MsaaQuery::Levels(1)
-            } else if s == 4 || s == 8 {
-                let msaa = match query_format(f) {
-                    FormatQuery::Supported(c) => c.mask & FORMAT_MULTISAMPLE_RENDERTARGET != 0,
-                    _ => false,
-                };
-                MsaaQuery::Levels(if msaa { 1 } else { 0 })
             } else {
                 MsaaQuery::Levels(0)
             };
@@ -169,10 +167,10 @@ fn fuzz_multisample_quality_levels_oracle() {
         }
     }
     // Pinned spot values (incl. the DEPTH-row 8x case).
-    assert_eq!(multisample_quality_levels(87, 4), MsaaQuery::Levels(1));
+    assert_eq!(multisample_quality_levels(87, 4), MsaaQuery::Levels(0));
     assert_eq!(multisample_quality_levels(87, 2), MsaaQuery::Levels(0));
     assert_eq!(multisample_quality_levels(71, 4), MsaaQuery::Levels(0));
-    assert_eq!(multisample_quality_levels(40, 8), MsaaQuery::Levels(1));
+    assert_eq!(multisample_quality_levels(40, 8), MsaaQuery::Levels(0));
     assert_eq!(multisample_quality_levels(999, 1), MsaaQuery::FormatDoesNotExist);
 }
 

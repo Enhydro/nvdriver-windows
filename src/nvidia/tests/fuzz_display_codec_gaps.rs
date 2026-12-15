@@ -391,15 +391,23 @@ fn fuzz_parse_receiver_caps_oracle_and_hpd_table() {
             );
         }
     }
-    // HPD truth table: long pulse always reprobes; short pulse retrains
-    // iff link_status_updated, regardless of the IRQ vector byte.
+    // HPD truth table (post-BUG-1 rule per reviewed lane commit 00049e3b,
+    // docs/DP_LINK_MODEL.md): long pulse
+    // always reprobes; a short pulse containing the automated-test bit
+    // (0x02, DPCD_IRQ_AUTOMATED_TEST) or exactly the CP-only vector (0x04,
+    // DPCD_IRQ_CP_IRQ) is Ignore; otherwise Retrain iff link_status_updated.
     for updated in [false, true] {
         assert_eq!(handle_hpd(HpdEvent::LongPulse, updated), HpdAction::Reprobe);
     }
     for irq in 0..=255u8 {
+        let want_updated = if irq & 0x02 != 0 || irq == 0x04 {
+            HpdAction::Ignore
+        } else {
+            HpdAction::Retrain
+        };
         assert_eq!(
             handle_hpd(HpdEvent::ShortPulse { irq_vector: irq }, true),
-            HpdAction::Retrain,
+            want_updated,
             "irq {irq}"
         );
         assert_eq!(
