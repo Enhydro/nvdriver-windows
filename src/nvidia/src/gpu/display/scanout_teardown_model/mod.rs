@@ -19,6 +19,23 @@
 //! registrations survive flush/confirm (s8), so slots, planner,
 //! arena, and window persist.
 //!
+//! Executor contract (R12, for the kernel glue): the walker
+//! functions here are pure and bounded, but EXECUTION of the
+//! emitted actions is a PASSIVE_LEVEL-only, serialized
+//! next -> execute -> apply loop (plan s11.5 IRQL split): never
+//! under `state_lock` or any spinlock, never at DISPATCH_LEVEL
+//! or above, and never concurrently from two threads. A
+//! diagnosis/interrupt path at raised IRQL may only snapshot
+//! intent; the slow executor performs the actions.
+//!
+//! Single-phase precondition (R4, the admitted F3 gap):
+//! `apply_teardown_action` commits model state with no execute
+//! result. Glue must therefore apply an action ONLY AFTER its
+//! hardware execution succeeded (execute-then-apply), so a
+//! failed execution is re-emitted by the next call; applying
+//! before execution is safe only if that execution cannot fail.
+//! Converged model state alone never proves hardware state.
+//!
 //! Arena-borrow constraint (for the kernel glue): the
 //! registration session's builder owns the arena borrow for
 //! its lifetime (see `GmmuRegistrationSession`), so
@@ -44,7 +61,8 @@ pub enum TeardownEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TeardownAction {
     /// Clear residency + proof for the slot (F-A4 class; first
-    /// action class in every full teardown).
+    /// action class in every full teardown). Clears both the
+    /// resident mark and the proof-live mark (R5).
     InvalidateResidency(usize),
     /// Bare-free the slot's ISO ctxdma.
     UnbindCtxdma(usize),
@@ -69,6 +87,10 @@ pub struct SlotTeardownState {
     pub map_verified: bool,
     pub ctxdma_bound: bool,
     pub resident: bool,
+    /// A live flip proof (`Finished` notifier proof) is still
+    /// held against this slot. Cleared by `InvalidateResidency`
+    /// together with `resident` (R5, the F-A4 proof-clear step).
+    pub proof_live: bool,
 }
 
 /// Whole-seat state the teardown order is computed from.
@@ -89,6 +111,7 @@ impl S2TeardownState {
                 map_verified: false,
                 ctxdma_bound: false,
                 resident: false,
+                proof_live: false,
             }; 4],
             planner_live: false,
             arena_session_live: false,
@@ -121,7 +144,9 @@ pub fn next_teardown_action(
     event: TeardownEvent,
 ) -> Option<TeardownAction> {
     for (slot, s) in state.slots.iter().enumerate() {
-        if s.resident {
+        // Residency OR proof gates invalidation (R5): a
+        // proof-only slot still owes its F-A4 clear.
+        if s.resident || s.proof_live {
             return Some(TeardownAction::InvalidateResidency(slot));
         }
     }
@@ -134,10 +159,11 @@ pub fn next_teardown_action(
         }
     }
     for (slot, s) in state.slots.iter().enumerate() {
-        // Mapped alone gates unmap (E5 F2): an incoherent slot
-        // (mapped but not occupied) must still drain its mapping
-        // before the planner/arena drop.
-        if s.mapped {
+        // Mapped OR map_verified gates unmap (E5 F2, R6): an
+        // incoherent slot (mapped but not occupied, or a stale
+        // verified bit with no mapping) must still drain before
+        // the planner/arena drop — never converge dirty.
+        if s.mapped || s.map_verified {
             return Some(TeardownAction::UnmapSlot(slot));
         }
     }
@@ -184,6 +210,7 @@ pub fn apply_teardown_action(
         TeardownAction::InvalidateResidency(slot) => {
             if let Some(s) = state.slots.get_mut(slot) {
                 s.resident = false;
+                s.proof_live = false;
             }
         }
         TeardownAction::UnbindCtxdma(slot) => {

@@ -1105,7 +1105,21 @@ rejects but callers are unguarded); F6 pre-shifted flag
 constants vs unshifted header encodings; F7 defensive
 empty-payload `issue_*` fallback. None are reachable today
 (deny-only, no live dispatch); do not wire live teardown
-execution on the walker until F3 lands.
+execution on the walker until F3 lands. Wiring precondition
+(R4, until F3 lands): glue must execute-then-apply — apply a
+walker action only after its hardware execution succeeded, so
+a failed execution re-emits; converged model state alone never
+proves hardware state. Executor contract (R12): execution is
+PASSIVE_LEVEL-only, serialized next -> execute -> apply, never
+under `state_lock`/any spinlock (module doc). Review follow-ups
+landed core-side: R2 `ReportedReserves` fields are private
+behind the validated `new`/`from_wpr_meta` constructors (a
+fabricated reported set voids attestation); R3 Vga/InstVram are
+attested required kinds (`Other` stays generic-only, never
+covered by an `Ok`); R5 the slot gains `proof_live`, cleared by
+`InvalidateResidency` with residency; R6 a `map_verified`-only
+slot drains via `UnmapSlot` before `DropPlanner`, and the
+teardown fuzz generator now reaches every flag combination.
 
 ---
 

@@ -13,7 +13,7 @@
 //! change; every prefix is safe (planner/arena/window stay
 //! live while slots are occupied) and resumable at the exact
 //! failed step; full events converge to an empty seat,
-//! mode-change only clears residency.
+//! mode-change only clears residency + proof.
 
 use nv_win_core::gpu::display::scanout_teardown_model::{
     apply_teardown_action, next_teardown_action, S2TeardownState, SlotTeardownState,
@@ -58,16 +58,17 @@ fn phase(action: TeardownAction) -> u32 {
 fn random_state(rng: &mut XorShift) -> S2TeardownState {
     let mut slots = [SlotTeardownState::default(); 4];
     for slot in slots.iter_mut() {
-        // Reachable flag combinations only: verified implies
-        // mapped; bound implies mapped; resident implies occupied.
-        let occupied = rng.coin();
-        let mapped = occupied && rng.coin();
+        // R6/R9a: ALL flag combinations are reachable,
+        // including incoherent ones (verified without mapped,
+        // proof without residency, flags without occupied) —
+        // the walker must drain every one to default.
         *slot = SlotTeardownState {
-            occupied,
-            mapped,
-            map_verified: mapped && rng.coin(),
-            ctxdma_bound: mapped && rng.coin(),
-            resident: occupied && rng.coin(),
+            occupied: rng.coin(),
+            mapped: rng.coin(),
+            map_verified: rng.coin(),
+            ctxdma_bound: rng.coin(),
+            resident: rng.coin(),
+            proof_live: rng.coin(),
         };
     }
     // Coherent seat states only (reachable in the real seat):
@@ -136,12 +137,16 @@ fn seeded_teardown_sequences_hold_order_oracle() {
         }
         match event {
             TeardownEvent::ModeChangeFlush => {
-                assert!(state.slots.iter().all(|s| !s.resident), "iter {iter}");
+                assert!(
+                    state.slots.iter().all(|s| !s.resident && !s.proof_live),
+                    "iter {iter}"
+                );
                 // Everything else persists across a flush.
                 for (now, before) in state.slots.iter().zip(initial.slots.iter()) {
                     assert_eq!(now.occupied, before.occupied);
                     assert_eq!(now.mapped, before.mapped);
                     assert_eq!(now.ctxdma_bound, before.ctxdma_bound);
+                    assert_eq!(now.map_verified, before.map_verified);
                 }
                 assert_eq!(state.planner_live, initial.planner_live);
                 assert_eq!(state.arena_session_live, initial.arena_session_live);
@@ -153,7 +158,8 @@ fn seeded_teardown_sequences_hold_order_oracle() {
                         && !s.mapped
                         && !s.map_verified
                         && !s.ctxdma_bound
-                        && !s.resident),
+                        && !s.resident
+                        && !s.proof_live),
                     "full teardown must empty the seat iter {iter}"
                 );
                 assert!(

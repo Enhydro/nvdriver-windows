@@ -9,6 +9,7 @@ fn mixed_state() -> S2TeardownState {
         map_verified: true,
         ctxdma_bound: true,
         resident: true,
+        proof_live: true,
     };
     // Slot 1: mapped but unverified (failed mid-step-2).
     state.slots[1] = SlotTeardownState {
@@ -17,6 +18,7 @@ fn mixed_state() -> S2TeardownState {
         map_verified: false,
         ctxdma_bound: false,
         resident: false,
+        proof_live: false,
     };
     // Slot 2: empty. Slot 3: occupied only (step-1 done).
     state.slots[3] = SlotTeardownState {
@@ -25,6 +27,7 @@ fn mixed_state() -> S2TeardownState {
         map_verified: false,
         ctxdma_bound: false,
         resident: false,
+        proof_live: false,
     };
     state.planner_live = true;
     state.arena_session_live = true;
@@ -92,7 +95,7 @@ fn mode_change_only_invalidates_residency() {
         Some(&Some(TeardownAction::InvalidateResidency(0)))
     );
     assert!(seq.iter().skip(1).all(|a| a.is_none()));
-    assert!(!state.slots[0].resident);
+    assert!(!state.slots[0].resident && !state.slots[0].proof_live);
     assert!(state.slots[0].occupied && state.slots[0].ctxdma_bound);
     assert!(state.planner_live && state.arena_session_live && state.window_handle_live);
 }
@@ -180,6 +183,7 @@ fn incoherent_unoccupied_slot_drains_to_default() {
         map_verified: true,
         ctxdma_bound: true,
         resident: true,
+        proof_live: true,
     };
     state.planner_live = true;
     state.arena_session_live = true;
@@ -205,11 +209,84 @@ fn free_slot_clears_leftover_verified_flag() {
         map_verified: true,
         ctxdma_bound: false,
         resident: false,
+        proof_live: false,
     };
     state.planner_live = true;
     state.arena_session_live = true;
     state.window_handle_live = true;
     let _ = drain(&mut state, TeardownEvent::PowerDown);
+    for slot in &state.slots {
+        assert_eq!(*slot, SlotTeardownState::default());
+    }
+}
+
+#[test]
+fn proof_only_slot_is_cleared_by_invalidate() {
+    // R5: a proof-live slot with resident=false still owes the
+    // F-A4 clear; InvalidateResidency is emitted first and
+    // clears proof_live (mode-change flush included).
+    let mut state = S2TeardownState::new();
+    state.slots[2] = SlotTeardownState {
+        occupied: true,
+        mapped: true,
+        map_verified: true,
+        ctxdma_bound: false,
+        resident: false,
+        proof_live: true,
+    };
+    state.planner_live = true;
+    assert_eq!(
+        next_teardown_action(&state, TeardownEvent::ModeChangeFlush),
+        Some(TeardownAction::InvalidateResidency(2))
+    );
+    let _ = drain(&mut state, TeardownEvent::ModeChangeFlush);
+    assert!(!state.slots[2].proof_live && !state.slots[2].resident);
+    // Registration survives the flush: slot stays occupied/mapped.
+    assert!(state.slots[2].occupied && state.slots[2].mapped && state.planner_live);
+}
+
+#[test]
+fn map_verified_only_unoccupied_slot_drains() {
+    // R6: {occupied:false, mapped:false, map_verified:true,
+    // ctxdma_bound:false, resident:false, proof_live:false}
+    // must not converge dirty — an UnmapSlot drains the stale
+    // verified bit before DropPlanner.
+    let mut state = S2TeardownState::new();
+    state.slots[1] = SlotTeardownState {
+        occupied: false,
+        mapped: false,
+        map_verified: true,
+        ctxdma_bound: false,
+        resident: false,
+        proof_live: false,
+    };
+    state.planner_live = true;
+    state.arena_session_live = true;
+    state.window_handle_live = true;
+    let seq = drain(&mut state, TeardownEvent::TdrReset);
+    let actions: [TeardownAction; 3] = [
+        TeardownAction::UnmapSlot(1),
+        TeardownAction::DropPlanner,
+        TeardownAction::DropArenaSession,
+    ];
+    for expected in actions {
+        assert!(
+            seq.iter().filter_map(|a| *a).any(|a| a == expected),
+            "missing {expected:?} in {seq:?}"
+        );
+    }
+    let unmap_at = seq
+        .iter()
+        .position(|a| *a == Some(TeardownAction::UnmapSlot(1)))
+        .expect("unmap emitted");
+    let planner_at = seq
+        .iter()
+        .position(|a| *a == Some(TeardownAction::DropPlanner))
+        .expect("planner emitted");
+    assert!(
+        unmap_at < planner_at,
+        "verified bit drains before planner drop"
+    );
     for slot in &state.slots {
         assert_eq!(*slot, SlotTeardownState::default());
     }
