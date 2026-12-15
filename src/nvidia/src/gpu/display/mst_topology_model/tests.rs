@@ -745,3 +745,88 @@ fn release_endpoint_multiple_and_short_freed_buf() {
     assert_eq!(t2.used_slots(), 0);
     assert_eq!(t2.alloc_len, 0);
 }
+
+#[test]
+fn encode_sb_port_reserved_byte_zero_on_dirty_buffer() {
+    // Regression (BUG-2): byte 2 is reserved and must be 0. Encoding into a
+    // buffer pre-filled with garbage must not leave the reserved byte stale.
+    let port = SbPort {
+        port_number: 3,
+        peer_mst_capable: true,
+        ddps: false,
+        guid: [1, 2, 3, 4, 5, 6, 7, 8],
+    };
+    let mut buf = [0xffu8; LINK_ADDRESS_PORT_STRIDE];
+    assert_eq!(
+        encode_sb_port(&port, &mut buf),
+        Ok(LINK_ADDRESS_PORT_STRIDE)
+    );
+    assert_eq!(buf[2], 0);
+    assert_eq!(buf, [3, 0x02, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(decode_sb_port(&buf).unwrap(), port);
+}
+
+#[test]
+fn plan_routes_failure_leaves_table_untouched() {
+    // Regression (BUG-3): a failed plan must commit nothing — the first
+    // request's allocation must not leak when a later request fails.
+    let eps = [
+        Endpoint {
+            id: 0,
+            rad: rad_of(&[1]),
+            sor: 0,
+            present: true,
+        },
+        Endpoint {
+            id: 1,
+            rad: rad_of(&[2]),
+            sor: 0,
+            present: true,
+        },
+    ];
+    let reqs = [
+        HeadRequest {
+            head: 0,
+            endpoint: 0,
+            pixel_clock_khz: 148_500,
+            bpp: 24,
+        },
+        HeadRequest {
+            head: 1,
+            endpoint: 1,
+            pixel_clock_khz: 148_500,
+            bpp: 24,
+        },
+    ];
+    let mut t = VcpiTable::new();
+    let before = t;
+    assert_eq!(
+        plan_routes(&reqs, &eps, &mut t, LinkRate::Hbr2, 4, false),
+        Err(MstError::SorConflict)
+    );
+    assert_eq!(t, before);
+    assert_eq!(t.used_slots(), 0);
+    assert_eq!(t.alloc_len, 0);
+    // The failed plan consumed no VCPI id: the next good plan starts at 1.
+    let good = [reqs[0]];
+    let plan = plan_routes(&good, &eps, &mut t, LinkRate::Hbr2, 4, false).unwrap();
+    let r = plan.routes[0].unwrap();
+    assert_eq!((r.vcpi, r.slot_start), (1, 1));
+    // A later unknown-endpoint failure is atomic too.
+    let mut t2 = VcpiTable::new();
+    let before2 = t2;
+    let bad = [
+        reqs[0],
+        HeadRequest {
+            head: 1,
+            endpoint: 9,
+            pixel_clock_khz: 148_500,
+            bpp: 24,
+        },
+    ];
+    assert_eq!(
+        plan_routes(&bad, &eps, &mut t2, LinkRate::Hbr2, 4, false),
+        Err(MstError::UnknownEndpoint)
+    );
+    assert_eq!(t2, before2);
+}

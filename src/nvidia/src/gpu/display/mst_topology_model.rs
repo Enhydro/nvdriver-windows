@@ -408,6 +408,12 @@ pub fn encode_sb_port(port: &SbPort, out: &mut [u8]) -> Result<usize, SbError> {
         Some(s) => *s = flags,
         None => return Err(SbError::BadLength),
     }
+    // Byte 2 is reserved and must be written as 0 (see `decode_sb_port`):
+    // never leave a caller-supplied buffer's prior contents in place.
+    match out.get_mut(2) {
+        Some(s) => *s = 0,
+        None => return Err(SbError::BadLength),
+    }
     let mut i = 0;
     while i < 8 {
         let b = match port.guid.get(i) {
@@ -865,6 +871,10 @@ impl RoutePlan {
 
 /// Plan head -> endpoint routes: single-owner SOR/VCPI, contiguous slots,
 /// no overlaps. Unplug = simply omit the endpoint; its slots/SOR release.
+///
+/// Atomic: allocations are staged on a copy of `table` and committed only
+/// when every request plans successfully, so any error leaves the caller's
+/// table untouched (no slots, VCPI ids, or `next_vcpi` consumed).
 pub fn plan_routes(
     requests: &[HeadRequest],
     endpoints: &[Endpoint],
@@ -876,6 +886,9 @@ pub fn plan_routes(
     if requests.len() > MAX_ROUTE_HEADS {
         return Err(MstError::TooManyHeads);
     }
+    // Stage on a copy: every early return below discards `staged`, so the
+    // caller's table is mutated only by the commit at the end.
+    let mut staged = *table;
     let mut plan = RoutePlan::empty();
     let mut i = 0;
     while i < requests.len() {
@@ -913,7 +926,7 @@ pub fn plan_routes(
             j += 1;
         }
         let pbn = stream_pbn(req.pixel_clock_khz, req.bpp, rate, lanes, fec);
-        let alloc = table.allocate(ep.id, pbn)?;
+        let alloc = staged.allocate(ep.id, pbn)?;
         let assign = RouteAssignment {
             head: req.head,
             endpoint: ep.id,
@@ -929,6 +942,7 @@ pub fn plan_routes(
         plan.len += 1;
         i += 1;
     }
+    *table = staged;
     Ok(plan)
 }
 

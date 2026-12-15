@@ -52,6 +52,10 @@ stream-count exhaustion, PBN spot checks (1080p60 vs 4K60, FEC monotonic),
 four-head SST routing with a no-overlap proof, two-stream MST routing with
 SOR-conflict/head-count/endpoint errors, branch-unplug release and slot
 reuse, and byte-identical determinism via `encode_plan`. **[A]**
+Regression tests **[V]**: `encode_sb_port` writes the reserved byte 2 as 0
+even into a garbage-filled buffer, and a failed `plan_routes` (later-request
+SOR conflict or unknown endpoint) leaves the caller's `VcpiTable` exactly
+unchanged — allocations are staged on a copy and committed only on success.
 
 ## Not verified
 
