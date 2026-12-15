@@ -673,6 +673,17 @@ valid encodings verify, every single-bit flip fails verification,
 and `verify()` agrees with the magic/version[/size]+FNV oracle on
 random buffers. Registered in `tools/run_fuzz_suite.sh`.
 
+`src/nvidia/tests/fuzz_display_codec_gaps.rs` — display-codec gaps:
+`validate_edid` against a composition oracle (base parse +
+extension-count presence + per-block `parse_extension`, incl.
+checksum-block pinning and every truncation), `monitor_name` /
+`preferred_dtd` first-match scans on direct structs and on planted
+0xFC/DTD descriptors, `parse_receiver_caps` full DPCD oracle
+(every rate code x lane-count byte), `LinkRate` scalar table and
+`next_lower` walk, `StatusSample` constructor pins, the
+`handle_hpd` truth table over all 256 IRQ vectors, and
+`ShortAudioDesc::is_lpcm`. Registered in `tools/run_fuzz_suite.sh`.
+
 `src/nvidia/tests/fuzz_notifier_bind.rs` (Item 3) —
 `notifier_bind_model::NotifierBinder` under seeded random
 stage/publish/withdraw/release/tick streams (6 seeds x 600 ops,
