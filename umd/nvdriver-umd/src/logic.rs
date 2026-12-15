@@ -290,30 +290,23 @@ pub enum MsaaQuery {
     FormatDoesNotExist,
 }
 
-/// WDDM 1.3 rules: sample count 1 always yields 1; 0 or greater than 32 yields 0.
-/// <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3d10umddi/nc-d3d10umddi-pfnd3dwddm1_3ddi_checkmultisamplequalitylevels>
+/// Sample-count rules from the public `CheckMultisampleQualityLevels` page: count 1 always
+/// yields 1; 0 or greater than 32 yields 0; a count the device does not support with
+/// multisampling yields 0. <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3d10umddi/nc-d3d10umddi-pfnd3d10ddi_checkmultisamplequalitylevels>
 ///
-/// Counts 4 and 8 yield 1 only when the FL 11_0 page requires 4x MSAA for that format.
-/// The same page requires 8x for those render-target formats except 128-bit formats; this
-/// table has no 128-bit format, so 4 and 8 share the `MULTISAMPLE_RENDERTARGET` row.
-/// Any other count is optional and returns 0.
+/// Counts above 1 yield 0 here even for render-target formats: this UMD creates no
+/// resources at all (`CreateResource` returns `E_NOTIMPL`), so it cannot instantiate any
+/// multisampled resource. Advertising a quality level at 4x/8x would claim MSAA the
+/// driver does not have. The earlier FL 11_0 required-row answers (4x/8x → 1) were
+/// exactly that overclaim and are withdrawn.
 pub fn multisample_quality_levels(format: u32, sample_count: u32) -> MsaaQuery {
     if format == 0 || format > LAST_NUMBERED_FORMAT {
         return MsaaQuery::FormatDoesNotExist;
     }
-    if sample_count == 0 || sample_count > 32 {
-        return MsaaQuery::Levels(0);
-    }
     if sample_count == 1 {
         return MsaaQuery::Levels(1);
     }
-    let supports_msaa =
-        required_mask(format).is_some_and(|mask| mask & FORMAT_MULTISAMPLE_RENDERTARGET != 0);
-    if (sample_count == 4 || sample_count == 8) && supports_msaa {
-        MsaaQuery::Levels(1)
-    } else {
-        MsaaQuery::Levels(0)
-    }
+    MsaaQuery::Levels(0)
 }
 
 /// Published field order of `D3D10DDI_COUNTER_INFO`. The byte layout is **UNVERIFIED**
@@ -742,14 +735,16 @@ mod tests {
     #[test]
     fn multisample_follows_sample_count_rules() {
         assert_eq!(multisample_quality_levels(87, 1), MsaaQuery::Levels(1));
-        assert_eq!(multisample_quality_levels(87, 4), MsaaQuery::Levels(1));
-        assert_eq!(multisample_quality_levels(87, 8), MsaaQuery::Levels(1));
+        // No MSAA is advertised at any count above 1: this UMD cannot create a
+        // multisampled resource, so 4x/8x must not report a quality level.
+        assert_eq!(multisample_quality_levels(87, 4), MsaaQuery::Levels(0));
+        assert_eq!(multisample_quality_levels(87, 8), MsaaQuery::Levels(0));
         assert_eq!(multisample_quality_levels(87, 2), MsaaQuery::Levels(0));
         assert_eq!(multisample_quality_levels(87, 0), MsaaQuery::Levels(0));
         assert_eq!(multisample_quality_levels(87, 33), MsaaQuery::Levels(0));
         assert_eq!(multisample_quality_levels(71, 1), MsaaQuery::Levels(1));
         assert_eq!(multisample_quality_levels(71, 4), MsaaQuery::Levels(0));
-        assert_eq!(multisample_quality_levels(40, 8), MsaaQuery::Levels(1));
+        assert_eq!(multisample_quality_levels(40, 8), MsaaQuery::Levels(0));
         assert_eq!(
             multisample_quality_levels(999, 1),
             MsaaQuery::FormatDoesNotExist
@@ -834,9 +829,11 @@ mod tests {
             validate_resource(&tex2d(87, 256, 256, BIND_RENDER_TARGET, 1, 99)),
             E_INVALIDARG
         );
+        // A 4x MSAA shape is legal, but this UMD advertises no MSAA quality
+        // levels (it creates no resources), so validation must refuse it.
         assert_eq!(
             validate_resource(&tex2d(87, 64, 64, BIND_RENDER_TARGET, 4, 1)),
-            S_OK
+            DXGI_ERROR_UNSUPPORTED
         );
         assert_eq!(
             validate_resource(&tex2d(87, 64, 64, BIND_RENDER_TARGET, 4, 2)),

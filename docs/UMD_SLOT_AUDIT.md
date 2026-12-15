@@ -266,7 +266,7 @@ Host-testable logic lives in `umd/nvdriver-umd/src/logic.rs`. The DDI wrappers o
 | Adapter `CalcPrivateDeviceSize` | returns 0 | 16 bytes, 16-byte aligned |
 | 17 `CalcPrivate*` device slots (resource, opened resource, SRV, RTV, DSV, UAV, element layout, blend, depth-stencil, rasterizer, shader, tessellation shader, GS with stream-out, sampler, query, deferred context, command list) | returns 0 | 16 or 32 bytes, all multiples of 16. Stream-out shader private data is larger than a plain shader. |
 | `CheckFormatSupport` | two UNORM formats, four API bits | The compositor formats below. Still partial. |
-| `CheckMultisampleQualityLevels` | quality 1 only for those two formats at sample count 1, else `DXGI_ERROR_UNSUPPORTED` | Writes a count and returns `S_OK`. Sample count 1 → 1. Count 0 or above 32 → 0. Counts 4 and 8 → 1 only when the format's required row includes multisample. Other counts → 0. An unknown format number → `E_INVALIDARG`. |
+| `CheckMultisampleQualityLevels` | quality 1 only for those two formats at sample count 1, else `DXGI_ERROR_UNSUPPORTED` | Writes a count and returns `S_OK`. Sample count 1 → 1. Count 0, above 32, or above 1 → 0 (follow-up honest-caps slice: this UMD creates no multisampled resource, so the earlier 4x/8x → 1 required-row answers were an overclaim and are withdrawn). An unknown format number → `E_INVALIDARG`. |
 | `CheckCounterInfo` | does not write the output | Writes zeros. Layout of that write is **UNVERIFIED** (not in the section 6 clang dump). |
 | `CheckCounter` | `E_NOTIMPL` | `DXGI_ERROR_UNSUPPORTED` |
 | `CreateResource`, views, Present, `Present1`, `Blt`, `Blt1` | `E_NOTIMPL` | unchanged |
