@@ -65,6 +65,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/COLOR_CURSOR_MODEL.md](docs/COLOR_CURSOR_MODEL.md) — pure display 1D LUT/CSC color pipeline and hardware cursor plane model.
 - [docs/IRQ_DEMUX_MODEL.md](docs/IRQ_DEMUX_MODEL.md) — pure GPU interrupt/MSI-X demux, ISR-to-DPC ring, and ControlInterrupt ack model.
 - [docs/DMA_SG_IOMMU_MODEL.md](docs/DMA_SG_IOMMU_MODEL.md) — pure PCIe/IOMMU MDL scatter-gather DMA translation and contiguous page-coalescing model.
+- [docs/DMA_IOMMU_WIRING_SPEC.md](docs/DMA_IOMMU_WIRING_SPEC.md) — design-only KMD wiring spec mapping the pure SG/IOMMU model to DXGK allocation/MDL lifetime, DMA-remapping and Kernel DMA Protection effects, the complete DmaAllocation inventory with stop/TDR lifetimes, and the ranked safe wiring order. [A]
 - [docs/PANEL_EDP_PSR_MODEL.md](docs/PANEL_EDP_PSR_MODEL.md) — pure eDP panel power, PSR, and backlight policy model.
 - [docs/SIM_GPU_MODEL.md](docs/SIM_GPU_MODEL.md) — pure deterministic offline fake-GPU / fake-GSP execution oracle (`SimGpuPlatform`).
 - [docs/PRE_GSP_EXEC_MODEL.md](docs/PRE_GSP_EXEC_MODEL.md) — pure Pre-GSP Maxwell..Turing channel, MMU, RAMFC, runlist, and unlock bring-up model.
