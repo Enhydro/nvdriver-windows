@@ -7022,10 +7022,12 @@ unsafe extern "system" fn dxgk_ddi_escape(
                     let h_client = u32_at(buf, 0x30).unwrap_or(0);
                     let h_object = u32_at(buf, 0x34).unwrap_or(0);
                     let ownership_ok = ctx.rm_server.client_object_valid(h_client, h_object);
-                    let abi = ctx.adapter.identity.map_or(
-                        nv_win_core::gpu::gsp_rpc::GspAbiVersion::R620,
-                        |id| id.gsp_abi,
-                    );
+                    let abi = ctx
+                        .adapter
+                        .identity
+                        .map_or(nv_win_core::gpu::gsp_rpc::GspAbiVersion::R620, |id| {
+                            id.gsp_abi
+                        });
                     let forward_allowed =
                         nv_win_core::gpu::gsp_pointer_controls::forwards_flat(abi, 0x2080_1823)
                             && ctx.rm_server.gsp_forward_gate_allows()

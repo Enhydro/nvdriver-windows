@@ -93,10 +93,10 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | Tag | Location | Kind | Doc comment above |
 |---|---|---|---|
 | `AddDevice` | `kernel-wddm/src/dxgk.rs:1797` | record |  |
-| `AdmBad` | `kernel-wddm/src/admin.rs:558` | record |  |
+| `AdmBad` | `kernel-wddm/src/admin.rs:581` | record |  |
 | `AdmBig` | `kernel-wddm/src/admin.rs:212` | record |  |
-| `AdmErr` | `kernel-wddm/src/admin.rs:635` | record |  |
-| `AdmUn` | `kernel-wddm/src/admin.rs:533` | record |  |
+| `AdmErr` | `kernel-wddm/src/admin.rs:658` | record |  |
+| `AdmUn` | `kernel-wddm/src/admin.rs:556` | record |  |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:250` | record |  |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:430` | record | // FWSEC-SB resets the GSP falcon, Booter Unload on SEC2 drops WPR2, then boot normally. |
 | `AmpBoot` | `kernel-wddm/src/gsp_session/ampere.rs:449` | record |  |
@@ -209,7 +209,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `ChildRel` | `kernel-wddm/src/dxgk.rs:2528` | record |  |
 | `ChildStat` | `kernel-wddm/src/dxgk.rs:2620` | record |  |
 | `CommitVP` | `kernel-wddm/src/dxgk.rs:3442` | record |  |
-| `CrHwCtx` | `kernel-wddm/src/dxgk.rs:8057` | record |  |
+| `CrHwCtx` | `kernel-wddm/src/dxgk.rs:8076` | record |  |
 | `CreateAl` | `kernel-wddm/src/dxgk.rs:4801` | record |  |
 | `CreateCtx` | `kernel-wddm/src/dxgk.rs:6084` | record |  |
 | `CreateDev` | `kernel-wddm/src/dxgk.rs:4500` | record |  |
@@ -238,7 +238,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `DdiRender` | `kernel-wddm/src/dxgk.rs:4997` | record |  |
 | `DdiSubmit` | `kernel-wddm/src/dxgk.rs:6376` | record |  |
 | `DestrCtx` | `kernel-wddm/src/dxgk.rs:6100` | record |  |
-| `DgkEsErr` | `kernel-wddm/src/dxgk.rs:7220` | record |  |
+| `DgkEsErr` | `kernel-wddm/src/dxgk.rs:7239` | record |  |
 | `DpcRuns` | `kernel-wddm/src/vblank_chain.rs:944` | record |  |
 | `DxgkInit` | `kernel-wddm/src/dxgk.rs:1711` | record |  |
 | `EnumCofn` | `kernel-wddm/src/dxgk.rs:2890` | record |  |
@@ -458,7 +458,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `KdSupChk` | `kernel-wddm/src/dxgk.rs:2851` | record |  |
 | `KdVsCtl` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:108` | record |  |
 | `KdVsync` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:86` | record |  |
-| `NodeMeta` | `kernel-wddm/src/dxgk.rs:7988` | record |  |
+| `NodeMeta` | `kernel-wddm/src/dxgk.rs:8007` | record |  |
 | `PciLoc` | `kernel-wddm/src/pci.rs:476` | record |  |
 | `PgFlush` | `kernel-wddm/src/dxgk.rs:6312` | record |  |
 | `PgOps1` | `kernel-wddm/src/dxgk.rs:4420` | record |  |
@@ -484,16 +484,16 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `QAI` | `kernel-wddm/src/dxgk.rs:4391` | record | // 2026-12-11 16:57). Fail-closed: log only, never break. |
 | `QAI` | `kernel-wddm/src/dxgk.rs:4437` | record |  |
 | `QDevDesc` | `kernel-wddm/src/dxgk.rs:2748` | record |  |
-| `QcfC` | `kernel-wddm/src/dxgk.rs:7695` | record |  |
+| `QcfC` | `kernel-wddm/src/dxgk.rs:7714` | record |  |
 | `QcsC` | `kernel-wddm/src/dxgk.rs:2642` | record |  |
-| `QryConnC` | `kernel-wddm/src/dxgk.rs:8245` | record |  |
+| `QryConnC` | `kernel-wddm/src/dxgk.rs:8264` | record |  |
 | `RecMonM` | `kernel-wddm/src/dxgk.rs:2866` | record |  |
 | `RecVidPn` | `kernel-wddm/src/dxgk.rs:2762` | record |  |
 | `RemoveDevice` | `kernel-wddm/src/dxgk.rs:2376` | record |  |
 | `ResetEng` | `kernel-wddm/src/dxgk.rs:3874` | record |  |
 | `ResetEng` | `kernel-wddm/src/dxgk.rs:3883` | record |  |
 | `RootPtSz` | `kernel-wddm/src/dxgk.rs:5224` | record |  |
-| `RstHwEng` | `kernel-wddm/src/dxgk.rs:8096` | record |  |
+| `RstHwEng` | `kernel-wddm/src/dxgk.rs:8115` | record |  |
 | `ScanC` | `kernel-wddm/src/dxgk.rs:3522` | record |  |
 | `ScanDiv` | `kernel-wddm/src/dxgk.rs:3515` | record |  |
 | `Seg4Arg` | `kernel-wddm/src/dxgk.rs:4017` | record_u64x2 |  |
@@ -501,14 +501,14 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `SetRootPT` | `kernel-wddm/src/dxgk.rs:5644` | record |  |
 | `SetSrcAd` | `kernel-wddm/src/dxgk.rs:2906` | record |  |
 | `SetSrcMpo` | `kernel-wddm/src/dxgk.rs:3095` | record |  |
-| `SetTimng` | `kernel-wddm/src/dxgk.rs:8161` | record |  |
+| `SetTimng` | `kernel-wddm/src/dxgk.rs:8180` | record |  |
 | `SetVis` | `kernel-wddm/src/dxgk.rs:3144` | record |  |
 | `SetVisC` | `kernel-wddm/src/dxgk.rs:3227` | record |  |
 | `SetVisD` | `kernel-wddm/src/dxgk.rs:3234` | record |  |
 | `SetVisE` | `kernel-wddm/src/dxgk.rs:3241` | record |  |
 | `SetVisI` | `kernel-wddm/src/dxgk.rs:3248` | record |  |
 | `SetVisN` | `kernel-wddm/src/dxgk.rs:3159` | record |  |
-| `SrpPlan` | `kernel-wddm/src/dxgk.rs:7951` | record |  |
+| `SrpPlan` | `kernel-wddm/src/dxgk.rs:7970` | record |  |
 | `StartBAR0` | `kernel-wddm/src/dxgk.rs:1862` | record_u64x2 |  |
 | `StartBAR1` | `kernel-wddm/src/dxgk.rs:1865` | record_u64x2 |  |
 | `StartBAR2` | `kernel-wddm/src/dxgk.rs:1866` | record_u64x2 |  |
@@ -520,14 +520,14 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `SubGp` | `kernel-wddm/src/dxgk.rs:6562` | record |  |
 | `SubOth` | `kernel-wddm/src/dxgk.rs:6551` | record | // non-GPFIFO metadata into the GB202 host engine. |
 | `Submit` | `kernel-wddm/src/dxgk.rs:6434` | record |  |
-| `TdrPlan` | `kernel-wddm/src/dxgk.rs:7364` | record |  |
-| `TdrPlan` | `kernel-wddm/src/dxgk.rs:7399` | record |  |
-| `TdrRst` | `kernel-wddm/src/dxgk.rs:7335` | record |  |
+| `TdrPlan` | `kernel-wddm/src/dxgk.rs:7383` | record |  |
+| `TdrPlan` | `kernel-wddm/src/dxgk.rs:7418` | record |  |
+| `TdrRst` | `kernel-wddm/src/dxgk.rs:7354` | record |  |
 | `Unload` | `kernel-wddm/src/dxgk.rs:3896` | record |  |
 | `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:105` | record | // Usually STATUS_OBJECT_NAME_COLLISION: already dumped. The GPU has not been touched. |
 | `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:115` | record |  |
 | `VbiosDmp` | `kernel-wddm/src/vbios_dump.rs:178` | record |  |
-| `VidPnHW` | `kernel-wddm/src/dxgk.rs:7848` | record |  |
+| `VidPnHW` | `kernel-wddm/src/dxgk.rs:7867` | record |  |
 | `VsCtlMd` | `kernel-wddm/src/dxgk.rs:3596` | record |  |
 | `VsCtlMd` | `kernel-wddm/src/dxgk.rs:3666` | record |  |
 | `VsCtlMd` | `kernel-wddm/src/dxgk.rs:6765` | record |  |
