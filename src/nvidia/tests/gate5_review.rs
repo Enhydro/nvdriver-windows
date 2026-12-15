@@ -1859,10 +1859,12 @@ fn c3_s2_symbols_survive_core_merges() {
 #[test]
 fn stageb_s2_skeleton_pinned() {
     // S2 skeleton (plan s10.2): permit-first executor; steps 1-3
-    // deny-stubbed (sole `2` return), steps 4-5 non-mutating
-    // validation shells. NOTHING reachable may call the mutating
-    // chain seats or touch hardware; real steps land per-stage
-    // with their own pins and replace the stubs one at a time.
+    // deny-stubbed (sole `2` return), step 4 non-mutating
+    // validation shell, step 5 real chain registration
+    // (impl/s2-register-seat) — unreachable while steps 2-3 deny
+    // and the StaticScanout consult denies. NOTHING reachable
+    // may touch hardware; real steps land per-stage with their
+    // own pins and replace the stubs one at a time.
     let s = AMPERE_RS
         .find("fn ampere_s2_register_scanout(")
         .expect("S2 skeleton executor missing");
@@ -1894,7 +1896,7 @@ fn stageb_s2_skeleton_pinned() {
         "ampere_s2_step2_gmmu_map(cap, request)",
         "ampere_s2_step3_ctxdma_bind(cap, request)",
         "ampere_s2_step4_plan_shell(request)",
-        "ampere_s2_step5_resident_shell(state, request)",
+        "ampere_s2_step5_register(state, request)",
     ] {
         let at = body
             .find(step)
@@ -2235,13 +2237,26 @@ fn stageb_s2_skeleton_pinned() {
         "step-4 must not validate the caller-carried alloc"
     );
     let s5 = AMPERE_RS
-        .find("fn ampere_s2_step5_resident_shell(")
-        .expect("step-5 shell missing");
+        .find("fn ampere_s2_step5_register(")
+        .expect("step-5 register missing");
     let s5r = &AMPERE_RS[s5..];
     let s5e = s5r.find("\n    }\n").expect("step-5 close missing");
+    let s5n = normalized_code(&s5r[..s5e]);
     assert!(
-        s5r[..s5e].contains("buffer_slot_valid(state, request.slot)"),
-        "step-5 shell must validate slot without marking residency"
+        s5n.contains("plan_registration_backing(&slot.alloc"),
+        "step-5 must build backing from the step-1 bound slot alloc"
+    );
+    assert!(
+        s5n.contains("vblank_chain::register_buffer(state,request.slot,backing)"),
+        "step-5 must register the presenter backing in the flip chain"
+    );
+    assert!(
+        s5n.contains("note_buffer_resident(state,request.slot,true)"),
+        "step-5 must mark the registered buffer resident"
+    );
+    assert!(
+        s5n.contains("unregister_buffer(state,request.slot)"),
+        "step-5 resident failure must unregister (rollback)"
     );
     let bind_at = VBLANK_RS
         .find("pub(crate) fn note_notifier_binding(")
@@ -2314,10 +2329,11 @@ fn stageb_s2_skeleton_pinned() {
     // Forbidden scan covers the WHOLE skeleton (executor + all
     // step bodies to EOF of the appended impl block), not just the
     // executor body — tokens hidden in step bodies must fail (P2).
+    // register/resident are pinned positively in step 5 above
+    // (unreachable while steps 2-3 deny); hardware-touching
+    // calls stay forbidden skeleton-wide.
     let whole = &AMPERE_RS[s..];
     for forbidden in [
-        "register_buffer(state",
-        "note_buffer_resident(state",
         "note_registration_ready(",
         "note_notifier_binding(",
         "sample_notifier_snapshot(",
@@ -2331,7 +2347,7 @@ fn stageb_s2_skeleton_pinned() {
     ] {
         assert!(
             !whole.contains(forbidden),
-            "skeleton must never reach {forbidden} (deny-stubbed steps 1-3, shell-only steps 4-5)"
+            "skeleton must never reach {forbidden} (deny-stubbed steps 1-3, shell-only step 4)"
         );
     }
 }

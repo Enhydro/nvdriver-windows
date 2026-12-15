@@ -1355,6 +1355,23 @@ pub fn register_buffer(state: &mut VblankChainState, idx: usize, backing: Scanou
     code
 }
 
+/// Remove a buffer registration (S2 rollback seat): drains must
+/// have settled tokens first (core refuses in-flight/on-screen).
+///
+/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
+/// 1 = no flip chain, 2 = model reject.
+pub fn unregister_buffer(state: &mut VblankChainState, idx: usize) -> u64 {
+    let code = match state.flip_chain.as_mut() {
+        Some(fc) => match fc.unregister_buffer(idx) {
+            Ok(()) => 0,
+            Err(_) => 2,
+        },
+        None => 1,
+    };
+    publish(state);
+    code
+}
+
 /// Mirror buffer residency into the flip chain (modeset/VidMm seat).
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,

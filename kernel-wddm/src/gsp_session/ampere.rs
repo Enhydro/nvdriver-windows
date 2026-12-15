@@ -3175,19 +3175,21 @@ impl GspRuntimeSession {
     /// S2 registration executor (plan s10.2): permit-first,
     /// step 1 real alloc/bind/store (cited reserves + caller
     /// attestation gate), steps 2–3 deny-stubbed fail-closed,
-    /// steps 4–5 non-mutating validation shells (step 4 consumes
-    /// the step-1 bound slot alloc). Downstream failure after
-    /// step-1 success runs the step-1 undo ladder. Return 0
-    /// means step 1 bound a slot and both shells passed —
-    /// nothing is GMMU-mapped, ctxdma-bound, registered,
-    /// resident, or marked ready until steps 2–3+ land.
+    /// step 4 non-mutating validation shell and step 5 real
+    /// chain registration (step 4 consumes the step-1 bound
+    /// slot alloc). Downstream failure after step-1 success
+    /// runs the step-1 undo ladder. Return 0 means step 1
+    /// bound a slot, both shells passed, and step 5 registered
+    /// + marked the buffer resident in the flip chain — still
+    /// nothing GMMU-mapped or ctxdma-bound, and unreachable
+    /// today because steps 2–3 deny fail-closed.
     ///
     /// Lock/IRQL: caller holds `state_lock` for the consult (gate
     /// fields are written under the lock — Hardening minor);
     /// logic is PASSIVE_LEVEL, no waiting, no allocation beyond
     /// step-1's future implementation. Future chain-bookkeeping
     /// calls run under the same held lock per seat discipline.
-    /// Returns 0 = shells passed, 2 = deny/reject.
+    /// Returns 0 = all steps passed, 2 = deny/reject.
     fn ampere_s2_register_scanout(
         &mut self,
         gate: &PresentGate,
@@ -3219,7 +3221,7 @@ impl GspRuntimeSession {
             self.ampere_s2_step1_undo(cap, state, request.slot);
             return code;
         }
-        let code = self.ampere_s2_step5_resident_shell(state, request);
+        let code = self.ampere_s2_step5_register(state, request);
         if code != 0 {
             self.ampere_s2_step1_undo(cap, state, request.slot);
         }
@@ -3496,17 +3498,45 @@ impl GspRuntimeSession {
         }
     }
 
-    /// Step 5 shell (non-mutating): slot validation only — no
-    /// residency marking until the real step lands per-stage.
-    fn ampere_s2_step5_resident_shell(
+    /// Step 5 (register + resident, impl/s2-register-seat):
+    /// build the presenter backing from the step-1 bound slot
+    /// alloc (authoritative; never the caller-carried alloc),
+    /// register it in the flip chain, then mark resident. Runs
+    /// only after steps 2-3 succeeded — today those deny
+    /// fail-closed (capability refused) and the executor's
+    /// StaticScanout consult denies, so this step is unreachable
+    /// until their per-stage approvals land. Backing identity:
+    /// `alloc_id` is the presenter-issued planner id
+    /// (`slot.alloc.id`); binding it to the dxgkrnl allocation
+    /// handle is the future C3b caller obligation (the S3
+    /// decode matches on exactly this id). Resident failure
+    /// unregisters before refusing; the executor's step-1 undo
+    /// then frees the planner slot. IRQL: PASSIVE_LEVEL under
+    /// the caller's `state_lock` (executor discipline).
+    fn ampere_s2_step5_register(
         &mut self,
-        state: &crate::vblank_chain::VblankChainState,
+        state: &mut crate::vblank_chain::VblankChainState,
         request: &S2RegisterRequest,
     ) -> u64 {
-        if crate::vblank_chain::buffer_slot_valid(state, request.slot) {
-            0
-        } else {
-            2
+        let Some(slot) = self.s2_slots.get(request.slot).and_then(|s| s.as_ref()) else {
+            return 2;
+        };
+        let backing = match nv_win_core::gpu::display::scanout_presenter::ScanoutPresenter::plan_registration_backing(
+            &slot.alloc,
+            request.phys_base,
+            request.backing_va,
+            nv_win_core::gpu::display::present_model::PresentFormat::B8G8R8A8,
+        ) {
+            Ok(backing) => backing,
+            Err(_) => return 2,
+        };
+        if crate::vblank_chain::register_buffer(state, request.slot, backing) != 0 {
+            return 2;
         }
+        if crate::vblank_chain::note_buffer_resident(state, request.slot, true) != 0 {
+            let _ = crate::vblank_chain::unregister_buffer(state, request.slot);
+            return 2;
+        }
+        0
     }
 }
