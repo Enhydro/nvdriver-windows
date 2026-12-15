@@ -327,3 +327,216 @@ fn display_detect_verdict_polls_accepted_both_awarenesses() {
         );
     }
 }
+
+#[test]
+fn answer_status_full_truth_table() {
+    // [A] Doc rule: never polled -> UnknownYet (not a disconnect), even
+    // when the connector reports present; polled decides the rest.
+    assert_eq!(answer_status(false, false), ConnectAnswer::UnknownYet);
+    assert_eq!(answer_status(false, true), ConnectAnswer::UnknownYet);
+    assert_eq!(answer_status(true, true), ConnectAnswer::Connected);
+    assert_eq!(answer_status(true, false), ConnectAnswer::Disconnected);
+}
+
+#[test]
+fn query_descriptor_error_ordering() {
+    // [A] Precedence: NotConnected > NoEdid > BadLength > exhausted.
+    // Every fault present at once still yields the earliest class.
+    assert_eq!(
+        query_descriptor(0, false, 9999, 0),
+        Err(ChildError::NotConnected)
+    );
+    assert_eq!(query_descriptor(0, true, 9999, 0), Err(ChildError::NoEdid));
+    // Zero length beats the past-the-end offset.
+    assert_eq!(
+        query_descriptor(1, true, 128, 0),
+        Err(ChildError::BadLength)
+    );
+    assert_eq!(
+        query_descriptor(1, true, 128, 1),
+        Err(ChildError::DescriptorExhausted)
+    );
+    // One byte before the end is still served (clamped to 1).
+    let s = query_descriptor(1, true, 127, 1).unwrap();
+    assert_eq!((s.block_index, s.block_offset, s.copy_len), (0, 127, 1));
+}
+
+#[test]
+fn query_descriptor_boundary_sweep() {
+    // [A] Property loop: for every offset in a 1..=4 block extent the
+    // slice reconstructs the offset, never over-copies, and the first
+    // past-end offset exhausts. Partial tails clamp (doc rule).
+    let mut blocks = 1u8;
+    while blocks <= 4 {
+        let total = blocks as usize * EDID_BLOCK;
+        let mut off = 0usize;
+        while off < total {
+            let s = query_descriptor(blocks, true, off, total).unwrap();
+            assert_eq!(s.copy_len, total - off, "blocks {blocks} off {off}");
+            assert_eq!(
+                s.block_index as usize * EDID_BLOCK + s.block_offset as usize,
+                off
+            );
+            assert!(s.block_offset < EDID_BLOCK as u8);
+            off += 1;
+        }
+        assert_eq!(
+            query_descriptor(blocks, true, total, 1),
+            Err(ChildError::DescriptorExhausted)
+        );
+        // Block-boundary offsets land at block_offset 0 of the next block.
+        if blocks > 1 {
+            let s = query_descriptor(blocks, true, EDID_BLOCK, 1).unwrap();
+            assert_eq!((s.block_index, s.block_offset), (1, 0));
+        }
+        blocks += 1;
+    }
+}
+
+#[test]
+fn display_detect_verdict_full_type_sweep() {
+    // [A] Only the Type nibble (bits 24..28) decides; low/other bits are
+    // ignored, both awarenesses agree, 4 accepts and 5 refuses.
+    let mut ty = 0u32;
+    while ty < 16 {
+        let word = (ty << 24) | 0x00ff_ffff;
+        let want = if ty <= DISPLAYDETECTCONTROL_DISABLEHPD {
+            DisplayDetectVerdict::Accept
+        } else {
+            DisplayDetectVerdict::InvalidParameter
+        };
+        for awareness in [HpdAwareness::AlwaysConnected, HpdAwareness::Interruptible] {
+            assert_eq!(
+                display_detect_verdict(word, awareness),
+                want,
+                "ty {ty} awareness {awareness:?}"
+            );
+        }
+        ty += 1;
+    }
+}
+
+#[test]
+fn plan_discovery_unknown_child_and_empty() {
+    // [A] count claims a child the connector table does not have.
+    let inp = DiscoveryInputs {
+        connectors: [None; MAX_CHILDREN],
+        count: 1,
+        prev: [None; MAX_CHILDREN],
+        mode_active: false,
+    };
+    assert_eq!(plan_discovery(&inp), Err(ChildError::UnknownChild));
+    // Empty discovery still enumerates exactly once.
+    let (plan, next) = plan_discovery(&DiscoveryInputs::empty()).unwrap();
+    assert_eq!(plan.len, 1);
+    assert_eq!(plan.ops[0], Some(ChildOp::Enumerate { count: 0 }));
+    assert!(next.iter().all(|c| c.is_none()));
+}
+
+#[test]
+fn plan_discovery_count_clamped_to_max_children() {
+    // [A] An over-large count clamps to MAX_CHILDREN (never reads past
+    // the tables); unpolled children emit descriptor+answer only.
+    let mut connectors = [None; MAX_CHILDREN];
+    let mut i = 0u8;
+    while (i as usize) < MAX_CHILDREN {
+        connectors[i as usize] = Some(ConnectorInput {
+            index: i,
+            polled: false,
+            present: false,
+            edid_blocks: 0,
+            edid_tag: 0,
+        });
+        i += 1;
+    }
+    let inp = DiscoveryInputs {
+        connectors,
+        count: usize::MAX,
+        prev: [None; MAX_CHILDREN],
+        mode_active: false,
+    };
+    let (plan, _) = plan_discovery(&inp).unwrap();
+    assert_eq!(
+        plan.ops[0],
+        Some(ChildOp::Enumerate {
+            count: MAX_CHILDREN as u8
+        })
+    );
+    // 1 enumerate + 2 ops per unpolled child.
+    assert_eq!(plan.len, 1 + 2 * MAX_CHILDREN);
+}
+
+#[test]
+fn plan_discovery_overflow_fails_closed() {
+    // [A] Eight freshly-connected children need 1 + 8*4 = 33 ops, past
+    // MAX_PLAN_OPS: the plan fails closed instead of truncating.
+    let edid = edid_1block();
+    let (blocks, tag) = base_blocks(&edid);
+    let mut connectors = [None; MAX_CHILDREN];
+    let mut i = 0u8;
+    while (i as usize) < MAX_CHILDREN {
+        connectors[i as usize] = Some(conn(i, true, blocks, tag));
+        i += 1;
+    }
+    let inp = DiscoveryInputs {
+        connectors,
+        count: MAX_CHILDREN,
+        prev: [None; MAX_CHILDREN],
+        mode_active: false,
+    };
+    assert_eq!(plan_discovery(&inp), Err(ChildError::DescriptorExhausted));
+}
+
+#[test]
+fn removal_without_mode_set_and_repeat_removal() {
+    let edid = edid_1block();
+    let (blocks, tag) = base_blocks(&edid);
+    let inp = inputs1(conn(0, true, blocks, tag), [None; MAX_CHILDREN], false);
+    let (_, next) = plan_discovery(&inp).unwrap();
+    // Removal with no active mode set: invalidate + signal, no release.
+    let inp2 = inputs1(conn(0, false, 0, tag), next, false);
+    let (p2, next2) = plan_discovery(&inp2).unwrap();
+    assert!(p2
+        .ops
+        .contains(&Some(ChildOp::InvalidateCache { uid: 0x100 })));
+    assert!(p2.ops.contains(&Some(ChildOp::SignalHotplug {
+        uid: 0x100,
+        connected: false
+    })));
+    assert!(!p2
+        .ops
+        .contains(&Some(ChildOp::ReleaseModeSet { uid: 0x100 })));
+    // Repeating the same removal signals and invalidates nothing.
+    let inp3 = inputs1(conn(0, false, 0, tag), next2, true);
+    let (p3, _) = plan_discovery(&inp3).unwrap();
+    assert!(!p3
+        .ops
+        .iter()
+        .any(|o| matches!(o, Some(ChildOp::SignalHotplug { .. }))));
+    assert!(!p3
+        .ops
+        .contains(&Some(ChildOp::InvalidateCache { uid: 0x100 })));
+    assert!(!p3
+        .ops
+        .contains(&Some(ChildOp::ReleaseModeSet { uid: 0x100 })));
+}
+
+#[test]
+fn child_uid_and_plan_push_boundaries() {
+    assert_eq!(child_uid(0), 0x100);
+    assert_eq!(child_uid(7), 0x107);
+    assert_eq!(child_uid(255), 0x1ff);
+    let mut plan = ChildPlan::empty();
+    let mut n = 0;
+    while n < MAX_PLAN_OPS {
+        plan.push(ChildOp::InvalidateCache { uid: 0x100 }).unwrap();
+        n += 1;
+    }
+    assert_eq!(plan.len, MAX_PLAN_OPS);
+    // The push past capacity fails and leaves the plan untouched.
+    assert_eq!(
+        plan.push(ChildOp::InvalidateCache { uid: 0x100 }),
+        Err(ChildError::DescriptorExhausted)
+    );
+    assert_eq!(plan.len, MAX_PLAN_OPS);
+}
