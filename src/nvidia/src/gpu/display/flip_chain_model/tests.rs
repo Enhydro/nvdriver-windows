@@ -1281,3 +1281,32 @@ fn flip_token_fence_tracks_emitted_tokens_s5() {
     let _ = c.on_hardware_vblank(hw_at(600, true, VA1)).unwrap();
     assert_eq!(c.query_current_fence(), t2);
 }
+
+#[test]
+fn decode_allocation_single_zero_guards_deny() {
+    // Zero-guard pin (Helper 5 survivor): a RESIDENT slot whose
+    // backing alloc_id is literally 0 must still deny on both
+    // single-zero identities — decode(0, VA) and decode(id, 0)
+    // and handle(0) all refuse BufferNotRegistered. The va=0
+    // slot itself is unregistrable (NullAddress), so the va
+    // guard is pinned by the known-id/zero-VA deny plus the
+    // alloc guard pin here.
+    let mut c = FlipChain::new(0, 2, timing()).unwrap();
+    c.register_buffer(0, backing(0, VA0)).unwrap();
+    c.note_buffer_resident(0, true).unwrap();
+    assert_eq!(
+        c.decode_allocation(0, VA0),
+        Err(FlipChainError::BufferNotRegistered),
+        "single-zero alloc_id must deny even on exact VA match"
+    );
+    assert_eq!(
+        c.decode_allocation_handle(0),
+        Err(FlipChainError::BufferNotRegistered),
+        "single-zero handle must deny even with a resident zero-id slot"
+    );
+    assert_eq!(
+        c.decode_allocation(1, 0),
+        Err(FlipChainError::BufferNotRegistered),
+        "single-zero gpu_va must deny"
+    );
+}

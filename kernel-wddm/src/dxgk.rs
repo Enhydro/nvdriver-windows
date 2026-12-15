@@ -3001,10 +3001,7 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             // so this branch is bookkeeping-identical until S2
             // registrations land under their stage approval.
             match if arg.h_allocation.is_null() {
-                crate::vblank_chain::registered_buffer_at(
-                    &ctx.vblank_chain,
-                    arg.primary_address,
-                )
+                crate::vblank_chain::registered_buffer_at(&ctx.vblank_chain, arg.primary_address)
             } else {
                 crate::vblank_chain::decode_present_buffer(
                     &ctx.vblank_chain,

@@ -1314,9 +1314,7 @@ pub fn decode_present_buffer(
     address: u64,
 ) -> Option<(usize, u32)> {
     let fc = state.flip_chain.as_ref()?;
-    let idx = fc
-        .decode_allocation(alloc_handle as u64, address)
-        .ok()?;
+    let idx = fc.decode_allocation(alloc_handle as u64, address).ok()?;
     let slot = fc.slot(idx)?;
     let backing = slot.backing.as_ref()?;
     Some((idx, backing.pitch_bytes))
