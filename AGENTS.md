@@ -123,6 +123,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/NOP_KICK_MODEL.md](docs/NOP_KICK_MODEL.md) — pure gate-2→gate-3 NOP-kick handoff model: exit checklist, dense-fence kick plan, rollback. Host-tested, not GPU-verified.
 - [docs/SCANOUT_BACKING_MODEL.md](docs/SCANOUT_BACKING_MODEL.md) — pure gate-5 scanout backing model: pinned VRAM + arch-GMMU video-aperture mapping with ScanoutSession residency. Host-tested, not GPU-verified.
 - [docs/PRESENT_BLIT_MODEL.md](docs/PRESENT_BLIT_MODEL.md) — pure gate-6 present-blit path model: WARP/desktop sysmem to VRAM scanout via BAR1 write-combine or CE DMA, dirty-rect coalescing, tiling math, fence-gated flip, fail-closed rollback. Host-tested, not GPU-verified.
+- [docs/COMPUTE_ONLY_AND_VIRT_SPEC.md](docs/COMPUTE_ONLY_AND_VIRT_SPEC.md) — MCDM compute-only (DXGK_DRIVERCAPS, prohibited/display DDIs, TCC-parity needs) and GPU-PV/DDA/VFIO virtualization spec: caps/DDI/INF tables vs repo at 53cb4966, safe-vs-unclaimed claim discipline, ranked offline steps, OPEN questions; every Learn URL cited. Design only `[A]`, not GPU-verified.
 
 ---
 
