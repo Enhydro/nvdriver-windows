@@ -66,6 +66,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/SIM_GPU_MODEL.md](docs/SIM_GPU_MODEL.md) — pure deterministic offline fake-GPU / fake-GSP execution oracle (`SimGpuPlatform`).
 - [docs/PRE_GSP_EXEC_MODEL.md](docs/PRE_GSP_EXEC_MODEL.md) — pure Pre-GSP Maxwell..Turing channel, MMU, RAMFC, runlist, and unlock bring-up model.
 - [docs/VIDEO_ENGINE_MODEL.md](docs/VIDEO_ENGINE_MODEL.md) — pure NVENC/NVDEC/OFA capability matrix, session allocator, and unlock-parity model.
+- [docs/VIDEO_ENGINE_WDDM_WIRING_SPEC.md](docs/VIDEO_ENGINE_WDDM_WIRING_SPEC.md) — how NVDEC/NVENC/OFA would be exposed on Windows (D3D11/DXVA2, D3D12 video, MF, KMD escapes, node enumeration), honest-caps rules, per-arch matrix, ranked steps. Design only `[A]`, not GPU-verified.
 - [docs/NVML_POLICY_MODEL.md](docs/NVML_POLICY_MODEL.md) — pure NVML/nvidia-smi policy, P-state, power/thermal limits, and ECC reporting model.
 - [docs/FUZZ_SUITE.md](docs/FUZZ_SUITE.md) — deterministic decoder/model fuzz suites (`tools/run_fuzz_suite.sh`).
 - [docs/TASKMGR_GPU_TELEMETRY.md](docs/TASKMGR_GPU_TELEMETRY.md) — Task Manager GPU telemetry sources, WDDM contracts, and current KMD gaps.
