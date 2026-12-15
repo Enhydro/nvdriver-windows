@@ -6,6 +6,11 @@ pub type HAdapter = *mut c_void;
 pub type HDevice = *mut c_void;
 pub type HRuntime = *mut c_void;
 pub type HCoreLayer = *mut c_void;
+/// `PFND3D10DDI_SETERROR_CB` (public `d3d10umddi.h` page): `VOID (hRTDevice, HRESULT)`.
+/// The first parameter is the core-layer device handle supplied in `CreateDevice`
+/// (`D3D10DdiArgCreateDevice::hRTCoreLayer`); the second is the error to report for
+/// driver functions whose prototype returns `VOID`.
+pub type PfnSetErrorCb = unsafe extern "system" fn(HCoreLayer, i32);
 
 pub const D3D10_0_DDI_INTERFACE_VERSION: u32 = 0x000A0001;
 pub const D3D10_1_DDI_INTERFACE_VERSION: u32 = 0x000A0002;
@@ -97,7 +102,9 @@ pub struct D3D10DdiArgCreateDevice {
     pub hDrvDevice: HDevice,
     pub DXGIBaseDDI: DxgiDdiBaseArgs,
     pub hRTCoreLayer: HCoreLayer,
-    pub pUMCallbacks: *const c_void,
+    /// Union of core-layer device-callback tables selected by `Interface`.
+    /// Only slot 0 (`pfnSetErrorCb`) is modelled; see [`D3D11DdiCoreLayerCallbacks`].
+    pub pUMCallbacks: *const D3D11DdiCoreLayerCallbacks,
     pub Flags: u32,
     pub ppfnRetrieveSubObject: *mut DdiFn,
 }
@@ -166,6 +173,18 @@ pub struct D3DDDIAdapterCallbacks {
     pub pfnQueryAdapterInfoCb: DdiFn,
     pub pfnGetMultisampleMethodListCb: DdiFn,
     pub pfnQueryAdapterInfoCb2: DdiFn,
+}
+/// Slot-0 view of the core-layer device-callback tables (`D3D11DDI_CORELAYER_DEVICECALLBACKS`
+/// and the `D3D10`/`D3DWDDM2_x` variants): on every published version the first member is
+/// `pfnSetErrorCb`, followed by state-refresh callbacks this UMD does not model. Only that
+/// first slot is mirrored here; this is intentionally NOT a full-struct mirror, so its
+/// `size_of` is a view size (8), not the runtime table size. The public pages for the
+/// callback tables also warn that the runtime may change the function pointers, so callers
+/// must read slot 0 through the table pointer at call time instead of caching the `fn`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct D3D11DdiCoreLayerCallbacks {
+    pub pfnSetErrorCb: Option<PfnSetErrorCb>,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -396,6 +415,8 @@ pub type DXGI1_3_DDI_BASE_FUNCTIONS = Dxgi13Functions;
 pub type D3DDDI_ADAPTERCALLBACKS = D3DDDIAdapterCallbacks;
 pub type D3DDDI_DEVICECALLBACKS = D3DDDIDeviceCallbacks;
 pub type D3D11DDI_DEVICEFUNCS = D3D11DdiDeviceFuncs;
+/// Slot-0 view only (see the struct doc); not the full runtime table.
+pub type D3D11DDI_CORELAYER_DEVICECALLBACKS = D3D11DdiCoreLayerCallbacks;
 pub type DXGI_SAMPLE_DESC = DxgiSampleDesc;
 pub type D3D11DDIARG_CREATERESOURCE = D3D11DdiArgCreateResource;
 
@@ -528,6 +549,10 @@ mod layout_tests {
             0x10
         );
         assert_eq!(size_of::<D3DDDIDeviceCallbacks>(), 0x208);
+        // Slot-0 view: pfnSetErrorCb is the first member of every published
+        // core-layer callback table; the view itself is one pointer wide.
+        assert_eq!(offset_of!(D3D11DdiCoreLayerCallbacks, pfnSetErrorCb), 0);
+        assert_eq!(size_of::<D3D11DdiCoreLayerCallbacks>(), 8);
         assert_eq!(offset_of!(D3DDDIDeviceCallbacks, pfnAllocateCb), 0);
         assert_eq!(offset_of!(D3DDDIDeviceCallbacks, pfnPresentCb), 0x28);
         assert_eq!(offset_of!(D3DDDIDeviceCallbacks, pfnRenderCb), 0x30);

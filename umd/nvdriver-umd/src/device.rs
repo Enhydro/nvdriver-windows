@@ -274,8 +274,9 @@ fn make_device_functions() -> D3D11DdiDeviceFuncs {
         crate::ddi_state::resource_is_staging_busy as *const () as DdiFn;
     functions.pfnRecycleCreateCommandList = recycle_create_unsupported as *const () as DdiFn;
     functions.pfnRecycleCreateDeferredContext = recycle_create_unsupported as *const () as DdiFn;
+    // VOID creation/open slots: not implemented, but no longer silent — each
+    // reports E_OUTOFMEMORY via pfnSetErrorCb (see ddi_state::create_unsupported).
     for handler in [
-        &mut functions.pfnResourceMap,
         &mut functions.pfnOpenResource,
         &mut functions.pfnCreateShaderResourceView,
         &mut functions.pfnCreateRenderTargetView,
@@ -297,6 +298,9 @@ fn make_device_functions() -> D3D11DdiDeviceFuncs {
         &mut functions.pfnCreateComputeShader,
         &mut functions.pfnCreateUnorderedAccessView,
     ] {
+        *handler = crate::ddi_state::create_unsupported as *const () as DdiFn;
+    }
+    for handler in [&mut functions.pfnResourceMap] {
         *handler = ddi_unsupported as *const () as DdiFn;
     }
     functions
@@ -387,7 +391,14 @@ unsafe fn create_device_inner(adapter: HAdapter, args: *mut D3D10DdiArgCreateDev
         return E_FAIL;
     }
     let _ = adapter;
-    if crate::ddi_state::register(args.hDrvDevice) != S_OK {
+    // Store the runtime callback table + core-layer handle so VOID DDI slots
+    // can report failures via pfnSetErrorCb (slot 0 read at call time).
+    if crate::ddi_state::register_with_callbacks(
+        args.hDrvDevice,
+        args.pUMCallbacks,
+        args.hRTCoreLayer,
+    ) != S_OK
+    {
         return E_FAIL;
     }
     unsafe { args.pDeviceFuncs.write(make_device_functions()) };
@@ -418,14 +429,20 @@ pub(crate) unsafe extern "system" fn check_counter(_device: HDevice) -> i32 {
 
 /// Parse `D3D11DDIARG_CREATERESOURCE` and validate the fields that live in that struct.
 /// A passing header still returns `E_NOTIMPL`: this entry does not create a resource.
+/// The real prototype is VOID, so every outcome is also reported through
+/// `pfnSetErrorCb`: validation failures report their own HRESULT, and a valid
+/// but unimplemented creation reports `DXGI_ERROR_UNSUPPORTED` (the public
+/// `PFND3D11DDI_CREATERESOURCE` page names it as an allowed `SetErrorCb` code
+/// alongside `E_OUTOFMEMORY`/`D3DDDIERR_DEVICEREMOVED`).
 pub(crate) unsafe extern "system" fn create_resource(
-    _device: HDevice,
+    device: HDevice,
     args: *const D3D11DdiArgCreateResource,
     _resource: *mut core::ffi::c_void,
     _runtime_resource: *mut core::ffi::c_void,
 ) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
         let Some(args) = (unsafe { args.as_ref() }) else {
+            crate::ddi_state::report_error(device, E_INVALIDARG);
             return E_INVALIDARG;
         };
         let status = logic::validate_create_resource_header(&logic::CreateResourceHeader {
@@ -438,8 +455,10 @@ pub(crate) unsafe extern "system" fn create_resource(
             mip_info_present: !args.pMipInfoList.is_null(),
         });
         if status != S_OK {
+            crate::ddi_state::report_error(device, status);
             return status;
         }
+        crate::ddi_state::report_error(device, DXGI_ERROR_UNSUPPORTED);
         E_NOTIMPL
     }))
     .unwrap_or(E_FAIL)
@@ -546,6 +565,40 @@ mod tests {
     }
 
     #[test]
+    fn creation_slots_point_at_reporting_stub() {
+        // Every VOID creation/open slot must report via pfnSetErrorCb
+        // (create_unsupported), not silently succeed via ddi_stub or the
+        // eax-only ddi_unsupported.
+        let functions = make_device_functions();
+        let reporting = crate::ddi_state::create_unsupported as *const () as DdiFn;
+        for slot in [
+            functions.pfnOpenResource,
+            functions.pfnCreateShaderResourceView,
+            functions.pfnCreateRenderTargetView,
+            functions.pfnCreateDepthStencilView,
+            functions.pfnCreateElementLayout,
+            functions.pfnCreateBlendState,
+            functions.pfnCreateDepthStencilState,
+            functions.pfnCreateRasterizerState,
+            functions.pfnCreateVertexShader,
+            functions.pfnCreateGeometryShader,
+            functions.pfnCreatePixelShader,
+            functions.pfnCreateGeometryShaderWithStreamOutput,
+            functions.pfnCreateSampler,
+            functions.pfnCreateQuery,
+            functions.pfnCreateHullShader,
+            functions.pfnCreateDomainShader,
+            functions.pfnCreateDeferredContext,
+            functions.pfnCreateCommandList,
+            functions.pfnCreateComputeShader,
+            functions.pfnCreateUnorderedAccessView,
+        ] {
+            assert_eq!(slot, reporting);
+            assert_ne!(slot, ddi_stub as *const () as DdiFn);
+        }
+    }
+
+    #[test]
     fn create_resource_parses_measured_struct_then_returns_not_implemented() {
         let args = swapchain_args();
         assert_eq!(
@@ -583,5 +636,63 @@ mod tests {
             },
             DXGI_ERROR_UNSUPPORTED
         );
+    }
+
+    static CR_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static CR_LAST_HR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+    unsafe extern "system" fn recording_cr(_core: HCoreLayer, hr: i32) {
+        use std::sync::atomic::Ordering;
+        CR_CALLS.fetch_add(1, Ordering::SeqCst);
+        CR_LAST_HR.store(hr, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn create_resource_reports_through_set_error_cb() {
+        use std::sync::atomic::Ordering;
+        // Mutant guard: dropping the report_error call in create_resource
+        // leaves CR_CALLS at 0 and turns this test RED.
+        CR_CALLS.store(0, Ordering::SeqCst);
+        CR_LAST_HR.store(0, Ordering::SeqCst);
+        let mut memory = [0u8; 16];
+        let device = memory.as_mut_ptr().cast();
+        let mut core_memory = [0u8; 16];
+        let core = core_memory.as_mut_ptr().cast();
+        let callbacks = D3D11DdiCoreLayerCallbacks {
+            pfnSetErrorCb: Some(recording_cr),
+        };
+        // Registry slots are shared with parallel tests: retry briefly.
+        let mut status = E_FAIL;
+        for _ in 0..10_000 {
+            status =
+                crate::ddi_state::register_with_callbacks(device, &callbacks, core);
+            if status == S_OK {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(status, S_OK);
+
+        let args = swapchain_args();
+        assert_eq!(
+            unsafe {
+                create_resource(device, &args, core::ptr::null_mut(), core::ptr::null_mut())
+            },
+            E_NOTIMPL
+        );
+        assert_eq!(CR_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(CR_LAST_HR.load(Ordering::SeqCst), DXGI_ERROR_UNSUPPORTED);
+
+        let mut bad = args;
+        bad.Format = 999;
+        assert_eq!(
+            unsafe {
+                create_resource(device, &bad, core::ptr::null_mut(), core::ptr::null_mut())
+            },
+            E_INVALIDARG
+        );
+        assert_eq!(CR_CALLS.load(Ordering::SeqCst), 2);
+        assert_eq!(CR_LAST_HR.load(Ordering::SeqCst), E_INVALIDARG);
+        crate::ddi_state::unregister(device);
     }
 }

@@ -1,14 +1,18 @@
 //! DDI wrappers for state tracking and command recording.
 //!
-//! Create* for blend/depth/rasterizer/sampler/layout/query stays `E_NOTIMPL`:
-//! those argument structs are not in `create_resource_probe.measured.txt`.
+//! Create* for blend/depth/rasterizer/sampler/layout/query and every other
+//! object stays unimplemented — those argument structs are not in
+//! `create_resource_probe.measured.txt` — but the VOID creation/map/copy/draw
+//! entry points now report that through `pfnSetErrorCb` (`report_error`)
+//! instead of silently succeeding. See `docs/UMD_STATE_TRACKER.md`.
 //! Destroy* uses the 16-byte private blob written by `state::create_*`.
 //! Draw records a command and returns `S_OK` when the stream accepts it.
 //! Present returns `E_NOTIMPL`: nothing is submitted to a GPU and no DXGI
 //! present callback is stored, so `S_OK` would fake a displayed frame.
 
 use crate::abi::{
-    DxgiDdiArgPresent, HDevice, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, S_FALSE, S_OK,
+    D3D11DdiCoreLayerCallbacks, DxgiDdiArgPresent, HCoreLayer, HDevice, PfnSetErrorCb, E_FAIL,
+    E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, S_FALSE, S_OK,
 };
 use crate::cmdstream::{
     CmdStream, StreamError, REC_CONSTANT_BUFFERS, REC_DRAW, REC_DRAW_INDEXED, REC_INDEX_BUFFER,
@@ -28,6 +32,15 @@ struct Runtime {
     tracker: PipelineTracker,
     stream: CmdStream<STREAM>,
     objects: ObjectStore,
+    /// Address of the runtime-supplied core-layer callback table
+    /// (`pUMCallbacks` from `CreateDevice`), stored as `usize` so the static
+    /// registry stays `Send`. Only the table address is stored, never the
+    /// `pfnSetErrorCb` value: the runtime may change the pointers, so slot 0
+    /// is re-read on every report (see `report_error`).
+    set_error_callbacks_addr: usize,
+    /// Address of the `hRTCoreLayer` handle supplied in `CreateDevice`,
+    /// passed back as the first argument of `pfnSetErrorCb`.
+    core_layer_addr: usize,
 }
 
 impl Runtime {
@@ -36,6 +49,8 @@ impl Runtime {
             tracker: PipelineTracker::new(),
             stream: CmdStream::new(),
             objects: ObjectStore::new(),
+            set_error_callbacks_addr: 0,
+            core_layer_addr: 0,
         }
     }
 
@@ -43,6 +58,8 @@ impl Runtime {
         self.tracker.clear();
         self.stream.reset();
         self.objects.reset();
+        self.set_error_callbacks_addr = 0;
+        self.core_layer_addr = 0;
     }
 }
 
@@ -75,6 +92,17 @@ fn lock() -> std::sync::MutexGuard<'static, [Slot; SLOTS]> {
 }
 
 pub(crate) fn register(device: HDevice) -> i32 {
+    register_with_callbacks(device, core::ptr::null(), core::ptr::null_mut())
+}
+
+/// Registers a device together with the runtime callback table and core-layer
+/// handle from its `CreateDevice` args, so VOID DDI failures can be reported
+/// through `pfnSetErrorCb`. Null callbacks simply make `report_error` a no-op.
+pub(crate) fn register_with_callbacks(
+    device: HDevice,
+    callbacks: *const D3D11DdiCoreLayerCallbacks,
+    core_layer: HCoreLayer,
+) -> i32 {
     if device.is_null() {
         return E_INVALIDARG;
     }
@@ -82,6 +110,8 @@ pub(crate) fn register(device: HDevice) -> i32 {
     let mut slots = lock();
     if let Some(slot) = slots.iter_mut().find(|slot| slot.addr == addr) {
         slot.runtime.reset();
+        slot.runtime.set_error_callbacks_addr = callbacks as usize;
+        slot.runtime.core_layer_addr = core_layer as usize;
         return S_OK;
     }
     let Some(slot) = slots.iter_mut().find(|slot| slot.addr == 0) else {
@@ -89,7 +119,38 @@ pub(crate) fn register(device: HDevice) -> i32 {
     };
     slot.addr = addr;
     slot.runtime.reset();
+    slot.runtime.set_error_callbacks_addr = callbacks as usize;
+    slot.runtime.core_layer_addr = core_layer as usize;
     S_OK
+}
+
+/// Reports `hr` for `device` through the runtime's `pfnSetErrorCb` (slot 0 of
+/// the core-layer callback table supplied at `CreateDevice`). This is the
+/// only error channel for the VOID DDI entry points: not calling it is
+/// indistinguishable from `S_OK` to the runtime. Unknown/null devices and
+/// null callback tables are silent no-ops (there is nobody to report to).
+pub(crate) fn report_error(device: HDevice, hr: i32) {
+    let target = with_runtime(device, |runtime| -> Option<(PfnSetErrorCb, HCoreLayer)> {
+        let callbacks = runtime.set_error_callbacks_addr as *const D3D11DdiCoreLayerCallbacks;
+        if callbacks.is_null() {
+            return None;
+        }
+        // SAFETY: `callbacks` came from this device's `CreateDevice` args
+        // (`pUMCallbacks`) and is cleared on reset/unregister, so it stays
+        // valid for the device lifetime the runtime guarantees. Slot 0 is
+        // `pfnSetErrorCb` in every published core-layer callback table
+        // (see `D3D11DdiCoreLayerCallbacks`). The value is read here, under
+        // the slot lock, at call time — never cached across reports.
+        let set_error = unsafe { (*callbacks).pfnSetErrorCb };
+        let core_layer = runtime.core_layer_addr as HCoreLayer;
+        set_error.map(|set_error| (set_error, core_layer))
+    });
+    if let Ok(Some((set_error, core_layer))) = target {
+        // Called after the DEVICES lock is dropped: the runtime callback may
+        // re-enter UMD DDI entry points on this thread, and re-locking the
+        // non-reentrant registry mutex would self-deadlock.
+        unsafe { set_error(core_layer, hr) };
+    }
 }
 
 pub(crate) fn unregister(device: HDevice) {
@@ -114,6 +175,18 @@ fn with_runtime<R>(device: HDevice, f: impl FnOnce(&mut Runtime) -> R) -> Result
         return Err(E_INVALIDARG);
     };
     Ok(f(&mut slot.runtime))
+}
+
+/// Shared body of the VOID creation entry points this UMD does not implement
+/// (`Create*` views/shaders/state/queries/contexts and `OpenResource`).
+/// The public pages for these creations allow `E_OUTOFMEMORY` through
+/// `pfnSetErrorCb` when the driver cannot create the object (runtime then
+/// treats the handle as invalid and does not call the matching `Destroy*`),
+/// so that is the reported code; the `E_NOTIMPL` return value is for the
+/// host-side model only (the real VOID prototype has no return channel).
+pub(crate) unsafe extern "system" fn create_unsupported(device: HDevice) -> i32 {
+    report_error(device, E_OUTOFMEMORY);
+    E_NOTIMPL
 }
 
 fn map_stream(err: StreamError) -> i32 {
@@ -782,6 +855,113 @@ mod tests {
     use super::*;
     use crate::cmdstream::replay;
     use crate::state::{create_query, PipelineTracker, QueryDesc};
+    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+
+    static SE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static SE_LAST_HR: AtomicI32 = AtomicI32::new(0);
+    static SE_LAST_CORE: AtomicUsize = AtomicUsize::new(0);
+    static SE2_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn recording_set_error(core: HCoreLayer, hr: i32) {
+        SE_CALLS.fetch_add(1, Ordering::SeqCst);
+        SE_LAST_HR.store(hr, Ordering::SeqCst);
+        SE_LAST_CORE.store(core as usize, Ordering::SeqCst);
+    }
+
+    unsafe extern "system" fn recording_set_error2(_core: HCoreLayer, _hr: i32) {
+        SE2_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn reset_recorders() {
+        SE_CALLS.store(0, Ordering::SeqCst);
+        SE_LAST_HR.store(0, Ordering::SeqCst);
+        SE_LAST_CORE.store(0, Ordering::SeqCst);
+        SE2_CALLS.store(0, Ordering::SeqCst);
+    }
+
+    /// The registry has 4 slots shared with the other tests running in
+    /// parallel; retry briefly until a slot frees instead of racing them.
+    fn register_with_retry(
+        device: HDevice,
+        callbacks: *const D3D11DdiCoreLayerCallbacks,
+        core: HCoreLayer,
+    ) -> i32 {
+        for _ in 0..10_000 {
+            let status = register_with_callbacks(device, callbacks, core);
+            if status == S_OK {
+                return status;
+            }
+            std::thread::yield_now();
+        }
+        register_with_callbacks(device, callbacks, core)
+    }
+
+    #[test]
+    fn set_error_cb_is_read_through_and_called() {
+        // Mutant guard: deleting the callback invocation in report_error
+        // leaves SE_CALLS at 0 and turns this test RED.
+        reset_recorders();
+        let mut memory = [0u8; 16];
+        let device = memory.as_mut_ptr().cast();
+        let mut core_memory = [0u8; 16];
+        let core = core_memory.as_mut_ptr().cast::<core::ffi::c_void>();
+        let mut callbacks = D3D11DdiCoreLayerCallbacks {
+            pfnSetErrorCb: Some(recording_set_error),
+        };
+        assert_eq!(register_with_retry(device, &callbacks, core), S_OK);
+
+        report_error(device, E_NOTIMPL);
+        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(SE_LAST_HR.load(Ordering::SeqCst), E_NOTIMPL);
+        assert_eq!(SE_LAST_CORE.load(Ordering::SeqCst), core as usize);
+
+        // Read-through: swapping slot 0 must redirect the next report (the
+        // fn pointer is never cached across reports).
+        callbacks.pfnSetErrorCb = Some(recording_set_error2);
+        assert!(callbacks.pfnSetErrorCb.is_some());
+        report_error(device, E_OUTOFMEMORY);
+        assert_eq!(SE2_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 1);
+
+        // Null slot: silent no-op, no call, no panic.
+        callbacks.pfnSetErrorCb = None;
+        assert!(callbacks.pfnSetErrorCb.is_none());
+        report_error(device, E_NOTIMPL);
+        assert_eq!(SE2_CALLS.load(Ordering::SeqCst), 1);
+
+        // Creation slots report E_OUTOFMEMORY through the same channel and
+        // keep the host-model E_NOTIMPL return.
+        callbacks.pfnSetErrorCb = Some(recording_set_error);
+        assert!(callbacks.pfnSetErrorCb.is_some());
+        reset_recorders();
+        assert_eq!(unsafe { create_unsupported(device) }, E_NOTIMPL);
+        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(SE_LAST_HR.load(Ordering::SeqCst), E_OUTOFMEMORY);
+        assert_eq!(SE_LAST_CORE.load(Ordering::SeqCst), core as usize);
+
+        // Unknown and null devices: silent no-op.
+        report_error(core::ptr::null_mut(), E_NOTIMPL);
+        let mut other = [0u8; 16];
+        report_error(other.as_mut_ptr().cast(), E_NOTIMPL);
+        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(SE2_CALLS.load(Ordering::SeqCst), 0);
+
+        // After unregister the stored table is cleared: still silent.
+        unregister(device);
+        report_error(device, E_NOTIMPL);
+        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 1);
+
+        // Plain registration (null callbacks, the pre-existing path): silent.
+        reset_recorders();
+        assert_eq!(
+            register_with_retry(device, core::ptr::null(), core::ptr::null_mut()),
+            S_OK
+        );
+        report_error(device, E_NOTIMPL);
+        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 0);
+        assert_eq!(SE2_CALLS.load(Ordering::SeqCst), 0);
+        unregister(device);
+    }
 
     #[test]
     fn set_and_draw_round_trip_without_gpu_submit() {
