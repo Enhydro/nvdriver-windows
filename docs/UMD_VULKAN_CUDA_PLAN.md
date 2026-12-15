@@ -52,14 +52,19 @@ this document.
   PTX/SASS execution compatibility, no "runs CUDA applications". See §6.
 - **Fail with the spec's own error, never with fake success.** Every entry
   point that has a `VkResult` (or equivalent) return must return the honest
-  code for "not implemented here": `VK_ERROR_INCOMPATIBLE_DRIVER`,
-  `VK_ERROR_EXTENSION_NOT_PRESENT`, `VK_ERROR_OUT_OF_DEVICE_MEMORY`,
-  `VK_ERROR_INITIALIZATION_FAILED`, or an empty enumeration with
-  `VK_SUCCESS`, as appropriate per entry point. Entry points that return
+  code for "not implemented here": `VK_ERROR_EXTENSION_NOT_PRESENT`,
+  `VK_ERROR_OUT_OF_DEVICE_MEMORY`, `VK_ERROR_INITIALIZATION_FAILED`, or an
+  empty enumeration with `VK_SUCCESS`, as appropriate per entry point —
+  and only a code the entry point's own refpage lists as a documented
+  failure for that function. `VK_ERROR_INCOMPATIBLE_DRIVER` is documented
+  for `vkCreateInstance` apiVersion mismatch; it is **not** a documented
+  return of pipeline or swapchain creation (§§3.4–3.5) and must never be
+  prescribed there. Entry points that return
   `void` (all `vkCmd*` recording calls) cannot fail honestly — so the
   functions that would make them reachable (pipeline/device creation) must
   fail first. Advertising a device whose draws silently do nothing is
-  prohibited by this plan.
+  prohibited by this plan. (The Evidence-rules bullet above and §3.4 pin
+  which error codes each creation function may actually return.)
 - **No synthetic hardware events.** No fake fences completing, no fake
   vsync, no fake present success. This matches the repo's existing
   no-synthetic-events audit posture and the flip-chain model's rule that
@@ -161,13 +166,20 @@ from JSON manifests ([Loader and Driver Interface](https://github.com/KhronosGro
   path**, each value data is `REG_DWORD 0`. A non-zero data disables that
   driver. 32-bit processes on 64-bit Windows read
   `HKLM\SOFTWARE\WOW6432Node\Khronos\Vulkan\Drivers` instead.
-- The loader also scans display-adapter registry keys
-  (`...Control\Class\{adapter GUID}\000X\VulkanDriverName`) written by the
-  display driver installer — the same adapter-class area the INF and the
-  OpenGL registration (§5) live in.
-- Environment overrides (`VK_ICD_FILENAMES` / `VK_DRIVER_FILES`) exist for
-  development and are ignored for elevated processes; they are a test
-  harness feature, never the install path.
+- The loader also scans display-adapter and software-component registry
+  keys written by the display driver installer — the same adapter-class
+  area the INF and the OpenGL registration (§5) live in:
+  `...Control\Class\{Adapter GUID}\000X\VulkanDriverName` and
+  `...Control\Class\{SoftwareComponent GUID}\000X\VulkanDriverName`, plus
+  `VulkanDriverNameWow` siblings (32-bit drivers on 64-bit Windows) under
+  both GUIDs. These values are `REG_SZ` or `REG_MULTI_SZ` (a list of
+  manifest paths) naming **full absolute paths** to JSON manifests. The
+  adapter-key `VulkanDriverName` is the PnP-tied location this repo's
+  packaging should use (step 2 templates must name it explicitly).
+- Environment variables exist for development: the override pair
+  (`VK_ICD_FILENAMES` / `VK_DRIVER_FILES`) and the additive
+  `VK_ADD_DRIVER_FILES`. All are ignored for elevated processes; they are
+  a test harness feature, never the install path.
 
 The manifest is JSON with `file_format_version` and an `ICD` object naming
 `library_path` (the DLL) and `api_version` (the Vulkan API version the ICD
@@ -180,8 +192,10 @@ change.
 
 ### 3.2 Loader↔ICD interface: negotiation and dispatch
 
-Per the same public loader-interface document, the ICD's static exports
-are the whole contract with the loader:
+Per the same public loader-interface document, the ICD's exports — and,
+from interface version 7, the functions queryable through
+`vk_icdGetInstanceProcAddr` with a `NULL` instance — are the whole
+contract with the loader:
 
 - `vk_icdGetInstanceProcAddr` — must be exported; the loader calls it to
   obtain every other entry point, instance-level first. Returning `NULL`
@@ -192,6 +206,26 @@ are the whole contract with the loader:
   `vk_icdGetInstanceProcAddr` rather than as a direct export. The ICD must
   behave correctly under both shapes, and the plan's host tests (§7 step 1)
   pin the negotiation matrix.
+- `vk_icdGetPhysicalDeviceProcAddr` (interface v4) — answers name queries
+  for entry points whose first parameter is a `VkPhysicalDevice`: the
+  driver must return the pointer only for such a supported entry point,
+  and `NULL` for anything else (device-first entry points, unknown
+  names). Optional in v4 generally, but **mandatory for a driver that
+  supports physical-device extension entry points**, and from v7 it must
+  be queryable through `vk_icdGetInstanceProcAddr`. Omitting it breaks
+  loader handling of physical-device extension entry points the loader
+  does not know — the crash class v4 was added to fix.
+- `vk_icdEnumerateAdapterPhysicalDevices` (interface v6, **Windows
+  only**) — enumerates the physical devices bound to one adapter LUID
+  (two-call count protocol), returning the *same* `VkPhysicalDevice`
+  handles `vkEnumeratePhysicalDevices` returns, so the loader can sort
+  adapters by system preference. From v7 it too must be queryable
+  through `vk_icdGetInstanceProcAddr` with a `NULL` instance. Exporting
+  either function directly remains allowed for older loaders.
+- At v7 the three functions above (`Negotiate…`, `GetPhysicalDevice…`,
+  `EnumerateAdapter…`) are the complete queryable-with-`NULL`-instance
+  surface; step 1 tests all three shapes (direct export, v7 query, and
+  absent-`NULL` for anything else).
 - **Dispatchable-handle rule:** every dispatchable handle the ICD creates
   (`VkInstance`, `VkPhysicalDevice`, `VkDevice`, `VkQueue`, …) points to a
   struct whose first member is the loader-data magic (`VK_LOADER_DATA`);
@@ -202,10 +236,17 @@ are the whole contract with the loader:
 
 ### 3.3 How the ICD talks to the KMD: three options, one recommendation
 
-A Windows Vulkan ICD is an ordinary user-mode client of `dxgkrnl.sys`.
-The public mechanism is the `D3DKMT*` thunk family exported by `gdi32.dll`
-([D3DKMT header index](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/)):
-open adapter (`D3DKMTOpenAdapterFromDeviceName` / `…FromHdc`), create
+**[A] Inference, not a documented Vulkan contract:** this plan proposes
+that a Windows Vulkan ICD acts as an ordinary user-mode client of
+`dxgkrnl.sys` through the public `D3DKMT*` thunk family exported by
+`gdi32.dll`. No cited Khronos or Microsoft page documents a Vulkan ICD
+calling these thunks; the inference rests on the documented OpenGL ICD
+channel below plus the public `D3DKMT*` headers themselves (in `gdi32.dll`,
+e.g. `D3DKMTSubmitCommand` documented for GPU-VA contexts). Treat the
+recommendation as sound engineering inference to be proven at step 5/6,
+never as a citation.
+The thunk family ([D3DKMT header index](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/))
+includes: open adapter (`D3DKMTOpenAdapterFromDeviceName` / `…FromHdc`), create
 device/context, create/destroy allocations
 ([`D3DKMTCreateAllocation`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtcreateallocation)),
 synchronization objects, submit
@@ -213,13 +254,17 @@ synchronization objects, submit
 for GPU-VA contexts, or the hardware-queue submit forms), query adapter
 info, and escape. `dxgkrnl` routes each call to the matching
 `DxgkDdi*` entry point in `nvdriver_wddm.sys`; the Direct3D runtime is not
-involved. Microsoft's own OpenGL ICD documentation confirms this is the
-intended ICD-to-KMD channel: "The OpenGL ICD uses the
+involved. For the **OpenGL** ICD this channel *is* documented:
+Microsoft's kernel-mode-support page instructs the OpenGL ICD to load
+`Gdi32.dll` and resolve the `D3DKMT*` kernel-access functions directly,
+and the `D3DKMTCreateAllocation` page notes "The OpenGL ICD uses the
 D3DKMTCreateAllocation function to create allocations and resources".
+Extending the same channel to a Vulkan ICD is this plan's inference
+(see the box above), not a documented Vulkan pattern.
 
 | Option | Mechanism | Verdict |
 | --- | --- | --- |
-| **A. Public `D3DKMT*` thunks (primary)** | ICD calls `D3DKMT*` in `gdi32.dll`; private driver-data fields of create/submit structs carry our `NVDU`/`NVSA`/`NVSB` envelopes | **Adopt.** Lifetimes (adapter/device/context/allocation/fence) are owned and reference-counted by `dxgkrnl` exactly as for D3D UMDs; no D3D semantics leak in; this is the documented ICD pattern |
+| **A. Public `D3DKMT*` thunks (primary)** | ICD calls `D3DKMT*` in `gdi32.dll`; private driver-data fields of create/submit structs carry our `NVDU`/`NVSA`/`NVSB` envelopes | **Adopt.** Lifetimes (adapter/device/context/allocation/fence) are owned and reference-counted by `dxgkrnl` exactly as for D3D UMDs; no D3D semantics leak in; documented for OpenGL ICDs, **inferred** for Vulkan (see above) |
 | **B. Via a D3D11 device underneath** | ICD internally creates a D3D11 device (our UMD) and submits through it | Reject as the shipping path. Vulkan allocation/queue/sync semantics map lossily onto D3D11 concepts, costs an extra translation and copy layer, and risks silently falling back to WARP through the existing `warp-delegate` scaffold. Acceptable only as an offline simulator backend behind the same seam trait (§7 step 5) |
 | **C. Private escape only** | Everything through `D3DKMTEscape` → `DxgkDdiEscape` with NVCS/NVSB payloads | Reject alone; adopt as A+C. Escape cannot substitute for `dxgkrnl`-owned context/allocation/fence lifetimes, and today the KMD escape path answers `NOT_SUPPORTED` for non-envelope payloads and changes no execution path for valid ones. Use escape only for caps/version queries and bespoke submit fields the public structs have no room for |
 
@@ -250,9 +295,21 @@ may be engine pushbuffers (§2 item 3) rather than NVCS records.
 
 - `vkCmd*` functions return `void`. Therefore no graphics/compute pipeline
   or draw/dispatch entry point may become reachable until recording,
-  submission, and execution are real. Pipeline *creation* (which returns
-  `VkResult`) is where unsupported SPIR-V fails honestly with
-  `VK_ERROR_INCOMPATIBLE_DRIVER` (feature/format limits) — never accept a
+  submission, and execution are real. The honest gate for unsupported
+  SPIR-V is therefore **device creation and feature advertisement**
+  (`VK_ERROR_FEATURE_NOT_PRESENT` is a documented `vkCreateDevice`
+  failure): a device that cannot execute a shader subset never advertises
+  it, so pipeline creation with unsupported SPIR-V is unreachable by
+  construction. For the residual case where a pipeline call is reached
+  anyway, only codes documented for that entry point may be returned —
+  for `vkCreateGraphicsPipelines`/`vkCreateComputePipelines` those are
+  `VK_ERROR_OUT_OF_HOST_MEMORY`, `VK_ERROR_OUT_OF_DEVICE_MEMORY`,
+  `VK_ERROR_UNKNOWN`, `VK_ERROR_VALIDATION_FAILED`, plus
+  `VK_ERROR_INVALID_SHADER_NV` (listed for both)
+  ([refpage](https://docs.vulkan.org/refpages/latest/refpages/source/vkCreateGraphicsPipelines.html)).
+  `VK_ERROR_INCOMPATIBLE_DRIVER` is **not** among them — it is the
+  `vkCreateInstance` apiVersion-mismatch code — and returning it from
+  pipeline creation would itself be a spec violation. Never accept a
   pipeline we cannot execute.
 - SPIR-V is the public Khronos shader IR for Vulkan. Parsing/validation
   may study the open-source [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools)
@@ -280,9 +337,16 @@ Present is the constraint, not the surface. `vkQueuePresentKHR` maps to
 the KMD present/flip path and must obey the flip-chain rule: completion
 only from a proven hardware vblank, in-order exactly-once retirement
 ([FLIP_CHAIN_MODEL.md](FLIP_CHAIN_MODEL.md)). Until the KMD flip path is
-wired and VM-proven, swapchain creation fails honestly
-(`VK_ERROR_INCOMPATIBLE_DRIVER` / surface-not-supported) rather than
-presenting into nothing. The alternative transport — Vulkan images shared
+wired and VM-proven, the honest shape is the same gate as §3.4:
+`VK_KHR_swapchain` is never enabled at device creation and surface-support
+queries answer not-supported, so `vkCreateSwapchainKHR` is unreachable.
+Its documented failures do **not** include
+`VK_ERROR_INCOMPATIBLE_DRIVER` (they are `VK_ERROR_INITIALIZATION_FAILED`,
+`VK_ERROR_SURFACE_LOST_KHR`, `VK_ERROR_NATIVE_WINDOW_IN_USE_KHR`,
+out-of-memory, `VK_ERROR_UNKNOWN`, `VK_ERROR_VALIDATION_FAILED`, …)
+([refpage](https://docs.vulkan.org/refpages/latest/refpages/source/vkCreateSwapchainKHR.html))
+— never prescribe that code here, and never fake a swapchain that
+presents into nothing. The alternative transport — Vulkan images shared
 to DXGI via a public external-memory-win32 extension and presented by
 DWM through D3D — is recorded as OPEN-5; it is not the first path because
 it adds a second present authority to reason about.
@@ -295,7 +359,7 @@ rule in the Evidence section.
 
 | Rung | Entry points | Honest behavior until real |
 | --- | --- | --- |
-| V0 negotiation | `vk_icdGetInstanceProcAddr`, `vk_icdNegotiateLoaderICDInterfaceVersion` | Correct negotiation for loader interface versions 0–7 (missing-export and via-`GetInstanceProcAddr` shapes); `NULL` for everything else |
+| V0 negotiation | `vk_icdGetInstanceProcAddr`, `vk_icdNegotiateLoaderICDInterfaceVersion`, `vk_icdGetPhysicalDeviceProcAddr`, `vk_icdEnumerateAdapterPhysicalDevices` | Correct negotiation for loader interface versions 0–7 (missing-export and via-`GetInstanceProcAddr`-with-`NULL`-instance shapes for all three v7 functions); `vk_icdGetPhysicalDeviceProcAddr` returns pointers only for supported physical-device-first entry points; `NULL` for everything else |
 | V1 instance | `vkCreateInstance`, `vkDestroyInstance`, `vkEnumerateInstanceVersion`, `vkEnumerateInstanceExtensionProperties`, `vkEnumerateInstanceLayerProperties`, `vkEnumeratePhysicalDevices` | Empty extension/layer lists with `VK_SUCCESS`; physical-device enumeration returns **count 0 with `VK_SUCCESS`** (two-call protocol honored). An app sees "no Vulkan GPU", which is the truth |
 | V2 device skeleton | `vkCreateDevice`, `vkDestroyDevice`, `vkGetDeviceProcAddr`, `vkGetDeviceQueue`, `vkGetDeviceMemoryProperties`, `vkGetPhysicalDeviceProperties/Features/FormatProperties/QueueFamilyProperties` | Only advertised once one physical device is real. Features all-zero except what is implemented; limits derived from §2 models. Queue submit of a *copy-only* command buffer is the first real execution (§7 step 6) |
 | V3 sync + memory | fences/events/semaphores, `vkWaitForFences`, `vkAllocateMemory`, buffers/images | Map to §2 items 2+4; unimplemented feature bits fail creation, never silently no-op |
@@ -478,14 +542,14 @@ proposals for the implementing change to confirm, not created here.
 | Step | Deliverable | Offline proof / exit criterion |
 | --- | --- | --- |
 | 0. Provenance quarantine | Audit note for the Vulkan/OpenGL-named and `KmdCuda*` codecs in [`wddm.rs`](../src/common/abi/src/wddm.rs:225): per-codec verdict (re-derive from public sources, rename, or retire); same pass over the INF DLL-name placeholders (§5.1) | Audit doc landed; no codec gains a new caller in the same change |
-| 1. Vulkan shim skeleton (rung V0) | New user-mode crate (proposed `umd/nv-vulkan-icd`, own workspace like `nvdriver-umd`): exports `vk_icdGetInstanceProcAddr` + negotiation; pure-Rust name→function-pointer table; handle structs with reserved loader-data first word | Host tests: negotiation matrix for loader interface 0–7 (both export shapes); unknown/unsupported names return `NULL`; reserved-first-word layout asserted with `offset_of!` |
-| 2. Manifest + registration templates | JSON manifest generator (pure function `manifest_json(api_version, library_path) -> String`) + documented registry values (§3.1) as packaging templates under `packaging/`; no installer, no registry writes | Host tests: generated JSON parses, required fields present, disabled-driver (`REG_DWORD != 0`) semantics documented in test names; golden-file comparison |
+| 1. Vulkan shim skeleton (rung V0) | New user-mode crate (proposed `umd/nv-vulkan-icd`, own workspace like `nvdriver-umd`): exports `vk_icdGetInstanceProcAddr` + negotiation + `vk_icdGetPhysicalDeviceProcAddr` + `vk_icdEnumerateAdapterPhysicalDevices`; pure-Rust name→function-pointer table; handle structs with reserved loader-data first word | Host tests: negotiation matrix for loader interface 0–7 (both export shapes; all three v7 functions queryable with `NULL` instance); physical-device proc-addr returns `NULL` for device-first and unknown names; adapter enumeration two-call protocol with stable handles; reserved-first-word layout asserted with `offset_of!` |
+| 2. Manifest + registration templates | JSON manifest generator (pure function `manifest_json(api_version, library_path) -> String`) + documented registry values (§3.1, naming the adapter-key `VulkanDriverName`/`VulkanDriverNameWow` explicitly) as packaging templates under `packaging/`; no installer, no registry writes | Host tests: generated JSON parses, required fields present, disabled-driver (`REG_DWORD != 0`) semantics documented in test names; golden-file comparison |
 | 3. Instance rung (V1) | `vkCreateInstance`/`vkDestroyInstance`, version + extension/layer enumeration, physical-device enumeration | Host tests: two-call enumeration protocol (count query then fill) for counts 0 and N; enabling any extension returns `VK_ERROR_EXTENSION_NOT_PRESENT`; **zero physical devices** |
 | 4. Pure device-property model | Queue-family, memory-type, format-property, and limits *models* derived from §2 (node ordinals, segment sizes, validator caps), with a Vulkan-format→`NVSA`-format mapping table | Host tests vs. `submit_model`/`vram_vaspace_model` constants; unknown format fails closed; no device advertised yet |
 | 5. `D3DKMT*` seam (option A+C) | Trait seam in the ICD crate: `open_adapter`, `create_device/context`, `create_allocation`, `create_sync`, `submit`, `escape_query`; Windows impl behind `#[cfg(windows)]` importing `gdi32.dll` thunks; recording fake for host tests. Envelope construction reuses `nv-win-abi` `umd_submit` builders | Host tests against the recording fake (golden envelope bytes via the existing `Wire` round-trips); `cargo test` on non-Windows never links `gdi32`; PE-import audit for the Windows build is a later **[V]** step |
 | 6. Copy queue on the oracle (rungs V2–V3, minimal) | Buffer allocation (`NVSA`) + `vkCmdCopyBuffer` recording → pushbuffer translation → `submit_model` ring → `SimGpuPlatform` execution; fence completion from simulated hardware progress only | Oracle test: bytes land in simulated VRAM, fence advances only on simulated completion, stale/ahead fences rejected (mirroring `submit_model` rules). **This is the gate for advertising one physical device** |
 | 7. Device rung (V2) | `vkCreateDevice` etc. (§3.6) with all-zero features except implemented copy capability; queue families from step 4 | Host tests driven through the fake seam; unsupported feature bits at creation return `VK_ERROR_FEATURE_NOT_PRESENT`; everything not in step 6 still fails honestly |
-| 8. SPIR-V compute subset | Bounded SPIR-V parser/validator (reject-by-default) + translation of one trivial compute kernel to engine work; requires a shader-execution extension to the oracle first (explicitly *not* modeled today, §2 item 5) | Oracle test: kernel result bytes in simulated memory; every unsupported opcode rejected at pipeline creation with `VK_ERROR_INCOMPATIBLE_DRIVER`; fuzz corpus over the parser with no panics |
+| 8. SPIR-V compute subset | Bounded SPIR-V parser/validator (reject-by-default) + translation of one trivial compute kernel to engine work; requires a shader-execution extension to the oracle first (explicitly *not* modeled today, §2 item 5) | Oracle test: kernel result bytes in simulated memory; unsupported opcodes never advertised (`VK_ERROR_FEATURE_NOT_PRESENT` at device creation) and, if reached anyway, pipeline creation returns only a documented failure code — never `VK_ERROR_INCOMPATIBLE_DRIVER` (§3.4); fuzz corpus over the parser with no panics |
 | 9. Graphics subset + OpenGL decision gate | One static-triangle graphics pipeline (V4 minimal); **then** the §5 route decision recorded as a new doc | Oracle/test proof of the triangle path; OpenGL route (2 preferred) scoped to a named subset; INF `OpenGLDriverName` still unset until context+draw execute on the oracle |
 | 10. WSI (V5) | `VK_KHR_win32_surface`, swapchain, `vkQueuePresentKHR` on the flip-chain discipline | Blocked on KMD hardware-vblank wiring + a **[VM]** run owned by the bring-up plan; until then swapchain creation fails honestly (§3.5). No synthetic present success, ever |
 
@@ -510,7 +574,12 @@ widen advertised features ahead of its oracle proof.
   Mirroring keeps `gdi32` FFI out of the `no_std` crates; root membership
   simplifies `cargo test --workspace` gating. Decide at step 1.
 - **OPEN-3:** Which loader-interface version floor do we target (support
-  0/1 legacy shape, or require ≥7)? Affects test matrix size at step 1.
+  0/1 legacy shape, or require ≥7)? A ≥7 target must make all three v7
+  functions queryable through `vk_icdGetInstanceProcAddr` with a `NULL`
+  instance (`vk_icdNegotiateLoaderICDInterfaceVersion`,
+  `vk_icdGetPhysicalDeviceProcAddr`,
+  `vk_icdEnumerateAdapterPhysicalDevices`); a lower floor decides which
+  of the latter two are exported directly. Affects test matrix at step 1.
 - **OPEN-4:** Vulkan command-buffer payload format: reuse NVCS records,
   emit engine pushbuffers directly, or define a Vulkan-shaped record
   stream under the same `NVSB` envelope (§3.3)? Decide at step 5 with a
@@ -551,6 +620,11 @@ proprietary headers, binaries, or decompiled output were consulted):
   <https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderDriverInterface.md>
 - Vulkan specification, WSI / `VK_KHR_win32_surface`:
   <https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_win32_surface.html>
+- Vulkan refpages, documented return codes for pipeline and swapchain
+  creation (basis for the §3.4/§3.5 error-code corrections):
+  <https://docs.vulkan.org/refpages/latest/refpages/source/vkCreateGraphicsPipelines.html>,
+  <https://docs.vulkan.org/refpages/latest/refpages/source/vkCreateComputePipelines.html>,
+  <https://docs.vulkan.org/refpages/latest/refpages/source/vkCreateSwapchainKHR.html>
 - Vulkan CTS and conformance wording:
   <https://docs.vulkan.org/guide/latest/vulkan_cts.html> and
   <https://www.khronos.org/legal/khronos-trademark-guidelines>
