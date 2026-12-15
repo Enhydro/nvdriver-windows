@@ -17,6 +17,11 @@ those numbers; the `.inc` block itself is never hand-edited.
 | Extra in INF | 0 |
 | Duplicate device IDs | 0 |
 
+Equality here is admission-table parity between the INF and the
+core product table; it does not by itself claim per-device tested
+support. Only GA104 `10DE:2484` is display-modelled (see
+`docs/INF_PACKAGING_REVIEW.md` F3).
+
 The gap this tool was ticketed against (16/95 INF IDs, 79 missing)
 was already closed in P4-2, which added the 79 missing entries to
 the template. `gen_inf_pci_ids.py --check` now guards against

@@ -1,6 +1,7 @@
-; Clean-room Windows WDDM 3.3 INF for nvdriver-windows
-; Audited against 621.47 nv_dispi.inf WDDM service/FeatureScore/MSI/UMD registry contract
-; without copying any proprietary NVIDIA INF entries, binaries, or firmware.
+; Clean-room Windows WDDM INF for nvdriver-windows (pure-Rust KMD).
+; Shaped per public Microsoft Learn display-INF documents; no
+; proprietary INF text, binaries, or firmware are included.
+; x64-only package: no UserModeDriverNameWow until a 32-bit UMD ships.
 
 [Version]
 Signature   = "$WINDOWS NT$"
@@ -21,11 +22,14 @@ DefaultDestDir = 13
 nvdriver_wddm.sys = 1
 
 [Manufacturer]
-; Windows 10 RS5 (1809 / 17763) and Windows 11 x64 (matches 621.47 OS build >= 17069 floor)
+; Windows 10 RS5 (1809 / 17763) and Windows 11 x64 (build >= 17763).
+; Model lines below are admission-table parity with the core
+; (docs/INF_PCI_COVERAGE.md); they do not by themselves claim
+; tested support for each ID (see docs/INF_PACKAGING_REVIEW.md F3).
 %ProviderName% = NvDriverModels,NTamd64.10.0...17763
 
 [NvDriverModels.NTamd64.10.0...17763]
-; Blackwell 2 (GB202 / GB203 / GB205 / GB206 / GB207) - primary RTX 5090 test target
+; Blackwell 2 (GB202 / GB203 / GB205 / GB206 / GB207)
 %NV_RTX5090_DESC%   = NvDriver_WDDM_Install, PCI\VEN_10DE&DEV_2B85
 %NV_RTX5090D_DESC%  = NvDriver_WDDM_Install, PCI\VEN_10DE&DEV_2B87
 %NV_RTX5080_DESC%   = NvDriver_WDDM_Install, PCI\VEN_10DE&DEV_2C02
@@ -137,8 +141,8 @@ nvdriver_wddm.sys = 1
 %NV_GEFORCE_840M_DESC% = NvDriver_WDDM_Install, PCI\VEN_10DE&DEV_1341
 
 [NvDriver_WDDM_Install]
-; FeatureScore CF = WDDM 3.x full display/compute miniport (matches 621.47 nv_dispi.inf)
-FeatureScore = CF
+; Vendor-supplied WDDM driver: F6 per Microsoft display-INF guidance.
+FeatureScore = F6
 CopyFiles    = NvDriver_KMD_CopyFiles
 AddReg       = NvDriver_WDDM_AddReg
 
@@ -146,22 +150,21 @@ AddReg       = NvDriver_WDDM_AddReg
 nvdriver_wddm.sys
 
 [NvDriver_WDDM_AddReg]
-; Standard WDDM Display class software keys (zero proprietary binaries bundled;
-; optional UMD delegation paths point to System32/DriverStore if stock UMDs are installed on the VM)
+; Standard WDDM Display-class software keys. No UMD is registered by
+; this package: DWM falls back to the Microsoft Basic Render Driver
+; until the clean-room UMD is staged (tools/stage_umd_inf.py).
 HKR,, HardwareInformation.AdapterString, 0x00000000, %AdapterDesc%
 HKR,, HardwareInformation.ChipType,      0x00000000, %ChipDesc%
 HKR,, HardwareInformation.DacType,       0x00000000, "Integrated RAMDAC"
 HKR,, FeatureTestControl,                0x00010001, 0x00000000
-HKR,, InstalledDisplayDrivers,           0x00010002, "nvwgf2umx","nvwgf2umx","nvwgf2umx","nvwgf2umx"
-HKR,, UserModeDriverName,                0x00010002, "nvwgf2umx.dll","nvwgf2umx.dll","nvwgf2umx.dll","nvwgf2umx.dll"
-HKR,, OpenGLDriverName,                  0x00010002, "nvoglv64.dll"
+HKR,, VgaCompatible,                     0x00010001, 0x00000000
 HKR,, OpenGLVersion,                     0x00010001, 0x00001000
 
 [NvDriver_WDDM_Install.HW]
 AddReg = NvDriver_MSI_AddReg
 
 [NvDriver_MSI_AddReg]
-; MSI-X / MSI enablement matching 621.47 nv_msiSupport_addreg (MSISupported=1, MessageNumberLimit=1)
+; Standard MSI property keys (MSISupported=1, MessageNumberLimit=1).
 HKR, "Interrupt Management",, 0x00000010
 HKR, "Interrupt Management\MessageSignaledInterruptProperties",, 0x00000010
 HKR, "Interrupt Management\MessageSignaledInterruptProperties", MSISupported, 0x00010001, 1
@@ -174,8 +177,7 @@ AddService = nvdriver_wddm, 0x00000002, NvDriver_Service_Install
 DisplayName    = %ServiceDesc%
 ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
 StartType      = 3 ; SERVICE_DEMAND_START
-ErrorControl   = 0 ; SERVICE_ERROR_IGNORE
-LoadOrderGroup = Video
+ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
 ServiceBinary  = %13%\nvdriver_wddm.sys
 
 [Strings]

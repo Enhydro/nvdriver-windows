@@ -16,7 +16,10 @@ this on the tracked template in ``packaging/inf/``):
 - Replaces the ``InstalledDisplayDrivers`` registry value with
   ``"<stem>","<stem>","<stem>","<stem>"`` and ``UserModeDriverName``
   with ``"<umd-name>",...`` (4-slot multi-sz form), where the stem is
-  the UMD file name without its extension.
+  the UMD file name without its extension. The tracked template
+  registers no UMD (F1 safe subset), so either/both keys are
+  inserted into the ``AddReg`` section when absent; a missing
+  ``AddReg`` section is still an error.
 
 The rewritten file is then validated with the raw
 ``check_inf_hygiene.validate_inf``. Exit is 0 only when every hygiene
@@ -139,9 +142,39 @@ def stage_umd_inf_text(text: str, umd_name: str = DEFAULT_UMD_NAME) -> str:
             for key in REGISTRY_REPLACEMENTS:
                 if match.group("key").lower() == key.lower():
                     registry_found[key] += 1
-    for key, count in registry_found.items():
-        if count == 0:
-            errors.append(f"missing required registry key {key}")
+    def addreg_section_name(current_lines: List[str]) -> Optional[str]:
+        """Lower-cased name of the DDInstall AddReg-target section present.
+
+        Only the ``AddReg`` directive inside ``[NvDriver_WDDM_Install]``
+        counts (the ``.HW`` MSI section is a different AddReg target);
+        fall back to the conventional section name.
+        """
+        current_ranges = _section_ranges(current_lines)
+        install = current_ranges.get("nvdriver_wddm_install")
+        if install is not None:
+            i_start, i_end = install
+            for line in current_lines[i_start:i_end]:
+                if line.strip().startswith(";"):
+                    continue
+                match = re.match(
+                    r"\s*AddReg\s*=\s*([^\s;,]+)", line, re.IGNORECASE
+                )
+                if match and match.group(1).lower() in current_ranges:
+                    return match.group(1).lower()
+                if match:
+                    return None
+        if "nvdriver_wddm_addreg" in current_ranges:
+            return "nvdriver_wddm_addreg"
+        return None
+
+    missing_registry_keys = [
+        key for key, count in registry_found.items() if count == 0
+    ]
+    if missing_registry_keys and addreg_section_name(lines) is None:
+        errors.append(
+            "missing required AddReg section for registry key(s) "
+            + ", ".join(missing_registry_keys)
+        )
     if errors:
         raise StageInfError(errors)
 
@@ -229,6 +262,28 @@ def stage_umd_inf_text(text: str, umd_name: str = DEFAULT_UMD_NAME) -> str:
             tokens.append(UMD_COPYFILES_DISPLAY)
         lines[idx] = directive.group(1) + ", ".join(tokens)
         break
+
+    # Registry keys absent from the no-UMD tracked template are
+    # inserted into the AddReg section (package-time decision, F1);
+    # present keys are replaced in place below.
+    if missing_registry_keys:
+        section = addreg_section_name(lines)
+        if section is None:  # validated above; nothing written yet
+            raise StageInfError(
+                ["missing required AddReg section for registry key(s) "
+                 + ", ".join(missing_registry_keys)]
+            )
+        ranges_now = _section_ranges(lines)
+        a_start, a_end = ranges_now[section]
+        insert_at = _insertion_index(lines, a_start, a_end)
+        inserted = []
+        for key in REGISTRY_REPLACEMENTS:
+            if key not in missing_registry_keys:
+                continue
+            value = stem if REGISTRY_REPLACEMENTS[key] == "stem" else name
+            quoted = ",".join([f'"{value}"'] * 4)
+            inserted.append(f"HKR,, {key}, 0x00010002, {quoted}")
+        lines[insert_at:insert_at] = inserted
 
     # Registry multi-sz replacements (idempotent: same result on re-run).
     mode_by_lower = {k.lower(): v for k, v in REGISTRY_REPLACEMENTS.items()}

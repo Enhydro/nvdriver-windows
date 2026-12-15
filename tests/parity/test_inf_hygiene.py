@@ -84,6 +84,25 @@ class RealInfTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("PASSED", proc.stdout)
 
+    def test_real_inf_safe_subset_shape(self):
+        # F1/F2/F8/F9 safe subset (docs/INF_PACKAGING_REVIEW.md):
+        # no stock UMD names, FeatureScore F6, ErrorControl NORMAL,
+        # no proprietary-INF provenance comments.
+        text = REAL_INF.read_text(encoding="utf-8-sig")
+        for forbidden in (
+            "nvwgf2umx",
+            "nvoglv64",
+            "621.47",
+            "nv_dispi",
+            "FeatureScore = CF",
+            "LoadOrderGroup",
+            "ErrorControl   = 0",
+        ):
+            self.assertNotIn(forbidden, text)
+        self.assertIn("FeatureScore = F6", text)
+        self.assertIn("ErrorControl   = 1", text)
+        self.assertIn("VgaCompatible", text)
+
     def test_cli_json_passes(self):
         proc = run_cli(str(REAL_INF), "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -143,6 +162,27 @@ class SyntheticFixtureTests(unittest.TestCase):
                 "nvlddmkm.sys" in e
                 for e in result["errors_by_check"]["clean_room"]
             ),
+            result["errors"],
+        )
+
+    def test_stock_umd_in_addreg_section_fails_clean_room(self):
+        # F1 regression guard: stock UMD names in AddReg registry
+        # values are scanned like every other section (no exemption).
+        text = VALID_INF.replace(
+            "CopyFiles = CopyDest\n",
+            'CopyFiles = CopyDest\nAddReg = RegSection\n',
+        ).replace(
+            "[Strings]",
+            '[RegSection]\n'
+            'HKR,, InstalledDisplayDrivers, 0x00010002, "nvwgf2umx"\n'
+            'HKR,, UserModeDriverName, 0x00010002, "nvwgf2umx.dll"\n'
+            "\n[Strings]",
+        )
+        result = validate_text(text, source="synthetic-addreg-stock-umd.inf")
+        self.assertFalse(result["ok"])
+        self.assertIn("clean_room", failing_checks(result))
+        self.assertTrue(
+            any("nvwgf2umx.dll" in e for e in result["errors_by_check"]["clean_room"]),
             result["errors"],
         )
 

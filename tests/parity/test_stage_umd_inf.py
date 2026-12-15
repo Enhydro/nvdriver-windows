@@ -113,8 +113,14 @@ class StageUmdInfTests(unittest.TestCase):
         report = rewrite_staged_inf(self.staged)
         self.assertTrue(report["ok"], report["errors"])
         lines = self.read_staged().splitlines()
-        installed = [l for l in lines if "InstalledDisplayDrivers" in l]
-        usermode = [l for l in lines if "UserModeDriverName" in l]
+        installed = [
+            l for l in lines
+            if l.strip().startswith("HKR") and "InstalledDisplayDrivers," in l
+        ]
+        usermode = [
+            l for l in lines
+            if l.strip().startswith("HKR") and "UserModeDriverName," in l
+        ]
         self.assertEqual(len(installed), 1)
         self.assertEqual(len(usermode), 1)
         self.assertEqual(installed[0].count('"nvdriver_umd64"'), 4)
@@ -227,18 +233,56 @@ class StageUmdInfTests(unittest.TestCase):
         )
         self.assertEqual(broken.read_bytes(), before)
 
-    def test_missing_registry_key_fails(self):
+    def test_missing_registry_keys_inserted(self):
+        # F1 safe subset: the tracked template registers no UMD, so a
+        # staged copy legitimately lacks both keys; staging inserts
+        # them into the AddReg section with clean-room values.
         lines = [
             l for l in self.read_staged().splitlines()
             if "InstalledDisplayDrivers" not in l
+            and "UserModeDriverName" not in l
+            and "UserModeDriverNameWow" not in l
         ]
-        broken = self.dir / "broken_registry.inf"
-        broken.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        no_keys = self.dir / "no_registry_keys.inf"
+        no_keys.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        report = rewrite_staged_inf(no_keys)
+        self.assertTrue(report["ok"], report["errors"])
+        staged_lines = no_keys.read_text(encoding="utf-8").splitlines()
+        installed = [
+            l for l in staged_lines
+            if l.strip().startswith("HKR") and "InstalledDisplayDrivers," in l
+        ]
+        usermode = [
+            l for l in staged_lines
+            if l.strip().startswith("HKR") and "UserModeDriverName," in l
+        ]
+        self.assertEqual(len(installed), 1)
+        self.assertEqual(len(usermode), 1)
+        self.assertEqual(installed[0].count('"nvdriver_umd64"'), 4)
+        self.assertEqual(usermode[0].count('"nvdriver_umd64.dll"'), 4)
+        self.assertNotIn("nvwgf2umx", "\n".join(installed + usermode))
+
+    def test_missing_addreg_section_fails_without_writing(self):
+        # Without an AddReg section there is nowhere to insert the
+        # registry keys: staging must fail before writing anything.
+        lines = self.read_staged().splitlines()
+        kept = []
+        skipping = False
+        for line in lines:
+            if line.strip() == "[NvDriver_WDDM_AddReg]":
+                skipping = True
+                continue
+            if skipping and line.startswith("["):
+                skipping = False
+            if not skipping:
+                kept.append(line)
+        broken = self.dir / "broken_addreg.inf"
+        broken.write_text("\n".join(kept) + "\n", encoding="utf-8")
         before = broken.read_bytes()
         report = rewrite_staged_inf(broken)
         self.assertFalse(report["ok"])
         self.assertTrue(
-            any("InstalledDisplayDrivers" in e for e in report["errors"]),
+            any("addreg" in e.lower() for e in report["errors"]),
             report["errors"],
         )
         self.assertEqual(broken.read_bytes(), before)

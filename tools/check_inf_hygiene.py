@@ -20,13 +20,11 @@ Verifies, using only the Python 3 standard library:
   ``[SourceDisksFiles]``.
 
 Scope note for the clean-room check: filename tokens are scanned in
-every section *except* sections targeted by an ``AddReg`` directive.
-``AddReg`` sections hold registry values, not files to install; the
-stock INF legitimately names the system UMDs there (e.g.
-``UserModeDriverName`` / ``OpenGLDriverName`` in System32) without
-bundling them. Bundled-file contexts (``[SourceDisksFiles]``,
-``CopyFiles`` destinations, ``CatalogFile``, ``ServiceBinary`` ...)
-are always scanned.
+every section, including ``AddReg`` sections. The tracked template
+registers no UMD (review F1 in ``docs/INF_PACKAGING_REVIEW.md``), so
+a stock UMD name appearing as a registry value is a failure, not an
+exemption; only this project's own ``nvdriver_wddm.sys`` /
+``nvdriver_umd64.dll`` basenames are allowed anywhere.
 
 Usage:
     python3 tools/check_inf_hygiene.py [INF_PATH] [--json]
@@ -199,25 +197,10 @@ def _is_forbidden_basename(basename_lower: str) -> bool:
     return False
 
 
-def _addreg_target_sections(parsed: ParsedInf) -> set:
-    """Lower-cased names of sections referenced by an AddReg directive."""
-    targets = set()
-    for entries in parsed.sections.values():
-        for entry in entries:
-            if entry.key and entry.key.lower() == "addreg":
-                tokens = [t for t in _split_list(entry.value) if t]
-                if tokens:
-                    targets.add(tokens[0].lower())
-    return targets
-
-
 def _check_clean_room(parsed: ParsedInf) -> List[str]:
     errors: List[str] = []
-    excluded = _addreg_target_sections(parsed)
     seen = set()
     for section_lower, entries in parsed.sections.items():
-        if section_lower in excluded:
-            continue
         for entry in entries:
             for match in FILENAME_TOKEN_RE.finditer(entry.raw):
                 basename = _basename(match.group(0)).lower()

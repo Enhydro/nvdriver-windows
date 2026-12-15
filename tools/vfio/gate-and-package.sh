@@ -44,9 +44,9 @@ Write-Output "GATE_EXIT=$gate"
 
 $pkg = 0
 if ($gate -eq 0) {
-    # Keep the clean-room UMD INF entries (UserModeDriverName=nvdriver_umd64.dll) whenever a built UMD exists
-    # (build-umd-and-cpl.sh --umd); a plain package would revert the registry to nvwgf2umx.dll and dwm would
-    # crash-loop on the next deploy. Set NV_NO_UMD=1 to package without it.
+    # Stage the clean-room UMD INF entries (UserModeDriverName=nvdriver_umd64.dll) whenever a built UMD exists
+    # (build-umd-and-cpl.sh --umd) via -IncludeUmd; without it the tracked INF registers no UMD and DWM falls
+    # back to the Microsoft Basic Render Driver. Set NV_NO_UMD=1 to package without it.
     $pkgArgs = @('-Sign')
     if ('__NV_NO_UMD__' -ne '1' -and (Test-Path target\umd\nvdriver_umd64.dll)) {
         $pkgArgs = @('-IncludeUmd', '-Sign')

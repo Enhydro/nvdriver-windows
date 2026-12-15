@@ -82,6 +82,9 @@ if ($StageHostUmdData) {
         if (Test-Path $nvldumdx) {
             $txt = $txt -replace '"nvwgf2umx\.dll","nvwgf2umx\.dll","nvwgf2umx\.dll","nvwgf2umx\.dll"', "`"$nvldumdx`",`"$nvldumdx`",`"$nvldumdx`",`"$nvldumdx`""
             $txt = $txt -replace '"nvwgf2umx","nvwgf2umx","nvwgf2umx","nvwgf2umx"', "`"$nvldumdx`",`"$nvldumdx`",`"$nvldumdx`",`"$nvldumdx`""
+            if ($txt -notlike "*nvldumdx*") {
+                Write-Warning "Staged INF carries no stock UMD registration to rewrite (tracked template is no-UMD since the F1 safe subset); host UMD paths were NOT registered. Use -IncludeUmd for the clean-room UMD."
+            }
         }
         if (Test-Path $nvoglv64) {
             $txt = $txt -replace '"nvoglv64\.dll"', "`"$nvoglv64`""
