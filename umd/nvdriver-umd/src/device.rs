@@ -469,7 +469,10 @@ pub(crate) unsafe extern "system" fn check_counter(_device: HDevice) -> i32 {
 /// `pfnSetErrorCb`: validation failures report their own HRESULT, and a valid
 /// but unimplemented creation reports `DXGI_ERROR_UNSUPPORTED` (the public
 /// `PFND3D11DDI_CREATERESOURCE` page names it as an allowed `SetErrorCb` code
-/// alongside `E_OUTOFMEMORY`/`D3DDDIERR_DEVICEREMOVED`).
+/// alongside `E_OUTOFMEMORY`/`D3DDDIERR_DEVICEREMOVED`). Creation is the
+/// documented-code exception to the intended-critical `E_NOTIMPL` policy for
+/// map/copy/draw — see `SET_ERROR_*` in `ddi_state.rs` and the policy table
+/// in `docs/UMD_STATE_TRACKER.md`.
 pub(crate) unsafe extern "system" fn create_resource(
     device: HDevice,
     args: *const D3D11DdiArgCreateResource,

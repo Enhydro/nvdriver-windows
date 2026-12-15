@@ -4,15 +4,19 @@
 //! object stays unimplemented — those argument structs are not in
 //! `create_resource_probe.measured.txt` — but the VOID creation/map/copy/draw
 //! entry points now report that through `pfnSetErrorCb` (`report_error`)
-//! instead of silently succeeding. See `docs/UMD_STATE_TRACKER.md`.
+//! instead of silently succeeding. Codes follow the project policy on the
+//! `SET_ERROR_*` constants below (documented codes where the public pages
+//! name them, intended-critical `E_NOTIMPL` where they do not). See
+//! `docs/UMD_STATE_TRACKER.md`.
 //! Destroy* uses the 16-byte private blob written by `state::create_*`.
 //! Draw records a command and returns `S_OK` when the stream accepts it.
 //! Present returns `E_NOTIMPL`: nothing is submitted to a GPU and no DXGI
 //! present callback is stored, so `S_OK` would fake a displayed frame.
 
 use crate::abi::{
-    D3D11DdiCoreLayerCallbacks, DxgiDdiArgPresent, HCoreLayer, HDevice, PfnSetErrorCb, E_FAIL,
-    E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, S_FALSE, S_OK,
+    D3D11DdiCoreLayerCallbacks, DxgiDdiArgPresent, HCoreLayer, HDevice, PfnSetErrorCb,
+    DDI_MAP_FLAG_DONOTWAIT, DXGI_DDI_ERR_WASSTILLDRAWING, E_FAIL, E_INVALIDARG, E_NOTIMPL,
+    E_OUTOFMEMORY, S_FALSE, S_OK,
 };
 use crate::cmdstream::{
     CmdStream, StreamError, REC_CONSTANT_BUFFERS, REC_DRAW, REC_DRAW_INDEXED, REC_INDEX_BUFFER,
@@ -178,31 +182,64 @@ fn with_runtime<R>(device: HDevice, f: impl FnOnce(&mut Runtime) -> R) -> Result
     Ok(f(&mut slot.runtime))
 }
 
+/// Project `pfnSetErrorCb` return-code policy (option (b); full text with
+/// citations in `docs/UMD_STATE_TRACKER.md`): no VOID slot fakes success.
+/// Where the public page for a slot class names a non-critical code for
+/// "cannot do it", that code is used — creations report `E_OUTOFMEMORY`
+/// (the pages' documented creation-failure code) and no-wait maps report
+/// `DXGI_DDI_ERR_WASSTILLDRAWING`. Where the pages name only
+/// `D3DDDIERR_DEVICEREMOVED` (map without `DONOTWAIT`, copy/clear, draw —
+/// otherwise the runtime treats the error as critical), `E_NOTIMPL` is
+/// reported anyway: an intentional honest critical (lost-device) outcome
+/// while this UMD is not functional, because fake success is worse (garbage
+/// map outputs, copy/draw work believed done). `D3DDDIERR_DEVICEREMOVED` is
+/// not reported instead: the device has not been removed, and that code
+/// tells the runtime to stop calling the driver. The constants below are
+/// the single code-side source for the policy table; a unit test pins them
+/// to the documented table.
+pub(crate) const SET_ERROR_CREATION: i32 = E_OUTOFMEMORY;
+pub(crate) const SET_ERROR_MAP: i32 = E_NOTIMPL;
+pub(crate) const SET_ERROR_MAP_DONOTWAIT: i32 = DXGI_DDI_ERR_WASSTILLDRAWING;
+pub(crate) const SET_ERROR_COPY: i32 = E_NOTIMPL;
+pub(crate) const SET_ERROR_DRAW: i32 = E_NOTIMPL;
+
 /// Shared body of the VOID creation entry points this UMD does not implement
 /// (`Create*` views/shaders/state/queries/contexts and `OpenResource`).
-/// The public pages for these creations allow `E_OUTOFMEMORY` through
-/// `pfnSetErrorCb` when the driver cannot create the object (runtime then
-/// treats the handle as invalid and does not call the matching `Destroy*`),
-/// so that is the reported code; the `E_NOTIMPL` return value is for the
-/// host-side model only (the real VOID prototype has no return channel).
+/// Reports `SET_ERROR_CREATION` (`E_OUTOFMEMORY`, the public pages'
+/// documented creation-failure code — the runtime then treats the handle as
+/// invalid and does not call the matching `Destroy*`). The reason is
+/// "unsupported, so nothing was allocated", not a measured OOM; see the
+/// policy note above. The `E_NOTIMPL` return value is host-model only (the
+/// real VOID prototype has no return channel).
 pub(crate) unsafe extern "system" fn create_unsupported(device: HDevice) -> i32 {
-    report_error(device, E_OUTOFMEMORY);
+    report_error(device, SET_ERROR_CREATION);
     E_NOTIMPL
 }
 
 /// Shared body of the VOID map entry points (`ResourceMap` and the
-/// dynamic/staging variants). Nothing is mapped and the caller's
-/// `D3D10DDI_MAPPED_SUBRESOURCE` output is never written, so success must not
-/// be faked. The public `ResourceMap` page names only
-/// `D3DDDIERR_DEVICEREMOVED` (and `DXGI_DDI_ERR_WASSTILLDRAWING` for
-/// no-wait maps) as `SetErrorCb` codes; `E_NOTIMPL` is outside that set and
-/// the runtime may treat it as critical — still preferable to reporting
-/// success with garbage mapping output, and documented as such in
-/// `docs/UMD_STATE_TRACKER.md`. The matching `*Unmap` slots stay silent
-/// no-ops: no map ever succeeds here, so there is nothing to unmap.
-pub(crate) unsafe extern "system" fn map_unsupported(device: HDevice) -> i32 {
-    report_error(device, E_NOTIMPL);
-    E_NOTIMPL
+/// dynamic/staging variants, `PFND3D10DDI_RESOURCEMAP` prototype). Nothing
+/// is mapped and the caller's `D3D10DDI_MAPPED_SUBRESOURCE` output is never
+/// written. Per the public page: with `D3D10_DDI_MAP_FLAG_DONOTWAIT` in
+/// `Flags`, report `DXGI_DDI_ERR_WASSTILLDRAWING` (documented, retryable);
+/// otherwise report `E_NOTIMPL` — outside the page's named set
+/// (`D3DDDIERR_DEVICEREMOVED` only), so the runtime treats it as critical,
+/// which is the intended honest outcome under the project policy above.
+/// The matching `*Unmap` slots stay silent no-ops: no map ever succeeds
+/// here, so there is nothing to unmap.
+pub(crate) unsafe extern "system" fn map_unsupported(
+    device: HDevice,
+    _resource: *mut core::ffi::c_void,
+    _subresource: u32,
+    _map_type: u32,
+    flags: u32,
+) -> i32 {
+    let hr = if flags & DDI_MAP_FLAG_DONOTWAIT != 0 {
+        SET_ERROR_MAP_DONOTWAIT
+    } else {
+        SET_ERROR_MAP
+    };
+    report_error(device, hr);
+    hr
 }
 
 /// Shared body of the VOID copy/clear entry points (`ResourceCopy`,
@@ -211,22 +248,26 @@ pub(crate) unsafe extern "system" fn map_unsupported(device: HDevice) -> i32 {
 /// `DefaultConstantBufferUpdateSubresourceUP`, `GenMips`,
 /// `ClearRenderTargetView`, `ClearDepthStencilView`,
 /// `ClearUnorderedAccessViewUint/Float`, `CopyStructureCount`): no bytes are
-/// copied or cleared, so each reports `E_NOTIMPL` via `pfnSetErrorCb`
-/// instead of silently dropping the work. (Per-function allowed-error
-/// categories were not all fetched; see the doc caveat on `map_unsupported`.)
+/// copied or cleared. The public `ResourceCopy` page states the driver
+/// should encounter no error except `D3DDDIERR_DEVICEREMOVED` and that any
+/// other `SetErrorCb` code is critical; under the project policy above
+/// `SET_ERROR_COPY` (`E_NOTIMPL`, intended critical) is reported instead of
+/// silently dropping the work.
 pub(crate) unsafe extern "system" fn copy_unsupported(device: HDevice) -> i32 {
-    report_error(device, E_NOTIMPL);
+    report_error(device, SET_ERROR_COPY);
     E_NOTIMPL
 }
 
 /// Shared body of the VOID draw/dispatch entry points that are not wired to
 /// stream recording (`DrawInstanced`, `DrawIndexedInstanced`, `DrawAuto`,
 /// the indirect draws, `Dispatch`, `DispatchIndirect`): nothing is drawn or
-/// dispatched, so each reports `E_NOTIMPL` via `pfnSetErrorCb` instead of
-/// silently succeeding. (`Draw`/`DrawIndexed` stay record-only; see the
-/// module doc.)
+/// dispatched. The public `Draw` page states the only expected error is
+/// `D3DDDIERR_DEVICEREMOVED` and any different `SetErrorCb` code is
+/// critical; under the project policy above `SET_ERROR_DRAW` (`E_NOTIMPL`,
+/// intended critical) is reported instead of silently succeeding.
+/// (`Draw`/`DrawIndexed` stay record-only; see the module doc.)
 pub(crate) unsafe extern "system" fn draw_unsupported(device: HDevice) -> i32 {
-    report_error(device, E_NOTIMPL);
+    report_error(device, SET_ERROR_DRAW);
     E_NOTIMPL
 }
 
@@ -982,12 +1023,38 @@ mod tests {
 
         // Map/copy/draw groups report E_NOTIMPL through the same channel.
         reset_recorders();
-        assert_eq!(unsafe { map_unsupported(device) }, E_NOTIMPL);
+        assert_eq!(
+            unsafe { map_unsupported(device, core::ptr::null_mut(), 0, 0, 0) },
+            E_NOTIMPL
+        );
         assert_eq!(unsafe { copy_unsupported(device) }, E_NOTIMPL);
         assert_eq!(unsafe { draw_unsupported(device) }, E_NOTIMPL);
         assert_eq!(SE_CALLS.load(Ordering::SeqCst), 3);
         assert_eq!(SE_LAST_HR.load(Ordering::SeqCst), E_NOTIMPL);
         assert_eq!(SE_LAST_CORE.load(Ordering::SeqCst), core as usize);
+
+        // DONOTWAIT map: documented retryable WASSTILLDRAWING, not critical.
+        // Mutant guard: ignoring the flag (always SET_ERROR_MAP) turns this RED.
+        reset_recorders();
+        assert_eq!(
+            unsafe { map_unsupported(device, core::ptr::null_mut(), 0, 0, DDI_MAP_FLAG_DONOTWAIT) },
+            DXGI_DDI_ERR_WASSTILLDRAWING
+        );
+        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            SE_LAST_HR.load(Ordering::SeqCst),
+            DXGI_DDI_ERR_WASSTILLDRAWING
+        );
+        assert_eq!(SE_LAST_CORE.load(Ordering::SeqCst), core as usize);
+        // Back to the 3-call state the phases below assert against.
+        reset_recorders();
+        assert_eq!(
+            unsafe { map_unsupported(device, core::ptr::null_mut(), 0, 0, 0) },
+            E_NOTIMPL
+        );
+        assert_eq!(unsafe { copy_unsupported(device) }, E_NOTIMPL);
+        assert_eq!(unsafe { draw_unsupported(device) }, E_NOTIMPL);
+        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 3);
 
         // Unknown and null devices: silent no-op.
         report_error(core::ptr::null_mut(), E_NOTIMPL);
@@ -1011,6 +1078,35 @@ mod tests {
         assert_eq!(SE_CALLS.load(Ordering::SeqCst), 0);
         assert_eq!(SE2_CALLS.load(Ordering::SeqCst), 0);
         unregister(device);
+    }
+
+    /// Doc/code/policy pin: the `SET_ERROR_*` constants must equal the codes
+    /// in the documented policy table, and that table must actually be
+    /// present in `docs/UMD_STATE_TRACKER.md`. Changing code without the doc
+    /// (or vice versa) turns this test RED.
+    #[test]
+    fn set_error_policy_codes_match_documented_table() {
+        assert_eq!(SET_ERROR_CREATION, E_OUTOFMEMORY);
+        assert_eq!(SET_ERROR_MAP, E_NOTIMPL);
+        assert_eq!(SET_ERROR_MAP_DONOTWAIT, DXGI_DDI_ERR_WASSTILLDRAWING);
+        assert_eq!(SET_ERROR_COPY, E_NOTIMPL);
+        assert_eq!(SET_ERROR_DRAW, E_NOTIMPL);
+        assert_eq!(DXGI_DDI_ERR_WASSTILLDRAWING, 0x887B0001u32 as i32);
+        let doc = include_str!("../../../docs/UMD_STATE_TRACKER.md");
+        for needle in [
+            "intended honest critical",
+            "PFND3D10DDI_RESOURCEMAP",
+            "PFND3D10DDI_RESOURCECOPY",
+            "PFND3D10DDI_DRAW",
+            "PFND3D11DDI_CREATERESOURCE",
+            "E_OUTOFMEMORY",
+            "DXGI_ERROR_UNSUPPORTED",
+            "DXGI_DDI_ERR_WASSTILLDRAWING",
+            "D3DDDIERR_DEVICEREMOVED",
+            "fake success is worse",
+        ] {
+            assert!(doc.contains(needle), "policy doc missing: {needle}");
+        }
     }
 
     #[test]

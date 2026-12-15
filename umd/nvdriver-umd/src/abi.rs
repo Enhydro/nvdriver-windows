@@ -54,6 +54,18 @@ pub const E_INVALIDARG: i32 = 0x80070057u32 as i32;
 pub const E_OUTOFMEMORY: i32 = 0x8007000Eu32 as i32;
 pub const E_NOTIMPL: i32 = 0x80004001u32 as i32;
 pub const DXGI_ERROR_UNSUPPORTED: i32 = 0x887A0004u32 as i32;
+/// `DXGI_DDI_ERR_WASSTILLDRAWING` (public COM error-codes page): the GPU was
+/// busy when the operation was requested. The documented `pfnSetErrorCb`
+/// code for a `ResourceMap` call that arrived with
+/// `D3D10_DDI_MAP_FLAG_DONOTWAIT` (`PFND3D10DDI_RESOURCEMAP` remarks).
+pub const DXGI_DDI_ERR_WASSTILLDRAWING: i32 = 0x887B0001u32 as i32;
+/// `D3D10_DDI_MAP_FLAG_DONOTWAIT`. The public enum page
+/// (`D3D10_DDI_MAP_FLAG`) lists this as the only flag enumerator but prints
+/// no numeric value, so the bit position is **UNVERIFIED**: `0x1` is assumed
+/// (the runtime passes `Flags == 0` when the flag is absent — the
+/// `ResourceMap` page's sample asserts show `MapFlags == 0` — and it is the
+/// only defined flag bit).
+pub const DDI_MAP_FLAG_DONOTWAIT: u32 = 0x1;
 pub const S_OK: i32 = 0;
 /// `S_FALSE` (1): async query data not yet available; the caller polls
 /// again instead of blocking (D3D11 `GetData` contract). This is the
