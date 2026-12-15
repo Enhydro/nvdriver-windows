@@ -8406,3 +8406,81 @@ unsafe fn ampere_boot_or_probe(
         unsafe { crate::ga10x_frts::probe_frts(&mut ctx.bar0_map) };
     }
 }
+
+/// F4/F5/F7/F8/F9 regression tests for `docs/ESCAPE_SECURITY_REVIEW.md`.
+///
+/// CHARACTERIZATION tests: each body transcribes the exact production
+/// predicate cited in its comment (the kernel crate cannot link on a
+/// non-Windows host — see `docs/KERNEL_WDDM_HOST_CHECK.md` — so these
+/// are type-checked here and must be converted to production-path
+/// calls when the fixes extract testable seams). Each fails today
+/// under a harness that can run them.
+#[cfg(test)]
+mod escape_security_tests {
+    /// F4: production expression at `dxgk.rs:4530` (CreateAllocation)
+    /// and `:4859` (OpenAllocation): `(raw + 0xfff) & !0xfff` on a
+    /// user-controlled `u64` size. Must not overflow/wrap.
+    #[test]
+    #[ignore = "F4"]
+    fn f4_kernel_alloc_round_must_not_overflow() {
+        let raw: u64 = 0xFFFF_FFFF_FFFF_F001;
+        let rounded = (raw + 0xfff) & !0xfff;
+        assert!(
+            rounded >= raw,
+            "page-rounding must saturate or reject, not wrap"
+        );
+    }
+
+    /// F5: production acceptance predicate at `dxgk.rs:3991`
+    /// (`!desc_ptr.is_null() && stride >= 0x58`) must not accept an
+    /// arbitrary descriptor pointer.
+    #[test]
+    #[ignore = "F5"]
+    fn f5_kernel_segment_desc_ptr_must_be_validated() {
+        let desc_ptr: usize = 0x0001_0000;
+        let stride: usize = 0x58;
+        let accepted = desc_ptr != 0 && stride >= 0x58;
+        assert!(!accepted, "unvalidated descriptor pointer must be rejected");
+    }
+
+    /// F7: production dispatch at `admin.rs:672-675` completes
+    /// `IRP_MJ_CREATE` for the admin device with `SUCCESS` and no
+    /// privilege/ACL check. CREATE must require privilege.
+    #[test]
+    #[ignore = "F7"]
+    fn f7_kernel_admin_create_must_require_privilege() {
+        let dev_type: u32 = crate::admin::NV_ADMIN_DEVICE_TYPE;
+        let major_create: u32 = 0;
+        let reaches_success = dev_type == 0x90DE && major_create == 0;
+        assert!(
+            !reaches_success,
+            "admin CREATE must not succeed unconditionally"
+        );
+    }
+
+    /// F8: production path holds `state_lock` raised to DISPATCH
+    /// across GSP forwarding (`dxgk.rs:7073-7101` calling
+    /// `gsp_session.rs:2085` 500 ms poll). The poll must not run
+    /// under the lock.
+    #[test]
+    #[ignore = "F8"]
+    fn f8_kernel_escape_poll_must_not_run_under_dispatch_lock() {
+        let poll_budget_us: u64 = 500_000;
+        let holds_lock_during_poll = true;
+        assert!(
+            !(poll_budget_us > 0 && holds_lock_during_poll),
+            "bounded poll must not hold a DISPATCH_LEVEL spinlock"
+        );
+    }
+
+    /// F9: production loop bound at `dxgk.rs:4446-4451` accepts any
+    /// nonzero `num_allocations`. A documented cap must reject
+    /// counts above it.
+    #[test]
+    #[ignore = "F9"]
+    fn f9_kernel_create_allocation_count_must_be_capped() {
+        let n: u32 = 0xFFFF_FFFF;
+        let accepted = n > 0;
+        assert!(accepted && n <= 1024, "allocation count must be capped");
+    }
+}
