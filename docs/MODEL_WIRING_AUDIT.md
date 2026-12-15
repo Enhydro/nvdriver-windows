@@ -22,7 +22,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `dma_sg_iommu_model` | `gpu::dma_sg_iommu_model` | UNWIRED | 34 | 0% | 0 |
 | `dp_link_model` | `gpu::display::dp_link_model` | PARTIAL | 70 | 3% | 3 |
 | `dwm_session_model` | `gpu::display::dwm_session_model` | UNWIRED | 30 | 0% | 0 |
-| `edid` | `gpu::display::edid` | PARTIAL | 25 | 8% | 2 |
+| `edid` | `gpu::display::edid` | PARTIAL | 26 | 8% | 2 |
 | `engine_push_model` | `gpu::engine_push_model` | UNWIRED | 88 | 0% | 0 |
 | `evo_bringup` | `gpu::display::evo_bringup` | UNWIRED | 30 | 0% | 0 |
 | `evo_channel_model` | `gpu::display::evo_channel_model` | UNWIRED | 80 | 0% | 0 |
@@ -50,7 +50,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `irq_demux_model` | `gpu::irq_demux_model` | PARTIAL | 105 | 11% | 19 |
 | `isr_handoff_model` | `gpu::display::isr_handoff_model` | PARTIAL | 25 | 32% | 16 |
 | `mode_change_model` | `gpu::display::mode_change_model` | WIRED | 4 | 100% | 4 |
-| `mode_list` | `gpu::display::mode_list` | UNWIRED | 14 | 0% | 0 |
+| `mode_list` | `gpu::display::mode_list` | UNWIRED | 15 | 0% | 0 |
 | `modeset_matrix_model` | `gpu::display::modeset_matrix_model` | UNWIRED | 25 | 0% | 0 |
 | `mpo_model` | `gpu::display::mpo_model` | PARTIAL | 34 | 3% | 1 |
 | `mst_topology_model` | `gpu::display::mst_topology_model` | PARTIAL | 49 | 6% | 3 |
@@ -159,7 +159,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 ## `edid` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/edid.rs` (`gpu::display::edid`)
-- Public surface: 25 symbols; referenced: 2 (8%)
+- Public surface: 26 symbols; referenced: 2 (8%)
 - Referenced symbols: `parse_base_block`, `preferred_dtd`
 - KMD sites (2):
 
@@ -645,7 +645,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 ## `mode_list` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/mode_list.rs` (`gpu::display::mode_list`)
-- Public surface: 14 symbols; referenced: 0 (0%)
+- Public surface: 15 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
