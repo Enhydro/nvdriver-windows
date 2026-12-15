@@ -776,6 +776,34 @@ mod tests {
     }
 
     #[test]
+    fn signal_monitored_fence_pins_timeline_pending_and_monotonic_advance() {
+        // C2 pin (test-only slice of FENCE_TIMELINE_QUEUE_KERNEL_WIRING_SPEC
+        // C2): pins current `signal_monitored_fence` behaviour before any
+        // validate->publish reorder. The timeline advances monotonically,
+        // the signalled-waiter count is returned, each signal enqueues
+        // exactly one pending fence (node 0, hw_queue, monitored value),
+        // and a stale advance signals nobody and moves nothing.
+        let mut st = WddmState::new();
+        assert!(!st.sync_timeline.register_waiter(100, 0xBEEF).unwrap());
+        assert_eq!(st.signal_monitored_fence(60), 0);
+        assert_eq!(st.sync_timeline.current_value, 60);
+        assert_eq!(st.signal_monitored_fence(100), 1);
+        assert_eq!(st.sync_timeline.current_value, 100);
+
+        let ev60 = st.take_pending_interrupt().unwrap();
+        assert_eq!(ev60.node_ordinal, 0);
+        assert!(ev60.is_hw_queue);
+        assert_eq!(ev60.monitored_value, 60);
+        let ev100 = st.take_pending_interrupt().unwrap();
+        assert_eq!(ev100.monitored_value, 100);
+        assert!(ev100.is_hw_queue);
+
+        assert_eq!(st.signal_monitored_fence(50), 0);
+        assert_eq!(st.sync_timeline.current_value, 100);
+        assert!(st.sync_timeline.register_waiter(80, 0xCAFE).unwrap());
+    }
+
+    #[test]
     fn wddm_device_alloc_context_paging_submit_interrupt_lifecycle() {
         let mut st = WddmState::new();
         let dev = st.create_device(0).unwrap();
