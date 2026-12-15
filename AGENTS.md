@@ -134,6 +134,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/RESIZABLE_BAR_SPEC.md](docs/RESIZABLE_BAR_SPEC.md) — Resizable BAR spec for GA10x/Ada/Blackwell (read-only detection, size-aware segment plan, no-resize ruling). Static `[A]`, not GPU-verified.
 - [docs/MPO_HDR_VRR_KERNEL_WIRING_SPEC.md](docs/MPO_HDR_VRR_KERNEL_WIRING_SPEC.md) — MPO3/HDR/VRR kernel wiring spec (roadmap rank 28). Design `[A]`, not GPU-verified.
 - [docs/INF_PACKAGING_REVIEW.md](docs/INF_PACKAGING_REVIEW.md) — INF packaging review vs public Microsoft requirements. Static `[A]`, not GPU-verified.
+- [docs/TDR_RECOVERY_KERNEL_SPEC.md](docs/TDR_RECOVERY_KERNEL_SPEC.md) — WDDM TDR kernel spec: QueryEngineStatus/ResetEngine/ResetFromTimeout/RestartFromTimeout/CollectDbgInfo/PreemptCommand contracts vs current seats on main, pure-model decisions (present_gate note_tdr, submit/hw-queue TDR plans, flip-chain drain), exact drain order, GSP/FLR exclusion on GA104, post-mortem klog/WinDbg data, ranked wiring commits R1–R7. Design only [A], not GPU-verified.
 
 ---
 
