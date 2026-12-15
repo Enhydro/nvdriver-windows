@@ -362,6 +362,12 @@ fn mpo_caps_single_plane() {
     assert_eq!(caps.max_planes, 1);
     assert!(!caps.supports_overlay);
     assert!(!caps.supports_mpo3);
+    // R1/C1 pin [V] (MPO_HDR_VRR_KERNEL_WIRING_SPEC.md §4/§7-C1 at
+    // 274737f6; DX12_WDDM2_KERNEL_CONTRACT_SPEC.md §7-R1 at 171ae800):
+    // the KMD-internal honest statement stays single-plane, so the
+    // dormant gamma/MPO handlers cannot become live over-claims via
+    // QueryVidPnHWCapability. Any MPO enable must update this pin in
+    // the same commit that flips the caps.
     assert_eq!(caps.max_queued_flips, 1);
 }
 

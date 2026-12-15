@@ -3513,6 +3513,123 @@ mod tests {
         }
     }
 
+    // --- R1 caps pins [V] (docs/DX12_WDDM2_KERNEL_CONTRACT_SPEC.md §6.2/§7-R1
+    // at 171ae800; docs/MPO_HDR_VRR_KERNEL_WIRING_SPEC.md §4/§7-C1 at 274737f6).
+    // Test-only: these record the CURRENT `fill_driver_caps_baseline` /
+    // `fill_wddm_ext_caps` claims so any future caps change is deliberate.
+    // Claims the specs flag as over-claims are NOT fixed here; they are
+    // pinned below as ignored known-divergence tests with the exact
+    // expected-honest values. No behaviour change in this commit. [A]/[V]
+
+    #[test]
+    fn r1_driver_caps_baseline_current_claims_pinned() {
+        let mut caps = [0xffu8; 0x250];
+        fill_driver_caps_baseline(&mut caps).unwrap();
+        let at32 = |off: usize| u32::from_le_bytes(caps[off..off + 4].try_into().unwrap());
+        let at64 = |off: usize| u64::from_le_bytes(caps[off..off + 8].try_into().unwrap());
+        assert_eq!(at64(0x000), 0x0000_FFFF_FFFF_FFFF);
+        assert_eq!(at32(0x008), 0x1000);
+        assert_eq!(at64(0x010), 0x0000_0002_0000_0000);
+        assert_eq!(at32(0x018), 64);
+        assert_eq!(at32(0x01c), 64);
+        assert_eq!(at32(0x020), 0x3);
+        assert_eq!(at32(0x038), 1); // MaxQueuedFlipOnVSync
+        assert_eq!(at32(0x03c), 0x2); // FlipCaps: FlipOnVSyncMmIo only
+        assert_eq!(at32(0x040), 0x1d); // SchedulingCaps (see known-divergence pin)
+        assert_eq!(at32(0x044), 0x62); // MemoryManagementCaps (see known-divergence pin)
+        assert_eq!(at32(0x048), 2); // PagingNode
+        assert_eq!(at32(0x04c), 6); // NbAsymmetricProcessingNodes
+        assert_eq!(at32(0x150), 0x2600); // WDDMVersion 2.6
+        assert_eq!(at32(0x210), 100); // GraphicsPreemptionGranularity
+        assert_eq!(at32(0x214), 100); // ComputePreemptionGranularity
+        assert_eq!(caps[0x218], 1); // SupportNonVGA
+        assert_eq!(caps[0x238], 1); // SupportSurpriseRemoval
+                                    // SupportDirectFlip byte (offset per docs/UMD_D3D11_CONTRACT.md:176).
+        assert_eq!(caps[0x21b], 0);
+        // Every byte outside the written ranges above must stay zero. This
+        // pins the MPO-spec §4 zero fields (GammaRampCaps/ColorTransformCaps
+        // union, SupportMultiPlaneOverlay, MaxOverlayPlanes,
+        // SupportMultiPlaneOverlayImmediateFlip,
+        // MaxQueuedMultiPlaneOverlayFlipVSync, SupportDirectFlip) without
+        // guessing their offsets: claiming any of them writes a byte
+        // outside this allowlist and turns this test red on purpose.
+        const WRITTEN: [(usize, usize); 9] = [
+            (0x000, 0x008),
+            (0x008, 0x00c),
+            (0x010, 0x018),
+            (0x018, 0x024),
+            (0x038, 0x050),
+            (0x150, 0x154),
+            (0x210, 0x218),
+            (0x218, 0x219),
+            (0x238, 0x239),
+        ];
+        for (i, &b) in caps.iter().enumerate() {
+            if !WRITTEN.iter().any(|&(lo, hi)| i >= lo && i < hi) {
+                assert_eq!(b, 0, "unexpected nonzero caps byte at +{i:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn r1_driver_caps_baseline_short_buffer_pinned() {
+        // Minimum accepted length (0x154): the +0x210.. fields are absent,
+        // and the head claims are identical to the full-buffer values.
+        let mut caps = [0xffu8; 0x154];
+        fill_driver_caps_baseline(&mut caps).unwrap();
+        let at32 = |off: usize| u32::from_le_bytes(caps[off..off + 4].try_into().unwrap());
+        assert_eq!(at32(0x040), 0x1d);
+        assert_eq!(at32(0x044), 0x62);
+        assert_eq!(at32(0x150), 0x2600);
+        assert!(caps[0x100..0x150].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn r1_fill_wddm_ext_caps_current_value_pinned() {
+        // Currently dead code: definition only, no caller in dxgk.rs
+        // (DX12 spec §6.2; numbering OPEN-Q4). Pinning the return value
+        // records that state so wiring it up later is a deliberate change.
+        let mut out = [0xffu8; 16];
+        fill_wddm_ext_caps(&mut out).unwrap();
+        assert_eq!(u32::from_le_bytes(out[0..4].try_into().unwrap()), 0xb);
+        assert!(out[4..].iter().all(|&b| b == 0));
+    }
+
+    /// Known divergence (DX12 spec §2.2/§7-R1, OPEN-Q2): bit1
+    /// `DedicatedPagingEngine` is reserved and must be zero per public
+    /// DXGK_VIDMMCAPS, yet the baseline writes 0x62. Honest value: 0x60
+    /// (bit5 VirtualAddressingSupported | bit6 GpuMmuSupported only).
+    /// Un-ignore only in the commit that clears the bit (product
+    /// decision for Orchestrators A/B; not this test-only commit).
+    #[test]
+    #[ignore = "known-divergence R1: MemoryManagementCaps 0x62 sets reserved DedicatedPagingEngine bit1; honest value 0x60 (DX12 spec 171ae800 s2.2/R1)"]
+    fn known_divergence_r1_memory_management_caps_reserved_bit_clear() {
+        let mut caps = [0u8; 0x250];
+        fill_driver_caps_baseline(&mut caps).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(caps[0x044..0x048].try_into().unwrap()),
+            0x60
+        );
+    }
+
+    /// Known divergence (DX12 spec §6.2/§7-R1): SchedulingCaps 0x1d claims
+    /// PreemptionAware (bit2, 0x04) and CancelCommandAware (bit4, 0x10)
+    /// per public DXGK_VIDSCHCAPS bit order, while the spec rates the
+    /// claim PARTIAL ("claims exceed proof"; handlers are modelled
+    /// slots). Honest curtailed value: 0x09 (MultiEngineAware bit0 |
+    /// NoDmaPatching bit3). NoDmaPatching itself is OPEN-Q5 and is left
+    /// untouched here. Un-ignore only via the R1 re-audit decision.
+    #[test]
+    #[ignore = "known-divergence R1: SchedulingCaps 0x1d claims unproven PreemptionAware|CancelCommandAware; honest curtailed value 0x09 (DX12 spec 171ae800 s6.2/R1)"]
+    fn known_divergence_r1_scheduling_caps_unproven_bits_clear() {
+        let mut caps = [0u8; 0x250];
+        fill_driver_caps_baseline(&mut caps).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(caps[0x040..0x044].try_into().unwrap()),
+            0x09
+        );
+    }
+
     #[test]
     fn wave14_live_rtx5090_621_wire_parity_regression() {
         use controls::cmd;
