@@ -34,6 +34,17 @@ pub const fn is_stale(prev: u32, fence: u32) -> bool {
     prev.wrapping_sub(fence) < HALF
 }
 
+/// True when the serial tracker (`tracked`, last notified) has advanced
+/// strictly past the plain `fetch_max` mirror (`completed`) in serial
+/// order — the wrap divergence the QueryCurrentFence C1 pin logs. The
+/// reverse gap (mirror ahead of tracker) is the benign publication
+/// window: the notify path updates the mirror before
+/// `accept_completion` stores the notified fence, and a query that
+/// reads after its own sync-notify close-out must not log that lag.
+pub const fn tracker_is_ahead_of_mirror(completed: u32, tracked: u32) -> bool {
+    tracked != completed && !is_stale(completed, tracked)
+}
+
 /// `fence` serially after `submitted`. Caller tracks whether any
 /// submit was recorded (the `0` fence value is legitimate post-wrap).
 const fn is_ahead_of_submitted(submitted: u32, fence: u32) -> bool {
@@ -43,6 +54,10 @@ const fn is_ahead_of_submitted(submitted: u32, fence: u32) -> bool {
 /// Serial-aware max for the submitted/notified accumulators: stores
 /// `fence` when it is serially after `cur` (or nothing was stored yet,
 /// `cur == 0` with no flag — first write wins through the caller flag).
+/// Known limitation (F2, pre-existing): `cur == 0` conflates
+/// nothing-stored with a legitimate post-wrap fence 0, so a
+/// serially-older fence can overwrite a stored 0; see the ignored
+/// `serial_max_does_not_regress_a_legit_post_wrap_zero` test.
 fn serial_max(slot: &AtomicU32, fence: u32) {
     let _ = slot.try_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
         Some(if cur == 0 || serial_lt(cur, fence) {
@@ -290,6 +305,37 @@ mod tests {
         assert_eq!(f.last_notified(1), 1);
         assert_eq!(mirror, 0xffff_ffff);
         assert_ne!(f.last_notified(1), mirror);
+    }
+
+    #[test]
+    fn tracker_ahead_predicate_ignores_publication_window_lag() {
+        // F1 pin: the QueryCurrentFence C1 log must fire only on a real
+        // tracker-ahead (wrap) divergence, never on the benign window
+        // where the plain mirror (`fetch_max`) has landed but
+        // `accept_completion` has not stored the notified fence yet.
+        assert!(!tracker_is_ahead_of_mirror(51, 50)); // mirror ahead: window
+        assert!(!tracker_is_ahead_of_mirror(50, 50));
+        assert!(!tracker_is_ahead_of_mirror(0, 0));
+        assert!(tracker_is_ahead_of_mirror(0xffff_ffff, 1)); // wrap divergence
+        assert!(tracker_is_ahead_of_mirror(5, 7));
+
+        let f = NodeFences::new();
+        f.note_submitted(1, 50);
+        let mirror = 50u32; // fetch_max done, accept not yet run
+        assert!(!tracker_is_ahead_of_mirror(mirror, f.last_notified(1)));
+        assert!(f.accept_completion(1, 50));
+        assert!(!tracker_is_ahead_of_mirror(mirror, f.last_notified(1)));
+    }
+
+    #[test]
+    #[ignore = "F2 pre-existing: serial_max cur==0 conflates nothing-stored with a legit post-wrap fence 0"]
+    fn serial_max_does_not_regress_a_legit_post_wrap_zero() {
+        let f = NodeFences::new();
+        f.note_submitted(1, 0xffff_ffff);
+        f.note_submitted(1, 0); // legitimate post-wrap zero
+        assert_eq!(f.last_submitted(1), 0);
+        f.note_submitted(1, 0xffff_fffe); // serially before 0: must not regress
+        assert_eq!(f.last_submitted(1), 0);
     }
 
     #[test]

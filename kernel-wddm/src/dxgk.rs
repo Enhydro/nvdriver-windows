@@ -7590,25 +7590,6 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
         .last_completed_fence
         .get(node)
         .map_or(0, |fence| fence.load(Ordering::Acquire));
-    // C1 pin (no behaviour change): the return below still uses
-    // `completed` from the plain `fetch_max` mirror. Dual-read the
-    // serial tracker and log any divergence (the two disagree across
-    // the u32 wrap) so the future source swap is observable in a guest
-    // klog before it changes any return value. `last_notified` is a
-    // safe atomic load; no lock is taken and nothing is written back.
-    let tracked = ctx.fences.last_notified(node);
-    if tracked != completed {
-        static QCF_DIV_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
-        record_if_changed(
-            &QCF_DIV_LAST,
-            b"QcfDiv",
-            (u64::from(completed) << 32) | u64::from(tracked),
-            u64::from(completed),
-            u64::from(tracked),
-            u64::from(arg.node_ordinal),
-            0,
-        );
-    }
     // Flag-aware staleness (P-Ember-B4): `last_notified == 0` can mean
     // "nothing notified yet" or a real post-wrap fence 0; the direct
     // serial `is_stale(0, completed)` cannot tell those apart.
@@ -7619,6 +7600,27 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
         // SAFETY: `ctx` is the live adapter context and the node index was
         // checked against its completion array; no adapter lock is held.
         unsafe { notify_dma_completed_sync(ctx, completed, arg.node_ordinal, arg.engine_ordinal) };
+    }
+    // C1 pin (no behaviour change; F1 fix): the return below still uses
+    // `completed` from the plain `fetch_max` mirror. Read the serial
+    // tracker only AFTER the sync-notify close-out above, so the benign
+    // publication window (mirror updated before `accept_completion`
+    // stores notified) cannot log. The predicate fires only when the
+    // tracker is serially ahead of the mirror — the u32-wrap divergence
+    // the future source swap must observe. Mirror-ahead lag stays
+    // silent. Safe atomic load; no lock, nothing written back.
+    let tracked = ctx.fences.last_notified(node);
+    if nv_win_core::fence_tracker::tracker_is_ahead_of_mirror(completed, tracked) {
+        static QCF_DIV_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        record_if_changed(
+            &QCF_DIV_LAST,
+            b"QcfDiv",
+            (u64::from(completed) << 32) | u64::from(tracked),
+            u64::from(completed),
+            u64::from(tracked),
+            u64::from(arg.node_ordinal),
+            0,
+        );
     }
     arg.current_fence = completed;
     static QUERY_COUNT: AtomicU64 = AtomicU64::new(0);
