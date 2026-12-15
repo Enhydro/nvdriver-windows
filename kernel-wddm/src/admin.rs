@@ -345,17 +345,38 @@ unsafe fn handle_admin_rm_control_nvos54(
             let vslice =
                 // SAFETY: pointer/length come from the validated allocation above (non-null check and exact size precede this slice construction)
                 unsafe { core::slice::from_raw_parts_mut(bus_v2_raw.cast::<u8>(), bus_v2_len) };
-            // SAFETY: pointer was null-checked at handler entry and the object stays valid under the lock held here
-            let gsp = unsafe { &mut *ctx.gsp_session };
-            match gsp.forward_rm_control_live(&mut ctx.bar0_map, 0x2080_1823, vslice) {
-                Ok(s) => {
-                    if s == NvStatus::OK && vslice.len() >= 12 {
-                        let pci_bus = (ctx.rm_server.gpu_id() >> 8) & 0xff;
-                        nv_win_abi::escape_params::patch_bus_get_info_v2(vslice, pci_bus);
+            // F2 consult (deny-by-default): the hardcoded BUS_GET_INFO_V2
+            // live forward requires the audited allowlist and an allowing
+            // hw_gate. The admin device carries no ownership handles, so
+            // gate-only discipline applies; on deny the request resolves
+            // locally via dispatch_control_params (model-local bus info,
+            // or INVALID_CLIENT for unvalidated handles) with no live RM
+            // call. nvidia-smi/admin tooling behaviour change: live
+            // GSP-RM bus values only once the KMD wires Gate5Inputs.
+            if ctx
+                .rm_server
+                .admin_forward_allowed(nv_win_core::gpu::gsp_rpc::GspAbiVersion::R620, 0x2080_1823)
+            {
+                // SAFETY: pointer was null-checked at handler entry and the object stays valid under the lock held here
+                let gsp = unsafe { &mut *ctx.gsp_session };
+                match gsp.forward_rm_control_live(&mut ctx.bar0_map, 0x2080_1823, vslice) {
+                    Ok(s) => {
+                        if s == NvStatus::OK && vslice.len() >= 12 {
+                            let pci_bus = (ctx.rm_server.gpu_id() >> 8) & 0xff;
+                            nv_win_abi::escape_params::patch_bus_get_info_v2(vslice, pci_bus);
+                        }
+                        s
                     }
-                    s
+                    Err(_) => NvStatus::NOT_SUPPORTED,
                 }
-                Err(_) => NvStatus::NOT_SUPPORTED,
+            } else {
+                ctx.rm_server.dispatch_control_params(
+                    identity,
+                    req.h_client,
+                    req.h_object,
+                    0x2080_1823,
+                    vslice,
+                )
             }
         } else {
             // When live RTX 5090 GSP-RM is online, prefer live silicon GSP-RM for all flat
@@ -363,13 +384,15 @@ unsafe fn handle_admin_rm_control_nvos54(
             // (`0x2080_0406` timer correlation, `0x2080_0142` GPU ID, `0x2080_014a` RUSD probe)
             // and explicit `nvdriver` unlock controls (`0x0080_0289` virtualization mode).
             let keep_local_first = nv_win_abi::escape_params::is_local_first_cmd(req.cmd);
+            // F2: allowlist alone is not sufficient for a live forward —
+            // the hw_gate must also allow (deny-by-default; the admin
+            // device has no ownership handles to consult).
             let can_gsp = !keep_local_first
                 && !ctx.gsp_session.is_null()
                 && nv_win_abi::escape_params::cmd_family_gsp_eligible(req.cmd)
-                && nv_win_core::gpu::gsp_pointer_controls::forwards_flat(
-                    nv_win_core::gpu::gsp_rpc::GspAbiVersion::R620,
-                    req.cmd,
-                );
+                && ctx
+                    .rm_server
+                    .admin_forward_allowed(nv_win_core::gpu::gsp_rpc::GspAbiVersion::R620, req.cmd);
             if can_gsp {
                 // SAFETY: pointer was null-checked at handler entry and the object stays valid under the lock held here
                 let gsp = unsafe { &mut *ctx.gsp_session };

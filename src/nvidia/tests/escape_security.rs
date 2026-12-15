@@ -224,6 +224,93 @@ fn f2_forwarding_requires_allowlist_gate_and_validated_caller() {
     assert_eq!(fwd.calls, 1, "alloc escapes must never forward");
 }
 
+/// F2 residual (dxgk.rs `0x2080_1802` -> live `0x2080_1823` forward):
+/// the kernel consult composes allowlist + ownership + hw_gate, all
+/// deny-by-default. Host-testable predicate half lives here; the kernel
+/// site consults exactly these three public predicates.
+///
+/// Behaviour note (B ruling section 30): with the gate unset (today's
+/// KMD state) the live forward is denied and nvml/nvidia-smi
+/// BUS_GET_INFO queries receive `NOT_SUPPORTED` (ownership failure:
+/// `INVALID_CLIENT`) in the escape status field with **no copy-back**
+/// to the caller buffer (transport still SUCCESS) instead of live
+/// GSP-RM values. The pre-ruling null-session OK + patched copy-back
+/// behaviour is superseded by section 30 rules 1-3.
+#[test]
+fn f2_bus_get_info_v2_live_forward_requires_allowlist_gate_and_ownership() {
+    use nv_win_core::gpu::gsp_pointer_controls::forwards_flat;
+    use nv_win_core::gpu::gsp_rpc::GspAbiVersion;
+    use nv_win_core::hw_gate::{Gate5Inputs, Gate5Stage};
+
+    fn consult(srv: &RmServer, h_client: u32, h_object: u32) -> bool {
+        forwards_flat(GspAbiVersion::R620, 0x2080_1823)
+            && srv.client_object_valid(h_client, h_object)
+            && srv.gsp_forward_gate_allows()
+    }
+
+    let mut srv = RmServer::new();
+    let (client, st) = alloc_inline_escape(&mut srv, 0, 0, 0, 0x0000_0041);
+    assert_eq!(st, NvStatus::OK.0);
+    assert_ne!(client, 0);
+    // Ownership predicate.
+    assert!(srv.client_object_valid(client, client));
+    assert!(!srv.client_object_valid(0, client));
+    assert!(!srv.client_object_valid(client, 0xDEAD_BEEF));
+    // Allowlist includes BUS_GET_INFO_V2; gate denies by default.
+    assert!(forwards_flat(GspAbiVersion::R620, 0x2080_1823));
+    assert!(!srv.gsp_forward_gate_allows());
+    assert!(!consult(&srv, client, client), "gate deny must block");
+    // Gate open: validated caller forwards; rejected caller never does.
+    srv.set_gsp_forward_gate_inputs(Gate5Inputs {
+        opt_in_present: true,
+        lock_clear: true,
+        previous_boot_abrupt: false,
+        crash_acknowledged: false,
+        completed_stage: 0,
+        attempted_this_load: false,
+        requested_stage: Gate5Stage::RmOnly,
+    });
+    assert!(consult(&srv, client, client));
+    assert!(!consult(&srv, 0, client));
+    assert!(!consult(&srv, client, 0xDEAD_BEEF));
+}
+
+/// F2 residual (admin.rs live forwards): the NvAdminDevice paths have
+/// no client/object ownership to consult, so the discipline is
+/// allowlist + hw_gate only, deny-by-default. Host-testable predicate:
+/// `RmServer::admin_forward_allowed` (used by both admin.rs sites).
+///
+/// Behaviour note: until the KMD wires real Gate5Inputs, admin-device
+/// BUS_GET_INFO_V2 and other previously-live admin controls resolve
+/// locally (`dispatch_control_params`) instead of live GSP-RM values;
+/// nvidia-smi/admin tooling sees model-local data or NOT_SUPPORTED /
+/// INVALID_CLIENT, never an ungated live forward.
+#[test]
+fn f2_admin_forward_requires_allowlist_and_gate() {
+    use nv_win_core::gpu::gsp_rpc::GspAbiVersion;
+    use nv_win_core::hw_gate::{Gate5Inputs, Gate5Stage};
+
+    let mut srv = RmServer::new();
+    // Gate deny-by-default: even the allowlisted BUS_GET_INFO_V2 is denied.
+    assert!(!srv.admin_forward_allowed(GspAbiVersion::R620, 0x2080_1823));
+    assert!(!srv.admin_forward_allowed(GspAbiVersion::R620, 0x2080_0110));
+    // Gate open: allowlisted cmds forward, mutating/unknown never do.
+    srv.set_gsp_forward_gate_inputs(Gate5Inputs {
+        opt_in_present: true,
+        lock_clear: true,
+        previous_boot_abrupt: false,
+        crash_acknowledged: false,
+        completed_stage: 0,
+        attempted_this_load: false,
+        requested_stage: Gate5Stage::RmOnly,
+    });
+    assert!(srv.admin_forward_allowed(GspAbiVersion::R620, 0x2080_1823));
+    assert!(srv.admin_forward_allowed(GspAbiVersion::R620, 0x2080_0110));
+    assert!(!srv.admin_forward_allowed(GspAbiVersion::R620, 0x2080_e0af));
+    assert!(!srv.admin_forward_allowed(GspAbiVersion::R620, 0x2080_ffff));
+    assert!(!srv.admin_forward_allowed(GspAbiVersion::R580, 0x2080_1208));
+}
+
 /// F4 (model layer): absurd allocation sizes must be rejected, not
 /// accepted with a saturating-aligned size.
 #[test]

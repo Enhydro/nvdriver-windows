@@ -228,8 +228,26 @@ impl RmServer {
     }
 
     /// True only when the supplied gate inputs evaluate to Allow.
-    fn gsp_forward_gate_allows(&self) -> bool {
+    /// Consulted by kernel live-forward sites (F2) before any
+    /// user-originated control executes on GSP-RM.
+    pub fn gsp_forward_gate_allows(&self) -> bool {
         evaluate_gate5(&self.gsp_forward_gate) == GateDecision::Allow
+    }
+
+    /// Admin-device live-forward consult (F2): the NvAdminDevice paths
+    /// carry no client/object handles to validate, so the discipline
+    /// is allowlist + hw_gate only, deny-by-default until the KMD
+    /// supplies real gate inputs via
+    /// [`RmServer::set_gsp_forward_gate_inputs`].
+    pub fn admin_forward_allowed(&self, abi: GspAbiVersion, cmd: u32) -> bool {
+        gsp_pointer_controls::forwards_flat(abi, cmd) && self.gsp_forward_gate_allows()
+    }
+
+    /// Ownership consult for kernel live-forward sites (F2): the
+    /// caller-supplied `(h_client, h_object)` pair must name a live
+    /// client and an object it owns. `h_client == 0` never validates.
+    pub fn client_object_valid(&self, h_client: u32, h_object: u32) -> bool {
+        self.has_client(h_client) && self.has_object(h_client, h_object)
     }
 
     /// Updates the reported adapter/GPU ID (e.g. `(pci_bus << 8)` = `0x0600` on Bus 6).
