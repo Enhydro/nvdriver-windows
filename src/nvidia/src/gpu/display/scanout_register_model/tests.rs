@@ -1055,7 +1055,7 @@ fn attest_vga_and_inst_vram_are_required_kinds() {
     // range refuses unverified.
     let reported = ReportedReserves::new(
         0x1000_0000,
-        Some((0x0C00_0000, 0x0400_0000)),
+        Some((0x0C00_0000, 0x0100_0000)),
         None,
         None,
         Some((0x0FFE_0000, 0x0002_0000)),
@@ -1063,7 +1063,7 @@ fn attest_vga_and_inst_vram_are_required_kinds() {
     )
     .expect("cited ranges valid");
     let exact = [
-        (ReserveKind::Wpr, 0x0C00_0000, 0x0400_0000),
+        (ReserveKind::Wpr, 0x0C00_0000, 0x0100_0000),
         (ReserveKind::Vga, 0x0FFE_0000, 0x0002_0000),
         (ReserveKind::InstVram, 0x0200_0000, 0x0001_0000),
     ];
@@ -1092,7 +1092,7 @@ fn attest_vga_and_inst_vram_are_required_kinds() {
     // Invented Vga against an unsourced reported range refuses.
     let wpr_only = ReportedReserves::new(
         0x1000_0000,
-        Some((0x0C00_0000, 0x0400_0000)),
+        Some((0x0C00_0000, 0x0100_0000)),
         None,
         None,
         None,
