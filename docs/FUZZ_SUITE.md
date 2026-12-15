@@ -684,6 +684,19 @@ checksum-block pinning and every truncation), `monitor_name` /
 `handle_hpd` truth table over all 256 IRQ vectors, and
 `ShortAudioDesc::is_lpcm`. Registered in `tools/run_fuzz_suite.sh`.
 
+`umd/nvdriver-umd/tests/fuzz_surface_scene.rs` — UMD surface/scene
+paths with no prior fuzz target: `copy_rect` / `copy_rect_same`
+(incl. overlap refusal) / `blt_stretch_nearest` / `blend_over`
+against independent clip+convert oracles with full-buffer equality
+(refusals write nothing; pitch padding and sentinel tails intact),
+`blend_over` exact 8-bit and R10 oracles plus exact-regime F16 pins,
+`refexec::execute_scene` clear-rect oracle, hostile/truncated
+streams with texture/depth guards, determinism, and
+`execute`/`execute_scene` wrapper equivalence, and
+`shader_vm::run_cs` raw/structured UAV store-load chains, atomics,
+`ISHL`, budget/`OP_SYNC`/flag refusals, and seeded random-stream
+determinism. Registered in `tools/run_fuzz_suite.sh`.
+
 `src/nvidia/tests/fuzz_notifier_bind.rs` (Item 3) —
 `notifier_bind_model::NotifierBinder` under seeded random
 stage/publish/withdraw/release/tick streams (6 seeds x 600 ops,
