@@ -4,8 +4,10 @@
 //! Every field order/size below is taken from the cited Microsoft
 //! Learn reference page (evidence `[D]` public documentation); no
 //! numeric value is guessed. Where the pages do not pin a question
-//! (AdapterPerfData packing, MPO query types), the item is listed
-//! OPEN in `docs/WDDM_ARG_LAYOUTS.md` instead of being invented here.
+//! (AdapterPerfData total size, MPO query types, the eight
+//! undocumented BuildPagingBuffer union members, the CancelCommand
+//! `Flags` member), the item is listed UNDERIVABLE in
+//! `docs/WDDM_ARG_LAYOUTS.md` instead of being invented here.
 //!
 //! x64 layout assumed throughout (pointer = 8 bytes, `UINT`/`LONG` =
 //! 4 bytes, natural alignment, no packing pragmas documented on the
@@ -41,6 +43,21 @@ pub struct DxgkArgSetPointerPosition {
 pub const SETPOINTERPOSITION_FLAG_VISIBLE: u32 = 1 << 0;
 pub const SETPOINTERPOSITION_FLAG_PROCEDURAL: u32 = 1 << 1;
 
+/// `DXGK_SETPOINTERPOSITIONFLAGS` Reserved mask (d3dkmddi.h): bits
+/// 2..32; the page states Reserved "should be set to zero" (the
+/// remaining 30 bits of `Value`). No further bits are documented.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_setpointerpositionflags
+pub const SETPOINTERPOSITION_FLAG_RESERVED_MASK: u32 = 0xFFFF_FFFC;
+
+/// `DXGK_SETPOINTERPOSITIONFLAGS` (d3dkmddi.h) — union word:
+/// Visible bit0 (1 bit), Procedural bit1 (1 bit), Reserved bits2..32
+/// (30 bits, must be zero); x64 size 4.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkSetPointerPositionFlags {
+    pub value: u32,
+}
+
 /// `DXGKARG_SETPOINTERSHAPE` (d3dkmddi.h) — Flags, Width, Height, Pitch,
 /// VidPnSourceId, pPixels, XHot, YHot.
 /// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_setpointershape
@@ -63,6 +80,22 @@ pub struct DxgkArgSetPointerShape {
 pub const POINTER_FLAG_MONOCHROME: u32 = 1 << 0;
 pub const POINTER_FLAG_COLOR: u32 = 1 << 1;
 pub const POINTER_FLAG_MASKED_COLOR: u32 = 1 << 2;
+
+/// `DXGK_POINTERFLAGS` Reserved mask (d3dkmddi.h): bits 3..32; the
+/// page states Reserved "should be set to zero" (the remaining 29
+/// bits of `Value`). No semantics beyond the three documented bits
+/// are documented.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_pointerflags
+pub const POINTER_FLAG_RESERVED_MASK: u32 = 0xFFFF_FFF8;
+
+/// `DXGK_POINTERFLAGS` (d3dkmddi.h) — union word: Monochrome bit0
+/// (1 bit), Color bit1 (1 bit), MaskedColor bit2 (1 bit), Reserved
+/// bits3..32 (29 bits, must be zero); x64 size 4.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkPointerFlags {
+    pub value: u32,
+}
 
 /// `DXGKARG_QUERYVIDPNHWCAPABILITY` (d3dkmddi.h) — hFunctionalVidPn,
 /// SourceId, TargetId, VidPnHWCaps (`D3DKMDT_VIDPN_HW_CAPABILITY`).
@@ -99,6 +132,14 @@ pub const VIDPN_HW_CAP_DRIVER_CLONING: u32 = 1 << 2;
 pub const VIDPN_HW_CAP_DRIVER_COLOR_CONVERT: u32 = 1 << 3;
 pub const VIDPN_HW_CAP_DRIVER_LINKED_ADAPTER_OUTPUT: u32 = 1 << 4;
 pub const VIDPN_HW_CAP_DRIVER_REMOTE_DISPLAY: u32 = 1 << 5;
+
+/// `D3DKMDT_VIDPN_HW_CAPABILITY` Reserved mask (d3dkmdt.h): bits
+/// 6..32 (26 bits). The page states the driver "must set this value
+/// to 0". Whether dxgkrnl zero-initializes the incoming word before
+/// the call is not stated on any page read (UNDERIVABLE, behavioral);
+/// the kernel handler writes the word explicitly.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmdt/ns-d3dkmdt-_d3dkmdt_vidpn_hw_capability
+pub const VIDPN_HW_CAP_RESERVED_MASK: u32 = 0xFFFF_FFC0;
 
 /// `DXGKARG_RECOMMENDFUNCTIONALVIDPN` (d3dkmddi.h) — NumberOfVidPnTargets,
 /// pVidPnTargetPrioritizationVector, hRecommendedFunctionalVidPn,
@@ -180,12 +221,13 @@ pub const CHILD_STATUS_MIRACAST_CONNECTION: u32 = 3;
 /// Temperature (`ULONG`), PowerStateOverride (`UCHAR`).
 /// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmdt/ns-d3dkmdt-_dxgk_adapter_perfdata
 ///
-/// OPEN: the page shows no packing pragma or total size. Natural
-/// alignment gives size 0x38 here; the repo's earlier WDK-header
-/// measurement claimed `#pragma pack(1)` (0x35). Field offsets are
-/// identical under both; total size is listed OPEN in
-/// `docs/WDDM_ARG_LAYOUTS.md` and this struct asserts the natural
-/// layout only.
+/// UNDERIVABLE total size: the page shows no packing pragma or total
+/// size, so the total cannot be derived from the Learn page alone —
+/// natural alignment gives 0x38 (asserted here for this mirror) while
+/// the repo handler's earlier WDK-header measurement claimed
+/// `#pragma pack(1)` (0x35; not a Learn struct page). Field offsets
+/// through PowerStateOverride at 0x34 are identical under both; the
+/// total size is listed UNDERIVABLE in `docs/WDDM_ARG_LAYOUTS.md`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DxgkAdapterPerfData {
@@ -200,6 +242,19 @@ pub struct DxgkAdapterPerfData {
     pub power_state_override: u8,
     pub _pad: [u8; 3],
 }
+
+/// `DXGK_QUERYADAPTERINFOTYPE` documented endpoints relevant to the
+/// MPO-capability question (d3dkmddi.h): the page enumerates values
+/// 0..=48 (value 32 skipped, unnamed) with no MPO-specific member;
+/// the closest documented entries are `DXGKQAITYPE_SCANOUT_CAPS`=33
+/// and the perf-data family (24/25/26, mirrored as
+/// `QueryAdapterInfoType` in `wddm.rs`). An MPO query type is
+/// therefore UNDERIVABLE from the public enumeration — no value is
+/// invented here.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ne-d3dkmddi-_dxgk_queryadapterinfotype
+pub const QUERYADAPTERINFOTYPE_SCANOUT_CAPS: u32 = 33;
+/// `DXGKQAITYPE_PAGINGPROCESSGPUVASIZE`=48, the last documented value.
+pub const QUERYADAPTERINFOTYPE_PAGINGPROCESSGPUVASIZE: u32 = 48;
 
 /// `DXGK_SEGMENTBANKPREFERENCE` (d3dkmddi.h) — bitfield word, in order:
 /// Bank0 bits0..7 (7 bits), Direction0 bit7 (1), Bank1 bits8..15 (7),
@@ -717,7 +772,9 @@ pub const NOTIFYRESIDENCY_RESIDENT: u32 = 1 << 0;
 /// CopyPageTableEntries/UpdateContextAllocation/NotifyResidency);
 /// SignalMonitoredFence/NotifyFenceResidency/MmapMmu/UnmapMmu/
 /// NotifyResidency2/Transfer2/Fill2/DiscardContent2 have no field
-/// layout on any public page found and stay OPEN in the opaque
+/// layout on any public page found (rechecked 2026-12-14: guessed
+/// per-type slugs 404; site search returns only this parent page and
+/// the operation-enum page) and stay UNDERIVABLE in the opaque
 /// `operation_union` payload (see `docs/WDDM_ARG_LAYOUTS.md`).
 /// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_buildpagingbuffer
 #[repr(C)]
@@ -1045,6 +1102,50 @@ pub struct DxgkArgRender {
     pub dma_buffer_physical_address: u64,
 }
 
+/// Documented-syntax prefix of `DXGKARG_CANCELCOMMAND` (d3dkmddi.h):
+/// the 17 fields in the Learn syntax block, in order — hContext,
+/// pDmaBuffer, DmaBufferSize, DmaBufferSubmissionStartOffset,
+/// DmaBufferSubmissionEndOffset, pDmaBufferPrivateData,
+/// DmaBufferPrivateDataSize, DmaBufferPrivateDataSubmissionStartOffset,
+/// DmaBufferPrivateDataSubmissionEndOffset, pAllocationList,
+/// AllocationListSize, pPatchLocationList, PatchLocationListSize,
+/// PatchLocationListSubmissionStart, PatchLocationListSubmissionLength,
+/// DmaBufferVirtualAddress, DmaBufferUmdPrivateDataSize; x64 prefix
+/// size 112. This is deliberately NOT asserted as the full
+/// `sizeof(DXGKARG_CANCELCOMMAND)`: the `hContext` member text
+/// references a `Flags.Paging` bit-field that the syntax block omits,
+/// so the Flags member's position/type — and therefore the full
+/// trailing layout/total size — is UNDERIVABLE from the public pages
+/// (rechecked 2026-12-14; the `DxgkDdiCancelCommand` function page
+/// adds nothing). Only the documented field offsets are pinned.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_cancelcommand
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkArgCancelCommandPrefix {
+    pub context: u64,
+    pub dma_buffer: u64,
+    pub dma_buffer_size: u32,
+    pub dma_buffer_submission_start_offset: u32,
+    pub dma_buffer_submission_end_offset: u32,
+    pub _pad0: u32,
+    pub dma_buffer_private_data: u64,
+    pub dma_buffer_private_data_size: u32,
+    pub dma_buffer_private_data_submission_start_offset: u32,
+    pub dma_buffer_private_data_submission_end_offset: u32,
+    pub _pad1: u32,
+    pub allocation_list: u64,
+    pub allocation_list_size: u32,
+    pub _pad2: u32,
+    pub patch_location_list: u64,
+    pub patch_location_list_size: u32,
+    pub patch_location_list_submission_start: u32,
+    pub patch_location_list_submission_length: u32,
+    pub _pad3: u32,
+    pub dma_buffer_virtual_address: u64,
+    pub dma_buffer_umd_private_data_size: u32,
+    pub _pad4: u32,
+}
+
 // Compile-time layout proofs (x64, natural alignment).
 const _: () = assert!(core::mem::size_of::<DxgkArgCreateAllocation>() == 40);
 const _: () = assert!(core::mem::offset_of!(DxgkArgCreateAllocation, allocation_info) == 16);
@@ -1189,6 +1290,19 @@ const _: () = assert!(core::mem::size_of::<DxgkBuildPagingBufferCopyPageTableEnt
 const _: () = assert!(core::mem::size_of::<DxgkBuildPagingBufferUpdateContextAllocation>() == 32);
 const _: () = assert!(core::mem::size_of::<DxgkBuildPagingBufferNotifyResidency>() == 32);
 const _: () = assert!(core::mem::offset_of!(DxgkBuildPagingBufferNotifyResidency, resident) == 24);
+const _: () = assert!(core::mem::size_of::<DxgkPointerFlags>() == 4);
+const _: () = assert!(core::mem::size_of::<DxgkSetPointerPositionFlags>() == 4);
+const _: () = assert!(core::mem::size_of::<DxgkArgCancelCommandPrefix>() == 112);
+const _: () = assert!(core::mem::offset_of!(DxgkArgCancelCommandPrefix, dma_buffer) == 8);
+const _: () =
+    assert!(core::mem::offset_of!(DxgkArgCancelCommandPrefix, dma_buffer_private_data) == 32);
+const _: () = assert!(core::mem::offset_of!(DxgkArgCancelCommandPrefix, allocation_list) == 56);
+const _: () = assert!(core::mem::offset_of!(DxgkArgCancelCommandPrefix, patch_location_list) == 72);
+const _: () =
+    assert!(core::mem::offset_of!(DxgkArgCancelCommandPrefix, dma_buffer_virtual_address) == 96);
+const _: () = assert!(
+    core::mem::offset_of!(DxgkArgCancelCommandPrefix, dma_buffer_umd_private_data_size) == 104
+);
 
 #[cfg(test)]
 mod tests {
@@ -1310,6 +1424,31 @@ mod tests {
         assert_eq!(size_of::<DxgkAdapterPerfData>(), 0x38);
         assert_eq!(offset_of!(DxgkAdapterPerfData, power), 0x2c);
         assert_eq!(offset_of!(DxgkAdapterPerfData, temperature), 0x30);
+        // Identical under both candidate total sizes (0x38 natural /
+        // 0x35 packed-sum); total size itself is UNDERIVABLE [D].
+        assert_eq!(offset_of!(DxgkAdapterPerfData, power_state_override), 0x34);
+
+        assert_eq!(size_of::<DxgkPointerFlags>(), 4);
+        assert_eq!(offset_of!(DxgkPointerFlags, value), 0);
+        assert_eq!(size_of::<DxgkSetPointerPositionFlags>(), 4);
+        assert_eq!(offset_of!(DxgkSetPointerPositionFlags, value), 0);
+
+        // Documented-syntax prefix offsets only; full size is
+        // UNDERIVABLE (Flags member absent from the syntax block).
+        assert_eq!(size_of::<DxgkArgCancelCommandPrefix>(), 112);
+        assert_eq!(offset_of!(DxgkArgCancelCommandPrefix, context), 0);
+        assert_eq!(offset_of!(DxgkArgCancelCommandPrefix, dma_buffer_size), 16);
+        assert_eq!(
+            offset_of!(DxgkArgCancelCommandPrefix, dma_buffer_private_data_size),
+            40
+        );
+        assert_eq!(
+            offset_of!(
+                DxgkArgCancelCommandPrefix,
+                patch_location_list_submission_length
+            ),
+            88
+        );
 
         assert_eq!(size_of::<D3dddiMultisamplingMethod>(), 8);
         assert_eq!(offset_of!(D3dddiMultisamplingMethod, num_samples), 0);
@@ -1564,9 +1703,14 @@ mod tests {
         // [D] Bit positions and enum ordinals as documented.
         assert_eq!(SETPOINTERPOSITION_FLAG_VISIBLE, 0x1);
         assert_eq!(SETPOINTERPOSITION_FLAG_PROCEDURAL, 0x2);
+        assert_eq!(SETPOINTERPOSITION_FLAG_RESERVED_MASK, 0xFFFF_FFFC);
         assert_eq!(POINTER_FLAG_MONOCHROME, 0x1);
         assert_eq!(POINTER_FLAG_COLOR, 0x2);
         assert_eq!(POINTER_FLAG_MASKED_COLOR, 0x4);
+        assert_eq!(POINTER_FLAG_RESERVED_MASK, 0xFFFF_FFF8);
+        assert_eq!(VIDPN_HW_CAP_RESERVED_MASK, 0xFFFF_FFC0);
+        assert_eq!(QUERYADAPTERINFOTYPE_SCANOUT_CAPS, 33);
+        assert_eq!(QUERYADAPTERINFOTYPE_PAGINGPROCESSGPUVASIZE, 48);
         assert_eq!(VIDPN_HW_CAP_DRIVER_ROTATION, 1 << 0);
         assert_eq!(VIDPN_HW_CAP_DRIVER_REMOTE_DISPLAY, 1 << 5);
         assert_eq!(RECOMMEND_REASON_FIRMWARE, 3);
@@ -1593,8 +1737,15 @@ mod tests {
         assert_eq!(BUILD_PAGING_OPERATION_TRANSFER, 0);
         assert_eq!(BUILD_PAGING_OPERATION_VIRTUAL_TRANSFER, 8);
         assert_eq!(BUILD_PAGING_OPERATION_NOTIFY_RESIDENCY, 15);
+        assert_eq!(BUILD_PAGING_OPERATION_SIGNAL_MONITORED_FENCE, 16);
         assert_eq!(BUILD_PAGING_OPERATION_MAP_APERTURE_SEGMENT2, 17);
+        assert_eq!(BUILD_PAGING_OPERATION_NOTIFY_FENCE_RESIDENCY, 18);
+        assert_eq!(BUILD_PAGING_OPERATION_MAP_MMU, 19);
+        assert_eq!(BUILD_PAGING_OPERATION_UNMAP_MMU, 20);
+        assert_eq!(BUILD_PAGING_OPERATION_NOTIFY_RESIDENCY2, 21);
+        assert_eq!(BUILD_PAGING_OPERATION_RESERVED22, 22);
         assert_eq!(BUILD_PAGING_OPERATION_TRANSFER2, 23);
+        assert_eq!(BUILD_PAGING_OPERATION_FILL2, 24);
         assert_eq!(BUILD_PAGING_OPERATION_DISCARD_CONTENT2, 25);
         assert_eq!(ADL_FLAG_CONTIGUOUS, 0x1);
         assert_eq!(NOTIFYRESIDENCY_RESIDENT, 0x1);
