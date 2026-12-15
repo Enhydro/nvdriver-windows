@@ -56,6 +56,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/CHANNEL_ALLOC_MODEL.md](docs/CHANNEL_ALLOC_MODEL.md) — pure GA10x GSP-RM channel allocation, control, rollback, and submit_model seam.
 - [docs/ENGINE_PUSH_MODEL.md](docs/ENGINE_PUSH_MODEL.md) — pure GA10x method-stream writer, Copy Engine paging emitter, minimal Compute/3D builders, and ring work-item seam.
 - [docs/POWER_LIFECYCLE_MODEL.md](docs/POWER_LIFECYCLE_MODEL.md) — pure GPU+display power/sleep/stop/TDR lifecycle model.
+- [docs/POWER_AER_MULTIGPU_SPEC.md](docs/POWER_AER_MULTIGPU_SPEC.md) — `DxgkDdiSetPowerState`/D-state, S3/S4/fast-startup, PCIe ASPM/L1, AER recovery limits (never bus-reset a shared GPU), and multi-adapter/mixed-vendor coexistence spec mapped onto the power model and the h4 wiring spec. Design only `[A]`, not GPU-verified.
 - [docs/BAR_ENGINE_INIT_MODEL.md](docs/BAR_ENGINE_INIT_MODEL.md) — pure BAR master-enable, PTIMER, WPR/GFW boot-gate, and engine-reset ordering model.
 - [docs/MPO_MODEL.md](docs/MPO_MODEL.md) — pure MPO3 plane validation, HDR/colorimetry, and VRR flip-plan model.
 - [docs/HDMI_AUDIO_MODEL.md](docs/HDMI_AUDIO_MODEL.md) — pure HDMI/DP-audio InfoFrame, ELD, and AUX E-DDC model.
