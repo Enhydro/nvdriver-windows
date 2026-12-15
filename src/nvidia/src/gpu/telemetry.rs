@@ -868,8 +868,59 @@ mod tests {
                     Some(policy.thermal.slowdown_deci_c),
                     "{arch:?}"
                 );
+            } else {
+                // Zeroed row (Rubin): the power-present guard must keep
+                // every field unavailable, including the thermal trips
+                // the shared row helper still fills in. This is the pin
+                // that kills a guard-drop mutant in this sweep itself.
+                assert_eq!(caps, AdapterPerfDataCaps::default(), "{arch:?}");
             }
         }
+    }
+
+    #[test]
+    fn caps_from_policy_zero_valued_thermal_trips_are_unavailable() {
+        use crate::gpu::chip_arch::ArchFamily;
+        use crate::gpu::nvml_policy_model::{ClockLimits, NvmlPolicy, PowerPolicy, ThermalPolicy};
+
+        // Present power row with zero-valued trips: a zero trip is
+        // unavailable (None), never Some(0). This pins the nonzero()
+        // conversion in caps_from_policy.
+        let policy = NvmlPolicy {
+            arch: ArchFamily::Ampere,
+            power: PowerPolicy {
+                min_mw: 80_000,
+                default_mw: 320_000,
+                max_mw: 400_000,
+            },
+            thermal: ThermalPolicy {
+                slowdown_deci_c: 850,
+                shutdown_deci_c: 0,
+                acoustic_deci_c: None,
+            },
+            clocks: ClockLimits {
+                graphics_max_khz: 1_900_000,
+                sm_max_khz: 1_900_000,
+                memory_max_khz: 19_500_000,
+                video_max_khz: 1_900_000,
+            },
+            max_pcie_gen: None,
+        };
+        let caps = caps_from_policy(&policy, None, None);
+        assert_eq!(caps.temperature_max_deci_c, None);
+        assert_eq!(caps.temperature_warning_deci_c, Some(850));
+
+        let policy = NvmlPolicy {
+            thermal: ThermalPolicy {
+                slowdown_deci_c: 0,
+                shutdown_deci_c: 0,
+                acoustic_deci_c: None,
+            },
+            ..policy
+        };
+        let caps = caps_from_policy(&policy, None, None);
+        assert_eq!(caps.temperature_max_deci_c, None);
+        assert_eq!(caps.temperature_warning_deci_c, None);
     }
 
     #[test]
