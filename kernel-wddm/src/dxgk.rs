@@ -6996,10 +6996,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
                             ) {
                                 Ok(st) | Err(st) => st,
                             };
-                            nv_win_core::gpu::telemetry::bus_escape_outcome(
-                                true,
-                                Some(fwd_status),
-                            )
+                            nv_win_core::gpu::telemetry::bus_escape_outcome(true, Some(fwd_status))
                         } else {
                             nv_win_core::gpu::telemetry::bus_escape_outcome(false, None)
                         }
@@ -7016,8 +7013,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
                             let idx = u32_at(vslice, base).unwrap_or(0);
                             let val = u32_at(vslice, base + 4).unwrap_or(0);
                             if idx == 0x0f && val == 0 {
-                                vslice[base + 4..base + 8]
-                                    .copy_from_slice(&pci_bus.to_le_bytes());
+                                vslice[base + 4..base + 8].copy_from_slice(&pci_bus.to_le_bytes());
                             }
                         }
                         // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
