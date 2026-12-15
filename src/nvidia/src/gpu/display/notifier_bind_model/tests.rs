@@ -428,6 +428,35 @@ fn a_chain_epoch_moved_without_the_readiness_mirror_fails_closed() {
 }
 
 #[test]
+fn tick_with_unbound_chain_and_zeroed_readiness_never_reads() {
+    // Survivor corner (Helper 5 verify): binder still Bound, but the
+    // chain was unbound directly (current generation 0) and readiness
+    // cleared to 0. Without the `generation != 0` guard the currency
+    // check `readiness == generation` reads 0 == 0 and the tick would
+    // read the record and publish a stale-valid sample for an unbound
+    // binding. The guard must refuse with zero reads.
+    let (mut m, mut c, mut r) = (FakeMapper::default(), chain(), ProofReadiness::new());
+    let b = bound(PA_A, &mut m, &mut c, &mut r);
+    c.note_notifier_unbound();
+    r.clear(ClearReason::Unbind);
+    assert_eq!(c.current_binding_generation(), 0);
+    assert_eq!(r.binding_generation(), 0);
+    let reader = FakeReader::with(FINISHED);
+    let s = b
+        .refresh_on_tick(TickSource::CrtcVsyncIrq, &reader, &c, &mut r)
+        .unwrap();
+    assert!(!s.valid, "unbound chain tick is invalid, never stale-valid");
+    assert_eq!(s.words, [0; NOTIFIER_DWORDS]);
+    assert_eq!(
+        reader.reads.get(),
+        0,
+        "zero-generation currency is refused BEFORE any record read"
+    );
+    assert!(!r.proof_ready());
+    assert!(!r.notifier_valid());
+}
+
+#[test]
 fn an_unbound_tick_publishes_invalid_never_a_stale_valid_sample() {
     let (mut m, mut c, mut r) = (FakeMapper::default(), chain(), ProofReadiness::new());
     let mut b = bound(PA_A, &mut m, &mut c, &mut r);

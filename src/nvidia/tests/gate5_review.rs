@@ -1281,7 +1281,7 @@ fn stageb_s1b_sampler_pinned() {
     let set_body = &set_rest[..set_end];
     assert!(
         set_body.contains("state.chain.note_notifier_bound()")
-            && set_body.contains("state.readiness.note_bound(NotifierClass::C67dCore, generation)"),
+            && set_body.contains(".note_bound(NotifierClass::C67dCore, generation)"),
         "bind must bridge the chain epoch into readiness (seam adoption)"
     );
     assert!(
@@ -1400,6 +1400,10 @@ fn vblank_chain_binding_generation_needles() {
     assert!(
         !VBLANK_RS.contains("state.chain.notifier_binding_epoch()"),
         "no legacy u32 epoch alias remains in the kernel seats"
+    );
+    assert!(
+        VBLANK_RS.contains("state.chain.current_binding_generation() != 0"),
+        "sampler gate must refuse the zero generation (0 == 0 is not current)"
     );
 }
 

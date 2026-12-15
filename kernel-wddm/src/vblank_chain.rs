@@ -1630,7 +1630,9 @@ pub(crate) fn note_notifier_binding(state: &mut VblankChainState, record_pa: u64
         // as valid for the new binding. The executor re-publishes
         // via note_notifier_mapped after its PASSIVE map.
         state.notifier_mapped_va = 0;
-        state.readiness.note_bound(NotifierClass::C67dCore, generation);
+        state
+            .readiness
+            .note_bound(NotifierClass::C67dCore, generation);
     }
     publish(state);
 }
