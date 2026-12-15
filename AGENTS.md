@@ -129,6 +129,11 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/PRESENT_BLIT_MODEL.md](docs/PRESENT_BLIT_MODEL.md) — pure gate-6 present-blit path model: WARP/desktop sysmem to VRAM scanout via BAR1 write-combine or CE DMA, dirty-rect coalescing, tiling math, fence-gated flip, fail-closed rollback. Host-tested, not GPU-verified.
 - [docs/COMPUTE_ONLY_AND_VIRT_SPEC.md](docs/COMPUTE_ONLY_AND_VIRT_SPEC.md) — MCDM compute-only (DXGK_DRIVERCAPS, prohibited/display DDIs, TCC-parity needs) and GPU-PV/DDA/VFIO virtualization spec: caps/DDI/INF tables vs repo at 53cb4966, safe-vs-unclaimed claim discipline, ranked offline steps, OPEN questions; every Learn URL cited. Design only `[A]`, not GPU-verified.
 - [docs/HLK_AND_INSTALL_LIFECYCLE_SPEC.md](docs/HLK_AND_INSTALL_LIFECYCLE_SPEC.md) — HLK/WHCP graphics categories mapped to DDI status/honesty debt/rig needs, plus install/update/uninstall/rollback/PnP lifecycle spec (stop-and-release, post-display ownership, COPYFLG_IN_USE_RENAME, BasicDisplay fallback) with ranked offline proofs. Design only `[A]`, not HLK/VM-verified.
+- [docs/DX12_WDDM2_KERNEL_CONTRACT_SPEC.md](docs/DX12_WDDM2_KERNEL_CONTRACT_SPEC.md) — DX12/WDDM 2.x kernel contract spec from public WDK docs (no CreateContextVirtual DDI; VA contexts via CreateContext+VirtualAddressing). Static `[A]`, not GPU-verified.
+- [docs/UMD_VULKAN_CUDA_PLAN.md](docs/UMD_VULKAN_CUDA_PLAN.md) — UMD Vulkan/OpenGL/CUDA plan (loader ICD, D3DKMT seam, honest CUDA scope). Static `[A]`, not GPU-verified.
+- [docs/RESIZABLE_BAR_SPEC.md](docs/RESIZABLE_BAR_SPEC.md) — Resizable BAR spec for GA10x/Ada/Blackwell (read-only detection, size-aware segment plan, no-resize ruling). Static `[A]`, not GPU-verified.
+- [docs/MPO_HDR_VRR_KERNEL_WIRING_SPEC.md](docs/MPO_HDR_VRR_KERNEL_WIRING_SPEC.md) — MPO3/HDR/VRR kernel wiring spec (roadmap rank 28). Design `[A]`, not GPU-verified.
+- [docs/INF_PACKAGING_REVIEW.md](docs/INF_PACKAGING_REVIEW.md) — INF packaging review vs public Microsoft requirements. Static `[A]`, not GPU-verified.
 
 ---
 
