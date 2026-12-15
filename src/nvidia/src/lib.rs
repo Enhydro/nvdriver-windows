@@ -11,4 +11,5 @@ pub mod hardware;
 pub mod hw_gate;
 pub mod mmu;
 pub mod rmapi;
+pub mod tdr_recovery;
 pub mod wddm_state;

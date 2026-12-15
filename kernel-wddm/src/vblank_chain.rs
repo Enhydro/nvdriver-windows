@@ -1825,11 +1825,12 @@ pub fn stop_vblank(state: &mut VblankChainState, bar0: &mut MappedBar0, hw_permi
 /// TDR reset (DISPATCH, under `state_lock`): drain every staged flip exactly
 /// once as a cancellation, disarm the chain, drop the snapshot, discard the
 /// handoff. Restart re-enters via `restart_after_tdr`; the fence never goes
-/// backwards.
+/// backwards. Returns the flips retired by this drain (logged as
+/// `TdrRst.b` by `DxgkDdiResetFromTimeout`, R1).
 ///
 /// IRQL: DISPATCH_LEVEL under `state_lock`.
 #[inline(never)]
-pub fn tdr_reset(state: &mut VblankChainState) {
+pub fn tdr_reset(state: &mut VblankChainState) -> u64 {
     let ts_ns = now_ns(state);
     let retired_now = drain_flip_count(state, ts_ns, DrainReason::TdrReset);
     state.flip_retired.fetch_add(retired_now, Ordering::Relaxed);
@@ -1842,6 +1843,7 @@ pub fn tdr_reset(state: &mut VblankChainState) {
     clear_readiness(state, ClearReason::TdrReset, true);
     discard_handoff(state);
     publish(state);
+    retired_now
 }
 
 /// Restart after TDR (RestartFromTimeout seat): reopen flip submits with

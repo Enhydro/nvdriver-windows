@@ -1168,6 +1168,86 @@ fn stageb_readiness_lifecycle_pinned() {
     }
 }
 
+/// TDR R1/R4 kernel-seat pins (spec `docs/TDR_RECOVERY_KERNEL_SPEC.md`
+/// §7): the discarded `restart_after_tdr` code is logged, `TdrRst`
+/// carries the drain count, `ResetEngine` fails honestly instead of
+/// returning fence 0 and clamps into the fence window, and slots
+/// 73/74 carry `offset_of!` asserts. Whitespace-squashed matching so
+/// rustfmt line splits cannot evade the pins.
+#[test]
+fn tdr_r1_r4_kernel_seats_pinned() {
+    fn squash(s: &str) -> String {
+        s.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+    fn segment<'a>(src: &'a str, needle: &str) -> &'a str {
+        let start = src.find(needle).expect("seat missing");
+        let rest = &src[start..];
+        let end = rest[1..]
+            .find("\nunsafe extern")
+            .map(|e| e + 1)
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
+    let dxgk = squash(DXGK_RS);
+    // Slot asserts 73/74 (+0x248/+0x250).
+    for pin in [
+        "offset_of!(DriverInitializationData,dxgk_ddi_query_engine_status)==0x248",
+        "offset_of!(DriverInitializationData,dxgk_ddi_reset_engine)==0x250",
+    ] {
+        assert!(dxgk.contains(pin), "missing slot assert: {pin}");
+    }
+    // R1: tdr_reset returns the retired count; ResetFromTimeout logs
+    // it through the core record; the all-zero TdrRst is gone.
+    assert!(
+        squash(VBLANK_RS).contains("pubfntdr_reset(state:&mutVblankChainState)->u64"),
+        "vblank_chain::tdr_reset must return the retired count (R1)"
+    );
+    let reset_seg = squash(segment(DXGK_RS, "fn dxgk_ddi_reset_from_timeout("));
+    assert!(
+        reset_seg.contains("letretired=crate::vblank_chain::tdr_reset(&mutctx.vblank_chain);"),
+        "ResetFromTimeout must capture the drain-retired count (R1)"
+    );
+    assert!(
+        reset_seg.contains("klog::record(b\"TdrRst\",rec_a,rec_b,rec_c,rec_d);"),
+        "ResetFromTimeout must log the populated TdrRst record (R1)"
+    );
+    assert!(
+        !dxgk.contains("klog::record(b\"TdrRst\",0,0,0,0);"),
+        "all-zero TdrRst record must stay gone (R1)"
+    );
+    // R1: restart code captured and logged in TdrPlan.d; no discard.
+    let restart_seg = squash(segment(DXGK_RS, "fn dxgk_ddi_restart_from_timeout("));
+    assert!(
+        restart_seg.contains(
+            "letrestart_code=crate::vblank_chain::restart_after_tdr(&mutctx.vblank_chain);"
+        ),
+        "RestartFromTimeout must capture restart_after_tdr's code (R1)"
+    );
+    assert!(
+        restart_seg.contains("klog::record(b\"TdrPlan\",tdr_to,tdr_len,1,restart_code);"),
+        "RestartFromTimeout must log restart_code in TdrPlan.d (R1)"
+    );
+    assert!(
+        !dxgk.contains("let_=crate::vblank_chain::restart_after_tdr"),
+        "restart_after_tdr result must not be discarded (R1)"
+    );
+    // R4: core verdict + honest failure + pre-clamp window logged;
+    // the raw candidate write is gone.
+    let engine_seg = squash(segment(DXGK_RS, "fn dxgk_ddi_reset_engine("));
+    for pin in [
+        "nv_win_core::tdr_recovery::reset_engine_verdict(",
+        "NtStatus::UNSUCCESSFUL.raw()",
+        "pack_fence_window(last_notified,last_submitted)",
+        "ctx.state_lock.lock_raise_to_dpc()",
+    ] {
+        assert!(engine_seg.contains(pin), "ResetEngine missing: {pin}");
+    }
+    assert!(
+        !engine_seg.contains("*w.add(2)=last_fence"),
+        "ResetEngine must not write the raw unclamped candidate (R4)"
+    );
+}
+
 #[test]
 fn stageb_s1b_sampler_pinned() {
     // S1b sampler seat (plan s10/OQ-W1): bounded read-only BAR1

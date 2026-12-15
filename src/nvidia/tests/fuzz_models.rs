@@ -9459,3 +9459,52 @@ fn fuzz_gate6_multi_surface_lifecycle() {
     assert_eq!(first, second, "gate6 replay must be deterministic");
     assert!(!first.is_empty());
 }
+
+/// R4 differential: `tdr_recovery::clamp_last_aborted_fence` against
+/// an independent wrapping-distance reference over randomized serial
+/// windows (including windows straddling the u32 wrap). Reference:
+/// with `width = submitted - notified` (serial, < 2^31 by
+/// construction), a candidate at wrapping distance `d` from
+/// notified is in-window iff `d <= width`, ahead of the window iff
+/// `width < d < 2^31`, and behind it iff `d >= 2^31`.
+#[test]
+fn fuzz_tdr_recovery_clamp_matches_reference() {
+    use nv_win_core::tdr_recovery::{
+        clamp_last_aborted_fence, reset_engine_verdict, ResetEngineVerdict,
+    };
+    fn reference(candidate: u32, notified: u32, submitted: u32) -> u32 {
+        let width = submitted.wrapping_sub(notified);
+        let d = candidate.wrapping_sub(notified);
+        if d <= width {
+            candidate
+        } else if d < 0x8000_0000 {
+            submitted
+        } else {
+            notified
+        }
+    }
+    let mut rng = XorShift::new(0x7d72_0001);
+    for _ in 0..20_000 {
+        let notified = rng.u32v();
+        let width = (rng.below(2048) as u32).min(0x7fff_ffff);
+        let submitted = notified.wrapping_add(width);
+        let offset = (rng.below(4096) as i64) - 1024;
+        let candidate = notified.wrapping_add(offset as u32);
+        let want = reference(candidate, notified, submitted);
+        assert_eq!(
+            clamp_last_aborted_fence(candidate, notified, submitted),
+            want,
+            "candidate={candidate:#x} window=[{notified:#x},{submitted:#x}]"
+        );
+        // Verdict: absent executor or out-of-range node always fails;
+        // otherwise the verdict carries the clamped fence.
+        let hw = rng.boolean();
+        let in_range = rng.boolean();
+        let verdict = reset_engine_verdict(hw, in_range, candidate, notified, submitted);
+        if hw && in_range {
+            assert_eq!(verdict, ResetEngineVerdict::Reset { last_aborted: want });
+        } else {
+            assert_eq!(verdict, ResetEngineVerdict::Fail);
+        }
+    }
+}

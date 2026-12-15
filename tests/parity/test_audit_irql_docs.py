@@ -194,7 +194,9 @@ class RealRepoTests(unittest.TestCase):
         # Floor lowered 89 -> 85 in the GLM G6-8/G6-9/CI2-3/R-1/R-2
         # chain: present_to_hw_queue, display_detect_control,
         # query_dependent_engine_group (+2) gained IRQL docs.
-        self.assertGreaterEqual(report["totals"]["gaps"], 85)
+        # Floor lowered 85 -> 82 in TDR R1/R4: reset_engine,
+        # reset_from_timeout, restart_from_timeout gained IRQL docs.
+        self.assertGreaterEqual(report["totals"]["gaps"], 82)
         self.assertGreaterEqual(report["totals"]["files_scanned"], 18)
 
 
