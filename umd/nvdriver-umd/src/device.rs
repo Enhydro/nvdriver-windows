@@ -746,8 +746,7 @@ mod tests {
         // Registry slots are shared with parallel tests: retry briefly.
         let mut status = E_FAIL;
         for _ in 0..10_000 {
-            status =
-                crate::ddi_state::register_with_callbacks(device, &callbacks, core);
+            status = crate::ddi_state::register_with_callbacks(device, &callbacks, core);
             if status == S_OK {
                 break;
             }
@@ -757,9 +756,7 @@ mod tests {
 
         let args = swapchain_args();
         assert_eq!(
-            unsafe {
-                create_resource(device, &args, core::ptr::null_mut(), core::ptr::null_mut())
-            },
+            unsafe { create_resource(device, &args, core::ptr::null_mut(), core::ptr::null_mut()) },
             E_NOTIMPL
         );
         assert_eq!(CR_CALLS.load(Ordering::SeqCst), 1);
@@ -768,9 +765,7 @@ mod tests {
         let mut bad = args;
         bad.Format = 999;
         assert_eq!(
-            unsafe {
-                create_resource(device, &bad, core::ptr::null_mut(), core::ptr::null_mut())
-            },
+            unsafe { create_resource(device, &bad, core::ptr::null_mut(), core::ptr::null_mut()) },
             E_INVALIDARG
         );
         assert_eq!(CR_CALLS.load(Ordering::SeqCst), 2);

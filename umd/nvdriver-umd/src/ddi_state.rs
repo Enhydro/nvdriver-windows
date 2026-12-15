@@ -91,6 +91,7 @@ fn lock() -> std::sync::MutexGuard<'static, [Slot; SLOTS]> {
     DEVICES.lock().unwrap_or_else(|err| err.into_inner())
 }
 
+#[cfg(test)]
 pub(crate) fn register(device: HDevice) -> i32 {
     register_with_callbacks(device, core::ptr::null(), core::ptr::null_mut())
 }
