@@ -11,6 +11,7 @@ use crate::gpu::gsp_transport::{
     recv_rpc_reassembled_620, send_rpc_fragmented_620, GspBootHost, RingIndices, PRIMARY_QUEUE_ID,
 };
 use crate::gpu::ProbedIdentity;
+use crate::hw_gate::{evaluate_gate5, Gate5Inputs, Gate5Stage, GateDecision};
 use nv_win_abi::wddm::{
     esc_id, CommonProcessAdapterInfo, EscapeCategory, EscapeHeader, KmdAdapterInfo, KmdCudaP2pCaps,
     KmdCudaSyncObj, KmdNvmlTelemetry, KmdNvmlUtilization, KmdVramMemoryInfo, NativeEscapeOp,
@@ -166,6 +167,10 @@ pub struct RmServer {
     clients: [u32; MAX_CLIENTS],
     objects: [RmObjectEntry; MAX_OBJECTS],
     dma_mappings: [DmaMappingEntry; MAX_DMA_MAPPINGS],
+    /// F2: operator gate state the KMD supplies before live GSP-RM
+    /// forwarding of user escapes may occur. Deny-by-default (no opt-in)
+    /// until set via [`RmServer::set_gsp_forward_gate_inputs`].
+    gsp_forward_gate: Gate5Inputs,
 }
 
 impl RmServer {
@@ -182,6 +187,15 @@ impl RmServer {
             clients: [0; MAX_CLIENTS],
             objects: [RmObjectEntry::empty(); MAX_OBJECTS],
             dma_mappings: [DmaMappingEntry::empty(); MAX_DMA_MAPPINGS],
+            gsp_forward_gate: Gate5Inputs {
+                opt_in_present: false,
+                lock_clear: false,
+                previous_boot_abrupt: false,
+                crash_acknowledged: false,
+                completed_stage: 0,
+                attempted_this_load: false,
+                requested_stage: Gate5Stage::RmOnly,
+            },
         }
     }
 
@@ -195,6 +209,27 @@ impl RmServer {
         self.pci_device = 0;
         self.pci_function = 0;
         self.vram_probed = false;
+        self.gsp_forward_gate = Gate5Inputs {
+            opt_in_present: false,
+            lock_clear: false,
+            previous_boot_abrupt: false,
+            crash_acknowledged: false,
+            completed_stage: 0,
+            attempted_this_load: false,
+            requested_stage: Gate5Stage::RmOnly,
+        };
+    }
+
+    /// Supplies the KMD-owned operator gate state consulted before a
+    /// user escape may be forwarded flat to live GSP-RM (F2). The core
+    /// never advances gate progress itself; persistence stays KMD-owned.
+    pub fn set_gsp_forward_gate_inputs(&mut self, inputs: Gate5Inputs) {
+        self.gsp_forward_gate = inputs;
+    }
+
+    /// True only when the supplied gate inputs evaluate to Allow.
+    fn gsp_forward_gate_allows(&self) -> bool {
+        evaluate_gate5(&self.gsp_forward_gate) == GateDecision::Allow
     }
 
     /// Updates the reported adapter/GPU ID (e.g. `(pci_bus << 8)` = `0x0600` on Bus 6).
@@ -249,47 +284,49 @@ impl RmServer {
         }
     }
 
-    fn free_client_objects(&mut self, h_client: u32) {
-        if h_client == 0 {
-            return;
-        }
-        for obj in &mut self.objects {
-            if obj.in_use && obj.h_client == h_client {
-                obj.in_use = false;
-            }
-        }
-        for m in &mut self.dma_mappings {
-            if m.in_use && m.h_client == h_client {
-                m.in_use = false;
-            }
-        }
-    }
-
     fn has_client(&self, h_client: u32) -> bool {
         h_client != 0 && self.clients.contains(&h_client)
     }
 
     fn alloc_root(&mut self, requested: u32) -> Result<u32, NvStatus> {
-        let slot_idx = if let Some(i) = self.clients.iter().position(|c| *c == 0) {
-            i
+        // F3b: a caller-selected handle already held by any client is a
+        // squat — reject it instead of installing a duplicate handle
+        // two clients could each free/control through.
+        if requested != 0 && self.clients.contains(&requested) {
+            return Err(NvStatus::STATE_IN_USE);
+        }
+        // F3c: never evict another client to reuse its slot. A full
+        // client table fails the allocation; the caller reclaims its
+        // own clients explicitly via RM_FREE.
+        if !self.clients.contains(&0) {
+            return Err(NvStatus::INSUFFICIENT_RESOURCES);
+        }
+        let handle = if requested != 0 {
+            requested
         } else {
-            // Recycle slot 0 (oldest client) when crashed processes leak RM handles.
-            let stale = self.clients[0];
-            self.free_client_objects(stale);
-            self.clients[0] = 0;
-            0
+            // Generated handles skip any value a caller already holds
+            // (including a squatted generated-range handle).
+            let mut h = self.next_client_handle;
+            let mut tries = 0u32;
+            while self.clients.contains(&h) && tries <= MAX_CLIENTS as u32 {
+                h = h.wrapping_add(1);
+                tries += 1;
+            }
+            if self.clients.contains(&h) {
+                return Err(NvStatus::INSUFFICIENT_RESOURCES);
+            }
+            self.next_client_handle = h.wrapping_add(1);
+            h
         };
+        let slot_idx = self
+            .clients
+            .iter()
+            .position(|c| *c == 0)
+            .ok_or(NvStatus::INSUFFICIENT_RESOURCES)?;
         let slot = self
             .clients
             .get_mut(slot_idx)
             .ok_or(NvStatus::INSUFFICIENT_RESOURCES)?;
-        let handle = if requested != 0 {
-            requested
-        } else {
-            let h = self.next_client_handle;
-            self.next_client_handle = self.next_client_handle.wrapping_add(1);
-            h
-        };
         *slot = handle;
         Ok(handle)
     }
@@ -320,23 +357,14 @@ impl RmServer {
         {
             return Err(NvStatus::STATE_IN_USE);
         }
-        let slot_idx = if let Some(i) = self.objects.iter().position(|o| !o.in_use) {
-            i
-        } else {
-            // Recycle objects belonging to the oldest other client if crashed processes leaked handles.
-            if let Some(ci) = self.clients.iter().position(|&c| c != 0 && c != h_root) {
-                if let Some(&stale) = self.clients.get(ci) {
-                    self.free_client_objects(stale);
-                    if let Some(slot) = self.clients.get_mut(ci) {
-                        *slot = 0;
-                    }
-                }
-            }
-            self.objects
-                .iter()
-                .position(|o| !o.in_use)
-                .ok_or(NvStatus::INSUFFICIENT_RESOURCES)?
-        };
+        // F3c: never evict another client's objects (or client slot) to
+        // satisfy this allocation. A full object table fails the
+        // allocation; leaked entries are reclaimed by their owner.
+        let slot_idx = self
+            .objects
+            .iter()
+            .position(|o| !o.in_use)
+            .ok_or(NvStatus::INSUFFICIENT_RESOURCES)?;
         let slot = self
             .objects
             .get_mut(slot_idx)
@@ -705,10 +733,12 @@ impl RmServer {
         cmd: u32,
         params: &mut [u8],
     ) -> NvStatus {
-        if h_client != 0 && !self.has_client(h_client) {
+        // F3a: ownership is required unconditionally — `h_client == 0`
+        // is not a bypass (has_client already rejects 0).
+        if !self.has_client(h_client) {
             return NvStatus::INVALID_CLIENT;
         }
-        if h_client != 0 && !self.has_object(h_client, h_object) {
+        if !self.has_object(h_client, h_object) {
             return NvStatus::OBJECT_NOT_FOUND;
         }
         controls::dispatch_rm_control_with_gpu_id(identity, self.gpu_id, cmd, params)
@@ -2054,54 +2084,42 @@ pub fn dispatch_nvl_escape_with_gsp(
     // First execute local state/unlock handling so client/object tables remain authoritative.
     let written = server.dispatch_nvl_escape(identity, buf)?;
 
-    // If a live GSP-RM ring is online, forward supported flat RPCs while keeping pointer controls
-    // (`gsp_pointer_controls::holds_user_pointer`) strictly CPU-RM local.
+    // If a live GSP-RM ring is online, forward only allowlisted flat
+    // read-only controls (F2) — and only when local ownership validation
+    // did not reject the caller and the operator gate allows a live
+    // touch. `RM_ALLOC_INLINE`/`RM_FREE`/`MAP_MEMORY_DMA` payloads carry
+    // user-supplied handles that cannot be proven caller-owned on
+    // GSP-RM, so they are never forwarded verbatim (default-deny); the
+    // local `RmServer` tables above remain authoritative.
     if let Some(ref mut fwd) = gsp {
         let payload = &mut buf[NVL_ESC_HEADER_BYTES..total_size]; // panic-audit: guarded(total_size at most buffer length check above)
-        match hdr.escape_id {
-            esc_id::RM_ALLOC_INLINE => {
-                if payload.len() >= RmAllocInlineHeader::SIZE {
-                    let st = fwd.forward_rpc(gsp_func::GSP_RM_ALLOC, payload)?;
-                    if let Ok(mut ah) =
-                        RmAllocInlineHeader::decode(&payload[..RmAllocInlineHeader::SIZE])
-                    {
-                        ah.status = st.0;
-                        let _ = ah.encode(&mut payload[..RmAllocInlineHeader::SIZE]);
+        if hdr.escape_id == esc_id::RM_CONTROL_INLINE
+            && payload.len() >= RmControlInlineHeader::SIZE
+        {
+            let decoded = RmControlInlineHeader::decode(&payload[..RmControlInlineHeader::SIZE]);
+            if let Ok(mut ch) = decoded {
+                // Never forward on an ownership rejection, and
+                // never forward non-allowlisted (mutating,
+                // pointer-bearing, or unknown) commands.
+                let local_answered = ch.status == NvStatus::OK.0;
+                let ownership_rejected = ch.status == NvStatus::INVALID_CLIENT.0
+                    || ch.status == NvStatus::OBJECT_NOT_FOUND.0;
+                if !local_answered
+                    && !ownership_rejected
+                    && gsp_pointer_controls::forwards_flat(abi, ch.cmd)
+                    && server.gsp_forward_gate_allows()
+                {
+                    let need = RmControlInlineHeader::SIZE + ch.params_size as usize;
+                    if need <= payload.len() {
+                        let st = fwd.forward_rpc(
+                            gsp_func::GSP_RM_CONTROL,
+                            &mut payload[RmControlInlineHeader::SIZE..need], // panic-audit: guarded(need at most payload length check above)
+                        )?;
+                        ch.status = st.0;
+                        let _ = ch.encode(&mut payload[..RmControlInlineHeader::SIZE]);
                     }
                 }
             }
-            esc_id::RM_CONTROL_INLINE => {
-                if payload.len() >= RmControlInlineHeader::SIZE {
-                    if let Ok(mut ch) =
-                        RmControlInlineHeader::decode(&payload[..RmControlInlineHeader::SIZE])
-                    {
-                        // Only forward flat controls when local unlock controls returned NOT_SUPPORTED
-                        // or when the control is flat and not pointer-bearing.
-                        let local_answered = ch.status == NvStatus::OK.0;
-                        if !local_answered && gsp_pointer_controls::forwards_flat(abi, ch.cmd) {
-                            let need = RmControlInlineHeader::SIZE + ch.params_size as usize;
-                            if need <= payload.len() {
-                                let st = fwd.forward_rpc(
-                                    gsp_func::GSP_RM_CONTROL,
-                                    &mut payload[RmControlInlineHeader::SIZE..need], // panic-audit: guarded(need at most payload length check above)
-                                )?;
-                                ch.status = st.0;
-                                let _ = ch.encode(&mut payload[..RmControlInlineHeader::SIZE]);
-                            }
-                        }
-                    }
-                }
-            }
-            esc_id::RM_FREE => {
-                let _ = fwd.forward_rpc(gsp_func::FREE, payload)?;
-            }
-            esc_id::RM_MAP_MEMORY_DMA => {
-                let _ = fwd.forward_rpc(gsp_func::MAP_MEMORY_DMA, payload)?;
-            }
-            esc_id::RM_UNMAP_MEMORY_DMA => {
-                let _ = fwd.forward_rpc(gsp_func::UNMAP_MEMORY_DMA, payload)?;
-            }
-            _ => {}
         }
     }
     Ok(written)
@@ -2270,26 +2288,35 @@ mod tests {
     }
 
     #[test]
-    fn client_and_object_slots_recycle_at_capacity_without_panicking() {
+    fn client_and_object_tables_fail_at_capacity_without_evicting_others() {
+        // F3c contract (supersedes the old recycle pin): a full table
+        // fails the allocation; no other client's slot or objects are
+        // ever evicted to satisfy it.
         let mut srv = RmServer::new();
         for i in 0..128u32 {
             assert!(srv
                 .alloc_object(0, 0, 0x2000 + i, rm_class::NV01_ROOT_CLIENT)
                 .is_ok());
         }
-        // Client table full: the next root alloc recycles slot 0.
-        assert!(srv
-            .alloc_object(0, 0, 0x3000, rm_class::NV01_ROOT_CLIENT)
-            .is_ok());
-        assert!(!srv.has_client(0x2000));
-        assert!(srv.has_client(0x3000));
-        // Object table full: allocating from another client recycles
-        // the stale client's objects instead of panicking.
+        // Client table full: the next root alloc fails and slot 0's
+        // client survives.
+        assert_eq!(
+            srv.alloc_object(0, 0, 0x3000, rm_class::NV01_ROOT_CLIENT),
+            Err(NvStatus::INSUFFICIENT_RESOURCES)
+        );
+        assert!(srv.has_client(0x2000));
+        assert!(!srv.has_client(0x3000));
+        // Object table full: another client's allocation fails without
+        // evicting the filler client's objects or slot.
         for i in 0..1024u32 {
             assert!(srv.alloc_object(0x2001, 0x2001, 0x5000 + i, 0x00de).is_ok());
         }
-        assert!(srv.alloc_object(0x3000, 0x3000, 0x9000, 0x00de).is_ok());
-        assert!(!srv.has_client(0x2001));
+        assert_eq!(
+            srv.alloc_object(0x2010, 0x2010, 0x9000, 0x00de),
+            Err(NvStatus::INSUFFICIENT_RESOURCES)
+        );
+        assert!(srv.has_client(0x2001));
+        assert!(srv.has_object(0x2001, 0x5000));
     }
 
     #[test]
@@ -2973,7 +3000,7 @@ mod tests {
     }
 
     #[test]
-    fn wave8_gsp_ring_forwarding_handles_fragmentation_and_pointer_interception() {
+    fn wave8_gsp_ring_forwarding_allowlist_gate_and_pointer_interception() {
         use crate::gpu::gsp_rpc::{
             pack_message_620, unpack_message_620, ContinuationSplitter, RpcHeader,
             MSG_ELEM_HDR_620_NO_ENC, NVDM_TYPE_RM_RPC, NV_PGSP_CMDQ_TAIL_0, NV_PGSP_MSGQ_TAIL_0,
@@ -3094,7 +3121,11 @@ mod tests {
             max_poll_iters: 16,
         };
 
-        // 1. Alloc client root -> forwards GSP_RM_ALLOC (0x67)
+        // F2 contract (supersedes the old forward-everything pin): alloc
+        // escapes are never forwarded verbatim — local RmServer state is
+        // authoritative. Fragmented-ring transport itself is covered by
+        // the gsp_transport send/recv tests.
+        // 1. Alloc client root -> local only, no GSP_RM_ALLOC forward.
         let mut root = [0u8; 0x4c];
         make_nvl_hdr(esc_id::RM_ALLOC_INLINE, 0x4c)
             .encode(&mut root[..0x30])
@@ -3112,9 +3143,24 @@ mod tests {
         dispatch_escape_with_gsp(&mut srv, Some(gb202), Some(&mut fwd), &mut root).unwrap();
         let h_client = u32::from_le_bytes(root[0x48..0x4c].try_into().unwrap());
         assert_ne!(h_client, 0);
+        assert!(
+            fwd.host.forwarded_funcs.is_empty(),
+            "alloc escapes must never forward (F2)"
+        );
 
-        // 2. Flat control (`0x2080_0199`, 256B -> fragmented!) not handled locally forwards to GSP.
-        let flat_len = 0x30 + RmControlInlineHeader::SIZE + 256;
+        // 2. Allowlisted read-only control (GPU_GET_NAME_STRING) whose
+        // local handler rejects the short params forwards exactly once
+        // when the operator gate allows it.
+        srv.set_gsp_forward_gate_inputs(crate::hw_gate::Gate5Inputs {
+            opt_in_present: true,
+            lock_clear: true,
+            previous_boot_abrupt: false,
+            crash_acknowledged: false,
+            completed_stage: 0,
+            attempted_this_load: false,
+            requested_stage: crate::hw_gate::Gate5Stage::RmOnly,
+        });
+        let flat_len = 0x30 + RmControlInlineHeader::SIZE + 4;
         let mut flat_ctrl = vec![0u8; flat_len];
         make_nvl_hdr(esc_id::RM_CONTROL_INLINE, flat_len as u32)
             .encode(&mut flat_ctrl[..0x30])
@@ -3122,8 +3168,8 @@ mod tests {
         RmControlInlineHeader {
             h_client,
             h_object: h_client,
-            cmd: 0x2080_0199,
-            params_size: 256,
+            cmd: 0x2080_0110,
+            params_size: 4,
             status: 0,
         }
         .encode(&mut flat_ctrl[0x30..0x44])
@@ -3155,7 +3201,8 @@ mod tests {
         dispatch_escape_with_gsp(&mut srv, Some(gb202), Some(&mut fwd), &mut ptr_ctrl).unwrap();
         assert_eq!(fwd.host.forwarded_funcs.len(), before_count);
 
-        // 4. RM_FREE forwards `func::FREE` (0x0a)
+        // 4. RM_FREE is never forwarded verbatim either (F2): the local
+        // free still lands, but no `func::FREE` RPC is issued.
         let mut free_pkt = [0u8; 0x40];
         make_nvl_hdr(esc_id::RM_FREE, 0x40)
             .encode(&mut free_pkt[..0x30])
@@ -3170,14 +3217,8 @@ mod tests {
         .unwrap();
         dispatch_escape_with_gsp(&mut srv, Some(gb202), Some(&mut fwd), &mut free_pkt).unwrap();
 
-        assert_eq!(
-            fwd.host.forwarded_funcs,
-            vec![
-                gsp_func::GSP_RM_ALLOC,
-                gsp_func::GSP_RM_CONTROL,
-                gsp_func::FREE
-            ]
-        );
+        // Only the allowlisted, gate-approved control forwarded.
+        assert_eq!(fwd.host.forwarded_funcs, vec![gsp_func::GSP_RM_CONTROL]);
         let _ = (MSG_ELEM_HDR_620_NO_ENC, RpcHeader::request(0, 0, 0, 0));
     }
 

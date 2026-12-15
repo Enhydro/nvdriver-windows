@@ -1,6 +1,11 @@
 //! RM controls that must NEVER be forwarded flat to GSP-RM because their parameter structs
 //! embed user-mode pointers (`NvP64`) or require FINN/deprecated v1 translation on CPU-RM.
 //!
+//! Forwarding is an **allowlist** (F2, `docs/ESCAPE_SECURITY_REVIEW.md`): only the audited
+//! read-only flat commands in [`FORWARD_FLAT_ALLOWLIST`] may be forwarded, and only when
+//! they also hold no user pointer under the requested ABI. Everything else — mutating,
+//! unknown, or unlisted commands — is denied by default.
+//!
 //! Ported from `nvdriver/src/nvidia/src/gpu/gsp_pointer_controls.rs` (`#![no_std]`, `#![forbid(unsafe_code)]`).
 
 use crate::gpu::gsp_rpc::GspAbiVersion;
@@ -152,20 +157,40 @@ pub fn holds_user_pointer(abi: GspAbiVersion, cmd: u32) -> bool {
     nvp64.binary_search(&cmd).is_ok() || POINTER_CONTROLS.contains(&cmd)
 }
 
-/// Returns true if `cmd` may be forwarded flat to GSP-RM over `NV_RM_RPC_CONTROL`.
+/// Audited read-only flat commands that may be forwarded to GSP-RM (F2
+/// allowlist). Each entry was verified against the open headers to be a
+/// query whose parameter struct is flat (no `NvP64` user pointer):
+///
+/// - `0x2080_0110` `NV2080_CTRL_CMD_GPU_GET_NAME_STRING`
+///   (`ctrl2080gpu.h:332`; params = flags + inline ASCII array).
+/// - `0x2080_1823` `NV2080_CTRL_CMD_BUS_GET_INFO_V2`
+///   (`ctrl2080bus.h:637`; params = size + inline `NV2080_CTRL_BUS_INFO` array).
+///
+/// Sorted. Additions require the same audit (read-only query, flat params,
+/// not in either `NvP64` table) — never widen by pattern.
+pub const FORWARD_FLAT_ALLOWLIST: [u32; 2] = [
+    0x2080_0110, // NV2080_CTRL_CMD_GPU_GET_NAME_STRING
+    0x2080_1823, // NV2080_CTRL_CMD_BUS_GET_INFO_V2
+];
+
+/// Returns true if `cmd` may be forwarded flat to GSP-RM over `NV_RM_RPC_CONTROL`:
+/// the cmd is on the audited allowlist **and** holds no user pointer under `abi`.
+/// Mutating and unknown commands are denied by default (F2).
 pub fn forwards_flat(abi: GspAbiVersion, cmd: u32) -> bool {
-    !holds_user_pointer(abi, cmd)
+    FORWARD_FLAT_ALLOWLIST.contains(&cmd) && !holds_user_pointer(abi, cmd)
 }
 
 /// Returns true if a Windows `D3DKMTEscape` / `NvAdminDevice` RM control escape may be forwarded
-/// flat to GSP-RM under `abi`.
+/// flat to GSP-RM under `abi`. Only `RM_CONTROL`/`RM_CONTROL_INLINE` payloads naming an
+/// allowlisted cmd forward; short payloads (cmd not readable) and every other escape id
+/// are denied by default (F2 — verbatim alloc/free/map forwarding is not permitted here).
 pub fn escape_forwards_flat(abi: GspAbiVersion, escape_id: u32, payload: &[u8]) -> bool {
     match escape_id {
         esc_id::RM_CONTROL | esc_id::RM_CONTROL_INLINE if payload.len() >= 12 => {
             let cmd = u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]);
             forwards_flat(abi, cmd)
         }
-        _ => true,
+        _ => false,
     }
 }
 
@@ -186,7 +211,26 @@ mod tests {
         assert!(!forwards_flat(GspAbiVersion::R580, 0x0000_0127));
         // Flat RM control (NV2080_CTRL_CMD_GPU_GET_NAME_STRING):
         assert!(forwards_flat(GspAbiVersion::R620, 0x2080_0110));
-        // ROUTE_TO_PHYSICAL flat exception:
-        assert!(forwards_flat(GspAbiVersion::R620, 0x5080_0101));
+        assert!(forwards_flat(GspAbiVersion::R580, 0x2080_0110));
+        // NV2080_CTRL_CMD_BUS_GET_INFO_V2:
+        assert!(forwards_flat(GspAbiVersion::R620, 0x2080_1823));
+        // F2 allowlist: every allowlisted cmd forwards under both ABIs and
+        // holds no user pointer; mutating/unknown/unlisted cmds never do.
+        for &cmd in FORWARD_FLAT_ALLOWLIST.iter() {
+            assert!(forwards_flat(GspAbiVersion::R620, cmd), "cmd={cmd:#x}");
+            assert!(forwards_flat(GspAbiVersion::R580, cmd), "cmd={cmd:#x}");
+            assert!(
+                !holds_user_pointer(GspAbiVersion::R620, cmd),
+                "cmd={cmd:#x}"
+            );
+            assert!(
+                !holds_user_pointer(GspAbiVersion::R580, cmd),
+                "cmd={cmd:#x}"
+            );
+        }
+        assert!(!forwards_flat(GspAbiVersion::R620, 0x2080_e0af)); // PERF_LIMITS_SET_STATUS (mutating)
+        assert!(!forwards_flat(GspAbiVersion::R620, 0x2080_1208)); // GR_SET_CTXSW_ZCULL_MODE (mutating)
+        assert!(!forwards_flat(GspAbiVersion::R620, 0x2080_ffff)); // unknown
+        assert!(!forwards_flat(GspAbiVersion::R620, 0x5080_0101)); // DEFERRED_API: not on the audited allowlist
     }
 }

@@ -19,7 +19,6 @@ use nv_win_core::wddm_state::{WddmAllocationDesc, WddmState, MAX_WDDM_ALLOCATION
 /// F2: mutating and unknown commands must not be forwarded flat to
 /// GSP-RM. Forwarding must be an allowlist, not the current denylist.
 #[test]
-#[ignore = "F2"]
 fn f2_mutating_and_unknown_controls_never_forward_flat() {
     // NV2080_CTRL_CMD_PERF_LIMITS_SET_STATUS (mutating).
     assert!(!forwards_flat(GspAbiVersion::R620, 0x2080_e0af));
@@ -31,7 +30,6 @@ fn f2_mutating_and_unknown_controls_never_forward_flat() {
 
 /// F3a: `h_client == 0` must not bypass ownership validation.
 #[test]
-#[ignore = "F3"]
 fn f3_dispatch_control_params_rejects_zero_client() {
     let srv = RmServer::new();
     let st = srv.dispatch_control_params(None, 0, 0xDEAD_BEEF, 0x2080_e0af, &mut [0u8; 4]);
@@ -76,7 +74,6 @@ fn alloc_inline_escape(
 /// F3b: a second root allocation reusing an existing client handle
 /// value must be rejected, not installed as a duplicate.
 #[test]
-#[ignore = "F3"]
 fn f3_duplicate_root_client_handle_is_rejected() {
     let mut srv = RmServer::new();
     let requested = 0xC1D0_0001;
@@ -93,7 +90,6 @@ fn f3_duplicate_root_client_handle_is_rejected() {
 /// F3c: filling the shared object table as one client must not evict
 /// another client's root allocation.
 #[test]
-#[ignore = "F3"]
 fn f3_object_table_fill_does_not_evict_other_client() {
     let mut srv = RmServer::new();
     let (victim, st) = alloc_inline_escape(&mut srv, 0, 0, 0, 0x0000_0041);
@@ -113,6 +109,119 @@ fn f3_object_table_fill_does_not_evict_other_client() {
     // overflowed) the shared object table.
     let st = srv.dispatch_control_params(None, victim, victim, 0x2080_e0af, &mut [0u8; 4]);
     assert_eq!(st, NvStatus::OK);
+}
+
+/// Recording fake GSP-RM forwarder for the F2 forwarding-gate test.
+struct RecFwd {
+    calls: u32,
+    last_fn: u32,
+}
+
+impl nv_win_core::rmapi::GspRpcForwarder for RecFwd {
+    fn forward_rpc(&mut self, function: u32, _payload: &mut [u8]) -> Result<NvStatus, NvStatus> {
+        self.calls += 1;
+        self.last_fn = function;
+        Ok(NvStatus::OK)
+    }
+}
+
+fn control_inline_escape(h_client: u32, h_object: u32, cmd: u32) -> Vec<u8> {
+    use nv_win_abi::wddm::RmControlInlineHeader;
+    let mut buf = vec![0u8; 0x30 + RmControlInlineHeader::SIZE];
+    NvlEscapeHeader {
+        signature: NVL_ESC_SIGNATURE,
+        version: NVL_ESC_VERSION_1_2,
+        size: buf.len() as u32,
+        client_signature: NVL_ESC_CLIENT_SIGNATURE,
+        escape_id: esc_id::RM_CONTROL_INLINE,
+        reserved0: [0; 3],
+        context_id: 0,
+        reserved1: [0; 3],
+    }
+    .encode(&mut buf[..0x30])
+    .unwrap();
+    RmControlInlineHeader {
+        h_client,
+        h_object,
+        cmd,
+        params_size: 0,
+        status: 0,
+    }
+    .encode(&mut buf[0x30..])
+    .unwrap();
+    buf
+}
+
+/// F2 forwarding path: an allowlisted control forwards only with a
+/// validated caller **and** an allowing hw_gate; mutating cmds, rejected
+/// callers, and alloc escapes never forward.
+#[test]
+fn f2_forwarding_requires_allowlist_gate_and_validated_caller() {
+    use nv_win_core::gpu::gsp_rpc::func as gsp_func;
+    use nv_win_core::hw_gate::{Gate5Inputs, Gate5Stage};
+    use nv_win_core::rmapi::dispatch_nvl_escape_with_gsp;
+
+    let mut srv = RmServer::new();
+    let (client, st) = alloc_inline_escape(&mut srv, 0, 0, 0, 0x0000_0041);
+    assert_eq!(st, NvStatus::OK.0);
+    assert_ne!(client, 0);
+    let mut fwd = RecFwd {
+        calls: 0,
+        last_fn: 0,
+    };
+    // Allowlisted cmd (GPU_GET_NAME_STRING), gate deny-by-default: no forward.
+    let mut buf = control_inline_escape(client, client, 0x2080_0110);
+    dispatch_nvl_escape_with_gsp(&mut srv, None, Some(&mut fwd), &mut buf).unwrap();
+    assert_eq!(fwd.calls, 0, "gate deny must block forwarding");
+    // Open the gate: the same escape forwards exactly once as RM_CONTROL.
+    srv.set_gsp_forward_gate_inputs(Gate5Inputs {
+        opt_in_present: true,
+        lock_clear: true,
+        previous_boot_abrupt: false,
+        crash_acknowledged: false,
+        completed_stage: 0,
+        attempted_this_load: false,
+        requested_stage: Gate5Stage::RmOnly,
+    });
+    let mut buf = control_inline_escape(client, client, 0x2080_0110);
+    dispatch_nvl_escape_with_gsp(&mut srv, None, Some(&mut fwd), &mut buf).unwrap();
+    assert_eq!(fwd.calls, 1);
+    assert_eq!(fwd.last_fn, gsp_func::GSP_RM_CONTROL);
+    // Mutating cmd with the gate open: still never forwards.
+    let mut buf = control_inline_escape(client, client, 0x2080_e0af);
+    dispatch_nvl_escape_with_gsp(&mut srv, None, Some(&mut fwd), &mut buf).unwrap();
+    assert_eq!(fwd.calls, 1, "non-allowlisted cmd must not forward");
+    // Ownership-rejected caller (h_client=0): never forwards.
+    let mut buf = control_inline_escape(0, client, 0x2080_0110);
+    dispatch_nvl_escape_with_gsp(&mut srv, None, Some(&mut fwd), &mut buf).unwrap();
+    assert_eq!(fwd.calls, 1, "ownership rejection must not forward");
+    // Alloc escapes are never forwarded verbatim (handles unprovable).
+    let mut srv2 = RmServer::new();
+    let mut buf = vec![0u8; 0x48];
+    NvlEscapeHeader {
+        signature: NVL_ESC_SIGNATURE,
+        version: NVL_ESC_VERSION_1_2,
+        size: 0x48,
+        client_signature: NVL_ESC_CLIENT_SIGNATURE,
+        escape_id: esc_id::RM_ALLOC_INLINE,
+        reserved0: [0; 3],
+        context_id: 0,
+        reserved1: [0; 3],
+    }
+    .encode(&mut buf[..0x30])
+    .unwrap();
+    RmAllocInlineHeader {
+        h_root: 0,
+        h_parent: 0,
+        h_new: 0xC1D0_0001,
+        class: 0x0000_0041,
+        params_size: 0,
+        status: 0,
+    }
+    .encode(&mut buf[0x30..0x48])
+    .unwrap();
+    dispatch_nvl_escape_with_gsp(&mut srv2, None, Some(&mut fwd), &mut buf).unwrap();
+    assert_eq!(fwd.calls, 1, "alloc escapes must never forward");
 }
 
 /// F4 (model layer): absurd allocation sizes must be rejected, not

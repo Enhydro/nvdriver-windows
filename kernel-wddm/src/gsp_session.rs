@@ -2431,87 +2431,28 @@ impl GspRuntimeSession {
         }
     }
 
-    /// Dispatches a WDDM escape through `RmServer`, forwarding flat `NV0080`/`NV2080`
-    /// `RM_CONTROL_INLINE` (`0x0500_002b`) controls directly over the live `GB202` GSP-RM ring
-    /// using GSP's pre-allocated shadow handles and multi-record `CONTINUATION_RECORD` framing.
+    /// Dispatches a WDDM escape through `RmServer` local handling only.
+    ///
+    /// F2 fix: user-originated escapes are **never** forwarded live here.
+    /// The previous fast path forwarded allowlisted-looking controls via
+    /// `forward_rm_control_live`, which substitutes the driver's internal
+    /// GSP shadow handles for the caller's — the internal-handle
+    /// substitution the escape-security review (F2) forbids. Live
+    /// forwarding remains available to driver-originated reads only
+    /// (direct `forward_rm_control_live` callers inside this module).
+    /// User escapes get validated local `RmServer` handling; the core
+    /// forwarder hook stays `None` until per-client shadow-handle
+    /// translation is wired by the KMD lane.
     #[inline(never)]
     /// # Safety
-    /// bar0 is the live BAR0 mapping; buf is the validated escape buffer (signature/size checked inside); rm_server is the live core state; PASSIVE_LEVEL.
+    /// bar0 is the live BAR0 mapping (unused on the local path); buf is the validated escape buffer (signature/size checked inside); rm_server is the live core state; PASSIVE_LEVEL.
     pub unsafe fn dispatch_escape(
         &mut self,
-        bar0: &mut MappedBar0,
+        _bar0: &mut MappedBar0,
         rm_server: &mut RmServer,
         identity: Option<ProbedIdentity>,
         buf: &mut [u8],
     ) -> Result<usize, NvStatus> {
-        use nv_win_abi::wddm::{
-            esc_id, NvlEscapeHeader, RmControlInlineHeader, NVL_ESC_HEADER_BYTES,
-            NVL_ESC_STATUS_SUCCESS,
-        };
-        use nv_win_abi::Wire;
-        use nv_win_core::gpu::gsp_pointer_controls;
-        use nv_win_core::gpu::gsp_rpc::GspAbiVersion;
-
-        if self.ready && buf.len() >= NVL_ESC_HEADER_BYTES {
-            if let Ok(hdr) = NvlEscapeHeader::decode(&buf[..NVL_ESC_HEADER_BYTES]) {
-                let total_size = hdr.size as usize;
-                if hdr.is_valid_signature()
-                    && hdr.escape_id == esc_id::RM_CONTROL_INLINE
-                    && total_size >= NVL_ESC_HEADER_BYTES + RmControlInlineHeader::SIZE
-                    && total_size <= buf.len()
-                {
-                    let payload = &mut buf[NVL_ESC_HEADER_BYTES..total_size];
-                    if let Ok(mut ch) =
-                        RmControlInlineHeader::decode(&payload[..RmControlInlineHeader::SIZE])
-                    {
-                        let abi = identity.map_or(GspAbiVersion::R620, |id| id.gsp_abi);
-                        let is_cpu_local = matches!(
-                            ch.cmd,
-                            0x0080_0289 // unlock caps
-                                | 0x2080_0142 // CPU-side timer/OS info
-                                | 0x2080_0406 // TIMER_GET_GPU_CPU_TIME_CORRELATION_INFO
-                        );
-                        let need = RmControlInlineHeader::SIZE
-                            .checked_add(ch.params_size as usize)
-                            .unwrap_or(usize::MAX);
-                        if !is_cpu_local
-                            && need <= payload.len()
-                            && gsp_pointer_controls::forwards_flat(abi, ch.cmd)
-                        {
-                            let params = &mut payload[RmControlInlineHeader::SIZE..need];
-                            match self.forward_rm_control_live(bar0, ch.cmd, params) {
-                                Ok(st) => {
-                                    // GSP-RM does not own the host OS GART/aperture size; patch
-                                    // `NV2080_CTRL_BUS_INFO_INDEX_GPU_GART_SIZE` (0x0d) when 0.
-                                    if ch.cmd == 0x2080_1823
-                                        && st == NvStatus::OK
-                                        && params.len() >= 12
-                                    {
-                                        let pci_bus = (rm_server.gpu_id() >> 8) & 0xff;
-                                        nv_win_abi::escape_params::patch_bus_get_info_v2(
-                                            params, pci_bus,
-                                        );
-                                    }
-                                    ch.status = st.0;
-                                    let _ = ch.encode(&mut payload[..RmControlInlineHeader::SIZE]);
-                                    buf[0x2c..0x30]
-                                        .copy_from_slice(&NVL_ESC_STATUS_SUCCESS.to_le_bytes());
-                                    return Ok(total_size);
-                                }
-                                Err(NvStatus::NOT_SUPPORTED) => {}
-                                Err(e) => {
-                                    ch.status = e.0;
-                                    let _ = ch.encode(&mut payload[..RmControlInlineHeader::SIZE]);
-                                    buf[0x2c..0x30]
-                                        .copy_from_slice(&NVL_ESC_STATUS_SUCCESS.to_le_bytes());
-                                    return Ok(total_size);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
         dispatch_escape_with_gsp(rm_server, identity, None, buf)
     }
 }

@@ -6134,18 +6134,31 @@ fn fuzz_hardware_admission() {
 fn fuzz_gsp_pointer_controls() {
     use nv_win_abi::wddm::esc_id;
     use nv_win_core::gpu::gsp_pointer_controls::{
-        escape_forwards_flat, forwards_flat, holds_user_pointer, POINTER_CONTROLS,
+        escape_forwards_flat, forwards_flat, holds_user_pointer, FORWARD_FLAT_ALLOWLIST,
+        POINTER_CONTROLS,
     };
     use nv_win_core::gpu::gsp_rpc::GspAbiVersion;
 
     let mut rng = XorShift::new(0xD0_001C);
     let abis = [GspAbiVersion::R620, GspAbiVersion::R580];
 
-    // Complementarity + POINTER_CONTROLS membership over random cmds.
+    // F2 allowlist oracle: forwards_flat is membership in the audited
+    // allowlist (and never pointer-bearing), NOT the complement of the
+    // denylist. Random cmds are overwhelmingly denied.
     for _ in 0..1024 {
         let cmd = rng.u32v();
         for abi in abis {
-            assert_eq!(forwards_flat(abi, cmd), !holds_user_pointer(abi, cmd));
+            assert_eq!(
+                forwards_flat(abi, cmd),
+                FORWARD_FLAT_ALLOWLIST.contains(&cmd) && !holds_user_pointer(abi, cmd)
+            );
+        }
+    }
+    // Every allowlisted cmd forwards under both ABIs.
+    for &cmd in FORWARD_FLAT_ALLOWLIST.iter() {
+        for abi in abis {
+            assert!(forwards_flat(abi, cmd), "cmd={cmd:#x}");
+            assert!(!holds_user_pointer(abi, cmd), "cmd={cmd:#x}");
         }
     }
     for &cmd in POINTER_CONTROLS.iter() {
@@ -6155,8 +6168,9 @@ fn fuzz_gsp_pointer_controls() {
         }
     }
 
-    // escape_forwards_flat oracle: RM_CONTROL family reads cmd at
-    // payload[8..12] when len>=12; everything else forwards.
+    // escape_forwards_flat oracle (F2 default-deny): RM_CONTROL family
+    // reads cmd at payload[8..12] when len>=12 and forwards only via
+    // forwards_flat; short payloads and every other escape id deny.
     for _ in 0..1024 {
         let abi = abis[rng.below(2)];
         let escape_id = [
@@ -6173,7 +6187,7 @@ fn fuzz_gsp_pointer_controls() {
                 let cmd = u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]);
                 forwards_flat(abi, cmd)
             }
-            _ => true,
+            _ => false,
         };
         assert_eq!(
             escape_forwards_flat(abi, escape_id, &payload),
@@ -6181,10 +6195,10 @@ fn fuzz_gsp_pointer_controls() {
             "id={escape_id:#x} len={len}"
         );
     }
-    // Short RM_CONTROL payloads forward (no cmd readable yet).
+    // Short RM_CONTROL payloads deny (no cmd readable to allowlist).
     for len in 0..12 {
         let payload = vec![0xFFu8; len];
-        assert!(escape_forwards_flat(
+        assert!(!escape_forwards_flat(
             GspAbiVersion::R620,
             esc_id::RM_CONTROL,
             &payload
