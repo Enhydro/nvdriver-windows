@@ -567,3 +567,73 @@ fn requires_exactly_one_primary_plane() {
         Err(MpoError::MultiplePrimary)
     );
 }
+
+/// C2 pure part (MPO/HDR/VRR wiring spec §4/§7-C2): the deny-all CheckMPO3
+/// decision refuses even a configuration `check_mpo3_support` accepts.
+/// Assertions are against literals, not `CHECK_MPO3_DENY_ALL`, so flipping
+/// the production constant cannot make this test vacuously pass.
+#[test]
+fn check_mpo3_deny_all_denies_even_valid_single_primary() {
+    assert!(check_mpo3_support(&[primary()], timing(), caps()).is_ok());
+    let decision = check_mpo3_deny_all(&[primary()], timing(), caps());
+    assert!(!decision.supported);
+    assert!(decision.return_info_zeroed);
+    let deny_all = CHECK_MPO3_DENY_ALL;
+    assert!(!deny_all.supported);
+    assert!(deny_all.return_info_zeroed);
+}
+
+/// C2 pure part: deny-all is total over malformed and HDR-shaped inputs —
+/// empty, oversized, overlapping/duplicate-z, PQ/HDR, and invalid
+/// timing/caps requests all receive the same literal refusal. No input
+/// may raise `supported`, and no probing side-effect exists to observe.
+#[test]
+fn check_mpo3_deny_all_denies_every_input_shape() {
+    let mut overlay = primary();
+    overlay.kind = PlaneKind::Overlay;
+    overlay.surface_id = 2;
+    overlay.z_order = 1;
+
+    let mut hdr = primary();
+    hdr.format = PixelFormat::Rgba1010102;
+    hdr.colorimetry = Colorimetry {
+        color_space: ColorSpace::Bt2020,
+        eotf: Eotf::Pq,
+        sdr_white_level_nits: 203,
+        hdr_metadata: Some(HdrMetadata {
+            max_mastering_luminance_nits: 1000,
+            min_mastering_luminance_millinits: 1,
+            max_content_light_level_nits: 1000,
+            max_frame_average_light_level_nits: 400,
+        }),
+    };
+
+    let empty: [Plane; 0] = [];
+    let oversized = [primary(), overlay, overlay, overlay, overlay];
+    let pair = [primary(), overlay];
+    let hdr_only = [hdr];
+    let single = [primary()];
+    let zero_timing = DisplayTiming {
+        width: 0,
+        height: 0,
+        refresh_millihz: 0,
+        pixel_clock_khz: 0,
+    };
+    let zero_caps = MpoCaps {
+        max_planes: 0,
+        ..caps()
+    };
+    let cases = [
+        (&empty[..], timing(), caps()),
+        (&oversized[..], timing(), caps()),
+        (&pair[..], timing(), caps()),
+        (&hdr_only[..], timing(), caps()),
+        (&single[..], zero_timing, caps()),
+        (&single[..], timing(), zero_caps),
+    ];
+    for (planes, mode, plane_caps) in cases {
+        let decision = check_mpo3_deny_all(planes, mode, plane_caps);
+        assert!(!decision.supported);
+        assert!(decision.return_info_zeroed);
+    }
+}

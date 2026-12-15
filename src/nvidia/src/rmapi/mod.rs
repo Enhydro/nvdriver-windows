@@ -3449,6 +3449,70 @@ mod tests {
         assert_eq!(u32::from_le_bytes(node_raw[0..4].try_into().unwrap()), 7); // Compute
     }
 
+    /// C1 pin (MPO/HDR/VRR wiring spec §4/§7-C1, `[A]`/`[V]`):
+    /// `fill_driver_caps_baseline` must leave every gamma / MPO /
+    /// colorimetry-adjacent `DXGK_DRIVERCAPS` field at zero until a
+    /// deliberate caps change updates this test in the same commit.
+    /// Named offsets are the public `DXGK_DRIVERCAPS` member order
+    /// anchored at the repo-verified `PresentationCaps +0x34`,
+    /// `WDDMVersion +0x150`, `SupportDirectFlip +0x21b`,
+    /// `SupportNonVGA +0x218`, and `SupportSurpriseRemoval +0x238`;
+    /// the whole-buffer sweep below is the primary invariant and
+    /// catches any caps write outside the ranges this function
+    /// deliberately populates today, whatever field it lands in.
+    #[test]
+    fn driver_caps_gamma_mpo_colorimetry_fields_stay_zero_c1() {
+        let mut caps_raw = [0xffu8; 0x250];
+        fill_driver_caps_baseline(&mut caps_raw).unwrap();
+        let u32_at = |off: usize| u32::from_le_bytes(caps_raw[off..off + 4].try_into().unwrap());
+
+        // Gamma / colour-transform union and presentation caps: zero, so
+        // the OS skips unsupported gamma types [D] (spec §3.3/§4).
+        assert_eq!(u32_at(0x30), 0, "GammaRampCaps/ColorTransformCaps union");
+        assert_eq!(u32_at(0x34), 0, "PresentationCaps");
+        // FlipCaps stays FlipOnVSyncMmIo (0x2) only: no FlipImmediateMmIo
+        // while MPO immediate flip is unimplemented (spec §4).
+        assert_eq!(u32_at(0x38), 1, "MaxQueuedFlipOnVSync anchor");
+        assert_eq!(u32_at(0x3c), 0x2, "FlipCaps must stay 0x2 only");
+        // MPO / direct-flip cluster at the tail of the struct.
+        assert_eq!(caps_raw[0x21b], 0, "SupportDirectFlip");
+        assert_eq!(caps_raw[0x21c], 0, "SupportMultiPlaneOverlay");
+        assert_eq!(u32_at(0x220), 0, "MaxOverlayPlanes");
+        assert_eq!(caps_raw[0x239], 0, "SupportMultiPlaneOverlayImmediateFlip");
+        assert_eq!(
+            caps_raw[0x23a], 0,
+            "CursorScaledWithMultiPlaneOverlayPlane0"
+        );
+        assert_eq!(u32_at(0x23c), 0, "MaxQueuedMultiPlaneOverlayFlipVSync");
+        // MiscCaps.Value as a whole: no CursorDoesNotSupportXorBlendWith-
+        // MultiPlaneOverlay bit (bit 8) and no other misc claim (OQ-11).
+        assert_eq!(u32_at(0x240), 0, "MiscCaps.Value");
+        assert_eq!(u32_at(0x244), 0, "MaxHwQueuedFlips");
+
+        // Anchors that must stay set, so the zero assertions above can
+        // never pass vacuously on an unpopulated buffer.
+        assert_eq!(u32_at(0x150), 0x2600, "WDDMVersion anchor");
+        assert_eq!(caps_raw[0x218], 1, "SupportNonVGA anchor");
+        assert_eq!(caps_raw[0x238], 1, "SupportSurpriseRemoval anchor");
+
+        // Every byte outside the ranges `fill_driver_caps_baseline`
+        // deliberately writes today must be zero. Ranges mirror the
+        // writes in that function (plus the bytes it zero-fills).
+        let written = |i: usize| {
+            (0x000..0x00c).contains(&i)
+                || (0x010..0x024).contains(&i)
+                || (0x038..0x050).contains(&i)
+                || (0x150..0x154).contains(&i)
+                || (0x210..0x219).contains(&i)
+                || i == 0x238
+        };
+        for (i, &byte) in caps_raw.iter().enumerate() {
+            if !written(i) {
+                assert_eq!(byte, 0, "driver caps byte {i:#x} must stay zero (C1)");
+            }
+        }
+    }
+
     #[test]
     fn wave14_live_rtx5090_621_wire_parity_regression() {
         use controls::cmd;

@@ -322,6 +322,51 @@ pub fn check_mpo3_support(
     Ok(result)
 }
 
+/// Pure decision behind a future `DxgkDdiCheckMultiPlaneOverlaySupport3`
+/// handler (MPO/HDR/VRR wiring spec §4 and §7-C2, `[A]`).
+///
+/// This is the C2 *pure* part only: no kernel slot is registered and no WDK
+/// argument is read here. The decision is deny-all and total — every logical
+/// request, valid or malformed, maps to `supported == false` with zeroed
+/// return info. `check_mpo3_support` above is deliberately *not* consulted:
+/// it answers whether a plane set is internally valid, not whether this
+/// driver supports MPO3 today (it does not; `present_model::query_hw_caps`
+/// reports `supports_mpo3 == false`). A future kernel handler translates
+/// this decision to the documented `STATUS_SUCCESS` + `Supported = FALSE`
+/// form `[D]`; that translation, and the measured-layout work it needs,
+/// are a separate later step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckMpo3Decision {
+    /// Maps to the CheckMPO3 `Supported` out-field: `false` for every
+    /// configuration until the spec's C8 allowlist commit.
+    pub supported: bool,
+    /// Maps to zeroed `ReturnInfo`: per-plane return-info contents are
+    /// UNVERIFIED (spec OQ-8), so no plane or attribute is singled out.
+    pub return_info_zeroed: bool,
+}
+
+/// The single deny-all decision every CheckMPO3 query receives today.
+pub const CHECK_MPO3_DENY_ALL: CheckMpo3Decision = CheckMpo3Decision {
+    supported: false,
+    return_info_zeroed: true,
+};
+
+/// Returns [`CHECK_MPO3_DENY_ALL`] for every input, including requests
+/// that `check_mpo3_support` would accept.
+///
+/// The parameters mirror `check_mpo3_support` so a future C8 promotion
+/// changes this body, not its call shape. They are intentionally unused:
+/// a caller must not decode WDK plane arrays in order to ask this
+/// question today, and no input — empty, oversized, overlapping, HDR,
+/// or paired with invalid timing/caps — can turn the answer affirmative.
+pub fn check_mpo3_deny_all(
+    _planes: &[Plane],
+    _timing: DisplayTiming,
+    _caps: MpoCaps,
+) -> CheckMpo3Decision {
+    CHECK_MPO3_DENY_ALL
+}
+
 fn validate_caps(caps: MpoCaps) -> Result<(), MpoError> {
     if caps.max_planes == 0
         || caps.max_planes as usize > MAX_MPO_PLANES

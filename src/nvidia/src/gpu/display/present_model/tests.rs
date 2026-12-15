@@ -355,10 +355,14 @@ fn flip_flags_verdict_pins_refusals() {
 
 #[test]
 fn mpo_caps_single_plane() {
+    // C1 pin (MPO/HDR/VRR wiring spec §4): the KMD-internal hardware-caps
+    // truth stays single-plane, no overlay, no MPO3, one queued flip until
+    // a deliberate caps change updates this test in the same commit.
     let caps = query_hw_caps();
     assert_eq!(caps.max_planes, 1);
     assert!(!caps.supports_overlay);
     assert!(!caps.supports_mpo3);
+    assert_eq!(caps.max_queued_flips, 1);
 }
 
 // ---------------------------------------------------------------------------
