@@ -246,6 +246,113 @@ fn hpd_rules() {
 }
 
 #[test]
+fn hpd_automated_test_irq_ignores_link_status_updated() {
+    // [A][V] Doc rule: automated-test IRQs mean Ignore. The bit (0x02, vector
+    // 0x201 bit1 per open `dpcd.h`/`nvtiming.h`) must win even when the
+    // 0x204 read reports LINK_STATUS_UPDATED; test-mode sinks are left alone.
+    for updated in [false, true] {
+        assert_eq!(
+            handle_hpd(
+                HpdEvent::ShortPulse {
+                    irq_vector: DPCD_IRQ_AUTOMATED_TEST
+                },
+                updated
+            ),
+            HpdAction::Ignore
+        );
+    }
+}
+
+#[test]
+fn hpd_cp_only_irq_ignores_link_status_updated() {
+    // [A][V] Doc rule: CP-only IRQs mean Ignore (CP re-auth lives in the HDCP
+    // path). The bit (0x04, vector 0x201 bit2 per open headers) alone must
+    // win even when LINK_STATUS_UPDATED is set.
+    for updated in [false, true] {
+        assert_eq!(
+            handle_hpd(
+                HpdEvent::ShortPulse {
+                    irq_vector: DPCD_IRQ_CP_IRQ
+                },
+                updated
+            ),
+            HpdAction::Ignore
+        );
+    }
+}
+
+#[test]
+fn hpd_combined_vectors() {
+    // [A][V] Combined vectors, derived from the doc's exact wording:
+    // "Automated-test ... IRQs mean Ignore" has no "-only" qualifier, so any
+    // vector containing the automated-test bit is Ignore; "CP-only" is
+    // qualified, so CP combined with any other bit is not CP-only and falls
+    // through to the link-status rule. Other bits use open-header vector
+    // bits (0x201 bit0 remote-ctrl 0x01, bit3 MCCS 0x08).
+    let auto = DPCD_IRQ_AUTOMATED_TEST;
+    let cp = DPCD_IRQ_CP_IRQ;
+    // Both ignore bits together: Ignore regardless of link update.
+    for updated in [false, true] {
+        assert_eq!(
+            handle_hpd(
+                HpdEvent::ShortPulse {
+                    irq_vector: auto | cp
+                },
+                updated
+            ),
+            HpdAction::Ignore
+        );
+        // Automated-test combined with another (non-CP) bit: still Ignore.
+        assert_eq!(
+            handle_hpd(
+                HpdEvent::ShortPulse {
+                    irq_vector: auto | 0x08
+                },
+                updated
+            ),
+            HpdAction::Ignore
+        );
+    }
+    // CP combined with another bit is not CP-only: link-status rule applies.
+    assert_eq!(
+        handle_hpd(
+            HpdEvent::ShortPulse {
+                irq_vector: cp | 0x01
+            },
+            true
+        ),
+        HpdAction::Retrain
+    );
+    assert_eq!(
+        handle_hpd(
+            HpdEvent::ShortPulse {
+                irq_vector: cp | 0x08
+            },
+            true
+        ),
+        HpdAction::Retrain
+    );
+    assert_eq!(
+        handle_hpd(
+            HpdEvent::ShortPulse {
+                irq_vector: cp | 0x01
+            },
+            false
+        ),
+        HpdAction::Ignore
+    );
+    // A non-CP, non-automated bit alone follows the link-status rule too.
+    assert_eq!(
+        handle_hpd(HpdEvent::ShortPulse { irq_vector: 0x01 }, true),
+        HpdAction::Retrain
+    );
+    assert_eq!(
+        handle_hpd(HpdEvent::ShortPulse { irq_vector: 0x01 }, false),
+        HpdAction::Ignore
+    );
+}
+
+#[test]
 fn link_rate_table_boundaries() {
     // [A] Rates are totally ordered RBR < HBR < HBR2 < HBR3 with the
     // documented per-lane payloads and DPCD codes; next_lower walks

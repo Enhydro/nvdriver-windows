@@ -60,7 +60,9 @@ pub const DPCD_SET_POWER_MASK: u8 = 0x03; // dp.h:84
 pub const DPCD_SET_POWER_D0: u8 = 0x01; // dp.h:85
 pub const DPCD_SET_POWER_D3: u8 = 0x03; // dp.h:86
 
-/// Sink IRQ vector: addresses/bit names UNVERIFIED (VESA DP HPD-IRQ section).
+/// Sink IRQ vector. Address/bit positions per open headers: `dpcd.h:625-646`
+/// (`DEVICE_SERVICE_IRQ_VECTOR` 0x201, AUTO_TEST 1:1, CP 2:2, MCCS 3:3) and
+/// `nvtiming.h:5122-5131` (same layout). [A]
 pub const DPCD_SINK_COUNT: usize = 0x200;
 pub const DPCD_IRQ_VECTOR: usize = 0x201;
 pub const DPCD_IRQ_AUTOMATED_TEST: u8 = 0x02;
@@ -628,10 +630,15 @@ pub enum HpdAction {
 pub const fn handle_hpd(event: HpdEvent, link_status_updated: bool) -> HpdAction {
     match event {
         HpdEvent::LongPulse => HpdAction::Reprobe,
-        // AUTOMATED_TEST, CP_IRQ, and idle pulses all map to Ignore: test-mode
-        // sinks are left alone and CP re-auth lives in the HDCP path.
-        HpdEvent::ShortPulse { irq_vector: _ } => {
-            if link_status_updated {
+        HpdEvent::ShortPulse { irq_vector } => {
+            // Rule (docs/DP_LINK_MODEL.md): any vector containing the
+            // automated-test bit is Ignore; a CP-only vector (exactly the CP
+            // bit, no other bits set) is Ignore; otherwise the link-status
+            // rule applies. Test-mode sinks are left alone and CP re-auth
+            // lives in the HDCP path.
+            if irq_vector & DPCD_IRQ_AUTOMATED_TEST != 0 || irq_vector == DPCD_IRQ_CP_IRQ {
+                HpdAction::Ignore
+            } else if link_status_updated {
                 HpdAction::Retrain
             } else {
                 HpdAction::Ignore

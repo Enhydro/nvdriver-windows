@@ -54,9 +54,15 @@ configs; 4K60 needs HBR2 x4 and is impossible on RBR x1. **[A]**
 
 `LongPulse` always means `Reprobe` (re-read DPCD caps + EDID). A short pulse
 with `link_status_updated` (from the `0x204` read) means `Retrain` at the
-live config. Automated-test and CP-only IRQs (UNVERIFIED bit names) and idle
-pulses mean `Ignore` — CP re-auth lives in the HDCP path, out of scope.
-**[A]**
+live config. Automated-test and CP-only IRQs and idle pulses mean `Ignore`
+— CP re-auth lives in the HDCP path, out of scope. Exact short-pulse rule
+(bit positions per open `dpcd.h:625-646` / `nvtiming.h:5122-5131`, vector
+`0x201` bit1 automated-test `0x02`, bit2 CP `0x04`): a vector containing
+the automated-test bit is always `Ignore`; a CP-only vector (exactly the
+CP bit, no other bits) is `Ignore`; otherwise `link_status_updated`
+decides (`Retrain` if set, else `Ignore`). So CP combined with any other
+bit follows the link-status rule, while automated-test combined with any
+other bit stays `Ignore`. **[A]**
 
 ## Tests
 
@@ -69,8 +75,9 @@ closed, HPD rule table, and byte-identical determinism via `encode_log`.
 
 ## Not verified
 
-- IRQ-vector bit names, port-count address, and UHBR training are
-  UNVERIFIED as noted above.
+- Port-count address and UHBR training are UNVERIFIED as noted above.
+  IRQ-vector bit positions are verified against the open headers cited
+  in the HPD section. **[A]**
 - The fallback order (rate-first for CR, lanes-first for EQ) is a documented
   policy choice, not a stock-trace proof; retune against a trace if the KMD
   lead captures one.
