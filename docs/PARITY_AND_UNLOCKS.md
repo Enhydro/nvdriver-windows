@@ -38,10 +38,10 @@ Target coverage across all **43 discrete GPU chip tuples** (Maxwell 1 through Bl
 | Subsystem | Status | Evidence | Notes |
 |---|---|---|---|
 | Repo layout & clean-room policy | **Done** | `[V]` | 1:1 mirror of `nvdriver` layout; zero proprietary artifacts in git |
-| PE32+ `.sys` build & kernel hygiene gate | **Done** | `[V][VM]` | `tools/validate_all.ps1` + `tools/check_kernel_module.py` (`111,616` B, `largest_stack: 552`, `simd_instructions: 0`, `ntoskrnl.exe` only: 39 imports, `46/46` Rust tests) |
+| PE32+ `.sys` build & kernel hygiene gate | **Done** | `[V][VM]` | Wave 16 snapshot `[V][VM]`: `tools/validate_all.ps1` + `tools/check_kernel_module.py` (`111,616` B, `largest_stack: 552`, `simd_instructions: 0`, `ntoskrnl.exe` only: 39 imports, `46/46` Rust tests at that build; counts are stale, re-run `validate_all` for current numbers) |
 | `nv-win-abi` wire/WDDM/Escape codecs | **Wave 16** | `[A][O][V][VM]` | WDDM 2.4/3.3 `DRIVER_INITIALIZATION_DATA`, `0x30` B `NvlEscapeHeader` (`"NV**"`/`"NVDX"`/`"NVGL"`), `NvAdminEnumAdapters` (`0x08DE0004`) + `NvAdminIoctlHeader` (`0x08DE0008`), live-verified CUDA/Vulkan/NVML escapes & `UMDRIVERPRIVATE` (`0xCDF8`/`0x040D`) |
 | `nv-win-core` GSP-RM (`GB202`) & Pre-GSP (`GM200`/`GP102`/`GV100`) | **Wave 16** | `[A][V][VM]` | Live RTX 5090 R620 GSP-RM boot -> `GspReady`, live `GSP_RM_CONTROL` + `CONTINUATION_RECORD (0x47)` TX/RX up to 96 KiB, live `0x2080_852b` thermal & `0x2080_121b` SM query, clean `GMCAPI_CMD_GSP_UNLOAD` `[VM]`; offline Pre-GSP `[V]` |
-| `nv-win-core` VidMm/GMMU/VidSch/Display/Video | **Wave 12** | `[A][V]` | GMMU Ver1/2/3, HwQueue, GPFIFO, `SyncTimeline`, RC/TDR, 4-head Display/DCB/EDID/DP-AUX/VRR/HDCP/MPO3, NVDEC/NVENC (unlimited sessions)/OFA/NVJPG (offline `[V]`; live UMD submission is Wave 17) |
+| `nv-win-core` VidMm/GMMU/VidSch/Display/Video | **Wave 12** | `[A][V]` | GMMU Ver1/2/3, HwQueue, GPFIFO, `SyncTimeline`, RC/TDR, 4-head Display/DCB/EDID/DP-AUX/VRR/HDCP/MPO3, NVDEC/NVENC (advertised unlimited sessions `[V]` offline; live encode Wave 17)/OFA/NVJPG (offline `[V]`) |
 | `nv-win-core` RM server & CUDA/NVML/NVAPI controls | **Wave 16** | `[A][V][VM]` | Live `nvidia-smi` (`rc=0`, zero `ERR!`) + live CUDA 13.5 `cuInit`/`cuDevice*` (`170` SMs, `32,607` MiB, `PCI_BUS=6`) + `nvoglv64.dll` ICD init `[VM]` |
 | `kernel-wddm` WDDM 2.4/3.3 miniport (`nvdriver_wddm.sys`) | **Wave 16** | `[A][V][VM]` | **64** compile-time `offset_of!`-proven WDDM DDIs, WDDM 2.4 (`0x9006`/`0x2400`), `DXGKQAITYPE_ADAPTERPERFDATA` live GSP-RM temp, `MmCopyVirtualMemory` NVOS54 marshaling, `pci.sys` V2 SBR recovery, `\Device\NvAdminDevice` live verified `[VM]` |
 | Live RTX 5090 UMD Bring-Up (`nvidia-smi` / CUDA / Vulkan) | **Wave 16** | `[O][V][VM]` | Live verified on `nvdriver_wddm.sys` `v0.5.1.5` (`[VM]`, `reports/wave16-live-umd-bringup.md`) |
@@ -75,10 +75,10 @@ Following [`nvdriver/nvdriver`](https://github.com/nvdriver/nvdriver), `nvdriver
 | **vGPU / Hypervisor CPUID & Unlicensed GRID Timers** | No hypervisor CPUID penalties, no guest PCI ID allowlists, and no artificial throttling timers. |
 | **Brand-Based NVENC Session & Telemetry Throttling** | No `bIsGeForce`/`bIsQuadro`/`bIsTesla` feature stripping, no consumer NVENC session cap, and full encoder telemetry. |
 | **Workstation / Perf-Mode Brand Downgrades** | Enforce only genuine physical silicon limits, never artificial SKU masks. |
-| **Opt-in Memory / Clock Tuning (e.g., GV100 HBM2)** | Keep safe stock clocks by default, with explicit opt-in controls and automatic rollback/restore where verified on silicon. `[A]` |
+| **Opt-in Memory / Clock Tuning (e.g., GV100 HBM2)** | Keep safe stock clocks by default, with explicit opt-in controls `[A]`; automatic rollback/restore on silicon is UNVERIFIED. |
 
 ## Waves 21-27 (2026-12-07 — `v20.0.16.2147`)
 - Full 4-driver REA parity inventory (`docs/REA_4DRIVER_PARITY_MATRIX.md`) across `582.78`, `582.99`, `621.14`, `621.47`.
-- Live RTX 5090 silicon parity verified `[VM]` for Vulkan 1.4, OpenGL 4.6, D3D12 3D Graphics, D3D11 Compute + 3D Graphics, CUDA 13.5 (`llama.cpp` + `strata`), Windows ML / DirectML, and `nvidia-smi -q` (0 `ERR!`); see `reports/wave17-20-cuda-winml-strata-qwen4.md`.
-- Blackwell video engine classes (`NVDEC`/`NVENC`/`OFA`/`NVJPG`) advertised with `NVENC_SESSIONS_UNLIMITED = 0xFFFF`, `P2P_CAPS_UNLOCKED_MASK`, and unprivileged profiling preserved.
-- Ported applicable last-7-days Linux `nvdriver` PRs (#791, #795, #796, #772, #820) with unit test coverage.
+- Live RTX 5090 silicon parity verified `[VM]` for Vulkan 1.4, OpenGL 4.6, D3D12 3D Graphics, D3D11 Compute + 3D Graphics, CUDA 13.5 (`llama.cpp` + `strata`), Windows ML / DirectML, and `nvidia-smi -q` (0 `ERR!`); see `reports/wave17-20-cuda-winml-strata-qwen4.md` (CUDA/WinML) and `reports/wave21-27-4driver-rea-parity.md` Waves 22-23, 26 (Vulkan/OpenGL/D3D11/D3D12) `[VM]`.
+- Blackwell video engine classes (`NVDEC`/`NVENC`/`OFA`/`NVJPG`) advertised with `NVENC_SESSIONS_UNLIMITED = 0xFFFF`, `P2P_CAPS_UNLOCKED_MASK`, and unprivileged profiling preserved `[VM]` per `reports/wave21-27-4driver-rea-parity.md` Final Polish.
+- Ported applicable last-7-days Linux `nvdriver` PRs (#791, #795, #796, #772, #820) with unit test coverage `[V]` (offline tests in the cited commits); no `[VM]` run is tied to these ports.

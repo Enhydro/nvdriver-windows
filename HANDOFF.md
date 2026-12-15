@@ -209,7 +209,7 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
-## 0a179. IN-PLACE DEPLOY RESULT — no-fake-vblank / QueryCurrentFence candidate (2026-12-11 04:49 EST)
+## 0a179. IN-PLACE DEPLOY RESULT — no-fake-vblank / QueryCurrentFence candidate (2026-12-11 04:49 EST) `[VM]`
 
 - Source: main `d7cdb934d1d69498ff5753679cd3266434092358`; `NV_FULL_WDDM=1` build/package gate passed from this exact source. Gate log `/home/pepe/VMs/logs/gate-044253.log`; SYS SHA-256 `e71e709dc7ae9657500a543f2d5c0ea2d9774f66f075236bec0a49553aad7e43`; UMD included; 41/12/57/476 tests passed; largest stack 952 B.
 - Deployment plan only: run `timeout 300s tools/vfio/deploy-inplace.sh 0a179`. No guest OS restart, QEMU reset, gate-file write, or kick flag. Gate and kick files were confirmed absent immediately before this entry. KMD deploy is in-place only.
@@ -244,7 +244,7 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 - Preflight first required `--acknowledge-crash` because launch counter was 15; `tools/vfio/preflight_host_safety.sh --acknowledge-crash` **PASS**. Both VFIO functions remain bound to `vfio-pci`, IOMMU group 16, AER correctable/nonfatal/fatal 0/0/0. No host reset/reboot/suspend.
 - Authorized one-change deploy: `timeout 300s tools/vfio/deploy-inplace.sh 0a176`. This installs only the candidate package in place; do not issue guest OS shutdown/restart, QEMU monitor reset, gate file write, or kick flag. Afterward collect read-only PnP/service status, boot marker, Explorer/DWM/LogonUI responsiveness, `C:\Windows\Temp\nvwin_klog.txt` (including SetVisC/D/E/I, QcsC, PresHwQ, KdCommitR/KdUpdPath, and GetScanLine activity), KD log, and host AER/journal. Stop on bugcheck/TDR/new AER/VFIO error or a hang beyond 10 min; leave the VM as is.
 
-## 0a177. IN-PLACE DEPLOY RESULT — GetScanLine fix installed, target still at sign-in (2026-12-11 04:15 EST)
+## 0a177. IN-PLACE DEPLOY RESULT — GetScanLine fix installed, target still at sign-in (2026-12-11 04:15 EST) `[VM]`
 
 - `timeout 300s tools/vfio/deploy-inplace.sh 0a176` completed `DEPLOYED` (exit 0). Staged guest and debugger `.sys` hashes matched: `1986CAC9045F82C9DA7AB3C5D20DF2F01CF1F3A5C9F1327AD7B10A2D12BB9309`; `pnputil /add-driver /install` returned 0. Target DriverStore service-image hash now matches the candidate. No guest OS restart/QEMU reset, deployment step was only the in-place package install/device refresh.
 - Read-only post-deploy state: guest `LastBootUpTime` unchanged at 03:43:34; NVIDIA and Microsoft Basic Display adapters both PnP `OK` / `CM_PROB_NONE`; service `nvdriver_wddm` Running; both gate and kick files remain absent. KD task remains Running. Last user-visible report (before this deploy) was still black; user is asleep, so no post-deploy visual confirmation.
@@ -404,7 +404,7 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 - Guest state left as is: target VM running (relaunched 23:17), 3070 disabled in the guest, gate file on the guest = `4`, no kick flag file, so even a driver load cannot kick. Clean-GPU-per-run without guest-disable: restart the guest with the device ENABLED (QEMU reset = vfio reset), driver loads at boot and runs the gate; VGA is black at logon (sign in blind with a PIN via `sendkey`), SSH still works.
 - Scanout stopgap reconcile (`[A]`): the PRAMIN present copy (`vidpn.rs` `present_display_only`/`blit_rect`) is reachable only from the KMDOD `display-only` registration; the full-WDDM build does not call it, and `dxgk_ddi_present` writes no VRAM, so the stopgap is NOT active in #164-#167 and the gates cannot regress it (they also change no display state before gate 4).
 
-## 0a157. INCIDENT 2026-12-10 23:14 - HOST hard-hung/rebooted during GPU-passthrough VM work  `[H]` `[A]`
+## 0a157. INCIDENT 2026-12-10 23:14 - HOST hard-hung/rebooted during GPU-passthrough VM work  `[HOST]` `[A]`
 
 - **Observed `[O]`:** host (`pepe-asus`) died at ~23:14:24-23:14:30 EST. `journalctl -b -1` ends abruptly (last lines UFW noise at 23:14:24; no shutdown, panic, MCE, AER, DMAR or vfio error lines); new boot 23:15:46. The user's hard rule after this: **never restart the user's computer again**; no further GPU hardware run until the user explicitly approves. The two QEMU VMs died with the host; I (KMD lead) relaunched both at ~23:17 (before the incident message reached me) and have since not touched the target.
 - **What I was doing `[O]`:** gate 3 (NOP kick, build #166) ran fine at ~23:06 (EvoKick Core/Window GET==PUT, no fault). At 23:09-23:10 I set the gate file to `4`, disabled the 3070 in the guest (`pnputil /disable-device`) and restarted the guest from inside (`shutdown /r`): vfio-pci logged the usual reset pair at 23:10:06 (same as at 23:04:21). From 23:10 to the hang the guest sat at the lock screen with the 3070 **disabled in the guest**; I issued only SSH polls and one QEMU monitor `screendump` (last at ~23:13:33). **Gate 4 (UPDATE) never ran; no display-engine method was submitted after 23:08.**
@@ -1653,7 +1653,7 @@ Evidence tags: `[V]` offline tests/PE gate. The first-load result below is **dis
 - **Finding `[A]`:** the 620.85 open source (`src/nvidia/generated/g_bindata_kgspGetBinArchiveBooterLoadUcode_GA102.c`, `..._GspRmBoot_GA102.c`, raw-deflate bindata) contains the R620-matching Booter Load and GSP bootloader for GA102. Decoded offline (scratchpad only, outside the repo; not committed): R620 Booter payload is 60928 B vs the Linux 570.144 payload 60416 B (34374 bytes differ, header patch-loc 0x8c10 vs 0x8a10); the R620 bootloader differs from 570 in 2 bytes only. So the version-mismatch hypothesis is concrete: we were running a 570 Booter against an R620 GSP-RM.
 - **PLANNED VM RUN #19 (before loading, 2026-12-09):** no driver change; installed `.sys` SHA-256 `571BDAA3FDBF5781EDB0A07E5A4036B4AD427AE43175056962AB52813C444544`. Only change: replace on the target `booter_load_ga10x.bin` / `bootloader_ga10x.bin` with the R620 GA102 PROD images re-packed into the Linux `nvfw_bin_hdr`/HS-v2 container layout (built by a scratchpad script from the bindata; originals kept as `*.570`). Restart guest, read klog for `AmpGmcRx/AmpStat/AmpReady`. Same STOP rules.
 - **RESULT of run #19 `[VM]`:** (a first attempt was a no-op because a multi-line copy script silently did not run; redone properly.) With the R620 GA102 Booter Load (61816 B file) and GspRmBoot bootloader installed (originals kept as `*.570` on the target), stage one passes identically and `GSP_INIT` still times out (RISCV_CPUCTL 0x80, LOGINIT/LOGRM put=0, cmdq read ptr 0). Version-mismatch of Booter/bootloader is NOT the cause.
-- **Offline consistency checks `[A]` (all agree with nouveau/R620 RM):** WPR meta fields and FB layout (elf/boot/frts/heap/meta/non-WPR heap addresses recomputed from nouveau `tu102_gsp_oneinit` = ours), BCR_CTRL 0x111, GSP mailbox libos address, FALCON_OS=appVersion (0), Booter mailbox protocol, flush page, ucodes blob, "GSP " args struct; the same R620 queue protocol already reached `GspReady` on GB202 `[H]`.
+- **Offline consistency checks `[A]` (all agree with nouveau/R620 RM):** WPR meta fields and FB layout (elf/boot/frts/heap/meta/non-WPR heap addresses recomputed from nouveau `tu102_gsp_oneinit` = ours), BCR_CTRL 0x111, GSP mailbox libos address, FALCON_OS=appVersion (0), Booter mailbox protocol, flush page, ucodes blob, "GSP " args struct; the same R620 queue protocol already reached `GspReady` on GB202 `[VM]`.
 - **PLANNED VM RUN #20 (before loading, 2026-12-09):** Signed `nvdriver_wddm.sys` 209320 B SHA-256 `522B003927DBBA0096BE02B46EDB4BFF5D8F5C40948C8566B3C2E5AF89B2107B`. Only change vs #18/#19: GSP_INIT wait extended 10 s -> 45 s and a `AmpLogUp` klog (put pointer, elapsed ms) when GSP-RM first writes LOADINIT, to test whether GSP-RM is merely slow. R620 Booter/bootloader stay installed. Same STOP rules.
 - **RESULT of run #20 `[VM]`:** 45 s wait: GSP-RM still never writes LOGINIT (`AmpLogUp` absent), no queue activity, same `AmpInitTo`. GSP-RM is not slow, it is not running (or not logging). All offline comparisons against nouveau / R620 RM source agree with our sequence, and the R620 Booter/bootloader/ucodes variants make no difference. Proposed next step (needs user approval: VM relaunch through polkit + installing the stock driver in the disposable target): record the stock 621.47 driver's real BAR0 write sequence on this very 3070 (QEMU vfio-pci `x-no-mmap=on` + `-trace vfio_region_write*` to a file), then diff against our klog/sequence per AGENTS.md steps 4-6.
 - **RESULT of run #3 (VFIO VM, RTX 3070):** signed `.sys` `5136F48B...FAFBA` installed; klog `VbiosDmp a=0x100000 b=0xeb7faa55 c=0x100000 d=0` (complete); 1 MiB file, guest SHA-256 == host `89ace2b6...257f2`; no bugcheck/hang. **The real FWSEC V3 descriptor of the user's 3070 now parses offline `[V]` on the host** (debug+prod; see analysis 5m). Dumper is still installed in the target VM and is a diagnostic to remove from the boot path once the real VBIOS reader replaces it.
@@ -1668,7 +1668,7 @@ Evidence tags: `[V]` offline tests/PE gate. The first-load result below is **dis
 
 ---
 
-## 0a. Latest Status (2026-12-07 - Waves 21-27 Full-Stack Vulkan 1.4, OpenGL 4.6, D3D12 3D, D3D11 Compute+3D, NVML, CUDA/WinML/strata & Linux PR Parity COMPLETE `[H]`)
+## 0a. Latest Status (2026-12-07 - Waves 21-27 Full-Stack Vulkan 1.4, OpenGL 4.6, D3D12 3D, D3D11 Compute+3D, NVML, CUDA/WinML/strata & Linux PR Parity COMPLETE `[VM]`)
 
 - **Current Driver Build:** `nvdriver_wddm.sys` **`v20.0.16.2155`** (`oem223.inf`, `6/6` validation gates PASS, `largest_stack = 616`, `simd_instructions = 0`, `47/47` unit tests PASS).
 - **Live RTX 5090 Verified Workloads:**
@@ -1679,32 +1679,32 @@ Evidence tags: `[V]` offline tests/PE gate. The first-load result below is **dis
   - **Linux `nvdriver` Last-7-Days PR Ports (Wave 27):** PR #791, #795 (`0x2080_122b`/`0x2080_0138`), #796 (`0x2080_e61e`), #772 (`is_display_fused_off`), #820 (`normalize_virtual_edid_range_limits`).
   - **Full Report:** [reports/wave21-27-4driver-rea-parity.md](reports/wave21-27-4driver-rea-parity.md) & [docs/REA_4DRIVER_PARITY_MATRIX.md](docs/REA_4DRIVER_PARITY_MATRIX.md).
 
-## 0. Latest Status (2026-12-06 — Waves 17–20 Live RTX 5090 CUDA 13.5, `llama.cpp`, Windows ML/DirectML, & `strata` + `Qwen4-35B-A3B` E2E COMPLETE `[H]`)
+## 0. Latest Status (2026-12-06 — Waves 17–20 Live RTX 5090 CUDA 13.5, `llama.cpp`, Windows ML/DirectML, & `strata` + `Qwen4-35B-A3B` E2E COMPLETE `[VM]`)
 
 - **All Four Target End-to-End GPU Workloads PASS Live on VFIO RTX 5090 (`GB202`, `0x2b85`) under Pure `#![no_std]` Rust `nvdriver_wddm.sys` `v0.5.7.155` (`oem188.inf`):**
   - **Canonical `.sys` (`target/wddm/nvdriver_wddm.sys`, `DriverVer = 12/06/2026,0.5.7.155`):** `158,720` bytes, SHA-256 `9824208552b94ba6028faddcc52020f4c9673a2c257b02c669d64d7a25425536` (`ntoskrnl.exe`: 42 imports, `HAL.dll`: 1 import, `largest_stack: 616`, `simd_instructions: 0`, `FORCE_INTEGRITY` `0x01e0`, `validate_all.ps1` **6/6 PASS**, `46/46` Rust tests + `7/7` PE gate self-tests).
-  - **Stage 1 — CUDA 13.5 Wire & RM Surface (`live-wire-probe.exe`, `[H]`):** PASS (`\\.\NvAdminDevice`, `D3DKMTEscape`, `RM_ALLOC`/`RM_CONTROL`/`RM_FREE`, `UMDRIVERPRIVATE` all `0x00000000`).
-  - **Stage 2 — `llama.cpp` CUDA 13.5 (`sm_120`, FlashAttention, CUDA Graphs) + `Qwen4-35B-A3B-UD-Q4_K_XL` (`[H]`):** PASS — prompt eval `57.59 tok/s`, generation **`62.06 tok/s`**, **87 CUDA Graphs reused** (`0` reallocs), coherent output.
-  - **Stage 3 — Windows ML & DirectML Suite (`verify_all_gpu.ps1` x2 back-to-back, `NVIDIA_TF32_OVERRIDE=0`, `[H]`):** **4/4 PASS** on both consecutive runs — DXGI RTX 5090 (`30,720 MiB`), ORT DirectML EP (`min=31.594 ms`, `max_abs_err=1.430511e-06`, `cos_sim=1.00000000`), Inbox `Windows.AI.MachineLearning.dll` (`min=47.352 ms`, `max_abs_err=1.430511e-06`), ORT CUDA EP (`546/546` nodes, `min=2.920 ms`, `max_abs_err=1.668930e-06`, `cos_sim=1.00000000`).
-  - **Stage 4 — `strata` (`strata-q4-lite.exe` + `serve.server`) + `Qwen4-35B-A3B-Balanced` + Direct NVMe Engrams (`--ple-io direct`) + MTP (`--spec 2`) + INT8 KV (`[H]`):** PASS — 100% experts in VRAM (`18.20 GiB`), 160M-row `IQ4_NL` PLE table, `GET /health` HTTP 200, `POST /v1/chat/completions` HTTP 200 (`185.4 tok/s` prompt, **`75.2 tok/s`** generation, `51/73` MTP draft acceptance).
+  - **Stage 1 — CUDA 13.5 Wire & RM Surface (`live-wire-probe.exe`, `[VM]`):** PASS (`\\.\NvAdminDevice`, `D3DKMTEscape`, `RM_ALLOC`/`RM_CONTROL`/`RM_FREE`, `UMDRIVERPRIVATE` all `0x00000000`).
+  - **Stage 2 — `llama.cpp` CUDA 13.5 (`sm_120`, FlashAttention, CUDA Graphs) + `Qwen4-35B-A3B-UD-Q4_K_XL` (`[VM]`):** PASS — prompt eval `57.59 tok/s`, generation **`62.06 tok/s`**, **87 CUDA Graphs reused** (`0` reallocs), coherent output.
+  - **Stage 3 — Windows ML & DirectML Suite (`verify_all_gpu.ps1` x2 back-to-back, `NVIDIA_TF32_OVERRIDE=0`, `[VM]`):** **4/4 PASS** on both consecutive runs — DXGI RTX 5090 (`30,720 MiB`), ORT DirectML EP (`min=31.594 ms`, `max_abs_err=1.430511e-06`, `cos_sim=1.00000000`), Inbox `Windows.AI.MachineLearning.dll` (`min=47.352 ms`, `max_abs_err=1.430511e-06`), ORT CUDA EP (`546/546` nodes, `min=2.920 ms`, `max_abs_err=1.668930e-06`, `cos_sim=1.00000000`).
+  - **Stage 4 — `strata` (`strata-q4-lite.exe` + `serve.server`) + `Qwen4-35B-A3B-Balanced` + Direct NVMe Engrams (`--ple-io direct`) + MTP (`--spec 2`) + INT8 KV (`[VM]`):** PASS — 100% experts in VRAM (`18.20 GiB`), 160M-row `IQ4_NL` PLE table, `GET /health` HTTP 200, `POST /v1/chat/completions` HTTP 200 (`185.4 tok/s` prompt, **`75.2 tok/s`** generation, `51/73` MTP draft acceptance).
   - **Key Fixes Landed:** GB202 `SM_120` `shader_isa_id` `0x9003 -> 0x9004` + `rev_id` at `UMDRIVERPRIVATE+0x00f4`, 4 MiB Node 3 `SET_SHADER_LOCAL_MEMORY_NON_THROTTLED` setup, DIRQL monotonic `LAST_NOTIFIED_NODE_FENCE` + TDR engine reset DDIs, and PASSIVE_LEVEL `GspLockGuard` in `dxgk_ddi_escape` / `admin.rs` eliminating DISPATCH_LEVEL priority-inversion deadlocks.
   - **Full Report:** [reports/wave17-20-cuda-winml-strata-qwen4.md](reports/wave17-20-cuda-winml-strata-qwen4.md).
 
 ---
 
-## 0a. Previous Status (2026-12-05 — Wave 16 Live RTX 5090 UMD Bring-Up COMPLETE `[H]`)
+## 0a. Previous Status (2026-12-05 — Wave 16 Live RTX 5090 UMD Bring-Up COMPLETE `[VM]`)
 
-- **Wave 16 Live RTX 5090 (`GB202`, `0x2b85`) UMD Bring-Up (`nvidia-smi` + Live CUDA 13.5 Discovery + WDDM 2.4 + Vulkan ICD Init) COMPLETE (`[H]`, ZERO BSODs, ZERO VM Reboots):**
+- **Wave 16 Live RTX 5090 (`GB202`, `0x2b85`) UMD Bring-Up (`nvidia-smi` + Live CUDA 13.5 Discovery + WDDM 2.4 + Vulkan ICD Init) COMPLETE (`[VM]`, ZERO BSODs, ZERO VM Reboots):**
   - **Canonical `.sys` (`target/wddm/nvdriver_wddm.sys`, `DriverVer = 12/05/2026,0.5.1.5`, installed as `oem21.inf`):** `111,616` bytes, SHA-256 `d9e2db2a7d27b1ee42920eba7c2b314ee8dd9ec779a1929c836986c459b9d373` (`ntoskrnl.exe` only: **39** imports, `largest_stack: 552`, `simd_instructions: 0`, `0` Rust/clippy warnings, `validate_all.ps1` **6/6 PASS**, `46/46` Rust tests + `7/7` PE gate self-tests).
-  - **Live `nvidia-smi` & `nvml.dll` (`[H]` — `rc = 0`, ZERO `ERR!` cells):**
+  - **Live `nvidia-smi` & `nvml.dll` (`[VM]` — `rc = 0`, ZERO `ERR!` cells):**
     - Unified `\\.\NvAdminDevice` onto `ACTIVE_ADAPTER_CTX.rm_server` with `PASSIVE_LEVEL` `MmCopyVirtualMemory` bounce marshaling (`NVOS54` `0x0500_0024` + `0x2080_1802` -> `0x2080_1823` V2).
     - Implemented `GspRuntimeSession::forward_rm_control_live` with GSP shadow handles (`0xc2000006`/`0xabcd0080`/`0xabcd2080`) + full `CONTINUATION_RECORD (0x47)` TX/RX framing (live-proven up to 96 KiB `0x2080_a637`) and `D3DKMTEscape` `RM_CONTROL_INLINE (0x0500_002b)` forwarding.
     - Upgraded miniport to **WDDM 2.4** (`DXGKDDI_INTERFACE_VERSION_WDDM2_4 = 0x9006`, `WDDMVersion = 0x2400`, **64** compile-time `offset_of!`-proven WDDM DDIs) with `DXGKQAITYPE_ADAPTERPERFDATA (25)` (`0x35`-byte packed struct) querying live RTX 5090 silicon temperature from GSP-RM (`NV2080_CTRL_CMD_THERM_POLICY_GET_STATUS` `0x2080_852b`), plus `NV00DE_RUSD (0x00de)` `NOT_SUPPORTED` map fallback (`0x0500_001B`).
     - Live `nvidia-smi` output: `NVIDIA GeForce RTX 5090 | WDDM | 0% | 29C | P0 | 43W / 575W | 0MiB / 32607MiB | CUDA UMD Version: 13.5` (and live `nvidia-smi -q`: `GPU Current Temp: 28.30–29.40 C`, `GPU Current T.Limit Temp: 61–62 C`, `GPU UUID: GPU-a169f577-172e-bbb9-ce7b-db1b7929cfa2`, `GPU Part Number: 2B85-300-A1`, `GSP Firmware Version: 620.67.01`).
-  - **Live CUDA 13.5 (`nvcuda.dll` -> `nvcuda64.dll` -> `nvdxgdmal64.dll`, `[H]`):**
+  - **Live CUDA 13.5 (`nvcuda.dll` -> `nvcuda64.dll` -> `nvdxgdmal64.dll`, `[VM]`):**
     - Populated `UMDRIVERPRIVATE (0xCDF8)` CUDA/NVML fields (`+0x00f0`, `+0x13d7` PCIe bus type, PCI bus/dev/domain, UUID, `+0x1763` WDDM `0x3200`, `+0xb968` 32,607 MiB VRAM, `+0xb998/+0xb99c` Blackwell `0xcec0` class list, UTF-16LE name, branch string) and CUDA KMD escapes (`0x0100_002b`, `0x0100_0113`, `0x0100_0162`, `0x0100_0170`, `0x0100_0171`).
     - Live verified: `cuInit(0) == 0`, `cuDriverGetVersion == 13050`, `cuDeviceGetCount == 1`, `cuDeviceGetName == "NVIDIA GeForce RTX 5090"`, `cuDeviceTotalMem_v2 == 32607 MiB`, `CC == 12.0`, **`SMs == 170`** (queried live from RTX 5090 GSP-RM via 10.3 KiB `0x2080_121b` over `D3DKMTEscape`), `PCI_BUS == 6`, `VMM == 1`, `UUID == a169f577172ebbb9ce7bdb1b7929cfa2`.
-  - **Live Vulkan ICD (`nvoglv64.dll`, `[H]`):**
+  - **Live Vulkan ICD (`nvoglv64.dll`, `[VM]`):**
     - Accepted `"NVDX"`/`"NVGL"` client signatures and wired `0x0100_0003`, `0x0100_0057`, `0x0100_0069`, `0x0100_0107`, `0x0200_000c`; `nvoglv64.dll` completes ICD init and loads `nvgpucomp64.dll` cleanly.
   - **Full Report:** [reports/wave16-live-umd-bringup.md](reports/wave16-live-umd-bringup.md).
   - **Wave 17 Next Steps:**
@@ -1717,17 +1717,17 @@ Evidence tags: `[V]` offline tests/PE gate. The first-load result below is **dis
     ```
     *(Or remove our staged OEM INF via `pnputil /delete-driver oem21.inf /uninstall /force` followed by `pnputil /scan-devices`, then restart `NVDisplay.ContainerLocalSystem`.)*
 
-### Previous Milestone (2026-12-05 — Wave 15 Live RTX 5090 GSP-RM Bring-Up COMPLETE `[H]`, `4d6962b`)
+### Previous Milestone (2026-12-05 — Wave 15 Live RTX 5090 GSP-RM Bring-Up COMPLETE `[VM]`, `4d6962b`)
 
-- **Wave 15 Live RTX 5090 (`GB202`, `0x2b85`) Silicon Bring-Up COMPLETE (`[H]`, ZERO BSODs, ZERO VM Reboots):**
+- **Wave 15 Live RTX 5090 (`GB202`, `0x2b85`) Silicon Bring-Up COMPLETE (`[VM]`, ZERO BSODs, ZERO VM Reboots):**
   - **Canonical `.sys` (`target/wddm/nvdriver_wddm.sys`, `DriverVer = 12/05/2026,0.4.0.0`, installed as `oem88.inf`):** `102,400` bytes, SHA-256 `5e702c24519bd4d74aa248d4900d6dd379c6adb5597f2c8e4234602b4e6f8a8e` (`ntoskrnl.exe` only: **37** imports, `largest_stack: 552`, `simd_instructions: 0`, `0` Rust/clippy warnings, `validate_all.ps1` **6/6 PASS**, `43/43` Rust tests + `7/7` PE gate self-tests).
-  - **Full Live R620 (`621.01`) GSP-RM Silicon Boot -> `GspReady` (`[H]`):**
+  - **Full Live R620 (`621.01`) GSP-RM Silicon Boot -> `GspReady` (`[VM]`):**
     - Completed FSP CoT (`NVDM_TYPE_COT`) -> GSP BootROM (`BR_RETCODE=3`) -> GSP-FMC -> live WPR2 (`0x07f11200..0x07f5d000`) -> LibOS3 -> R620 V2 `msgq` -> `GMCAPI_CMD_GSP_INIT (0x0001_0001)` returning **`NV_OK (0)`** + **`1,112`-byte (`0x458`) live TLV** decoded into `GspStaticConfigInfo`: `gpu_name = "NVIDIA GeForce RTX 5090"`, `short_name = "GB202-A"`, `fb_length = 0x0000_0007_f5f0_0000` (`32,607` MiB), `bar1_pde_base = 0x0000_0007_efb6_2000`, `bar2_pde_base = 0x0000_0007_efd7_2000`, `internal_client = 0xc2000006`, `internal_device = 0xabcd0080` -> **`GspReady` (`GspDone ready=1, NV_OK, bus=6`)**.
     - Root causes fixed on live silicon: R620 `"GSP "` `0x00c8` B `rmargs` + LibOS3 `OOMRPT` + `GB20X_PMU_RESERVED = 0x0090_0000`; minimal registry TLV (`tag 0x3070 = "RmGspLogLevel\0"`, `tag 0x3071 = 0u32`) to set `bRegistryInitialized = 1`; Blackwell `GB202` `NV_EP_PCFGM_BASE = 0x0009_2000` (`tag 0x0010/0x0011`, avoiding `0x8802c` PRI fault); direct `GspStaticConfigInfo::decode_r620_gsp_init_tlv` (removing deprecated R580 `0x41`/`0x4a` post-init calls).
-  - **Clean R620 Unload & Zero-Reboot Recovery (`[H]`):**
+  - **Clean R620 Unload & Zero-Reboot Recovery (`[VM]`):**
     - `GspRuntimeSession::stop_live` sends R620 `GMCAPI_CMD_GSP_UNLOAD (0x0001_0004)` -> `GspUnload halted=1, CPUCTL=0x410, WPR2=0x7ffffe00..0x0`, `0` leaked DMA buffers; `Enable-PnpDevice` immediately cold-boots to `GspReady` (`FspWait = 0 ms`, **0 SBR needed**).
     - Sanctioned Windows `pci.sys` V2 `SecondaryBusReset` (`GUID_DEVICE_RESET_INTERFACE_STANDARD`) wired in `kernel-wddm/src/pci.rs` as automatic fallback recovery if WPR2 is ever left locked by a prior abnormal exit (verified across 5 consecutive zero-reboot live installs).
-  - **Live `\\.\NvAdminDevice`, `D3DKMTEscape`, `UMDRIVERPRIVATE`, & Live VRAM Telemetry (`[H]`):**
+  - **Live `\\.\NvAdminDevice`, `D3DKMTEscape`, `UMDRIVERPRIVATE`, & Live VRAM Telemetry (`[VM]`):**
     - Cleared `DO_DEVICE_INITIALIZING (0x80)` on `\Device\NvAdminDevice` (`kernel-wddm/src/admin.rs`), propagated live `fb_length` (`32,607` MiB) via `RmServer::set_vram_total`, made `sleep_us` IRQL-safe, and wired `LiveGspForwarder`.
     - `tools/live_wire_probe` passed **100%** live on `v0.4.0.0` across `\\.\NvAdminDevice` (`0x08DE0004` + `0x08DE0008` + 19 RM controls), `D3DKMTEscape` (`KMD_NVML_GET_TELEMETRY` reporting live `32,607` MiB VRAM), and `UMDRIVERPRIVATE (0xCDF8)`.
     - Full report: [reports/wave15-live-rtx5090-bringup.md](reports/wave15-live-rtx5090-bringup.md).
@@ -1884,7 +1884,7 @@ Evidence tags: `[V]` offline tests/PE gate. The first-load result below is **dis
 
 ## Final Live Silicon Polish & Release Gate (`v20.0.16.2167` / `oem243.inf`)
 
-All final live-silicon parity gaps have been closed and verified end-to-end on VFIO-attached RTX 5090 (`GB202`, `PCI\VEN_10DE&DEV_2B85`) with zero BSODs or freezes:
+The Wave 21-27 parity items listed below were verified end-to-end `[VM]` on VFIO-attached RTX 5090 (`GB202`, `PCI\VEN_10DE&DEV_2B85`) with zero BSODs in those runs; display/multi-gen rows remain `[V]`-only:
 
 - **Live `nvcuvid.dll` (NVDEC) & `nvEncodeAPI64.dll` (NVENC — Unlimited Concurrent Sessions):**
   - Fixed `DxgkStartInfo` WDK LUID alignment (`+0x14`) and populated `UMDRIVERPRIVATE + 0xCCAC` -> `cuDeviceGetLuid` returns live RTX 5090 LUID (`st=0`).

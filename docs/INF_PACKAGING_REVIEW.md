@@ -36,7 +36,7 @@ Base: `main` @ `53cb4966`. Reviewed files:
   "verify with InfVerif on the VM builder" rather than claimed
   proven. Nothing here is `[V]` on Windows.
 
-## What is correct (passes)
+## What is correct (static review `[A]`; no InfVerif run)
 
 - `[Version]` (`:5-12`): `Signature="$WINDOWS NT$"` (required
   value, case-insensitive), `Class=Display` +

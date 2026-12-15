@@ -408,7 +408,7 @@ than before it. No commit below programs hardware beyond what its prerequisite r
   and record**: decode `DXGK_HDR_METADATA` header (type + size bounds), then the typed blob
   per measured layout (OQ-5), run `validate_colorimetry` with `hdr_supported = false` → today
   every HDR plane still rejects at the setter per C3's rule, but the validator path is proven
-  offline. Flipping `hdr_supported` waits for C8 + sink facts (§6). *Proof:* `mpo_model`
+  offline `[V]` (tests cited below). Flipping `hdr_supported` waits for C8 + sink facts (§6). *Proof:* `mpo_model`
   HDR tests (metadata consistency matrix at
   `src/nvidia/src/gpu/display/mpo_model/tests.rs:248` ff.) + blob-size fuzz
   (truncated/oversized `Size` rejects without reads past the buffer).

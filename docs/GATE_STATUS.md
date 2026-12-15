@@ -6,7 +6,7 @@ Current-state `[A]` snapshot from `HANDOFF.md` §0a156–§0a179 and [EVO_BRINGU
 
 ## Gate ladder
 
-Ladder `[A]` — offline existence, VM evidence, and blockers per gate. The only VM-verified items are the historical gate runs recorded in HANDOFF and the two in-place candidate deploys (§0a177 GetScanLine fix, §0a179 no-fake-vblank), both at gate-file ABSENT with no Explorer result yet `[VM]`.
+Ladder `[A]` — offline existence, VM evidence, and blockers per gate. The only VM-verified items are the historical gate runs recorded in HANDOFF and the two in-place candidate deploys (§0a177 GetScanLine fix, §0a179 no-fake-vblank), both at gate-file ABSENT with no Explorer result yet `[VM]`. The §0a177/§0a179 headings now carry `[VM]` tags in HANDOFF `[A]`.
 
 | Gate | Exists offline | VM-verified | Blocked / next |
 |---|---|---|---|

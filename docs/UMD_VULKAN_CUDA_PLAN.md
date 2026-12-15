@@ -96,7 +96,7 @@ this document.
 
 Two consequences follow. First, there is no Vulkan/OpenGL/CUDA code to
 extend — the plan is greenfield on top of the D3D11 UMD's *patterns*
-(host-tested pure models, thin FFI seams, honest `E_NOTIMPL` returns), not
+(host-tested pure models `[V]`, thin FFI seams, honest `E_NOTIMPL` returns), not
 on top of its D3D tables. Second, the existing D3D11 UMD cannot be reused
 as a Vulkan transport without a deliberate decision, because its
 `warp-delegate` mode consciously bypasses our driver entirely.
@@ -316,7 +316,7 @@ may be engine pushbuffers (§2 item 3) rather than NVCS records.
   and [SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers);
   translating SPIR-V to engine work is our own pure-Rust model work,
   extending the `engine_push_model` pattern (bounded, checked, host-tested
-  encoders; unsupported constructs fail closed). The first real targets in
+  encoders `[V]`; unsupported constructs fail closed). The first real targets in
   §7 are deliberately tiny: buffer copy (no shader), then one trivial
   compute kernel, then one static triangle — never a general compiler.
 - Memory model: `VkDeviceMemory` ↔ `NVSA` allocation + VA reservation

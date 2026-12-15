@@ -7,13 +7,13 @@
 **A 100% Rust, clean-room, open-source, high-performance Windows GPU driver for CUDA, Desktop, and Gaming — built on the architecture and hardware research of [`nvdriver/nvdriver`](https://github.com/nvdriver/nvdriver).**
 
 > **Project Status: Early Architecture & Planning**
-> `nvdriver-windows` is in its initial design and foundation phase. It is **not** yet installable or ready for daily-driver desktop, gaming, or CUDA use.
+> Status: GB202 VFIO VM compute workloads have `[VM]` evidence (see `docs/PARITY_AND_UNLOCKS.md`); there is no live scanout/desktop presentation yet on the GA104 gate line (`docs/GATE_STATUS.md`), and this is not a daily-driver release.
 
 ---
 
 ## Vision & Goals
 
-[`nvdriver/nvdriver`](https://github.com/nvdriver/nvdriver) proved that a clean-room `#![no_std]` Rust kernel driver can achieve full hardware parity — and unlock artificial software limits — on real NVIDIA silicon on Linux.
+[`nvdriver/nvdriver`](https://github.com/nvdriver/nvdriver) reports `[A]` (its own repo claims) that a clean-room `#![no_std]` Rust kernel driver can reach broad hardware parity on Linux; this Windows port has not independently verified that claim.
 
 **`nvdriver-windows`** builds on that foundation with one ambitious goal: **deliver a complete, fast, 100% Rust, open-source NVIDIA driver for Windows covering CUDA, Desktop, and Gaming.**
 
@@ -30,7 +30,7 @@
 4. **Shared `#![no_std]` Rust Hardware Core**
    - Reuse and collaborate on the OS-independent Rust GPU core from `nvdriver` (MMIO, MMU/page tables, FIFO/runlists, GSP-RM transport, power/thermal telemetry, and pre-GSP bring-up) behind a clean OS abstraction boundary.
 5. **No Artificial Software Locks**
-   - Follow `nvdriver`'s principle of giving users full control of hardware they own: Resizable BAR enabled by default, unlocked NVENC sessions, unrestricted hardware telemetry, PCIe P2P where supported by silicon, and broad multi-generation coverage across Maxwell through Blackwell.
+   - Follow `nvdriver`'s principle of giving users full control of hardware they own: Goal: Resizable BAR enabled by default `[A]` policy, unlocked NVENC sessions `[A]` policy, unrestricted hardware telemetry, PCIe P2P where supported by silicon, and broad multi-generation coverage across Maxwell through Blackwell; live-silicon status per `docs/PARITY_AND_UNLOCKS.md`.
 
 ---
 
@@ -44,7 +44,7 @@ Every discrete NVIDIA GPU series this driver targets, ordered newest (Rubin) to 
 - **Display:** Windows desktop video output (WDDM VidPn, DWM, DP/HDMI/eDP, HDR, VRR/G-Sync)
 - **vs. Proprietary:** measured speedup over the proprietary NVIDIA Windows driver
 
-**Legend:** *(blank)* = supported target, not started · <img src="assets/dial-25.svg" width="16" height="16" alt="25%" align="absmiddle" /> **25%** = offline HAL/firmware wired · <img src="assets/dial-50.svg" width="16" height="16" alt="50%" align="absmiddle" /> **50%** = active silicon bring-up · <img src="assets/dial-75.svg" width="16" height="16" alt="75%" align="absmiddle" /> **75%** = working on silicon (some dies or partial features) · <img src="assets/dial-100.svg" width="16" height="16" alt="100%" align="absmiddle" /> **100%** = verified on silicon · `n/a` = no physical video outputs.
+**Legend:** *(blank)* = supported target, not started · <img src="assets/dial-25.svg" width="16" height="16" alt="25%" align="absmiddle" /> **25%** = offline HAL/firmware wired · <img src="assets/dial-50.svg" width="16" height="16" alt="50%" align="absmiddle" /> **50%** = active silicon bring-up · <img src="assets/dial-75.svg" width="16" height="16" alt="75%" align="absmiddle" /> **75%** = working on silicon (some dies or partial features) · <img src="assets/dial-100.svg" width="16" height="16" alt="100%" align="absmiddle" /> **100%** = verified `[VM]` (VFIO passthrough) or `[H]` (bare metal), tagged per row · `n/a` = no physical video outputs.
 
 | GPU Series | Arch / Silicon | Core | CUDA | Graphics | Display | vs. Proprietary |
 |---|---|:---:|:---:|:---:|:---:|:---:|
@@ -83,7 +83,7 @@ Every discrete NVIDIA GPU series this driver targets, ordered newest (Rubin) to 
 Notes:
 - **vs. Proprietary** will show real-silicon deltas vs. stock NVIDIA Windows drivers as head-to-head benchmarks are run.
 - **Older GPUs:** Pre-Maxwell GPUs (Kepler, Fermi, Tesla) are outside the driver scope.
-- Progress will be updated here as Windows WDDM bring-up, CUDA, graphics, and display milestones are verified on physical hardware.
+- Progress will be updated here as Windows WDDM bring-up, CUDA, graphics, and display milestones are verified in a VFIO VM `[VM]` or on bare metal `[H]`, tagged per milestone.
 
 ---
 
