@@ -81,6 +81,14 @@ explicitly user-approved stage inside a disposable VM — never on a shared host
   currently-enabled size, so the control register is effectively read-only in the
   guest; sizes outside 1 MB..512 GB hide the capability entirely. Older QEMU hid
   ReBAR from VFIO guests altogether. **[A]**
+- EDK II / OVMF (public upstream `OvmfPkg/RUNTIME_CONFIG.md`, "Platform:
+  `opt/ovmf/X-PciMmio64Mb`"): the `-fw_cfg name=opt/ovmf/X-PciMmio64Mb,string=<MB>`
+  knob changes the size of OVMF's 64-bit PCI MMIO window (historically a 32 GB
+  default; recent OVMF sizes it from the CPU-supported address space, so the knob
+  is now rarely needed to enlarge it). Note this knob sizes the guest MMIO
+  *window*; it does not itself resize any BAR. Whether the repo's own VM setups
+  pass this knob, and with what value, is UNVERIFIED (OPEN Q9).
+  (<https://github.com/tianocore/edk2/blob/master/OvmfPkg/RUNTIME_CONFIG.md>) **[A]**
 - Repo records (already in-tree, not new verification): `reports/wave14-live-rtx5090-wire-verification.md:21`
   records a live RTX 5090 BAR1 of 32 GiB (`CmResourceTypeMemoryLarge`) and
   `reports/wave15-live-rtx5090-bringup.md:22` records enumeration of BAR1
@@ -183,10 +191,14 @@ everywhere is the size Windows assigned, obtained as follows. **[A]**
 - **QuerySegment4 reporting (the segment plan dxgkrnl actually sees):**
   `fill_query_segment4_header` reports 2 segments (`src/nvidia/src/rmapi/mod.rs:1915-1933`);
   segment 0 (local VRAM) is filled by `fill_segment_descriptor4`
-  (`rmapi/mod.rs:1938-1968`) with `CpuVisible | LocalBudgetGroup` when
-  `bar1_size >= 1 MiB`, `CpuTranslatedAddress = bar1_phys`, and size
-  `min(bar1_size, 30 GiB)` (hard cap `0x7_8000_0000` at `rmapi/mod.rs:1956-1962`,
-  commented as staying below top-of-VRAM GSP-RM reservations on a 32 GiB card);
+  (`rmapi/mod.rs:1938-1968`): flags are `CpuVisible | LocalBudgetGroup`
+  (`0x0008_0004`) only when `bar1_phys != 0 && bar1_size >= 1 MiB`, otherwise
+  `LocalBudgetGroup` alone (`0x0008_0000`) (`rmapi/mod.rs:1949-1955`);
+  `CpuTranslatedAddress = bar1_phys` unconditionally (`rmapi/mod.rs:1967`); and
+  the size is `min(bar1_size, 30 GiB)` (hard cap `0x7_8000_0000`) when
+  `bar1_size >= 1 MiB`, but a hard floor `sz = 0x1000_0000` (256 MiB) when
+  `bar1_size < 1 MiB` (`rmapi/mod.rs:1956-1962`, commented as staying below
+  top-of-VRAM GSP-RM reservations on a 32 GiB card);
   segment 1 is an 8 GiB system-memory aperture (`rmapi/mod.rs:1969-1981`). The
   handler in `dxgk.rs:3973-4014` computes `visible_invisible_sizes(vram_total,
   bar1.size)` and klogs it as `KdSegGeo`, but the descriptors actually emitted do
@@ -297,9 +309,15 @@ then renegotiates/resizes on WDDM v2+ systems ("mostly invisible to the
 kernel-mode driver", Microsoft page above); the **KMD observes** the result in the
 translated resource list. The open Linux NVIDIA driver resizes in the OS PCI layer
 (`pci_resize_resource`, `nv-pci.c:460-572`) because Linux expose that as a driver
-operation and the NVIDIA regkey opts in; there is no equivalent sanctioned
-"resize my BAR" call for a Windows display miniport, and Microsoft's contract is
-that the OS has already done it before `StartDevice`. **[A]**
+operation and the NVIDIA regkey opts in. For Windows, the sources read name no
+driver-visible opt-in (caps bit, INF key, or DDI) by which a display miniport
+requests a resize, and the Microsoft page does **not** state that renegotiation
+completes before `StartDevice` nor that no sanctioned call exists — it states
+only that Windows renegotiates after firmware initialization, that this is
+"mostly invisible to the kernel-mode driver", and that on success the driver
+observes the maximum size and should expose a single `CpuVisible` segment.
+Until OPEN Q3 closes, the only defensible posture is observe-only: assume no
+miniport resize call is available. **[A]**
 
 **[A]** A config-space write to the ReBAR control register is classified
 **MUTATING** in this repo's gate vocabulary (`docs/GATE5_RM_SEQUENCE.md` convention):
@@ -317,8 +335,11 @@ this spec. **[A]**
 
 **[A]** In a VFIO passthrough guest the BAR1 size is whatever the host/QEMU device
 model presents: the guest firmware (OVMF) must have a 64-bit MMIO window large
-enough for BAR1 (its size is reported to OVMF via the `X-PciMmio64Mb` fw_cfg knob in
-typical setups), and the guest KMD's translated BAR1 will match the *host-side*
+enough for BAR1 (that window's size is host-configurable via the
+`opt/ovmf/X-PciMmio64Mb` fw_cfg knob — EDK II `OvmfPkg/RUNTIME_CONFIG.md`, cited in
+Provenance; recent OVMF sizes the window from CPU address bits by default, so the
+knob is rarely needed — but which value, if any, the repo's VM setups pass is
+UNVERIFIED, OPEN Q9), and the guest KMD's translated BAR1 will match the *host-side*
 size at device-bind time. Current QEMU exposes a **static** ReBAR capability to
 VFIO guests (bitmap masked to the single current size, control effectively
 read-only), so a guest-side detector will read "supported = {current size}" and
@@ -396,7 +417,7 @@ below involves a VM run, a GPU, or a config write. **[A]**
    static display image, bridge-window fit for the new size plus BAR2/BAR3
    relocation, old-size rollback path, and post-write re-read verification — i.e.
    the Linux `nv_resize_pcie_bars` shape transplanted into a Windows stage whose
-   sanctioned mechanism (OPEN Q3) does not currently exist in the sources read.
+   driver-visible mechanism (OPEN Q3) is not named in the sources read.
    *Offline proof before any VM attempt:* the pure plan/rollback model of step 1
    extended with a write-plan encoder and a byte-identical rollback test — and even
    then, execution requires its own approval. Never on the host GPU. **[A]**
@@ -438,7 +459,10 @@ below involves a VM run, a GPU, or a config write. **[A]**
 - **Q9 QEMU VERSION:** which QEMU/vfio-pci actually wraps the repo's VFIO test VMs,
   and whether it uses the static-ReBAR exposure (single-size bitmap) or hides the
   capability, is UNVERIFIED here and must be read from the VM configuration at run
-  time, not assumed from upstream.
+  time, not assumed from upstream. The same applies to the guest MMIO window: the
+  `opt/ovmf/X-PciMmio64Mb` knob is documented upstream (EDK II `RUNTIME_CONFIG.md`,
+  Provenance), but whether the repo's VM configurations pass it, and with what
+  value, is UNVERIFIED here.
 - **Q10 POWER PERSISTENCE ON WINDOWS:** the BUG_3249028 WAR proves some SBIOS fail
   to restore `BAR_SIZE` across power transitions (Linux-side observation in open
   sources); whether Windows `pci.sys` guarantees restoration on the target
