@@ -22,7 +22,7 @@ GLM per [WIRING_ROADMAP.md:11](WIRING_ROADMAP.md), rows at
 > `:4999`. At `53cb4966`, `kernel-wddm/src/dxgk.rs` has moved: NodePerfData
 > arm at [`dxgk.rs:4107`](../kernel-wddm/src/dxgk.rs), AdapterPerfData at
 > `:4138`, AdapterPerfDataCaps at `:4218`, `policy_for` calls at
-> `:4124,4189,4239`, and `dxgk_ddi_escape` at `:6711`. All `dxgk.rs:NNNN`
+> `:4128,4194,4237`, and `dxgk_ddi_escape` at `:6711`. All `dxgk.rs:NNNN`
 > below are `53cb4966` numbers unless stated otherwise.
 
 ## 1. Contracts (public, verified for this spec)
@@ -81,7 +81,9 @@ diagnostic escape* for a CPL/`nvidia-smi`-like client instead.
 
 ## 2. Current state at `53cb4966`: real, policy-derived, fabricated, unavailable
 
-Verdict key: **REAL** = measured from live hardware/session state today;
+Verdict key: **REAL-PATH** = a live-read code path exists in source
+(static `[A]` read only — this doc made no measurement; `[VM]`/`[H]`
+remain absent, so "real" never means "measured today" here);
 **POLICY** = derived from `nvml_policy_model::policy_for` generation rows
 (architecture from probed identity is real; the *values* are generation
 reference defaults, UNVERIFIED per SKU —
@@ -94,26 +96,38 @@ reference defaults, UNVERIFIED per SKU —
 
 **[A]** Handler zero-fills the output, then writes the same Hz value to
 `Frequency` (+0x00), `MaxFrequency` (+0x08), and `MaxFrequencyOC` (+0x10):
-`policy_for(arch).clocks.graphics_max_khz * 1000` (`dxgk.rs:4120-4134`),
+`policy_for(arch).clocks.graphics_max_khz * 1000` (`dxgk.rs:4127-4134`),
 arch from `ctx.adapter.identity` with `Blackwell2` fallback. Remaining
 fields (`Voltage*`, `MaxTransitionLatency`) stay zero. It does not read any
 node ordinal from `pInputData`, so every node gets the identical triplet.
 
 | Field | Source of truth (intended) | Today | Verdict |
 |---|---|---|---|
-| `Frequency` (current) | Live per-domain clock from GSP-RM `CLK_GET_INFO` (`0x2080_1002`, [`telemetry.rs:15`](../src/nvidia/src/gpu/telemetry.rs), `controls.rs:70`) | Policy graphics **maximum** | **FABRICATED as a current reading** (it is a ceiling) |
+| `Frequency` (current) | Live per-domain clock from GSP-RM `CLK_GET_INFO` (`0x2080_1002`, [`telemetry.rs:14`](../src/nvidia/src/gpu/telemetry.rs), `controls.rs:70`) | Policy graphics **maximum** | **FABRICATED as a current reading** (it is a ceiling) |
 | `MaxFrequency` | VBIOS/GSP ceiling for the SKU | Policy `graphics_max_khz` | **POLICY**, value UNVERIFIED per SKU |
 | `MaxFrequencyOC` | Ceiling under current OC setting | Same policy value | **POLICY**; no OC source exists, value UNVERIFIED |
 | `Voltage`, `VoltageMax`, `VoltageMaxOC` | GSP-RM voltage telemetry | 0 | **UNAVAIL.** (0 mV is not a plausible reading) |
 | `MaxTransitionLatency` | GSP-RM / policy | 0 | **UNAVAIL.** |
-| Per-node selection | Node ordinal in input (layout **UNVERIFIED** here) | Ignored; same answer for all nodes | **BUG (latent)** — wrong for any future per-engine clocks |
+| Per-node selection | No input per [DXGKARG_QUERYADAPTERINFO](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_queryadapterinfo) (`NODEPERFDATA` absent; other types NULL — §8.2 residue UNVERIFIED) | Handler reads no input; same answer for all nodes | **UNAVAIL.** per-node distinction (no public selection mechanism pinned) |
 
 Honest behaviour today is already half right: the comment at
-`dxgk.rs:4118-4122` states utilization stays zero because no real
+`dxgk.rs:4119-4122` states utilization stays zero because no real
 submissions exist, and [TASKMGR_GPU_TELEMETRY.md:31](TASKMGR_GPU_TELEMETRY.md)
 labels the triplet "policy ceilings, not measured current frequency". The
 wire cannot carry that label — dxgkrnl/Task Manager will read `Frequency`
 as current. Fix in T2 (§6).
+
+**[A] Size/guard defect (F4):** from the public syntax in §1
+(3×`ULONGLONG` + 3×`ULONG` + pad + `ULONGLONG`), natural
+`sizeof(DXGK_NODE_PERFDATA) == 0x30` with `MaxTransitionLatency` at
+`+0x28`. The handler guard `< 0x20` (`dxgk.rs:4108`) therefore accepts
+buffers too small for the documented struct. Today's writes stay
+within the first 24 bytes (`dxgk.rs:4132-4134`), so this is a
+contract-guard defect, not a live overwrite. There is also **no repo
+mirror** for `DXGK_NODE_PERFDATA` or `DXGK_ADAPTER_PERFDATACAPS` in
+[`wddm_args.rs`](../src/common/abi/src/wddm_args.rs) — only
+`DxgkAdapterPerfData` (`:183-195`). T2 raises the guard to `0x30`
+and adds both mirrors with layout asserts.
 
 ### 2.2 `DXGKQAITYPE_ADAPTERPERFDATA` (25) — arm at `dxgk.rs:4138-4217`
 
@@ -123,22 +137,22 @@ non-paged pool buffer, takes `gsp_lock`, and calls
 through `GpuTelemetrySnapshot::default()` + `to_adapter_perfdata`
 ([`telemetry.rs:91-126,157-185`](../src/nvidia/src/gpu/telemetry.rs),
 mapper at `:169` — `None` stays `None` in the logical object). The KMD
-then maps each `Option` to `unwrap_or(0)` bytes (`dxgk.rs:4196-4210`) and
+then maps each `Option` to `unwrap_or(0)` bytes (`dxgk.rs:4196-4214`) and
 only writes offsets `0x00-0x17, 0x28-0x33`; bandwidth fields (`0x18,0x20`)
 and `PowerStateOverride` (`0x34`) remain zero from the initial hole fill.
 
 | Field (offset) | Source of truth (intended) | Today | Verdict |
 |---|---|---|---|
-| `MemoryFrequency` (+0x00) | Live memory clock, `CLK_GET_INFO` via GSP-RM | `policy.clocks.memory_max_khz` (snapshot field set from policy at `dxgk.rs:4191`) | **FABRICATED as current** (ceiling) |
+| `MemoryFrequency` (+0x00) | Live memory clock, `CLK_GET_INFO` via GSP-RM | `policy.clocks.memory_max_khz` (snapshot field set from policy at `dxgk.rs:4198`) | **FABRICATED as current** (ceiling) |
 | `MaxMemoryFrequency` (+0x08) | SKU/VBIOS max | Same policy value | **POLICY**, UNVERIFIED per SKU |
 | `MaxMemoryFrequencyOC` (+0x10) | Max under current OC | Same policy value | **POLICY**, no OC source |
 | `MemoryBandwidth` (+0x18) | Cumulative bytes counter sampled by RM | 0 (never written) | **UNAVAIL.** |
 | `PCIEBandwidth` (+0x20) | Cumulative bytes counter sampled by RM | 0 (never written) | **UNAVAIL.** |
 | `FanRPM` (+0x28) | `FAN_COOLER_GET_STATUS` (`0x2080_2702`) via GSP-RM | 0 (`snapshot.fan_rpm` never set) | **UNAVAIL.** — honest zero, but indistinguishable from stopped fan |
 | `Power` (+0x2c, tenths %) | `PMGR_PWR_MONITOR_GET_STATUS` (`0x2080_2604`) mW ÷ rated limit | 0 (previous fixed `Power=73` placeholder already removed, comment `dxgk.rs:4185-4188`) | **UNAVAIL.**; removal was correct, do not re-add a constant |
-| `Temperature` (+0x30, deci-C) | Live GSP-RM thermal policy status | `query_live_temp_deci_c` when GSP session live; else 0 | **REAL when read succeeds; 0.0 °C conflation bug when it does not** (`dxgk.rs:4210`, noted at [TASKMGR_GPU_TELEMETRY.md:53](TASKMGR_GPU_TELEMETRY.md)) |
+| `Temperature` (+0x30, deci-C) | Live GSP-RM thermal policy status | `query_live_temp_deci_c` when GSP session live; else 0 | **REAL-PATH when the read succeeds (live GSP session required); 0.0 °C conflation bug when it does not** (`dxgk.rs:4213-4214`, noted at [TASKMGR_GPU_TELEMETRY.md:53](TASKMGR_GPU_TELEMETRY.md)) |
 
-**[A]** The one REAL path: `query_live_temp_deci_c`
+**[A]** The one REAL-PATH: `query_live_temp_deci_c`
 ([`gsp_session.rs:2330-2357`](../kernel-wddm/src/gsp_session.rs)) sends
 `NV2080_CTRL_CMD_THERM_POLICY_GET_STATUS` (`0x2080_852b`, `0xcfc` B buffer,
 caller pool — PASSIVE_LEVEL per its Safety contract), reads `T.Limit`
@@ -181,19 +195,29 @@ guard); what is unverified is the *values*. Fix in T1 (§6).
 
 **[A]** `dxgk_ddi_escape` (`dxgk.rs:6711`) accepts `NVL`
 (`0x4E564441`) / `NVWN` payloads, validates UMD-submit envelopes
-fail-closed, answers three exact WARP shapes, and returns
+fail-closed, answers four exact WARP shapes (8/16/56/48 B, shape
+codes 1-4, `warp_mscb_escape` at `dxgk.rs:6678-6709`, dispatch
+`:6684-6697` — the in-code comment at `:6676` also says "three" and
+then lists four; do not inherit that miscount), and returns
 `STATUS_NOT_SUPPORTED` for foreign signatures (`dxgk.rs:6737-6795`). Three
 telemetry-relevant branches then exist, with opposite honesty:
 
-1. **[A] REAL (forwarded):** pointer-bearing `BUS_GET_INFO`
+1. **[A] REAL-PATH only on the session-live sub-path (failure masked
+   as OK today):** pointer-bearing `BUS_GET_INFO`
    (`0x2080_1802` request → `0x2080_1823` V2) is bounced to a pool buffer
-   and forwarded live via `forward_rm_control_live` under `state_lock` +
+   and forwarded via `forward_rm_control_live` under `state_lock` +
    `gsp_lock` at PASSIVE (`dxgk.rs:6895-6960`, forward call at `:6927`),
    count bound `cnt <= 52`, user pointer range-checked
-   (`0x10000 <= uptr < 0x0000_7fff_ffff_0000`). Caveat: afterwards the
-   handler patches zero-valued entries (`idx 0x00→3`, `0x0d→0x10000`,
-   `0x0f→pci_bus` `dxgk.rs:6937-6944`) — small fabricated
-   patches on otherwise live data; T5 inventories them.
+   (`0x10000 <= uptr < 0x0000_7fff_ffff_0000`). **Failure masking (F2):**
+   the bounce buffer is zero-filled (`:6909`); a failed forward is
+   collapsed to success (`unwrap_or(NvStatus::OK)`, `:6927-6928`), a null
+   GSP session also yields `NvStatus::OK` (`:6929-6931`), and that OK is
+   written back as the RM status (`:6955`) — so with no session or a
+   failed RPC the caller receives OK plus zero-filled entries,
+   indistinguishable from a healthy all-zero reply. Afterwards the
+   handler also patches zero-valued entries (`idx 0x00→3`,
+   `0x0d→0x10000`, `0x0f→pci_bus`, `dxgk.rs:6937-6944`). T5 must cover
+   both the OK-masking and the patches.
 2. **[A] FABRICATED:** pointer-bearing `CLK_GET_INFO` (`0x2080_1002`) never
    forwards; it writes a hard-coded table by domain word —
    `14_000_000` kHz (mem domains), `2_407_000` kHz (graphics/SM),
@@ -220,7 +244,8 @@ telemetry-relevant branches then exist, with opposite honesty:
 host-tested: [`telemetry.rs`](../src/nvidia/src/gpu/telemetry.rs) control
 ids at `:11-33`, snapshot at `:91-126`, `decode_repo_control_reply` at
 `:266`, `EngineLoadTimes` borrowed view at `:337-463` (cumulative load
-time — explicitly *not* Task Manager utilization, `:424-457` and
+time — explicitly *not* Task Manager utilization (statement at
+`telemetry.rs:92-93`) and
 [TASKMGR_GPU_TELEMETRY.md:81-87](TASKMGR_GPU_TELEMETRY.md)), FB/BUS list
 codecs at `:203-265,346-421`. The gap is transport honesty, not parsers:
 a caller on path (2) or (3) cannot distinguish fabricated from measured.
@@ -240,14 +265,16 @@ because Task Manager engine labels depend on it.
 returns only the Responsive bit for table-known ordinals — correctly not
 a busy percentage.
 
-**[A] VRAM capacity is REAL-declared; usage does not exist in the KMD.**
+**[A] VRAM capacity is REAL-PATH declared (copied from translated BAR
+resources; no measurement made for this doc); usage does not exist
+in the KMD.**
 `QuerySegment4` arm (`dxgk.rs:3954-4016`) logs
 `vram_vaspace_model::visible_invisible_sizes(vram_total, bar1.size)`
-(`:3974-3986`) and fills two descriptors via
+(call `dxgk.rs:3977-3980`, klog `:3981-3987`) and fills two descriptors via
 [`fill_segment_descriptor4`](../src/nvidia/src/rmapi/mod.rs)
 (`rmapi/mod.rs:1938-1980`): segment 0 = BAR1 aperture,
 size `min(bar1_size, 30 GiB)` when BAR ≥ 1 MiB else `256 MiB` fallback,
-physical address from translated resources (REAL); segment 1 = shared
+physical address copied from translated resources; segment 1 = shared
 system aperture, hard-coded `8 GiB`
 (`rmapi/mod.rs:1968-1978`, declared, not measured). Neither descriptor
 carries used/budget — correctly: used/budget is VidMm/dxgkrnl accounting
@@ -258,12 +285,13 @@ carries used/budget — correctly: used/budget is VidMm/dxgkrnl accounting
 CreateAllocation/paging path that would make their accounting *the*
 accounting OS sees is ranks 12–13 work — until then Task Manager "used"
 must stay unavailable, never `total − heap_free`. The telemetry-side validator
-`memory_usage()` ([`telemetry.rs:55-82`](../src/nvidia/src/gpu/telemetry.rs):
+`memory_usage()` ([`telemetry.rs:57-88`](../src/nvidia/src/gpu/telemetry.rs):
 budget ≤ capacity, used ≤ budget, checked adds) is the shape any future
 exposure must pass; `FB_GET_INFO_V2` `RAM_SIZE`/`HEAP_FREE` KiB
 (`telemetry.rs:30-32`) are RM physical counters, never VidMm used bytes.
 
-**[A] Fences are REAL completion tracking with no busy-time accounting.**
+**[A] Fences are REAL-PATH completion tracking (atomics written by the
+completion path) with no busy-time accounting.**
 Per-adapter `last_completed_fence[8]` atomics
 (`dxgk.rs:276-278`, `NodeFences` at
 [`fence_tracker.rs:57`](../src/nvidia/src/fence_tracker.rs)) advance via
@@ -272,7 +300,7 @@ Per-adapter `last_completed_fence[8]` atomics
 completion *position*, not a duration: utilization requires timestamped
 busy intervals ([TASKMGR_GPU_TELEMETRY.md:115-116](TASKMGR_GPU_TELEMETRY.md)),
 which no current code records. `GpuTelemetrySnapshot.engine_util_percent`
-([`telemetry.rs:93`](../src/nvidia/src/gpu/telemetry.rs), setter
+(doc comment `telemetry.rs:92-93`, field `:94`; setter
 `set_engine_utilization` at `:134-148`, percent ≤ 100 and ordinal < 16
 checked) is the designated logical destination and has **no KMD writer**
 today.
@@ -298,7 +326,8 @@ today.
    the wire encoding cannot change.
 3. **Fail closed on shape, not on data.** Null pointer or undersized
    output → `STATUS_INVALID_PARAMETER` (existing guards: NodePerf
-   `< 0x20` at `dxgk.rs:4108`, AdapterPerf `< 0x35` at `:4140`, Caps
+   `< 0x20` at `dxgk.rs:4108` — undersized vs natural `0x30`, see
+   §2.1/T2; AdapterPerf `< 0x35` at `:4140`, Caps
    `< 0x1c` at `:4219`). Unknown `DXGKQAITYPE_*` → `STATUS_NOT_SUPPORTED`
    (default arm). ABI-parsed but unhandled types today:
    `SegmentMemoryState=12`, `DeviceTypeCaps=28`
@@ -324,8 +353,8 @@ today.
    stack arrays > 768 B class without audit exemption, never unbounded
    retries: one RPC attempt per query, failure → unavailable path.
 6. **No identity fallback fabrication.** Arch fallback
-   `Blackwell2` when `identity` is `None` (`dxgk.rs:4121-4123,4186-4188,
-   4236-4238`) silently applies GB202-class policy to unknown silicon.
+   `Blackwell2` when `identity` is `None` (QAI arms:
+   `dxgk.rs:4126`, `:4193`, `:4236`) silently applies GB202-class policy to unknown silicon.
    Today identity is probed at StartDevice so the fallback is defensive;
    wiring commits must klog when the fallback fires and must not extend
    fallback-based answers to new fields.
@@ -343,7 +372,7 @@ open-header provenance recorded at its header (`:13-30`:
 
 | Surface | Pure API (file:line) | Semantics | KMD seat today |
 |---|---|---|---|
-| Power-limit clamp | `clamp_power_limit` (`nvml_policy_model.rs:339-351`), `PowerPolicy{min,default,max}_mw` (`:186-197`) | In-range pass-through; out-of-range clamped to caller policy bound; zeroed row → `None`. No artificial restriction (unlock parity) | **None.** No setter exists; `policy_for` read only at QAI (`dxgk.rs:4124,4189,4239`) |
+| Power-limit clamp | `clamp_power_limit` (`nvml_policy_model.rs:339-351`), `PowerPolicy{min,default,max}_mw` (`:186-197`) | In-range pass-through; out-of-range clamped to caller policy bound; zeroed row → `None`. No artificial restriction (unlock parity) | **None.** No setter exists; `policy_for` read only at QAI (`dxgk.rs:4128,4194,4237`) |
 | P-state | `PState` 0..=15 (`:103-133`) from `PERF_GET_CURRENT_PSTATE=0x2080_2068` (`controls.rs:93`) | Raw encoding beyond 0..=15 **UNVERIFIED** ([NVML_POLICY_MODEL.md](NVML_POLICY_MODEL.md) §UNVERIFIED); local dispatcher returns constant P0 (§2.4.3) | **None** (no QAI field carries P-state; diag escape only, §5) |
 | Clock domains + ceilings | `ClockDomain` Graphics/Memory/Video/SM (`:61-88`), `ClockLimits` (`:206-216`), `clamp_clock_khz` (`:395-412`) | Domain ceiling always; optional slowdown cap while thermal bits active | **Read-only misuse:** ceilings emitted as currents (§2.1/2.2) |
 | Thermal trips | `ThermalPolicy{slowdown=850,shutdown=950,acoustic=None}` (`:199-204,247-251`) | Deci-C; acoustic **UNVERIFIED**, `None` on every row | Logged only (`KdAdpCap`); caps bytes fabricated instead (§2.3) |
@@ -358,9 +387,14 @@ open-header provenance recorded at its header (`:13-30`:
 is a generation reference default **UNVERIFIED per SKU**; runtime values
 must come from VBIOS/GSP. Wiring must therefore treat `policy_for` output
 as *declared policy*, suitable for maxima/clamps with labelling, and must
-not present it as measured state. Rubin row is all-zero (`:332`):
-`clamp_power_limit` → `None`, clocks 0 — diag/CPL must render unavailable, QAI
-maxima must be 0, never the §2.3 constants.
+not present it as measured state. Rubin row (`:332`) zeroes
+power/clocks/PCIe, but the shared `row()` helper still sets thermal
+`slowdown=850, shutdown=950` (`:247-251`) for Rubin too — so the row
+is **not** all-zero: `clamp_power_limit` → `None` and clocks are 0,
+while the thermal trips leak through the helper. Caps builders must
+special-case the zero-power row (T1), and diag/CPL must render a
+zero-power row as unavailable rather than emitting helper-default
+trips as Rubin maxima; QAI maxima must be 0, never §2.3 constants.
 
 **[A]** Mutating policy (set power limit, set clocks, ECC reset/retire)
 has **no clean-room seat today** and this spec does not invent one
@@ -380,10 +414,12 @@ generic out-of-line `RM_CONTROL` bounce (`dxgk.rs:6990+`), the
 etc., [`escape_params.rs:17-41`](../src/common/abi/src/escape_params.rs),
 escape-id parse at `:46-65`), and the `NVWN` magic
 ([`wddm.rs:1229`](../src/common/abi/src/wddm.rs)). The CPL already renders
-a `GpuStatusView` from logical `Option`s
-([`gpu_status.rs:279-305`](../apps/nvdriver-cpl/src/gpu_status.rs)):
-`temperature_c`, `power_mw`, clocks, utilizations, memory MB — every
-field `Option`, display helper at `:473-475` renders `unavailable` for `None`. That
+a `GpuStatusView` whose telemetry fields are logical `Option`s
+([`gpu_status.rs:279-302`](../apps/nvdriver-cpl/src/gpu_status.rs)):
+`temperature_c`, `power_mw`, clocks, utilizations, memory MB are each
+`Option` (non-telemetry fields `adapter_id`/`adapter_name`/`lifecycle`/
+`engine_utilization`/`offline_models` are not); display helper at
+`:473-475` renders `unavailable` for `None`. That
 view is the client contract to feed; it must never be fed wire zeros.
 
 **[A] Design (read-only first, T8):** allocate **one new clean-room
@@ -419,7 +455,9 @@ the client, unlike QAI wire zeros). Rules:
 
 **[A]** What this is *not*: it is not NVML ABI compatibility. Stock
 `nvml.dll`/`nvidia-smi` speak `NVL` RM controls; those keep working only
-to the extent the forwarded controls are real (BUS yes; CLK after T4;
+to the extent the forwarded controls are real (BUS only on the
+session-live, forward-succeeded sub-path until T5 unmasks failure;
+CLK after T4;
 thermal/perf/power/fan/ECC after T5 stops fabricating and either forwards
 or refuses). The CPL/`nvidia-smi`-like client for this driver is the
 CPL diag view, not stock `nvidia-smi` — claiming stock-client
@@ -443,7 +481,11 @@ PcieGen::bandwidth_gbit_s(lanes)` converted Gbit/s → B/s **only** when
 both gen and lanes are known live/probed, else `None`; `MaxMemoryBandwidth`
 and `MaxFanRPM ← None` (no validated source: memory bus width and fan
 max are not in `policy_for` — deriving bandwidth from clock MHz alone
-would be a new fabrication). KMD seat: write `Some` values, 0 for
+would be a new fabrication). **Zero-power-row rule (F12):** when
+`!policy.power.present()` (Rubin, `nvml_policy_model.rs:332`), the
+builder returns all-`None` — the shared `row()` helper otherwise
+leaks helper-default thermal trips (850/950, `:247-251`) as Rubin
+caps. KMD seat: write `Some` values, 0 for
 `None`, keep `KdAdpCap` klog. Simultaneously resolve the AdapterPerfData
 size question by *measurement note*: record targeted-WDK
 `sizeof(DXGK_ADAPTER_PERFDATA)` evidence in the commit; until measured,
@@ -463,10 +505,17 @@ path — pointer-list form stays **UNVERIFIED**, use only the scalar form
 the live forward actually returns, else `None`). Write
 `Frequency ← live ?? 0`, `MaxFrequency/OC ← policy` (OC = max until an
 OC source exists, comment it), voltages/latency 0 + klog `KdNodeNF`
-when live read missing. Input node ordinal: do **not** invent a layout —
-if/when the input layout is pinned from public docs, select per-node
-clock domain then; until then keep one triplet for all nodes but klog
-the ordinal count. Proof: builder host tests (live present/absent,
+when live read missing. Input: per
+[DXGKARG_QUERYADAPTERINFO](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_queryadapterinfo),
+`NODEPERFDATA` (24) is absent from the `pInputData` table and "Other
+types don't require input, so `pInputData` is NULL" — so there is no
+readable node ordinal to klog (residual ambiguity: the
+`DXGK_NODE_PERFDATA` member text says "requested engine", implying a
+selection mechanism the fetched pages do not specify; that residue
+stays UNVERIFIED, §8.2). Keep one triplet for all nodes. Also raise
+the guard from `< 0x20` to the natural `0x30` and add
+`DxgkNodePerfData`/`DxgkAdapterPerfDataCaps` mirrors with
+size/offset asserts in `wddm_args.rs` (§2.1). Proof: builder host tests (live present/absent,
 Rubin zero); canned-reply harness replaying a recorded CLK reply
 through the decoder (no `[VM]` claim).
 
@@ -481,7 +530,7 @@ KMD seat: GSP forwards for `PMGR_PWR_MONITOR_GET_STATUS`
 (`0x2080_2604`), `FAN_COOLER_GET_STATUS` (`0x2080_2702`) and mem clock
 via T2's CLK path, each one attempt, pool buffers, `Option` results;
 remove the policy value from `memory_clock_khz` snapshot field
-(`dxgk.rs:4191`) — maxima keep policy values, current comes only from
+(`dxgk.rs:4198`) — maxima keep policy values, current comes only from
 live read. Temperature: keep wire write, add klog `KdTempNA` when
 `temp_deci_c` is `None` (distinguishes 0.0 °C unknown, §3.2). Proof:
 host tests for percent conversion (0 %, 100 %, overflow, missing max);
@@ -509,12 +558,17 @@ local dispatcher — thermal temp (`:764`), util (`:1091`), P-state
 constant name at implementation time) instead of constants/zero-fill OK,
 **or** route through the live forwarder when a GSP session is attached
 (preferred where T3's forwards exist). Structural handlers (domains,
-caps shapes) stay. Also inventory the BUS zero-patches
+caps shapes) stay. Also cover the BUS escape branch's OK-masking
+(`dxgk.rs:6909` zero-fill, `:6928` `unwrap_or(OK)`, `:6929-6931`
+null-session OK, `:6955` OK write-back — §2.4.1): propagate the RM
+failure (or NOT_SUPPORTED with no session) instead of returning OK
+with zero-filled entries. Also inventory the BUS zero-patches
 (`dxgk.rs:6937-6944`): keep only patches backed by a stated source
-(`pci_bus` from probed identity is REAL; `idx0→3`, `0x0d→0x10000` need a
+(`pci_bus` copied from probed identity; `idx0→3`, `0x0d→0x10000` need a
 pinned source or deletion). Proof: dispatcher host tests asserting
 NOT_SUPPORTED (not fabricated values) for each listed control with no
-session, and live-shaped replies with canned session; grep gate: no
+session, BUS-branch harness asserting failure/no-session no longer
+returns OK with zero entries, and live-shaped replies with canned session; grep gate: no
 remaining hard-coded measurement constants in the listed handlers.
 
 ### T6 — Engine utilization from real completions (blocked on ranks 16/18)
@@ -537,12 +591,12 @@ before first window; no OS claim until [VM].
 ⊗ Blocked: needs CreateAllocation/paging accounting live. Design: the
 KMD never computes used/budget for Task Manager (§1) — dxgkrnl does from
 VidMm tracking of real allocations. KMD-side deliverables are only:
-(a) segment descriptors stay REAL-declared (§2.5; replace the hard-coded
+(a) segment descriptors stay REAL-PATH declared (§2.5; replace the hard-coded
 8 GiB shared aperture with a named, klogged policy constant derived
 from system RAM if/when a source is pinned — until then comment it as
 declared); (b) `SegmentMemoryState` (12) stays NOT_SUPPORTED until
 VidMm accounting exists to answer it truthfully; (c) diag escape (§5)
-exposes `memory_usage()`-validated totals ([`telemetry.rs:55-82`](../src/nvidia/src/gpu/telemetry.rs))
+exposes `memory_usage()`-validated totals ([`telemetry.rs:57-88`](../src/nvidia/src/gpu/telemetry.rs))
 once the model is wired, `None` before. Proof: `vidmm_model` harness
 alloc/free replay → used/budget invariants (used ≤ budget ≤ capacity)
 from the existing core tests; QAI segment harness unchanged.
@@ -557,8 +611,9 @@ open header, else validity=absent), CPL `GpuStatusView` fed from it
 with `unavailable` rendering preserved (`gpu_status.rs:473-475`). Proof: ABI codec tests; escape harness
 (canned replies → snapshot compare; GSP down → validity all-absent +
 SUCCESS with absent bits, *not* fabricated zeros presented as data);
-CPL view-model tests with mock snapshots (existing pattern at
-[`gpu_status.rs:182-305`](../apps/nvdriver-cpl/src/gpu_status.rs)).
+CPL view-model tests with mock snapshots (existing `mod tests` at
+[`gpu_status.rs:478`](../apps/nvdriver-cpl/src/gpu_status.rs), display
+helper `:473-475`).
 8b (mutating, separate future commit, gated): `SET_POWER_LIMIT`
 (clamp via `clamp_power_limit`, then forward PMGR set, read back,
 rollback to previous on mismatch), `SET_CLOCK` (clamp via
@@ -591,13 +646,18 @@ rejected-into-fabrication, never passed through unclamped beyond policy).
 
 ## 8. UNVERIFIED / open items (do not guess these into code)
 
-1. `DXGK_ADAPTER_PERFDATA` total size: natural `0x38`
+1. PerfData sizes: `DXGK_ADAPTER_PERFDATA` natural `0x38`
    ([`wddm_args.rs:183-195,549`](../src/common/abi/src/wddm_args.rs)) vs
-   packed `0x35` claim (`dxgk.rs:4139`); field offsets agree. Resolve by
-   targeted-WDK `sizeof` measurement (T1), recorded as evidence.
-2. `DXGK_NODE_PERFDATA` input: whether/how a node ordinal is passed in
-   `pInputData` (public page lists only the output struct). Per-node
-   selection blocked on this (§2.1, T2).
+   packed `0x35` claim (`dxgk.rs:4139`) — offsets agree, resolve by
+   targeted-WDK `sizeof` measurement (T1). `DXGK_NODE_PERFDATA`
+   natural `0x30` (latency at `+0x28`, §2.1) vs handler guard `< 0x20`
+   (`dxgk.rs:4108`) — raise guard + add missing
+   `NODE_PERFDATA`/`ADAPTER_PERFDATACAPS` mirrors in `wddm_args.rs` (T2).
+2. `DXGK_NODE_PERFDATA` input: **resolved** — no input per
+   [DXGKARG_QUERYADAPTERINFO](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_queryadapterinfo)
+   (`NODEPERFDATA` absent; other types' `pInputData` is NULL). Residue
+   UNVERIFIED: the "requested engine" member text implies a selection
+   mechanism those pages do not specify (§2.1, T2).
 3. `MaxTransitionLatency` unit; voltage telemetry RM source — no pinned
    open source consulted here. Stay 0/unavailable.
 4. `policy_for` values per SKU (power/clocks/trips) — generation
