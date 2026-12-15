@@ -16,12 +16,12 @@ this repo only. No proprietary binary, decompiled output, or stock-driver artefa
 
 | Surface | Slot / registration | Handler body today | Verdict |
 | --- | --- | --- | --- |
-| `DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay3` (MPO3 setter) | Slot `+0x348` typed at [`kernel-wddm/src/dxgk.rs:1112`](/home/pepe/Projects/NVdriver%20windows/nvdriver-windows/kernel-wddm/src/dxgk.rs:1112); registered at `dxgk.rs:1458` | Header-only arg struct at `dxgk.rs:580` (`vid_pn_source_id`, `input_flags`, `output_flags`, `plane_count` — 4×`u32`, explicitly a "header subset"). Handler at `dxgk.rs:3074`: `plane_count != 1` → `STATUS_INVALID_PARAMETER` (`dxgk.rs:3100`); `plane_count == 1` → `flip_primary(source, segment=2, address=0, plane_count, bar0)` at `dxgk.rs:3103`, then a present-gate consult that only logs (`dxgk.rs:3112`). Plane array, post-composition, `Duration`, `TargetFlipTime`, `pHDRMetaData` are **never read**. | Honest bound, synthetic payload |
+| `DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay3` (MPO3 setter) | Slot `+0x348` typed at [`kernel-wddm/src/dxgk.rs:1112`](../kernel-wddm/src/dxgk.rs#L1112); registered at `dxgk.rs:1458` | Header-only arg struct at `dxgk.rs:580` (`vid_pn_source_id`, `input_flags`, `output_flags`, `plane_count` — 4×`u32`, explicitly a "header subset"). Handler at `dxgk.rs:3074`: `plane_count != 1` → `STATUS_INVALID_PARAMETER` (`dxgk.rs:3100`); `plane_count == 1` → `flip_primary(source, segment=2, address=0, plane_count, bar0)` at `dxgk.rs:3103`, then a present-gate consult that only logs (`dxgk.rs:3112`). Plane array, post-composition, `Duration`, `TargetFlipTime`, `pHDRMetaData` are **never read**. | Honest bound, synthetic payload |
 | `DxgkDdiCheckMultiPlaneOverlaySupport3` | Slot `+0x340` is inside the reserved pair at `dxgk.rs:1110` (`_reserved_338_348`); slots `+0x2b0` (v1) at `dxgk.rs:1073` and `+0x2f8` (v2) at `dxgk.rs:1099` are also reserved. **Never registered** in `init_in_place` (`dxgk.rs:1376` ff.). | No handler exists. | Absent — see §4 |
 | `DxgkDdiSetTargetGamma` | Slot `+0x3c0` at `dxgk.rs:1145`, offset-asserted at `dxgk.rs:1322`, registered at `dxgk.rs:1468` | No-op SUCCESS at `dxgk.rs:8002` (`_adapter`, `_args` unused). | Benign-lying SUCCESS, dormant (§4) |
 | `DxgkDdiSetTargetAdjustedColorimetry` | Slot `+0x3d8` at `dxgk.rs:1153`, registered at `dxgk.rs:1472`; local signature is `(Pvoid, u32, Pvoid)` at `dxgk.rs:1154` | No-op SUCCESS at `dxgk.rs:8020`; the colorimetry argument is never read. | Benign-lying SUCCESS; ABI suspect (§3.4) |
 | `DxgkDdiSetVidPnSourceColorSpace` | **No such slot, handler, or symbol anywhere in the tree** (grep, `53cb4966`). Public search 2026-12-14 found no Microsoft Learn DDI page for this name **[A]**. | — | Do not invent a slot; see §3.5 and OQ-1 |
-| Base `DxgkDdiSetVidPnSourceAddress` (context for the flip path) | Slot `+0x140`; handler `dxgk_ddi_set_vid_pn_source_address` in `dxgk.rs` (flag refusal at `dxgk.rs:2912` region, `flip_primary` with the real `primary_segment`/`primary_address`, then `present_gate.consult_kick`) | Records metadata via `DisplayEngine::flip_primary` ([`src/nvidia/src/gpu/display/mod.rs:219`](/home/pepe/Projects/NVdriver%20windows/nvdriver-windows/src/nvidia/src/gpu/display/mod.rs:219)): stores segment/address/`mpo_planes`, bumps `flip_count`, and calls the VRR release **only if** `h.vrr.enabled` (`mod.rs:236`). Programs no scanout register itself. | Metadata-only; rank-6 seat owns the latch |
+| Base `DxgkDdiSetVidPnSourceAddress` (context for the flip path) | Slot `+0x140`; handler `dxgk_ddi_set_vid_pn_source_address` in `dxgk.rs` (flag refusal at `dxgk.rs:2912` region, `flip_primary` with the real `primary_segment`/`primary_address`, then `present_gate.consult_kick`) | Records metadata via `DisplayEngine::flip_primary` ([`src/nvidia/src/gpu/display/mod.rs:219`](../src/nvidia/src/gpu/display/mod.rs#L219)): stores segment/address/`mpo_planes`, bumps `flip_count`, and calls the VRR release **only if** `h.vrr.enabled` (`mod.rs:236`). Programs no scanout register itself. | Metadata-only; rank-6 seat owns the latch |
 
 `flip_primary` is the shared sink for both setters. It takes planes as a bare `u32` count and
 stores `planes.max(1)` (`mod.rs:234`). There is no per-plane state, no allocation handle, no
@@ -29,7 +29,7 @@ rectangle, format, rotation, blend, colour-space, or HDR field anywhere on the K
 
 ### Query-side caps today [A]
 
-- `DXGK_DRIVERCAPS` baseline ([`src/nvidia/src/rmapi/mod.rs:1862`](/home/pepe/Projects/NVdriver%20windows/nvdriver-windows/src/nvidia/src/rmapi/mod.rs:1862),
+- `DXGK_DRIVERCAPS` baseline ([`src/nvidia/src/rmapi/mod.rs:1862`](../src/nvidia/src/rmapi/mod.rs#L1862),
   `fill_driver_caps_baseline`): the buffer is zero-filled first, then only selected fields are
   written (incl. `WDDMVersion = 0x2600` at `+0x150`, `FlipCaps = 0x2` at `+0x03c`,
   `MaxQueuedFlipOnVSync = 1`). Every MPO/gamma/HDR/VRR-adjacent field therefore reads **zero**:
@@ -42,14 +42,14 @@ rectangle, format, rotation, blend, colour-space, or HDR field anywhere on the K
   all-zero-or-all-filled rule **[D]** (§3.4), so this is honest today.
 - `QueryVidPnHWCapability` path (`dxgk.rs:7684`): logs `present_model::query_hw_caps()` =
   `max_planes: 1, supports_overlay: false, supports_mpo3: false, max_queued_flips: 1`
-  ([`src/nvidia/src/gpu/display/present_model.rs:185`](/home/pepe/Projects/NVdriver%20windows/nvdriver-windows/src/nvidia/src/gpu/display/present_model.rs:185)).
+  ([`src/nvidia/src/gpu/display/present_model.rs:185`](../src/nvidia/src/gpu/display/present_model.rs#L185)).
   This is the KMD's own honest statement that MPO3 is **not** supported.
 
 ## 2. What the pure models already decide [A]
 
 ### 2.1 `mpo_model` — the validation policy the KMD must reuse
 
-[`src/nvidia/src/gpu/display/mpo_model.rs`](/home/pepe/Projects/NVdriver%20windows/nvdriver-windows/src/nvidia/src/gpu/display/mpo_model.rs)
+[`src/nvidia/src/gpu/display/mpo_model.rs`](../src/nvidia/src/gpu/display/mpo_model.rs)
 (`#![no_std]`, `#![forbid(unsafe_code)]`; decision record in
 [`docs/MPO_MODEL.md`](MPO_MODEL.md)):
 
@@ -98,7 +98,7 @@ rectangle, format, rotation, blend, colour-space, or HDR field anywhere on the K
 
 ### 2.3 VRR head state — exists in the core, never enabled by the KMD [A]
 
-[`src/nvidia/src/gpu/display/vrr_gsync.rs`](/home/pepe/Projects/NVdriver%20windows/nvdriver-windows/src/nvidia/src/gpu/display/vrr_gsync.rs):
+[`src/nvidia/src/gpu/display/vrr_gsync.rs`](../src/nvidia/src/gpu/display/vrr_gsync.rs):
 `VrrHeadState::configure(min_hz, max_hz, …)` at `vrr_gsync.rs:40` (rejects 0, inverted, and
 >540 Hz; sets `enabled = true`) and `release_frame` at `vrr_gsync.rs:56`, which writes the
 `NV_PDISP_RG_VRR_RELEASE_BASE` (`0x00616340`) trigger bit per head. The only caller in the tree
@@ -311,7 +311,7 @@ change no state. Silent SUCCESS on deny is forbidden — that is exactly deviati
 
 | Rank | Item | Blocks | State at `53cb4966` [A] |
 | --- | --- | --- | --- |
-| 21 | `evo_window` window-plane packet encoding for the kick window stage; needs rank 14 (Window channel) | Any real multi-plane programming (§7-C8) | UNWIRED (WIRING_ROADMAP rank 21). [`evo_window.rs`](/home/pepe/Projects/NVdriver%20windows/nvdriver-windows/src/nvidia/src/gpu/display/evo_window.rs) encodes XRGB8888 packets only, allocates/submits nothing |
+| 21 | `evo_window` window-plane packet encoding for the kick window stage; needs rank 14 (Window channel) | Any real multi-plane programming (§7-C8) | UNWIRED (WIRING_ROADMAP rank 21). [`evo_window.rs`](../src/nvidia/src/gpu/display/evo_window.rs) encodes XRGB8888 packets only, allocates/submits nothing |
 | 6 | Present/flip path: hardware-sourced vblank latch, flip-chain submit/retire (`flip_chain_model`, `vblank_chain`) | MPO3 flip programming, `Duration`/VRR timing, two-frame colourimetry application | PARTIAL (caps only, WIRING_ROADMAP rank 6); base setter records metadata, no hardware latch on the full-WDDM path (see `docs/ACTIVATION_FAILURE_AUDIT.md` R1) |
 | 14 | Window channel allocation (EVO channel model) | Rank 21 packets reaching hardware | `evo_channel_model` exists in core; KMD allocation seat is gate-5 work |
 | — | Measured target-WDK layouts (`dispmprt.h`/`d3dkmddi.h` size+offset asserts) for `DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3`, `…WITHMULTIPLANEOVERLAY3`, plane structs, `DXGK_COLORIMETRY`, `DXGKARG_SETTARGETGAMMA` | §7-C2 onward (any argument read beyond the 4×`u32` header) | Slot table measured to WDDM 3.3 (`dxgk.rs:1182`); argument structs are not |
