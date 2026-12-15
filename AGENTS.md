@@ -60,6 +60,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/BAR_ENGINE_INIT_MODEL.md](docs/BAR_ENGINE_INIT_MODEL.md) — pure BAR master-enable, PTIMER, WPR/GFW boot-gate, and engine-reset ordering model.
 - [docs/MPO_MODEL.md](docs/MPO_MODEL.md) — pure MPO3 plane validation, HDR/colorimetry, and VRR flip-plan model.
 - [docs/HDMI_AUDIO_MODEL.md](docs/HDMI_AUDIO_MODEL.md) — pure HDMI/DP-audio InfoFrame, ELD, and AUX E-DDC model.
+- [docs/CONTENT_PROTECTION_SPEC.md](docs/CONTENT_PROTECTION_SPEC.md) — content-protection spec [A]: OPM/HDCP must-not-claim rules, honest not-supported answers, caps rules, DisplayID skip contract, ELD `support_hdcp` rule; ranked offline steps and OPEN questions.
 - [docs/MST_TOPOLOGY_MODEL.md](docs/MST_TOPOLOGY_MODEL.md) — pure MST sideband, VCPI, and routing model.
 - [docs/COLOR_CURSOR_MODEL.md](docs/COLOR_CURSOR_MODEL.md) — pure display 1D LUT/CSC color pipeline and hardware cursor plane model.
 - [docs/IRQ_DEMUX_MODEL.md](docs/IRQ_DEMUX_MODEL.md) — pure GPU interrupt/MSI-X demux, ISR-to-DPC ring, and ControlInterrupt ack model.
