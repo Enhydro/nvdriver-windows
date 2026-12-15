@@ -697,6 +697,17 @@ streams with texture/depth guards, determinism, and
 `ISHL`, budget/`OP_SYNC`/flag refusals, and seeded random-stream
 determinism. Registered in `tools/run_fuzz_suite.sh`.
 
+`umd/nvdriver-umd/tests/fuzz_umd_logic_validators.rs` — UMD D3D11
+logic validators with no prior fuzz target: `query_format`
+totality (advertised set, mask known-bits, group bit pins),
+`multisample_quality_levels` oracle derived from `query_format`,
+counter/private-size invariants, `validate_resource` shape
+refusals (`E_INVALIDARG` before format logic) vs capability
+refusals (`DXGI_ERROR_UNSUPPORTED`) vs legal `S_OK` shapes over
+seeded random descs, and `validate_create_resource_header` early
+gates plus its documented max-size mapping. Registered in
+`tools/run_fuzz_suite.sh`.
+
 `src/nvidia/tests/fuzz_notifier_bind.rs` (Item 3) —
 `notifier_bind_model::NotifierBinder` under seeded random
 stage/publish/withdraw/release/tick streams (6 seeds x 600 ops,
