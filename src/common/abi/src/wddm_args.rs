@@ -145,6 +145,14 @@ pub struct DxgkArgCommitVidPn {
 pub const COMMITVIDPN_FLAG_PATH_POWER_TRANSITION: u32 = 1 << 0;
 pub const COMMITVIDPN_FLAG_PATH_POWERED_OFF: u32 = 1 << 1;
 
+/// `D3DKMDT_MONITOR_CONNECTIVITY_CHECKS` values (d3dkmdt.h), in enum
+/// order: `D3DKMDT_MCC_UNINITIALIZED`=0, `D3DKMDT_MCC_IGNORE`=1,
+/// `D3DKMDT_MCC_ENFORCE`=2. Carried in `DXGKARG_COMMITVIDPN`.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmdt/ne-d3dkmdt-_d3dkmdt_monitor_connectivity_checks
+pub const MONITOR_CONNECTIVITY_CHECK_UNINITIALIZED: u32 = 0;
+pub const MONITOR_CONNECTIVITY_CHECK_IGNORE: u32 = 1;
+pub const MONITOR_CONNECTIVITY_CHECK_ENFORCE: u32 = 2;
+
 /// `DXGK_CHILD_STATUS` (dispmprt.h) — Type, ChildUid, union at +0x08
 /// (HotPlug.Connected BOOLEAN / Rotation.Angle UCHAR /
 /// Miracast.Connected BOOLEAN + MiracastMonitorType). Mirrored as a
@@ -280,11 +288,42 @@ pub struct DxgkArgSubmitCommand {
     pub _pad2: u32,
 }
 
+/// `DXGK_CONTEXTINFO_CAPS` (d3dkmddi.h) — bitfield word: NoPatchingRequired
+/// bit0 (1 bit), DriverManagesResidency bit1 (1 bit), UseIoMmu bit2
+/// (1 bit), Reserved bits3..32 (29 bits); union `Value` word.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_contextinfo_caps
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkContextInfoCaps {
+    pub value: u32,
+}
+
+/// `DXGK_CONTEXTINFO_CAPS` bits [D].
+pub const CONTEXTINFO_CAPS_NO_PATCHING_REQUIRED: u32 = 1 << 0;
+pub const CONTEXTINFO_CAPS_DRIVER_MANAGES_RESIDENCY: u32 = 1 << 1;
+pub const CONTEXTINFO_CAPS_USE_IO_MMU: u32 = 1 << 2;
+
+/// `DXGK_CONTEXTINFO` (d3dkmddi.h) — DmaBufferSize, DmaBufferSegmentSet,
+/// DmaBufferPrivateDataSize, AllocationListSize, PatchLocationListSize,
+/// Reserved, Caps (`DXGK_CONTEXTINFO_CAPS`), PagingCompanionNodeId
+/// (`ULONG`). All `UINT`/`ULONG` words; x64 size 32.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_contextinfo
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgkContextInfo {
+    pub dma_buffer_size: u32,
+    pub dma_buffer_segment_set: u32,
+    pub dma_buffer_private_data_size: u32,
+    pub allocation_list_size: u32,
+    pub patch_location_list_size: u32,
+    pub reserved: u32,
+    pub caps: DxgkContextInfoCaps,
+    pub paging_companion_node_id: u32,
+}
+
 /// `DXGKARG_CREATECONTEXT` (d3dkmddi.h) — hContext, NodeOrdinal,
 /// EngineAffinity, Flags, pPrivateDriverData, PrivateDriverDataSize,
-/// ContextInfo. The trailing `DXGK_CONTEXTINFO` is carried as opaque
-/// words here (its fields are kernel-output only); the repo also
-/// mirrors it measured in `kernel-wddm` (`DxgkContextInfo`, 0x20 B).
+/// ContextInfo (`DXGK_CONTEXTINFO`, pinned above).
 /// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_createcontext
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,7 +335,8 @@ pub struct DxgkArgCreateContext {
     pub _pad0: u32,
     pub private_driver_data: u64,
     pub private_driver_data_size: u32,
-    pub context_info: [u32; 8],
+    pub context_info: DxgkContextInfo,
+    pub _pad1: u32,
 }
 
 /// `DXGKARG_CREATEDEVICE` (d3dkmddi.h) — hDevice, Flags/pInfo union,
@@ -312,11 +352,30 @@ pub struct DxgkArgCreateDevice {
     pub kmd_process: u64,
 }
 
+/// `D3DDDI_MULTISAMPLINGMETHOD` (d3dukmdt.h) — NumSamples,
+/// NumQualityLevels (both `UINT`); x64 size 8.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dukmdt/ns-d3dukmdt-_d3dddi_multisamplingmethod
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct D3dddiMultisamplingMethod {
+    pub num_samples: u32,
+    pub num_quality_levels: u32,
+}
+
+/// `D3DDDI_RATIONAL` (d3dukmdt.h) — Numerator, Denominator (both
+/// `UINT`); x64 size 8.
+/// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dukmdt/ns-d3dukmdt-_d3dddi_rational
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct D3dddiRational {
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
 /// `DXGKARG_DESCRIBEALLOCATION` (d3dkmddi.h) — hAllocation, Width,
-/// Height, Format, MultisampleMethod, RefreshRate,
-/// PrivateDriverFormatAttribute, Flags, Rotation. The two nested
-/// structs are carried as opaque word pairs (their documented
-/// members are two `UINT`-class fields each; internals OPEN).
+/// Height, Format, MultisampleMethod (`D3DDDI_MULTISAMPLINGMETHOD`),
+/// RefreshRate (`D3DDDI_RATIONAL`), PrivateDriverFormatAttribute,
+/// Flags, Rotation.
 /// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_describeallocation
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,8 +384,8 @@ pub struct DxgkArgDescribeAllocation {
     pub width: u32,
     pub height: u32,
     pub format: u32,
-    pub multisample_method: [u32; 2],
-    pub refresh_rate: [u32; 2],
+    pub multisample_method: D3dddiMultisamplingMethod,
+    pub refresh_rate: D3dddiRational,
     pub private_driver_format_attribute: u32,
     pub flags: u32,
     pub rotation: u32,
@@ -549,6 +608,14 @@ const _: () = assert!(core::mem::offset_of!(DxgkArgRender, dma_buffer_physical_a
 const _: () = assert!(core::mem::size_of::<DxgkAdapterPerfData>() == 0x38);
 const _: () = assert!(core::mem::offset_of!(DxgkAdapterPerfData, fan_rpm) == 0x28);
 const _: () = assert!(core::mem::offset_of!(DxgkAdapterPerfData, power_state_override) == 0x34);
+const _: () = assert!(core::mem::size_of::<D3dddiMultisamplingMethod>() == 8);
+const _: () = assert!(core::mem::offset_of!(D3dddiMultisamplingMethod, num_quality_levels) == 4);
+const _: () = assert!(core::mem::size_of::<D3dddiRational>() == 8);
+const _: () = assert!(core::mem::offset_of!(D3dddiRational, denominator) == 4);
+const _: () = assert!(core::mem::size_of::<DxgkContextInfoCaps>() == 4);
+const _: () = assert!(core::mem::size_of::<DxgkContextInfo>() == 32);
+const _: () = assert!(core::mem::offset_of!(DxgkContextInfo, caps) == 24);
+const _: () = assert!(core::mem::offset_of!(DxgkContextInfo, paging_companion_node_id) == 28);
 
 #[cfg(test)]
 mod tests {
@@ -670,6 +737,30 @@ mod tests {
         assert_eq!(size_of::<DxgkAdapterPerfData>(), 0x38);
         assert_eq!(offset_of!(DxgkAdapterPerfData, power), 0x2c);
         assert_eq!(offset_of!(DxgkAdapterPerfData, temperature), 0x30);
+
+        assert_eq!(size_of::<D3dddiMultisamplingMethod>(), 8);
+        assert_eq!(offset_of!(D3dddiMultisamplingMethod, num_samples), 0);
+        assert_eq!(offset_of!(D3dddiMultisamplingMethod, num_quality_levels), 4);
+
+        assert_eq!(size_of::<D3dddiRational>(), 8);
+        assert_eq!(offset_of!(D3dddiRational, numerator), 0);
+        assert_eq!(offset_of!(D3dddiRational, denominator), 4);
+
+        assert_eq!(size_of::<DxgkContextInfoCaps>(), 4);
+        assert_eq!(size_of::<DxgkContextInfo>(), 32);
+        assert_eq!(offset_of!(DxgkContextInfo, dma_buffer_size), 0);
+        assert_eq!(offset_of!(DxgkContextInfo, reserved), 20);
+        assert_eq!(offset_of!(DxgkContextInfo, caps), 24);
+        assert_eq!(offset_of!(DxgkContextInfo, paging_companion_node_id), 28);
+
+        assert_eq!(size_of::<DxgkArgCreateContext>(), 72);
+        assert_eq!(offset_of!(DxgkArgCreateContext, context_info), 36);
+        assert_eq!(size_of::<DxgkArgDescribeAllocation>(), 48);
+        assert_eq!(
+            offset_of!(DxgkArgDescribeAllocation, multisample_method),
+            20
+        );
+        assert_eq!(offset_of!(DxgkArgDescribeAllocation, refresh_rate), 28);
     }
 
     #[test]
@@ -689,5 +780,11 @@ mod tests {
         assert_eq!(ENGINESTATUS_RESPONSIVE, 0x1);
         assert_eq!(PRESTARTINFO_SUPPORT_PRESERVE_BOOT_DISPLAY, 0x1);
         assert_eq!(PRESTARTINFO_UEFI_FB_CPU_ACCESSIBLE, 0x2);
+        assert_eq!(MONITOR_CONNECTIVITY_CHECK_UNINITIALIZED, 0);
+        assert_eq!(MONITOR_CONNECTIVITY_CHECK_IGNORE, 1);
+        assert_eq!(MONITOR_CONNECTIVITY_CHECK_ENFORCE, 2);
+        assert_eq!(CONTEXTINFO_CAPS_NO_PATCHING_REQUIRED, 0x1);
+        assert_eq!(CONTEXTINFO_CAPS_DRIVER_MANAGES_RESIDENCY, 0x2);
+        assert_eq!(CONTEXTINFO_CAPS_USE_IO_MMU, 0x4);
     }
 }
