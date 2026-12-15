@@ -271,3 +271,247 @@ fn hw_capability_word_derivation() {
     assert_eq!(vidpn_hw_capability_word(u32::MAX), 0x3f);
     assert_eq!(vidpn_hw_capability_word(0xFFFF_FFC0), 0);
 }
+
+#[test]
+fn recommend_error_ordering() {
+    // [A] Fix (2)+(1) precedence: NullTopology before NullInterface
+    // before InvalidTopology, all before any budget/mode work.
+    let raw = base_1080p60();
+    let base = edid_mod::parse_base_block(&raw).unwrap();
+    let both_null = RecommendInputs {
+        topology_present: false,
+        interface_present: false,
+        want_target: 0x999,
+        ..inputs()
+    };
+    assert_eq!(
+        recommend_functional_vidpn(&Unlimited, &both_null, Some(&base), None),
+        Err(VidPnError::NullTopology)
+    );
+    let null_if_bad_ep = RecommendInputs {
+        interface_present: false,
+        want_target: 0x999,
+        ..inputs()
+    };
+    assert_eq!(
+        recommend_functional_vidpn(&Unlimited, &null_if_bad_ep, Some(&base), None),
+        Err(VidPnError::NullInterface)
+    );
+    // Bad endpoints win over a zero budget (topology checked first).
+    let bad_ep = RecommendInputs {
+        want_source: 1,
+        ..inputs()
+    };
+    let zero = StubBudget { max_t: 0, max_m: 0 };
+    assert_eq!(
+        recommend_functional_vidpn(&zero, &bad_ep, Some(&base), None),
+        Err(VidPnError::InvalidTopology)
+    );
+}
+
+#[test]
+fn topology_support_full_table() {
+    // [A] Fix (1): null topology is an error at every path count;
+    // empty and single 0->0x100 are supported; anything else is not.
+    let mut paths = 0usize;
+    while paths <= 3 {
+        assert_eq!(
+            topology_support(false, paths, SOURCE_ID_0, TARGET_ID_0),
+            Err(VidPnError::NullTopology),
+            "paths {paths}"
+        );
+        paths += 1;
+    }
+    assert_eq!(
+        topology_support(true, 0, 9, 9),
+        Ok(TopologyVerdict::Supported)
+    );
+    assert_eq!(
+        topology_support(true, 1, SOURCE_ID_0, TARGET_ID_0),
+        Ok(TopologyVerdict::Supported)
+    );
+    for (s, t) in [(1, TARGET_ID_0), (SOURCE_ID_0, 0x101), (1, 0x101)] {
+        assert_eq!(
+            topology_support(true, 1, s, t),
+            Ok(TopologyVerdict::InvalidTopology),
+            "{s}->{t:#x}"
+        );
+    }
+    for paths in [2usize, 3, usize::MAX] {
+        assert_eq!(
+            topology_support(true, paths, SOURCE_ID_0, TARGET_ID_0),
+            Ok(TopologyVerdict::InvalidTopology)
+        );
+    }
+}
+
+#[test]
+fn budget_boundaries_fail_closed() {
+    // [A] Doc rule: a budget that cannot hold the full mode list fails
+    // closed (DescriptorExhausted), never a truncated success. The
+    // exact-fit budget succeeds for both target and monitor sets.
+    let raw = base_1080p60();
+    let base = edid_mod::parse_base_block(&raw).unwrap();
+    let (_, modes) = recommend_functional_vidpn(&Unlimited, &inputs(), Some(&base), None).unwrap();
+    let n = modes.len();
+    assert!(n >= 2);
+    let exact = StubBudget { max_t: n, max_m: n };
+    let (plan, _) = recommend_functional_vidpn(&exact, &inputs(), Some(&base), None).unwrap();
+    assert_eq!(plan.target_modes, n as u8);
+    assert_eq!(plan.monitor_modes, n as u8);
+    for (max_t, max_m) in [(n - 1, n), (n, n - 1), (0, n), (n, 0), (0, 0)] {
+        let stub = StubBudget { max_t, max_m };
+        assert_eq!(
+            recommend_functional_vidpn(&stub, &inputs(), Some(&base), None),
+            Err(VidPnError::DescriptorExhausted),
+            "budget t={max_t} m={max_m} of {n}"
+        );
+    }
+}
+
+#[test]
+fn firmware_compat_toggle() {
+    // [A] Fix (3): the synthetic 1280x800 mode is injected only when
+    // allowed; the EDID-less default set always carries it preferred.
+    let raw = base_1080p60();
+    let base = edid_mod::parse_base_block(&raw).unwrap();
+    let has_compat = |modes: &ModeList| {
+        (0..modes.len())
+            .any(|i| matches!(modes.get(i), Some(m) if m.width == 1280 && m.height == 800))
+    };
+    let off = RecommendInputs {
+        allow_firmware_compat: false,
+        ..inputs()
+    };
+    let (_, modes_off) = recommend_functional_vidpn(&Unlimited, &off, Some(&base), None).unwrap();
+    assert!(!has_compat(&modes_off));
+    let on = RecommendInputs {
+        allow_firmware_compat: true,
+        ..inputs()
+    };
+    let (_, modes_on) = recommend_functional_vidpn(&Unlimited, &on, Some(&base), None).unwrap();
+    assert!(has_compat(&modes_on));
+    // Default set includes 1280x800 regardless of the toggle.
+    let dflt = RecommendInputs {
+        edid_present: false,
+        allow_firmware_compat: false,
+        ..inputs()
+    };
+    let (plan, modes_d) = recommend_functional_vidpn(&Unlimited, &dflt, None, None).unwrap();
+    assert!(has_compat(&modes_d));
+    assert_eq!((plan.preferred_w, plan.preferred_h), (1280, 800));
+}
+
+#[test]
+fn plan_op_order_and_counts() {
+    // [A] Doc order: child policy, timing echo, topology check, source
+    // set, target set, monitor set, path, visibility, no-supplemental.
+    let raw = base_1080p60();
+    let base = edid_mod::parse_base_block(&raw).unwrap();
+    let (plan, modes) =
+        recommend_functional_vidpn(&Unlimited, &inputs(), Some(&base), None).unwrap();
+    assert_eq!(plan.len, 14);
+    assert_eq!(
+        plan.ops[0],
+        Some(PlanOp::RecordChildPolicy {
+            always_connected: true
+        })
+    );
+    assert_eq!(plan.ops[1], Some(decode_timing_request(0x100, 0x03)));
+    assert_eq!(
+        plan.ops[2],
+        Some(PlanOp::CheckTopology {
+            source_id: 0,
+            target_id: 0x100
+        })
+    );
+    assert_eq!(
+        plan.ops[3],
+        Some(PlanOp::CreateSourceModeSet { source_id: 0 })
+    );
+    assert_eq!(plan.ops[4], Some(PlanOp::AddSourceModes { count: 1 }));
+    assert_eq!(plan.ops[5], Some(PlanOp::PinSourceMode { index: 0 }));
+    assert_eq!(
+        plan.ops[6],
+        Some(PlanOp::CreateTargetModeSet { target_id: 0x100 })
+    );
+    assert_eq!(
+        plan.ops[7],
+        Some(PlanOp::AddTargetModes {
+            count: modes.len() as u8
+        })
+    );
+    assert_eq!(plan.ops[8], Some(PlanOp::PinTargetMode { index: 0 }));
+    assert_eq!(
+        plan.ops[9],
+        Some(PlanOp::CreateMonitorModeSet { target_id: 0x100 })
+    );
+    assert_eq!(
+        plan.ops[10],
+        Some(PlanOp::AddMonitorModes {
+            count: modes.len() as u8
+        })
+    );
+    assert_eq!(
+        plan.ops[11],
+        Some(PlanOp::SetPath {
+            source_id: 0,
+            target_id: 0x100
+        })
+    );
+    assert_eq!(plan.ops[12], Some(PlanOp::SetVisibility { visible: true }));
+    assert_eq!(plan.ops[13], Some(PlanOp::RecordNoSupplemental));
+    assert_eq!(plan.supplemental_modes, 0);
+    assert_eq!(plan.target_modes, modes.len() as u8);
+    assert_eq!(plan.monitor_modes, modes.len() as u8);
+    // Preferred is the first DTD (1920x1080) per the doc pinning rule.
+    assert_eq!(
+        (plan.preferred_w, plan.preferred_h),
+        (
+            modes.preferred().unwrap().width,
+            modes.preferred().unwrap().height
+        )
+    );
+}
+
+#[test]
+fn timing_echo_is_opaque() {
+    // [A] Fix (5): input flags travel opaquely, extremes included.
+    assert_eq!(
+        decode_timing_request(0x100, u32::MAX),
+        PlanOp::RecordTimingRequest {
+            target_id: 0x100,
+            input_flags: u32::MAX
+        }
+    );
+    let raw = base_1080p60();
+    let base = edid_mod::parse_base_block(&raw).unwrap();
+    let inp = RecommendInputs {
+        timing_input_flags: 0xdead_beef,
+        ..inputs()
+    };
+    let (plan, _) = recommend_functional_vidpn(&Unlimited, &inp, Some(&base), None).unwrap();
+    assert_eq!(
+        plan.ops[1],
+        Some(PlanOp::RecordTimingRequest {
+            target_id: 0x100,
+            input_flags: 0xdead_beef
+        })
+    );
+}
+
+#[test]
+fn plan_push_overflow_boundary() {
+    let mut plan = VidPnPlan::empty();
+    let mut n = 0;
+    while n < MAX_PLAN_OPS {
+        plan.push(PlanOp::RecordNoSupplemental).unwrap();
+        n += 1;
+    }
+    assert_eq!(plan.len, MAX_PLAN_OPS);
+    assert_eq!(
+        plan.push(PlanOp::RecordNoSupplemental),
+        Err(VidPnError::DescriptorExhausted)
+    );
+    assert_eq!(plan.len, MAX_PLAN_OPS);
+}
