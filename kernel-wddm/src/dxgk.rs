@@ -7780,6 +7780,28 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
         );
     }
     arg.current_fence = completed;
+    // S5 flip-token fence publish (impl/s5-flip-token-fence):
+    // read the flip-chain token fence + last retired present id
+    // in their OWN spaces and record change-only evidence. The
+    // DMA `current_fence` above is untouched — token/present-id
+    // spaces are never merged into the DMA fence space, and no
+    // completion is synthesized here (honest reads only; live
+    // tokens arrive only via S2 registration + S3 submit).
+    // IRQL: caller's IRQL; brief state_lock raise for pure reads.
+    {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        static QCFFLIP_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        record_if_changed(
+            &QCFFLIP_LAST,
+            b"QcfFlip",
+            crate::vblank_chain::flip_token_fence(&ctx.vblank_chain),
+            crate::vblank_chain::completed_present_id(&ctx.vblank_chain),
+            u64::from(completed),
+            u64::from(arg.node_ordinal),
+            0,
+        );
+    }
     static QUERY_COUNT: AtomicU64 = AtomicU64::new(0);
     let count = QUERY_COUNT.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     if count % 1024 == 0 {

@@ -1253,4 +1253,28 @@ fn decode_allocation_exact_identity_only() {
         c2.decode_allocation(7, VA0),
         Err(FlipChainError::BufferNotRegistered)
     );
+fn flip_token_fence_tracks_emitted_tokens_s5() {
+    // S5 (impl/s5-flip-token-fence): the flip-token fence is
+    // the last EMITTED (completed) token id in TOKEN space —
+    // 0 before any completion, unchanged by submits alone,
+    // exactly the emitted token after its hardware-vblank
+    // completion, monotonic. It is never DMA fence space
+    // (kernel seat publishes it separately, never merges into
+    // current_fence).
+    let mut c = chain3();
+    assert_eq!(c.query_current_fence(), 0);
+    let t1 = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    assert_eq!(c.query_current_fence(), 0, "submit alone emits nothing");
+    let batch = c.on_hardware_vblank(hw(200, true)).unwrap();
+    assert_eq!(completions(&batch)[0], (t1, CompletionKind::Flipped));
+    assert_eq!(c.query_current_fence(), t1);
+    let t2 = submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    assert_eq!(
+        c.query_current_fence(),
+        t1,
+        "second submit alone emits nothing"
+    );
+    let _ = c.on_hardware_vblank(hw_at(400, true, VA1)).unwrap();
+    let _ = c.on_hardware_vblank(hw_at(600, true, VA1)).unwrap();
+    assert_eq!(c.query_current_fence(), t2);
 }
