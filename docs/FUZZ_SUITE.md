@@ -23,7 +23,7 @@ timeout 600 bash -c '
     --test fuzz_first_modeset --test fuzz_flip_chain --test fuzz_flip_vblank_integration \
     --test fuzz_gate56_models --test fuzz_gate5_journal --test fuzz_gate5_rm_sequence \
     --test fuzz_gate5_rollback --test fuzz_gate6_rehearsal --test fuzz_gmmu_v1 \
-    --test fuzz_isr_handoff --test fuzz_modeset_matrix \
+    --test fuzz_isr_handoff --test fuzz_modeset_matrix --test fuzz_edid_cta_modes \
     --test evo_method_stream_diff --test scanout_power_e2e_diff && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream'
 ```
@@ -166,6 +166,25 @@ return `INVALID_ARGUMENT`.
   architectures, both cc modes);
 - `gsp_sequencer::Command::decode` (random input plus every opcode
   arm) and `mmu::decode_pte` (all architectures, random bits/pages).
+
+`src/nvidia/tests/fuzz_edid_cta_modes.rs` — multi-block EDID
+extension decoder + whole-blob mode builder (P-Ember-B1 follow-up
+on `wt/glm-edid-cta`): declared-extension-count sweep (0..255 vs
+supplied 0..5, trailing bytes, partial final block) against an
+independent extent oracle; per-block checksum gate (flip any byte
+of any validated block -> fail, re-fix sum -> pass); CTA data-block
+length-overrun sweep (tags 1/2/3/7 x len 0..31 x dtd_off grid,
+tag-7 zero-length, dtd_off out of range); duplicate-VIC dedupe
+(within/across extensions, native-bit variants, VICs 2/3 timing
+collision) against a VIC-table oracle; `MAX_MODES` boundary through
+12 CTA extensions of unique DTDs (len stops at exactly 64, order
+and preferred pinned); seeded random/mutation sweep (random
+buffers, bit flips, truncations, declared-count edits, block
+swaps) asserting extent/validate/build agreement and list
+invariants (distinct, <=64) on every `Ok`. Mutants proven RED
+then restored: extent ignores declared count, validator skips
+extension checksums, CTA walk bound raised past `dtd_off`, push
+dedupe removed, `MAX_MODES` 64->65.
 
 `src/nvidia/tests/fuzz_models.rs` — pure-model state machines under
 seeded random op sequences (no-panic plus per-model invariants and
