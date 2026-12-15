@@ -254,10 +254,12 @@ pub fn caps_from_policy(
 
 /// Outcome of the pointer-bearing BUS_GET_INFO escape branch, decided
 /// purely so the KMD seat stays a thin transporter (spec §2.4.1 as
-/// corrected by adversary-4 F2): forwarded data is REAL only when a
-/// GSP session was live and the forward returned `OK`. Every other
-/// path refuses with a non-OK status and must not copy anything back
-/// to the caller buffer — never masked as OK over zero-filled data.
+/// corrected by adversary-4 F2; escape-vs-telemetry composition per
+/// B ruling section 30): forwarded data is REAL only when ownership
+/// validated, the forward was allowlisted/gate-allowed, a GSP session
+/// was live, and the forward returned `OK`. Every other path refuses
+/// with a non-OK status and must not copy anything back to the caller
+/// buffer — never masked as OK over zero-filled data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BusEscapeOutcome {
     /// RM status to report in the escape reply header.
@@ -266,14 +268,37 @@ pub struct BusEscapeOutcome {
     pub copy_back_live_data: bool,
 }
 
-/// Map (session live?, forward result status) to the escape outcome.
+/// Map (ownership ok?, forward allowed?, session live?, forward result
+/// status) to the escape outcome, by B ruling section 30 precedence:
+///
+/// 1. Ownership failure refuses `INVALID_CLIENT` — no forward is made
+///    and nothing is copied back (fail-closed; a rejected caller must
+///    not touch the caller buffer).
+/// 2. Allowlist/gate denial refuses `NOT_SUPPORTED` — no live call,
+///    no copy-back.
+/// 3. No live session refuses `NOT_SUPPORTED` — no copy-back
+///    (telemetry de-fabrication wins over stale OK claims).
+/// 4. A forward failure status passes through honestly — never masked
+///    to OK, no copy-back.
+/// 5. Only `Some(OK)` past every gate counts as live data and may copy
+///    back.
 ///
 /// `forward` is the status value the live forward produced (`Ok` and
-/// `Err` collapse to the same value here): only `Some(OK)` from a live
-/// session counts as live data. No session always refuses with
-/// `NOT_SUPPORTED`, even if a stale status claims OK.
-pub const fn bus_escape_outcome(session_live: bool, forward: Option<NvStatus>) -> BusEscapeOutcome {
-    if !session_live {
+/// `Err` collapse to the same value here); callers pass `None` when no
+/// forward was attempted.
+pub const fn bus_escape_outcome(
+    ownership_ok: bool,
+    forward_allowed: bool,
+    session_live: bool,
+    forward: Option<NvStatus>,
+) -> BusEscapeOutcome {
+    if !ownership_ok {
+        return BusEscapeOutcome {
+            status: NvStatus::INVALID_CLIENT,
+            copy_back_live_data: false,
+        };
+    }
+    if !forward_allowed || !session_live {
         return BusEscapeOutcome {
             status: NvStatus::NOT_SUPPORTED,
             copy_back_live_data: false,
@@ -984,7 +1009,7 @@ mod tests {
 
         // Live session + forward OK: the one REAL path.
         assert_eq!(
-            bus_escape_outcome(true, Some(NvStatus::OK)),
+            bus_escape_outcome(true, true, true, Some(NvStatus::OK)),
             BusEscapeOutcome {
                 status: NvStatus::OK,
                 copy_back_live_data: true,
@@ -998,7 +1023,7 @@ mod tests {
             NvStatus::INVALID_ARGUMENT,
         ] {
             assert_eq!(
-                bus_escape_outcome(true, Some(failure)),
+                bus_escape_outcome(true, true, true, Some(failure)),
                 BusEscapeOutcome {
                     status: failure,
                     copy_back_live_data: false,
@@ -1007,7 +1032,7 @@ mod tests {
             );
         }
         assert_eq!(
-            bus_escape_outcome(true, None),
+            bus_escape_outcome(true, true, true, None),
             BusEscapeOutcome {
                 status: NvStatus::NOT_SUPPORTED,
                 copy_back_live_data: false,
@@ -1016,7 +1041,7 @@ mod tests {
         // No GSP session: refuse even if a stale status claims OK.
         for forward in [None, Some(NvStatus::OK), Some(NvStatus::TIMEOUT)] {
             assert_eq!(
-                bus_escape_outcome(false, forward),
+                bus_escape_outcome(true, true, false, forward),
                 BusEscapeOutcome {
                     status: NvStatus::NOT_SUPPORTED,
                     copy_back_live_data: false,
@@ -1024,6 +1049,66 @@ mod tests {
                 "forward={forward:?}"
             );
         }
+    }
+
+    #[test]
+    fn bus_escape_outcome_precedence_b_ruling_30() {
+        use nv_win_abi::NvStatus;
+        // B ruling section 30 precedence (escape-vs-telemetry
+        // composition): (1) ownership fail -> INVALID_CLIENT, no copy-back
+        // (fail-closed amendment); (2) allowlist/gate deny ->
+        // NOT_SUPPORTED, no copy-back; (3) null session -> NOT_SUPPORTED,
+        // no copy-back; (4) forward Err captured honestly, never masked
+        // to OK; (5) live Ok copies back only via copy_back_live_data.
+        // Args: (ownership_ok, forward_allowed, session_live, forward).
+        // Rule 1 beats a live OK forward.
+        assert_eq!(
+            bus_escape_outcome(false, true, true, Some(NvStatus::OK)),
+            BusEscapeOutcome {
+                status: NvStatus::INVALID_CLIENT,
+                copy_back_live_data: false,
+            }
+        );
+        // Rule 1 beats rule 2.
+        assert_eq!(
+            bus_escape_outcome(false, false, true, Some(NvStatus::OK)),
+            BusEscapeOutcome {
+                status: NvStatus::INVALID_CLIENT,
+                copy_back_live_data: false,
+            }
+        );
+        // Rule 2: allowlist/gate deny refuses even a live OK claim.
+        assert_eq!(
+            bus_escape_outcome(true, false, true, Some(NvStatus::OK)),
+            BusEscapeOutcome {
+                status: NvStatus::NOT_SUPPORTED,
+                copy_back_live_data: false,
+            }
+        );
+        // Rule 3: null session refuses (telemetry de-fabrication wins).
+        assert_eq!(
+            bus_escape_outcome(true, true, false, Some(NvStatus::OK)),
+            BusEscapeOutcome {
+                status: NvStatus::NOT_SUPPORTED,
+                copy_back_live_data: false,
+            }
+        );
+        // Rule 4: honest Err capture, never masked to OK.
+        assert_eq!(
+            bus_escape_outcome(true, true, true, Some(NvStatus::TIMEOUT)),
+            BusEscapeOutcome {
+                status: NvStatus::TIMEOUT,
+                copy_back_live_data: false,
+            }
+        );
+        // Rule 5: live Ok is the only copy-back path.
+        assert_eq!(
+            bus_escape_outcome(true, true, true, Some(NvStatus::OK)),
+            BusEscapeOutcome {
+                status: NvStatus::OK,
+                copy_back_live_data: true,
+            }
+        );
     }
 
     #[test]

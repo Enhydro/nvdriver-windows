@@ -7011,19 +7011,30 @@ unsafe extern "system" fn dxgk_ddi_escape(
                         );
                     }
                     let pci_bus = (ctx.rm_server.gpu_id() >> 8) & 0xff;
-                    // F2/T5: failure must not be masked as OK over the
-                    // zero-filled bounce buffer. The pure
-                    // `telemetry::bus_escape_outcome` decides: only a
-                    // live session whose forward returned OK may copy
-                    // back; every other path reports its real status
-                    // (NOT_SUPPORTED when there is no session) and
-                    // leaves the caller buffer untouched.
-                    // IRQL: PASSIVE_LEVEL (escape marshaling contract).
+                    // B ruling section 30 composition (escape-vs-telemetry):
+                    // ownership -> INVALID_CLIENT (no forward, no copy-back);
+                    // allowlist/gate deny -> NOT_SUPPORTED (no live call, no
+                    // copy-back); null session -> NOT_SUPPORTED (no
+                    // copy-back); forward Err captured honestly, never
+                    // masked to OK; live Ok copies back only when
+                    // `outcome.copy_back_live_data`. IRQL: PASSIVE_LEVEL
+                    // (escape marshaling contract).
+                    let h_client = u32_at(buf, 0x30).unwrap_or(0);
+                    let h_object = u32_at(buf, 0x34).unwrap_or(0);
+                    let ownership_ok = ctx.rm_server.client_object_valid(h_client, h_object);
+                    let abi = ctx.adapter.identity.map_or(
+                        nv_win_core::gpu::gsp_rpc::GspAbiVersion::R620,
+                        |id| id.gsp_abi,
+                    );
+                    let forward_allowed =
+                        nv_win_core::gpu::gsp_pointer_controls::forwards_flat(abi, 0x2080_1823)
+                            && ctx.rm_server.gsp_forward_gate_allows()
+                            && !ctx.gsp_session.is_null();
                     let outcome = {
                         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
                         let _state_guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
                         let _gsp_guard = GspLockGuard::acquire(&ctx.gsp_lock);
-                        if !ctx.gsp_session.is_null() {
+                        let forward = if ownership_ok && forward_allowed {
                             // SAFETY: gsp_session is the live pool session allocated at AddDevice and non-null on the paths reaching here
                             let gsp = unsafe { &mut *ctx.gsp_session };
                             let fwd_status = match gsp.forward_rm_control_live(
@@ -7033,10 +7044,16 @@ unsafe extern "system" fn dxgk_ddi_escape(
                             ) {
                                 Ok(st) | Err(st) => st,
                             };
-                            nv_win_core::gpu::telemetry::bus_escape_outcome(true, Some(fwd_status))
+                            Some(fwd_status)
                         } else {
-                            nv_win_core::gpu::telemetry::bus_escape_outcome(false, None)
-                        }
+                            None
+                        };
+                        nv_win_core::gpu::telemetry::bus_escape_outcome(
+                            ownership_ok,
+                            forward_allowed,
+                            !ctx.gsp_session.is_null(),
+                            forward,
+                        )
                     };
                     if outcome.copy_back_live_data {
                         // T5 patch inventory (spec §6/T5, §8 item 8): only
