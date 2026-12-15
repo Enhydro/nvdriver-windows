@@ -91,3 +91,51 @@ Before filing a [Real-Silicon GPU Bring-up Report](../.github/ISSUE_TEMPLATE/gpu
 4. **Stock driver comparison:** Confirm whether the same GPU works cleanly under stock `nvlddmkm.sys` inside the exact same VM configuration.
 
 Update [HANDOFF.md](../HANDOFF.md) before each hardware/VM run so commit SHAs and hardware state are logged on disk before loading experimental driver code.
+
+---
+
+## 4. Lessons learned from the VM campaign
+
+Concise rules below; every statement cites its campaign source. The
+operator sequence that applies them is the one-page checklist in
+[VM_RUN_PROTOCOL.md](VM_RUN_PROTOCOL.md#first-vm-run-operator-checklist-gates-in-order);
+the host-side acknowledgement flow is in
+[HOST_SAFETY_PREFLIGHT.md](HOST_SAFETY_PREFLIGHT.md).
+
+- **Shared-target stale-binary hazard.** `tar` sync preserves host
+  mtimes older than the last build, so cargo can silently reuse a
+  stale artifact; the gate script therefore touches synced sources
+  and warns if `Compiling nvdriver-wddm` never appears
+  ([gate-and-package.sh](../tools/vfio/gate-and-package.sh:10),
+  HANDOFF.md:1472). Rule: touch inside the heavy-build `flock` (or
+  use an isolated `CARGO_TARGET_DIR` in a clean worktree); never
+  build from a shared worktree with concurrent-lane churn
+  (HANDOFF.md:111, HANDOFF.md:132).
+- **`kd -b` breaks only at boot.** `-b` only breaks at boot; a
+  `-cf` command file's `g`s are consumed once, after which the next
+  boot break holds the guest in firmware (HANDOFF.md:475,
+  HANDOFF.md:353). A `-b` break-in may also never land on a running
+  guest (HANDOFF.md:90).
+- **No stdin to a session-0 kd.** A schtasks-launched kd died with
+  the SSH session; the WMI session-0 launch persists
+  (HANDOFF.md:106). Session-0 kd takes no operator input, so all
+  probe behaviour must live in pinned command files: the Item 7
+  handler is installed by `sxe -c` from a byte-exact, hash-pinned
+  template (`docs/STAGE_B_FLIP_WIRING_PLAN.md:1421` and
+  `docs/STAGE_B_FLIP_WIRING_PLAN.md:1345` on branch
+  `wt/kmd-enable-roadmap`; those probe files are not on `main`).
+- **Debugger VM first.** Launch order is debugger, then KD, then
+  target — rehearsed repeatedly, e.g. HANDOFF.md:105 and
+  HANDOFF.md:180.
+- **Heavy builds are flocked and frozen.** Heavy commands run one
+  at a time under `flock ~/.cache/nvdriver-heavy.lock nice -n 10`
+  with load1/load5 < 8 (standing order
+  `/home/pepe/.t3/orders/standing-order-peer-help.md:20`); a gate
+  attempt starts only at a frozen, verified-unmoved SHA, else it
+  stops (HANDOFF.md:132, HANDOFF.md:134).
+- **No host reboot by agents.** After the abrupt host death at
+  23:14 the hard rule is: never restart the user's computer
+  (HANDOFF.md:409); campaign entries restate it as "No host restart
+  actions by agents" (HANDOFF.md:101) and "NO agent host reboot"
+  (HANDOFF.md:103). Agents also never restart the guest
+  ([VM_RUN_PROTOCOL.md](VM_RUN_PROTOCOL.md):10).

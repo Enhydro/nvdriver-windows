@@ -38,6 +38,51 @@ this boot without `--acknowledge-crash`).
    speed/width, power state, IOMMU group membership, and current
    driver binding.
 
+## Abrupt-boot acknowledgement flow (campaign lesson)
+
+The flow below is the one rehearsed after the host died abruptly
+at 23:14 with no shutdown sequence in the journal
+(HANDOFF.md:409). It is implemented in
+`tools/host_safety_report.py:212` (`blocked = abrupt and launches >= 1
+and not acknowledge_crash`) and `tools/host_safety_report.py:226`:
+
+1. Run the preflight **without** `--acknowledge-crash` first. If the
+   previous boot ended abruptly, the scorecard fails
+   `previous_boot_clean_shutdown` so a human looks at the evidence
+   (item 3 above). With launch counter 0 the block does not yet
+   demand the flag; the campaign example stopped there and did not
+   retry or launch (HANDOFF.md:182).
+2. The first launching run records itself in the per-boot counter
+   and warns that a second launch this boot needs the flag
+   (`tools/host_safety_report.py:320`).
+3. Add `--acknowledge-crash` **only when the current scorecard or
+   counter requires it**, per run, never as a standing habit:
+   campaign runs used it because the prior preflight explicitly
+   stated the next launch requires it (HANDOFF.md:172), or because
+   the counter blocked the launch (HANDOFF.md:265). Without it on
+   a blocked launch the preflight refuses with exit 2 (item 3
+   above; `tools/host_safety_report.py:253`).
+4. The user creates `~/.nvdriver-hw-ok`; agents never create it
+   (HANDOFF.md:403). Exit 2 always means stop and surface the
+   scorecard.
+
+Agents never reboot, shut down, or suspend the host to clear any
+of this: "never restart the user's computer again"
+(HANDOFF.md:409), restated as "No host restart actions by agents"
+(HANDOFF.md:101).
+
+## Lessons learned from the VM campaign
+
+- **Debugger first, target second.** Every rehearsed launch
+  sequence starts the debugger VM, attaches KD, and only then
+  starts the target (HANDOFF.md:105, HANDOFF.md:180); the
+  preflight is re-run fresh immediately before that sequence
+  (HANDOFF.md:171).
+- **A stale counter is not a launch approval.** A preflight that
+  fails on `previous_boot_clean_shutdown` with counter 0 launched
+  nothing and was not retried with the flag on the spot
+  (HANDOFF.md:182).
+
 ## Safety guarantees
 
 The preflight never writes to sysfs, never binds/unbinds drivers,
