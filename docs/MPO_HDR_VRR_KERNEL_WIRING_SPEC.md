@@ -69,7 +69,8 @@ rectangle, format, rotation, blend, colour-space, or HDR field anywhere on the K
   plus the same colour rules. **These are logical policy values, not WDK constants**; the
   540 Hz VRR ceiling (`mpo_model.rs:115`) and millihertz `VrrRange` (`mpo_model.rs:106`) are
   likewise model policy, not hardware limits (MPO_MODEL.md:73).
-- `build_mpo_flip_plan` (from `mpo_model.rs:548`): a timing, colourimetry, or VRR-enable change
+- `build_mpo_flip_plan` (`mpo_model.rs:592`), classifying via `classify_transition`
+  (`mpo_model.rs:558`): a timing, colourimetry, or VRR-enable change
   classifies as `ModesetRequired` and rejects immediate flips for that transition. The KMD flip
   path must honour this classification — a modeset-classified MPO/HDR/VRR change must **fail the
   flip**, never be silently applied as a seamless flip.
@@ -161,6 +162,18 @@ MPO since WDDM 1.3; the hardware-flip-queue extension (WDDM 3.0, `TargetFlipTime
 `HwFlipQueueDrainNeeded` output flags, `STATUS_RETRY` on pending flips) is a later addition —
 claiming it requires implementing the queue drain contract, not just accepting the field (OQ-7).
 
+Two consequences the same page states, which bound every rejection prescribed below **[D]**:
+(1) `Duration` is the **general** flip-timing member — it takes effect when the flip is
+displayed and specifies the new desired refresh behaviour for the output; the page maps
+ordinary present intervals to `Duration`/`TargetFlipTime` combinations for fixed-refresh
+flips as well. It is **not** a VRR-only signal, and no cited page gives it VRR semantics
+(§3.6). (2) In the hardware-flip-queue model, `STATUS_INVALID_PARAMETER` from this DDI means
+the driver could not process the flip, and the OS responds with a kernel-debugger break +
+bugcheck (development/prerelease settings) or a live kernel dump followed by TDR (retail).
+Prescribing `INVALID_PARAMETER` for unsupported setter fields is therefore safe **only while
+the hardware flip queue is not enabled** (`MaxHwQueuedFlips` in `DXGK_DRIVERCAPS` stays 0);
+that precondition is stated in §4 and must be re-checked before any C3/C8 return change.
+
 ### 3.3 `DxgkDdiSetTargetGamma` — PASSIVE, caps-gated by the OS
 
 [DXGKDDI_SETTARGETGAMMA](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_settargetgamma):
@@ -170,9 +183,17 @@ be made pageable; "WDDM 2.2 has cap bits for each type of supported gamma ramp s
 types will be skipped by the OS. Therefore, if the type is supported there should be no reason
 to fail the call other than unavoidable failures like monitor unplug" **[D]**.
 [DXGKARG_SETTARGETGAMMA](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_settargetgamma):
-`TargetId`, `GammaRamp` (a `D3DKMDT_GAMMA_RAMP`: type + ramp buffer). The DriverCaps side is
-`DXGK_GAMMARAMPCAPS` / the newer `DXGK_TARGET_GAMMA_CAPS` union arm in
-[DXGK_DRIVERCAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_drivercaps),
+`TargetId`, `GammaRamp` (a `D3DKMDT_GAMMA_RAMP`: type + ramp buffer). The caps side has two
+distinct surfaces: the `GammaRampCaps`/`ColorTransformCaps` **union inside**
+[DXGK_DRIVERCAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_drivercaps)
+(verified: the union has exactly those two arms), and — separately —
+[DXGK_TARGET_GAMMA_CAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-dxgk_target_gamma_caps),
+a standalone structure (Windows 10 1903+) returned for
+`DXGKQAITYPE_QUERYTARGETGAMMACAPS` (**31**) per
+[DXGK_QUERYADAPTERINFOTYPE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ne-d3dkmddi-_dxgk_queryadapterinfotype).
+`DXGK_TARGET_GAMMA_CAPS` is **not** a DriverCaps union arm. (The local
+`QueryAdapterInfoType` enum in `src/common/abi/src/wddm.rs` currently stops at 29 —
+`WddmDeviceCaps` — so query 31 is unmodelled; see OQ-13.)
 which also carries `SupportMultiPlaneOverlay`, `MaxOverlayPlanes`,
 `SupportMultiPlaneOverlayImmediateFlip`, `MaxQueuedMultiPlaneOverlayFlipVSync`,
 `SupportDirectFlip`, `CursorScaledWithMultiPlaneOverlayPlane0`, and the `MiscCaps` bitfield.
@@ -182,10 +203,14 @@ which also carries `SupportMultiPlaneOverlay`, `MaxOverlayPlanes`,
 [DXGKDDI_SETTARGETADJUSTEDCOLORIMETRY](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkddi_settargetadjustedcolorimetry):
 reports the colourimetry the OS selected for a target after processing the descriptor, driver
 overrides, and OS overrides. Syntax takes **`DXGK_COLORIMETRY` by value** as the third parameter.
-Returns `STATUS_SUCCESS` if the driver updated its internal values; on driver failure "the OS
-will revert to standard SDR values … (709 primaries, 2.2 gamma, 8-nit per component) but it will
-not call the driver as this should never fail. Instead, the driver should also update its
-internal representation … to be standard SDR." Typically called once after the overrides query
+Returns `STATUS_SUCCESS` **only if it has updated its colourimetry values based on the
+supplied data**; on driver failure "the OS will revert to standard SDR values … (709
+primaries, 2.2 gamma, 8-bit per component) but it will not call the driver as this should
+never fail. Instead, the driver should also update its internal representation … to be
+standard SDR." (The v1 page prints "8-nit"; the v2 page prints "8-bit" — the v1 spelling is
+an MS-page typo, recorded here once.) Recording substituted SDR values while returning
+SUCCESS therefore misreports that the supplied values were applied: the documented shape is
+**failure return + internal SDR mirror** (§4, §7-C4). Typically called once after the overrides query
 and before activation; late changes must be applied to the pipeline "within two frames" (glitching
 the output is acceptable). **Always PASSIVE_LEVEL**, pageable where possible **[D]**.
 
@@ -232,11 +257,21 @@ G-SYNC/FreeSync/Adaptive-Sync monitor; [OS Variable Refresh Rate](https://devblo
 No VRR boolean exists in `DXGK_DRIVERCAPS` **[D]** (§3.3 lists the full struct): the driver must
 not invent a caps bit. The wire-relevant inputs are (a) the sink's advertised range
 (EDID/CTA-VRR block, DisplayPort DPCD Adaptive-Sync fields — parsed in-repo by the EDID/DP
-models, values UNVERIFIED per sink until read), (b) the MPO3 setter's `Duration` member
-(§3.2, the 100-ns flip-to-next-vblank interval — the only documented per-flip variable-timing
-input on this surface), and (c) the modeset timing itself (`SetTimingsFromVidPn` /
-`CommitVidPn`). The model-side clamp is `VrrRange::clamp_frame_time_us` (`mpo_model.rs:123`);
-the head-side release is `VrrHeadState::release_frame` (`vrr_gsync.rs:56`). Neither is wired.
+models, values UNVERIFIED per sink until read) and (b) the modeset timing itself
+(`SetTimingsFromVidPn` / `CommitVidPn`). The model-side clamp is
+`VrrRange::clamp_frame_time_us` (`mpo_model.rs:123`); the head-side release is
+`VrrHeadState::release_frame` (`vrr_gsync.rs:56`). Neither is wired.
+
+**`Duration` is not a VRR input [D].** The MPO3 setter's `Duration` member (§3.2) is the
+general flip-timing field: the interval from this flip to the next vblank in 100-ns units,
+0 meaning the default mode rate, used by the OS for ordinary fixed-refresh flips too
+(present intervals are mapped to `Duration`/`TargetFlipTime` combinations; §3.2). No cited
+page assigns it VRR semantics, and the OS-VRR blog defines no KMD `Duration` contract.
+A nonzero `Duration` is therefore **not** evidence of VRR intent, must not be blanket-
+rejected as such, and today is simply never read by the handler (§1) on accepted
+single-plane flips. Any future timing consumer of `Duration` belongs to the rank-6 flip
+seat; the VRR clamp applies only when a sink-derived range exists **and** VRR is enabled
+(OQ-10, §7-C7).
 
 ## 4. Caps that must not overclaim [A] — the honesty contract
 
@@ -247,13 +282,13 @@ Concretely, until the §7 commits land:
 | Claim surface | Required value today | Why |
 | --- | --- | --- |
 | `DXGK_DRIVERCAPS.SupportMultiPlaneOverlay`, `.MaxOverlayPlanes`, `.SupportMultiPlaneOverlayImmediateFlip`, `.MaxQueuedMultiPlaneOverlayFlipVSync` | 0 (already zero via `fill_driver_caps_baseline`) | No multi-plane programming exists; Check3 is unregistered |
-| `DXGK_DRIVERCAPS.GammaRampCaps` / `ColorTransformCaps` union; `DXGK_TARGET_GAMMA_CAPS` | 0 (already zero) | OS then skips unsupported gamma types **[D]** (§3.3) — this is what makes the dormant SUCCESS no-op at `dxgk.rs:8002` unreachable-by-caps |
+| `DXGK_DRIVERCAPS.GammaRampCaps` / `ColorTransformCaps` union (zero); `DXGK_TARGET_GAMMA_CAPS` query 31 (unmodelled locally, never answered with claims) | 0 / absent (already) | OS then skips unsupported gamma types **[D]** (§3.3) — this is what makes the dormant SUCCESS no-op at `dxgk.rs:8002` unreachable-by-caps. The two surfaces are distinct (§3.3); neither may claim a gamma type until §7-C9 |
 | `DisplayDriverCapsExt` | 0 (already, `dxgk.rs:4082`) | No extended display caps are implemented |
 | `QueryColorimetryOverrides` | all-zero (already, `dxgk.rs:4091`) | The documented "no overrides" form **[D]** (§3.4); partial fill would be validated and could fail the query |
 | `present_model::query_hw_caps()` | `max_planes=1, supports_mpo3=false` (already, `present_model.rs:185`) | KMD-internal truth (_QueryVidPnHWCapability_ log at `dxgk.rs:7684`) |
-| `FlipCaps` | `FlipOnVSyncMmIo` only (already forced by `[VM]` #153 evidence, `rmapi/mod.rs:1878`) | Load-bearing for adapter start; **must not** gain `FlipImmediateMmIo` while MPO immediate flip is unimplemented (documented carrier: `SupportMultiPlaneOverlayImmediateFlip` stays 0) |
+| `FlipCaps` | `FlipOnVSyncMmIo` only (kept per the repo-record VM #153 claim in the base comment at `rmapi/mod.rs:1877` — a repo record **not re-verified by this `[A]` spec**) | Load-bearing for adapter start per that record; **must not** gain `FlipImmediateMmIo` while MPO immediate flip is unimplemented (documented carrier: `SupportMultiPlaneOverlayImmediateFlip` stays 0) |
 | CheckMPO3 `Supported` out-field | FALSE for every configuration until §7-C8 | "Should not raise or lower bandwidth in anticipation" **[D]** — no probing side-effects |
-| MPO3 setter with `plane_count != 1`, or `pHDRMetaData != NULL`, or `Duration != 0`, or `TargetFlipTime != 0` | `STATUS_INVALID_PARAMETER` (or documented `STATUS_RETRY`+`PrePresentNeeded` for the PASSIVE-recall case) | The documented returns **[D]** (§3.2); accepting and ignoring `pHDRMetaData`/`Duration` would silently drop HDR/VRR intent |
+| MPO3 setter with `plane_count != 1`, or `pHDRMetaData != NULL`, or `TargetFlipTime != 0` | `STATUS_INVALID_PARAMETER` (or documented `STATUS_RETRY`+`PrePresentNeeded` for the PASSIVE-recall case) **only while the hardware flip queue is not enabled** (`MaxHwQueuedFlips` stays 0) — in the flip-queue model this return can bugcheck/LKD+TDR **[D]** (§3.2) | Accepting and ignoring `pHDRMetaData` would silently drop HDR intent. **`Duration` is deliberately excluded**: it is general flip timing sent for ordinary flips (§3.6), and today accepted single-plane flips carry it unread; rejecting nonzero values would change accepted behaviour for a routine field (behaviour-change risk recorded in OQ-10) |
 | Gamma / adjusted-colourimetry handlers | SUCCESS only for input actually recorded (§7-C4/C5); otherwise the documented failure path | `SetTargetAdjustedColorimetry` failure → OS reverts to SDR and the driver must mirror SDR internally **[D]**; a SUCCESS that records nothing breaks that contract |
 
 Two pre-existing deviations this spec records but does not fix:
@@ -295,11 +330,12 @@ change no state. Silent SUCCESS on deny is forbidden — that is exactly deviati
 
 1. Validate completely (model + caps + sink range) before any state write. `check_mpo3_support`
    and `validate_colorimetry` are pure and already have this shape.
-2. A `ModesetRequired` classification (timing/colour/VRR change, `mpo_model.rs:548` region)
-   rejects the flip outright; it is never downgraded to a partial flip.
+2. A `ModesetRequired` classification (`classify_transition`, `mpo_model.rs:558`:
+   timing/colour/VRR change) rejects the flip outright; it is never downgraded to a partial flip.
 3. The single-plane legacy path stays byte-identical until rank 6 + rank 21 land: MPO3 with
-   `plane_count == 1` and no HDR/duration extras keeps today's metadata behaviour, so rollback
-   of any MPO commit is "return to plane-count==1 acceptance" with no persistent state to undo.
+   `plane_count == 1` and no HDR extras keeps today's metadata behaviour (including carrying
+   an unread nonzero `Duration`, §3.6), so rollback of any MPO commit is "return to
+   plane-count==1 acceptance" with no persistent state to undo.
 4. Colourimetry record-then-apply: on `SetTargetAdjustedColorimetry`, first record the new
    internal representation (or the SDR fallback on failure **[D]**), then apply to the pipeline
    within the documented two-frame window via the rank-6 modeset/flip seat — never half-apply
@@ -312,7 +348,7 @@ change no state. Silent SUCCESS on deny is forbidden — that is exactly deviati
 | Rank | Item | Blocks | State at `53cb4966` [A] |
 | --- | --- | --- | --- |
 | 21 | `evo_window` window-plane packet encoding for the kick window stage; needs rank 14 (Window channel) | Any real multi-plane programming (§7-C8) | UNWIRED (WIRING_ROADMAP rank 21). [`evo_window.rs`](../src/nvidia/src/gpu/display/evo_window.rs) encodes XRGB8888 packets only, allocates/submits nothing |
-| 6 | Present/flip path: hardware-sourced vblank latch, flip-chain submit/retire (`flip_chain_model`, `vblank_chain`) | MPO3 flip programming, `Duration`/VRR timing, two-frame colourimetry application | PARTIAL (caps only, WIRING_ROADMAP rank 6); base setter records metadata, no hardware latch on the full-WDDM path (see `docs/ACTIVATION_FAILURE_AUDIT.md` R1) |
+| 6 | Present/flip path: hardware-sourced vblank latch, flip-chain submit/retire (`flip_chain_model`, `vblank_chain`) | MPO3 flip programming, general flip timing (`Duration`, §3.6), two-frame colourimetry application | PARTIAL (caps only, WIRING_ROADMAP rank 6); base setter records metadata, no hardware latch on the full-WDDM path (see `docs/ACTIVATION_FAILURE_AUDIT.md` R1) |
 | 14 | Window channel allocation (EVO channel model) | Rank 21 packets reaching hardware | `evo_channel_model` exists in core; KMD allocation seat is gate-5 work |
 | — | Measured target-WDK layouts (`dispmprt.h`/`d3dkmddi.h` size+offset asserts) for `DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3`, `…WITHMULTIPLANEOVERLAY3`, plane structs, `DXGK_COLORIMETRY`, `DXGKARG_SETTARGETGAMMA` | §7-C2 onward (any argument read beyond the 4×`u32` header) | Slot table measured to WDDM 3.3 (`dxgk.rs:1182`); argument structs are not |
 | — | Sink VRR/HDR facts (EDID CTA-VRR/HDR-static-metadata blocks, DPCD Adaptive-Sync) | Populating `MpoCaps.vrr` / `hdr_supported` from evidence instead of `None`/`false` | EDID parser exists (`docs/EDID_PARSER.md`); no KMD consumption on this path |
@@ -336,19 +372,30 @@ than before it. No commit below programs hardware beyond what its prerequisite r
   layout asserts compile; host harness feeds fabricated arg blocks (null `ppPlanes`, huge
   `PlaneCount`, overlapping planes) and asserts FALSE + no read past measured bounds.
 - **C3 — Harden the MPO3 setter.** After measuring the §3.2 layout: reject
-  `pHDRMetaData != NULL`, `Duration != 0`, `TargetFlipTime != 0`, or `pPostComposition != NULL`
-  with `STATUS_INVALID_PARAMETER` until their commits land; keep `plane_count != 1` refusal;
-  consult the gate **before** `flip_primary` (fixes D-2's ordering for this handler); keep the
-  synthetic segment/address behaviour for the accepted single-plane case unchanged. *Proof:*
-  host harness over the decision table (each reject field × plane counts 0/1/2/4) + core tests.
+  `pHDRMetaData != NULL`, `TargetFlipTime != 0`, or `pPostComposition != NULL`
+  with `STATUS_INVALID_PARAMETER` until their commits land — **only while the hardware flip
+  queue is not enabled** (`MaxHwQueuedFlips` stays 0; §3.2/§4 flip-queue consequence);
+  keep `plane_count != 1` refusal; consult the gate **before** `flip_primary` (fixes D-2's
+  ordering for this handler); keep the synthetic segment/address behaviour for the accepted
+  single-plane case unchanged. **`Duration` is not rejected** (§3.6): nonzero values arrive
+  on ordinary flips and are accepted today; leave them unread (or record-only) exactly as
+  today until the rank-6 timing seat consumes them — blanket rejection would be a behaviour
+  change on a routine field (OQ-10). *Proof:* host harness over the decision table
+  (each reject field × plane counts 0/1/2/4, plus nonzero-`Duration` accept cases) + core tests.
 - **C4 — `SetTargetAdjustedColorimetry` record-and-validate (SDR-only).** Resolve OQ-2/OQ-3
   (by-value vs pointer; v1 vs v2 slot) by measurement first. Decode into a typed record, run
-  `validate_target_adjusted_colorimetry` with `hdr_supported = false` caps: accept-and-record
-  SDR-consistent values; anything HDR-shaped takes the documented SDR-fallback path **[D]**
-  (record standard SDR internally, log change-only, return SUCCESS only because the fallback
-  *was* recorded). Until the two-frame pipeline application exists (rank 6), the record is
-  the deliverable; no register writes. *Proof:* `mpo_model` tests (SDR accept, HDR reject-to-
-  fallback, bad white level, bad bit depth) + KMD decode unit tests on fabricated structs.
+  `validate_target_adjusted_colorimetry` with `hdr_supported = false` caps. Return semantics
+  follow the DDI page exactly **[D]** (§3.4): `STATUS_SUCCESS` **only** when the supplied
+  values were actually recorded into the internal representation. Anything HDR-shaped or
+  otherwise unrecordable takes the documented failure path: **return failure** (exact
+  `NTSTATUS` per the target-kit return table — measure it, do not invent it; the OS then
+  reverts to standard SDR and does not recall) **plus** mirror standard SDR internally and
+  log change-only. Returning SUCCESS for a substituted SDR record would tell the OS the
+  supplied HDR values were applied — the §4 table already forbids this; C4 must not
+  contradict it. Until the two-frame pipeline application exists (rank 6), the record (or
+  the SDR mirror) is the deliverable; no register writes. *Proof:* `mpo_model` tests (SDR
+  accept→SUCCESS, HDR→failure+SDR-mirror, bad white level, bad bit depth) + KMD decode unit
+  tests on fabricated structs asserting the return/record pairing.
 - **C5 — `SetTargetGamma` honest refusal.** Parse only the measured
   `DXGKARG_SETTARGETGAMMA` header (target id + ramp type/count); validate ramp shape with
   `color_cursor_model` validators; return `STATUS_NOT_SUPPORTED` for every type while caps
@@ -362,14 +409,19 @@ than before it. No commit below programs hardware beyond what its prerequisite r
   per measured layout (OQ-5), run `validate_colorimetry` with `hdr_supported = false` → today
   every HDR plane still rejects at the setter per C3's rule, but the validator path is proven
   offline. Flipping `hdr_supported` waits for C8 + sink facts (§6). *Proof:* `mpo_model`
-  HDR tests (metadata consistency matrix at `mpo_model/tests.rs:248` ff.) + blob-size fuzz
+  HDR tests (metadata consistency matrix at
+  `src/nvidia/src/gpu/display/mpo_model/tests.rs:248` ff.) + blob-size fuzz
   (truncated/oversized `Size` rejects without reads past the buffer).
-- **C7 — VRR flip-timing validation (no enable).** When `Duration != 0` arrives on an accepted
-  single-plane flip: convert 100-ns units to µs, check against
-  `VrrRange::clamp_frame_time_us` **only if** a sink-derived range exists (today: none →
-  reject nonzero `Duration` per C3). Do **not** call `VrrHeadState::configure` from any DDI.
-  *Proof:* `mpo_model` VRR tests (`tests.rs:375` bounds/clamp) + Duration edge harness
-  (0, 1, max, overflow-safe conversion).
+- **C7 — Flip-timing (`Duration`) handling; VRR clamp only under VRR (no enable).**
+  `Duration` is general flip timing, **not** a VRR signal (§3.6): C3 leaves nonzero values
+  accepted and unread, exactly as today. This commit adds only the overflow-safe 100-ns→µs
+  conversion and records the value for the rank-6 flip seat; it does not reject, clamp, or
+  reinterpret it as VRR. The `VrrRange::clamp_frame_time_us` check applies **only** when a
+  sink-derived range exists **and** VRR is enabled for the target (neither holds today) —
+  a nonzero `Duration` alone never triggers it. Do **not** call
+  `VrrHeadState::configure` from any DDI. *Proof:* `mpo_model` VRR tests
+  (`src/nvidia/src/gpu/display/mpo_model/tests.rs:375` bounds/clamp) + Duration edge harness
+  (0, 1, max, overflow-safe conversion; nonzero accepted with no VRR side-effect).
 - **C8 — First real multi-plane allowlist (needs ranks 21 + 6 + 14).** Derive `MpoCaps` from
   measured implemented planes/formats/rotations/scale limits/bandwidth (MPO_MODEL.md:85 —
   never from model bounds). CheckMPO3 runs `check_mpo3_support` at PASSIVE and fills
@@ -425,10 +477,15 @@ than before it. No commit below programs hardware beyond what its prerequisite r
 - **OQ-9** Post-composition (`pPostComposition`): supported transforms, and does a non-NULL
   pointer on an otherwise single-plane flip mean "reject" (C3) or "ignore"? Public page says
   NULL = no transforms **[D]**; semantics of non-NULL for a non-MPO driver are OPEN.
-- **OQ-10** VRR sink truth: which exact EDID/CTA or DPCD fields (and revisions) will source
-  `VrrRange`, what happens on `Duration` outside the sink range (reject flip vs clamp), and
-  does the OS VRR toggle (WDDM 2.6+, §3.6) change `Duration` behaviour independently of the
-  MPO3 setter? Also: interaction of `Duration` with the rank-6 flip chain's own timing model.
+- **OQ-10** Flip timing and VRR sink truth (promoted — `Duration` semantics were mis-framed
+  in the first revision of this spec): (a) `Duration` is general flip timing sent for ordinary
+  fixed-refresh flips (§3.6) — what values does the OS actually send on accepted single-plane
+  flips today, and does the rank-6 flip chain need them recorded (C7) before it can honour
+  present intervals? Rejecting nonzero `Duration` is a known behaviour-change risk until
+  this is answered. (b) Which exact EDID/CTA or DPCD fields (and revisions) source
+  `VrrRange`, and does the OS VRR toggle (WDDM 2.6+, §3.6) affect flip timing independently
+  of the MPO3 setter? The VRR clamp must key on sink range + enablement, never on
+  `Duration` alone.
 - **OQ-11** Cursor interaction caps: `CursorScaledWithMultiPlaneOverlayPlane0` and
   `CursorDoesNotSupportXorBlendWithMultiPlaneOverlay` stay 0 until C8 measures cursor-under-
   overlay behaviour (cursor model fail-closed rule, COLOR_CURSOR_MODEL.md:39). Confirm no
@@ -436,9 +493,12 @@ than before it. No commit below programs hardware beyond what its prerequisite r
 - **OQ-12** `SDRWhiteLevel` on the **setter** plane (not just Check3): if Check3 accepts a
   white level the setter then receives changed, is that `INVALID_PARAMETER`, RETRY, or ignored?
   The attributes page ties the check to Check3 only **[D]**; setter behaviour is OPEN.
-- **OQ-13** `DisplayDriverCapsExt` and `DXGK_TARGET_GAMMA_CAPS` versioning: which WDDMVersion
-  gates the newer gamma-caps union arm, and does the installed `0x2600` version expose it?
-  Caps writes must match the version actually reported (`rmapi/mod.rs:1862`).
+- **OQ-13** Gamma-caps surfaces and versioning: `DXGK_TARGET_GAMMA_CAPS` is **not** a
+  DriverCaps union arm (§3.3) — it is returned for `DXGKQAITYPE_QUERYTARGETGAMMACAPS` (31),
+  a query type the local `QueryAdapterInfoType` enum does not yet model (stops at 29). Which
+  WDDMVersion gates query 31 (and `DisplayDriverCapsExt`), and does the installed `0x2600`
+  version expose either? Caps writes must match the version actually reported
+  (`rmapi/mod.rs:1862`); model query 31 only with measured layout + version gating.
 
 ## Sources [A]
 
@@ -460,6 +520,8 @@ Public Microsoft Learn (fetched 2026-12-14):
 [SetTargetGamma](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_settargetgamma) ·
 [DXGKARG_SETTARGETGAMMA](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_settargetgamma) ·
 [DXGK_DRIVERCAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_drivercaps) ·
+[DXGK_TARGET_GAMMA_CAPS](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-dxgk_target_gamma_caps) ·
+[DXGK_QUERYADAPTERINFOTYPE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ne-d3dkmddi-_dxgk_queryadapterinfotype) ·
 [SetTargetAdjustedColorimetry](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkddi_settargetadjustedcolorimetry) ·
 [SetTargetAdjustedColorimetry2](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkddi_settargetadjustedcolorimetry2) ·
 [DXGK_COLORIMETRY](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_colorimetry) ·
