@@ -1195,3 +1195,62 @@ fn invalidate_all_residency_blocks_submit_until_renoted() {
     assert!(c.submit_with_head(submit_req(0, VA0)).is_ok());
     assert!(!c.slot(1).unwrap().resident, "other slots stay invalidated");
 }
+
+#[test]
+fn decode_allocation_exact_identity_only() {
+    // S3 identity decode (impl/s3-identity-decode): exact
+    // (alloc_id, gpu_va) resident match only. Cross-matches,
+    // wrong identity, zero identity, and non-resident slots
+    // all deny as BufferNotRegistered — never substitute the
+    // latest tracked address.
+    let mut c = chain3();
+    assert_eq!(c.decode_allocation(2, VA1), Ok(1));
+    assert_eq!(c.decode_allocation_handle(3), Ok(2));
+    // Cross-match: id of slot 0 with VA of slot 1.
+    assert_eq!(
+        c.decode_allocation(1, VA1),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    // Wrong VA for a known id; unknown id; zero identity.
+    assert_eq!(
+        c.decode_allocation(1, VA0 + 0x1000),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        c.decode_allocation(99, VA0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        c.decode_allocation(0, VA0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        c.decode_allocation(1, 0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        c.decode_allocation_handle(0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        c.decode_allocation_handle(99),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    // Non-resident registration does not decode.
+    c.note_buffer_resident(0, false).unwrap();
+    assert_eq!(
+        c.decode_allocation(1, VA0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        c.decode_allocation_handle(1),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    // A registered but never-resident slot does not decode.
+    let mut c2 = FlipChain::new(0, 2, timing()).unwrap();
+    c2.register_buffer(0, backing(7, VA0)).unwrap();
+    assert_eq!(
+        c2.decode_allocation(7, VA0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+}

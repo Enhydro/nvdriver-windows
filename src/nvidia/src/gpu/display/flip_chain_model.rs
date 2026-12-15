@@ -554,6 +554,59 @@ impl FlipChain {
         Ok(())
     }
 
+    /// S3 identity decode (present seat): resolve a present's
+    /// allocation identity to the registered buffer index.
+    /// Exact match only — a RESIDENT slot whose backing
+    /// `alloc_id` AND `gpu_va` both equal the presented
+    /// identity. Cross-matches (id of one slot, VA of another),
+    /// unknown or zero identity, and non-resident registrations
+    /// all refuse as `BufferNotRegistered`; never substitute
+    /// the latest tracked address (A2). Pure read.
+    pub fn decode_allocation(&self, alloc_id: u64, gpu_va: u64) -> Result<usize, FlipChainError> {
+        if alloc_id == 0 || gpu_va == 0 {
+            return Err(FlipChainError::BufferNotRegistered);
+        }
+        let mut idx = 0;
+        while idx < self.num_buffers {
+            if let Some(slot) = self.slots.get(idx) {
+                if slot.resident {
+                    if let Some(backing) = slot.backing {
+                        if backing.alloc_id == alloc_id && backing.gpu_va == gpu_va {
+                            return Ok(idx);
+                        }
+                    }
+                }
+            }
+            idx += 1;
+        }
+        Err(FlipChainError::BufferNotRegistered)
+    }
+
+    /// Handle-only form for the Present seat, whose allocation
+    /// list carries the allocation handle but no primary VA:
+    /// resolve by resident `alloc_id` alone; the VA/pitch are
+    /// then read back from the registration, never echoed by
+    /// the caller. Zero/unknown/non-resident refuse.
+    pub fn decode_allocation_handle(&self, alloc_id: u64) -> Result<usize, FlipChainError> {
+        if alloc_id == 0 {
+            return Err(FlipChainError::BufferNotRegistered);
+        }
+        let mut idx = 0;
+        while idx < self.num_buffers {
+            if let Some(slot) = self.slots.get(idx) {
+                if slot.resident {
+                    if let Some(backing) = slot.backing {
+                        if backing.alloc_id == alloc_id {
+                            return Ok(idx);
+                        }
+                    }
+                }
+            }
+            idx += 1;
+        }
+        Err(FlipChainError::BufferNotRegistered)
+    }
+
     /// Remove a buffer registration (S2 teardown step, after the
     /// buffer is drained/non-resident). Refuses while a flip is in
     /// flight or the buffer is on screen — drains/flush settle
