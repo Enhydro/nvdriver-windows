@@ -18,10 +18,6 @@ unsafe extern "system" fn ddi_stub() -> usize {
     0
 }
 
-unsafe extern "system" fn ddi_unsupported() -> usize {
-    E_NOTIMPL as u32 as usize
-}
-
 /// `RecycleCreateCommandList` (slot 147) and `RecycleCreateDeferredContext`
 /// (slot 148) return `HRESULT`; the public pages for
 /// `PFND3D11DDI_RECYCLECREATECOMMANDLIST` and
@@ -300,8 +296,48 @@ fn make_device_functions() -> D3D11DdiDeviceFuncs {
     ] {
         *handler = crate::ddi_state::create_unsupported as *const () as DdiFn;
     }
-    for handler in [&mut functions.pfnResourceMap] {
-        *handler = ddi_unsupported as *const () as DdiFn;
+    // VOID map slots: nothing is mapped and the output struct stays
+    // unwritten, so report instead of silently succeeding.
+    for handler in [
+        &mut functions.pfnDynamicIABufferMapNoOverwrite,
+        &mut functions.pfnDynamicConstantBufferMapDiscard,
+        &mut functions.pfnDynamicIABufferMapDiscard,
+        &mut functions.pfnDynamicResourceMapDiscard,
+        &mut functions.pfnStagingResourceMap,
+        &mut functions.pfnResourceMap,
+    ] {
+        *handler = crate::ddi_state::map_unsupported as *const () as DdiFn;
+    }
+    // VOID copy/clear slots: no bytes move, so report instead of dropping work.
+    for handler in [
+        &mut functions.pfnDefaultConstantBufferUpdateSubresourceUP,
+        &mut functions.pfnResourceCopyRegion,
+        &mut functions.pfnResourceUpdateSubresourceUP,
+        &mut functions.pfnGenMips,
+        &mut functions.pfnResourceCopy,
+        &mut functions.pfnResourceResolveSubresource,
+        &mut functions.pfnResourceConvert,
+        &mut functions.pfnResourceConvertRegion,
+        &mut functions.pfnClearRenderTargetView,
+        &mut functions.pfnClearDepthStencilView,
+        &mut functions.pfnClearUnorderedAccessViewUint,
+        &mut functions.pfnClearUnorderedAccessViewFloat,
+        &mut functions.pfnCopyStructureCount,
+    ] {
+        *handler = crate::ddi_state::copy_unsupported as *const () as DdiFn;
+    }
+    // VOID draw/dispatch slots not wired to recording: report instead of
+    // silently succeeding.
+    for handler in [
+        &mut functions.pfnDrawIndexedInstanced,
+        &mut functions.pfnDrawInstanced,
+        &mut functions.pfnDrawAuto,
+        &mut functions.pfnDrawIndexedInstancedIndirect,
+        &mut functions.pfnDrawInstancedIndirect,
+        &mut functions.pfnDispatch,
+        &mut functions.pfnDispatchIndirect,
+    ] {
+        *handler = crate::ddi_state::draw_unsupported as *const () as DdiFn;
     }
     functions
 }
@@ -636,6 +672,52 @@ mod tests {
             },
             DXGI_ERROR_UNSUPPORTED
         );
+    }
+
+    #[test]
+    fn map_copy_draw_slots_point_at_reporting_stubs() {
+        let functions = make_device_functions();
+        let map = crate::ddi_state::map_unsupported as *const () as DdiFn;
+        let copy = crate::ddi_state::copy_unsupported as *const () as DdiFn;
+        let draw = crate::ddi_state::draw_unsupported as *const () as DdiFn;
+        for slot in [
+            functions.pfnDynamicIABufferMapNoOverwrite,
+            functions.pfnDynamicConstantBufferMapDiscard,
+            functions.pfnDynamicIABufferMapDiscard,
+            functions.pfnDynamicResourceMapDiscard,
+            functions.pfnStagingResourceMap,
+            functions.pfnResourceMap,
+        ] {
+            assert_eq!(slot, map);
+        }
+        for slot in [
+            functions.pfnDefaultConstantBufferUpdateSubresourceUP,
+            functions.pfnResourceCopyRegion,
+            functions.pfnResourceUpdateSubresourceUP,
+            functions.pfnGenMips,
+            functions.pfnResourceCopy,
+            functions.pfnResourceResolveSubresource,
+            functions.pfnResourceConvert,
+            functions.pfnResourceConvertRegion,
+            functions.pfnClearRenderTargetView,
+            functions.pfnClearDepthStencilView,
+            functions.pfnClearUnorderedAccessViewUint,
+            functions.pfnClearUnorderedAccessViewFloat,
+            functions.pfnCopyStructureCount,
+        ] {
+            assert_eq!(slot, copy);
+        }
+        for slot in [
+            functions.pfnDrawIndexedInstanced,
+            functions.pfnDrawInstanced,
+            functions.pfnDrawAuto,
+            functions.pfnDrawIndexedInstancedIndirect,
+            functions.pfnDrawInstancedIndirect,
+            functions.pfnDispatch,
+            functions.pfnDispatchIndirect,
+        ] {
+            assert_eq!(slot, draw);
+        }
     }
 
     static CR_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

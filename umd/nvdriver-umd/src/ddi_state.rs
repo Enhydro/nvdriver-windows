@@ -189,6 +189,46 @@ pub(crate) unsafe extern "system" fn create_unsupported(device: HDevice) -> i32 
     E_NOTIMPL
 }
 
+/// Shared body of the VOID map entry points (`ResourceMap` and the
+/// dynamic/staging variants). Nothing is mapped and the caller's
+/// `D3D10DDI_MAPPED_SUBRESOURCE` output is never written, so success must not
+/// be faked. The public `ResourceMap` page names only
+/// `D3DDDIERR_DEVICEREMOVED` (and `DXGI_DDI_ERR_WASSTILLDRAWING` for
+/// no-wait maps) as `SetErrorCb` codes; `E_NOTIMPL` is outside that set and
+/// the runtime may treat it as critical — still preferable to reporting
+/// success with garbage mapping output, and documented as such in
+/// `docs/UMD_STATE_TRACKER.md`. The matching `*Unmap` slots stay silent
+/// no-ops: no map ever succeeds here, so there is nothing to unmap.
+pub(crate) unsafe extern "system" fn map_unsupported(device: HDevice) -> i32 {
+    report_error(device, E_NOTIMPL);
+    E_NOTIMPL
+}
+
+/// Shared body of the VOID copy/clear entry points (`ResourceCopy`,
+/// `ResourceCopyRegion`, `ResourceConvert`(+Region),
+/// `ResourceResolveSubresource`, `ResourceUpdateSubresourceUP`,
+/// `DefaultConstantBufferUpdateSubresourceUP`, `GenMips`,
+/// `ClearRenderTargetView`, `ClearDepthStencilView`,
+/// `ClearUnorderedAccessViewUint/Float`, `CopyStructureCount`): no bytes are
+/// copied or cleared, so each reports `E_NOTIMPL` via `pfnSetErrorCb`
+/// instead of silently dropping the work. (Per-function allowed-error
+/// categories were not all fetched; see the doc caveat on `map_unsupported`.)
+pub(crate) unsafe extern "system" fn copy_unsupported(device: HDevice) -> i32 {
+    report_error(device, E_NOTIMPL);
+    E_NOTIMPL
+}
+
+/// Shared body of the VOID draw/dispatch entry points that are not wired to
+/// stream recording (`DrawInstanced`, `DrawIndexedInstanced`, `DrawAuto`,
+/// the indirect draws, `Dispatch`, `DispatchIndirect`): nothing is drawn or
+/// dispatched, so each reports `E_NOTIMPL` via `pfnSetErrorCb` instead of
+/// silently succeeding. (`Draw`/`DrawIndexed` stay record-only; see the
+/// module doc.)
+pub(crate) unsafe extern "system" fn draw_unsupported(device: HDevice) -> i32 {
+    report_error(device, E_NOTIMPL);
+    E_NOTIMPL
+}
+
 fn map_stream(err: StreamError) -> i32 {
     match err {
         StreamError::Full => E_OUTOFMEMORY,
@@ -939,17 +979,26 @@ mod tests {
         assert_eq!(SE_LAST_HR.load(Ordering::SeqCst), E_OUTOFMEMORY);
         assert_eq!(SE_LAST_CORE.load(Ordering::SeqCst), core as usize);
 
+        // Map/copy/draw groups report E_NOTIMPL through the same channel.
+        reset_recorders();
+        assert_eq!(unsafe { map_unsupported(device) }, E_NOTIMPL);
+        assert_eq!(unsafe { copy_unsupported(device) }, E_NOTIMPL);
+        assert_eq!(unsafe { draw_unsupported(device) }, E_NOTIMPL);
+        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 3);
+        assert_eq!(SE_LAST_HR.load(Ordering::SeqCst), E_NOTIMPL);
+        assert_eq!(SE_LAST_CORE.load(Ordering::SeqCst), core as usize);
+
         // Unknown and null devices: silent no-op.
         report_error(core::ptr::null_mut(), E_NOTIMPL);
         let mut other = [0u8; 16];
         report_error(other.as_mut_ptr().cast(), E_NOTIMPL);
-        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 3);
         assert_eq!(SE2_CALLS.load(Ordering::SeqCst), 0);
 
         // After unregister the stored table is cleared: still silent.
         unregister(device);
         report_error(device, E_NOTIMPL);
-        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(SE_CALLS.load(Ordering::SeqCst), 3);
 
         // Plain registration (null callbacks, the pre-existing path): silent.
         reset_recorders();
