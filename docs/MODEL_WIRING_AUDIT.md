@@ -64,7 +64,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `present_model` | `gpu::display::present_model` | PARTIAL | 73 | 15% | 35 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
-| `scanout_register_model` | `gpu::display::scanout_register_model::scanout_register_model` | PARTIAL | 31 | 29% | 26 |
+| `scanout_register_model` | `gpu::display::scanout_register_model::scanout_register_model` | PARTIAL | 37 | 24% | 26 |
 | `scanout_teardown_model` | `gpu::display::scanout_teardown_model::scanout_teardown_model` | UNWIRED | 8 | 0% | 0 |
 | `sim_gpu_model` | `gpu::sim_gpu_model` | UNWIRED | 44 | 0% | 0 |
 | `stop_budget_model` | `gpu::stop_budget_model` | PARTIAL | 19 | 37% | 32 |
@@ -828,7 +828,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 ## `scanout_register_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/scanout_register_model/mod.rs` (`gpu::display::scanout_register_model::scanout_register_model`)
-- Public surface: 31 symbols; referenced: 9 (29%)
+- Public surface: 37 symbols; referenced: 9 (24%)
 - Referenced symbols: `GmmuMapPlan`, `RegisterError`, `S2SlotSteps`, `S2StepIo`, `UnwindAction`, `WriteScratch`, `clear_gmmu_map`, `step2_gmmu_map`, `step3_ctxdma_bind`
 - KMD sites (33):
 
