@@ -27,7 +27,9 @@ Base: `main` @ `53cb4966`. Reviewed files:
 - Local checks re-run read-only: `tools/check_inf_hygiene.py`
   (5/5 PASS), `tools/gen_inf_pci_ids.py --check`
   (`in_inf=95 in_core=95 missing=0 extra=0`), plus a local parse
-  confirming 95 model keys, 95 `[Strings]` definitions, zero
+  confirming 95 model keys and 100 `[Strings]` definitions
+  (95 `*_DESC` + 5 general: `ProviderName`, `DiskName`,
+  `ServiceDesc`, `AdapterDesc`, `ChipDesc`), zero
   missing/orphan/duplicate string keys.
 - `infverif.exe` / `inf2cat.exe` cannot run on this Linux host, so
   findings that need the Windows INF parser are marked
@@ -135,12 +137,15 @@ Severity: **HIGH** = can hang/fail a boot or mis-claim hardware;
   `docs/INF_PCI_COVERAGE.md:14-18` (95/95, 0 missing, 0 extra).
 - Evidence (layered, `[A]`):
   1. *Admission parity* `[V]`: the INF's 95 IDs exactly equal the
-     core's `PRODUCTS` admission table
-     (`src/nvidia/src/hardware.rs:44ff`, 95 entries: Maxwell1 5,
-     Maxwell2 7, Pascal 14, Volta 9, Turing 13, Ampere 20, Ada 11,
-     Hopper 4, Blackwell1 3, Blackwell2 8, Rubin 1; routes:
-     PreGsp 35, BothGsp 44, GspOnly 16). `gen_inf_pci_ids.py
-     --check` guards this equality. This part is real and good.
+     core's two admission tables combined — `PRODUCTS`
+     (`src/nvidia/src/hardware.rs:44`, 81 entries) plus
+     `CMP_UNLOCK_PRODUCTS` (`:505`, 14 entries);
+     `admit_pci_device` (`:593`) searches both. Combined
+     breakdown (parse-verified): Maxwell1 5, Maxwell2 7,
+     Pascal 14, Volta 9, Turing 13, Ampere 20, Ada 11, Hopper 4,
+     Blackwell1 3, Blackwell2 8, Rubin 1; routes: PreGsp 35,
+     BothGsp 44, GspOnly 16. `gen_inf_pci_ids.py --check` guards
+     this equality. This part is real and good.
   2. *Functional modelling* `[A]`: family-level pure models exist
      (engine classes, IRQ trees, GMMU v1/v2/v3, channels), but the
      display/EVO hardware path — method streams
@@ -154,8 +159,9 @@ Severity: **HIGH** = can hang/fail a boot or mis-claim hardware;
      `Route::GspOnly`) cannot start without GSP firmware, which
      the package does not ship (clean-room: firmware comes from
      the user's own system at runtime). Matching them in PnP
-     installs a KMD that can only fail on that device and
-     displaces the inbox Basic Display fallback.
+     installs a KMD that can only fail on that device; `[A]`
+     inference (no PnP fallback rule cited here): that match
+     also displaces the inbox Basic Display fallback.
 - The brief's rule ("no ID may be claimed unless the core models
   that device", GA104 `2484` first) is therefore **not met** by
   the tracked template, even though the narrower
@@ -217,25 +223,48 @@ Severity: **HIGH** = can hang/fail a boot or mis-claim hardware;
 - Where: `tools/package_driver.ps1:111`.
 - Evidence: the models section admits build ≥ 17763 (1809), but
   the catalog is generated for a single later OS token
-  (`10_VB_X64`). Microsoft: the `/os` list is what Inf2Cat
-  verifies the package can be signed for; with an undecorated
-  `CatalogFile=`, that one `.cat` validates the package on every
-  admitted OS
-  (<https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/inf2cat>,
-  <https://learn.microsoft.com/en-us/windows-hardware/drivers/install/using-inf2cat-to-create-a-catalog-file>).
-  `[A]` A single-token catalog therefore risks a signing-scope
-  mismatch on 1809–pre-VB installs, and silently narrows what
-  was actually tested.
-- Fix: pass the full admitted list (e.g.
-  `/os:10_RS5_X64,10_19H1_X64,...,10_VB_X64,...` per the WDK's
-  token table for the installed kit) or decorate `CatalogFile`
-  per platform. Verify token names against the kit in use;
-  do not guess them into a signed package.
+  (`10_VB_X64` = Win10 2004/20H2–22H2 x64). Microsoft: an
+  undecorated `CatalogFile=` catalog "applies to the entire
+  driver package" **for the OS versions listed in `/os`** — the
+  signed scope is exactly that list, nothing wider
+  (<https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/inf2cat>).
+  `[A]` So the risk is not validation on every admitted OS; it
+  is the opposite — the single-token catalog silently narrows
+  the signed scope to VB-era-and-listed builds vs the INF's
+  ≥17763 floor (1809–1909 installs sit outside the `/os` list),
+  and narrows what was actually signability-tested.
+- Fix: pass the full admitted list from the current token
+  table — `/os:10_RS5_X64,10_19H1_X64,10_VB_X64,10_CO_X64,10_NI_X64,10_GE_X64,10_25H2_X64`
+  (add `ServerRS5_X64`/`ServerFE_X64`/`Server2025_X64` if Server
+  is in scope) — or decorate `CatalogFile` per platform.
+  (<https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/inf2cat>)
+  Re-verify token names against the installed kit before
+  signing; do not carry guessed tokens into a signed package.
 
-### F7 — MED — `DriverVer` date must move with every package change
+### F7 — MED — `DriverVer` version does not encode any valid WDDM segmentation; date must move with every package change
 
-- Where: `:10`.
-- Evidence: `<https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-driverver-directive>`:
+- Where: `:10` (`DriverVer=12/06/2026,20.0.16.2171`).
+- Evidence (versioning): for display drivers the version is
+  **not** free-form. Microsoft requires
+  `AA.BB.CCCCC.DDDDD` where AA = driver-model version of the
+  most capable device in the INF (20 = WDDM 2.0, 21 = WDDM 2.1
+  in the published table), BB (WDDM 1.2+) = highest D3D Feature
+  Level (17 = FL 11_0, 18 = 11_1, 19 = 12_0, 20 = 12_1, 21 =
+  12_x), and INF/.sys/.dll file versions must match; an HLK
+  playlist test enforces this for Win10 >10586 / WDDM 2.1+.
+  <https://learn.microsoft.com/en-us/windows-hardware/drivers/display/wddm-2-1-features>
+  Current `20.0.…` therefore encodes AA=20 (WDDM 2.0) with
+  **BB=0, which matches no Feature Level row** — while the INF
+  header (`:1`) and service description (`:184`) claim
+  "WDDM 3.3", and the KMD base reports `DXGKDDI_WDDMv2_6`
+  (`kernel-wddm/src/dxgk.rs:4280-4281`). `[A]` The version
+  number contradicts the driver-model story in three places;
+  pick the AA/BB that match the caps actually reported and
+  stamp them into INF *and* `.sys` together. (An earlier
+  draft suggested a neutral `1.0.<build>.0` scheme — withdrawn:
+  AA=1 fits no display row and would fail the pattern above.)
+- Evidence (date/process):
+  <https://learn.microsoft.com/en-us/windows-hardware/drivers/install/inf-driverver-directive>:
   the date "must be the most recent date of any file in the
   driver package"; Inf2Cat's own docs repeat that a current
   stamp is required for replacement installs
@@ -244,11 +273,15 @@ Severity: **HIGH** = can hang/fail a boot or mis-claim hardware;
   (single-byte INF change invalidates the signature:
   <https://learn.microsoft.com/en-us/windows-hardware/drivers/install/catalog-files>),
   so date **and** version must bump together with re-catalog +
-  re-sign. Current `20.0.16.2171` also mirrors a stock-style
-  numbering scheme; a neutral scheme (e.g. `1.0.<build>.0`)
-  avoids implying lineage. LOW as cosmetics, MED as process.
-- Fix: stamp at packaging time (`stampinf` or scripted bump in
-  `package_driver.ps1`), never hand-edited once per epoch.
+  re-sign. MED as process (LOW only if this INF were never
+  re-signed — it must be, per F6).
+- Fix: choose AA/BB from the WDDM-versioning table to match
+  the `WDDMVersion`/FL caps the KMD actually reports (verify
+  on the VM; do not copy the "3.3" prose claim), keep
+  CCCCC.DDDDD as the vendor build counter, stamp date+version
+  at packaging time (`stampinf` or scripted bump in
+  `package_driver.ps1`) across INF and `.sys` together, never
+  hand-edited once per epoch.
 
 ### F8 — LOW — `ErrorControl=0` hides load failure; `LoadOrderGroup=Video` is unneeded for PnP
 
@@ -261,9 +294,10 @@ Severity: **HIGH** = can hang/fail a boot or mis-claim hardware;
   `LoadOrderGroup` "is unnecessary for devices with WDM drivers
   or for exclusively PnP devices" per the same page.
 - Fix: `ErrorControl=1`; drop `LoadOrderGroup` (or keep with a
-  comment citing a legacy dependency). Brings the INF in line
-  with the documented shape InfVerif expects; still verify with
-  InfVerif on Windows.
+  comment citing a legacy dependency). Note `ErrorControl=0`
+  is a documented legal value — `=1` is alignment with
+  Microsoft's service-install examples, not an InfVerif
+  expectation; still verify with InfVerif on Windows.
 
 ### F9 — LOW/MED — Provenance comments cite the proprietary INF
 
