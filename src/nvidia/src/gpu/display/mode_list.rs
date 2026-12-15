@@ -5,7 +5,8 @@
 //! VIC table (progressive/interlaced flags and pixel clocks as listed).
 
 use super::edid::{
-    established_mode, BaseBlock, CtaBlock, Descriptor, DetailedTiming, EDID_BLOCK_LEN,
+    established_mode, parse_extension, validate_edid, BaseBlock, CtaBlock, Descriptor,
+    DetailedTiming, EdidError, Extension, EDID_BLOCK_LEN,
 };
 
 pub const MAX_MODES: usize = 64;
@@ -273,6 +274,39 @@ pub fn build_from_edid(base: &BaseBlock, cta: Option<&CtaBlock>) -> ModeList {
         }
     }
     list
+}
+
+/// Whole-blob multi-extension builder (ranks 24/25): validates the
+/// complete EDID (`validate_edid`: extension count present, every
+/// block checksummed), builds base modes first (first DTD
+/// preferred), then appends each extension block in order — CTA
+/// VICs/DTDs merge through `push` (dedupe + 64 cap), DisplayID and
+/// unknown extensions contribute no modes. Any validation error
+/// fails the whole build with `Err` (no partial list).
+pub fn build_from_edid_blocks(buf: &[u8]) -> Result<ModeList, EdidError> {
+    let (base, want) = validate_edid(buf)?;
+    let mut list = build_from_edid(&base, None);
+    let mut i = 0usize;
+    while i < want {
+        let off = EDID_BLOCK_LEN * (i + 1);
+        let end = off + EDID_BLOCK_LEN;
+        let block = match buf.get(off..end) {
+            Some(b) => b,
+            None => return Err(EdidError::ShortBuffer { offset: off }),
+        };
+        if let Extension::Cta(cta) = parse_extension(block, i + 1)? {
+            let extra = build_from_edid(&base, Some(&cta));
+            let mut k = 0usize;
+            while k < extra.len() {
+                if let Some(m) = extra.get(k) {
+                    list.push(m);
+                }
+                k += 1;
+            }
+        }
+        i += 1;
+    }
+    Ok(list)
 }
 
 /// Nearest mode to (w,h,hz): exact size first, then closest refresh.
@@ -643,5 +677,75 @@ mod tests {
         let mut tiny = [0u8; 3];
         assert_eq!(push_decimal(&mut tiny, 0, u32::MAX), 3);
         assert_eq!(&tiny, b"429");
+    }
+
+    fn blob3() -> [u8; 384] {
+        // [A] Base (ext_count=2) + CTA(VIC4) + CTA(VIC97) concatenated.
+        let mut base = base_with_dtd_1080p();
+        base[126] = 2;
+        fix_sum(&mut base);
+        let mut out = [0u8; 384];
+        out[0..128].copy_from_slice(&base);
+        out[128..256].copy_from_slice(&cta_vic_list(&[4, 16]));
+        out[256..384].copy_from_slice(&cta_vic_list(&[97, 4]));
+        out
+    }
+
+    fn count_mode(list: &ModeList, w: u32, h: u32, hz: u32) -> usize {
+        let mut n = 0;
+        for m in list.modes.iter().flatten() {
+            if m.width == w && m.height == h && m.refresh_hz == hz {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn build_from_edid_blocks_merges_extensions() {
+        // [A] Rank 24/25: modes from BOTH CTA extensions merge, deduped,
+        // preferred stays the first base DTD.
+        let list = build_from_edid_blocks(&blob3()).unwrap();
+        assert_eq!(
+            list.preferred().map(|m| (m.width, m.height)),
+            Some((1920, 1080))
+        );
+        // VIC 4 (1280x720p60) appears in both CTA blocks: exactly once.
+        assert_eq!(count_mode(&list, 1280, 720, 60), 1);
+        // VIC 97 (3840x2160p60) only in the second extension: present.
+        assert_eq!(count_mode(&list, 3840, 2160, 60), 1);
+        let second = list
+            .modes
+            .iter()
+            .flatten()
+            .find(|m| m.width == 3840 && m.source == ModeSource::CtaVic)
+            .expect("second-extension VIC mode present");
+        assert_eq!(second.source, ModeSource::CtaVic);
+    }
+
+    #[test]
+    fn build_from_edid_blocks_rejects_bad_extension() {
+        // [A] Bad checksum in extension block 2: whole build fails.
+        let mut blob = blob3();
+        blob[300] = blob[300].wrapping_add(1);
+        assert!(build_from_edid_blocks(&blob).is_err());
+        // Declared 2 extensions, only 1 supplied: fails closed.
+        assert!(build_from_edid_blocks(&blob[..256]).is_err());
+    }
+
+    #[test]
+    fn push_caps_at_64_unique_modes() {
+        // [A] Rank 25 cap: the 65th unique mode is refused; duplicates
+        // still dedupe (return true) even at the cap.
+        let mut list = ModeList::new();
+        let mut w = 640u32;
+        while w < 640 + 64 * 16 {
+            assert!(list.push(mode(w)));
+            w += 16;
+        }
+        assert_eq!(list.len(), MAX_MODES);
+        assert!(!list.push(mode(8192)));
+        assert_eq!(list.len(), MAX_MODES);
+        assert!(list.push(mode(640)), "duplicate at cap still dedupes");
     }
 }

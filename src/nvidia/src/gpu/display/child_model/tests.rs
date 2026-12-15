@@ -93,6 +93,15 @@ fn single_connected_child_full_plan() {
     // Partial tail: 200,100 of 256-byte (2-block) extent.
     let t = query_descriptor(2, true, 200, 100).unwrap();
     assert_eq!((t.block_index, t.block_offset, t.copy_len), (1, 72, 56));
+    // 3-block extent boundaries (multi-block serving at enabling).
+    let u = query_descriptor(3, true, 383, 128).unwrap();
+    assert_eq!((u.block_index, u.block_offset, u.copy_len), (2, 127, 1));
+    assert_eq!(
+        query_descriptor(3, true, 384, 128),
+        Err(ChildError::DescriptorExhausted)
+    );
+    let v = query_descriptor(3, true, 256, 128).unwrap();
+    assert_eq!((v.block_index, v.block_offset, v.copy_len), (2, 0, 128));
     // No-EDID and disconnected paths.
     assert_eq!(query_descriptor(0, true, 0, 128), Err(ChildError::NoEdid));
     assert_eq!(
