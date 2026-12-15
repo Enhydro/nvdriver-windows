@@ -1360,7 +1360,8 @@ fn stageb_pik2_feed_pinned() {
     // pushes carry the chain u64 binding generation and the drain
     // pops with generation + currency check.
     assert!(
-        VBLANK_RS.contains("try_push_with_binding(entry, state.chain.current_binding_generation())"),
+        VBLANK_RS
+            .contains("try_push_with_binding(entry, state.chain.current_binding_generation())"),
         "ISR push must carry the binding generation"
     );
     assert!(
