@@ -13,16 +13,20 @@ repo offline gate.
    diagnostic path that works today with no ETW session, no manifest
    install, and no debugger attached. Do not rip it out for ETW.
 2. **P1 — Add a `KbCallbackSecondaryDumpData` bugcheck callback** that
-   copies a lock-free klog snapshot into the crash dump. Highest
-   crash-diagnosis value per line of new FFI, and it needs no ETW
-   consumer on the crashing guest.
+   exports a lock-free klog snapshot to the crash dump via the
+   two-phase protocol (§2.5). Highest crash-diagnosis value per line
+   of new FFI, and it needs no ETW consumer on the crashing guest.
 3. **P2 — Fill the `DxgkDdiControlEtwLogging` slot honestly**: store the
    enable/level in an atomic the future ETW writers consult, and emit one
-   klog record. Today the slot is reserved/`None`.
-4. **P3 — Manifest-based ETW provider, minimal event set**, via plain
-   `EtwRegister`/`EtwWriteEx` FFI with hand-pinned descriptors.
-   `TraceLogging` is the fallback if manifest tooling blocks the
-   pure-Rust build; **WPP is rejected** for this driver (see §3).
+   klog record. Today the slot is reserved/`None`. This handler is the
+   documented OS gate for `DxgkCbLogEtwEvent` [R23].
+4. **P3 — Evaluate `DxgkCbLogEtwEvent` first** (zero-manifest dxgkrnl
+   callback, no own provider [R23]); build a **manifest-based ETW
+   provider, minimal event set**, via plain `EtwRegister`/`EtwWriteEx`
+   FFI with hand-pinned descriptors, only if the starter events need
+   provider semantics beyond that callback. `TraceLogging` is the
+   fallback if manifest tooling blocks the pure-Rust build; **WPP is
+   rejected** for this driver (see §3).
 5. **P4 — Deepen the DXGK collect-debug-info path** already present
    (`DxgkDdiCollectDbgInfo`, 32 B cap): add counters/klog-tail hash, then
    `DxgkDdiCollectDiagnosticInfo` / `DxgkDdiCollectDbgInfo2` only after
@@ -72,7 +76,7 @@ guard/cap discipline for every new emit.
 
 | Slot | State in repo |
 |---|---|
-| `DxgkDdiControlEtwLogging` | Reserved, never registered: `_reserved_78_88: [Pvoid; 2]` covers `QueryInterface` + `ControlEtwLogging` at `+0x078..+0x080` (`kernel-wddm/src/dxgk.rs:924-925`). Separate KMDOD table has `CONTROL_ETW_LOGGING = 15` (`kernel-wddm/src/dxgk/kmdod.rs:65`). |
+| `DxgkDdiControlEtwLogging` | Reserved, never registered: `_reserved_78_88: [Pvoid; 2]` covers `QueryInterface` + `ControlEtwLogging` at `+0x078..+0x088` (`kernel-wddm/src/dxgk.rs:924-925`). Separate KMDOD table has `CONTROL_ETW_LOGGING = 15` (`kernel-wddm/src/dxgk/kmdod.rs:65`). |
 | `DxgkDdiCollectDbgInfo` (slot 35, `+0x118`) | Registered (`dxgk.rs:973-974`, assigned at `dxgk.rs:1414`); impl writes a bounded 32 B record (`0x4E56_4442_4731_3031`, reason, buffer size, call counter), clamped to `BufferSize`, plus a change-gated klog record (`dxgk.rs:7447-7497`). |
 | `DxgkDdiCollectDiagnosticInfo`, `DxgkDdiCollectDbgInfo2` | No slot, no impl found in `kernel-wddm/src/**` at base. |
 | ETW/WPP/TraceLogging imports | None. No `EtwRegister`, `EtwWrite*`, `TraceLogging*`, `KeRegisterBugCheck*` declaration in `kernel-wddm/src/nt.rs` (only `KeBugCheckEx` at `nt.rs:439-445`). Build (`tools/build_sys.ps1:23`) is a bare `cargo build`; no `mc.exe`, `tracepdb`, or WPP step exists. |
@@ -97,7 +101,8 @@ Every contract sentence below is backed by the numbered reference in §7.
   `EVENT_DESCRIPTOR` + up to **128** `EVENT_DATA_DESCRIPTOR`s (data
   must follow manifest template order). `EtwWriteEx` adds a filter mask
   and activity/related-activity GUIDs; its data "requires a manifest"
-  embedded in the provider resource [R4][R5].
+  embedded in the provider resource [R4]. (Only `EtwWriteEx` states the
+  manifest requirement; `EtwWrite` [R5] does not.)
 - **Call `EtwWrite`/`EtwWriteEx` at any IRQL — but above `APC_LEVEL` all
   passed data must be non-pageable** [R4][R5]. Pre-check with
   `EtwEventEnabled`/`EtwProviderEnabled` when a consumer check pays off
@@ -134,8 +139,8 @@ Every contract sentence below is backed by the numbered reference in §7.
 - WPP instruments C/C++ sources: a `Trace.h` defines
   `WPP_CONTROL_GUIDS` (control GUID + up to 31 flag bits), the Windows
   software trace preprocessor (`RUN_WPP`) scans sources at build time,
-  `WPP_INIT_TRACING`/`WPP_CLEANUP_TRACING` bracket the driver, and the
-  PDB carries the formatting instructions consumers use [R12][R13].
+  `WPP_INIT_TRACING`/`WPP_CLEANUP` bracket the driver, and decoding
+  information lives in TMF files compiled into the binary's PDB [R8][R12].
 - For a pure-Rust `#![no_std]` driver this needs a preprocessor scan
   of `.rs` files plus trace-format PDB tooling in a cargo build that
   currently runs `/DEBUG:NONE` (`tools/build_sys.ps1` `RUSTFLAGS`).
@@ -146,16 +151,22 @@ Every contract sentence below is backed by the numbered reference in §7.
 
 | DDI | Contract (public) | IRQL / timing |
 |---|---|---|
-| `DxgkDdiControlEtwLogging(Enable, Flags, Level)` | OS to miniport: enable/disable ETW event logging; `Flags` currently unused; `Level` is the logging level. Returns nothing [R14] | `PASSIVE_LEVEL` [R14] |
+| `DxgkDdiControlEtwLogging(Enable, Flags, Level)` | OS to miniport: enable/disable ETW event logging; `Flags` currently unused; `Level` is the logging level. Returns nothing [R14]. This is the documented gate for `DxgkCbLogEtwEvent` below [R23] | `PASSIVE_LEVEL` [R14] |
+| `DxgkCbLogEtwEvent(EventGuid, Type, EventBufferSize, EventBuffer)` (dxgkrnl callback, miniport to OS) | Logs an ETW event **without registering its own provider**; returns immediately if event logging is not enabled; `Type` is an `EVENT_TRACE_TYPE_*` constant (ignored for the Azure triage GUID); significant penalty above 256 B [R23] | Buffer `<= 256` B: **any IRQL**; `> 256` B: `PASSIVE_LEVEL` only [R23] |
 | `DxgkDdiCollectDbgInfo` (legacy) | Fills the dxgkrnl-owned debug-report buffer with driver info; called around TDR/bugcheck report generation [R15] | Undefined generally; for `0x117`/`0x141` TDR reasons: `PASSIVE_LEVEL`, pageable OK, sync-zero-level [R15] — matches repo note at `dxgk.rs:7447-7451` |
 | `DxgkDdiCollectDbgInfo2` (WDDM 3.2) | Same report, richer `Reason`; copy at most `BufferSize`; **not required** — if absent OS calls `DxgkDdiCollectDbgInfo`; return fast, called just before TDR or bugcheck [R15] | As legacy row [R15] |
 | `DxgkDdiCollectDiagnosticInfo` (WDDM 2.7+) | Private driver info by `DXGK_DIAGNOSTICINFO_TYPE`; required for `DXGK_DI_BLACKSCREEN`; no private user information; use `BucketingString` [R16] | `PASSIVE_LEVEL`; between `AddDevice` and `StartDevice`, incl. after their failure [R16] |
 
-Note the asymmetry: `ControlEtwLogging` is the OS telling the
-miniport "ETW logging is on/off at this level" — it does not register
-a provider or write events by itself. A miniport still needs its own
-provider (manifest/TraceLogging) to emit anything. Level semantics
-link to the OS side is OPEN-3.
+Resolved (was OPEN-3): `ControlEtwLogging` is the OS telling the
+miniport "ETW logging is on/off at this level", and the
+`DxgkCbLogEtwEvent` page states that to enable/disable event logging
+the caller uses `DxgkDdiControlEtwLogging`, with the callback
+returning immediately when logging is not enabled [R23]. So a
+miniport **can emit ETW events through dxgkrnl with no provider of
+its own** via `DxgkCbLogEtwEvent`. A separate own provider
+(manifest/TraceLogging) is needed only for provider-scoped semantics
+beyond this callback. Remaining unknown: the callback-pointer slot
+pinning (OPEN-9).
 
 ### 2.5 Bugcheck callbacks and `KeBugCheckEx`
 
@@ -169,24 +180,37 @@ link to the OS side is OPEN-3.
   [R18][R19]. Buffer and `Component` string must be **non-paged**
   [R18]. Returns `BOOLEAN`; deregister in `Unload` [R18].
 - `KeRegisterBugCheckReasonCallback(record, routine, reason,
-  component)` registers typed routines. For diagnostics the relevant
-  reason is **`KbCallbackSecondaryDumpData`**: fill a system
-  out-buffer capped by `MaximumAllowed` in
-  `KBUGCHECK_SECONDARY_DUMP_DATA_EX` (also reports dump type,
-  bugcheck code, and the four `KeBugCheckEx` parameters), tagged with
-  a driver-unique `Guid`; bytes land in the dump secondary-data area,
-  readable via `!bugdump` / `IDebugDataSpaces3::ReadTagged`
-  [R20][R21][R22]. `KbCallbackAddPages` appends whole pages [R20][R21].
+  component)` registers typed routines — **it has no GUID parameter**
+  [R20]. For diagnostics the relevant reason is
+  **`KbCallbackSecondaryDumpData`**, which runs in **two phases**
+  [R21]: (1) *size query* — incoming `OutBuffer == NULL`: the routine
+  fills `OutBuffer` (pointing at its own resident buffer, or at
+  `InBuffer` for small data) and `OutBufferLength`, and writes
+  nothing; (2) *data request* — `OutBuffer == InBuffer`: the routine
+  fills `OutBuffer`/`OutBufferLength` and writes the data to
+  `OutBuffer`. Data larger than `InBufferLength` goes through the
+  routine's own pre-allocated resident (non-paged) buffer by setting
+  `OutBuffer` to it [R21]. **On every call the routine itself sets
+  the `Guid` member** of `KBUGCHECK_SECONDARY_DUMP_DATA_EX` to a
+  driver-unique GUID — each block is tagged with that `Guid` value
+  [R21][R22]; total data is capped by `MaximumAllowed` [R22]. GUID
+  blocks are read via `.enumtag` / `IDebugDataSpaces3::ReadTagged`
+  [R21]; `!bugdump` is keyed by the **Component** string instead
+  [R20] — do not conflate the two. The EX struct also reports dump
+  type, bugcheck code, and the four `KeBugCheckEx` parameters [R22].
+  `KbCallbackAddPages` appends whole pages [R20][R21].
 - **All bugcheck callbacks run at `HIGH_LEVEL`**: no allocation, no
   pageable access, **no synchronization** (a lock deadlocks — other
   cores frozen, routine uninterrupted), no calls needing
   `IRQL <= DISPATCH_LEVEL`. Bound-check list walks; use
   `MmIsAddressValid` before dereferencing possibly-paged addresses
   [R21].
-- Registration (`KeRegisterBugCheckReasonCallback`) is **any IRQL**,
-  returns `BOOLEAN`, record is caller storage via
-  `KeInitializeCallbackRecord`; deregister in `Unload` [R20].
-  Legacy registrar has the same shape [R18].
+- Registration (`KeRegisterBugCheckReasonCallback`) is **any IRQL**
+  (no system-thread requirement — that belongs to `EtwRegister`
+  [R2]), returns `BOOLEAN`, record is opaque caller storage via
+  `KeInitializeCallbackRecord` (layout/size are not published in
+  [R20]; do not pin them, cf. E3 in §3); deregister in `Unload`
+  [R20]. Legacy registrar has the same shape [R18].
 
 ### 2.6 Per-call IRQL summary
 
@@ -195,7 +219,9 @@ link to the OS side is OPEN-3.
 | `EtwRegister`/`EtwUnregister`/enable cb | `PASSIVE_LEVEL`, system thread [R2][R3] | Bracket all writes |
 | `EtwWrite`/`EtwWriteEx` | Any IRQL [R4][R5] | Above `APC_LEVEL`: payload non-pageable; max 128 descriptors |
 | `TraceLoggingRegister` (kernel) | PASSIVE assumed; verify (OPEN-5) [R10] | Macro-only C/C++ API |
-| `KeRegisterBugCheck{,Reason}Callback` | Any level [R18][R20] | Record/component non-paged; deregister in Unload |
+| `KeRegisterBugCheckCallback` (legacy) | Any level [R18] | Buffer + Component **non-paged** [R18]; deregister in Unload |
+| `KeRegisterBugCheckReasonCallback` | Any level [R20] | Opaque record storage; deregister in Unload. No non-paged Component requirement is stated in [R20] |
+| `DxgkCbLogEtwEvent` (miniport to dxgkrnl) | `<= 256` B any IRQL; `> 256` B `PASSIVE_LEVEL` [R23] | No own provider; returns immediately if logging disabled [R23] |
 | Bugcheck callback body | `HIGH_LEVEL` (imposed) [R21] | No alloc/locks/pageable/`<=DISPATCH` calls |
 | `KeBugCheckEx` | Any level [R17] | 4 parameters only |
 | `DxgkDdiControlEtwLogging` callee | `PASSIVE_LEVEL` [R14] | Store-and-return suffices |
@@ -211,7 +237,8 @@ link to the OS side is OPEN-3.
 | Manifest ETW | Plain `extern "system"` functions (`EtwRegister`, `EtwWriteEx`, `EtwEventEnabled`); `EVENT_DESCRIPTOR` layout is public [R6]; enable callback is a function pointer | `mc.exe -km` to build the manifest resource, plus manifest install on the guest [R1]; must be hooked into `tools/build_sys.ps1` or the resource pre-generated and embedded | **Feasible, P3.** Codegen is the blocker, not the FFI. Hand-pinned descriptor constants avoid needing generated C headers in Rust. |
 | TraceLogging | Public surface is C/C++ macros [R9][R11]; no plain write function documented | `traceloggingprovider.h` consumed at C compile time | **Defer (P5 fallback).** Hand-reimplementing the macro encoding is undocumented and unverified (OPEN-5). No manifest install is its one advantage [R8]. |
 | WPP | None — preprocessor scans C/C++ macros, PDB carries formats [R12] | `RUN_WPP` + `tracepdb` in build; PDB at runtime | **Rejected.** No Rust path; also conflicts with `/DEBUG:NONE` build. |
-| Secondary-dump callback | Plain FFI: `KeInitializeCallbackRecord`, `KeRegisterBugCheckReasonCallback`, `KeDeregisterBugCheckReasonCallback`; structs public [R20][R22] | None | **Feasible, P1.** Smallest surface; no consumer session needed. |
+| Secondary-dump callback | Plain FFI: `KeInitializeCallbackRecord`, `KeRegisterBugCheckReasonCallback`, `KeDeregisterBugCheckReasonCallback`. Only the EX struct is public/pinnable [R22]; the callback record is **opaque** (no layout/size in [R20]) — size its storage from the public WDK header at code time and never assert its size in repo tests | None | **Feasible, P1.** Smallest surface; no consumer session needed. Two-phase protocol is mandatory (§2.5). |
+| `DxgkCbLogEtwEvent` | dxgkrnl callback pointer from the `DxgkInterface` table (repo table at `kernel-wddm/src/dxgk.rs:148-198` has no such slot yet — pin offset per OPEN-9); plain function pointer `(LPCGUID, UCHAR, USHORT, PVOID) -> VOID` [R23] | None (no manifest, no registration) | **Feasible, evaluate first in P3.** `<=256` B any IRQL [R23]. |
 | Legacy bugcheck callback | Plain FFI [R18] | None | **Only for device reset.** Buffer never reaches the dump [R19] — do not use it for log export. |
 | `DxgkDdiControlEtwLogging` | One DDI slot `(bool, u32, u8) -> ()` beside existing slots [A] §1.3 | None | **Feasible, P2.** Trivial store; value is gating honesty. |
 | Collect-debug-info DDIs | DDI slots + arg structs in `nv-win-abi` with `size_of`/`offset_of` pins, mirroring `DxgkArgCollectDbgInfo` today | None | **Feasible, P4** (legacy already works; `2`/diagnostic need ABI pins, OPEN-2). |
@@ -252,30 +279,50 @@ unlock (`klog.rs:253-279`).
 Design (no code yet):
 
 1. Add a static snapshot slot beside the ring: header
-   `{seq: u64, len: u32, bugcheck_code: u32}` + byte tail buffer,
-   published by a new `klog::publish_snapshot()` called at PASSIVE
-   milestones (existing flush points) and after gate decisions.
-   Publication: copy under `KLOG_LOCK`, store header with release
-   ordering last; callback reads header first (acquire), then bytes.
-   Snapshot-not-ready (`seq == 0`) ⇒ write zero bytes.
-2. Register once at init (PASSIVE, system context):
-   `KeInitializeCallbackRecord` + `KeRegisterBugCheckReasonCallback`
-   with `KbCallbackSecondaryDumpData`, a **fixed driver GUID**
-   (generated once, pinned as a constant with a comment), and
-   component string `"nvdriver_wddm"` in static storage [R20][R22].
-   Deregister on unload/remove [R20]. Failure to register ⇒ klog one
-   record, continue (diagnostics must never fail bring-up).
-3. Callback body (runs `HIGH_LEVEL` [R21]): touch only the static
-   snapshot; copy `min(MaximumAllowed, OutBufferLength, snap_len)`
-   bytes; no lock, no alloc, no `MmIsAddressValid` needed for own
-   static storage (still bound-check `len` against the static
-   capacity); set `OutBufferLength` to bytes written. On any
-   inconsistency return having written nothing.
+   `{seq: u64, len: u32}` + byte tail buffer, published by a new
+   `klog::publish_snapshot()` called at PASSIVE milestones (existing
+   flush points) and after gate decisions. Publication: copy under
+   `KLOG_LOCK`, store header with release ordering last; callback
+   reads header first (acquire), then bytes. Snapshot-not-ready
+   (`seq == 0`) ⇒ report zero bytes. (No `bugcheck_code` field: it
+   cannot be known at publish time and is redundant — the EX struct
+   reports `BugCheckCode` at callback time [R22].)
+2. Register once at init — **any IRQL** [R20] (there is no PASSIVE/
+   system-thread requirement here; that constraint belongs to
+   `EtwRegister` [R2]): `KeInitializeCallbackRecord` +
+   `KeRegisterBugCheckReasonCallback(record, routine,
+   KbCallbackSecondaryDumpData, "nvdriver_wddm")`.
+   **Registration takes no GUID** [R20] — the routine sets
+   `EX.Guid` itself on every call (step 3) to a fixed driver-unique
+   GUID constant. Record storage is opaque: size it from the public
+   WDK header at code time, never pin its layout/size in repo tests
+   (§3). Component string in static storage is a safe choice (no
+   non-paged requirement is stated for this registrar in [R20],
+   unlike the legacy one [R18]). Deregister on unload/remove [R20].
+   Failure to register ⇒ klog one record, continue (diagnostics must
+   never fail bring-up).
+3. Callback body (runs `HIGH_LEVEL` [R21]) — branch on phase
+   **before any write** [R21]:
+   a. Always first: set `EX.Guid = <fixed driver GUID>`; validate
+      the snapshot header (torn `len` > capacity or `seq == 0` ⇒
+      `OutBufferLength = 0`, write nothing, return).
+   b. *Size query* (`OutBuffer == NULL`): set
+      `OutBuffer = snapshot_bytes_ptr` (own static resident buffer)
+      and `OutBufferLength = min(snap_len, MaximumAllowed)`;
+      **copy nothing — never dereference the incoming NULL** [R21].
+   c. *Data request* (`OutBuffer == InBuffer`): copy
+      `min(snap_len, MaximumAllowed, InBufferLength)` bytes into
+      `OutBuffer`; set `OutBufferLength` to bytes copied [R21].
+      (Handle this branch defensively even if the implementation
+      relies on the own-buffer pointer from phase b.)
+   No lock, no alloc, no `MmIsAddressValid` needed for own static
+   storage (still bound-check `len` against static capacity).
 4. Payload layout (versioned, little-endian, host-testable):
    magic `NVBK1`, header (seq, total ring bytes, dropped estimate,
-   snapshot len) then the ASCII tail. Reader side is `!bugdump`
-   today [R20]; a small host decoder can be added later under
-   `tools/` if dump volume warrants it.
+   snapshot len) then the ASCII tail. Readers: `!bugdump` keyed by
+   Component [R20]; GUID block via `.enumtag` / `ReadTagged` [R21].
+   A small host decoder can be added later under `tools/` if dump
+   volume warrants it.
 5. Explicitly **not** the legacy `KeRegisterBugCheckCallback`:
    its buffer never reaches the dump [R19].
 
@@ -284,13 +331,28 @@ Design (no code yet):
 Fill the reserved slot at `dxgk.rs:924-925` with a handler that:
 stores `Enable`/`Level` into static atomics, emits one klog record
 (`CtlEtw`, enable/level), returns. PASSIVE_LEVEL callee [R14], no
-locks beyond atomics, no ETW write yet. Future P3 writers gate on
-these atomics in addition to ETW enable state, so "OS disabled ETW"
-never produces provider events. Guard: handler must tolerate being
-called before provider registration exists (P2 precedes P3).
+locks beyond atomics, no ETW write yet. This is the OS-side gate for
+`DxgkCbLogEtwEvent`: when logging is not enabled that callback
+returns immediately [R23], and the P2 atomics let future
+`DxgkCbLogEtwEvent` callers and any own-provider writers apply the
+same Enable/Level discipline, so "OS disabled ETW" never produces
+events. Guard: handler must tolerate being called before any
+provider/callback registration exists (P2 precedes P3).
 
-### P3 — Manifest ETW provider, minimal events
+### P3 — ETW emission: `DxgkCbLogEtwEvent` first, manifest provider only if needed
 
+0. **Evaluate the zero-manifest path first** [R23]: `DxgkCbLogEtwEvent`
+   needs no own registration or manifest, returns immediately when
+   logging is disabled, and accepts `<= 256` B buffers at any IRQL
+   (`> 256` B only at `PASSIVE_LEVEL`). If the starter events (gate
+   deny, TDR reset, adapter failure) fit small fixed structs with
+   `EVENT_TRACE_TYPE_*` types, prefer this callback and defer or skip
+   the manifest provider. The callback arrives via the dxgkrnl
+   interface table — the repo `DxgkInterface` at `dxgk.rs:148-198`
+   has no `LogEtwEvent` slot yet; pin its offset from the public
+   header before use (OPEN-9). The numbered steps below are the
+   manifest-provider design, taken only if provider semantics
+   (templates, channels, multi-session fan-out) are required.
 1. One provider GUID (pinned constant), `EtwRegister` in
    `DriverEntry`-equivalent init, `EtwUnregister` in unload/remove —
    PASSIVE only [R2][R3]. Registration failure ⇒ klog record, driver
@@ -347,16 +409,17 @@ All proofs below are host-runnable; none requires loading the `.sys`.
 
 | Step | Proof |
 |---|---|
-| P1 snapshot codec | Host unit tests in the owning crate: publish→copy round-trip; `seq==0` ⇒ zero bytes; copy clamped to `min(MaximumAllowed, OutBufferLength, len)`; header torn-read (len > capacity) ⇒ zero bytes; GUID/magic constants pinned by test |
-| P1 FFI surface | Layout tests (`size_of`/`offset_of`) for callback record + `KBUGCHECK_SECONDARY_DUMP_DATA_EX` mirror in `nv-win-abi`, matching the repo ABI-test pattern; PE import check shows only `ntoskrnl` additions |
-| P2 slot | Host test of the handler logic extracted pure: enable/level stored, second call overwrites, level 0 stored verbatim; slot-offset assert beside existing `dxgk.rs:1226`-style asserts |
+| P1 snapshot codec | Host unit tests in the owning crate: publish→copy round-trip; `seq==0` ⇒ zero bytes; **two-phase**: size-query branch (`OutBuffer==NULL`) sets pointer+length and writes nothing (assert no dereference of NULL / host buffer unchanged), data branch (`OutBuffer==InBuffer`) copies clamped to `min(snap_len, MaximumAllowed, InBufferLength)`; `Guid` set on **both** phases; header torn-read (len > capacity) ⇒ zero bytes; GUID/magic constants pinned by test |
+| P1 FFI surface | Layout tests (`size_of`/`offset_of`) for the `KBUGCHECK_SECONDARY_DUMP_DATA_EX` mirror **only**, in `nv-win-abi`, matching the repo ABI-test pattern. The callback record is opaque [R20] and is **excluded** from pinning. PE import check shows only `ntoskrnl` additions |
+| P2 slot | Host test of the handler logic extracted pure: enable/level stored, second call overwrites, level 0 stored verbatim; slot-offset assert beside existing `dxgk.rs:1226`-style asserts; `DxgkCbLogEtwEvent` payload builder host test (`<=256` B any-IRQL shape, `>256` B refused above PASSIVE) |
 | P3 descriptors | Host tests pinning each `EVENT_DESCRIPTOR` constant field-by-field and the ≤4-descriptor payload builders (count, sizes, non-pageable static string pointers); manifest XML (if used) validated by `mc.exe` in the Windows build lane only — never claimed from Linux |
 | P4 collect | Existing harness pattern from `dxgk.rs:7447-7497`: null args ⇒ `INVALID_PARAMETER`; `BufferSize` 0/8/16/32 clamps; reason echoed; new counter/checksum fields deterministic under a fake snapshot |
 | All | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, stack-frame audit ≤1024 B, IRQL audit baseline may only shrink, klog-budget audit (new emit sites classified), `tools/check_kernel_module.py` PE hygiene — i.e. the repo `tools/validate_all.ps1` gate at code-landing time. This doc commit itself ran only the two light audits named in §8. |
 
 Explicit non-proofs: no claim that ETW events decode in a real
 consumer, that secondary data appears in a real dump, or that
-`!bugdump` reads our GUID tag — those need a VM run and stay `[VM]`
+`.enumtag`/`ReadTagged` reads our GUID block (and `!bugdump` our
+Component) — those need a VM run and stay `[VM]`
 until observed. No evidence-tag laundering: offline passes are `[V]`
 at most.
 
@@ -370,11 +433,14 @@ at most.
   `DxgkDdiCollectDiagnosticInfo` / `DxgkDdiCollectDbgInfo2` slots and
   their exact offsets at the WDDM version this driver presents;
   slot 35 (legacy collect) is already pinned at `dxgk.rs:1226`.
-- **OPEN-3** Precise intended semantics of `DxgkDdiControlEtwLogging`
-  level vs. provider enable state: does dxgkrnl expect the miniport
-  to gate its own `DxgkCbLogEtwEvent` calls, its own provider, or
-  both [R14]? P2 store-only behaviour is safe either way; P3 gating
-  must be decided with a public-source citation, not assumed.
+- **OPEN-3 (RESOLVED)** `DxgkDdiControlEtwLogging` semantics: the
+  public `DxgkCbLogEtwEvent` page states that event logging is
+  enabled/disabled via `DxgkDdiControlEtwLogging` and that the
+  callback returns immediately when logging is not enabled [R23];
+  [R14] gives the DDI shape/PASSIVE callee constraint. P2 atomics
+  therefore gate both the dxgkrnl callback and any own-provider
+  writes. (Adversary-6 E2; the remaining slot-pinning unknown is
+  OPEN-9.)
 - **OPEN-4** Manifest deployment in the pure-Rust build: `mc.exe`
   step in `tools/build_sys.ps1` vs. pre-generated checked-in
   artifacts vs. guest-side `wevtutil` install [R1]. Also whether the
@@ -396,6 +462,12 @@ at most.
 - **OPEN-8** Snapshot publication cadence: existing flush milestones
   only, or also on gate-deny/TDR paths? Each added publish site is a
   klog-budget-classified site (§1.2).
+- **OPEN-9** `DxgkInterface` offset/version for the
+  `DxgkCbLogEtwEvent` slot: the repo table
+  (`kernel-wddm/src/dxgk.rs:148-198`) ends at
+  `DxgkCbQueryMonitorInterface` (`+0x98`) with no LogEtwEvent slot;
+  pin the offset from the public header and add an `offset_of!`
+  assert in the existing style before P3 step 0 code.
 
 ## 7. References (public Microsoft Learn only)
 
@@ -458,6 +530,10 @@ at most.
 - [R22] `KBUGCHECK_SECONDARY_DUMP_DATA_EX` (`MaximumAllowed`, `Guid`,
   dump type, bugcheck params):
   https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_kbugcheck_secondary_dump_data_ex
+- [R23] `DXGKCB_LOG_ETW_EVENT` (`DxgkCbLogEtwEvent`: no own provider,
+  immediate return when disabled, gated by `DxgkDdiControlEtwLogging`,
+  `<=256` B any IRQL / `>256` B PASSIVE):
+  https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/dispmprt/nc-dispmprt-dxgkcb_log_etw_event
 
 Repo-local evidence (not Microsoft): `kernel-wddm/src/klog.rs`,
 `kernel-wddm/src/lib.rs:38-43`, `kernel-wddm/src/nt.rs:439-445`,
@@ -472,6 +548,15 @@ docs-index audit must report this file as referenced (index entry in
 `AGENTS.md`) with orphans staying 0, and the generated-docs freshness
 audit must stay green. Results are recorded in the commit/landing
 report to Orchestrator A, not claimed here in advance.
+
+Adversary-6 fixes (E1–E8) were applied in a follow-up docs-only
+commit after re-verifying each item against the Learn pages above:
+two-phase secondary-dump protocol with routine-set `Guid` (E1),
+`DxgkCbLogEtwEvent` path added and OPEN-3 resolved (E2), opaque
+callback record excluded from pinning (E3), reserved-slot range
+`..+0x088` (E4), `WPP_CLEANUP` name (E5), non-paged/any-IRQL wording
+split by registrar (E6), citation re-points (E7), and removal of
+the unpopulatable snapshot `bugcheck_code` field (E8).
 
 
 
