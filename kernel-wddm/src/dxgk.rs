@@ -1272,9 +1272,7 @@ const _: () = assert!(
         dxgk_ddi_query_vid_pn_hw_capability
     ) == 0x230
 );
-const _: () = assert!(
-    offset_of!(DriverInitializationData, dxgk_ddi_query_engine_status) == 0x248
-);
+const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_query_engine_status) == 0x248);
 const _: () = assert!(offset_of!(DriverInitializationData, dxgk_ddi_reset_engine) == 0x250);
 const _: () = assert!(
     offset_of!(
