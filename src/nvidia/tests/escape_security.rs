@@ -11,10 +11,14 @@ use nv_win_abi::wddm::{
 use nv_win_abi::{NvStatus, Wire};
 use nv_win_core::gpu::gsp_pointer_controls::forwards_flat;
 use nv_win_core::gpu::gsp_rpc::GspAbiVersion;
+use nv_win_core::gpu::umd_submit_valid::SubmitValidator;
 use nv_win_core::rmapi::{
     fill_gpu_mmu_caps, fill_query_segment4_header, fill_umdriver_private, RmServer,
 };
-use nv_win_core::wddm_state::{WddmAllocationDesc, WddmState, MAX_WDDM_ALLOCATIONS};
+use nv_win_core::wddm_state::{
+    page_round_up_checked, validate_create_allocation_count, WddmAllocationDesc, WddmState,
+    MAX_WDDM_ALLOCATIONS, MAX_WDDM_ALLOCATION_SIZE, MAX_WDDM_CREATE_ALLOCATION_COUNT,
+};
 
 /// F2: mutating and unknown commands must not be forwarded flat to
 /// GSP-RM. Forwarding must be an allowlist, not the current denylist.
@@ -314,7 +318,6 @@ fn f2_admin_forward_requires_allowlist_and_gate() {
 /// F4 (model layer): absurd allocation sizes must be rejected, not
 /// accepted with a saturating-aligned size.
 #[test]
-#[ignore = "F4"]
 fn f4_create_allocation_rejects_absurd_size() {
     let mut st = WddmState::new();
     let r = st.create_allocation(&WddmAllocationDesc {
@@ -327,7 +330,53 @@ fn f4_create_allocation_rejects_absurd_size() {
         pitch: 0,
         format: 0,
     });
-    assert!(r.is_err(), "oversized allocation must be rejected");
+    assert_eq!(r, Err(NvStatus::INVALID_ARGUMENT));
+}
+
+/// F4 (kernel-seat arithmetic, pure helper): the page-round must
+/// checked-add, never wrap, and must deny sizes above the largest
+/// reported segment.
+#[test]
+fn f4_page_round_up_checked_rejects_overflow_and_oversize() {
+    assert_eq!(page_round_up_checked(0), Ok(0x1000));
+    assert_eq!(page_round_up_checked(1), Ok(0x1000));
+    assert_eq!(page_round_up_checked(0x1000), Ok(0x1000));
+    assert_eq!(page_round_up_checked(0x1001), Ok(0x2000));
+    assert_eq!(
+        page_round_up_checked(MAX_WDDM_ALLOCATION_SIZE),
+        Ok(MAX_WDDM_ALLOCATION_SIZE)
+    );
+    assert_eq!(
+        page_round_up_checked(MAX_WDDM_ALLOCATION_SIZE + 1),
+        Err(NvStatus::INVALID_ARGUMENT)
+    );
+    // The review counterexample: `raw + 0xfff` overflows u64 here.
+    assert_eq!(
+        page_round_up_checked(0xFFFF_FFFF_FFFF_F001),
+        Err(NvStatus::INVALID_ARGUMENT)
+    );
+    assert_eq!(
+        page_round_up_checked(u64::MAX),
+        Err(NvStatus::INVALID_ARGUMENT)
+    );
+}
+
+/// F4 (model align-up): a size whose checked align-up overflows
+/// must be rejected, not saturated.
+#[test]
+fn f4_create_allocation_rejects_overflowing_align_up() {
+    let mut st = WddmState::new();
+    let r = st.create_allocation(&WddmAllocationDesc {
+        device_handle: 0,
+        size: u64::MAX,
+        alignment: 0x1000,
+        prefer_vram: true,
+        width: 0,
+        height: 0,
+        pitch: 0,
+        format: 0,
+    });
+    assert_eq!(r, Err(NvStatus::INVALID_ARGUMENT));
 }
 
 /// F6: QueryAdapterInfo fills must zero the whole output buffer
@@ -370,7 +419,6 @@ fn f6_query_adapter_fills_zero_the_output_buffer() {
 /// F9/F12 (model layer): a full allocation table must produce an
 /// error, not a phantom unstored handle.
 #[test]
-#[ignore = "F9"]
 fn f9_wddm_state_rejects_allocation_when_table_full() {
     let mut st = WddmState::new();
     let desc = WddmAllocationDesc {
@@ -386,5 +434,78 @@ fn f9_wddm_state_rejects_allocation_when_table_full() {
     for _ in 0..MAX_WDDM_ALLOCATIONS {
         assert!(st.create_allocation(&desc).is_ok());
     }
-    assert!(st.create_allocation(&desc).is_err());
+    assert_eq!(
+        st.create_allocation(&desc),
+        Err(NvStatus::INSUFFICIENT_RESOURCES)
+    );
+}
+
+/// F9 (count bound): one `CreateAllocation` call must be capped at
+/// the model table capacity before any allocation-info slice is formed.
+#[test]
+fn f9_validate_create_allocation_count_bounds() {
+    assert_eq!(
+        validate_create_allocation_count(0),
+        Err(NvStatus::INVALID_ARGUMENT)
+    );
+    assert_eq!(validate_create_allocation_count(1), Ok(1));
+    assert_eq!(
+        validate_create_allocation_count(MAX_WDDM_CREATE_ALLOCATION_COUNT),
+        Ok(MAX_WDDM_CREATE_ALLOCATION_COUNT as usize)
+    );
+    assert_eq!(
+        validate_create_allocation_count(MAX_WDDM_CREATE_ALLOCATION_COUNT + 1),
+        Err(NvStatus::INSUFFICIENT_RESOURCES)
+    );
+    assert_eq!(
+        validate_create_allocation_count(u32::MAX),
+        Err(NvStatus::INSUFFICIENT_RESOURCES)
+    );
+}
+
+/// F9 (unwind primitive): destroying the created-set of a partially
+/// failed multi-allocation create removes every entry it created,
+/// skips unknown handles, and frees slots for reuse.
+#[test]
+fn f9_destroy_allocations_unwinds_created_set() {
+    let mut st = WddmState::new();
+    let desc = WddmAllocationDesc {
+        device_handle: 0,
+        size: 0x1000,
+        alignment: 0x1000,
+        prefer_vram: true,
+        width: 0,
+        height: 0,
+        pitch: 0,
+        format: 0,
+    };
+    let mut handles = [0u32; 3];
+    for slot in &mut handles {
+        *slot = st.create_allocation(&desc).unwrap().handle;
+    }
+    // Include an unknown handle: unwind must skip it, not fail.
+    let mut created = [0u32; 4];
+    created[..3].copy_from_slice(&handles);
+    created[3] = 0xDEAD_BEEF;
+    assert_eq!(st.destroy_allocations(&created), 3);
+    for h in handles {
+        assert!(st.describe_allocation(h).is_none());
+    }
+    assert!(st.create_allocation(&desc).is_ok());
+}
+
+/// F9 (unwind primitive): unregistering a validator allocation frees
+/// its slot so a failed create leaves no stale ownership behind.
+#[test]
+fn f9_unregister_alloc_releases_validator_slot() {
+    let mut v = SubmitValidator::with_reference_caps();
+    for i in 0..64u32 {
+        assert_eq!(v.register_alloc(1000 + i), Ok(()));
+    }
+    // Table full: a 65th distinct handle fails closed.
+    assert!(v.register_alloc(9999).is_err());
+    assert!(v.unregister_alloc(1000));
+    assert!(!v.unregister_alloc(1000));
+    assert!(!v.unregister_alloc(0));
+    assert_eq!(v.register_alloc(9999), Ok(()));
 }

@@ -15,6 +15,62 @@ use nv_win_abi::NvStatus;
 
 pub const MAX_WDDM_DEVICES: usize = 64;
 pub const MAX_WDDM_ALLOCATIONS: usize = 1024;
+
+/// Largest single allocation this driver will create (F4,
+/// `docs/ESCAPE_SECURITY_REVIEW.md`).
+///
+/// WDK justification (public Microsoft Learn): `DXGK_SEGMENTDESCRIPTOR`
+/// (`Size` = segment size in bytes; `CommitLimit` = "the maximum number
+/// of bytes that can be committed to the segment", equal to `Size` for a
+/// memory segment). This driver reports at most 30 GiB of segment
+/// (`fill_segment_descriptor4` caps usable BAR1 VRAM at 30 GiB; the
+/// aperture segment is 8 GiB), so one allocation above 30 GiB can never
+/// be committed to any segment this driver reports.
+/// `DXGKDDI_CREATEALLOCATION` documents `STATUS_INVALID_PARAMETER` for
+/// parameters that prevent completion; oversized or
+/// page-round-overflowing sizes therefore fail with
+/// `NvStatus::INVALID_ARGUMENT`, which maps to that status.
+/// Honest limit: host-backed `ExistingSysMem` allocations above 30 GiB
+/// are also denied by this conservative bound.
+pub const MAX_WDDM_ALLOCATION_SIZE: u64 = 0x0000_0007_8000_0000;
+
+/// Maximum allocations accepted in one `DxgkDdiCreateAllocation` call
+/// (F9). Public Microsoft Learn defines
+/// `DXGKARG_CREATEALLOCATION.NumAllocations` as the number of elements
+/// in the `pAllocationInfo` array and publishes no numeric maximum; the
+/// binding limit here is this driver's own allocation-table capacity
+/// (`MAX_WDDM_ALLOCATIONS` entries), so a larger single call can never
+/// succeed and fails with `NvStatus::INSUFFICIENT_RESOURCES` (the same
+/// status `create_context` returns at table capacity).
+pub const MAX_WDDM_CREATE_ALLOCATION_COUNT: u32 = MAX_WDDM_ALLOCATIONS as u32;
+
+/// Page-rounds `raw` up to a 4 KiB boundary with checked arithmetic
+/// (F4): `raw == 0` yields one page (the historical default size);
+/// a `raw + 0xfff` overflow or a rounded size above
+/// `MAX_WDDM_ALLOCATION_SIZE` is `Err(INVALID_ARGUMENT)`, never a
+/// wrap or panic.
+pub fn page_round_up_checked(raw: u64) -> Result<u64, NvStatus> {
+    if raw == 0 {
+        return Ok(0x1000);
+    }
+    let rounded = raw.checked_add(0xfff).ok_or(NvStatus::INVALID_ARGUMENT)? & !0xfff;
+    if rounded > MAX_WDDM_ALLOCATION_SIZE {
+        return Err(NvStatus::INVALID_ARGUMENT);
+    }
+    Ok(rounded)
+}
+
+/// Validates one `DXGKARG_CREATEALLOCATION.NumAllocations` value (F9)
+/// before the kernel seat forms the allocation-info slice.
+pub fn validate_create_allocation_count(num_allocations: u32) -> Result<usize, NvStatus> {
+    if num_allocations == 0 {
+        return Err(NvStatus::INVALID_ARGUMENT);
+    }
+    if num_allocations > MAX_WDDM_CREATE_ALLOCATION_COUNT {
+        return Err(NvStatus::INSUFFICIENT_RESOURCES);
+    }
+    Ok(num_allocations as usize)
+}
 pub const MAX_WDDM_CONTEXTS: usize = 128;
 pub const MAX_WDDM_PROCESSES: usize = 64;
 pub const MAX_WDDM_HW_QUEUES: usize = 64;
@@ -314,11 +370,28 @@ impl WddmState {
         {
             return Err(NvStatus::INVALID_CLIENT);
         }
+        let align = desc.alignment.max(0x1000);
+        // F4: checked align-up (the previous saturating form silently
+        // clamped overflowing sizes to a huge aligned value). A size
+        // above the largest reported segment can never commit.
+        let aligned_size = (desc
+            .size
+            .max(0x1000)
+            .checked_add(u64::from(align) - 1)
+            .ok_or(NvStatus::INVALID_ARGUMENT)?)
+            & !(u64::from(align) - 1);
+        if aligned_size > MAX_WDDM_ALLOCATION_SIZE {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        }
+        // F9/F12: a full table is an error, never a phantom unstored
+        // handle. Find the slot before consuming a handle value.
+        let slot = self
+            .allocations
+            .iter_mut()
+            .find(|a| !a.in_use)
+            .ok_or(NvStatus::INSUFFICIENT_RESOURCES)?;
         let handle = self.next_alloc_handle;
         self.next_alloc_handle = self.next_alloc_handle.wrapping_add(1);
-        let align = desc.alignment.max(0x1000);
-        let aligned_size =
-            (desc.size.max(0x1000).saturating_add(u64::from(align) - 1)) & !(u64::from(align) - 1);
         let entry = WddmAllocationEntry {
             in_use: true,
             handle,
@@ -335,9 +408,7 @@ impl WddmState {
             pitch: desc.pitch,
             format: desc.format,
         };
-        if let Some(slot) = self.allocations.iter_mut().find(|a| !a.in_use) {
-            *slot = entry;
-        }
+        *slot = entry;
         Ok(entry)
     }
 
@@ -358,6 +429,19 @@ impl WddmState {
             }
         }
         NvStatus::OBJECT_NOT_FOUND
+    }
+
+    /// Unwind primitive for a partially-failed multi-allocation create
+    /// (F9): destroys every listed allocation that is still present and
+    /// returns how many were destroyed. Unknown handles are skipped so
+    /// a caller can pass its full created-set without tracking which
+    /// entries a mid-loop failure already removed.
+    #[inline(never)]
+    pub fn destroy_allocations(&mut self, handles: &[u32]) -> usize {
+        handles
+            .iter()
+            .filter(|&&h| self.destroy_allocation(h) == NvStatus::OK)
+            .count()
     }
 
     #[inline(never)]
