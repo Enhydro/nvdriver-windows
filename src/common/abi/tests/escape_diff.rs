@@ -16,11 +16,11 @@
 
 use nv_win_abi::escape_params::{
     build_bus_get_info_v2, classify_admin_ioctl, clk_freq_khz_for_domain, cmd_family_gsp_eligible,
-    is_local_first_cmd, parse_admin_escape_id_sub, parse_alloc_reply_targets,
-    parse_bus_get_info_params, parse_clk_get_info_params, parse_gr_get_info_params,
-    parse_nv0000_name_ptr, parse_nv0000_string_ptrs, parse_nvos54_request, patch_bus_get_info_v2,
-    write_clk_entry_freqs, AdminIoctlKind, AllocReplyTargets, Nv0000StringPtrs, PointerListParams,
-    BUS_GET_INFO_V2_SIZE,
+    is_clk_get_info_escape, is_local_first_cmd, parse_admin_escape_id_sub,
+    parse_alloc_reply_targets, parse_bus_get_info_params, parse_clk_get_info_params,
+    parse_gr_get_info_params, parse_nv0000_name_ptr, parse_nv0000_string_ptrs,
+    parse_nvos54_request, patch_bus_get_info_v2, write_clk_entry_freqs, AdminIoctlKind,
+    AllocReplyTargets, Nv0000StringPtrs, PointerListParams, BUS_GET_INFO_V2_SIZE,
 };
 use nv_win_abi::le::{u32_at, u64_at};
 use nv_win_abi::rpc_reply::{
@@ -580,6 +580,68 @@ fn diff_nv0000_ptrs_and_clk() {
         }
         write_clk_entry_freqs(&mut b, freq);
         assert_eq!(a, b, "entry len={len}");
+    }
+}
+
+#[test]
+fn clk_get_info_escape_predicate_matches_only_rm_control_clk() {
+    use nv_win_abi::wddm::{esc_id, NVL_ESC_SIGNATURE};
+    fn packet(len: usize, sig: u32, eid: u32, cmd: u32) -> Vec<u8> {
+        let mut buf = vec![0xAAu8; len];
+        if len >= 4 {
+            buf[0..4].copy_from_slice(&sig.to_le_bytes());
+        }
+        if len >= 0x14 {
+            buf[0x10..0x14].copy_from_slice(&eid.to_le_bytes());
+        }
+        if len >= 0x3c {
+            buf[0x38..0x3c].copy_from_slice(&cmd.to_le_bytes());
+        }
+        buf
+    }
+    // Both RM_CONTROL forms carrying CLK_GET_INFO are refused.
+    for eid in [esc_id::RM_CONTROL, esc_id::RM_CONTROL_INLINE] {
+        assert!(is_clk_get_info_escape(&packet(
+            0x54,
+            NVL_ESC_SIGNATURE,
+            eid,
+            0x2080_1002
+        )));
+    }
+    // Other control IDs, other escape IDs, foreign signatures, and short
+    // buffers are not classified as the CLK refusal.
+    assert!(!is_clk_get_info_escape(&packet(
+        0x54,
+        NVL_ESC_SIGNATURE,
+        esc_id::RM_CONTROL_INLINE,
+        0x2080_1802
+    )));
+    assert!(!is_clk_get_info_escape(&packet(
+        0x54,
+        NVL_ESC_SIGNATURE,
+        0x0100_0001,
+        0x2080_1002
+    )));
+    assert!(!is_clk_get_info_escape(&packet(
+        0x54,
+        0x4E56_4458,
+        esc_id::RM_CONTROL,
+        0x2080_1002
+    )));
+    for len in 0..0x3c {
+        assert!(!is_clk_get_info_escape(&packet(
+            len,
+            NVL_ESC_SIGNATURE,
+            esc_id::RM_CONTROL,
+            0x2080_1002
+        )));
+    }
+    let mut rng = XorShift::new(0xE5C8);
+    for len in 0..=128 {
+        let buf = rng.buffer(len);
+        let copy = buf.clone();
+        let _ = is_clk_get_info_escape(&buf);
+        assert_eq!(buf, copy, "predicate must be read-only");
     }
 }
 

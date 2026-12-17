@@ -50,13 +50,6 @@
       "via": "dxgk_ddi_set_target_content_type"
     },
     {
-      "detail": "handler returns SUCCESS with no substantive calls",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_set_target_gamma",
-      "kind": "stub_success_no_signal",
-      "via": "dxgk_ddi_set_target_gamma"
-    },
-    {
       "detail": "KeDelayExecutionThread 250000us",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_start_device",
