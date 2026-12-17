@@ -4,11 +4,12 @@
 
 use nv_win_core::gpu::display::evo_notifier::NOTIFIER_DWORDS;
 use nv_win_core::gpu::display::evo_publish_ack::{
-    ack_action, EvoPublishAck, PublishAckAction, PublishAckError, PublishEvent, PublishOutcome,
-    DEFAULT_GET_READ_CEILING_PER_CHANNEL,
+    ack_action, AppendReceipt, EvoPublishAck, PublishAckAction, PublishAckError, PublishEvent,
+    PublishOutcome, PublishReceipt, PutOrder, PutReceipt, DEFAULT_GET_READ_CEILING_PER_CHANNEL,
 };
 use nv_win_core::gpu::display::flip_chain_model::{
-    FlipChain, FlipSubmit, FlipTiming, ProgramState, SyncMode,
+    CompletionKind, FlipChain, FlipChainOutcome, FlipSubmit, FlipTiming, HardwareVblank,
+    ProgramState, SyncMode,
 };
 use nv_win_core::gpu::display::present_model::PresentFormat;
 use nv_win_core::gpu::display::scanout_backing::ScanoutBacking;
@@ -261,4 +262,154 @@ fn ack_action_classifies_every_outcome() {
         ack_action(PublishOutcome::InProgress),
         PublishAckAction::HoldRetainPendingAck
     );
+}
+
+#[test]
+fn hold_receipts_retain_pending_and_never_ack_or_refuse() {
+    // [V] FLIP-5 receipt classification extension: partial/ambiguous append
+    // and first-PUT-only receipts hold or are uncertain; none can ack or
+    // CP-3 refuse, and the chain token stays Unprogrammed.
+    let cases = [
+        (
+            PublishReceipt {
+                core_append: AppendReceipt::Partial(1),
+                window_append: AppendReceipt::NotAttempted,
+                core_put: PutReceipt::NotAttempted,
+                window_put: PutReceipt::NotAttempted,
+                put_order: PutOrder::NotAttempted,
+            },
+            PublishOutcome::HoldForQuiescence,
+        ),
+        (
+            PublishReceipt {
+                core_append: AppendReceipt::Ambiguous,
+                window_append: AppendReceipt::NotAttempted,
+                core_put: PutReceipt::NotAttempted,
+                window_put: PutReceipt::NotAttempted,
+                put_order: PutOrder::NotAttempted,
+            },
+            PublishOutcome::HoldForQuiescence,
+        ),
+        (
+            PublishReceipt {
+                core_append: AppendReceipt::Complete,
+                window_append: AppendReceipt::Complete,
+                core_put: PutReceipt::Issued,
+                window_put: PutReceipt::NotAttempted,
+                put_order: PutOrder::CoreOnly,
+            },
+            PublishOutcome::PutUncertain,
+        ),
+    ];
+    for (receipt, expected) in cases {
+        let (mut chain, token) = setup_chain();
+        let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+        seq.note_rearmed().unwrap();
+        assert_eq!(
+            seq.publish_pair_with_receipt(&[1, 2], &[3, 4], receipt),
+            Ok(expected)
+        );
+        assert_eq!(ack_action(expected), PublishAckAction::HoldRetainPendingAck);
+        assert_eq!(
+            seq.note_program_accepted(&mut chain, token),
+            Err(PublishAckError::WrongPhase)
+        );
+        assert_eq!(
+            seq.note_program_refused(&mut chain, token, 1),
+            Err(PublishAckError::WrongPhase)
+        );
+        assert_eq!(chain.program_state(token), Some(ProgramState::Unprogrammed));
+        assert_eq!(chain.counters().flipped, 0);
+        assert_eq!(chain.counters().cancelled, 0);
+    }
+}
+
+fn count_flipped(batch: &nv_win_core::gpu::display::flip_chain_model::FlipChainBatch) -> usize {
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < batch.len {
+        if let Some(FlipChainOutcome::Complete(c)) = batch.get(i) {
+            if c.kind == CompletionKind::Flipped {
+                count += 1;
+            }
+        }
+        i += 1;
+    }
+    count
+}
+
+#[test]
+fn fake_executor_accepted_flips_once_refusal_cancels_and_uncertain_retains() {
+    // Accepted fake publication -> sample/ack -> one Flipped completion.
+    let (mut chain, token) = setup_chain();
+    let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+    publish_finish_and_ack(&mut chain, token, &mut seq);
+    let batch = chain
+        .on_hardware_vblank(HardwareVblank {
+            ts_ns: 1_000_000,
+            vsync_boundary: true,
+            proven_address: ADDRESS,
+        })
+        .unwrap();
+    assert_eq!(
+        count_flipped(&batch),
+        1,
+        "accepted token flips exactly once"
+    );
+    assert_eq!(chain.counters().flipped, 1);
+    let next = chain
+        .on_hardware_vblank(HardwareVblank {
+            ts_ns: 2_000_000,
+            vsync_boundary: true,
+            proven_address: ADDRESS,
+        })
+        .unwrap();
+    assert_eq!(count_flipped(&next), 0, "no second Flipped emission");
+
+    // NotPublished refusal -> token retires Cancelled, never Flipped.
+    let (mut chain, token) = setup_chain();
+    let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+    seq.note_rearmed().unwrap();
+    assert_eq!(
+        seq.publish_pair(&[], &[1]),
+        Ok(PublishOutcome::NotPublished)
+    );
+    seq.note_program_refused(&mut chain, token, 1).unwrap();
+    assert_eq!(chain.program_state(token), None);
+    assert_eq!(chain.counters().cancelled, 1);
+    assert_eq!(chain.counters().flipped, 0);
+
+    // PutUncertain -> retained Unprogrammed, no ack/refusal, proof sheds.
+    let (mut chain, token) = setup_chain();
+    let mut seq = EvoPublishAck::new(DEFAULT_GET_READ_CEILING_PER_CHANNEL).unwrap();
+    seq.note_rearmed().unwrap();
+    let receipt = PublishReceipt {
+        core_append: AppendReceipt::Complete,
+        window_append: AppendReceipt::Complete,
+        core_put: PutReceipt::Issued,
+        window_put: PutReceipt::NotAttempted,
+        put_order: PutOrder::CoreOnly,
+    };
+    assert_eq!(
+        seq.publish_pair_with_receipt(&[1, 2], &[3, 4], receipt),
+        Ok(PublishOutcome::PutUncertain)
+    );
+    assert_eq!(
+        seq.note_program_accepted(&mut chain, token),
+        Err(PublishAckError::WrongPhase)
+    );
+    assert_eq!(
+        seq.note_program_refused(&mut chain, token, 1),
+        Err(PublishAckError::WrongPhase)
+    );
+    assert_eq!(chain.program_state(token), Some(ProgramState::Unprogrammed));
+    let batch = chain
+        .on_hardware_vblank(HardwareVblank {
+            ts_ns: 1_000_000,
+            vsync_boundary: true,
+            proven_address: ADDRESS,
+        })
+        .unwrap();
+    assert_eq!(count_flipped(&batch), 0, "uncertain program never flips");
+    assert_eq!(chain.counters().unacked_program_shed, 1);
 }

@@ -168,6 +168,9 @@ pub struct VblankChainState {
     flip_retired: AtomicU64,
     /// `ProgramFlip` outcomes produced by accepted replays.
     flip_programs: AtomicU64,
+    /// Program-ahead holds (PutUncertain/HoldForQuiescence/InProgress): token
+    /// retained in PendingAck, counted separately from `flip_refused`.
+    program_held: AtomicU64,
     /// DPC drain passes entered.
     dpc_runs: AtomicU64,
     /// Accepted retraces the flip chain did not take (N4): a refused event
@@ -327,6 +330,10 @@ impl VblankChainState {
             );
             core::ptr::write(
                 core::ptr::addr_of_mut!((*dst).flip_programs),
+                AtomicU64::new(0),
+            );
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).program_held),
                 AtomicU64::new(0),
             );
             core::ptr::write(core::ptr::addr_of_mut!((*dst).dpc_runs), AtomicU64::new(0));
@@ -1251,8 +1258,14 @@ fn call_program_seat(
         pitch_bytes,
         format,
         None,
+        None,
     )
 }
+
+/// Held return code from `program_and_ack_head` (distinct from 4 refusal):
+/// PutUncertain / HoldForQuiescence / InProgress retain PendingAck; caller
+/// must not CP-3 refuse, ack, or count the token in `flip_refused`.
+pub const PROGRAM_HELD: u64 = 5;
 
 /// Program-ahead seat (plan s11): drive one head token through the
 /// C4 seat, sample, then ack — or, on refusal, consume the chain's
@@ -1261,7 +1274,8 @@ fn call_program_seat(
 /// one token; fuel 8 covers any queue the chain can hold).
 ///
 /// Returns 0 = accepted+acked, 4 = program refused (token retired
-/// Cancelled by the chain), 1 = chain error.
+/// Cancelled by the chain), 5 = held (PutUncertain/HoldForQuiescence/
+/// InProgress retain PendingAck; no ack/refusal), 1 = chain error.
 ///
 /// IRQL: DISPATCH_LEVEL under `state_lock` (push path bounded
 /// non-waiting per s11.5; sampler reads mapped VA inline).
@@ -1307,6 +1321,10 @@ pub fn program_and_ack_head(
                 None => return code,
             }
             continue;
+        }
+        if crate::flip_program::is_hold_verdict(verdict) {
+            state.program_held.fetch_add(1, Ordering::Relaxed);
+            return PROGRAM_HELD;
         }
         let (code, next) = consume_refusal_batch(state, out, cur.0);
         match next {
@@ -1702,6 +1720,14 @@ pub(crate) fn note_registration_ready(state: &mut VblankChainState, ready: bool)
 /// IRQL: any (pure read under the caller's lock).
 pub fn program_flip_ready(state: &VblankChainState) -> bool {
     state.readiness.program_flip_ready()
+}
+
+/// Count of program-ahead hold outcomes (PutUncertain / HoldForQuiescence /
+/// InProgress retained PendingAck; distinct from `flip_refused`).
+///
+/// IRQL: any (atomic read).
+pub fn program_held_count(state: &VblankChainState) -> u64 {
+    state.program_held.load(Ordering::Relaxed)
 }
 
 /// F-A8 seat guard read: the FULL `ready_to_program` predicate

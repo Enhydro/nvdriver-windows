@@ -76,7 +76,6 @@ const NVC67E_SET_INTERLOCK_FLAGS: u32 = 0x0370; // clc67e.h:324–327
 const NVC67E_SET_WINDOW_INTERLOCK_FLAGS: u32 = 0x0374; // clc67e.h:356–376
 const NVC67E_SET_PRESENT_CONTROL_BEGIN_MODE_NON_TEARING: u32 = 0;
 const NVC67E_SET_PRESENT_CONTROL_BEGIN_MODE_IMMEDIATE: u32 = 1;
-const NVC67E_SET_PARAMS_FORMAT_X8R8G8B8: u32 = 0xe6; // clc67e.h:145
 const NVC67E_SET_COMPOSITION_CONTROL_BYPASS_ENABLE: u32 = 1;
 const NVC67E_SET_STORAGE_BLOCK_HEIGHT_NVD_BLOCK_HEIGHT_ONE_GOB: u32 = 0;
 const NVC67E_SET_SEMAPHORE_CONTROL_SKIP_ACQ_TRUE: u32 = 1;
@@ -315,12 +314,10 @@ pub fn encode_1080p60(
     Ok(owner_words)
 }
 
-/// Build a byte-exact C67E plane flip and matching Core/Window UPDATE pair.
-/// The C67E update interlocks with Core; the Core update's window mask names
-/// this plane. Caller publishes both channel PUTs without waiting between them.
-pub fn build_window_flip_stream(
-    request: &WindowFlipRequest,
-) -> Result<WindowFlipStream, FlipBuildError> {
+/// Validate one flip request's resources before any packet word is built
+/// (pure, fail-closed). Split from the encoder so the format code is a
+/// separate resolved input and no format constant is hardcoded here.
+fn validate_window_flip_request(request: &WindowFlipRequest) -> Result<u32, FlipBuildError> {
     if request.window >= 32 {
         return Err(FlipBuildError::InvalidWindow);
     }
@@ -361,13 +358,11 @@ pub fn build_window_flip_stream(
     if pitch_units == 0 || pitch_units > 0x1fff {
         return Err(FlipBuildError::InvalidSurface);
     }
-    let block_height = match request.storage {
-        WindowStorage::Pitch => NVC67E_SET_STORAGE_BLOCK_HEIGHT_NVD_BLOCK_HEIGHT_ONE_GOB,
-        WindowStorage::BlockLinear { block_height_code } if block_height_code <= 5 => {
-            u32::from(block_height_code)
-        }
+    match request.storage {
+        WindowStorage::Pitch => {}
+        WindowStorage::BlockLinear { block_height_code } if block_height_code <= 5 => {}
         WindowStorage::BlockLinear { .. } => return Err(FlipBuildError::InvalidStorage),
-    };
+    }
     let release = request.release;
     let Some(semaphore_offset) = u64::from(release.offset_dwords).checked_mul(4) else {
         return Err(FlipBuildError::InvalidSemaphore);
@@ -386,7 +381,36 @@ pub fn build_window_flip_stream(
     {
         return Err(FlipBuildError::InvalidSemaphore);
     }
+    Ok(pitch_units)
+}
 
+/// Build a byte-exact C67E plane flip and matching Core/Window UPDATE pair.
+/// `format_code` is the registration-derived `SET_PARAMS_FORMAT_*` code
+/// (`present_model::nv_params_format`: B8G8R8A8 -> 0xCF, X8R8G8B8 -> 0xE6;
+/// `clc67e.h:138-152`, `nvkms-evo3.c:3766-3792`). The C67E update interlocks
+/// with Core; the Core update's window mask names this plane. Caller
+/// publishes both channel PUTs without waiting between them.
+pub fn build_window_flip_stream(
+    request: &WindowFlipRequest,
+    format_code: u32,
+) -> Result<WindowFlipStream, FlipBuildError> {
+    if format_code > 0xff {
+        return Err(FlipBuildError::InvalidSurface);
+    }
+    encode_window_flip_stream(request, validate_window_flip_request(request)?, format_code)
+}
+
+/// Encode the validated request to the interlocked C67E/C67D pair.
+fn encode_window_flip_stream(
+    request: &WindowFlipRequest,
+    pitch_units: u32,
+    format_code: u32,
+) -> Result<WindowFlipStream, FlipBuildError> {
+    let block_height = match request.storage {
+        WindowStorage::Pitch => NVC67E_SET_STORAGE_BLOCK_HEIGHT_NVD_BLOCK_HEIGHT_ONE_GOB,
+        WindowStorage::BlockLinear { block_height_code } => u32::from(block_height_code),
+    };
+    let release = request.release;
     let begin_mode = match request.begin_mode {
         PresentBeginMode::NonTearing => NVC67E_SET_PRESENT_CONTROL_BEGIN_MODE_NON_TEARING,
         PresentBeginMode::Immediate => NVC67E_SET_PRESENT_CONTROL_BEGIN_MODE_IMMEDIATE,
@@ -402,10 +426,8 @@ pub fn build_window_flip_stream(
         | field_value(u32::from(request.height), NVC67E_SET_SIZE_IN_HEIGHT_FIELD);
     let size_out = field_value(u32::from(request.width), NVC67E_SET_SIZE_OUT_WIDTH_FIELD)
         | field_value(u32::from(request.height), NVC67E_SET_SIZE_OUT_HEIGHT_FIELD);
-    let params = field_value(
-        NVC67E_SET_PARAMS_FORMAT_X8R8G8B8,
-        NVC67E_SET_PARAMS_FORMAT_FIELD,
-    ) | field_value(0, NVC67E_SET_PARAMS_CLAMP_BEFORE_BLEND_FIELD)
+    let params = field_value(format_code, NVC67E_SET_PARAMS_FORMAT_FIELD)
+        | field_value(0, NVC67E_SET_PARAMS_CLAMP_BEFORE_BLEND_FIELD)
         | field_value(0, NVC67E_SET_PARAMS_SWAP_UV_FIELD)
         | field_value(0, NVC67E_SET_PARAMS_FMT_ROUNDING_MODE_FIELD);
     let mut window = [0u32; FLIP_WINDOW_DWORDS];

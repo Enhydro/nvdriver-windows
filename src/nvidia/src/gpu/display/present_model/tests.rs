@@ -229,12 +229,12 @@ fn binding_identity_matches_variants() {
 
 #[test]
 fn program_flip_request_validates_and_derives_code() {
-    use crate::gpu::display::evo_method_stream::{build_window_flip_stream, PresentBeginMode};
+    use crate::gpu::display::evo_method_stream::{
+        build_window_flip_stream, flip_stream_set_params_format, PresentBeginMode,
+    };
     let binding = test_binding();
-    // B8 registration: code 0xCF, builder must ALSO emit it once it
-    // grows the format input (today it hardcodes 0xE6, so only the
-    // request/code half is pinned here; stream-word validation is
-    // the seat's flip_format_matches gate).
+    // B8 registration: code 0xCF, and the builder must emit that same
+    // resolved format word; never the old hardcoded X8 0xE6.
     let (req, code) = program_flip_request(
         PresentFormat::B8G8R8A8,
         7680,
@@ -247,7 +247,30 @@ fn program_flip_request_validates_and_derives_code() {
     assert_eq!(req.pitch_bytes, 7680);
     assert_eq!(req.release.value, 7);
     assert_eq!(req.begin_mode, PresentBeginMode::NonTearing);
-    let _ = build_window_flip_stream(&req);
+    let stream = build_window_flip_stream(&req, code).unwrap();
+    assert_eq!(flip_stream_set_params_format(&stream), Some(0xcf));
+    assert_ne!(flip_stream_set_params_format(&stream), Some(0xe6));
+
+    for format in [
+        PresentFormat::B8G8R8A8,
+        PresentFormat::A8R8G8B8,
+        PresentFormat::X8R8G8B8,
+        PresentFormat::R8G8B8A8,
+        PresentFormat::A2R10G10B10,
+        PresentFormat::Fp16,
+    ] {
+        let mut candidate = binding;
+        candidate.format = format;
+        let (req, code) =
+            program_flip_request(format, 7680, &candidate, PresentBeginMode::NonTearing, 7)
+                .unwrap();
+        let stream = build_window_flip_stream(&req, code).unwrap();
+        assert_eq!(
+            flip_stream_set_params_format(&stream),
+            Some(nv_params_format(format)),
+            "{format:?}"
+        );
+    }
 
     let (_, code_x8) = program_flip_request(
         PresentFormat::X8R8G8B8,
@@ -258,6 +281,11 @@ fn program_flip_request_validates_and_derives_code() {
     )
     .unwrap();
     assert_eq!(code_x8, 0xe6);
+    // Reject an out-of-byte format code before encoding.
+    assert_eq!(
+        build_window_flip_stream(&req, 0x100),
+        Err(crate::gpu::display::evo_method_stream::FlipBuildError::InvalidSurface)
+    );
 
     // Immediate refused at the translator (M7).
     assert_eq!(

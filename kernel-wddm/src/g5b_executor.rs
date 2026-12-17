@@ -4,7 +4,8 @@
 //! FlipChain permit before reading request state and returns no channel
 //! operation unless admitted. The current `PresentGate` is deny-by-default,
 //! so this seat cannot reach any mutating operation under current selectors.
-//! Actual RM, DMA, BAR, PUT, GET, notifier, or interrupt work is not present.
+//! This file stays plan-only; the C4 fast publication capability lives in
+//! the sibling `g5b_publish` module and still has no live channel state.
 //!
 //! IRQL: pure planning is nonblocking and may run at `<= DISPATCH_LEVEL`
 //! Caller must hold the adapter `state_lock`; `consult_gate6` reads authorization

@@ -1,14 +1,23 @@
 //! C4 ProgramFlip seat (docs/C4_PROGRAMFLIP_SEAT.md). Deny-by-default:
 //! the gate-6 consult is the first statement and, with opt-in
-//! persistence unwired, always denies today — no EVO write, no
-//! encode, and no readiness publish is reachable from this module
-//! under any default selector. Method-sequence encode/push lands
-//! only after G5-7's verdict on the design doc and its own
-//! enabling approval; this skeleton proves the dominance shape.
+//! persistence unwired, always denies today. In the unreachable Allow
+//! branch the seat pre-validates the full guard set, encodes the
+//! registration-format flip stream, and hands both streams to the
+//! `g5b_publish` executor (ring append + adjacent PUTs + bounded GETs +
+//! both FINISHED records). Only a bounded publication that observed both
+//! FINISHED records returns `SEAT_OK` and publishes `program_flip_ready`;
+//! refusals map to a CP-3 refusal and uncertain/quiescence outcomes map
+//! to a held verdict. No hardware is contacted under any default selector.
 
-use crate::dxgk::kmdod::present_gate::PresentGate;
+use crate::g5b_executor::Gate6Consult;
+use crate::g5b_publish::{publish_interlocked_pair, G5bPublishIo, G5bPublishVerdict};
 use crate::vblank_chain::VblankChainState;
-use nv_win_core::gpu::display::present_model::{PresentFormat, ProgramFlipBinding};
+use nv_win_core::gpu::display::evo_method_stream::{
+    build_window_flip_stream, flip_stream_set_params_format, PresentBeginMode, WindowFlipStream,
+};
+use nv_win_core::gpu::display::present_model::{
+    binding_identity_matches, program_flip_request, PresentFormat, ProgramFlipBinding,
+};
 use nv_win_core::hw_gate::{Gate6Stage, GateDecision};
 
 /// `SET_PARAMS_FORMAT_*` code a flip stream must program for a
@@ -24,30 +33,94 @@ pub const fn flip_stream_format_code(format: PresentFormat) -> u32 {
 
 /// Fail-closed format validation (G5-5 condition): an emitted
 /// flip stream's SET_PARAMS word must equal the code derived
-/// from the registration's PresentFormat. While the pure builder
-/// still hardcodes the X8 code, B8 registrations mismatch here
-/// and the future encode path must reject — never flip a B8
-/// surface as X8.
+/// from the registration's PresentFormat.
 pub const fn flip_format_matches(emitted_code: u32, registration: PresentFormat) -> bool {
     emitted_code == flip_stream_format_code(registration)
 }
 
-/// Seat verdict codes (chain-seat discipline: 0 ok, deny/not-wired
-/// non-zero; the drain caller records via existing counters only).
+/// Seat verdict codes (chain-seat discipline: 0 ok, non-zero refuse/hold).
+/// `SEAT_HOLD` retains PendingAck (no ack, no refusal); the others are
+/// CP-3 refusals consumed through the synchronous refusal batch.
 pub const SEAT_OK: u64 = 0;
 pub const SEAT_DENIED_BY_GATE: u64 = 1;
 pub const SEAT_NOT_WIRED: u64 = 2;
+pub const SEAT_PROGRAM_REFUSED: u64 = 3;
+pub const SEAT_HOLD: u64 = 4;
 
-/// C4 seat entry, called from the vblank drain's ProgramFlip arm.
-///
-/// IRQL: DISPATCH_LEVEL (DPC drain, caller holds `state_lock` for
-/// the consult; pure predicate, no waits, no allocation).
-///
-/// Dominance: the consult is the first statement; every future
-/// write-capable step (encode, push, readiness publish) must stay
-/// textually below it (pinned by tests/parity/test_flip_program_seat.py).
-pub fn on_program_flip(
-    gate: &PresentGate,
+/// Whether `verdict` retains the unacked head (PutUncertain /
+/// HoldForQuiescence / InProgress) rather than permitting CP-3 refusal.
+pub const fn is_hold_verdict(verdict: u64) -> bool {
+    verdict == SEAT_HOLD
+}
+
+/// Change-only verdict evidence: one `KdProgFl` record site for every
+/// non-OK seat verdict (deny, not-wired, encode refusal, hold).
+fn log_program_verdict(token: u64, verdict: u64) {
+    static PROGFL_LAST: core::sync::atomic::AtomicU64 =
+        core::sync::atomic::AtomicU64::new(u64::MAX);
+    crate::dxgk::record_if_changed(&PROGFL_LAST, b"KdProgFl", verdict, token, verdict, 0, 0);
+}
+
+/// Full pre-encode guard set + pure request/build validation (C4 §4):
+/// F-A8 programmable head + full readiness + F-A4 residency, nonzero
+/// address, F-A12 source/segment/format identity, token-sized release
+/// value, `NonTearing` request, and emitted SET_PARAMS format equality.
+fn encode_program_flip(
+    state: &VblankChainState,
+    token: u64,
+    buffer: usize,
+    address: u64,
+    segment: u32,
+    pitch_bytes: u32,
+    format: PresentFormat,
+    binding: &ProgramFlipBinding,
+) -> Result<WindowFlipStream, u64> {
+    let head_ready = crate::vblank_chain::flip_head_programmable(state, token)
+        && crate::vblank_chain::readiness_ready_to_program(state)
+        && crate::vblank_chain::flip_buffer_resident(state, buffer);
+    if !head_ready || address == 0 {
+        return Err(SEAT_PROGRAM_REFUSED);
+    }
+    if binding_identity_matches(binding, segment, format).is_err() {
+        return Err(SEAT_PROGRAM_REFUSED);
+    }
+    let release_value = u32::try_from(token).map_err(|_| SEAT_PROGRAM_REFUSED)?;
+    let (request, expected_code) = program_flip_request(
+        format,
+        pitch_bytes,
+        binding,
+        PresentBeginMode::NonTearing,
+        release_value,
+    )
+    .map_err(|_| SEAT_PROGRAM_REFUSED)?;
+    let stream =
+        build_window_flip_stream(&request, expected_code).map_err(|_| SEAT_PROGRAM_REFUSED)?;
+    let emitted = flip_stream_set_params_format(&stream).ok_or(SEAT_PROGRAM_REFUSED)?;
+    if !flip_format_matches(emitted, format) {
+        return Err(SEAT_PROGRAM_REFUSED);
+    }
+    Ok(stream)
+}
+
+/// Map one executor publication verdict to the seat verdict code. Only
+/// `PublishedFinished` maps to `SEAT_OK`; uncertainty/quiescence maps to
+/// `SEAT_HOLD` (retain PendingAck); definite non-publication maps to the
+/// CP-3 refusal code.
+const fn map_publish_verdict(verdict: G5bPublishVerdict) -> u64 {
+    match verdict {
+        G5bPublishVerdict::Denied => SEAT_DENIED_BY_GATE,
+        G5bPublishVerdict::Refused => SEAT_PROGRAM_REFUSED,
+        G5bPublishVerdict::Held => SEAT_HOLD,
+        G5bPublishVerdict::PublishedFinished => SEAT_OK,
+    }
+}
+
+/// Unreachable Allow branch: guard + encode, then executor publication.
+/// Missing binding is an encode-refusal; missing channel publisher is NotWired.
+/// The program-flip readiness bit is published only after the executor
+/// returns PublishedFinished (F-A9: push success, never encode alone).
+fn program_allow_path<G: Gate6Consult>(
+    gate: &G,
     state: &mut VblankChainState,
     token: u64,
     buffer: usize,
@@ -56,81 +129,76 @@ pub fn on_program_flip(
     pitch_bytes: u32,
     format: PresentFormat,
     binding: Option<&ProgramFlipBinding>,
+    publisher: Option<&mut dyn G5bPublishIo>,
+) -> u64 {
+    let Some(binding) = binding else {
+        return SEAT_PROGRAM_REFUSED;
+    };
+    let stream = match encode_program_flip(
+        state,
+        token,
+        buffer,
+        address,
+        segment,
+        pitch_bytes,
+        format,
+        binding,
+    ) {
+        Ok(stream) => stream,
+        Err(verdict) => return verdict,
+    };
+    let Some(publisher) = publisher else {
+        return SEAT_NOT_WIRED;
+    };
+    let verdict = publish_interlocked_pair(gate, publisher, &stream.core, &stream.window);
+    if verdict == G5bPublishVerdict::PublishedFinished {
+        crate::vblank_chain::note_program_flip_ready(state, true);
+    }
+    map_publish_verdict(verdict)
+}
+
+/// C4 seat entry, called from the vblank publish/ack path.
+///
+/// IRQL: DISPATCH_LEVEL (DPC drain, caller holds `state_lock` for the
+/// consult and the bounded publisher; pure predicate, no waits, no
+/// allocation, no mapping, no RM/GSP calls).
+///
+/// Dominance: the consult is the first statement; every write-capable
+/// step (encode, publisher push, readiness publish) stays textually below
+/// it (pinned by tests/parity/test_flip_program_seat.py).
+#[allow(clippy::too_many_arguments)]
+pub fn on_program_flip<G: Gate6Consult>(
+    gate: &G,
+    state: &mut VblankChainState,
+    token: u64,
+    buffer: usize,
+    address: u64,
+    segment: u32,
+    pitch_bytes: u32,
+    format: PresentFormat,
+    binding: Option<&ProgramFlipBinding>,
+    publisher: Option<&mut dyn G5bPublishIo>,
 ) -> u64 {
     if gate.consult_gate6(Gate6Stage::FlipChain) != GateDecision::Allow {
-        // Deny evidence (change-only by verdict: first deny logs,
-        // repeats suppressed). Field c carries the seat verdict so
-        // the record distinguishes deny from not-wired (R8).
-        static PROGFL_LAST: core::sync::atomic::AtomicU64 =
-            core::sync::atomic::AtomicU64::new(u64::MAX);
-        crate::dxgk::record_if_changed(
-            &PROGFL_LAST,
-            b"KdProgFl",
-            SEAT_DENIED_BY_GATE,
-            token,
-            SEAT_DENIED_BY_GATE,
-            0,
-            0,
-        );
+        log_program_verdict(token, SEAT_DENIED_BY_GATE);
         return SEAT_DENIED_BY_GATE;
     }
-    // Unreachable today: consult_gate6 reads the fresh deny-default
-    // OptInState (no persisted opt-in; FLIP-6).
-    // Allow-branch wiring (prep stack): with a binding record the
-    // pure request is built + validated and the stream encoded
-    // (pure builder call); the verdict stays SEAT_NOT_WIRED until
-    // the executor push + ack landing — no push, no ack, no
-    // readiness publish happens here (KMD-lead condition 2:
-    // return semantics byte-identical until enabling).
-    if let Some(b) = binding {
-        let _ = address;
-        // Enabling guards (all must pass before any encode; verdict
-        // unchanged -- prep only): F-A8 full head/readiness predicate,
-        // F-A4 buffer residency, F-A12 registration identity.
-        let head_ready = crate::vblank_chain::flip_head_programmable(state, token)
-            && crate::vblank_chain::readiness_ready_to_program(state)
-            && crate::vblank_chain::flip_buffer_resident(state, buffer);
-        let identity_ok =
-            nv_win_core::gpu::display::present_model::binding_identity_matches(b, segment, format)
-                .is_ok();
-        if head_ready && identity_ok {
-            let release_value = u32::try_from(token).unwrap_or(u32::MAX);
-            if let Ok((req, _code)) = nv_win_core::gpu::display::present_model::program_flip_request(
-                format,
-                pitch_bytes,
-                b,
-                nv_win_core::gpu::display::evo_method_stream::PresentBeginMode::NonTearing,
-                release_value,
-            ) {
-                if let Ok(stream) =
-                    nv_win_core::gpu::display::evo_method_stream::build_window_flip_stream(&req)
-                {
-                    // (e) Validate the emitted SET_PARAMS word before
-                    // any future push (fail-closed while the builder
-                    // hardcodes the X8 code; result discarded in prep).
-                    if let Some(emitted) =
-                        nv_win_core::gpu::display::evo_method_stream::flip_stream_set_params_format(
-                            &stream,
-                        )
-                    {
-                        let _ = flip_format_matches(emitted, format);
-                    }
-                }
-            }
-        }
-    }
-    static PROGFL_LAST: core::sync::atomic::AtomicU64 =
-        core::sync::atomic::AtomicU64::new(u64::MAX);
-    crate::dxgk::record_if_changed(
-        &PROGFL_LAST,
-        b"KdProgFl",
-        SEAT_NOT_WIRED,
+    let verdict = program_allow_path(
+        gate,
+        state,
         token,
-        SEAT_NOT_WIRED,
-        0,
-        0,
+        buffer,
+        address,
+        segment,
+        pitch_bytes,
+        format,
+        binding,
+        publisher,
     );
-    SEAT_NOT_WIRED
+    if verdict != SEAT_OK {
+        log_program_verdict(token, verdict);
+    }
+    verdict
 }
 
 #[cfg(test)]
@@ -140,9 +208,6 @@ mod tests {
 
     #[test]
     fn flip_format_code_matches_modeset_mapping() {
-        // Registration format -> flip SET_PARAMS code must equal the
-        // modeset IsoProgram mapping for every variant (single
-        // source by delegation; B8G8R8A8 pin = 0xCF display-fetch).
         for f in [
             PresentFormat::B8G8R8A8,
             PresentFormat::A8R8G8B8,
@@ -159,8 +224,6 @@ mod tests {
         }
         assert_eq!(flip_stream_format_code(PresentFormat::B8G8R8A8), 0xcf);
         assert_eq!(flip_stream_format_code(PresentFormat::X8R8G8B8), 0xe6);
-        // Fail-closed validation: builder's current hardcoded 0xE6
-        // must NOT validate against a B8G8R8A8 registration.
         assert!(flip_format_matches(0xe6, PresentFormat::X8R8G8B8));
         assert!(flip_format_matches(0xcf, PresentFormat::B8G8R8A8));
         assert!(!flip_format_matches(0xe6, PresentFormat::B8G8R8A8));

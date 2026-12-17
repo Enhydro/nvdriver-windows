@@ -852,9 +852,10 @@ pub fn program_flip_request(
             value: release_value,
         },
     };
-    crate::gpu::display::evo_method_stream::build_window_flip_stream(&request)
+    let format_code = nv_params_format(format);
+    crate::gpu::display::evo_method_stream::build_window_flip_stream(&request, format_code)
         .map_err(ProgramFlipBuildError::Builder)?;
-    Ok((request, nv_params_format(format)))
+    Ok((request, format_code))
 }
 
 pub const fn nv_params_format(format: PresentFormat) -> u32 {
