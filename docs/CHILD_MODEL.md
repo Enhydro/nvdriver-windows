@@ -55,8 +55,9 @@ determinism via `encode_plan`. **[A]**
 
 ## Hotplug FSM + EDID generation (D6 extension)
 
-**[A]** `child_model.rs` extends the AlwaysConnected baseline with a pure
-per-connector `HotplugFsm` (`HpdSignal::{LevelLow, LevelHigh, ShortPulse}`,
+**[A]** `child_model/hotplug.rs` (re-exported from `child_model`) extends
+the AlwaysConnected baseline with a pure per-connector `HotplugFsm`
+(`HpdSignal::{LevelLow, LevelHigh, ShortPulse}`,
 `HotplugState::{Unknown, Connected, Disconnected, DebouncingConnect,
 DebouncingDisconnect}`). Caller-tick debounce (zero refused fail-closed;
 `HPD_DEFAULT_DEBOUNCE_TICKS` is model policy, not a silicon claim) keeps the
