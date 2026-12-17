@@ -141,3 +141,26 @@ runtime claim stays an OPEN item or a shadow-only klog record.
   `pfnCheckPresentDurationSupport` remain `dxgi_stub`.
 - Live blocker: OQ-P4 (carrier + T1 immediate flips) + gate-5 chain
   (§11.3 / L3). No tearing/VRR enablement in this lane.
+
+## P5 — `PresentToHwQueue` validator (WI-5, core slice only)
+
+- Core: modeled `HwQueuePresentInput` + `HwQueuePresentVerdict` with
+  **no `Accept` variant** (spec §7.2; added only with the live
+  executor in §11.4) and read-only
+  `validate_present_to_hw_queue(&HwQueueScheduler, &input)`.
+- Pinned order: invalid/zero handle -> `RefuseInvalidHandle`;
+  `is_privileged_op` -> `RefusePrivileged`; `has_color_convert` ->
+  `RefuseCannotColorConvert`; TDR scheduler -> `RefuseNotSupported`
+  (not `NoMemory`); non-Active queue -> `RefuseNotSupported`; else
+  `RefuseNotSupported`. `RefuseNoMemory` is reserved and pinned
+  unreachable over the input matrix. Validator takes `&HwQueueScheduler`
+  and never mutates/enqueues/advances a fence.
+- Tests: 3 unit tests (each row, order, immutability, NoMemory
+  unreachable) + `tests/fuzz_hw_queue_present.rs` across Active/
+  Suspended/TDR schedulers.
+- Not landed: **C5b** `DXGKARG_PRESENTTOHWQUEUE` ABI mirror and
+  **C5c** kernel handler mapping are blocked on the Windows-host
+  `sizeof`/`offsetof` measurement (OQ-P5). The existing handler stays
+  at its diagnostic probe + `NOT_SUPPORTED` refusal; `nv-win-abi` was
+  not changed. Live blocker: gate-5 executor + display blit path
+  (§11.4 / L4).

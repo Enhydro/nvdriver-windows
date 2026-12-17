@@ -1190,6 +1190,83 @@ impl HwQueueScheduler {
 }
 
 // ---------------------------------------------------------------------------
+// P5 PresentToHwQueue validator (modeled input; no Accept variant)
+// ---------------------------------------------------------------------------
+
+/// Modeled `DxgkDdiPresentToHwQueue` input (spec §7.2).
+///
+/// The WDK `DXGKARG_PRESENTTOHWQUEUE` layout is not measured yet
+/// (OQ-P5): this struct is the validator's public modeled input only;
+/// the ABI mirror in `nv-win-abi` is a separate Windows-host step.
+/// Field names follow the public `DxgkDdiPresentToHwQueue` DDI page
+/// ("DxgkDdiPresentToHwQueue", Microsoft Learn) and the documented
+/// `CANNOTCOLORCONVERT` / `PRIVILEGED` / `ILLEGAL` condition classes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HwQueuePresentInput {
+    /// `hHwQueue` as `u32`, in the [`HwQueueScheduler`] handle space.
+    pub queue_handle: u32,
+    /// Submission/progress fence value.
+    pub fence_id: u64,
+    /// Allocation handle/identity; 0 = none.
+    pub source_allocation: u64,
+    /// Documented `CANNOTCOLORCONVERT` condition.
+    pub has_color_convert: bool,
+    /// Documented `PRIVILEGED` / `ILLEGAL` condition.
+    pub is_privileged_op: bool,
+}
+
+/// Refusal verdict for `DxgkDdiPresentToHwQueue` (spec §7.2).
+///
+/// There is deliberately **no** `Accept` variant in the offline series:
+/// the live executor commit (§11.4) adds it together with the executor
+/// in one diff so no intermediate state can report success for a
+/// dropped present.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HwQueuePresentVerdict {
+    /// Well-formed request, but no executor exists today (also used for
+    /// a TDR-frozen scheduler or a non-Active queue).
+    RefuseNotSupported,
+    /// `queue_handle == 0` or unknown to the scheduler.
+    RefuseInvalidHandle,
+    /// Color conversion was requested but no conversion path exists.
+    RefuseCannotColorConvert,
+    /// Privileged/illegal operation condition.
+    RefusePrivileged,
+    /// Reserved for a future modeled DMA-buffer/resource-exhaustion
+    /// rule; unreachable today (pinned unreachable by tests).
+    RefuseNoMemory,
+}
+
+/// Validate one modeled `PresentToHwQueue` request. Read-only: never
+/// mutates scheduler/queue state, never enqueues or advances a fence.
+///
+/// Pinned decision order: invalid handle -> privileged -> color
+/// convert -> TDR/inactive/other -> `RefuseNotSupported`. TDR is
+/// `RefuseNotSupported`, not `RefuseNoMemory`; `RefuseNoMemory` is
+/// reserved and unreachable until a DMA-buffer sizing rule exists.
+pub fn validate_present_to_hw_queue(
+    sched: &HwQueueScheduler,
+    input: &HwQueuePresentInput,
+) -> HwQueuePresentVerdict {
+    let Ok(queue) = sched.queue_snapshot(input.queue_handle) else {
+        return HwQueuePresentVerdict::RefuseInvalidHandle;
+    };
+    if input.is_privileged_op {
+        return HwQueuePresentVerdict::RefusePrivileged;
+    }
+    if input.has_color_convert {
+        return HwQueuePresentVerdict::RefuseCannotColorConvert;
+    }
+    if sched.tdr_in_progress() {
+        return HwQueuePresentVerdict::RefuseNotSupported;
+    }
+    if !queue.is_active() {
+        return HwQueuePresentVerdict::RefuseNotSupported;
+    }
+    HwQueuePresentVerdict::RefuseNotSupported
+}
+
+// ---------------------------------------------------------------------------
 // TDR recovery plan
 // ---------------------------------------------------------------------------
 
