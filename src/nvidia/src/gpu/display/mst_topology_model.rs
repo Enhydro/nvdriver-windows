@@ -16,6 +16,15 @@
 //! NVIDIA GSP-RM MST control IDs/layouts are likewise UNVERIFIED (see the
 //! doc); this module never issues RM controls.
 //!
+//! WI-10 audit status: the pinning table in `docs/MST_TOPOLOGY_MODEL.md`
+//! assigns `UNVERIFIED-RETAIN-CORE-ONLY` to every numeric request ID,
+//! header bit, CRC polynomial/seed, and RAD/PBN/VCPI layout item in this
+//! file (no public DP MST section text is pinned in-tree and nouveau has
+//! no MST sideband code). These items stay symbolic and must never flow
+//! into a hardware-ready/attach verdict; kernel code performs zero MST
+//! sideband transactions pre-gate-5 (the existing single direct-stream RAD
+//! decision in `QueryChildRelations` is log-only).
+//!
 //! Evidence: every row `[A]` static analysis only. No VM/HW execution.
 
 use super::dp_link_model::{available_mbps, required_mbps, LinkRate};
