@@ -3086,9 +3086,10 @@ fn fuzz_mst_vcpi_pbn_and_routing() {
 fn fuzz_nvml_policy_random_inputs() {
     use nv_win_core::gpu::chip_arch::ArchFamily;
     use nv_win_core::gpu::nvml_policy_model::{
-        clamp_clock_khz, clamp_power_limit, evaluate_throttle, policy_for, report_from_snapshot,
-        ClockDomain, EccState, EccStatus, EccVolatility, NvmlPolicyError, PState, PcieGen,
-        ThrottleInputs, THROTTLE_REASON_GPU_IDLE, THROTTLE_THERMAL_MASK,
+        clamp_clock_khz, clamp_power_limit, decode_pstate_reply, evaluate_throttle, policy_for,
+        power_limit_report, report_from_snapshot, ClockDomain, EccState, EccStatus, EccVolatility,
+        NvmlPolicyError, PState, PcieGen, PowerLimitSource, ThrottleInputs,
+        THROTTLE_REASON_GPU_IDLE, THROTTLE_THERMAL_MASK,
     };
     use nv_win_core::gpu::telemetry::GpuTelemetrySnapshot;
 
@@ -3148,6 +3149,15 @@ fn fuzz_nvml_policy_random_inputs() {
     }
     assert_eq!(PState::new(16), None);
     assert_eq!(PState::new(u8::MAX), None);
+    for mask in [0u32, 1, 2, 3, 1 << 15, 1 << 16, 0x8000_0001, u32::MAX] {
+        let low = mask & 0x0000_FFFF;
+        let want = low != 0 && low.is_power_of_two() && mask == low;
+        let decoded = decode_pstate_reply(mask);
+        assert_eq!(decoded.is_some(), want, "mask={mask:#x}");
+        if let Some(state) = decoded {
+            assert_eq!(u32::from(state.index()), low.trailing_zeros());
+        }
+    }
 
     let mut rng = XorShift::new(0xD0_00B0);
     for _ in 0..512 {
@@ -3254,9 +3264,17 @@ fn fuzz_nvml_policy_random_inputs() {
         let report = report_from_snapshot(arch, &snapshot, rng.boolean(), rng.boolean());
         assert_eq!(report.arch, arch);
         assert_eq!(report.temperature_deci_c, snapshot.temperature_deci_c);
-        if snapshot.power_limit_mw.is_none() && !policy_for(arch).power.present() {
-            assert_eq!(report.effective_power_limit_mw, None);
+        assert_eq!(report.effective_power_limit_mw, snapshot.power_limit_mw);
+        let expected_power_limit = power_limit_report(&policy_for(arch), snapshot.power_limit_mw);
+        assert_eq!(report.policy_power_limit, expected_power_limit);
+        assert_eq!(report.power_limit_source, expected_power_limit.source);
+        if snapshot.power_limit_mw.is_some() {
+            assert_eq!(report.power_limit_source, PowerLimitSource::Live);
         }
+        let mask = rng.u32v();
+        let low = mask & 0x0000_FFFF;
+        let want_pstate = low != 0 && low.is_power_of_two() && mask == low;
+        assert_eq!(decode_pstate_reply(mask).is_some(), want_pstate);
         if let (Some(generation), Some(lanes)) = (report.pcie_gen, report.pcie_lanes) {
             assert_eq!(
                 report.pcie_bandwidth_gbit_s,
@@ -9519,6 +9537,122 @@ fn fuzz_tdr_recovery_clamp_matches_reference() {
             assert_eq!(verdict, ResetEngineVerdict::Reset { last_aborted: want });
         } else {
             assert_eq!(verdict, ResetEngineVerdict::Fail);
+        }
+    }
+}
+
+/// Deterministic fuzz for the P5 read-only PCIe ASPM/AER decoders.
+/// Random register words/bytes never panic; ASPM negotiated level is the
+/// support/control intersection; AER class matches raw status/severity;
+/// and malformed byte/word lengths fail closed.
+#[test]
+fn fuzz_pcie_aspm_aer_decoders() {
+    use nv_win_core::gpu::pcie_aspm_aer::aer::{
+        decode_aer_capability, decode_aer_config_bytes, decode_aer_status, AerErrorClass,
+        DecodeError, AER_MIN_BYTES, AER_MIN_WORDS,
+    };
+    use nv_win_core::gpu::pcie_aspm_aer::aspm::{
+        decode_aspm, decode_aspm_control, decode_aspm_support, AspmLevel, AspmSupport,
+    };
+    let mut rng = XorShift::new(0x0A5E_0001);
+    for _ in 0..20_000 {
+        let cap = rng.u32v();
+        let ctl = rng.u32v() as u16;
+        let d = decode_aspm(cap, ctl);
+        assert_eq!(d.support, decode_aspm_support(cap));
+        assert_eq!(d.enabled, decode_aspm_control(ctl));
+        let sbits = match d.support {
+            AspmSupport::NotSupported | AspmSupport::Reserved => 0u8,
+            AspmSupport::L0sOnly => 1,
+            AspmSupport::L0sAndL1 => 3,
+        };
+        let ebits = match d.enabled {
+            AspmLevel::Disabled => 0u8,
+            AspmLevel::L0s => 1,
+            AspmLevel::L1 => 2,
+            AspmLevel::L0sAndL1 => 3,
+        };
+        let want = match (ebits & sbits) & 3 {
+            0 => AspmLevel::Disabled,
+            1 => AspmLevel::L0s,
+            2 => AspmLevel::L1,
+            _ => AspmLevel::L0sAndL1,
+        };
+        assert_eq!(d.negotiated, want, "cap={cap:#x} ctl={ctl:#x}");
+        assert_eq!(d.l0s_exit_latency as u32, (cap >> 12) & 7);
+        assert_eq!(d.l1_exit_latency as u32, (cap >> 15) & 7);
+        assert_eq!(d.clock_power_management, (cap & (1 << 18)) != 0);
+    }
+
+    for _ in 0..20_000 {
+        let u = rng.u32v();
+        let severity = rng.u32v();
+        let corr = rng.u32v();
+        let status = decode_aer_status(u, severity, corr);
+        assert_eq!(status.fatal_bits, u & severity);
+        assert_eq!(status.nonfatal_bits, u & !severity);
+        assert_eq!(status.correctable_bits, corr);
+        let want_class = if status.fatal_bits != 0 {
+            AerErrorClass::Fatal
+        } else if status.nonfatal_bits != 0 {
+            AerErrorClass::NonFatal
+        } else if corr != 0 {
+            AerErrorClass::Correctable
+        } else {
+            AerErrorClass::None
+        };
+        assert_eq!(status.class, want_class);
+
+        let words = [
+            rng.u32v(),
+            u,
+            rng.u32v(),
+            severity,
+            corr,
+            rng.u32v(),
+            rng.u32v(),
+        ];
+        let decoded = decode_aer_capability(&words).expect("minimum AER words");
+        assert_eq!(decoded.status, status);
+        assert_eq!(decoded.uncorrectable_status, u);
+        assert_eq!(decoded.uncorrectable_severity, severity);
+        assert_eq!(decoded.correctable_status, corr);
+
+        let n = rng.below(AER_MIN_WORDS);
+        assert_eq!(
+            decode_aer_capability(&words[..n]),
+            Err(DecodeError::TruncatedWords {
+                need_words: AER_MIN_WORDS,
+                got_words: n,
+            }),
+            "n={n}"
+        );
+    }
+
+    for _ in 0..2_000 {
+        let len = rng.below(65);
+        let mut bytes = [0u8; 64];
+        for b in bytes.iter_mut().take(len) {
+            *b = rng.u32v() as u8;
+        }
+        let res = decode_aer_config_bytes(&bytes[..len]);
+        if !len.is_multiple_of(4) {
+            assert_eq!(
+                res,
+                Err(DecodeError::MisalignedBytes { len_bytes: len }),
+                "len={len}"
+            );
+        } else if len < AER_MIN_BYTES {
+            assert_eq!(
+                res,
+                Err(DecodeError::TruncatedWords {
+                    need_words: AER_MIN_WORDS,
+                    got_words: len / 4,
+                }),
+                "len={len}"
+            );
+        } else {
+            assert!(res.is_ok(), "len={len}");
         }
     }
 }

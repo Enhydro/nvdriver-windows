@@ -261,6 +261,60 @@ fn ecc_overflow_fails_closed_without_partial_update() {
 }
 
 #[test]
+fn pstate_reply_decoder_accepts_only_single_low_bit() {
+    // [V] Fail-closed intersection: exactly one bit within 0..=15.
+    for index in 0..=15u8 {
+        assert_eq!(
+            decode_pstate_reply(1u32 << index).map(PState::index),
+            Some(index)
+        );
+    }
+    for rejected in [
+        0u32,
+        3,
+        1 << 16,
+        (1 << 15) | (1 << 14),
+        u32::MAX,
+        0x8000_0001,
+        0x0001_0001,
+    ] {
+        assert_eq!(decode_pstate_reply(rejected), None, "mask={rejected:#x}");
+    }
+}
+
+#[test]
+fn power_limit_report_separates_live_from_policy_and_zero_row() {
+    // [V] Live limit is current; policy bounds stay labeled; no promotion.
+    let ampere = policy_for(ArchFamily::Ampere);
+    let live = power_limit_report(&ampere, Some(275_000));
+    assert_eq!(live.current_mw, Some(275_000));
+    assert_eq!(live.source, PowerLimitSource::Live);
+    assert_eq!(live.policy_min_mw, Some(ampere.power.min_mw));
+    assert_eq!(live.policy_default_mw, Some(ampere.power.default_mw));
+    assert_eq!(live.policy_max_mw, Some(ampere.power.max_mw));
+
+    let policy_only = power_limit_report(&ampere, None);
+    assert_eq!(policy_only.current_mw, None);
+    assert_eq!(policy_only.source, PowerLimitSource::PolicyDefault);
+    assert_eq!(policy_only.policy_default_mw, Some(ampere.power.default_mw));
+
+    let rubin = policy_for(ArchFamily::Rubin);
+    let unavailable = power_limit_report(&rubin, None);
+    assert_eq!(unavailable.current_mw, None);
+    assert_eq!(unavailable.source, PowerLimitSource::Unavailable);
+    assert_eq!(unavailable.policy_min_mw, None);
+    assert_eq!(unavailable.policy_default_mw, None);
+    assert_eq!(unavailable.policy_max_mw, None);
+
+    let rubin_live = power_limit_report(&rubin, Some(100_000));
+    assert_eq!(rubin_live.current_mw, Some(100_000));
+    assert_eq!(rubin_live.source, PowerLimitSource::Live);
+    assert_eq!(rubin_live.policy_min_mw, None);
+    assert_eq!(rubin_live.policy_default_mw, None);
+    assert_eq!(rubin_live.policy_max_mw, None);
+}
+
+#[test]
 fn report_from_snapshot_seam() {
     // [V] Snapshot fields flow into the report; PCIe codes decode per
     // ctrl2080bus.h (3 = 8 GT/s Gen3, width_code = lane count).
@@ -273,6 +327,7 @@ fn report_from_snapshot_seam() {
         pcie_link_width_lanes: Some(16),
         ..GpuTelemetrySnapshot::default()
     };
+    let ada = policy_for(ArchFamily::Ada);
     let report = report_from_snapshot(ArchFamily::Ada, &snapshot, false, false);
     assert_eq!(report.arch, ArchFamily::Ada);
     assert_eq!(report.temperature_deci_c, Some(900));
@@ -281,23 +336,45 @@ fn report_from_snapshot_seam() {
         THROTTLE_REASON_SW_THERMAL_SLOWDOWN
     );
     assert_eq!(
-        report.effective_power_limit_mw,
-        Some(policy_for(ArchFamily::Ada).power.default_mw),
-        "snapshot without a limit falls back to the policy default"
+        report.effective_power_limit_mw, None,
+        "snapshot without a limit must not promote the policy default"
     );
-    assert!(report.throttle_mask & THROTTLE_REASON_SW_POWER_CAP != 0);
+    assert_eq!(report.power_limit_source, PowerLimitSource::PolicyDefault);
+    assert_eq!(report.policy_power_limit.current_mw, None);
+    assert_eq!(
+        report.policy_power_limit.policy_default_mw,
+        Some(ada.power.default_mw)
+    );
+    assert!(
+        report.throttle_mask & THROTTLE_REASON_SW_POWER_CAP == 0,
+        "SW power cap needs a live limit; policy default is not a limit"
+    );
     assert_eq!(report.pcie_gen, Some(PcieGen::Gen3));
     assert_eq!(report.pcie_bandwidth_gbit_s, Some(128));
 
-    // Snapshot-provided limit wins; idle sets only the idle bit.
+    // Snapshot-provided limit is live and wins; idle sets only the idle bit.
     let idle_snapshot = GpuTelemetrySnapshot {
         power_limit_mw: Some(123_000),
         ..GpuTelemetrySnapshot::default()
     };
     let idle_report = report_from_snapshot(ArchFamily::Pascal, &idle_snapshot, false, true);
     assert_eq!(idle_report.effective_power_limit_mw, Some(123_000));
+    assert_eq!(idle_report.power_limit_source, PowerLimitSource::Live);
+    assert_eq!(idle_report.policy_power_limit.current_mw, Some(123_000));
     assert_eq!(idle_report.throttle_mask, THROTTLE_REASON_GPU_IDLE);
     assert_eq!(idle_report.pcie_gen, None);
+
+    // Draw above a live limit sets SW power cap.
+    let over_power = GpuTelemetrySnapshot {
+        power_draw_mw: Some(124_000),
+        power_limit_mw: Some(123_000),
+        ..GpuTelemetrySnapshot::default()
+    };
+    assert!(
+        report_from_snapshot(ArchFamily::Pascal, &over_power, false, false).throttle_mask
+            & THROTTLE_REASON_SW_POWER_CAP
+            != 0
+    );
 
     // Unknown future speed codes decode to None instead of panicking.
     let future = GpuTelemetrySnapshot {

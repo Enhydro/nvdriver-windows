@@ -58,6 +58,126 @@ pub enum LifecycleError {
     PlanOverflow,
 }
 
+/// Decoded `POWER_ACTION` values from the public Microsoft Learn
+/// `POWER_ACTION` page (`wdm.h`, `ne-wdm-power_action`), in enum order:
+/// `PowerActionNone=0`, `PowerActionReserved=1`, `PowerActionSleep=2`,
+/// `PowerActionHibernate=3`, `PowerActionShutdown=4`,
+/// `PowerActionShutdownReset=5`, `PowerActionShutdownOff=6`,
+/// `PowerActionWarmEject=7`, `PowerActionDisplayOff=8`. Raw 0 keeps the
+/// WI-06 variant name `PowerActionUnspecified` (the public enum calls it
+/// `PowerActionNone`); any other raw value is `Unknown(raw)`, never a
+/// nearest match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerActionKind {
+    PowerActionUnspecified,
+    PowerActionReserved,
+    PowerActionSleep,
+    PowerActionHibernate,
+    PowerActionShutdown,
+    PowerActionShutdownReset,
+    PowerActionShutdownOff,
+    PowerActionWarmEject,
+    PowerActionDisplayOff,
+    Unknown(u32),
+}
+
+/// Decode a raw `POWER_ACTION` value. Total and fail-closed: unknown
+/// values keep the raw value in `Unknown(raw)`.
+pub const fn decode_power_action(raw: u32) -> PowerActionKind {
+    match raw {
+        0 => PowerActionKind::PowerActionUnspecified,
+        1 => PowerActionKind::PowerActionReserved,
+        2 => PowerActionKind::PowerActionSleep,
+        3 => PowerActionKind::PowerActionHibernate,
+        4 => PowerActionKind::PowerActionShutdown,
+        5 => PowerActionKind::PowerActionShutdownReset,
+        6 => PowerActionKind::PowerActionShutdownOff,
+        7 => PowerActionKind::PowerActionWarmEject,
+        8 => PowerActionKind::PowerActionDisplayOff,
+        other => PowerActionKind::Unknown(other),
+    }
+}
+
+/// High-bit flag used when packing an unknown action raw value into a
+/// klog word; named action values use codes 0..=8 directly.
+pub const POWER_ACTION_UNKNOWN_LOG_BIT: u64 = 1 << 63;
+
+impl PowerActionKind {
+    /// Stable numeric klog code (named values 0..=8; `Unknown(raw)` is
+    /// `POWER_ACTION_UNKNOWN_LOG_BIT | raw`). Documentation only: never
+    /// used to drive power behaviour.
+    pub const fn log_code(self) -> u64 {
+        match self {
+            Self::PowerActionUnspecified => 0,
+            Self::PowerActionReserved => 1,
+            Self::PowerActionSleep => 2,
+            Self::PowerActionHibernate => 3,
+            Self::PowerActionShutdown => 4,
+            Self::PowerActionShutdownReset => 5,
+            Self::PowerActionShutdownOff => 6,
+            Self::PowerActionWarmEject => 7,
+            Self::PowerActionDisplayOff => 8,
+            Self::Unknown(raw) => POWER_ACTION_UNKNOWN_LOG_BIT | raw as u64,
+        }
+    }
+}
+
+/// `DeviceUid` classification for `DxgkDdiSetPowerState`: the adapter
+/// itself uses `DISPLAY_ADAPTER_HW_ID` (`video.h`, mirrored in
+/// `nv_win_abi::wddm_args::DISPLAY_ADAPTER_HW_ID`); every other value is
+/// a child-device UID preserved verbatim in `Other(uid)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceUidKind {
+    IsDisplayAdapterHwId,
+    Other(u32),
+}
+
+/// Decode a raw `DeviceUid`.
+pub const fn decode_device_uid(uid: u32) -> DeviceUidKind {
+    if uid == nv_win_abi::wddm_args::DISPLAY_ADAPTER_HW_ID {
+        DeviceUidKind::IsDisplayAdapterHwId
+    } else {
+        DeviceUidKind::Other(uid)
+    }
+}
+
+/// High-bit flag used when packing a child UID into a klog word; adapter
+/// UID uses code 0 and child UID is `DEVICE_UID_OTHER_LOG_BIT | uid`.
+pub const DEVICE_UID_OTHER_LOG_BIT: u64 = 1 << 63;
+
+impl DeviceUidKind {
+    /// Stable numeric klog code for the decoded UID kind.
+    pub const fn log_code(self) -> u64 {
+        match self {
+            Self::IsDisplayAdapterHwId => 0,
+            Self::Other(uid) => DEVICE_UID_OTHER_LOG_BIT | uid as u64,
+        }
+    }
+}
+
+/// Decoded decision inputs of `DxgkDdiSetPowerState` (log-only; no
+/// branch in the handler may depend on these fields). `device_state_raw`
+/// stays raw; existing `wddm_state` range handling is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerDecisionFields {
+    pub action: PowerActionKind,
+    pub uid: DeviceUidKind,
+    pub device_state_raw: u32,
+}
+
+/// Decode the three SetPowerState inputs into decision fields.
+pub const fn decode_power_decision(
+    raw_action: u32,
+    uid: u32,
+    device_state_raw: u32,
+) -> PowerDecisionFields {
+    PowerDecisionFields {
+        action: decode_power_action(raw_action),
+        uid: decode_device_uid(uid),
+        device_state_raw,
+    }
+}
+
 /// One ordered lifecycle operation. Zero hardware touch: the KMD executes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LifecycleStep {

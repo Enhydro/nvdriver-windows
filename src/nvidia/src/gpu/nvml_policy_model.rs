@@ -127,6 +127,25 @@ impl PState {
     }
 }
 
+/// Fail-closed decoder for the raw `PERF_GET_CURRENT_PSTATE`
+/// (`0x2080_2068`) reply word.
+///
+/// Repo wave evidence (`[O]`-repo, documented in
+/// `docs/NVML_POLICY_MODEL.md`) says the live word is a bitmask `1 << N`;
+/// the raw encoding beyond 0..=15 is marked UNVERIFIED in this model.
+/// This decoder accepts only the intersection of both: exactly one bit
+/// set within bits 0..=15. Zero, multi-bit masks, and bits >= 16 fail
+/// closed to `None` instead of guessing a nearest P-state. Source id:
+/// `ctrl2080perf.h:893` (`NV2080_CTRL_CMD_PERF_GET_CURRENT_PSTATE`).
+pub const fn decode_pstate_reply(mask: u32) -> Option<PState> {
+    const LOW_BITS_MASK: u32 = 0x0000_FFFF;
+    let low = mask & LOW_BITS_MASK;
+    if low == 0 || !low.is_power_of_two() || mask != low {
+        return None;
+    }
+    PState::new(low.trailing_zeros() as u8)
+}
+
 // ---------------------------------------------------------------------------
 // PCIe link descriptors (standard rate table; speed codes follow the
 // ctrl2080bus.h field semantics already decoded by telemetry.rs:
@@ -537,13 +556,79 @@ impl EccState {
 // ---------------------------------------------------------------------------
 // Telemetry seam
 // ---------------------------------------------------------------------------
+
+/// Where a reported power limit comes from. Policy rows are generation
+/// defaults, UNVERIFIED per SKU (`docs/NVML_POLICY_MODEL.md`), so they
+/// are labelled separately and never promoted into a live current value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerLimitSource {
+    Live,
+    PolicyDefault,
+    Unavailable,
+}
+
+/// Source-separated power-limit report. `current_mw` is strictly a live
+/// snapshot sample; the `policy_*` triple is labelled POLICY data only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerLimitReport {
+    pub current_mw: Option<u32>,
+    pub source: PowerLimitSource,
+    pub policy_min_mw: Option<u32>,
+    pub policy_default_mw: Option<u32>,
+    pub policy_max_mw: Option<u32>,
+}
+
+/// Build the source-separated power-limit report for one policy row and
+/// optional live snapshot limit. Zero-power policy rows (Rubin) expose no
+/// policy triple and report `Unavailable` when no live value exists.
+pub fn power_limit_report(policy: &NvmlPolicy, live_limit_mw: Option<u32>) -> PowerLimitReport {
+    let policy_present = policy.power.present();
+    let policy_triple = if policy_present {
+        (
+            Some(policy.power.min_mw),
+            Some(policy.power.default_mw),
+            Some(policy.power.max_mw),
+        )
+    } else {
+        (None, None, None)
+    };
+    match live_limit_mw {
+        Some(limit) => PowerLimitReport {
+            current_mw: Some(limit),
+            source: PowerLimitSource::Live,
+            policy_min_mw: policy_triple.0,
+            policy_default_mw: policy_triple.1,
+            policy_max_mw: policy_triple.2,
+        },
+        None if policy_present => PowerLimitReport {
+            current_mw: None,
+            source: PowerLimitSource::PolicyDefault,
+            policy_min_mw: policy_triple.0,
+            policy_default_mw: policy_triple.1,
+            policy_max_mw: policy_triple.2,
+        },
+        None => PowerLimitReport {
+            current_mw: None,
+            source: PowerLimitSource::Unavailable,
+            policy_min_mw: None,
+            policy_default_mw: None,
+            policy_max_mw: None,
+        },
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NvmlReport {
     pub arch: ArchFamily,
     pub throttle_mask: u64,
     pub temperature_deci_c: Option<u32>,
     pub power_draw_mw: Option<u32>,
+    /// Live snapshot limit only; never a policy default.
     pub effective_power_limit_mw: Option<u32>,
+    /// Source label for the power-limit report.
+    pub power_limit_source: PowerLimitSource,
+    /// Source-separated power-limit report (policy bounds labelled POLICY).
+    pub policy_power_limit: PowerLimitReport,
     pub graphics_clock_khz: Option<u32>,
     pub memory_clock_khz: Option<u32>,
     pub pcie_gen: Option<PcieGen>,
@@ -551,10 +636,9 @@ pub struct NvmlReport {
     pub pcie_bandwidth_gbit_s: Option<u32>,
 }
 
-/// Build an NVML report from a telemetry snapshot. The effective
-/// power limit is the snapshot limit when present, else the
-/// generation policy default; throttle evaluation uses the
-/// generation thermal trips.
+/// Build an NVML report from a telemetry snapshot. The effective power
+/// limit is the live snapshot limit only (no policy fallback); throttle
+/// evaluation uses the live limit and generation thermal trips.
 pub fn report_from_snapshot(
     arch: ArchFamily,
     snapshot: &GpuTelemetrySnapshot,
@@ -562,16 +646,8 @@ pub fn report_from_snapshot(
     idle: bool,
 ) -> NvmlReport {
     let policy = policy_for(arch);
-    let effective_limit = match snapshot.power_limit_mw {
-        Some(limit) => Some(limit),
-        None => {
-            if policy.power.present() {
-                Some(policy.power.default_mw)
-            } else {
-                None
-            }
-        }
-    };
+    let power_limit = power_limit_report(&policy, snapshot.power_limit_mw);
+    let effective_limit = snapshot.power_limit_mw;
     let throttle_mask = evaluate_throttle(
         policy.thermal,
         ThrottleInputs {
@@ -595,6 +671,8 @@ pub fn report_from_snapshot(
         temperature_deci_c: snapshot.temperature_deci_c,
         power_draw_mw: snapshot.power_draw_mw,
         effective_power_limit_mw: effective_limit,
+        power_limit_source: power_limit.source,
+        policy_power_limit: power_limit,
         graphics_clock_khz: snapshot.graphics_clock_khz,
         memory_clock_khz: snapshot.memory_clock_khz,
         pcie_gen,

@@ -14,6 +14,14 @@
 //! cited pages except where noted). Pointer-shaped fields are opaque
 //! `u64` integers per crate convention.
 
+/// `DISPLAY_ADAPTER_HW_ID` (video.h): the `DeviceUid` value that targets
+/// the display adapter itself in `DxgkDdiSetPowerState` and
+/// `QUERY_INTERFACE` rather than a child device. Microsoft Learn
+/// (`DXGKDDI_SET_POWER_STATE`, `QUERY_INTERFACE`) cites the `video.h`
+/// macro and its `0xFFFFFFFF` value is defined in the public WDK
+/// `video.h` header.
+pub const DISPLAY_ADAPTER_HW_ID: u32 = 0xFFFF_FFFF;
+
 /// `DXGKARG_SETPALETTE` (d3dkmdt.h) — fields: VidPnSourceId, FirstEntry,
 /// NumEntries, pLookupTable (array of `D3DKMDT_PALETTEDATA` entries).
 /// Learn: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmdt/ns-d3dkmdt-_dxgkarg_setpalette
@@ -1736,6 +1744,7 @@ mod tests {
     #[test]
     fn documented_flag_and_enum_values() {
         // [D] Bit positions and enum ordinals as documented.
+        assert_eq!(DISPLAY_ADAPTER_HW_ID, 0xFFFF_FFFF);
         assert_eq!(SETPOINTERPOSITION_FLAG_VISIBLE, 0x1);
         assert_eq!(SETPOINTERPOSITION_FLAG_PROCEDURAL, 0x2);
         assert_eq!(SETPOINTERPOSITION_FLAG_RESERVED_MASK, 0xFFFF_FFFC);

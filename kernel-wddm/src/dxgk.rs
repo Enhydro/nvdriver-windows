@@ -30,6 +30,15 @@ pub(crate) fn record_if_changed(
     }
 }
 
+/// Maps the pure TDR DDI outcome onto the kernel `NtStatus` (R3/R5).
+fn tdr_outcome_status(outcome: nv_win_core::tdr_recovery::TdrDdiOutcome) -> NtStatus {
+    match outcome {
+        nv_win_core::tdr_recovery::TdrDdiOutcome::Success => NtStatus::SUCCESS,
+        nv_win_core::tdr_recovery::TdrDdiOutcome::Unsuccessful => NtStatus::UNSUCCESSFUL,
+        nv_win_core::tdr_recovery::TdrDdiOutcome::InvalidParameter => NtStatus::INVALID_PARAMETER,
+    }
+}
+
 pub(crate) struct GspLockGuard<'a> {
     lock: &'a AtomicU32,
 }
@@ -272,6 +281,11 @@ pub struct WddmAdapterContext {
     pub hw_exec: *mut HwExecManager,
     pub poller_thread: Pvoid,
     pub poller_stop: AtomicU32,
+    /// Transient TDR pause gate (R6): set before the adapter reset's
+    /// fence-disposition step so the driver-owned completion poller
+    /// skips notify/submit work while reset runs; cleared at Restart
+    /// and Stop/Remove.
+    pub tdr_active: AtomicU32,
     pub gsp_lock: AtomicU32,
     pub last_completed_fence: [AtomicU32; 8],
     /// Per-adapter DMA fence bookkeeping (was process-global, shared across adapters).
@@ -1490,6 +1504,7 @@ pub(crate) mod kmdod;
 pub use kmdod::present_gate::PresentGate;
 mod paging_counters;
 mod perf_availability;
+mod power_log;
 mod stop_trace;
 mod umd_private;
 
@@ -1827,6 +1842,7 @@ unsafe extern "system" fn dxgk_ddi_start_device(
     }
     ctx.d3d_q_head.store(0, Ordering::Release);
     ctx.d3d_q_tail.store(0, Ordering::Release);
+    ctx.tdr_active.store(0, Ordering::Release);
     ctx.gsp_lock.store(0, Ordering::Release);
     ctx.rm_server.init_zeroed();
 
@@ -2243,6 +2259,8 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
     clear_active_adapter_ctx(ctx_ptr);
     // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *ctx_ptr };
+    // R6: Stop clears the transient TDR poller pause gate.
+    ctx.tdr_active.store(0, Ordering::Release);
     // `[V]`-model teardown sequencing (power_lifecycle_model::transition):
     // logs the quiesce + reverse-order teardown plan; the real teardown
     // below still executes. Model state is reset for the next StartDevice
@@ -2391,6 +2409,8 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
     clear_active_adapter_ctx(ctx_ptr);
     // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *ctx_ptr };
+    // R6: Remove clears the transient TDR poller pause gate.
+    ctx.tdr_active.store(0, Ordering::Release);
     // Vblank drain seat (Remove, K1): retire staged flips and disarm
     // before the poller join/free below, matching the Surprise seat.
     // permit=false: no MMIO on the remove path (device may be gone);
@@ -3691,18 +3711,12 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt3(
 
 unsafe extern "system" fn dxgk_ddi_set_power_state(
     miniport_device_context: Pvoid,
-    _hardware_uid: u32,
+    hardware_uid: u32,
     device_power_state: u32,
-    _action_type: u32,
+    action_type: u32,
 ) -> NtStatusRaw {
-    klog::record(b"DdiPower", 0, 0, 0, 0);
-    klog::record(
-        b"SetPwr",
-        u64::from(_hardware_uid),
-        u64::from(device_power_state),
-        u64::from(_action_type),
-        0,
-    );
+    let decision =
+        power_log::decode_and_log_set_power(action_type, hardware_uid, device_power_state);
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
@@ -3712,12 +3726,12 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
     // D0/D3 completions are synchronous in this DDI, so the intermediate
     // state is completed immediately and the merged plan logged. D1/D2
     // have no model event (UNVERIFIED) and stay with `wddm_state` only.
-    if let Some((from, to, plan_len, gpu_steps)) = {
+    if let Some(plan) = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        ctx.present_gate.note_power(device_power_state)
+        ctx.present_gate.note_power(decision)
     } {
-        klog::record(b"PwrPlan", from, to, plan_len, gpu_steps);
+        power_log::log_power_plan(&plan);
     }
     // Vblank power seats (G6): D3 (PowerDeviceD3=4) drains as Stop; D0 (1)
     // installs a fresh chain. Drain never blocks the transition.
@@ -3772,15 +3786,16 @@ unsafe extern "system" fn dxgk_ddi_query_dependent_engine_group(
 /// `DxgkDdiQueryEngineStatus`. IRQL: PASSIVE_LEVEL [D] (pageable;
 /// "should always succeed" per Learn).
 unsafe extern "system" fn dxgk_ddi_query_engine_status(
-    _miniport_device_context: Pvoid,
+    miniport_device_context: Pvoid,
     p_args: Pvoid,
 ) -> NtStatusRaw {
     ddi_count(9);
     // Responsive only for node ordinals the `submit_model` node table
-    // describes; unknown ordinals report not-responsive (status 0)
-    // instead of the previous unconditional 1. Responsiveness is not
-    // utilization: no fake engine usage is produced here. Layout is
-    // pinned in nv_win_abi::wddm_args::DxgkArgQueryEngineStatus [D];
+    // describes and only while the lifecycle is not `TdrResetting`
+    // (R3); unknown ordinals report not-responsive (status 0). The
+    // pure decision also reports the verifiable engine ordinal
+    // (single-engine-per-node table: only 0) for `DdiQEng.d`. Layout
+    // is pinned in nv_win_abi::wddm_args::DxgkArgQueryEngineStatus [D];
     // EngineStatus writes only the Responsive bit (Reserved = 0 [D]).
     if !p_args.is_null() {
         // SAFETY: p_args non-null; DXGKARG_QUERYENGINESTATUS is the
@@ -3790,13 +3805,25 @@ unsafe extern "system" fn dxgk_ddi_query_engine_status(
                 p_args.cast::<nv_win_abi::wddm_args::DxgkArgQueryEngineStatus>(),
             )
         };
-        let responsive =
+        let node_in_table =
             nv_win_core::gpu::submit_model::lookup_ampere_node(arg.node_ordinal as u16).is_some();
-        arg.engine_status = if responsive {
-            nv_win_abi::wddm_args::ENGINESTATUS_RESPONSIVE
+        let lifecycle = if miniport_device_context.is_null() {
+            // Missing context: fail closed as not-responsive.
+            nv_win_core::gpu::power_lifecycle_model::LifecycleState::TdrResetting
         } else {
-            0
+            // SAFETY: miniport_device_context is this adapter's live
+            // WddmAdapterContext (null-checked immediately above).
+            let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
+            // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+            let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+            ctx.present_gate.lifecycle_state()
         };
+        let decision = nv_win_core::tdr_recovery::query_engine_status_decision(
+            node_in_table,
+            lifecycle,
+            arg.engine_ordinal,
+        );
+        arg.engine_status = decision.engine_status;
         // SAFETY: same non-null pinned arg block as the read above.
         unsafe {
             core::ptr::write_unaligned(
@@ -3808,8 +3835,8 @@ unsafe extern "system" fn dxgk_ddi_query_engine_status(
             b"DdiQEng",
             u64::from(arg.node_ordinal),
             u64::from(arg.engine_ordinal),
-            u64::from(responsive),
-            0,
+            u64::from(decision.responsive),
+            u64::from(decision.engine_ordinal_valid),
         );
         return NtStatus::SUCCESS.raw();
     }
@@ -5397,6 +5424,7 @@ unsafe fn notify_dma_completed_sync(
 /// and notifies `dxgkrnl` via `DxgkCbNotifyInterrupt(DXGK_INTERRUPT_DMA_COMPLETED)` as soon
 /// as hardware completes each submission. Keeps `DxgkDdiSubmitCommandVirtual` non-blocking
 /// so `GR0` and `COPY0` can pipeline concurrently without deadlocking `dxgmms2`.
+/// IRQL: PASSIVE_LEVEL (dedicated kernel poller thread; waits with KeDelayExecutionThread).
 unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
     if start_ctx.is_null() {
         // SAFETY: terminal exit of this driver's own poller thread; never returns
@@ -5406,6 +5434,14 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
     // SAFETY: pointer was validated at handler entry and the object stays valid for this call
     let ctx = unsafe { &mut *(start_ctx.cast::<WddmAdapterContext>()) };
     while ctx.poller_stop.load(Ordering::Acquire) == 0 {
+        // R6: transient TDR pause gate — skip notify/submit polling
+        // while ResetFromTimeout runs; Restart/Stop/Remove clear it.
+        if ctx.tdr_active.load(Ordering::Acquire) != 0 {
+            let interval: i64 = -10_000;
+            // SAFETY: the LARGE_INTEGER timeout is stack storage initialized above; PASSIVE_LEVEL wait
+            unsafe { KeDelayExecutionThread(0, 0, &interval) };
+            continue;
+        }
         let mut any_pending = false;
         if !ctx.hw_exec.is_null() {
             // SAFETY: pointer was validated at handler entry and the object stays valid for this call
@@ -5448,10 +5484,11 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
                         } else {
                             cur
                         };
-                        if ch
-                            .notified_fence
-                            .compare_exchange(not, done, Ordering::AcqRel, Ordering::Acquire)
-                            .is_ok()
+                        if ctx.tdr_active.load(Ordering::Acquire) == 0
+                            && ch
+                                .notified_fence
+                                .compare_exchange(not, done, Ordering::AcqRel, Ordering::Acquire)
+                                .is_ok()
                         {
                             if done == sub {
                                 ch.stall_fence.store(0, Ordering::Release);
@@ -5553,6 +5590,9 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
         }
         // Drain any D3D12 submissions queued from DISPATCH_LEVEL and submit them to the GPU.
         while !ctx.hw_exec.is_null() {
+            if ctx.tdr_active.load(Ordering::Acquire) != 0 {
+                break;
+            }
             let head = ctx.d3d_q_head.load(Ordering::Acquire);
             let tail = ctx.d3d_q_tail.load(Ordering::Acquire);
             if head == tail {
@@ -5590,7 +5630,7 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
                 } else {
                     true
                 };
-                if done_now {
+                if done_now && ctx.tdr_active.load(Ordering::Acquire) == 0 {
                     // SAFETY: per notify_dma_completed_sync's contract; ctx/channel/fence state validated by the poller loop above
                     unsafe {
                         notify_dma_completed_sync(ctx, item.fence_id, item.node_ord, item.eng_ord)
@@ -6752,12 +6792,18 @@ unsafe fn notify_dma_preempted_sync(
         );
     }
 }
+/// `DxgkDdiPreemptCommand`. IRQL: DISPATCH_LEVEL, nonpageable [D]
+/// (any non-success return bugchecks `0x119` p1=`0x2` [D], so every
+/// path including null arguments returns SUCCESS via the pure decision).
 unsafe extern "system" fn dxgk_ddi_preempt_command(
     miniport_device_context: Pvoid,
     args: *const DxgkArgPreemptCommand,
 ) -> NtStatusRaw {
     if miniport_device_context.is_null() || args.is_null() {
-        return NtStatus::INVALID_PARAMETER.raw();
+        klog::record(b"Preempt", 0, 0, 0, 0);
+        let decision =
+            nv_win_core::tdr_recovery::preempt_command_decision(false, false, 0, false, 0);
+        return tdr_outcome_status(decision.outcome).raw();
     }
     // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
@@ -6788,15 +6834,34 @@ unsafe extern "system" fn dxgk_ddi_preempt_command(
             u64::from(arg.flags),
         );
     }
-    let last_done = ctx.fences.last_notified(node_ord as usize);
-    let st = {
+    let (decision, last_done) = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        ctx.wddm_state.preempt_command(fence)
+        let last_notified = ctx.fences.last_notified(node_ord as usize);
+        let last_submitted = ctx.fences.last_submitted(node_ord as usize);
+        let work_pending = !nv_win_core::fence_tracker::is_stale(last_notified, last_submitted);
+        let decision = nv_win_core::tdr_recovery::preempt_command_decision(
+            true,
+            true,
+            fence,
+            work_pending,
+            last_notified,
+        );
+        if let nv_win_core::tdr_recovery::PreemptAction::SubmitPreempt {
+            preemption_fence_id,
+        } = decision.action
+        {
+            let _ = ctx.wddm_state.preempt_command(preemption_fence_id);
+        }
+        // R5: refresh the lock-free CollectDbgInfo mirrors.
+        publish_tdr_dbg_mirrors(ctx);
+        (decision, last_notified)
     };
-    // SAFETY: per notify_dma_preempted_sync's contract; ctx/fence state validated by the caller sync-exec path above
-    unsafe { notify_dma_preempted_sync(ctx, fence, node_ord, eng_ord, last_done) };
-    NtStatus::from_nv_status(st).raw()
+    if decision.notify_dma_preempted {
+        // SAFETY: per notify_dma_preempted_sync's contract; ctx/fence state validated by the caller sync-exec path above
+        unsafe { notify_dma_preempted_sync(ctx, fence, node_ord, eng_ord, last_done) };
+    }
+    tdr_outcome_status(decision.outcome).raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_control_interrupt(
@@ -7362,6 +7427,29 @@ static TDR_RESET_SEQ: AtomicU64 = AtomicU64::new(0);
 /// Last `DxgkDdiCollectDbgInfo` reason (lock-free mirror written at
 /// that seat; logged as `TdrRst.a`, R1).
 static LAST_DBGINFO_REASON: AtomicU64 = AtomicU64::new(0);
+/// Lock-free `CollectDbgInfo` payload mirrors (R5), written at the
+/// Reset/Restart/Preempt seats and read at the level-zero
+/// `CollectDbgInfo` callback without taking `state_lock`.
+static DBG_RESET_COUNT: AtomicU32 = AtomicU32::new(0);
+static DBG_RC_TRIGGERS: AtomicU32 = AtomicU32::new(0);
+static DBG_F0_COMPLETED: AtomicU32 = AtomicU32::new(0);
+static DBG_F0_NOTIFIED: AtomicU32 = AtomicU32::new(0);
+static DBG_F0_SUBMITTED: AtomicU32 = AtomicU32::new(0);
+
+/// Publishes the lock-free `CollectDbgInfo` mirrors from adapter state.
+/// Caller holds `state_lock` (or is otherwise serialized against the
+/// writers); this helper takes no lock itself.
+fn publish_tdr_dbg_mirrors(ctx: &WddmAdapterContext) {
+    let reset_seq = TDR_RESET_SEQ.load(Ordering::Relaxed);
+    DBG_RESET_COUNT.store(reset_seq.min(u32::MAX as u64) as u32, Ordering::Relaxed);
+    DBG_RC_TRIGGERS.store(ctx.wddm_state.watchdog.rc_triggers, Ordering::Relaxed);
+    DBG_F0_COMPLETED.store(
+        ctx.last_completed_fence[0].load(Ordering::Acquire),
+        Ordering::Relaxed,
+    );
+    DBG_F0_NOTIFIED.store(ctx.fences.last_notified(0), Ordering::Relaxed);
+    DBG_F0_SUBMITTED.store(ctx.fences.last_submitted(0), Ordering::Relaxed);
+}
 
 /// `DxgkDdiResetFromTimeout`. IRQL: PASSIVE_LEVEL [D] (pageable;
 /// synchronous with every other KMD function except runtime-power
@@ -7374,15 +7462,22 @@ unsafe extern "system" fn dxgk_ddi_reset_from_timeout(
     }
     // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
-    // Vblank drain seat (TDR reset): retire staged flips exactly once as
-    // cancellations BEFORE the DMA-fence fixup loop below (checklist).
-    // Drain order unchanged (R2 reorders `note_tdr` later); the retired
-    // count and the pre-reset watchdog count are captured for `TdrRst`.
-    let (retired, watchdog_before) = {
+    // R6: pause the driver-owned completion poller before any reset
+    // step and specifically before the fence-disposition loop below;
+    // RestartFromTimeout and Stop/Remove clear the gate.
+    ctx.tdr_active.store(1, Ordering::Release);
+    // R2: §4 steps 1-4 + 7 under one state_lock hold with the
+    // lifecycle flip first: note_tdr(true) clears permits/epoch and
+    // enters TdrResetting before anything is synthesized, then the
+    // unconditional EN clear, the exactly-once flip drain/notifier
+    // unbind, and the wddm_state transition. The retired drain count
+    // and pre-reset watchdog count are captured for `TdrRst` (R1).
+    let (retired, watchdog_before, reset_seq, tdr_to, tdr_len, tdr_status) = {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        // K3: EN clear is de-init — unconditional on TDR (never sampled
-        // after note_tdr cleared permits; never on Surprise below).
+        let (tdr_to, tdr_len) = ctx.present_gate.note_tdr(true);
+        // K3: EN clear is de-init — unconditional on TDR (never
+        // sampled after note_tdr cleared permits; never on Surprise).
         let _ = crate::vblank_chain::control_vblank(
             &mut ctx.vblank_chain,
             &mut ctx.bar0_map,
@@ -7392,16 +7487,30 @@ unsafe extern "system" fn dxgk_ddi_reset_from_timeout(
         );
         let retired = crate::vblank_chain::tdr_reset(&mut ctx.vblank_chain);
         let watchdog_before = u64::from(ctx.wddm_state.watchdog.tdr_reset_count);
-        (retired, watchdog_before)
+        let reset_seq = TDR_RESET_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+        let tdr_status = ctx.wddm_state.reset_from_timeout();
+        publish_tdr_dbg_mirrors(ctx);
+        (
+            retired,
+            watchdog_before,
+            reset_seq,
+            tdr_to,
+            tdr_len,
+            tdr_status,
+        )
     };
     let tdr_record = nv_win_core::tdr_recovery::TdrResetRecord {
         collect_reason: LAST_DBGINFO_REASON.load(Ordering::Relaxed),
         flip_retired: retired,
-        reset_seq: TDR_RESET_SEQ.fetch_add(1, Ordering::Relaxed) + 1,
+        reset_seq,
         watchdog_count_before: watchdog_before,
     };
     let (rec_a, rec_b, rec_c, rec_d) = tdr_record.fields();
     klog::record(b"TdrRst", rec_a, rec_b, rec_c, rec_d);
+    // `[V]`-model TDR reset sequencing (power_lifecycle_model::TdrReset):
+    // logs the preempt/abandon/reset/rebuild plan; logged outside the
+    // adapter lock (klog takes its own lock).
+    klog::record(b"TdrPlan", tdr_to, tdr_len, 0, 0);
     if !ctx.hw_exec.is_null() {
         // SAFETY: ctx.hw_exec is this adapter's live pool manager (non-null checked by the caller branch above)
         let hw = unsafe { &*ctx.hw_exec };
@@ -7421,19 +7530,7 @@ unsafe extern "system" fn dxgk_ddi_reset_from_timeout(
             }
         }
     }
-    // `[V]`-model TDR reset sequencing (power_lifecycle_model::TdrReset):
-    // logs the preempt/abandon/reset/rebuild plan; the fence fixups and
-    // wddm_state transition below still execute. Logged outside the
-    // adapter lock (klog takes its own lock).
-    let (tdr_to, tdr_len) = {
-        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
-        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        ctx.present_gate.note_tdr(true)
-    };
-    klog::record(b"TdrPlan", tdr_to, tdr_len, 0, 0);
-    // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
-    let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-    NtStatus::from_nv_status(ctx.wddm_state.reset_from_timeout()).raw()
+    NtStatus::from_nv_status(tdr_status).raw()
 }
 
 /// `DxgkDdiRestartFromTimeout`. IRQL: PASSIVE_LEVEL [D] (pageable;
@@ -7466,9 +7563,17 @@ unsafe extern "system" fn dxgk_ddi_restart_from_timeout(
         (r.0, r.1, restart_code)
     };
     klog::record(b"TdrPlan", tdr_to, tdr_len, 1, restart_code);
-    // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
-    let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-    NtStatus::from_nv_status(ctx.wddm_state.restart_from_timeout()).raw()
+    let st = {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        let st = ctx.wddm_state.restart_from_timeout();
+        // R5: refresh mirrors; R6: resume the completion poller now
+        // that the restart transition completed.
+        publish_tdr_dbg_mirrors(ctx);
+        ctx.tdr_active.store(0, Ordering::Release);
+        st
+    };
+    NtStatus::from_nv_status(st).raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_acquire_swizzling_range(
@@ -7656,10 +7761,19 @@ unsafe extern "system" fn dxgk_ddi_set_pointer_shape(_adapter: Pvoid, args: Pvoi
 /// generally; TDR reasons 0x117/0x141 require PASSIVE + pageable).
 /// Writes a bounded fixed diagnostic record into the dxgkrnl-owned
 /// buffer (32 B max, clamped to BufferSize); pExtension is optional
-/// [D] and left untouched. No locks or waits are taken.
+/// [D] and left untouched. No locks or waits are taken (R5): the
+/// payload is encoded from the lock-free atomics refreshed at the
+/// Reset/Restart/Preempt seats.
 unsafe extern "system" fn dxgk_ddi_collect_dbg_info(_adapter: Pvoid, args: Pvoid) -> NtStatusRaw {
     if args.is_null() {
-        return NtStatus::INVALID_PARAMETER.raw();
+        let verdict = nv_win_core::tdr_recovery::collect_dbg_info_decision(false, false, 0);
+        let status = match verdict {
+            nv_win_core::tdr_recovery::CollectDbgInfoVerdict::Unsuccessful => {
+                NtStatus::UNSUCCESSFUL
+            }
+            nv_win_core::tdr_recovery::CollectDbgInfoVerdict::Success { .. } => NtStatus::SUCCESS,
+        };
+        return status.raw();
     }
     // SAFETY: args non-null; DXGKARG_COLLECTDBGINFO is the pinned
     // 32-byte mirror; read_unaligned is alignment-safe.
@@ -7671,29 +7785,38 @@ unsafe extern "system" fn dxgk_ddi_collect_dbg_info(_adapter: Pvoid, args: Pvoid
     // Lock-free mirror for the next `TdrRst.a` (R1); this seat stays
     // level-zero-safe (no lock taken here).
     LAST_DBGINFO_REASON.store(u64::from(parsed.reason), Ordering::Relaxed);
-    let buf = parsed.buffer as *mut u8;
-    let cap = parsed.buffer_size.min(32);
-    let written = if buf.is_null() { 0 } else { cap };
+    let verdict = nv_win_core::tdr_recovery::collect_dbg_info_decision(
+        true,
+        parsed.buffer != 0,
+        parsed.buffer_size,
+    );
+    let written = match verdict {
+        nv_win_core::tdr_recovery::CollectDbgInfoVerdict::Unsuccessful => {
+            return NtStatus::UNSUCCESSFUL.raw();
+        }
+        nv_win_core::tdr_recovery::CollectDbgInfoVerdict::Success { written } => written,
+    };
     if written > 0 {
+        let record = nv_win_core::tdr_recovery::TdrDbgInfoRecord {
+            reason: parsed.reason,
+            reset_count: DBG_RESET_COUNT.load(Ordering::Relaxed),
+            rc_triggers: DBG_RC_TRIGGERS.load(Ordering::Relaxed),
+            node0_last_completed: DBG_F0_COMPLETED.load(Ordering::Relaxed),
+            node0_last_notified: DBG_F0_NOTIFIED.load(Ordering::Relaxed),
+            node0_last_submitted: DBG_F0_SUBMITTED.load(Ordering::Relaxed),
+        };
+        let mut payload = [0u8; nv_win_core::tdr_recovery::DBGINFO_PAYLOAD_LEN];
+        nv_win_core::tdr_recovery::encode_collect_dbg_info_payload(record, &mut payload);
+        let buf = parsed.buffer as *mut u8;
         // SAFETY: pBuffer is the dxgkrnl-owned report buffer [D];
-        // every write is clamped to BufferSize (<= 32 bytes total).
+        // written <= 32 = payload length, already clamped to
+        // BufferSize by the pure decision, and non-null via written > 0.
         unsafe {
-            if written >= 8 {
-                core::ptr::write_unaligned(buf.cast::<u64>(), 0x4E56_4442_4731_3031_u64);
-            }
-            if written >= 16 {
-                core::ptr::write_unaligned(buf.add(8).cast::<u32>(), parsed.reason);
-                core::ptr::write_unaligned(buf.add(12).cast::<u32>(), 0);
-            }
-            if written >= 24 {
-                core::ptr::write_unaligned(buf.add(16).cast::<u64>(), parsed.buffer_size);
-            }
-            if written >= 32 {
-                core::ptr::write_unaligned(buf.add(24).cast::<u64>(), call_no);
-            }
+            core::ptr::copy_nonoverlapping(payload.as_ptr(), buf, written as usize);
         }
     }
     static DBGINF_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+    let written_u64 = u64::from(written);
     let key = u64::from(parsed.reason) | (((written > 0) as u64) << 32);
     record_if_changed(
         &DBGINF_LAST,
@@ -7701,7 +7824,7 @@ unsafe extern "system" fn dxgk_ddi_collect_dbg_info(_adapter: Pvoid, args: Pvoid
         key,
         u64::from(parsed.reason),
         parsed.buffer_size,
-        written,
+        written_u64,
         call_no,
     );
     NtStatus::SUCCESS.raw()

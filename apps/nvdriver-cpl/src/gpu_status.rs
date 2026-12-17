@@ -9,6 +9,8 @@ use nv_win_core::gpu::chip_arch::ArchFamily;
 pub struct OfflineModelDiagnostics {
     pub architecture: &'static str,
     pub throttle_mask: u64,
+    /// Graded status-line text; unknown reasons render as `unavailable`.
+    pub throttle_status: String,
     pub policy_power_limit_mw: Option<u32>,
     pub ecc_state: &'static str,
     pub nvenc_count: u8,
@@ -27,6 +29,7 @@ impl Default for OfflineModelDiagnostics {
         Self {
             architecture: "unavailable",
             throttle_mask: 0,
+            throttle_status: "unavailable".to_owned(),
             policy_power_limit_mw: None,
             ecc_state: "not queried",
             nvenc_count: 0,
@@ -44,10 +47,9 @@ impl Default for OfflineModelDiagnostics {
 
 pub fn offline_model_diagnostics() -> OfflineModelDiagnostics {
     use nv_win_core::gpu::bar_engine_init_model::{plan_cold_boot, BarInitPlan};
-    use nv_win_core::gpu::nvml_policy_model::{
-        evaluate_throttle, policy_for, report_from_snapshot, ThrottleInputs,
-    };
+    use nv_win_core::gpu::nvml_policy_model::{policy_for, report_from_snapshot};
     use nv_win_core::gpu::telemetry::GpuTelemetrySnapshot;
+    use nv_win_core::gpu::thermal_monitor::ThrottleReport;
     use nv_win_core::gpu::video_engine_model::{caps_for, max_sessions, VideoEngineKind};
     use nv_win_core::gpu::vram_vaspace_model::{PhysicalMemory, PhysicalSegmentKind};
 
@@ -58,17 +60,11 @@ pub fn offline_model_diagnostics() -> OfflineModelDiagnostics {
     const FALLBACK_BAR1: u64 = 256 * MIB;
     let architecture = ArchFamily::Ampere;
     let snapshot = GpuTelemetrySnapshot::default();
-    let policy = report_from_snapshot(architecture, &snapshot, false, false);
-    let throttle_mask = evaluate_throttle(
-        policy_for(architecture).thermal,
-        ThrottleInputs {
-            temperature_deci_c: snapshot.temperature_deci_c,
-            power_draw_mw: snapshot.power_draw_mw,
-            power_limit_mw: policy.effective_power_limit_mw,
-            hw_slowdown: false,
-            idle: false,
-        },
-    );
+    let report = report_from_snapshot(architecture, &snapshot, false, false);
+    let throttle_report =
+        ThrottleReport::from_policy_and_snapshot(&policy_for(architecture), &snapshot);
+    let throttle_mask = throttle_report.active_mask();
+    let throttle_status = throttle_status_line(&throttle_report);
     let caps = caps_for(architecture);
     let memory = PhysicalMemory::new(SAMPLE_VRAM, SAMPLE_VRAM, SAMPLE_VRAM, 0, 4 * GIB);
     let rebar_bar1_bytes = memory
@@ -87,7 +83,8 @@ pub fn offline_model_diagnostics() -> OfflineModelDiagnostics {
     OfflineModelDiagnostics {
         architecture: "Ampere (model input only)",
         throttle_mask,
-        policy_power_limit_mw: policy.effective_power_limit_mw,
+        throttle_status,
+        policy_power_limit_mw: report.effective_power_limit_mw,
         ecc_state: "not queried",
         nvenc_count: caps.nvenc_count,
         nvdec_count: caps.nvdec_count,
@@ -275,6 +272,42 @@ pub fn lifecycle_diagnostic() -> LifecycleDiagnostic {
     }
 }
 
+/// Render one throttle reason; unknown inputs are always `unavailable`
+/// and are never rendered as `no`/`inactive`.
+fn reason_label(knowledge: nv_win_core::gpu::thermal_monitor::ReasonKnowledge) -> &'static str {
+    use nv_win_core::gpu::thermal_monitor::ReasonKnowledge;
+    match knowledge {
+        ReasonKnowledge::Known(true) => "active",
+        ReasonKnowledge::Known(false) => "inactive",
+        ReasonKnowledge::Unknown => "unavailable",
+    }
+}
+
+/// Human-readable status line for the graded throttle report. Policy
+/// trips are explicitly labelled POLICY; unknown live reasons render as
+/// `unavailable`.
+pub fn throttle_status_line(
+    report: &nv_win_core::gpu::thermal_monitor::ThrottleReport,
+) -> String {
+    let trips = match (
+        report.policy_trip_slowdown_deci_c,
+        report.policy_trip_shutdown_deci_c,
+    ) {
+        (Some(slowdown), Some(shutdown)) => format!(
+            "policy trips (POLICY, 0.1 C): slowdown={slowdown} shutdown={shutdown}"
+        ),
+        _ => "policy trips: unavailable".to_owned(),
+    };
+    format!(
+        "SW thermal slowdown: {}; HW thermal slowdown: {}; SW power cap: {}; HW slowdown: {}; GPU idle: {}; {trips}",
+        reason_label(report.sw_thermal_slowdown),
+        reason_label(report.hw_thermal_slowdown),
+        reason_label(report.sw_power_cap),
+        reason_label(report.hw_slowdown),
+        reason_label(report.idle),
+    )
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GpuStatusView {
     pub adapter_id: u32,
@@ -415,6 +448,10 @@ impl GpuStatusView {
             self.offline_models.nvdec_count,
             self.offline_models.ofa_count,
             self.offline_models.nvenc_sessions_max
+        ));
+        lines.push(format!(
+            "Offline throttle reasons: {}",
+            self.offline_models.throttle_status
         ));
         lines.push(format!(
             "Synthetic VRAM/BAR1: {} / {} MiB ReBAR vs {} MiB fallback; BAR init plan: {} steps",
@@ -575,5 +612,71 @@ mod tests {
         assert_eq!(model.rebar_bar1_bytes, model.vram_bytes);
         assert_eq!(model.fallback_bar1_bytes, 256 * 1024 * 1024);
         assert!(model.bar_init_step_count > 0);
+    }
+
+    #[test]
+    fn throttle_status_renders_unknown_as_unavailable_never_no() {
+        use nv_win_core::gpu::thermal_monitor::{ReasonKnowledge, ThrottleReport};
+        let unknown = ThrottleReport {
+            sw_thermal_slowdown: ReasonKnowledge::Unknown,
+            hw_thermal_slowdown: ReasonKnowledge::Unknown,
+            sw_power_cap: ReasonKnowledge::Unknown,
+            hw_slowdown: ReasonKnowledge::Unknown,
+            idle: ReasonKnowledge::Unknown,
+            policy_trip_slowdown_deci_c: None,
+            policy_trip_shutdown_deci_c: None,
+        };
+        let line = throttle_status_line(&unknown);
+        assert_eq!(line.matches("unavailable").count(), 6, "{line}");
+        assert!(!line.contains("inactive"), "{line}");
+        assert!(!line.split_whitespace().any(|word| word == "no"), "{line}");
+
+        let mixed = ThrottleReport {
+            sw_thermal_slowdown: ReasonKnowledge::Known(true),
+            hw_thermal_slowdown: ReasonKnowledge::Known(false),
+            sw_power_cap: ReasonKnowledge::Unknown,
+            hw_slowdown: ReasonKnowledge::Unknown,
+            idle: ReasonKnowledge::Known(false),
+            policy_trip_slowdown_deci_c: Some(850),
+            policy_trip_shutdown_deci_c: Some(950),
+        };
+        let mixed_line = throttle_status_line(&mixed);
+        assert!(mixed_line.contains("SW thermal slowdown: active"), "{mixed_line}");
+        assert!(
+            mixed_line.contains("HW thermal slowdown: inactive"),
+            "{mixed_line}"
+        );
+        assert!(mixed_line.contains("SW power cap: unavailable"), "{mixed_line}");
+        assert!(
+            mixed_line.contains("policy trips (POLICY, 0.1 C): slowdown=850 shutdown=950"),
+            "{mixed_line}"
+        );
+
+        let model = offline_model_diagnostics();
+        assert!(model.throttle_status.contains("unavailable"));
+        assert!(!model.throttle_status.contains("inactive"));
+        let adapter = AdapterInfo {
+            adapter_id: 1,
+            name: "GPU mock".to_owned(),
+            branch: "test".to_owned(),
+            driver_version: 1,
+            vram_total_mb: None,
+            vram_free_mb: None,
+            pci_location: None,
+            rebar_state: None,
+            tcc_mode_state: None,
+            power_state: None,
+            nvenc_sessions_max: None,
+            feature_mask: None,
+            wddm_caps_mask: None,
+            cuda_api_version: None,
+            cuda_uva_range: None,
+            p2p_caps_mask: None,
+        };
+        let view = GpuStatusView::from_adapter(&adapter, Telemetry::default());
+        assert!(view
+            .lines()
+            .iter()
+            .any(|line| line.starts_with("Offline throttle reasons: ") && line.contains("unavailable")));
     }
 }

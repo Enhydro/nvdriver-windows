@@ -196,7 +196,9 @@ class RealRepoTests(unittest.TestCase):
         # query_dependent_engine_group (+2) gained IRQL docs.
         # Floor lowered 85 -> 82 in TDR R1/R4: reset_engine,
         # reset_from_timeout, restart_from_timeout gained IRQL docs.
-        self.assertGreaterEqual(report["totals"]["gaps"], 82)
+        # Floor lowered 82 -> 80 in TDR R2/R3/R5/R6: preempt_command
+        # and hw_completion_poller gained IRQL docs.
+        self.assertGreaterEqual(report["totals"]["gaps"], 80)
         self.assertGreaterEqual(report["totals"]["files_scanned"], 18)
 
 
