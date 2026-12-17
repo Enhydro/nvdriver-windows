@@ -106,7 +106,7 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         "frame-stats" => frame_stats_command(&filtered[1..], json),
         "hud" => hud_command(&filtered[1..], backend, json),
         "display" => display(backend, &filtered[1..]),
-        "profiles" => profiles(&filtered[1..], profile_file.as_deref()),
+        "profiles" => profiles(&filtered[1..], backend, profile_file.as_deref()),
         "unlocks" => unlocks(backend, filtered.get(1)),
         "tuning" => tuning(
             backend,
@@ -219,6 +219,17 @@ fn typed_json(
         }
         "profiles" => {
             let action = args.first().map(String::as_str).unwrap_or("list");
+            if action == "pick" {
+                if args.len() != 1 {
+                    return Err("usage: profiles pick [--json]".to_owned());
+                }
+                let path = profile_path
+                    .map(PathBuf::from)
+                    .unwrap_or_else(profile_path_default);
+                let profile = load_profiles(&path)?;
+                let rows = profile_picker_rows(backend, &profile)?;
+                return Ok(crate::json::profile_picker(&rows, "mock"));
+            }
             if action == "effective" {
                 let executable = args.get(1).ok_or("usage: profiles effective APP.exe")?;
                 let path = profile_path
@@ -237,7 +248,7 @@ fn typed_json(
                 let profile = load_profiles(&path)?;
                 return Ok(crate::json::profile_apps(&profile.application_names()));
             }
-            profiles(args, profile_path)?;
+            profiles(args, backend, profile_path)?;
             let path = profile_path
                 .map(PathBuf::from)
                 .unwrap_or_else(profile_path_default);
@@ -866,7 +877,7 @@ fn help() -> String {
         "  display check MODE [--hdr] [--vrr] [--mpo-planes N] validate modeled display features",
         "  display audio [--edid PATH]   show InfoFrame and ELD model summary",
         "  display scanout-status         report active and inactive CCD paths",
-        "  profiles [list|schema|preset|reset|export|import|diff] inspect local profiles",
+        "  profiles [list|schema|preset|reset|export|import|diff|pick] inspect local profiles or mock process picker",
         "  profiles set global KEY VALUE",
         "  profiles set app EXE KEY VALUE",
         "  --profile-file PATH           select local profile persistence file",
@@ -1485,13 +1496,21 @@ fn render_topology(topology: &DisplayTopology, validate: bool) -> Result<String,
     Ok(output)
 }
 
-fn profiles(args: &[String], selected_path: Option<&std::path::Path>) -> Result<String, String> {
+fn profiles(
+    args: &[String],
+    backend: &mut dyn GpuControlBackend,
+    selected_path: Option<&std::path::Path>,
+) -> Result<String, String> {
     let path = selected_path
         .map(PathBuf::from)
         .unwrap_or_else(profile_path);
     let mut profile = load_profiles(&path)?;
     match args.first().map(String::as_str).unwrap_or("list") {
         "list" => Ok(render_profiles(&profile)),
+        "pick" if args.len() == 1 => {
+            let rows = profile_picker_rows(backend, &profile)?;
+            Ok(render_picker(&rows))
+        }
         "list-apps" => {
             if profile.applications.is_empty() {
                 return Ok("No per-application profiles saved.\n".to_owned());
@@ -1639,6 +1658,48 @@ fn append_settings_diff(
             ));
         }
     }
+}
+
+fn profile_picker_rows(
+    backend: &mut dyn GpuControlBackend,
+    profiles: &ProfileSet,
+) -> Result<Vec<crate::app_picker::PickerRow>, String> {
+    if !backend.is_mock() {
+        return Err(
+            "profiles pick is available only with the mock backend (--mock); live process enumeration is not wired"
+                .to_owned(),
+        );
+    }
+    let processes = crate::app_picker::ProcessSource::list_processes(backend)
+        .map_err(|error| error.to_string())?;
+    Ok(crate::app_picker::picker_rows(&processes, profiles))
+}
+
+fn render_picker(rows: &[crate::app_picker::PickerRow]) -> String {
+    let mut output = String::from(
+        "Running applications (source: mock fixture; read-only process picker; no live process enumeration)\n",
+    );
+    if rows.is_empty() {
+        output.push_str("No attachable running applications.\n");
+        return output;
+    }
+    for row in rows {
+        output.push_str(&format!(
+            "  pid {}  {}  app_key={}  [{}]\n",
+            row.pid,
+            row.display_name,
+            row.app_key,
+            if row.already_attached {
+                "attached"
+            } else {
+                "not attached"
+            }
+        ));
+    }
+    output.push_str(
+        "Attaching edits only the local profile scope; no driver setting is applied and no registry value is written.\n",
+    );
+    output
 }
 
 fn render_profiles(profiles: &ProfileSet) -> String {
@@ -2183,6 +2244,107 @@ mod tests {
         assert!(json.contains("\"label\":\"SM clock\",\"value_text\":\"1800 MHz\",\"source\":\"mock\",\"available\":true"));
         assert!(run(&["hud".into()], &mut backend).is_err());
         assert!(run(&["hud".into(), "show".into(), "extra".into()], &mut backend).is_err());
+    }
+
+    #[test]
+    fn profiles_pick_lists_mock_processes_with_attachment_state() {
+        let mut backend = MockBackend::default();
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("nvdriver-cpl-pick-{}.ini", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let path_arg = path.to_string_lossy().into_owned();
+        let text = run(
+            &[
+                "profiles".into(),
+                "pick".into(),
+                "--profile-file".into(),
+                path_arg.clone(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert_eq!(
+            text,
+            include_str!("../tests/fixtures/profiles_pick_mock_golden.txt")
+        );
+
+        run(
+            &[
+                "profiles".into(),
+                "set".into(),
+                "app".into(),
+                "game.exe".into(),
+                "low_latency_mode".into(),
+                "on".into(),
+                "--profile-file".into(),
+                path_arg.clone(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        let attached = run(
+            &[
+                "profiles".into(),
+                "pick".into(),
+                "--profile-file".into(),
+                path_arg.clone(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(attached.contains("app_key=examplegame.exe  [not attached]"));
+        run(
+            &[
+                "profiles".into(),
+                "set".into(),
+                "app".into(),
+                "examplegame.exe".into(),
+                "low_latency_mode".into(),
+                "on".into(),
+                "--profile-file".into(),
+                path_arg.clone(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        let attached = run(
+            &[
+                "profiles".into(),
+                "pick".into(),
+                "--profile-file".into(),
+                path_arg.clone(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(attached.contains("app_key=examplegame.exe  [attached]"));
+        let json = run(
+            &[
+                "--json".into(),
+                "profiles".into(),
+                "pick".into(),
+                "--profile-file".into(),
+                path_arg,
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(json.contains("\"command\":\"profiles\",\"action\":\"pick\",\"ok\":true"));
+        assert!(json.contains("\"source\":\"mock\""));
+        assert!(json.contains("\"pid\":4242,\"app_key\":\"examplegame.exe\""));
+        assert!(json.contains("\"already_attached\":true"));
+        assert!(run(
+            &[
+                "profiles".into(),
+                "pick".into(),
+                "extra".into(),
+                "--profile-file".into(),
+                path.to_string_lossy().into_owned()
+            ],
+            &mut backend
+        )
+        .is_err());
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

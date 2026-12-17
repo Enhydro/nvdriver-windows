@@ -97,6 +97,7 @@ pub struct GuiState {
     pub topology_error: Option<String>,
     pub klog_error: Option<String>,
     pub health_assessment: crate::driver_health::HealthAssessment,
+    pub picker_rows: Vec<crate::app_picker::PickerRow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,6 +327,14 @@ impl GuiState {
             crate::driver_health::HealthInputs::healthy_mock().assess()
         } else {
             crate::driver_health::HealthInputs::default().assess()
+        };
+        self.picker_rows = if backend.is_mock() {
+            crate::app_picker::picker_rows(
+                &crate::app_picker::mock_processes(),
+                &self.profiles,
+            )
+        } else {
+            Vec::new()
         };
         let mut errors = Vec::new();
         self.adapter_query_error = None;
@@ -818,6 +827,7 @@ impl GuiState {
                         .as_ref()
                         .map(|(app, values)| (app.as_str(), values)),
                     selected_adapter_id: self.selected_adapter_id,
+                    picker_rows: &self.picker_rows,
                     mock: self.mock_backend,
                 })
             }

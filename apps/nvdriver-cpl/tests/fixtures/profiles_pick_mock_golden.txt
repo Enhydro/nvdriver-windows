@@ -1,0 +1,5 @@
+Running applications (source: mock fixture; read-only process picker; no live process enumeration)
+  pid 4242  ExampleGame.EXE (Example Game)  app_key=examplegame.exe  [not attached]
+  pid 1337  launcher.exe  app_key=launcher.exe  [not attached]
+  pid 9001  notepad.exe (Untitled - Notepad)  app_key=notepad.exe  [not attached]
+Attaching edits only the local profile scope; no driver setting is applied and no registry value is written.

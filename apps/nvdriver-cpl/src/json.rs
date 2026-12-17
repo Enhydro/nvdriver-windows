@@ -462,6 +462,27 @@ pub fn display_apply(
     format!("{{\"command\":\"display\",\"ok\":true,\"action\":\"apply\",\"confirmed\":{},\"mock\":{},\"writes_enabled\":{},\"mode_plan\":{{\"width\":{},\"height\":{},\"refresh_num\":{},\"refresh_den\":{},\"hdr10\":{},\"wide_color\":{},\"vrr\":{}}},\"message\":{}}}\n",confirmed,mock,confirmed,plan.mode.width,plan.mode.height,plan.mode.refresh_num,plan.mode.refresh_den,plan.hdr10,plan.wide_color,plan.vrr,quote(message))
 }
 
+pub fn profile_picker(rows: &[crate::app_picker::PickerRow], source: &str) -> String {
+    let items = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{{\"pid\":{},\"app_key\":{},\"display_name\":{},\"already_attached\":{}}}",
+                row.pid,
+                quote(&row.app_key),
+                quote(&row.display_name),
+                row.already_attached
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"command\":\"profiles\",\"action\":\"pick\",\"ok\":true,\"source\":{},\"rows\":[{}]}}\n",
+        quote(source),
+        items
+    )
+}
+
 pub fn profiles(profile: &ProfileSet, action: &str, other: Option<&ProfileSet>) -> String {
     let schema = if action == "schema" {
         format!(

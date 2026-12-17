@@ -1,3 +1,4 @@
+pub mod app_picker;
 pub mod backend;
 pub mod cli;
 pub mod diagnostics;

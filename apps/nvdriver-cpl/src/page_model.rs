@@ -9,6 +9,7 @@
 //! backend fixtures are kept separate and every page renders a mock-source
 //! banner whenever the selected backend is the deterministic mock.
 
+use crate::app_picker::PickerRow;
 use crate::backend::{AdapterInfo, Telemetry, TuningLimits, TuningState};
 use crate::diagnostics::{DisplayStatusReport, ScanoutReport};
 use crate::display::{format_audio_summary, format_mode, DisplayAudioSummary, DisplayTopology};
@@ -57,6 +58,7 @@ pub enum QuerySource {
     BackendTuningLimits,
     AdapterCapabilityQueries,
     DriverHealthModel,
+    ProcessPickerModel,
 }
 
 impl QuerySource {
@@ -88,6 +90,9 @@ impl QuerySource {
             }
             Self::DriverHealthModel => {
                 "Injected read-only driver health model (no live SetupAPI/SCM/registry read)"
+            }
+            Self::ProcessPickerModel => {
+                "Injected/mock process picker model (no live process enumeration)"
             }
         }
     }
@@ -1055,6 +1060,7 @@ pub struct ProfilesPageInput<'a> {
     pub selected_setting: Option<(&'a str, &'a str)>,
     pub effective: Option<(&'a str, &'a BTreeMap<String, ResolvedSetting>)>,
     pub selected_adapter_id: Option<u32>,
+    pub picker_rows: &'a [PickerRow],
     pub mock: bool,
 }
 
@@ -1094,6 +1100,34 @@ pub fn profiles_page(input: ProfilesPageInput<'_>) -> PageModel {
     page.push_detail(
         "Driver apply status: NOT SUPPORTED — no verified 3D profile consumer in this build (live apply not available)",
         RowSource::NoLiveQuery("no verified 3D profile consumer in this build"),
+    );
+    if input.picker_rows.is_empty() {
+        page.rows.push(ViewRow::not_available(
+            "Add from running apps",
+            RowSource::NoLiveQuery("no live process enumeration in this build"),
+            "process picker unavailable (live Toolhelp32 seam not wired)",
+        ));
+    } else {
+        for row in input.picker_rows {
+            page.rows.push(ViewRow::available(
+                format!("Add from running apps: {}", row.display_name),
+                format!(
+                    "pid {} app_key={} [{}]; attaching edits only the local profile file (no driver effect, no registry write)",
+                    row.pid,
+                    row.app_key,
+                    if row.already_attached {
+                        "attached"
+                    } else {
+                        "not attached"
+                    }
+                ),
+                source(input.mock, QuerySource::ProcessPickerModel),
+            ));
+        }
+    }
+    page.push_detail(
+        "Windows GPU preference (registry UserGpuPreferences) is not available in this build (not read or written; OPEN-3a).",
+        RowSource::NoLiveQuery("OS GPU preference bridge not wired; not available"),
     );
     for (key, _) in SETTING_SCHEMA {
         let app_value = input
@@ -1934,6 +1968,7 @@ mod tests {
                     selected_setting: None,
                     effective: None,
                     selected_adapter_id: Some(0x600),
+                    picker_rows: &[],
                     mock: false,
                 }),
             ),
@@ -2330,6 +2365,50 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn profiles_page_lists_picker_rows_or_explicitly_marks_picker_unavailable() {
+        let profiles = ProfileSet::default();
+        let rows = crate::app_picker::picker_rows(
+            &crate::app_picker::mock_processes(),
+            &profiles,
+        );
+        let page = profiles_page(ProfilesPageInput {
+            profiles: &profiles,
+            scope: ProfileScope::Application,
+            selected_app: None,
+            selected_setting: None,
+            effective: None,
+            selected_adapter_id: Some(0x600),
+            picker_rows: &rows,
+            mock: true,
+        });
+        assert!(page.is_honest_backing());
+        let row = page
+            .row("Add from running apps: ExampleGame.EXE (Example Game)")
+            .expect("picker row present");
+        assert!(row.text().contains("app_key=examplegame.exe"));
+        assert!(row.text().contains("[not attached]"));
+        assert!(row.text().contains("no registry write"));
+        assert!(page
+            .render_lines(true)
+            .iter()
+            .any(|line| line.contains("not available in this build")));
+        let page = profiles_page(ProfilesPageInput {
+            profiles: &profiles,
+            scope: ProfileScope::Global,
+            selected_app: None,
+            selected_setting: None,
+            effective: None,
+            selected_adapter_id: None,
+            picker_rows: &[],
+            mock: false,
+        });
+        assert!(page.is_honest_backing());
+        assert!(page
+            .row("Add from running apps")
+            .is_some_and(|row| row.text().contains("process picker unavailable")));
+    }
 
     #[test]
     fn driver_health_scenarios_match_line_and_json_goldens() {
