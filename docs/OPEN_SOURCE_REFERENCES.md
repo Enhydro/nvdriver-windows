@@ -6,19 +6,37 @@ catalogue (`SRC-1`, `SRC-1b`), the per-OPEN answer sweeps (`SRC-2`,
 sweeps (`PAPER-1`, `PAPER-1b`, `PAPER-2`, `PAPER-3`). Per-item paper
 and repository details live in [PAPERS.md](open-sources/PAPERS.md),
 [REPOS_AND_TOOLS.md](open-sources/REPOS_AND_TOOLS.md), and
-[ROUND2_SOURCES.md](open-sources/ROUND2_SOURCES.md). **Hard rule:** only genuinely open-source /
-openly licensed material may be used, with the exact file or URL and
-the license cited. Public or free-to-read material without a clear
-open license is forbidden and is listed under §3. Short quotes only; no
-proprietary path, binary, or decompiled output was read. No claim here
-upgrades any `[VM]` or `[H]` status: every "answered" row is
-header-derived or Linux-proven, and Windows/GA104 runtime behaviour
-still needs the named probe or enabled run.
+[ROUND2_SOURCES.md](open-sources/ROUND2_SOURCES.md). **License rule —
+two classes (reconciles the open-license rule with the AGENTS.md
+citation exception):**
+
+- **Class O (open-licensed):** genuinely open-source / openly licensed
+  code, docs, papers, or data, with the exact file/URL and license
+  cited. Only Class O may be pulled in/pinned as source or copied (with
+  license/attribution compatibility). Merely public or free-to-read
+  NVIDIA material without an explicit open license is **not** Class O
+  and stays forbidden (AGENTS.md / DOC-1 wording governs on any
+  tension).
+- **Class C (public contract/standard citation exception):** public
+  Microsoft WDK / Windows Learn documentation and public industry
+  specifications, which AGENTS.md explicitly allows as implementation
+  references. These are **not** open source and are not pulled into the
+  repo; cite/summarize short contract facts only, never copy prose,
+  tables, or code. Paywalled/member-only standards are not public and
+  are excluded in §3.
+
+Rows below state their class: **Class C rows are marked explicitly; all
+unmarked rows are Class O**. Short quotes only; no proprietary path,
+binary, or decompiled output was read. No claim here upgrades any
+`[VM]` or `[H]` status: every "answered" row is header-derived or
+Linux-proven, and Windows/GA104 runtime behaviour still needs the named
+probe or enabled run.
 
 ## 1. License table [A]
 
-**All rows are license facts recorded by the three research sweeps
-`[A]`;** verify per-file SPDX again at pull-in time.
+**All rows are license facts recorded by the research sweeps `[A]`
+(Class key: unmarked = Class O; marked = Class C);** verify per-file
+SPDX/current license again at pull-in time.
 
 | Source | URL / path | License | What it may back |
 |---|---|---|---|
@@ -43,10 +61,11 @@ still needs the named probe or enabled run.
 | IGT / edid-decode / libdisplay-info / libdrm | [igt-gpu-tools](https://gitlab.freedesktop.org/drm/igt-gpu-tools), [edid-decode](https://git.linuxtv.org/edid-decode.git), [libdisplay-info](https://gitlab.freedesktop.org/emersion/libdisplay-info), [libdrm](https://gitlab.freedesktop.org/mesa/drm) | MIT (per-file SPDX check; libdisplay-info test blobs CC-BY-4.0) | KMS vblank/async-flip/VRR test design checklist; three-way EDID/CTA/DisplayID corroboration |
 | `windows-drivers-rs` / `cargo-wdk` | [github.com/microsoft/windows-drivers-rs](https://github.com/microsoft/windows-drivers-rs), crates.io `cargo-wdk` | Apache-2.0 (per-file MIT OR Apache-2.0) | Rust WDK build/package workflow patterns only; no display/`dxgkrnl` API subset yet |
 | PE/INF checkers: `pefile`, `blint`, `capa`, `wininfparser` | [pefile](https://github.com/erocarrera/pefile), [blint](https://github.com/owasp-dep-scan/blint), [capa](https://github.com/mandiant/capa), [wininfparser](https://github.com/arutar/wininfparser) | MIT / MIT / Apache-2.0 / MIT (verify `LICENSE`; older records say GPL-3.0) | Independent PE parser + mitigation cross-checks; optional capability smoke scan; offline INF parse checks |
-| `proptest` / `uefi-rs` / `CuAssembler` / `maxas` / `DocumentSASS` / `cubit` / `NVBench` / `Looking Glass` | GitHub crates/projects listed in [REPOS_AND_TOOLS.md](open-sources/REPOS_AND_TOOLS.md) | MIT, MIT OR Apache-2.0, MIT, MIT, MIT, MIT, Apache-2.0, GPL-2.0 (per row) | Host property tests (dev-dep only), UEFI runner pattern, offline SASS hints, compute benchmark notes, VFIO observation (run-only) |
+| `proptest` / `uefi-rs` / `CuAssembler` / `maxas` / `NVBench` / `Looking Glass` | GitHub crates/projects listed in [REPOS_AND_TOOLS.md](open-sources/REPOS_AND_TOOLS.md) | MIT OR Apache-2.0 / MIT OR Apache-2.0 / MIT / MIT / Apache-2.0 / GPL-2.0 (per row) | Host property tests (dev-dep only), UEFI runner pattern, offline SASS hints (established tools only), compute benchmark notes, VFIO observation (run-only) |
+| Ubuntu official documentation (GPU virtualisation page) | [GPU virtualisation page](https://ubuntu.com/os/docs/latest/how-to/virtualization/gpu-virtualization-with-qemu-kvm/) | **CC BY-SA 4.0 unless the individual document says otherwise** — [Official Ubuntu Documentation legal terms](https://help.ubuntu.com/legal.html); page footer "licensed under CC-BY-SA-4.0" (CC BY-SA 4.0 is an open license, distinct from OSI code-license approval) | VFIO/IOMMU passthrough recipe facts (cite/summarize with attribution; QEMU upstream GPL-2.0 remains the implementation source) |
 | Linux kernel design docs (`dma-fence`, `drm/scheduler`, KMS atomic, `drm_vblank`, `Documentation/rust`, `nouveau.rst`) | torvalds/linux (rolling `master`; pin at pull) | GPL-2.0 or per-file MIT-style permission header (per row) | TDR/fence contract, scheduler entity/credit model, atomic validate-then-apply, hardware-vblank completion, `no_std` Rust hygiene |
 | Openly licensed papers | Per-item URLs and licenses in [PAPERS.md](open-sources/PAPERS.md) | CC BY 4.0 / CC BY-SA 3.0 / CC BY-SA 4.0 | Backs design rationale only: microarchitecture, UVM/paging analogues, GSP/FSP engine boot shape, power/DVFS, VRR policy, fuzzing and Rust hygiene |
-| Microsoft Learn (WDDM/PCI docs) | learn.microsoft.com WDDM/PCI pages already cited in-tree | **Not open source** (all rights reserved) | Cite/summarize contract facts only, short quotes; never copy tables or pages |
+| Microsoft Learn (WDDM/PCI docs) | learn.microsoft.com WDDM/PCI pages already cited in-tree | **Class C — citation-only exception, NOT open source** (all rights reserved; allowed as contract reference by AGENTS.md) | Cite/summarize short contract facts only; never copy tables/pages or treat as open-licensed source; prefer pinned CC BY 4.0 MicrosoftDocs repo text when available |
 | MicrosoftDocs `windows-driver-docs-ddi`, `windows-driver-docs`, `win32` (SRC-2b) | [windows-driver-docs-ddi](https://github.com/MicrosoftDocs/windows-driver-docs-ddi), [windows-driver-docs](https://github.com/MicrosoftDocs/windows-driver-docs), [win32](https://github.com/MicrosoftDocs/win32) | **CC BY 4.0** docs (`LICENSE`), **MIT** code (`LICENSE-CODE`); win32 CC BY 4.0 | Citable Microsoft contract pages (DXGK handle validation/escape returns, CRTC_VSYNC/DPC/flip/scanline contracts, INF/pnputil, TDR, HVCI checklist, SetupAPI `ERROR_WRONG_INF_STYLE`) — see [ROUND2_SOURCES.md](open-sources/ROUND2_SOURCES.md) §2; AGENTS already allows public Microsoft docs, license recorded per row |
 | Round-2 sources (SRC-1b N1–N22, PAPER-1b Q-01–Q-14) | See [ROUND2_SOURCES.md](open-sources/ROUND2_SOURCES.md) and [PAPERS.md](open-sources/PAPERS.md) §5 | MIT / GPL-2.0 / MIT-style permission (Linux DRM headers, no SPDX) / CC BY / CC BY-SA / CC BY 2.0 BE per row | DP Adaptive-Sync DPCD/SDP offsets, interrupt maps/RM vector controls, scanline/vblank RM readbacks, WinImm channel class, GSP heap/RPC pointers, Mesa `nil`/MME sync, runlist/TSG mechanism papers, FOSDEM/XDC talks, MIT project docs |
 
@@ -143,28 +162,32 @@ other license-blocked artifacts (see [REPOS_AND_TOOLS.md](open-sources/REPOS_AND
 ## 3. Excluded material (not open source) [A]
 
 **These were not relied on beyond identification `[A]`** and must not be
-pulled into the repo:
+pulled into the repo. Class C (public Microsoft contract docs/public
+industry specifications) is a citation-only exception in §1, not an
+open license; its prose/tables still must not be copied, and
+paywalled/member standards are not public and stay excluded here:
 
 | Excluded | Reason |
 |---|---|
 | `docs.nvidia.com` / `developer.nvidia.com` SDK, driver, CUDA/NVML/NVAPI internals and marketing pages | Not under an open license; public/free-to-read alone is insufficient |
 | `download.nvidia.com` driver binaries (`.run`/`.sys`/`.dll`) and GSP firmware blobs (`.bin`/`.fw`) | Closed source; loading from the user's own system at runtime is the only sanctioned use |
 | Proprietary NVIDIA SDK headers outside `open-gpu-kernel-modules` / `open-gpu-doc` | Proprietary |
-| PCI-SIG Resizable BAR ECN PDFs; VESA E-EDID, CTA-861, DisplayPort and HDMI Forum specification PDFs | Member/paywalled standards; use Linux `drm_edid.c`/`pci_regs.h` and in-tree section summaries, keeping the no-spec-text-quoted discipline |
+| PCI-SIG Resizable BAR ECN PDFs; VESA E-EDID, CTA-861, DisplayPort and HDMI Forum specification PDFs | Member/paywalled/NDA standards — not public, so not in the Class C public-spec citation exception and not Class O; use Linux `drm_edid.c`/`pci_regs.h`/`drm_dp.h` and in-tree section summaries, keeping the no-spec-text-quoted discipline |
 | Open-IOV GSP/GSP-RM notes (open-iov.org, GitHub `arthurrasmusson/open-iov`) | License `NOASSERTION`/"Other"; fails the open-license rule until a clear OSI license is published |
 | Stock-driver RE artifacts (`~/nvdriver-ref/stock-windows/`, `ghidra-*`, `vbios/`, disassembly, VBIOS dumps, golden captures as code source) | Proprietary and forbidden by AGENTS.md clean-room rule |
 | Stock `nvlddmkm.sys`, CUDA toolkit runtime/libs, NVIDIA UMD/Nsight/NVML binary libs | Proprietary; no explicit open license |
 | Windows HLK / WHCP test harness | Closed Microsoft framework |
 | GPU-PV host partition driver / `GPUPARAV` | Closed Microsoft and vendor components; no sample source |
 | `DirectML.dll` redistributable | Closed license, no source |
-| WDK header redistributions as source input | Development license, not OSI open source; public Learn docs of the same contracts are citable |
-| Microsoft Learn prose/tables as copied text | Not OSI-licensed for verbatim reuse; cite/summarize contract facts only |
+| WDK header redistributions as source input | Development license, not open source; public Learn docs of the same contracts are Class C citation-only |
+| Microsoft Learn prose/tables as copied text | Class C citation exception only; not open-licensed for verbatim reuse — cite/summarize short contract facts only |
 | arXiv papers carrying only the default arXiv non-exclusive license (incl. *Dissecting Volta/Turing/Hopper*, *GPUvm* paper text, *GCAPS*/RTGPU/VUDA, Klein variable frame timing) | Non-exclusive/free-to-read only, **not** an open license; must not be cited as paper backing |
 | USENIX papers (Gdev, GPUvm, TimeGraph, GPREEMPT, Rust-for-Linux empirical study) | Free-to-read; authors retain copyright, no CC license |
 | ACM/IEEE/Springer/Wiley publisher-copyright papers and author PDFs with no CC license (GPUswap/GPrioSwap, Bakita RTAS'24, Capodieci, Trans-FW, Allen TACO'24, Slavenburg SID'20, CHERI CC BY-ND, etc.) | No open license or ND/NC form outside the acceptable set |
 | No-license artifacts/repos: UNC `gpu-microbench`/`nvdebug`, DAMSEL/GT200 code, `dpcd_parser`, F2Asm/`nvdisasm-re`/nvsass-disassembler, Airlie LPC slides, Open-IOV notes | No explicit license, `NOASSERTION`, conflicting terms, or unverified provenance; full list in companion files |
 | GPGPU-Sim / Accel-Sim code | GitHub `NOASSERTION`, mixed academic terms |
-| `infverif`/`inf2cat` as source; NVIDIA vGPU/GRID docs, Hyper-V GPU-PV host stack, Windows HLK harness; Ubuntu/Canonical docs prose | Closed WDK binaries (external validator only), proprietary/closed, or public-to-read non-OSI docs (cite facts only) |
+| `infverif`/`inf2cat` as source; NVIDIA vGPU/GRID docs, Hyper-V GPU-PV host stack, Windows HLK harness | Closed WDK binaries (external validator only) or proprietary/closed components; not Class O, not Class C sources (external validators only) |
+| `DocumentSASS`, `cubit` (SASS encoding repos) | Provenance quarantine: encodings inferred from closed-tool (`nvdisasm`) output; derived from proprietary output, so **do not use** and no content is taken from them (see [REPOS_AND_TOOLS.md](open-sources/REPOS_AND_TOOLS.md) §8) |
 | Microsoft PE/COFF specification (`pecoff_v93`); VESA DisplayPort standards; CTA-861/HDMI specs; PCI-SIG ECNs/Base Spec | Not open: all-rights-reserved with limited patent covenant / member-only "DISTRIBUTION TO NON-MEMBERS IS PROHIBITED" / CTA "not licensed under an open source license" / PCI-SIG no-license click-through; use repo PE measurements + open `llvm-objdump`, Linux `drm_edid.c`/`drm_dp.h`/`pci_regs.h` instead |
 | Round-2 excluded works: theses (Bakita UNC, Gilman WPI, Tanasić UPC/TDX, Pratheek IISc, Delestrac HAL, Missouri), no-CC decks (several XDC/LPC/Kernel Recipes/FOSDEM 2016), WHDC TDR 2009 paper, 404 guessed doc paths, unmerged VFIO RFC | Per-item reasons in [PAPERS.md](open-sources/PAPERS.md) §5 and [ROUND2_SOURCES.md](open-sources/ROUND2_SOURCES.md); "In Copyright"/private-use/no-statement is not open; talk-slide license is per-deck, never per-venue |
 
@@ -176,7 +199,9 @@ open source addresses it. All cells are static `[A]` evidence; no row
 authorizes a hardware write. License shorthand: OGM =
 `open-gpu-kernel-modules` (MIT); OGD = `open-gpu-doc` (MIT); NOUV =
 `linux-nouveau` (GPL-2.0 tree, per-file SPDX); MS-PL = reference-only
-`Windows-driver-samples`; S17 = MS Learn (cite-only, not open source).
+`Windows-driver-samples`; S17 = MS Learn (**Class C citation-only
+exception, not open source**; pinned MicrosoftDocs repo rows are
+Class O CC BY 4.0 docs).
 
 | Row | OPEN item | Answer status | Citation (file:line + license) | Repo pin / test it unlocks |
 |---|---|---|---|---|

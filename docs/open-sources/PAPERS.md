@@ -1,13 +1,17 @@
 # Open-licensed papers and kernel design documents [A]
 
 Companion to [../OPEN_SOURCE_REFERENCES.md](../OPEN_SOURCE_REFERENCES.md),
-synthesising PAPER-1 and PAPER-2 (`[A]`, 2026-12-17). **Hard rule:** only
-items with an explicit open license (CC BY / CC BY-SA / CC0, or
+synthesising PAPER-1 and PAPER-2 (`[A]`, 2026-12-17). **Class key:**
+every included row here is **Class O** (open-licensed); only items with
+an explicit open license (CC BY / CC BY-SA / CC0, or
 MIT/Apache/BSD/GPL/LGPL) are included, each with its URL and license.
-arXiv's default non-exclusive license and USENIX free-to-read papers
-are **not** open licenses and are excluded (§4). Short quotes only; no
-paper closes a probe-required flip OPEN, and nothing here upgrades a
-`[VM]`/`[H]` claim.
+**Class C** (public Microsoft WDK/Learn docs and public industry
+specifications allowed by AGENTS.md as short-form contract citations,
+not open source) is recorded in the main doc / ROUND2_SOURCES, not as
+paper backing. arXiv's default non-exclusive license and USENIX
+free-to-read papers are **not** open licenses and are excluded (§4).
+Short quotes only; no paper closes a probe-required flip OPEN, and
+nothing here upgrades a `[VM]`/`[H]` claim.
 
 ## 1. GPU internals papers (PAPER-1) [A]
 
@@ -91,7 +95,7 @@ leave are covered only by open code/manuals listed in the main doc.
 | ACM/IEEE/Springer/Wiley publisher-copyright or author-PDF-only: GPUswap/GPrioSwap (VEE'15/SYSTOR'17), Bakita & Anderson (RTAS'24), Capodieci (EMSOFT'18/RTSS'18), Trans-FW (HPCA'23), Allen demand paging (TACO'24), Price CSRD, Slavenburg SID'20, DAMSEL paper text (ICPE'22), ASPLOS'14 address translation, EoSS SASS, ACSAC'24 Rust security, CHERI CCS'25 (CC BY-ND), StepStone/DR.FUZZ | No open license, or ND/NC form outside the acceptable set |
 | CC BY-NC/ND variants: Data-Driven DVFS (2305.06782, CC BY-NC-ND 4.0), Lodger (2612.14113, CC BY-NC-SA 4.0) | Outside the acceptable license set |
 | No explicit license on PDFs: Peres PMU power talks (XDC'13/OSPERT'13), Airlie nouveau/GSP LPC 2022–2023 slides, Open-IOV notes (page claims CC-BY-4.0 but repo is NOASSERTION) | No clear open license; conflicting terms treated as not clearly open |
-| Microsoft Learn WDDM/VidMm/GpuMmu/TDR/HwFlipQueue pages; NVIDIA whitepapers and docs.nvidia.com pages | All rights reserved / proprietary documentation terms; cite contract facts short-form only, no copied text or tables |
+| Microsoft Learn WDDM/VidMm/GpuMmu/TDR/HwFlipQueue pages as paper/copy source; NVIDIA whitepapers and docs.nvidia.com pages | Learn is **Class C** citation-only exception (not open source; short contract facts only, no copied text/tables); NVIDIA whitepapers/docs are proprietary |
 
 ## 5. Round-2 papers, talks and project docs (PAPER-1b) [A]
 

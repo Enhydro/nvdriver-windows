@@ -3,9 +3,13 @@
 Companion to [../OPEN_SOURCE_REFERENCES.md](../OPEN_SOURCE_REFERENCES.md),
 synthesising PAPER-3 (`[A]`, 2026-12-17). Every row carries URL and
 license; items marked "verify at pull-in" need a per-file SPDX check.
-Reference-only means extract contracts/lessons, never copy code bodies
-into the MIT Rust driver. **No repository here closes a probe-required
-flip OPEN or a packaging OPEN.**
+**Class key:** rows here are **Class O (open-licensed)**; **Class C**
+(public Microsoft WDK/Learn docs and public industry specifications
+allowed by AGENTS.md as short-form contract citations, not open source)
+is marked where it appears in the main doc. Reference-only means
+extract contracts/lessons, never copy code bodies into the MIT Rust
+driver. **No repository here closes a probe-required flip OPEN or a
+packaging OPEN.**
 
 ## 1. Rust Windows driver infrastructure [A]
 
@@ -48,8 +52,10 @@ checklists and invariants.
 ## 4. RE / SASS analysis aids (offline hints only) [A]
 
 **All rows are offline analysis aids only `[A]`;** none backs a kernel
-seat or becomes a runtime dependency, and RE-derived encodings carry
-provenance caution.
+seat or becomes a runtime dependency. **Quarantined / do not use:**
+`DocumentSASS` and `cubit` are excluded from usable sources (their
+encodings are derived from closed-tool `nvdisasm` output — see §8); no
+content is taken from them.
 
 | Source | URL | License | Backs work area / what it answers |
 |---|---|---|---|
@@ -57,8 +63,6 @@ provenance caution.
 | `maxas` | [github.com/NervanaSystems/maxas](https://github.com/NervanaSystems/maxas) | MIT | Maxwell SASS assembler; pre-Ampere ISA hints, stale |
 | `KeplerAs` | [github.com/PAA-NCIC/PPoPP2017_artifact](https://github.com/PAA-NCIC/PPoPP2017_artifact) | MIT (survey records) | Kepler artifact; oldest-arch hints only |
 | GPU Ocelot | [github.com/gtcasl/gpuocelot](https://github.com/gtcasl/gpuocelot) | BSD-3-Clause | PTX dynamic compilation/analysis; dead upstream, historical |
-| `DocumentSASS` | [github.com/0xD0GF00D/DocumentSASS](https://github.com/0xD0GF00D/DocumentSASS) | MIT | SASS encoding hints inferred from closed-tool output; provenance caution, corroborate first |
-| `cubit` | [github.com/kacper-daftcode/cubit](https://github.com/kacper-daftcode/cubit) | MIT | Rust SASS assembler for Blackwell SM120-class; new/unproven, same provenance caution |
 
 ## 5. Research artifacts, virtualization and observation [A]
 
@@ -72,7 +76,7 @@ pulled as code into the driver.
 | Looking Glass | [github.com/gnif/LookingGlass](https://github.com/gnif/LookingGlass) | GPL-2.0 | Host-side VFIO guest-display observation; run-only, never link |
 | `virtio-win` pkg scripts | [github.com/virtio-win/virtio-win-pkg-scripts](https://github.com/virtio-win/virtio-win-pkg-scripts) | BSD-3-Clause | Test-sign/package flow (PKG-1) |
 | Linux Hyper-V vPCI docs | [docs.kernel.org/virt/hyperv/vpci.html](https://docs.kernel.org/virt/hyperv/vpci.html) | GPL-2.0 (kernel docs) | DDA terminology/mechanism (Linux host side) |
-| Ubuntu GPU-virtualization docs | [ubuntu.com/server/docs](https://ubuntu.com/server/docs/how-to/graphics/gpu-virtualization-with-qemu-kvm/) | **Not OSI** (Canonical docs terms) | Cite the `vfio-pci` recipe facts only; QEMU upstream docs are the open source |
+| Ubuntu official GPU-virtualisation docs | [GPU virtualisation page](https://ubuntu.com/os/docs/latest/how-to/virtualization/gpu-virtualization-with-qemu-kvm/) | **CC BY-SA 4.0 unless the individual document says otherwise** — [Official Ubuntu Documentation legal terms](https://help.ubuntu.com/legal.html); current page footer states CC-BY-SA-4.0 (not OSI-approved as a code license does not make it non-open) | VFIO/IOMMU passthrough recipe facts with attribution; QEMU upstream GPL-2.0 remains the implementation source |
 
 ## 6. INF tooling and PE/driver verification [A]
 
@@ -108,8 +112,9 @@ only.
 | GPGPU-Sim / Accel-Sim | GitHub license `NOASSERTION`, mixed academic terms — not a single clear grant |
 | DAMSEL / GT200 microbenchmark repos | No licensed repo found; papers only |
 | F2Asm, `edmcman/nvdisasm-re`, `nvsass-disassembler` | License/provenance not verified; encodings derived from closed `nvdisasm` output need audit |
+| `DocumentSASS`, `cubit` | **Quarantined — do not use:** SASS encodings inferred from closed-tool (`nvdisasm`) output, so provenance is tainted by proprietary output and cannot be treated as an open-licensed source; no content is derived from them |
 | `atseanpaul/dpcd_parser` | No standard license declared |
 | `infverif` / `inf2cat` as source | Closed Microsoft WDK binaries (external validators only) |
 | NVIDIA vGPU/GRID docs, Hyper-V GPU-PV host stack, Windows HLK harness | Proprietary/closed; no open vGPU/GPU-PV implementation found |
-| Canonical/Ubuntu docs prose, Microsoft Learn prose | Public to read/cite only, not OSI for copying |
+| Microsoft Learn prose/tables copied verbatim | **Class C citation exception only** (AGENTS.md): public docs are not open-licensed for verbatim reuse — cite/summarize short contract facts only, never copy text/tables; pinned MicrosoftDocs repo pages are Class O CC BY 4.0 where used |
 | `DirectML.dll`, stock NVIDIA binaries/firmware, proprietary ref trees | Closed source / AGENTS.md clean-room prohibition |

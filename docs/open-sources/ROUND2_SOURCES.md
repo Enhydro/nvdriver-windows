@@ -1,12 +1,18 @@
 # Round-2 open sources (SRC-1b and SRC-2b) [A]
 
 Companion to [../OPEN_SOURCE_REFERENCES.md](../OPEN_SOURCE_REFERENCES.md),
-synthesising SRC-1b and SRC-2b (`[A]`, 2026-12-17). Only clearly
-open-licensed items are included, each with path/URL and license.
-**No item here closes P1 `PRESENT_COUNT` production, P2 Windows UPDATE
-ordering, P3 arm-time address, or the ReBAR Windows resize seat.**
-Probe-required six and packaging OPENs stay open except where a named
-discriminator is recorded below.
+synthesising SRC-1b and SRC-2b (`[A]`, 2026-12-17). **Class key:** rows
+below are **Class O** where a pinned repo license is recorded (MIT,
+GPL-2.0, MIT-style, CC BY 4.0 / CC BY-SA, CC BY 2.0 BE, or pinned
+MicrosoftDocs repo CC BY 4.0 docs / MIT code); **Class C** is the
+AGENTS.md public-Microsoft-doc / public-industry-spec citation
+exception (not open source, short contract facts only, no copied
+prose/tables) — see the main doc. Only clearly open-licensed items are
+pulled in, each with path/URL and license. **No item here closes P1
+`PRESENT_COUNT` production, P2 Windows UPDATE ordering, P3 arm-time
+address, or the ReBAR Windows resize seat.** Probe-required six and
+packaging OPENs stay open except where a named discriminator is
+recorded below.
 
 ## 1. SRC-1b new sources N1–N22 [A]
 
@@ -79,9 +85,11 @@ the main doc §3 still stand.
 
 ## 2. SRC-2b Microsoft open doc repositories [A]
 
-**Rows are license-verified at the pinned commits `[A]`;** AGENTS.md
-already allows public Microsoft WDK/Learn docs as contract references,
-but the license is recorded here for every use. Attribution duty: cite
+**Rows are license-verified at the pinned commits `[A]` (Class O —
+open-licensed docs/code; the online Learn site without a stated repo
+license is Class C citation-only per the main doc);** AGENTS.md already
+allows public Microsoft WDK/Learn docs as contract references, but the
+license is recorded here for every use. Attribution duty: cite
 Microsoft + repo + page title/section.
 
 | Source | URL / path | License | What it answers / backs |
