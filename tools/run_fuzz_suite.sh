@@ -21,7 +21,7 @@ timeout 600 bash -c '
     --test fuzz_gate5_rollback --test fuzz_gate6_rehearsal --test fuzz_rm_link_transport --test fuzz_gmmu_root_install --test fuzz_gmmu_v1 \
     --test fuzz_isr_handoff --test fuzz_notifier_bind --test fuzz_modeset_matrix \
     --test fuzz_mode_change_model --test fuzz_scanout_register_model --test fuzz_scanout_teardown_model \
-    --test fuzz_edid_cta_modes --test fuzz_custom_timing_vrr --test fuzz_hdr_models \
+    --test fuzz_edid_cta_modes --test fuzz_custom_timing_vrr --test fuzz_vrr_range_formats --test fuzz_hdr_models \
     --test fuzz_refused_into --test fuzz_presenter_lifecycle --test fuzz_gsp_rpc_codecs --test fuzz_display_codec_gaps \
     --test evo_method_stream_diff --test scanout_power_e2e_diff && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream --test fuzz_surface_scene --test fuzz_umd_logic_validators
