@@ -2,6 +2,7 @@
 //! DCB output enumeration, EDID read, multi-monitor mode commit, primary surface & MPO3 flip,
 //! scanline tracking, VSync/CRTC interrupts, DP-AUX, VRR/G-SYNC, and HDCP.
 
+pub mod advanced_color_model;
 pub mod child_model;
 pub mod color_cursor_model;
 pub mod custom_timing_model;
@@ -40,6 +41,7 @@ pub mod gate6_rehearsal;
 pub mod gmmu_root_install;
 pub mod hdcp;
 pub mod hdmi_audio_model;
+pub mod hdr_static_model;
 pub mod head_readback;
 pub mod isr_handoff_model;
 pub mod mode_change_model;
