@@ -358,6 +358,24 @@ pub fn driver_plan(
     )
 }
 
+pub fn frame_stats(stats: &crate::frame_stats::FrameStats) -> String {
+    let number = |value: Option<f64>| {
+        value.map_or_else(|| "null".to_owned(), |value| format!("{value:.3}"))
+    };
+    format!(
+        "{{\"command\":\"frame-stats\",\"ok\":true,\"semantic\":{},\"source\":\"synthetic_offline_model\",\"capture_performed\":false,\"samples\":{},\"duplicates_dropped\":{},\"stale_dropped\":{},\"gaps_noted\":{},\"segments\":{},\"fps\":{},\"one_pct_low\":{},\"jitter_ms\":{}}}\n",
+        quote(stats.semantic),
+        stats.samples,
+        stats.duplicates_dropped,
+        stats.stale_dropped,
+        stats.gaps_noted,
+        stats.segments,
+        number(stats.fps),
+        number(stats.one_pct_low),
+        number(stats.jitter_ms)
+    )
+}
+
 pub fn adapters(values: &[AdapterInfo]) -> String {
     let items = values.iter().map(|v| format!(
         "{{\"adapter_id\":{},\"name\":{},\"driver_version\":{},\"branch\":{},\"vram_total_mb\":{},\"vram_free_mb\":{},\"pci_location\":{},\"rebar_state\":{},\"tcc_mode_state\":{},\"power_state\":{},\"nvenc_sessions_max\":{},\"feature_mask\":{},\"wddm_caps_mask\":{},\"cuda_api_version\":{},\"p2p_caps_mask\":{},\"cuda_uva_range\":{}}}",

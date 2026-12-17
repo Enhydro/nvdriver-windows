@@ -6,6 +6,7 @@ pub mod display;
 pub mod display_modes;
 pub mod driver_health;
 pub mod driver_packages;
+pub mod frame_stats;
 pub mod gpu_status;
 pub mod gui;
 pub mod json;

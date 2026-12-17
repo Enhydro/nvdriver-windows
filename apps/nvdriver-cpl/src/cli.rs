@@ -103,6 +103,7 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         }
         "policy" | "video" | "memory" | "bar-init" => Ok(offline_model_text(command)),
         "taskmgr" => taskmgr_text(backend, filtered.get(1)),
+        "frame-stats" => frame_stats_command(&filtered[1..], json),
         "display" => display(backend, &filtered[1..]),
         "profiles" => profiles(&filtered[1..], profile_file.as_deref()),
         "unlocks" => unlocks(backend, filtered.get(1)),
@@ -180,6 +181,7 @@ fn typed_json(
                 backend.is_mock(),
             ))
         }
+        "frame-stats" => frame_stats_command(args, true),
         "display" => {
             if args.first().is_some_and(|arg| arg == "status") {
                 let report = display_status(backend, args)?;
@@ -872,6 +874,7 @@ fn help() -> String {
         "  driver health [--scenario NAME] assess injected driver health (mock only, read-only)",
         "  driver list                    list fixture Driver Store packages (mock only, read-only)",
         "  driver plan install|rollback|delete|disable TARGET  print dry-run PnPUtil plan (spawns nothing)",
+        "  frame-stats FILE              estimate displayed-frame cadence from a timestamp fixture (no capture)",
         "  tuning [show|check KEY=VALUE] inspect tuning state or validate a request",
         "  --mock                        select the deterministic offline mock backend",
         "",
@@ -901,6 +904,21 @@ fn offline_model_text(command: &str) -> String {
             "Synthetic offline BAR/init plan ({})\n  Cold-boot plan steps: {}\n  Hardware actions executed: no\n",
             model.architecture, model.bar_init_step_count
         ),
+    }
+}
+
+fn frame_stats_command(args: &[String], json: bool) -> Result<String, String> {
+    if args.len() != 1 {
+        return Err("usage: frame-stats <timestamp-fixture-file> [--json]".to_owned());
+    }
+    let path = &args[0];
+    let text = std::fs::read_to_string(path).map_err(|error| format!("read {path}: {error}"))?;
+    let stamps = crate::frame_stats::parse_frame_stamp_lines(&text)?;
+    let stats = crate::frame_stats::estimate(&stamps);
+    if json {
+        Ok(crate::json::frame_stats(&stats))
+    } else {
+        Ok(stats.render_text())
     }
 }
 
@@ -2058,6 +2076,53 @@ mod tests {
             &mut backend
         )
         .is_err());
+    }
+
+    #[test]
+    fn frame_stats_cli_reads_fixture_without_capture_and_labels_semantic() {
+        let mut backend = MockBackend::default();
+        let path = std::env::temp_dir().join(format!(
+            "nvdriver-cpl-frame-stamps-{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "# synthetic 60 Hz\n0 duplicated\n16666667 duplicated\n33333334 duplicated\n",
+        )
+        .unwrap();
+        let text = run(
+            &[
+                "frame-stats".into(),
+                path.display().to_string(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(text.contains("semantic: displayed_frame_cadence"));
+        assert!(text.contains("capture performed: no"));
+        assert!(text.contains("samples: 3; segments: 1"));
+        assert!(text.contains("fps: 60.000"));
+        let json = run(
+            &[
+                "--json".into(),
+                "frame-stats".into(),
+                path.display().to_string(),
+            ],
+            &mut backend,
+        )
+        .unwrap();
+        assert!(json.contains("\"command\":\"frame-stats\""));
+        assert!(json.contains("\"semantic\":\"displayed_frame_cadence\""));
+        assert!(json.contains("\"capture_performed\":false"));
+        assert!(json.contains("\"fps\":60.000"));
+        std::fs::write(&path, "not a timestamp\n").unwrap();
+        assert!(run(
+            &["frame-stats".into(), path.display().to_string()],
+            &mut backend
+        )
+        .is_err());
+        assert!(run(&["frame-stats".into()], &mut backend).is_err());
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
