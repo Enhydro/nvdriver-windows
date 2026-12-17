@@ -22,7 +22,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `dma_sg_iommu_model` | `gpu::dma_sg_iommu_model` | UNWIRED | 34 | 0% | 0 |
 | `dp_link_model` | `gpu::display::dp_link_model` | PARTIAL | 70 | 3% | 3 |
 | `dwm_session_model` | `gpu::display::dwm_session_model` | UNWIRED | 30 | 0% | 0 |
-| `edid` | `gpu::display::edid` | PARTIAL | 26 | 8% | 2 |
+| `edid` | `gpu::display::edid` | PARTIAL | 27 | 7% | 2 |
 | `engine_push_model` | `gpu::engine_push_model` | UNWIRED | 88 | 0% | 0 |
 | `evo_bringup` | `gpu::display::evo_bringup` | UNWIRED | 30 | 0% | 0 |
 | `evo_channel_model` | `gpu::display::evo_channel_model` | UNWIRED | 80 | 0% | 0 |
@@ -43,7 +43,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | PARTIAL | 124 | 1% | 1 |
 | `gmmu_v1_model` | `gpu::gmmu_v1_model` | UNWIRED | 35 | 0% | 0 |
 | `gmmu_v3_model` | `gpu::gmmu_v3_model` | UNWIRED | 31 | 0% | 0 |
-| `hdmi_audio_model` | `gpu::display::hdmi_audio_model` | UNWIRED | 49 | 0% | 0 |
+| `hdmi_audio_model` | `gpu::display::hdmi_audio_model` | UNWIRED | 50 | 0% | 0 |
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 90 | 37% | 42 |
 | `hw_gate` | `hw_gate` | WIRED | 12 | 58% | 50 |
 | `hw_queue_model` | `gpu::hw_queue_model` | UNWIRED | 63 | 0% | 0 |
@@ -159,7 +159,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 ## `edid` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/edid.rs` (`gpu::display::edid`)
-- Public surface: 26 symbols; referenced: 2 (8%)
+- Public surface: 27 symbols; referenced: 2 (7%)
 - Referenced symbols: `parse_base_block`, `preferred_dtd`
 - KMD sites (2):
 
@@ -426,7 +426,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 ## `hdmi_audio_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/hdmi_audio_model.rs` (`gpu::display::hdmi_audio_model`)
-- Public surface: 49 symbols; referenced: 0 (0%)
+- Public surface: 50 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

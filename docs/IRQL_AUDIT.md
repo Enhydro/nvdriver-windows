@@ -89,9 +89,9 @@ Totals: 26 files scanned, 82 gaps (82 baselined, 0 new, 0 stale baseline entries
 | `kernel-wddm/src/dxgk.rs` | 8309 | `dxgk_ddi_calibrate_gpu_clock` | missing_irql_doc | - | - |
 | `kernel-wddm/src/dxgk/kmdod.rs` | 94 | `ddi_not_supported` | missing_irql_doc | - | - |
 | `kernel-wddm/src/dxgk/kmdod.rs` | 100 | `kmdod_query_adapter_info` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk/kmdod.rs` | 156 | `kmdod_noop_success` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk/kmdod.rs` | 161 | `kmdod_set_pointer_shape` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk/kmdod.rs` | 167 | `kmdod_control_interrupt` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk/kmdod.rs` | 151 | `kmdod_noop_success` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk/kmdod.rs` | 156 | `kmdod_set_pointer_shape` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk/kmdod.rs` | 162 | `kmdod_control_interrupt` | missing_irql_doc | - | - |
 | `kernel-wddm/src/lib.rs` | 30 | `DriverEntry` | missing_irql_doc | - | - |
 | `kernel-wddm/src/pci.rs` | 154 | `sync_query_iface_completion` | missing_irql_doc | - | - |
 | `kernel-wddm/src/pci.rs` | 172 | `flr_reset_completion` | missing_irql_doc | - | - |

@@ -12,7 +12,7 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 817 pub fns in 56 files, 817 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 819 pub fns in 56 files, 819 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
@@ -26,7 +26,7 @@ Totals: 817 pub fns in 56 files, 817 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/dp_stream_params.rs` | 2 | 2 | - |
 | `src/nvidia/src/gpu/display/dp_train_sequence.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/dwm_session_model.rs` | 13 | 13 | - |
-| `src/nvidia/src/gpu/display/edid.rs` | 8 | 8 | - |
+| `src/nvidia/src/gpu/display/edid.rs` | 9 | 9 | - |
 | `src/nvidia/src/gpu/display/evo_bringup.rs` | 13 | 13 | - |
 | `src/nvidia/src/gpu/display/evo_bringup/wire.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/evo_channel_model.rs` | 25 | 25 | - |
@@ -52,7 +52,7 @@ Totals: 817 pub fns in 56 files, 817 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/gate6_rehearsal.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/gmmu_root_install.rs` | 5 | 5 | - |
 | `src/nvidia/src/gpu/display/hdcp.rs` | 3 | 3 | - |
-| `src/nvidia/src/gpu/display/hdmi_audio_model.rs` | 16 | 16 | - |
+| `src/nvidia/src/gpu/display/hdmi_audio_model.rs` | 17 | 17 | - |
 | `src/nvidia/src/gpu/display/head_readback.rs` | 35 | 35 | - |
 | `src/nvidia/src/gpu/display/isr_handoff_model.rs` | 17 | 17 | - |
 | `src/nvidia/src/gpu/display/mode_change_model.rs` | 2 | 2 | - |
