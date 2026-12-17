@@ -130,3 +130,192 @@ Microsoft + repo + page title/section.
 | VESA DisplayPort standards | Member-only download; leaked copies carry "DISTRIBUTION TO NON-MEMBERS IS PROHIBITED" |
 | CTA-861 / HDMI specs | CTA DMCA position: standards "are not licensed under an open source license"; lawful route remains Linux `drm_edid.c` parse |
 | PCI-SIG ECNs / Base Spec | Sole property of PCI-SIG click-through licence, "No license … is granted herein"; lawful route remains Linux `pci_regs.h` / `nvpcie.h` |
+
+## 3. SRC-2b deep-round addendum [A]
+
+**Deep-round findings are from the same pinned MicrosoftDocs repos
+(CC BY 4.0 docs / MIT code) unless marked otherwise `[A]`;** the
+engagement performed **403 discrete web searches total** (corrected
+count; earlier per-batch counts are superseded). No flip/PKG OPEN is
+closed and no hardware/VM claim is added.
+
+### pnputil / INF — new discriminators and rules [A]
+
+**All rows are CC BY 4.0 Microsoft doc facts `[A]`; PKG-1 remains open
+until a setupapi log or offline `infverif` run.**
+
+| Finding | What it settles / changes |
+|---|---|
+| `SetupOpenAppendInfFileW` | Older-format INF can also yield `WRONG_INF_STYLE`; still need the setupapi log to pin the element |
+| Code 1199 / `TargetOSVersion` decoration | `NTarch.major.minor.producttype.suitemask.build` required from Win10 1607+; our `NTamd64.10.0...17763` matches format — missing build number is **not** our suspect |
+| `Rank` / `SignerScore` in setupapi log | Log carries rank/signer score per signature type (`0xSSGGTHHH`); capture both on the next guest attempt to see whether test-signed cat is scored |
+| Staging ≠ installation | Driver store staging precedes device installation (`SetupCopyOEMInf` path that `pnputil /add-driver` exercises) |
+| Run-from-store subdir rule (dirid 13) | `SourceDisksFiles` subdir must match `DestinationDirs` subdir; no renaming a dirid-13 file; no `DelFiles` on dirid-13 files — verify generated include has no subdir mismatch/rename (ours is flat `DefaultDestDir=13`) |
+| Driver-type taxonomy | Desktop legacy vs Universal (`infverif /u`) vs Windows (`infverif /w`); we target desktop legacy — do not chase DCH for this style error |
+| Primitive drivers / DefaultInstall | `DefaultInstall` is for non-device services only; our device INF has none (verified by grep); do not add one |
+| INX/Stampinf | We ship no KMDF and no INX; do not "fix" the INF with stampinf tokens (`infverif /stampinf` exists if ever pre-stamped) |
+
+### Flip / vblank / interrupt — contracts sharpened [A]
+
+**All rows are Microsoft contract facts (windows-driver-docs-ddi
+CC BY 4.0) `[A]`; hardware truth still needs probe/VM.**
+
+- **ISR call whitelist is exactly two:** at ISR the KMD may call only
+  `DxgkCbQueueDpc` and `DxgkCbNotifyInterrupt`; any other OS call in a
+  future ISR violates the stated contract.
+- **DPC singularity:** `DXGKDDI_DPC_ROUTINE` runs at DISPATCH_LEVEL;
+  only one DPC can be scheduled per adapter at a time (queue
+  collapses, does not stack) — pins `note_dpc_drained` cadence model.
+- **Missed-fence recovery (S5-relevant):** `DXGKDDI_QUERYCURRENTFENCE`
+  may be called when the last fence was missed; an unreported fence
+  must be reported via `NotifyInterrupt` before returning.
+- **ControlInterrupt lineage:** v1 (only CRTC_VSYNC), v2/v3 with
+  `DXGK_INTERRUPT_STATE` whose enum is inverted (`ENABLE=0`,
+  `DISABLE=1`) vs v1 BOOLEAN. `DXGK_DRIVERCAPS.IndependentVidPnVSync`
+  must be 0 unless ControlInterrupt3 is supported (else OS fails
+  adapter init).
+- **VSync control pairing:** supporting "Saving Energy with VSync
+  Control" requires **both** ControlInterrupt and GetScanLine
+  pointers; half-implemented pair is non-conformant.
+- **Hardware Flip Queue (WDDM 3.0):** OS calls `DxgkDdiCancelFlips`
+  with a PresentId range; `DXGKARG_CANCELFLIPS.PresentIdCancelled`
+  reports synchronously cancelled flips; async cancels surface via
+  VSync interrupt. `DxgkDdiUpdateFlipQueueLog` is called **at DIRQL**
+  in the interrupt sync context. `DxgkDdiUpdateNativeFenceLogs`:
+  KMD must insert a memory barrier into each HWQueue so log-entry
+  writes are committed (a third Microsoft-stated barrier obligation,
+  distinct from the PUT doorbell fence).
+- **Submit/fence plumbing:** `DXGKARG_SUBMITCOMMAND` carries the same
+  `SubmissionFenceId` in Patch and SubmitCommand; ISR reads the
+  completed fence id from GPU then calls NotifyInterrupt.
+  `NullRendering` simulates insertion + fence interrupt without DMA
+  (test-relevant).
+- **Periodic frame notification:** `DXGKDDI_CREATEPERIODICFRAMENOTIFICATION`
+  (`VidPnTargetId`, `Time`, `NotificationID`) plus HLK VSync-interval
+  precision tests are OS-level consumers of a real scanline clock
+  (requirements text, no offsets).
+
+### Handles / submission — validation surface completed [A]
+
+**All rows are Microsoft contract facts (CC BY 4.0) `[A]`.**
+
+- `GetHandleData`, `GetHandleParent`, `EnumHandleChildren` share the
+  failure rule: NULL ⇒ fail current DDI with `STATUS_INVALID_HANDLE`.
+  `AcquireHandleData`/`ReleaseHandleData` are the refcount pair the KMD
+  brackets reads with.
+- `DXGKARG_VALIDATESUBMITCOMMAND` buffer may be only partially
+  validated; tail is uninitialized, size fields are the trust boundary
+  (never read past `CommandBufferSize`) — submit-seat validator pin.
+- Threading and Synchronization Level Two: some Level-2 calls from UMD
+  require `DXGKARG_ESCAPE.Flags.HardwareAccess`; an escape without it
+  at the wrong level is a contract breach, not just policy.
+
+### Segments / aperture / IoMmu — rows 4/5 sharpened [A]
+
+**All rows are Microsoft contract facts (CC BY 4.0) `[A]`.**
+
+- `AccessedPhysically` forces contiguous segment placement or
+  aperture mapping.
+- IOMMU DMA Remapping: without `AccessedPhysically`, an aperture
+  allocation is silently upgraded to the implicit system-memory
+  segment and receives no `MAP_APERTURE` calls — planner must model
+  this explicitly.
+- Device Paging Queues + Tile Resources: `DXGK_OPERATION_COPY_PAGE_TABLE_ENTRIES`
+  (14, WDDM 2.0); `D3DKMTUpdateGpuVirtualAddress` updates execute only
+  after the context signals the given monitored fence (fence-gated
+  page-table update).
+- IOMMU-based GPU Isolation: non-VidMm reserved ranges queried via
+  `DXGK_QUERYADAPTERINFOTYPE` after physical caps, incl.
+  `DXGKQAITYPE_FRAMEBUFFERSAVESIZE` (power-transition save area) —
+  power-model caps candidate.
+
+### Child/monitor and DPCD route [A]
+
+**Microsoft contract pages are CC BY 4.0 `[A]`; DPCD *offsets* remain
+closed by VESA licence, while SRC-1b N18/N19 record the Linux header
+offsets for DP Adaptive-Sync.**
+
+- `DXGKDDI_DPAUXIOTRANSMISSION` (Win10 2004+) reads/writes DPCD of
+  directly attached devices; `DXGKDDI_DPSBMTRANSMISSION` for branch
+  devices. HLK "Verify DisplayPort" requires `DXGK_DP_INTERFACE`
+  support from WDDM 2.7. Confirms Windows DPCD transport shape;
+  VESA spec offsets remain excluded (SRC-1b `drm_dp.h` `0x2214` +
+  `drm_dp_as_sdp` are the open offset/packet source).
+- `DXGK_CHILD_CAPABILITIES`: `AcpiUid`, `IntegratedDisplayChild`,
+  `ChildUid` stability; container ID via
+  `DxgkDdiQueryChildStatus.ChildContainerID.Status` set once, never
+  changes — child-model pin citations.
+
+### TDR — two new obligations [A]
+
+**Microsoft contract facts (CC BY 4.0) `[A]`.**
+
+- *TDR in Windows 8 and Later*: per-engine reset via
+  `ResetEngine(Ordinal)`; paging packets are resubmitted with
+  **original fence IDs in original order** after reset — any future
+  ResetEngine seat must preserve that order.
+- *TDR Debuggability Improvements* (WDDM 3.2): VSYNC-timeout payload
+  carries driver time-of-VSYNC-interrupt + expected next VSYNC;
+  `DxgkDdiCollectDbgInfo` payload = latest `DxgkDdiResetEngine` params
+  (klog fields; not a licence to synthesize interrupts).
+
+### HVCI / PE — enforcement discriminator found [A]
+
+**Microsoft contract/tooling facts (CC BY 4.0 docs) `[A]`; `.sys`
+pass/fail still needs its own gate/VM run.**
+
+- Code Analysis for Drivers warning **C30029**: `MmMapIoSpace()` is a
+  banned API (use `MmMapIoSpaceEx`); C30030–C30035 are the
+  executable-allocation family. Audit KMD MMIO mapping calls by name.
+- Code Integrity Operational log:
+  `Applications and Services Logs\Microsoft\Windows\CodeIntegrity\Operational`,
+  compatibility events generally **Event ID 3087** — HVCI
+  discriminator for any future VM run (analogous to setupapi.dev.log).
+- Memory integrity / KMCI, Microsoft recommended driver block rules,
+  and Kernel DMA Protection (drivers without DMA-remapping support
+  blocked while locked) complete spec citations; none certifies our
+  binary.
+- HLK HVCI three-step protocol order: Driver Verifier flag → memory
+  integrity enabled system → HLK readiness test.
+
+### HLK test names worth tracking (requirements, not results) [A]
+
+**These are HLK requirement names only, not run results `[A]`:**
+`Verify DisplayPort` (DP interface ≥ WDDM 2.7) ·
+`WDDM Pass Through - QueryResidency` · `WDDM2 - LockConfirm Test -
+Confirm Contents through BAR1` (BAR1 CPU-write persistence across
+paging; scanout-backing assumption) · `VM WDDM2 - Page Fault Test -
+Induce Fault 9/11` (invalid GPUVA recovery) · periodic-frame-
+notification VSync precision tests · `Driver Compatibility with HVCI`
+three-step protocol.
+
+### Updated bottom line after deep round [A]
+
+**Status remains static `[A]`; no probe/VM evidence is claimed.**
+
+| OPEN item | After deep round |
+|---|---|
+| pnputil cause | +Rank/SignerScore log fields, +code 1199 decoration rule (ours clean), +staging≠install separation, +dirid-13 subdir/rename rules. Still open until setupapi.dev.log or offline `infverif` on packaged INF+CAT |
+| Handles/escape | +Acquire/Release refcount pair, +EnumHandleChildren failure rule, +partial-validate tail rule, +HardwareAccess level gate (contract closed; implementation pins remain) |
+| Flip/vblank | +ISR two-call whitelist, +single-DPC rule, +QueryCurrentFence recovery, +CancelFlips range semantics, +DIRQL flip-log flush, +NativeFence barrier obligation, +ControlInterrupt3/IndependentVidPnVSync caps rule; hardware truth still probe |
+| Segments/IoMmu/TDR | +AccessedPhysically/IOMMU implicit-upgrade trap, +fence-gated page-table updates, +framebuffer save-area caps query, +ResetEngine paging resubmit original fence order; no OPEN closure |
+| HVCI/PE | +C30029 banned API table, +CodeIntegrity Event 3087 discriminator, +three-step protocol order; pass/fail still needs its own gate/VM run |
+| DPCD (OQ-NEW-5 DP) | Windows DPCD transport DDIs + HLK requirement confirmed; VESA spec remains excluded; open offsets live in SRC-1b `drm_dp.h`/`drm_dp_as_sdp` (row 16) |
+| ReBAR Windows seat | OS renegotiation described, no miniport resize opt-in found — seat still open, observe-only stands |
+
+### Count correction and final hardware-flip-queue batch [A]
+
+**Count correction: 403 discrete web searches total `[A]`** (387 stood
+before the final 16-search batch; all earlier per-batch counts are
+superseded). Final-batch findings are Microsoft contract facts
+(CC BY 4.0 docs, pinned repos) unless marked otherwise; **no other OPEN
+changes state**.
+
+| Finding | What it settles / pins |
+|---|---|
+| `DXGKDDI_SETINTERRUPTTARGETPRESENTID` | OS specifies the target `PresentId` that must raise the VSync interrupt when its flip completes; called at DIRQL in sync with SetVidPnSourceAddress/VSync handling — the missing link between queued flips and exactly-one VSync notify; OS, not the KMD counter, picks the interrupt target |
+| Queued-flip VSync reporting is a **range** | `CrtcVSyncWithMultiPlaneOverlay3.pMultiPlaneOverlayVSyncInfo` points to the range of previously unreported PresentIds from the flip queue log (v2 reported only the single last-completed PresentId per plane); cancel example: request cancel from N+2, KMD sets `PresentIdCancelled` to N+3 and completes N+2 as usual; synchronous range must be continuous |
+| Flip log lifecycle | `DxgkDdiSetFlipQueueLogBuffer` runs at IRQL PASSIVE; OS guarantees log pointer before first SetVidPnSourceAddress for that plane/source; driver writes one `DXGK_FLIPQUEUE_LOG_ENTRY` per completed or cancelled flip per plane per active source; returns next free index via `FirstFreeFlipQueueLogEntryIndex` |
+| Immediate-flip promotion | `MaxImmediateFlipLine` (PLANE3): -1 disables promotion; if current line < MaxImmediateFlipLine, a VSYNC flip converts to immediate and `FlipConvertedToImmediate` must be set |
+| Support-check lineage | `CheckMultiPlaneOverlaySupport3` (WDDM 2.1+) replaces v1/v2; WDDM 2.3 drivers must check `SDRWhiteLevel` and return unsupported if SDR brightness cannot be adjusted; `DxgkCbMultiPlaneOverlayDisabled` is the fallback signal |
+| Caps / VSYNC keep-phase | `D3DKMT_WDDM_3_0_CAPS.HwFlipQueueSupportState` (DXGK_FEATURE_SUPPORT_*) is user-mode-visible flip-queue state; `DXGK_VIDSCHCAPS.HwQueuePacketCap`; `DXGK_CRTC_VSYNC_STATE.DXGK_VSYNC_DISABLE_KEEP_PHASE` (=1) means interrupts off but driver must guarantee re-entry lands on a valid VBLANK boundary (ControlInterrupt2 arg) |
