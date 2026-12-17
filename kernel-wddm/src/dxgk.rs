@@ -5103,6 +5103,8 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
     let latency_fields;
     let decision_key;
     let decision_fields;
+    let tearing_key;
+    let tearing_fields;
     {
         // SAFETY: state_lock was initialized at AddDevice before first use;
         // acquisition only raises IRQL (contract in sync.rs).
@@ -5114,9 +5116,13 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         let decision = pacing.on_present_decision(flip_interval, flip_flags);
         decision_key = pacing.decision_log_key(decision);
         decision_fields = pacing.decision_log_fields(decision, flip_interval, flip_flags);
+        let tearing = pacing.on_tearing_verdict(flip_interval, flip_flags);
+        tearing_key = pacing.tearing_log_key(tearing);
+        tearing_fields = pacing.tearing_log_fields(tearing);
     }
     crate::dxgk::kmdod::pacing::emit_latency_log(latency_key, latency_fields);
     crate::dxgk::kmdod::pacing::emit_decision_log(decision_key, decision_fields);
+    crate::dxgk::kmdod::pacing::emit_tearing_log(tearing_key, tearing_fields);
     // SAFETY: per advance_dma_nop's contract; args is the validated PRESENT argument block from the caller handler
     unsafe { advance_dma_nop(args, 0x08) };
     NtStatus::SUCCESS.raw()

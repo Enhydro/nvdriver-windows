@@ -99,3 +99,45 @@ runtime claim stays an OPEN item or a shadow-only klog record.
   4 DoNotSequenceIgnored, 5..9 Reject reasons.
 - Live blocker: OQ-P3 ruling + §5 boot divergence data + gate-5 chain
   (§11.2 / L2). No discard is wired offline.
+
+## P4 — tearing eligibility + CTA-VRR/DPCD plumbing (WI-4)
+
+- Core: `tearing_model::tearing_eligibility` with pinned first-match
+  order and constants `DXGI_PRESENT_ALLOW_TEARING=512`,
+  `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING=2048`; production
+  `caps_allow_tearing` is the literal `false` (OQ-P4 OPEN). Pre-OQ-P4
+  otherwise-valid tearing present yields `CapsDoNotAllowTearing`;
+  `FlipCaps` remains `0x2`.
+- CTA-VRR measurement finding (spec §6.2 Step 0): public CTA-861 has
+  no standalone VRR extended tag; the sink VRR range is the HDMI Forum
+  VSDB (CTA tag 3, OUI `D8 5D C4`, version 1), body bytes 8/9 (min 6
+  bits + max-high 2 bits / max-low 8 bits, Hz). Pinned against
+  open-source `linux-nouveau` `drm_edid.c` (`drm_parse_hdmi_gaming_info`)
+  and `open-gpu-kernel-modules` `nvt_edidext_861.c` / `nvtiming.h`
+  (`NVT_HDMI_FORUM_VSDB_PAYLOAD`). `edid.rs` extracts it into
+  `CtaBlock::vrr_range: Option<VrrRange>` (milli-Hz, revalidated
+  fail-closed; absent/truncated/inverted/over-540 Hz -> None,
+  checksum errors still fail parse; last valid block wins).
+- DPCD companion: `dp_link_model::dp_adaptive_sync_range` is the
+  fail-closed `None` skeleton; available public open headers expose
+  only `DPRX_FEATURE_ENUM_LIST.ADAPTIVE_SYNC_SDP_SUPPORTED` (DPCD
+  0x2214 bit 0), not a min/max range. OQ-NEW-5 remains OPEN; no
+  offsets invented.
+- Plumbing: `ModeList::vrr_range` records the range next to modes;
+  `PacingSeat::sink_vrr_range` (source 0 only) is stored as data only
+  behind change-gated `PaceTear` logging. No DDI calls
+  `VrrHeadState::configure`; VRR enablement remains MPO C10 (§11).
+  The current KMD caches only one 128-byte EDID base block, so the
+  kernel seat's setter is unwired until multi-block retention lands
+  (OPEN).
+- Kernel shadow: `DxgkDdiPresent` evaluates `on_tearing_verdict`
+  (swap_effect_is_flip from the landed flags bit0 = Blt convention;
+  swapchain flags/windowed unobservable -> fail-closed 0/false;
+  caps_allow_tearing=false) and logs `PaceTear` fields `(allowed,
+  reason_code 0..5, flip_caps 0x2, 0)` on change.
+- C4c UMD guard: NOT LANDED — whether `DXGI_PRESENT_ALLOW_TEARING`
+  reaches `DXGI_DDI_ARG_PRESENT.Flags +0x30` requires a public Windows
+  SDK D3D11 UMD header measurement (OQ-NEW-3); `pfnPresent1` and
+  `pfnCheckPresentDurationSupport` remain `dxgi_stub`.
+- Live blocker: OQ-P4 (carrier + T1 immediate flips) + gate-5 chain
+  (§11.3 / L3). No tearing/VRR enablement in this lane.

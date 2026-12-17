@@ -735,3 +735,24 @@ fn training_partial_cr_and_eq_gates() {
     let (out, _) = run_training(cfg, LinkRate::Hbr3, &samples, 0);
     assert_eq!(out, TrainOutcome::Done { config: cfg });
 }
+
+#[test]
+fn dp_adaptive_sync_range_is_fail_closed_none_skeleton() {
+    // OQ-NEW-5: available public DPCD headers expose only the
+    // ADAPTIVE_SYNC_SDP_SUPPORTED capability bit (0x2214 bit 0), not a
+    // min/max range. Every input must return None; no offsets invented.
+    assert_eq!(dp_adaptive_sync_range(&[]), None);
+    assert_eq!(dp_adaptive_sync_range(&[0u8; 0x10]), None);
+    let mut short = [0u8; 0x20];
+    short[0] = 0x14;
+    assert_eq!(dp_adaptive_sync_range(&short), None);
+    // Candidate byte slices around 0x2214 and arbitrary data.
+    let mut candidate = [0u8; 0x2216];
+    candidate[0x2214] = 0x01;
+    assert_eq!(dp_adaptive_sync_range(&candidate), None);
+    candidate[0x2214] = 0xff;
+    candidate[0x2215] = 0xff;
+    assert_eq!(dp_adaptive_sync_range(&candidate), None);
+    let inverted = [0xffu8; 0x3000];
+    assert_eq!(dp_adaptive_sync_range(&inverted), None);
+}

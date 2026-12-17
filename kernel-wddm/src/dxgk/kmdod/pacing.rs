@@ -35,11 +35,22 @@ use nv_win_core::gpu::display::frame_latency_model::{
 use nv_win_core::gpu::display::frame_stats_model::{
     FrameStats, FrameStatsModel, FrameStatsSnapshot, StatsFeed,
 };
+use nv_win_core::gpu::display::mpo_model::VrrRange;
 use nv_win_core::gpu::display::present_model::MAX_PENDING_FLIPS;
 use nv_win_core::gpu::display::present_queue_model::{
     apply_decision, decide_present, modeled_present_flags, PresentDecision, PresentQueueContext,
     PresentReject, PresentToken, QueueWindow,
 };
+use nv_win_core::gpu::display::tearing_model::{
+    tearing_eligibility, TearingInputs, TearingReject, TearingVerdict,
+};
+
+/// `FlipCaps` pin from `rmapi/mod.rs`: `FlipOnVSyncMmIo` only (0x2);
+/// there is no VRR/tearing/FlipImmediateMmIo bit advertised (OQ-P4).
+const FLIP_CAPS_PINNED: u64 = 0x2;
+/// OQ-P4 fail-closed default: no tearing until the feature-support
+/// carrier is measured and T1 immediate flips exist.
+const CAPS_ALLOW_TEARING: bool = false;
 
 /// `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` bit (`frame_latency_model`,
 /// public DXGI enum value 0x40) observed in `DXGKARG_PRESENT.Flags` for
@@ -70,6 +81,9 @@ pub(crate) struct PacingSeat {
     shadow_rejects: u64,
     /// Sticky window/token mismatch count (window cleared on mismatch).
     shadow_divergence: u64,
+    /// Sink VRR range recorded as data only (source 0 only, WI-4);
+    /// never enables VRR (`VrrHeadState::configure` has no caller here).
+    sink_vrr_range: Option<VrrRange>,
 }
 
 impl PacingSeat {
@@ -90,6 +104,7 @@ impl PacingSeat {
             next_shadow_token: 1,
             shadow_rejects: 0,
             shadow_divergence: 0,
+            sink_vrr_range: None,
         }
     }
 
@@ -316,6 +331,57 @@ impl PacingSeat {
         )
     }
 
+    /// Record the sink-declared VRR range for source 0 (data only;
+    /// no VRR enablement). Wired when multi-block EDID retention reaches
+    /// the KMD (OPEN; the current KMD caches one 128-byte base block).
+    ///
+    /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`.
+    #[allow(dead_code)]
+    pub(crate) fn note_sink_vrr_range(&mut self, source_id: u32, range: Option<VrrRange>) {
+        if source_id == 0 {
+            self.sink_vrr_range = range;
+        }
+    }
+
+    /// Shadow tearing eligibility (WI-4, kernel shadow only).
+    /// `swap_effect_is_flip` uses the existing DXGKARG_PRESENT flags
+    /// bit0 = Blt note (zero => flip path); `sync_interval` is
+    /// `FlipInterval`; `swapchain_flags` and `windowed_not_exclusive`
+    /// are unobservable in the DDI and stay fail-closed (0 / false);
+    /// `caps_allow_tearing` is the pinned literal `false`.
+    ///
+    /// IRQL: PASSIVE_LEVEL with `state_lock` held.
+    pub(crate) fn on_tearing_verdict(&self, sync_interval: u32, flags: u32) -> TearingVerdict {
+        let inputs = TearingInputs {
+            swap_effect_is_flip: (flags & 1) == 0,
+            sync_interval,
+            present_flags: flags,
+            swapchain_flags: 0,
+            windowed_not_exclusive: false,
+            caps_allow_tearing: CAPS_ALLOW_TEARING,
+        };
+        tearing_eligibility(&inputs)
+    }
+
+    /// Change key for `PaceTear`: verdict code plus sink VRR range data.
+    pub(crate) fn tearing_log_key(&self, verdict: TearingVerdict) -> u64 {
+        let (allowed, reason) = tearing_verdict_codes(verdict);
+        let vrr_present = u64::from(self.sink_vrr_range.is_some());
+        let vrr_hash = match self.sink_vrr_range {
+            Some(range) => {
+                u64::from(range.min_refresh_millihz) ^ (u64::from(range.max_refresh_millihz) << 20)
+            }
+            None => 0,
+        };
+        allowed | (reason << 1) | (vrr_present << 8) | (vrr_hash << 16)
+    }
+
+    /// `PaceTear` fields: `(allowed, reason_code, flip_caps, 0)`.
+    pub(crate) fn tearing_log_fields(&self, verdict: TearingVerdict) -> (u64, u64, u64, u64) {
+        let (allowed, reason) = tearing_verdict_codes(verdict);
+        (allowed, reason, FLIP_CAPS_PINNED, 0)
+    }
+
     pub(crate) const fn mode_epoch(&self) -> u64 {
         self.mode_epoch
     }
@@ -349,10 +415,22 @@ const fn decision_kind_code(decision: PresentDecision) -> u64 {
     }
 }
 
+fn tearing_verdict_codes(verdict: TearingVerdict) -> (u64, u64) {
+    match verdict {
+        TearingVerdict::Allowed => (1, 0),
+        TearingVerdict::InvalidCall(TearingReject::NotFlipEffect) => (0, 1),
+        TearingVerdict::InvalidCall(TearingReject::SyncIntervalNotZero) => (0, 2),
+        TearingVerdict::InvalidCall(TearingReject::TearingFlagNotSetOnSwapchain) => (0, 3),
+        TearingVerdict::InvalidCall(TearingReject::ExclusiveFullscreen) => (0, 4),
+        TearingVerdict::InvalidCall(TearingReject::CapsDoNotAllowTearing) => (0, 5),
+    }
+}
+
 static PACE_STAT_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
 static PACE_BAD_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
 static PACE_LAT_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
 static PACE_DEC_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+static PACE_TEAR_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Emit the change-gated `PaceLat` shadow record outside `state_lock`.
 ///
@@ -376,6 +454,21 @@ pub(crate) fn emit_decision_log(key: u64, fields: (u64, u64, u64, u64)) {
     crate::dxgk::record_if_changed(
         &PACE_DEC_LAST,
         b"PaceDec",
+        key,
+        fields.0,
+        fields.1,
+        fields.2,
+        fields.3,
+    );
+}
+
+/// Emit the change-gated `PaceTear` shadow record outside `state_lock`.
+///
+/// IRQL: PASSIVE_LEVEL outside `state_lock`.
+pub(crate) fn emit_tearing_log(key: u64, fields: (u64, u64, u64, u64)) {
+    crate::dxgk::record_if_changed(
+        &PACE_TEAR_LAST,
+        b"PaceTear",
         key,
         fields.0,
         fields.1,
