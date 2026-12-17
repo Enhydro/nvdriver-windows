@@ -21,6 +21,18 @@ DLL_CHAR_FORCE_INTEGRITY = 0x0080
 DLL_CHAR_NX_COMPAT = 0x0100
 DLL_CHAR_GUARD_CF = 0x4000
 
+# Section characteristics (Microsoft PE/COFF format).
+IMAGE_SCN_MEM_EXECUTE = 0x20000000
+IMAGE_SCN_MEM_READ = 0x40000000
+IMAGE_SCN_MEM_WRITE = 0x80000000
+
+# Optional-header data directory index for IMAGE_LOAD_CONFIG_DIRECTORY64
+# and the GuardFlags bits describing a CFG-instrumented image with a
+# function table (Microsoft PE/COFF format; docs/HVCI_VBS_COMPAT_SPEC.md §5 R4).
+IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG = 10
+IMAGE_GUARD_CF_INSTRUMENTED = 0x00000100
+IMAGE_GUARD_CF_FUNCTION_TABLE_PRESENT = 0x00000400
+
 
 @dataclass(frozen=True)
 class PeSection:
@@ -44,6 +56,43 @@ class Pe64Image:
     image_base: int
     sections: List[PeSection]
     imports: Dict[str, List[str]]
+    section_alignment: int = 0
+    file_alignment: int = 0
+    load_config_rva: int = 0
+    load_config_size: int = 0
+    load_config_guard_flags: int = 0
+    load_config_cfg_table_present: bool = False
+
+
+def _parse_load_config_flags(
+    data: bytes, sections: List[PeSection], rva: int, size: int
+) -> tuple[int, bool]:
+    """Return (GuardFlags, cfg_table_present) from the load-config directory.
+
+    IMAGE_LOAD_CONFIG_DIRECTORY64 carries GuardFlags at offset 0x90 and the
+    GuardCFFunctionTable/Count pair at offsets 0x80/0x88. A table is only
+    considered present when the declared load-config size covers GuardFlags
+    and the CFG-instrumented + function-table-present bits are both set.
+    """
+    if rva == 0 or size == 0:
+        return 0, False
+    off = _rva_to_offset(rva, sections)
+    if off is None or off + 4 > len(data):
+        return 0, False
+    declared_size = struct.unpack_from("<I", data, off)[0]
+    covered = min(size, declared_size) if declared_size else size
+    if covered < 0x94 or off + 0x94 > len(data):
+        return 0, False
+    guard_flags = struct.unpack_from("<I", data, off + 0x90)[0]
+    table_rva = struct.unpack_from("<Q", data, off + 0x80)[0]
+    table_count = struct.unpack_from("<Q", data, off + 0x88)[0]
+    required = IMAGE_GUARD_CF_INSTRUMENTED | IMAGE_GUARD_CF_FUNCTION_TABLE_PRESENT
+    present = (
+        (guard_flags & required) == required
+        and table_rva != 0
+        and table_count != 0
+    )
+    return guard_flags, present
 
 
 def _rva_to_offset(rva: int, sections: List[PeSection]) -> Optional[int]:
@@ -84,6 +133,7 @@ def parse_pe64(path: Path) -> Pe64Image:
 
     entry_rva = struct.unpack_from("<I", data, opt_off + 16)[0]
     image_base = struct.unpack_from("<Q", data, opt_off + 24)[0]
+    section_alignment, file_alignment = struct.unpack_from("<II", data, opt_off + 32)
     subsystem, dll_characteristics = struct.unpack_from("<HH", data, opt_off + 68)
     num_rva_and_sizes = struct.unpack_from("<I", data, opt_off + 108)[0]
 
@@ -129,6 +179,16 @@ def parse_pe64(path: Path) -> Pe64Image:
                     imports[dll_name] = funcs
                     cur += 20
 
+    load_config_rva = 0
+    load_config_size = 0
+    if num_rva_and_sizes > IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG:
+        dir_off = opt_off + 112 + 8 * IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG
+        if dir_off + 8 <= len(data):
+            load_config_rva, load_config_size = struct.unpack_from("<II", data, dir_off)
+    guard_flags, cfg_table_present = _parse_load_config_flags(
+        data, sections, load_config_rva, load_config_size
+    )
+
     return Pe64Image(
         path=path,
         size=len(data),
@@ -140,4 +200,10 @@ def parse_pe64(path: Path) -> Pe64Image:
         image_base=image_base,
         sections=sections,
         imports=imports,
+        section_alignment=section_alignment,
+        file_alignment=file_alignment,
+        load_config_rva=load_config_rva,
+        load_config_size=load_config_size,
+        load_config_guard_flags=guard_flags,
+        load_config_cfg_table_present=cfg_table_present,
     )
