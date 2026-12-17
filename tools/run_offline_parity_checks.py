@@ -4,6 +4,8 @@
 Runs the local, offline-only parity scorecard:
 
 - ``tools/check_inf_hygiene.py --json`` (INF hygiene; ``ok`` required)
+- ``tools/check_inf_lint.py --json`` (check #38; offline Windows INF
+  lint: all six rule groups pass with zero errors, fail-closed)
 - ``tools/audit_wddm_stubs.py --json`` (PCI parity enforced:
   ``in_src_not_in_inf == 0`` and ``in_inf_not_in_src == 0``)
 - ``tools/check_provenance_and_scripts.py --json`` (``"ok": true``
@@ -266,6 +268,47 @@ def _check_inf_hygiene(root: Path) -> Dict[str, object]:
     return _entry(
         name, ok, f"{passed_checks}/{total_checks} hygiene checks passed",
         proc.returncode, checks_passed=passed_checks, checks_total=total_checks,
+    )
+
+
+def _inf_lint_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the offline Windows INF lint (check #38).
+
+    Pass condition is fail-closed: exit 0, ``ok`` true, every rule
+    group reported as passing with at least one group present, and
+    zero errors. There is no known-error baseline, so any new lint
+    error fails the scorecard (shrink-only at zero).
+    """
+    checks = report.get("checks", {}) if isinstance(report, dict) else {}
+    if not isinstance(checks, dict):
+        checks = {}
+    errors = report.get("errors", []) if isinstance(report, dict) else []
+    if not isinstance(errors, list):
+        errors = []
+    passed = sum(1 for value in checks.values() if value)
+    total = len(checks)
+    ok = (
+        exit_code == 0
+        and isinstance(report, dict)
+        and report.get("ok") is True
+        and total > 0
+        and passed == total
+        and len(errors) == 0
+    )
+    return _entry(
+        "inf_lint", ok,
+        f"{passed}/{total} lint checks passed, errors={len(errors)}",
+        exit_code,
+        checks_passed=passed,
+        checks_total=total,
+        error_count=len(errors),
+    )
+
+
+def _check_inf_lint(root: Path) -> Dict[str, object]:
+    return _run_json_tool_check(
+        root, "inf_lint",
+        "tools/check_inf_lint.py", _inf_lint_check_entry,
     )
 
 
@@ -1535,6 +1578,8 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_debug_break(repo),
         # Check #37: gate-claim docs vs HANDOFF evidence tags (new violations fail; baseline may only shrink).
         _check_gate_ledger(repo),
+        # Check #38: offline Windows INF lint (all six rule groups pass; zero errors, fail-closed).
+        _check_inf_lint(repo),
     ]
     return build_scorecard(checks)
 

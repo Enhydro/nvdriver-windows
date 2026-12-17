@@ -42,3 +42,8 @@ compile error still fails it. Per-feature timeouts are bounded
 Maintainer note: keep the known-message string in sync with
 `KNOWN_UNWINDING_MESSAGE` in the tool —
 `unwinding panics are not supported without std`.
+
+Other scorecard gates follow the same registration/entry convention;
+the offline Windows INF lint is check **#38** (`inf_lint`), wired
+fail-closed with zero errors and documented in
+[docs/INF_PACKAGING_REVIEW.md](INF_PACKAGING_REVIEW.md).

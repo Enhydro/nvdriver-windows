@@ -21,10 +21,11 @@ this on the tracked template in ``packaging/inf/``):
   inserted into the ``AddReg`` section when absent; a missing
   ``AddReg`` section is still an error.
 
-The rewritten file is then validated with the raw
-``check_inf_hygiene.validate_inf``. Exit is 0 only when every hygiene
-check passes exactly as reported: the hygiene gate allowlists this
-project's own ``nvdriver_umd64.dll`` (alongside
+The rewritten file is then validated with both the raw
+``check_inf_hygiene.validate_inf`` and the offline Windows INF lint
+``check_inf_lint.validate_inf``. Exit is 0 only when every hygiene
+check and every lint group passes exactly as reported: the hygiene
+gate allowlists this project's own ``nvdriver_umd64.dll`` (alongside
 ``nvdriver_wddm.sys``), so the default UMD name passes clean-room
 directly, while any disallowed ``nv*.dll``/``nv*.sys`` name still
 fails. Missing required sections/keys fail before anything is
@@ -45,7 +46,8 @@ from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from check_inf_hygiene import validate_inf  # noqa: E402
+from check_inf_hygiene import validate_inf as validate_inf_hygiene  # noqa: E402
+from check_inf_lint import validate_inf as validate_inf_lint  # noqa: E402
 
 DEFAULT_UMD_NAME = "nvdriver_umd64.dll"
 SOURCE_DISKS_SECTION = "sourcedisksfiles"
@@ -309,6 +311,7 @@ def rewrite_staged_inf(path, umd_name: str = DEFAULT_UMD_NAME) -> Dict[str, obje
         "errors": [],
         "umd_allowlisted_clean_room_errors": [],
         "hygiene": None,
+        "lint": None,
     }
     try:
         name = _validate_umd_name(umd_name)
@@ -324,15 +327,20 @@ def rewrite_staged_inf(path, umd_name: str = DEFAULT_UMD_NAME) -> Dict[str, obje
     inf_path.write_text(staged, encoding="utf-8")
     report["umd_name"] = name
 
-    # Raw validation, exactly as `check_inf_hygiene` reports it: the
-    # gate allowlists `nvdriver_umd64.dll` itself, so the default name
-    # passes cleanly with zero filtering here, and any disallowed
+    # Raw hygiene validation, exactly as `check_inf_hygiene` reports it:
+    # the gate allowlists `nvdriver_umd64.dll` itself, so the default
+    # name passes cleanly with zero filtering here, and any disallowed
     # nv*.dll/nv*.sys name fails strictly.
-    raw = validate_inf(inf_path)
-    report["ok"] = bool(raw.get("ok"))
+    raw = validate_inf_hygiene(inf_path)
+    lint = validate_inf_lint(inf_path)
     report["hygiene"] = raw
+    report["lint"] = lint
+    report["ok"] = bool(raw.get("ok")) and bool(lint.get("ok"))
     if not report["ok"]:
-        report["errors"] = list(raw.get("errors", []))
+        errors = list(raw.get("errors", []))
+        if not lint.get("ok"):
+            errors.extend(lint.get("errors", []))
+        report["errors"] = errors
     return report
 
 
@@ -346,6 +354,11 @@ def _print_text_report(report: Dict[str, object]) -> None:
             print(f"  [{mark}] hygiene:{name}")
         for note in report.get("umd_allowlisted_clean_room_errors", []):
             print(f"  [ALLOWLISTED-UMD] clean_room: {note}")
+    lint = report.get("lint")
+    if lint:
+        for name, passed in lint["checks"].items():
+            mark = "PASS" if passed else "FAIL"
+            print(f"  [{mark}] lint:{name}")
     for error in report.get("errors", []):
         print(f"  - {error}")
 
@@ -369,6 +382,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "errors": [f"staged INF not found: {inf_path}"],
             "umd_allowlisted_clean_room_errors": [],
             "hygiene": None,
+            "lint": None,
         }
         if args.json:
             print(json.dumps(report, indent=2))

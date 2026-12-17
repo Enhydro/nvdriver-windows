@@ -12,6 +12,7 @@ ERROR_WRONG_INF_STYLE triggers.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from check_inf_lint import validate_inf, validate_text  # noqa: E402
+import run_offline_parity_checks as runner  # noqa: E402
 
 REAL_INF = ROOT / "packaging" / "inf" / "nvdriver_wddm.inf"
 TOOL = ROOT / "tools" / "check_inf_lint.py"
@@ -633,6 +635,93 @@ class SyntheticFixtureTests(unittest.TestCase):
         proc = run_cli("/nonexistent/nope.inf")
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
         self.assertIn("not found", proc.stdout)
+
+
+class ScorecardWiringTests(unittest.TestCase):
+    """Check #38 registration and fail-closed RED-mutant behavior."""
+
+    def _temp_repo(self, inf_text: str) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        shutil.copytree(ROOT / "tools" / "inf_lint", root / "tools" / "inf_lint")
+        shutil.copyfile(TOOL, root / "tools" / "check_inf_lint.py")
+        inf_dir = root / "packaging" / "inf"
+        inf_dir.mkdir(parents=True)
+        (inf_dir / "nvdriver_wddm.inf").write_text(inf_text, encoding="utf-8")
+        return root
+
+    def test_scorecard_check_passes_on_real_inf(self):
+        entry = runner._check_inf_lint(ROOT)
+        self.assertEqual(entry["name"], "inf_lint")
+        self.assertTrue(entry["ok"], entry)
+        self.assertEqual(entry["checks_passed"], 6)
+        self.assertEqual(entry["checks_total"], 6)
+        self.assertEqual(entry["error_count"], 0)
+
+    def test_scorecard_check_turns_red_on_broken_inf_mutant(self):
+        real_text = REAL_INF.read_text(encoding="utf-8-sig")
+        broken = real_text.replace(
+            'Signature   = "$WINDOWS NT$"', 'Signature   = "$Windows 95$"'
+        )
+        self.assertNotEqual(broken, real_text)
+        root = self._temp_repo(broken)
+        entry = runner._check_inf_lint(root)
+        self.assertFalse(entry["ok"], entry)
+        self.assertEqual(entry["exit_code"], 1)
+        self.assertEqual(entry["checks_passed"], 5)
+        self.assertEqual(entry["checks_total"], 6)
+        self.assertEqual(entry["error_count"], 1)
+        self.assertIn("errors=1", entry["detail"])
+        self.assertFalse(runner.summarize_checks([entry])["ok"])
+
+    def test_validate_all_runs_inf_lint_before_build(self):
+        text = (ROOT / "tools" / "validate_all.ps1").read_text(encoding="utf-8")
+        self.assertIn("check_inf_lint.py", text)
+        self.assertIn("5/7 offline INF lint", text)
+        self.assertIn("6/7 build pure-Rust WDDM .sys", text)
+        self.assertIn("7/7 PE32+ kernel hygiene gate", text)
+        self.assertIn("ALL 7/7 VALIDATION GATES PASSED", text)
+        lint_pos = text.index("check_inf_lint.py")
+        build_pos = text.index("build_sys.ps1")
+        self.assertLess(lint_pos, build_pos)
+        self.assertIn("throw \"Validation step '$Name' failed", text)
+
+    def test_package_driver_lints_staged_copy_and_optional_infverif(self):
+        text = (ROOT / "tools" / "package_driver.ps1").read_text(encoding="utf-8")
+        for needle in (
+            "check_inf_lint.py",
+            "Invoke-StagedInfLint $StagedInf \"staged-copy\"",
+            "Invoke-StagedInfLint $StagedInf \"staged-umd\"",
+            "Invoke-StagedInfLint $StagedInf \"staged-host-umd\"",
+            "Invoke-OptionalInfVerif $StagedInf",
+            "Get-Command \"infverif.exe\"",
+            "[SKIPPED] infverif /v",
+            "& $InfVerif.Source /v $InfFile",
+            "throw \"infverif /v failed on $InfFile ($LASTEXITCODE)\"",
+        ):
+            self.assertIn(needle, text, needle)
+        copy_pos = text.index("Copy-Item -Force $InfPath $StagedInf")
+        copy_lint_pos = text.index('Invoke-StagedInfLint $StagedInf "staged-copy"')
+        umd_stage_pos = text.index("stage_umd_inf.py")
+        umd_lint_pos = text.index('Invoke-StagedInfLint $StagedInf "staged-umd"')
+        host_write_pos = text.index("[System.IO.File]::WriteAllText($StagedInf, $txt)")
+        host_lint_pos = text.index('Invoke-StagedInfLint $StagedInf "staged-host-umd"')
+        verif_pos = text.index("Invoke-OptionalInfVerif $StagedInf")
+        self.assertLess(copy_pos, copy_lint_pos)
+        self.assertLess(umd_stage_pos, umd_lint_pos)
+        self.assertLess(host_write_pos, host_lint_pos)
+        self.assertLess(host_lint_pos, verif_pos)
+
+    def test_vfio_sync_scripts_include_inf_lint_package(self):
+        for rel in (
+            "tools/vfio/build-umd-and-cpl.sh",
+            "tools/vfio/gate-and-package.sh",
+        ):
+            with self.subTest(script=rel):
+                text = (ROOT / rel).read_text(encoding="utf-8")
+                self.assertIn("check_inf_lint.py", text)
+                self.assertIn("inf_lint", text)
 
 
 if __name__ == "__main__":

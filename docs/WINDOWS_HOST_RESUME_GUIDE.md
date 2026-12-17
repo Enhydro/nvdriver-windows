@@ -86,25 +86,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\validate_all.ps1
 ```
 
 This is the exact form mandated by `AGENTS.md:166`. The script
-(`tools/validate_all.ps1:20-46`) runs six steps and throws on the first
+(`tools/validate_all.ps1`) runs seven steps and throws on the first
 non-zero exit:
 
 | Step | Command | Covers |
 |---|---|---|
-| 1/6 | `cargo fmt --all -- --check` | Workspace formatting |
-| 2/6 | `cargo fmt --manifest-path kernel-wddm\Cargo.toml --all -- --check` | Kernel crate formatting |
-| 3/6 | `cargo clippy --workspace --all-targets -- -D warnings` | Lint, workspace only |
-| 4/6 | `cargo test --workspace` | Host unit/layout tests of `nv-win-abi` + `nv-win-core` |
-| 5/6 | `tools\build_sys.ps1` | Builds `nvdriver_wddm.sys` (below) |
-| 6/6 | `python tools\check_kernel_module.py target\wddm\nvdriver_wddm.sys` + `python tests\kernel-module-gate\test_pe_gate_cases.py -v` | PE32+ hygiene gate + gate self-tests |
+| 1/7 | `cargo fmt --all -- --check` | Workspace formatting |
+| 2/7 | `cargo fmt --manifest-path kernel-wddm\Cargo.toml --all -- --check` | Kernel crate formatting |
+| 3/7 | `cargo clippy --workspace --all-targets -- -D warnings` | Lint, workspace only |
+| 4/7 | `cargo test --workspace` | Host unit/layout tests of `nv-win-abi` + `nv-win-core` |
+| 5/7 | `python tools\check_inf_lint.py packaging\inf\nvdriver_wddm.inf` | Offline Windows INF lint (fail-closed, before `.sys` build) |
+| 6/7 | `tools\build_sys.ps1` | Builds `nvdriver_wddm.sys` (below) |
+| 7/7 | `python tools\check_kernel_module.py target\wddm\nvdriver_wddm.sys` + `python tests\kernel-module-gate\test_pe_gate_cases.py -v` | PE32+ hygiene gate + gate self-tests |
 
 Facts to know before running it:
 
 - The **workspace excludes `kernel-wddm`** (`Cargo.toml`: members are only
   `src/common/abi` + `src/nvidia`; `exclude = ["kernel-wddm", …]`). So
   steps 3–4 do **not** clippy/test the kernel crate on the host; it is
-  compiled only in step 5. Do not report step 4 as kernel-crate test evidence.
-- Step 5 (`tools/build_sys.ps1:16,23`) sets
+  compiled only in step 6. Do not report step 4 as kernel-crate test evidence.
+- Step 6 (`tools/build_sys.ps1:16,23`) sets
   `RUSTFLAGS="-C target-feature=-avx,-avx2,-fma -C link-arg=/DEBUG:NONE"` and
   runs plain `cargo build --release` on `kernel-wddm/Cargo.toml`, then copies
   `kernel-wddm\target\release\nvdriver_wddm.dll` to
@@ -116,7 +117,7 @@ Facts to know before running it:
   The `[switch]$Release` parameter (`:2-4`) is accepted but the cargo
   invocation hardcodes `--release` — do not expect a debug variant from it.
 - Expected outputs: `target\wddm\nvdriver_wddm.sys` (+ SHA-256 line),
-  `=== ALL 6/6 VALIDATION GATES PASSED ===` on success.
+  `=== ALL 7/7 VALIDATION GATES PASSED ===` on success.
 - This gate is **offline and host-safe**: it installs/loads nothing and
   touches no GPU. That is precisely why it is the Mode-A evidence ceiling
   (`[V]`), and why `AGENTS.md:193` requires it to pass on a clean tree
@@ -134,10 +135,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_driver.ps1 -Si
 ```
 
 `tools/package_driver.ps1` stages `target\package\` (`nvdriver_wddm.sys` +
-`.inf`, optional UMD/CPL), runs Inf2Cat if found, and with `-Sign`
-test-signs via `signtool` using a cert in `Cert:\LocalMachine\My`
-(`:117-140`). Its header (`:7-9`) states it **never modifies host `bcdedit`
-and never installs/loads the driver on the host OS**. Prefer `-Sign` over
+`.inf`, optional UMD/CPL), lints every staged INF copy with
+`tools/check_inf_lint.py`, optionally runs `infverif /v` when
+`infverif.exe` is on PATH (otherwise prints an explicit `[SKIPPED]`
+line), runs Inf2Cat if found, and with `-Sign` test-signs via `signtool`
+using a cert in `Cert:\LocalMachine\My`. Its header states it **never
+modifies host `bcdedit` and never installs/loads the driver on the host OS**. Prefer `-Sign` over
 `tools/test_sign.ps1` for new packages: `docs/GPU_BRINGUP_GUIDE.md:57-64`
 documents the `NTE_PERM` failure of the `CurrentUser` store that
 `tools/test_sign.ps1` uses. Trusting the exported

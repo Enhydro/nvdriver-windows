@@ -177,7 +177,8 @@ run_all() {
     sync_tree "packaging/inf/nvdriver_wddm.inf" "packaging/inf" "C:\\src\\nvdriver-windows\\packaging\\inf" nvdriver_wddm.inf
     sync_tree "tools" "tools" "C:\\src\\nvdriver-windows\\tools" \
         build_umd.ps1 build_cpl.ps1 check_umd_module.py stage_umd_inf.py \
-        check_inf_hygiene.py _pe64_reader.py package_driver.ps1
+        check_inf_hygiene.py check_inf_lint.py inf_lint \
+        _pe64_reader.py package_driver.ps1
 
     echo "== touch synced sources (tar keeps host mtimes; cargo must see them as changed)"
     printf '%s\n' 'foreach ($r in @("C:\src\nvdriver-windows\src\common\abi","C:\src\nvdriver-windows\apps\nvdriver-cpl","C:\src\nvdriver-windows\umd\nvdriver-umd","C:\src\nvdriver-windows\packaging\inf","C:\src\nvdriver-windows\tools")) { if (Test-Path $r) { Get-ChildItem -Path $r -Recurse -File | ForEach-Object { $_.LastWriteTime = Get-Date } } }' \

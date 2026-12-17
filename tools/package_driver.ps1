@@ -7,6 +7,10 @@
 .DESCRIPTION
     NEVER modifies host bcdedit, NEVER installs or loads the driver onto the host OS.
     Intended for preparing a disposable test-signed VFIO VM package (Wave 15).
+    Every staged INF copy (plain, -IncludeUmd, -StageHostUmdData) is
+    checked fail-closed with tools\check_inf_lint.py. When infverif.exe
+    is on PATH, the final staged INF is also checked with `infverif /v`;
+    otherwise that optional step prints an explicit [SKIPPED] line.
 #>
 [CmdletBinding()]
 param(
@@ -28,8 +32,40 @@ if ($IncludeUmd -and $StageHostUmdData) {
     throw "-IncludeUmd and -StageHostUmdData are mutually exclusive: stage either the clean-room UMD or host UMD data, not both."
 }
 
+function Invoke-StagedInfLint {
+    param(
+        [string]$InfFile,
+        [string]$Label
+    )
+    if (-not (Test-Path $InfFile)) {
+        throw "Missing staged INF for lint ($Label): $InfFile"
+    }
+    python (Join-Path $PSScriptRoot "check_inf_lint.py") $InfFile
+    if ($LASTEXITCODE -ne 0) {
+        throw "INF lint failed on $Label staged INF $InfFile ($LASTEXITCODE)"
+    }
+    Write-Output "[PASS] INF lint ($Label): $InfFile"
+}
+
+function Invoke-OptionalInfVerif {
+    param([string]$InfFile)
+    $InfVerif = Get-Command "infverif.exe" -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if (-not $InfVerif) {
+        Write-Output "[SKIPPED] infverif /v on $InfFile (infverif.exe not found on PATH)"
+        return
+    }
+    Write-Host "Running infverif /v on $InfFile ($($InfVerif.Source))"
+    & $InfVerif.Source /v $InfFile
+    if ($LASTEXITCODE -ne 0) {
+        throw "infverif /v failed on $InfFile ($LASTEXITCODE)"
+    }
+    Write-Output "[PASS] infverif /v on $InfFile"
+}
+
 $SysPath = Join-Path $RepoRoot "target\wddm\nvdriver_wddm.sys"
 $InfPath = Join-Path $RepoRoot "packaging\inf\nvdriver_wddm.inf"
+$StagedInf = Join-Path $OutDir "nvdriver_wddm.inf"
 
 if (-not (Test-Path $SysPath)) {
     throw "Missing $SysPath. Run tools\validate_all.ps1 first."
@@ -40,7 +76,8 @@ if (-not (Test-Path $InfPath)) {
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Copy-Item -Force $SysPath (Join-Path $OutDir "nvdriver_wddm.sys")
-Copy-Item -Force $InfPath (Join-Path $OutDir "nvdriver_wddm.inf")
+Copy-Item -Force $InfPath $StagedInf
+Invoke-StagedInfLint $StagedInf "staged-copy"
 
 if ($IncludeCpl) {
     $CplPath = Join-Path $RepoRoot "target\cpl\release\nvdriver-cpl.exe"
@@ -62,8 +99,9 @@ if ($IncludeUmd) {
     Copy-Item -Force $UmdPath (Join-Path $OutDir "nvdriver_umd64.dll")
     $UmdHash = (Get-FileHash (Join-Path $OutDir "nvdriver_umd64.dll") -Algorithm SHA256).Hash.ToLowerInvariant()
     Write-Host "Staged UMD DLL in $OutDir (SHA-256: $UmdHash)"
-    python (Join-Path $PSScriptRoot "stage_umd_inf.py") (Join-Path $OutDir "nvdriver_wddm.inf") --umd-name nvdriver_umd64.dll
+    python (Join-Path $PSScriptRoot "stage_umd_inf.py") $StagedInf --umd-name nvdriver_umd64.dll
     if ($LASTEXITCODE -ne 0) { throw "stage_umd_inf.py failed on the staged INF ($LASTEXITCODE)" }
+    Invoke-StagedInfLint $StagedInf "staged-umd"
 }
 
 if ($StageHostUmdData) {
@@ -72,8 +110,7 @@ if ($StageHostUmdData) {
     if ($hostCubins) {
         $hostUmdDir = Split-Path -Parent $hostCubins
         Copy-Item -Force $hostCubins (Join-Path $OutDir "nvcubins.bin")
-        $stagedInf = Join-Path $OutDir "nvdriver_wddm.inf"
-        $txt = Get-Content $stagedInf -Raw
+        $txt = Get-Content $StagedInf -Raw
         $txt = $txt -replace "nvdriver_wddm\.sys = 1", "nvdriver_wddm.sys = 1`r`nnvcubins.bin = 1"
         $txt = $txt -replace "(?m)^nvdriver_wddm\.sys\r?$", "nvdriver_wddm.sys`r`nnvcubins.bin"
         $nvldumdx = Join-Path $hostUmdDir "nvldumdx.dll"
@@ -92,7 +129,8 @@ if ($StageHostUmdData) {
         if (Test-Path $nvd3d12scx) {
             $txt = $txt -replace '(HKR,, OpenGLVersion,.*)', "`$1`r`nHKR,, UserModeDriverCompiler,            0x00000000, `"$nvd3d12scx`""
         }
-        [System.IO.File]::WriteAllText($stagedInf, $txt)
+        [System.IO.File]::WriteAllText($StagedInf, $txt)
+        Invoke-StagedInfLint $StagedInf "staged-host-umd"
         Write-Host "Staged host UMD companion data & DriverStore loader paths from $hostUmdDir (gitignored target/package only)"
     }
 } else {
@@ -102,6 +140,10 @@ if ($StageHostUmdData) {
 
 Write-Host "Staged clean-room package in $OutDir"
 Get-FileHash (Join-Path $OutDir "nvdriver_wddm.sys") -Algorithm SHA256 | Format-List
+
+# Optional Windows-side INF validation on the exact final staged copy.
+# Skipped explicitly when infverif.exe is not on PATH (never silent).
+Invoke-OptionalInfVerif $StagedInf
 
 $Inf2Cat = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "inf2cat.exe" -ErrorAction SilentlyContinue |
     Select-Object -First 1 -ExpandProperty FullName

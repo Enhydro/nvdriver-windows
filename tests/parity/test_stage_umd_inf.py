@@ -75,6 +75,21 @@ class StageUmdInfTests(unittest.TestCase):
         ):
             self.assertTrue(hygiene["checks"][check], hygiene["checks"])
         self.assertEqual(report["umd_allowlisted_clean_room_errors"], [])
+        lint = report["lint"]
+        self.assertIsNotNone(lint)
+        self.assertTrue(lint["ok"], lint)
+        self.assertEqual(lint["errors"], [])
+        self.assertEqual(
+            set(lint["checks"]),
+            {
+                "version",
+                "decoration",
+                "run_from_store",
+                "section_references",
+                "source_disks",
+                "wrong_inf_style",
+            },
+        )
 
         # Independent re-validation of the staged file on disk.
         raw = validate_inf(self.staged)
@@ -194,6 +209,20 @@ class StageUmdInfTests(unittest.TestCase):
         self.assertTrue(
             any("nvfoo.dll" in e for e in report["hygiene"]["errors"]),
             report["hygiene"]["errors"],
+        )
+
+    def test_rewrite_fails_lint_on_broken_signature_mutant(self):
+        text = self.read_staged().replace(
+            'Signature   = "$WINDOWS NT$"', 'Signature   = "$Windows 95$"'
+        )
+        self.staged.write_text(text, encoding="utf-8")
+        report = rewrite_staged_inf(self.staged)
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["lint"]["ok"])
+        self.assertFalse(report["lint"]["checks"]["wrong_inf_style"])
+        self.assertTrue(
+            any("wrong_inf_style" in e for e in report["errors"]),
+            report["errors"],
         )
 
     def test_custom_umd_name(self):
