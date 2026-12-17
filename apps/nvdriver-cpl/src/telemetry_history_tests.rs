@@ -18,6 +18,9 @@ fn sample(values: &[(TelemetryField, u32)]) -> Telemetry {
             TelemetryField::EncUtilPct => telemetry.enc_util_pct = Some(*value),
             TelemetryField::DecUtilPct => telemetry.dec_util_pct = Some(*value),
             TelemetryField::NvencSessionsMax => telemetry.nvenc_sessions_max = Some(*value),
+            TelemetryField::PcieGen => telemetry.pcie_gen = Some(*value),
+            TelemetryField::PcieWidth => telemetry.pcie_width = Some(*value),
+            TelemetryField::EccErrors => telemetry.ecc_errors = Some(*value),
         }
     }
     telemetry

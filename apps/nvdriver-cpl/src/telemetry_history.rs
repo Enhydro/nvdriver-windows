@@ -34,10 +34,13 @@ pub enum TelemetryField {
     EncUtilPct,
     DecUtilPct,
     NvencSessionsMax,
+    PcieGen,
+    PcieWidth,
+    EccErrors,
 }
 
 impl TelemetryField {
-    pub const ALL: [TelemetryField; 14] = [
+    pub const ALL: [TelemetryField; 17] = [
         TelemetryField::TempC,
         TelemetryField::PowerMw,
         TelemetryField::PowerLimitMw,
@@ -52,6 +55,9 @@ impl TelemetryField {
         TelemetryField::EncUtilPct,
         TelemetryField::DecUtilPct,
         TelemetryField::NvencSessionsMax,
+        TelemetryField::PcieGen,
+        TelemetryField::PcieWidth,
+        TelemetryField::EccErrors,
     ];
 
     pub const fn key(self) -> &'static str {
@@ -70,6 +76,9 @@ impl TelemetryField {
             TelemetryField::EncUtilPct => "enc_util_pct",
             TelemetryField::DecUtilPct => "dec_util_pct",
             TelemetryField::NvencSessionsMax => "nvenc_sessions_max",
+            TelemetryField::PcieGen => "pcie_gen",
+            TelemetryField::PcieWidth => "pcie_width",
+            TelemetryField::EccErrors => "ecc_errors",
         }
     }
 
@@ -89,6 +98,9 @@ impl TelemetryField {
             TelemetryField::EncUtilPct => "Encoder utilization (%)",
             TelemetryField::DecUtilPct => "Decoder utilization (%)",
             TelemetryField::NvencSessionsMax => "NVENC session limit",
+            TelemetryField::PcieGen => "PCIe generation",
+            TelemetryField::PcieWidth => "PCIe link width",
+            TelemetryField::EccErrors => "ECC errors",
         }
     }
 
@@ -108,6 +120,9 @@ impl TelemetryField {
             TelemetryField::EncUtilPct => sample.enc_util_pct,
             TelemetryField::DecUtilPct => sample.dec_util_pct,
             TelemetryField::NvencSessionsMax => sample.nvenc_sessions_max,
+            TelemetryField::PcieGen => sample.pcie_gen,
+            TelemetryField::PcieWidth => sample.pcie_width,
+            TelemetryField::EccErrors => sample.ecc_errors,
         }
     }
 
