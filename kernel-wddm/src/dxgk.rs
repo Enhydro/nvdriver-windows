@@ -8162,8 +8162,14 @@ unsafe extern "system" fn dxgk_ddi_set_timings_from_vid_pn(
     NtStatus::SUCCESS.raw()
 }
 
+/// `DxgkDdiSetTargetGamma`. IRQL: PASSIVE_LEVEL [D] (always PASSIVE;
+/// supporting code should be pageable [D]). Deny-by-default while
+/// `GammaRampCaps`/`ColorTransformCaps` and `DXGK_TARGET_GAMMA_CAPS`
+/// claim no gamma types [D] (MPO/HDR/VRR spec §7-C5): return
+/// STATUS_NOT_SUPPORTED for every target/ramp type/count without
+/// reading args or programming a LUT. OQ-4 ruled deny-by-default.
 unsafe extern "system" fn dxgk_ddi_set_target_gamma(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
-    NtStatus::SUCCESS.raw()
+    NtStatus::NOT_SUPPORTED.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_set_target_content_type(
