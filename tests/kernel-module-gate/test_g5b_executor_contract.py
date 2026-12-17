@@ -211,6 +211,24 @@ class G5bExecutorContractTests(unittest.TestCase):
         self.assertNotEqual(mutant, push, "capacity-guard mutant did not apply")
         self.assertNotEqual(mutant.count("return false"), 2)
 
+    def test_whole_file_has_no_io_or_rm_tokens(self):
+        # Brief FLIP-1 source pins: keep the module free of I/O, RM-control,
+        # and stall tokens anywhere in the file, including outside the two
+        # consultancy bodies.
+        for token in (
+            "write32",
+            "MmMapIoSpaceEx",
+            "rm_control(",
+            "ampere_rm_",
+            "KeStall",
+        ):
+            self.assertNotIn(token, self.source, token)
+
+    def test_pair_plan_validation_pins_channel_roles(self):
+        body = function_body(self.source, "plan_interlocked_publication")
+        self.assertIn("core.channel != G5bPutChannel::Core", body)
+        self.assertIn("window.channel != G5bPutChannel::Window", body)
+
 
 if __name__ == "__main__":
     unittest.main()
