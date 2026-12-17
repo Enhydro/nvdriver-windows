@@ -20,7 +20,6 @@ use crate::nt::{
 use crate::sync::SpinLock;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
-use nv_win_abi::le::u32_at;
 use nv_win_abi::wddm::{
     esc_id, NvAdminIoctlHeader, IOCTL_NV_ADMIN_ENUM_ADAPTERS, IOCTL_NV_ADMIN_ESCAPE,
     NVL_ESC_HEADER_BYTES, NVL_ESC_STATUS_SUCCESS,
