@@ -13,7 +13,7 @@ modules, `src/nvidia/tests/**`, or `#[cfg(test)]` spans). Coverage is
 call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 935 pub fns in 73 files, 935 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 956 pub fns in 73 files, 956 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
@@ -21,7 +21,7 @@ Totals: 935 pub fns in 73 files, 935 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/child_model.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/child_model/hotplug.rs` | 2 | 2 | - |
 | `src/nvidia/src/gpu/display/child_model/hotplug/fsm.rs` | 9 | 9 | - |
-| `src/nvidia/src/gpu/display/color_cursor_model.rs` | 27 | 27 | - |
+| `src/nvidia/src/gpu/display/color_cursor_model.rs` | 29 | 29 | - |
 | `src/nvidia/src/gpu/display/custom_timing_model.rs` | 2 | 2 | - |
 | `src/nvidia/src/gpu/display/dcb.rs` | 6 | 6 | - |
 | `src/nvidia/src/gpu/display/dp_aux.rs` | 4 | 4 | - |
@@ -47,7 +47,7 @@ Totals: 935 pub fns in 73 files, 935 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/evo_update_sequence.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/evo_window.rs` | 2 | 2 | - |
 | `src/nvidia/src/gpu/display/first_modeset_model.rs` | 39 | 39 | - |
-| `src/nvidia/src/gpu/display/flip_chain_model.rs` | 45 | 45 | - |
+| `src/nvidia/src/gpu/display/flip_chain_model.rs` | 52 | 52 | - |
 | `src/nvidia/src/gpu/display/flip_completion_model.rs` | 30 | 30 | - |
 | `src/nvidia/src/gpu/display/frame_latency_model.rs` | 23 | 23 | - |
 | `src/nvidia/src/gpu/display/frame_stats_model.rs` | 7 | 7 | - |
@@ -63,7 +63,7 @@ Totals: 935 pub fns in 73 files, 935 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/gate6_rehearsal.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/gmmu_root_install.rs` | 5 | 5 | - |
 | `src/nvidia/src/gpu/display/hdcp.rs` | 3 | 3 | - |
-| `src/nvidia/src/gpu/display/hdmi_audio_model.rs` | 17 | 17 | - |
+| `src/nvidia/src/gpu/display/hdmi_audio_model.rs` | 20 | 20 | - |
 | `src/nvidia/src/gpu/display/hdr_static_model.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/head_readback.rs` | 35 | 35 | - |
 | `src/nvidia/src/gpu/display/hw_flip_queue_model.rs` | 10 | 10 | - |
@@ -72,11 +72,11 @@ Totals: 935 pub fns in 73 files, 935 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/mode_list.rs` | 12 | 12 | - |
 | `src/nvidia/src/gpu/display/modeset_matrix_model.rs` | 14 | 14 | - |
 | `src/nvidia/src/gpu/display/modeset_transition_executor.rs` | 1 | 1 | - |
-| `src/nvidia/src/gpu/display/mpo_model.rs` | 13 | 13 | - |
+| `src/nvidia/src/gpu/display/mpo_model.rs` | 14 | 14 | - |
 | `src/nvidia/src/gpu/display/mst_topology_model.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/notifier_bind_model.rs` | 11 | 11 | - |
 | `src/nvidia/src/gpu/display/panel_edp_psr_model.rs` | 14 | 14 | - |
-| `src/nvidia/src/gpu/display/present_model.rs` | 46 | 46 | - |
+| `src/nvidia/src/gpu/display/present_model.rs` | 54 | 54 | - |
 | `src/nvidia/src/gpu/display/present_queue_model.rs` | 9 | 9 | - |
 | `src/nvidia/src/gpu/display/proof_readiness.rs` | 15 | 15 | - |
 | `src/nvidia/src/gpu/display/rm_link_transport.rs` | 5 | 5 | - |

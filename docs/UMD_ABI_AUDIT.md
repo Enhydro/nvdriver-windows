@@ -10,7 +10,7 @@ Result: **PASS**
 | `manifest_warp_delegate_feature` | PASS | features=['default', 'warp-delegate'] |
 | `manifest_release_panic_unwind` | PASS | profile.release.panic=None |
 | `manifest_zero_external_deps` | PASS | zero external dependencies |
-| `export_open_adapter10_2` | PASS | found=True line=38 no_mangle=True extern_system=True |
+| `export_open_adapter10_2` | PASS | found=True line=39 no_mangle=True extern_system=True |
 | `abi_device_funcs_size_and_slots` | PASS | slots=150 (expected 150) size_assertion={'struct': 'D3D11DdiDeviceFuncs', 'line': 613, 'size': '0x4b0'} |
 | `abi_dxgi_base_sizes` | PASS | DxgiDdiBaseFunctions={'struct': 'DxgiBaseFunctions', 'line': 505, 'size': '0x38'}; Dxgi1_3DdiBaseFunctions={'struct': 'Dxgi13Functions', 'line': 519, 'size': '0x90'} |
 | `abi_arg_sizes` | PASS | D3D10DdiArgOpenAdapter={'struct': 'D3D10DdiArgOpenAdapter', 'line': 441, 'size': '0x28'}; D3D10_2DdiAdapterFuncs={'struct': 'D3D10_2DdiAdapterFuncs', 'line': 448, 'size': '0x28'}; D3D10DdiArgCreateDevice={'struct': 'D3D10DdiArgCreateDevice', 'line': 464, 'size': '0x58'} |

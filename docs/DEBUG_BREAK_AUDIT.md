@@ -17,14 +17,14 @@ Totals: 8 sites, 0 violations (0 baselined, 0 new, 0 stale baseline entries). bu
 
 | File:line | Fn | Kind | Detail | Reachable | Gates | IRQL | Verdict |
 |---|---|---|---|---|---|---|---|
-| `kernel-wddm/src/dxgk.rs:1737` | `initialize_miniport_driver` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
-| `kernel-wddm/src/dxgk.rs:1898` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
-| `kernel-wddm/src/dxgk.rs:1927` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
-| `kernel-wddm/src/dxgk.rs:1951` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
-| `kernel-wddm/src/dxgk.rs:2223` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
-| `kernel-wddm/src/dxgk.rs:4477` | `dxgk_ddi_query_adapter_info` | dbgprint | DbgPrintEx | yes | poll-counter | - | passive_ok |
-| `kernel-wddm/src/lib.rs:43` | `kernel_panic` | bugcheck_panic_handler | NVWIN_PANIC_BUGCHECK | no | - | - | by_design_panic_handler |
-| `kernel-wddm/src/nt.rs:439` | `KeBugCheckEx` | bugcheck_declaration | KeBugCheckEx | no | - | - | declaration_only |
+| `kernel-wddm/src/dxgk.rs:1850` | `initialize_miniport_driver` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:2011` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:2040` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:2064` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:2336` | `dxgk_ddi_start_device` | dbgprint | DbgPrintEx | yes | - | - | passive_ok |
+| `kernel-wddm/src/dxgk.rs:4643` | `dxgk_ddi_query_adapter_info` | dbgprint | DbgPrintEx | yes | poll-counter | - | passive_ok |
+| `kernel-wddm/src/lib.rs:44` | `kernel_panic` | bugcheck_panic_handler | NVWIN_PANIC_BUGCHECK | no | - | - | by_design_panic_handler |
+| `kernel-wddm/src/nt.rs:442` | `KeBugCheckEx` | bugcheck_declaration | KeBugCheckEx | no | - | - | declaration_only |
 
 ## Violations
 

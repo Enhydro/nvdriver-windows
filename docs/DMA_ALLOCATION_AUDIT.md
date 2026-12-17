@@ -11,51 +11,53 @@ direct call) and every `DmaAllocation::alloc_*` call site in
 `kernel-wddm/src/**` is listed below. A site not present in the
 baseline fails the audit; the baseline only shrinks through review.
 
-Totals: 26 files scanned, 90 sites (13 raw-Mm, 77 DmaAllocation), 90 violations (90 baselined, 0 new, 0 stale baseline entries). Kinds: dma_alloc_call=77, raw_mm_declaration=4, raw_mm_import=4, raw_mm_use=5.
+Totals: 37 files scanned, 91 sites (12 raw-Mm, 79 DmaAllocation), 91 violations (82 baselined, 9 new, 8 stale baseline entries). Kinds: dma_alloc_call=79, raw_mm_declaration=3, raw_mm_import=4, raw_mm_use=5.
 
 | File:line | Fn | Kind | Symbol | Occurrence |
 |---|---|---|---|---|
-| `kernel-wddm/src/dma.rs:9` | `<module>` | raw_mm_import | `MmAllocateContiguousMemorySpecifyCache` | 0 |
-| `kernel-wddm/src/dma.rs:9` | `<module>` | raw_mm_import | `MmFreeContiguousMemorySpecifyCache` | 0 |
-| `kernel-wddm/src/dma.rs:10` | `<module>` | raw_mm_import | `MmGetPhysicalAddress` | 0 |
-| `kernel-wddm/src/dma.rs:63` | `alloc_with_cache` | raw_mm_use | `MmAllocateContiguousMemorySpecifyCache` | 0 |
-| `kernel-wddm/src/dma.rs:84` | `alloc_with_cache` | raw_mm_use | `MmGetPhysicalAddress` | 0 |
-| `kernel-wddm/src/dma.rs:87` | `alloc_with_cache` | raw_mm_use | `MmFreeContiguousMemorySpecifyCache` | 0 |
-| `kernel-wddm/src/dma.rs:153` | `free` | raw_mm_use | `MmFreeContiguousMemorySpecifyCache` | 0 |
-| `kernel-wddm/src/dxgk.rs:64` | `<module>` | raw_mm_import | `MmGetPhysicalAddress` | 0 |
-| `kernel-wddm/src/dxgk.rs:6286` | `dxgk_ddi_build_paging_buffer` | raw_mm_use | `MmGetPhysicalAddress` | 0 |
+| `kernel-wddm/src/dma.rs:33` | `<module>` | raw_mm_import | `MmAllocateContiguousNodeMemory` | 0 |
+| `kernel-wddm/src/dma.rs:33` | `<module>` | raw_mm_import | `MmFreeContiguousMemory` | 0 |
+| `kernel-wddm/src/dma.rs:33` | `<module>` | raw_mm_import | `MmGetPhysicalAddress` | 0 |
+| `kernel-wddm/src/dma.rs:97` | `alloc_with_protect` | raw_mm_use | `MmAllocateContiguousNodeMemory` | 0 |
+| `kernel-wddm/src/dma.rs:119` | `alloc_with_protect` | raw_mm_use | `MmGetPhysicalAddress` | 0 |
+| `kernel-wddm/src/dma.rs:122` | `alloc_with_protect` | raw_mm_use | `MmFreeContiguousMemory` | 0 |
+| `kernel-wddm/src/dma.rs:185` | `free` | raw_mm_use | `MmFreeContiguousMemory` | 0 |
+| `kernel-wddm/src/dxgk.rs:73` | `<module>` | raw_mm_import | `MmGetPhysicalAddress` | 0 |
+| `kernel-wddm/src/dxgk.rs:6637` | `dxgk_ddi_build_paging_buffer` | raw_mm_use | `MmGetPhysicalAddress` | 0 |
 | `kernel-wddm/src/ga10x_frts.rs:44` | `stage_fwsec` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
 | `kernel-wddm/src/ga10x_frts.rs:106` | `stage_fwsec` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 1 |
-| `kernel-wddm/src/gsp_session.rs:1079` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
-| `kernel-wddm/src/gsp_session.rs:1080` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 1 |
-| `kernel-wddm/src/gsp_session.rs:1092` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 2 |
-| `kernel-wddm/src/gsp_session.rs:1093` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 3 |
-| `kernel-wddm/src/gsp_session.rs:1118` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 4 |
-| `kernel-wddm/src/gsp_session.rs:1119` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 5 |
-| `kernel-wddm/src/gsp_session.rs:1133` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 6 |
-| `kernel-wddm/src/gsp_session.rs:1134` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 7 |
-| `kernel-wddm/src/gsp_session.rs:1157` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 8 |
-| `kernel-wddm/src/gsp_session.rs:1158` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 9 |
-| `kernel-wddm/src/gsp_session.rs:1197` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 10 |
-| `kernel-wddm/src/gsp_session.rs:1200` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 11 |
-| `kernel-wddm/src/gsp_session.rs:1257` | `stage_ucodes_radix3` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
-| `kernel-wddm/src/gsp_session.rs:1271` | `stage_ucodes_radix3` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 1 |
-| `kernel-wddm/src/gsp_session.rs:1311` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
-| `kernel-wddm/src/gsp_session.rs:1315` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 1 |
-| `kernel-wddm/src/gsp_session.rs:1319` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 2 |
-| `kernel-wddm/src/gsp_session.rs:1323` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 3 |
-| `kernel-wddm/src/gsp_session.rs:1327` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 4 |
-| `kernel-wddm/src/gsp_session.rs:1331` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 5 |
-| `kernel-wddm/src/gsp_session.rs:1334` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 6 |
-| `kernel-wddm/src/gsp_session.rs:1337` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 7 |
-| `kernel-wddm/src/gsp_session.rs:1342` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 8 |
-| `kernel-wddm/src/gsp_session.rs:1346` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 9 |
-| `kernel-wddm/src/gsp_session.rs:1349` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 10 |
-| `kernel-wddm/src/gsp_session.rs:1352` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_uncached` | 0 |
-| `kernel-wddm/src/gsp_session.rs:1355` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 11 |
-| `kernel-wddm/src/gsp_session.rs:1358` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 12 |
-| `kernel-wddm/src/gsp_session.rs:1498` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 13 |
-| `kernel-wddm/src/gsp_session.rs:1696` | `execute_fsp_and_gsp_handshake` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
+| `kernel-wddm/src/gsp_session.rs:199` | `alloc_s2_arena` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
+| `kernel-wddm/src/gsp_session.rs:200` | `alloc_s2_arena` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 1 |
+| `kernel-wddm/src/gsp_session.rs:1118` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
+| `kernel-wddm/src/gsp_session.rs:1119` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 1 |
+| `kernel-wddm/src/gsp_session.rs:1131` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 2 |
+| `kernel-wddm/src/gsp_session.rs:1132` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 3 |
+| `kernel-wddm/src/gsp_session.rs:1157` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 4 |
+| `kernel-wddm/src/gsp_session.rs:1158` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 5 |
+| `kernel-wddm/src/gsp_session.rs:1172` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 6 |
+| `kernel-wddm/src/gsp_session.rs:1173` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 7 |
+| `kernel-wddm/src/gsp_session.rs:1196` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 8 |
+| `kernel-wddm/src/gsp_session.rs:1197` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 9 |
+| `kernel-wddm/src/gsp_session.rs:1236` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 10 |
+| `kernel-wddm/src/gsp_session.rs:1239` | `try_start_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 11 |
+| `kernel-wddm/src/gsp_session.rs:1296` | `stage_ucodes_radix3` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
+| `kernel-wddm/src/gsp_session.rs:1310` | `stage_ucodes_radix3` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 1 |
+| `kernel-wddm/src/gsp_session.rs:1350` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
+| `kernel-wddm/src/gsp_session.rs:1354` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 1 |
+| `kernel-wddm/src/gsp_session.rs:1358` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 2 |
+| `kernel-wddm/src/gsp_session.rs:1362` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 3 |
+| `kernel-wddm/src/gsp_session.rs:1366` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 4 |
+| `kernel-wddm/src/gsp_session.rs:1370` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 5 |
+| `kernel-wddm/src/gsp_session.rs:1373` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 6 |
+| `kernel-wddm/src/gsp_session.rs:1376` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 7 |
+| `kernel-wddm/src/gsp_session.rs:1381` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 8 |
+| `kernel-wddm/src/gsp_session.rs:1385` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 9 |
+| `kernel-wddm/src/gsp_session.rs:1388` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 10 |
+| `kernel-wddm/src/gsp_session.rs:1391` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_uncached` | 0 |
+| `kernel-wddm/src/gsp_session.rs:1394` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 11 |
+| `kernel-wddm/src/gsp_session.rs:1397` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 12 |
+| `kernel-wddm/src/gsp_session.rs:1537` | `stage_libos_and_wpr_meta` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 13 |
+| `kernel-wddm/src/gsp_session.rs:1735` | `execute_fsp_and_gsp_handshake` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
 | `kernel-wddm/src/gsp_session/ampere.rs:237` | `alloc` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
 | `kernel-wddm/src/gsp_session/ampere.rs:238` | `alloc` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 1 |
 | `kernel-wddm/src/gsp_session/ampere.rs:1103` | `ampere_stage_libos` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
@@ -101,11 +103,18 @@ Totals: 26 files scanned, 90 sites (13 raw-Mm, 77 DmaAllocation), 90 violations 
 | `kernel-wddm/src/hw_exec.rs:1433` | `ensure_channel_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 4 |
 | `kernel-wddm/src/hw_exec.rs:1435` | `ensure_channel_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 5 |
 | `kernel-wddm/src/hw_exec.rs:1437` | `ensure_channel_live` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 6 |
-| `kernel-wddm/src/nt.rs:346` | `<module>` | raw_mm_declaration | `MmAllocateContiguousMemorySpecifyCache` | 0 |
-| `kernel-wddm/src/nt.rs:353` | `<module>` | raw_mm_declaration | `MmFreeContiguousMemory` | 0 |
-| `kernel-wddm/src/nt.rs:354` | `<module>` | raw_mm_declaration | `MmFreeContiguousMemorySpecifyCache` | 0 |
-| `kernel-wddm/src/nt.rs:359` | `<module>` | raw_mm_declaration | `MmGetPhysicalAddress` | 0 |
+| `kernel-wddm/src/nt.rs:353` | `<module>` | raw_mm_declaration | `MmAllocateContiguousNodeMemory` | 0 |
+| `kernel-wddm/src/nt.rs:361` | `<module>` | raw_mm_declaration | `MmFreeContiguousMemory` | 0 |
+| `kernel-wddm/src/nt.rs:362` | `<module>` | raw_mm_declaration | `MmGetPhysicalAddress` | 0 |
 
 ## New violations
 
-- none
+- `kernel-wddm/src/dma.rs:33` `<module>` [raw_mm_import] `MmAllocateContiguousNodeMemory` (occurrence 0) — `MmAllocateContiguousNodeMemory, MmFreeContiguousMemory, MmGetPhysicalAddress, MM_ANY_NODE_OK,`
+- `kernel-wddm/src/dma.rs:33` `<module>` [raw_mm_import] `MmFreeContiguousMemory` (occurrence 0) — `MmAllocateContiguousNodeMemory, MmFreeContiguousMemory, MmGetPhysicalAddress, MM_ANY_NODE_OK,`
+- `kernel-wddm/src/dma.rs:97` `alloc_with_protect` [raw_mm_use] `MmAllocateContiguousNodeMemory` (occurrence 0) — `MmAllocateContiguousNodeMemory(size, 0, max_phys, 0, protect, MM_ANY_NODE_OK)`
+- `kernel-wddm/src/dma.rs:119` `alloc_with_protect` [raw_mm_use] `MmGetPhysicalAddress` (occurrence 0) — `let phys = unsafe { MmGetPhysicalAddress(raw) };`
+- `kernel-wddm/src/dma.rs:122` `alloc_with_protect` [raw_mm_use] `MmFreeContiguousMemory` (occurrence 0) — `unsafe { MmFreeContiguousMemory(raw) };`
+- `kernel-wddm/src/dma.rs:185` `free` [raw_mm_use] `MmFreeContiguousMemory` (occurrence 0) — `unsafe { MmFreeContiguousMemory(p) };`
+- `kernel-wddm/src/gsp_session.rs:199` `alloc_s2_arena` [dma_alloc_call] `DmaAllocation::alloc_coherent` (occurrence 0) — `DmaAllocation::alloc_coherent(bytes, 0xffff_ffff)`
+- `kernel-wddm/src/gsp_session.rs:200` `alloc_s2_arena` [dma_alloc_call] `DmaAllocation::alloc_coherent` (occurrence 1) — `.or_else(|| DmaAllocation::alloc_coherent(bytes, DEFAULT_DMA_MAX_PHYS))`
+- `kernel-wddm/src/nt.rs:353` `<module>` [raw_mm_declaration] `MmAllocateContiguousNodeMemory` (occurrence 0) — `pub fn MmAllocateContiguousNodeMemory(`
