@@ -8,6 +8,7 @@
 //! `sizeof(DXGKARG_PRESENT_DISPLAYONLY)=64`, `pSource@16`, `sizeof(D3DKMDT_VIDPN_SOURCE_MODE)=48`,
 //! `sizeof(D3DKMDT_VIDPN_TARGET_MODE)=80`, `sizeof(D3DKMDT_MONITOR_SOURCE_MODE)=96`, `sizeof(D3DKMDT_VIDEO_SIGNAL_INFO)=64`).
 
+pub mod optin_state;
 pub mod pacing;
 pub mod present_gate;
 pub(super) mod vidpn;

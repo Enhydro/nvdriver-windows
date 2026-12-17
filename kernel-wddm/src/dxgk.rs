@@ -5343,9 +5343,9 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
     // through the explicit allocation-identity map, and records the
     // verdict — no token is queued here (submit stays in the
     // SetVidPnSourceAddress seat until S2 registrations land under
-    // their stage approval). Deny-by-default today (opt_in_present
-    // hardwired false), so the return below is byte-identical. IRQL:
-    // DxgkDdiPresent at PASSIVE_LEVEL [D]; state_lock raises to
+    // their stage approval). Deny-by-default today (fresh OptInState
+    // denies by default; FLIP-6), so the return below is byte-identical.
+    // IRQL: DxgkDdiPresent at PASSIVE_LEVEL [D]; state_lock raises to
     // DISPATCH for the pure consult/decode.
     {
         // SAFETY: h_context is the live adapter context (non-null checked at entry); state_lock guards present_gate/vblank_chain (existing DDI pattern)

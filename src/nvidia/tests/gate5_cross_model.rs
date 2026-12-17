@@ -554,6 +554,7 @@ fn x8_assign_sor_readback_glues_to_route_sor_and_protocol() {
 /// KMD source scanned by the tripwires (offline, read-only).
 const AMPERE_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session/ampere.rs");
 const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
+const OPTIN_STATE_RS: &str = include_str!("../src/optin_state.rs");
 
 /// Independent transcription of nouveau's RAMHT hash and bind context
 /// (`nvkm/core/ramht.c:30-41`, `r535/disp.c:150-155`, `addr = -9`) for the GA102
@@ -953,5 +954,9 @@ fn guard_gate5_stage_policy_is_independent_and_ordered() {
     assert!(AMPERE_RS.contains("Gate5Selector::RmOnly => Gate6Stage::StaticScanout"));
     assert!(AMPERE_RS.contains("Gate5Selector::FullModeset => Gate6Stage::FlipChain"));
     assert!(AMPERE_RS.contains("present_gate.consult_gate6(requested_stage)"));
-    assert!(PRESENT_GATE_RS.contains("evaluate_gate6(&Gate6Inputs"));
+    // FLIP-B6 one-owner reshape: PresentGate delegates to its single owned
+    // OptInState, whose consult calls the gate-6 predicate.
+    assert!(PRESENT_GATE_RS.contains("self.optin.consult_gate6(requested)"));
+    assert!(PRESENT_GATE_RS.contains("optin: OptInState::new()"));
+    assert!(OPTIN_STATE_RS.contains("evaluate_gate6(&Gate6Inputs"));
 }
