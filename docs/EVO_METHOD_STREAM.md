@@ -32,6 +32,8 @@
 - **[A]** The Windows KMD's required ordering between Core UPDATE and Window UPDATE, whether `INTERLOCK_WITH_WIN_IMM` bit 12 is needed for its channel topology, and the WDDM fence-to-EVO release-semaphore binding are not proven by the method headers. This builder models the Core/Window interlock shape observed in Nouveau/NVKMS; no stock-Windows/GA104 runtime evidence is claimed.
 - **[A]** The scalar sema release is encodable, but actual semaphore memory ownership, producer/consumer value monotonicity, cache coherency, and exact WDDM present-completion signaling remain caller/runtime responsibilities and are not inferred by this pure builder.
 
+Open-source status for these open questions and integration prerequisites: see [OPEN_SOURCE_REFERENCES.md](OPEN_SOURCE_REFERENCES.md) rows 4–9, 12, 19–22 `[A]`.
+
 **[V]** The vectors use the open headers and source arithmetic. Verification is offline. [Golden vectors and differential tests](../src/nvidia/tests/evo_method_stream_diff.rs)
 
 ## [A] Open source provenance
