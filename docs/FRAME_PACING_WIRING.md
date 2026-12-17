@@ -188,3 +188,34 @@ runtime claim stays an OPEN item or a shadow-only klog record.
   (WDDM 2.6→3.0 bump/pin fallout, HWSCH requirement; RETRY-with-empty
   encoded as `EmptyRetire`, IRQL steering not modeled).
 - Live blocker: OQ-P6 + gate-5 chain + MPO3 C8 (§11.5 / L5).
+
+## P7 — display-priority floor characterization (WI-7)
+
+- Tests only (no caps change, no numeric WDK priority values):
+  `PriorityBand` stays symbolic (Low/Normal/High/Realtime; numeric
+  encodings OPEN OQ-P7).
+- `hw_queue_model` findings:
+  - `display_present_never_behind_unbounded_normal_backlog_characterizes_fifo_risk`:
+    the scheduler has no cross-queue submit-selection point; each queue
+    is an independent FIFO pending ring and `poll_queue_completion` acts
+    on the named queue only. Polling a Normal queue with 8 queued
+    submits retires all 8 while a High present remains pending. This is
+    the characterized FIFO risk for the §11 live commit (scheduler
+    semantics were NOT changed in this lane). Band ordering exists only
+    in `plan_tdr_reset` (High suspended before Normal).
+  - `realtime_preempts_high_preempts_normal`: TDR plan suspend order is
+    Realtime -> High -> Normal.
+  - `preempt_request_is_bounded`: second `request_preempt` ->
+    `HwQueueError::BadState`; `complete_preempt` without request ->
+    `BadState`; a suspended queue is cleared by TDR plan/restart
+    (never left stuck).
+- `submit_model` findings:
+  - `preempt_complete_without_request_fails_closed` ->
+    `SubmitError::NoPreemptPending`.
+  - `double_preempt_request_does_not_double_count` ->
+    `SubmitError::PreemptBusy`; exactly one `DmaPreempted` notification.
+  - `display_submission_preempts_compute_characterization_bounded_steps`:
+    one `PreemptState` per node (no display priority class); request +
+    complete is a bounded 2-step accounting; TDR plan clears pending
+    preemption. No unbounded path exists.
+- Live preempt-latency proof stays `[VM]` (§11).

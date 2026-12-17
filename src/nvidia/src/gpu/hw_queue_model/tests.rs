@@ -474,6 +474,112 @@ fn hwq_present_validator_never_returns_refuse_no_memory() {
 }
 
 #[test]
+fn display_present_never_behind_unbounded_normal_backlog_characterizes_fifo_risk() {
+    // Characterization (WI-7 §9.2): HwQueueScheduler has no cross-queue
+    // submit-selection point. Each queue has an independent FIFO pending
+    // ring and `poll_queue_completion(handle, ..)` acts only on the named
+    // queue, so a caller that polls a Normal queue with a backlog can
+    // retire that backlog while a High present is still pending. Band
+    // ordering exists only in `plan_tdr_reset` (Realtime>High>Normal>Low).
+    let mut sched = HwQueueScheduler::new();
+    let ctx = sched.create_context(0, 0).unwrap();
+    let high = sched
+        .create_queue(ctx, 0, 0, PriorityBand::High, 0x1000_0000, 0x2000_0000)
+        .unwrap();
+    let normal = sched
+        .create_queue(ctx, 1, 0, PriorityBand::Normal, 0x1000_1000, 0x2000_1000)
+        .unwrap();
+    sched.present_to_queue(high, 512, 1).unwrap();
+    for fence in 1..=8u64 {
+        sched.submit_to_queue(normal, 256, fence).unwrap();
+    }
+    assert!(sched.queue_snapshot(high).unwrap().present_pending);
+    assert_eq!(sched.queue_snapshot(normal).unwrap().pending_count(), 8);
+    let mut out = HwNotificationList::empty();
+    // Polling Normal first retires all 8 Normal submits; the High present
+    // is untouched — no scheduler-driven priority arbitration exists.
+    let summary = sched
+        .poll_queue_completion(normal, 8, 10, &mut out)
+        .unwrap();
+    assert_eq!(summary.retired, 8);
+    assert!(sched.queue_snapshot(high).unwrap().present_pending);
+    // Where an order *does* exist (TDR plan), High precedes Normal.
+    let mut plan = HwTdrPlan::empty();
+    sched.plan_tdr_reset(high, &mut plan).unwrap();
+    let mut order = [0u32; 8];
+    let mut len = 0usize;
+    for step in plan.as_slice() {
+        if let HwTdrStep::SuspendQueue { handle } = *step {
+            if let Some(slot) = order.get_mut(len) {
+                *slot = handle;
+                len += 1;
+            }
+        }
+    }
+    assert_eq!(len, 2);
+    assert_eq!(order[0], high, "TDR plan suspends High before Normal");
+    assert_eq!(order[1], normal);
+}
+
+#[test]
+fn realtime_preempts_high_preempts_normal() {
+    // Band ordering proven where the model expresses it: TDR plan
+    // suspend order is Realtime, High, Normal, Low.
+    let mut sched = HwQueueScheduler::new();
+    let ctx = sched.create_context(0, 0).unwrap();
+    let rt = sched
+        .create_queue(ctx, 0, 0, PriorityBand::Realtime, 0x1000_0000, 0x2000_0000)
+        .unwrap();
+    let high = sched
+        .create_queue(ctx, 1, 0, PriorityBand::High, 0x1000_1000, 0x2000_1000)
+        .unwrap();
+    let normal = sched
+        .create_queue(ctx, 2, 0, PriorityBand::Normal, 0x1000_2000, 0x2000_2000)
+        .unwrap();
+    let mut plan = HwTdrPlan::empty();
+    sched.plan_tdr_reset(normal, &mut plan).unwrap();
+    let mut order = [0u32; 8];
+    let mut len = 0usize;
+    for step in plan.as_slice() {
+        if let HwTdrStep::SuspendQueue { handle } = *step {
+            if let Some(slot) = order.get_mut(len) {
+                *slot = handle;
+                len += 1;
+            }
+        }
+    }
+    assert_eq!(len, 3);
+    assert_eq!(&order[..3], &[rt, high, normal]);
+}
+
+#[test]
+fn preempt_request_is_bounded() {
+    let (mut sched, _ctx, qa, qb) = setup_two_queues();
+    sched.request_preempt(qa).unwrap();
+    assert_eq!(
+        sched.queue_snapshot(qa).unwrap().state,
+        QueueState::Suspended
+    );
+    // Second request is a named error, not a silent double state change.
+    assert_eq!(sched.request_preempt(qa), Err(HwQueueError::BadState));
+    sched.complete_preempt(qa).unwrap();
+    assert_eq!(sched.queue_snapshot(qa).unwrap().state, QueueState::Active);
+    // Complete without request is a named error.
+    assert_eq!(sched.complete_preempt(qb), Err(HwQueueError::BadState));
+    // A suspended queue cannot stay stuck across TDR restart.
+    sched.request_preempt(qb).unwrap();
+    let mut plan = HwTdrPlan::empty();
+    sched.plan_tdr_reset(qa, &mut plan).unwrap();
+    assert_eq!(
+        sched.queue_snapshot(qb).unwrap().state,
+        QueueState::TdrReset
+    );
+    sched.restart_from_timeout();
+    assert_eq!(sched.queue_snapshot(qb).unwrap().state, QueueState::Active);
+    assert_eq!(sched.complete_preempt(qb), Err(HwQueueError::BadState));
+}
+
+#[test]
 fn integration_seams_submit_snapshot_and_channel_request() {
     let (mut sched, _ctx, qa, qb) = setup_two_queues();
     sched.submit_to_queue(qa, 512, 21).unwrap();
