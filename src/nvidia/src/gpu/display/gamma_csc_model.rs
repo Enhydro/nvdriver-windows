@@ -19,10 +19,10 @@
 //! (`docs/KERNEL_COMPAT.md`). UNVERIFIED on hardware; no VM/HW execution.
 
 use super::color_cursor_model::{
-    validate_csc, CscBpc, CscError, CscMatrix, LutError, SinkHdrSupport, CSC_2020_FULL_10,
-    CSC_2020_FULL_12, CSC_2020_FULL_8, CSC_2020_LTD, CSC_601_FULL_10, CSC_601_FULL_12,
-    CSC_601_FULL_8, CSC_601_LTD, CSC_709_FULL_10, CSC_709_FULL_12, CSC_709_FULL_8, CSC_709_LTD,
-    CSC_IDENTITY, LUT_MAX_VALUE, MAX_LUT_CHANNELS, MAX_LUT_ENTRIES,
+    validate_csc, validate_lut, CscBpc, CscError, CscMatrix, LutError, SinkHdrSupport,
+    CSC_2020_FULL_10, CSC_2020_FULL_12, CSC_2020_FULL_8, CSC_2020_LTD, CSC_601_FULL_10,
+    CSC_601_FULL_12, CSC_601_FULL_8, CSC_601_LTD, CSC_709_FULL_10, CSC_709_FULL_12, CSC_709_FULL_8,
+    CSC_709_LTD, CSC_IDENTITY, LUT_MAX_VALUE, MAX_LUT_CHANNELS, MAX_LUT_ENTRIES,
 };
 
 /// PQ normalized peak luminance at 16-bit full scale (SMPTE ST 2084).
@@ -348,6 +348,67 @@ pub fn generate_range_lut(
             .map_err(GammaError::Lut)
         }
     }
+}
+
+/// Validates a generated interleaved LUT through the shared monotonicity
+/// gate (`color_cursor_model::validate_lut`) and returns its entry count.
+/// Every WI-8 store plan must pass this before publication; a non-monotonic
+/// or malformed buffer maps to [`GammaError::Lut`].
+pub fn validate_gamma_lut(samples: &[u16], channels: usize) -> Result<usize, GammaError> {
+    validate_lut(samples, channels).map_err(GammaError::Lut)
+}
+
+fn finish_lut_plan(
+    out: &mut [u16],
+    entries: usize,
+    channels: usize,
+    generated: Result<usize, GammaError>,
+) -> Result<usize, GammaError> {
+    let n = generated?;
+    if n != entries {
+        return Err(GammaError::Lut(LutError::TooLong));
+    }
+    let count = entries
+        .checked_mul(channels)
+        .ok_or(GammaError::Lut(LutError::TooLong))?;
+    let written = out.get(..count).ok_or(GammaError::Lut(LutError::TooLong))?;
+    validate_gamma_lut(written, channels)?;
+    Ok(entries)
+}
+
+/// Identity LUT generator + mandatory `validate_lut` gate (store pipeline).
+pub fn generate_identity_lut_plan(
+    out: &mut [u16],
+    entries: usize,
+    channels: usize,
+) -> Result<usize, GammaError> {
+    let generated = generate_identity_lut(out, entries, channels);
+    finish_lut_plan(out, entries, channels, generated)
+}
+
+/// sRGB→PQ LUT generator + mandatory `validate_lut` gate (host/core use;
+/// kernel PQ generation stays refused pre-OPEN-Q7).
+pub fn generate_srgb_to_pq_lut_plan(
+    out: &mut [u16],
+    entries: usize,
+    channels: usize,
+    white_nits: u32,
+    sink: SinkHdrSupport,
+) -> Result<usize, GammaError> {
+    let generated = generate_srgb_to_pq_lut(out, entries, channels, white_nits, sink);
+    finish_lut_plan(out, entries, channels, generated)
+}
+
+/// Limited↔full range LUT generator + mandatory `validate_lut` gate.
+pub fn generate_range_lut_plan(
+    out: &mut [u16],
+    entries: usize,
+    channels: usize,
+    mapping: RangeMapping,
+    bpc: CscBpc,
+) -> Result<usize, GammaError> {
+    let generated = generate_range_lut(out, entries, channels, mapping, bpc);
+    finish_lut_plan(out, entries, channels, generated)
 }
 
 #[cfg(test)]

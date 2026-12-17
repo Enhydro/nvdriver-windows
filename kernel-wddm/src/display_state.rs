@@ -14,11 +14,18 @@ use nv_win_core::gpu::display::child_model::{
     validate_edid_stamp, EdidStamp, HotplugError, HotplugFsm, HotplugOutcome, HotplugState,
     HpdAwareness, HpdSignal, HPD_DEFAULT_DEBOUNCE_TICKS,
 };
+use nv_win_core::gpu::display::color_cursor_model::{
+    CscBpc, CscError, CscMatrix, LutError, SinkHdrSupport,
+};
 use nv_win_core::gpu::display::custom_timing_model::{
     add_custom_timing, validate_custom_timing, validate_timing_geometry, CustomLink, CustomTiming,
     CustomTimingError, CustomTimingMerge,
 };
 use nv_win_core::gpu::display::edid::copy_validated_edid;
+use nv_win_core::gpu::display::gamma_csc_model::{
+    generate_csc_preset, generate_identity_lut_plan, generate_range_lut_plan, CscPreset,
+    GammaError, RangeMapping,
+};
 use nv_win_core::gpu::display::hdr_static_model::{decode_edid_hdr_info_or_none, SinkHdrInfo};
 use nv_win_core::gpu::display::mode_list::{ModeList, MAX_MODES};
 use nv_win_core::gpu::display::scaler_model::{Size, ViewportPlan};
@@ -61,6 +68,50 @@ impl EdidRetention {
     pub const fn is_servable(&self) -> bool {
         self.generation != 0 && self.validated_blocks != 0 && self.extent() <= RETAINED_EDID_BYTES
     }
+}
+
+/// Fixed-buffer gamma/CSC plan (WI-8 store; validated, unprogrammed until
+/// Phase C). `lut` holds `lut_values` u16 values in `lut_channels` interleaved
+/// channels (`entries * channels <= 1024 * 3`, the OPEN-Q8 shape bound).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GammaPlan {
+    pub lut: [u16; 1024 * 3],
+    pub lut_values: usize,
+    pub lut_channels: usize,
+    pub csc: Option<CscMatrix>,
+}
+
+impl GammaPlan {
+    pub const fn empty() -> Self {
+        Self {
+            lut: [0u16; 1024 * 3],
+            lut_values: 0,
+            lut_channels: 0,
+            csc: None,
+        }
+    }
+}
+
+/// Gamma store request (caller-supplied policy; `white_nits` has no invented
+/// default and must be supplied explicitly by any future production caller).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GammaLutRequest {
+    Identity,
+    SrgbToPq { white_nits: u32 },
+    Range { mapping: RangeMapping, bpc: CscBpc },
+}
+
+/// Gamma store failures (diagnostic counter only in the Store phase; no DDI
+/// status is surfaced by WI-0/WI-8 until Phase C).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GammaStoreError {
+    Lut(GammaError),
+    Csc(CscError),
+    /// OPEN-Q7: the sRGB→PQ generator uses f32; kernel-side generation stays
+    /// refused fail-closed until FP legality is proven (core helper remains
+    /// host-tested).
+    PqRefusedOpenQ7,
+    Shape(LutError),
 }
 
 /// Parsed sink facts from the retained EDID generation. Every field's
@@ -106,6 +157,9 @@ pub struct DisplayState {
     /// WI-7 per-connector hotplug FSM (head 0 only pre-G5; constructed with
     /// `HpdAwareness::AlwaysConnected` so existing answers stay byte-identical).
     pub hotplug: HotplugFsm,
+    /// WI-8 validated gamma/CSC plan (`None` until a valid generation; cleared
+    /// on new EDID generation/start/mode change; single-use diagnostic pre-G5).
+    pub gamma_plan: Option<GammaPlan>,
 }
 
 impl DisplayState {
@@ -201,6 +255,7 @@ impl DisplayState {
         self.custom_totals = [(0, 0); MAX_MODES];
         self.viewport_plan = None;
         self.hotplug = hotplug;
+        self.gamma_plan = None;
         true
     }
 
@@ -211,6 +266,7 @@ impl DisplayState {
         self.edid_retained = EdidRetention::EMPTY;
         self.sink_facts = SinkFacts::NONE;
         self.viewport_plan = None;
+        self.gamma_plan = None;
         if let Ok(hotplug) =
             HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)
         {
@@ -233,8 +289,84 @@ impl DisplayState {
             self.edid_retained = EdidRetention::EMPTY;
             self.sink_facts = SinkFacts::NONE;
             self.viewport_plan = None;
+            self.gamma_plan = None;
         }
         Ok(outcome)
+    }
+
+    /// WI-8 store pipeline (caller holds `state_lock` or is in tests; PASSIVE
+    /// only conceptually for PQ, integer-only in KMD per OPEN-Q7). Generates
+    /// into the caller-owned `GammaPlan` buffer after shape checks, validates
+    /// every LUT via `validate_gamma_lut` (`validate_lut` monotonicity) and
+    /// publishes only on full success; any failure clears the plan to `None`
+    /// (never a partial/stale LUT). CSC accepts presets only (`generate_csc_preset`);
+    /// generic matrices are unrepresentable here by construction. `white_nits`
+    /// is caller policy (identity/range ignore it); PQ is refused in kernel
+    /// (OPEN-Q7 f32 legality).
+    pub fn plan_gamma_store(
+        &mut self,
+        request: GammaLutRequest,
+        _sink: SinkHdrSupport,
+        entries: usize,
+        channels: usize,
+        csc_preset: Option<CscPreset>,
+    ) -> Result<(), GammaStoreError> {
+        // Validate-all-then-publish: clear first so failure leaves None.
+        self.gamma_plan = None;
+        if channels == 0 {
+            return Err(GammaStoreError::Shape(LutError::BadChannels));
+        }
+        if !(2..=1024).contains(&entries) {
+            return Err(GammaStoreError::Shape(LutError::TooLong));
+        }
+        let values = entries
+            .checked_mul(channels)
+            .ok_or(GammaStoreError::Shape(LutError::TooLong))?;
+        if values > 1024 * 3 {
+            return Err(GammaStoreError::Shape(LutError::TooLong));
+        }
+        let csc = match csc_preset {
+            Some(preset) => Some(generate_csc_preset(preset).map_err(GammaStoreError::Csc)?),
+            None => None,
+        };
+        if matches!(request, GammaLutRequest::SrgbToPq { .. }) {
+            // OPEN-Q7 fail-closed ruling: never call the f32 generator from
+            // KMD code until FP safety is proven (core plan helper remains
+            // host-tested with its sink/white-nits gates).
+            return Err(GammaStoreError::PqRefusedOpenQ7);
+        }
+        self.gamma_plan = Some(GammaPlan::empty());
+        let Some(plan) = self.gamma_plan.as_mut() else {
+            return Err(GammaStoreError::Shape(LutError::Empty));
+        };
+        let out = plan.lut.as_mut_slice();
+        let generated = match request {
+            GammaLutRequest::Identity => {
+                generate_identity_lut_plan(out, entries, channels).map_err(GammaStoreError::Lut)
+            }
+            GammaLutRequest::Range { mapping, bpc } => {
+                generate_range_lut_plan(out, entries, channels, mapping, bpc)
+                    .map_err(GammaStoreError::Lut)
+            }
+            GammaLutRequest::SrgbToPq { .. } => Err(GammaStoreError::PqRefusedOpenQ7),
+        };
+        match generated {
+            Ok(produced) => {
+                plan.lut_values = produced.saturating_mul(channels);
+                plan.lut_channels = channels;
+                plan.csc = csc;
+                Ok(())
+            }
+            Err(e) => {
+                self.gamma_plan = None;
+                Err(e)
+            }
+        }
+    }
+
+    /// Clears the gamma/CSC plan store (mode change / EDID gen bump).
+    pub fn clear_gamma_plan(&mut self) {
+        self.gamma_plan = None;
     }
 
     /// Stable last-answer connection state for QueryChildStatus (never a
@@ -318,8 +450,9 @@ impl DisplayState {
         };
         self.sink_facts.hdr = hdr;
         self.sink_facts.vrr = vrr;
-        // New EDID generation invalidates any stale-mode viewport plan.
+        // New EDID generation invalidates any stale-mode viewport/gamma plans.
         self.viewport_plan = None;
+        self.gamma_plan = None;
         true
     }
 

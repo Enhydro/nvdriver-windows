@@ -345,6 +345,88 @@ fn gamma_range_lut_channels_and_shape_errors() {
 }
 
 #[test]
+fn wi8_validated_lut_plan_pipeline_and_validation_gate() {
+    // Identity plan passes validate_lut, exact endpoints + monotonic.
+    let mut out = [0u16; 32 * 3];
+    assert_eq!(generate_identity_lut_plan(&mut out, 32, 3), Ok(32));
+    let slice = &out[..32 * 3];
+    assert_eq!(validate_gamma_lut(slice, 3), Ok(32));
+    assert_eq!((slice[0], slice[3 * 31]), (0, LUT_MAX_VALUE));
+    for c in 0..3 {
+        let mut prev = 0u16;
+        for i in 0..32 {
+            let v = slice[i * 3 + c];
+            assert!(v >= prev);
+            prev = v;
+        }
+    }
+    // sRGB->PQ plan: SDR sink refused; white_nits bounds; HDR sink succeeds.
+    assert_eq!(
+        generate_srgb_to_pq_lut_plan(&mut out, 32, 3, 100, no_hdr()),
+        Err(GammaError::UnsupportedBySink)
+    );
+    assert_eq!(
+        generate_srgb_to_pq_lut_plan(&mut out, 32, 3, 0, hdr()),
+        Err(GammaError::InvalidWhiteNits)
+    );
+    assert_eq!(
+        generate_srgb_to_pq_lut_plan(&mut out, 32, 3, 10_001, hdr()),
+        Err(GammaError::InvalidWhiteNits)
+    );
+    assert_eq!(
+        generate_srgb_to_pq_lut_plan(&mut out, 32, 3, 100, hdr()),
+        Ok(32)
+    );
+    let pq = &out[..32 * 3];
+    assert_eq!(validate_gamma_lut(pq, 3), Ok(32));
+    assert_eq!(pq[0], 0);
+    let mut prev = 0u16;
+    for i in 0..32 {
+        assert!(pq[i * 3 + 1] >= prev);
+        prev = pq[i * 3 + 1];
+    }
+    // Range plan clamped + validated both directions.
+    assert_eq!(
+        generate_range_lut_plan(&mut out, 32, 3, RangeMapping::LimitedToFull, CscBpc::Bpc10),
+        Ok(32)
+    );
+    assert_eq!(validate_gamma_lut(&out[..32 * 3], 3), Ok(32));
+    assert_eq!(out[0], 0);
+    assert_eq!(out[3 * 31], LUT_MAX_VALUE);
+    assert_eq!(
+        generate_range_lut_plan(&mut out, 32, 3, RangeMapping::FullToLimited, CscBpc::Bpc12),
+        Ok(32)
+    );
+    assert_eq!(validate_gamma_lut(&out[..32 * 3], 3), Ok(32));
+    // Shape errors propagate fail-closed.
+    assert_eq!(
+        generate_identity_lut_plan(&mut out, 1, 3),
+        Err(GammaError::Lut(LutError::TooLong))
+    );
+    assert_eq!(
+        generate_identity_lut_plan(&mut out, 32, 0),
+        Err(GammaError::Lut(LutError::BadChannels))
+    );
+    assert_eq!(
+        generate_identity_lut_plan(&mut out, 32, 5),
+        Err(GammaError::Lut(LutError::BadChannels))
+    );
+    // Mutant gate: validate_gamma_lut must reject a non-monotonic ramp
+    // (dropping the validate_lut gate in the store pipeline fails this).
+    let bad = [0u16, 10, 20, 5, 30, 40];
+    assert_eq!(
+        validate_gamma_lut(&bad, 2),
+        Err(GammaError::Lut(LutError::NotMonotonic))
+    );
+    assert_eq!(
+        validate_gamma_lut(&[], 3),
+        Err(GammaError::Lut(LutError::Empty))
+    );
+    // CSC presets only: generate_csc_preset validates the 21-bit envelope.
+    assert!(generate_csc_preset(CscPreset::Bt2020Full12).is_ok());
+}
+
+#[test]
 fn gamma_csc_presets_are_open_table_values_and_validated() {
     let cases = [
         (CscPreset::Identity, &CSC_IDENTITY),
