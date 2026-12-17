@@ -1137,9 +1137,8 @@ mod tests {
         assert!(!s.fec_requested);
         assert!(s.post_lt_adjust_supported);
         assert_eq!(s.train_type, TrainType::Normal);
-        // Stream bundle: 148.5 MHz, 1920/2200, symbol rate = 540e6? No —
-        // trained start is HBR2 (5400 Mbps raw) -> 540_000_000 Hz... wait,
-        // raw Mbps for HBR2 is 5400 -> 5.4 GHz symbol rate. Correct per DP.
+        // Stream bundle: 148.5 MHz, 1920/2200; the trained start is HBR2
+        // (5400 Mbps raw per lane).
         assert_eq!(inputs.stream.timing.pixel_clock_hz, 148_500_000);
         assert_eq!(inputs.stream.timing.surface_width, 1920);
         assert_eq!(inputs.stream.timing.raster_width, 2200);
@@ -1191,8 +1190,8 @@ mod tests {
 
     #[test]
     fn trained_readback_fallback_must_be_ladder_member() {
-        // Trained at RBR x1 (a legit ladder fallback for 3564? RBR x1 =
-        // 1296 < 3564 -> not a member AND too slow -> ladder error wins).
+        // Trained at RBR x1: a ladder fallback config, but RBR x1 carries
+        // 1296 Mbps, below the 3564 Mbps demand.
         let mut link = [0u8; 24];
         link[8..12].copy_from_slice(&1u32.to_le_bytes());
         link[12..16].copy_from_slice(&0x06u32.to_le_bytes());
@@ -1200,8 +1199,8 @@ mod tests {
             trained_link_config: Some(&link),
             ..readbacks()
         };
-        // RBR x1 cannot carry the mode -> TrainedLinkTooSlow? Order: member
-        // check first (RBR x1 IS a ladder fallback config), then payload.
+        // RBR x1 cannot carry the mode; the member check passes (RBR x1 is
+        // a ladder fallback config), so the payload check fails.
         match build_sequence_inputs(&rb, &policy()) {
             Err(InputError::TrainedLinkTooSlow) => {}
             other => panic!("expected TrainedLinkTooSlow, got {:?}", other),

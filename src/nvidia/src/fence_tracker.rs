@@ -68,6 +68,7 @@ fn serial_max(slot: &AtomicU32, fence: u32) {
     });
 }
 
+/// Per-node notified and submitted fence counters for one adapter.
 #[derive(Debug)]
 pub struct NodeFences {
     notified: [AtomicU32; NODES],
@@ -77,6 +78,7 @@ pub struct NodeFences {
 }
 
 impl NodeFences {
+    /// Zeroed counters with no submits or notifies recorded.
     pub const fn new() -> Self {
         Self {
             notified: [const { AtomicU32::new(0) }; NODES],
@@ -96,12 +98,14 @@ impl NodeFences {
         }
     }
 
+    /// Last notified fence for `node`, or 0 when `node` is out of range.
     pub fn last_notified(&self, node: usize) -> u32 {
         self.notified
             .get(node)
             .map_or(0, |f| f.load(Ordering::Acquire))
     }
 
+    /// Last submitted fence for `node`, or 0 when `node` is out of range.
     pub fn last_submitted(&self, node: usize) -> u32 {
         self.submitted
             .get(node)

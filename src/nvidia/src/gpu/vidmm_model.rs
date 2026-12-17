@@ -1253,8 +1253,8 @@ impl VidMmModel {
             return false;
         };
         // Collect all intervals (free blocks + evicted allocation spans) into a small
-        // sorted stack buffer of size <= MAX_FREE_BLOCKS + MAX_ALLOCATIONS (64 * 16 = 1024 B?
-        // Keep it <= 512 B by only scanning candidate start offsets!).
+        // sorted stack buffer of size <= MAX_FREE_BLOCKS + MAX_ALLOCATIONS (64 * 16 = 1024 B).
+        // Only candidate start offsets are scanned, keeping the buffer at most 512 B.
         // Any merged free span MUST start at either an existing free block's start or an
         // evicted allocation's offset. Check each candidate start by expanding right across
         // adjacent free/evicted spans!

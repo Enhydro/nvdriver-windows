@@ -775,8 +775,9 @@ impl FlipCompletionModel {
 
     // -- Verdicts --------------------------------------------------------
 
-    /// Can a hardware vblank completion currently reach the OS?
-    fn completion_path_open(&self) -> Option<HeldReason> {
+    /// Held reason unless a hardware vblank completion can currently
+    /// reach the OS (`None` when the path is open).
+    fn completion_held_reason(&self) -> Option<HeldReason> {
         if !matches!(self.chain.source(), VblankSource::HardwareHead { head: 0 }) {
             return Some(HeldReason::NoSourceArmed);
         }
@@ -798,7 +799,7 @@ impl FlipCompletionModel {
             FlipState::CompletedNotified => FlipOutcome::CompletedNotified,
             FlipState::LatchedAwaitingNotify => FlipOutcome::LatchedAwaitingNotify,
             FlipState::FailedHonest => FlipOutcome::FailedHonest,
-            FlipState::Pending => match self.completion_path_open() {
+            FlipState::Pending => match self.completion_held_reason() {
                 None => FlipOutcome::Completable,
                 Some(reason) => FlipOutcome::Held(reason),
             },
@@ -823,13 +824,13 @@ impl FlipCompletionModel {
                         || f.state == FlipState::LatchedAwaitingNotify)
             )
         });
-        let completable = open && self.completion_path_open().is_none();
+        let completable = open && self.completion_held_reason().is_none();
         if open && completable {
             WaitVerdict::Progressing
         } else if open {
             WaitVerdict::HeldSilentHang {
                 reason: self
-                    .completion_path_open()
+                    .completion_held_reason()
                     .unwrap_or(HeldReason::NoSourceArmed),
                 held_ms: self.wait_held_ms,
             }

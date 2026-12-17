@@ -1290,7 +1290,7 @@ pub struct DriverInitializationData {
     /// `+0x3f0` (slot 126): `DxgkDdiExchangePreStartInfo`
     pub dxgk_ddi_exchange_pre_start_info:
         Option<unsafe extern "system" fn(Pvoid, Pvoid) -> NtStatusRaw>,
-    /// `+0x3f8..+0x478`: Remaining WDDM 2.2??????????????????2.4 slots (17 slots)
+    /// `+0x3f8..+0x478`: Remaining WDDM 2.2 through 2.4 slots (17 slots)
     pub _reserved_3f8_480: [Pvoid; 17],
     /// `+0x480` (slot 144): `DxgkDdiSignalMonitoredFence` (WDK `dispmprt.h`, non-paged)
     pub dxgk_ddi_signal_monitored_fence:
@@ -1298,12 +1298,12 @@ pub struct DriverInitializationData {
     /// `+0x488` (slot 145): `DxgkDdiPresentToHwQueue` (WDK `dispmprt.h`)
     pub dxgk_ddi_present_to_hw_queue:
         Option<unsafe extern "system" fn(Pvoid, Pvoid) -> NtStatusRaw>,
-    /// `+0x490..+0x4c0`: WDDM 2.5??????????????????2.6 slots (7 slots)
+    /// `+0x490..+0x4c0`: WDDM 2.5 through 2.6 slots (7 slots)
     pub _reserved_490_4c8: [Pvoid; 7],
     /// `+0x4c8` (slot 153): `DxgkDdiControlInterrupt3`
     pub dxgk_ddi_control_interrupt3:
         Option<unsafe extern "system" fn(Pvoid, *const DxgkArgControlInterrupt3) -> NtStatusRaw>,
-    /// `+0x4d0..+0x608`: Remaining WDDM 2.9??????????????????3.3 DDI slots (39 slots)
+    /// `+0x4d0..+0x608`: Remaining WDDM 2.9 through 3.3 DDI slots (39 slots)
     pub _reserved_4d0_608: [Pvoid; 39],
 }
 
@@ -5378,7 +5378,7 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         if !list.is_null() && (d(0x6C) & 1) != 0 {
             // SAFETY: Blt present path: list non-null checked immediately above; entries 0..=2 exist in the dxgkrnl allocation list for this present
             let e = |idx: usize, f: usize| unsafe { list.add(idx * 3 + f).read_unaligned() };
-            // Entry 0 too (P1-9): confirms whether the CDD Blt destination VA (0x30000?) is entry 0 or entry 2.
+            // Entry 0 too (P1-9): records entry 0 so the CDD Blt destination VA can be matched against entries 0 and 2.
             klog::record(b"PresAd0", e(0, 0), e(0, 1), e(0, 2), 0);
             klog::record(b"PresAs", e(1, 0), e(1, 1), e(1, 2), 0);
             klog::record(b"PresAd", e(2, 0), e(2, 1), e(2, 2), 0);

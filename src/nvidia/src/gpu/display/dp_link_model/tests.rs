@@ -17,7 +17,7 @@ fn dpcd_caps(rate_code: u8, lanes: u8) -> [u8; DPCD_SET_POWER + 1] {
     d[DPCD_LANE_ALIGN_STATUS] = DPCD_INTERLANE_ALIGN_DONE;
     // Power on.
     d[DPCD_SET_POWER] = DPCD_SET_POWER_D0;
-    // Fix the checksum? DPCD has no checksum; nothing to do.
+    // DPCD has no checksum to fix.
     d
 }
 
@@ -175,7 +175,7 @@ fn all_fail_link_failed() {
 
 #[test]
 fn bandwidth_math() {
-    // 1080p60 fits in HBR x1 (2.16 Gbps >= 3.56? no) -> picks HBR2 x1 or HBR x2.
+    // 1080p60 needs 3564 Mbps, which exceeds HBR x1; the pick is HBR2 x1 or HBR x2.
     let need_1080 = required_mbps(148_500, 24);
     assert_eq!(need_1080, 3564);
     let pick = choose_link(148_500, 24, LinkRate::Hbr3, 4).unwrap();

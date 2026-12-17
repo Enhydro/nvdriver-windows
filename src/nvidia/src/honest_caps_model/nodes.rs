@@ -90,7 +90,7 @@ pub const fn enumerate_nodes(proofs: &CapsProofs) -> NodeEnumeration {
     }
 }
 
-/// Convenience predicate: may `DxgkDdiGetNodeMetadata` answer `ordinal`?
+/// Convenience predicate: true when `DxgkDdiGetNodeMetadata` may answer `ordinal`.
 pub const fn node_metadata_admitted(proofs: &CapsProofs, ordinal: u32) -> bool {
     ordinal < enumerate_nodes(proofs).nb_asymmetric_processing_nodes
 }
