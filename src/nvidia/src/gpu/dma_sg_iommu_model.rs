@@ -30,6 +30,12 @@
 #[cfg(test)]
 mod tests;
 
+pub mod adapter;
+
+pub use adapter::{
+    map_adl_into_gmmu, map_mdl_pfns_into_gmmu, AdlDescriptor, AdlPages, DmaMapParams, MdlPfnArray,
+};
+
 use super::chip_arch::ArchFamily;
 use super::gmmu_ga10x::{self, EntryWrite, MapAttr, PageSize, PageTableBuilder, PteAperture};
 

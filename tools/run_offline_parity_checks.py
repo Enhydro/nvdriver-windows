@@ -58,6 +58,10 @@ Runs the local, offline-only parity scorecard:
   outside-our-device PCI/bus-touch sites beyond
   ``tools/pci_bus_touch_baseline.json``; WARN-only while the
   baseline file is absent)
+- ``tools/audit_dma_allocation.py --root <root> --json`` (check #38;
+  raw-Mm DMA / ``DmaAllocation::alloc_*`` inventory sites beyond
+  ``tools/dma_allocation_baseline.json``; WARN-only while the
+  baseline file is absent)
 - ``tests/kernel-module-gate/test_pe_gate_cases.py`` (unittest discover)
 - ``tests/parity/`` unittest suite — invoked with
   ``NVDRIVER_PARITY_RUN_CASCADE=1`` so cascade tests that spawn a
@@ -884,6 +888,37 @@ def _check_debug_break(root: Path) -> Dict[str, object]:
     return entry
 
 
+def _dma_allocation_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
+    """Scorecard entry for the raw-Mm/DmaAllocation allocation audit (check #38)."""
+    new_violations = report.get("new_violations", []) if isinstance(report, dict) else []
+    totals = report.get("totals", {}) if isinstance(report, dict) else {}
+    if not isinstance(totals, dict):
+        totals = {}
+    ok = exit_code == 0 and report.get("ok") is True and not new_violations
+    return _entry(
+        "dma_allocation_audit", ok,
+        f"sites={totals.get('sites')} violations={totals.get('violations')} "
+        f"baselined={totals.get('baselined_violations')} new={len(new_violations)}",
+        exit_code,
+        sites=totals.get("sites"),
+        violation_count=totals.get("violations"),
+        baselined_count=totals.get("baselined_violations"),
+        new_count=len(new_violations),
+        baseline_present=bool(report.get("baseline_present")) if isinstance(report, dict) else False,
+    )
+
+
+def _check_dma_allocation(root: Path) -> Dict[str, object]:
+    entry = _run_json_tool_check(
+        root, "dma_allocation_audit",
+        "tools/audit_dma_allocation.py", _dma_allocation_check_entry,
+        extra_argv=["--root", str(root)],
+    )
+    if not (root / "tools" / "dma_allocation_baseline.json").is_file():
+        entry["warn_only"] = True
+    return entry
+
+
 def _gate_ledger_check_entry(report: Dict[str, object], exit_code: Optional[int]) -> Dict[str, object]:
     """Scorecard entry for the gate parity/acceptance ledger audit (check #37)."""
     new_violations = report.get("new_violations", []) if isinstance(report, dict) else []
@@ -1535,6 +1570,8 @@ def run_all_checks(skip_cargo: bool = False, root: Optional[Path] = None) -> Dic
         _check_debug_break(repo),
         # Check #37: gate-claim docs vs HANDOFF evidence tags (new violations fail; baseline may only shrink).
         _check_gate_ledger(repo),
+        # Check #38: raw-Mm DMA / DmaAllocation inventory (new sites fail; baseline may only shrink).
+        _check_dma_allocation(repo),
     ]
     return build_scorecard(checks)
 
