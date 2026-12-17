@@ -196,8 +196,13 @@ runtime claim stays an OPEN item or a shadow-only klog record.
   `cancel_range` returns the inclusive source span or `EmptyRetire`;
   drain classes None/Plane/AllPlanes/AllSources; Duration stored
   verbatim (record-only).
-- Tests: 8 unit tests + `tests/fuzz_hw_flip_queue.rs` across 4 planes/
+- Tests: 9 unit tests + `tests/fuzz_hw_flip_queue.rs` across 4 planes/
   2 sources with shadow-list invariants and deterministic replay.
+- Panic-site audit: `enqueue` reads/updates `last_target` through
+  `get(plane)` / `get_mut(plane)` (no direct indexing); regression test
+  `out_of_range_plane_is_bad_entry_without_state_change` pins the
+  `BadEntry` no-state-change behavior; baseline unchanged (`known=0
+  new=0`).
 - Caps/DDI: zero wiring — no `MaxHwQueuedFlips` writer change, no
   `dxgk.rs` slot change (WDDM 3.0 slots stay reserved). OQ-P6 OPEN
   (WDDM 2.6→3.0 bump/pin fallout, HWSCH requirement; RETRY-with-empty
@@ -257,8 +262,8 @@ runtime claim stays an OPEN item or a shadow-only klog record.
 
 ## Mutant battery (offline core)
 
-All executed against the host core suite; each mutant turned the named
-test red, then the tree was restored clean:
+All 15 executed against the host core suite; each mutant turned the
+named test red, then the tree was restored clean:
 
 - WI-1: feed increments on `note_sync_sample`; snapshot accepts
   backwards QPC — RED.
