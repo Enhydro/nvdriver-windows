@@ -16,7 +16,9 @@
 use super::ampere::S2RegisterRequest;
 use super::GspRuntimeSession;
 use crate::dxgk::PresentGate;
+use crate::sync::SpinLock;
 use crate::vblank_chain::VblankChainState;
+use nv_win_core::gpu::display::evo_ctxdma_model::{verify_gate5_handle_map, Gate5HandleMap};
 use nv_win_core::gpu::display::scanout_register_model::{
     bind_dxgk_handle, RegisterError, S2StepIo, ValidatedAllocHandle,
 };
@@ -48,13 +50,14 @@ fn ampere_s2_dispatch_run(
     session: &mut GspRuntimeSession,
     gate: &PresentGate,
     state: &mut VblankChainState,
+    lock: &SpinLock,
     cap: &mut dyn S2StepIo,
     request: &S2RegisterRequest,
 ) -> u64 {
     if !ampere_s2_ensure_arena(session) {
         return 2;
     }
-    session.ampere_s2_register_scanout(gate, state, cap, request)
+    session.ampere_s2_register_scanout(gate, state, lock, cap, request)
 }
 
 /// Future dxgk-side S2 dispatch caller (FLIP-2 plumbing only):
@@ -69,13 +72,35 @@ pub fn ampere_s2_dispatch(
     session: &mut GspRuntimeSession,
     gate: &PresentGate,
     state: &mut VblankChainState,
+    lock: &SpinLock,
     cap: &mut dyn S2StepIo,
     request: &S2RegisterRequest,
 ) -> u64 {
     if !ampere_s2_dispatch_allowed(gate) {
         return 2;
     }
-    ampere_s2_dispatch_run(session, gate, state, cap, request)
+    ampere_s2_dispatch_run(session, gate, state, lock, cap, request)
+}
+
+/// Stores the executor-sourced notifier coordinates for a step-1 slot
+/// from a verified G5 handle map (`core_sync` + `core_record`). The
+/// record PA is later resolved from these fields only, never from a
+/// caller-echo request field. Zero live callers today (the handle-map
+/// producer is the G5-1/G5-2 seam); an unverified map or missing slot
+/// refuses fail-closed.
+#[allow(dead_code)]
+pub(crate) fn ampere_s2_bind_notifier_coords(
+    session: &mut GspRuntimeSession,
+    slot: usize,
+    handle_map: &Gate5HandleMap,
+) -> Result<(), RegisterError> {
+    verify_gate5_handle_map(handle_map).map_err(|_| RegisterError::CapabilityRefused)?;
+    let Some(state) = session.s2_slots.get_mut(slot).and_then(|s| s.as_mut()) else {
+        return Err(RegisterError::BadSlot);
+    };
+    state.core_sync = Some(handle_map.core_sync);
+    state.core_record = Some(handle_map.core_record);
+    Ok(())
 }
 
 /// Binds a validated DXGK allocation handle to a step-1 planner

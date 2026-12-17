@@ -172,6 +172,13 @@ pub struct S2SlotState {
     /// source of the validated handle OPEN).
     pub dxgk_handle:
         Option<nv_win_core::gpu::display::scanout_register_model::ValidatedAllocHandle>,
+    /// Executor-stored core UPDATE notifier ctxdma coordinates from the
+    /// G5 handle map (`Gate5HandleMap.core_sync`); None = absent, the
+    /// binding seat refuses fail-closed (never a caller-echo PA).
+    pub core_sync: Option<nv_win_core::gpu::display::evo_channel_model::NotifierCtxDma>,
+    /// Executor-stored core UPDATE record index from the G5 handle map
+    /// (`Gate5HandleMap.core_record`, 16-byte units); None = absent.
+    pub core_record: Option<u8>,
 }
 
 /// Allocates the session S2 GMMU arena at the core bound

@@ -3245,16 +3245,18 @@ impl GspRuntimeSession {
     /// nothing GMMU-mapped or ctxdma-bound, and unreachable
     /// today because steps 2–3 deny fail-closed.
     ///
-    /// Lock/IRQL: caller holds `state_lock` for the consult (gate
-    /// fields are written under the lock — Hardening minor);
-    /// logic is PASSIVE_LEVEL, no waiting, no allocation beyond
-    /// step-1's future implementation. Future chain-bookkeeping
-    /// calls run under the same held lock per seat discipline.
-    /// Returns 0 = all steps passed, 2 = deny/reject.
+    /// Lock/IRQL: PASSIVE_LEVEL; the caller does NOT hold the
+    /// adapter `state_lock` across the executor. The PASSIVE notifier
+    /// bind/map helper takes the lock only for its bounded publish
+    /// slices (mapping stays outside the lock, plan s11.4/§11.5), and
+    /// step 5's chain bookkeeping takes a brief lock hold. Gate
+    /// fields are read under the caller's serialization before
+    /// dispatch. Returns 0 = all steps passed, 2 = deny/reject.
     pub(super) fn ampere_s2_register_scanout(
         &mut self,
         gate: &PresentGate,
         state: &mut crate::vblank_chain::VblankChainState,
+        lock: &crate::sync::SpinLock,
         cap: &mut dyn nv_win_core::gpu::display::scanout_register_model::S2StepIo,
         request: &S2RegisterRequest,
     ) -> u64 {
@@ -3284,7 +3286,40 @@ impl GspRuntimeSession {
             self.ampere_s2_step1_undo(cap, state, request.slot);
             return code;
         }
-        let code = self.ampere_s2_step5_register(state, request);
+        let mut code = {
+            // SAFETY: state_lock was initialized at AddDevice before
+            // first use; acquisition raises IRQL to DISPATCH_LEVEL and
+            // step 5 performs bounded chain bookkeeping/publishes only.
+            let _guard = unsafe { lock.lock_raise_to_dpc() };
+            self.ampere_s2_step5_register(state, request)
+        };
+        // S1b notifier binding seat (FLIP-4): after steps 2-3 and
+        // registration succeed, bind the core UPDATE record from the
+        // executor-stored slot coordinates (core_sync/core_record, never
+        // a caller-echo PA), refresh the sampler, then mark registration
+        // ready (F4b order: bind -> sampler -> ready). Refuses fail-closed
+        // when the coordinates are absent; deny-first today (zero live
+        // callers, steps 2-3 deny, StaticScanout denies).
+        if code == 0 {
+            let (core_sync, core_record) =
+                match self.s2_slots.get(request.slot).and_then(|s| s.as_ref()) {
+                    Some(slot) => (slot.core_sync, slot.core_record),
+                    None => (None, None),
+                };
+            code = crate::dxgk::notifier_bind::bind_notifier_for_registration(
+                state,
+                lock,
+                core_sync,
+                core_record,
+            );
+            if code != 0 {
+                // SAFETY: state_lock was initialized at AddDevice before
+                // first use; acquisition raises IRQL to DISPATCH_LEVEL
+                // and the rollback unregister is bounded chain state.
+                let _guard = unsafe { lock.lock_raise_to_dpc() };
+                let _ = crate::vblank_chain::unregister_buffer(state, request.slot);
+            }
+        }
         if code != 0 {
             self.ampere_s2_step1_undo(cap, state, request.slot);
         }
@@ -3393,6 +3428,8 @@ impl GspRuntimeSession {
             alloc,
             steps: None,
             dxgk_handle: None,
+            core_sync: None,
+            core_record: None,
         });
         0
     }

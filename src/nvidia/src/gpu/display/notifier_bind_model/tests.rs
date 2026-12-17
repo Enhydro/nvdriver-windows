@@ -469,3 +469,105 @@ fn an_unbound_tick_publishes_invalid_never_a_stale_valid_sample() {
     assert!(!r.notifier_valid());
     assert_eq!(r.notifier_words(), [0; NOTIFIER_DWORDS]);
 }
+
+#[test]
+fn bind_sample_finished_same_pa_rebind_clears_sample_on_generation_bump() {
+    // FLIP-4 host model pin: bind -> sample valid(Finished) -> same-PA
+    // rebind (withdraw-first) -> the generation bump clears the sampled
+    // record so no pre-rebind sample survives as stale-valid; only a fresh
+    // tick read under the new generation can publish a valid sample.
+    let (mut m, mut c, mut r) = (FakeMapper::default(), chain(), ProofReadiness::new());
+    let mut b = bound(PA_A, &mut m, &mut c, &mut r);
+    let reader = FakeReader::with(FINISHED);
+    b.refresh_on_tick(TickSource::CrtcVsyncIrq, &reader, &c, &mut r)
+        .unwrap();
+    assert!(r.notifier_valid());
+    assert_eq!(r.notifier_words(), FINISHED);
+    assert!(r.proof_ready());
+    assert_eq!(r.binding_generation(), 1);
+
+    b.withdraw(&mut c, &mut r, ClearReason::Unbind);
+    b.release_pending(&mut m).unwrap();
+    b.stage(PA_A, &mut m).unwrap();
+    b.publish(&mut c, &mut r).unwrap();
+    assert_eq!(c.current_binding_generation(), 2, "same-PA rebind bumps");
+    assert_eq!(r.binding_generation(), 2);
+    assert!(
+        !r.notifier_valid(),
+        "same-PA rebind clears the old sample instead of reusing it"
+    );
+    assert_eq!(r.notifier_words(), [0; NOTIFIER_DWORDS]);
+    assert!(!r.proof_ready());
+
+    let fresh = b
+        .refresh_on_tick(TickSource::CrtcVsyncIrq, &reader, &c, &mut r)
+        .unwrap();
+    assert!(fresh.valid);
+    assert!(r.proof_ready());
+}
+
+// --- FLIP-4b pending-release lifecycle across stop / TDR / restart ---
+//
+// Kernel mapping: the stop/TDR/restart clears (`vblank_chain::
+// clear_readiness`) run under `state_lock` and stash the withdrawn VA
+// (core: `withdraw` -> `pending_unmap`); only the PASSIVE release seat
+// (`dxgk::notifier_bind::release_pending_notifier_record`) unmaps, after
+// the lock-held take. A clear that cannot unmap (DISPATCH/DIRQL caller)
+// defers: the pending VA survives further clears (restart included)
+// until the next PASSIVE release drains it exactly once.
+
+#[test]
+fn pending_release_survives_a_deferred_restart_clear_and_unmaps_once() {
+    let (mut m, mut c, mut r) = (FakeMapper::default(), chain(), ProofReadiness::new());
+    let mut b = bound(PA_A, &mut m, &mut c, &mut r);
+    let va = b.published_va().unwrap();
+    let reader = FakeReader::with(FINISHED);
+
+    // TDR reset clear (lock-held, unmap deferred): nothing unmapped yet,
+    // the VA is pending, and no tick can read it.
+    b.withdraw(&mut c, &mut r, ClearReason::TdrReset);
+    assert_eq!(m.unmaps, 0, "the clear itself never unmaps");
+    assert_eq!(b.pending_unmap(), Some(va));
+    assert_eq!(b.published_va(), None);
+    b.refresh_on_tick(TickSource::CrtcVsyncIrq, &reader, &c, &mut r)
+        .unwrap();
+    assert_eq!(reader.reads.get(), 0, "pending VA is never sampled");
+
+    // Restart clear (still deferred, nothing published): the pending VA
+    // is retained, not dropped and not double-stashed.
+    b.withdraw(&mut c, &mut r, ClearReason::Restart);
+    assert_eq!(b.pending_unmap(), Some(va), "restart defers, never drops");
+    assert_eq!(m.unmaps, 0);
+
+    // Next PASSIVE point: release unmaps the pending VA exactly once;
+    // a second release is refused and unmaps nothing more.
+    b.release_pending(&mut m).unwrap();
+    assert_eq!((m.unmaps, m.last_unmap), (1, va));
+    assert_eq!(b.pending_unmap(), None);
+    assert_eq!(b.release_pending(&mut m), Err(BindError::NothingPending));
+    assert_eq!(m.unmaps, 1, "exactly one unmap per withdrawn VA");
+
+    // The executor is reusable afterwards: a fresh bind publishes a new
+    // generation and never aliases the released VA.
+    b.stage(PA_B, &mut m).unwrap();
+    b.publish(&mut c, &mut r).unwrap();
+    assert_ne!(b.published_va(), Some(va));
+    assert_eq!(b.published_pa(), Some(PA_B));
+}
+
+#[test]
+fn stop_clear_then_immediate_passive_release_unmaps_exactly_once() {
+    // StopDevice/RemoveDevice shape: lock-held clear, then the PASSIVE
+    // release seat in the same DDI — one unmap, then nothing pending.
+    let (mut m, mut c, mut r) = (FakeMapper::default(), chain(), ProofReadiness::new());
+    let mut b = bound(PA_A, &mut m, &mut c, &mut r);
+    let va = b.published_va().unwrap();
+    b.withdraw(&mut c, &mut r, ClearReason::Stop);
+    assert_eq!(b.pending_unmap(), Some(va));
+    assert_eq!(m.unmaps, 0);
+    b.release_pending(&mut m).unwrap();
+    assert_eq!((m.unmaps, m.last_unmap), (1, va));
+    assert_eq!(b, NotifierBinder::new());
+    assert_eq!(b.release_pending(&mut m), Err(BindError::NothingPending));
+    assert_eq!(m.unmaps, 1);
+}

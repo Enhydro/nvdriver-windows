@@ -1617,6 +1617,7 @@ pub(crate) mod kmdod;
 /// delegation seat (`gsp_session::ampere` consults it at StartDevice).
 pub use kmdod::present_gate::PresentGate;
 mod display_hooks;
+pub(crate) mod notifier_bind;
 mod paging_counters;
 mod perf_availability;
 mod power_log;
@@ -2414,7 +2415,14 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
     // happens when a HardwareHead source is armed (stop_vblank/
     // control_vblank guard); with no head armed there is no EN bit set
     // to clear. Drain failure never changes NTSTATUS.
-    crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, true);
+    // FLIP-4b: the clear runs under `state_lock` so the withdrawn
+    // notifier VA is published-clear before any PASSIVE unmap; the
+    // release seat itself runs below, after the poller join.
+    {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, true);
+    }
     // SAFETY: ctx is the null-checked live adapter context; the callee's # Safety contract (bounded join, no free on timeout) is upheld by the caller-side skip logic below
     let poller_stopped = unsafe { stop_hw_completion_poller(ctx) };
     stop_budget.set_poller_stopped(poller_stopped);
@@ -2439,6 +2447,14 @@ unsafe extern "system" fn dxgk_ddi_stop_device(miniport_device_context: Pvoid) -
         );
         return NtStatus::SUCCESS.raw();
     }
+    // FLIP-4b PASSIVE release seat (StopDevice, PASSIVE_LEVEL): the
+    // lock-held clear above stashed any withdrawn notifier VA as
+    // pending-release; take + unmap it now, outside `state_lock`. The
+    // poller is joined and the vsync timer stopped at entry, and the
+    // published VA is already 0, so no ISR/DPC/sampler can still read
+    // the page (SRC-2b, `dxgk::notifier_bind` module note). Skipped on
+    // the poller-alive early return above, matching every other unmap.
+    notifier_bind::release_pending_notifier_record(&mut ctx.vblank_chain, &ctx.state_lock);
     // Leave ctx.fences intact until StartDevice resets it.
     for f in &ctx.last_completed_fence {
         f.store(0, Ordering::Release);
@@ -2550,7 +2566,13 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
     // before the poller join/free below, matching the Surprise seat.
     // permit=false: no MMIO on the remove path (device may be gone);
     // EN clear unconditional applies to Stop/TDR only (K3 ruling).
-    crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, false);
+    // FLIP-4b: clear under `state_lock` (stash pending-release); the
+    // PASSIVE unmap runs below after the poller join, before the free.
+    {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, false);
+    }
     // Bounded stop budget, same phases as StopDevice (the vsync timer is
     // stopped above, before the budget begins, like StopDevice phase 0).
     let mut stop_budget = stop_trace::begin();
@@ -2576,6 +2598,12 @@ unsafe extern "system" fn dxgk_ddi_remove_device(miniport_device_context: Pvoid)
         );
         return NtStatus::SUCCESS.raw();
     }
+    // FLIP-4b PASSIVE release seat (RemoveDevice, PASSIVE_LEVEL):
+    // take + unmap the pending-release notifier VA outside
+    // `state_lock`, after the poller join and before the context free
+    // below (the pending VA lives in the context). SRC-2b basis as at
+    // the StopDevice seat; skipped on the poller-alive early return.
+    notifier_bind::release_pending_notifier_record(&mut ctx.vblank_chain, &ctx.state_lock);
     if stop_trace::proceed(
         &mut stop_budget,
         nv_win_core::gpu::stop_budget_model::StopPhase::ChannelTeardown,
@@ -3848,8 +3876,26 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
     // installs a fresh chain. Drain never blocks the transition.
     if device_power_state == 4 {
         // EN clear unconditional (de-init, K3 ruling; D3 is stop-like).
-        crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, true);
+        // FLIP-4b §298: clear under `state_lock` (the readiness/pending
+        // mutation domain); PASSIVE drain below, outside the lock.
+        {
+            // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+            let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+            crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, true);
+        }
+        // FLIP-4b PASSIVE release seat (SetPowerState D3, PASSIVE_LEVEL
+        // per the public DxgkDdiSetPowerState contract): take + unmap
+        // the pending-release VA outside `state_lock` now, so the D0
+        // fresh-chain init below can never zero a live stash (the
+        // §298 D3->D0 leak). SRC-2b basis as at the StopDevice seat.
+        notifier_bind::release_pending_notifier_record(&mut ctx.vblank_chain, &ctx.state_lock);
     } else if device_power_state == 1 {
+        // FLIP-4b §298: drain any remaining pending-release VA at
+        // PASSIVE BEFORE init_in_place rewrites (zeroes) the chain
+        // fields — covers a stash deferred past D3 (e.g. surprise
+        // stop drained here instead of at Remove). Idempotent no-op
+        // when D3 already drained.
+        notifier_bind::release_pending_notifier_record(&mut ctx.vblank_chain, &ctx.state_lock);
         // Fresh chain at D0 (plain-data state: overwrite in place).
         // SAFETY: ctx.vblank_chain holds expired plain-data state with no
         // Drop obligations; init_in_place rewrites every field.
@@ -7707,6 +7753,17 @@ unsafe extern "system" fn dxgk_ddi_reset_from_timeout(
     // logs the preempt/abandon/reset/rebuild plan; logged outside the
     // adapter lock (klog takes its own lock).
     klog::record(b"TdrPlan", tdr_to, tdr_len, 0, 0);
+    // FLIP-4b PASSIVE release seat (ResetFromTimeout): this DDI runs
+    // at PASSIVE_LEVEL [D] (pageable, above), and the lock-held
+    // `tdr_reset` clear already zeroed the published VA + stashed it
+    // as pending-release; take + unmap it now outside `state_lock`.
+    // The completion poller is paused (`tdr_active`) and interrupts
+    // continuing per [D] cannot read the pending VA (SRC-2b: ISR is
+    // lock-free notify-only; the DPC sampler reads the published VA,
+    // already 0). A hypothetical >PASSIVE caller must NOT reach here:
+    // it clears only, and RestartFromTimeout/Stop below drain the
+    // pending VA at the next PASSIVE point.
+    notifier_bind::release_pending_notifier_record(&mut ctx.vblank_chain, &ctx.state_lock);
     if !ctx.hw_exec.is_null() {
         // SAFETY: ctx.hw_exec is this adapter's live pool manager (non-null checked by the caller branch above)
         let hw = unsafe { &*ctx.hw_exec };
@@ -7769,6 +7826,13 @@ unsafe extern "system" fn dxgk_ddi_restart_from_timeout(
         ctx.tdr_active.store(0, Ordering::Release);
         st
     };
+    // FLIP-4b PASSIVE release seat (RestartFromTimeout, PASSIVE_LEVEL
+    // [D]): drain any pending-release VA deferred from a >PASSIVE
+    // reset clear (or D3/surprise stop) at this next PASSIVE point.
+    // Normally a no-op: ResetFromTimeout already released at PASSIVE,
+    // and `restart_after_tdr`'s own clear stashes nothing new (the
+    // published VA was already 0). Take + unmap outside `state_lock`.
+    notifier_bind::release_pending_notifier_record(&mut ctx.vblank_chain, &ctx.state_lock);
     NtStatus::from_nv_status(st).raw()
 }
 
@@ -8356,7 +8420,15 @@ unsafe extern "system" fn dxgk_ddi_notify_surprise_removal(
         klog::record(b"SrpPlan", plan_len, gpu_steps, 0, 0);
         // Vblank drain seat (surprise removal): permit=false — never touch
         // MMIO on a surprise-removed device; software drain/disarm only.
-        crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, false);
+        // FLIP-4b §298: clear under `state_lock` like every other
+        // stop_vblank seat (readiness/pending domain). NO unmap here:
+        // the device is surprise-removed, so the stash stays pending
+        // for the Remove/Stop PASSIVE release seat (or the D0 drain).
+        {
+            // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+            let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+            crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, false);
+        }
         clear_active_adapter_ctx(miniport_device_context.cast::<WddmAdapterContext>());
     }
     NtStatus::SUCCESS.raw()

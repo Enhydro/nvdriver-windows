@@ -224,6 +224,21 @@ pub struct VblankChainState {
     /// Set by the C3 executor at bind (PASSIVE map), cleared
     /// by `clear_readiness` before the PASSIVE unmap point.
     notifier_mapped_va: usize,
+    /// FLIP-4b deferred unmap: the withdrawn record VA awaiting its
+    /// single PASSIVE `MmUnmapIoSpace` (0 = none pending). Written by
+    /// `clear_readiness` (stop/TDR/restart) when it drops the published
+    /// VA, and by the executor's non-quiesced unbind stash; taken (and
+    /// zeroed) under `state_lock` by the PASSIVE release seat in
+    /// `dxgk::notifier_bind`, which unmaps only after the take. At most
+    /// one VA is ever pending: a second distinct VA offered while one
+    /// is pending is abandoned (page leaks, never double-unmaps and
+    /// never use-after-unmap) — correct call sequences withdraw before
+    /// every rebind, so the collision arm is unreachable by contract.
+    /// The D0 seat drains the stash at PASSIVE before `init_in_place`
+    /// rewrites the chain (§298), so the init zeroing never drops a
+    /// live VA on that path; a fresh init over an undrained stash from
+    /// any other path leaks the same safe way (never blind-unmaps).
+    notifier_pending_release_va: usize,
     /// Head armed before the last TDR reset (A6): the re-arm source for
     /// `restart_after_tdr`. `None` when no head was armed or after stop.
     tdr_head: Option<u8>,
@@ -347,6 +362,10 @@ impl VblankChainState {
             );
             core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_record_pa), 0);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_mapped_va), 0);
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).notifier_pending_release_va),
+                0,
+            );
             core::ptr::write(core::ptr::addr_of_mut!((*dst).tdr_head), None);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_freq), qpc_freq);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_base), qpc_now_counts());
@@ -1262,6 +1281,12 @@ pub fn program_and_ack_head(
 ) -> u64 {
     let mut cur = (token, buffer, address, segment, pitch_bytes, format);
     for _ in 0..8 {
+        // S1b per-flip re-arm (plan s11.4 / G5-7 Ruling 1): the publish/ack
+        // path is the single owner and calls it BEFORE the C4 seat push so
+        // the order is re-arm -> push -> sampler -> ack. Unreachable today:
+        // the caller gate-6 consult denies and the C4 seat never returns
+        // SEAT_OK until FLIP-5.
+        state.chain.note_notifier_rearmed();
         let verdict = call_program_seat(gate, state, cur.0, cur.1, cur.2, cur.3, cur.4, cur.5);
         if verdict == crate::flip_program::SEAT_OK {
             sample_notifier_snapshot(state);
@@ -1731,7 +1756,45 @@ fn clear_readiness(state: &mut VblankChainState, reason: ClearReason, unbind_cha
     }
     state.readiness.clear(reason);
     state.notifier_record_pa = 0;
+    // FLIP-4b: defer the unmap, never drop the VA. The published VA is
+    // cleared here (sampler fails closed from this instant); the page
+    // itself is unmapped later by the PASSIVE release seat, which takes
+    // `notifier_pending_release_va` under the lock first. `note_` helper
+    // owns the one-pending rule (see the field doc).
+    let withdrawn_va = state.notifier_mapped_va;
     state.notifier_mapped_va = 0;
+    note_notifier_pending_release(state, withdrawn_va);
+}
+
+/// FLIP-4b pending-release stash (sole writer besides init/take): retain
+/// `va` for the next PASSIVE release when the sampler can no longer see
+/// it. A zero VA is a no-op; when a VA is already pending the first one
+/// wins and a distinct second VA is abandoned (leak-safe, see field doc).
+///
+/// IRQL: any IRQL the caller already holds under `state_lock`.
+pub(crate) fn note_notifier_pending_release(state: &mut VblankChainState, va: usize) {
+    if va != 0 && state.notifier_pending_release_va == 0 {
+        state.notifier_pending_release_va = va;
+    }
+}
+
+/// FLIP-4b pending-release take (sole drain): return the pending VA and
+/// zero the field, so the PASSIVE seat unmaps it exactly once. Returns 0
+/// when nothing is pending (release is then a no-op).
+///
+/// IRQL: any IRQL the caller already holds under `state_lock`.
+pub(crate) fn take_notifier_pending_release(state: &mut VblankChainState) -> usize {
+    let va = state.notifier_pending_release_va;
+    state.notifier_pending_release_va = 0;
+    va
+}
+
+/// Withdrawn notifier VA awaiting its PASSIVE unmap (0 = none pending).
+/// Pure read for the release seat's caller and parity pins.
+///
+/// IRQL: any (pure read under the caller's lock).
+pub(crate) fn notifier_pending_release_va(state: &VblankChainState) -> usize {
+    state.notifier_pending_release_va
 }
 
 /// Count one arm-seat failure (audit F-d). Sticky; read by the
@@ -1900,6 +1963,31 @@ pub(crate) fn note_notifier_mapped(state: &mut VblankChainState, mapped_va: usiz
 /// IRQL: any (pure read under the caller's lock).
 pub fn notifier_bound(state: &VblankChainState) -> bool {
     state.notifier_record_pa != 0
+}
+
+/// Executor-resolved PA of the core UPDATE notifier record (0 = unbound).
+/// Pure read for the PASSIVE binding executor's withdraw/rebind decisions.
+///
+/// IRQL: any (pure read under the caller's lock).
+pub(crate) fn notifier_record_pa(state: &VblankChainState) -> u64 {
+    state.notifier_record_pa
+}
+
+/// Pre-mapped record VA of the notifier page (0 = none). Pure read for the
+/// PASSIVE binding executor; the sampler itself reads this field directly.
+///
+/// IRQL: any (pure read under the caller's lock).
+pub(crate) fn notifier_mapped_va(state: &VblankChainState) -> usize {
+    state.notifier_mapped_va
+}
+
+/// Whether a live binding is published and the readiness mirror carries the
+/// same nonzero chain generation (the sampler's currency predicate as a read).
+///
+/// IRQL: any (pure read under the caller's lock).
+pub(crate) fn notifier_binding_current(state: &VblankChainState) -> bool {
+    let generation = state.chain.current_binding_generation();
+    generation != 0 && state.readiness.binding_generation() == generation
 }
 
 /// S1b sampler seat (read-only): reads the 16 B notifier record
