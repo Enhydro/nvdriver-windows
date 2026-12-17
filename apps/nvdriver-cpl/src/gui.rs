@@ -1,5 +1,11 @@
-use crate::backend::{AdapterInfo, GpuControlBackend, Telemetry};
-use crate::display::{format_mode, DisplayAudioSummary, DisplayTopology};
+use crate::backend::{AdapterInfo, GpuControlBackend, Telemetry, TuningLimits, TuningState};
+use crate::display::{DisplayAudioSummary, DisplayTopology};
+pub use crate::page_model::ProfileScope;
+use crate::page_model::{
+    about_diagnostics_page, display_page, gpu_status_page, profiles_page, scanout_page,
+    system_info_page, task_manager_page, telemetry_page, tuning_page, video_unlocks_page,
+    DisplayPageInput, PageModel, ProfilesPageInput,
+};
 use crate::profiles::ProfileSet;
 use std::path::PathBuf;
 
@@ -16,13 +22,6 @@ pub enum NavPage {
     Tuning,
     TaskManager,
     AboutDiagnostics,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ProfileScope {
-    #[default]
-    Global,
-    Application,
 }
 
 impl NavPage {
@@ -84,6 +83,15 @@ pub struct GuiState {
     pub auto_refresh: bool,
     pub selected_profile_app: Option<String>,
     pub scroll_offset: usize,
+    pub adapter_query_error: Option<String>,
+    pub telemetry_error: Option<String>,
+    pub unlock_error: Option<String>,
+    pub tuning_state: Option<TuningState>,
+    pub tuning_limits: Option<TuningLimits>,
+    pub tuning_state_error: Option<String>,
+    pub tuning_limits_error: Option<String>,
+    pub topology_error: Option<String>,
+    pub klog_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +115,15 @@ struct GuiRefreshData {
     status: String,
     selected_adapter_id: Option<u32>,
     mock_backend: bool,
+    adapter_query_error: Option<String>,
+    telemetry_error: Option<String>,
+    unlock_error: Option<String>,
+    tuning_state: Option<TuningState>,
+    tuning_limits: Option<TuningLimits>,
+    tuning_state_error: Option<String>,
+    tuning_limits_error: Option<String>,
+    topology_error: Option<String>,
+    klog_error: Option<String>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -125,6 +142,15 @@ impl GuiRefreshData {
             status: state.status.clone(),
             selected_adapter_id: state.selected_adapter_id,
             mock_backend: state.mock_backend,
+            adapter_query_error: state.adapter_query_error.clone(),
+            telemetry_error: state.telemetry_error.clone(),
+            unlock_error: state.unlock_error.clone(),
+            tuning_state: state.tuning_state,
+            tuning_limits: state.tuning_limits,
+            tuning_state_error: state.tuning_state_error.clone(),
+            tuning_limits_error: state.tuning_limits_error.clone(),
+            topology_error: state.topology_error.clone(),
+            klog_error: state.klog_error.clone(),
         }
     }
 
@@ -136,6 +162,23 @@ impl GuiRefreshData {
         } else {
             self.telemetry
         };
+        state.telemetry_error = self.telemetry_error;
+        state.unlock_error = self.unlock_error;
+        state.tuning_state = if retry_for_new_adapter {
+            None
+        } else {
+            self.tuning_state
+        };
+        state.tuning_limits = if retry_for_new_adapter {
+            None
+        } else {
+            self.tuning_limits
+        };
+        state.tuning_state_error = self.tuning_state_error;
+        state.tuning_limits_error = self.tuning_limits_error;
+        state.adapter_query_error = self.adapter_query_error;
+        state.topology_error = self.topology_error;
+        state.klog_error = self.klog_error;
         state.vm_evidence = self.vm_evidence;
         state.klog_excerpt = self.klog_excerpt;
         state.topology = self.topology;
@@ -275,7 +318,9 @@ impl GuiState {
     pub fn refresh<B: GpuControlBackend + ?Sized>(&mut self, backend: &mut B) {
         self.mock_backend = backend.is_mock();
         let mut errors = Vec::new();
+        self.adapter_query_error = None;
         self.adapters = backend.enumerate_adapters().unwrap_or_else(|error| {
+            self.adapter_query_error = Some(error.to_string());
             errors.push(format!("NvAdmin adapters: {error}"));
             Vec::new()
         });
@@ -288,17 +333,21 @@ impl GuiState {
         errors.extend(self.refresh_adapter(backend));
         match backend.read_klog() {
             Ok(bytes) => {
+                self.klog_error = None;
                 self.vm_evidence = Some(nv_win_core::gpu::vm_evidence::decode(&bytes));
                 self.klog_excerpt = klog_excerpt(&bytes);
             }
-            Err(_) => {
+            Err(error) => {
+                self.klog_error = Some(error.to_string());
                 self.vm_evidence = None;
                 self.klog_excerpt.clear();
             }
         }
+        self.topology_error = None;
         self.topology = backend
             .display_topology()
             .map_err(|error| {
+                self.topology_error = Some(error.to_string());
                 errors.push(format!("display topology: {error}"));
             })
             .ok();
@@ -354,19 +403,39 @@ impl GuiState {
 
     fn refresh_adapter<B: GpuControlBackend + ?Sized>(&mut self, backend: &mut B) -> Vec<String> {
         self.telemetry = None;
+        self.telemetry_error = None;
         self.unlocks.clear();
+        self.unlock_error = None;
+        self.tuning_state = None;
+        self.tuning_limits = None;
+        self.tuning_state_error = None;
+        self.tuning_limits_error = None;
         let mut errors = Vec::new();
         if let Some(id) = self.selected_adapter_id {
             self.telemetry = backend
                 .telemetry(id)
                 .map_err(|error| {
+                    self.telemetry_error = Some(error.to_string());
                     errors.push(format!("telemetry for {id:#x}: {error}"));
                 })
                 .ok();
             self.unlocks = backend.unlock_status(id).unwrap_or_else(|error| {
+                self.unlock_error = Some(error.to_string());
                 errors.push(format!("unlocks for {id:#x}: {error}"));
                 Vec::new()
             });
+            self.tuning_state = backend
+                .tuning_state(id)
+                .map_err(|error| {
+                    self.tuning_state_error = Some(error.to_string());
+                })
+                .ok();
+            self.tuning_limits = backend
+                .tuning_limits(id)
+                .map_err(|error| {
+                    self.tuning_limits_error = Some(error.to_string());
+                })
+                .ok();
         }
         errors
     }
@@ -682,165 +751,99 @@ impl GuiState {
             .map_err(|error| error.to_string())
     }
 
-    pub fn render_page(&self) -> PageView {
-        let lines = match self.page {
-            NavPage::SystemInfo => self
-                .adapters
+    fn selected_adapter(&self) -> Option<&AdapterInfo> {
+        self.selected_adapter_id.and_then(|id| {
+            self.adapters
                 .iter()
-                .flat_map(|adapter| {
-                    let mut lines = vec![format!(
-                        "{}  |  adapter {:#x}  |  {}  |  {} MiB VRAM",
-                        adapter.name,
-                        adapter.adapter_id,
-                        adapter.branch,
-                        adapter
-                            .vram_total_mb
-                            .map_or_else(|| "unavailable".to_owned(), |v| v.to_string())
-                    )];
-                    lines.push(format!(
-                        "PCI: {}  |  REBAR raw state: {}  |  TCC raw state: {}  |  power state: {}",
-                        adapter.pci_location.map_or_else(
-                            || "unavailable".to_owned(),
-                            |pci| format!("{:04x}:{:02x}:{:02x}", pci.domain, pci.bus, pci.device),
-                        ),
-                        optional(adapter.rebar_state),
-                        adapter
-                            .tcc_mode_state
-                            .map_or_else(|| "unavailable".to_owned(), |v| v.to_string()),
-                        adapter
-                            .power_state
-                            .map_or_else(|| "unavailable".to_owned(), |v| v.to_string()),
-                    ));
-                    lines.push(format!(
-                        "NVENC queried session limit: {}",
-                        optional(adapter.nvenc_sessions_max),
-                    ));
-                    lines.push(format!("Feature mask: {}  WDDM caps: {}  CUDA API: {}  P2P caps: {}", optional(adapter.feature_mask), optional(adapter.wddm_caps_mask), optional(adapter.cuda_api_version), optional(adapter.p2p_caps_mask)));
-                    lines.push(crate::backend::format_cuda_uva_range(adapter.cuda_uva_range));
-                    lines
-                })
-                .collect(),
-            NavPage::Telemetry => self
-                .telemetry
-                .map(render_telemetry)
-                .unwrap_or_else(|| vec!["Telemetry unavailable".to_owned()]),
-            NavPage::GpuStatus => match (
-                self.selected_adapter_id.and_then(|id| self.adapters.iter().find(|a| a.adapter_id == id)),
+                .find(|adapter| adapter.adapter_id == id)
+        })
+    }
+
+    /// Build the host-testable view model for the currently advertised page.
+    /// Each row carries its query backing or an explicit not-available state.
+    pub fn page_model(&self) -> PageModel {
+        match self.page {
+            NavPage::SystemInfo => system_info_page(
+                &self.adapters,
+                self.adapter_query_error.as_deref(),
+                self.mock_backend,
+            ),
+            NavPage::Telemetry => telemetry_page(
                 self.telemetry,
-            ) {
-                (Some(adapter), Some(telemetry)) => crate::gpu_status::GpuStatusView::from_adapter(adapter, telemetry).lines(),
-                _ => vec!["GPU status unavailable".to_owned()],
-            },
-            NavPage::Display => {
-                let mut lines = self.topology.as_ref().map(render_display)
-                    .unwrap_or_else(|| vec!["Windows CCD display query unavailable".to_owned()]);
-                if let Some(catalog) = &self.os_display_modes {
-                    lines.push("OS-reported display modes (read-only; no modes synthesized):".to_owned());
-                    if let Some((device, mode)) = os_mode_choices(catalog).get(self.selected_display_mode_index) {
-                        lines.push(format!("Selected: {device} — {} x {} @ {} Hz, {} bpp", mode.width, mode.height, mode.refresh_hz, mode.bits_per_pixel));
-                    }
-                    lines.extend(catalog.lines());
-                } else if self.display_mode_query.pending() {
-                    lines.push("Enumerating Windows display devices and supported modes…".to_owned());
-                } else {
-                    lines.push("Windows mode list unavailable; no resolutions or refresh rates are assumed.".to_owned());
-                }
-                if let Some(seconds) = self.display_mode_apply.seconds_remaining(monotonic_seconds()) {
-                    lines.push(format!("Confirm mode within {seconds} seconds or it will revert."));
-                }
-                if !self.display_mode_apply.status.is_empty() {
-                    lines.push(self.display_mode_apply.status.clone());
-                }
-                if let Some(topology) = &self.topology {
-                    for source in topology.sources.iter().filter(|source| source.active) {
-                        let plan = crate::display::DisplayModePlan {
-                            mode: source.mode,
-                            hdr10: source.hdr_enabled && source.mode.format == crate::display::PixelFormat::Rgb10,
-                            wide_color: source.mode.format != crate::display::PixelFormat::Rgb8,
-                            vrr: source.vrr_enabled,
-                        };
-                        let checked = crate::display::validate_mpo_plan(plan, 1);
-                        lines.push(format!("MPO model source {}: {} ({})", source.source_id,
-                            if checked.supported { "valid" } else { "rejected" }, checked.capability_source));
-                        if let Some(error) = checked.error { lines.push(format!("  {error}")); }
-                    }
-                }
-                if let Some(audio) = &self.display_audio {
-                    lines.extend(crate::display::format_audio_summary(audio).lines().map(str::to_owned));
-                } else {
-                    lines.push("Audio EDID readback unavailable in current backend; use display audio --edid PATH.".to_owned());
-                }
-                if let Some(status) = &self.display_status {
-                    lines.extend(status.lines());
-                }
-                lines
-            }
-            NavPage::ScanoutStatus => self.scanout.as_ref()
-                .map(crate::diagnostics::ScanoutReport::lines)
-                .unwrap_or_else(|| vec!["CCD path snapshot unavailable".to_owned()]),
+                self.telemetry_error.as_deref(),
+                self.mock_backend,
+            ),
+            NavPage::GpuStatus => gpu_status_page(
+                self.selected_adapter(),
+                self.telemetry,
+                self.telemetry_error.as_deref(),
+                self.mock_backend,
+            ),
+            NavPage::Display => display_page(DisplayPageInput {
+                topology: self.topology.as_ref(),
+                topology_error: self.topology_error.as_deref(),
+                display_audio: self.display_audio.as_ref(),
+                display_status: self.display_status.as_ref(),
+                display_modes: self.os_display_modes.as_ref(),
+                display_modes_pending: self.display_mode_query.pending(),
+                selected_mode_index: self.selected_display_mode_index,
+                apply_status: &self.display_mode_apply.status,
+                seconds_remaining: self
+                    .display_mode_apply
+                    .seconds_remaining(monotonic_seconds()),
+                mock: self.mock_backend,
+            }),
+            NavPage::ScanoutStatus => scanout_page(self.scanout.as_ref(), self.mock_backend),
             NavPage::Profiles => {
-                let mut lines = render_profiles(&self.profiles);
-                lines.push(format!(
-                    "Editing scope: {}",
-                    match self.profile_scope {
-                        ProfileScope::Global => "Global",
-                        ProfileScope::Application => self
-                            .selected_profile_app
-                            .as_deref()
-                            .unwrap_or("Application (select an app)"),
-                    }
-                ));
-                lines.push("Driver apply status: NOT SUPPORTED — no verified 3D profile consumer in this build".to_owned());
-                for (key, _) in crate::profiles::SETTING_SCHEMA {
-                    let app_value = self
-                        .selected_profile_app
+                let effective = self.effective_selected_profile().ok();
+                let selected_setting = crate::profiles::SETTING_SCHEMA
+                    .get(self.selected_profile_setting)
+                    .map(|(key, rules)| (*key, *rules));
+                profiles_page(ProfilesPageInput {
+                    profiles: &self.profiles,
+                    scope: self.profile_scope,
+                    selected_app: self.selected_profile_app.as_deref(),
+                    selected_setting,
+                    effective: effective
                         .as_ref()
-                        .and_then(|app| self.profiles.applications.get(app))
-                        .and_then(|settings| settings.get(*key));
-                    let global_value = self.profiles.global.get(*key);
-                    let (value, storage) = match self.profile_scope {
-                        ProfileScope::Global => global_value.map_or_else(
-                            || (profile_default(key), "DEFAULT"),
-                            |value| (value.as_str(), "SAVED GLOBAL"),
-                        ),
-                        ProfileScope::Application => app_value.map_or_else(
-                            || {
-                                global_value.map_or_else(
-                                    || (profile_default(key), "DEFAULT / INHERITED"),
-                                    |value| (value.as_str(), "INHERITED GLOBAL"),
-                                )
-                            },
-                            |value| (value.as_str(), "SAVED APP OVERRIDE"),
-                        ),
-                    };
-                    lines.push(format!("{key}: {value} [{storage}; NOT AVAILABLE IN DRIVER BUILD — saved locally only]"));
-                }
-                if let Ok((app, values)) = self.effective_selected_profile() {
-                    lines.push(format!("Effective profile for {app}:"));
-                    lines.extend(values.into_iter().map(|(key, setting)| format!("  {key}={} [{}]", setting.value, match setting.origin { crate::profiles::SettingOrigin::Global => "global", crate::profiles::SettingOrigin::Application => "application override" })));
-                }
-                if let Some((key, rules)) = crate::profiles::SETTING_SCHEMA.get(self.selected_profile_setting) {
-                    lines.push(format!("Selected setting: {key} ({rules})"));
-                    lines.push(format!("Selected adapter: {}", self.selected_adapter_id.map_or_else(|| "unavailable".to_owned(), |id| format!("{id:#x}"))));
-                lines.push("Cycle Value or Set Value edits only the selected local profile scope; Save/Reload use the validated profile file. No listed setting is consumed by this driver build.".to_owned());
-                }
-                lines
+                        .map(|(app, values)| (app.as_str(), values)),
+                    selected_adapter_id: self.selected_adapter_id,
+                    mock: self.mock_backend,
+                })
             }
-            NavPage::VideoAndUnlocks => self.unlocks.clone(),
-            NavPage::Tuning => vec!["Live fan, power, and clock writes are disabled until verified KMD write escapes exist.".to_owned()],
-            NavPage::TaskManager => render_task_manager(
-                self.selected_adapter_id.and_then(|id| self.adapters.iter().find(|adapter| adapter.adapter_id == id)),
+            NavPage::VideoAndUnlocks => video_unlocks_page(
+                &self.unlocks,
+                self.unlock_error.as_deref(),
+                self.mock_backend,
+            ),
+            NavPage::Tuning => tuning_page(
+                self.tuning_state,
+                self.tuning_limits,
+                self.tuning_state_error.as_deref(),
+                self.tuning_limits_error.as_deref(),
+                self.mock_backend,
+            ),
+            NavPage::TaskManager => task_manager_page(
+                self.selected_adapter(),
                 self.telemetry,
+                self.telemetry_error.as_deref(),
+                self.mock_backend,
             ),
-            NavPage::AboutDiagnostics => render_about_diagnostics(
-                self.selected_adapter_id.and_then(|id| self.adapters.iter().find(|adapter| adapter.adapter_id == id)),
-                &self.klog_excerpt,
+            NavPage::AboutDiagnostics => about_diagnostics_page(
+                self.selected_adapter(),
                 self.vm_evidence.as_ref(),
+                &self.klog_excerpt,
+                self.klog_error.as_deref(),
+                self.mock_backend,
             ),
-        };
+        }
+    }
+
+    pub fn render_page(&self) -> PageView {
+        let model = self.page_model();
         PageView {
             title: self.page.title().to_owned(),
-            lines,
+            lines: model.render_lines(self.mock_backend),
         }
     }
 
@@ -863,113 +866,6 @@ impl GuiState {
             None => false,
         }
     }
-}
-
-fn render_telemetry(value: Telemetry) -> Vec<String> {
-    vec![
-        format!("Temperature: {} C", optional(value.temp_c)),
-        format!(
-            "Power: {} / {} mW",
-            optional(value.power_mw),
-            optional(value.power_limit_mw)
-        ),
-        format!("Fan: {}%", optional(value.fan_pct)),
-        format!(
-            "SM / memory clocks: {} / {} MHz",
-            optional(value.sm_clock_mhz),
-            optional(value.mem_clock_mhz)
-        ),
-        format!(
-            "GPU / memory / encoder / decoder: {} / {} / {} / {}%",
-            optional(value.gpu_util_pct),
-            optional(value.mem_util_pct),
-            optional(value.enc_util_pct),
-            optional(value.dec_util_pct)
-        ),
-    ]
-}
-
-fn render_task_manager(adapter: Option<&AdapterInfo>, telemetry: Option<Telemetry>) -> Vec<String> {
-    let model = crate::gpu_status::task_manager_diagnostics();
-    let mut lines = vec![
-        format!("Selected adapter: {}", adapter.map_or("UNKNOWN".to_owned(), |value| format!("{} ({:#x})", value.name, value.adapter_id))),
-        format!("Task Manager WDDM model source: {}; hardware detected: false", model.source),
-        format!("Dedicated segment capacity model: {} bytes; usage/budget: N/A", model.local_segment_capacity_bytes),
-        format!("Invisible VRAM segment model: {} bytes; usage/budget: N/A", model.local_invisible_capacity_bytes),
-        format!("Shared segment capacity model: {} bytes; usage/budget: N/A", model.shared_segment_capacity_bytes),
-        format!("WDDM node count model: {}; per-engine utilization: N/A until real submissions complete", model.advertised_node_count_model),
-    ];
-    lines.push("DXGK_ADAPTER_PERFDATA: MemoryFrequency=N/A, MaxMemoryFrequency=N/A, MemoryBandwidth=N/A, PCIEBandwidth=N/A, FanRPM=N/A, Power=N/A, Temperature=N/A, PowerStateOverride=N/A".to_owned());
-    lines.extend(
-        model
-            .node_names
-            .iter()
-            .map(|name| format!("  Engine candidate: {name} — utilization N/A")),
-    );
-    let telemetry = telemetry.unwrap_or_default();
-    lines.push(format!(
-        "Backend telemetry (separate from VidSch counters): GPU {}%, memory {}%, encode {}%, decode {}%",
-        optional(telemetry.gpu_util_pct),
-        optional(telemetry.mem_util_pct),
-        optional(telemetry.enc_util_pct),
-        optional(telemetry.dec_util_pct),
-    ));
-    lines.push("GPU %, process GPU usage, per-engine %, and VidMm segment usage are UNKNOWN unless the Windows backend supplies those counters.".to_owned());
-    lines
-}
-
-fn render_about_diagnostics(
-    adapter: Option<&AdapterInfo>,
-    excerpt: &[String],
-    evidence: Option<&nv_win_core::gpu::vm_evidence::VmEvidenceReport>,
-) -> Vec<String> {
-    let mut lines = vec![format!(
-        "Adapter: {}",
-        adapter.map_or("UNKNOWN / Basic Display only".to_owned(), |value| value
-            .name
-            .clone())
-    )];
-    if let Some(adapter) = adapter {
-        lines.push(format!(
-            "Driver branch: {}  version: {}",
-            adapter.branch, adapter.driver_version
-        ));
-        lines.push(format!(
-            "PCI location: {}",
-            adapter.pci_location.map_or_else(
-                || "UNKNOWN".to_owned(),
-                |pci| format!("{:04x}:{:02x}:{:02x}", pci.domain, pci.bus, pci.device)
-            )
-        ));
-    } else {
-        lines.push("Driver version: UNKNOWN".to_owned());
-    }
-    if let Some(report) = evidence {
-        lines.push(format!(
-            "Klog decode: {} parsed / {} malformed; ring saturated: {}",
-            report.parsed_records, report.malformed_records, report.ring_saturated
-        ));
-        let vblank = report
-            .heads
-            .iter()
-            .find(|head| head.display_id == Some(0x800))
-            .and_then(|head| head.vblank_counter)
-            .map_or_else(|| "UNKNOWN".to_owned(), |value| value.to_string());
-        lines.push(format!(
-            "Display 0x800 gate: {}; hardware vblank: {vblank}",
-            report
-                .gate_reached
-                .map_or_else(|| "UNKNOWN".to_owned(), |gate| gate.to_string())
-        ));
-    } else {
-        lines.push("Klog decode: UNKNOWN (read-only klog query unavailable)".to_owned());
-    }
-    lines.push(
-        "Use Export Diagnostics to write the current read-only snapshot and retained klog excerpt."
-            .to_owned(),
-    );
-    lines.extend(excerpt.iter().map(|line| format!("klog: {line}")));
-    lines
 }
 
 fn klog_excerpt(bytes: &[u8]) -> Vec<String> {
@@ -1005,6 +901,13 @@ fn os_mode_choices(
                 })
         })
         .collect()
+}
+
+fn profile_default(key: &str) -> &'static str {
+    crate::profiles::SETTING_DEFAULTS
+        .iter()
+        .find_map(|(candidate, value)| (*candidate == key).then_some(*value))
+        .unwrap_or("NO DEFAULT")
 }
 
 fn os_resolutions(catalog: &crate::display_modes::DisplayModeCatalog) -> Vec<(u32, u32)> {
@@ -1043,71 +946,6 @@ fn monotonic_seconds() -> u64 {
         .get_or_init(std::time::Instant::now)
         .elapsed()
         .as_secs()
-}
-
-fn render_display(topology: &DisplayTopology) -> Vec<String> {
-    if topology.sources.is_empty() {
-        return vec!["No active display paths".to_owned()];
-    }
-    topology
-        .sources
-        .iter()
-        .map(|source| {
-            format!(
-                "{} → {} [{}] {}{}{}  advanced color: {} ({} bpc), WCG enforced: {}",
-                source.source_id,
-                source.target_id,
-                if source.active { "active" } else { "inactive" },
-                format_mode(source.mode),
-                if source.hdr_enabled { " HDR" } else { "" },
-                if source.vrr_enabled { " VRR" } else { "" },
-                match (
-                    source.advanced_color_supported,
-                    source.advanced_color_enabled
-                ) {
-                    (Some(supported), Some(enabled)) => format!("{} / {}", supported, enabled),
-                    _ => "unavailable".to_owned(),
-                },
-                optional(source.bits_per_color_channel),
-                source
-                    .wide_color_enforced
-                    .map_or_else(|| "unavailable".to_owned(), |v| v.to_string()),
-            )
-        })
-        .collect()
-}
-
-fn render_profiles(profiles: &ProfileSet) -> Vec<String> {
-    let mut lines = vec![format!("Global: {} setting(s)", profiles.global.len())];
-    lines.extend(
-        profiles
-            .global
-            .iter()
-            .map(|(key, value)| format!("{key} = {value}")),
-    );
-    for (exe, settings) in &profiles.applications {
-        lines.push(format!("{exe}: {} setting(s)", settings.len()));
-        lines.extend(
-            settings
-                .iter()
-                .map(|(key, value)| format!("  {key} = {value}")),
-        );
-    }
-    if lines.len() == 1 {
-        lines.push("No local profile settings".to_owned());
-    }
-    lines
-}
-
-fn profile_default(key: &str) -> &'static str {
-    crate::profiles::SETTING_DEFAULTS
-        .iter()
-        .find_map(|(candidate, value)| (*candidate == key).then_some(*value))
-        .unwrap_or("NO DEFAULT")
-}
-
-fn optional(value: Option<u32>) -> String {
-    value.map_or_else(|| "unavailable".to_owned(), |v| v.to_string())
 }
 
 #[cfg(windows)]
@@ -2160,7 +1998,58 @@ mod win32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::MockBackend;
+    use crate::backend::{BackendError, GpuControlBackend, MockBackend};
+
+    struct FailingBackend;
+
+    impl GpuControlBackend for FailingBackend {
+        fn enumerate_adapters(&mut self) -> Result<Vec<AdapterInfo>, BackendError> {
+            Err(BackendError("NvAdmin unavailable (test)".to_owned()))
+        }
+        fn telemetry(&mut self, _adapter_id: u32) -> Result<Telemetry, BackendError> {
+            Err(BackendError(
+                "KMD_NVML_GET_TELEMETRY rejected (test)".to_owned(),
+            ))
+        }
+        fn tuning_state(&mut self, _adapter_id: u32) -> Result<TuningState, BackendError> {
+            Err(BackendError(
+                "live tuning state is not wired (test)".to_owned(),
+            ))
+        }
+        fn tuning_limits(&mut self, _adapter_id: u32) -> Result<TuningLimits, BackendError> {
+            Err(BackendError(
+                "live tuning limits are not available (test)".to_owned(),
+            ))
+        }
+        fn set_tuning(
+            &mut self,
+            _adapter_id: u32,
+            _state: TuningState,
+        ) -> Result<(), BackendError> {
+            Err(BackendError("live tuning writes are disabled".to_owned()))
+        }
+        fn display_topology(&mut self) -> Result<crate::display::DisplayTopology, BackendError> {
+            Err(BackendError(
+                "Windows CCD query unavailable (test)".to_owned(),
+            ))
+        }
+        fn scanout_paths(&mut self) -> Result<crate::win_ccd::ScanoutPaths, BackendError> {
+            Err(BackendError("CCD all paths unavailable (test)".to_owned()))
+        }
+        fn read_klog(&mut self) -> Result<Vec<u8>, BackendError> {
+            Err(BackendError(
+                "read-only KMD klog query unavailable (test)".to_owned(),
+            ))
+        }
+        fn display_backend_status(&self) -> &'static str {
+            "failing test backend"
+        }
+        fn unlock_status(&mut self, _adapter_id: u32) -> Result<Vec<String>, BackendError> {
+            Err(BackendError(
+                "unlock capability query failed (test)".to_owned(),
+            ))
+        }
+    }
 
     #[test]
     fn every_navigation_page_renders_a_view() {
@@ -2172,6 +2061,48 @@ mod tests {
             let view = state.render_page();
             assert_eq!(view.title, page.title());
             assert!(!view.lines.is_empty());
+            let model = state.page_model();
+            assert!(model.is_honest_backing(), "{:?} has unbacked rows", page);
+            assert!(
+                view.lines[0].contains("mock fixture backend"),
+                "{:?} does not label mock fixture source",
+                page
+            );
+        }
+    }
+
+    #[test]
+    fn every_advertised_page_explicitly_reports_not_available_when_live_queries_fail() {
+        let mut state = GuiState::default();
+        let mut backend = FailingBackend;
+        state.refresh(&mut backend);
+        for page in NavPage::ALL {
+            state.page = page;
+            let view = state.render_page();
+            let model = state.page_model();
+            assert!(model.is_honest_backing(), "{:?} has unbacked rows", page);
+            assert!(
+                view.lines[0].contains("live read-only backend queries"),
+                "{:?} missing live source banner",
+                page
+            );
+            assert!(
+                view.lines
+                    .iter()
+                    .any(|line| line.to_ascii_lowercase().contains("not available")),
+                "{:?} lacks an explicit not-available state",
+                page
+            );
+            assert!(
+                !view
+                    .lines
+                    .iter()
+                    .any(|line| line.contains("Ampere (model input only)")
+                        || line.contains("synthetic_offline_model")
+                        || line.contains("Synthetic VRAM")),
+                "{:?} leaked synthetic offline model values",
+                page
+            );
         }
     }
 
@@ -2245,7 +2176,7 @@ mod tests {
         assert!(status
             .lines
             .iter()
-            .any(|line| line.contains("Live KMD lifecycle state: unavailable")));
+            .any(|line| line.contains("Live KMD lifecycle state: not available")));
     }
 
     #[test]
