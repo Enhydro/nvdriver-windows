@@ -60,6 +60,19 @@ pub fn run(args: &[String], backend: &mut dyn GpuControlBackend) -> Result<Strin
         }
         return driver_command(&filtered[1..], backend, json);
     }
+    if command == "telemetry"
+        && filtered.get(1).is_some_and(|argument| argument == "history")
+    {
+        if out_path.is_some() {
+            return Err("--out is only supported by diag bundle".to_owned());
+        }
+        let (adapter_id, history) = collect_telemetry_history(backend, &filtered[2..])?;
+        return if json {
+            Ok(crate::json::telemetry_history(adapter_id, &history))
+        } else {
+            Ok(history.render_text(adapter_id))
+        };
+    }
     if out_path.is_some() {
         return Err("--out is only supported by diag bundle".to_owned());
     }
@@ -119,6 +132,11 @@ fn typed_json(
             ))
         }
         "telemetry" => {
+            if args.first().is_some_and(|argument| argument == "history") {
+                let (adapter_id, history) =
+                    collect_telemetry_history(backend, &args[1..])?;
+                return Ok(crate::json::telemetry_history(adapter_id, &history));
+            }
             let id = resolve_adapter(backend, args.first())?;
             Ok(crate::json::telemetry(
                 id,
@@ -685,6 +703,7 @@ fn help() -> String {
         "nvdriver-cpl [--mock] [--json] <command> [--json]",
         "  info                          list NVIDIA adapters and driver details",
         "  telemetry [ADAPTER_ID]        read telemetry snapshot",
+        "  telemetry history [--samples N]  bounded source-labelled history stats (process-local)",
         "  status [ADAPTER_ID]           show adapter data and offline power/lifecycle scenario",
         "  policy                        show synthetic thermal/power policy diagnostics",
         "  video                         show modeled NVENC/NVDEC/OFA capabilities",
@@ -869,6 +888,54 @@ fn telemetry(
     let adapter_id = resolve_adapter(backend, adapter_arg)?;
     let value = backend.telemetry(adapter_id).map_err(display_error)?;
     Ok(format_telemetry(adapter_id, value))
+}
+
+fn collect_telemetry_history(
+    backend: &mut dyn GpuControlBackend,
+    args: &[String],
+) -> Result<(u32, crate::telemetry_history::TelemetryHistory), String> {
+    let mut samples = 1usize;
+    let mut adapter_arg = None;
+    let mut index = 0usize;
+    while let Some(argument) = args.get(index) {
+        if argument == "--samples" {
+            let raw = args
+                .get(index + 1)
+                .ok_or_else(|| "--samples requires a count".to_owned())?;
+            samples = raw
+                .parse::<usize>()
+                .map_err(|_| format!("invalid --samples count {raw:?}"))?;
+            index += 2;
+        } else if adapter_arg.is_none() {
+            adapter_arg = Some(argument);
+            index += 1;
+        } else {
+            return Err(format!("unexpected telemetry history option {argument:?}"));
+        }
+    }
+    if samples == 0 || samples > crate::telemetry_history::HISTORY_CAPACITY {
+        return Err(format!(
+            "--samples must be between 1 and {}",
+            crate::telemetry_history::HISTORY_CAPACITY
+        ));
+    }
+    let adapter_id = resolve_adapter(backend, adapter_arg)?;
+    let source = if backend.is_mock() {
+        crate::source::Source::Mock
+    } else {
+        crate::source::Source::BackendQuery
+    };
+    let started = std::time::Instant::now();
+    let mut history = crate::telemetry_history::TelemetryHistory::new();
+    for _ in 0..samples {
+        let sample = backend.telemetry(adapter_id).map_err(display_error)?;
+        history.push(crate::telemetry_history::TimedTelemetry {
+            at_ms: started.elapsed().as_millis() as u64,
+            source,
+            sample,
+        });
+    }
+    Ok((adapter_id, history))
 }
 
 fn format_telemetry(adapter_id: u32, value: Telemetry) -> String {
@@ -1664,6 +1731,54 @@ mod tests {
         assert!(json.contains("\"DxgkDdiPresent\",\"lines\":2"));
         let _ = std::fs::remove_file(dump);
         let _ = std::fs::remove_file(kd);
+    }
+
+    #[test]
+    fn telemetry_history_cli_keeps_source_labels_and_gaps() {
+        let mut backend = MockBackend::default();
+        let text = run(
+            &[
+                "telemetry".into(),
+                "history".into(),
+                "--samples".into(),
+                "3".into(),
+            ],
+            &mut backend,
+        )
+        .expect("text history");
+        assert!(text.contains("source: mock; samples: 3/600"));
+        assert!(text.contains("temp_c (Temperature (C)): min=42 avg=42 max=42 present=3/3"));
+        assert!(text.contains("sources=[mock]"));
+
+        let json = run(
+            &[
+                "--json".into(),
+                "telemetry".into(),
+                "history".into(),
+                "--samples".into(),
+                "3".into(),
+            ],
+            &mut backend,
+        )
+        .expect("JSON history");
+        assert!(json.contains("\"command\":\"telemetry\",\"action\":\"history\",\"ok\":true"));
+        assert!(json.contains("\"history\":{\"capacity\":600,\"count\":3"));
+        assert!(json.contains("\"latest_source\":\"mock\""));
+        assert!(json.contains("\"value\":42"));
+        assert_eq!(
+            run(
+                &["telemetry".into(), "history".into(), "--samples".into(), "0".into()],
+                &mut backend,
+            ),
+            Err("--samples must be between 1 and 600".to_owned())
+        );
+        assert_eq!(
+            run(
+                &["telemetry".into(), "history".into(), "--samples".into(), "601".into()],
+                &mut backend,
+            ),
+            Err("--samples must be between 1 and 600".to_owned())
+        );
     }
 
     #[test]

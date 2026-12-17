@@ -304,6 +304,16 @@ pub fn telemetry(adapter_id: u32, t: Telemetry) -> String {
         adapter_id, number(t.temp_c), number(t.power_mw), number(t.power_limit_mw), number(t.fan_pct), number(t.sm_clock_mhz), number(t.mem_clock_mhz), number(t.vram_used_mb), number(t.vram_total_mb), number(t.pstate), number(t.gpu_util_pct), number(t.mem_util_pct), number(t.enc_util_pct), number(t.dec_util_pct), number(t.nvenc_sessions_max))
 }
 
+pub fn telemetry_history(
+    adapter_id: u32,
+    history: &crate::telemetry_history::TelemetryHistory,
+) -> String {
+    format!(
+        "{{\"command\":\"telemetry\",\"action\":\"history\",\"ok\":true,\"adapter_id\":{adapter_id},\"history\":{}}}\n",
+        history.export_json()
+    )
+}
+
 pub fn topology(topology: &DisplayTopology) -> String {
     let sources = topology.sources.iter().map(|s| format!("{{\"source_id\":{},\"target_id\":{},\"name\":{},\"active\":{},\"width\":{},\"height\":{},\"refresh_num\":{},\"refresh_den\":{},\"format\":{},\"hdr_enabled\":{},\"vrr_enabled\":{},\"advanced_color_supported\":{},\"advanced_color_enabled\":{},\"wide_color_enforced\":{},\"bits_per_color_channel\":{}}}",
         s.source_id,s.target_id,quote(&s.name),s.active,s.mode.width,s.mode.height,s.mode.refresh_num,s.mode.refresh_den,quote(match s.mode.format {PixelFormat::Rgb8=>"Rgb8",PixelFormat::Rgb10=>"Rgb10",PixelFormat::ScRgb16Float=>"ScRgb16Float",PixelFormat::Other(_)=>"Other"}),s.hdr_enabled,s.vrr_enabled,bool_opt(s.advanced_color_supported),bool_opt(s.advanced_color_enabled),bool_opt(s.wide_color_enforced),number(s.bits_per_color_channel))).collect::<Vec<_>>().join(",");

@@ -11,4 +11,5 @@ pub mod json;
 pub mod profiles;
 pub mod source;
 pub mod status;
+pub mod telemetry_history;
 pub mod win_ccd;
