@@ -37,7 +37,7 @@ fn request(storage: WindowStorage) -> WindowFlipRequest {
 
 #[test]
 fn xrgb8888_pitch_flip_golden_vector() {
-    let stream = build_window_flip_stream(&request(WindowStorage::Pitch)).unwrap();
+    let stream = build_window_flip_stream(&request(WindowStorage::Pitch), 0xe6).unwrap();
     let expected_core = [H | 0x218, 0, H | 0x21c, 1, H | 0x200, 1];
     let expected_window = [
         H | 0x308,
@@ -83,9 +83,12 @@ fn xrgb8888_pitch_flip_golden_vector() {
 
 #[test]
 fn xrgb8888_blocklinear_flip_golden_vector() {
-    let stream = build_window_flip_stream(&request(WindowStorage::BlockLinear {
-        block_height_code: 2,
-    }))
+    let stream = build_window_flip_stream(
+        &request(WindowStorage::BlockLinear {
+            block_height_code: 2,
+        }),
+        0xe6,
+    )
     .unwrap();
     let expected_window = [
         H | 0x308,
@@ -132,7 +135,7 @@ fn immediate_present_mode_sets_only_header_declared_interval_and_mode_fields() {
     let mut config = request(WindowStorage::Pitch);
     config.present_interval = 1;
     config.begin_mode = PresentBeginMode::Immediate;
-    let stream = build_window_flip_stream(&config).unwrap();
+    let stream = build_window_flip_stream(&config, 0xe6).unwrap();
     assert_eq!(stream.window[1], 0x11);
 }
 
@@ -157,7 +160,10 @@ fn malformed_flip_resources_fail_closed() {
                 }
             }
         }
-        assert!(build_window_flip_stream(&config).is_err(), "case {case}");
+        assert!(
+            build_window_flip_stream(&config, 0xe6).is_err(),
+            "case {case}"
+        );
     }
 }
 
@@ -171,9 +177,9 @@ fn c67a_cursor_hotspot_golden_vector() {
 #[test]
 fn flip_stream_set_params_format_extraction() {
     // [V] (e): the emitted SET_PARAMS format field is extractable
-    // from the built stream (builder hardcodes X8 0xE6 today; the
-    // seat validates this emitted word before any push).
-    let stream = build_window_flip_stream(&request(WindowStorage::Pitch)).unwrap();
+    // from the built stream (caller resolves the registration format
+    // code; the seat validates this emitted word before any push).
+    let stream = build_window_flip_stream(&request(WindowStorage::Pitch), 0xe6).unwrap();
     assert_eq!(flip_stream_set_params_format(&stream), Some(0xe6));
     // A stream with no SET_PARAMS header extracts None.
     let blank = nv_win_core::gpu::display::evo_method_stream::WindowFlipStream {

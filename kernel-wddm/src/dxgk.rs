@@ -3180,7 +3180,9 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
                                 nv_win_core::gpu::display::present_model::PresentFormat::B8G8R8A8,
                             ) {
                                 0 => {}
-                                4 => ret = NtStatus::INSUFFICIENT_RESOURCES,
+                                4 | crate::vblank_chain::PROGRAM_HELD => {
+                                    ret = NtStatus::INSUFFICIENT_RESOURCES;
+                                }
                                 _ => ret = NtStatus::INVALID_PARAMETER,
                             }
                             // F-A6: refusal paths do not publish; refresh

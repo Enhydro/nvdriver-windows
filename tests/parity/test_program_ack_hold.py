@@ -18,11 +18,13 @@ Branch contract pinned today (deny-only composite):
   consumption; the non-OK (NotPublished) path consumes refusal
   directly. Refusal is ONLY via consume_refusal_batch -- there is
   no direct note_program_refused call in program_and_ack_head.
-- Hold outcomes (PutUncertain / HoldForQuiescence / InProgress)
-  have NO kernel branch yet and must stay absent: the pure
-  ack_action classifier in evo_publish_ack owns that mapping and
-  the enabling commit adds the Hold arm + flips these pins
-  deliberately (retain PendingAck: no ack, no refusal).
+- Hold outcomes (SEAT_HOLD from PutUncertain / HoldForQuiescence /
+  InProgress) now take the Hold branch BEFORE refusal consumption:
+  retain PendingAck (no ack, no refusal), increment the separate
+  program_held counter, and return the distinct PROGRAM_HELD code.
+- Refusal / not-wired / deny outcomes still consume the refusal
+  batch; `note_program_refused_into` remains only in the outlined
+  consumer (no direct refusal call in program_and_ack_head).
 - F-A8: the dxgk submit seat CONSUMES the cancel_flip result
   (never `let _ =`); a nonzero code refreshes the proof snapshot
   via publish() before the unchanged ret assignment.
@@ -80,10 +82,20 @@ class ProgramAckHoldTests(unittest.TestCase):
         self.assertLess(accepted_at, first_consume)
         self.assertEqual(body.count("sample_notifier_snapshot(state)"), 1)
 
-    def test_hold_branch_absent_until_enabling(self) -> None:
+    def test_hold_branch_retains_pending_before_refusal(self) -> None:
         body = self._ack_head_body()
-        for needle in ("HoldForQuiescence", "PutUncertain", "ack_action("):
-            self.assertNotIn(needle, body, needle)
+        hold_at = body.index("crate::flip_program::is_hold_verdict(verdict)")
+        count_at = body.index("state.program_held.fetch_add(1, Ordering::Relaxed)")
+        return_at = body.index("return PROGRAM_HELD")
+        refusal_after_hold = body.rindex("consume_refusal_batch(state, out, cur.0)")
+        self.assertLess(hold_at, count_at)
+        self.assertLess(count_at, return_at)
+        self.assertLess(return_at, refusal_after_hold)
+        hold_arm = body[hold_at:return_at]
+        self.assertNotIn("note_program_accepted(", hold_arm)
+        self.assertNotIn("consume_refusal_batch(", hold_arm)
+        self.assertNotIn("flip_refused.fetch_add", hold_arm)
+        self.assertIn("program_held", body)
 
     def test_sample_bounded_decode_shape(self) -> None:
         normalized = _normalized(self.vblank)

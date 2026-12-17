@@ -39,6 +39,7 @@ const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
 const PERMIT_IO_RS: &str = include_str!("../../../kernel-wddm/src/permit_io.rs");
 const GSP_SESSION_RS: &str = include_str!("../../../kernel-wddm/src/gsp_session.rs");
 const NOTIFIER_BIND_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/notifier_bind.rs");
+const FLIP_PROGRAM_RS: &str = include_str!("../../../kernel-wddm/src/flip_program.rs");
 const FLIP_CHAIN_RS: &str = include_str!("../src/gpu/display/flip_chain_model.rs");
 const SCANOUT_PRESENTER_RS: &str = include_str!("../src/gpu/display/scanout_presenter.rs");
 const PRESENT_MODEL_RS: &str = include_str!("../src/gpu/display/present_model.rs");
@@ -1162,7 +1163,25 @@ fn stageb_readiness_lifecycle_pinned() {
         !DXGK_RS.contains("note_program_flip_ready(")
             && !AMPERE_RS.contains("note_program_flip_ready(")
             && !NOTIFIER_BIND_RS.contains("note_program_flip_ready("),
-        "note_program_flip_ready( must have no call sites until its C4 seat lands"
+        "note_program_flip_ready( must stay out of DDI/S2/binding modules"
+    );
+    // FLIP-5 C4 seat: exactly one true caller, inside the Allow path,
+    // ordered AFTER the executor push call (F-A9 push-success only).
+    let fln = normalized_code(FLIP_PROGRAM_RS);
+    assert_eq!(
+        fln.matches("note_program_flip_ready(state,true)").count(),
+        1,
+        "C4 seat must have exactly one readiness true caller"
+    );
+    let push_at = fln
+        .find("publish_interlocked_pair(")
+        .expect("C4 executor push call missing");
+    let ready_at = fln
+        .find("note_program_flip_ready(state,true)")
+        .expect("C4 readiness call missing");
+    assert!(
+        push_at < ready_at,
+        "F-A9: readiness true call must sit after the executor push"
     );
     // FLIP-4 S1b binding executor seat: the two notifier binding setters
     // and the registration-ready bit now have exactly one caller module
@@ -2376,7 +2395,7 @@ fn stageb_s2_skeleton_pinned() {
         .find("0 if out.became_head")
         .expect("dxgk became_head seat missing");
     let seat_r = &DXGK_RS[seat_at..];
-    let seat_w = &seat_r[..1200.min(seat_r.len())];
+    let seat_w = &seat_r[..1600.min(seat_r.len())];
     let seatn = normalized_code(seat_w);
     let paa_dx = seatn
         .find("program_and_ack_head(")
