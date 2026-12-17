@@ -1109,3 +1109,79 @@ fn attest_vga_and_inst_vram_are_required_kinds() {
     let with_other = [exact[0], (ReserveKind::Other, 0x0100_0000, 0x0010_0000)];
     attest_reserve_set(&wpr_only, &with_other, true).expect("Other is generic-only");
 }
+
+#[test]
+fn s2_arena_bound_covers_v2_and_v3_minimums() {
+    assert_eq!(S2_ARENA_BYTES, V3_MIN_ARENA_WORDS * 8);
+    assert_eq!(S2_ARENA_BYTES % PAGE_BYTES as usize, 0);
+    let words = S2_ARENA_BYTES / 8;
+    assert!(words >= V3_MIN_ARENA_WORDS);
+    assert!(words >= crate::gpu::gmmu_ga10x::TABLE_4K_WORDS);
+    for arch in [ScanoutArch::Ampere, ScanoutArch::Blackwell] {
+        let mut arena = [0u64; S2_ARENA_BYTES / 8];
+        GmmuRegistrationSession::new(arch, &mut arena, 0x8000_0000)
+            .expect("core session fits the session arena bound");
+    }
+}
+
+#[test]
+fn handle_binding_prefers_bound_handle_and_decodes() {
+    let mut bound = 0u64;
+    assert_eq!(preferred_alloc_id(bound, 7), 7);
+    bind_dxgkrnl_handle(&mut bound, 0xABCD_1234).expect("first bind");
+    assert_eq!(bound, 0xABCD_1234);
+    let alloc_id = preferred_alloc_id(bound, 7);
+    assert_eq!(alloc_id, 0xABCD_1234);
+    // S3 decode-match proof: a resident backing whose alloc_id
+    // is the preferred identity resolves by the bound handle.
+    let timing = crate::gpu::display::flip_chain_model::FlipTiming {
+        active_width: 64,
+        active_height: 64,
+        htotal: 80,
+        vtotal: 70,
+        vactive: 64,
+        pixel_clock_khz: 25_000,
+    };
+    let mut chain =
+        crate::gpu::display::flip_chain_model::FlipChain::new(0, 2, timing).expect("chain");
+    chain
+        .register_buffer(
+            0,
+            crate::gpu::display::scanout_backing::ScanoutBacking {
+                alloc_id,
+                gpu_va: VA,
+                pa: FB_BASE,
+                size_bytes: TILE_SIZE,
+                pitch_bytes: 256,
+                format: PresentFormat::B8G8R8A8,
+            },
+        )
+        .expect("register");
+    chain.note_buffer_resident(0, true).expect("resident");
+    assert_eq!(chain.decode_allocation_handle(alloc_id), Ok(0));
+    assert_eq!(chain.decode_allocation(alloc_id, VA), Ok(0));
+    assert_eq!(
+        chain.decode_allocation_handle(7),
+        Err(crate::gpu::display::flip_chain_model::FlipChainError::BufferNotRegistered)
+    );
+}
+
+#[test]
+fn handle_binding_refuses_zero_and_duplicate() {
+    let mut bound = 0u64;
+    assert_eq!(
+        bind_dxgkrnl_handle(&mut bound, 0),
+        Err(RegisterError::ZeroHandle)
+    );
+    assert_eq!(bound, 0);
+    bind_dxgkrnl_handle(&mut bound, 11).expect("bind");
+    assert_eq!(
+        bind_dxgkrnl_handle(&mut bound, 11),
+        Err(RegisterError::AlreadyBound)
+    );
+    assert_eq!(
+        bind_dxgkrnl_handle(&mut bound, 12),
+        Err(RegisterError::AlreadyBound)
+    );
+    assert_eq!(bound, 11);
+}

@@ -1130,6 +1130,9 @@ impl GspRuntimeSession {
         self.oom_report_dma = unsafe { DmaAllocation::alloc_coherent(0x4000, max) };
         // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.crash_report_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+        // S2 GMMU arena (FLIP-2 plumbing): fallible coherent DMA;
+        // None keeps step 2 fail-closed, never a partial allocation.
+        self.s2_arena_dma = alloc_s2_arena();
 
         let (
             Some(log_init),
@@ -1241,6 +1244,9 @@ impl GspRuntimeSession {
         self.libos_args_dma = unsafe { DmaAllocation::alloc_uncached(GSP_PAGE as usize, max) };
         // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
         self.crash_report_dma = unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, max) };
+        // S2 GMMU arena (FLIP-2 plumbing): fallible coherent DMA;
+        // None keeps step 2 fail-closed, never a partial allocation.
+        self.s2_arena_dma = alloc_s2_arena();
         let (Some(li), Some(lt), Some(lr), Some(shm), Some(rma), Some(la), Some(cr)) = (
             self.log_init_dma.as_mut(),
             self.log_intr_dma.as_mut(),
@@ -3209,7 +3215,7 @@ impl GspRuntimeSession {
     /// step-1's future implementation. Future chain-bookkeeping
     /// calls run under the same held lock per seat discipline.
     /// Returns 0 = all steps passed, 2 = deny/reject.
-    fn ampere_s2_register_scanout(
+    pub(super) fn ampere_s2_register_scanout(
         &mut self,
         gate: &PresentGate,
         state: &mut crate::vblank_chain::VblankChainState,
@@ -3348,6 +3354,7 @@ impl GspRuntimeSession {
             handle,
             alloc,
             steps: None,
+            dxgkrnl_handle: 0,
         });
         0
     }
@@ -3525,10 +3532,10 @@ impl GspRuntimeSession {
     /// fail-closed (capability refused) and the executor's
     /// StaticScanout consult denies, so this step is unreachable
     /// until their per-stage approvals land. Backing identity:
-    /// `alloc_id` is the presenter-issued planner id
-    /// (`slot.alloc.id`); binding it to the dxgkrnl allocation
-    /// handle is the future C3b caller obligation (the S3
-    /// decode matches on exactly this id). Resident failure
+    /// the bound dxgkrnl handle wins when set (`slot.dxgkrnl_handle`,
+    /// FLIP-2 plumbing setter seam — runtime source OPEN), else
+    /// the presenter-issued planner id (`slot.alloc.id`); S3's
+    /// exact decode matches on this identity. Resident failure
     /// unregisters before refusing; the executor's step-1 undo
     /// then frees the planner slot. IRQL: PASSIVE_LEVEL under
     /// the caller's `state_lock` (executor discipline).
@@ -3540,7 +3547,7 @@ impl GspRuntimeSession {
         let Some(slot) = self.s2_slots.get(request.slot).and_then(|s| s.as_ref()) else {
             return 2;
         };
-        let backing = match nv_win_core::gpu::display::scanout_presenter::ScanoutPresenter::plan_registration_backing(
+        let mut backing = match nv_win_core::gpu::display::scanout_presenter::ScanoutPresenter::plan_registration_backing(
             &slot.alloc,
             request.phys_base,
             request.backing_va,
@@ -3549,6 +3556,7 @@ impl GspRuntimeSession {
             Ok(backing) => backing,
             Err(_) => return 2,
         };
+        ampere_s2_step5_apply_identity(&mut backing, slot.dxgkrnl_handle, slot.alloc.id);
         if crate::vblank_chain::register_buffer(state, request.slot, backing) != 0 {
             return 2;
         }
@@ -3558,4 +3566,25 @@ impl GspRuntimeSession {
         }
         0
     }
+}
+
+/// Step-5 identity application (FLIP-2 plumbing): rewrite the
+/// presenter-planned backing's `alloc_id` through the preference
+/// pair — bound dxgkrnl handle wins when set, planner id otherwise.
+/// Pure; no hardware contact.
+fn ampere_s2_step5_apply_identity(
+    backing: &mut nv_win_core::gpu::display::scanout_backing::ScanoutBacking,
+    dxgkrnl_handle: u64,
+    planner_id: u32,
+) {
+    backing.alloc_id = ampere_s2_step5_alloc_id(dxgkrnl_handle, planner_id);
+}
+
+/// Step-5 identity predicate at the kernel seam: thin wrapper over
+/// the core preference rule (bound handle wins, planner id fallback).
+fn ampere_s2_step5_alloc_id(dxgkrnl_handle: u64, planner_id: u32) -> u64 {
+    nv_win_core::gpu::display::scanout_register_model::preferred_alloc_id(
+        dxgkrnl_handle,
+        u64::from(planner_id),
+    )
 }

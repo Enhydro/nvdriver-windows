@@ -38,7 +38,7 @@ use crate::gpu::gmmu_ga10x::{
 };
 use crate::gpu::gmmu_v3_model::{
     decode_dual_pde_v3, decode_pde_v3, decode_pte_v3, V3MapAttr, V3PageSize, V3PageTableBuilder,
-    V3PdeAperture, V3Pte,
+    V3PdeAperture, V3Pte, V3_MIN_ARENA_WORDS,
 };
 use crate::gpu::vram_vaspace_model::{
     ReserveKind, ReserveSpec, ScanoutAlloc, ScanoutArch, MAX_RESERVE_SET_ENTRIES,
@@ -47,6 +47,38 @@ use crate::gpu::vram_vaspace_model::{
 
 /// GMMU page granularity for the scanout backing.
 pub const PAGE_BYTES: u64 = 4096;
+
+/// Session S2 GMMU arena bound in bytes: the v3 builder minimum
+/// (`gmmu_v3_model::V3_MIN_ARENA_WORDS` u64 words = 4 KiB root +
+/// headroom for one mapped region) covers the v2 minimum
+/// (`gmmu_ga10x::TABLE_4K_WORDS` = 512 words) as well, so one
+/// session-sized coherent DMA arena serves both archs.
+pub const S2_ARENA_BYTES: usize = V3_MIN_ARENA_WORDS * 8;
+
+/// Bind a dxgkrnl allocation handle to a registration slot's
+/// identity: `0` is the unbound sentinel (refused) and any
+/// duplicate bind refuses `AlreadyBound` (first bind wins).
+pub fn bind_dxgkrnl_handle(bound: &mut u64, handle: u64) -> Result<(), RegisterError> {
+    if handle == 0 {
+        return Err(RegisterError::ZeroHandle);
+    }
+    if *bound != 0 {
+        return Err(RegisterError::AlreadyBound);
+    }
+    *bound = handle;
+    Ok(())
+}
+
+/// Preferred flip-chain `alloc_id` for a registered backing: the
+/// bound dxgkrnl allocation handle wins when set, else the
+/// planner-issued id (S3's exact decode matches this identity).
+pub const fn preferred_alloc_id(dxgkrnl_handle: u64, planner_id: u64) -> u64 {
+    if dxgkrnl_handle != 0 {
+        dxgkrnl_handle
+    } else {
+        planner_id
+    }
+}
 
 /// Step 2/3 failures. Every variant fails closed; `CapabilityRefused`
 /// is the retained deny for the not-yet-ruled hardware boundaries
