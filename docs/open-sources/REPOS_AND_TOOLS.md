@@ -115,6 +115,6 @@ only.
 | `DocumentSASS`, `cubit` | **Quarantined — do not use:** SASS encodings inferred from closed-tool (`nvdisasm`) output, so provenance is tainted by proprietary output and cannot be treated as an open-licensed source; no content is derived from them |
 | `atseanpaul/dpcd_parser` | No standard license declared |
 | `infverif` / `inf2cat` as source | Closed Microsoft WDK binaries (external validators only) |
-| NVIDIA vGPU/GRID docs, Hyper-V GPU-PV host stack, Windows HLK harness | Proprietary/closed; no open vGPU/GPU-PV implementation found |
+| NVIDIA vGPU/GRID docs, Hyper-V GPU-PV host stack, Windows HLK harness | Reviewed NVIDIA vGPU/GRID docs carry no explicit open-source license — excluded unless that exact item carries one (per-item verification required); Hyper-V GPU-PV host stack and HLK harness are closed Microsoft components/framework; no open vGPU/GPU-PV implementation found |
 | Microsoft Learn prose/tables copied verbatim | **Class C citation exception only** (AGENTS.md): public docs are not open-licensed for verbatim reuse — cite/summarize short contract facts only, never copy text/tables; pinned MicrosoftDocs repo pages are Class O CC BY 4.0 where used |
-| `DirectML.dll`, stock NVIDIA binaries/firmware, proprietary ref trees | Closed source / AGENTS.md clean-room prohibition |
+| `DirectML.dll`, stock NVIDIA binaries/firmware, proprietary ref trees | `DirectML.dll` and reviewed stock NVIDIA binaries/firmware carry no explicit open-source license — excluded unless that exact item carries one; proprietary ref trees are forbidden by AGENTS.md clean-room rule |
