@@ -39,6 +39,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/UMD_DXBC.md](docs/UMD_DXBC.md) — DXBC container and shader-model 4/5 token decoder plus a bounded vs_4_0/ps_4_0 interpreter. Host-tested, not GPU-verified.
 - [docs/EDID_PARSER.md](docs/EDID_PARSER.md) — VESA 1.4 + CTA-861 EDID parser and bounded mode list.
 - [docs/EDID_DESCRIPTOR_MODELIST_DESIGN.md](docs/EDID_DESCRIPTOR_MODELIST_DESIGN.md) — multi-block/CTA EDID toward QueryDeviceDescriptor + RecommendMonitorModes: WDK offset/status contract, measured single-block state, pure-model extent/multi-CTA design and 64-cap rule. Design only `[A]`, not GPU-verified.
+- [docs/DISPLAY_WIRING.md](docs/DISPLAY_WIRING.md) — Phase A display wiring map (WI-0..WI-11 store slices, commits C1–C15): per-WI files/seats, fail-closed store invariants, caps-neutral evidence `[A][V]` and OPEN-question/interpretation register. Store-only `[A][V]`, not GPU/VM-verified.
 - [docs/VIDPN_MODEL.md](docs/VIDPN_MODEL.md) — pure VidPN decision model and five stub-fix rules.
 - [docs/PRESENT_MODEL.md](docs/PRESENT_MODEL.md) — pure present/flip/VSYNC decision model and blink rules.
 - [docs/FLIP_CHAIN_MODEL.md](docs/FLIP_CHAIN_MODEL.md) — pure gate-6 flip-chain lifecycle: hardware-vblank-only token completion (R1), in-order exactly-once retirement, TDR/stop drains.

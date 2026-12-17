@@ -12,11 +12,12 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 822 pub fns in 58 files, 822 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 879 pub fns in 63 files, 879 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
-| `src/nvidia/src/gpu/display/child_model.rs` | 8 | 8 | - |
+| `src/nvidia/src/gpu/display/advanced_color_model.rs` | 6 | 6 | - |
+| `src/nvidia/src/gpu/display/child_model.rs` | 18 | 18 | - |
 | `src/nvidia/src/gpu/display/color_cursor_model.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/custom_timing_model.rs` | 3 | 3 | - |
 | `src/nvidia/src/gpu/display/dcb.rs` | 6 | 6 | - |
@@ -26,8 +27,9 @@ Totals: 822 pub fns in 58 files, 822 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/dp_sink_eval.rs` | 5 | 5 | - |
 | `src/nvidia/src/gpu/display/dp_stream_params.rs` | 2 | 2 | - |
 | `src/nvidia/src/gpu/display/dp_train_sequence.rs` | 10 | 10 | - |
+| `src/nvidia/src/gpu/display/dsc_model.rs` | 5 | 5 | - |
 | `src/nvidia/src/gpu/display/dwm_session_model.rs` | 13 | 13 | - |
-| `src/nvidia/src/gpu/display/edid.rs` | 8 | 8 | - |
+| `src/nvidia/src/gpu/display/edid.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/evo_bringup.rs` | 13 | 13 | - |
 | `src/nvidia/src/gpu/display/evo_bringup/wire.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/evo_channel_model.rs` | 25 | 25 | - |
@@ -44,6 +46,7 @@ Totals: 822 pub fns in 58 files, 822 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/first_modeset_model.rs` | 39 | 39 | - |
 | `src/nvidia/src/gpu/display/flip_chain_model.rs` | 43 | 43 | - |
 | `src/nvidia/src/gpu/display/flip_completion_model.rs` | 30 | 30 | - |
+| `src/nvidia/src/gpu/display/gamma_csc_model.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/gate5_aux_read.rs` | 7 | 7 | - |
 | `src/nvidia/src/gpu/display/gate5_budget_fit.rs` | 13 | 13 | - |
 | `src/nvidia/src/gpu/display/gate5_inputs.rs` | 8 | 8 | - |
@@ -53,12 +56,13 @@ Totals: 822 pub fns in 58 files, 822 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/gate6_rehearsal.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/gmmu_root_install.rs` | 5 | 5 | - |
 | `src/nvidia/src/gpu/display/hdcp.rs` | 3 | 3 | - |
-| `src/nvidia/src/gpu/display/hdmi_audio_model.rs` | 16 | 16 | - |
+| `src/nvidia/src/gpu/display/hdmi_audio_model.rs` | 17 | 17 | - |
+| `src/nvidia/src/gpu/display/hdr_static_model.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/head_readback.rs` | 35 | 35 | - |
 | `src/nvidia/src/gpu/display/isr_handoff_model.rs` | 17 | 17 | - |
 | `src/nvidia/src/gpu/display/mode_change_model.rs` | 2 | 2 | - |
-| `src/nvidia/src/gpu/display/mode_list.rs` | 11 | 11 | - |
-| `src/nvidia/src/gpu/display/modeset_matrix_model.rs` | 11 | 11 | - |
+| `src/nvidia/src/gpu/display/mode_list.rs` | 12 | 12 | - |
+| `src/nvidia/src/gpu/display/modeset_matrix_model.rs` | 14 | 14 | - |
 | `src/nvidia/src/gpu/display/modeset_transition_executor.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/mpo_model.rs` | 13 | 13 | - |
 | `src/nvidia/src/gpu/display/mst_topology_model.rs` | 27 | 27 | - |
@@ -67,13 +71,14 @@ Totals: 822 pub fns in 58 files, 822 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/present_model.rs` | 46 | 46 | - |
 | `src/nvidia/src/gpu/display/proof_readiness.rs` | 15 | 15 | - |
 | `src/nvidia/src/gpu/display/rm_link_transport.rs` | 5 | 5 | - |
+| `src/nvidia/src/gpu/display/scaler_model.rs` | 6 | 6 | - |
 | `src/nvidia/src/gpu/display/scanout_plan.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/scanout_presenter.rs` | 40 | 40 | - |
 | `src/nvidia/src/gpu/display/sim_dp_sink.rs` | 4 | 4 | - |
 | `src/nvidia/src/gpu/display/vblank_notify_model.rs` | 43 | 43 | - |
-| `src/nvidia/src/gpu/display/vidpn_model.rs` | 8 | 8 | - |
+| `src/nvidia/src/gpu/display/vidpn_model.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/vrr_gsync.rs` | 5 | 5 | - |
-| `src/nvidia/src/gpu/display/vrr_range_model.rs` | 2 | 2 | - |
+| `src/nvidia/src/gpu/display/vrr_range_model.rs` | 3 | 3 | - |
 
 ## Uncovered pub fns (baseline)
 

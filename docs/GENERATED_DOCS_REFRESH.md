@@ -4,6 +4,24 @@ Evidence tags: `[A]` static generator output, `[V]` offline test
 verification. Every regenerated doc below was produced by its
 generator script only — no hand edits to generated files.
 
+## 2026-12-16 — Display Phase A (WI-0..WI-11 store slices)
+
+Regenerated every freshness-registered generated doc with its own
+`tools/*.py` generator after the display store wiring landed
+(`docs/DISPLAY_WIRING.md`); no baselines were expanded and freshness is
+clean (20/20 checked docs fresh). Generated diffs are line-reference,
+tag-dictionary, model-wiring status (`WIRED=4 PARTIAL=31 UNWIRED=33`),
+and coverage/audit table updates only. **[A][V]**
+
+| Doc | Generator command | Result |
+|---|---|---|
+| `docs/MODEL_WIRING_AUDIT.md` | `python3 tools/audit_model_wiring.py --markdown docs/MODEL_WIRING_AUDIT.md` | 68 models: WIRED 4, PARTIAL 31, UNWIRED 33; touched display models reference-counted honestly |
+| `docs/KLOG_TAGS.md` | `python3 tools/audit_klog_tags.py --markdown docs/KLOG_TAGS.md` | Unique tags 345 / sites 448; 0 violations (adds KdNoGam/KdNoCol/KdHpdFs/KdNoInt) |
+| `docs/DISPLAY_DDI_AUDIT.md` | `python3 tools/audit_display_ddis.py --markdown docs/DISPLAY_DDI_AUDIT.md` | 35/35 wired; line/call-count shifts only |
+| `docs/KERNEL_STACK_FRAMES.md`, `docs/IRQL_AUDIT.md`, `docs/UNSAFE_SAFETY_AUDIT.md`, `docs/BLOCKING_CALLS_AUDIT.md`, `docs/KLOG_BUDGET.md`, `docs/SYNTHETIC_EVENTS_AUDIT.md`, `docs/GATE_ISOLATION_AUDIT.md`, `docs/PCI_BUS_TOUCH_AUDIT.md`, `docs/DEBUG_BREAK_AUDIT.md` | each generator with `--markdown docs/<name>.md` | all PASS, zero new findings/violations vs shrink-only baselines |
+| `docs/TEST_COVERAGE_MATRIX.md`, `docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | `audit_test_coverage_matrix.py --markdown ...`, `audit_display_test_coverage.py --markdown ...` | 63 files / 879 pub fns covered, 0 new gaps |
+| `docs/WDDM_STUB_INVENTORY.md`, `docs/CPL_ABI_COVERAGE.md`, `docs/UMD_ABI_AUDIT.md`, `docs/UNLOCK_PARITY_AUDIT.md`, `docs/ARCH_MATRIX_AUDIT.md`, `docs/KMD_WIRING_READINESS.md` | each generator as registered | PASS; line-reference updates only |
+
 ## 2026-12-12 — G5-2 publisher/ack model
 
 Regenerated the registered stack-frame, test-coverage, and display-test
