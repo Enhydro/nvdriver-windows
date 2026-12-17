@@ -10,6 +10,7 @@ use nv_win_core::gpu::telemetry::{to_adapter_perfdata, GpuTelemetrySnapshot};
 const DXGK: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
 const ADMIN: &str = include_str!("../../../kernel-wddm/src/admin.rs");
 const ESCAPE_PARAMS: &str = include_str!("../../../src/common/abi/src/escape_params.rs");
+const CONTROLS: &str = include_str!("../../../src/nvidia/src/rmapi/controls.rs");
 
 fn source_section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
     let start_at = source.find(start).unwrap_or(source.len());
@@ -285,6 +286,36 @@ fn admin_refuses_clk_get_info_without_fabricated_domain_table() {
         assert!(
             !ESCAPE_PARAMS.contains(fabricated),
             "fabricated CLK constant survived in escape_params: {fabricated}"
+        );
+    }
+}
+
+#[test]
+fn local_dispatcher_handle_clk_info_refuses_without_fabricated_constants() {
+    // T5 (`docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md` §6 T4/T5): the
+    // local dispatcher has no live clock source and must return
+    // NOT_SUPPORTED without writing per-PCI-ID kHz values or an empty-list OK.
+    let handler = source_section(
+        CONTROLS,
+        "fn handle_clk_info(",
+        "#[inline(never)]\nfn handle_pmgr_power(",
+    );
+    assert!(
+        handler.contains("NvStatus::NOT_SUPPORTED"),
+        "handle_clk_info must refuse with NOT_SUPPORTED"
+    );
+    for fabricated in [
+        "2_407_000",
+        "1_530_000",
+        "14_000_000",
+        "877_000",
+        "0x2b85",
+        "wr32(",
+        "return NvStatus::OK;",
+    ] {
+        assert!(
+            !handler.contains(fabricated),
+            "fabricated local-dispatch CLK artifact survived: {fabricated}"
         );
     }
 }
