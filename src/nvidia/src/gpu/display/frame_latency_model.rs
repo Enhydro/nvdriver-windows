@@ -243,10 +243,12 @@ impl FrameLatencyModel {
         })
     }
 
+    /// Current per-swapchain maximum frame latency (default 1).
     pub const fn max_latency(&self) -> u32 {
         self.max_latency
     }
 
+    /// Total accepted presents since creation.
     pub const fn submitted(&self) -> u64 {
         self.submitted
     }
@@ -256,10 +258,12 @@ impl FrameLatencyModel {
         self.completed
     }
 
+    /// Available waitable-object permits (semaphore count).
     pub const fn permits(&self) -> u32 {
         self.permits
     }
 
+    /// Successful waits not yet paired with a submitted present.
     pub const fn reserved(&self) -> u32 {
         self.reserved
     }

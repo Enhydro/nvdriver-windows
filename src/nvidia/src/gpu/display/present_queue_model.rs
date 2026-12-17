@@ -64,6 +64,7 @@ pub const MAX_QUEUED_TOKENS: usize = 8;
 /// One present submission in the queued-token window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresentToken {
+    /// Caller-assigned monotonic present identity.
     pub token: u32,
     /// Raw DXGI sync interval; validated against `0..=4` at decision /
     /// resolution time.
@@ -73,6 +74,7 @@ pub struct PresentToken {
 }
 
 impl PresentToken {
+    /// Construct a present submission token.
     pub const fn new(token: u32, sync_interval: u32, flags: u32) -> Self {
         Self {
             token,
@@ -96,6 +98,7 @@ pub struct QueueWindow {
 }
 
 impl QueueWindow {
+    /// Construct an empty queued-token window.
     pub const fn new() -> Self {
         Self {
             tokens: [EMPTY_TOKEN; MAX_QUEUED_TOKENS],
@@ -103,10 +106,12 @@ impl QueueWindow {
         }
     }
 
+    /// Number of queued tokens (oldest-to-newest window length).
     pub const fn len(&self) -> usize {
         self.len
     }
 
+    /// True when no tokens are queued.
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -167,9 +172,13 @@ pub enum Hold {
 /// One surviving frame in the resolved display schedule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResolvedFrame {
+    /// Original present identity.
     pub token: u32,
+    /// Original sync interval (0..=4).
     pub sync_interval: u32,
+    /// Original `DXGI_PRESENT_*` flags carried through unchanged.
     pub flags: u32,
+    /// Effective hold time after interval-0 clamping/discard.
     pub hold: Hold,
     /// True when a later sync-interval-0 frame canceled this frame's
     /// remaining hold time, clamping it from >1 vblank to 1.
@@ -180,9 +189,13 @@ pub struct ResolvedFrame {
 /// discarded input indices (`bit i` = input index `i`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueResolution {
+    /// Surviving frames, packed oldest-to-newest in `0..len`.
     pub frames: [Option<ResolvedFrame>; MAX_QUEUED_TOKENS],
+    /// Number of occupied entries in `frames`.
     pub len: usize,
+    /// Bit `i` set when input index `i` was discarded.
     pub discarded_mask: u16,
+    /// Popcount of `discarded_mask`.
     pub discarded_count: usize,
 }
 
@@ -198,10 +211,10 @@ pub fn resolve_flip_queue(window: &QueueWindow) -> Result<QueueResolution, Queue
     resolve_slice(&window.tokens, window.len)
 }
 
-fn resolve_slice(
+fn validate_queue_intervals(
     tokens: &[PresentToken; MAX_QUEUED_TOKENS],
     len: usize,
-) -> Result<QueueResolution, QueueError> {
+) -> Result<(), QueueError> {
     for i in 0..len {
         let Some(tok) = tokens.get(i) else {
             break;
@@ -210,6 +223,49 @@ fn resolve_slice(
             return Err(QueueError::InvalidSyncInterval);
         }
     }
+    Ok(())
+}
+
+/// A later sync-interval-0 token cancels the previously kept frame's
+/// remaining hold time, clamping a >1-vblank hold to 1.
+fn clamp_previous_hold(frames: &mut [Option<ResolvedFrame>; MAX_QUEUED_TOKENS], out_len: usize) {
+    if out_len == 0 {
+        return;
+    }
+    let Some(prev) = frames.get_mut(out_len - 1).and_then(|slot| slot.as_mut()) else {
+        return;
+    };
+    if let Hold::AtLeastVblanks(n) = prev.hold {
+        if n > 1 {
+            prev.hold = Hold::AtLeastVblanks(1);
+            prev.truncated = true;
+        }
+    }
+}
+
+fn keep_frame(
+    frames: &mut [Option<ResolvedFrame>; MAX_QUEUED_TOKENS],
+    out_len: &mut usize,
+    tok: &PresentToken,
+    hold: Hold,
+) {
+    if let Some(slot) = frames.get_mut(*out_len) {
+        *slot = Some(ResolvedFrame {
+            token: tok.token,
+            sync_interval: tok.sync_interval,
+            flags: tok.flags,
+            hold,
+            truncated: false,
+        });
+        *out_len += 1;
+    }
+}
+
+fn resolve_slice(
+    tokens: &[PresentToken; MAX_QUEUED_TOKENS],
+    len: usize,
+) -> Result<QueueResolution, QueueError> {
+    validate_queue_intervals(tokens, len)?;
 
     let mut frames: [Option<ResolvedFrame>; MAX_QUEUED_TOKENS] = [None; MAX_QUEUED_TOKENS];
     let mut out_len = 0usize;
@@ -222,44 +278,25 @@ fn resolve_slice(
         };
         let has_newer = i + 1 < len;
         if tok.sync_interval == 0 {
-            // Sync interval 0 cancels the remaining time on the
-            // previously presented/kept frame, clamping it to one
-            // vblank (documented A:3 -> 1 by B:0).
-            if out_len > 0 {
-                if let Some(Some(prev)) = frames.get_mut(out_len - 1) {
-                    if let Hold::AtLeastVblanks(n) = prev.hold {
-                        if n > 1 {
-                            prev.hold = Hold::AtLeastVblanks(1);
-                            prev.truncated = true;
-                        }
-                    }
-                }
-            }
+            // Interval 0 cancels the remaining time on the previously
+            // presented frame (documented A:3 -> 1 by B:0).
+            clamp_previous_hold(&mut frames, out_len);
             if has_newer {
                 // "discard this frame if a newer frame is queued"
                 if i < u16::BITS as usize {
                     discarded_mask |= 1u16 << i;
                 }
                 discarded_count += 1;
-            } else if let Some(slot) = frames.get_mut(out_len) {
-                *slot = Some(ResolvedFrame {
-                    token: tok.token,
-                    sync_interval: 0,
-                    flags: tok.flags,
-                    hold: Hold::UntilNewPresent,
-                    truncated: false,
-                });
-                out_len += 1;
+            } else {
+                keep_frame(&mut frames, &mut out_len, tok, Hold::UntilNewPresent);
             }
-        } else if let Some(slot) = frames.get_mut(out_len) {
-            *slot = Some(ResolvedFrame {
-                token: tok.token,
-                sync_interval: tok.sync_interval,
-                flags: tok.flags,
-                hold: Hold::AtLeastVblanks(tok.sync_interval as u8),
-                truncated: false,
-            });
-            out_len += 1;
+        } else {
+            keep_frame(
+                &mut frames,
+                &mut out_len,
+                tok,
+                Hold::AtLeastVblanks(tok.sync_interval as u8),
+            );
         }
     }
 
@@ -341,13 +378,16 @@ pub fn apply_decision(
     Ok(())
 }
 
-/// Context for one incoming present decision. `max_pending` is the
-/// KMD/runtime pending-depth bound for this swapchain (1..=MAX_QUEUED_TOKENS;
-/// depth-3 interplay with `present_model::MAX_PENDING_FLIPS` stays OPEN).
+/// Context for one incoming present decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresentQueueContext {
+    /// KMD/runtime pending-depth bound for this swapchain
+    /// (`1..=MAX_QUEUED_TOKENS`; depth-3 interplay with
+    /// `present_model::MAX_PENDING_FLIPS` stays OPEN).
     pub max_pending: usize,
+    /// True in full-screen flip mode, required for `DXGI_PRESENT_RESTART`.
     pub full_screen: bool,
+    /// False only before the first present (no current buffer exists).
     pub has_current_buffer: bool,
 }
 
@@ -407,21 +447,42 @@ pub fn decide_present(
     request: PresentToken,
     ctx: PresentQueueContext,
 ) -> PresentDecision {
+    if let Err(reject) = validate_present_request(window, request, &ctx) {
+        return PresentDecision::Reject(reject);
+    }
+    let len = window.len;
+    let cancel_remaining = request.sync_interval == 0;
+
+    // `DXGI_PRESENT_DO_NOT_SEQUENCE` on the first present is ignored
+    // and never reaches the driver (no capacity/queue mutation).
+    if request.flags & DXGI_PRESENT_DO_NOT_SEQUENCE != 0 && !ctx.has_current_buffer {
+        return PresentDecision::DoNotSequenceIgnored;
+    }
+    if request.flags & DXGI_PRESENT_RESTART != 0 {
+        return decide_restart(len, cancel_remaining, &ctx);
+    }
+    decide_queued_present(window, len, request.flags, cancel_remaining, &ctx)
+}
+
+fn validate_present_request(
+    window: &QueueWindow,
+    request: PresentToken,
+    ctx: &PresentQueueContext,
+) -> Result<(), PresentReject> {
     if request.sync_interval > MAX_FLIP_SYNC_INTERVAL {
-        return PresentDecision::Reject(PresentReject::InvalidSyncInterval);
+        return Err(PresentReject::InvalidSyncInterval);
     }
     if ctx.max_pending == 0 || ctx.max_pending > MAX_QUEUED_TOKENS {
-        return PresentDecision::Reject(PresentReject::InvalidCapacity);
+        return Err(PresentReject::InvalidCapacity);
     }
     for i in 0..window.len {
         let Some(tok) = window.tokens.get(i) else {
             break;
         };
         if tok.sync_interval > MAX_FLIP_SYNC_INTERVAL {
-            return PresentDecision::Reject(PresentReject::InvalidQueueWindow);
+            return Err(PresentReject::InvalidQueueWindow);
         }
     }
-
     // Canonical pending queue: only the newest token may be interval 0.
     let len = window.len;
     if len > 1 {
@@ -430,50 +491,63 @@ pub fn decide_present(
                 break;
             };
             if tok.sync_interval == 0 {
-                return PresentDecision::Reject(PresentReject::NonCanonicalQueue);
+                return Err(PresentReject::NonCanonicalQueue);
             }
         }
     }
+    Ok(())
+}
 
-    // `DXGI_PRESENT_DO_NOT_SEQUENCE` on the first present is ignored
-    // and never reaches the driver (no capacity/queue mutation).
-    if request.flags & DXGI_PRESENT_DO_NOT_SEQUENCE != 0 && !ctx.has_current_buffer {
-        return PresentDecision::DoNotSequenceIgnored;
+fn decide_restart(
+    len: usize,
+    cancel_remaining: bool,
+    ctx: &PresentQueueContext,
+) -> PresentDecision {
+    if !ctx.full_screen {
+        return PresentDecision::Reject(PresentReject::RestartNotFullscreen);
     }
-
-    let cancel_remaining = request.sync_interval == 0;
-
-    if request.flags & DXGI_PRESENT_RESTART != 0 {
-        if !ctx.full_screen {
-            return PresentDecision::Reject(PresentReject::RestartNotFullscreen);
-        }
-        if len > 0 {
-            return PresentDecision::DiscardQueued {
-                start: 0,
-                end: len,
-                cancel_remaining,
-            };
-        }
-        return PresentDecision::Accept { cancel_remaining };
+    if len > 0 {
+        return PresentDecision::DiscardQueued {
+            start: 0,
+            end: len,
+            cancel_remaining,
+        };
     }
+    PresentDecision::Accept { cancel_remaining }
+}
 
-    // A queued tail interval-0 token is "this frame" in the documented
-    // rule: once a newer frame (the new present) is queued, it is
-    // discarded. Older tokens remain queued.
-    let discard_tail = len > 0
+fn blocked_decision(request_flags: u32) -> PresentDecision {
+    if request_flags & DXGI_PRESENT_DO_NOT_WAIT != 0 {
+        PresentDecision::DoNotWaitWouldStillDrawing
+    } else {
+        PresentDecision::WouldBlock
+    }
+}
+
+fn tail_is_interval_zero(window: &QueueWindow, len: usize) -> bool {
+    len > 0
         && window
             .tokens
             .get(len - 1)
             .map(|t| t.sync_interval == 0)
-            .unwrap_or(false);
+            .unwrap_or(false)
+}
+
+fn decide_queued_present(
+    window: &QueueWindow,
+    len: usize,
+    request_flags: u32,
+    cancel_remaining: bool,
+    ctx: &PresentQueueContext,
+) -> PresentDecision {
+    // A queued tail interval-0 token is "this frame" in the documented
+    // rule: once a newer frame (the new present) is queued, it is
+    // discarded. Older tokens remain queued.
+    let discard_tail = tail_is_interval_zero(window, len);
     let remaining = len - usize::from(discard_tail);
     if remaining.saturating_add(1) > ctx.max_pending {
-        if request.flags & DXGI_PRESENT_DO_NOT_WAIT != 0 {
-            return PresentDecision::DoNotWaitWouldStillDrawing;
-        }
-        return PresentDecision::WouldBlock;
+        return blocked_decision(request_flags);
     }
-
     if discard_tail {
         PresentDecision::DiscardQueued {
             start: len - 1,

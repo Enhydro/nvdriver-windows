@@ -293,7 +293,7 @@ fn decide_queue_full_blocks_or_was_still_drawing() {
 }
 
 #[test]
-fn restart_discards_outstanding_queue_only_fullscreen() {
+fn restart_fullscreen_discards_outstanding_queue() {
     let w = window(&[(1, 2, 0), (2, 2, 0), (3, 2, 0)]);
     // Fullscreen flip RESTART clears every queued token, even when full
     // and with DO_NOT_WAIT set.
@@ -333,8 +333,13 @@ fn restart_discards_outstanding_queue_only_fullscreen() {
             cancel_remaining: false
         }
     );
-    // Windowed RESTART is refused (public Learn: valid only for
-    // flip-model swap chains and full screen).
+}
+
+#[test]
+fn restart_windowed_is_rejected() {
+    // Public Learn: RESTART is valid only for flip-model swap chains and
+    // full screen.
+    let w = window(&[(1, 2, 0), (2, 2, 0), (3, 2, 0)]);
     assert_eq!(
         decide_present(
             &w,
