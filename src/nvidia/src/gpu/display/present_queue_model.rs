@@ -271,6 +271,76 @@ fn resolve_slice(
     })
 }
 
+/// Mask a raw `DXGI_PRESENT_*` flags word down to the modeled bits
+/// (`DO_NOT_SEQUENCE | RESTART | DO_NOT_WAIT`); unrelated bits are
+/// discarded before a shadow token is built.
+pub const fn modeled_present_flags(flags: u32) -> u32 {
+    flags & (DXGI_PRESENT_DO_NOT_SEQUENCE | DXGI_PRESENT_RESTART | DXGI_PRESENT_DO_NOT_WAIT)
+}
+
+fn remove_token_range(window: &mut QueueWindow, start: usize, end: usize) -> bool {
+    if start > end || end > window.len {
+        return false;
+    }
+    let count = end - start;
+    let mut i = start;
+    while i + count < window.len {
+        let tok = match window.tokens.get(i + count) {
+            Some(&token) => token,
+            None => return false,
+        };
+        if let Some(slot) = window.tokens.get_mut(i) {
+            *slot = tok;
+        }
+        i += 1;
+    }
+    let new_len = window.len - count;
+    let mut clear = new_len;
+    while clear < window.len {
+        if let Some(slot) = window.tokens.get_mut(clear) {
+            *slot = EMPTY_TOKEN;
+        }
+        clear += 1;
+    }
+    window.len = new_len;
+    true
+}
+
+/// Apply one decided present to the queued-token window.
+///
+/// - `Accept` pushes the request.
+/// - `DiscardQueued { start, end, .. }` removes `start..end`
+///   (preserving order) and then pushes the request.
+/// - `WouldBlock`, `DoNotWaitWouldStillDrawing`,
+///   `DoNotSequenceIgnored`, and `Reject(..)` are no-ops.
+///
+/// The window is updated transactionally: a `QueueError::Full` (or a
+/// malformed discard range, fail-closed no-op) leaves it unchanged.
+pub fn apply_decision(
+    window: &mut QueueWindow,
+    request: PresentToken,
+    decision: PresentDecision,
+) -> Result<(), QueueError> {
+    let mut next = *window;
+    match decision {
+        PresentDecision::Accept { .. } => {
+            next.push(request)?;
+        }
+        PresentDecision::DiscardQueued { start, end, .. } => {
+            if !remove_token_range(&mut next, start, end) {
+                return Ok(());
+            }
+            next.push(request)?;
+        }
+        PresentDecision::WouldBlock
+        | PresentDecision::DoNotWaitWouldStillDrawing
+        | PresentDecision::DoNotSequenceIgnored
+        | PresentDecision::Reject(_) => return Ok(()),
+    }
+    *window = next;
+    Ok(())
+}
+
 /// Context for one incoming present decision. `max_pending` is the
 /// KMD/runtime pending-depth bound for this swapchain (1..=MAX_QUEUED_TOKENS;
 /// depth-3 interplay with `present_model::MAX_PENDING_FLIPS` stays OPEN).

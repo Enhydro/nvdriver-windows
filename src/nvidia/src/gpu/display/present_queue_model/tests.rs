@@ -453,3 +453,165 @@ fn full_capacity_window_with_invalid_queue_still_rejects_before_blocking() {
         PresentDecision::Reject(PresentReject::InvalidQueueWindow)
     );
 }
+
+#[test]
+fn modeled_present_flags_masks_unmodeled_bits() {
+    assert_eq!(modeled_present_flags(0), 0);
+    // Bit 0 (DXGK present/blt bit) and tearing 0x200 must not survive.
+    assert_eq!(modeled_present_flags(1), 0);
+    assert_eq!(modeled_present_flags(0x200), 0);
+    assert_eq!(modeled_present_flags(0xffff_ffff), 0x0000_000e);
+    assert_eq!(
+        modeled_present_flags(
+            DXGI_PRESENT_DO_NOT_SEQUENCE
+                | DXGI_PRESENT_RESTART
+                | DXGI_PRESENT_DO_NOT_WAIT
+                | 0x1
+                | 0x200
+        ),
+        DXGI_PRESENT_DO_NOT_SEQUENCE | DXGI_PRESENT_RESTART | DXGI_PRESENT_DO_NOT_WAIT
+    );
+}
+
+fn assert_window(w: &QueueWindow, expected: &[(u32, u32, u32)]) {
+    assert_eq!(w.len(), expected.len());
+    for (i, &(token, sync_interval, flags)) in expected.iter().enumerate() {
+        assert_eq!(
+            w.token(i),
+            Some(PresentToken::new(token, sync_interval, flags)),
+            "window token {i}"
+        );
+    }
+}
+
+#[test]
+fn apply_decision_documented_trace_step_by_step() {
+    let c = ctx(8, false, true);
+    let mut w = QueueWindow::new();
+    let inputs = [
+        PresentToken::new(0xA, 3, 0),
+        PresentToken::new(0xB, 0, 0),
+        PresentToken::new(0xC, 0, 0),
+        PresentToken::new(0xD, 1, 0),
+        PresentToken::new(0xE, 0, 0),
+    ];
+    // A:3 -> Accept, window [A3].
+    let d = decide_present(&w, inputs[0], c);
+    assert_eq!(
+        d,
+        PresentDecision::Accept {
+            cancel_remaining: false
+        }
+    );
+    assert_eq!(apply_decision(&mut w, inputs[0], d), Ok(()));
+    assert_window(&w, &[(0xA, 3, 0)]);
+    // B:0 -> Accept (newest interval 0), window [A3, B0].
+    let d = decide_present(&w, inputs[1], c);
+    assert_eq!(
+        d,
+        PresentDecision::Accept {
+            cancel_remaining: true
+        }
+    );
+    assert_eq!(apply_decision(&mut w, inputs[1], d), Ok(()));
+    assert_window(&w, &[(0xA, 3, 0), (0xB, 0, 0)]);
+    // C:0 -> discards the superseded tail B, window [A3, C0].
+    let d = decide_present(&w, inputs[2], c);
+    assert_eq!(
+        d,
+        PresentDecision::DiscardQueued {
+            start: 1,
+            end: 2,
+            cancel_remaining: true,
+        }
+    );
+    assert_eq!(apply_decision(&mut w, inputs[2], d), Ok(()));
+    assert_window(&w, &[(0xA, 3, 0), (0xC, 0, 0)]);
+    // D:1 -> discards the superseded tail C, window [A3, D1].
+    let d = decide_present(&w, inputs[3], c);
+    assert_eq!(
+        d,
+        PresentDecision::DiscardQueued {
+            start: 1,
+            end: 2,
+            cancel_remaining: false,
+        }
+    );
+    assert_eq!(apply_decision(&mut w, inputs[3], d), Ok(()));
+    assert_window(&w, &[(0xA, 3, 0), (0xD, 1, 0)]);
+    // E:0 -> Accept, window [A3, D1, E0] (canonical: only newest is 0).
+    let d = decide_present(&w, inputs[4], c);
+    assert_eq!(
+        d,
+        PresentDecision::Accept {
+            cancel_remaining: true
+        }
+    );
+    assert_eq!(apply_decision(&mut w, inputs[4], d), Ok(()));
+    assert_window(&w, &[(0xA, 3, 0), (0xD, 1, 0), (0xE, 0, 0)]);
+    let r = resolve_flip_queue(&w).unwrap();
+    assert_eq!(r.len, 3);
+    assert_eq!(r.discarded_count, 0);
+    assert_eq!(r.frames[0].unwrap().hold, Hold::AtLeastVblanks(3));
+    assert_eq!(r.frames[1].unwrap().hold, Hold::AtLeastVblanks(1));
+    assert_eq!(r.frames[2].unwrap().hold, Hold::UntilNewPresent);
+}
+
+#[test]
+fn apply_decision_restart_discards_all_and_pushes_request() {
+    let c = ctx(4, true, true);
+    let mut w = window(&[(1, 3, 0), (2, 1, 0)]);
+    let req = PresentToken::new(3, 1, DXGI_PRESENT_RESTART);
+    let d = decide_present(&w, req, c);
+    assert_eq!(
+        d,
+        PresentDecision::DiscardQueued {
+            start: 0,
+            end: 2,
+            cancel_remaining: false,
+        }
+    );
+    assert_eq!(apply_decision(&mut w, req, d), Ok(()));
+    assert_window(&w, &[(3, 1, DXGI_PRESENT_RESTART)]);
+}
+
+#[test]
+fn apply_decision_do_not_wait_full_queue_is_noop() {
+    let c = ctx(2, false, true);
+    let mut w = window(&[(1, 1, 0), (2, 1, 0)]);
+    let req = PresentToken::new(3, 1, DXGI_PRESENT_DO_NOT_WAIT);
+    let d = decide_present(&w, req, c);
+    assert_eq!(d, PresentDecision::DoNotWaitWouldStillDrawing);
+    let before = w;
+    assert_eq!(apply_decision(&mut w, req, d), Ok(()));
+    assert_eq!(w, before);
+}
+
+#[test]
+fn apply_decision_full_returns_err_with_window_unchanged() {
+    let mut w = QueueWindow::new();
+    for i in 0..MAX_QUEUED_TOKENS {
+        w.push(PresentToken::new(i as u32 + 1, 1, 0)).unwrap();
+    }
+    let before = w;
+    let req = PresentToken::new(99, 1, 0);
+    assert_eq!(
+        apply_decision(
+            &mut w,
+            req,
+            PresentDecision::Accept {
+                cancel_remaining: false
+            }
+        ),
+        Err(QueueError::Full)
+    );
+    assert_eq!(w, before);
+    // Malformed discard range is a fail-closed no-op.
+    let bad = PresentDecision::DiscardQueued {
+        start: 5,
+        end: 2,
+        cancel_remaining: false,
+    };
+    assert_eq!(apply_decision(&mut w, req, bad), Ok(()));
+    assert_eq!(w, before);
+}

@@ -35,6 +35,11 @@ use nv_win_core::gpu::display::frame_latency_model::{
 use nv_win_core::gpu::display::frame_stats_model::{
     FrameStats, FrameStatsModel, FrameStatsSnapshot, StatsFeed,
 };
+use nv_win_core::gpu::display::present_model::MAX_PENDING_FLIPS;
+use nv_win_core::gpu::display::present_queue_model::{
+    apply_decision, decide_present, modeled_present_flags, PresentDecision, PresentQueueContext,
+    PresentReject, PresentToken, QueueWindow,
+};
 
 /// `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` bit (`frame_latency_model`,
 /// public DXGI enum value 0x40) observed in `DXGKARG_PRESENT.Flags` for
@@ -57,6 +62,14 @@ pub(crate) struct PacingSeat {
     last_admission: u8,
     /// Completion refusals counted (sticky shadow).
     latency_refusals: u64,
+    /// Shadow flip-model queued-token window (WI-3).
+    queue: QueueWindow,
+    /// Next shadow token id; starts at 1, token 0 is never used.
+    next_shadow_token: u32,
+    /// Sticky `Reject(..)` shadow count.
+    shadow_rejects: u64,
+    /// Sticky window/token mismatch count (window cleared on mismatch).
+    shadow_divergence: u64,
 }
 
 impl PacingSeat {
@@ -73,6 +86,10 @@ impl PacingSeat {
             submits_seen: 0,
             last_admission: 0,
             latency_refusals: 0,
+            queue: QueueWindow::new(),
+            next_shadow_token: 1,
+            shadow_rejects: 0,
+            shadow_divergence: 0,
         }
     }
 
@@ -207,6 +224,98 @@ impl PacingSeat {
         present | (u64::from(self.last_admission) << 8) | (refusal << 16)
     }
 
+    /// Decide one incoming present over the shadow queued window
+    /// (WI-3 §5.2). The KMD cannot observe full-screen (a DXGI-runtime
+    /// fact), so `full_screen` is `false` and RESTART shadows as
+    /// `RestartNotFullscreen`. The token id advances only when the
+    /// request was actually pushed; `Reject(..)` increments the sticky
+    /// reject counter. No chain/status effect.
+    ///
+    /// IRQL: PASSIVE_LEVEL with `state_lock` held.
+    pub(crate) fn on_present_decision(
+        &mut self,
+        flip_interval: u32,
+        flags: u32,
+    ) -> PresentDecision {
+        let request = PresentToken::new(
+            self.next_shadow_token,
+            flip_interval,
+            modeled_present_flags(flags),
+        );
+        let ctx = PresentQueueContext {
+            max_pending: MAX_PENDING_FLIPS,
+            full_screen: false,
+            has_current_buffer: !self.queue.is_empty() || self.feed.committed_presents() > 0,
+        };
+        let decision = decide_present(&self.queue, request, ctx);
+        if matches!(decision, PresentDecision::Reject(_)) {
+            self.shadow_rejects = self.shadow_rejects.saturating_add(1);
+        }
+        let pushed = matches!(
+            decision,
+            PresentDecision::Accept { .. } | PresentDecision::DiscardQueued { .. }
+        );
+        if apply_decision(&mut self.queue, request, decision).is_ok() && pushed {
+            self.next_shadow_token = self.next_shadow_token.wrapping_add(1);
+            if self.next_shadow_token == 0 {
+                self.next_shadow_token = 1;
+            }
+        }
+        decision
+    }
+
+    /// Completion side of the shadow queue: on a `Flipped` retirement,
+    /// pop the oldest shadow token; a mismatch with the flip-chain
+    /// completion token clears the window and counts divergence (never
+    /// forces alignment — token spaces differ today, OQ-NEW-1).
+    ///
+    /// IRQL: DISPATCH_LEVEL under `state_lock`.
+    pub(crate) fn on_flip_retirement(&mut self, completion: &FlipChainCompletion) {
+        if completion.kind != CompletionKind::Flipped || self.queue.is_empty() {
+            return;
+        }
+        let oldest = self.queue.token(0);
+        let mut shifted = QueueWindow::new();
+        let mut i = 1usize;
+        while i < self.queue.len() {
+            if let Some(token) = self.queue.token(i) {
+                let _ = shifted.push(token);
+            }
+            i += 1;
+        }
+        self.queue = shifted;
+        if let Some(token) = oldest {
+            if u64::from(token.token) != completion.token {
+                self.queue = QueueWindow::new();
+                self.shadow_divergence = self.shadow_divergence.saturating_add(1);
+            }
+        }
+    }
+
+    /// Change key for `PaceDec`: decision kind, shadow divergence, and a
+    /// sticky reject-seen bit (never per-reject churn).
+    pub(crate) fn decision_log_key(&self, decision: PresentDecision) -> u64 {
+        let reject_seen = u64::from(self.shadow_rejects > 0) << 63;
+        decision_kind_code(decision) | (self.shadow_divergence << 8) | reject_seen
+    }
+
+    /// `PaceDec` fields: `(decision_kind, sync_interval, flags,
+    /// queue_len_low32 | shadow_divergence_high32)`.
+    pub(crate) fn decision_log_fields(
+        &self,
+        decision: PresentDecision,
+        flip_interval: u32,
+        flags: u32,
+    ) -> (u64, u64, u64, u64) {
+        let queue_len = self.queue.len() as u32 as u64;
+        (
+            decision_kind_code(decision),
+            u64::from(flip_interval),
+            u64::from(flags),
+            queue_len | (self.shadow_divergence << 32),
+        )
+    }
+
     pub(crate) const fn mode_epoch(&self) -> u64 {
         self.mode_epoch
     }
@@ -220,13 +329,30 @@ impl PacingSeat {
     }
 }
 
-/// Size bound for the WI-2 seat fields inside `VblankChainState`
-/// (spec §3.3 required an updated bound if WI-2 grew past 256 B).
-const _: () = assert!(size_of::<PacingSeat>() <= 256);
+/// Size bound for the WI-3 seat fields inside `VblankChainState`
+/// (spec §3.3: the bound is updated when queue state pushes the seat
+/// past WI-2's 256 B; WI-3 bound is 512 B).
+const _: () = assert!(size_of::<PacingSeat>() <= 512);
+
+const fn decision_kind_code(decision: PresentDecision) -> u64 {
+    match decision {
+        PresentDecision::Accept { .. } => 0,
+        PresentDecision::DiscardQueued { .. } => 1,
+        PresentDecision::WouldBlock => 2,
+        PresentDecision::DoNotWaitWouldStillDrawing => 3,
+        PresentDecision::DoNotSequenceIgnored => 4,
+        PresentDecision::Reject(PresentReject::InvalidSyncInterval) => 5,
+        PresentDecision::Reject(PresentReject::InvalidCapacity) => 6,
+        PresentDecision::Reject(PresentReject::InvalidQueueWindow) => 7,
+        PresentDecision::Reject(PresentReject::NonCanonicalQueue) => 8,
+        PresentDecision::Reject(PresentReject::RestartNotFullscreen) => 9,
+    }
+}
 
 static PACE_STAT_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
 static PACE_BAD_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
 static PACE_LAT_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+static PACE_DEC_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Emit the change-gated `PaceLat` shadow record outside `state_lock`.
 ///
@@ -235,6 +361,21 @@ pub(crate) fn emit_latency_log(key: u64, fields: (u64, u64, u64, u64)) {
     crate::dxgk::record_if_changed(
         &PACE_LAT_LAST,
         b"PaceLat",
+        key,
+        fields.0,
+        fields.1,
+        fields.2,
+        fields.3,
+    );
+}
+
+/// Emit the change-gated `PaceDec` shadow record outside `state_lock`.
+///
+/// IRQL: PASSIVE_LEVEL outside `state_lock`.
+pub(crate) fn emit_decision_log(key: u64, fields: (u64, u64, u64, u64)) {
+    crate::dxgk::record_if_changed(
+        &PACE_DEC_LAST,
+        b"PaceDec",
         key,
         fields.0,
         fields.1,

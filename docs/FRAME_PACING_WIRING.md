@@ -67,3 +67,35 @@ runtime claim stays an OPEN item or a shadow-only klog record.
   permits 0, `slot_free() == false`.
 - Live blocker: DXGI runtime owns the waitable object (§2.1); no UMD
   waitable surface exists. OQ-P2 (max-latency 1..=16) stays OPEN.
+
+## P3 — present-queue shadow decisions (WI-3)
+
+- Core: `modeled_present_flags` (masks to DO_NOT_SEQUENCE | RESTART |
+  DO_NOT_WAIT; DXGK bit0/tearing bits never survive) and
+  `apply_decision` (Accept pushes; DiscardQueued removes the range and
+  pushes; WouldBlock/DoNotWaitWouldStillDrawing/DoNotSequenceIgnored/
+  Reject are no-ops; transactional — Full/malformed leaves the window
+  unchanged).
+- Kernel seat: `queue: QueueWindow`, `next_shadow_token` (starts at 1;
+  advanced only when pushed), `shadow_rejects`, `shadow_divergence`;
+  seat size bound updated to 512 B. `DxgkDdiPresent` calls
+  `on_present_decision(FlipInterval +0x68, Flags +0x6C)` on every call
+  inside the same lock block; `full_screen=false` (KMD cannot observe
+  full-screen — a DXGI-runtime fact, so RESTART shadows as
+  `RestartNotFullscreen`); `max_pending = present_model::MAX_PENDING_FLIPS`
+  (3); `has_current_buffer = queue.len() > 0 || committed_presents > 0`.
+- Explicit exclusion: `DxgkDdiSetVidPnSourceAddress` (`+552` flags are
+  `DXGK_SETVIDPNSOURCEADDRESS_FLAGS`, a different bitfield) does not
+  call the decision; its `flip_flags_verdict` refusal is unchanged.
+- Completion side: each `Flipped` retirement pops the oldest shadow
+  token; a token mismatch clears the window and increments
+  `shadow_divergence` (never forces alignment; OQ-NEW-1). A nonzero
+  divergence rate keeps live enforcement (§11.2 / L2) blocked.
+- Status rule: `DxgkDdiPresent` still returns `SUCCESS` on every path;
+  no decision-derived status exists (shadow only). Log (change-gated):
+  `PaceDec` fields `(decision_kind, sync_interval, flags,
+  queue_len_low32 | divergence_high32)`; decision codes 0 Accept,
+  1 DiscardQueued, 2 WouldBlock, 3 DoNotWaitWouldStillDrawing,
+  4 DoNotSequenceIgnored, 5..9 Reject reasons.
+- Live blocker: OQ-P3 ruling + §5 boot divergence data + gate-5 chain
+  (§11.2 / L2). No discard is wired offline.

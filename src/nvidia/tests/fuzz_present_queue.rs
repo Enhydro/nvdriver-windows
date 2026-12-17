@@ -14,9 +14,10 @@
 //! - seeded replay is deterministic.
 
 use nv_win_core::gpu::display::present_queue_model::{
-    decide_present, resolve_flip_queue, Hold, PresentDecision, PresentQueueContext, PresentReject,
-    PresentToken, QueueError, QueueWindow, DXGI_PRESENT_DO_NOT_SEQUENCE, DXGI_PRESENT_DO_NOT_WAIT,
-    DXGI_PRESENT_RESTART, MAX_FLIP_SYNC_INTERVAL, MAX_QUEUED_TOKENS,
+    apply_decision, decide_present, modeled_present_flags, resolve_flip_queue, Hold,
+    PresentDecision, PresentQueueContext, PresentReject, PresentToken, QueueError, QueueWindow,
+    DXGI_PRESENT_DO_NOT_SEQUENCE, DXGI_PRESENT_DO_NOT_WAIT, DXGI_PRESENT_RESTART,
+    MAX_FLIP_SYNC_INTERVAL, MAX_QUEUED_TOKENS,
 };
 
 struct XorShift(u64);
@@ -238,6 +239,69 @@ fn present_queue_random_sequences_match_oracle() {
 fn present_queue_replay_is_deterministic() {
     for seed in [1u64, 9, 77, 0xfeed_beef] {
         assert_eq!(run(seed, 120), run(seed, 120));
+    }
+}
+
+/// Seeded fuzz for `apply_decision` sequences (WI-3 §5.3): start from
+/// an empty window and repeatedly decide + apply random present
+/// requests. Asserts no panic, window stays canonical (only the newest
+/// token may be interval 0) after every successful apply, bounded
+/// length, and deterministic replay.
+#[test]
+fn present_queue_apply_decision_keeps_window_canonical() {
+    fn run(seed: u64, steps: usize) -> Vec<PresentDecision> {
+        let mut rng = XorShift::new(seed | 1);
+        let mut w = QueueWindow::new();
+        let mut log = Vec::with_capacity(steps);
+        for step in 0..steps {
+            let interval = rng.below(7) as u32;
+            let mut flags = 0u32;
+            if rng.below(4) == 0 {
+                flags |= DXGI_PRESENT_RESTART;
+            }
+            if rng.below(4) == 0 {
+                flags |= DXGI_PRESENT_DO_NOT_WAIT;
+            }
+            if rng.below(4) == 0 {
+                flags |= DXGI_PRESENT_DO_NOT_SEQUENCE;
+            }
+            if rng.below(4) == 0 {
+                flags |= 0x200;
+            }
+            let raw_token = rng.next() as u32;
+            let req = PresentToken::new(raw_token, interval, modeled_present_flags(flags));
+            let ctx = PresentQueueContext {
+                max_pending: 1 + rng.below(MAX_QUEUED_TOKENS as u64) as usize,
+                full_screen: rng.below(2) == 0,
+                has_current_buffer: rng.below(2) == 0,
+            };
+            let d = decide_present(&w, req, ctx);
+            let before = w;
+            let res = apply_decision(&mut w, req, d);
+            if res.is_ok() && before != w {
+                assert!(w.len() <= MAX_QUEUED_TOKENS);
+                for i in 0..w.len().saturating_sub(1) {
+                    assert_ne!(
+                        w.token(i).unwrap().sync_interval,
+                        0,
+                        "seed={seed} step={step} noncanonical window after {d:?}"
+                    );
+                }
+            }
+            if res.is_err() {
+                assert_eq!(res, Err(QueueError::Full));
+                assert_eq!(w, before);
+            }
+            log.push(d);
+        }
+        log
+    }
+
+    for seed in 0..80u64 {
+        let a = run(seed, 120);
+        let b = run(seed, 120);
+        assert_eq!(a, b, "apply_decision replay deterministic");
+        assert!(!a.is_empty());
     }
 }
 

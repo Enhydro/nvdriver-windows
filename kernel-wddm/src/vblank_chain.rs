@@ -884,7 +884,8 @@ fn feed_flip_chain(
                                 out.retired = out.retired.saturating_add(1);
                                 match completion.kind {
                                     CompletionKind::Flipped => {
-                                        state.pacing.on_flip_completion(&completion, hw_refresh)
+                                        state.pacing.on_flip_completion(&completion, hw_refresh);
+                                        state.pacing.on_flip_retirement(&completion);
                                     }
                                     CompletionKind::FailedHonest => failed_honest = true,
                                     CompletionKind::Cancelled | CompletionKind::Superseded => {}
