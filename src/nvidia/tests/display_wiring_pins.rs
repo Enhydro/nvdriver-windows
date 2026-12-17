@@ -4,6 +4,7 @@
 //! the pure core helpers the kernel calls. No VM, no GPU, no driver install.
 
 const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
+const DISPLAY_STATE_RS: &str = include_str!("../../../kernel-wddm/src/display_state.rs");
 
 /// Strip comments and string contents so source pins match code tokens only.
 fn normalized_code(src: &str) -> String {
@@ -102,6 +103,94 @@ fn body_with_tags(src: &str, signature: &str) -> String {
     }
     out.push_str(&normalized_code(rest));
     out
+}
+
+// ---------------------------------------------------------------------------
+// WI-1: EDID retention + multi-block QueryDeviceDescriptor serving (C3)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn wi1_retention_is_three_block_fail_closed_and_bounds_checked() {
+    // Retention shape: 384-byte / 3-block cap (OPEN-Q1 starting bound).
+    let state_code = normalized_code(DISPLAY_STATE_RS);
+    assert!(state_code.contains("RETAINED_EDID_BYTES:usize=384"));
+    assert!(state_code.contains("MAX_RETAINED_EDID_BLOCKS:u8="));
+    assert!(
+        state_code.contains("validated_blocks_for_extent(bytes)"),
+        "retention must validate through the core u8 helper (never wrap)"
+    );
+    assert!(
+        state_code.contains("validated_extent(bytes)"),
+        "retention must copy exactly the validated extent"
+    );
+    assert!(
+        state_code.contains("Err(EdidError::TooManyBlocks"),
+        "256-block EDID must be refused, not wrapped"
+    );
+    // QDD serving: retained snapshot under state_lock, bounds-checked get,
+    // synthetic fallback preserved only when retention has no source.
+    let serve = normalized_code(handler_body(DXGK_RS, "fn serve_device_descriptor("));
+    let copy_helper = normalized_code(handler_body(DXGK_RS, "fn copy_descriptor_slice("));
+    assert!(
+        serve.contains("lock_raise_to_dpc()"),
+        "descriptor snapshot/copy must run under state_lock"
+    );
+    assert!(
+        serve.contains("retained_descriptor_source()"),
+        "QDD must serve from retained validated source"
+    );
+    assert!(
+        copy_helper.contains(".get(off..end)"),
+        "descriptor copies must be bounds-checked get(), never unchecked indexing"
+    );
+    assert!(
+        !serve.contains("src[") && !copy_helper.contains("src["),
+        "no unchecked source slice indexing in descriptor serving"
+    );
+    assert!(serve.contains("validate_edid_block(&ctx.display.edid_block0)"));
+    assert!(serve.contains("ctx.display.read_edid(off,out)"));
+    let qdd = normalized_code(handler_body(
+        DXGK_RS,
+        "fn dxgk_ddi_query_device_descriptor(",
+    ));
+    assert!(
+        !qdd.contains("(*gsp).edid"),
+        "QDD must not serve unretained GSP bytes directly"
+    );
+    assert!(qdd.contains("serve_device_descriptor("));
+}
+
+#[test]
+fn wi1_single_block_synthetic_serving_is_byte_identical_to_base() {
+    use nv_win_core::gpu::display::child_model::{query_descriptor, ChildError};
+    use nv_win_core::gpu::display::DisplayEngine;
+    let mut disp = DisplayEngine::new();
+    disp.init_zeroed();
+    let src = disp.edid_block0;
+    assert!(
+        nv_win_core::gpu::display::dcb::validate_edid_block(&src),
+        "fixture synthetic EDID must validate"
+    );
+    for &off in &[0usize, 1, 64, 127] {
+        for &len in &[1usize, 16, 64, 128, 256] {
+            let slice = query_descriptor(1, true, off, len).unwrap();
+            let mut expected = vec![0u8; len];
+            let n = (128 - off).min(len);
+            expected[..n].copy_from_slice(&src[off..off + n]);
+            let mut got = vec![0u8; len];
+            got.fill(0);
+            got[..slice.copy_len].copy_from_slice(&src[off..off + slice.copy_len]);
+            assert_eq!(got, expected, "off={off} len={len}");
+            // Base read_edid path yields the same bytes for the overlap.
+            let mut legacy = vec![0u8; len];
+            assert_eq!(disp.read_edid(off, &mut legacy), Ok(n));
+            assert_eq!(&legacy[..n], &got[..n], "off={off} len={len}");
+        }
+    }
+    assert_eq!(
+        query_descriptor(1, true, 128, 128),
+        Err(ChildError::DescriptorExhausted)
+    );
 }
 
 // ---------------------------------------------------------------------------

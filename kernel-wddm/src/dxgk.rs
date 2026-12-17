@@ -280,6 +280,8 @@ pub struct WddmAdapterContext {
     pub rm_server: RmServer,
     pub wddm_state: WddmState,
     pub display: DisplayEngine,
+    /// Retained display facts (WI-1..WI-8 stores; Phase A caps-neutral).
+    pub display_state: crate::display_state::DisplayState,
     /// Present/flip/vsync/interrupt/power model gate (P-Spark-12 consult
     /// layer; executes no hardware itself).
     pub present_gate: kmdod::present_gate::PresentGate,
@@ -1778,6 +1780,7 @@ unsafe extern "system" fn dxgk_ddi_add_device(
         c.rm_server.init_zeroed();
         c.wddm_state.init_zeroed();
         c.display.init_zeroed();
+        c.display_state.init_in_place();
         c.present_gate = kmdod::present_gate::PresentGate::new();
         // SAFETY: c is the zeroed pool context; vblank_chain field storage
         // is valid and uninitialized (in-place construction, no stack temp)
@@ -1827,6 +1830,14 @@ unsafe extern "system" fn dxgk_ddi_start_device(
     ctx.d3d_q_tail.store(0, Ordering::Release);
     ctx.gsp_lock.store(0, Ordering::Release);
     ctx.rm_server.init_zeroed();
+    // Fresh StartDevice session: no retained EDID/facts from a prior start.
+    // IRQL: PASSIVE_LEVEL entry, brief DISPATCH spinlock hold around a
+    // fixed-size store clear (no allocation/RPC under the lock).
+    {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        ctx.display_state.reset_for_start();
+    }
 
     // Query translated PCI BAR resources via `DXGKRNL_INTERFACE::DxgkCbGetDeviceInformation` (`+0x18`).
     let mut dev_info = DxgkDeviceInfo {
@@ -2204,6 +2215,12 @@ unsafe extern "system" fn dxgk_ddi_start_device(
         }
     }
 
+    // EDID retention publish (WI-1): validate the GSP-cached EDID bytes
+    // PASSIVE before the lock, publish atomically under state_lock only on
+    // full validation success (previous triple untouched on failure).
+    // SAFETY: ctx/gsp_session are the live StartDevice state; the helper reads the
+    // immutable post-boot cache and takes state_lock for the brief copy-in.
+    unsafe { retain_edid_from_gsp(ctx) };
     set_active_adapter_ctx(ctx as *mut WddmAdapterContext);
     // SAFETY: ctx is the live adapter context; the poller thread holds its ctx reference until stopped
     unsafe { start_hw_completion_poller(ctx) };
@@ -2650,6 +2667,90 @@ unsafe extern "system" fn dxgk_ddi_query_child_status(
     NtStatus::SUCCESS.raw()
 }
 
+/// Serves one descriptor slice from retained validated EDID (WI-1) or the
+/// synthetic fallback when retention has no validated source.
+///
+/// IRQL: PASSIVE_LEVEL entry; the snapshot/query/copy runs under a brief
+/// DISPATCH `state_lock` hold with no allocation, RPC, or wait. Copies are
+/// bounds-checked (`get`), never unchecked indexing; `DescriptorExhausted`
+/// maps to `STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA` (0xC01D0008).
+const STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA: NtStatusRaw =
+    NtStatus::MONITOR_NO_MORE_DESCRIPTOR_DATA.raw();
+
+fn copy_descriptor_slice(src: &[u8], off: usize, copy_len: usize, out: &mut [u8]) -> NtStatusRaw {
+    let end = match off.checked_add(copy_len) {
+        Some(e) => e,
+        None => return STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA,
+    };
+    let bytes = match src.get(off..end) {
+        Some(b) if b.len() == copy_len => b,
+        _ => return STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA,
+    };
+    out.fill(0);
+    let dst = match out.get_mut(..copy_len) {
+        Some(d) => d,
+        None => return NtStatus::INVALID_PARAMETER.raw(),
+    };
+    dst.copy_from_slice(bytes);
+    NtStatus::SUCCESS.raw()
+}
+
+#[inline(never)]
+fn serve_device_descriptor(
+    ctx: &WddmAdapterContext,
+    connected: bool,
+    off: usize,
+    length: usize,
+    out: &mut [u8],
+) -> NtStatusRaw {
+    // SAFETY: state_lock was initialized at AddDevice before first use; the
+    // hold covers only snapshot + pure slice math + a bounded byte copy.
+    let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+    let (blocks, src) = ctx.display_state.retained_descriptor_source();
+    if blocks != 0 {
+        return match nv_win_core::gpu::display::child_model::query_descriptor(
+            blocks, connected, off, length,
+        ) {
+            Ok(slice) => copy_descriptor_slice(src, off, slice.copy_len, out),
+            Err(nv_win_core::gpu::display::child_model::ChildError::DescriptorExhausted) => {
+                STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA
+            }
+            Err(_) => STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA,
+        };
+    }
+    // No validated retention source: preserve the existing single-block
+    // synthetic fallback behavior byte-for-byte.
+    let fallback_valid =
+        nv_win_core::gpu::display::dcb::validate_edid_block(&ctx.display.edid_block0);
+    let (pseudo_blocks, fallback_src): (u8, &[u8]) = if fallback_valid {
+        (1, ctx.display.edid_block0.as_slice())
+    } else {
+        (0, &[])
+    };
+    match nv_win_core::gpu::display::child_model::query_descriptor(
+        pseudo_blocks,
+        connected,
+        off,
+        length,
+    ) {
+        Ok(slice) => copy_descriptor_slice(fallback_src, off, slice.copy_len, out),
+        Err(nv_win_core::gpu::display::child_model::ChildError::DescriptorExhausted) => {
+            STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA
+        }
+        Err(_) => {
+            if pseudo_blocks == 0 && off < ctx.display.edid_block0.len() {
+                out.fill(0);
+                match ctx.display.read_edid(off, out) {
+                    Ok(_) => NtStatus::SUCCESS.raw(),
+                    Err(e) => NtStatus::from_nv_status(e).raw(),
+                }
+            } else {
+                STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA
+            }
+        }
+    }
+}
+
 unsafe extern "system" fn dxgk_ddi_query_device_descriptor(
     miniport_device_context: Pvoid,
     _child_uid: u32,
@@ -2679,72 +2780,18 @@ unsafe extern "system" fn dxgk_ddi_query_device_descriptor(
             desc.descriptor_length as usize,
         )
     };
-    // Slice decision by `child_model::query_descriptor` over the validated
-    // extent; bytes come from the GSP cache when it validates, else the
-    // synthetic fallback block (both are single 128-byte blocks today).
+    // Slice decision by `child_model::query_descriptor` over the retained
+    // validated extent; bytes are copied from `display_state.edid_retained`
+    // under state_lock. With no validated retention source the existing
+    // synthetic block fallback is preserved byte-for-byte.
     let off = desc.descriptor_offset as usize;
-    let gsp = ctx.gsp_session;
-    // SAFETY: gsp was null-checked immediately above; the cached EDID fields are read under this handler's lock discipline
-    let gsp_src: Option<&[u8; 128]> = if !gsp.is_null() && unsafe { (*gsp).edid_valid } {
-        // SAFETY: gsp was null-checked immediately above; the cached EDID fields are read under this handler's lock discipline
-        let src = unsafe { &(*gsp).edid };
-        if nv_win_core::gpu::display::dcb::validate_edid_block(src) {
-            Some(src)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let fallback_valid =
-        nv_win_core::gpu::display::dcb::validate_edid_block(&ctx.display.edid_block0);
-    let (src, validated_blocks): (&[u8], u8) = match gsp_src {
-        Some(src) => (src.as_slice(), 1),
-        None if fallback_valid => (ctx.display.edid_block0.as_slice(), 1),
-        None => (&[], 0),
-    };
     let connected = _child_uid == nv_win_core::gpu::display::child_model::child_uid(0)
         || ctx
             .display
             .heads
             .iter()
             .any(|h| h.target_uid == _child_uid && h.connected);
-    let status = match nv_win_core::gpu::display::child_model::query_descriptor(
-        validated_blocks,
-        connected,
-        off,
-        desc.descriptor_length as usize,
-    ) {
-        Ok(slice) => {
-            out.fill(0);
-            let copied = match src.get(off..off + slice.copy_len) {
-                Some(bytes) => bytes,
-                None => &[],
-            };
-            if let Some(dst) = out.get_mut(..copied.len()) {
-                dst.copy_from_slice(copied);
-            }
-            let _ = slice.block_index;
-            let _ = slice.block_offset;
-            NtStatus::SUCCESS.raw()
-        }
-        Err(nv_win_core::gpu::display::child_model::ChildError::DescriptorExhausted) => {
-            STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA
-        }
-        Err(_) => {
-            // No validated EDID source (or not connected): preserve the
-            // previous fallback serving for in-range offsets.
-            if validated_blocks == 0 && off < ctx.display.edid_block0.len() {
-                out.fill(0);
-                match ctx.display.read_edid(off, out) {
-                    Ok(_) => NtStatus::SUCCESS.raw(),
-                    Err(e) => NtStatus::from_nv_status(e).raw(),
-                }
-            } else {
-                STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA
-            }
-        }
-    };
+    let status = serve_device_descriptor(ctx, connected, off, desc.descriptor_length as usize, out);
     klog::record(
         b"QDevDesc",
         u64::from(_child_uid),
@@ -8418,6 +8465,42 @@ unsafe extern "system" fn dxgk_ddi_update_monitor_link_info(
         0,
     );
     NtStatus::SUCCESS.raw()
+}
+
+/// Copies the validated GSP-cached EDID bytes into adapter retention.
+///
+/// IRQL: PASSIVE_LEVEL. Validation/copy to a stack-local candidate happens
+/// before `state_lock`; only the fixed-size publication runs under the brief
+/// DISPATCH hold. A failed validation leaves the previous retention triple
+/// authoritative (write-ahead pattern); the caller resets retention at start.
+#[inline(never)]
+/// # Safety
+/// ctx is this adapter's live context; gsp_session is its live null or pool
+/// session pointer from AddDevice and the post-boot EDID cache is immutable.
+unsafe fn retain_edid_from_gsp(ctx: &mut WddmAdapterContext) {
+    let gsp = ctx.gsp_session;
+    if gsp.is_null() {
+        return;
+    }
+    // SAFETY: gsp is the adapter's pool session pointer null-checked above; the
+    // EDID cache fields are read at PASSIVE after GSP boot completed.
+    let (valid, src): (bool, &[u8]) = unsafe {
+        let session = &*gsp;
+        (session.edid_valid, session.edid.as_slice())
+    };
+    if !valid {
+        return;
+    }
+    let mut candidate = [0u8; crate::display_state::RETAINED_EDID_BYTES];
+    let blocks =
+        match crate::display_state::DisplayState::prepare_edid_candidate(src, &mut candidate) {
+            Some(b) => b,
+            None => return,
+        };
+    // SAFETY: state_lock was initialized at AddDevice before first use; this is
+    // a brief fixed-size copy under DISPATCH with no allocation/RPC/wait.
+    let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+    ctx.display_state.publish_prepared_edid(&candidate, blocks);
 }
 
 /// Ampere stage-one boot (FWSEC-FRTS + Booter Load + GSP RISC-V start) when the three firmware files are staged;
