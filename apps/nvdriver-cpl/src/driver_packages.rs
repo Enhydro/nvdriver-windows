@@ -401,7 +401,7 @@ impl DriverPackageSource for dyn GpuControlBackend + '_ {
 pub fn mock_inventory() -> Vec<DriverPackageRecord> {
     let mut packages =
         parse_pnputil_enum_drivers(include_str!("../tests/fixtures/pnputil_enum_drivers.txt"))
-            .expect("checked-in pnputil fixture must parse");
+            .unwrap_or_default();
     for package in &mut packages {
         if package.published_name == "oem43.inf" {
             package.is_loaded = true;

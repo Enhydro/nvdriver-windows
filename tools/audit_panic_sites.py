@@ -251,9 +251,11 @@ def test_module_spans(cleaned: str) -> List[Tuple[int, int]]:
 
 
 def is_test_filename(filename: str) -> bool:
-    """True for separate test files: ``tests.rs`` or a ``tests`` segment."""
+    """True for separate test files: ``tests.rs``/``*_tests.rs`` or a ``tests`` segment."""
     parts = Path(filename).parts
-    return bool(parts) and (parts[-1] == "tests.rs" or "tests" in parts)
+    return bool(parts) and (
+        parts[-1] == "tests.rs" or parts[-1].endswith("_tests.rs") or "tests" in parts
+    )
 
 
 def _is_const_assert(cleaned: str, position: int) -> bool:

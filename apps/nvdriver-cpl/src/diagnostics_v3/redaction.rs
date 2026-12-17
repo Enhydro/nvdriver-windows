@@ -68,11 +68,17 @@ fn apply_replacements(input: &str, replacements: &[(usize, usize, &str)]) -> Str
         if *start < cursor {
             continue;
         }
-        output.push_str(&input[cursor..*start]);
+        if let Some(head) = input.get(cursor..*start) {
+            output.push_str(head);
+        } else {
+            continue;
+        }
         output.push_str(token);
         cursor = *end;
     }
-    output.push_str(&input[cursor..]);
+    if let Some(rest) = input.get(cursor..) {
+        output.push_str(rest);
+    }
     output
 }
 
@@ -106,31 +112,43 @@ fn replace_after_keywords(input: &str, keywords: &[&str], token: &str) -> (Strin
         }
         let mut advanced = false;
         for keyword in keywords {
-            if !lower[index..].starts_with(keyword) {
+            if !lower
+                .get(index..)
+                .is_some_and(|rest| rest.starts_with(keyword))
+            {
                 continue;
             }
-            if index > 0 && !is_separator(bytes[index - 1]) {
+            if index > 0
+                && bytes
+                    .get(index - 1)
+                    .is_some_and(|byte| !is_separator(*byte))
+            {
                 continue;
             }
             let after = index + keyword.len();
-            if after >= bytes.len() || !is_separator(bytes[after]) {
+            if bytes.get(after).is_none_or(|byte| !is_separator(*byte)) {
                 continue;
             }
             let segment_start = after + 1;
-            if segment_start >= bytes.len() || is_separator(bytes[segment_start]) {
+            if bytes
+                .get(segment_start)
+                .is_none_or(|byte| is_separator(*byte))
+            {
                 continue;
             }
             let mut segment_end = segment_start;
-            while segment_end < bytes.len()
-                && !is_separator(bytes[segment_end])
-                && !is_segment_terminator(bytes[segment_end])
+            while bytes
+                .get(segment_end)
+                .is_some_and(|byte| !is_separator(*byte) && !is_segment_terminator(*byte))
             {
                 segment_end += 1;
             }
             if segment_end == segment_start {
                 continue;
             }
-            let segment = &input[segment_start..segment_end];
+            let Some(segment) = input.get(segment_start..segment_end) else {
+                continue;
+            };
             if segment != token {
                 replacements.push((segment_start, segment_end, token));
             }
@@ -139,7 +157,10 @@ fn replace_after_keywords(input: &str, keywords: &[&str], token: &str) -> (Strin
             break;
         }
         if !advanced {
-            index += input[index..].chars().next().map_or(1, char::len_utf8);
+            index += input
+                .get(index..)
+                .and_then(|rest| rest.chars().next())
+                .map_or(1, char::len_utf8);
         }
     }
     let count = replacements.len();
@@ -158,17 +179,20 @@ fn replace_unc_hosts(input: &str, token: &str) -> (String, usize) {
             index += 1;
             continue;
         }
-        let rest = &bytes[index..];
+        let rest = bytes.get(index..).unwrap_or(&[]);
         let double_backslash = rest.starts_with(b"\\\\");
         let double_slash = rest.starts_with(b"//");
         if !double_backslash && !double_slash {
-            index += input[index..].chars().next().map_or(1, char::len_utf8);
+            index += input
+                .get(index..)
+                .and_then(|rest| rest.chars().next())
+                .map_or(1, char::len_utf8);
             continue;
         }
         let previous = if index == 0 {
             None
         } else {
-            Some(bytes[index - 1])
+            bytes.get(index - 1).copied()
         };
         if double_slash
             && previous.is_some_and(|byte| {
@@ -187,9 +211,9 @@ fn replace_unc_hosts(input: &str, token: &str) -> (String, usize) {
             break;
         }
         let mut host_end = host_start;
-        while host_end < bytes.len()
-            && !is_separator(bytes[host_end])
-            && !is_host_terminator(bytes[host_end])
+        while bytes
+            .get(host_end)
+            .is_some_and(|byte| !is_separator(*byte) && !is_host_terminator(*byte))
         {
             host_end += 1;
         }
@@ -197,7 +221,9 @@ fn replace_unc_hosts(input: &str, token: &str) -> (String, usize) {
             index = host_start;
             continue;
         }
-        let host = &input[host_start..host_end];
+        let Some(host) = input.get(host_start..host_end) else {
+            continue;
+        };
         if host != token && host != "?" && host != "." {
             replacements.push((host_start, host_end, token));
         }
@@ -215,18 +241,18 @@ fn replace_exact_segments(input: &str, names: &[String], token: &str) -> (String
     let mut replacements = Vec::new();
     let mut index = 0usize;
     while index < bytes.len() {
-        while index < bytes.len() && is_separator(bytes[index]) {
+        while bytes.get(index).is_some_and(|byte| is_separator(*byte)) {
             index += 1;
         }
         let start = index;
-        while index < bytes.len() && !is_separator(bytes[index]) {
+        while bytes.get(index).is_some_and(|byte| !is_separator(*byte)) {
             index += 1;
         }
         let end = index;
         if end == start {
             break;
         }
-        let segment = &input[start..end];
+        let segment = input.get(start..end).unwrap_or("");
         if segment != token
             && names
                 .iter()

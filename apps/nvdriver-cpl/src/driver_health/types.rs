@@ -35,7 +35,9 @@ impl SafeBootMode {
             "minimal" => Ok(SafeBootMode::Minimal),
             "network" => Ok(SafeBootMode::Network),
             "unknown" => Ok(SafeBootMode::Unknown),
-            raw if raw.starts_with("other:") => raw["other:".len()..]
+            raw if raw.starts_with("other:") => raw
+                .strip_prefix("other:")
+                .unwrap_or("")
                 .parse::<u32>()
                 .map(SafeBootMode::Other)
                 .map_err(|_| "safe-boot other value must be an unsigned integer".to_owned()),
@@ -123,9 +125,9 @@ impl DisplayProvider {
                 Ok(DisplayProvider::MicrosoftBasicDisplay)
             }
             "unknown" => Ok(DisplayProvider::Unknown),
-            raw if raw.starts_with("other:") => {
-                Ok(DisplayProvider::Other(raw["other:".len()..].to_owned()))
-            }
+            raw if raw.starts_with("other:") => Ok(DisplayProvider::Other(
+                raw.strip_prefix("other:").unwrap_or("").to_owned(),
+            )),
             other => Err(format!(
                 "unknown display provider {other:?}; expected our_driver|basic|unknown|other:NAME"
             )),

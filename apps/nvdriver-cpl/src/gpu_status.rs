@@ -286,16 +286,14 @@ fn reason_label(knowledge: nv_win_core::gpu::thermal_monitor::ReasonKnowledge) -
 /// Human-readable status line for the graded throttle report. Policy
 /// trips are explicitly labelled POLICY; unknown live reasons render as
 /// `unavailable`.
-pub fn throttle_status_line(
-    report: &nv_win_core::gpu::thermal_monitor::ThrottleReport,
-) -> String {
+pub fn throttle_status_line(report: &nv_win_core::gpu::thermal_monitor::ThrottleReport) -> String {
     let trips = match (
         report.policy_trip_slowdown_deci_c,
         report.policy_trip_shutdown_deci_c,
     ) {
-        (Some(slowdown), Some(shutdown)) => format!(
-            "policy trips (POLICY, 0.1 C): slowdown={slowdown} shutdown={shutdown}"
-        ),
+        (Some(slowdown), Some(shutdown)) => {
+            format!("policy trips (POLICY, 0.1 C): slowdown={slowdown} shutdown={shutdown}")
+        }
         _ => "policy trips: unavailable".to_owned(),
     };
     format!(
@@ -648,12 +646,18 @@ mod tests {
             policy_trip_shutdown_deci_c: Some(950),
         };
         let mixed_line = throttle_status_line(&mixed);
-        assert!(mixed_line.contains("SW thermal slowdown: active"), "{mixed_line}");
+        assert!(
+            mixed_line.contains("SW thermal slowdown: active"),
+            "{mixed_line}"
+        );
         assert!(
             mixed_line.contains("HW thermal slowdown: inactive"),
             "{mixed_line}"
         );
-        assert!(mixed_line.contains("SW power cap: unavailable"), "{mixed_line}");
+        assert!(
+            mixed_line.contains("SW power cap: unavailable"),
+            "{mixed_line}"
+        );
         assert!(
             mixed_line.contains("policy trips (POLICY, 0.1 C): slowdown=850 shutdown=950"),
             "{mixed_line}"

@@ -37,6 +37,8 @@ pub(crate) fn b5_submit_status(err: FlipChainError) -> B5Status {
         | FlipChainError::WrongState
         | FlipChainError::ImmediateNotAdvertised
         | FlipChainError::AliasedBuffer
+        | FlipChainError::AllocationNotMapped
+        | FlipChainError::BadAllocationIdentity
         | FlipChainError::ProofPending
         | FlipChainError::StaleProof
         | FlipChainError::StaleProofInvalidation

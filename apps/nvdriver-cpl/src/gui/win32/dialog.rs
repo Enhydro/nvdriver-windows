@@ -18,7 +18,11 @@ pub(super) fn choose_diagnostic_export_path(hwnd: Hwnd) -> Option<PathBuf> {
     let default_name = "nvdriver-cpl-diagnostics.json";
     let mut file_buffer = vec![0u16; 1024];
     let name: Vec<u16> = default_name.encode_utf16().collect();
-    file_buffer[..name.len()].copy_from_slice(&name);
+    if let Some(dst) = file_buffer.get_mut(..name.len()) {
+        for (slot, unit) in dst.iter_mut().zip(&name) {
+            *slot = *unit;
+        }
+    }
     let filter: Vec<u16> = "JSON diagnostics (*.json)\0*.json\0All files (*.*)\0*.*\0\0"
         .encode_utf16()
         .collect();
@@ -61,5 +65,7 @@ pub(super) fn choose_diagnostic_export_path(hwnd: Hwnd) -> Option<PathBuf> {
     if end == 0 {
         return None;
     }
-    Some(PathBuf::from(String::from_utf16_lossy(&file_buffer[..end])))
+    Some(PathBuf::from(String::from_utf16_lossy(
+        file_buffer.get(..end).unwrap_or(&[]),
+    )))
 }

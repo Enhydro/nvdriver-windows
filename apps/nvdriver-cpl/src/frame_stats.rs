@@ -94,12 +94,15 @@ fn round_three(value: f64) -> f64 {
 }
 
 fn median_ns(sorted: &[u64]) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
     let middle = sorted.len() / 2;
     if sorted.len() % 2 == 1 {
-        sorted[middle]
+        sorted.get(middle).copied().unwrap_or(0)
     } else {
-        let left = sorted[middle - 1] as u128;
-        let right = sorted[middle] as u128;
+        let left = sorted.get(middle - 1).copied().unwrap_or(0) as u128;
+        let right = sorted.get(middle).copied().unwrap_or(0) as u128;
         u64::try_from((left + right) / 2).unwrap_or(u64::MAX)
     }
 }
