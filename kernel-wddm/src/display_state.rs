@@ -11,6 +11,7 @@
 //! claim (Phase A store slice, caps-neutral).
 
 use nv_win_core::gpu::display::edid::copy_validated_edid;
+use nv_win_core::gpu::display::hdr_static_model::{decode_edid_hdr_info_or_none, SinkHdrInfo};
 
 /// Retained EDID byte capacity: 3 blocks (WI-1 OPEN-Q1 starting bound).
 pub const RETAINED_EDID_BYTES: usize = 384;
@@ -50,6 +51,20 @@ impl EdidRetention {
     }
 }
 
+/// Parsed sink facts from the retained EDID generation. Every field's
+/// deny-all value is the default until a validated parse publishes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinkFacts {
+    /// WI-3 sink HDR facts (`NONE` = deny-all).
+    pub hdr: SinkHdrInfo,
+}
+
+impl SinkFacts {
+    pub const NONE: Self = Self {
+        hdr: SinkHdrInfo::NONE,
+    };
+}
+
 /// Kernel-owned display state embedded by value in `WddmAdapterContext`.
 ///
 /// Fields are added per WI (never parallel stores).
@@ -57,6 +72,8 @@ impl EdidRetention {
 pub struct DisplayState {
     /// WI-1 retained EDID extent.
     pub edid_retained: EdidRetention,
+    /// WI-3/WI-4/WI-5 parsed sink facts (deny-all until validated).
+    pub sink_facts: SinkFacts,
 }
 
 impl Default for DisplayState {
@@ -70,6 +87,7 @@ impl DisplayState {
     pub const fn new() -> Self {
         Self {
             edid_retained: EdidRetention::EMPTY,
+            sink_facts: SinkFacts::NONE,
         }
     }
 
@@ -78,9 +96,11 @@ impl DisplayState {
         *self = Self::new();
     }
 
-    /// Clears retained EDID state at the start of a new device session.
+    /// Clears retained EDID state and all derived facts at the start of a
+    /// new device session (anti-stale; nothing survives a restart).
     pub fn reset_for_start(&mut self) {
         self.edid_retained = EdidRetention::EMPTY;
+        self.sink_facts = SinkFacts::NONE;
     }
 
     /// Validates `bytes` and copies the validated extent into `out` without
@@ -125,11 +145,15 @@ impl DisplayState {
         };
         let mut src = [0u8; RETAINED_EDID_BYTES];
         src.copy_from_slice(candidate);
+        // WI-3 store flow: decode HDR facts from the validated snapshot and
+        // publish whole-struct (any decoder Err -> NONE, never partial/stale).
+        let hdr = decode_edid_hdr_info_or_none(&src[..extent]);
         self.edid_retained = EdidRetention {
             buf: src,
             validated_blocks: blocks,
             generation: next,
         };
+        self.sink_facts.hdr = hdr;
         true
     }
 

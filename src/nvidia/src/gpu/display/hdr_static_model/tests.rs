@@ -60,6 +60,60 @@ const HDR_FULL: [u8; 6] = [0x06, 0x0d, 0x01, 0x65, 0x50, 0x20];
 const COLORIMETRY_BT2020: [u8; 3] = [0x05, 0x80, 0x00];
 
 #[test]
+fn wi3_hdr10_output_allowed_and_store_anti_stale_mapping() {
+    use crate::gpu::display::advanced_color_model::BitsPerColor;
+    let hdr10_edid = concatenate(
+        &base_edid(1),
+        &[cta_block(&[&HDR_FULL, &COLORIMETRY_BT2020])],
+    );
+    let info = decode_edid_hdr_info_or_none(&hdr10_edid);
+    assert!(info.supports_hdr10_static() && info.supports_bt2020());
+    assert!(decode_edid_hdr_info(&hdr10_edid).is_ok());
+    assert!(hdr10_output_allowed(&info, BitsPerColor::Bpc10));
+    assert!(hdr10_output_allowed(&info, BitsPerColor::Bpc12));
+    assert!(!hdr10_output_allowed(&info, BitsPerColor::Bpc8));
+    assert!(hdr10_output_allowed(&info, BitsPerColor::Bpc10));
+    // Dropping BT.2020 conjunct refuses (colorimetry-only CTA).
+    let pq_only = concatenate(&base_edid(1), &[cta_block(&[&HDR_FULL])]);
+    let pq_info = decode_edid_hdr_info_or_none(&pq_only);
+    assert!(pq_info.supports_hdr10_static());
+    assert!(!pq_info.supports_bt2020());
+    assert!(!hdr10_output_allowed(&pq_info, BitsPerColor::Bpc10));
+    // HLG-only sink (no PQ/SM1) refuses and claims no HDR10.
+    let hlg = concatenate(
+        &base_edid(1),
+        &[cta_block(&[&[0x06, 0x09, 0x01], &COLORIMETRY_BT2020])],
+    );
+    let hlg_info = decode_edid_hdr_info_or_none(&hlg);
+    assert!(!hlg_info.supports_hdr10_static());
+    assert!(!hdr10_output_allowed(&hlg_info, BitsPerColor::Bpc10));
+    // Reserved bits / duplicate HDR block map to NONE, never a partial info.
+    let reserved = concatenate(
+        &base_edid(1),
+        &[cta_block(&[&[0x06, 0x10, 0x01], &COLORIMETRY_BT2020])],
+    );
+    assert!(decode_edid_hdr_info(&reserved).is_err());
+    assert_eq!(decode_edid_hdr_info_or_none(&reserved), SinkHdrInfo::NONE);
+    let duplicate = concatenate(
+        &base_edid(1),
+        &[cta_block(&[&HDR_FULL, &COLORIMETRY_BT2020, &HDR_FULL])],
+    );
+    assert!(decode_edid_hdr_info(&duplicate).is_err());
+    assert_eq!(decode_edid_hdr_info_or_none(&duplicate), SinkHdrInfo::NONE);
+    // Anti-stale across EDID generations: NONE -> info -> NONE.
+    let mut stored = SinkHdrInfo::NONE;
+    assert!(!hdr10_output_allowed(&stored, BitsPerColor::Bpc10));
+    stored = decode_edid_hdr_info_or_none(&hdr10_edid);
+    assert!(hdr10_output_allowed(&stored, BitsPerColor::Bpc10));
+    let mut swapped = hdr10_edid.clone();
+    swapped[200] ^= 0x01; // corrupt extension checksum of the new sink
+    assert!(decode_edid_hdr_info(&swapped).is_err());
+    stored = decode_edid_hdr_info_or_none(&swapped);
+    assert_eq!(stored, SinkHdrInfo::NONE);
+    assert!(!hdr10_output_allowed(&stored, BitsPerColor::Bpc10));
+}
+
+#[test]
 fn decodes_hdr_static_block_lengths_and_fields() {
     // [A] len 3 = ext tag + EOTF + SM, no luminance bytes.
     let h = decode_hdr_static_metadata_block(&HDR_FULL[..3]).unwrap();

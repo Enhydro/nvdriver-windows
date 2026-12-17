@@ -32,6 +32,10 @@
 //! Evidence: `[A]` static/public-spec model; `[V]` offline host tests
 //! only. No VM, GPU, or bare-metal execution.
 
+use super::advanced_color_model::{
+    decide_advanced_color, AdvancedColorInput, BitsPerColor, ChromaSiting, Eotf, NominalRange,
+    Primaries,
+};
 use super::edid::{validate_edid, EdidError};
 
 /// EDID block size (VESA E-EDID 1.4).
@@ -437,6 +441,37 @@ pub fn decode_edid_hdr_info(edid: &[u8]) -> Result<SinkHdrInfo, HdrStaticError> 
         index += 1;
     }
     Ok(info)
+}
+
+/// Store-side whole-EDID decode: any decoder error maps to the deny-all
+/// [`SinkHdrInfo::NONE`] (never a partial struct), so a corrupt CTA block or
+/// duplicate/reserved-bit error cannot leave a stale HDR claim for a new sink
+/// (WI-3 anti-stale rule; mirrors WI-7 generation discipline).
+pub fn decode_edid_hdr_info_or_none(edid: &[u8]) -> SinkHdrInfo {
+    match decode_edid_hdr_info(edid) {
+        Ok(info) => info,
+        Err(_) => SinkHdrInfo::NONE,
+    }
+}
+
+/// Pure HDR10 output admission: sink-declared HDR10-static (PQ + SM1) AND
+/// BT.2020 colorimetry AND 10/12-bit mode depth, composed fail-closed with
+/// [`decide_advanced_color`]; disagreement between the direct predicate and
+/// the Advanced-Color decision yields `false` (logical AND).
+///
+/// Store-slice decision only: caps claim no HDR until the WI-3P Program slice
+/// lands with `[VM]` evidence.
+pub fn hdr10_output_allowed(sink: &SinkHdrInfo, bits_per_color: BitsPerColor) -> bool {
+    let bpc_ok = matches!(bits_per_color, BitsPerColor::Bpc10 | BitsPerColor::Bpc12);
+    let decision = decide_advanced_color(AdvancedColorInput {
+        sink: *sink,
+        primaries: Primaries::Bt2020,
+        eotf: Eotf::Pq,
+        range: NominalRange::Studio,
+        siting: ChromaSiting::Left,
+        bits_per_color,
+    });
+    sink.supports_hdr10_static() && sink.supports_bt2020() && bpc_ok && decision.hdr_allowed
 }
 
 #[cfg(test)]
