@@ -1940,9 +1940,10 @@ pub fn fill_driver_caps_baseline(out: &mut [u8]) -> Result<(), NvStatus> {
 
 /// Populates the display-only (`KMDDOD`) `DXGK_DRIVERCAPS` baseline:
 /// `WDDMVersion = v1` (`0x1000`), MSBDD-style fields, and every other byte
-/// zero. No OPM/HDCP/content-protection-adjacent field is claimed (rules
-/// C1/C2: public `DXGK_DRIVERCAPS` has none). Shared with `kernel-wddm` so
-/// the host caps-zero pin exercises the same buffer writer.
+/// zero. No OPM/HDCP/content-protection-adjacent field is claimed
+/// (`docs/CONTENT_PROTECTION_SPEC.md` §4 rules C1/C2: public
+/// `DXGK_DRIVERCAPS` has none). Shared with `kernel-wddm` so the host
+/// caps-zero pin exercises the same buffer writer.
 pub fn fill_kmdod_driver_caps(out: &mut [u8]) -> Result<(), NvStatus> {
     if out.len() < 0x154 {
         return Err(NvStatus::INVALID_ARGUMENT);
@@ -3605,6 +3606,25 @@ mod tests {
     // pinned below as ignored known-divergence tests with the exact
     // expected-honest values. No behaviour change in this commit. [A]/[V]
 
+    const KMDDOD_CAPS_WRITTEN: [(usize, usize); 5] = [
+        (0x000, 0x008),
+        (0x008, 0x00c),
+        (0x018, 0x024),
+        (0x04c, 0x050),
+        (0x150, 0x154),
+    ];
+
+    fn assert_kmdod_caps_zero_outside_written(caps: &[u8]) {
+        for (i, &b) in caps.iter().enumerate() {
+            if !KMDDOD_CAPS_WRITTEN
+                .iter()
+                .any(|&(lo, hi)| i >= lo && i < hi)
+            {
+                assert_eq!(b, 0, "KMDDOD caps byte {i:#x} must stay zero (C2)");
+            }
+        }
+    }
+
     /// Content-protection spec C2 / Step 1 (KMDDOD half): the display-only
     /// caps writer zero-fills the buffer and sets only the enumerated
     /// MSBDD/WDDM-v1 fields. Every other byte (including any
@@ -3625,18 +3645,11 @@ mod tests {
         assert_eq!(u32_at(0x020), 3); // PointerCaps Monochrome | Color
         assert_eq!(u32_at(0x04c), 1); // NbAsymetricProcessingNodes
         assert_eq!(u32_at(0x150), 0x1000); // WDDMVersion = v1
-        const WRITTEN: [(usize, usize); 5] = [
-            (0x000, 0x008),
-            (0x008, 0x00c),
-            (0x018, 0x024),
-            (0x04c, 0x050),
-            (0x150, 0x154),
-        ];
-        for (i, &b) in caps.iter().enumerate() {
-            if !WRITTEN.iter().any(|&(lo, hi)| i >= lo && i < hi) {
-                assert_eq!(b, 0, "KMDDOD caps byte {i:#x} must stay zero (C2)");
-            }
-        }
+        assert_kmdod_caps_zero_outside_written(&caps);
+    }
+
+    #[test]
+    fn kmdod_driver_caps_short_buffer_fails_closed() {
         // Minimum accepted length (0x154) is zero-filled and versioned.
         let mut exact = [0xffu8; 0x154];
         fill_kmdod_driver_caps(&mut exact).unwrap();
@@ -3644,11 +3657,8 @@ mod tests {
             u32::from_le_bytes(exact[0x150..0x154].try_into().unwrap()),
             0x1000
         );
-        for (i, &b) in exact.iter().enumerate() {
-            if !WRITTEN.iter().any(|&(lo, hi)| i >= lo && i < hi) {
-                assert_eq!(b, 0, "KMDDOD short caps byte {i:#x} must stay zero");
-            }
-        }
+        assert_kmdod_caps_zero_outside_written(&exact);
+
         // Short buffers fail closed and are not partially written.
         let mut short = [0xffu8; 0x153];
         assert_eq!(

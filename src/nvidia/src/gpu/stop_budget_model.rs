@@ -447,15 +447,12 @@ mod tests {
     }
 
     #[test]
-    fn restart_after_poller_timeout_stop_refuses_same_context_bringup() {
+    fn degraded_stop_skips_cleanup_and_leaves_context_stopping() {
         use LifecycleEvent as E;
         use LifecycleState as L;
         // [A]/[V] HLK spec S5: after a poller-timeout stop the poller may
         // still dereference ctx, so the degraded path skips every teardown
-        // and cleanup phase. A subsequent StartDevice on the same context
-        // must either fully reinitialize or fail honestly — never run two
-        // pollers. The pure lifecycle chain has no same-context restart
-        // edge: only a fresh Uninitialized context may enter Starting.
+        // and cleanup phase.
         let degraded = simulate(1, 0, true, 10, 10);
         assert!(!degraded.poller_stopped);
         assert_eq!(degraded.executed, [true, true, false, false, false]);
@@ -469,8 +466,17 @@ mod tests {
         let (stopping, _) = transition(L::RunningD0, E::StopDevice).unwrap();
         assert_eq!(stopping, L::Stopping);
         assert!(!submissions_allowed(stopping));
+    }
 
-        // Same-context StartDevice is refused from the degraded state.
+    #[test]
+    fn same_context_start_after_degraded_stop_is_refused_single_poller() {
+        use LifecycleEvent as E;
+        use LifecycleState as L;
+        // [A]/[V] HLK spec S5: a subsequent StartDevice on the same context
+        // must either fully reinitialize or fail honestly — never run two
+        // pollers. The pure lifecycle chain has no same-context restart
+        // edge: only a fresh Uninitialized context may enter Starting.
+        let (stopping, _) = transition(L::RunningD0, E::StopDevice).unwrap();
         assert_eq!(
             transition(stopping, E::StartDevice),
             Err(LifecycleError::BadTransition)
