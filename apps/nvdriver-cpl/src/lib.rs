@@ -6,6 +6,7 @@ pub mod display_modes;
 pub mod gpu_status;
 pub mod gui;
 pub mod json;
+pub mod page_model;
 pub mod profiles;
 pub mod status;
 pub mod win_ccd;

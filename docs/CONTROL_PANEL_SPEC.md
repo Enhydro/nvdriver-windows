@@ -124,8 +124,8 @@ Parity claim rule: **a UI control, a public constant, and an unlocked policy sta
 
 ## System, Task Manager, and diagnostics GUI pages (P4)
 
-- **[V]** The native window exposes System Info, Live Telemetry, GPU Status, Display, Scanout Status, Manage 3D Settings, Video & Unlocked Features, Tuning, Task Manager (WDDM), and About & Diagnostics pages. Task Manager diagnostics explicitly label segment sizes and node candidates as offline models; VidMm usage, per-engine utilization, and unsupported adapter performance fields render as `N/A`/`UNKNOWN`.
-- **[A]** The WDDM Task Manager page keeps backend telemetry readings separate from VidSch engine utilization and VidMm process/segment accounting. No utilization percentage or memory usage is fabricated. The About page reports unknown values where there is no source and shows only a bounded tail of any returned klog excerpt.
+- **[V]** The native window exposes System Info, Live Telemetry, GPU Status, Display, Scanout Status, Manage 3D Settings, Video & Unlocked Features, Tuning, Task Manager (WDDM), and About & Diagnostics pages. Every page is built through the host-testable [`page_model.rs`](../apps/nvdriver-cpl/src/page_model.rs) view model: each row either carries data from an existing read-only backend query (source recorded) or an explicit `not available` state with a reason. Mock-backend fixtures render a mock-source banner; synthetic offline model constants are not injected into page rows. VidMm usage, per-engine utilization, and unsupported adapter performance fields render as `N/A`/`UNKNOWN`/`not available`.
+- **[A]** The WDDM Task Manager page keeps backend telemetry readings separate from VidSch engine utilization and VidMm process/segment accounting. Current CPL backend has no live segment descriptor, node metadata, adapter perfdata, or scheduler-accounting query, so those rows are explicit `not available` rather than offline sample values. No utilization percentage or memory usage is fabricated. The About page reports unknown values where there is no source and shows only a bounded tail of any returned klog excerpt.
 - **[A]** Backend refresh and diagnostic collection/export run on a worker thread. Results return through a pointer-free window message; a 15-second UI timeout invalidates late results. Auto-refresh starts worker requests and does not query the backend on the UI thread. Windows GUI execution is not part of offline verification.
 - **[V]** Linux tests exercise page rendering, unavailable-value labels, profile schema validation, worker timeout/late-result rejection, and diagnostics view-model behavior. The Windows-only shell remains subject to Windows-target compilation; no GUI was launched against a display or adapter.
 
@@ -133,16 +133,16 @@ Parity claim rule: **a UI control, a public constant, and an unlocked policy sta
 
 | GUI page | Available behavior | Explicitly unavailable / limit |
 |---|---|---|
-| System Info | **[A]** Queries the existing read-only NvAdmin adapter information and typed capability escapes when the Windows backend is available. | Query failures stay unavailable; values are not hardware-validated by host tests. |
-| Live Telemetry | **[A]** Displays fields returned by the existing NVML telemetry escape. | These are backend-reported readings, not Task Manager VidSch engine counters or VidMm process usage. |
-| GPU Status | **[V]** Shows adapter telemetry and clearly labeled shared-core policy/status diagnostics. | Offline models do not assert current adapter state. |
-| Display | **[D]/[A]** Shows CCD-enumerated displays and OS-enumerated resolution/refresh modes. Apply is guarded by `CDS_TEST`, explicit user action, and a 15-second Keep/Revert interval. | Only modes enumerated by Windows are selectable. This does not prove the nvdriver adapter is driving the active panel. |
-| Scanout Status | **[A]** Reports CCD paths and any returned KMD klog/readback fields. | Missing link, head, vblank, flip, or scanout evidence remains UNKNOWN; a configured path is not proof of displayed pixels. |
+| System Info | **[A]** Queries the existing read-only NvAdmin adapter information and typed capability escapes when the Windows backend is available. | Query failures/missing fields render explicit `not available` rows; values are not hardware-validated by host tests. |
+| Live Telemetry | **[A]** Displays fields returned by the existing NVML telemetry escape when a snapshot is returned. | The current RM dispatcher refuses telemetry/utilization escapes with `NOT_SUPPORTED`; the page then shows explicit `not available` per field. These are backend-reported readings, not Task Manager VidSch engine counters or VidMm process usage. |
+| GPU Status | **[V]** Shows adapter query data and live telemetry when available via `GpuStatusView`/`page_model` rows. | Missing telemetry, PCIe, ECC, shared memory, per-engine utilization, and live lifecycle query rows are `not available`; offline policy/lifecycle models are CLI-only and not rendered as adapter state. |
+| Display | **[D]/[A]** Shows CCD-enumerated displays and OS-enumerated resolution/refresh modes. Apply is guarded by `CDS_TEST`, explicit user action, and a 15-second Keep/Revert interval. | Only modes enumerated by Windows are selectable. MPO/HDR/VRR live capability is not queried and renders `not available`; `display check` remains a local model. This does not prove the nvdriver adapter is driving the active panel. |
+| Scanout Status | **[A]** Reports CCD paths and any returned KMD klog/readback fields. | Missing CCD paths, link, head, vblank, flip, or scanout evidence renders `not available`/UNKNOWN; a configured path is not proof of displayed pixels. |
 | Manage 3D Settings | **[V]** Edits validated global/per-app values in the local versioned profile file. | All settings are NOT AVAILABLE IN DRIVER BUILD for live application; none are APPLIED, and no registry values are written. |
-| Video & Unlocked Features | **[A]** Shows supported read-only capability queries and reports raw values conservatively. | No encode/decode workload, unlock mutation, or feature enable action is exposed. |
-| Tuning | **[A]** Explains that live tuning writes are disabled. | Fan, power, and clock writes are fail-closed. |
-| Task Manager (WDDM) | **[V]** Shows segment/node/performance models, separated from backend telemetry. | Real VidMm usage, process attribution, per-engine utilization, and unsupported perfdata remain N/A/UNKNOWN. |
-| About & Diagnostics | **[A]** Shows available driver identity, bounded klog excerpt, and a diagnostics export action. | Unqueried device state and Windows Event Viewer/AppHang data remain UNKNOWN/not included. |
+| Video & Unlocked Features | **[A]** Shows supported read-only capability queries and reports raw values conservatively. | Failed/empty capability queries render `not available`; no encode/decode workload, unlock mutation, or feature enable action is exposed. |
+| Tuning | **[A]** Queries `tuning_state`/`tuning_limits` through the backend and explains that live tuning writes are disabled. | Backend errors render explicit `not available` per field; fan, power, and clock writes are fail-closed. |
+| Task Manager (WDDM) | **[V]** Shows backend adapter/telemetry rows separated from WDDM runtime rows. | No live VidMm segment, node metadata, perfdata, process, or scheduler-accounting query exists in the CPL backend, so those rows are explicit `not available`/N/A/UNKNOWN. |
+| About & Diagnostics | **[A]** Shows available driver identity, bounded klog excerpt, and a diagnostics export action. | Missing adapter/klog reads render `not available`/UNKNOWN; Windows Event Viewer/AppHang data remain not included. |
 
 First-run manual checklist for a Windows machine (not executed by host tests):
 
@@ -311,3 +311,33 @@ nvdriver-cpl --json vm-evidence nvwin_evo_klog.bin
 nvdriver-cpl vm-evidence nvwin_klog.txt --kd-log kd.log
 nvdriver-cpl --json vm-evidence nvwin_klog.txt --kd-log kd.log
 ```
+
+## 19. Advertised page backing audit (Tier 4)
+
+**`[A]`** Static audit of every advertised `NavPage` against the read-only queries
+available in `GpuControlBackend`/`WinBackend` (`[V]` host tests below). The view
+model in [`page_model.rs`](../apps/nvdriver-cpl/src/page_model.rs) records a
+`RowSource` for every row/detail and renders an explicit `not available`
+reason when the backing query fails or is absent. Offline/synthetic models are
+never substituted into page rows; mock-backend pages carry a mock-source
+banner and mock row sources.
+
+| Advertised page | Live/read-only backing | Explicit `not available` when backing absent |
+|---|---|---|
+| System Info | `NvAdminEnumAdapters`; `KMD_ADAPTER_INFO`, `KMD_GET_VRAM_MEMORY_INFO`, `KMD_GET_PCI_LOCATION`, `KMD_QUERY_REBAR_STATE`, `KMD_QUERY_TCC_MODE`, `KMD_NVML_QUERY_POWER_STATE`, `KMD_QUERY_NVENC_CAPS`, `KMD_QUERY_FEATURE_MASK`, `KMD_QUERY_WDDM_CAPS`, `KMD_CUDA_GET_API_VERSION`, `KMD_CUDA_QUERY_UVA_RANGE`, `KMD_CUDA_GET_P2P_CAPS`. | Per-field `not available` when an optional escape reply is missing/failed; whole-page row when enumeration fails/returns no adapters. |
+| Live Telemetry | `KMD_NVML_GET_TELEMETRY`, `KMD_NVML_GET_UTILIZATION`, `KMD_QUERY_NVENC_CAPS` (when backend returns a snapshot). | Current RM dispatcher returns `NOT_SUPPORTED` for telemetry/utilization; page lists each field as `not available` with the backend error. |
+| GPU Status | Adapter query fields plus `Telemetry` when present (including telemetry backend PCIe/ECC wire fields); `GpuStatusView::from_adapter_optional`. | Missing telemetry fields, shared memory, per-engine utilization, live lifecycle state, and policy throttle rows render `not available`; offline model diagnostics are CLI-only. |
+| Display / Color / HDR / VRR | Windows CCD `QueryDisplayConfig` topology, Windows display mode enumeration, read-only CCD paths/klog display status when collected, supplied/read-only EDID audio summary (mock fixture only in mock mode). | CCD topology/mode/audio/status failures and uncollected MPO/HDR/VRR live capability each render `not available`; `offline_model_profile` is not presented as live capability. |
+| Scanout Status | NvAdmin adapter identity, CCD `QDC_ALL_PATHS` snapshot, collected errors. | Missing snapshot, empty adapter list, missing CCD paths, and unqueried hardware scanout/vblank/flip tokens render `not available`. |
+| Manage 3D Settings | Local versioned profile file and schema defaults (clearly labeled `DEFAULT`/local). | Live driver application is `NOT SUPPORTED` / `not available`; no setting claims `APPLIED`. |
+| Video & Unlocked Features | Read-only adapter capability escapes via `unlock_status` (P2P, feature, WDDM caps, CUDA API, PCI, NVENC sessions, REBAR, TCC, power raw state). | Empty/failed capability query renders `not available` with reason; mock fixture values are labeled mock and missing optional values render unavailable. |
+| Tuning (read-only) | `GpuControlBackend::tuning_state` / `tuning_limits` when a backend implements them without error. | `WinBackend` returns errors for both: every power/fan/clock state and limit row renders `not available` with the error; writes remain disabled. |
+| Task Manager (WDDM) | Selected adapter identity and optional backend telemetry snapshot (separate from WDDM counters). | Segment capacity/usage, VidMm budgets, node metadata, DXGK_ADAPTER_PERFDATA, process GPU usage, per-engine utilization, and unsupported runtime rows render `not available`/N/A (`hardware detected: false`); no synthetic segment/node constants. |
+| About & Diagnostics | Adapter identity/PCI, read-only klog ring decode/excerpt, diagnostics export. | Missing adapter, missing klog decode, and empty excerpt render `not available`/UNKNOWN; export appends only retained klog excerpt. |
+
+**[V]** Host tests in `apps/nvdriver-cpl/src/page_model.rs` and
+`apps/nvdriver-cpl/src/gui.rs` cover every page's backing invariants
+(`PageModel::is_honest_backing`), explicit not-available rendering with a
+failing backend, real query value propagation, mock-source labeling, and the
+absence of synthetic offline-model constants on live pages. These tests are
+offline only; no Windows VM, display, GPU, or driver was accessed.
