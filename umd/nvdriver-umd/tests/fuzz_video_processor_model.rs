@@ -230,4 +230,71 @@ fn fuzz_extreme_dimensions_and_rates_are_total() {
     }
 }
 
+#[test]
+fn fuzz_core_vp_stream_validator_total_and_overflow_free() {
+    use nv_win_core::gpu::display::color_cursor_model::{Colorimetry, CscBpc, CscInput, CscRange};
+    use nv_win_core::gpu::video_processor_model::{
+        validate_vp_stream, EvoScaleBounds, VpInputFormat, VpOutputFormat, VpRect, VpStreamRequest,
+    };
+
+    let mut rng = XorShift::new(0x5650_5f52_4543_5401);
+    let inputs = [
+        VpInputFormat::Nv12,
+        VpInputFormat::P010,
+        VpInputFormat::RgbB8G8R8A8,
+        VpInputFormat::RgbR10G10B10A2,
+    ];
+    let outputs = [VpOutputFormat::RgbB8G8R8A8, VpOutputFormat::RgbR10G10B10A2];
+    let stds = [Colorimetry::Bt601, Colorimetry::Bt709, Colorimetry::Bt2020];
+    let ranges = [CscRange::Limited, CscRange::Full];
+    let bpcs = [CscBpc::Bpc8, CscBpc::Bpc10, CscBpc::Bpc12];
+    let rect_field = |rng: &mut XorShift| match rng.below(8) {
+        0 => 0,
+        1 => 1,
+        2 => rng.u32v() & 0x0fff,
+        3 => u32::MAX - rng.below(2),
+        4 => 1920 + rng.below(4),
+        _ => rng.u32v(),
+    };
+    for _ in 0..20_000 {
+        let req = VpStreamRequest {
+            input_format: inputs[rng.below(4) as usize],
+            output_format: outputs[rng.below(2) as usize],
+            source_rect: VpRect {
+                x: rect_field(&mut rng),
+                y: rect_field(&mut rng),
+                width: rect_field(&mut rng),
+                height: rect_field(&mut rng),
+            },
+            dest_rect: VpRect {
+                x: rect_field(&mut rng),
+                y: rect_field(&mut rng),
+                width: rect_field(&mut rng),
+                height: rect_field(&mut rng),
+            },
+            clipped_dest_rect: VpRect {
+                x: rect_field(&mut rng),
+                y: rect_field(&mut rng),
+                width: rect_field(&mut rng),
+                height: rect_field(&mut rng),
+            },
+            csc: CscInput::Yuv {
+                std: stds[rng.below(3) as usize],
+                range: ranges[rng.below(2) as usize],
+                bpc: bpcs[rng.below(3) as usize],
+            },
+            interlaced: rng.sometimes(20),
+            scale_bounds: EvoScaleBounds {
+                max_upscale_num: rng.below(16),
+                max_upscale_den: rng.below(16),
+                max_downscale_num: rng.below(16),
+                max_downscale_den: rng.below(16),
+            },
+            scale_bounds_valid: rng.sometimes(60),
+        };
+        // Total: Ok or a named Err, never panic/overflow (debug asserts on).
+        let _ = validate_vp_stream(&req);
+    }
+}
+
 const VIDEO_FRAME_FORMAT_PROGRESSIVE_FOR_TESTS: u32 = 0;

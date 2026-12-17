@@ -37,6 +37,7 @@
 //!   model treats denominator 0 or numerator 0 as malformed (fail closed).
 
 use crate::abi::{DXGI_ERROR_UNSUPPORTED, E_INVALIDARG};
+use nv_win_core::gpu::video_processor_model::{validate_vp_stream, VpStreamRequest};
 
 // ---------------------------------------------------------------------------
 // D3D11_VIDEO_FRAME_FORMAT / D3D11_VIDEO_USAGE (Learn enum pages)
@@ -375,6 +376,23 @@ impl VideoProcessorEnumerator {
     }
 }
 
+/// Validate a video-processor blit request through the shared core model
+/// (`nv-win-core` `gpu::video_processor_model`, W6 of `impl-spec-video.md`).
+///
+/// Malformed content descriptors and stream errors map to `E_INVALIDARG`
+/// (`impl-spec-video.md` §3.2). A well-formed request still cannot complete
+/// a blit because no execution path exists, so it fails closed with
+/// `DXGI_ERROR_UNSUPPORTED`; no caps bit changes (`VIDEO_PROCESSOR_IMPLEMENTED`
+/// stays `false`).
+pub fn validate_vp_blt_request(
+    desc: &VideoProcessorContentDesc,
+    req: &VpStreamRequest,
+) -> Result<(), i32> {
+    validate_content_desc(desc)?;
+    validate_vp_stream(req).map_err(|_| E_INVALIDARG)?;
+    Err(DXGI_ERROR_UNSUPPORTED)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,6 +567,81 @@ mod tests {
             assert_eq!(video_processor_filter_range(&d, 0), Err(E_INVALIDARG));
             assert_eq!(VideoProcessorEnumerator::new(d), Err(E_INVALIDARG));
         }
+    }
+
+    fn valid_stream_request() -> VpStreamRequest {
+        use nv_win_core::gpu::display::color_cursor_model::{
+            Colorimetry, CscBpc, CscInput, CscRange,
+        };
+        use nv_win_core::gpu::video_processor_model::{
+            EvoScaleBounds, VpInputFormat, VpOutputFormat, VpRect,
+        };
+        VpStreamRequest {
+            input_format: VpInputFormat::Nv12,
+            output_format: VpOutputFormat::RgbB8G8R8A8,
+            source_rect: VpRect {
+                x: 0,
+                y: 0,
+                width: 640,
+                height: 360,
+            },
+            dest_rect: VpRect {
+                x: 0,
+                y: 0,
+                width: 640,
+                height: 360,
+            },
+            clipped_dest_rect: VpRect {
+                x: 0,
+                y: 0,
+                width: 640,
+                height: 360,
+            },
+            csc: CscInput::Yuv {
+                std: Colorimetry::Bt709,
+                range: CscRange::Limited,
+                bpc: CscBpc::Bpc8,
+            },
+            interlaced: false,
+            scale_bounds: EvoScaleBounds {
+                max_upscale_num: 1,
+                max_upscale_den: 1,
+                max_downscale_num: 1,
+                max_downscale_den: 1,
+            },
+            scale_bounds_valid: false,
+        }
+    }
+
+    #[test]
+    fn validate_vp_blt_request_bridge_maps_errors_and_stays_refused() {
+        let d = desc();
+        let req = valid_stream_request();
+        // Well-formed request still has no execution path.
+        assert_eq!(
+            validate_vp_blt_request(&d, &req),
+            Err(DXGI_ERROR_UNSUPPORTED)
+        );
+        // Malformed descriptor maps to E_INVALIDARG before stream checks.
+        let bad_desc = VideoProcessorContentDesc {
+            input_width: 0,
+            ..d
+        };
+        assert_eq!(validate_vp_blt_request(&bad_desc, &req), Err(E_INVALIDARG));
+        // Every core validator error maps to E_INVALIDARG.
+        let interlaced = VpStreamRequest {
+            interlaced: true,
+            ..req
+        };
+        assert_eq!(validate_vp_blt_request(&d, &interlaced), Err(E_INVALIDARG));
+        let mut misaligned = req;
+        misaligned.source_rect.width = 641;
+        assert_eq!(validate_vp_blt_request(&d, &misaligned), Err(E_INVALIDARG));
+        // Caps stay honest-empty; bridge never flips implementation state.
+        const {
+            assert!(!VIDEO_PROCESSOR_IMPLEMENTED);
+        }
+        assert_eq!(video_processor_caps(&d), Ok(VideoProcessorCaps::EMPTY));
     }
 
     #[test]
