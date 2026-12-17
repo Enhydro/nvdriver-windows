@@ -18,7 +18,9 @@ fn entry(token: u32, target: u64, plane: u8, source: u32) -> HwFlipEntry {
 fn enqueue_monotonic_per_plane_and_equal_batch() {
     let mut q = HwFlipQueueModel::new();
     assert_eq!(q.len(), 0);
+    assert!(q.is_empty());
     q.enqueue(entry(1, 100, 0, 0)).unwrap();
+    assert!(!q.is_empty());
     // Equal target is allowed (same-tick batch).
     q.enqueue(entry(2, 100, 0, 0)).unwrap();
     // Backwards on the same plane is refused unchanged.

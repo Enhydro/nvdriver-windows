@@ -282,6 +282,10 @@ impl HwFlipQueueModel {
     pub const fn len(&self) -> usize {
         self.len
     }
+
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
 }
 
 /// Caps decision pinned to today's honest answer: `MaxHwQueuedFlips = 0`.
