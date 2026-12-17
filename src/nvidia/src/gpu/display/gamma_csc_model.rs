@@ -18,11 +18,14 @@
 //! PASSIVE_LEVEL with extended processor state saved or precompute offline
 //! (`docs/KERNEL_COMPAT.md`). UNVERIFIED on hardware; no VM/HW execution.
 
+pub mod csc_presets;
+pub mod transfer;
+
+pub use csc_presets::{csc_preset_matrix, generate_csc_preset, CscPreset};
+use transfer::{pq_oetf, srgb_eotf};
+
 use super::color_cursor_model::{
-    validate_csc, CscBpc, CscError, CscMatrix, LutError, SinkHdrSupport, CSC_2020_FULL_10,
-    CSC_2020_FULL_12, CSC_2020_FULL_8, CSC_2020_LTD, CSC_601_FULL_10, CSC_601_FULL_12,
-    CSC_601_FULL_8, CSC_601_LTD, CSC_709_FULL_10, CSC_709_FULL_12, CSC_709_FULL_8, CSC_709_LTD,
-    CSC_IDENTITY, LUT_MAX_VALUE, MAX_LUT_CHANNELS, MAX_LUT_ENTRIES,
+    CscBpc, LutError, SinkHdrSupport, LUT_MAX_VALUE, MAX_LUT_CHANNELS, MAX_LUT_ENTRIES,
 };
 
 /// PQ normalized peak luminance at 16-bit full scale (SMPTE ST 2084).
@@ -50,24 +53,6 @@ pub enum RangeMapping {
     FullToLimited,
 }
 
-/// Typed selection over the already-cited open FMT CSC preset table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CscPreset {
-    Identity,
-    Bt601Limited,
-    Bt601Full8,
-    Bt601Full10,
-    Bt601Full12,
-    Bt709Limited,
-    Bt709Full8,
-    Bt709Full10,
-    Bt709Full12,
-    Bt2020Limited,
-    Bt2020Full8,
-    Bt2020Full10,
-    Bt2020Full12,
-}
-
 /// Limited-range `(min_code, max_code, code_max)` tuple for a bit depth
 /// (ITU-R BT.601/709/2020 nominal video range). Values are public specs.
 pub const fn limited_range_codes(bpc: CscBpc) -> (u32, u32, u32) {
@@ -76,33 +61,6 @@ pub const fn limited_range_codes(bpc: CscBpc) -> (u32, u32, u32) {
         CscBpc::Bpc10 => (64, 940, 1023),
         CscBpc::Bpc12 => (256, 3760, 4095),
     }
-}
-
-/// Select a preset matrix from the open FMT table as data.
-pub const fn csc_preset_matrix(preset: CscPreset) -> &'static CscMatrix {
-    match preset {
-        CscPreset::Identity => &CSC_IDENTITY,
-        CscPreset::Bt601Limited => &CSC_601_LTD,
-        CscPreset::Bt601Full8 => &CSC_601_FULL_8,
-        CscPreset::Bt601Full10 => &CSC_601_FULL_10,
-        CscPreset::Bt601Full12 => &CSC_601_FULL_12,
-        CscPreset::Bt709Limited => &CSC_709_LTD,
-        CscPreset::Bt709Full8 => &CSC_709_FULL_8,
-        CscPreset::Bt709Full10 => &CSC_709_FULL_10,
-        CscPreset::Bt709Full12 => &CSC_709_FULL_12,
-        CscPreset::Bt2020Limited => &CSC_2020_LTD,
-        CscPreset::Bt2020Full8 => &CSC_2020_FULL_8,
-        CscPreset::Bt2020Full10 => &CSC_2020_FULL_10,
-        CscPreset::Bt2020Full12 => &CSC_2020_FULL_12,
-    }
-}
-
-/// Materialize and validate one CSC preset (all 12 entries must fall in
-/// the signed 21-bit S5.16 envelope).
-pub fn generate_csc_preset(preset: CscPreset) -> Result<CscMatrix, CscError> {
-    let matrix = *csc_preset_matrix(preset);
-    validate_csc(&matrix)?;
-    Ok(matrix)
 }
 
 fn check_shape(out: &[u16], entries: usize, channels: usize) -> Result<(), LutError> {
@@ -145,110 +103,6 @@ where
     Ok(entries)
 }
 
-// --- Transfer-curve math (deterministic f32, no std powf) ----------------
-
-fn ln_mantissa(m: f32) -> f32 {
-    // m in [0.707..1.414]: z = (m-1)/(m+1) has |z| <= 0.172, so the
-    // atanh series converges quickly.
-    let z = (m - 1.0) / (m + 1.0);
-    let z2 = z * z;
-    let mut term = z;
-    let mut sum = z;
-    let mut denom = 3.0f32;
-    let mut i = 0;
-    while i < 8 {
-        term *= z2;
-        sum += term / denom;
-        denom += 2.0;
-        i += 1;
-    }
-    2.0 * sum
-}
-
-fn log2_f32(x: f32) -> f32 {
-    if x <= 0.0 {
-        return f32::NEG_INFINITY;
-    }
-    let bits = x.to_bits();
-    let mut exp = ((bits >> 23) & 0xff) as i32 - 127;
-    let mantissa = f32::from_bits((bits & 0x007f_ffff) | 0x3f80_0000);
-    let mut m = mantissa;
-    if m > core::f32::consts::SQRT_2 {
-        m *= 0.5;
-        exp += 1;
-    }
-    (exp as f32) + ln_mantissa(m) * core::f32::consts::LOG2_E
-}
-
-fn exp2_f32(y: f32) -> f32 {
-    if y <= -126.0 {
-        return 0.0;
-    }
-    if y >= 127.0 {
-        return f32::MAX;
-    }
-    let mut k = y as i32;
-    if (k as f32) > y {
-        k -= 1;
-    }
-    let frac = y - (k as f32);
-    let u = frac * core::f32::consts::LN_2;
-    let mut sum = 1.0f32;
-    let mut term = 1.0f32;
-    let mut n = 1u32;
-    while n <= 8 {
-        term = term * u / (n as f32);
-        sum += term;
-        n += 1;
-    }
-    let scale = f32::from_bits(((k + 127) as u32) << 23);
-    sum * scale
-}
-
-fn pow_f32(x: f32, p: f32) -> f32 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    if x >= 1.0 {
-        return 1.0;
-    }
-    exp2_f32(log2_f32(x) * p)
-}
-
-fn srgb_eotf(e: f32) -> f32 {
-    if e <= 0.0 {
-        0.0
-    } else if e >= 1.0 {
-        1.0
-    } else if e <= 0.04045 {
-        e / 12.92
-    } else {
-        pow_f32((e + 0.055) / 1.055, 2.4)
-    }
-}
-
-fn pq_oetf(y: f32) -> f32 {
-    // SMPTE ST 2084 / ITU-R BT.2100 inverse EOTF (OETF), normalized so
-    // Y = 1.0 corresponds to PQ_MAX_NITS.
-    const M1: f32 = 2610.0 / 16384.0;
-    const M2: f32 = 2523.0 / 32.0;
-    const C1: f32 = 3424.0 / 4096.0;
-    const C2: f32 = 2413.0 / 128.0;
-    const C3: f32 = 2392.0 / 128.0;
-    if y <= 0.0 {
-        return 0.0;
-    }
-    if y >= 1.0 {
-        return 1.0;
-    }
-    let ym1 = pow_f32(y, M1);
-    let num = C1 + C2 * ym1;
-    let den = 1.0 + C3 * ym1;
-    pow_f32(num / den, M2).clamp(0.0, 1.0)
-}
-
-// --- Gamma LUT generators -------------------------------------------------
-
 /// Generate an identity 16-bit LUT (exact linear ramp with exact endpoints).
 pub fn generate_identity_lut(
     out: &mut [u16],
@@ -269,7 +123,7 @@ pub fn generate_identity_lut(
 /// 16-bit PQ signal out), quantized to 16 bits. The SDR white mapping is
 /// a caller policy in nits (`1..=PQ_MAX_NITS`) so no platform default is
 /// invented. Sink-gated: refused first when the sink declares no HDR.
-/// Floor of the output is monotone by construction and endpoints are exact.
+/// The output is monotone by construction with exact endpoints.
 pub fn generate_srgb_to_pq_lut(
     out: &mut [u16],
     entries: usize,
@@ -353,3 +207,11 @@ pub fn generate_range_lut(
 #[cfg(test)]
 #[path = "gamma_csc_model/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "gamma_csc_model/csc/tests.rs"]
+mod csc_tests;
+
+#[cfg(test)]
+#[path = "gamma_csc_model/range/tests.rs"]
+mod range_tests;

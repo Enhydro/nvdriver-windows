@@ -12,11 +12,13 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 833 pub fns in 57 files, 833 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 836 pub fns in 61 files, 836 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
-| `src/nvidia/src/gpu/display/child_model.rs` | 18 | 18 | - |
+| `src/nvidia/src/gpu/display/child_model.rs` | 8 | 8 | - |
+| `src/nvidia/src/gpu/display/child_model/hotplug.rs` | 2 | 2 | - |
+| `src/nvidia/src/gpu/display/child_model/hotplug/fsm.rs` | 9 | 9 | - |
 | `src/nvidia/src/gpu/display/color_cursor_model.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/dcb.rs` | 6 | 6 | - |
 | `src/nvidia/src/gpu/display/dp_aux.rs` | 4 | 4 | - |
@@ -43,7 +45,9 @@ Totals: 833 pub fns in 57 files, 833 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/first_modeset_model.rs` | 39 | 39 | - |
 | `src/nvidia/src/gpu/display/flip_chain_model.rs` | 43 | 43 | - |
 | `src/nvidia/src/gpu/display/flip_completion_model.rs` | 30 | 30 | - |
-| `src/nvidia/src/gpu/display/gamma_csc_model.rs` | 6 | 6 | - |
+| `src/nvidia/src/gpu/display/gamma_csc_model.rs` | 4 | 4 | - |
+| `src/nvidia/src/gpu/display/gamma_csc_model/csc_presets.rs` | 2 | 2 | - |
+| `src/nvidia/src/gpu/display/gamma_csc_model/transfer.rs` | 2 | 2 | - |
 | `src/nvidia/src/gpu/display/gate5_aux_read.rs` | 7 | 7 | - |
 | `src/nvidia/src/gpu/display/gate5_budget_fit.rs` | 13 | 13 | - |
 | `src/nvidia/src/gpu/display/gate5_inputs.rs` | 8 | 8 | - |

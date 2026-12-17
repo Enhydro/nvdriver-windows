@@ -11,9 +11,13 @@
 
 use std::num::NonZeroU16;
 
+use nv_win_core::gpu::display::child_model::hotplug::{
+    validate_edid_stamp, EdidStamp, HotplugError, HotplugFsm, HotplugOutcome, HotplugState,
+    HpdSignal,
+};
 use nv_win_core::gpu::display::child_model::{
     encode_plan as child_encode_plan, plan_discovery, query_descriptor, CachedChild,
-    ConnectorInput, DiscoveryInputs, MAX_CHILDREN,
+    ConnectorInput, DiscoveryInputs, HpdAwareness, MAX_CHILDREN,
 };
 use nv_win_core::gpu::display::present_model::{
     encode_plan as present_encode_plan, FlipRequest, InterruptKind, PresentFormat, Presenter,
@@ -246,131 +250,197 @@ fn fuzz_child_discovery_and_descriptor() {
     );
 }
 
-#[test]
-fn fuzz_hotplug_fsm_and_edid_generation() {
-    use nv_win_core::gpu::display::child_model::{
-        validate_edid_stamp, EdidStamp, HotplugFsm, HotplugState, HpdAwareness, HpdSignal,
+fn hotplug_step_invariants(
+    awareness: HpdAwareness,
+    before_stable: HotplugState,
+    signal: HpdSignal,
+    outcome: HotplugOutcome,
+    fsm: &HotplugFsm,
+    last_gen: u64,
+) -> u64 {
+    if matches!(signal, HpdSignal::ShortPulse) && awareness == HpdAwareness::Interruptible {
+        assert!(outcome.transition.is_none());
+        if before_stable == HotplugState::Connected {
+            assert_eq!(fsm.stable_state(), HotplugState::Connected);
+        }
+    }
+    match outcome.transition {
+        Some(true) => {
+            assert_ne!(before_stable, HotplugState::Connected);
+            assert_eq!(fsm.stable_state(), HotplugState::Connected);
+        }
+        Some(false) => {
+            assert_eq!(before_stable, HotplugState::Connected);
+            assert_eq!(fsm.stable_state(), HotplugState::Disconnected);
+        }
+        None => assert!(
+            fsm.stable_state() == before_stable
+                || (before_stable == HotplugState::Unknown
+                    && fsm.stable_state() == HotplugState::Disconnected)
+        ),
+    }
+    let generation = fsm.edid_generation();
+    assert!(generation >= last_gen && generation <= last_gen + 1);
+    assert_eq!(outcome.edid_generation, generation);
+    assert_eq!(outcome.state, fsm.state());
+    let wrong = EdidStamp {
+        generation: generation.wrapping_add(1),
+        blocks: 1,
+        tag: 7,
     };
-
-    let run_once =
-        |seed: u64| -> Vec<u8> {
-            let mut rng = XorShift::new(seed);
-            let mut log = Vec::new();
-            for _ in 0..32 {
-                let awareness = if rng.boolean() {
-                    HpdAwareness::Interruptible
-                } else {
-                    HpdAwareness::AlwaysConnected
-                };
-                let debounce = 1 + rng.below(50) as u32;
-                let mut fsm = HotplugFsm::new(awareness, debounce).unwrap();
-                let mut now = 0u32;
-                let mut last_gen = 0u64;
-                for _ in 0..96 {
-                    // Occasionally hit a non-monotonic timestamp: must fail
-                    // closed without mutation.
-                    if rng.below(12) == 0 && now > 0 {
-                        let before = fsm;
-                        let back = now - 1;
-                        assert_eq!(
-                        fsm.observe(HpdSignal::LevelHigh, back),
-                        Err(nv_win_core::gpu::display::child_model::HotplugError::TimeWentBackwards)
-                    );
-                        assert_eq!(fsm, before);
-                    }
-                    now = now.saturating_add(rng.below(16) as u32);
-                    let signal = match rng.below(3) {
-                        0 => HpdSignal::LevelLow,
-                        1 => HpdSignal::LevelHigh,
-                        _ => HpdSignal::ShortPulse,
-                    };
-                    let before_stable = fsm.stable_state();
-                    let outcome = fsm.observe(signal, now).unwrap();
-                    // Short pulse never produces a connect/disconnect edge.
-                    if matches!(signal, HpdSignal::ShortPulse)
-                        && awareness == HpdAwareness::Interruptible
-                    {
-                        assert!(outcome.transition.is_none());
-                        if before_stable == HotplugState::Connected {
-                            assert_eq!(fsm.stable_state(), HotplugState::Connected);
-                        }
-                    }
-                    // Transition is only an edge when the stable state changes.
-                    match outcome.transition {
-                        Some(true) => {
-                            assert_ne!(before_stable, HotplugState::Connected);
-                            assert_eq!(fsm.stable_state(), HotplugState::Connected);
-                        }
-                        Some(false) => {
-                            assert_eq!(before_stable, HotplugState::Connected);
-                            assert_eq!(fsm.stable_state(), HotplugState::Disconnected);
-                        }
-                        None => {
-                            assert!(
-                                fsm.stable_state() == before_stable
-                                    || (before_stable == HotplugState::Unknown
-                                        && fsm.stable_state() == HotplugState::Disconnected)
-                            );
-                        }
-                    }
-                    // Generation is monotonic and increments by at most one.
-                    let generation = fsm.edid_generation();
-                    assert!(generation >= last_gen);
-                    assert!(generation <= last_gen + 1);
-                    last_gen = generation;
-                    assert_eq!(outcome.edid_generation, generation);
-                    assert_eq!(outcome.state, fsm.state());
-                    // Stale generation stamps always rejected; current accepted
-                    // by the free gate.
-                    let wrong = EdidStamp {
-                        generation: generation.wrapping_add(1),
-                        blocks: 1,
-                        tag: 7,
-                    };
-                    assert_eq!(
-                    validate_edid_stamp(generation, wrong),
-                    Err(nv_win_core::gpu::display::child_model::HotplugError::StaleEdidGeneration)
-                );
-                    let current = EdidStamp {
-                        generation,
-                        blocks: 1,
-                        tag: 7,
-                    };
-                    assert_eq!(validate_edid_stamp(generation, current), Ok(current));
-                    let input = fsm.connector_input(0, Some(current)).unwrap();
-                    if awareness == HpdAwareness::AlwaysConnected {
-                        assert!(input.present && input.polled);
-                        assert_eq!(generation, 0);
-                        assert_eq!(fsm.stable_state(), HotplugState::Connected);
-                    }
-                    log.push(match outcome.transition {
-                        None => 0,
-                        Some(false) => 1,
-                        Some(true) => 2,
-                    });
-                    log.push(fsm.state() as u8);
-                    log.extend_from_slice(&generation.to_le_bytes());
-                }
-            }
-            log
-        };
-    let first = run_once(0xD0_0006);
-    let second = run_once(0xD0_0006);
-    assert_eq!(first, second, "hotplug FSM replay must be deterministic");
     assert_eq!(
-        HotplugFsm::new(HpdAwareness::Interruptible, 0),
-        Err(nv_win_core::gpu::display::child_model::HotplugError::ZeroDebounce)
+        validate_edid_stamp(generation, wrong),
+        Err(HotplugError::StaleEdidGeneration)
     );
+    let current = EdidStamp {
+        generation,
+        blocks: 1,
+        tag: 7,
+    };
+    assert_eq!(validate_edid_stamp(generation, current), Ok(current));
+    let input = fsm.connector_input(0, Some(current)).unwrap();
+    if awareness == HpdAwareness::AlwaysConnected {
+        assert!(input.present && input.polled);
+        assert_eq!(generation, 0);
+        assert_eq!(fsm.stable_state(), HotplugState::Connected);
+    }
+    generation
+}
+
+fn hotplug_fsm_replay(seed: u64) -> Vec<u8> {
+    let mut rng = XorShift::new(seed);
+    let mut log = Vec::new();
+    for _ in 0..32 {
+        let awareness = if rng.boolean() {
+            HpdAwareness::Interruptible
+        } else {
+            HpdAwareness::AlwaysConnected
+        };
+        let debounce = 1 + rng.below(50) as u32;
+        let mut fsm = HotplugFsm::new(awareness, debounce).unwrap();
+        let mut now = 0u32;
+        let mut last_gen = 0u64;
+        for _ in 0..96 {
+            if rng.below(12) == 0 && now > 0 {
+                let before = fsm;
+                assert_eq!(
+                    fsm.observe(HpdSignal::LevelHigh, now - 1),
+                    Err(HotplugError::TimeWentBackwards)
+                );
+                assert_eq!(fsm, before);
+            }
+            now = now.saturating_add(rng.below(16) as u32);
+            let signal = match rng.below(3) {
+                0 => HpdSignal::LevelLow,
+                1 => HpdSignal::LevelHigh,
+                _ => HpdSignal::ShortPulse,
+            };
+            let before_stable = fsm.stable_state();
+            let outcome = fsm.observe(signal, now).unwrap();
+            last_gen =
+                hotplug_step_invariants(awareness, before_stable, signal, outcome, &fsm, last_gen);
+            log.push(match outcome.transition {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            });
+            log.push(fsm.state() as u8);
+            log.extend_from_slice(&last_gen.to_le_bytes());
+        }
+    }
+    log
 }
 
 #[test]
-fn fuzz_gamma_csc_generators() {
+fn fuzz_hotplug_fsm_and_edid_generation() {
+    let first = hotplug_fsm_replay(0xD0_0006);
+    let second = hotplug_fsm_replay(0xD0_0006);
+    assert_eq!(first, second, "hotplug FSM replay must be deterministic");
+    assert_eq!(
+        HotplugFsm::new(HpdAwareness::Interruptible, 0),
+        Err(HotplugError::ZeroDebounce)
+    );
+}
+
+fn gamma_lut_case(rng: &mut XorShift, log: &mut Vec<u8>) {
     use nv_win_core::gpu::display::color_cursor_model::{validate_lut, CscBpc, SinkHdrSupport};
     use nv_win_core::gpu::display::gamma_csc_model::{
-        csc_preset_matrix, generate_csc_preset, generate_identity_lut, generate_range_lut,
-        generate_srgb_to_pq_lut, limited_range_codes, CscPreset, GammaError, RangeMapping,
+        generate_identity_lut, generate_range_lut, generate_srgb_to_pq_lut, GammaError,
+        RangeMapping,
     };
 
+    let entries = 2 + rng.below(1024 - 1);
+    let channels = 1 + rng.below(4);
+    let need = entries * channels;
+    let short = rng.below(4) == 0;
+    let cap = if short && need > 1 {
+        rng.below(need)
+    } else {
+        need
+    };
+    let mut buf = vec![0x5A5Au16; cap];
+    if let Ok(n) = generate_identity_lut(&mut buf, entries, channels) {
+        assert_eq!(n, entries);
+        assert_eq!(validate_lut(&buf[..need], channels), Ok(entries));
+        assert_eq!((buf[0], buf[(entries - 1) * channels]), (0, 0xFFFF));
+    } else {
+        assert_eq!(buf, vec![0x5A5Au16; cap]);
+    }
+    let white = match rng.below(5) {
+        0 => 0,
+        1 => 10_001,
+        _ => 1 + rng.below(10_000) as u32,
+    };
+    let sink = SinkHdrSupport {
+        hdr_static: rng.boolean(),
+    };
+    let snapshot = buf.clone();
+    let pq = generate_srgb_to_pq_lut(&mut buf, entries, channels, white, sink);
+    if pq.is_err() {
+        assert_eq!(buf, snapshot, "PQ error must not modify output");
+    }
+    match pq {
+        Ok(n) => {
+            assert_eq!(n, entries);
+            assert!(sink.hdr_static && (1..=10_000).contains(&white));
+            assert_eq!(validate_lut(&buf[..need], channels), Ok(entries));
+            assert_eq!(buf[0], 0);
+        }
+        Err(GammaError::UnsupportedBySink) => assert!(!sink.hdr_static),
+        Err(GammaError::InvalidWhiteNits) => {
+            assert!(sink.hdr_static && (white == 0 || white > 10_000));
+        }
+        Err(GammaError::Lut(_)) => assert!(short || cap < need),
+    }
+    for mapping in [RangeMapping::LimitedToFull, RangeMapping::FullToLimited] {
+        for bpc in [CscBpc::Bpc8, CscBpc::Bpc10, CscBpc::Bpc12] {
+            let snapshot = buf.clone();
+            let result = generate_range_lut(&mut buf, entries, channels, mapping, bpc);
+            if result.is_err() {
+                assert_eq!(buf, snapshot, "range error must not modify output");
+            }
+            if let Ok(n) = result {
+                assert_eq!(n, entries);
+                assert_eq!(validate_lut(&buf[..need], channels), Ok(entries));
+            } else {
+                assert!(short || cap < need);
+            }
+            log.push(if mapping == RangeMapping::LimitedToFull {
+                1
+            } else {
+                2
+            });
+        }
+    }
+    for &value in &buf[..cap.min(8)] {
+        log.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
+fn gamma_preset_log(log: &mut Vec<u8>) {
+    use nv_win_core::gpu::display::gamma_csc_model::csc_presets::{
+        csc_preset_matrix, generate_csc_preset, CscPreset,
+    };
     let presets = [
         CscPreset::Identity,
         CscPreset::Bt601Limited,
@@ -386,93 +456,45 @@ fn fuzz_gamma_csc_generators() {
         CscPreset::Bt2020Full10,
         CscPreset::Bt2020Full12,
     ];
+    for preset in presets {
+        let m = generate_csc_preset(preset).unwrap();
+        assert_eq!(&m, csc_preset_matrix(preset));
+        log.push(m.m[0][0] as u8);
+    }
+}
+
+fn gamma_csc_replay(seed: u64) -> Vec<u8> {
+    let mut rng = XorShift::new(seed);
+    let mut log = Vec::new();
+    for _ in 0..96 {
+        gamma_lut_case(&mut rng, &mut log);
+        gamma_preset_log(&mut log);
+    }
+    log
+}
+
+#[test]
+fn fuzz_gamma_csc_generators() {
+    use nv_win_core::gpu::display::color_cursor_model::CscBpc;
+    use nv_win_core::gpu::display::gamma_csc_model::limited_range_codes;
+    use nv_win_core::gpu::display::gamma_csc_model::transfer::{pq_oetf, srgb_eotf};
     for bpc in [CscBpc::Bpc8, CscBpc::Bpc10, CscBpc::Bpc12] {
         let (min, max, code_max) = limited_range_codes(bpc);
         assert!(min > 0 && min < max && max < code_max);
     }
-    let run_once = |seed: u64| -> Vec<u8> {
-        let mut rng = XorShift::new(seed);
-        let mut log = Vec::new();
-        for _ in 0..96 {
-            let entries = 2 + rng.below(1024 - 1);
-            let channels = 1 + rng.below(4);
-            let need = entries * channels;
-            let short = rng.below(4) == 0;
-            let cap = if short && need > 1 {
-                rng.below(need)
-            } else {
-                need
-            };
-            let mut buf = vec![0x5A5Au16; cap];
-            let r = generate_identity_lut(&mut buf, entries, channels);
-            if let Ok(n) = r {
-                assert_eq!(n, entries);
-                assert_eq!(validate_lut(&buf[..need], channels), Ok(entries));
-                assert_eq!(buf[0], 0);
-                assert_eq!(buf[(entries - 1) * channels], 0xFFFF);
-            } else {
-                assert_eq!(buf, vec![0x5A5Au16; cap]);
-            }
-            let white = match rng.below(5) {
-                0 => 0,
-                1 => 10_001,
-                _ => 1 + rng.below(10_000) as u32,
-            };
-            let sink = SinkHdrSupport {
-                hdr_static: rng.boolean(),
-            };
-            let snapshot = buf.clone();
-            let r = generate_srgb_to_pq_lut(&mut buf, entries, channels, white, sink);
-            if r.is_err() {
-                assert_eq!(buf, snapshot, "PQ error must not modify output");
-            }
-            match r {
-                Ok(n) => {
-                    assert_eq!(n, entries);
-                    assert!(sink.hdr_static && (1..=10_000).contains(&white));
-                    assert_eq!(validate_lut(&buf[..need], channels), Ok(entries));
-                    assert_eq!(buf[0], 0);
-                }
-                Err(GammaError::UnsupportedBySink) => assert!(!sink.hdr_static),
-                Err(GammaError::InvalidWhiteNits) => {
-                    assert!(sink.hdr_static && (white == 0 || white > 10_000));
-                }
-                Err(GammaError::Lut(_)) => assert!(short || cap < need),
-            }
-            for mapping in [RangeMapping::LimitedToFull, RangeMapping::FullToLimited] {
-                for bpc in [CscBpc::Bpc8, CscBpc::Bpc10, CscBpc::Bpc12] {
-                    let snapshot = buf.clone();
-                    let r = generate_range_lut(&mut buf, entries, channels, mapping, bpc);
-                    if r.is_err() {
-                        assert_eq!(buf, snapshot, "range error must not modify output");
-                    }
-                    if let Ok(n) = r {
-                        assert_eq!(n, entries);
-                        assert_eq!(validate_lut(&buf[..need], channels), Ok(entries));
-                    } else {
-                        assert!(short || cap < need);
-                    }
-                    let v = if mapping == RangeMapping::LimitedToFull {
-                        1
-                    } else {
-                        2
-                    };
-                    log.push(v);
-                }
-            }
-            for preset in presets {
-                let m = generate_csc_preset(preset).unwrap();
-                assert_eq!(&m, csc_preset_matrix(preset));
-                log.push(m.m[0][0] as u8);
-            }
-            for &value in &buf[..cap.min(8)] {
-                log.extend_from_slice(&value.to_le_bytes());
-            }
-        }
-        log
-    };
-    let first = run_once(0xD0_0007);
-    let second = run_once(0xD0_0007);
+    // Public transfer curves stay monotone and pinned at the endpoints.
+    assert_eq!(srgb_eotf(0.0), 0.0);
+    assert_eq!(srgb_eotf(1.0), 1.0);
+    assert_eq!(pq_oetf(0.0), 0.0);
+    assert_eq!(pq_oetf(1.0), 1.0);
+    let mut prev = 0.0f32;
+    for i in 1..=64 {
+        let y = pq_oetf(i as f32 / 64.0);
+        assert!(y >= prev);
+        prev = y;
+    }
+    let first = gamma_csc_replay(0xD0_0007);
+    let second = gamma_csc_replay(0xD0_0007);
     assert_eq!(first, second, "gamma/CSC replay must be deterministic");
 }
 

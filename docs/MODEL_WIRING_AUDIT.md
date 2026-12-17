@@ -17,7 +17,7 @@ Totals: 62 models — WIRED 3, PARTIAL 25, UNWIRED 34.
 |---|---|---|---:|---:|---:|
 | `bar_engine_init_model` | `gpu::bar_engine_init_model` | UNWIRED | 43 | 0% | 0 |
 | `channel_alloc_model` | `gpu::channel_alloc_model` | UNWIRED | 181 | 0% | 0 |
-| `child_model` | `gpu::display::child_model` | PARTIAL | 43 | 23% | 14 |
+| `child_model` | `gpu::display::child_model` | PARTIAL | 26 | 38% | 14 |
 | `color_cursor_model` | `gpu::display::color_cursor_model` | PARTIAL | 70 | 6% | 10 |
 | `dma_sg_iommu_model` | `gpu::dma_sg_iommu_model` | UNWIRED | 34 | 0% | 0 |
 | `dp_link_model` | `gpu::display::dp_link_model` | PARTIAL | 70 | 3% | 3 |
@@ -38,7 +38,7 @@ Totals: 62 models — WIRED 3, PARTIAL 25, UNWIRED 34.
 | `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
 | `flip_chain_model` | `gpu::display::flip_chain_model` | PARTIAL | 62 | 15% | 29 |
 | `flip_completion_model` | `gpu::display::flip_completion_model` | UNWIRED | 46 | 0% | 0 |
-| `gamma_csc_model` | `gpu::display::gamma_csc_model` | UNWIRED | 10 | 0% | 0 |
+| `gamma_csc_model` | `gpu::display::gamma_csc_model` | UNWIRED | 7 | 0% | 0 |
 | `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | PARTIAL | 142 | 4% | 18 |
 | `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 61 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | PARTIAL | 124 | 1% | 1 |
@@ -95,7 +95,7 @@ Totals: 62 models — WIRED 3, PARTIAL 25, UNWIRED 34.
 ## `child_model` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/child_model.rs` (`gpu::display::child_model`)
-- Public surface: 43 symbols; referenced: 10 (23%)
+- Public surface: 26 symbols; referenced: 10 (38%)
 - Referenced symbols: `ChildError`, `ConnectAnswer`, `DISPLAYDETECTCONTROL_POLLALL`, `DISPLAYDETECTCONTROL_POLLONE`, `DisplayDetectVerdict`, `HpdAwareness`, `answer_status`, `child_uid`, `display_detect_verdict`, `query_descriptor`
 - KMD sites (14):
 
@@ -367,7 +367,7 @@ Totals: 62 models — WIRED 3, PARTIAL 25, UNWIRED 34.
 ## `gamma_csc_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/display/gamma_csc_model.rs` (`gpu::display::gamma_csc_model`)
-- Public surface: 10 symbols; referenced: 0 (0%)
+- Public surface: 7 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
