@@ -9,5 +9,6 @@ pub mod gpu_status;
 pub mod gui;
 pub mod json;
 pub mod profiles;
+pub mod source;
 pub mod status;
 pub mod win_ccd;

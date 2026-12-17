@@ -14,6 +14,8 @@
 
 use crate::json::quote;
 
+pub use crate::source::Source;
+
 pub const CM_PROB_NONE: u32 = 0x0000_0000;
 pub const CM_PROB_NOT_CONFIGURED: u32 = 0x0000_0001;
 pub const CM_PROB_DEVLOADER_FAILED: u32 = 0x0000_0002;
@@ -72,36 +74,6 @@ pub const CM_PROB_DEVICE_RESET: u32 = 0x0000_0036;
 pub const CM_PROB_CONSOLE_LOCKED: u32 = 0x0000_0037;
 pub const CM_PROB_NEED_CLASS_CONFIG: u32 = 0x0000_0038;
 pub const CM_PROB_GUEST_ASSIGNMENT_FAILED: u32 = 0x0000_0039;
-
-/// Evidence/source labels used by the panel's honesty contract.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    BackendQuery,
-    Mock,
-    SyntheticOfflineModel,
-    Unavailable,
-}
-
-impl Source {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Source::BackendQuery => "backend_query",
-            Source::Mock => "mock",
-            Source::SyntheticOfflineModel => "synthetic_offline_model",
-            Source::Unavailable => "unavailable",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw {
-            "backend_query" => Ok(Source::BackendQuery),
-            "mock" => Ok(Source::Mock),
-            "synthetic_offline_model" => Ok(Source::SyntheticOfflineModel),
-            "unavailable" => Ok(Source::Unavailable),
-            other => Err(format!("unknown source label {other:?}")),
-        }
-    }
-}
 
 /// Classification of a `CM_PROB_*` problem code for safe guidance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

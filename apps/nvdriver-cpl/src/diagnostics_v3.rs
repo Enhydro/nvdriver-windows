@@ -10,7 +10,8 @@
 use crate::backend::{AdapterInfo, BackendError, GpuControlBackend, Telemetry};
 use crate::diagnostics::ScanoutReport;
 use crate::display::{DisplayTopology, PixelFormat};
-use crate::driver_health::{HealthAssessment, Source};
+use crate::driver_health::HealthAssessment;
+use crate::source::Source;
 use crate::json::quote;
 use crate::profiles::{ProfileSet, SettingOrigin};
 use crate::win_ccd::ScanoutPaths;
