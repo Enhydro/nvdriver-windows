@@ -769,6 +769,35 @@ pub fn validated_blocks_for_extent(buf: &[u8]) -> Result<u8, EdidError> {
     }
 }
 
+/// Validates a whole EDID buffer and copies exactly its validated extent
+/// into the zero-filled destination window `dst`.
+///
+/// Returns the validated block count (`1..=u8::MAX`). Fail-closed: any
+/// validation error propagates unchanged; a valid EDID whose validated
+/// extent does not fit `dst` is refused with [`EdidError::TooManyBlocks`]
+/// (never truncated or wrapped). The caller's destination is zeroed before
+/// copying, so a failed call never leaves unvalidated bytes behind. Used by
+/// the GSP cache widening (single-block byte-identical) and kernel retention.
+pub fn copy_validated_edid(src: &[u8], dst: &mut [u8]) -> Result<u8, EdidError> {
+    dst.fill(0);
+    let blocks = validated_blocks_for_extent(src)?;
+    let extent = validated_extent(src)?;
+    let expected = usize::from(blocks) * EDID_BLOCK_LEN;
+    if blocks == 0 || expected != extent || extent > dst.len() {
+        return Err(EdidError::TooManyBlocks {
+            blocks: usize::from(blocks),
+        });
+    }
+    let copy = src
+        .get(..extent)
+        .ok_or(EdidError::ShortBuffer { offset: extent })?;
+    let out = dst
+        .get_mut(..extent)
+        .ok_or(EdidError::ShortBuffer { offset: extent })?;
+    out.copy_from_slice(copy);
+    Ok(blocks)
+}
+
 /// Established-timings bit -> (width, height, hz). VESA EDID 1.4 s3.9.
 /// Bit index 0..23 covering bytes 35,36,37 in order (bit7..bit0 each).
 pub const fn established_mode(bit: u8) -> Option<(u32, u32, u32)> {
@@ -1118,6 +1147,65 @@ mod tests {
 
         // Declared 2 extensions but only 1 supplied fails closed.
         assert!(validated_extent(&blob(&[base2, cta])[..256]).is_err());
+    }
+
+    #[test]
+    fn copy_validated_edid_single_block_is_byte_identical_and_zero_pads() {
+        // [A]/[V] GSP cache widening regression guard: for a 1-block EDID the
+        // widened 384-byte destination holds the exact old 128-byte copy and
+        // zeroes the tail; 2/3-block extents copy their whole extent; a
+        // 4-block EDID into the 3-block window refuses, never truncates.
+        let mut base0 = base_1080p60();
+        base0[126] = 0;
+        fix_checksum(&mut base0);
+        let mut dst = [0xAAu8; 384];
+        assert_eq!(copy_validated_edid(&base0, &mut dst), Ok(1));
+        assert_eq!(&dst[..128], &base0[..128]);
+        assert!(dst[128..].iter().all(|&b| b == 0));
+        // Same bytes as the pre-widening single-block copy path.
+        let mut old_style = [0u8; 384];
+        old_style[..128].copy_from_slice(&base0[..128]);
+        assert_eq!(dst, old_style);
+
+        let mut base1 = base_1080p60();
+        base1[126] = 1;
+        fix_checksum(&mut base1);
+        let cta = cta_with_vic97();
+        let mut blob256 = [0u8; 256];
+        blob256[..128].copy_from_slice(&base1);
+        blob256[128..].copy_from_slice(&cta);
+        let mut dst2 = [0x55u8; 384];
+        assert_eq!(copy_validated_edid(&blob256, &mut dst2), Ok(2));
+        assert_eq!(&dst2[..256], &blob256[..]);
+        assert!(dst2[256..].iter().all(|&b| b == 0));
+
+        // 4 declared blocks do not fit the 3-block destination: fail closed.
+        let mut base3 = base_1080p60();
+        base3[126] = 3;
+        fix_checksum(&mut base3);
+        let mut blob512 = [0u8; 512];
+        blob512[..128].copy_from_slice(&base3);
+        let mut ext = cta_with_vic97();
+        let mut i = 1usize;
+        while i < 4 {
+            blob512[i * 128..(i + 1) * 128].copy_from_slice(&ext);
+            i += 1;
+        }
+        let _ = &mut ext;
+        let mut small = [0x77u8; 384];
+        assert_eq!(
+            copy_validated_edid(&blob512, &mut small),
+            Err(EdidError::TooManyBlocks { blocks: 4 })
+        );
+        assert!(small.iter().all(|&b| b == 0));
+        // Invalid checksum propagates as an error with no stale bytes.
+        let mut bad = base0;
+        bad[20] ^= 0x01;
+        let mut dst3 = [0x33u8; 384];
+        assert_eq!(
+            copy_validated_edid(&bad, &mut dst3),
+            Err(EdidError::BadChecksum { block: 0 })
+        );
     }
 
     #[test]

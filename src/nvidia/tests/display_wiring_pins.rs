@@ -116,16 +116,15 @@ fn wi1_retention_is_three_block_fail_closed_and_bounds_checked() {
     assert!(state_code.contains("RETAINED_EDID_BYTES:usize=384"));
     assert!(state_code.contains("MAX_RETAINED_EDID_BLOCKS:u8="));
     assert!(
-        state_code.contains("validated_blocks_for_extent(bytes)"),
-        "retention must validate through the core u8 helper (never wrap)"
+        state_code.contains("copy_validated_edid(bytes,out)"),
+        "retention must validate/copy through the core fail-closed helper"
     );
+    let edid_code = normalized_code(include_str!("../src/gpu/display/edid.rs"));
+    assert!(edid_code.contains("validated_blocks_for_extent(src)?"));
+    assert!(edid_code.contains("Err(EdidError::TooManyBlocks"));
     assert!(
-        state_code.contains("validated_extent(bytes)"),
-        "retention must copy exactly the validated extent"
-    );
-    assert!(
-        state_code.contains("Err(EdidError::TooManyBlocks"),
-        "256-block EDID must be refused, not wrapped"
+        edid_code.contains("dst.fill(0);"),
+        "failed or partial copies must leave the destination zeroed"
     );
     // QDD serving: retained snapshot under state_lock, bounds-checked get,
     // synthetic fallback preserved only when retention has no source.
@@ -158,6 +157,45 @@ fn wi1_retention_is_three_block_fail_closed_and_bounds_checked() {
         "QDD must not serve unretained GSP bytes directly"
     );
     assert!(qdd.contains("serve_device_descriptor("));
+}
+
+#[test]
+fn wi1_c4_gsp_cache_widening_is_bounded_and_validated() {
+    let gsp = normalized_code(include_str!("../../../kernel-wddm/src/gsp_session.rs"));
+    assert!(
+        gsp.contains("pubedid:[u8;crate::display_state::RETAINED_EDID_BYTES]"),
+        "GSP EDID cache must widen to the retained 384-byte extent"
+    );
+    let ampere = normalized_code(include_str!(
+        "../../../kernel-wddm/src/gsp_session/ampere.rs"
+    ));
+    assert!(
+        ampere.contains("copy_validated_edid(src,&mutcandidate)"),
+        "GSP reply copy must go through the validated copy helper"
+    );
+    assert!(
+        !ampere.contains("copy_from_slice(&self.scratch[e..e+128])"),
+        "legacy fixed 128-bit copy must be gone"
+    );
+    // Before/after single-block byte-equality golden (host-executable).
+    use nv_win_core::gpu::display::edid::{copy_validated_edid, EdidError};
+    use nv_win_core::gpu::display::DisplayEngine;
+    let mut disp = DisplayEngine::new();
+    disp.init_zeroed();
+    let old: [u8; 128] = disp.edid_block0;
+    let mut widened = [0xFFu8; 384];
+    assert_eq!(copy_validated_edid(&old, &mut widened), Ok(1));
+    assert_eq!(&widened[..128], &old[..]);
+    assert!(widened[128..].iter().all(|&b| b == 0));
+    // Over-cap/invalid input fails closed with a zeroed destination.
+    let mut bad = old;
+    bad[20] ^= 1;
+    let mut dst = [0xAAu8; 384];
+    assert_eq!(
+        copy_validated_edid(&bad, &mut dst),
+        Err(EdidError::BadChecksum { block: 0 })
+    );
+    assert!(dst.iter().all(|&b| b == 0));
 }
 
 #[test]

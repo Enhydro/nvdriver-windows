@@ -2580,10 +2580,29 @@ impl GspRuntimeSession {
         }
         let e = o + 0x18 + 16;
         if !self.edid_valid {
-            self.edid.copy_from_slice(&self.scratch[e..e + 128]);
-            let sum = self.edid.iter().fold(0u8, |a, &b| a.wrapping_add(b));
-            self.edid_valid =
-                self.edid[0..8] == [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0] && sum == 0;
+            // Widen the GSP cache to the retained extent (3 blocks / 384 B):
+            // copy only bytes actually returned by the RPC (sz), validate the
+            // whole buffer through the core helper, and fail closed (no
+            // published bytes) on any checksum/truncation/over-cap error.
+            let copy_len = (sz as usize).min(self.edid.len());
+            let mut candidate = [0u8; crate::display_state::RETAINED_EDID_BYTES];
+            let valid = match (
+                e.checked_add(copy_len),
+                self.scratch.get(e..e.saturating_add(copy_len)),
+            ) {
+                (Some(end), Some(src)) if end <= self.scratch.len() => {
+                    nv_win_core::gpu::display::edid::copy_validated_edid(src, &mut candidate)
+                        .is_ok()
+                }
+                _ => false,
+            };
+            let sum = candidate[..128.min(copy_len)]
+                .iter()
+                .fold(0u8, |a, &b| a.wrapping_add(b));
+            if valid {
+                self.edid = candidate;
+            }
+            self.edid_valid = valid;
             klog::record(b"AmpEdOk", u64::from(self.edid_valid), u64::from(sum), 0, 0);
         }
         let mut i = 0usize;

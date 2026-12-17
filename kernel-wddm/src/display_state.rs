@@ -10,7 +10,7 @@
 //! wait under the lock. Evidence `[A]` design + `[V]` host pins; no VM/GPU
 //! claim (Phase A store slice, caps-neutral).
 
-use nv_win_core::gpu::display::edid::{validated_blocks_for_extent, validated_extent, EdidError};
+use nv_win_core::gpu::display::edid::copy_validated_edid;
 
 /// Retained EDID byte capacity: 3 blocks (WI-1 OPEN-Q1 starting bound).
 pub const RETAINED_EDID_BYTES: usize = 384;
@@ -90,25 +90,10 @@ impl DisplayState {
     /// block count above `u8::MAX`, or an extent above the 3-block retention
     /// cap (OPEN-Q1) fails closed with `None` and leaves `out` zeroed.
     pub fn prepare_edid_candidate(bytes: &[u8], out: &mut [u8; RETAINED_EDID_BYTES]) -> Option<u8> {
-        let blocks = match validated_blocks_for_extent(bytes) {
-            Ok(b) => b,
-            Err(EdidError::TooManyBlocks { .. }) => return None,
-            Err(_) => return None,
-        };
+        let blocks = copy_validated_edid(bytes, out).ok()?;
         if blocks == 0 || blocks > MAX_RETAINED_EDID_BLOCKS {
             return None;
         }
-        let extent = match validated_extent(bytes) {
-            Ok(ext) => ext,
-            Err(_) => return None,
-        };
-        if extent != usize::from(blocks) * RETAINED_EDID_BLOCK || extent > RETAINED_EDID_BYTES {
-            return None;
-        }
-        let src = bytes.get(..extent)?;
-        out.fill(0);
-        let dst = out.get_mut(..extent)?;
-        dst.copy_from_slice(src);
         Some(blocks)
     }
 
