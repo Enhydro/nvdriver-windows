@@ -397,3 +397,172 @@ fn saturating_extremes_fail_closed_without_overflow() {
     assert!(!slot_free(1, 2, 16));
     assert_eq!(in_flight(1, 2), None);
 }
+
+#[test]
+fn slot_completion_for_maps_every_completion_kind() {
+    assert_eq!(
+        slot_completion_for(CompletionKind::Flipped),
+        Some(SlotCompletion::Presented)
+    );
+    assert_eq!(
+        slot_completion_for(CompletionKind::FailedHonest),
+        Some(SlotCompletion::FailedHonest)
+    );
+    assert_eq!(
+        slot_completion_for(CompletionKind::Cancelled),
+        Some(SlotCompletion::RetiredWithoutPresent)
+    );
+    assert_eq!(
+        slot_completion_for(CompletionKind::Superseded),
+        Some(SlotCompletion::RetiredWithoutPresent)
+    );
+}
+
+#[test]
+fn cancel_then_present_frees_exactly_one_permit() {
+    let mut model = FrameLatencyModel::new(FLAG).unwrap();
+    assert_eq!(model.note_present_submitted(), PresentAdmission::Accepted);
+    assert_eq!(model.note_present_submitted(), PresentAdmission::WouldBlock);
+    assert_eq!(
+        model.on_completion(SlotCompletion::RetiredWithoutPresent),
+        Ok(())
+    );
+    assert_eq!(model.retired_frames(), 1);
+    assert_eq!(model.completed(), 0);
+    assert_eq!(model.failed_frames(), 0);
+    assert!(!model.failed());
+    assert_eq!(model.active_in_flight(), 0);
+    assert!(model.slot_free());
+    assert_eq!(model.permits(), 1);
+    assert_eq!(model.note_present_submitted(), PresentAdmission::Accepted);
+    assert_eq!(model.submitted(), 2);
+    assert_eq!(model.active_in_flight(), 1);
+    assert!(!model.slot_free());
+}
+
+#[test]
+fn failed_honest_after_cancels_closes_only_remaining_active_frames() {
+    let mut model = FrameLatencyModel::new(FLAG).unwrap();
+    model.set_maximum_frame_latency(3).unwrap();
+    for _ in 0..3 {
+        assert_eq!(model.note_present_submitted(), PresentAdmission::Accepted);
+    }
+    assert_eq!(
+        model.on_completion(SlotCompletion::RetiredWithoutPresent),
+        Ok(())
+    );
+    assert_eq!(model.on_completion(SlotCompletion::FailedHonest), Ok(()));
+    assert!(model.failed());
+    assert_eq!(model.completed(), 0);
+    assert_eq!(model.failed_frames(), 2);
+    assert_eq!(model.retired_frames(), 1);
+    assert_eq!(model.active_in_flight(), 0);
+    assert_eq!(model.submitted(), 3);
+    assert_eq!(
+        model.submitted(),
+        model.completed()
+            + model.failed_frames()
+            + model.retired_frames()
+            + model.active_in_flight()
+    );
+    assert_eq!(model.permits(), 0);
+    assert!(!model.slot_free());
+}
+
+#[test]
+fn retired_without_present_identity_over_deterministic_traces() {
+    for max_latency in [1u32, 2, 4, 16] {
+        let mut model = FrameLatencyModel::new(FLAG).unwrap();
+        model.set_maximum_frame_latency(max_latency).unwrap();
+        for step in 0..64u32 {
+            let op = (step * 7 + max_latency) % 5;
+            match op {
+                0 | 1 => {
+                    let _ = model.note_present_submitted();
+                }
+                2 => {
+                    let _ = model.on_completion(SlotCompletion::Presented);
+                }
+                3 => {
+                    let _ = model.on_completion(SlotCompletion::RetiredWithoutPresent);
+                }
+                _ => {
+                    let _ = model.try_wait();
+                }
+            }
+            assert_eq!(
+                model.submitted(),
+                model.completed()
+                    + model.failed_frames()
+                    + model.retired_frames()
+                    + model.active_in_flight()
+            );
+            if model.failed() {
+                assert_eq!(model.permits(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_in_flight_retired_completion_is_refused_unchanged() {
+    let mut model = FrameLatencyModel::new(FLAG).unwrap();
+    let before = model;
+    assert_eq!(
+        model.on_completion(SlotCompletion::RetiredWithoutPresent),
+        Err(FrameLatencyError::InvalidCompletion)
+    );
+    assert_eq!(model, before);
+    assert_eq!(model.retired_frames(), 0);
+}
+
+#[test]
+fn combined_stats_latency_and_chain_completion_drain() {
+    use crate::gpu::display::frame_stats_model::{FrameStatsModel, StatsFeed};
+
+    let mut stats = FrameStatsModel::new();
+    let mut feed = StatsFeed::new();
+    let mut latency = FrameLatencyModel::new(FLAG).unwrap();
+    latency.set_maximum_frame_latency(3).unwrap();
+
+    // Submit 3 frames.
+    for _ in 0..3 {
+        assert_eq!(latency.note_present_submitted(), PresentAdmission::Accepted);
+    }
+
+    // Flip 1: only Flipped feeds stats and maps to Presented.
+    let flipped = slot_completion_for(CompletionKind::Flipped).unwrap();
+    assert_eq!(latency.on_completion(flipped), Ok(()));
+    feed.note_flipped(11).unwrap();
+    assert_eq!(feed.committed_presents(), 1);
+
+    // Cancel 1: RetiredWithoutPresent returns one permit, stats untouched.
+    let cancelled = slot_completion_for(CompletionKind::Cancelled).unwrap();
+    assert_eq!(latency.on_completion(cancelled), Ok(()));
+    assert_eq!(latency.retired_frames(), 1);
+    assert_eq!(feed.committed_presents(), 1);
+
+    // TDR drain: FailedHonest closes only the remaining active frame.
+    let failed = slot_completion_for(CompletionKind::FailedHonest).unwrap();
+    assert_eq!(latency.on_completion(failed), Ok(()));
+    assert_eq!(latency.drain_failed_honest(), 0);
+
+    let snapshot = stats.snapshot(feed.input(1)).unwrap();
+    assert!(snapshot.disjoint);
+    assert_eq!(snapshot.stats.present_count, 1);
+    assert_eq!(snapshot.stats.sync_gpu_time, 0);
+    assert_eq!(latency.completed(), 1);
+    assert_eq!(latency.failed_frames(), 1);
+    assert_eq!(latency.retired_frames(), 1);
+    assert_eq!(latency.active_in_flight(), 0);
+    assert_eq!(latency.permits(), 0);
+    assert!(latency.failed());
+    assert!(!latency.slot_free());
+    assert_eq!(
+        latency.submitted(),
+        latency.completed()
+            + latency.failed_frames()
+            + latency.retired_frames()
+            + latency.active_in_flight()
+    );
+}

@@ -43,8 +43,16 @@
 //! recomputes free permits from `max_latency - in_flight - reserved`
 //! so it never over-signals a slot.
 //!
+//! Accounting identity pinned in tests/fuzz:
+//! `submitted == completed + failed_frames + retired_frames + active`.
+//! `Cancelled`/`Superseded` flip-chain retirements map to
+//! `SlotCompletion::RetiredWithoutPresent`: they return exactly one slot
+//! permit and never count as a present or a failure.
+//!
 //! Evidence `[A]` static contract; `[V]` host unit + fuzz tests only.
-//! Unwired: no KMD call site, no caps change.
+//! Shadow-only KMD accounting (no handle, no signaling); no caps change.
+
+use super::flip_chain_model::CompletionKind;
 
 /// `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` (`dxgi.h`,
 /// public Learn enum page): 64 (`0x40`).
@@ -94,6 +102,23 @@ pub enum SlotCompletion {
     /// Terminal honest failure (flip-chain `FailedHonest`, TDR/stop
     /// drain): must map to wait failure, never a signaled free slot.
     FailedHonest,
+    /// Flip-chain `Cancelled`/`Superseded`: the token never became a
+    /// present, so exactly one slot permit returns while `completed`,
+    /// `failed_frames`, and `failed` stay unchanged.
+    RetiredWithoutPresent,
+}
+
+/// Pure mapping from flip-chain terminal kinds (one-way dependency:
+/// this module names `CompletionKind`; `flip_chain_model` never names
+/// latency types). Every current kind maps to exactly one completion.
+pub const fn slot_completion_for(kind: CompletionKind) -> Option<SlotCompletion> {
+    match kind {
+        CompletionKind::Flipped => Some(SlotCompletion::Presented),
+        CompletionKind::FailedHonest => Some(SlotCompletion::FailedHonest),
+        CompletionKind::Cancelled | CompletionKind::Superseded => {
+            Some(SlotCompletion::RetiredWithoutPresent)
+        }
+    }
 }
 
 /// Result of a non-blocking waitable-object wait probe.
@@ -192,6 +217,8 @@ pub struct FrameLatencyModel {
     reserved: u32,
     failed: bool,
     failed_frames: u64,
+    /// Cancelled/Superseded frames that never presented.
+    retired_without_present: u64,
 }
 
 impl FrameLatencyModel {
@@ -212,6 +239,7 @@ impl FrameLatencyModel {
             reserved: 0,
             failed: false,
             failed_frames: 0,
+            retired_without_present: 0,
         })
     }
 
@@ -246,20 +274,26 @@ impl FrameLatencyModel {
         self.failed_frames
     }
 
-    /// Remaining active (neither completed nor failed) in-flight frames.
+    /// Frames retired without presenting (`Cancelled`/`Superseded`).
+    pub const fn retired_frames(&self) -> u64 {
+        self.retired_without_present
+    }
+
+    /// Remaining active (neither completed, failed, nor retired) frames.
     pub const fn active_in_flight(&self) -> u64 {
         self.submitted
             .saturating_sub(self.completed)
             .saturating_sub(self.failed_frames)
+            .saturating_sub(self.retired_without_present)
     }
 
-    /// Stateful slot predicate: free only while not failed and the pure
-    /// in-flight bound holds.
+    /// Stateful slot predicate: free only while not failed and fewer than
+    /// `max_latency` frames remain active.
     pub const fn slot_free(&self) -> bool {
-        if self.failed {
+        if self.failed || self.max_latency == 0 {
             return false;
         }
-        slot_free(self.submitted, self.completed, self.max_latency)
+        self.active_in_flight() < self.max_latency as u64
     }
 
     /// `IDXGISwapChain2::SetMaximumFrameLatency`. Default 1; validates
@@ -287,7 +321,7 @@ impl FrameLatencyModel {
         if self.failed {
             return PresentAdmission::FailedHonest;
         }
-        if !slot_free(self.submitted, self.completed, self.max_latency) {
+        if self.active_in_flight() >= u64::from(self.max_latency) {
             return PresentAdmission::WouldBlock;
         }
         if self.reserved > 0 {
@@ -343,6 +377,13 @@ impl FrameLatencyModel {
                 self.failed = true;
                 self.permits = 0;
                 self.reserved = 0;
+                Ok(())
+            }
+            SlotCompletion::RetiredWithoutPresent => {
+                self.retired_without_present = self.retired_without_present.saturating_add(1);
+                let in_flight = u32::try_from(self.active_in_flight()).unwrap_or(u32::MAX);
+                let committed = in_flight.saturating_add(self.reserved);
+                self.permits = self.max_latency.saturating_sub(committed);
                 Ok(())
             }
         }

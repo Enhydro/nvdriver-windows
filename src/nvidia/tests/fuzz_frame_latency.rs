@@ -5,8 +5,8 @@
 //!
 //! Invariants asserted after every operation:
 //! - no panic on any random sequence of set/wait/present/completion/drain;
-//! - `completed + failed_frames <= submitted` and active in-flight is
-//!   derived without overflow;
+//! - `submitted == completed + failed_frames + retired_frames + active`
+//!   after every operation, derived without overflow;
 //! - permits equal `max_latency - active_in_flight - reserved` (saturating)
 //!   while not failed;
 //! - a terminal failure zeroes permits/reservation and never signals;
@@ -52,6 +52,7 @@ struct Snapshot {
     reserved: u32,
     failed: bool,
     failed_frames: u64,
+    retired_frames: u64,
     active: u64,
     slot_free: bool,
 }
@@ -65,6 +66,7 @@ fn snapshot(m: &FrameLatencyModel) -> Snapshot {
         reserved: m.reserved(),
         failed: m.failed(),
         failed_frames: m.failed_frames(),
+        retired_frames: m.retired_frames(),
         active: m.active_in_flight(),
         slot_free: m.slot_free(),
     }
@@ -72,10 +74,17 @@ fn snapshot(m: &FrameLatencyModel) -> Snapshot {
 
 fn check(m: &FrameLatencyModel) {
     assert_eq!(
-        in_flight(m.submitted(), m.completed() + m.failed_frames()),
+        in_flight(
+            m.submitted(),
+            m.completed() + m.failed_frames() + m.retired_frames()
+        ),
         Some(m.active_in_flight())
     );
-    assert!(m.completed() + m.failed_frames() <= m.submitted());
+    assert_eq!(
+        m.submitted(),
+        m.completed() + m.failed_frames() + m.retired_frames() + m.active_in_flight(),
+        "accounting identity"
+    );
     assert!(m.permits() <= m.max_latency());
     if m.failed() {
         assert_eq!(m.permits(), 0);
@@ -92,8 +101,14 @@ fn check(m: &FrameLatencyModel) {
         );
         assert_eq!(
             m.slot_free(),
-            slot_free(m.submitted(), m.completed(), m.max_latency())
+            m.active_in_flight() < u64::from(m.max_latency())
         );
+        if m.failed_frames() == 0 && m.retired_frames() == 0 {
+            assert_eq!(
+                m.slot_free(),
+                slot_free(m.submitted(), m.completed(), m.max_latency())
+            );
+        }
     }
 }
 
@@ -143,10 +158,10 @@ fn run(seed: u64, ops: usize) -> Vec<Snapshot> {
                 }
             }
             5 | 6 => {
-                let kind = if rng.below(4) == 0 {
-                    SlotCompletion::FailedHonest
-                } else {
-                    SlotCompletion::Presented
+                let kind = match rng.below(6) {
+                    0 => SlotCompletion::FailedHonest,
+                    1 | 2 => SlotCompletion::RetiredWithoutPresent,
+                    _ => SlotCompletion::Presented,
                 };
                 let before = snapshot(&model);
                 let res = model.on_completion(kind);
@@ -154,6 +169,11 @@ fn run(seed: u64, ops: usize) -> Vec<Snapshot> {
                     assert!(res.is_err());
                 } else {
                     assert!(res.is_ok());
+                    if kind == SlotCompletion::RetiredWithoutPresent {
+                        assert!(!model.failed());
+                        assert_eq!(model.retired_frames(), before.retired_frames + 1);
+                        assert_eq!(model.completed(), before.completed);
+                    }
                 }
             }
             7 if rng.below(8) == 0 => {
@@ -176,6 +196,7 @@ fn run(seed: u64, ops: usize) -> Vec<Snapshot> {
                     model.reserved(),
                     model.failed(),
                     model.failed_frames(),
+                    model.retired_frames(),
                     model.active_in_flight(),
                     model.slot_free(),
                 );
@@ -211,6 +232,7 @@ fn frame_latency_replay_is_deterministic() {
                     x.reserved,
                     x.failed,
                     x.failed_frames,
+                    x.retired_frames,
                     x.active,
                     x.slot_free
                 ),
@@ -222,6 +244,7 @@ fn frame_latency_replay_is_deterministic() {
                     y.reserved,
                     y.failed,
                     y.failed_frames,
+                    y.retired_frames,
                     y.active,
                     y.slot_free
                 ),
