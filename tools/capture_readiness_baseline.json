@@ -1,30 +1,6 @@
 {
   "gaps": [
     {
-      "detail": "alloc_size = ((info.size as u64) + 0xfff) & !0xfff;",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "fn": "dxgk_ddi_create_allocation",
-      "kind": "escape_f4_unchecked_round"
-    },
-    {
-      "detail": "alloc_size = ((u64::from(w[5]) * u64::from(w[3])).max(0x1000) + 0xfff) & !0xfff;",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "fn": "dxgk_ddi_create_allocation",
-      "kind": "escape_f4_unchecked_round"
-    },
-    {
-      "detail": "alloc_size = (raw_sz + 0xfff) & !0xfff;",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "fn": "dxgk_ddi_create_allocation",
-      "kind": "escape_f4_unchecked_round"
-    },
-    {
-      "detail": "alloc_size = (u64::from(bytes) + 0xfff) & !0xfff;",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "fn": "dxgk_ddi_create_allocation",
-      "kind": "escape_f4_unchecked_round"
-    },
-    {
       "detail": "core::ptr::copy_nonoverlapping(",
       "file": "kernel-wddm/src/dxgk.rs",
       "fn": "dxgk_ddi_escape",
@@ -71,12 +47,6 @@
       "file": "kernel-wddm/src/dxgk.rs",
       "fn": "dxgk_ddi_escape",
       "kind": "escape_f1_raw_copy"
-    },
-    {
-      "detail": "(raw + 0xfff) & !0xfff",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "fn": "dxgk_ddi_open_allocation",
-      "kind": "escape_f4_unchecked_round"
     },
     {
       "detail": "success_without_programming",
