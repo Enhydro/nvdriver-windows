@@ -25,6 +25,19 @@
 //! path sits behind the hardwired gate-6 deny and the C4 seat never
 //! returns `SEAT_OK` until FLIP-5, so the per-flip re-arm call site is
 //! unreachable. The mapped page is never written through.
+//!
+//! FLIP-4b stop/TDR release seat: `stop_vblank` / `tdr_reset` /
+//! `restart_after_tdr` clear proof/readiness (and now stash the
+//! withdrawn VA as pending-release) but never unmap; the DDI seats call
+//! `release_pending_notifier_record` at PASSIVE_LEVEL outside
+//! `state_lock` to take + unmap exactly once. Quiesce basis (SRC-2b,
+//! public WDK interrupt contract): the ISR at DIRQL may only dismiss,
+//! `DxgkCbNotifyInterrupt`, and `DxgkCbQueueDpc` — it never reads the
+//! mapped VA (lock-free seqlock snapshot only) — and the one-per-adapter
+//! DPC sampler reads only the published VA under `state_lock`, which the
+//! preceding clear already zeroed. So once the clear has landed under
+//! the lock, unmapping the pending VA cannot race any reader; Stop /
+//! Remove additionally release only after the completion-poller join.
 
 use crate::nt::{MmMapIoSpaceEx, MmUnmapIoSpace, Pvoid, PAGE_NOCACHE, PAGE_READWRITE};
 use crate::sync::SpinLock;
@@ -195,10 +208,33 @@ pub(crate) fn bind_notifier_for_registration(
     0
 }
 
+/// Stash a withdrawn VA as pending-release under `state_lock` (FLIP-4b):
+/// the non-quiesced unbind arm retains the mapping for the next PASSIVE
+/// release instead of dropping the VA (the pre-FLIP-4b leak).
+fn stash_pending_release(state: &mut VblankChainState, lock: &SpinLock, va: usize) {
+    // SAFETY: state_lock was initialized at AddDevice before first use;
+    // acquisition raises IRQL to DISPATCH_LEVEL; the stash is one bounded
+    // plain-state write with the one-pending rule in the setter.
+    let _guard = unsafe { lock.lock_raise_to_dpc() };
+    vblank_chain::note_notifier_pending_release(state, va);
+}
+
+/// Take the pending-release VA under `state_lock` (FLIP-4b drain): the
+/// field is zeroed by the take, so the caller's PASSIVE unmap runs
+/// exactly once per withdrawn VA. No mapping token in this slice.
+fn take_pending_release(state: &mut VblankChainState, lock: &SpinLock) -> usize {
+    // SAFETY: state_lock was initialized at AddDevice before first use;
+    // acquisition raises IRQL to DISPATCH_LEVEL; the take is one bounded
+    // plain-state read+clear.
+    let _guard = unsafe { lock.lock_raise_to_dpc() };
+    vblank_chain::take_notifier_pending_release(state)
+}
+
 /// Unbind the notifier record (PASSIVE, plan §11.4 lifetime rule): clear
 /// readiness/binding under `state_lock` FIRST, then unmap only when the
 /// caller attests the drain is quiesced. Returns 0 cleared/released,
-/// 1 cleared but mapping retained (caller did not attest quiescence).
+/// 1 cleared but mapping retained as pending-release (caller did not
+/// attest quiescence; the next PASSIVE release seat unmaps it once).
 pub(crate) fn unbind_notifier_record(
     state: &mut VblankChainState,
     lock: &SpinLock,
@@ -209,9 +245,32 @@ pub(crate) fn unbind_notifier_record(
         return 0;
     }
     if !quiesced {
+        stash_pending_release(state, lock, old_va);
         return 1;
     }
     release_record_mapping(old_va);
+    0
+}
+
+/// PASSIVE_LIFECYCLE release seat for stop/TDR/restart (FLIP-4b): take
+/// the pending-release VA under `state_lock` FIRST (zeroing the field),
+/// then unmap it outside the lock exactly once. Returns 0 released (or
+/// nothing pending — idempotent no-op).
+///
+/// IRQL: PASSIVE_LEVEL only (the unmap may wait; `MmUnmapIoSpace` is a
+/// PASSIVE operation). Callers at DIRQL/DISPATCH must NOT call this:
+/// they only clear (which stashes the VA) and the next PASSIVE seat —
+/// `DxgkDdiStopDevice`, `DxgkDdiRemoveDevice`, `DxgkDdiResetFromTimeout`,
+/// or `DxgkDdiRestartFromTimeout` — drains it. Quiesce: see the module
+/// SRC-2b note; Stop/Remove call this only after their poller join.
+pub(crate) fn release_pending_notifier_record(
+    state: &mut VblankChainState,
+    lock: &SpinLock,
+) -> u64 {
+    let pending_va = take_pending_release(state, lock);
+    if pending_va != 0 {
+        release_record_mapping(pending_va);
+    }
     0
 }
 

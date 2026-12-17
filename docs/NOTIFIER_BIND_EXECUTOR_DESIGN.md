@@ -177,3 +177,36 @@ mode passes.
    for the 4 KiB record page and the sole-writer pin extension
    when the executor lands (plan F6 recheck) are KMD-lead items;
    the core model asserts neither.
+
+## 7. FLIP-4b: stop/TDR/restart PASSIVE release seat
+
+`stop_vblank` / `tdr_reset` / `restart_after_tdr` clear
+proof/readiness under `state_lock` but (pre-FLIP-4b) dropped the
+mapped VA by zeroing `notifier_mapped_va`, leaking the 4 KiB page.
+The seat now stashes the withdrawn VA as `notifier_pending_release_va`
+(one pending at most; a second distinct VA while occupied is
+abandoned leak-safe, never double-unmapped) and the PASSIVE DDI
+seats drain it exactly once via
+`dxgk::notifier_bind::release_pending_notifier_record`
+(take-under-lock, then unmap outside the lock):
+`DxgkDdiStopDevice` / `DxgkDdiRemoveDevice` after the
+completion-poller join (Remove before the context free), and
+`DxgkDdiResetFromTimeout` / `DxgkDdiRestartFromTimeout` (both
+PASSIVE_LEVEL [D]) after their lock-held clears. A clear at
+DIRQL/DISPATCH only stashes; the next PASSIVE seat drains (Restart
+is that point for a deferred reset; D3/surprise stops stash for
+Remove/Stop). Non-quiesced `unbind_notifier_record` likewise
+stashes instead of dropping.
+
+Quiesce basis (SRC-2b, public WDK interrupt contract): the ISR at
+DIRQL only dismisses, `DxgkCbNotifyInterrupt`s, and
+`DxgkCbQueueDpc`s — it never reads the mapped VA — and the
+one-per-adapter DPC sampler reads only the published VA under
+`state_lock`, already zeroed by the clear. So no reader can race
+the unmap once the clear has landed. Pins:
+`tests/parity/test_notifier_bind_seat.py` (take-before-unmap,
+poller-join ordering, TDR PASSIVE ordering, no unmap in ISR/DPC);
+host lifecycle in `notifier_bind_model/tests.rs`
+(`pending_release_survives_a_deferred_restart_clear_and_unmaps_once`,
+`stop_clear_then_immediate_passive_release_unmaps_exactly_once`).
+**[A]/[V]** offline only; no `[VM]`/`[H]` claim.

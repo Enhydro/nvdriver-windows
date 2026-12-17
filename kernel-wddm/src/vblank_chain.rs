@@ -224,6 +224,19 @@ pub struct VblankChainState {
     /// Set by the C3 executor at bind (PASSIVE map), cleared
     /// by `clear_readiness` before the PASSIVE unmap point.
     notifier_mapped_va: usize,
+    /// FLIP-4b deferred unmap: the withdrawn record VA awaiting its
+    /// single PASSIVE `MmUnmapIoSpace` (0 = none pending). Written by
+    /// `clear_readiness` (stop/TDR/restart) when it drops the published
+    /// VA, and by the executor's non-quiesced unbind stash; taken (and
+    /// zeroed) under `state_lock` by the PASSIVE release seat in
+    /// `dxgk::notifier_bind`, which unmaps only after the take. At most
+    /// one VA is ever pending: a second distinct VA offered while one
+    /// is pending is abandoned (page leaks, never double-unmaps and
+    /// never use-after-unmap) — correct call sequences withdraw before
+    /// every rebind, so the collision arm is unreachable by contract.
+    /// A fresh in-place chain (D0) zeroes this field; a still-pending
+    /// VA at that point leaks the same safe way.
+    notifier_pending_release_va: usize,
     /// Head armed before the last TDR reset (A6): the re-arm source for
     /// `restart_after_tdr`. `None` when no head was armed or after stop.
     tdr_head: Option<u8>,
@@ -347,6 +360,10 @@ impl VblankChainState {
             );
             core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_record_pa), 0);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).notifier_mapped_va), 0);
+            core::ptr::write(
+                core::ptr::addr_of_mut!((*dst).notifier_pending_release_va),
+                0,
+            );
             core::ptr::write(core::ptr::addr_of_mut!((*dst).tdr_head), None);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_freq), qpc_freq);
             core::ptr::write(core::ptr::addr_of_mut!((*dst).qpc_base), qpc_now_counts());
@@ -1737,7 +1754,45 @@ fn clear_readiness(state: &mut VblankChainState, reason: ClearReason, unbind_cha
     }
     state.readiness.clear(reason);
     state.notifier_record_pa = 0;
+    // FLIP-4b: defer the unmap, never drop the VA. The published VA is
+    // cleared here (sampler fails closed from this instant); the page
+    // itself is unmapped later by the PASSIVE release seat, which takes
+    // `notifier_pending_release_va` under the lock first. `note_` helper
+    // owns the one-pending rule (see the field doc).
+    let withdrawn_va = state.notifier_mapped_va;
     state.notifier_mapped_va = 0;
+    note_notifier_pending_release(state, withdrawn_va);
+}
+
+/// FLIP-4b pending-release stash (sole writer besides init/take): retain
+/// `va` for the next PASSIVE release when the sampler can no longer see
+/// it. A zero VA is a no-op; when a VA is already pending the first one
+/// wins and a distinct second VA is abandoned (leak-safe, see field doc).
+///
+/// IRQL: any IRQL the caller already holds under `state_lock`.
+pub(crate) fn note_notifier_pending_release(state: &mut VblankChainState, va: usize) {
+    if va != 0 && state.notifier_pending_release_va == 0 {
+        state.notifier_pending_release_va = va;
+    }
+}
+
+/// FLIP-4b pending-release take (sole drain): return the pending VA and
+/// zero the field, so the PASSIVE seat unmaps it exactly once. Returns 0
+/// when nothing is pending (release is then a no-op).
+///
+/// IRQL: any IRQL the caller already holds under `state_lock`.
+pub(crate) fn take_notifier_pending_release(state: &mut VblankChainState) -> usize {
+    let va = state.notifier_pending_release_va;
+    state.notifier_pending_release_va = 0;
+    va
+}
+
+/// Withdrawn notifier VA awaiting its PASSIVE unmap (0 = none pending).
+/// Pure read for the release seat's caller and parity pins.
+///
+/// IRQL: any (pure read under the caller's lock).
+pub(crate) fn notifier_pending_release_va(state: &VblankChainState) -> usize {
+    state.notifier_pending_release_va
 }
 
 /// Count one arm-seat failure (audit F-d). Sticky; read by the

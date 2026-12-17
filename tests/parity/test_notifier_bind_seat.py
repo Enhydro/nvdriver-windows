@@ -236,6 +236,103 @@ class NotifierBindSeatTests(unittest.TestCase):
         # cached lock acquisition in the hook is after refresh only.
         self.assertLess(hook.index("refresh_notifier_snapshot"), hook.index("lock_raise_to_dpc"))
 
+    def test_pending_release_take_precedes_unmap_and_stash_retains_va(self) -> None:
+        # FLIP-4b: the PASSIVE release seat takes (zeroing) the pending
+        # VA under the lock FIRST, then unmaps outside the lock; the
+        # non-quiesced unbind arm stashes instead of dropping the VA.
+        release = _fn_body(self.module, "release_pending_notifier_record")
+        take_at = release.index("take_pending_release(state, lock)")
+        unmap_at = release.index("release_record_mapping(pending_va)")
+        self.assertLess(take_at, unmap_at, "take must precede unmap")
+        self.assertNotIn("lock_raise_to_dpc", release)
+        self.assertNotIn("MmUnmapIoSpace", release)
+        take = _fn_body(self.module, "take_pending_release")
+        self.assertIn("lock_raise_to_dpc", take)
+        self.assertIn("take_notifier_pending_release(state)", take)
+        for forbidden in ("MmUnmapIoSpace", "release_record_mapping("):
+            self.assertNotIn(forbidden, take, forbidden)
+        stash = _fn_body(self.module, "stash_pending_release")
+        self.assertIn("lock_raise_to_dpc", stash)
+        self.assertIn("note_notifier_pending_release(state, va)", stash)
+        unbind = _fn_body(self.module, "unbind_notifier_record")
+        self.assertLess(
+            unbind.index("stash_pending_release(state, lock, old_va)"),
+            unbind.index("return 1"),
+            "non-quiesced unbind must retain the VA as pending-release",
+        )
+        # Kernel state: the clear captures the published VA and stashes
+        # it (one-pending rule) before zeroing the published field.
+        clear = _fn_body(self.vblank, "clear_readiness")
+        capture_at = clear.index("let withdrawn_va = state.notifier_mapped_va")
+        zero_at = clear.index("state.notifier_mapped_va = 0")
+        stash_at = clear.index("note_notifier_pending_release(state, withdrawn_va)")
+        self.assertLess(capture_at, zero_at)
+        self.assertLess(zero_at, stash_at)
+        note = _fn_body(self.vblank, "note_notifier_pending_release")
+        self.assertIn("va != 0", note)
+        self.assertIn("state.notifier_pending_release_va == 0", note)
+        take_state = _fn_body(self.vblank, "take_notifier_pending_release")
+        self.assertIn("state.notifier_pending_release_va = 0", take_state)
+
+    def test_stop_remove_release_only_after_poller_join(self) -> None:
+        # FLIP-4b wiring: Stop/Remove clear first, join the poller, and
+        # only then take+unmap at PASSIVE outside the lock; Remove
+        # releases before the context free (the pending VA lives in it).
+        for fn_name in ("dxgk_ddi_stop_device", "dxgk_ddi_remove_device"):
+            body = _fn_body(self.dxgk, fn_name)
+            clear_at = body.index("vblank_chain::stop_vblank(")
+            guard_at = body.index("if !poller_stopped")
+            release_at = body.index("release_pending_notifier_record(")
+            self.assertLess(clear_at, guard_at)
+            self.assertLess(guard_at, release_at, f"{fn_name}: release after poller join")
+            self.assertEqual(body.count("release_pending_notifier_record("), 1)
+            self.assertNotIn("lock_raise_to_dpc", body[guard_at:release_at])
+        remove = _fn_body(self.dxgk, "dxgk_ddi_remove_device")
+        self.assertLess(
+            remove.index("release_pending_notifier_record("),
+            remove.index("ExFreePoolWithTag(miniport_device_context"),
+            "Remove must unmap before freeing the context holding the VA",
+        )
+
+    def test_tdr_release_seats_run_at_passive_after_the_clear(self) -> None:
+        # Reset/RestartFromTimeout are PASSIVE_LEVEL [D] (raw doc pin);
+        # each clears under the lock first, then releases at PASSIVE.
+        raw = _read("kernel-wddm/src/dxgk.rs")
+        for fn_name, clear_tok in (
+            ("dxgk_ddi_reset_from_timeout", "vblank_chain::tdr_reset("),
+            ("dxgk_ddi_restart_from_timeout", "vblank_chain::restart_after_tdr("),
+        ):
+            head = raw.index(f"fn {fn_name}(")
+            doc = raw[max(0, head - 600):head]
+            self.assertIn("IRQL: PASSIVE_LEVEL", doc, fn_name)
+            body = _fn_body(self.dxgk, fn_name)
+            self.assertLess(
+                body.index(clear_tok),
+                body.index("release_pending_notifier_record("),
+                f"{fn_name}: clear must precede the PASSIVE release",
+            )
+            self.assertEqual(body.count("release_pending_notifier_record("), 1)
+
+    def test_no_release_or_unmap_in_isr_or_dpc(self) -> None:
+        # SRC-2b: the DIRQL ISR only dismisses/notifies/queues the DPC;
+        # the DPC sampler reads the published VA under the lock. Neither
+        # path may take, unmap, or map a notifier page.
+        bodies = [
+            _fn_body(self.dxgk, "dxgk_ddi_interrupt_routine"),
+            _fn_body(self.dxgk, "dxgk_ddi_dpc_routine"),
+            _fn_body(self.vblank, "isr_claim_and_notify"),
+            _fn_body(self.vblank, "drain_to_notify"),
+        ]
+        for body in bodies:
+            for forbidden in (
+                "release_pending_notifier_record(",
+                "release_record_mapping(",
+                "MmUnmapIoSpace",
+                "MmMapIoSpaceEx",
+                "take_notifier_pending_release(",
+            ):
+                self.assertNotIn(forbidden, body, forbidden)
+
     def _functions(self) -> list[str]:
         return re.findall(r"fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", self.module)
 
