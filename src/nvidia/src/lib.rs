@@ -12,4 +12,5 @@ pub mod hw_gate;
 pub mod mmu;
 pub mod rmapi;
 pub mod tdr_recovery;
+pub mod tdr_verdict;
 pub mod wddm_state;
