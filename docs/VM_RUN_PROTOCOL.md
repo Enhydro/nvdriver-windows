@@ -82,7 +82,11 @@ are at the tree this text was refreshed against).
 ```bash
 tools/vfio/preflight_host_safety.sh
 python3 tools/host_safety_report.py --json
+python3 tools/check_capture_readiness.py <stock_dir> [<nvdriver_dir>]
 ```
+
+Capture dirs pass `check_capture_readiness.py` before diff
+(`tools/diff_parity_capture.py` remains the downstream verdict).
 
 All scorecard rows must pass (previous boot clean or acknowledged,
 `~/.nvdriver-hw-ok` present, launch gate satisfied, AER/link/IOMMU

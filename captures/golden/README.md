@@ -7,3 +7,14 @@ This directory mirrors `nvdriver/captures/golden/` and will hold canonical basel
 - `known-gaps.tsv` — Open parity gaps vs. stock `621.47` (must be driven to 0 per milestone).
 
 No proprietary binaries are stored here.
+
+Before diffing a capture pair with `tools/diff_parity_capture.py`, run
+the preflight readiness gate:
+
+```sh
+python3 tools/check_capture_readiness.py <stock_dir> [<nvdriver_dir>] [--json]
+```
+
+It checks baseline metadata, Display PnP PCI IDs, `nvidia-smi` header/rows,
+Vulkan presence (or explicit absence), provenance fields, and stock/nvdriver
+GPU pairing without writing any files.
