@@ -53,6 +53,15 @@ follows:
 | Skip-cargo scorecard | `NVDRIVER_PARITY_TIMEOUT_S=1800 python3 tools/run_offline_parity_checks.py --skip-cargo` | lane changed `tools/` or `tests/parity/` and a scorecard-shaped check is needed (landing gate still runs the full one) |
 | Full gate (landing) | `python3 tools/run_offline_parity_checks.py` (or `tools/validate_all.ps1` on the Windows builder) | landing helpers, per batch |
 
+**[A]** `tools/check_fast_gate.sh [--skip-cargo] [--base REF]`
+automates the lane fast gate: fmt, clippy, and workspace tests, then
+only audits for files touched vs `--base` (docs links/metadata/freshness;
+coverage-matrix baseline + freshness for core Rust changes; display
+test coverage for display changes; clean-room sources for code/tool
+changes). `--skip-cargo` skips only the cargo steps and runs the touched
+audits, mirroring the scorecard skip-cargo variant; tests are in
+`tests/parity/test_check_fast_gate.py`. `[V]`
+
 **[A]** Timing context (loaded-host measurements, DS-W2 J4):
 full discover was 634 tests / 1139.1 s before the G6-6 cascade
 split (dashboard cascade trio alone 697 s); default discover
