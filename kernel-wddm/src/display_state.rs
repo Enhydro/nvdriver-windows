@@ -12,6 +12,7 @@
 
 use nv_win_core::gpu::display::edid::copy_validated_edid;
 use nv_win_core::gpu::display::hdr_static_model::{decode_edid_hdr_info_or_none, SinkHdrInfo};
+use nv_win_core::gpu::display::vrr_range_model::{parse_vrr_range_or_none, DeclaredVrrRange};
 
 /// Retained EDID byte capacity: 3 blocks (WI-1 OPEN-Q1 starting bound).
 pub const RETAINED_EDID_BYTES: usize = 384;
@@ -57,11 +58,14 @@ impl EdidRetention {
 pub struct SinkFacts {
     /// WI-3 sink HDR facts (`NONE` = deny-all).
     pub hdr: SinkHdrInfo,
+    /// WI-4 sink-declared VRR range (`None` = no VRR claim).
+    pub vrr: Option<DeclaredVrrRange>,
 }
 
 impl SinkFacts {
     pub const NONE: Self = Self {
         hdr: SinkHdrInfo::NONE,
+        vrr: None,
     };
 }
 
@@ -145,15 +149,18 @@ impl DisplayState {
         };
         let mut src = [0u8; RETAINED_EDID_BYTES];
         src.copy_from_slice(candidate);
-        // WI-3 store flow: decode HDR facts from the validated snapshot and
-        // publish whole-struct (any decoder Err -> NONE, never partial/stale).
+        // WI-3/WI-4 store flow: decode sink facts from the validated snapshot
+        // and publish whole values (any decoder Err -> NONE/None, never
+        // partial/stale across generations).
         let hdr = decode_edid_hdr_info_or_none(&src[..extent]);
+        let vrr = parse_vrr_range_or_none(&src[..extent]);
         self.edid_retained = EdidRetention {
             buf: src,
             validated_blocks: blocks,
             generation: next,
         };
         self.sink_facts.hdr = hdr;
+        self.sink_facts.vrr = vrr;
         true
     }
 
