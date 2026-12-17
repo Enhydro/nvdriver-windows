@@ -82,9 +82,15 @@ impl NtStatus {
     pub const PENDING: Self = Self(0x0000_0103_u32 as i32);
     pub const UNSUCCESSFUL: Self = Self(0xC000_0001_u32 as i32);
     pub const NOT_IMPLEMENTED: Self = Self(0xC000_0002_u32 as i32);
-    /// `STATUS_INVALID_HANDLE` — returned for an unresolved DXGK handle
-    /// per the public `DXGKCB_GETHANDLEDATA` contract (NULL callback
-    /// return: dxgkrnl could not resolve the caller handle).
+    /// `STATUS_INVALID_HANDLE` (0xC0000008). Numeric pinned by Microsoft
+    /// Learn MS-ERREF "NTSTATUS Values" (CC BY 4.0):
+    /// <https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55>
+    /// Returned for an unresolved DXGK handle per the public
+    /// `DXGKCB_GETHANDLEDATA` contract (NULL callback return: dxgkrnl
+    /// could not resolve the caller handle). DDI contract: a NULL return
+    /// from `DxgkCbGetHandleData`, `DxgkCbGetHandleParent`, or an
+    /// unexpected NULL from `DxgkCbEnumHandleChildren` requires the
+    /// current DDI to fail with `STATUS_INVALID_HANDLE`.
     pub const INVALID_HANDLE: Self = Self(0xC000_0008_u32 as i32);
     pub const INVALID_PARAMETER: Self = Self(0xC000_000D_u32 as i32);
     pub const NO_SUCH_DEVICE: Self = Self(0xC000_000E_u32 as i32);

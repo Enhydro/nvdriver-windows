@@ -15,4 +15,5 @@ pub mod optin_state;
 pub mod rmapi;
 pub mod tdr_recovery;
 pub mod tdr_verdict;
+pub mod wddm_ddi_contracts_model;
 pub mod wddm_state;
