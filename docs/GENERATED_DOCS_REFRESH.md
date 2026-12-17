@@ -82,7 +82,6 @@ fuzz/diff-covered and the shrink-only baseline remains at 2 modules
 |---|---|---|---|
 | `docs/TEST_COVERAGE_MATRIX.md` | `python3 tools/audit_test_coverage_matrix.py --markdown docs/TEST_COVERAGE_MATRIX.md` | `dma_sg_iommu_model` unit tests 9 → 14; modules 144 → 146 (new `adapter`/`engine` rows, integration + fuzz/diff yes); `no_fuzz_diff` 2 → 2 | Yes — new submodule rows + test count |
 | `docs/KERNEL_STACK_FRAMES.md` | `python3 tools/audit_kernel_stack_frames.py --markdown docs/KERNEL_STACK_FRAMES.md` | Files scanned 225 → 227 (new `adapter.rs`/`engine.rs` core files); 0 findings, 0 new | Yes — scanned-file count only |
->>>>>>> 76971267fa59e1bb740bec46245889b1df8a6498
 ## 2026-12-16 — ReBAR BAR_SIZE bit-13 fail-closed (OPEN Q1)
 
 Regenerated the registered test-coverage matrix after adding the
@@ -121,7 +120,6 @@ hand edits to generated files. **[A]**
 | `docs/MODEL_WIRING_AUDIT.md` | `python3 tools/audit_model_wiring.py --markdown docs/MODEL_WIRING_AUDIT.md` | 62 models (was 61): WIRED 3, PARTIAL 25, UNWIRED 34; new `rebar_model` UNWIRED row (surface 17, 0 call sites) | Yes — totals + new model section |
 | `docs/TEST_COVERAGE_MATRIX.md` | `python3 tools/audit_test_coverage_matrix.py --markdown docs/TEST_COVERAGE_MATRIX.md` | 145 modules (was 144); new `rebar_model` row 19 unit, integration/fuzz yes; no-fuzz baseline unchanged (2), new gaps 0 | Yes — summary counts + new row |
 | `docs/KERNEL_STACK_FRAMES.md` | `python3 tools/audit_kernel_stack_frames.py --markdown docs/KERNEL_STACK_FRAMES.md` | 227 files scanned (was 225), 0 findings, baseline unchanged | Yes — file count only |
->>>>>>> 640e31ec781eadd5257cd0296197d8a866624cfb
 
 ## 2026-12-12 — G5-2 publisher/ack model
 
