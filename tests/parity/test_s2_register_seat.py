@@ -72,11 +72,24 @@ class S2RegisterSeatTests(unittest.TestCase):
     def test_step5_registers_then_resident_with_unregister_rollback(self) -> None:
         body = self.ampere[self.ampere.index("fn ampere_s2_step5_register"):]
         body = body[: body.index("\n}\n")]
-        backing = body.index("plan_registration_backing")
-        slot_alloc = body.index("&slot.alloc")
-        register = body.index("vblank_chain::register_buffer(state")
-        resident = body.index("vblank_chain::note_buffer_resident(state, request.slot, true)")
-        unregister = body.index("vblank_chain::unregister_buffer(state, request.slot)")
+        compact = "".join(body.split())
+        self.assertIn("registration_alloc_id(slot.dxgk_handle", compact)
+        self.assertNotIn("backing.alloc_id=", compact)
+        self.assertNotIn("request.dxgk_allocation_handle", compact)
+        backing = compact.index("plan_registration_backing")
+        slot_alloc = compact.index("&slot.alloc")
+        identity = compact.index("registration_alloc_id(slot.dxgk_handle")
+        register = compact.index(
+            "vblank_chain::register_buffer(state,request.slot,"
+            "dxgk_handle,backing"
+        )
+        resident = compact.index(
+            "vblank_chain::note_buffer_resident(state,request.slot,true)"
+        )
+        unregister = compact.index(
+            "vblank_chain::unregister_buffer(state,request.slot)"
+        )
+        self.assertLess(identity, register)
         self.assertLess(backing, register)
         self.assertLess(slot_alloc, register)
         self.assertLess(register, resident)

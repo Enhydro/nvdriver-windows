@@ -10,6 +10,7 @@ pub mod gpu;
 pub mod hardware;
 pub mod hw_gate;
 pub mod mmu;
+pub mod optin_state;
 pub mod rmapi;
 pub mod tdr_recovery;
 pub mod tdr_verdict;

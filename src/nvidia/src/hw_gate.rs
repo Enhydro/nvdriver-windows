@@ -219,6 +219,26 @@ pub const fn evaluate_gate6(inputs: &Gate6Inputs) -> GateDecision {
     GateDecision::Allow
 }
 
+/// Additive gate-6 stage authorization order: `completed_stage` is the last
+/// authorized stage code (0 = none); the request must be its immediate
+/// successor (6a 1 -> 6b 2 -> 6c 3 -> 6d 4). Skips and regressions deny, and
+/// a saturated counter cannot advance. Pure transition helper for the KMD
+/// opt-in state; predicate semantics above are unchanged.
+pub const fn next_gate6_stage_decision(
+    completed_stage: u8,
+    requested_stage: Gate6Stage,
+) -> GateDecision {
+    let expected = match completed_stage.checked_add(1) {
+        Some(stage) => stage,
+        None => return GateDecision::Deny(DenyReason::CounterSaturated),
+    };
+    if expected == requested_stage.code() {
+        GateDecision::Allow
+    } else {
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +513,58 @@ mod tests {
                 authorized_stage: 0,
                 ..base
             }),
+        );
+    }
+
+    #[test]
+    fn gate6_stage_order_ladder_allows_only_immediate_successor() {
+        // 0 -> 6a -> 6b -> 6c -> 6d advances one step at a time.
+        let ladder = [
+            Gate6Stage::StaticScanout,
+            Gate6Stage::FlipChain,
+            Gate6Stage::CursorGammaModeset,
+            Gate6Stage::Lifecycle,
+        ];
+        let mut completed = 0u8;
+        for stage in ladder {
+            assert_eq!(
+                next_gate6_stage_decision(completed, stage),
+                GateDecision::Allow
+            );
+            // Skip-ahead (a later stage) and regression (the completed
+            // stage itself) both deny.
+            for other in ladder {
+                if other != stage {
+                    assert_eq!(
+                        next_gate6_stage_decision(completed, other),
+                        GateDecision::Deny(DenyReason::OutOfOrder)
+                    );
+                }
+            }
+            completed = stage.code();
+        }
+        // Authorize 6b before 6a denies; after 6b, 6a and 6c deny (6c is
+        // allowed only when completed == 6b).
+        assert_eq!(
+            next_gate6_stage_decision(0, Gate6Stage::FlipChain),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+        assert_eq!(
+            next_gate6_stage_decision(Gate6Stage::FlipChain.code(), Gate6Stage::StaticScanout),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+        assert_eq!(
+            next_gate6_stage_decision(Gate6Stage::FlipChain.code(), Gate6Stage::FlipChain),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+        assert_eq!(
+            next_gate6_stage_decision(Gate6Stage::Lifecycle.code(), Gate6Stage::Lifecycle),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+        // Saturated progress cannot advance.
+        assert_eq!(
+            next_gate6_stage_decision(255, Gate6Stage::StaticScanout),
+            GateDecision::Deny(DenyReason::CounterSaturated)
         );
     }
 }

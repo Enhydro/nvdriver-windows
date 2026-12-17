@@ -82,6 +82,10 @@ impl NtStatus {
     pub const PENDING: Self = Self(0x0000_0103_u32 as i32);
     pub const UNSUCCESSFUL: Self = Self(0xC000_0001_u32 as i32);
     pub const NOT_IMPLEMENTED: Self = Self(0xC000_0002_u32 as i32);
+    /// `STATUS_INVALID_HANDLE` — returned for an unresolved DXGK handle
+    /// per the public `DXGKCB_GETHANDLEDATA` contract (NULL callback
+    /// return: dxgkrnl could not resolve the caller handle).
+    pub const INVALID_HANDLE: Self = Self(0xC000_0008_u32 as i32);
     pub const INVALID_PARAMETER: Self = Self(0xC000_000D_u32 as i32);
     pub const NO_SUCH_DEVICE: Self = Self(0xC000_000E_u32 as i32);
     pub const INVALID_DEVICE_REQUEST: Self = Self(0xC000_0010_u32 as i32);
@@ -351,6 +355,8 @@ mod tests {
     fn roundtrip_and_status_mapping() {
         assert!(NtStatus::SUCCESS.is_success());
         assert!(!NtStatus::INVALID_PARAMETER.is_success());
+        assert!(!NtStatus::INVALID_HANDLE.is_success());
+        assert_eq!(NtStatus::INVALID_HANDLE.raw(), 0xC000_0008_u32 as i32);
         assert_eq!(NtStatus::from_nv_status(NvStatus::OK), NtStatus::SUCCESS);
         assert_eq!(
             NtStatus::from_nv_status(NvStatus::NOT_SUPPORTED),

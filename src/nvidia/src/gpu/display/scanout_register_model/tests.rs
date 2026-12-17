@@ -1218,14 +1218,42 @@ fn s2_arena_bound_covers_v2_and_v3_minimums() {
     }
 }
 
+struct FixedHandleResolver(Option<usize>);
+
+impl DxgkHandleDataResolver for FixedHandleResolver {
+    fn resolve_alloc_handle_data(&self, _dxgk_handle: u64) -> Option<usize> {
+        self.0
+    }
+}
+
+fn validated_handle(handle: u64) -> ValidatedAllocHandle {
+    ValidatedAllocHandle::validate_caller_handle(handle, &FixedHandleResolver(Some(0x2000)))
+        .expect("resolved handle validates")
+}
+
 #[test]
-fn validated_alloc_handle_refuses_zero_and_accepts_nonzero() {
+fn validated_alloc_handle_requires_gethandledata_resolution() {
+    // Zero is rejected even with a successful resolver; a nonzero
+    // handle alone is not enough — a NULL callback resolution (None)
+    // or zero private-data result rejects UnresolvedObject, matching
+    // the DXGKCB_GETHANDLEDATA NULL => STATUS_INVALID_HANDLE contract.
     assert_eq!(
-        ValidatedAllocHandle::validate_caller_handle(0),
+        ValidatedAllocHandle::validate_caller_handle(0, &FixedHandleResolver(Some(0x2000))),
         Err(ValidatedAllocHandleError::ZeroHandle)
     );
-    let validated =
-        ValidatedAllocHandle::validate_caller_handle(0xABCD_1234).expect("nonzero validates");
+    assert_eq!(
+        ValidatedAllocHandle::validate_caller_handle(0xABCD_1234, &FixedHandleResolver(None)),
+        Err(ValidatedAllocHandleError::UnresolvedObject)
+    );
+    assert_eq!(
+        ValidatedAllocHandle::validate_caller_handle(0xABCD_1234, &FixedHandleResolver(Some(0))),
+        Err(ValidatedAllocHandleError::UnresolvedObject)
+    );
+    let validated = ValidatedAllocHandle::validate_caller_handle(
+        0xABCD_1234,
+        &FixedHandleResolver(Some(0x2000)),
+    )
+    .expect("resolved nonzero handle validates");
     assert_eq!(validated.dxgk_handle(), 0xABCD_1234);
 }
 
@@ -1235,51 +1263,31 @@ fn registration_identity_denies_unbound_without_planner_fallback() {
         registration_alloc_id(None),
         Err(RegisterError::UnboundDxgkHandle)
     );
-    let bound = ValidatedAllocHandle::validate_caller_handle(0xABCD_1234).expect("validated");
-    let alloc_id = registration_alloc_id(Some(bound)).expect("bound handle resolves");
-    assert_eq!(alloc_id, 0xABCD_1234);
-    // S3 decode-match proof: a resident backing whose alloc_id is the
-    // bound DXGK identity resolves by that handle; a planner-domain
-    // id never substitutes when the slot is unbound (None denies).
-    let timing = crate::gpu::display::flip_chain_model::FlipTiming {
-        active_width: 64,
-        active_height: 64,
-        htotal: 80,
-        vtotal: 70,
-        vactive: 64,
-        pixel_clock_khz: 25_000,
-    };
-    let mut chain =
-        crate::gpu::display::flip_chain_model::FlipChain::new(0, 2, timing).expect("chain");
-    chain
-        .register_buffer(
-            0,
-            crate::gpu::display::scanout_backing::ScanoutBacking {
-                alloc_id,
-                gpu_va: VA,
-                pa: FB_BASE,
-                size_bytes: TILE_SIZE,
-                pitch_bytes: 256,
-                format: PresentFormat::B8G8R8A8,
-            },
-        )
-        .expect("register");
-    chain.note_buffer_resident(0, true).expect("resident");
-    assert_eq!(chain.decode_allocation_handle(alloc_id), Ok(0));
-    assert_eq!(chain.decode_allocation(alloc_id, VA), Ok(0));
+    let bound = validated_handle(0xABCD_1234);
+    let dxgk_key = registration_alloc_id(Some(bound)).expect("bound handle resolves");
+    assert_eq!(dxgk_key, 0xABCD_1234);
+    // The validated DXGK handle key is bound to the planner slot/alloc
+    // id through the explicit identity map; planner ids are never
+    // compared with raw DXGK handles.
+    let planner_id = 7u64;
+    let mut identities = crate::gpu::display::flip_chain_model::AllocationIdentityMap::empty();
+    identities.bind(dxgk_key, 0, planner_id).unwrap();
+    let binding = identities.resolve(dxgk_key).expect("binding");
+    assert_eq!((binding.slot, binding.alloc_id), (0, planner_id));
+    assert_ne!(dxgk_key, planner_id);
     assert_eq!(
-        chain.decode_allocation_handle(7),
-        Err(crate::gpu::display::flip_chain_model::FlipChainError::BufferNotRegistered)
+        identities.resolve(planner_id),
+        Err(crate::gpu::display::flip_chain_model::FlipChainError::AllocationNotMapped)
     );
 }
 
 #[test]
 fn handle_binding_refuses_duplicate() {
     let mut bound = None;
-    let first = ValidatedAllocHandle::validate_caller_handle(11).expect("validated");
+    let first = validated_handle(11);
     bind_dxgk_handle(&mut bound, first).expect("bind");
     assert_eq!(bound.map(|h| h.dxgk_handle()), Some(11));
-    let second = ValidatedAllocHandle::validate_caller_handle(12).expect("validated");
+    let second = validated_handle(12);
     assert_eq!(
         bind_dxgk_handle(&mut bound, second),
         Err(RegisterError::AlreadyBound)

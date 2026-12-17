@@ -1197,3 +1197,166 @@ fn session_clear_latched_address_only_matches() {
     assert!(!s.is_visible(0));
     assert!(s.check_invariants(0));
 }
+
+#[test]
+fn present_form_selection_and_handle_validation_fail_closed() {
+    // Public DXGKARG_PRESENT / DXGK_ALLOCATIONLIST: source element is 1,
+    // destination element is 2, element 0 is always NULL. Present form
+    // from DXGK_PRESENTFLAGS selects the documented presence rules;
+    // unsupported/ambiguous combinations refuse.
+    assert_eq!(DXGK_PRESENT_SOURCE_INDEX, 1);
+    assert_eq!(DXGK_PRESENT_DESTINATION_INDEX, 2);
+    assert_ne!(DXGK_PRESENT_SOURCE_INDEX, 0);
+    assert_ne!(DXGK_PRESENT_DESTINATION_INDEX, 0);
+
+    assert_eq!(
+        select_present_form(DXGK_PRESENTFLAG_BLT),
+        Ok(PresentForm::Blt)
+    );
+    assert_eq!(
+        select_present_form(DXGK_PRESENTFLAG_FLIP),
+        Ok(PresentForm::Flip)
+    );
+    assert_eq!(
+        select_present_form(DXGK_PRESENTFLAG_COLOR_FILL),
+        Ok(PresentForm::ColorFill)
+    );
+    // Auxiliary documented Blt/flip bits (LinearToSrgb, FlipWithNoWait)
+    // do not change the form.
+    assert_eq!(
+        select_present_form(DXGK_PRESENTFLAG_BLT | 0x40),
+        Ok(PresentForm::Blt)
+    );
+    assert_eq!(
+        select_present_form(DXGK_PRESENTFLAG_FLIP | 0x08),
+        Ok(PresentForm::Flip)
+    );
+    // No form bit / ambiguous combinations / unsupported stereo, MPO,
+    // and reserved bits all fail closed.
+    assert_eq!(select_present_form(0), Err(PresentFormError::NoFormFlag));
+    assert_eq!(
+        select_present_form(DXGK_PRESENTFLAG_BLT | DXGK_PRESENTFLAG_FLIP),
+        Err(PresentFormError::AmbiguousFlags)
+    );
+    assert_eq!(
+        select_present_form(DXGK_PRESENTFLAG_BLT | DXGK_PRESENTFLAG_COLOR_FILL),
+        Err(PresentFormError::AmbiguousFlags)
+    );
+    assert_eq!(
+        select_present_form(DXGK_PRESENTFLAG_FLIP | DXGK_PRESENTFLAG_COLOR_FILL),
+        Err(PresentFormError::AmbiguousFlags)
+    );
+    assert_eq!(
+        select_present_form(
+            DXGK_PRESENTFLAG_BLT | DXGK_PRESENTFLAG_FLIP | DXGK_PRESENTFLAG_COLOR_FILL
+        ),
+        Err(PresentFormError::AmbiguousFlags)
+    );
+    for unsupported in [0x100u32, 0x200, 0x400, 0x800, 0x1000, 0x8000] {
+        assert_eq!(
+            select_present_form(DXGK_PRESENTFLAG_FLIP | unsupported),
+            Err(PresentFormError::UnsupportedFlags),
+            "unsupported flags {unsupported:#x} must deny"
+        );
+    }
+
+    // Selected indices are documented per form; presence rules match
+    // DXGKDDI_PRESENT (Blt both, Flip source-only, ColorFill dest-only).
+    let blt = PresentForm::Blt;
+    assert_eq!(blt.source_index(), 1);
+    assert_eq!(blt.destination_index(), 2);
+    assert!(blt.source_present() && blt.destination_present());
+    assert_eq!(validate_present_form_handles(blt, 0x11, 0x22), Ok(()));
+    assert_eq!(
+        validate_present_form_handles(blt, 0, 0x22),
+        Err(PresentFormError::MissingSource)
+    );
+    assert_eq!(
+        validate_present_form_handles(blt, 0x11, 0),
+        Err(PresentFormError::MissingDestination)
+    );
+
+    let flip = PresentForm::Flip;
+    assert_eq!(flip.source_index(), 1);
+    assert_eq!(flip.destination_index(), 2);
+    assert!(flip.source_present() && !flip.destination_present());
+    assert_eq!(validate_present_form_handles(flip, 0x11, 0), Ok(()));
+    assert_eq!(
+        validate_present_form_handles(flip, 0, 0),
+        Err(PresentFormError::MissingSource)
+    );
+    assert_eq!(
+        validate_present_form_handles(flip, 0x11, 0x22),
+        Err(PresentFormError::UnexpectedDestination)
+    );
+
+    let fill = PresentForm::ColorFill;
+    assert_eq!(fill.source_index(), 1);
+    assert_eq!(fill.destination_index(), 2);
+    assert!(!fill.source_present() && fill.destination_present());
+    assert_eq!(validate_present_form_handles(fill, 0, 0x22), Ok(()));
+    assert_eq!(
+        validate_present_form_handles(fill, 0x11, 0x22),
+        Err(PresentFormError::UnexpectedSource)
+    );
+    assert_eq!(
+        validate_present_form_handles(fill, 0, 0),
+        Err(PresentFormError::MissingDestination)
+    );
+}
+
+#[test]
+fn flip_fence_tracker_keys_all_fields_and_is_per_adapter() {
+    // S5: payload-only changes (completed present id, DMA fence, node)
+    // emit even when the flip-token fence is unchanged; exact repeats
+    // suppress; per-adapter trackers are independent.
+    let base = FlipFenceObservation::new(160, 80, 42, 0);
+    let mut a = FlipFenceTracker::new();
+    let mut b = FlipFenceTracker::new();
+    assert_eq!(a.last(), None);
+    assert_eq!(b.last(), None);
+    assert!(a.observe(base), "first observation must emit");
+    assert!(!a.observe(base), "exact repeat must suppress");
+    assert!(
+        a.observe(FlipFenceObservation::new(160, 81, 42, 0)),
+        "payload-only present-id change must emit"
+    );
+    assert!(!a.observe(FlipFenceObservation::new(160, 81, 42, 0)));
+    assert!(
+        a.observe(FlipFenceObservation::new(160, 81, 43, 0)),
+        "payload-only DMA-fence change must emit"
+    );
+    assert!(
+        a.observe(FlipFenceObservation::new(160, 81, 43, 1)),
+        "node-ordinal change must emit"
+    );
+    assert!(
+        a.observe(FlipFenceObservation::new(161, 81, 43, 1)),
+        "token-fence change must emit"
+    );
+
+    // Adapter B is independent of adapter A: its first observation of
+    // the same tuple as A's last still emits, and updates on A/B never
+    // suppress or alter each other.
+    assert!(b.observe(FlipFenceObservation::new(161, 81, 43, 1)));
+    assert!(!b.observe(FlipFenceObservation::new(161, 81, 43, 1)));
+    assert!(a.observe(FlipFenceObservation::new(162, 81, 43, 1)));
+    assert!(
+        !b.observe(FlipFenceObservation::new(161, 81, 43, 1)),
+        "adapter A's newer observation must not change adapter B"
+    );
+    assert!(
+        b.observe(FlipFenceObservation::new(161, 82, 43, 1)),
+        "adapter B payload-only change after A advanced must emit"
+    );
+    assert_eq!(
+        a.last().map(|o| o.flip_token_fence),
+        Some(162),
+        "adapter B's observation must not change adapter A"
+    );
+    assert_eq!(
+        b.last().map(|o| o.completed_present_id),
+        Some(82),
+        "adapter B stored its own observation"
+    );
+}

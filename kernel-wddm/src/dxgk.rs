@@ -147,6 +147,32 @@ const _: () = assert!(offset_of!(DxgkArgCbNotifyInterruptData, submission_fence_
 const _: () = assert!(offset_of!(DxgkArgCbNotifyInterruptData, node_ordinal) == 0x0c);
 const _: () = assert!(offset_of!(DxgkArgCbNotifyInterruptData, engine_ordinal) == 0x10);
 
+/// Public WDK `DXGK_HANDLE_TYPE` value `DXGK_HANDLE_ALLOCATION`
+/// (`d3dkmddi.h`; Learn `ne-d3dkmddi-dxgk_handle_type`; numeric 1).
+const DXGK_HANDLE_ALLOCATION: u32 = 1;
+/// `DXGKCB_GETHANDLEDATAFLAGS.DeviceSpecific` bit (Learn
+/// `ns-d3dkmddi-_dxgkcb_gethandledataflags`, mask `0x1`).
+const DXGKCB_GETHANDLEDATA_FLAG_DEVICE_SPECIFIC: u32 = 1;
+
+/// Exact x64 WDK `DXGKARGCB_GETHANDLEDATA` (12 B; fields 4-byte each).
+/// Microsoft Learn `ns-d3dkmddi-_dxgkargcb_gethandledata`: D3DKMT_HANDLE
+/// `hObject` (u32), `DXGK_HANDLE_TYPE Type`, `DXGKCB_GETHANDLEDATAFLAGS
+/// Flags` (union u32). Passed to DxgkCbGetHandleData
+/// (`DXGKRNL_INTERFACE +0x68`).
+/// <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkargcb_gethandledata>
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DxgkArgCbGetHandleData {
+    pub h_object: u32,
+    pub handle_type: u32,
+    pub flags: u32,
+}
+
+const _: () = assert!(offset_of!(DxgkArgCbGetHandleData, h_object) == 0);
+const _: () = assert!(offset_of!(DxgkArgCbGetHandleData, handle_type) == 4);
+const _: () = assert!(offset_of!(DxgkArgCbGetHandleData, flags) == 8);
+const _: () = assert!(size_of::<DxgkArgCbGetHandleData>() == 12);
+
 /// Exact x64 WDDM `DXGKRNL_INTERFACE` (`dispmprt.h`) passed as arg 3 to `DxgkDdiStartDevice`.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -185,8 +211,17 @@ pub struct DxgkInterface {
     pub dxgk_cb_write_device_space: Pvoid,
     /// `+0x60`: `DxgkCbIsDevicePresent`
     pub dxgk_cb_is_device_present: Pvoid,
-    /// `+0x68..+0x78`: `GetHandleData`, `GetHandleParent`, `EnumHandleChildren`
-    pub _reserved_68_80: [Pvoid; 3],
+    /// `+0x68`: `DxgkCbGetHandleData` (`DXGKCB_GETHANDLEDATA`: takes a
+    /// pointer to `DXGKARGCB_GETHANDLEDATA`, returns the resolved
+    /// allocation private-data pointer; NULL means dxgkrnl could not
+    /// resolve the handle and the DDI must fail with
+    /// `STATUS_INVALID_HANDLE`, Learn `nc-d3dkmddi-dxgkcb_gethandledata`).
+    /// <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkcb_gethandledata>
+    pub dxgk_cb_get_handle_data:
+        Option<unsafe extern "system" fn(*const DxgkArgCbGetHandleData) -> Pvoid>,
+    /// `+0x70..+0x80`: reserved (`DxgkCbGetHandleParent`,
+    /// `DxgkCbEnumHandleChildren`).
+    pub _reserved_70_80: [Pvoid; 2],
     /// `+0x80`: `DxgkCbNotifyInterrupt`
     pub dxgk_cb_notify_interrupt:
         Option<unsafe extern "system" fn(Handle, *const DxgkArgCbNotifyInterruptData)>,
@@ -202,6 +237,7 @@ const _: () = assert!(offset_of!(DxgkInterface, device_handle) == 0x08);
 const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_get_device_information) == 0x18);
 const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_queue_dpc) == 0x30);
 const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_synchronize_execution) == 0x48);
+const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_get_handle_data) == 0x68);
 const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_notify_interrupt) == 0x80);
 const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_notify_dpc) == 0x88);
 const _: () = assert!(offset_of!(DxgkInterface, dxgk_cb_query_vid_pn_interface) == 0x90);
@@ -223,13 +259,89 @@ impl DxgkInterface {
             dxgk_cb_unmap_memory: core::ptr::null_mut(),
             dxgk_cb_write_device_space: core::ptr::null_mut(),
             dxgk_cb_is_device_present: core::ptr::null_mut(),
-            _reserved_68_80: [core::ptr::null_mut(); 3],
+            dxgk_cb_get_handle_data: None,
+            _reserved_70_80: [core::ptr::null_mut(); 2],
             dxgk_cb_notify_interrupt: None,
             dxgk_cb_notify_dpc: None,
             dxgk_cb_query_vid_pn_interface: core::ptr::null_mut(),
             dxgk_cb_query_monitor_interface: core::ptr::null_mut(),
         }
     }
+}
+
+/// Kernel `DXGKCB_GETHANDLEDATA` adapter for the pure validation
+/// capability. `DeviceSpecific` selects device-specific OpenAllocation
+/// data per the Learn callback contract (valid only with
+/// `DXGK_HANDLE_ALLOCATION`). A missing callback pointer, a handle
+/// value that cannot be represented as a `D3DKMT_HANDLE` (u32), or a
+/// NULL callback return all report unresolved (`None`), which the
+/// wrapper maps to `STATUS_INVALID_HANDLE`.
+struct DxgkCbHandleDataResolver<'a> {
+    interface: &'a DxgkInterface,
+    device_specific: bool,
+}
+
+impl nv_win_core::gpu::display::scanout_register_model::DxgkHandleDataResolver
+    for DxgkCbHandleDataResolver<'_>
+{
+    fn resolve_alloc_handle_data(&self, dxgk_handle: u64) -> Option<usize> {
+        let callback = self.interface.dxgk_cb_get_handle_data?;
+        let h_object = u32::try_from(dxgk_handle).ok()?;
+        let args = DxgkArgCbGetHandleData {
+            h_object,
+            handle_type: DXGK_HANDLE_ALLOCATION,
+            flags: if self.device_specific {
+                DXGKCB_GETHANDLEDATA_FLAG_DEVICE_SPECIFIC
+            } else {
+                0
+            },
+        };
+        // callback is the non-null DxgkCbGetHandleData pointer from the
+        // copied DXGKRNL_INTERFACE (+0x68); args is a valid 12-byte
+        // DXGKARGCB_GETHANDLEDATA for the call duration; the callback
+        // contract returns NULL when dxgkrnl cannot resolve.
+        // SAFETY: non-null typed callback + valid args for call duration.
+        let data = unsafe { callback(&args) };
+        if data.is_null() {
+            None
+        } else {
+            Some(data as usize)
+        }
+    }
+}
+
+/// Validate a caller-supplied DXGK allocation handle through
+/// `DXGKCB_GETHANDLEDATA` (public Learn contract: `DxgkCbGetHandleData`
+/// via `DXGKRNL_INTERFACE`; a NULL return means dxgkrnl could not
+/// resolve `hObject`, so the current DDI must fail with
+/// `STATUS_INVALID_HANDLE`; a non-NULL return yields the allocation
+/// private data and the resolver-backed-only `ValidatedAllocHandle`).
+/// No private handle table is introduced. IRQL: PASSIVE_LEVEL (callback
+/// requirement `< DISPATCH_LEVEL`). Zero callers today: S2 dispatch is
+/// DDI-unwired and gate-closed (non-enabling prep).
+/// <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkcb_gethandledata>
+///
+/// # Safety
+/// `interface` is the live `DXGKRNL_INTERFACE` copied from
+/// `DxgkDdiStartDevice`; `dxgk_handle` is untrusted caller input and is
+/// passed only as a `D3DKMT_HANDLE` value to the OS callback.
+#[allow(dead_code)]
+// SAFETY: caller passes the live copied DXGKRNL_INTERFACE; only value
+// handle data is passed to the OS callback, no raw pointer deref here.
+pub(crate) unsafe fn dxgk_validate_caller_alloc_handle(
+    interface: &DxgkInterface,
+    dxgk_handle: u64,
+    device_specific: bool,
+) -> Result<nv_win_core::gpu::display::scanout_register_model::ValidatedAllocHandle, NtStatusRaw> {
+    let resolver = DxgkCbHandleDataResolver {
+        interface,
+        device_specific,
+    };
+    nv_win_core::gpu::display::scanout_register_model::ValidatedAllocHandle::validate_caller_handle(
+        dxgk_handle,
+        &resolver,
+    )
+    .map_err(|_| NtStatus::INVALID_HANDLE.raw())
 }
 
 /// Deferred D3D12 GPU submission handed from `DxgkDdiSubmitCommandVirtual` (DISPATCH_LEVEL)
@@ -2992,22 +3104,30 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             && crate::vblank_chain::head_armed(&ctx.vblank_chain, 0)
             && crate::vblank_chain::head_running(&ctx.vblank_chain, 0)
         {
-            // S3 identity decode: with an allocation handle the
-            // match must be exact on BOTH handle and address
-            // (cross-match denies); the address-only lookup stays
-            // only for handle-less (CDD) sets. Gate-closed today,
-            // so this branch is bookkeeping-identical until S2
-            // registrations land under their stage approval.
-            match if arg.h_allocation.is_null() {
+            // S3 identity decode: with a DXGK allocation handle,
+            // resolve it ONLY through the explicit allocation-identity
+            // map (DXGK handle domain) and require the bound resident
+            // slot to match both the planner alloc id and the address
+            // (cross-domain compare / cross-match denies, distinct
+            // AllocationNotMapped when no binding exists). The
+            // address-only lookup stays only for handle-less (CDD)
+            // sets. Gate-closed today, so this branch is
+            // bookkeeping-identical until S2 registrations land under
+            // their stage approval.
+            let decoded = if arg.h_allocation.is_null() {
                 crate::vblank_chain::registered_buffer_at(&ctx.vblank_chain, arg.primary_address)
+                    .ok_or(
+                        nv_win_core::gpu::display::flip_chain_model::FlipChainError::BufferNotRegistered,
+                    )
             } else {
                 crate::vblank_chain::decode_present_buffer(
                     &ctx.vblank_chain,
                     arg.h_allocation as usize,
                     arg.primary_address,
                 )
-            } {
-                Some((idx, pitch)) => {
+            };
+            match decoded {
+                Ok((idx, pitch)) => {
                     let out = crate::vblank_chain::submit_flip(
                         &mut ctx.vblank_chain,
                         idx,
@@ -3061,7 +3181,7 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
                         _ => ret = NtStatus::INVALID_PARAMETER,
                     }
                 }
-                None => ret = NtStatus::INVALID_PARAMETER,
+                Err(_) => ret = NtStatus::INVALID_PARAMETER,
             }
         }
         // Hardware-vblank latch seat (G6, pure consult under the same
@@ -5055,6 +5175,103 @@ unsafe fn advance_dma_nop(args: Pvoid, dma_size_off: usize) {
     }
 }
 
+/// S3 `KdPresDc` observation status codes (never a return-status
+/// change: the Present handler result stays byte-identical while the
+/// gate is closed).
+const S3_PRES_CODE_NOT_REGISTERED: u64 = 0;
+const S3_PRES_CODE_DECODED: u64 = 1;
+const S3_PRES_CODE_GATE_DENIED: u64 = 2;
+const S3_PRES_CODE_FORM_REFUSED: u64 = 3;
+const S3_PRES_CODE_NOT_MAPPED: u64 = 4;
+
+/// S3 present identity consult (observation-only prep; gate-closed at
+/// its caller): select source/destination allocation handles by present
+/// FORM per the public MS Learn contracts and consult the explicit
+/// DXGK-handle allocation-identity map. Never queues a token, submits,
+/// or changes the handler result. Never reads allocation-list element 0
+/// (documented always-NULL).
+///
+/// Public Learn pages cited (accessed 2026-12-17):
+/// - `DXGKARG_PRESENT`: source handle is `pAllocationList[1]`
+///   (`DXGK_PRESENT_SOURCE_INDEX`), destination is
+///   `pAllocationList[2]` (`DXGK_PRESENT_DESTINATION_INDEX`), and
+///   element 0's `hDeviceSpecificAllocation` is always NULL:
+///   <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_present>
+/// - `DXGK_ALLOCATIONLIST`: entry word 0 is
+///   `hDeviceSpecificAllocation` (24 B per entry, WDDM2_0+):
+///   <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_allocationlist>
+/// - `DXGKDDI_PRESENT`: Blt has source and destination non-NULL; Flip
+///   has source non-NULL and destination NULL; ColorFill has no source
+///   and destination non-NULL:
+///   <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkddi_present>
+/// - `DXGK_PRESENTFLAGS`: Blt bit0, ColorFill bit1, Flip bit2:
+///   <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_presentflags>
+///
+/// Returns `(status_code, source_handle)` for the `KdPresDc` record;
+/// unsupported/ambiguous forms, null/mismatched handles, and unmapped
+/// handles all fail closed with distinct codes.
+///
+/// IRQL: PASSIVE_LEVEL under the caller's `state_lock` (pure reads +
+/// identity decode; no mutation).
+///
+/// # Safety
+/// `args` is the non-null dxgkrnl-owned `DXGKARG_PRESENT` block; only
+/// fixed in-block offsets and documented list elements 1/2 are read.
+unsafe fn s3_present_consult_source(
+    state: &crate::vblank_chain::VblankChainState,
+    args: Pvoid,
+) -> (u64, u64) {
+    // SAFETY: args is the dxgkrnl-owned DXGKARG_PRESENT block
+    // (0xA8 B, null-checked at caller entry); fixed in-block offsets
+    // are read unaligned and the list pointer is null-checked below.
+    unsafe {
+        let a = args.cast::<u8>();
+        let flags = a.add(0x6C).cast::<u32>().read_unaligned();
+        let form = match nv_win_core::gpu::display::present_model::select_present_form(flags) {
+            Ok(form) => form,
+            Err(_) => return (S3_PRES_CODE_FORM_REFUSED, 0),
+        };
+        let list = a.add(0x20).cast::<*const u64>().read_unaligned();
+        let n_src = a.add(0x90).cast::<u32>().read_unaligned();
+        let n_dst = a.add(0x94).cast::<u32>().read_unaligned();
+        if list.is_null() || n_src.saturating_add(n_dst) > 8 {
+            return (S3_PRES_CODE_FORM_REFUSED, 0);
+        }
+        let source_index = form.source_index();
+        let destination_index = form.destination_index();
+        if source_index == 0 || destination_index == 0 || source_index == destination_index {
+            return (S3_PRES_CODE_FORM_REFUSED, 0);
+        }
+        // SAFETY: per DXGKARG_PRESENT/DXGK_ALLOCATIONLIST the source
+        // and destination elements are indices 1 and 2, each 24 B
+        // (3 u64 words) with hDeviceSpecificAllocation at word 0; the
+        // list pointer was null-checked above and counts bounded.
+        let source_handle = list.add(source_index * 3).read_unaligned();
+        let destination_handle = list.add(destination_index * 3).read_unaligned();
+        if nv_win_core::gpu::display::present_model::validate_present_form_handles(
+            form,
+            source_handle,
+            destination_handle,
+        )
+        .is_err()
+        {
+            return (S3_PRES_CODE_FORM_REFUSED, source_handle);
+        }
+        // ColorFill has no source allocation; refuse to decode a
+        // nonexistent source instead of guessing another entry.
+        if !form.source_present() {
+            return (S3_PRES_CODE_FORM_REFUSED, 0);
+        }
+        match crate::vblank_chain::decode_present_buffer_handle(state, source_handle as usize) {
+            Ok(_) => (S3_PRES_CODE_DECODED, source_handle),
+            Err(
+                nv_win_core::gpu::display::flip_chain_model::FlipChainError::AllocationNotMapped,
+            ) => (S3_PRES_CODE_NOT_MAPPED, source_handle),
+            Err(_) => (S3_PRES_CODE_NOT_REGISTERED, source_handle),
+        }
+    }
+}
+
 unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtStatusRaw {
     if h_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
@@ -5120,15 +5337,16 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         }
     }
     // S3 identity-decode consult (impl/s3-identity-decode, prep
-    // only): gate-6 FlipChain consult under state_lock; the
-    // Allow branch only DECODES the first source allocation's
-    // identity against resident registrations and records the
+    // only; fixed on top of B review): gate-6 FlipChain consult
+    // under state_lock; the Allow branch selects the documented
+    // source allocation by present FORM, resolves the DXGK handle
+    // through the explicit allocation-identity map, and records the
     // verdict — no token is queued here (submit stays in the
-    // SetVidPnSourceAddress seat until S2 registrations land
-    // under their stage approval). Deny-by-default today
-    // (opt_in_present hardwired false), so the return below is
-    // byte-identical. IRQL: DxgkDdiPresent at PASSIVE_LEVEL [D];
-    // state_lock raises to DISPATCH for the pure consult/decode.
+    // SetVidPnSourceAddress seat until S2 registrations land under
+    // their stage approval). Deny-by-default today (fresh OptInState
+    // denies by default; FLIP-6), so the return below is byte-identical.
+    // IRQL: DxgkDdiPresent at PASSIVE_LEVEL [D]; state_lock raises to
+    // DISPATCH for the pure consult/decode.
     {
         // SAFETY: h_context is the live adapter context (non-null checked at entry); state_lock guards present_gate/vblank_chain (existing DDI pattern)
         let ctx = unsafe { &mut *h_context.cast::<WddmAdapterContext>() };
@@ -5140,39 +5358,21 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
             .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
             == nv_win_core::hw_gate::GateDecision::Allow
         {
-            // SAFETY: args is the dxgkrnl-owned DXGKARG_PRESENT block (0xA8 B, null-checked at entry); list/counts read at the same pinned offsets as the diagnostic block above, bounded identically
-            let (handle, decoded) = unsafe {
-                let a = args.cast::<u8>();
-                let list = a.add(0x20).cast::<*const u64>().read_unaligned();
-                let n_src = a.add(0x90).cast::<u32>().read_unaligned();
-                let n_dst = a.add(0x94).cast::<u32>().read_unaligned();
-                let total = n_src.saturating_add(n_dst);
-                if list.is_null() || total == 0 || total > 8 {
-                    (0u64, false)
-                } else {
-                    // First allocation-list entry word 0 = hAllocation
-                    // (24 B entries, WDDM2_0+; same offsets the
-                    // diagnostic block above records).
-                    let h = list.read_unaligned();
-                    let hit = crate::vblank_chain::decode_present_buffer_handle(
-                        &ctx.vblank_chain,
-                        h as usize,
-                    )
-                    .is_some();
-                    (h, hit)
-                }
-            };
+            // SAFETY: args is the dxgkrnl-owned DXGKARG_PRESENT block
+            // (0xA8 B, null-checked at entry); helper reads only fixed
+            // offsets + documented list elements 1/2 with its checks.
+            let (code, handle) = unsafe { s3_present_consult_source(&ctx.vblank_chain, args) };
+            record_if_changed(&PRESDEC_LAST, b"KdPresDc", code, handle, 0, 0, 0);
+        } else {
             record_if_changed(
                 &PRESDEC_LAST,
                 b"KdPresDc",
-                u64::from(decoded),
-                handle,
+                S3_PRES_CODE_GATE_DENIED,
+                0,
                 0,
                 0,
                 0,
             );
-        } else {
-            record_if_changed(&PRESDEC_LAST, b"KdPresDc", 2, 0, 0, 0, 0);
         }
     }
     // Pacing shadow observe/log hook (no status/chain/caps change).
@@ -7835,7 +8035,7 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
     }
     // SAFETY: DxgkDdiQueryCurrentFence receives the live miniport context
     // created by AddDevice; the DDI keeps it valid for this callback.
-    let ctx = unsafe { &*_adapter.cast::<WddmAdapterContext>() };
+    let ctx = unsafe { &mut *_adapter.cast::<WddmAdapterContext>() };
     // SAFETY: `args` is non-null and the WDK ABI layout is pinned below in
     // nv_win_abi::wddm_args::DxgkArgQueryCurrentFence layout tests.
     let arg = unsafe { &mut *args.cast::<nv_win_abi::wddm_args::DxgkArgQueryCurrentFence>() };
@@ -7883,21 +8083,16 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
     // DMA `current_fence` above is untouched — token/present-id
     // spaces are never merged into the DMA fence space, and no
     // completion is synthesized here (honest reads only; live
-    // tokens arrive only via S2 registration + S3 submit).
+    // tokens arrive only via S2 registration + S3 submit). The
+    // change-only tracker is per adapter (in VblankChainState,
+    // never a function-static shared across adapters) and compares
+    // the exact tuple of every logged changing field (token fence,
+    // completed present id, DMA completed fence, node ordinal).
     // IRQL: caller's IRQL; brief state_lock raise for pure reads.
     {
         // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        static QCFFLIP_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
-        record_if_changed(
-            &QCFFLIP_LAST,
-            b"QcfFlip",
-            crate::vblank_chain::flip_token_fence(&ctx.vblank_chain),
-            crate::vblank_chain::completed_present_id(&ctx.vblank_chain),
-            u64::from(completed),
-            u64::from(arg.node_ordinal),
-            0,
-        );
+        crate::vblank_chain::observe_qcf_flip(&mut ctx.vblank_chain, completed, arg.node_ordinal);
     }
     static QUERY_COUNT: AtomicU64 = AtomicU64::new(0);
     let count = QUERY_COUNT.fetch_add(1, Ordering::Relaxed).wrapping_add(1);

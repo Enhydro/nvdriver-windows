@@ -74,7 +74,8 @@ pub fn on_program_flip(
         );
         return SEAT_DENIED_BY_GATE;
     }
-    // Unreachable today: consult_gate6 hardwires opt_in_present=false.
+    // Unreachable today: consult_gate6 reads the fresh deny-default
+    // OptInState (no persisted opt-in; FLIP-6).
     // Allow-branch wiring (prep stack): with a binding record the
     // pure request is built + validated and the stream encoded
     // (pure builder call); the verdict stays SEAT_NOT_WIRED until

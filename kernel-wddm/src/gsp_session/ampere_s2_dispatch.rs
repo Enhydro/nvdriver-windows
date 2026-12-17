@@ -82,9 +82,11 @@ pub fn ampere_s2_dispatch(
 /// slot's registration identity (FLIP-2 plumbing seam; the runtime
 /// source of the validated handle at the future caller site is
 /// OPEN — FLIP-B3 intended caller, see core
-/// `ValidatedAllocHandle::validate_caller_handle`). A raw `u64`
-/// cannot be bound; duplicate binds refuse through the core
-/// predicate (never overwriting a bound slot).
+/// `ValidatedAllocHandle::validate_caller_handle`, whose kernel
+/// adapter is the FLIP-B3 DXGKCB_GETHANDLEDATA resolver in
+/// `dxgk.rs`; zero live callers today). A raw `u64` cannot be bound;
+/// duplicate binds refuse through the core predicate (never
+/// overwriting a bound slot).
 #[allow(dead_code)]
 pub(crate) fn ampere_s2_bind_dxgk_handle(
     session: &mut GspRuntimeSession,

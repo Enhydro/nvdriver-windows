@@ -1392,3 +1392,48 @@ Sequential spine: Item 4 (RM transport) -> Item 2(b)/(d)
 Item 1 (opt-in + push + setter) -> Item 5 surface write ->
 gate-6 packet `[VM]` runs -> Item 7 probe may jump ahead of
 the spine (read-only, any time after approval).
+
+## B-review fixup (branch `wt/flip-b3-flipstack-fix`) [A][V]
+
+- **S3 identity binding:** an explicit pure `AllocationIdentityMap`
+  binds the opaque DXGK allocation handle (DXGK domain) to the planner
+  `(slot, alloc_id)` at S2 registration (`register_buffer_with_identity`)
+  from the slot's bound `ValidatedAllocHandle` (`slot.dxgk_handle`);
+  the backing keeps the presenter planner `alloc_id`. Decode consults
+  only this map and returns the distinct `AllocationNotMapped` deny
+  when no binding exists; a raw DXGK handle is never compared with a
+  planner `alloc_id`. Unregister removes the binding; failed binds roll
+  the registration back.
+- **S2 handle validation (FLIP-B3):** `ValidatedAllocHandle` can only
+  be constructed through `validate_caller_handle` with a
+  `DxgkHandleDataResolver`; the kernel adapter invokes the typed
+  `DxgkInterface +0x68` `DXGKCB_GETHANDLEDATA` callback using the
+  exact `DXGKARGCB_GETHANDLEDATA` layout (`DXGK_HANDLE_ALLOCATION`
+  type, optional `DeviceSpecific` flag) and maps a NULL callback
+  return (unresolved object) to `STATUS_INVALID_HANDLE` per the public
+  Microsoft Learn contract
+  (`https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/nc-d3dkmddi-dxgkcb_gethandledata`,
+  `https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkargcb_gethandledata`).
+  The validation helper has zero DDI callers; S2 dispatch remains
+  unwired and steps 2-3/gate stay fail-closed.
+- **Present form selection:** the gate-closed `DxgkDdiPresent` S3
+  consult selects source/destination from the documented present form,
+  never allocation-list element 0 (always NULL). The public MS Learn
+  pages cited in code and `DISPLAY_SCANOUT_CONTRACT.md` are
+  `DXGKARG_PRESENT`, `DXGK_ALLOCATIONLIST`, `DXGKDDI_PRESENT`, and
+  `DXGK_PRESENTFLAGS`; no-form, ambiguous, unsupported (stereo/MPO/
+  reserved) flags, malformed handles, and ColorFill source decode all
+  fail closed. The consult remains observation-only and the gate stays
+  closed (`opt_in_present: false`).
+- **S5 QueryCurrentFence record:** `QcfFlip` now uses a per-adapter
+  exact-tuple tracker in `VblankChainState` (never a function-static)
+  covering every recorded changing field (flip-token fence, completed
+  present id, DMA completed fence, node ordinal). Core tests cover
+  payload-only changes and two-adapter independence; the DMA fence is
+  still untouched and token/present-id spaces stay separate.
+- **Still OPEN:** no live C3b DDI caller invokes the FLIP-B3 validation
+  helper or binds a slot handle yet; S2 steps 2-3 and the `StaticScanout`
+  consult remain deny-fail-closed, so registration is unreachable and
+  the S3/S5 seats stay prep-only until a separately reviewed enabling
+  stage wires the real DXGK allocation handle source and opens the
+  gate.
