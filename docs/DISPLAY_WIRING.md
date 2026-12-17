@@ -89,7 +89,7 @@ copy_validated_edid}`, `mode_list::{build_from_edid_blocks, mode_from_dtd}`,
 | OPEN-Q10 | EDID-sourced VRR only; DPCD Adaptive-Sync/DSC caps field semantics remain UNVERIFIED; DSC column advisory. |
 | — | **Spec-vs-code deviation:** the spec table said DisplayDetectControl polls refuse while AlwaysConnected, but the landed code/model accept polls (liverun1 CM_PROB_FAILED_POST_START correction). WI-7 deliberately preserves the byte-identical accepted-poll behavior; only FSM `observe(LevelHigh)` was added. |
 | — | **Implementation note:** `DisplayState.custom_totals: [(u32,u32); MAX_MODES]` stores the validated custom raster totals parallel to `custom_modes` indices so supplemental signal serialization stays truthful (no guessed blanking). |
-| — | **Implementation note:** `D3DKMDT_MONITOR_MODE_PREFERENCE` non-preferred value `2` is written for non-preferred supplemental modes (value `1` was pre-existing); enum order is UNVERIFIED against a selected WDK header and tracked here for the Phase B WDK-host probe. |
+| — | **Implementation note:** `D3DKMDT_MONITOR_MODE_PREFERENCE` non-preferred value `2` is written for non-preferred supplemental modes (value `1` was pre-existing). Per Microsoft Learn, `D3DKMDT_MP_UNINITIALIZED = 0`, `D3DKMDT_MP_PREFERRED = 1`, and `D3DKMDT_MP_NOTPREFERRED = 2` ([Microsoft Learn: _D3DKMDT_MODE_PREFERENCE](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmdt/ne-d3dkmdt-_d3dkmdt_mode_preference)). |
 | — | **Evidence:** all new tests are `[V]` offline host tests/source pins; `[VM]`/`[H]` remain unclaimed until a disposable VFIO VM run exercises the display-port walk (Phase B). |
 
 ## 5. Generated docs refresh
