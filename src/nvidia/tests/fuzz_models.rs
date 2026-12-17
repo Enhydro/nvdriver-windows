@@ -9522,3 +9522,117 @@ fn fuzz_tdr_recovery_clamp_matches_reference() {
         }
     }
 }
+
+/// Deterministic fuzz for the P5 read-only PCIe ASPM/AER decoders.
+/// Random register words/bytes never panic; ASPM negotiated level is the
+/// support/control intersection; AER class matches raw status/severity;
+/// and malformed byte/word lengths fail closed.
+#[test]
+fn fuzz_pcie_aspm_aer_decoders() {
+    use nv_win_core::gpu::pcie_aspm_aer::{
+        decode_aer_capability, decode_aer_config_bytes, decode_aer_status, decode_aspm,
+        decode_aspm_control, decode_aspm_support, AerErrorClass, AspmLevel, AspmSupport,
+        DecodeError, AER_MIN_BYTES, AER_MIN_WORDS,
+    };
+    let mut rng = XorShift::new(0x0A5E_0001);
+    for _ in 0..20_000 {
+        let cap = rng.u32v();
+        let ctl = rng.u32v() as u16;
+        let d = decode_aspm(cap, ctl);
+        assert_eq!(d.support, decode_aspm_support(cap));
+        assert_eq!(d.enabled, decode_aspm_control(ctl));
+        let sbits = match d.support {
+            AspmSupport::NotSupported | AspmSupport::Reserved => 0u8,
+            AspmSupport::L0sOnly => 1,
+            AspmSupport::L0sAndL1 => 3,
+        };
+        let ebits = match d.enabled {
+            AspmLevel::Disabled => 0u8,
+            AspmLevel::L0s => 1,
+            AspmLevel::L1 => 2,
+            AspmLevel::L0sAndL1 => 3,
+        };
+        let want = match (ebits & sbits) & 3 {
+            0 => AspmLevel::Disabled,
+            1 => AspmLevel::L0s,
+            2 => AspmLevel::L1,
+            _ => AspmLevel::L0sAndL1,
+        };
+        assert_eq!(d.negotiated, want, "cap={cap:#x} ctl={ctl:#x}");
+        assert_eq!(d.l0s_exit_latency as u32, (cap >> 12) & 7);
+        assert_eq!(d.l1_exit_latency as u32, (cap >> 15) & 7);
+        assert_eq!(d.clock_power_management, (cap & (1 << 18)) != 0);
+    }
+
+    for _ in 0..20_000 {
+        let u = rng.u32v();
+        let severity = rng.u32v();
+        let corr = rng.u32v();
+        let status = decode_aer_status(u, severity, corr);
+        assert_eq!(status.fatal_bits, u & severity);
+        assert_eq!(status.nonfatal_bits, u & !severity);
+        assert_eq!(status.correctable_bits, corr);
+        let want_class = if status.fatal_bits != 0 {
+            AerErrorClass::Fatal
+        } else if status.nonfatal_bits != 0 {
+            AerErrorClass::NonFatal
+        } else if corr != 0 {
+            AerErrorClass::Correctable
+        } else {
+            AerErrorClass::None
+        };
+        assert_eq!(status.class, want_class);
+
+        let words = [
+            rng.u32v(),
+            u,
+            rng.u32v(),
+            severity,
+            corr,
+            rng.u32v(),
+            rng.u32v(),
+        ];
+        let decoded = decode_aer_capability(&words).expect("minimum AER words");
+        assert_eq!(decoded.status, status);
+        assert_eq!(decoded.uncorrectable_status, u);
+        assert_eq!(decoded.uncorrectable_severity, severity);
+        assert_eq!(decoded.correctable_status, corr);
+
+        let n = rng.below(AER_MIN_WORDS);
+        assert_eq!(
+            decode_aer_capability(&words[..n]),
+            Err(DecodeError::TruncatedWords {
+                need_words: AER_MIN_WORDS,
+                got_words: n,
+            }),
+            "n={n}"
+        );
+    }
+
+    for _ in 0..2_000 {
+        let len = rng.below(65);
+        let mut bytes = [0u8; 64];
+        for b in bytes.iter_mut().take(len) {
+            *b = rng.u32v() as u8;
+        }
+        let res = decode_aer_config_bytes(&bytes[..len]);
+        if !len.is_multiple_of(4) {
+            assert_eq!(
+                res,
+                Err(DecodeError::MisalignedBytes { len_bytes: len }),
+                "len={len}"
+            );
+        } else if len < AER_MIN_BYTES {
+            assert_eq!(
+                res,
+                Err(DecodeError::TruncatedWords {
+                    need_words: AER_MIN_WORDS,
+                    got_words: len / 4,
+                }),
+                "len={len}"
+            );
+        } else {
+            assert!(res.is_ok(), "len={len}");
+        }
+    }
+}
