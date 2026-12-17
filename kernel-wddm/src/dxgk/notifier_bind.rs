@@ -21,8 +21,9 @@
 //! performs mapped-VA volatile reads only (no mapping, no waits).
 //!
 //! Deny-first: zero live callers today. The S2 executor sits behind the
-//! hardwired `StaticScanout` deny and steps 2-3 deny; the C4 push seat
-//! never returns `SEAT_OK`, so the per-flip re-arm call site is
+//! hardwired `StaticScanout` deny and steps 2-3 deny; the publish/ack
+//! path sits behind the hardwired gate-6 deny and the C4 seat never
+//! returns `SEAT_OK` until FLIP-5, so the per-flip re-arm call site is
 //! unreachable. The mapped page is never written through.
 
 use crate::nt::{MmMapIoSpaceEx, MmUnmapIoSpace, Pvoid, PAGE_NOCACHE, PAGE_READWRITE};
@@ -135,15 +136,16 @@ pub(crate) fn bind_notifier_record(
     lock: &SpinLock,
     record_pa: u64,
 ) -> u64 {
-    if !record_pa_valid(record_pa) {
-        return 1;
-    }
-    // Withdraw-first (I3): clear readiness/binding under lock, then release
-    // the previous mapping before touching the new PA; a failed map leaves
-    // the executor unbound, never stale-bound.
+    // Withdraw-first (I3): clear readiness/binding under lock and release
+    // the previous mapping BEFORE validating or mapping the new PA, so
+    // even a bad-PA or failed-map rebind leaves the executor unbound,
+    // never stale-bound.
     let old_va = withdraw_binding(state, lock);
     if old_va != 0 {
         release_record_mapping(old_va);
+    }
+    if !record_pa_valid(record_pa) {
+        return 1;
     }
     let Some(record_va) = map_record_page(record_pa) else {
         return 2;

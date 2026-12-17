@@ -1822,9 +1822,9 @@ fn stageb_scratch_no_alias_pinned() {
 fn stageb_rearm_site_pinned() {
     // Re-arm single-call-site rule (Orch A ruling): exactly ONE
     // `note_notifier_rearmed(` call site in kernel-wddm, in the
-    // publish/ack path. FLIP-4 lands it inside the SEAT_OK arm of
-    // `program_and_ack_head` (unreachable today; SEAT_OK never
-    // returned until FLIP-5).
+    // publish/ack path. FLIP-4 lands it in `program_and_ack_head`
+    // BEFORE the C4 seat push (order re-arm -> push -> sample -> ack;
+    // unreachable today behind the deny gates/SEAT_OK never returned).
     fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -1855,31 +1855,35 @@ fn stageb_rearm_site_pinned() {
         sites, 1,
         "re-arm call site must be exactly one kernel site (publish/ack path)"
     );
+    let seat_fn_at = VBLANK_RS
+        .find("pub fn program_and_ack_head(")
+        .expect("program_and_ack_head missing");
     let rearm_at = VBLANK_RS
         .find("state.chain.note_notifier_rearmed();")
         .expect("re-arm call site missing from vblank_chain");
-    let seat_at = VBLANK_RS
-        .find("pub fn program_and_ack_head(")
-        .expect("program_and_ack_head missing");
-    let ok_at = VBLANK_RS[seat_at..]
+    let push_at = VBLANK_RS[seat_fn_at..]
+        .find("call_program_seat(")
+        .map(|o| o + seat_fn_at)
+        .expect("seat push call missing from program_and_ack_head");
+    let ok_at = VBLANK_RS[seat_fn_at..]
         .find("verdict == crate::flip_program::SEAT_OK")
-        .map(|o| o + seat_at)
+        .map(|o| o + seat_fn_at)
         .expect("SEAT_OK arm missing");
-    let ok_end = VBLANK_RS[ok_at..]
-        .find("consume_refusal_batch(")
-        .map(|o| o + ok_at)
-        .expect("SEAT_OK arm close missing");
-    assert!(
-        seat_at < ok_at && ok_at < rearm_at && rearm_at < ok_end,
-        "re-arm must sit inside the SEAT_OK ack branch (unreachable today)"
-    );
-    let sample_at = VBLANK_RS[seat_at..]
+    let sample_at = VBLANK_RS[seat_fn_at..]
         .find("sample_notifier_snapshot(state);")
-        .map(|o| o + seat_at)
+        .map(|o| o + seat_fn_at)
         .expect("sampler call missing");
+    let ack_at = VBLANK_RS[seat_fn_at..]
+        .find("note_program_accepted(cur.0)")
+        .map(|o| o + seat_fn_at)
+        .expect("ack call missing");
     assert!(
-        rearm_at < sample_at,
-        "per-flip re-arm must precede the post-push sampler inside the arm"
+        seat_fn_at < rearm_at
+            && rearm_at < push_at
+            && push_at < ok_at
+            && ok_at < sample_at
+            && sample_at < ack_at,
+        "publish/ack order must be re-arm -> seat push -> SEAT_OK -> sampler -> ack"
     );
 }
 

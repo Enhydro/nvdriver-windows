@@ -1262,12 +1262,14 @@ pub fn program_and_ack_head(
 ) -> u64 {
     let mut cur = (token, buffer, address, segment, pitch_bytes, format);
     for _ in 0..8 {
+        // S1b per-flip re-arm (plan s11.4 / G5-7 Ruling 1): the publish/ack
+        // path is the single owner and calls it BEFORE the C4 seat push so
+        // the order is re-arm -> push -> sampler -> ack. Unreachable today:
+        // the caller gate-6 consult denies and the C4 seat never returns
+        // SEAT_OK until FLIP-5.
+        state.chain.note_notifier_rearmed();
         let verdict = call_program_seat(gate, state, cur.0, cur.1, cur.2, cur.3, cur.4, cur.5);
         if verdict == crate::flip_program::SEAT_OK {
-            // S1b per-flip re-arm (plan s11.4): the publish/ack path is the
-            // single owner. Inside the SEAT_OK arm only so today's deny-only
-            // C4 seat (never SEAT_OK) cannot reach it; FLIP-5 makes it live.
-            state.chain.note_notifier_rearmed();
             sample_notifier_snapshot(state);
             // Defensive ack failure (plan s11.2): treat as a
             // refusal (counted) — never leave the token stuck

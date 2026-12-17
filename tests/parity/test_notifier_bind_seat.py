@@ -9,9 +9,10 @@ and keeps the sampler mapped-VA-only with no map token. The S2 executor
 sources the record coordinates from executor-stored `core_sync` /
 `core_record` (never caller echo) and orders bind -> sampler refresh ->
 registration-ready. Exactly one `note_notifier_rearmed` kernel call site
-exists, inside the SEAT_OK branch of `program_and_ack_head` (unreachable
-today). Behavioral proof remains the core host tests plus the Windows
-gate; this pin is `[A]` source evidence only.
+exists in `program_and_ack_head`, ordered re-arm -> seat push -> sampler
+-> ack (unreachable today behind deny gates). Behavioral proof remains
+the core host tests plus the Windows gate; this pin is `[A]` source
+evidence only.
 """
 
 from __future__ import annotations
@@ -102,16 +103,18 @@ class NotifierBindSeatTests(unittest.TestCase):
         self.assertEqual(self.module.count("MmMapIoSpaceEx("), 1)
         self.assertEqual(self.module.count("MmUnmapIoSpace("), 1)
 
-    def test_bind_is_withdraw_first_and_validates_before_map(self) -> None:
+    def test_bind_is_withdraw_first_then_validates_before_map(self) -> None:
         body = _fn_body(self.module, "bind_notifier_record")
-        validate_at = body.index("record_pa_valid(record_pa)")
         withdraw_at = body.index("withdraw_binding(state, lock)")
         release_at = body.index("release_record_mapping(old_va)")
+        validate_at = body.index("record_pa_valid(record_pa)")
         map_at = body.index("map_record_page(record_pa)")
         publish_at = body.index("publish_binding(state, lock, record_pa, record_va)")
-        self.assertLess(validate_at, withdraw_at)
+        # Withdraw-first: even a bad-PA rebind withdraws the old binding
+        # first, so it can never stay published while the new PA refuses.
         self.assertLess(withdraw_at, release_at)
-        self.assertLess(release_at, map_at)
+        self.assertLess(release_at, validate_at)
+        self.assertLess(validate_at, map_at)
         self.assertLess(map_at, publish_at)
         self.assertNotIn("MmMapIoSpaceEx", body)
         self.assertNotIn("lock_raise_to_dpc", body)
@@ -165,7 +168,7 @@ class NotifierBindSeatTests(unittest.TestCase):
         self.assertIn("notifier_mapped_va != 0", sampler)
         self.assertIn("decode_notifier(NotifierClass::C67dCore, &words).is_ok()", sampler)
 
-    def test_exactly_one_rearm_call_site_inside_seat_ok_branch(self) -> None:
+    def test_exactly_one_rearm_call_site_before_seat_push(self) -> None:
         sites = []
         for path in sorted(KERNEL_SRC.rglob("*.rs")):
             normalized = _normalized(path.read_text(encoding="utf-8"))
@@ -179,15 +182,18 @@ class NotifierBindSeatTests(unittest.TestCase):
         )
         self.assertEqual(sites, [("kernel-wddm/src/vblank_chain.rs", 1)])
         wrappers = _fn_body(self.vblank, "program_and_ack_head")
-        ok_at = wrappers.index("if verdict == crate::flip_program::SEAT_OK")
         rearm_at = wrappers.index("state.chain.note_notifier_rearmed()")
+        seat_at = wrappers.index("call_program_seat(")
+        ok_at = wrappers.index("if verdict == crate::flip_program::SEAT_OK")
         sample_at = wrappers.index("sample_notifier_snapshot(state)")
         ack_at = wrappers.index("note_program_accepted(cur.0)")
-        self.assertLess(ok_at, rearm_at)
-        self.assertLess(rearm_at, sample_at)
+        # Plan s11.4 / G5-7 Ruling 1 order: re-arm -> push -> sample -> ack.
+        self.assertLess(rearm_at, seat_at)
+        self.assertLess(seat_at, ok_at)
+        self.assertLess(ok_at, sample_at)
         self.assertLess(sample_at, ack_at)
         self.assertEqual(wrappers.count("state.chain.note_notifier_rearmed()"), 1)
-        # The arm is unreachable today: the C4 seat never returns SEAT_OK.
+        # Non-enabling: the C4 seat never returns SEAT_OK today.
         self.assertNotIn("return SEAT_OK", self.module)
 
     def test_slot_coordinates_sourcing_and_f4b_order(self) -> None:
