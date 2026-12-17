@@ -1,9 +1,12 @@
 # REFACTOR-4 split plan: UMD, CPL, and oversized test files
 
-**Status: STEP 1 PLAN ONLY — no code moves are authorized by this document.**
-STEP 2 (mechanical code moves) starts only after orchestrator B accepts this
-plan and the in-flight FIX-2 frame fix, ESC-A F4/F9, IMPL-2, and PS5.1 lanes
-are composed into the landing base.
+**Status: STEP 1 PLAN ONLY — B accepted "a plan" at `d37af48c` / tree
+`25d9b899`; this revision removes the `AGENTS.md` pointer line per B/A ruling
+(orchestrator adds pointers at landing). STEP 2 (mechanical code moves) is
+BLOCKED until the in-flight FIX-2 frame fix, ESC-A F4/F9, IMPL-2, and PS5.1
+lanes are composed into the new landing base, and until REFACTOR-3's shared
+`include_str` pin registry is accepted and wired into this lane's
+`gate5_review` pin handling (no separate scheme).
 
 - **Base:** `28381753` (`composition: generator regen after FLIP-5 merge [V]`).
 - **Worktree / branch:** `/home/pepe/nvdriver-wt/refactor4-umd-tests` on
@@ -647,7 +650,7 @@ hardware is involved.
 | **PS5.1 validate fix** | `wt/ps51-validate-fix` at `6e501f59` (clean) | `tools/build_sys.ps1`, `tools/validate_all.ps1` | None in source scope; validation gate tooling | Compose before final gate as required; use its PowerShell-safe commands when running the Windows gate. No file conflict. |
 | **REFACTOR-1 dxgk** | `wt/refactor1-dxgk` at `28381753` (clean, plan-only thread) | `kernel-wddm/src/dxgk.rs` + handler splits | No direct file overlap, **but major indirect pin conflict:** `gate5_review.rs` `DXGK_RS = include_str!(dxgk.rs)` asserts tokens inside `dxgk.rs` (`stageb_*`, `kernel_cp_adoption_*`, etc.). A thin `dxgk.rs` facade would remove moved function bodies from that include_str. Similar source-pin readers exist in parity tests | Plan/execute REFACTOR-1 independently, but before composing with REFACTOR-4 coordinate one of: (a) REFACTOR-1 preserves pinned functions in the facade or updates pin-source collection in its own lane, (b) joint composition makes `gate5_review.rs` include the facade + child files while keeping every assertion/needle and test name. REFACTOR-4 does not alter pins or assertions. |
 | **REFACTOR-2 kmd splits** | `wt/refactor2-kmd` at `28381753` (clean) | `hw_exec.rs`, `gsp_session.rs`, `gsp_session/ampere.rs`, `admin.rs`, `vblank_chain.rs` | No direct file overlap. **Same indirect pin conflict:** `gate5_review.rs` `include_str!` reads `ampere.rs`, `vblank_chain.rs`, `gsp_session.rs`, `ampere_s2_steps.rs`, `ampere_s2_teardown.rs`, `permit_io.rs`; moving function bodies to child modules would break text pins unless pin collection is extended (without changing needles) or facades retain pinned text | Compose after REFACTOR-1/2 settle pin-source strategy; re-run `gate5_review` plus `test_s2_*` parity pins before accepting REFACTOR-4 test split. |
-| **REFACTOR-3 core/ABI splits** | `wt/refactor3-core` at `28381753` (clean) | `rmapi/mod.rs`, `rmapi/controls.rs`, `first_modeset_model.rs`, `channel_alloc_model.rs`, `gate5_rm_sequence_model.rs`, `first_workload_model.rs`, `wddm.rs`, `wddm_args.rs`; later folder grouping/rename plan | No direct scoped file overlap: REFACTOR-4 owns test monoliths and `vram_vaspace_model/tests.rs`; REFACTOR-3 owns production core/ABI files. Indirect: shared generated docs `TEST_COVERAGE_MATRIX.md` / `DISPLAY_TEST_COVERAGE_AUDIT.md`, AGENTS pointer map, and source pins if core/ABI production files move (facade re-exports keep test public paths) | Compose REFACTOR-3 production moves before REFACTOR-4 test chunks where possible; keep facades at original paths so `fuzz_models`/`gate5_review` public imports still compile. Final generated-doc regen happens once after both lanes. REFACTOR-3 must not edit the test monoliths owned here. |
+| **REFACTOR-3 core/ABI splits** | `wt/refactor3-core` at `28381753` (clean) | `rmapi/mod.rs`, `rmapi/controls.rs`, `first_modeset_model.rs`, `channel_alloc_model.rs`, `gate5_rm_sequence_model.rs`, `first_workload_model.rs`, `wddm.rs`, `wddm_args.rs`; shared `include_str` pin registry; later folder grouping/rename plan | No direct scoped file overlap: REFACTOR-4 owns test monoliths and `vram_vaspace_model/tests.rs`; REFACTOR-3 owns production core/ABI files and the shared `include_str` pin registry. Indirect: shared generated docs `TEST_COVERAGE_MATRIX.md` / `DISPLAY_TEST_COVERAGE_AUDIT.md`, docs pointers, and source pins if core/ABI production files move (facade re-exports keep test public paths) | **Dependency ruling:** REFACTOR-3 owns the shared `include_str` pin registry and it must be accepted before REFACTOR-4 STEP 2; coordinate so `gate5_review.rs` pin handling uses that registry (no separate scheme) while preserving every assertion, needle, and test name. Compose REFACTOR-3 production moves before REFACTOR-4 test chunks where possible; keep facades at original paths so `fuzz_models`/`gate5_review` public imports still compile. Final generated-doc regen happens once after both lanes. REFACTOR-3 must not edit the test monoliths owned here. |
 | **Standards code hygiene** (concurrent helper) | thread "Standards: code hygiene", 16 files under `kernel-wddm/src` and `src/nvidia/src`, comments/private names only | Comment/doc/private-name cleanup, possibly inside display/core files | No scoped test/UMD/CPL file expected; if it touches `vram_vaspace_model/*` or CPL/UMD, its edits land first | Compose before REFACTOR-4 STEP 2 (per orchestrator A/B order); private renames must list in the hygiene report; no public renames, so facade re-exports stay valid. |
 
 General conflict rules:
@@ -655,13 +658,15 @@ General conflict rules:
 1. Never resolve a conflict by editing moved test logic or generated docs by
    hand. Land semantic lanes first (FIX-2, ESC-A, IMPL-2, PS5.1), then
    rebase this plan and re-run the mechanical split on the composed base.
-2. REFACTOR-1/2 source-pin impact is an explicit OPEN dependency: if their
-   splits land before REFACTOR-4, verify `gate5_review` and all kernel pins
-   against their facades/child aggregation; if not, compose in an order that
-   preserves the pins.
-3. Generated docs and AGENTS/doc pointers are conflict-prone shared surfaces;
-   the plan doc adds one AGENTS pointer line, and the generator-only regen
-   commit is last, after every in-flight and refactor lane has landed.
+2. REFACTOR-1/2 source-pin impact is an explicit OPEN dependency: per the
+   B/A ruling, REFACTOR-3 owns the shared `include_str` pin registry and it
+   must be accepted before any REFACTOR-2 or REFACTOR-4 STEP 2; `gate5_review`
+   pin handling must use that registry (no separate scheme) while preserving
+   every assertion, needle, and test name.
+3. Generated docs and docs pointers are conflict-prone shared surfaces; this
+   lane does not edit `AGENTS.md` (the orchestrator adds pointers at landing),
+   and the generator-only regen commit is last, after every in-flight and
+   refactor lane has landed.
 4. No lane pushes, stashes, or rewrites shared branches; all work stays on
    `wt/refactor4-umd-tests` under `/home/pepe/nvdriver-wt/refactor4-umd-tests`.
 
