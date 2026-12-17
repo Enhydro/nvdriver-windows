@@ -44,30 +44,32 @@ fn allocate_encodes_fresh_channel_params() {
 }
 
 #[test]
-fn register_encodes_coherent_sysmem_pushbuffer_and_rejects_bad_inputs() {
+fn register_encodes_coherent_sysmem_pushbuffer() {
     let channel = core_channel(2);
     let address = 0x0000_0001_2345_6000u64;
     let mut scratch = [0u8; 64];
-    {
-        let out = R570_CHANNEL_WIRE
-            .encode(channel, WireAction::Register(address), &mut scratch)
-            .expect("register wire encoding");
-        assert_eq!(out.len(), PUSHBUFFER_PARAMS_SIZE);
+    let out = R570_CHANNEL_WIRE
+        .encode(channel, WireAction::Register(address), &mut scratch)
+        .expect("register wire encoding");
+    assert_eq!(out.len(), PUSHBUFFER_PARAMS_SIZE);
+    let mut expected = [0u8; PUSHBUFFER_PARAMS_SIZE];
+    let params = DisplayChannelPushbufferParams::r570_register(
+        channel.class,
+        channel.instance,
+        ADDR_SYSMEM,
+        1,
+        address,
+        u64::from(DEFAULT_RING_BYTES),
+    )
+    .unwrap();
+    assert_eq!(params.encode(&mut expected).unwrap(), out.len());
+    assert_eq!(&*out, &expected[..]);
+}
 
-        let mut expected = [0u8; PUSHBUFFER_PARAMS_SIZE];
-        let params = DisplayChannelPushbufferParams::r570_register(
-            channel.class,
-            channel.instance,
-            ADDR_SYSMEM,
-            1,
-            address,
-            u64::from(DEFAULT_RING_BYTES),
-        )
-        .unwrap();
-        assert_eq!(params.encode(&mut expected).unwrap(), out.len());
-        assert_eq!(&*out, &expected[..]);
-    }
-
+#[test]
+fn wire_rejects_zero_address_and_short_buffers() {
+    let channel = core_channel(2);
+    let address = 0x0000_0001_2345_6000u64;
     let mut scratch = [0u8; 64];
     assert!(R570_CHANNEL_WIRE
         .encode(channel, WireAction::Register(0), &mut scratch)

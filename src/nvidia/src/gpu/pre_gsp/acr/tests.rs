@@ -67,21 +67,38 @@ fn host_falcon_selection_covers_every_architecture() {
     }
 }
 
-#[test]
-fn bootstrap_rejects_unsupported_family_and_bad_wpr_geometry_without_writes() {
-    let cfg = AcrWprConfig {
+fn valid_acr_cfg() -> AcrWprConfig {
+    AcrWprConfig {
         wpr_base: 0x4000_0000,
         wpr_size: ACR_REGION_ALIGNMENT,
         instance_block_phys: 0x5000,
         hs_bootvec: 0x1000,
-    };
+    }
+}
+
+fn pascal_acr_cfg() -> AcrWprConfig {
+    AcrWprConfig {
+        wpr_base: 0x4000_0000,
+        wpr_size: ACR_REGION_ALIGNMENT,
+        instance_block_phys: 0x0000_1234_5000,
+        hs_bootvec: 0x1_0000,
+    }
+}
+
+#[test]
+fn bootstrap_rejects_unsupported_family_without_writes() {
+    let cfg = valid_acr_cfg();
     let mut io = FakeAcr::new(None, 0);
     assert_eq!(
         bootstrap_acr(&mut io, ArchFamily::Turing, &cfg),
         Err(NvStatus::NOT_SUPPORTED)
     );
     assert!(io.writes().is_empty());
+}
 
+#[test]
+fn bootstrap_rejects_bad_wpr_geometry_without_writes() {
+    let cfg = valid_acr_cfg();
     let host = select_acr_host_falcon(ArchFamily::Pascal);
     let bad = [
         AcrWprConfig {
@@ -108,13 +125,8 @@ fn bootstrap_rejects_unsupported_family_and_bad_wpr_geometry_without_writes() {
 }
 
 #[test]
-fn bootstrap_programs_wpr1_launches_host_and_returns_receipt() {
-    let cfg = AcrWprConfig {
-        wpr_base: 0x4000_0000,
-        wpr_size: ACR_REGION_ALIGNMENT,
-        instance_block_phys: 0x0000_1234_5000,
-        hs_bootvec: 0x1_0000,
-    };
+fn bootstrap_programs_wpr1_and_launches_sec2_host() {
+    let cfg = pascal_acr_cfg();
     let host = FalconUnit::SEC2;
     let mut io = FakeAcr::new(Some(host), 0);
     let receipt = bootstrap_acr(&mut io, ArchFamily::Pascal, &cfg).unwrap();
@@ -143,7 +155,11 @@ fn bootstrap_programs_wpr1_launches_host_and_returns_receipt() {
             (host.base + FALCON_CPUCTL, CPUCTL_STARTCPU),
         ]
     );
+}
 
+#[test]
+fn bootstrap_launches_pmu_host_for_maxwell2() {
+    let cfg = pascal_acr_cfg();
     let pmu = FalconUnit::PMU;
     let mut io = FakeAcr::new(Some(pmu), 0);
     let receipt = bootstrap_acr(&mut io, ArchFamily::Maxwell2, &cfg).unwrap();

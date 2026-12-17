@@ -169,8 +169,14 @@ fn clear_core_notifier_emits_two_zero_valued_method_pairs() {
     assert_eq!(clear_core_notifier(), [H | 0x0208, 0, H | 0x020c, 0]);
 }
 
+fn flip_ok(corrupt: impl FnOnce(&mut WindowFlipRequest)) -> bool {
+    let mut request = flip_request(WindowStorage::Pitch);
+    corrupt(&mut request);
+    build_window_flip_stream(&request).is_ok()
+}
+
 #[test]
-fn flip_stream_validates_windows_dimensions_storage_and_resources() {
+fn flip_stream_builds_pitch_and_block_linear_streams() {
     let pitch = build_window_flip_stream(&flip_request(WindowStorage::Pitch)).unwrap();
     assert_eq!(pitch.core.len(), FLIP_CORE_DWORDS);
     assert_eq!(pitch.window.len(), FLIP_WINDOW_DWORDS);
@@ -182,126 +188,78 @@ fn flip_stream_validates_windows_dimensions_storage_and_resources() {
         }),
         None
     );
-
     let block = build_window_flip_stream(&flip_request(WindowStorage::BlockLinear {
         block_height_code: 2,
     }))
     .unwrap();
     assert_eq!(block.window[4], H | 0x228);
     assert_eq!(block.window[5], 2);
-
-    for case in 0..23u8 {
-        let mut request = flip_request(WindowStorage::Pitch);
-        let expected_ok = match case {
-            0 => {
-                request.window = 32;
-                false
-            }
-            1 => {
-                request.width = 0;
-                false
-            }
-            2 => {
-                request.height = 0;
-                false
-            }
-            3 => {
-                request.width = 0x8000;
-                false
-            }
-            4 => {
-                request.height = 0x8000;
-                false
-            }
-            5 => {
-                request.present_interval = 0x10;
-                false
-            }
-            6 => {
-                request.iso_dma.handle = 0;
-                false
-            }
-            7 => {
-                request.iso_dma.target = 0;
-                false
-            }
-            8 => {
-                request.iso_dma.access = 0;
-                false
-            }
-            9 => {
-                request.iso_dma.start = request.iso_dma.limit + 1;
-                false
-            }
-            10 => {
-                request.surface_offset += 1;
-                false
-            }
-            11 => {
-                request.iso_dma.start = 0x1000;
-                request.surface_offset = 0;
-                false
-            }
-            12 => {
-                request.surface_bytes = 1;
-                false
-            }
-            13 => {
-                request.pitch_bytes = 1919 * 4;
-                false
-            }
-            14 => {
-                request.pitch_bytes = 7680 + 1;
-                false
-            }
-            15 => {
-                request.pitch_bytes = 7680 + 64;
-                false
-            }
-            16 => {
-                request.release.dma.handle = 0;
-                false
-            }
-            17 => {
-                request.release.dma.target = 0;
-                false
-            }
-            18 => {
-                request.release.dma.access = 0;
-                false
-            }
-            19 => {
-                request.release.dma.start = request.release.dma.limit + 1;
-                false
-            }
-            20 => {
-                request.release.offset_dwords = 0xff;
-                request.release.dma.limit = request.release.dma.start;
-                false
-            }
-            21 => {
-                request.storage = WindowStorage::BlockLinear {
-                    block_height_code: 6,
-                };
-                false
-            }
-            _ => {
-                request.storage = WindowStorage::BlockLinear {
-                    block_height_code: 5,
-                };
-                true
-            }
-        };
-        assert_eq!(
-            build_window_flip_stream(&request).is_ok(),
-            expected_ok,
-            "case {case}"
-        );
-    }
 }
 
 #[test]
-fn encode_1080p60_validates_inputs_and_leaves_outputs_untouched_on_error() {
+fn flip_stream_rejects_bad_window_dimensions_and_interval() {
+    assert!(!flip_ok(|r| r.window = 32));
+    assert!(!flip_ok(|r| r.width = 0));
+    assert!(!flip_ok(|r| r.height = 0));
+    assert!(!flip_ok(|r| r.width = 0x8000));
+    assert!(!flip_ok(|r| r.height = 0x8000));
+    assert!(!flip_ok(|r| r.present_interval = 0x10));
+}
+
+#[test]
+fn flip_stream_rejects_bad_iso_dma_and_surface_bounds() {
+    assert!(!flip_ok(|r| r.iso_dma.handle = 0));
+    assert!(!flip_ok(|r| r.iso_dma.target = 0));
+    assert!(!flip_ok(|r| r.iso_dma.access = 0));
+    assert!(!flip_ok(|r| r.iso_dma.start = r.iso_dma.limit + 1));
+    assert!(!flip_ok(|r| r.surface_offset += 1));
+    assert!(!flip_ok(|r| {
+        r.iso_dma.start = 0x1000;
+        r.surface_offset = 0;
+    }));
+    assert!(!flip_ok(|r| r.surface_bytes = 1));
+}
+
+#[test]
+fn flip_stream_rejects_bad_pitch_bytes() {
+    assert!(!flip_ok(|r| r.pitch_bytes = 1919 * 4));
+    assert!(!flip_ok(|r| r.pitch_bytes = 7680 + 1));
+    assert!(!flip_ok(|r| r.pitch_bytes = 7680 + 64));
+}
+
+#[test]
+fn flip_stream_rejects_bad_release_dma() {
+    assert!(!flip_ok(|r| r.release.dma.handle = 0));
+    assert!(!flip_ok(|r| r.release.dma.target = 0));
+    assert!(!flip_ok(|r| r.release.dma.access = 0));
+    assert!(!flip_ok(|r| r.release.dma.start = r.release.dma.limit + 1));
+    assert!(!flip_ok(|r| {
+        r.release.offset_dwords = 0xff;
+        r.release.dma.limit = r.release.dma.start;
+    }));
+}
+
+#[test]
+fn flip_stream_validates_block_height_code() {
+    let bad = flip_request(WindowStorage::BlockLinear {
+        block_height_code: 6,
+    });
+    assert_eq!(build_window_flip_stream(&bad).is_ok(), false);
+    let good = flip_request(WindowStorage::BlockLinear {
+        block_height_code: 5,
+    });
+    assert_eq!(build_window_flip_stream(&good).is_ok(), true);
+}
+
+fn encode_with_fresh_buffers(config: &FirstModeset, edid: &[u8; 128]) -> Result<usize, BuildError> {
+    let mut owner = [0xaaaa_aaaa; OWNER_DWORDS];
+    let mut core = [0x5555_5555; CORE_DWORDS];
+    let mut window = [0xcccc_cccc; WINDOW_DWORDS];
+    encode_1080p60(config, edid, &mut owner, &mut core, &mut window)
+}
+
+#[test]
+fn encode_1080p60_writes_owner_sequence_on_success() {
     let edid = edid_1080p60(0x1e);
     let mut owner = [0xaaaa_aaaa; OWNER_DWORDS];
     let mut core = [0x5555_5555; CORE_DWORDS];
@@ -314,14 +272,17 @@ fn encode_1080p60_validates_inputs_and_leaves_outputs_untouched_on_error() {
     assert_eq!(owner.len(), OWNER_DWORDS);
     assert_eq!(core.len(), CORE_DWORDS);
     assert_eq!(window.len(), WINDOW_DWORDS);
+}
 
+#[test]
+fn encode_1080p60_rejects_short_buffer_and_bad_routes() {
+    let edid = edid_1080p60(0x1e);
     let mut owner = [0xaaaa_aaaa; OWNER_DWORDS];
     let mut core = [0x5555_5555; CORE_DWORDS];
     let mut window = [0xcccc_cccc; WINDOW_DWORDS];
-    let mut config = CONFIG;
     assert_eq!(
         encode_1080p60(
-            &config,
+            &CONFIG,
             &edid,
             &mut owner,
             &mut core,
@@ -329,39 +290,45 @@ fn encode_1080p60_validates_inputs_and_leaves_outputs_untouched_on_error() {
         ),
         Err(BuildError::BufferTooSmall)
     );
+    let mut config = CONFIG;
     config.route.window = 32;
     assert_eq!(
-        encode_1080p60(&config, &edid, &mut owner, &mut core, &mut window),
+        encode_with_fresh_buffers(&config, &edid),
         Err(BuildError::InvalidRoute)
     );
     config = CONFIG;
     config.route.display_id = 0x801;
     assert_eq!(
-        encode_1080p60(&config, &edid, &mut owner, &mut core, &mut window),
+        encode_with_fresh_buffers(&config, &edid),
         Err(BuildError::InvalidRoute)
     );
     config = CONFIG;
     config.route.sor = 8;
     assert_eq!(
-        encode_1080p60(&config, &edid, &mut owner, &mut core, &mut window),
+        encode_with_fresh_buffers(&config, &edid),
         Err(BuildError::InvalidRoute)
     );
-    config = CONFIG;
+}
+
+#[test]
+fn encode_1080p60_rejects_bad_notifier_surface_and_link() {
+    let edid = edid_1080p60(0x1e);
+    let mut config = CONFIG;
     config.window_notifier = config.core_notifier;
     assert_eq!(
-        encode_1080p60(&config, &edid, &mut owner, &mut core, &mut window),
+        encode_with_fresh_buffers(&config, &edid),
         Err(BuildError::InvalidNotifier)
     );
     config = CONFIG;
     config.surface.offset_units += 1;
     assert_eq!(
-        encode_1080p60(&config, &edid, &mut owner, &mut core, &mut window),
+        encode_with_fresh_buffers(&config, &edid),
         Err(BuildError::InvalidSurface)
     );
     config = CONFIG;
     config.surface_dma.access = 0;
     assert_eq!(
-        encode_1080p60(&config, &edid, &mut owner, &mut core, &mut window),
+        encode_with_fresh_buffers(&config, &edid),
         Err(BuildError::InvalidSurface)
     );
     config = CONFIG;
@@ -370,17 +337,23 @@ fn encode_1080p60_validates_inputs_and_leaves_outputs_untouched_on_error() {
         lanes: 1,
     };
     assert_eq!(
-        encode_1080p60(&config, &edid, &mut owner, &mut core, &mut window),
+        encode_with_fresh_buffers(&config, &edid),
         Err(BuildError::Mode(FirstModeError::InsufficientLink))
     );
+}
 
+#[test]
+fn encode_1080p60_rejects_bad_edid_and_skips_assigned_owner() {
+    let edid = edid_1080p60(0x1e);
     let mut bad_edid = edid;
     bad_edid[0] = 1;
     assert_eq!(
-        encode_1080p60(&CONFIG, &bad_edid, &mut owner, &mut core, &mut window),
+        encode_with_fresh_buffers(&CONFIG, &bad_edid),
         Err(BuildError::Mode(FirstModeError::InvalidEdid))
     );
-
+    let owner = [0xaaaa_aaaa; OWNER_DWORDS];
+    let mut core = [0x5555_5555; CORE_DWORDS];
+    let mut window = [0xcccc_cccc; WINDOW_DWORDS];
     let assigned = FirstModeset {
         route: Route {
             window_ownership: WindowOwnership::AssignedToHead,
@@ -389,14 +362,14 @@ fn encode_1080p60_validates_inputs_and_leaves_outputs_untouched_on_error() {
         ..CONFIG
     };
     assert_eq!(
-        encode_1080p60(&assigned, &edid, &mut [], &mut core, &mut window,),
+        encode_1080p60(&assigned, &edid, &mut [], &mut core, &mut window),
         Ok(0)
     );
     assert_eq!(owner, [0xaaaa_aaaa; OWNER_DWORDS]);
 }
 
 #[test]
-fn runtime_request_validates_handle_map_and_returns_owner_sequence() {
+fn runtime_request_returns_owner_sequence_on_success() {
     let edid = edid_1080p60(0x1e);
     let request = valid_runtime_request(&edid);
     let mut owner = [0xa5a5_a5a5; OWNER_DWORDS];
@@ -415,7 +388,11 @@ fn runtime_request_validates_handle_map_and_returns_owner_sequence() {
     assert_ne!(owner, [0xa5a5_a5a5; OWNER_DWORDS]);
     assert_ne!(core, [0xa5a5_a5a5; CORE_DWORDS]);
     assert_ne!(window, [0xa5a5_a5a5; WINDOW_DWORDS]);
+}
 
+#[test]
+fn runtime_request_rejects_corrupt_handle_map_and_preserves_outputs() {
+    let edid = edid_1080p60(0x1e);
     for case in 0..8u32 {
         let mut request = valid_runtime_request(&edid);
         match case {

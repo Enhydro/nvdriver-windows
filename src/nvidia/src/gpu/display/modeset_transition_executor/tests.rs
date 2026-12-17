@@ -210,8 +210,7 @@ fn reuse_plan_applies_steps_in_order_and_seals_clean() {
     assert_eq!(journal.sealed(), Some(JournalStatus::SealedClean));
 }
 
-#[test]
-fn retrain_plan_runs_bounded_training_loop_with_retry_delay() {
+fn run_retrain_once() -> (TransitionPlan, FakeRm, RollbackJournal, ExecutionReport) {
     let plan = retrain_plan();
     let mut rm = FakeRm::new();
     rm.train_replies[0] = TrainReply {
@@ -234,6 +233,12 @@ fn retrain_plan_runs_bounded_training_loop_with_retry_delay() {
         false,
         None,
     );
+    (plan, rm, journal, report)
+}
+
+#[test]
+fn retrain_plan_retries_training_once_after_delay_and_applies() {
+    let (plan, rm, _journal, report) = run_retrain_once();
     assert_eq!(report.outcome, ModesetOutcome::Applied);
     assert_eq!(report.train_attempts, 2);
     assert_eq!(report.train_delay_ms, 40);
@@ -244,6 +249,11 @@ fn retrain_plan_runs_bounded_training_loop_with_retry_delay() {
         .find(|s| s.kind == StepKind::DpCtrlTrain)
         .unwrap();
     assert_eq!(rm.trains[0], (train_step.arg, train_step.arg2));
+}
+
+#[test]
+fn retrain_plan_reports_elapsed_budget_and_seals_journal() {
+    let (plan, rm, journal, report) = run_retrain_once();
     let plain_issues = plan.steps.len - 1;
     assert_eq!(rm.issue_len, plain_issues);
     assert_eq!(report.elapsed_ms, plain_issues as u32 * 5 + 2 * 300 + 40);

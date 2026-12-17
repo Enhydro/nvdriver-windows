@@ -109,10 +109,22 @@ fn empty_stream_is_refused_and_retires_chain_token_without_writes() {
     assert_eq!(chain.program_state(token), None);
 }
 
+fn rearmed_ack() -> EvoPublishAck {
+    let mut ack = EvoPublishAck::new(2).unwrap();
+    ack.note_rearmed().unwrap();
+    ack
+}
+
+fn sampled_ack() -> EvoPublishAck {
+    let mut ack = rearmed_ack();
+    ack.publish_pair(&[1], &[2]).unwrap();
+    ack.sample_gets(0, 0, true, true).unwrap();
+    ack
+}
+
 #[test]
-fn receipt_classification_holds_partial_and_uncertain_put_states() {
-    let mut partial = EvoPublishAck::new(2).unwrap();
-    partial.note_rearmed().unwrap();
+fn receipt_partial_core_append_holds_for_quiescence() {
+    let mut partial = rearmed_ack();
     let receipt = PublishReceipt {
         core_append: AppendReceipt::Partial(2),
         window_append: AppendReceipt::NotAttempted,
@@ -130,9 +142,11 @@ fn receipt_classification_holds_partial_and_uncertain_put_states() {
     assert_eq!(trace.len, 2);
     assert_eq!(trace.events[0], Some(PublishEvent::Rearm));
     assert_eq!(trace.events[1], Some(PublishEvent::AppendCore));
+}
 
-    let mut ambiguous = EvoPublishAck::new(2).unwrap();
-    ambiguous.note_rearmed().unwrap();
+#[test]
+fn receipt_ambiguous_append_holds_for_quiescence() {
+    let mut ambiguous = rearmed_ack();
     let receipt = PublishReceipt {
         core_append: AppendReceipt::Ambiguous,
         ..PublishReceipt::NO_WRITES
@@ -142,9 +156,11 @@ fn receipt_classification_holds_partial_and_uncertain_put_states() {
         Ok(PublishOutcome::HoldForQuiescence)
     );
     assert_eq!(ambiguous.appended_dwords(), (0, 0));
+}
 
-    let mut wrong_order = EvoPublishAck::new(2).unwrap();
-    wrong_order.note_rearmed().unwrap();
+#[test]
+fn receipt_window_then_core_put_order_is_put_uncertain() {
+    let mut wrong_order = rearmed_ack();
     let receipt = PublishReceipt {
         core_append: AppendReceipt::Complete,
         window_append: AppendReceipt::Complete,
@@ -159,9 +175,11 @@ fn receipt_classification_holds_partial_and_uncertain_put_states() {
     assert_eq!(wrong_order.appended_dwords(), (1, 1));
     assert_eq!(wrong_order.outcome(), Some(PublishOutcome::PutUncertain));
     assert_eq!(wrong_order.trace().len, 5);
+}
 
-    let mut put_after_partial = EvoPublishAck::new(2).unwrap();
-    put_after_partial.note_rearmed().unwrap();
+#[test]
+fn receipt_put_after_partial_append_is_put_uncertain() {
+    let mut put_after_partial = rearmed_ack();
     let receipt = PublishReceipt {
         core_append: AppendReceipt::Partial(1),
         window_append: AppendReceipt::Complete,
@@ -174,9 +192,11 @@ fn receipt_classification_holds_partial_and_uncertain_put_states() {
         Ok(PublishOutcome::PutUncertain)
     );
     assert_eq!(put_after_partial.appended_dwords(), (1, 1));
+}
 
-    let mut complete_without_puts = EvoPublishAck::new(2).unwrap();
-    complete_without_puts.note_rearmed().unwrap();
+#[test]
+fn receipt_complete_without_puts_is_not_published() {
+    let mut complete_without_puts = rearmed_ack();
     let receipt = PublishReceipt {
         core_append: AppendReceipt::Complete,
         window_append: AppendReceipt::Complete,
@@ -224,32 +244,29 @@ fn sample_gets_ceiling_exhaustion_and_uncertain_catch_up_are_final() {
 }
 
 #[test]
-fn observe_finished_records_and_accept_require_both_finished() {
-    let mut pending = EvoPublishAck::new(2).unwrap();
-    pending.note_rearmed().unwrap();
-    pending.publish_pair(&[1], &[2]).unwrap();
-    pending.sample_gets(0, 0, true, true).unwrap();
+fn observe_finished_holds_when_window_unfinished() {
+    let mut pending = sampled_ack();
     assert_eq!(
         pending.observe_finished_records(&FINISHED, &NOT_FINISHED),
         Ok(PublishOutcome::HoldForQuiescence)
     );
     assert_eq!(pending.outcome(), Some(PublishOutcome::HoldForQuiescence));
+}
 
-    let mut malformed = EvoPublishAck::new(2).unwrap();
-    malformed.note_rearmed().unwrap();
-    malformed.publish_pair(&[1], &[2]).unwrap();
-    malformed.sample_gets(0, 0, true, true).unwrap();
+#[test]
+fn observe_finished_holds_on_garbage_core_record() {
+    let mut malformed = sampled_ack();
     let garbage = [0xffff_ffffu32; NOTIFIER_DWORDS];
     assert_eq!(
         malformed.observe_finished_records(&garbage, &FINISHED),
         Ok(PublishOutcome::HoldForQuiescence)
     );
+}
 
+#[test]
+fn observe_finished_accepts_when_both_records_finished() {
     let (mut chain, token) = staged_chain();
-    let mut accepted = EvoPublishAck::new(2).unwrap();
-    accepted.note_rearmed().unwrap();
-    accepted.publish_pair(&[1], &[2]).unwrap();
-    accepted.sample_gets(0, 0, true, true).unwrap();
+    let mut accepted = sampled_ack();
     assert_eq!(
         accepted.observe_finished_records(&FINISHED, &FINISHED),
         Ok(PublishOutcome::InProgress)

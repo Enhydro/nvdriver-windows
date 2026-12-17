@@ -32,7 +32,7 @@ fn new_defaults_enable_ofa_and_all_four_nvjpg_instances() {
 }
 
 #[test]
-fn probe_hw_handles_disabled_bus_drop_and_ls_ready() {
+fn probe_hw_reports_ls_ready_only_when_enabled_and_idle() {
     let mut state = MediaAccelState::new();
     let mut ready = FakeMmio {
         sctl: FALCON_SCTL_LSMODE,
@@ -44,8 +44,15 @@ fn probe_hw_handles_disabled_bus_drop_and_ls_ready() {
     ready.sctl = 0;
     assert_eq!(state.probe_hw(&ready), Ok(()));
     assert!(!state.ofa_ls_ready);
+}
 
-    ready.sctl = FALCON_SCTL_LSMODE;
+#[test]
+fn probe_hw_rejects_busy_or_garbage_falcon_state() {
+    let mut state = MediaAccelState::new();
+    let mut ready = FakeMmio {
+        sctl: FALCON_SCTL_LSMODE,
+        idle: 0,
+    };
     ready.idle = 1;
     assert_eq!(state.probe_hw(&ready), Ok(()));
     assert!(!state.ofa_ls_ready);
@@ -63,7 +70,15 @@ fn probe_hw_handles_disabled_bus_drop_and_ls_ready() {
         state.probe_hw(&ready),
         Err(NvStatus::INSUFFICIENT_RESOURCES)
     );
+}
 
+#[test]
+fn probe_hw_skips_falcon_when_ofa_disabled() {
+    let mut state = MediaAccelState::new();
+    let ready = FakeMmio {
+        sctl: FALCON_SCTL_LSMODE,
+        idle: u32::MAX,
+    };
     state.ofa_enabled = false;
     assert_eq!(state.probe_hw(&ready), Ok(()));
     assert!(!state.ofa_ls_ready);

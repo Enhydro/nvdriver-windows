@@ -150,17 +150,21 @@ fn canned_edid_is_checksummed_and_parseable_over_i2c() {
     assert_eq!((SIM_EDID_BLOCKS, SIM_EDID_LEN), (2, 256));
 }
 
-#[test]
-fn aux_transact_rejects_short_buffers_invalid_size_and_bad_i2c_slaves() {
-    let mut sink = SimDpSink::new(SinkProfile::CleanHbr3x4);
-    let mut short_reply = [0u8; 47];
-    let mut full_reply = [0u8; 48];
-    let req = request(
+fn aux_read_request() -> [u8; DpAuxchCtrl::SIZE] {
+    request(
         NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX | NV0073_CTRL_DP_AUXCH_CMD_REQ_READ,
         0,
         [0; 16],
         0,
-    );
+    )
+}
+
+#[test]
+fn aux_transact_rejects_truncated_buffers() {
+    let mut sink = SimDpSink::new(SinkProfile::CleanHbr3x4);
+    let mut short_reply = [0u8; 47];
+    let mut full_reply = [0u8; 48];
+    let req = aux_read_request();
     assert_eq!(
         sink.aux_transact(&req, &mut short_reply),
         Err(AuxError::Truncated)
@@ -169,7 +173,11 @@ fn aux_transact_rejects_short_buffers_invalid_size_and_bad_i2c_slaves() {
         sink.aux_transact(&req[..47], &mut full_reply),
         Err(AuxError::BadRequest)
     );
+}
 
+#[test]
+fn aux_transact_rejects_oversized_size_and_bad_i2c_targets() {
+    let mut sink = SimDpSink::new(SinkProfile::CleanHbr3x4);
     // size+1 == 17 exceeds the 16-byte AUX payload cap.
     let oversized = request(
         NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX | NV0073_CTRL_DP_AUXCH_CMD_REQ_READ,
@@ -232,7 +240,7 @@ fn clean_training_script_reaches_hbr3x4_and_latches_link() {
 }
 
 #[test]
-fn marginal_and_stuck_profiles_fail_or_fall_back_per_script() {
+fn marginal_cable_profile_falls_back_to_hbr2_after_cr_retries() {
     let mut marginal = SimDpSink::new(SinkProfile::MarginalCable);
     write_byte(&mut marginal, 0x600, 0x01);
     write_byte(&mut marginal, 0x100, 0x1e);
@@ -249,7 +257,10 @@ fn marginal_and_stuck_profiles_fail_or_fall_back_per_script() {
     let _ = read_byte(&mut marginal, 0x202);
     assert_eq!(read_byte(&mut marginal, 0x202), 0x77);
     assert_eq!(marginal.trained_link(), Some((LinkRate::Hbr2, 4)));
+}
 
+#[test]
+fn cr_stuck_profile_never_trains() {
     let mut cr_stuck = SimDpSink::new(SinkProfile::CrStuck);
     write_byte(&mut cr_stuck, 0x100, 0x14);
     write_byte(&mut cr_stuck, 0x101, 0x04);
@@ -258,7 +269,10 @@ fn marginal_and_stuck_profiles_fail_or_fall_back_per_script() {
     let _ = read_byte(&mut cr_stuck, 0x202);
     assert_eq!(read_byte(&mut cr_stuck, 0x202), 0x00);
     assert_eq!(cr_stuck.trained_link(), None);
+}
 
+#[test]
+fn eq_stuck_profile_stalls_at_cr_done() {
     let mut eq_stuck = SimDpSink::new(SinkProfile::EqStuck);
     write_byte(&mut eq_stuck, 0x100, 0x14);
     write_byte(&mut eq_stuck, 0x101, 0x04);
@@ -273,13 +287,8 @@ fn marginal_and_stuck_profiles_fail_or_fall_back_per_script() {
 }
 
 #[test]
-fn flaky_aux_profiles_inject_errors_and_link_loss_drops_state() {
-    let req = request(
-        NV0073_CTRL_DP_AUXCH_CMD_TYPE_AUX | NV0073_CTRL_DP_AUXCH_CMD_REQ_READ,
-        0,
-        [0; 16],
-        0,
-    );
+fn flaky_aux_profiles_inject_defer_nack_and_timeout() {
+    let req = aux_read_request();
     let mut defer = SimDpSink::new(SinkProfile::FlakyAux {
         defer_every: 1,
         nack_every: 0,
@@ -298,7 +307,11 @@ fn flaky_aux_profiles_inject_errors_and_link_loss_drops_state() {
         timeout_every: 1,
     });
     assert_eq!(transact(&mut timeout, &req), Err(AuxError::Timeout));
+}
 
+#[test]
+fn flaky_aux_periodic_defer_recovers_on_next_attempt() {
+    let req = aux_read_request();
     let mut periodic = SimDpSink::new(SinkProfile::FlakyAux {
         defer_every: 2,
         nack_every: 0,
@@ -306,7 +319,10 @@ fn flaky_aux_profiles_inject_errors_and_link_loss_drops_state() {
     });
     assert_eq!(transact(&mut periodic, &req), Err(AuxError::Defer));
     assert!(transact(&mut periodic, &req).is_ok());
+}
 
+#[test]
+fn link_loss_after_reads_drops_trained_state() {
     let mut loss = SimDpSink::new(SinkProfile::LinkLossAfterReads(2));
     assert!(aux_read_raw(&mut loss, 0x000, 1).is_ok());
     assert!(!loss.dropped);

@@ -83,7 +83,7 @@ fn fault_injection_rolls_back_reverse_completed_prefix() {
 }
 
 #[test]
-fn pre_gsp_pascal_completes_and_unsupported_paths_fail_closed() {
+fn pre_gsp_pascal_completes_and_reports_verified_transfer() {
     let mut buf = buffers();
     let outcome = first_workload_pre_gsp(&mut buf, ArchFamily::Pascal, None).unwrap();
     let WorkloadOutcome::Completed(report) = outcome else {
@@ -102,7 +102,10 @@ fn pre_gsp_pascal_completes_and_unsupported_paths_fail_closed() {
     assert_eq!(report.rollback.gsp_handles_left, 0);
     assert_eq!(report.rollback.hw_queues_left, 0);
     assert!(!report.rollback.vidmm_alloc_live);
+}
 
+#[test]
+fn pre_gsp_unsupported_paths_fail_closed() {
     let mut buf = buffers();
     assert_eq!(
         first_workload_gsp_arch(&mut buf, ArchFamily::Maxwell2, None),

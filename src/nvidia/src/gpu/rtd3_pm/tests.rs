@@ -56,8 +56,19 @@ fn threshold_boundary_chooses_preservation_mode_and_target_state() {
     assert_eq!(saturated.suspend_count, u32::MAX);
 }
 
+fn ctl_with_full_saved_extents() -> Rtd3PmController {
+    let mut ctl = Rtd3PmController::new();
+    for i in 0..32u64 {
+        assert_eq!(
+            ctl.record_saved_extent(0x1000 * i, 0x100 + i, 4096 + i),
+            NvStatus::OK
+        );
+    }
+    ctl
+}
+
 #[test]
-fn saved_extents_validate_fill_all_slots_and_drain_on_resume() {
+fn saved_extents_reject_invalid_arguments() {
     let mut ctl = Rtd3PmController::new();
     assert_eq!(
         ctl.record_saved_extent(0x1000, 0, 4096),
@@ -68,13 +79,11 @@ fn saved_extents_validate_fill_all_slots_and_drain_on_resume() {
         NvStatus::INVALID_ARGUMENT
     );
     assert!(ctl.saved_extents.iter().all(|slot| slot.is_none()));
+}
 
-    for i in 0..32u64 {
-        assert_eq!(
-            ctl.record_saved_extent(0x1000 * i, 0x100 + i, 4096 + i),
-            NvStatus::OK
-        );
-    }
+#[test]
+fn saved_extents_fill_all_slots_then_report_full() {
+    let mut ctl = ctl_with_full_saved_extents();
     assert_eq!(
         ctl.record_saved_extent(0x9999, 0x9999, 4096),
         NvStatus::INSUFFICIENT_RESOURCES
@@ -95,7 +104,11 @@ fn saved_extents_validate_fill_all_slots_and_drain_on_resume() {
             size_bytes: 4096 + 31,
         })
     );
+}
 
+#[test]
+fn saved_extents_drain_on_resume_to_d0() {
+    let mut ctl = ctl_with_full_saved_extents();
     assert_eq!(ctl.resume_to_d0(), 32);
     assert_eq!(ctl.state, GpuPowerState::D0Active);
     assert_eq!(ctl.preservation_mode, VramPreservationMode::None);
