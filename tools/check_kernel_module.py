@@ -56,8 +56,10 @@ ALLOWED_KERNEL_DLLS = {
 # Microsoft Learn *Implement memory integrity compatible code* (§ driver contract)
 # and *Code Analysis for Drivers Warnings* C30029: HVCI-impacted legacy pool,
 # mapping, and section APIs this driver must not import. `MmMapIoSpace` is the
-# C30029-banned spelling; the NX-correct forms (`MmMapIoSpaceEx`,
-# `MmAllocateContiguousMemorySpecifyCache`) are allowed below as reviewed exceptions.
+# C30029-banned spelling; use `MmMapIoSpaceEx`. Contiguous allocations are denied
+# while docs/HVCI_VBS_COMPAT_SPEC.md Q6 (NX behavior of the SpecifyCache family) is
+# OPEN: a PE import check cannot see cache arguments, so the script does not treat
+# them as an NX-correct exception.
 FORBIDDEN_HVCI_IMPORTS = {
     "exallocatepool",
     "exallocatepoolwithtag",
@@ -66,6 +68,8 @@ FORBIDDEN_HVCI_IMPORTS = {
     "exallocatepoolwithtagpriority",
     "exinitializenpagedlookasidelist",
     "exinitializelookasidelistex",
+    "mmallocatecontiguousmemory",
+    "mmallocatecontiguousmemoryspecifycache",
     "mmmaplockedpages",
     "mmmaplockedpagesspecifycache",
     "mmprotectmdlsystemaddress",
@@ -80,9 +84,11 @@ FORBIDDEN_HVCI_IMPORT_PREFIXES = (
     "exallocatepoolwithquota",
     "mmmaplockedpages",
 )
+# Only MmMapIoSpaceEx remains an NX-correct reviewed exception: Learn C30029
+# prescribes it in place of MmMapIoSpace, and every kernel-wddm call site passes
+# explicit non-executable PAGE_READWRITE (+PAGE_NOCACHE) protections.
 REVIEWED_HVCI_IMPORT_EXCEPTIONS = {
     "mmmapiospaceex",
-    "mmallocatecontiguousmemoryspecifycache",
 }
 
 # Windows x64 kernel mode saves baseline XMM integer state across traps,
@@ -144,11 +150,13 @@ def _is_power_of_two(value: int) -> bool:
 
 
 def audit_hvci_sections(img: Pe64Image) -> List[str]:
-    """Check the two HVCI PE section rules (no RWX, page-aligned sections)."""
+    """Check HVCI PE section rules (no RWX, page-multiple sections)."""
     errors: List[str] = []
+    # Repo policy: power-of-two SectionAlignment is stricter than Microsoft
+    # Learn's HVCI "multiple of 0x1000" statement.
     if img.section_alignment < PE_PAGE_SIZE or not _is_power_of_two(img.section_alignment):
         errors.append(
-            "SectionAlignment must be a power of two >= 0x1000, "
+            "SectionAlignment must be a power of two >= 0x1000 (repo policy), "
             f"got 0x{img.section_alignment:x}"
         )
     for sec in img.sections:
@@ -172,6 +180,16 @@ def audit_hvci_sections(img: Pe64Image) -> List[str]:
     return errors
 
 
+def reviewed_hvci_exceptions_used(img: Pe64Image) -> List[str]:
+    """Imported functions admitted under REVIEWED_HVCI_IMPORT_EXCEPTIONS."""
+    used: List[str] = []
+    for dll_name, functions in img.imports.items():
+        for func in functions:
+            if func.lower() in REVIEWED_HVCI_IMPORT_EXCEPTIONS:
+                used.append(f"{dll_name}!{func}")
+    return sorted(used)
+
+
 def audit_imports(img: Pe64Image) -> List[str]:
     """Reject non-kernel DLLs and HVCI-incompatible legacy import functions."""
     errors: List[str] = []
@@ -189,6 +207,7 @@ def audit_imports(img: Pe64Image) -> List[str]:
     for dll_name, functions in img.imports.items():
         for func in functions:
             lname = func.lower()
+            # Deny-list wins even if a future edit mistakenly re-adds an exception.
             if lname in FORBIDDEN_HVCI_IMPORTS or lname.startswith(
                 FORBIDDEN_HVCI_IMPORT_PREFIXES
             ):
@@ -241,6 +260,7 @@ def audit_pe_image(img: Pe64Image, disasm: str | None = None) -> Dict[str, objec
         "guard_cf": bool(img.dll_characteristics & DLL_CHAR_GUARD_CF),
         "section_alignment": f"0x{img.section_alignment:x}",
         "file_alignment": f"0x{img.file_alignment:x}",
+        "reviewed_hvci_import_exceptions": reviewed_hvci_exceptions_used(img),
         "import_dlls": {k: len(v) for k, v in img.imports.items()},
         "largest_stack": largest_stack,
         "simd_instructions": simd_count,

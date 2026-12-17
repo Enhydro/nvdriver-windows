@@ -67,11 +67,7 @@ def make_clean_image(**overrides) -> Pe64Image:
         file_alignment=0x200,
         sections=[RX_TEXT],
         imports={
-            "ntoskrnl.exe": [
-                "ExAllocatePool2",
-                "MmMapIoSpaceEx",
-                "MmAllocateContiguousMemorySpecifyCache",
-            ],
+            "ntoskrnl.exe": ["ExAllocatePool2", "MmMapIoSpaceEx"],
             "HAL.dll": ["KeStallExecutionProcessor"],
         },
     )
@@ -254,6 +250,8 @@ class PeKernelGateTests(unittest.TestCase):
     def test_rejects_forbidden_hvci_imports(self):
         for func in (
             "MmMapIoSpace",
+            "MmAllocateContiguousMemory",
+            "MmAllocateContiguousMemorySpecifyCache",
             "MmProtectMdlSystemAddress",
             "ExAllocatePoolWithTag",
             "ExAllocatePoolWithQuotaTag",
@@ -279,12 +277,24 @@ class PeKernelGateTests(unittest.TestCase):
                 )
 
     def test_reviewed_hvci_allowed_imports(self):
-        self.assertEqual(
-            REVIEWED_HVCI_IMPORT_EXCEPTIONS,
-            {"mmmapiospaceex", "mmallocatecontiguousmemoryspecifycache"},
-        )
+        self.assertEqual(REVIEWED_HVCI_IMPORT_EXCEPTIONS, {"mmmapiospaceex"})
         report = audit_pe_image(make_clean_image(), CLEAN_DISASM)
         self.assertTrue(report["passed"], report["errors"])
+        self.assertEqual(
+            report["reviewed_hvci_import_exceptions"],
+            ["ntoskrnl.exe!MmMapIoSpaceEx"],
+        )
+
+    def test_no_reviewed_exceptions_reported_for_clean_image_without_them(self):
+        img = make_clean_image(
+            imports={
+                "ntoskrnl.exe": ["ExAllocatePool2"],
+                "HAL.dll": ["KeStallExecutionProcessor"],
+            }
+        )
+        report = audit_pe_image(img, CLEAN_DISASM)
+        self.assertTrue(report["passed"], report["errors"])
+        self.assertEqual(report["reviewed_hvci_import_exceptions"], [])
 
     def test_guard_cf_reported_not_required(self):
         report = audit_pe_image(make_clean_image(), CLEAN_DISASM)

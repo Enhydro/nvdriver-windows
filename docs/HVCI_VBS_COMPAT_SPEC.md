@@ -250,23 +250,30 @@ Each step is a synthetic-image test in
   `_pe64_reader.parse_pe64` to expose optional-header
   `SectionAlignment`/`FileAlignment` (PE32+ offsets 32/36 — reader
   currently jumps from `image_base` at +24 to subsystem at +68,
-  lines 85–88) and assert: `SectionAlignment ≥ 0x1000` and a power
-  of two, every section `virtual_address % SectionAlignment == 0`,
-  every section `virtual_address % 0x1000 == 0`. Tests: misaligned
-  section rejected; aligned accepted.
+  lines 85–88) and assert: `SectionAlignment ≥ 0x1000`, every
+  section `virtual_address % SectionAlignment == 0`, every section
+  `virtual_address % 0x1000 == 0`. **Repo policy (stricter than
+  Learn's page-multiple statement):** `SectionAlignment` must also
+  be a power of two; this is labelled as repo policy in code.
+  Tests: misaligned section rejected; aligned accepted.
 - **R3 — Import function deny-/allow-list.** Fail on any imported
   function in the HVCI-impacted legacy set that this driver has no
   business importing: `ExAllocatePool`, `ExAllocatePoolWithTag`,
   `ExAllocatePoolWithQuota*`, `ExInitializeNPagedLookasideList`,
-  `ExInitializeLookasideListEx`, `MmMapLockedPages`,
-  `MmMapLockedPagesSpecifyCache`, `MmProtectMdlSystemAddress`,
-  `ZwAllocateVirtualMemory`, `ZwCreateSection`, `ZwMapViewOfSection`,
-  `NtCreateSection`, `NtMapViewOfSection` (names per §1.1).
-  `MmAllocateContiguousMemorySpecifyCache` and `MmMapIoSpaceEx`
-  stay allowed (used today) but listed as *reviewed exceptions* in
-  the test, so adding a new impacted DDI forces a conscious edit.
-  Test: `ntoskrnl.exe!MmProtectMdlSystemAddress` rejected even
-  though the DLL is allowed.
+  `ExInitializeLookasideListEx`, `MmMapIoSpace`,
+  `MmAllocateContiguousMemory`, `MmAllocateContiguousMemorySpecifyCache*`,
+  `MmMapLockedPages`, `MmMapLockedPagesSpecifyCache`,
+  `MmProtectMdlSystemAddress`, `ZwAllocateVirtualMemory`,
+  `ZwCreateSection`, `ZwMapViewOfSection`, `NtCreateSection`,
+  `NtMapViewOfSection` (names per §1.1; C30029 bans `MmMapIoSpace`).
+  Contiguous-allocation imports stay denied while Q6 is OPEN
+  because a PE import check cannot inspect cache arguments.
+  `MmMapIoSpaceEx` remains the sole reviewed exception (Learn C30029
+  prescribes it in place of `MmMapIoSpace`, and call sites pass
+  non-executable protections); the audit JSON reports every used
+  exception under `reviewed_hvci_import_exceptions`. Test:
+  `ntoskrnl.exe!MmProtectMdlSystemAddress` rejected even though the
+  DLL is allowed.
 - **R4 — Report (initially not require) `GUARD_CF` and load-config
   CFG/CET state.** Parsing the load-config directory is the
   prerequisite for any CFG/CET gate; until Q1/Q2 (§6) are answered,
