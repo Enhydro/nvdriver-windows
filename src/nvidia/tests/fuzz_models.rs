@@ -9529,10 +9529,12 @@ fn fuzz_tdr_recovery_clamp_matches_reference() {
 /// and malformed byte/word lengths fail closed.
 #[test]
 fn fuzz_pcie_aspm_aer_decoders() {
-    use nv_win_core::gpu::pcie_aspm_aer::{
-        decode_aer_capability, decode_aer_config_bytes, decode_aer_status, decode_aspm,
-        decode_aspm_control, decode_aspm_support, AerErrorClass, AspmLevel, AspmSupport,
+    use nv_win_core::gpu::pcie_aspm_aer::aer::{
+        decode_aer_capability, decode_aer_config_bytes, decode_aer_status, AerErrorClass,
         DecodeError, AER_MIN_BYTES, AER_MIN_WORDS,
+    };
+    use nv_win_core::gpu::pcie_aspm_aer::aspm::{
+        decode_aspm, decode_aspm_control, decode_aspm_support, AspmLevel, AspmSupport,
     };
     let mut rng = XorShift::new(0x0A5E_0001);
     for _ in 0..20_000 {
