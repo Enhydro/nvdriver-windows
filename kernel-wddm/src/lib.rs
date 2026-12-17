@@ -9,6 +9,7 @@ pub mod dma;
 pub mod dxgk;
 pub mod firmware;
 pub mod flip_program;
+pub mod g5b_executor;
 pub mod ga10x_frts;
 pub mod gate5_rm_codecs;
 pub mod gsp_session;
