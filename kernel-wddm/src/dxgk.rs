@@ -3440,6 +3440,33 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
                     crate::vblank_chain::note_mode_change_failure(&ctx.vblank_chain);
                 }
             }
+            // WI-9 store consumption (no hardware writes): clear stale stores
+            // for the incoming mode and recompute the WI-6 viewport plan from
+            // (source mode, target native) inside the existing single hold.
+            // Powered-off skips planning; the WI-8 gamma plan clears (pre-G5
+            // has no validated request source; no FP/generation under lock).
+            // Runs on both gate-allow and gate-deny paths (diagnostic state).
+            let (src_w, src_h) = ctx
+                .display
+                .heads
+                .first()
+                .map(|h| (h.mode.width, h.mode.height))
+                .unwrap_or((0, 0));
+            let powered_off =
+                (parsed.flags & nv_win_abi::wddm_args::COMMITVIDPN_FLAG_PATH_POWERED_OFF) != 0;
+            let planned = ctx
+                .display_state
+                .commit_stores_for_mode(src_w, src_h, powered_off);
+            static NOINT_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+            record_if_changed(
+                &NOINT_LAST,
+                b"KdNoInt",
+                u64::from(planned),
+                u64::from(src_w),
+                u64::from(src_h),
+                u64::from(powered_off),
+                u64::from(planned),
+            );
             if gate_allows {
                 let (arm_ok, run_ok) = if awake {
                     let arm_code = crate::vblank_chain::arm_head(&mut ctx.vblank_chain, 0);

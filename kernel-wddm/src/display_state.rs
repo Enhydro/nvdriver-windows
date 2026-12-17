@@ -21,7 +21,7 @@ use nv_win_core::gpu::display::custom_timing_model::{
     add_custom_timing, validate_custom_timing, validate_timing_geometry, CustomLink, CustomTiming,
     CustomTimingError, CustomTimingMerge,
 };
-use nv_win_core::gpu::display::edid::copy_validated_edid;
+use nv_win_core::gpu::display::edid::{copy_validated_edid, parse_base_block, preferred_dtd};
 use nv_win_core::gpu::display::gamma_csc_model::{
     generate_csc_preset, generate_identity_lut_plan, generate_range_lut_plan, CscPreset,
     GammaError, RangeMapping,
@@ -29,7 +29,9 @@ use nv_win_core::gpu::display::gamma_csc_model::{
 use nv_win_core::gpu::display::hdr_static_model::{decode_edid_hdr_info_or_none, SinkHdrInfo};
 use nv_win_core::gpu::display::mode_list::{ModeList, MAX_MODES};
 use nv_win_core::gpu::display::scaler_model::{Size, ViewportPlan};
-use nv_win_core::gpu::display::vidpn_model::{plan_scaling_viewport, Scaling};
+use nv_win_core::gpu::display::vidpn_model::{
+    plan_commit_viewport, plan_scaling_viewport, Scaling,
+};
 use nv_win_core::gpu::display::vrr_range_model::{parse_vrr_range_or_none, DeclaredVrrRange};
 
 /// Retained EDID byte capacity: 3 blocks (WI-1 OPEN-Q1 starting bound).
@@ -196,6 +198,61 @@ impl DisplayState {
     /// Clears the viewport store (mode change / disconnect / EDID gen bump).
     pub fn clear_viewport_plan(&mut self) {
         self.viewport_plan = None;
+    }
+
+    /// Preferred-mode active size from the current validated retained EDID
+    /// (respecting the WI-7 generation gate). Pure parse of fixed structs,
+    /// no allocation; caller holds `state_lock`.
+    fn preferred_target_size(&self) -> Option<(u32, u32)> {
+        let (blocks, src) = self.retained_descriptor_source();
+        if blocks == 0 {
+            return None;
+        }
+        let extent = usize::from(blocks) * RETAINED_EDID_BLOCK;
+        let bytes = src.get(..extent)?;
+        let base = parse_base_block(bytes).ok()?;
+        let dtd = preferred_dtd(&base)?;
+        if dtd.hactive == 0 || dtd.vactive == 0 {
+            return None;
+        }
+        Some((dtd.hactive, dtd.vactive))
+    }
+
+    /// WI-9 CommitVidPn store consumption (caller holds `state_lock`):
+    /// clear stale viewport/gamma plans for the incoming mode, then compute
+    /// the WI-6 viewport plan from (source mode, target native) using the
+    /// fail-closed `Scaling::Uninitialized` AspectFit fallback (requested
+    /// VidPN scaling numerics UNVERIFIED, OPEN-Q9). Powered-off skips
+    /// planning (stays None). The WI-8 gamma plan is computed only when a
+    /// validated request exists in store; pre-G5 no request source exists, so
+    /// the step clears to None (no invented request). Returns whether a
+    /// viewport plan was stored. Pure integer math; no allocation/wait.
+    pub fn commit_stores_for_mode(
+        &mut self,
+        source_width: u32,
+        source_height: u32,
+        powered_off: bool,
+    ) -> bool {
+        self.viewport_plan = None;
+        self.gamma_plan = None;
+        let Some((target_width, target_height)) = self.preferred_target_size() else {
+            return false;
+        };
+        let source = Size {
+            width: source_width,
+            height: source_height,
+        };
+        let target = Some(Size {
+            width: target_width,
+            height: target_height,
+        });
+        match plan_commit_viewport(source, target, powered_off, Scaling::Uninitialized) {
+            Some(plan) => {
+                self.viewport_plan = Some(plan);
+                true
+            }
+            None => false,
+        }
     }
 
     /// WI-2b custom-timing validation entry: validate against `link` via the

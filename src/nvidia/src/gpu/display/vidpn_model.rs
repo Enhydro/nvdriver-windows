@@ -529,6 +529,24 @@ pub fn plan_scaling_viewport(
     plan_viewport(mode, source, target)
 }
 
+/// Pure CommitVidPn store-transition decision (WI-9): clear-then-plan for
+/// the incoming mode. A powered-off path never plans (returns `None`); a
+/// missing/unavailable target native size or a planner error also yields
+/// `None`, never the previous mode's viewport. Callers assign the whole
+/// `Option` (diagnostic store pre-G5; nothing programs).
+pub fn plan_commit_viewport(
+    source: Size,
+    target_native: Option<Size>,
+    powered_off: bool,
+    scaling: Scaling,
+) -> Option<ViewportPlan> {
+    if powered_off {
+        return None;
+    }
+    let target = target_native?;
+    plan_scaling_viewport(scaling, source, target).ok()
+}
+
 #[cfg(test)]
 #[path = "vidpn_model/tests.rs"]
 mod tests;

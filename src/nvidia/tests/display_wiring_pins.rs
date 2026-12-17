@@ -293,6 +293,97 @@ fn wi4_vrr_store_is_sink_gated_and_anti_stale() {
 }
 
 // ---------------------------------------------------------------------------
+// WI-9: CommitVidPn store composition (C13)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn wi9_commit_store_composition_clears_plans_and_orders_pins() {
+    use nv_win_core::gpu::display::scaler_model::{ScaleMode, Size};
+    use nv_win_core::gpu::display::vidpn_model::{plan_commit_viewport, Scaling};
+    let source = Size {
+        width: 1280,
+        height: 720,
+    };
+    let native = Size {
+        width: 1920,
+        height: 1080,
+    };
+    // Powered-off path never plans (None).
+    assert_eq!(
+        plan_commit_viewport(source, Some(native), true, Scaling::Uninitialized),
+        None
+    );
+    // No target native -> None (never a stale plan).
+    assert_eq!(
+        plan_commit_viewport(source, None, false, Scaling::Uninitialized),
+        None
+    );
+    // Valid plan: AspectFit fallback (Scaling::Uninitialized), factor None.
+    let a = plan_commit_viewport(source, Some(native), false, Scaling::Uninitialized)
+        .expect("viewport plan");
+    assert_eq!(a.mode, ScaleMode::AspectFit);
+    assert_eq!(a.integer_factor, None);
+    assert!(a.viewport.fits_within(native));
+    // Mode change A -> B recomputes from B native; never retains A's viewport.
+    let native_b = Size {
+        width: 2560,
+        height: 1440,
+    };
+    let b = plan_commit_viewport(source, Some(native_b), false, Scaling::Uninitialized)
+        .expect("viewport plan B");
+    assert_ne!(a.viewport.width, b.viewport.width);
+    assert!(b.viewport.fits_within(native_b));
+    // Invalid source fails closed to None (no garbage viewport).
+    assert_eq!(
+        plan_commit_viewport(
+            Size {
+                width: 0,
+                height: 0
+            },
+            Some(native),
+            false,
+            Scaling::Uninitialized
+        ),
+        None
+    );
+
+    // Seat source order: consult -> flush -> clear/plan + gamma clear -> arm.
+    // Existing F-A7 pins (gate5_review) also enforce consult/flush/arm order.
+    let commit = normalized_code(handler_body(DXGK_RS, "fn dxgk_ddi_commit_vid_pn("));
+    let consult_at = commit
+        .find("consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)")
+        .unwrap();
+    let flush_at = commit.find("flush_for_mode_change(").unwrap();
+    let store_at = commit.find("commit_stores_for_mode(").unwrap();
+    let gate_at = commit.find("ifgate_allows").unwrap();
+    let arm_at = commit.find("arm_head(&mutctx.vblank_chain,0)").unwrap();
+    assert!(
+        consult_at < flush_at && flush_at < store_at && store_at < gate_at && gate_at < arm_at,
+        "order must be consult({consult_at}) -> flush({flush_at}) -> stores({store_at}) -> gate({gate_at}) -> arm({arm_at})"
+    );
+    assert!(
+        !commit.contains("generate_"),
+        "no FP/LUT generation inside commit hold"
+    );
+    assert!(!commit.contains("plan_gamma_store("));
+    assert!(!commit.contains("note_flip("));
+    let state = normalized_code(DISPLAY_STATE_RS);
+    let stores = normalized_code(handler_body(
+        include_str!("../../../kernel-wddm/src/display_state.rs"),
+        "fn commit_stores_for_mode(",
+    ));
+    assert!(stores.contains("self.viewport_plan=None;"));
+    assert!(stores.contains("self.gamma_plan=None;"));
+    assert!(
+        stores.contains("plan_commit_viewport(source,target,powered_off,Scaling::Uninitialized)")
+    );
+    assert!(
+        state.contains("pubfnplan_commit_viewport")
+            || state.contains("plan_commit_viewport(source,")
+    );
+}
+
+// ---------------------------------------------------------------------------
 // WI-8: gamma/CSC store generation pipeline (C12)
 // ---------------------------------------------------------------------------
 
