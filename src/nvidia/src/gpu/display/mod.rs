@@ -41,6 +41,7 @@ pub mod gmmu_root_install;
 pub mod hdcp;
 pub mod hdmi_audio_model;
 pub mod head_readback;
+pub mod hw_flip_queue_model;
 pub mod isr_handoff_model;
 pub mod mode_change_model;
 pub mod mode_list;

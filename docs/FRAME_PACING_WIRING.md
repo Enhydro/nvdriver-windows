@@ -164,3 +164,27 @@ runtime claim stays an OPEN item or a shadow-only klog record.
   at its diagnostic probe + `NOT_SUPPORTED` refusal; `nv-win-abi` was
   not changed. Live blocker: gate-5 executor + display blit path
   (§11.4 / L4).
+
+## P6 — hardware flip queue pure model (WI-6)
+
+- Core: `hw_flip_queue_model.rs` — `MAX_HW_FLIP_QUEUE_ENTRIES = 8`,
+  `HwFlipEntry`, `HwFlipError` (`NonMonotonicTarget`, `QueueFull`,
+  `EmptyRetire`, `BadEntry`), `DrainClass`, `ExpiredView`,
+  `HwFlipQueueModel` (`new/enqueue/expired/pick_most_recent_expired/
+  retire/cancel_range/drain_class/len`), and
+  `max_hw_queued_flips_advertised() -> 0` pinned constant.
+- Semantics pinned: state machine Empty/Queued/Expired/removed;
+  per-plane `target >= last_target` (equal allowed; backwards refused
+  unchanged; sticky across retires); expired iff `now >= target`;
+  most-recent pick = max `(target, enqueue_seq)` with later index
+  winning ties; `BadEntry` = plane >= 4 or source `u32::MAX` sentinel;
+  `cancel_range` returns the inclusive source span or `EmptyRetire`;
+  drain classes None/Plane/AllPlanes/AllSources; Duration stored
+  verbatim (record-only).
+- Tests: 8 unit tests + `tests/fuzz_hw_flip_queue.rs` across 4 planes/
+  2 sources with shadow-list invariants and deterministic replay.
+- Caps/DDI: zero wiring — no `MaxHwQueuedFlips` writer change, no
+  `dxgk.rs` slot change (WDDM 3.0 slots stay reserved). OQ-P6 OPEN
+  (WDDM 2.6→3.0 bump/pin fallout, HWSCH requirement; RETRY-with-empty
+  encoded as `EmptyRetire`, IRQL steering not modeled).
+- Live blocker: OQ-P6 + gate-5 chain + MPO3 C8 (§11.5 / L5).
