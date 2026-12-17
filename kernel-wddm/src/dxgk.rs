@@ -4170,22 +4170,45 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     )
                 };
                 out.fill(0);
-                // DXGK_NODE_PERFDATA: Frequency / MaxFrequency / MaxFrequencyOC (Hz)
-                // from the `nvml_policy_model` graphics ceiling. Utilization
-                // fields stay zero: no real submissions exist yet, so no
-                // utilization is fabricated (see TASKMGR_GPU_TELEMETRY.md).
+                // DXGK_NODE_PERFDATA (0x30 B): `node_perf_from` keeps the
+                // current Frequency live-only and the maxima as labelled
+                // policy ceilings. T2: the pointer-bearing CLK_GET_INFO
+                // reply shape is unvalidated, so the live clock argument is
+                // None -> Frequency wire 0 + KdNodeNF availability marker,
+                // never a policy ceiling masquerading as a current reading.
+                // Utilization fields stay zero: no real submissions exist
+                // yet (see TASKMGR_GPU_TELEMETRY.md). Voltages/latency stay
+                // unavailable (0 from the initial fill).
                 let arch = ctx
                     .adapter
                     .identity
                     .map_or(ArchFamily::Blackwell2, |id| id.arch_family);
-                let hz: u64 = u64::from(
-                    nv_win_core::gpu::nvml_policy_model::policy_for(arch)
-                        .clocks
-                        .graphics_max_khz,
-                ) * 1000;
-                out[0x00..0x08].copy_from_slice(&hz.to_le_bytes());
-                out[0x08..0x10].copy_from_slice(&hz.to_le_bytes());
-                out[0x10..0x18].copy_from_slice(&hz.to_le_bytes());
+                let policy = nv_win_core::gpu::nvml_policy_model::policy_for(arch);
+                let node = nv_win_core::gpu::telemetry::node_perf_from(&policy, None);
+                out[0x00..0x08].copy_from_slice(&node.frequency_hz.unwrap_or(0).to_le_bytes());
+                out[0x08..0x10].copy_from_slice(&node.max_frequency_hz.unwrap_or(0).to_le_bytes());
+                out[0x10..0x18]
+                    .copy_from_slice(&node.max_frequency_oc_hz.unwrap_or(0).to_le_bytes());
+                out[0x18..0x1c].copy_from_slice(&node.voltage_mv.unwrap_or(0).to_le_bytes());
+                out[0x1c..0x20].copy_from_slice(&node.voltage_max_mv.unwrap_or(0).to_le_bytes());
+                out[0x20..0x24].copy_from_slice(&node.voltage_max_oc_mv.unwrap_or(0).to_le_bytes());
+                out[0x28..0x30]
+                    .copy_from_slice(&node.max_transition_latency.unwrap_or(0).to_le_bytes());
+                // KdNodeNF records availability transitions only
+                // (a=1 unavailable, a=0 live, b=Hz at the transition).
+                {
+                    static NODE_AVAIL_LAST: core::sync::atomic::AtomicU64 =
+                        core::sync::atomic::AtomicU64::new(u64::MAX);
+                    record_if_changed(
+                        &NODE_AVAIL_LAST,
+                        b"KdNodeNF",
+                        u64::from(node.frequency_hz.is_none()),
+                        u64::from(node.frequency_hz.is_none()),
+                        node.frequency_hz.unwrap_or(0),
+                        0,
+                        0,
+                    );
+                }
                 NtStatus::SUCCESS.raw()
             }
         }

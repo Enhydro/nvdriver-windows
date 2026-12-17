@@ -369,15 +369,22 @@ fn adapter_perfdata_caps_are_hardware_derived_or_unavailable() {
 }
 
 #[test]
-#[ignore = "known divergence: NodePerfData frequency triplet is currently populated from a policy ceiling rather than a live clock sample"]
 fn node_frequency_fields_are_live_rm_samples_or_unavailable() {
     let node = source_section(
         DXGK,
         "Some(QueryAdapterInfoType::NodePerfData) => {",
         "Some(QueryAdapterInfoType::AdapterPerfData) => {",
     );
-    assert!(!node.contains("nvml_policy_model::policy_for"));
+    // T2: current Frequency comes from node_perf_from's live argument
+    // (currently None with the unvalidated CLK pointer-list shape), never
+    // from the policy row; policy supplies only the labelled maxima inside
+    // the pure builder.
+    assert!(node.contains("node_perf_from(&policy, None)"));
     assert!(!node.contains("graphics_max_khz"));
+    assert!(!node.contains(".clocks"));
+    assert!(node.contains("node.frequency_hz.unwrap_or(0)"));
+    assert!(node.contains("b\"KdNodeNF\""));
+    assert!(node.contains("record_if_changed("));
 }
 
 #[test]
