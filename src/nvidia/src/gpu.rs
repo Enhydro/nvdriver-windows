@@ -40,6 +40,7 @@ pub mod nop_kick_model;
 pub mod nvlink;
 pub mod nvml_policy_model;
 pub mod ofa_nvjpg;
+pub mod pcie_aspm_aer;
 pub mod power_lifecycle_model;
 pub mod pre_gsp;
 pub mod pre_gsp_exec_model;
