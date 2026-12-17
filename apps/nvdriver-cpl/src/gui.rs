@@ -2,8 +2,9 @@ use crate::backend::{AdapterInfo, GpuControlBackend, Telemetry, TuningLimits, Tu
 use crate::display::{DisplayAudioSummary, DisplayTopology};
 pub use crate::page_model::ProfileScope;
 use crate::page_model::{
-    about_diagnostics_page, display_page, gpu_status_page, profiles_page, scanout_page,
-    system_info_page, task_manager_page, telemetry_page, tuning_page, video_unlocks_page,
+    about_diagnostics_page, display_page, gpu_status_page, health_page, profiles_page,
+    scanout_page, system_info_page, task_manager_page, telemetry_page, tuning_page,
+    video_unlocks_page,
     DisplayPageInput, PageModel, ProfilesPageInput,
 };
 use crate::profiles::ProfileSet;
@@ -21,11 +22,12 @@ pub enum NavPage {
     VideoAndUnlocks,
     Tuning,
     TaskManager,
+    DriverHealth,
     AboutDiagnostics,
 }
 
 impl NavPage {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::SystemInfo,
         Self::Telemetry,
         Self::GpuStatus,
@@ -35,6 +37,7 @@ impl NavPage {
         Self::VideoAndUnlocks,
         Self::Tuning,
         Self::TaskManager,
+        Self::DriverHealth,
         Self::AboutDiagnostics,
     ];
 
@@ -49,6 +52,7 @@ impl NavPage {
             Self::VideoAndUnlocks => "Video & Unlocked Features",
             Self::Tuning => "Tuning (read-only)",
             Self::TaskManager => "Task Manager (WDDM)",
+            Self::DriverHealth => "Driver Health",
             Self::AboutDiagnostics => "About & Diagnostics",
         }
     }
@@ -92,6 +96,7 @@ pub struct GuiState {
     pub tuning_limits_error: Option<String>,
     pub topology_error: Option<String>,
     pub klog_error: Option<String>,
+    pub health_assessment: crate::driver_health::HealthAssessment,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -317,6 +322,11 @@ impl GuiState {
 
     pub fn refresh<B: GpuControlBackend + ?Sized>(&mut self, backend: &mut B) {
         self.mock_backend = backend.is_mock();
+        self.health_assessment = if backend.is_mock() {
+            crate::driver_health::HealthInputs::healthy_mock().assess()
+        } else {
+            crate::driver_health::HealthInputs::default().assess()
+        };
         let mut errors = Vec::new();
         self.adapter_query_error = None;
         self.adapters = backend.enumerate_adapters().unwrap_or_else(|error| {
@@ -829,6 +839,7 @@ impl GuiState {
                 self.telemetry_error.as_deref(),
                 self.mock_backend,
             ),
+            NavPage::DriverHealth => health_page(&self.health_assessment, self.mock_backend),
             NavPage::AboutDiagnostics => about_diagnostics_page(
                 self.selected_adapter(),
                 self.vm_evidence.as_ref(),
