@@ -148,6 +148,7 @@ class RealRepoTests(unittest.TestCase):
         self.assertIn("docs/GATE_ISOLATION_AUDIT.md", report["fresh"])
         self.assertIn("docs/PCI_BUS_TOUCH_AUDIT.md", report["fresh"])
         self.assertIn("docs/DEBUG_BREAK_AUDIT.md", report["fresh"])
+        self.assertIn("docs/DMA_ALLOCATION_AUDIT.md", report["fresh"])
         uncheckable_docs = {u["doc"] for u in report["uncheckable"]}
         self.assertIn("docs/PARITY_STATUS.md", uncheckable_docs)
         # GATE_LEDGER audits HANDOFF.md (edited continuously): volatile

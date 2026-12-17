@@ -790,6 +790,7 @@ class RealCliInvocationTests(unittest.TestCase):
                 "debug_break_audit",
                 "gate_ledger_audit",
                 "display_test_coverage",
+                "dma_allocation_audit",
             },
         )
         cargo = next(c for c in scorecard["checks"] if c["name"] == "cargo_test_workspace")
@@ -856,6 +857,11 @@ class RealCliInvocationTests(unittest.TestCase):
         )
         self.assertTrue(dbg_break["ok"], dbg_break)
         self.assertEqual(dbg_break["new_count"], 0)
+        dma_alloc = next(
+            c for c in scorecard["checks"] if c["name"] == "dma_allocation_audit"
+        )
+        self.assertTrue(dma_alloc["ok"], dma_alloc)
+        self.assertEqual(dma_alloc["new_count"], 0)
 
 
 class SyntheticEventsAndGateIsolationEntryTests(unittest.TestCase):
@@ -905,6 +911,19 @@ class SyntheticEventsAndGateIsolationEntryTests(unittest.TestCase):
         bad = dict(good, new_violations=[{"x": 1}])
         self.assertFalse(runner._debug_break_check_entry(bad, 1)["ok"])
         self.assertFalse(runner._debug_break_check_entry(dict(good, ok=False), 0)["ok"])
+
+    def test_dma_allocation_entry_ok_and_fail(self):
+        good = {"ok": True, "baseline_present": True,
+                "totals": {"sites": 90, "violations": 90,
+                           "baselined_violations": 90, "new_violations": 0},
+                "new_violations": []}
+        e = runner._dma_allocation_check_entry(good, 0)
+        self.assertEqual(e["name"], "dma_allocation_audit")
+        self.assertTrue(e["ok"])
+        self.assertEqual(e["baselined_count"], 90)
+        bad = dict(good, new_violations=[{"x": 1}])
+        self.assertFalse(runner._dma_allocation_check_entry(bad, 1)["ok"])
+        self.assertFalse(runner._dma_allocation_check_entry(dict(good, ok=False), 0)["ok"])
 
 
 class ParityTimeoutEnvTests(unittest.TestCase):
