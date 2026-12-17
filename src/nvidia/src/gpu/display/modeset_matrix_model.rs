@@ -20,12 +20,14 @@ use super::dp_link_model::{available_mbps, choose_link, required_mbps, LinkRate}
 use super::dp_stream_params::{
     compute_dp_stream_watermark, dp1_symbol_rate_hz, DpStreamError, DpStreamParams, DpStreamTiming,
 };
+use super::dsc_model::{plan_dsc, DscLink, DscMode, DscVerdict, UNSUPPORTED_DSC_CAPS};
 use super::edid::{BaseBlock, CtaBlock, Descriptor, DetailedTiming};
 use super::evo_core::RasterTiming;
 use super::gate5_rm_sequence_model::{
     dp_ctrl_words_full, Plan, SequenceOptions, Step, StepKind, TrainType,
     MAX_STEPS as GATE5_MAX_STEPS, OD_AVI_PACKET_SIZE, OD_GCP_PACKET_SIZE,
 };
+use nv_win_abi::rm_display_ctrl::DscCaps;
 
 /// Max EDID modes considered per matrix input.
 pub const MAX_MATRIX_MODES: usize = 16;
@@ -79,6 +81,10 @@ pub struct ModeFeasibility {
     pub raster: Option<RasterTiming>,
     pub reason: Option<InfeasibleReason>,
     pub stream_error: Option<DpStreamError>,
+    /// WI-5 advisory DSC feasibility column for this (mode, link choice).
+    /// `None` only for raw `evaluate_mode_link` outputs; matrix builds fill
+    /// it via [`dsc_verdict_for_mode`]. Never changes `feasible()`.
+    pub dsc: Option<DscVerdict>,
 }
 
 impl ModeFeasibility {
@@ -304,6 +310,7 @@ pub fn evaluate_mode_link(
         raster: None,
         reason: None,
         stream_error: None,
+        dsc: None,
     };
     if mode.interlaced {
         return ModeFeasibility {
@@ -372,12 +379,44 @@ pub fn evaluate_mode_link(
     }
 }
 
-/// Build the full feasibility matrix (bpp=24) for modes paired with
-/// their source DTDs (same indexing as `modes`).
-pub fn feasibility_matrix(
+/// Evaluate the advisory DSC column for one (mode, link choice) pairing.
+///
+/// Pure planner call (`dsc_model::plan_dsc`): `required_format_bit` must be a
+/// caller-pinned single bit matching the sink mask; `fec_supported` is the
+/// sink/link FEC capability. The uncompressed-first short-circuit means an
+/// unsupported/zero `caps` never changes whether an uncompressed mode fits.
+pub fn dsc_verdict_for_mode(
+    mode: &MatrixMode,
+    rate: LinkRate,
+    lanes: u8,
+    bpp: u32,
+    caps: &DscCaps,
+    required_format_bit: u32,
+    fec_supported: bool,
+) -> DscVerdict {
+    plan_dsc(
+        &DscMode {
+            width: mode.width,
+            pixel_clock_khz: mode.pixel_clock_khz,
+            uncompressed_bpp: bpp,
+        },
+        &DscLink {
+            rate,
+            lanes,
+            fec_supported,
+        },
+        caps,
+        required_format_bit,
+    )
+}
+
+fn build_feasibility_matrix(
     modes: &[Option<MatrixMode>; MAX_MATRIX_MODES],
     dtds: &[DetailedTiming],
     bpp: u32,
+    caps: &DscCaps,
+    required_format_bit: u32,
+    fec_supported: bool,
 ) -> FeasibilityMatrix {
     let mut m = FeasibilityMatrix::empty();
     let mut mi = 0usize;
@@ -391,7 +430,16 @@ pub fn feasibility_matrix(
                 if m.entry_count >= MAX_MATRIX_ENTRIES {
                     break;
                 }
-                let e = evaluate_mode_link(mi, mode, dtd, rate, lanes, bpp);
+                let mut e = evaluate_mode_link(mi, mode, dtd, rate, lanes, bpp);
+                e.dsc = Some(dsc_verdict_for_mode(
+                    mode,
+                    rate,
+                    lanes,
+                    bpp,
+                    caps,
+                    required_format_bit,
+                    fec_supported,
+                ));
                 if let Some(slot) = m.entries.get_mut(m.entry_count) {
                     *slot = Some(e);
                 }
@@ -402,6 +450,35 @@ pub fn feasibility_matrix(
         mi += 1;
     }
     m
+}
+
+/// Build the full feasibility matrix (bpp=24) for modes paired with
+/// their source DTDs (same indexing as `modes`).
+///
+/// The DSC column is computed with [`UNSUPPORTED_DSC_CAPS`] (default sink:
+/// no DSC declared), so no mode's base feasibility changes by default and
+/// every DSC verdict is `UncompressedFits` or `Infeasible(UnsupportedBySink)`
+/// for valid modes. Call [`feasibility_matrix_with_dsc`] for sink-declared
+/// caps; the column stays advisory (never flips `feasible()`).
+pub fn feasibility_matrix(
+    modes: &[Option<MatrixMode>; MAX_MATRIX_MODES],
+    dtds: &[DetailedTiming],
+    bpp: u32,
+) -> FeasibilityMatrix {
+    build_feasibility_matrix(modes, dtds, bpp, &UNSUPPORTED_DSC_CAPS, 0, false)
+}
+
+/// Build the feasibility matrix with a sink-declared DSC cap set and
+/// caller-pinned format/FEC inputs for the advisory DSC column.
+pub fn feasibility_matrix_with_dsc(
+    modes: &[Option<MatrixMode>; MAX_MATRIX_MODES],
+    dtds: &[DetailedTiming],
+    bpp: u32,
+    caps: &DscCaps,
+    required_format_bit: u32,
+    fec_supported: bool,
+) -> FeasibilityMatrix {
+    build_feasibility_matrix(modes, dtds, bpp, caps, required_format_bit, fec_supported)
 }
 
 /// Currently trained link the panel is running on.
@@ -737,6 +814,114 @@ mod tests {
             }
         }
         let _ = d1080;
+    }
+
+    #[test]
+    fn wi5_dsc_column_default_golden_and_advisory_with_caps() {
+        use super::super::dsc_model::{DscInfeasibleReason, DscVerdict, UNSUPPORTED_DSC_CAPS};
+        use nv_win_abi::rm_display_ctrl::DscCaps;
+        let (d1080, m1080) = mode_1080p60();
+        // 4K60 needs 14256 Mbps: HBR3x2 (12960) is uncompressed-infeasible
+        // but DSC-possible with declared caps.
+        let d4k = dtd(594_000, 3840, 560, 176, 88, 2160, 90, 8, 10);
+        let m4k = mode_from_dtd(&d4k, false).unwrap();
+        // 8K-class pclk exceeds even HBR3x4 uncompressed capacity (25920).
+        let d8k = dtd(2_376_000, 7680, 1600, 400, 200, 4320, 400, 40, 40);
+        let _m8k = mode_from_dtd(&d8k, false).unwrap();
+        let modes = modes_from_dtds(&[d1080, d4k, d8k]);
+        let mx = feasibility_matrix(&modes, &[d1080, d4k, d8k], 24);
+
+        // Golden diff vs base semantics: the base (uncompressed) feasibility
+        // and reason of every entry equals a direct evaluate_mode_link call —
+        // the DSC column changes nothing.
+        for mi in 0..mx.mode_count {
+            for (rate, lanes) in matrix_choices() {
+                let e = mx.entry(mi, rate, lanes).unwrap();
+                let mode = mx.modes[mi].unwrap();
+                let dtd = [d1080, d4k, d8k][mi];
+                let base = evaluate_mode_link(mi, &mode, Some(&dtd), rate, lanes, 24);
+                assert_eq!(e.feasible(), base.feasible(), "mode {mi} {rate:?}x{lanes}");
+                assert_eq!(e.reason, base.reason);
+                assert_eq!(e.required_mbps, base.required_mbps);
+                assert_eq!(e.available_mbps, base.available_mbps);
+                assert!(e.dsc.is_some(), "matrix fills the advisory DSC column");
+            }
+        }
+        // Default unsupported caps: every valid-mode verdict is either
+        // UncompressedFits or Infeasible(UnsupportedBySink) — never a new
+        // feasible offer.
+        for e in mx.entries.iter().flatten() {
+            match e.dsc.unwrap() {
+                DscVerdict::UncompressedFits { .. } => assert!(e.feasible()),
+                DscVerdict::Infeasible(DscInfeasibleReason::UnsupportedBySink) => {
+                    assert_eq!(e.required_mbps > e.available_mbps, !e.feasible());
+                }
+                other => panic!("unexpected default-caps DSC verdict {other:?}"),
+            }
+        }
+        assert!(matches!(
+            mx.entry(0, LinkRate::Hbr2, 1).unwrap().dsc,
+            Some(DscVerdict::UncompressedFits { .. })
+        ));
+        assert_eq!(
+            mx.entry(2, LinkRate::Hbr3, 4).unwrap().dsc,
+            Some(DscVerdict::Infeasible(
+                DscInfeasibleReason::UnsupportedBySink
+            ))
+        );
+
+        // Sink-declared caps: 4K60/HBR3x2 gains a DscRequiredFeasible column
+        // verdict while the base feasibility stays false (advisory only).
+        let caps = DscCaps {
+            supported: true,
+            format_mask: 0x1,
+            line_buf_kb: 1,
+            rate_buf_kb: 1,
+            bpp_precision: 4,
+            max_slices: 16,
+            line_buf_depth: 1,
+        };
+        let with = feasibility_matrix_with_dsc(&modes, &[d1080, d4k, d8k], 24, &caps, 0x1, true);
+        let e4k = with.entry(1, LinkRate::Hbr3, 2).unwrap();
+        assert!(
+            !e4k.feasible(),
+            "base uncompressed feasibility must stay false"
+        );
+        assert!(
+            matches!(e4k.dsc, Some(DscVerdict::DscRequiredFeasible(_))),
+            "expected DSC-required-feasible column, got {:?}",
+            e4k.dsc
+        );
+        // Ambiguous format mask -> infeasible, never a guessed pick.
+        let ambiguous = DscCaps {
+            format_mask: 0x3,
+            ..caps
+        };
+        let amb =
+            feasibility_matrix_with_dsc(&modes, &[d1080, d4k, d8k], 24, &ambiguous, 0x1, true);
+        assert_eq!(
+            amb.entry(1, LinkRate::Hbr3, 2).unwrap().dsc,
+            Some(DscVerdict::Infeasible(
+                DscInfeasibleReason::AmbiguousFormatMask
+            ))
+        );
+        // FEC required-but-absent -> FecUnavailable.
+        let no_fec = feasibility_matrix_with_dsc(&modes, &[d1080, d4k, d8k], 24, &caps, 0x1, false);
+        assert_eq!(
+            no_fec.entry(1, LinkRate::Hbr3, 2).unwrap().dsc,
+            Some(DscVerdict::Infeasible(DscInfeasibleReason::FecUnavailable))
+        );
+        // Zero-caps helper equals the default matrix column.
+        assert_eq!(
+            dsc_verdict_for_mode(&m4k, LinkRate::Hbr3, 2, 24, &UNSUPPORTED_DSC_CAPS, 0, false),
+            DscVerdict::Infeasible(DscInfeasibleReason::UnsupportedBySink)
+        );
+        // Invalid mode fails closed in the column too.
+        let bad = MatrixMode { width: 0, ..m1080 };
+        assert_eq!(
+            dsc_verdict_for_mode(&bad, LinkRate::Hbr2, 1, 24, &caps, 0x1, true),
+            DscVerdict::Infeasible(DscInfeasibleReason::InvalidMode)
+        );
     }
 
     #[test]

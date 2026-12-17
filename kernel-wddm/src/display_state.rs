@@ -60,12 +60,16 @@ pub struct SinkFacts {
     pub hdr: SinkHdrInfo,
     /// WI-4 sink-declared VRR range (`None` = no VRR claim).
     pub vrr: Option<DeclaredVrrRange>,
+    /// WI-5 fail-closed DSC caps latch: `true` until a valid DPCD caps read
+    /// lands (Phase B); pre-G5 it stays `true` (absent/invalid semantics).
+    pub dsc_caps_invalid_or_absent: bool,
 }
 
 impl SinkFacts {
     pub const NONE: Self = Self {
         hdr: SinkHdrInfo::NONE,
         vrr: None,
+        dsc_caps_invalid_or_absent: true,
     };
 }
 

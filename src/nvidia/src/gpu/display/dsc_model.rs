@@ -31,6 +31,19 @@ use nv_win_abi::rm_display_ctrl::DscCaps;
 
 use super::dp_link_model::{available_mbps, required_mbps, LinkRate};
 
+/// Zero/unsupported sink `DscCaps` (all fields zero, `supported = false`).
+/// Used as the matrix default so the DSC column is advisory and changes no
+/// mode's existing feasibility (regression rule, WI-5).
+pub const UNSUPPORTED_DSC_CAPS: DscCaps = DscCaps {
+    supported: false,
+    format_mask: 0,
+    line_buf_kb: 0,
+    rate_buf_kb: 0,
+    bpp_precision: 0,
+    max_slices: 0,
+    line_buf_depth: 0,
+};
+
 /// Fractional bits in DSC's `bits_per_pixel` fixed-point value (DSC 1.2a
 /// PPS `bits_per_pixel` has four fractional bits).
 pub const DSC_BPP_FRACTION_BITS: u32 = 4;
