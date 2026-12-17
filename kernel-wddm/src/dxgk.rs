@@ -1488,6 +1488,7 @@ pub(crate) mod kmdod;
 /// Gate-6 single-predicate owner, re-exported for the GSP-session
 /// delegation seat (`gsp_session::ampere` consults it at StartDevice).
 pub use kmdod::present_gate::PresentGate;
+mod paging_counters;
 mod perf_availability;
 mod stop_trace;
 mod umd_private;
@@ -4415,7 +4416,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             klog::record(b"DdiCnt1", c(0), c(1), c(2), c(3));
             klog::record(b"DdiCnt2", c(4), c(5), c(6), c(7));
             klog::record(b"DdiCnt3", c(8), c(9), u64::from(n), 0);
-            let p = |i: usize| u64::from(PAGING_OPS[i].load(Ordering::Relaxed));
+            let p = paging_counters::read_slot;
             klog::record(b"PgOps1", p(0), p(1), p(2), p(3));
             klog::record(b"PgOps2", p(4), p(5), p(6), p(7));
             klog::record(b"PgOps3", p(8), p(9), p(10), p(11));
@@ -6130,23 +6131,8 @@ unsafe extern "system" fn dxgk_ddi_destroy_context(h_context: Pvoid) -> NtStatus
 /// 4 query_child_status, 5 enum_cofunc, 6 interrupt, 7 dpc, 8 create_allocation, 9 query_engine_status.
 static DDI_COUNT: [core::sync::atomic::AtomicU32; 10] =
     [const { core::sync::atomic::AtomicU32::new(0) }; 10];
-static PAGING_OPS: [core::sync::atomic::AtomicU32;
-    nv_win_core::gpu::vidmm_model::PAGING_OP_COUNTER_SLOTS] =
-    [const { core::sync::atomic::AtomicU32::new(0) };
-        nv_win_core::gpu::vidmm_model::PAGING_OP_COUNTER_SLOTS];
 fn ddi_count(i: usize) {
     DDI_COUNT[i].fetch_add(1, Ordering::Relaxed);
-}
-fn count_paging_op(operation: u32) {
-    if let Some(slot) = nv_win_core::gpu::vidmm_model::paging_op_counter_slot(operation) {
-        if let Some(counter) = PAGING_OPS.get(slot) {
-            let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                Some(nv_win_core::gpu::vidmm_model::saturating_op_count_inc(
-                    value,
-                ))
-            });
-        }
-    }
 }
 
 /// `DxgkDdiBuildPagingBuffer`. IRQL: PASSIVE_LEVEL [D] (always PASSIVE;
@@ -6163,7 +6149,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
     // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args.cast::<DxgkArgBuildPagingBuffer>() };
     ddi_count(0);
-    count_paging_op(arg.operation);
+    paging_counters::count_operation(arg.operation);
     {
         // Paging-operation decode decision (real Operation field): the
         // CE-emitter plan execution stays with the existing inline op

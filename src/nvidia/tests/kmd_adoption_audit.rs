@@ -79,6 +79,7 @@ fn set_target_gamma_refuses_while_gamma_caps_claim_none() {
 #[test]
 fn build_paging_buffer_counting_uses_full_index_saturating() {
     let src = include_str!("../../../kernel-wddm/src/dxgk.rs");
+    let counters = include_str!("../../../kernel-wddm/src/dxgk/paging_counters.rs");
     let start = src
         .find("fn dxgk_ddi_build_paging_buffer(")
         .expect("build-paging-buffer handler");
@@ -89,9 +90,11 @@ fn build_paging_buffer_counting_uses_full_index_saturating() {
     let end = rest.find("\n}").expect("handler end");
     let handler = &rest[..end];
     assert!(handler.contains("IRQL: PASSIVE_LEVEL"), "IRQL doc missing");
-    assert!(handler.contains("count_paging_op(arg.operation)"));
+    assert!(handler.contains("paging_counters::count_operation(arg.operation)"));
     assert!(handler.contains("NtStatus::SUCCESS.raw()"));
     assert!(!src.contains("PAGING_OPS[(arg.operation as usize) & 15]"));
-    assert!(src.contains("paging_op_counter_slot(operation)"));
-    assert!(src.contains("saturating_op_count_inc("));
+    assert!(counters.contains("paging_op_counter_slot(operation)"));
+    assert!(counters.contains("try_update(Ordering::Relaxed, Ordering::Relaxed"));
+    assert!(counters.contains("saturating_op_count_inc("));
+    assert!(!counters.contains("fetch_update"));
 }
