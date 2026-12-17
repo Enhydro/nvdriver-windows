@@ -794,7 +794,9 @@ pub fn copy_validated_edid(src: &[u8], dst: &mut [u8]) -> Result<u8, EdidError> 
     let out = dst
         .get_mut(..extent)
         .ok_or(EdidError::ShortBuffer { offset: extent })?;
-    out.copy_from_slice(copy);
+    for (d, s) in out.iter_mut().zip(copy.iter()) {
+        *d = *s;
+    }
     Ok(blocks)
 }
 
