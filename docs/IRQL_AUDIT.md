@@ -12,7 +12,7 @@ callback and interrupt/DPC function in `kernel-wddm/src/**` must carry an
 or above (and all ISR/DPC paths) must not call pageable helpers
 (paged pool, ERESOURCE/FAST_MUTEX/ExAcquire, KeWaitFor*, KeDelayExecutionThread).
 
-Totals: 27 files scanned, 80 gaps (80 baselined, 0 new, 2 stale baseline entries). missing_irql_doc=80.
+Totals: 27 files scanned, 80 gaps (80 baselined, 0 new, 0 stale baseline entries). missing_irql_doc=80.
 
 | File | Line | Handler | Kind | Call | Documented IRQL |
 |---|---|---|---|---|---|

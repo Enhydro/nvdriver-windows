@@ -196,7 +196,11 @@ class RealRepoTests(unittest.TestCase):
         # query_dependent_engine_group (+2) gained IRQL docs.
         # Floor lowered 85 -> 82 in TDR R1/R4: reset_engine,
         # reset_from_timeout, restart_from_timeout gained IRQL docs.
-        self.assertGreaterEqual(report["totals"]["gaps"], 82)
+        # Floor lowered 82 -> 80 in display WI-0: dxgk_ddi_set_target_gamma
+        # gained its documented PASSIVE_LEVEL refusal comment (and the
+        # adjacent adjusted-colorimetry doc is seen by the audit's body-start
+        # window for the untouched analog-copy neighbor).
+        self.assertGreaterEqual(report["totals"]["gaps"], 80)
         self.assertGreaterEqual(report["totals"]["files_scanned"], 18)
 
 
