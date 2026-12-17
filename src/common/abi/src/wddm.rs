@@ -1751,7 +1751,7 @@ mod tests {
     }
 
     #[test]
-    fn wave17_rm_escape_and_telemetry_layout_offsets() {
+    fn rm_alloc21_layout_and_roundtrip() {
         assert_eq!(size_of::<RmAlloc21>(), 32);
         assert_eq!(align_of::<RmAlloc21>(), 8);
         assert_eq!(offset_of!(RmAlloc21, h_root), 0);
@@ -1773,7 +1773,10 @@ mod tests {
         let mut alloc_raw = [0u8; RmAlloc21::SIZE];
         alloc.encode(&mut alloc_raw).unwrap();
         assert_eq!(RmAlloc21::decode(&alloc_raw).unwrap(), alloc);
+    }
 
+    #[test]
+    fn rm_dup_object_layout_and_roundtrip() {
         assert_eq!(size_of::<RmDupObject>(), 28);
         assert_eq!(align_of::<RmDupObject>(), 4);
         assert_eq!(offset_of!(RmDupObject, h_client), 0);
@@ -1795,7 +1798,10 @@ mod tests {
         let mut dup_raw = [0u8; RmDupObject::SIZE];
         dup.encode(&mut dup_raw).unwrap();
         assert_eq!(RmDupObject::decode(&dup_raw).unwrap(), dup);
+    }
 
+    #[test]
+    fn rm_share_layout_and_roundtrip() {
         assert_eq!(size_of::<RmShare>(), 24);
         assert_eq!(align_of::<RmShare>(), 8);
         assert_eq!(offset_of!(RmShare, h_client), 0);
@@ -1813,20 +1819,29 @@ mod tests {
         let mut share_raw = [0u8; RmShare::SIZE];
         share.encode(&mut share_raw).unwrap();
         assert_eq!(RmShare::decode(&share_raw).unwrap(), share);
+    }
 
+    #[test]
+    fn admin_ioctl_header_layout() {
         assert_eq!(size_of::<NvAdminIoctlHeader>(), 12);
         assert_eq!(align_of::<NvAdminIoctlHeader>(), 4);
         assert_eq!(offset_of!(NvAdminIoctlHeader, adapter_id), 0);
         assert_eq!(offset_of!(NvAdminIoctlHeader, flags), 4);
         assert_eq!(offset_of!(NvAdminIoctlHeader, escape_size), 8);
+    }
 
+    #[test]
+    fn escape_header_layout() {
         assert_eq!(size_of::<EscapeHeader>(), 16);
         assert_eq!(align_of::<EscapeHeader>(), 4);
         assert_eq!(offset_of!(EscapeHeader, magic), 0);
         assert_eq!(offset_of!(EscapeHeader, op), 4);
         assert_eq!(offset_of!(EscapeHeader, payload_size), 8);
         assert_eq!(offset_of!(EscapeHeader, status), 12);
+    }
 
+    #[test]
+    fn umd_private_alloc_data_layout() {
         assert_eq!(size_of::<UmdPrivateAllocData>(), 0x28);
         assert_eq!(align_of::<UmdPrivateAllocData>(), 8);
         assert_eq!(offset_of!(UmdPrivateAllocData, magic), 0x00);
@@ -1838,7 +1853,10 @@ mod tests {
         assert_eq!(offset_of!(UmdPrivateAllocData, format), 0x1c);
         assert_eq!(offset_of!(UmdPrivateAllocData, flags), 0x20);
         assert_eq!(offset_of!(UmdPrivateAllocData, prefer_vram), 0x24);
+    }
 
+    #[test]
+    fn query_gpu_mmu_caps_layout() {
         assert_eq!(size_of::<QueryGpuMmuCaps>(), 0x18);
         assert_eq!(align_of::<QueryGpuMmuCaps>(), 4);
         assert_eq!(offset_of!(QueryGpuMmuCaps, flags), 0x00);
@@ -1847,14 +1865,20 @@ mod tests {
         assert_eq!(offset_of!(QueryGpuMmuCaps, leaf_page_table_size_64k), 0x0c);
         assert_eq!(offset_of!(QueryGpuMmuCaps, page_table_level_count), 0x10);
         assert_eq!(offset_of!(QueryGpuMmuCaps, legacy_behaviors), 0x14);
+    }
 
+    #[test]
+    fn kmd_cuda_sync_obj_layout() {
         assert_eq!(size_of::<KmdCudaSyncObj>(), 0x18);
         assert_eq!(align_of::<KmdCudaSyncObj>(), 8);
         assert_eq!(offset_of!(KmdCudaSyncObj, sync_handle), 0x00);
         assert_eq!(offset_of!(KmdCudaSyncObj, flags), 0x04);
         assert_eq!(offset_of!(KmdCudaSyncObj, fence_gpu_va), 0x08);
         assert_eq!(offset_of!(KmdCudaSyncObj, initial_value), 0x10);
+    }
 
+    #[test]
+    fn kmd_nvml_utilization_layout() {
         assert_eq!(size_of::<KmdNvmlUtilization>(), 0x20);
         assert_eq!(align_of::<KmdNvmlUtilization>(), 4);
         assert_eq!(offset_of!(KmdNvmlUtilization, gpu_pct), 0x00);
@@ -1864,7 +1888,10 @@ mod tests {
         assert_eq!(offset_of!(KmdNvmlUtilization, nvenc_sessions_max), 0x10);
         assert_eq!(offset_of!(KmdNvmlUtilization, status), 0x14);
         assert_eq!(offset_of!(KmdNvmlUtilization, reserved), 0x18);
+    }
 
+    #[test]
+    fn common_process_adapter_info_layout() {
         assert_eq!(size_of::<CommonProcessAdapterInfo>(), 0xac);
         assert_eq!(align_of::<CommonProcessAdapterInfo>(), 4);
         assert_eq!(offset_of!(CommonProcessAdapterInfo, adapter_id), 0x00);

@@ -1787,7 +1787,7 @@ mod tests {
     }
 
     #[test]
-    fn remaining_single_word_and_inline_offsets_are_pinned() {
+    fn single_word_arg_wrappers_are_pinned() {
         assert_eq!(size_of::<DxgkSegmentBankPreference>(), 4);
         assert_eq!(offset_of!(DxgkSegmentBankPreference, value), 0);
         assert_eq!(size_of::<DxgkSegmentPreference>(), 4);
@@ -1798,7 +1798,10 @@ mod tests {
         assert_eq!(offset_of!(DxgkAdlFlags, value), 0);
         assert_eq!(size_of::<DxgkContextInfoCaps>(), 4);
         assert_eq!(offset_of!(DxgkContextInfoCaps, value), 0);
+    }
 
+    #[test]
+    fn build_paging_buffer_write_physical_layout() {
         assert_eq!(size_of::<DxgkBuildPagingBufferWritePhysical>(), 16);
         assert_eq!(
             offset_of!(DxgkBuildPagingBufferWritePhysical, segment_id),
@@ -1809,7 +1812,10 @@ mod tests {
             offset_of!(DxgkBuildPagingBufferWritePhysical, physical_address),
             8
         );
+    }
 
+    #[test]
+    fn build_paging_buffer_fill_virtual_layout() {
         assert_eq!(size_of::<DxgkBuildPagingBufferFillVirtual>(), 40);
         assert_eq!(offset_of!(DxgkBuildPagingBufferFillVirtual, allocation), 0);
         assert_eq!(
@@ -1832,7 +1838,10 @@ mod tests {
             ),
             32
         );
+    }
 
+    #[test]
+    fn build_paging_buffer_update_context_allocation_layout() {
         assert_eq!(
             size_of::<DxgkBuildPagingBufferUpdateContextAllocation>(),
             32
