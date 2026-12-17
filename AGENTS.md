@@ -150,6 +150,8 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/ESCAPE_SECURITY_REVIEW.md](docs/ESCAPE_SECURITY_REVIEW.md) — escape/user-reachable DDI security review (F1–F12) at `53cb4966`. Static `[A]`, not GPU-verified.
 - [docs/OPEN_SOURCE_REFERENCES.md](docs/OPEN_SOURCE_REFERENCES.md) — open-source license table, ranked pull-in list, excluded material, and OPEN-item answer status (incl. probe-required six; companion papers/repos files under `docs/open-sources/`). Static `[A]`.
 - [docs/GA104_PROBE_PACK_SPEC.md](docs/GA104_PROBE_PACK_SPEC.md) — minimal read-only GA104 probe pack design for seven OPEN items (PRESENT_COUNT, UPDATE ordering, arm-time address, RAMHT/ctxdma bind, ReBAR, PDISP-vs-leaf6, timer vector): exact reads, decision tables, B CLEAR + approval gating. Design only `[A]`, nothing runs.
+- [docs/FRAME_PACING_WIRING.md](docs/FRAME_PACING_WIRING.md) — frame-pacing wiring record (P1–P8): offline `PacingSeat` shadow seats in `kernel-wddm/src/dxgk/kmdod/pacing.rs`, frozen caps, and hardware-vblank-only completion feed; never changes an `NTSTATUS`, caps field, or flip-chain decision. Static `[A]`, host tests `[V]` only, not GPU/VM-verified.
+- [docs/S2_STEPS23_STAGE.md](docs/S2_STEPS23_STAGE.md) — S2 steps 2–3 real capability ops per-stage approval text: deny-default capability implementation and M1 teardown seat behind the `consult_gate6(StaticScanout)` deny; nothing enables any hardware operation and the enabling commit is separate. `[A]`.
 
 ---
 
