@@ -333,7 +333,34 @@ fn node_runtime_fields_remain_zero_until_scheduler_accounting_exists() {
 }
 
 #[test]
-#[ignore = "known divergence: dxgk.rs seeds adapter memory clock and both maxima from nvml_policy_model, not a live clock RM read"]
+fn kmd_adapter_perfdata_uses_policy_only_through_builder_and_marks_unavailable() {
+    // T3: the KMD arm must not copy a policy memory ceiling into the
+    // current field (nor into the snapshot's policy-max slots); the pure
+    // builder owns policy maxima, and every live-only current has an
+    // availability-transition marker when absent.
+    let arm = adapter_perfdata_arm();
+    assert!(arm.contains("adapter_perfdata_from(&policy, &snapshot)"));
+    assert!(!arm.contains("memory_max_khz"));
+    assert!(!arm.contains(".clocks"));
+    let snapshot = adapter_snapshot_initializer();
+    for field in [
+        "memory_clock_khz",
+        "max_memory_frequency_hz",
+        "max_memory_frequency_oc_hz",
+    ] {
+        assert_eq!(assignment(snapshot, field), Some("None"), "{field}");
+    }
+    for tag in [
+        "b\"KdMemNA\"",
+        "b\"KdPwrNA\"",
+        "b\"KdFanNA\"",
+        "b\"KdTempNA\"",
+    ] {
+        assert!(arm.contains(tag), "missing availability marker {tag}");
+    }
+}
+
+#[test]
 fn adapter_memory_frequency_fields_are_live_rm_samples_or_unavailable() {
     let snapshot = adapter_snapshot_initializer();
     for field in [
@@ -354,7 +381,6 @@ fn adapter_memory_frequency_fields_are_live_rm_samples_or_unavailable() {
 }
 
 #[test]
-#[ignore = "known divergence: AdapterPerfDataCaps currently writes fixed maximum constants; their source/layout is not proven as hardware-reported telemetry"]
 fn adapter_perfdata_caps_are_hardware_derived_or_unavailable() {
     let caps = source_section(
         DXGK,

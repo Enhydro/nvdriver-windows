@@ -4263,12 +4263,14 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     )
                 };
                 out.fill(0);
-                // DXGK_ADAPTER_PERFDATA (d3dkmdt.h, 0x38 B), filled from a
-                // `telemetry::GpuTelemetrySnapshot` via
-                // `telemetry::to_adapter_perfdata`: live GSP temperature when
-                // read, memory clocks from the `nvml_policy_model` row.
-                // Fan/power stay 0 (not available) — the previous fixed
-                // Power=73 placeholder is gone; no fake telemetry.
+                // DXGK_ADAPTER_PERFDATA (d3dkmdt.h, 0x38 B), assembled by
+                // `telemetry::adapter_perfdata_from`: current memory clock,
+                // fan RPM, and power come ONLY from live snapshot values
+                // (none seated yet except gsp temperature -> wire 0 plus
+                // KdMemNA/KdPwrNA/KdFanNA availability markers), while
+                // MaxMemoryFrequency/MaxMemoryFrequencyOC carry only the
+                // labelled policy ceiling. The previous fixed Power=73
+                // placeholder is gone; no fake telemetry.
                 // +0x00 MemoryFrequency, +0x08 MaxMemoryFrequency, +0x10 MaxMemoryFrequencyOC,
                 // +0x28 FanRPM, +0x2c Power (0.1%), +0x30 Temperature (0.1 C)
                 let arch = ctx
@@ -4276,15 +4278,14 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     .identity
                     .map_or(ArchFamily::Blackwell2, |id| id.arch_family);
                 let policy = nv_win_core::gpu::nvml_policy_model::policy_for(arch);
-                let mem_hz = u64::from(policy.clocks.memory_max_khz) * 1000;
                 let snapshot = nv_win_core::gpu::telemetry::GpuTelemetrySnapshot {
                     temperature_deci_c: temp_deci_c,
-                    memory_clock_khz: Some(policy.clocks.memory_max_khz),
-                    max_memory_frequency_hz: Some(mem_hz),
-                    max_memory_frequency_oc_hz: Some(mem_hz),
+                    memory_clock_khz: None,
+                    max_memory_frequency_hz: None,
+                    max_memory_frequency_oc_hz: None,
                     ..nv_win_core::gpu::telemetry::GpuTelemetrySnapshot::default()
                 };
-                let perf = nv_win_core::gpu::telemetry::to_adapter_perfdata(&snapshot);
+                let perf = nv_win_core::gpu::telemetry::adapter_perfdata_from(&policy, &snapshot);
                 out[0x00..0x08]
                     .copy_from_slice(&perf.memory_frequency_hz.unwrap_or(0).to_le_bytes());
                 out[0x08..0x10]
@@ -4311,6 +4312,48 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                         u64::from(temp_deci_c.is_none()),
                         u64::from(temp_deci_c.is_none()),
                         u64::from(temp_deci_c.unwrap_or(0)),
+                        0,
+                        0,
+                    );
+                }
+                // Same availability-transition convention for the other
+                // live-only currents (a=1 unavailable, a=0 live, b=value
+                // at the transition): memory Hz, power tenths-percent, RPM.
+                {
+                    static MEM_AVAIL_LAST: core::sync::atomic::AtomicU64 =
+                        core::sync::atomic::AtomicU64::new(u64::MAX);
+                    record_if_changed(
+                        &MEM_AVAIL_LAST,
+                        b"KdMemNA",
+                        u64::from(perf.memory_frequency_hz.is_none()),
+                        u64::from(perf.memory_frequency_hz.is_none()),
+                        perf.memory_frequency_hz.unwrap_or(0),
+                        0,
+                        0,
+                    );
+                }
+                {
+                    static PWR_AVAIL_LAST: core::sync::atomic::AtomicU64 =
+                        core::sync::atomic::AtomicU64::new(u64::MAX);
+                    record_if_changed(
+                        &PWR_AVAIL_LAST,
+                        b"KdPwrNA",
+                        u64::from(perf.power_tenths_percent.is_none()),
+                        u64::from(perf.power_tenths_percent.is_none()),
+                        u64::from(perf.power_tenths_percent.unwrap_or(0)),
+                        0,
+                        0,
+                    );
+                }
+                {
+                    static FAN_AVAIL_LAST: core::sync::atomic::AtomicU64 =
+                        core::sync::atomic::AtomicU64::new(u64::MAX);
+                    record_if_changed(
+                        &FAN_AVAIL_LAST,
+                        b"KdFanNA",
+                        u64::from(perf.fan_rpm.is_none()),
+                        u64::from(perf.fan_rpm.is_none()),
+                        u64::from(perf.fan_rpm.unwrap_or(0)),
                         0,
                         0,
                     );
