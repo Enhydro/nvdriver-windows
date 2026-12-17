@@ -12,10 +12,15 @@
 use super::super::WddmAdapterContext;
 use crate::klog;
 use crate::nt::Pvoid;
-use crate::nt::{ExAllocatePool2, NVWIN_POOL_TAG, POOL_FLAG_NON_PAGED};
+use crate::nt::{ExAllocatePool2, ExFreePoolWithTag, NVWIN_POOL_TAG, POOL_FLAG_NON_PAGED};
+use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use nv_win_abi::NtStatus;
+use nv_win_core::gpu::display::mode_list::MAX_MODES;
+use nv_win_core::gpu::display::modeset_matrix_model::{
+    collect_edid_supplemental_modes, SupplementalMode, MAX_SUPPLEMENTAL_MODES,
+};
 use nv_win_core::gpu::MmioAccess;
 
 pub const WIDTH: u32 = 1280;
@@ -289,44 +294,15 @@ pub unsafe extern "system" fn recommend_functional_vidpn(ctx: Pvoid, args: Pvoid
     STATUS_NO_RECOMMENDED_FUNCTIONAL_VIDPN
 }
 
-/// Preferred mode from the validated GSP-cached EDID block 0, parsed by
-/// `edid.rs` (`parse_base_block` + `preferred_dtd`). `#[inline(never)]`
-/// keeps the `BaseBlock` value inside this helper frame. Returns
-/// `(width, height)` of the preferred DTD, or `None` when the GSP cache
-/// is absent/invalid (the synthetic fallback is deliberately not used
-/// here: stub-fix 3 applies only with a real monitor mode set).
+/// Existing synthetic fallback (no validated retained EDID): one
+/// 1280x800@60 preferred mode through the create/add callbacks. Preserved
+/// byte-for-byte (WI-2 regression guard for `validated_blocks == 0`).
+///
+/// IRQL: PASSIVE_LEVEL.
 #[inline(never)]
-pub(in crate::dxgk) fn gsp_edid_preferred_mode(ctx: &WddmAdapterContext) -> Option<(u32, u32)> {
-    let gsp = ctx.gsp_session;
-    if gsp.is_null() {
-        return None;
-    }
-    // SAFETY: gsp is ctx.gsp_session, null-checked immediately above; the session pointer stays valid for this read
-    let session = unsafe { &*gsp };
-    if !session.edid_valid {
-        return None;
-    }
-    let base = nv_win_core::gpu::display::edid::parse_base_block(&session.edid).ok()?;
-    let dtd = nv_win_core::gpu::display::edid::preferred_dtd(&base)?;
-    Some((dtd.hactive, dtd.vactive))
-}
-
-/// `DxgkDdiRecommendMonitorModes`: offers 1920x1080@60 as the preferred (driver-originated) monitor mode.
-pub unsafe extern "system" fn recommend_monitor_modes(_ctx: Pvoid, args: Pvoid) -> Status {
-    if args.is_null() {
-        return NtStatus::INVALID_PARAMETER.raw();
-    }
-    // SAFETY: args is the dxgkrnl-owned VidPn argument block (null-checked at handler entry); handle fields are read at their documented offsets
-    let h_set = unsafe { *args.cast::<u8>().add(8).cast::<Pvoid>() };
-    // SAFETY: args is the dxgkrnl-owned VidPn argument block (null-checked at handler entry); handle fields are read at their documented offsets
-    let iface = unsafe { *args.cast::<u8>().add(0x10).cast::<Pvoid>() };
-    if h_set.is_null() || iface.is_null() {
-        return NtStatus::INVALID_PARAMETER.raw();
-    }
-    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
-    let create: NewModeFn = unsafe { slot(iface, 4) };
-    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
-    let add: AddModeFn = unsafe { slot(iface, 5) };
+/// # Safety
+/// create/add are live dxgkrnl mode-set callbacks for the live handle h_set.
+unsafe fn recommend_synthetic_mode(h_set: Pvoid, create: NewModeFn, add: AddModeFn) -> Status {
     let mut m: *mut u8 = ptr::null_mut();
     // SAFETY: function pointer from the dxgkrnl interface slot above; status checked immediately after
     let st = unsafe { create(h_set, &mut m) };
@@ -349,6 +325,236 @@ pub unsafe extern "system" fn recommend_monitor_modes(_ctx: Pvoid, args: Pvoid) 
     // SAFETY: function pointer from the dxgkrnl interface slot above; status checked immediately after
     let st = unsafe { add(h_set, m) };
     klog::record(b"KdMonMd", st as u32 as u64, 0, 0, 0);
+    st
+}
+
+/// Validity guard for serializing one supplemental signal: progressive,
+/// positive active/total raster and a horizontal frequency/pixel rate that
+/// fit the WDK 32-bit fields; otherwise skip (fail closed, never lie).
+fn supplemental_signal_valid(sig: &SupplementalMode) -> bool {
+    if sig.width == 0
+        || sig.height == 0
+        || sig.refresh_hz == 0
+        || sig.pixel_clock_khz == 0
+        || sig.h_total <= sig.width
+        || sig.v_total <= sig.height
+    {
+        return false;
+    }
+    let pixel_rate = u64::from(sig.pixel_clock_khz) * 1000;
+    if pixel_rate > u64::from(u32::MAX) {
+        return false;
+    }
+    pixel_rate / u64::from(sig.h_total) <= u64::from(u32::MAX)
+}
+
+/// Fills a WDK monitor mode + `D3DKMDT_VIDEO_SIGNAL_INFO` from one validated
+/// supplemental raster. Offsets reuse the repo-measured layout in
+/// `fill_signal` (WDK probe notes at the file header).
+///
+/// IRQL: PASSIVE_LEVEL.
+/// # Safety
+/// m is a live dxgkrnl-created mode object with the measured 0x60-byte
+/// layout; sig passed `supplemental_signal_valid`.
+unsafe fn fill_supplemental_mode(m: *mut u8, id: u32, sig: &SupplementalMode) {
+    let pixel_rate = u64::from(sig.pixel_clock_khz) * 1000;
+    let hsync_hz = (pixel_rate / u64::from(sig.h_total)) as u32;
+    // SAFETY: m is a manager-owned mode object validated by the caller; every
+    // write stays within the repo-measured `D3DKMDT_VIDEO_SIGNAL_INFO` fields.
+    unsafe {
+        w32(m, 0, id);
+        let s = m.add(8);
+        w32(s, 0, 255); // D3DKMDT_VSS_OTHER
+        w32(s, 4, sig.h_total);
+        w32(s, 8, sig.v_total);
+        w32(s, 0xc, sig.width);
+        w32(s, 0x10, sig.height);
+        w32(s, 0x14, sig.refresh_hz);
+        w32(s, 0x18, 1);
+        w32(s, 0x1c, hsync_hz);
+        w32(s, 0x20, 1);
+        ptr::write_unaligned(s.add(0x28).cast::<u64>(), pixel_rate);
+        w32(s, 0x30, 1); // D3DDDI_VSSLO_PROGRESSIVE
+        w32(m, 0x40, 2); // D3DKMDT_CB_SRGB
+        let mut o = 0x44;
+        while o < 0x54 {
+            w32(m, o, 8);
+            o += 4;
+        }
+        w32(m, 0x54, 5); // D3DKMDT_MCO_DRIVER
+                         // WDK D3DKMDT_MONITOR_MODE_PREFERENCE enum order: 1 = PREFERRED,
+                         // 2 = NOTPREFERRED (1 is the pre-existing pinned preferred value;
+                         // 2 is UNVERIFIED against a selected WDK header, tracked in DISPLAY_WIRING).
+        w32(m, 0x58, if sig.preferred { 1 } else { 2 });
+    }
+}
+
+/// Serializes the validated supplemental mode list outside the lock.
+///
+/// IRQL: PASSIVE_LEVEL (dxgkrnl mode-set callbacks; never under `state_lock`).
+/// Returns the first failing callback status, else SUCCESS.
+#[inline(never)]
+/// # Safety
+/// create/add are live callbacks for h_set and every signal is validated.
+unsafe fn add_supplemental_modes(
+    h_set: Pvoid,
+    create: NewModeFn,
+    add: AddModeFn,
+    signals: &[SupplementalMode],
+) -> Status {
+    let mut idx = 0usize;
+    while idx < signals.len() {
+        let Some(sig) = signals.get(idx) else {
+            break;
+        };
+        if supplemental_signal_valid(sig) {
+            let mut m: *mut u8 = ptr::null_mut();
+            // SAFETY: function pointer from the dxgkrnl interface slot above; status checked immediately after
+            let st = unsafe { create(h_set, &mut m) };
+            if st < 0 || m.is_null() {
+                return if st < 0 { st } else { STATUS_NO_MEMORY };
+            }
+            // SAFETY: m was null-checked above and sig validated; fixed-layout writes stay in the mode object
+            unsafe { fill_supplemental_mode(m, idx as u32, sig) };
+            // SAFETY: function pointer from the dxgkrnl interface slot above; status checked immediately after
+            let st = unsafe { add(h_set, m) };
+            if st < 0 {
+                return st;
+            }
+        }
+        idx += 1;
+    }
+    NtStatus::SUCCESS.raw()
+}
+
+/// `DxgkDdiRecommendMonitorModes`: offers retained-EDID base modes +
+/// validated custom modes (WI-2 store slice; caps-neutral, claims no scanout
+/// ability). With no validated retained EDID source it preserves the
+/// existing synthetic supplemental behavior byte-for-byte.
+///
+/// IRQL: PASSIVE_LEVEL. Snapshot under a brief `state_lock` hold; mode-set
+/// callbacks run outside the lock; no under-lock allocation/RPC/wait.
+pub unsafe extern "system" fn recommend_monitor_modes(ctx: Pvoid, args: Pvoid) -> Status {
+    if ctx.is_null() || args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // SAFETY: args is the dxgkrnl-owned VidPn argument block (null-checked at handler entry); handle fields are read at their documented offsets
+    let h_set = unsafe { *args.cast::<u8>().add(8).cast::<Pvoid>() };
+    // SAFETY: args is the dxgkrnl-owned VidPn argument block (null-checked at handler entry); handle fields are read at their documented offsets
+    let iface = unsafe { *args.cast::<u8>().add(0x10).cast::<Pvoid>() };
+    if h_set.is_null() || iface.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
+    let create: NewModeFn = unsafe { slot(iface, 4) };
+    // SAFETY: interface table obtained from dxgkrnl immediately above (non-null checked); slot index is the documented vtable slot
+    let add: AddModeFn = unsafe { slot(iface, 5) };
+    // SAFETY: ctx was null-checked at entry; it is the live adapter context.
+    let ctx_ref = unsafe { &*ctx.cast::<WddmAdapterContext>() };
+
+    // Step 1: snapshot the retained validated EDID extent under state_lock.
+    let mut edid_snapshot = [0u8; crate::display_state::RETAINED_EDID_BYTES];
+    let mut blocks = 0u8;
+    {
+        // SAFETY: state_lock initialized at AddDevice; brief DISPATCH hold for
+        // a fixed-size copy only (no allocation/RPC/wait under the lock).
+        let _guard = unsafe { ctx_ref.state_lock.lock_raise_to_dpc() };
+        let (b, src) = ctx_ref.display_state.retained_descriptor_source();
+        if b != 0 {
+            let extent = usize::from(b) * crate::display_state::RETAINED_EDID_BLOCK;
+            if let (Some(dst), Some(s)) = (edid_snapshot.get_mut(..extent), src.get(..extent)) {
+                dst.copy_from_slice(s);
+                blocks = b;
+            }
+        }
+    }
+    if blocks == 0 {
+        // No validated source: synthetic fallback regression path unchanged.
+        // SAFETY: create/add/h_set validated above as live manager objects.
+        return unsafe { recommend_synthetic_mode(h_set, create, add) };
+    }
+
+    // Steps 2-3: build the base mode list and merge the (empty pre-G5)
+    // custom store. Pool storage keeps the 64-entry table off the stack.
+    const SIG_ARRAY_BYTES: usize = size_of::<[SupplementalMode; MAX_SUPPLEMENTAL_MODES]>();
+    // SAFETY: call at PASSIVE_LEVEL outside state_lock; result null-checked below.
+    let raw = unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, SIG_ARRAY_BYTES, NVWIN_POOL_TAG) };
+    if raw.is_null() {
+        return STATUS_NO_MEMORY;
+    }
+    // SAFETY: raw is the non-null pool block sized exactly for the array;
+    // zeroing yields valid EMPTY-style values for the plain Copy struct.
+    unsafe {
+        ptr::write_bytes(raw.cast::<u8>(), 0, SIG_ARRAY_BYTES);
+    }
+    // SAFETY: raw is a fresh pool allocation of exactly this array length.
+    let out = unsafe {
+        core::slice::from_raw_parts_mut(raw.cast::<SupplementalMode>(), MAX_SUPPLEMENTAL_MODES)
+    };
+    let extent = usize::from(blocks) * crate::display_state::RETAINED_EDID_BLOCK;
+    let mut len = match collect_edid_supplemental_modes(&edid_snapshot[..extent], 24, out) {
+        Ok(n) => n.min(out.len()),
+        Err(_) => 0,
+    };
+    // Merge stored custom modes under state_lock (pure reads + copies only).
+    {
+        // SAFETY: state_lock initialized at AddDevice; brief DISPATCH hold, no
+        // allocation/RPC/wait.
+        let _guard = unsafe { ctx_ref.state_lock.lock_raise_to_dpc() };
+        let custom = &ctx_ref.display_state.custom_modes;
+        let mut i = 0usize;
+        while i < custom.len() && i < MAX_MODES {
+            if let Some(mode) = custom.get(i) {
+                let totals = ctx_ref
+                    .display_state
+                    .custom_totals
+                    .get(i)
+                    .copied()
+                    .unwrap_or((0, 0));
+                let sig = SupplementalMode {
+                    width: mode.width,
+                    height: mode.height,
+                    refresh_hz: mode.refresh_hz,
+                    pixel_clock_khz: mode.pixel_clock_khz,
+                    h_total: totals.0,
+                    v_total: totals.1,
+                    preferred: mode.preferred,
+                };
+                if !mode.interlaced && supplemental_signal_valid(&sig) {
+                    let mut dup = false;
+                    let mut k = 0usize;
+                    while k < len {
+                        if let Some(e) = out.get(k) {
+                            if e.width == sig.width
+                                && e.height == sig.height
+                                && e.refresh_hz == sig.refresh_hz
+                            {
+                                dup = true;
+                                break;
+                            }
+                        }
+                        k += 1;
+                    }
+                    if !dup && len < out.len() {
+                        if let Some(slot) = out.get_mut(len) {
+                            *slot = sig;
+                            len += 1;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    // Step 5: serialize outside the lock, then free the pool buffer.
+    // SAFETY: out[..len] holds validated signals; create/add/h_set validated above.
+    let st = unsafe { add_supplemental_modes(h_set, create, add, &out[..len]) };
+    // SAFETY: raw is the matching pool block from ExAllocatePool2 above, freed once here.
+    unsafe { ExFreePoolWithTag(raw, NVWIN_POOL_TAG) };
+    klog::record(b"KdMonMd", st as u32 as u64, len as u64, 0, 0);
+    if len == 0 {
+        klog::record(b"KdNoMon", u64::from(blocks), 0, 0, 0);
+    }
     st
 }
 

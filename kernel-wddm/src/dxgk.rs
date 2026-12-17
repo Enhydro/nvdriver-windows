@@ -2914,17 +2914,10 @@ unsafe extern "system" fn dxgk_ddi_recommend_monitor_modes(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
-    // Fix (3) per VIDPN_STUB_FIXES, gated on real EDID evidence: when the
-    // GSP-cached EDID yields a preferred DTD through `edid.rs`, the
-    // OS-provided monitor mode set already carries a cofunctional mode,
-    // so add zero supplemental modes (KdNoMon). Without valid GSP EDID
-    // the synthetic supplemental mode path below is preserved.
-    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
-    let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
-    if let Some((width, height)) = kmdod::vidpn::gsp_edid_preferred_mode(ctx) {
-        klog::record(b"KdNoMon", u64::from(width), u64::from(height), 0, 0);
-        return NtStatus::SUCCESS.raw();
-    }
+    // WI-2 delegated seat: kmdod::vidpn::recommend_monitor_modes snapshots the
+    // validated retained EDID (WI-1), offers matrix-feasible base/custom
+    // supplemental modes, and preserves the synthetic fallback byte-for-byte
+    // when retention has no validated source. Caps-neutral.
     // SAFETY: per the kmdod vidpn contract; miniport context and args are the dxgkrnl DDI arguments validated at handler entry
     unsafe { kmdod::vidpn::recommend_monitor_modes(miniport_device_context, args) }
 }

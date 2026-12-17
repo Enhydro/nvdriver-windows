@@ -10,8 +10,13 @@
 //! wait under the lock. Evidence `[A]` design + `[V]` host pins; no VM/GPU
 //! claim (Phase A store slice, caps-neutral).
 
+use nv_win_core::gpu::display::custom_timing_model::{
+    add_custom_timing, validate_custom_timing, validate_timing_geometry, CustomLink, CustomTiming,
+    CustomTimingError, CustomTimingMerge,
+};
 use nv_win_core::gpu::display::edid::copy_validated_edid;
 use nv_win_core::gpu::display::hdr_static_model::{decode_edid_hdr_info_or_none, SinkHdrInfo};
+use nv_win_core::gpu::display::mode_list::{ModeList, MAX_MODES};
 use nv_win_core::gpu::display::vrr_range_model::{parse_vrr_range_or_none, DeclaredVrrRange};
 
 /// Retained EDID byte capacity: 3 blocks (WI-1 OPEN-Q1 starting bound).
@@ -82,6 +87,13 @@ pub struct DisplayState {
     pub edid_retained: EdidRetention,
     /// WI-3/WI-4/WI-5 parsed sink facts (deny-all until validated).
     pub sink_facts: SinkFacts,
+    /// WI-2 merged custom-mode list (cap 64, initially empty: OPEN-Q3 has no
+    /// ingestion surface; tests inject validated timings via
+    /// [`DisplayState::add_custom_timing_entry`]).
+    pub custom_modes: ModeList,
+    /// Raster totals `(h_total, v_total)` parallel to `custom_modes` indices
+    /// (from the validated custom timing) for truthful signal serialization.
+    pub custom_totals: [(u32, u32); MAX_MODES],
 }
 
 impl Default for DisplayState {
@@ -96,7 +108,51 @@ impl DisplayState {
         Self {
             edid_retained: EdidRetention::EMPTY,
             sink_facts: SinkFacts::NONE,
+            custom_modes: ModeList::new(),
+            custom_totals: [(0, 0); MAX_MODES],
         }
+    }
+
+    /// WI-2b custom-timing validation entry: validate against `link` via the
+    /// landed model and merge atomically into `custom_modes` (cap 64). A
+    /// failed validation leaves the store byte-identical (no partial push).
+    /// No user-mode ingestion surface exists pre-gate-5 (OPEN-Q3).
+    pub fn add_custom_timing_entry(
+        &mut self,
+        timing: &CustomTiming,
+        link: &CustomLink,
+        preferred: bool,
+    ) -> Result<CustomTimingMerge, CustomTimingError> {
+        let merge = add_custom_timing(&mut self.custom_modes, timing, link, preferred)?;
+        let geometry = validate_timing_geometry(timing)?;
+        let validated = validate_custom_timing(timing, link)?;
+        let mode = validated.mode;
+        let target_idx = match merge {
+            CustomTimingMerge::Added => self.custom_modes.len().saturating_sub(1),
+            CustomTimingMerge::Deduplicated => {
+                let mut found = usize::MAX;
+                let mut i = 0usize;
+                while i < self.custom_modes.len() {
+                    if let Some(m) = self.custom_modes.get(i) {
+                        if m.width == mode.width
+                            && m.height == mode.height
+                            && m.refresh_hz == mode.refresh_hz
+                        {
+                            found = i;
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                found
+            }
+        };
+        if target_idx < MAX_MODES {
+            if let Some(slot) = self.custom_totals.get_mut(target_idx) {
+                *slot = (geometry.htotal, geometry.vtotal);
+            }
+        }
+        Ok(merge)
     }
 
     /// In-place initialization for the zeroed pool context.

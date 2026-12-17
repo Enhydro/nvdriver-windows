@@ -171,7 +171,10 @@ fn dtd_refresh_hz(d: &DetailedTiming) -> u32 {
     }
 }
 
-fn mode_from_dtd(d: &DetailedTiming, preferred: bool) -> Option<Mode> {
+/// Convert one progressive/EDID detailed timing into a bounded-list `Mode`
+/// (refresh rate derived from pixel clock and totals; interlaced preserved).
+/// Shared with the WI-2 supplemental-offering helper.
+pub fn mode_from_dtd(d: &DetailedTiming, preferred: bool) -> Option<Mode> {
     if d.hactive == 0 || d.vactive == 0 {
         return None;
     }

@@ -21,12 +21,16 @@ use super::dp_stream_params::{
     compute_dp_stream_watermark, dp1_symbol_rate_hz, DpStreamError, DpStreamParams, DpStreamTiming,
 };
 use super::dsc_model::{plan_dsc, DscLink, DscMode, DscVerdict, UNSUPPORTED_DSC_CAPS};
-use super::edid::{BaseBlock, CtaBlock, Descriptor, DetailedTiming};
+use super::edid::{
+    parse_extension, validate_edid, BaseBlock, CtaBlock, Descriptor, DetailedTiming, EdidError,
+    Extension, EDID_BLOCK_LEN,
+};
 use super::evo_core::RasterTiming;
 use super::gate5_rm_sequence_model::{
     dp_ctrl_words_full, Plan, SequenceOptions, Step, StepKind, TrainType,
     MAX_STEPS as GATE5_MAX_STEPS, OD_AVI_PACKET_SIZE, OD_GCP_PACKET_SIZE,
 };
+use super::mode_list::mode_from_dtd as mode_list_from_dtd;
 use nv_win_abi::rm_display_ctrl::DscCaps;
 
 /// Max EDID modes considered per matrix input.
@@ -479,6 +483,175 @@ pub fn feasibility_matrix_with_dsc(
     fec_supported: bool,
 ) -> FeasibilityMatrix {
     build_feasibility_matrix(modes, dtds, bpp, caps, required_format_bit, fec_supported)
+}
+
+/// Cap on driver-originated supplemental monitor modes (ports the bounded
+/// `mode_list::MAX_MODES` cap; kernel supplies the output storage).
+pub const MAX_SUPPLEMENTAL_MODES: usize = 64;
+
+/// One driver-originated supplemental monitor timing with full raster
+/// geometry (for the WDK video-signal info serialization).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SupplementalMode {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub pixel_clock_khz: u32,
+    pub h_total: u32,
+    pub v_total: u32,
+    pub preferred: bool,
+}
+
+/// Empty/default signal used only as zeroed array storage.
+impl SupplementalMode {
+    pub const EMPTY: Self = Self {
+        width: 0,
+        height: 0,
+        refresh_hz: 0,
+        pixel_clock_khz: 0,
+        h_total: 0,
+        v_total: 0,
+        preferred: false,
+    };
+}
+
+fn push_dtd_supplemental(
+    dtd: &DetailedTiming,
+    preferred: bool,
+    bpp: u32,
+    out: &mut [SupplementalMode],
+    len: &mut usize,
+) {
+    let Some(mode) = mode_list_from_dtd(dtd, preferred) else {
+        return;
+    };
+    if mode.interlaced {
+        return;
+    }
+    let (Some(h_total), Some(v_total)) = (
+        dtd.hactive.checked_add(dtd.hblank),
+        dtd.vactive.checked_add(dtd.vblank),
+    ) else {
+        return;
+    };
+    if h_total <= dtd.hactive || v_total <= dtd.vactive {
+        return;
+    }
+    let mm = MatrixMode {
+        width: dtd.hactive,
+        height: dtd.vactive,
+        h_total,
+        v_total,
+        pixel_clock_khz: dtd.pixel_clock_khz,
+        interlaced: false,
+        preferred,
+    };
+    // Feasibility gate via the base matrix column only (DSC column stays
+    // advisory and must never offer a mode by itself; WI-5/WI-2).
+    let feasible = matrix_choices()
+        .iter()
+        .any(|&(rate, lanes)| evaluate_mode_link(0, &mm, Some(dtd), rate, lanes, bpp).feasible());
+    if !feasible {
+        return;
+    }
+    // Dedupe on (width, height, refresh_hz) like ModeList::push, promoting
+    // preferred onto an existing duplicate.
+    let mut i = 0usize;
+    while i < *len && i < out.len() {
+        if let Some(existing) = out.get_mut(i) {
+            if existing.width == mode.width
+                && existing.height == mode.height
+                && existing.refresh_hz == mode.refresh_hz
+            {
+                existing.preferred = existing.preferred || preferred;
+                return;
+            }
+        }
+        i += 1;
+    }
+    if *len < out.len() {
+        if let Some(slot) = out.get_mut(*len) {
+            *slot = SupplementalMode {
+                width: mode.width,
+                height: mode.height,
+                refresh_hz: mode.refresh_hz,
+                pixel_clock_khz: mode.pixel_clock_khz,
+                h_total,
+                v_total,
+                preferred,
+            };
+            *len += 1;
+        }
+    }
+}
+
+fn collect_base_dtd_supplementals(
+    base: &BaseBlock,
+    bpp: u32,
+    out: &mut [SupplementalMode],
+    len: &mut usize,
+) {
+    let mut first = true;
+    for d in base.descriptors.iter() {
+        if let Descriptor::Detailed(dt) = d {
+            let preferred = first;
+            first = false;
+            push_dtd_supplemental(dt, preferred, bpp, out, len);
+        }
+    }
+}
+
+fn collect_cta_supplementals(
+    cta: &CtaBlock,
+    bpp: u32,
+    out: &mut [SupplementalMode],
+    len: &mut usize,
+) {
+    for d in cta.dtds.iter().flatten() {
+        push_dtd_supplemental(d, false, bpp, out, len);
+    }
+}
+
+/// Collect matrix-feasible supplemental monitor modes from a validated
+/// multi-block EDID (WI-2 base-list offering).
+///
+/// Only timing-complete DTDs (base descriptors + CTA DTDs) are eligible:
+/// VIC/established/standard entries without blanking cannot be serialized
+/// as a truthful video-signal raster, and DisplayID mode parsing is OPEN-Q2
+/// (fail-closed: no guessed modes). Each candidate is gated on the base
+/// uncompressed matrix feasibility across the canonical HBR2/HBR3 link
+/// choices (the advisory DSC column is deliberately ignored). Output is
+/// deduplicated on (w, h, hz) and capped at `out.len()`; returns the count
+/// written. Any EDID validation error propagates (fail-closed).
+pub fn collect_edid_supplemental_modes(
+    edid: &[u8],
+    bpp: u32,
+    out: &mut [SupplementalMode],
+) -> Result<usize, EdidError> {
+    let want = {
+        let (base, want) = validate_edid(edid)?;
+        let mut len = 0usize;
+        collect_base_dtd_supplementals(&base, bpp, out, &mut len);
+        (want, len)
+    };
+    let (ext_count, mut len) = want;
+    let mut i = 0usize;
+    while i < ext_count {
+        let off = EDID_BLOCK_LEN
+            .checked_mul(i + 1)
+            .ok_or(EdidError::ShortBuffer { offset: edid.len() })?;
+        let end = off
+            .checked_add(EDID_BLOCK_LEN)
+            .ok_or(EdidError::ShortBuffer { offset: off })?;
+        let block = edid
+            .get(off..end)
+            .ok_or(EdidError::ShortBuffer { offset: off })?;
+        if let Extension::Cta(cta) = parse_extension(block, i + 1)? {
+            collect_cta_supplementals(&cta, bpp, out, &mut len);
+        }
+        i += 1;
+    }
+    Ok(len)
 }
 
 /// Currently trained link the panel is running on.
