@@ -277,8 +277,8 @@ mod tests {
     // confirmed stopped. Freed/unmapped flags mirror the kernel frees.
 
     use crate::gpu::power_lifecycle_model::{
-        subsystem, transition, LifecycleError, LifecycleEvent, LifecycleState, LifecycleStep,
-        DRAIN_TIMEOUT_MS,
+        submissions_allowed, subsystem, transition, LifecycleError, LifecycleEvent, LifecycleState,
+        LifecycleStep, DRAIN_TIMEOUT_MS,
     };
 
     struct SimOutcome {

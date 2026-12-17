@@ -176,7 +176,7 @@ fn eld_kmd_constructor_forces_support_hdcp_false_bit3_clear() {
     while ver <= u8::MAX as u16 {
         for connector in [EldConnector::Hdmi, EldConnector::DisplayPort] {
             for support_ai in [false, true] {
-                for bitmap in [0u32, 0x0000_0f, 0x00ff_ffff] {
+                for bitmap in [0u32, 0x0000_000f, 0x00ff_ffff] {
                     let inputs = EldInputs::for_kmd(ver as u8, connector, support_ai, bitmap, 1);
                     assert!(!inputs.support_hdcp);
                     assert_eq!(inputs.cea_edid_ver, ver as u8);
