@@ -16,7 +16,8 @@ PnpLockdown = 1
 DefaultDestDir = 13
 
 [SourceDisksNames]
-1 = %DiskName%,,,""
+; Path omitted: a quoted empty path is not a valid \subdir path (Learn INF SourceDisksNames Section).
+1 = %DiskName%
 
 [SourceDisksFiles]
 nvdriver_wddm.sys = 1

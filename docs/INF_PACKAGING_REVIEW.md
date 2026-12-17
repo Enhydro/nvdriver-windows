@@ -529,3 +529,18 @@ at `/w` level, `inf2cat` with the F6 OS list, and a VM install
 of the §3 proposal to confirm F2/F4 behaviour before any
 re-pin. No VM, GPU, signing, or host change was made for this
 review. `[A]`
+
+At the next package attempt (required before retrying the guest
+`pnputil` add-driver stage): run `infverif /v` on the exact packaged
+`target\package\nvdriver_wddm.inf` and hash-record the sibling
+`target\package\nvdriver_wddm.cat` from the same directory (InfVerif
+takes `.inf` files only), set guest SetupAPI `LogLevel` to
+`0x2000ffff`, and preserve/capture `%windir%\inf\setupapi.dev.log`
+on any non-zero `pnputil /add-driver` exit (e.g. `-536870656` =
+`0xE0000100` `ERROR_WRONG_INF_STYLE`). Offline static lint is now
+`python3 tools/check_inf_lint.py` (tests:
+`tests/parity/test_inf_lint.py`); it cannot prove guest acceptance
+by itself. References: [InfVerif](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/infverif),
+[Running InfVerif from the command line](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/running-infverif-from-the-command-line),
+[PnPUtil Return Values](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-return-values),
+[Setting SetupAPI Logging Levels](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/setting-setupapi-logging-levels). `[A]`

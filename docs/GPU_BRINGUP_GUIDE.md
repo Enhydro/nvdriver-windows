@@ -62,6 +62,7 @@ Contributors setting up a fresh Windows 11 VFIO VM frequently hit these four pla
      Import-Certificate -FilePath target\package\nvdriver_wddm_test.cer -CertStoreLocation Cert:\LocalMachine\Root
      Import-Certificate -FilePath target\package\nvdriver_wddm_test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
      ```
+   - At the next package attempt, run `infverif /v` on the exact packaged `target\package\nvdriver_wddm.inf` (record the sibling `target\package\nvdriver_wddm.cat` SHA-256 from the same directory; InfVerif accepts `.inf` files only), set guest SetupAPI `LogLevel` to `0x2000ffff` (`HKLM\Software\Microsoft\Windows\CurrentVersion\Setup`), and capture `%windir%\inf\setupapi.dev.log` after any non-zero `pnputil /add-driver` exit (`-536870656` = `0xE0000100` `ERROR_WRONG_INF_STYLE`). References: [InfVerif](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/infverif), [PnPUtil Return Values](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-return-values), [Setting SetupAPI Logging Levels](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/setting-setupapi-logging-levels). **[A]**
 
 ### 2.2 Pre-Flight Verification Checklist (Run Before Loading `nvdriver_wddm.sys`)
 
