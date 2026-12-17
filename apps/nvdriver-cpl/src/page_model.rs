@@ -130,11 +130,25 @@ pub enum RowValue {
     NotAvailable(String),
 }
 
+impl RowSource {
+    /// Accessible source text paired with a row/detail.
+    pub fn accessible_label(self) -> String {
+        match self {
+            RowSource::Live(query) => query.label().to_owned(),
+            RowSource::Mock(query) => format!("mock fixture: {}", query.label()),
+            RowSource::LocalProfile => "local profile file".to_owned(),
+            RowSource::NoLiveQuery(reason) => format!("no live query ({reason})"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewRow {
     pub label: String,
     pub value: RowValue,
     pub source: RowSource,
+    pub accessible_label: String,
+    pub accessible_value: String,
 }
 
 impl ViewRow {
@@ -143,9 +157,13 @@ impl ViewRow {
         value: impl Into<String>,
         source: RowSource,
     ) -> Self {
+        let label = label.into();
+        let value = value.into();
         Self {
-            label: label.into(),
-            value: RowValue::Available(value.into()),
+            accessible_label: label.clone(),
+            accessible_value: value.clone(),
+            label,
+            value: RowValue::Available(value),
             source,
         }
     }
@@ -155,9 +173,18 @@ impl ViewRow {
         source: RowSource,
         reason: impl Into<String>,
     ) -> Self {
+        let label = label.into();
+        let reason = reason.into();
+        let accessible_value = if reason.is_empty() {
+            "not available".to_owned()
+        } else {
+            format!("not available ({reason})")
+        };
         Self {
-            label: label.into(),
-            value: RowValue::NotAvailable(reason.into()),
+            accessible_label: label.clone(),
+            accessible_value,
+            label,
+            value: RowValue::NotAvailable(reason),
             source,
         }
     }
@@ -177,12 +204,35 @@ impl ViewRow {
             }
         }
     }
+
+    /// Accessible announcement: "label, value, source".
+    pub fn accessible_text(&self) -> String {
+        format!(
+            "{}, {}, {}",
+            self.accessible_label,
+            self.accessible_value,
+            self.source.accessible_label()
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DetailLine {
     pub text: String,
     pub source: RowSource,
+    pub accessible_label: String,
+    pub accessible_value: String,
+}
+
+impl DetailLine {
+    pub fn accessible_text(&self) -> String {
+        format!(
+            "{}, {}, {}",
+            self.accessible_label,
+            self.accessible_value,
+            self.source.accessible_label()
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,8 +254,11 @@ impl PageModel {
     }
 
     pub fn push_detail(&mut self, text: impl Into<String>, source: RowSource) {
+        let text = text.into();
         self.details.push(DetailLine {
-            text: text.into(),
+            accessible_label: "Detail".to_owned(),
+            accessible_value: text.clone(),
+            text,
             source,
         });
     }
@@ -220,6 +273,25 @@ impl PageModel {
         lines.extend(self.details.iter().map(|detail| detail.text.clone()));
         lines.extend(self.notices.iter().cloned());
         lines
+    }
+
+    /// Accessible line list: source banner first, then rows, details, and
+    /// notices as screen-reader text. Unavailable rows spell out "not
+    /// available" instead of relying on colour or omission.
+    pub fn accessible_lines(&self, mock: bool) -> Vec<String> {
+        let mut lines = vec![if mock {
+            MOCK_SOURCE_BANNER.to_owned()
+        } else {
+            LIVE_SOURCE_BANNER.to_owned()
+        }];
+        lines.extend(self.rows.iter().map(ViewRow::accessible_text));
+        lines.extend(self.details.iter().map(DetailLine::accessible_text));
+        lines.extend(self.notices.iter().cloned());
+        lines
+    }
+
+    pub fn accessible_text(&self, mock: bool) -> String {
+        self.accessible_lines(mock).join("\n")
     }
 
     pub fn row(&self, label: &str) -> Option<&ViewRow> {
@@ -2497,6 +2569,118 @@ mod tests {
         let page = hlk_page(&PreflightInputs::default(), false);
         assert!(page.is_honest_backing());
     }
+
+    #[test]
+    fn every_page_model_row_and_detail_has_non_empty_accessible_text() {
+        let adapter = sample_adapter();
+        let telemetry = sample_telemetry();
+        let topology = sample_topology();
+        let profiles = ProfileSet::default();
+        let pages: Vec<(&str, PageModel)> = vec![
+            ("System Info", system_info_page(&[adapter.clone()], None, false)),
+            ("Live Telemetry", telemetry_page(Some(telemetry), None, false)),
+            (
+                "GPU Status",
+                gpu_status_page(Some(&adapter), Some(telemetry), None, false),
+            ),
+            (
+                "Display",
+                display_page(DisplayPageInput {
+                    topology: Some(&topology),
+                    topology_error: None,
+                    display_audio: None,
+                    display_status: None,
+                    display_modes: None,
+                    display_modes_pending: false,
+                    selected_mode_index: 0,
+                    apply_status: "",
+                    seconds_remaining: None,
+                    mock: false,
+                }),
+            ),
+            ("Scanout Status", scanout_page(None, false)),
+            (
+                "Manage 3D Settings",
+                profiles_page(ProfilesPageInput {
+                    profiles: &profiles,
+                    scope: ProfileScope::Global,
+                    selected_app: None,
+                    selected_setting: None,
+                    effective: None,
+                    selected_adapter_id: Some(0x600),
+                    picker_rows: &[],
+                    mock: false,
+                }),
+            ),
+            ("Video & Unlocks", video_unlocks_page(&[], Some("failed"), false)),
+            (
+                "Tuning",
+                tuning_page(None, None, Some("state failed"), Some("limits failed"), false),
+            ),
+            (
+                "Task Manager",
+                task_manager_page(Some(&adapter), Some(telemetry), None, false),
+            ),
+            (
+                "About",
+                about_diagnostics_page(Some(&adapter), None, &[], Some("klog failed"), false),
+            ),
+            (
+                "Health",
+                health_page(
+                    &crate::driver_health::HealthInputs::healthy_mock().assess(),
+                    true,
+                ),
+            ),
+            (
+                "HLK",
+                hlk_page(&PreflightInputs::default(), true),
+            ),
+        ];
+        for (name, page) in pages {
+            for row in &page.rows {
+                assert!(!row.accessible_label.trim().is_empty(), "{name}: empty row label");
+                assert!(!row.accessible_value.trim().is_empty(), "{name}: empty row value");
+                let text = row.accessible_text();
+                assert!(text.contains(&row.accessible_label), "{name}: {text}");
+                assert!(!row.source.accessible_label().is_empty());
+                if !row.is_available() {
+                    assert!(
+                        row.accessible_value.contains("not available"),
+                        "{name}: unavailable row lacks text: {}",
+                        row.accessible_value
+                    );
+                }
+            }
+            for detail in &page.details {
+                assert!(!detail.accessible_label.trim().is_empty());
+                assert!(!detail.accessible_value.trim().is_empty());
+                assert!(!detail.accessible_text().is_empty());
+            }
+            let accessible = page.accessible_lines(true);
+            assert!(accessible[0].contains("mock fixture backend"));
+            assert!(!accessible.iter().any(|line| line.trim().is_empty()));
+        }
+    }
+
+    #[test]
+    fn accessible_strings_for_two_pages_match_golden_fixtures() {
+        let adapter = sample_adapter();
+        let system = system_info_page(&[adapter], None, true);
+        assert_eq!(
+            system.accessible_text(true) + "\\n",
+            include_str!("../tests/fixtures/system_info_accessible_golden.txt")
+        );
+        let health = health_page(
+            &crate::driver_health::HealthInputs::healthy_mock().assess(),
+            true,
+        );
+        assert_eq!(
+            health.accessible_text(true) + "\\n",
+            include_str!("../tests/fixtures/driver_health_accessible_golden.txt")
+        );
+    }
+
 
     #[test]
     fn driver_health_scenarios_match_line_and_json_goldens() {
