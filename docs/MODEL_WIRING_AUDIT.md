@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 62 models — WIRED 3, PARTIAL 25, UNWIRED 34.
+Totals: 63 models — WIRED 3, PARTIAL 25, UNWIRED 35.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -63,6 +63,7 @@ Totals: 62 models — WIRED 3, PARTIAL 25, UNWIRED 34.
 | `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
 | `present_blit_model` | `gpu::present_blit_model` | UNWIRED | 53 | 0% | 0 |
 | `present_model` | `gpu::display::present_model` | PARTIAL | 75 | 16% | 36 |
+| `present_queue_model` | `gpu::display::present_queue_model` | UNWIRED | 21 | 0% | 0 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
 | `scanout_register_model` | `gpu::display::scanout_register_model::scanout_register_model` | PARTIAL | 37 | 24% | 26 |
@@ -821,6 +822,13 @@ Totals: 62 models — WIRED 3, PARTIAL 25, UNWIRED 34.
   - `kernel-wddm/src/vblank_chain.rs:1224` [reference] `PresentFormat`: `) -> (u64, Option<(u64, usize, u64, u32, u32, PresentFormat)>) {`
   - `kernel-wddm/src/vblank_chain.rs:1816` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, false);`
   - `kernel-wddm/src/vblank_chain.rs:1877` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, true);`
+
+## `present_queue_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/present_queue_model.rs` (`gpu::display::present_queue_model`)
+- Public surface: 21 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
 
 ## `rtd3_pm` — UNWIRED
 

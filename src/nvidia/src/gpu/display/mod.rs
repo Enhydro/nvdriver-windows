@@ -50,6 +50,7 @@ pub mod mst_topology_model;
 pub mod notifier_bind_model;
 pub mod panel_edp_psr_model;
 pub mod present_model;
+pub mod present_queue_model;
 pub mod proof_readiness;
 pub mod rm_link_transport;
 pub mod scanout_backing;
