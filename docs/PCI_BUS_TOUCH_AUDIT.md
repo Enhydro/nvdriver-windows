@@ -15,15 +15,15 @@ writes, secondary-bus-reset reachability, literal-address mappings,
 command-register touches, and reset selections missing the
 FlrBus/FlrDone klog correlation records.
 
-Totals: 27 files scanned, 56 sites, 0 violations (0 baselined, 0 new, 0 stale baseline entries). own_bar_mmio=52, own_function_config=4.
+Totals: 28 files scanned, 56 sites, 0 violations (0 baselined, 0 new, 0 stale baseline entries). own_bar_mmio=52, own_function_config=4.
 
 | File:line | Fn | Classification | Detail | IRQL | hw_gate-gated |
 |---|---|---|---|---|---|
-| `kernel-wddm/src/dxgk.rs:1809` | `dxgk_ddi_start_device` | own_function_config | pci.sys reset interface on own PDO | - | no |
-| `kernel-wddm/src/dxgk.rs:2155` | `dxgk_ddi_start_device` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/dxgk.rs:1810` | `dxgk_ddi_start_device` | own_function_config | pci.sys reset interface on own PDO | - | no |
 | `kernel-wddm/src/dxgk.rs:2156` | `dxgk_ddi_start_device` | own_bar_mmio | write32 via mapped BAR window | - | no |
-| `kernel-wddm/src/dxgk.rs:2168` | `dxgk_ddi_start_device` | own_bar_mmio | MmMapIoSpaceEx(bar1.physical_address + 0x0010_0000) | - | no |
-| `kernel-wddm/src/dxgk.rs:5533` | `hw_completion_poller` | own_bar_mmio | MmMapIoSpaceEx(pa) | - | no |
+| `kernel-wddm/src/dxgk.rs:2157` | `dxgk_ddi_start_device` | own_bar_mmio | write32 via mapped BAR window | - | no |
+| `kernel-wddm/src/dxgk.rs:2169` | `dxgk_ddi_start_device` | own_bar_mmio | MmMapIoSpaceEx(bar1.physical_address + 0x0010_0000) | - | no |
+| `kernel-wddm/src/dxgk.rs:5444` | `hw_completion_poller` | own_bar_mmio | MmMapIoSpaceEx(pa) | - | no |
 | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:1034` | `present_display_only` | own_bar_mmio | write32 via mapped BAR window | PASSIVE_LEVEL | no |
 | `kernel-wddm/src/gsp_session.rs:132` | `write32` | own_bar_mmio | write32 via mapped BAR window | - | no |
 | `kernel-wddm/src/gsp_session.rs:388` | `enqueue_scratch_cmdq` | own_bar_mmio | write32 via mapped BAR window | - | no |
