@@ -163,23 +163,30 @@ pub struct S2SlotState {
     pub alloc: nv_win_core::gpu::vram_vaspace_model::ScanoutAlloc,
     /// Steps 2-3 state (core S2SlotSteps; None until step 2 marks).
     pub steps: Option<nv_win_core::gpu::display::scanout_register_model::S2SlotSteps>,
-    /// Bound dxgkrnl allocation handle for S3 identity decode
-    /// (0 = unbound: step 5 prefers the planner id; the future
-    /// dxgk-side dispatch caller sets it via the seam in
-    /// `ampere_s2_dispatch.rs` — FLIP-3+).
-    pub dxgkrnl_handle: u64,
+    /// Validated DXGK allocation handle bound to this slot for S3
+    /// identity decode (`None` = unbound: step 5 denies
+    /// `UnboundDxgkHandle` — never falls back to the planner id;
+    /// the future dxgk-side dispatch caller sets it via the seam in
+    /// `ampere_s2_dispatch.rs` — FLIP-B3 intended caller, runtime
+    /// source of the validated handle OPEN).
+    pub dxgk_handle:
+        Option<nv_win_core::gpu::display::scanout_register_model::ValidatedAllocHandle>,
 }
 
 /// Allocates the session S2 GMMU arena at the core bound
 /// (`scanout_register_model::S2_ARENA_BYTES`, sized for the v3
 /// builder minimum and therefore both archs) using the existing
-/// 32-bit-first fallback DMA mask precedent. Failure returns None
-/// (step 2 refuses fail-closed) — never a partial arena.
+/// 32-bit-first fallback DMA mask precedent. Called lazily by the
+/// dispatch caller after the StaticScanout consult allows (not in
+/// session setup: dispatch is unreachable today, avoiding an eager
+/// 64 KiB coherent DMA allocation per session). Failure returns None
+/// (step 2 refuses fail-closed) — never a partial arena; `release_dma`
+/// frees any lazy allocation symmetrically.
 fn alloc_s2_arena() -> Option<DmaAllocation> {
     let bytes = nv_win_core::gpu::display::scanout_register_model::S2_ARENA_BYTES;
     // SAFETY: per DmaAllocation::alloc_coherent's # Safety contract
-    // (dma.rs): called at PASSIVE_LEVEL during session setup; size is
-    // the core arena bound (4 KiB page multiple).
+    // (dma.rs): called at PASSIVE_LEVEL on the future dispatch path;
+    // size is the core arena bound (4 KiB page multiple).
     unsafe {
         DmaAllocation::alloc_coherent(bytes, 0xffff_ffff)
             .or_else(|| DmaAllocation::alloc_coherent(bytes, DEFAULT_DMA_MAX_PHYS))
@@ -1380,9 +1387,6 @@ impl GspRuntimeSession {
         self.crash_report_dma =
             // SAFETY: per alloc_coherent's # Safety contract (dma.rs); size is a page multiple bounded by the DMA mask check inside
             unsafe { DmaAllocation::alloc_coherent(GSP_PAGE as usize, DEFAULT_DMA_MAX_PHYS) };
-        // S2 GMMU arena (FLIP-2 plumbing): fallible coherent DMA;
-        // None keeps step 2 fail-closed, never a partial allocation.
-        self.s2_arena_dma = alloc_s2_arena();
 
         let (
             Some(log_init),

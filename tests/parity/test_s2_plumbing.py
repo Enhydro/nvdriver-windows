@@ -8,12 +8,15 @@ tests.rs`). They pin:
 - the future S2 dispatch caller is consult-first (StaticScanout
   dominates the step-1 call) and is implemented as a validate-then-run
   function pair, with zero callers in kernel/DDI code today;
-- the session allocates the S2 GMMU arena at the core bound with the
-  existing coherent-DMA precedent, leaves None on failure (step-2
-  refuses before touching the arena), and frees on release_dma;
-- step 5 prefers the bound dxgkrnl handle over the planner id through
-  the two-function identity pair, with the slot field initialized
-  unbound and the setter/getter seam living in the dispatch module.
+- the session S2 GMMU arena is allocated lazily at first allowed
+  dispatch (never eagerly in session setup), stores the fallible Option
+  directly (failure stays None and step 2 refuses before arena access),
+  and is freed on the existing release_dma path;
+- a raw u64 cannot be bound: the slot stores Option<ValidatedAllocHandle>
+  and the setter/core binder take the validated wrapper constructed only
+  by validate_caller_handle (TODO(OPEN) for the DXGK-source validation);
+- step 5 has NO planner-id fallback: an unbound slot denies with the
+  distinct core `UnboundDxgkHandle` label.
 """
 
 from __future__ import annotations
@@ -52,33 +55,48 @@ class S2PlumbingTests(unittest.TestCase):
         self.session = _normalized(_read("kernel-wddm/src/gsp_session.rs"))
         self.steps = _normalized(_read("kernel-wddm/src/gsp_session/ampere_s2_steps.rs"))
         self.dxgk = _normalized(_read("kernel-wddm/src/dxgk.rs"))
-        self.core = _normalized(
-            _read("src/nvidia/src/gpu/display/scanout_register_model/mod.rs")
+        self.core_raw = _read(
+            "src/nvidia/src/gpu/display/scanout_register_model/mod.rs"
         )
+        self.core = _normalized(self.core_raw)
 
     def test_dispatch_consults_first_and_splits_validate_then_run(self) -> None:
         validate = _between(
             self.dispatch,
             "fn ampere_s2_dispatch_allowed(",
-            "fn ampere_s2_dispatch_run(",
+            "fn ampere_s2_ensure_arena(",
         )
         self.assertIn(
             "consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout) "
             "== nv_win_core::hw_gate::GateDecision::Allow",
             validate,
         )
+        ensure = _between(
+            self.dispatch,
+            "fn ampere_s2_ensure_arena(",
+            "fn ampere_s2_dispatch_run(",
+        )
+        self.assertIn(
+            "if session.s2_arena_dma.is_some() { return true; }", ensure
+        )
+        self.assertIn(
+            "session.s2_arena_dma = super::alloc_s2_arena();", ensure
+        )
+        self.assertIn("session.s2_arena_dma.is_some()", ensure)
         run = _between(
             self.dispatch,
             "fn ampere_s2_dispatch_run(",
             "pub fn ampere_s2_dispatch(",
         )
-        self.assertIn(
-            "session.ampere_s2_register_scanout(gate, state, cap, request)", run
+        ensure_at = run.index("if !ampere_s2_ensure_arena(session) { return 2; }")
+        exec_at = run.index(
+            "session.ampere_s2_register_scanout(gate, state, cap, request)"
         )
+        self.assertLess(ensure_at, exec_at)
         entry = _between(
             self.dispatch,
             "pub fn ampere_s2_dispatch(",
-            "pub(crate) fn ampere_s2_bind_dxgkrnl_handle(",
+            "pub(crate) fn ampere_s2_bind_dxgk_handle(",
         )
         for needle in (
             "session: &mut GspRuntimeSession",
@@ -111,8 +129,8 @@ class S2PlumbingTests(unittest.TestCase):
     def test_dispatch_has_zero_kernel_or_ddi_callers(self) -> None:
         for needle in (
             "ampere_s2_dispatch(",
-            "ampere_s2_bind_dxgkrnl_handle(",
-            "ampere_s2_dxgkrnl_handle(",
+            "ampere_s2_bind_dxgk_handle(",
+            "ampere_s2_dxgk_handle(",
         ):
             self.assertNotIn(needle, self.dxgk, needle)
             for path in sorted(KERNEL_SRC.rglob("*.rs")):
@@ -126,7 +144,7 @@ class S2PlumbingTests(unittest.TestCase):
                 )
         self.assertIn("mod ampere_s2_dispatch;", self.session)
 
-    def test_arena_allocated_at_core_bound_and_none_on_failure(self) -> None:
+    def test_arena_lazy_at_first_dispatch_not_eager_in_session_setup(self) -> None:
         helper = _between(
             self.session,
             "fn alloc_s2_arena() -> Option<DmaAllocation>",
@@ -143,14 +161,32 @@ class S2PlumbingTests(unittest.TestCase):
             r"\(bytes, DEFAULT_DMA_MAX_PHYS\)\)",
         )
         self.assertIn("-> Option<DmaAllocation>", helper)
+        # No eager arena allocation in any session/setup site.
+        for text in (self.session, self.ampere):
+            self.assertNotIn("self.s2_arena_dma = alloc_s2_arena();", text)
+            self.assertNotIn("self.s2_arena_dma = super::alloc_s2_arena();", text)
+        # Only the dispatch run half allocates lazily (after consult,
+        # pre-consult deny allocates nothing).
+        self.assertEqual(
+            self.dispatch.count("session.s2_arena_dma = super::alloc_s2_arena();"), 1
+        )
+        validate = _between(
+            self.dispatch,
+            "fn ampere_s2_dispatch_allowed(",
+            "fn ampere_s2_ensure_arena(",
+        )
+        self.assertNotIn("s2_arena_dma", validate)
+        self.assertNotIn("alloc_s2_arena", validate)
 
     def test_step2_refuses_without_arena_before_any_access(self) -> None:
         # Arena allocation failure must store None (never Some): the
-        # setup stores the fallible Option directly, so absence stays
-        # a fail-closed step-2 refusal before any arena access.
-        self.assertEqual(self.session.count("self.s2_arena_dma = alloc_s2_arena();"), 1)
-        self.assertEqual(self.ampere.count("self.s2_arena_dma = alloc_s2_arena();"), 2)
-        for text in (self.session, self.ampere):
+        # lazy dispatch store is the fallible Option directly, so
+        # absence stays a fail-closed step-2 refusal before any arena
+        # access.
+        self.assertIn(
+            "session.s2_arena_dma = super::alloc_s2_arena();", self.dispatch
+        )
+        for text in (self.session, self.ampere, self.dispatch):
             self.assertNotIn("Some(alloc_s2_arena", text)
             self.assertNotIn("s2_arena_dma.unwrap", text)
         body = _between(
@@ -161,7 +197,10 @@ class S2PlumbingTests(unittest.TestCase):
         guard_at = body.index("if self.s2_arena_dma.is_none() { return 2; }")
         arena_at = body.index("arena_dma.as_bytes_mut()")
         self.assertLess(guard_at, arena_at)
-        self.assertIn("let Some(arena_dma) = self.s2_arena_dma.as_mut() else { return 2; }", body)
+        self.assertIn(
+            "let Some(arena_dma) = self.s2_arena_dma.as_mut() else { return 2; }",
+            body,
+        )
 
     def test_arena_freed_on_existing_release_path(self) -> None:
         release = _between(
@@ -173,19 +212,21 @@ class S2PlumbingTests(unittest.TestCase):
             "if let Some(mut d) = self.s2_arena_dma.take() { d.free(); }", release
         )
 
-    def test_step5_prefers_bound_handle_over_planner_id(self) -> None:
+    def test_step5_denies_unbound_and_never_falls_back_to_planner_id(self) -> None:
         step5 = _between(
             self.ampere,
             "fn ampere_s2_step5_register(",
             "fn ampere_s2_step5_apply_identity(",
         )
         apply_at = step5.index(
-            "ampere_s2_step5_apply_identity(&mut backing, slot.dxgkrnl_handle, slot.alloc.id);"
+            "if ampere_s2_step5_apply_identity(&mut backing, slot.dxgk_handle).is_err() {"
         )
         register_at = step5.index(
             "crate::vblank_chain::register_buffer(state, request.slot, backing)"
         )
         self.assertLess(apply_at, register_at)
+        self.assertNotIn("slot.alloc.id", step5)
+        self.assertNotIn("preferred_alloc_id", self.ampere)
 
         apply_fn = _between(
             self.ampere,
@@ -193,35 +234,70 @@ class S2PlumbingTests(unittest.TestCase):
             "fn ampere_s2_step5_alloc_id(",
         )
         self.assertIn(
-            "backing.alloc_id = ampere_s2_step5_alloc_id(dxgkrnl_handle, planner_id);",
-            apply_fn,
+            "backing.alloc_id = ampere_s2_step5_alloc_id(handle)?;", apply_fn
         )
+        self.assertIn("Ok(())", apply_fn)
         alloc_fn = self.ampere[self.ampere.index("fn ampere_s2_step5_alloc_id("):]
-        self.assertRegex(
-            alloc_fn,
-            r"preferred_alloc_id\(\s*dxgkrnl_handle,\s*u64::from\(planner_id\),?\s*\)",
-        )
+        self.assertIn("registration_alloc_id(handle)", alloc_fn)
+        self.assertNotIn("u32", alloc_fn)
 
-        # Core predicate: bound dxgkrnl handle wins, zero falls back.
+        # Core: bound validated handle resolves; None is the distinct
+        # UnboundDxgkHandle deny (no planner-id fallback).
         self.assertIn(
-            "pub const fn preferred_alloc_id(dxgkrnl_handle: u64, planner_id: u64) -> u64 { "
-            "if dxgkrnl_handle != 0 { dxgkrnl_handle } else { planner_id } }",
+            "pub fn registration_alloc_id(handle: Option<ValidatedAllocHandle>) "
+            "-> Result<u64, RegisterError> { match handle { "
+            "Some(handle) => Ok(handle.dxgk_handle()), "
+            "None => Err(RegisterError::UnboundDxgkHandle), } }",
             self.core,
         )
 
-    def test_handle_slot_field_init_and_setter_getter_seam(self) -> None:
-        self.assertIn("pub dxgkrnl_handle: u64", self.session)
-        self.assertIn("dxgkrnl_handle: 0", self.ampere)
+    def test_validated_handle_type_level_gate_and_todo_open(self) -> None:
+        # Raw u64 cannot be bound: slot stores Option<ValidatedAllocHandle>,
+        # binder takes ValidatedAllocHandle only, and the wrapper field is
+        # private with a single constructor documenting TODO(OPEN).
+        self.assertIn(
+            "pub dxgk_handle: Option<nv_win_core::gpu::display::scanout_register_model::ValidatedAllocHandle>",
+            self.session,
+        )
+        self.assertNotIn("dxgkrnl_handle", self.session)
+        self.assertIn("dxgk_handle: None", self.ampere)
+        self.assertNotIn("dxgkrnl_handle", self.ampere)
+
+        self.assertIn(
+            "pub struct ValidatedAllocHandle { dxgk_handle: u64, }", self.core
+        )
+        self.assertNotIn("pub dxgk_handle: u64", self.core)
+        self.assertIn(
+            "pub fn validate_caller_handle(dxgk_handle: u64) -> "
+            "Result<Self, ValidatedAllocHandleError> { "
+            "if dxgk_handle == 0 { "
+            "return Err(ValidatedAllocHandleError::ZeroHandle); } "
+            "Ok(Self { dxgk_handle }) }",
+            self.core,
+        )
+        self.assertIn("TODO(OPEN)", self.core_raw)
+        self.assertIn("OPEN (FLIP-B3 intended caller", self.core_raw)
+        self.assertRegex(
+            self.core,
+            r"pub fn bind_dxgk_handle\(\s*bound: &mut Option<ValidatedAllocHandle>,"
+            r"\s*handle: ValidatedAllocHandle,?\s*\)",
+        )
+
         setter = _between(
             self.dispatch,
-            "pub(crate) fn ampere_s2_bind_dxgkrnl_handle(",
-            "pub(crate) fn ampere_s2_dxgkrnl_handle(",
+            "pub(crate) fn ampere_s2_bind_dxgk_handle(",
+            "pub(crate) fn ampere_s2_dxgk_handle(",
         )
-        self.assertIn("bind_dxgkrnl_handle(&mut state.dxgkrnl_handle, handle)", setter)
+        self.assertIn("handle: ValidatedAllocHandle", setter)
+        self.assertNotIn("dxgk_handle: u64", setter)
+        self.assertNotIn("handle: u64", setter)
+        self.assertIn("bind_dxgk_handle(&mut state.dxgk_handle, handle)", setter)
         self.assertIn("return Err(RegisterError::BadSlot);", setter)
-        getter = self.dispatch[self.dispatch.index("pub(crate) fn ampere_s2_dxgkrnl_handle("):]
-        self.assertIn(".map(|s| s.dxgkrnl_handle)", getter)
-        self.assertIn(".unwrap_or(0)", getter)
+        getter = self.dispatch[
+            self.dispatch.index("pub(crate) fn ampere_s2_dxgk_handle("):
+        ]
+        self.assertIn("-> Option<ValidatedAllocHandle>", getter)
+        self.assertIn(".and_then(|s| s.dxgk_handle)", getter)
 
 
 if __name__ == "__main__":

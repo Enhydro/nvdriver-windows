@@ -1125,15 +1125,28 @@ fn s2_arena_bound_covers_v2_and_v3_minimums() {
 }
 
 #[test]
-fn handle_binding_prefers_bound_handle_and_decodes() {
-    let mut bound = 0u64;
-    assert_eq!(preferred_alloc_id(bound, 7), 7);
-    bind_dxgkrnl_handle(&mut bound, 0xABCD_1234).expect("first bind");
-    assert_eq!(bound, 0xABCD_1234);
-    let alloc_id = preferred_alloc_id(bound, 7);
+fn validated_alloc_handle_refuses_zero_and_accepts_nonzero() {
+    assert_eq!(
+        ValidatedAllocHandle::validate_caller_handle(0),
+        Err(ValidatedAllocHandleError::ZeroHandle)
+    );
+    let validated =
+        ValidatedAllocHandle::validate_caller_handle(0xABCD_1234).expect("nonzero validates");
+    assert_eq!(validated.dxgk_handle(), 0xABCD_1234);
+}
+
+#[test]
+fn registration_identity_denies_unbound_without_planner_fallback() {
+    assert_eq!(
+        registration_alloc_id(None),
+        Err(RegisterError::UnboundDxgkHandle)
+    );
+    let bound = ValidatedAllocHandle::validate_caller_handle(0xABCD_1234).expect("validated");
+    let alloc_id = registration_alloc_id(Some(bound)).expect("bound handle resolves");
     assert_eq!(alloc_id, 0xABCD_1234);
-    // S3 decode-match proof: a resident backing whose alloc_id
-    // is the preferred identity resolves by the bound handle.
+    // S3 decode-match proof: a resident backing whose alloc_id is the
+    // bound DXGK identity resolves by that handle; a planner-domain
+    // id never substitutes when the slot is unbound (None denies).
     let timing = crate::gpu::display::flip_chain_model::FlipTiming {
         active_width: 64,
         active_height: 64,
@@ -1167,21 +1180,15 @@ fn handle_binding_prefers_bound_handle_and_decodes() {
 }
 
 #[test]
-fn handle_binding_refuses_zero_and_duplicate() {
-    let mut bound = 0u64;
+fn handle_binding_refuses_duplicate() {
+    let mut bound = None;
+    let first = ValidatedAllocHandle::validate_caller_handle(11).expect("validated");
+    bind_dxgk_handle(&mut bound, first).expect("bind");
+    assert_eq!(bound.map(|h| h.dxgk_handle()), Some(11));
+    let second = ValidatedAllocHandle::validate_caller_handle(12).expect("validated");
     assert_eq!(
-        bind_dxgkrnl_handle(&mut bound, 0),
-        Err(RegisterError::ZeroHandle)
-    );
-    assert_eq!(bound, 0);
-    bind_dxgkrnl_handle(&mut bound, 11).expect("bind");
-    assert_eq!(
-        bind_dxgkrnl_handle(&mut bound, 11),
+        bind_dxgk_handle(&mut bound, second),
         Err(RegisterError::AlreadyBound)
     );
-    assert_eq!(
-        bind_dxgkrnl_handle(&mut bound, 12),
-        Err(RegisterError::AlreadyBound)
-    );
-    assert_eq!(bound, 11);
+    assert_eq!(bound.map(|h| h.dxgk_handle()), Some(11));
 }

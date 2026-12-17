@@ -1,5 +1,5 @@
-//! S2 registration dispatch caller shape + dxgkrnl handle binding
-//! (FLIP-2 plumbing; plan s10.1/s10.2, roadmap s11.7 Item 2).
+//! S2 registration dispatch caller shape + DXGK allocation handle
+//! binding (FLIP-2 plumbing; plan s10.1/s10.2, roadmap s11.7 Item 2).
 //!
 //! Free functions over explicit parameters only — no session
 //! ctx back-pointer (plan s10.1): the future dxgk-side dispatch
@@ -10,14 +10,15 @@
 //! caller and any enabling). The dispatch consults
 //! `StaticScanout` before anything else and returns the existing
 //! seat codes (0 ok / 2 deny-or-reject); steps 1–3 remain
-//! deny-stubbed and the default consult denies.
+//! deny-stubbed and the default consult denies. The session S2
+//! arena is allocated lazily only after the consult allows.
 
 use super::ampere::S2RegisterRequest;
 use super::GspRuntimeSession;
 use crate::dxgk::PresentGate;
 use crate::vblank_chain::VblankChainState;
 use nv_win_core::gpu::display::scanout_register_model::{
-    bind_dxgkrnl_handle, RegisterError, S2StepIo,
+    bind_dxgk_handle, RegisterError, S2StepIo, ValidatedAllocHandle,
 };
 
 /// Validation half of the dispatch pair: consult `StaticScanout`
@@ -27,8 +28,22 @@ fn ampere_s2_dispatch_allowed(gate: &PresentGate) -> bool {
         == nv_win_core::hw_gate::GateDecision::Allow
 }
 
-/// Run half of the dispatch pair: invoke the landed session S2
-/// executor after validation (it re-checks the consult first).
+/// Lazy session S2 arena allocation, run only after the
+/// `StaticScanout` consult allowed: dispatch is unreachable today,
+/// so session setup never pays an eager 64 KiB coherent DMA
+/// allocation. Failure leaves `None` (step 2 refuses fail-closed);
+/// `release_dma` frees any lazy allocation symmetrically.
+fn ampere_s2_ensure_arena(session: &mut GspRuntimeSession) -> bool {
+    if session.s2_arena_dma.is_some() {
+        return true;
+    }
+    session.s2_arena_dma = super::alloc_s2_arena();
+    session.s2_arena_dma.is_some()
+}
+
+/// Run half of the dispatch pair: ensure the lazy arena then invoke
+/// the landed session S2 executor after validation (the executor
+/// re-checks the consult first).
 fn ampere_s2_dispatch_run(
     session: &mut GspRuntimeSession,
     gate: &PresentGate,
@@ -36,6 +51,9 @@ fn ampere_s2_dispatch_run(
     cap: &mut dyn S2StepIo,
     request: &S2RegisterRequest,
 ) -> u64 {
+    if !ampere_s2_ensure_arena(session) {
+        return 2;
+    }
     session.ampere_s2_register_scanout(gate, state, cap, request)
 }
 
@@ -43,8 +61,9 @@ fn ampere_s2_dispatch_run(
 /// explicit parameters per plan s10.1, consult-first, seat codes
 /// 0 ok / 2 deny-or-reject. Has ZERO DDI callers today — the
 /// `dxgk.rs` caller belongs to FLIP-3/enabling. No hardware writes
-/// become reachable: steps 1–3 stay deny-stubbed and the
-/// `StaticScanout` consult denies under every default selector.
+/// become reachable: steps 1–3 stay deny-stubbed, the `StaticScanout`
+/// consult denies under every default selector (no lazy arena is
+/// allocated on deny), and no raw handle can be bound.
 #[allow(dead_code)]
 pub fn ampere_s2_dispatch(
     session: &mut GspRuntimeSession,
@@ -59,30 +78,35 @@ pub fn ampere_s2_dispatch(
     ampere_s2_dispatch_run(session, gate, state, cap, request)
 }
 
-/// Binds the dxgkrnl allocation handle to a step-1 planner slot's
-/// registration identity (FLIP-2 plumbing seam; the runtime source
-/// of the handle at the future caller site is OPEN — FLIP-3+).
-/// Zero is the unbound sentinel and duplicate binds refuse through
-/// the core predicate (never overwriting a bound slot).
+/// Binds a validated DXGK allocation handle to a step-1 planner
+/// slot's registration identity (FLIP-2 plumbing seam; the runtime
+/// source of the validated handle at the future caller site is
+/// OPEN — FLIP-B3 intended caller, see core
+/// `ValidatedAllocHandle::validate_caller_handle`). A raw `u64`
+/// cannot be bound; duplicate binds refuse through the core
+/// predicate (never overwriting a bound slot).
 #[allow(dead_code)]
-pub(crate) fn ampere_s2_bind_dxgkrnl_handle(
+pub(crate) fn ampere_s2_bind_dxgk_handle(
     session: &mut GspRuntimeSession,
     slot: usize,
-    handle: u64,
+    handle: ValidatedAllocHandle,
 ) -> Result<(), RegisterError> {
     let Some(state) = session.s2_slots.get_mut(slot).and_then(|s| s.as_mut()) else {
         return Err(RegisterError::BadSlot);
     };
-    bind_dxgkrnl_handle(&mut state.dxgkrnl_handle, handle)
+    bind_dxgk_handle(&mut state.dxgk_handle, handle)
 }
 
-/// Reads the slot's bound dxgkrnl allocation handle (0 = unbound).
+/// Reads the slot's bound validated DXGK allocation handle (`None`
+/// = unbound; step 5 then denies `UnboundDxgkHandle`).
 #[allow(dead_code)]
-pub(crate) fn ampere_s2_dxgkrnl_handle(session: &GspRuntimeSession, slot: usize) -> u64 {
+pub(crate) fn ampere_s2_dxgk_handle(
+    session: &GspRuntimeSession,
+    slot: usize,
+) -> Option<ValidatedAllocHandle> {
     session
         .s2_slots
         .get(slot)
         .and_then(|s| s.as_ref())
-        .map(|s| s.dxgkrnl_handle)
-        .unwrap_or(0)
+        .and_then(|s| s.dxgk_handle)
 }
