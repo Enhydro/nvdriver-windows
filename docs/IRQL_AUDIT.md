@@ -12,7 +12,7 @@ callback and interrupt/DPC function in `kernel-wddm/src/**` must carry an
 or above (and all ISR/DPC paths) must not call pageable helpers
 (paged pool, ERESOURCE/FAST_MUTEX/ExAcquire, KeWaitFor*, KeDelayExecutionThread).
 
-Totals: 38 files scanned, 76 gaps (76 baselined, 0 new, 0 stale baseline entries). missing_irql_doc=76.
+Totals: 38 files scanned, 75 gaps (75 baselined, 0 new, 0 stale baseline entries). missing_irql_doc=75.
 
 | File | Line | Handler | Kind | Call | Documented IRQL |
 |---|---|---|---|---|---|
@@ -54,33 +54,32 @@ Totals: 38 files scanned, 76 gaps (76 baselined, 0 new, 0 stale baseline entries
 | `kernel-wddm/src/dxgk.rs` | 6078 | `dxgk_ddi_create_hw_queue` | missing_irql_doc | - | - |
 | `kernel-wddm/src/dxgk.rs` | 6129 | `dxgk_ddi_destroy_hw_queue` | missing_irql_doc | - | - |
 | `kernel-wddm/src/dxgk.rs` | 6147 | `dxgk_ddi_submit_command_to_hw_queue` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 6187 | `dxgk_ddi_signal_monitored_fence` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 6244 | `dxgk_ddi_get_standard_allocation_driver_data` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 6316 | `dxgk_ddi_create_context` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 6447 | `dxgk_ddi_destroy_context` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 6724 | `dxgk_ddi_submit_command` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 6806 | `dxgk_ddi_submit_command_virtual` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 7111 | `dxgk_ddi_control_interrupt` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 7612 | `dxgk_ddi_interrupt_routine` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 7637 | `dxgk_ddi_dpc_routine` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 7841 | `dxgk_ddi_acquire_swizzling_range` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 7848 | `dxgk_ddi_release_swizzling_range` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 7855 | `dxgk_ddi_patch` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 7859 | `dxgk_ddi_set_palette` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 7901 | `dxgk_ddi_set_pointer_position` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 7955 | `dxgk_ddi_set_pointer_shape` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 8095 | `dxgk_ddi_query_current_fence` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 8271 | `dxgk_ddi_query_vid_pn_hw_capability` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 8329 | `dxgk_ddi_stop_device_and_release_post_display_ownership` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 8345 | `dxgk_ddi_system_display_enable` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 8407 | `dxgk_ddi_notify_surprise_removal` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 8439 | `dxgk_ddi_get_node_metadata` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 8490 | `dxgk_ddi_create_hw_context` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 8546 | `dxgk_ddi_destroy_hw_context` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 8564 | `dxgk_ddi_reset_hw_engine` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 8587 | `dxgk_ddi_set_timings_from_vid_pn` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 8666 | `dxgk_ddi_set_target_content_type` | missing_irql_doc | - | - |
-| `kernel-wddm/src/dxgk.rs` | 8811 | `dxgk_ddi_calibrate_gpu_clock` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 6250 | `dxgk_ddi_get_standard_allocation_driver_data` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 6322 | `dxgk_ddi_create_context` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 6453 | `dxgk_ddi_destroy_context` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 6730 | `dxgk_ddi_submit_command` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 6812 | `dxgk_ddi_submit_command_virtual` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 7117 | `dxgk_ddi_control_interrupt` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 7618 | `dxgk_ddi_interrupt_routine` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 7643 | `dxgk_ddi_dpc_routine` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 7847 | `dxgk_ddi_acquire_swizzling_range` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 7854 | `dxgk_ddi_release_swizzling_range` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 7861 | `dxgk_ddi_patch` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 7865 | `dxgk_ddi_set_palette` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 7907 | `dxgk_ddi_set_pointer_position` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 7961 | `dxgk_ddi_set_pointer_shape` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 8101 | `dxgk_ddi_query_current_fence` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 8277 | `dxgk_ddi_query_vid_pn_hw_capability` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 8335 | `dxgk_ddi_stop_device_and_release_post_display_ownership` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 8351 | `dxgk_ddi_system_display_enable` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 8413 | `dxgk_ddi_notify_surprise_removal` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 8445 | `dxgk_ddi_get_node_metadata` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 8496 | `dxgk_ddi_create_hw_context` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 8552 | `dxgk_ddi_destroy_hw_context` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 8570 | `dxgk_ddi_reset_hw_engine` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 8593 | `dxgk_ddi_set_timings_from_vid_pn` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 8672 | `dxgk_ddi_set_target_content_type` | missing_irql_doc | - | - |
+| `kernel-wddm/src/dxgk.rs` | 8817 | `dxgk_ddi_calibrate_gpu_clock` | missing_irql_doc | - | - |
 | `kernel-wddm/src/dxgk/kmdod.rs` | 96 | `ddi_not_supported` | missing_irql_doc | - | - |
 | `kernel-wddm/src/dxgk/kmdod.rs` | 102 | `kmdod_query_adapter_info` | missing_irql_doc | - | - |
 | `kernel-wddm/src/dxgk/kmdod.rs` | 153 | `kmdod_noop_success` | missing_irql_doc | - | - |

@@ -23,7 +23,7 @@ Totals: 38 files scanned, 91 sites (12 raw-Mm, 79 DmaAllocation), 91 violations 
 | `kernel-wddm/src/dma.rs:122` | `alloc_with_protect` | raw_mm_use | `MmFreeContiguousMemory` | 0 |
 | `kernel-wddm/src/dma.rs:185` | `free` | raw_mm_use | `MmFreeContiguousMemory` | 0 |
 | `kernel-wddm/src/dxgk.rs:73` | `<module>` | raw_mm_import | `MmGetPhysicalAddress` | 0 |
-| `kernel-wddm/src/dxgk.rs:6639` | `dxgk_ddi_build_paging_buffer` | raw_mm_use | `MmGetPhysicalAddress` | 0 |
+| `kernel-wddm/src/dxgk.rs:6645` | `dxgk_ddi_build_paging_buffer` | raw_mm_use | `MmGetPhysicalAddress` | 0 |
 | `kernel-wddm/src/ga10x_frts.rs:44` | `stage_fwsec` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
 | `kernel-wddm/src/ga10x_frts.rs:106` | `stage_fwsec` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 1 |
 | `kernel-wddm/src/gsp_session.rs:199` | `alloc_s2_arena` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
