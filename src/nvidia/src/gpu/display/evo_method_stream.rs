@@ -875,3 +875,7 @@ pub fn updates_finished(core: &[u32], window: &[u32]) -> Result<bool, NotifierEr
     let window = evo_notifier::decode_notifier(NotifierClass::C67eWindow, window)?;
     Ok(core.status == NotifierStatus::Finished && window.status == NotifierStatus::Finished)
 }
+
+#[cfg(test)]
+#[path = "evo_method_stream/tests.rs"]
+mod tests;

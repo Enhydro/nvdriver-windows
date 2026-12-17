@@ -1935,3 +1935,7 @@ pub fn run_pre_gsp_tdr_path(
         lifecycle_roundtrip,
     })
 }
+
+#[cfg(test)]
+#[path = "first_workload_model/tests.rs"]
+mod tests;

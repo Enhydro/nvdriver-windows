@@ -87,3 +87,7 @@ pub(super) fn r570(request: ChannelRequest, bytes: &mut [u8]) -> Option<usize> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "wire/tests.rs"]
+mod tests;

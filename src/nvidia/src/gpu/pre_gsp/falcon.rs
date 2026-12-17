@@ -90,3 +90,7 @@ impl FalconUnit {
         Err(NvStatus::TIMEOUT)
     }
 }
+
+#[cfg(test)]
+#[path = "falcon/tests.rs"]
+mod tests;

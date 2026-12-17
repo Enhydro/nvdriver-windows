@@ -127,3 +127,7 @@ pub fn is_link_trained(lane_count: u8, lane0_1: u8, lane2_3: u8, align_status: u
         _ => false,
     }
 }
+
+#[cfg(test)]
+#[path = "dp_aux/tests.rs"]
+mod tests;

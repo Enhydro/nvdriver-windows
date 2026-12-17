@@ -1749,6 +1749,158 @@ mod tests {
         short_encode!(KmdNvmlUtilization);
         short_encode!(CommonProcessAdapterInfo);
     }
+
+    #[test]
+    fn rm_alloc21_layout_and_roundtrip() {
+        assert_eq!(size_of::<RmAlloc21>(), 32);
+        assert_eq!(align_of::<RmAlloc21>(), 8);
+        assert_eq!(offset_of!(RmAlloc21, h_root), 0);
+        assert_eq!(offset_of!(RmAlloc21, h_parent), 4);
+        assert_eq!(offset_of!(RmAlloc21, h_new), 8);
+        assert_eq!(offset_of!(RmAlloc21, class), 12);
+        assert_eq!(offset_of!(RmAlloc21, params), 16);
+        assert_eq!(offset_of!(RmAlloc21, status), 24);
+        assert_eq!(offset_of!(RmAlloc21, _pad), 28);
+        let alloc = RmAlloc21 {
+            h_root: 0x1000_0001,
+            h_parent: 0x2000_0002,
+            h_new: 0x3000_0003,
+            class: 0xc67d,
+            params: 0x0000_0001_0000_0000,
+            status: 0,
+            _pad: 0,
+        };
+        let mut alloc_raw = [0u8; RmAlloc21::SIZE];
+        alloc.encode(&mut alloc_raw).unwrap();
+        assert_eq!(RmAlloc21::decode(&alloc_raw).unwrap(), alloc);
+    }
+
+    #[test]
+    fn rm_dup_object_layout_and_roundtrip() {
+        assert_eq!(size_of::<RmDupObject>(), 28);
+        assert_eq!(align_of::<RmDupObject>(), 4);
+        assert_eq!(offset_of!(RmDupObject, h_client), 0);
+        assert_eq!(offset_of!(RmDupObject, h_parent), 4);
+        assert_eq!(offset_of!(RmDupObject, h_object), 8);
+        assert_eq!(offset_of!(RmDupObject, h_client_src), 12);
+        assert_eq!(offset_of!(RmDupObject, h_object_src), 16);
+        assert_eq!(offset_of!(RmDupObject, flags), 20);
+        assert_eq!(offset_of!(RmDupObject, status), 24);
+        let dup = RmDupObject {
+            h_client: 1,
+            h_parent: 2,
+            h_object: 3,
+            h_client_src: 4,
+            h_object_src: 5,
+            flags: 6,
+            status: 7,
+        };
+        let mut dup_raw = [0u8; RmDupObject::SIZE];
+        dup.encode(&mut dup_raw).unwrap();
+        assert_eq!(RmDupObject::decode(&dup_raw).unwrap(), dup);
+    }
+
+    #[test]
+    fn rm_share_layout_and_roundtrip() {
+        assert_eq!(size_of::<RmShare>(), 24);
+        assert_eq!(align_of::<RmShare>(), 8);
+        assert_eq!(offset_of!(RmShare, h_client), 0);
+        assert_eq!(offset_of!(RmShare, h_object), 4);
+        assert_eq!(offset_of!(RmShare, share_policy), 8);
+        assert_eq!(offset_of!(RmShare, status), 16);
+        assert_eq!(offset_of!(RmShare, _pad), 20);
+        let share = RmShare {
+            h_client: 1,
+            h_object: 2,
+            share_policy: 0x1122_3344_5566_7788,
+            status: 0,
+            _pad: 0,
+        };
+        let mut share_raw = [0u8; RmShare::SIZE];
+        share.encode(&mut share_raw).unwrap();
+        assert_eq!(RmShare::decode(&share_raw).unwrap(), share);
+    }
+
+    #[test]
+    fn admin_ioctl_header_layout() {
+        assert_eq!(size_of::<NvAdminIoctlHeader>(), 12);
+        assert_eq!(align_of::<NvAdminIoctlHeader>(), 4);
+        assert_eq!(offset_of!(NvAdminIoctlHeader, adapter_id), 0);
+        assert_eq!(offset_of!(NvAdminIoctlHeader, flags), 4);
+        assert_eq!(offset_of!(NvAdminIoctlHeader, escape_size), 8);
+    }
+
+    #[test]
+    fn escape_header_layout() {
+        assert_eq!(size_of::<EscapeHeader>(), 16);
+        assert_eq!(align_of::<EscapeHeader>(), 4);
+        assert_eq!(offset_of!(EscapeHeader, magic), 0);
+        assert_eq!(offset_of!(EscapeHeader, op), 4);
+        assert_eq!(offset_of!(EscapeHeader, payload_size), 8);
+        assert_eq!(offset_of!(EscapeHeader, status), 12);
+    }
+
+    #[test]
+    fn umd_private_alloc_data_layout() {
+        assert_eq!(size_of::<UmdPrivateAllocData>(), 0x28);
+        assert_eq!(align_of::<UmdPrivateAllocData>(), 8);
+        assert_eq!(offset_of!(UmdPrivateAllocData, magic), 0x00);
+        assert_eq!(offset_of!(UmdPrivateAllocData, umd_kind), 0x04);
+        assert_eq!(offset_of!(UmdPrivateAllocData, size_bytes), 0x08);
+        assert_eq!(offset_of!(UmdPrivateAllocData, width), 0x10);
+        assert_eq!(offset_of!(UmdPrivateAllocData, height), 0x14);
+        assert_eq!(offset_of!(UmdPrivateAllocData, pitch), 0x18);
+        assert_eq!(offset_of!(UmdPrivateAllocData, format), 0x1c);
+        assert_eq!(offset_of!(UmdPrivateAllocData, flags), 0x20);
+        assert_eq!(offset_of!(UmdPrivateAllocData, prefer_vram), 0x24);
+    }
+
+    #[test]
+    fn query_gpu_mmu_caps_layout() {
+        assert_eq!(size_of::<QueryGpuMmuCaps>(), 0x18);
+        assert_eq!(align_of::<QueryGpuMmuCaps>(), 4);
+        assert_eq!(offset_of!(QueryGpuMmuCaps, flags), 0x00);
+        assert_eq!(offset_of!(QueryGpuMmuCaps, page_table_update_mode), 0x04);
+        assert_eq!(offset_of!(QueryGpuMmuCaps, va_bit_count), 0x08);
+        assert_eq!(offset_of!(QueryGpuMmuCaps, leaf_page_table_size_64k), 0x0c);
+        assert_eq!(offset_of!(QueryGpuMmuCaps, page_table_level_count), 0x10);
+        assert_eq!(offset_of!(QueryGpuMmuCaps, legacy_behaviors), 0x14);
+    }
+
+    #[test]
+    fn kmd_cuda_sync_obj_layout() {
+        assert_eq!(size_of::<KmdCudaSyncObj>(), 0x18);
+        assert_eq!(align_of::<KmdCudaSyncObj>(), 8);
+        assert_eq!(offset_of!(KmdCudaSyncObj, sync_handle), 0x00);
+        assert_eq!(offset_of!(KmdCudaSyncObj, flags), 0x04);
+        assert_eq!(offset_of!(KmdCudaSyncObj, fence_gpu_va), 0x08);
+        assert_eq!(offset_of!(KmdCudaSyncObj, initial_value), 0x10);
+    }
+
+    #[test]
+    fn kmd_nvml_utilization_layout() {
+        assert_eq!(size_of::<KmdNvmlUtilization>(), 0x20);
+        assert_eq!(align_of::<KmdNvmlUtilization>(), 4);
+        assert_eq!(offset_of!(KmdNvmlUtilization, gpu_pct), 0x00);
+        assert_eq!(offset_of!(KmdNvmlUtilization, mem_pct), 0x04);
+        assert_eq!(offset_of!(KmdNvmlUtilization, enc_pct), 0x08);
+        assert_eq!(offset_of!(KmdNvmlUtilization, dec_pct), 0x0c);
+        assert_eq!(offset_of!(KmdNvmlUtilization, nvenc_sessions_max), 0x10);
+        assert_eq!(offset_of!(KmdNvmlUtilization, status), 0x14);
+        assert_eq!(offset_of!(KmdNvmlUtilization, reserved), 0x18);
+    }
+
+    #[test]
+    fn common_process_adapter_info_layout() {
+        assert_eq!(size_of::<CommonProcessAdapterInfo>(), 0xac);
+        assert_eq!(align_of::<CommonProcessAdapterInfo>(), 4);
+        assert_eq!(offset_of!(CommonProcessAdapterInfo, adapter_id), 0x00);
+        assert_eq!(offset_of!(CommonProcessAdapterInfo, gpu_id), 0x04);
+        assert_eq!(offset_of!(CommonProcessAdapterInfo, chip_id), 0x08);
+        assert_eq!(offset_of!(CommonProcessAdapterInfo, wddm_version), 0x0c);
+        assert_eq!(offset_of!(CommonProcessAdapterInfo, flags), 0x10);
+        assert_eq!(offset_of!(CommonProcessAdapterInfo, reserved), 0x14);
+    }
 }
 
 /// User-mode driver client family tagging `CreateAllocation` / `CreateContext` private driver data.

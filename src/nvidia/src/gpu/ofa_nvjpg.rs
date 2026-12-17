@@ -74,3 +74,7 @@ impl MediaAccelState {
         NvStatus::OK
     }
 }
+
+#[cfg(test)]
+#[path = "ofa_nvjpg/tests.rs"]
+mod tests;

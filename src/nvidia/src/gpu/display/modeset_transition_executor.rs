@@ -213,3 +213,7 @@ pub fn execute_transition(
     }
     report
 }
+
+#[cfg(test)]
+#[path = "modeset_transition_executor/tests.rs"]
+mod tests;

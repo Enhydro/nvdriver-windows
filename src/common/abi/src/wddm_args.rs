@@ -1794,4 +1794,94 @@ mod tests {
         assert_eq!(ADL_FLAG_CONTIGUOUS, 0x1);
         assert_eq!(NOTIFYRESIDENCY_RESIDENT, 0x1);
     }
+
+    #[test]
+    fn single_word_arg_wrappers_are_pinned() {
+        assert_eq!(size_of::<DxgkSegmentBankPreference>(), 4);
+        assert_eq!(offset_of!(DxgkSegmentBankPreference, value), 0);
+        assert_eq!(size_of::<DxgkSegmentPreference>(), 4);
+        assert_eq!(offset_of!(DxgkSegmentPreference, value), 0);
+        assert_eq!(size_of::<DxgkPageTableUpdateAddress>(), 16);
+        assert_eq!(offset_of!(DxgkPageTableUpdateAddress, words), 0);
+        assert_eq!(size_of::<DxgkAdlFlags>(), 4);
+        assert_eq!(offset_of!(DxgkAdlFlags, value), 0);
+        assert_eq!(size_of::<DxgkContextInfoCaps>(), 4);
+        assert_eq!(offset_of!(DxgkContextInfoCaps, value), 0);
+    }
+
+    #[test]
+    fn build_paging_buffer_write_physical_layout() {
+        assert_eq!(size_of::<DxgkBuildPagingBufferWritePhysical>(), 16);
+        assert_eq!(
+            offset_of!(DxgkBuildPagingBufferWritePhysical, segment_id),
+            0
+        );
+        assert_eq!(offset_of!(DxgkBuildPagingBufferWritePhysical, _pad0), 4);
+        assert_eq!(
+            offset_of!(DxgkBuildPagingBufferWritePhysical, physical_address),
+            8
+        );
+    }
+
+    #[test]
+    fn build_paging_buffer_fill_virtual_layout() {
+        assert_eq!(size_of::<DxgkBuildPagingBufferFillVirtual>(), 40);
+        assert_eq!(offset_of!(DxgkBuildPagingBufferFillVirtual, allocation), 0);
+        assert_eq!(
+            offset_of!(DxgkBuildPagingBufferFillVirtual, allocation_offset_in_bytes),
+            8
+        );
+        assert_eq!(
+            offset_of!(DxgkBuildPagingBufferFillVirtual, fill_size_in_bytes),
+            16
+        );
+        assert_eq!(
+            offset_of!(DxgkBuildPagingBufferFillVirtual, fill_pattern),
+            24
+        );
+        assert_eq!(offset_of!(DxgkBuildPagingBufferFillVirtual, _pad0), 28);
+        assert_eq!(
+            offset_of!(
+                DxgkBuildPagingBufferFillVirtual,
+                destination_virtual_address
+            ),
+            32
+        );
+    }
+
+    #[test]
+    fn build_paging_buffer_update_context_allocation_layout() {
+        assert_eq!(
+            size_of::<DxgkBuildPagingBufferUpdateContextAllocation>(),
+            32
+        );
+        assert_eq!(
+            offset_of!(
+                DxgkBuildPagingBufferUpdateContextAllocation,
+                context_allocation
+            ),
+            0
+        );
+        assert_eq!(
+            offset_of!(
+                DxgkBuildPagingBufferUpdateContextAllocation,
+                context_allocation_size
+            ),
+            8
+        );
+        assert_eq!(
+            offset_of!(
+                DxgkBuildPagingBufferUpdateContextAllocation,
+                driver_private_data
+            ),
+            16
+        );
+        assert_eq!(
+            offset_of!(
+                DxgkBuildPagingBufferUpdateContextAllocation,
+                driver_private_data_size
+            ),
+            24
+        );
+    }
 }

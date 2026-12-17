@@ -81,3 +81,7 @@ pub fn start_gr_fecs_and_discover_context(
         fecs_ready: true,
     })
 }
+
+#[cfg(test)]
+#[path = "gr/tests.rs"]
+mod tests;

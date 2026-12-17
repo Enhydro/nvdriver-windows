@@ -83,3 +83,7 @@ pub fn bootstrap_acr(
         ls_falcons_authorized: true,
     })
 }
+
+#[cfg(test)]
+#[path = "acr/tests.rs"]
+mod tests;

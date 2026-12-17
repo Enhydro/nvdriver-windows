@@ -63,3 +63,7 @@ pub fn reset_and_enable_engines(
         pmc_enable_after,
     })
 }
+
+#[cfg(test)]
+#[path = "mc/tests.rs"]
+mod tests;

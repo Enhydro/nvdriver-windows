@@ -404,3 +404,7 @@ const fn append_count(receipt: AppendReceipt, stream_len: usize) -> usize {
         AppendReceipt::Complete => stream_len,
     }
 }
+
+#[cfg(test)]
+#[path = "evo_publish_ack/tests.rs"]
+mod tests;

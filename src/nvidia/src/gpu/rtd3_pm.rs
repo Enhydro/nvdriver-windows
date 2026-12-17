@@ -122,3 +122,7 @@ impl Rtd3PmController {
         count
     }
 }
+
+#[cfg(test)]
+#[path = "rtd3_pm/tests.rs"]
+mod tests;

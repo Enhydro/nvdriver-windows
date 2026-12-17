@@ -85,3 +85,7 @@ impl VrrHeadState {
         self.mclk_switch_in_vblank && vblank_us >= 250
     }
 }
+
+#[cfg(test)]
+#[path = "vrr_gsync/tests.rs"]
+mod tests;
