@@ -769,7 +769,6 @@ pub fn validated_blocks_for_extent(buf: &[u8]) -> Result<u8, EdidError> {
     }
 }
 
-
 /// Validates a whole EDID buffer and copies exactly its validated extent
 /// into the zero-filled destination window `dst`.
 ///

@@ -226,9 +226,7 @@ fn finish_lut_plan(
     let count = entries
         .checked_mul(channels)
         .ok_or(GammaError::Lut(LutError::TooLong))?;
-    let written = out
-        .get(..count)
-        .ok_or(GammaError::Lut(LutError::TooLong))?;
+    let written = out.get(..count).ok_or(GammaError::Lut(LutError::TooLong))?;
     validate_gamma_lut(written, channels)?;
     Ok(entries)
 }

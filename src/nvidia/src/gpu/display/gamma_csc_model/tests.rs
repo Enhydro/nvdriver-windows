@@ -261,4 +261,3 @@ fn wi8_validated_lut_plan_pipeline_and_validation_gate() {
     // CSC presets only: generate_csc_preset validates the 21-bit envelope.
     assert!(generate_csc_preset(CscPreset::Bt2020Full12).is_ok());
 }
-

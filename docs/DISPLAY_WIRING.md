@@ -63,6 +63,14 @@ copy_validated_edid}`, `mode_list::{build_from_edid_blocks, mode_from_dtd}`,
   via `audit_klog_tags.py` / `audit_klog_budget.py`.
 - **Stack frames:** pool-backed LUT/GammaPlan and recommendation buffer;
   handler locals stay under the 1 KiB audit (0 findings).
+- **dxgk.rs extraction:** mechanical store helpers (WI-1 descriptor serving /
+  GSP retention publish, WI-7 AlwaysConnected poll tick, WI-9 commit store
+  hook) live in `kernel-wddm/src/dxgk/display_hooks.rs`; `dxgk.rs` keeps only
+  the registered DDI handler bodies/signatures and one-line calls. Final
+  model tips (`impl21-timing` split, `impl22-dsc` split, `impl23-hdr` docs,
+  `impl25-hotplug` split, `impl15-pins` test split) are merged; helper
+  functions/tests were re-homed into the new module layout without behavior
+  changes.
 
 ## 4. OPEN questions / recorded interpretations
 

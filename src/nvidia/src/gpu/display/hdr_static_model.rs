@@ -492,10 +492,7 @@ pub fn hdr10_output_allowed(sink: &SinkHdrInfo, bits_per_color: BitsPerColor) ->
         siting: ChromaSiting::Left,
         bits_per_color,
     });
-    sink.supports_hdr10_static()
-        && sink.supports_bt2020()
-        && bpc_ok
-        && decision.hdr_allowed
+    sink.supports_hdr10_static() && sink.supports_bt2020() && bpc_ok && decision.hdr_allowed
 }
 
 #[cfg(test)]

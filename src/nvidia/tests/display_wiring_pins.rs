@@ -5,6 +5,7 @@
 
 const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
 const DISPLAY_STATE_RS: &str = include_str!("../../../kernel-wddm/src/display_state.rs");
+const DISPLAY_HOOKS_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/display_hooks.rs");
 
 /// Strip comments and string contents so source pins match code tokens only.
 fn normalized_code(src: &str) -> String {
@@ -128,8 +129,11 @@ fn wi1_retention_is_three_block_fail_closed_and_bounds_checked() {
     );
     // QDD serving: retained snapshot under state_lock, bounds-checked get,
     // synthetic fallback preserved only when retention has no source.
-    let serve = normalized_code(handler_body(DXGK_RS, "fn serve_device_descriptor("));
-    let copy_helper = normalized_code(handler_body(DXGK_RS, "fn copy_descriptor_slice("));
+    let serve = normalized_code(handler_body(
+        DISPLAY_HOOKS_RS,
+        "fn serve_device_descriptor(",
+    ));
+    let copy_helper = normalized_code(handler_body(DISPLAY_HOOKS_RS, "fn copy_descriptor_slice("));
     assert!(
         serve.contains("lock_raise_to_dpc()"),
         "descriptor snapshot/copy must run under state_lock"
@@ -354,7 +358,7 @@ fn wi9_commit_store_composition_clears_plans_and_orders_pins() {
         .find("consult_gate6(nv_win_core::hw_gate::Gate6Stage::StaticScanout)")
         .unwrap();
     let flush_at = commit.find("flush_for_mode_change(").unwrap();
-    let store_at = commit.find("commit_stores_for_mode(").unwrap();
+    let store_at = commit.find("note_commit_stores(").unwrap();
     let gate_at = commit.find("ifgate_allows").unwrap();
     let arm_at = commit.find("arm_head(&mutctx.vblank_chain,0)").unwrap();
     assert!(
@@ -367,6 +371,9 @@ fn wi9_commit_store_composition_clears_plans_and_orders_pins() {
     );
     assert!(!commit.contains("plan_gamma_store("));
     assert!(!commit.contains("note_flip("));
+    let hooks = normalized_code(DISPLAY_HOOKS_RS);
+    assert!(hooks.contains("note_commit_stores("));
+    assert!(hooks.contains("commit_stores_for_mode(source_width,source_height,powered_off)"));
     let state = normalized_code(DISPLAY_STATE_RS);
     let stores = normalized_code(handler_body(
         include_str!("../../../kernel-wddm/src/display_state.rs"),
@@ -584,7 +591,8 @@ fn wi7_hotplug_fsm_store_and_seat_regressions() {
     assert!(state.contains("self.viewport_plan=None;"));
     let dx = normalized_code(DXGK_RS);
     assert!(dx.contains("child_connected_for_query()"));
-    assert!(dx.contains("observe_hotplug("));
+    assert!(normalized_code(DISPLAY_HOOKS_RS).contains("observe_hotplug("));
+    assert!(dx.contains("observe_always_connected_poll("));
     assert!(dx.contains("display_detect_verdict(word,awareness)"));
     assert!(!dx.contains(".display_state.hotplug"));
     let vidpn = normalized_code(include_str!("../../../kernel-wddm/src/dxgk/kmdod/vidpn.rs"));

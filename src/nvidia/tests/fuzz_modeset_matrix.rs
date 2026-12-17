@@ -721,7 +721,8 @@ fn fuzz_dsc_model_and_scaler_model_no_panic_and_bounds() {
             line_buf_depth: rng.u32v(),
         });
         let fmt = [0u32, 1, 2, 3, u32::MAX][rng.below(5)];
-        match plan_dsc(&mode, &link, &caps, fmt) {
+        let select = plan_dsc(&mode, &link, &caps, fmt);
+        match select {
             DscVerdict::DscRequiredFeasible(sel) => {
                 assert!((DSC_MIN_BPP_X16..=DSC_MAX_PPS_BPP_X16).contains(&sel.bpp_x16));
                 assert!(sel.slice_count >= 1);
