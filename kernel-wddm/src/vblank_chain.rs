@@ -1299,6 +1299,44 @@ pub fn registered_buffer_at(state: &VblankChainState, address: u64) -> Option<(u
     None
 }
 
+/// S3 identity decode (exact form, SetVidPnSourceAddress seat):
+/// the resident slot whose backing `alloc_id` equals the
+/// presented allocation handle AND whose `gpu_va` equals
+/// `address`. Returns `(index, pitch_bytes)`; `None` on any
+/// mismatch (BufferNotRegistered deny — cross-matches never
+/// resolve). Pure read; the core predicate is
+/// `FlipChain::decode_allocation`.
+///
+/// IRQL: any (pure read under the caller's lock).
+pub fn decode_present_buffer(
+    state: &VblankChainState,
+    alloc_handle: usize,
+    address: u64,
+) -> Option<(usize, u32)> {
+    let fc = state.flip_chain.as_ref()?;
+    let idx = fc.decode_allocation(alloc_handle as u64, address).ok()?;
+    let slot = fc.slot(idx)?;
+    let backing = slot.backing.as_ref()?;
+    Some((idx, backing.pitch_bytes))
+}
+
+/// S3 identity decode (handle-only form, Present seat): resolve
+/// the allocation handle to `(index, gpu_va, pitch_bytes)` read
+/// back from the resident registration — the VA/pitch are never
+/// caller-echoed. `None` on unknown/zero/non-resident handle.
+///
+/// IRQL: any (pure read under the caller's lock).
+pub fn decode_present_buffer_handle(
+    state: &VblankChainState,
+    alloc_handle: usize,
+) -> Option<(usize, u64, u32)> {
+    let fc = state.flip_chain.as_ref()?;
+    let idx = fc.decode_allocation_handle(alloc_handle as u64).ok()?;
+    let slot = fc.slot(idx)?;
+    let backing = slot.backing.as_ref()?;
+    Some((idx, backing.gpu_va, backing.pitch_bytes))
+}
+
 /// Register a flip buffer's backing (modeset seat passthrough).
 ///
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
@@ -1306,6 +1344,23 @@ pub fn registered_buffer_at(state: &VblankChainState, address: u64) -> Option<(u
 pub fn register_buffer(state: &mut VblankChainState, idx: usize, backing: ScanoutBacking) -> u64 {
     let code = match state.flip_chain.as_mut() {
         Some(fc) => match fc.register_buffer(idx, backing) {
+            Ok(()) => 0,
+            Err(_) => 2,
+        },
+        None => 1,
+    };
+    publish(state);
+    code
+}
+
+/// Remove a buffer registration (S2 rollback seat): drains must
+/// have settled tokens first (core refuses in-flight/on-screen).
+///
+/// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
+/// 1 = no flip chain, 2 = model reject.
+pub fn unregister_buffer(state: &mut VblankChainState, idx: usize) -> u64 {
+    let code = match state.flip_chain.as_mut() {
+        Some(fc) => match fc.unregister_buffer(idx) {
             Ok(()) => 0,
             Err(_) => 2,
         },

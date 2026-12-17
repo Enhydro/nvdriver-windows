@@ -2994,8 +2994,21 @@ unsafe extern "system" fn dxgk_ddi_set_vid_pn_source_address(
             && crate::vblank_chain::head_armed(&ctx.vblank_chain, 0)
             && crate::vblank_chain::head_running(&ctx.vblank_chain, 0)
         {
-            match crate::vblank_chain::registered_buffer_at(&ctx.vblank_chain, arg.primary_address)
-            {
+            // S3 identity decode: with an allocation handle the
+            // match must be exact on BOTH handle and address
+            // (cross-match denies); the address-only lookup stays
+            // only for handle-less (CDD) sets. Gate-closed today,
+            // so this branch is bookkeeping-identical until S2
+            // registrations land under their stage approval.
+            match if arg.h_allocation.is_null() {
+                crate::vblank_chain::registered_buffer_at(&ctx.vblank_chain, arg.primary_address)
+            } else {
+                crate::vblank_chain::decode_present_buffer(
+                    &ctx.vblank_chain,
+                    arg.h_allocation as usize,
+                    arg.primary_address,
+                )
+            } {
                 Some((idx, pitch)) => {
                     let out = crate::vblank_chain::submit_flip(
                         &mut ctx.vblank_chain,
@@ -5086,6 +5099,62 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
             klog::record(b"PresAd0", e(0, 0), e(0, 1), e(0, 2), 0);
             klog::record(b"PresAs", e(1, 0), e(1, 1), e(1, 2), 0);
             klog::record(b"PresAd", e(2, 0), e(2, 1), e(2, 2), 0);
+        }
+    }
+    // S3 identity-decode consult (impl/s3-identity-decode, prep
+    // only): gate-6 FlipChain consult under state_lock; the
+    // Allow branch only DECODES the first source allocation's
+    // identity against resident registrations and records the
+    // verdict — no token is queued here (submit stays in the
+    // SetVidPnSourceAddress seat until S2 registrations land
+    // under their stage approval). Deny-by-default today
+    // (opt_in_present hardwired false), so the return below is
+    // byte-identical. IRQL: DxgkDdiPresent at PASSIVE_LEVEL [D];
+    // state_lock raises to DISPATCH for the pure consult/decode.
+    {
+        // SAFETY: h_context is the live adapter context (non-null checked at entry); state_lock guards present_gate/vblank_chain (existing DDI pattern)
+        let ctx = unsafe { &mut *h_context.cast::<WddmAdapterContext>() };
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        static PRESDEC_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        if ctx
+            .present_gate
+            .consult_gate6(nv_win_core::hw_gate::Gate6Stage::FlipChain)
+            == nv_win_core::hw_gate::GateDecision::Allow
+        {
+            // SAFETY: args is the dxgkrnl-owned DXGKARG_PRESENT block (0xA8 B, null-checked at entry); list/counts read at the same pinned offsets as the diagnostic block above, bounded identically
+            let (handle, decoded) = unsafe {
+                let a = args.cast::<u8>();
+                let list = a.add(0x20).cast::<*const u64>().read_unaligned();
+                let n_src = a.add(0x90).cast::<u32>().read_unaligned();
+                let n_dst = a.add(0x94).cast::<u32>().read_unaligned();
+                let total = n_src.saturating_add(n_dst);
+                if list.is_null() || total == 0 || total > 8 {
+                    (0u64, false)
+                } else {
+                    // First allocation-list entry word 0 = hAllocation
+                    // (24 B entries, WDDM2_0+; same offsets the
+                    // diagnostic block above records).
+                    let h = list.read_unaligned();
+                    let hit = crate::vblank_chain::decode_present_buffer_handle(
+                        &ctx.vblank_chain,
+                        h as usize,
+                    )
+                    .is_some();
+                    (h, hit)
+                }
+            };
+            record_if_changed(
+                &PRESDEC_LAST,
+                b"KdPresDc",
+                u64::from(decoded),
+                handle,
+                0,
+                0,
+                0,
+            );
+        } else {
+            record_if_changed(&PRESDEC_LAST, b"KdPresDc", 2, 0, 0, 0, 0);
         }
     }
     // SAFETY: per advance_dma_nop's contract; args is the validated PRESENT argument block from the caller handler
@@ -7708,6 +7777,28 @@ unsafe extern "system" fn dxgk_ddi_query_current_fence(
         );
     }
     arg.current_fence = completed;
+    // S5 flip-token fence publish (impl/s5-flip-token-fence):
+    // read the flip-chain token fence + last retired present id
+    // in their OWN spaces and record change-only evidence. The
+    // DMA `current_fence` above is untouched — token/present-id
+    // spaces are never merged into the DMA fence space, and no
+    // completion is synthesized here (honest reads only; live
+    // tokens arrive only via S2 registration + S3 submit).
+    // IRQL: caller's IRQL; brief state_lock raise for pure reads.
+    {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        static QCFFLIP_LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        record_if_changed(
+            &QCFFLIP_LAST,
+            b"QcfFlip",
+            crate::vblank_chain::flip_token_fence(&ctx.vblank_chain),
+            crate::vblank_chain::completed_present_id(&ctx.vblank_chain),
+            u64::from(completed),
+            u64::from(arg.node_ordinal),
+            0,
+        );
+    }
     static QUERY_COUNT: AtomicU64 = AtomicU64::new(0);
     let count = QUERY_COUNT.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     if count % 1024 == 0 {

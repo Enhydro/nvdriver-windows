@@ -1195,3 +1195,118 @@ fn invalidate_all_residency_blocks_submit_until_renoted() {
     assert!(c.submit_with_head(submit_req(0, VA0)).is_ok());
     assert!(!c.slot(1).unwrap().resident, "other slots stay invalidated");
 }
+
+#[test]
+fn decode_allocation_exact_identity_only() {
+    // S3 identity decode (impl/s3-identity-decode): exact
+    // (alloc_id, gpu_va) resident match only. Cross-matches,
+    // wrong identity, zero identity, and non-resident slots
+    // all deny as BufferNotRegistered — never substitute the
+    // latest tracked address.
+    let mut c = chain3();
+    assert_eq!(c.decode_allocation(2, VA1), Ok(1));
+    assert_eq!(c.decode_allocation_handle(3), Ok(2));
+    // Cross-match: id of slot 0 with VA of slot 1.
+    assert_eq!(
+        c.decode_allocation(1, VA1),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    // Wrong VA for a known id; unknown id; zero identity.
+    assert_eq!(
+        c.decode_allocation(1, VA0 + 0x1000),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        c.decode_allocation(99, VA0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        c.decode_allocation(0, VA0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        c.decode_allocation(1, 0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        c.decode_allocation_handle(0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        c.decode_allocation_handle(99),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    // Non-resident registration does not decode.
+    c.note_buffer_resident(0, false).unwrap();
+    assert_eq!(
+        c.decode_allocation(1, VA0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    assert_eq!(
+        c.decode_allocation_handle(1),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+    // A registered but never-resident slot does not decode.
+    let mut c2 = FlipChain::new(0, 2, timing()).unwrap();
+    c2.register_buffer(0, backing(7, VA0)).unwrap();
+    assert_eq!(
+        c2.decode_allocation(7, VA0),
+        Err(FlipChainError::BufferNotRegistered)
+    );
+}
+
+#[test]
+fn flip_token_fence_tracks_emitted_tokens_s5() {
+    // S5 (impl/s5-flip-token-fence): the flip-token fence is
+    // the last EMITTED (completed) token id in TOKEN space —
+    // 0 before any completion, unchanged by submits alone,
+    // exactly the emitted token after its hardware-vblank
+    // completion, monotonic. It is never DMA fence space
+    // (kernel seat publishes it separately, never merges into
+    // current_fence).
+    let mut c = chain3();
+    assert_eq!(c.query_current_fence(), 0);
+    let t1 = submit(&mut c, 0, VA0, SyncMode::VsyncLocked);
+    assert_eq!(c.query_current_fence(), 0, "submit alone emits nothing");
+    let batch = c.on_hardware_vblank(hw(200, true)).unwrap();
+    assert_eq!(completions(&batch)[0], (t1, CompletionKind::Flipped));
+    assert_eq!(c.query_current_fence(), t1);
+    let t2 = submit(&mut c, 1, VA1, SyncMode::VsyncLocked);
+    assert_eq!(
+        c.query_current_fence(),
+        t1,
+        "second submit alone emits nothing"
+    );
+    let _ = c.on_hardware_vblank(hw_at(400, true, VA1)).unwrap();
+    let _ = c.on_hardware_vblank(hw_at(600, true, VA1)).unwrap();
+    assert_eq!(c.query_current_fence(), t2);
+}
+
+#[test]
+fn decode_allocation_single_zero_guards_deny() {
+    // Zero-guard pin (Helper 5 survivor): a RESIDENT slot whose
+    // backing alloc_id is literally 0 must still deny on both
+    // single-zero identities — decode(0, VA) and decode(id, 0)
+    // and handle(0) all refuse BufferNotRegistered. The va=0
+    // slot itself is unregistrable (NullAddress), so the va
+    // guard is pinned by the known-id/zero-VA deny plus the
+    // alloc guard pin here.
+    let mut c = FlipChain::new(0, 2, timing()).unwrap();
+    c.register_buffer(0, backing(0, VA0)).unwrap();
+    c.note_buffer_resident(0, true).unwrap();
+    assert_eq!(
+        c.decode_allocation(0, VA0),
+        Err(FlipChainError::BufferNotRegistered),
+        "single-zero alloc_id must deny even on exact VA match"
+    );
+    assert_eq!(
+        c.decode_allocation_handle(0),
+        Err(FlipChainError::BufferNotRegistered),
+        "single-zero handle must deny even with a resident zero-id slot"
+    );
+    assert_eq!(
+        c.decode_allocation(1, 0),
+        Err(FlipChainError::BufferNotRegistered),
+        "single-zero gpu_va must deny"
+    );
+}
