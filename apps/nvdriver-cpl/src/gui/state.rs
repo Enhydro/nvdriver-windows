@@ -6,7 +6,7 @@ use crate::backend::GpuControlBackend;
 
 impl GuiState {
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn apply_worker_result(&mut self) -> bool {
+    pub(super) fn apply_worker_result(&mut self) -> bool {
         match self.worker_slot.take() {
             Some(GuiWorkerResult::Refresh(data)) => (*data).apply(self),
             Some(GuiWorkerResult::Export(Ok(path))) => {

@@ -401,7 +401,7 @@ impl GuiState {
     }
 
     #[cfg(windows)]
-    fn poll_display_mode_query(&mut self) -> bool {
+    pub(super) fn poll_display_mode_query(&mut self) -> bool {
         match self.display_mode_query.take() {
             Some(Ok(catalog)) => {
                 self.os_display_modes = Some(catalog);
