@@ -55,7 +55,10 @@ fn p1_power_marker_checks_reject_synthetic_mutants() {
         DXGK_RS,
         "unsafe extern \"system\" fn dxgk_ddi_set_power_state(",
     );
-    let record_swap = set_power.replace("plan.packed_plan_word()", "plan.plan_len");
+    let record_swap = set_power.replace(
+        "power_log::log_power_plan(&plan);",
+        "power_log::log_power_plan(&plan); klog::record(b\"PwrPlan\", 0, 0, 0, 0);",
+    );
     assert_ne!(record_swap, set_power);
     assert!(check_pwrplan_seat(&record_swap, DXGK_RS).is_err());
 }

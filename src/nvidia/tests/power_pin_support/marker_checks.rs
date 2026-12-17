@@ -26,12 +26,15 @@ pub fn check_note_power_mapping(body: &str) -> Result<(), String> {
 
 pub fn check_pwrplan_seat(set_power_body: &str, dxgk: &str) -> Result<(), String> {
     let s = squash(set_power_body);
-    let want = "ifletSome(plan)={let_guard=unsafe{ctx.state_lock.lock_raise_to_dpc()};ctx.present_gate.note_power(decision)}{klog::record(b\"PwrPlan\",plan.packed_plan_word(),plan.decision.action.log_code(),plan.decision.uid.log_code(),u64::from(plan.decision.device_state_raw),);}";
+    let want = "ifletSome(plan)={let_guard=unsafe{ctx.state_lock.lock_raise_to_dpc()};ctx.present_gate.note_power(decision)}{power_log::log_power_plan(&plan);}";
     if !s.contains(want) {
         return Err("PwrPlan seat is not gated by note_power Some arm".into());
     }
-    if dxgk.matches("b\"PwrPlan\"").count() != 1 {
-        return Err("expected exactly one PwrPlan log site in dxgk.rs".into());
+    if dxgk.matches("b\"PwrPlan\"").count() != 0 {
+        return Err("PwrPlan record must live only in dxgk/power_log.rs".into());
+    }
+    if dxgk.matches("power_log::log_power_plan(&plan)").count() != 1 {
+        return Err("expected exactly one PwrPlan log call in dxgk_ddi_set_power_state".into());
     }
     Ok(())
 }

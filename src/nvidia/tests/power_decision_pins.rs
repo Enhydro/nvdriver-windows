@@ -17,6 +17,7 @@ use source_text::{fn_block, squash};
 
 const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
 const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
+const POWER_LOG_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/power_log.rs");
 
 #[test]
 fn p3_decode_power_action_covers_public_enum_values() {
@@ -91,10 +92,18 @@ fn p3_power_handler_logs_decoded_fields_without_branching_on_them() {
         DXGK_RS,
         "unsafe extern \"system\" fn dxgk_ddi_set_power_state(",
     );
-    assert!(set_power.contains("decode_power_decision("));
-    assert!(set_power.contains("decision.action.log_code()"));
-    assert!(set_power.contains("decision.uid.log_code()"));
-    assert!(set_power.contains("u64::from(decision.device_state_raw)"));
+    assert!(set_power.contains("power_log::decode_and_log_set_power("));
+    assert!(set_power.contains("ctx.present_gate.note_power(decision)"));
+    assert!(set_power.contains("power_log::log_power_plan(&plan);"));
+    let pl = squash(POWER_LOG_RS);
+    assert!(pl.contains("decode_power_decision("));
+    assert!(pl.contains("b\"DdiPower\""));
+    assert!(pl.contains("b\"SetPwr\""));
+    assert!(pl.contains("decision.action.log_code()"));
+    assert!(pl.contains("decision.uid.log_code()"));
+    assert!(pl.contains("u64::from(decision.device_state_raw)"));
+    assert!(pl.contains("b\"PwrPlan\""));
+    assert!(pl.contains("plan.packed_plan_word()"));
     let sp = squash(set_power);
     for forbidden in [
         "ifdecision",
@@ -103,6 +112,17 @@ fn p3_power_handler_logs_decoded_fields_without_branching_on_them() {
         "ifletSomedecision",
     ] {
         assert!(!sp.contains(forbidden), "decoded field branch: {forbidden}");
+    }
+    for forbidden in [
+        "ifdecision",
+        "if!decision",
+        "matchdecision",
+        "ifletSomedecision",
+    ] {
+        assert!(
+            !pl.contains(forbidden),
+            "decoded field branch in log module: {forbidden}"
+        );
     }
     // Existing D3/D0 vblank seats and wddm_state return are unchanged.
     assert!(set_power.contains("if device_power_state == 4"));

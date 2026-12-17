@@ -20,6 +20,7 @@ use source_text::{fn_block, squash};
 
 const PRESENT_GATE_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/kmdod/present_gate.rs");
 const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
+const POWER_LOG_RS: &str = include_str!("../../../kernel-wddm/src/dxgk/power_log.rs");
 
 const ALL_STATES: [LifecycleState; 10] = [
     LifecycleState::Uninitialized,
@@ -125,14 +126,17 @@ fn p1_d1_d2_have_no_pwrplan_and_note_power_returns_none() {
         "unsafe extern \"system\" fn dxgk_ddi_set_power_state(",
     );
     let sp = squash(set_power);
-    assert_eq!(DXGK_RS.matches("b\"PwrPlan\"").count(), 1);
+    assert_eq!(DXGK_RS.matches("b\"PwrPlan\"").count(), 0);
+    assert_eq!(POWER_LOG_RS.matches("b\"PwrPlan\"").count(), 1);
     assert!(sp.contains("ctx.present_gate.note_power(decision)"));
-    assert!(sp.contains(
+    assert!(sp.contains("power_log::log_power_plan(&plan);"));
+    assert!(squash(POWER_LOG_RS).contains(
         "klog::record(b\"PwrPlan\",plan.packed_plan_word(),plan.decision.action.log_code(),plan.decision.uid.log_code(),u64::from(plan.decision.device_state_raw),);"
     ));
     assert!(
         sp.find("ifletSome(plan)=").expect("Some arm")
-            < sp.find("klog::record(b\"PwrPlan\"").expect("PwrPlan log")
+            < sp.find("power_log::log_power_plan(&plan);")
+                .expect("PwrPlan log")
     );
 }
 
