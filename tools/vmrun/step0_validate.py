@@ -27,7 +27,8 @@ Wraps the single-source decoders rather than adding new parsing:
   Runtime claims require a deployed `.sys` hash (CLI arg or manifest
   ``deployed_sha256``/``deployed_sys_sha256``) that is 64-hex and equal
   to ``sys_sha256``; offline/non-runtime packets must opt in explicitly
-  with ``--non-runtime``.
+  with ``--non-runtime``. ``--non-runtime`` is never valid with a
+  claimed gate-6 stage (6a-6d) and is rejected fail-closed.
 
 Usage:
     python3 tools/vmrun/step0_validate.py --klog nvwin_klog.txt \
@@ -391,7 +392,19 @@ def _validate_s0_7_manifest(
     manifest_text: Optional[str],
     deployed_sha256: Optional[str],
     require_deployed: bool = True,
+    *,
+    stage: Optional[str] = None,
+    non_runtime: bool = False,
 ) -> Dict[str, object]:
+    if non_runtime and stage in GATE6_STAGES:
+        return _row(
+            "S0-7",
+            "build_identity_bound",
+            False,
+            f"non-runtime mode is invalid for claimed gate-6 stage {stage}; "
+            f"deployed .sys hash binding is mandatory (cannot combine "
+            f"--non-runtime / non_runtime=True with claimed stage {stage})",
+        )
     if manifest_text is None:
         return _row(
             "S0-7",
@@ -492,7 +505,11 @@ def validate_step0(
         _validate_s0_5_host_artifacts(preflight_json_text, qemu_img_check_texts),
         _validate_s0_6_hard_stops(stage, klog_text, kdlog_text, host_journal_text),
         _validate_s0_7_manifest(
-            manifest_text, deployed_sha256, require_deployed=not non_runtime
+            manifest_text,
+            deployed_sha256,
+            require_deployed=not non_runtime,
+            stage=stage,
+            non_runtime=non_runtime,
         ),
     ]
     failed = [row["id"] for row in rows if not row["ok"]]
@@ -587,9 +604,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="file containing deployed .sys SHA-256")
     parser.add_argument("--non-runtime", action="store_true",
                         help="explicit offline/non-runtime mode: allow a packet "
-                             "without a deployed .sys hash binding")
+                             "without a deployed .sys hash binding (invalid "
+                             "with claimed gate-6 stages 6a-6d)")
     parser.add_argument("--json", action="store_true", help="print JSON report")
     args = parser.parse_args(argv)
+    if args.non_runtime and args.stage in GATE6_STAGES:
+        print(
+            f"error: --non-runtime is invalid for claimed gate-6 stage "
+            f"{args.stage}; deployed .sys hash binding is mandatory",
+            file=sys.stderr,
+        )
+        return 2
 
     try:
         deployed = args.deployed_sha256

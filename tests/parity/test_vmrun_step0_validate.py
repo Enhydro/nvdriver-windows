@@ -294,15 +294,52 @@ class Step0RowTests(unittest.TestCase):
         )
         self.assertIn("S0-7", failed_ids(report_bad))
 
-        # Explicit non-runtime mode is the only way to opt out.
+        # Explicit non-runtime mode is the only way to opt out (non-6x stage).
         report_offline = validate_step0(
             **clean_inputs(
+                stage="1",
+                gate_first=None,
                 manifest_text=json.dumps(MANIFEST),
                 deployed_sha256=None,
                 non_runtime=True,
             )
         )
         self.assertEqual(report_offline["overall"], "PASS", report_offline)
+
+    def test_non_runtime_rejected_with_claimed_gate6_stage(self):
+        # Gate-6 packet tokens (docs/GATE6_EVIDENCE_PACKET.md §10.2):
+        # 6a=3, 6b=4, 6c=5, 6d=6.
+        stage_tokens = {"6a": "3", "6b": "4", "6c": "5", "6d": "6"}
+        for stage, token in stage_tokens.items():
+            with self.subTest(stage=stage):
+                klog = KLOG_CLEAN.replace(
+                    "a=0x4 b=0xff", f"a=0x{token} b=0xff"
+                )
+                report = validate_step0(
+                    **clean_inputs(
+                        stage=stage,
+                        klog_bytes=klog.encode("utf-8"),
+                        gate_first=token,
+                        deployed_sha256=SHA,
+                        non_runtime=True,
+                    )
+                )
+                self.assertEqual(report["overall"], "FAIL", report)
+                self.assertEqual(failed_ids(report), ["S0-7"], report)
+                row = next(r for r in report["rows"] if r["id"] == "S0-7")
+                self.assertIn("non-runtime mode is invalid", row["detail"])
+                self.assertIn(stage, row["detail"])
+
+    def test_non_runtime_with_no_stage_still_works(self):
+        inputs = clean_inputs(
+            gate_first=None,
+            deployed_sha256=None,
+            non_runtime=True,
+        )
+        inputs.pop("stage")
+        report = validate_step0(**inputs)
+        self.assertEqual(report["overall"], "PASS", report)
+        self.assertEqual(report["stage"], "1")
 
     def test_gate_escalation_verdict_unchanged_when_step0_green(self):
         before = decode_gate_evidence(KLOG_CLEAN, expect="6b")
@@ -374,9 +411,43 @@ class Step0CliTests(unittest.TestCase):
         row = next(r for r in report["rows"] if r["id"] == "S0-7")
         self.assertIn("deployed sys hash missing", row["detail"])
 
-        offline = self.run_cli(*args, "--non-runtime", "--json")
-        self.assertEqual(offline.returncode, 0, offline.stdout + offline.stderr)
-        self.assertEqual(json.loads(offline.stdout)["overall"], "PASS")
+        rejected = self.run_cli(*args, "--non-runtime", "--json")
+        self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
+        self.assertIn("--non-runtime is invalid", rejected.stderr)
+
+    def test_cli_rejects_non_runtime_with_each_gate6_stage(self):
+        for stage in ("6a", "6b", "6c", "6d"):
+            with self.subTest(stage=stage):
+                base = self.base_args()
+                idx = base.index("--stage")
+                base[idx + 1] = stage
+                proc = self.run_cli(*base, "--non-runtime", "--json")
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                self.assertIn("--non-runtime", proc.stderr)
+                self.assertIn(stage, proc.stderr)
+
+    def test_cli_non_runtime_with_no_stage_still_works(self):
+        def omit(args, option):
+            out = []
+            skip = False
+            for item in args:
+                if skip:
+                    skip = False
+                    continue
+                if item == option:
+                    skip = True
+                    continue
+                out.append(item)
+            return out
+
+        args = omit(self.base_args(), "--stage")
+        args = omit(args, "--deployed-sha256")
+        args = omit(args, "--gate-file")
+        proc = self.run_cli(*args, "--non-runtime", "--json")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertEqual(report["overall"], "PASS")
+        self.assertEqual(report["stage"], "1")
 
     def test_cli_gate6_missing_selector_file_fails_s0_4(self):
         base = self.base_args()
