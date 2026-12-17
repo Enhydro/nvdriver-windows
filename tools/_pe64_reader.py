@@ -21,6 +21,12 @@ DLL_CHAR_FORCE_INTEGRITY = 0x0080
 DLL_CHAR_NX_COMPAT = 0x0100
 DLL_CHAR_GUARD_CF = 0x4000
 
+IMAGE_SCN_CNT_CODE = 0x00000020
+IMAGE_SCN_MEM_EXECUTE = 0x20000000
+IMAGE_SCN_MEM_READ = 0x40000000
+IMAGE_SCN_MEM_WRITE = 0x80000000
+PE_PAGE_SIZE = 0x1000
+
 
 @dataclass(frozen=True)
 class PeSection:
@@ -42,6 +48,8 @@ class Pe64Image:
     dll_characteristics: int
     entry_rva: int
     image_base: int
+    section_alignment: int
+    file_alignment: int
     sections: List[PeSection]
     imports: Dict[str, List[str]]
 
@@ -84,6 +92,7 @@ def parse_pe64(path: Path) -> Pe64Image:
 
     entry_rva = struct.unpack_from("<I", data, opt_off + 16)[0]
     image_base = struct.unpack_from("<Q", data, opt_off + 24)[0]
+    section_alignment, file_alignment = struct.unpack_from("<II", data, opt_off + 32)
     subsystem, dll_characteristics = struct.unpack_from("<HH", data, opt_off + 68)
     num_rva_and_sizes = struct.unpack_from("<I", data, opt_off + 108)[0]
 
@@ -138,6 +147,8 @@ def parse_pe64(path: Path) -> Pe64Image:
         dll_characteristics=dll_characteristics,
         entry_rva=entry_rva,
         image_base=image_base,
+        section_alignment=section_alignment,
+        file_alignment=file_alignment,
         sections=sections,
         imports=imports,
     )

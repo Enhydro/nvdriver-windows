@@ -6,7 +6,9 @@ Mirrors `nvdriver/tests/kernel-module-gate/test_gate_cases.py`.
 
 from __future__ import annotations
 
+import struct
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -16,14 +18,34 @@ sys.path.insert(0, str(ROOT / "tools"))
 from _pe64_reader import (
     DLL_CHAR_DYNAMIC_BASE,
     DLL_CHAR_FORCE_INTEGRITY,
+    DLL_CHAR_GUARD_CF,
     DLL_CHAR_HIGH_ENTROPY_VA,
     DLL_CHAR_NX_COMPAT,
     IMAGE_FILE_MACHINE_AMD64,
+    IMAGE_SCN_CNT_CODE,
+    IMAGE_SCN_MEM_EXECUTE,
+    IMAGE_SCN_MEM_READ,
+    IMAGE_SCN_MEM_WRITE,
     IMAGE_SUBSYSTEM_NATIVE,
     PE32_PLUS_MAGIC,
+    PE_PAGE_SIZE,
     Pe64Image,
+    PeSection,
+    parse_pe64,
 )
-from check_kernel_module import audit_pe_image
+from check_kernel_module import (
+    REVIEWED_HVCI_IMPORT_EXCEPTIONS,
+    audit_pe_image,
+)
+
+RX_TEXT = PeSection(
+    ".text",
+    0x200,
+    PE_PAGE_SIZE,
+    0x200,
+    0x200,
+    IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
+)
 
 
 def make_clean_image(**overrides) -> Pe64Image:
@@ -41,8 +63,17 @@ def make_clean_image(**overrides) -> Pe64Image:
         ),
         entry_rva=0x1000,
         image_base=0x140000000,
-        sections=[],
-        imports={"ntoskrnl.exe": ["ExAllocatePool2"], "HAL.dll": ["KeStallExecutionProcessor"]},
+        section_alignment=PE_PAGE_SIZE,
+        file_alignment=0x200,
+        sections=[RX_TEXT],
+        imports={
+            "ntoskrnl.exe": [
+                "ExAllocatePool2",
+                "MmMapIoSpaceEx",
+                "MmAllocateContiguousMemorySpecifyCache",
+            ],
+            "HAL.dll": ["KeStallExecutionProcessor"],
+        },
     )
     base.update(overrides)
     return Pe64Image(**base)
@@ -120,6 +151,156 @@ class PeKernelGateTests(unittest.TestCase):
         report = audit_pe_image(make_clean_image(), chkstk_disasm)
         self.assertFalse(report["passed"])
         self.assertTrue(any("__chkstk" in e for e in report["errors"]))
+
+    def test_accepts_rx_text_plus_rw_data_sections(self):
+        rw_data = PeSection(
+            ".data", 0x200, 0x2000, 0x200, 0x400, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE
+        )
+        report = audit_pe_image(
+            make_clean_image(sections=[RX_TEXT, rw_data]), CLEAN_DISASM
+        )
+        self.assertTrue(report["passed"], report["errors"])
+        self.assertEqual(report["section_alignment"], "0x1000")
+
+    def test_rejects_rwx_section(self):
+        rwx_text = PeSection(
+            ".text",
+            0x200,
+            PE_PAGE_SIZE,
+            0x200,
+            0x200,
+            IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+        )
+        report = audit_pe_image(make_clean_image(sections=[rwx_text]), CLEAN_DISASM)
+        self.assertFalse(report["passed"])
+        self.assertTrue(
+            any("RWX" in e and ".text" in e for e in report["errors"]),
+            report["errors"],
+        )
+
+    def test_rejects_misaligned_section(self):
+        subpage = PeSection(
+            ".text",
+            0x200,
+            0x800,
+            0x200,
+            0x200,
+            IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
+        )
+        report = audit_pe_image(make_clean_image(sections=[subpage]), CLEAN_DISASM)
+        self.assertFalse(report["passed"])
+        self.assertTrue(
+            any("0x1000-aligned" in e for e in report["errors"]), report["errors"]
+        )
+
+    def test_rejects_invalid_section_alignment(self):
+        non_power_two = audit_pe_image(
+            make_clean_image(section_alignment=0x1800), CLEAN_DISASM
+        )
+        self.assertFalse(non_power_two["passed"])
+        self.assertTrue(
+            any("power of two" in e for e in non_power_two["errors"]),
+            non_power_two["errors"],
+        )
+
+        unaligned_to_section = audit_pe_image(
+            make_clean_image(section_alignment=0x2000), CLEAN_DISASM
+        )
+        self.assertFalse(unaligned_to_section["passed"])
+        self.assertTrue(
+            any("SectionAlignment-aligned" in e for e in unaligned_to_section["errors"]),
+            unaligned_to_section["errors"],
+        )
+
+    def test_parse_pe64_exposes_section_alignment(self):
+        pe_off = 0x80
+        opt_off = pe_off + 24
+        section_rva = PE_PAGE_SIZE
+        data = bytearray(0x800)
+        data[0:2] = b"MZ"
+        struct.pack_into("<I", data, 0x3C, pe_off)
+        data[pe_off : pe_off + 4] = b"PE\x00\x00"
+        struct.pack_into("<HHIIIHH", data, pe_off + 4, 0x8664, 1, 0, 0, 0, 240, 0x2022)
+        struct.pack_into("<H", data, opt_off, 0x20B)
+        struct.pack_into("<I", data, opt_off + 16, section_rva)
+        struct.pack_into("<Q", data, opt_off + 24, 0x140000000)
+        struct.pack_into("<II", data, opt_off + 32, 0x1000, 0x200)
+        struct.pack_into("<HH", data, opt_off + 68, 1, 0x01E0)
+        struct.pack_into("<I", data, opt_off + 108, 16)
+        struct.pack_into(
+            "<8sIIIIIIHHI",
+            data,
+            opt_off + 240,
+            b".text\x00\x00\x00",
+            0x200,
+            section_rva,
+            0x200,
+            0x400,
+            0,
+            0,
+            0,
+            0,
+            IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "synthetic.sys"
+            path.write_bytes(bytes(data))
+            img = parse_pe64(path)
+        self.assertEqual(img.section_alignment, 0x1000)
+        self.assertEqual(img.file_alignment, 0x200)
+        self.assertEqual(len(img.sections), 1)
+        self.assertEqual(img.sections[0].virtual_address, 0x1000)
+
+    def test_rejects_forbidden_hvci_imports(self):
+        for func in (
+            "MmMapIoSpace",
+            "MmProtectMdlSystemAddress",
+            "ExAllocatePoolWithTag",
+            "ExAllocatePoolWithQuotaTag",
+            "MmMapLockedPagesSpecifyCache",
+            "ZwCreateSection",
+            "ZwAllocateVirtualMemory",
+        ):
+            with self.subTest(func=func):
+                img = make_clean_image(
+                    imports={
+                        "ntoskrnl.exe": ["ExAllocatePool2", func],
+                        "HAL.dll": ["KeStallExecutionProcessor"],
+                    }
+                )
+                report = audit_pe_image(img, CLEAN_DISASM)
+                self.assertFalse(report["passed"])
+                self.assertTrue(
+                    any(
+                        "forbidden HVCI-incompatible" in e and func in e
+                        for e in report["errors"]
+                    ),
+                    report["errors"],
+                )
+
+    def test_reviewed_hvci_allowed_imports(self):
+        self.assertEqual(
+            REVIEWED_HVCI_IMPORT_EXCEPTIONS,
+            {"mmmapiospaceex", "mmallocatecontiguousmemoryspecifycache"},
+        )
+        report = audit_pe_image(make_clean_image(), CLEAN_DISASM)
+        self.assertTrue(report["passed"], report["errors"])
+
+    def test_guard_cf_reported_not_required(self):
+        report = audit_pe_image(make_clean_image(), CLEAN_DISASM)
+        self.assertFalse(report["guard_cf"])
+        guarded = make_clean_image(
+            dll_characteristics=(
+                DLL_CHAR_DYNAMIC_BASE
+                | DLL_CHAR_HIGH_ENTROPY_VA
+                | DLL_CHAR_NX_COMPAT
+                | DLL_CHAR_FORCE_INTEGRITY
+                | DLL_CHAR_GUARD_CF
+            )
+        )
+        report_guarded = audit_pe_image(guarded, CLEAN_DISASM)
+        self.assertTrue(report_guarded["guard_cf"])
+        self.assertTrue(report_guarded["passed"], report_guarded["errors"])
 
 
 if __name__ == "__main__":

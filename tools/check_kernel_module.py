@@ -5,6 +5,10 @@ Mirrors `nvdriver/tools/check_kernel_module.py` for Windows WDDM `.sys` images:
 - PE32+ AMD64, IMAGE_SUBSYSTEM_NATIVE (1), non-zero DriverEntry RVA
 - Kernel hardening: DYNAMIC_BASE, HIGH_ENTROPY_VA, NX_COMPAT, FORCE_INTEGRITY
 - Strict kernel-only PE imports (refuses user-mode / CRT DLLs)
+- HVCI section rules (Microsoft Learn, *Implement memory integrity compatible code*):
+  no writable+executable section, section alignment multiple of `0x1000`
+- HVCI-impacted legacy import deny-list (Microsoft Learn Code Analysis C30029
+  bans `MmMapIoSpace`; use `MmMapIoSpaceEx`)
 - Disassembly audit (`llvm-objdump`):
   - Zero unintended SIMD / x87 instructions in kernel code
   - Per-function stack frame allocations <= 1,024 bytes
@@ -24,10 +28,14 @@ from typing import Dict, List, Tuple
 from _pe64_reader import (
     DLL_CHAR_DYNAMIC_BASE,
     DLL_CHAR_FORCE_INTEGRITY,
+    DLL_CHAR_GUARD_CF,
     DLL_CHAR_HIGH_ENTROPY_VA,
     DLL_CHAR_NX_COMPAT,
     IMAGE_FILE_MACHINE_AMD64,
+    IMAGE_SCN_MEM_EXECUTE,
+    IMAGE_SCN_MEM_WRITE,
     IMAGE_SUBSYSTEM_NATIVE,
+    PE_PAGE_SIZE,
     Pe64Image,
     parse_pe64,
 )
@@ -43,6 +51,38 @@ ALLOWED_KERNEL_DLLS = {
     "wdmsec.sys",
     "fltmgr.sys",
     "cng.sys",
+}
+
+# Microsoft Learn *Implement memory integrity compatible code* (§ driver contract)
+# and *Code Analysis for Drivers Warnings* C30029: HVCI-impacted legacy pool,
+# mapping, and section APIs this driver must not import. `MmMapIoSpace` is the
+# C30029-banned spelling; the NX-correct forms (`MmMapIoSpaceEx`,
+# `MmAllocateContiguousMemorySpecifyCache`) are allowed below as reviewed exceptions.
+FORBIDDEN_HVCI_IMPORTS = {
+    "exallocatepool",
+    "exallocatepoolwithtag",
+    "exallocatepoolwithquota",
+    "exallocatepoolwithquotatag",
+    "exallocatepoolwithtagpriority",
+    "exinitializenpagedlookasidelist",
+    "exinitializelookasidelistex",
+    "mmmaplockedpages",
+    "mmmaplockedpagesspecifycache",
+    "mmprotectmdlsystemaddress",
+    "mmmapiospace",
+    "zwallocatevirtualmemory",
+    "zwcreatesection",
+    "zwmapviewofsection",
+    "ntcreatesection",
+    "ntmapviewofsection",
+}
+FORBIDDEN_HVCI_IMPORT_PREFIXES = (
+    "exallocatepoolwithquota",
+    "mmmaplockedpages",
+)
+REVIEWED_HVCI_IMPORT_EXCEPTIONS = {
+    "mmmapiospaceex",
+    "mmallocatecontiguousmemoryspecifycache",
 }
 
 # Windows x64 kernel mode saves baseline XMM integer state across traps,
@@ -99,6 +139,68 @@ def audit_disassembly(disasm: str) -> Tuple[List[str], int, List[str]]:
     return errors, largest_stack, simd_hits
 
 
+def _is_power_of_two(value: int) -> bool:
+    return value > 0 and (value & (value - 1)) == 0
+
+
+def audit_hvci_sections(img: Pe64Image) -> List[str]:
+    """Check the two HVCI PE section rules (no RWX, page-aligned sections)."""
+    errors: List[str] = []
+    if img.section_alignment < PE_PAGE_SIZE or not _is_power_of_two(img.section_alignment):
+        errors.append(
+            "SectionAlignment must be a power of two >= 0x1000, "
+            f"got 0x{img.section_alignment:x}"
+        )
+    for sec in img.sections:
+        if (sec.characteristics & IMAGE_SCN_MEM_EXECUTE) and (
+            sec.characteristics & IMAGE_SCN_MEM_WRITE
+        ):
+            errors.append(
+                f"writable+executable (RWX) section '{sec.name}' "
+                f"(characteristics 0x{sec.characteristics:08x})"
+            )
+        if sec.virtual_address % PE_PAGE_SIZE != 0:
+            errors.append(
+                f"section '{sec.name}' virtual address 0x{sec.virtual_address:x} "
+                "is not 0x1000-aligned"
+            )
+        if img.section_alignment > 0 and sec.virtual_address % img.section_alignment != 0:
+            errors.append(
+                f"section '{sec.name}' virtual address 0x{sec.virtual_address:x} "
+                f"is not SectionAlignment-aligned (0x{img.section_alignment:x})"
+            )
+    return errors
+
+
+def audit_imports(img: Pe64Image) -> List[str]:
+    """Reject non-kernel DLLs and HVCI-incompatible legacy import functions."""
+    errors: List[str] = []
+    forbidden_dlls = [
+        dll_name
+        for dll_name in img.imports
+        if dll_name.lower() not in ALLOWED_KERNEL_DLLS
+    ]
+    if forbidden_dlls:
+        errors.append(
+            f"forbidden non-kernel PE import DLL(s): {', '.join(sorted(forbidden_dlls))}"
+        )
+
+    forbidden_functions: List[str] = []
+    for dll_name, functions in img.imports.items():
+        for func in functions:
+            lname = func.lower()
+            if lname in FORBIDDEN_HVCI_IMPORTS or lname.startswith(
+                FORBIDDEN_HVCI_IMPORT_PREFIXES
+            ):
+                forbidden_functions.append(f"{dll_name}!{func}")
+    if forbidden_functions:
+        errors.append(
+            "forbidden HVCI-incompatible PE import function(s): "
+            + ", ".join(sorted(forbidden_functions))
+        )
+    return errors
+
+
 def audit_pe_image(img: Pe64Image, disasm: str | None = None) -> Dict[str, object]:
     errors: List[str] = []
 
@@ -119,12 +221,8 @@ def audit_pe_image(img: Pe64Image, disasm: str | None = None) -> Dict[str, objec
         if (img.dll_characteristics & bit) == 0:
             errors.append(f"missing required kernel DllCharacteristics flag: {name}")
 
-    forbidden_dlls: List[str] = []
-    for dll_name in img.imports:
-        if dll_name.lower() not in ALLOWED_KERNEL_DLLS:
-            forbidden_dlls.append(dll_name)
-    if forbidden_dlls:
-        errors.append(f"forbidden non-kernel PE import DLL(s): {', '.join(sorted(forbidden_dlls))}")
+    errors.extend(audit_hvci_sections(img))
+    errors.extend(audit_imports(img))
 
     largest_stack = 0
     simd_count = 0
@@ -140,6 +238,9 @@ def audit_pe_image(img: Pe64Image, disasm: str | None = None) -> Dict[str, objec
         "subsystem": img.subsystem,
         "entry_rva": f"0x{img.entry_rva:x}",
         "dll_characteristics": f"0x{img.dll_characteristics:04x}",
+        "guard_cf": bool(img.dll_characteristics & DLL_CHAR_GUARD_CF),
+        "section_alignment": f"0x{img.section_alignment:x}",
+        "file_alignment": f"0x{img.file_alignment:x}",
         "import_dlls": {k: len(v) for k, v in img.imports.items()},
         "largest_stack": largest_stack,
         "simd_instructions": simd_count,
