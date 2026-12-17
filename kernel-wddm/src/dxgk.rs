@@ -3876,8 +3876,26 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
     // installs a fresh chain. Drain never blocks the transition.
     if device_power_state == 4 {
         // EN clear unconditional (de-init, K3 ruling; D3 is stop-like).
-        crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, true);
+        // FLIP-4b §298: clear under `state_lock` (the readiness/pending
+        // mutation domain); PASSIVE drain below, outside the lock.
+        {
+            // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+            let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+            crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, true);
+        }
+        // FLIP-4b PASSIVE release seat (SetPowerState D3, PASSIVE_LEVEL
+        // per the public DxgkDdiSetPowerState contract): take + unmap
+        // the pending-release VA outside `state_lock` now, so the D0
+        // fresh-chain init below can never zero a live stash (the
+        // §298 D3->D0 leak). SRC-2b basis as at the StopDevice seat.
+        notifier_bind::release_pending_notifier_record(&mut ctx.vblank_chain, &ctx.state_lock);
     } else if device_power_state == 1 {
+        // FLIP-4b §298: drain any remaining pending-release VA at
+        // PASSIVE BEFORE init_in_place rewrites (zeroes) the chain
+        // fields — covers a stash deferred past D3 (e.g. surprise
+        // stop drained here instead of at Remove). Idempotent no-op
+        // when D3 already drained.
+        notifier_bind::release_pending_notifier_record(&mut ctx.vblank_chain, &ctx.state_lock);
         // Fresh chain at D0 (plain-data state: overwrite in place).
         // SAFETY: ctx.vblank_chain holds expired plain-data state with no
         // Drop obligations; init_in_place rewrites every field.
@@ -8402,7 +8420,15 @@ unsafe extern "system" fn dxgk_ddi_notify_surprise_removal(
         klog::record(b"SrpPlan", plan_len, gpu_steps, 0, 0);
         // Vblank drain seat (surprise removal): permit=false — never touch
         // MMIO on a surprise-removed device; software drain/disarm only.
-        crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, false);
+        // FLIP-4b §298: clear under `state_lock` like every other
+        // stop_vblank seat (readiness/pending domain). NO unmap here:
+        // the device is surprise-removed, so the stash stays pending
+        // for the Remove/Stop PASSIVE release seat (or the D0 drain).
+        {
+            // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+            let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+            crate::vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, false);
+        }
         clear_active_adapter_ctx(miniport_device_context.cast::<WddmAdapterContext>());
     }
     NtStatus::SUCCESS.raw()

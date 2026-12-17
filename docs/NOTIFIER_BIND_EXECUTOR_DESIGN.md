@@ -194,9 +194,13 @@ completion-poller join (Remove before the context free), and
 `DxgkDdiResetFromTimeout` / `DxgkDdiRestartFromTimeout` (both
 PASSIVE_LEVEL [D]) after their lock-held clears. A clear at
 DIRQL/DISPATCH only stashes; the next PASSIVE seat drains (Restart
-is that point for a deferred reset; D3/surprise stops stash for
-Remove/Stop). Non-quiesced `unbind_notifier_record` likewise
-stashes instead of dropping.
+is that point for a deferred reset). §298 fix: the D3 power seat
+clears under `state_lock` and drains at D3, and the D0 seat drains
+again before `init_in_place` rewrites the chain (an undrained stash
+there would leak); surprise removal clears under the lock but
+leaves the drain to Remove/Stop. Every `stop_vblank` seat holds
+`state_lock` across the clear. Non-quiesced
+`unbind_notifier_record` likewise stashes instead of dropping.
 
 Quiesce basis (SRC-2b, public WDK interrupt contract): the ISR at
 DIRQL only dismisses, `DxgkCbNotifyInterrupt`s, and

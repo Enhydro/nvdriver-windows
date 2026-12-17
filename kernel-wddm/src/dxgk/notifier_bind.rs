@@ -30,7 +30,10 @@
 //! `restart_after_tdr` clear proof/readiness (and now stash the
 //! withdrawn VA as pending-release) but never unmap; the DDI seats call
 //! `release_pending_notifier_record` at PASSIVE_LEVEL outside
-//! `state_lock` to take + unmap exactly once. Quiesce basis (SRC-2b,
+//! `state_lock` to take + unmap exactly once (§298: the D3 power seat
+//! drains at D3 and again before the D0 fresh-chain init; surprise
+//! removal clears under the lock but leaves the drain to Remove/Stop).
+//! Quiesce basis (SRC-2b,
 //! public WDK interrupt contract): the ISR at DIRQL may only dismiss,
 //! `DxgkCbNotifyInterrupt`, and `DxgkCbQueueDpc` — it never reads the
 //! mapped VA (lock-free seqlock snapshot only) — and the one-per-adapter

@@ -333,6 +333,65 @@ class NotifierBindSeatTests(unittest.TestCase):
             ):
                 self.assertNotIn(forbidden, body, forbidden)
 
+    def test_every_stop_vblank_clear_runs_under_state_lock(self) -> None:
+        # §298: clear_readiness mutates notifier_mapped_va / pending-
+        # release under state_lock, so EVERY stop_vblank seat (Stop,
+        # Remove, D3 power, surprise removal) must hold the lock across
+        # the call — a lock acquisition directly precedes each site.
+        sites = [m.start() for m in re.finditer(r"vblank_chain::stop_vblank\(", self.dxgk)]
+        self.assertEqual(len(sites), 4, "Stop/Remove/D3/surprise seats")
+        # Exact adjacency: the lock block's guard drop is immediately
+        # followed by the clear (an earlier unrelated lock in the same
+        # DDI does not satisfy the pin — M6 mutant evidence).
+        locked = "lock_raise_to_dpc() }; crate::vblank_chain::stop_vblank("
+        self.assertEqual(
+            self.dxgk.count(locked),
+            4,
+            "every stop_vblank seat must hold state_lock across the clear (§298)",
+        )
+
+    def test_d3_drains_at_passive_and_d0_drains_before_init(self) -> None:
+        # §298 leak: init_in_place zeroes the pending field, so D3
+        # drains right after its clear and D0 drains BEFORE the fresh
+        # init (idempotent; covers a stash deferred past D3).
+        body = _fn_body(self.dxgk, "dxgk_ddi_set_power_state")
+        d3_at = body.index("if device_power_state == 4")
+        d0_at = body.index("else if device_power_state == 1")
+        d3_slice = body[d3_at:d0_at]
+        self.assertIn("release_pending_notifier_record(", d3_slice, "D3 must drain")
+        self.assertLess(
+            d3_slice.index("lock_raise_to_dpc"),
+            d3_slice.index("vblank_chain::stop_vblank("),
+        )
+        self.assertLess(
+            d3_slice.index("vblank_chain::stop_vblank("),
+            d3_slice.index("release_pending_notifier_record("),
+            "D3: clear under lock, then PASSIVE drain outside it",
+        )
+        d0_slice = body[d0_at:]
+        self.assertLess(
+            d0_slice.index("release_pending_notifier_record("),
+            d0_slice.index("init_in_place("),
+            "D0: drain BEFORE init_in_place zeroes the pending field",
+        )
+
+    def test_surprise_removal_defers_the_drain_to_remove_stop(self) -> None:
+        # §298: surprise removal clears under the lock (software only,
+        # permit=false) but must NOT unmap on the removed device; the
+        # stash drains at the Remove/Stop (or D0) PASSIVE seat.
+        body = _fn_body(self.dxgk, "dxgk_ddi_notify_surprise_removal")
+        self.assertIn(
+            "lock_raise_to_dpc() }; crate::vblank_chain::stop_vblank(",
+            body,
+            "surprise clear must hold state_lock across stop_vblank (§298)",
+        )
+        self.assertIn("vblank_chain::stop_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, false)", body)
+        self.assertNotIn(
+            "release_pending_notifier_record(",
+            body,
+            "surprise removal leaves the drain to Remove/Stop",
+        )
+
     def _functions(self) -> list[str]:
         return re.findall(r"fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", self.module)
 

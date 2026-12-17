@@ -234,8 +234,10 @@ pub struct VblankChainState {
     /// is pending is abandoned (page leaks, never double-unmaps and
     /// never use-after-unmap) — correct call sequences withdraw before
     /// every rebind, so the collision arm is unreachable by contract.
-    /// A fresh in-place chain (D0) zeroes this field; a still-pending
-    /// VA at that point leaks the same safe way.
+    /// The D0 seat drains the stash at PASSIVE before `init_in_place`
+    /// rewrites the chain (§298), so the init zeroing never drops a
+    /// live VA on that path; a fresh init over an undrained stash from
+    /// any other path leaks the same safe way (never blind-unmaps).
     notifier_pending_release_va: usize,
     /// Head armed before the last TDR reset (A6): the re-arm source for
     /// `restart_after_tdr`. `None` when no head was armed or after stop.
