@@ -19,7 +19,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `channel_alloc_model` | `gpu::channel_alloc_model` | UNWIRED | 181 | 0% | 0 |
 | `child_model` | `gpu::display::child_model` | PARTIAL | 26 | 38% | 14 |
 | `color_cursor_model` | `gpu::display::color_cursor_model` | PARTIAL | 70 | 6% | 10 |
-| `dma_sg_iommu_model` | `gpu::dma_sg_iommu_model` | UNWIRED | 39 | 0% | 0 |
+| `dma_sg_iommu_model` | `gpu::dma_sg_iommu_model` | UNWIRED | 34 | 0% | 0 |
 | `dp_link_model` | `gpu::display::dp_link_model` | PARTIAL | 70 | 3% | 3 |
 | `dwm_session_model` | `gpu::display::dwm_session_model` | UNWIRED | 30 | 0% | 0 |
 | `edid` | `gpu::display::edid` | PARTIAL | 26 | 8% | 2 |
@@ -134,7 +134,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 ## `dma_sg_iommu_model` — UNWIRED
 
 - Source: `src/nvidia/src/gpu/dma_sg_iommu_model.rs` (`gpu::dma_sg_iommu_model`)
-- Public surface: 39 symbols; referenced: 0 (0%)
+- Public surface: 34 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
