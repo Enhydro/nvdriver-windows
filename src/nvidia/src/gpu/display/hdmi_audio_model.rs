@@ -22,6 +22,8 @@
 //!
 //! Evidence: every row `[A]` static analysis only. No VM/HW execution.
 
+use super::hdr_static_model::SinkHdrInfo;
+
 /// InfoFrame packet types (public CEA-861 packet numbers).
 pub const INFOFRAME_AVI: u8 = 0x82;
 pub const INFOFRAME_AUDIO: u8 = 0x84;
@@ -70,6 +72,28 @@ pub enum InfoFrameError {
 pub struct SinkHdrSupport {
     /// The sink declares static-metadata (HDR10-class) support.
     pub hdr10_static: bool,
+}
+
+impl SinkHdrSupport {
+    /// Build the HDR10-static DRM gate fact from decoded CTA-861 sink facts.
+    ///
+    /// Uses [`SinkHdrInfo::supports_hdr10_static`] (PQ + Static Metadata
+    /// Type 1) to preserve the existing gate meaning; BT.2020 colorimetry
+    /// joins only at the wire path where it is required (W2b/F5 in
+    /// `impl-spec-video.md`). Absent or malformed EDID data must be passed
+    /// through [`Self::denied`], never constructed as supported.
+    pub const fn from_sink_hdr_info(info: &SinkHdrInfo) -> Self {
+        Self {
+            hdr10_static: info.supports_hdr10_static(),
+        }
+    }
+
+    /// Fail-closed fact for absent or malformed sink HDR information.
+    pub const fn denied() -> Self {
+        Self {
+            hdr10_static: false,
+        }
+    }
 }
 
 /// Packed InfoFrame: 4 header bytes + payload, with used length.

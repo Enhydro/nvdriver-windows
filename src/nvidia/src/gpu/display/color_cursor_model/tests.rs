@@ -1,4 +1,8 @@
 //! Tests for `color_cursor_model` (`[A]` hand-built vectors, no VM/H).
+use super::super::edid::EdidError;
+use super::super::hdr_static_model::{
+    decode_edid_hdr_info, ColorimetryInfo, HdrStaticError, HdrStaticInfo, SinkHdrInfo,
+};
 use super::super::mpo_model::DisplayTiming;
 use super::*;
 
@@ -520,6 +524,87 @@ fn lut_hw_entry_format_and_packing() {
     assert_eq!(
         pack_lut_hw_entries(&[], &[], &[], &mut out),
         Err(LutError::Empty)
+    );
+}
+
+fn sink_info(pq: bool, sm1: bool, bt2020: bool) -> SinkHdrInfo {
+    SinkHdrInfo {
+        hdr_static: Some(HdrStaticInfo {
+            eotf_pq: pq,
+            static_metadata_type1: sm1,
+            ..HdrStaticInfo::NONE
+        }),
+        colorimetry: if bt2020 {
+            Some(ColorimetryInfo {
+                bt2020_rgb: true,
+                ..ColorimetryInfo::NONE
+            })
+        } else {
+            None
+        },
+    }
+}
+
+fn sink_from_decode(result: Result<SinkHdrInfo, HdrStaticError>) -> SinkHdrSupport {
+    match result {
+        Ok(info) => SinkHdrSupport::from_sink_hdr_info(&info),
+        Err(_) => SinkHdrSupport::denied(),
+    }
+}
+
+#[test]
+fn sink_hdr_support_constructor_preserves_static_gate() {
+    assert_eq!(
+        SinkHdrSupport::from_sink_hdr_info(&SinkHdrInfo::NONE),
+        SinkHdrSupport::denied()
+    );
+    // PQ without Static Metadata Type 1 is not HDR10-static.
+    let pq_only = sink_info(true, false, false);
+    assert!(!pq_only.supports_hdr10_static());
+    assert_eq!(
+        SinkHdrSupport::from_sink_hdr_info(&pq_only),
+        SinkHdrSupport::denied()
+    );
+    // PQ + SM1 is the HDR10-static gate fact, with or without BT.2020.
+    let pq_sm1 = sink_info(true, true, false);
+    assert!(SinkHdrSupport::from_sink_hdr_info(&pq_sm1).hdr_static);
+    let pq_sm1_bt2020 = sink_info(true, true, true);
+    assert!(pq_sm1_bt2020.supports_hdr10_static());
+    assert!(pq_sm1_bt2020.supports_hdr10_output());
+    assert!(SinkHdrSupport::from_sink_hdr_info(&pq_sm1_bt2020).hdr_static);
+    // SM1 alone cannot claim PQ.
+    assert_eq!(
+        SinkHdrSupport::from_sink_hdr_info(&sink_info(false, true, true)),
+        SinkHdrSupport::denied()
+    );
+}
+
+#[test]
+fn sink_hdr_support_every_decode_error_denies() {
+    let errors = [
+        HdrStaticError::ShortBuffer { offset: 0 },
+        HdrStaticError::Edid(EdidError::BadChecksum { block: 0 }),
+        HdrStaticError::BadCta { offset: 0 },
+        HdrStaticError::BadChecksum,
+        HdrStaticError::BadRevision { revision: 2 },
+        HdrStaticError::BadDataBlock { offset: 4 },
+        HdrStaticError::BadExtendedTag { offset: 0 },
+        HdrStaticError::BadLength { offset: 0, len: 2 },
+        HdrStaticError::ReservedBitsSet { offset: 1 },
+        HdrStaticError::InconsistentLuminance,
+        HdrStaticError::DuplicateBlock { offset: 4 },
+    ];
+    for err in errors {
+        assert_eq!(
+            sink_from_decode(Err(err)),
+            SinkHdrSupport::denied(),
+            "{err:?}"
+        );
+    }
+    // A real malformed EDID decode also fails closed to denied().
+    assert_eq!(
+        sink_from_decode(decode_edid_hdr_info(&[])),
+        SinkHdrSupport::denied()
     );
 }
 

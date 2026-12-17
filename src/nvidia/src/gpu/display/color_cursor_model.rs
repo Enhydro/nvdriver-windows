@@ -27,6 +27,7 @@
 //!
 //! Evidence: every row `[A]` static analysis only. No VM/HW execution.
 
+use super::hdr_static_model::SinkHdrInfo;
 use super::mpo_model::DisplayTiming;
 
 /// Max 1D LUT entries per channel (caller-owned buffer, no heap).
@@ -97,6 +98,26 @@ pub fn validate_lut(samples: &[u16], channels: usize) -> Result<usize, LutError>
 pub struct SinkHdrSupport {
     /// The sink declares static-metadata (HDR10-class) support.
     pub hdr_static: bool,
+}
+
+impl SinkHdrSupport {
+    /// Build the HDR-metadata gate fact from decoded CTA-861 sink facts.
+    ///
+    /// Uses [`SinkHdrInfo::supports_hdr10_static`] (PQ + Static Metadata
+    /// Type 1) to preserve the existing gate meaning; BT.2020 colorimetry
+    /// joins only at the wire path where it is required (W2b/F5 in
+    /// `impl-spec-video.md`). Absent or malformed EDID data must be passed
+    /// through [`Self::denied`], never constructed as supported.
+    pub const fn from_sink_hdr_info(info: &SinkHdrInfo) -> Self {
+        Self {
+            hdr_static: info.supports_hdr10_static(),
+        }
+    }
+
+    /// Fail-closed fact for absent or malformed sink HDR information.
+    pub const fn denied() -> Self {
+        Self { hdr_static: false }
+    }
 }
 
 /// HDR metadata blob gate failures (NOT numeric status; KMD maps them).
