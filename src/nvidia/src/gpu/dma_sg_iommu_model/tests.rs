@@ -323,3 +323,472 @@ fn encoding_is_deterministic() {
     assert_eq!(ma, mb);
     assert_eq!(wa, wb);
 }
+
+#[test]
+fn mdl_adl_adapter_rejects_bad_shapes_fail_closed() {
+    let mut arena = [0u64; TEST_ARENA_WORDS];
+    let mut builder = test_builder(&mut arena);
+    let v = 0x8000_0000u64;
+    let mask = DmaMask::from_bits(48).unwrap();
+    let mut writes = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 64];
+    let good = [0x10000u64];
+
+    // MDL shape errors.
+    assert_eq!(
+        map_mdl_pfns_into_gmmu(
+            MdlPfnArray {
+                pfns: &good,
+                byte_offset: 0,
+                byte_count: 0,
+            },
+            ArchFamily::Ampere,
+            true,
+            mask,
+            &mut builder,
+            v,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::ZeroLength)
+    );
+    assert_eq!(
+        map_mdl_pfns_into_gmmu(
+            MdlPfnArray {
+                pfns: &good,
+                byte_offset: PAGE_4K,
+                byte_count: PAGE_4K,
+            },
+            ArchFamily::Ampere,
+            true,
+            mask,
+            &mut builder,
+            v,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::Misaligned)
+    );
+    assert_eq!(
+        map_mdl_pfns_into_gmmu(
+            MdlPfnArray {
+                pfns: &good,
+                byte_offset: 0,
+                byte_count: PAGE_4K + 1,
+            },
+            ArchFamily::Ampere,
+            true,
+            mask,
+            &mut builder,
+            v,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::Misaligned)
+    );
+    assert_eq!(
+        map_mdl_pfns_into_gmmu(
+            MdlPfnArray {
+                pfns: &good,
+                byte_offset: 0,
+                byte_count: 2 * PAGE_4K,
+            },
+            ArchFamily::Ampere,
+            true,
+            mask,
+            &mut builder,
+            v,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::BufferTooSmall)
+    );
+    let overflow = [u64::MAX];
+    assert_eq!(
+        map_mdl_pfns_into_gmmu(
+            MdlPfnArray {
+                pfns: &overflow,
+                byte_offset: 0,
+                byte_count: PAGE_4K,
+            },
+            ArchFamily::Ampere,
+            true,
+            mask,
+            &mut builder,
+            v,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::AddressOverflow)
+    );
+
+    // VA / mask / GPU-physical-limit errors (before builder mutation).
+    let one = [0x10000u64];
+    let good_mdl = MdlPfnArray {
+        pfns: &one,
+        byte_offset: 0,
+        byte_count: PAGE_4K,
+    };
+    assert_eq!(
+        map_mdl_pfns_into_gmmu(
+            good_mdl,
+            ArchFamily::Ampere,
+            true,
+            mask,
+            &mut builder,
+            v + 8,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::Misaligned)
+    );
+    assert_eq!(
+        map_mdl_pfns_into_gmmu(
+            good_mdl,
+            ArchFamily::Ampere,
+            true,
+            mask,
+            &mut builder,
+            GPU_VA_WINDOW,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::ExceedsDmaMask)
+    );
+    let above_32 = [0x10_0000u64];
+    assert_eq!(
+        map_mdl_pfns_into_gmmu(
+            MdlPfnArray {
+                pfns: &above_32,
+                byte_offset: 0,
+                byte_count: PAGE_4K,
+            },
+            ArchFamily::Ampere,
+            true,
+            DmaMask::default_pci(),
+            &mut builder,
+            v,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::NeedsBounceBuffer)
+    );
+    let above_gpu = [1u64 << 34];
+    assert_eq!(
+        map_mdl_pfns_into_gmmu(
+            MdlPfnArray {
+                pfns: &above_gpu,
+                byte_offset: 0,
+                byte_count: PAGE_4K,
+            },
+            ArchFamily::Ampere,
+            true,
+            DmaMask::from_bits(64).unwrap(),
+            &mut builder,
+            v,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::ExceedsDmaMask)
+    );
+
+    // ADL shape errors.
+    assert_eq!(
+        map_adl_into_gmmu(
+            AdlDescriptor {
+                page_count: 0,
+                pages: AdlPages::Contiguous {
+                    base_page_number: 0x10000,
+                },
+            },
+            ArchFamily::Ampere,
+            true,
+            mask,
+            &mut builder,
+            v,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::ZeroLength)
+    );
+    assert_eq!(
+        map_adl_into_gmmu(
+            AdlDescriptor {
+                page_count: 2,
+                pages: AdlPages::NonContiguous { pages: &good },
+            },
+            ArchFamily::Ampere,
+            true,
+            mask,
+            &mut builder,
+            v,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::BufferTooSmall)
+    );
+    assert_eq!(
+        map_adl_into_gmmu(
+            AdlDescriptor {
+                page_count: 1,
+                pages: AdlPages::NonContiguous {
+                    pages: &[0x10000, 0x10001],
+                },
+            },
+            ArchFamily::Ampere,
+            true,
+            mask,
+            &mut builder,
+            v,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::InvalidArgument)
+    );
+    assert_eq!(
+        map_adl_into_gmmu(
+            AdlDescriptor {
+                page_count: 2,
+                pages: AdlPages::Contiguous {
+                    base_page_number: u64::MAX,
+                },
+            },
+            ArchFamily::Ampere,
+            true,
+            mask,
+            &mut builder,
+            v,
+            true,
+            &mut writes,
+        ),
+        Err(DmaError::AddressOverflow)
+    );
+}
+
+#[test]
+fn mdl_adapter_fragmented_pages_exact_coverage() {
+    let mut arena = [0u64; TEST_ARENA_WORDS];
+    let mut builder = test_builder(&mut arena);
+    let mask = DmaMask::from_bits(48).unwrap();
+    let mut pfns = [0u64; 19];
+    for (i, slot) in pfns[..16].iter_mut().enumerate() {
+        *slot = 0x10000 + i as u64;
+    }
+    for (i, slot) in pfns[16..].iter_mut().enumerate() {
+        *slot = 0x10100 + i as u64;
+    }
+    let va = 0x8000_0000u64;
+    let mut writes = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 256];
+    let mapped = map_mdl_pfns_into_gmmu(
+        MdlPfnArray {
+            pfns: &pfns,
+            byte_offset: 0,
+            byte_count: (pfns.len() as u64) * PAGE_4K,
+        },
+        ArchFamily::Ampere,
+        true,
+        mask,
+        &mut builder,
+        va,
+        true,
+        &mut writes,
+    )
+    .unwrap();
+    assert_eq!(mapped.va_base, va);
+    assert_eq!(mapped.total_bytes, (pfns.len() as u64) * PAGE_4K);
+    // 16 adjacent pages -> one 64 KiB span; 3 adjacent tail pages -> 3 K4 spans.
+    assert_eq!(mapped.span_count, 4);
+    for (i, pfn) in pfns.iter().enumerate() {
+        let (pa, _) = lookup_sg_va(&builder, va + (i as u64) * PAGE_4K).unwrap();
+        assert_eq!(pa, pfn * PAGE_4K);
+    }
+    let (last_pa, _) = lookup_sg_va(&builder, va + mapped.total_bytes - 1).unwrap();
+    assert_eq!(last_pa, pfns[pfns.len() - 1] * PAGE_4K + PAGE_4K - 1);
+}
+
+#[test]
+fn mdl_adapter_handles_more_than_64_fragmented_extents() {
+    let mut arena = [0u64; TEST_ARENA_WORDS];
+    let mut builder = test_builder(&mut arena);
+    let mask = DmaMask::from_bits(48).unwrap();
+    let mut pfns = [0u64; 70];
+    for (i, pfn) in pfns.iter_mut().enumerate() {
+        *pfn = 0x20000 + (i as u64) * 2;
+    }
+    let va = 0x8000_0000u64;
+    let mut writes = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 256];
+    let mapped = map_mdl_pfns_into_gmmu(
+        MdlPfnArray {
+            pfns: &pfns,
+            byte_offset: 0,
+            byte_count: (pfns.len() as u64) * PAGE_4K,
+        },
+        ArchFamily::Ampere,
+        true,
+        mask,
+        &mut builder,
+        va,
+        true,
+        &mut writes,
+    )
+    .unwrap();
+    assert_eq!(mapped.total_bytes, 70 * PAGE_4K);
+    assert_eq!(mapped.span_count, 70);
+    for (i, pfn) in pfns.iter().enumerate() {
+        let (pa, _) = lookup_sg_va(&builder, va + (i as u64) * PAGE_4K).unwrap();
+        assert_eq!(pa, pfn * PAGE_4K);
+    }
+}
+
+#[test]
+fn mdl_adapter_coalesces_2m_and_64k_across_page_boundaries() {
+    let mut arena = [0u64; TEST_ARENA_WORDS];
+    let mut builder = test_builder(&mut arena);
+    let mask = DmaMask::from_bits(48).unwrap();
+    // 512 pages (2 MiB) + 16 pages (64 KiB) contiguous from a 2 MiB-aligned PFN.
+    let mut pfns = [0u64; 528];
+    for (i, pfn) in pfns.iter_mut().enumerate() {
+        *pfn = 0x10000 + i as u64;
+    }
+    let va = 0x8000_0000u64;
+    let mut writes = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 256];
+    let mapped = map_mdl_pfns_into_gmmu(
+        MdlPfnArray {
+            pfns: &pfns,
+            byte_offset: 0,
+            byte_count: (pfns.len() as u64) * PAGE_4K,
+        },
+        ArchFamily::Ampere,
+        true,
+        mask,
+        &mut builder,
+        va,
+        true,
+        &mut writes,
+    )
+    .unwrap();
+    assert_eq!(mapped.total_bytes, SPAN_2M + SPAN_64K);
+    assert_eq!(mapped.span_count, 2);
+    let (pa0, rem0) = lookup_sg_va(&builder, va).unwrap();
+    assert_eq!(pa0, 0x10000 * PAGE_4K);
+    assert_eq!(rem0, SPAN_2M);
+    let (pa1, rem1) = lookup_sg_va(&builder, va + SPAN_2M).unwrap();
+    assert_eq!(pa1, 0x10000 * PAGE_4K + SPAN_2M);
+    assert_eq!(rem1, SPAN_64K);
+}
+
+#[test]
+fn adl_adapter_matches_mdl_and_handles_misaligned_va_fallback() {
+    let mask = DmaMask::from_bits(48).unwrap();
+    let va = 0x8000_0000u64;
+    let pfns = [0x30000u64, 0x30001, 0x30002, 0x30003];
+    let mut writes_a = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 256];
+    let mut writes_b = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 256];
+    let mut writes_c = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 256];
+    let mut arena_a = [0u64; TEST_ARENA_WORDS];
+    let mut arena_b = [0u64; TEST_ARENA_WORDS];
+    let mut arena_c = [0u64; TEST_ARENA_WORDS];
+    let ma = map_mdl_pfns_into_gmmu(
+        MdlPfnArray {
+            pfns: &pfns,
+            byte_offset: 0,
+            byte_count: (pfns.len() as u64) * PAGE_4K,
+        },
+        ArchFamily::Ampere,
+        true,
+        mask,
+        &mut test_builder(&mut arena_a),
+        va,
+        true,
+        &mut writes_a,
+    )
+    .unwrap();
+    let mb = map_adl_into_gmmu(
+        AdlDescriptor {
+            page_count: pfns.len() as u32,
+            pages: AdlPages::Contiguous {
+                base_page_number: pfns[0],
+            },
+        },
+        ArchFamily::Ampere,
+        true,
+        mask,
+        &mut test_builder(&mut arena_b),
+        va,
+        true,
+        &mut writes_b,
+    )
+    .unwrap();
+    let mc = map_adl_into_gmmu(
+        AdlDescriptor {
+            page_count: pfns.len() as u32,
+            pages: AdlPages::NonContiguous { pages: &pfns },
+        },
+        ArchFamily::Ampere,
+        true,
+        mask,
+        &mut test_builder(&mut arena_c),
+        va,
+        true,
+        &mut writes_c,
+    )
+    .unwrap();
+    assert_eq!(ma, mb);
+    assert_eq!(ma, mc);
+    assert_eq!(writes_a, writes_b);
+    assert_eq!(writes_a, writes_c);
+
+    // A physical run starting 4 KiB before a 64 KiB boundary yields a K4
+    // head + K64 body; the VA after the K4 head is only 4 KiB aligned, so
+    // the adapter downgrades the K64 span to K4 entries at the current VA.
+    let mut arena_d = [0u64; TEST_ARENA_WORDS];
+    let mut builder_d = test_builder(&mut arena_d);
+    let mut straddling = [0u64; 17];
+    for (i, pfn) in straddling.iter_mut().enumerate() {
+        *pfn = 0x1000f + i as u64;
+    }
+    let mut writes_d = [EntryWrite {
+        offset: 0,
+        value: 0,
+    }; 256];
+    let mapped = map_mdl_pfns_into_gmmu(
+        MdlPfnArray {
+            pfns: &straddling,
+            byte_offset: 0,
+            byte_count: (straddling.len() as u64) * PAGE_4K,
+        },
+        ArchFamily::Ampere,
+        true,
+        mask,
+        &mut builder_d,
+        va,
+        true,
+        &mut writes_d,
+    )
+    .unwrap();
+    assert_eq!(mapped.total_bytes, 17 * PAGE_4K);
+    for (i, pfn) in straddling.iter().enumerate() {
+        let (pa, _) = lookup_sg_va(&builder_d, va + (i as u64) * PAGE_4K).unwrap();
+        assert_eq!(pa, pfn * PAGE_4K);
+    }
+}

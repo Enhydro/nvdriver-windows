@@ -16,6 +16,8 @@ byte-identical. **[A][V]**
 | Doc | Generator command | Before → After (key numbers) | Changed |
 |---|---|---|---|
 | `docs/DMA_ALLOCATION_AUDIT.md` | `python3 tools/audit_dma_allocation.py --markdown docs/DMA_ALLOCATION_AUDIT.md` | New in DMA wiring Step 1 (26 files, 90 sites: 13 raw-Mm declarations/imports/uses + 77 `DmaAllocation::alloc_*` call sites, all baselined, 0 new); registered in the freshness gate in Step 1 | Fresh at registration — regeneration byte-identical |
+| `docs/MODEL_WIRING_AUDIT.md` | `python3 tools/audit_model_wiring.py --markdown docs/MODEL_WIRING_AUDIT.md` | `dma_sg_iommu_model` public surface 34 → 39 symbols (Step-3 MDL/ADL adapter API added, still UNWIRED, 0 KMD call sites); all 61 models unchanged in status | Yes — `dma_sg_iommu_model` surface count only |
+| `docs/TEST_COVERAGE_MATRIX.md` | `python3 tools/audit_test_coverage_matrix.py --markdown docs/TEST_COVERAGE_MATRIX.md` | `dma_sg_iommu_model` unit tests 9 → 14 (5 Step-3 adapter tests); no coverage-gap changes | Yes — test count row only |
 
 ## 2026-12-12 — G5-2 publisher/ack model
 
