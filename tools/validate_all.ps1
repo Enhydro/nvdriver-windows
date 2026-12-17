@@ -9,7 +9,16 @@ function Invoke-Step {
         [scriptblock]$Action
     )
     Write-Output "=== [GATE] $Name ==="
-    & $Action
+    # PS 5.1 turns native-command stderr (e.g. cargo progress) into a terminating
+    # NativeCommandError under "Stop". Scope "Continue" to the native call so the
+    # explicit $LASTEXITCODE check below remains the single gate verdict.
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Action
+    } finally {
+        $ErrorActionPreference = $prevEAP
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Validation step '$Name' failed with exit code $LASTEXITCODE"
     }
