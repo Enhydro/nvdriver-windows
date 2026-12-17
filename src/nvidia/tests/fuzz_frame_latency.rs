@@ -97,6 +97,82 @@ fn check(m: &FrameLatencyModel) {
     }
 }
 
+fn step_set_latency(rng: &mut XorShift, model: &mut FrameLatencyModel) {
+    let v = rng.below(20) as u32;
+    let _ = model.set_maximum_frame_latency(v);
+}
+
+fn step_wait(model: &mut FrameLatencyModel) {
+    let before = snapshot(model);
+    match model.try_wait() {
+        WaitOutcome::Signaled => {
+            assert!(!before.failed);
+            assert!(before.permits > 0);
+        }
+        WaitOutcome::WouldBlock => {
+            assert!(!before.failed);
+            assert_eq!(before.permits, 0);
+        }
+        WaitOutcome::FailedHonest => assert!(before.failed),
+    }
+}
+
+fn step_present(model: &mut FrameLatencyModel) {
+    let before = snapshot(model);
+    match model.note_present_submitted() {
+        PresentAdmission::Accepted => {
+            assert!(!before.failed);
+            assert!(before.slot_free);
+        }
+        PresentAdmission::WouldBlock => {
+            assert!(!before.failed);
+            assert!(!before.slot_free);
+        }
+        PresentAdmission::FailedHonest => assert!(before.failed),
+    }
+}
+
+fn step_completion(rng: &mut XorShift, model: &mut FrameLatencyModel) {
+    let kind = if rng.below(4) == 0 {
+        SlotCompletion::FailedHonest
+    } else {
+        SlotCompletion::Presented
+    };
+    let before = snapshot(model);
+    let res = model.on_completion(kind);
+    if before.failed || before.active == 0 {
+        assert!(res.is_err());
+    } else {
+        assert!(res.is_ok());
+    }
+}
+
+fn step_drain(model: &mut FrameLatencyModel) {
+    let before = snapshot(model);
+    let n = model.drain_failed_honest();
+    if before.failed {
+        assert_eq!(n, 0);
+    } else {
+        assert_eq!(u64::from(n), before.active.min(u64::from(u32::MAX)));
+    }
+}
+
+fn step_getters(model: &FrameLatencyModel) {
+    let before = snapshot(model);
+    let _ = (
+        model.max_latency(),
+        model.submitted(),
+        model.completed(),
+        model.permits(),
+        model.reserved(),
+        model.failed(),
+        model.failed_frames(),
+        model.active_in_flight(),
+        model.slot_free(),
+    );
+    assert_eq!(snapshot(model), before);
+}
+
 fn run(seed: u64, ops: usize) -> Vec<Snapshot> {
     let flag = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     assert!(has_waitable_object(flag));
@@ -108,79 +184,12 @@ fn run(seed: u64, ops: usize) -> Vec<Snapshot> {
     let mut trace = Vec::with_capacity(ops);
     for _ in 0..ops {
         match rng.below(10) {
-            0 => {
-                let v = rng.below(20) as u32;
-                let _ = model.set_maximum_frame_latency(v);
-            }
-            1 | 2 => {
-                let before = snapshot(&model);
-                let out = model.try_wait();
-                match out {
-                    WaitOutcome::Signaled => {
-                        assert!(!before.failed);
-                        assert!(before.permits > 0);
-                    }
-                    WaitOutcome::WouldBlock => {
-                        assert!(!before.failed);
-                        assert_eq!(before.permits, 0);
-                    }
-                    WaitOutcome::FailedHonest => assert!(before.failed),
-                }
-            }
-            3 | 4 => {
-                let before = snapshot(&model);
-                let out = model.note_present_submitted();
-                match out {
-                    PresentAdmission::Accepted => {
-                        assert!(!before.failed);
-                        assert!(before.slot_free);
-                    }
-                    PresentAdmission::WouldBlock => {
-                        assert!(!before.failed);
-                        assert!(!before.slot_free);
-                    }
-                    PresentAdmission::FailedHonest => assert!(before.failed),
-                }
-            }
-            5 | 6 => {
-                let kind = if rng.below(4) == 0 {
-                    SlotCompletion::FailedHonest
-                } else {
-                    SlotCompletion::Presented
-                };
-                let before = snapshot(&model);
-                let res = model.on_completion(kind);
-                if before.failed || before.active == 0 {
-                    assert!(res.is_err());
-                } else {
-                    assert!(res.is_ok());
-                }
-            }
-            7 if rng.below(8) == 0 => {
-                let before = snapshot(&model);
-                let n = model.drain_failed_honest();
-                if before.failed {
-                    assert_eq!(n, 0);
-                } else {
-                    assert_eq!(u64::from(n), before.active.min(u64::from(u32::MAX)));
-                }
-            }
-            _ => {
-                // Getter-only pressure: nothing may mutate.
-                let before = snapshot(&model);
-                let _ = (
-                    model.max_latency(),
-                    model.submitted(),
-                    model.completed(),
-                    model.permits(),
-                    model.reserved(),
-                    model.failed(),
-                    model.failed_frames(),
-                    model.active_in_flight(),
-                    model.slot_free(),
-                );
-                assert_eq!(snapshot(&model), before);
-            }
+            0 => step_set_latency(&mut rng, &mut model),
+            1 | 2 => step_wait(&mut model),
+            3 | 4 => step_present(&mut model),
+            5 | 6 => step_completion(&mut rng, &mut model),
+            7 if rng.below(8) == 0 => step_drain(&mut model),
+            _ => step_getters(&model),
         }
         check(&model);
         trace.push(snapshot(&model));
