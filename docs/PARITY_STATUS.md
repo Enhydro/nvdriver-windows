@@ -97,7 +97,7 @@ Status: **PASS** `[V]` — models=77 wired=7 partial=36 unwired=34
 - evo_channel_model: PARTIAL coverage=8% call_sites=12
 - evo_ctxdma_model: PARTIAL coverage=9% call_sites=10
 - evo_gate_model: WIRED coverage=50% call_sites=22
-- evo_notifier: WIRED coverage=56% call_sites=13
+- evo_notifier: WIRED coverage=56% call_sites=15
 - evo_ring: PARTIAL coverage=15% call_sites=2
 - fence_tracker: PARTIAL coverage=33% call_sites=6
 - flip_chain_model: PARTIAL coverage=19% call_sites=50
@@ -108,7 +108,7 @@ Status: **PASS** `[V]` — models=77 wired=7 partial=36 unwired=34
 - gmmu_ga10x: PARTIAL coverage=1% call_sites=1
 - hdr_static_model: PARTIAL coverage=10% call_sites=3
 - head_readback: PARTIAL coverage=37% call_sites=42
-- hw_gate: PARTIAL coverage=38% call_sites=70
+- hw_gate: PARTIAL coverage=38% call_sites=72
 - irq_demux_model: PARTIAL coverage=11% call_sites=19
 - isr_handoff_model: PARTIAL coverage=32% call_sites=16
 - mode_change_model: WIRED coverage=100% call_sites=4
@@ -118,7 +118,7 @@ Status: **PASS** `[V]` — models=77 wired=7 partial=36 unwired=34
 - mst_topology_model: PARTIAL coverage=6% call_sites=3
 - nvml_policy_model: PARTIAL coverage=3% call_sites=3
 - power_lifecycle_model: PARTIAL coverage=25% call_sites=35
-- present_model: PARTIAL coverage=18% call_sites=44
+- present_model: PARTIAL coverage=18% call_sites=48
 - present_queue_model: PARTIAL coverage=35% call_sites=30
 - scaler_model: PARTIAL coverage=18% call_sites=4
 - scanout_register_model: PARTIAL coverage=31% call_sites=73

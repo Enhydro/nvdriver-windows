@@ -11,7 +11,7 @@ direct call) and every `DmaAllocation::alloc_*` call site in
 `kernel-wddm/src/**` is listed below. A site not present in the
 baseline fails the audit; the baseline only shrinks through review.
 
-Totals: 37 files scanned, 91 sites (12 raw-Mm, 79 DmaAllocation), 91 violations (91 baselined, 0 new, 0 stale baseline entries). Kinds: dma_alloc_call=79, raw_mm_declaration=3, raw_mm_import=4, raw_mm_use=5.
+Totals: 38 files scanned, 91 sites (12 raw-Mm, 79 DmaAllocation), 91 violations (91 baselined, 0 new, 0 stale baseline entries). Kinds: dma_alloc_call=79, raw_mm_declaration=3, raw_mm_import=4, raw_mm_use=5.
 
 | File:line | Fn | Kind | Symbol | Occurrence |
 |---|---|---|---|---|
@@ -23,7 +23,7 @@ Totals: 37 files scanned, 91 sites (12 raw-Mm, 79 DmaAllocation), 91 violations 
 | `kernel-wddm/src/dma.rs:122` | `alloc_with_protect` | raw_mm_use | `MmFreeContiguousMemory` | 0 |
 | `kernel-wddm/src/dma.rs:185` | `free` | raw_mm_use | `MmFreeContiguousMemory` | 0 |
 | `kernel-wddm/src/dxgk.rs:73` | `<module>` | raw_mm_import | `MmGetPhysicalAddress` | 0 |
-| `kernel-wddm/src/dxgk.rs:6637` | `dxgk_ddi_build_paging_buffer` | raw_mm_use | `MmGetPhysicalAddress` | 0 |
+| `kernel-wddm/src/dxgk.rs:6639` | `dxgk_ddi_build_paging_buffer` | raw_mm_use | `MmGetPhysicalAddress` | 0 |
 | `kernel-wddm/src/ga10x_frts.rs:44` | `stage_fwsec` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
 | `kernel-wddm/src/ga10x_frts.rs:106` | `stage_fwsec` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 1 |
 | `kernel-wddm/src/gsp_session.rs:199` | `alloc_s2_arena` | dma_alloc_call | `DmaAllocation::alloc_coherent` | 0 |
