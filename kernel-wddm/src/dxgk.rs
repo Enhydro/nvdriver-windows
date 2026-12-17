@@ -5028,14 +5028,6 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
     if h_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
-    // `[A]` d3dkmddi.h 10.0.26100.0 DXGKARG_PRESENT (x64, WDDM2_6):
-    // FlipInterval +0x68, Flags +0x6C (one unaligned u64 read covers
-    // both; every present must observe them for the shadow seats).
-    // SAFETY: args is the dxgkrnl-owned DXGKARG_PRESENT argument block
-    // (0xA8 B, null-checked at handler entry); +0x68..0x70 is in-bounds.
-    let flip_word = unsafe { args.cast::<u8>().add(0x68).cast::<u64>().read_unaligned() };
-    let flip_interval = flip_word as u32;
-    let flip_flags = (flip_word >> 32) as u32;
     static PRES_LOG: AtomicU32 = AtomicU32::new(0);
     if PRES_LOG.fetch_add(1, Ordering::Relaxed) < 6 {
         // SAFETY: args is the dxgkrnl-owned DXGKARG_PRESENT argument block (0xA8 B, null-checked at handler entry); callers pass only in-range fixed offsets
@@ -5043,7 +5035,7 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         klog::record(b"DdiPres0", q(0x00), q(0x08), q(0x10), q(0x18));
         klog::record(b"DdiPres1", q(0x20), q(0x28), q(0x30), q(0x38));
         klog::record(b"DdiPres2", q(0x40), q(0x48), q(0x50), q(0x58));
-        klog::record(b"DdiPres3", q(0x60), flip_word, q(0x70), q(0x78));
+        klog::record(b"DdiPres3", q(0x60), q(0x68), q(0x70), q(0x78));
         // `[A]` d3dkmddi.h 10.0.26100.0 DXGKARG_PRESENT (x64, WDDM2_6): MultipassOffset +0x34, Color +0x38,
         // DstRect +0x3C, SrcRect +0x4C, SubRectCnt +0x5C, pDstSubRects +0x60, FlipInterval +0x68, Flags +0x6C,
         // DmaBufferSegmentId +0x70, NumSrcAllocations +0x90, NumDstAllocations +0x94 (size 0xA8).
@@ -5054,8 +5046,8 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         let n_dst = d(0x94);
         klog::record(
             b"PresFl",
-            u64::from(flip_flags),
-            u64::from(flip_interval),
+            u64::from(d(0x6C)),
+            u64::from(d(0x68)),
             pk(n_src, n_dst),
             pk(d(0x5C), d(0x34)),
         );
@@ -5087,7 +5079,7 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
         // `[A]` WDK d3dkmddi.h: DXGK_PRESENT_SOURCE_INDEX = 1, DXGK_PRESENT_DESTINATION_INDEX = 2 index the
         // DXGK_ALLOCATIONLIST (24 B/entry in WDDM2_0+) for a Blt present even when NumSrc/NumDst read 0 (`[VM]` #152:
         // CDD Blt presents show NumSrc = NumDst = 0). Read only entries 1 and 2 (bytes 24..72) of the dxgkrnl-owned list.
-        if !list.is_null() && (flip_flags & 1) != 0 {
+        if !list.is_null() && (d(0x6C) & 1) != 0 {
             // SAFETY: Blt present path: list non-null checked immediately above; entries 0..=2 exist in the dxgkrnl allocation list for this present
             let e = |idx: usize, f: usize| unsafe { list.add(idx * 3 + f).read_unaligned() };
             // Entry 0 too (P1-9): confirms whether the CDD Blt destination VA (0x30000?) is entry 0 or entry 2.
@@ -5096,33 +5088,11 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
             klog::record(b"PresAd", e(2, 0), e(2, 1), e(2, 2), 0);
         }
     }
-    // Pacing shadow (WI-2, no status/chain/caps change): observe the
-    // present and record the change-gated PaceLat verdict outside the lock.
-    let ctx = unsafe { &mut *h_context.cast::<WddmAdapterContext>() };
-    let latency_key;
-    let latency_fields;
-    let decision_key;
-    let decision_fields;
-    let tearing_key;
-    let tearing_fields;
-    {
-        // SAFETY: state_lock was initialized at AddDevice before first use;
-        // acquisition only raises IRQL (contract in sync.rs).
-        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        let pacing = &mut ctx.vblank_chain.pacing;
-        pacing.on_present_observed(flip_flags);
-        latency_key = pacing.latency_log_key();
-        latency_fields = pacing.latency_log_fields();
-        let decision = pacing.on_present_decision(flip_interval, flip_flags);
-        decision_key = pacing.decision_log_key(decision);
-        decision_fields = pacing.decision_log_fields(decision, flip_interval, flip_flags);
-        let tearing = pacing.on_tearing_verdict(flip_interval, flip_flags);
-        tearing_key = pacing.tearing_log_key(tearing);
-        tearing_fields = pacing.tearing_log_fields(tearing);
+    // Pacing shadow observe/log hook (no status/chain/caps change).
+    // SAFETY: h_context/args are the non-null validated DDI arguments above.
+    unsafe {
+        crate::dxgk::kmdod::pacing::observe_present(h_context, args);
     }
-    crate::dxgk::kmdod::pacing::emit_latency_log(latency_key, latency_fields);
-    crate::dxgk::kmdod::pacing::emit_decision_log(decision_key, decision_fields);
-    crate::dxgk::kmdod::pacing::emit_tearing_log(tearing_key, tearing_fields);
     // SAFETY: per advance_dma_nop's contract; args is the validated PRESENT argument block from the caller handler
     unsafe { advance_dma_nop(args, 0x08) };
     NtStatus::SUCCESS.raw()

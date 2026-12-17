@@ -189,6 +189,26 @@ runtime claim stays an OPEN item or a shadow-only klog record.
   encoded as `EmptyRetire`, IRQL steering not modeled).
 - Live blocker: OQ-P6 + gate-5 chain + MPO3 C8 (§11.5 / L5).
 
+## KMD `dxgk.rs` footprint (final tip composition)
+
+- All present-pacing logic lives in `kernel-wddm/src/dxgk/kmdod/pacing.rs`
+  (`observe_present`, `PacingSeat`, change-gated log emitters); the
+  shared `dxgk.rs` handler body only carries one shadow hook call.
+- `dxgk.rs` hunks vs base `25199076` (only 2):
+  1. `dxgk_ddi_present` inserts one `observe_present(h_context, args)`
+     call before `advance_dma_nop` (no existing line changed; no
+     status/chain/caps effect).
+  2. `dxgk_ddi_dpc_routine` changes the existing
+     `vblank_chain::emit_drain_notifies` call to pass `ctx` mutably so the
+     emit-phase QPC sync sample can feed the seat under `state_lock`.
+- Overlap against the parallel `dxgk.rs` editors at their reported tips:
+  zero overlapping hunks with `impl16-kmda a34248ef` (13 hunks),
+  `impl27-perfdata cd699a82` (20), `impl30 add71095` (21), and
+  `impl34-pt-v3 1d2846c5` (64); all four edit other handlers/regions.
+- Final composition tips merged: `impl19-framestats 9691f44c` and
+  `impl20-latency 6ca1f165` (refactored/split files; pacing additions
+  re-applied onto the split helpers and new `fuzz_frame_stats.rs`).
+
 ## P7 — display-priority floor characterization (WI-7)
 
 - Tests only (no caps change, no numeric WDK priority values):

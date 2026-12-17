@@ -26,6 +26,8 @@
 //! Evidence: `[A]` static wiring; `[V]` core model tests. Not
 //! GPU/VM-verified.
 
+use super::super::WddmAdapterContext;
+use crate::nt::Pvoid;
 use core::mem::size_of;
 use core::sync::atomic::AtomicU64;
 use nv_win_core::gpu::display::flip_chain_model::{CompletionKind, FlipChainCompletion};
@@ -475,6 +477,63 @@ pub(crate) fn emit_tearing_log(key: u64, fields: (u64, u64, u64, u64)) {
         fields.2,
         fields.3,
     );
+}
+
+/// Observe one `DxgkDdiPresent` call for the shadow seats: frame-latency
+/// admission (`PaceLat`), present-queue decision (`PaceDec`), and tearing
+/// eligibility (`PaceTear`). Each tag is emitted change-gated outside the
+/// `state_lock`. Kept here (a `dxgk/` submodule) so the shared `dxgk.rs`
+/// handler body only carries one call; shadow observe/log only — no
+/// returned status, caps field, or flip-chain state changes.
+///
+/// IRQL: PASSIVE_LEVEL (`DxgkDdiPresent` contract; `state_lock` is
+/// acquired only for the pure shadow updates).
+///
+/// # Safety
+/// `h_context` must be the non-null live `WddmAdapterContext` stored for
+/// this adapter, and `args` must be the non-null dxgkrnl-owned
+/// `DXGKARG_PRESENT` block (`0xA8` bytes) for this call, as validated by
+/// the caller handler.
+#[inline(never)]
+// SAFETY: caller guarantees h_context is the non-null live
+// WddmAdapterContext and args is the non-null DXGKARG_PRESENT block
+// (0xA8 B) for this call, per the handler's entry null checks.
+pub(crate) unsafe fn observe_present(h_context: Pvoid, args: Pvoid) {
+    // SAFETY: per the caller contract above, both pointers are non-null
+    // and valid for the duration of this call.
+    let ctx = unsafe { &mut *h_context.cast::<WddmAdapterContext>() };
+    // `[A]` d3dkmddi.h 10.0.26100.0 DXGKARG_PRESENT (x64, WDDM2_6):
+    // FlipInterval +0x68, Flags +0x6C (one unaligned u64 read covers both).
+    // SAFETY: args is the dxgkrnl-owned DXGKARG_PRESENT block (0xA8 B,
+    // null-checked by the caller); +0x68..0x70 is in-bounds.
+    let flip_word = unsafe { args.cast::<u8>().add(0x68).cast::<u64>().read_unaligned() };
+    let flip_interval = flip_word as u32;
+    let flip_flags = (flip_word >> 32) as u32;
+
+    let latency_key;
+    let latency_fields;
+    let decision_key;
+    let decision_fields;
+    let tearing_key;
+    let tearing_fields;
+    {
+        // SAFETY: state_lock was initialized at AddDevice before first use;
+        // acquisition only raises IRQL (contract in sync.rs).
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        let pacing = &mut ctx.vblank_chain.pacing;
+        pacing.on_present_observed(flip_flags);
+        latency_key = pacing.latency_log_key();
+        latency_fields = pacing.latency_log_fields();
+        let decision = pacing.on_present_decision(flip_interval, flip_flags);
+        decision_key = pacing.decision_log_key(decision);
+        decision_fields = pacing.decision_log_fields(decision, flip_interval, flip_flags);
+        let tearing = pacing.on_tearing_verdict(flip_interval, flip_flags);
+        tearing_key = pacing.tearing_log_key(tearing);
+        tearing_fields = pacing.tearing_log_fields(tearing);
+    }
+    emit_latency_log(latency_key, latency_fields);
+    emit_decision_log(decision_key, decision_fields);
+    emit_tearing_log(tearing_key, tearing_fields);
 }
 
 /// Emit the throttled shadow stats evidence (outside `state_lock`):
