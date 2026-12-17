@@ -14,7 +14,7 @@ Overall: **PASS** (13/13 sections passing)
 | Unlock Parity | PASS | violations=0 |
 | Pure-Rust & Zero-External-Deps | PASS | c_cpp_files=0 cargo_toml=7 cargo_lock=5 violations=0 |
 | Provenance & Host Safety | PASS | 6/6 provenance/script checks passed |
-| Docs Links | PASS | files=176 checked=1031 broken=0 |
+| Docs Links | PASS | files=176 checked=1039 broken=0 |
 | Klog Tags | PASS | unique=346 sites=450 violations=0 |
 | Generated Docs Freshness | PASS | checked=21 stale=0 |
 | Model-to-KMD Wiring | PASS | models=77 wired=7 partial=36 unwired=34 |
@@ -70,7 +70,7 @@ Status: **PASS** `[V]` — 6/6 provenance/script checks passed
 
 ## Docs Links
 
-Status: **PASS** `[V]` — files=176 checked=1031 broken=0
+Status: **PASS** `[V]` — files=176 checked=1039 broken=0
 
 ## Klog Tags
 
@@ -112,7 +112,7 @@ Status: **PASS** `[V]` — models=77 wired=7 partial=36 unwired=34
 - irq_demux_model: PARTIAL coverage=11% call_sites=19
 - isr_handoff_model: PARTIAL coverage=32% call_sites=16
 - mode_change_model: WIRED coverage=100% call_sites=4
-- mode_list: PARTIAL coverage=12% call_sites=6
+- mode_list: PARTIAL coverage=12% call_sites=5
 - modeset_matrix_model: PARTIAL coverage=10% call_sites=9
 - mpo_model: PARTIAL coverage=5% call_sites=3
 - mst_topology_model: PARTIAL coverage=6% call_sites=3

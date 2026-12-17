@@ -50,7 +50,7 @@ Violation kinds: hot_unguarded=17, loop_unguarded=49. NOISY intrinsic caps parse
 | `kernel-wddm/src/dxgk.rs` | 7116 | `dxgk_ddi_control_interrupt` | hot_unguarded | CtrlInt | per-DDI-call | `klog::record(` |
 | `kernel-wddm/src/dxgk.rs` | 7143 | `dxgk_ddi_control_interrupt` | hot_unguarded | VsCtlMd | per-DDI-call | `klog::record(b"VsCtlMd", u64::from(interrupt_type), en, allowed, 0);` |
 | `kernel-wddm/src/dxgk/kmdod.rs` | 165 | `kmdod_control_interrupt` | hot_unguarded | KdCtlInt | helper | `klog::record(b"KdCtlInt", u64::from(kind), u64::from(enable), 0, 0);` |
-| `kernel-wddm/src/dxgk/kmdod/vidpn.rs` | 758 | `enum_vidpn_cofunc_modality` | loop_unguarded | KdEnRet | loop-body | `klog::record(` |
+| `kernel-wddm/src/dxgk/kmdod/vidpn.rs` | 759 | `enum_vidpn_cofunc_modality` | loop_unguarded | KdEnRet | loop-body | `klog::record(` |
 | `kernel-wddm/src/gsp_session.rs` | 831 | `stop_live` | loop_unguarded | GspUnlRx | loop-body | `klog::record(` |
 | `kernel-wddm/src/gsp_session.rs` | 1160 | `try_start_live` | loop_unguarded | GspImgOom | loop-body | `klog::record(b"GspImgOom", run as u64, alloc_len as u64, 0, 0);` |
 | `kernel-wddm/src/gsp_session.rs` | 1298 | `stage_ucodes_radix3` | loop_unguarded | GspUcOom | loop-body | `klog::record(b"GspUcOom", run as u64, alloc_len as u64, 0, 0);` |

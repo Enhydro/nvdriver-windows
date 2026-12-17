@@ -239,7 +239,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `DdiSubmit` | `kernel-wddm/src/dxgk.rs:6729` | record |  |
 | `DestrCtx` | `kernel-wddm/src/dxgk.rs:6453` | record |  |
 | `DgkEsErr` | `kernel-wddm/src/dxgk.rs:7598` | record |  |
-| `DpcRuns` | `kernel-wddm/src/vblank_chain.rs:1041` | record |  |
+| `DpcRuns` | `kernel-wddm/src/vblank_chain.rs:1042` | record |  |
 | `DxgkInit` | `kernel-wddm/src/dxgk.rs:1844` | record |  |
 | `EnumCofn` | `kernel-wddm/src/dxgk.rs:3028` | record |  |
 | `Evo4a` | `kernel-wddm/src/gsp_session/ampere.rs:2816` | record | // This branch is before channel allocation and has no EVO method or RM write path. |
@@ -298,8 +298,8 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `EvoTyp` | `kernel-wddm/src/gsp_session/ampere.rs:2288` | record |  |
 | `EvoWinDg` | `kernel-wddm/src/gsp_session/ampere.rs:1932` | record | // Failure diagnostics: Core and this Window's control pages and the NvDisplay window mask/count registers. |
 | `FbSize` | `kernel-wddm/src/dxgk.rs:2106` | record |  |
-| `FlipTokI` | `kernel-wddm/src/vblank_chain.rs:1048` | record |  |
-| `FlipTokR` | `kernel-wddm/src/vblank_chain.rs:1055` | record |  |
+| `FlipTokI` | `kernel-wddm/src/vblank_chain.rs:1049` | record |  |
+| `FlipTokR` | `kernel-wddm/src/vblank_chain.rs:1056` | record |  |
 | `FlipVis` | `kernel-wddm/src/dxgk.rs:3467` | record |  |
 | `FlrBus` | `kernel-wddm/src/pci.rs:299` | record |  |
 | `FlrDone` | `kernel-wddm/src/pci.rs:364` | record |  |
@@ -431,15 +431,15 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `HwTsg` | `kernel-wddm/src/hw_exec.rs:1492` | record |  |
 | `HwVaAl` | `kernel-wddm/src/hw_exec.rs:1340` | record |  |
 | `HwVaPd` | `kernel-wddm/src/hw_exec.rs:1378` | record |  |
-| `HwVblank` | `kernel-wddm/src/vblank_chain.rs:1034` | record |  |
+| `HwVblank` | `kernel-wddm/src/vblank_chain.rs:1035` | record |  |
 | `IndChild` | `kernel-wddm/src/dxgk.rs:4608` | record |  |
 | `IsSupVPn` | `kernel-wddm/src/dxgk.rs:2922` | record |  |
 | `KdAdpCap` | `kernel-wddm/src/dxgk.rs:4523` | record |  |
-| `KdCommit` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:863` | record |  |
+| `KdCommit` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:864` | record |  |
 | `KdCtlInt` | `kernel-wddm/src/dxgk/kmdod.rs:165` | record |  |
-| `KdEnRet` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:758` | record |  |
-| `KdEnRet` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:777` | record |  |
-| `KdEnum` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:747` | record |  |
+| `KdEnRet` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:759` | record |  |
+| `KdEnRet` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:778` | record |  |
+| `KdEnum` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:748` | record |  |
 | `KdFn1` | `kernel-wddm/src/dxgk/kmdod.rs:244` | record |  |
 | `KdFn2` | `kernel-wddm/src/dxgk/kmdod.rs:251` | record |  |
 | `KdHpd` | `kernel-wddm/src/dxgk.rs:2715` | record |  |
@@ -447,17 +447,17 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `KdInit` | `kernel-wddm/src/dxgk/kmdod.rs:267` | record |  |
 | `KdIsSup` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:218` | record |  |
 | `KdMonMd` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:327` | record |  |
-| `KdMonMd` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:554` | record |  |
+| `KdMonMd` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:555` | record |  |
 | `KdNoCol` | `kernel-wddm/src/dxgk.rs:8697` | record | // observable on the counter). |
 | `KdNoGam` | `kernel-wddm/src/dxgk.rs:8662` | record | // Windows host by WI-8P; the fail-closed refusal below stands until then. |
-| `KdNoMon` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:556` | record |  |
-| `KdPres` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:1043` | record |  |
-| `KdPresBad` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:987` | record |  |
-| `KdPresBad` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:991` | record |  |
+| `KdNoMon` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:557` | record |  |
+| `KdPres` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:1044` | record |  |
+| `KdPresBad` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:988` | record |  |
+| `KdPresBad` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:992` | record |  |
 | `KdQai` | `kernel-wddm/src/dxgk/kmdod.rs:111` | record |  |
 | `KdRecFn` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:287` | record |  |
 | `KdSegGeo` | `kernel-wddm/src/dxgk.rs:4227` | record |  |
-| `KdSet` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:681` | record |  |
+| `KdSet` | `kernel-wddm/src/dxgk/kmdod/vidpn.rs:682` | record |  |
 | `KdStopP` | `kernel-wddm/src/dxgk/stop_trace.rs:48` | record |  |
 | `KdSupChk` | `kernel-wddm/src/dxgk.rs:2996` | record |  |
 | `KdVsCtl` | `kernel-wddm/src/dxgk/kmdod/vsync.rs:108` | record |  |
@@ -476,7 +476,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `Preempt` | `kernel-wddm/src/dxgk.rs:7047` | record |  |
 | `Preempt` | `kernel-wddm/src/dxgk.rs:7059` | record |  |
 | `PresAd` | `kernel-wddm/src/dxgk.rs:5384` | record |  |
-| `PresAd0` | `kernel-wddm/src/dxgk.rs:5382` | record | // Entry 0 too (P1-9): confirms whether the CDD Blt destination VA (0x30000?) is entry 0 or entry 2. |
+| `PresAd0` | `kernel-wddm/src/dxgk.rs:5382` | record | // Entry 0 too (P1-9): records entry 0 so the CDD Blt destination VA can be matched against entries 0 and 2. |
 | `PresAl0` | `kernel-wddm/src/dxgk.rs:5370` | record |  |
 | `PresAl1` | `kernel-wddm/src/dxgk.rs:5372` | record |  |
 | `PresAs` | `kernel-wddm/src/dxgk.rs:5383` | record |  |
@@ -490,7 +490,7 @@ Static audit by `tools/audit_klog_tags.py`. Evidence tag: `[A]` static mechanica
 | `QAI` | `kernel-wddm/src/dxgk.rs:4636` | record |  |
 | `QDevDesc` | `kernel-wddm/src/dxgk.rs:2893` | record |  |
 | `QcfC` | `kernel-wddm/src/dxgk.rs:8166` | record |  |
-| `QcfFlip` | `kernel-wddm/src/vblank_chain.rs:1627` | record |  |
+| `QcfFlip` | `kernel-wddm/src/vblank_chain.rs:1628` | record |  |
 | `QcsC` | `kernel-wddm/src/dxgk.rs:2835` | record |  |
 | `QryConnC` | `kernel-wddm/src/dxgk.rs:8766` | record |  |
 | `RecMonM` | `kernel-wddm/src/dxgk.rs:3011` | record |  |

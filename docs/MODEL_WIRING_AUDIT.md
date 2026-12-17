@@ -59,7 +59,7 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
 | `irq_demux_model` | `gpu::irq_demux_model` | PARTIAL | 105 | 11% | 19 |
 | `isr_handoff_model` | `gpu::display::isr_handoff_model` | PARTIAL | 25 | 32% | 16 |
 | `mode_change_model` | `gpu::display::mode_change_model` | WIRED | 4 | 100% | 4 |
-| `mode_list` | `gpu::display::mode_list` | PARTIAL | 16 | 12% | 6 |
+| `mode_list` | `gpu::display::mode_list` | PARTIAL | 17 | 12% | 5 |
 | `modeset_matrix_model` | `gpu::display::modeset_matrix_model` | PARTIAL | 31 | 10% | 9 |
 | `mpo_model` | `gpu::display::mpo_model` | PARTIAL | 43 | 5% | 3 |
 | `mst_topology_model` | `gpu::display::mst_topology_model` | PARTIAL | 49 | 6% | 3 |
@@ -131,20 +131,20 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/display_state.rs:1` [import] `HpdSignal`: `//! Per-adapter retained display facts (kernel-side storage only).`
   - `kernel-wddm/src/display_state.rs:1` [import] `validate_edid_stamp`: `//! Per-adapter retained display facts (kernel-side storage only).`
   - `kernel-wddm/src/display_state.rs:161` [reference] `HotplugFsm`: `pub hotplug: HotplugFsm,`
-  - `kernel-wddm/src/display_state.rs:305` [reference] `HPD_DEFAULT_DEBOUNCE_TICKS`: `HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)`
-  - `kernel-wddm/src/display_state.rs:305` [reference] `HotplugFsm`: `HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)`
-  - `kernel-wddm/src/display_state.rs:305` [reference] `HpdAwareness`: `HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)`
-  - `kernel-wddm/src/display_state.rs:328` [reference] `HPD_DEFAULT_DEBOUNCE_TICKS`: `HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)`
-  - `kernel-wddm/src/display_state.rs:328` [reference] `HotplugFsm`: `HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)`
-  - `kernel-wddm/src/display_state.rs:328` [reference] `HpdAwareness`: `HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)`
-  - `kernel-wddm/src/display_state.rs:341` [reference] `HpdSignal`: `signal: HpdSignal,`
-  - `kernel-wddm/src/display_state.rs:343` [reference] `HotplugError`: `) -> Result<HotplugOutcome, HotplugError> {`
-  - `kernel-wddm/src/display_state.rs:343` [reference] `HotplugOutcome`: `) -> Result<HotplugOutcome, HotplugError> {`
-  - `kernel-wddm/src/display_state.rs:433` [reference] `HotplugState`: `matches!(self.hotplug.stable_state(), HotplugState::Connected)`
-  - `kernel-wddm/src/display_state.rs:444` [reference] `HotplugError`: `Err(HotplugError::InvalidState) => self.stable_connected(),`
-  - `kernel-wddm/src/display_state.rs:488` [reference] `EdidStamp`: `let stamp = EdidStamp {`
-  - `kernel-wddm/src/display_state.rs:536` [reference] `EdidStamp`: `let stamp = EdidStamp {`
-  - `kernel-wddm/src/display_state.rs:541` [reference] `validate_edid_stamp`: `if validate_edid_stamp(self.hotplug.edid_generation(), stamp).is_err() {`
+  - `kernel-wddm/src/display_state.rs:306` [reference] `HPD_DEFAULT_DEBOUNCE_TICKS`: `HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)`
+  - `kernel-wddm/src/display_state.rs:306` [reference] `HotplugFsm`: `HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)`
+  - `kernel-wddm/src/display_state.rs:306` [reference] `HpdAwareness`: `HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)`
+  - `kernel-wddm/src/display_state.rs:329` [reference] `HPD_DEFAULT_DEBOUNCE_TICKS`: `HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)`
+  - `kernel-wddm/src/display_state.rs:329` [reference] `HotplugFsm`: `HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)`
+  - `kernel-wddm/src/display_state.rs:329` [reference] `HpdAwareness`: `HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)`
+  - `kernel-wddm/src/display_state.rs:342` [reference] `HpdSignal`: `signal: HpdSignal,`
+  - `kernel-wddm/src/display_state.rs:344` [reference] `HotplugError`: `) -> Result<HotplugOutcome, HotplugError> {`
+  - `kernel-wddm/src/display_state.rs:344` [reference] `HotplugOutcome`: `) -> Result<HotplugOutcome, HotplugError> {`
+  - `kernel-wddm/src/display_state.rs:434` [reference] `HotplugState`: `matches!(self.hotplug.stable_state(), HotplugState::Connected)`
+  - `kernel-wddm/src/display_state.rs:445` [reference] `HotplugError`: `Err(HotplugError::InvalidState) => self.stable_connected(),`
+  - `kernel-wddm/src/display_state.rs:489` [reference] `EdidStamp`: `let stamp = EdidStamp {`
+  - `kernel-wddm/src/display_state.rs:537` [reference] `EdidStamp`: `let stamp = EdidStamp {`
+  - `kernel-wddm/src/display_state.rs:542` [reference] `validate_edid_stamp`: `if validate_edid_stamp(self.hotplug.edid_generation(), stamp).is_err() {`
   - `kernel-wddm/src/dxgk.rs:2705` [call] `child_uid`: `let child_uid = nv_win_core::gpu::display::child_model::child_uid(0);`
   - `kernel-wddm/src/dxgk.rs:2757` [call] `child_uid`: `let present = if uid == nv_win_core::gpu::display::child_model::child_uid(0) {`
   - `kernel-wddm/src/dxgk.rs:2768` [call] `answer_status`: `let answer = nv_win_core::gpu::display::child_model::answer_status(true, present);`
@@ -189,12 +189,12 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/display_state.rs:103` [reference] `CscBpc`: `Range { mapping: RangeMapping, bpc: CscBpc },`
   - `kernel-wddm/src/display_state.rs:111` [reference] `CscError`: `Csc(CscError),`
   - `kernel-wddm/src/display_state.rs:116` [reference] `LutError`: `Shape(LutError),`
-  - `kernel-wddm/src/display_state.rs:366` [reference] `SinkHdrSupport`: `_sink: SinkHdrSupport,`
-  - `kernel-wddm/src/display_state.rs:374` [reference] `LutError`: `return Err(GammaStoreError::Shape(LutError::BadChannels));`
-  - `kernel-wddm/src/display_state.rs:377` [reference] `LutError`: `return Err(GammaStoreError::Shape(LutError::TooLong));`
-  - `kernel-wddm/src/display_state.rs:381` [reference] `LutError`: `.ok_or(GammaStoreError::Shape(LutError::TooLong))?;`
-  - `kernel-wddm/src/display_state.rs:383` [reference] `LutError`: `return Err(GammaStoreError::Shape(LutError::TooLong));`
-  - `kernel-wddm/src/display_state.rs:397` [reference] `LutError`: `return Err(GammaStoreError::Shape(LutError::Empty));`
+  - `kernel-wddm/src/display_state.rs:367` [reference] `SinkHdrSupport`: `_sink: SinkHdrSupport,`
+  - `kernel-wddm/src/display_state.rs:375` [reference] `LutError`: `return Err(GammaStoreError::Shape(LutError::BadChannels));`
+  - `kernel-wddm/src/display_state.rs:378` [reference] `LutError`: `return Err(GammaStoreError::Shape(LutError::TooLong));`
+  - `kernel-wddm/src/display_state.rs:382` [reference] `LutError`: `.ok_or(GammaStoreError::Shape(LutError::TooLong))?;`
+  - `kernel-wddm/src/display_state.rs:384` [reference] `LutError`: `return Err(GammaStoreError::Shape(LutError::TooLong));`
+  - `kernel-wddm/src/display_state.rs:398` [reference] `LutError`: `return Err(GammaStoreError::Shape(LutError::Empty));`
   - `kernel-wddm/src/dxgk.rs:7935` [call] `clip_cursor`: `nv_win_core::gpu::display::color_cursor_model::clip_cursor(&timing, 64, parsed.x, parsed.y);`
   - `kernel-wddm/src/dxgk.rs:7968` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::XorMask`
   - `kernel-wddm/src/dxgk.rs:7970` [call] `CursorFormat`: `nv_win_core::gpu::display::color_cursor_model::CursorFormat::PremulArgb8888`
@@ -274,7 +274,7 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/display_state.rs:24` [import] `preferred_dtd`: `use nv_win_core::gpu::display::edid::{copy_validated_edid, parse_base_block, preferred_dtd};`
   - `kernel-wddm/src/display_state.rs:213` [reference] `parse_base_block`: `let base = parse_base_block(bytes).ok()?;`
   - `kernel-wddm/src/display_state.rs:214` [reference] `preferred_dtd`: `let dtd = preferred_dtd(&base)?;`
-  - `kernel-wddm/src/display_state.rs:456` [reference] `copy_validated_edid`: `let blocks = copy_validated_edid(bytes, out).ok()?;`
+  - `kernel-wddm/src/display_state.rs:457` [reference] `copy_validated_edid`: `let blocks = copy_validated_edid(bytes, out).ok()?;`
   - `kernel-wddm/src/gsp_session/ampere.rs:2636` [call] `copy_validated_edid`: `nv_win_core::gpu::display::edid::copy_validated_edid(src, &mut candidate)`
 
 ## `engine_push_model` — UNWIRED
@@ -406,18 +406,18 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/vblank_chain.rs:44` [import] `NotifierClass`: `use nv_win_core::gpu::display::evo_notifier::{`
   - `kernel-wddm/src/vblank_chain.rs:44` [import] `NotifierStatus`: `use nv_win_core::gpu::display::evo_notifier::{`
   - `kernel-wddm/src/vblank_chain.rs:44` [import] `decode_notifier`: `use nv_win_core::gpu::display::evo_notifier::{`
-  - `kernel-wddm/src/vblank_chain.rs:1692` [reference] `decode_notifier`: `decode_notifier(`
-  - `kernel-wddm/src/vblank_chain.rs:1696` [reference] `NotifierStatus`: `Ok(s) if s.status == NotifierStatus::Finished`
-  - `kernel-wddm/src/vblank_chain.rs:1920` [reference] `NotifierClass`: `class: NotifierClass,`
-  - `kernel-wddm/src/vblank_chain.rs:1921` [reference] `NOTIFIER_DWORDS`: `words: [u32; NOTIFIER_DWORDS],`
-  - `kernel-wddm/src/vblank_chain.rs:1964` [reference] `NotifierClass`: `.note_bound(NotifierClass::C67dCore, generation);`
-  - `kernel-wddm/src/vblank_chain.rs:1983` [reference] `NOTIFIER_DWORDS`: `note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);`
-  - `kernel-wddm/src/vblank_chain.rs:1983` [reference] `NotifierClass`: `note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);`
-  - `kernel-wddm/src/vblank_chain.rs:2056` [reference] `NotifierClass`: `let valid = current && decode_notifier(NotifierClass::C67dCore, &words).is_ok();`
-  - `kernel-wddm/src/vblank_chain.rs:2056` [reference] `decode_notifier`: `let valid = current && decode_notifier(NotifierClass::C67dCore, &words).is_ok();`
-  - `kernel-wddm/src/vblank_chain.rs:2057` [reference] `NotifierClass`: `note_notifier_snapshot(state, NotifierClass::C67dCore, words, valid);`
-  - `kernel-wddm/src/vblank_chain.rs:2064` [reference] `NOTIFIER_DWORDS`: `note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);`
-  - `kernel-wddm/src/vblank_chain.rs:2064` [reference] `NotifierClass`: `note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);`
+  - `kernel-wddm/src/vblank_chain.rs:1693` [reference] `decode_notifier`: `decode_notifier(`
+  - `kernel-wddm/src/vblank_chain.rs:1697` [reference] `NotifierStatus`: `Ok(s) if s.status == NotifierStatus::Finished`
+  - `kernel-wddm/src/vblank_chain.rs:1921` [reference] `NotifierClass`: `class: NotifierClass,`
+  - `kernel-wddm/src/vblank_chain.rs:1922` [reference] `NOTIFIER_DWORDS`: `words: [u32; NOTIFIER_DWORDS],`
+  - `kernel-wddm/src/vblank_chain.rs:1965` [reference] `NotifierClass`: `.note_bound(NotifierClass::C67dCore, generation);`
+  - `kernel-wddm/src/vblank_chain.rs:1984` [reference] `NOTIFIER_DWORDS`: `note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);`
+  - `kernel-wddm/src/vblank_chain.rs:1984` [reference] `NotifierClass`: `note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);`
+  - `kernel-wddm/src/vblank_chain.rs:2057` [reference] `NotifierClass`: `let valid = current && decode_notifier(NotifierClass::C67dCore, &words).is_ok();`
+  - `kernel-wddm/src/vblank_chain.rs:2057` [reference] `decode_notifier`: `let valid = current && decode_notifier(NotifierClass::C67dCore, &words).is_ok();`
+  - `kernel-wddm/src/vblank_chain.rs:2058` [reference] `NotifierClass`: `note_notifier_snapshot(state, NotifierClass::C67dCore, words, valid);`
+  - `kernel-wddm/src/vblank_chain.rs:2065` [reference] `NOTIFIER_DWORDS`: `note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);`
+  - `kernel-wddm/src/vblank_chain.rs:2065` [reference] `NotifierClass`: `note_notifier_snapshot(state, NotifierClass::C67dCore, [0; NOTIFIER_DWORDS], false);`
 
 ## `evo_ring` — PARTIAL
 
@@ -498,43 +498,43 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/vblank_chain.rs:134` [reference] `FlipChainBatch`: `pub(crate) struct FlipRefusalScratch(pub FlipChainBatch);`
   - `kernel-wddm/src/vblank_chain.rs:198` [reference] `FlipChain`: `flip_chain: Option<FlipChain>,`
   - `kernel-wddm/src/vblank_chain.rs:256` [reference] `AllocationIdentityMap`: `allocation_identities: nv_win_core::gpu::display::flip_chain_model::AllocationIdentityMap,`
-  - `kernel-wddm/src/vblank_chain.rs:280` [reference] `FlipTiming`: `pub unsafe fn init_in_place(dst: *mut Self, head: u8, num_buffers: usize, timing: FlipTiming) {`
-  - `kernel-wddm/src/vblank_chain.rs:389` [reference] `FlipTiming`: `unsafe fn init_chain_field(dst: *mut Self, timing: FlipTiming) {`
-  - `kernel-wddm/src/vblank_chain.rs:410` [reference] `FlipTiming`: `unsafe fn init_flip_field(dst: *mut Self, head: u8, num_buffers: usize, timing: FlipTiming) {`
-  - `kernel-wddm/src/vblank_chain.rs:421` [reference] `FlipChain`: `fn make_flip_chain(head: u8, num_buffers: usize, timing: FlipTiming) -> Option<FlipChain> {`
-  - `kernel-wddm/src/vblank_chain.rs:421` [reference] `FlipTiming`: `fn make_flip_chain(head: u8, num_buffers: usize, timing: FlipTiming) -> Option<FlipChain> {`
-  - `kernel-wddm/src/vblank_chain.rs:422` [reference] `FlipChain`: `FlipChain::new(head, num_buffers, timing).ok()`
-  - `kernel-wddm/src/vblank_chain.rs:438` [call] `AllocationIdentityMap`: `nv_win_core::gpu::display::flip_chain_model::AllocationIdentityMap::empty(),`
-  - `kernel-wddm/src/vblank_chain.rs:459` [reference] `FlipChainBatch`: `FlipBatchScratch(FlipChainBatch::empty()),`
-  - `kernel-wddm/src/vblank_chain.rs:463` [reference] `FlipChainBatch`: `FlipRefusalScratch(FlipChainBatch::empty()),`
-  - `kernel-wddm/src/vblank_chain.rs:899` [reference] `HardwareVblank`: `let ev = HardwareVblank {`
-  - `kernel-wddm/src/vblank_chain.rs:924` [reference] `HardwareVblank`: `ev: HardwareVblank,`
-  - `kernel-wddm/src/vblank_chain.rs:940` [reference] `FlipChainOutcome`: `Some(FlipChainOutcome::Complete(completion)) => {`
-  - `kernel-wddm/src/vblank_chain.rs:944` [reference] `CompletionKind`: `CompletionKind::Flipped => {`
-  - `kernel-wddm/src/vblank_chain.rs:948` [reference] `CompletionKind`: `CompletionKind::FailedHonest => failed_honest = true,`
-  - `kernel-wddm/src/vblank_chain.rs:949` [reference] `CompletionKind`: `CompletionKind::Cancelled | CompletionKind::Superseded => {}`
-  - `kernel-wddm/src/vblank_chain.rs:953` [reference] `FlipChainOutcome`: `Some(FlipChainOutcome::ProgramFlip {`
-  - `kernel-wddm/src/vblank_chain.rs:1196` [reference] `FlipSubmit`: `let req = FlipSubmit {`
-  - `kernel-wddm/src/vblank_chain.rs:1202` [call] `SyncMode`: `sync: nv_win_core::gpu::display::flip_chain_model::SyncMode::VsyncLocked,`
-  - `kernel-wddm/src/vblank_chain.rs:1214` [call] `FlipChainError`: `Err(nv_win_core::gpu::display::flip_chain_model::FlipChainError::BufferInUse) => {`
-  - `kernel-wddm/src/vblank_chain.rs:1366` [call] `FlipChainOutcome`: `Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::Complete(`
-  - `kernel-wddm/src/vblank_chain.rs:1373` [call] `FlipChainOutcome`: `Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::ProgramFlip {`
-  - `kernel-wddm/src/vblank_chain.rs:1441` [reference] `FlipChainError`: `) -> Result<(usize, u32), nv_win_core::gpu::display::flip_chain_model::FlipChainError> {`
-  - `kernel-wddm/src/vblank_chain.rs:1445` [call] `FlipChainError`: `.ok_or(nv_win_core::gpu::display::flip_chain_model::FlipChainError::AllocationNotMapped)?;`
-  - `kernel-wddm/src/vblank_chain.rs:1463` [reference] `FlipChainError`: `) -> Result<(usize, u64, u32), nv_win_core::gpu::display::flip_chain_model::FlipChainError> {`
-  - `kernel-wddm/src/vblank_chain.rs:1467` [call] `FlipChainError`: `.ok_or(nv_win_core::gpu::display::flip_chain_model::FlipChainError::AllocationNotMapped)?;`
-  - `kernel-wddm/src/vblank_chain.rs:1492` [call] `register_buffer_with_identity`: `match nv_win_core::gpu::display::flip_chain_model::register_buffer_with_identity(`
-  - `kernel-wddm/src/vblank_chain.rs:1523` [call] `unregister_buffer_with_identity`: `match nv_win_core::gpu::display::flip_chain_model::unregister_buffer_with_identity(`
-  - `kernel-wddm/src/vblank_chain.rs:2077` [reference] `FlipChainBatch`: `fn count_batch_retired(batch: &nv_win_core::gpu::display::flip_chain_model::FlipChainBatch) -> u64 {`
-  - `kernel-wddm/src/vblank_chain.rs:2081` [reference] `FlipChainOutcome`: `if let Some(FlipChainOutcome::Complete(_)) = batch.get(k) {`
-  - `kernel-wddm/src/vblank_chain.rs:2103` [reference] `DrainReason`: `fn drain_flip_count(state: &mut VblankChainState, ts_ns: u64, reason: DrainReason) -> u64 {`
-  - `kernel-wddm/src/vblank_chain.rs:2114` [reference] `FlipChainOutcome`: `if let Some(FlipChainOutcome::Complete(completion)) = scratch.get(k) {`
-  - `kernel-wddm/src/vblank_chain.rs:2115` [reference] `CompletionKind`: `if completion.kind == CompletionKind::FailedHonest {`
-  - `kernel-wddm/src/vblank_chain.rs:2147` [reference] `DrainReason`: `let retired_now = drain_flip_count(state, ts_ns, DrainReason::Stop);`
-  - `kernel-wddm/src/vblank_chain.rs:2171` [reference] `DrainReason`: `let retired_now = drain_flip_count(state, ts_ns, DrainReason::TdrReset);`
-  - `kernel-wddm/src/vblank_chain.rs:2236` [reference] `FlipTiming`: `pub fn current_flip_timing(state: &VblankChainState) -> Option<FlipTiming> {`
-  - `kernel-wddm/src/vblank_chain.rs:2244` [reference] `FlipTiming`: `pub fn flush_for_mode_change(state: &mut VblankChainState, timing: FlipTiming) -> u64 {`
-  - `kernel-wddm/src/vblank_chain.rs:2261` [reference] `FlipChainOutcome`: `if let Some(FlipChainOutcome::Complete(completion)) = scratch.get(k) {`
+  - `kernel-wddm/src/vblank_chain.rs:281` [reference] `FlipTiming`: `pub unsafe fn init_in_place(dst: *mut Self, head: u8, num_buffers: usize, timing: FlipTiming) {`
+  - `kernel-wddm/src/vblank_chain.rs:390` [reference] `FlipTiming`: `unsafe fn init_chain_field(dst: *mut Self, timing: FlipTiming) {`
+  - `kernel-wddm/src/vblank_chain.rs:411` [reference] `FlipTiming`: `unsafe fn init_flip_field(dst: *mut Self, head: u8, num_buffers: usize, timing: FlipTiming) {`
+  - `kernel-wddm/src/vblank_chain.rs:422` [reference] `FlipChain`: `fn make_flip_chain(head: u8, num_buffers: usize, timing: FlipTiming) -> Option<FlipChain> {`
+  - `kernel-wddm/src/vblank_chain.rs:422` [reference] `FlipTiming`: `fn make_flip_chain(head: u8, num_buffers: usize, timing: FlipTiming) -> Option<FlipChain> {`
+  - `kernel-wddm/src/vblank_chain.rs:423` [reference] `FlipChain`: `FlipChain::new(head, num_buffers, timing).ok()`
+  - `kernel-wddm/src/vblank_chain.rs:439` [call] `AllocationIdentityMap`: `nv_win_core::gpu::display::flip_chain_model::AllocationIdentityMap::empty(),`
+  - `kernel-wddm/src/vblank_chain.rs:460` [reference] `FlipChainBatch`: `FlipBatchScratch(FlipChainBatch::empty()),`
+  - `kernel-wddm/src/vblank_chain.rs:464` [reference] `FlipChainBatch`: `FlipRefusalScratch(FlipChainBatch::empty()),`
+  - `kernel-wddm/src/vblank_chain.rs:900` [reference] `HardwareVblank`: `let ev = HardwareVblank {`
+  - `kernel-wddm/src/vblank_chain.rs:925` [reference] `HardwareVblank`: `ev: HardwareVblank,`
+  - `kernel-wddm/src/vblank_chain.rs:941` [reference] `FlipChainOutcome`: `Some(FlipChainOutcome::Complete(completion)) => {`
+  - `kernel-wddm/src/vblank_chain.rs:945` [reference] `CompletionKind`: `CompletionKind::Flipped => {`
+  - `kernel-wddm/src/vblank_chain.rs:949` [reference] `CompletionKind`: `CompletionKind::FailedHonest => failed_honest = true,`
+  - `kernel-wddm/src/vblank_chain.rs:950` [reference] `CompletionKind`: `CompletionKind::Cancelled | CompletionKind::Superseded => {}`
+  - `kernel-wddm/src/vblank_chain.rs:954` [reference] `FlipChainOutcome`: `Some(FlipChainOutcome::ProgramFlip {`
+  - `kernel-wddm/src/vblank_chain.rs:1197` [reference] `FlipSubmit`: `let req = FlipSubmit {`
+  - `kernel-wddm/src/vblank_chain.rs:1203` [call] `SyncMode`: `sync: nv_win_core::gpu::display::flip_chain_model::SyncMode::VsyncLocked,`
+  - `kernel-wddm/src/vblank_chain.rs:1215` [call] `FlipChainError`: `Err(nv_win_core::gpu::display::flip_chain_model::FlipChainError::BufferInUse) => {`
+  - `kernel-wddm/src/vblank_chain.rs:1367` [call] `FlipChainOutcome`: `Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::Complete(`
+  - `kernel-wddm/src/vblank_chain.rs:1374` [call] `FlipChainOutcome`: `Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::ProgramFlip {`
+  - `kernel-wddm/src/vblank_chain.rs:1442` [reference] `FlipChainError`: `) -> Result<(usize, u32), nv_win_core::gpu::display::flip_chain_model::FlipChainError> {`
+  - `kernel-wddm/src/vblank_chain.rs:1446` [call] `FlipChainError`: `.ok_or(nv_win_core::gpu::display::flip_chain_model::FlipChainError::AllocationNotMapped)?;`
+  - `kernel-wddm/src/vblank_chain.rs:1464` [reference] `FlipChainError`: `) -> Result<(usize, u64, u32), nv_win_core::gpu::display::flip_chain_model::FlipChainError> {`
+  - `kernel-wddm/src/vblank_chain.rs:1468` [call] `FlipChainError`: `.ok_or(nv_win_core::gpu::display::flip_chain_model::FlipChainError::AllocationNotMapped)?;`
+  - `kernel-wddm/src/vblank_chain.rs:1493` [call] `register_buffer_with_identity`: `match nv_win_core::gpu::display::flip_chain_model::register_buffer_with_identity(`
+  - `kernel-wddm/src/vblank_chain.rs:1524` [call] `unregister_buffer_with_identity`: `match nv_win_core::gpu::display::flip_chain_model::unregister_buffer_with_identity(`
+  - `kernel-wddm/src/vblank_chain.rs:2078` [reference] `FlipChainBatch`: `fn count_batch_retired(batch: &nv_win_core::gpu::display::flip_chain_model::FlipChainBatch) -> u64 {`
+  - `kernel-wddm/src/vblank_chain.rs:2082` [reference] `FlipChainOutcome`: `if let Some(FlipChainOutcome::Complete(_)) = batch.get(k) {`
+  - `kernel-wddm/src/vblank_chain.rs:2104` [reference] `DrainReason`: `fn drain_flip_count(state: &mut VblankChainState, ts_ns: u64, reason: DrainReason) -> u64 {`
+  - `kernel-wddm/src/vblank_chain.rs:2115` [reference] `FlipChainOutcome`: `if let Some(FlipChainOutcome::Complete(completion)) = scratch.get(k) {`
+  - `kernel-wddm/src/vblank_chain.rs:2116` [reference] `CompletionKind`: `if completion.kind == CompletionKind::FailedHonest {`
+  - `kernel-wddm/src/vblank_chain.rs:2148` [reference] `DrainReason`: `let retired_now = drain_flip_count(state, ts_ns, DrainReason::Stop);`
+  - `kernel-wddm/src/vblank_chain.rs:2172` [reference] `DrainReason`: `let retired_now = drain_flip_count(state, ts_ns, DrainReason::TdrReset);`
+  - `kernel-wddm/src/vblank_chain.rs:2237` [reference] `FlipTiming`: `pub fn current_flip_timing(state: &VblankChainState) -> Option<FlipTiming> {`
+  - `kernel-wddm/src/vblank_chain.rs:2245` [reference] `FlipTiming`: `pub fn flush_for_mode_change(state: &mut VblankChainState, timing: FlipTiming) -> u64 {`
+  - `kernel-wddm/src/vblank_chain.rs:2262` [reference] `FlipChainOutcome`: `if let Some(FlipChainOutcome::Complete(completion)) = scratch.get(k) {`
 
 ## `flip_completion_model` — UNWIRED
 
@@ -601,10 +601,10 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/display_state.rs:25` [import] `generate_range_lut_plan`: `use nv_win_core::gpu::display::gamma_csc_model::{`
   - `kernel-wddm/src/display_state.rs:103` [reference] `RangeMapping`: `Range { mapping: RangeMapping, bpc: CscBpc },`
   - `kernel-wddm/src/display_state.rs:110` [reference] `GammaError`: `Lut(GammaError),`
-  - `kernel-wddm/src/display_state.rs:369` [reference] `CscPreset`: `csc_preset: Option<CscPreset>,`
-  - `kernel-wddm/src/display_state.rs:386` [reference] `generate_csc_preset`: `Some(preset) => Some(generate_csc_preset(preset).map_err(GammaStoreError::Csc)?),`
-  - `kernel-wddm/src/display_state.rs:402` [reference] `generate_identity_lut_plan`: `generate_identity_lut_plan(out, entries, channels).map_err(GammaStoreError::Lut)`
-  - `kernel-wddm/src/display_state.rs:405` [reference] `generate_range_lut_plan`: `generate_range_lut_plan(out, entries, channels, mapping, bpc)`
+  - `kernel-wddm/src/display_state.rs:370` [reference] `CscPreset`: `csc_preset: Option<CscPreset>,`
+  - `kernel-wddm/src/display_state.rs:387` [reference] `generate_csc_preset`: `Some(preset) => Some(generate_csc_preset(preset).map_err(GammaStoreError::Csc)?),`
+  - `kernel-wddm/src/display_state.rs:403` [reference] `generate_identity_lut_plan`: `generate_identity_lut_plan(out, entries, channels).map_err(GammaStoreError::Lut)`
+  - `kernel-wddm/src/display_state.rs:406` [reference] `generate_range_lut_plan`: `generate_range_lut_plan(out, entries, channels, mapping, bpc)`
 
 ## `gate5_rm_sequence_model` — PARTIAL
 
@@ -684,7 +684,7 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/display_state.rs:29` [import] `decode_edid_hdr_info_or_none`: `use nv_win_core::gpu::display::hdr_static_model::{decode_edid_hdr_info_or_none, SinkHdrInfo};`
   - `kernel-wddm/src/display_state.rs:124` [reference] `SinkHdrInfo`: `pub hdr: SinkHdrInfo,`
   - `kernel-wddm/src/display_state.rs:134` [reference] `SinkHdrInfo`: `hdr: SinkHdrInfo::NONE,`
-  - `kernel-wddm/src/display_state.rs:501` [reference] `decode_edid_hdr_info_or_none`: `let hdr = decode_edid_hdr_info_or_none(&src[..extent]);`
+  - `kernel-wddm/src/display_state.rs:502` [reference] `decode_edid_hdr_info_or_none`: `let hdr = decode_edid_hdr_info_or_none(&src[..extent]);`
 
 ## `head_readback` — PARTIAL
 
@@ -879,23 +879,23 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/vblank_chain.rs:62` [import] `pdisp_enable_offset`: `use nv_win_core::gpu::irq_demux_model::{`
   - `kernel-wddm/src/vblank_chain.rs:62` [import] `pdisp_head_state_offset`: `use nv_win_core::gpu::irq_demux_model::{`
   - `kernel-wddm/src/vblank_chain.rs:62` [import] `pdisp_stat_offset`: `use nv_win_core::gpu::irq_demux_model::{`
-  - `kernel-wddm/src/vblank_chain.rs:573` [reference] `pdisp_head_state_offset`: `let Some(state_off) = pdisp_head_state_offset(head) else {`
-  - `kernel-wddm/src/vblank_chain.rs:576` [reference] `head_state_is_awake`: `if !head_state_is_awake(bar0.read32(state_off)) {`
-  - `kernel-wddm/src/vblank_chain.rs:621` [reference] `NV_PDISP_FE_RM_INTR_DISPATCH`: `let dispatch = bar0.read32(NV_PDISP_FE_RM_INTR_DISPATCH);`
-  - `kernel-wddm/src/vblank_chain.rs:625` [reference] `HeadTimingSnapshot`: `let mut snapshot = HeadTimingSnapshot::empty();`
-  - `kernel-wddm/src/vblank_chain.rs:628` [reference] `MAX_DISP_TIMING_HEADS`: `while head < MAX_DISP_TIMING_HEADS {`
-  - `kernel-wddm/src/vblank_chain.rs:631` [reference] `pdisp_stat_offset`: `if let Some(off) = pdisp_stat_offset(head_u8) {`
-  - `kernel-wddm/src/vblank_chain.rs:642` [reference] `classify_head_timing`: `let (claim, events, count) = classify_head_timing(&snapshot, replay);`
-  - `kernel-wddm/src/vblank_chain.rs:643` [reference] `IrqClaim`: `if claim == IrqClaim::NotOurs {`
-  - `kernel-wddm/src/vblank_chain.rs:647` [reference] `MAX_DISP_TIMING_HEADS`: `let mut heads = [0u8; MAX_DISP_TIMING_HEADS];`
-  - `kernel-wddm/src/vblank_chain.rs:651` [reference] `IrqWorkEvent`: `if let Some(Some(IrqWorkEvent::DisplayHeadVblank { head: h })) = events.get(i) {`
-  - `kernel-wddm/src/vblank_chain.rs:652` [reference] `ack_head_timing`: `if let Some(ack) = ack_head_timing(*h) {`
-  - `kernel-wddm/src/vblank_chain.rs:1114` [reference] `pdisp_enable_offset`: `let Some(en_off) = pdisp_enable_offset(head) else {`
-  - `kernel-wddm/src/vblank_chain.rs:1118` [reference] `ack_head_timing`: `if let Some(ack) = ack_head_timing(head) {`
-  - `kernel-wddm/src/vblank_chain.rs:1122` [reference] `PDISP_LAST_DATA_BIT`: `bar0.write32(en_off, word | (1u32 << PDISP_LAST_DATA_BIT));`
-  - `kernel-wddm/src/vblank_chain.rs:1125` [reference] `PDISP_LAST_DATA_BIT`: `bar0.write32(en_off, word & !(1u32 << PDISP_LAST_DATA_BIT));`
-  - `kernel-wddm/src/vblank_chain.rs:2140` [reference] `pdisp_enable_offset`: `if let Some(en_off) = pdisp_enable_offset(head) {`
-  - `kernel-wddm/src/vblank_chain.rs:2142` [reference] `PDISP_LAST_DATA_BIT`: `bar0.write32(en_off, word & !(1u32 << PDISP_LAST_DATA_BIT));`
+  - `kernel-wddm/src/vblank_chain.rs:574` [reference] `pdisp_head_state_offset`: `let Some(state_off) = pdisp_head_state_offset(head) else {`
+  - `kernel-wddm/src/vblank_chain.rs:577` [reference] `head_state_is_awake`: `if !head_state_is_awake(bar0.read32(state_off)) {`
+  - `kernel-wddm/src/vblank_chain.rs:622` [reference] `NV_PDISP_FE_RM_INTR_DISPATCH`: `let dispatch = bar0.read32(NV_PDISP_FE_RM_INTR_DISPATCH);`
+  - `kernel-wddm/src/vblank_chain.rs:626` [reference] `HeadTimingSnapshot`: `let mut snapshot = HeadTimingSnapshot::empty();`
+  - `kernel-wddm/src/vblank_chain.rs:629` [reference] `MAX_DISP_TIMING_HEADS`: `while head < MAX_DISP_TIMING_HEADS {`
+  - `kernel-wddm/src/vblank_chain.rs:632` [reference] `pdisp_stat_offset`: `if let Some(off) = pdisp_stat_offset(head_u8) {`
+  - `kernel-wddm/src/vblank_chain.rs:643` [reference] `classify_head_timing`: `let (claim, events, count) = classify_head_timing(&snapshot, replay);`
+  - `kernel-wddm/src/vblank_chain.rs:644` [reference] `IrqClaim`: `if claim == IrqClaim::NotOurs {`
+  - `kernel-wddm/src/vblank_chain.rs:648` [reference] `MAX_DISP_TIMING_HEADS`: `let mut heads = [0u8; MAX_DISP_TIMING_HEADS];`
+  - `kernel-wddm/src/vblank_chain.rs:652` [reference] `IrqWorkEvent`: `if let Some(Some(IrqWorkEvent::DisplayHeadVblank { head: h })) = events.get(i) {`
+  - `kernel-wddm/src/vblank_chain.rs:653` [reference] `ack_head_timing`: `if let Some(ack) = ack_head_timing(*h) {`
+  - `kernel-wddm/src/vblank_chain.rs:1115` [reference] `pdisp_enable_offset`: `let Some(en_off) = pdisp_enable_offset(head) else {`
+  - `kernel-wddm/src/vblank_chain.rs:1119` [reference] `ack_head_timing`: `if let Some(ack) = ack_head_timing(head) {`
+  - `kernel-wddm/src/vblank_chain.rs:1123` [reference] `PDISP_LAST_DATA_BIT`: `bar0.write32(en_off, word | (1u32 << PDISP_LAST_DATA_BIT));`
+  - `kernel-wddm/src/vblank_chain.rs:1126` [reference] `PDISP_LAST_DATA_BIT`: `bar0.write32(en_off, word & !(1u32 << PDISP_LAST_DATA_BIT));`
+  - `kernel-wddm/src/vblank_chain.rs:2141` [reference] `pdisp_enable_offset`: `if let Some(en_off) = pdisp_enable_offset(head) {`
+  - `kernel-wddm/src/vblank_chain.rs:2143` [reference] `PDISP_LAST_DATA_BIT`: `bar0.write32(en_off, word & !(1u32 << PDISP_LAST_DATA_BIT));`
 
 ## `isr_handoff_model` — PARTIAL
 
@@ -913,20 +913,20 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/vblank_chain.rs:51` [import] `isr_admit`: `use nv_win_core::gpu::display::isr_handoff_model::{`
   - `kernel-wddm/src/vblank_chain.rs:146` [reference] `HandoffRing`: `ring: HandoffRing,`
   - `kernel-wddm/src/vblank_chain.rs:148` [reference] `ProofSeqlock`: `proof: ProofSeqlock,`
-  - `kernel-wddm/src/vblank_chain.rs:292` [reference] `HandoffRing`: `core::ptr::write(core::ptr::addr_of_mut!((*dst).ring), HandoffRing::new());`
-  - `kernel-wddm/src/vblank_chain.rs:293` [reference] `ProofSeqlock`: `core::ptr::write(core::ptr::addr_of_mut!((*dst).proof), ProofSeqlock::new());`
-  - `kernel-wddm/src/vblank_chain.rs:689` [reference] `isr_admit`: `match isr_admit(&snap, head, ts_ns, Some(prev), pending) {`
-  - `kernel-wddm/src/vblank_chain.rs:690` [reference] `IsrVerdict`: `IsrVerdict::Shed(_) => {`
-  - `kernel-wddm/src/vblank_chain.rs:693` [reference] `IsrVerdict`: `IsrVerdict::Admit {`
-  - `kernel-wddm/src/vblank_chain.rs:704` [reference] `HandoffKind`: `HandoffKind::ReplayOnly`
-  - `kernel-wddm/src/vblank_chain.rs:707` [reference] `HandoffKind`: `HandoffKind::DeferredNotify`
-  - `kernel-wddm/src/vblank_chain.rs:709` [reference] `HandoffKind`: `HandoffKind::NotifiedInIsr`
-  - `kernel-wddm/src/vblank_chain.rs:711` [reference] `HandoffKind`: `if kind == HandoffKind::NotifiedInIsr {`
-  - `kernel-wddm/src/vblank_chain.rs:718` [reference] `HandoffEntry`: `let entry = HandoffEntry {`
-  - `kernel-wddm/src/vblank_chain.rs:818` [reference] `HANDOFF_CAP`: `for _ in 0..nv_win_core::gpu::display::isr_handoff_model::HANDOFF_CAP {`
-  - `kernel-wddm/src/vblank_chain.rs:822` [reference] `binding_is_current`: `if !binding_is_current(generation, state.chain.current_binding_generation()) {`
-  - `kernel-wddm/src/vblank_chain.rs:843` [reference] `HandoffEntry`: `entry: HandoffEntry,`
-  - `kernel-wddm/src/vblank_chain.rs:882` [reference] `HandoffKind`: `if entry.kind == HandoffKind::DeferredNotify {`
+  - `kernel-wddm/src/vblank_chain.rs:293` [reference] `HandoffRing`: `core::ptr::write(core::ptr::addr_of_mut!((*dst).ring), HandoffRing::new());`
+  - `kernel-wddm/src/vblank_chain.rs:294` [reference] `ProofSeqlock`: `core::ptr::write(core::ptr::addr_of_mut!((*dst).proof), ProofSeqlock::new());`
+  - `kernel-wddm/src/vblank_chain.rs:690` [reference] `isr_admit`: `match isr_admit(&snap, head, ts_ns, Some(prev), pending) {`
+  - `kernel-wddm/src/vblank_chain.rs:691` [reference] `IsrVerdict`: `IsrVerdict::Shed(_) => {`
+  - `kernel-wddm/src/vblank_chain.rs:694` [reference] `IsrVerdict`: `IsrVerdict::Admit {`
+  - `kernel-wddm/src/vblank_chain.rs:705` [reference] `HandoffKind`: `HandoffKind::ReplayOnly`
+  - `kernel-wddm/src/vblank_chain.rs:708` [reference] `HandoffKind`: `HandoffKind::DeferredNotify`
+  - `kernel-wddm/src/vblank_chain.rs:710` [reference] `HandoffKind`: `HandoffKind::NotifiedInIsr`
+  - `kernel-wddm/src/vblank_chain.rs:712` [reference] `HandoffKind`: `if kind == HandoffKind::NotifiedInIsr {`
+  - `kernel-wddm/src/vblank_chain.rs:719` [reference] `HandoffEntry`: `let entry = HandoffEntry {`
+  - `kernel-wddm/src/vblank_chain.rs:819` [reference] `HANDOFF_CAP`: `for _ in 0..nv_win_core::gpu::display::isr_handoff_model::HANDOFF_CAP {`
+  - `kernel-wddm/src/vblank_chain.rs:823` [reference] `binding_is_current`: `if !binding_is_current(generation, state.chain.current_binding_generation()) {`
+  - `kernel-wddm/src/vblank_chain.rs:844` [reference] `HandoffEntry`: `entry: HandoffEntry,`
+  - `kernel-wddm/src/vblank_chain.rs:883` [reference] `HandoffKind`: `if entry.kind == HandoffKind::DeferredNotify {`
 
 ## `mode_change_model` — WIRED
 
@@ -943,19 +943,18 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
 ## `mode_list` — PARTIAL
 
 - Source: `src/nvidia/src/gpu/display/mode_list.rs` (`gpu::display::mode_list`)
-- Public surface: 16 symbols; referenced: 2 (12%)
+- Public surface: 17 symbols; referenced: 2 (12%)
 - Referenced symbols: `MAX_MODES`, `ModeList`
-- KMD sites (9):
+- KMD sites (8):
 
   - `kernel-wddm/src/display_state.rs:30` [import] `MAX_MODES`: `use nv_win_core::gpu::display::mode_list::{ModeList, MAX_MODES};`
   - `kernel-wddm/src/display_state.rs:30` [import] `ModeList`: `use nv_win_core::gpu::display::mode_list::{ModeList, MAX_MODES};`
   - `kernel-wddm/src/display_state.rs:152` [reference] `ModeList`: `pub custom_modes: ModeList,`
   - `kernel-wddm/src/display_state.rs:155` [reference] `MAX_MODES`: `pub custom_totals: [(u32, u32); MAX_MODES],`
   - `kernel-wddm/src/display_state.rs:292` [reference] `MAX_MODES`: `if target_idx < MAX_MODES {`
-  - `kernel-wddm/src/display_state.rs:311` [reference] `ModeList`: `self.custom_modes = ModeList::new();`
-  - `kernel-wddm/src/display_state.rs:312` [reference] `MAX_MODES`: `self.custom_totals = [(0, 0); MAX_MODES];`
+  - `kernel-wddm/src/display_state.rs:313` [reference] `MAX_MODES`: `self.custom_totals = [(0, 0); MAX_MODES];`
   - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:20` [import] `MAX_MODES`: `use nv_win_core::gpu::display::mode_list::MAX_MODES;`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:506` [reference] `MAX_MODES`: `while i < custom.len() && i < MAX_MODES {`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:507` [reference] `MAX_MODES`: `while i < custom.len() && i < MAX_MODES {`
 
 ## `modeset_matrix_model` — PARTIAL
 
@@ -970,12 +969,12 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:334` [reference] `SupplementalMode`: `fn supplemental_signal_valid(sig: &SupplementalMode) -> bool {`
   - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:359` [reference] `SupplementalMode`: `unsafe fn fill_supplemental_mode(m: *mut u8, id: u32, sig: &SupplementalMode) {`
   - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:403` [reference] `SupplementalMode`: `signals: &[SupplementalMode],`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:479` [reference] `MAX_SUPPLEMENTAL_MODES`: `const SIG_ARRAY_BYTES: usize = size_of::<[SupplementalMode; MAX_SUPPLEMENTAL_MODES]>();`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:479` [reference] `SupplementalMode`: `const SIG_ARRAY_BYTES: usize = size_of::<[SupplementalMode; MAX_SUPPLEMENTAL_MODES]>();`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:492` [reference] `MAX_SUPPLEMENTAL_MODES`: `core::slice::from_raw_parts_mut(raw.cast::<SupplementalMode>(), MAX_SUPPLEMENTAL_MODES)`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:492` [reference] `SupplementalMode`: `core::slice::from_raw_parts_mut(raw.cast::<SupplementalMode>(), MAX_SUPPLEMENTAL_MODES)`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:495` [reference] `collect_edid_supplemental_modes`: `let mut len = match collect_edid_supplemental_modes(&edid_snapshot[..extent], 24, out) {`
-  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:514` [reference] `SupplementalMode`: `let sig = SupplementalMode {`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:480` [reference] `MAX_SUPPLEMENTAL_MODES`: `const SIG_ARRAY_BYTES: usize = size_of::<[SupplementalMode; MAX_SUPPLEMENTAL_MODES]>();`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:480` [reference] `SupplementalMode`: `const SIG_ARRAY_BYTES: usize = size_of::<[SupplementalMode; MAX_SUPPLEMENTAL_MODES]>();`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:493` [reference] `MAX_SUPPLEMENTAL_MODES`: `core::slice::from_raw_parts_mut(raw.cast::<SupplementalMode>(), MAX_SUPPLEMENTAL_MODES)`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:493` [reference] `SupplementalMode`: `core::slice::from_raw_parts_mut(raw.cast::<SupplementalMode>(), MAX_SUPPLEMENTAL_MODES)`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:496` [reference] `collect_edid_supplemental_modes`: `let mut len = match collect_edid_supplemental_modes(&edid_snapshot[..extent], 24, out) {`
+  - `kernel-wddm/src/dxgk/kmdod/vidpn.rs:515` [reference] `SupplementalMode`: `let sig = SupplementalMode {`
 
 ## `mpo_model` — PARTIAL
 
@@ -1153,15 +1152,15 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/vblank_chain.rs:54` [import] `InterruptKind`: `use nv_win_core::gpu::display::present_model::{`
   - `kernel-wddm/src/vblank_chain.rs:54` [import] `PresentFormat`: `use nv_win_core::gpu::display::present_model::{`
   - `kernel-wddm/src/vblank_chain.rs:259` [reference] `FlipFenceTracker`: `qcf_flip_tracker: FlipFenceTracker,`
-  - `kernel-wddm/src/vblank_chain.rs:442` [reference] `FlipFenceTracker`: `FlipFenceTracker::new(),`
-  - `kernel-wddm/src/vblank_chain.rs:1096` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, enable);`
-  - `kernel-wddm/src/vblank_chain.rs:1186` [reference] `PresentFormat`: `format: PresentFormat,`
-  - `kernel-wddm/src/vblank_chain.rs:1249` [reference] `PresentFormat`: `format: PresentFormat,`
-  - `kernel-wddm/src/vblank_chain.rs:1294` [reference] `PresentFormat`: `format: PresentFormat,`
-  - `kernel-wddm/src/vblank_chain.rs:1346` [reference] `PresentFormat`: `) -> (u64, Option<(u64, usize, u64, u32, u32, PresentFormat)>) {`
-  - `kernel-wddm/src/vblank_chain.rs:1620` [reference] `FlipFenceObservation`: `let next = FlipFenceObservation::new(`
-  - `kernel-wddm/src/vblank_chain.rs:2151` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, false);`
-  - `kernel-wddm/src/vblank_chain.rs:2215` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, true);`
+  - `kernel-wddm/src/vblank_chain.rs:443` [reference] `FlipFenceTracker`: `FlipFenceTracker::new(),`
+  - `kernel-wddm/src/vblank_chain.rs:1097` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, enable);`
+  - `kernel-wddm/src/vblank_chain.rs:1187` [reference] `PresentFormat`: `format: PresentFormat,`
+  - `kernel-wddm/src/vblank_chain.rs:1250` [reference] `PresentFormat`: `format: PresentFormat,`
+  - `kernel-wddm/src/vblank_chain.rs:1295` [reference] `PresentFormat`: `format: PresentFormat,`
+  - `kernel-wddm/src/vblank_chain.rs:1347` [reference] `PresentFormat`: `) -> (u64, Option<(u64, usize, u64, u32, u32, PresentFormat)>) {`
+  - `kernel-wddm/src/vblank_chain.rs:1621` [reference] `FlipFenceObservation`: `let next = FlipFenceObservation::new(`
+  - `kernel-wddm/src/vblank_chain.rs:2152` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, false);`
+  - `kernel-wddm/src/vblank_chain.rs:2216` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, true);`
 
 ## `present_queue_model` — PARTIAL
 
@@ -1509,14 +1508,14 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/vblank_chain.rs:59` [import] `VblankSource`: `use nv_win_core::gpu::display::vblank_notify_model::{`
   - `kernel-wddm/src/vblank_chain.rs:59` [import] `qpc_counts_to_ns`: `use nv_win_core::gpu::display::vblank_notify_model::{`
   - `kernel-wddm/src/vblank_chain.rs:196` [reference] `VblankNotifyChain`: `chain: VblankNotifyChain,`
-  - `kernel-wddm/src/vblank_chain.rs:394` [reference] `VblankNotifyChain`: `VblankNotifyChain::new(`
-  - `kernel-wddm/src/vblank_chain.rs:486` [reference] `qpc_counts_to_ns`: `qpc_counts_to_ns(freq, base, now)`
-  - `kernel-wddm/src/vblank_chain.rs:521` [reference] `ProofSnapshot`: `let mut snap: ProofSnapshot = state`
-  - `kernel-wddm/src/vblank_chain.rs:1098` [reference] `VblankSource`: `VblankSource::HardwareHead { head } => head,`
-  - `kernel-wddm/src/vblank_chain.rs:1099` [reference] `VblankSource`: `VblankSource::None => {`
-  - `kernel-wddm/src/vblank_chain.rs:1670` [reference] `VblankSource`: `VblankSource::HardwareHead { head: armed } if armed == head`
-  - `kernel-wddm/src/vblank_chain.rs:2139` [reference] `VblankSource`: `if let VblankSource::HardwareHead { head } = state.chain.source() {`
-  - `kernel-wddm/src/vblank_chain.rs:2175` [reference] `VblankSource`: `VblankSource::HardwareHead { head } => Some(head),`
+  - `kernel-wddm/src/vblank_chain.rs:395` [reference] `VblankNotifyChain`: `VblankNotifyChain::new(`
+  - `kernel-wddm/src/vblank_chain.rs:487` [reference] `qpc_counts_to_ns`: `qpc_counts_to_ns(freq, base, now)`
+  - `kernel-wddm/src/vblank_chain.rs:522` [reference] `ProofSnapshot`: `let mut snap: ProofSnapshot = state`
+  - `kernel-wddm/src/vblank_chain.rs:1099` [reference] `VblankSource`: `VblankSource::HardwareHead { head } => head,`
+  - `kernel-wddm/src/vblank_chain.rs:1100` [reference] `VblankSource`: `VblankSource::None => {`
+  - `kernel-wddm/src/vblank_chain.rs:1671` [reference] `VblankSource`: `VblankSource::HardwareHead { head: armed } if armed == head`
+  - `kernel-wddm/src/vblank_chain.rs:2140` [reference] `VblankSource`: `if let VblankSource::HardwareHead { head } = state.chain.source() {`
+  - `kernel-wddm/src/vblank_chain.rs:2176` [reference] `VblankSource`: `VblankSource::HardwareHead { head } => Some(head),`
 
 ## `video_engine_model` — UNWIRED
 
@@ -1623,7 +1622,7 @@ Totals: 77 models — WIRED 7, PARTIAL 36, UNWIRED 34.
   - `kernel-wddm/src/display_state.rs:35` [import] `DeclaredVrrRange`: `use nv_win_core::gpu::display::vrr_range_model::{parse_vrr_range_or_none, DeclaredVrrRange};`
   - `kernel-wddm/src/display_state.rs:35` [import] `parse_vrr_range_or_none`: `use nv_win_core::gpu::display::vrr_range_model::{parse_vrr_range_or_none, DeclaredVrrRange};`
   - `kernel-wddm/src/display_state.rs:126` [reference] `DeclaredVrrRange`: `pub vrr: Option<DeclaredVrrRange>,`
-  - `kernel-wddm/src/display_state.rs:502` [reference] `parse_vrr_range_or_none`: `let vrr = parse_vrr_range_or_none(&src[..extent]);`
+  - `kernel-wddm/src/display_state.rs:503` [reference] `parse_vrr_range_or_none`: `let vrr = parse_vrr_range_or_none(&src[..extent]);`
 
 ## `wddm_ddi_contracts_model` — UNWIRED
 

@@ -13,7 +13,7 @@ modules, `src/nvidia/tests/**`, or `#[cfg(test)]` spans). Coverage is
 call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 956 pub fns in 73 files, 956 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 957 pub fns in 73 files, 957 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
@@ -69,7 +69,7 @@ Totals: 956 pub fns in 73 files, 956 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/hw_flip_queue_model.rs` | 10 | 10 | - |
 | `src/nvidia/src/gpu/display/isr_handoff_model.rs` | 17 | 17 | - |
 | `src/nvidia/src/gpu/display/mode_change_model.rs` | 2 | 2 | - |
-| `src/nvidia/src/gpu/display/mode_list.rs` | 12 | 12 | - |
+| `src/nvidia/src/gpu/display/mode_list.rs` | 13 | 13 | - |
 | `src/nvidia/src/gpu/display/modeset_matrix_model.rs` | 14 | 14 | - |
 | `src/nvidia/src/gpu/display/modeset_transition_executor.rs` | 1 | 1 | - |
 | `src/nvidia/src/gpu/display/mpo_model.rs` | 14 | 14 | - |
