@@ -8,6 +8,8 @@ use nv_win_core::gpu::nvml_policy_model::{policy_for, report_from_snapshot, Pcie
 use nv_win_core::gpu::telemetry::{to_adapter_perfdata, GpuTelemetrySnapshot};
 
 const DXGK: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
+const ADMIN: &str = include_str!("../../../kernel-wddm/src/admin.rs");
+const ESCAPE_PARAMS: &str = include_str!("../../../src/common/abi/src/escape_params.rs");
 
 fn source_section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
     let start_at = source.find(start).unwrap_or(source.len());
@@ -231,6 +233,60 @@ fn kmd_escape_refuses_clk_get_info_without_fabricated_table() {
         !escape.contains("esc_cmd == 0x2080_1002"),
         "fabricated CLK escape branch survived"
     );
+}
+
+#[test]
+fn admin_refuses_clk_get_info_without_fabricated_domain_table() {
+    // T4 (`docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md` §6/T4): the admin
+    // route must refuse pointer-bearing CLK_GET_INFO before copying user
+    // params (caller buffer untouched, no fabricated kHz table).
+    let handler = source_section(
+        ADMIN,
+        "unsafe fn handle_admin_rm_control_nvos54(",
+        "unsafe fn handle_admin_device_control(",
+    );
+    let refuse_at = handler
+        .find("req.cmd == nv_win_abi::escape_params::CMD_CLK_GET_INFO")
+        .expect("admin CLK_GET_INFO refusal missing");
+    let first_user_copy = handler
+        .find("copy_from_user(req.params")
+        .expect("admin bounce-copy anchor missing");
+    assert!(
+        refuse_at < first_user_copy,
+        "admin CLK refusal must precede the params copy so the caller buffer stays untouched"
+    );
+    let head = &handler[refuse_at..];
+    assert!(
+        head.contains("req.status = NvStatus::NOT_SUPPORTED.0;"),
+        "admin CLK refusal must report NOT_SUPPORTED"
+    );
+    for fabricated in [
+        "clk_freq_khz_for_domain",
+        "write_clk_entry_freqs",
+        "14_000_000",
+        "2_407_000",
+        "1_500_000",
+        "0x2080_1002",
+    ] {
+        assert!(
+            !handler.contains(fabricated),
+            "fabricated admin CLK artifact survived: {fabricated}"
+        );
+    }
+    assert!(
+        !ESCAPE_PARAMS.contains("clk_freq_khz_for_domain"),
+        "fabricated CLK domain helper survived in escape_params"
+    );
+    assert!(
+        !ESCAPE_PARAMS.contains("write_clk_entry_freqs"),
+        "fabricated CLK entry writer survived in escape_params"
+    );
+    for fabricated in ["14_000_000", "2_407_000", "1_500_000"] {
+        assert!(
+            !ESCAPE_PARAMS.contains(fabricated),
+            "fabricated CLK constant survived in escape_params: {fabricated}"
+        );
+    }
 }
 
 #[test]

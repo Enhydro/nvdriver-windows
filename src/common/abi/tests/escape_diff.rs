@@ -15,12 +15,11 @@
 //! crates, bounded work per case.
 
 use nv_win_abi::escape_params::{
-    build_bus_get_info_v2, classify_admin_ioctl, clk_freq_khz_for_domain, cmd_family_gsp_eligible,
-    is_clk_get_info_escape, is_local_first_cmd, parse_admin_escape_id_sub,
-    parse_alloc_reply_targets, parse_bus_get_info_params, parse_clk_get_info_params,
-    parse_gr_get_info_params, parse_nv0000_name_ptr, parse_nv0000_string_ptrs,
-    parse_nvos54_request, patch_bus_get_info_v2, write_clk_entry_freqs, AdminIoctlKind,
-    AllocReplyTargets, Nv0000StringPtrs, PointerListParams, BUS_GET_INFO_V2_SIZE,
+    build_bus_get_info_v2, classify_admin_ioctl, cmd_family_gsp_eligible, is_clk_get_info_escape,
+    is_local_first_cmd, parse_admin_escape_id_sub, parse_alloc_reply_targets,
+    parse_bus_get_info_params, parse_clk_get_info_params, parse_gr_get_info_params,
+    parse_nv0000_name_ptr, parse_nv0000_string_ptrs, parse_nvos54_request, patch_bus_get_info_v2,
+    AdminIoctlKind, AllocReplyTargets, Nv0000StringPtrs, PointerListParams, BUS_GET_INFO_V2_SIZE,
 };
 use nv_win_abi::le::{u32_at, u64_at};
 use nv_win_abi::rpc_reply::{
@@ -148,14 +147,6 @@ fn oracle_patch_bus(buf: &mut [u8], pci_bus: u32) {
         } else if idx == 0x0f && val == 0 {
             buf[base + 4..base + 8].copy_from_slice(&pci_bus.to_le_bytes());
         }
-    }
-}
-
-fn oracle_clk_freq(dom: u32) -> u32 {
-    match dom {
-        0x0000_0020 | 0x0000_0040 => 14_000_000,
-        0x0000_0001 | 0x0000_0080 | 0x0001_0000 => 2_407_000,
-        _ => 1_500_000,
     }
 }
 
@@ -529,7 +520,7 @@ fn diff_bus_v2_build_and_patch() {
 }
 
 #[test]
-fn diff_nv0000_ptrs_and_clk() {
+fn diff_nv0000_ptrs() {
     let mut rng = XorShift::new(0xE5C6);
     for _ in 0..512 {
         let blen = rng.below(48);
@@ -541,45 +532,6 @@ fn diff_nv0000_ptrs_and_clk() {
         };
         assert_eq!(parse_nv0000_string_ptrs(&buf), want);
         assert_eq!(parse_nv0000_name_ptr(&buf), u64_at(&buf, 0x10).unwrap_or(0));
-    }
-    // Domain sweep: edges + random.
-    let mut domains: Vec<u32> = vec![
-        0x20,
-        0x40,
-        0x01,
-        0x80,
-        0x1_0000,
-        0,
-        0x21,
-        0x41,
-        0x02,
-        0x81,
-        0x2_0000,
-        u32::MAX,
-    ];
-    for _ in 0..256 {
-        domains.push(rng.u32v());
-    }
-    for dom in domains {
-        assert_eq!(
-            clk_freq_khz_for_domain(dom),
-            oracle_clk_freq(dom),
-            "dom={dom:#x}"
-        );
-    }
-    // Entry freq writes across lengths (kernel entry is fixed 28B).
-    for len in [0usize, 8, 12, 16, 28, 64] {
-        let mut a = rng.buffer(len);
-        let mut b = a.clone();
-        let freq = rng.u32v();
-        if len >= 12 {
-            a[0x08..0x0c].copy_from_slice(&freq.to_le_bytes());
-        }
-        if len >= 16 {
-            a[0x0c..0x10].copy_from_slice(&freq.to_le_bytes());
-        }
-        write_clk_entry_freqs(&mut b, freq);
-        assert_eq!(a, b, "entry len={len}");
     }
 }
 
@@ -818,11 +770,8 @@ fn fuzz_extracted_decoders_never_panic() {
         let _ = parse_channel_create_id(&buf);
         let mut copy = buf.clone();
         patch_bus_get_info_v2(&mut copy, rng.u32v());
-        let mut entry = buf.clone();
-        write_clk_entry_freqs(&mut entry, rng.u32v());
         let mut bus = buf.clone();
         let _ = build_bus_get_info_v2(&mut bus, rng.u32v());
-        let _ = clk_freq_khz_for_domain(rng.u32v());
         let _ = is_local_first_cmd(rng.u32v());
         let _ = cmd_family_gsp_eligible(rng.u32v());
         let _ = is_valid_user_range(rng.next_u64(), rng.below(0x1_0000_0000));

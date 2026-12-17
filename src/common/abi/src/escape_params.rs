@@ -270,29 +270,6 @@ pub fn parse_nv0000_name_ptr(params: &[u8]) -> u64 {
     u64_at(params, 0x10).unwrap_or(0)
 }
 
-/// Model clock (kHz) reported for a `NV2080_CTRL_CLK_INFO` domain:
-/// memory domains report GDDR7 MCLK, GPC/SYS domains the fabric
-/// clock, everything else the default engine clock.
-pub const fn clk_freq_khz_for_domain(domain: u32) -> u32 {
-    match domain {
-        0x0000_0020 | 0x0000_0040 => 14_000_000,
-        0x0000_0001 | 0x0000_0080 | 0x0001_0000 => 2_407_000,
-        _ => 1_500_000,
-    }
-}
-
-/// Write the actual/target frequencies (`+0x08` and `+0x0c`) of one
-/// 28-byte `NV2080_CTRL_CLK_INFO` entry. No-op when `entry` is too
-/// short to hold both fields.
-pub fn write_clk_entry_freqs(entry: &mut [u8], freq_khz: u32) {
-    if let Some(slot) = entry.get_mut(0x08..0x0c) {
-        slot.copy_from_slice(&freq_khz.to_le_bytes());
-    }
-    if let Some(slot) = entry.get_mut(0x0c..0x10) {
-        slot.copy_from_slice(&freq_khz.to_le_bytes());
-    }
-}
-
 /// Pointer-based root-allocation reply targets
 /// (`RM_ALLOC_NVOS21`/`RM_ALLOC_WITH_RIGHTS` escapes): the class id,
 /// the new handle slot, and the user `pAllocParms` pointer the
@@ -374,17 +351,6 @@ mod tests {
         assert_eq!(classify_admin_ioctl(0x08DE_0009), None);
         assert_eq!(classify_admin_ioctl(0), None);
         assert_eq!(classify_admin_ioctl(u32::MAX), None);
-    }
-
-    #[test]
-    fn clk_domain_mapping() {
-        assert_eq!(clk_freq_khz_for_domain(0x20), 14_000_000);
-        assert_eq!(clk_freq_khz_for_domain(0x40), 14_000_000);
-        assert_eq!(clk_freq_khz_for_domain(0x01), 2_407_000);
-        assert_eq!(clk_freq_khz_for_domain(0x80), 2_407_000);
-        assert_eq!(clk_freq_khz_for_domain(0x1_0000), 2_407_000);
-        assert_eq!(clk_freq_khz_for_domain(0), 1_500_000);
-        assert_eq!(clk_freq_khz_for_domain(u32::MAX), 1_500_000);
     }
 
     #[test]

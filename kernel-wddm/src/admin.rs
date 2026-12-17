@@ -223,6 +223,19 @@ unsafe fn handle_admin_rm_control_nvos54(
         return Ok(total);
     }
 
+    // T4-refuse (`docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md` §6/T4):
+    // pointer-bearing CLK_GET_INFO has no validated live-forward reply
+    // shape, so refuse fail-closed before any user copy: the caller's
+    // params and pointer-list entries stay untouched and no fabricated
+    // kHz table is ever written.
+    if req.cmd == nv_win_abi::escape_params::CMD_CLK_GET_INFO {
+        req.status = NvStatus::NOT_SUPPORTED.0;
+        let _ = req.encode(&mut buf[payload_off..payload_off + RmControl::SIZE]);
+        buf[NvAdminIoctlHeader::SIZE + 0x2c..NvAdminIoctlHeader::SIZE + 0x30]
+            .copy_from_slice(&NVL_ESC_STATUS_SUCCESS.to_le_bytes());
+        return Ok(total);
+    }
+
     let bounce_raw = if psize > 0 && req.params != 0 {
         // SAFETY: allocation size was validated above; the returned pointer is null-checked immediately below before any use
         let p = unsafe { ExAllocatePool2(POOL_FLAG_NON_PAGED, psize, NVWIN_POOL_TAG) };
@@ -501,23 +514,6 @@ unsafe fn handle_admin_rm_control_nvos54(
                             }),
                         )
                     };
-                }
-            } else if req.cmd == 0x2080_1002 && psize >= 16 {
-                // NV2080_CTRL_CMD_CLK_GET_INFO: +0x00 flags, +0x04 listSize, +0x08 NvP64 list
-                // Each NV2080_CTRL_CLK_INFO entry is 28 bytes (+0x04 domain, +0x08 actualFreq, +0x0c targetFreq).
-                if let Some(list) = nv_win_abi::escape_params::parse_clk_get_info_params(slice) {
-                    let mut entry = [0u8; 28];
-                    for i in 0..list.count {
-                        let ea = list.ptr.wrapping_add((i * 28) as u64);
-                        // SAFETY: user pointer/length are the request fields validated above; the nt copy wrapper reports failure instead of faulting
-                        if unsafe { copy_from_user(ea, &mut entry) } {
-                            let dom = u32_at(&entry, 0x04).unwrap_or(0);
-                            let freq_khz = nv_win_abi::escape_params::clk_freq_khz_for_domain(dom);
-                            nv_win_abi::escape_params::write_clk_entry_freqs(&mut entry, freq_khz);
-                            // SAFETY: user pointer/length are the request fields validated above; the nt copy wrapper reports failure instead of faulting
-                            let _ = unsafe { copy_to_user(ea, &entry) };
-                        }
-                    }
                 }
             }
             // SAFETY: user pointer/length are the request fields validated above; the nt copy wrapper reports failure instead of faulting
