@@ -335,6 +335,14 @@ impl PresentGate {
         }
     }
 
+    /// Current lifecycle state for read-only DDI decisions (R3
+    /// `QueryEngineStatus` reports not-responsive while
+    /// `TdrResetting`). Callers synchronize via the adapter
+    /// `state_lock`.
+    pub fn lifecycle_state(&self) -> LifecycleState {
+        self.lifecycle
+    }
+
     /// TDR reset/restart sequencing. Returns `(to_state, plan_len)`.
     pub fn note_tdr(&mut self, reset: bool) -> (u64, u64) {
         self.clear_gate6_permits();

@@ -1248,6 +1248,173 @@ fn tdr_r1_r4_kernel_seats_pinned() {
     );
 }
 
+/// TDR R2/R3/R5/R6/R7 kernel-seat pins (spec `docs/TDR_RECOVERY_KERNEL_SPEC.md`
+/// §7): lifecycle flip and core state folded into the first lock hold
+/// before the fence loop (R2); QueryEngineStatus reads the lifecycle
+/// and logs engine-ordinal validity (R3); CollectDbgInfo uses the pure
+/// bounded 32 B encoder, documented null-args status, and lock-free
+/// mirrors refreshed at Reset/Restart/Preempt (R5); the poller pause
+/// gate is set before fence disposition, checked by the poller, and
+/// cleared at Restart/Stop/Remove (R6); per-engine TDR is still not
+/// advertised and no TDR seat can reach FLR/GSP reset hardware (R7/§5).
+#[test]
+fn tdr_r2_r3_r5_r6_r7_kernel_seats_pinned() {
+    fn squash(s: &str) -> String {
+        s.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+    fn segment<'a>(src: &'a str, needle: &str) -> &'a str {
+        let start = src.find(needle).expect("seat missing");
+        let rest = &src[start..];
+        let end = rest[1..]
+            .find("\nunsafe extern")
+            .map(|e| e + 1)
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
+    let query_seg = squash(segment(DXGK_RS, "fn dxgk_ddi_query_engine_status("));
+    let engine_seg = squash(segment(DXGK_RS, "fn dxgk_ddi_reset_engine("));
+    let preempt_seg = squash(segment(DXGK_RS, "fn dxgk_ddi_preempt_command("));
+    let reset_seg = squash(segment(DXGK_RS, "fn dxgk_ddi_reset_from_timeout("));
+    let restart_seg = squash(segment(DXGK_RS, "fn dxgk_ddi_restart_from_timeout("));
+    let collect_seg = squash(segment(DXGK_RS, "fn dxgk_ddi_collect_dbg_info("));
+    let poller_seg = squash(segment(DXGK_RS, "fn hw_completion_poller("));
+    let stop_seg = squash(segment(DXGK_RS, "fn dxgk_ddi_stop_device("));
+    let remove_seg = squash(segment(DXGK_RS, "fn dxgk_ddi_remove_device("));
+    let dxgk = squash(DXGK_RS);
+
+    // R2: one lock hold, lifecycle flip FIRST -> EN clear -> flip drain
+    // -> core state flip -> fence disposition loop.
+    let note_at = reset_seg
+        .find("ctx.present_gate.note_tdr(true)")
+        .expect("R2 note_tdr seat missing");
+    let en_at = reset_seg
+        .find("crate::vblank_chain::control_vblank(")
+        .expect("R2 EN-clear seat missing");
+    let drain_at = reset_seg
+        .find("crate::vblank_chain::tdr_reset(")
+        .expect("R2 drain seat missing");
+    let core_at = reset_seg
+        .find("ctx.wddm_state.reset_from_timeout()")
+        .expect("R2 core state seat missing");
+    let hw_at = reset_seg
+        .find("ctx.hw_exec")
+        .expect("R2 fence loop seat missing");
+    assert!(note_at < en_at, "R2: lifecycle flip must precede EN clear");
+    assert!(en_at < drain_at, "R2: EN clear must precede flip drain");
+    assert!(
+        drain_at < core_at,
+        "R2: flip drain must precede core state flip"
+    );
+    assert!(
+        core_at < hw_at,
+        "R2: mode flip must precede fence disposition loop"
+    );
+    assert_eq!(
+        reset_seg.matches("state_lock.lock_raise_to_dpc()").count(),
+        1,
+        "R2: steps 1-4+7 must run in one lock hold"
+    );
+
+    // R3: pure decision + lifecycle read + engine-ordinal validity log.
+    for pin in [
+        "query_engine_status_decision(",
+        "ctx.present_gate.lifecycle_state()",
+        "u64::from(decision.engine_ordinal_valid)",
+    ] {
+        assert!(
+            query_seg.contains(pin),
+            "QueryEngineStatus missing R3 pin: {pin}"
+        );
+    }
+
+    // R4: engine reset already pinned; scope keeps per-engine order.
+    assert!(engine_seg.contains("reset_engine_verdict("));
+
+    // PreemptCommand: always-success pure decision on every path,
+    // including null args (no INVALID_PARAMETER error shape).
+    for pin in [
+        "preempt_command_decision(",
+        "tdr_outcome_status(decision.outcome)",
+        "publish_tdr_dbg_mirrors(ctx)",
+    ] {
+        assert!(
+            preempt_seg.contains(pin),
+            "PreemptCommand missing pin: {pin}"
+        );
+    }
+    assert!(
+        !preempt_seg.contains("INVALID_PARAMETER"),
+        "PreemptCommand must never return the 0x119/0x2 error shape"
+    );
+
+    // R5: CollectDbgInfo uses the pure bounded encoder, a documented
+    // null-args status (UNSUCCESSFUL), and lock-free mirrors written at
+    // Reset/Restart/Preempt seats.
+    for pin in [
+        "collect_dbg_info_decision(",
+        "encode_collect_dbg_info_payload(",
+        "copy_nonoverlapping(",
+        "NtStatus::UNSUCCESSFUL",
+    ] {
+        assert!(
+            collect_seg.contains(pin),
+            "CollectDbgInfo missing R5 pin: {pin}"
+        );
+    }
+    assert!(
+        !collect_seg.contains("INVALID_PARAMETER"),
+        "CollectDbgInfo null args must use a Learn-documented status (R5)"
+    );
+    assert!(reset_seg.contains("publish_tdr_dbg_mirrors(ctx)"));
+    assert!(restart_seg.contains("publish_tdr_dbg_mirrors(ctx)"));
+    assert!(dxgk.matches("publish_tdr_dbg_mirrors(ctx)").count() >= 3);
+
+    // R6: poller pause gate set before fence disposition, poller checks
+    // it before notifying, Restart/Stop/Remove clear it.
+    let active_set = reset_seg
+        .find("ctx.tdr_active.store(1,Ordering::Release)")
+        .expect("R6 tdr_active set missing");
+    assert!(
+        active_set < hw_at,
+        "R6: tdr_active must be set before the fence-disposition loop"
+    );
+    let poller_check = poller_seg
+        .find("ctx.tdr_active.load(Ordering::Acquire)!=0")
+        .expect("R6 poller gate check missing");
+    let poller_notify = poller_seg
+        .find("notify_dma_completed_sync(")
+        .expect("R6 poller notify missing");
+    assert!(
+        poller_check < poller_notify,
+        "R6: poller must check tdr_active before notifying"
+    );
+    assert!(restart_seg.contains("ctx.tdr_active.store(0,Ordering::Release)"));
+    assert!(stop_seg.contains("ctx.tdr_active.store(0,Ordering::Release)"));
+    assert!(remove_seg.contains("ctx.tdr_active.store(0,Ordering::Release)"));
+
+    // R7/§5: per-engine TDR still not advertised; no TDR seat reaches
+    // FLR or the boot-only reset interface.
+    assert!(
+        !DXGK_RS.contains("SupportPerEngineTDR"),
+        "R7: SupportPerEngineTDR must stay unadvertised (O1/O2 open)"
+    );
+    for (name, seg) in [
+        ("QueryEngineStatus", &query_seg),
+        ("ResetEngine", &engine_seg),
+        ("PreemptCommand", &preempt_seg),
+        ("ResetFromTimeout", &reset_seg),
+        ("RestartFromTimeout", &restart_seg),
+        ("CollectDbgInfo", &collect_seg),
+    ] {
+        assert!(
+            !seg.contains("try_function_level_reset")
+                && !seg.contains("SecondaryBusReset")
+                && !seg.contains("ResetGspRm"),
+            "{name} must never reach FLR/GSP reset hardware (§5)"
+        );
+    }
+}
+
 #[test]
 fn stageb_s1b_sampler_pinned() {
     // S1b sampler seat (plan s10/OQ-W1): bounded read-only BAR1

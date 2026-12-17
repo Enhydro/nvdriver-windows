@@ -213,12 +213,6 @@
     {
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_preempt_command",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_present",
       "kind": "missing_irql_doc"
     },
@@ -412,12 +406,6 @@
       "call": "",
       "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_update_active_vid_pn_present_path",
-      "kind": "missing_irql_doc"
-    },
-    {
-      "call": "",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "hw_completion_poller",
       "kind": "missing_irql_doc"
     },
     {

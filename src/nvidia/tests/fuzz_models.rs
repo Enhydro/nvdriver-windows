@@ -9522,3 +9522,200 @@ fn fuzz_tdr_recovery_clamp_matches_reference() {
         }
     }
 }
+
+/// Pure TDR-recovery decisions invariant fuzz (R2/R3/R5/R6 plus R7
+/// gate): ordered reset/restart plans never use FLR and keep the GSP
+/// exclusion, QueryEngineStatus is not-responsive during TdrResetting,
+/// CollectDbgInfo clamps to 32 B and preserves its field layout,
+/// PreemptCommand always succeeds, and per-engine TDR advertizing
+/// stays fail-closed unless every prerequisite is confirmed.
+#[test]
+fn fuzz_tdr_recovery_pure_decisions() {
+    use nv_win_core::gpu::chip_arch::ArchFamily;
+    use nv_win_core::gpu::power_lifecycle_model::LifecycleState;
+    use nv_win_core::tdr_recovery::{
+        collect_dbg_info_decision, encode_collect_dbg_info_payload,
+        per_engine_tdr_advertise_verdict, preempt_command_decision, query_engine_status_decision,
+        reset_from_timeout_decision, restart_from_timeout_decision, tdr_gsp_reset_action,
+        tdr_may_use_flr, tdr_reset_order_decision, CollectDbgInfoVerdict,
+        PerEngineTdrAdvertisePrereqs, PerEngineTdrAdvertiseVerdict, PreemptAction,
+        TdrDbgInfoRecord, TdrDdiOutcome, TdrFenceDisposition, TdrResetOrderStep, TdrResetScope,
+        DBGINFO_PAYLOAD_LEN, TDR_RESET_ORDER, TDR_RESTART_ORDER,
+    };
+    const ARCHS: [ArchFamily; 11] = [
+        ArchFamily::Maxwell1,
+        ArchFamily::Maxwell2,
+        ArchFamily::Pascal,
+        ArchFamily::Volta,
+        ArchFamily::Turing,
+        ArchFamily::Ampere,
+        ArchFamily::Hopper,
+        ArchFamily::Ada,
+        ArchFamily::Blackwell1,
+        ArchFamily::Blackwell2,
+        ArchFamily::Rubin,
+    ];
+    const STATES: [LifecycleState; 10] = [
+        LifecycleState::Uninitialized,
+        LifecycleState::Starting,
+        LifecycleState::RunningD0,
+        LifecycleState::TransitioningD3,
+        LifecycleState::SleepingD3,
+        LifecycleState::ResumingD0,
+        LifecycleState::Stopping,
+        LifecycleState::Stopped,
+        LifecycleState::SurpriseRemoved,
+        LifecycleState::TdrResetting,
+    ];
+    let mut rng = XorShift::new(0x7d72_0002);
+    assert!(!tdr_may_use_flr());
+    for _ in 0..10_000 {
+        let node = rng.boolean();
+        let state = STATES[rng.below(STATES.len())];
+        let engine = rng.u32v();
+        let q = query_engine_status_decision(node, state, engine);
+        let tdr = matches!(state, LifecycleState::TdrResetting);
+        assert_eq!(q.tdr_resetting, tdr);
+        assert_eq!(q.responsive, node && !tdr);
+        assert_eq!(q.engine_status, if node && !tdr { 1 } else { 0 });
+        assert_eq!(q.engine_ordinal_valid, node && engine == 0);
+
+        let scope = if rng.boolean() {
+            TdrResetScope::AdapterWide
+        } else {
+            TdrResetScope::PerEngine
+        };
+        let arch = ARCHS[rng.below(ARCHS.len())];
+        let wired = rng.boolean();
+        let order = tdr_reset_order_decision(scope, arch, wired);
+        assert_eq!(order.steps, TDR_RESET_ORDER);
+        assert_eq!(order.len, TDR_RESET_ORDER.len());
+        assert!(order.flr_forbidden);
+        assert_eq!(order.gsp_action, tdr_gsp_reset_action(arch, wired));
+        assert_eq!(
+            order.fence_disposition,
+            match scope {
+                TdrResetScope::AdapterWide => TdrFenceDisposition::AdvanceToSubmittedAdapterWide,
+                TdrResetScope::PerEngine => TdrFenceDisposition::ClampAbortedFence,
+            }
+        );
+        assert_eq!(order.steps[0], TdrResetOrderStep::LifecycleFlipFirst);
+        assert_eq!(
+            order.steps[order.len - 1],
+            TdrResetOrderStep::MarkRestartReady
+        );
+
+        let args = rng.boolean();
+        let rf = reset_from_timeout_decision(args, state, scope, arch, wired);
+        assert_eq!(
+            rf.outcome,
+            if args {
+                TdrDdiOutcome::Success
+            } else {
+                TdrDdiOutcome::InvalidParameter
+            }
+        );
+        assert_eq!(rf.order, order);
+        let code = rng.next_u64();
+        let rs = restart_from_timeout_decision(args, state, code);
+        assert_eq!(
+            rs.outcome,
+            if args {
+                TdrDdiOutcome::Success
+            } else {
+                TdrDdiOutcome::InvalidParameter
+            }
+        );
+        assert_eq!(rs.order, TDR_RESTART_ORDER);
+        assert_eq!(rs.chain_restart_code, code);
+        assert!(rs.must_return_success);
+        assert_eq!(
+            rs.lifecycle.ok,
+            matches!(state, LifecycleState::TdrResetting)
+        );
+
+        let has_buf = rng.boolean();
+        let size = rng.next_u64();
+        match collect_dbg_info_decision(args, has_buf, size) {
+            CollectDbgInfoVerdict::Unsuccessful => assert!(!args),
+            CollectDbgInfoVerdict::Success { written } => {
+                assert!(args);
+                assert!(written <= DBGINFO_PAYLOAD_LEN as u32);
+                if has_buf {
+                    assert_eq!(written, size.min(DBGINFO_PAYLOAD_LEN as u64) as u32);
+                } else {
+                    assert_eq!(written, 0);
+                }
+            }
+        }
+        let rec = TdrDbgInfoRecord {
+            reason: rng.u32v(),
+            reset_count: rng.u32v(),
+            rc_triggers: rng.u32v(),
+            node0_last_completed: rng.u32v(),
+            node0_last_notified: rng.u32v(),
+            node0_last_submitted: rng.u32v(),
+        };
+        let mut out = [0u8; DBGINFO_PAYLOAD_LEN];
+        encode_collect_dbg_info_payload(rec, &mut out);
+        assert_eq!(&out[8..12], &rec.reason.to_le_bytes()[..]);
+        assert_eq!(&out[12..16], &rec.reset_count.to_le_bytes()[..]);
+        assert_eq!(&out[16..20], &rec.rc_triggers.to_le_bytes()[..]);
+        assert_eq!(&out[20..24], &rec.node0_last_completed.to_le_bytes()[..]);
+        assert_eq!(&out[24..28], &rec.node0_last_notified.to_le_bytes()[..]);
+        assert_eq!(&out[28..32], &rec.node0_last_submitted.to_le_bytes()[..]);
+        let mut out2 = [0u8; DBGINFO_PAYLOAD_LEN];
+        encode_collect_dbg_info_payload(rec, &mut out2);
+        assert_eq!(out, out2);
+
+        let ctx = rng.boolean();
+        let pending = rng.boolean();
+        let fence = rng.u32v();
+        let completed = rng.u32v();
+        let p = preempt_command_decision(args, ctx, fence, pending, completed);
+        assert_eq!(p.outcome, TdrDdiOutcome::Success);
+        match p.action {
+            PreemptAction::MissingArguments => {
+                assert!(!args || !ctx);
+                assert!(!p.notify_dma_preempted);
+            }
+            PreemptAction::ReportCompletedOnly {
+                last_completed_fence,
+            } => {
+                assert!(args && ctx && !pending);
+                assert_eq!(last_completed_fence, completed);
+                assert!(p.notify_dma_preempted);
+            }
+            PreemptAction::SubmitPreempt {
+                preemption_fence_id,
+            } => {
+                assert!(args && ctx && pending);
+                assert_eq!(preemption_fence_id, fence);
+                assert!(p.notify_dma_preempted);
+            }
+        }
+
+        let prereqs = PerEngineTdrAdvertisePrereqs {
+            caps_offset_confirmed: rng.boolean(),
+            vm_call_pattern_confirmed: rng.boolean(),
+            query_status_r3_landed: rng.boolean(),
+            reset_engine_r4_landed: rng.boolean(),
+            qdeg_dependencies_audited: rng.boolean(),
+            node_count_reconciled: rng.boolean(),
+        };
+        let all_confirmed = prereqs.caps_offset_confirmed
+            && prereqs.vm_call_pattern_confirmed
+            && prereqs.query_status_r3_landed
+            && prereqs.reset_engine_r4_landed
+            && prereqs.qdeg_dependencies_audited
+            && prereqs.node_count_reconciled;
+        assert_eq!(
+            per_engine_tdr_advertise_verdict(prereqs),
+            if all_confirmed {
+                PerEngineTdrAdvertiseVerdict::Allow
+            } else {
+                PerEngineTdrAdvertiseVerdict::DenyFailClosed
+            }
+        );
+    }
+}
