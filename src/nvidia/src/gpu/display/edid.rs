@@ -28,14 +28,36 @@ pub const MAX_CTA_DTDS: usize = 6;
 /// Parser failure with the offending byte offset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EdidError {
-    ShortBuffer { offset: usize },
-    BadHeader { offset: usize },
-    BadChecksum { block: usize },
-    BadVersion { offset: usize },
-    BadDescriptor { offset: usize },
-    BadCta { offset: usize },
-    BadDataBlock { offset: usize },
-    UnsupportedDisplayId { offset: usize },
+    ShortBuffer {
+        offset: usize,
+    },
+    BadHeader {
+        offset: usize,
+    },
+    BadChecksum {
+        block: usize,
+    },
+    BadVersion {
+        offset: usize,
+    },
+    BadDescriptor {
+        offset: usize,
+    },
+    BadCta {
+        offset: usize,
+    },
+    BadDataBlock {
+        offset: usize,
+    },
+    UnsupportedDisplayId {
+        offset: usize,
+    },
+    /// Validated block count does not fit the `u8` descriptor-query slice
+    /// API (`1 + extension_count > u8::MAX`, e.g. a spec-maximal
+    /// 255-extension EDID has 256 blocks). Fail closed, never wrap.
+    TooManyBlocks {
+        blocks: usize,
+    },
 }
 
 /// Manufacturer / product identity (bytes 8..18).
@@ -729,6 +751,24 @@ pub fn validated_extent(buf: &[u8]) -> Result<usize, EdidError> {
     }
 }
 
+/// Validated block count (`1 + extension_count`) for the `u8`
+/// `child_model::query_descriptor` `validated_blocks` parameter.
+///
+/// Runs whole-buffer validation first and propagates any error unchanged
+/// (fail-closed: no partial extent). A count above `u8::MAX` (a
+/// spec-maximal 255-extension EDID needs 256 blocks) is refused with
+/// [`EdidError::TooManyBlocks`] rather than wrapped or saturated, per
+/// `docs/EDID_DESCRIPTOR_MODELIST_DESIGN.md` §3.
+pub fn validated_blocks_for_extent(buf: &[u8]) -> Result<u8, EdidError> {
+    let (_base, want) = validate_edid(buf)?;
+    match want.checked_add(1) {
+        Some(blocks) if blocks <= u8::MAX as usize => Ok(blocks as u8),
+        _ => Err(EdidError::TooManyBlocks {
+            blocks: want.saturating_add(1),
+        }),
+    }
+}
+
 /// Established-timings bit -> (width, height, hz). VESA EDID 1.4 s3.9.
 /// Bit index 0..23 covering bytes 35,36,37 in order (bit7..bit0 each).
 pub const fn established_mode(bit: u8) -> Option<(u32, u32, u32)> {
@@ -1078,6 +1118,75 @@ mod tests {
 
         // Declared 2 extensions but only 1 supplied fails closed.
         assert!(validated_extent(&blob(&[base2, cta])[..256]).is_err());
+    }
+
+    #[test]
+    fn validated_blocks_for_extent_is_fail_closed() {
+        // [A] u8 block-count helper for the query_descriptor slice API:
+        // base-only = 1, base+CTA = 2, base+2xCTA = 3.
+        let mut base0 = base_1080p60();
+        base0[126] = 0;
+        fix_checksum(&mut base0);
+        assert_eq!(validated_blocks_for_extent(&blob(&[base0])[..128]), Ok(1));
+
+        let mut base1 = base_1080p60();
+        base1[126] = 1;
+        fix_checksum(&mut base1);
+        let cta = cta_with_vic97();
+        assert_eq!(
+            validated_blocks_for_extent(&blob(&[base1, cta])[..256]),
+            Ok(2)
+        );
+
+        let mut base2 = base_1080p60();
+        base2[126] = 2;
+        fix_checksum(&mut base2);
+        assert_eq!(
+            validated_blocks_for_extent(&blob(&[base2, cta, cta])[..384]),
+            Ok(3)
+        );
+
+        // DisplayID extension counts as a validated block (no modes).
+        let mut did = [0u8; 128];
+        did[0] = DISPLAYID_TAG;
+        did[1] = 0x12;
+        fix_checksum(&mut did);
+        assert_eq!(
+            validated_blocks_for_extent(&blob(&[base1, did])[..256]),
+            Ok(2)
+        );
+
+        // Bad checksum, missing extension block, and short input all Err
+        // rather than returning a partial count.
+        let mut bad = blob(&[base2, cta, cta]);
+        bad[300] = bad[300].wrapping_add(1);
+        assert!(validated_blocks_for_extent(&bad[..384]).is_err());
+        assert!(validated_blocks_for_extent(&blob(&[base2, cta])[..256]).is_err());
+        assert!(validated_blocks_for_extent(&[]).is_err());
+        assert!(validated_blocks_for_extent(&base1[..64]).is_err());
+
+        // Spec-maximal 255 extensions = 256 blocks > u8::MAX: refused,
+        // never wrapped to 0 or saturated to 255.
+        let mut max_edid = [0u8; 256 * EDID_BLOCK_LEN];
+        let mut base255 = base_1080p60();
+        base255[126] = 255;
+        fix_checksum(&mut base255);
+        max_edid[..EDID_BLOCK_LEN].copy_from_slice(&base255);
+        let mut ext = [0u8; EDID_BLOCK_LEN];
+        ext[0] = 0x6d; // unknown extension: checksum-validated then skipped
+        ext[1] = 0x01;
+        fix_checksum(&mut ext);
+        let mut i = 1usize;
+        while i < 256 {
+            let off = i * EDID_BLOCK_LEN;
+            max_edid[off..off + EDID_BLOCK_LEN].copy_from_slice(&ext);
+            i += 1;
+        }
+        assert_eq!(validated_extent(&max_edid), Ok(256 * EDID_BLOCK_LEN));
+        assert_eq!(
+            validated_blocks_for_extent(&max_edid),
+            Err(EdidError::TooManyBlocks { blocks: 256 })
+        );
     }
 
     #[test]

@@ -96,6 +96,14 @@ a WDK constant. **[A]**
   explicitly rather than wrap (practical EDIDs declare ≤ 4 blocks;
   the refusal rule is recorded here, not guessed into the model).
   **[A]**
+  - **[A]/[V]** Landed helper (row 9): `edid::validated_blocks_for_extent(buf)
+    -> Result<u8, EdidError>` validates the whole blob, returns
+    `1 + extension_count` as `u8`, and refuses a count above `u8::MAX`
+    (255-extension EDID = 256 blocks) with `EdidError::TooManyBlocks
+    { blocks }` — never wraps or saturates. Host tests cover base/CTA/
+    2×CTA/DisplayID counts, bad checksum, missing block, short buffer,
+    and the 256-block refusal. Kernel retention/wiring stays absent per
+    §2/§6.
 - **[A]** `mode_list::build_from_edid_blocks(buf) ->
   Result<ModeList, EdidError>`: whole-blob entry point. Validates
   via `validate_edid`, builds base modes first (first base DTD
@@ -148,6 +156,11 @@ consistent with the mode-list harness expectation (roadmap rank 25).
 - **[A]** Named mutants, each RED-restored: extent ignoring
   extension checksums; multi-builder stopping after the first CTA
   block; cap raised so a 65th unique mode is stored. **[A]**
+- **[A]/[V]** Row-9 landed status: `validated_extent`,
+  `validated_blocks_for_extent` (including the >u8 refusal test), and
+  `build_from_edid_blocks` are in-tree and host-tested; the remaining
+  work is kernel retention/wiring (§2/§6, enabling lane), not model
+  or helper code.
 - **[A]** Gates: fmt/clippy (workspace, `-D warnings`), cargo test,
   kernel host type-check (unchanged kernel code), generated-docs
   freshness + docs-index (this doc is hand-written; audits
