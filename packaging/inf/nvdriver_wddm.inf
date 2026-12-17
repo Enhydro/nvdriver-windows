@@ -1,6 +1,7 @@
 ; Clean-room Windows WDDM INF for nvdriver-windows (pure-Rust KMD).
 ; Shaped per public Microsoft Learn display-INF documents; no
 ; proprietary INF text, binaries, or firmware are included.
+; SPDX-License-Identifier: MIT — see LICENSE at the repository root.
 ; x64-only package: no UserModeDriverNameWow until a 32-bit UMD ships.
 
 [Version]
