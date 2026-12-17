@@ -766,3 +766,7 @@ impl SimDpSink {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "sim_dp_sink/tests.rs"]
+mod tests;
