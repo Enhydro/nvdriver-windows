@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
+Totals: 63 models — WIRED 3, PARTIAL 25, UNWIRED 35.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -38,6 +38,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `first_workload_model` | `gpu::first_workload_model` | UNWIRED | 43 | 0% | 0 |
 | `flip_chain_model` | `gpu::display::flip_chain_model` | PARTIAL | 62 | 15% | 29 |
 | `flip_completion_model` | `gpu::display::flip_completion_model` | UNWIRED | 46 | 0% | 0 |
+| `frame_latency_model` | `gpu::display::frame_latency_model` | UNWIRED | 27 | 0% | 0 |
 | `gate5_rm_sequence_model` | `gpu::display::gate5_rm_sequence_model` | PARTIAL | 142 | 4% | 18 |
 | `gate5_rollback_model` | `gpu::display::gate5_rollback_model` | UNWIRED | 61 | 0% | 0 |
 | `gmmu_ga10x` | `gpu::gmmu_ga10x` | PARTIAL | 124 | 1% | 1 |
@@ -62,6 +63,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `pre_gsp_exec_model` | `gpu::pre_gsp_exec_model` | UNWIRED | 48 | 0% | 0 |
 | `present_blit_model` | `gpu::present_blit_model` | UNWIRED | 53 | 0% | 0 |
 | `present_model` | `gpu::display::present_model` | PARTIAL | 75 | 16% | 36 |
+| `present_queue_model` | `gpu::display::present_queue_model` | UNWIRED | 21 | 0% | 0 |
 | `rtd3_pm` | `gpu::rtd3_pm` | UNWIRED | 9 | 0% | 0 |
 | `scanout_plan` | `gpu::display::scanout_plan` | UNWIRED | 10 | 0% | 0 |
 | `scanout_register_model` | `gpu::display::scanout_register_model::scanout_register_model` | PARTIAL | 37 | 24% | 26 |
@@ -360,6 +362,13 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 
 - Source: `src/nvidia/src/gpu/display/flip_completion_model.rs` (`gpu::display::flip_completion_model`)
 - Public surface: 46 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `frame_latency_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/frame_latency_model.rs` (`gpu::display::frame_latency_model`)
+- Public surface: 27 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 
@@ -813,6 +822,13 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
   - `kernel-wddm/src/vblank_chain.rs:1224` [reference] `PresentFormat`: `) -> (u64, Option<(u64, usize, u64, u32, u32, PresentFormat)>) {`
   - `kernel-wddm/src/vblank_chain.rs:1816` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, false);`
   - `kernel-wddm/src/vblank_chain.rs:1877` [reference] `InterruptKind`: `.control_interrupt(InterruptKind::CrtcVsync, true);`
+
+## `present_queue_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/present_queue_model.rs` (`gpu::display::present_queue_model`)
+- Public surface: 21 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
 
 ## `rtd3_pm` — UNWIRED
 
