@@ -249,8 +249,10 @@ pub struct GspRuntimeSession {
     pub disp_pb_dma: Option<DmaAllocation>,
     /// RM client handle that owns the display channels (0 = none); freed on unload so the display engine is released.
     pub disp_client: u32,
-    /// Real EDID block 0 of the first connected display (Ampere GSP-RM probe); valid when `edid_valid`.
-    pub edid: [u8; 128],
+    /// Real EDID of the first connected display (Ampere GSP-RM probe):
+    /// widened to the retained 3-block extent (384 B) from the RPC reply;
+    /// valid when `edid_valid` (whole-buffer validation succeeded).
+    pub edid: [u8; crate::display_state::RETAINED_EDID_BYTES],
     pub edid_valid: bool,
     /// Window channel (NVC67E) push buffer.
     pub disp_win_pb_dma: Option<DmaAllocation>,

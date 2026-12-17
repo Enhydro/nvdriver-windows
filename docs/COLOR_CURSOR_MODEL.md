@@ -24,6 +24,21 @@
 
 **[A]** The earlier T-e finding (preset data exceeds the documented S3.16 range; white did not map to white under the old uniform-S3.16 application) is **resolved** by the S5.16/`[Cr,Y,Cb]` decoding above — the discrepancy was the model's decoding, not the table. Residual UNVERIFIED items are listed under UNVERIFIED below.
 
+## Gamma LUT / CSC generator module (D9, unwired)
+
+**[A]** `gamma_csc_model.rs` is a separate pure, unwired generator (no KMD
+caller and no `dxgk.rs` gamma-handler change; IMPL-16 owns the refusal).
+It provides `generate_identity_lut`, sink-gated `generate_srgb_to_pq_lut`
+(public sRGB EOTF + SMPTE ST 2084 PQ OETF with local deterministic f32
+log2/exp2; caller policy `white_nits` in `1..=10_000`, `UnsupportedBySink`
+checked first, monotone floor quantization), `generate_range_lut` for
+limited<->full mapping at 8/10/12 bpc nominal code tuples (limited->full
+clamps reserved superblack/headroom inputs to the endpoints; full->limited
+leaves reserved headroom unused), and typed `CscPreset` selection over the
+open FMT preset table in `color_cursor_model.rs` with `validate_csc`.
+Same f32/kernel-state caveat as the sRGB builder above; offline `[A]/[V]`
+tests only, no VM/HW execution. **[A]/[V]**
+
 ## Hardware cursor plane
 
 **[A]** Sizes are exactly 64, 128, and 256 pixels per the open modeset (`nvkms-evo3.c:6077-6087`); hotspot `(x, y)` must be strictly inside the size (`< size`); the surface is an opaque KMD id that must be nonzero. Formats are `Argb8888`, premultiplied `Argb8888`, and a legacy XOR mask path. **[A]**

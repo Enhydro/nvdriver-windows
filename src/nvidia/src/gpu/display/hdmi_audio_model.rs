@@ -397,6 +397,31 @@ pub struct EldInputs {
     pub sad_count: usize,
 }
 
+impl EldInputs {
+    /// KMD-side constructor (docs/CONTENT_PROTECTION_SPEC.md rule E1 /
+    /// Step 4): hard-forces `support_hdcp = false` unconditionally until a
+    /// real, gated OPM/HDCP link implementation exists. The ELD advertises
+    /// sink audio capabilities only and must not assert link encryption this
+    /// driver does not perform. Flipping the bit later requires both a real
+    /// HDCP link path and a per-connector capability source (E4).
+    pub const fn for_kmd(
+        cea_edid_ver: u8,
+        connector: EldConnector,
+        support_ai: bool,
+        speaker_bitmap24: u32,
+        sad_count: usize,
+    ) -> Self {
+        Self {
+            cea_edid_ver,
+            connector,
+            support_hdcp: false,
+            support_ai,
+            speaker_bitmap24,
+            sad_count,
+        }
+    }
+}
+
 /// 96-byte ELD buffer with its used length (`baseline_eld_len`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EldBuffer {
@@ -408,6 +433,12 @@ pub struct EldBuffer {
 /// speaker/CEA/monitor fields + zero padding to a 4-byte length.
 /// Exact HDA bit packing is UNVERIFIED; field order follows the RM header's
 /// description (`ctrl0073dfp.h:295`) and the HDA ELD field names.
+///
+/// SAD honesty (docs/CONTENT_PROTECTION_SPEC.md E2): this is a pure encoder
+/// of the caller's sink-declared CTA audio-block SADs only. It emits exactly
+/// `inputs.sad_count` descriptors from `sads` and never synthesizes one; a
+/// sink whose CTA block declares no audio yields `sad_count == 0` and an
+/// empty SAD list. The `support_hdcp` input bit is clamped clear (E1).
 pub fn encode_eld(
     inputs: &EldInputs,
     sads: &[ShortAudioDesc],
@@ -472,11 +503,16 @@ pub fn encode_eld(
             h[0] = ELD_VERSION;
             h[1] = len as u8;
             h[2] = inputs.cea_edid_ver;
+            // Content-protection rule E1 (docs/CONTENT_PROTECTION_SPEC.md):
+            // this driver performs no HDCP link encryption, so the ELD
+            // support_hdcp bit (header byte 3 bit 3) is forced clear at the
+            // encode entry regardless of `inputs.support_hdcp` — an input
+            // `true` can never reach the wire bytes. Flipping it later needs
+            // both a real gated HDCP link path and a per-connector source (E4).
             h[3] = (match inputs.connector {
                 EldConnector::Hdmi => 0u8,
                 EldConnector::DisplayPort => 1u8,
-            }) | (u8::from(inputs.support_ai) << 2)
-                | (u8::from(inputs.support_hdcp) << 3);
+            }) | (u8::from(inputs.support_ai) << 2);
             h[4] = inputs.sad_count as u8;
             h[5] = (inputs.speaker_bitmap24 & 0xff) as u8;
             h[6] = ((inputs.speaker_bitmap24 >> 8) & 0xff) as u8;

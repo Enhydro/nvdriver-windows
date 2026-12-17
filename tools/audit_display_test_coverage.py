@@ -5,7 +5,8 @@ For every ``pub fn`` in the pure display models under
 ``src/nvidia/src/gpu/display/**`` (excluding ``tests.rs`` companions
 and ``mod.rs``), verifies the function is *called* from test code:
 
-- ``tests.rs`` companion files anywhere under ``src/nvidia/src``;
+- ``tests.rs`` companion files and sibling test modules under
+  ``*/tests/**/*.rs`` anywhere under ``src/nvidia/src``;
 - integration tests under ``src/nvidia/tests/**``;
 - ``#[cfg(test)]`` spans inside display-module files themselves.
 
@@ -64,7 +65,8 @@ def test_corpus(root: Path) -> str:
     core = root / CORE_SRC
     if core.is_dir():
         for path in sorted(core.rglob("*.rs")):
-            if path.name == "tests.rs":
+            rel_parts = path.relative_to(core).parts
+            if path.name == "tests.rs" or "tests" in rel_parts[:-1]:
                 parts.append(_clean(path))
     tests_dir = root / "src" / "nvidia" / "tests"
     if tests_dir.is_dir():
@@ -89,7 +91,8 @@ def display_pub_fns(root: Path) -> Dict[str, List[str]]:
     if not display.is_dir():
         return result
     for path in sorted(display.rglob("*.rs")):
-        if path.name in ("tests.rs", "mod.rs"):
+        rel_parts = path.relative_to(display).parts
+        if path.name in ("tests.rs", "mod.rs") or "tests" in rel_parts[:-1]:
             continue
         cleaned = _clean(path)
         spans = audit_model_wiring.cfg_block_spans(cleaned)
@@ -205,8 +208,9 @@ def render_markdown(report: Dict[str, object]) -> str:
         "shrink-only — add a test call to shrink it).",
         "",
         "Every `pub fn` under `src/nvidia/src/gpu/display/**` must be called",
-        "from test code (`tests.rs` companions, `src/nvidia/tests/**`, or",
-        "`#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /",
+        "from test code (`tests.rs` companions, `*/tests/**/*.rs` sibling test",
+        "modules, `src/nvidia/tests/**`, or `#[cfg(test)]` spans). Coverage is",
+        "call-syntax based (`name(` /",
         "`.name(` in blanked test text), never prose mentions.",
         "",
         f"Totals: {totals['pub_fns']} pub fns in {totals['files']} files, "

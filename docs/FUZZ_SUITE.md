@@ -24,6 +24,7 @@ timeout 600 bash -c '
     --test fuzz_gate56_models --test fuzz_gate5_journal --test fuzz_gate5_rm_sequence \
     --test fuzz_gate5_rollback --test fuzz_gate6_rehearsal --test fuzz_gmmu_v1 \
     --test fuzz_isr_handoff --test fuzz_modeset_matrix --test fuzz_edid_cta_modes \
+    --test fuzz_custom_timing_vrr --test fuzz_vrr_range_formats --test fuzz_hdr_models \
     --test evo_method_stream_diff --test scanout_power_e2e_diff && \
   cargo test --release --manifest-path umd/nvdriver-umd/Cargo.toml --test fuzz_cmdstream'
 ```
@@ -185,6 +186,15 @@ invariants (distinct, <=64) on every `Ok`. Mutants proven RED
 then restored: extent ignores declared count, validator skips
 extension checksums, CTA walk bound raised past `dtd_off`, push
 dedupe removed, `MAX_MODES` 64->65.
+
+`src/nvidia/tests/fuzz_hdr_models.rs` — unwired F1/F2 HDR models:
+arbitrary buffers at every length 0..=256, truncations/corruptions of a
+valid EDID/CTA pair, a layout oracle differential for the CTA-861 HDR
+static metadata / colorimetry block decoders (reserved bits, lengths,
+optional luminance consistency), and seeded Advanced-Color decision
+invariants (`hdr_allowed` equals the sink ∩ depth ∩ model intersection;
+`DXGI_COLOR_SPACE_RESERVED`/HLG spaces never produced; MF chroma siting
+and subtype exact).
 
 `src/nvidia/tests/fuzz_models.rs` — pure-model state machines under
 seeded random op sequences (no-panic plus per-model invariants and

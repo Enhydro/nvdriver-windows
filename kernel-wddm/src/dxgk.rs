@@ -294,6 +294,8 @@ pub struct WddmAdapterContext {
     pub rm_server: RmServer,
     pub wddm_state: WddmState,
     pub display: DisplayEngine,
+    /// Retained display facts (WI-1..WI-8 stores; Phase A caps-neutral).
+    pub display_state: crate::display_state::DisplayState,
     /// Present/flip/vsync/interrupt/power model gate (P-Spark-12 consult
     /// layer; executes no hardware itself).
     pub present_gate: kmdod::present_gate::PresentGate,
@@ -1502,6 +1504,7 @@ pub(crate) mod kmdod;
 /// Gate-6 single-predicate owner, re-exported for the GSP-session
 /// delegation seat (`gsp_session::ampere` consults it at StartDevice).
 pub use kmdod::present_gate::PresentGate;
+mod display_hooks;
 mod paging_counters;
 mod perf_availability;
 mod power_log;
@@ -1795,6 +1798,12 @@ unsafe extern "system" fn dxgk_ddi_add_device(
         c.rm_server.init_zeroed();
         c.wddm_state.init_zeroed();
         c.display.init_zeroed();
+        if !c.display_state.init_in_place() {
+            // SAFETY: raw is the non-null pool block allocated above, freed
+            // exactly once on this early failure path before publication.
+            ExFreePoolWithTag(raw, NVWIN_POOL_TAG);
+            return NtStatus::INSUFFICIENT_RESOURCES.raw();
+        }
         c.present_gate = kmdod::present_gate::PresentGate::new();
         // SAFETY: c is the zeroed pool context; vblank_chain field storage
         // is valid and uninitialized (in-place construction, no stack temp)
@@ -1845,6 +1854,14 @@ unsafe extern "system" fn dxgk_ddi_start_device(
     ctx.tdr_active.store(0, Ordering::Release);
     ctx.gsp_lock.store(0, Ordering::Release);
     ctx.rm_server.init_zeroed();
+    // Fresh StartDevice session: no retained EDID/facts from a prior start.
+    // IRQL: PASSIVE_LEVEL entry, brief DISPATCH spinlock hold around a
+    // fixed-size store clear (no allocation/RPC under the lock).
+    {
+        // SAFETY: state_lock was initialized at AddDevice before first use; acquisition only raises IRQL (contract in sync.rs)
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        ctx.display_state.reset_for_start();
+    }
 
     // Query translated PCI BAR resources via `DXGKRNL_INTERFACE::DxgkCbGetDeviceInformation` (`+0x18`).
     let mut dev_info = DxgkDeviceInfo {
@@ -2222,6 +2239,12 @@ unsafe extern "system" fn dxgk_ddi_start_device(
         }
     }
 
+    // EDID retention publish (WI-1): validate the GSP-cached EDID bytes
+    // PASSIVE before the lock, publish atomically under state_lock only on
+    // full validation success (previous triple untouched on failure).
+    // SAFETY: ctx/gsp_session are the live StartDevice state; the helper reads the
+    // immutable post-boot cache and takes state_lock for the brief copy-in.
+    unsafe { display_hooks::retain_edid_from_gsp(ctx) };
     set_active_adapter_ctx(ctx as *mut WddmAdapterContext);
     // SAFETY: ctx is the live adapter context; the poller thread holds its ctx reference until stopped
     unsafe { start_hw_completion_poller(ctx) };
@@ -2588,12 +2611,20 @@ unsafe extern "system" fn dxgk_ddi_query_child_status(
     // Connection answer decided by `child_model::answer_status`. The query
     // itself is the poll (AlwaysConnected children are assumed present, so
     // the answer is Connected/Disconnected from presence, never UnknownYet).
-    let present = uid == nv_win_core::gpu::display::child_model::child_uid(0)
-        || ctx
-            .display
+    // Head-0 connection is derived from the WI-7 hotplug FSM through
+    // display_state (AlwaysConnected -> connected, byte-identical today);
+    // other UIDs keep the existing head fallback.
+    let present = if uid == nv_win_core::gpu::display::child_model::child_uid(0) {
+        // SAFETY: state_lock was initialized at AddDevice before first use;
+        // brief DISPATCH hold around a pure FSM query (no allocation/RPC/wait).
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        ctx.display_state.child_connected_for_query()
+    } else {
+        ctx.display
             .heads
             .iter()
-            .any(|h| h.target_uid == uid && h.connected);
+            .any(|h| h.target_uid == uid && h.connected)
+    };
     let answer = nv_win_core::gpu::display::child_model::answer_status(true, present);
     let connected = answer == nv_win_core::gpu::display::child_model::ConnectAnswer::Connected;
     // DP link log-only decision (`dp_link_model::handle_hpd`): a present
@@ -2701,72 +2732,24 @@ unsafe extern "system" fn dxgk_ddi_query_device_descriptor(
             desc.descriptor_length as usize,
         )
     };
-    // Slice decision by `child_model::query_descriptor` over the validated
-    // extent; bytes come from the GSP cache when it validates, else the
-    // synthetic fallback block (both are single 128-byte blocks today).
+    // Slice decision by `child_model::query_descriptor` over the retained
+    // validated extent; bytes are copied from `display_state.edid_retained`
+    // under state_lock. With no validated retention source the existing
+    // synthetic block fallback is preserved byte-for-byte.
     let off = desc.descriptor_offset as usize;
-    let gsp = ctx.gsp_session;
-    // SAFETY: gsp was null-checked immediately above; the cached EDID fields are read under this handler's lock discipline
-    let gsp_src: Option<&[u8; 128]> = if !gsp.is_null() && unsafe { (*gsp).edid_valid } {
-        // SAFETY: gsp was null-checked immediately above; the cached EDID fields are read under this handler's lock discipline
-        let src = unsafe { &(*gsp).edid };
-        if nv_win_core::gpu::display::dcb::validate_edid_block(src) {
-            Some(src)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let fallback_valid =
-        nv_win_core::gpu::display::dcb::validate_edid_block(&ctx.display.edid_block0);
-    let (src, validated_blocks): (&[u8], u8) = match gsp_src {
-        Some(src) => (src.as_slice(), 1),
-        None if fallback_valid => (ctx.display.edid_block0.as_slice(), 1),
-        None => (&[], 0),
-    };
     let connected = _child_uid == nv_win_core::gpu::display::child_model::child_uid(0)
         || ctx
             .display
             .heads
             .iter()
             .any(|h| h.target_uid == _child_uid && h.connected);
-    let status = match nv_win_core::gpu::display::child_model::query_descriptor(
-        validated_blocks,
+    let status = display_hooks::serve_device_descriptor(
+        ctx,
         connected,
         off,
         desc.descriptor_length as usize,
-    ) {
-        Ok(slice) => {
-            out.fill(0);
-            let copied = match src.get(off..off + slice.copy_len) {
-                Some(bytes) => bytes,
-                None => &[],
-            };
-            if let Some(dst) = out.get_mut(..copied.len()) {
-                dst.copy_from_slice(copied);
-            }
-            let _ = slice.block_index;
-            let _ = slice.block_offset;
-            NtStatus::SUCCESS.raw()
-        }
-        Err(nv_win_core::gpu::display::child_model::ChildError::DescriptorExhausted) => {
-            STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA
-        }
-        Err(_) => {
-            // No validated EDID source (or not connected): preserve the
-            // previous fallback serving for in-range offsets.
-            if validated_blocks == 0 && off < ctx.display.edid_block0.len() {
-                out.fill(0);
-                match ctx.display.read_edid(off, out) {
-                    Ok(_) => NtStatus::SUCCESS.raw(),
-                    Err(e) => NtStatus::from_nv_status(e).raw(),
-                }
-            } else {
-                STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA
-            }
-        }
-    };
+        out,
+    );
     klog::record(
         b"QDevDesc",
         u64::from(_child_uid),
@@ -2889,17 +2872,10 @@ unsafe extern "system" fn dxgk_ddi_recommend_monitor_modes(
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
-    // Fix (3) per VIDPN_STUB_FIXES, gated on real EDID evidence: when the
-    // GSP-cached EDID yields a preferred DTD through `edid.rs`, the
-    // OS-provided monitor mode set already carries a cofunctional mode,
-    // so add zero supplemental modes (KdNoMon). Without valid GSP EDID
-    // the synthetic supplemental mode path below is preserved.
-    // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
-    let ctx = unsafe { &*miniport_device_context.cast::<WddmAdapterContext>() };
-    if let Some((width, height)) = kmdod::vidpn::gsp_edid_preferred_mode(ctx) {
-        klog::record(b"KdNoMon", u64::from(width), u64::from(height), 0, 0);
-        return NtStatus::SUCCESS.raw();
-    }
+    // WI-2 delegated seat: kmdod::vidpn::recommend_monitor_modes snapshots the
+    // validated retained EDID (WI-1), offers matrix-feasible base/custom
+    // supplemental modes, and preserves the synthetic fallback byte-for-byte
+    // when retention has no validated source. Caps-neutral.
     // SAFETY: per the kmdod vidpn contract; miniport context and args are the dxgkrnl DDI arguments validated at handler entry
     unsafe { kmdod::vidpn::recommend_monitor_modes(miniport_device_context, args) }
 }
@@ -3422,6 +3398,21 @@ unsafe extern "system" fn dxgk_ddi_commit_vid_pn(
                     crate::vblank_chain::note_mode_change_failure(&ctx.vblank_chain);
                 }
             }
+            // WI-9 store consumption (no hardware writes; clear stale stores +
+            // recompute WI-6 viewport inside the existing single hold; runs on
+            // both gate-allow and gate-deny paths; no FP/LUT generation here).
+            let (src_w, src_h) = ctx
+                .display
+                .heads
+                .first()
+                .map(|h| (h.mode.width, h.mode.height))
+                .unwrap_or((0, 0));
+            let _planned = display_hooks::note_commit_stores(
+                &mut ctx.display_state,
+                src_w,
+                src_h,
+                parsed.flags,
+            );
             if gate_allows {
                 let (arm_ok, run_ok) = if awake {
                     let arm_code = crate::vblank_chain::arm_head(&mut ctx.vblank_chain, 0);
@@ -8377,12 +8368,24 @@ unsafe extern "system" fn dxgk_ddi_set_timings_from_vid_pn(
 }
 
 /// `DxgkDdiSetTargetGamma`. IRQL: PASSIVE_LEVEL [D] (always PASSIVE;
-/// supporting code should be pageable [D]). Deny-by-default while
-/// `GammaRampCaps`/`ColorTransformCaps` and `DXGK_TARGET_GAMMA_CAPS`
-/// claim no gamma types [D] (MPO/HDR/VRR spec §7-C5): return
-/// STATUS_NOT_SUPPORTED for every target/ramp type/count without
-/// reading args or programming a LUT. OQ-4 ruled deny-by-default.
-unsafe extern "system" fn dxgk_ddi_set_target_gamma(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
+/// supporting code should be pageable [D]).
+///
+/// Honesty refusal (display WI-0 / OQ-4 + C5): the zero caps baseline claims
+/// no gamma programming pre-gate-5 (`GammaRampCaps`/`ColorTransformCaps` and
+/// `DXGK_TARGET_GAMMA_CAPS` claim no gamma types [D]), so every well-formed
+/// call returns `STATUS_NOT_SUPPORTED` for every target/ramp type/count
+/// without programming a LUT, instead of a bare `SUCCESS` no-op.
+/// The `DxgkDdiSetTargetGamma` argument contract requires both the miniport
+/// context and the request block; a null pointer is `STATUS_INVALID_PARAMETER`.
+/// OQ-4 ruled deny-by-default.
+unsafe extern "system" fn dxgk_ddi_set_target_gamma(adapter: Pvoid, args: Pvoid) -> NtStatusRaw {
+    if adapter.is_null() || args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // OQ-4 (recorded, not solved here): the exact documented return domain for
+    // SetTargetGamma type values is re-pinned against the WDK header on a
+    // Windows host by WI-8P; the fail-closed refusal below stands until then.
+    klog::record(b"KdNoGam", 0, 0, 0, 0);
     NtStatus::NOT_SUPPORTED.raw()
 }
 
@@ -8400,24 +8403,40 @@ unsafe extern "system" fn dxgk_ddi_set_target_analog_copy_protection(
     NtStatus::SUCCESS.raw()
 }
 
+/// `DxgkDdiSetTargetAdjustedColorimetry`. IRQL: PASSIVE_LEVEL [D].
+///
+/// Honesty refusal (display WI-0 / OQ-4): caps claim no HDR/colorimetry
+/// programming pre-gate-5, so a well-formed call returns
+/// `STATUS_NOT_SUPPORTED` (never a bare `SUCCESS` no-op). A null miniport
+/// context or colorimetry request pointer is `STATUS_INVALID_PARAMETER`.
 unsafe extern "system" fn dxgk_ddi_set_target_adjusted_colorimetry(
-    _adapter: Pvoid,
-    _target_id: u32,
-    _adjusted_colorimetry: Pvoid,
+    adapter: Pvoid,
+    target_id: u32,
+    adjusted_colorimetry: Pvoid,
 ) -> NtStatusRaw {
-    NtStatus::SUCCESS.raw()
+    if adapter.is_null() || adjusted_colorimetry.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // OQ-4: return-domain re-pin is deferred to the WI-3P Program slice; the
+    // fail-closed refusal below stands until then (also keep `target_id`
+    // observable on the counter).
+    klog::record(b"KdNoCol", u64::from(target_id), 0, 0, 0);
+    NtStatus::NOT_SUPPORTED.raw()
 }
 
 /// `DxgkDdiDisplayDetectControl`. IRQL: PASSIVE_LEVEL [D].
-/// Poll requests refuse with INVALID_PARAMETER while the child
-/// awareness is AlwaysConnected (HPD polling not enabled) per
-/// the documented contract [D]; other actions keep the previous
-/// SUCCESS path (no detection programming exists pre-gate-5).
+/// Poll/EnableHpd/DisableHpd verdicts follow `child_model::display_detect_verdict`
+/// (polls accepted for AlwaysConnected — liverun1 CM_PROB_FAILED_POST_START
+/// correction); only undefined Type values refuse. WI-7 adds: on an accepted
+/// poll for the AlwaysConnected child, feed a PASSIVE `observe(LevelHigh)` tick
+/// into the display_state FSM (a proven no-op for AlwaysConnected, not a
+/// hardware/timer claim); Interruptible polled level has no pre-G5 source so
+/// no transition is guessed.
 unsafe extern "system" fn dxgk_ddi_display_detect_control(
-    _adapter: Pvoid,
+    adapter: Pvoid,
     args: Pvoid,
 ) -> NtStatusRaw {
-    if args.is_null() {
+    if adapter.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
     // SAFETY: args non-null; DXGKARG_DISPLAYDETECTCONTROL is one
@@ -8450,6 +8469,14 @@ unsafe extern "system" fn dxgk_ddi_display_detect_control(
     }
     if refused {
         return NtStatus::INVALID_PARAMETER.raw();
+    }
+    if is_poll && awareness == nv_win_core::gpu::display::child_model::HpdAwareness::AlwaysConnected
+    {
+        // SAFETY: adapter was null-checked at entry; it is the live context
+        // and this DDI is the sole writer of the per-adapter FSM state.
+        let ctx = unsafe { &mut *adapter.cast::<WddmAdapterContext>() };
+        // PASSIVE AlwaysConnected observe tick (no-op; errors bump KdHpdFs).
+        display_hooks::observe_always_connected_poll(ctx);
     }
     NtStatus::SUCCESS.raw()
 }

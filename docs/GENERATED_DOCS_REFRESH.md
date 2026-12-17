@@ -4,6 +4,59 @@ Evidence tags: `[A]` static generator output, `[V]` offline test
 verification. Every regenerated doc below was produced by its
 generator script only — no hand edits to generated files.
 
+## 2026-12-16 — Display blocking baseline shrink
+
+Shrank `tools/blocking_baseline.json` via its sanctioned generator
+(`python3 tools/audit_blocking_calls.py --write-baseline`) after the
+WI-0/C1 colorimetry and gamma seats became honest `NOT_SUPPORTED`
+handlers: the two stale `stub_success_no_signal` baseline keys
+(`dxgk_ddi_set_target_adjusted_colorimetry`,
+`dxgk_ddi_set_target_gamma`) were removed by the tool (15 → 13 entries;
+`handlers=119 findings=13 baselined=13 new=0 stale_baseline=0`).
+Regenerated `docs/BLOCKING_CALLS_AUDIT.md` with the same tool's
+`--markdown` path; no baseline entries were hand-edited. **[A][V]**
+
+| Doc | Generator command | Result |
+|---|---|---|
+| `docs/BLOCKING_CALLS_AUDIT.md` | `python3 tools/audit_blocking_calls.py --write-baseline --markdown docs/BLOCKING_CALLS_AUDIT.md` | 13 findings baselined, 0 new, 0 stale |
+
+## 2026-12-16 — Display test-split audit support
+
+Split `src/nvidia/tests/display_wiring_pins.rs` into WI modules under
+`src/nvidia/tests/display_wiring_pins/` and
+`src/nvidia/src/gpu/display/vrr_range_model/tests.rs` into sibling
+modules under `vrr_range_model/tests/` with shared fixtures (assertions
+unchanged; pure moves/splits). Extended `tools/audit_test_coverage_matrix.py`
+and `tools/audit_display_test_coverage.py` so `*/tests/**/*.rs` sibling
+test modules are folded as test companions, not production module rows,
+and scanned as display test code; regenerated the three affected docs
+with their generators only. Baselines unchanged (test coverage known=2
+new=0; display coverage 881/881, 0 new). **[A][V]**
+
+| Doc | Generator command | Result |
+|---|---|---|
+| `docs/KERNEL_STACK_FRAMES.md` | `python3 tools/audit_kernel_stack_frames.py --markdown docs/KERNEL_STACK_FRAMES.md` | 260 → 265 files scanned, 0 findings, 0 new |
+| `docs/TEST_COVERAGE_MATRIX.md` | `python3 tools/audit_test_coverage_matrix.py --markdown docs/TEST_COVERAGE_MATRIX.md` | 166 modules; `vrr_range_model` unit tests 6 → 16 (split sibling modules folded); no new gaps |
+| `docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | `python3 tools/audit_display_test_coverage.py --markdown docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | 881/881 pub fns covered, 0 new |
+
+## 2026-12-16 — Display Phase A (WI-0..WI-11 store slices)
+
+Regenerated every freshness-registered generated doc with its own
+`tools/*.py` generator after the display store wiring landed
+(`docs/DISPLAY_WIRING.md`); no baselines were expanded and freshness is
+clean (20/20 checked docs fresh). Generated diffs are line-reference,
+tag-dictionary, model-wiring status (`WIRED=4 PARTIAL=31 UNWIRED=33`),
+and coverage/audit table updates only. **[A][V]**
+
+| Doc | Generator command | Result |
+|---|---|---|
+| `docs/MODEL_WIRING_AUDIT.md` | `python3 tools/audit_model_wiring.py --markdown docs/MODEL_WIRING_AUDIT.md` | 68 models: WIRED 4, PARTIAL 31, UNWIRED 33; touched display models reference-counted honestly |
+| `docs/KLOG_TAGS.md` | `python3 tools/audit_klog_tags.py --markdown docs/KLOG_TAGS.md` | Unique tags 345 / sites 448; 0 violations (adds KdNoGam/KdNoCol/KdHpdFs/KdNoInt) |
+| `docs/DISPLAY_DDI_AUDIT.md` | `python3 tools/audit_display_ddis.py --markdown docs/DISPLAY_DDI_AUDIT.md` | 35/35 wired; line/call-count shifts only |
+| `docs/KERNEL_STACK_FRAMES.md`, `docs/IRQL_AUDIT.md`, `docs/UNSAFE_SAFETY_AUDIT.md`, `docs/BLOCKING_CALLS_AUDIT.md`, `docs/KLOG_BUDGET.md`, `docs/SYNTHETIC_EVENTS_AUDIT.md`, `docs/GATE_ISOLATION_AUDIT.md`, `docs/PCI_BUS_TOUCH_AUDIT.md`, `docs/DEBUG_BREAK_AUDIT.md` | each generator with `--markdown docs/<name>.md` | all PASS, zero new findings/violations vs shrink-only baselines |
+| `docs/TEST_COVERAGE_MATRIX.md`, `docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | `audit_test_coverage_matrix.py --markdown ...`, `audit_display_test_coverage.py --markdown ...` | 63 files / 879 pub fns covered, 0 new gaps |
+| `docs/WDDM_STUB_INVENTORY.md`, `docs/CPL_ABI_COVERAGE.md`, `docs/UMD_ABI_AUDIT.md`, `docs/UNLOCK_PARITY_AUDIT.md`, `docs/ARCH_MATRIX_AUDIT.md`, `docs/KMD_WIRING_READINESS.md` | each generator as registered | PASS; line-reference updates only |
+
 ## 2026-12-12 — G5-2 publisher/ack model
 
 Regenerated the registered stack-frame, test-coverage, and display-test

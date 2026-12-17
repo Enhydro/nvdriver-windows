@@ -662,3 +662,132 @@ fn plan_transition_error_precedence() {
     assert_eq!(DEFAULT_BPP, 24);
     let _ = FeasibilityMatrix::empty();
 }
+
+#[test]
+fn fuzz_dsc_model_and_scaler_model_no_panic_and_bounds() {
+    use nv_win_abi::rm_display_ctrl::DscCaps;
+    use nv_win_core::gpu::display::dsc_model::{
+        plan_dsc, DscInfeasibleReason, DscLink, DscMode, DscVerdict, DSC_MAX_PPS_BPP_X16,
+        DSC_MIN_BPP_X16,
+    };
+    use nv_win_core::gpu::display::scaler_model::{
+        plan_viewport, ScaleError, ScaleMode, Size, Viewport,
+    };
+    let mut rng = XorShift::new(0xD5C5_CA1E);
+    let rates = [LinkRate::Rbr, LinkRate::Hbr, LinkRate::Hbr2, LinkRate::Hbr3];
+    let modes = [
+        ScaleMode::Stretched,
+        ScaleMode::Centered,
+        ScaleMode::AspectFit,
+        ScaleMode::Integer,
+    ];
+    let edges = [0u32, 1, 2, 1280, 1920, 3840, 7680, u32::MAX / 2, u32::MAX];
+    for iter in 0..512 {
+        // DSC planner: arbitrary modes/links/caps bytes never panic and any
+        // feasible selection keeps bpp_x16 in [6.0, 63.9375] and slices > 0.
+        let mode = DscMode {
+            width: if iter % 4 == 0 {
+                edges[rng.below(edges.len())]
+            } else {
+                rng.u32v()
+            },
+            pixel_clock_khz: if iter % 5 == 0 {
+                edges[rng.below(edges.len())]
+            } else {
+                rng.u32v()
+            },
+            uncompressed_bpp: if iter % 3 == 0 {
+                edges[rng.below(edges.len())]
+            } else {
+                rng.u32v()
+            },
+        };
+        let link = DscLink {
+            rate: *rng.pick(&rates),
+            lanes: (rng.next_u64() & 0xff) as u8,
+            fec_supported: rng.boolean(),
+        };
+        let mut caps_bytes = [0u8; DscCaps::SIZE];
+        for b in caps_bytes.iter_mut() {
+            *b = rng.next_u64() as u8;
+        }
+        let caps = DscCaps::decode(&caps_bytes, 0).unwrap_or(DscCaps {
+            supported: rng.boolean(),
+            format_mask: rng.u32v(),
+            line_buf_kb: rng.u32v(),
+            rate_buf_kb: rng.u32v(),
+            bpp_precision: rng.u32v(),
+            max_slices: rng.u32v(),
+            line_buf_depth: rng.u32v(),
+        });
+        let fmt = [0u32, 1, 2, 3, u32::MAX][rng.below(5)];
+        let select = plan_dsc(&mode, &link, &caps, fmt);
+        match select {
+            DscVerdict::DscRequiredFeasible(sel) => {
+                assert!((DSC_MIN_BPP_X16..=DSC_MAX_PPS_BPP_X16).contains(&sel.bpp_x16));
+                assert!(sel.slice_count >= 1);
+                assert!(sel.required_mbps <= sel.dsc_capacity_mbps);
+            }
+            DscVerdict::UncompressedFits {
+                required_mbps,
+                available_mbps,
+            } => assert!(required_mbps <= available_mbps),
+            DscVerdict::Infeasible(reason) => {
+                assert!(matches!(
+                    reason,
+                    DscInfeasibleReason::InvalidMode
+                        | DscInfeasibleReason::InvalidLink
+                        | DscInfeasibleReason::UnsupportedBySink
+                        | DscInfeasibleReason::IncompleteCaps
+                        | DscInfeasibleReason::AmbiguousFormatMask
+                        | DscInfeasibleReason::UnsupportedFormat
+                        | DscInfeasibleReason::FecUnavailable
+                        | DscInfeasibleReason::InsufficientBandwidth
+                ));
+            }
+        }
+        // Scaler planner: arbitrary sizes/modes never panic/overflow; every
+        // Ok viewport fits its target and integer plans carry factor >= 1.
+        let pick_size = |rng: &mut XorShift| Size {
+            width: if rng.boolean() {
+                edges[rng.below(edges.len())]
+            } else {
+                rng.u32v()
+            },
+            height: if rng.boolean() {
+                edges[rng.below(edges.len())]
+            } else {
+                rng.u32v()
+            },
+        };
+        let source = pick_size(&mut rng);
+        let target = pick_size(&mut rng);
+        for mode in modes {
+            match plan_viewport(mode, source, target) {
+                Ok(plan) => {
+                    let fits: bool = plan.viewport.fits_within(target);
+                    assert!(fits, "mode={mode:?} {source:?}->{target:?}");
+                    let contained = |v: &Viewport, t: Size| {
+                        u64::from(v.x) + u64::from(v.width) <= u64::from(t.width)
+                            && u64::from(v.y) + u64::from(v.height) <= u64::from(t.height)
+                    };
+                    assert!(contained(&plan.viewport, target));
+                    if mode == ScaleMode::Integer {
+                        assert!(plan.integer_factor.is_some_and(|f| f >= 1));
+                    } else {
+                        assert_eq!(plan.integer_factor, None);
+                    }
+                }
+                Err(e) => assert!(matches!(
+                    e,
+                    ScaleError::InvalidSource
+                        | ScaleError::InvalidTarget
+                        | ScaleError::SourceExceedsTarget
+                        | ScaleError::DegenerateViewport
+                        | ScaleError::IntegerFactorBelowOne
+                        | ScaleError::Overflow
+                )),
+            }
+        }
+    }
+}

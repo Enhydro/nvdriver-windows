@@ -407,6 +407,13 @@ fn push_u32(out: &mut [u8], pos: usize, v: u32) -> usize {
     }
 }
 
+/// Hotplug FSM + EDID generation extension (D6).
+pub mod hotplug;
+pub use hotplug::{
+    validate_edid_stamp, EdidStamp, HotplugError, HotplugFsm, HotplugOutcome, HotplugState,
+    HpdSignal, HPD_DEFAULT_DEBOUNCE_TICKS,
+};
+
 #[cfg(test)]
 #[path = "child_model/tests.rs"]
 mod tests;

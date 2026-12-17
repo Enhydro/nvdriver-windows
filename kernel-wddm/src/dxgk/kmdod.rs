@@ -118,7 +118,6 @@ unsafe extern "system" fn kmdod_query_adapter_info(
     const DRIVERCAPS: u32 = 1;
     const CAPS_SIZE: usize = 592;
     const WDDM_VERSION_OFFSET: usize = 336;
-    const DXGKDDI_WDDMV1: u32 = 0x1000;
     if q.r#type != DRIVERCAPS {
         // Experiment (#52): answer other types with zeroed output and SUCCESS instead of NOT_SUPPORTED.
         if !q.output_data.is_null() && q.output_data_size != 0 {
@@ -135,19 +134,15 @@ unsafe extern "system" fn kmdod_query_adapter_info(
     let n = (q.output_data_size as usize).min(CAPS_SIZE);
     // SAFETY: this query type's required output size was validated against output_data_size at the branch check above; the slice is exactly the dxgkrnl output buffer
     let out = unsafe { core::slice::from_raw_parts_mut(q.output_data.cast::<u8>(), n) };
-    out.fill(0);
-    out[0..8].copy_from_slice(&u64::MAX.to_le_bytes()); // HighestAcceptableAddress
-                                                        // Field offsets measured with clang-cl against the WDK headers (WDDM2_6): MaxAllocationListSlotId@8,
-                                                        // MaxPointerWidth@0x18, MaxPointerHeight@0x1c, PointerCaps@0x20, GpuEngineTopology.NbAsymetricProcessingNodes@0x4c.
-                                                        // Values follow the WDK MSBDD sample.
-    out[0x08..0x0c].copy_from_slice(&16u32.to_le_bytes());
-    out[0x18..0x1c].copy_from_slice(&64u32.to_le_bytes());
-    out[0x1c..0x20].copy_from_slice(&64u32.to_le_bytes());
-    out[0x20..0x24].copy_from_slice(&3u32.to_le_bytes()); // Monochrome | Color
-    out[0x4c..0x50].copy_from_slice(&1u32.to_le_bytes());
-    out[WDDM_VERSION_OFFSET..WDDM_VERSION_OFFSET + 4]
-        .copy_from_slice(&DXGKDDI_WDDMV1.to_le_bytes());
-    NtStatus::SUCCESS.raw()
+    // Shared core writer (host-pinned by `kmdod_driver_caps_zero_region_pin_c2_step1`):
+    // WDDMVersion = v1, MSBDD-style fields, every other byte zero. Field offsets
+    // measured with clang-cl against the WDK headers (WDDM2_6): MaxAllocationListSlotId@8,
+    // MaxPointerWidth@0x18, MaxPointerHeight@0x1c, PointerCaps@0x20,
+    // GpuEngineTopology.NbAsymetricProcessingNodes@0x4c.
+    match nv_win_core::rmapi::fill_kmdod_driver_caps(out) {
+        Ok(()) => NtStatus::SUCCESS.raw(),
+        Err(nv_err) => NtStatus::from_nv_status(nv_err).raw(),
+    }
 }
 
 /// `DxgkDdiSetPalette` / `DxgkDdiSetPointerPosition` (MSBDD-style no-ops). `[A]` kd (#55): `dxgkrnl!ADAPTER_DISPLAY::CreateDisplayCore`

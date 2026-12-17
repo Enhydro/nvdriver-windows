@@ -11,8 +11,8 @@
 //! mutation/random sweep asserting fail-closed invariants on `Ok`.
 
 use nv_win_core::gpu::display::edid::{
-    parse_cta_block, parse_extension, validate_edid, validated_extent, EdidError, Extension,
-    EDID_BLOCK_LEN, EDID_HEADER_MAGIC, MAX_CTA_DTDS, MAX_CTA_VICS,
+    parse_cta_block, parse_extension, validate_edid, validated_blocks_for_extent, validated_extent,
+    EdidError, Extension, EDID_BLOCK_LEN, EDID_HEADER_MAGIC, MAX_CTA_DTDS, MAX_CTA_VICS,
 };
 use nv_win_core::gpu::display::mode_list::{
     build_from_edid_blocks, vic_timing, ModeList, MAX_MODES,
@@ -193,6 +193,19 @@ fn ext_count_sweep_matches_oracle() {
                 oracle_extent(declared, supplied),
                 "declared={declared} supplied={supplied}"
             );
+            // Duplicate helper contract: Ok(blocks) iff extent Ok and
+            // blocks * 128 == extent, with > u8::MAX refused (never wrapped).
+            match validated_blocks_for_extent(&data) {
+                Ok(blocks) => {
+                    let ext = validated_extent(&data).unwrap();
+                    assert_eq!(usize::from(blocks) * EDID_BLOCK_LEN, ext);
+                }
+                Err(EdidError::TooManyBlocks { blocks }) => {
+                    assert!(blocks > usize::from(u8::MAX));
+                    assert_eq!(validated_extent(&data), Ok(EDID_BLOCK_LEN * blocks));
+                }
+                Err(_) => assert!(validated_extent(&data).is_err()),
+            }
             // Builder agrees with the extent oracle, fail-closed whole.
             match build_from_edid_blocks(&data) {
                 Ok(list) => {
@@ -486,6 +499,8 @@ fn random_and_mutation_sweep_invariants() {
                 let (base, n) = validate_edid(&buf).unwrap();
                 assert_eq!(n, buf[126] as usize);
                 assert_eq!(base.extension_count, buf[126]);
+                let blocks = validated_blocks_for_extent(&buf).unwrap();
+                assert_eq!(usize::from(blocks) * EDID_BLOCK_LEN, ext);
                 let list = build_from_edid_blocks(&buf).unwrap();
                 assert_list_invariants(&list);
             }

@@ -61,6 +61,11 @@ def _fixture() -> tempfile.TemporaryDirectory:
         "#[test]\nfn t1() { assert_eq!(super::value(), 1); }\n"
         "#[test]\nfn t2() { assert_eq!(super::value(), 1); }\n",
     )
+    _write(
+        root,
+        "src/nvidia/src/bar_model/tests/sibling.rs",
+        "#[test]\nfn t3() { assert_eq!(super::value(), 1); }\n",
+    )
     _write(root, "src/nvidia/src/plain.rs", "pub fn go() {}\n")
     _write(
         root,
@@ -102,7 +107,16 @@ class FixtureTests(unittest.TestCase):
             self.assertFalse(foo["in_agents"])
 
             bar = rows["src/nvidia/src/bar_model.rs"]
-            self.assertEqual(bar["unit_tests"], 2, "companion tests.rs must fold")
+            self.assertEqual(
+                bar["unit_tests"],
+                3,
+                "companion tests.rs and sibling tests/*.rs must fold",
+            )
+            self.assertNotIn(
+                "src/nvidia/src/bar_model/tests/sibling.rs",
+                rows,
+                "sibling test modules must not become production rows",
+            )
 
             plain = rows["src/nvidia/src/plain.rs"]
             self.assertEqual(plain["unit_tests"], 0)

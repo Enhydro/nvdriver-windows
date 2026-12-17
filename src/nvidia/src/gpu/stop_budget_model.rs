@@ -277,8 +277,8 @@ mod tests {
     // confirmed stopped. Freed/unmapped flags mirror the kernel frees.
 
     use crate::gpu::power_lifecycle_model::{
-        subsystem, transition, LifecycleError, LifecycleEvent, LifecycleState, LifecycleStep,
-        DRAIN_TIMEOUT_MS,
+        submissions_allowed, subsystem, transition, LifecycleError, LifecycleEvent, LifecycleState,
+        LifecycleStep, DRAIN_TIMEOUT_MS,
     };
 
     struct SimOutcome {
@@ -444,6 +444,78 @@ mod tests {
         assert_eq!(out.first_blown, Some(StopPhase::ChannelTeardown));
         assert!(out.bar_unmapped);
         assert_unwind_invariants(&out);
+    }
+
+    #[test]
+    fn degraded_stop_skips_cleanup_and_leaves_context_stopping() {
+        use LifecycleEvent as E;
+        use LifecycleState as L;
+        // [A]/[V] HLK spec S5: after a poller-timeout stop the poller may
+        // still dereference ctx, so the degraded path skips every teardown
+        // and cleanup phase.
+        let degraded = simulate(1, 0, true, 10, 10);
+        assert!(!degraded.poller_stopped);
+        assert_eq!(degraded.executed, [true, true, false, false, false]);
+        assert_eq!(degraded.final_tick_ms, 1 + POLLER_JOIN_TIMEOUT_MS);
+        assert_eq!(degraded.first_blown, Some(StopPhase::Cleanup));
+        assert_unwind_invariants(&degraded);
+
+        // StopDevice's model hook moves RunningD0 -> Stopping; the degraded
+        // early return skips StopComplete/reset_for_restart, leaving the
+        // same context in Stopping.
+        let (stopping, _) = transition(L::RunningD0, E::StopDevice).unwrap();
+        assert_eq!(stopping, L::Stopping);
+        assert!(!submissions_allowed(stopping));
+    }
+
+    #[test]
+    fn same_context_start_after_degraded_stop_is_refused_single_poller() {
+        use LifecycleEvent as E;
+        use LifecycleState as L;
+        // [A]/[V] HLK spec S5: a subsequent StartDevice on the same context
+        // must either fully reinitialize or fail honestly — never run two
+        // pollers. The pure lifecycle chain has no same-context restart
+        // edge: only a fresh Uninitialized context may enter Starting.
+        let (stopping, _) = transition(L::RunningD0, E::StopDevice).unwrap();
+        assert_eq!(
+            transition(stopping, E::StartDevice),
+            Err(LifecycleError::BadTransition)
+        );
+        // Even a completed stop is terminal for restart on the same
+        // context: a fresh AddDevice context is required to start again.
+        let (stopped, _) = transition(stopping, E::StopComplete).unwrap();
+        assert_eq!(stopped, L::Stopped);
+        assert_eq!(
+            transition(stopped, E::StartDevice),
+            Err(LifecycleError::BadTransition)
+        );
+
+        // Single-poller-owner invariant: StartDevice is legal only from
+        // Uninitialized, so a context already carrying a poller can never
+        // spawn a second one by replaying StartDevice.
+        let states = [
+            L::Uninitialized,
+            L::Starting,
+            L::RunningD0,
+            L::TransitioningD3,
+            L::SleepingD3,
+            L::ResumingD0,
+            L::Stopping,
+            L::Stopped,
+            L::SurpriseRemoved,
+            L::TdrResetting,
+        ];
+        for state in states {
+            let can_start = transition(state, E::StartDevice).is_ok();
+            assert_eq!(can_start, state == L::Uninitialized, "state {state:?}");
+        }
+        // Repeated restart attempts on the degraded context stay refused.
+        for _ in 0..4 {
+            assert_eq!(
+                transition(stopping, E::StartDevice),
+                Err(LifecycleError::BadTransition)
+            );
+        }
     }
 
     #[test]

@@ -31,13 +31,6 @@
     {
       "detail": "handler returns SUCCESS with no substantive calls",
       "file": "kernel-wddm/src/dxgk.rs",
-      "handler": "dxgk_ddi_set_target_adjusted_colorimetry",
-      "kind": "stub_success_no_signal",
-      "via": "dxgk_ddi_set_target_adjusted_colorimetry"
-    },
-    {
-      "detail": "handler returns SUCCESS with no substantive calls",
-      "file": "kernel-wddm/src/dxgk.rs",
       "handler": "dxgk_ddi_set_target_analog_copy_protection",
       "kind": "stub_success_no_signal",
       "via": "dxgk_ddi_set_target_analog_copy_protection"

@@ -2,8 +2,10 @@
 //! DCB output enumeration, EDID read, multi-monitor mode commit, primary surface & MPO3 flip,
 //! scanline tracking, VSync/CRTC interrupts, DP-AUX, VRR/G-SYNC, and HDCP.
 
+pub mod advanced_color_model;
 pub mod child_model;
 pub mod color_cursor_model;
+pub mod custom_timing_model;
 pub mod dcb;
 pub mod dp_aux;
 pub mod dp_aux_train;
@@ -11,6 +13,7 @@ pub mod dp_link_model;
 pub mod dp_sink_eval;
 pub mod dp_stream_params;
 pub mod dp_train_sequence;
+pub mod dsc_model;
 pub mod dwm_session_model;
 pub mod edid;
 pub mod evo_bringup;
@@ -28,6 +31,7 @@ pub mod evo_window;
 pub mod first_modeset_model;
 pub mod flip_chain_model;
 pub mod flip_completion_model;
+pub mod gamma_csc_model;
 pub mod gate5_aux_read;
 pub mod gate5_budget_fit;
 pub mod gate5_inputs;
@@ -38,6 +42,7 @@ pub mod gate6_rehearsal;
 pub mod gmmu_root_install;
 pub mod hdcp;
 pub mod hdmi_audio_model;
+pub mod hdr_static_model;
 pub mod head_readback;
 pub mod isr_handoff_model;
 pub mod mode_change_model;
@@ -51,6 +56,7 @@ pub mod panel_edp_psr_model;
 pub mod present_model;
 pub mod proof_readiness;
 pub mod rm_link_transport;
+pub mod scaler_model;
 pub mod scanout_backing;
 pub mod scanout_iso_join;
 pub mod scanout_plan;
@@ -61,6 +67,7 @@ pub mod sim_dp_sink;
 pub mod vblank_notify_model;
 pub mod vidpn_model;
 pub mod vrr_gsync;
+pub mod vrr_range_model;
 
 use crate::gpu::MmioAccess;
 use dcb::{build_default_4k_edid, DcbDeviceType, DcbOutputEntry, MAX_DCB_OUTPUTS};

@@ -5,8 +5,9 @@ For every Rust module under ``src/nvidia/src/**`` and
 ``src/common/abi/src/**`` this reports, mechanically:
 
 - unit-test count (``#[test]`` in the module file plus its
-  ``<name>/tests.rs`` companion when present);
-- integration-test presence (a ``tests/*.rs`` file of the same crate
+  ``<name>/tests.rs`` companion and any sibling test modules under
+  ``<name>/tests/**/*.rs`` when present);
+- integration-test presence (a ``tests/**/*.rs`` file of the same crate
   whose code mentions the module name);
 - fuzz/differential presence (the mentioning test file is a
   ``fuzz_*``/``*_diff`` suite);
@@ -33,7 +34,7 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -68,14 +69,33 @@ def discover_modules(base: Path) -> List[Dict[str, object]]:
         if not src_root.is_dir():
             continue
         by_name: Dict[str, Dict[str, object]] = {}
+        by_key: Dict[str, Dict[str, object]] = {}
         companions: List[Path] = []
+        sibling_companions: List[Tuple[Path, Path]] = []
         for path in sorted(src_root.rglob("*.rs")):
             rel = path.relative_to(base).as_posix()
+            parts = path.relative_to(src_root).parts
             if path.name == "tests.rs":
                 # Companion test module (``<name>/tests.rs``); folded into
                 # the parent row in a second pass (directory parts sort
                 # before the ``<name>.rs`` file, so order is not safe).
                 companions.append(path)
+                continue
+            if "tests" in parts[:-1]:
+                # Sibling test module under ``<name>/tests/**/*.rs``:
+                # test-only code, not a production module row. Fold it back
+                # into the owning module file when one exists.
+                tests_at = max(i for i, part in enumerate(parts[:-1]) if part == "tests")
+                module_parts = parts[:tests_at]
+                if module_parts:
+                    module_dir = src_root.joinpath(*module_parts)
+                    for candidate in (
+                        module_dir.with_suffix(".rs"),
+                        module_dir / "mod.rs",
+                    ):
+                        if candidate.is_file():
+                            sibling_companions.append((path, candidate))
+                            break
                 continue
             if path.name == "mod.rs":
                 name = path.parent.name
@@ -87,15 +107,23 @@ def discover_modules(base: Path) -> List[Dict[str, object]]:
                 "crate": crate,
                 "file": rel,
                 "companion_tests": None,
+                "companion_extra": [],
                 "path_obj": path,
             }
             modules.append(row)
             by_name.setdefault(name, row)
+            by_key[rel] = row
         for path in companions:
             parent = path.parent.name
             row = by_name.get(parent)
             if row is not None:
                 row["companion_tests"] = path.relative_to(base).as_posix()
+        for path, target in sibling_companions:
+            row = by_key.get(target.relative_to(base).as_posix())
+            if row is not None:
+                extra = row["companion_extra"]
+                assert isinstance(extra, list)
+                extra.append(path)
     modules.sort(key=lambda r: (str(r["crate"]), str(r["file"])))
     return modules
 
@@ -104,7 +132,7 @@ def _test_files(base: Path, crate_rel: Path) -> List[Path]:
     tests_dir = base / crate_rel / "tests"
     if not tests_dir.is_dir():
         return []
-    return sorted(tests_dir.glob("*.rs"))
+    return sorted(tests_dir.rglob("*.rs"))
 
 
 def _is_fuzz_suite(path: Path) -> bool:
@@ -177,10 +205,15 @@ def audit_test_coverage(root: Optional[Path] = None) -> Dict[str, object]:
         raw = _read(path)
         cleaned = strip_comments_and_strings(raw)
         unit_tests = cleaned.count("#[test]")
+        companion_paths: List[Path] = []
         companion = row["companion_tests"]
-        companion_raw = ""
         if companion:
-            companion_raw = _read(base / str(companion))
+            companion_paths.append(base / str(companion))
+        companion_extra = row.get("companion_extra", [])
+        if isinstance(companion_extra, list):
+            companion_paths.extend(p for p in companion_extra if isinstance(p, Path))
+        companion_raw = "\n".join(_read(p) for p in companion_paths)
+        if companion_raw:
             unit_tests += strip_comments_and_strings(companion_raw).count("#[test]")
         vectors = bool(
             re.search(r"vector", raw + companion_raw, re.IGNORECASE)

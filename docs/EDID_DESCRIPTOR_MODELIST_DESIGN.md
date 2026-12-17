@@ -1,8 +1,11 @@
 # EDID multi-block / CTA reads toward QueryDeviceDescriptor + mode_list [A]
 
 **[A]** Status: DESIGN + pure-model groundwork (roadmap ranks 24/25).
-Kernel handlers stay as-is in this lane; the descriptor/multi-block
-wiring lands at enabling with the KMD lead. No hardware/VM claim. **[A]**
+WI-1 Phase A store wiring (C3) has since landed `display_state.rs` +
+`QueryDeviceDescriptor` serving from the retained validated 3-block
+extent with the synthetic fallback preserved; the GSP-wide multi-block
+cache copy (C4) and the VM display-port walk (`[VM]`) remain open. No
+hardware/VM claim for the pure model or store slice. **[A]**
 
 ## 1. WDK contract: DxgkDdiQueryDeviceDescriptor [A]
 
@@ -96,6 +99,16 @@ a WDK constant. **[A]**
   explicitly rather than wrap (practical EDIDs declare ≤ 4 blocks;
   the refusal rule is recorded here, not guessed into the model).
   **[A]**
+  - **[A]/[V]** Landed helper (row 9): `edid::validated_blocks_for_extent(buf)
+    -> Result<u8, EdidError>` validates the whole blob, returns
+    `1 + extension_count` as `u8`, and refuses a count above `u8::MAX`
+    (255-extension EDID = 256 blocks) with `EdidError::TooManyBlocks
+    { blocks }` — never wraps or saturates. Host tests cover base/CTA/
+    2×CTA/DisplayID counts, bad checksum, missing block, short buffer,
+    and the 256-block refusal. Kernel retention (`kernel-wddm/src/display_state.rs`,
+    3-block/384 B cap, atomic prepare+publish under `state_lock`) and
+    `QueryDeviceDescriptor` serving from it landed in the WI-1 C3 store
+    slice `[A][V]`; the GSP cache widening is C4, and VM proof stays Phase B.
 - **[A]** `mode_list::build_from_edid_blocks(buf) ->
   Result<ModeList, EdidError>`: whole-blob entry point. Validates
   via `validate_edid`, builds base modes first (first base DTD
@@ -113,12 +126,12 @@ a WDK constant. **[A]**
   to `STATUS_MONITOR_NO_MORE_DESCRIPTOR_DATA` as today. PASSIVE
   only; block-bounded copies (`out` slice from the descriptor
   length, existing handler discipline). **[A]**
-- **[A]** RecommendMonitorModes at enabling (not in this lane):
+- **[A]** RecommendMonitorModes at enabling (later WI-2 store slice):
   build the list with `build_from_edid_blocks`, offer modes in
   list order through the existing create/add callbacks, stop at
-  the first callback failure and return its status. The kernel
-  seats (`dxgk.rs` descriptor handler, `kmdod/vidpn.rs`
-  recommend) are KMD-lead files and stay untouched here. **[A]**
+  the first callback failure and return its status. The WI-1 C3
+  slice landed the descriptor handler retention serving; the
+  recommend seat stays for WI-2. **[A]**
 
 ## 4. The 64-entry cap [A]
 
@@ -148,6 +161,11 @@ consistent with the mode-list harness expectation (roadmap rank 25).
 - **[A]** Named mutants, each RED-restored: extent ignoring
   extension checksums; multi-builder stopping after the first CTA
   block; cap raised so a 65th unique mode is stored. **[A]**
+- **[A]/[V]** Row-9 landed status: `validated_extent`,
+  `validated_blocks_for_extent` (including the >u8 refusal test), and
+  `build_from_edid_blocks` are in-tree and host-tested; the remaining
+  work is kernel retention/wiring (§2/§6, enabling lane), not model
+  or helper code.
 - **[A]** Gates: fmt/clippy (workspace, `-D warnings`), cargo test,
   kernel host type-check (unchanged kernel code), generated-docs
   freshness + docs-index (this doc is hand-written; audits
