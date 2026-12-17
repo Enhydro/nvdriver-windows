@@ -172,12 +172,12 @@ fn clear_core_notifier_emits_two_zero_valued_method_pairs() {
 fn flip_ok(corrupt: impl FnOnce(&mut WindowFlipRequest)) -> bool {
     let mut request = flip_request(WindowStorage::Pitch);
     corrupt(&mut request);
-    build_window_flip_stream(&request).is_ok()
+    build_window_flip_stream(&request, 0xe6).is_ok()
 }
 
 #[test]
 fn flip_stream_builds_pitch_and_block_linear_streams() {
-    let pitch = build_window_flip_stream(&flip_request(WindowStorage::Pitch)).unwrap();
+    let pitch = build_window_flip_stream(&flip_request(WindowStorage::Pitch), 0xe6).unwrap();
     assert_eq!(pitch.core.len(), FLIP_CORE_DWORDS);
     assert_eq!(pitch.window.len(), FLIP_WINDOW_DWORDS);
     assert_eq!(flip_stream_set_params_format(&pitch), Some(0xe6));
@@ -188,9 +188,12 @@ fn flip_stream_builds_pitch_and_block_linear_streams() {
         }),
         None
     );
-    let block = build_window_flip_stream(&flip_request(WindowStorage::BlockLinear {
-        block_height_code: 2,
-    }))
+    let block = build_window_flip_stream(
+        &flip_request(WindowStorage::BlockLinear {
+            block_height_code: 2,
+        }),
+        0xe6,
+    )
     .unwrap();
     assert_eq!(block.window[4], H | 0x228);
     assert_eq!(block.window[5], 2);
@@ -244,11 +247,11 @@ fn flip_stream_validates_block_height_code() {
     let bad = flip_request(WindowStorage::BlockLinear {
         block_height_code: 6,
     });
-    assert!(!build_window_flip_stream(&bad).is_ok());
+    assert!(!build_window_flip_stream(&bad, 0xe6).is_ok());
     let good = flip_request(WindowStorage::BlockLinear {
         block_height_code: 5,
     });
-    assert!(build_window_flip_stream(&good).is_ok());
+    assert!(build_window_flip_stream(&good, 0xe6).is_ok());
 }
 
 fn encode_with_fresh_buffers(config: &FirstModeset, edid: &[u8; 128]) -> Result<usize, BuildError> {
