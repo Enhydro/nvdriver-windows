@@ -8181,8 +8181,22 @@ unsafe extern "system" fn dxgk_ddi_set_timings_from_vid_pn(
     NtStatus::SUCCESS.raw()
 }
 
-unsafe extern "system" fn dxgk_ddi_set_target_gamma(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
-    NtStatus::SUCCESS.raw()
+/// `DxgkDdiSetTargetGamma`. IRQL: PASSIVE_LEVEL [D].
+///
+/// Honesty refusal (display WI-0 / OQ-4): the zero caps baseline claims no
+/// gamma programming pre-gate-5, so every well-formed call returns
+/// `STATUS_NOT_SUPPORTED` instead of a bare `SUCCESS` no-op (MPO C5 pattern).
+/// `DxgkDdiSetTargetGamma` argument contract requires both the miniport
+/// context and the request block; a null pointer is `STATUS_INVALID_PARAMETER`.
+unsafe extern "system" fn dxgk_ddi_set_target_gamma(adapter: Pvoid, args: Pvoid) -> NtStatusRaw {
+    if adapter.is_null() || args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // OQ-4 (recorded, not solved here): the exact documented return domain for
+    // SetTargetGamma type values is re-pinned against the WDK header on a
+    // Windows host by WI-8P; the fail-closed default above stands until then.
+    klog::record(b"KdNoGam", 0, 0, 0, 0);
+    NtStatus::NOT_SUPPORTED.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_set_target_content_type(
@@ -8199,12 +8213,25 @@ unsafe extern "system" fn dxgk_ddi_set_target_analog_copy_protection(
     NtStatus::SUCCESS.raw()
 }
 
+/// `DxgkDdiSetTargetAdjustedColorimetry`. IRQL: PASSIVE_LEVEL [D].
+///
+/// Honesty refusal (display WI-0 / OQ-4): caps claim no HDR/colorimetry
+/// programming pre-gate-5, so a well-formed call returns
+/// `STATUS_NOT_SUPPORTED` (never a bare `SUCCESS` no-op). A null miniport
+/// context or colorimetry request pointer is `STATUS_INVALID_PARAMETER`.
 unsafe extern "system" fn dxgk_ddi_set_target_adjusted_colorimetry(
-    _adapter: Pvoid,
-    _target_id: u32,
-    _adjusted_colorimetry: Pvoid,
+    adapter: Pvoid,
+    target_id: u32,
+    adjusted_colorimetry: Pvoid,
 ) -> NtStatusRaw {
-    NtStatus::SUCCESS.raw()
+    if adapter.is_null() || adjusted_colorimetry.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // OQ-4: return-domain re-pin is deferred to the WI-3P Program slice; the
+    // fail-closed refusal below stands until then (also keep `target_id`
+    // observable on the counter).
+    klog::record(b"KdNoCol", u64::from(target_id), 0, 0, 0);
+    NtStatus::NOT_SUPPORTED.raw()
 }
 
 /// `DxgkDdiDisplayDetectControl`. IRQL: PASSIVE_LEVEL [D].

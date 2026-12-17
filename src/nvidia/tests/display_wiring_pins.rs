@@ -1,0 +1,188 @@
+//! Display wiring host pins and pure-model consumption tests.
+//!
+//! `[A]` static source pins over `kernel-wddm/src/**` + `[V]` host tests of
+//! the pure core helpers the kernel calls. No VM, no GPU, no driver install.
+
+const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
+
+/// Strip comments and string contents so source pins match code tokens only.
+fn normalized_code(src: &str) -> String {
+    let bytes: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        let c = bytes[i];
+        let n = bytes.get(i + 1).copied();
+        if depth > 0 {
+            if c == '/' && n == Some('*') {
+                depth += 1;
+                i += 2;
+            } else if c == '*' && n == Some('/') {
+                depth -= 1;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && n == Some('/') {
+            while i < bytes.len() && bytes[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '/' && n == Some('*') {
+            depth = 1;
+            i += 2;
+            continue;
+        }
+        if c == '"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == '\\' {
+                    i += 2;
+                } else if bytes[i] == '"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if c == '\'' {
+            let looks_char = matches!((n, bytes.get(i + 2)), (Some('\\'), _) | (_, Some('\'')));
+            if looks_char {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == '\\' {
+                        i += 2;
+                    } else if bytes[i] == '\'' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if !c.is_whitespace() {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn handler_body<'a>(src: &'a str, signature: &str) -> &'a str {
+    let start = src.find(signature).expect("handler signature missing");
+    let rest = &src[start..];
+    let end = rest.find("\nunsafe extern").unwrap_or(rest.len());
+    &rest[..end]
+}
+
+/// Normalized body keeps byte-string tag literals readable for tag pins.
+fn body_with_tags(src: &str, signature: &str) -> String {
+    let raw = handler_body(src, signature);
+    // Keep b"..." tag literals, blank everything else via normalized_code on
+    // the surrounding pieces.
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(idx) = rest.find("b\"") {
+        out.push_str(&normalized_code(&rest[..idx]));
+        let after = &rest[idx + 2..];
+        let close = after.find('"').expect("unterminated tag literal");
+        out.push_str(&format!("b\"{}\"", &after[..close]));
+        rest = &after[close + 1..];
+    }
+    out.push_str(&normalized_code(rest));
+    out
+}
+
+// ---------------------------------------------------------------------------
+// WI-0: gamma / colorimetry honesty refusals (C1)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn wi0_gamma_and_colorimetry_refuse_honestly() {
+    let gamma_code = body_with_tags(DXGK_RS, "fn dxgk_ddi_set_target_gamma(");
+    assert!(
+        gamma_code.contains("b\"KdNoGam\""),
+        "gamma refusal counter missing"
+    );
+    assert!(
+        gamma_code.contains("adapter.is_null()||args.is_null()"),
+        "gamma null guard missing: {gamma_code}"
+    );
+    assert!(
+        gamma_code.contains("NtStatus::INVALID_PARAMETER.raw()"),
+        "gamma null guard must return INVALID_PARAMETER"
+    );
+    assert!(
+        gamma_code.contains("NtStatus::NOT_SUPPORTED.raw()"),
+        "gamma well-formed call must return NOT_SUPPORTED"
+    );
+    assert!(
+        !gamma_code.contains("NtStatus::SUCCESS"),
+        "gamma seat must contain no SUCCESS return (mutation to SUCCESS must go RED)"
+    );
+    let null_at = gamma_code.find("INVALID_PARAMETER").unwrap();
+    let record_at = gamma_code.find("KdNoGam").unwrap();
+    let not_sup_at = gamma_code.find("NOT_SUPPORTED").unwrap();
+    assert!(
+        null_at < record_at && record_at < not_sup_at,
+        "gamma order must be null-guard -> counter -> NOT_SUPPORTED"
+    );
+
+    let col_code = body_with_tags(DXGK_RS, "fn dxgk_ddi_set_target_adjusted_colorimetry(");
+    assert!(
+        col_code.contains("b\"KdNoCol\""),
+        "colorimetry refusal counter missing"
+    );
+    assert!(
+        col_code.contains("adapter.is_null()||adjusted_colorimetry.is_null()"),
+        "colorimetry null guard missing: {col_code}"
+    );
+    assert!(
+        col_code.contains("NtStatus::INVALID_PARAMETER.raw()"),
+        "colorimetry null guard must return INVALID_PARAMETER"
+    );
+    assert!(
+        col_code.contains("NtStatus::NOT_SUPPORTED.raw()"),
+        "colorimetry well-formed call must return NOT_SUPPORTED"
+    );
+    assert!(
+        !col_code.contains("NtStatus::SUCCESS"),
+        "colorimetry seat must contain no SUCCESS return (mutation to SUCCESS must go RED)"
+    );
+    let null_at = col_code.find("INVALID_PARAMETER").unwrap();
+    let record_at = col_code.find("KdNoCol").unwrap();
+    let not_sup_at = col_code.find("NOT_SUPPORTED").unwrap();
+    assert!(
+        null_at < record_at && record_at < not_sup_at,
+        "colorimetry order must be null-guard -> counter -> NOT_SUPPORTED"
+    );
+
+    // Neighbor seats explicitly out of WI-0 scope remain untouched bodies.
+    let analog = normalized_code(handler_body(
+        DXGK_RS,
+        "fn dxgk_ddi_set_target_analog_copy_protection(",
+    ));
+    assert!(
+        analog.contains("NtStatus::SUCCESS.raw()"),
+        "analog copy protection seat is excluded from WI-0 (CONTENT OPEN-1/2)"
+    );
+    let content_type = normalized_code(handler_body(
+        DXGK_RS,
+        "fn dxgk_ddi_set_target_content_type(",
+    ));
+    assert!(
+        content_type.contains("NtStatus::SUCCESS.raw()"),
+        "SetTargetContentType is deliberately unchanged by WI-0"
+    );
+}
