@@ -11,10 +11,11 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
+Totals: 63 models — WIRED 3, PARTIAL 25, UNWIRED 35.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
+| `advanced_color_model` | `gpu::display::advanced_color_model` | UNWIRED | 27 | 0% | 0 |
 | `bar_engine_init_model` | `gpu::bar_engine_init_model` | UNWIRED | 43 | 0% | 0 |
 | `channel_alloc_model` | `gpu::channel_alloc_model` | UNWIRED | 181 | 0% | 0 |
 | `child_model` | `gpu::display::child_model` | PARTIAL | 26 | 38% | 14 |
@@ -44,6 +45,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `gmmu_v1_model` | `gpu::gmmu_v1_model` | UNWIRED | 35 | 0% | 0 |
 | `gmmu_v3_model` | `gpu::gmmu_v3_model` | UNWIRED | 31 | 0% | 0 |
 | `hdmi_audio_model` | `gpu::display::hdmi_audio_model` | UNWIRED | 49 | 0% | 0 |
+| `hdr_static_model` | `gpu::display::hdr_static_model` | UNWIRED | 19 | 0% | 0 |
 | `head_readback` | `gpu::display::head_readback` | PARTIAL | 90 | 37% | 42 |
 | `hw_gate` | `hw_gate` | WIRED | 12 | 58% | 50 |
 | `hw_queue_model` | `gpu::hw_queue_model` | UNWIRED | 63 | 0% | 0 |
@@ -76,6 +78,13 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
 | `vidpn_model` | `gpu::display::vidpn_model` | PARTIAL | 26 | 23% | 11 |
 | `vram_vaspace_model` | `gpu::vram_vaspace_model` | PARTIAL | 80 | 19% | 30 |
+
+## `advanced_color_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/advanced_color_model.rs` (`gpu::display::advanced_color_model`)
+- Public surface: 27 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
 
 ## `bar_engine_init_model` — UNWIRED
 
@@ -427,6 +436,13 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 
 - Source: `src/nvidia/src/gpu/display/hdmi_audio_model.rs` (`gpu::display::hdmi_audio_model`)
 - Public surface: 49 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
+
+## `hdr_static_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/hdr_static_model.rs` (`gpu::display::hdr_static_model`)
+- Public surface: 19 symbols; referenced: 0 (0%)
 - KMD sites (0):
   - none
 

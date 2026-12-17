@@ -12,10 +12,11 @@ from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
 `#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
-Totals: 817 pub fns in 56 files, 817 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
+Totals: 831 pub fns in 58 files, 831 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
 
 | File | Pub fns | Covered | Uncovered |
 |---|---:|---:|---|
+| `src/nvidia/src/gpu/display/advanced_color_model.rs` | 6 | 6 | - |
 | `src/nvidia/src/gpu/display/child_model.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/color_cursor_model.rs` | 27 | 27 | - |
 | `src/nvidia/src/gpu/display/dcb.rs` | 6 | 6 | - |
@@ -53,6 +54,7 @@ Totals: 817 pub fns in 56 files, 817 called from tests, 0 uncovered (0 baselined
 | `src/nvidia/src/gpu/display/gmmu_root_install.rs` | 5 | 5 | - |
 | `src/nvidia/src/gpu/display/hdcp.rs` | 3 | 3 | - |
 | `src/nvidia/src/gpu/display/hdmi_audio_model.rs` | 16 | 16 | - |
+| `src/nvidia/src/gpu/display/hdr_static_model.rs` | 8 | 8 | - |
 | `src/nvidia/src/gpu/display/head_readback.rs` | 35 | 35 | - |
 | `src/nvidia/src/gpu/display/isr_handoff_model.rs` | 17 | 17 | - |
 | `src/nvidia/src/gpu/display/mode_change_model.rs` | 2 | 2 | - |
