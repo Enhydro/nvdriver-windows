@@ -110,6 +110,43 @@ struct AcceptedSample {
     sync_qpc_time: u64,
 }
 
+impl AcceptedSample {
+    const fn from_input(input: FrameStatsInput) -> Self {
+        Self {
+            mode_epoch: input.mode_epoch,
+            present_count: input.present_count,
+            present_refresh_count: input.present_refresh_count,
+            sync_refresh_count: input.sync_refresh_count,
+            sync_qpc_time: input.sync_qpc_time,
+        }
+    }
+
+    const fn to_stats(self) -> FrameStats {
+        FrameStats {
+            present_count: self.present_count as u32,
+            present_refresh_count: self.present_refresh_count as u32,
+            sync_refresh_count: self.sync_refresh_count as u32,
+            sync_qpc_time: self.sync_qpc_time,
+            sync_gpu_time: SYNC_GPU_TIME,
+        }
+    }
+
+    const fn is_monotonic_after(self, prev: Self) -> bool {
+        self.present_count >= prev.present_count
+            && self.present_refresh_count >= prev.present_refresh_count
+            && self.sync_refresh_count >= prev.sync_refresh_count
+            && self.sync_qpc_time >= prev.sync_qpc_time
+    }
+
+    /// OQ-P1 default: exposing the low 32 bits across a UINT wrap is a
+    /// discontinuity, not a normal backwards sample.
+    const fn wraps_u32_after(self, prev: Self) -> bool {
+        (self.present_count as u32) < (prev.present_count as u32)
+            || (self.present_refresh_count as u32) < (prev.present_refresh_count as u32)
+            || (self.sync_refresh_count as u32) < (prev.sync_refresh_count as u32)
+    }
+}
+
 /// Pure per-swapchain/per-output frame-statistics model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameStatsModel {
@@ -141,56 +178,22 @@ impl FrameStatsModel {
         &mut self,
         input: FrameStatsInput,
     ) -> Result<FrameStatsSnapshot, FrameStatsError> {
-        let next = AcceptedSample {
-            mode_epoch: input.mode_epoch,
-            present_count: input.present_count,
-            present_refresh_count: input.present_refresh_count,
-            sync_refresh_count: input.sync_refresh_count,
-            sync_qpc_time: input.sync_qpc_time,
+        let next = AcceptedSample::from_input(input);
+        let stats = next.to_stats();
+
+        let disjoint = match self.last {
+            None => true,
+            Some(prev) if prev.mode_epoch != next.mode_epoch => true,
+            Some(prev) => {
+                if !next.is_monotonic_after(prev) {
+                    return Err(FrameStatsError::NonMonotonic);
+                }
+                next.wraps_u32_after(prev)
+            }
         };
-        let stats = FrameStats {
-            present_count: next.present_count as u32,
-            present_refresh_count: next.present_refresh_count as u32,
-            sync_refresh_count: next.sync_refresh_count as u32,
-            sync_qpc_time: next.sync_qpc_time,
-            sync_gpu_time: SYNC_GPU_TIME,
-        };
-
-        let Some(prev) = self.last else {
-            self.last = Some(next);
-            return Ok(FrameStatsSnapshot {
-                stats,
-                disjoint: true,
-            });
-        };
-
-        if prev.mode_epoch != next.mode_epoch {
-            self.last = Some(next);
-            return Ok(FrameStatsSnapshot {
-                stats,
-                disjoint: true,
-            });
-        }
-
-        if next.present_count < prev.present_count
-            || next.present_refresh_count < prev.present_refresh_count
-            || next.sync_refresh_count < prev.sync_refresh_count
-            || next.sync_qpc_time < prev.sync_qpc_time
-        {
-            return Err(FrameStatsError::NonMonotonic);
-        }
-
-        // OQ-P1 default: exposing the low 32 bits across a UINT wrap is a
-        // discontinuity, not a normal backwards sample.
-        let wrapped_32 = (next.present_count as u32) < (prev.present_count as u32)
-            || (next.present_refresh_count as u32) < (prev.present_refresh_count as u32)
-            || (next.sync_refresh_count as u32) < (prev.sync_refresh_count as u32);
 
         self.last = Some(next);
-        Ok(FrameStatsSnapshot {
-            stats,
-            disjoint: wrapped_32,
-        })
+        Ok(FrameStatsSnapshot { stats, disjoint })
     }
 }
 
