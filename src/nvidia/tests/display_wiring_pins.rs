@@ -535,8 +535,8 @@ fn wi7_hotplug_fsm_store_and_seat_regressions() {
     assert_eq!(o.transition, Some(false));
     assert_eq!(o.state, HotplugState::Disconnected);
     assert_eq!(o.edid_generation, 3);
-    assert_eq!(
-        fsm.connector_input(
+    assert!(
+        !fsm.connector_input(
             0,
             Some(EdidStamp {
                 generation: 3,
@@ -545,8 +545,7 @@ fn wi7_hotplug_fsm_store_and_seat_regressions() {
             })
         )
         .unwrap()
-        .present,
-        false
+        .present
     );
     // Reconnect bumps generation again; old gen-1 stamp stays rejected.
     assert_eq!(
@@ -692,6 +691,7 @@ fn fix_edid_checksum(block: &mut [u8; 128]) {
 }
 
 /// Build a minimal 1-block EDID with one preferred DTD at byte 54.
+#[allow(clippy::too_many_arguments)]
 fn edid_with_one_dtd(
     pclk_khz: u32,
     w: u32,
@@ -749,7 +749,7 @@ fn wi2_recommend_base_list_matrix_feasible_and_custom_store_seat() {
     assert_eq!(out[0].height, 2160);
     assert_eq!(out[0].h_total, 4400);
     assert_eq!(out[0].v_total, 2250);
-    assert_eq!(out[0].preferred, true);
+    assert!(out[0].preferred);
 
     // A DTD whose uncompressed bandwidth exceeds even HBR3x4 (max DTD pclk
     // at 48 bpp: 31456 > 25920 Mbps) is not offered: the base matrix column

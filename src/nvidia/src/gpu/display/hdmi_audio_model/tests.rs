@@ -223,7 +223,7 @@ fn wi11_eld_hdcp_forced_off_even_from_raw_inputs_and_sad_honesty() {
         connector: EldConnector::Hdmi,
         support_hdcp: true,
         support_ai: false,
-        speaker_bitmap24: 0x0000_0f,
+        speaker_bitmap24: 0x0000_000f,
         sad_count: 1,
     };
     assert_eq!(encode_eld(&raw_true, &sads, b"X", &mut eld), Ok(28));
