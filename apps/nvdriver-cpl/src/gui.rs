@@ -393,9 +393,11 @@ pub fn run_native(_state: GuiState) -> Result<(), String> {
 
 mod accessibility;
 mod actions;
+mod export;
 mod state;
 
 pub use accessibility::AccessibleControl;
+pub use export::run_diagnostic_export_job;
 
 #[cfg(windows)]
 mod win32;

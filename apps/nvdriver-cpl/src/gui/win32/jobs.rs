@@ -3,8 +3,10 @@
 //! raw pointers cross the thread boundary (window as integer).
 
 use super::super::{GuiRefreshData, GuiState, GuiWorkerResult};
+use super::dialog::choose_diagnostic_export_path;
 use super::ffi::*;
 use crate::backend::{GpuControlBackend, MockBackend, WinBackend};
+use crate::diagnostics_export::ExistingFilePolicy;
 
 fn with_backend<T>(mock: bool, action: impl FnOnce(&mut dyn GpuControlBackend) -> T) -> T {
     if mock {
@@ -43,6 +45,14 @@ pub(super) fn start_gui_refresh(hwnd: Hwnd, state: &mut GuiState) {
 }
 
 pub(super) fn start_diagnostic_export(hwnd: Hwnd, state: &mut GuiState) {
+    if state.worker_slot.pending() {
+        state.status = "A read-only query is already running".to_owned();
+        return;
+    }
+    let Some(path) = choose_diagnostic_export_path(hwnd) else {
+        state.status = "Diagnostic export cancelled; no file written".to_owned();
+        return;
+    };
     let Some(generation) = state.worker_slot.begin() else {
         state.status = "A read-only query is already running".to_owned();
         return;
@@ -50,28 +60,19 @@ pub(super) fn start_diagnostic_export(hwnd: Hwnd, state: &mut GuiState) {
     let slot = state.worker_slot.clone();
     let mock = state.mock_backend;
     let profiles = state.profiles.clone();
-    let excerpt = state.klog_excerpt.clone();
-    let path = std::path::PathBuf::from("nvdriver-cpl-diagnostics.json");
     let hwnd_value = hwnd as usize;
     let spawn = std::thread::Builder::new()
         .name("nvdriver-cpl-diagnostic-export".to_owned())
         .spawn(move || {
             let result = with_backend(mock, |backend| {
-                let mut bundle = crate::diagnostics::collect(backend, &profiles);
-                let encoded = excerpt
-                    .iter()
-                    .map(|line| crate::json::quote(line))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                if let Some(position) = bundle.rfind('}') {
-                    bundle.insert_str(
-                        position,
-                        &format!(",\"klog_excerpt\":[{encoded}],\"klog_excerpt_source\":\"KMD read-only ring query; may be overwritten\""),
-                    );
-                }
-                std::fs::write(&path, bundle)
-                    .map_err(|error| format!("write {}: {error}", path.display()))?;
-                Ok(path)
+                crate::gui::run_diagnostic_export_job(
+                    backend,
+                    &profiles,
+                    &crate::diagnostics_v3::DiagnosticsV3Inputs::default(),
+                    &path,
+                    ExistingFilePolicy::ReplaceConfirmed,
+                )
+                .map(|outcome| outcome.path)
             });
             if slot.complete(generation, GuiWorkerResult::Export(result)) {
                 // SAFETY: the window is represented as an integer across the worker boundary;

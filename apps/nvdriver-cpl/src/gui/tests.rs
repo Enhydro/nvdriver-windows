@@ -412,8 +412,15 @@ fn per_app_profile_and_diagnostics_actions_are_testable() {
 
     let path =
         std::env::temp_dir().join(format!("nvdriver-cpl-gui-diag-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
     assert_eq!(
-        state.export_diagnostics(&mut backend, Some(&path)).unwrap(),
+        state
+            .export_diagnostics(
+                &mut backend,
+                &path,
+                crate::diagnostics_export::ExistingFilePolicy::Refuse,
+            )
+            .unwrap(),
         path
     );
     let bundle = std::fs::read_to_string(&path).unwrap();

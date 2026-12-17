@@ -3,6 +3,7 @@
 //! this module only presents `GuiState`/`page_model` output.
 
 mod controls;
+mod dialog;
 mod ffi;
 mod jobs;
 mod proc;

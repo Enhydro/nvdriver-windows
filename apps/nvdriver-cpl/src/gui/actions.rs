@@ -254,26 +254,17 @@ impl GuiState {
     pub fn export_diagnostics(
         &self,
         backend: &mut dyn GpuControlBackend,
-        path: Option<&std::path::Path>,
+        path: &std::path::Path,
+        existing_file: crate::diagnostics_export::ExistingFilePolicy,
     ) -> Result<PathBuf, String> {
-        let default = PathBuf::from("nvdriver-cpl-diagnostics.json");
-        let path = path.unwrap_or(&default);
-        let mut bundle = crate::diagnostics::collect(backend, &self.profiles);
-        let excerpt = self
-            .klog_excerpt
-            .iter()
-            .map(|line| crate::json::quote(line))
-            .collect::<Vec<_>>()
-            .join(",");
-        if let Some(position) = bundle.rfind('}') {
-            bundle.insert_str(
-                position,
-                &format!(",\"klog_excerpt\":[{excerpt}],\"klog_excerpt_source\":\"KMD read-only ring query; may be overwritten\""),
-            );
-        }
-        std::fs::write(path, bundle)
-            .map_err(|error| format!("write {}: {error}", path.display()))?;
-        Ok(path.to_path_buf())
+        let outcome = super::run_diagnostic_export_job(
+            backend,
+            &self.profiles,
+            &crate::diagnostics_v3::DiagnosticsV3Inputs::default(),
+            path,
+            existing_file,
+        )?;
+        Ok(outcome.path)
     }
 
     pub fn save_profile_file(&self, path: Option<&std::path::Path>) -> Result<(), String> {

@@ -2,6 +2,7 @@ pub mod app_picker;
 pub mod backend;
 pub mod cli;
 pub mod diagnostics;
+pub mod diagnostics_export;
 pub mod diagnostics_v3;
 pub mod display;
 pub mod display_modes;

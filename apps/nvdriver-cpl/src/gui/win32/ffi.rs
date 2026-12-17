@@ -87,6 +87,33 @@ pub(super) struct CreateStructW {
     pub(super) ex_style: u32,
 }
 
+#[repr(C)]
+pub(super) struct OpenFileNameW {
+    pub(super) struct_size: u32,
+    pub(super) owner: Hwnd,
+    pub(super) instance: Hinstance,
+    pub(super) filter: *const u16,
+    pub(super) custom_filter: *mut u16,
+    pub(super) max_custom_filter: u32,
+    pub(super) filter_index: u32,
+    pub(super) file: *mut u16,
+    pub(super) max_file: u32,
+    pub(super) file_title: *mut u16,
+    pub(super) max_file_title: u32,
+    pub(super) initial_dir: *const u16,
+    pub(super) title: *const u16,
+    pub(super) flags: u32,
+    pub(super) file_offset: u16,
+    pub(super) file_extension: u16,
+    pub(super) def_ext: *const u16,
+    pub(super) cust_data: isize,
+    pub(super) hook: Option<unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam) -> Lresult>,
+    pub(super) template_name: *const u16,
+    pub(super) pv_reserved: *mut c_void,
+    pub(super) dw_reserved: u32,
+    pub(super) flags_ex: u32,
+}
+
 impl Default for Msg {
     fn default() -> Self {
         Self {
@@ -162,3 +189,8 @@ unsafe extern "system" {
     pub(super) fn GetModuleHandleW(name: *const u16) -> Hinstance;
 }
 const _: usize = size_of::<WndClassW>();
+
+#[link(name = "comdlg32")]
+unsafe extern "system" {
+    pub(super) fn GetSaveFileNameW(dialog: *mut OpenFileNameW) -> i32;
+}

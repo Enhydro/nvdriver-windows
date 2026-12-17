@@ -839,16 +839,20 @@ fn diagnostic(
         .unwrap_or_else(profile_path_default);
     let profiles = load_profiles(&profile_path)?;
     let inputs = crate::diagnostics_v3::DiagnosticsV3Inputs::default();
-    let bundle = crate::diagnostics_v3::DiagnosticsV3::collect(backend, &profiles, &inputs)
-        .render_redacted(&crate::diagnostics_v3::Redactor::default());
     if let Some(path) = out {
-        std::fs::write(path, &bundle)
-            .map_err(|error| format!("write {}: {error}", path.display()))?;
+        let (bundle, _outcome) = crate::diagnostics_export::write_redacted_bundle(
+            path,
+            backend,
+            &profiles,
+            &inputs,
+            crate::diagnostics_export::ExistingFilePolicy::ReplaceConfirmed,
+        )?;
         if !json {
             return Ok(format!("Diagnostic bundle saved to {}.\n", path.display()));
         }
+        return Ok(bundle.json);
     }
-    Ok(bundle)
+    Ok(crate::diagnostics_export::collect_redacted_bundle(backend, &profiles, &inputs).json)
 }
 
 fn scanout_report(
