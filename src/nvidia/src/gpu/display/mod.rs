@@ -4,6 +4,7 @@
 
 pub mod child_model;
 pub mod color_cursor_model;
+pub mod custom_timing_model;
 pub mod dcb;
 pub mod dp_aux;
 pub mod dp_aux_train;
@@ -61,6 +62,7 @@ pub mod sim_dp_sink;
 pub mod vblank_notify_model;
 pub mod vidpn_model;
 pub mod vrr_gsync;
+pub mod vrr_range_model;
 
 use crate::gpu::MmioAccess;
 use dcb::{build_default_4k_edid, DcbDeviceType, DcbOutputEntry, MAX_DCB_OUTPUTS};

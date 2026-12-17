@@ -11,7 +11,7 @@ and string literals: `WIRED` (called, covering at least half of its public
 surface), `PARTIAL` (imported only, gated, or covering less than half of the
 surface), `UNWIRED` (zero references).
 
-Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
+Totals: 63 models — WIRED 3, PARTIAL 25, UNWIRED 35.
 
 | Model | Module path | Status | Surface | Coverage | Call sites |
 |---|---|---|---:|---:|---:|
@@ -19,6 +19,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `channel_alloc_model` | `gpu::channel_alloc_model` | UNWIRED | 181 | 0% | 0 |
 | `child_model` | `gpu::display::child_model` | PARTIAL | 26 | 38% | 14 |
 | `color_cursor_model` | `gpu::display::color_cursor_model` | PARTIAL | 70 | 6% | 10 |
+| `custom_timing_model` | `gpu::display::custom_timing_model` | UNWIRED | 12 | 0% | 0 |
 | `dma_sg_iommu_model` | `gpu::dma_sg_iommu_model` | UNWIRED | 34 | 0% | 0 |
 | `dp_link_model` | `gpu::display::dp_link_model` | PARTIAL | 70 | 3% | 3 |
 | `dwm_session_model` | `gpu::display::dwm_session_model` | UNWIRED | 30 | 0% | 0 |
@@ -76,6 +77,7 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
 | `vidmm_model` | `gpu::vidmm_model` | UNWIRED | 55 | 0% | 0 |
 | `vidpn_model` | `gpu::display::vidpn_model` | PARTIAL | 26 | 23% | 11 |
 | `vram_vaspace_model` | `gpu::vram_vaspace_model` | PARTIAL | 80 | 19% | 30 |
+| `vrr_range_model` | `gpu::display::vrr_range_model` | UNWIRED | 14 | 0% | 0 |
 
 ## `bar_engine_init_model` — UNWIRED
 
@@ -130,6 +132,13 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
   - `kernel-wddm/src/dxgk.rs:7579` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NoSurface) => 3,`
   - `kernel-wddm/src/dxgk.rs:7580` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::NotVisible) => 4,`
   - `kernel-wddm/src/dxgk.rs:7584` [call] `CursorError`: `Err(nv_win_core::gpu::display::color_cursor_model::CursorError::BadPitch) => 5,`
+
+## `custom_timing_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/custom_timing_model.rs` (`gpu::display::custom_timing_model`)
+- Public surface: 12 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
 
 ## `dma_sg_iommu_model` — UNWIRED
 
@@ -1055,3 +1064,10 @@ Totals: 61 models — WIRED 3, PARTIAL 25, UNWIRED 33.
   - `kernel-wddm/src/gsp_session/ampere.rs:3404` [call] `apply_reserve_set`: `let caller_set = match nv_win_core::gpu::vram_vaspace_model::apply_reserve_set(`
   - `kernel-wddm/src/gsp_session/ampere_s2_steps.rs:107` [call] `ScanoutArch`: `nv_win_core::gpu::vram_vaspace_model::ScanoutArch::Ampere => {`
   - `kernel-wddm/src/gsp_session/ampere_s2_steps.rs:110` [call] `ScanoutArch`: `nv_win_core::gpu::vram_vaspace_model::ScanoutArch::Blackwell => {`
+
+## `vrr_range_model` — UNWIRED
+
+- Source: `src/nvidia/src/gpu/display/vrr_range_model.rs` (`gpu::display::vrr_range_model`)
+- Public surface: 14 symbols; referenced: 0 (0%)
+- KMD sites (0):
+  - none
