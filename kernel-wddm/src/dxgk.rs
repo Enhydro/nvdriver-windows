@@ -6141,7 +6141,7 @@ fn ddi_count(i: usize) {
 fn count_paging_op(operation: u32) {
     if let Some(slot) = nv_win_core::gpu::vidmm_model::paging_op_counter_slot(operation) {
         if let Some(counter) = PAGING_OPS.get(slot) {
-            let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 Some(nv_win_core::gpu::vidmm_model::saturating_op_count_inc(
                     value,
                 ))
