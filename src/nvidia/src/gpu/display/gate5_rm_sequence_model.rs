@@ -1809,7 +1809,7 @@ mod tests {
         assert_eq!(u32b(&b, 12), 0x400);
         assert_eq!(u32b(&b, 16), 2);
         assert_eq!(u32b(&b, 76), ASSIGN_SOR_AUDIO_DEFAULT);
-        // RM-style output: mask @27? no: sorAssignList[1] @28.
+        // RM-style output: sorAssignList[1] is at offset 28.
         b[28..32].copy_from_slice(&0x800u32.to_le_bytes());
         assert!(DfpAssignSorParams::covers_display(&b, 0x800));
         assert!(!DfpAssignSorParams::covers_display(&b, 0x100));

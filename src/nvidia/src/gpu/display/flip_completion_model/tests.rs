@@ -681,8 +681,8 @@ fn differential_chain_ops_equal_model_counters() {
 #[test]
 fn invalid_heads_never_panic_and_never_open_path() {
     // Every possible head byte: arm/set_running must be total, and
-    // only head 0 opens the completion path (completion_path_open
-    // names head 0 as the single-source head).
+    // only head 0 opens the completion path (completion_held_reason
+    // returns None only for head 0, the single-source head).
     for head in 0u32..=255 {
         let head = head as u8;
         let mut m = model();

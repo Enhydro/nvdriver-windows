@@ -271,8 +271,8 @@ pub struct BusEscapeOutcome {
     pub copy_back_live_data: bool,
 }
 
-/// Map (ownership ok?, forward allowed?, session live?, forward result
-/// status) to the escape outcome, by B ruling section 30 precedence:
+/// Map ownership, forward allowance, session liveness, and the forward
+/// result status to the escape outcome, by B ruling section 30 precedence:
 ///
 /// 1. Ownership failure refuses `INVALID_CLIENT` — no forward is made
 ///    and nothing is copied back (fail-closed; a rejected caller must

@@ -1488,8 +1488,7 @@ mod tests {
             b[90 + i] = 0;
         }
         b[90 + 2] = 1;
-        // Slot 3: keep the name? No: zero it so name lookup is absent
-        // only if slot order says so -- slot 1 here replaces the name.
+        // Slot 3 is zeroed; slot 1 replaces the name in slot order.
         fix_checksum(&mut b);
         let base = parse_base_block(&b).unwrap();
         assert_eq!(base.descriptors[0], Descriptor::MonitorSerial(*serial));

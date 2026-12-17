@@ -84,7 +84,7 @@ fn chids_and_bind_eligibility_match_open_rm() {
 fn ramht_hash_probe_and_entries_mirror_nouveau() {
     // Hash check by hand: handle 0xF0000000, chid 0, bits 10.
     // chunks: 0x000, 0x000, 0x3C0 ^ ... compute: 0xF0000000 =
-    // chunks (10 bits): 0x000, 0x000, 0x300>>? directly:
+    // chunks (10 bits): 0x000, 0x000, 0x300; directly:
     // 0xF0000000 >> 0 & 0x3FF = 0x000; >>10 & 0x3FF = 0x000;
     // >>20 & 0x3FF = 0x300; >>30 = 0x3. fold: 0^0^0x300^0x3 = 0x303.
     // chid 0 adds nothing. home = 0x303 = 771.

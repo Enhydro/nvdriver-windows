@@ -165,15 +165,14 @@ impl ProofReadiness {
         self.notifier_class
     }
 
-    /// May the seat push a program? Both ready bits and a live binding.
-    /// The sampler runs after the push, so this does not require a
-    /// valid record.
+    /// True when both ready bits and a live binding hold. The sampler
+    /// runs after the push, so a valid record is not required.
     pub const fn ready_to_program(&self) -> bool {
         self.program_flip_ready && self.registration_ready && self.binding_generation != 0
     }
 
-    /// May the seat publish/consume a proof? A live binding and a valid
-    /// sampled record. (`ready_to_program` is the push gate.)
+    /// True when a live binding and a valid sampled record hold.
+    /// (`ready_to_program` is the push gate.)
     pub const fn proof_ready(&self) -> bool {
         self.binding_generation != 0 && self.notifier_valid
     }

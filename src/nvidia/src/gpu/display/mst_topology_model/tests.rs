@@ -214,7 +214,7 @@ fn route_four_heads_sst() {
 
 #[test]
 fn mst_two_streams_share_branch_sor() {
-    // Two MST leaves behind one branch port share the branch SOR? No:
+    // Two MST leaves behind one branch port do not share the branch SOR:
     // single-owner SOR per head means distinct SORs; same-SOR streams
     // conflict. Two leaves with distinct SORs get distinct VCPI slots.
     let eps = [

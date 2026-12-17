@@ -329,8 +329,8 @@ mod tests {
             compute_dp_stream_watermark(&timing_1080p60(), 540_000_000, 0),
             Err(DpStreamError::InvalidInput)
         );
-        // Bandwidth: 148.5MHz*24 = 3.564e9 >= 8*1.62e9*1? no (12.96e9) —
-        // use RBR x1 with 4K pixel clock to cross the threshold.
+        // Bandwidth: RBR x1 carries 8*1.62e9 bit/s, below the demand at
+        // a 600 MHz pixel clock; expect BandwidthTooSmall.
         let mut t = timing_1080p60();
         t.pixel_clock_hz = 600_000_000;
         assert_eq!(

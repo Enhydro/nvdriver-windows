@@ -131,8 +131,8 @@ pub const fn plan_tier0_caps(proofs: &CapsProofs) -> Tier0CapsPlan {
     }
 }
 
-/// Pure wait-path refusal: does this cap plan advertise a completion path for
-/// `FlipCaps = 0x2`? `[A]` `docs/CAPS_HANDSHAKE_AUDIT.md` H2/minimal-honest;
+/// Pure wait-path refusal: true when this cap plan advertises a proven
+/// completion path for `FlipCaps = 0x2`. `[A]` `docs/CAPS_HANDSHAKE_AUDIT.md` H2/minimal-honest;
 /// `[V]` unit/fuzz tests.
 pub const fn flip_wait_has_proven_completion(plan: &Tier0CapsPlan) -> bool {
     matches!(
