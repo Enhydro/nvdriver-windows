@@ -181,9 +181,8 @@ class FlipProgramSeatTests(unittest.TestCase):
         self.assertNotIn("opt_in_present: false", self.present_gate)
         self.assertNotIn("opt_in_present: true", self.present_gate)
         self.assertNotIn("lock_clear: true", self.present_gate)
-        self.assertGreaterEqual(
-            self.present_gate.count("self.optin.opt_in_present()"), 2
-        )
+        self.assertIn("self.optin.kick_opt_in_present()", self.present_gate)
+        self.assertIn("self.optin.consult_gate6(requested)", self.present_gate)
 
     def test_single_drain_call_site(self) -> None:
         self.assertEqual(self.module.count("pub fn on_program_flip"), 1)

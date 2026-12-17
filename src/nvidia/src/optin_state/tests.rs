@@ -1,13 +1,12 @@
 //! Host tests for the opt-in state machine (`[V]`, no VM/HW).
 //!
-//! Power-on deny, absent/malformed record fallback, additive stage ladder,
-//! once-per-load latch, and clear/restart preservation.
+//! Power-on deny, absent/malformed record fallback, one-owner
+//! load/authorize/consult integration, additive stage ladder, separate
+//! completion, once-per-image latch, volatile boot_kicks identity rule,
+//! and clear/restart preservation.
 
 use super::*;
-use crate::hw_gate::{
-    evaluate_gate, evaluate_gate5, evaluate_gate6, Gate5Inputs, Gate5Stage, Gate6Inputs,
-    Gate6Permit,
-};
+use crate::hw_gate::{evaluate_gate, evaluate_gate5, Gate5Inputs, Gate5Stage, GateInputs};
 
 fn opted_in_record() -> PersistedOptIn {
     PersistedOptIn {
@@ -18,20 +17,6 @@ fn opted_in_record() -> PersistedOptIn {
         previous_boot_abrupt: false,
         crash_acknowledged: false,
         completed_stage: 0,
-        boot_kicks: 0,
-    }
-}
-
-fn gate6_inputs(state: &OptInState, permit: &Gate6Permit, stage: Gate6Stage) -> Gate6Inputs {
-    Gate6Inputs {
-        opt_in_present: state.opt_in_present(),
-        lock_clear: state.lock_clear(),
-        previous_boot_abrupt: state.previous_boot_abrupt(),
-        crash_acknowledged: state.crash_acknowledged(),
-        authorized_stage: permit.authorized_stage(),
-        permit_epoch: permit.permit_epoch(),
-        current_epoch: permit.current_epoch(),
-        requested_stage: stage,
     }
 }
 
@@ -55,12 +40,17 @@ fn fresh_state_is_power_on_deny_for_every_gate() {
     assert!(!state.previous_boot_abrupt());
     assert!(!state.crash_acknowledged());
     assert_eq!(state.completed_stage(), 0);
+    assert_eq!(state.authorized_stage(), 0);
+    assert_eq!(state.permit_epoch(), 0);
+    assert_eq!(state.current_epoch(), 0);
     assert!(!state.attempted_this_load());
     assert_eq!(state.boot_kicks(), 0);
+    assert!(!state.boot_identity_known());
+    assert!(!state.kick_opt_in_present());
     assert_eq!(state, OptInState::default());
 
-    let kick = evaluate_gate(&crate::hw_gate::GateInputs {
-        opt_in_present: state.opt_in_present(),
+    let kick = evaluate_gate(&GateInputs {
+        opt_in_present: state.kick_opt_in_present(),
         boot_kicks: state.boot_kicks(),
         prev_boot_abrupt: state.previous_boot_abrupt(),
         ack_crash: state.crash_acknowledged(),
@@ -78,9 +68,8 @@ fn fresh_state_is_power_on_deny_for_every_gate() {
         Gate6Stage::CursorGammaModeset,
         Gate6Stage::Lifecycle,
     ] {
-        let permit = Gate6Permit::new();
         assert_eq!(
-            evaluate_gate6(&gate6_inputs(&state, &permit, stage)),
+            state.consult_gate6(stage),
             GateDecision::Deny(DenyReason::NoOptIn)
         );
     }
@@ -101,6 +90,7 @@ fn fresh_state_authorize_denies_without_opt_in() {
         );
     }
     assert_eq!(state.completed_stage(), 0);
+    assert_eq!(state.authorized_stage(), 0);
     assert!(!state.attempted_this_load());
 }
 
@@ -131,7 +121,6 @@ fn load_absent_or_malformed_falls_back_to_deny_defaults() {
 fn load_valid_record_applies_fields_and_resets_per_load_latch() {
     let record = PersistedOptIn {
         completed_stage: 1,
-        boot_kicks: 7,
         previous_boot_abrupt: true,
         crash_acknowledged: true,
         ..opted_in_record()
@@ -143,15 +132,14 @@ fn load_valid_record_applies_fields_and_resets_per_load_latch() {
     assert!(state.crash_acknowledged());
     assert_eq!(state.completed_stage(), 1);
     assert!(!state.attempted_this_load());
-    assert_eq!(state.boot_kicks(), 7);
+    assert_eq!(state.boot_kicks(), 0);
+    assert_eq!(state.authorized_stage(), 0);
 }
 
 #[test]
-fn boot_sequence_denies_until_explicit_authorize() {
-    // A valid persisted opt-in record authorizes nothing by itself: every
-    // gate-6 consult denies until an explicit authorize in the test.
+fn integration_load_authorize_consult_same_state() {
+    // One instance: load -> authorize -> consult on the SAME OptInState.
     let mut state = OptInState::load(Some(opted_in_record()));
-    let mut permit = Gate6Permit::new();
     for stage in [
         Gate6Stage::StaticScanout,
         Gate6Stage::FlipChain,
@@ -159,27 +147,87 @@ fn boot_sequence_denies_until_explicit_authorize() {
         Gate6Stage::Lifecycle,
     ] {
         assert_eq!(
-            evaluate_gate6(&gate6_inputs(&state, &permit, stage)),
+            state.consult_gate6(stage),
             GateDecision::Deny(DenyReason::OutOfOrder)
         );
     }
 
-    // Explicit authorize of the first stage (6a) opens exactly that touch.
+    // Skip-ahead is denied (6b before 6a).
+    assert_eq!(
+        state.authorize(Gate6Stage::FlipChain),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+    // Explicit authorize of 6a opens exactly that stage in the epoch.
     assert_eq!(
         state.authorize(Gate6Stage::StaticScanout),
         GateDecision::Allow
     );
-    permit.note_authorized(Gate6Stage::StaticScanout);
+    assert_eq!(state.authorized_stage(), Gate6Stage::StaticScanout.code());
+    assert_eq!(state.permit_epoch(), state.current_epoch());
     assert_eq!(
-        evaluate_gate6(&gate6_inputs(&state, &permit, Gate6Stage::StaticScanout)),
+        state.consult_gate6(Gate6Stage::StaticScanout),
         GateDecision::Allow
     );
+    for other in [
+        Gate6Stage::FlipChain,
+        Gate6Stage::CursorGammaModeset,
+        Gate6Stage::Lifecycle,
+    ] {
+        assert_eq!(
+            state.consult_gate6(other),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+    }
+    // Authorizing does not record completion.
+    assert_eq!(state.completed_stage(), 0);
+    assert!(!state.attempted_this_load());
+}
+
+#[test]
+fn authorize_does_not_complete_stage_until_explicit_mark() {
+    let mut state = OptInState::load(Some(opted_in_record()));
     assert_eq!(
-        evaluate_gate6(&gate6_inputs(&state, &permit, Gate6Stage::FlipChain)),
+        state.authorize(Gate6Stage::StaticScanout),
+        GateDecision::Allow
+    );
+    // Completion is a separate explicit step after operations/readbacks.
+    assert_eq!(state.completed_stage(), 0);
+    assert_eq!(
+        state.mark_stage_complete(Gate6Stage::FlipChain),
         GateDecision::Deny(DenyReason::OutOfOrder)
     );
+    assert_eq!(state.completed_stage(), 0);
+    assert_eq!(
+        state.mark_stage_complete(Gate6Stage::StaticScanout),
+        GateDecision::Allow
+    );
     assert_eq!(state.completed_stage(), Gate6Stage::StaticScanout.code());
-    assert!(state.attempted_this_load());
+    assert_eq!(state.authorized_stage(), 0);
+    // Consumed permit: the same stage no longer allows until re-authorized.
+    assert_eq!(
+        state.consult_gate6(Gate6Stage::StaticScanout),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+}
+
+#[test]
+fn mark_complete_requires_active_authorization_in_current_epoch() {
+    let mut state = OptInState::load(Some(opted_in_record()));
+    assert_eq!(
+        state.mark_stage_complete(Gate6Stage::StaticScanout),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+    assert_eq!(
+        state.authorize(Gate6Stage::StaticScanout),
+        GateDecision::Allow
+    );
+    state.clear_all();
+    // Authorization cleared / epoch advanced -> stale completion denied.
+    assert_eq!(
+        state.mark_stage_complete(Gate6Stage::StaticScanout),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+    assert_eq!(state.completed_stage(), 0);
 }
 
 #[test]
@@ -235,12 +283,19 @@ fn authorize_requires_lock_clear_ack_and_once_per_load() {
         acked.authorize(Gate6Stage::StaticScanout),
         GateDecision::Allow
     );
-    // Once-per-load latch: a second authorize in the same load denies.
+    // A second active authorization is denied until the first completes or
+    // clears; after mutation attempt the once-per-image latch denies too.
     assert_eq!(
-        acked.authorize(Gate6Stage::FlipChain),
+        acked.authorize(Gate6Stage::StaticScanout),
         GateDecision::Deny(DenyReason::OutOfOrder)
     );
-    assert_eq!(acked.completed_stage(), 1);
+    acked.clear_all();
+    acked.note_mutation_attempt();
+    assert_eq!(
+        acked.authorize(Gate6Stage::StaticScanout),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+    assert_eq!(acked.completed_stage(), 0);
 }
 
 #[test]
@@ -254,6 +309,12 @@ fn additive_ladder_continues_across_loads() {
         GateDecision::Deny(DenyReason::OutOfOrder)
     );
     assert_eq!(state.authorize(Gate6Stage::FlipChain), GateDecision::Allow);
+    assert_eq!(state.authorized_stage(), Gate6Stage::FlipChain.code());
+    // Complete after readbacks, then next load advances to 6c.
+    assert_eq!(
+        state.mark_stage_complete(Gate6Stage::FlipChain),
+        GateDecision::Allow
+    );
     assert_eq!(state.completed_stage(), Gate6Stage::FlipChain.code());
 
     let mut next = OptInState::load(Some(PersistedOptIn {
@@ -272,62 +333,118 @@ fn additive_ladder_continues_across_loads() {
 }
 
 #[test]
-fn clear_all_resets_to_deny_and_keeps_kicks_and_latch() {
-    let mut state = OptInState::load(Some(PersistedOptIn {
-        boot_kicks: 3,
-        ..opted_in_record()
-    }));
+fn clear_all_resets_authorization_and_keeps_latch_and_progress() {
+    let mut state = OptInState::load(Some(opted_in_record()));
     assert_eq!(
         state.authorize(Gate6Stage::StaticScanout),
         GateDecision::Allow
     );
+    state.note_mutation_attempt();
+    assert_eq!(
+        state.mark_stage_complete(Gate6Stage::StaticScanout),
+        GateDecision::Allow
+    );
+    let epoch_before = state.current_epoch();
     state.clear_all();
-    assert!(!state.opt_in_present());
-    assert!(!state.lock_clear());
-    assert!(!state.previous_boot_abrupt());
-    assert!(!state.crash_acknowledged());
-    assert_eq!(state.completed_stage(), 0);
+    assert_eq!(state.authorized_stage(), 0);
+    assert_eq!(state.current_epoch(), epoch_before.saturating_add(1));
+    assert_eq!(state.completed_stage(), Gate6Stage::StaticScanout.code());
     assert!(state.attempted_this_load());
-    assert_eq!(state.boot_kicks(), 3);
+    assert!(state.opt_in_present());
+    assert_eq!(
+        state.consult_gate6(Gate6Stage::StaticScanout),
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    );
+    // Latch still blocks re-authorization in the same loaded image.
     assert_eq!(
         state.authorize(Gate6Stage::FlipChain),
-        GateDecision::Deny(DenyReason::NoOptIn)
+        GateDecision::Deny(DenyReason::OutOfOrder)
     );
 }
 
 #[test]
 fn clear_epoch_advance_invalidates_stale_permit() {
     let mut state = OptInState::load(Some(opted_in_record()));
-    let mut permit = Gate6Permit::new();
     assert_eq!(
         state.authorize(Gate6Stage::StaticScanout),
         GateDecision::Allow
     );
-    permit.note_authorized(Gate6Stage::StaticScanout);
-    assert_eq!(
-        evaluate_gate6(&gate6_inputs(&state, &permit, Gate6Stage::StaticScanout)),
-        GateDecision::Allow
-    );
-    let old_epoch = permit.permit_epoch();
-    let old_permit_epoch = permit.current_epoch();
-    permit.clear();
+    let granted_epoch = state.permit_epoch();
     state.clear_all();
-    assert!(permit.current_epoch() > old_permit_epoch);
-    assert_eq!(permit.authorized_stage(), 0);
-    // A stale permit from the previous epoch still denies even if the
-    // stage field were re-noted without a new authorization.
+    assert!(state.current_epoch() > granted_epoch);
+    assert_eq!(state.authorized_stage(), 0);
+    // A stale permit from the previous epoch denies against the new epoch.
     let stale = Gate6Inputs {
         opt_in_present: true,
         lock_clear: true,
         previous_boot_abrupt: false,
         crash_acknowledged: false,
         authorized_stage: Gate6Stage::StaticScanout.code(),
-        permit_epoch: old_epoch,
-        current_epoch: permit.current_epoch(),
+        permit_epoch: granted_epoch,
+        current_epoch: state.current_epoch(),
         requested_stage: Gate6Stage::StaticScanout,
     };
     assert_eq!(
-        evaluate_gate6(&stale),
+        crate::hw_gate::evaluate_gate6(&stale),
         GateDecision::Deny(DenyReason::OutOfOrder)
     );
+}
+
+#[test]
+fn image_load_resets_latch_and_volatile_boot_kicks() {
+    let mut state = OptInState::load(Some(opted_in_record()));
+    assert_eq!(
+        state.authorize(Gate6Stage::StaticScanout),
+        GateDecision::Allow
+    );
+    state.note_mutation_attempt();
+    state.note_boot_kicks(9);
+    state.clear_all();
+    assert!(state.attempted_this_load());
+    assert_eq!(state.boot_kicks(), 9);
+
+    // Genuine image load: latch false, kicks 0, deny-new epoch, record
+    // completion applied, explicit authorize works again.
+    state.load_into(Some(PersistedOptIn {
+        completed_stage: Gate6Stage::StaticScanout.code(),
+        ..opted_in_record()
+    }));
+    assert!(!state.attempted_this_load());
+    assert_eq!(state.boot_kicks(), 0);
+    assert_eq!(state.completed_stage(), Gate6Stage::StaticScanout.code());
+    assert_eq!(state.authorized_stage(), 0);
+    assert_eq!(state.authorize(Gate6Stage::FlipChain), GateDecision::Allow);
+    assert_eq!(
+        state.consult_gate6(Gate6Stage::FlipChain),
+        GateDecision::Allow
+    );
+}
+
+#[test]
+fn boot_kicks_volatile_diagnostic_and_unknown_identity_denies() {
+    let mut state = OptInState::load(Some(opted_in_record()));
+    // Loaded opt-in with unknown boot identity must not authorize the
+    // legacy kick gate; counter is volatile/diagnostic only.
+    assert!(!state.boot_identity_known());
+    assert!(!state.kick_opt_in_present());
+    let unknown = evaluate_gate(&GateInputs {
+        opt_in_present: state.kick_opt_in_present(),
+        boot_kicks: state.boot_kicks(),
+        prev_boot_abrupt: state.previous_boot_abrupt(),
+        ack_crash: state.crash_acknowledged(),
+        requested_gate: 0,
+    });
+    assert_eq!(unknown.decision, GateDecision::Deny(DenyReason::NoOptIn));
+
+    state.note_boot_kicks(4);
+    assert_eq!(state.boot_kicks(), 4);
+    state.clear_all();
+    assert_eq!(state.boot_kicks(), 4);
+    state.load_into(Some(opted_in_record()));
+    assert_eq!(state.boot_kicks(), 0);
+
+    // Test-only identity binding makes the identity known.
+    state.note_boot_identity_for_test(0x1234);
+    assert!(state.boot_identity_known());
+    assert!(state.kick_opt_in_present());
 }

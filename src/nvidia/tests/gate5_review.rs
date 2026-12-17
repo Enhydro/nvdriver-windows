@@ -437,24 +437,28 @@ fn k5_gate6_mapping_and_deny_default_pinned() {
     // swapping the two arms must fail this test.
     assert!(AMPERE_RS.contains("Gate5Selector::RmOnly => Gate6Stage::StaticScanout"));
     assert!(AMPERE_RS.contains("Gate5Selector::FullModeset => Gate6Stage::FlipChain"));
-    // Deny-default construction pin (FLIP-6 reshape): consult_gate6 reads
-    // the KMD OptInState whose fresh/absent-store power-on state denies;
-    // no hardwired true literal may reach the consult.
+    // Deny-default construction pin (FLIP-6 reshape): consult_gate6
+    // delegates to the single owned OptInState whose fresh/absent-store
+    // power-on state denies; no hardwired true literal reaches the consult.
     let start = PRESENT_GATE_RS.find("pub fn consult_gate6").unwrap();
     let rest = &PRESENT_GATE_RS[start..];
     let end = rest.find("\n    pub fn").unwrap_or(rest.len());
     let consult_body = &rest[..end];
-    assert!(consult_body.contains("evaluate_gate6(&Gate6Inputs"));
-    assert!(consult_body.contains("opt_in_present: self.optin.opt_in_present()"));
+    assert!(consult_body.contains("self.optin.consult_gate6(requested)"));
     assert!(!consult_body.contains("opt_in_present: false"));
     assert!(!consult_body.contains("opt_in_present: true"));
-    // Core OptInState power-on default is deny.
+    // Core OptInState power-on default is deny and owns the consult.
     assert!(OPTIN_STATE_RS.contains("pub const fn new() -> Self"));
     assert!(OPTIN_STATE_RS.contains("opt_in_present: false,"));
+    assert!(OPTIN_STATE_RS.contains("evaluate_gate6(&Gate6Inputs"));
     let fresh = nv_win_core::optin_state::OptInState::new();
     assert!(!fresh.opt_in_present());
     assert!(!fresh.lock_clear());
     assert_eq!(fresh.completed_stage(), 0);
+    assert_eq!(
+        fresh.consult_gate6(Gate6Stage::StaticScanout),
+        GateDecision::Deny(DenyReason::NoOptIn)
+    );
 
     let base = Gate6Inputs {
         opt_in_present: false,

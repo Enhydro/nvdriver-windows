@@ -21,15 +21,12 @@
 //! own `#[cfg(test)]` modules (this file adds no new logic needing
 //! separate vectors — it only forwards validated model outputs).
 
-use super::optin_state::OptInState;
+use super::optin_state::{OptInState, PersistedOptIn};
 use nv_win_core::gpu::display::present_model::{InterruptKind, PresentError, Presenter};
 use nv_win_core::gpu::power_lifecycle_model::{
     self, LifecycleEvent, LifecycleState, PowerDecisionFields,
 };
-use nv_win_core::hw_gate::{
-    evaluate_gate, evaluate_gate6, DenyReason, Gate6Inputs, Gate6Permit, Gate6Stage, GateDecision,
-    GateInputs,
-};
+use nv_win_core::hw_gate::{evaluate_gate, DenyReason, Gate6Stage, GateDecision, GateInputs};
 
 /// VidPn target this driver reports (`kmdod::vsync::TARGET_ID`,
 /// child UID `0x100`).
@@ -69,7 +66,8 @@ impl PowerPlanLog {
 pub struct PresentGate {
     presenter: Presenter,
     lifecycle: LifecycleState,
-    /// KMD-owned opt-in / persisted-state view (FLIP-6, power-on deny).
+    /// The single authoritative KMD opt-in / authorization / permit /
+    /// durable-completion / per-image-latch state (FLIP-6, power-on deny).
     optin: OptInState,
     last_gate_sig: u64,
     last_present_sig: u64,
@@ -77,9 +75,6 @@ pub struct PresentGate {
     /// Last model-vs-legacy scanline agreement (0/1, 2 = unknown).
     /// Feeds transition-only `ScanDiv` logging in `DxgkDdiGetScanLine`.
     last_scan_eq: u8,
-    /// Gate-6 permit bookkeeping (T-a): authorized stage code (0 = none)
-    /// and the epoch it was granted in, vs the adapter-lifetime epoch.
-    permit: Gate6Permit,
 }
 
 impl PresentGate {
@@ -94,18 +89,46 @@ impl PresentGate {
             last_present_sig: u64::MAX,
             present_calls: 0,
             last_scan_eq: 2,
-            permit: Gate6Permit::new(),
         }
     }
 
-    /// Reset for the next StartDevice after StopDevice tore down.
+    /// Reset model state for the next StartDevice after StopDevice tore
+    /// down WITHOUT replacing the single `OptInState`: the once-per-image
+    /// mutation latch, volatile kick counter, loaded opt-in fields, and
+    /// durable completion survive stop/restart; only authorization is
+    /// cleared and the epoch advanced. The latch resets solely at a
+    /// genuine image load (`load_optin` / `OptInState::load_into`).
     pub fn reset_for_restart(&mut self) {
-        let kicks = self.optin.boot_kicks();
-        *self = Self::new();
-        // Per-boot kick accounting survives the restart (persisted by the
-        // KMD once opt-in persistence lands; gate 5) — aligned with
-        // `OptInState::clear_all`.
-        self.optin.note_boot_kicks(kicks);
+        self.presenter = Presenter::new(TARGET_ID, FW_HTOTAL, FW_VTOTAL, FW_VACTIVE);
+        self.lifecycle = LifecycleState::RunningD0;
+        self.last_gate_sig = u64::MAX;
+        self.last_present_sig = u64::MAX;
+        self.present_calls = 0;
+        self.last_scan_eq = 2;
+        self.optin.clear_all();
+    }
+
+    /// Image-load boundary (PASSIVE_LEVEL): fill the single owned
+    /// `OptInState` in place from a validated persisted record or deny
+    /// defaults. Resets the per-image latch; no I/O under `state_lock`.
+    pub fn load_optin(&mut self, record: Option<PersistedOptIn>) {
+        self.optin.load_into(record);
+    }
+
+    /// Read-only validation half of the opt-in authorize path.
+    pub fn validate_gate6_authorize(&self, stage: Gate6Stage) -> GateDecision {
+        self.optin.validate_authorize(stage)
+    }
+
+    /// Image-load mutation latch setter: set immediately before the first
+    /// mutating operation; survives clear/restart/TDR.
+    pub fn note_optin_mutation_attempt(&mut self) {
+        self.optin.note_mutation_attempt();
+    }
+
+    /// Explicit completion after the stage's operations and readbacks.
+    pub fn mark_gate6_stage_complete(&mut self, stage: Gate6Stage) -> GateDecision {
+        self.optin.mark_stage_complete(stage)
     }
 
     /// hw_gate inputs for one would-be display-engine kick, read from the
@@ -114,7 +137,8 @@ impl PresentGate {
     fn gate_inputs(&self) -> GateInputs {
         let kicks = self.optin.boot_kicks();
         GateInputs {
-            opt_in_present: self.optin.opt_in_present(),
+            // Unknown trusted boot identity denies; boot_kicks is diagnostic.
+            opt_in_present: self.optin.kick_opt_in_present(),
             boot_kicks: kicks,
             prev_boot_abrupt: self.optin.previous_boot_abrupt(),
             ack_crash: self.optin.crash_acknowledged(),
@@ -152,14 +176,13 @@ impl PresentGate {
     /// the single production caller family; nothing enables it yet, so a
     /// fresh state keeps the permit at deny (authorized = none).
     pub fn note_gate6_authorized(&mut self, stage: Gate6Stage) {
-        self.permit.note_authorized(stage);
+        self.optin.note_authorized(stage);
     }
 
     /// Clear every gate-6 permit and advance the epoch so any previously
-    /// noted authorization is stale. Called on stop/TDR/surprise; also
-    /// clears the KMD opt-in authorization state (kicks/latch preserved).
+    /// noted authorization is stale. Called on stop/TDR/surprise; the
+    /// per-image latch and durable completion are preserved.
     fn clear_gate6_permits(&mut self) {
-        self.permit.clear();
         self.optin.clear_all();
     }
 
@@ -170,16 +193,7 @@ impl PresentGate {
     /// Pure: no I/O, no allocation, any IRQL the caller already holds
     /// (callers hold `state_lock`).
     pub fn consult_gate6(&self, requested: Gate6Stage) -> GateDecision {
-        evaluate_gate6(&Gate6Inputs {
-            opt_in_present: self.optin.opt_in_present(),
-            lock_clear: self.optin.lock_clear(),
-            previous_boot_abrupt: self.optin.previous_boot_abrupt(),
-            crash_acknowledged: self.optin.crash_acknowledged(),
-            authorized_stage: self.permit.authorized_stage(),
-            permit_epoch: self.permit.permit_epoch(),
-            current_epoch: self.permit.current_epoch(),
-            requested_stage: requested,
-        })
+        self.optin.consult_gate6(requested)
     }
 
     /// Model admission for a Present call. Log-only design: without a
