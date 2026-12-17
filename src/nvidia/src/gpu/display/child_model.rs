@@ -407,6 +407,349 @@ fn push_u32(out: &mut [u8], pos: usize, v: u32) -> usize {
     }
 }
 
+// --- Hotplug FSM + EDID generation counter (D6) ---------------------------
+//
+// This is a pure, side-effect-free extension: the existing AlwaysConnected
+// discovery plan (`plan_discovery`/`encode_plan`) is untouched and stays
+// byte-identical. The FSM makes Interruptible debounce/hotplug decisions
+// explicit without claiming any hardware debounce or IRQ programming.
+// Public WDK page names: "DxgkDdiQueryChildStatus",
+// "DxgkDdiDisplayDetectControl", "DxgkCbIndicateChildStatus";
+// "Enumerating child devices of a display adapter". Numeric HPD/IRQ
+// encodings and all NTSTATUS mappings are UNVERIFIED and excluded.
+
+/// Default debounce window in caller-defined ticks. This is an offline
+/// model policy, not a measured silicon debounce value [A].
+pub const HPD_DEFAULT_DEBOUNCE_TICKS: u32 = 100;
+
+/// HPD observation class. Level samples are distinct from a short pulse
+/// (IRQ_HPD-class): a short pulse requests service/refetch and must never
+/// be interpreted as a disconnect. Numeric wire/IRQ codes are UNVERIFIED.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HpdSignal {
+    LevelLow,
+    LevelHigh,
+    ShortPulse,
+}
+
+/// Debounced connector states. `Debouncing*` keep the last stable answer
+/// until the candidate level persists for the full debounce window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotplugState {
+    Unknown,
+    Connected,
+    Disconnected,
+    DebouncingConnect,
+    DebouncingDisconnect,
+}
+
+/// Hotplug FSM failures (NOT numeric NTSTATUS; the KMD maps them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotplugError {
+    /// Debounce window must be at least one tick (zero bypasses debounce).
+    ZeroDebounce,
+    /// An observation timestamp went backwards; the event is not applied.
+    TimeWentBackwards,
+    /// The monotonic EDID generation counter is exhausted (no wrap/reset).
+    GenerationExhausted,
+    /// An EDID stamp belongs to an older generation and must not be served.
+    StaleEdidGeneration,
+    /// An EDID fetch arrived while the connector is not stably connected.
+    NotConnected,
+    /// Internal stable state invariant violated; fail closed without panic.
+    InvalidState,
+}
+
+/// EDID extent/tag fetched under one specific connection generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EdidStamp {
+    pub generation: u64,
+    pub blocks: u8,
+    pub tag: u64,
+}
+
+impl EdidStamp {
+    /// Empty EDID stamp for `generation` (no blocks yet).
+    pub const fn empty(generation: u64) -> Self {
+        Self {
+            generation,
+            blocks: 0,
+            tag: 0,
+        }
+    }
+}
+
+/// Result of one HPD observation. `transition` is `Some(true)` only on a
+/// stable disconnect->connected edge and `Some(false)` only on a stable
+/// connected->disconnected edge; debounce and short pulses report `None`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HotplugOutcome {
+    pub state: HotplugState,
+    pub transition: Option<bool>,
+    /// A fresh EDID fetch is required for `edid_generation`.
+    pub refetch_edid: bool,
+    /// True when the observation was a short HPD pulse.
+    pub short_pulse: bool,
+    pub edid_generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingLevel {
+    Connect { since: u32 },
+    Disconnect { since: u32 },
+}
+
+/// Per-connector HPD debounce FSM with a monotonic EDID generation
+/// counter. `AlwaysConnected` starts connected and ignores HPD level/pulse
+/// signals so the legacy always-connected answer stays unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HotplugFsm {
+    awareness: HpdAwareness,
+    debounce_ticks: u32,
+    /// Stable state: only Unknown, Connected, or Disconnected.
+    stable: HotplugState,
+    pending: Option<PendingLevel>,
+    last_tick: Option<u32>,
+    edid_generation: u64,
+    refetch_required: bool,
+}
+
+impl HotplugFsm {
+    /// Construct a connector FSM. Zero debounce is refused fail-closed.
+    pub const fn new(awareness: HpdAwareness, debounce_ticks: u32) -> Result<Self, HotplugError> {
+        if debounce_ticks == 0 {
+            return Err(HotplugError::ZeroDebounce);
+        }
+        let stable = match awareness {
+            HpdAwareness::AlwaysConnected => HotplugState::Connected,
+            HpdAwareness::Interruptible => HotplugState::Unknown,
+        };
+        Ok(Self {
+            awareness,
+            debounce_ticks,
+            stable,
+            pending: None,
+            last_tick: None,
+            edid_generation: 0,
+            refetch_required: false,
+        })
+    }
+
+    pub const fn awareness(&self) -> HpdAwareness {
+        self.awareness
+    }
+
+    /// Debouncing state if a candidate transition is pending, else stable.
+    pub const fn state(&self) -> HotplugState {
+        match self.pending {
+            Some(PendingLevel::Connect { .. }) => HotplugState::DebouncingConnect,
+            Some(PendingLevel::Disconnect { .. }) => HotplugState::DebouncingDisconnect,
+            None => self.stable,
+        }
+    }
+
+    /// Last debounced stable answer (never a Debouncing* state).
+    pub const fn stable_state(&self) -> HotplugState {
+        self.stable
+    }
+
+    pub const fn edid_generation(&self) -> u64 {
+        self.edid_generation
+    }
+
+    pub const fn refetch_required(&self) -> bool {
+        self.refetch_required
+    }
+
+    fn outcome(
+        &self,
+        transition: Option<bool>,
+        refetch_edid: bool,
+        short_pulse: bool,
+    ) -> HotplugOutcome {
+        HotplugOutcome {
+            state: self.state(),
+            transition,
+            refetch_edid,
+            short_pulse,
+            edid_generation: self.edid_generation,
+        }
+    }
+
+    /// Apply one HPD observation at monotonic caller tick `now`.
+    /// Non-monotonic timestamps and generation overflow fail closed with no
+    /// state mutation.
+    pub fn observe(&mut self, signal: HpdSignal, now: u32) -> Result<HotplugOutcome, HotplugError> {
+        if let Some(last) = self.last_tick {
+            if now < last {
+                return Err(HotplugError::TimeWentBackwards);
+            }
+        }
+        if matches!(self.awareness, HpdAwareness::AlwaysConnected) {
+            self.last_tick = Some(now);
+            return Ok(HotplugOutcome {
+                state: HotplugState::Connected,
+                transition: None,
+                refetch_edid: false,
+                short_pulse: matches!(signal, HpdSignal::ShortPulse),
+                edid_generation: self.edid_generation,
+            });
+        }
+        match signal {
+            HpdSignal::ShortPulse => {
+                let connected = matches!(self.stable, HotplugState::Connected);
+                if connected {
+                    match self.edid_generation.checked_add(1) {
+                        Some(next) => self.edid_generation = next,
+                        None => return Err(HotplugError::GenerationExhausted),
+                    }
+                    self.refetch_required = true;
+                }
+                self.last_tick = Some(now);
+                let refetch = self.refetch_required;
+                Ok(self.outcome(None, refetch, true))
+            }
+            HpdSignal::LevelHigh => {
+                if matches!(self.stable, HotplugState::Connected) {
+                    // High cancels any pending disconnect without an edge.
+                    self.pending = None;
+                    self.last_tick = Some(now);
+                    return Ok(self.outcome(None, false, false));
+                }
+                match self.pending {
+                    Some(PendingLevel::Connect { since }) => {
+                        if now - since >= self.debounce_ticks {
+                            let next = match self.edid_generation.checked_add(1) {
+                                Some(v) => v,
+                                None => return Err(HotplugError::GenerationExhausted),
+                            };
+                            self.edid_generation = next;
+                            self.pending = None;
+                            self.stable = HotplugState::Connected;
+                            self.refetch_required = true;
+                            self.last_tick = Some(now);
+                            return Ok(self.outcome(Some(true), true, false));
+                        }
+                    }
+                    _ => {
+                        self.pending = Some(PendingLevel::Connect { since: now });
+                    }
+                }
+                self.last_tick = Some(now);
+                Ok(self.outcome(None, false, false))
+            }
+            HpdSignal::LevelLow => {
+                if matches!(self.stable, HotplugState::Disconnected) {
+                    self.pending = None;
+                    self.last_tick = Some(now);
+                    return Ok(self.outcome(None, false, false));
+                }
+                if matches!(self.stable, HotplugState::Unknown) {
+                    match self.pending {
+                        Some(PendingLevel::Disconnect { since }) => {
+                            if now - since >= self.debounce_ticks {
+                                self.pending = None;
+                                self.stable = HotplugState::Disconnected;
+                            }
+                        }
+                        _ => {
+                            self.pending = Some(PendingLevel::Disconnect { since: now });
+                        }
+                    }
+                    self.last_tick = Some(now);
+                    return Ok(self.outcome(None, false, false));
+                }
+                // Stable Connected: low is only a candidate disconnect.
+                match self.pending {
+                    Some(PendingLevel::Disconnect { since }) => {
+                        if now - since >= self.debounce_ticks {
+                            let next = match self.edid_generation.checked_add(1) {
+                                Some(v) => v,
+                                None => return Err(HotplugError::GenerationExhausted),
+                            };
+                            self.edid_generation = next;
+                            self.pending = None;
+                            self.stable = HotplugState::Disconnected;
+                            self.refetch_required = false;
+                            self.last_tick = Some(now);
+                            return Ok(self.outcome(Some(false), false, false));
+                        }
+                    }
+                    _ => {
+                        self.pending = Some(PendingLevel::Disconnect { since: now });
+                    }
+                }
+                self.last_tick = Some(now);
+                Ok(self.outcome(None, false, false))
+            }
+        }
+    }
+
+    /// Accept an EDID fetch only while stably connected and matching the
+    /// current generation. Clears the refetch flag on success.
+    pub fn accept_edid(&mut self, stamp: EdidStamp) -> Result<EdidStamp, HotplugError> {
+        if !matches!(self.stable, HotplugState::Connected) {
+            return Err(HotplugError::NotConnected);
+        }
+        let accepted = validate_edid_stamp(self.edid_generation, stamp)?;
+        self.refetch_required = false;
+        Ok(accepted)
+    }
+
+    /// Derive the `ConnectorInput` for `plan_discovery` from the *stable*
+    /// debounced state plus an EDID stamp (validated against the current
+    /// generation). Transient debounce never changes the reported answer.
+    pub fn connector_input(
+        &self,
+        index: u8,
+        edid: Option<EdidStamp>,
+    ) -> Result<ConnectorInput, HotplugError> {
+        let (polled, present) = match self.awareness {
+            HpdAwareness::AlwaysConnected => (true, true),
+            HpdAwareness::Interruptible => match self.stable {
+                HotplugState::Connected => (true, true),
+                HotplugState::Disconnected => (true, false),
+                HotplugState::Unknown => (false, false),
+                HotplugState::DebouncingConnect | HotplugState::DebouncingDisconnect => {
+                    return Err(HotplugError::InvalidState);
+                }
+            },
+        };
+        let (edid_blocks, edid_tag) = match edid {
+            Some(stamp) => {
+                let accepted = validate_edid_stamp(self.edid_generation, stamp)?;
+                if present {
+                    (accepted.blocks, accepted.tag)
+                } else {
+                    (0, accepted.tag)
+                }
+            }
+            None => (0, 0),
+        };
+        Ok(ConnectorInput {
+            index,
+            polled,
+            present,
+            edid_blocks,
+            edid_tag,
+        })
+    }
+}
+
+/// Fail-closed generation gate: an EDID stamp is valid only for the exact
+/// current generation, so bytes from a previous sink/connection can never
+/// be served to a new one.
+pub const fn validate_edid_stamp(
+    current_generation: u64,
+    stamp: EdidStamp,
+) -> Result<EdidStamp, HotplugError> {
+    if stamp.generation != current_generation {
+        Err(HotplugError::StaleEdidGeneration)
+    } else {
+        Ok(stamp)
+    }
+}
+
 #[cfg(test)]
 #[path = "child_model/tests.rs"]
 mod tests;

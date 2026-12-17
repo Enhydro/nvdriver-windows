@@ -53,6 +53,25 @@ during an active mode set (invalidate + disconnect signal + release),
 two-connectors-one-connected (count 2, split answers), and byte-identical
 determinism via `encode_plan`. **[A]**
 
+## Hotplug FSM + EDID generation (D6 extension)
+
+**[A]** `child_model.rs` extends the AlwaysConnected baseline with a pure
+per-connector `HotplugFsm` (`HpdSignal::{LevelLow, LevelHigh, ShortPulse}`,
+`HotplugState::{Unknown, Connected, Disconnected, DebouncingConnect,
+DebouncingDisconnect}`). Caller-tick debounce (zero refused fail-closed;
+`HPD_DEFAULT_DEBOUNCE_TICKS` is model policy, not a silicon claim) keeps the
+last stable answer during transient levels; a short pulse (IRQ_HPD-class)
+never changes the stable connection and bumps the monotonic EDID generation
+and refetch flag when connected. Non-monotonic timestamps and generation
+u64 overflow fail closed with no state mutation. `EdidStamp` carries
+`{generation, blocks, tag}`; `validate_edid_stamp` and `accept_edid` reject
+stale generations (`StaleEdidGeneration`) so old sink bytes can never serve
+a new connection, and `connector_input` maps the *stable* state + validated
+stamp into the existing `ConnectorInput` for `plan_discovery`. The legacy
+`plan_discovery`/`encode_plan` path is untouched; AlwaysConnected starts
+connected and ignores hotplug signals so its plan bytes stay identical
+(pinned by `always_connected_fsm_matches_legacy_plan_byte_for_byte`). **[A]/[V]**
+
 ## Not verified
 
 - Numeric `DXGK_CHILD_DESCRIPTOR` bytes, child-type/HPD codes, ACPI IDs,

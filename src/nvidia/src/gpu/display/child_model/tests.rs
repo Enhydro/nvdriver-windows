@@ -540,3 +540,439 @@ fn child_uid_and_plan_push_boundaries() {
     );
     assert_eq!(plan.len, MAX_PLAN_OPS);
 }
+
+// --- D6: hotplug FSM + EDID generation counter tests ---------------------
+
+fn stamp(generation: u64, blocks: u8, tag: u64) -> EdidStamp {
+    EdidStamp {
+        generation,
+        blocks,
+        tag,
+    }
+}
+
+#[test]
+fn hotplug_fsm_rejects_zero_debounce_and_unstable_initial_answer() {
+    assert_eq!(
+        HotplugFsm::new(HpdAwareness::Interruptible, 0),
+        Err(HotplugError::ZeroDebounce)
+    );
+    assert_eq!(
+        HotplugFsm::new(HpdAwareness::AlwaysConnected, 0),
+        Err(HotplugError::ZeroDebounce)
+    );
+    let fsm = HotplugFsm::new(HpdAwareness::Interruptible, 10).unwrap();
+    assert_eq!(fsm.awareness(), HpdAwareness::Interruptible);
+    assert_eq!(fsm.state(), HotplugState::Unknown);
+    assert_eq!(fsm.stable_state(), HotplugState::Unknown);
+    assert_eq!(fsm.edid_generation(), 0);
+    assert!(!fsm.refetch_required());
+    // Interruptible never observed yet: polled=false -> UnknownYet answer.
+    let c = fsm.connector_input(3, None).unwrap();
+    assert_eq!(
+        c,
+        ConnectorInput {
+            index: 3,
+            polled: false,
+            present: false,
+            edid_blocks: 0,
+            edid_tag: 0,
+        }
+    );
+    assert_eq!(
+        answer_status(c.polled, c.present),
+        ConnectAnswer::UnknownYet
+    );
+}
+
+#[test]
+fn hotplug_debounce_requires_full_window_and_edge_generation() {
+    let mut fsm = HotplugFsm::new(HpdAwareness::Interruptible, 100).unwrap();
+    // First high starts debounce; no connect answer/transition yet.
+    let o = fsm.observe(HpdSignal::LevelHigh, 1000).unwrap();
+    assert_eq!(o.state, HotplugState::DebouncingConnect);
+    assert_eq!(fsm.stable_state(), HotplugState::Unknown);
+    assert_eq!(o.transition, None);
+    assert!(!o.refetch_edid);
+    assert_eq!(o.edid_generation, 0);
+    // One tick before expiry is still pending.
+    let o = fsm.observe(HpdSignal::LevelHigh, 1099).unwrap();
+    assert_eq!(o.state, HotplugState::DebouncingConnect);
+    assert_eq!(o.transition, None);
+    assert_eq!(fsm.edid_generation(), 0);
+    // Exact boundary completes: stable connect edge bumps generation once.
+    let o = fsm.observe(HpdSignal::LevelHigh, 1100).unwrap();
+    assert_eq!(o.state, HotplugState::Connected);
+    assert_eq!(o.transition, Some(true));
+    assert!(o.refetch_edid);
+    assert_eq!(o.edid_generation, 1);
+    assert_eq!(fsm.state(), HotplugState::Connected);
+    assert_eq!(fsm.stable_state(), HotplugState::Connected);
+    assert_eq!(fsm.edid_generation(), 1);
+    assert!(fsm.refetch_required());
+    // Subsequent high samples: connected, no duplicate edge/generation.
+    let o = fsm.observe(HpdSignal::LevelHigh, 5000).unwrap();
+    assert_eq!(o.transition, None);
+    assert_eq!(o.edid_generation, 1);
+    assert_eq!(fsm.edid_generation(), 1);
+}
+
+#[test]
+fn hotplug_level_bounce_resets_debounce_window() {
+    let mut fsm = HotplugFsm::new(HpdAwareness::Interruptible, 50).unwrap();
+    fsm.observe(HpdSignal::LevelHigh, 0).unwrap();
+    assert_eq!(fsm.state(), HotplugState::DebouncingConnect);
+    // Drop low before expiry cancels the connect candidate.
+    let o = fsm.observe(HpdSignal::LevelLow, 25).unwrap();
+    assert_eq!(o.state, HotplugState::DebouncingDisconnect);
+    assert_eq!(o.transition, None);
+    assert_eq!(fsm.stable_state(), HotplugState::Unknown);
+    // Raise high again: window restarts from 30, not from 0.
+    fsm.observe(HpdSignal::LevelHigh, 30).unwrap();
+    assert_eq!(fsm.state(), HotplugState::DebouncingConnect);
+    let o = fsm.observe(HpdSignal::LevelHigh, 79).unwrap();
+    assert_eq!(o.state, HotplugState::DebouncingConnect);
+    assert_eq!(fsm.edid_generation(), 0);
+    let o = fsm.observe(HpdSignal::LevelHigh, 80).unwrap();
+    assert_eq!(o.state, HotplugState::Connected);
+    assert_eq!(o.transition, Some(true));
+    assert_eq!(o.edid_generation, 1);
+}
+
+#[test]
+fn hotplug_short_pulse_is_never_a_disconnect_and_bumps_generation() {
+    let mut fsm = HotplugFsm::new(HpdAwareness::Interruptible, 100).unwrap();
+    fsm.observe(HpdSignal::LevelHigh, 0).unwrap();
+    let c = fsm.observe(HpdSignal::LevelHigh, 100).unwrap();
+    assert_eq!(c.transition, Some(true));
+    assert_eq!(fsm.edid_generation(), 1);
+
+    // Short pulse while connected: stays connected, refetch required.
+    let o = fsm.observe(HpdSignal::ShortPulse, 200).unwrap();
+    assert_eq!(o.state, HotplugState::Connected);
+    assert_eq!(o.transition, None);
+    assert!(o.short_pulse);
+    assert!(o.refetch_edid);
+    assert_eq!(o.edid_generation, 2);
+    assert_eq!(fsm.stable_state(), HotplugState::Connected);
+    assert!(fsm.refetch_required());
+
+    // Many short pulses across many debounce windows never disconnect.
+    let mut t = 200u32;
+    let mut k = 0;
+    while k < 20 {
+        t += 60;
+        let o = fsm.observe(HpdSignal::ShortPulse, t).unwrap();
+        assert_eq!(o.state, HotplugState::Connected);
+        assert_eq!(o.transition, None);
+        k += 1;
+    }
+    assert_eq!(fsm.edid_generation(), 22);
+    let c = fsm.connector_input(0, Some(stamp(22, 2, 0xabc))).unwrap();
+    assert!(c.polled && c.present);
+    assert_eq!((c.edid_blocks, c.edid_tag), (2, 0xabc));
+}
+
+#[test]
+fn hotplug_disconnect_debounce_preserves_stable_answer_until_expiry() {
+    let mut fsm = HotplugFsm::new(HpdAwareness::Interruptible, 100).unwrap();
+    fsm.observe(HpdSignal::LevelHigh, 0).unwrap();
+    fsm.observe(HpdSignal::LevelHigh, 100).unwrap();
+    let generation = fsm.edid_generation();
+    assert_eq!(generation, 1);
+
+    // Low at 300 starts debounce; stable answer remains connected.
+    let o = fsm.observe(HpdSignal::LevelLow, 300).unwrap();
+    assert_eq!(o.state, HotplugState::DebouncingDisconnect);
+    assert_eq!(o.transition, None);
+    assert_eq!(fsm.stable_state(), HotplugState::Connected);
+    let c = fsm
+        .connector_input(0, Some(stamp(generation, 1, 0x55)))
+        .unwrap();
+    assert!(c.present, "debounce must not report early disconnect");
+    assert_eq!(c.edid_blocks, 1);
+    // Short pulse during disconnect debounce does not disconnect or
+    // resolve the pending low.
+    let o = fsm.observe(HpdSignal::ShortPulse, 350).unwrap();
+    assert_eq!(o.state, HotplugState::DebouncingDisconnect);
+    assert_eq!(o.transition, None);
+    assert!(o.short_pulse);
+    assert!(o.refetch_edid);
+    let gen_after_pulse = fsm.edid_generation();
+    assert_eq!(gen_after_pulse, generation + 1);
+
+    // Low before expiry (399) still pending even though pulse happened.
+    let o = fsm.observe(HpdSignal::LevelLow, 399).unwrap();
+    assert_eq!(o.state, HotplugState::DebouncingDisconnect);
+    assert_eq!(o.transition, None);
+    // Expiry 400: stable disconnect edge, generation bumps, no refetch.
+    let o = fsm.observe(HpdSignal::LevelLow, 400).unwrap();
+    assert_eq!(o.state, HotplugState::Disconnected);
+    assert_eq!(o.transition, Some(false));
+    assert!(!o.refetch_edid);
+    assert_eq!(o.edid_generation, gen_after_pulse + 1);
+    assert!(!fsm.refetch_required());
+    let c = fsm.connector_input(0, None).unwrap();
+    assert!(c.polled && !c.present);
+    assert_eq!((c.edid_blocks, c.edid_tag), (0, 0));
+    // Repeating low on disconnected emits no new edge or generation.
+    let gen_disconnected = fsm.edid_generation();
+    let o = fsm.observe(HpdSignal::LevelLow, 900).unwrap();
+    assert_eq!(o.state, HotplugState::Disconnected);
+    assert_eq!(o.transition, None);
+    assert_eq!(fsm.edid_generation(), gen_disconnected);
+}
+
+#[test]
+fn hotplug_disconnect_cancelled_by_high_before_expiry() {
+    let mut fsm = HotplugFsm::new(HpdAwareness::Interruptible, 100).unwrap();
+    fsm.observe(HpdSignal::LevelHigh, 0).unwrap();
+    fsm.observe(HpdSignal::LevelHigh, 100).unwrap();
+    let generation = fsm.edid_generation();
+    fsm.observe(HpdSignal::LevelLow, 200).unwrap();
+    assert_eq!(fsm.state(), HotplugState::DebouncingDisconnect);
+    // High sample at 250 cancels pending disconnect, no generation bump.
+    let o = fsm.observe(HpdSignal::LevelHigh, 250).unwrap();
+    assert_eq!(o.state, HotplugState::Connected);
+    assert_eq!(o.transition, None);
+    assert_eq!(o.edid_generation, generation);
+    assert_eq!(fsm.stable_state(), HotplugState::Connected);
+    // Even a low sample later starts a fresh window from the new time.
+    fsm.observe(HpdSignal::LevelLow, 260).unwrap();
+    let o = fsm.observe(HpdSignal::LevelLow, 359).unwrap();
+    assert_eq!(o.state, HotplugState::DebouncingDisconnect);
+    let o = fsm.observe(HpdSignal::LevelLow, 360).unwrap();
+    assert_eq!(o.state, HotplugState::Disconnected);
+    assert_eq!(o.transition, Some(false));
+}
+
+#[test]
+fn hotplug_unknown_low_settles_disconnected_without_hotplug_edge() {
+    let mut fsm = HotplugFsm::new(HpdAwareness::Interruptible, 25).unwrap();
+    fsm.observe(HpdSignal::LevelLow, 10).unwrap();
+    assert_eq!(fsm.state(), HotplugState::DebouncingDisconnect);
+    let o = fsm.observe(HpdSignal::LevelLow, 34).unwrap();
+    assert_eq!(o.state, HotplugState::DebouncingDisconnect);
+    let o = fsm.observe(HpdSignal::LevelLow, 35).unwrap();
+    assert_eq!(o.state, HotplugState::Disconnected);
+    assert_eq!(o.transition, None);
+    assert_eq!(o.edid_generation, 0);
+    let c = fsm.connector_input(0, None).unwrap();
+    assert!(c.polled && !c.present);
+    assert_eq!(
+        answer_status(c.polled, c.present),
+        ConnectAnswer::Disconnected
+    );
+}
+
+#[test]
+fn edid_generation_gate_rejects_stale_sink_bytes() {
+    let mut fsm = HotplugFsm::new(HpdAwareness::Interruptible, 10).unwrap();
+    assert_eq!(
+        validate_edid_stamp(0, stamp(1, 1, 9)),
+        Err(HotplugError::StaleEdidGeneration)
+    );
+    let empty = EdidStamp::empty(0);
+    assert_eq!(validate_edid_stamp(0, empty), Ok(empty));
+    assert_eq!(
+        validate_edid_stamp(2, empty),
+        Err(HotplugError::StaleEdidGeneration)
+    );
+    fsm.observe(HpdSignal::LevelHigh, 0).unwrap();
+    fsm.observe(HpdSignal::LevelHigh, 10).unwrap();
+    // Fresh generation 1 accepts only generation 1 stamps.
+    assert_eq!(
+        fsm.accept_edid(stamp(0, 1, 0x111)),
+        Err(HotplugError::StaleEdidGeneration)
+    );
+    assert_eq!(fsm.accept_edid(stamp(1, 1, 0x111)), Ok(stamp(1, 1, 0x111)));
+    assert!(!fsm.refetch_required());
+    // Short pulse bumps to generation 2; the accepted gen-1 stamp is now
+    // stale and must be rejected by both the gate and connector_input.
+    fsm.observe(HpdSignal::ShortPulse, 20).unwrap();
+    assert_eq!(fsm.edid_generation(), 2);
+    assert_eq!(
+        fsm.connector_input(0, Some(stamp(1, 1, 0x111))),
+        Err(HotplugError::StaleEdidGeneration)
+    );
+    assert_eq!(
+        validate_edid_stamp(2, stamp(1, 1, 0x111)),
+        Err(HotplugError::StaleEdidGeneration)
+    );
+    assert_eq!(
+        fsm.accept_edid(stamp(1, 1, 0x111)),
+        Err(HotplugError::StaleEdidGeneration)
+    );
+    // New sink after disconnect/reconnect: old stamp rejected even if
+    // the tag/blocks happen to match.
+    fsm.observe(HpdSignal::LevelLow, 30).unwrap();
+    fsm.observe(HpdSignal::LevelLow, 40).unwrap();
+    assert_eq!(fsm.stable_state(), HotplugState::Disconnected);
+    assert_eq!(
+        fsm.accept_edid(stamp(3, 1, 0x111)),
+        Err(HotplugError::NotConnected)
+    );
+    fsm.observe(HpdSignal::LevelHigh, 50).unwrap();
+    let o = fsm.observe(HpdSignal::LevelHigh, 60).unwrap();
+    assert_eq!(o.transition, Some(true));
+    assert_eq!(o.edid_generation, 4);
+    assert_eq!(
+        fsm.connector_input(0, Some(stamp(3, 1, 0x111))),
+        Err(HotplugError::StaleEdidGeneration)
+    );
+    let accepted = fsm.accept_edid(stamp(4, 1, 0x111)).unwrap();
+    assert_eq!(accepted.generation, 4);
+    assert_eq!(
+        fsm.connector_input(0, Some(accepted)).unwrap().edid_blocks,
+        1
+    );
+}
+
+#[test]
+fn hotplug_time_backwards_and_generation_overflow_fail_closed() {
+    let mut fsm = HotplugFsm::new(HpdAwareness::Interruptible, 10).unwrap();
+    fsm.observe(HpdSignal::LevelHigh, 100).unwrap();
+    let before = fsm;
+    // Earlier timestamp rejected with no state mutation.
+    assert_eq!(
+        fsm.observe(HpdSignal::LevelLow, 99),
+        Err(HotplugError::TimeWentBackwards)
+    );
+    assert_eq!(fsm, before);
+    assert_eq!(fsm.state(), HotplugState::DebouncingConnect);
+    // Same timestamp allowed (multiple events at one tick).
+    assert!(fsm.observe(HpdSignal::LevelHigh, 100).is_ok());
+
+    // Exhaust the generation counter while connected: pulse overflow
+    // fails closed, leaving state and generation intact.
+    let mut fsm = HotplugFsm::new(HpdAwareness::Interruptible, 10).unwrap();
+    fsm.observe(HpdSignal::LevelHigh, 0).unwrap();
+    fsm.observe(HpdSignal::LevelHigh, 10).unwrap();
+    fsm.edid_generation = u64::MAX;
+    let before = fsm;
+    assert_eq!(
+        fsm.observe(HpdSignal::ShortPulse, 20),
+        Err(HotplugError::GenerationExhausted)
+    );
+    assert_eq!(fsm, before);
+    assert_eq!(fsm.edid_generation(), u64::MAX);
+    // Disconnect finalization also fails closed when generation is max.
+    fsm.observe(HpdSignal::LevelLow, 30).unwrap();
+    let pending = fsm;
+    assert_eq!(
+        fsm.observe(HpdSignal::LevelLow, 40),
+        Err(HotplugError::GenerationExhausted)
+    );
+    assert_eq!(fsm, pending);
+    assert_eq!(fsm.stable_state(), HotplugState::Connected);
+}
+
+#[test]
+fn always_connected_fsm_matches_legacy_plan_byte_for_byte() {
+    let edid = edid_1block();
+    let (blocks, tag) = base_blocks(&edid);
+    let mut fsm = HotplugFsm::new(HpdAwareness::AlwaysConnected, 100).unwrap();
+    assert_eq!(fsm.awareness(), HpdAwareness::AlwaysConnected);
+    assert_eq!(fsm.state(), HotplugState::Connected);
+    assert_eq!(fsm.stable_state(), HotplugState::Connected);
+    // AlwaysConnected ignores hotplug level/pulse: stays connected, no
+    // generation bump, no refetch required, no edge.
+    for (signal, now) in [
+        (HpdSignal::LevelLow, 0u32),
+        (HpdSignal::LevelLow, 100),
+        (HpdSignal::ShortPulse, 200),
+        (HpdSignal::LevelHigh, 300),
+    ] {
+        let o = fsm.observe(signal, now).unwrap();
+        assert_eq!(o.state, HotplugState::Connected);
+        assert_eq!(o.transition, None);
+        assert!(!o.refetch_edid);
+        assert_eq!(o.edid_generation, 0);
+    }
+    assert_eq!(fsm.edid_generation(), 0);
+    assert!(!fsm.refetch_required());
+
+    // Build ConnectorInput via the FSM (generation 0 stamp) and compare
+    // with the legacy always-connected input plan byte for byte.
+    let fsm_input = fsm.connector_input(0, Some(stamp(0, blocks, tag))).unwrap();
+    let legacy_input = conn(0, true, blocks, tag);
+    assert_eq!(fsm_input, legacy_input);
+    let inp_fsm = inputs1(fsm_input, [None; MAX_CHILDREN], false);
+    let inp_legacy = inputs1(legacy_input, [None; MAX_CHILDREN], false);
+    let (p_fsm, next_fsm) = plan_discovery(&inp_fsm).unwrap();
+    let (p_legacy, next_legacy) = plan_discovery(&inp_legacy).unwrap();
+    assert_eq!(p_fsm, p_legacy);
+    assert_eq!(next_fsm, next_legacy);
+    let mut e_fsm = [0u8; 512];
+    let mut e_legacy = [0u8; 512];
+    let n_fsm = encode_plan(&p_fsm, &mut e_fsm);
+    let n_legacy = encode_plan(&p_legacy, &mut e_legacy);
+    assert_eq!(n_fsm, n_legacy);
+    assert_eq!(&e_fsm[..n_fsm], &e_legacy[..n_legacy]);
+
+    // Second round with the returned cache (repeat identical inputs):
+    // answers only, still byte-identical, no duplicate hotplug signal.
+    let inp_fsm2 = inputs1(fsm_input, next_fsm, false);
+    let inp_legacy2 = inputs1(legacy_input, next_legacy, false);
+    let (p_fsm2, _) = plan_discovery(&inp_fsm2).unwrap();
+    let (p_legacy2, _) = plan_discovery(&inp_legacy2).unwrap();
+    assert_eq!(p_fsm2, p_legacy2);
+    assert!(!p_fsm2
+        .ops
+        .iter()
+        .any(|o| matches!(o, Some(ChildOp::SignalHotplug { .. }))));
+    let n_fsm2 = encode_plan(&p_fsm2, &mut e_fsm);
+    let n_legacy2 = encode_plan(&p_legacy2, &mut e_legacy);
+    assert_eq!(&e_fsm[..n_fsm2], &e_legacy[..n_legacy2]);
+}
+
+#[test]
+fn multi_head_fsms_keep_independent_generations_and_plans() {
+    let edid = edid_1block();
+    let (blocks, tag) = base_blocks(&edid);
+    let mut head0 = HotplugFsm::new(HpdAwareness::Interruptible, 10).unwrap();
+    let mut head1 = HotplugFsm::new(HpdAwareness::Interruptible, 10).unwrap();
+    // Head 1 connects while head 0 stays unknown.
+    head1.observe(HpdSignal::LevelHigh, 0).unwrap();
+    let o = head1.observe(HpdSignal::LevelHigh, 10).unwrap();
+    assert_eq!(o.edid_generation, 1);
+    assert_eq!(head0.edid_generation(), 0);
+    assert_eq!(head0.stable_state(), HotplugState::Unknown);
+    // Head 0 connects later -> own generation; head 1 unaffected.
+    head0.observe(HpdSignal::LevelHigh, 20).unwrap();
+    head0.observe(HpdSignal::LevelHigh, 30).unwrap();
+    assert_eq!(head0.edid_generation(), 1);
+    assert_eq!(head1.edid_generation(), 1);
+    // Disconnect head 1 only: head 0 input stays connected with its uid.
+    head1.observe(HpdSignal::LevelLow, 40).unwrap();
+    head1.observe(HpdSignal::LevelLow, 50).unwrap();
+    assert_eq!(head1.stable_state(), HotplugState::Disconnected);
+    assert_eq!(head1.edid_generation(), 2);
+    assert_eq!(head0.edid_generation(), 1);
+    assert_eq!(head0.stable_state(), HotplugState::Connected);
+    let c0 = head0
+        .connector_input(0, Some(stamp(1, blocks, tag)))
+        .unwrap();
+    let c1 = head1.connector_input(1, Some(stamp(2, 0, tag))).unwrap();
+    assert!(c0.present && !c1.present);
+    assert_eq!(child_uid(c0.index), 0x100);
+    assert_eq!(child_uid(c1.index), 0x101);
+    let mut connectors = [None; MAX_CHILDREN];
+    connectors[0] = Some(c0);
+    connectors[1] = Some(c1);
+    let inp = DiscoveryInputs {
+        connectors,
+        count: 2,
+        prev: [None; MAX_CHILDREN],
+        mode_active: false,
+    };
+    let (plan, _) = plan_discovery(&inp).unwrap();
+    assert!(plan.ops.contains(&Some(ChildOp::SignalHotplug {
+        uid: 0x100,
+        connected: true
+    })));
+    assert!(!plan.ops.contains(&Some(ChildOp::SignalHotplug {
+        uid: 0x101,
+        connected: true
+    })));
+}
