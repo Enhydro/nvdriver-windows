@@ -34,6 +34,7 @@ from _pe64_reader import (
     parse_pe64,
 )
 from check_kernel_module import (
+    FORBIDDEN_HVCI_IMPORTS,
     REVIEWED_HVCI_IMPORT_EXCEPTIONS,
     audit_pe_image,
 )
@@ -67,7 +68,11 @@ def make_clean_image(**overrides) -> Pe64Image:
         file_alignment=0x200,
         sections=[RX_TEXT],
         imports={
-            "ntoskrnl.exe": ["ExAllocatePool2", "MmMapIoSpaceEx"],
+            "ntoskrnl.exe": [
+                "ExAllocatePool2",
+                "MmMapIoSpaceEx",
+                "MmAllocateContiguousNodeMemory",
+            ],
             "HAL.dll": ["KeStallExecutionProcessor"],
         },
     )
@@ -252,6 +257,7 @@ class PeKernelGateTests(unittest.TestCase):
             "MmMapIoSpace",
             "MmAllocateContiguousMemory",
             "MmAllocateContiguousMemorySpecifyCache",
+            "MmAllocateContiguousMemorySpecifyCacheNode",
             "MmProtectMdlSystemAddress",
             "ExAllocatePoolWithTag",
             "ExAllocatePoolWithQuotaTag",
@@ -277,12 +283,18 @@ class PeKernelGateTests(unittest.TestCase):
                 )
 
     def test_reviewed_hvci_allowed_imports(self):
-        self.assertEqual(REVIEWED_HVCI_IMPORT_EXCEPTIONS, {"mmmapiospaceex"})
+        self.assertEqual(
+            REVIEWED_HVCI_IMPORT_EXCEPTIONS,
+            {"mmmapiospaceex", "mmallocatecontiguousnodememory"},
+        )
         report = audit_pe_image(make_clean_image(), CLEAN_DISASM)
         self.assertTrue(report["passed"], report["errors"])
         self.assertEqual(
             report["reviewed_hvci_import_exceptions"],
-            ["ntoskrnl.exe!MmMapIoSpaceEx"],
+            [
+                "ntoskrnl.exe!MmAllocateContiguousNodeMemory",
+                "ntoskrnl.exe!MmMapIoSpaceEx",
+            ],
         )
 
     def test_no_reviewed_exceptions_reported_for_clean_image_without_them(self):
@@ -295,6 +307,20 @@ class PeKernelGateTests(unittest.TestCase):
         report = audit_pe_image(img, CLEAN_DISASM)
         self.assertTrue(report["passed"], report["errors"])
         self.assertEqual(report["reviewed_hvci_import_exceptions"], [])
+
+    def test_hvci_contiguous_family_fully_covered(self):
+        for legacy in (
+            "mmallocatecontiguousmemory",
+            "mmallocatecontiguousmemoryspecifycache",
+            "mmallocatecontiguousmemoryspecifycachenode",
+        ):
+            self.assertIn(legacy, FORBIDDEN_HVCI_IMPORTS)
+        self.assertIn(
+            "mmallocatecontiguousnodememory", REVIEWED_HVCI_IMPORT_EXCEPTIONS
+        )
+        self.assertNotIn(
+            "mmallocatecontiguousnodememory", FORBIDDEN_HVCI_IMPORTS
+        )
 
     def test_guard_cf_reported_not_required(self):
         report = audit_pe_image(make_clean_image(), CLEAN_DISASM)
@@ -311,6 +337,60 @@ class PeKernelGateTests(unittest.TestCase):
         report_guarded = audit_pe_image(guarded, CLEAN_DISASM)
         self.assertTrue(report_guarded["guard_cf"])
         self.assertTrue(report_guarded["passed"], report_guarded["errors"])
+
+
+class HvciDmaAllocatorSourcePins(unittest.TestCase):
+    """Pin the Q6-resolved NX contiguous allocator swap in kernel-wddm source."""
+
+    def _read(self, rel: str) -> str:
+        return (ROOT / rel).read_text(encoding="utf-8")
+
+    def test_defs_import_nx_allocator_and_free_only(self):
+        defs = self._read("kernel-wddm/defs/ntoskrnl.def")
+        self.assertIn("MmAllocateContiguousNodeMemory", defs)
+        self.assertIn("MmFreeContiguousMemory", defs)
+        for banned in (
+            "MmAllocateContiguousMemory\n",
+            "MmAllocateContiguousMemorySpecifyCache",
+            "MmAllocateContiguousMemorySpecifyCacheNode",
+            "MmFreeContiguousMemorySpecifyCache",
+        ):
+            self.assertNotIn(banned, defs)
+
+    def test_nt_bindings_expose_node_allocator_with_protect(self):
+        nt = self._read("kernel-wddm/src/nt.rs")
+        start = nt.index("pub fn MmAllocateContiguousNodeMemory(")
+        end = nt.index(") -> Pvoid;", start)
+        signature = nt[start:end]
+        for token in (
+            "number_of_bytes: usize",
+            "lowest_acceptable_address: u64",
+            "highest_acceptable_address: u64",
+            "boundary_address_multiple: u64",
+            "protect: u32",
+            "preferred_node: u32",
+        ):
+            self.assertIn(token, signature)
+        self.assertNotIn("MmAllocateContiguousMemorySpecifyCache", nt)
+        self.assertNotIn("MmFreeContiguousMemorySpecifyCache", nt)
+        self.assertIn("pub const MM_ANY_NODE_OK: u32 = 0x8000_0000;", nt)
+        self.assertIn("pub const PAGE_WRITECOMBINE: u32 = 0x400;", nt)
+
+    def test_dma_uses_nx_node_allocator_and_symmetric_free(self):
+        dma = self._read("kernel-wddm/src/dma.rs")
+        self.assertIn("MmAllocateContiguousNodeMemory", dma)
+        self.assertIn("MM_ANY_NODE_OK", dma)
+        self.assertIn("PAGE_READWRITE", dma)
+        self.assertIn("PAGE_READWRITE | PAGE_NOCACHE", dma)
+        self.assertIn("PAGE_READWRITE | PAGE_WRITECOMBINE", dma)
+        self.assertNotIn("PAGE_EXECUTE", dma)
+        self.assertNotIn("MmAllocateContiguousMemorySpecifyCache", dma)
+        self.assertNotIn("MmFreeContiguousMemorySpecifyCache", dma)
+        self.assertEqual(dma.count("MmFreeContiguousMemory("), 2)
+        self.assertIn("MmFreeContiguousMemory(raw)", dma)
+        self.assertIn("MmFreeContiguousMemory(p)", dma)
+        self.assertIn("`IRQL <= APC_LEVEL` (alloc) /", dma)
+        self.assertIn("`IRQL <= DISPATCH_LEVEL` (free)", dma)
 
 
 if __name__ == "__main__":

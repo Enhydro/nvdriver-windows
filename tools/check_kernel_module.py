@@ -53,13 +53,15 @@ ALLOWED_KERNEL_DLLS = {
     "cng.sys",
 }
 
-# Microsoft Learn *Implement memory integrity compatible code* (§ driver contract)
-# and *Code Analysis for Drivers Warnings* C30029: HVCI-impacted legacy pool,
-# mapping, and section APIs this driver must not import. `MmMapIoSpace` is the
-# C30029-banned spelling; use `MmMapIoSpaceEx`. Contiguous allocations are denied
-# while docs/HVCI_VBS_COMPAT_SPEC.md Q6 (NX behavior of the SpecifyCache family) is
-# OPEN: a PE import check cannot see cache arguments, so the script does not treat
-# them as an NX-correct exception.
+# Microsoft Learn *Implement memory integrity compatible code* (§ driver contract),
+# *MmAllocateContiguousNodeMemory function (wdm.h)*, and Code Analysis C30029/C30030:
+# HVCI-impacted legacy pool, mapping, and section APIs this driver must not import.
+# `MmMapIoSpace` is the C30029-banned spelling (use `MmMapIoSpaceEx`); all three
+# legacy HVCI-impacted contiguous variants (MmAllocateContiguousMemory,
+# MmAllocateContiguousMemorySpecifyCache, MmAllocateContiguousMemorySpecifyCacheNode)
+# are always executable per the NodeMemory page and C30030, so only
+# `MmAllocateContiguousNodeMemory` is an allowed replacement (with explicit
+# non-executable Protect at pinned source call sites).
 FORBIDDEN_HVCI_IMPORTS = {
     "exallocatepool",
     "exallocatepoolwithtag",
@@ -70,6 +72,7 @@ FORBIDDEN_HVCI_IMPORTS = {
     "exinitializelookasidelistex",
     "mmallocatecontiguousmemory",
     "mmallocatecontiguousmemoryspecifycache",
+    "mmallocatecontiguousmemoryspecifycachenode",
     "mmmaplockedpages",
     "mmmaplockedpagesspecifycache",
     "mmprotectmdlsystemaddress",
@@ -84,11 +87,15 @@ FORBIDDEN_HVCI_IMPORT_PREFIXES = (
     "exallocatepoolwithquota",
     "mmmaplockedpages",
 )
-# Only MmMapIoSpaceEx remains an NX-correct reviewed exception: Learn C30029
-# prescribes it in place of MmMapIoSpace, and every kernel-wddm call site passes
-# explicit non-executable PAGE_READWRITE (+PAGE_NOCACHE) protections.
+# Reviewed NX-correct exceptions justified by Learn pages:
+# - MmMapIoSpaceEx: C30029's prescribed replacement for MmMapIoSpace; every
+#   kernel-wddm call site passes non-executable PAGE_READWRITE (+PAGE_NOCACHE).
+# - MmAllocateContiguousNodeMemory: C30030/MmAllocateContiguousNodeMemory's
+#   prescribed NX replacement (explicit Protect argument; kernel-wddm passes only
+#   PAGE_READWRITE / |PAGE_NOCACHE / |PAGE_WRITECOMBINE, pinned by source tests).
 REVIEWED_HVCI_IMPORT_EXCEPTIONS = {
     "mmmapiospaceex",
+    "mmallocatecontiguousnodememory",
 }
 
 # Windows x64 kernel mode saves baseline XMM integer state across traps,

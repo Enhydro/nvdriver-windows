@@ -20,11 +20,13 @@ pub const POOL_FLAG_NON_PAGED: u64 = 0x0000_0000_0000_0040;
 pub const PAGE_READONLY: u32 = 0x02;
 pub const PAGE_READWRITE: u32 = 0x04;
 pub const PAGE_NOCACHE: u32 = 0x200;
+pub const PAGE_WRITECOMBINE: u32 = 0x400;
 
-/// Windows `MEMORY_CACHING_TYPE` enum values for `MmAllocateContiguousMemorySpecifyCache`.
-pub const MM_NON_CACHED: u32 = 0;
-pub const MM_CACHED: u32 = 1;
-pub const MM_WRITE_COMBINED: u32 = 2;
+/// `NODE_REQUIREMENT` value (`wdm.h`): let `MmAllocateContiguousNodeMemory` pick any NUMA node.
+///
+/// Microsoft Learn *MmAllocateContiguousNodeMemory function (wdm.h)* documents this
+/// value for the `PreferredNode` argument; the numeric value is `0x80000000`.
+pub const MM_ANY_NODE_OK: u32 = 0x8000_0000;
 
 pub const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
 pub const OBJ_KERNEL_HANDLE: u32 = 0x0000_0200;
@@ -343,19 +345,20 @@ unsafe extern "system" {
         result_length: *mut u32,
     ) -> NtStatusRaw;
 
-    pub fn MmAllocateContiguousMemorySpecifyCache(
+    /// Microsoft Learn *MmAllocateContiguousNodeMemory function (wdm.h)* (available
+    /// Windows 8+): allocates NX contiguous memory when `protect` is `PAGE_READWRITE`
+    /// (optionally `| PAGE_NOCACHE` or `| PAGE_WRITECOMBINE`). The older
+    /// `MmAllocateContiguousMemory*` family is always executable per that page and
+    /// banned by Code Analysis C30030.
+    pub fn MmAllocateContiguousNodeMemory(
         number_of_bytes: usize,
         lowest_acceptable_address: u64,
         highest_acceptable_address: u64,
         boundary_address_multiple: u64,
-        cache_type: u32,
+        protect: u32,
+        preferred_node: u32,
     ) -> Pvoid;
     pub fn MmFreeContiguousMemory(base_address: Pvoid);
-    pub fn MmFreeContiguousMemorySpecifyCache(
-        base_address: Pvoid,
-        number_of_bytes: usize,
-        cache_type: u32,
-    );
     pub fn MmGetPhysicalAddress(base_address: Pvoid) -> u64;
 
     pub fn IoGetDeviceObjectPointer(

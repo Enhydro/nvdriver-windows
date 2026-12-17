@@ -1,13 +1,37 @@
 //! Clean-room Windows kernel coherent DMA allocation wrappers for `nvdriver_wddm.sys`.
 //!
-//! Uses `ntoskrnl.exe!MmAllocateContiguousMemorySpecifyCache`, `MmGetPhysicalAddress`,
-//! and `MmFreeContiguousMemorySpecifyCache` (all verified statically imported by
-//! `621.47` `nvlddmkm.sys`). Must be called at `IRQL <= APC_LEVEL` (alloc) /
-//! `IRQL <= DISPATCH_LEVEL` (free).
+//! Uses `ntoskrnl.exe!MmAllocateContiguousNodeMemory`, `MmGetPhysicalAddress`, and
+//! `MmFreeContiguousMemory`. Microsoft Learn *MmAllocateContiguousNodeMemory function
+//! (wdm.h)* and Code Analysis warning C30030 (*Parameter indicates executable memory*)
+//! require this NX-capable replacement: the older legacy SpecifyCache family
+//! allocates executable memory, while `MmAllocateContiguousNodeMemory` takes
+//! an explicit non-executable `Protect` argument.
+//!
+//! Constraints preserved across the swap (all cited from the Learn
+//! *MmAllocateContiguousNodeMemory function (wdm.h)* parameter/Remarks sections):
+//! - Size and physical range: same `NumberOfBytes` / `LowestAcceptableAddress` (0) /
+//!   `HighestAcceptableAddress` (`max_phys`) / `BoundaryAddressMultiple` (0, no
+//!   boundary restriction); the routine page-aligns the base and reserves only the
+//!   requested span.
+//! - Cache behavior: no cache flag = fully cached (same as `MmCached`),
+//!   `PAGE_NOCACHE` = non-cached (same as `MmNonCached`), `PAGE_WRITECOMBINE` =
+//!   write-combined (same as `MmWriteCombined`).
+//! - Protection: `PAGE_READWRITE` = read/write no-execute (NX) memory; no
+//!   executable protection is ever requested.
+//! - NUMA placement: `PreferredNode = MM_ANY_NODE_OK` lets the routine choose the
+//!   node, matching the old node-less call's no-preference behavior.
+//! - Initialization: the allocation is uninitialized per the page, so this wrapper
+//!   zero-fills it before returning.
+//! - Free pairing: the page requires `MmFreeContiguousMemory` (not the legacy
+//!   SpecifyCache free routine); both the allocation-failure path and `free()` use it.
+//! - IRQL: the page allows <= DISPATCH_LEVEL for allocation and
+//!   `MmFreeContiguousMemory` allows <= DISPATCH_LEVEL on Windows Server 2008+;
+//!   this wrapper preserves its stricter documented contract below:
+//!   must be called at `IRQL <= APC_LEVEL` (alloc) / `IRQL <= DISPATCH_LEVEL` (free).
 
 use crate::nt::{
-    MmAllocateContiguousMemorySpecifyCache, MmFreeContiguousMemorySpecifyCache,
-    MmGetPhysicalAddress, MM_CACHED, MM_NON_CACHED, MM_WRITE_COMBINED,
+    MmAllocateContiguousNodeMemory, MmFreeContiguousMemory, MmGetPhysicalAddress, MM_ANY_NODE_OK,
+    PAGE_NOCACHE, PAGE_READWRITE, PAGE_WRITECOMBINE,
 };
 use core::ffi::c_void;
 use core::ptr;
@@ -21,46 +45,57 @@ pub struct DmaAllocation {
     va: *mut u8,
     phys: u64,
     size: usize,
-    cache_type: u32,
 }
 
 impl DmaAllocation {
-    /// Allocates zeroed physically contiguous coherent (cached) DMA memory below `max_phys`.
+    /// Allocates zeroed physically contiguous coherent (cached) NX DMA memory below `max_phys`.
+    ///
+    /// Learn *MmAllocateContiguousNodeMemory*: omitting `PAGE_NOCACHE`/
+    /// `PAGE_WRITECOMBINE` gives fully cached memory, with `PAGE_READWRITE` = NX.
     ///
     /// # Safety
     /// Must be called at `IRQL <= APC_LEVEL` on Windows x64 kernel threads.
     pub unsafe fn alloc_coherent(size: usize, max_phys: u64) -> Option<Self> {
-        // SAFETY: delegates to alloc_with_cache, whose # Safety contract (IRQL ceiling + size validation below) is identical to this wrapper's
-        unsafe { Self::alloc_with_cache(size, max_phys, MM_CACHED) }
+        // SAFETY: delegates to alloc_with_protect, whose # Safety contract (IRQL ceiling + size validation below) is identical to this wrapper's
+        unsafe { Self::alloc_with_protect(size, max_phys, PAGE_READWRITE) }
     }
 
-    /// Allocates zeroed physically contiguous uncached DMA memory below `max_phys`.
+    /// Allocates zeroed physically contiguous uncached NX DMA memory below `max_phys`.
+    ///
+    /// Learn *MmAllocateContiguousNodeMemory*: `PAGE_NOCACHE` requests non-cached
+    /// memory (equivalent to the old `MmNonCached` cache type), with `PAGE_READWRITE` = NX.
     ///
     /// # Safety
     /// Must be called at `IRQL <= APC_LEVEL` on Windows x64 kernel threads.
     pub unsafe fn alloc_uncached(size: usize, max_phys: u64) -> Option<Self> {
-        // SAFETY: delegates to alloc_with_cache, whose # Safety contract (IRQL ceiling + size validation below) is identical to this wrapper's
-        unsafe { Self::alloc_with_cache(size, max_phys, MM_NON_CACHED) }
+        // SAFETY: delegates to alloc_with_protect, whose # Safety contract (IRQL ceiling + size validation below) is identical to this wrapper's
+        unsafe { Self::alloc_with_protect(size, max_phys, PAGE_READWRITE | PAGE_NOCACHE) }
     }
 
-    /// Allocates zeroed physically contiguous write-combined DMA memory below `max_phys`.
+    /// Allocates zeroed physically contiguous write-combined NX DMA memory below `max_phys`.
+    ///
+    /// Learn *MmAllocateContiguousNodeMemory*: `PAGE_WRITECOMBINE` requests
+    /// write-combined memory (equivalent to the old `MmWriteCombined` cache type),
+    /// with `PAGE_READWRITE` = NX.
     ///
     /// # Safety
     /// Must be called at `IRQL <= APC_LEVEL` on Windows x64 kernel threads.
     pub unsafe fn alloc_write_combined(size: usize, max_phys: u64) -> Option<Self> {
-        // SAFETY: delegates to alloc_with_cache, whose # Safety contract (IRQL ceiling + size validation below) is identical to this wrapper's
-        unsafe { Self::alloc_with_cache(size, max_phys, MM_WRITE_COMBINED) }
+        // SAFETY: delegates to alloc_with_protect, whose # Safety contract (IRQL ceiling + size validation below) is identical to this wrapper's
+        unsafe { Self::alloc_with_protect(size, max_phys, PAGE_READWRITE | PAGE_WRITECOMBINE) }
     }
 
     /// # Safety
     /// Must be called at IRQL <= APC_LEVEL; size and max_phys are validated below (size 0 or max_phys < 0x1000 returns None).
-    unsafe fn alloc_with_cache(size: usize, max_phys: u64, cache_type: u32) -> Option<Self> {
+    unsafe fn alloc_with_protect(size: usize, max_phys: u64, protect: u32) -> Option<Self> {
         if size == 0 || max_phys < 0x1000 {
             return None;
         }
         let raw =
-            // SAFETY: size was checked non-zero with the 4 KiB floor above; a null return is handled immediately below
-            unsafe { MmAllocateContiguousMemorySpecifyCache(size, 0, max_phys, 0, cache_type) };
+            // SAFETY: size was checked non-zero with the 4 KiB floor above; preferred-node MM_ANY_NODE_OK and range 0..=max_phys preserve the old constraints; protect is non-executable PAGE_READWRITE (+optional cache flag); a null return is handled immediately below
+            unsafe {
+                MmAllocateContiguousNodeMemory(size, 0, max_phys, 0, protect, MM_ANY_NODE_OK)
+            };
         if raw.is_null() {
             return None;
         }
@@ -83,16 +118,11 @@ impl DmaAllocation {
         // SAFETY: raw is the live contiguous allocation from above; a zero result takes the free-and-fail path below
         let phys = unsafe { MmGetPhysicalAddress(raw) };
         if phys == 0 {
-            // SAFETY: raw/size/cache_type are the matching contiguous allocation recorded in this handle
-            unsafe { MmFreeContiguousMemorySpecifyCache(raw, size, cache_type) };
+            // SAFETY: raw is the matching allocation from MmAllocateContiguousNodeMemory above; Learn requires MmFreeContiguousMemory for this family
+            unsafe { MmFreeContiguousMemory(raw) };
             return None;
         }
-        Some(Self {
-            va,
-            phys,
-            size,
-            cache_type,
-        })
+        Some(Self { va, phys, size })
     }
 
     #[inline]
@@ -141,16 +171,18 @@ impl DmaAllocation {
     }
 
     /// Explicitly frees the contiguous DMA allocation.
+    ///
+    /// Learn *MmAllocateContiguousNodeMemory* / *MmFreeContiguousMemory*: this
+    /// family must be released with `MmFreeContiguousMemory` at IRQL <= DISPATCH_LEVEL
+    /// (Windows Server 2008+); wrapper callers run at <= DISPATCH_LEVEL.
     pub fn free(&mut self) {
         if !self.va.is_null() {
             let p = self.va as *mut c_void;
-            let sz = self.size;
-            let ct = self.cache_type;
             self.va = ptr::null_mut();
             self.phys = 0;
             self.size = 0;
-            // SAFETY: raw/size/cache_type are the matching contiguous allocation recorded in this handle
-            unsafe { MmFreeContiguousMemorySpecifyCache(p, sz, ct) };
+            // SAFETY: p is the matching allocation from MmAllocateContiguousNodeMemory recorded in this handle; Learn requires MmFreeContiguousMemory for this family
+            unsafe { MmFreeContiguousMemory(p) };
         }
     }
 }
