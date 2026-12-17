@@ -1,88 +1,92 @@
 //! Pure TDR-recovery decisions shared by the WDDM kernel seats
-//! (`docs/TDR_RECOVERY_KERNEL_SPEC.md` R1/R4): the fence-window clamp
-//! and honest-failure verdict behind `DxgkDdiResetEngine`, and the
-//! `TdrRst` klog record encoding behind `DxgkDdiResetFromTimeout`.
-//! Offline-tested only (`[V]`); the kernel wiring is verified
-//! separately. No hardware touch, no OS calls.
+//! (`docs/TDR_RECOVERY_KERNEL_SPEC.md` R1-R7).
+//!
+//! Clean-room provenance: derived from the public Microsoft Learn WDK
+//! DDI documentation (`DxgkDdiQueryEngineStatus`, `DxgkDdiResetEngine`,
+//! `DxgkDdiResetFromTimeout`, `DxgkDdiRestartFromTimeout`,
+//! `DxgkDdiCollectDbgInfo`, `DxgkDdiPreemptCommand`), the in-repo
+//! static specification `docs/TDR_RECOVERY_KERNEL_SPEC.md`, and the
+//! open-source `NVIDIA/open-gpu-kernel-modules` RC recovery mapping
+//! (`kernel/gpu/rc/kernel_rc.c`). No proprietary NVIDIA code, headers,
+//! or binaries were consulted.
+//!
+//! Every function and decision here is total, allocation-free, and
+//! side-effect-free. The KMD executes the returned decision/plan; no
+//! hardware or OS call is made here. Evidence: static `[A]` plus
+//! offline unit/fuzz tests `[V]`; no VM or hardware execution.
+//!
+//! Submodules:
+//! - [`query_status`] — `DxgkDdiQueryEngineStatus` decision (R3).
+//! - [`reset_engine`] — `DxgkDdiResetEngine` clamp/verdict (R4).
+//! - [`reset_order`] — `DxgkDdiResetFromTimeout`/`DxgkDdiRestartFromTimeout`
+//!   drain/restart order, lifecycle, and GSP/FLR exclusion (R2/§5).
+//! - [`collect_dbg_info`] — bounded `DxgkDdiCollectDbgInfo` payload (R5).
+//! - [`preempt`] — mandatory-success `DxgkDdiPreemptCommand` decision.
+//! - [`advertise`] — fail-closed `SupportPerEngineTDR` gate (R7).
 
-use crate::fence_tracker::is_stale;
+pub mod advertise;
+pub mod collect_dbg_info;
+pub mod preempt;
+pub mod query_status;
+pub mod reset_engine;
+pub mod reset_order;
 
-/// Clamps a candidate `LastAbortedFenceId` into the serial fence
-/// window `[last_notified, last_submitted]` (RFC 1982 order, as in
-/// `fence_tracker`): a candidate at or before last-notified returns
-/// last-notified (never a stale `0` once any fence completed), a
-/// candidate ahead of last-submitted returns last-submitted, and an
-/// in-window candidate passes through. This is the range the OS
-/// validates after `DxgkDdiResetEngine`; out-of-range is bugcheck
-/// `0x119` parameter `0xA` [D].
-pub const fn clamp_last_aborted_fence(
-    candidate: u32,
-    last_notified: u32,
-    last_submitted: u32,
-) -> u32 {
-    if is_stale(last_notified, candidate) {
-        last_notified
-    } else if !is_stale(last_submitted, candidate) {
-        last_submitted
-    } else {
-        candidate
-    }
-}
+pub use advertise::{
+    per_engine_tdr_advertise_verdict, PerEngineTdrAdvertisePrereqs, PerEngineTdrAdvertiseVerdict,
+};
+pub use collect_dbg_info::{
+    collect_dbg_info_decision, encode_collect_dbg_info_payload, CollectDbgInfoVerdict,
+    TdrDbgInfoRecord, DBGINFO_MAGIC, DBGINFO_OFF_COMPLETED, DBGINFO_OFF_MAGIC,
+    DBGINFO_OFF_NOTIFIED, DBGINFO_OFF_RC_TRIGGERS, DBGINFO_OFF_REASON, DBGINFO_OFF_RESET_COUNT,
+    DBGINFO_OFF_SUBMITTED, DBGINFO_PAYLOAD_LEN,
+};
+pub use preempt::{preempt_command_decision, PreemptAction, PreemptCommandDecision};
+pub use query_status::{
+    engine_ordinal_valid, query_engine_status_decision, QueryEngineStatusDecision,
+};
+pub use reset_engine::{
+    clamp_last_aborted_fence, pack_fence_window, reset_engine_decision, reset_engine_verdict,
+    ResetEngineDecision, ResetEngineVerdict,
+};
+pub use reset_order::{
+    reset_from_timeout_decision, restart_from_timeout_decision, tdr_gsp_reset_action,
+    tdr_lifecycle_transition, tdr_may_use_flr, tdr_reset_order_decision, ResetFromTimeoutDecision,
+    RestartFromTimeoutDecision, TdrFenceDisposition, TdrGspResetAction, TdrLifecycleOutcome,
+    TdrResetOrderDecision, TdrResetOrderStep, TdrResetScope, TdrRestartOrderStep,
+    TDR_QUIESCE_HW_WIRED, TDR_RESET_ORDER, TDR_RESET_ORDER_LEN, TDR_RESTART_ORDER,
+    TDR_RESTART_ORDER_LEN,
+};
 
-/// Verdict for `DxgkDdiResetEngine`: reset the engine and report the
-/// clamped aborted fence, or fail honestly so the OS promotes to an
-/// adapter-wide reset [D]. Failure cases: the hardware executor is
-/// absent (returning `LastAbortedFenceId = 0` then would be below
-/// last-completed once any fence ever completed) or the node ordinal
-/// is outside the tracked fence table.
+/// Semantic DDI result; the KMD maps it onto `NTSTATUS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResetEngineVerdict {
-    /// Caller returns failure; OS performs the adapter-wide reset.
-    Fail,
-    /// Caller returns success with this `LastAbortedFenceId`.
-    Reset { last_aborted: u32 },
+pub enum TdrDdiOutcome {
+    /// Caller returns `STATUS_SUCCESS`.
+    Success,
+    /// Caller returns a documented failure (`STATUS_UNSUCCESSFUL`).
+    Unsuccessful,
+    /// Caller returns `STATUS_INVALID_PARAMETER` for missing arguments.
+    InvalidParameter,
 }
 
-/// Pure `DxgkDdiResetEngine` decision (R4).
-pub const fn reset_engine_verdict(
-    hw_exec_present: bool,
-    node_in_range: bool,
-    candidate: u32,
-    last_notified: u32,
-    last_submitted: u32,
-) -> ResetEngineVerdict {
-    if !hw_exec_present || !node_in_range {
-        ResetEngineVerdict::Fail
-    } else {
-        ResetEngineVerdict::Reset {
-            last_aborted: clamp_last_aborted_fence(candidate, last_notified, last_submitted),
-        }
-    }
-}
-
-/// Packs the pre-clamp fence window into one klog field:
-/// `last_submitted` in the high dword, `last_notified` in the low
-/// dword, so a would-be `0x119`/`0xA` violation is visible in the
-/// `ResetEng` record before it happens (spec §6.2).
-pub const fn pack_fence_window(last_notified: u32, last_submitted: u32) -> u64 {
-    ((last_submitted as u64) << 32) | last_notified as u64
-}
-
-/// `TdrRst` klog fields for `DxgkDdiResetFromTimeout` (R1, spec
-/// §6.2): every field carried the old all-zero record before; now
-/// `a` = last `CollectDbgInfo` reason, `b` = flips retired by the
-/// TDR drain, `c` = adapter reset sequence number (1-based), `d` =
-/// watchdog TDR-reset count captured before this reset increments
-/// it.
+/// `TdrRst` klog fields for `DxgkDdiResetFromTimeout` (R1, spec §6.2).
+/// The old all-zero record is replaced by: `a` = last
+/// `CollectDbgInfo` reason, `b` = flips retired by the TDR drain,
+/// `c` = adapter reset sequence number (1-based), `d` = watchdog
+/// TDR-reset count captured before this reset increments it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TdrResetRecord {
+    /// Last `CollectDbgInfo` reason (`TdrRst.a`).
     pub collect_reason: u64,
+    /// Flips retired by `vblank_chain::tdr_reset` (`TdrRst.b`).
     pub flip_retired: u64,
+    /// 1-based adapter reset sequence number (`TdrRst.c`).
     pub reset_seq: u64,
+    /// Watchdog reset count before this reset (`TdrRst.d`).
     pub watchdog_count_before: u64,
 }
 
 impl TdrResetRecord {
+    /// Returns `(a, b, c, d)` for the `TdrRst` klog record.
     pub const fn fields(self) -> (u64, u64, u64, u64) {
         (
             self.collect_reason,
@@ -94,96 +98,5 @@ impl TdrResetRecord {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clamp_passes_in_window_candidate_through() {
-        assert_eq!(clamp_last_aborted_fence(8, 7, 9), 8);
-        assert_eq!(clamp_last_aborted_fence(7, 7, 9), 7);
-        assert_eq!(clamp_last_aborted_fence(9, 7, 9), 9);
-    }
-
-    #[test]
-    fn clamp_never_returns_zero_when_completions_exist() {
-        // The 0x119/0xA hazard: no channel matched (candidate 0)
-        // while fences 7..9 already completed/submitted.
-        assert_eq!(clamp_last_aborted_fence(0, 7, 9), 7);
-        assert_eq!(clamp_last_aborted_fence(3, 7, 9), 7);
-    }
-
-    #[test]
-    fn clamp_caps_candidate_above_last_submitted() {
-        assert_eq!(clamp_last_aborted_fence(99, 7, 9), 9);
-    }
-
-    #[test]
-    fn clamp_is_serial_across_the_wrap() {
-        let notified = 0xffff_fffe;
-        let submitted = 1; // two fences ahead, across the wrap
-        assert_eq!(clamp_last_aborted_fence(0, notified, submitted), 0);
-        assert_eq!(
-            clamp_last_aborted_fence(0xffff_ffff, notified, submitted),
-            0xffff_ffff
-        );
-        assert_eq!(clamp_last_aborted_fence(5, notified, submitted), submitted);
-        assert_eq!(
-            clamp_last_aborted_fence(0xffff_fffd, notified, submitted),
-            notified
-        );
-    }
-
-    #[test]
-    fn clamp_empty_window_is_zero() {
-        assert_eq!(clamp_last_aborted_fence(0, 0, 0), 0);
-    }
-
-    #[test]
-    fn verdict_fails_without_hw_exec() {
-        assert_eq!(
-            reset_engine_verdict(false, true, 0, 7, 9),
-            ResetEngineVerdict::Fail
-        );
-    }
-
-    #[test]
-    fn verdict_fails_for_out_of_range_node() {
-        assert_eq!(
-            reset_engine_verdict(true, false, 9, 7, 9),
-            ResetEngineVerdict::Fail
-        );
-    }
-
-    #[test]
-    fn verdict_resets_with_clamped_fence() {
-        assert_eq!(
-            reset_engine_verdict(true, true, 0, 7, 9),
-            ResetEngineVerdict::Reset { last_aborted: 7 }
-        );
-        assert_eq!(
-            reset_engine_verdict(true, true, 8, 7, 9),
-            ResetEngineVerdict::Reset { last_aborted: 8 }
-        );
-        assert_eq!(
-            reset_engine_verdict(true, true, 99, 7, 9),
-            ResetEngineVerdict::Reset { last_aborted: 9 }
-        );
-    }
-
-    #[test]
-    fn window_packing_puts_submitted_high() {
-        assert_eq!(pack_fence_window(7, 9), (9u64 << 32) | 7);
-        assert_eq!(pack_fence_window(0, 0), 0);
-    }
-
-    #[test]
-    fn tdr_reset_record_fields_are_reason_retired_seq_watchdog() {
-        let r = TdrResetRecord {
-            collect_reason: 0x117,
-            flip_retired: 3,
-            reset_seq: 2,
-            watchdog_count_before: 1,
-        };
-        assert_eq!(r.fields(), (0x117, 3, 2, 1));
-    }
-}
+#[path = "tdr_recovery/tests.rs"]
+mod tests;

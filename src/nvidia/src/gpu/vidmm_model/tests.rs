@@ -431,6 +431,29 @@ fn paging_op_translation_and_determinism_all_kinds() {
 }
 
 #[test]
+fn paging_op_counter_slots_are_full_index_and_saturating() {
+    assert_eq!(PAGING_OP_COUNTER_SLOTS, 26);
+    let mut seen = [false; PAGING_OP_COUNTER_SLOTS];
+    for op in 0..=nv_win_abi::wddm_args::BUILD_PAGING_OPERATION_DISCARD_CONTENT2 {
+        let slot = paging_op_counter_slot(op).expect("documented operation has a slot");
+        assert_eq!(slot, op as usize);
+        assert!(!seen[slot], "duplicate counter slot for operation {op}");
+        seen[slot] = true;
+    }
+    for op in [26u32, 31, 32, 47, 48, u32::MAX] {
+        assert_eq!(
+            paging_op_counter_slot(op),
+            None,
+            "undocumented operation {op} must not alias another slot"
+        );
+    }
+    assert_eq!(saturating_op_count_inc(0), 1);
+    assert_eq!(saturating_op_count_inc(41), 42);
+    assert_eq!(saturating_op_count_inc(u32::MAX - 1), u32::MAX);
+    assert_eq!(saturating_op_count_inc(u32::MAX), u32::MAX);
+}
+
+#[test]
 fn bad_arguments_and_truncation_return_err() {
     let mut m = VidMmModel::empty();
     // Duplicate segment rejected.

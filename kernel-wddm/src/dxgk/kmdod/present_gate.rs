@@ -20,7 +20,9 @@
 //! separate vectors — it only forwards validated model outputs).
 
 use nv_win_core::gpu::display::present_model::{InterruptKind, PresentError, Presenter};
-use nv_win_core::gpu::power_lifecycle_model::{self, LifecycleEvent, LifecycleState};
+use nv_win_core::gpu::power_lifecycle_model::{
+    self, LifecycleEvent, LifecycleState, PowerDecisionFields,
+};
 use nv_win_core::hw_gate::{
     evaluate_gate, evaluate_gate6, DenyReason, Gate6Inputs, Gate6Stage, GateDecision, GateInputs,
 };
@@ -33,6 +35,30 @@ pub const TARGET_ID: u32 = 0x100;
 pub const FW_HTOTAL: u32 = 2200;
 pub const FW_VTOTAL: u32 = 1125;
 pub const FW_VACTIVE: u32 = 1080;
+
+/// Decoded, log-only outcome of `note_power`: unchanged model plan
+/// outputs plus the decoded SetPowerState decision fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerPlanLog {
+    pub from: u64,
+    pub to: u64,
+    pub plan_len: u64,
+    pub gpu_steps: u64,
+    pub decision: PowerDecisionFields,
+}
+
+impl PowerPlanLog {
+    /// Pack the unchanged model plan outputs into one klog word (WI-06
+    /// packing table): bits 0..8 `from`, bits 8..24 `to` (preserves the
+    /// 0xFFFF BadTransition marker), bits 24..32 `plan_len`, bits 32..40
+    /// `gpu_steps`, remaining bits zero.
+    pub const fn packed_plan_word(self) -> u64 {
+        (self.from & 0xFF)
+            | ((self.to & 0xFFFF) << 8)
+            | ((self.plan_len & 0xFF) << 24)
+            | ((self.gpu_steps & 0xFF) << 32)
+    }
+}
 
 /// Per-adapter model gate state. One instance lives in
 /// `WddmAdapterContext::present_gate`.
@@ -268,11 +294,12 @@ impl PresentGate {
     /// Power-state event mapping. `PowerDeviceD0 = 1 .. PowerDeviceD3 = 4`
     /// per the repo's WDK reading (`wddm_state::set_power_state`); D1/D2
     /// have no model event and are left to `wddm_state` (UNVERIFIED here).
-    /// The KMD executes power waits synchronously inside the DDI, so an
-    /// intermediate state is immediately completed to quiescence and the
-    /// merged plan is reported. Returns `(from, to, plan_len, gpu_steps)`.
+    /// Accepts the decoded decision fields (log-only; raw device state
+    /// drives the existing mapping) and passes them through to the
+    /// returned log record. Plan outputs are unchanged.
     #[inline(never)]
-    pub fn note_power(&mut self, device_power_state: u32) -> Option<(u64, u64, u64, u64)> {
+    pub fn note_power(&mut self, decision: PowerDecisionFields) -> Option<PowerPlanLog> {
+        let device_power_state = decision.device_state_raw;
         let event = match device_power_state {
             1 => LifecycleEvent::SetPowerD0,
             4 => LifecycleEvent::SetPowerD3,
@@ -281,7 +308,15 @@ impl PresentGate {
         let from = Self::state_code(self.lifecycle);
         let (mid, mut plan) = match power_lifecycle_model::transition(self.lifecycle, event) {
             Ok(v) => v,
-            Err(_) => return Some((from, 0xFFFF, 0, 0)),
+            Err(_) => {
+                return Some(PowerPlanLog {
+                    from,
+                    to: 0xFFFF,
+                    plan_len: 0,
+                    gpu_steps: 0,
+                    decision,
+                });
+            }
         };
         // Synchronous DDI: complete the intermediate state at once. A
         // second-step failure can only mean model drift; keep the merged
@@ -300,12 +335,13 @@ impl PresentGate {
             Err(_) => mid,
         };
         self.lifecycle = to;
-        Some((
+        Some(PowerPlanLog {
             from,
-            Self::state_code(to),
-            plan.len as u64,
-            Self::gpu_steps(&plan),
-        ))
+            to: Self::state_code(to),
+            plan_len: plan.len as u64,
+            gpu_steps: Self::gpu_steps(&plan),
+            decision,
+        })
     }
 
     /// Stop-device sequencing. Runs the model teardown plan for the log,
@@ -333,6 +369,14 @@ impl PresentGate {
             }
             Err(_) => (0, 0),
         }
+    }
+
+    /// Current lifecycle state for read-only DDI decisions (R3
+    /// `QueryEngineStatus` reports not-responsive while
+    /// `TdrResetting`). Callers synchronize via the adapter
+    /// `state_lock`.
+    pub fn lifecycle_state(&self) -> LifecycleState {
+        self.lifecycle
     }
 
     /// TDR reset/restart sequencing. Returns `(to_state, plan_len)`.

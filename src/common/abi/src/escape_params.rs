@@ -163,6 +163,29 @@ pub fn parse_clk_get_info_params(params: &[u8]) -> Option<PointerListParams> {
     )
 }
 
+/// `NV2080_CTRL_CMD_CLK_GET_INFO` (`0x2080_1002`).
+pub const CMD_CLK_GET_INFO: u32 = 0x2080_1002;
+
+/// Returns true when `buf` is an NVIDIA `NvlEscapeHeader` packet carrying
+/// `NV2080_CTRL_CMD_CLK_GET_INFO` under `RM_CONTROL` (`0x0500_0024`) or
+/// `RM_CONTROL_INLINE` (`0x0500_002b`).
+///
+/// The pointer-bearing CLK reply has no validated live-forward shape yet,
+/// so the KMD escape DDI uses this read-only predicate to refuse the
+/// control fail-closed before any marshaling or write (caller buffer
+/// untouched, telemetry spec §6/T4). Total on arbitrary bytes.
+pub fn is_clk_get_info_escape(buf: &[u8]) -> bool {
+    if buf.len() < 0x3c || u32_at(buf, 0).unwrap_or(0) != crate::wddm::NVL_ESC_SIGNATURE {
+        return false;
+    }
+    let eid = u32_at(buf, 0x10).unwrap_or(0);
+    let cmd = u32_at(buf, 0x38).unwrap_or(0);
+    matches!(
+        eid,
+        crate::wddm::esc_id::RM_CONTROL | crate::wddm::esc_id::RM_CONTROL_INLINE
+    ) && cmd == CMD_CLK_GET_INFO
+}
+
 /// `NV2080_CTRL_BUS_GET_INFO_V2_PARAMS` size: 4-byte list size plus
 /// 52 8-byte `(index, value)` entries = 420 bytes (`0x1a4`).
 pub const BUS_GET_INFO_V2_SIZE: usize = 4 + 52 * 8;
@@ -247,29 +270,6 @@ pub fn parse_nv0000_name_ptr(params: &[u8]) -> u64 {
     u64_at(params, 0x10).unwrap_or(0)
 }
 
-/// Model clock (kHz) reported for a `NV2080_CTRL_CLK_INFO` domain:
-/// memory domains report GDDR7 MCLK, GPC/SYS domains the fabric
-/// clock, everything else the default engine clock.
-pub const fn clk_freq_khz_for_domain(domain: u32) -> u32 {
-    match domain {
-        0x0000_0020 | 0x0000_0040 => 14_000_000,
-        0x0000_0001 | 0x0000_0080 | 0x0001_0000 => 2_407_000,
-        _ => 1_500_000,
-    }
-}
-
-/// Write the actual/target frequencies (`+0x08` and `+0x0c`) of one
-/// 28-byte `NV2080_CTRL_CLK_INFO` entry. No-op when `entry` is too
-/// short to hold both fields.
-pub fn write_clk_entry_freqs(entry: &mut [u8], freq_khz: u32) {
-    if let Some(slot) = entry.get_mut(0x08..0x0c) {
-        slot.copy_from_slice(&freq_khz.to_le_bytes());
-    }
-    if let Some(slot) = entry.get_mut(0x0c..0x10) {
-        slot.copy_from_slice(&freq_khz.to_le_bytes());
-    }
-}
-
 /// Pointer-based root-allocation reply targets
 /// (`RM_ALLOC_NVOS21`/`RM_ALLOC_WITH_RIGHTS` escapes): the class id,
 /// the new handle slot, and the user `pAllocParms` pointer the
@@ -351,17 +351,6 @@ mod tests {
         assert_eq!(classify_admin_ioctl(0x08DE_0009), None);
         assert_eq!(classify_admin_ioctl(0), None);
         assert_eq!(classify_admin_ioctl(u32::MAX), None);
-    }
-
-    #[test]
-    fn clk_domain_mapping() {
-        assert_eq!(clk_freq_khz_for_domain(0x20), 14_000_000);
-        assert_eq!(clk_freq_khz_for_domain(0x40), 14_000_000);
-        assert_eq!(clk_freq_khz_for_domain(0x01), 2_407_000);
-        assert_eq!(clk_freq_khz_for_domain(0x80), 2_407_000);
-        assert_eq!(clk_freq_khz_for_domain(0x1_0000), 2_407_000);
-        assert_eq!(clk_freq_khz_for_domain(0), 1_500_000);
-        assert_eq!(clk_freq_khz_for_domain(u32::MAX), 1_500_000);
     }
 
     #[test]
