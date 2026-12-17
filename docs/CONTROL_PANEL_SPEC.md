@@ -124,7 +124,7 @@ Parity claim rule: **a UI control, a public constant, and an unlocked policy sta
 
 ## System, Task Manager, and diagnostics GUI pages (P4)
 
-- **[V]** The native window exposes System Info, Live Telemetry, GPU Status, Display, Scanout Status, Manage 3D Settings, Video & Unlocked Features, Tuning, Task Manager (WDDM), and About & Diagnostics pages. Every page is built through the host-testable [`page_model.rs`](../apps/nvdriver-cpl/src/page_model.rs) view model: each row either carries data from an existing read-only backend query (source recorded) or an explicit `not available` state with a reason. Mock-backend fixtures render a mock-source banner; synthetic offline model constants are not injected into page rows. VidMm usage, per-engine utilization, and unsupported adapter performance fields render as `N/A`/`UNKNOWN`/`not available`.
+- **[V]** The native window exposes System Info, Live Telemetry, GPU Status, Display, Scanout Status, Manage 3D Settings, Video & Unlocked Features, Tuning, Task Manager (WDDM), Driver Health, HLK Preflight, and About & Diagnostics pages. Every page is built through the host-testable [`page_model/mod.rs`](../apps/nvdriver-cpl/src/page_model/mod.rs) view model: each row either carries data from an existing read-only backend query (source recorded) or an explicit `not available` state with a reason. Mock-backend fixtures render a mock-source banner; synthetic offline model constants are not injected into page rows. VidMm usage, per-engine utilization, and unsupported adapter performance fields render as `N/A`/`UNKNOWN`/`not available`.
 - **[A]** The WDDM Task Manager page keeps backend telemetry readings separate from VidSch engine utilization and VidMm process/segment accounting. Current CPL backend has no live segment descriptor, node metadata, adapter perfdata, or scheduler-accounting query, so those rows are explicit `not available` rather than offline sample values. No utilization percentage or memory usage is fabricated. The About page reports unknown values where there is no source and shows only a bounded tail of any returned klog excerpt.
 - **[A]** Backend refresh and diagnostic collection/export run on a worker thread. Results return through a pointer-free window message; a 15-second UI timeout invalidates late results. Auto-refresh starts worker requests and does not query the backend on the UI thread. Windows GUI execution is not part of offline verification.
 - **[V]** Linux tests exercise page rendering, unavailable-value labels, profile schema validation, worker timeout/late-result rejection, and diagnostics view-model behavior. The Windows-only shell remains subject to Windows-target compilation; no GUI was launched against a display or adapter.
@@ -380,7 +380,10 @@ This is a **decision record and offline estimator only**; no capture path is imp
 
 **`[A]`** Static audit of every advertised `NavPage` against the read-only queries
 available in `GpuControlBackend`/`WinBackend` (`[V]` host tests below). The view
-model in [`page_model.rs`](../apps/nvdriver-cpl/src/page_model.rs) records a
+model in [`page_model/mod.rs`](../apps/nvdriver-cpl/src/page_model/mod.rs) (one
+small submodule per page family: `system_info`, `telemetry`, `display`,
+`profiles`, `tuning`, `task_manager`, `about`, `health`, `hlk`; tests in
+sibling test files) records a
 `RowSource` for every row/detail and renders an explicit `not available`
 reason when the backing query fails or is absent. Offline/synthetic models are
 never substituted into page rows; mock-backend pages carry a mock-source
@@ -399,8 +402,8 @@ banner and mock row sources.
 | Task Manager (WDDM) | Selected adapter identity and optional backend telemetry snapshot (separate from WDDM counters). | Segment capacity/usage, VidMm budgets, node metadata, DXGK_ADAPTER_PERFDATA, process GPU usage, per-engine utilization, and unsupported runtime rows render `not available`/N/A (`hardware detected: false`); no synthetic segment/node constants. |
 | About & Diagnostics | Adapter identity/PCI, read-only klog ring decode/excerpt, diagnostics export. | Missing adapter, missing klog decode, and empty excerpt render `not available`/UNKNOWN; export appends only retained klog excerpt. |
 
-**[V]** Host tests in `apps/nvdriver-cpl/src/page_model.rs` and
-`apps/nvdriver-cpl/src/gui.rs` cover every page's backing invariants
+**[V]** Host tests in `apps/nvdriver-cpl/src/page_model/tests.rs`, `health_tests.rs`, `hlk_tests.rs`, `profiles_tests.rs` and
+`apps/nvdriver-cpl/src/gui/tests.rs` cover every page's backing invariants
 (`PageModel::is_honest_backing`), explicit not-available rendering with a
 failing backend, real query value propagation, mock-source labeling, and the
 absence of synthetic offline-model constants on live pages. These tests are
@@ -408,7 +411,7 @@ offline only; no Windows VM, display, GPU, or driver was accessed.
 
 ## 25. Driver Health page view-model (CPL-1 landing)
 
-- **[A]** `health_page(assessment, mock)` in `apps/nvdriver-cpl/src/page_model.rs` renders the pure CPL-1 `HealthAssessment` as a `PageModel` with a `Driver health state` row, problem code/name/class rows, `Display attribution`, one evidence row per `HealthEvidence` field with its source label, and ordered copyable `SafeAction` rows. Actions are text only (`guidance only; panel executed: false`); no executable action buttons or mutation paths exist in the page model.
+- **[A]** `health_page(assessment, mock)` in `apps/nvdriver-cpl/src/page_model/health.rs` renders the pure CPL-1 `HealthAssessment` as a `PageModel` with a `Driver health state` row, problem code/name/class rows, `Display attribution`, one evidence row per `HealthEvidence` field with its source label, and ordered copyable `SafeAction` rows. Actions are text only (`guidance only; panel executed: false`); no executable action buttons or mutation paths exist in the page model.
 - **[V]** The page renders all 15 `HealthState` labels from fixtures and keeps attribution `UNKNOWN` while `IdentityMapping::Unverified` (LUID-to-NvAdmin gap OPEN). Unavailable assessment inputs degrade to explicit `not available` rows rather than guessing state; read failures never abort the page. `GuiState` exposes a `NavPage::DriverHealth` page backed by `health_assessment` (mock refresh injects the healthy fixture; live refresh leaves inputs unavailable until a Windows probe lands).
 - **[V]** Checked-in fixtures cover `lines()` and `to_json()` for all 11 mock scenarios (`tests/fixtures/driver_health_scenarios_lines.txt`, `driver_health_scenarios_json.jsonl`) and the rendered Driver Health page for all scenarios (`health_page_scenarios.txt`). No Windows FFI, registry read, SetupAPI/SCM probe, process spawn, or live driver state is claimed.
 
@@ -416,13 +419,13 @@ offline only; no Windows VM, display, GPU, or driver was accessed.
 
 - **[A]** `apps/nvdriver-cpl/src/app_picker.rs` implements the pure `ProcessRecord` → `PickerRow` model over injected process records: executable paths normalize through the existing `profiles::normalize_application_key`, invalid non-exe paths are skipped, duplicate app keys keep the lowest pid, and rows sort by app key then pid. `attach_process` inserts only into the local `ProfileSet` per-app scope (no-op on duplicate) and never writes the profile file or any driver/registry setting.
 - **[V]** The optional default-unavailable `ProcessSource` trait returns a deterministic mock process fixture (`mock_processes`) on MockBackend/dyn mock and an explicit unavailable error elsewhere. `profiles pick [--profile-file PATH] [--json]` lists pid, exe basename/title, normalized app key, and attached badge; no live process enumeration or Toolhelp32 FFI ships here.
-- **[V]** The Manage 3D Settings `profiles_page` shows `Add from running apps` rows from the picker (or an explicit `not available` row when empty). Attachment only edits the local profile file scope; no setting is marked `APPLIED`, and the Windows `UserGpuPreferences` OS preference bridge (`win_gpu_pref.rs`, read/write, backup/restore) is a separate Windows-FFI follow-up gated on OPEN-3a verification and a `[VM]` run.
+- **[V]** The Manage 3D Settings `profiles_page` (`page_model/profiles.rs`) shows `Add from running apps` rows from the picker (or an explicit `not available` row when empty). Attachment only edits the local profile file scope; no setting is marked `APPLIED`, and the Windows `UserGpuPreferences` OS preference bridge (`win_gpu_pref.rs`, read/write, backup/restore) is a separate Windows-FFI follow-up gated on OPEN-3a verification and a `[VM]` run.
 
 ## 27. HLK/WHQL preflight checklist (CPL-7)
 
 - **[A]** `apps/nvdriver-cpl/src/hlk_preflight.rs` maps injected local hygiene results onto the 12 HLK/WHCP categories C1–C12 from `docs/HLK_AND_INSTALL_LIFECYCLE_SPEC.md` §1.2. State is one of `NotRun` / `Unknown` / `EvidencePresent` / `Failed`; there is no `PASS` state. Local imports yield at most `EvidencePresent`; `readiness_summary` never emits `certified` or `WHQL passed` for any input combination (exhaustive host test).
 - **[V]** Empty inputs render every category `NOT RUN`, and the playlist label defaults to `UNKNOWN (read from HLK Studio)` (HLK spec Q1 / OPEN-C5). Optional `SignatureSource` trait defaults unavailable; Mock returns a clearly labeled fixture string (`WinVerifyTrust was not called`). The `.hlkx` importer (`import_hlkx`) refuses all bytes with an `UNVERIFIED` schema error until a real rig-produced package is inspected (OPEN-C6).
-- **[V]** `hlk preflight [--inf-hygiene TEXT] [--pe-gate TEXT] [--driver-ver-stamped yes|no] [--catalog-present yes|no] [--signature-status TEXT] [--playlist TEXT] [--json]` prints text/JSON over injected inputs; default output matches a checked-in golden. `hlk_page(inputs, mock)` renders a read-only page (`NavPage::HlkPreflight`) with playlist, category states, an explicit `.hlkx` not-available row, and no release-claim wording. No HLK execution, rig access, or certification claim is made.
+- **[V]** `hlk preflight [--inf-hygiene TEXT] [--pe-gate TEXT] [--driver-ver-stamped yes|no] [--catalog-present yes|no] [--signature-status TEXT] [--playlist TEXT] [--json]` prints text/JSON over injected inputs; default output matches a checked-in golden. `hlk_page(inputs, mock)` in `page_model/hlk.rs` renders a read-only page (`NavPage::HlkPreflight`) with playlist, category states, an explicit `.hlkx` not-available row, and no release-claim wording. No HLK execution, rig access, or certification claim is made.
 
 ## 28. Accessibility labels on page and control view-models (CPL-8 model slice)
 

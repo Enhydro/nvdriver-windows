@@ -13,4 +13,4 @@ Evidence: adapter/backend, adapter_present=yes backend_present=yes [mock], mock 
 Evidence: display provider, our_driver [mock], mock fixture: Injected read-only driver health model (no live SetupAPI/SCM/registry read)
 Evidence: identity mapping, not available (unavailable (no input supplied)), no live query (driver health evidence input unavailable)
 Action 1, [display_attribution_unknown] Active display-path attribution is UNKNOWN — The injected driver record says active, but the CCD LUID to NvAdmin adapter ID mapping is unverified. This cannot prove our KMD is driving the panel or that Tier-1 scanout is not dark; check Display/Scanout Status and VM evidence instead of assuming. (guidance only; panel executed: false), mock fixture: Injected read-only driver health model (no live SetupAPI/SCM/registry read)
-Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.\n
+Guidance only: mutating actions taken = false; KMD debug allowed in safe mode = false. No command is executed by the panel.
