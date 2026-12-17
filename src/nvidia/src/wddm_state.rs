@@ -7,6 +7,8 @@
 use crate::channels::{GpEntry, HostFormat};
 use crate::fifo;
 use crate::gpu::chip_arch::ArchFamily;
+use crate::gpu::hw_queue_model::ddi_signal::{validate_request, MonitoredFenceSignalRequest};
+use crate::gpu::hw_queue_model::HwQueueError;
 use crate::gpu::rc_watchdog::RcWatchdog;
 use crate::gpu::sync_timeline::SyncTimeline;
 use crate::gpu::MmioAccess;
@@ -709,6 +711,36 @@ impl WddmState {
             is_hw_queue: true,
         });
         count
+    }
+
+    /// Fail-closed `DxgkDdiSignalMonitoredFence` wrapper.
+    ///
+    /// Public Microsoft Learn `DXGKDDI_SIGNALMONITOREDFENCE` /
+    /// `DXGKARG_SIGNALMONITOREDFENCE` contract: the DDI adds a GPU signal
+    /// instruction to the DMA buffer; the CPU VA is the currently signaled
+    /// value. This build has no GPU fence-signal instruction emitter, so
+    /// validation-only classification returns `NotSupported` for a valid
+    /// request without publishing the CPU VA, advancing `SyncTimeline`, or
+    /// enqueuing a completion. Malformed/unordered requests return their
+    /// validation error first. The legacy
+    /// [`Self::signal_monitored_fence`] helper is intentionally untouched
+    /// and is not called from this DDI path.
+    #[inline(never)]
+    pub fn signal_monitored_fence_ddi(
+        &self,
+        fence_gpu_va: u64,
+        fence_cpu_va: u64,
+        dma_buffer_va: u64,
+        dma_buffer_size: u32,
+        fence_value: u64,
+    ) -> Result<(), HwQueueError> {
+        validate_request(&MonitoredFenceSignalRequest {
+            fence_gpu_va,
+            fence_cpu_va,
+            dma_buffer_va,
+            dma_size: dma_buffer_size,
+            fence_value,
+        })
     }
 
     /// Pops the next pending fence interrupt for `DxgkDdiInterruptRoutine` -> `DxgkCbNotifyInterrupt`.

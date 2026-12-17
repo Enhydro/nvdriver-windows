@@ -27,6 +27,10 @@ use super::channel_alloc_model::{ChannelRequest, TargetEngine};
 use super::submit_model::{
     EngineProgressSnapshot, FenceWidth, HangVerdict, TdrResetPlan, TdrResetStep,
 };
+use nv_win_abi::NvStatus;
+
+/// Fail-closed validation/classification for `DxgkDdiSignalMonitoredFence`.
+pub mod ddi_signal;
 
 // ---------------------------------------------------------------------------
 // Verified layout notes (from `kernel-wddm/src/dxgk.rs`, read-only)
@@ -87,6 +91,36 @@ pub enum HwQueueError {
     FenceNotMonotonic,
     FenceAheadOfSubmitted,
     TdrInProgress,
+    NotSupported,
+}
+
+impl HwQueueError {
+    /// Fail-closed `NvStatus` mapping for the WDDM DDI boundary.
+    ///
+    /// Public WDK pages require an "appropriate NTSTATUS error code" but do
+    /// not enumerate per-failure codes; `DXGKDDI_SIGNALMONITOREDFENCE` states
+    /// only "Returns NTSTATUS". Mapping:
+    /// - malformed/out-of-order inputs -> `INVALID_ARGUMENT`
+    /// - missing handle/object -> `OBJECT_NOT_FOUND`
+    /// - capacity/resource exhaustion -> `INSUFFICIENT_RESOURCES`
+    /// - duplicate/bad state/TDR conflict -> `STATE_IN_USE`
+    /// - unsupported DDI operation -> `NOT_SUPPORTED`
+    pub const fn as_nv_status(self) -> NvStatus {
+        match self {
+            Self::InvalidArgument
+            | Self::Alignment
+            | Self::FenceNotMonotonic
+            | Self::FenceAheadOfSubmitted => NvStatus::INVALID_ARGUMENT,
+            Self::TableFull
+            | Self::QueueFull
+            | Self::WaitTableFull
+            | Self::PlanCapacityExceeded
+            | Self::BufferTooSmall => NvStatus::INSUFFICIENT_RESOURCES,
+            Self::NotFound => NvStatus::OBJECT_NOT_FOUND,
+            Self::Duplicate | Self::BadState | Self::TdrInProgress => NvStatus::STATE_IN_USE,
+            Self::NotSupported => NvStatus::NOT_SUPPORTED,
+        }
+    }
 }
 
 /// WDDM hardware-queue priority band (ordering only; numeric WDK values UNVERIFIED).
