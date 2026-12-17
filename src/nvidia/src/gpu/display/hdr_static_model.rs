@@ -60,16 +60,27 @@ const COLORIMETRY_BLOCK_LEN: usize = 3;
 /// and must not retain partially decoded fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HdrStaticError {
+    /// Input ended before the requested byte offset.
     ShortBuffer { offset: usize },
+    /// Base/extension validation failed in the shared EDID parser.
     Edid(EdidError),
+    /// CTA block tag or DTD-offset field is invalid.
     BadCta { offset: usize },
+    /// CTA block checksum does not sum to zero modulo 256.
     BadChecksum,
+    /// CTA extension revision predates the HDR static metadata block.
     BadRevision { revision: u8 },
+    /// Data-block header or body crosses `dtd_offset`.
     BadDataBlock { offset: usize },
+    /// Extended data block does not carry the expected extended tag.
     BadExtendedTag { offset: usize },
+    /// Block body length is outside the CTA-defined length.
     BadLength { offset: usize, len: usize },
+    /// Reserved CTA bit was set.
     ReservedBitsSet { offset: usize },
+    /// Optional luminance codes contradict each other.
     InconsistentLuminance,
+    /// A second HDR-static or colorimetry block appeared in one sink.
     DuplicateBlock { offset: usize },
 }
 
@@ -123,13 +134,21 @@ impl HdrStaticInfo {
 /// Decoded Colorimetry Data Block (CTA-861 extended tag `0x05`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ColorimetryInfo {
+    /// Byte 3 bit 0: xvYCC601 colorimetry.
     pub xvycc601: bool,
+    /// Byte 3 bit 1: xvYCC709 colorimetry.
     pub xvycc709: bool,
+    /// Byte 3 bit 2: sYCC601 colorimetry.
     pub sycc601: bool,
+    /// Byte 3 bit 3: opYCC601 colorimetry.
     pub opycc601: bool,
+    /// Byte 3 bit 4: opRGB colorimetry.
     pub oprgb: bool,
+    /// Byte 3 bit 5: BT.2020 constant-luminance YcCbcCrc.
     pub bt2020_cycc: bool,
+    /// Byte 3 bit 6: BT.2020 YCbCr.
     pub bt2020_ycc: bool,
+    /// Byte 3 bit 7: BT.2020 RGB.
     pub bt2020_rgb: bool,
     /// Byte 4 bits 0..3 (`MD0..MD3` future metadata profile flags).
     pub metadata_profile_flags: u8,
@@ -165,7 +184,9 @@ impl ColorimetryInfo {
 /// Combined sink HDR facts decoded from one or more CTA blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SinkHdrInfo {
+    /// Decoded HDR Static Metadata Data Block, if present.
     pub hdr_static: Option<HdrStaticInfo>,
+    /// Decoded Colorimetry Data Block, if present.
     pub colorimetry: Option<ColorimetryInfo>,
 }
 
@@ -471,7 +492,10 @@ pub fn hdr10_output_allowed(sink: &SinkHdrInfo, bits_per_color: BitsPerColor) ->
         siting: ChromaSiting::Left,
         bits_per_color,
     });
-    sink.supports_hdr10_static() && sink.supports_bt2020() && bpc_ok && decision.hdr_allowed
+    sink.supports_hdr10_static()
+        && sink.supports_bt2020()
+        && bpc_ok
+        && decision.hdr_allowed
 }
 
 #[cfg(test)]
