@@ -142,6 +142,7 @@ These rules apply to every agent and subagent working in this directory. Put the
 - [docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md](docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md) — telemetry/NVML kernel wiring spec: QueryAdapterInfo perf data, Task Manager, escape diagnostics, ECC/clock/power policy (ranks 8/9). Design `[A]`, not GPU-verified.
 - [docs/PROBE_TEARDOWN_AUDIT.md](docs/PROBE_TEARDOWN_AUDIT.md) — probe teardown audit: end-of-run paths, partial-init unwind, ranked hang risks in `kernel-wddm`. Static `[A]`, not GPU-verified.
 - [docs/ESCAPE_SECURITY_REVIEW.md](docs/ESCAPE_SECURITY_REVIEW.md) — escape/user-reachable DDI security review (F1–F12) at `53cb4966`. Static `[A]`, not GPU-verified.
+- [docs/GA104_PROBE_PACK_SPEC.md](docs/GA104_PROBE_PACK_SPEC.md) — minimal read-only GA104 probe pack design for seven OPEN items (PRESENT_COUNT, UPDATE ordering, arm-time address, RAMHT/ctxdma bind, ReBAR, PDISP-vs-leaf6, timer vector): exact reads, decision tables, B CLEAR + approval gating. Design only `[A]`, nothing runs.
 
 ---
 
