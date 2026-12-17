@@ -35,6 +35,7 @@
 //! Evidence: [A] in-repo analysis, [D] public WDK contract, [V]
 //! host-compiled only. No VM or hardware run.
 
+use crate::dxgk::kmdod::pacing::PacingSeat;
 use crate::dxgk::{DxgkArgCbNotifyInterruptData, DxgkInterface, WddmAdapterContext};
 use crate::klog;
 use crate::nt::{KeQueryPerformanceCounter, Pvoid};
@@ -44,8 +45,8 @@ use nv_win_core::gpu::display::evo_notifier::{
     decode_notifier, NotifierClass, NotifierStatus, NOTIFIER_DWORDS,
 };
 use nv_win_core::gpu::display::flip_chain_model::{
-    DrainReason, FlipChain, FlipChainBatch, FlipChainOutcome, FlipSubmit, FlipTiming,
-    HardwareVblank,
+    CompletionKind, DrainReason, FlipChain, FlipChainBatch, FlipChainOutcome, FlipSubmit,
+    FlipTiming, HardwareVblank,
 };
 use nv_win_core::gpu::display::isr_handoff_model::{
     binding_is_current, isr_admit, HandoffEntry, HandoffKind, HandoffRing, IsrVerdict, ProofSeqlock,
@@ -190,6 +191,10 @@ pub struct VblankChainState {
     chain: VblankNotifyChain,
     /// Flip-token lifecycle (M1 consumer of accepted proven events).
     flip_chain: Option<FlipChain>,
+    /// Frame-pacing shadow seat (P1–P8, spec §2.7): plain field in the
+    /// same `state_lock` concurrency domain as `flip_chain`; never
+    /// changes a status, cap, or chain decision.
+    pub(crate) pacing: PacingSeat,
     /// Caller-provided batch storage for flip-chain drains/feeds (PE
     /// stack bound: the 776 B batch lives in pool state, never on stack).
     flip_batch_scratch: FlipBatchScratch,
@@ -324,6 +329,7 @@ impl VblankChainState {
             Self::init_chain_field(dst, timing);
             Self::init_flip_field(dst, head, num_buffers, timing);
             Self::init_batch_scratch_field(dst);
+            core::ptr::write(core::ptr::addr_of_mut!((*dst).pacing), PacingSeat::new());
             core::ptr::write(core::ptr::addr_of_mut!((*dst).tracked_address), 0);
             core::ptr::write(
                 core::ptr::addr_of_mut!((*dst).readiness),
@@ -868,12 +874,23 @@ fn feed_flip_chain(
             let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_batch_scratch.0) };
             match fc.on_hardware_vblank_into(ev, scratch) {
                 Ok(()) => {
+                    let hw_refresh = state.hw_accepted.load(Ordering::Relaxed);
+                    let mut failed_honest = false;
                     let mut k = 0usize;
                     while k < scratch.len {
                         match scratch.get(k) {
-                            Some(FlipChainOutcome::Complete(_)) => {
+                            Some(FlipChainOutcome::Complete(completion)) => {
                                 state.flip_retired.fetch_add(1, Ordering::Relaxed);
                                 out.retired = out.retired.saturating_add(1);
+                                match completion.kind {
+                                    CompletionKind::Flipped => {
+                                        state.pacing.on_flip_completion(&completion, hw_refresh);
+                                        state.pacing.on_flip_retirement(&completion);
+                                    }
+                                    CompletionKind::FailedHonest => failed_honest = true,
+                                    CompletionKind::Cancelled | CompletionKind::Superseded => {}
+                                }
+                                state.pacing.on_completion_mapped(&completion);
                             }
                             Some(FlipChainOutcome::ProgramFlip {
                                 token,
@@ -904,6 +921,9 @@ fn feed_flip_chain(
                         }
                         k += 1;
                     }
+                    if failed_honest {
+                        state.pacing.drain_failed_honest();
+                    }
                     false
                 }
                 Err(_) => true,
@@ -918,11 +938,30 @@ fn feed_flip_chain(
 ///
 /// IRQL: DISPATCH_LEVEL, caller NOT holding `state_lock`.
 #[inline(never)]
-pub fn emit_drain_notifies(
-    ctx: &WddmAdapterContext,
-    state: &VblankChainState,
-    drain: &VblankDrain,
-) {
+pub fn emit_drain_notifies(ctx: &mut WddmAdapterContext, drain: &VblankDrain) {
+    // Pacing shadow sync sample: QPC is read at DISPATCH after unlock
+    // (never DIRQL); state mutation re-enters state_lock briefly.
+    let qpc_ticks = qpc_now_counts();
+    let n = EMIT_KLOG_CNT.fetch_add(1, Ordering::Relaxed);
+    let log_now = n == 0 || n % 1024 == 1023;
+    let mut pace_epoch = 0u64;
+    let mut pace_snap = None;
+    let mut pace_bad = 0u64;
+    let mut pace_present = 0u64;
+    {
+        // SAFETY: state_lock was initialized at AddDevice before first use;
+        // this DPC runs at DISPATCH_LEVEL (contract in sync.rs).
+        let _guard = unsafe { ctx.state_lock.lock_at_dpc() };
+        let state = &mut ctx.vblank_chain;
+        let hw_refresh = state.hw_accepted.load(Ordering::Relaxed);
+        state.pacing.on_sync_sample(hw_refresh, qpc_ticks);
+        if log_now {
+            pace_epoch = state.pacing.mode_epoch();
+            pace_snap = Some(state.pacing.snapshot_for_log());
+            pace_bad = state.pacing.bad_samples();
+            pace_present = state.pacing.committed_presents();
+        }
+    }
     let mut i = 0usize;
     while i < drain.len {
         if let Some(Some(item)) = drain.items.get(i) {
@@ -930,8 +969,8 @@ pub fn emit_drain_notifies(
         }
         i += 1;
     }
-    let n = EMIT_KLOG_CNT.fetch_add(1, Ordering::Relaxed);
-    if n == 0 || n % 1024 == 1023 {
+    if log_now {
+        let state = &ctx.vblank_chain;
         let issued = state.flip_issued.load(Ordering::Relaxed);
         let retired = state.flip_retired.load(Ordering::Relaxed);
         klog::record(
@@ -962,6 +1001,14 @@ pub fn emit_drain_notifies(
             flip_token_fence(state),
             state.hw_shed.load(Ordering::Relaxed),
         );
+        if let Some(snapshot) = pace_snap {
+            crate::dxgk::kmdod::pacing::emit_stats_log(
+                pace_epoch,
+                snapshot,
+                pace_bad,
+                pace_present,
+            );
+        }
     }
 }
 
@@ -1241,9 +1288,12 @@ fn consume_refusal_batch(
     let mut k = 0usize;
     while k < scratch.len {
         match scratch.get(k) {
-            Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::Complete(_)) => {
+            Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::Complete(
+                completion,
+            )) => {
                 state.flip_retired.fetch_add(1, Ordering::Relaxed);
                 out.retired = out.retired.saturating_add(1);
+                state.pacing.on_completion_mapped(&completion);
             }
             Some(nv_win_core::gpu::display::flip_chain_model::FlipChainOutcome::ProgramFlip {
                 token: t2,
@@ -1842,6 +1892,20 @@ fn drain_flip_count(state: &mut VblankChainState, ts_ns: u64, reason: DrainReaso
         let scratch = unsafe { &mut *core::ptr::addr_of_mut!(state.flip_batch_scratch.0) };
         if fc.drain_into(ts_ns, reason, scratch).is_ok() {
             retired_now = count_batch_retired(scratch);
+            let mut failed_honest = false;
+            let mut k = 0usize;
+            while k < scratch.len {
+                if let Some(FlipChainOutcome::Complete(completion)) = scratch.get(k) {
+                    if completion.kind == CompletionKind::FailedHonest {
+                        failed_honest = true;
+                    }
+                    state.pacing.on_completion_mapped(&completion);
+                }
+                k += 1;
+            }
+            if failed_honest {
+                state.pacing.drain_failed_honest();
+            }
         }
     }
     retired_now
@@ -1873,6 +1937,7 @@ pub fn stop_vblank(state: &mut VblankChainState, bar0: &mut MappedBar0, hw_permi
     state.tdr_head = None;
     state.chain.disarm();
     clear_readiness(state, ClearReason::Stop, true);
+    state.pacing.bump_mode_epoch();
     discard_handoff(state);
     publish(state);
 }
@@ -1896,6 +1961,7 @@ pub fn tdr_reset(state: &mut VblankChainState) -> u64 {
     };
     state.chain.disarm();
     clear_readiness(state, ClearReason::TdrReset, true);
+    state.pacing.bump_mode_epoch();
     discard_handoff(state);
     publish(state);
     retired_now
@@ -1913,6 +1979,7 @@ pub fn restart_after_tdr(state: &mut VblankChainState) -> u64 {
     // early-return paths below). Chain binding epoch is untouched
     // here (TDR reset already unbound it; rebind re-earns it).
     clear_readiness(state, ClearReason::Restart, false);
+    state.pacing.bump_mode_epoch();
     // A6: re-arm BOTH chains, proof chain first. Re-arm at the head armed
     // before the reset; the notifier stays invalid until a fresh snapshot and
     // the head stays not-running until the OS observes it awake, so nothing is
@@ -1973,6 +2040,13 @@ pub fn flush_for_mode_change(state: &mut VblankChainState, timing: FlipTiming) -
                     state
                         .flip_retired
                         .fetch_add(count_batch_retired(scratch), Ordering::Relaxed);
+                    let mut k = 0usize;
+                    while k < scratch.len {
+                        if let Some(FlipChainOutcome::Complete(completion)) = scratch.get(k) {
+                            state.pacing.on_completion_mapped(&completion);
+                        }
+                        k += 1;
+                    }
                     0
                 }
                 Err(_) => 2,
@@ -1991,6 +2065,7 @@ pub fn flush_for_mode_change(state: &mut VblankChainState, timing: FlipTiming) -
 /// IRQL: PASSIVE..DISPATCH_LEVEL under `state_lock`. Returns 0 ok,
 /// 1 = no flip chain, 2 = model reject.
 pub fn confirm_mode_change(state: &mut VblankChainState) -> u64 {
+    state.pacing.bump_mode_epoch();
     match state.flip_chain.as_mut() {
         Some(fc) => match fc.confirm_mode_change() {
             Ok(()) => 0,

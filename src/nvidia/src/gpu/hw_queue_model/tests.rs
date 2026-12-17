@@ -313,6 +313,272 @@ fn tdr_plan_encoding_is_deterministic() {
     );
 }
 
+fn present_input(handle: u32) -> HwQueuePresentInput {
+    HwQueuePresentInput {
+        queue_handle: handle,
+        fence_id: 7,
+        source_allocation: 0x1234_0000,
+        has_color_convert: false,
+        is_privileged_op: false,
+    }
+}
+
+#[test]
+fn hwq_present_validator_each_verdict_row() {
+    let (mut sched, _ctx, qa, _qb) = setup_two_queues();
+    // Well-formed Active queue -> honest refusal (no executor).
+    assert_eq!(
+        validate_present_to_hw_queue(&sched, &present_input(qa)),
+        HwQueuePresentVerdict::RefuseNotSupported
+    );
+    // Invalid handles (zero and unknown).
+    assert_eq!(
+        validate_present_to_hw_queue(&sched, &present_input(0)),
+        HwQueuePresentVerdict::RefuseInvalidHandle
+    );
+    assert_eq!(
+        validate_present_to_hw_queue(&sched, &present_input(0xdead)),
+        HwQueuePresentVerdict::RefuseInvalidHandle
+    );
+    // Privileged op.
+    let mut i = present_input(qa);
+    i.is_privileged_op = true;
+    assert_eq!(
+        validate_present_to_hw_queue(&sched, &i),
+        HwQueuePresentVerdict::RefusePrivileged
+    );
+    // Color convert (no conversion path exists today).
+    let mut i = present_input(qa);
+    i.has_color_convert = true;
+    assert_eq!(
+        validate_present_to_hw_queue(&sched, &i),
+        HwQueuePresentVerdict::RefuseCannotColorConvert
+    );
+    // Inactive (Suspended) queue -> NotSupported.
+    sched.request_preempt(qa).unwrap();
+    assert_eq!(
+        validate_present_to_hw_queue(&sched, &present_input(qa)),
+        HwQueuePresentVerdict::RefuseNotSupported
+    );
+    sched.complete_preempt(qa).unwrap();
+    // TDR scheduler -> NotSupported (never NoMemory).
+    let mut plan = HwTdrPlan::empty();
+    sched.plan_tdr_reset(qa, &mut plan).unwrap();
+    assert!(sched.tdr_in_progress());
+    assert_eq!(
+        validate_present_to_hw_queue(&sched, &present_input(qa)),
+        HwQueuePresentVerdict::RefuseNotSupported
+    );
+}
+
+#[test]
+fn hwq_present_validator_check_order_and_state_immutability() {
+    let (mut sched, _ctx, qa, _qb) = setup_two_queues();
+    // Bad handle beats privileged and color convert.
+    let mut i = present_input(0);
+    i.is_privileged_op = true;
+    i.has_color_convert = true;
+    assert_eq!(
+        validate_present_to_hw_queue(&sched, &i),
+        HwQueuePresentVerdict::RefuseInvalidHandle
+    );
+    // Privileged beats color convert / TDR / inactive.
+    let mut i = present_input(qa);
+    i.is_privileged_op = true;
+    i.has_color_convert = true;
+    assert_eq!(
+        validate_present_to_hw_queue(&sched, &i),
+        HwQueuePresentVerdict::RefusePrivileged
+    );
+    // Color convert beats TDR / inactive.
+    sched.request_preempt(qa).unwrap();
+    let mut i = present_input(qa);
+    i.has_color_convert = true;
+    assert_eq!(
+        validate_present_to_hw_queue(&sched, &i),
+        HwQueuePresentVerdict::RefuseCannotColorConvert
+    );
+    // Snapshot equality before/after every call.
+    let before = sched.queue_snapshot(qa).unwrap();
+    let before_count = sched.queue_count();
+    for input in [
+        present_input(qa),
+        PresentInputBuilder::new(qa).privileged(),
+        PresentInputBuilder::new(qa).color(),
+        present_input(0),
+    ] {
+        let _ = validate_present_to_hw_queue(&sched, &input);
+        assert_eq!(sched.queue_snapshot(qa).unwrap(), before);
+        assert_eq!(sched.queue_count(), before_count);
+        assert!(!sched.tdr_in_progress());
+    }
+}
+
+struct PresentInputBuilder(HwQueuePresentInput);
+
+impl PresentInputBuilder {
+    fn new(handle: u32) -> Self {
+        Self(present_input(handle))
+    }
+    fn privileged(mut self) -> HwQueuePresentInput {
+        self.0.is_privileged_op = true;
+        self.0
+    }
+    fn color(mut self) -> HwQueuePresentInput {
+        self.0.has_color_convert = true;
+        self.0
+    }
+}
+
+#[test]
+fn hwq_present_validator_never_returns_refuse_no_memory() {
+    // Matrix over reachable queue states, handles and condition bits:
+    // RefuseNoMemory is reserved/unreachable until a DMA-buffer rule
+    // exists (spec §7.2).
+    let mut handles = [0u32; 4];
+    let (mut sched, _ctx, qa, qb) = setup_two_queues();
+    handles[0] = 0;
+    handles[1] = 0xdead;
+    handles[2] = qa;
+    handles[3] = qb;
+    sched.request_preempt(qb).unwrap();
+    for active_tdr in [false, true] {
+        if active_tdr {
+            let mut plan = HwTdrPlan::empty();
+            sched.plan_tdr_reset(qa, &mut plan).unwrap();
+        }
+        for &handle in &handles {
+            for privileged in [false, true] {
+                for color in [false, true] {
+                    let input = HwQueuePresentInput {
+                        queue_handle: handle,
+                        fence_id: 0,
+                        source_allocation: 0,
+                        has_color_convert: color,
+                        is_privileged_op: privileged,
+                    };
+                    let verdict = validate_present_to_hw_queue(&sched, &input);
+                    assert_ne!(verdict, HwQueuePresentVerdict::RefuseNoMemory);
+                    // Totality: one of the named verdict variants.
+                    assert!(matches!(
+                        verdict,
+                        HwQueuePresentVerdict::RefuseNotSupported
+                            | HwQueuePresentVerdict::RefuseInvalidHandle
+                            | HwQueuePresentVerdict::RefuseCannotColorConvert
+                            | HwQueuePresentVerdict::RefusePrivileged
+                    ));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn display_present_never_behind_unbounded_normal_backlog_characterizes_fifo_risk() {
+    // Characterization (WI-7 §9.2): HwQueueScheduler has no cross-queue
+    // submit-selection point. Each queue has an independent FIFO pending
+    // ring and `poll_queue_completion(handle, ..)` acts only on the named
+    // queue, so a caller that polls a Normal queue with a backlog can
+    // retire that backlog while a High present is still pending. Band
+    // ordering exists only in `plan_tdr_reset` (Realtime>High>Normal>Low).
+    let mut sched = HwQueueScheduler::new();
+    let ctx = sched.create_context(0, 0).unwrap();
+    let high = sched
+        .create_queue(ctx, 0, 0, PriorityBand::High, 0x1000_0000, 0x2000_0000)
+        .unwrap();
+    let normal = sched
+        .create_queue(ctx, 1, 0, PriorityBand::Normal, 0x1000_1000, 0x2000_1000)
+        .unwrap();
+    sched.present_to_queue(high, 512, 1).unwrap();
+    for fence in 1..=8u64 {
+        sched.submit_to_queue(normal, 256, fence).unwrap();
+    }
+    assert!(sched.queue_snapshot(high).unwrap().present_pending);
+    assert_eq!(sched.queue_snapshot(normal).unwrap().pending_count(), 8);
+    let mut out = HwNotificationList::empty();
+    // Polling Normal first retires all 8 Normal submits; the High present
+    // is untouched — no scheduler-driven priority arbitration exists.
+    let summary = sched
+        .poll_queue_completion(normal, 8, 10, &mut out)
+        .unwrap();
+    assert_eq!(summary.retired, 8);
+    assert!(sched.queue_snapshot(high).unwrap().present_pending);
+    // Where an order *does* exist (TDR plan), High precedes Normal.
+    let mut plan = HwTdrPlan::empty();
+    sched.plan_tdr_reset(high, &mut plan).unwrap();
+    let mut order = [0u32; 8];
+    let mut len = 0usize;
+    for step in plan.as_slice() {
+        if let HwTdrStep::SuspendQueue { handle } = *step {
+            if let Some(slot) = order.get_mut(len) {
+                *slot = handle;
+                len += 1;
+            }
+        }
+    }
+    assert_eq!(len, 2);
+    assert_eq!(order[0], high, "TDR plan suspends High before Normal");
+    assert_eq!(order[1], normal);
+}
+
+#[test]
+fn realtime_preempts_high_preempts_normal() {
+    // Band ordering proven where the model expresses it: TDR plan
+    // suspend order is Realtime, High, Normal, Low.
+    let mut sched = HwQueueScheduler::new();
+    let ctx = sched.create_context(0, 0).unwrap();
+    let rt = sched
+        .create_queue(ctx, 0, 0, PriorityBand::Realtime, 0x1000_0000, 0x2000_0000)
+        .unwrap();
+    let high = sched
+        .create_queue(ctx, 1, 0, PriorityBand::High, 0x1000_1000, 0x2000_1000)
+        .unwrap();
+    let normal = sched
+        .create_queue(ctx, 2, 0, PriorityBand::Normal, 0x1000_2000, 0x2000_2000)
+        .unwrap();
+    let mut plan = HwTdrPlan::empty();
+    sched.plan_tdr_reset(normal, &mut plan).unwrap();
+    let mut order = [0u32; 8];
+    let mut len = 0usize;
+    for step in plan.as_slice() {
+        if let HwTdrStep::SuspendQueue { handle } = *step {
+            if let Some(slot) = order.get_mut(len) {
+                *slot = handle;
+                len += 1;
+            }
+        }
+    }
+    assert_eq!(len, 3);
+    assert_eq!(&order[..3], &[rt, high, normal]);
+}
+
+#[test]
+fn preempt_request_is_bounded() {
+    let (mut sched, _ctx, qa, qb) = setup_two_queues();
+    sched.request_preempt(qa).unwrap();
+    assert_eq!(
+        sched.queue_snapshot(qa).unwrap().state,
+        QueueState::Suspended
+    );
+    // Second request is a named error, not a silent double state change.
+    assert_eq!(sched.request_preempt(qa), Err(HwQueueError::BadState));
+    sched.complete_preempt(qa).unwrap();
+    assert_eq!(sched.queue_snapshot(qa).unwrap().state, QueueState::Active);
+    // Complete without request is a named error.
+    assert_eq!(sched.complete_preempt(qb), Err(HwQueueError::BadState));
+    // A suspended queue cannot stay stuck across TDR restart.
+    sched.request_preempt(qb).unwrap();
+    let mut plan = HwTdrPlan::empty();
+    sched.plan_tdr_reset(qa, &mut plan).unwrap();
+    assert_eq!(
+        sched.queue_snapshot(qb).unwrap().state,
+        QueueState::TdrReset
+    );
+    sched.restart_from_timeout();
+    assert_eq!(sched.queue_snapshot(qb).unwrap().state, QueueState::Active);
+    assert_eq!(sched.complete_preempt(qb), Err(HwQueueError::BadState));
+}
+
 #[test]
 fn integration_seams_submit_snapshot_and_channel_request() {
     let (mut sched, _ctx, qa, qb) = setup_two_queues();

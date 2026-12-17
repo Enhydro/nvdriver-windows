@@ -5175,6 +5175,11 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
             record_if_changed(&PRESDEC_LAST, b"KdPresDc", 2, 0, 0, 0, 0);
         }
     }
+    // Pacing shadow observe/log hook (no status/chain/caps change).
+    // SAFETY: h_context/args are the non-null validated DDI arguments above.
+    unsafe {
+        crate::dxgk::kmdod::pacing::observe_present(h_context, args);
+    }
     // SAFETY: per advance_dma_nop's contract; args is the validated PRESENT argument block from the caller handler
     unsafe { advance_dma_nop(args, 0x08) };
     NtStatus::SUCCESS.raw()
@@ -7405,7 +7410,7 @@ unsafe extern "system" fn dxgk_ddi_dpc_routine(miniport_device_context: Pvoid) {
     };
     // G6 DPC seat 5b: emit deferred CRTC notifies after unlock (DMA-notify
     // ordering via the dma_pending bracket), then existing NotifyDpc below.
-    crate::vblank_chain::emit_drain_notifies(ctx, &ctx.vblank_chain, &drain);
+    crate::vblank_chain::emit_drain_notifies(ctx, &drain);
     if let Some(notify_dpc) = ctx.dxgk_interface.dxgk_cb_notify_dpc {
         // SAFETY: per notify_dpc's contract; device_handle comes from the copied DXGKRNL_INTERFACE
         unsafe { notify_dpc(ctx.dxgk_interface.device_handle) };

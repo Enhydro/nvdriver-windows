@@ -15,6 +15,29 @@
 //! descriptor tags 0xFC (name), 0xFD (range limits), 0xFF (serial) follow the
 //! VESA monitor-descriptor layout. DisplayID extension tag 0x70 is detected
 //! and reported as unsupported.
+//!
+//! VRR range extraction (`[A]`, spec §6.2): CTA-861 data blocks have no
+//! standalone "VRR extended tag" in the public CTA-861-G/H data-block
+//! collection; the sink VRR range lives in the HDMI Forum VSDB
+//! (CTA tag 3, OUI `D8 5D C4`, version 1). Body offsets (body starts
+//! after the tag byte): `body[0..3]` OUI, `body[3]` version,
+//! `body[8]` = VRR_Min (bits 0..5) + VRR_Max[9:8] (bits 6..7),
+//! `body[9]` = VRR_Max[7:0], values in Hz. Cross-checked against the
+//! open-source `linux-nouveau` `drivers/gpu/drm/drm_edid.c`
+//! `drm_parse_hdmi_gaming_info` path (`db[9]`/`db[10]` with the CTA
+//! header byte at `db[0]`) and `open-gpu-kernel-modules`
+//! `src/common/modeset/timing/nvt_edidext_861.c` /
+//! `nvtiming.h` `NVT_HDMI_FORUM_VSDB_PAYLOAD` (`VRR_min` 6 bits +
+//! `VRR_max_high` 2 bits, `VRR_max_low` 8 bits). Spec §6.2 expected a
+//! tag-7 extended-tag case; the measured public layout has none, so
+//! extraction is in the tag-3 VSDB arm with the OPEN value recorded in
+//! the commit/FRAME_PACING_WIRING.md. Range is converted to the
+//! `mpo_model::VrrRange` milli-Hz representation and must pass
+//! `VrrRange::validate()` (min > 0, max >= min, max <= 540_000 mHz);
+//! absent/truncated/inverted/out-of-policy ranges yield `None` and
+//! never fail EDID parsing.
+
+use super::mpo_model::VrrRange;
 
 pub const EDID_BLOCK_LEN: usize = 128;
 pub const EDID_HEADER_MAGIC: [u8; 8] = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
@@ -154,6 +177,8 @@ pub struct CtaBlock {
     pub ycbcr420_cap: u32,
     pub colorimetry: u32,
     pub hdr_static: u32,
+    /// Validated sink VRR range from an HDMI Forum VSDB, if present.
+    pub vrr_range: Option<VrrRange>,
     pub dtds: [Option<DetailedTiming>; MAX_CTA_DTDS],
     pub dtd_count: usize,
 }
@@ -457,6 +482,35 @@ fn mark_native(mask: &mut [u64; 4], vic: u8) {
     }
 }
 
+/// Extract the HDMI Forum VSDB VRR range (body bytes 8/9, version 1).
+/// Returns `None` for a short block, non-version-1 VSDB, zero/inverted
+/// range, or any range failing `VrrRange::validate()`.
+fn hdmi_forum_vrr_range(buf: &[u8], body_off: usize, body_len: usize) -> Option<VrrRange> {
+    if body_len < 10 {
+        return None;
+    }
+    let version = *buf.get(body_off + 3)?;
+    if version != 1 {
+        return None;
+    }
+    let b8 = *buf.get(body_off + 8)?;
+    let b9 = *buf.get(body_off + 9)?;
+    let min_hz = u16::from(b8 & 0x3f);
+    let max_hz = ((u16::from(b8 & 0xc0)) << 2) | u16::from(b9);
+    let range = VrrRange {
+        min_refresh_millihz: u32::from(min_hz) * 1000,
+        max_refresh_millihz: u32::from(max_hz) * 1000,
+    };
+    range.validate().ok()
+}
+
+/// Public VRR-range extractor over a parsed CTA block. Re-validates the
+/// stored range fail-closed, so a `Some` result always passes
+/// `VrrRange::validate()`.
+pub fn cta_vrr_range(cta: &CtaBlock) -> Option<VrrRange> {
+    cta.vrr_range.and_then(|range| range.validate().ok())
+}
+
 /// Parse one CTA data block body. Updates `cta` in place.
 fn parse_cta_data_block(
     cta: &mut CtaBlock,
@@ -504,6 +558,11 @@ fn parse_cta_data_block(
             }
             if o0 == 0xd8 && o1 == 0x5d && o2 == 0xc4 {
                 cta.hdmi_forum_vsdb = true;
+                // VRR_Min/VRR_Max live at body[8]/body[9] of the
+                // HDMI Forum VSDB version 1 (see module header).
+                if let Some(range) = hdmi_forum_vrr_range(buf, body_off, body_len) {
+                    cta.vrr_range = Some(range);
+                }
             }
             Ok(())
         }
@@ -570,6 +629,7 @@ pub fn parse_cta_block(buf: &[u8]) -> Result<CtaBlock, EdidError> {
         ycbcr420_cap: 0,
         colorimetry: 0,
         hdr_static: 0,
+        vrr_range: None,
         dtds: [None; MAX_CTA_DTDS],
         dtd_count: 0,
     };
@@ -1637,5 +1697,170 @@ mod tests {
             parse_extension(&did, 1),
             Err(EdidError::BadChecksum { block: 1 })
         );
+    }
+
+    fn hf_vsdb_body(min_hz: u8, max_hz: u16) -> [u8; 10] {
+        let mut body = [0u8; 10];
+        body[0] = 0xd8;
+        body[1] = 0x5d;
+        body[2] = 0xc4;
+        body[3] = 1;
+        body[8] = (min_hz & 0x3f) | (((max_hz >> 8) as u8 & 0x03) << 6);
+        body[9] = (max_hz & 0xff) as u8;
+        body
+    }
+
+    fn cta_with_blocks(blocks: &[(u8, [u8; 10], usize)]) -> [u8; 128] {
+        let mut b = [0u8; 128];
+        b[0] = CTA_TAG;
+        b[1] = 3;
+        let mut off = 4usize;
+        for &(tag, body, len) in blocks {
+            b[off] = (tag << 5) | (len as u8);
+            b[off + 1..off + 1 + len].copy_from_slice(&body[..len]);
+            off += 1 + len;
+        }
+        b[2] = off as u8;
+        fix_checksum(&mut b);
+        b
+    }
+
+    #[test]
+    fn cta_vrr_range_extracts_hdmi_forum_vsdb_milli_hz_pair() {
+        let body = hf_vsdb_body(48, 144);
+        let b = cta_with_blocks(&[(3, body, 10)]);
+        let cta = parse_cta_block(&b).unwrap();
+        assert!(cta.hdmi_forum_vsdb);
+        let range = cta_vrr_range(&cta).unwrap();
+        assert_eq!(range.min_refresh_millihz, 48_000);
+        assert_eq!(range.max_refresh_millihz, 144_000);
+        assert_eq!(cta.vrr_range, Some(range));
+        // Max above 255 Hz uses the high 2 bits in body[8] bits 6..7.
+        let body = hf_vsdb_body(48, 300);
+        let b = cta_with_blocks(&[(3, body, 10)]);
+        let cta = parse_cta_block(&b).unwrap();
+        let range = cta_vrr_range(&cta).unwrap();
+        assert_eq!(range.min_refresh_millihz, 48_000);
+        assert_eq!(range.max_refresh_millihz, 300_000);
+    }
+
+    #[test]
+    fn cta_vrr_range_absent_is_none() {
+        let cta = parse_cta_block(&cta_with_blocks(&[])).unwrap();
+        assert_eq!(cta.vrr_range, None);
+        assert_eq!(cta_vrr_range(&cta), None);
+        // A non-VRR VSDB block also leaves it absent.
+        let mut body = [0u8; 10];
+        body[0] = 0xaa;
+        body[1] = 0xbb;
+        body[2] = 0xcc;
+        let cta = parse_cta_block(&cta_with_blocks(&[(3, body, 10)])).unwrap();
+        assert_eq!(cta.vrr_range, None);
+    }
+
+    #[test]
+    fn cta_vrr_range_truncated_prefixes_are_none_and_rest_parses() {
+        // Prefix lengths 0..=2 are rejected as a malformed VSDB by the
+        // landed parser; once the 3-byte OUI exists, a truncated VRR
+        // payload must yield None without failing the CTA parse.
+        let body = hf_vsdb_body(48, 144);
+        for len in 3..=9usize {
+            let mut b = [0u8; 128];
+            b[0] = CTA_TAG;
+            b[1] = 3;
+            let block1_len = 1 + len;
+            let vdb_off = 4 + block1_len;
+            b[4] = (3 << 5) | (len as u8);
+            b[5..5 + len].copy_from_slice(&body[..len]);
+            // A following VDB (VIC 16) must still parse.
+            b[vdb_off] = (2 << 5) | 1;
+            b[vdb_off + 1] = 16;
+            b[2] = (vdb_off + 2) as u8;
+            fix_checksum(&mut b);
+            let cta = parse_cta_block(&b).unwrap();
+            assert_eq!(cta.vrr_range, None, "len={len}");
+            assert_eq!(cta.vic_count, 1, "len={len}");
+            assert_eq!(cta.vics[0], 16, "len={len}");
+        }
+    }
+
+    #[test]
+    fn cta_vrr_range_inverted_zero_and_over_policy_are_none() {
+        let cases = [(60u8, 48u16), (0, 144), (48, 0), (48, 541), (60, 600)];
+        for (min, max) in cases {
+            let body = hf_vsdb_body(min, max);
+            let cta = parse_cta_block(&cta_with_blocks(&[(3, body, 10)])).unwrap();
+            assert_eq!(cta.vrr_range, None, "min={min} max={max}");
+        }
+        // Wrong VSDB version yields None.
+        let mut body = hf_vsdb_body(48, 144);
+        body[3] = 2;
+        let cta = parse_cta_block(&cta_with_blocks(&[(3, body, 10)])).unwrap();
+        assert_eq!(cta.vrr_range, None);
+    }
+
+    #[test]
+    fn cta_vrr_range_checksum_error_not_masked() {
+        let body = hf_vsdb_body(48, 144);
+        let mut b = cta_with_blocks(&[(3, body, 10)]);
+        b[127] = b[127].wrapping_add(1);
+        assert_eq!(
+            parse_cta_block(&b),
+            Err(EdidError::BadChecksum { block: 1 })
+        );
+    }
+
+    #[test]
+    fn cta_vrr_range_repeated_blocks_last_valid_wins() {
+        let first = hf_vsdb_body(48, 120);
+        let second = hf_vsdb_body(60, 144);
+        let cta = parse_cta_block(&cta_with_blocks(&[(3, first, 10), (3, second, 10)])).unwrap();
+        let range = cta_vrr_range(&cta).unwrap();
+        assert_eq!(range.min_refresh_millihz, 60_000);
+        assert_eq!(range.max_refresh_millihz, 144_000);
+
+        // A following invalid block does not erase the last valid range.
+        let third = hf_vsdb_body(0, 100);
+        let cta = parse_cta_block(&cta_with_blocks(&[(3, first, 10), (3, third, 10)])).unwrap();
+        let range = cta_vrr_range(&cta).unwrap();
+        assert_eq!(range.min_refresh_millihz, 48_000);
+        assert_eq!(range.max_refresh_millihz, 120_000);
+    }
+
+    #[test]
+    fn mode_list_records_vrr_range_next_to_modes() {
+        let mut base = base_1080p60();
+        base[126] = 1;
+        fix_checksum(&mut base);
+        let cta = cta_with_blocks(&[(3, hf_vsdb_body(48, 144), 10)]);
+        let mut blob = [0u8; 256];
+        blob[..128].copy_from_slice(&base);
+        blob[128..].copy_from_slice(&cta);
+        let list = crate::gpu::display::mode_list::build_from_edid_blocks(&blob).unwrap();
+        assert_eq!(
+            list.vrr_range,
+            Some(VrrRange {
+                min_refresh_millihz: 48_000,
+                max_refresh_millihz: 144_000,
+            })
+        );
+        let parsed_cta = parse_cta_block(&cta).unwrap();
+        let from_edid = crate::gpu::display::mode_list::build_from_edid(
+            &parse_base_block(&base).unwrap(),
+            Some(&parsed_cta),
+        );
+        assert_eq!(from_edid.vrr_range, list.vrr_range);
+    }
+
+    #[test]
+    fn cta_vrr_range_revalidates_stored_value() {
+        let body = hf_vsdb_body(48, 144);
+        let mut cta = parse_cta_block(&cta_with_blocks(&[(3, body, 10)])).unwrap();
+        assert!(cta_vrr_range(&cta).is_some());
+        cta.vrr_range = Some(VrrRange {
+            min_refresh_millihz: 0,
+            max_refresh_millihz: 144_000,
+        });
+        assert_eq!(cta_vrr_range(&cta), None);
     }
 }

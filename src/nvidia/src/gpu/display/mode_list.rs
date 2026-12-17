@@ -5,9 +5,10 @@
 //! VIC table (progressive/interlaced flags and pixel clocks as listed).
 
 use super::edid::{
-    established_mode, parse_extension, validate_edid, BaseBlock, CtaBlock, Descriptor,
-    DetailedTiming, EdidError, Extension, EDID_BLOCK_LEN,
+    cta_vrr_range, established_mode, parse_extension, validate_edid, BaseBlock, CtaBlock,
+    Descriptor, DetailedTiming, EdidError, Extension, EDID_BLOCK_LEN,
 };
+use super::mpo_model::VrrRange;
 
 pub const MAX_MODES: usize = 64;
 
@@ -41,6 +42,9 @@ pub struct Mode {
 pub struct ModeList {
     pub modes: [Option<Mode>; MAX_MODES],
     pub len: usize,
+    /// Sink-declared VRR range recorded next to the mode list (data
+    /// only; never enables VRR).
+    pub vrr_range: Option<VrrRange>,
 }
 
 impl Default for ModeList {
@@ -54,6 +58,7 @@ impl ModeList {
         Self {
             modes: [None; MAX_MODES],
             len: 0,
+            vrr_range: None,
         }
     }
 
@@ -247,6 +252,9 @@ pub fn build_from_edid(base: &BaseBlock, cta: Option<&CtaBlock>) -> ModeList {
     }
     // CTA VICs + CTA DTDs.
     if let Some(c) = cta {
+        if let Some(range) = cta_vrr_range(c) {
+            list.vrr_range = Some(range);
+        }
         let mut v = 0;
         while v < c.vic_count {
             let vic = match c.vics.get(v) {
@@ -300,6 +308,9 @@ pub fn build_from_edid_blocks(buf: &[u8]) -> Result<ModeList, EdidError> {
             None => return Err(EdidError::ShortBuffer { offset: off }),
         };
         if let Extension::Cta(cta) = parse_extension(block, i + 1)? {
+            if let Some(range) = cta_vrr_range(&cta) {
+                list.vrr_range = Some(range);
+            }
             let extra = build_from_edid(&base, Some(&cta));
             let mut k = 0usize;
             while k < extra.len() {
@@ -626,6 +637,7 @@ mod tests {
         let mut over = ModeList {
             modes: [None; MAX_MODES],
             len: MAX_MODES + 5,
+            vrr_range: None,
         };
         assert!(!over.push(mode(640)));
         assert_eq!(
@@ -638,6 +650,7 @@ mod tests {
         let mut hollow = ModeList {
             modes: [None; MAX_MODES],
             len: 3,
+            vrr_range: None,
         };
         // `len` at/below capacity with empty slots: the push lands at slot `len`.
         assert!(hollow.push(mode(640)));

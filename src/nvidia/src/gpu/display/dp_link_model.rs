@@ -15,6 +15,17 @@
 //! are UNVERIFIED against the checked-out tree and marked as such.
 //!
 //! Evidence: every row `[A]` static analysis only. No VM/HW execution.
+//!
+//! Adaptive-Sync DPCD range companion (spec §6.2): the available public
+//! source (`open-gpu-kernel-modules` `src/common/inc/displayport/dpcd14.h`,
+//! `NV_DPCD14_DPRX_FEATURE_ENUM_LIST` at 0x2214 bit 0
+//! `ADAPTIVE_SYNC_SDP_SUPPORTED`) defines only a capability bit, not a
+//! min/max refresh-rate field. No DPCD range layout can be pinned from
+//! a public source available in this environment, so per spec §6.2 the
+//! companion below is the fail-closed `None` skeleton with OQ-NEW-5
+//! OPEN (do not invent offsets).
+
+use super::mpo_model::VrrRange;
 
 /// DPCD receiver-capability offsets (nouveau `dp.h:12-24`).
 pub const DPCD_REV: usize = 0x000;
@@ -173,6 +184,18 @@ pub fn parse_receiver_caps(dpcd: &[u8]) -> Result<ReceiverCaps, DpcdError> {
         downspread: (misc & DPCD_MAX_DOWNSPREAD) != 0,
         aux_interval_us: (interval as u32) * AUX_RD_INTERVAL_US,
     })
+}
+
+/// Fail-closed DP Adaptive-Sync range extractor (spec §6.2 skeleton).
+///
+/// Returns `None` for every input: the available public DPCD headers
+/// expose only the `DPRX_FEATURE_ENUM_LIST.ADAPTIVE_SYNC_SDP_SUPPORTED`
+/// capability bit at DPCD 0x2214 bit 0, not a refresh-rate range, so no
+/// offsets are invented. Open question OQ-NEW-5 remains OPEN until a
+/// public VESA DP Adaptive-Sync DPCD range layout is pinned.
+pub fn dp_adaptive_sync_range(dpcd_bytes: &[u8]) -> Option<VrrRange> {
+    let _ = dpcd_bytes;
+    None
 }
 
 /// Per-lane training view for the active lane count.

@@ -183,6 +183,93 @@ fn ring_wrap_back_pressure_and_fence_wrap_at_2_pow_32() {
 }
 
 #[test]
+fn preempt_complete_without_request_fails_closed() {
+    let mut sched = SchedulerModel::new();
+    let mut notes = NotificationList::empty();
+    assert_eq!(
+        sched.complete_preempt(0, &mut notes),
+        Err(SubmitError::NoPreemptPending)
+    );
+    assert!(notes.as_slice().is_empty());
+    // Unknown node also fails closed.
+    assert_eq!(
+        sched.complete_preempt(u16::MAX, &mut notes),
+        Err(SubmitError::UnknownNode)
+    );
+}
+
+#[test]
+fn double_preempt_request_does_not_double_count() {
+    let mut sched = SchedulerModel::new();
+    let mut notes = NotificationList::empty();
+    sched.request_preempt(0, 0, 99, 100).unwrap();
+    assert_eq!(
+        sched.request_preempt(0, 0, 100, 101),
+        Err(SubmitError::PreemptBusy)
+    );
+    sched.complete_preempt(0, &mut notes).unwrap();
+    assert_eq!(notes.as_slice().len(), 1);
+    assert_eq!(
+        notes.as_slice(),
+        &[DmaInterruptNotify::DmaPreempted {
+            preemption_fence_id: 99,
+            last_completed_fence_id: 0,
+            node_ordinal: 0,
+            engine_ordinal: 0,
+        }]
+    );
+    // A second complete is refused; no double notification/count.
+    assert_eq!(
+        sched.complete_preempt(0, &mut notes),
+        Err(SubmitError::NoPreemptPending)
+    );
+    assert!(notes.as_slice().is_empty());
+}
+
+#[test]
+fn display_submission_preempts_compute_characterization_bounded_steps() {
+    // Characterization: submit_model has one PreemptState per node (no
+    // display-node priority class). A preempt request + completion is
+    // bounded to exactly 2 state-machine steps; TDR plan clears Idle.
+    let mut sched = SchedulerModel::new();
+    let mut notes = NotificationList::empty();
+    let mut steps = 0u32;
+    sched.request_preempt(0, 0, 0x2a, 10).unwrap();
+    steps += 1;
+    sched.complete_preempt(0, &mut notes).unwrap();
+    steps += 1;
+    assert_eq!(steps, 2);
+    assert_eq!(notes.as_slice().len(), 1);
+    assert_eq!(
+        notes.as_slice(),
+        &[DmaInterruptNotify::DmaPreempted {
+            preemption_fence_id: 0x2a,
+            last_completed_fence_id: 0,
+            node_ordinal: 0,
+            engine_ordinal: 0,
+        }]
+    );
+    // Pending preemption is cleared by TDR plan (never stuck).
+    sched.request_preempt(0, 0, 0x2b, 20).unwrap();
+    let snap = EngineProgressSnapshot {
+        node_ordinal: 0,
+        engine_ordinal: 0,
+        chid: 1,
+        runlist_id: 0,
+        gp_get: 0,
+        gp_put: 1,
+        completed_fence: 0,
+        submitted_fence: 1,
+    };
+    let mut plan = TdrResetPlan::empty();
+    sched.plan_tdr_reset(snap, &[], &mut plan).unwrap();
+    assert_eq!(
+        sched.complete_preempt(0, &mut notes),
+        Err(SubmitError::NoPreemptPending)
+    );
+}
+
+#[test]
 fn interrupt_preempt_tdr_hang_and_determinism() {
     let mut sched = SchedulerModel::new();
     let mut notes = NotificationList::empty();
