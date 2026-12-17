@@ -7,6 +7,9 @@ edition = "2024"
 name = "nvdriver_umd64"
 crate-type = ["cdylib", "rlib"]
 
+[dependencies]
+nv-win-core = { path = "../../src/nvidia" }
+
 [features]
 default = []
 warp-delegate = []
