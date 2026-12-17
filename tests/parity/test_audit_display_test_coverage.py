@@ -39,6 +39,7 @@ pub fn covered_direct() {}
 pub fn covered_method() {}
 pub fn covered_integration() {}
 pub fn covered_inline() {}
+pub fn covered_sibling() {}
 pub fn uncovered_one() {}
 pub struct Thing;
 impl Thing {
@@ -77,6 +78,11 @@ mod tests {
 def make_root(base: Path) -> Path:
     write(base, "src/nvidia/src/gpu/display/demo_model.rs", MODEL + INLINE)
     write(base, "src/nvidia/src/gpu/display/demo_model/tests.rs", TESTS_RS)
+    write(
+        base,
+        "src/nvidia/src/gpu/display/demo_model/tests/sibling.rs",
+        "#[test]\nfn t_sibling() { super::covered_sibling(); }\n",
+    )
     write(base, "src/nvidia/tests/demo_it.rs", INTEGRATION)
     return base
 
@@ -93,8 +99,8 @@ class SyntheticTreeTests(unittest.TestCase):
 
     def test_call_based_coverage(self) -> None:
         report = self.audit()
-        self.assertEqual(report["totals"]["pub_fns"], 5)
-        self.assertEqual(report["totals"]["covered"], 4)
+        self.assertEqual(report["totals"]["pub_fns"], 6)
+        self.assertEqual(report["totals"]["covered"], 5)
         self.assertFalse(report["ok"])
         self.assertEqual(
             [g["fn"] for g in report["new_gaps"]], ["uncovered_one"]

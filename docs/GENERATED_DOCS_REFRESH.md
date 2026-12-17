@@ -4,6 +4,25 @@ Evidence tags: `[A]` static generator output, `[V]` offline test
 verification. Every regenerated doc below was produced by its
 generator script only — no hand edits to generated files.
 
+## 2026-12-16 — Display test-split audit support
+
+Split `src/nvidia/tests/display_wiring_pins.rs` into WI modules under
+`src/nvidia/tests/display_wiring_pins/` and
+`src/nvidia/src/gpu/display/vrr_range_model/tests.rs` into sibling
+modules under `vrr_range_model/tests/` with shared fixtures (assertions
+unchanged; pure moves/splits). Extended `tools/audit_test_coverage_matrix.py`
+and `tools/audit_display_test_coverage.py` so `*/tests/**/*.rs` sibling
+test modules are folded as test companions, not production module rows,
+and scanned as display test code; regenerated the three affected docs
+with their generators only. Baselines unchanged (test coverage known=2
+new=0; display coverage 881/881, 0 new). **[A][V]**
+
+| Doc | Generator command | Result |
+|---|---|---|
+| `docs/KERNEL_STACK_FRAMES.md` | `python3 tools/audit_kernel_stack_frames.py --markdown docs/KERNEL_STACK_FRAMES.md` | 260 → 265 files scanned, 0 findings, 0 new |
+| `docs/TEST_COVERAGE_MATRIX.md` | `python3 tools/audit_test_coverage_matrix.py --markdown docs/TEST_COVERAGE_MATRIX.md` | 166 modules; `vrr_range_model` unit tests 6 → 16 (split sibling modules folded); no new gaps |
+| `docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | `python3 tools/audit_display_test_coverage.py --markdown docs/DISPLAY_TEST_COVERAGE_AUDIT.md` | 881/881 pub fns covered, 0 new |
+
 ## 2026-12-16 — Display Phase A (WI-0..WI-11 store slices)
 
 Regenerated every freshness-registered generated doc with its own

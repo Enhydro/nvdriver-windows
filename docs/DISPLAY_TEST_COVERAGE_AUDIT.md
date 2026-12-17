@@ -8,8 +8,9 @@ Baseline: `tools/display_test_coverage_baseline.json` (uncovered pub fns;
 shrink-only — add a test call to shrink it).
 
 Every `pub fn` under `src/nvidia/src/gpu/display/**` must be called
-from test code (`tests.rs` companions, `src/nvidia/tests/**`, or
-`#[cfg(test)]` spans). Coverage is call-syntax based (`name(` /
+from test code (`tests.rs` companions, `*/tests/**/*.rs` sibling test
+modules, `src/nvidia/tests/**`, or `#[cfg(test)]` spans). Coverage is
+call-syntax based (`name(` /
 `.name(` in blanked test text), never prose mentions.
 
 Totals: 881 pub fns in 68 files, 881 called from tests, 0 uncovered (0 baselined, 0 new, 0 stale baseline entries).
