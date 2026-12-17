@@ -17,6 +17,8 @@ use nv_win_core::gpu::display::custom_timing_model::{
 use nv_win_core::gpu::display::edid::copy_validated_edid;
 use nv_win_core::gpu::display::hdr_static_model::{decode_edid_hdr_info_or_none, SinkHdrInfo};
 use nv_win_core::gpu::display::mode_list::{ModeList, MAX_MODES};
+use nv_win_core::gpu::display::scaler_model::{Size, ViewportPlan};
+use nv_win_core::gpu::display::vidpn_model::{plan_scaling_viewport, Scaling};
 use nv_win_core::gpu::display::vrr_range_model::{parse_vrr_range_or_none, DeclaredVrrRange};
 
 /// Retained EDID byte capacity: 3 blocks (WI-1 OPEN-Q1 starting bound).
@@ -94,6 +96,9 @@ pub struct DisplayState {
     /// Raster totals `(h_total, v_total)` parallel to `custom_modes` indices
     /// (from the validated custom timing) for truthful signal serialization.
     pub custom_totals: [(u32, u32); MAX_MODES],
+    /// WI-6 validated, unprogrammed viewport plan (diagnostic pre-G5; cleared
+    /// on every EDID generation change/mode change; consumed only by Phase C).
+    pub viewport_plan: Option<ViewportPlan>,
 }
 
 impl Default for DisplayState {
@@ -110,7 +115,28 @@ impl DisplayState {
             sink_facts: SinkFacts::NONE,
             custom_modes: ModeList::new(),
             custom_totals: [(0, 0); MAX_MODES],
+            viewport_plan: None,
         }
+    }
+
+    /// Re-plans the WI-6 viewport store from the requested scaling and
+    /// source/target sizes (caller holds `state_lock`). Always clears the
+    /// previous plan first: a failed plan leaves `None`, never a stale-mode
+    /// viewport. Pure integer math; no allocation/wait.
+    pub fn refresh_viewport_plan(&mut self, scaling: Scaling, source: Size, target: Size) -> bool {
+        self.viewport_plan = None;
+        match plan_scaling_viewport(scaling, source, target) {
+            Ok(plan) => {
+                self.viewport_plan = Some(plan);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Clears the viewport store (mode change / disconnect / EDID gen bump).
+    pub fn clear_viewport_plan(&mut self) {
+        self.viewport_plan = None;
     }
 
     /// WI-2b custom-timing validation entry: validate against `link` via the
@@ -165,6 +191,7 @@ impl DisplayState {
     pub fn reset_for_start(&mut self) {
         self.edid_retained = EdidRetention::EMPTY;
         self.sink_facts = SinkFacts::NONE;
+        self.viewport_plan = None;
     }
 
     /// Validates `bytes` and copies the validated extent into `out` without
@@ -221,6 +248,8 @@ impl DisplayState {
         };
         self.sink_facts.hdr = hdr;
         self.sink_facts.vrr = vrr;
+        // New EDID generation invalidates any stale-mode viewport plan.
+        self.viewport_plan = None;
         true
     }
 

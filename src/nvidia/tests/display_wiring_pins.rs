@@ -293,6 +293,89 @@ fn wi4_vrr_store_is_sink_gated_and_anti_stale() {
 }
 
 // ---------------------------------------------------------------------------
+// WI-6: scaler viewport model wiring (C10)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn wi6_viewport_store_mapping_and_integer_fallback() {
+    use nv_win_core::gpu::display::scaler_model::{ScaleError, ScaleMode, Size};
+    use nv_win_core::gpu::display::vidpn_model::{plan_scaling_viewport, Scaling};
+    let src = Size {
+        width: 1280,
+        height: 720,
+    };
+    let dst = Size {
+        width: 1920,
+        height: 1080,
+    };
+    // Stretched fills target.
+    let st = plan_scaling_viewport(Scaling::Stretched, src, dst).unwrap();
+    assert_eq!(st.mode, ScaleMode::Stretched);
+    assert_eq!(
+        (
+            st.viewport.x,
+            st.viewport.y,
+            st.viewport.width,
+            st.viewport.height
+        ),
+        (0, 0, 1920, 1080)
+    );
+    assert_eq!(st.integer_factor, None);
+    // Centered offsets symmetric and 1:1.
+    let small = Size {
+        width: 640,
+        height: 480,
+    };
+    let c = plan_scaling_viewport(Scaling::Centered, small, dst).unwrap();
+    assert_eq!(c.mode, ScaleMode::Centered);
+    assert_eq!((c.viewport.width, c.viewport.height), (640, 480));
+    assert_eq!(c.viewport.x, (1920 - 640) / 2);
+    assert_eq!(c.viewport.y, (1080 - 480) / 2);
+    assert!(c.viewport.fits_within(dst));
+    // Centered source larger than target fails closed.
+    assert_eq!(
+        plan_scaling_viewport(Scaling::Centered, dst, src),
+        Err(ScaleError::SourceExceedsTarget)
+    );
+    // Identity only at equal size (centered 1:1); mismatch refuses.
+    let id = plan_scaling_viewport(Scaling::Identity, dst, dst).unwrap();
+    assert_eq!(id.mode, ScaleMode::Centered);
+    assert_eq!(id.integer_factor, None);
+    assert_eq!(
+        plan_scaling_viewport(Scaling::Identity, src, dst),
+        Err(ScaleError::SourceExceedsTarget)
+    );
+    // Integer/uninitialized requests (numerics UNVERIFIED) fall back to
+    // AspectFit with integer_factor None; never claim integer scaling.
+    let af = plan_scaling_viewport(Scaling::Uninitialized, src, dst).unwrap();
+    assert_eq!(af.mode, ScaleMode::AspectFit);
+    assert_eq!(af.integer_factor, None);
+    assert!(af.viewport.fits_within(dst));
+    assert!(af.viewport.width <= dst.width && af.viewport.height <= dst.height);
+    // Invalid sizes propagate ScaleError.
+    let zero = Size {
+        width: 0,
+        height: 0,
+    };
+    assert_eq!(
+        plan_scaling_viewport(Scaling::Stretched, src, zero),
+        Err(ScaleError::InvalidTarget)
+    );
+
+    // Store + source pins: field exists, plan cleared on start/gen bump,
+    // planner call is pure integer math, no scaler tap/register constants.
+    let state = normalized_code(DISPLAY_STATE_RS);
+    assert!(state.contains("pubviewport_plan:Option<ViewportPlan>"));
+    assert!(state.contains("plan_scaling_viewport(scaling,source,target)"));
+    assert!(state.contains("self.viewport_plan=None;"));
+    let scaler = normalized_code(include_str!("../src/gpu/display/scaler_model.rs"));
+    assert!(scaler.contains("ScaleMode::Integer=>"));
+    // Existing scaler model math untouched; no new tap/MMIO constants in KMD.
+    assert!(!state.contains("MMIO"));
+    assert!(!state.contains("0x11") && !state.contains("0x44"));
+}
+
+// ---------------------------------------------------------------------------
 // WI-2: RecommendMonitorModes base list + empty custom store (C9)
 // ---------------------------------------------------------------------------
 

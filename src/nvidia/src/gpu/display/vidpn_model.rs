@@ -20,6 +20,7 @@
 
 use super::edid::{BaseBlock, CtaBlock};
 use super::mode_list::{build_from_edid, Mode, ModeList, ModeSource};
+use super::scaler_model::{plan_viewport, ScaleError, ScaleMode, Size, ViewportPlan};
 
 /// Source IDs and target IDs used by this miniport (single path).
 pub const SOURCE_ID_0: u32 = 0;
@@ -495,6 +496,37 @@ fn push_u32_le(out: &mut [u8], pos: usize, v: u32) -> usize {
 
 fn push_u32(out: &mut [u8], pos: usize, v: u32) -> usize {
     push_u32_le(out, pos, v)
+}
+
+/// Store-slice VidPN scaling mapping (WI-6): translates the requested
+/// `vidpn_model::Scaling` into the pure scaler viewport planner.
+///
+/// WDK scaling-enum numerics are UNVERIFIED (OPEN-Q9): an unambiguous
+/// integer-scaling request is therefore not decoded here and falls into the
+/// same fail-closed `AspectFit` path as an uninitialized/unknown request,
+/// producing `integer_factor: None` (never claiming integer/nearest-neighbor
+/// semantics). `Identity` is only meaningful when source == target size
+/// (1:1 centered); any other request is refused with `SourceExceedsTarget`
+/// rather than silently scaling. Rotation x integer combos are deferred.
+pub fn plan_scaling_viewport(
+    scaling: Scaling,
+    source: Size,
+    target: Size,
+) -> Result<ViewportPlan, ScaleError> {
+    let mode = match scaling {
+        Scaling::Stretched => ScaleMode::Stretched,
+        Scaling::Centered => ScaleMode::Centered,
+        Scaling::Identity => {
+            if source.width == target.width && source.height == target.height {
+                ScaleMode::Centered
+            } else {
+                return Err(ScaleError::SourceExceedsTarget);
+            }
+        }
+        // Integer/unknown request: fail-closed AspectFit with no integer claim.
+        Scaling::Uninitialized => ScaleMode::AspectFit,
+    };
+    plan_viewport(mode, source, target)
 }
 
 #[cfg(test)]
