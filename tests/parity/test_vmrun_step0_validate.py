@@ -162,6 +162,37 @@ class Step0RowTests(unittest.TestCase):
         row = next(r for r in report["rows"] if r["id"] == "S0-4")
         self.assertIn("token", row["detail"])
 
+    def test_s0_4_fails_when_gate6_selector_artifacts_are_missing(self):
+        for field, flag in (
+            ("gate_first", "--gate-file"),
+            ("kick_first", "--kick-file"),
+            ("lock_first", "--lock-file"),
+        ):
+            with self.subTest(missing=field):
+                inputs = clean_inputs(stage="6b")
+                inputs[field] = None
+                report = validate_step0(**inputs)
+                self.assertEqual(report["overall"], "FAIL", report)
+                self.assertIn("S0-4", failed_ids(report))
+                row = next(r for r in report["rows"] if r["id"] == "S0-4")
+                self.assertIn("selector artifact missing", row["detail"])
+                self.assertIn(flag, row["detail"])
+
+    def test_s0_4_fails_when_all_gate6_selectors_are_missing(self):
+        report = validate_step0(
+            **clean_inputs(
+                stage="6c",
+                klog_bytes=KLOG_CLEAN.replace("a=0x4 b=0xff", "a=0x5 b=0xff").encode("utf-8"),
+                gate_first=None,
+                kick_first=None,
+                lock_first=None,
+            )
+        )
+        self.assertIn("S0-4", failed_ids(report))
+        row = next(r for r in report["rows"] if r["id"] == "S0-4")
+        for flag in ("--gate-file", "--kick-file", "--lock-file"):
+            self.assertIn(flag, row["detail"])
+
     def test_s0_4_fails_on_unparseable_or_failing_selector_audit(self):
         report = validate_step0(
             **clean_inputs(selector_audit_text="{not json")
@@ -232,6 +263,47 @@ class Step0RowTests(unittest.TestCase):
         )
         self.assertIn("S0-7", failed_ids(report3))
 
+    def test_s0_7_requires_deployed_hash_for_runtime_claims(self):
+        # Missing deployed hash on CLI AND manifest must FAIL closed.
+        report = validate_step0(
+            **clean_inputs(
+                manifest_text=json.dumps(MANIFEST),
+                deployed_sha256=None,
+            )
+        )
+        self.assertEqual(report["overall"], "FAIL", report)
+        self.assertIn("S0-7", failed_ids(report))
+        row = next(r for r in report["rows"] if r["id"] == "S0-7")
+        self.assertIn("deployed sys hash missing", row["detail"])
+
+        # Supplying it via the manifest field is accepted and must match.
+        manifest_bound = dict(MANIFEST, deployed_sys_sha256=SHA)
+        report_manifest = validate_step0(
+            **clean_inputs(
+                manifest_text=json.dumps(manifest_bound),
+                deployed_sha256=None,
+            )
+        )
+        self.assertEqual(report_manifest["overall"], "PASS", report_manifest)
+        manifest_mismatch = dict(MANIFEST, deployed_sys_sha256="c" * 64)
+        report_bad = validate_step0(
+            **clean_inputs(
+                manifest_text=json.dumps(manifest_mismatch),
+                deployed_sha256=None,
+            )
+        )
+        self.assertIn("S0-7", failed_ids(report_bad))
+
+        # Explicit non-runtime mode is the only way to opt out.
+        report_offline = validate_step0(
+            **clean_inputs(
+                manifest_text=json.dumps(MANIFEST),
+                deployed_sha256=None,
+                non_runtime=True,
+            )
+        )
+        self.assertEqual(report_offline["overall"], "PASS", report_offline)
+
     def test_gate_escalation_verdict_unchanged_when_step0_green(self):
         before = decode_gate_evidence(KLOG_CLEAN, expect="6b")
         report = validate_step0(**clean_inputs())
@@ -289,6 +361,41 @@ class Step0CliTests(unittest.TestCase):
         report = json.loads(proc.stdout)
         self.assertEqual(report["overall"], "PASS")
         self.assertEqual(report["failed"], [])
+
+    def test_cli_missing_deployed_hash_fails_runtime_and_non_runtime_flag(self):
+        args = [
+            arg for arg in self.base_args()
+            if arg not in ("--deployed-sha256", SHA)
+        ]
+        proc = self.run_cli(*args, "--json")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertIn("S0-7", report["failed"])
+        row = next(r for r in report["rows"] if r["id"] == "S0-7")
+        self.assertIn("deployed sys hash missing", row["detail"])
+
+        offline = self.run_cli(*args, "--non-runtime", "--json")
+        self.assertEqual(offline.returncode, 0, offline.stdout + offline.stderr)
+        self.assertEqual(json.loads(offline.stdout)["overall"], "PASS")
+
+    def test_cli_gate6_missing_selector_file_fails_s0_4(self):
+        base = self.base_args()
+        args = []
+        skip_value = False
+        for item in base:
+            if skip_value:
+                skip_value = False
+                continue
+            if item == "--kick-file":
+                skip_value = True
+                continue
+            args.append(item)
+        proc = self.run_cli(*args, "--json")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        report = json.loads(proc.stdout)
+        self.assertIn("S0-4", report["failed"])
+        row = next(r for r in report["rows"] if r["id"] == "S0-4")
+        self.assertIn("kick selector artifact missing", row["detail"])
 
     def test_cli_failure_exit_one_and_text_output(self):
         (self.dir / "lock.txt").write_text("B", encoding="utf-8")

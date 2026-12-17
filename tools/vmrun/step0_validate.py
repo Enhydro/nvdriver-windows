@@ -23,8 +23,11 @@ Wraps the single-source decoders rather than adding new parsing:
   vm_evidence hang signature, via ``tools/analyze_vm_run.py`` and
   ``gate_escalation.decode_gate_evidence``.
 - S0-7 build identity bound: packet ``manifest.json`` carries a 64-hex
-  ``sys_sha256``, ``build_id``, ``ts_unit:"ns"`` and ``run_kind``; a
-  supplied deployed hash must match.
+  ``sys_sha256``, ``build_id``, ``ts_unit:"ns"`` and ``run_kind``.
+  Runtime claims require a deployed `.sys` hash (CLI arg or manifest
+  ``deployed_sha256``/``deployed_sys_sha256``) that is 64-hex and equal
+  to ``sys_sha256``; offline/non-runtime packets must opt in explicitly
+  with ``--non-runtime``.
 
 Usage:
     python3 tools/vmrun/step0_validate.py --klog nvwin_klog.txt \
@@ -34,7 +37,10 @@ Usage:
         --lock-file nvwin_evo_lock.txt --selector-audit-json sel.json \
         [--g5-journal nvwin_g5_journal.bin] \
         --manifest packet/manifest.json --deployed-sha256 <64-hex> \
-        [--json]
+        [--non-runtime] [--json]
+
+For claimed stages 6a-6d the captured gate/kick/lock selector files
+are mandatory evidence; missing selector first bytes fail S0-4 closed.
 
 Exit 0 = STEP0 PASS, 1 = STEP0 FAIL (rows list blockers), 2 = usage
 or unreadable input path. Standard library only.
@@ -79,6 +85,9 @@ STAGE_GATE_TOKEN = {
     "6c": "5",
     "6d": "6",
 }
+# Claimed gate-6 stages require all three captured selector first bytes
+# (gate token, kick opt-in, lock state) and a deployed .sys hash binding.
+GATE6_STAGES = ("6a", "6b", "6c", "6d")
 
 
 def _row(row_id: str, name: str, ok: bool, detail: str) -> Dict[str, object]:
@@ -259,6 +268,17 @@ def _validate_s0_4_selectors(
     source_root: Optional[Path],
 ) -> Dict[str, object]:
     problems: List[str] = []
+    if stage in GATE6_STAGES:
+        for label, value, flag in (
+            ("gate", gate_first, "--gate-file"),
+            ("kick", kick_first, "--kick-file"),
+            ("lock", lock_first, "--lock-file"),
+        ):
+            if value is None:
+                problems.append(
+                    f"{label} selector artifact missing ({flag}); required "
+                    f"for claimed stage {stage}"
+                )
     if gate_first is not None:
         if not (gate_first.isascii() and gate_first.isdigit()):
             problems.append(f"gate file unreadable token {gate_first!r}")
@@ -370,6 +390,7 @@ def _validate_s0_6_hard_stops(
 def _validate_s0_7_manifest(
     manifest_text: Optional[str],
     deployed_sha256: Optional[str],
+    require_deployed: bool = True,
 ) -> Dict[str, object]:
     if manifest_text is None:
         return _row(
@@ -411,7 +432,14 @@ def _validate_s0_7_manifest(
             if isinstance(value, str) and value:
                 deployed = value
                 break
-    if deployed is not None:
+    if deployed is None:
+        if require_deployed:
+            problems.append(
+                "deployed sys hash missing (required for runtime claims; pass "
+                "--deployed-sha256 or manifest deployed_sha256; use "
+                "--non-runtime only for offline/non-runtime packets)"
+            )
+    else:
         if not SHA256_RE.match(deployed):
             problems.append("deployed sys hash malformed (not 64-hex)")
         elif isinstance(sys_sha, str) and SHA256_RE.match(sys_sha):
@@ -428,6 +456,8 @@ def _validate_s0_7_manifest(
     )
     if deployed is not None:
         bound += " and matches deployed hash"
+    else:
+        bound += " (non-runtime mode: deployed hash not required)"
     return _row("S0-7", "build_identity_bound", True, bound)
 
 
@@ -447,6 +477,7 @@ def validate_step0(
     g5_journal_bytes: Optional[bytes] = None,
     manifest_text: Optional[str] = None,
     deployed_sha256: Optional[str] = None,
+    non_runtime: bool = False,
 ) -> Dict[str, object]:
     """Run S0-1..S0-7 over provided artifacts and return the report."""
     row1, klog_text = _validate_s0_1_klog(klog_bytes)
@@ -460,7 +491,9 @@ def validate_step0(
         ),
         _validate_s0_5_host_artifacts(preflight_json_text, qemu_img_check_texts),
         _validate_s0_6_hard_stops(stage, klog_text, kdlog_text, host_journal_text),
-        _validate_s0_7_manifest(manifest_text, deployed_sha256),
+        _validate_s0_7_manifest(
+            manifest_text, deployed_sha256, require_deployed=not non_runtime
+        ),
     ]
     failed = [row["id"] for row in rows if not row["ok"]]
     return {
@@ -552,6 +585,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="deployed .sys SHA-256 to bind against manifest")
     parser.add_argument("--deployed-sha256-file", default=None,
                         help="file containing deployed .sys SHA-256")
+    parser.add_argument("--non-runtime", action="store_true",
+                        help="explicit offline/non-runtime mode: allow a packet "
+                             "without a deployed .sys hash binding")
     parser.add_argument("--json", action="store_true", help="print JSON report")
     args = parser.parse_args(argv)
 
@@ -579,6 +615,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             g5_journal_bytes=_read_bytes(args.g5_journal),
             manifest_text=_manifest_text(args.manifest),
             deployed_sha256=deployed,
+            non_runtime=args.non_runtime,
         )
     except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
