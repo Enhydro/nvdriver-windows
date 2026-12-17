@@ -7,17 +7,28 @@ fails on any change to:
 
 1. the exported DDI symbol set (`dxgk_ddi_*` definitions, the
    `DriverInitializationData` DDI fields, their slot wiring, and the
-   compile-time slot offsets), plus `pub` / `pub(crate)` item names;
+   compile-time slot offsets), plus every named item's visibility
+   (`pub` / `pub(crate)` / `pub(super)` / `pub(in ...)` / `private`);
 2. total covered + uncovered `unsafe` sites (reuses
    `tools/audit_unsafe_safety.py` scanners);
 3. klog record sites and `klog::*` call counts (per enclosing function,
    ignoring only file path and line numbers, which move when code is
    split; reuses `tools/audit_klog_budget.py` scanners).
 
+This checker does NOT replace the per-commit IRQL / stack-frame / panic
+audits. Every STEP 2 commit must also run and record `new=0` for:
+  tools/audit_irql_docs.py --baseline tools/irql_baseline.json --strict
+  tools/audit_kernel_stack_frames.py --baseline tools/stack_frame_baseline.json --strict
+  tools/audit_panic_sites.py --baseline tools/panic_sites_baseline.json --strict
+  tools/audit_unsafe_safety.py --baseline tools/unsafe_safety_baseline.json --strict
+  tools/audit_klog_budget.py --baseline tools/klog_budget_baseline.json --strict
+Pass `--run-companion-audits` to invoke those five on a clean HEAD/worktree
+and fail the script if any exits non-zero.
+
 Stdlib only; host-only static proof `[A]`, no VM/hardware claims.
 Usage:
     python3 tools/check_dxgk_refactor_invariance.py --base <rev> [--head <rev>]
-        [--repo <path>] [--json]
+        [--repo <path>] [--json] [--run-companion-audits]
 
 `--head WORKTREE` reads the working tree instead of a git revision.
 Exit 0 iff all invariants match; exit 1 on any mismatch/error.
@@ -56,14 +67,39 @@ TABLE_WIRE_RE = re.compile(
 TABLE_OFFSET_RE = re.compile(
     r"offset_of!\s*\(\s*DriverInitializationData\s*,\s*(dxgk_ddi_[A-Za-z0-9_]+)\s*\)\s*==\s*(0x[0-9A-Fa-f_]+)"
 )
-PUB_ITEM_RE = re.compile(
-    r"\bpub(?:\s*\(\s*crate\s*\))?\s+"
-    r"(?:(?:const|async|unsafe)\s+)*"
+ITEM_RE = re.compile(
+    r"(?m)^[ \t]*(?P<vis>pub(?:\s*\(\s*(?:crate|super|self|in\s+[^)]*?)\s*\))?)?"
+    r"\s*(?:(?:const|async|unsafe)\s+)*"
     r"(?:extern\s+\"[^\"]*\"\s+)?"
-    r"(fn|struct|enum|union|type|trait|const|static)\s+"
-    r"([A-Za-z_][A-Za-z0-9_]*)"
+    r"(?P<kind>fn|struct|enum|union|type|trait|const|static)\s+"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
 )
 KLOG_CALL_RE = re.compile(r"\bklog::([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+
+COMPANION_AUDITS = (
+    ("irql_docs", "tools/audit_irql_docs.py", "tools/irql_baseline.json"),
+    (
+        "kernel_stack_frames",
+        "tools/audit_kernel_stack_frames.py",
+        "tools/stack_frame_baseline.json",
+    ),
+    ("panic_sites", "tools/audit_panic_sites.py", "tools/panic_sites_baseline.json"),
+    (
+        "unsafe_safety",
+        "tools/audit_unsafe_safety.py",
+        "tools/unsafe_safety_baseline.json",
+    ),
+    ("klog_budget", "tools/audit_klog_budget.py", "tools/klog_budget_baseline.json"),
+)
+
+
+def _normalize_visibility(raw: Optional[str]) -> str:
+    if not raw:
+        return "private"
+    compact = re.sub(r"\s+", "", raw)
+    if compact == "pub(self)":
+        return "private"
+    return compact
 
 
 def _git(repo: Path, args: List[str]) -> str:
@@ -114,7 +150,7 @@ def _ddi_and_export_inventory(files: Dict[str, str]) -> Dict[str, object]:
     table_fields: set = set()
     wiring: Dict[str, str] = {}
     offsets: Dict[str, str] = {}
-    public_items: Dict[str, str] = {}
+    item_vis: Dict[str, List[str]] = {}
     for rel, raw in sorted(files.items()):
         cleaned = strip_comments_and_strings(raw)
         for match in DDI_DEF_RE.finditer(cleaned):
@@ -131,15 +167,19 @@ def _ddi_and_export_inventory(files: Dict[str, str]) -> Dict[str, object]:
             if field in offsets and offsets[field] != value:
                 raise SystemExit(f"conflicting offset for {field}: {offsets[field]} vs {value}")
             offsets[field] = value
-        for match in PUB_ITEM_RE.finditer(cleaned):
-            kind, name = match.group(1), match.group(2)
-            public_items.setdefault(f"{kind}:{name}", rel)
+        for match in ITEM_RE.finditer(cleaned):
+            vis = _normalize_visibility(match.group("vis"))
+            kind = match.group("kind")
+            name = match.group("name")
+            item_vis.setdefault(f"{kind}:{name}", []).append(vis)
+    for values in item_vis.values():
+        values.sort()
     return {
         "ddi_defs": sorted(ddi_defs),
         "table_fields": sorted(table_fields),
         "wiring": dict(sorted(wiring.items())),
         "offsets": dict(sorted(offsets.items())),
-        "public_items": sorted(public_items),
+        "item_visibility": dict(sorted(item_vis.items())),
     }
 
 
@@ -241,9 +281,9 @@ def run(repo: Path, base: str, head: str) -> Tuple[int, Dict[str, object]]:
     _diff("DDI table wiring", base_ddi["wiring"], head_ddi["wiring"], failures)
     _diff("DDI slot offsets", base_ddi["offsets"], head_ddi["offsets"], failures)
     _diff(
-        "pub/pub(crate) item set",
-        base_ddi["public_items"],
-        head_ddi["public_items"],
+        "item visibility inventory",
+        base_ddi["item_visibility"],
+        head_ddi["item_visibility"],
         failures,
     )
     _diff("unsafe-site count", base_unsafe["total"], head_unsafe["total"], failures)
@@ -269,12 +309,25 @@ def run(repo: Path, base: str, head: str) -> Tuple[int, Dict[str, object]]:
         failures,
     )
 
+    visibility_counts = collections.Counter(
+        vis for vis_list in head_ddi["item_visibility"].values() for vis in vis_list
+    )
     report = {
         "tool": "tools/check_dxgk_refactor_invariance.py",
         "evidence": "[A] static host-only invariance proof",
         "base": {"rev": base_rev, "files": base_files},
         "head": {"rev": head_rev, "files": head_files},
-        "own_scope_note": "only DDI symbol/table/public items, unsafe sites and klog sites compared; file moves of unchanged functions are expected",
+        "own_scope_note": "DDI symbols/table, per-item visibility, unsafe sites and klog sites compared; file moves of unchanged items are expected",
+        "companion_audits_required": [
+            {
+                "name": name,
+                "script": script,
+                "baseline": baseline,
+                "command": f"python3 {script} --root <repo> --baseline <repo>/{baseline} --strict",
+            }
+            for name, script, baseline in COMPANION_AUDITS
+        ],
+        "companion_audits": [],
         "ok": not failures,
         "failures": failures,
         "summary": {
@@ -282,7 +335,8 @@ def run(repo: Path, base: str, head: str) -> Tuple[int, Dict[str, object]]:
             "table_fields": len(head_ddi["table_fields"]),
             "wired_slots": len(head_ddi["wiring"]),
             "slot_offsets": len(head_ddi["offsets"]),
-            "public_items": len(head_ddi["public_items"]),
+            "items": len(head_ddi["item_visibility"]),
+            "item_visibility_counts": dict(sorted(visibility_counts.items())),
             "unsafe_sites": head_unsafe["total"],
             "unsafe_uncovered": len(head_unsafe["uncovered"]),
             "klog_record_sites": head_klog["site_count"],
@@ -290,6 +344,46 @@ def run(repo: Path, base: str, head: str) -> Tuple[int, Dict[str, object]]:
         },
     }
     return (0 if not failures else 1), report
+
+
+def _head_is_worktree_state(repo: Path, head: str) -> bool:
+    if head == "WORKTREE":
+        return True
+    try:
+        head_commit = _resolve_rev(repo, head)
+    except subprocess.CalledProcessError:
+        return False
+    current = _git(repo, ["rev-parse", "HEAD"]).strip()
+    dirty = _git(repo, ["status", "--porcelain"]).strip()
+    return head_commit == current and not dirty
+
+
+def _run_companion_audits(repo: Path) -> List[Dict[str, object]]:
+    results: List[Dict[str, object]] = []
+    for name, script, baseline in COMPANION_AUDITS:
+        argv = [
+            sys.executable,
+            str(repo / script),
+            "--root",
+            str(repo),
+            "--baseline",
+            str(repo / baseline),
+            "--strict",
+        ]
+        proc = subprocess.run(
+            argv, cwd=str(repo), capture_output=True, text=True, check=False
+        )
+        results.append(
+            {
+                "name": name,
+                "script": script,
+                "baseline": baseline,
+                "ok": proc.returncode == 0,
+                "returncode": proc.returncode,
+                "output_tail": (proc.stdout + proc.stderr).strip()[-600:],
+            }
+        )
+    return results
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -302,12 +396,35 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="head git revision, or WORKTREE to read working tree",
     )
     parser.add_argument("--json", action="store_true", help="print JSON report")
+    parser.add_argument(
+        "--run-companion-audits",
+        action="store_true",
+        help="also run IRQL/stack/panic/unsafe/klog baseline audits (requires clean HEAD/WORKTREE)",
+    )
     args = parser.parse_args(argv)
+    repo = args.repo.resolve()
     try:
-        rc, report = run(args.repo.resolve(), args.base, args.head)
+        rc, report = run(repo, args.base, args.head)
     except (subprocess.CalledProcessError, FileNotFoundError, SystemExit) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    if args.run_companion_audits:
+        if not _head_is_worktree_state(repo, args.head):
+            report["failures"].append(
+                "--run-companion-audits requires --head WORKTREE or clean HEAD"
+            )
+            report["ok"] = False
+            rc = 1
+        else:
+            results = _run_companion_audits(repo)
+            report["companion_audits"] = results
+            for result in results:
+                if not result["ok"]:
+                    report["failures"].append(
+                        f"companion audit {result['name']} failed rc={result['returncode']}"
+                    )
+                    report["ok"] = False
+                    rc = 1
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
@@ -319,7 +436,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(
             "  DDI handlers={ddi_handlers} table_fields={table_fields} "
             "wired_slots={wired_slots} offsets={slot_offsets} "
-            "public_items={public_items}".format(**s)
+            "items={items} visibility={item_visibility_counts}".format(**s)
         )
         print(
             "  unsafe_sites={unsafe_sites} uncovered={unsafe_uncovered} "
@@ -327,8 +444,20 @@ def main(argv: Optional[List[str]] = None) -> int:
                 **s
             )
         )
+        print("  companion audits required per commit (not replaced by this checker):")
+        for audit in report["companion_audits_required"]:
+            print(f"    {audit['command']}")
+        if report["companion_audits"]:
+            for audit in report["companion_audits"]:
+                print(
+                    "  companion audit {name}: {state}".format(
+                        name=audit["name"], state="PASS" if audit["ok"] else "FAIL"
+                    )
+                )
         if report["ok"]:
-            print("RESULT: PASS (symbols/table/offsets/public items/unsafe/klog unchanged)")
+            print(
+                "RESULT: PASS (symbols/table/offsets/item visibility/unsafe/klog unchanged)"
+            )
         else:
             print("RESULT: FAIL")
             for line in report["failures"]:
