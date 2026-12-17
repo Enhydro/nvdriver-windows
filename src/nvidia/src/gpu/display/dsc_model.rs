@@ -31,6 +31,12 @@ use nv_win_abi::rm_display_ctrl::DscCaps;
 
 use super::dp_link_model::{available_mbps, required_mbps, LinkRate};
 
+mod caps;
+mod select;
+
+use caps::validate_caps;
+use select::best_selection;
+
 /// Fractional bits in DSC's `bits_per_pixel` fixed-point value (DSC 1.2a
 /// PPS `bits_per_pixel` has four fractional bits).
 pub const DSC_BPP_FRACTION_BITS: u32 = 4;
@@ -179,33 +185,32 @@ pub fn dsc_required_mbps(
     Some(numerator.div_ceil(denominator))
 }
 
-fn candidate_slice_counts() -> [u32; 5] {
-    [1, 2, 4, 8, 16]
-}
-
-fn validate_caps(caps: &DscCaps, required_format_bit: u32) -> Result<(), DscInfeasibleReason> {
-    if !caps.supported {
-        return Err(DscInfeasibleReason::UnsupportedBySink);
-    }
-    if caps.format_mask == 0
-        || caps.line_buf_kb == 0
-        || caps.rate_buf_kb == 0
-        || caps.bpp_precision == 0
-        || caps.max_slices == 0
-        || caps.line_buf_depth == 0
+fn validate_mode(mode: &DscMode) -> Result<(), DscInfeasibleReason> {
+    if mode.width == 0
+        || mode.width > u16::MAX as u32
+        || mode.pixel_clock_khz == 0
+        || mode.uncompressed_bpp == 0
+        || mode.uncompressed_bpp > 48
     {
-        return Err(DscInfeasibleReason::IncompleteCaps);
-    }
-    if caps.format_mask.count_ones() != 1 {
-        return Err(DscInfeasibleReason::AmbiguousFormatMask);
-    }
-    if required_format_bit == 0
-        || required_format_bit.count_ones() != 1
-        || caps.format_mask != required_format_bit
-    {
-        return Err(DscInfeasibleReason::UnsupportedFormat);
+        return Err(DscInfeasibleReason::InvalidMode);
     }
     Ok(())
+}
+
+fn link_available_mbps(link: &DscLink) -> Result<u64, DscInfeasibleReason> {
+    if link.lanes != 1 && link.lanes != 2 && link.lanes != 4 {
+        return Err(DscInfeasibleReason::InvalidLink);
+    }
+    let available = available_mbps(link.rate, link.lanes);
+    if available == 0 {
+        return Err(DscInfeasibleReason::InvalidLink);
+    }
+    Ok(available)
+}
+
+fn candidate_upper_bpp_x16(mode: &DscMode) -> Option<u32> {
+    let uncompressed_bpp_x16 = mode.uncompressed_bpp.checked_mul(DSC_BPP_SCALE)?;
+    Some(uncompressed_bpp_x16.min(DSC_MAX_PPS_BPP_X16))
 }
 
 /// Plan whether a mode needs DSC and, if so, the best geometric DSC
@@ -223,21 +228,13 @@ pub fn plan_dsc(
     caps: &DscCaps,
     required_format_bit: u32,
 ) -> DscVerdict {
-    if mode.width == 0
-        || mode.width > u16::MAX as u32
-        || mode.pixel_clock_khz == 0
-        || mode.uncompressed_bpp == 0
-        || mode.uncompressed_bpp > 48
-    {
-        return DscVerdict::Infeasible(DscInfeasibleReason::InvalidMode);
+    if let Err(reason) = validate_mode(mode) {
+        return DscVerdict::Infeasible(reason);
     }
-    if link.lanes != 1 && link.lanes != 2 && link.lanes != 4 {
-        return DscVerdict::Infeasible(DscInfeasibleReason::InvalidLink);
-    }
-    let link_available = available_mbps(link.rate, link.lanes);
-    if link_available == 0 {
-        return DscVerdict::Infeasible(DscInfeasibleReason::InvalidLink);
-    }
+    let link_available = match link_available_mbps(link) {
+        Ok(v) => v,
+        Err(reason) => return DscVerdict::Infeasible(reason),
+    };
     let uncompressed_required = required_mbps(mode.pixel_clock_khz, mode.uncompressed_bpp);
     if uncompressed_required <= link_available {
         return DscVerdict::UncompressedFits {
@@ -255,57 +252,19 @@ pub fn plan_dsc(
     if dsc_capacity == 0 {
         return DscVerdict::Infeasible(DscInfeasibleReason::InsufficientBandwidth);
     }
-    let uncompressed_bpp_x16 = match mode.uncompressed_bpp.checked_mul(DSC_BPP_SCALE) {
-        Some(v) => v,
+    let upper_bpp_x16 = match candidate_upper_bpp_x16(mode) {
+        Some(v) if v >= DSC_MIN_BPP_X16 => v,
+        Some(_) => return DscVerdict::Infeasible(DscInfeasibleReason::InsufficientBandwidth),
         None => return DscVerdict::Infeasible(DscInfeasibleReason::InvalidMode),
     };
-    let upper_bpp_x16 = uncompressed_bpp_x16.min(DSC_MAX_PPS_BPP_X16);
-    if upper_bpp_x16 < DSC_MIN_BPP_X16 {
-        return DscVerdict::Infeasible(DscInfeasibleReason::InsufficientBandwidth);
-    }
-
-    let slice_limit = caps.max_slices.min(DSC_MAX_MODEL_SLICES).min(mode.width);
-    let mut best: Option<DscSelection> = None;
-    for slice_count in candidate_slice_counts() {
-        if slice_count > slice_limit {
-            continue;
-        }
-        let mut bpp_x16 = upper_bpp_x16;
-        loop {
-            if let Some(required) =
-                dsc_required_mbps(mode.pixel_clock_khz, mode.width, slice_count, bpp_x16)
-            {
-                if required <= dsc_capacity {
-                    let candidate = DscSelection {
-                        slice_count,
-                        bpp_x16,
-                        required_mbps: required,
-                        dsc_capacity_mbps: dsc_capacity,
-                        link_available_mbps: link_available,
-                    };
-                    best = Some(match best {
-                        None => candidate,
-                        Some(prev) => {
-                            if candidate.bpp_x16 > prev.bpp_x16
-                                || (candidate.bpp_x16 == prev.bpp_x16
-                                    && candidate.slice_count < prev.slice_count)
-                            {
-                                candidate
-                            } else {
-                                prev
-                            }
-                        }
-                    });
-                    break;
-                }
-            }
-            if bpp_x16 == DSC_MIN_BPP_X16 {
-                break;
-            }
-            bpp_x16 -= 1;
-        }
-    }
-    match best {
+    let selection = best_selection(
+        mode,
+        caps.max_slices,
+        upper_bpp_x16,
+        dsc_capacity,
+        link_available,
+    );
+    match selection {
         Some(selection) => DscVerdict::DscRequiredFeasible(selection),
         None => DscVerdict::Infeasible(DscInfeasibleReason::InsufficientBandwidth),
     }
