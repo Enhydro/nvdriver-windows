@@ -155,6 +155,64 @@ fn eld_round_trip() {
     assert!(encode_eld(&inputs, &sads, &long, &mut eld).is_ok());
 }
 
+fn assert_kmd_eld_never_claims_hdcp(
+    cea_edid_ver: u8,
+    connector: EldConnector,
+    support_ai: bool,
+    bitmap: u32,
+) {
+    let sads = [ShortAudioDesc {
+        format_code: 1,
+        max_channels: 2,
+        freq_bitmap: 0x07,
+        detail: 0x01,
+    }];
+    let mut eld = EldBuffer {
+        bytes: [0u8; ELD_BUFFER_SIZE],
+        len: 0,
+    };
+    let inputs = EldInputs::for_kmd(cea_edid_ver, connector, support_ai, bitmap, 1);
+    assert!(!inputs.support_hdcp);
+    assert_eq!(inputs.cea_edid_ver, cea_edid_ver);
+    assert_eq!(inputs.connector, connector);
+    assert_eq!(inputs.support_ai, support_ai);
+    assert_eq!(inputs.speaker_bitmap24, bitmap);
+    assert_eq!(inputs.sad_count, 1);
+    let len = encode_eld(&inputs, &sads, b"KMD", &mut eld).unwrap();
+    assert!((4..=ELD_BUFFER_SIZE).contains(&len));
+    assert_eq!(
+        eld.bytes[3] & 0x08,
+        0,
+        "ELD support_hdcp bit must stay clear for ver={cea_edid_ver} {connector:?} ai={support_ai} bitmap={bitmap:#x}"
+    );
+    let want_conn = match connector {
+        EldConnector::Hdmi => 0,
+        EldConnector::DisplayPort => 1,
+    };
+    assert_eq!(eld.bytes[3] & 0x01, want_conn);
+    assert_eq!((eld.bytes[3] >> 2) & 0x01, u8::from(support_ai));
+}
+
+#[test]
+fn eld_kmd_constructor_forces_support_hdcp_false_bit3_clear() {
+    // [A]/[V] Content-protection spec Step 4 / rule E1: the KMD-side
+    // constructor has no way to set `support_hdcp = true`, and every
+    // encoded ELD header keeps bit 3 clear for all inputs. Bits 0
+    // (connector) and 2 (support_ai) are still encoded from the inputs,
+    // so this is not passing vacuously.
+    let mut ver = 0u16;
+    while ver <= u8::MAX as u16 {
+        for connector in [EldConnector::Hdmi, EldConnector::DisplayPort] {
+            for support_ai in [false, true] {
+                for bitmap in [0u32, 0x0000_000f, 0x00ff_ffff] {
+                    assert_kmd_eld_never_claims_hdcp(ver as u8, connector, support_ai, bitmap);
+                }
+            }
+        }
+        ver += 1;
+    }
+}
+
 #[test]
 fn eld_kmd_constructor_forces_support_hdcp_false_bit3_clear() {
     // [A]/[V] Content-protection spec Step 4 / rule E1: the KMD-side

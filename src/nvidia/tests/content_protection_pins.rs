@@ -32,9 +32,21 @@ fn source_files(root: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
+fn assert_sources_lack(dir: &Path, forbidden: &[&str], reason: &str) {
+    for (path, text) in source_files(dir) {
+        for token in forbidden {
+            assert!(
+                !text.contains(token),
+                "{path} must not contain {token} ({reason})"
+            );
+        }
+    }
+}
+
 /// Step 1 (KMDDOD half): the display-only caps writer delegates to the
-/// shared core buffer writer that `rmapi::tests::kmdod_driver_caps_zero_region_pin_c2_step1`
-/// pins, and performs no direct protection-field writes itself.
+/// shared core buffer writer that
+/// `rmapi::tests::kmdod_driver_caps_zero_region_pin_c2_step1` pins, and
+/// performs no direct protection-field writes itself.
 #[test]
 fn kmdod_caps_writer_delegates_to_zero_pinned_core_helper() {
     let src = include_str!("../../../kernel-wddm/src/dxgk/kmdod.rs");
@@ -60,12 +72,10 @@ fn kmdod_caps_writer_delegates_to_zero_pinned_core_helper() {
     }
 }
 
-/// Step 6 (rule H1/H2 naming guard): `hdcp.rs` is named/documented as an
-/// offline state-machine oracle only, it never feeds OPM/ELD answers, no
-/// KMD source calls it or reads `keys_decrypted`, and no code source invents
-/// a standalone Query/Enable HDCP DDI (only OPM query-interface exists).
+/// Step 6 (rule H1/H2 naming guard): `hdcp.rs` is documented as an
+/// offline state-machine oracle only that never feeds OPM/ELD answers.
 #[test]
-fn hdcp_model_naming_guard_never_feeds_opm_or_eld_and_has_no_kmd_callers() {
+fn hdcp_model_docs_name_state_machine_oracle_only() {
     let hdcp = include_str!("../src/gpu/display/hdcp.rs");
     for needle in [
         "offline",
@@ -83,40 +93,47 @@ fn hdcp_model_naming_guard_never_feeds_opm_or_eld_and_has_no_kmd_callers() {
             "hdcp.rs naming/doc guard missing {needle:?}"
         );
     }
+}
 
+/// Step 6: no code source may name a nonexistent standalone Query/Enable
+/// HDCP DDI (only the documented OPM query-interface surface exists).
+#[test]
+fn code_never_names_standalone_hdcp_ddi() {
     let root = Path::new(REPO_ROOT);
-    // No code source may name a nonexistent standalone HDCP DDI.
-    let mut code_sources = source_files(&root.join("kernel-wddm/src"));
-    code_sources.extend(source_files(&root.join("src/nvidia/src")));
-    for (path, text) in &code_sources {
-        for forbidden in [
-            "DxgkDdiQueryHdcp",
-            "DxgkDdiEnableHdcp",
-            "QueryHdcp",
-            "EnableHdcp",
-        ] {
-            assert!(
-                !text.contains(forbidden),
-                "{path} names nonexistent standalone HDCP DDI {forbidden}; use OPM terms"
-            );
-        }
-    }
+    let forbidden = [
+        "DxgkDdiQueryHdcp",
+        "DxgkDdiEnableHdcp",
+        "QueryHdcp",
+        "EnableHdcp",
+    ];
+    assert_sources_lack(
+        &root.join("kernel-wddm/src"),
+        &forbidden,
+        "standalone HDCP DDI does not exist; use OPM terms",
+    );
+    assert_sources_lack(
+        &root.join("src/nvidia/src"),
+        &forbidden,
+        "standalone HDCP DDI does not exist; use OPM terms",
+    );
+}
 
-    // Rule H1/H2: the KMD is not allowed to call the oracle or read its key
-    // flag as OPM/ELD evidence. Keep zero KMD callers.
-    for (path, text) in &source_files(&root.join("kernel-wddm/src")) {
-        for forbidden in [
-            "authenticate_head",
-            "load_decrypted_keys",
-            "keys_decrypted",
-            "HdcpController",
-            "HdcpHeadSession",
-            "HdcpVersion",
-        ] {
-            assert!(
-                !text.contains(forbidden),
-                "{path} must not reference HDCP oracle symbol {forbidden} (rule H1/H2)"
-            );
-        }
-    }
+/// Step 6 rules H1/H2: the KMD is not allowed to call the HDCP oracle or
+/// read its key flag as OPM/ELD evidence; keep zero KMD callers.
+#[test]
+fn kmd_never_calls_hdcp_oracle_or_reads_key_flag() {
+    let root = Path::new(REPO_ROOT);
+    let forbidden = [
+        "authenticate_head",
+        "load_decrypted_keys",
+        "keys_decrypted",
+        "HdcpController",
+        "HdcpHeadSession",
+        "HdcpVersion",
+    ];
+    assert_sources_lack(
+        &root.join("kernel-wddm/src"),
+        &forbidden,
+        "rule H1/H2: HDCP oracle never feeds KMD OPM/ELD answers",
+    );
 }

@@ -769,6 +769,7 @@ pub fn validated_blocks_for_extent(buf: &[u8]) -> Result<u8, EdidError> {
     }
 }
 
+
 /// Validates a whole EDID buffer and copies exactly its validated extent
 /// into the zero-filled destination window `dst`.
 ///
@@ -1117,41 +1118,6 @@ mod tests {
     }
 
     #[test]
-    fn validated_extent_multi_block() {
-        // [A] Rank 24 pure-model groundwork: validated whole-EDID extent.
-        let mut base0 = base_1080p60();
-        base0[126] = 0;
-        fix_checksum(&mut base0);
-        assert_eq!(validated_extent(&blob(&[base0])[..128]), Ok(128));
-
-        let mut base1 = base_1080p60();
-        base1[126] = 1;
-        fix_checksum(&mut base1);
-        let cta = cta_with_vic97();
-        assert_eq!(validated_extent(&blob(&[base1, cta])[..256]), Ok(256));
-
-        let mut base2 = base_1080p60();
-        base2[126] = 2;
-        fix_checksum(&mut base2);
-        assert_eq!(validated_extent(&blob(&[base2, cta, cta])[..384]), Ok(384));
-
-        // DisplayID extension counts toward extent (validated, no modes).
-        let mut did = [0u8; 128];
-        did[0] = DISPLAYID_TAG;
-        did[1] = 0x12;
-        fix_checksum(&mut did);
-        assert_eq!(validated_extent(&blob(&[base1, did])[..256]), Ok(256));
-
-        // Bad checksum in extension block 2 fails the whole extent.
-        let mut bad = blob(&[base2, cta, cta]);
-        bad[300] = bad[300].wrapping_add(1);
-        assert!(validated_extent(&bad[..384]).is_err());
-
-        // Declared 2 extensions but only 1 supplied fails closed.
-        assert!(validated_extent(&blob(&[base2, cta])[..256]).is_err());
-    }
-
-    #[test]
     fn copy_validated_edid_single_block_is_byte_identical_and_zero_pads() {
         // [A]/[V] GSP cache widening regression guard: for a 1-block EDID the
         // widened 384-byte destination holds the exact old 128-byte copy and
@@ -1211,26 +1177,62 @@ mod tests {
     }
 
     #[test]
-    fn validated_blocks_for_extent_is_fail_closed() {
-        // [A] u8 block-count helper for the query_descriptor slice API:
-        // base-only = 1, base+CTA = 2, base+2xCTA = 3.
+    fn validated_extent_multi_block() {
+        // [A] Rank 24 pure-model groundwork: validated whole-EDID extent.
         let mut base0 = base_1080p60();
         base0[126] = 0;
         fix_checksum(&mut base0);
-        assert_eq!(validated_blocks_for_extent(&blob(&[base0])[..128]), Ok(1));
+        assert_eq!(validated_extent(&blob(&[base0])[..128]), Ok(128));
 
         let mut base1 = base_1080p60();
         base1[126] = 1;
         fix_checksum(&mut base1);
+        let cta = cta_with_vic97();
+        assert_eq!(validated_extent(&blob(&[base1, cta])[..256]), Ok(256));
+
+        let mut base2 = base_1080p60();
+        base2[126] = 2;
+        fix_checksum(&mut base2);
+        assert_eq!(validated_extent(&blob(&[base2, cta, cta])[..384]), Ok(384));
+
+        // DisplayID extension counts toward extent (validated, no modes).
+        let mut did = [0u8; 128];
+        did[0] = DISPLAYID_TAG;
+        did[1] = 0x12;
+        fix_checksum(&mut did);
+        assert_eq!(validated_extent(&blob(&[base1, did])[..256]), Ok(256));
+
+        // Bad checksum in extension block 2 fails the whole extent.
+        let mut bad = blob(&[base2, cta, cta]);
+        bad[300] = bad[300].wrapping_add(1);
+        assert!(validated_extent(&bad[..384]).is_err());
+
+        // Declared 2 extensions but only 1 supplied fails closed.
+        assert!(validated_extent(&blob(&[base2, cta])[..256]).is_err());
+    }
+
+    fn base_1080p60_with_ext_count(ext_count: u8) -> [u8; 128] {
+        let mut b = base_1080p60();
+        b[126] = ext_count;
+        fix_checksum(&mut b);
+        b
+    }
+
+    #[test]
+    fn validated_blocks_for_extent_counts_validated_blocks() {
+        // [A] u8 block-count helper for the query_descriptor slice API:
+        // base-only = 1, base+CTA = 2, base+2xCTA = 3.
+        let base0 = base_1080p60_with_ext_count(0);
+        assert_eq!(validated_blocks_for_extent(&blob(&[base0])[..128]), Ok(1));
+
+        let base1 = base_1080p60_with_ext_count(1);
         let cta = cta_with_vic97();
         assert_eq!(
             validated_blocks_for_extent(&blob(&[base1, cta])[..256]),
             Ok(2)
         );
 
-        let mut base2 = base_1080p60();
-        base2[126] = 2;
-        fix_checksum(&mut base2);
+        let base2 = base_1080p60_with_ext_count(2);
         assert_eq!(
             validated_blocks_for_extent(&blob(&[base2, cta, cta])[..384]),
             Ok(3)
@@ -1245,9 +1247,15 @@ mod tests {
             validated_blocks_for_extent(&blob(&[base1, did])[..256]),
             Ok(2)
         );
+    }
 
-        // Bad checksum, missing extension block, and short input all Err
-        // rather than returning a partial count.
+    #[test]
+    fn validated_blocks_for_extent_fails_closed_at_u8_limit() {
+        // [A] Bad checksum, missing block, and short input all Err rather
+        // than returning a partial count.
+        let base1 = base_1080p60_with_ext_count(1);
+        let base2 = base_1080p60_with_ext_count(2);
+        let cta = cta_with_vic97();
         let mut bad = blob(&[base2, cta, cta]);
         bad[300] = bad[300].wrapping_add(1);
         assert!(validated_blocks_for_extent(&bad[..384]).is_err());
@@ -1258,9 +1266,7 @@ mod tests {
         // Spec-maximal 255 extensions = 256 blocks > u8::MAX: refused,
         // never wrapped to 0 or saturated to 255.
         let mut max_edid = [0u8; 256 * EDID_BLOCK_LEN];
-        let mut base255 = base_1080p60();
-        base255[126] = 255;
-        fix_checksum(&mut base255);
+        let base255 = base_1080p60_with_ext_count(255);
         max_edid[..EDID_BLOCK_LEN].copy_from_slice(&base255);
         let mut ext = [0u8; EDID_BLOCK_LEN];
         ext[0] = 0x6d; // unknown extension: checksum-validated then skipped
