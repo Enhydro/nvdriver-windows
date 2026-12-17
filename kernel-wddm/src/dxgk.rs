@@ -35,9 +35,7 @@ fn tdr_outcome_status(outcome: nv_win_core::tdr_recovery::TdrDdiOutcome) -> NtSt
     match outcome {
         nv_win_core::tdr_recovery::TdrDdiOutcome::Success => NtStatus::SUCCESS,
         nv_win_core::tdr_recovery::TdrDdiOutcome::Unsuccessful => NtStatus::UNSUCCESSFUL,
-        nv_win_core::tdr_recovery::TdrDdiOutcome::InvalidParameter => {
-            NtStatus::INVALID_PARAMETER
-        }
+        nv_win_core::tdr_recovery::TdrDdiOutcome::InvalidParameter => NtStatus::INVALID_PARAMETER,
     }
 }
 
@@ -6739,9 +6737,8 @@ unsafe extern "system" fn dxgk_ddi_preempt_command(
 ) -> NtStatusRaw {
     if miniport_device_context.is_null() || args.is_null() {
         klog::record(b"Preempt", 0, 0, 0, 0);
-        let decision = nv_win_core::tdr_recovery::preempt_command_decision(
-            false, false, 0, false, 0,
-        );
+        let decision =
+            nv_win_core::tdr_recovery::preempt_command_decision(false, false, 0, false, 0);
         return tdr_outcome_status(decision.outcome).raw();
     }
     // SAFETY: miniport_device_context is the WddmAdapterContext stored by AddDevice for this adapter (null-checked at handler entry)
@@ -7400,10 +7397,7 @@ static DBG_F0_SUBMITTED: AtomicU32 = AtomicU32::new(0);
 fn publish_tdr_dbg_mirrors(ctx: &WddmAdapterContext) {
     let reset_seq = TDR_RESET_SEQ.load(Ordering::Relaxed);
     DBG_RESET_COUNT.store(reset_seq.min(u32::MAX as u64) as u32, Ordering::Relaxed);
-    DBG_RC_TRIGGERS.store(
-        ctx.wddm_state.watchdog.rc_triggers,
-        Ordering::Relaxed,
-    );
+    DBG_RC_TRIGGERS.store(ctx.wddm_state.watchdog.rc_triggers, Ordering::Relaxed);
     DBG_F0_COMPLETED.store(
         ctx.last_completed_fence[0].load(Ordering::Acquire),
         Ordering::Relaxed,
