@@ -5127,7 +5127,8 @@ unsafe extern "system" fn dxgk_ddi_present(h_context: Pvoid, args: Pvoid) -> NtS
     // SetVidPnSourceAddress seat until S2 registrations land
     // under their stage approval). Deny-by-default today
     // (opt_in_present hardwired false), so the return below is
-    // byte-identical. IRQL: DxgkDdiPresent at PASSIVE_LEVEL [D];
+    // byte-identical (fresh OptInState denies by default; FLIP-6).
+    // IRQL: DxgkDdiPresent at PASSIVE_LEVEL [D];
     // state_lock raises to DISPATCH for the pure consult/decode.
     {
         // SAFETY: h_context is the live adapter context (non-null checked at entry); state_lock guards present_gate/vblank_chain (existing DDI pattern)

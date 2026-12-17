@@ -5,9 +5,11 @@
 //! `power_lifecycle_model`, `hw_gate`). Every entry point decides
 //! admission, ordering, and visibility per the models' blink rules and
 //! returns small loggable summaries; the KMD executes NO hardware from
-//! here. Scanout kicks stay behind the `hw_gate` interlock (currently
-//! deny-by-default: no opt-in persistence is wired yet — gate 5 owns it)
-//! and real scanout programming belongs to gate 5 (KMD lead).
+//! here. Scanout kicks stay behind the `hw_gate` interlock: inputs read
+//! from the KMD-owned `OptInState` (FLIP-6), whose power-on/fresh and
+//! absent-store defaults deny until a validated persisted record and an
+//! explicit authorize exist — no stage is enabled by default. Real scanout
+//! programming belongs to gate 5 (KMD lead).
 //!
 //! Constraints: `#![no_std]`-compatible, heap-free, no unwrap/expect/
 //! panic/assert/indexing-that-can-panic; every frame is scalar locals plus
@@ -19,12 +21,14 @@
 //! own `#[cfg(test)]` modules (this file adds no new logic needing
 //! separate vectors — it only forwards validated model outputs).
 
+use super::optin_state::OptInState;
 use nv_win_core::gpu::display::present_model::{InterruptKind, PresentError, Presenter};
 use nv_win_core::gpu::power_lifecycle_model::{
     self, LifecycleEvent, LifecycleState, PowerDecisionFields,
 };
 use nv_win_core::hw_gate::{
-    evaluate_gate, evaluate_gate6, DenyReason, Gate6Inputs, Gate6Stage, GateDecision, GateInputs,
+    evaluate_gate, evaluate_gate6, DenyReason, Gate6Inputs, Gate6Permit, Gate6Stage, GateDecision,
+    GateInputs,
 };
 
 /// VidPn target this driver reports (`kmdod::vsync::TARGET_ID`,
@@ -65,18 +69,17 @@ impl PowerPlanLog {
 pub struct PresentGate {
     presenter: Presenter,
     lifecycle: LifecycleState,
-    hw_kicks: u32,
+    /// KMD-owned opt-in / persisted-state view (FLIP-6, power-on deny).
+    optin: OptInState,
     last_gate_sig: u64,
     last_present_sig: u64,
     present_calls: u64,
     /// Last model-vs-legacy scanline agreement (0/1, 2 = unknown).
     /// Feeds transition-only `ScanDiv` logging in `DxgkDdiGetScanLine`.
     last_scan_eq: u8,
-    /// Gate-6 permit state (T-a): authorized stage code (0 = none) and the
-    /// epoch it was granted in, vs the adapter-lifetime current epoch.
-    authorized_stage: u8,
-    permit_epoch: u32,
-    current_epoch: u32,
+    /// Gate-6 permit bookkeeping (T-a): authorized stage code (0 = none)
+    /// and the epoch it was granted in, vs the adapter-lifetime epoch.
+    permit: Gate6Permit,
 }
 
 impl PresentGate {
@@ -86,36 +89,36 @@ impl PresentGate {
         Self {
             presenter: Presenter::new(TARGET_ID, FW_HTOTAL, FW_VTOTAL, FW_VACTIVE),
             lifecycle: LifecycleState::RunningD0,
-            hw_kicks: 0,
+            optin: OptInState::new(),
             last_gate_sig: u64::MAX,
             last_present_sig: u64::MAX,
             present_calls: 0,
             last_scan_eq: 2,
-            authorized_stage: 0,
-            permit_epoch: 0,
-            current_epoch: 0,
+            permit: Gate6Permit::new(),
         }
     }
 
     /// Reset for the next StartDevice after StopDevice tore down.
     pub fn reset_for_restart(&mut self) {
-        let kicks = self.hw_kicks;
+        let kicks = self.optin.boot_kicks();
         *self = Self::new();
         // Per-boot kick accounting survives the restart (persisted by the
-        // KMD once opt-in persistence lands; gate 5).
-        self.hw_kicks = kicks;
+        // KMD once opt-in persistence lands; gate 5) — aligned with
+        // `OptInState::clear_all`.
+        self.optin.note_boot_kicks(kicks);
     }
 
-    /// hw_gate inputs for one would-be display-engine kick. Opt-in
-    /// persistence is not wired yet (gate 5), so this is deny-by-default
-    /// today; the evaluation + log prove the interlock is consulted.
+    /// hw_gate inputs for one would-be display-engine kick, read from the
+    /// KMD `OptInState`. The fresh state denies (no persisted opt-in); the
+    /// evaluation + log prove the interlock is consulted.
     fn gate_inputs(&self) -> GateInputs {
+        let kicks = self.optin.boot_kicks();
         GateInputs {
-            opt_in_present: false,
-            boot_kicks: self.hw_kicks,
-            prev_boot_abrupt: false,
-            ack_crash: false,
-            requested_gate: (self.hw_kicks % 256) as u8,
+            opt_in_present: self.optin.opt_in_present(),
+            boot_kicks: kicks,
+            prev_boot_abrupt: self.optin.previous_boot_abrupt(),
+            ack_crash: self.optin.crash_acknowledged(),
+            requested_gate: (kicks % 256) as u8,
         }
     }
 
@@ -135,47 +138,46 @@ impl PresentGate {
     pub fn consult_kick(&mut self) -> (u64, u64, u64, bool) {
         let result = evaluate_gate(&self.gate_inputs());
         let (decision, reason) = Self::gate_code(&result.decision);
-        self.hw_kicks = result.new_counter;
+        self.optin.note_boot_kicks(result.new_counter);
         let sig = (decision << 32) | reason;
         let changed = sig != self.last_gate_sig;
         if changed {
             self.last_gate_sig = sig;
         }
-        (decision, reason, u64::from(self.hw_kicks), changed)
+        (decision, reason, u64::from(result.new_counter), changed)
     }
 
     /// Record a gate-6 authorization for `stage` in the current epoch.
-    /// Persistence of the authorization itself is KMD-owned (gate 6);
-    /// until that lands no caller invokes this, and the permit state
-    /// stays at its deny-by-default init (authorized = none).
+    /// The KMD opt-in authorize path (`kmdod::optin_state::authorize`) is
+    /// the single production caller family; nothing enables it yet, so a
+    /// fresh state keeps the permit at deny (authorized = none).
     pub fn note_gate6_authorized(&mut self, stage: Gate6Stage) {
-        self.authorized_stage = stage.code();
-        self.permit_epoch = self.current_epoch;
+        self.permit.note_authorized(stage);
     }
 
     /// Clear every gate-6 permit and advance the epoch so any previously
-    /// noted authorization is stale. Called on stop/TDR/surprise.
+    /// noted authorization is stale. Called on stop/TDR/surprise; also
+    /// clears the KMD opt-in authorization state (kicks/latch preserved).
     fn clear_gate6_permits(&mut self) {
-        self.authorized_stage = 0;
-        self.current_epoch = self.current_epoch.saturating_add(1);
-        self.permit_epoch = self.current_epoch;
+        self.permit.clear();
+        self.optin.clear_all();
     }
 
     /// Consult the single gate-6 predicate for a hardware-touching seat.
-    /// Opt-in persistence is not wired yet, so this denies by default
-    /// today (same posture as `gate_inputs`); the stored stage/epoch are
-    /// forwarded so the exact-match + epoch rules are exercised as soon
-    /// as persistence lands. Pure: no I/O, no allocation, any IRQL the
-    /// caller already holds (callers hold `state_lock`).
+    /// Inputs come from the KMD `OptInState` (power-on/fresh/absent-store
+    /// deny, same posture as `gate_inputs`) and the permit bookkeeping; the
+    /// exact-match + epoch rules are enforced by the unchanged predicate.
+    /// Pure: no I/O, no allocation, any IRQL the caller already holds
+    /// (callers hold `state_lock`).
     pub fn consult_gate6(&self, requested: Gate6Stage) -> GateDecision {
         evaluate_gate6(&Gate6Inputs {
-            opt_in_present: false,
-            lock_clear: true,
-            previous_boot_abrupt: false,
-            crash_acknowledged: false,
-            authorized_stage: self.authorized_stage,
-            permit_epoch: self.permit_epoch,
-            current_epoch: self.current_epoch,
+            opt_in_present: self.optin.opt_in_present(),
+            lock_clear: self.optin.lock_clear(),
+            previous_boot_abrupt: self.optin.previous_boot_abrupt(),
+            crash_acknowledged: self.optin.crash_acknowledged(),
+            authorized_stage: self.permit.authorized_stage(),
+            permit_epoch: self.permit.permit_epoch(),
+            current_epoch: self.permit.current_epoch(),
             requested_stage: requested,
         })
     }

@@ -219,6 +219,81 @@ pub const fn evaluate_gate6(inputs: &Gate6Inputs) -> GateDecision {
     GateDecision::Allow
 }
 
+/// Additive gate-6 stage authorization order: `completed_stage` is the last
+/// authorized stage code (0 = none); the request must be its immediate
+/// successor (6a 1 -> 6b 2 -> 6c 3 -> 6d 4). Skips and regressions deny, and
+/// a saturated counter cannot advance. Pure transition helper for the KMD
+/// opt-in state; predicate semantics above are unchanged.
+pub const fn next_gate6_stage_decision(
+    completed_stage: u8,
+    requested_stage: Gate6Stage,
+) -> GateDecision {
+    let expected = match completed_stage.checked_add(1) {
+        Some(stage) => stage,
+        None => return GateDecision::Deny(DenyReason::CounterSaturated),
+    };
+    if expected == requested_stage.code() {
+        GateDecision::Allow
+    } else {
+        GateDecision::Deny(DenyReason::OutOfOrder)
+    }
+}
+
+/// KMD-owned gate-6 permit bookkeeping (authorized stage + epoch).
+///
+/// `evaluate_gate6` compares an exact authorized stage in the current epoch;
+/// this struct owns the matching authorize/clear transitions so the kernel
+/// seat is a thin caller. `clear()` drops the authorization and advances the
+/// epoch (saturating), invalidating every prior permit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gate6Permit {
+    authorized_stage: u8,
+    permit_epoch: u32,
+    current_epoch: u32,
+}
+
+impl Gate6Permit {
+    /// Power-on deny: nothing authorized, epoch 0.
+    pub const fn new() -> Self {
+        Self {
+            authorized_stage: 0,
+            permit_epoch: 0,
+            current_epoch: 0,
+        }
+    }
+
+    /// Record an authorization for `stage` in the current epoch.
+    pub fn note_authorized(&mut self, stage: Gate6Stage) {
+        self.authorized_stage = stage.code();
+        self.permit_epoch = self.current_epoch;
+    }
+
+    /// Drop the authorization and advance the epoch (stop/TDR/surprise).
+    pub fn clear(&mut self) {
+        self.authorized_stage = 0;
+        self.current_epoch = self.current_epoch.saturating_add(1);
+        self.permit_epoch = self.current_epoch;
+    }
+
+    pub const fn authorized_stage(&self) -> u8 {
+        self.authorized_stage
+    }
+
+    pub const fn permit_epoch(&self) -> u32 {
+        self.permit_epoch
+    }
+
+    pub const fn current_epoch(&self) -> u32 {
+        self.current_epoch
+    }
+}
+
+impl Default for Gate6Permit {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +568,97 @@ mod tests {
                 authorized_stage: 0,
                 ..base
             }),
+        );
+    }
+
+    #[test]
+    fn gate6_stage_order_ladder_allows_only_immediate_successor() {
+        // 0 -> 6a -> 6b -> 6c -> 6d advances one step at a time.
+        let ladder = [
+            Gate6Stage::StaticScanout,
+            Gate6Stage::FlipChain,
+            Gate6Stage::CursorGammaModeset,
+            Gate6Stage::Lifecycle,
+        ];
+        let mut completed = 0u8;
+        for stage in ladder {
+            assert_eq!(
+                next_gate6_stage_decision(completed, stage),
+                GateDecision::Allow
+            );
+            // Skip-ahead (a later stage) and regression (the completed
+            // stage itself) both deny.
+            for other in ladder {
+                if other != stage {
+                    assert_eq!(
+                        next_gate6_stage_decision(completed, other),
+                        GateDecision::Deny(DenyReason::OutOfOrder)
+                    );
+                }
+            }
+            completed = stage.code();
+        }
+        // Authorize 6b before 6a denies; after 6b, 6a and 6c deny (6c is
+        // allowed only when completed == 6b).
+        assert_eq!(
+            next_gate6_stage_decision(0, Gate6Stage::FlipChain),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+        assert_eq!(
+            next_gate6_stage_decision(Gate6Stage::FlipChain.code(), Gate6Stage::StaticScanout),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+        assert_eq!(
+            next_gate6_stage_decision(Gate6Stage::FlipChain.code(), Gate6Stage::FlipChain),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+        assert_eq!(
+            next_gate6_stage_decision(Gate6Stage::Lifecycle.code(), Gate6Stage::Lifecycle),
+            GateDecision::Deny(DenyReason::OutOfOrder)
+        );
+        // Saturated progress cannot advance.
+        assert_eq!(
+            next_gate6_stage_decision(255, Gate6Stage::StaticScanout),
+            GateDecision::Deny(DenyReason::CounterSaturated)
+        );
+    }
+
+    #[test]
+    fn gate6_permit_clear_advances_epoch_and_drops_permit() {
+        let mut permit = Gate6Permit::new();
+        assert_eq!(permit.authorized_stage(), 0);
+        assert_eq!(permit.current_epoch(), 0);
+        permit.note_authorized(Gate6Stage::FlipChain);
+        let allow = Gate6Inputs {
+            opt_in_present: true,
+            lock_clear: true,
+            previous_boot_abrupt: false,
+            crash_acknowledged: false,
+            authorized_stage: permit.authorized_stage(),
+            permit_epoch: permit.permit_epoch(),
+            current_epoch: permit.current_epoch(),
+            requested_stage: Gate6Stage::FlipChain,
+        };
+        assert_eq!(evaluate_gate6(&allow), GateDecision::Allow);
+        let old_epoch = permit.current_epoch();
+        let granted_epoch = permit.permit_epoch();
+        permit.clear();
+        assert_eq!(permit.authorized_stage(), 0);
+        assert_eq!(permit.current_epoch(), old_epoch.saturating_add(1));
+        // Stale permit from the previous epoch denies against the new epoch.
+        let stale = Gate6Inputs {
+            opt_in_present: true,
+            lock_clear: true,
+            previous_boot_abrupt: false,
+            crash_acknowledged: false,
+            authorized_stage: Gate6Stage::FlipChain.code(),
+            permit_epoch: granted_epoch,
+            current_epoch: permit.current_epoch(),
+            requested_stage: Gate6Stage::FlipChain,
+        };
+        assert_eq!(
+            evaluate_gate6(&stale),
+            GateDecision::Deny(DenyReason::OutOfOrder)
         );
     }
 }

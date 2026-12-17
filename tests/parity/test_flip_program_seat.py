@@ -175,7 +175,15 @@ class FlipProgramSeatTests(unittest.TestCase):
         self.assertIn("state.readiness.clear(reason)", self.vblank)
 
     def test_opt_in_stays_unwired_default_deny(self) -> None:
-        self.assertIn("opt_in_present: false", self.present_gate)
+        # FLIP-6: the hardwired opt_in_present literal was replaced by the
+        # KMD OptInState (core-owned, power-on/absent-load deny defaults;
+        # full power-on-deny pins live in test_optin_persistence_pins.py).
+        self.assertNotIn("opt_in_present: false", self.present_gate)
+        self.assertNotIn("opt_in_present: true", self.present_gate)
+        self.assertNotIn("lock_clear: true", self.present_gate)
+        self.assertGreaterEqual(
+            self.present_gate.count("self.optin.opt_in_present()"), 2
+        )
 
     def test_single_drain_call_site(self) -> None:
         self.assertEqual(self.module.count("pub fn on_program_flip"), 1)
