@@ -27,7 +27,7 @@ const DXGK_RS: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
 const POWER_MODEL_RS: &str = include_str!("../src/gpu/power_lifecycle_model.rs");
 
 #[test]
-fn p1_p2_p7_pin_helpers_reject_synthetic_mutants() {
+fn p1_power_marker_checks_reject_synthetic_mutants() {
     let note_power = fn_block(PRESENT_GATE_RS, "pub fn note_power(");
     assert!(squash(note_power).contains("0xFFFF"));
     // Marker-swap mutant: D0 and D3 events exchanged.
@@ -61,7 +61,10 @@ fn p1_p2_p7_pin_helpers_reject_synthetic_mutants() {
     );
     assert_ne!(record_swap, set_power);
     assert!(check_pwrplan_seat(&record_swap, DXGK_RS).is_err());
+}
 
+#[test]
+fn p1_surprise_marker_checks_reject_synthetic_mutants() {
     let note_surprise = fn_block(PRESENT_GATE_RS, "pub fn note_surprise(");
     let gpu_steps = fn_block(PRESENT_GATE_RS, "fn gpu_steps(");
     let surprise_swap = note_surprise.replace(
@@ -81,7 +84,10 @@ fn p1_p2_p7_pin_helpers_reject_synthetic_mutants() {
     );
     assert_ne!(srp_swap, surprise_seat);
     assert!(check_srp_seat(&srp_swap, DXGK_RS).is_err());
+}
 
+#[test]
+fn p2_submit_predicate_check_rejects_synthetic_mutants() {
     // Submit predicate mutants (constant true / extra allowed state).
     let true_mutant = POWER_MODEL_RS.replace("matches!(state, LifecycleState::RunningD0)", "true");
     assert_ne!(true_mutant, POWER_MODEL_RS);
@@ -92,7 +98,10 @@ fn p1_p2_p7_pin_helpers_reject_synthetic_mutants() {
     );
     assert_ne!(extra_state, POWER_MODEL_RS);
     assert!(check_submit_predicate(&extra_state, PRESENT_GATE_RS).is_err());
+}
 
+#[test]
+fn p7_stop_phase_check_rejects_synthetic_mutants() {
     // Stop phase order mutant: hoist/drop a mark phase.
     let stop_body = fn_block(DXGK_RS, "unsafe extern \"system\" fn dxgk_ddi_stop_device(");
     let mark = phases_after_calls(stop_body, "stop_trace::mark(");
@@ -106,7 +115,10 @@ fn p1_p2_p7_pin_helpers_reject_synthetic_mutants() {
     let mut dropped_proceed = proceed.clone();
     dropped_proceed.pop();
     assert!(check_stop_phase_order(stop_body, &mark, &dropped_proceed).is_err());
+}
 
+#[test]
+fn p7_tdr_order_checks_reject_synthetic_mutants() {
     // TDR order mutant: announce note_tdr before retire (all calls present).
     let reordered = "let _ = crate::vblank_chain::control_vblank(&mut ctx.vblank_chain, &mut ctx.bar0_map, crate::vblank_chain::INTERRUPT_CRTC_VSYNC, false, true); ctx.present_gate.note_tdr(true); let retired = crate::vblank_chain::tdr_reset(&mut ctx.vblank_chain); notify_dma_completed_sync(ctx, sub, ch.node_ordinal, eng); klog::record(b\"TdrPlan\", tdr_to, tdr_len, 0, 0);";
     let reset = fn_block(

@@ -32,7 +32,7 @@ fn plan_steps(plan: &LifecyclePlan) -> Vec<LifecycleStep> {
 }
 
 #[test]
-fn p7_stop_phase_order_matches_model_teardown_order() {
+fn p7_stop_trace_phase_order_pin() {
     let stop_body = fn_block(DXGK_RS, "unsafe extern \"system\" fn dxgk_ddi_stop_device(");
     let mark = phases_after_calls(stop_body, "stop_trace::mark(");
     let proceed = phases_after_calls(stop_body, "stop_trace::proceed(");
@@ -51,7 +51,10 @@ fn p7_stop_phase_order_matches_model_teardown_order() {
     );
     assert_eq!(proceed_strs, ["ChannelTeardown", "GspStop", "Cleanup"]);
     check_stop_phase_order(stop_body, &mark, &proceed).expect("stop phase order pin");
+}
 
+#[test]
+fn p7_stop_plan_matches_model_reverse_teardown_order() {
     let (next, plan) =
         transition(LifecycleState::RunningD0, LifecycleEvent::StopDevice).expect("stop model");
     assert_eq!(next, LifecycleState::Stopping);
