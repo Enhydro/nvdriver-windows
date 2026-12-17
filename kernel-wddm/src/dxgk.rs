@@ -1780,7 +1780,12 @@ unsafe extern "system" fn dxgk_ddi_add_device(
         c.rm_server.init_zeroed();
         c.wddm_state.init_zeroed();
         c.display.init_zeroed();
-        c.display_state.init_in_place();
+        if !c.display_state.init_in_place() {
+            // SAFETY: raw is the non-null pool block allocated above, freed
+            // exactly once on this early failure path before publication.
+            ExFreePoolWithTag(raw, NVWIN_POOL_TAG);
+            return NtStatus::INSUFFICIENT_RESOURCES.raw();
+        }
         c.present_gate = kmdod::present_gate::PresentGate::new();
         // SAFETY: c is the zeroed pool context; vblank_chain field storage
         // is valid and uninitialized (in-place construction, no stack temp)
@@ -2583,12 +2588,20 @@ unsafe extern "system" fn dxgk_ddi_query_child_status(
     // Connection answer decided by `child_model::answer_status`. The query
     // itself is the poll (AlwaysConnected children are assumed present, so
     // the answer is Connected/Disconnected from presence, never UnknownYet).
-    let present = uid == nv_win_core::gpu::display::child_model::child_uid(0)
-        || ctx
-            .display
+    // Head-0 connection is derived from the WI-7 hotplug FSM through
+    // display_state (AlwaysConnected -> connected, byte-identical today);
+    // other UIDs keep the existing head fallback.
+    let present = if uid == nv_win_core::gpu::display::child_model::child_uid(0) {
+        // SAFETY: state_lock was initialized at AddDevice before first use;
+        // brief DISPATCH hold around a pure FSM query (no allocation/RPC/wait).
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        ctx.display_state.child_connected_for_query()
+    } else {
+        ctx.display
             .heads
             .iter()
-            .any(|h| h.target_uid == uid && h.connected);
+            .any(|h| h.target_uid == uid && h.connected)
+    };
     let answer = nv_win_core::gpu::display::child_model::answer_status(true, present);
     let connected = answer == nv_win_core::gpu::display::child_model::ConnectAnswer::Connected;
     // DP link log-only decision (`dp_link_model::handle_hpd`): a present
@@ -8275,15 +8288,18 @@ unsafe extern "system" fn dxgk_ddi_set_target_adjusted_colorimetry(
 }
 
 /// `DxgkDdiDisplayDetectControl`. IRQL: PASSIVE_LEVEL [D].
-/// Poll requests refuse with INVALID_PARAMETER while the child
-/// awareness is AlwaysConnected (HPD polling not enabled) per
-/// the documented contract [D]; other actions keep the previous
-/// SUCCESS path (no detection programming exists pre-gate-5).
+/// Poll/EnableHpd/DisableHpd verdicts follow `child_model::display_detect_verdict`
+/// (polls accepted for AlwaysConnected — liverun1 CM_PROB_FAILED_POST_START
+/// correction); only undefined Type values refuse. WI-7 adds: on an accepted
+/// poll for the AlwaysConnected child, feed a PASSIVE `observe(LevelHigh)` tick
+/// into the display_state FSM (a proven no-op for AlwaysConnected, not a
+/// hardware/timer claim); Interruptible polled level has no pre-G5 source so
+/// no transition is guessed.
 unsafe extern "system" fn dxgk_ddi_display_detect_control(
-    _adapter: Pvoid,
+    adapter: Pvoid,
     args: Pvoid,
 ) -> NtStatusRaw {
-    if args.is_null() {
+    if adapter.is_null() || args.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
     // SAFETY: args non-null; DXGKARG_DISPLAYDETECTCONTROL is one
@@ -8316,6 +8332,38 @@ unsafe extern "system" fn dxgk_ddi_display_detect_control(
     }
     if refused {
         return NtStatus::INVALID_PARAMETER.raw();
+    }
+    if is_poll && awareness == nv_win_core::gpu::display::child_model::HpdAwareness::AlwaysConnected
+    {
+        static HOTPLUG_TICK: AtomicU32 = AtomicU32::new(0);
+        let now = HOTPLUG_TICK
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |t| {
+                Some(t.saturating_add(1))
+            })
+            .unwrap_or(u32::MAX);
+        // SAFETY: adapter was null-checked at entry; it is the live context
+        // and this DDI is the sole writer of the per-adapter FSM state.
+        let ctx = unsafe { &mut *adapter.cast::<WddmAdapterContext>() };
+        // SAFETY: state_lock initialized at AddDevice; brief DISPATCH hold
+        // around a pure FSM observation (no allocation/RPC/wait).
+        let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+        if let Err(e) = ctx.display_state.observe_hotplug(
+            nv_win_core::gpu::display::child_model::HpdSignal::LevelHigh,
+            now,
+        ) {
+            // Rollback/error counter: TimeWentBackwards/GenerationExhausted
+            // etc leave state unchanged; the DDI still answers with the last
+            // stable success per the WI-7 table (no invented error status).
+            let code = match e {
+                nv_win_core::gpu::display::child_model::HotplugError::ZeroDebounce => 1u64,
+                nv_win_core::gpu::display::child_model::HotplugError::TimeWentBackwards => 2,
+                nv_win_core::gpu::display::child_model::HotplugError::GenerationExhausted => 3,
+                nv_win_core::gpu::display::child_model::HotplugError::StaleEdidGeneration => 4,
+                nv_win_core::gpu::display::child_model::HotplugError::NotConnected => 5,
+                nv_win_core::gpu::display::child_model::HotplugError::InvalidState => 6,
+            };
+            klog::record(b"KdHpdFs", code, u64::from(now), 0, 0);
+        }
     }
     NtStatus::SUCCESS.raw()
 }

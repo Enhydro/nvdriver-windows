@@ -10,6 +10,10 @@
 //! wait under the lock. Evidence `[A]` design + `[V]` host pins; no VM/GPU
 //! claim (Phase A store slice, caps-neutral).
 
+use nv_win_core::gpu::display::child_model::{
+    validate_edid_stamp, EdidStamp, HotplugError, HotplugFsm, HotplugOutcome, HotplugState,
+    HpdAwareness, HpdSignal, HPD_DEFAULT_DEBOUNCE_TICKS,
+};
 use nv_win_core::gpu::display::custom_timing_model::{
     add_custom_timing, validate_custom_timing, validate_timing_geometry, CustomLink, CustomTiming,
     CustomTimingError, CustomTimingMerge,
@@ -99,24 +103,25 @@ pub struct DisplayState {
     /// WI-6 validated, unprogrammed viewport plan (diagnostic pre-G5; cleared
     /// on every EDID generation change/mode change; consumed only by Phase C).
     pub viewport_plan: Option<ViewportPlan>,
-}
-
-impl Default for DisplayState {
-    fn default() -> Self {
-        Self::new()
-    }
+    /// WI-7 per-connector hotplug FSM (head 0 only pre-G5; constructed with
+    /// `HpdAwareness::AlwaysConnected` so existing answers stay byte-identical).
+    pub hotplug: HotplugFsm,
 }
 
 impl DisplayState {
-    /// Zero/empty state (used by tests and initial construction).
-    pub const fn new() -> Self {
-        Self {
-            edid_retained: EdidRetention::EMPTY,
-            sink_facts: SinkFacts::NONE,
-            custom_modes: ModeList::new(),
-            custom_totals: [(0, 0); MAX_MODES],
-            viewport_plan: None,
+    /// Encodes an FSM EDID generation into the nonzero `u32` retention
+    /// generation (1-based; 0 remains the invalid/no-bytes marker).
+    fn encode_retention_generation(fsm_generation: u64) -> Option<u32> {
+        let encoded = fsm_generation.checked_add(1)?;
+        if encoded == 0 || encoded > u64::from(u32::MAX) {
+            return None;
         }
+        Some(encoded as u32)
+    }
+
+    /// Decodes a nonzero retention generation back to the FSM generation.
+    fn decode_retention_generation(stored: u32) -> Option<u64> {
+        stored.checked_sub(1).map(u64::from)
     }
 
     /// Re-plans the WI-6 viewport store from the requested scaling and
@@ -181,17 +186,75 @@ impl DisplayState {
         Ok(merge)
     }
 
-    /// In-place initialization for the zeroed pool context.
-    pub fn init_in_place(&mut self) {
-        *self = Self::new();
+    /// In-place initialization for the zeroed pool context. Returns `false`
+    /// only if the FSM constructor refuses its fixed policy (cannot happen
+    /// with the nonzero default debounce; caller fails allocation closed).
+    pub fn init_in_place(&mut self) -> bool {
+        let Ok(hotplug) =
+            HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)
+        else {
+            return false;
+        };
+        self.edid_retained = EdidRetention::EMPTY;
+        self.sink_facts = SinkFacts::NONE;
+        self.custom_modes = ModeList::new();
+        self.custom_totals = [(0, 0); MAX_MODES];
+        self.viewport_plan = None;
+        self.hotplug = hotplug;
+        true
     }
 
-    /// Clears retained EDID state and all derived facts at the start of a
-    /// new device session (anti-stale; nothing survives a restart).
+    /// Clears retained EDID state, derived facts and plans at the start of a
+    /// new device session (anti-stale; nothing survives a restart), and
+    /// re-initializes the AlwaysConnected FSM at generation 0.
     pub fn reset_for_start(&mut self) {
         self.edid_retained = EdidRetention::EMPTY;
         self.sink_facts = SinkFacts::NONE;
         self.viewport_plan = None;
+        if let Ok(hotplug) =
+            HotplugFsm::new(HpdAwareness::AlwaysConnected, HPD_DEFAULT_DEBOUNCE_TICKS)
+        {
+            self.hotplug = hotplug;
+        }
+    }
+
+    /// WI-7 hotplug observation entry: applies `observe` and clears all
+    /// derived retained state on a stable disconnect transition (never
+    /// serves a previous sink's bytes/facts). Errors leave state unchanged
+    /// (landed FSM fail-closed contract; caller bumps its klog counter).
+    /// Caller holds `state_lock`; pure model call, no allocation/wait.
+    pub fn observe_hotplug(
+        &mut self,
+        signal: HpdSignal,
+        now: u32,
+    ) -> Result<HotplugOutcome, HotplugError> {
+        let outcome = self.hotplug.observe(signal, now)?;
+        if outcome.transition == Some(false) {
+            self.edid_retained = EdidRetention::EMPTY;
+            self.sink_facts = SinkFacts::NONE;
+            self.viewport_plan = None;
+        }
+        Ok(outcome)
+    }
+
+    /// Stable last-answer connection state for QueryChildStatus (never a
+    /// guessed transient): AlwaysConnected/Connected -> true, Disconnected ->
+    /// false. Debouncing uses the FSM's last stable answer per contract.
+    pub fn stable_connected(&self) -> bool {
+        matches!(self.hotplug.stable_state(), HotplugState::Connected)
+    }
+
+    /// Head-0 QueryChildStatus answer derived from `connector_input`
+    /// (`AlwaysConnected` -> `(true, true)` as today). While debouncing the
+    /// FSM reports `InvalidState`; answer with the last stable state, never a
+    /// guessed transition. Any other FSM error fails closed to disconnected.
+    /// Caller holds `state_lock`; pure model call.
+    pub fn child_connected_for_query(&self) -> bool {
+        match self.hotplug.connector_input(0, None) {
+            Ok(input) => input.polled && input.present,
+            Err(HotplugError::InvalidState) => self.stable_connected(),
+            Err(_) => false,
+        }
     }
 
     /// Validates `bytes` and copies the validated extent into `out` without
@@ -225,15 +288,22 @@ impl DisplayState {
         if extent > RETAINED_EDID_BYTES {
             return false;
         }
-        let current = self.edid_retained.generation;
-        let next = if current == 0 {
-            1
-        } else {
-            match current.checked_add(1) {
-                Some(g) if g != 0 => g,
-                _ => return false,
-            }
+        // WI-7 generation publish: accept the EDID stamp for the current FSM
+        // generation only after a stable Connected state (always true for
+        // AlwaysConnected); stale/not-connected fetches fail closed and leave
+        // the previous retention triple untouched.
+        let fsm_generation = self.hotplug.edid_generation();
+        let Some(next) = Self::encode_retention_generation(fsm_generation) else {
+            return false;
         };
+        let stamp = EdidStamp {
+            generation: fsm_generation,
+            blocks,
+            tag: 0,
+        };
+        if self.hotplug.accept_edid(stamp).is_err() {
+            return false;
+        }
         let mut src = [0u8; RETAINED_EDID_BYTES];
         src.copy_from_slice(candidate);
         // WI-3/WI-4 store flow: decode sink facts from the validated snapshot
@@ -267,10 +337,22 @@ impl DisplayState {
     /// retention is empty/invalid (fail-closed).
     pub fn retained_descriptor_source(&self) -> (u8, &[u8]) {
         let ret = &self.edid_retained;
-        if ret.is_servable() {
-            (ret.validated_blocks, &ret.buf[..])
-        } else {
-            (0, &[])
+        if !ret.is_servable() {
+            return (0, &[]);
         }
+        let Some(stamp_generation) = Self::decode_retention_generation(ret.generation) else {
+            return (0, &[]);
+        };
+        let stamp = EdidStamp {
+            generation: stamp_generation,
+            blocks: ret.validated_blocks,
+            tag: 0,
+        };
+        if validate_edid_stamp(self.hotplug.edid_generation(), stamp).is_err() {
+            // Stale-generation snapshot: fail closed exactly like no source
+            // (WI-1 synthetic fallback / exhaustion path).
+            return (0, &[]);
+        }
+        (ret.validated_blocks, &ret.buf[..])
     }
 }
