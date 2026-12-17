@@ -22,6 +22,22 @@ use nv_win_core::gpu::display::evo_channel_model::{
 };
 use nv_win_core::hw_gate::{Gate6Stage, GateDecision};
 
+/// Narrow gate-6 consult seam for the planner.
+///
+/// Production passes `PresentGate` (deny-by-default). Keeping the consult
+/// behind a small trait lets sibling tests exercise Allow-path plan shape
+/// with a fake gate without changing the production `opt_in_present: false`
+/// literal in `present_gate.rs`.
+pub trait Gate6Consult {
+    fn consult_gate6(&self, requested: Gate6Stage) -> GateDecision;
+}
+
+impl Gate6Consult for PresentGate {
+    fn consult_gate6(&self, requested: Gate6Stage) -> GateDecision {
+        PresentGate::consult_gate6(self, requested)
+    }
+}
+
 /// Ordered shell actions corresponding to the pure channel/ctxdma model.
 /// These values describe work only; they do not invoke RM or touch memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +123,7 @@ pub enum G5bPushPlanOutcome {
 /// fields written under that lock. This function does not issue either PUT
 /// or perform GET polling.
 pub fn plan_interlocked_publication(
-    gate: &PresentGate,
+    gate: &impl Gate6Consult,
     core: PutPublication,
     window: PutPublication,
     max_get_reads_per_channel: u16,
@@ -135,7 +151,7 @@ pub fn plan_interlocked_publication(
 /// fast-push caller contract; pure and nonblocking. Caller must hold the
 /// adapter `state_lock` because `consult_gate6` reads authorization fields
 /// that are written under that lock.
-pub fn consult_and_plan(gate: &PresentGate, request: &G5bRequest<'_>) -> G5bSeatOutcome {
+pub fn consult_and_plan(gate: &impl Gate6Consult, request: &G5bRequest<'_>) -> G5bSeatOutcome {
     let decision = gate.consult_gate6(Gate6Stage::FlipChain);
     if decision != GateDecision::Allow {
         return G5bSeatOutcome::Denied;
@@ -215,4 +231,159 @@ fn push_step(plan: &mut G5bStepPlan, step: G5bStep) -> bool {
     *slot = Some(step);
     plan.len = next_len;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nv_win_core::gpu::display::evo_channel_model::{
+        PlannedChannel, PushbufferDesc, ADDR_SYSMEM,
+    };
+    use nv_win_core::hw_gate::DenyReason;
+
+    struct AllowGate;
+
+    impl Gate6Consult for AllowGate {
+        fn consult_gate6(&self, _requested: Gate6Stage) -> GateDecision {
+            GateDecision::Allow
+        }
+    }
+
+    fn core_publication() -> PutPublication {
+        PutPublication {
+            channel: G5bPutChannel::Core,
+            put_value: 0x100,
+        }
+    }
+
+    fn window_publication() -> PutPublication {
+        PutPublication {
+            channel: G5bPutChannel::Window,
+            put_value: 0x200,
+        }
+    }
+
+    fn fixture_channel_plan() -> ChannelPlan {
+        let pb = PushbufferDesc {
+            phys_addr: 0x1000,
+            address_space: ADDR_SYSMEM,
+            cache_snoop: 0,
+        };
+        let channels = [
+            PlannedChannel {
+                kind: EvoChannelKind::Core,
+                instance: 0,
+                pushbuffer: Some(pb),
+                initial_put: 0,
+            },
+            PlannedChannel {
+                kind: EvoChannelKind::Window,
+                instance: 0,
+                pushbuffer: Some(pb),
+                initial_put: 0,
+            },
+        ];
+        match ChannelPlan::build(1, 2, 3, 4, 5, 6, &channels) {
+            Ok(plan) => plan,
+            Err(_) => panic!("fixture channel plan must build"),
+        }
+    }
+
+    fn expected_channel_plan() -> G5bStepPlan {
+        let steps = [
+            Some(G5bStep::EstablishInstMem),
+            Some(G5bStep::EstablishRamht),
+            Some(G5bStep::AllocateCommon),
+            Some(G5bStep::AllocateRoot),
+            Some(G5bStep::RegisterPushbuffer(EvoChannelKind::Core, 0)),
+            Some(G5bStep::AllocateChannel(EvoChannelKind::Core, 0)),
+            Some(G5bStep::RegisterPushbuffer(EvoChannelKind::Window, 0)),
+            Some(G5bStep::AllocateChannel(EvoChannelKind::Window, 0)),
+        ];
+        let mut plan = G5bStepPlan {
+            steps: [None; MAX_G5B_STEPS],
+            len: 0,
+        };
+        for (slot, step) in plan.steps.iter_mut().zip(steps) {
+            *slot = step;
+            plan.len += 1;
+        }
+        plan
+    }
+
+    #[test]
+    fn production_gate_denies_both_planners() {
+        let gate = PresentGate::new();
+        assert_eq!(
+            gate.consult_gate6(Gate6Stage::FlipChain),
+            GateDecision::Deny(DenyReason::NoOptIn)
+        );
+        assert_eq!(
+            plan_interlocked_publication(&gate, core_publication(), window_publication(), 8),
+            G5bPushPlanOutcome::Denied
+        );
+        let plan = fixture_channel_plan();
+        let request = G5bRequest {
+            channel_plan: &plan,
+            instmem_carve_ready: true,
+            ramht_ready: true,
+        };
+        assert_eq!(consult_and_plan(&gate, &request), G5bSeatOutcome::Denied);
+    }
+
+    #[test]
+    fn allow_gate_plans_core_then_window_put_pair() {
+        let outcome =
+            plan_interlocked_publication(&AllowGate, core_publication(), window_publication(), 8);
+        assert_eq!(
+            outcome,
+            G5bPushPlanOutcome::Plan(G5bPutPairPlan {
+                first: core_publication(),
+                second: window_publication(),
+                max_get_reads_per_channel: 8,
+            })
+        );
+    }
+
+    #[test]
+    fn allow_gate_rejects_wrong_channel_pair() {
+        let swapped_core = PutPublication {
+            channel: G5bPutChannel::Window,
+            put_value: 0x100,
+        };
+        let swapped_window = PutPublication {
+            channel: G5bPutChannel::Core,
+            put_value: 0x200,
+        };
+        assert_eq!(
+            plan_interlocked_publication(&AllowGate, swapped_core, window_publication(), 8),
+            G5bPushPlanOutcome::Invalid
+        );
+        assert_eq!(
+            plan_interlocked_publication(&AllowGate, core_publication(), swapped_window, 8),
+            G5bPushPlanOutcome::Invalid
+        );
+    }
+
+    #[test]
+    fn allow_gate_rejects_zero_get_budget() {
+        assert_eq!(
+            plan_interlocked_publication(&AllowGate, core_publication(), window_publication(), 0),
+            G5bPushPlanOutcome::Invalid
+        );
+    }
+
+    #[test]
+    fn allow_gate_plans_channel_step_order() {
+        let plan = fixture_channel_plan();
+        let request = G5bRequest {
+            channel_plan: &plan,
+            instmem_carve_ready: true,
+            ramht_ready: true,
+        };
+        assert_eq!(
+            consult_and_plan(&AllowGate, &request),
+            G5bSeatOutcome::PlanOnly(expected_channel_plan())
+        );
+    }
 }
