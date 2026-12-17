@@ -42,3 +42,59 @@ fn restart_from_timeout_must_not_replace_the_chain() {
         "restart must use restart_after_tdr only; a fresh chain resets the fence"
     );
 }
+
+/// C5 (`docs/MPO_HDR_VRR_KERNEL_WIRING_SPEC.md` §7-C5): while the gamma
+/// caps query/union claim no types, `DxgkDdiSetTargetGamma` must refuse
+/// every target/type/count with STATUS_NOT_SUPPORTED instead of
+/// returning SUCCESS without programming anything.
+#[test]
+fn set_target_gamma_refuses_while_gamma_caps_claim_none() {
+    let src = include_str!("../../../kernel-wddm/src/dxgk.rs");
+    let start = src
+        .find("fn dxgk_ddi_set_target_gamma(")
+        .expect("set-target-gamma handler");
+    let doc_start = src[..start]
+        .rfind("/// `DxgkDdiSetTargetGamma`")
+        .unwrap_or(start);
+    let rest = &src[doc_start..];
+    let end = rest.find("\n}").expect("handler end");
+    let handler = &rest[..end];
+    assert!(handler.contains("IRQL: PASSIVE_LEVEL"), "IRQL doc missing");
+    assert!(handler.contains("NtStatus::NOT_SUPPORTED.raw()"));
+    assert!(!handler.contains("NtStatus::SUCCESS"));
+
+    let mut caps = [0xffu8; 0x250];
+    nv_win_core::rmapi::fill_driver_caps_baseline(&mut caps).unwrap();
+    let at32 = |off: usize| u32::from_le_bytes(caps[off..off + 4].try_into().unwrap());
+    assert_eq!(
+        at32(0x30),
+        0,
+        "GammaRampCaps/ColorTransformCaps union must claim none"
+    );
+}
+
+/// R2a (`docs/DX12_WDDM2_KERNEL_CONTRACT_SPEC.md` §7-R2):
+/// BuildPagingBuffer counting must use the full documented operation
+/// index, saturate its counters, and drop the old `& 15` aliasing.
+#[test]
+fn build_paging_buffer_counting_uses_full_index_saturating() {
+    let src = include_str!("../../../kernel-wddm/src/dxgk.rs");
+    let counters = include_str!("../../../kernel-wddm/src/dxgk/paging_counters.rs");
+    let start = src
+        .find("fn dxgk_ddi_build_paging_buffer(")
+        .expect("build-paging-buffer handler");
+    let doc_start = src[..start]
+        .rfind("/// `DxgkDdiBuildPagingBuffer`")
+        .unwrap_or(start);
+    let rest = &src[doc_start..];
+    let end = rest.find("\n}").expect("handler end");
+    let handler = &rest[..end];
+    assert!(handler.contains("IRQL: PASSIVE_LEVEL"), "IRQL doc missing");
+    assert!(handler.contains("paging_counters::count_operation(arg.operation)"));
+    assert!(handler.contains("NtStatus::SUCCESS.raw()"));
+    assert!(!src.contains("PAGING_OPS[(arg.operation as usize) & 15]"));
+    assert!(counters.contains("paging_op_counter_slot(operation)"));
+    assert!(counters.contains("try_update(Ordering::Relaxed, Ordering::Relaxed"));
+    assert!(counters.contains("saturating_op_count_inc("));
+    assert!(!counters.contains("fetch_update"));
+}

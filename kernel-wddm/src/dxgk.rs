@@ -1488,6 +1488,8 @@ pub(crate) mod kmdod;
 /// Gate-6 single-predicate owner, re-exported for the GSP-session
 /// delegation seat (`gsp_session::ampere` consults it at StartDevice).
 pub use kmdod::present_gate::PresentGate;
+mod paging_counters;
+mod perf_availability;
 mod stop_trace;
 mod umd_private;
 
@@ -4170,22 +4172,31 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     )
                 };
                 out.fill(0);
-                // DXGK_NODE_PERFDATA: Frequency / MaxFrequency / MaxFrequencyOC (Hz)
-                // from the `nvml_policy_model` graphics ceiling. Utilization
-                // fields stay zero: no real submissions exist yet, so no
-                // utilization is fabricated (see TASKMGR_GPU_TELEMETRY.md).
+                // DXGK_NODE_PERFDATA (0x30 B): `node_perf_from` keeps the
+                // current Frequency live-only and the maxima as labelled
+                // policy ceilings. T2: the pointer-bearing CLK_GET_INFO
+                // reply shape is unvalidated, so the live clock argument is
+                // None -> Frequency wire 0 + KdNodeNF availability marker,
+                // never a policy ceiling masquerading as a current reading.
+                // Utilization fields stay zero: no real submissions exist
+                // yet (see TASKMGR_GPU_TELEMETRY.md). Voltages/latency stay
+                // unavailable (0 from the initial fill).
                 let arch = ctx
                     .adapter
                     .identity
                     .map_or(ArchFamily::Blackwell2, |id| id.arch_family);
-                let hz: u64 = u64::from(
-                    nv_win_core::gpu::nvml_policy_model::policy_for(arch)
-                        .clocks
-                        .graphics_max_khz,
-                ) * 1000;
-                out[0x00..0x08].copy_from_slice(&hz.to_le_bytes());
-                out[0x08..0x10].copy_from_slice(&hz.to_le_bytes());
-                out[0x10..0x18].copy_from_slice(&hz.to_le_bytes());
+                let policy = nv_win_core::gpu::nvml_policy_model::policy_for(arch);
+                let node = nv_win_core::gpu::telemetry::node_perf_from(&policy, None);
+                out[0x00..0x08].copy_from_slice(&node.frequency_hz.unwrap_or(0).to_le_bytes());
+                out[0x08..0x10].copy_from_slice(&node.max_frequency_hz.unwrap_or(0).to_le_bytes());
+                out[0x10..0x18]
+                    .copy_from_slice(&node.max_frequency_oc_hz.unwrap_or(0).to_le_bytes());
+                out[0x18..0x1c].copy_from_slice(&node.voltage_mv.unwrap_or(0).to_le_bytes());
+                out[0x1c..0x20].copy_from_slice(&node.voltage_max_mv.unwrap_or(0).to_le_bytes());
+                out[0x20..0x24].copy_from_slice(&node.voltage_max_oc_mv.unwrap_or(0).to_le_bytes());
+                out[0x28..0x30]
+                    .copy_from_slice(&node.max_transition_latency.unwrap_or(0).to_le_bytes());
+                perf_availability::record_node_perf_availability(&node);
                 NtStatus::SUCCESS.raw()
             }
         }
@@ -4240,12 +4251,14 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     )
                 };
                 out.fill(0);
-                // DXGK_ADAPTER_PERFDATA (d3dkmdt.h, 0x38 B), filled from a
-                // `telemetry::GpuTelemetrySnapshot` via
-                // `telemetry::to_adapter_perfdata`: live GSP temperature when
-                // read, memory clocks from the `nvml_policy_model` row.
-                // Fan/power stay 0 (not available) — the previous fixed
-                // Power=73 placeholder is gone; no fake telemetry.
+                // DXGK_ADAPTER_PERFDATA (d3dkmdt.h, 0x38 B), assembled by
+                // `telemetry::adapter_perfdata_from`: current memory clock,
+                // fan RPM, and power come ONLY from live snapshot values
+                // (none seated yet except gsp temperature -> wire 0 plus
+                // KdMemNA/KdPwrNA/KdFanNA availability markers), while
+                // MaxMemoryFrequency/MaxMemoryFrequencyOC carry only the
+                // labelled policy ceiling. The previous fixed Power=73
+                // placeholder is gone; no fake telemetry.
                 // +0x00 MemoryFrequency, +0x08 MaxMemoryFrequency, +0x10 MaxMemoryFrequencyOC,
                 // +0x28 FanRPM, +0x2c Power (0.1%), +0x30 Temperature (0.1 C)
                 let arch = ctx
@@ -4253,15 +4266,14 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     .identity
                     .map_or(ArchFamily::Blackwell2, |id| id.arch_family);
                 let policy = nv_win_core::gpu::nvml_policy_model::policy_for(arch);
-                let mem_hz = u64::from(policy.clocks.memory_max_khz) * 1000;
                 let snapshot = nv_win_core::gpu::telemetry::GpuTelemetrySnapshot {
                     temperature_deci_c: temp_deci_c,
-                    memory_clock_khz: Some(policy.clocks.memory_max_khz),
-                    max_memory_frequency_hz: Some(mem_hz),
-                    max_memory_frequency_oc_hz: Some(mem_hz),
+                    memory_clock_khz: None,
+                    max_memory_frequency_hz: None,
+                    max_memory_frequency_oc_hz: None,
                     ..nv_win_core::gpu::telemetry::GpuTelemetrySnapshot::default()
                 };
-                let perf = nv_win_core::gpu::telemetry::to_adapter_perfdata(&snapshot);
+                let perf = nv_win_core::gpu::telemetry::adapter_perfdata_from(&policy, &snapshot);
                 out[0x00..0x08]
                     .copy_from_slice(&perf.memory_frequency_hz.unwrap_or(0).to_le_bytes());
                 out[0x08..0x10]
@@ -4275,23 +4287,11 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                     .copy_from_slice(&perf.temperature_deci_c.unwrap_or(0).to_le_bytes());
                 // The wire has no validity bit, so a failed live read and a
                 // real 0.0 C both emit zero above. Distinguish them in the
-                // klog (spec §3 rule 2): KdTempNA records availability
-                // transitions only (a=1 unavailable, a=0 recovered, b=deci-C
-                // at the transition). The live GSP temperature read above
-                // remains the one real source; no fallback value is invented.
-                {
-                    static TEMP_AVAIL_LAST: core::sync::atomic::AtomicU64 =
-                        core::sync::atomic::AtomicU64::new(u64::MAX);
-                    record_if_changed(
-                        &TEMP_AVAIL_LAST,
-                        b"KdTempNA",
-                        u64::from(temp_deci_c.is_none()),
-                        u64::from(temp_deci_c.is_none()),
-                        u64::from(temp_deci_c.unwrap_or(0)),
-                        0,
-                        0,
-                    );
-                }
+                // klog (spec §3 rule 2): the helper logs availability
+                // transitions only (a=1 unavailable, a=0 recovered,
+                // b=value at the transition). The live GSP temperature read
+                // above remains the one real source; no fallback is invented.
+                perf_availability::record_adapter_perf_availability(temp_deci_c, &perf);
                 NtStatus::SUCCESS.raw()
             }
         }
@@ -4416,7 +4416,7 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             klog::record(b"DdiCnt1", c(0), c(1), c(2), c(3));
             klog::record(b"DdiCnt2", c(4), c(5), c(6), c(7));
             klog::record(b"DdiCnt3", c(8), c(9), u64::from(n), 0);
-            let p = |i: usize| u64::from(PAGING_OPS[i].load(Ordering::Relaxed));
+            let p = paging_counters::read_slot;
             klog::record(b"PgOps1", p(0), p(1), p(2), p(3));
             klog::record(b"PgOps2", p(4), p(5), p(6), p(7));
             klog::record(b"PgOps3", p(8), p(9), p(10), p(11));
@@ -6131,12 +6131,12 @@ unsafe extern "system" fn dxgk_ddi_destroy_context(h_context: Pvoid) -> NtStatus
 /// 4 query_child_status, 5 enum_cofunc, 6 interrupt, 7 dpc, 8 create_allocation, 9 query_engine_status.
 static DDI_COUNT: [core::sync::atomic::AtomicU32; 10] =
     [const { core::sync::atomic::AtomicU32::new(0) }; 10];
-static PAGING_OPS: [core::sync::atomic::AtomicU32; 16] =
-    [const { core::sync::atomic::AtomicU32::new(0) }; 16];
 fn ddi_count(i: usize) {
     DDI_COUNT[i].fetch_add(1, Ordering::Relaxed);
 }
 
+/// `DxgkDdiBuildPagingBuffer`. IRQL: PASSIVE_LEVEL [D] (always PASSIVE;
+/// supporting code should be pageable [D]).
 unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
     miniport_device_context: Pvoid,
     args: Pvoid,
@@ -6149,7 +6149,7 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
     // SAFETY: args is the dxgkrnl-owned DDI argument block for this call, null-checked at handler entry
     let arg = unsafe { &*args.cast::<DxgkArgBuildPagingBuffer>() };
     ddi_count(0);
-    PAGING_OPS[(arg.operation as usize) & 15].fetch_add(1, Ordering::Relaxed);
+    paging_counters::count_operation(arg.operation);
     {
         // Paging-operation decode decision (real Operation field): the
         // CE-emitter plan execution stays with the existing inline op
@@ -6802,6 +6802,8 @@ fn warp_mscb_escape(buf: &mut [u8]) -> Option<NtStatusRaw> {
     Some(NtStatus::SUCCESS.raw())
 }
 
+/// `DxgkDdiEscape`. IRQL: PASSIVE_LEVEL [D] (escape marshaling
+/// contract; user-pointer copies require PASSIVE_LEVEL).
 unsafe extern "system" fn dxgk_ddi_escape(
     miniport_device_context: Pvoid,
     escape: *const DxgkArgEscape,
@@ -6825,6 +6827,13 @@ unsafe extern "system" fn dxgk_ddi_escape(
             esc.private_driver_data_size as usize,
         )
     };
+    // T4-refuse (`docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md` §6/T4):
+    // pointer-bearing CLK_GET_INFO has no validated live-forward shape;
+    // refuse before any marshaling/write so the caller buffer is untouched.
+    // IRQL: PASSIVE_LEVEL (escape marshaling contract).
+    if nv_win_abi::escape_params::is_clk_get_info_escape(buf) {
+        return NtStatus::NOT_SUPPORTED.raw();
+    }
     // Foreign (non-NVIDIA) escapes, e.g. WARP `MSCB_Escape` during d3d10warp `CreateDevice`
     // (`docs/UMD_D3D11_CONTRACT.md` §9): never interpret the payload; log size + first two dwords (rate-limited)
     // and return a defined NTSTATUS (STATUS_NOT_SUPPORTED) without touching RM/GSP state.
@@ -6952,15 +6961,15 @@ unsafe extern "system" fn dxgk_ddi_escape(
             }
         }
     }
-    // Handle pointer-bearing `NV2080_CTRL_CMD_BUS_GET_INFO` (`0x2080_1802`) and
-    // `NV2080_CTRL_CMD_CLK_GET_INFO` (`0x2080_1002`) at PASSIVE_LEVEL for D3DKMTEscape callers
-    // (such as `nvml.dll` / `nvidia-smi` / `nvcuda64.dll`).
+    // Handle pointer-bearing `NV2080_CTRL_CMD_BUS_GET_INFO` (`0x2080_1802`) at
+    // PASSIVE_LEVEL for D3DKMTEscape callers (such as `nvml.dll` /
+    // `nvidia-smi` / `nvcuda64.dll`). CLK_GET_INFO is refused earlier above.
     if buf.len() >= 0x50 {
         let eid = u32_at(buf, 0x10).unwrap_or(0);
         let (esc_cmd, hdr16, status_off) = if eid == 0x0500_002b && buf.len() >= 0x54 {
             let cmd = u32_at(buf, 0x38).unwrap_or(0);
             let psize = u32_at(buf, 0x3c).unwrap_or(0) as usize;
-            if (cmd == 0x2080_1802 || cmd == 0x2080_1002) && psize >= 16 {
+            if cmd == 0x2080_1802 && psize >= 16 {
                 let mut h = [0u8; 16];
                 h.copy_from_slice(&buf[0x44..0x54]);
                 (cmd, h, 0x40usize)
@@ -6971,7 +6980,7 @@ unsafe extern "system" fn dxgk_ddi_escape(
             let cmd = u32_at(buf, 0x38).unwrap_or(0);
             let params_uptr = u64_at(buf, 0x40).unwrap_or(0);
             let psize = u32_at(buf, 0x48).unwrap_or(0) as usize;
-            if (cmd == 0x2080_1802 || cmd == 0x2080_1002)
+            if cmd == 0x2080_1802
                 && psize >= 16
                 && params_uptr >= 0x10000
                 && params_uptr < 0x0000_7fff_ffff_0000
@@ -7088,34 +7097,6 @@ unsafe extern "system" fn dxgk_ddi_escape(
                     buf[0x2c..0x30].copy_from_slice(&0u32.to_le_bytes());
                     return NtStatus::SUCCESS.raw();
                 }
-            }
-        } else if esc_cmd == 0x2080_1002 {
-            let cnt = u32_at(&hdr16, 4).unwrap_or(0) as usize;
-            let uptr = u64_at(&hdr16, 8).unwrap_or(0);
-            if cnt > 0 && cnt <= 32 && uptr >= 0x10000 && uptr < 0x0000_7fff_ffff_0000 {
-                let mut entry = [0u8; 28];
-                for i in 0..cnt {
-                    let ea = uptr.wrapping_add((i * 28) as u64);
-                    // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(ea as *const u8, entry.as_mut_ptr(), 28);
-                    }
-                    let dom = u32_at(&entry, 4).unwrap_or(0);
-                    let freq_khz: u32 = match dom {
-                        0x0000_0020 | 0x0000_0040 => 14_000_000,
-                        0x0000_0001 | 0x0000_0080 | 0x0001_0000 => 2_407_000,
-                        _ => 1_500_000,
-                    };
-                    entry[8..12].copy_from_slice(&freq_khz.to_le_bytes());
-                    entry[12..16].copy_from_slice(&freq_khz.to_le_bytes());
-                    // SAFETY: source/destination ranges were validated by the escape parse and pointer-range checks above; the copy length is the validated payload size
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(entry.as_ptr(), ea as *mut u8, 28);
-                    }
-                }
-                buf[status_off..status_off + 4].copy_from_slice(&0u32.to_le_bytes());
-                buf[0x2c..0x30].copy_from_slice(&0u32.to_le_bytes());
-                return NtStatus::SUCCESS.raw();
             }
         }
     }
@@ -8181,8 +8162,14 @@ unsafe extern "system" fn dxgk_ddi_set_timings_from_vid_pn(
     NtStatus::SUCCESS.raw()
 }
 
+/// `DxgkDdiSetTargetGamma`. IRQL: PASSIVE_LEVEL [D] (always PASSIVE;
+/// supporting code should be pageable [D]). Deny-by-default while
+/// `GammaRampCaps`/`ColorTransformCaps` and `DXGK_TARGET_GAMMA_CAPS`
+/// claim no gamma types [D] (MPO/HDR/VRR spec §7-C5): return
+/// STATUS_NOT_SUPPORTED for every target/ramp type/count without
+/// reading args or programming a LUT. OQ-4 ruled deny-by-default.
 unsafe extern "system" fn dxgk_ddi_set_target_gamma(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
-    NtStatus::SUCCESS.raw()
+    NtStatus::NOT_SUPPORTED.raw()
 }
 
 unsafe extern "system" fn dxgk_ddi_set_target_content_type(

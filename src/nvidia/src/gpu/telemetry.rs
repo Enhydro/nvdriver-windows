@@ -10,6 +10,9 @@
 use super::nvml_policy_model::{NvmlPolicy, PcieGen};
 use nv_win_abi::NvStatus;
 
+mod perf;
+pub use perf::{adapter_perfdata_from, node_perf_from, power_tenths_percent, NodePerfData};
+
 /// Fixed control IDs present in this repository's RM dispatcher.
 ///
 /// IDs are cross-referenced with `rmapi/controls.rs`; the source headers differ in coverage and

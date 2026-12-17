@@ -8,6 +8,10 @@ use nv_win_core::gpu::nvml_policy_model::{policy_for, report_from_snapshot, Pcie
 use nv_win_core::gpu::telemetry::{to_adapter_perfdata, GpuTelemetrySnapshot};
 
 const DXGK: &str = include_str!("../../../kernel-wddm/src/dxgk.rs");
+const DXGK_PERF_AVAIL: &str = include_str!("../../../kernel-wddm/src/dxgk/perf_availability.rs");
+const ADMIN: &str = include_str!("../../../kernel-wddm/src/admin.rs");
+const ESCAPE_PARAMS: &str = include_str!("../../../src/common/abi/src/escape_params.rs");
+const CONTROLS: &str = include_str!("../../../src/nvidia/src/rmapi/controls.rs");
 
 fn source_section<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
     let start_at = source.find(start).unwrap_or(source.len());
@@ -198,6 +202,126 @@ fn source_classifier_rejects_synthetic_mutants() {
 }
 
 #[test]
+fn kmd_escape_refuses_clk_get_info_without_fabricated_table() {
+    // T4-refuse (`docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md` §6/T4):
+    // the KMD escape handler must classify CLK_GET_INFO through the pure
+    // `is_clk_get_info_escape` predicate, return STATUS_NOT_SUPPORTED
+    // before any marshaling/write (caller buffer untouched), and carry
+    // no hard-coded clock-domain table.
+    let escape = source_section(
+        DXGK,
+        "unsafe extern \"system\" fn dxgk_ddi_escape(",
+        "unsafe extern \"system\" fn dxgk_ddi_interrupt_routine(",
+    );
+    let refuse_at = escape
+        .find("nv_win_abi::escape_params::is_clk_get_info_escape(buf)")
+        .expect("T4 CLK refusal predicate call missing");
+    let head = &escape[refuse_at..];
+    let return_at = head
+        .find("return NtStatus::NOT_SUPPORTED.raw();")
+        .expect("T4 CLK refusal must return STATUS_NOT_SUPPORTED");
+    let branch = &head[..return_at];
+    assert!(
+        !branch.contains("copy_nonoverlapping") && !branch.contains("copy_from_slice"),
+        "T4 CLK refusal must not touch the caller buffer"
+    );
+    for fabricated in ["14_000_000", "2_407_000", "1_500_000", "0x2080_1002"] {
+        assert!(
+            !escape.contains(fabricated),
+            "fabricated CLK escape constant survived: {fabricated}"
+        );
+    }
+    assert!(
+        !escape.contains("esc_cmd == 0x2080_1002"),
+        "fabricated CLK escape branch survived"
+    );
+}
+
+#[test]
+fn admin_refuses_clk_get_info_without_fabricated_domain_table() {
+    // T4 (`docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md` §6/T4): the admin
+    // route must refuse pointer-bearing CLK_GET_INFO before copying user
+    // params (caller buffer untouched, no fabricated kHz table).
+    let handler = source_section(
+        ADMIN,
+        "unsafe fn handle_admin_rm_control_nvos54(",
+        "unsafe fn handle_admin_device_control(",
+    );
+    let refuse_at = handler
+        .find("req.cmd == nv_win_abi::escape_params::CMD_CLK_GET_INFO")
+        .expect("admin CLK_GET_INFO refusal missing");
+    let first_user_copy = handler
+        .find("copy_from_user(req.params")
+        .expect("admin bounce-copy anchor missing");
+    assert!(
+        refuse_at < first_user_copy,
+        "admin CLK refusal must precede the params copy so the caller buffer stays untouched"
+    );
+    let head = &handler[refuse_at..];
+    assert!(
+        head.contains("req.status = NvStatus::NOT_SUPPORTED.0;"),
+        "admin CLK refusal must report NOT_SUPPORTED"
+    );
+    for fabricated in [
+        "clk_freq_khz_for_domain",
+        "write_clk_entry_freqs",
+        "14_000_000",
+        "2_407_000",
+        "1_500_000",
+        "0x2080_1002",
+    ] {
+        assert!(
+            !handler.contains(fabricated),
+            "fabricated admin CLK artifact survived: {fabricated}"
+        );
+    }
+    assert!(
+        !ESCAPE_PARAMS.contains("clk_freq_khz_for_domain"),
+        "fabricated CLK domain helper survived in escape_params"
+    );
+    assert!(
+        !ESCAPE_PARAMS.contains("write_clk_entry_freqs"),
+        "fabricated CLK entry writer survived in escape_params"
+    );
+    for fabricated in ["14_000_000", "2_407_000", "1_500_000"] {
+        assert!(
+            !ESCAPE_PARAMS.contains(fabricated),
+            "fabricated CLK constant survived in escape_params: {fabricated}"
+        );
+    }
+}
+
+#[test]
+fn local_dispatcher_handle_clk_info_refuses_without_fabricated_constants() {
+    // T5 (`docs/TELEMETRY_NVML_KERNEL_WIRING_SPEC.md` §6 T4/T5): the
+    // local dispatcher has no live clock source and must return
+    // NOT_SUPPORTED without writing per-PCI-ID kHz values or an empty-list OK.
+    let handler = source_section(
+        CONTROLS,
+        "fn handle_clk_info(",
+        "#[inline(never)]\nfn handle_pmgr_power(",
+    );
+    assert!(
+        handler.contains("NvStatus::NOT_SUPPORTED"),
+        "handle_clk_info must refuse with NOT_SUPPORTED"
+    );
+    for fabricated in [
+        "2_407_000",
+        "1_530_000",
+        "14_000_000",
+        "877_000",
+        "0x2b85",
+        "wr32(",
+        "return NvStatus::OK;",
+    ] {
+        assert!(
+            !handler.contains(fabricated),
+            "fabricated local-dispatch CLK artifact survived: {fabricated}"
+        );
+    }
+}
+
+#[test]
 fn node_runtime_fields_remain_zero_until_scheduler_accounting_exists() {
     let node = source_section(
         DXGK,
@@ -210,7 +334,40 @@ fn node_runtime_fields_remain_zero_until_scheduler_accounting_exists() {
 }
 
 #[test]
-#[ignore = "known divergence: dxgk.rs seeds adapter memory clock and both maxima from nvml_policy_model, not a live clock RM read"]
+fn kmd_adapter_perfdata_uses_policy_only_through_builder_and_marks_unavailable() {
+    // T3: the KMD arm must not copy a policy memory ceiling into the
+    // current field (nor into the snapshot's policy-max slots); the pure
+    // builder owns policy maxima, and every live-only current has an
+    // availability-transition marker when absent.
+    let arm = adapter_perfdata_arm();
+    assert!(arm.contains("adapter_perfdata_from(&policy, &snapshot)"));
+    assert!(!arm.contains("memory_max_khz"));
+    assert!(!arm.contains(".clocks"));
+    let snapshot = adapter_snapshot_initializer();
+    for field in [
+        "memory_clock_khz",
+        "max_memory_frequency_hz",
+        "max_memory_frequency_oc_hz",
+    ] {
+        assert_eq!(assignment(snapshot, field), Some("None"), "{field}");
+    }
+    assert!(arm.contains("perf_availability::record_adapter_perf_availability(temp_deci_c, &perf)"));
+    let helper = source_section(
+        DXGK_PERF_AVAIL,
+        "pub(super) fn record_adapter_perf_availability(",
+        "\n}\n",
+    );
+    for tag in [
+        "b\"KdMemNA\"",
+        "b\"KdPwrNA\"",
+        "b\"KdFanNA\"",
+        "b\"KdTempNA\"",
+    ] {
+        assert!(helper.contains(tag), "missing availability marker {tag}");
+    }
+}
+
+#[test]
 fn adapter_memory_frequency_fields_are_live_rm_samples_or_unavailable() {
     let snapshot = adapter_snapshot_initializer();
     for field in [
@@ -231,7 +388,6 @@ fn adapter_memory_frequency_fields_are_live_rm_samples_or_unavailable() {
 }
 
 #[test]
-#[ignore = "known divergence: AdapterPerfDataCaps currently writes fixed maximum constants; their source/layout is not proven as hardware-reported telemetry"]
 fn adapter_perfdata_caps_are_hardware_derived_or_unavailable() {
     let caps = source_section(
         DXGK,
@@ -246,15 +402,35 @@ fn adapter_perfdata_caps_are_hardware_derived_or_unavailable() {
 }
 
 #[test]
-#[ignore = "known divergence: NodePerfData frequency triplet is currently populated from a policy ceiling rather than a live clock sample"]
 fn node_frequency_fields_are_live_rm_samples_or_unavailable() {
     let node = source_section(
         DXGK,
         "Some(QueryAdapterInfoType::NodePerfData) => {",
         "Some(QueryAdapterInfoType::AdapterPerfData) => {",
     );
-    assert!(!node.contains("nvml_policy_model::policy_for"));
+    // T2: current Frequency comes from node_perf_from's live argument
+    // (currently None with the unvalidated CLK pointer-list shape), never
+    // from the policy row; policy supplies only the labelled maxima inside
+    // the pure builder.
+    assert!(node.contains("node_perf_from(&policy, None)"));
     assert!(!node.contains("graphics_max_khz"));
+    assert!(!node.contains(".clocks"));
+    assert!(node.contains("node.frequency_hz.unwrap_or(0)"));
+    assert!(node.contains("perf_availability::record_node_perf_availability(&node)"));
+    let helper = source_section(
+        DXGK_PERF_AVAIL,
+        "pub(super) fn record_node_perf_availability(",
+        "/// T3 availability markers",
+    );
+    assert!(helper.contains("b\"KdNodeNF\""));
+    assert!(helper.contains("record_perf_availability("));
+    let shared = source_section(
+        DXGK_PERF_AVAIL,
+        "fn record_perf_availability(",
+        "/// T2 availability marker",
+    );
+    assert!(shared.contains("let unavailable = u64::from(value.is_none());"));
+    assert!(shared.contains("record_if_changed("));
 }
 
 #[test]
