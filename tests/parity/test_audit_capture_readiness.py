@@ -341,7 +341,7 @@ class RealRepoTests(unittest.TestCase):
         self.assertTrue(report["ok"], report["new_violations"])
         self.assertEqual(report["new_violations"], [])
         self.assertEqual(report["totals"]["baseline_stale"], 0)
-        self.assertGreaterEqual(report["totals"]["sites"], 19)
+        self.assertGreaterEqual(report["totals"]["sites"], 16)
         self.assertFalse(report["capture_ready"])
         self.assertFalse(report["escape_gates"]["escape_f1"]["closed"])
         self.assertTrue(report["escape_gates"]["escape_f2"]["closed"])

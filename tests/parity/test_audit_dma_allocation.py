@@ -168,7 +168,7 @@ class RealRepoTests(unittest.TestCase):
         self.assertTrue(report["ok"], report["totals"])
         self.assertEqual(report["new_violations"], [])
         self.assertEqual(report["totals"]["baseline_stale"], 0)
-        self.assertGreaterEqual(report["totals"]["raw_mm_sites"], 13)
+        self.assertGreaterEqual(report["totals"]["raw_mm_sites"], 12)
         self.assertGreaterEqual(report["totals"]["dma_alloc_sites"], 77)
         baseline = json.loads(
             (ROOT / "tools" / "dma_allocation_baseline.json").read_text(

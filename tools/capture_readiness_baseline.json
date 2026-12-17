@@ -49,18 +49,6 @@
       "kind": "escape_f1_raw_copy"
     },
     {
-      "detail": "core::ptr::copy_nonoverlapping(ea as *const u8, entry.as_mut_ptr(), 28);",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "fn": "dxgk_ddi_escape",
-      "kind": "escape_f1_raw_copy"
-    },
-    {
-      "detail": "core::ptr::copy_nonoverlapping(entry.as_ptr(), ea as *mut u8, 28);",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "fn": "dxgk_ddi_escape",
-      "kind": "escape_f1_raw_copy"
-    },
-    {
       "detail": "core::ptr::copy_nonoverlapping(eslice.as_ptr(), gr_uptr as *mut u8, bytes)",
       "file": "kernel-wddm/src/dxgk.rs",
       "fn": "dxgk_ddi_escape",
@@ -83,12 +71,6 @@
       "file": "kernel-wddm/src/dxgk.rs",
       "fn": "dxgk_ddi_escape",
       "kind": "escape_f1_raw_copy"
-    },
-    {
-      "detail": "let ea = uptr.wrapping_add((i * 28) as u64);",
-      "file": "kernel-wddm/src/dxgk.rs",
-      "fn": "dxgk_ddi_escape",
-      "kind": "escape_f1_wrapping_add"
     },
     {
       "detail": "(raw + 0xfff) & !0xfff",

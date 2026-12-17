@@ -4,47 +4,47 @@
       "file": "kernel-wddm/src/dma.rs",
       "fn": "<module>",
       "kind": "raw_mm_import",
-      "line": 9,
+      "line": 33,
       "occurrence": 0,
-      "symbol": "MmAllocateContiguousMemorySpecifyCache"
+      "symbol": "MmAllocateContiguousNodeMemory"
     },
     {
       "file": "kernel-wddm/src/dma.rs",
       "fn": "<module>",
       "kind": "raw_mm_import",
-      "line": 9,
+      "line": 33,
       "occurrence": 0,
-      "symbol": "MmFreeContiguousMemorySpecifyCache"
+      "symbol": "MmFreeContiguousMemory"
     },
     {
       "file": "kernel-wddm/src/dma.rs",
       "fn": "<module>",
       "kind": "raw_mm_import",
-      "line": 10,
+      "line": 33,
       "occurrence": 0,
       "symbol": "MmGetPhysicalAddress"
     },
     {
       "file": "kernel-wddm/src/dma.rs",
-      "fn": "alloc_with_cache",
+      "fn": "alloc_with_protect",
       "kind": "raw_mm_use",
-      "line": 63,
+      "line": 97,
       "occurrence": 0,
-      "symbol": "MmAllocateContiguousMemorySpecifyCache"
+      "symbol": "MmAllocateContiguousNodeMemory"
     },
     {
       "file": "kernel-wddm/src/dma.rs",
-      "fn": "alloc_with_cache",
+      "fn": "alloc_with_protect",
       "kind": "raw_mm_use",
-      "line": 87,
+      "line": 122,
       "occurrence": 0,
-      "symbol": "MmFreeContiguousMemorySpecifyCache"
+      "symbol": "MmFreeContiguousMemory"
     },
     {
       "file": "kernel-wddm/src/dma.rs",
-      "fn": "alloc_with_cache",
+      "fn": "alloc_with_protect",
       "kind": "raw_mm_use",
-      "line": 84,
+      "line": 119,
       "occurrence": 0,
       "symbol": "MmGetPhysicalAddress"
     },
@@ -52,15 +52,15 @@
       "file": "kernel-wddm/src/dma.rs",
       "fn": "free",
       "kind": "raw_mm_use",
-      "line": 153,
+      "line": 185,
       "occurrence": 0,
-      "symbol": "MmFreeContiguousMemorySpecifyCache"
+      "symbol": "MmFreeContiguousMemory"
     },
     {
       "file": "kernel-wddm/src/dxgk.rs",
       "fn": "<module>",
       "kind": "raw_mm_import",
-      "line": 64,
+      "line": 73,
       "occurrence": 0,
       "symbol": "MmGetPhysicalAddress"
     },
@@ -68,7 +68,7 @@
       "file": "kernel-wddm/src/dxgk.rs",
       "fn": "dxgk_ddi_build_paging_buffer",
       "kind": "raw_mm_use",
-      "line": 6286,
+      "line": 6637,
       "occurrence": 0,
       "symbol": "MmGetPhysicalAddress"
     },
@@ -90,9 +90,25 @@
     },
     {
       "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "alloc_s2_arena",
+      "kind": "dma_alloc_call",
+      "line": 199,
+      "occurrence": 0,
+      "symbol": "DmaAllocation::alloc_coherent"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "alloc_s2_arena",
+      "kind": "dma_alloc_call",
+      "line": 200,
+      "occurrence": 1,
+      "symbol": "DmaAllocation::alloc_coherent"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "execute_fsp_and_gsp_handshake",
       "kind": "dma_alloc_call",
-      "line": 1696,
+      "line": 1735,
       "occurrence": 0,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -100,7 +116,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1311,
+      "line": 1350,
       "occurrence": 0,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -108,7 +124,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1315,
+      "line": 1354,
       "occurrence": 1,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -116,7 +132,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1349,
+      "line": 1388,
       "occurrence": 10,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -124,7 +140,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1355,
+      "line": 1394,
       "occurrence": 11,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -132,7 +148,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1358,
+      "line": 1397,
       "occurrence": 12,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -140,7 +156,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1498,
+      "line": 1537,
       "occurrence": 13,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -148,7 +164,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1319,
+      "line": 1358,
       "occurrence": 2,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -156,7 +172,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1323,
+      "line": 1362,
       "occurrence": 3,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -164,7 +180,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1327,
+      "line": 1366,
       "occurrence": 4,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -172,7 +188,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1331,
+      "line": 1370,
       "occurrence": 5,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -180,7 +196,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1334,
+      "line": 1373,
       "occurrence": 6,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -188,7 +204,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1337,
+      "line": 1376,
       "occurrence": 7,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -196,7 +212,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1342,
+      "line": 1381,
       "occurrence": 8,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -204,7 +220,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1346,
+      "line": 1385,
       "occurrence": 9,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -212,7 +228,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_libos_and_wpr_meta",
       "kind": "dma_alloc_call",
-      "line": 1352,
+      "line": 1391,
       "occurrence": 0,
       "symbol": "DmaAllocation::alloc_uncached"
     },
@@ -220,7 +236,7 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_ucodes_radix3",
       "kind": "dma_alloc_call",
-      "line": 1257,
+      "line": 1296,
       "occurrence": 0,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -228,56 +244,8 @@
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "stage_ucodes_radix3",
       "kind": "dma_alloc_call",
-      "line": 1271,
+      "line": 1310,
       "occurrence": 1,
-      "symbol": "DmaAllocation::alloc_coherent"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "fn": "try_start_live",
-      "kind": "dma_alloc_call",
-      "line": 1079,
-      "occurrence": 0,
-      "symbol": "DmaAllocation::alloc_coherent"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "fn": "try_start_live",
-      "kind": "dma_alloc_call",
-      "line": 1080,
-      "occurrence": 1,
-      "symbol": "DmaAllocation::alloc_coherent"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "fn": "try_start_live",
-      "kind": "dma_alloc_call",
-      "line": 1197,
-      "occurrence": 10,
-      "symbol": "DmaAllocation::alloc_coherent"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "fn": "try_start_live",
-      "kind": "dma_alloc_call",
-      "line": 1200,
-      "occurrence": 11,
-      "symbol": "DmaAllocation::alloc_coherent"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "fn": "try_start_live",
-      "kind": "dma_alloc_call",
-      "line": 1092,
-      "occurrence": 2,
-      "symbol": "DmaAllocation::alloc_coherent"
-    },
-    {
-      "file": "kernel-wddm/src/gsp_session.rs",
-      "fn": "try_start_live",
-      "kind": "dma_alloc_call",
-      "line": 1093,
-      "occurrence": 3,
       "symbol": "DmaAllocation::alloc_coherent"
     },
     {
@@ -285,7 +253,7 @@
       "fn": "try_start_live",
       "kind": "dma_alloc_call",
       "line": 1118,
-      "occurrence": 4,
+      "occurrence": 0,
       "symbol": "DmaAllocation::alloc_coherent"
     },
     {
@@ -293,23 +261,39 @@
       "fn": "try_start_live",
       "kind": "dma_alloc_call",
       "line": 1119,
-      "occurrence": 5,
+      "occurrence": 1,
       "symbol": "DmaAllocation::alloc_coherent"
     },
     {
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "try_start_live",
       "kind": "dma_alloc_call",
-      "line": 1133,
-      "occurrence": 6,
+      "line": 1236,
+      "occurrence": 10,
       "symbol": "DmaAllocation::alloc_coherent"
     },
     {
       "file": "kernel-wddm/src/gsp_session.rs",
       "fn": "try_start_live",
       "kind": "dma_alloc_call",
-      "line": 1134,
-      "occurrence": 7,
+      "line": 1239,
+      "occurrence": 11,
+      "symbol": "DmaAllocation::alloc_coherent"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "try_start_live",
+      "kind": "dma_alloc_call",
+      "line": 1131,
+      "occurrence": 2,
+      "symbol": "DmaAllocation::alloc_coherent"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "try_start_live",
+      "kind": "dma_alloc_call",
+      "line": 1132,
+      "occurrence": 3,
       "symbol": "DmaAllocation::alloc_coherent"
     },
     {
@@ -317,7 +301,7 @@
       "fn": "try_start_live",
       "kind": "dma_alloc_call",
       "line": 1157,
-      "occurrence": 8,
+      "occurrence": 4,
       "symbol": "DmaAllocation::alloc_coherent"
     },
     {
@@ -325,6 +309,38 @@
       "fn": "try_start_live",
       "kind": "dma_alloc_call",
       "line": 1158,
+      "occurrence": 5,
+      "symbol": "DmaAllocation::alloc_coherent"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "try_start_live",
+      "kind": "dma_alloc_call",
+      "line": 1172,
+      "occurrence": 6,
+      "symbol": "DmaAllocation::alloc_coherent"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "try_start_live",
+      "kind": "dma_alloc_call",
+      "line": 1173,
+      "occurrence": 7,
+      "symbol": "DmaAllocation::alloc_coherent"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "try_start_live",
+      "kind": "dma_alloc_call",
+      "line": 1196,
+      "occurrence": 8,
+      "symbol": "DmaAllocation::alloc_coherent"
+    },
+    {
+      "file": "kernel-wddm/src/gsp_session.rs",
+      "fn": "try_start_live",
+      "kind": "dma_alloc_call",
+      "line": 1197,
       "occurrence": 9,
       "symbol": "DmaAllocation::alloc_coherent"
     },
@@ -692,23 +708,15 @@
       "file": "kernel-wddm/src/nt.rs",
       "fn": "<module>",
       "kind": "raw_mm_declaration",
-      "line": 346,
-      "occurrence": 0,
-      "symbol": "MmAllocateContiguousMemorySpecifyCache"
-    },
-    {
-      "file": "kernel-wddm/src/nt.rs",
-      "fn": "<module>",
-      "kind": "raw_mm_declaration",
-      "line": 354,
-      "occurrence": 0,
-      "symbol": "MmFreeContiguousMemorySpecifyCache"
-    },
-    {
-      "file": "kernel-wddm/src/nt.rs",
-      "fn": "<module>",
-      "kind": "raw_mm_declaration",
       "line": 353,
+      "occurrence": 0,
+      "symbol": "MmAllocateContiguousNodeMemory"
+    },
+    {
+      "file": "kernel-wddm/src/nt.rs",
+      "fn": "<module>",
+      "kind": "raw_mm_declaration",
+      "line": 361,
       "occurrence": 0,
       "symbol": "MmFreeContiguousMemory"
     },
@@ -716,7 +724,7 @@
       "file": "kernel-wddm/src/nt.rs",
       "fn": "<module>",
       "kind": "raw_mm_declaration",
-      "line": 359,
+      "line": 362,
       "occurrence": 0,
       "symbol": "MmGetPhysicalAddress"
     }

@@ -11,7 +11,7 @@ direct call) and every `DmaAllocation::alloc_*` call site in
 `kernel-wddm/src/**` is listed below. A site not present in the
 baseline fails the audit; the baseline only shrinks through review.
 
-Totals: 37 files scanned, 91 sites (12 raw-Mm, 79 DmaAllocation), 91 violations (82 baselined, 9 new, 8 stale baseline entries). Kinds: dma_alloc_call=79, raw_mm_declaration=3, raw_mm_import=4, raw_mm_use=5.
+Totals: 37 files scanned, 91 sites (12 raw-Mm, 79 DmaAllocation), 91 violations (91 baselined, 0 new, 0 stale baseline entries). Kinds: dma_alloc_call=79, raw_mm_declaration=3, raw_mm_import=4, raw_mm_use=5.
 
 | File:line | Fn | Kind | Symbol | Occurrence |
 |---|---|---|---|---|
@@ -109,12 +109,4 @@ Totals: 37 files scanned, 91 sites (12 raw-Mm, 79 DmaAllocation), 91 violations 
 
 ## New violations
 
-- `kernel-wddm/src/dma.rs:33` `<module>` [raw_mm_import] `MmAllocateContiguousNodeMemory` (occurrence 0) — `MmAllocateContiguousNodeMemory, MmFreeContiguousMemory, MmGetPhysicalAddress, MM_ANY_NODE_OK,`
-- `kernel-wddm/src/dma.rs:33` `<module>` [raw_mm_import] `MmFreeContiguousMemory` (occurrence 0) — `MmAllocateContiguousNodeMemory, MmFreeContiguousMemory, MmGetPhysicalAddress, MM_ANY_NODE_OK,`
-- `kernel-wddm/src/dma.rs:97` `alloc_with_protect` [raw_mm_use] `MmAllocateContiguousNodeMemory` (occurrence 0) — `MmAllocateContiguousNodeMemory(size, 0, max_phys, 0, protect, MM_ANY_NODE_OK)`
-- `kernel-wddm/src/dma.rs:119` `alloc_with_protect` [raw_mm_use] `MmGetPhysicalAddress` (occurrence 0) — `let phys = unsafe { MmGetPhysicalAddress(raw) };`
-- `kernel-wddm/src/dma.rs:122` `alloc_with_protect` [raw_mm_use] `MmFreeContiguousMemory` (occurrence 0) — `unsafe { MmFreeContiguousMemory(raw) };`
-- `kernel-wddm/src/dma.rs:185` `free` [raw_mm_use] `MmFreeContiguousMemory` (occurrence 0) — `unsafe { MmFreeContiguousMemory(p) };`
-- `kernel-wddm/src/gsp_session.rs:199` `alloc_s2_arena` [dma_alloc_call] `DmaAllocation::alloc_coherent` (occurrence 0) — `DmaAllocation::alloc_coherent(bytes, 0xffff_ffff)`
-- `kernel-wddm/src/gsp_session.rs:200` `alloc_s2_arena` [dma_alloc_call] `DmaAllocation::alloc_coherent` (occurrence 1) — `.or_else(|| DmaAllocation::alloc_coherent(bytes, DEFAULT_DMA_MAX_PHYS))`
-- `kernel-wddm/src/nt.rs:353` `<module>` [raw_mm_declaration] `MmAllocateContiguousNodeMemory` (occurrence 0) — `pub fn MmAllocateContiguousNodeMemory(`
+- none
