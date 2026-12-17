@@ -3702,7 +3702,8 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
     device_power_state: u32,
     action_type: u32,
 ) -> NtStatusRaw {
-    let decision = power_log::decode_and_log_set_power(action_type, hardware_uid, device_power_state);
+    let decision =
+        power_log::decode_and_log_set_power(action_type, hardware_uid, device_power_state);
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
