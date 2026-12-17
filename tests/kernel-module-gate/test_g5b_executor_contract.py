@@ -3,13 +3,60 @@
 
 from __future__ import annotations
 
+import sys
 import unittest
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+from audit_unlock_parity import strip_comments_and_strings  # noqa: E402
+
 SOURCE = ROOT / "kernel-wddm/src/g5b_executor.rs"
 LIB = ROOT / "kernel-wddm/src/lib.rs"
+
+# Single shared forbidden-token set for both the per-seat body pin and the
+# whole-file pin. Each token names a write/read register, raw/volatile
+# pointer access, mapping, RM-control, or stall/delay class.
+FORBIDDEN_IO_TOKENS = (
+    "ampere_rm_",
+    "rm_control(",
+    "write32(",
+    "write64(",
+    "read32(",
+    "write_put(",
+    "put_ptr",
+    "put_pointer",
+    "get_ptr",
+    "get_pointer",
+    "write_volatile(",
+    "read_volatile(",
+    "ptr::write(",
+    "ptr::write_volatile(",
+    "ptr::read_volatile(",
+    "core::ptr::write(",
+    "core::ptr::write_volatile(",
+    "core::ptr::read_volatile(",
+    "ptr::copy_nonoverlapping(",
+    "ptr::write_bytes(",
+    "write_unaligned(",
+    "unsafe {",
+    "as_mut_ptr()",
+    "as *mut ",
+    "write(",
+    "MmMapIoSpaceEx(",
+    "MmMapLockedPages",
+    "write_bytes(",
+    "KeDelayExecutionThread(",
+    "KeStallExecutionProcessor(",
+)
+
+
+def forbidden_io_hits(text: str) -> list[str]:
+    """Forbidden I/O tokens found in comment/string-stripped source text."""
+    normalized = strip_comments_and_strings(text)
+    return [token for token in FORBIDDEN_IO_TOKENS if token in normalized]
 
 
 def function_body(source: str, name: str) -> str:
@@ -35,39 +82,7 @@ def gate_first_and_non_mutating(body: str) -> bool:
     compact = " ".join(body.split())
     if not compact.startswith("let decision = gate.consult_gate6(Gate6Stage::FlipChain);"):
         return False
-    forbidden = (
-        "ampere_rm_",
-        "rm_control(",
-        "write32(",
-        "write64(",
-        "read32(",
-        "write_put(",
-        "put_ptr",
-        "put_pointer",
-        "get_ptr",
-        "get_pointer",
-        "write_volatile(",
-        "read_volatile(",
-        "ptr::write(",
-        "ptr::write_volatile(",
-        "ptr::read_volatile(",
-        "core::ptr::write(",
-        "core::ptr::write_volatile(",
-        "core::ptr::read_volatile(",
-        "ptr::copy_nonoverlapping(",
-        "ptr::write_bytes(",
-        "write_unaligned(",
-        "unsafe {",
-        "as_mut_ptr()",
-        "as *mut ",
-        "write(",
-        "MmMapIoSpaceEx(",
-        "MmMapLockedPages",
-        "write_bytes(",
-        "KeDelayExecutionThread(",
-        "KeStallExecutionProcessor(",
-    )
-    return not any(needle in body for needle in forbidden)
+    return not forbidden_io_hits(body)
 
 
 def guarded_push_step_count(body: str) -> int:
@@ -212,17 +227,27 @@ class G5bExecutorContractTests(unittest.TestCase):
         self.assertNotEqual(mutant.count("return false"), 2)
 
     def test_whole_file_has_no_io_or_rm_tokens(self):
-        # Brief FLIP-1 source pins: keep the module free of I/O, RM-control,
-        # and stall tokens anywhere in the file, including outside the two
-        # consultancy bodies.
-        for token in (
-            "write32",
-            "MmMapIoSpaceEx",
-            "rm_control(",
-            "ampere_rm_",
-            "KeStall",
-        ):
-            self.assertNotIn(token, self.source, token)
+        # Shared full forbidden-token set, not a narrow subset: covers
+        # register read/write, PUT/GET accessors, volatile/pointer access,
+        # mapping, RM-control, unsafe, and stall/delay tokens across the
+        # whole file (comments/strings stripped first).
+        hits = forbidden_io_hits(self.source)
+        self.assertEqual(hits, [], f"forbidden I/O tokens in g5b_executor.rs: {hits}")
+
+    def test_whole_file_pin_rejects_each_token_class(self):
+        for token in FORBIDDEN_IO_TOKENS:
+            synthetic = f"fn synthetic() {{\n    {token}\n}}\n"
+            self.assertIn(token, forbidden_io_hits(synthetic), token)
+
+    def test_whole_file_pin_ignores_comments_and_strings(self):
+        synthetic = (
+            "// bar0.write32(0, 1);\n"
+            "fn synthetic() {\n"
+            '    let _ = "MmMapIoSpaceEx(";\n'
+            "    /* KeStallExecutionProcessor(1); */\n"
+            "}\n"
+        )
+        self.assertEqual(forbidden_io_hits(synthetic), [])
 
     def test_pair_plan_validation_pins_channel_roles(self):
         body = function_body(self.source, "plan_interlocked_publication")
