@@ -16,13 +16,13 @@
 //! offline unit/fuzz tests `[V]`; no VM or hardware execution.
 //!
 //! Submodules:
-//! - [`query_status`]: `DxgkDdiQueryEngineStatus` decision (R3).
-//! - [`reset_engine`]: `DxgkDdiResetEngine` clamp/verdict (R4).
-//! - [`reset_order`]: `DxgkDdiResetFromTimeout`/`DxgkDdiRestartFromTimeout`
+//! - [`query_status`] — `DxgkDdiQueryEngineStatus` decision (R3).
+//! - [`reset_engine`] — `DxgkDdiResetEngine` clamp/verdict (R4).
+//! - [`reset_order`] — `DxgkDdiResetFromTimeout`/`DxgkDdiRestartFromTimeout`
 //!   drain/restart order, lifecycle, and GSP/FLR exclusion (R2/§5).
-//! - [`collect_dbg_info`]: bounded `DxgkDdiCollectDbgInfo` payload (R5).
-//! - [`preempt`]: mandatory-success `DxgkDdiPreemptCommand` decision.
-//! - [`advertise`]: fail-closed `SupportPerEngineTDR` gate (R7).
+//! - [`collect_dbg_info`] — bounded `DxgkDdiCollectDbgInfo` payload (R5).
+//! - [`preempt`] — mandatory-success `DxgkDdiPreemptCommand` decision.
+//! - [`advertise`] — fail-closed `SupportPerEngineTDR` gate (R7).
 
 pub mod advertise;
 pub mod collect_dbg_info;
