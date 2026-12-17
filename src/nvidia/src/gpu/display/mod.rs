@@ -61,6 +61,7 @@ pub mod scanout_presenter;
 pub mod scanout_register_model;
 pub mod scanout_teardown_model;
 pub mod sim_dp_sink;
+pub mod tearing_model;
 pub mod vblank_notify_model;
 pub mod vidpn_model;
 pub mod vrr_gsync;
