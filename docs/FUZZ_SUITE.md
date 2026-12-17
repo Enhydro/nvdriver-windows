@@ -742,11 +742,13 @@ deterministic replay. Registered in `tools/run_fuzz_suite.sh`.
 Resizable BAR capability decoder (`gpu::rebar_model::decode_bar1_rebar`):
 seeded random config buffers of every length `0..=0x420` plus 2048
 random lengths, every truncation and sampled single-bit corruptions of a
-valid two-entry capability, and 2048 structured extended-capability
-chains with hostile next-offset shapes (self-loop, backward, unaligned,
-below-base) and random `NBARs`/`BAR_IDX`/`BAR_SIZE` dwords. Per case:
-no panic, deterministic replay, `Present` geometry invariants (cap
-header re-reads `0x15`, entry dwords in-bounds, current code advertised,
-`current_bytes == 1 MiB << code`, max >= current), and `Absent`/`Unknown`
-keep the supplied translated BAR1 size exactly. Registered in
-`tools/run_fuzz_suite.sh`.
+valid two-entry capability, an exhaustive low-5-bit sweep with
+`BAR_SIZE` control bit 13 set (spec OPEN Q1: always `Unknown`, never a
+truncated valid size), and 2048 structured extended-capability chains
+with hostile next-offset shapes (self-loop, backward, unaligned,
+below-base) and random `NBARs`/`BAR_IDX`/`BAR_SIZE` dwords (incl. bit 13
+set). Per case: no panic, deterministic replay, `Present` geometry
+invariants (cap header re-reads `0x15`, entry dwords in-bounds, control
+bit 13 clear, current code advertised, `current_bytes == 1 MiB << code`,
+max >= current), and `Absent`/`Unknown` keep the supplied translated BAR1
+size exactly. Registered in `tools/run_fuzz_suite.sh`.

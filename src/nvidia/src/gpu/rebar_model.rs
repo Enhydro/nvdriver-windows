@@ -15,14 +15,24 @@
 //! (supported-sizes bitmap in bits 31:4: bit `code + 4` set means size
 //! `1 MiB << code` is supported) and a control dword at `pos + 8`
 //! (`BAR_IDX` bits 2:0, `NBARs` bits 7:5 on entry 0 only, `BAR_SIZE`
-//! code bits 12:8). The published GH100/GB100 headers widen `BAR_SIZE`
-//! to bits 13:8 (spec OPEN Q1); the 5-bit decode here is identical for
-//! every in-scope code (<= 15 = 32 GiB) and no write path exists.
+//! code bits 12:8).
+//!
+//! **OPEN Q1 (field width, unresolved):** `docs/RESIZABLE_BAR_SPEC.md`
+//! sections "The capability, read-only" and "OPEN questions" record
+//! that `BAR_SIZE` is bits 12:8 in Linux `pci_regs.h` and the GA100
+//! published header but bits 13:8 in the published GH100/GB100 headers.
+//! This decoder does not guess a 6-bit decode: any control dword with
+//! bit 13 set fails closed to [`RebarError::BarSizeBit13Set`] (and
+//! therefore [`RebarDecode::Unknown`]) until the field width is verified
+//! per architecture from open sources. For a bit-13-clear control word
+//! the 5-bit decode is identical under both widths for every in-scope
+//! code (<= 15 = 32 GiB), and no write path exists.
 //!
 //! Fail-closed contract (spec detector contract 4): malformed input —
 //! truncation, unaligned / below-base / cyclic or over-long chain,
-//! invalid `NBARs`, duplicate BAR1 entry, zero bitmap, current code not
-//! advertised — decodes to [`RebarDecode::Unknown`]; a clean chain with
+//! invalid `NBARs`, `BAR_SIZE` bit 13 set (OPEN Q1), duplicate BAR1
+//! entry, zero bitmap, current code not advertised — decodes to
+//! [`RebarDecode::Unknown`]; a clean chain with
 //! no BAR1 resizable entry (including an all-zero/absent capability)
 //! decodes to [`RebarDecode::Absent`]. Both carry no usable geometry and
 //! [`RebarDecode::bar1_size_or_translated`] returns the caller-supplied
@@ -53,6 +63,9 @@ const CTRL_NBARS_SHIFT: u32 = 5;
 const CTRL_NBARS_MASK: u32 = 0x7;
 const CTRL_BAR_SIZE_SHIFT: u32 = 8;
 const CTRL_BAR_SIZE_MASK: u32 = 0x1F;
+/// `BAR_SIZE` bit 13 is the unresolved 6th bit of the GH100/GB100 `13:8`
+/// field variant (spec OPEN Q1); fail closed when set rather than truncate.
+const CTRL_BAR_SIZE_BIT13_MASK: u32 = 1 << 13;
 const HEADER_ID_MASK: u32 = 0xFFFF;
 const HEADER_NEXT_SHIFT: u32 = 20;
 
@@ -124,6 +137,11 @@ pub enum RebarError {
     InvalidNbars { nbars: u8 },
     /// More than one entry claims `BAR_IDX == 1`.
     DuplicateBar1Entry,
+    /// A capability entry's control dword has `BAR_SIZE` bit 13 set.
+    /// `docs/RESIZABLE_BAR_SPEC.md` OPEN Q1 leaves the field width
+    /// unresolved (bits 12:8 vs GH100/GB100 bits 13:8); a 5-bit decode
+    /// would truncate the code, so this fails closed to `Unknown`.
+    BarSizeBit13Set,
     /// The selected entry's sizes bitmap is zero.
     ZeroSizesBitmap,
     /// The current `BAR_SIZE` code is not advertised in the bitmap.
@@ -221,6 +239,11 @@ fn decode_entries(config: &[u8], cap_offset: usize) -> RebarDecode {
                 return RebarDecode::Unknown(RebarError::Truncated { offset: ctrl_off });
             }
         };
+        // OPEN Q1: bit 13 would be the high bit of a 6-bit 13:8 BAR_SIZE
+        // field; never truncate it to the low 5 bits and guess a size.
+        if ctrl & CTRL_BAR_SIZE_BIT13_MASK != 0 {
+            return RebarDecode::Unknown(RebarError::BarSizeBit13Set);
+        }
         if (ctrl & CTRL_BAR_IDX_MASK) as u8 != BAR1_INDEX {
             continue;
         }

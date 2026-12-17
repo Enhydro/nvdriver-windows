@@ -4,7 +4,8 @@
 //! replay, and geometry/translated-size invariants through public APIs.
 
 use nv_win_core::gpu::rebar_model::{
-    decode_bar1_rebar, size_bytes_for_code, RebarDecode, BAR1_INDEX, EXT_CAP_START, REBAR_CAP_ID,
+    decode_bar1_rebar, size_bytes_for_code, RebarDecode, RebarError, BAR1_INDEX, EXT_CAP_START,
+    REBAR_CAP_ID,
 };
 
 struct XorShift(u64);
@@ -45,6 +46,10 @@ fn header(id: u32, next: u32) -> u32 {
     id | (next << 20)
 }
 
+fn ctrl(bar_idx: u32, nbars: u32, code: u32) -> u32 {
+    bar_idx | (nbars << 5) | (code << 8)
+}
+
 fn check_invariants(cfg: &[u8]) {
     let decoded = decode_bar1_rebar(cfg);
     assert_eq!(
@@ -70,6 +75,13 @@ fn check_invariants(cfg: &[u8]) {
                     .unwrap(),
             );
             assert_eq!((header & 0xffff) as u16, REBAR_CAP_ID);
+            let ctrl_off = info.cap_offset + 8 + 8 * usize::from(info.entry_index);
+            let ctrl = u32::from_le_bytes(cfg[ctrl_off..ctrl_off + 4].try_into().unwrap());
+            assert_eq!(
+                ctrl & (1 << 13),
+                0,
+                "Present must not carry BAR_SIZE bit 13 (spec OPEN Q1)"
+            );
             assert_eq!(
                 decoded.bar1_size_or_translated(TRANSLATED),
                 info.current_bytes
@@ -118,6 +130,24 @@ fn fuzz_rebar_model_valid_config_truncation_and_bit_flips() {
 }
 
 #[test]
+fn fuzz_rebar_model_bar_size_bit13_always_unknown() {
+    // OPEN Q1: bit 13 set in any control dword must never yield Present.
+    for low_code in 0..32u32 {
+        let mut cfg = vec![0u8; 0x120];
+        put(&mut cfg, 0x100, header(REBAR_CAP_ID as u32, 0));
+        put(&mut cfg, 0x104, 0xFFFF_FFF0);
+        put(&mut cfg, 0x108, ctrl(1, 1, low_code) | (1 << 13));
+        let decoded = decode_bar1_rebar(&cfg);
+        assert_eq!(
+            decoded,
+            RebarDecode::Unknown(RebarError::BarSizeBit13Set),
+            "low code {low_code}"
+        );
+        check_invariants(&cfg);
+    }
+}
+
+#[test]
 fn fuzz_rebar_model_structured_chains() {
     let mut rng = XorShift::new(0x5245_4241_5200_0003);
     for _ in 0..2048 {
@@ -149,7 +179,9 @@ fn fuzz_rebar_model_structured_chains() {
                 if off + 12 <= len {
                     put(&mut cfg, off + 4, rng.u32v());
                     let nbars = rng.u32v() % 8;
-                    let code = rng.u32v() % 22;
+                    // Codes 32..63 set control bit 13 (OPEN Q1) so the
+                    // invariant exercises the fail-closed path as well.
+                    let code = rng.u32v() % 64;
                     let bar = rng.u32v() % 3;
                     put(&mut cfg, off + 8, bar | (nbars << 5) | (code << 8));
                 }

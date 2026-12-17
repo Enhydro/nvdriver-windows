@@ -144,14 +144,78 @@ fn absent_capability_governs_only_bar0() {
 }
 
 #[test]
-fn header_version_and_reserved_control_bits_ignored() {
+fn header_version_and_high_reserved_bits_ignored() {
     let mut cfg = blank();
     put(&mut cfg, 0x100, header(0x15 | (1 << 16), 0));
     put(&mut cfg, 0x104, bitmap_for_codes(&[8]) | 0xF);
-    put(&mut cfg, 0x108, ctrl(1, 1, 8) | 0xFFFF_E000);
+    // Bits 14..31 are reserved/ignored; bit 13 is NOT ignored (OPEN Q1).
+    put(&mut cfg, 0x108, ctrl(1, 1, 8) | 0xFFFF_C000);
     let info = present(&cfg);
     assert_eq!(info.sizes_bitmap, bitmap_for_codes(&[8]));
     assert_eq!(info.current_bytes, 256 * 1024 * 1024);
+}
+
+#[test]
+fn bar_size_bit13_set_with_low_code8_is_unknown_not_256mib() {
+    // Spec OPEN Q1: BAR_SIZE is 12:8 (Linux/GA100) vs 13:8 (published
+    // GH100/GB100 headers). Bit 13 set + low code 8 must fail closed,
+    // never truncate to a valid 256 MiB decode.
+    let mut cfg = single_bar1_config(bitmap_for_codes(&[8]), 8);
+    put(&mut cfg, 0x108, ctrl(1, 1, 8) | (1 << 13));
+    let decoded = decode_bar1_rebar(&cfg);
+    assert_eq!(decoded, RebarDecode::Unknown(RebarError::BarSizeBit13Set));
+    assert!(!decoded.is_present());
+    assert_eq!(decoded.info(), None);
+    assert_eq!(decoded.bar1_size_or_translated(TRANSLATED), TRANSLATED);
+}
+
+#[test]
+fn bar_size_bit13_set_with_other_codes_is_unknown() {
+    for low_code in [0u32, 1, 4, 8, 10, 13, 15, 27, 31] {
+        let mut cfg = single_bar1_config(bitmap_for_codes(&[8]), 8);
+        put(&mut cfg, 0x108, ctrl(1, 1, low_code) | (1 << 13));
+        assert_eq!(
+            decode_bar1_rebar(&cfg),
+            RebarDecode::Unknown(RebarError::BarSizeBit13Set),
+            "low code {low_code}"
+        );
+        assert_eq!(
+            decode_bar1_rebar(&cfg).bar1_size_or_translated(TRANSLATED),
+            TRANSLATED
+        );
+    }
+}
+
+#[test]
+fn bar_size_bit13_set_on_non_bar1_entry_fails_closed() {
+    // Any capability control dword with the unresolved bit 13 set is
+    // malformed for this fail-closed decoder, even if the entry is BAR0.
+    let mut cfg = blank();
+    put(&mut cfg, 0x100, header(0x15, 0));
+    put(&mut cfg, 0x104, bitmap_for_codes(&[8]));
+    put(&mut cfg, 0x108, ctrl(0, 2, 8) | (1 << 13));
+    put(&mut cfg, 0x10c, bitmap_for_codes(&[15]));
+    put(&mut cfg, 0x110, ctrl(1, 2, 15));
+    assert_eq!(
+        decode_bar1_rebar(&cfg),
+        RebarDecode::Unknown(RebarError::BarSizeBit13Set)
+    );
+}
+
+#[test]
+fn bar_size_bit13_clear_unchanged() {
+    for code in [0u32, 8, 15] {
+        let cfg = single_bar1_config(bitmap_for_codes(&[code]), code);
+        let info = present(&cfg);
+        assert_eq!(
+            info.current_bytes,
+            size_bytes_for_code(code).expect("supported code")
+        );
+    }
+    // High reserved bits with bit 13 clear remain ignored.
+    let mut cfg = single_bar1_config(bitmap_for_codes(&[8]), 8);
+    put(&mut cfg, 0x108, ctrl(1, 1, 8) | 0xFFFF_C000);
+    assert_eq!(present(&cfg).current_bytes, 256 * 1024 * 1024);
 }
 
 #[test]
