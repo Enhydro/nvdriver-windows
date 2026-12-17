@@ -219,3 +219,61 @@ runtime claim stays an OPEN item or a shadow-only klog record.
     complete is a bounded 2-step accounting; TDR plan clears pending
     preemption. No unbounded path exists.
 - Live preempt-latency proof stays `[VM]` (§11).
+
+## Mutant battery (offline core)
+
+All executed against the host core suite; each mutant turned the named
+test red, then the tree was restored clean:
+
+- WI-1: feed increments on `note_sync_sample`; snapshot accepts
+  backwards QPC — RED.
+- WI-2: `FailedHonest`->`Presented` mapping; retired counted as
+  completed; zero-in-flight completion accepted — RED.
+- WI-3: `apply_decision` pushes on `WouldBlock`; flags mask removed — RED.
+- WI-4: extractor swaps min/max; eligibility skips `caps_allow_tearing`;
+  truncated block returns a clamped range — RED.
+- WI-5: handle check skipped (`RefuseInvalidHandle` -> NotSupported) — RED.
+- WI-6: pick returns oldest expired; per-plane check made global; caps
+  fn returns 1 — RED.
+- Kernel-seat mutants that require a live/VM run (e.g. drain feeds
+  FailedHonest as Flipped at the KMD edge, missing restart epoch bump
+  at the DDI edge) are not executable on the Linux host; the core
+  combined-drain test and host kernel check cover their model halves.
+
+## Stopped before (measurement/live gated)
+
+- C4c UMD tearing guard: blocked on public Windows SDK D3D11 UMD header
+  measurement of whether `DXGI_PRESENT_ALLOW_TEARING` reaches
+  `DXGI_DDI_ARG_PRESENT.Flags +0x30` (OQ-NEW-3); `pfnPresent1` /
+  `pfnCheckPresentDurationSupport` remain `dxgi_stub`.
+- C5b `DXGKARG_PRESENTTOHWQUEUE` ABI mirror: blocked on Windows-host
+  `sizeof`/`offsetof` measurement (OQ-P5).
+- C5c kernel validator mapping: blocked on C5b.
+- C8 P8 duration record-only seat: blocked on MPO3 `Duration` layout
+  measurement (spec §10.1 Step 0; MPO C7); no kernel `Duration` read,
+  no `VrrHeadState::configure` call, `PaceDur` not added.
+- Live phases L1–L6 (§11): blocked on rulings/first VM run/gate 4a/gate
+  5a-5b/hardware vblank proof. No caps changed, no live tearing/VRR/
+  hw-queue enablement, no UMD submit path, no synthetic vblank/fence.
+
+## Open questions
+
+- OQ-P1 wrap policy (landed low32 + disjoint-on-wrap default).
+- OQ-P2 swapchain max-latency upper bound (fail-closed 1..=16).
+- OQ-P3 interval-0 discard vs CP-3 Accepted tokens (shadow only).
+- OQ-P4 `CheckFeatureSupport(PRESENT_ALLOW_TEARING)` carrier +
+  `FlipCaps`/`FlipImmediateMmIo` enablement (`caps_allow_tearing=false`).
+- OQ-P5 `DXGKARG_PRESENTTOHWQUEUE` measured layout.
+- OQ-P6 WDDM 2.6->3.0 authorization/pin fallout/HWSCH
+  (`MaxHwQueuedFlips=0`, caps fn pinned 0).
+- OQ-P7 numeric `PriorityBand` WDK encodings + GA104 preempt proof.
+- OQ-P8 authoritative scanline source + `CheckPresentDurationSupport`.
+- OQ-NEW-1 dxgkrnl present token-space alignment (shadow divergence
+  counter; no forced alignment).
+- OQ-NEW-2 QPC sample point skew (DPC emit-phase sampling).
+- OQ-NEW-3 `DxgiDdiArgPresent1` layout + tearing bit reachability.
+- OQ-NEW-4 `pfnCheckPresentDurationSupport` signature/semantics.
+- OQ-NEW-5 DPCD Adaptive-Sync range layout (`dp_adaptive_sync_range`
+  is the None skeleton) and CTA-VRR layout revision record (measured
+  HDMI Forum VSDB tag-3 layout implemented; spec's tag-7 expectation
+  corrected).
